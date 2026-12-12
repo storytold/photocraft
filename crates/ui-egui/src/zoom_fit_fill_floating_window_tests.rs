@@ -15,6 +15,8 @@ use craft::window::system::FakeSystem;
 type Windows = Rc<RefCell<ViewportIdMap<Rect>>>;
 
 const SCREEN: [u32; 2] = [1920, 1080];
+const APP_ORIGIN: Pos2 = Pos2::new(160.0, 90.0);
+const APP_SIZE: egui::Vec2 = vec2(1440.0, 900.0);
 
 fn apply(rects: &mut ViewportIdMap<Rect>, id: ViewportId, commands: &[ViewportCommand]) {
     for command in commands {
@@ -76,13 +78,15 @@ fn pass(app: &mut PhotocraftApp, ctx: &Context, windows: &Windows) {
             *rect = *moved;
         }
     }
-    let local = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 720.0));
+    let scale = ctx.zoom_factor();
+    let local = Rect::from_min_size(Pos2::ZERO, APP_SIZE / scale);
+    let root = local.translate(APP_ORIGIN.to_vec2() / scale);
     let mut viewports = ViewportIdMap::default();
     viewports.insert(
         ViewportId::ROOT,
         ViewportInfo {
-            inner_rect: Some(local),
-            outer_rect: Some(local),
+            inner_rect: Some(root),
+            outer_rect: Some(root),
             focused: Some(true),
             native_pixels_per_point: Some(1.0),
             minimized: Some(false),
@@ -125,7 +129,10 @@ fn floating(resizes: bool) -> (Box<PhotocraftApp>, Context, Windows) {
 fn floating_at_scale(resizes: bool, zoom: f32) -> (Box<PhotocraftApp>, Context, Windows) {
     let ctx = Context::default();
     let system = FakeSystem::new();
-    system.set_monitors(vec![Monitor::new(MonitorKey::new("screen", SCREEN), [0, 0], SCREEN, 1.0)]);
+    system.set_monitors(vec![
+        Monitor::new(MonitorKey::new("screen", SCREEN), [0, 0], SCREEN, 1.0),
+        Monitor::new(MonitorKey::new("second screen", SCREEN), [1920, 0], SCREEN, 1.0),
+    ]);
     let spec = craft::ui::runtime::InstallSpec::new(craft::host::target::ShellInfo::default(), Arc::new(system));
     craft::ui::runtime::install(&ctx, spec).expect("a fresh context takes the runtime");
     PhotocraftApp::setup_context(&ctx, Default::default());
@@ -189,6 +196,73 @@ fn fit_and_fill_size_the_floating_window_to_the_result_with_the_preference_on_an
     }
 }
 
+#[test]
+fn fit_and_fill_stay_inside_the_main_document_area() {
+    for scale in [1.0, 1.25, 2.0] {
+        for from_menu in [false, true] {
+            let (mut app, ctx, windows) = floating_at_scale(false, scale);
+            let area = app
+                .document_arrange_area
+                .expect("the main window lays out its document area even with all documents floating")
+                .translate(APP_ORIGIN.to_vec2() / scale);
+            let zoom = |app: &mut PhotocraftApp, command| {
+                if from_menu {
+                    assert_eq!(crate::shortcut_dispatch::fire_bridged(&ctx, command), Some(true), "the View menu reaches the floating canvas");
+                    for _ in 0..8 {
+                        pass(app, &ctx, &windows);
+                    }
+                } else {
+                    run(app, &ctx, &windows, command);
+                }
+            };
+
+            zoom(&mut app, "view.fitOnScreen");
+            let fitted = window_rect(&app, &windows);
+            let fit_zoom = app.ui.views[0].zoom;
+            assert!(area.expand(1.0).contains_rect(fitted), "Fit Screen places {fitted:?} inside {area:?} at scale {scale}");
+            assert!(fitted.width() < area.width(), "Fit Screen leaves side room for the tall image");
+
+            zoom(&mut app, "view.fillScreen");
+            let filled = window_rect(&app, &windows);
+            assert!(area.expand(1.0).contains_rect(filled), "Fill Screen places {filled:?} inside {area:?} at scale {scale}");
+            assert!(filled.expand(1.0).contains_rect(area), "Fill Screen uses all of {area:?}, got {filled:?}");
+            assert!(app.ui.views[0].zoom > fit_zoom, "Fill Screen magnifies past Fit Screen");
+        }
+    }
+}
+
+fn move_to_second_monitor(app: &mut PhotocraftApp, ctx: &Context, windows: &Windows) -> Rect {
+    let scale = ctx.zoom_factor();
+    let second_origin = Pos2::new(SCREEN[0] as f32 / scale, 0.0);
+    let initial = window_rect(app, windows);
+    *windows.borrow_mut().values_mut().next().unwrap() = initial.translate(second_origin.to_vec2());
+    pass(app, ctx, windows);
+    Rect::from_min_size(second_origin, vec2(SCREEN[0] as f32, SCREEN[1] as f32) / scale)
+}
+
+#[test]
+fn fill_screen_keeps_a_floating_document_on_its_other_monitor() {
+    let (mut app, ctx, windows) = floating(false);
+    let second_screen = move_to_second_monitor(&mut app, &ctx, &windows);
+    run(&mut app, &ctx, &windows, "view.fillScreen");
+    let filled = window_rect(&app, &windows);
+    assert!(second_screen.expand(1.0).contains_rect(filled), "the resized window remains on its second monitor: {filled:?}");
+    assert!(filled.width() > APP_SIZE.x, "the document can use the second monitor's work area: {filled:?}");
+}
+
+#[test]
+fn fill_screen_keeps_the_monitor_cap_for_a_group_of_tabs() {
+    let (mut app, ctx, windows) = floating(false);
+    app.run("file.new", json!({"name": "another tab", "width": 800, "height": 1200})).unwrap();
+    app.sync_views();
+    assert_eq!(app.ui.document_windows.floating[0].0.documents.len(), 2);
+    pass(&mut app, &ctx, &windows);
+
+    run(&mut app, &ctx, &windows, "view.fillScreen");
+    let filled = window_rect(&app, &windows);
+    assert!(filled.width() > APP_SIZE.x, "the grouped window can use the monitor's work area: {filled:?}");
+}
+
 /// The view (zoom) and the window after `commands` are asked of a fresh floating window with the preference off, all
 /// before the next pass.
 fn after_queued(commands: &[&str]) -> (f32, Rect) {
@@ -222,19 +296,32 @@ fn a_later_actual_pixels_is_not_undone_by_an_earlier_fit() {
     assert_eq!((both_zoom, both), (actual_zoom, actual), "the pair ends as Actual Pixels alone does");
 }
 
-/// With the Interface UI Scale's zoom factor on, the window's rects and the canvas are in egui points and the monitor's
-/// work area in the desktop's own: the window must still fit the screen, which is `zoom` times smaller in egui points,
-/// and Fit Screen gives the same desktop size at either scale.
 #[test]
-fn the_interface_scale_does_not_change_the_window_fit_screen_gives() {
+fn a_later_actual_pixels_also_takes_precedence_for_routed_commands() {
+    let (mut app, ctx, windows) = floating(false);
+    let initial = window_rect(&app, &windows);
+    for command in ["view.fitOnScreen", "view.actualPixels"] {
+        assert_eq!(crate::shortcut_dispatch::fire_bridged(&ctx, command), Some(true));
+    }
+    for _ in 0..8 {
+        pass(&mut app, &ctx, &windows);
+    }
+    assert_eq!(app.ui.views[0].zoom, 1.0, "Actual Pixels determines the zoom");
+    assert_eq!(window_rect(&app, &windows), initial, "Fit does not resize the window");
+}
+
+/// On the other monitor, the window uses the monitor's work area in points at the interface scale.
+#[test]
+fn the_interface_scale_does_not_change_the_window_fit_screen_gives_on_the_other_monitor() {
     let fitted = |zoom: f32| {
         let (mut app, ctx, windows) = floating_at_scale(false, zoom);
+        let screen = move_to_second_monitor(&mut app, &ctx, &windows);
         run(&mut app, &ctx, &windows, "view.fitOnScreen");
-        window_rect(&app, &windows)
+        let fitted = window_rect(&app, &windows);
+        assert!(screen.expand(1.0).contains_rect(fitted), "the window stays on its monitor at scale {zoom}: {fitted:?}");
+        fitted
     };
     let (plain, scaled) = (fitted(1.0), fitted(2.0));
-    let screen = Rect::from_min_size(Pos2::ZERO, vec2(SCREEN[0] as f32, SCREEN[1] as f32) / 2.0);
-    assert!(screen.contains_rect(scaled), "on the screen, which is half as big in egui points at a zoom of 2: {scaled:?}");
     assert!((scaled.height() * 2.0 - plain.height()).abs() <= 0.05 * plain.height(), "the same height on the desktop: {plain:?} vs {scaled:?}");
     assert!((scaled.width() * 2.0 - plain.width()).abs() <= 0.15 * plain.width(), "about the same width on the desktop: {plain:?} vs {scaled:?}");
 }
