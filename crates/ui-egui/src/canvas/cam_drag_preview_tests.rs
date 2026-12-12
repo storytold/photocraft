@@ -169,6 +169,8 @@ fn drag_under_mask(revealed: [i32; 4], sample_all: bool) -> (bool, bool) {
     app.run("select.rect", json!({"x": x, "y": y, "width": width, "height": height})).unwrap();
     app.run("layer.layerMask.revealSelection", json!({})).unwrap();
     app.session.active_mut().unwrap().channel_view.target = photocraft_engine::channel_cmds::ChannelTarget::Composite;
+    // Making the mask targets it; edit the layer's pixels instead, as a click on the layer thumbnail does.
+    app.ui.mask_target = false;
     app.run("select.rect", json!({"x": 40, "y": 40, "width": 40, "height": 40})).unwrap();
     press(&mut app);
     tool_event(&mut app, ToolEvent::Move { x: 150.0, y: 100.0, pressure: 1.0 }, egui::Modifiers::NONE);
@@ -188,11 +190,23 @@ fn the_copy_is_hidden_where_the_layer_mask_hides_the_landing_place() {
     }
 }
 
-/// A mask that hides the source and reveals the landing place: the moved pixels show there, in the drag and after.
+/// A mask that reveals both the source and the landing place: the copy shows there, in the drag and after release.
+#[test]
+fn the_copy_shows_where_the_layer_mask_reveals_the_source_and_the_landing_place() {
+    for sample_all in [false, true] {
+        let (dragging, released) = drag_under_mask([40, 40, 140, 90], sample_all);
+        assert!(released, "release shows the moved pixels (sample all layers: {sample_all})");
+        assert_eq!(dragging, released, "the drag shows what release leaves (sample all layers: {sample_all})");
+    }
+}
+
+/// A mask that hides the source and reveals the landing place: the layer's moved pixels show there, in the drag and
+/// after. Sampling all layers takes the source as it shows, hidden, so nothing shows there either way.
 #[test]
 fn the_copy_of_pixels_the_layer_mask_hides_shows_where_the_mask_reveals() {
     for sample_all in [false, true] {
         let (dragging, released) = drag_under_mask([140, 90, 40, 40], sample_all);
+        assert_eq!(released, !sample_all, "release shows the moved pixels only when it samples the layer (sample all layers: {sample_all})");
         assert_eq!(dragging, released, "the drag shows what release leaves (sample all layers: {sample_all})");
     }
 }
