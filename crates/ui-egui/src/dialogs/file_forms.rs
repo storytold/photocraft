@@ -6,7 +6,7 @@ use craft::ui::contract::Bind;
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::Label;
-use craft::ui::runtime::requests::PathKind;
+use craft::ui::runtime::requests::{PathFilter, PathKind, PathRequest};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -65,10 +65,13 @@ fn open_form(app: &mut PhotocraftApp, key: &'static str, title: &str, rows: Vec<
     // Contact Sheet II's Load…, Save… and Reset… (#13698).
     let extra = if key == CONTACT_SHEET { crate::dialogs::contact_sheet_ui::footer_buttons() } else { Vec::new() };
     params::open_param(app, key, DialogFields::new(), Value::Null, move |fields: &mut DialogFields| {
+        let mut rows = rows.clone();
         if key == CONTACT_SHEET {
             crate::dialogs::contact_sheet_ui::follow_units(fields);
+            crate::dialogs::contact_sheet_ui::size_bounds(&mut rows, fields);
+            crate::dialogs::contact_sheet_ui::follow_font(&mut rows, fields);
         }
-        ParamDialog::command(key, title.clone(), rows.clone()).values(Bind::bound(fields)).extra_buttons(extra.clone())
+        ParamDialog::command(key, title.clone(), rows).values(Bind::bound(fields)).extra_buttons(extra.clone())
     })
 }
 
@@ -88,7 +91,9 @@ pub(crate) fn open_create_droplet(app: &mut PhotocraftApp) -> Result<DialogId, S
     let (name, set) = (action.name.clone(), action.set.clone());
     let (action_names, set_names) = crate::actions::action_form_choices(app);
     let mut rows = vec![
-        Param::new("path", tl!("Path"), ParamKind::text(format!("{dir}/{name}.pcdroplet"))),
+        // The droplet file starts unchosen (#13710): Browse opens the save dialog, and OK without a file is refused by
+        // the command (`missing "path"`). The control channel and MCP still set `path` directly.
+        Param::new("path", tl!("Path"), ParamKind::text("")).browse(PathKind::SaveFile),
         Param::new("name", tl!("Name"), ParamKind::text(name.clone())),
     ];
     // The Set choice picks between same-named actions; an action outside any set has none.
@@ -128,6 +133,21 @@ pub(crate) fn open_create_droplet(app: &mut PhotocraftApp) -> Result<DialogId, S
     );
     rows.push(Param::new("format", tl!("Format"), ParamKind::choice(ids(&["same", "png", "jpg", "psd", "tiff"]), Some("same".into()))));
     Ok(open_form(app, CREATE_DROPLET, tl!("Create Droplet"), rows))
+}
+
+/// The file name Create Droplet's save dialog suggests (#13710).
+const DROPLET_SUGGESTED_NAME: &str = "Untitled.pcdroplet";
+
+/// A pick request of the dialog `key` with that dialog's own save-dialog defaults: Create Droplet's path row suggests
+/// `Untitled.pcdroplet` and offers the droplet file type. Any other request is returned as it came.
+pub(crate) fn with_pick_defaults(key: Option<&str>, mut request: PathRequest) -> PathRequest {
+    if key == Some(CREATE_DROPLET) && request.key == "path" && request.kind == PathKind::SaveFile {
+        request.file_name.get_or_insert_with(|| DROPLET_SUGGESTED_NAME.to_owned());
+        if request.filters.is_empty() {
+            request.filters.push(PathFilter::new(tl!("Droplet"), &["pcdroplet"]));
+        }
+    }
+    request
 }
 
 /// File › Scripts › Script Events Manager.

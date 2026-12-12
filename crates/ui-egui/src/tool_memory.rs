@@ -37,6 +37,9 @@ pub(crate) type CmykRoles = [[Option<([f32; 3], [f32; 4])>; 2]; 2];
 
 /// Explicit choices override temporary pen and held-key tools, even when selecting the same tool.
 pub(crate) fn select(app: &mut PhotocraftApp, tool: Tool) {
+    if app.ui.tool != tool {
+        crate::panels::options_bar::fill::commit_bucket_mode(app);
+    }
     app.stylus.tool_before_eraser = None;
     app.ui.spring = None;
     if app.ui.tool == Tool::Frame && tool != Tool::Frame {
@@ -693,6 +696,13 @@ pub(crate) fn sanitize(o: &mut ToolOptions) {
         *side = if side.is_nan() { 0.0 } else { side.clamp(0.0, f64::MAX) };
     }
     fit(&mut o.magic_eraser_opacity, 1.0, 100.0, d.magic_eraser_opacity);
+    // The Remove tool's Overlay options (#12549): its field allows 1-100 %, and a colour outside the
+    // channels the Color Picker answers (0..=1, which a value that is not a number fails) is dropped
+    // so the tool's own overlay shows.
+    fit(&mut o.remove_overlay_opacity, 1.0, 100.0, d.remove_overlay_opacity);
+    if o.remove_overlay_color.is_some_and(|c| !c.iter().all(|channel| (0.0..=1.0).contains(channel))) {
+        o.remove_overlay_color = d.remove_overlay_color;
+    }
     fit(&mut o.bg_tolerance, 0.0, 100.0, d.bg_tolerance);
     fit(&mut o.cr_tolerance, 0.0, 100.0, d.cr_tolerance);
     let (width_min, width_max) = MagneticSettings::WIDTH_RANGE;
