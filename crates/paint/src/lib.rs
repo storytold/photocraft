@@ -566,6 +566,8 @@ mod brush_size_fade_end_tests;
 
 #[cfg(test)]
 mod rotation_control_without_pen_tests;
+
+#[cfg(test)]
 mod pencil_pressure_min_width_tests;
 
 #[cfg(test)]
