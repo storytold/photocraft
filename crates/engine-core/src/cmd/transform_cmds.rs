@@ -523,7 +523,7 @@ pub(crate) fn transform_layer(doc_sel: Option<&Surface>, group: Locks, l: &mut L
 /// [`transform_layer`] of a smart object's unpacked contents, whose canvas is `canvas`: a pixel
 /// layer that reaches the canvas edge keeps it when shrunk, as the smart object's render does.
 pub(crate) fn transform_layer_in_canvas(l: &mut Layer, h: &Homography, affine: Option<Affine>, interp: Interp, canvas: Rect) -> Result<()> {
-    check_layer_budget(None, l, h)?;
+    check_layer_budget(None, l, h, affine)?;
     apply_transform(None, Locks::default(), l, h, affine, LayerInterpolation { canvas: Some(canvas), ..LayerInterpolation::uniform(interp) }, &Interrupt::NONE)
 }
 
