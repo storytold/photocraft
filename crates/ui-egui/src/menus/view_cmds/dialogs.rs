@@ -7,7 +7,7 @@ use craft::host::{Host, PickId, PickRequest};
 use craft::ui::buttons::Button;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Outcome as _, Props as _, Show as _, ShowContainer as _, clicked};
-use craft::ui::dialog::DialogId;
+use craft::ui::dialog::{ButtonPlace, DialogId};
 use craft::ui::display::Text;
 use craft::ui::layout_components::Stack;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamResult};
@@ -98,6 +98,9 @@ fn open_form_label(app: &mut PhotocraftApp, id: &str, title: Label, params: Vec<
         } else if key == "file.export.artboardsToPdf" || key == "file.export.layerCompsToFiles" {
             // Run, the default button, as in the reference application (#13951 for Layer Comps to Files).
             dialog.ok_label(Label::from(tl!("Run")))
+        } else if key == "file.automate.fitImage" {
+            // OK and Cancel stacked right of the Constrain Within group, as in the reference application (#13851).
+            dialog.shaped(|dialog| dialog.button_place(ButtonPlace::Side))
         } else {
             dialog
         }
@@ -417,9 +420,17 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
             let kept = app.session.prefs().dialogs.get(photocraft_engine::file_cmds::FIT_IMAGE).cloned().unwrap_or_default();
             let size = |key: &str| kept.get(key).and_then(Value::as_u64).filter(|v| (1..=300_000).contains(v)).and_then(|v| i64::try_from(v).ok());
             let enlarge = kept.get("dontEnlarge").and_then(Value::as_bool).unwrap_or(false);
+            // The rows stand in a framed Constrain Within group, "pixels" after each size, as in the reference
+            // application (#13851); OK and Cancel stand on the right (`open_form_label`).
+            let pixels = || Label::from(tl!("pixels"));
             plain(vec![
-                Param::new("width", tl!("Width"), ParamKind::int(Some(1), Some(300_000), size("width").unwrap_or(i64::from(w)))).not_remembered(),
-                Param::new("height", tl!("Height"), ParamKind::int(Some(1), Some(300_000), size("height").unwrap_or(i64::from(h)))).not_remembered(),
+                Param::framed(tl!("Constrain Within")),
+                Param::new("width", tl!("Width"), ParamKind::int(Some(1), Some(300_000), size("width").unwrap_or(i64::from(w))))
+                    .unit_label(pixels())
+                    .not_remembered(),
+                Param::new("height", tl!("Height"), ParamKind::int(Some(1), Some(300_000), size("height").unwrap_or(i64::from(h))))
+                    .unit_label(pixels())
+                    .not_remembered(),
                 Param::new("dontEnlarge", tl!("Don't Enlarge"), ParamKind::bool(enlarge)).not_remembered(),
             ])
         }
