@@ -165,7 +165,7 @@ fn hdr_merge_from_synthetic_exposures() {
         })));
         s.add_document(d, None);
     }
-    let r = s.execute("file.automate.mergeToHdrPro", json!({"useOpenDocuments": true})).unwrap();
+    let r = s.execute("file.automate.mergeToHdrPro", json!({"useOpenDocuments": true, "mode": "32"})).unwrap();
     assert_eq!(r["exposureSource"], "exif");
     let ev: Vec<f64> = r["ev"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
     assert!((ev[1] - 2.0).abs() < 1e-6 && (ev[2] - 4.0).abs() < 1e-6, "{ev:?}");

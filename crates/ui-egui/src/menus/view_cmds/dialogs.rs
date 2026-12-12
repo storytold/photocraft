@@ -88,9 +88,10 @@ fn open_form_label(app: &mut PhotocraftApp, id: &str, title: Label, params: Vec<
     }
     crate::dialogs::params::open_param(app, id, fields, fixed, move |fields: &mut DialogFields| {
         derive(&key, fields);
+        let rows = rows_for_fields(&key, &params, fields);
         // Data Sets export starts without a destination, so Enter must not write into the working directory.
         let ready = key != DATA_SETS || fields.text("dir").is_some_and(|dir| !dir.trim().is_empty());
-        let dialog = ParamDialog::command(key.clone(), title.clone(), params.clone()).ok_enabled(ready).values(Bind::bound(fields));
+        let dialog = ParamDialog::command(key.clone(), title.clone(), rows).ok_enabled(ready).values(Bind::bound(fields));
         if image_processor {
             image_processor_ui::settings_footer(dialog)
         } else if calculations {
@@ -121,6 +122,24 @@ fn derive(id: &str, fields: &mut DialogFields) {
     if id == crate::dialogs::calculations_ui::COMMAND {
         apply_image_mask_derive(fields);
     }
+    if id == "file.automate.mergeToHdrPro" && fields.text("method") == Some("exposureGamma") && fields.number("gamma").is_some_and(|gamma| gamma > 9.0) {
+        fields.set("gamma", FieldValue::Number(9.0));
+    }
+}
+
+/// Adjusts rows whose bounds follow another value in `fields` before each pass, OK and automation write.
+pub(super) fn rows_for_fields(id: &str, params: &[Param], fields: &DialogFields) -> Vec<Param> {
+    let mut rows = params.to_vec();
+    if id == "file.automate.mergeToHdrPro" {
+        // Gamma reaches 9.99 in Local Adaptation and 9 in Exposure and Gamma, where the engine clamps it (#14016).
+        let max = if fields.text("method") == Some("exposureGamma") { 9.0 } else { 9.99 };
+        for row in &mut rows {
+            if row.key == "gamma" {
+                *row = row.clone().bounds(Some(0.01), Some(max));
+            }
+        }
+    }
+    rows
 }
 
 /// Choice options from `(id, label)` pairs whose labels are `tl!` literals at the call site.
@@ -604,24 +623,34 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
             Param::new("useOpenDocuments", tl!("Use Open Documents"), ParamKind::bool(false)),
             Param::new("align", tl!("Attempt to Automatically Align Source Images"), ParamKind::bool(true)),
             Param::new("removeGhosts", tl!("Remove Ghosts"), ParamKind::bool(false)),
-            choice("mode", tl!("Mode"), opts(&[("32", tl!("32 Bit")), ("16", tl!("16 Bit")), ("8", tl!("8 Bit"))]), "32"),
+            choice("mode", tl!("Mode"), opts(&[("32", tl!("32 Bit")), ("16", tl!("16 Bit")), ("8", tl!("8 Bit"))]), "16"),
             choice(
                 "method",
                 tl!("Method"),
                 opts(&[
                     ("localAdaptation", tl!("Local Adaptation")),
+                    ("equalizeHistogram", tl!("Equalize Histogram")),
                     ("exposureGamma", tl!("Exposure and Gamma")),
                     ("highlightCompression", tl!("Highlight Compression")),
-                    ("equalizeHistogram", tl!("Equalize Histogram")),
                 ]),
                 "localAdaptation",
-            ),
-            Param::new("radius", tl!("Radius"), ParamKind::number(Some(0.0), None, 7.0, 0.5, 1)),
-            Param::new("strength", tl!("Strength"), ParamKind::number(Some(0.0), None, 0.52, 0.01, 2)),
-            Param::new("gamma", tl!("Gamma"), ParamKind::number(Some(0.0), None, 1.0, 0.01, 2)),
-            Param::new("exposure", tl!("Exposure"), ParamKind::number(None, None, 0.0, 0.1, 2)),
-            Param::new("detail", tl!("Detail"), ParamKind::number(None, None, 30.0, 1.0, 0)),
-            Param::new("saturation", tl!("Saturation"), ParamKind::number(None, None, 20.0, 1.0, 0)),
+            )
+            .enabled_when_in("mode", ["16", "8"]),
+            Param::new("radius", tl!("Radius"), ParamKind::number(Some(1.0), Some(500.0), 6.0, 1.0, 0)),
+            Param::new("strength", tl!("Strength"), ParamKind::number(Some(0.1), Some(4.0), 0.53, 0.01, 2)),
+            Param::new("gamma", tl!("Gamma"), ParamKind::number(Some(0.01), Some(9.99), 1.0, 0.01, 2)),
+            Param::new("exposure", tl!("Exposure"), ParamKind::number(Some(-5.0), Some(5.0), 0.0, 0.1, 2)),
+            Param::new("detail", tl!("Detail"), ParamKind::number(Some(-100.0), Some(300.0), 30.0, 1.0, 0)),
+            Param::new("shadow", tl!("Shadow"), ParamKind::number(Some(-100.0), Some(100.0), 0.0, 1.0, 0))
+                .enabled_when_in("mode", ["16", "8"])
+                .enabled_when("method", "localAdaptation"),
+            Param::new("highlight", tl!("Highlight"), ParamKind::number(Some(-100.0), Some(100.0), 0.0, 1.0, 0))
+                .enabled_when_in("mode", ["16", "8"])
+                .enabled_when("method", "localAdaptation"),
+            Param::new("vibrance", tl!("Vibrance"), ParamKind::number(Some(-100.0), Some(100.0), 0.0, 1.0, 0))
+                .enabled_when_in("mode", ["16", "8"])
+                .enabled_when("method", "localAdaptation"),
+            Param::new("saturation", tl!("Saturation"), ParamKind::number(Some(-100.0), Some(100.0), 20.0, 1.0, 0)),
         ]),
         crate::dialogs::lens_batch_ui::COMMAND => plain(crate::dialogs::lens_batch_ui::rows(dir.clone())),
         "file.scripts.imageProcessor" => plain(vec![
@@ -2365,6 +2394,9 @@ mod calculations_blending_list_tests;
 #[cfg(test)]
 #[path = "calculations_channel_list_tests.rs"]
 mod calculations_channel_list_tests;
+#[cfg(test)]
+#[path = "merge_hdr_local_controls_tests.rs"]
+mod merge_hdr_local_controls_tests;
 
 #[cfg(test)]
 #[path = "../../export_data_sets_folder_tests.rs"]
