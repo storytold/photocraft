@@ -1006,58 +1006,7 @@ impl PresetStore {
         // written yet still points to one of its tips: deleting that tip would lose its only copy.
         // A file whose presets moved to a group that failed to save (a renamed built-in group,
         // #17654) is kept with its tips, and the next sync tries again.
-        let mut kept = HashSet::new();
-        let mut pending_tips = HashSet::new();
-        if full {
-            kept.extend(presets.iter().filter(|p| !p.builtin).map(|p| p.name.to_ascii_lowercase()));
-            for (k, (_, idx)) in order.iter().enumerate() {
-                let written = self
-                    .groups
-                    .get(&files[k])
-                    .is_some_and(|s| !s.stale && s.presets.len() == idx.len() && s.presets.iter().zip(idx).all(|(a, &i)| presets.get(i) == Some(a)));
-                if written {
-                    continue;
-                }
-                for p in idx.iter().filter_map(|&i| presets.get(i)) {
-                    for bm in bitmaps(&p.brush).into_iter().flatten() {
-                        if let Bitmap::Stored(r) = bm {
-                            pending_tips.insert(r.key.clone());
-                        }
-                    }
-                }
-            }
-        }
-        if full {
-            for (k, (group, idx)) in order.iter().enumerate() {
-                let file = &files[k];
-                let safe = self.groups.get(file).is_some_and(|old| {
-                    if old.stale || idx.len() >= old.presets.len() || old.tips.iter().any(|t| pending_tips.contains(t)) {
-                        return false;
-                    }
-                    let mut retained = idx.iter().peekable();
-                    for preset in &old.presets {
-                        if retained.peek().is_some_and(|&&i| &presets[i] == preset) {
-                            retained.next();
-                        } else if kept.contains(&preset.name.to_ascii_lowercase()) {
-                            // A preset with this name still exists. It may have been moved or
-                            // changed, so keep the old group until the new copy is saved.
-                            return false;
-                        }
-                    }
-                    retained.peek().is_none()
-                });
-                if !safe {
-                    continue;
-                }
-                let mut items: Vec<_> = std::sync::Arc::make_mut(presets).iter_mut().filter(|p| !p.builtin && p.group == *group).collect();
-                if let Err(e) = self.write_group(file, group, &mut items) {
-                    let message = format!("Couldn't save brush presets `{group}`: {e}");
-                    if self.sync_warned.insert(message.clone()) {
-                        self.warnings.push(message);
-                    }
-                }
-            }
-        }
+        let (kept, pending_tips) = if full { self.recover_full_store(presets, &order, &files) } else { (HashSet::new(), HashSet::new()) };
         let gone: Vec<String> = self
             .groups
             .iter()
@@ -1134,6 +1083,81 @@ impl PresetStore {
         self.backend.write(&tip_file(h), &bytes)?;
         self.tips.insert(h.to_string(), bytes.len() as u64);
         Ok(())
+    }
+
+    fn pending_full_store_tips(&self, presets: &[BrushPreset], order: &[(String, Vec<usize>)], files: &[String]) -> HashSet<String> {
+        let mut pending_tips = HashSet::new();
+        for (k, (_, idx)) in order.iter().enumerate() {
+            let written = self
+                .groups
+                .get(&files[k])
+                .is_some_and(|s| !s.stale && s.presets.len() == idx.len() && s.presets.iter().zip(idx).all(|(a, &i)| presets.get(i) == Some(a)));
+            if written {
+                continue;
+            }
+            for p in idx.iter().filter_map(|&i| presets.get(i)) {
+                for bm in bitmaps(&p.brush).into_iter().flatten() {
+                    if let Bitmap::Stored(r) = bm {
+                        pending_tips.insert(r.key.clone());
+                    }
+                }
+            }
+        }
+        pending_tips
+    }
+
+    /// Reclaim space only from deletion-only groups; return names and tips still needed by unwritten groups.
+    fn recover_full_store(
+        &mut self,
+        presets: &mut Arc<Vec<BrushPreset>>,
+        order: &[(String, Vec<usize>)],
+        files: &[String],
+    ) -> (HashSet<String>, HashSet<String>) {
+        let kept = presets.iter().filter(|p| !p.builtin).map(|p| p.name.to_ascii_lowercase()).collect::<HashSet<_>>();
+        let pending_tips = self.pending_full_store_tips(presets, order, files);
+        for (k, (group, idx)) in order.iter().enumerate() {
+            let file = &files[k];
+            let safe = self.groups.get(file).is_some_and(|old| {
+                if old.stale || idx.len() >= old.presets.len() {
+                    return false;
+                }
+                let mut retained = idx.iter().peekable();
+                for preset in &old.presets {
+                    if retained.peek().is_some_and(|&&i| &presets[i] == preset) {
+                        retained.next();
+                    } else if kept.contains(&preset.name.to_ascii_lowercase()) {
+                        // A preset with this name still exists. It may have been moved or
+                        // changed, so keep the old group until the new copy is saved.
+                        return false;
+                    }
+                }
+                if retained.peek().is_some() {
+                    return false;
+                }
+                // A pending tip still referenced by this replacement stays on disk.
+                let retained_tips: HashSet<&str> = idx
+                    .iter()
+                    .filter_map(|&i| presets.get(i))
+                    .flat_map(|p| bitmaps(&p.brush).into_iter().flatten())
+                    .filter_map(|bitmap| match bitmap {
+                        Bitmap::Stored(tip) => Some(tip.key.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                !old.tips.iter().any(|tip| pending_tips.contains(tip) && !retained_tips.contains(tip.as_str()))
+            });
+            if !safe {
+                continue;
+            }
+            let mut items: Vec<_> = std::sync::Arc::make_mut(presets).iter_mut().filter(|p| !p.builtin && p.group == *group).collect();
+            if let Err(e) = self.write_group(file, group, &mut items) {
+                let message = format!("Couldn't save brush presets `{group}`: {e}");
+                if self.sync_warned.insert(message.clone()) {
+                    self.warnings.push(message);
+                }
+            }
+        }
+        (kept, pending_tips)
     }
 
     /// Write a group file (and any tip or preview file it needs that isn't on disk yet). Once it
