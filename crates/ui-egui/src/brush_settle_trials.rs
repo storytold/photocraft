@@ -8,13 +8,17 @@ use egui_kittest::Harness;
 use serde_json::json;
 
 use crate::PhotocraftApp;
+use crate::chrome_settle_trials::{ShellSlot, slot_runs};
 use crate::state::Tool;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
-/// How the memoized view whose props type is named `props` took part in the last pass.
+/// How the memoized view whose props type is named `props` took part in the last pass. A view inside the options bar is
+/// not decided when the shell's options slot replays: it replays with it.
 fn run_of(h: &H, props: &str) -> Option<MemoRun> {
-    last_pass_memo_runs(&h.ctx).into_iter().find(|(name, _, _)| name.contains(props)).map(|(_, _, run)| run)
+    let runs = last_pass_memo_runs(&h.ctx);
+    let own = runs.iter().find(|(name, _, _)| name.contains(props)).map(|(_, _, run)| *run);
+    own.or_else(|| (slot_runs(&runs, ShellSlot::Options) == (0, 1)).then_some(MemoRun::Replayed))
 }
 
 #[test]

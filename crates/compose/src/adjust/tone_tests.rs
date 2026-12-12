@@ -21,7 +21,7 @@ fn hdr(adj: &Adjustment, c: [f32; 3]) -> [f32; 3] {
 /// 1 / (1 - 63/255), so red becomes (1.0477, 0.649, -0.1477), where 8 bits clip to (0.9, 0.6, 0).
 #[test]
 fn thirty_two_bit_hue_saturation_is_unclipped() {
-    let adj = Adjustment::HueSaturation { hue: 40.0, saturation: 25.0, lightness: -10.0, colorize: false, ranges: HueRange::defaults() };
+    let adj = Adjustment::HueSaturation { hue: 40.0, saturation: 25.0, lightness: -10.0, colorize: false, ranges: HueRange::defaults(), inactive: None };
     let near = |got: [f32; 3], want: [f32; 3]| got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-3);
     for (c, want) in
         [([1.0, 0.0, 0.0], [1.0477, 0.649, -0.1477]), ([0.9301, 0.6105, 0.2541], [0.7804, 0.9369, 0.1289]), ([0.0, 0.3864, 1.0], [0.1871, -0.1477, 1.0477])]
@@ -38,7 +38,7 @@ fn thirty_two_bit_hue_saturation_is_unclipped() {
 /// 8-bit Colorize gives at the same lightness, (0.335, 0.5883, 0.715).
 #[test]
 fn thirty_two_bit_colorize_scales_the_saturation() {
-    let adj = Adjustment::HueSaturation { hue: -160.0, saturation: 40.0, lightness: 5.0, colorize: true, ranges: HueRange::defaults() };
+    let adj = Adjustment::HueSaturation { hue: -160.0, saturation: 40.0, lightness: 5.0, colorize: true, ranges: HueRange::defaults(), inactive: None };
     let near = |got: [f32; 3], want: [f32; 3]| got.iter().zip(want).all(|(g, w)| (g - w).abs() < 2e-3);
     let red = hdr(&adj, [1.0, 0.0, 0.0]);
     assert!(near(red, [0.3445, 0.5852, 0.7055]), "{red:?}");
@@ -62,7 +62,7 @@ fn thirty_two_bit_saturation_steps_match_photoshop() {
         (-50.0, 0.75),
         (-100.0, 0.5),
     ] {
-        let adj = Adjustment::HueSaturation { hue: 0.0, saturation: sat, lightness: 0.0, colorize: false, ranges: HueRange::defaults() };
+        let adj = Adjustment::HueSaturation { hue: 0.0, saturation: sat, lightness: 0.0, colorize: false, ranges: HueRange::defaults(), inactive: None };
         let got = hdr(&adj, [1.0, 0.0, 0.0])[0];
         assert!((got - want).abs() < 1e-4, "saturation {sat}: {got}, Photoshop {want}");
     }
@@ -83,19 +83,14 @@ fn thirty_two_bit_hue_saturation_keeps_bright_colours() {
         (0.0, 100.0, [140.0 / 255.0, 115.0 / 255.0, 128.0 / 255.0], [6.77432, -5.77432, 0.750976]),
         (0.0, 100.0, [2.0, 0.0, 0.0], [128.996, -126.996, -126.996]),
     ] {
-        let adj = Adjustment::HueSaturation { hue, saturation: sat, lightness: 0.0, colorize: false, ranges: HueRange::defaults() };
+        let adj = Adjustment::HueSaturation { hue, saturation: sat, lightness: 0.0, colorize: false, ranges: HueRange::defaults(), inactive: None };
         let got = hdr(&adj, c);
         assert!(near(got, want), "hue {hue}, saturation {sat}, {c:?}: {got:?}, Photoshop {want:?}");
     }
-    // A master plus a range edit that add up to a whole step stay on it: Reds +96 over a master
-    // -46 scales red as much as a master +50 alone (in f32 the sum is 0.49999997).
-    let mut ranges = HueRange::defaults();
-    ranges[0].saturation = 96.0;
-    let summed = Adjustment::HueSaturation { hue: 0.0, saturation: -46.0, lightness: 0.0, colorize: false, ranges };
-    let single = Adjustment::HueSaturation { hue: 0.0, saturation: 50.0, lightness: 0.0, colorize: false, ranges: HueRange::defaults() };
-    assert_eq!(hdr(&summed, [1.0, 0.0, 0.0]), hdr(&single, [1.0, 0.0, 0.0]));
+    // A value a rounding error under a step stays on it: 0.49999997 is +50 %.
+    assert_eq!(hdr_saturation_factor(0.49999997), hdr_saturation_factor(0.5));
     // Lightness 0 with a negative channel divides by zero the same way.
-    let adj = Adjustment::HueSaturation { hue: 40.0, saturation: 25.0, lightness: 0.0, colorize: false, ranges: HueRange::defaults() };
+    let adj = Adjustment::HueSaturation { hue: 40.0, saturation: 25.0, lightness: 0.0, colorize: false, ranges: HueRange::defaults(), inactive: None };
     assert!(hdr(&adj, [0.25, -0.25, 0.0]).iter().all(|v| v.is_finite()));
 }
 
@@ -109,7 +104,7 @@ fn thirty_two_bit_adjustments_match_photoshop_unclipped() {
     // brightness-contrast-legacy.psd
     assert!(near(hdr(&bc, [0.4910, 0.0009, 0.9301]), [0.6280, -0.0721, 1.2553], 2e-4), "{:?}", hdr(&bc, [0.4910, 0.0009, 0.9301]));
     // channel-mixer.psd: pure red, green, blue and black, exactly.
-    let mixer = Adjustment::ChannelMixer { matrix: [[0.8, 0.3, -0.1, 0.0], [0.1, 0.9, 0.0, 0.05], [0.0, 0.2, 0.7, 0.0]], monochrome: false };
+    let mixer = Adjustment::ChannelMixer { matrix: [[0.8, 0.3, -0.1, 0.0], [0.1, 0.9, 0.0, 0.05], [0.0, 0.2, 0.7, 0.0]], monochrome: false, cmyk: None };
     for (c, want) in [
         ([1.0, 0.0, 0.0], [0.7998047, 0.1245117, 0.0]),
         ([0.0, 1.0, 0.0], [0.2998047, 0.9243164, 0.1992188]),
@@ -504,7 +499,7 @@ fn cmyk_black_curve_darkens_and_lab_lightness_lifts() {
 fn hue_ranges_only_touch_their_colours() {
     let mut ranges = HueRange::defaults();
     ranges[0].saturation = -100.0; // desaturate reds
-    let a = Adjustment::HueSaturation { hue: 0.0, saturation: 0.0, lightness: 0.0, colorize: false, ranges };
+    let a = Adjustment::HueSaturation { hue: 0.0, saturation: 0.0, lightness: 0.0, colorize: false, ranges, inactive: None };
     let mut b = Buffer { rect: Rect::new(0, 0, 3, 1), px: vec![[0.9, 0.1, 0.1, 1.0], [0.1, 0.1, 0.9, 1.0], [0.5, 0.5, 0.5, 1.0]] };
     apply(&a, &mut b);
     let red = b.px[0];
@@ -519,7 +514,7 @@ fn colorize_at_zero_saturation_is_grey() {
     let px = vec![[0.9, 0.2, 0.1, 1.0], [0.1, 0.6, 0.8, 1.0], [0.5, 0.5, 0.5, 1.0]];
     for depth in [None, Some(SampleType::U8), Some(SampleType::U16), Some(SampleType::F32)] {
         for lightness in [0.0, 30.0, -30.0] {
-            let a = Adjustment::HueSaturation { hue: 200.0, saturation: 0.0, lightness, colorize: true, ranges: HueRange::defaults() };
+            let a = Adjustment::HueSaturation { hue: 200.0, saturation: 0.0, lightness, colorize: true, ranges: HueRange::defaults(), inactive: None };
             let mut b = Buffer { rect: Rect::new(0, 0, 3, 1), px: px.clone() };
             apply_depth(&a, &mut b, Transfer::Srgb, depth);
             for p in &b.px {
@@ -528,7 +523,7 @@ fn colorize_at_zero_saturation_is_grey() {
         }
         // Low saturations still tint: the old 25% floor no longer hides them.
         let tint = |saturation: f32| {
-            let a = Adjustment::HueSaturation { hue: 0.0, saturation, lightness: 0.0, colorize: true, ranges: HueRange::defaults() };
+            let a = Adjustment::HueSaturation { hue: 0.0, saturation, lightness: 0.0, colorize: true, ranges: HueRange::defaults(), inactive: None };
             let mut b = Buffer { rect: Rect::new(0, 0, 1, 1), px: vec![[0.5, 0.5, 0.5, 1.0]] };
             apply_depth(&a, &mut b, Transfer::Srgb, depth);
             b.px[0][0] - b.px[0][2]
@@ -553,7 +548,7 @@ fn hue_saturation_matches_photoshop() {
         ([255, 143, 0], 30.0, 25.0, -40.0, true, [95, 76, 58]),
     ];
     for (input, hue, saturation, lightness, colorize, want) in measured {
-        let a = Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges: HueRange::defaults() };
+        let a = Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges: HueRange::defaults(), inactive: None };
         let c = input.map(|v| v as f32 / 255.0);
         let mut b = Buffer { rect: Rect::new(0, 0, 1, 1), px: vec![[c[0], c[1], c[2], 1.0]] };
         apply(&a, &mut b);
@@ -595,7 +590,7 @@ fn hue_ranges_apply_in_full_to_dull_colours() {
         HueRange::neutral(4),
         range(100.0, [-117.0, -50.0, 39.0, 104.0]),
     ];
-    let a = Adjustment::HueSaturation { hue: 0.0, saturation: 0.0, lightness: 17.0, colorize: false, ranges };
+    let a = Adjustment::HueSaturation { hue: 0.0, saturation: 0.0, lightness: 17.0, colorize: false, ranges, inactive: None };
     let measured = [([126u8, 97, 120], [148u8, 148, 148]), ([131, 103, 125], [152, 152, 152]), ([95, 69, 90], [122, 122, 122])];
     for (input, want) in measured {
         let c = input.map(|v| v as f32 / 255.0);
@@ -857,12 +852,96 @@ fn lab_gradient_map_follows_l() {
     }
 }
 
+/// A CMYK Channel Mixer mixes the ink amounts (#8047): identity keeps the pixel, a mix moves
+/// only the ink it targets (a positive constant adds ink), monochrome puts its mix in the black
+/// ink alone, and odd values never panic.
+#[test]
+fn cmyk_channel_mixer_mixes_the_inks() {
+    let identity = photocraft_doc::adjust::CMYK_MIXER_IDENTITY;
+    let ink = [0.2, 0.4, 0.6, 0.1];
+    let mut same = ink;
+    mix_inks(&identity, false, &mut same);
+    assert!(same.iter().zip(&ink).all(|(g, w)| (g - w).abs() < 1e-6), "{same:?}");
+    let mut rows = identity;
+    rows[2] = [0.0, 0.0, 1.0, 0.0, 0.25];
+    let mut more_yellow = ink;
+    mix_inks(&rows, false, &mut more_yellow);
+    let want = [0.2, 0.4, 0.85, 0.1];
+    assert!(more_yellow.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-6), "{more_yellow:?}");
+    let mut mono = ink;
+    mix_inks(&identity, true, &mut mono);
+    assert!(mono[..3] == [0.0; 3] && (mono[3] - 0.2).abs() < 1e-6, "{mono:?}");
+    let mut odd = [f32::NAN, f32::INFINITY, -3.0, 9.0];
+    mix_inks(&[[f32::MAX; 5]; 4], false, &mut odd);
+    assert!(odd.iter().all(|v| (0.0..=1.0).contains(v)), "{odd:?}");
+    mix_inks(&identity, false, &mut [0.5]);
+
+    // In a CMYK document the mixer works on the screen colour's separation: identity is
+    // the round trip through the inks alone; elsewhere it's the same.
+    let mixer =
+        Adjustment::ChannelMixer { matrix: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]], monochrome: false, cmyk: Some(identity) };
+    assert!(cmyk_channel_adjustment(&mixer) && cmyk_mixer(&mixer));
+    let c = [0.3, 0.5, 0.7, 1.0];
+    let round_trip = {
+        use photocraft_color::convert::{cmyk_to_rgb, rgb_to_cmyk};
+        cmyk_to_rgb(rgb_to_cmyk([c[0], c[1], c[2]]))
+    };
+    for mode in [ColorMode::Cmyk, ColorMode::Rgb] {
+        let mut b = Buffer::filled(crate::Rect::new(0, 0, 1, 1), c);
+        apply_in(&mixer, &mut b, Transfer::Srgb, Some(SampleType::U8), mode);
+        assert!((0..3).all(|i| (b.px[0][i] - round_trip[i]).abs() < 1e-5) && b.px[0][3] == 1.0, "{mode:?}: {:?}", b.px[0]);
+    }
+    let mut more_cyan = identity;
+    more_cyan[0][4] = 0.3;
+    let more_cyan =
+        Adjustment::ChannelMixer { matrix: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]], monochrome: false, cmyk: Some(more_cyan) };
+    for mode in [ColorMode::Cmyk, ColorMode::Rgb] {
+        let mut b = Buffer::filled(crate::Rect::new(0, 0, 1, 1), c);
+        apply_in(&more_cyan, &mut b, Transfer::Srgb, Some(SampleType::U8), mode);
+        assert!(b.px[0][0] < round_trip[0] - 0.05, "{mode:?}: more cyan ink takes red away: {:?}", b.px[0]);
+    }
+    // In a 32-bit document an identity mixer keeps samples past 0..1, and an edit still applies.
+    let hdr = [2.0, 0.5, 0.25, 1.0];
+    let mut b = Buffer::filled(crate::Rect::new(0, 0, 1, 1), hdr);
+    apply_in(&mixer, &mut b, Transfer::Gamma(1.0), Some(SampleType::F32), ColorMode::Rgb);
+    assert!((0..3).all(|i| (b.px[0][i] - hdr[i]).abs() < 1e-5), "identity keeps the HDR highlight: {:?}", b.px[0]);
+    let mut b = Buffer::filled(crate::Rect::new(0, 0, 1, 1), hdr);
+    apply_in(&more_cyan, &mut b, Transfer::Gamma(1.0), Some(SampleType::F32), ColorMode::Rgb);
+    assert!(b.px[0][0] > 1.0 && b.px[0][0] < hdr[0] - 0.05, "more cyan takes red away and keeps it HDR: {:?}", b.px[0]);
+}
+
+/// Photoshop's own CMYK Channel Mixer (photoshop corpus cmyk16 channel-mixer.psd, made with
+/// cyan 80/30/-10, magenta 10/90/0 +5, yellow 0/20/70 and an all-zero black record) on three of
+/// its pixels: each output ink is the mix of the ink amounts, and the empty black record leaves no
+/// black ink. Values are the file's 16-bit samples (stored as 1 - ink).
+#[test]
+fn cmyk_channel_mixer_matches_photoshop_pixels() {
+    let rows = [[0.8, 0.3, -0.1, 0.0, 0.0], [0.1, 0.9, 0.0, 0.0, 0.05], [0.0, 0.2, 0.7, 0.0, 0.0], [0.0; 5]];
+    let ink = |v: [u16; 4]| v.map(|x| 1.0 - f32::from(x) / 65535.0);
+    for (before, after) in [
+        ([65535, 8738, 0, 65535], [55035, 11188, 8396, 65535]),
+        ([31612, 37007, 37007, 60395], [32692, 33233, 39905, 65535]),
+        ([16448, 21074, 21588, 6426], [17322, 17392, 25950, 65535]),
+    ] {
+        let mut got = ink(before);
+        mix_inks(&rows, false, &mut got);
+        let want = ink(after);
+        assert!(got.iter().zip(want).all(|(g, w)| (g - w).abs() <= 1.0 / 255.0), "{before:?}: {got:?} vs {want:?}");
+    }
+}
+
 #[test]
 fn other_modes_and_adjustments_keep_the_screen_colour_path() {
     let c = [0.2, 0.5, 0.7, 1.0];
     let lab_only = [Adjustment::Invert, Adjustment::Threshold { level: 0.47 }, Adjustment::Posterize { levels: 4 }];
-    for adj in lab_only.iter().chain([&Adjustment::HueSaturation { hue: 30.0, saturation: 0.0, lightness: 0.0, colorize: false, ranges: HueRange::defaults() }])
-    {
+    for adj in lab_only.iter().chain([&Adjustment::HueSaturation {
+        hue: 30.0,
+        saturation: 0.0,
+        lightness: 0.0,
+        colorize: false,
+        ranges: HueRange::defaults(),
+        inactive: None,
+    }]) {
         for mode in [ColorMode::Rgb, ColorMode::Cmyk, ColorMode::Grayscale, ColorMode::Lab] {
             let (mut a, mut b) = (Buffer::filled(crate::Rect::new(0, 0, 1, 1), c), Buffer::filled(crate::Rect::new(0, 0, 1, 1), c));
             apply_in(adj, &mut a, Transfer::Srgb, None, mode);

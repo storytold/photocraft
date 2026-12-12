@@ -26,7 +26,8 @@ impl<'a> SnapshotThumbs<'a> {
 impl ThumbSource<u64> for SnapshotThumbs<'_> {
     fn revision(&self, key: &u64, _request: &ThumbRequest) -> Revision {
         let shown = self.snapshots.iter().find(|s| s.id == *key).map(|s| std::sync::Arc::as_ptr(&s.doc) as usize);
-        Revision::of(&(self.doc.0, *key, shown))
+        // A snapshot's tiles can fail to read and recover without a new `Arc` (`crate::scratch_reads`).
+        Revision::of(&(self.doc.0, *key, shown, crate::scratch_reads::generation()))
     }
 
     fn render(&self, key: &u64, request: &ThumbRequest) -> ThumbRender {
@@ -36,20 +37,41 @@ impl ThumbSource<u64> for SnapshotThumbs<'_> {
     }
 }
 
-/// The document area a layer thumbnail frames: the canvas, or with `clip` the layer's pixels on
-/// it (the canvas again when it has none there, so an empty layer still shows the page shape).
-pub(crate) fn layer_thumb_frame(layer: &photocraft_doc::Layer, canvas: photocraft_geom::Rect, clip: bool) -> photocraft_geom::Rect {
+/// What the bounds cache keys `surface`'s bounds by: its generation and the scratch read-error generation, as a tile
+/// that fails to read scans as empty and moves neither (`crate::scratch_reads`).
+pub(crate) fn bounds_revision(surface: &photocraft_raster::Surface) -> u64 {
+    crate::scratch_reads::with(surface.generation())
+}
+
+/// The document area the thumbnails of layer `layer` show: the board of the artboard it is in, so a
+/// layer inside an artboard shows only the part inside it at the board's shape (#20362), else the canvas.
+pub(crate) fn layer_thumb_area(doc: &Document, layer: photocraft_doc::LayerId) -> photocraft_geom::Rect {
+    let board = doc.artboard_of(layer).and_then(|id| doc.layer(id)).and_then(photocraft_doc::Layer::artboard).map(|board| board.rect);
+    board.filter(|rect| !rect.is_empty()).unwrap_or_else(|| doc.bounds())
+}
+
+/// The document area a layer thumbnail frames: `area` ([`layer_thumb_area`]), or with `clip` the
+/// layer's pixels in it (`area` again when it has none there, so an empty layer still shows the
+/// page shape).
+pub(crate) fn layer_thumb_frame(layer: &photocraft_doc::Layer, area: photocraft_geom::Rect, clip: bool) -> photocraft_geom::Rect {
     if !clip {
-        return canvas;
+        return area;
     }
-    let bounds = layer.surface().map_or(photocraft_geom::Rect::EMPTY, photocraft_compose::bounds::content_bounds).intersect(&canvas);
-    if bounds.is_empty() { canvas } else { bounds }
+    let bounds = layer.surface().map_or(photocraft_geom::Rect::EMPTY, photocraft_compose::bounds::content_bounds).intersect(&area);
+    if bounds.is_empty() { area } else { bounds }
+}
+
+/// The shape of a thumbnail picture of document area `frame`, which the Layers panel fits into its
+/// thumbnail box (#20343, #20344).
+pub(crate) fn thumb_aspect_of(frame: photocraft_geom::Rect) -> craft::ui::list::ThumbAspect {
+    craft::ui::list::ThumbAspect::of_size(frame.width().max(1) as f32, frame.height().max(1) as f32)
 }
 
 impl PhotocraftApp {
-    /// Cached `Surface::content_bounds` keyed by an id and the surface's generation.
+    /// Cached `Surface::content_bounds` keyed by an id and the surface's generation with the scratch read-error
+    /// generation ([`bounds_revision`]).
     pub fn cached_bounds(&mut self, key: u64, surface: &photocraft_raster::Surface) -> photocraft_geom::Rect {
-        let rev = surface.generation();
+        let rev = bounds_revision(surface);
         if let Some((r, b)) = self.bounds_cache.get(&key)
             && *r == rev
         {
@@ -67,7 +89,7 @@ impl PhotocraftApp {
     /// hasn't changed since, else a scan (not cached).
     pub fn known_bounds(&self, key: u64, surface: &photocraft_raster::Surface) -> photocraft_geom::Rect {
         match self.bounds_cache.get(&key) {
-            Some((r, b)) if *r == surface.generation() => *b,
+            Some((r, b)) if *r == bounds_revision(surface) => *b,
             _ => surface.content_bounds(),
         }
     }
@@ -79,7 +101,7 @@ impl PhotocraftApp {
         match &layer.content {
             photocraft_doc::LayerContent::Shape(sh) if sh.has_soft_mask() => {
                 // Cached per rendering, like the pixel bounds: the frame renders strips of the shape.
-                let (key, rev) = (layer.id.0 | 1 << 63, surface.generation());
+                let (key, rev) = (layer.id.0 | 1 << 63, bounds_revision(surface));
                 if let Some((r, b)) = self.bounds_cache.get(&key)
                     && *r == rev
                 {
@@ -176,10 +198,13 @@ impl ThumbSource<Row> for ChannelThumbs<'_> {
     fn revision(&self, key: &Row, _request: &ThumbRequest) -> Revision {
         let doc = &self.st.doc;
         let size = (doc.size.width, doc.size.height);
+        // A tile that fails to read and recovers moves neither the document's revision nor its surface's generation
+        // (`crate::scratch_reads`).
+        let scratch = crate::scratch_reads::generation();
         match key {
-            Row::Composite | Row::Color(_) => Revision::of(&(doc.id.0, self.st.pixel_revision, self.show_color, size)),
+            Row::Composite | Row::Color(_) => Revision::of(&(doc.id.0, self.st.pixel_revision, self.show_color, size, scratch)),
             // A channel-list change with empty damage still refreshes these: they follow their own surface.
-            _ => Revision::of(&(doc.id.0, self.st.active_layer, self.surface(key).map(photocraft_raster::Surface::generation), size)),
+            _ => Revision::of(&(doc.id.0, self.st.active_layer, self.surface(key).map(photocraft_raster::Surface::generation), size, scratch)),
         }
     }
 
@@ -215,15 +240,26 @@ impl ThumbSource<Row> for ChannelThumbs<'_> {
             }
             Row::Alpha(_) | Row::QuickMask | Row::LayerMask => {
                 let Some(surface) = self.surface(key) else { return ThumbRender::Blank };
+                // An ink channel of a Multichannel document stores ink density (1 = solid ink). Its
+                // thumbnail reads dark where the ink prints, like a CMYK document's colour rows
+                // (#19851); alpha channels and Quick Mask keep showing their stored value.
+                let ink = matches!(key, Row::Alpha(i) if is_multichannel_ink(doc, *i));
                 frame_image(frame, request.side, |x, y| {
                     let v = surface.sample_channel((x0 + x) as i32, (y0 + y) as i32, 0);
-                    let g = (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                    let shown = if ink { 1.0 - v } else { v };
+                    let g = (shown.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
                     [g, g, g, 255]
                 })
             }
         };
         ThumbRender::Ready(image)
     }
+}
+
+/// Whether `doc.channels[i]` is an ink channel of a Multichannel document (its surface stores ink
+/// density, as the reference's ink thumbnails show it).
+fn is_multichannel_ink(doc: &Document, i: usize) -> bool {
+    doc.mode == photocraft_doc::ColorMode::Multichannel && doc.channels.get(i).is_some_and(|c| c.spot.is_some())
 }
 
 /// The inks of a CMYK document's `w`×`h` channel thumbnails, row by row: the document's own
