@@ -7,6 +7,9 @@ use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{HostedParamDialog, ParamKind};
 use photocraft_engine::actions_cmds::ActionsExt;
 
+#[path = "print_size_whole_ppi_tests.rs"]
+mod print_size_whole_ppi_tests;
+
 fn app_with(n: usize) -> (Box<PhotocraftApp>, egui::Context) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     for i in 0..n {
@@ -274,10 +277,11 @@ fn show_snap_extras_and_screen_modes_are_state() {
     assert_eq!(checked(&app, "view.show.layerEdges"), Some(false));
     menu(&mut app, &ctx, "view.show.layerEdges", json!({})).unwrap();
     assert_eq!(checked(&app, "view.show.layerEdges"), Some(true));
-    // Hiding Extras hides the edges; showing any item turns Extras back on.
+    // Hiding Extras hides the edges; showing any item turns Extras back on. Slices starts
+    // off, so the toggle shows rather than hides (Mesh now starts on, #18535).
     menu(&mut app, &ctx, "view.extras", json!({})).unwrap();
     assert!(!app.ui.view.extras && !app.ui.view.shows(app.ui.view.show.layer_edges));
-    menu(&mut app, &ctx, "view.show.mesh", json!({})).unwrap();
+    menu(&mut app, &ctx, "view.show.slices", json!({})).unwrap();
     assert!(app.ui.view.extras);
     // F cycles the screen modes.
     for want in ["fullScreenWithMenuBar", "fullScreen", "standard"] {
@@ -299,7 +303,10 @@ fn zoom_presets_and_fit_layers() {
     app.run("select.rect", json!({"x": 10, "y": 20, "width": 10, "height": 10})).unwrap();
     app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
     fire(&mut app, &ctx, ViewCommands::FitLayers);
-    assert_eq!(app.ui.views[0].center, [15.0, 25.0]);
+    // The content is centred in the part of the canvas the scroll bars leave: the canvas's centre shows a point right
+    // of and below the content's centre (15, 25) by the same amount.
+    let [dx, dy] = [app.ui.views[0].center[0] - 15.0, app.ui.views[0].center[1] - 25.0];
+    assert!(dx > 0.0 && (dx - dy).abs() < 1e-3, "centred clear of the scroll bars: {:?}", app.ui.views[0].center);
     assert!(app.ui.views[0].zoom > 10.0);
 }
 
@@ -336,7 +343,10 @@ fn arrange_layouts_floating_windows_and_matching() {
     app.ui.views[2].zoom = 3.0;
     app.ui.views[2].center = [1.0, 2.0];
     menu(&mut app, &ctx, "window.arrange.matchAll", json!({})).unwrap();
-    assert!(app.ui.views.iter().all(|v| v.zoom == 3.0 && v.center == [1.0, 2.0]));
+    for (view, width) in app.ui.views.iter().zip([100.0, 110.0, 120.0]) {
+        assert_eq!(view.zoom, 3.0);
+        assert_eq!(view.center, [width / 120.0, 2.0]);
+    }
     menu(&mut app, &ctx, "window.arrange.consolidateAllToTabs", json!({})).unwrap();
     assert!(app.ui.document_windows.floating.is_empty());
     menu(&mut app, &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
@@ -352,7 +362,7 @@ fn arrange_layouts_floating_windows_and_matching() {
 /// below the zoom at which its shorter side is 2 px, even when the source view is lower.
 #[test]
 fn match_zoom_clamps_to_each_documents_zoom_range() {
-    let lowest = craft::behavior::canvas::ZoomLadder::min(craft::behavior::kurbo::Size::new(10.0, 10.0)) as f32;
+    let lowest = craft::behavior::canvas::ZoomScheme::PHOTOSHOP.min(craft::behavior::kurbo::Size::new(10.0, 10.0)) as f32;
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 10, "height": 10})).unwrap();
     app.run("file.new", json!({"width": 2000, "height": 2000})).unwrap();
@@ -428,8 +438,8 @@ fn stylistic_set_checkmark_follows_the_toggle() {
     }
 }
 
-/// Actions of two sets: the Batch form lists both sets and opens on the chosen set's own action,
-/// held as its index in the action list (#13672, owner decision (a)), and runs that action.
+/// Actions of two sets: the Batch form lists every action name and both sets, starts on the selected action's set,
+/// and runs that action.
 #[test]
 fn batch_menu_starts_on_the_selected_actions_set_and_runs_its_action() {
     let (mut app, ctx) = app_with(0);
@@ -445,9 +455,10 @@ fn batch_menu_starts_on_the_selected_actions_set_and_runs_its_action() {
     }
     app.ui.actions.panel.selected = Some(ActionSelection::Action(1));
     let id = open_form(&mut app, &ctx, "file.automate.batch");
+    assert_eq!(choice_ids(&mut app, "file.automate.batch", "action"), ["Retouch", "Turn"]);
     assert_eq!(choice_ids(&mut app, "file.automate.batch", "set"), ["A", "B"]);
     let shown = fields(&app, id);
-    assert_eq!((&shown["action"], &shown["set"]), (&json!(1), &json!("B")), "the chosen set's own action, by its list index");
+    assert_eq!((&shown["action"], &shown["set"]), (&json!("Turn"), &json!("B")));
     set(&mut app, &ctx, id, "input", json!(dir.path().to_string_lossy()));
     set(&mut app, &ctx, id, "output", json!(output.to_string_lossy()));
     confirm(&mut app, &ctx, id).unwrap();
@@ -456,8 +467,7 @@ fn batch_menu_starts_on_the_selected_actions_set_and_runs_its_action() {
     assert_eq!((image.size.width, image.size.height), (1, 2), "set B's action (a rotation) ran");
 }
 
-/// Choosing a different action changes the output - the form submits the action's index in the
-/// list (#13672, owner decision (a)); cancelled or deleted choices write nothing.
+/// Choosing a different action changes the output; cancelled or deleted choices write nothing.
 #[test]
 fn batch_menu_runs_the_action_chosen_in_the_form() {
     let (mut app, ctx) = app_with(0);
@@ -475,8 +485,8 @@ fn batch_menu_runs_the_action_chosen_in_the_form() {
     assert!(!fields(&app, id).as_object().unwrap().contains_key("steps"));
     set(&mut app, &ctx, id, "input", json!(source.to_string_lossy()));
     set(&mut app, &ctx, id, "output", json!(output.to_string_lossy()));
-    set(&mut app, &ctx, id, "action", json!(1));
-    assert_eq!(fields(&app, id)["action"], json!(1), "the second action of the list, by index");
+    set(&mut app, &ctx, id, "action", json!("RotateRGB"));
+    assert_eq!(fields(&app, id)["action"], "RotateRGB");
     confirm(&mut app, &ctx, id).unwrap();
     let written = names_in(&output);
     assert_eq!(written.len(), 1);
@@ -490,14 +500,13 @@ fn batch_menu_runs_the_action_chosen_in_the_form() {
     assert!(!cancelled.exists());
 
     let id = open_form(&mut app, &ctx, "file.automate.batch");
-    set(&mut app, &ctx, id, "action", json!(1));
+    set(&mut app, &ctx, id, "action", json!("RotateRGB"));
     set(&mut app, &ctx, id, "output", json!(cancelled.to_string_lossy()));
     let rotate = app.session.actions().list.actions().iter().position(|action| action.name == "RotateRGB").unwrap();
     app.session.actions_mut().list.delete_action(rotate).unwrap();
-    // The run's refusal reaches the user through the status bar and a notice, as a failed filter's
-    // does; the form named the action by its index, so that is what the command reports.
+    // The run's refusal reaches the user through the status bar and a notice, as a failed filter's does.
     confirm(&mut app, &ctx, id).unwrap();
-    assert!(app.ui.status_error && app.ui.status.contains("no action at index"), "{}", app.ui.status);
+    assert!(app.ui.status_error && app.ui.status.contains("no action named"), "{}", app.ui.status);
     assert!(!cancelled.exists());
 }
 
@@ -627,8 +636,11 @@ fn batch_dialogs_include_all_subfolders() {
         assert_eq!(label_of(&mut app, command, "includeSubfolders"), "Include All Subfolders", "{command}");
         if command == "file.automate.batch" {
             assert_eq!(shown["source"], json!("folder"));
-            assert_eq!(shown["stopOnError"], json!(false));
-            assert_eq!(shown["errorLog"], json!(""));
+            assert_eq!(shown["__batchErrors"], "stop");
+            let sent = crate::filter_dialog::command_params(command, app.framework.dialogs.get_by_id::<HostedParamDialog>(d).unwrap().fields());
+            assert_eq!(sent["stopOnError"], true);
+            assert_eq!(sent["includeNonImages"], false);
+            assert!(sent.get("errorLog").is_none());
         }
         // The folder rows show only for the Folder source.
         set(&mut app, &ctx, d, "source", json!("folder"));
@@ -700,6 +712,9 @@ fn a_batch_that_fails_on_its_files_says_which_and_why() {
     // A step for a layer that only the recording document has.
     app.session.actions_mut().list.push(Action::new("Stale", vec![ActionStep::new("layer.setProps", json!({"layer": 424_242, "opacity": 50}))])).unwrap();
     let d = open_form(&mut app, &ctx, "file.automate.batch");
+    // Continue through both failures so the original per-file notice assertions still exercise both inputs.
+    set(&mut app, &ctx, d, "__batchErrors", json!("log"));
+    set(&mut app, &ctx, d, "errorLog", json!(dir.join("errors.txt").to_string_lossy()));
     set(&mut app, &ctx, d, "input", json!(dir.join("in").to_string_lossy()));
     set(&mut app, &ctx, d, "output", json!(dir.join("out").to_string_lossy()));
     let notices = app.ui.notices.len();
@@ -891,6 +906,9 @@ fn selection_outcomes_restore_hidden_extras() {
     };
     let white_selected: Setup = |app| {
         app.run("edit.fill", json!({"color": "#ffffff"})).unwrap();
+        // A uniform Background click now selects the whole canvas (#12863), so this "finds
+        // nothing" fixture needs an object on the layer: the click at 3,3 stays off it.
+        app.run("paint.pencil", json!({"points": [[80, 60]], "size": 6, "color": "#000000"})).unwrap();
         app.run("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
     };
     let object_scene: Setup = |app| {

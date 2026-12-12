@@ -22,6 +22,15 @@ fn note(s: &Session) -> [f64; 2] {
     s.active().unwrap().doc.notes[0].position
 }
 
+/// Where the note at [100, 100] lands when the 600 by 400 canvas turns 30 degrees: the new canvas is the
+/// unrounded bounding box of the turned canvas (#14471), and the note keeps its place in the image.
+fn turned_30() -> [f64; 2] {
+    let (sin, cos) = 30f64.to_radians().sin_cos();
+    let (dx, dy) = (100.0 - 300.0, 100.0 - 200.0);
+    let (w, h) = (600.0 * cos + 400.0 * sin, 600.0 * sin + 400.0 * cos);
+    [w / 2.0 + dx * cos - dy * sin, h / 2.0 + dx * sin + dy * cos]
+}
+
 #[test]
 fn count_points_keep_their_coordinates() {
     // The note at [100, 100] on the 600×400 canvas, where each command moves it.
@@ -33,7 +42,7 @@ fn count_points_keep_their_coordinates() {
         ("image.imageRotation.180", json!({}), [500.0, 300.0]),
         ("image.imageRotation.flipCanvasHorizontal", json!({}), [500.0, 100.0]),
         ("image.imageRotation.flipCanvasVertical", json!({}), [100.0, 300.0]),
-        ("image.rotation.arbitrary", json!({"angle": 30}), [236.794_919_243_112_3, 136.897_459_621_556_2]),
+        ("image.rotation.arbitrary", json!({"angle": 30}), turned_30()),
     ];
     for (cmd, p, moved) in steps {
         let mut s = doc();
