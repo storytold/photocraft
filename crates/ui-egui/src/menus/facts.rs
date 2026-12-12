@@ -131,6 +131,8 @@ struct UiRuleFacts<'a> {
     zoom_out_at_minimum: bool,
     /// Save, Paste and Place Embedded ask which services this platform has: export, the clipboard image and files.
     services: (bool, bool, bool),
+    /// Paste's rows read what the OS clipboard holds: (text, image beside text), probed on focus gain and own copies.
+    clipboard_kinds: (bool, bool),
     /// The locked workspace greys the panel commands that move, float or close panels.
     workspaces_locked: bool,
     /// Window › Arrange: the docked and floating document windows.
@@ -277,6 +279,7 @@ impl<'a> RuleFacts<'a> {
                 selected_guide: crate::guide_select::selected(app).is_some(),
                 zoom_out_at_minimum: super::state::zoom_out_at_minimum(app),
                 services: (app.services.export.is_some(), app.services.clipboard_get_image.is_some(), app.services.files.is_some()),
+                clipboard_kinds: super::state::clipboard_kinds(app),
                 workspaces_locked: app.workspaces.set.locked,
                 document_windows: (ui.document_windows.docked.len(), ui.document_windows.floating.len()),
                 batch_action: crate::actions::selected_action(app).is_some(),
