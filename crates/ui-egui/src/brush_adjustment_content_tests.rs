@@ -62,8 +62,8 @@ fn targeting_the_mask_again_paints_it() {
 
 #[test]
 fn other_tools_keep_painting_the_mask() {
-    // Measured for the Brush only: the Pencil (#17563) and the others keep today's behaviour.
-    let mut app = levels(Tool::Pencil);
+    // Measured for the Brush (#17640) and Pencil (#17563) only: other tools keep today's behaviour.
+    let mut app = levels(Tool::Eraser);
     app.run("channel.target.composite", json!({})).unwrap();
     let before = steps(&app);
     stroke(&mut app);
