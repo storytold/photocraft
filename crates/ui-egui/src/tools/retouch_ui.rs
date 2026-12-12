@@ -41,19 +41,22 @@ pub(crate) fn clone_params(app: &PhotocraftApp) -> Option<Value> {
     clone_params_for(app, app.ui.tool)
 }
 
-// A release can arrive after a tool switch; only Aligned follows the stroke's press tool (#12100).
-fn clone_params_for(app: &PhotocraftApp, aligned_tool: Tool) -> Option<Value> {
+// A release can arrive after a tool switch; Aligned and Behind follow the stroke's press tool
+// (#12100, #12602).
+fn clone_params_for(app: &PhotocraftApp, stroke_tool: Tool) -> Option<Value> {
     // Refused there (`healing_refused`): no live preview either.
     if healing_in_indexed(app, app.ui.tool) {
         return None;
     }
     let o = &app.ui.tool_options;
-    // The options bar's Mode is the tool's own brush's.
-    let mode = crate::blend_keys::brush_tool_mode(app.ui.tool, app.session.tools.brush.mode);
+    // The options bar's Mode is the tool's own brush's; a Healing stroke released after switching to
+    // the Clone Stamp must not send Behind to `paint.healingBrush`, which has no such mode.
+    let behind = stroke_tool == Tool::CloneStamp && app.ui.tool == Tool::CloneStamp && app.session.tools.brush.behind;
+    let mode = if behind { "Behind" } else { crate::blend_keys::brush_tool_mode(app.ui.tool, app.session.tools.brush.mode).label() };
     // View › Pattern Preview: both tools carry a stroke on across the canvas edges (#8883).
     let sample = if clone_stamp_indexed(app) { "current" } else { o.clone_sample.as_str() };
-    let aligned = if aligned_tool == Tool::Healing { o.healing_aligned } else { o.clone_aligned };
-    let mut p = json!({"aligned": aligned, "sampleLayer": sample, "mode": mode.label(), "wrap": app.ui.view.pattern_preview});
+    let aligned = if stroke_tool == Tool::Healing { o.healing_aligned } else { o.clone_aligned };
+    let mut p = json!({"aligned": aligned, "sampleLayer": sample, "mode": mode, "wrap": app.ui.view.pattern_preview});
     // The Healing Brush's Replace row (#12101): the stroke copies the source; the word rides the
     // params in place of the brush's blend mode. The Clone Stamp never sends it.
     if app.ui.tool == Tool::Healing && o.healing_replace {
@@ -91,7 +94,8 @@ fn history_brush_params_with(app: &PhotocraftApp, erase_to_history: bool) -> Val
     // is pressed mid-stroke.
     let brush = &*app.session.tools.brush;
     let mut p = json!({
-        "mode": brush.mode.label(),
+        // Behind is a mode of the History Brush's list (#12849), as of the Pattern Stamp's.
+        "mode": if brush.behind && app.ui.tool == Tool::HistoryBrush { "Behind" } else { brush.mode.label() },
         "opacity": brush.opacity * 100.0,
         "flow": brush.flow * 100.0,
         "size": brush.size,
@@ -134,7 +138,7 @@ pub(crate) fn history_params_at_press(app: &PhotocraftApp, tool: Tool, alt: bool
 pub(crate) fn dab_params(app: &PhotocraftApp, tool: Tool) -> Option<(&'static str, Value)> {
     let o = &app.ui.tool_options;
     Some(match tool {
-        Tool::Blur => ("paint.blur", json!({"strength": o.strength, "sampleAllLayers": o.sample_all.blur})),
+        Tool::Blur => ("paint.blur", json!({"strength": o.strength, "sampleAllLayers": o.sample_all.blur, "mode": o.blur_mode.label()})),
         Tool::Sharpen => ("paint.sharpen", json!({"strength": o.strength, "protectDetail": o.protect_detail, "sampleAllLayers": o.sample_all.sharpen})),
         Tool::Smudge => (
             "paint.smudge",

@@ -1667,6 +1667,23 @@ fn save_a_copy_keeps_path_and_dirty_state() {
     assert!(s.execute("file.saveACopy", json!({})).is_err());
 }
 
+/// `file.saveACopy` takes Alpha Channels off (#19865): the copy reopens out of Quick Mask, while
+/// the open document stays in Quick Mask with no new history step.
+#[test]
+fn save_a_copy_alpha_channels_off_leaves_the_quick_mask_out_of_the_copy() {
+    let dir = tmp("copy-quick-mask");
+    let mut s = session(20, 10, 8);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    let out = join(&dir, "copy.psd");
+    s.execute("file.saveACopy", json!({"path": out, "alphaChannels": false})).unwrap();
+    let back = photocraft_io::import("copy.psd", &std::fs::read(&out).unwrap()).unwrap().document;
+    assert!(back.quick_mask.is_none(), "the copy reopened in Quick Mask");
+    assert!(doc(&s).quick_mask.is_some(), "the open document left Quick Mask");
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+}
+
 /// A copy over the document's own file, however the path is spelt, would replace it (a lossy
 /// re-encode can't be undone), so it is refused unless `overwrite` is passed (#7437).
 #[test]
