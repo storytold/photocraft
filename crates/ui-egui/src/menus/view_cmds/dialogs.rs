@@ -71,7 +71,12 @@ fn opened(id: DialogId) -> Value {
 
 /// Opens the hosted parameter form of command `id`. `fixed` holds values the command needs that no row edits.
 fn open_form(app: &mut PhotocraftApp, id: &str, title: &str, params: Vec<Param>, fields: DialogFields, fixed: Value) -> DialogId {
-    let title = if id == DATA_SETS { Label::from(tl!("Export Data Sets as Files")) } else { crate::dialogs::filter_dialog::title_of(title) };
+    let title = match id {
+        DATA_SETS => Label::from(tl!("Export Data Sets as Files")),
+        // The reference application's title (#13971).
+        "file.export.layersToFiles" => Label::from(tl!("Export Layers To Files")),
+        _ => crate::dialogs::filter_dialog::title_of(title),
+    };
     open_form_label(app, id, title, params, fields, fixed)
 }
 
@@ -95,8 +100,9 @@ fn open_form_label(app: &mut PhotocraftApp, id: &str, title: Label, params: Vec<
             image_processor_ui::settings_footer(dialog)
         } else if calculations {
             dialog.previews(true)
-        } else if key == "file.export.artboardsToPdf" || key == "file.export.layerCompsToFiles" {
-            // Run, the default button, as in the reference application (#13951 for Layer Comps to Files).
+        } else if matches!(key.as_str(), "file.export.artboardsToPdf" | "file.export.layerCompsToFiles" | "file.export.layersToFiles") {
+            // Run, the default button, as in the reference application (#13951 for Layer Comps to Files, #13971 for
+            // Layers to Files).
             dialog.ok_label(Label::from(tl!("Run")))
         } else {
             dialog
@@ -437,6 +443,9 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
                 // Shown for every file type (#13973).
                 Param::new("iccProfile", tl!("Include ICC Profile"), ParamKind::bool(true)),
                 Param::new("trim", tl!("Trim Layers"), ParamKind::bool(false)),
+                // The reference application's help line under the rows (#13971).
+                Param::read_only_text("help", Label::Empty, Label::from(tl!("Please specify the format and location for saving each layer as a file.")))
+                    .full_width(),
             ])
         }
         LAYER_COMPS_TO_FILES => {
