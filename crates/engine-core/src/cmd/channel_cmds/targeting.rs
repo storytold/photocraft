@@ -151,9 +151,15 @@ fn edits_mask(id: &str) -> bool {
 }
 
 /// The precondition of `id` when `p` targets the active layer's mask (`"target":"mask"`): the
-/// layer needs a mask. None when another precondition applies. Channel Mixer checks every target
-/// but the filter mask itself, a layer mask included (#14406).
+/// layer needs a mask. None when another precondition applies. Channel Mixer and Hue/Saturation
+/// check every target but the filter mask itself, a layer mask included (#14406, #14749).
 pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
+    // Hue/Saturation refuses a targeted layer mask (#14749).
+    if id == crate::adjust_cmds::HUE_SATURATION_ID
+        && let Some(r) = crate::adjust_cmds::hue_saturation_enabled_with(s, p)
+    {
+        return Some(r);
+    }
     // Brightness/Contrast refuses a hidden pixel layer, judged on the call's own params so that a
     // channel target or a `"layer"` they name counts, not only the active layer (#14359).
     if id == crate::adjust_cmds::BRIGHTNESS_CONTRAST_ID

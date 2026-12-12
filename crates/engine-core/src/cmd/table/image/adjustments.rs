@@ -133,10 +133,12 @@ pub fn specs() -> Vec<CommandSpec> {
             },
             params,
             // Brightness/Contrast also refuses a hidden pixel layer (#14359); Channel Mixer refuses
-            // some modes, a hidden or fill layer and a layer mask (#14406).
+            // some modes, a hidden or fill layer and a layer mask (#14406); Hue/Saturation refuses
+            // some modes, a hidden layer and a layer mask (#14749).
             enabled: match kind {
                 "brightnessContrast" => crate::adjust_cmds::brightness_contrast_enabled,
                 "channelMixer" => crate::adjust_cmds::channel_mixer_target_enabled,
+                "hueSaturation" => crate::adjust_cmds::hue_saturation_target_enabled,
                 _ => crate::adjust_cmds::has_adjustable,
             },
             run: |s, p| {
@@ -146,6 +148,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 }
                 if kind == "channelMixer" {
                     crate::adjust_cmds::channel_mixer_refusal(s, p)?;
+                }
+                if kind == "hueSaturation" {
+                    crate::adjust_cmds::hue_saturation_refusal(s, p)?;
                 }
                 let filled;
                 let p = if kind == "colorLookup" {
