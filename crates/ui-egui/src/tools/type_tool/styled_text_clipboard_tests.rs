@@ -255,7 +255,7 @@ fn styled_paste_replaces_caret_features_and_resolves_the_copied_named_style() {
             font_style: "Source face".into(),
             postscript_name: Some("SourceFace".into()),
             features: vec![FontFeature { tag: "ss02".into(), value: 1 }],
-            variations: vec![FontVariation { axis: "wdth".into(), value: 75.0 }],
+            variations: vec![FontVariation { axis: "wdth".into(), value: 75.0 }, FontVariation { axis: "wght".into(), value: f32::INFINITY }],
             rotate_roman: true,
             style_sheet: Some(7),
             ..plain.clone()
@@ -297,7 +297,7 @@ fn styled_paste_replaces_caret_features_and_resolves_the_copied_named_style() {
         assert_eq!(b.style.font_style, "Source face");
         assert_eq!(b.style.postscript_name.as_deref(), Some("SourceFace"));
         assert_eq!(b.style.features.iter().map(|feature| feature.tag.as_str()).collect::<Vec<_>>(), ["ss02"]);
-        assert_eq!(b.style.variations.iter().map(|axis| axis.axis.as_str()).collect::<Vec<_>>(), ["wdth"]);
+        assert_eq!(b.style.variations, [FontVariation { axis: "wdth".into(), value: 75.0 }]);
         assert!(b.style.rotate_roman);
         assert_eq!(b.style.style_sheet, matched);
     }

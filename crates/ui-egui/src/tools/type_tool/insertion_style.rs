@@ -215,6 +215,8 @@ fn run_props(
 ) -> serde_json::Value {
     use photocraft_doc::text::{Caps, Digits, FontBaseline, Kerning};
     let rgb = style.color.to_rgb();
+    // A non-finite copied axis would encode as null and make the command reject the entire run.
+    let variations: Vec<_> = style.variations.iter().filter(|axis| axis.value.is_finite()).collect();
     let mut run = json!({
         "start": start,
         "end": end,
@@ -238,7 +240,7 @@ fn run_props(
             "fontStyle": style.font_style,
             "postscriptName": style.postscript_name,
             "features": style.features,
-            "variations": style.variations,
+            "variations": variations,
             "rotateRoman": style.rotate_roman,
             "styleSheet": style_sheet,
         },
