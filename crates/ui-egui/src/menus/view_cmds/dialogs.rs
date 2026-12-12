@@ -203,10 +203,9 @@ fn channel_blend_modes(whole_pixel: bool) -> Vec<(BlendKeyEntry<String>, Label)>
     modes
 }
 
-/// The Blending row of Image ▸ Apply Image (#14479): the reference list; Darker Color and Lighter Color join once the
-/// engine blends with them (#14478).
+/// The Blending row of Image ▸ Apply Image (#14479): the whole reference list, Darker Color and Lighter Color included.
 fn apply_image_blending() -> Param {
-    Param::new("blending", tl!("Blending"), ParamKind::blend(channel_blend_modes(false), Some("multiply".to_owned())))
+    Param::new("blending", tl!("Blending"), ParamKind::blend(channel_blend_modes(true), Some("multiply".to_owned())))
 }
 
 /// The Blending row of Image ▸ Calculations (#14523): the reference list without Darker Color and Lighter Color until

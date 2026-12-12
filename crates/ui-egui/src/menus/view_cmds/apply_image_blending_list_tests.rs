@@ -1,6 +1,7 @@
 //! #14479: Image ▸ Apply Image's Blending dropdown lists the reference application's modes in its
 //! order and with its names, a line above each group, and still starts at Multiply.
-//! The reference list has 23 rows in six groups; Darker Color and Lighter Color wait on #14478.
+//! The reference list has 23 rows in six groups, Darker Color and Lighter Color included: the
+//! engine blends them for Apply Image (#14478).
 //!
 //! Since #15449 the dialog is a framework parameter form and the row is a blend select
 //! (`ParamKind::Blend`): the framework draws the group lines from the modes' Shift+Alt
@@ -19,8 +20,8 @@ use crate::PhotocraftApp;
 /// The reference application's Apply Image Blending list, a group per row, as the command's keys.
 const GROUPS: [&[&str]; 6] = [
     &["normal"],
-    &["darken", "multiply", "colorBurn", "linearBurn"],
-    &["lighten", "screen", "colorDodge", "linearDodge"],
+    &["darken", "multiply", "colorBurn", "linearBurn", "darkerColor"],
+    &["lighten", "screen", "colorDodge", "linearDodge", "lighterColor"],
     &["overlay", "softLight", "hardLight", "vividLight", "linearLight", "pinLight", "hardMix"],
     &["add", "subtract"],
     &["difference", "exclusion", "divide"],
@@ -29,8 +30,8 @@ const GROUPS: [&[&str]; 6] = [
 /// The same groups as the reference application names them.
 const GROUP_LABELS: [&[&str]; 6] = [
     &["Normal"],
-    &["Darken", "Multiply", "Color Burn", "Linear Burn"],
-    &["Lighten", "Screen", "Color Dodge", "Linear Dodge (Add)"],
+    &["Darken", "Multiply", "Color Burn", "Linear Burn", "Darker Color"],
+    &["Lighten", "Screen", "Color Dodge", "Linear Dodge (Add)", "Lighter Color"],
     &["Overlay", "Soft Light", "Hard Light", "Vivid Light", "Linear Light", "Pin Light", "Hard Mix"],
     &["Add", "Subtract"],
     &["Difference", "Exclusion", "Divide"],
@@ -79,8 +80,8 @@ fn names(modes: &[(BlendKeyEntry<String>, Label)]) -> Vec<String> {
 fn the_apply_image_list_is_the_reference_list_in_its_order() {
     let (modes, _) = blend(&rows("image.applyImage"));
     assert_eq!(keys(&modes), flat(&GROUPS), "the modes, in the reference order");
-    // Dissolve and the non-separable modes are not in the reference list at all.
-    for absent in ["darkerColor", "lighterColor", "dissolve", "hue", "saturation", "color", "luminosity"] {
+    // Dissolve, Hue, Saturation, Color and Luminosity are not in the reference list at all.
+    for absent in ["dissolve", "hue", "saturation", "color", "luminosity"] {
         assert!(!keys(&modes).contains(&absent.to_string()), "{absent} is not listed");
     }
 }
