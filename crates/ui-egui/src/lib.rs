@@ -828,6 +828,8 @@ mod artboard_from_group_tool_tests;
 #[cfg(test)]
 mod artboards_to_files_background_tests;
 #[cfg(test)]
+mod auto_blend_dialog_sticky_tests;
+#[cfg(test)]
 mod background_eraser_tolerance_field_tests;
 #[cfg(test)]
 mod batch_stop_for_errors_tests;
@@ -845,6 +847,8 @@ mod brush_preset_tool_switch_tests;
 mod burn_bar_angle_pressure_tests;
 #[cfg(test)]
 mod cam_no_pixels_alert_tests;
+#[cfg(test)]
+mod define_custom_shape_menu_state_tests;
 #[cfg(test)]
 mod dodge_bar_angle_pressure_tests;
 #[cfg(test)]

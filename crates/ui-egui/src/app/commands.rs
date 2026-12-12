@@ -48,7 +48,12 @@ impl PhotocraftApp {
         let hint = crate::smart_objects_edit_contents_hint::before(self, id);
         // Canvas Size opens on the extension colour of the last run, with or without its dialog (#14581).
         let extension = (id == "image.canvasSize").then(|| crate::sizing::canvas_extension_of_params(&params));
+        let journal_from = self.session.journal.len();
         let result = self.run_command_typed(id, params);
+        // A run from an action, a script or the control channel updates the dialog it skipped (#14209).
+        if result.is_ok() {
+            crate::filter_dialog::remember_runs(self, journal_from);
+        }
         if let (Some(documents), Ok(reply)) = (hint, &result) {
             crate::smart_objects_edit_contents_hint::after(self, documents, reply);
         }
