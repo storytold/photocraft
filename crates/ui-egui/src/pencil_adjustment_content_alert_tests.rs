@@ -63,3 +63,18 @@ fn adjustment_mask_targeted_still_paints_and_default_selection_targets_mask() {
     assert_eq!(steps(&app), before + 1);
     assert_eq!(mask_level(&app, 32, 32), 1.0, "the mask is painted white again");
 }
+
+#[test]
+fn a_targeted_vector_mask_keeps_painting_the_layer_mask() {
+    // With both masks and the vector mask's thumbnail targeted, the content is not the target.
+    let mut app = invert_adjustment();
+    app.run("layer.vectorMask.revealAll", json!({})).unwrap();
+    app.sync_views();
+    assert!(app.ui.vector_mask_target && !app.ui.mask_target, "the vector mask is targeted");
+    app.run("tools.setColors", json!({"foreground": "#000000"})).unwrap();
+    let before = steps(&app);
+    stroke(&mut app);
+    assert!(alerts(&app).is_empty(), "no alert: {:?}", alerts(&app));
+    assert_eq!(steps(&app), before + 1, "one Pencil Tool state");
+    assert!(mask_level(&app, 32, 32) < 1.0, "the layer mask is painted");
+}
