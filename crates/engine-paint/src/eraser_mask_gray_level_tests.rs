@@ -160,3 +160,13 @@ fn eraser_limited_by_a_selection_keeps_the_channel_conversion() {
         assert_eq!(vals, [today; 9], "RGB/{depth} alpha channel under a selection: {vals:?}");
     }
 }
+
+#[test]
+fn a_neutral_grey_between_eight_bit_levels_is_not_snapped() {
+    // A 16-bit background grey such as 300/65535 lies between two 8-bit levels; only coloured
+    // backgrounds take the flat 8-bit reference level.
+    let g = 300.0 / 65535.0;
+    assert_eq!(super::mask_rgb_gray([g, g, g, 1.0]), [g, g, g, 1.0]);
+    let blue = super::mask_rgb_gray(rgb([0, 0, 255]));
+    assert_ne!(blue[0], 0.0, "a coloured background still becomes its grey level");
+}
