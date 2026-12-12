@@ -254,10 +254,10 @@ pub(crate) fn set_and_action_rows(app: &PhotocraftApp, recorded: Option<&Value>)
                     None => drop(fields.remove("action")),
                 }
             }
-            let entries: Vec<Entry<&str>> = offered.iter().map(|name| Entry::new(name.as_str(), Label::from(name.clone()))).collect();
-            let out = Select::new(label.clone(), Bind::given(shown.as_deref().unwrap_or_default()), &entries).enabled(!offered.is_empty()).show(ui);
-            if let Some(name) = out.value().copied() {
-                fields.set("action", FieldValue::Text(name.to_owned()));
+            let entries: Vec<Entry<String>> = offered.iter().map(|name| Entry::new(name.clone(), Label::from(name.clone()))).collect();
+            let out = Select::new(label.clone(), Bind::given(shown.unwrap_or_default()), &entries).enabled(!offered.is_empty()).show(ui);
+            if let Some(name) = out.value().cloned() {
+                fields.set("action", FieldValue::Text(name));
             }
             out.response().clone()
         })
