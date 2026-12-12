@@ -1806,6 +1806,9 @@ impl Session {
         let automation = self.authorize.is_some();
         let _authorization = AuthorizationScope::enter(self.authorize);
         let _document = crate::doc_path::scope(self.active().and_then(|d| d.path.as_deref()).map(std::path::Path::new));
+        if let Some(started) = crate::filters::rasterize_then_filter(self, id, &params, background) {
+            return started;
+        }
         if let Some((other, p)) = hooks.redirect.iter().find_map(|f| f(self, id, &params)) {
             return self.dispatch(&other, p, background);
         }

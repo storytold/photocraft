@@ -518,6 +518,28 @@ fn set_scale_submenu_availability(bar: &mut MenuBar) {
     }
 }
 
+/// What decides which commands each menu holds beyond the preferences (Edit › Menus' hidden rows, the favourite
+/// themes) and the active document: the state on which [`base_rows`] and [`menu_rows`] add, drop or swap a row. The
+/// menu bar registers every title's commands for the command palette's callout (`commands::holds`) in each pass, open
+/// or closed, so the title bar's version holds this while no menu is open, in place of the model's whole input
+/// ([`MenuFacts`]), which moves with every layer click and command. A rule there that adds, drops or swaps a row on
+/// other state joins this key; a label or an enabled state does not (a closed menu shows neither).
+pub(crate) fn holdings(app: &PhotocraftApp) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    // The Window menu's document rows target tab positions.
+    app.session.documents_generation().hash(&mut hasher);
+    app.ui.recent_files.len().hash(&mut hasher);
+    for workspace in &app.workspaces.set.saved {
+        workspace.id.hash(&mut hasher);
+    }
+    photocraft_plugins::registry::revision().hash(&mut hasher);
+    // Layer › New's Background entry and Layer › Create / Release Clipping Mask.
+    app.session.active().is_none_or(|st| st.doc.background().is_some()).hash(&mut hasher);
+    crate::shortcut_dispatch::clip_key_releases(app).hash(&mut hasher);
+    hasher.finish()
+}
+
 fn build(app: &PhotocraftApp) -> Built {
     let lang = crate::i18n::current();
     let mut rows = menu_rows(app);
