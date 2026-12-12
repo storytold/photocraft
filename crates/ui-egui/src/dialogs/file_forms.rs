@@ -6,7 +6,7 @@ use craft::ui::contract::Bind;
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::Label;
-use craft::ui::runtime::requests::PathKind;
+use craft::ui::runtime::requests::{PathFilter, PathKind, PathRequest};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -88,7 +88,10 @@ pub(crate) fn open_create_droplet(app: &mut PhotocraftApp) -> Result<DialogId, S
     let (name, set) = (action.name.clone(), action.set.clone());
     let (action_names, set_names) = crate::actions::action_form_choices(app);
     let mut rows = vec![
-        Param::new("path", tl!("Path"), ParamKind::text(format!("{dir}/{name}.pcdroplet"))).remember_text(),
+        // The droplet file starts unchosen (#13710): Browse opens the save dialog, and OK without a file is refused by
+        // the command (`missing "path"`) until a successful save supplies a remembered path.
+        // The control channel and MCP still set `path` directly.
+        Param::new("path", tl!("Path"), ParamKind::text("")).browse(PathKind::SaveFile).remember_text(),
         Param::new("name", tl!("Name"), ParamKind::text(name.clone())).remember_text(),
     ];
     // The Set choice picks between same-named actions; an action outside any set has none.
@@ -137,9 +140,10 @@ pub(crate) fn open_create_droplet(app: &mut PhotocraftApp) -> Result<DialogId, S
     let Some(path) = saved.as_ref().and_then(|fields| fields.text("path")).filter(|path| !path.is_empty()) else {
         return Ok(open_form(app, CREATE_DROPLET, tl!("Create Droplet"), rows));
     };
-    // Match create_droplet's case-sensitive suffix rule before testing file identity.
+    // Match create_droplet's suffix rule, including uppercase extensions selected in Browse.
     let destination = |path: &str| {
-        if path.ends_with(".pcdroplet") || path.ends_with(".json") { path.to_owned() } else { format!("{path}.pcdroplet") }
+        let lower = path.to_ascii_lowercase();
+        if lower.ends_with(".pcdroplet") || lower.ends_with(".json") { path.to_owned() } else { format!("{path}.pcdroplet") }
     };
     let previous = destination(path);
     let replace = Param::new("replaceDroplet", tl!("Replace the previously saved droplet"), ParamKind::bool(false)).not_remembered();
@@ -151,6 +155,21 @@ pub(crate) fn open_create_droplet(app: &mut PhotocraftApp) -> Result<DialogId, S
         let dialog = ParamDialog::command(CREATE_DROPLET, tl!("Create Droplet"), rows).values(Bind::bound(fields));
         if replacing { dialog.ok_enabled(false).ok_reason(Label::from(tl!("Choose a different path or confirm replacement."))) } else { dialog }
     }))
+}
+
+/// The file name Create Droplet's save dialog suggests (#13710).
+const DROPLET_SUGGESTED_NAME: &str = "Untitled.pcdroplet";
+
+/// A pick request of the dialog `key` with that dialog's own save-dialog defaults: Create Droplet's path row suggests
+/// `Untitled.pcdroplet` and offers the droplet file type. Any other request is returned as it came.
+pub(crate) fn with_pick_defaults(key: Option<&str>, mut request: PathRequest) -> PathRequest {
+    if key == Some(CREATE_DROPLET) && request.key == "path" && request.kind == PathKind::SaveFile {
+        request.file_name.get_or_insert_with(|| DROPLET_SUGGESTED_NAME.to_owned());
+        if request.filters.is_empty() {
+            request.filters.push(PathFilter::new(tl!("Droplet"), &["pcdroplet"]));
+        }
+    }
+    request
 }
 
 /// File › Scripts › Script Events Manager.

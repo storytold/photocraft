@@ -173,3 +173,20 @@ fn explicit_and_implicit_droplet_suffixes_require_the_same_replacement_consent()
     crate::dialogs::testing::confirm(&mut app, id).unwrap();
     assert!(other.is_file(), "an explicit JSON destination keeps its own extension");
 }
+
+#[test]
+fn an_uppercase_save_picker_suffix_cannot_bypass_replacement_consent() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chosen.PCDROPLET");
+    let values = saved_settings(&path, &dir.path().join("output"));
+    let mut app = app();
+    save(&mut app, &values);
+    let original = std::fs::read(&path).unwrap();
+    let alias = dir.path().join("alias.PCDROPLET");
+    std::fs::hard_link(&path, &alias).unwrap();
+    let id = open(&mut app);
+    set(&mut app, id, "path", json!(alias.to_string_lossy()));
+    set(&mut app, id, "name", json!("Replacement"));
+    assert!(crate::dialogs::testing::confirm(&mut app, id).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+}

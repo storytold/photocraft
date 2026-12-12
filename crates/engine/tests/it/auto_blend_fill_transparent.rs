@@ -148,3 +148,26 @@ fn the_fill_state_is_named_when_history_is_full() {
     s.execute("edit.autoBlendLayers", json!({"method": "panorama", "seamlessTones": false, "contentAwareFill": true})).unwrap();
     assert_eq!(labels(&s).last().map(String::as_str), Some("Fill"));
 }
+
+/// A group lending its one pixel layer (#14206): the stamp is made of the selected entries, so it is
+/// named after the group and sits above it, not inside it next to the layer the group lent.
+#[test]
+fn fill_transparent_areas_stamps_the_group_not_its_layer() {
+    let (mut s, left, right) = pair(0);
+    s.execute("layer.select", json!({"layer": right.0})).unwrap();
+    let r = s.execute("layer.groupLayers", json!({"name": "G"})).unwrap();
+    let group = LayerId(r["layer"].as_u64().expect("layer.groupLayers names the new group"));
+    s.execute("layer.select", json!({"layers": [left.0, group.0]})).unwrap();
+    let r = s.execute("edit.autoBlendLayers", json!({"method": "panorama", "seamlessTones": false, "contentAwareFill": true})).unwrap();
+    let merged = LayerId(r["merged"].as_u64().expect("Fill Transparent Areas adds a merged layer"));
+    let st = s.active().unwrap();
+    assert_eq!(st.doc.layers.index().parent(merged), None, "beside the group, at the top level");
+    assert_eq!(st.doc.layer(group).unwrap().children().map_or(0, <[Layer]>::len), 1, "the group still holds one layer");
+    let name = &st.doc.layer(merged).unwrap().name;
+    assert!(name.starts_with("G (merged)"), "{name}");
+    let root = |id: LayerId| st.doc.layers.iter().position(|l| l.id == id).expect("a top-level layer");
+    assert!(root(merged) > root(group), "above the group");
+    // G still holds the one layer it lends, so the same selection can blend again.
+    s.execute("layer.select", json!({"layers": [left.0, group.0]})).unwrap();
+    assert!(s.is_enabled("edit.autoBlendLayers"), "the group still lends its one layer");
+}
