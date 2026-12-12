@@ -112,6 +112,9 @@ struct LayersFacts<'a> {
     foreign_drag: bool,
     picked: Option<crate::smart_ui::FilterDrag>,
     no_thumbnails: bool,
+    /// The Layer Style dialog's live preview document, by address (it is replaced, never changed in place): the
+    /// panel's Opacity, Fill and blending badge follow it (#14861).
+    live: Option<usize>,
 }
 
 /// The id the Layers panel's model is derived under.
@@ -152,6 +155,7 @@ pub(crate) fn model(
         foreign_drag,
         picked,
         no_thumbnails: no_thumbnails(app),
+        live: crate::layer_style::live_document(app, st.doc.id).map(|d| Arc::as_ptr(&d) as usize),
     };
     craft::ui::runtime::derived::derived(app.ctx(), model_id(), &facts, || Some(Tracked::new(PhotoLayers::new(app, st, filter, foreign_drag, picked))))
 }
@@ -226,6 +230,10 @@ pub(crate) struct PhotoLayers {
     picked: Option<crate::smart_ui::FilterDrag>,
     /// The rows show no thumbnails: each layer's kind glyph stands in for its thumbnail (#23461).
     no_thumbnails: bool,
+    /// The Layer Style dialog's live preview of the document while Preview is on: the panel's Opacity, Fill and
+    /// blending badge follow it before OK (#14861).
+    #[plain_data(assume = "the document is replaced, never changed in place, while an Arc to it is shared")]
+    live: Option<Arc<Document>>,
 }
 
 impl PhotoLayers {
@@ -267,7 +275,13 @@ impl PhotoLayers {
             foreign_drag,
             picked,
             no_thumbnails: no_thumbnails(app),
+            live: crate::layer_style::live_document(app, st.doc.id),
         }
+    }
+
+    /// `l` as the Layer Style dialog's live preview has it while Preview is on, else `l` (#14861).
+    fn live_layer<'a>(&'a self, l: &'a Layer) -> &'a Layer {
+        self.live.as_deref().and_then(|d| d.layer(l.id)).unwrap_or(l)
     }
 
     fn doc(&self) -> &Document {
@@ -413,7 +427,8 @@ impl LayerTree for PhotoLayers {
         info.blend_key = l.blend.key().to_string();
         info.blend_label = (!matches!(l.blend, BlendMode::Normal | BlendMode::PassThrough)).then(|| tl!(l.blend.label()).to_string());
         info.effect_kinds = l.effects.items.iter().filter(|e| e.enabled()).filter_map(effect_kind).collect();
-        info.advanced_blending = l.excluded_channels != 0 || l.advanced != Default::default() || !l.blend_if.is_default();
+        let blended = self.live_layer(l);
+        info.advanced_blending = blended.excluded_channels != 0 || blended.advanced != Default::default() || !blended.blend_if.is_default();
         if let LayerContent::Smart(sm) = &l.content {
             info.smart = Some(match sm.source {
                 photocraft_doc::SmartSource::Linked { .. } => SmartSource::Linked,
@@ -537,8 +552,9 @@ impl LayerTree for PhotoLayers {
         let mut p = LayerProperties::new(l.blend.key().to_string());
         // Pass Through is a group's mode: offered only when every target is a group.
         p.group = self.targets().iter().all(|id| self.layer(id).is_some_and(Layer::is_group));
-        p.opacity = f64::from(l.opacity) * 100.0;
-        p.fill = f64::from(l.fill_opacity) * 100.0;
+        let shown = self.live_layer(l);
+        p.opacity = f64::from(shown.opacity) * 100.0;
+        p.fill = f64::from(shown.fill_opacity) * 100.0;
         p.locks = self.info(&l.id).locks;
         // A Background's blend and opacity are fixed; while its mask is shown alone in black and
         // white the three fields are not editable either (Photoshop, #19801). The overlay view and
