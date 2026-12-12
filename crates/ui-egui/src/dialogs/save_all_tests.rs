@@ -174,6 +174,30 @@ fn a_document_whose_file_a_later_save_took_is_reported_unsaved() {
     }
 }
 
+/// On the web, a layered TIFF saved with its layers discarded downloads only a flat copy: the
+/// report names the document as unsaved, as on the desktop.
+#[test]
+fn on_the_web_a_download_that_discards_the_layers_is_reported() {
+    let (files, written) = (Arc::new(ScriptedFiles::held()), Rc::default());
+    let mut h = app_with(files.clone(), &[(None, true)], &written);
+    h.state_mut().services.write_unconfirmed = true;
+    let name = h.state().session.documents()[0].doc.name.clone();
+    save_all(&mut h);
+    files.answer(Picked::Paths(vec!["/pics/a.tif".into()]));
+    h.run_steps(3);
+    let save = h.state_mut().parked_save.take().expect("the layered TIFF asks TIFF Options");
+    let mut options = craft::ui::patterns::form_dialogs::TiffOptions::default();
+    options.discard_layers = true;
+    let ctx = h.ctx.clone();
+    crate::dialogs::tiff_options_ui::finish(h.state_mut(), &ctx, save, options);
+    h.run_steps(6);
+    assert_eq!(*written.borrow(), ["/pics/a.tif"], "the copy was downloaded");
+    assert!(h.state().save_all.is_none());
+    assert!(h.state().ui.status_error, "{}", h.state().ui.status);
+    let lines: Vec<String> = h.state().ui.notices.iter().filter(|n| n.tone == Tone::Bad).flat_map(|n| n.lines.clone()).collect();
+    assert_eq!(lines, [name], "the document whose layers the download dropped is named");
+}
+
 /// A download counts as saved only while its document holds what was downloaded: one edited while
 /// the run waits on the next document's Save dialog is reported unsaved.
 #[test]

@@ -38,6 +38,9 @@ pub struct Run {
     wrote: bool,
     /// Why the current save failed once `file.save` had returned, as reported to [`failed`].
     error: Option<String>,
+    /// Whether the current save wrote only a copy ([`writes_copy`]): a flat file, or TIFF with
+    /// the layers discarded, which leaves the document unsaved.
+    copy: bool,
     /// Whether the user was told that Save All is not recorded.
     told: bool,
     /// The documents saved so far, each with the revision written where the platform could not
@@ -70,8 +73,19 @@ pub(crate) fn start(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<Valu
     let count = queue.len();
     if count > 0 {
         let active = app.session.active().map(|d| d.doc.id);
-        app.save_all =
-            Some(Run { queue, current: None, active, journal: 0, revision: 0, wrote: false, error: None, told: false, saved: Vec::new(), unsaved: Vec::new() });
+        app.save_all = Some(Run {
+            queue,
+            current: None,
+            active,
+            journal: 0,
+            revision: 0,
+            wrote: false,
+            error: None,
+            copy: false,
+            told: false,
+            saved: Vec::new(),
+            unsaved: Vec::new(),
+        });
         take(app, ctx);
     }
     Ok(json!({"documents": count}))
@@ -112,11 +126,11 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 
 /// Counts the finished save of `doc`: saved once nothing is left unsaved, or, where the platform
 /// can't confirm a write (a web download leaves the document marked unsaved), once the save
-/// journaled a written step, so a cancelled dialog or format prompt doesn't count. A document
-/// closed meanwhile counts as neither.
+/// journaled a written step that wasn't only a copy, so a cancelled dialog or format prompt, or a
+/// download that dropped the layers, doesn't count. A document closed meanwhile counts as neither.
 fn judge(app: &mut PhotocraftApp, doc: DocId) {
     note_saves(app);
-    let Some((wrote, revision)) = app.save_all.as_ref().map(|run| (run.wrote, run.revision)) else { return };
+    let Some((wrote, copy, revision)) = app.save_all.as_ref().map(|run| (run.wrote, run.copy, run.revision)) else { return };
     let Some(i) = index_of(app, doc) else { return };
     let st = &app.session.documents()[i];
     // The revision the save wrote, not the current one: "Save Document" script events run after
@@ -126,7 +140,7 @@ fn judge(app: &mut PhotocraftApp, doc: DocId) {
     let Some(run) = app.save_all.as_mut() else { return };
     if clean {
         run.saved.push((doc, None));
-    } else if unconfirmed && wrote {
+    } else if unconfirmed && wrote && !copy {
         run.saved.push((doc, Some(revision)));
     } else {
         let line = match run.error.take() {
@@ -143,6 +157,14 @@ fn judge(app: &mut PhotocraftApp, doc: DocId) {
 pub(crate) fn failed(app: &mut PhotocraftApp, doc: DocId, error: &str) {
     if let Some(run) = app.save_all.as_mut().filter(|run| run.current == Some(doc)) {
         run.error = Some(error.to_owned());
+    }
+}
+
+/// A save of `doc` writes only a copy (a flat file, or TIFF with its layers discarded): while it
+/// is the run's current save, a web download of it doesn't count as saving the document.
+pub(crate) fn writes_copy(app: &mut PhotocraftApp, doc: DocId) {
+    if let Some(run) = app.save_all.as_mut().filter(|run| run.current == Some(doc)) {
+        run.copy = true;
     }
 }
 
@@ -207,18 +229,24 @@ fn save(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId) {
         run.revision = revision;
         run.wrote = false;
         run.error = None;
+        run.copy = false;
+        // Already while `file.save` runs, which can write a copy right away.
+        run.current = Some(doc);
     }
     let result = crate::menus::invoke_unguarded(app, ctx, "file.save", json!({}));
     note_saves(app);
     let Some(run) = app.save_all.as_mut() else { return };
     match result {
-        Ok(_) => {
-            run.current = Some(doc);
-            follow_dialog(app, doc);
-        }
+        Ok(_) => follow_dialog(app, doc),
         // Backing out of the Save dialog skips the document.
-        Err(e) if e == crate::file_dialog::CANCELLED => run.unsaved.push((doc, name)),
-        Err(e) => run.unsaved.push((doc, crate::i18n::fmt(tl!("{name}: {error}"), &[("name", &name), ("error", &e)]))),
+        Err(e) if e == crate::file_dialog::CANCELLED => {
+            run.current = None;
+            run.unsaved.push((doc, name));
+        }
+        Err(e) => {
+            run.current = None;
+            run.unsaved.push((doc, crate::i18n::fmt(tl!("{name}: {error}"), &[("name", &name), ("error", &e)])));
+        }
     }
 }
 

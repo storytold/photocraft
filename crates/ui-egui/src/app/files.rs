@@ -588,6 +588,9 @@ impl PhotocraftApp {
     /// `None` when the save went to a background job (#2017), which finishes it in
     /// [`jobs_ui::tick`].
     pub(crate) fn write_document(&mut self, path: String, settings: &ExportSettings, copy: bool) -> Result<Option<(String, Vec<String>)>, String> {
+        if copy && let Some(doc) = self.session.active().map(|st| st.doc.id) {
+            crate::dialogs::save_all::writes_copy(self, doc);
+        }
         if self.background_jobs
             && let Some(save) = self.services.save_file.clone()
         {
