@@ -18,6 +18,8 @@ use crate::{EngineError, Result, Session};
 
 const CMD: &str = "paint.redEye";
 const MISS: &str = "no red-eye pixels near the click";
+/// Internal: a box whose first click is outside the selection ends the edit without a state.
+const OUTSIDE_SELECTION: &str = "red-eye box outside the selection";
 
 /// The reference's alert for a Red Eye click in a CMYK, Grayscale or Indexed Color document (#12575).
 pub const MODE_REFUSAL: &str = "Could not use the red eye removal tool because it only works in full color modes.";
@@ -301,7 +303,7 @@ fn red_eye(s: &mut Session, p: &Value) -> Result<Value> {
     {
         return Ok(json!({ "damage": [0, 0, 0, 0], "pixels": 0, "outsideSelection": true }));
     }
-    let (damage, total) = s.edit("Red Eye Removal Tool", |doc, active| {
+    let edited = s.edit("Red Eye Removal Tool", |doc, active| {
         let canvas = doc.bounds();
         // A box drag (#12569) changes nothing outside its rectangle; the kernel window is clipped to it.
         let clip = box_.map_or(canvas, |r| r.intersect(&canvas));
@@ -328,7 +330,10 @@ fn red_eye(s: &mut Session, p: &Value) -> Result<Value> {
                 let window = rgba_region(surf, clip);
                 // One past the cap: a box over more regions than one run clicks is refused below,
                 // not silently truncated like a longer `points` list already is.
-                let mut seeds: Vec<(i32, i32)> = redeye::region_seeds(&window, w, h, MAX_POINTS + 1)
+                // A region crossing the selection edge is clicked at a selected pixel, so the
+                // part the selection lets through is corrected (CodeRabbit on #17125).
+                let selected = |x: i32, y: i32| sel.as_ref().is_none_or(|m| m.sample_channel(clip.x0.saturating_add(x), clip.y0.saturating_add(y), 0) > 0.0);
+                let mut seeds: Vec<(i32, i32)> = redeye::region_seeds(&window, w, h, MAX_POINTS + 1, selected)
                     .into_iter()
                     .map(|(x, y)| (clip.x0.saturating_add(x), clip.y0.saturating_add(y)))
                     .collect();
@@ -341,6 +346,13 @@ fn red_eye(s: &mut Session, p: &Value) -> Result<Value> {
                 if seeds.is_empty() {
                     let (half_w, half_h) = ((clip.width() / 2) as i32, (clip.height() / 2) as i32);
                     seeds.push((clip.x0.saturating_add(half_w), clip.y0.saturating_add(half_h)));
+                }
+                // The box's first click is its press point for #12576/#13096: outside the selection
+                // it does nothing and says nothing, like a click there. Nothing is written yet.
+                if let (Some(m), Some(&(x, y))) = (sel.as_ref(), seeds.first())
+                    && m.sample_channel(x, y, 0) <= 0.0
+                {
+                    return Err(EngineError::Other(OUTSIDE_SELECTION.into()));
                 }
                 seeds
             }
@@ -359,7 +371,11 @@ fn red_eye(s: &mut Session, p: &Value) -> Result<Value> {
             return if !on_locked_clear && runs_unchanged(doc, layer, p, first) { Ok((Rect::EMPTY, 0)) } else { Err(EngineError::Other(MISS.into())) };
         }
         Ok((damage, total))
-    })?;
+    });
+    let (damage, total) = match edited {
+        Err(EngineError::Other(m)) if m == OUTSIDE_SELECTION => return Ok(json!({ "damage": [0, 0, 0, 0], "pixels": 0, "outsideSelection": true })),
+        edited => edited?,
+    };
     s.hint_damage(damage);
     Ok(json!({ "damage": [damage.x0, damage.y0, damage.width(), damage.height()], "pixels": total }))
 }

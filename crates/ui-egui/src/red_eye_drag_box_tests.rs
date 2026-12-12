@@ -1,5 +1,5 @@
 //! Red Eye drag box (#12569): dragging the Red Eye tool draws the marquee's dotted box, Shift squares
-//! it, Alt grows it from the press point, Space moves it, and the release runs `paint.redEye` over the
+//! it on the shorter side, Alt grows it from the press point, Space moves it, and the release runs `paint.redEye` over the
 //! box as one History step; a move under 3 px stays the tool's one-click correction. The engine's
 //! `rect` changes nothing outside the rectangle and answers bad values with errors, never a panic.
 
@@ -91,20 +91,37 @@ fn the_drag_shows_the_box_and_its_release_applies_only_inside_it() {
     assert!(outside[0] > 0.8, "the disc outside the box is untouched: {outside:?}");
 }
 
-/// Shift during the drag makes the box a square (1 : 1), as the marquee's Shift does.
+/// Shift during the drag makes the box a square of the drag's shorter side (measured in the
+/// reference; the marquee's Shift takes the longer one), kept inside the dragged rectangle.
 #[test]
-fn shift_makes_the_box_a_square() {
+fn shift_makes_the_box_a_square_of_the_shorter_side() {
     let mut app = app();
     let m = egui::Modifiers::SHIFT;
     tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 20.0, pressure: 1.0 }, m);
     tool_event(&mut app, ToolEvent::Move { x: 80.0, y: 40.0, pressure: 1.0 }, m);
     let box_ = app.canvas_tools.retouch.red_eye_box().expect("a box while dragging");
     assert_eq!(box_.width(), box_.height(), "Shift gives 1 : 1: {box_}");
+    let dragged = Rect::new(20.0, 20.0, 80.0, 40.0);
+    assert_eq!(box_.intersect(dragged), box_, "the square stays inside the dragged rectangle: {box_}");
+    assert_eq!(box_.height(), dragged.height(), "the shorter side wins: {box_}");
     tool_event(&mut app, ToolEvent::Up { x: 80.0, y: 40.0 }, m);
     let (cmd, params) = last_command(&app);
     assert_eq!(cmd, "paint.redEye");
     let rect = params["rect"].as_array().unwrap();
     assert_eq!(rect[2], rect[3], "the square reaches the command: {params}");
+}
+
+/// Shift with Alt: the shorter-side square keeps the press point as its centre.
+#[test]
+fn shift_alt_squares_around_the_press_point() {
+    let mut app = app();
+    let m = egui::Modifiers::SHIFT | egui::Modifiers::ALT;
+    tool_event(&mut app, ToolEvent::Down { x: 60.0, y: 50.0, pressure: 1.0 }, m);
+    tool_event(&mut app, ToolEvent::Move { x: 90.0, y: 60.0, pressure: 1.0 }, m);
+    let box_ = app.canvas_tools.retouch.red_eye_box().expect("a box while dragging");
+    assert_eq!(box_.width(), box_.height(), "Shift gives 1 : 1: {box_}");
+    assert!(box_.width() < 60.0, "the shorter side wins: {box_}");
+    assert_eq!(((box_.x0 + box_.x1) / 2.0, (box_.y0 + box_.y1) / 2.0), (60.0, 50.0), "the press point stays the centre: {box_}");
 }
 
 /// Alt grows the box from the press point as its centre; the press point never moves.
@@ -277,18 +294,32 @@ fn a_box_across_a_selection_corrects_only_inside_both() {
     assert_eq!(steps(&app), past + 1, "one state");
 }
 
-/// All of the box's red outside a live selection is refused like a press there (#12576 kept). Green
-/// before and after this round by design: it is the guard pin.
+/// A red region crossing the selection edge, its first pixel in scan order outside the selection:
+/// the box still corrects the part inside the selection and leaves the rest.
 #[test]
-fn a_box_whose_red_is_all_outside_the_selection_is_refused() {
+fn a_box_over_a_region_crossing_the_selection_edge_corrects_the_selected_part() {
+    let mut app = app();
+    app.run("select.rect", json!({"x": 0, "y": 50, "width": W, "height": H - 50})).unwrap();
+    let past = steps(&app);
+    let (top, bottom) = (rgba(&app, 60, 40), rgba(&app, 60, 60));
+    app.run("paint.redEye", json!({"rect": [30, 20, 60, 60]})).unwrap();
+    assert!(rgba(&app, 60, 60)[0] < bottom[0] - 0.1, "the selected half is corrected");
+    assert_eq!(rgba(&app, 60, 40), top, "the unselected half stays");
+    assert_eq!(steps(&app), past + 1, "one state");
+}
+
+/// All of the box's red outside a live selection does what a press there does since #13096: nothing,
+/// silently - no error, no state, no pixel - and says so in `outsideSelection`.
+#[test]
+fn a_box_whose_red_is_all_outside_the_selection_is_silent() {
     let mut app = app();
     app.run("select.rect", json!({"x": 0, "y": 30, "width": 40, "height": 40})).unwrap();
     let past = steps(&app);
     let before = snapshot(&app);
-    let err = app.run("paint.redEye", json!({"rect": [50, 40, 20, 20]})).unwrap_err();
-    assert!(err.contains("red-eye"), "{err}");
-    assert_eq!(steps(&app), past, "the refusal leaves no state");
-    assert!(changed_pixels(&app, &before).is_empty(), "the refusal changes nothing");
+    let r = app.run("paint.redEye", json!({"rect": [50, 40, 20, 20]})).unwrap();
+    assert_eq!(r["outsideSelection"], true, "{r}");
+    assert_eq!(steps(&app), past, "no state");
+    assert!(changed_pixels(&app, &before).is_empty(), "nothing changes");
 }
 
 /// A box wider than the 512 x 512 px window the kernel reads at once is a parameter error, not a

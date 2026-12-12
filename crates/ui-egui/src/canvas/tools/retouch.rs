@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use craft::behavior::PointerButton;
 use craft::behavior::cursor::{Cursor, CursorIcon, PaintedCursor, PointerGlyph};
 use craft::behavior::geometry::SelectionOperation;
-use craft::behavior::geometry::{Constraint, MarqueeGesture, MarqueeRect, marquee_pixels, square_pixels};
+use craft::behavior::geometry::{Constraint, MarqueeGesture, MarqueeRect, marquee_pixels};
 use craft::behavior::kurbo::{Point, Rect, Vec2};
 use craft::behavior::value::CancelReason;
 use craft::imaging::ui::select::{DragKind, LassoTool, PressRule, SelectEvent, SelectionProbe, SelectionShape, drag_kind};
@@ -81,7 +81,7 @@ impl RetouchTools {
 }
 
 /// The Red Eye box in progress (#12569): the framework marquee's drag rules, run by the retouch
-/// tool - `MarqueeGesture` for ⇧/⌥/Space, `marquee_pixels` and `square_pixels` for the rectangle,
+/// tool - `MarqueeGesture` for ⇧/⌥/Space, `marquee_pixels` for the rectangle (squared on its shorter side),
 /// the marching-ants paint (craft-libs `crates/imaging/src/ui/select/marquee.rs`, wired up for the
 /// Marquees by `selection.rs` and hosted here like this family's `LassoTool`) - with the release
 /// running `paint.redEye` over the box.
@@ -95,16 +95,37 @@ struct RedEyeBox {
     corners: Option<MarqueeRect>,
 }
 
-/// The box's pixel rectangle: `marquee_pixels` of its corners, squared by ⇧ while held, as the
-/// marquee squares its own (`MarqueeTool::pixels`).
+/// The box's pixel rectangle: `marquee_pixels` of its corners, squared by ⇧ while held. Unlike the
+/// marquee's square (`square_pixels`, the longer side), the reference squares this box on the
+/// shorter side (#12569, measured); with ⌥ the square keeps the press point as its centre.
 fn red_eye_pixels(box_: &RedEyeBox) -> Option<Rect> {
     let corners = box_.corners?;
     let (a, b) = (corners.a, corners.b);
     let mut rect = marquee_pixels(a, b);
-    if box_.gesture.square_and_centre().0 {
-        rect = square_pixels(rect, a, b);
+    let (square, centre) = box_.gesture.square_and_centre();
+    if square {
+        rect = shorter_square(rect, a, b, centre);
     }
     (rect.width() > 0.0 && rect.height() > 0.0).then_some(rect)
+}
+
+/// `r` cut to a square of its shorter side: kept at the corner the drag started from (`from`), or
+/// trimmed evenly on both sides when the box grows from its centre. `r` is whole pixels.
+fn shorter_square(r: Rect, from: Point, to: Point, centre: bool) -> Rect {
+    let n = r.width().min(r.height());
+    let cut = |lo: f64, hi: f64, from: f64, to: f64| {
+        if centre {
+            let lo = lo + ((hi - lo - n) / 2.0).floor();
+            (lo, lo + n)
+        } else if to < from {
+            (hi - n, hi)
+        } else {
+            (lo, lo + n)
+        }
+    };
+    let (x0, x1) = cut(r.x0, r.x1, from.x, to.x);
+    let (y0, y1) = cut(r.y0, r.y1, from.y, to.y);
+    Rect::new(x0, y0, x1, y1)
 }
 
 /// The retouch tool for the selected tool (Patch, Content-Aware Move, Red Eye or Object Selection).
