@@ -190,6 +190,26 @@ fn unpacked(so: &Layer, mut layers: Vec<Layer>) -> Layer {
     g
 }
 
+/// Gives the links among `layers` (one smart object's contents) groups no layer in `used` has, keeping the layers
+/// of one group together, and adds them to `used`. The contents number their groups as their own document did, so
+/// kept as they are they would join the document's links, or another copy's.
+fn remap_link_groups(layers: &mut [Layer], used: &mut std::collections::HashSet<u64>) -> Result<()> {
+    let mut remapped = std::collections::HashMap::<u64, u64>::new();
+    let mut exhausted = false;
+    crate::image_cmds::for_each_layer(layers, &mut |l| {
+        let Some(group) = l.link_group else { return };
+        let next = remapped.get(&group).copied().or_else(|| {
+            let free = (1..=u64::MAX).find(|g| !used.contains(g))?;
+            used.insert(free);
+            remapped.insert(group, free);
+            Some(free)
+        });
+        exhausted |= next.is_none();
+        l.link_group = next;
+    });
+    if exhausted { Err(other("no free linked-layer group id")) } else { Ok(()) }
+}
+
 /// Smart layer `so` as one pixel layer with its smart filters baked in: its rendered (filtered)
 /// pixels in place of the smart object, its own properties kept, as Rasterize makes it. `None`
 /// when a filter this build can't run leaves no rendered pixels to bake.
@@ -224,37 +244,84 @@ fn retain_filters(p: &Value) -> Result<bool> {
 }
 
 pub(super) fn convert_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
-    let id = layer_param(s, p)?;
+    let explicit = p.get("layer").is_some_and(|v| !v.is_null());
     let retain = retain_filters(p)?;
     let (intent, bpc) = (s.color().settings.intent(), s.color().settings.bpc);
+    let ids = if explicit {
+        vec![layer_param(s, p)?]
+    } else {
+        let st = s.active().ok_or(EngineError::NoDocument)?;
+        let selected = st.selected_layers();
+        let smart_ids: Vec<LayerId> = st
+            .doc
+            .walk()
+            .into_iter()
+            .filter(|(_, _, l)| selected.contains(&l.id) && matches!(l.content, LayerContent::Smart(_)))
+            .map(|(_, _, l)| l.id)
+            .collect();
+        if smart_ids.is_empty() { vec![layer_param(s, p)?] } else { smart_ids }
+    };
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let doc = &st.doc;
-    let so = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-    let sm = smart(doc, id)?;
-    let src = source(s, doc, sm)?;
-    // Keeping the filters needs one layer of contents (filters that act on the whole smart object
-    // can't be baked into several), as the reference drops them otherwise; only the layer count
-    // is needed, so the contents are not converted. A group as the only top-level layer holds
-    // several layers, so it unpacks too. Filters the build can't render drop too.
-    let one_layer = matches!(src.layers.as_slice(), [only] if !only.is_group());
-    let kept = if retain && !sm.smart_filters.is_empty() && one_layer { baked(doc, so)? } else { None };
-    let (out, discarded, patterns) = match kept {
-        Some(out) => (out, unrendered_filters(sm), Vec::new()),
-        None => {
-            let (mut layers, patterns, canvas) = contents(s, doc, src, intent, bpc)?;
-            place(s, doc, sm, &mut layers, canvas)?;
-            (unpacked(so, layers), sm.smart_filters.len(), patterns)
-        }
+    let mut unpacked_layers = Vec::with_capacity(ids.len());
+    let mut discarded = 0usize;
+    // Copies of one smart object bring the same patterns: add each once.
+    let mut patterns = Vec::<Pattern>::new();
+    // Contents keep their stored layer ids, and copies of one smart object hold the same contents: an unpacked
+    // layer whose id the document or an earlier result already uses gets a new one.
+    let mut used: std::collections::HashSet<LayerId> = doc.walk().into_iter().map(|(_, _, l)| l.id).collect();
+    // Link groups are numbered per document too: each converted object's links get groups of their own.
+    let mut used_groups: std::collections::HashSet<u64> = doc.walk().into_iter().filter_map(|(_, _, l)| l.link_group).collect();
+    for &id in &ids {
+        let so = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+        let sm = smart(doc, id)?;
+        let src = source(s, doc, sm)?;
+        // Keeping the filters needs one layer of contents (filters that act on the whole smart object
+        // can't be baked into several), as the reference drops them otherwise; only the layer count
+        // is needed, so the contents are not converted. A group as the only top-level layer holds
+        // several layers, so it unpacks too. Filters the build can't render drop too.
+        let one_layer = matches!(src.layers.as_slice(), [only] if !only.is_group());
+        let kept = if retain && !sm.smart_filters.is_empty() && one_layer { baked(doc, so)? } else { None };
+        let mut out = match kept {
+            Some(out) => {
+                discarded += unrendered_filters(sm);
+                out
+            }
+            None => {
+                let (mut layers, brought, canvas) = contents(s, doc, src, intent, bpc)?;
+                for pattern in brought {
+                    if !patterns.iter().any(|p| p.id == pattern.id) {
+                        patterns.push(pattern);
+                    }
+                }
+                place(s, doc, sm, &mut layers, canvas)?;
+                discarded += sm.smart_filters.len();
+                remap_link_groups(&mut layers, &mut used_groups)?;
+                unpacked(so, layers)
+            }
+        };
+        crate::image_cmds::for_each_layer(std::slice::from_mut(&mut out), &mut |l| {
+            while !used.insert(l.id) {
+                l.id = LayerId::fresh();
+            }
+        });
+        unpacked_layers.push((id, out));
+    }
+    let Some((_, last)) = unpacked_layers.last() else {
+        return Err(other("no smart object selected"));
     };
-    let (new_id, group) = (out.id, out.is_group());
+    let (last_id, last_group) = (last.id, last.is_group());
+    let converted: Vec<u64> = unpacked_layers.iter().map(|(_, out)| out.id.0).collect();
     s.edit("Convert Smart Object to Layers", |doc, active| {
-        let path = doc.path_of(id).ok_or(EngineError::NoLayer(id))?;
-        *doc.layer_at_mut(&path).ok_or(EngineError::NoLayer(id))? = out;
+        for (id, out) in unpacked_layers {
+            let path = doc.path_of(id).ok_or(EngineError::NoLayer(id))?;
+            *doc.layer_at_mut(&path).ok_or(EngineError::NoLayer(id))? = out;
+        }
         doc.patterns.extend(patterns);
-        *active = Some(new_id);
+        *active = Some(last_id);
         Ok(())
     })?;
-    Ok(json!({"layer": new_id.0, "group": group, "discardedSmartFilters": discarded}))
+    Ok(json!({"layer": last_id.0, "layers": converted, "group": last_group, "discardedSmartFilters": discarded}))
 }
 
 /// Preflight transformed SVG shape caches before an operation refreshes their raster caches:
@@ -289,6 +356,10 @@ fn check_destination_shapes(
 #[cfg(test)]
 #[path = "contents_unpack_history_names_tests.rs"]
 mod contents_unpack_history_names_tests;
+
+#[cfg(test)]
+#[path = "convert_to_layers_multi_tests.rs"]
+mod convert_to_layers_multi_tests;
 
 #[cfg(test)]
 #[path = "convert_to_layers_filters_tests.rs"]
