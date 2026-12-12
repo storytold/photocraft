@@ -18,6 +18,7 @@ use super::super::mask_replace_selection_tests::{click, new_app};
 use super::super::text_layer;
 use super::super::vertical_align_buttons_tests::bar;
 use crate::PhotocraftApp;
+use crate::app::framework::BuildApp as _;
 use crate::color_picker_ui::PickTarget;
 use crate::state::Tool;
 
