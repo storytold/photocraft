@@ -6,6 +6,7 @@ use craft::ui::contract::{Bind, Outcome as _, Props as _, Show as _};
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::{Label, UnitKind};
+use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
 use craft::ui::runtime::requests::PathKind;
 use craft::ui::value_drag::SliderScale;
 
@@ -42,6 +43,15 @@ const FORM_COMMANDS: [&str; 20] = [
     "image.applyImage",
     "image.calculations",
 ];
+
+/// What the app does once Photomerge's result is in, from the dialog or a background job (#14095): when some or all
+/// images could not be aligned (the result's `warning`; the names are in `failed`), the user gets the reference's
+/// alert with OK. The merged document is open either way.
+pub(crate) fn photomerge_landed(app: &mut PhotocraftApp, command: &str, result: &Value) {
+    if command == "file.automate.photomerge" && result.get("warning").is_some_and(Value::is_string) {
+        let _ = crate::dialogs::alerts::alert(app, tl!(photocraft_engine::photo_cmds::PHOTOMERGE_UNALIGNED));
+    }
+}
 
 /// Whether `key` is the command id of a form this file opens.
 pub(crate) fn is_form(key: &str) -> bool {
@@ -235,6 +245,25 @@ fn export_quality() -> Param {
     Param::new("quality", tl!("Quality"), ParamKind::optional_number(0.0, 12.0, None, 10.0, 0)).enabled_when("format", "jpg")
 }
 
+pub(crate) const LAYER_COMPS_TO_FILES: &str = "file.export.layerCompsToFiles";
+
+/// The JPEG quality the last successful run of Layer Comps to Files chose, `None` for the Custom box off (#13954). The
+/// dialog remembers its other rows itself, but not a row with a Custom check box, so the quality is kept in the
+/// preferences. A stored value that isn't a quality in range is ignored.
+fn kept_comps_quality(app: &PhotocraftApp) -> Option<f64> {
+    let kept = app.session.prefs().dialogs.get(LAYER_COMPS_TO_FILES)?.get("quality")?.as_f64()?;
+    (0.0..=12.0).contains(&kept).then_some(kept)
+}
+
+/// After a successful run of Layer Comps to Files: keeps the quality it ran with, or that it ran without one, for the
+/// next open (#13954). Cancel, Escape and a refused or failed run never get here.
+pub(crate) fn keep_comps_quality(app: &mut PhotocraftApp, fields: &DialogFields) {
+    let kept = fields.number("quality").map_or_else(|| json!({}), |quality| json!({"quality": quality}));
+    app.session.edit_prefs(|prefs| {
+        prefs.dialogs.insert(LAYER_COMPS_TO_FILES.into(), kept);
+    });
+}
+
 /// The boards Export Selected Artboards exports: the selected top-level artboards while an artboard is the active
 /// layer, else none (the checkbox is greyed and every board is exported).
 fn selected_artboards(app: &PhotocraftApp) -> Vec<u64> {
@@ -277,6 +306,30 @@ fn export_selected_artboards(selected: Vec<u64>) -> Param {
     // Without a row label, so the checkbox names itself, as a check box row does.
     .full_width();
     if any { row.opens_with(FieldValue::Json(opening)) } else { row }
+}
+
+/// Layer Comps to Files' remembered destination when it no longer names a folder (deleted, renamed, an unmounted
+/// drive): the dialog is built over the default destination instead (#13954), so the opening snapshot Reset restores
+/// holds it too. The remembered values take it only while the dialog is built: the saved slot is put back by
+/// [`restore_remembered`], so opening the dialog and cancelling keeps a folder that is only offline. An empty
+/// destination is left as it is. Returns the remembered values to put back, when they were changed.
+fn lend_default_destination(app: &mut PhotocraftApp) -> Option<DialogFields> {
+    let key = SaveKey::named(crate::dialogs::params::memory_scope(LAYER_COMPS_TO_FILES));
+    let ctx = app.ctx().clone();
+    let kept = saved_value::<Option<DialogFields>>(&ctx, &key)?;
+    if !kept.text("dir").is_some_and(|dir| !dir.is_empty() && !std::path::Path::new(dir).is_dir()) {
+        return None;
+    }
+    let mut lent = kept.clone();
+    lent.set("dir", crate::dialogs::file_forms::default_dir(app));
+    set_saved_value::<Option<DialogFields>>(&ctx, &key, Some(lent));
+    Some(kept)
+}
+
+/// Puts back the remembered values [`lend_default_destination`] replaced while the dialog was built.
+fn restore_remembered(app: &PhotocraftApp, kept: DialogFields) {
+    let key = SaveKey::named(crate::dialogs::params::memory_scope(LAYER_COMPS_TO_FILES));
+    set_saved_value::<Option<DialogFields>>(app.ctx(), &key, Some(kept));
 }
 
 /// A document's name without its extension.
@@ -371,10 +424,18 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
                 Param::new("trim", tl!("Trim Layers"), ParamKind::bool(false)),
             ])
         }
-        "file.export.layerCompsToFiles" => {
+        LAYER_COMPS_TO_FILES => {
             let (_, _, name) = doc?;
-            plain(vec![
-                folder("dir", tl!("Destination"), dir),
+            // The remembered quality seeds the opening fields once. As the row's default it would come back after the
+            // Custom box is cleared, which removes the key and lets the next pass fill the default again.
+            let mut opening = DialogFields::new();
+            if let Some(quality) = kept_comps_quality(app) {
+                opening.set("quality", FieldValue::Number(quality));
+            }
+            let rows = vec![
+                // The folder of the last successful run, as the other rows (#13954); one that is gone is dropped on open
+                // ([`lend_default_destination`]). The prefix isn't kept: it is the document's name on each open.
+                folder("dir", tl!("Destination"), dir).remember_text(),
                 Param::new("prefix", tl!("File Name Prefix"), ParamKind::text(stem(&name))),
                 // Right of the prefix field in the reference application, with the same label although it controls the
                 // running index; ticked by default (#13941).
@@ -383,7 +444,8 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
                 // The reference application's list, PSD chosen when the dialog opens (#13947); scripts still default to png.
                 choice("format", tl!("File Type:"), artboard_formats(), "psd"),
                 export_quality(),
-            ])
+            ];
+            Some((rows, opening))
         }
         "file.export.artboardsToFiles" => {
             let (_, _, name) = doc?;
@@ -437,7 +499,7 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
                 // Ticked on first open (#13648).
                 Param::new("includeBackground", tl!("Include Background in Export"), ParamKind::bool(true)),
                 Param::new("encoding", tl!("Encoding"), ParamKind::radio(opts(&[("zip", tl!("ZIP")), ("jpeg", tl!("JPEG"))]), Some("jpeg".to_owned()))),
-                Param::new("quality", tl!("Quality"), ParamKind::int(Some(0), Some(12), 10)).enabled_when("encoding", "jpeg"),
+                Param::new("quality", tl!("Quality"), ParamKind::int(Some(0), Some(12), 8)).enabled_when("encoding", "jpeg"),
                 // The page mode, a radio pair with no caption, Multi-Page Document first and selected (#13649).
                 Param::new(
                     "mode",
@@ -1882,7 +1944,12 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
                 let title = Label::from(crate::dialogs::file_info_title(app));
                 Some(Ok(opened(open_form_label(app, id, title, rows, fields, json!({"document": doc.0})))))
             } else {
-                Some(Ok(opened(open_form(app, id, label, rows, fields, Value::Null))))
+                let kept = (id == LAYER_COMPS_TO_FILES).then(|| lend_default_destination(app)).flatten();
+                let dialog = open_form(app, id, label, rows, fields, Value::Null);
+                if let Some(kept) = kept {
+                    restore_remembered(app, kept);
+                }
+                Some(Ok(opened(dialog)))
             }
         }
         _ => None,

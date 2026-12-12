@@ -209,6 +209,8 @@ pub const PREVIEWED: &[&str] = &[
     MATCH_COLOR,
     "image.adjustments.hdrToning",
     "image.mode.indexedColor",
+    // The pending table shows on the canvas, as Photoshop's Preview does (#14368).
+    "image.mode.colorTable",
     "image.mode.bitmap",
     "image.mode.duotone",
     "layer.matting.defringe",
@@ -224,7 +226,7 @@ pub const PREVIEWED: &[&str] = &[
 
 /// Whether the dialog of `command` offers the Preview box and a live preview.
 pub(crate) fn previews(command: &str) -> bool {
-    command.starts_with("filter.") || PREVIEWED.contains(&command)
+    command.starts_with("filter.") || command == "plugin.run" || PREVIEWED.contains(&command)
 }
 
 /// Whether the open Convert to Profile dialog currently asks to preview the active document.
@@ -249,7 +251,6 @@ pub fn has_dialog(command: &str) -> bool {
                 | "image.rotation.arbitrary"
                 | "view.proofSetup"
                 | "layer.layerStyle.globalLight"
-                | "image.mode.colorTable"
                 | "edit.definePattern"
                 | "select.convertToShape"
                 | "layer.new.artboardFromLayers"
@@ -1507,6 +1508,7 @@ pub(super) fn finish(
             crate::paint_mouse::select_defined_brush(app, previous);
         }
         report_file_errors(app, command, r);
+        crate::view_cmds::dialogs::photomerge_landed(app, &cmd, r);
         if command == "file.openExrParts"
             && let Some(path) = params["path"].as_str()
         {
@@ -1538,6 +1540,7 @@ pub(super) fn finish(
     }
     // A finished Layer Comps to Files says so (#13953); scripts get the reply and no alert.
     if outcome.is_ok() && cmd == "file.export.layerCompsToFiles" {
+        crate::view_cmds::dialogs::keep_comps_quality(app, &result.fields);
         crate::dialogs::alerts::alert(app, tl!("Layer Comps To Files was successful."));
     }
     if outcome.is_ok() && cmd == "view.newGuideLayout" {
@@ -1600,7 +1603,17 @@ fn report_file_errors(app: &mut PhotocraftApp, command: &str, r: &Value) {
         .collect();
     let label = photocraft_engine::commands::find(command).map_or("Command", |c| c.label);
     let what = crate::i18n::t(label).trim_end_matches('…').to_string();
+    // app.run already dispatched Batch completion. Retain its summary (or log-write error) while
+    // keeping the per-file detail notice; dispatching completion again would duplicate error notices.
+    let completion_status = (command == "file.automate.batch"
+        && r.get("pending").and_then(Value::as_bool) != Some(true)
+        && r.get("cancelled").and_then(Value::as_bool) != Some(true)
+        && (r.get("errorLogError").and_then(Value::as_str).is_some() || r.get("errorLog").and_then(Value::as_str).is_some_and(|path| !path.trim().is_empty())))
+    .then(|| app.ui.status.clone());
     crate::notices::file_failures(app, &what, &lines);
+    if let Some(status) = completion_status {
+        app.ui.status = status;
+    }
 }
 
 /// Filter › Distort › Displace confirmed with no map: no open document picked and no path typed
@@ -1862,6 +1875,10 @@ pub(crate) fn preview_source_revisions(session: &photocraft_engine::Session, com
 pub struct FilterPreview {
     pub key: FilterPreviewKey,
     pub result: Option<Arc<Document>>,
+    /// The canvas composite, handed to the dialog pane once on its next paint.
+    pub(crate) pane_composite: Option<photocraft_compose::Buffer>,
+    /// The first frame has full pixel detail and uses an approximate low-frequency component.
+    pub fast: bool,
     /// OK was pressed and the filter runs as a background job: the preview stays on screen until
     /// the job lands, so the canvas doesn't flash the unfiltered image in between.
     pub committing: bool,

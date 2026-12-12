@@ -1017,16 +1017,24 @@ fn shape_layer_row(command: &str) -> bool {
     )
 }
 
-/// Shape tools whose right-click opens [`SHAPE_MENU`]: the Line (#13249), the Rectangle (#13341)
-/// the Triangle (#13367), and the Star (#16874).
+/// Shape tools whose right-click opens [`SHAPE_MENU`]: the Line (#13249), the Rectangle (#13341),
+/// the Triangle (#13367), the Polygon (#13323) and the Star (#16874). The other shape tools join
+/// here once measured.
 pub fn shape_tool_menu(tool: Tool) -> bool {
-    matches!(tool, Tool::Line | Tool::Rectangle | Tool::Triangle | Tool::Star)
+    matches!(tool, Tool::Line | Tool::Rectangle | Tool::Triangle | Tool::Polygon | Tool::Star)
 }
 
 /// Shape tools whose menu was measured in Path mode too, over a Work Path with a pixel layer
-/// active: the Rectangle (#13341) and the Triangle (#13367).
+/// active: the Rectangle (#13341), the Triangle (#13367) and the Polygon (#13323).
 fn shape_menu_in_path_mode(tool: Tool) -> bool {
-    matches!(tool, Tool::Rectangle | Tool::Triangle)
+    matches!(tool, Tool::Rectangle | Tool::Triangle | Tool::Polygon)
+}
+
+/// The Polygon's Path mode menu (#13323), measured over a Work Path of two polygons: the fill and
+/// stroke rows read Fill Subpath… / Stroke Subpath… and, with Define Custom Shape…, are greyed.
+/// These commands take no subpath yet, so greyed they can't act on the whole path instead.
+fn polygon_path_menu(app: &PhotocraftApp, menu: &CanvasToolMenu) -> bool {
+    menu.tool == Tool::Polygon && menu.has_path && app.ui.tool_options.shape_mode == craft::draw::ui::VectorMode::Path
 }
 
 /// Does a right-click with shape tool `tool` at document point `doc` open its menu? Only where
@@ -1091,6 +1099,13 @@ pub(crate) fn row_label(app: &PhotocraftApp, menu: &CanvasToolMenu, label: &'sta
     }
     if command == PASTEBOARD_TASK_BAR && !app.ui.panels.context_task_bar {
         return "Show Contextual Task Bar";
+    }
+    if polygon_path_menu(app, menu) {
+        match command {
+            "path.fill" => return "Fill Subpath…",
+            "path.stroke" => return "Stroke Subpath…",
+            _ => {}
+        }
     }
     if menu.tool == Tool::PathSelection {
         return path_selection_row_label(app, menu, label, command);
@@ -1865,6 +1880,9 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
         if shape_layer_row(command) {
             return crate::menus::is_enabled(app, command);
         }
+        if polygon_path_menu(app, menu) && matches!(command, "edit.defineCustomShape" | "path.fill" | "path.stroke") {
+            return false;
+        }
     }
     let Some(st) = app.session.active() else { return false };
     let layer = st.active_layer.and_then(|id| st.doc.layer(id));
@@ -2587,6 +2605,9 @@ mod rectangle_menu_tests;
 
 #[cfg(test)]
 mod triangle_menu_tests;
+
+#[cfg(test)]
+mod polygon_menu_tests;
 
 #[cfg(test)]
 mod wand_menu_tests;

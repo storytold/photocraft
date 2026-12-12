@@ -20,6 +20,7 @@ pub(crate) struct Prepared {
     area: Option<photocraft_geom::Rect>,
     opacity: f32,
     styled: bool,
+    clip: Option<super::clip::ClipPreview>,
 }
 
 impl Prepared {
@@ -39,6 +40,7 @@ impl Prepared {
         preview.above = self.above;
         preview.several = self.several;
         preview.styled = self.styled.then(|| StyledPreview::new(format!("transform-{session}-styled")));
+        preview.clip = self.clip;
         preview.follow = selected.map(|ids| Follow { revision, hidden: self.hidden, selected: Some(ids) });
         app.transform_preview = Some(preview);
     }
@@ -195,11 +197,19 @@ pub(super) fn prepare_layer(
         l.visible = false;
     }
     plan.hide_in(&mut pd.layers);
+    // A layer moving whole in a clipping group previews with the group (#6700); the layers
+    // clipped to a moving base are drawn over the box with it.
+    let clip = (lifted.is_none() && !frame_only).then(|| super::clip::ClipPreview::of(doc, id, b, max_side));
+    check_cancel(canceled)?;
+    if let Some(c) = &clip {
+        c.hide_in(&mut pd);
+    }
     // What the preview document changes: the moving layer and the covering layers it leaves
     // out, so the canvas redraws only there (`transform_tool::damage`), not the whole document.
     let canvas = doc.bounds();
     let area = std::iter::once(id)
         .chain(plan.ids.iter().copied())
+        .chain(clip.iter().flat_map(|c| c.drawn()))
         .map(|l| doc.layer(l).map_or(Some(canvas), |l| photocraft_compose::change_bounds(l, canvas)))
         .try_fold(photocraft_geom::Rect::EMPTY, |r, b| {
             let b = b?;
@@ -212,7 +222,7 @@ pub(super) fn prepare_layer(
             })
         });
     let whole = lifted.is_none();
-    let styled = whole && photocraft_compose::effects::has_effects(layer);
+    let styled = whole && (photocraft_compose::effects::has_effects(layer) || clip.as_ref().is_some_and(super::clip::ClipPreview::grouped));
     check_cancel(canceled)?;
     let above = plan.image(max_side);
     check_cancel(canceled)?;
@@ -226,6 +236,7 @@ pub(super) fn prepare_layer(
         styled: styled && !frame_only,
         opacity: layer.opacity * layer.fill_opacity,
         several: None,
+        clip,
     })
 }
 
@@ -270,7 +281,7 @@ pub(super) fn prepare_several(
     let mut several = Several { name: format!("transform-{session}"), max_side, moving: Several::shown(doc, &ids, &lifted), lifted, ids, frame: b, rect: b };
     check_cancel(canceled)?;
     let pixels = several.pixels();
-    Ok(Prepared { doc: Arc::new(under), pixels, above: Some(above), hidden, area: None, styled: false, opacity: 1.0, several: Some(several) })
+    Ok(Prepared { doc: Arc::new(under), pixels, above: Some(above), hidden, area: None, styled: false, opacity: 1.0, several: Some(several), clip: None })
 }
 
 /// How a source rectangle is read into texels: the integer factor `k` that brings its long side

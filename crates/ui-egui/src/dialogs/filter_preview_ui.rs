@@ -53,10 +53,12 @@ fn filtered_preview(
     doc: photocraft_doc::DocId,
     previewed: &str,
     previewing: bool,
-) -> Option<(FilterPreviewKey, std::sync::Arc<Document>)> {
+) -> Option<(FilterPreviewKey, std::sync::Arc<Document>, bool)> {
     let preview = app.filter_preview.as_ref()?;
     let key = &preview.key;
-    (previewing && key.dialog == id && key.doc == doc && key.command == previewed).then(|| preview.result.clone().map(|result| (key.clone(), result))).flatten()
+    (previewing && key.dialog == id && key.doc == doc && key.command == previewed)
+        .then(|| preview.result.clone().map(|result| (key.clone(), result, preview.fast)))
+        .flatten()
 }
 
 /// The proxy factor of the picture the dialog shows: the filtered key's when it exists, else the request's.
@@ -64,7 +66,7 @@ fn filtered_preview(
 /// with the view's zoom, and a pane that sized its textures from the uncapped factor built a proxy the canvas never
 /// asked for, then rebuilt it the moment the first result arrived, shifting the pane's mapping for a frame.
 fn picture_factor(app: &PhotocraftApp, id: DialogId, dialog: &HostedParamDialog, doc: &Document, subject: &Subject) -> u32 {
-    filtered_preview(app, id, doc.id, &subject.previewed, dialog.is_previewing()).map(|(key, _)| key.k).unwrap_or_else(|| {
+    filtered_preview(app, id, doc.id, &subject.previewed, dialog.is_previewing()).map(|(key, _, _)| key.k).unwrap_or_else(|| {
         if subject.command == subject.previewed {
             crate::canvas::filter_preview::direct_filter_preview_factor(app, doc, &subject.command, &subject.params)
         } else {
@@ -75,12 +77,13 @@ fn picture_factor(app: &PhotocraftApp, id: DialogId, dialog: &HostedParamDialog,
 
 /// Gives every open dialog that has a preview pane its picture: [`HostedParamDialog::set_preview`] each pass.
 ///
-/// A second pass in one frame hands the same picture: nothing here reads the frame's input or drains a queue, and
-/// the texture cache uploads nothing for a picture that did not change.
+/// A second pass in one frame hands the same picture: the first pass takes the one-shot pane composite, but the
+/// texture cache keeps the texture it uploaded and uploads nothing for a picture whose key did not change.
 pub(crate) fn feed(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let composite = app.filter_preview.as_mut().and_then(|p| p.pane_composite.take());
     let ids: Vec<DialogId> = app.framework.dialogs.stack().ids().collect();
     for id in ids {
-        let Some(picture) = picture(app, ctx, id) else { continue };
+        let Some(picture) = picture(app, ctx, id, composite.as_ref()) else { continue };
         if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) {
             dialog.set_preview(picture.map(PreviewState::Ready));
         }
@@ -89,7 +92,7 @@ pub(crate) fn feed(app: &mut PhotocraftApp, ctx: &egui::Context) {
 
 /// The picture of dialog `id`: `None` when the dialog has no preview pane, `Some(None)` when it has one and there
 /// is nothing to show.
-fn picture(app: &PhotocraftApp, ctx: &egui::Context, id: DialogId) -> Option<Option<SizedTexture>> {
+fn picture(app: &PhotocraftApp, ctx: &egui::Context, id: DialogId, composite: Option<&photocraft_compose::Buffer>) -> Option<Option<SizedTexture>> {
     let dialog = app.framework.dialogs.get_by_id::<HostedParamDialog>(id)?;
     let subject = subject(app, dialog)?;
     let Some(st) = app.session.active() else { return Some(None) };
@@ -113,15 +116,15 @@ fn picture(app: &PhotocraftApp, ctx: &egui::Context, id: DialogId) -> Option<Opt
     let orig_key = TexKey::Original(doc_id, revision, base_k);
     if cache.original.as_ref().map(|c| &c.key) != Some(&orig_key) {
         let proxy = crate::proxy::proxy_document(&st.doc, base_k);
-        let tex = upload(ctx, app, "filter-preview-original", &proxy);
+        let tex = upload(ctx, app, "filter-preview-original", &proxy, None);
         cache.original = Some(CachedTex { key: orig_key, tex, size: [proxy.size.width, proxy.size.height] });
     }
     // Filtered proxy: rebuilt whenever the worker publishes a new result.
     match &filtered {
-        Some((key, filtered_doc)) => {
-            let fkey = TexKey::Filtered(key.clone());
+        Some((key, filtered_doc, fast)) => {
+            let fkey = TexKey::Filtered(key.clone(), *fast);
             if cache.filtered.as_ref().map(|c| &c.key) != Some(&fkey) {
-                let tex = upload(ctx, app, "filter-preview-filtered", filtered_doc);
+                let tex = upload(ctx, app, "filter-preview-filtered", filtered_doc, composite);
                 cache.filtered = Some(CachedTex { key: fkey, tex, size: [filtered_doc.size.width, filtered_doc.size.height] });
             }
         }
@@ -181,11 +184,11 @@ fn document_point(picture: Pos2, k: u32) -> [f64; 2] {
 /// Whether the dialog of `command` gets the preview pane: Filter menu dialogs, as in Photoshop. Image › Rotation ›
 /// Arbitrary and the adjustment dialogs keep only the on-canvas preview, and Select and Mask is a workspace.
 pub(crate) fn shows(command: &str) -> bool {
-    command.starts_with("filter.")
+    command.starts_with("filter.") || command == "plugin.run"
 }
 
 /// A composite as monitor pixels, matching the canvas (`canvas::display_image`).
-fn upload(ctx: &egui::Context, app: &PhotocraftApp, name: &str, doc: &Document) -> egui::TextureHandle {
+fn upload(ctx: &egui::Context, app: &PhotocraftApp, name: &str, doc: &Document, composite: Option<&photocraft_compose::Buffer>) -> egui::TextureHandle {
     // Reduce only the display texture when a full-resolution result exceeds the device limit.
     // The cached document and the pane's document-pixel coordinates stay at full size.
     let factor = texture_factor(doc.size.width, doc.size.height, ctx.input(|i| i.max_texture_side));
@@ -202,9 +205,16 @@ fn upload(ctx: &egui::Context, app: &PhotocraftApp, name: &str, doc: &Document) 
         }
         overlay => overlay,
     };
+    let rendered;
+    let buf = match (factor, composite) {
+        (1, Some(buffer)) => buffer,
+        _ => {
+            rendered = if factor == 1 { photocraft_compose::flatten(doc) } else { photocraft_compose::render_reduced(doc, width, height) };
+            &rendered
+        }
+    };
     let (display, _) = crate::canvas::canvas_display(app, doc, None);
-    let buf = if factor == 1 { photocraft_compose::flatten(doc) } else { photocraft_compose::render_reduced(doc, width, height) };
-    let mut img = crate::canvas::display_image(display.as_deref(), &buf);
+    let mut img = crate::canvas::display_image(display.as_deref(), buf);
     if let Some(overlay) = overlay {
         crate::channel_view::blend_overlay(&mut img.pixels, overlay);
     }
@@ -220,7 +230,7 @@ pub(crate) fn texture_factor(w: u32, h: u32, max_side: usize) -> u32 {
 /// What a cached texture was built from, so it is rebuilt only when its source changes.
 #[derive(Clone, PartialEq)]
 enum TexKey {
-    Filtered(FilterPreviewKey),
+    Filtered(FilterPreviewKey, bool),
     Original(photocraft_doc::DocId, u64, u32),
 }
 
@@ -355,6 +365,32 @@ mod tests {
     }
 
     #[test]
+    fn filter_preview_blends_a_translucent_mask_over_the_cached_composite() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width":16,"height":16,"background":"white"})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("layer.layerMask.hideAll", json!({})).unwrap();
+        app.run("view.layerMask", json!({"mode":"overlay"})).unwrap();
+        app.session.execute("channel.options", json!({"channel":"mask","color":"#ff0000","opacity":50})).unwrap();
+
+        let ctx = egui::Context::default();
+        let doc = &app.session.active().unwrap().doc;
+        let overlay = crate::channel_view::Overlay::of(&app, 0, doc, None).unwrap().render(doc, doc.bounds(), 1).unwrap();
+        assert!(overlay.iter().all(|pixel| (1..255).contains(&pixel.a())), "the mask must blend with the base image");
+
+        let composite = photocraft_compose::Buffer::filled(doc.bounds(), [0.0, 0.0, 1.0, 1.0]);
+        let texture = upload(&ctx, &app, "cached-mask-preview", doc, Some(&composite));
+        let mut delta = ctx.tex_manager().write().take_delta();
+        let egui::ImageData::Color(image) = &delta.set.get(&texture.id()).unwrap()[0].image;
+        let actual = image.pixels.clone();
+        delta.clear();
+        let (display, _) = crate::canvas::canvas_display(&app, doc, None);
+        let mut expected = crate::canvas::display_image(display.as_deref(), &composite);
+        crate::channel_view::blend_overlay(&mut expected.pixels, overlay);
+        assert_eq!(actual, expected.pixels);
+    }
+
+    #[test]
     fn solo_channel_filter_preview_matches_the_colour_managed_canvas() {
         use photocraft_engine::color_cmds::resolve_profile;
         use photocraft_engine::display_color::Display;
@@ -379,7 +415,7 @@ mod tests {
             crate::channel_view::Overlay::of(&app, 0, &doc, Some(4)).unwrap().render(&doc, doc.bounds(), 1).unwrap()
         };
         let doc = app.session.active().unwrap().doc.clone();
-        let dialog = upload(&ctx, &app, "solo-channel-filter-preview", &doc);
+        let dialog = upload(&ctx, &app, "solo-channel-filter-preview", &doc, None);
         let mut delta = ctx.tex_manager().write().take_delta();
         let image = |id| {
             let egui::ImageData::Color(image) = &delta.set.get(&id).unwrap()[0].image;
@@ -419,7 +455,7 @@ mod tests {
                     .unwrap();
             }
             let doc = &app.session.active().unwrap().doc;
-            let texture = upload(&ctx, &app, "full-resolution-preview", doc);
+            let texture = upload(&ctx, &app, "full-resolution-preview", doc, None);
             let mut delta = ctx.tex_manager().write().take_delta();
             let egui::ImageData::Color(image) = &delta.set.get(&texture.id()).unwrap()[0].image;
             let pixels = image.pixels.clone();
@@ -461,7 +497,7 @@ mod tests {
                 )
                 .unwrap();
                 let ctx = app.ctx().clone();
-                let texture = upload(&ctx, &app, "alpha-preview", &preview);
+                let texture = upload(&ctx, &app, "alpha-preview", &preview, Some(&photocraft_compose::flatten(&preview)));
                 let mut delta = ctx.tex_manager().write().take_delta();
                 let egui::ImageData::Color(image) = &delta.set.get(&texture.id()).unwrap()[0].image;
                 let pixels = image.pixels.clone();
@@ -533,6 +569,8 @@ mod tests {
         for (command, pane) in [
             ("filter.blur.gaussianBlur", true),
             ("filter.sharpen.smartSharpen", true),
+            // WASM plugin filters also get the preview pane (#21886).
+            ("plugin.run", true),
             // Photoshop's Rotate Canvas and the adjustment dialogs have no preview pane; Select and Mask is a workspace.
             ("image.rotation.arbitrary", false),
             ("image.adjustments.brightnessContrast", false),
