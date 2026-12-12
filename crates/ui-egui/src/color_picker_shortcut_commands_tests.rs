@@ -56,3 +56,26 @@ fn a_key_assigned_to_each_command_opens_the_picker() {
         assert_eq!(app.color_targets.len(), 1, "{id}: the key opens one picker, status: {}", app.ui.status);
     }
 }
+
+#[test]
+fn a_key_opens_the_picker_while_a_crop_is_pending() {
+    // The toolbar chips open the picker during a pending crop; the keys for the same commands do too.
+    use crate::canvas::{ToolEvent, tool_event};
+    for id in [FOREGROUND, BACKGROUND] {
+        let mut app = app();
+        app.ui.tool = crate::state::Tool::Crop;
+        app.ui.tool_options.crop.shield.classic_mode = true;
+        app.ui.extras.snap = false;
+        app.ui.view.show.smart_guides = false;
+        crate::crop_ui::each_pass(&mut app);
+        crate::canvas::testing::frame(&mut app);
+        let none = egui::Modifiers::NONE;
+        tool_event(&mut app, ToolEvent::Down { x: 2.0, y: 2.0, pressure: 1.0 }, none);
+        tool_event(&mut app, ToolEvent::Move { x: 10.0, y: 8.0, pressure: 1.0 }, none);
+        tool_event(&mut app, ToolEvent::Up { x: 10.0, y: 8.0 }, none);
+        assert!(crate::crop_ui::pending(&app), "{id}: a crop frame is pending");
+        let ctx = app.ctx().clone();
+        crate::shortcut_dispatch::dispatch(&mut app, &ctx, id);
+        assert_eq!(app.color_targets.len(), 1, "{id}: the key opens one picker during the crop, status: {}", app.ui.status);
+    }
+}

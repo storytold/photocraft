@@ -492,6 +492,9 @@ pub(crate) fn available_while_pending(id: &str) -> bool {
             | "edit.toggleLastState"
             | "edit.search"
             | "image.crop"
+            // The toolbar chips stay live during a pending crop, so the keys for their picker do too (#8762).
+            | "color.picker.foreground"
+            | "color.picker.background"
     )
 }
 
