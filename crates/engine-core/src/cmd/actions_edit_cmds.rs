@@ -10,7 +10,9 @@
 use crate::actions_cmds::ActionsExt;
 use serde_json::{Value, json};
 
-use crate::actions_cmds::{ActionStep, flush_recording, list_error, not_playing, note_automation_edit, pending_steps, resolve, shift_action_calls};
+use crate::actions_cmds::{
+    ActionStep, flush_recording, forget_attached_indices, list_error, not_playing, note_automation_edit, pending_steps, resolve, shift_action_calls,
+};
 use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
 
@@ -87,11 +89,12 @@ fn insert(s: &mut Session, p: &Value) -> Result<Value> {
     if !is_step_command(&id) {
         return Err(bad(cmd, format!("unknown command `{id}`")));
     }
-    let params = match p.get("params") {
+    let mut params = match p.get("params") {
         None | Some(Value::Null) => json!({}),
         Some(v @ Value::Object(_)) => v.clone(),
         Some(_) => return Err(bad(cmd, "`params` must be an object")),
     };
+    forget_attached_indices(&id, &mut params);
     if id == "actions.play" {
         // Refuse the one cycle visible here; deeper ones are caught at playback.
         let target = params.get("action");
