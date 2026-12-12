@@ -249,11 +249,17 @@ pub fn command_params(app: &PhotocraftApp, id: DialogId) -> Value {
 
 /// The dialog's curve is one the engine wrote (an eyedropper's anchor at hundredths of a level, a 17th point it
 /// placed) with the points the editor adds held to 16: the command keeps it rather than refusing or truncating it.
+/// Only a curve the command's own rules would change is marked, so whole-level curves of up to 16 points keep the
+/// params a script would write.
 fn mark_serialized_curves(open: &OpenAdjust, params: &mut Value) {
-    if open.smart_filter.is_none()
-        && open.kind == "curves"
-        && let Some(object) = params.as_object_mut()
-    {
+    let Some(object) = params.as_object_mut().filter(|_| open.smart_filter.is_none() && open.kind == "curves") else { return };
+    let wide = object.values().filter_map(Value::as_array).any(|curve| {
+        // A pencil map is an array of numbers, not of points, and keeps its own reader.
+        let points: Vec<&Vec<Value>> = curve.iter().filter_map(Value::as_array).collect();
+        points.len() > photocraft_engine::adjust_params::MAX_CURVE_PARAM_POINTS
+            || points.iter().flat_map(|point| point.iter()).any(|v| v.as_f64().is_some_and(|level| level.fract() != 0.0))
+    });
+    if wide {
         object.insert(photocraft_engine::adjust_params::SERIALIZED_CURVES.into(), json!(true));
     }
 }
