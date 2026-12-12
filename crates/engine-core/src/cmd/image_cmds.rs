@@ -1576,11 +1576,16 @@ fn plan_depth_crossing(doc: &Document, current: SampleType, depth: SampleType, w
                     Some(ref p) if is_linear(p) => {
                         // The working gray, whatever Color Settings holds: the samples are encoded
                         // through its curve so 128 comes back as 128.
-                        let tone = match &working.gray_trc {
-                            Some(c) if !working.same_colors(Builtin::DotGain20Compat.profile()) => DepthTone::EncodeCurve(c.clone()),
-                            _ => DepthTone::DefaultTransfer(default_transfer),
-                        };
-                        (tone, Some(working.to_bytes()))
+                        match &working.gray_trc {
+                            Some(c) if !working.same_colors(Builtin::DotGain20Compat.profile()) => {
+                                (DepthTone::EncodeCurve(c.clone()), Some(working.to_bytes()))
+                            }
+                            Some(_) => (DepthTone::DefaultTransfer(default_transfer), Some(working.to_bytes())),
+                            // A lookup-table working gray has no curve to encode through: the samples take the
+                            // default transfer (gamma 1.732), so the tag is the profile with that curve, which
+                            // describes them, not the working gray.
+                            None => (DepthTone::DefaultTransfer(default_transfer), Some(Builtin::DotGain20Compat.profile().to_bytes())),
+                        }
                     }
                     Some(_) => (DepthTone::DefaultTransfer(default_transfer), None),
                 }
