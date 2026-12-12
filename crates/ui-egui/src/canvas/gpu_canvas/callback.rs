@@ -172,22 +172,18 @@ impl GpuSampling {
                     let reduced = (n >> level).max(1);
                     let q = (v - origin) / span * f64::from(reduced);
                     let (lo, hi) = weighted_axis(q, mode, f64::from(self.scale) * span / f64::from(n));
-                    let clamp = |i: f64, size: u32| i.clamp(0.0, f64::from(size.saturating_sub(1)));
-                    let mut lo = clamp(lo, reduced);
-                    let mut hi = clamp(hi - 1.0, reduced);
-                    // Reverse the normalized bilinear mip taps. Endpoint bounds include all
-                    // source pixels, but may bridge gaps in odd-sized reduction kernels;
-                    // minification support remains conservative, unlike exact base/sharp taps.
+                    let clamp = |i: f64| i.clamp(0.0, f64::from(reduced - 1));
+                    let mut lo = clamp(lo);
+                    let mut hi = clamp(hi - 1.0) + 1.0;
+                    // Reverse MIP_WGSL's area average one level at a time. On odd sides,
+                    // adjacent child texels share a partially covered parent texel.
                     for child in (1..=level).rev() {
-                        let child_n = (n >> child).max(1);
-                        let parent_n = (n >> (child - 1)).max(1);
-                        let ratio = f64::from(parent_n) / f64::from(child_n);
-                        let (a, _) = weighted_axis((lo + 0.5) * ratio, 1.0, 1.0);
-                        let (_, b) = weighted_axis((hi + 0.5) * ratio, 1.0, 1.0);
-                        lo = clamp(a, parent_n);
-                        hi = clamp(b - 1.0, parent_n);
+                        let child_n = f64::from((n >> child).max(1));
+                        let parent_n = f64::from((n >> (child - 1)).max(1));
+                        lo = (lo * parent_n / child_n).floor();
+                        hi = (hi * parent_n / child_n).ceil();
                     }
-                    (lo, hi + 1.0)
+                    (lo, hi)
                 };
                 let (x0, x1) = axis(p[0], tx, w, grid.texels[0]);
                 let (y0, y1) = axis(p[1], ty, h, grid.texels[1]);

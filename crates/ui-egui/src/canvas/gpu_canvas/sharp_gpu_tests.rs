@@ -198,10 +198,14 @@ fn fractional_lod_visits_all_mips_before_testing_occlusion() {
 fn odd_mip_bounds_preserve_all_positive_source_taps() {
     let grid = callback::SamplingGrid { rect: [0, 0, 5, 5], core: Rect::from_xywh(0, 0, 5, 5), texels: [5, 5], levels: 3, opaque: None };
     let sampling = GpuSampling { grids: vec![grid].into(), scale: 0.5, factor: 1, growth: [0.0; 2] };
-    // The 5→2 downsample taps columns {0,1} and {3,4}, not a five-pixel box.
-    // Bounds preserve every positive tap without claiming the interior gap is exact.
-    for y in [0, 1, 3, 4] {
-        for x in [0, 1, 3, 4] {
+    // At either 5→2 mip texel's centre, only that texel is sampled. Both include
+    // column and row 2, but neither touches the far side of the other texel.
+    for (centre, outside) in [(1.25, 3), (3.75, 1)] {
+        assert!(sampling.any_region(centre, centre, |r| r.contains(2, 2)));
+        assert!(!sampling.any_region(centre, centre, |r| r.contains(outside, 2)));
+    }
+    for y in 0..5 {
+        for x in 0..5 {
             assert!(sampling.any_region(2.5, 2.5, |r| r.contains(x, y)));
         }
     }
