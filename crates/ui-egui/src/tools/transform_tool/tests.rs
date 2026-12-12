@@ -2398,6 +2398,31 @@ fn a_perspective_smart_object_box_pivots_on_its_mapped_centre() {
     assert!((pivot.x - average).abs() > 1.0, "the placement is in perspective, so the corners' average is elsewhere");
 }
 
+/// A paragraph's box frames the session, but the preview keeps the letters that draw outside it
+/// (descenders below the last line), and Warp reads the texels over the frame again.
+#[test]
+fn a_paragraphs_preview_keeps_letters_outside_its_text_box() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 600, "height": 400})).unwrap();
+    app.sync_views();
+    app.run("type.create", json!({"text": "gjpqy", "size": 60, "x": 100, "y": 150, "box": [100, 100, 500, 60]})).unwrap();
+    let ctx = app.ctx().clone();
+    begin(&mut app, &ctx).unwrap();
+    let frame = rect_of(open(&app));
+    let pv = app.transform_preview.as_ref().unwrap();
+    let texture = pv.texture_rect.expect("the letters reach past the box");
+    let covers =
+        f64::from(texture.x0) <= frame[0] && f64::from(texture.y0) <= frame[1] && f64::from(texture.x1) >= frame[2] && f64::from(texture.y1) >= frame[3];
+    assert!(covers, "the texture covers the box and what hangs outside it: {texture:?} vs {frame:?}");
+    let t = open(&app);
+    let quad = super::draw::texture_quad(t, pv);
+    let (top, bottom) = (quad.iter().map(|p| p.y).fold(f64::MAX, f64::min), quad.iter().map(|p| p.y).fold(f64::MIN, f64::max));
+    assert!(top < frame[1] || bottom > frame[3], "the texture is drawn past the frame: {quad:?}");
+    enter_warp(&mut app, &ctx);
+    let pv = app.transform_preview.as_ref().unwrap();
+    assert!(pv.texture_rect.is_none(), "Warp stretches the texels over the frame, so they are read over it");
+}
+
 #[cfg(test)]
 #[path = "warp_type_defaults_tests.rs"]
 mod warp_type_defaults_tests;

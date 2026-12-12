@@ -147,6 +147,9 @@ pub struct OpenPreview {
     other_texels: Option<OtherTexels>,
     /// A box over several layers (#6501): their composite, which `textures` holds.
     several: Option<Several>,
+    /// The document area `textures` cover when it is more than the box's frame: a paragraph's
+    /// letters that draw outside its text box. They are mapped through the frame's transform.
+    texture_rect: Option<photocraft_geom::Rect>,
 }
 
 impl OpenPreview {
@@ -169,6 +172,7 @@ impl OpenPreview {
             content_aware: None,
             other_texels: None,
             several: None,
+            texture_rect: None,
         }
     }
 }
@@ -221,7 +225,16 @@ impl Several {
 
     /// Composite the moving layers over their frame and their styles' reach.
     fn render(&mut self, serials: &mut craft::ui::primitives::Serials) -> PreviewTextures {
-        self.rect = self.frame.inflate(style_reach(&self.moving, &self.ids));
+        // A paragraph's frame is its text box, but its letters can draw outside it: the texture keeps them.
+        let ink = self
+            .ids
+            .iter()
+            .filter_map(|id| self.moving.layer(*id))
+            .filter(|l| matches!(l.content, LayerContent::Text(_)))
+            .map(|l| photocraft_engine::transform_cmds::transform_bounds(&self.moving, l))
+            .filter(|b| !b.is_empty())
+            .fold(self.frame, |a, b| a.union(&b));
+        self.rect = ink.inflate(style_reach(&self.moving, &self.ids));
         let (image, uv) = composite_image(&self.moving, self.rect, self.max_side);
         PreviewTextures::new(serials, self.name.clone(), PreviewPixels::new(image, uv))
     }
