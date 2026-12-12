@@ -2081,6 +2081,78 @@ fn place_embedded_centres_fits_and_embeds() {
     }
 }
 
+/// `"above"` puts the placed layer directly above that layer instead of the active one, and a
+/// layer that no longer exists is refused rather than falling back to the top of the stack.
+#[test]
+fn place_embedded_above_a_layer_ignores_the_active_one() {
+    let dir = tmp("place-above");
+    let small = png(&dir, "small.png", 10, 10, "#0000ff");
+    let mut s = session(100, 100, 8);
+    let bottom = s.active().unwrap().doc.layers[0].id;
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let before = doc(&s).layers.len();
+    let r = s.execute("file.placeEmbedded", json!({"path": small, "above": bottom.0})).unwrap();
+    let ids: Vec<u64> = doc(&s).layers.iter().map(|l| l.id.0).collect();
+    assert_eq!(ids.len(), before + 1);
+    assert_eq!(ids.get(1).copied(), r["layer"].as_u64(), "directly above the anchor, not the active layer");
+    assert_eq!(s.active().unwrap().active_layer.map(|l| l.0), r["layer"].as_u64());
+    let gone = s.execute("file.placeEmbedded", json!({"path": small, "above": 999_999_u64}));
+    assert!(gone.is_err(), "a missing destination layer is an error");
+    assert!(s.execute("file.placeEmbedded", json!({"path": small, "above": "x"})).is_err());
+    assert!(s.execute("file.placeEmbedded", json!({"path": small, "above": bottom.0, "below": bottom.0})).is_err(), "above and below exclude each other");
+    assert_eq!(doc(&s).layers.len(), before + 1);
+    // `below` goes directly under the layer: the new bottom of the stack here.
+    let top = doc(&s).layers.last().unwrap().id;
+    let r = s.execute("file.placeEmbedded", json!({"path": small, "below": top.0})).unwrap();
+    let ids: Vec<u64> = doc(&s).layers.iter().map(|l| l.id.0).collect();
+    let (at, anchor) = (ids.iter().position(|i| Some(*i) == r["layer"].as_u64()).unwrap(), ids.iter().position(|i| *i == top.0).unwrap());
+    assert_eq!(at + 1, anchor, "directly below the anchor");
+}
+
+/// An explicit `frame` combined with `above`/`below` is rejected instead of silently winning,
+/// and passing `above`/`below` without `frame` does not fall into the currently selected frame.
+#[test]
+fn place_embedded_above_rejects_explicit_frame_and_ignores_selected_frame() {
+    let dir = tmp("place-above-frame");
+    let small = png(&dir, "small.png", 10, 10, "#00ff00");
+    let mut s = session(100, 100, 8);
+    let bottom = doc(&s).layers[0].id;
+    let frame_id = s.execute("layer.new.frame", json!({"x": 10, "y": 10, "width": 40, "height": 40})).unwrap()["layer"].as_u64().unwrap();
+    assert_eq!(s.active().unwrap().active_layer.map(|l| l.0), Some(frame_id));
+    assert!(s.execute("file.placeEmbedded", json!({"path": small, "frame": frame_id, "above": bottom.0})).is_err(), "explicit frame + above must error");
+    assert!(s.execute("file.placeEmbedded", json!({"path": small, "frame": frame_id, "below": bottom.0})).is_err(), "explicit frame + below must error");
+    let r = s.execute("file.placeEmbedded", json!({"path": small, "above": bottom.0})).unwrap();
+    assert!(r["frame"].is_null(), "above without frame does not place inside the selected frame");
+    let ids: Vec<u64> = doc(&s).layers.iter().map(|l| l.id.0).collect();
+    assert_eq!(ids.get(1).copied(), r["layer"].as_u64(), "placed directly above bottom");
+}
+
+/// If the anchor layer is deleted while a background placement is decoding, `apply_place` reports
+/// the destination as unavailable instead of falling back to the top of the stack.
+#[test]
+fn apply_place_errors_when_anchor_was_deleted_in_flight() {
+    let dir = tmp("place-anchor-deleted");
+    let small = png(&dir, "small.png", 10, 10, "#ff0000");
+    let bytes = std::fs::read(&small).unwrap();
+    let mut s = session(100, 100, 8);
+    let anchor = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    let input = crate::cmd::file_cmds::open::PlaceInput::new(&s, "small.png", bytes, None, &json!({"above": anchor})).unwrap();
+    let mut steps = crate::cmd::file_cmds::place_steps::PlaceSteps::new(input, false);
+    let ctx = crate::jobs::JobCtx::new();
+    let deadline = web_time::Instant::now() + std::time::Duration::from_secs(5);
+    let prepared = loop {
+        if let Some(p) = crate::jobs::StepWork::step(&mut steps, &ctx, deadline).unwrap() {
+            break p;
+        }
+    };
+    s.execute("layer.delete", json!({"layer": anchor})).unwrap();
+    let before = doc(&s).layers.len();
+    let err = crate::cmd::file_cmds::open::apply_place(&mut s, prepared).unwrap_err();
+    assert!(err.to_string().contains("unavailable"), "{err}");
+    assert_eq!(doc(&s).layers.len(), before);
+}
+
 /// A caller-chosen placement scale cannot ask for an image beyond the render limit.
 #[test]
 fn placing_refuses_a_scale_that_would_exceed_the_pixel_limit() {

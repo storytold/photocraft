@@ -496,6 +496,8 @@ pub(crate) struct PlaceInput {
     /// The frame the image goes into: the active layer's, `"frame"` in the params, or none
     /// (`"frame": false`). Its image renders through a smart object.
     pub(super) frame: Option<(LayerId, photocraft_doc::Frame)>,
+    /// The layer the new one goes beside (and how), when not the active layer.
+    pub(super) anchor: Option<(LayerId, crate::layer_place::Place)>,
 }
 
 impl PlaceInput {
@@ -513,9 +515,33 @@ impl PlaceInput {
         }
         let prefs = s.prefs();
         let mut params = p.clone();
+        // `"above"` / `"below"`: the layer the new one goes directly above / below (a drop on the
+        // Layers panel), instead of the active layer.
+        let layer_param = |key: &str| -> Result<Option<LayerId>> {
+            match p.get(key) {
+                None | Some(Value::Null) => Ok(None),
+                Some(v) => {
+                    let id = LayerId(v.as_u64().ok_or_else(|| EngineError::Other(format!("{key} must be a layer id")))?);
+                    d.doc.layer(id).ok_or_else(|| EngineError::Other("the destination layer is unavailable".into()))?;
+                    Ok(Some(id))
+                }
+            }
+        };
+        let anchor = match (layer_param("above")?, layer_param("below")?) {
+            (Some(_), Some(_)) => return Err(EngineError::Other("give either above or below, not both".into())),
+            (Some(id), None) => Some((id, crate::layer_place::Place::AutoEditable)),
+            (None, Some(id)) => Some((id, crate::layer_place::Place::Below)),
+            (None, None) => None,
+        };
         let frame_id = match p.get("frame") {
             Some(Value::Bool(false)) => None,
-            Some(v) if !v.is_null() => Some(LayerId(v.as_u64().ok_or_else(|| EngineError::Other("frame must be a frame id or false".into()))?)),
+            Some(v) if !v.is_null() => {
+                if anchor.is_some() {
+                    return Err(EngineError::Other("give either frame or above/below, not both".into()));
+                }
+                Some(LayerId(v.as_u64().ok_or_else(|| EngineError::Other("frame must be a frame id or false".into()))?))
+            }
+            _ if anchor.is_some() => None,
             _ => d.active_layer.and_then(|id| {
                 // Import Image uses implicit Place Embedded. With Lock All on the selected
                 // frame, place beside it at the canvas centre so the place transform can open.
@@ -574,6 +600,7 @@ impl PlaceInput {
                 PlaceFile::Path(_) => Some(Arc::clone(&d.doc)),
             },
             frame,
+            anchor,
             params,
             file,
             linked,
@@ -625,13 +652,15 @@ pub(crate) struct Prepared {
     pub(super) smart: bool,
     /// The frame the layer fills, if any (it becomes the frame's content instead of a new layer).
     pub(super) frame: Option<LayerId>,
+    /// Insert beside this layer instead of above the active one.
+    pub(super) anchor: Option<(LayerId, crate::layer_place::Place)>,
     /// The place was centred on the selection, which it removes in the same step.
     pub(super) deselect: bool,
 }
 
 /// Insert the prepared layer as one undo step and report the place. Runs on the session's thread.
 pub(crate) fn apply_place(s: &mut Session, p: Prepared) -> Result<Value> {
-    let Prepared { warnings, content, layer_name, label, scale, bounds, smart, frame, deselect } = p;
+    let Prepared { warnings, content, layer_name, label, scale, bounds, smart, frame, anchor, deselect } = p;
     let embedded_frame =
         frame.filter(|_| matches!(&content, LayerContent::Smart(object) if matches!(&object.source, photocraft_doc::SmartSource::Embedded { .. })));
     let label = if let Some(frame_id) = embedded_frame {
@@ -653,7 +682,14 @@ pub(crate) fn apply_place(s: &mut Session, p: Prepared) -> Result<Value> {
                 *active = Some(frame_id);
             }
         } else {
-            crate::layer_place::insert_new(doc, *active, layer, place_slot(doc, *active));
+            let (beside, place) = match anchor {
+                Some((id, place)) => {
+                    doc.layer(id).ok_or_else(|| EngineError::Other("the destination layer is unavailable".into()))?;
+                    (Some(id), place)
+                }
+                None => (*active, place_slot(doc, *active)),
+            };
+            crate::layer_place::insert_new(doc, beside, layer, place);
             *active = Some(id);
         }
         if deselect {

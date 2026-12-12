@@ -15,6 +15,22 @@ pub(crate) fn blend_options(groups: bool, current: BlendMode) -> Vec<(BlendMode,
     std::iter::once(BlendMode::PassThrough).filter(|_| groups).chain(BlendMode::LAYER_MODES).chain(own).map(|m| (m, m.label())).collect()
 }
 
+/// Files the OS drops on the Layers panel: taken anywhere over the panel, with the pointer.
+struct LayersFileDrop(egui::Rect);
+
+impl craft::ui::contract::DropTarget<craft::ui::contract::OsFiles> for LayersFileDrop {
+    type Drop = (craft::ui::contract::OsFiles, egui::Pos2);
+
+    fn accept(&self, files: &craft::ui::contract::OsFiles, at: egui::Pos2, _op: craft::ui::contract::DropOperation) -> Option<Self::Drop> {
+        (!files.files.is_empty()).then(|| (files.clone(), at))
+    }
+
+    fn mark(&self, _drop: &Self::Drop) -> craft::ui::contract::DropMark {
+        craft::ui::contract::DropMark::Into(self.0)
+    }
+}
+
+/// Draw the active document's Layers panel and record where it is for files dropped on it.
 pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     use craft::layers::ui::panel::LayersPanel;
     use craft::layers::ui::thumbs::LayerThumb;
@@ -79,6 +95,7 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         panel = panel.start_rename(id);
     }
     let out = panel.show(ui);
+    let doc_id = st.doc.id;
     // A press in the panel marks the key focus it gives the rows as a click's; the mark lasts while the rows keep the
     // focus, and goes once they lose it with the pointer at rest (Tab elsewhere, a click on another panel).
     let panel = ui.max_rect();
@@ -112,7 +129,43 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         Some(mv) => crate::layers_panel_ui::preview_reorder(app, &super::layers_events::move_params(mv)),
         None => app.reorder_preview = None,
     }
+    // Files dropped from the OS are placed beside a row, like a layer dropped from inside the list.
+    // The panel reports the hovered row (not per-row rects), so a drop over a row goes directly
+    // above it, a drop in the empty space below the list goes below the last listed row, and a
+    // drop with no listed rows falls back to above the active layer.
+    if ctx.viewport_id() == egui::ViewportId::ROOT && ui.layer_id().order == egui::Order::Background {
+        let list = out.response.rect.intersect(ui.clip_rect());
+        let slots = out.hovered.map(|id| vec![(list, id)]).unwrap_or_default();
+        let last = last_listed_row(&**tree, &app.ui.layer_filter, None);
+        app.drop_layers = Some(crate::file_open::DropLayers { doc: doc_id, frame: ctx.cumulative_frame_nr(), list, slots, last });
+        let zone = craft::ui::contract::DropZone::new(ui.layer_id(), list);
+        if let Some((files, at)) = craft::ui::runtime::drag::zone_target(ui, egui::Id::unique("layers-file-drop"), zone, &LayersFileDrop(list)) {
+            let slot = app.layers_drop_at(&ctx, at).flatten();
+            app.open_dropped(&ctx, files.files, crate::file_open::DropTo::Layers(slot));
+        }
+    }
     super::layers_events::apply_layers_events(app, &ctx, out.events);
+}
+
+/// The bottom-most visible row `tree` lists under `parent`, in panel order: a listed layer, then
+/// the rows of an open group. Used when a file is dropped in the empty space below the last row.
+fn last_listed_row(
+    tree: &impl LayerTree<Id = photocraft_doc::LayerId>,
+    filter: &craft::layers::ui::filter::LayerFilter,
+    parent: Option<&photocraft_doc::LayerId>,
+) -> Option<photocraft_doc::LayerId> {
+    let mut last = None;
+    for id in tree.children(parent) {
+        if tree.listed(&id, filter) {
+            last = Some(id);
+        }
+        if tree.is_open(&id)
+            && let Some(child) = last_listed_row(tree, filter, Some(&id))
+        {
+            last = Some(child);
+        }
+    }
+    last
 }
 
 /// Arrow keys held after a press on the Layers panel, until a pass of the panel has taken the press.
