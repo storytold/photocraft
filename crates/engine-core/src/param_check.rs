@@ -21,7 +21,6 @@ use crate::{EngineError, Result};
 pub(crate) const INCOMPLETE: &[&str] = &[
     "actions.photoshopStep",
     "actions.play",
-    "actions.record",
     "brush.presets.move",
     "brush.presets.moveGroup",
     "edit.transform.flipVertical",

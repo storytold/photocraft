@@ -430,6 +430,48 @@ fn recording_document_activation_uses_opening_order_offset() {
     assert_eq!(s.actions().list.actions()[0].steps, [ActionStep::new("document.activate", json!({"offset": -1}))]);
 }
 
+#[test]
+fn record_rejects_an_unknown_action_key_without_starting_a_new_recording() {
+    let mut s = crate::session();
+    let initial = s.execute("actions.record", json!({"name": "Retouch", "set": "Studio"})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    let before = s.execute("actions.list", json!({})).unwrap();
+
+    let error = s.execute("actions.record", json!({"aciton": "Retouch"})).unwrap_err();
+    assert!(error.to_string().contains("unknown parameter `aciton`"));
+    assert!(s.recording.target.is_none());
+    assert_eq!(s.execute("actions.list", json!({})).unwrap(), before);
+
+    for selector in [json!("Retouch"), initial["index"].clone()] {
+        let recording = s.execute("actions.record", json!({"action": selector})).unwrap();
+        assert_eq!(recording, initial);
+        s.execute("actions.stop", json!({})).unwrap();
+    }
+    assert_eq!(s.execute("actions.list", json!({})).unwrap(), before);
+}
+
+#[test]
+fn record_rejects_creation_options_when_appending_to_an_action() {
+    let mut s = crate::session();
+    let initial = s.execute("actions.record", json!({"name": "Retouch", "set": "Studio"})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    let before = s.execute("actions.list", json!({})).unwrap();
+    let take = s.recording.take;
+
+    for params in [json!({"action": "Retouch", "name": "Unexpected"}), json!({"action": initial["index"], "set": "Other"})] {
+        let error = s.execute("actions.record", params).unwrap_err();
+        assert!(error.to_string().contains("only allowed when creating a new action"), "{error}");
+        assert!(s.recording.target.is_none());
+        assert_eq!(s.recording.take, take);
+        assert_eq!(s.execute("actions.list", json!({})).unwrap(), before);
+    }
+
+    let recording = s.execute("actions.record", json!({"action": initial["index"], "name": null, "set": null})).unwrap();
+    assert_eq!(recording, initial);
+    s.execute("actions.stop", json!({})).unwrap();
+    assert_eq!(s.execute("actions.list", json!({})).unwrap(), before);
+}
+
 /// #10769 "Playing on another document": recording is not tied to an open document. It starts
 /// with none open, and the commands that create and edit a document land in the action.
 #[test]
