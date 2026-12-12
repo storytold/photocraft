@@ -329,7 +329,7 @@ fn a_first_commit_rename_refused_by_a_lock_reaches_the_status_bar() {
     insert(&mut app, "Hi");
     let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
     app.run("layer.select", json!({"layer": id.0, "mode": "replace"})).unwrap();
-    app.run("layer.lockLayers", json!({"layer": id.0, "all": true})).unwrap();
+    app.run("layer.lockLayers", json!({"all": true})).unwrap();
     commit(&mut app);
     assert_eq!(app.session.active().unwrap().doc.layer(id).unwrap().name, "Layer 1", "the lock guard stands: the rename is refused");
     assert!(app.ui.status_error, "and the refusal reaches the status bar, not just the ignored call result");
