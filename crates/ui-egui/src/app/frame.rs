@@ -223,8 +223,13 @@ impl PhotocraftApp {
         paint_mouse::sync_tool_brush(self);
         // Step by Step and Pause For: play an action's next step once its wait is over (Esc ends it).
         crate::actions::playback::tick(self, &ctx);
+        // The capture windows of a screen colour pick are shown from a `Ui` made before the app's is disabled: a window
+        // shown from a disabled `Ui` is disabled with it, and then its loupe follows the pointer while a click picks
+        // nothing (#20648).
+        let mut pick_ui = None;
         // View › Screen Mode › Full Screen Mode: only the image, on black (F or Esc returns).
         if screen_picker::busy(self) {
+            pick_ui = Some(ui.new_child(egui::UiBuilder::new()));
             ui.disable();
             ui.set_opacity(1.0);
         }
@@ -298,7 +303,9 @@ impl PhotocraftApp {
         crate::dialogs::run(self, ui);
         canvas::extra_windows(self, ui);
         crate::layer_transfer::finish(self, &ctx);
-        screen_picker::show(self, ui);
+        screen_picker::show(self, pick_ui.as_mut().unwrap_or(ui));
+        // Pick Screen Color: a pick the command asked for sets the colour once it ended.
+        crate::pick_screen_color::tick(self, &ctx);
         smart_svg_ui::poll(self, &ctx);
         // Esc and the view keys read the window's intents last, once every UI above had its chance at Esc.
         if !crate::dialogs::find_replace_ui::escape(self, &ctx) && !canvas::start_screen::escape_home(self, &ctx, home_escape_blocked) {

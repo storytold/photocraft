@@ -295,6 +295,7 @@ use tools::paint_picker;
 use tools::path_components;
 pub use tools::perspective_crop_ui;
 pub use tools::perspective_ui;
+pub use tools::pick_screen_color;
 pub use tools::puppet_ui;
 pub use tools::retouch_ui;
 pub use tools::selection_brush_preview;
@@ -521,6 +522,8 @@ pub struct PhotocraftApp {
     pub(crate) system_picks: dialogs::system_color_picker::SystemPicks,
     /// The screen-colour pick in progress (`screen_picker`).
     pub(crate) screen_pick: craft::color_ui::ui::ScreenPick,
+    /// What `screen_picker` follows of that pick: the Alt of its click and the window to give the keyboard back to.
+    pub(crate) screen_watch: dialogs::screen_picker::Watch,
     /// Select and Mask / Content-Aware Fill / Liquify / Gallery / Vanishing Point sessions.
     pub(crate) caf: Option<caf_ui::CafApp>,
     pub(crate) liquify: Option<liquify_ui::LiquifyApp>,

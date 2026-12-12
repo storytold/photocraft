@@ -225,6 +225,9 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
     if id == "ui.symmetryTransform" {
         return Some(crate::symmetry_ui::begin(app).map(|_| Value::Null));
     }
+    if id == crate::pick_screen_color::ID {
+        return Some(crate::pick_screen_color::invoke(app, ctx, params));
+    }
     if let Some(r) = crate::tool_reset::invoke(app, id, params) {
         return Some(r);
     }

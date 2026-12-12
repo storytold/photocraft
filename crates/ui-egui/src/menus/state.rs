@@ -140,6 +140,8 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         }
         i if i.starts_with("window.toggle.") => true,
         "window.togglePanels" => true,
+        // With or without a document, wherever the screen can be sampled.
+        crate::pick_screen_color::ID => crate::pick_screen_color::available(app),
         // With one document open the key stays quiet, as in Photoshop, rather than reporting why.
         "window.nextDocument" | "window.previousDocument" => app.session.active().is_some(),
         // Home over the open documents, or back to them (the Home rail's Home row fires it, #16802). With no document
