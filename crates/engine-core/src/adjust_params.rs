@@ -11,7 +11,10 @@
 
 use photocraft_color::ColorMode;
 use photocraft_doc::Adjustment;
-use photocraft_doc::adjust::{CURVE_MAP_LEN, CurvePoint, HueRange, LevelsChannel, ToneSpace, curve_map, curve_map_outputs};
+use photocraft_doc::adjust::{
+    CURVE_MAP_LEN, CurvePoint, HUE_SATURATION_COLORIZE_DEFAULTS, HUE_SATURATION_MASTER_DEFAULTS, HueRange, LevelsChannel, ToneSpace, curve_map,
+    curve_map_outputs,
+};
 use photocraft_io::gradient_bake::Method;
 use serde_json::{Map, Value, json};
 
@@ -105,6 +108,17 @@ pub fn gray_tone_params(p: &Value) -> Value {
     }
 }
 
+/// `adj` as Image › Adjustments applies it: its Vibrance has no Use Legacy control and keeps the
+/// older method (#18837), whatever the params say.
+pub fn image_adjustment(adj: Adjustment) -> Adjustment {
+    match adj {
+        Adjustment::Vibrance { vibrance, saturation, temperature, tint, .. } => {
+            Adjustment::Vibrance { vibrance, saturation, temperature, tint, use_legacy: true }
+        }
+        other => other,
+    }
+}
+
 /// Reads the adjustment of `kind` from `p` over `base` (or the kind's defaults when `base` is
 /// None or of another kind). `mode` picks the Levels/Curves channel space when neither the params
 /// nor the base name one.
@@ -148,15 +162,19 @@ pub fn from_params(kind: &str, p: &Value, base: Option<&Adjustment>, mode: Color
             Adjustment::Exposure { exposure: r.num("exposure", e, -20.0, 20.0)?, offset: r.num("offset", o, -0.5, 0.5)?, gamma: r.num("gamma", g, 0.01, 9.99)? }
         }
         "vibrance" => {
-            let (v, s, tp, tn) = match base {
-                Some(Adjustment::Vibrance { vibrance, saturation, temperature, tint }) => (*vibrance, *saturation, *temperature, *tint),
-                _ => (0.0, 0.0, 0.0, 0.0),
+            // A new Vibrance starts with Use Legacy off (#18837).
+            let (v, s, tp, tn, legacy) = match base {
+                Some(Adjustment::Vibrance { vibrance, saturation, temperature, tint, use_legacy }) => {
+                    (*vibrance, *saturation, *temperature, *tint, *use_legacy)
+                }
+                _ => (0.0, 0.0, 0.0, 0.0, false),
             };
             Adjustment::Vibrance {
                 vibrance: r.num("vibrance", v, -100.0, 100.0)?,
                 saturation: r.num("saturation", s, -100.0, 100.0)?,
                 temperature: r.num("temperature", tp, -100.0, 100.0)?,
                 tint: r.num("tint", tn, -100.0, 100.0)?,
+                use_legacy: r.boolean("useLegacy", legacy)?,
             }
         }
         "hueSaturation" => hue_saturation(&r, base)?,
@@ -290,11 +308,18 @@ pub fn to_params(adj: &Adjustment) -> Value {
         Adjustment::Threshold { level } => json!({"level": (level * 255.0).round()}),
         Adjustment::Posterize { levels } => json!({"levels": levels}),
         Adjustment::Exposure { exposure, offset, gamma } => json!({"exposure": exposure, "offset": offset, "gamma": gamma}),
-        Adjustment::Vibrance { vibrance, saturation, temperature, tint } => {
-            json!({"vibrance": vibrance, "saturation": saturation, "temperature": temperature, "tint": tint})
+        Adjustment::Vibrance { vibrance, saturation, temperature, tint, use_legacy } => {
+            json!({"vibrance": vibrance, "saturation": saturation, "temperature": temperature, "tint": tint, "useLegacy": use_legacy})
         }
-        Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges } => {
+        Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges, inactive } => {
             let mut v = json!({"hue": hue, "saturation": saturation, "lightness": lightness, "colorize": colorize});
+            // Both sets by name (#14747); the hidden one only once it was set.
+            let set = |[hue, saturation, lightness]: [f32; 3]| json!({"hue": hue, "saturation": saturation, "lightness": lightness});
+            let (active, hidden) = if *colorize { (HUE_SAT_COLORIZE_KEY, HUE_SAT_MASTER_KEY) } else { (HUE_SAT_MASTER_KEY, HUE_SAT_COLORIZE_KEY) };
+            v[active] = set([*hue, *saturation, *lightness]);
+            if let Some(other) = inactive {
+                v[hidden] = set(*other);
+            }
             for (key, r) in HUE_RANGES.iter().zip(ranges.iter()) {
                 v[*key] = json!({"hue": r.hue, "saturation": r.saturation, "lightness": r.lightness, "range": r.bounds});
             }
@@ -445,7 +470,9 @@ fn color_of(cmd: &str, key: &str, v: &Value) -> Result<[f32; 3]> {
     match v {
         Value::String(s) => {
             let h = s.trim_start_matches('#');
-            let b = |i: usize| h.get(i..i + 2).and_then(|x| u8::from_str_radix(x, 16).ok()).map(|x| f32::from(x) / 255.0);
+            let b = |i: usize| {
+                h.get(i..i + 2).filter(|x| x.bytes().all(|c| c.is_ascii_hexdigit())).and_then(|x| u8::from_str_radix(x, 16).ok()).map(|x| f32::from(x) / 255.0)
+            };
             match (h.len(), b(0), b(2), b(4)) {
                 (6 | 8, Some(r), Some(g), Some(bb)) => Ok([r, g, bb]),
                 _ => Err(err()),
@@ -539,17 +566,55 @@ fn channel_mixer(r: &Reader<'_>, p: &Value, base: Option<&Adjustment>, mode: Col
     Ok(Adjustment::ChannelMixer { matrix, monochrome, cmyk: None })
 }
 
+/// Hue/Saturation's hue range: a shift of -180..180, or with Colorize an absolute hue of 0..360.
+pub(crate) fn hue_saturation_bounds(colorize: bool) -> (f32, f32) {
+    if colorize { (0.0, 360.0) } else { (-180.0, 180.0) }
+}
+
+/// The param holding Hue/Saturation's master hue / saturation / lightness, whichever is active.
+const HUE_SAT_MASTER_KEY: &str = "masterValues";
+/// The param holding Hue/Saturation's Colorize hue / saturation / lightness.
+const HUE_SAT_COLORIZE_KEY: &str = "colorizeValues";
+
+/// One Hue/Saturation set read from `key` over `base` (`None` when neither has it): hue in
+/// [`hue_saturation_bounds`], saturation -100..100 (Colorize 0..100).
+fn hue_sat_set(r: &Reader<'_>, key: &str, base: Option<[f32; 3]>, colorize: bool) -> Result<Option<[f32; 3]>> {
+    let Some(o) = r.object(key)? else { return Ok(base) };
+    let [h, s, l] = base.unwrap_or(if colorize { HUE_SATURATION_COLORIZE_DEFAULTS } else { HUE_SATURATION_MASTER_DEFAULTS });
+    let (hue_min, hue_max) = hue_saturation_bounds(colorize);
+    let hue = o.num("hue", if colorize { h.rem_euclid(hue_max) } else { h }, hue_min, hue_max)?;
+    let saturation = o.num("saturation", s, if colorize { 0.0 } else { -100.0 }, 100.0)?;
+    Ok(Some([hue, saturation, o.num("lightness", l, -100.0, 100.0)?]))
+}
+
 fn hue_saturation(r: &Reader<'_>, base: Option<&Adjustment>) -> Result<Adjustment> {
-    let (h, s, l, c, mut ranges) = match base {
-        Some(Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges }) => (*hue, *saturation, *lightness, *colorize, ranges.clone()),
-        _ => (0.0, 0.0, 0.0, false, HueRange::defaults()),
+    let (h, s, l, c, mut ranges, other) = match base {
+        Some(Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges, inactive }) => {
+            (*hue, *saturation, *lightness, *colorize, ranges.clone(), *inactive)
+        }
+        _ => (0.0, 0.0, 0.0, false, HueRange::defaults(), None),
     };
     let colorize = r.boolean("colorize", c)?;
-    // Colorize hue is 0..360, a shift is -180..180.
-    let hue = if colorize { r.num("hue", h.rem_euclid(360.0), 0.0, 360.0)? } else { r.num("hue", h, -180.0, 180.0)? };
+    // Master and Colorize keep their own values (#14747): the base's active set, its hidden one,
+    // then `masterValues` / `colorizeValues` over them.
+    let (master, colorized) = if c { (other, Some([h, s, l])) } else { (Some([h, s, l]), other) };
+    let master = hue_sat_set(r, HUE_SAT_MASTER_KEY, master, false)?;
+    let colorized = hue_sat_set(r, HUE_SAT_COLORIZE_KEY, colorized, true)?;
+    let (active, inactive) = if colorize { (colorized, master) } else { (master, colorized) };
+    // A hidden set at its defaults is the same as none, as the PSD reader keeps it.
+    let inactive = inactive.filter(|set| *set != if colorize { HUE_SATURATION_MASTER_DEFAULTS } else { HUE_SATURATION_COLORIZE_DEFAULTS });
+    // Switching back to a master set that was never given shows it at its defaults, as
+    // Photoshop shows the master values from before Colorize. Switching to a Colorize set that
+    // was never given carries the values over, as before #14747 (the reference takes the
+    // foreground hue there, which the dialog's checkbox will do).
+    let carried = colorize && active.is_none();
+    let [h, s, l] = active.unwrap_or(if colorize { [h, s, l] } else { HUE_SATURATION_MASTER_DEFAULTS });
+    // The top-level values are the active set and win over its named object.
+    let (hue_min, hue_max) = hue_saturation_bounds(colorize);
+    let hue = r.num("hue", if colorize { h.rem_euclid(hue_max) } else { h }, hue_min, hue_max)?;
     // Turning Colorize on starts at 25% saturation unless one is given, like the dialog's
     // checkbox and Photoshop; an explicit 0 stays 0, which colorizes to grey (#2326).
-    let s = if colorize && !c { s.max(25.0) } else { s };
+    let s = if colorize && !c && carried { s.max(25.0) } else { s };
     let (saturation, lightness) = (r.num("saturation", s, if colorize { 0.0 } else { -100.0 }, 100.0)?, r.num("lightness", l, -100.0, 100.0)?);
     for (i, key) in HUE_RANGES.iter().enumerate() {
         let Some(o) = r.object(key)? else { continue };
@@ -562,7 +627,7 @@ fn hue_saturation(r: &Reader<'_>, base: Option<&Adjustment>) -> Result<Adjustmen
             range.bounds = HueRange::canonical_bounds([b[0], b[1], b[2], b[3]]);
         }
     }
-    Ok(Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges })
+    Ok(Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges, inactive })
 }
 
 /// Which tone space the params address: any channel key of a space picks it.
@@ -1106,7 +1171,7 @@ fn white_balance(doc: &photocraft_doc::Document, layer: photocraft_doc::LayerId,
         return Err(bad(EYEDROPPER, "White balance needs an 8- or 16-bit RGB document"));
     }
     let current = if user_keys(rest).is_empty() { adj.clone() } else { from_params("vibrance", rest, Some(adj), doc.mode)? };
-    let Adjustment::Vibrance { vibrance, saturation, .. } = current else {
+    let Adjustment::Vibrance { vibrance, saturation, use_legacy, .. } = current else {
         return Err(bad(EYEDROPPER, "expected a Vibrance adjustment"));
     };
     // The layer's own input: the layers below it only, not what is composited over it, and before the
@@ -1116,9 +1181,9 @@ fn white_balance(doc: &photocraft_doc::Document, layer: photocraft_doc::LayerId,
     if sample.iter().any(|v| !v.is_finite() || !(0.0..=1.0).contains(v)) {
         return Err(bad(EYEDROPPER, "sample components must be finite and in 0..1"));
     }
-    let (temperature, tint) = photocraft_compose::adjust::temperature_tint::white_balance(sample, vibrance, saturation)
+    let (temperature, tint) = photocraft_compose::adjust::temperature_tint::white_balance(sample, vibrance, saturation, use_legacy, Some(doc.depth))
         .ok_or_else(|| EngineError::Other("the Temperature and Tint responses are unavailable".into()))?;
-    Ok(Adjustment::Vibrance { vibrance, saturation, temperature: temperature as f32, tint: tint as f32 })
+    Ok(Adjustment::Vibrance { vibrance, saturation, temperature: temperature as f32, tint: tint as f32, use_legacy })
 }
 
 /// `doc` with the groups around `layer` made neutral: full opacity and fill, no masks, effects or
@@ -1505,3 +1570,6 @@ mod brightness_contrast_limits_tests;
 
 #[cfg(test)]
 mod gradient_map_default_gradient_tests;
+
+#[cfg(test)]
+mod hue_saturation_sets_tests;
