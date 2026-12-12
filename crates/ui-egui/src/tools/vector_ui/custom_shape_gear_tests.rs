@@ -349,3 +349,48 @@ fn a_fixed_size_typed_past_the_range_takes_the_closest_value_and_alerts() {
         assert_eq!(crate::dialogs::alerts::alerts(h.state()).len(), usize::from(typed != "120"), "{typed}: the alert only past the range");
     }
 }
+
+#[test]
+fn a_fixed_size_field_emptied_after_a_value_is_empty_again() {
+    // Emptying W after a size was typed clears it: the stored 0 is the empty field, no alert, and
+    // the next drag is the dragged box again.
+    let mut h = bar();
+    h.get_by_role_and_label(Role::Button, GEAR).click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::RadioButton, "Fixed Size").click();
+    h.run_steps(3);
+    for typed in ["120", ""] {
+        field(&h, "W:").click();
+        h.run_steps(1);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.key_press(egui::Key::Backspace);
+        if !typed.is_empty() {
+            h.event(egui::Event::Text(typed.into()));
+        }
+        h.run_steps(1);
+        h.key_press(egui::Key::Tab);
+        h.run_steps(3);
+    }
+    assert_eq!(h.state().ui.tool_options.custom_fixed_width, 0.0, "the emptied W is empty again");
+    assert!(crate::dialogs::alerts::alerts(h.state()).is_empty(), "an empty field is no range error");
+}
+
+#[test]
+fn defined_size_with_a_sliver_preset_draws_the_dragged_box() {
+    // A defined shape thinner than one pixel has no drawable size of its own: Defined Size keeps the
+    // dragged box instead of drawing nothing. Defined Proportions still takes its aspect.
+    let plus = photocraft_engine::presets::shapes::builtin().into_iter().flat_map(|g| g.items).find(|s| s.name == "Plus").unwrap();
+    let sliver = plus.path.transform(&photocraft_geom::Affine { m: [0.0025, 0.0, 0.0, 0.2, 0.0, 0.0] });
+    let with_sliver = |set: fn(&mut ToolOptions)| {
+        let mut app = shape_app("Sliver", set);
+        let stored = json!({"name": "Sliver", "path": serde_json::to_value(&sliver).unwrap()});
+        app.session.edit_state.custom_shapes.push(serde_json::from_value(stored).unwrap());
+        let layers = app.session.active().unwrap().doc.layers.len();
+        drag(&mut app, [400.0, 300.0], [500.0, 400.0], Modifiers::NONE);
+        assert_eq!(app.session.active().unwrap().doc.layers.len(), layers + 1, "the drag places one shape layer");
+        placed_box(&app)
+    };
+    assert_eq!(with_sliver(defined_size), [400.0, 300.0, 500.0, 400.0]);
+    let [x0, y0, x1, y1] = with_sliver(proportions);
+    assert!(x1 - x0 < y1 - y0, "Defined Proportions keeps the sliver's tall aspect: {x0},{y0}-{x1},{y1}");
+}

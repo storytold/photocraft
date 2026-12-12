@@ -1,6 +1,6 @@
 use craft::behavior::CanvasView;
 use craft::behavior::kurbo::{Point, Rect};
-use craft::draw::geometry::shape::ShapeGeometry;
+use craft::draw::geometry::shape::{MIN_SIDE, ShapeGeometry};
 use craft::draw::ui::shape_drag::{BoxConstraint, BoxConstraints, ShapeKind};
 use craft::keymap::Mods;
 use photocraft_engine::presets::PresetsExt;
@@ -199,8 +199,10 @@ pub(super) fn store_constraints(o: &mut ToolOptions, constraints: &BoxConstraint
 
 /// The Custom Shape tool's gear (#13465) as the framework's [`BoxConstraints`], read from the
 /// preset the tool places: Defined Proportions takes the preset's own ratio, Defined Size its own
-/// size (both from its path bounds), Fixed Size the typed W and H, and From Center mirrors the box
-/// about the press. The one mapping the drag reads (`host::configure`).
+/// size (both from its path bounds), Fixed Size the typed W and H. From Center mirrors the dragged
+/// or proportional box about the press; with Defined Size or Fixed Size the framework's `box_drag`
+/// centres the size on the release, its rule for the Rectangle gear too (not measured in the
+/// reference). The one mapping the drag reads (`host::configure`).
 pub(super) fn custom_constraints_of(app: &PhotocraftApp) -> BoxConstraints {
     let o = &app.ui.tool_options;
     // Only the two preset-driven options read the preset; an ordinary drag looks nothing up.
@@ -245,7 +247,10 @@ fn custom_constraints(o: &ToolOptions, native: Option<(f64, f64)>) -> BoxConstra
             }
         }
         "definedSize" => {
-            if let Some(size) = preset {
+            // A preset narrower or flatter than the smallest drawable side once rounded (a sliver
+            // defined with Define Custom Shape) would draw nothing: the drag keeps its own box.
+            let drawable = |side: f64| side.round() >= MIN_SIDE;
+            if let Some(size) = native.filter(|&(w, h)| drawable(w) && drawable(h)).map(|(w, h)| (Some(w), Some(h))) {
                 (c.constraint, c.fixed) = (BoxConstraint::FixedSize, size);
             }
         }
