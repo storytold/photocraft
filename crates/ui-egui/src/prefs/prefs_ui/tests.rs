@@ -2170,3 +2170,18 @@ fn memory_usage_percent_keeps_its_label_whole_in_a_wider_window() {
     let label = rect("Memory Usage Percent");
     assert!(label.height() < line * 1.5, "Memory Usage Percent stays on one line: {label:?}, a line is {line}");
 }
+
+#[test]
+fn the_last_save_folder_survives_a_restart() {
+    let (mut app, files) = app_with_store();
+    let ctx = egui::Context::default();
+    tick(&mut app, &ctx);
+    app.run("prefs.set", json!({"values": {"fileHandling.saveAsToOriginalFolder": false}})).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let exports = tmp.path().to_string_lossy().into_owned();
+    app.session.prefs.edit(|p| p.file_handling.last_save_folder = exports.clone());
+    tick(&mut app, &ctx);
+    let mut app2 = app_on(&files);
+    tick(&mut app2, &ctx);
+    assert_eq!(app2.last_save_dir(), Some(std::path::PathBuf::from(&exports)));
+}
