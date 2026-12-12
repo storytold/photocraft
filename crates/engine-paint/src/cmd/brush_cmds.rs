@@ -1422,6 +1422,8 @@ fn has_selection_and_pixels(s: &Session) -> std::result::Result<(), String> {
     Ok(())
 }
 
+mod native_gradient_projection;
+
 /// Where Define Brush Preset reads the tip from (#18233): the merged colour image, one colour channel of it, or a
 /// grey plane (an alpha or spot channel, or the Quick Mask).
 enum TipSource<'a> {
@@ -1450,12 +1452,70 @@ fn tip_source(d: &crate::DocState) -> TipSource<'_> {
 }
 
 fn define_from_selection(s: &mut Session, p: &Value) -> Result<Value> {
-    define_from_selection_with_renderer(s, p, |doc, area, sink| photocraft_compose::try_render_bands(doc, area, 0, sink))
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let native = if matches!(tip_source(d), TipSource::Composite) {
+        let doc = &d.doc;
+        let area = doc.selection.as_ref().map_or_else(|| doc.bounds(), |sel| sel.content_bounds().intersect(&doc.bounds()));
+        let remaining = crate::allocation::MAX_DENSE_BYTES.saturating_sub(brush_capture_working_bytes(doc, area, true));
+        let remaining = usize::try_from(remaining).map_err(|_| crate::allocation::error("defining a brush from the selection", "working budget overflowed"))?;
+        native_gradient_projection::prepare(s, remaining)?
+    } else {
+        None
+    };
+    let native_gray = native.is_some();
+    let preparation_bytes = native.as_ref().map_or(0, |prepared| prepared.preparation_bytes as u64);
+    define_from_selection_with_renderer_budget(s, p, native_gray, preparation_bytes, |doc, area, sink| {
+        if let Some(prepared) = &native {
+            photocraft_compose::gray_bands::render_with_gradients(doc, area, 0, &prepared.transform, &prepared.gradients, sink).map_err(|e| match e {
+                photocraft_compose::gray_bands::Error::Allocation(e) => photocraft_compose::RenderBandsError::Allocation(e),
+                photocraft_compose::gray_bands::Error::Sink(e) => photocraft_compose::RenderBandsError::Sink(e),
+                photocraft_compose::gray_bands::Error::Source(e) => photocraft_compose::RenderBandsError::Sink(bad("brush.defineFromSelection", e)),
+            })
+        } else {
+            photocraft_compose::try_render_bands(doc, area, 0, sink)
+        }
+    })
 }
 
+fn brush_capture_working_bytes(doc: &photocraft_doc::Document, area: Rect, native_gray: bool) -> u64 {
+    let len = u64::from(area.width()).saturating_mul(u64::from(area.height()));
+    let mask_bytes = doc.selection.as_ref().map_or(0, |sel| (sel.channels() as u64).saturating_mul(4));
+    let band_rows = area.height().min(photocraft_compose::band_rows_for(area.width(), 0) as u32);
+    let band_pixel_bytes = if native_gray {
+        let rgba = std::mem::size_of::<[f32; 4]>() as u64;
+        let cmyka = std::mem::size_of::<[f32; 5]>() as u64;
+        let coverage = std::mem::size_of::<f32>() as u64;
+        let tile = photocraft_compose::RENDER_TILE as u32;
+        // The tile backdrop stays live while native samples and their projected RGBA are read.
+        // A tiled band also retains the separate output that receives the finished tiles.
+        let separate_band = if area.width() > tile || band_rows > tile { rgba } else { 0 };
+        2 * rgba + cmyka + coverage + separate_band
+    } else {
+        16
+    };
+    let band_bytes = u64::from(area.width()).saturating_mul(u64::from(band_rows)).saturating_mul(band_pixel_bytes);
+    len.saturating_mul(4u64.saturating_add(mask_bytes)).saturating_add(band_bytes)
+}
+
+#[cfg(test)]
 fn define_from_selection_with_renderer(
     s: &mut Session,
     p: &Value,
+    render: impl FnOnce(
+        &photocraft_doc::Document,
+        photocraft_geom::Rect,
+        &mut dyn FnMut(photocraft_compose::Buffer) -> Result<()>,
+    ) -> std::result::Result<(), photocraft_compose::RenderBandsError<EngineError>>,
+) -> Result<Value> {
+    let native_gray = s.active().is_some_and(|d| matches!(tip_source(d), TipSource::Composite) && photocraft_compose::gray_bands::supports(&d.doc));
+    define_from_selection_with_renderer_budget(s, p, native_gray, 0, render)
+}
+
+fn define_from_selection_with_renderer_budget(
+    s: &mut Session,
+    p: &Value,
+    native_gray: bool,
+    preparation_bytes: u64,
     render: impl FnOnce(
         &photocraft_doc::Document,
         photocraft_geom::Rect,
@@ -1483,15 +1543,13 @@ fn define_from_selection_with_renderer(
     // Sparse canvases can span huge areas. Density and selection remain live while the
     // compositor holds one RGBA band, not a full-canvas RGBA plane; account for that
     // actual maximum band before allocating any sampling buffers.
-    let mask_bytes = sel.map_or(0, |sel| (sel.channels() as u64).saturating_mul(4));
-    let band_rows = area.height().min(photocraft_compose::band_rows_for(area.width(), 0) as u32);
-    let band_bytes = u64::from(area.width()).saturating_mul(u64::from(band_rows)).saturating_mul(16);
     let source_tip = tip_source(d);
     let plane_bytes = match source_tip {
         TipSource::Plane(ch) => (ch.surface.channels() as u64).saturating_mul(4),
         _ => 0,
     };
-    let dense_bytes = (len as u64).saturating_mul(4u64.saturating_add(mask_bytes).saturating_add(plane_bytes)).saturating_add(band_bytes);
+    let dense_bytes =
+        brush_capture_working_bytes(&d.doc, area, native_gray).saturating_add((len as u64).saturating_mul(plane_bytes)).saturating_add(preparation_bytes);
     if dense_bytes > crate::allocation::MAX_DENSE_BYTES {
         return Err(EngineError::Other(format!(
             "defining a brush from the selection would need {} MB of working memory for a {} x {} px area (limit {} MB); the document was not changed",
@@ -1519,19 +1577,26 @@ fn define_from_selection_with_renderer(
     // A selection mask, when present, is a second buffer of the same size; it must fail gracefully too
     // (review of #5469), so read it through the fallible allocator.
     let sv = sel.map(|sel| crate::allocation::read_region(sel, area, "defining a brush from the selection")).transpose()?;
-    // The compositor keeps RGB document encoding; other document models produce
-    // the existing RGB numeric view (including the document-profile CMYK conversion).
-    let source =
-        if d.doc.mode == ColorMode::Rgb { s.color().document_profile(&d.doc) } else { crate::color_cmds::working_profile(photocraft_color::ColorMode::Rgb) };
-    // RGB captures use Image > Mode > Grayscale's working space and conversion settings.
-    // Other colour models still arrive in the compositor's existing RGB view.
-    let (destination, intent, bpc) = if d.doc.mode == ColorMode::Rgb {
-        (s.color().working(ColorMode::Grayscale), s.color().settings.intent(), s.color().settings.bpc)
-    } else {
-        (std::sync::Arc::new(craft_cms::Builtin::SGray.profile().clone()), craft_cms::Intent::RelativeColorimetric, true)
+    let make_gray = || {
+        // The compositor keeps RGB document encoding; other document models produce
+        // the existing RGB numeric view (including the document-profile CMYK conversion).
+        let source = if d.doc.mode == ColorMode::Rgb {
+            s.color().document_profile(&d.doc)
+        } else {
+            crate::color_cmds::working_profile(photocraft_color::ColorMode::Rgb)
+        };
+        // RGB captures use Image > Mode > Grayscale's working space and conversion settings.
+        // Other colour models still arrive in the compositor's existing RGB view.
+        let (destination, intent, bpc) = if d.doc.mode == ColorMode::Rgb {
+            (s.color().working(ColorMode::Grayscale), s.color().settings.intent(), s.color().settings.bpc)
+        } else {
+            (std::sync::Arc::new(craft_cms::Builtin::SGray.profile().clone()), craft_cms::Intent::RelativeColorimetric, true)
+        };
+        let options = craft_cms::TransformOptions { intent, bpc, ..Default::default() };
+        craft_cms::cached(&source, &destination, options).map_err(|e| bad(cmd, format!("cannot convert brush source to gray: {e}")))
     };
-    let options = craft_cms::TransformOptions { intent, bpc, ..Default::default() };
-    let gray = craft_cms::cached(&source, &destination, options).map_err(|e| bad(cmd, format!("cannot convert brush source to gray: {e}")))?;
+    let gray_document = d.doc.mode == ColorMode::Grayscale;
+    let mut gray = if matches!(source_tip, TipSource::Composite) && !native_gray && !gray_document { Some(make_gray()?) } else { None };
     let mut converted = [0.0f32; 16];
     // Keep the allocation boundary fallible before entering compositor-owned scratch storage.
     crate::allocation::checkpoint("defining a brush from the selection")?;
@@ -1584,11 +1649,24 @@ fn define_from_selection_with_renderer(
                     // Composite over white before the nonlinear gray conversion. The
                     // selection scales the resulting density once; alpha is already in it.
                     let over_white = [c[0], c[1], c[2]].map(|channel| channel * c[3] + (1.0 - c[3]));
-                    gray.eval(&over_white, &mut converted).map_err(|e| bad(cmd, format!("cannot convert brush source to gray: {e}")))?;
-                    if !converted[0].is_finite() {
+                    // Native CMYK/Lab was converted before blending. Ordinary Gray pixels are
+                    // numeric too, but RGB metadata (such as a coloured artboard) can still
+                    // contribute chromatic pixels to a Grayscale document's composite.
+                    let numeric_gray = native_gray || (gray_document && c[0] == c[1] && c[1] == c[2]);
+                    let value = if numeric_gray {
+                        over_white[0]
+                    } else {
+                        let transform = match &gray {
+                            Some(transform) => transform,
+                            None => gray.insert(make_gray()?),
+                        };
+                        transform.eval(&over_white, &mut converted).map_err(|e| bad(cmd, format!("cannot convert brush source to gray: {e}")))?;
+                        converted[0]
+                    };
+                    if !value.is_finite() {
                         return Err(bad(cmd, "brush source converted to a non-finite gray value"));
                     }
-                    v[y * w + x] = ((1.0 - converted[0]) * selected).clamp(0.0, 1.0);
+                    v[y * w + x] = ((1.0 - value) * selected).clamp(0.0, 1.0);
                 }
             }
             Ok(())
@@ -2163,6 +2241,18 @@ mod brush_indexed_command_modes_tests;
 
 #[cfg(test)]
 mod define_brush_mask_target_tests;
+
+#[cfg(test)]
+mod define_brush_native_gray_tests;
+
+#[cfg(test)]
+mod define_brush_native_gray_fallback_tests;
+
+#[cfg(test)]
+mod define_brush_native_style_gray_tests;
+
+#[cfg(test)]
+mod define_brush_native_gradient_gray_tests;
 
 #[cfg(test)]
 #[path = "brush_indexed_threshold_opacity_tests.rs"]

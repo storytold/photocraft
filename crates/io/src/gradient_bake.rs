@@ -26,13 +26,9 @@ pub enum Method {
 impl Method {
     /// The method a command names (`classic`, `perceptual`, `linear`, `smooth`); `None` otherwise.
     pub fn from_name(name: &str) -> Option<Method> {
-        match name.to_ascii_lowercase().as_str() {
-            "classic" => Some(Method::Classic),
-            "perceptual" => Some(Method::Perceptual),
-            "linear" => Some(Method::Linear),
-            "smooth" => Some(Method::Smooth),
-            _ => None,
-        }
+        [("classic", Method::Classic), ("perceptual", Method::Perceptual), ("linear", Method::Linear), ("smooth", Method::Smooth)]
+            .into_iter()
+            .find_map(|(known, method)| name.eq_ignore_ascii_case(known).then_some(method))
     }
     pub(crate) fn from_code(code: Option<&[u8]>) -> Method {
         match code {
@@ -195,7 +191,11 @@ fn unit(v: f32) -> f32 {
 /// One midpoint per segment between `n` stops: the given ones clamped to `0.05..=0.95`, a
 /// missing or non-finite one halfway.
 fn segment_mids(mids: &[f32], n: usize) -> Vec<f32> {
-    (0..n.saturating_sub(1)).map(|k| mids.get(k).copied().filter(|m| m.is_finite()).map_or(0.5, |m| m.clamp(0.05, 0.95))).collect()
+    (0..n.saturating_sub(1)).map(|k| segment_mid(mids, k)).collect()
+}
+
+fn segment_mid(mids: &[f32], k: usize) -> f32 {
+    mids.get(k).copied().filter(|m| m.is_finite()).map_or(0.5, |m| m.clamp(0.05, 0.95))
 }
 
 /// The [`Method`] a kept gradient names (`None` for an unknown name).
@@ -211,7 +211,7 @@ pub fn bake_interpolation(src: &photocraft_doc::effects::GradientInterpolation) 
     let mut stops: Vec<(f32, Color)> = src.stops.iter().map(|(t, c)| (unit(*t), *c)).collect();
     stops.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mids = segment_mids(&src.midpoints, stops.len());
-    let smooth = if src.smoothness.is_finite() { src.smoothness.clamp(0.0, 100.0) / 100.0 } else { 0.0 };
+    let smooth = interpolation_smoothness(src);
     bake(stops, &mids, smooth, interpolation_method(src).unwrap_or(Method::Classic))
 }
 
@@ -224,7 +224,7 @@ pub fn bake_interpolation_opacity(src: &photocraft_doc::effects::GradientInterpo
     let mut stops: Vec<(f32, f32)> = src.opacity_stops.iter().map(|(t, o)| (unit(*t), unit(*o))).collect();
     stops.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mids = segment_mids(&src.opacity_midpoints, stops.len());
-    let smooth = if src.smoothness.is_finite() { src.smoothness.clamp(0.0, 100.0) / 100.0 } else { 0.0 };
+    let smooth = interpolation_smoothness(src);
     Some(bake_opacity(stops, &mids, smooth, interpolation_method(src).unwrap_or(Method::Classic)))
 }
 
@@ -234,11 +234,10 @@ pub fn bake_interpolation_opacity(src: &photocraft_doc::effects::GradientInterpo
 /// is opaque, so translucent render opacity no longer matches it (a writer would save that
 /// opacity under the kept method, and the next read would bake it differently).
 pub fn interpolation_matches(src: &photocraft_doc::effects::GradientInterpolation, stops: &[(f32, Color)], opacity: &[(f32, f32)]) -> bool {
-    let opaque = |o: &[(f32, f32)]| o.iter().all(|s| s.1 >= 1.0 - 1e-4);
     src.stops.len() >= 2
         && interpolation_method(src).is_some()
         && same_stops(&bake_interpolation(src), stops)
-        && bake_interpolation_opacity(src).map_or(opaque(opacity), |o| o == opacity || (opaque(&o) && opaque(opacity)))
+        && opacity_matches(bake_interpolation_opacity(src).as_deref(), opacity)
         && colour_alpha_round_trips(src)
 }
 
@@ -253,9 +252,13 @@ fn colour_alpha_round_trips(src: &photocraft_doc::effects::GradientInterpolation
     }
     let mut alphas: Vec<(f32, f32)> = src.stops.iter().map(|(t, c)| (unit(*t), unit(c.alpha))).collect();
     alphas.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let smooth = if src.smoothness.is_finite() { src.smoothness.clamp(0.0, 100.0) / 100.0 } else { 0.0 };
+    let smooth = interpolation_smoothness(src);
     let read_back = bake_opacity(alphas, &[], smooth, interpolation_method(src).unwrap_or(Method::Classic));
     let rendered: Vec<(f32, f32)> = bake_interpolation(src).iter().map(|(t, c)| (*t, c.alpha)).collect();
+    alpha_curves_match(&read_back, &rendered)
+}
+
+fn alpha_curves_match(read_back: &[(f32, f32)], rendered: &[(f32, f32)]) -> bool {
     // Both are read linearly between their points; compare them at every point of either.
     let at = |stops: &[(f32, f32)], t: f32| -> f32 {
         let i = stops.partition_point(|a| a.0 < t);
@@ -266,7 +269,222 @@ fn colour_alpha_round_trips(src: &photocraft_doc::effects::GradientInterpolation
             (None, None) => 1.0,
         }
     };
-    read_back.iter().chain(&rendered).all(|(t, _)| (at(&read_back, *t) - at(&rendered, *t)).abs() < 1e-3)
+    read_back.iter().chain(rendered).all(|(t, _)| (at(read_back, *t) - at(rendered, *t)).abs() < 1e-3)
+}
+
+/// Failure to reserve retained-gradient preparation. No diagnostic string or partial output is allocated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrepareError {
+    SizeOverflow,
+    BudgetExceeded,
+    NotEnoughMemory,
+    /// A later source has more stops than this workspace was prepared to hold.
+    CapacityExceeded,
+}
+
+impl std::fmt::Display for PrepareError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::SizeOverflow => "gradient preparation size overflowed",
+            Self::BudgetExceeded => "gradient preparation exceeds its memory budget",
+            Self::NotEnoughMemory => "not enough memory to prepare the gradient",
+            Self::CapacityExceeded => "gradient stop counts exceed the prepared workspace",
+        })
+    }
+}
+impl std::error::Error for PrepareError {}
+
+/// Reusable, fallibly reserved retained-gradient baking workspace. This does not clone a Fill or
+/// decide Mode conversion's color-model/order rules. The caller converts its own colors and then
+/// borrows the rebaked output. `matches` always describes the original preparation inputs.
+/// The byte budget covers gradient buffers. Color conversions retain the legacy color-management
+/// behavior, including possible first-use initialization of fixed built-in CMYK transforms.
+#[derive(Debug)]
+pub struct PreparedInterpolation {
+    matched: bool,
+    color_limit: usize,
+    opacity_limit: usize,
+    color_order: Vec<(usize, (f32, Color))>,
+    colors: Vec<(f32, Color)>,
+    points: Vec<(f32, [f32; 3])>,
+    mids: Vec<f32>,
+    opacity_order: Vec<(usize, (f32, f32))>,
+    opacities: Vec<(f32, f32)>,
+    opacity_output: Vec<(f32, f32)>,
+    output: Vec<(f32, Color)>,
+    rendered_alpha: Vec<(f32, f32)>,
+}
+
+#[cfg(test)]
+thread_local! {
+    static PREPARE_FAIL_AFTER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+fn prepare_capacity<T>(count: usize) -> Result<Vec<T>, PrepareError> {
+    #[cfg(test)]
+    if PREPARE_FAIL_AFTER.with(|remaining| match remaining.get() {
+        Some(0) => {
+            remaining.set(None);
+            true
+        }
+        Some(n) => {
+            remaining.set(Some(n - 1));
+            false
+        }
+        None => false,
+    }) {
+        return Err(PrepareError::NotEnoughMemory);
+    }
+    let mut out = Vec::new();
+    out.try_reserve_exact(count).map_err(|_| PrepareError::NotEnoughMemory)?;
+    Ok(out)
+}
+
+impl PreparedInterpolation {
+    /// Requested backing-buffer bytes, excluding allocator bookkeeping and the borrowed source.
+    /// All nine buffers coexist; the budget includes both output and reusable sorting/baking scratch.
+    pub fn required_bytes(colors: usize, opacity: usize) -> Result<usize, PrepareError> {
+        let largest = colors.max(opacity);
+        let mut bytes = 0usize;
+        for (count, width) in [
+            (colors, std::mem::size_of::<(usize, (f32, Color))>()),
+            (colors, std::mem::size_of::<(f32, Color)>()),
+            (largest, std::mem::size_of::<(f32, [f32; 3])>()),
+            (largest.saturating_sub(1), std::mem::size_of::<f32>()),
+            (largest, std::mem::size_of::<(usize, (f32, f32))>()),
+            (largest, std::mem::size_of::<(f32, f32)>()),
+            (largest.max(97), std::mem::size_of::<(f32, f32)>()),
+            (colors.max(97), std::mem::size_of::<(f32, Color)>()),
+            (colors.max(97), std::mem::size_of::<(f32, f32)>()),
+        ] {
+            bytes = bytes.checked_add(count.checked_mul(width).ok_or(PrepareError::SizeOverflow)?).ok_or(PrepareError::SizeOverflow)?;
+        }
+        // Vec allocations must also fit isize, including on wasm32.
+        if bytes > isize::MAX as usize {
+            return Err(PrepareError::SizeOverflow);
+        }
+        Ok(bytes)
+    }
+
+    pub fn matches(&self) -> bool {
+        self.matched
+    }
+
+    /// Rebake changed colors using already-reserved buffers. No preparation-buffer allocation,
+    /// method String clone, stable-sort scratch, or capacity growth occurs here. The returned
+    /// slice lasts until reuse; existing color-management initialization is described on the type.
+    pub fn bake_converted(&mut self, source: &photocraft_doc::effects::GradientInterpolation) -> Result<&[(f32, Color)], PrepareError> {
+        if source.stops.len() > self.color_limit || source.opacity_stops.len() > self.opacity_limit {
+            return Err(PrepareError::CapacityExceeded);
+        }
+        self.color_order.clear();
+        self.color_order.extend(source.stops.iter().enumerate().map(|(i, (t, c))| (i, (unit(*t), *c))));
+        // The original index makes equal positions stable without allocating sort scratch.
+        self.color_order.sort_unstable_by(|a, b| a.1.0.total_cmp(&b.1.0).then(a.0.cmp(&b.0)));
+        self.colors.clear();
+        self.colors.extend(self.color_order.iter().map(|(_, stop)| *stop));
+        self.mids.clear();
+        self.mids.extend((0..self.colors.len().saturating_sub(1)).map(|k| segment_mid(&source.midpoints, k)));
+        let method = interpolation_method(source).unwrap_or(Method::Classic);
+        let smooth = interpolation_smoothness(source);
+        let lab = classic_lab(&self.colors, method);
+        self.output.clear();
+        if !bakes_colors(self.colors.len(), &self.mids, smooth, method, lab) {
+            self.output.extend_from_slice(&self.colors);
+        } else {
+            self.points.clear();
+            self.points.extend(self.colors.iter().map(|stop| color_point(*stop, lab, method)));
+            self.output
+                .extend((0..=96).map(|k| color_sample(color_alpha_at(&self.colors, k as f32 / 96.0, false), &self.points, &self.mids, smooth, method, lab, k)));
+            self.output.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-6);
+        }
+        Ok(&self.output)
+    }
+
+    fn bake_opacity_into(&mut self, values: impl ExactSizeIterator<Item = (f32, f32)>, mids: &[f32], smooth: f32, method: Method) {
+        self.opacity_order.clear();
+        self.opacity_order.extend(values.enumerate());
+        self.opacity_order.sort_unstable_by(|a, b| a.1.0.total_cmp(&b.1.0).then(a.0.cmp(&b.0)));
+        self.opacities.clear();
+        self.opacities.extend(self.opacity_order.iter().map(|(_, stop)| *stop));
+        self.mids.clear();
+        self.mids.extend((0..self.opacities.len().saturating_sub(1)).map(|k| segment_mid(mids, k)));
+        let method = if method == Method::Smooth { Method::Classic } else { method };
+        self.opacity_output.clear();
+        if !bakes_opacity(self.opacities.len(), &self.mids, smooth, method) {
+            self.opacity_output.extend_from_slice(&self.opacities);
+        } else {
+            self.points.clear();
+            self.points.extend(self.opacities.iter().map(|(t, o)| (*t, [opacity_into(*o, method); 3])));
+            self.opacity_output.extend((0..=96).map(|k| opacity_sample(&self.points, &self.mids, smooth, method, k)));
+            self.opacity_output.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-6);
+        }
+    }
+}
+
+fn interpolation_smoothness(source: &photocraft_doc::effects::GradientInterpolation) -> f32 {
+    if source.smoothness.is_finite() { source.smoothness.clamp(0.0, 100.0) / 100.0 } else { 0.0 }
+}
+
+fn opacity_matches(actual: Option<&[(f32, f32)]>, opacity: &[(f32, f32)]) -> bool {
+    let opaque = |o: &[(f32, f32)]| o.iter().all(|s| s.1 >= 1.0 - 1e-4);
+    actual.map_or(opaque(opacity), |o| o == opacity || (opaque(o) && opaque(opacity)))
+}
+
+/// Prepare exact retained/baked matching and reusable rebaking without mutating or cloning the
+/// source record. A caller-selected byte budget is checked before any reserve. Allocation errors
+/// return no partial workspace; rebaking same-or-smaller stop counts does not grow these buffers.
+/// The color-management initialization boundary is described on [`PreparedInterpolation`].
+pub fn try_prepare_interpolation(
+    source: &photocraft_doc::effects::GradientInterpolation,
+    rendered: &[(f32, Color)],
+    opacity: &[(f32, f32)],
+    budget_bytes: usize,
+) -> Result<PreparedInterpolation, PrepareError> {
+    let colors = source.stops.len();
+    let opacities = source.opacity_stops.len();
+    let required = PreparedInterpolation::required_bytes(colors, opacities)?;
+    if required > budget_bytes {
+        return Err(PrepareError::BudgetExceeded);
+    }
+    let largest = colors.max(opacities);
+    let mut prepared = PreparedInterpolation {
+        matched: false,
+        color_limit: colors,
+        opacity_limit: opacities,
+        color_order: prepare_capacity(colors)?,
+        colors: prepare_capacity(colors)?,
+        points: prepare_capacity(largest)?,
+        mids: prepare_capacity(largest.saturating_sub(1))?,
+        opacity_order: prepare_capacity(largest)?,
+        opacities: prepare_capacity(largest)?,
+        opacity_output: prepare_capacity(largest.max(97))?,
+        output: prepare_capacity(colors.max(97))?,
+        rendered_alpha: prepare_capacity(colors.max(97))?,
+    };
+    prepared.bake_converted(source)?;
+    if colors < 2 || interpolation_method(source).is_none() || !same_stops(&prepared.output, rendered) {
+        return Ok(prepared);
+    }
+    let method = interpolation_method(source).unwrap_or(Method::Classic);
+    let smooth = interpolation_smoothness(source);
+    let opacity_equal = if opacities == 0 {
+        opacity_matches(None, opacity)
+    } else {
+        prepared.bake_opacity_into(source.opacity_stops.iter().map(|(t, o)| (unit(*t), unit(*o))), &source.opacity_midpoints, smooth, method);
+        opacity_matches(Some(&prepared.opacity_output), opacity)
+    };
+    if !opacity_equal {
+        return Ok(prepared);
+    }
+    prepared.matched = if opacities != 0 || source.stops.iter().all(|(_, c)| c.alpha >= 1.0 - 1e-4) {
+        true
+    } else {
+        prepared.rendered_alpha.extend(prepared.output.iter().map(|(t, c)| (*t, c.alpha)));
+        prepared.bake_opacity_into(source.stops.iter().map(|(t, c)| (unit(*t), unit(c.alpha))), &[], smooth, method);
+        alpha_curves_match(&prepared.opacity_output, &prepared.rendered_alpha)
+    };
+    Ok(prepared)
 }
 
 /// Whether freshly baked (RGB) stops are `stops`, which a non-RGB document holds converted to its
@@ -309,35 +527,17 @@ fn linear_alpha_at(stops: &[(f32, Color)], t: f32) -> f32 {
 }
 
 fn bake_alpha(stops: Vec<(f32, Color)>, midpoints: &[f32], smoothness: f32, method: Method, linear_alpha: bool) -> Vec<(f32, Color)> {
-    let plain_mids = midpoints.iter().all(|m| (m - 0.5).abs() < 1e-3);
     // Classic interpolates in the stops' own model: Lab stops (Lab documents) blend in L*a*b*, which the
     // compositors' sRGB interpolation can't reproduce (psd-tools 4x4_16bit_lab).
-    let lab = method == Method::Classic && stops.iter().all(|(_, c)| c.mode == ColorMode::Lab);
-    if stops.len() < 2 || (smoothness <= 0.0 && method == Method::Classic && plain_mids && !lab) {
+    let lab = classic_lab(&stops, method);
+    if !bakes_colors(stops.len(), midpoints, smoothness, method, lab) {
         return stops;
     }
     let mut s = stops;
     s.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let alpha = |t: f32| -> f32 {
-        if linear_alpha {
-            return linear_alpha_at(&s, t);
-        }
-        // Stop colours carry no alpha in Photoshop (opacity has its own stops); keep the nearest.
-        s.iter().min_by(|a, b| (a.0 - t).abs().total_cmp(&(b.0 - t).abs())).map_or(1.0, |x| x.1.alpha)
-    };
-    let pts: Vec<(f32, [f32; 3])> = s.iter().map(|(t, c)| (*t, if lab { [c.c[0], c.c[1], c.c[2]] } else { into_space(method, c.to_rgb()) })).collect();
-    const N: usize = 96;
-    let mut out: Vec<(f32, Color)> = (0..=N)
-        .map(|k| {
-            let t = k as f32 / N as f32;
-            let v = eval(&pts, midpoints, smoothness.clamp(0.0, 1.0), t, method);
-            if lab {
-                return (t, Color { mode: ColorMode::Lab, c: [v[0].clamp(0.0, 1.0), v[1].clamp(0.0, 1.0), v[2].clamp(0.0, 1.0), 0.0], alpha: alpha(t) });
-            }
-            let rgb = out_of_space(method, v);
-            (t, Color::rgba(rgb[0], rgb[1], rgb[2], alpha(t)))
-        })
-        .collect();
+    let pts: Vec<_> = s.iter().map(|stop| color_point(*stop, lab, method)).collect();
+    let mut out: Vec<_> =
+        (0..=96).map(|k| color_sample(color_alpha_at(&s, k as f32 / 96.0, linear_alpha), &pts, midpoints, smoothness, method, lab, k)).collect();
     out.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-6);
     out
 }
@@ -360,41 +560,73 @@ const OPACITY_RESPONSE: f32 = 0.65;
 /// was measured only in the Gradient tool at 100 % Smoothness ([`bake_smooth_opacity`]).
 pub fn bake_opacity(stops: Vec<(f32, f32)>, midpoints: &[f32], smoothness: f32, method: Method) -> Vec<(f32, f32)> {
     let method = if method == Method::Smooth { Method::Classic } else { method };
-    let plain_mids = midpoints.iter().all(|m| (m - 0.5).abs() < 1e-3);
     let smoothness = if smoothness.is_finite() { smoothness.clamp(0.0, 1.0) } else { 0.0 };
-    if stops.len() < 2 || (smoothness <= 0.0 && method == Method::Classic && plain_mids) {
+    if !bakes_opacity(stops.len(), midpoints, smoothness, method) {
         return stops;
     }
-    let into = |o: f32| -> f32 {
-        let o = if o.is_finite() { o.clamp(0.0, 1.0) } else { 1.0 };
-        match method {
-            Method::Linear => lin(o),
-            Method::Perceptual => lin(o).cbrt(),
-            Method::Classic | Method::Smooth => o,
-        }
-    };
-    let out = |v: f32| -> f32 {
-        let v = if v.is_finite() { v } else { 1.0 };
-        let y = match method {
-            Method::Linear => v,
-            Method::Perceptual => v.max(0.0).powi(3),
-            Method::Classic | Method::Smooth => return v.clamp(0.0, 1.0),
-        };
-        y.clamp(0.0, 1.0).powf(OPACITY_RESPONSE)
-    };
     let mut s = stops;
     s.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let pts: Vec<(f32, [f32; 3])> = s.iter().map(|(t, o)| (*t, [into(*o); 3])).collect();
-    const N: usize = 96;
-    let mut baked: Vec<(f32, f32)> = (0..=N)
-        .map(|k| {
-            let t = k as f32 / N as f32;
-            // Smoothness and midpoints shape the curve as for Classic colours, in the method's space.
-            (t, out(eval(&pts, midpoints, smoothness, t, Method::Classic)[0]))
-        })
-        .collect();
+    let pts: Vec<_> = s.iter().map(|(t, o)| (*t, [opacity_into(*o, method); 3])).collect();
+    let mut baked: Vec<_> = (0..=96).map(|k| opacity_sample(&pts, midpoints, smoothness, method, k)).collect();
     baked.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-6);
     baked
+}
+
+fn classic_lab(stops: &[(f32, Color)], method: Method) -> bool {
+    method == Method::Classic && stops.iter().all(|(_, c)| c.mode == ColorMode::Lab)
+}
+
+fn bakes_colors(count: usize, mids: &[f32], smooth: f32, method: Method, lab: bool) -> bool {
+    count >= 2 && !(smooth <= 0.0 && method == Method::Classic && mids.iter().all(|m| (m - 0.5).abs() < 1e-3) && !lab)
+}
+
+fn bakes_opacity(count: usize, mids: &[f32], smooth: f32, method: Method) -> bool {
+    count >= 2 && !(smooth <= 0.0 && method == Method::Classic && mids.iter().all(|m| (m - 0.5).abs() < 1e-3))
+}
+
+fn color_point((t, c): (f32, Color), lab: bool, method: Method) -> (f32, [f32; 3]) {
+    (t, if lab { [c.c[0], c.c[1], c.c[2]] } else { into_space(method, c.to_rgb()) })
+}
+
+fn color_alpha_at(stops: &[(f32, Color)], t: f32, linear: bool) -> f32 {
+    if linear {
+        return linear_alpha_at(stops, t);
+    }
+    // Equal-distance and equal-position ties deliberately retain Iterator::min_by's order.
+    stops.iter().min_by(|a, b| (a.0 - t).abs().total_cmp(&(b.0 - t).abs())).map_or(1.0, |x| x.1.alpha)
+}
+
+fn color_sample(alpha: f32, points: &[(f32, [f32; 3])], mids: &[f32], smooth: f32, method: Method, lab: bool, k: usize) -> (f32, Color) {
+    let t = k as f32 / 96.0;
+    let value = eval(points, mids, smooth.clamp(0.0, 1.0), t, method);
+    let color = if lab {
+        Color { mode: ColorMode::Lab, c: [value[0].clamp(0.0, 1.0), value[1].clamp(0.0, 1.0), value[2].clamp(0.0, 1.0), 0.0], alpha }
+    } else {
+        let rgb = out_of_space(method, value);
+        Color::rgba(rgb[0], rgb[1], rgb[2], alpha)
+    };
+    (t, color)
+}
+
+fn opacity_into(o: f32, method: Method) -> f32 {
+    let o = if o.is_finite() { o.clamp(0.0, 1.0) } else { 1.0 };
+    match method {
+        Method::Linear => lin(o),
+        Method::Perceptual => lin(o).cbrt(),
+        Method::Classic | Method::Smooth => o,
+    }
+}
+
+fn opacity_sample(points: &[(f32, [f32; 3])], mids: &[f32], smooth: f32, method: Method, k: usize) -> (f32, f32) {
+    let t = k as f32 / 96.0;
+    let v = eval(points, mids, smooth, t, Method::Classic)[0];
+    let v = if v.is_finite() { v } else { 1.0 };
+    let value = match method {
+        Method::Linear => v.clamp(0.0, 1.0).powf(OPACITY_RESPONSE),
+        Method::Perceptual => v.max(0.0).powi(3).clamp(0.0, 1.0).powf(OPACITY_RESPONSE),
+        Method::Classic | Method::Smooth => v.clamp(0.0, 1.0),
+    };
+    (t, value)
 }
 
 /// Gamma of Smooth's opacity response: the opacity of a fully transparent gradient ramp is the
@@ -444,6 +676,10 @@ fn bake_smooth_opacity_with(
     baked.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-6);
     baked
 }
+
+#[cfg(test)]
+#[path = "gradient_bake_native_match_tests.rs"]
+mod native_match_tests;
 
 #[cfg(test)]
 mod tests {
@@ -616,5 +852,184 @@ mod tests {
         for m in [Method::Classic, Method::Smooth] {
             assert_eq!(eval(&lone, &[], 1.0, 0.5, m), [0.25, 0.5, 0.75]);
         }
+    }
+
+    fn prepared_source(method: &str, mode: ColorMode, alpha: f32) -> photocraft_doc::effects::GradientInterpolation {
+        let color = |c: [f32; 4]| Color { mode, c, alpha };
+        let mut source = photocraft_doc::effects::GradientInterpolation::new(
+            method,
+            100.0,
+            vec![(1.0, color([0.3, 0.7, 0.4, 0.1])), (0.0, color([0.8, 0.2, 0.6, 0.05])), (0.0, color([0.1, 0.9, 0.2, 0.2]))],
+        );
+        source.midpoints = vec![0.3, 0.7];
+        source
+    }
+
+    fn assert_prepared_colors(actual: &[(f32, Color)], expected: &[(f32, Color)]) {
+        assert_eq!(actual.len(), expected.len());
+        for ((at, a), (et, e)) in actual.iter().zip(expected) {
+            assert_eq!(at.to_bits(), et.to_bits());
+            assert_eq!(a.mode, e.mode);
+            assert_eq!(a.c.map(f32::to_bits), e.c.map(f32::to_bits));
+            assert_eq!(a.alpha.to_bits(), e.alpha.to_bits());
+        }
+    }
+
+    #[test]
+    fn prepared_interpolation_matches_legacy_and_rebakes_converted_colors_exactly() {
+        for (method, smoothness) in [
+            ("classic", 0.0),
+            ("classic", 100.0),
+            ("perceptual", 0.0),
+            ("perceptual", 100.0),
+            ("linear", 0.0),
+            ("linear", 100.0),
+            ("smooth", 0.0),
+            ("smooth", 100.0),
+            ("FUTURE", 0.0),
+        ] {
+            for mode in [ColorMode::Rgb, ColorMode::Cmyk, ColorMode::Lab] {
+                for alpha in [1.0, 0.35] {
+                    for explicit_opacity in [false, true] {
+                        let mut source = prepared_source(method, mode, alpha);
+                        source.smoothness = smoothness;
+                        if explicit_opacity {
+                            source.opacity_stops = vec![(1.0, 0.2), (0.0, 1.0), (0.4, 0.6)];
+                            source.opacity_midpoints = vec![0.25, 0.75];
+                        }
+                        let rendered = bake_interpolation(&source);
+                        let opacity = bake_interpolation_opacity(&source).unwrap_or_default();
+                        let mut prepared = try_prepare_interpolation(&source, &rendered, &opacity, usize::MAX).unwrap();
+                        assert_eq!(prepared.matches(), interpolation_matches(&source, &rendered, &opacity), "{method}, {mode:?}, {alpha}, {explicit_opacity}");
+                        assert_prepared_colors(prepared.bake_converted(&source).unwrap(), &rendered);
+                        let matched = prepared.matches();
+                        // This seam deliberately does not implement the caller's conversion ordering.
+                        // Supply already-converted retained colors, as that caller will do.
+                        for (_, c) in &mut source.stops {
+                            c.mode = ColorMode::Grayscale;
+                            c.c = [0.4 * c.c[0] + 0.6 * c.c[1], 0.0, 0.0, 0.0];
+                        }
+                        assert_prepared_colors(prepared.bake_converted(&source).unwrap(), &bake_interpolation(&source));
+                        assert_eq!(prepared.matches(), matched, "matches belongs to the original inputs");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn prepared_interpolation_preserves_edited_opacity_and_hostile_representation_differences() {
+        for method in ["classic", "linear", "perceptual", "smooth", "unknown"] {
+            for count in [0, 1, 3] {
+                let mut source = prepared_source(method, ColorMode::Lab, 0.35);
+                source.stops.truncate(count);
+                source.smoothness = f32::NAN;
+                source.midpoints = vec![f32::NAN, 2.0];
+                if let Some((position, _)) = source.stops.first_mut() {
+                    *position = f32::NAN;
+                }
+                for opacity in [vec![], vec![(0.0, 1.0), (1.0, 1.0)], vec![(0.0, 0.4)], vec![(0.0, f32::NAN)]] {
+                    let rendered = bake_interpolation(&source);
+                    let mut prepared = try_prepare_interpolation(&source, &rendered, &opacity, usize::MAX).unwrap();
+                    assert_eq!(prepared.matches(), interpolation_matches(&source, &rendered, &opacity));
+                    assert_prepared_colors(prepared.bake_converted(&source).unwrap(), &rendered);
+                    let edited = vec![(0.0, Color::BLACK), (1.0, Color::WHITE)];
+                    let prepared = try_prepare_interpolation(&source, &edited, &opacity, usize::MAX).unwrap();
+                    assert_eq!(prepared.matches(), interpolation_matches(&source, &edited, &opacity));
+                }
+            }
+        }
+        let mut source = prepared_source("classic", ColorMode::Rgb, 0.35);
+        source.opacity_stops = vec![(f32::NAN, f32::INFINITY), (1.0, -3.0), (0.4, 0.7)];
+        source.opacity_midpoints = vec![f32::NAN, 2.0];
+        let rendered = bake_interpolation(&source);
+        let opacity = bake_interpolation_opacity(&source).unwrap();
+        assert_eq!(try_prepare_interpolation(&source, &rendered, &opacity, usize::MAX).unwrap().matches(), interpolation_matches(&source, &rendered, &opacity));
+    }
+
+    #[test]
+    fn prepared_interpolation_preserves_duplicate_opacity_stop_order() {
+        for method in ["classic", "linear", "perceptual", "smooth"] {
+            let mut source = prepared_source(method, ColorMode::Rgb, 0.35);
+            source.opacity_stops = vec![(0.5, 0.2), (0.5, 0.8), (1.0, 0.0), (0.0, 1.0)];
+            source.opacity_midpoints = vec![0.25, 0.5, 0.75];
+            let rendered = bake_interpolation(&source);
+            let opacity = bake_interpolation_opacity(&source).unwrap();
+            assert!(interpolation_matches(&source, &rendered, &opacity));
+            let prepared = try_prepare_interpolation(&source, &rendered, &opacity, usize::MAX).unwrap();
+            assert!(prepared.matches(), "{method}");
+            assert_eq!(prepared.opacity_output, opacity);
+        }
+    }
+
+    #[test]
+    fn prepared_interpolation_classic_keeps_more_than_97_stops_and_stable_duplicate_order() {
+        let mut source = prepared_source("CLASSIC", ColorMode::Rgb, 1.0);
+        source.smoothness = 0.0;
+        source.midpoints.clear();
+        source.stops = (0..200).rev().map(|i| ((i / 2) as f32 / 99.0, Color::rgba(i as f32 / 200.0, 0.2, 0.4, 0.3))).collect();
+        let expected = bake_interpolation(&source);
+        assert_eq!(expected.len(), 200);
+        let mut prepared = try_prepare_interpolation(&source, &expected, &[], usize::MAX).unwrap();
+        assert_prepared_colors(prepared.bake_converted(&source).unwrap(), &expected);
+        assert!(Method::from_name(&"unknown".repeat(10000)).is_none());
+    }
+
+    #[test]
+    fn prepared_interpolation_checks_budget_overflow_and_refuses_larger_reuse_without_mutation() {
+        let source = prepared_source("smooth", ColorMode::Rgb, 1.0);
+        let before = source.clone();
+        let rendered = bake_interpolation(&source);
+        let bytes = PreparedInterpolation::required_bytes(source.stops.len(), 0).unwrap();
+        PREPARE_FAIL_AFTER.with(|n| n.set(Some(0)));
+        let rejected = try_prepare_interpolation(&source, &rendered, &[], bytes - 1);
+        let untouched = PREPARE_FAIL_AFTER.with(|n| n.replace(None));
+        assert_eq!(rejected.unwrap_err(), PrepareError::BudgetExceeded);
+        assert_eq!(untouched, Some(0), "the budget is checked before any reserve");
+        assert_eq!(PreparedInterpolation::required_bytes(usize::MAX, 0), Err(PrepareError::SizeOverflow));
+        assert_eq!(PreparedInterpolation::required_bytes(0, usize::MAX), Err(PrepareError::SizeOverflow));
+        let mut prepared = try_prepare_interpolation(&source, &rendered, &[], bytes).unwrap();
+        let output = prepared.output.clone();
+        let mut larger = source.clone();
+        larger.stops.push((0.5, Color::BLACK));
+        assert_eq!(prepared.bake_converted(&larger), Err(PrepareError::CapacityExceeded));
+        larger = source.clone();
+        larger.opacity_stops.push((0.5, 0.5));
+        assert_eq!(prepared.bake_converted(&larger), Err(PrepareError::CapacityExceeded));
+        assert_eq!(prepared.output, output);
+        assert_eq!(source, before);
+    }
+
+    #[test]
+    fn prepared_interpolation_each_reserve_failure_is_reported_and_rebaking_reuses_storage() {
+        let mut source = prepared_source("linear", ColorMode::Rgb, 0.4);
+        source.opacity_stops = vec![(0.0, 1.0), (1.0, 0.0)];
+        let original = source.clone();
+        let rendered = bake_interpolation(&source);
+        let opacity = bake_interpolation_opacity(&source).unwrap();
+        for failure in 0..9 {
+            PREPARE_FAIL_AFTER.with(|n| n.set(Some(failure)));
+            let result = try_prepare_interpolation(&source, &rendered, &opacity, usize::MAX);
+            PREPARE_FAIL_AFTER.with(|n| n.set(None));
+            assert_eq!(result.unwrap_err(), PrepareError::NotEnoughMemory, "reserve {failure}");
+            assert_eq!(source, original);
+        }
+        let mut prepared = try_prepare_interpolation(&source, &rendered, &opacity, usize::MAX).unwrap();
+        let capacity =
+            (prepared.output.capacity(), prepared.color_order.capacity(), prepared.colors.capacity(), prepared.points.capacity(), prepared.mids.capacity());
+        let pointers = (prepared.output.as_ptr(), prepared.color_order.as_ptr(), prepared.colors.as_ptr(), prepared.points.as_ptr(), prepared.mids.as_ptr());
+        PREPARE_FAIL_AFTER.with(|n| n.set(Some(0)));
+        let result = prepared.bake_converted(&source).map(|_| ());
+        let no_reserve = PREPARE_FAIL_AFTER.with(|n| n.replace(None));
+        assert_eq!(result, Ok(()));
+        assert_eq!(no_reserve, Some(0));
+        assert_eq!(
+            capacity,
+            (prepared.output.capacity(), prepared.color_order.capacity(), prepared.colors.capacity(), prepared.points.capacity(), prepared.mids.capacity())
+        );
+        assert_eq!(
+            pointers,
+            (prepared.output.as_ptr(), prepared.color_order.as_ptr(), prepared.colors.as_ptr(), prepared.points.as_ptr(), prepared.mids.as_ptr())
+        );
     }
 }
