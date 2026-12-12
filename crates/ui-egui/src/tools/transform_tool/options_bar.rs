@@ -12,12 +12,15 @@ use super::begin::{enter_warp, warps_type};
 use super::commit::{cancel, commit};
 use super::warp::{edit_session_warp, set_warp};
 use super::{BezierMesh, PhotocraftApp, Warp, WarpStyle, json};
-use crate::state::SessionWarp;
+use crate::state::{MadeLayer, SessionWarp};
 
 /// Free Transform's options bar: the framework's [`TransformBar`] over the open session. The bar
 /// reports edits and the app applies them in the order they came; the persisted choices (unit,
 /// aspect link, interpolation and relative position) go to `tool_options.transform`. The
 /// reference point's visibility is shared with Preferences › Tools.
+///
+/// A place (#14113) shows the reference application's place layout: no H/V skew or
+/// Interpolation, and an Anti-alias check after Show Reference Point, live only for a PDF source.
 ///
 /// Content-Aware Scale shows the reference point, position and size groups and its own Amount and
 /// Protect group. The Warp phase shows the warp group in place of the fields. Each pass applies
@@ -26,8 +29,11 @@ use crate::state::SessionWarp;
 pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // The bar reads a copy of the session; its edits are applied to the open one after `show`.
     let Some(t) = app.ui.transform.as_mut() else { return };
-    let reference_point = app.session.prefs().tools.show_reference_point;
+    let place = t.made == Some(MadeLayer::Place);
     let now = ui.input(|i| i.time);
+    // A place turns the reference point on for its own box (#14113), so its session keeps its own
+    // state; a toggle there still goes to the preference below. Other boxes follow the preference.
+    let reference_point = if place { t.session.reference_point() } else { app.session.prefs().tools.show_reference_point };
     if t.session.reference_point() != reference_point {
         t.session.apply(TransformEdit::ReferencePoint(reference_point), now);
     }
@@ -43,6 +49,10 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let mut warp_out = WarpFieldsOutput::default();
     // Held outside the bar's block: the warp slot borrows them for as long as the bar lives.
     let warp = t.session.warp().map(|w| (warp_values(w), w.on_type));
+    let anti_alias_id = egui::Id::unique("photocraft-place-anti-alias").with(t.id);
+    let anti_alias = ctx.data(|d| d.get_temp::<bool>(anti_alias_id)).unwrap_or(true);
+    let pdf = place && placed_pdf(app, t.layer);
+    let mut anti_alias_picked = None;
     let smart_object = transforms_smart_object(app, &t);
     let out = {
         let mut bar =
@@ -54,10 +64,18 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             groups.position = true;
             groups.size = true;
             bar = bar.groups(groups).extra(BarSlot::new(|ui| crate::cas_transform::fields(app, ui, &t)));
+        } else if place {
+            let mut groups = TransformGroups::ALL;
+            groups.skew = false;
+            groups.interpolation = false;
+            bar = bar.groups(groups).extra(BarSlot::new(|ui| {
+                let check = Checkbox::new(Bind::given(anti_alias)).label(tl!("Anti-alias").to_owned()).enabled(pdf).show(ui);
+                anti_alias_picked = check.value().copied();
+            }));
         }
-        if smart_object && t.session.current_mode() == TransformMode::Free {
+        if !place && smart_object && t.session.current_mode() == TransformMode::Free {
             // A smart object has no skew fields and no Interpolation menu; a greyed Anti-alias box follows the angle
-            // instead (#17883). The handles still skew it.
+            // instead (#17883). The handles still skew it. A place has its own Anti-alias box (#14113).
             let mut groups = TransformGroups::ALL;
             groups.skew = false;
             groups.interpolation = false;
@@ -79,6 +97,9 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
         bar.show(ui)
     };
+    if let Some(on) = anti_alias_picked {
+        ctx.data_mut(|d| d.insert_temp(anti_alias_id, on));
+    }
     // The framework returns the checkbox through a session edit as well as its settings.
     settings.show_reference_point = app.ui.tool_options.transform.show_reference_point;
     if settings != app.ui.tool_options.transform {
@@ -109,9 +130,23 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
 }
 
+/// Whether the placed layer `layer` is a smart object whose source is a PDF (embedded bytes, or a
+/// linked `.pdf` file): the place's Anti-alias check is live only for it.
+fn placed_pdf(app: &PhotocraftApp, layer: u64) -> bool {
+    let Some(layer) = app.session.active().and_then(|st| st.doc.layer(photocraft_doc::LayerId(layer))) else { return false };
+    match &layer.content {
+        photocraft_doc::LayerContent::Smart(so) => match &so.source {
+            photocraft_doc::SmartSource::Embedded { bytes, .. } => bytes.starts_with(b"%PDF-"),
+            photocraft_doc::SmartSource::Linked { path } => std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")),
+        },
+        _ => false,
+    }
+}
+
 /// A key of what the bar shows of the open session: the box, its skew, the phase, the mode, the interpolation, the
-/// reference point, the Warp group's values and the armed split. A drag on the canvas, or a mode picked from the box's
-/// right-click menu (#22318), changes them without a command, so the options bar's content version holds this key.
+/// reference point, whether it is a place (#14113), the Warp group's values and the armed split. A drag on the canvas, or
+/// a mode picked from the box's right-click menu (#22318), changes them without a command, so the options bar's content
+/// version holds this key.
 pub(crate) fn bar_key(app: &PhotocraftApp) -> Option<u64> {
     use std::hash::{Hash, Hasher};
     let t = app.ui.transform.as_ref()?;
@@ -121,7 +156,7 @@ pub(crate) fn bar_key(app: &PhotocraftApp) -> Option<u64> {
     for p in state.quad.iter().chain([&state.pivot]) {
         (p.x.to_bits(), p.y.to_bits()).hash(&mut hasher);
     }
-    (s.skew_v().to_bits(), s.phase(), s.current_mode(), s.interpolation(), s.reference_point(), s.allows()).hash(&mut hasher);
+    (s.skew_v().to_bits(), s.phase(), s.current_mode(), s.interpolation(), s.reference_point(), s.allows(), t.made == Some(MadeLayer::Place)).hash(&mut hasher);
     if let Some(w) = s.warp() {
         let v = warp_values(w);
         (v.style, v.vertical, v.bend.to_bits(), v.horizontal.to_bits(), v.vertical_distortion.to_bits(), v.grid, w.on_type).hash(&mut hasher);
@@ -280,3 +315,7 @@ pub fn reset_warp(app: &mut PhotocraftApp) {
         pv.split = None;
     }
 }
+
+#[cfg(test)]
+#[path = "place_options_bar_tests.rs"]
+mod place_options_bar_tests;
