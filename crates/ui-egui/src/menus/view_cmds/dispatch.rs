@@ -157,10 +157,9 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     }
     if let Some(k) = id.strip_prefix("view.show.") {
         let mut s = o.show;
-        // The Show item's mark (#18536): a plain check while on — kept even while Extras hides it,
-        // since a dash mark is not yet drawable in craft-menu — and an off item keeps its
-        // not-checked mark while Extras is on and shows nothing while Extras is off. The dash
-        // state is exposed only in the automation listing (see `listing_checked`).
+        // The Show item's state (#18536): on, or off with Extras on, keep their check item; an off
+        // item shows nothing while Extras is off. An on item that Extras hides draws the dash
+        // (`show_dashed`).
         let on = show_slot(&mut s, k)?;
         return if *on { Some(true) } else { o.extras.then_some(false) };
     }
@@ -211,17 +210,10 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     })
 }
 
-/// The mark a Show item's automation listing reports (#18536): a not-checked mark (a dash) while
-/// on but hidden by Extras; otherwise `menu_mark` (the menu row's check mark).
-pub fn listing_checked(app: &PhotocraftApp, id: &str, menu_mark: Option<bool>) -> Option<bool> {
-    let o = &app.ui.view;
-    if let Some(k) = id.strip_prefix("view.show.") {
-        let mut s = o.show;
-        if show_slot(&mut s, k).is_some_and(|b| *b) && !o.extras {
-            return Some(false);
-        }
-    }
-    menu_mark
+/// Whether the View › Show item `id` shows the dash in place of its check (#18536): it is on, and
+/// Extras being off hides it.
+pub fn show_dashed(app: &PhotocraftApp, id: &str) -> bool {
+    id.starts_with("view.show.") && !app.ui.view.extras && checked(app, id) == Some(true)
 }
 
 /// Checkmarks of the Type menu's anti-aliasing, orientation and OpenType items, for the layer the

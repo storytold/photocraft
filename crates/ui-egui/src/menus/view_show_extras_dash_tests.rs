@@ -1,63 +1,91 @@
 //! View › Show: the mark a Show item carries, by its on/off state and Extras on/off (#18536).
 //!
-//! With Extras off, the menu keeps a plain check for an item that is on (a dash is not yet
-//! drawable) and an item that is off shows nothing; the automation menu listing (`ui.menu.list`)
-//! exposes the dash state (a not-checked mark) for an on-but-hidden item, telling it apart from
-//! an off item. With Extras on, the marks are as today: a plain check while on, a not-checked
-//! mark while off.
+//! With Extras off, an item that is on but hidden draws the dash in place of its check, and an
+//! item that is off shows nothing. With Extras on, the marks are as before: a check while on, a
+//! clear check item while off. `ui.menu.list` reports the dash as `mixed`, so it reads apart from
+//! both a check and a clear check item.
 
-use serde_json::json;
+use craft::menu::ItemKind;
+use egui::accesskit::{Role, Toggled};
+use egui_kittest::kittest::{NodeT, Queryable};
+use serde_json::{Value, json};
 
 use super::*;
+use crate::shortcut_dispatch::tests::app_harness;
 
-/// The mark a Show item carries in the menu model: `Some(true)` a check, `Some(false)` a not-checked
-/// mark (today's off mark), `None` nothing.
-fn mark(app: &PhotocraftApp, id: &str) -> Option<bool> {
-    row(&menu_rows(app), id).and_then(|r| r.kind.checked())
+const ID: &str = "view.show.layerEdges";
+
+/// The kind of the item's menu row: what the menu bar draws.
+fn kind(app: &PhotocraftApp) -> Option<ItemKind> {
+    row(&menu_rows(app), ID).map(|r| r.kind)
 }
 
-/// The `checked` field `ui.menu.list` reports for `id`: `Some(true)`, `Some(false)`, or `None`.
-fn listed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str) -> Option<bool> {
+/// The item's entry in `ui.menu.list`.
+fn listed(app: &mut PhotocraftApp, ctx: &egui::Context) -> Value {
     let (req, _rx) = crate::control::ControlRequest::new("ui.menu.list", json!({}));
     let reply = match crate::control::handle(app, ctx, &req) {
         crate::control::Reply::Done(v) => v,
         _ => panic!("ui.menu.list: expected an immediate reply"),
     };
-    reply["result"].as_array().expect("ui.menu.list returns an array").iter().find(|it| it["id"] == json!(id)).and_then(|it| it["checked"].as_bool())
+    reply["result"].as_array().expect("ui.menu.list returns an array").iter().find(|it| it["id"] == json!(ID)).cloned().unwrap_or(Value::Null)
 }
 
-/// #18536: the four states of a Show item's mark, by its on/off state and Extras on/off.
-#[test]
-fn show_item_mark_is_a_dash_when_on_but_hidden_by_extras() {
+fn app_with(extras: bool, on: bool) -> Box<PhotocraftApp> {
+    let _english = crate::i18n::language_scope(crate::i18n::Lang::from_code("en").expect("English is a language"));
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
     app.sync_views();
+    app.ui.view.extras = extras;
+    app.ui.view.show.layer_edges = on;
+    app
+}
+
+/// #18536: the four states of a Show item's mark in the menu model and the automation listing.
+#[test]
+fn show_item_mark_is_a_dash_when_on_but_hidden_by_extras() {
+    // Extras on: a check while on, a clear check item while off; neither is mixed.
+    for on in [true, false] {
+        let mut app = app_with(true, on);
+        let ctx = app.ctx().clone();
+        assert_eq!(kind(&app), Some(ItemKind::Check(on)), "extras on, item on: {on}");
+        let entry = listed(&mut app, &ctx);
+        assert_eq!(entry["checked"], json!(on), "extras on, item on: {on}");
+        assert!(entry.get("mixed").is_none(), "extras on, item on: {on}: no dash");
+    }
+
+    // Extras off, item on: the dash, listed as mixed.
+    let mut app = app_with(false, true);
     let ctx = app.ctx().clone();
-    let id = "view.show.layerEdges";
+    assert_eq!(kind(&app), Some(ItemKind::Mixed), "extras off, item on: the dash");
+    let dash = listed(&mut app, &ctx);
+    assert_eq!(dash["mixed"], json!(true), "the listing tells the dash apart");
 
-    // Extras on: a plain check while on, today's not-checked mark while off.
-    app.ui.view.extras = true;
-    app.ui.view.show.layer_edges = true;
-    assert_eq!(mark(&app, id), Some(true), "extras on, on: a plain check");
-    assert_eq!(listed(&mut app, &ctx, id), Some(true), "extras on, on: the listing says checked");
-    app.ui.view.show.layer_edges = false;
-    assert_eq!(mark(&app, id), Some(false), "extras on, off: today's not-checked mark");
-    assert_eq!(listed(&mut app, &ctx, id), Some(false), "extras on, off: the listing says not checked");
+    // Extras off, item off: nothing, and not mixed.
+    let mut app = app_with(false, false);
+    let ctx = app.ctx().clone();
+    assert_ne!(kind(&app), Some(ItemKind::Mixed), "extras off, item off: no dash");
+    assert_ne!(kind(&app), Some(ItemKind::Check(true)), "extras off, item off: no check");
+    let off = listed(&mut app, &ctx);
+    assert!(off.get("mixed").is_none(), "extras off, item off: not listed as a dash");
+    assert_ne!(off["checked"], json!(true), "extras off, item off: not listed as checked");
+}
 
-    // Extras off: the menu keeps the check while on (a dash is not yet drawable); the listing
-    // exposes the dash state (a not-checked mark) while on, and nothing while off.
-    app.ui.view.extras = false;
-    app.ui.view.show.layer_edges = true;
-    assert_eq!(mark(&app, id), Some(true), "extras off, on: the menu keeps the check");
-    assert_eq!(listed(&mut app, &ctx, id), Some(false), "extras off, on: the listing says not checked (a dash)");
-    app.ui.view.show.layer_edges = false;
-    assert_eq!(mark(&app, id), None, "extras off, off: nothing");
-    assert_eq!(listed(&mut app, &ctx, id), None, "extras off, off: the listing says nothing");
+/// The toggled state the open View › Show submenu gives Layer Edges' menu item.
+fn drawn_mark(extras: bool, on: bool) -> Option<Toggled> {
+    let _english = crate::i18n::language_scope(crate::i18n::Lang::from_code("en").expect("English is a language"));
+    let app = app_with(extras, on);
+    let mut h = app_harness(app);
+    h.get_by_role_and_label(Role::MenuItem, "View").click();
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::MenuItem, "Show").click();
+    h.run_steps(4);
+    h.query_by_label("Layer Edges").expect("View › Show lists Layer Edges").accesskit_node().toggled()
+}
 
-    // The listing tells the two extras-off states apart: a dash (not checked) vs nothing.
-    app.ui.view.show.layer_edges = true;
-    let dash = listed(&mut app, &ctx, id);
-    app.ui.view.show.layer_edges = false;
-    let nothing = listed(&mut app, &ctx, id);
-    assert_ne!(dash, nothing, "the automation listing tells on-but-hidden (dash) from off (nothing)");
+/// #18536: the menu bar draws the dash (a mixed check) for an on-but-hidden item, a check with Extras on.
+#[test]
+fn the_menu_draws_the_dash_for_an_on_item_extras_hides() {
+    assert_eq!(drawn_mark(false, true), Some(Toggled::Mixed), "extras off, item on: the dash");
+    assert_eq!(drawn_mark(true, true), Some(Toggled::True), "extras on, item on: a check");
+    assert_ne!(drawn_mark(false, false), Some(Toggled::Mixed), "extras off, item off: no dash");
 }

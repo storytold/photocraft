@@ -171,11 +171,10 @@ fn shortcut_of(app: &PhotocraftApp, id: &str, catalogue: Option<&str>) -> Option
 }
 
 fn with_state(app: &PhotocraftApp, id: &str, mut row: Row) -> Row {
-    // The check-mark column (#18536): `checked` already returns the drawn mark — a plain check
-    // while a Show item is on (including when Extras hides it; a dash glyph needs craft-menu),
-    // today's not-checked mark while Extras is on and the item is off, and no mark while Extras
-    // is off and the item is off. Automation reads the dash through `listing_checked`.
-    if let Some(on) = checked(app, id) {
+    // A View › Show item that is on while Extras hides it draws the dash in place of its check (#18536).
+    if crate::view_cmds::show_dashed(app, id) {
+        row = row.kind(ItemKind::Mixed);
+    } else if let Some(on) = checked(app, id) {
         row = row.kind(ItemKind::Check(on));
     }
     row

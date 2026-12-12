@@ -98,11 +98,14 @@ fn menu_list(app: &PhotocraftApp, rows: &[craft::menu::Row]) -> Value {
                     "path": row.path,
                     "shortcut": row.shortcut.as_ref().map(|chord| chord.to_string()),
                     "enabled": row.enabled && crate::menus::allows(app, &row.command),
-                    // #18536: expose the dash state (a not-checked mark) for an on-but-hidden Show item.
-                    "checked": crate::view_cmds::listing_checked(app, &row.command.id, row.kind.checked()),
+                    "checked": row.kind.checked(),
                 });
                 if let Some(color) = color {
                     item["color"] = json!(color);
+                }
+                // The dash a row draws in place of its check (#18536): `checked` stays true, `mixed` tells it apart.
+                if row.kind == craft::menu::ItemKind::Mixed {
+                    item["mixed"] = json!(true);
                 }
                 item
             })
