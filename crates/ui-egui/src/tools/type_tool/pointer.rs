@@ -298,9 +298,11 @@ pub(crate) fn create_params(app: &PhotocraftApp, is_box: bool, s: &TypeSnapshot)
     // #12047: the reference application shows a new type layer under the document's generic
     // "Layer N" name while its text is still being edited, and names it after the text only at
     // the first commit (`commit_here` in editing.rs sends `type.edit` with `name`). A name given
-    // here is the tool's, not one its text derived, so the engine leaves it alone while typing.
+    // here is the tool's, not one its text derived: `provisionalName` makes the engine leave it
+    // alone while typing, even when the text reads "Layer 1" too.
     if let Some(st) = app.session.active() {
         p["name"] = json!(st.doc.next_layer_name("Layer"));
+        p["provisionalName"] = json!(true);
     }
     p["orientation"] = json!(if s.tool.is_vertical_type() { "vertical" } else { "horizontal" });
     p

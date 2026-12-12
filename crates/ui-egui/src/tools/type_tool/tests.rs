@@ -298,6 +298,24 @@ fn a_new_type_layer_is_named_layer_n_until_the_first_commit() {
     assert_eq!(name(&app), "Goodbye");
 }
 
+/// Text that reads the same as the provisional name does not make that name an automatic one:
+/// typing on after "Layer 1" keeps the row at Layer 1 until the commit names it (#12047).
+#[test]
+fn text_reading_the_provisional_name_does_not_rename_the_layer_mid_edit() {
+    let mut app = app();
+    click(&mut app, 50.0, 100.0, Modifiers::NONE);
+    let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
+    let name = |app: &PhotocraftApp| app.session.active().unwrap().doc.layer(id).unwrap().name.clone();
+    let provisional = name(&app);
+    insert(&mut app, &provisional);
+    insert(&mut app, "!");
+    assert_eq!(name(&app), provisional, "still being edited, so the provisional name stays");
+    commit(&mut app);
+    assert_eq!(name(&app), format!("{provisional}!"), "the commit names it after its text");
+    app.run("type.edit", json!({"layer": id.0, "text": "Goodbye"})).unwrap();
+    assert_eq!(name(&app), "Goodbye", "and from then on the name follows the text");
+}
+
 /// The first commit's rename goes through `type.edit` with `name`, and a Lock All that reaches
 /// the layer after typing (a lock command does not commit an open session first) refuses that
 /// rename. This pins that the refusal is not silent: `PhotocraftApp::run`'s shell reports every
