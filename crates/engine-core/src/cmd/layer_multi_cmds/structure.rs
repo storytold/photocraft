@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use photocraft_doc::Locks;
 
@@ -74,6 +74,51 @@ pub(super) fn lock_layers(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"layers": sel.len()}))
 }
 
+/// The given layers in Layers panel order: top sibling first, with a group above its children.
+pub fn layers_top_down(doc: &Document, ids: &[LayerId]) -> Vec<LayerId> {
+    let ids: HashSet<_> = ids.iter().copied().collect();
+    let mut rows: Vec<_> = doc.walk().into_iter().filter(|(_, _, layer)| ids.contains(&layer.id)).collect();
+    rows.sort_by_key(|(path, _, _)| path.iter().map(|index| std::cmp::Reverse(*index)).collect::<Vec<_>>());
+    rows.into_iter().map(|(_, _, layer)| layer.id).collect()
+}
+
+pub(crate) fn rename_name_index(doc: &Document) -> HashMap<&str, Vec<LayerId>> {
+    let mut names: HashMap<_, Vec<_>> = HashMap::new();
+    for (_, _, layer) in doc.walk() {
+        names.entry(layer.name.as_str()).or_default().push(layer.id);
+    }
+    names
+}
+
+fn rename_target(doc: &Document, names: &HashMap<&str, Vec<LayerId>>, value: &Value, playing: bool) -> Result<LayerId> {
+    const ID: &str = "layer.renameLayer";
+    if let Some(id) = value.as_u64().map(LayerId) {
+        if playing {
+            return Err(bad(ID, "this recorded Rename Layers step uses document-local ids; re-record it to play it safely"));
+        }
+        return doc.layer(id).map(|layer| layer.id).ok_or(EngineError::NoLayer(id));
+    }
+    let (name, occurrence) = match value {
+        Value::String(name) => (name.as_str(), None),
+        Value::Object(reference) if reference.len() == 2 => {
+            let name = reference.get("name").and_then(Value::as_str).ok_or_else(|| bad(ID, "a layer reference needs a name"))?;
+            let occurrence = reference
+                .get("occurrence")
+                .and_then(Value::as_u64)
+                .and_then(|index| usize::try_from(index).ok())
+                .ok_or_else(|| bad(ID, "a layer reference needs a non-negative occurrence"))?;
+            (name, Some(occurrence))
+        }
+        _ => return Err(bad(ID, "`layers` lists layer ids, unique names, or names with occurrences")),
+    };
+    let matching = names.get(name).map_or(&[][..], Vec::as_slice);
+    let &id = matching.get(occurrence.unwrap_or(0)).ok_or_else(|| bad(ID, format!("no matching layer named {name:?}")))?;
+    if occurrence.is_none() && matching.len() > 1 {
+        return Err(bad(ID, format!("layer name {name:?} is ambiguous")));
+    }
+    Ok(id)
+}
+
 /// Renames one layer, or with `layers` each listed layer (#11828). With `number` each name gets a
 /// space and a zero-padded count, in the order listed: "Frame 001", "Frame 002", ...
 pub(super) fn rename_layer(s: &mut Session, p: &Value) -> Result<Value> {
@@ -81,23 +126,28 @@ pub(super) fn rename_layer(s: &mut Session, p: &Value) -> Result<Value> {
     let name = p.get("name").and_then(Value::as_str).filter(|n| !n.trim().is_empty()).ok_or_else(|| bad(ID, "missing `name`"))?.to_string();
     let ids = match p.get("layers") {
         None | Some(Value::Null) => vec![crate::commands::layer_param(s, p)?],
+        Some(Value::String(mode)) if mode == "selected" => {
+            let state = s.active().ok_or(EngineError::NoDocument)?;
+            layers_top_down(&state.doc, state.selected_layers())
+        }
         Some(Value::Array(list)) => {
             let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+            let names = if list.iter().all(Value::is_u64) { HashMap::new() } else { rename_name_index(doc) };
             let mut ids = Vec::with_capacity(list.len());
+            let mut seen = HashSet::with_capacity(list.len());
             for v in list {
-                let id = LayerId(v.as_u64().ok_or_else(|| bad(ID, "`layers` lists layer ids"))?);
-                doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-                if !ids.contains(&id) {
+                let id = rename_target(doc, &names, v, s.recording.playing > 0)?;
+                if seen.insert(id) {
                     ids.push(id);
                 }
             }
-            if ids.is_empty() {
-                return Err(bad(ID, "`layers` is empty"));
-            }
             ids
         }
-        Some(_) => return Err(bad(ID, "`layers` must be a list of layer ids")),
+        Some(_) => return Err(bad(ID, "`layers` must be a list or \"selected\"")),
     };
+    if ids.is_empty() {
+        return Err(bad(ID, "`layers` has no targets"));
+    }
     let number = match p.get("number") {
         None | Some(Value::Null) => false,
         Some(Value::Bool(b)) => *b,

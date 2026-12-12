@@ -221,11 +221,10 @@ impl Session {
             || (id == "layer.setProps"
                 && params.as_object().is_some_and(|o| o.contains_key("visible") && o.keys().all(|k| matches!(k.as_str(), "layer" | "visible" | "coalesce")))))
             && params.get("layer").and_then(Value::as_u64).is_some_and(|l| self.active().is_some_and(|st| st.doc.layer(LayerId(l)).is_some())))
-            // Rename Layer with a `layers` list renames those layers whatever is selected.
+            // A nonempty Rename Layer list resolves its own targets even without a selection.
             || (id == "layer.renameLayer"
-                && params.get("layers").and_then(Value::as_array).is_some_and(|ids| {
-                    !ids.is_empty() && ids.iter().all(|l| l.as_u64().is_some_and(|l| self.active().is_some_and(|st| st.doc.layer(LayerId(l)).is_some())))
-                }))
+                && self.active().is_some()
+                && params.get("layers").and_then(Value::as_array).is_some_and(|layers| !layers.is_empty()))
     }
 
     /// The precondition of a command whose params document `"layer":id` (it acts on that layer),
