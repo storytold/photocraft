@@ -44,7 +44,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Rectangular Selection",
             [],
             None,
-            r##"{"x":i32,"y":i32,"width":u32,"height":u32,"mode":"replace|add|subtract|intersect"="replace","ellipse":bool=false,"line":"row|column"?,"antiAlias":bool=true,"feather":px=0}"##,
+            r##"{"x":i32,"y":i32,"width":u32,"height":u32,"mode":"replace|add|subtract|intersect"="replace","ellipse":bool=false,"line":"row|column"?,"antiAlias":bool=true,"feather":px=0,"radius":px=0}"##,
             has_doc,
             |s, p| {
                 let get = |k: &str| int_i32("select.rect", p, k).and_then(|v| v.ok_or_else(|| bad("select.rect", format!("missing `{k}`"))));
@@ -63,18 +63,14 @@ pub fn specs() -> Vec<CommandSpec> {
                 // Options bar: anti-aliased ellipse edges (4x4 supersampled) and Feather (applied to the new shape only).
                 let aa = p.get("antiAlias").and_then(Value::as_bool).unwrap_or(true);
                 let feather = p.get("feather").and_then(Value::as_f64).unwrap_or(0.0).clamp(0.0, 1000.0) as f32;
+                // Radius rounds a rectangle's corners with a crisp edge, not a feather; an ellipse ignores it.
+                let radius = p.get("radius").and_then(Value::as_f64).unwrap_or(0.0).clamp(0.0, 1000.0) as f32;
                 s.edit(step, |doc, _| {
                     let area = doc.bounds();
                     // A marquee dragged past the canvas stops at its edge (Photoshop); the ellipse
                     // keeps the dragged shape and is only cut there.
                     use photocraft_algo::selection as sel;
-                    let shape = if ellipse {
-                        sel::ellipse_surface(r, area, aa)
-                    } else {
-                        let mut s = Surface::new(photocraft_color::PixelFormat::GRAY8);
-                        s.fill_rect(r.intersect(&area), &[1.0]);
-                        s
-                    };
+                    let shape = if ellipse { sel::ellipse_surface(r, area, aa) } else { sel::rounded_rect_surface(r, radius, area, aa) };
                     if feather > 0.0 {
                         let window = selection_cmds::feather_window(r, area, feather);
                         let m = sel::feather(&sel::mask_from_surface(Some(&shape), window), window.width() as usize, window.height() as usize, feather);

@@ -89,7 +89,7 @@ pub(super) fn selection_from(d: &Descriptor, mode: &str) -> Mapped {
 
 /// Each combination event exports only its measured shape and settings.
 pub(super) fn selection_to(p: &Value, mode: &str) -> Option<Descriptor> {
-    if !params(p, &["x", "y", "width", "height", "mode", "ellipse", "antiAlias", "feather", "_atnBounds"]) || p.get("mode")?.as_str()? != mode {
+    if !params(p, &["x", "y", "width", "height", "mode", "ellipse", "antiAlias", "feather", "radius", "_atnBounds"]) || p.get("mode")?.as_str()? != mode {
         return None;
     }
     if p.get("feather").is_some_and(|v| v.as_f64() != Some(0.0)) {
@@ -99,6 +99,10 @@ pub(super) fn selection_to(p: &Value, mode: &str) -> Option<Descriptor> {
         None => false,
         Some(v) => v.as_bool()?,
     };
+    // The marquee always sends its Radius; the action format has no rounded corners, so only 0 exports.
+    if !ellipse && p.get("radius").is_some_and(|v| v.as_f64() != Some(0.0)) {
+        return None;
+    }
     if ellipse && mode != "add" {
         return None;
     }

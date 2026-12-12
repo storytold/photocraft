@@ -1463,7 +1463,7 @@ pub use distance::edt;
 pub use inverse::inverse_surface;
 pub(crate) use lasso::clip_segment;
 pub use lasso::{MAX_PAINTED_TILES, polygon_edge_tiles, polygon_surface};
-pub use marquee::{combine_sparse, combine_surfaces, ellipse_surface};
+pub use marquee::{combine_sparse, combine_surfaces, ellipse_surface, rounded_rect_surface};
 
 /// Grows the selection by `r` pixels.
 /// Invalid dimensions or nonfinite/negative radii return an empty buffer.
