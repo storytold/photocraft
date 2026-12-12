@@ -499,3 +499,82 @@ fn an_axis_change_at_the_caret_keeps_its_value_with_the_chosen_typing_font() {
     assert!(axes.iter().any(|v| v.axis == "wdth" && v.value == 110.0), "the changed axis holds: {axes:?}");
     assert!(axes.iter().any(|v| v.axis == "wght" && v.value == 650.0), "an axis the change left keeps its value: {axes:?}");
 }
+
+/// `source` renamed into the family "Caret Face Test" as the subfamily `style` with PostScript name `ps` (none when
+/// empty) at weight 400, so two faces share a weight and slant and only the subfamily tells them apart.
+fn caret_face(source: &[u8], style: &str, ps: &str) -> Vec<u8> {
+    let mut bytes = source.to_vec();
+    let count = u16::from_be_bytes(bytes[4..6].try_into().unwrap()) as usize;
+    let mut name_record = 0;
+    for i in 0..count {
+        let r = 12 + i * 16;
+        let offset = u32::from_be_bytes(bytes[r + 8..r + 12].try_into().unwrap()) as usize;
+        match &bytes[r..r + 4] {
+            b"name" => name_record = r,
+            b"OS/2" => bytes[offset + 4..offset + 6].copy_from_slice(&400u16.to_be_bytes()),
+            _ => {}
+        }
+    }
+    let legacy = format!("Caret Face Test {style}");
+    let names = [(1u16, legacy.as_str()), (2, "Regular"), (6, ps), (16, "Caret Face Test"), (17, style)];
+    let mut table = Vec::new();
+    let mut strings = Vec::new();
+    for value in [0u16, names.len() as u16, (6 + names.len() * 12) as u16] {
+        table.extend(value.to_be_bytes());
+    }
+    for (id, value) in names {
+        let encoded: Vec<_> = value.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        for n in [3, 1, 0x409, id, encoded.len() as u16, strings.len() as u16] {
+            table.extend(n.to_be_bytes());
+        }
+        strings.extend(encoded);
+    }
+    table.extend(strings);
+    let offset = bytes.len() as u32;
+    bytes[name_record + 8..name_record + 12].copy_from_slice(&offset.to_be_bytes());
+    bytes[name_record + 12..name_record + 16].copy_from_slice(&(table.len() as u32).to_be_bytes());
+    bytes.extend(table);
+    bytes
+}
+
+/// The style of the character after `at` characters of layer `id`.
+fn char_style(h: &H, id: LayerId, at: usize) -> photocraft_doc::text::CharStyle {
+    let t = layer(&h.state().session.active().unwrap().doc, id);
+    let byte = t.text.char_indices().nth(at).map_or(t.text.len(), |(i, _)| i);
+    let mut end = 0;
+    t.char_runs()
+        .into_iter()
+        .find_map(|r| {
+            end += r.len;
+            (end > byte).then_some(r.style)
+        })
+        .unwrap()
+}
+
+/// #20850 review: a face chosen at the caret that has no PostScript name, next to a Regular face of the same weight
+/// and slant, is the face the typed letter takes, also after another character change at that caret (a rebase).
+#[test]
+fn a_named_face_without_a_postscript_name_survives_typing_at_the_caret() {
+    {
+        let mut text = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+        text.fonts.register_font_data(caret_face(&photocraft_text::fonts::INTER_SEMIBOLD, "Outline", ""));
+        text.fonts.register_font_data(caret_face(&photocraft_text::fonts::INTER_REGULAR, "Regular", "CaretFaceTestRegular"));
+    }
+    for rebase in [false, true] {
+        let (mut h, id) = fixture(0, "abcdef");
+        select(&mut h, [3, 3]);
+        h.run();
+        super::apply(h.state_mut(), json!({"font": "Caret Face Test", "fontStyle": "Outline"}), None);
+        assert!(super::insertion_style::pending(h.state()).is_some(), "a pending face at the caret");
+        if rebase {
+            super::apply(h.state_mut(), json!({"tracking": 50}), None);
+            assert!(super::insertion_style::pending(h.state()).is_some(), "the tracking change keeps the pending face");
+        }
+        super::host::type_text(h.state_mut(), "X");
+        h.run();
+        let typed = char_style(&h, id, 3);
+        assert_eq!(typed.font_family, "Caret Face Test", "rebase {rebase}");
+        assert_eq!(typed.font_style, "Outline", "rebase {rebase}: the chosen face, not the family's Regular");
+        assert_eq!(typed.postscript_name, None, "rebase {rebase}: no Regular PostScript name");
+    }
+}

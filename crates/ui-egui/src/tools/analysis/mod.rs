@@ -33,6 +33,9 @@ mod tests;
 mod sampler_menu_tests;
 
 #[cfg(test)]
+mod sampler_ctrl_tests;
+
+#[cfg(test)]
 mod data_points_submenu_tests;
 
 #[cfg(test)]
