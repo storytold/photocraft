@@ -11,6 +11,7 @@ use craft_cms::Intent;
 use photocraft_algo::transform::Interp;
 use photocraft_color::BlendMode;
 use photocraft_doc::{Document, Group, Knockout, Layer, LayerContent, LayerId, Metadata, Pattern, SmartObject, SmartSource};
+use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
 use super::{authorize_source, authorized_source_bytes, decode_source, detach_psd, other, placement, shift_layer, smart};
@@ -19,8 +20,9 @@ use crate::{EngineError, Result, Session};
 
 /// The smart object's contents as layers in `doc`'s colour model, profile and depth, still in
 /// source pixel coordinates, with the contents' patterns that `doc` lacks (pattern fills and
-/// effects reference them by id). A Background becomes a normal layer (it can't sit above others).
-fn contents(s: &Session, doc: &Document, sm: &SmartObject, intent: Intent, bpc: bool) -> Result<(Vec<Layer>, Vec<Pattern>)> {
+/// effects reference them by id), and the contents' canvas. A Background becomes a normal layer
+/// (it can't sit above others).
+fn contents(s: &Session, doc: &Document, sm: &SmartObject, intent: Intent, bpc: bool) -> Result<(Vec<Layer>, Vec<Pattern>, Rect)> {
     let (name, bytes) = authorized_source_bytes(s, "layer.smartObjects.convertToLayers", &doc.metadata, &sm.source)?
         .ok_or_else(|| other("the smart object's contents are unavailable (missing linked file?)"))?;
     let mut src = decode_source(&name, &bytes)?;
@@ -47,7 +49,7 @@ fn contents(s: &Session, doc: &Document, sm: &SmartObject, intent: Intent, bpc: 
         embed_nested(&src.metadata, l);
     }
     let patterns = std::mem::take(&mut src.patterns).into_iter().filter(|p| !doc.patterns.iter().any(|d| d.id == p.id)).collect();
-    Ok((layers, patterns))
+    Ok((layers, patterns, src.bounds()))
 }
 
 /// Nested PSD placed layers find their files in the contents' own global blocks, which stay
@@ -70,8 +72,9 @@ fn embed_nested(meta: &Metadata, l: &mut Layer) {
 
 /// Moves unpacked layers from source pixels to where the smart object placed them: an exact
 /// shift for whole-pixel moves, else its transform (type, shapes and nested smart objects stay
-/// live; Distort and Perspective need them rasterized, as Free Transform does).
-fn place(s: &Session, doc: &Document, sm: &SmartObject, layers: &mut [Layer]) -> Result<()> {
+/// live; Distort and Perspective need them rasterized, as Free Transform does). Pixels repeat the
+/// contents' `canvas` edge when shrunk, as the smart object's own render does (#16932).
+fn place(s: &Session, doc: &Document, sm: &SmartObject, layers: &mut [Layer], canvas: Rect) -> Result<()> {
     if sm.warp.as_ref().is_some_and(|w| !w.is_identity()) {
         return Err(other("a warped smart object can't be converted to layers; rasterize it instead (Layer › Smart Objects › Rasterize)"));
     }
@@ -102,7 +105,7 @@ fn place(s: &Session, doc: &Document, sm: &SmartObject, layers: &mut [Layer]) ->
         check_destination_shapes(layers, transform, doc.size, doc.pixel_format().bytes_per_pixel()).map_err(other)?;
     }
     for l in layers {
-        released(l, |l| crate::transform_cmds::transform_layer(None, photocraft_doc::Locks::default(), l, &h, affine, Interp::Bicubic))?;
+        released(l, |l| crate::transform_cmds::transform_layer_in_canvas(l, &h, affine, Interp::Bicubic, canvas))?;
         crate::transform_cmds::refresh_text(doc, l);
     }
     Ok(())
@@ -202,20 +205,20 @@ pub(super) fn convert_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let mut unpacked_layers = Vec::with_capacity(ids.len());
     let mut discarded = 0usize;
     // Copies of one smart object bring the same patterns: add each once.
-    let mut patterns = Vec::<photocraft_doc::Pattern>::new();
+    let mut patterns = Vec::<Pattern>::new();
     // Contents keep their stored layer ids, and copies of one smart object hold the same contents: an unpacked
     // layer whose id the document or an earlier result already uses gets a new one.
     let mut used: std::collections::HashSet<LayerId> = doc.walk().into_iter().map(|(_, _, l)| l.id).collect();
     for &id in &ids {
         let so = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
         let sm = smart(doc, id)?;
-        let (mut layers, brought) = contents(s, doc, sm, intent, bpc)?;
+        let (mut layers, brought, canvas) = contents(s, doc, sm, intent, bpc)?;
         for pattern in brought {
             if !patterns.iter().any(|p| p.id == pattern.id) {
                 patterns.push(pattern);
             }
         }
-        place(s, doc, sm, &mut layers)?;
+        place(s, doc, sm, &mut layers, canvas)?;
         discarded += sm.smart_filters.len();
         let mut out = unpacked(so, layers);
         crate::image_cmds::for_each_layer(std::slice::from_mut(&mut out), &mut |l| {
