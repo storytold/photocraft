@@ -1601,7 +1601,9 @@ fn define_from_selection_with_renderer(
             return Err(crate::allocation::error("defining a brush from the selection", &error.to_string()));
         }
     }
-    let (brush, tw, th) = sampled_brush(cmd, &v, w, h)?;
+    let (mut brush, tw, th) = sampled_brush(cmd, &v, w, h)?;
+    // Defined tips start at 10%; image imports retain the shared helper's 25%.
+    brush.spacing = 0.10;
     upsert(
         s,
         BrushPreset {
@@ -2116,6 +2118,9 @@ mod brush_mask_gray_level_tests;
 #[cfg(test)]
 #[path = "../brush_color_channel_tests.rs"]
 mod brush_color_channel_tests;
+
+#[cfg(test)]
+mod define_brush_spacing_tests;
 
 #[cfg(test)]
 #[path = "color_replacement_modes_tests.rs"]
