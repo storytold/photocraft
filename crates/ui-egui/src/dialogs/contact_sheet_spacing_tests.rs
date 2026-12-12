@@ -174,3 +174,75 @@ fn record_again_keeps_a_recorded_spacing_without_an_edit() {
         }
     });
 }
+
+/// A settings file with a resolution the dialog does not take keeps the current one, and the rows' pixels with it,
+/// also when the file changes Units.
+#[test]
+fn load_with_a_broken_resolution_keeps_the_spacing_pixels() {
+    crate::i18n::with_language(crate::i18n::Lang::EN, || {
+        let (mut h, id) = opened();
+        set(&mut h, id, "autoSpacing", json!(false));
+        set(&mut h, id, "resolution", json!(300.0));
+        set(&mut h, id, "vertical", json!(8.0 / 72.0));
+        let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<ContactSheetIISettings>
+  <document units="pixels" width="2400" height="3000" resolution="0"/>
+</ContactSheetIISettings>
+"#;
+        let ctx = h.ctx.clone();
+        super::load(h.state_mut(), &ctx, id, "s.xml", xml.as_bytes());
+        h.run_steps(3);
+        assert_eq!(field(&h, id, "resolution").as_f64(), Some(300.0), "the current resolution stays");
+        assert_eq!(field(&h, id, "units"), json!("pixels"), "the file's units are in");
+        assert_eq!(num(&h, id, "vertical"), 8.0, "still 8 px");
+        // Counted at the dialog's own resolution, not a stock one.
+        set(&mut h, id, "units", json!("inches"));
+        set(&mut h, id, "resolution", json!(600.0));
+        let xml = r#"<ContactSheetIISettings><document units="inches" width="8" height="10" resolution="0"/></ContactSheetIISettings>"#;
+        super::load(h.state_mut(), &ctx, id, "s.xml", xml.as_bytes());
+        h.run_steps(3);
+        assert_eq!(field(&h, id, "resolution").as_f64(), Some(600.0), "the current resolution stays");
+        assert_eq!((num(&h, id, "vertical") * 72.0).round(), 8.0, "still 8 px in inches");
+    });
+}
+
+/// The recorded editor shows a step's values whose rows its own switches grey: captions off keep the stored size.
+#[test]
+fn a_recorded_step_keeps_values_of_rows_its_switches_grey() {
+    crate::i18n::with_language(crate::i18n::Lang::EN, || {
+        let app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let mut h = super::contact_sheet_layout_tests::harness(app);
+        h.run_steps(2);
+        let recorded = json!({"caption": false, "fontSize": 24.0, "includeSubfolders": false, "groupByFolder": true});
+        let id = crate::actions::open_recorded_editor(h.state_mut(), super::COMMAND, &recorded).unwrap();
+        h.run_steps(3);
+        let p = params(&h, id);
+        for key in ["caption", "fontSize", "includeSubfolders", "groupByFolder"] {
+            assert_eq!(p[key].as_f64().map(Value::from).unwrap_or_else(|| p[key].clone()), recorded[key], "{key} kept: {p}");
+        }
+    });
+}
+
+/// A step in millimetres, which the command takes and the form's Units do not list, keeps its sizes and gaps.
+#[test]
+fn a_recorded_step_in_millimetres_keeps_its_sizes() {
+    crate::i18n::with_language(crate::i18n::Lang::EN, || {
+        let app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let mut h = super::contact_sheet_layout_tests::harness(app);
+        h.run_steps(2);
+        let recorded = json!({"units": "mm", "width": 200.0, "height": 250.0, "resolution": 300.0, "autoSpacing": false, "vertical": 2.54});
+        let id = crate::actions::open_recorded_editor(h.state_mut(), super::COMMAND, &recorded).unwrap();
+        h.run_steps(3);
+        let p = params(&h, id);
+        let per_inch = match p["units"].as_str() {
+            Some("cm") => 2.54,
+            Some("mm") => 25.4,
+            Some("inches") => 1.0,
+            _ => f64::NAN,
+        };
+        let inches = |key: &str| p[key].as_f64().unwrap_or(f64::NAN) / per_inch;
+        for (key, mm) in [("width", 200.0), ("height", 250.0), ("vertical", 2.54)] {
+            assert!((inches(key) - mm / 25.4).abs() < 1e-6, "{key} is the same length: {p}");
+        }
+    });
+}

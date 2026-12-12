@@ -210,10 +210,16 @@ pub(super) fn read(xml: &str, current: &Map<String, Value>) -> Result<Map<String
     // shows in the Vertical and Horizontal rows (#13689). Only at a resolution the dialog takes:
     // a broken one would give a broken spacing.
     let units = unit_of(&text(&f, "units", ""));
-    if let Some(ppi) = f.get("resolution").and_then(Value::as_f64).filter(|r| (RES_MIN..=RES_MAX).contains(r)) {
+    let accepted = |m: &Map<String, Value>| m.get("resolution").and_then(Value::as_f64).filter(|r| (RES_MIN..=RES_MAX).contains(r));
+    if let Some(ppi) = accepted(&f) {
         for ((key, at), kept) in [("horizontal", "horz"), ("vertical", "vert")].into_iter().zip(kept) {
             let px = attr("thumbnail", at).and_then(spacing_px).or(kept);
             put(&mut f, key, px.and_then(|px| finite(units.from_px(px, ppi, 0.0, SPACING_PPI))));
+        }
+    } else if let Some(ppi) = accepted(current) {
+        // The dialog refuses that resolution and keeps its own: the kept spacing goes into the file's Units at it.
+        for (key, kept) in ["horizontal", "vertical"].into_iter().zip(kept) {
+            put(&mut f, key, kept.and_then(|px| finite(units.from_px(px, ppi, 0.0, SPACING_PPI))));
         }
     }
     Ok(f)

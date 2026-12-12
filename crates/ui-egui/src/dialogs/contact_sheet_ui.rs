@@ -579,10 +579,23 @@ fn load(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, name: &str, 
 /// and a played step with its dialog on then send the recorded values back unchanged.
 pub(crate) fn fill_recorded(app: &mut PhotocraftApp, id: DialogId, values: &Value) {
     if let Some(values) = values.as_object() {
+        let mut values = values.clone();
+        // The command takes millimetres; the form has no such Units entry, so the step's sizes and gaps read in cm.
+        if values.get("units").and_then(Value::as_str) == Some("mm") {
+            values.insert("units".into(), json!("cm"));
+            for key in ["width", "height", "horizontal", "vertical"] {
+                if let Some(mm) = values.get(key).and_then(Value::as_f64) {
+                    values.insert(key.into(), json!(mm / 10.0));
+                }
+            }
+        }
         let ctx = app.ctx().clone();
-        apply(app, &ctx, id, values.clone());
+        apply(app, &ctx, id, values);
     }
 }
+
+/// The switches that grey other rows, with the value that makes those rows take a value.
+const SWITCHES: [(&str, bool); 2] = [("includeSubfolders", true), ("caption", true)];
 
 /// Sets the values `read` (the settings file's shape) on dialog `id`. A value its row cannot show keeps the current
 /// one. Width and Height come in the file's units, so they are not converted: the units go first and are taken as
@@ -590,7 +603,10 @@ pub(crate) fn fill_recorded(app: &mut PhotocraftApp, id: DialogId, values: &Valu
 fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, mut read: Map<String, Value>) {
     // The spacing comes in the command's shape (in Units at the sheet's resolution); the rows count at [`SPACING_PPI`].
     let unit = unit_of(read.get("units").and_then(Value::as_str).unwrap_or("inches"));
-    let ppi = read.get("resolution").and_then(Value::as_f64).filter(|r| r.is_finite() && *r > 0.0).unwrap_or(300.0);
+    // A resolution the dialog refuses leaves its own, at which the spacing is then counted.
+    let accepted = |r: Option<f64>| r.filter(|r| PPI.contains(r));
+    let shown = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).and_then(|d| d.fields().number("resolution"));
+    let ppi = accepted(read.get("resolution").and_then(Value::as_f64)).or(accepted(shown)).unwrap_or(300.0);
     let spacing: Vec<(&str, f64)> =
         SPACING.into_iter().filter_map(|key| read.get(key).and_then(Value::as_f64).map(|v| (key, shown_spacing(unit, v, ppi)))).collect();
     if let Some(units) = read.remove("units") {
@@ -601,7 +617,16 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, mut read: M
             d.set_field(UNITS_SHOWN, FieldValue::Text(units));
         }
     }
-    for (key, value) in read {
+    // A greyed row refuses a value, so the switches let their rows take theirs first and get their own last: captions
+    // off keep the stored font size.
+    let mut switches = Vec::new();
+    for (key, on) in SWITCHES {
+        if let Some(value) = read.remove(key) {
+            let _ = app.framework.dialogs.set_json_field(ctx, id, key, json!(on));
+            switches.push((key, value));
+        }
+    }
+    for (key, value) in read.into_iter().chain(switches.into_iter().map(|(key, value)| (key.to_owned(), value))) {
         let (key, value) = match key.as_str() {
             "depth" => ("depth".to_owned(), json!(value.as_u64().map(|d| d.to_string()))),
             // The file's numbers read as reals; the grid rows hold whole numbers.
