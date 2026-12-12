@@ -13,6 +13,7 @@ fn one_pass(s: &Surface, adj: &Adjustment, selection: Option<&Surface>, mode: Co
     if !r.is_empty() {
         let out = adjusted(&s, r, adj, selection, mode);
         s.write_region(r, &out);
+        photocraft_raster::scratch::give(out);
     }
     s
 }
@@ -71,6 +72,35 @@ fn benchmark_large_group_merge() {
 }
 
 #[test]
+fn curves_preserve_shared_tiles_and_respect_local_coverage() {
+    use photocraft_geom::TileCoord;
+    use std::sync::Arc;
+
+    let a = TileCoord::containing(0, 0);
+    let b = TileCoord::containing(TILE_SIZE, 0);
+    let canvas = Rect::new(-3, -2, 2 * TILE_SIZE + 7, TILE_SIZE + 5);
+    for (mode, depth) in [(ColorMode::Cmyk, SampleType::U8), (ColorMode::Cmyk, SampleType::U16), (ColorMode::Rgb, SampleType::F32)] {
+        let fmt = PixelFormat::new(mode, depth, true);
+        let adj = crate::adjust_params::from_params("curves", &json!({"points": [[0, 0], [128, 176], [255, 248]]}), None, mode).unwrap();
+        let mut source = Surface::new(fmt);
+        source.fill_rect(canvas, &from_rgba(&fmt, [0.24, 0.65, 0.51, 0.75]));
+        assert!(Arc::ptr_eq(source.tile(a).unwrap(), source.tile(b).unwrap()));
+        // A nonuniform shared tile must preserve its pattern as well as its solid background.
+        source.write_region(Rect::new(2, 3, 3, 4), &from_rgba(&fmt, [0.72, 0.3, 0.82, 0.25]));
+        source.put_tiles([(b, source.tile(a).unwrap().clone())]);
+        let mut mask = Surface::new(PixelFormat::GRAY8);
+        mask.fill_rect(Rect::new(1, 1, TILE_SIZE, TILE_SIZE - 1), &[0.4]);
+        for selection in [None, Some(&mask)] {
+            let expected = one_pass(&source, &adj, selection, mode);
+            let mut result = source.clone();
+            adjust_surface(&mut result, &adj, selection, mode).unwrap();
+            assert_eq!(result, expected);
+            assert_eq!(Arc::ptr_eq(result.tile(a).unwrap(), result.tile(b).unwrap()), selection.is_none());
+        }
+    }
+}
+
+#[test]
 fn tiled_adjustment_matches_one_pass_over_the_content() {
     let adjustments = [
         ("invert", json!({})),
@@ -91,28 +121,33 @@ fn tiled_adjustment_matches_one_pass_over_the_content() {
         ("gradientMap", json!({"stops": [[0, "#102030"], [1, "#f0e0a0"]], "dither": true})),
         ("colorLookup", json!({"lut": "warm", "dither": true})),
     ];
-    let mut formats = Vec::new();
-    for mode in [ColorMode::Rgb, ColorMode::Cmyk, ColorMode::Lab, ColorMode::Grayscale] {
-        for sample in [SampleType::U8, SampleType::U16, SampleType::F32] {
-            formats.push(PixelFormat { mode, sample, alpha: true });
-        }
-    }
-    formats.push(PixelFormat { mode: ColorMode::Rgb, sample: SampleType::U8, alpha: false });
-    formats.push(PixelFormat { mode: ColorMode::Grayscale, sample: SampleType::U16, alpha: false });
     // A soft selection that ends inside the content.
     let mut soft = Surface::new(PixelFormat::GRAY8);
     let sr = Rect::new(0, 0, 500, 400);
     soft.write_region(sr, &(0..sr.height()).flat_map(|_| (0..sr.width()).map(|x| x as f32 / 500.0)).collect::<Vec<_>>());
-    for fmt in formats {
-        let s = layer(fmt);
-        for (kind, p) in &adjustments {
-            let adj = crate::adjust_params::from_params(kind, p, None, fmt.mode).unwrap_or_else(|e| panic!("{kind}: {e}"));
-            for sel in [None, Some(&soft)] {
-                let want = one_pass(&s, &adj, sel, fmt.mode);
-                let mut got = s.clone();
-                adjust_surface(&mut got, &adj, sel, fmt.mode).unwrap();
-                assert!(want != s, "{kind} {fmt:?}: the adjustment changes the layer");
-                assert!(got == want, "{kind} {fmt:?} selection {}: tiled result differs", sel.is_some());
+
+    for (mode, opaque_sample) in
+        [(ColorMode::Rgb, Some(SampleType::U8)), (ColorMode::Cmyk, None), (ColorMode::Lab, None), (ColorMode::Grayscale, Some(SampleType::U16))]
+    {
+        // Parameter defaults depend on the color mode. Depth and alpha are covered by each surface.
+        let parsed: Vec<_> = adjustments
+            .iter()
+            .map(|(kind, params)| (*kind, crate::adjust_params::from_params(kind, params, None, mode).unwrap_or_else(|e| panic!("{kind}: {e}"))))
+            .collect();
+        let formats = [SampleType::U8, SampleType::U16, SampleType::F32]
+            .into_iter()
+            .map(|sample| PixelFormat { mode, sample, alpha: true })
+            .chain(opaque_sample.map(|sample| PixelFormat { mode, sample, alpha: false }));
+        for fmt in formats {
+            let s = layer(fmt);
+            for (kind, adj) in &parsed {
+                for sel in [None, Some(&soft)] {
+                    let want = one_pass(&s, adj, sel, mode);
+                    let mut got = s.clone();
+                    adjust_surface(&mut got, adj, sel, mode).unwrap();
+                    assert!(want != s, "{kind} {fmt:?}: the adjustment changes the layer");
+                    assert!(got == want, "{kind} {fmt:?} selection {}: tiled result differs", sel.is_some());
+                }
             }
         }
     }
@@ -389,8 +424,14 @@ fn brightness_contrast_curves_cmyk_inks_as_stored() {
 fn hue_saturation_and_color_balance_keep_a_cmyk_layers_black() {
     let cmyk = PixelFormat::new(ColorMode::Cmyk, SampleType::U16, true);
     let ink = [0.2, 0.7, 0.1, 0.3, 1.0];
-    let hue =
-        Adjustment::HueSaturation { hue: 40.0, saturation: 25.0, lightness: -10.0, colorize: false, ranges: photocraft_doc::adjust::HueRange::defaults() };
+    let hue = Adjustment::HueSaturation {
+        hue: 40.0,
+        saturation: 25.0,
+        lightness: -10.0,
+        colorize: false,
+        ranges: photocraft_doc::adjust::HueRange::defaults(),
+        inactive: None,
+    };
     let balance =
         Adjustment::ColorBalance { shadows: [20.0, -10.0, 0.0], midtones: [-15.0, 10.0, 30.0], highlights: [0.0, 0.0, -20.0], preserve_luminosity: true };
     for adj in [hue, balance] {
