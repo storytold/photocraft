@@ -11,6 +11,7 @@
 //! listed by `path.info`, and the result is `{name, path}` in the compact JSON form.
 
 use photocraft_doc::{LayerContent, Path, PathOp};
+use photocraft_engine_core::symmetry_cmds;
 use photocraft_geom::Point;
 use photocraft_vector::edit::{self, Handle};
 use serde_json::{Value, json};
@@ -48,7 +49,7 @@ fn knot(cmd: &str, p: &Value) -> Result<[usize; 2]> {
 
 /// The History step name: `default`, or one of `named` when `stepName` asks for it (the Convert
 /// Point tool names its steps as the reference does, #12736; Direct Selection names a one-anchor
-/// drag, #13205). Any other value is refused.
+/// drag, #13205, and its arrow-key nudges, #13204). Any other value is refused.
 fn step_name(cmd: &str, p: &Value, default: &'static str, named: &[&'static str]) -> Result<&'static str> {
     match p.get("stepName") {
         None | Some(Value::Null) => Ok(default),
@@ -95,15 +96,39 @@ fn edit_path(s: &mut Session, cmd: &str, p: &Value, label: &str, f: impl FnOnce(
     let path = match shape {
         Some(id) => with_shape(s, id, label, |sh, _| {
             f(&mut sh.path).map_err(|e| bad(cmd, e))?;
+            // A shape also keeps its stroke's dash budget, as `shape.edit` checks: an edit (a duplicate doubles the
+            // outline) must not commit a shape later edits refuse.
+            photocraft_vector::flatten::validate_shape(&sh.path, sh.stroke.as_ref()).map_err(|e| bad(cmd, e))?;
             sh.live = None;
             sh.psd_raw = None;
             Ok(path_json(&sh.path))
         })?,
-        None => s.edit(label, |doc, _| {
-            let path = path_mut(doc, &name, layer)?;
-            f(path).map_err(|e| bad(cmd, e))?;
-            Ok(path_json(path))
-        })?,
+        None => {
+            // Editing the path the painting symmetry is taken from moves the symmetry with it, as `path.set` does.
+            // A vector mask (`layer`) is never a symmetry source.
+            let source = if crate::vector_cmds::is_work(Some(&name)) { "work" } else { name.as_str() }.to_owned();
+            let follows = layer.is_none() && symmetry_cmds::follows_path(s, &source);
+            let path = s.edit(label, |doc, _| {
+                let path = path_mut(doc, &name, layer)?;
+                f(path).map_err(|e| bad(cmd, e))?;
+                let edited = path_json(path);
+                // A symmetry path edited into one that gives no symmetry is no longer the active one, as with `path.set`;
+                // the flag changes in this step, so Undo brings it back with the geometry.
+                if layer.is_none()
+                    && let Some(named) = doc.paths.iter_mut().find(|q| q.name == name)
+                    && named.symmetry.as_ref().is_some_and(|sym| sym.active)
+                    && !symmetry_cmds::gives_symmetry(named)
+                    && let Some(sym) = named.symmetry.as_mut()
+                {
+                    sym.active = false;
+                }
+                Ok(edited)
+            })?;
+            if follows {
+                symmetry_cmds::follow_path_edit(s, &source);
+            }
+            path
+        }
     };
     Ok(json!({ "name": name, "path": path }))
 }
@@ -127,29 +152,40 @@ fn move_anchors(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Value::Bool(b)) => *b,
         Some(_) => return Err(bad(CMD, "`duplicate` must be true or false")),
     };
-    let sub = anchors.first().map(|a| a[0]).ok_or_else(|| bad(CMD, "`anchors` must list [subpath, knot] pairs"))?;
-    if duplicate && anchors.iter().any(|a| a[0] != sub) {
-        return Err(bad(CMD, "`duplicate` takes all the anchors of one subpath"));
-    }
     if duplicate && p.get("curvature").and_then(Value::as_bool).unwrap_or(false) {
         return Err(bad(CMD, "`duplicate` and `curvature` can't be combined"));
     }
-    let label = step_name(CMD, p, if duplicate { "Drag Path" } else { "Drag Anchor Points" }, &["Drag Path", "Drag Anchor Point"])?;
+    let label = step_name(
+        CMD,
+        p,
+        if duplicate { "Drag Path" } else { "Drag Anchor Points" },
+        &["Drag Path", "Drag Anchor Point", "Nudge Path", "Duplicate Paths", "Drag Paths"],
+    )?;
     let curvature = p.get("curvature").and_then(Value::as_bool).unwrap_or(false);
     edit_path(s, CMD, p, label, |path| {
         if duplicate {
-            // Direct Selection's and Add Anchor Point's ⌥-drag (#13211, #12709): the copy goes
-            // last and moves; the source stays. The copy keeps the source's operation, but a copy
-            // of a joined subpath takes its component's (`edit::duplicate_subpaths`), so it stands
-            // alone instead of joining whichever component is last.
-            let count = path.subpaths.get(sub).ok_or_else(|| format!("no subpath {sub} (the path has {})", path.subpaths.len()))?.knots.len();
-            let mut knots: Vec<usize> = anchors.iter().map(|a| a[1]).collect();
-            knots.sort_unstable();
-            knots.dedup();
-            if !knots.iter().copied().eq(0..count) {
-                return Err("`duplicate` takes all the anchors of one subpath".into());
+            // Direct Selection's and Add Anchor Point's ⌥-drag (#13211, #12709) and Path
+            // Selection's on the selected components (#13280): the copies go last and move; the
+            // sources stay. A copy keeps its source's operation, but a copy of a joined subpath
+            // whose component head is not copied too takes its component's
+            // (`edit::duplicate_subpaths`), so it stands alone instead of joining whichever
+            // component is last.
+            let mut subs: Vec<usize> = anchors.iter().map(|a| a[0]).collect();
+            subs.sort_unstable();
+            subs.dedup();
+            for sub in subs {
+                let count = path.subpaths.get(sub).ok_or_else(|| format!("no subpath {sub} (the path has {})", path.subpaths.len()))?.knots.len();
+                let mut knots: Vec<usize> = anchors.iter().filter(|a| a[0] == sub).map(|a| a[1]).collect();
+                knots.sort_unstable();
+                knots.dedup();
+                if !knots.iter().copied().eq(0..count) {
+                    return Err("`duplicate` takes every anchor of each subpath it copies".into());
+                }
             }
-            return edit::duplicate_subpaths(path, &anchors, d).map(|_| ());
+            edit::duplicate_subpaths(path, &anchors, d)?;
+            // The copies can take the path past the knot limit `path.set` enforces: refuse that here, before the edit
+            // commits.
+            return photocraft_vector::flatten::validate_path(path).map_err(str::to_string);
         }
         if curvature { edit::move_anchors_curvature(path, &anchors, d) } else { edit::move_anchors(path, &anchors, d) }
     })
@@ -294,7 +330,9 @@ fn merge_components(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let mask = p.get("name").and_then(Value::as_str) == Some("layer")
         && layer_id(s, p).ok().and_then(|id| s.active()?.doc.layer(id).map(|l| !matches!(l.content, LayerContent::Shape(_)))).unwrap_or(false);
-    edit_path(s, CMD, p, "Merge Shape Components", |path| {
+    // Path Selection names the step as the reference does (#13290).
+    let label = step_name(CMD, p, "Merge Shape Components", &["Combine Path Components"])?;
+    edit_path(s, CMD, p, label, |path| {
         let mut merged = crate::vector_cmds::bake_path(path, tol).map_err(|e| e.to_string())?;
         // Components that cancel out cover nothing, but an empty vector mask reveals the whole
         // layer (hides it when inverted): flip it so the mask still shows what it did.
@@ -327,7 +365,9 @@ fn set_operation(s: &mut Session, p: &Value) -> Result<Value> {
         .iter()
         .map(|v| v.as_u64().and_then(|i| usize::try_from(i).ok()).ok_or_else(|| bad(CMD, "each subpath is an index")))
         .collect::<Result<_>>()?;
-    edit_path(s, CMD, p, "Path Operation", |path| {
+    // Path Selection names the step as the reference does (#13290).
+    let label = step_name(CMD, p, "Path Operation", &["Set Operation"])?;
+    edit_path(s, CMD, p, label, |path| {
         let components = path.components();
         let mut heads = Vec::with_capacity(subpaths.len());
         for i in &subpaths {
@@ -361,7 +401,7 @@ pub fn specs() -> Vec<CommandSpec> {
         journal: true,
     };
     vec![
-        spec("path.moveAnchors", "Drag Anchor Points", r#""anchors":[[subpath,knot],…],"move":[dx,dy],"curvature":bool=false (anchors move with their handles; Direct Selection drag. curvature = the Curvature Pen's drag: every smooth knot of the touched subpaths gets its handles recomputed so the curve flows through the anchors),"duplicate":bool=false (anchors = all of one subpath's; that subpath is copied, with its operation (a joined subpath's copy takes its component's), as the path's last subpath, and the copy's anchors move instead; the source stays; Direct Selection's ⌥-drag on a segment, Add Anchor Point's ⌥-drag; not with curvature),"stepName":"Drag Path"|"Drag Anchor Point"? (History step name; the Convert Point tool sends "Drag Path" when it drags a whole path, Direct Selection "Drag Anchor Point" when it drags one anchor, Add Anchor Point "Drag Path" when it duplicates a subpath; default "Drag Anchor Points", "Drag Path" with duplicate; any other value is refused)"#.into(), move_anchors),
+        spec("path.moveAnchors", "Drag Anchor Points", r#""anchors":[[subpath,knot],…],"move":[dx,dy],"curvature":bool=false (anchors move with their handles; Direct Selection drag. curvature = the Curvature Pen's drag: every smooth knot of the touched subpaths gets its handles recomputed so the curve flows through the anchors),"duplicate":bool=false (anchors = every anchor of each subpath to copy; those subpaths are copied, in order, with their operations (a joined subpath's copy takes its component's unless the subpath before it is copied too), as the path's last subpaths, and the copies' anchors move instead; the sources stay; Direct Selection's ⌥-drag on a segment, Add Anchor Point's ⌥-drag, Path Selection's ⌥-drag on the selected components; not with curvature),"stepName":"Drag Path"|"Drag Anchor Point"|"Nudge Path"|"Duplicate Paths"|"Drag Paths"? (History step name; the Convert Point tool sends "Drag Path" when it drags a whole path, Direct Selection "Drag Anchor Point" when it drags one anchor and "Nudge Path" for its arrow-key nudges, Add Anchor Point "Drag Path" when it duplicates a subpath, Path Selection "Duplicate Paths" when it duplicates components and "Drag Paths" when it drags them; default "Drag Anchor Points", "Drag Path" with duplicate; any other value is refused)"#.into(), move_anchors),
         spec(
             "path.moveHandle",
             "Drag Control Point",
@@ -401,7 +441,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec(
             "path.mergeShapeComponents",
             "Merge Shape Components",
-            r#""tolerance":px=0.1 (bakes the components' path operations into plain combined outlines, traced from the exact coverage)"#.into(),
+            r#""tolerance":px=0.1 (bakes the components' path operations into plain combined outlines, traced from the exact coverage),"stepName":"Combine Path Components"? (History step name; Path Selection sends it; default "Merge Shape Components"; any other value is refused)"#.into(),
             merge_components,
         ),
         CommandSpec {
@@ -417,11 +457,18 @@ pub fn specs() -> Vec<CommandSpec> {
         spec(
             "path.setOperation",
             "Path Operation",
-            r#""subpaths":[i,…],"op":"combine|subtract|intersect|exclude" (the shape components holding these subpaths take the operation; the first component always combines and keeps its own; the Path Operations menu with components selected)"#.into(),
+            r#""subpaths":[i,…],"op":"combine|subtract|intersect|exclude" (the shape components holding these subpaths take the operation; the first component always combines and keeps its own; the Path Operations menu with components selected),"stepName":"Set Operation"? (History step name; Path Selection sends it; default "Path Operation"; any other value is refused)"#.into(),
             set_operation,
         ),
     ]
+    .into_iter()
+    .chain(component_clipboard::specs())
+    .collect()
 }
+
+#[path = "path_component_clipboard.rs"]
+mod component_clipboard;
+pub use component_clipboard::{components_copied_last, pixels_clipboard_clearing};
 
 #[cfg(test)]
 mod tests {
@@ -955,6 +1002,51 @@ mod tests {
         assert_eq!(s.active().unwrap().history.entries().len(), steps);
     }
 
+    /// A duplicate whose result would pass the 4096-knot limit is refused with no edit, so it never commits a path that
+    /// a later `path.set` refuses.
+    #[test]
+    fn duplicate_past_the_knot_limit_is_refused() {
+        let mut s = session();
+        let sub = |y: usize| json!({"closed": true, "knots": (0..1100).map(|i| [i as f64 * 0.5, y as f64]).collect::<Vec<_>>()});
+        s.execute("path.set", json!({"path": {"subpaths": [sub(10), sub(40)]}})).unwrap();
+        let (before, steps) = (work(&s), s.active().unwrap().history.entries().len());
+        let anchors: Vec<[usize; 2]> = (0..2).flat_map(|sp| (0..1100).map(move |k| [sp, k])).collect();
+        let e = s.execute("path.moveAnchors", json!({"anchors": anchors, "move": [5, 5], "duplicate": true})).unwrap_err().to_string();
+        assert!(e.contains("4096"), "{e}");
+        assert_eq!(work(&s), before, "the path is unchanged");
+        assert_eq!(s.active().unwrap().history.entries().len(), steps);
+        // Within the limit the same duplicate still works.
+        let anchors: Vec<[usize; 2]> = (0..1100).map(|k| [0, k]).collect();
+        s.execute("path.moveAnchors", json!({"anchors": anchors, "move": [5, 5], "duplicate": true})).unwrap();
+        assert_eq!(work(&s).subpaths.len(), 3);
+    }
+
+    /// A shape duplicate that would pass the shape's dash budget is refused with no edit, so it never commits a shape
+    /// that later `shape.edit` calls refuse (CodeRabbit on #22587).
+    #[test]
+    fn a_shape_duplicate_past_the_dash_budget_is_refused() {
+        let mut s = session();
+        // A 600 px line with 0.01 px dashes: about 60000 dash steps, within the 100000 budget; two of them are not.
+        let line = json!({"subpaths": [{"closed": false, "knots": [[0, 50], [600, 50]]}]});
+        let id = s.execute("shape.create", json!({"kind": "path", "path": line, "stroke": {"width": 1, "dashes": [0.01, 0.01]}})).unwrap()["layer"]
+            .as_u64()
+            .unwrap();
+        let shape = |s: &Session| {
+            let photocraft_doc::LayerContent::Shape(sh) = &s.active().unwrap().doc.layer(photocraft_doc::LayerId(id)).unwrap().content else { panic!("shape") };
+            sh.path.clone()
+        };
+        let (before, steps) = (shape(&s), s.active().unwrap().history.entries().len());
+        let e = s
+            .execute("path.moveAnchors", json!({"name": "layer", "layer": id, "anchors": [[0, 0], [0, 1]], "move": [0, 10], "duplicate": true}))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("dash"), "{e}");
+        assert_eq!(shape(&s), before, "the shape is unchanged");
+        assert_eq!(s.active().unwrap().history.entries().len(), steps);
+        // A plain move of the same shape still works.
+        s.execute("path.moveAnchors", json!({"name": "layer", "layer": id, "anchors": [[0, 0], [0, 1]], "move": [0, 10]})).unwrap();
+    }
+
     /// Two closed squares; the second subtracts.
     fn two_squares() -> serde_json::Value {
         json!({"subpaths": [
@@ -1018,3 +1110,11 @@ mod path_delete_last_anchor_tests;
 #[cfg(test)]
 #[path = "direct_select_history_names_tests.rs"]
 mod direct_select_history_names_tests;
+
+#[cfg(test)]
+#[path = "path_component_clipboard_tests.rs"]
+mod path_component_clipboard_tests;
+
+#[cfg(test)]
+#[path = "path_edit_symmetry_tests.rs"]
+mod path_edit_symmetry_tests;

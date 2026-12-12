@@ -71,11 +71,14 @@ fn create_masks_with_the_selection_drops_it_and_undo_restores_it() {
     }
 }
 
-/// Verifies that `gradient.fill.create` without an active selection leaves the new layer unmasked.
+/// Without an active selection, `gradient.fill.create` can leave the layer unmasked when default masks are off.
 #[test]
 fn create_without_a_selection_adds_an_unmasked_fill_layer() {
     for depth in [8, 16, 32] {
         let mut s = session(depth);
+        s.edit_prefs(|prefs| {
+            prefs.dialogs.insert("ui.layersPanelOptions".into(), json!({"useDefaultMasksOnFillLayers": false}));
+        });
         let r = s.execute(CREATE, json!({"from": [100, 100], "to": [700, 500]})).unwrap();
         let id = LayerId(r["layer"].as_u64().unwrap());
         let d = s.active().unwrap();

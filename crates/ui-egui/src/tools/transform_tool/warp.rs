@@ -1,4 +1,5 @@
 use craft::behavior::EditEvents;
+use craft::behavior::kurbo::{Point, Vec2};
 use craft::draw::ui::transform::TransformEdit;
 use craft::imaging::ui::warp::{CylinderValues, WarpMesh};
 
@@ -96,6 +97,28 @@ pub(crate) fn cylinder_edit(app: &mut PhotocraftApp, events: &EditEvents<Cylinde
     }
 }
 
+/// Where a preset style's bend handle sits ([`Warp::bend_handle`]) and how far it moves for one unit of Bend there
+/// (from the bends either side), or `None` for a warp that is no preset (#22370).
+pub(crate) fn bend_handle(w: &Warp) -> Option<(Point, Vec2)> {
+    let at = |bend: f64| Warp { bend, ..w.clone() }.bend_handle().map(|[x, y]| Point::new(x, y));
+    let here = at(w.bend)?;
+    let (lo, hi) = ((w.bend - 1.0).max(-100.0), (w.bend + 1.0).min(100.0));
+    let per_unit = (at(hi)? - at(lo)?) / (hi - lo);
+    per_unit.is_finite().then_some((here, per_unit))
+}
+
+/// Applies the bend handle's edits of this pass: every bend it reports becomes the preset's Bend, the style and its
+/// other values kept, and a cancelled drag puts back the bend it began with. A pass with no events changes nothing.
+pub(crate) fn bend_edit(app: &mut PhotocraftApp, events: &EditEvents<f64>) {
+    for event in events.iter() {
+        let Some(&bend) = event.landed() else { continue };
+        let Some(w) = app.ui.transform.as_ref().and_then(|t| t.session.warp()).map(|w| w.warp.clone()) else { return };
+        if w.style.is_preset() {
+            set_warp(app, Warp { bend, ..w });
+        }
+    }
+}
+
 /// The seven values of `w` when it is a cylinder.
 pub(crate) fn cylinder_values(w: &Warp) -> Option<CylinderValues> {
     if w.style != WarpStyle::Cylinder {
@@ -119,6 +142,19 @@ pub fn edit_session_warp(app: &mut PhotocraftApp, id: &str, params: &serde_json:
     let nw: Warp = serde_json::from_value(raw).map_err(|e| e.to_string())?;
     set_warp(app, nw);
     Ok(())
+}
+
+/// Whether the open Warp grid's picked point is an inner anchor, where two split lines cross: the
+/// reference enables Remove Warp Split only then (#12942). No pick, a handle, a corner or an edge
+/// anchor of a split leave it greyed.
+pub fn picked_inner_anchor(app: &PhotocraftApp) -> bool {
+    let (Some(pv), Some(warp)) = (&app.transform_preview, app.ui.transform.as_ref().and_then(|t| t.session.warp())) else { return false };
+    let Some(index) = pv.warp_grid.picked(warp) else { return false };
+    // Each patch has three point steps per axis; the points run row by row.
+    let nx = warp.mesh.us.len().saturating_sub(1) * 3 + 1;
+    let ny = warp.mesh.vs.len().saturating_sub(1) * 3 + 1;
+    let (x, y) = (index % nx, index / nx);
+    x.is_multiple_of(3) && y.is_multiple_of(3) && x > 0 && x + 1 < nx && y > 0 && y + 1 < ny
 }
 
 /// Applies a split-warp command to the mesh being edited. Remove can use the grid's picked point
