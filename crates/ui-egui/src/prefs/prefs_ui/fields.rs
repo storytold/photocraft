@@ -47,6 +47,9 @@ struct GeneralPage {
 pub(super) const RESET_WARNING_DIALOGS_ROW: &str = "general.resetWarningDialogs";
 pub(super) const RECENT_FONTS: &str = "type.recentFonts";
 
+#[path = "raw_workflow_presets.rs"]
+pub(super) mod raw_workflow_presets;
+
 impl PrefPages {
     /// The pages of `prefs`.
     pub(super) fn of(prefs: &prefs::Preferences) -> Self {
@@ -187,6 +190,9 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         r.label("Use Paintbrush Tip to Erase While Using a Stylus Eraser")
             .help("With a pen tablet, use the active paintbrush tip when erasing with the stylus eraser end.")
     });
+    tweak(&mut rules, "type.enableGlyphAlternates", |r| {
+        r.label("Enable Type layer glyph alternates").help("Determines whether to show Type layer glyph alternates flyout")
+    });
     // WinTab is a Windows-only opt-in, drawn with its note; the row labels itself.
     if cfg!(target_os = "windows") {
         tweak(&mut rules, "tools.tabletInput", |r| r.custom_rows());
@@ -224,11 +230,16 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         tweak(&mut rules, "performance.gpuBackend", |r| r.hidden());
     }
     tweak(&mut rules, "rawDefaults.writeXmpSidecars", |r| r.custom_rows());
+    // RAW Defaults › Preset draws its select and the New Workflow Preset prompt; the saved presets have no row of their
+    // own, and are the user's library rather than a setting, so a reset keeps them.
+    tweak(&mut rules, raw_workflow_presets::WORKFLOW_PRESET, |r| r.custom_rows());
+    tweak(&mut rules, raw_workflow_presets::WORKFLOW_PRESETS, |r| r.hidden().keep_on_reset());
     // The favourite fonts are the user's library, not a Type setting.
     tweak(&mut rules, "type.favoriteFonts", |r| r.keep_on_reset());
 
-    // JPEG and WebP have independent settings; unrelated format controls stay out of view.
+    // JPEG, PNG and WebP have independent settings; unrelated format controls stay out of view.
     tweak(&mut rules, "export.jpegQuality", |r| r.shown_when("export.quickExportFormat", "jpg"));
+    tweak(&mut rules, "export.pngTransparency", |r| r.shown_when("export.quickExportFormat", "png"));
     tweak(&mut rules, "export.webpLossless", |r| r.shown_when("export.quickExportFormat", "webp"));
     tweak(&mut rules, "export.webpQuality", |r| r.shown_when("export.quickExportFormat", "webp").shown_when("export.webpLossless", "false"));
     tweak(&mut rules, "export.convertToSrgb", |r| r.shown_unless("export.quickExportFormat", "exr"));
@@ -270,6 +281,8 @@ fn label_override(key: &str) -> Option<&'static str> {
         // These controls appear only for WebP, so they reuse the translated labels.
         "webpLossless" => "Lossless",
         "webpQuality" => "Quality",
+        // Shown only for PNG, under the format (#13784).
+        "pngTransparency" => "Transparency",
         "notificationAutoHide" => "Auto Hide Notifications",
         "notificationDurationSeconds" => "Notification Duration (seconds)",
         "disableBrushOpacityOnHud" => "Disable brush opacity based on HUD vertical movement",
@@ -287,6 +300,7 @@ fn label_override(key: &str) -> Option<&'static str> {
         "openInCameraRaw" => "Open in RAW Develop",
         "openAsSmartObject" => "Open as Smart Object",
         "writeXmpSidecars" => "Sidecars",
+        "workflowPreset" => "Preset",
         _ => return None,
     })
 }
@@ -372,3 +386,7 @@ mod language_label_tests {
 #[cfg(test)]
 #[path = "../raw_defaults_labels_tests.rs"]
 mod raw_defaults_labels_tests;
+
+#[cfg(test)]
+#[path = "../raw_workflow_presets_tests.rs"]
+mod raw_workflow_presets_tests;
