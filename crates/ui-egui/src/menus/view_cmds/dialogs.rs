@@ -113,6 +113,7 @@ fn derive(id: &str, fields: &mut DialogFields) {
         apply_image_mask_derive(fields);
     }
     if id == crate::dialogs::calculations_ui::COMMAND {
+        apply_image_additive_derive(fields);
         apply_image_mask_derive(fields);
     }
 }
@@ -938,26 +939,10 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
             let (list, default) =
                 calculations_channels(mode, None, d.background().is_some(), &alpha_names).unwrap_or_else(|| (channels(&load), chans[0].clone()));
             calculations_ids = list.iter().map(|(id, _)| id.clone()).collect();
-            // Blending is remembered for every document; the other rows come back only on the document the last OK
-            // ran on (#14531, `calculations_opened`).
-            let mut rows = vec![
-                choice("source1Channel", tl!("Source 1 Channel"), list.clone(), &default).not_remembered(),
-                Param::new("source1Invert", tl!("Invert Source 1"), ParamKind::bool(false)).not_remembered(),
-                choice("source2Channel", tl!("Source 2 Channel"), list, &default).not_remembered(),
-                Param::new("source2Invert", tl!("Invert Source 2"), ParamKind::bool(false)).not_remembered(),
-                calculations_blending(),
-                Param::new("opacity", tl!("Opacity"), ParamKind::number(Some(0.0), Some(100.0), 100.0, 1.0, 0)).not_remembered(),
-                choice(
-                    "result",
-                    tl!("Result"),
-                    opts(&[("newChannel", tl!("New Channel")), ("newDocument", tl!("New Document")), ("selection", tl!("Selection"))]),
-                    "newChannel",
-                )
-                .not_remembered(),
-            ];
-            // The Mask group (#14528); like the other rows it is not carried to the next opening.
-            rows.extend(apply_image_mask_rows(app, true).into_iter().map(Param::not_remembered));
-            rows
+            // The rows themselves, in the reference application's order, live with the dialog (#14526); this arm
+            // hands them the Channel list of the source the form reads, the Blending row (#14523) and the Mask group
+            // (#14528).
+            crate::dialogs::calculations_ui::rows(list, &default, calculations_blending(), apply_image_mask_rows(app, true))
         }
         // `params_for` routes only the four ids above here, so this asks for a new arm instead of
         // letting a fifth channel command quietly take the Calculations rows.
@@ -1463,11 +1448,11 @@ fn apply_image_mask_derive(fields: &mut DialogFields) {
 #[path = "../../dialogs/apply_image_mask_group_tests.rs"]
 mod apply_image_mask_group_tests;
 
-/// The blend modes that show Apply Image's Scale and Offset rows (#14488).
+/// The blend modes that show the Scale and Offset rows of Apply Image (#14488) and Calculations (#14526).
 const ADDITIVE: [&str; 2] = ["add", "subtract"];
 
 /// Scale and Offset only take part in Add and Subtract: with any other blending they are hidden, and OK sends Scale 1
-/// and Offset 0 (#14488).
+/// and Offset 0 (#14488, and Calculations' rows of #14526).
 fn apply_image_additive_derive(fields: &mut DialogFields) {
     if fields.text("blending").is_some_and(|mode| !ADDITIVE.contains(&mode)) {
         fields.set("scale", FieldValue::Number(1.0));
