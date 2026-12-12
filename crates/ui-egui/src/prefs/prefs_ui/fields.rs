@@ -45,6 +45,7 @@ struct GeneralPage {
 }
 
 pub(super) const RESET_WARNING_DIALOGS_ROW: &str = "general.resetWarningDialogs";
+pub(super) const EXPORT_LOCATION: &str = "export.quickExportLocation";
 pub(super) const RECENT_FONTS: &str = "type.recentFonts";
 
 #[path = "raw_workflow_presets.rs"]
@@ -251,6 +252,22 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     tweak(&mut rules, "export.webpQuality", |r| r.shown_when("export.quickExportFormat", "webp").shown_when("export.webpLossless", "false"));
     tweak(&mut rules, "export.convertToSrgb", |r| r.shown_unless("export.quickExportFormat", "exr"));
     tweak(&mut rules, "export.metadata", |r| r.shown_unless("export.quickExportFormat", "exr"));
+    // Export › titled groups in the reference order (#13783); the location is two radio buttons and the remembered
+    // last folder is not a control. Settings added later come after the groups.
+    for (key, group) in [
+        ("quickExportFormat", "Quick Export Format"),
+        ("jpegQuality", "Quick Export Format"),
+        ("pngTransparency", "Quick Export Format"),
+        ("webpLossless", "Quick Export Format"),
+        ("webpQuality", "Quick Export Format"),
+        ("quickExportLocation", "Quick Export Location"),
+        ("metadata", "Quick Export Metadata"),
+        ("convertToSrgb", "Quick Export Color Space"),
+    ] {
+        tweak(&mut rules, &format!("export.{key}"), |r| r.group(group));
+    }
+    tweak(&mut rules, EXPORT_LOCATION, |r| r.custom_rows());
+    tweak(&mut rules, "export.lastFolder", |r| r.hidden());
     // The pause that bundles arrow-key nudges means nothing with Bundle Arrow-Key Nudges off.
     tweak(&mut rules, "tools.nudgeBundlePauseMs", |r| r.shown_when("tools.bundleNudges", "true"));
 
@@ -299,6 +316,8 @@ fn label_override(key: &str) -> Option<&'static str> {
         "automaticallyCheckUpdates" => "Automatically Check for Updates",
         // Units & Rulers › Column Size (in points), as translated for New Guide Layout.
         "columnWidth" => "Column width",
+        // Export › Quick Export Color Space, as the reference application writes it (#13783).
+        "convertToSrgb" => "Convert to sRGB",
         // These controls appear only for WebP, so they reuse the translated labels.
         "webpLossless" => "Lossless",
         "webpQuality" => "Quality",
@@ -332,6 +351,11 @@ pub(super) fn choice_label(v: &str) -> String {
         "windowsInk" => "Windows Ink (default)".into(),
         "winTab" => "WinTab".into(),
         "exr" => "EXR".into(),
+        // Export › Quick Export Format, as the reference application lists them (#13783).
+        "png" => "PNG".into(),
+        "jpg" => "JPG".into(),
+        "gif" => "GIF".into(),
+        "webp" => "WebP".into(),
         "cm" => "Centimeters".into(),
         "mm" => "Millimeters".into(),
         "75" | "80" | "85" | "90" | "95" | "100" | "105" | "110" | "115" | "120" | "125" | "150" | "175" | "200" | "250" | "300" => format!("{v}%"),
