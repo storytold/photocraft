@@ -42,9 +42,12 @@ pub(crate) fn batch_result(app: &mut PhotocraftApp, result: &Value) {
     } else if result.get("errorLog").and_then(Value::as_str).is_some_and(|path| !path.trim().is_empty())
         && result.get("errors").and_then(Value::as_array).is_some_and(|errors| !errors.is_empty())
     {
+        // One authored message is translated once and shared by the alert and status.
+        let message = tl!("Batch completed with errors. See the error log for details.");
         app.ui.status_error = true;
-        app.ui.status = tl!("Batch finished with errors. Check the error log.").into();
-        alerts::show(app, Alert::new(tl!("PhotoCraft"), tl!("Batch finished with errors.")).tone(Tone::Bad, tl!("Check the error log for details.")));
+        app.ui.status = message.into();
+        // The tone line names the error icon's inline notice in the accessibility tree.
+        alerts::show(app, Alert::new(tl!("PhotoCraft"), message).tone(Tone::Bad, tl!("Error")));
     }
 }
 
@@ -65,7 +68,8 @@ pub(crate) mod params {
     use super::{
         PhotocraftApp, alerts, brush_preset_dialog, canvas_input, channel_options_ui, color_picker_ui, color_table_ui, contact_sheet_ui, count_group_name_ui,
         duplicate_layer_ui, equalize_ui, file_forms, fill_script_ui, fill_ui, filter_dialog, history_options_ui, image_processor_ui, layer_from_background_ui,
-        merge_channels_ui, new_group_ui, new_layer_ui, paragraph_text_size, raw_options_ui, smart_filter_dialog, snapshot_dialog, stack_dialog, stroke_ui,
+        merge_channels_ui, new_group_ui, new_layer_ui, paragraph_text_size, raw_options_ui, rename_layers_ui, smart_filter_dialog, snapshot_dialog,
+        stack_dialog, stroke_ui,
     };
     use crate::canvas::document_display::CanvasHost;
 
@@ -137,12 +141,18 @@ pub(crate) mod params {
         ParamFamily { cancel: Some(layer_from_background_ui::cancel), ..ParamFamily::new(layer_from_background_ui::owns, layer_from_background_ui::run) },
         ParamFamily::new(new_group_ui::owns, new_group_ui::run),
         ParamFamily { check: Some(count_group_name_ui::check), ..ParamFamily::new(count_group_name_ui::owns, count_group_name_ui::run) },
+        ParamFamily {
+            check: Some(rename_layers_ui::check),
+            document: Some(rename_layers_ui::document),
+            ..ParamFamily::new(rename_layers_ui::owns, rename_layers_ui::run)
+        },
         ParamFamily::new(crate::tools::symmetry_ui::owns_segments, crate::tools::symmetry_ui::run_segments),
         ParamFamily { check: Some(duplicate_layer_ui::check), ..ParamFamily::new(duplicate_layer_ui::owns, duplicate_layer_ui::run) },
         ParamFamily::new(snapshot_dialog::owns, snapshot_dialog::run),
         ParamFamily::new(raw_options_ui::owns, raw_options_ui::run),
         ParamFamily::new(history_options_ui::owns, history_options_ui::run),
         ParamFamily::new(brush_preset_dialog::owns, brush_preset_dialog::run),
+        ParamFamily::new(crate::panels::preset_panels::new_tool_preset::owns, crate::panels::preset_panels::new_tool_preset::run_ok),
         ParamFamily { check: Some(equalize_ui::check), ..ParamFamily::new(equalize_ui::owns, equalize_ui::run) },
         ParamFamily::new(paragraph_text_size::owns, paragraph_text_size::run),
         ParamFamily::new(channel_options_ui::owns, channel_options_ui::run),
@@ -161,6 +171,8 @@ pub(crate) mod params {
         },
         ParamFamily { cancel: Some(filter_dialog::cancel), ..ParamFamily::new(file_forms::owns, file_forms::run) },
         ParamFamily { listing: Some(stack_dialog::listing), ..ParamFamily::new(stack_dialog::owns, stack_dialog::run) },
+        ParamFamily { footer: Some(super::hdr_sources_dialog::footer), ..ParamFamily::new(super::hdr_sources_dialog::owns, super::hdr_sources_dialog::run) },
+        ParamFamily::new(super::hdr_manual_ev::owns, super::hdr_manual_ev::run),
         ParamFamily {
             check: Some(crate::canvas_tool_menu::pen_dialogs::check),
             ..ParamFamily::new(crate::canvas_tool_menu::pen_dialogs::owns, crate::canvas_tool_menu::pen_dialogs::run)
@@ -218,7 +230,7 @@ pub(crate) mod params {
     }
 
     /// The scope a family's dialog remembers its values under, and the scope [`move_memories`] moves the old value to.
-    pub(super) fn memory_scope(key: &str) -> String {
+    pub(crate) fn memory_scope(key: &str) -> String {
         format!("photocraft.{key}")
     }
 
@@ -422,7 +434,7 @@ pub(crate) mod params {
                 dialog.answer_color(&row, colour);
             }
             if let Some(request) = path {
-                start_pick(app, ctx, id, request);
+                start_pick(app, ctx, id, file_forms::with_pick_defaults(key.as_deref(), request));
             }
             if let Some(request) = dropper {
                 canvas_input::arm_dropper(app, id, request.key);
@@ -558,9 +570,13 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     replace_layer_mask_prompt::answer,
     replace_vector_mask_prompt::answer,
     assign_profile_layers_alert::answer,
+    convert_profile_adjustment_alert::answer,
+    convert_layers_filters_prompt::answer,
     mode_change_vibrance::answer,
+    grayscale_mode_prompt::answer,
     preset_group_prompt::answer,
     crate::panels::preset_browser::answer_tool_preset_delete,
+    crate::panels::preset_panels::new_tool_preset::answer,
     open_prompt::answer_prompt,
     alerts::answer,
     crate::view_cmds::dialogs::data_sets_answer,
@@ -590,6 +606,8 @@ pub(crate) fn prompts_take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 
 /// The families that take their own results (one `take(app, ctx)` each), in order.
 pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
+    // First: a system colour dialog's answer confirms or cancels its picker, which the takers below then take.
+    system_color_picker::pump,
     alerts::take,
     crate::file_open::take_open_alerts,
     discard_ui::take,
@@ -630,6 +648,7 @@ pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
     crate::crop_presets::take,
     crate::panels::apply_data_set_ui::take,
     crate::variables_ui::take,
+    convert_profile_adjustment_alert::take_host_closes,
     crate::actions::dialogs::take_stops,
 ];
 
@@ -644,6 +663,8 @@ pub(crate) fn take_results(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     // Color Settings' Settings menu follows each pick and edit, a script's `ui.dialog.set` included (#14229).
     crate::filter_dialog::reconcile_color_settings(app, ctx);
+    // Artboard from Layers' Preset fills the size and follows its edits (#14575).
+    crate::filter_dialog::reconcile_artboard_preset(app);
     // Edit › Fade's Opacity typed past its range (#13811).
     fade_opacity::show_alert(app, ctx);
 }
@@ -663,6 +684,7 @@ pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     crate::prefs_ui::feed(app);
     raw_options_ui::poll(app);
     alerts::feed_restored_warning(app, ui.ctx());
+    find_replace_ui::show(app, ui.ctx());
     app.framework.dialogs.run(ui);
     take_results(app, &ui.ctx().clone());
 }
@@ -794,8 +816,15 @@ pub fn open_command_dialog(app: &mut PhotocraftApp, command: &str, label: &str) 
 
 /// Preference entries the engine reads itself, by key: the engine has no settings store, so they cannot move.
 /// Contact Sheet II keeps its folder and font there (#13695); every Color fill keeps the Fill dialog's colour (#17471).
-const ENGINE_READ: &[&str] =
-    &["ui.layersPanelOptions", "file.print", "file.export.saveForWebLegacy", contact_sheet_ui::COMMAND, photocraft_engine::fill_cmds::REMEMBERED_COLOR];
+/// Layer Comps to Files keeps its JPEG quality there, a row the dialog's own memory skips (#13954).
+const ENGINE_READ: &[&str] = &[
+    "ui.layersPanelOptions",
+    "file.print",
+    "file.export.saveForWebLegacy",
+    contact_sheet_ui::COMMAND,
+    photocraft_engine::fill_cmds::REMEMBERED_COLOR,
+    crate::view_cmds::dialogs::LAYER_COMPS_TO_FILES,
+];
 
 /// Preference entries the engine reads that a workspace also remembers in the framework's store: they stay, and are
 /// copied there only while it holds none. An empty recorded Content-Aware Fill step plays with the engine's copy (#14254).
@@ -898,6 +927,7 @@ mod assign_profile_layers_alert_tests;
 #[cfg(test)]
 mod auto_align_dialog_tests;
 pub(crate) mod auto_align_ui;
+pub(crate) mod auto_blend_ui;
 pub(crate) mod bitmap_dialog;
 pub mod blend_options;
 pub mod blur_pins;
@@ -905,6 +935,8 @@ pub mod brush_preset_dialog;
 #[cfg(test)]
 mod brush_preset_dialog_defaults_tests;
 pub mod caf_ui;
+#[cfg(test)]
+mod calculations_mask_group_tests;
 #[cfg(test)]
 mod calculations_preview_tests;
 pub(crate) mod calculations_ui;
@@ -943,6 +975,8 @@ pub mod discard_ui;
 pub mod disk_change_prompt;
 pub mod distort_ui;
 #[cfg(test)]
+mod duplicate_layer_layout_tests;
+#[cfg(test)]
 mod duplicate_layer_other_document_name_tests;
 pub mod duplicate_layer_ui;
 pub mod equalize_ui;
@@ -957,11 +991,17 @@ pub mod filter_dialog;
 pub(super) mod filter_preview_ui;
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) mod filter_preview_worker;
+pub(crate) mod find_replace_ui;
 pub(crate) mod format_prompts;
 pub(crate) mod full_screen_notice;
 pub mod gallery_ui;
+pub(crate) mod grayscale_mode_prompt;
+#[cfg(test)]
+mod grayscale_mode_prompt_tests;
 pub(crate) mod guide_edit;
 pub mod guide_layout_ui;
+pub mod hdr_manual_ev;
+pub mod hdr_sources_dialog;
 pub mod history_options_ui;
 pub(crate) mod image_processor_ui;
 pub mod jpeg_options_ui;
@@ -989,6 +1029,9 @@ pub(crate) mod pattern_fill_ui;
 pub mod preset_group_prompt;
 pub mod rasterize_prompt;
 pub(crate) mod raw_options_ui;
+#[cfg(test)]
+mod rename_layers_tests;
+pub(crate) mod rename_layers_ui;
 pub(crate) mod replace_layer_mask_prompt;
 pub(crate) mod replace_vector_mask_prompt;
 #[cfg(test)]
@@ -998,6 +1041,9 @@ pub(crate) mod rotate_canvas_ui;
 pub(crate) mod save_formats_customize;
 #[cfg(test)]
 mod scale_effects_layout_tests;
+
+#[cfg(test)]
+mod auto_align_no_match_tests;
 pub mod screen_picker;
 pub mod select_mask_ui;
 pub mod shape_dialog;
@@ -1009,9 +1055,12 @@ pub mod snapshot_dialog;
 pub(crate) mod solid_fill_ui;
 pub mod stack_dialog;
 pub mod stroke_ui;
+pub(crate) mod system_color_picker;
 pub mod targa_options_ui;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod text_field_right_click_menu_tests;
 pub mod tiff_options_ui;
 #[cfg(test)]
 mod vector_mask_trash_skip_tests;
@@ -1045,3 +1094,10 @@ pub(crate) mod testing {
         crate::testing::run_ui(&ctx, Default::default(), |ui| super::run(app, ui));
     }
 }
+
+pub(crate) mod convert_layers_filters_prompt;
+#[cfg(test)]
+mod convert_layers_filters_prompt_tests;
+mod convert_profile_adjustment_alert;
+#[cfg(test)]
+mod convert_profile_adjustment_alert_tests;

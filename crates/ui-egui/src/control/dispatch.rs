@@ -366,6 +366,16 @@ fn ui_set(app: &mut PhotocraftApp, ctx: &egui::Context, p: &Value) -> Reply {
     if let Some(field) = p.as_object().and_then(|o| o.keys().find(|k| !UI_SET_FIELDS.contains(&k.as_str()))) {
         return err(format!("unknown field `{field}` (fields: {})", UI_SET_FIELDS.join(", ")));
     }
+    // The tool preset picker hangs from the options bar's tool icon: with the bar off or the Home screen up nothing
+    // would open, so `true` is refused rather than reported as done.
+    if p.get("toolPresetPicker").and_then(Value::as_bool) == Some(true) {
+        if !app.ui.panels.options_bar {
+            return err("toolPresetPicker needs the options bar: turn it on first");
+        }
+        if app.home_screen_up() {
+            return err("toolPresetPicker needs the options bar, which the Home screen hides: leave Home first");
+        }
+    }
     // Everything is validated and materialized before the first field is applied, so a
     // rejected call applies none of its fields (#412's guarantee, down to the values
     // and nested keys).
@@ -399,6 +409,14 @@ impl UiSet {
         let theme = theme_param(app, p)?;
         let brush = BrushSet::parse(app, p)?;
         let selection_brush = SelectionBrushSet::parse(app, p)?;
+        // The filter applies first and deselects the layers it hides: a `filterMaskTarget` it would leave
+        // without its smart object refuses the whole request (#13157).
+        if panels.filter_mask_target == Some(true)
+            && let Some(filter) = &tools.layer_filter
+            && !crate::layer_filter_ui::keeps_active(app, filter)
+        {
+            return Err("filterMaskTarget needs the active smart object, which layerFilter hides".into());
+        }
         // A refused `dock.order` or `dock.heights` refuses the whole request.
         let mut workspace = crate::panel_docking::legacy_actions(app, panels.panels_legacy.as_ref(), panels.dock_tabs.as_ref(), p.get("dock"))?;
         if let Some(total) = panels.dock_width {
@@ -460,12 +478,15 @@ struct ToolSet {
     eyedropper_ring: Option<bool>,
     cam_transform_on_drop: Option<bool>,
     move_show_transform: Option<bool>,
+    object_show_all_objects: Option<bool>,
     tile_grid: Option<bool>,
     layer_filter: Option<craft::layers::ui::filter::LayerFilter>,
     pen_mode: Option<craft::draw::ui::shape::VectorMode>,
     pen_path_op: Option<String>,
     marquee_style: Option<String>,
     marquee_size: Option<[f32; 2]>,
+    /// Path Selection's Select: `"all"` (All Layers) or `"active"` (Active Layers), #13272.
+    path_select_all_layers: Option<bool>,
 }
 
 impl ToolSet {
@@ -489,6 +510,8 @@ impl ToolSet {
             // Content-Aware Move's Transform On Drop checkbox.
             cam_transform_on_drop: bool_field(p, "camTransformOnDrop")?,
             move_show_transform: bool_field(p, "moveShowTransform")?,
+            // Object Selection's Show all objects toggle (#18430).
+            object_show_all_objects: bool_field(p, "objectShowAllObjects")?,
             // Developer overlay of the active layer's storage tiles (tile_overlay.rs).
             tile_grid: bool_field(p, "tileGrid")?,
             layer_filter: p.get("layerFilter").map(|v| crate::layer_filter_ui::patched(&app.ui.layer_filter, v)).transpose()?,
@@ -496,6 +519,14 @@ impl ToolSet {
             pen_path_op: pen_path_op_param(p)?,
             marquee_style,
             marquee_size,
+            path_select_all_layers: match p.get("pathSelectLayers") {
+                None => None,
+                Some(v) => match v.as_str() {
+                    Some("all") => Some(true),
+                    Some("active") => Some(false),
+                    _ => return Err("pathSelectLayers must be active or all".into()),
+                },
+            },
         })
     }
 
@@ -553,6 +584,9 @@ impl ToolSet {
         if let Some(on) = self.move_show_transform {
             app.ui.tool_options.move_show_transform = on;
         }
+        if let Some(on) = self.object_show_all_objects {
+            app.ui.tool_options.object_show_all_objects = on;
+        }
         if let Some(on) = self.tile_grid {
             app.ui.view.tile_grid = on;
         }
@@ -567,10 +601,13 @@ impl ToolSet {
         }
         let o = &mut app.ui.tool_options;
         if let Some(style) = self.marquee_style {
-            o.marquee_style = style;
+            o.set_marquee_style(&style);
         }
         if let Some([w, h]) = self.marquee_size {
             (o.marquee_width, o.marquee_height) = (w, h);
+        }
+        if let Some(all) = self.path_select_all_layers {
+            o.path_select_all_layers = all;
         }
     }
 
@@ -655,10 +692,13 @@ fn marquee_params(app: &PhotocraftApp, p: &Value) -> std::result::Result<(Option
             let Some([w, h]) = numbers.filter(|n| n.iter().all(f32_range)) else {
                 return Err("marqueeSize must be [width, height] of two finite numbers".into());
             };
-            let range = crate::tool_memory::style_range(style.as_deref().unwrap_or(&app.ui.tool_options.marquee_style));
+            let style_now = style.as_deref().unwrap_or(&app.ui.tool_options.marquee_style);
+            let range = crate::tool_memory::style_range(style_now);
             if ![w, h].iter().all(|n| range.contains(&(*n as f32))) {
                 return Err(format!("marqueeSize must be within {} and {} for this style", range.start(), range.end()));
             }
+            // A ratio keeps 3 decimals, as the options bar's fields do.
+            let [w, h] = if style_now == "fixedSize" { [w, h] } else { [w, h].map(craft::ui::bars::ConstraintFields::ratio) };
             Some([w as f32, h as f32])
         }
     };
@@ -858,6 +898,10 @@ impl PanelSet {
             writes.push(Box::new(move |app| app.ui.actions.panel.settings = settings));
         }
         writes.extend(preset_browsers_param(app, p)?);
+        // The options bar's tool preset picker (#16796): true opens it under the tool icon, false closes it.
+        if let Some(open) = bool_field(p, "toolPresetPicker")? {
+            writes.push(Box::new(move |app| app.ui.tool_preset_picker = open));
+        }
         // The toolbar's width in tool columns: its dock column's steps, from one to the cells of its grid.
         if let Some(columns) = uint_field(p, "toolbarColumns")? {
             // With the "…" slot hidden and every tool in the extras the grid has no cell of its own
@@ -930,7 +974,7 @@ impl PanelSet {
         self.apply_mask_targets(app);
         // Selection tools' options-bar mode: 0 New, 1 Add, 2 Subtract, 3 Intersect.
         if let Some(m) = self.selection_mode {
-            app.ui.selection_mode = m.min(3) as u8;
+            app.ui.set_selection_mode(m.min(3) as u8);
         }
     }
 
