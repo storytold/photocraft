@@ -2047,6 +2047,14 @@ pub fn export_flat_with_renderer(
     encode_image(&img, format, opts, warnings)
 }
 
+/// Export As › Content Credentials (Beta): Attach to file (#16840). Only JPG and PNG carry them; this is where the
+/// C2PA writer (#1050) embeds the manifest. Until it exists the export is written without them and says so.
+pub(crate) fn attach_content_credentials(format: Format, opts: &ExportOptions, warnings: &mut Vec<String>) {
+    if opts.attach_content_credentials && matches!(format, Format::Jpeg | Format::Png) {
+        warnings.push(crate::CONTENT_CREDENTIALS_NOT_ATTACHED_TO_EXPORT.to_string());
+    }
+}
+
 /// Export As's Metadata: None drops the XMP packet, which lists the text of every type layer and
 /// one id per placed document (#647), and the free-form descriptions, which can hold the same
 /// sensitive text.

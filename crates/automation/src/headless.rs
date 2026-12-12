@@ -440,7 +440,7 @@ impl Headless {
                     // Keep the export diagnostics for the caller, as the local save path does:
                     // they are reported with the write error and by the next drain, even when the
                     // renderer's `push_diagnostic` is the default no-op.
-                    self.pending_diagnostics.extend(warnings);
+                    self.pending_diagnostics.extend(files::kept_after_failed_write(warnings));
                     return Err(error);
                 }
                 warnings

@@ -89,6 +89,17 @@ choice!(
 choice!(UiFontSize { Tiny = "tiny", Small = "small", Medium = "medium", Large = "large" } default Small);
 choice!(LogDestination { Metadata = "metadata", TextFile = "textFile", Both = "both" } default Metadata);
 choice!(LogDetail { SessionsOnly = "sessionsOnly", Concise = "concise", Detailed = "detailed" } default Concise);
+choice!(
+    /// History & Content Credentials › Content Credentials (Beta): Document Settings: which documents carry Content
+    /// Credentials. `saved`: saved documents that already have them; `all`: those and new documents.
+    CredentialsDocuments { None = "none", Saved = "saved", All = "all" } default None
+);
+choice!(
+    /// History & Content Credentials › Content Credentials (Beta): Export As Options (#16840): what Export As offers
+    /// first for a document with Content Credentials on. `attach`: attach them to a JPG or PNG file. No cloud choice:
+    /// PhotoCraft has no Content Credentials cloud.
+    CredentialsExport { None = "none", Attach = "attach" } default None
+);
 choice!(Ask { Always = "always", Never = "never", Ask = "ask" } default Always);
 choice!(QuickExportFormat { Png = "png", Jpg = "jpg", Gif = "gif", Webp = "webp", Exr = "exr" } default Png);
 choice!(ExportLocation { Ask = "ask", SameFolder = "sameFolder" } default Ask);
@@ -626,11 +637,37 @@ pub struct HistoryLog {
     /// Text file the log is appended to (destination textFile/both).
     pub file_path: String,
     pub detail: LogDetail,
+    /// The page's Content Credentials (Beta): Document Settings group (#16838).
+    pub content_credentials: ContentCredentials,
 }
 
 impl Default for HistoryLog {
     fn default() -> Self {
-        Self { enabled: false, destination: LogDestination::Metadata, file_path: String::new(), detail: LogDetail::Concise }
+        Self {
+            enabled: false,
+            destination: LogDestination::Metadata,
+            file_path: String::new(),
+            detail: LogDetail::Concise,
+            content_credentials: ContentCredentials::default(),
+        }
+    }
+}
+
+/// Content Credentials (Beta): Document Settings, on the History & Content Credentials page (#16838).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ContentCredentials {
+    /// Which documents carry Content Credentials: with `all`, a new document starts with them on.
+    pub document: CredentialsDocuments,
+    /// "Enable collecting attribution and history data: Ask when opening", offered with `none` only.
+    pub ask_when_opening: bool,
+    /// Export As Options (#16840): the Content Credentials choice Export As opens with on a document that has them on.
+    pub export: CredentialsExport,
+}
+
+impl Default for ContentCredentials {
+    fn default() -> Self {
+        Self { document: CredentialsDocuments::None, ask_when_opening: true, export: CredentialsExport::None }
     }
 }
 
@@ -2249,6 +2286,9 @@ mod raw_defaults_resolution_tests;
 #[path = "prefs/raw_defaults_space_default_tests.rs"]
 mod raw_defaults_space_default_tests;
 
+#[cfg(test)]
+#[path = "prefs/content_credentials_document_tests.rs"]
+mod content_credentials_document_tests;
 #[cfg(test)]
 #[path = "prefs/reset_keeps_workspaces_tests.rs"]
 mod reset_keeps_workspaces_tests;

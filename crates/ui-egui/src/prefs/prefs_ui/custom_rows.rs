@@ -33,6 +33,7 @@ use craft::ui::patterns::preferences::{CustomSettings, PreferencesWords, Setting
 use photocraft_engine::prefs::{BrushTipOutlineWeight, RawSharpen, RawSharpenAmount};
 
 pub(super) mod artboard_guides;
+pub(super) mod content_credentials;
 
 const MEMORY_PERCENT: &str = "performance.memoryUsagePercent";
 const MEMORY_MB: &str = "performance.memoryUsageMb";
@@ -117,6 +118,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
                 }
             }
             artboard_guides::SHOW_INACTIVE => artboard_guides::rows(ui, draft, &self.pending_color),
+            content_credentials::GROUP => content_credentials::rows(ui, draft),
             MEMORY_PERCENT => memory_percent_row(ui, draft),
             MEMORY_MB => self.memory_mb_row(ui, draft),
             RENDERING_MODE => rendering_mode_row(ui, draft),

@@ -56,8 +56,13 @@ const SETTINGS: [&str; 14] = [
     "embedProfile",
 ];
 
+/// The setting a recorded step adds to [`SETTINGS`] for a document with Content Credentials on (#16840): the dialog's
+/// options and presets don't hold it, since it follows the document and the preference.
+const CONTENT_CREDENTIALS_KEY: &str = "contentCredentials";
+
+/// The recorded step's settings in `f`: [`SETTINGS`] and the Content Credentials choice.
 fn settings_of(f: &Map<String, Value>) -> Map<String, Value> {
-    SETTINGS.iter().filter_map(|k| f.get(*k).map(|v| ((*k).to_string(), v.clone()))).collect()
+    SETTINGS.iter().chain([&CONTENT_CREDENTIALS_KEY]).filter_map(|k| f.get(*k).map(|v| ((*k).to_string(), v.clone()))).collect()
 }
 
 /// Whether `v` is a value the dialog's `key` control can hold: what a remembered setting is
@@ -76,6 +81,7 @@ fn valid_setting(key: &str, v: &Value) -> bool {
         "tgaBits" => one_of(&["auto", "24", "32"]),
         "sizing" => one_of(&["scale", "pixels"]),
         "profile" => one_of(&["document", "srgb"]),
+        CONTENT_CREDENTIALS_KEY => one_of(CONTENT_CREDENTIALS),
         _ => false,
     }
 }
@@ -257,6 +263,18 @@ pub(crate) fn settings_from(options: &ExportOptions, source: PixelSize) -> Map<S
     f.insert("profile".into(), json!(if options.profile == ExportProfile::Srgb { "srgb" } else { "document" }));
     f.insert("embedProfile".into(), json!(options.embed_profile));
     f
+}
+
+/// Export As › Content Credentials (Beta) (#16840): the values of the `contentCredentials` setting. There is no
+/// cloud choice: PhotoCraft has no Content Credentials cloud.
+const CONTENT_CREDENTIALS: &[&str] = photocraft_engine::prefs::CredentialsExport::NAMES;
+
+/// The Content Credentials choice an Export As of the active document writes with (#16840): the Export As Options
+/// preference (`historyLog.contentCredentials.export`) when the document has Content Credentials on, else none, so the
+/// export is the same as before. The dialog has no section for it yet, so the preference's choice is the one used.
+fn content_credentials_choice(app: &PhotocraftApp) -> Option<&'static str> {
+    let on = app.session.active().is_some_and(|st| st.doc.content_credentials);
+    on.then(|| app.session.prefs().history_log.content_credentials.export.name())
 }
 
 /// What the open Export As dialog needs besides the dialog itself: which layers it exports, the
@@ -780,6 +798,7 @@ fn settings(f: &Map<String, Value>) -> ExportSettings {
         // Export As's JPGs are progressive (SOF2) in the reference application, measured at its
         // default quality; the scan layout is one setting for the whole dialog.
         jpeg_format: photocraft_codecs::JpegFormat::Progressive,
+        attach_content_credentials: s(f, CONTENT_CREDENTIALS_KEY) == "attach",
         ..Default::default()
     }
 }
@@ -1186,6 +1205,9 @@ fn preview_of(ctx: &egui::Context, open: &mut ExportOpen, work: &PreviewWork, re
 fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, open: &ExportOpen, result: ExportAsResult) -> Result<Value, String> {
     let path = result.path.to_string_lossy().into_owned();
     let mut f = settings_from(&result.options, open.source);
+    if let Some(choice) = content_credentials_choice(app) {
+        f.insert(CONTENT_CREDENTIALS_KEY.into(), json!(choice));
+    }
     let rows = result.options.scale_rows();
     let exported = if open.layers.len() > 1 {
         export_layers(app, &f, &open.layers, &path)?
@@ -1341,6 +1363,12 @@ pub(crate) fn replay(app: &mut PhotocraftApp, params: &Value) -> Result<Value, S
         return Err(format!("Export As: `{key}` can't be {v}"));
     }
     let doc = app.session.active().ok_or("no document")?.doc.clone();
+    let mut f = f;
+    // A document with Content Credentials off has nothing to attach (the reference's Export As says "Not enabled for
+    // this document"), so the step exports as before (#16840).
+    if !doc.content_credentials {
+        f.remove(CONTENT_CREDENTIALS_KEY);
+    }
     let source_profile = effective_source_profile(app, &doc);
     write_export(app, &doc, &f, path, &source_profile)
 }
@@ -1566,5 +1594,7 @@ mod batch_name_tests {
     }
 }
 
+#[cfg(test)]
+mod content_credentials_tests;
 #[cfg(test)]
 mod scale_all_tests;

@@ -48,6 +48,12 @@ pub use export::{LayerExportReport, SkippedExportLayer, bake_cube, export_layers
 use export::{color_lookup_tables, layers_to_files, push_unique};
 use info::file_info;
 pub use info::{CAMERA_FIELDS, camera_data, copyright_marked, read_file_info, starting_xmp, write_file_info};
+
+/// Whether a document created now starts with Content Credentials on: Preferences › History & Content Credentials ›
+/// Document Settings is "Enable for new and saved documents" (#16838).
+pub fn new_document_credentials(s: &Session) -> bool {
+    s.prefs().history_log.content_credentials.document == crate::prefs::CredentialsDocuments::All
+}
 #[cfg(test)]
 use info::{exposure_text, find_element};
 pub use open::{PLACE_EMBEDDED, RAW_LAYOUT_KEYS, open_bytes_as, open_bytes_as_with_options, place_bytes, place_refusal, raw_defaults, raw_layout_param};
