@@ -512,14 +512,11 @@ pub struct TipCacheStats {
     pub limit: u64,
 }
 
-/// After brush preset `name` was deleted (Delete Brush Preset, or Edit › Presets › Preset Manager): the current
-/// brush no longer comes from a preset, and the library is saved.
-pub fn forget_deleted_preset(s: &mut Session, name: &str) {
-    if s.tools.current_preset.as_ref().is_some_and(|c| c.eq_ignore_ascii_case(name)) {
-        s.tools.current_preset = None;
-        // The remembered brush names the preset it was picked from: the name went away.
-        s.tools.brush_changed();
-    }
+/// After a brush preset was deleted (Delete Brush Preset, or Edit › Presets › Preset Manager): the
+/// current brush and the other tools' brushes picked from it no longer come from a preset, and the
+/// library is saved.
+pub fn forget_deleted_preset(s: &mut Session) {
+    s.tools.forget_missing_presets();
     s.brush_presets_changed();
 }
 

@@ -1365,7 +1365,7 @@ fn presets_delete(s: &mut Session, p: &Value) -> Result<Value> {
     if s.tools.presets.len() == before {
         return Err(bad(cmd, format!("no brush preset named `{name}`")));
     }
-    forget_deleted_preset(s, &name);
+    forget_deleted_preset(s);
     Ok(json!({ "count": s.tools.presets.len() }))
 }
 

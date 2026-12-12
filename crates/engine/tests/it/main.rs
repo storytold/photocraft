@@ -128,6 +128,7 @@ mod paint_in_analysis_cmds;
 mod paint_in_artboard_cmds;
 mod paint_in_atn_cmds;
 mod paint_in_background_cmds;
+mod paint_in_brush_preset_cmds;
 mod paint_in_channel_clip;
 mod paint_in_channel_cmds;
 mod paint_in_dense_budget;
