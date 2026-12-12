@@ -229,6 +229,13 @@ pub(crate) fn previews(command: &str) -> bool {
     command.starts_with("filter.") || command == "plugin.run" || PREVIEWED.contains(&command)
 }
 
+/// Clouds and Difference Clouds with seed 0 (or none) in their values `params`: they draw new clouds
+/// on every run (#11338), so no preview could show what OK draws. Their dialog shows none until a
+/// seed is chosen, as option (a) in the issue thread settled.
+fn draws_new_clouds(command: &str, params: impl FnOnce() -> Value) -> bool {
+    matches!(command, "filter.render.clouds" | "filter.render.differenceClouds") && params().get("seed").and_then(Value::as_f64).is_none_or(|seed| seed == 0.0)
+}
+
 /// Whether the open Convert to Profile dialog currently asks to preview the active document.
 /// Read the live checkbox, since a worker result may arrive late or remain while OK commits.
 pub(crate) fn convert_profile_previewing(app: &PhotocraftApp) -> bool {
@@ -737,6 +744,7 @@ fn builder(
     params: Vec<Param>,
     reset: DialogFields,
     preview: bool,
+    smart_edit: bool,
 ) -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static {
     let key = command.to_owned();
     let canvas = app.session.active_index().map(|idx| crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id());
@@ -756,11 +764,13 @@ fn builder(
             listed.1.clone()
         };
         let params = if key == "edit.colorSettings" { color_settings_greying(&params, fields) } else { params };
+        // A smart-filter edit stores seed 0 as it is and re-renders the fixed seed-0 clouds, so its preview stays.
+        let previewing = preview && (smart_edit || !draws_new_clouds(&key, || command_params(&key, fields)));
         let mut dialog = ParamDialog::command(key.clone(), title.clone(), params)
             .values(Bind::bound(fields))
             .reset_to(reset.clone())
             .layout(layout_of(&key))
-            .previews(preview)
+            .previews(previewing)
             // Alt keeps Rotate Canvas's and Auto-Align's Cancel a Cancel, as in the reference application (#14462, #14196).
             .alt_resets(key != super::rotate_canvas_ui::COMMAND && key != super::auto_align_ui::COMMAND)
             .alert_title(tl!("PhotoCraft"));
@@ -930,7 +940,7 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<Dial
     } else {
         dialog_title(command, spec.label)
     };
-    let build = builder(app, command, title, params, reset, preview);
+    let build = builder(app, command, title, params, reset, preview, false);
     let id = if command == SCALE_EFFECTS {
         // Its scale always opens at the schema default of 100 (#14994).
         crate::dialogs::params::open_param_unsaved(app, command, fields, captured, build)
@@ -955,7 +965,7 @@ pub fn open_with_spec(app: &mut PhotocraftApp, command: &str, label: &str, spec:
         fields.set("target", FieldValue::Json(target));
     }
     let reset = reset_values(&params, &fields);
-    let build = builder(app, command, title_of(label), params, reset, previews(command));
+    let build = builder(app, command, title_of(label), params, reset, previews(command), false);
     // PLAN: assumed `open_param_unsaved(app, key, fields, captured, build) -> DialogId` (dialogs-w19): `open_param` without the remember key.
     crate::dialogs::params::open_param_unsaved(app, command, fields, Value::Null, build)
 }
@@ -980,7 +990,7 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
     };
     overlay(&params, recorded, &mut opening);
     crate::blur_pins::seed_saved_space(&mut opening, command, recorded);
-    let build = builder(app, command, dialog_title(command, spec.label), params, reset, previews(command));
+    let build = builder(app, command, dialog_title(command, spec.label), params, reset, previews(command), true);
     // PLAN: assumed `open_param_unsaved`, as in `open_with_spec`.
     Ok(crate::dialogs::params::open_param_unsaved(app, command, opening, target, build))
 }
@@ -1441,6 +1451,18 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamRes
     }
 }
 
+/// After OK ran `cmd` with `params`: a filter that runs as a background job (`running`) keeps its
+/// preview on screen until the job lands (`canvas::committed_filter_preview`) instead of flashing
+/// the unfiltered image; otherwise the preview goes. Clouds at seed 0 showed no preview
+/// ([`draws_new_clouds`]), so a preview kept from an earlier seed never stands in for its new clouds.
+/// A smart-filter edit runs `layer.smartFilter.setParams` and keeps its preview.
+fn settle_preview(app: &mut PhotocraftApp, cmd: &str, params: &Value, running: bool) {
+    match app.filter_preview.as_mut() {
+        Some(p) if running && !draws_new_clouds(cmd, || params.clone()) => p.committing = true,
+        _ => app.filter_preview = None,
+    }
+}
+
 /// The "Don't show again" key of Auto-Align's no-match alert.
 pub(crate) const AUTO_ALIGN_NO_MATCH: &str = "autoAlignNoMatch";
 
@@ -1530,14 +1552,9 @@ pub(super) fn finish(
     {
         crate::view_cmds::dialogs::apply_image_confirmed(app, doc, &result.fields);
     }
-    // A filter that runs as a background job keeps its preview on screen until the job
-    // lands (`canvas::committed_filter_preview`) instead of flashing the unfiltered image.
     let running =
         app.session.active().is_some_and(|st| app.filter_preview.as_ref().is_some_and(|p| p.key.doc == st.doc.id) && app.session.job_on(st.doc.id).is_some());
-    match app.filter_preview.as_mut() {
-        Some(p) if outcome.is_ok() && running => p.committing = true,
-        _ => app.filter_preview = None,
-    }
+    settle_preview(app, &cmd, &params, outcome.is_ok() && running);
     // A finished Layer Comps to Files says so (#13953); scripts get the reply and no alert.
     if outcome.is_ok() && cmd == "file.export.layerCompsToFiles" {
         crate::view_cmds::dialogs::keep_comps_quality(app, &result.fields);
