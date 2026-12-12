@@ -942,13 +942,14 @@ pub(crate) fn tap_tool_letter(app: &mut PhotocraftApp, letter: char, shift: bool
         (!crate::tool_shortcuts::uses_default(app, *tool) && main.as_deref() == Some(key.as_str()))
             || app.session.prefs().alternates(&id, main.as_deref()).contains(&key)
     });
-    let group = Tool::ALL.into_iter().filter(|tool| tool.key() == letter && crate::tool_shortcuts::uses_default(app, *tool)).count();
+    // The letter's group as `pick_tool` reads it: its default tools, or the tools the user gave it together (#23820).
+    let group = Tool::ALL.into_iter().filter(|tool| crate::tool_shortcuts::letter(app, *tool) == Some(letter)).count();
     let (command, cycle) = match own {
-        Some(tool) if !shift => (CommandRef::new(crate::tool_shortcuts::id(tool)), false),
+        Some(tool) if !shift && crate::tool_shortcuts::letter(app, tool) != Some(letter) => (CommandRef::new(crate::tool_shortcuts::id(tool)), false),
         _ if group == 0 => return,
         _ if shift => (CommandRef::new(next_in_group_id(letter)), false),
         _ => {
-            let Some(tool) = Tool::ALL.into_iter().find(|tool| tool.key() == letter && crate::tool_shortcuts::uses_default(app, *tool)) else { return };
+            let Some(tool) = crate::tool_shortcuts::first_with_letter(app, letter) else { return };
             (CommandRef::new(crate::tool_shortcuts::id(tool)), group > 1)
         }
     };

@@ -86,3 +86,57 @@ fn other_options_bar_fields_keep_their_letters() {
     h.run_steps(4);
     assert_eq!(h.state().ui.tool, Tool::MagicWand);
 }
+
+/// Gives Q to the three lassos, which Quick Mask gave up (what OK in Edit › Keyboard Shortcuts leaves), and sets
+/// Preferences › Tools › Use Shift Key for Tool Switch.
+fn lassos_on_q(h: &mut Harness<'_, Box<PhotocraftApp>>, shift_switch: bool) {
+    let app = h.state_mut();
+    app.run("prefs.set", json!({"path": "shortcuts.select.editInQuickMaskMode", "value": ""})).unwrap();
+    for tool in [Tool::Lasso, Tool::PolygonLasso, Tool::MagneticLasso] {
+        app.run("prefs.set", json!({"path": format!("shortcuts.{}", crate::tool_shortcuts::id(tool)), "value": "Q"})).unwrap();
+    }
+    app.session.edit_prefs(|prefs| prefs.tools.use_shift_key_for_tool_switch = shift_switch);
+    h.run_steps(2);
+}
+
+/// Types `c` with Shift held, as a keyboard sends it: Shift down, the key with its text, then Shift up a pass later.
+fn type_shifted(h: &mut Harness<'_, Box<PhotocraftApp>>, c: char) {
+    let key = Key::from_name(&c.to_ascii_uppercase().to_string()).expect("a letter key");
+    h.event(Event::ModifiersChanged(Modifiers::SHIFT));
+    h.event(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::SHIFT });
+    h.event(Event::Text(c.to_ascii_uppercase().to_string()));
+    h.event(Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::SHIFT });
+    h.run_steps(3);
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    h.run_steps(3);
+}
+
+/// #23820: a letter the user gave several tools is their group in the field too. Shift+letter enters the group and
+/// then steps it in toolbar order, as outside the field, and the field's draft is dropped.
+#[test]
+fn shift_and_a_shared_letter_step_its_tools_from_the_field() {
+    let mut h = harness(Tool::RectMarquee);
+    lassos_on_q(&mut h, true);
+    for want in [Tool::Lasso, Tool::PolygonLasso, Tool::MagneticLasso, Tool::Lasso] {
+        focus_field(&mut h, "Feather");
+        type_shifted(&mut h, 'q');
+        h.run_steps(4);
+        assert_eq!(h.state().ui.tool, want);
+        assert_eq!(h.state().ui.tool_options.feather, 7.0, "Feather unchanged");
+    }
+}
+
+/// #23820: with Use Shift Key for Tool Switch off, the plain shared letter typed in the field cycles the group, as
+/// it does outside the field.
+#[test]
+fn without_the_shift_preference_a_shared_letter_cycles_from_the_field() {
+    let mut h = harness(Tool::RectMarquee);
+    lassos_on_q(&mut h, false);
+    for want in [Tool::Lasso, Tool::PolygonLasso, Tool::MagneticLasso, Tool::Lasso] {
+        focus_field(&mut h, "Feather");
+        type_text(&mut h, "q");
+        h.run_steps(4);
+        assert_eq!(h.state().ui.tool, want);
+        assert_eq!(h.state().ui.tool_options.feather, 7.0, "Feather unchanged");
+    }
+}
