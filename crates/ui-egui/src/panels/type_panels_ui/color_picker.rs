@@ -140,6 +140,11 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     }
 }
 
+/// What the canvas shows of the preview, for its version (`region_versions::canvas`): the open picker's colour.
+pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<color_picker_ui::ShownKey> {
+    color_picker_ui::shown_key(app, app.ui.type_panels.color_target.as_ref()?.dialog)
+}
+
 /// CPU and GPU canvases use the same isolated document; unchanged frames reuse its Arc.
 pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Document>, u64)> {
     let t = app.ui.type_panels.color_target.clone()?;

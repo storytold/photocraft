@@ -151,6 +151,33 @@ pub fn warp_surface(src: &Surface, src_rect: Rect, h: &Homography, interp: Inter
     warp(src, src_rect, h, interp, None, &Interrupt::NONE, false, None)
 }
 
+/// [`warp_surface`] for content whose canvas is `canvas` (a smart object's source): a bicubic
+/// downscale's pre-reduction repeats the canvas edge instead of fading into transparency, so an
+/// opaque edge stays opaque where the placed edge falls on a pixel boundary (#16932).
+pub fn warp_surface_in_canvas(
+    src: &Surface,
+    src_rect: Rect,
+    h: &Homography,
+    interp: Interp,
+    canvas: Rect,
+) -> Result<Surface, photocraft_raster::AllocationError> {
+    warp(src, src_rect, h, interp, None, &Interrupt::NONE, false, Some(canvas))
+}
+
+/// [`warp_surface_in_canvas`] reporting progress per destination tile; `Ok(None)` once `ctl` is
+/// cancelled.
+pub fn warp_surface_in_canvas_with(
+    src: &Surface,
+    src_rect: Rect,
+    h: &Homography,
+    interp: Interp,
+    canvas: Rect,
+    ctl: &Interrupt,
+) -> Result<Option<Surface>, photocraft_raster::AllocationError> {
+    let out = warp(src, src_rect, h, interp, None, ctl, false, Some(canvas))?;
+    Ok((!ctl.cancelled()).then_some(out))
+}
+
 /// [`warp_surface`] reporting progress per destination tile; `Ok(None)` once `ctl` is cancelled.
 pub fn warp_surface_with(
     src: &Surface,
