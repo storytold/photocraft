@@ -1541,6 +1541,11 @@ pub(super) fn finish(
         crate::view_cmds::dialogs::keep_comps_quality(app, &result.fields);
         crate::dialogs::alerts::alert(app, tl!("Layer Comps To Files was successful."));
     }
+    // A finished Artboards to PDF says so, the destination on a second line (#13657); scripts get the reply and no alert.
+    if outcome.is_ok() && cmd == "file.export.artboardsToPdf" {
+        let dir = params.get("dir").and_then(Value::as_str).unwrap_or_default();
+        crate::dialogs::alerts::alert(app, format!("{}\n{dir}", tl!("Artboards To PDF was successful.")));
+    }
     if outcome.is_ok() && cmd == "view.newGuideLayout" {
         app.ui.view.guide_layout = params;
     }

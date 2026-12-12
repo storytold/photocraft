@@ -1580,6 +1580,18 @@ pub(crate) fn comps_destination_check(app: &mut PhotocraftApp, result: &ParamRes
     Err(Label::from(message))
 }
 
+/// Artboards to PDF's Run (#13657): a Destination that does not exist shows the reference's alert and keeps the dialog
+/// open with its values; nothing is written. An empty Destination is left to the engine's error, as before.
+pub(crate) fn artboards_pdf_destination_check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
+    let dir = result.fields.text("dir").unwrap_or_default();
+    if dir.trim().is_empty() || cfg!(target_arch = "wasm32") || !matches!(std::path::Path::new(&dir).try_exists(), Ok(false)) {
+        return Ok(());
+    }
+    let message = tl!("Destination does not exist.");
+    crate::dialogs::alerts::alert(app, message);
+    Err(Label::from(message))
+}
+
 /// File › Export › Data Sets as Files (#13767).
 pub(crate) const DATA_SETS: &str = "file.export.dataSetsAsFiles";
 
