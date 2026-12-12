@@ -118,6 +118,24 @@ pub(super) fn recovery(app: &mut PhotocraftApp) {
         }
     }
     start_next_recovery(app);
+    ask_about_failed_recovery(app);
+}
+
+/// Once every entry has been tried, asks about the ones that failed, one question at a time: each
+/// stays on disk and fails again at every start unless the user discards it (#22358). Without a
+/// service that can remove an entry there is nothing to offer, and the failure stays a notice.
+fn ask_about_failed_recovery(app: &mut PhotocraftApp) {
+    if app.services.discard_recovery_entry.is_none() {
+        app.prefs_rt.recovery_failed.clear();
+        return;
+    }
+    if app.prefs_rt.recovery_pending.is_some() || !app.prefs_rt.recovery_queue.is_empty() {
+        return;
+    }
+    let Some(failed) = app.prefs_rt.recovery_failed.front() else { return };
+    if crate::dialogs::recovery_failed_prompt::ask(app, &failed.key.clone(), &failed.name.clone(), &failed.error.clone()) {
+        app.prefs_rt.recovery_failed.pop_front();
+    }
 }
 
 fn start_next_recovery(app: &mut PhotocraftApp) {
@@ -150,7 +168,7 @@ fn start_next_recovery(app: &mut PhotocraftApp) {
             },
         );
         match started {
-            Ok(Started::Job(job)) => app.prefs_rt.recovery_pending = Some((job, r.key)),
+            Ok(Started::Job(job)) => app.prefs_rt.recovery_pending = Some((job, r.key, r.name)),
             Ok(Started::Done(v)) => finish_recovery(app, &r.key, &v),
             Err(e) => crate::notices::error(app, format!("{label}: {e}")),
         }
@@ -184,13 +202,16 @@ fn finish_recovery(app: &mut PhotocraftApp, key: &str, v: &Value) {
 /// Recovery uses the existing job polling/progress/cancel path. Its successful result adopts
 /// the original entry on the UI thread, using identity rather than a mutable tab position.
 pub(crate) fn on_recovery_event(app: &mut PhotocraftApp, e: &JobEvent) -> bool {
-    if !app.prefs_rt.recovery_pending.as_ref().is_some_and(|(job, _)| *job == e.id) {
+    if !app.prefs_rt.recovery_pending.as_ref().is_some_and(|(job, ..)| *job == e.id) {
         return false;
     }
-    let Some((_, key)) = app.prefs_rt.recovery_pending.take() else { return false };
+    let Some((_, key, name)) = app.prefs_rt.recovery_pending.take() else { return false };
     match &e.outcome {
         JobOutcome::Done(v) => finish_recovery(app, &key, v),
-        JobOutcome::Failed(err) => crate::notices::error(app, format!("{}: {err}", e.label)),
+        JobOutcome::Failed(err) => {
+            crate::notices::error(app, format!("{}: {err}", e.label));
+            app.prefs_rt.recovery_failed.push_back(super::FailedRecovery { key, name, error: err.to_string() });
+        }
         JobOutcome::Cancelled => {
             // Native bundle decoding cannot stop midway. Cancel admission and the rest of the
             // batch so another large decoder isn't started while this worker finishes.

@@ -16,13 +16,23 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 
+/// A recovery entry that could not be loaded.
+struct FailedRecovery {
+    key: String,
+    name: String,
+    error: String,
+}
+
 /// Shell runtime state for preferences, autosave and snapping (not serialised).
 #[derive(Default)]
 pub struct Runtime {
     loaded: bool,
     recovery_started: bool,
     recovery_queue: VecDeque<crate::Recoverable>,
-    recovery_pending: Option<(JobId, String)>,
+    /// The job decoding one entry, with the entry's key and the document's name.
+    recovery_pending: Option<(JobId, String, String)>,
+    /// Entries that failed to load, waiting for the question whether to discard them (#22358).
+    recovery_failed: VecDeque<FailedRecovery>,
     log_len: usize,
     /// The preferences revision last handed to the settings writer.
     saved_rev: u64,
