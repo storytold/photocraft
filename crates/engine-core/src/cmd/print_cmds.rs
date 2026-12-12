@@ -879,7 +879,11 @@ fn print_image(doc: &Document, p: &Value, cmd: &str) -> Result<(PrintImage, Valu
                 // the printer, so it prints as the proof device would show it. Simulate Paper Color
                 // takes the second step through absolute colorimetric, keeping the proof paper's white.
                 "hard" => {
-                    let proof = p.get("proofProfile").and_then(Value::as_str).unwrap_or("coated-cmyk");
+                    // Omitted means the default proof; a value that is given must name a profile.
+                    let proof = match p.get("proofProfile") {
+                        None | Some(Value::Null) => "coated-cmyk",
+                        Some(v) => v.as_str().ok_or_else(|| bad(cmd, format!("\"proofProfile\" is a profile name, not `{v}`")))?,
+                    };
                     let paper = p.get("simulatePaper").and_then(Value::as_bool).unwrap_or(false);
                     // The printer profile is named against the document as it is now: after the proof conversion
                     // "document", "working" and "default" would mean the proof profile's colours.

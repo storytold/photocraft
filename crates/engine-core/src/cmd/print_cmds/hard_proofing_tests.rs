@@ -53,6 +53,10 @@ fn bad_proofing_values_are_an_error() {
         assert!(print_image(&doc("#00ff00"), &json!({"colorHandling": "printerManages", "proofing": value}), "file.print").is_err(), "{value}");
     }
     assert!(printed("#00ff00", json!({"proofing": "hard", "proofProfile": "no-such-profile"})).is_err());
+    // A proof profile that is not a name is refused, not replaced by the default proof.
+    for value in [json!(123), json!(true), json!(["coated-cmyk"])] {
+        assert!(printed("#00ff00", json!({"proofing": "hard", "proofProfile": value})).is_err(), "{value}");
+    }
     // Hard Proofing needs a printer profile to convert to.
     for handling in ["printerManages", "noColorManagement"] {
         assert!(print_image(&doc("#00ff00"), &json!({"colorHandling": handling, "proofing": "hard"}), "file.print").is_err(), "{handling}");
