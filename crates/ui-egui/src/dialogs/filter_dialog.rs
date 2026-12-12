@@ -1433,14 +1433,22 @@ pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command:
     finish(app, ctx, command, params, &captured, &result, token)
 }
 
+#[cfg(test)]
+#[path = "../define_brush_empty_area_tests.rs"]
+mod define_brush_empty_area_tests;
+
 /// The `ParamFamily::run` of the generic filter family: runs the confirmed dialog under its own key
-/// and reports a failure through the notices.
+/// and shows a notice or a command-specific alert if it fails.
 pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
+    use photocraft_engine::brush_cmds::EMPTY_BRUSH_AREA;
+
     let command = result.key.clone();
-    if let Err(error) = run_command(app, ctx, &command, result)
-        && !auto_align_no_match(app, &command, &error)
-    {
-        crate::notices::error(app, error);
+    if let Err(error) = run_command(app, ctx, &command, result) {
+        if command == "edit.defineBrushPreset" && error == EMPTY_BRUSH_AREA {
+            crate::dialogs::alerts::alert(app, tl!(EMPTY_BRUSH_AREA));
+        } else if !auto_align_no_match(app, &command, &error) {
+            crate::notices::error(app, error);
+        }
     }
 }
 
