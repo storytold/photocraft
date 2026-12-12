@@ -103,6 +103,9 @@ impl Session {
             return Err(EngineError::Other(why.into()));
         }
         crate::layer_menu_cmds::authorize_stack_mode(self, id, params)?;
+        if let Some(why) = crate::vector_cmds::combine_selection_refusal(self, id, params) {
+            return Err(EngineError::Other(why.into()));
+        }
         for admit in &crate::registry::hooks().admit {
             admit(self, id, params)?;
         }

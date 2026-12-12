@@ -968,6 +968,26 @@ fn merge_shape_layers(s: &mut Session, ids: &[LayerId], op: Option<PathOp>, labe
     shape_info(s, keep)
 }
 
+/// Why Combine Shapes › `id` may not run on the layer selection: with no `layer`/`subpath` it takes two or more
+/// selected shape layers and nothing else, the state the menu enables it in (#18450). Checked at admission, so a
+/// refused call drops no floating selection and adds no History step.
+pub(crate) fn combine_selection_refusal(s: &Session, id: &str, p: &Value) -> Option<&'static str> {
+    let combines = matches!(
+        id,
+        "layer.combineShapes.unite"
+            | "layer.combineShapes.subtractFrontShape"
+            | "layer.combineShapes.intersectShapeAreas"
+            | "layer.combineShapes.excludeOverlappingShapes"
+    );
+    if !combines || p.get("layer").is_some() || p.get("subpath").is_some() {
+        return None;
+    }
+    let d = s.active()?;
+    let sel = d.selected_layers();
+    let shapes = sel.len() > 1 && sel.iter().all(|id| d.doc.layer(*id).is_some_and(|l| matches!(l.content, LayerContent::Shape(_))));
+    (!shapes).then_some("Combine Shapes needs two or more shape layers and nothing else selected")
+}
+
 /// Layer › Combine Shapes › Unite / Subtract Front Shape / Intersect / Exclude: merges the
 /// selected shape layers with `op` ([`merge_shape_layers`]), or with one layer (or an explicit
 /// `layer`/`subpath`) sets the operation of that layer's components (`shape.edit`'s `op`).
