@@ -36,6 +36,8 @@ mod canvas_stop_picker_title_tests;
 #[cfg(test)]
 mod editor_tests;
 #[cfg(test)]
+mod gradient_fill_history_names_tests;
+#[cfg(test)]
 mod live_overlay_tests;
 #[cfg(test)]
 mod multi_select_preview_tests;
@@ -139,7 +141,7 @@ fn dist(a: [f32; 2], b: [f32; 2]) -> f32 {
 }
 
 /// Opens the Color Picker on colour stop `i` from the Properties panel, titled "Color Picker (Stop Color)"; OK runs
-/// `gradient.fill.stop` (one history step, "Edit Gradient Fill": not measured, so as today, #17495).
+/// `gradient.fill.stop`; a single color change creates one history step with a stop-color description.
 pub(crate) fn edit_stop_color(app: &mut PhotocraftApp, layer: LayerId, i: usize) {
     open_stop_picker(app, layer, i, &stop_color_picker_title(), None);
 }
