@@ -12,6 +12,11 @@
 //! Sample All Layers, and clears when the pointer leaves the canvas, the tool changes, a button
 //! goes down or the option is off. Quality of the object found is out of scope here (#2788).
 //!
+//! The Adjustment Brush's "Choose an object" hover (#17619) runs `find_choose_object` instead, the
+//! regions its click (`paint.adjustmentBrush` with `"point"`) applies: an object inside another is
+//! part of it, a textured area is one object and a flat composite covers the canvas (#20044). Its
+//! objects stay in its own finder (`Finder::found`), never in Object Selection's cache.
+//!
 //! The options bar has a Refresh button and a gear menu (#12857): Object Finder on/off, Object
 //! Subtract (stored only) and Object Finder Mode. Auto Refresh re-analyses after every edit, as
 //! above. Manual Refresh keeps the analysed pixels (`Finder::basis`) across the pointer leaving,
@@ -34,7 +39,10 @@ use craft::ui::style::DataColor;
 use egui::Color32;
 use photocraft_algo::selection::Region;
 use photocraft_doc::{DocId, Document, LayerId};
-use photocraft_engine::smartselect_cmds::{click_reports_sampled_pixels_error, find_all_objects, find_object, plain_group_active, sampled_target};
+use photocraft_engine::smartselect_cmds::{
+    OBJECT_FINDER_ENTRIES, choose_object_can_seed, click_reports_sampled_pixels_error, find_all_objects, find_choose_object, find_object, plain_group_active,
+    sampled_target,
+};
 
 use crate::PhotocraftApp;
 use crate::canvas::tools::in_gesture;
@@ -81,6 +89,10 @@ pub(crate) struct Finder {
     /// Started for the Adjustment Brush's "Choose an object" (#17619): never kept as Object
     /// Selection's Manual Refresh analysis.
     brush: bool,
+    /// The brush's objects found so far, newest last (at most [`OBJECT_FINDER_ENTRIES`]): its regions
+    /// are not Object Selection's, so they stay out of the session's cache. A new revision starts a
+    /// new finder, which drops them.
+    found: Vec<Arc<Region>>,
     /// The document whose pixels were last analysed (Manual Refresh compares against it).
     basis: Arc<Document>,
     /// Show all objects: the lookup of every object while it runs, then what it found.
@@ -294,7 +306,8 @@ pub(crate) fn update(app: &mut PhotocraftApp, at: Option<[f64; 2]>, pressed: boo
             ..Update::default()
         };
     }
-    if f.at != px {
+    let moved = f.at != px;
+    if moved {
         f.at = px;
         f.since = now;
     }
@@ -304,7 +317,14 @@ pub(crate) fn update(app: &mut PhotocraftApp, at: Option<[f64; 2]>, pressed: boo
             Ok(found) => {
                 if let Some(r) = found {
                     if photocraft_engine::layer_multi_cmds::same_pixels(&job.doc, &doc_arc) {
-                        app.session.object_finder_mut().insert(&doc_arc, target, Arc::clone(&r));
+                        if f.brush {
+                            if f.found.len() >= OBJECT_FINDER_ENTRIES {
+                                f.found.remove(0);
+                            }
+                            f.found.push(Arc::clone(&r));
+                        } else {
+                            app.session.object_finder_mut().insert(&doc_arc, target, Arc::clone(&r));
+                        }
                         let mask = mask_of(&mut app.texture_serials, &r);
                         f.mask = Some((r, mask));
                     }
@@ -321,8 +341,17 @@ pub(crate) fn update(app: &mut PhotocraftApp, at: Option<[f64; 2]>, pressed: boo
         }
     }
     let inside = |r: &Region| r.at(px[0], px[1]) >= 0.5;
-    if !f.shown.as_deref().is_some_and(inside) {
-        f.shown = app.session.object_finder().lookup(&doc_arc, target, at[0] as f32, at[1] as f32);
+    let seeds = || choose_object_can_seed(&doc_arc, at[0] as f32, at[1] as f32);
+    // A shown brush highlight is kept only while a click on the new pixel would find it: the
+    // object may cover a transparent hole the click cannot start from.
+    let keep = f.shown.as_deref().is_some_and(inside) && !(f.brush && moved && !seeds());
+    if !keep {
+        f.shown = if f.brush {
+            // As Object Selection's cache lookup: not where a click would find nothing.
+            f.found.iter().rev().find(|r| inside(r)).filter(|_| seeds()).cloned()
+        } else {
+            app.session.object_finder().lookup(&doc_arc, target, at[0] as f32, at[1] as f32)
+        };
     }
     match &f.shown {
         Some(r) if !f.mask.as_ref().is_some_and(|(m, _)| Arc::ptr_eq(m, r)) => f.mask = Some((Arc::clone(r), mask_of(&mut app.texture_serials, r))),
@@ -331,7 +360,7 @@ pub(crate) fn update(app: &mut PhotocraftApp, at: Option<[f64; 2]>, pressed: boo
     }
     let missed = f.misses.iter().any(|m| (m[0] - px[0]).abs() <= 2 && (m[1] - px[1]).abs() <= 2);
     if f.shown.is_none() && f.job.is_none() && !missed && now - f.since >= DEBOUNCE && doc_arc.bounds().contains(px[0], px[1]) {
-        f.job = Some(spawn(Arc::clone(&doc_arc), layer, all_layers, px, at, ctx.clone()));
+        f.job = Some(spawn(Arc::clone(&doc_arc), layer, all_layers, f.brush, px, at, ctx.clone()));
     }
     let resting = f.shown.is_none() && !missed && now - f.since < DEBOUNCE;
     if resting {
@@ -416,13 +445,15 @@ pub(crate) fn show_all_ends_with_tool(app: &mut PhotocraftApp) {
     }
 }
 
-/// Starts the lookup at `at`; the job asks `ctx` for a repaint when it has sent its result.
-fn spawn(doc: Arc<Document>, layer: Option<LayerId>, all_layers: bool, px: [i32; 2], at: [f64; 2], ctx: egui::Context) -> Job {
+/// Starts the lookup at `at`, "Choose an object"'s for the Adjustment Brush (`brush`) and Object
+/// Selection's otherwise; the job asks `ctx` for a repaint when it has sent its result.
+fn spawn(doc: Arc<Document>, layer: Option<LayerId>, all_layers: bool, brush: bool, px: [i32; 2], at: [f64; 2], ctx: egui::Context) -> Job {
     let (tx, rx) = std::sync::mpsc::channel();
     let work = {
         let doc = Arc::clone(&doc);
         move || {
-            let found = find_object(&doc, layer, all_layers, at[0] as f32, at[1] as f32).map(Arc::new);
+            let (x, y) = (at[0] as f32, at[1] as f32);
+            let found = if brush { find_choose_object(&doc, x, y) } else { find_object(&doc, layer, all_layers, x, y) }.map(Arc::new);
             let _ = tx.send(found);
             ctx.request_repaint();
         }
@@ -514,6 +545,7 @@ fn start(app: &PhotocraftApp) -> Option<Finder> {
         shown: None,
         mask: None,
         brush: app.ui.tool == Tool::AdjustmentBrush,
+        found: Vec::new(),
         basis: Arc::clone(&st.doc),
         all_job: None,
         all: None,
