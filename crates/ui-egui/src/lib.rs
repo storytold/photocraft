@@ -1398,6 +1398,8 @@ mod screen_mode_tab_reveal_layout_tests;
 
 #[cfg(test)]
 mod file_info_categories_tests;
+#[cfg(test)]
+mod file_info_gps_page_tests;
 
 #[cfg(test)]
 mod quick_mask_exit_alert_tests;
