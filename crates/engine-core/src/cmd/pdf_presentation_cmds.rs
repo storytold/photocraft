@@ -23,6 +23,29 @@ use crate::{EngineError, Result, Session};
 /// memory of the payloads held at once, as the renderer's own per-document cap does.
 const MAX_PAGES: usize = 1000;
 
+/// Whether the compressed page bytes retained so far put the write past the engine's
+/// dense-buffer allowance: raster_pdf clones every payload and copies them into the output
+/// buffer, so the peak is about three times what `pages` holds — the aggregate is budgeted,
+/// not only the page count.
+fn over_payload_budget(total_bytes: u64) -> bool {
+    total_bytes.saturating_mul(3) > crate::allocation::MAX_DENSE_BYTES
+}
+
+/// Push one encoded page, or fail the merge strictly when the aggregate payload memory passes
+/// the budget: nothing is written then, as for any other unreadable input.
+fn push_page(pages: &mut Vec<(u32, u32, f32, Vec<u8>)>, payload_bytes: &mut u64, page: (u32, u32, f32, Vec<u8>), label: &str, cmd: &str) -> Result<()> {
+    *payload_bytes += page.3.len() as u64;
+    if over_payload_budget(*payload_bytes) {
+        return Err(bad(cmd, format!(
+            "{label}: the merged pages already hold {} MB of compressed data and writing the PDF needs about three times that in memory (limit {} MB); split the merge or use jpeg encoding — nothing is written",
+            *payload_bytes >> 20,
+            (crate::allocation::MAX_DENSE_BYTES / 3) >> 20
+        )));
+    }
+    pages.push(page);
+    Ok(())
+}
+
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: cmd.into(), msg: msg.into() }
 }
@@ -101,6 +124,7 @@ fn pdf_presentation(s: &mut Session, p: &Value) -> Result<Value> {
 
     // (width px, height px, dpi, payload) per merged page, as raster_pdf takes them.
     let mut pages: Vec<(u32, u32, f32, Vec<u8>)> = Vec::new();
+    let mut payload_bytes: u64 = 0;
     let mut warnings: Vec<String> = Vec::new();
     for input in &inputs {
         // Everything one input yields is encoded before the next is read: the pages held at
@@ -129,7 +153,7 @@ fn pdf_presentation(s: &mut Session, p: &Value) -> Result<Value> {
                 let guard = crate::artboard_cmds::ScratchGuard::new(&doc.doc).map_err(|e| bad_input(cmd, &label, e))?;
                 let payload = crate::artboard_cmds::jpeg_page_masked(&doc.doc, save, zip, false, cmd).map_err(|e| bad_input(cmd, &label, e))?.0;
                 guard.check().map_err(|e| bad_input(cmd, &label, e))?;
-                pages.push((doc.doc.size.width, doc.doc.size.height, dpi, payload));
+                push_page(&mut pages, &mut payload_bytes, (doc.doc.size.width, doc.doc.size.height, dpi, payload), &label, cmd)?;
             }
             Source::Path(file) => {
                 let bytes = read_file(file).map_err(|e| bad_input(cmd, file, e))?;
@@ -141,8 +165,13 @@ fn pdf_presentation(s: &mut Session, p: &Value) -> Result<Value> {
                     let outcome = photocraft_io::pdf_raster::rasterize_pages(&bytes, pdf_dpi, remaining, &photocraft_raster::Interrupt::NONE, &mut |w, h, dpi, rgb| {
                         match encode_rgb(rgb, w, h, zip, quality) {
                             Ok(payload) => {
-                                pages.push((w, h, dpi as f32, payload));
-                                Ok(())
+                                match push_page(&mut pages, &mut payload_bytes, (w, h, dpi as f32, payload), file, cmd) {
+                                    Ok(()) => Ok(()),
+                                    Err(e) => {
+                                        failed = Some(e);
+                                        Err(photocraft_io::IoError::Unsupported("stop after a page failure".into()))
+                                    }
+                                }
                             }
                             Err(e) => {
                                 failed = Some(e);
@@ -182,7 +211,7 @@ fn pdf_presentation(s: &mut Session, p: &Value) -> Result<Value> {
                     let guard = crate::artboard_cmds::ScratchGuard::new(&doc).map_err(|e| bad_input(cmd, file, e))?;
                     let payload = crate::artboard_cmds::jpeg_page_masked(&doc, save, zip, false, cmd).map_err(|e| bad_input(cmd, file, e))?.0;
                     guard.check().map_err(|e| bad_input(cmd, file, e))?;
-                    pages.push((w, h, dpi, payload));
+                    push_page(&mut pages, &mut payload_bytes, (w, h, dpi, payload), file, cmd)?;
                 }
             }
         }

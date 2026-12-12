@@ -140,3 +140,14 @@ fn the_page_budget_is_enforced_across_inputs() {
     assert!(r.is_err(), "1001 pages exceed the 1000-page limit of one merged PDF");
     assert!(!std::path::Path::new(&out).exists(), "a failed merge writes nothing");
 }
+
+#[test]
+fn the_payload_budget_bounds_the_write_peak() {
+    // raster_pdf clones every payload and copies them into the output buffer, so the write
+    // peaks at about three times the compressed bytes held: the aggregate is refused a page
+    // before that peak passes the engine's dense-buffer allowance.
+    let max = crate::allocation::MAX_DENSE_BYTES / 3;
+    assert!(!over_payload_budget(max), "at the budget the write still fits the allowance");
+    assert!(over_payload_budget(max + 1), "one page past it fails the merge strictly");
+    assert!(over_payload_budget(u64::MAX), "huge inputs saturate instead of wrapping small");
+}
