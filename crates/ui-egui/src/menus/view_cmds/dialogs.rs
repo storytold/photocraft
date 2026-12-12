@@ -531,6 +531,12 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
                 destination,
                 Param::new("naming", tl!("File Naming"), ParamKind::text("{name}")),
                 choice("extension", tl!("File Extension"), opts(&[(".psd", ".psd"), (".PSD", ".PSD")]), ".psd"),
+                // Compatibility (#13763): on Windows its box is ticked and greyed, as measured; Unix writes spaces as
+                // hyphens. The defaults elsewhere were not measured, so there nothing is ticked and the names stay as
+                // they were. The three reach the command as its `compatibility` object.
+                compatibility_box(DATA_SETS_WINDOWS, tl!("Windows"), cfg!(windows)),
+                compatibility_box(DATA_SETS_MACINTOSH, tl!("Mac OS"), false),
+                compatibility_box(DATA_SETS_UNIX, tl!("Unix"), false),
             ])
         }
         "layer.new.artboard" => {
@@ -1591,6 +1597,30 @@ pub(crate) fn comps_destination_check(app: &mut PhotocraftApp, result: &ParamRes
 
 /// File › Export › Data Sets as Files (#13767).
 pub(crate) const DATA_SETS: &str = "file.export.dataSetsAsFiles";
+
+/// The Data Sets as Files Compatibility checkboxes' field keys (#13763), in the dialog's order.
+pub(crate) const DATA_SETS_WINDOWS: &str = "compatibilityWindows";
+pub(crate) const DATA_SETS_MACINTOSH: &str = "compatibilityMacintosh";
+pub(crate) const DATA_SETS_UNIX: &str = "compatibilityUnix";
+
+/// One Compatibility checkbox; `fixed` is ticked and greyed (Windows' box on Windows).
+fn compatibility_box(key: &str, label: &'static str, fixed: bool) -> Param {
+    let param = Param::new(key, label, ParamKind::bool(fixed));
+    if fixed { param.disabled_value(true).disabled() } else { param }
+}
+
+/// Moves the Compatibility checkboxes' fields into the command's `compatibility` object (#13763).
+pub(crate) fn nest_data_sets_compatibility(map: &mut serde_json::Map<String, Value>) {
+    let mut flags = serde_json::Map::new();
+    for (key, flag) in [(DATA_SETS_WINDOWS, "windows"), (DATA_SETS_MACINTOSH, "macintosh"), (DATA_SETS_UNIX, "unix")] {
+        if let Some(value) = map.remove(key) {
+            flags.insert(flag.to_owned(), value);
+        }
+    }
+    if !flags.is_empty() {
+        map.insert("compatibility".to_owned(), Value::Object(flags));
+    }
+}
 
 /// The Data Sets as Files form's OK: runs the export with `missingImage: "stop"`, so a data set
 /// whose replacement image is missing asks whether to export the remaining sets.

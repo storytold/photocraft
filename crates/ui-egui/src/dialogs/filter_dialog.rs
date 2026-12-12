@@ -1023,6 +1023,9 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         crate::menus::view_cmds::strip_artboard_name_options(&mut map);
         crate::menus::view_cmds::nest_artboard_export_options(&mut map);
     }
+    if command == crate::menus::view_cmds::DATA_SETS {
+        crate::menus::view_cmds::nest_data_sets_compatibility(&mut map);
+    }
     // An emptied embedded LUT is no data: a stored empty `data` would be read over the chosen `lut`.
     if command == "image.adjustments.colorLookup" && map.get("data").and_then(Value::as_str).is_some_and(str::is_empty) {
         map.remove("data");

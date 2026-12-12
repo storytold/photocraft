@@ -572,6 +572,18 @@ pub fn export_data_sets_with(s: &Session, p: &Value, write: impl FnMut(&str, &[u
 /// [`export_data_sets_with`] that also says which sets a missing replacement image left out or
 /// stopped at (`missingImage`, #13767). `start` resumes a batch at that 0-based position: the
 /// sets before it are not written, and `{index}` keeps counting from the first set.
+/// The Data Sets as Files `compatibility` flags (#13763), shaped as Batch's: an object of `windows`, `macintosh` and
+/// `unix` booleans. Only Unix changes the names (spaces become hyphens); Windows and Mac OS are accepted and change
+/// nothing measured. Returns whether Unix is on.
+fn unix_compatible(p: &Value) -> Result<bool> {
+    let Some(value) = p.get("compatibility").filter(|v| !v.is_null()) else { return Ok(false) };
+    let flags = value.as_object().ok_or_else(|| bad("file.export.dataSetsAsFiles", "`compatibility` must be an object"))?;
+    if flags.iter().any(|(key, value)| !["windows", "macintosh", "unix"].contains(&key.as_str()) || !value.is_boolean()) {
+        return Err(bad("file.export.dataSetsAsFiles", "`compatibility` accepts only windows, macintosh and unix booleans"));
+    }
+    Ok(flags.get("unix").and_then(Value::as_bool).unwrap_or(false))
+}
+
 pub fn export_data_sets_report_with(s: &Session, p: &Value, mut write: impl FnMut(&str, &[u8]) -> Result<()>) -> Result<DataSetsExportReport> {
     let missing = match p.get("missingImage") {
         None | Some(Value::Null) => MissingImage::Error,
@@ -588,6 +600,7 @@ pub fn export_data_sets_report_with(s: &Session, p: &Value, mut write: impl FnMu
             v.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad("file.export.dataSetsAsFiles", "`start` must be a whole number from 0"))?
         }
     };
+    let unix = unix_compatible(p)?;
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let original = st.doc.clone();
     let vars = original.variables.clone();
@@ -698,6 +711,8 @@ pub fn export_data_sets_report_with(s: &Session, p: &Value, mut write: impl FnMu
                 ("{document}", doc_stem.as_str()),
             ],
         );
+        // Unix compatibility writes every space of the name as a hyphen (#13763).
+        let stem = if unix { stem.replace(' ', "-") } else { stem };
         // Each folder the template makes is checked too: `{document}/{name}` of `nul.psd` would
         // otherwise write into the `nul` device.
         let name: String = format!("{stem}.{extension}")
@@ -833,7 +848,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.export.dataSetsAsFiles",
             "Data Sets as Files…",
             &["File", "Export"],
-            "{dir, format?:psd|png|jpg|tif|webp|psb|… (a bare format name), extension?:\".psd\"|\".PSD\" (PSD only), dataSets?[names], missingImage?:error|skip|stop, start?:n, naming?:\"{name}|{index}|{number}|{paddedNumber}|{document}\"} → {files,count,warnings,skipped?,stopped?:{name,index,remaining,error}}: apply each data set and write it as a layered PSD (default) or in another `format`, as Save As writes that format; colliding filenames are rejected before writing (include {index} to disambiguate). Missing replacements error by default, or can be skipped or stop the batch; start resumes from its 0-based index without renumbering files",
+            "{dir, format?:psd|png|jpg|tif|webp|psb|… (a bare format name), extension?:\".psd\"|\".PSD\" (PSD only), dataSets?[names], missingImage?:error|skip|stop, start?:n, naming?:\"{name}|{index}|{number}|{paddedNumber}|{document}\", compatibility?:{windows?:bool,macintosh?:bool,unix?:bool} (unix writes spaces in file names as hyphens)} → {files,count,warnings,skipped?,stopped?:{name,index,remaining,error}}: apply each data set and write it as a layered PSD (default) or in another `format`, as Save As writes that format; colliding filenames are rejected before writing (include {index} to disambiguate). Missing replacements error by default, or can be skipped or stop the batch; start resumes from its 0-based index without renumbering files",
             has_data_sets,
             |s, p| export_as_files(s, p)
         ),
