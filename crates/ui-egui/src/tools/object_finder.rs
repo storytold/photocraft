@@ -40,7 +40,8 @@ use egui::Color32;
 use photocraft_algo::selection::Region;
 use photocraft_doc::{DocId, Document, LayerId};
 use photocraft_engine::smartselect_cmds::{
-    OBJECT_FINDER_ENTRIES, click_reports_sampled_pixels_error, find_all_objects, find_choose_object, find_object, plain_group_active, sampled_target,
+    OBJECT_FINDER_ENTRIES, choose_object_can_seed, click_reports_sampled_pixels_error, find_all_objects, find_choose_object, find_object, plain_group_active,
+    sampled_target,
 };
 
 use crate::PhotocraftApp;
@@ -341,7 +342,8 @@ pub(crate) fn update(app: &mut PhotocraftApp, at: Option<[f64; 2]>, pressed: boo
     let inside = |r: &Region| r.at(px[0], px[1]) >= 0.5;
     if !f.shown.as_deref().is_some_and(inside) {
         f.shown = if f.brush {
-            f.found.iter().rev().find(|r| inside(r)).cloned()
+            // As Object Selection's cache lookup: not where a click would find nothing.
+            f.found.iter().rev().find(|r| inside(r)).filter(|_| choose_object_can_seed(&doc_arc, at[0] as f32, at[1] as f32)).cloned()
         } else {
             app.session.object_finder().lookup(&doc_arc, target, at[0] as f32, at[1] as f32)
         };

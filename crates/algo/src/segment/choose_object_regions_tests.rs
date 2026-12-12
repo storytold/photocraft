@@ -181,6 +181,15 @@ fn a_grey_scene_gives_the_same_objects() {
 }
 
 #[test]
+fn a_gradient_inside_a_low_contrast_edge_finds_nothing() {
+    // Not measured, so as before: the fine pass stops at the square's faint edge, but what it
+    // finds is a ramp, not one flat colour, so it is not taken.
+    let img = RgbImage::from_fn(W, H, |x, y| if inside(x, y, 300, 200, 500, 400) { [0.55 + 0.1 * (x - 300) as f32 / 200.0; 3] } else { [0.82; 3] });
+    assert!(plain(&img, 400.5, 300.5).is_none(), "the plain finder runs out over the faint edge");
+    assert!(choose(&img, 400.5, 300.5).is_none(), "and Choose an object keeps that");
+}
+
+#[test]
 fn a_gradient_still_finds_nothing() {
     // Not measured, so as before: a smooth ramp has no flat area for the fine pass to take.
     let img = RgbImage::from_fn(W, H, |x, _| [0.1 + 0.8 * x as f32 / W as f32, 0.4, 0.5]);
@@ -229,8 +238,8 @@ impl crate::segment::Sampler for Holed<'_> {
 
 #[test]
 fn one_speck_makes_an_image_not_flat() {
-    // The working copy averages blocks of pixels; a single off-colour pixel still counts.
-    let img = RgbImage::from_fn(W, H, |x, y| if (x, y) == (601, 437) { [0.0; 3] } else { LIGHT_GREY });
+    // The working copy averages blocks of pixels, which hides a faint speck; it still counts.
+    let img = RgbImage::from_fn(W, H, |x, y| if (x, y) == (601, 437) { LIGHT_GREY.map(|c| c - 0.15) } else { LIGHT_GREY });
     assert!(choose(&img, 100.5, 100.5).is_none_or(|r| r.bbox != canvas()), "not the whole canvas");
 }
 

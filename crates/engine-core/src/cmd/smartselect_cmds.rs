@@ -434,6 +434,15 @@ impl Sampler for ToneEncoded<'_> {
     }
 }
 
+/// Whether "Choose an object" can start at `(x, y)`: the composite there is opaque enough. Its
+/// hover checks a remembered object with it, as [`ObjectFinderCache::lookup`] does for Object
+/// Selection, so it tints only where a click would find something.
+pub fn choose_object_can_seed(doc: &Document, x: f32, y: f32) -> bool {
+    x.is_finite()
+        && y.is_finite()
+        && with_doc_sampler(doc, None, true, |smp, doc| grabcut::can_seed_object(smp, doc.bounds(), x.floor() as i32, y.floor() as i32))
+}
+
 /// Seeds per side of the grid [`find_all_objects`] looks objects up from.
 pub const ALL_OBJECTS_GRID: i32 = 12;
 

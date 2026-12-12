@@ -476,10 +476,9 @@ fn a_locked_layer_and_other_modes_give_the_same_objects() {
         ("Lab", "image.mode.lab", json!({})),
     ];
     for (setup, cmd, params) in setups {
-        // In Grayscale the red and orange squares come out 0.42 and 0.66 grey on 0.82: the plain
-        // finder underneath finds neither (Object Selection neither), a limit of its own.
-        let objects = if setup == "Grayscale" { &[OBJECTS[0]][..] } else { &[OBJECTS[0], OBJECTS[2]][..] };
-        for &(what, at, held, left) in objects {
+        // In Grayscale the red and orange squares come out as greys of low contrast, which Object
+        // Selection's finder runs out over; "Choose an object" finds them all the same.
+        for (what, at, held, left) in [OBJECTS[0], OBJECTS[2], OBJECTS[3]] {
             let mut app = scene_app();
             app.run(cmd, params.clone()).unwrap_or_else(|e| panic!("{setup}: {e}"));
             pick(&mut app);
@@ -490,7 +489,11 @@ fn a_locked_layer_and_other_modes_give_the_same_objects() {
             let (bounds, on) = mask_cover(&app);
             let px = |p: (i32, i32)| on[p.1 as usize * 800 + p.0 as usize];
             assert!(px(held) && !px(left), "{setup}, {what}: mask {bounds:?}");
-            let want = if what == "red square" { photocraft_geom::Rect::new(650, 350, 750, 450) } else { photocraft_geom::Rect::new(130, 180, 370, 420) };
+            let want = match what {
+                "red square" => photocraft_geom::Rect::new(650, 350, 750, 450),
+                "orange square" => photocraft_geom::Rect::new(500, 200, 700, 400),
+                _ => photocraft_geom::Rect::new(130, 180, 370, 420),
+            };
             assert!(near(bounds, want, 4), "{setup}, {what}: mask {bounds:?}");
         }
     }
