@@ -869,17 +869,16 @@ pub fn finish_patch(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2]) {
 }
 
 /// The alert of a Patch the engine refused as the reference does (#12120), in the UI's language; `None` for other
-/// errors.
+/// errors. The engine's own constants classify the error, so a refusal keeps its alert when its words change.
 pub(crate) fn patch_refusal(error: &str) -> Option<&'static str> {
-    Some(match error {
-        "Could not use the patch tool because the selected area is empty." => tl!("Could not use the patch tool because the selected area is empty."),
-        "Could not use the patch tool because the layer is locked." => tl!("Could not use the patch tool because the layer is locked."),
-        "Could not use the patch tool because the target layer is hidden." => tl!("Could not use the patch tool because the target layer is hidden."),
-        "Could not use the patch tool because it does not work with Indexed Color images (convert image to RGB Color mode to edit)." => {
-            tl!("Could not use the patch tool because it does not work with Indexed Color images (convert image to RGB Color mode to edit).")
-        }
-        _ => return None,
-    })
+    use photocraft_engine::retouch_cmds::{PATCH_EMPTY_AREA, PATCH_INDEXED, PATCH_LOCKED};
+    let alerts = [
+        (PATCH_EMPTY_AREA, tl!("Could not use the patch tool because the selected area is empty.")),
+        (PATCH_LOCKED, tl!("Could not use the patch tool because the layer is locked.")),
+        (photocraft_engine::hidden_target::PATCH_HIDDEN, tl!("Could not use the patch tool because the target layer is hidden.")),
+        (PATCH_INDEXED, tl!("Could not use the patch tool because it does not work with Indexed Color images (convert image to RGB Color mode to edit).")),
+    ];
+    alerts.into_iter().find(|(engine, _)| *engine == error).map(|(_, alert)| alert)
 }
 
 /// Content-Aware Move Tool: the selection was dragged from `start` to `end`. The engine runs it as

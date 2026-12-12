@@ -38,6 +38,7 @@ mod periodic;
 mod remove;
 pub use content_aware_move::{ContentAwarePreview, preview as content_aware_move_preview};
 pub(crate) use patch::admit_refusal as patch_admit_refusal;
+pub use patch::{EMPTY_AREA as PATCH_EMPTY_AREA, INDEXED as PATCH_INDEXED, LOCKED as PATCH_LOCKED};
 pub use patch::check as patch_check;
 pub use patch::preview as patch_preview;
 
