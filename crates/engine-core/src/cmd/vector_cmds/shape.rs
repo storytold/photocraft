@@ -869,6 +869,15 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
         vector::flatten::validate_shape(&sh.path, sh.stroke.as_ref()).map_err(|e| bad(CMD, e))?;
         Ok(())
     })?;
+    // A coalesced run that began with an unchanged value recorded "Edit Shape"; its first real change
+    // names the step, as the same change would have from the start (#18375 review).
+    if label != "Edit Shape"
+        && p.get("coalesce").is_some_and(|k| !k.is_null())
+        && let Some(st) = s.active_mut()
+        && st.history.undo_label() == Some("Edit Shape")
+    {
+        st.history.set_current_label(label);
+    }
     shape_info(s, id)
 }
 
