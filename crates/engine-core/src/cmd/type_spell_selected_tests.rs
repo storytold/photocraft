@@ -51,6 +51,18 @@ fn a_selected_pixel_layer_is_passed_silently() {
     assert_eq!(checked(&mut s, json!({"allLayers": false})), ["Mid"]);
 }
 
+/// Pixels (top) active with Low and Mid selected: up from Pixels there is nothing, so the run wraps
+/// to the bottom and goes up, Low then Mid, not top to bottom.
+#[test]
+fn an_active_pixel_layer_still_starts_the_upward_order() {
+    let mut s = document();
+    s.execute("layer.select", json!({"layer": "Low"})).unwrap();
+    s.execute("layer.select", json!({"layer": "Mid", "mode": "add"})).unwrap();
+    s.execute("layer.select", json!({"layer": "Pixels", "mode": "add"})).unwrap();
+    assert_eq!(s.active().unwrap().active_layer.map(|l| l.0), Some(id_of(&s, "Pixels")));
+    assert_eq!(checked(&mut s, json!({"allLayers": false})), ["Low", "Mid"]);
+}
+
 #[test]
 fn one_selected_layer_checks_only_it() {
     let mut s = document();

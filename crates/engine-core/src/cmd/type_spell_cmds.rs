@@ -58,13 +58,24 @@ fn char_offsets(text: &str, offsets: &[usize]) -> Vec<usize> {
 /// stack, then from the bottom up to just below it, as the reference does (#14174). Without a
 /// type layer to start at, top to bottom (Layers panel order).
 fn type_layers(doc: &Document, start: Option<LayerId>) -> Vec<LayerId> {
-    let mut layers: Vec<(LayerId, bool)> =
-        doc.walk().into_iter().filter(|(_, _, l)| matches!(l.content, LayerContent::Text(_))).map(|(p, _, l)| (l.id, doc.locks_at(&p).all)).collect();
-    match start.and_then(|id| layers.iter().position(|(l, _)| *l == id)) {
+    ordered_type_layers(doc, start, false)
+}
+
+/// [`type_layers`], or with `any_start` the order starts at `start` whatever its kind: the selected
+/// layers of Check All Layers off run upward from the active layer even when it is not a type
+/// layer (#14184).
+fn ordered_type_layers(doc: &Document, start: Option<LayerId>, any_start: bool) -> Vec<LayerId> {
+    let mut layers: Vec<(LayerId, bool, bool)> = doc
+        .walk()
+        .into_iter()
+        .filter(|(_, _, l)| any_start || matches!(l.content, LayerContent::Text(_)))
+        .map(|(p, _, l)| (l.id, matches!(l.content, LayerContent::Text(_)), doc.locks_at(&p).all))
+        .collect();
+    match start.and_then(|id| layers.iter().position(|(l, _, _)| *l == id)) {
         Some(i) => layers.rotate_left(i),
         None => layers.reverse(),
     }
-    layers.into_iter().filter(|(_, locked)| !locked).map(|(id, _)| id).collect()
+    layers.into_iter().filter(|(_, text, locked)| *text && !locked).map(|(id, _, _)| id).collect()
 }
 
 fn text(doc: &Document, id: LayerId) -> Option<&str> {
@@ -106,7 +117,7 @@ fn layers_param(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
                 .and_then(|ids| ids.iter().map(|id| id.as_u64().map(LayerId)).collect::<Option<Vec<_>>>())
                 .ok_or_else(|| bad("edit.checkSpelling", "`layers` must be an array of layer ids"))?,
         };
-        return Ok(type_layers(&st.doc, start).into_iter().filter(|id| selected.contains(id)).collect());
+        return Ok(ordered_type_layers(&st.doc, start, true).into_iter().filter(|id| selected.contains(id)).collect());
     }
     Ok(type_layers(&st.doc, start))
 }
