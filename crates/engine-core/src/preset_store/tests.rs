@@ -1230,6 +1230,51 @@ fn deleting_presets_frees_the_space_a_full_store_needs() {
 }
 
 #[test]
+fn deleting_one_preset_from_a_retained_group_frees_space() {
+    let dir = TempDir::new("full-store-partial-delete");
+    let (mut s, _) = session(&dir);
+    for (name, seed) in [("Delete me", 1), ("Keep me", 2)] {
+        std::sync::Arc::make_mut(&mut *s.tools.presets).push(sampled(name, "Existing", tip8(8, 8, seed)));
+    }
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    s.preset_store_mut().unwrap().groups.get_mut(&group_file_name("Existing")).unwrap().bytes = MAX_STORE_BYTES;
+    std::sync::Arc::make_mut(&mut *s.tools.presets).retain(|p| p.name != "Delete me");
+    std::sync::Arc::make_mut(&mut *s.tools.presets).push(sampled("Fresh", "New", tip8(8, 8, 3)));
+    s.brush_presets_changed();
+
+    s.sync_preset_store();
+    let (reopened, _) = session(&dir);
+    assert!(photocraft_paint::presets::find(&reopened.tools.presets, "Delete me").is_none());
+    assert!(photocraft_paint::presets::find(&reopened.tools.presets, "Keep me").is_some());
+    assert!(photocraft_paint::presets::find(&reopened.tools.presets, "Fresh").is_none(), "the failed new group remains pending");
+
+    s.sync_preset_store();
+    assert_eq!(s.preset_store().unwrap().synced_rev, Some(s.tools.presets_rev));
+    let (reopened, _) = session(&dir);
+    assert!(photocraft_paint::presets::find(&reopened.tools.presets, "Fresh").is_some());
+    assert!(photocraft_paint::presets::find(&reopened.tools.presets, "Delete me").is_none());
+}
+
+#[test]
+fn a_skipped_group_warns_once_while_an_unrelated_write_is_pending() {
+    let dir = TempDir::new("retry-skipped-group");
+    let (mut s, _) = session(&dir);
+    std::sync::Arc::make_mut(&mut *s.tools.presets).push(sampled("Previously saved", "Unreadable", tip8(8, 8, 1)));
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    DirBackend::new(&dir.0).write(&group_file_name("Unreadable"), b"{not json").unwrap();
+    let (mut s, _) = session(&dir);
+    std::sync::Arc::make_mut(&mut *s.tools.presets).push(sampled("Unsaveable here", "Unreadable", tip8(8, 8, 2)));
+    std::sync::Arc::make_mut(&mut *s.tools.presets).push(sampled("Unsaveable later", &"g".repeat(MAX_GROUP_NAME_BYTES + 1), tip8(8, 8, 3)));
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    assert_eq!(s.preset_store_mut().unwrap().take_warnings().len(), 2);
+    s.sync_preset_store();
+    assert!(s.preset_store_mut().unwrap().take_warnings().is_empty());
+}
+
+#[test]
 fn a_full_store_keeps_the_tip_a_pending_preset_still_uses() {
     let dir = TempDir::new("full-store-pending-tip");
     let (mut s, _) = session(&dir);

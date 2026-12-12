@@ -1238,6 +1238,25 @@ fn lenient_prefs_reading_is_bounded_on_a_wide_map_with_a_bad_entry() {
 }
 
 #[test]
+fn exhausted_lenient_budget_keeps_restored_required_sections() {
+    #[derive(Default, Serialize, Deserialize)]
+    struct Sections {
+        a: std::collections::BTreeMap<String, String>,
+        z: std::collections::BTreeMap<String, String>,
+    }
+
+    let mut a = serde_json::Map::new();
+    a.insert("bad".into(), json!(1));
+    for i in 0..2_100 {
+        a.insert(format!("key{i:04}"), json!("saved"));
+    }
+    let sections: Sections = super::store::read_section(json!({"a": a, "z": {"later": "default after exhaustion"}}));
+    assert_eq!(sections.a.get("key0000").map(String::as_str), Some("saved"));
+    assert!(!sections.a.contains_key("bad"));
+    assert!(sections.z.is_empty());
+}
+
+#[test]
 fn paths_with_empty_segments_cannot_skip_the_alternate_shortcut_limit() {
     let mut prefs = Preferences::default();
     let many: Vec<String> = (1..=100).map(|n| format!("F{n}")).collect();
