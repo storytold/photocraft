@@ -286,6 +286,8 @@ pub enum ContentM {
         color: Color,
         transform: Affine,
         cache: Option<SurfaceM>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cache_from_file: Option<bool>,
         psd_raw: Option<Hash>,
         #[serde(default)]
         runs: Vec<text::TextRun>,
