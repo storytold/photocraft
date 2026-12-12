@@ -35,17 +35,20 @@ pub(super) fn begin_edit(app: &mut PhotocraftApp, ctx: &egui::Context, id: Layer
 }
 
 /// Edit the active type layer from its thumbnail, selecting all text like Photoshop. Reuse the
-/// current session when already editing it, so Cancel and undo still cover the whole edit.
+/// current session when already editing it, so Cancel, undo and tool restoration cover the whole edit.
 pub fn edit_active(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> {
     app.ui.type_insertion_style = None;
     let st = app.session.active().ok_or("no document open")?;
     let id = st.active_layer.ok_or("no active layer")?;
     let n = text_layer(&st.doc, id).ok_or("active layer is not a type layer")?.text.chars().count();
+    let tool = if is_vertical(app, id) { crate::state::Tool::VerticalType } else { crate::state::Tool::Type };
     if app.ui.text_edit.as_ref().is_none_or(|ed| ed.layer != id.0) {
         commit(app);
+        let previous_tool = app.ui.tool;
         let key = session_key(app);
         begin_edit(app, ctx, id, &key)?;
         app.ui.text_edit = Some(TextEdit { layer: id.0, document: active_doc_id(app), caret: n, anchor: 0, session: key, created: false, mask: false });
+        app.ui.text_edit_return_tool = (previous_tool != tool).then_some(previous_tool);
     } else {
         // The editor drops a composition when the selection moves from outside.
         if let Some(ed) = app.ui.text_edit.as_mut() {
@@ -54,9 +57,7 @@ pub fn edit_active(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), S
         }
         focus_editor(ctx);
     }
-    let vertical = is_vertical(app, id);
-    app.ui.text_edit_return_tool = None;
-    app.ui.tool = if vertical { crate::state::Tool::VerticalType } else { crate::state::Tool::Type };
+    app.ui.tool = tool;
     app.ui.mask_target = false;
     app.ui.vector_mask_target = false;
     Ok(())
@@ -275,6 +276,13 @@ pub(crate) fn commit_before_selecting(app: &mut PhotocraftApp, selected: &[u64])
     commit_ending(app, !switches);
 }
 
+/// End the match selection Find and Replace Text showed on the canvas. Showing a match is a view of it, not an
+/// edit the user ends, so an unchanged selection records no state; the window's replacements are its own
+/// "Find Replace" state (#14667).
+pub(crate) fn end_find_match(app: &mut PhotocraftApp) {
+    commit_ending(app, false);
+}
+
 /// [`commit_with`]'s body. `by_user`: the user ended the edit (a commit gesture), rather than a
 /// layer or document change that takes the work over implicitly and records nothing for an
 /// unchanged session (#12050).
@@ -315,6 +323,30 @@ pub(super) fn edit_home(app: &PhotocraftApp, ed: &TextEdit) -> Option<usize> {
         Some(d) => app.session.documents().iter().position(|st| st.doc.id.0 == d),
         None => app.session.active_index(),
     }
+}
+
+/// The live Type edit in this document, on the layer still being worked on.
+pub(crate) fn active_edit(app: &PhotocraftApp) -> Option<&TextEdit> {
+    let ed = app.ui.text_edit.as_ref()?;
+    let active = app.session.active_index()?;
+    (edit_home(app, ed) == Some(active) && user_ends_the_edit(app) && worked_on_layer(app, ed)).then_some(ed)
+}
+
+/// A menu edit can open the history step before any typing does. Name the current step
+/// only when it belongs to this edit of an existing layer.
+pub(crate) fn name_edit_history(app: &mut PhotocraftApp) {
+    const LABEL: &str = "Edit Type Layer";
+    let Some(ed) = active_edit(app).filter(|ed| !ed.created) else { return };
+    if app.session.active().is_some_and(|st| st.coalesce.as_deref() == Some(ed.session.as_str()) && st.history.undo_label() != Some(LABEL))
+        && let Some(st) = app.session.active_mut()
+    {
+        st.history.set_current_label(LABEL);
+    }
+}
+
+/// A context menu pick returns key focus to the Type field before asking for clipboard text.
+pub(crate) fn paste_from_menu(ctx: &egui::Context) -> bool {
+    focus::request(ctx, FocusTarget::Doc(super::controls::TYPE_EDITOR)) && crate::shortcut_dispatch::fire_bridged(ctx, "edit.paste") == Some(true)
 }
 
 /// A horizontal point edit in a mode that uses the Type Mask look for ordinary Type.
@@ -681,3 +713,7 @@ mod indexed_commit_tests {
 #[cfg(test)]
 #[path = "edit_session_one_state_tests.rs"]
 mod edit_session_one_state_tests;
+
+#[cfg(test)]
+#[path = "thumbnail_edit_tool_restore_tests.rs"]
+mod thumbnail_edit_tool_restore_tests;
