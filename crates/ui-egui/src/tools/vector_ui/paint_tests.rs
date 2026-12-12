@@ -243,7 +243,8 @@ fn zero_width_style_can_be_inspected_removed_or_reenabled_explicitly() {
 fn a_pasted_hex_colour_updates_the_selected_shape_and_undoes_once() {
     for label in ["Fill color", "Stroke"] {
         let mut app = app("rgb", 32);
-        app.run("tools.setColors", json!({"foreground": [0.2, 0.3, 0.4, 0.6], "background": [0.5, 0.6, 0.7, 0.8]})).unwrap();
+        app.ui.tool_options.shape_fill_color = [0.2, 0.3, 0.4, 0.6];
+        app.ui.tool_options.shape_stroke_color = [0.5, 0.6, 0.7, 0.8];
         app.ui.tool_options.stroke_width = 3.0;
         draw(&mut app, Tool::Rectangle, [20.0, 20.0], [100.0, 80.0]);
         let original = shape(&app).clone();
@@ -333,14 +334,10 @@ fn cmyk_shape_keeps_native_fill_and_stroke_inks() {
     let mut app = app("cmyk", 8);
     let cyan = [1.0, 0.0, 0.0, 0.0];
     let magenta = [0.0, 1.0, 0.0, 0.0];
-    app.run(
-        "tools.setColors",
-        json!({
-            "foreground": [0.0, 0.6, 0.9, 1.0], "foregroundCmyk": cyan,
-            "background": [0.9, 0.0, 0.5, 1.0], "backgroundCmyk": magenta,
-        }),
-    )
-    .unwrap();
+    // The shape tools' own colours, as picked in a CMYK document's Color Picker (#6695).
+    let o = &mut app.ui.tool_options;
+    (o.shape_fill_color, o.shape_fill_cmyk) = ([0.0, 0.6, 0.9, 1.0], Some(cyan));
+    (o.shape_stroke_color, o.shape_stroke_cmyk) = ([0.9, 0.0, 0.5, 1.0], Some(magenta));
     app.ui.tool_options.shape_fill = true;
     app.ui.tool_options.stroke_width = 8.0;
     draw(&mut app, Tool::Rectangle, [20.0, 20.0], [100.0, 80.0]);
@@ -524,6 +521,111 @@ fn tool_gradient_paints_reach_the_preview_and_the_next_shape() {
         assert_eq!(shape(&app).stroke.as_ref().unwrap().paint, solid_paint([0.0, 1.0, 0.0, 1.0]));
         assert_eq!(shape(&app).fill, Some(test_gradient()), "the fill keeps its gradient");
     }
+}
+
+#[test]
+fn a_shape_properties_gradient_color_well_samples_only_the_requested_stop() -> Result<(), String> {
+    use crate::color_picker_ui::{self, PickTarget};
+    use crate::shape_fill_ui::Paint;
+    use egui::accesskit::Role;
+    use photocraft_doc::{Color, ColorMode, GradientStyle, LayerId, effects::GradientInterpolation};
+
+    for (label, which) in [("Fill", Paint::Fill), ("Stroke", Paint::Stroke)] {
+        let mut app = app("rgb", 8);
+        app.run("shape.create", json!({"rect": [0, 0, 120, 100], "fill": "#00ff00"}))?;
+        let shape_result = app.run("shape.create", json!({"rect": [42, 36, 35, 26], "stroke": {"width": 7, "color": "#336699"}}))?;
+        let layer = LayerId(shape_result["layer"].as_u64().ok_or("the target shape has no layer id")?);
+        let [first, last] = [Color::rgba(0.2, 0.2, 0.2, 0.6).in_mode(ColorMode::Grayscale), Color::WHITE];
+        let mut source = GradientInterpolation::new("smooth", 45.0, vec![(0.0, first), (1.0, last)]);
+        source.midpoints = vec![0.35];
+        source.opacity_stops = vec![(0.0, 0.25), (1.0, 0.75)];
+        source.opacity_midpoints = vec![0.7];
+        let mut gradient = Fill::gradient(photocraft_io::gradient_bake::bake_interpolation(&source), 48.0, 0.75, GradientStyle::Radial, true);
+        let Fill::Gradient { opacity_stops, interpolation, .. } = &mut gradient else {
+            return Err("the fixture must create a gradient".into());
+        };
+        *opacity_stops = photocraft_io::gradient_bake::bake_interpolation_opacity(&source).ok_or("the fixture must have baked opacity stops")?;
+        *interpolation = Some(Box::new(source));
+        photocraft_engine::vector_cmds::with_shape(&mut app.session, layer, "Test gradient", |shape, _| {
+            match which {
+                Paint::Fill => shape.fill = Some(gradient.clone()),
+                Paint::Stroke => {
+                    let stroke = shape.stroke.as_mut().ok_or_else(|| photocraft_engine::EngineError::Other("the fixture needs a stroke".into()))?;
+                    stroke.paint = gradient.clone();
+                }
+            }
+            Ok(())
+        })
+        .map_err(|error| error.to_string())?;
+        let original = shape(&app).clone();
+        let mut h = harness(app, true);
+        chip(&h, label).click();
+        h.run_steps(3);
+        h.get_by_label("Color stop 1 of 2").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::ColorWell, "Color").click();
+        h.run_steps(2);
+        let (dialog, _) = color_picker_ui::find(
+            h.state(),
+            |target| matches!(target, PickTarget::ShapeGradientStop(t) if t.layer == layer && t.which == which && t.index == 0),
+        )
+        .ok_or("the selected stop did not open the existing app picker")?;
+        let title = color_picker_ui::title_for(tl!("Stop Color"));
+        assert!(h.query_all_by_label(&title).next().is_some(), "the stop picker shows its localized title");
+        let start = color_picker_ui::testing::current(h.state(), dialog).ok_or("the picker has no starting color")?;
+        assert_eq!(start.color.to_rgb_array(), first.to_rgb());
+        let before = history(h.state());
+        crate::canvas::testing::clear_of_dialogs(h.state_mut(), [10.0, 10.0]);
+        crate::canvas::testing::click(h.state_mut(), [10.0, 10.0], egui::Modifiers::NONE);
+        let picked = color_picker_ui::testing::current(h.state(), dialog).ok_or("the picker closed before sampling")?.color;
+        assert_eq!(color_picker_ui::rgb_hex(picked), "#00ff00", "the picker sampled the canvas");
+        assert_eq!(shape(h.state()), &original, "sampling does not commit the paint");
+        crate::dialogs::testing::confirm(h.state_mut(), dialog)?;
+        let edited = shape(h.state());
+        let mut expected = gradient;
+        let Fill::Gradient { stops, interpolation: Some(source), .. } = &mut expected else {
+            return Err("the fixture must retain source interpolation".into());
+        };
+        source.stops[0].1 = Color::rgba(0.0, 1.0, 0.0, first.alpha).in_mode(first.mode);
+        *stops = photocraft_io::gradient_bake::bake_interpolation(source);
+        match which {
+            Paint::Fill => {
+                assert_eq!(edited.fill, Some(expected));
+                assert_eq!(edited.stroke, original.stroke);
+            }
+            Paint::Stroke => {
+                let mut stroke = original.stroke.clone().ok_or("the original shape lost its stroke")?;
+                stroke.paint = expected;
+                assert_eq!(edited.stroke, Some(stroke));
+                assert_eq!(edited.fill, original.fill);
+            }
+        }
+        assert_eq!(history(h.state()), before + 1);
+        h.state_mut().run("edit.undo", json!({}))?;
+        assert_eq!(shape(h.state()), &original);
+
+        let dialog = crate::shape_fill_ui::open_gradient_stop(h.state_mut(), layer, which, 0).ok_or("the no-op picker did not open")?;
+        let before = history(h.state());
+        crate::dialogs::testing::confirm(h.state_mut(), dialog)?;
+        assert_eq!(history(h.state()), before, "OK on the unchanged colour doesn't add history");
+
+        let dialog = crate::shape_fill_ui::open_gradient_stop(h.state_mut(), layer, which, 0).ok_or("the Cancel picker did not open")?;
+        color_picker_ui::testing::set_color(h.state_mut(), dialog, "#ff0000");
+        crate::dialogs::testing::cancel(h.state_mut(), dialog)?;
+        assert_eq!(shape(h.state()), &original, "Cancel leaves the gradient unchanged");
+
+        let dialog = crate::shape_fill_ui::open_gradient_stop(h.state_mut(), layer, which, 0).ok_or("the stale-target picker did not open")?;
+        color_picker_ui::testing::set_color(h.state_mut(), dialog, "#ff0000");
+        let stop = json!({"paint": label.to_ascii_lowercase(), "index": 0, "color": [0.0, 0.0, 1.0]});
+        h.state_mut().run("shape.edit", json!({"layer": layer.0, "gradientStop": stop}))?;
+        let changed = shape(h.state()).clone();
+        assert_ne!(changed, original);
+        let before = history(h.state());
+        crate::dialogs::testing::confirm(h.state_mut(), dialog)?;
+        assert_eq!(history(h.state()), before, "a stale stop cannot add history");
+        assert_eq!(shape(h.state()), &changed, "a stale picker can't overwrite a changed gradient");
+    }
+    Ok(())
 }
 
 /// Options bar › Stroke › Gradient: the Rectangle tool's next stroke takes the current gradient,
@@ -828,4 +930,66 @@ fn properties_fill_eyedropper_applies_the_sampled_colour() {
     h.run_steps(6);
     let [r, g, b, _] = shape(h.state()).fill.as_ref().and_then(color_of).expect("a solid fill");
     assert!((r - 1.0).abs() < 0.01 && (g - 136.0 / 255.0).abs() < 0.01 && b < 0.01, "the sampled orange is the fill, got {r} {g} {b}");
+}
+
+/// #6695: the shape tools' Fill and Stroke colours are their own, as in Photoshop: picking one
+/// leaves the foreground and background alone, and a new foreground leaves the tool's fill alone.
+#[test]
+fn shape_tool_paint_is_independent_of_foreground_and_background() {
+    let mut app = app("rgb", 8);
+    app.run("tools.setColors", json!({"foreground": "#204060", "background": "#c0d0e0"})).unwrap();
+    let fill = [0.75, 0.25, 0.5, 1.0];
+    let stroke = [0.125, 0.875, 0.375, 1.0];
+    set_tool_paint(&mut app, false, PaintChange::Color(fill)).unwrap();
+    set_tool_paint(&mut app, true, PaintChange::Color(stroke)).unwrap();
+    let colors = |app: &PhotocraftApp| (app.session.tools.foreground, app.session.tools.background);
+    assert_eq!(colors(&app), ([32.0 / 255.0, 64.0 / 255.0, 96.0 / 255.0, 1.0], [192.0 / 255.0, 208.0 / 255.0, 224.0 / 255.0, 1.0]));
+    app.run("tools.setColors", json!({"foreground": "#a0b0c0", "background": "#102030"})).unwrap();
+    draw(&mut app, Tool::Rectangle, [20.0, 20.0], [100.0, 80.0]);
+    assert_eq!(shape(&app).fill, Some(solid_paint(fill)), "a new foreground leaves the tool fill alone");
+    assert_eq!(shape(&app).stroke.as_ref().unwrap().paint, solid_paint(stroke));
+}
+
+/// #6695: the tool's own Fill colour is for solid paint; the Gradient tab's "Foreground to
+/// Background" still runs from the foreground to the background colour, as in Photoshop.
+#[test]
+fn a_gradient_fill_runs_from_the_foreground_to_the_background_colour() {
+    let mut app = app("rgb", 8);
+    app.run("tools.setColors", json!({"foreground": "#ff0000", "background": "#0000ff"})).unwrap();
+    assert_eq!(app.ui.tool_options.shape_fill_color, [0.0, 0.0, 0.0, 1.0], "the tool's own fill stays black");
+    let mut h = harness(app, false);
+    pick_kind(&mut h, "Fill color", "Gradient");
+    let Some(Fill::Gradient { stops, .. }) = h.state().ui.tool_options.shape_fill_gradient.clone() else { panic!("the next shape's fill is a gradient") };
+    let ends: Vec<[f32; 3]> = [stops.first(), stops.last()].iter().flatten().map(|(_, c)| [c.c[0], c.c[1], c.c[2]]).collect();
+    assert_eq!(ends, [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]], "red to blue, not the tool's black to white");
+    assert_eq!(h.state().ui.tool_options.shape_fill_color, [0.0, 0.0, 0.0, 1.0], "the solid fill colour is unchanged");
+}
+
+/// #19294 review: the system Color Picker hands the opening stop colour back rounded to 8 bits;
+/// OK on it adds no History step, while a finer pick that rounds to the same hex still edits the stop.
+#[test]
+fn ok_on_an_8_bit_rounding_of_the_stop_colour_is_no_edit() -> Result<(), String> {
+    use craft::color_ui::ui::{ColorPickerDialog, PickedColor};
+    use photocraft_doc::{Color, GradientStyle, LayerId};
+
+    let mut app = app("rgb", 8);
+    let created = app.run("shape.create", json!({"rect": [10, 10, 60, 50], "fill": "#336699"}))?;
+    let layer = LayerId(created["layer"].as_u64().ok_or("the shape has no layer id")?);
+    let gradient = Fill::gradient(vec![(0.0, Color::rgb(0.5, 0.25, 0.75)), (1.0, Color::WHITE)], 0.0, 1.0, GradientStyle::Linear, false);
+    photocraft_engine::vector_cmds::with_shape(&mut app.session, layer, "Test gradient", |shape, _| {
+        shape.fill = Some(gradient.clone());
+        Ok(())
+    })
+    .map_err(|error| error.to_string())?;
+    let pick = |app: &mut PhotocraftApp, rgb: [f32; 3]| -> Result<usize, String> {
+        let dialog = crate::shape_fill_ui::open_gradient_stop(app, layer, crate::shape_fill_ui::Paint::Fill, 0).ok_or("the stop picker did not open")?;
+        let picker = app.framework.dialogs.get_mut_by_id::<ColorPickerDialog>(dialog).ok_or("the picker is not open")?;
+        picker.set_color(PickedColor::rgb(Srgba::from_rgb_array(rgb)));
+        let before = history(app);
+        crate::dialogs::testing::confirm(app, dialog)?;
+        Ok(history(app) - before)
+    };
+    assert_eq!(pick(&mut app, [128.0 / 255.0, 64.0 / 255.0, 191.0 / 255.0])?, 0, "the 8-bit rounding of the stop is no edit");
+    assert_eq!(pick(&mut app, [0.501, 0.25, 0.75])?, 1, "a finer pick is one");
+    Ok(())
 }

@@ -280,3 +280,17 @@ fn selecting_a_shape_preset_commits_the_displayed_background_bucket_mode() {
         assert!(!app.ui.tool_options.bucket_clear && !app.ui.tool_options.bucket_behind);
     }
 }
+
+/// #9176 review: a shape placed from the Shapes panel takes the tool's own fill with its alpha,
+/// as one drawn with the Shape tool does, not the foreground colour (#6695).
+#[test]
+fn a_shapes_panel_preset_keeps_the_tool_fill_alpha() {
+    let mut app = app();
+    app.ui.tool_options.shape_fill = true;
+    app.ui.tool_options.shape_fill_color = [1.0, 0.0, 0.0, 0.5];
+    let fill = shape_fill(&app);
+    app.run("shape.presets.place", json!({"preset": "Heart", "rect": [10, 10, 30, 20], "fill": fill})).unwrap();
+    let d = app.session.active().unwrap();
+    let photocraft_doc::LayerContent::Shape(sh) = &d.doc.layer(d.active_layer.unwrap()).unwrap().content else { panic!("a shape layer") };
+    assert_eq!(sh.fill, Some(photocraft_doc::Fill::Solid(photocraft_doc::Color::rgba(1.0, 0.0, 0.0, 0.5))));
+}

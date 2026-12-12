@@ -176,6 +176,8 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
         match event {
             ShapeDragEvent::Draw(EditEvent::Commit { after, .. }) => {
                 let mods = craft::ui::runtime::pointer::mods(app.ctx());
+                // The modifiers held at the press choose the path operation (#13366, #13320): the
+                // press latch in `state` carries them, so the framework's shape drag need not report them.
                 super::shapes::finish_drag_pressed(app, state.shapes.kind(), &after, mods, state.press_mods);
             }
             ShapeDragEvent::Click { at, kind, .. } => {

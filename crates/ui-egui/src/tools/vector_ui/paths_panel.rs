@@ -31,6 +31,21 @@ pub struct PathEntry {
     pub vector_mask: bool,
 }
 
+/// The layer's own row ("<Layer> Shape Path" or "<Layer> Vector Mask") with its path, and whether it is the vector
+/// mask. A shape layer or a layer with a vector mask has one; other layers, type on a path included, have none.
+fn layer_row(l: &photocraft_doc::Layer) -> Option<(String, Path, bool)> {
+    match &l.content {
+        LayerContent::Shape(sh) => Some((format!("{} Shape Path", l.name), sh.path.clone(), false)),
+        _ => l.vector_mask.as_ref().map(|v| (format!("{} Vector Mask", l.name), v.path.clone(), true)),
+    }
+}
+
+/// Whether the active layer has its own row in the Paths panel, the row that `"layer"` names in the engine's commands.
+/// Mirrors `layer_row` without cloning the path; keep the two in step.
+pub(crate) fn has_layer_row(doc: &Document, active: Option<photocraft_doc::LayerId>) -> bool {
+    active.and_then(|id| doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Shape(_)) || l.vector_mask.is_some())
+}
+
 /// The Paths panel's rows, top to bottom: saved paths, the work path, then the selected layer's
 /// shape path ("<Layer> Shape Path") or vector mask ("<Layer> Vector Mask"), like Photoshop.
 pub fn path_rows(doc: &Document, active: Option<photocraft_doc::LayerId>) -> Vec<PathEntry> {
@@ -39,14 +54,10 @@ pub fn path_rows(doc: &Document, active: Option<photocraft_doc::LayerId>) -> Vec
     if let Some(wp) = &doc.work_path {
         rows.push(PathEntry { name: "Work Path".into(), path: wp.clone(), kind: PathRow::Work, vector_mask: false });
     }
-    if let Some(l) = active.and_then(|id| doc.layer(id)) {
-        let layer_path = match &l.content {
-            LayerContent::Shape(sh) => Some((format!("{} Shape Path", l.name), sh.path.clone(), false)),
-            _ => l.vector_mask.as_ref().map(|v| (format!("{} Vector Mask", l.name), v.path.clone(), true)),
-        };
-        if let Some((name, path, vector_mask)) = layer_path {
-            rows.push(PathEntry { name, path, kind: PathRow::Layer, vector_mask });
-        }
+    if let Some(l) = active.and_then(|id| doc.layer(id))
+        && let Some((name, path, vector_mask)) = layer_row(l)
+    {
+        rows.push(PathEntry { name, path, kind: PathRow::Layer, vector_mask });
     }
     rows
 }

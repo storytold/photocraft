@@ -9,7 +9,7 @@
 //! parameters scaled by the proxy factor), so what you preview is what you get.
 
 use photocraft_engine::color_cmds::ColorExt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use craft::behavior::{IconId, NumberCodec};
 use craft::host::{PickRequest, Picked};
@@ -17,6 +17,7 @@ use craft::ui::contract::{Bind, Show as _};
 use craft::ui::dialog::{DialogId, StackDialog, dialog_id};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
 use craft::ui::runtime::env::{Env, Label, UnitKind};
+use craft::ui::runtime::memory::{MemoryStage, SaveKey};
 use craft::ui::runtime::requests::PathKind;
 use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::text::NumberField;
@@ -327,6 +328,49 @@ pub(crate) fn add_hidden_values(params: &mut Value, hidden: &Map<String, Value>)
     }
 }
 
+/// The commands whose dialog reopens with the values of the last successful run, also a run from an action, a script
+/// or the control channel, as the reference does for Auto-Blend Layers (#14209). A dialog run remembers its values
+/// itself on OK.
+const STICKY_RUNS: &[&str] = &["edit.autoBlendLayers"];
+
+/// Remembers, for the next opening of their dialog, the values the runs journaled from `from` on passed (#14209): only
+/// the keys a run passed that its dialog shows and remembers change, so a run that omits a value keeps the remembered
+/// one. A failed run journals nothing, and a dialog's Cancel runs nothing, so neither stores anything.
+pub(crate) fn remember_runs(app: &mut PhotocraftApp, from: usize) {
+    let runs: Vec<(String, Value)> =
+        app.session.journal.get(from..).unwrap_or_default().iter().filter(|(id, _)| STICKY_RUNS.contains(&id.as_str())).cloned().collect();
+    for (command, passed) in runs {
+        remember_run(app, &command, &passed);
+    }
+}
+
+/// Merges the values `passed` to `command` into its dialog's remembered values.
+fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
+    use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
+    let (Some(spec), Some(passed)) = (photocraft_engine::commands::find(command), passed.as_object()) else { return };
+    let key = SaveKey::named(super::params::memory_scope(command));
+    let ctx = app.ctx().clone();
+    let mut fields = saved_value::<Option<DialogFields>>(&ctx, &key).unwrap_or_default();
+    let mut changed = false;
+    for param in params(app, command, spec.params).iter().filter(|p| p.is_remembered()) {
+        let Some(v) = passed.get(&param.key) else { continue };
+        let value = match &param.kind {
+            ParamKind::Bool { .. } => v.as_bool().map(FieldValue::Bool),
+            ParamKind::Int { .. } => v.as_i64().map(FieldValue::Int),
+            ParamKind::Range { .. } => v.as_f64().map(FieldValue::Number),
+            ParamKind::Choice { .. } => v.as_str().map(|s| FieldValue::Text(s.to_owned())),
+            _ => None,
+        };
+        if let Some(value) = value {
+            fields.set(param.key.clone(), value);
+            changed = true;
+        }
+    }
+    if changed {
+        set_saved_value::<Option<DialogFields>>(&ctx, &key, Some(fields));
+    }
+}
+
 /// The rows of `command`'s dialog for the parameter notation `spec`: the framework's parse of it,
 /// then the app's rows (documents, angle dials, units, the rows only the open document can fill).
 pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<Param> {
@@ -469,7 +513,8 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         list = super::auto_align_ui::params(app);
     }
     if command == "edit.defineCustomShape" {
-        list.insert(0, custom_shape_preview_row(app, None));
+        // The preview shows what OK stores: the path targeted in the Paths panel, if any (#14285).
+        list.insert(0, custom_shape_preview_row(app, crate::menus::targeted_custom_shape_path(app).as_deref()));
     }
     rows::custom_rows(app, command, &mut list);
     if command == CONVERT_PROFILE && convert_profile_option_state(app).is_some() {
@@ -614,6 +659,11 @@ fn command_defaults(app: &PhotocraftApp, command: &str, params: &[Param]) -> Map
     if command == "edit.definePattern" {
         map.insert("name".into(), json!(photocraft_engine::pattern_cmds::default_name(&app.session)));
     }
+    // Define Brush Preset starts from the name the brush would get: the document's, or "Sampled Brush N" for an
+    // Untitled document (#14278).
+    if command == "edit.defineBrushPreset" {
+        map.insert("name".into(), json!(photocraft_engine::edit_menu_cmds::brush_default_name(&app.session)));
+    }
     // The reference application's Artboard from Layers opens at the next Artboard N and the
     // selected layers' size every time, never a remembered size; past the field's 32000 px
     // range, 0 keeps the bounds.
@@ -625,6 +675,12 @@ fn command_defaults(app: &PhotocraftApp, command: &str, params: &[Param]) -> Map
         map.insert("name".into(), json!(name));
         map.insert("width".into(), json!(if fits { w } else { 0 }));
         map.insert("height".into(), json!(if fits { h } else { 0 }));
+    }
+    // Define Custom Shape defines the path targeted in the Paths panel; the dialog has no row for it.
+    if command == "edit.defineCustomShape"
+        && let Some(path) = crate::menus::targeted_custom_shape_path(app)
+    {
+        map.insert("path".into(), json!(path));
     }
     if command == "layer.layerStyle.globalLight" {
         global_light_defaults(app, &mut map);
@@ -717,6 +773,74 @@ fn reset_values(params: &[Param], opening: &DialogFields) -> DialogFields {
     reset
 }
 
+/// Fade's Opacity and Mode, what its Reset decides on.
+type FadeKey = (Option<f64>, Option<FieldValue>);
+
+fn fade_key(fields: &DialogFields) -> FadeKey {
+    (fields.number("opacity"), fields.get("mode").cloned())
+}
+
+/// The Opacity and Mode Edit › Fade opens with: the last confirmed Fade's (the dialog remembers its values on OK, not
+/// on Cancel), else the defaults in `reset` (#13812).
+fn fade_opening(app: &PhotocraftApp, command: &str, reset: &DialogFields) -> FadeKey {
+    let key = SaveKey::named(super::params::memory_scope(command));
+    let saved = MemoryStage::peek_saved::<Option<DialogFields>>(app.ctx(), &key);
+    let (opacity, mode) = fade_key(reset);
+    match saved {
+        Some(saved) => (saved.number("opacity").or(opacity), saved.get("mode").cloned().or(mode)),
+        None => (opacity, mode),
+    }
+}
+
+/// What Fade's Reset remembers between the dialog's builds.
+#[derive(Default)]
+struct FadeResetState {
+    /// The Opacity and Mode of the last build.
+    last: Option<FadeKey>,
+    /// Whether Reset returns to the opening values (else to `reset`).
+    restores_opening: bool,
+}
+
+/// The key Fade's Reset writes along with its values, so the next build tells a Reset's change from the user's. The
+/// build takes it out again; `params_of` drops `__` keys, so no command sees it.
+const FADE_RESET_MARK: &str = "__fadeReset";
+
+/// Fade's Reset once the Opacity was changed from the one it opened with: the values it opened with (the last
+/// confirmed Fade's), not 100 % Normal, as the reference application does (#13812). `reset` without Opacity and Mode
+/// leaves those at their opening values. A Reset after changing only the Mode wasn't measured and keeps `reset`.
+///
+/// Only the user's changes decide it, not a Reset's own writes (CodeRabbit on #15104). Values alone can't tell them
+/// apart (an Opacity typed to 100 % after a Mode change is what Reset writes), so the Reset target carries
+/// [`FADE_RESET_MARK`]: a change that arrives with it is the Reset's.
+fn fade_reset(reset: &DialogFields, fields: &mut DialogFields, opening: &FadeKey, state: &Mutex<FadeResetState>) -> DialogFields {
+    let by_reset = fields.remove(FADE_RESET_MARK).is_some();
+    let key = fade_key(fields);
+    let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
+    if state.last.as_ref() != Some(&key) {
+        if !by_reset {
+            state.restores_opening = key.0 != opening.0;
+        }
+        state.last = Some(key.clone());
+    }
+    let mut target = reset.clone();
+    let goal = if state.restores_opening {
+        target.remove("opacity");
+        target.remove("mode");
+        opening.clone()
+    } else {
+        fade_key(reset)
+    };
+    // Marked only when Reset changes Opacity or Mode, so a Reset with nothing to change still has nothing to change.
+    if key != goal {
+        target.set(FADE_RESET_MARK, FieldValue::Bool(true));
+    }
+    target
+}
+
+#[cfg(test)]
+#[path = "fade_reset_tests.rs"]
+mod fade_reset_tests;
+
 /// The dialog's title: the command's label without its ellipsis.
 pub(crate) fn title_of(label: &str) -> Label {
     Label::from(crate::i18n::t(label).trim_end_matches('…').to_string())
@@ -745,10 +869,16 @@ fn builder(
     let canvas = app.session.active_index().map(|idx| crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id());
     // The rows with the installed profiles listed at open, and the Profiles folder change they list. This runs every
     // frame, so the folder is scanned again only after Load… (or another import) changed it.
-    let listed = std::sync::Mutex::new((photocraft_engine::installed_profiles::changes(), params));
+    let listed = Mutex::new((photocraft_engine::installed_profiles::changes(), params));
+    let fade_opened = (command == super::fade_modes::COMMAND).then(|| fade_opening(app, command, &reset));
+    let fade_state = Arc::new(Mutex::new(FadeResetState::default()));
     move |fields: &mut DialogFields| {
+        let reset = match &fade_opened {
+            Some(opening) => fade_reset(&reset, fields, opening, &fade_state),
+            None => reset.clone(),
+        };
         let params = {
-            let mut listed = listed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut listed = listed.lock().unwrap_or_else(PoisonError::into_inner);
             let changes = photocraft_engine::installed_profiles::changes();
             // Assign Profile is filtered for the active document at open. A generic refresh would
             // restore installed profiles from other colour spaces; reopen it to refresh its list.
@@ -761,7 +891,7 @@ fn builder(
         let params = if key == "edit.colorSettings" { color_settings_greying(&params, fields) } else { params };
         let mut dialog = ParamDialog::command(key.clone(), title.clone(), params)
             .values(Bind::bound(fields))
-            .reset_to(reset.clone())
+            .reset_to(reset)
             .layout(layout_of(&key))
             .previews(preview)
             // Alt keeps Rotate Canvas's and Auto-Align's Cancel a Cancel, as in the reference application (#14462, #14196).
@@ -916,6 +1046,7 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<Dial
     let params = params(app, command, spec.params);
     let fields = fields(app, command, &params);
     let params = if command == "edit.definePattern" { super::define_pattern_dialog::rows(app, &fields, params)? } else { params };
+    let params = if command == "edit.defineBrushPreset" { brush_name_row(&fields, params) } else { params };
     let captured = if command == MATCH_COLOR {
         json!(app.session.active().map(|st| (st.doc.id, st.active_layer)))
     } else if command == rows::LENS_BLUR {
@@ -944,6 +1075,41 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<Dial
         reconcile_match_color(app);
     }
     Ok(id)
+}
+
+/// Define Brush Preset's Name row: it opens focused with its whole text selected, so typing replaces the default name
+/// at once (#14278), as Define Pattern's does.
+fn brush_name_row(fields: &DialogFields, mut params: Vec<Param>) -> Vec<Param> {
+    use craft::ui::contract::{Props as _, ShowContainer as _};
+    let initial = fields.text("name").unwrap_or_default().to_owned();
+    let name = Param::custom("name", Label::Empty, move |ui, fields, cx| {
+        let name = fields.text("name").unwrap_or_default().to_owned();
+        craft::ui::layout_components::Row::new()
+            .show(ui, |ui, _| {
+                craft::ui::form::Field::new(tl!("Name:")).show(ui, |ui, _| {
+                    let shown =
+                        craft::ui::text::TextField::new(tl!("Name:"), Bind::given(name.clone())).width_chars(24).default_stop().select_on_focus().show(ui);
+                    if let Some(value) = shown.value() {
+                        fields.set("name", FieldValue::Text(value.clone()));
+                    }
+                    cx.gesture(&shown.events);
+                    cx.unparsed(shown.unparsed);
+                });
+            })
+            .output
+    })
+    .opens_with(FieldValue::Text(initial))
+    .on_set(|fields, key, value| {
+        let name = value.as_str().ok_or_else(|| "name must be text".to_owned())?;
+        fields.set(key, FieldValue::Text(name.to_owned()));
+        Ok(())
+    })
+    .not_remembered()
+    .full_width();
+    if let Some(row) = params.iter_mut().find(|p| p.key == "name") {
+        *row = name;
+    }
+    params
 }
 
 /// A filter dialog for `command` whose parameters follow `spec` (registry notation) instead of the
