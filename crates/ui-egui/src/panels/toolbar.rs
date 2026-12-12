@@ -471,7 +471,8 @@ pub fn toolbar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // A click on another tool with a Perspective Crop quad pending asks "Crop the image?" first (#11969): the tool and the
     // double click wait for the answer.
     // Only a click on a slot's shown tool asks: a flyout's other rows keep switching at once (not measured).
-    let asked = out.select.is_some_and(|tool| is_shown(&slots, &extras, &current, &remembered, tool) && crate::perspective_crop_ui::ask_before_switch(app, tool));
+    let asked =
+        out.select.is_some_and(|tool| is_shown(&slots, &extras, &current, &remembered, tool) && crate::perspective_crop_ui::ask_before_switch(app, tool));
     if let Some(tool) = out.select.filter(|_| !asked) {
         crate::tool_memory::select(app, tool);
     }
