@@ -248,6 +248,68 @@ fn the_arrows_grey_at_the_ends_and_ev_greys_until_its_radio() {
     assert!(!disabled(&h, "OK"), "every image shown");
 }
 
+/// #22447: the image (preview, < and >, "Image N of M", the name) stands on the left and the radios with their fields
+/// on the right, beside it rather than under it.
+#[test]
+fn the_image_stands_left_of_the_radios_and_their_fields() {
+    let paths = pngs("layout", &[("a.png", 40, None), ("b.png", 110, None), ("c.png", 220, None)]);
+    let sources = photocraft_engine::photo_cmds::hdr_sources::hdr_sources(&photocraft_engine::Session::new(), &paths, 64).unwrap();
+    let mut h = harness();
+    open(h.state_mut(), &paths, true, &sources);
+    h.run_steps(3);
+    let rect = |label: &str| h.get_by_label(label).rect();
+    let image = [rect("<"), rect(">"), rect("Image 1 of 3"), rect("c.png")];
+    let image_right = image.iter().map(|r| r.max.x).fold(f32::MIN, f32::max);
+    let image_bottom = image.iter().map(|r| r.max.y).fold(f32::MIN, f32::max);
+    let radio = rect("Exposure Time, f-Stop and ISO");
+    let ev_radio = h.query_all_by_label("EV").map(|n| n.rect()).min_by(|a, b| a.min.y.total_cmp(&b.min.y)).expect("the EV radio");
+    // The three combo boxes: every control named after one of their captions, other than the radio.
+    const RADIO_ONE: &str = "Exposure Time, f-Stop and ISO";
+    let named = |n: &egui_kittest::Node<'_>| n.accesskit_node().label().is_some_and(|l| l != RADIO_ONE);
+    let fields: Vec<_> = ["Exposure Time", "f-Stop", "ISO"]
+        .into_iter()
+        .flat_map(|caption| h.query_all_by_label_contains(caption).filter(named).map(|n| n.rect()).collect::<Vec<_>>())
+        .collect();
+    assert!(fields.len() >= 3, "the three combo boxes: {fields:?}");
+    for r in fields.iter().chain([&radio, &ev_radio]) {
+        assert!(r.min.x > image_right, "a value control starts right of the image: {r:?} vs {image_right}");
+    }
+    assert!(radio.min.y < image_bottom, "radio 1 stands beside the image, not under it: {radio:?} vs {image_bottom}");
+    // Each radio's fields stand under it: the combo boxes between radio 1 and radio 2.
+    for r in &fields {
+        assert!(r.min.y > radio.min.y && r.min.y < ev_radio.min.y, "{r:?} between {radio:?} and {ev_radio:?}");
+    }
+}
+
+/// CodeRabbit's question on #22419: the `exposures` a manual-EV run handed to the settings form must not reach a later
+/// merge whose sources all carry EXIF exposure data.
+#[test]
+fn manual_exposures_do_not_carry_into_a_later_exif_merge() {
+    let plain = pngs("carry-plain", &[("a.png", 60, None), ("b.png", 200, None)]);
+    let exif = pngs("carry-exif", &[("c.png", 60, Some(1.0 / 250.0)), ("d.png", 200, Some(1.0 / 15.0))]);
+    let mut app = new_app();
+    let (id, _) = through_sources(&mut app, &plain).unwrap();
+    set(&mut app, id, BY, json!(EV_MODE));
+    set(&mut app, id, EV, json!(3.0));
+    step(&mut app, id, 1, 2);
+    set(&mut app, id, EV, json!(-3.0));
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    let form_id = app.framework.dialogs.get::<HostedParamDialog>().unwrap().id();
+    crate::dialogs::testing::show(&mut app);
+    assert!(values(&app, form_id).get("exposures").is_some());
+    crate::dialogs::testing::confirm(&mut app, form_id).unwrap();
+    assert_eq!(app.session.documents().len(), 1, "the manual-EV merge ran");
+
+    let (form_id, key) = through_sources(&mut app, &exif).unwrap();
+    assert_eq!(key, hdr_sources_dialog::COMMAND);
+    assert_eq!(values(&app, form_id).get("exposures"), None, "no exposures from the earlier run");
+    let params = crate::filter_dialog::command_params(hdr_sources_dialog::COMMAND, &values(&app, form_id));
+    assert!(params.get("exposures").is_none(), "{params}");
+    crate::dialogs::testing::confirm(&mut app, form_id).unwrap();
+    assert_eq!(app.session.documents().len(), 2, "the EXIF merge ran");
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+}
+
 /// The merge raises 2 to each EV, so an EV whose factor is infinite (1024) or zero (-1075) keeps OK greyed instead of
 /// failing the merge after this dialog closed.
 #[test]
