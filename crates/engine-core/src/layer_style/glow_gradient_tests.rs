@@ -66,3 +66,40 @@ fn malformed_stops_are_refused_and_change_nothing() {
     }
     assert!(matches!(paint_of(&s, "outerGlow"), FxPaint::Color(_)));
 }
+
+/// The Layer Style dialog's OK: `layer.layerStyle.replace` with the glow's own snapshot and the params it changed.
+fn replace_glow(s: &mut Session, kind: &str, params: serde_json::Value) {
+    let d = s.active().unwrap();
+    let l = d.doc.layer(d.active_layer.unwrap()).unwrap();
+    let fx = l.effects.items.iter().find(|e| matches!((e, kind), (Effect::OuterGlow(_), "outerGlow") | (Effect::InnerGlow(_), "innerGlow"))).cloned().unwrap();
+    let snapshot = serde_json::to_value(fx).unwrap();
+    s.execute("layer.layerStyle.replace", json!({"effects": [{"kind": kind, "params": params, "fx": snapshot}]})).unwrap();
+}
+
+/// A stored gradient glow takes new `opacityStops` alone, and new `stops` alone keep its transparency.
+#[test]
+fn a_gradient_glow_takes_stops_or_transparency_alone() {
+    for kind in ["outerGlow", "innerGlow"] {
+        let mut s = session();
+        let cmd = format!("layer.layerStyle.{kind}");
+        s.execute(&cmd, json!({"stops": [[0, "#ff0000"], [1, "#0000ff"]], "opacityStops": [[0, 100], [1, 0]]})).unwrap();
+        replace_glow(&mut s, kind, json!({"opacityStops": [[0, 100], [0.5, 50], [1, 0]]}));
+        let FxPaint::Gradient(g) = paint_of(&s, kind) else { panic!("{kind}: still a gradient glow") };
+        assert_eq!(g.opacity_stops.len(), 3, "{kind}: the new transparency is applied");
+        assert_eq!(g.stops.len(), 2, "{kind}: the colours are kept");
+        replace_glow(&mut s, kind, json!({"stops": [[0, "#000000"], [0.5, "#808080"], [1, "#ffffff"]]}));
+        let FxPaint::Gradient(g) = paint_of(&s, kind) else { panic!("{kind}: still a gradient glow") };
+        assert_eq!(g.stops.len(), 3, "{kind}: the new colours are applied");
+        assert_eq!(g.opacity_stops.len(), 3, "{kind}: the transparency is kept");
+    }
+}
+
+/// A style preset made from an effect list refuses malformed glow stops, as the glow commands do.
+#[test]
+fn a_style_preset_refuses_malformed_glow_stops() {
+    let mut s = session();
+    for stops in [json!([[0, "#ff0000"]]), json!("red")] {
+        let made = s.execute("style.presets.new", json!({"name": "Glow", "effects": [["outerGlow", {"stops": stops.clone()}]]}));
+        assert!(made.is_err(), "{stops} is refused");
+    }
+}

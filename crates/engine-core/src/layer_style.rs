@@ -808,11 +808,24 @@ fn overlay_shadow(s: &mut Shadow, p: &Value, inner: bool) {
 fn overlay_glow(g: &mut Glow, p: &Value, inner: bool) {
     overlay_common(&mut g.common, p);
     // The glow is a gradient (`stops`, `opacityStops`, #14946, #14921) or one colour, as Stroke is:
-    // stops win over a colour given with them, and a colour alone puts the colour back.
-    if p.get("stops").is_some() {
-        g.paint = FxPaint::Gradient(gradient(p));
-    } else if let Some(c) = color_of(p, "color") {
-        g.paint = FxPaint::Color(c);
+    // stops win over a colour given with them, and a colour alone puts the colour back. A gradient glow already there
+    // takes new `stops` or `opacityStops` on its own gradient, keeping the one not given.
+    let gradient_given = p.get("stops").is_some() || p.get("opacityStops").is_some();
+    match &mut g.paint {
+        FxPaint::Gradient(existing) if gradient_given => {
+            if let Some(stops) = stops_param(p, "layer.layerStyle").ok().flatten() {
+                existing.stops = stops;
+            }
+            if let Some(opacity_stops) = opacity_stops_param(p, "layer.layerStyle").ok().flatten() {
+                existing.opacity_stops = opacity_stops;
+            }
+        }
+        _ if p.get("stops").is_some() => g.paint = FxPaint::Gradient(gradient(p)),
+        _ => {
+            if let Some(c) = color_of(p, "color") {
+                g.paint = FxPaint::Color(c);
+            }
+        }
     }
     if let Some(t) = p.get("technique").and_then(Value::as_str) {
         g.technique = if t == "precise" { GlowTechnique::Precise } else { GlowTechnique::Softer };
