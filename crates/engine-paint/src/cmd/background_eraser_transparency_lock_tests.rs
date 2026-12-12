@@ -83,7 +83,8 @@ fn with_a_colour_channel_target_the_preview_matches_the_commit_on_a_locked_layer
         s.execute("edit.fill", json!({"color": "#3a7fd0", "opacity": 37})).unwrap();
         s.execute("select.deselect", json!({})).unwrap();
         s.execute("layer.setProps", json!({"locks": {"transparency": true}})).unwrap();
-        let opts = |pts: &[[f64; 2]]| json!({"points": pts, "size": 16, "hardness": 0.5, "opacity": 0.53, "target": {"colors": [1, 2]}});
+        // All three colour channels: two of them refuse the tool (#18096).
+        let opts = |pts: &[[f64; 2]]| json!({"points": pts, "size": 16, "hardness": 0.5, "opacity": 0.53, "target": {"colors": [0, 1, 2]}});
         let all = [[8.0, 9.0], [32.0, 10.0], [56.0, 11.0]];
         let mut live = live_background_eraser(&s, &opts(&all[..1])).unwrap();
         for q in &all[1..] {

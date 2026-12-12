@@ -75,9 +75,10 @@ fn pattern_id(s: &Session) -> String {
 }
 
 /// A pattern stroke: one click at 30,24 with a 20 px hard round tip, by name or id, no source
-/// point and no clone source set.
+/// point and no clone source set. Aligned, so the tile sits at the document origin (the Healing
+/// Brush's own Aligned default is off, #12100).
 fn stroke(pattern: &str, extra: Value) -> Value {
-    let mut p = json!({"points": [[30, 24]], "pattern": pattern, "sourceMode": "pattern", "size": 20, "hardness": 100});
+    let mut p = json!({"points": [[30, 24]], "pattern": pattern, "sourceMode": "pattern", "size": 20, "hardness": 100, "aligned": true});
     for (key, value) in extra.as_object().unwrap() {
         p[key] = value.clone();
     }
