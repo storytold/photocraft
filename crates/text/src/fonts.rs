@@ -212,6 +212,7 @@ pub struct FontDb {
     /// [`Self::fallback_stack`] (#1909). Off, only the default family shapes the text.
     missing_glyph_protection: bool,
     face_cache: HashMap<String, Vec<FaceInfo>>,
+    pub(crate) match_cache: Option<Box<crate::match_font::MatchCache>>,
     /// Each family's [`crate::FamilyTraits`] (font menu filters), filled lazily; `None` for a
     /// family whose fonts can't be read.
     traits_cache: HashMap<String, Option<crate::FamilyTraits>>,
@@ -257,6 +258,7 @@ impl FontDb {
             fallbacks: Vec::new(),
             missing_glyph_protection: true,
             face_cache: HashMap::new(),
+            match_cache: None,
             traits_cache: HashMap::new(),
             face_aliases: HashMap::new(),
             shared: false,
@@ -353,6 +355,9 @@ impl FontDb {
     /// [`InstalledUpdate::families`] all the same.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn installed_update(&self) -> Option<InstalledUpdate> {
+        if !self.system_loaded {
+            return None;
+        }
         self.installed_update_in(installed_catalog())
     }
 
@@ -506,6 +511,8 @@ impl FontDb {
     }
 
     fn refresh_generics(&mut self) {
+        // Registration can change both the candidate list and which face an existing name draws.
+        self.match_cache = None;
         let c = &mut self.fcx.collection;
         if let Some(inter) = c.family_id(DEFAULT_FAMILY) {
             for g in [GenericFamily::SansSerif, GenericFamily::Serif, GenericFamily::SystemUi, GenericFamily::UiSansSerif] {
@@ -540,7 +547,10 @@ impl FontDb {
 
     /// Preferences ▸ Type ▸ Missing Glyph Protection, applied by the engine's `apply_prefs`.
     pub fn set_missing_glyph_protection(&mut self, on: bool) {
-        self.missing_glyph_protection = on;
+        if self.missing_glyph_protection != on {
+            self.match_cache = None;
+            self.missing_glyph_protection = on;
+        }
     }
 
     /// Is missing glyph protection on?
