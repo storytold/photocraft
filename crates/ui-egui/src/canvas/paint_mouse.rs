@@ -145,6 +145,10 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
         tools.tool_presets.push((outgoing, name));
     }
     tools.current_preset = tools.tool_presets.iter().position(|(t, _)| *t == incoming).map(|i| tools.tool_presets.remove(i).1);
+    // The set-aside presets are names: the incoming one is that name's first entry, as for the
+    // other name-based picks, not the outgoing tool's duplicate or its entry still loading.
+    tools.current_preset_occurrence = 0;
+    tools.pending_preset_entry = None;
     app.session.tools.brush_changed();
     app.ui.brush_tool = tool;
 }
@@ -219,10 +223,13 @@ pub(crate) fn select_defined_brush(app: &mut PhotocraftApp, previous: (BrushSett
     let (previous_brush, previous_preset) = previous;
     let brush = std::mem::replace(&mut *app.session.tools.brush, previous_brush);
     let preset = std::mem::replace(&mut app.session.tools.current_preset, previous_preset);
+    // Which same-named entry was defined: the tool switch resets it.
+    let occurrence = app.session.tools.current_preset_occurrence;
     crate::tool_memory::select(app, Tool::Brush);
     sync_tool_brush(app);
     *app.session.tools.brush = brush;
     app.session.tools.current_preset = preset;
+    app.session.tools.current_preset_occurrence = occurrence;
     app.session.tools.brush_changed();
 }
 
