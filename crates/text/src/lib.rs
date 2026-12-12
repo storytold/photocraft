@@ -43,6 +43,7 @@ pub mod render;
 pub mod scripts;
 pub mod served;
 pub mod spell;
+mod svg_glyphs;
 pub mod warp;
 
 use photocraft_color::PixelFormat;

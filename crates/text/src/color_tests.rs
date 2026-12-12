@@ -1,5 +1,6 @@
-//! Colour glyphs (COLR v0 and v1 with CPAL) draw in the font's colours (#7711). The fonts are
-//! Inter with a COLR and a CPAL table spliced in, so no colour font has to be bundled.
+//! Colour glyphs (COLR v0 and v1 with CPAL, #7711; OpenType SVG, #8336) draw in the font's
+//! colours. The fonts are Inter with COLR and CPAL or SVG tables spliced in, so no colour font has
+//! to be bundled.
 
 use std::sync::Arc;
 
@@ -391,4 +392,262 @@ fn colour_glyph_layers_in_the_text_colour_keep_its_cmyk_components() {
     let solid: Vec<&[f32; 5]> = data.as_chunks::<5>().0.iter().filter(|p| p[4] > 0.99).collect();
     assert!(solid.len() > 100, "{} pixels", solid.len());
     assert!(solid.iter().all(|p| p[0] < 0.01 && p[1] < 0.01 && p[2] < 0.01 && p[3] > 0.99), "{:?}", solid.first());
+}
+
+/// An `SVG ` table with one document for the glyphs `first..=last`.
+fn svg_table(first: u16, last: u16, doc: &[u8]) -> Vec<u8> {
+    let mut t = Vec::new();
+    // Version, the document list's offset, reserved.
+    t.extend_from_slice(&0u16.to_be_bytes());
+    t.extend_from_slice(&10u32.to_be_bytes());
+    t.extend_from_slice(&0u32.to_be_bytes());
+    // The document list: one record, its document right after it (offsets from the list).
+    t.extend_from_slice(&1u16.to_be_bytes());
+    t.extend_from_slice(&first.to_be_bytes());
+    t.extend_from_slice(&last.to_be_bytes());
+    t.extend_from_slice(&14u32.to_be_bytes());
+    t.extend_from_slice(&(doc.len() as u32).to_be_bytes());
+    t.extend_from_slice(doc);
+    t
+}
+
+/// A glyph document holding `glyph`'s element, drawn as `body` (glyph units, y down).
+fn svg_doc(glyph: u16, body: &str) -> String {
+    format!(r#"<svg xmlns="http://www.w3.org/2000/svg"><g id="glyph{glyph}">{body}</g></svg>"#)
+}
+
+fn upem(font: &[u8]) -> f32 {
+    FontRef::new(font).map_or(2048.0, |f| f.metrics(skrifa::instance::Size::unscaled(), skrifa::instance::LocationRef::default()).units_per_em.into())
+}
+
+#[test]
+fn svg_glyph_draws_its_gradient_not_the_text_colour() {
+    let inter = fonts::INTER_REGULAR.as_slice();
+    let h = gid(inter, 'H');
+    let u = upem(inter);
+    let body = format!(
+        r#"<defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" x2="{w}"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient></defs><rect x="0" y="{y}" width="{w}" height="{hgt}" fill="url(#g)"/>"#,
+        w = u * 0.75,
+        y = -u * 0.7,
+        hgt = u * 0.7
+    );
+    let doc = svg_doc(h, &body);
+    let font = with_tables(inter, &[(*b"SVG ", svg_table(h, h, doc.as_bytes()))]);
+    let green = Color::rgb(0.0, 1.0, 0.0);
+    for format in depths() {
+        let l = layout_with("H", font.clone(), green);
+        let r = rasterize(&l, &Affine::IDENTITY, format, AntiAlias::Sharp);
+        let w = r.rect.width() as usize;
+        let data = r.surface.read_region(r.rect);
+        let px: Vec<[f32; 4]> = data.as_chunks::<4>().0.to_vec();
+        // The leftmost opaque column is mostly red, the rightmost mostly blue, none is green.
+        let opaque: Vec<(usize, [f32; 4])> = px.iter().enumerate().filter(|(_, p)| p[3] > 0.99).map(|(i, p)| (i % w, *p)).collect();
+        let (lo, hi) = (opaque.iter().map(|o| o.0).min().unwrap_or(0), opaque.iter().map(|o| o.0).max().unwrap_or(0));
+        assert!(hi > lo + 10, "{format:?}: drawn {lo}..{hi}");
+        for (x, p) in &opaque {
+            assert!(p[1] < 0.02, "{format:?}: green at {x}");
+            if *x == lo {
+                assert!(p[0] > 0.8 && p[2] < 0.2, "{format:?}: left {p:?}");
+            }
+            if *x == hi {
+                assert!(p[2] > 0.8 && p[0] < 0.2, "{format:?}: right {p:?}");
+            }
+        }
+    }
+    // A gzip-compressed document draws the same.
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    std::io::Write::write_all(&mut gz, doc.as_bytes()).expect("gzip in memory");
+    let packed = with_tables(inter, &[(*b"SVG ", svg_table(h, h, &gz.finish().expect("gzip in memory")))]);
+    assert_eq!(pixels(&layout_with("H", packed, green), PixelFormat::RGBA8), pixels(&layout_with("H", font, green), PixelFormat::RGBA8));
+}
+
+#[test]
+fn svg_glyph_stands_upright_on_the_baseline_and_sets_the_ink() {
+    // A narrow I drawn as a wide bar in the upper half of the em, above the baseline (SVG glyph
+    // y points down), moved there by the glyph element's own transform: the ink is the bar's,
+    // wider than the I and ending above its foot.
+    let inter = fonts::INTER_REGULAR.as_slice();
+    let i = gid(inter, 'I');
+    let u = upem(inter);
+    let doc = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg"><g id="glyph{i}" transform="translate(0 {})"><rect width="{}" height="{}" fill="red"/></g></svg>"#,
+        -u * 0.7,
+        u * 1.5,
+        u * 0.35
+    );
+    let font = with_tables(inter, &[(*b"SVG ", svg_table(i, i, doc.as_bytes()))]);
+    let plain = ink_rect(&layout_with("I", inter.to_vec(), Color::BLACK), &Affine::IDENTITY);
+    let colour = ink_rect(&layout_with("I", font.clone(), Color::BLACK), &Affine::IDENTITY);
+    assert!(colour.width() > plain.width() * 3, "{plain:?} vs {colour:?}");
+    assert!(colour.y1 < plain.y1 - 10 && colour.y0 > plain.y0 - 4, "{plain:?} vs {colour:?}");
+    let px = pixels(&layout_with("I", font, Color::BLACK), PixelFormat::RGBA8);
+    let red = px.iter().filter(|p| p[3] > 0.99 && p[0] > 0.98 && p[1] < 0.02).count();
+    assert!(red > 400, "{red} red pixels");
+}
+
+#[test]
+fn svg_glyph_context_fill_takes_the_text_colour_and_its_opacity() {
+    let inter = fonts::INTER_REGULAR.as_slice();
+    let h = gid(inter, 'H');
+    let u = upem(inter);
+    let body = format!(r#"<rect x="0" y="{}" width="{}" height="{}" fill="context-fill"/>"#, -u * 0.7, u * 0.7, u * 0.7);
+    let font = with_tables(inter, &[(*b"SVG ", svg_table(h, h, svg_doc(h, &body).as_bytes()))]);
+    let px = pixels(&layout_with("H", font.clone(), Color::rgb(0.0, 1.0, 0.0)), PixelFormat::RGBA8);
+    let solid: Vec<_> = px.iter().filter(|p| p[3] > 0.99).collect();
+    assert!(solid.len() > 1000, "{} pixels", solid.len());
+    assert!(solid.iter().all(|p| p[1] > 0.98 && p[0] < 0.02 && p[2] < 0.02), "{:?}", solid.first());
+    let px = pixels(&layout_with("H", font, Color::rgba(0.0, 1.0, 0.0, 0.5)), PixelFormat::RGBA8);
+    let top = px.iter().map(|p| p[3]).fold(0.0, f32::max);
+    assert!((top - 0.5).abs() < 0.01, "max alpha {top}");
+}
+
+#[test]
+fn an_svg_glyph_that_cannot_be_drawn_keeps_its_outline() {
+    // A document without the glyph's element, and one that is not XML: the H keeps its outline in
+    // the text colour instead of disappearing.
+    let inter = fonts::INTER_REGULAR.as_slice();
+    let (h, i) = (gid(inter, 'H'), gid(inter, 'I'));
+    let green = Color::rgb(0.0, 1.0, 0.0);
+    let plain = pixels(&layout_with("H", inter.to_vec(), green), PixelFormat::RGBA8);
+    let elsewhere = svg_doc(i, r#"<rect width="500" height="500" fill="red"/>"#);
+    for doc in [elsewhere.as_bytes(), b"<svg".as_slice()] {
+        let font = with_tables(inter, &[(*b"SVG ", svg_table(h, i.max(h), doc))]);
+        assert_eq!(pixels(&layout_with("H", font, green), PixelFormat::RGBA8), plain);
+    }
+}
+
+#[test]
+fn an_svg_glyph_can_be_its_whole_document() {
+    // The glyph's id on the root `<svg>` (no inner element of that id): the document is the glyph
+    // and draws in its own red, not as the outline in the text colour.
+    let inter = fonts::INTER_REGULAR.as_slice();
+    let h = gid(inter, 'H');
+    let u = upem(inter);
+    let doc =
+        format!(r#"<svg xmlns="http://www.w3.org/2000/svg" id="glyph{h}"><rect y="{}" width="{}" height="{}" fill="red"/></svg>"#, -u * 0.7, u * 0.7, u * 0.7);
+    let font = with_tables(inter, &[(*b"SVG ", svg_table(h, h, doc.as_bytes()))]);
+    let px = pixels(&layout_with("H", font, Color::rgb(0.0, 1.0, 0.0)), PixelFormat::RGBA8);
+    let red = px.iter().filter(|p| p[3] > 0.99 && p[0] > 0.98 && p[1] < 0.02).count();
+    assert!(red > 1000, "{red} red pixels");
+    assert!(px.iter().all(|p| p[3] < 0.01 || p[1] < 0.02), "the outline showed");
+}
+
+#[test]
+fn text_anti_aliasing_keeps_an_svg_glyphs_own_opacity() {
+    // A rectangle at 40 % fill opacity: every anti-aliasing mode keeps its inside at 40 %, and
+    // without anti-aliasing it has hard edges (no pixel between clear and its opacity).
+    let inter = fonts::INTER_REGULAR.as_slice();
+    let h = gid(inter, 'H');
+    let u = upem(inter);
+    let body = format!(r#"<rect x="{}" y="{}" width="{}" height="{}" fill="red" fill-opacity="0.4"/>"#, u * 0.013, -u * 0.71, u * 0.7, u * 0.7);
+    let font = with_tables(inter, &[(*b"SVG ", svg_table(h, h, svg_doc(h, &body).as_bytes()))]);
+    for aa in [AntiAlias::None, AntiAlias::Sharp, AntiAlias::Strong, AntiAlias::Smooth] {
+        let r = rasterize(&layout_with("H", font.clone(), Color::BLACK), &Affine::IDENTITY, PixelFormat::RGBA8, aa);
+        let data = r.surface.read_region(r.rect);
+        let alpha: Vec<f32> = data.as_chunks::<4>().0.iter().map(|p| p[3]).collect();
+        let inside = alpha.iter().filter(|a| (**a - 0.4).abs() < 0.02).count();
+        assert!(inside > 1000, "{aa:?}: {inside} pixels at the rectangle's opacity");
+        assert!(alpha.iter().all(|a| *a < 0.42), "{aa:?}: more opaque than the rectangle");
+        if aa == AntiAlias::None {
+            assert!(alpha.iter().all(|a| *a < 0.01 || (*a - 0.4).abs() < 0.02), "soft edge without anti-aliasing");
+        }
+    }
+}
+
+#[test]
+fn svg_context_fill_in_the_text_colour_keeps_its_cmyk_components() {
+    // A K-only grey whose sRGB is between two 8-bit steps: the context-fill rectangle stays K only
+    // in a CMYK document, as plain and COLR glyphs do.
+    let inter = fonts::INTER_REGULAR.as_slice();
+    let h = gid(inter, 'H');
+    let u = upem(inter);
+    let body = format!(r#"<rect x="0" y="{}" width="{}" height="{}" fill="context-fill"/>"#, -u * 0.7, u * 0.7, u * 0.7);
+    let font = with_tables(inter, &[(*b"SVG ", svg_table(h, h, svg_doc(h, &body).as_bytes()))]);
+    let k = Color { mode: ColorMode::Cmyk, c: [0.0, 0.0, 0.0, 0.7], alpha: 1.0 };
+    assert!(k.to_rgb().iter().any(|v| (v * 255.0 - (v * 255.0).round()).abs() > 0.05), "{:?} is on the 8-bit grid", k.to_rgb());
+    let r = rasterize(&layout_with("H", font, k), &Affine::IDENTITY, PixelFormat::CMYKA8, AntiAlias::Sharp);
+    let data = r.surface.read_region(r.rect);
+    let drawn: Vec<&[f32; 5]> = data.as_chunks::<5>().0.iter().filter(|p| p[4] > 0.2).collect();
+    assert!(drawn.len() > 1000, "{} pixels", drawn.len());
+    assert!(drawn.iter().all(|p| p[0] < 0.01 && p[1] < 0.01 && p[2] < 0.01 && (p[3] - 0.7).abs() < 0.01), "{:?}", drawn.iter().find(|p| p[0] >= 0.01));
+}
+
+#[test]
+fn svg_current_color_is_the_text_colour_unless_the_document_sets_one() {
+    // `currentColor` with no `color` in the document paints the green text colour; a glyph
+    // element's own `color` keeps its red.
+    let inter = fonts::INTER_REGULAR.as_slice();
+    let h = gid(inter, 'H');
+    let u = upem(inter);
+    let rect = format!(r#"<rect x="0" y="{}" width="{}" height="{}" fill="currentColor"/>"#, -u * 0.7, u * 0.7, u * 0.7);
+    let unset = svg_doc(h, &rect);
+    let own = format!(r#"<svg xmlns="http://www.w3.org/2000/svg"><g id="glyph{h}" color="red">{rect}</g></svg>"#);
+    for (doc, want) in [(unset, [0.0, 1.0, 0.0]), (own, [1.0, 0.0, 0.0])] {
+        let font = with_tables(inter, &[(*b"SVG ", svg_table(h, h, doc.as_bytes()))]);
+        let px = pixels(&layout_with("H", font, Color::rgb(0.0, 1.0, 0.0)), PixelFormat::RGBA8);
+        let solid: Vec<_> = px.iter().filter(|p| p[3] > 0.99).collect();
+        assert!(solid.len() > 1000, "{} pixels", solid.len());
+        assert!(solid.iter().all(|p| (0..3).all(|c| (p[c] - want[c]).abs() < 0.02)), "want {want:?}, got {:?}", solid.first());
+    }
+}
+
+#[test]
+fn no_anti_aliasing_overrides_a_documents_smoothed_shapes() {
+    // The rectangle asks for smoothed edges itself; without anti-aliasing it still has none.
+    let inter = fonts::INTER_REGULAR.as_slice();
+    let h = gid(inter, 'H');
+    let u = upem(inter);
+    let body = format!(
+        r#"<rect x="{}" y="{}" width="{}" height="{}" fill="red" fill-opacity="0.4" shape-rendering="geometricPrecision"/>"#,
+        u * 0.013,
+        -u * 0.71,
+        u * 0.7,
+        u * 0.7
+    );
+    let font = with_tables(inter, &[(*b"SVG ", svg_table(h, h, svg_doc(h, &body).as_bytes()))]);
+    let r = rasterize(&layout_with("H", font, Color::BLACK), &Affine::IDENTITY, PixelFormat::RGBA8, AntiAlias::None);
+    let data = r.surface.read_region(r.rect);
+    let alpha: Vec<f32> = data.as_chunks::<4>().0.iter().map(|p| p[3]).collect();
+    assert!(alpha.iter().filter(|a| (**a - 0.4).abs() < 0.02).count() > 1000, "the rectangle is missing");
+    assert!(alpha.iter().all(|a| *a < 0.01 || (*a - 0.4).abs() < 0.02), "soft edge without anti-aliasing");
+}
+
+#[test]
+fn an_svg_glyph_inside_defs_draws() {
+    // The glyph's element sits in a `defs` and uses a gradient defined beside it: it draws in red,
+    // not as the outline in the text colour.
+    let inter = fonts::INTER_REGULAR.as_slice();
+    let h = gid(inter, 'H');
+    let u = upem(inter);
+    let doc = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="g"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="red"/></linearGradient><g id="glyph{h}"><rect y="{}" width="{}" height="{}" fill="url(#g)"/></g></defs></svg>"#,
+        -u * 0.7,
+        u * 0.7,
+        u * 0.7
+    );
+    let font = with_tables(inter, &[(*b"SVG ", svg_table(h, h, doc.as_bytes()))]);
+    let px = pixels(&layout_with("H", font, Color::rgb(0.0, 1.0, 0.0)), PixelFormat::RGBA8);
+    let red = px.iter().filter(|p| p[3] > 0.99 && p[0] > 0.98 && p[1] < 0.02).count();
+    assert!(red > 1000, "{red} red pixels");
+    assert!(px.iter().all(|p| p[3] < 0.01 || p[1] < 0.02), "the outline showed");
+}
+
+#[test]
+fn an_svg_glyph_inside_defs_keeps_its_own_opacity() {
+    // A style sheet gives every group half opacity: the glyph's group is drawn at that, not at
+    // a quarter through a second group around it.
+    let inter = fonts::INTER_REGULAR.as_slice();
+    let h = gid(inter, 'H');
+    let u = upem(inter);
+    let doc = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg"><style>g {{ opacity: 0.5 }}</style><defs><g id="glyph{h}"><rect y="{}" width="{}" height="{}" fill="red"/></g></defs></svg>"#,
+        -u * 0.7,
+        u * 0.7,
+        u * 0.7
+    );
+    let font = with_tables(inter, &[(*b"SVG ", svg_table(h, h, doc.as_bytes()))]);
+    let px = pixels(&layout_with("H", font, Color::BLACK), PixelFormat::RGBA8);
+    let half = px.iter().filter(|p| (p[3] - 0.5).abs() < 0.02).count();
+    assert!(half > 1000, "{half} pixels at the group's opacity");
+    assert!(px.iter().all(|p| p[3] < 0.52), "more opaque than the group");
 }
