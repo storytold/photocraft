@@ -396,20 +396,20 @@ fn size_keys_step_each_run_and_respect_layer_scale() {
     s.execute("type.setStyle", json!({"layer": id, "range": [6, 11], "size": 20})).unwrap();
     s.execute("type.increaseSize", json!({})).unwrap();
     let sizes = |s: &Session| text_layer(s, id).char_runs().iter().map(|r| r.style.size_pt).collect::<Vec<_>>();
-    assert_eq!(sizes(&s), vec![14.0, 22.0], "every run grows by 2 pt");
+    assert_eq!(sizes(&s), vec![13.0, 21.0], "every run grows by 1 pt");
     s.execute("type.decreaseSizeMore", json!({"range": [0, 5]})).unwrap();
-    assert_eq!(sizes(&s)[0], 4.0, "only the range, by 10 pt");
-    for _ in 0..2 {
+    assert_eq!(sizes(&s)[0], 8.0, "only the range, by 5 pt");
+    for _ in 0..7 {
         s.execute("type.decreaseSize", json!({"range": [0, 5]})).unwrap();
     }
-    assert_eq!(sizes(&s)[0], TYPE_SIZE_MIN_PT as f32, "never below the smallest size");
+    assert_eq!(sizes(&s)[0], SIZE_KEY_MIN_PT, "the keys stop at their smallest size");
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(sizes(&s)[0], 2.0, "one undo step per press");
 
     let scaled = s.execute("type.create", json!({"x": 0, "y": 80, "text": "Big", "size": 12})).unwrap()["layer"].as_u64().unwrap();
     s.execute("type.edit", json!({"layer": scaled, "transform": [2.0, 0.0, 0.0, 2.0, 0.0, 80.0]})).unwrap();
     s.execute("type.increaseSize", json!({"layer": scaled})).unwrap();
-    assert_eq!(text_layer(&s, scaled).char_runs()[0].style.size_pt, 13.0, "a 200% layer shows 24 pt and steps to 26 pt");
+    assert_eq!(text_layer(&s, scaled).char_runs()[0].style.size_pt, 12.5, "a 200% layer shows 24 pt and steps to 25 pt");
 }
 
 #[test]
