@@ -567,6 +567,10 @@ fn arrays_reached_through_getters_cycles_holes_and_proxies_stay_within_the_bound
     assert_eq!(lines_of(&src), too_deep);
     // Without a `join`, the intrinsic toString falls back to Object.prototype.toString, per spec.
     assert_eq!(first_dialog_text("alert({ length: 1, 0: 'a', toString: Array.prototype.toString });"), "[object Object]");
+    // So does a `join` that isn't a function, whatever it is (ECMA-262 Array.prototype.toString):
+    // no TypeError.
+    assert_eq!(first_dialog_text("alert({ toString: Array.prototype.toString, join: 42 });"), "[object Object]");
+    assert_eq!(first_dialog_text("var a = [1, 2]; a.join = 'no'; alert(a);"), "[object Array]");
     // A replaced Array.prototype.toString or join is the script's own code and runs as such.
     assert_eq!(first_dialog_text("Array.prototype.join = function () { return 'mine'; }; alert([1, [2]]);"), "mine");
     assert_eq!(first_dialog_text("var a = [1, 2]; a.toString = function () { return 'own'; }; alert(a);"), "own");
