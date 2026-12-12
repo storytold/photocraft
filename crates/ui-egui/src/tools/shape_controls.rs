@@ -73,7 +73,10 @@ fn salt(app: &PhotocraftApp) -> Option<(DocId, u64, Tool)> {
 fn box_shows(app: &PhotocraftApp) -> bool {
     app.ui.transform.is_none()
         && app.ui.view.shows(app.ui.view.show.target_path)
-        && matches!(app.ui.tool, Tool::PathSelection | Tool::Rectangle | Tool::EllipseShape | Tool::Triangle | Tool::Polygon | Tool::Star | Tool::Line)
+        && matches!(
+            app.ui.tool,
+            Tool::PathSelection | Tool::Rectangle | Tool::EllipseShape | Tool::Triangle | Tool::Polygon | Tool::Star | Tool::Line | Tool::CustomShape
+        )
 }
 
 /// The shape layers the box or a corner widget is editing: the selected shape layers while one of them holds a press.
@@ -106,6 +109,16 @@ fn selection(app: &PhotocraftApp, flat_ok: bool) -> Option<(Vec<u64>, [f64; 4])>
     let ids = st.selected_layers();
     if ids.is_empty() {
         return None;
+    }
+    // #13472: with the Custom Shape tool, the box goes on the layer that tool last placed, and on no other
+    // selection. A placed custom shape is a plain path shape in the document, like a Pen or Make Shape one,
+    // so those layers keep today's no-box look with this tool (not measured); the placement record lives in
+    // the Shapes panel's state, set by the tool's own drag.
+    if app.ui.tool == Tool::CustomShape {
+        let (doc, placed) = app.ui.presets_ui.placed_custom_shape?;
+        if st.doc.id != doc || ids != [LayerId(placed)] {
+            return None;
+        }
     }
     let mut layers = Vec::with_capacity(ids.len());
     let mut rect: Option<[f64; 4]> = None;
@@ -432,11 +445,19 @@ fn commit_corners(app: &mut PhotocraftApp, targets: &[CornerTarget], change: Opt
     for edit in &change.targets {
         let Some(target) = targets.iter().find(|t| t.key == edit.key) else { continue };
         let radii = &edit.radii;
-        let params = if target.individual {
+        let mut params = if target.individual {
             json!({"layer": edit.key, "radii": radii, "coalesce": key})
         } else {
             json!({"layer": edit.key, "cornerRadius": radii.first().copied().unwrap_or(0.0), "coalesce": key})
         };
+        // #13300 measures Properties, not this widget: declare the unchanged canvas label explicitly.
+        let polygon = app.session.active().and_then(|st| st.doc.layer(LayerId(edit.key))).is_some_and(|layer| match &layer.content {
+            LayerContent::Shape(sh) => matches!(sh.live.as_ref(), Some(LiveShape::Polygon { star_ratio, .. }) if *star_ratio >= 1.0),
+            _ => false,
+        });
+        if polygon {
+            params["historyName"] = json!("Edit Shape");
+        }
         if !run_or_report(app, "shape.edit", params) {
             break;
         }

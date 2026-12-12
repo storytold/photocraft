@@ -15,6 +15,9 @@ use serde_json::json;
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
+#[path = "layer_row_click_commit_history_tests.rs"]
+mod layer_row_click_commit_history_tests;
+
 /// A 400x200 document with one committed type layer: that layer active and the Type tool picked.
 fn app() -> (Box<PhotocraftApp>, LayerId) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
@@ -237,11 +240,10 @@ fn an_unchanged_edit_ended_by_another_tool_records_nothing() {
     assert_eq!(text_of(&app, id), "Hello");
 }
 
-/// A Layers panel click on another layer's row commits before it selects that layer (#5584), so
-/// both of the tool's checks still see the edited layer: the panel says it is a layer switch, and
-/// an unchanged session records nothing, as when the layer is selected first.
+/// A Layers panel click commits before it selects the other layer, so the edit records in its own
+/// layer's history (#19595).
 #[test]
-fn an_unchanged_edit_ended_by_a_layers_panel_click_on_another_layer_records_nothing() {
+fn an_unchanged_edit_ended_by_a_layers_panel_click_on_another_layer_records_one_state() {
     let (mut app, id) = app();
     let other = LayerId(app.run("layer.new.layer", json!({"name": "Pixels"})).unwrap()["layer"].as_u64().unwrap());
     app.run("layer.select", json!({"layer": id.0})).unwrap();
@@ -250,9 +252,8 @@ fn an_unchanged_edit_ended_by_a_layers_panel_click_on_another_layer_records_noth
     // The panel's order: commit first, then select.
     crate::type_tool::commit_before_selecting(&mut app, &[other.0]);
     app.run("layer.select", json!({"layer": other.0})).unwrap();
-    assert!(app.ui.text_edit.is_none(), "the row click ends the session");
-    assert_eq!(history(&app), before, "a layer switch adds no state");
-    assert_eq!(text_of(&app, id), "Hello");
+    assert_eq!(app.session.active().unwrap().active_layer, Some(other));
+    ended(&app, id, &before, "click on another layer's row");
 }
 
 /// A Layers panel click on the edited layer's own row ends the edit like a commit (#5584), so it
@@ -268,8 +269,8 @@ fn a_layers_panel_click_on_the_edited_layers_row_records_one_state() {
 
 /// A Shift-click range selects several rows at once, so the panel sends `layer.select` with a
 /// `layers` list instead of a single `layer`. While layer A is being edited, a range of other
-/// rows excludes A and leaves A inactive, so it is a layer switch (#6483) and an unchanged
-/// session records nothing - as the single-row click on another layer's row does.
+/// rows excludes A and leaves A inactive, so it remains a layer switch (#6483) and an unchanged
+/// session records nothing.
 #[test]
 fn an_unchanged_edit_ended_by_a_multi_layer_selection_that_excludes_the_edited_layer_records_nothing() {
     let (mut app, id) = app();

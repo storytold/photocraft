@@ -1,9 +1,13 @@
 use craft::behavior::EditEvent;
-use craft::ui::dialog::{DialogId, DialogResult, StackDialog as _};
-use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, NumberUnit, Param, ParamKind};
-use craft::ui::runtime::env::UnitKind;
+use craft::ui::choice::Checkbox;
+use craft::ui::contract::{Bind, Outcome as _, Props as _, Show as _};
+use craft::ui::dialog::{DialogId, DialogResult, DialogStack, StackDialog};
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, NumberUnit, Param, ParamDialog, ParamKind, ParamResult};
+use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::runtime::requests::PathKind;
-use craft_print::ui::{Destination, Duplex, HostedPrint, PrintAnswer, PrintFinish, PrintMarks, PrintSection, PrintSheet, Printer, Settings, State};
+use craft_print::ui::{
+    Destination, DriverControls, Duplex, HostedPrint, PrintAnswer, PrintFinish, PrintLayout, PrintMarks, PrintSection, PrintSheet, Printer, Settings, State,
+};
 use serde_json::{Map, Value, json};
 
 use crate::PhotocraftApp;
@@ -14,8 +18,21 @@ const COMMAND: &str = "file.print";
 /// Keys of `file.print` that the print panel's `Settings` carries instead of a section row.
 const SETTINGS_KEYS: [&str; 4] = ["printer", "copies", "duplex", "grayscale"];
 
+/// The action the Functions section's Bleed... button files.
+const BLEED_ACTION: &str = "bleed";
+
+/// The Bleed dialog's key. It runs no command: OK writes `bleed` into the Print dialog.
+const BLEED_KEY: &str = "file.print.bleed";
+
+/// The widest bleed the Bleed dialog takes, in inches (76.20 mm, measured).
+const MAX_BLEED_INCHES: f64 = 3.0;
+
 /// Number fields: a remembered whole number (`100`) is still a number field's value.
 const NUMERIC_KEYS: [&str; 4] = ["top", "left", "scale", "bleed"];
+
+/// The printed size rows, in inches: shown from the layout, and a typed one sets `scale` (`sync_print_size`). They are
+/// not `file.print` parameters.
+const PRINT_SIZE_KEYS: [&str; 2] = ["printWidth", "printHeight"];
 
 /// The printers as the print panel lists them: the default printer first, CUPS queue names (which
 /// stand in for spaces with `_`) shown with spaces. Which printer is chosen is `State::poll`'s rule.
@@ -139,25 +156,89 @@ pub fn open_print(app: &mut PhotocraftApp) -> DialogId {
         ("description", FieldValue::Bool(false)),
         ("labels", FieldValue::Bool(false)),
         ("emulsionDown", FieldValue::Bool(false)),
+        ("bleed", FieldValue::Number(0.0)),
         ("output", FieldValue::Text(String::new())),
     ] {
         if !fields.contains(k) {
             fields.set(k, v);
         }
     }
+    let cmyk = app.session.active().is_some_and(|state| state.doc.mode == photocraft_doc::ColorMode::Cmyk);
+    if !cmyk && fields.text("colorHandling") == Some("separations") {
+        fields.set("colorHandling", FieldValue::Text("photocraftManages".into()));
+    }
     write_settings(&mut fields, &state.settings);
-    let sections = sections(&fields);
-    app.framework.dialogs.open(HostedPrint::new(state, fields, sections).json_form(|fields, listing| {
+    let document_profile = app.session.active().map(|state| {
+        let doc = &state.doc;
+        if doc.icc_profile.is_some() {
+            Label::from(crate::panels::chrome_ui::profile_name(doc))
+        } else if doc.mode == photocraft_doc::ColorMode::Lab {
+            Label::from(tl!("Lab Color"))
+        } else {
+            Label::from(tl!(crate::canvas::mode_label(doc)))
+        }
+    });
+    let sections = sections(&fields, document_profile, cmyk);
+    // Properties… opens the printer driver's own settings where craft-print can show them (Windows, #21486).
+    let driver = if craft_print::HAS_DRIVER_SETTINGS_DIALOG { DriverControls::Properties } else { DriverControls::None };
+    // The size the rows open with is the baseline the first edit is told apart from, so a size set before the first
+    // pass (a script's `ui.dialog.set`) sets Scale too.
+    let shown = app.session.active().and_then(|state| sync_print_size(&mut fields, &state.doc, None));
+    let shown_slot = egui::Id::unique(PRINT_SIZE_SHOWN);
+    app.ctx().data_mut(|d| {
+        if let Some(shown) = shown {
+            d.insert_temp(shown_slot, shown);
+        } else {
+            d.remove_temp::<(f64, f64)>(shown_slot);
+        }
+    });
+    app.framework.dialogs.open(HostedPrint::new(state, fields, sections).layout(PrintLayout::Panes).driver(driver).json_form(|fields, listing| {
         if fields.text("paper") == Some("custom") {
             listing.insert("paper".into(), print_params(fields)["paper"].clone());
         }
     }))
 }
 
+/// Properties…: the printer driver's own settings for this job (paper type, print quality, borderless), shown by
+/// `run` (the driver's dialog), opened on the settings chosen before. The settings it returns go into
+/// `printerSettings`, which `file.print` hands the driver; Cancel, or OK with nothing changed, keeps the earlier
+/// ones. A failure, or a spooler busy with another print, shows under the preview.
+pub(super) fn driver_properties(app: &mut PhotocraftApp, run: impl FnOnce(&mut craft_print::Job) -> Result<bool, craft_print::Error>) {
+    let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() else { return };
+    let settings = &dialog.state().settings;
+    let chosen = match &settings.destination {
+        Destination::Printer(name) if !name.is_empty() => Some(name.clone()),
+        _ => None,
+    };
+    let (copies, collate) = (settings.copies, settings.collate);
+    let owner = chosen.clone();
+    let earlier = dialog.fields().text("printerSettings").and_then(|hex| craft_print::rgb::DevMode::from_hex(hex).ok());
+    let outcome = photocraft_engine::print_cmds::try_with_spooler(|| {
+        // No printer chosen prints to the default one: its settings are the ones to show.
+        let printer = chosen.or_else(|| craft_print::rgb::default_printer().ok().flatten());
+        let driver_settings = printer.clone().zip(earlier).map(|(name, dev_mode)| craft_print::DriverSettings::new(name, dev_mode));
+        let mut job = craft_print::Job { printer, copies, collate, driver_settings, ..craft_print::Job::default() };
+        run(&mut job).map(|changed| changed.then_some(job.driver_settings).flatten())
+    });
+    let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() else { return };
+    match outcome {
+        Some(Ok(Some(chosen))) => {
+            dialog.fields_mut().set("printerSettings", FieldValue::Text(chosen.dev_mode().to_hex()));
+            if let Some(owner) = owner {
+                dialog.fields_mut().set("printer", FieldValue::Text(owner));
+            }
+            dialog.set_message(None);
+        }
+        Some(Ok(None)) => dialog.set_message(None),
+        Some(Err(e)) => dialog.set_message(Some(Label::from(e.to_string()))),
+        None => dialog.set_message(Some(Label::from(photocraft_engine::print_cmds::SPOOLER_BUSY))),
+    }
+}
+
 /// The dialog's sections under the printer panel, as rows over today's `file.print` keys.
 /// Lengths are shown in the unit `file.print` keeps them in: positions in inches, the custom paper
 /// in points.
-pub(super) fn sections(fields: &DialogFields) -> Vec<PrintSection> {
+fn sections(fields: &DialogFields, document_profile: Option<Label>, cmyk: bool) -> Vec<PrintSection> {
     let choice = |options: &[(&str, &'static str)], default: &str| {
         ParamKind::choice(options.iter().map(|(k, l)| ((*k).to_string(), (*l).into())).collect(), Some(default.to_string()))
     };
@@ -210,48 +291,36 @@ pub(super) fn sections(fields: &DialogFields) -> Vec<PrintSection> {
     let position = |key: &str, label: &'static str| {
         Param::number_in_units(key, label, 0.0, 0.1, 2, "units", lengths(1.0)).bounds(Some(-limit), Some(limit)).enabled_when("center", FieldValue::Bool(false))
     };
-    let on = |key: &str| (key.to_string(), FieldValue::Text("photocraftManages".into()));
-    let (on_key, on_value) = on("colorHandling");
+    let printer_manages = "printerManages";
+    let photocraft_manages = "photocraftManages";
+    let separations = "separations";
+    let managed = |row: Param| row.visible_when_in("colorHandling", [printer_manages, photocraft_manages, separations]);
+    let warning = |key, text: Label| Param::read_only_text(key, text.clone(), text).full_width();
+    let has_document = document_profile.is_some();
     let mark = |key: &str, label: &'static str| Param::new(key, label, ParamKind::bool(false));
+    // The printed size, kept in inches, follows Scale; Scale to Fit Media decides it.
+    let size = |key: &str, label: &'static str| {
+        Param::number_in_units(key, label, 1.0, 0.1, 2, "units", lengths(1.0))
+            .bounds(Some(0.01 / 2.54), Some(3000.0))
+            .enabled_when("scaleToFit", FieldValue::Bool(false))
+    };
 
     vec![
+        // Printer Setup holds the paper, under the printer it is printed on.
         PrintSection::new(
-            tl!("Color Management"),
+            tl!("Paper"),
             vec![
-                Param::new(
-                    "colorHandling",
-                    tl!("Color Management"),
-                    choice(
-                        &[
-                            ("printerManages", tl!("Printer Manages Colors")),
-                            ("photocraftManages", tl!("PhotoCraft Manages Colors")),
-                            ("noColorManagement", tl!("No Color Management")),
-                        ],
-                        "printerManages",
-                    ),
-                ),
-                Param::new("printerProfile", tl!("Profile"), ParamKind::choice(profiles, Some("coated-cmyk".into())))
-                    .visible_when(on_key.clone(), on_value.clone()),
-                Param::new(
-                    "intent",
-                    tl!("Mode"),
-                    choice(
-                        &[
-                            ("perceptual", tl!("Perceptual")),
-                            ("relative", tl!("Relative Colorimetric")),
-                            ("saturation", tl!("Saturation")),
-                            ("absolute", tl!("Absolute Colorimetric")),
-                        ],
-                        "relative",
-                    ),
-                )
-                .visible_when(on_key.clone(), on_value.clone()),
-                Param::new("bpc", tl!("Black Point Compensation"), ParamKind::bool(true)).visible_when(on_key, on_value),
+                Param::new("paper", tl!("Paper"), ParamKind::choice(papers, Some("letter".into()))),
+                pt("paperWidth", tl!("Paper Width")),
+                pt("paperHeight", tl!("Paper Height")),
             ],
-        ),
+        )
+        .in_printer_setup(),
+        // Two columns: the size (Scale, Width, Height) beside the position (Top, Left, Center).
         PrintSection::new(
             tl!("Position and Size"),
             vec![
+                Param::new("orientation", tl!("Orientation"), choice(&[("portrait", tl!("Portrait")), ("landscape", tl!("Landscape"))], "portrait")),
                 // The reference application's order (#14136); Centimeters stays the default.
                 Param::new(
                     "units",
@@ -260,37 +329,96 @@ pub(super) fn sections(fields: &DialogFields) -> Vec<PrintSection> {
                         &[("in", tl!("Inches")), ("cm", tl!("Centimeters")), ("mm", tl!("Millimeters")), ("pt", tl!("Points")), ("pica", tl!("Picas"))],
                         "cm",
                     ),
-                ),
-                Param::new("paper", tl!("Paper"), ParamKind::choice(papers, Some("letter".into()))),
-                pt("paperWidth", tl!("Paper Width")),
-                pt("paperHeight", tl!("Paper Height")),
-                Param::new("orientation", tl!("Orientation"), choice(&[("portrait", tl!("Portrait")), ("landscape", tl!("Landscape"))], "portrait")),
-                Param::new("center", tl!("Center"), ParamKind::bool(true)),
-                // Shown while Center owns them, so choosing manual placement cannot resize the dialog.
-                position("top", tl!("Top")),
-                position("left", tl!("Left")),
-                Param::new("scaleToFit", tl!("Scale to Fit Media"), ParamKind::bool(false)),
-                Param::new("scale", tl!("Scale (%)"), ParamKind::number(Some(1.0), Some(1000.0), 100.0, 1.0, 2))
+                )
+                .beside(),
+                Param::new("scale", tl!("Scale (%)"), ParamKind::number(Some(0.01), Some(1500.0), 100.0, 1.0, 2))
                     .enabled_when("scaleToFit", FieldValue::Bool(false)),
+                // Shown while Center owns them, so choosing manual placement cannot resize the dialog.
+                position("top", tl!("Top")).beside(),
+                size("printWidth", tl!("Width")),
+                position("left", tl!("Left")).beside(),
+                size("printHeight", tl!("Height")),
+                Param::new("center", tl!("Center"), ParamKind::bool(true)).beside(),
+                Param::new("scaleToFit", tl!("Scale to Fit Media"), ParamKind::bool(false)),
             ],
         ),
+        PrintSection::new(
+            tl!("Color Management"),
+            vec![
+                warning("enablePrinterColorManagement", tl!("Remember to enable the printer's color management in the print settings dialog box.").into())
+                    .visible_when("colorHandling", printer_manages),
+                warning("disablePrinterColorManagement", tl!("Remember to disable the printer's color management in the print settings dialog box.").into())
+                    .visible_when_in("colorHandling", [photocraft_manages, separations]),
+                managed(Param::read_only_text("documentProfile", tl!("Document Profile"), document_profile.unwrap_or_default()).shown(has_document)),
+                Param::new(
+                    "colorHandling",
+                    tl!("Color Handling"),
+                    choice(
+                        &[
+                            (printer_manages, tl!("Printer Manages Colors")),
+                            (photocraft_manages, tl!("PhotoCraft Manages Colors")),
+                            (separations, tl!("Separations")),
+                            ("noColorManagement", tl!("No Color Management")),
+                        ],
+                        printer_manages,
+                    ),
+                )
+                .disabled_options((!cmyk).then_some(separations)),
+                managed(
+                    Param::new("printerProfile", tl!("Printer Profile"), ParamKind::choice(profiles, Some("coated-cmyk".into())))
+                        .enabled_when("colorHandling", photocraft_manages),
+                ),
+                managed(
+                    Param::new(
+                        "intent",
+                        tl!("Rendering Intent"),
+                        choice(
+                            &[
+                                ("perceptual", tl!("Perceptual")),
+                                ("relative", tl!("Relative Colorimetric")),
+                                ("saturation", tl!("Saturation")),
+                                ("absolute", tl!("Absolute Colorimetric")),
+                            ],
+                            "relative",
+                        ),
+                    )
+                    .enabled_when("colorHandling", photocraft_manages),
+                ),
+                // Printer-managed color and separations display an unchecked box without changing the saved BPC.
+                Param::custom("printerManagedBpc", Label::Empty, |ui, _, _| {
+                    Checkbox::new(Bind::given(false)).label(tl!("Black Point Compensation")).enabled(false).show(ui).response().clone()
+                })
+                .full_width()
+                .disabled()
+                .visible_when_in("colorHandling", [printer_manages, separations]),
+                Param::new("bpc", tl!("Black Point Compensation"), ParamKind::bool(true)).visible_when("colorHandling", photocraft_manages),
+            ],
+        )
+        .folded(true),
+        // Two columns: the crop and registration marks beside the description and the labels.
         PrintSection::new(
             tl!("Printing Marks"),
             vec![
                 mark("cornerCropMarks", tl!("Corner Crop Marks")),
+                mark("description", tl!("Description")).beside(),
                 mark("centerCropMarks", tl!("Center Crop Marks")),
+                mark("labels", tl!("Labels")).beside(),
                 mark("registrationMarks", tl!("Registration Marks")),
-                mark("description", tl!("Description")),
-                mark("labels", tl!("Labels")),
             ],
-        ),
-        PrintSection::new(tl!("Functions"), vec![mark("emulsionDown", tl!("Emulsion Down"))]),
+        )
+        .folded(false),
+        PrintSection::new(tl!("Functions"), vec![mark("emulsionDown", tl!("Emulsion Down"))]).folded(false).button(BLEED_ACTION, tl!("Bleed..."), true),
         PrintSection::new(
             tl!("Save as PDF"),
             vec![Param::new("output", tl!("Save as PDF"), ParamKind::text("")).hint(tl!("(print to the printer)")).browse(PathKind::SaveFile)],
-        ),
+        )
+        .folded(false),
     ]
 }
+
+#[cfg(test)]
+#[path = "../../../tests/it/print_color_section_layout.rs"]
+mod print_color_section_layout;
 
 /// The system's printers, as the engine lists them without waiting: the driver list where the
 /// driver API answers (Windows), else the spooler's.
@@ -454,7 +582,15 @@ fn build_sheet(ctx: &egui::Context, doc: &photocraft_doc::Document, revision: u6
     let image = egui::Rect::from_min_size(egui::pos2(shown_x as f32, (ph - y - h) as f32), egui::vec2(w as f32, h as f32));
     let fits = x >= 0.0 && y >= 0.0 && x + w <= pw && y + h <= ph;
     let note = if fits { "" } else { "  ·  larger than the paper" };
-    let readout = format!("Scale {:.1}%  ·  {:.2} × {:.2} in{note}", l.scale * 100.0, w / 72.0, h / 72.0);
+    // The size in the Units the rows show, as points per unit.
+    let (per_unit, unit) = match fields.text("units") {
+        Some("cm") => (72.0 / 2.54, "cm"),
+        Some("mm") => (72.0 / 25.4, "mm"),
+        Some("pt") => (1.0, "pt"),
+        Some("pica") => (12.0, "pica"),
+        _ => (72.0, "in"),
+    };
+    let readout = format!("Scale {:.1}%  ·  {:.2} × {:.2} {unit}{note}", l.scale * 100.0, w / per_unit, h / per_unit);
     let mut marks = PrintMarks::default();
     marks.corner_crop = l.marks.corner_crop;
     marks.center_crop = l.marks.center_crop;
@@ -471,6 +607,7 @@ fn build_sheet(ctx: &egui::Context, doc: &photocraft_doc::Document, revision: u6
 /// The sheet is rebuilt only when the fields' parameters or the document's revision differ from
 /// the last sheet's; the open dialog gets it every pass.
 pub(super) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    take_bleed(app);
     match app.framework.dialogs.take::<HostedPrint>() {
         Some(DialogResult::Ok(answer)) => return finish(app, answer),
         Some(DialogResult::Cancel) => return,
@@ -480,11 +617,31 @@ pub(super) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() else { return };
     let refresh = dialog.take_refresh();
+    let properties = dialog.take_settings_clicked();
+    // Driver settings belong to the printer they were chosen for, the `printer` field (kept in step with the panel
+    // here): another printer starts from its own, the same printer chosen again (`ui.dialog.set`) keeps them.
+    if let Some(chosen) = dialog.take_printer_chosen() {
+        let name = match chosen {
+            Destination::Printer(name) => name,
+            _ => String::new(),
+        };
+        if dialog.fields().text("printer") != Some(name.as_str()) {
+            dialog.fields_mut().remove("printerSettings");
+            dialog.fields_mut().set("printer", FieldValue::Text(name));
+        }
+    }
+    let bleed = dialog.take_action().as_deref() == Some(BLEED_ACTION);
     let moves = dialog.take_moves();
     let browse = dialog.requests_mut().take_path();
     let mut fields = dialog.fields_mut().clone();
     if refresh {
         refresh_printers(app, ctx);
+    }
+    if bleed {
+        open_bleed(app);
+    }
+    if properties {
+        driver_properties(app, |job| craft_print::driver_settings_dialog(job, None));
     }
     let Some((doc, revision)) = app.session.active().map(|d| (d.doc.clone(), d.revision)) else { return };
     let mut moved = false;
@@ -498,17 +655,31 @@ pub(super) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
             moved |= drag_print_position(&mut fields, position, &l);
         }
     }
+    let shown_slot = egui::Id::unique(PRINT_SIZE_SHOWN);
+    let shown = ctx.data(|d| d.get_temp::<(f64, f64)>(shown_slot));
+    let resized = sync_print_size(&mut fields, &doc, shown);
+    if let Some(now) = resized {
+        ctx.data_mut(|d| d.insert_temp(shown_slot, now));
+    }
     let Some(dialog) = app.framework.dialogs.get_mut::<HostedPrint>() else { return };
+    let mut changed: Vec<&str> = Vec::new();
     if moved {
-        for key in ["center", "left", "top"] {
-            if let Some(v) = fields.get(key) {
-                dialog.fields_mut().set(key, v.clone());
-            }
+        changed.extend(["center", "left", "top"]);
+    }
+    if resized.is_some() {
+        changed.extend(["scale", "printWidth", "printHeight"]);
+    }
+    for key in changed {
+        if let Some(v) = fields.get(key)
+            && dialog.fields().get(key) != Some(v)
+        {
+            dialog.fields_mut().set(key, v.clone());
         }
     }
     // The last sheet built, with the parameters and revision it was built from. Every pass hands the open dialog the
     // sheet: a dialog opened again over the same settings starts without one and shows nothing until it has it.
-    let key = format!("{}|{}|{revision}", print_params(&fields), doc.id.0);
+    // The readout follows Units, which is no print parameter.
+    let key = format!("{}|{}|{}|{revision}", print_params(&fields), fields.text("units").unwrap_or_default(), doc.id.0);
     let slot = egui::Id::unique("print-sheet");
     let cached = ctx.data(|d| d.get_temp::<(String, PrintSheet)>(slot)).filter(|(built, _)| *built == key).map(|(_, sheet)| sheet);
     let sheet = cached.or_else(|| {
@@ -526,6 +697,137 @@ pub(super) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
 }
 
+/// The Bleed dialog over the Print dialog: a Width field in Inches, Millimeters or Points (Millimeters first shown), its
+/// value kept in inches. Its own type, so its answer comes to Print (`take_bleed`) and not to the command forms' runner.
+struct BleedDialog(HostedParamDialog);
+
+impl StackDialog for BleedDialog {
+    type Result = ParamResult;
+
+    fn id(&self) -> DialogId {
+        StackDialog::id(&self.0)
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui, stack: &DialogStack) -> Option<DialogResult<ParamResult>> {
+        StackDialog::show(&mut self.0, ui, stack)
+    }
+
+    fn key(&self) -> Option<&str> {
+        StackDialog::key(&self.0)
+    }
+
+    fn confirm(&mut self, ctx: &egui::Context) -> Option<ParamResult> {
+        StackDialog::confirm(&mut self.0, ctx)
+    }
+
+    fn json_fields(&self) -> Option<Value> {
+        StackDialog::json_fields(&self.0)
+    }
+
+    fn set_json_field(&mut self, ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
+        StackDialog::set_json_field(&mut self.0, ctx, field, value)
+    }
+
+    fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, Value)]) -> Result<(), String> {
+        StackDialog::set_json_fields(&mut self.0, ctx, fields)
+    }
+
+    fn cancelled(&mut self, ctx: &egui::Context) {
+        StackDialog::cancelled(&mut self.0, ctx);
+    }
+}
+
+/// Bleed...: opens the Bleed dialog on the Print dialog's bleed.
+fn open_bleed(app: &mut PhotocraftApp) -> Option<DialogId> {
+    let bleed = app.framework.dialogs.get::<HostedPrint>()?.fields().number("bleed").unwrap_or(0.0);
+    let units = vec![
+        NumberUnit::new("in", UnitKind::Inches, tl!("Inches"), 1.0),
+        NumberUnit::new("mm", UnitKind::Millimetres, tl!("Millimeters"), 1.0 / 25.4),
+        NumberUnit::new("pt", UnitKind::Points, tl!("Points"), 1.0 / 72.0),
+    ];
+    let width = Param::number_with_units("width", tl!("Width"), 0.0, 0.01, 2, units).bounds(Some(0.0), Some(MAX_BLEED_INCHES)).default_unit("mm");
+    let rows = vec![width];
+    let dialog = HostedParamDialog::new(app.ctx(), BLEED_KEY, DialogFields::from_pairs([("width", bleed)]), move |fields| {
+        ParamDialog::new(BLEED_KEY, tl!("Bleed"), rows.clone()).values(Bind::bound(fields))
+    });
+    Some(app.framework.dialogs.open(BleedDialog(dialog)))
+}
+
+/// Answers the Bleed dialog: a clamped value shows its range alert, OK sets the Print dialog's `bleed` (inches) unless
+/// the engine refuses the layout it gives, Cancel keeps it.
+fn take_bleed(app: &mut PhotocraftApp) {
+    if let Some(alert) = app.framework.dialogs.get_mut::<BleedDialog>().and_then(|dialog| dialog.0.take_range_alert()) {
+        crate::dialogs::alerts::show(app, alert);
+    }
+    let Some(DialogResult::Ok(result)) = app.framework.dialogs.take::<BleedDialog>() else { return };
+    let Some(width) = result.fields.number("width") else { return };
+    let Some(print) = app.framework.dialogs.get::<HostedPrint>() else { return };
+    let mut fields = print.fields().clone();
+    fields.set("bleed", FieldValue::Number(width.clamp(0.0, MAX_BLEED_INCHES)));
+    // A bleed that leaves no image inside the trim is the engine's to refuse: the alert names the widest one it takes,
+    // in the unit the Bleed dialog shows, and the bleed stays.
+    let refused = app.session.active().and_then(|state| photocraft_engine::print_cmds::layout(&state.doc, &print_params(&fields), COMMAND).err());
+    match refused {
+        Some(_) => {
+            let (factor, unit) = bleed_unit(result.fields.text("width.unit"));
+            let widest = app.session.active().and_then(|state| widest_bleed(&state.doc, &fields, factor));
+            crate::dialogs::alerts::alert(app, bleed_refusal(widest, &unit));
+        }
+        None => {
+            if let (Some(print), Some(bleed)) = (app.framework.dialogs.get_mut::<HostedPrint>(), fields.get("bleed")) {
+                print.fields_mut().set("bleed", bleed.clone());
+            }
+        }
+    }
+}
+
+/// The Bleed dialog's units as (id, base per shown unit, name): the dialog stores `shown * factor` inches.
+fn bleed_unit(unit: Option<&str>) -> (f64, String) {
+    match unit {
+        Some("in") => (1.0, tl!("in").to_string()),
+        Some("pt") => (1.0 / 72.0, tl!("pt").to_string()),
+        _ => (1.0 / 25.4, tl!("mm").to_string()),
+    }
+}
+
+/// The widest bleed `fields` lays out with, as a width of two decimals in a unit that is `factor` inches. It starts
+/// from the engine's limit (a bleed under half the printed image's shorter side) and steps down one displayed
+/// increment while the engine's own layout refuses the width as the dialog stores it, so typing the result is taken.
+/// `None` when the layout fails without any bleed, so the bleed is not what it refuses.
+fn widest_bleed(doc: &photocraft_doc::Document, fields: &DialogFields, factor: f64) -> Option<f64> {
+    let mut fields = fields.clone();
+    let mut fits = |hundredths: f64| {
+        fields.set("bleed", FieldValue::Number(hundredths / 100.0 * factor));
+        photocraft_engine::print_cmds::layout(doc, &print_params(&fields), COMMAND)
+    };
+    let layout = fits(0.0).ok()?;
+    let half_side = layout.rect.2.min(layout.rect.3) / 72.0 / 2.0;
+    let mut hundredths = ((half_side / factor * 100.0).ceil() - 1.0).max(0.0);
+    while hundredths > 0.0 && fits(hundredths).is_err() {
+        hundredths -= 1.0;
+    }
+    Some(hundredths / 100.0)
+}
+
+/// The alert for a bleed the engine refuses, in the Bleed dialog's own unit (`unit`, its Width's unit id: Millimeters
+/// when it names none) and not the engine's inches. The limit is the widest width of two decimals the engine takes, and a print that takes none says to enter 0.
+fn bleed_refusal(widest: Option<f64>, unit: &str) -> String {
+    let Some(widest) = widest else { return tl!("This bleed does not fit the print layout.").to_string() };
+    // Not even the narrowest width fits: zero is the one the engine takes, and "0.00 or less" would read as a width
+    // to type.
+    if widest <= 0.0 {
+        return crate::i18n::fmt(tl!("Any bleed leaves no image inside the trim at this print size. Enter 0 {unit} for no bleed."), &[("unit", unit)]);
+    }
+    crate::i18n::fmt(
+        tl!("A bleed this wide leaves no image inside the trim. Use a width of {limit} {unit} or less."),
+        &[("limit", &format!("{widest:.2}")), ("unit", unit)],
+    )
+}
+
+#[cfg(test)]
+#[path = "../../../tests/it/print_bleed_button.rs"]
+mod print_bleed_button;
+
 /// Files the dialog's answer: Print runs `file.print`, Done keeps the settings without printing.
 /// The panel's printer, copies, two-sided mode and grayscale go into the parameters.
 fn finish(app: &mut PhotocraftApp, answer: PrintAnswer) {
@@ -542,12 +844,57 @@ fn finish(app: &mut PhotocraftApp, answer: PrintAnswer) {
     }
 }
 
+/// Where `take` keeps the printed size it last showed, in inches, so a typed Width or Height tells itself apart from a
+/// size that followed Scale.
+const PRINT_SIZE_SHOWN: &str = "print-size-shown";
+
+/// Keeps Width and Height (`PRINT_SIZE_KEYS`, inches) and Scale linked. `shown` is the size the rows showed last: a row
+/// that differs from it was typed, and Scale is set so the printed size has that width or height, the other side
+/// following. The rows then show the printed size: `doc` at Scale, or the engine's fitted size under Scale to Fit
+/// Media. Returns the size now shown, or `None` under Scale to Fit Media when the fields describe no layout.
+fn sync_print_size(fields: &mut DialogFields, doc: &photocraft_doc::Document, shown: Option<(f64, f64)>) -> Option<(f64, f64)> {
+    let lays_out = |fields: &DialogFields| photocraft_engine::print_cmds::layout(doc, &print_params(fields), COMMAND);
+    if fields.bool("scaleToFit") == Some(true) {
+        let l = lays_out(fields).ok()?;
+        let (width, height) = (l.rect.2 / 72.0, l.rect.3 / 72.0);
+        fields.set("printWidth", FieldValue::Number(width));
+        fields.set("printHeight", FieldValue::Number(height));
+        return Some((width, height));
+    }
+    // The printed size at 100 %, as the engine lays it out: the document at its resolution.
+    let dpi = f64::from(doc.resolution_dpi.max(1.0));
+    let (natural_width, natural_height) = (f64::from(doc.size.width) / dpi, f64::from(doc.size.height) / dpi);
+    let typed = |key: &str, last: f64| fields.number(key).filter(|value| (value - last).abs() > 1e-9);
+    if let Some((last_width, last_height)) = shown {
+        let factor = typed("printWidth", last_width).map(|w| w / natural_width).or_else(|| typed("printHeight", last_height).map(|h| h / natural_height));
+        if let Some(factor) = factor.filter(|f| f.is_finite() && *f > 0.0) {
+            let worked = lays_out(fields).is_ok();
+            let before = fields.get("scale").cloned();
+            fields.set("scale", FieldValue::Number((factor * 100.0).clamp(0.01, 1500.0)));
+            // A typed size that breaks a layout that worked (crop marks with a bleed wider than the printed image) is
+            // refused: Scale goes back. One that mends a failing layout, or leaves it failing for another reason, stays.
+            if worked
+                && lays_out(fields).is_err()
+                && let Some(before) = before
+            {
+                fields.set("scale", before);
+            }
+        }
+    }
+    // The rows always show the size Scale prints at, so they never claim a size `file.print` would not use.
+    let scale = fields.number("scale").filter(|s| *s > 0.0).unwrap_or(100.0) / 100.0;
+    let (width, height) = (natural_width * scale, natural_height * scale);
+    fields.set("printWidth", FieldValue::Number(width));
+    fields.set("printHeight", FieldValue::Number(height));
+    Some((width, height))
+}
+
 /// `file.print`'s params from the dialog's fields: a custom paper goes back to `[w, h]` in points,
-/// a named paper stays a name; the custom size rows themselves are not parameters.
+/// a named paper stays a name; the custom size rows and the printed size rows themselves are not parameters.
 pub(super) fn print_params(f: &DialogFields) -> Value {
     let mut p = Map::new();
     for (k, v) in f.iter() {
-        if matches!(k, "paperWidth" | "paperHeight") {
+        if matches!(k, "paperWidth" | "paperHeight") || PRINT_SIZE_KEYS.contains(&k) {
             continue;
         }
         if let Ok(v) = serde_json::to_value(v) {
@@ -567,10 +914,22 @@ pub(super) fn print_params(f: &DialogFields) -> Value {
     Value::Object(p)
 }
 
+/// The label's text with Labels on: the title of the document being printed (the active one), as its tab shows it at
+/// its view's zoom (#14142). `None` with Labels off or without a view; `file.print` then names the document itself.
+pub(super) fn label_title(app: &PhotocraftApp, labels: bool) -> Option<String> {
+    let i = app.session.active_index().filter(|_| labels)?;
+    let view = app.ui.views.get(i)?;
+    Some(crate::canvas::tabs::tab_title_at(app, i, view.zoom * 100.0))
+}
+
 /// Submits the dialog parameters to `file.print`, propagating command errors unchanged.
 /// Updates the status for completed results only; pending jobs report completion later.
 pub(super) fn print_confirm(app: &mut PhotocraftApp, f: &DialogFields) -> Result<Value, String> {
-    let r = app.run("file.print", print_params(f))?;
+    let mut params = print_params(f);
+    if let Some(title) = label_title(app, f.bool("labels") == Some(true)) {
+        params["labelText"] = json!(title);
+    }
+    let r = app.run("file.print", params)?;
     if r["pending"] != json!(true) {
         print_status(app, &r);
     }

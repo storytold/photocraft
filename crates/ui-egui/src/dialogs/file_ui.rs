@@ -43,21 +43,29 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &V
         return None;
     }
     Some(match id {
-        "file.export.saveForWebLegacy" => Ok(opened(open_web(app)?)),
+        "file.export.saveForWebLegacy" => match app.session.precheck(id, params) {
+            Ok(()) => Ok(opened(open_web(app)?)),
+            Err(error) => Err(error.to_string()),
+        },
         "file.print" => {
             app.session.active()?;
             Ok(opened(open_print(app)))
         }
-        "file.printOneCopy" if photocraft_engine::print_cmds::last_print(&app.session).is_none() => {
-            app.session.active()?;
-            Ok(opened(open_print(app)))
+        "file.printOneCopy" => {
+            let Some(settings) = photocraft_engine::print_cmds::last_print(&app.session) else {
+                app.session.active()?;
+                return Some(Ok(opened(open_print(app))));
+            };
+            let title = print::label_title(app, settings["labels"].as_bool().unwrap_or(false))?;
+            app.run(id, json!({"labelText": title}))
         }
         "file.export.exportPreferences" => return crate::prefs_ui::invoke(app, ctx, "edit.preferences.export", &json!({})),
         "file.automate.contactSheetII" => Ok(opened(crate::dialogs::file_forms::open_contact_sheet(app))),
         "file.automate.createDroplet" => crate::dialogs::file_forms::open_create_droplet(app).map(opened),
         "file.scripts.statistics" => Ok(opened(crate::stack_dialog::open_statistics(app))),
         "file.scripts.browse" => {
-            return Some(app.pick_file_bytes_filtered(SCRIPT_EXTENSIONS, |app, name, bytes| {
+            // The reference picker is titled "Load", its one filter named for scripts (#13846).
+            return Some(app.pick_file_bytes_titled(SCRIPT_EXTENSIONS, Some(tl!("Load")), Some(tl!("Script Files")), |app, name, bytes| {
                 let r = app.run("file.scripts.browse", json!({"name": name, "script": String::from_utf8_lossy(&bytes)}));
                 if r.is_ok() {
                     let template = "Ran script {name}";
@@ -92,7 +100,16 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 mod tests;
 
 #[cfg(test)]
+mod web_slice_name_tests;
+
+#[cfg(test)]
 mod custom_paper_tests;
+
+#[cfg(test)]
+mod print_label_title_tests;
+
+#[cfg(test)]
+mod print_driver_properties_tests;
 
 #[cfg(test)]
 mod print_units_tests;
@@ -102,6 +119,10 @@ mod contact_sheet_subfolders_tests;
 
 #[cfg(test)]
 mod droplet_play_options_tests;
+
+#[cfg(test)]
+#[path = "droplet_save_in_tests.rs"]
+mod droplet_save_in_tests;
 
 #[cfg(test)]
 mod web_playback_tests {

@@ -343,13 +343,14 @@ fn double_click_from_move_tool_restores_move_tool_on_commit_and_cancel() {
     assert_eq!(app.ui.tool, crate::state::Tool::Brush, "switching tools keeps the chosen tool");
     assert_eq!(app.ui.text_edit_return_tool, None);
 
-    // Layers-thumbnail edit stays on Type tool (matches Photoshop)
+    // Editing from a Layers thumbnail returns to the tool used before the edit as well.
     app.ui.tool = crate::state::Tool::Move;
     edit_active(&mut app, &ctx).unwrap();
     assert_eq!(app.ui.tool, crate::state::Tool::Type);
-    assert_eq!(app.ui.text_edit_return_tool, None);
+    assert_eq!(app.ui.text_edit_return_tool, Some(crate::state::Tool::Move));
     commit(&mut app);
-    assert_eq!(app.ui.tool, crate::state::Tool::Type, "Layers-thumbnail edit stays on Type tool");
+    assert_eq!(app.ui.tool, crate::state::Tool::Move, "Layers-thumbnail edit restores the Move tool");
+    assert_eq!(app.ui.text_edit_return_tool, None);
 }
 
 /// On an aligned closed path, text reaches negative text coordinates and every cluster still
@@ -385,6 +386,8 @@ fn a_crlf_paste_counts_and_places_the_caret_as_stored() {
     let added = LayerHost::new(&mut app, layer).replace(0..0, "A\r\nB\rC", craft::text::ui::editor::EditKind::Pasted);
     // A new layer holds its placeholder after the insertion point.
     assert!(layer_text(&app).starts_with("A\nB\nC"), "{:?}", layer_text(&app));
-    assert_eq!(added, Some(5), "five characters were stored");
+    let added = added.expect("the paste is taken");
+    assert_eq!(added.range, 0..5, "five characters were stored");
+    assert_eq!(added.selection.caret, 5, "the caret goes after them");
     assert_eq!(app.ui.text_edit.as_ref().expect("editing").caret, 5, "the caret ends after the C");
 }

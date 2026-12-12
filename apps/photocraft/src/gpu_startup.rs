@@ -13,9 +13,10 @@
 //!
 //! The choice that worked is remembered in `performance.gpuBackend` (Preferences › Performance,
 //! where it can be reset). With `auto`, Intel and Qualcomm (Windows on ARM) adapters on Windows
-//! use DX12, and when DXGI lists an Intel adapter the instance leaves Vulkan out, so the first
-//! start doesn't load the Intel Vulkan driver either. `WGPU_BACKEND` still overrides everything,
-//! and `--safe-gpu` forces the CPU path for one launch.
+//! use DX12. A complete DXGI scan without Intel skips the temporary DX12 probe; finding Intel
+//! or a scan error retains wgpu's capability-filtered probe. When that probe lists Intel, the
+//! instance leaves Vulkan out, so the first start doesn't load the Intel Vulkan driver either.
+//! `WGPU_BACKEND` still overrides everything, and `--safe-gpu` forces the CPU path for one launch.
 //!
 //! "CPU" composites on the CPU and draws the window with a software adapter where the platform
 //! has one (WARP on Windows, llvmpipe over GL elsewhere). On Linux a GL adapter that can't present
@@ -220,9 +221,66 @@ pub fn windows_auto_backends(plan: &Plan, os: Os, dx12_vendors: impl FnOnce() ->
     (auto && dx12_vendors().contains(&INTEL)).then_some(wgpu::Backends::DX12 | wgpu::Backends::GL)
 }
 
-/// The PCI vendor ids of the DX12 adapters, from a DX12-only instance (DXGI, no Vulkan driver)
-/// with `desc`'s flags and backend options (the shader compiler from [`dx12_compiler`]).
+/// Vendor evidence for [`windows_auto_backends`], which only needs to know whether Intel is
+/// present. A complete DXGI scan without Intel can skip the expensive D3D12 capability probe.
+/// When Intel is present or the scan fails, keep wgpu's filtering (including legacy Intel GPUs)
+/// and the original compiler/flags: raw DXGI presence does not imply a usable DX12 adapter.
 fn dx12_vendors(desc: &wgpu::InstanceDescriptor) -> Vec<u32> {
+    #[cfg(windows)]
+    {
+        dx12_vendors_after_scan(dxgi_has_intel(), || wgpu_dx12_vendors(desc))
+    }
+    #[cfg(not(windows))]
+    {
+        wgpu_dx12_vendors(desc)
+    }
+}
+
+/// Skip `probe` only when the DXGI scan successfully rules Intel out.
+///
+/// The empty result is evidence that Intel is absent, not a complete adapter list. Intel or
+/// an inconclusive scan calls `probe` exactly once and returns its capability-filtered list
+/// unchanged, so legacy Intel adapters keep the original backend decision.
+#[cfg(any(windows, test))]
+fn dx12_vendors_after_scan<E>(intel: Result<bool, E>, probe: impl FnOnce() -> Vec<u32>) -> Vec<u32> {
+    match intel {
+        Ok(false) => Vec::new(),
+        Ok(true) | Err(_) => probe(),
+    }
+}
+
+/// Read vendor IDs until Intel is found, the first error occurs, or the scan completes.
+///
+/// `Ok(false)` requires successful exhaustion, including an empty scan. `Ok(true)` and `Err`
+/// both retain the original probe, so neither needs to inspect later adapters. Errors after
+/// earlier non-Intel entries must not become a partial list that re-enables Vulkan.
+#[cfg(any(windows, test))]
+fn has_intel_vendor<E>(vendors: impl IntoIterator<Item = Result<u32, E>>) -> Result<bool, E> {
+    for vendor in vendors {
+        if vendor? == INTEL {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Query DXGI vendor IDs without creating a D3D12 device or loading a Vulkan driver.
+///
+/// Factory, enumeration and descriptor failures propagate to the original wgpu probe. The
+/// winsafe iterator treats only `DXGI_ERROR_NOT_FOUND` as successful end-of-enumeration; its
+/// other failures remain errors. COM handles are released when the scan returns.
+#[cfg(windows)]
+fn dxgi_has_intel() -> Result<bool, winsafe::co::HRESULT> {
+    use winsafe::prelude::{dxgi_IDXGIAdapter1, dxgi_IDXGIFactory1};
+    let factory = winsafe::CreateDXGIFactory1()?;
+    has_intel_vendor(factory.EnumAdapters1().map(|adapter| Ok(adapter?.GetDesc1()?.VendorId)))
+}
+
+/// Run the original capability-filtered DX12 probe with the caller's flags and compiler.
+///
+/// Raw DXGI presence does not prove that wgpu can use an adapter (e.g. legacy Intel Haswell).
+/// This fallback preserves that filtering and never creates a Vulkan instance.
+fn wgpu_dx12_vendors(desc: &wgpu::InstanceDescriptor) -> Vec<u32> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::DX12,
         flags: desc.flags,
@@ -529,6 +587,122 @@ impl Sentinel {
         }
         let _ = std::fs::remove_file(&self.path);
     }
+}
+
+/// This start ended without new evidence of a driver crash (a returned error outside graphics, or
+/// a termination signal): release its marker. The marker a crashed previous start left (`previous`)
+/// is put back, so the next start still steps past that backend; otherwise the marker is cleared.
+pub fn release_without_crash(sentinel: &SharedSentinel, previous: Option<&Marker>) {
+    // Held until the marker is written, so a termination signal meanwhile waits for it.
+    let mut held = sentinel.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(mut s) = held.take() else {
+        return;
+    };
+    match previous {
+        // Dropping the sentinel releases the lock and leaves the marker.
+        Some(marker) => {
+            if let Err(error) = s.write(marker.clone()) {
+                log::warn!("couldn't restore previous GPU startup marker: {error}");
+            }
+        }
+        None => s.finish(),
+    }
+}
+
+/// Signals that end the process on purpose: `kill`, `systemctl stop`, logout and shutdown send
+/// SIGTERM, Ctrl+C SIGINT, a closed terminal SIGHUP.
+#[cfg(target_os = "linux")]
+const TERMINATION: [async_signal::Signal; 3] = [async_signal::Signal::Term, async_signal::Signal::Int, async_signal::Signal::Hup];
+
+/// A termination signal is not a driver crash (#12401): logout or `kill` in the seconds before
+/// the first frames rendered left the marker behind like a segfault in the driver, and the next
+/// start fell back to a safer backend (from GL straight to the CPU). From now on such a signal
+/// releases the marker ([`release_without_crash`]) and then ends the process with status
+/// 128 + the signal's number, as a shell reports a process the signal ended. SIGKILL can't be
+/// caught and still counts as a crash.
+///
+/// The signals are taken over on a thread of their own, for the whole run: once they are, they no
+/// longer end the process by themselves, so that thread has to. Returns whether any were taken
+/// over. A signal whose registration fails keeps its previous action. A signal the process
+/// inherited ignored (`nohup`) stays ignored.
+#[cfg(target_os = "linux")]
+pub fn release_on_termination(sentinel: SharedSentinel, previous: Option<Marker>) -> bool {
+    release_on_termination_with(sentinel, previous, |signals, signal| signals.add_signals([signal]))
+}
+
+#[cfg(target_os = "linux")]
+fn release_on_termination_with(
+    sentinel: SharedSentinel,
+    previous: Option<Marker>,
+    register: fn(&mut async_signal::Signals, async_signal::Signal) -> std::io::Result<()>,
+) -> bool {
+    use futures_lite::StreamExt;
+    let (ready, registered) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new().name("photocraft-termination".into()).spawn(move || {
+        // One inherited ignored (`nohup` ignores SIGHUP, a shell's background job SIGINT) stays
+        // ignored: taking it over would let it end the process.
+        let wanted: Vec<_> = TERMINATION.into_iter().filter(|&signal| !inherited_ignored(signal)).collect();
+        if wanted.is_empty() {
+            // All three inherited ignored: nothing was taken over, and the thread has no job.
+            let _ = ready.send(false);
+            return;
+        }
+        let mut signals = match async_signal::Signals::new(std::iter::empty::<async_signal::Signal>()) {
+            Ok(signals) => signals,
+            Err(error) => {
+                log::warn!("couldn't initialize termination handling: {error}");
+                let _ = ready.send(false);
+                return;
+            }
+        };
+        // Keep successful registrations even if a later one fails. Dropping the stream would
+        // remove their actions without restoring the old signal dispositions.
+        let mut taken = false;
+        for signal in wanted {
+            match register(&mut signals, signal) {
+                Ok(()) => taken = true,
+                Err(error) => log::warn!("couldn't register {signal:?} termination handling; keeping its previous action: {error}"),
+            }
+        }
+        if !taken {
+            let _ = ready.send(false);
+            return;
+        }
+        let _ = ready.send(true);
+        let signal = loop {
+            match async_io::block_on(signals.next()) {
+                Some(Ok(signal)) => break signal,
+                Some(Err(error)) => log::warn!("termination signal: {error}"),
+                // The stream never ends while `signals` lives; park rather than drop it.
+                None => std::thread::park(),
+            }
+        };
+        log::info!("{signal:?} received: ending without counting it as a graphics crash");
+        release_without_crash(&sentinel, previous.as_ref());
+        std::process::exit(128 + signal as i32);
+    });
+    match spawned {
+        Ok(_) => registered.recv().unwrap_or(false),
+        Err(error) => {
+            log::warn!("couldn't start termination handling: {error}");
+            false
+        }
+    }
+}
+
+/// Whether `signal` is ignored in this process, as a parent such as `nohup` can leave it: the
+/// `SigIgn` mask in `/proc/self/status` (bit `n - 1` for signal `n`). Unknown counts as not ignored.
+#[cfg(target_os = "linux")]
+fn inherited_ignored(signal: async_signal::Signal) -> bool {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    ignored_in_status(&status, signal as u32)
+}
+
+/// Whether `/proc/<pid>/status` text `status` lists signal number `signal` as ignored.
+#[cfg(any(target_os = "linux", test))]
+fn ignored_in_status(status: &str, signal: u32) -> bool {
+    let mask = status.lines().find_map(|line| line.strip_prefix("SigIgn:")).and_then(|hex| u64::from_str_radix(hex.trim(), 16).ok());
+    signal.checked_sub(1).is_some_and(|bit| bit < 64 && mask.is_some_and(|m| (m >> bit) & 1 == 1))
 }
 
 /// The backend and rendering mode Preferences › Performance asks for, read before the window
