@@ -260,9 +260,9 @@ pub fn quad_size(q: &[[f64; 2]; 4]) -> (f64, f64) {
     ((len(tl, tr) + len(bl, br)) / 2.0, (len(tl, bl) + len(tr, br)) / 2.0)
 }
 
-/// Treat vanishingly small perspective terms as parallel. This keeps almost rectangular quads
-/// near their edge lengths without discarding the measured mildly foreshortened crops.
-const MIN_FORESHORTENING: f64 = 2e-5;
+/// Treat a depth change below two parts per thousand along either axis as effectively parallel.
+/// This covers click error around almost rectangular quads and keeps the measured perspective cases.
+const MIN_FORESHORTENING: f64 = 0.002;
 /// How many times larger or smaller than the quad's longest edge an estimated side may be.
 const MAX_ESTIMATE_RATIO: f64 = 4.0;
 

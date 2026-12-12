@@ -32,3 +32,10 @@ fn parallel_sides_or_no_real_focal_length_keep_the_longest_edges() {
         assert!((w - width).abs() <= 1.0 && (h - height).abs() <= 1.0, "{quad:?}: {w} x {h}, want {width} x {height}");
     }
 }
+
+#[test]
+fn an_almost_rectangular_quad_with_click_error_keeps_the_longest_edges() {
+    let quad = [[99.0, 49.0], [699.0, 50.0], [701.0, 449.0], [101.0, 450.5]];
+    let (w, h) = quad_free_size(&quad, CENTER);
+    assert_eq!((w.round(), h.round()), (600.0, 402.0), "{w} x {h}");
+}
