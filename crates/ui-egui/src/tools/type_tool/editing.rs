@@ -658,6 +658,59 @@ mod indexed_commit_tests {
         }
     }
 
+    #[test]
+    fn a_refused_glyph_commit_keeps_type_active_without_retrying_the_tool_switch() {
+        for (mode, retry) in [("indexed", true), ("bitmap", false)] {
+            let mut app = app(mode);
+            open(&mut app, (80.0, 120.0), (80.0, 120.0));
+            type_text(&mut app, "Hi");
+            let edit = app.ui.text_edit.clone().unwrap();
+            let history = states(&app);
+
+            // Reject the real commit command without locking the raster, which is a successful selection-only commit.
+            app.session.authorize =
+                Some(|id, _| if id == "type.createSelection" { Err(photocraft_engine::EngineError::Other("glyph commit refused".into())) } else { Ok(()) });
+            crate::tool_memory::select(&mut app, Tool::Move);
+            app.commit_on_type_tool_switch();
+            super::end_if_left(&mut app);
+
+            assert_eq!(app.ui.tool, Tool::Type);
+            assert_eq!(app.ui.text_edit.as_ref(), Some(&edit));
+            assert_eq!(text_of(&app, LayerId(edit.layer)).unwrap().text, "Hi");
+            assert_eq!(states(&app), history);
+            assert!(app.ui.status_error);
+            assert!(app.ui.status.contains("glyph commit refused"));
+
+            app.ui.status = "later status".into();
+            app.ui.status_error = false;
+            app.commit_on_type_tool_switch();
+            super::end_if_left(&mut app);
+            assert_eq!(app.ui.status, "later status");
+            assert!(!app.ui.status_error);
+
+            app.session.authorize = None;
+            if retry {
+                commit(&mut app);
+                assert!(selection(&app).is_some());
+            } else {
+                super::cancel(&mut app);
+                assert!(selection(&app).is_none());
+            }
+            assert!(app.ui.text_edit.is_none());
+            assert_eq!(text_layers(&app), 0);
+
+            // A later successful switch ends a new editing session, leaving Move's shortcuts available.
+            open(&mut app, (80.0, 120.0), (80.0, 120.0));
+            type_text(&mut app, "Hi");
+            crate::tool_memory::select(&mut app, Tool::Move);
+            app.commit_on_type_tool_switch();
+            assert_eq!(app.ui.tool, Tool::Move);
+            assert!(app.ui.text_edit.is_none());
+            assert!(selection(&app).is_some());
+            assert!(crate::input::hold_keys::cmd_nudges(&app));
+        }
+    }
+
     /// #17921: `type.create` is refused in Indexed Color, Bitmap and Multichannel documents, but the
     /// Type tool still clicks, types and shows its text on a working layer there; the commit then
     /// does what it did before (a selection in Indexed Color and Bitmap) or, in Multichannel, makes

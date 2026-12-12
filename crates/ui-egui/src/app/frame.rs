@@ -51,6 +51,19 @@ impl PhotocraftApp {
         !opening && self.ui.chrome.shows_home(n, self.session.prefs().general.auto_show_home_screen)
     }
 
+    /// Commit before leaving Type. A refused glyph commit keeps its working editor active.
+    pub(crate) fn commit_on_type_tool_switch(&mut self) {
+        if !self.ui.text_edit.as_ref().is_some_and(|ed| !self.ui.tool.is_type() || ed.mask != self.ui.tool.is_type_mask()) {
+            return;
+        }
+        type_tool::commit(self);
+        if self.ui.text_edit.is_some() {
+            // Only a failed Indexed/Bitmap horizontal point Type projection retains the edit.
+            // Restore Type so later frames do not submit the same switch again.
+            self.ui.tool = crate::state::Tool::Type;
+        }
+    }
+
     /// Shared logic body. A wrapping host owns the final reset tail after its own work.
     pub fn logic_frame(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.cap_frame_rate();
@@ -88,10 +101,7 @@ impl PhotocraftApp {
         // A box drag that ended without a release reaching the Type tool keeps its box, before
         // the commit below can end the edit.
         crate::type_box_preview::settle(self);
-        // Switching tools commits, also between the Type and Type Mask tools.
-        if self.ui.text_edit.as_ref().is_some_and(|ed| !self.ui.tool.is_type() || ed.mask != self.ui.tool.is_type_mask()) {
-            type_tool::commit(self);
-        }
+        self.commit_on_type_tool_switch();
         // So does selecting another layer or document by any route (#6483).
         type_tool::end_if_left(self);
         transform_tool::end_if_left(self);
