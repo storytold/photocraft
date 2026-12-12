@@ -6,6 +6,10 @@ use super::{ColorMode, Document, EngineError, Layer, LayerContent, LayerId, Rect
 #[path = "layers_to_files_index_tests.rs"]
 mod layers_to_files_index_tests;
 
+#[cfg(test)]
+#[path = "layers_to_files_tif_tests.rs"]
+mod layers_to_files_tif_tests;
+
 // ---------- Export ----------
 
 /// Layers to Files requires another layer when the document only contains a Background.
@@ -96,7 +100,8 @@ pub fn export_layers_report_with(s: &Session, p: &Value, mut write: impl FnMut(&
     let part = |text: &str| if format == "png" { sanitize(text).replace(' ', "-") } else { sanitize(text) };
     // The prefix is optional; only the layer name needs the empty-name fallback.
     let prefix_part = if prefix.is_empty() { String::new() } else { part(&prefix) };
-    let file_name = |l: &Layer, number: &str| format!("{prefix_part}_{number}_{}.{format}", part(&l.name));
+    let extension = if format == "tiff" { "tif" } else { format.as_str() };
+    let file_name = |l: &Layer, number: &str| format!("{prefix_part}_{number}_{}.{extension}", part(&l.name));
     // Every name is known before anything is encoded: one that no file system takes (each group level adds
     // 6 bytes, so about 41 nested groups pass 255) fails the export before the first file is written.
     for PlannedLayer { l, number, .. } in &planned {
