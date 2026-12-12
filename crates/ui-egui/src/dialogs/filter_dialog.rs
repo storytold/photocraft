@@ -590,7 +590,7 @@ pub(crate) fn fields(app: &PhotocraftApp, command: &str, params: &[Param]) -> Di
 }
 
 /// Command-specific open defaults (ruler straighten, warp from layer, …), as JSON by parameter key.
-fn command_defaults(app: &PhotocraftApp, command: &str) -> Map<String, Value> {
+fn command_defaults(app: &PhotocraftApp, command: &str, params: &[Param]) -> Map<String, Value> {
     let mut map = Map::new();
     if command == "image.rotation.arbitrary" {
         straighten_defaults(app, &mut map);
@@ -622,6 +622,11 @@ fn command_defaults(app: &PhotocraftApp, command: &str) -> Map<String, Value> {
     }
     if command == "view.proofSetup" {
         proof_setup_defaults(app, &mut map);
+    }
+    if command == "edit.colorSettings"
+        && let Ok(Value::Object(current)) = serde_json::to_value(&app.session.color().settings)
+    {
+        map.extend(current.into_iter().filter(|(key, _)| params.iter().any(|p| p.key == *key)));
     }
     map
 }

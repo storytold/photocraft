@@ -41,7 +41,7 @@ const SPOT_DEFAULT: f64 = 20.0;
 
 /// A choice list from `(id, label)` pairs whose labels are already translated. Each caption is a
 /// `tl!` of its own literal, so `cargo xtask i18n-coverage` lists it.
-fn opts(list: Vec<(&'static str, String)>) -> Vec<(String, Label)> {
+fn opts(list: Vec<(&'static str, &'static str)>) -> Vec<(String, Label)> {
     list.into_iter().map(|(id, label)| (id.to_owned(), Label::from(label))).collect()
 }
 
@@ -58,7 +58,7 @@ fn intent_options() -> Vec<(String, Label)> {
 /// The menu of a colour management policy, in the reference dialog's order. Only the last entry names
 /// the space the policy converts to, as one whole caption per space so a translation can put its
 /// own words in its own order.
-fn policy_options(convert_caption: String) -> Vec<(String, Label)> {
+fn policy_options(convert_caption: &'static str) -> Vec<(String, Label)> {
     opts(vec![("off", tl!("Off")), ("preserve", tl!("Preserve Embedded Profiles")), ("convert", convert_caption)])
 }
 
@@ -91,12 +91,12 @@ fn monitor_options(installed: &[InstalledProfile]) -> Vec<(String, Label)> {
 }
 
 /// A menu row; `default` is the command's own default, the params doc's first entry.
-fn choice(key: &'static str, label: String, options: Vec<(String, Label)>, default: &str) -> Param {
+fn choice(key: &'static str, label: &'static str, options: Vec<(String, Label)>, default: &str) -> Param {
     Param::new(key, label, ParamKind::choice(options, Some(default.to_owned())))
 }
 
 /// A check box row with the command's default ticked state.
-fn check(key: &'static str, label: String, default: bool) -> Param {
+fn check(key: &'static str, label: &'static str, default: bool) -> Param {
     Param::new(key, label, ParamKind::bool(default))
 }
 
