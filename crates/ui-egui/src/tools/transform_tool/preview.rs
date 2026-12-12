@@ -288,7 +288,18 @@ pub(super) fn prepare_several(
     let mut several = Several { name: format!("transform-{session}"), max_side, moving: Several::shown(doc, &ids, &lifted), lifted, ids, frame: b, rect: b };
     check_cancel(canceled)?;
     let pixels = several.pixels();
-    Ok(Prepared { doc: Arc::new(under), pixels, above: Some(above), hidden, area: None, styled: false, opacity: 1.0, several: Some(several), clip: None, texture_rect: None })
+    Ok(Prepared {
+        doc: Arc::new(under),
+        pixels,
+        above: Some(above),
+        hidden,
+        area: None,
+        styled: false,
+        opacity: 1.0,
+        several: Some(several),
+        clip: None,
+        texture_rect: None,
+    })
 }
 
 pub(super) fn prepare_lone(
