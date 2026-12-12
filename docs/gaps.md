@@ -24,7 +24,7 @@ what an agent can't finish alone.
 | G3 | User-reported bug backlog | stability, UI | blocks beta | 250–400 h | [target-app-parity](target-app-parity.md) |
 | G4 | Brush feel | UI / painting | high | 100–180 h | [brush-parity](brush-parity.md) |
 | G5 | Transform, handles and modifiers | UI | high | 60–110 h | [ui-parity](ui-parity.md) |
-| G6 | Missing tools (0 fully missing, 1 partial) | features | high | 60–100 h | [ui-parity](ui-parity.md#tools) |
+| G6 | Missing tools (0 fully missing, 1 partial) | features | high | 2–9 h | [ui-parity](ui-parity.md#tools) |
 | G7 | Workspaces shown as parameter dialogs | features | high | 80–140 h | [target-app-parity](target-app-parity.md#feature-areas) |
 | G8 | Type depth | features | high | 120–200 h | [target-app-parity](target-app-parity.md#feature-areas) |
 | G9 | Panels, preferences and workspace | UI | medium-high | 150–250 h | [ui-parity](ui-parity.md#panels-and-workspace) |
@@ -75,9 +75,10 @@ what an agent can't finish alone.
 - **Evidence:** `Tool` enum (`crates/ui-egui/src/state.rs`) against the 67 `<tool>` entries of
   Photoshop's `Default Keyboard Shortcuts.kys` plus Remove, Triangle and Curvature Pen, minus
   legacy Rounded Rectangle and Targeted Adjustment.
-- **Impact:** users look for them by name and shortcut; several are daily tools for designers.
-- **Estimate:** 60–100 h (2–9 h each, per the calibration); the hours are now depth work on the
-  one partial tool (Art History Brush), not missing-tool builds.
+- **Impact:** every tool is there by name and shortcut; the Art History Brush still lacks two
+  styles, Mode on the options bar and pen pressure.
+- **Estimate:** 2–9 h (one partial tool, 2–9 h a tool per the calibration; was 60–100 h for 12
+  missing tools).
 
 ### G7. Workspaces shown as parameter dialogs
 - **Missing:** Select and Mask's Refine Hair (#2671), Object Aware refine mode (#2788) and Presets
@@ -643,3 +644,4 @@ what an agent can't finish alone.
 | 2026-10-10 | minor | Checked against the alpha gate (no alpha blockers); #2374 marked closed |
 | 2026-10-10 | major | First version, from the full re-measure against Photoshop 2026 27.11.0 and the open issues |
 | 2026-11-07 | minor | G3: Content-Aware Scale shortcut gives ordered recovery steps (#7107) |
+| 2026-12-12 | minor | G6: counts agree with the measured inventory (0 of 68 tools missing, the Art History Brush partial, #15348); estimate 60–100 h → 2–9 h for the one partial tool; breadth ~76% → ~79% |
