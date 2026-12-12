@@ -558,8 +558,9 @@ impl ActionRunner for ShellRunner<'_> {
             }
             // An explicit vector paste needs the original OS source, not just an old pixel copy.
             "edit.paste" if p.get("as").is_some() => app.run(id, p.clone()),
-            _ => app.session.execute(id, p.clone()).map_err(|e| e.to_string()).inspect(|_| {
-                if PhotocraftApp::color_command_resets_pencil_chain(id, &p) {
+            // The same successful-command rule as `run_command`, which these steps bypass.
+            _ => app.session.execute(id, p.clone()).map_err(|e| e.to_string()).inspect(|reply| {
+                if PhotocraftApp::command_resets_pencil_chain(id, &p) || (id == "file.scripts.browse" && PhotocraftApp::script_resets_pencil_chain(reply)) {
                     app.last_pencil_auto_erase = None;
                 }
             }),

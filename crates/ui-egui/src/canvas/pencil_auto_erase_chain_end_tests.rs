@@ -168,6 +168,40 @@ fn adding_a_sampler_ends_the_chain_without_changing_history() {
 }
 
 #[test]
+fn a_played_or_scripted_sampler_ends_the_chain() {
+    let sampler = || ActionStep::new("view.colorSamplers.add", json!({"x": 42, "y": 10}));
+    for route in ["action", "script"] {
+        let mut app = scene(true);
+        app.session.actions_mut().list.push(RecordedAction::new("Add Sampler", vec![sampler()])).unwrap();
+        click(&mut app, 20.0, Modifiers::NONE);
+        if route == "action" {
+            let played = app.run("actions.play", json!({"action": "Add Sampler"})).unwrap();
+            assert_eq!(played["ran"], 1, "{played}");
+        } else {
+            let ran = app.run("file.scripts.browse", json!({"steps": [["view.colorSamplers.add", {"x": 42, "y": 10}]]})).unwrap();
+            assert_eq!(ran["ok"], true, "{ran}");
+        }
+        assert_eq!(app.session.active().unwrap().color_samplers.len(), 1, "{route}");
+        assert_restart(&mut app, BLACK);
+    }
+}
+
+#[test]
+fn a_preset_ends_the_chain_only_when_it_switches_auto_erase() {
+    let mut app = scene(true);
+    for (name, on) in [("Auto Erase Off", false), ("Auto Erase On", true)] {
+        app.run("tool.presets.new", json!({"name": name, "tool": Tool::Pencil.id(), "options": {"toolOptions": {"pencil_auto_erase": on}}})).unwrap();
+    }
+    click(&mut app, 20.0, Modifiers::NONE);
+    crate::preset_panels::select_tool_preset(&mut app, "Auto Erase On");
+    assert!(crate::stroke_constraint::line_preview_start(&app, Tool::Pencil, true).is_some(), "an unchanged Auto Erase keeps the chain");
+    crate::preset_panels::select_tool_preset(&mut app, "Auto Erase Off");
+    crate::preset_panels::select_tool_preset(&mut app, "Auto Erase On");
+    assert!(app.ui.tool_options.pencil_auto_erase);
+    assert_restart(&mut app, BLACK);
+}
+
+#[test]
 fn a_new_history_state_ends_the_chain() {
     let mut app = scene(true);
     click(&mut app, 20.0, Modifiers::NONE);
