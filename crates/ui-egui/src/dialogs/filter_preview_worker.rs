@@ -88,8 +88,10 @@ impl Worker {
             Err(TryRecvError::Empty) => return None,
             Err(TryRecvError::Disconnected) => Err("Filter preview worker disconnected".to_string()),
         };
-        let key = self.running.take()?.key;
-        Some((key, result))
+        let running = self.running.take()?;
+        // The request can have switched back while the cancelled job was winding down.
+        // Leave the slot free for a fresh computation, even when its key is identical.
+        (!running.job.cancelled()).then_some((running.key, result))
     }
 }
 
@@ -171,6 +173,27 @@ mod tests {
     }
 
     #[test]
+    fn a_cancelled_result_is_not_published_when_the_original_request_returns() {
+        let mut worker = Worker::default();
+        let original = key(1, 0, 8);
+        worker.start(original.clone(), Default::default(), |_| Computed { result: None, ms: 0.0 }).unwrap();
+        worker.running.as_ref().unwrap().job.cancel();
+        worker.supersede(&original, 0.0);
+        wait_for_cancellation(&mut worker);
+        assert!(worker.start(original.clone(), Default::default(), |_| Computed { result: None, ms: 0.0 }).unwrap());
+        assert_eq!(finish(&mut worker).0, original);
+    }
+
+    fn wait_for_cancellation(worker: &mut Worker) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while worker.busy() {
+            assert!(worker.poll().is_none(), "a cancelled job must not replace the preview");
+            assert!(std::time::Instant::now() < deadline, "cancelled preview did not finish");
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
     fn blocked_preview_does_not_block_ui_or_queue_slider_requests() {
         let mut worker = Worker::default();
         let ctx = egui::Context::default();
@@ -248,8 +271,8 @@ mod tests {
         worker.supersede(&key(1, 0, 128), 1048.0 + SETTLE_MS);
         assert!(job.cancelled());
         release.send(()).unwrap();
-        let (finished, _) = finish(&mut worker);
-        assert_eq!(finished, key(1, 0, 8));
+        assert_eq!(worker.running.as_ref().unwrap().key, key(1, 0, 8));
+        wait_for_cancellation(&mut worker);
         // A running preview for the settled request itself is never cancelled.
         let (send_job, job) = std::sync::mpsc::channel();
         worker
@@ -299,7 +322,7 @@ mod tests {
             discard_closed(&mut app);
             assert!(job.cancelled(), "retargeting to the layer preview or cancelling releases the obsolete worker");
             release.send(()).unwrap();
-            let _ = finish(&mut app.filter_preview_worker);
+            wait_for_cancellation(&mut app.filter_preview_worker);
         }
     }
 }

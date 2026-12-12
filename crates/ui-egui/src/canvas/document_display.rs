@@ -500,7 +500,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         }
         if let Some(overlay) = &overlay {
             let display = RasterDisplay::new(Label::Empty, overlay as &dyn RasterSource).id_salt("pc-channel-view").picture();
-            let overlay_mapping = overlay_bounds.map_or(mapping, |bounds| (bounds != doc.bounds()).then(|| placement(bounds)));
+            // Even a full-document overlay can have fewer source pixels at low zoom.
+            let overlay_mapping = overlay_bounds.map(placement).or(mapping);
             let display = match overlay_mapping {
                 Some(frame) => display.mapped(frame, 1),
                 None => display,
