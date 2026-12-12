@@ -1000,14 +1000,14 @@ fn liquify_and_camera_raw_add_a_smart_filter_when_the_filter_mask_is_named() {
         s.execute("filter.blur.gaussianBlur", json!({"radius": 3})).unwrap();
         // A black stroke down x = 30 gives the smart object a filter mask that isn't plain white.
         // (Written to the mask directly: `paint.stroke` belongs to another engine crate.)
-        let id = s.active().unwrap().active_layer.unwrap();
+        let layer = s.active().unwrap().active_layer.unwrap();
         s.edit("setup", |doc, _| {
-            let mask = crate::smart_cmds::filter_mask_surface(doc, id)?;
+            let mask = crate::smart_cmds::filter_mask_surface(doc, layer)?;
             let black = photocraft_raster::from_rgba(&mask.format(), [0.0, 0.0, 0.0, 1.0]);
             let r = Rect::new(26, 5, 8, 50);
             let data: Vec<f32> = (0..(r.width() * r.height()) as usize).flat_map(|_| black.iter().copied()).collect();
             mask.write_region(r, &data);
-            crate::smart_cmds::refresh_after_filter_mask_edit(doc, id)
+            crate::smart_cmds::refresh_after_filter_mask_edit(doc, layer)
         })
         .unwrap();
         let canvas = s.active().unwrap().doc.bounds();

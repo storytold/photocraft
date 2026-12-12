@@ -284,6 +284,7 @@ fn alt_right_click_with_the_move_tool_on_the_pasteboard_opens_its_menu() {
     assert!(h.state().ui.canvas_tool_menu.as_ref().is_some_and(|m| matches!(m.kind, MenuKind::Pasteboard)), "the pasteboard menu");
     h.state_mut().ui.canvas_tool_menu = None;
     h.run_steps(2);
-    tap(&mut h, fractional_point(&h, 1.0), Modifiers::NONE, false);
+    let image = fractional_point(&h, 1.0);
+    tap(&mut h, image, Modifiers::NONE, false);
     assert!(is_open(&h, Popup::Layers), "a plain right-click on the image lists the fill layer, as before");
 }
