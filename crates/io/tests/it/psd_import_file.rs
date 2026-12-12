@@ -1,6 +1,8 @@
 //! `import_file` parses a PSD/PSB from the open file (channel data read as it is decoded) and must
 //! open the same document, with the same warnings, as importing the file's bytes.
 
+use std::num::NonZeroUsize;
+
 use craft_psd::testgen;
 use photocraft_io::{ImportResult, import, import_file};
 use photocraft_raster::Interrupt;
@@ -50,7 +52,7 @@ fn open(name: &str, path: &std::path::Path) -> Result<ImportResult, photocraft_i
 fn import_file_opens_what_importing_the_bytes_opens_part(part: usize) {
     let dir = TempDir::new(&format!("same-{part}"));
     let mut checked = 0;
-    for case in testgen::all_cases().into_iter().skip(part).step_by(4) {
+    for case in testgen::cases_for_partition(part, NonZeroUsize::new(4).unwrap()) {
         let ext = if case.file.header.version.is_psb() { "psb" } else { "psd" };
         let name = format!("case.{ext}");
         let bytes = case.file.to_bytes().unwrap();
