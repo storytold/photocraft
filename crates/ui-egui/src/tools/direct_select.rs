@@ -325,6 +325,19 @@ pub(crate) fn path_tool(tool: Tool, mods: Mods) -> Option<PathTool> {
 /// component it belongs to (#13284), so the component's anchors are not Direct Selection's.
 pub(crate) fn selection(app: &PhotocraftApp, bezier: BezierTool) -> PathSelection {
     let ds = &app.ui.direct_selection;
+    // ⌘ on a Pen path being drawn, or Direct Selection picked while it is open and with no selection of its own: its
+    // last anchor is the one selected, as it is drawn, so the handles drawn on it take a drag (under ⌘ a press on them
+    // was a press off the path, which ended it; under Direct Selection it did nothing). An anchor picked on the draft
+    // stays selected, and so does Direct Selection's own selection of another path.
+    let own = still_valid(app, ds) && ds.target.is_some();
+    if bezier == BezierTool::Direct
+        && (app.ui.tool != Tool::DirectSelection || !own)
+        && let Some(pen) = drafted(app)
+        && ds.target != Some(PathRef::Pen)
+    {
+        let last = pen.draft.knots.len() - 1;
+        return PathSelection::new(Some(PathRef::Pen.key()), vec![KnotRef::new(0, last)], None);
+    }
     if !still_valid(app, ds) {
         return PathSelection::new(None, Vec::new(), None);
     }
