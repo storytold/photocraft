@@ -542,6 +542,16 @@ fn build(app: &PhotocraftApp) -> Built {
     }
     let mut bar = from_items(&TOP_MENUS, &rows);
     set_scale_submenu_availability(&mut bar);
+    // The native menu needs the submenu itself disabled, even when every child is disabled.
+    if app.ui.text_edit.is_some()
+        && let Some(menu) = bar.menus.iter_mut().find(|menu| menu.title == "Type")
+        && let Some(enabled) = menu.children.iter_mut().find_map(|node| match node {
+            Node::Submenu { label, enabled, .. } if label == "Font Preview Size" => Some(enabled),
+            _ => None,
+        })
+    {
+        *enabled = false;
+    }
     bar.tag_item(&CommandRef::new("help.about"), ItemRole::About);
     bar.tag_item(&CommandRef::new("file.exit"), ItemRole::Quit);
     for (title, role) in [("File", MenuRole::File), ("Edit", MenuRole::Edit), ("View", MenuRole::View), ("Window", MenuRole::Window), ("Help", MenuRole::Help)]

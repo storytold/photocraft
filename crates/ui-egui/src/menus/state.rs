@@ -6,6 +6,10 @@ use super::invoke::{panel_alias, proof_preset, workspace_id};
 use super::{DOCUMENT_ITEM, PhotocraftApp, Value};
 
 #[cfg(test)]
+#[path = "type_menu_editing_greyed_tests.rs"]
+mod type_menu_editing_greyed_tests;
+
+#[cfg(test)]
 #[path = "type_paste_lorem_greyed_tests.rs"]
 mod type_paste_lorem_greyed_tests;
 
@@ -98,6 +102,9 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     }
     if let Some(enabled) = crate::analysis::enabled(app, id) {
         return enabled;
+    }
+    if app.ui.text_edit.is_some() && matches!(id, "type.updateAllTextLayers" | "type.replaceAllMissingFonts" | "type.resolveMissingFonts") {
+        return false;
     }
     // The view command wrapper otherwise uses the engine's document-level availability.
     if id == "type.pasteLoremIpsum" {

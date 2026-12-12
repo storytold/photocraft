@@ -132,6 +132,7 @@ pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabl
         "file.automate.batch" => crate::actions::selected_action(app).is_some() && engine_enabled(),
         #[cfg(target_arch = "wasm32")]
         "file.export.dataSetsAsFiles" => false,
+        i if i.starts_with("type.fontPreviewSize.") => app.ui.text_edit.is_none(),
         i if wraps(i) => engine_enabled(),
         _ => true,
     })
