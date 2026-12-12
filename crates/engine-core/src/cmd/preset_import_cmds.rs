@@ -132,7 +132,7 @@ fn import_abr(s: &mut Session, p: &Value) -> Result<Value> {
             let (bytes, stem) = file_bytes_limited(p, cmd, ".abr file", MAX_ABR_FILE_BYTES)?;
             let group = match p.get("group") {
                 Some(v) => v.as_str().map(str::trim).filter(|g| !g.is_empty()).ok_or_else(|| bad(cmd, "`group` must be a non-empty string"))?.to_string(),
-                None if !stem.is_empty() => stem,
+                None if !stem.trim().is_empty() => stem.trim().to_owned(),
                 None => "Imported Brushes".to_string(),
             };
             ctx.check()?;
@@ -145,25 +145,49 @@ fn import_abr(s: &mut Session, p: &Value) -> Result<Value> {
     )
 }
 
+/// A UTF-8 prefix that fits both the import budget and the group command's name limit.
+fn group_prefix(name: &str, max_bytes: usize, max_chars: usize) -> &str {
+    let bytes = &name[..name.floor_char_boundary(max_bytes)];
+    let end = if bytes.len() > max_chars { bytes.char_indices().nth(max_chars).map_or(bytes.len(), |(i, _)| i) } else { bytes.len() };
+    if end < name.len() { name[..end].trim_end() } else { name }
+}
+
 /// `name`, or `name (2)`, `name (3)`… when `taken` says it is in use.
-fn free_group(name: &str, taken: impl Fn(&str) -> bool) -> String {
+fn free_group(name: &str, max_bytes: usize, max_chars: usize, taken: impl Fn(&str) -> bool) -> String {
+    let name = group_prefix(name, max_bytes, max_chars);
     if !taken(name) {
         return name.to_string();
     }
-    (2..=u32::MAX).map(|i| format!("{name} ({i})")).find(|g| !taken(g)).unwrap_or_else(|| name.to_string())
+    (2..=u32::MAX)
+        .map(|i| {
+            let suffix = format!(" ({i})");
+            // The suffix is ASCII and uses the same number of bytes and characters.
+            let prefix = group_prefix(name, max_bytes.saturating_sub(suffix.len()), max_chars.saturating_sub(suffix.len()));
+            format!("{prefix}{suffix}")
+        })
+        .find(|g| !taken(g))
+        .unwrap_or_else(|| name.to_string())
 }
 
 fn add_abr_presets(s: &mut Session, p: &Value, group: String, imp: photocraft_io::abr_map::AbrImport) -> Result<Value> {
+    let max_bytes = photocraft_io::abr_map::MAX_GROUP_NAME_BYTES;
+    let max_chars = super::brush_preset_cmds::MAX_NAME;
     // A file whose name matches a group already in the library becomes a new group beside it, as
     // in Photoshop, unless `replace` asks to drop that group's own presets first: the group name
     // is only the file name, and the library is outside document history (#10640).
     let group = if p.get("replace").and_then(Value::as_bool).unwrap_or(false) {
+        let bounded = group_prefix(&group, max_bytes, max_chars);
+        // A legacy or renamed group can be longer than the ABR import cap. Do not delete another
+        // group that happens to match its shortened destination, or mix the two on import.
+        if bounded != group.as_str() && s.tools.presets.iter().any(|x| x.group == bounded) {
+            return Err(bad("brush.presets.importAbr", "the replacement group name is too long and its shortened name is already in use"));
+        }
         std::sync::Arc::make_mut(&mut *s.tools.presets).retain(|x| x.builtin || x.group != group);
-        group
+        bounded.to_owned()
     } else {
         // One pass over the library, not one per numbered candidate.
         let groups: std::collections::HashSet<&str> = s.tools.presets.iter().map(|x| x.group.as_str()).collect();
-        free_group(&group, |g| groups.contains(g))
+        free_group(&group, max_bytes, max_chars, |g| groups.contains(g))
     };
     let mut taken = UniqueNames::new(s.tools.presets.iter().map(|x| x.name.as_str()));
     let mut names = Vec::with_capacity(imp.presets.len());
@@ -431,7 +455,7 @@ fn import_grd(s: &mut Session, p: &Value) -> Result<Value> {
         st.gradients.retain(|g| g.name != group);
         group
     } else {
-        free_group(&group, |g| st.gradients.iter().any(|x| x.name == g))
+        free_group(&group, usize::MAX, usize::MAX, |g| st.gradients.iter().any(|x| x.name == g))
     };
     st.gradients.push(Group::new(&group, items));
     presets_changed(s);
@@ -528,10 +552,65 @@ mod tests {
     }
 
     #[test]
+    fn abr_reimport_reserves_space_for_group_number_and_keeps_whole_characters() {
+        let mut s = crate::session();
+        let data = photocraft_paint::tile::b64_encode(&abr_v2());
+        let long = format!("{}x extra", "筆".repeat(85));
+        let base = format!("{}x", "筆".repeat(85));
+        let second = format!("{} (2)", "筆".repeat(84));
+        let third = format!("{} (3)", "筆".repeat(84));
+        for (group, replace, expected) in [(&long, false, &base), (&long, false, &second), (&long, false, &third), (&base, true, &base)] {
+            let out = s.execute("brush.presets.importAbr", json!({"data": data, "group": group, "replace": replace})).unwrap();
+            assert_eq!(out["group"].as_str(), Some(expected.as_str()));
+            assert_eq!(s.tools.presets.iter().filter(|p| !p.builtin && p.group == *expected).count(), 2);
+        }
+        assert!(s.tools.presets.iter().all(|p| p.group.len() <= photocraft_io::abr_map::MAX_GROUP_NAME_BYTES));
+    }
+
+    #[test]
+    fn imported_group_names_fit_the_commands_that_refer_to_them() {
+        let mut s = crate::session();
+        let data = photocraft_paint::tile::b64_encode(&abr_v2());
+        let long = format!("{} tail", "a".repeat(super::super::brush_preset_cmds::MAX_NAME));
+        let base = s.execute("brush.presets.importAbr", json!({"data": data, "group": long})).unwrap();
+        let numbered = s.execute("brush.presets.importAbr", json!({"data": data, "group": long})).unwrap();
+        let mut renames = Vec::new();
+        for (i, out) in [&base, &numbered].into_iter().enumerate() {
+            let group = out["group"].as_str().unwrap();
+            assert_eq!(group, group.trim_end());
+            let new_name = format!("My Brushes {i}");
+            s.execute("brush.presets.renameGroup", json!({"group": group, "newName": new_name})).unwrap();
+            renames.push(new_name);
+        }
+        assert!(renames.iter().all(|name| s.tools.presets.iter().filter(|p| p.group == *name).count() == 2));
+    }
+
+    #[test]
+    fn replacing_an_overlong_abr_group_cannot_remove_its_shorter_neighbor() {
+        let mut s = crate::session();
+        let data = photocraft_paint::tile::b64_encode(&abr_v2());
+        let short = "筆".repeat(85);
+        let long = "筆".repeat(86);
+        s.execute("brush.presets.importAbr", json!({"data": data, "group": short})).unwrap();
+        s.execute("brush.presets.importAbr", json!({"data": data, "group": "Copy"})).unwrap();
+        s.execute("brush.presets.renameGroup", json!({"group": "Copy", "newName": long})).unwrap();
+        let records = |s: &Session| s.tools.presets.iter().map(|p| (p.group.clone(), p.name.clone())).collect::<Vec<_>>();
+        let original = records(&s);
+        let error = s.execute("brush.presets.importAbr", json!({"data": data, "group": long, "replace": true})).unwrap_err();
+        assert!(error.to_string().contains("shortened name is already in use"), "{error}");
+        assert_eq!(records(&s), original, "neither group is changed");
+        s.execute("brush.presets.deleteGroup", json!({"group": short})).unwrap();
+        let out = s.execute("brush.presets.importAbr", json!({"data": data, "group": long, "replace": true})).unwrap();
+        assert_eq!(out["group"], short);
+        assert_eq!(s.tools.presets.iter().filter(|p| p.group == short).count(), 2);
+        assert!(s.tools.presets.iter().all(|p| p.group != long));
+    }
+
+    #[test]
     fn free_group_numbers_past_taken_names() {
         let taken = ["Kit", "Kit (2)"];
-        assert_eq!(free_group("Set", |g| taken.contains(&g)), "Set");
-        assert_eq!(free_group("Kit", |g| taken.contains(&g)), "Kit (3)");
+        assert_eq!(free_group("Set", usize::MAX, usize::MAX, |g| taken.contains(&g)), "Set");
+        assert_eq!(free_group("Kit", usize::MAX, usize::MAX, |g| taken.contains(&g)), "Kit (3)");
     }
 
     #[test]

@@ -438,6 +438,9 @@ fn tree_limits(depth: usize, raster_pixels: u64) -> craft_svg::tree::Limits {
             let depth = depth.min(INLINE_XML_DEPTH);
             depth.saturating_add(1)
         },
+        // Drawing apps declare namespace/text entities only; refuse entities holding markup for
+        // both the top-level drawing and embedded SVG images while keeping character references.
+        refuse_entity_markup: true,
         embedded_bytes: usize::try_from(MAX_BOUNDED_SVG_BYTES).unwrap_or(usize::MAX),
         embedded_depth: MAX_EMBEDDED_SVG_DEPTH,
         embedded_raster_pixels: raster_pixels.min(MAX_RASTER_PIXELS),
