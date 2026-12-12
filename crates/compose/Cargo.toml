@@ -27,3 +27,6 @@ photocraft-paint = { workspace = true }
 [[bench]]
 name = "compose"
 harness = false
+
+[features]
+wingman = ["photocraft-doc/wingman", "photocraft-vector/wingman"]

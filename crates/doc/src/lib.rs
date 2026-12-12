@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+::core::cfg_select! { craft_wingman => { ::craft_ai_agents::wingman::host!(); } _ => {
 pub mod adjust;
 pub mod advanced;
 pub mod analysis;
@@ -1842,3 +1843,4 @@ mod id_tests {
         assert!(super::DocId::fresh().0 > far);
     }
 }
+}} // wingman:host

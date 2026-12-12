@@ -10,6 +10,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+craft-ai-agents.workspace = true
 craft-xml = { workspace = true }
 craft-develop = { workspace = true }
 craft-develop-model = { workspace = true }
@@ -34,3 +35,7 @@ criterion = { workspace = true }
 [[bench]]
 name = "blur"
 harness = false
+
+[features]
+default = []
+wingman = []

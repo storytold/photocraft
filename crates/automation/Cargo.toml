@@ -7,6 +7,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
+wingman = ["photocraft-compose/wingman", "photocraft-doc/wingman", "photocraft-engine/wingman", "photocraft-format/wingman", "photocraft-gpu?/wingman", "photocraft-io/wingman"]
 default = []
 gpu = [
     "dep:photocraft-gpu",

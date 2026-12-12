@@ -41,5 +41,6 @@ photocraft-io = { workspace = true, features = ["testgen"] }
 photocraft-testkit = { workspace = true }
 
 [features]
+wingman = ["photocraft-algo/wingman", "photocraft-compose/wingman", "photocraft-doc/wingman", "photocraft-engine-core/wingman", "photocraft-format/wingman", "photocraft-io/wingman", "photocraft-text/wingman", "photocraft-vector/wingman"]
 # Real-file corpus tests (opt-in; `cargo xtask test-corpus`). Fail when the corpus is missing.
 corpus = []
