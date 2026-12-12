@@ -77,6 +77,37 @@ fn cropped_bands_match_dense_writeback_with_defaults_and_short_masks() {
 }
 
 #[test]
+fn scaled_combining_narrows_partial_coverage_and_keeps_hard_edges() {
+    use crate::selection::combine_scaled;
+    let area = Rect::new(0, 0, 256, 256);
+    let prev: Vec<f32> = (0..65536).map(|i| (i / 256) as f32 / 255.0).collect();
+    let mask: Vec<f32> = (0..65536).map(|i| (i % 256) as f32 / 255.0).collect();
+    let gray8 = crate::selection::mask_to_surface(&prev, area);
+    // An unusual (float) selection surface takes the float path; it must agree with the byte path everywhere.
+    let mut float = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false));
+    float.write_region(area, &prev);
+    for mode in MODES {
+        let scaled = combine_scaled(Some(&gray8), &mask, area, mode);
+        assert_eq!(scaled, combine_scaled(Some(&float), &mask, area, mode), "{mode:?}: float and byte paths");
+        let scaled = mask_from_surface(scaled.as_ref(), area);
+        let tools = mask_from_surface(combine(Some(&gray8), &mask, area, mode).as_ref(), area);
+        for (i, ((&p, &m), (&s, &t))) in prev.iter().zip(&mask).zip(scaled.iter().zip(&tools)).enumerate() {
+            if m == 0.0 || m == 1.0 {
+                assert_eq!(s, t, "{mode:?} {i}: a fully selected or unselected pixel combines as the tools do");
+                continue;
+            }
+            match mode {
+                SelectionMode::Add => assert!(s >= t, "{mode:?} {i}: adding partial coverage keeps at least the larger one"),
+                SelectionMode::Subtract => assert!(s >= t, "{mode:?} {i}: subtracting scales the selection, never below the difference"),
+                SelectionMode::Intersect if p == m && p > 0.0 => assert!(s < p, "{mode:?} {i}: intersecting a partial selection with itself narrows it"),
+                SelectionMode::Intersect => assert!(s <= t, "{mode:?} {i}: intersecting keeps no more than the smaller one"),
+                SelectionMode::Replace => assert_eq!(s, t),
+            }
+        }
+    }
+}
+
+#[test]
 fn unusual_selection_formats_keep_their_float_behavior() {
     let area = Rect::new(-2, -1, 3, 2);
     for sample in SampleType::ALL {
@@ -137,6 +168,30 @@ fn tiles_stay_shared_or_are_pruned() {
     assert!(Arc::ptr_eq(full.tile(tc).unwrap(), full.tile(TileCoord::new(1, 0)).unwrap()));
     assert!(combine_band(Some(&old), &vec![1.0; 768 * 256], area, SelectionMode::Subtract).is_none());
     assert!(combine(None, &[], area, SelectionMode::Replace).is_none());
+}
+
+#[test]
+fn a_scaled_band_matches_scaled_combining_over_the_whole_area() {
+    // A layer's transparency loads as a band; with a partial old selection inside the area it
+    // must come out as the channel arithmetic over the whole area with zeros outside the band.
+    let area = Rect::new(0, 0, 600, 300);
+    let band = Rect::new(250, 40, 470, 280);
+    let mut old = Surface::new(PixelFormat::GRAY8);
+    old.fill_rect(Rect::new(20, 15, 400, 200), &[0.6]);
+    let (aw, bw) = (area.width() as usize, band.width() as usize);
+    let mask: Vec<f32> = (0..bw * band.height() as usize).map(|i| (i % 97) as f32 / 96.0).collect();
+    let mut full = vec![0.0; aw * area.height() as usize];
+    for (r, row) in mask.chunks(bw).enumerate() {
+        let start = (band.y0 as usize + r) * aw + band.x0 as usize;
+        full[start..start + bw].copy_from_slice(row);
+    }
+    for mode in MODES {
+        let want = crate::selection::combine_scaled(Some(&old), &full, area, mode);
+        assert_eq!(combine_band_scaled(Some(&old), &mask, band, mode), want, "{mode:?}");
+        if matches!(mode, SelectionMode::Add | SelectionMode::Subtract) {
+            assert_ne!(combine_band(Some(&old), &mask, band, mode), want, "{mode:?}: min / max differ where both are partial");
+        }
+    }
 }
 
 /// Run only in release on CI: compares the former implementation, including dense reads and

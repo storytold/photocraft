@@ -7,15 +7,21 @@
 //! in by its coverage. Only the targeted surface is read and written: in Normal mode the patch
 //! samples the current layer.
 //!
-//! With `contentAware` (Photoshop's Patch: Content-Aware) the selected area is filled from the
-//! dragged-to place content-aware, as the Content-Aware Move Tool lands its content
-//! ([`super::content_aware_move::land`]): the middle is copied, fitted to the selection's
-//! surroundings by `color` (0–10), and a band along the edge, set by `structure` (1–7), is
-//! re-synthesised. Measured on Photoshop 25.4 (a 60 px selection dragged 150 px onto a ring-shaped
-//! object): only the selection changes; Structure 3 to 7 give the same result; Color 0 keeps the
-//! copied level, higher values shift it towards the surroundings by up to about `0.04 · color`
-//! (3: 32 of 42 levels, 31 of 102; 10: 35 of 42, 95 of 102). It runs as a background job, like
-//! the move.
+//! With `contentAware` (Photoshop's Patch: Content-Aware) the selected area is filled to match
+//! its surroundings, as Edit › Content-Aware Fill: the fill copies pieces from the sampling window
+//! around the selection ([`super::content_aware_move::window`], Photoshop's square) and never
+//! pastes the dragged-to area as it stands — that area only joins the window it is sampled from.
+//! Measured on Photoshop 25.4 (the document of #12118): a black spot on grey dragged onto a
+//! checker stays grey 128 (128/129 at Structure 7 / Color 5); a white spot on green dragged onto
+//! a red stripe becomes green 40..42, 160..161, 60..62; both for Structure 1 to 7 and Color 0 to
+//! 10 within 3 levels of the surroundings. `color` sets the copies' colour adaptation; Structure
+//! has no measured effect here (the whole selection is re-synthesised), but is still validated.
+//! Only the selected area changes and the selection stays. It runs as a background job, like the
+//! move.
+
+use photocraft_algo::content_aware::{FillOptions, color_amount, color_level, fill_with};
+use photocraft_compose::pattern::{Placement, Tile};
+use photocraft_doc::Pattern;
 
 use super::{
     BlendMode, Document, EngineError, LayerId, PixelFormat, Rect, Region, Result, Session, Surface, Value, apply_coverage, bad, clamp_samples, damage_json,
@@ -145,6 +151,24 @@ fn heal_region_coarse(fmt: &PixelFormat, src: &Region, dst: &Region, mask: &[boo
     out
 }
 
+/// A pattern Patch's texture: the pattern to copy into the document and its prepared tile.
+struct PatternTexture {
+    pattern: Pattern,
+    tile: Tile,
+}
+
+/// The `pattern` param, when given: a pattern id, prepared for painting. A key of another type or
+/// an empty id is refused; an unknown one is refused by the resolver.
+fn pattern_texture(s: &Session, p: &Value) -> Result<Option<PatternTexture>> {
+    let Some(value) = p.get("pattern") else { return Ok(None) };
+    if !value.as_str().is_some_and(|id| !id.is_empty()) {
+        return Err(bad(CMD, "`pattern` must be a pattern id"));
+    }
+    let pattern = crate::pattern_cmds::resolve_param(s, CMD, p)?;
+    let tile = Tile::new(&pattern).ok_or_else(|| bad(CMD, format!("pattern \"{}\" is empty or too large to patch", pattern.display_name())))?;
+    Ok(Some(PatternTexture { pattern, tile }))
+}
+
 /// What a patch does, checked: the target layer, the selected area, and where it heals from and to.
 struct Plan {
     id: Option<LayerId>,
@@ -156,15 +180,25 @@ struct Plan {
     /// Destination mode: a hard rectangular selection moves with the patch.
     destination: bool,
     offset: (i32, i32),
+    /// Use Pattern: the tiled texture heals the selection in place.
+    texture: Option<PatternTexture>,
 }
 
 fn plan(s: &Session, p: &Value) -> Result<Plan> {
+    // Normal Diffusion defaults to 5. All accepted levels use the existing solve until their effects are measured.
+    if let Some(diffusion) = p.get("diffusion")
+        && !diffusion.as_f64().is_some_and(|level| (1.0..=7.0).contains(&level) && level.fract() == 0.0)
+    {
+        return Err(bad(CMD, "`diffusion` must be a whole number from 1 to 7"));
+    }
     let mode = match string(p, "mode", "source") {
         "source" => PatchMode::Source,
         "destination" => PatchMode::Destination,
         o => return Err(bad(CMD, format!("unknown mode `{o}` (source|destination)"))),
     };
-    let (dx, dy) = offset(CMD, p)?;
+    let texture = pattern_texture(s, p)?;
+    // A pattern patch heals in place, so it needs no drag offset.
+    let (dx, dy) = if texture.is_some() { (0, 0) } else { offset(CMD, p)? };
     let id = target_layer(s, p)?;
     let d = s.active().ok_or(EngineError::Other("no document open".into()))?;
     let canvas = d.doc.bounds();
@@ -177,22 +211,27 @@ fn plan(s: &Session, p: &Value) -> Result<Plan> {
     if pixels > MAX_PIXELS {
         return Err(bad(CMD, format!("the selection is too large to patch ({pixels} pixels, at most {MAX_PIXELS})")));
     }
-    if (dx, dy) == (0, 0) {
+    if texture.is_none() && (dx, dy) == (0, 0) {
         return Err(bad(CMD, "drag the selection to the area to sample from"));
     }
     // Both the texture and the repaired area must lie on the canvas: off-canvas pixels are empty.
-    if !canvas.contains_rect(&area.translate(dx, dy)) {
+    if texture.is_none() && !canvas.contains_rect(&area.translate(dx, dy)) {
         return Err(bad(CMD, "the dragged patch must stay inside the canvas"));
     }
-    let (dst_shift, src_shift) = match mode {
-        PatchMode::Source => ((0, 0), (dx, dy)),
-        PatchMode::Destination => ((dx, dy), (-dx, -dy)),
+    let (dst_shift, src_shift, destination) = if texture.is_some() {
+        ((0, 0), (0, 0), false)
+    } else {
+        match mode {
+            PatchMode::Source => ((0, 0), (dx, dy), false),
+            PatchMode::Destination => ((dx, dy), (-dx, -dy), true),
+        }
     };
-    Ok(Plan { id, canvas, area, dst_shift, src_shift, destination: mode == PatchMode::Destination, offset: (dx, dy) })
+    Ok(Plan { id, canvas, area, dst_shift, src_shift, destination, offset: (dx, dy), texture })
 }
 
-/// Heal `surf` at the selection (shifted by `dst_shift`) with texture read `src_shift` away, the
-/// membrane solved `step` times coarser (1 = exact). Returns the damaged rectangle.
+/// Heal `surf` at the selection (shifted by `dst_shift`) with texture read `src_shift` away, or
+/// with the pattern from `texture` in place, the membrane solved `step` times coarser (1 = exact).
+/// Returns the damaged rectangle.
 fn patch_surface(surf: &mut Surface, sel: &Surface, plan: &Plan, lock: bool, step: usize) -> Rect {
     let Plan { canvas, area, dst_shift, src_shift, .. } = *plan;
     // The repaired area plus a two-pixel ring: the ring is the Dirichlet boundary of the solve. It is
@@ -205,7 +244,11 @@ fn patch_surface(surf: &mut Surface, sel: &Surface, plan: &Plan, lock: bool, ste
     }
     let fmt = surf.format();
     let dst = Region::read(surf, g);
-    let mut src = Region::read(surf, g.translate(src_shift.0, src_shift.1));
+    let mut src = match &plan.texture {
+        // The pattern tiles from the document origin, as an aligned Pattern Stamp stroke does.
+        Some(texture) => super::pattern_stamp::paint_region(&texture.tile, &Placement::new(Rect::EMPTY, false, (0.0, 0.0), 1.0, 0.0), &fmt, g),
+        None => Region::read(surf, g.translate(src_shift.0, src_shift.1)),
+    };
     src.rect = g;
     // Selection coverage moved to the repaired place.
     let cov = coverage(sel, g.translate(-dst_shift.0, -dst_shift.1));
@@ -245,12 +288,29 @@ fn is_hard_rect_within(sel: &Surface, bounds: Rect, limit: u64) -> bool {
 }
 
 pub(super) fn patch(s: &mut Session, p: &Value) -> Result<Value> {
+    // The Normal options bar records this value, but its effect on the solve is unmeasured.
+    if p.get("transparent").is_some_and(|value| !value.is_boolean()) {
+        return Err(bad(CMD, "transparent must be true or false"));
+    }
     if flag(p, "contentAware", false) {
         return patch_content_aware(s, p);
     }
     let plan = plan(s, p)?;
     let label = HISTORY_NAME;
-    let dmg = if plan.destination {
+    let dmg = if plan.texture.is_some() {
+        // Use Pattern: the selection is healed with the pattern in place. The pattern joins the
+        // document in this same step and the selection stays.
+        let dmg = s.edit(label, |doc, _| {
+            let sel = doc.selection.clone().ok_or_else(|| bad(CMD, "select the area to patch first"))?;
+            if let Some(texture) = &plan.texture {
+                crate::pattern_cmds::ensure_in_doc(doc, &texture.pattern);
+            }
+            let (surf, lock) = crate::channel_cmds::target_surface(doc, plan.id, p)?;
+            Ok(patch_surface(surf, &sel, &plan, lock, 1))
+        })?;
+        s.hint_damage(dmg);
+        dmg
+    } else if plan.destination {
         // Destination: a plain rectangular selection moves with the patch, in the same history state.
         let dmg = s.edit(label, |doc, _| {
             let sel = doc.selection.clone().ok_or_else(|| bad(CMD, "select the area to patch first"))?;
@@ -271,7 +331,11 @@ pub(super) fn patch(s: &mut Session, p: &Value) -> Result<Value> {
             Ok(patch_surface(surf, sel, &plan, lock, 1))
         })?
     };
-    Ok(json!({ "damage": damage_json(dmg), "offset": [plan.offset.0, plan.offset.1] }))
+    let mut out = json!({ "damage": damage_json(dmg), "offset": [plan.offset.0, plan.offset.1] });
+    if let Some(texture) = &plan.texture {
+        out["pattern"] = json!(texture.pattern.id);
+    }
+    Ok(out)
 }
 
 /// The live preview of `paint.patch` with params `p`: the active document with the patch applied
@@ -309,14 +373,21 @@ fn level(p: &Value, k: &str, default: u8, lo: u8, hi: u8) -> Result<u8> {
     }
 }
 
-/// Patch: Content-Aware. The selection is filled from the place it was dragged to (see the module
+/// Patch: Content-Aware. The selection is filled to match its surroundings (see the module
 /// docs), as a background job.
 fn patch_content_aware(s: &mut Session, p: &Value) -> Result<Value> {
-    use super::content_aware_move::{Target, land, mask, read, window};
+    use super::content_aware_move::{Target, fill_options, mask, read, replace, window};
     // The job's progress text; its History step is `HISTORY_NAME`.
     const LABEL: &str = "Patch (Content-Aware)";
+    if p.get("pattern").is_some() {
+        return Err(bad(CMD, "`pattern` is a Normal Patch option; Content-Aware does not use it"));
+    }
     let plan = plan(s, p)?;
-    let structure = level(p, "structure", 4, 1, 7)?;
+    // The options bar sends both levels, and they are validated as the Content-Aware Move
+    // Tool's are. `color` becomes the fill's colour adaptation; Structure has no measured
+    // effect on this fill (the whole selection is re-synthesised), so it only gates what is
+    // accepted.
+    level(p, "structure", 4, 1, 7)?;
     let color = level(p, "color", 0, 0, 10)?;
     let target = Target { id: plan.id, all_layers: flag(p, "sampleAllLayers", false) && targets_pixels(p) };
     let d = s.active().ok_or(EngineError::NoDocument)?;
@@ -334,12 +405,18 @@ fn patch_content_aware(s: &mut Session, p: &Value) -> Result<Value> {
                 ctx.progress(0.0, LABEL);
                 let mut work = (*doc).clone();
                 let sel = doc.selection.as_ref().ok_or_else(|| bad(CMD, "select the area to patch first"))?;
+                // Photoshop's Rectangular sampling area: the window around the selection and
+                // every pixel in it outside the selection. The dragged-to place belongs to that
+                // pool when it lies in the window — a texture source among the surroundings,
+                // never pasted in.
                 let win = window(area, canvas);
-                let mut content = read(&mut work, target, &p, win.translate(dx, dy))?;
-                content.rect = win;
-                let selected = mask(sel, win);
-                let avoid = vec![false; selected.len()];
-                let damage = land(&mut work, target, &p, win, &selected, &content, &avoid, structure, color, (0.0, 1.0), ctx, LABEL)?;
+                let here = read(&mut work, target, &p, win)?;
+                let (w, h, n) = (win.width() as usize, win.height() as usize, here.ch);
+                let hole = mask(sel, win);
+                let source: Vec<bool> = hole.iter().map(|m| !*m).collect();
+                let opts = FillOptions { color_adaptation: if color == 0 { color_level("default") } else { color_amount(color) }, ..fill_options() };
+                let data = ctx.stage(0.0, 1.0, LABEL, |ctl| fill_with(w, h, n, &here.data, &hole, &source, &opts, ctl)).map_err(|_| EngineError::Cancelled)?;
+                let damage = replace(&mut work, target, &p, &Region { rect: win, ch: n, data }, &hole)?;
                 let surf = crate::channel_cmds::target_surface(&mut work, target.id, &p)?.0.clone();
                 Ok((surf, damage))
             }
@@ -356,5 +433,17 @@ fn patch_content_aware(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 #[cfg(test)]
+#[path = "patch_content_aware_fill_tests.rs"]
+mod patch_content_aware_fill_tests;
+
+#[cfg(test)]
 #[path = "patch_destination_selection_tests.rs"]
 mod patch_destination_selection_tests;
+
+#[cfg(test)]
+#[path = "patch_transparent_tests.rs"]
+mod patch_transparent_tests;
+
+#[cfg(test)]
+#[path = "patch_use_pattern_tests.rs"]
+mod patch_use_pattern_tests;
