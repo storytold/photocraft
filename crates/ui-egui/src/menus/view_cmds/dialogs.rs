@@ -113,6 +113,7 @@ fn derive(id: &str, fields: &mut DialogFields) {
         apply_image_mask_derive(fields);
     }
     if id == crate::dialogs::calculations_ui::COMMAND {
+        apply_image_additive_derive(fields);
         apply_image_mask_derive(fields);
     }
 }
@@ -1447,11 +1448,11 @@ fn apply_image_mask_derive(fields: &mut DialogFields) {
 #[path = "../../dialogs/apply_image_mask_group_tests.rs"]
 mod apply_image_mask_group_tests;
 
-/// The blend modes that show Apply Image's Scale and Offset rows (#14488).
+/// The blend modes that show the Scale and Offset rows of Apply Image (#14488) and Calculations (#14526).
 const ADDITIVE: [&str; 2] = ["add", "subtract"];
 
 /// Scale and Offset only take part in Add and Subtract: with any other blending they are hidden, and OK sends Scale 1
-/// and Offset 0 (#14488).
+/// and Offset 0 (#14488, and Calculations' rows of #14526).
 fn apply_image_additive_derive(fields: &mut DialogFields) {
     if fields.text("blending").is_some_and(|mode| !ADDITIVE.contains(&mode)) {
         fields.set("scale", FieldValue::Number(1.0));

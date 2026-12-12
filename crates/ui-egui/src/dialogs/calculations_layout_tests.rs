@@ -1,12 +1,12 @@
 //! #14526: Image ▸ Calculations opens the reference application's layout: a Source 1 group (its
 //! Channel and Invert rows), a Source 2 group, then Blending, Opacity, Scale and Offset for Add and
-//! Subtract only, and Result listing New Document, New Channel and Selection with New Channel
+//! Subtract only, the Mask group, and Result listing New Document, New Channel and Selection with New Channel
 //! chosen. Opacity is a whole percent whose arrow opens a slider; OK sends `scale` and `offset` for
 //! the two modes that show them and today's values for every other Blending.
 //!
 //! The dialog is opened as its menu item opens it, on a solid red document, and read through its
-//! own drawn rows. The Source and Layer dropdowns (#14520) and the Mask group (#14528) are not here:
-//! this file only pins that their places in the order are held.
+//! own drawn rows. The Source and Layer dropdowns (#14520) are not here: this file only pins that
+//! their places in the order are held.
 
 use craft::ui::dialog::{DialogId, StackDialog as _};
 use egui::accesskit::Role;
@@ -135,9 +135,10 @@ fn the_rows_follow_the_reference_order() {
     assert!(source2 < channel[1] && channel[1] < invert[1], "and the same three rows under Source 2");
     let blending = top_of(&h, "Blending");
     let opacity = top_of(&h, "Opacity");
+    let mask = h.get_by_role_and_label(Role::CheckBox, "Mask…").rect().top();
     let result = top_of(&h, "Result");
     assert!(invert[1] < blending, "the two groups come before Blending");
-    assert!(blending < opacity && opacity < result, "Blending, then Opacity, then Result last");
+    assert!(blending < opacity && opacity < mask && mask < result, "Blending, then Opacity, the Mask box, then Result last");
     assert_eq!(h.query_all_by_role_and_label(Role::SpinButton, "Scale").count(), 0, "no Scale row with Blending Multiply");
     assert_eq!(h.query_all_by_role_and_label(Role::SpinButton, "Offset").count(), 0, "no Offset row with Blending Multiply");
 }
@@ -335,6 +336,36 @@ fn another_blending_sends_todays_scale_and_offset() {
     assert_eq!(sent(&params, "opacity"), Some(100.0), "the other rows are unchanged");
 }
 
+/// Blending is remembered for every document but the other rows only for the document the last OK
+/// ran on (#14531), so the dialog can open on Multiply over an Add run's Scale and Offset. Those rows
+/// are hidden then, and OK sends the command's own Scale 1 and Offset 0, not the kept values.
+#[test]
+fn a_kept_add_scale_and_offset_stay_out_of_another_blending() {
+    let mut app = app_with_document();
+    let open = |app: &mut Box<PhotocraftApp>| {
+        let ctx = app.ctx().clone();
+        crate::menus::invoke(app, &ctx, CALCULATIONS, json!({})).expect("the command opens its dialog");
+        top(app)
+    };
+    let id = open(&mut app);
+    for (key, value) in [("blending", json!("add")), ("scale", json!(1.5)), ("offset", json!(10))] {
+        set(&mut app, id, key, value).unwrap_or_else(|error| panic!("{key}: {error}"));
+    }
+    crate::dialogs::testing::confirm(&mut app, id).expect("OK with Add on the first document");
+    app.run("file.new", json!({"width": 4, "height": 3})).expect("a second document");
+    app.sync_views();
+    let id = open(&mut app);
+    set(&mut app, id, "blending", json!("multiply")).expect("Multiply");
+    crate::dialogs::testing::confirm(&mut app, id).expect("OK with Multiply on the second document");
+    app.session.set_active(0);
+    app.sync_views();
+    let id = open(&mut app);
+    assert_eq!(fields(&app, id).text("blending"), Some("multiply"), "Blending opens on the last OK's Multiply");
+    crate::dialogs::testing::confirm(&mut app, id).expect("OK on the first document again");
+    let (_, ran) = app.session.journal.iter().rev().find(|(name, _)| name == CALCULATIONS).expect("Calculations ran");
+    assert_eq!((sent(ran, "scale"), sent(ran, "offset")), (Some(1.0), Some(0.0)), "the kept Add values stay out: {ran}");
+}
+
 /// The two rows carry the reference's bounds, sliders and digit counts: Scale 1..2 with a drawn
 /// slider whose ends are 1 and 2 and at most three decimals in the field, Offset -255..255 with a
 /// drawn slider centred at 0 whose ends are -255 and 255 and whole numbers in the field. Automation
@@ -386,16 +417,13 @@ fn the_scale_and_offset_rows_keep_their_bounds_and_digits() {
     assert_eq!(h.query_all_by_role(Role::AlertDialog).count(), 0, "the sliders stay inside their bounds, so nothing alerts");
 }
 
-/// Neighbour case: Apply Image shares the channel-form opener and keeps its own rows - Scale and
-/// Offset there do not wait for Add or Subtract, and its Preserve Transparency and Mask Channel rows
-/// stay.
+/// Neighbour case: Apply Image shares the channel-form opener and keeps its own rows - its Target and
+/// Preserve Transparency rows stay, and it gains no source groups.
 #[test]
 fn apply_image_keeps_its_own_rows() {
     let (h, _) = dialog(APPLY_IMAGE);
-    assert_eq!(field_of(&h, "Scale").accesskit_node().numeric_value(), Some(1.0), "Apply Image shows Scale with Blending Multiply");
-    assert_eq!(field_of(&h, "Offset").accesskit_node().numeric_value(), Some(0.0), "and Offset too");
-    assert!(h.query_by_role_and_label(Role::CheckBox, "Preserve Transparency").is_some(), "its Preserve Transparency row stays");
-    assert!(h.query_by_role_and_label(Role::ComboBox, "Mask Channel").is_some(), "and its Mask Channel row");
+    assert!(h.query_all_by_label("Target").next().is_some(), "Apply Image keeps its Target row");
+    assert!(h.query_by_role_and_label(Role::CheckBox, "Preserve Transparency").is_some(), "and its Preserve Transparency row");
     assert!(h.query_all_by_label("Source 1").next().is_none(), "Apply Image gains no source groups from this change");
 }
 
