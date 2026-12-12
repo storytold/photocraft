@@ -926,5 +926,8 @@ fn split_cmd_alt_pointer_calls_with_the_zoom_tool_move_a_copy() {
 #[path = "../../rotate_view_ctrl_move_tests.rs"]
 mod rotate_view_ctrl_move_tests;
 
+#[path = "../../rotate_view_label_scrub_tests.rs"]
+mod rotate_view_label_scrub_tests;
+
 #[path = "../../space_hand_focus_tests.rs"]
 mod space_hand_focus_tests;
