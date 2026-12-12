@@ -89,15 +89,16 @@ pub(crate) fn open_create_droplet(app: &mut PhotocraftApp) -> Result<DialogId, S
     let (action_names, set_names) = crate::actions::action_form_choices(app);
     let mut rows = vec![
         // The droplet file starts unchosen (#13710): Browse opens the save dialog, and OK without a file is refused by
-        // the command (`missing "path"`). The control channel and MCP still set `path` directly.
-        Param::new("path", tl!("Path"), ParamKind::text("")).browse(PathKind::SaveFile),
-        Param::new("name", tl!("Name"), ParamKind::text(name.clone())),
+        // the command (`missing "path"`) until a successful save supplies a remembered path.
+        // The control channel and MCP still set `path` directly.
+        Param::new("path", tl!("Path"), ParamKind::text("")).browse(PathKind::SaveFile).remember_text(),
+        Param::new("name", tl!("Name"), ParamKind::text(name.clone())).remember_text(),
     ];
     // The Set choice picks between same-named actions; an action outside any set has none.
     if let Some(set) = set {
-        rows.push(Param::new("set", tl!("Set"), ParamKind::choice(names(&set_names), Some(set))));
+        rows.push(Param::new("set", tl!("Set"), ParamKind::choice(names(&set_names), Some(set))).not_remembered());
     }
-    rows.push(Param::new("action", tl!("Action"), ParamKind::choice(names(&action_names), Some(name))));
+    rows.push(Param::new("action", tl!("Action"), ParamKind::choice(names(&action_names), Some(name))).not_remembered());
     // The Play group (#13709): four checkboxes under the Set and Action choices, all off. The droplet saves them and
     // hands them to each run.
     rows.extend([
@@ -126,10 +127,34 @@ pub(crate) fn open_create_droplet(app: &mut PhotocraftApp) -> Result<DialogId, S
     ));
     rows.push(Param::new("overrideSaveAs", tl!("Override Action \"Save As\" Commands"), ParamKind::bool(false)).enabled_when("destination", "folder"));
     rows.push(
-        Param::new("output", tl!("Output"), ParamKind::text(format!("{dir}/droplet-output"))).browse(PathKind::Folder).enabled_when("destination", "folder"),
+        Param::new("output", tl!("Output"), ParamKind::text(format!("{dir}/droplet-output")))
+            .browse(PathKind::Folder)
+            .enabled_when("destination", "folder")
+            .remember_text(),
     );
     rows.push(Param::new("format", tl!("Format"), ParamKind::choice(ids(&["same", "png", "jpg", "psd", "tiff"]), Some("same".into()))));
-    Ok(open_form(app, CREATE_DROPLET, tl!("Create Droplet"), rows))
+    // Set and Action follow the panel, so a restored path can belong to another action. Keep
+    // the last successful path visible, but never carry permission to replace its file across opens.
+    use craft::ui::runtime::memory::{SaveKey, saved_value};
+    let saved = saved_value::<Option<DialogFields>>(app.ctx(), &SaveKey::named(params::memory_scope(CREATE_DROPLET)));
+    let Some(path) = saved.as_ref().and_then(|fields| fields.text("path")).filter(|path| !path.is_empty()) else {
+        return Ok(open_form(app, CREATE_DROPLET, tl!("Create Droplet"), rows));
+    };
+    // Match create_droplet's suffix rule, including uppercase extensions selected in Browse.
+    let destination = |path: &str| {
+        let lower = path.to_ascii_lowercase();
+        if lower.ends_with(".pcdroplet") || lower.ends_with(".json") { path.to_owned() } else { format!("{path}.pcdroplet") }
+    };
+    let previous = destination(path);
+    let replace = Param::new("replaceDroplet", tl!("Replace the previously saved droplet"), ParamKind::bool(false)).not_remembered();
+    Ok(params::open_param(app, CREATE_DROPLET, DialogFields::new(), Value::Null, move |fields| {
+        let same = fields.text("path").is_some_and(|path| photocraft_engine::file_cmds::same_file(&previous, destination(path)));
+        let replacing = same && fields.bool("replaceDroplet") != Some(true);
+        let mut rows = rows.clone();
+        rows.push(replace.clone().shown(same));
+        let dialog = ParamDialog::command(CREATE_DROPLET, tl!("Create Droplet"), rows).values(Bind::bound(fields));
+        if replacing { dialog.ok_enabled(false).ok_reason(Label::from(tl!("Choose a different path or confirm replacement."))) } else { dialog }
+    }))
 }
 
 /// The file name Create Droplet's save dialog suggests (#13710).
