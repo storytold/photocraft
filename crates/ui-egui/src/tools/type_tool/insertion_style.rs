@@ -1,9 +1,10 @@
 //! A caret's pending style is view state; inserted runs still travel through `type.edit`.
-use craft::text::ui::editor::EditKind;
+//! Styled Copy/Cut while editing keeps character runs in-app (#18251).
+use craft::text::ui::editor::{EditKind, TextSelection};
 
 use super::options_bar::styles_at;
 use super::{LayerId, PhotocraftApp, json, text_layer};
-use crate::state::TypeInsertionStyle;
+use crate::state::{StyledTextClipboard, TypeInsertionStyle};
 
 pub(super) fn pending(app: &PhotocraftApp) -> Option<&TypeInsertionStyle> {
     let ed = app.ui.text_edit.as_ref()?;
@@ -141,16 +142,167 @@ pub(super) fn stored_chars(text: &str) -> usize {
     text.chars().count().saturating_sub(text.matches("\r\n").count())
 }
 
+/// Plain text as the engine stores it after a paste (`\r\n` and lone `\r` become `\n`).
+fn normalised_plain(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// Remembers the character runs of `selection` for a later styled paste (#18251).
+pub(super) fn remember_selection(app: &mut PhotocraftApp, selection: TextSelection) {
+    let range = selection.range();
+    if range.is_empty() {
+        return;
+    }
+    remember_range(app, range.start, range.end);
+}
+
+fn remember_range(app: &mut PhotocraftApp, a: usize, b: usize) {
+    let Some(layer) = app.ui.text_edit.as_ref().map(|ed| ed.layer) else { return };
+    let Some(t) = app.session.active().and_then(|st| text_layer(&st.doc, LayerId(layer))) else { return };
+    let n = t.text.chars().count();
+    let (a, b) = (a.min(b).min(n), a.max(b).min(n));
+    if a >= b {
+        return;
+    }
+    let text: String = t.text.chars().skip(a).take(b - a).collect();
+    let (ba, bb) = super::byte_range(&t.text, a, b);
+    let mut at = 0usize;
+    let mut runs = Vec::new();
+    for r in t.char_runs() {
+        let (rs, re) = (at, at.saturating_add(r.len));
+        at = re;
+        let start = rs.max(ba);
+        let end = re.min(bb);
+        if start < end {
+            let len = t.text.get(start..end).map(|s| s.chars().count()).unwrap_or(0);
+            if len > 0 {
+                runs.push((len, r.style.clone()));
+            }
+        }
+    }
+    if runs.is_empty() {
+        return;
+    }
+    app.ui.styled_text_clipboard = Some(StyledTextClipboard { text, runs });
+}
+
+/// When `text` still matches the in-app styled copy, its character runs for a paste at `start`.
+fn matching_styled_runs(app: &PhotocraftApp, text: &str, start: usize) -> Option<Vec<serde_json::Value>> {
+    let clip = app.ui.styled_text_clipboard.as_ref()?;
+    if normalised_plain(text) != clip.text {
+        return None;
+    }
+    let mut at = start;
+    let mut out = Vec::with_capacity(clip.runs.len());
+    for (len, style) in &clip.runs {
+        let end = at.saturating_add(*len);
+        out.push(run_props(at, end, style));
+        at = end;
+    }
+    Some(out)
+}
+
+/// `type.edit` run keys for one character style over `start..end`.
+fn run_props(start: usize, end: usize, style: &photocraft_doc::text::CharStyle) -> serde_json::Value {
+    use photocraft_doc::text::{Caps, Digits, FontBaseline, Kerning};
+    let rgb = style.color.to_rgb();
+    let mut run = json!({
+        "start": start,
+        "end": end,
+        "font": style.font_family,
+        "weight": style.weight,
+        "italic": style.italic,
+        "size": style.size_pt,
+        // The float channels and the alpha, not an 8-bit opaque hex; a CMYK or Lab colour arrives as its sRGB conversion.
+        "color": [rgb[0], rgb[1], rgb[2], style.color.alpha],
+        "tracking": style.tracking,
+        "baselineShift": style.baseline_shift_pt,
+        "horizontalScale": style.horizontal_scale * 100.0,
+        "verticalScale": style.vertical_scale * 100.0,
+        "underline": style.underline,
+        "strikethrough": style.strikethrough,
+        "fauxBold": style.faux_bold,
+        "fauxItalic": style.faux_italic,
+        "ligatures": style.ligatures,
+        "discretionaryLigatures": style.discretionary_ligatures,
+    });
+    if !style.font_style.is_empty() {
+        run["fontStyle"] = json!(style.font_style);
+    }
+    if let Some(face) = &style.postscript_name {
+        run["postscriptName"] = json!(face);
+    }
+    run["leading"] = match style.leading_pt {
+        Some(pt) => json!(pt),
+        None => json!("auto"),
+    };
+    run["kerning"] = match style.kerning {
+        Kerning::Optical => json!("optical"),
+        Kerning::Off => json!(style.kern),
+        Kerning::Metrics => json!("metrics"),
+    };
+    run["caps"] = json!(match style.caps {
+        Caps::AllCaps => "all",
+        Caps::SmallCaps => "small",
+        Caps::Normal => "normal",
+    });
+    run["baseline"] = json!(match style.baseline {
+        FontBaseline::Superscript => "superscript",
+        FontBaseline::Subscript => "subscript",
+        FontBaseline::Normal => "normal",
+    });
+    if !style.features.is_empty() {
+        run["features"] = style.features.iter().map(|f| (f.tag.clone(), json!(f.value))).collect::<serde_json::Map<_, _>>().into();
+    }
+    if !style.variations.is_empty() {
+        run["variations"] = style.variations.iter().map(|v| (v.axis.clone(), json!(v.value))).collect::<serde_json::Map<_, _>>().into();
+    }
+    // `null` clears a language the caret's own style carried, so a copied run without one pastes without one.
+    run["language"] = style.language.as_ref().map_or(serde_json::Value::Null, |lang| json!(lang));
+    run["digits"] = json!(match style.digits {
+        Digits::AsTyped => "asTyped",
+        Digits::Western => "western",
+        Digits::Contextual => "contextual",
+        Digits::Devanagari => "devanagari",
+        Digits::Bengali => "bengali",
+        Digits::Gurmukhi => "gurmukhi",
+        Digits::Gujarati => "gujarati",
+        Digits::Odia => "odia",
+        Digits::Tamil => "tamil",
+        Digits::Telugu => "telugu",
+        Digits::Kannada => "kannada",
+        Digits::Malayalam => "malayalam",
+    });
+    drop_out_of_limit_metrics(&mut run);
+    run
+}
+
+/// Removes the metric keys `type.edit` would refuse (an imported size or a scaled leading outside its limits), so the
+/// pasted run inherits that metric from the caret's style instead of the whole paste being refused.
+fn drop_out_of_limit_metrics(run: &mut serde_json::Value) {
+    for key in ["size", "tracking", "leading", "baselineShift", "horizontalScale", "verticalScale", "kerning"] {
+        let Some(value) = run.get(key).cloned() else { continue };
+        let probe = json!({ key: value });
+        let refused = photocraft_engine::type_cmds::check_size_tracking(&probe).is_err() || photocraft_engine::type_cmds::check_kerning(&probe).is_err();
+        if refused && let Some(object) = run.as_object_mut() {
+            object.remove(key);
+        }
+    }
+}
+
 /// Replace and style the inserted characters atomically, including paste and a composition's marked text.
 pub(super) fn replace(app: &mut PhotocraftApp, start: usize, end: usize, text: &str, kind: EditKind) -> bool {
     let Some(ed) = app.ui.text_edit.clone() else { return false };
     if kind == EditKind::Pasted && super::editing::active_edit(app).is_none() {
         return false;
     }
+    let styled_runs = (kind == EditKind::Pasted).then(|| matching_styled_runs(app, text, start)).flatten();
     let pending = pending(app).cloned().or_else(|| pending_across_deletion(app, start, end, kind));
     let caret = start.saturating_add(stored_chars(text));
     let mut params = json!({"layer": ed.layer, "replace": {"start": start, "end": end, "text": text}, "coalesce": ed.session});
-    if let Some(p) = &pending
+    if let Some(runs) = &styled_runs {
+        params["runs"] = json!(runs);
+    } else if let Some(p) = &pending
         && !text.is_empty()
     {
         let mut run = json!({
@@ -187,10 +339,18 @@ pub(super) fn replace(app: &mut PhotocraftApp, start: usize, end: usize, text: &
         ed.caret = caret;
         ed.anchor = caret;
     }
-    app.ui.type_insertion_style = pending.and_then(|mut p| {
-        p.caret = caret;
-        p.revision = app.session.active()?.revision;
-        Some(p)
-    });
+    app.ui.type_insertion_style = if styled_runs.is_some() {
+        None
+    } else {
+        pending.and_then(|mut p| {
+            p.caret = caret;
+            p.revision = app.session.active()?.revision;
+            Some(p)
+        })
+    };
     true
 }
+
+#[cfg(test)]
+#[path = "styled_text_clipboard_tests.rs"]
+mod styled_text_clipboard_tests;
