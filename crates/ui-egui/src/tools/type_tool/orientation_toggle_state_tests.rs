@@ -114,7 +114,9 @@ fn several_selected_text_layers_keep_the_toggle_live() {
     let first = select_text(&mut app, Orientation::Horizontal);
     let made = app.run("type.create", json!({"text": "Second", "x": 300, "y": 300})).unwrap();
     let second = LayerId(made["layer"].as_u64().unwrap());
-    app.run("layer.select", json!({"layer": second.0, "mode": "add"})).unwrap();
+    // `type.create` leaves only the new layer selected, so both are named here.
+    app.run("layer.select", json!({"layers": [first.0, second.0]})).unwrap();
+    assert_eq!(app.session.active().unwrap().selected_layers().len(), 2, "both text layers are selected");
     let h = bar(app);
     assert!(!greyed(&h), "{first:?} and {second:?} are both text layers to convert");
 }
