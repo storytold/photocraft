@@ -65,3 +65,24 @@ fn transparency_off_writes_rgb_over_white_and_on_keeps_alpha() {
     assert_eq!(on[3], 0, "a transparent pixel stays transparent");
     assert!(near(&on[4..8], [0, 160, 0, 128]), "50 % green keeps its alpha: {:?}", &on[4..8]);
 }
+
+#[test]
+fn opaque_png_of_untagged_rgb32_blends_in_linear_light_like_the_jpg() {
+    // 50 % black on a transparent background: over white in linear light is 0.5, which the sRGB
+    // transfer encodes as about 188; blending after the transfer would give 128.
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 4, "height": 4, "depth": 32, "background": "transparent"})).unwrap();
+    s.edit("paint", |doc, _| {
+        let fmt = doc.pixel_format();
+        let mut l = photocraft_doc::Layer::raster("Black", fmt);
+        l.surface_mut().unwrap().fill_rect(doc.bounds(), &photocraft_raster::from_rgba(&fmt, [0.0, 0.0, 0.0, 0.5]));
+        doc.insert_above(None, l);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("file.export.exportPreferences", json!({"pngTransparency": false})).unwrap();
+    let (color_type, px) = export(&mut s, &dir.path().join("opaque.png"));
+    assert_eq!(color_type, 2, "an opaque RGB PNG");
+    assert!(near(&px[0..4], [188, 188, 188, 255]), "blended before the sRGB transfer: {:?}", &px[0..4]);
+}

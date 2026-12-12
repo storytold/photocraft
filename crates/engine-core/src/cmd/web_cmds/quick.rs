@@ -147,7 +147,17 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
     let encode_linear_rgb =
         st.convert_to_srgb && doc.mode == photocraft_color::ColorMode::Rgb && doc.depth == photocraft_color::SampleType::F32 && doc.icc_profile.is_none();
     if fmt == "png" && encode_linear_rgb {
-        for [r, g, b, _] in &mut buf.px {
+        // An opaque PNG blends over the matte in linear light, then takes the sRGB transfer, as the
+        // JPG branch does; blending after the transfer would darken translucent pixels.
+        let matte = (!st.transparency).then(|| st.matte.unwrap_or([1.0, 1.0, 1.0]));
+        for [r, g, b, a] in &mut buf.px {
+            if let Some(m) = matte {
+                let a0 = *a;
+                *r = *r * a0 + m[0] * (1.0 - a0);
+                *g = *g * a0 + m[1] * (1.0 - a0);
+                *b = *b * a0 + m[2] * (1.0 - a0);
+                *a = 1.0;
+            }
             *r = photocraft_color::convert::linear_to_srgb(*r);
             *g = photocraft_color::convert::linear_to_srgb(*g);
             *b = photocraft_color::convert::linear_to_srgb(*b);
