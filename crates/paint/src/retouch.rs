@@ -149,23 +149,43 @@ pub fn stroke_coverage(stroke: &Stroke) -> (Rect, Vec<f32>) {
 /// [`stroke_coverage`] that admits the **rendered** extent before it is made dense: `None` when the
 /// stroke covers more than `max_pixels`.
 ///
-/// Rendering itself is tiled, so it holds only the tiles the dabs touch. The bounds are read from
-/// those tiles, after tips, dynamics and scattering have placed every dab, so this is the stroke's
-/// real extent rather than an estimate from the input points. Only then is the `width × height`
-/// buffer allocated, which is what callers need bounded.
+/// Two gates, because the precise one cannot come first. The stroke's points are checked against
+/// the budget before anything is drawn: their box is a lower bound on where the dabs land, so a
+/// stroke already too wide there cannot fit however it renders. Only then is it rendered, and the
+/// bounds read from the tiles, after tips, dynamics and scattering have placed every dab, so the
+/// decision is made on the stroke's real extent rather than on an estimate. Only then is the
+/// `width × height` buffer allocated.
+///
+/// Rendering is tiled and holds only the tiles the dabs touch, but that is not the same as cheap:
+/// a two-point stroke spanning the accepted coordinate range fills 93,754 of them, 1.5 GB, which
+/// is why the cheap gate exists at all.
 pub fn stroke_coverage_within(stroke: &Stroke, max_pixels: u64) -> Option<(Rect, Vec<f32>)> {
-    let renderer = crate::StrokeRenderer::new(&stroke.brush, None, 1.0);
-    coverage_within(renderer, &stroke.points, max_pixels)
+    coverage_with_renderer(stroke, max_pixels, crate::StrokeRenderer::new(&stroke.brush, None, 1.0))
+}
+
+/// History Brush's coverage with the same extent admission as [`stroke_coverage_within`].
+/// Live strokes use [`crate::StrokeRenderer::for_history_brush`] for the identical dab policy.
+pub fn history_brush_coverage_within(stroke: &Stroke, max_pixels: u64) -> Option<(Rect, Vec<f32>)> {
+    coverage_with_renderer(stroke, max_pixels, crate::StrokeRenderer::for_history_brush(&stroke.brush))
 }
 
 /// Bounded stroke coverage with a clock that runs only while the brush is held still.
 pub fn stationary_airbrush_coverage_within(stroke: &Stroke, max_pixels: u64) -> Option<(Rect, Vec<f32>)> {
     let renderer = crate::StrokeRenderer::new(&stroke.brush, None, 1.0).with_stationary_airbrush();
-    coverage_within(renderer, &stroke.points, max_pixels)
+    coverage_with_renderer(stroke, max_pixels, renderer)
 }
 
-fn coverage_within(mut r: crate::StrokeRenderer, points: &[crate::StrokePoint], max_pixels: u64) -> Option<(Rect, Vec<f32>)> {
-    r.push(points);
+fn coverage_with_renderer(stroke: &Stroke, max_pixels: u64, mut r: crate::StrokeRenderer) -> Option<(Rect, Vec<f32>)> {
+    // Rendering is what the budget is for, so it cannot be the first thing that happens: the
+    // tiles are built by `push` and held until the dense buffer is made, and a two-point stroke
+    // spanning the accepted coordinate range fills 93,754 of them (1.5 GB) before the check
+    // below ever runs. The points' own box is a lower bound on where the dabs land, so a stroke
+    // already too wide at its points cannot fit however it renders, and can be refused without
+    // rendering at all. Loose on purpose: it only has to catch the absurd ones.
+    if points_extent(stroke) > max_pixels {
+        return None;
+    }
+    r.push(&stroke.points);
     r.finish();
     let b = r.bounds();
     if u64::from(b.width()).saturating_mul(u64::from(b.height())) > max_pixels {
@@ -173,6 +193,56 @@ fn coverage_within(mut r: crate::StrokeRenderer, points: &[crate::StrokePoint], 
     }
     Some(r.dense_coverage())
 }
+
+/// A lower bound on the pixels [`stroke_coverage_within`] will cover: the box the stroke's input
+/// points span, grown by half the tip, so a single-point stroke still counts the dab it draws.
+///
+/// Grown on @FredApps's #8707 review: without the tip the box is a bound only for a zero-size
+/// tip, so the gate refused less than it safely could.
+///
+/// **What "lower bound" is worth here**, since the comment this replaces claimed more than the
+/// code does. It said scattering "only moves dabs further out", and that is not so. A dab is
+/// displaced by `rand_signed * jitter * radius` (`dynamics.rs`), radially when `both_axes` is set
+/// and otherwise perpendicular to the direction of travel, and the sign is random either way. On
+/// an axis-aligned stroke perpendicular scatter only widens the box, but on a diagonal one it has
+/// a component along each axis, so the outermost dab can be pulled inward and the rendered extent
+/// can come in under this box by up to `jitter` radii.
+///
+/// That costs nothing for the job this does: it gates strokes spanning hundreds of thousands of
+/// pixels, where a few radii cannot close the gap, and the exact extent is measured from the tiles
+/// straight afterwards. It is not a bound to build anything exact on.
+fn points_extent(stroke: &Stroke) -> u64 {
+    let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    for p in &stroke.points {
+        if !p.x.is_finite() || !p.y.is_finite() {
+            continue;
+        }
+        (x0, y0) = (x0.min(p.x), y0.min(p.y));
+        (x1, y1) = (x1.max(p.x), y1.max(p.y));
+    }
+    if x1 < x0 || y1 < y0 {
+        return 0;
+    }
+    // The tip reaches its radius past the outermost point on each side (@FredApps, #8707 review):
+    // without it the box is a bound only for a zero-size tip, and the gate refuses less than it
+    // safely could.
+    //
+    // The floor is the renderer's own: `dynamics.rs` draws at `(diameter / 2.0).max(0.5)`, so a
+    // size of zero, negative or non-finite still puts down a half-pixel radius. Without the floor
+    // such a stroke measured as spanning nothing at all and walked straight through this gate
+    // into the tiles. Note the floor belongs on the radius, not on the size: `size.max(0.5) / 2.0`
+    // would give a quarter pixel, half of what is actually drawn. `f64::max` returns the other
+    // operand for a NaN, so a non-finite size lands on the floor rather than poisoning the box.
+    let grow = (f64::from(stroke.brush.size) / 2.0).max(0.5);
+    let (x0, y0, x1, y1) = (x0 - grow, y0 - grow, x1 + grow, y1 + grow);
+    // `as` on an out-of-range or non-finite f64 saturates, which is the answer wanted here.
+    let side = |lo: f64, hi: f64| (hi - lo).max(0.0).ceil().min(u64::MAX as f64) as u64;
+    side(x0, x1).saturating_mul(side(y0, y1))
+}
+
+#[cfg(test)]
+#[path = "history_brush_light_pressure_tests.rs"]
+mod history_brush_light_pressure_tests;
 
 /// Index of the alpha channel, if the format has one.
 #[inline]
@@ -214,6 +284,15 @@ pub fn over_native(fmt: &PixelFormat, dst: &mut [f32], src: &[f32], k: f32, lock
     }
 }
 
+/// Parameters for compositing a coverage map onto a target surface.
+pub struct CoverageMix<'a> {
+    pub rect: Rect,
+    pub cov: &'a [f32],
+    pub opacity: f32,
+    pub selection: Option<&'a Surface>,
+    pub lock_transparency: bool,
+}
+
 /// Composite a paint image through a coverage map onto `target`.
 ///
 /// `paint` must cover `rect`; `cov` has one value per pixel of `rect`. The per-pixel weight is
@@ -229,7 +308,7 @@ pub fn apply_coverage(
     paint: &Region,
     blend: BlendMode,
 ) -> Rect {
-    composite_coverage(target, rect, cov, opacity, selection, lock_transparency, paint, blend, false)
+    composite_coverage(target, &CoverageMix { rect, cov, opacity, selection, lock_transparency }, paint, blend, false, false)
 }
 
 /// [`apply_coverage`] for the History Brush (#14701): in Normal mode the paint image *replaces*
@@ -247,21 +326,18 @@ pub fn restore_coverage(
     paint: &Region,
     blend: BlendMode,
 ) -> Rect {
-    composite_coverage(target, rect, cov, opacity, selection, lock_transparency, paint, blend, true)
+    composite_coverage(target, &CoverageMix { rect, cov, opacity, selection, lock_transparency }, paint, blend, true, false)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn composite_coverage(
-    target: &mut Surface,
-    rect: Rect,
-    cov: &[f32],
-    opacity: f32,
-    selection: Option<&Surface>,
-    lock_transparency: bool,
-    paint: &Region,
-    blend: BlendMode,
-    replace: bool,
-) -> Rect {
+/// [`restore_coverage`] with a 50 % all-or-nothing threshold for Indexed Color and Bitmap
+/// documents (#17837): pixels whose effective weight `cov × opacity × selection` is below 0.5 are
+/// left untouched; pixels at 0.5 or above composite at full weight `1.0`, never partially blended.
+pub fn restore_coverage_threshold(target: &mut Surface, mix: &CoverageMix<'_>, paint: &Region, blend: BlendMode) -> Rect {
+    composite_coverage(target, mix, paint, blend, true, true)
+}
+
+fn composite_coverage(target: &mut Surface, mix: &CoverageMix<'_>, paint: &Region, blend: BlendMode, replace: bool, threshold: bool) -> Rect {
+    let CoverageMix { rect, cov, opacity, selection, lock_transparency } = *mix;
     if rect.is_empty() {
         return Rect::EMPTY;
     }
@@ -286,8 +362,13 @@ fn composite_coverage(
             }
             None => 1.0,
         };
-        let k = (c * opacity * sel).min(1.0);
-        if k <= 0.0 {
+        let mut k = (c * opacity * sel).min(1.0);
+        if threshold {
+            if k < 0.5 {
+                continue;
+            }
+            k = 1.0;
+        } else if k <= 0.0 {
             continue;
         }
         let px = &mut region[i * n..(i + 1) * n];
@@ -764,8 +845,8 @@ mod tests {
         assert!(ctx.footprint(&d, 0).mods.is_none(), "the plain footprint pays no second pass");
         let asked = ctx.footprint_with_mods(&d, 0);
         assert!(asked.mods.is_some(), "the asked footprint carries the wet modulation");
-        // At a dab's centre Wet Edges keep half the paint: wet factor 0.5 times the dab's alpha.
-        assert_eq!(asked.modulated_at(40, 40), 0.25);
+        // At a dab's centre Wet Edges keep 59 % of the paint (#17316): that factor times the dab's alpha.
+        assert_eq!(asked.modulated_at(40, 40), 0.59 * 0.5);
         // A brush with neither modulation keeps no map even when asked: factor 1, the dab's alpha.
         let plain = crate::BrushContext::new(&BrushSettings::default());
         assert!(plain.footprint_with_mods(&d, 0).mods.is_none(), "no modulation on this brush");
@@ -1158,5 +1239,80 @@ mod tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod extent_tests {
+    use super::*;
+    use crate::{BrushSettings, StrokePoint};
+
+    fn stroke(points: &[(f64, f64)]) -> Stroke {
+        Stroke {
+            brush: BrushSettings { pressure_size: false, spacing: 0.25, ..Default::default() },
+            points: points.iter().map(|&(x, y)| StrokePoint::new(x, y, 1.0)).collect(),
+        }
+    }
+
+    /// Default `BrushSettings::size` is 20 px, so the box grows by 10 on every side: 20 wider and
+    /// 20 taller than the points alone. The expectations below are written as the points' span
+    /// plus that, rather than as bare numbers, so the reason for each is visible.
+    #[test]
+    fn the_points_span_is_measured_without_overflowing() {
+        let grown = |w: u64, h: u64| (w + 20) * (h + 20);
+        assert_eq!(points_extent(&stroke(&[])), 0, "nothing spans nothing");
+        // A single point does draw a dab, so it is no longer treated as spanning nothing: that was
+        // the gap @FredApps spotted in the #8707 review.
+        assert_eq!(points_extent(&stroke(&[(5.0, 5.0)])), grown(0, 0), "one point spans its own tip");
+        assert_eq!(points_extent(&stroke(&[(0.0, 0.0), (10.0, 4.0)])), grown(10, 4));
+        assert_eq!(points_extent(&stroke(&[(10.0, 4.0), (0.0, 0.0)])), grown(10, 4), "order does not matter");
+        // A fractional span is rounded up, so the bound never reads smaller than the pixels.
+        assert_eq!(points_extent(&stroke(&[(0.0, 0.0), (10.5, 4.5)])), grown(11, 5));
+        // Input-derived and hostile: the far corners of the accepted range, and non-finite
+        // values, answer instead of overflowing or panicking.
+        assert_eq!(points_extent(&stroke(&[(-1e6, -1e6), (1e6, 1e6)])), grown(2_000_000, 2_000_000));
+        assert_eq!(points_extent(&stroke(&[(f64::MIN, f64::MIN), (f64::MAX, f64::MAX)])), u64::MAX);
+        assert_eq!(points_extent(&stroke(&[(f64::NAN, 0.0), (f64::INFINITY, 1.0), (0.0, 0.0), (3.0, 2.0)])), grown(3, 2));
+        assert_eq!(points_extent(&stroke(&[(f64::NAN, f64::NAN)])), 0, "no finite point is no span");
+        let mut odd = stroke(&[(0.0, 0.0), (10.0, 4.0)]);
+        // A nonsense size falls to the renderer's half-pixel radius rather than to nothing: the
+        // renderer still draws at that size, so a zero-area box here would walk such a stroke
+        // straight into the tiles (#8707 follow-up). 10 x 4 points grown by 0.5 each side.
+        odd.brush.size = -50.0;
+        assert_eq!(points_extent(&odd), 11 * 5, "a negative size still spans the smallest tip drawn");
+        odd.brush.size = f32::NAN;
+        assert_eq!(points_extent(&odd), 11 * 5, "and so does a non-finite one");
+        odd.brush.size = 0.0;
+        assert_eq!(points_extent(&odd), 11 * 5, "and a zero one");
+    }
+
+    /// #4961 follow-up: a stroke whose points already span more than the budget is refused
+    /// before anything is rendered. Rendering it first builds the tiles the budget exists to
+    /// prevent: measured at 93,754 tiles holding 1.5 GB for this very stroke.
+    #[test]
+    fn a_stroke_wider_than_the_budget_is_refused_without_rendering() {
+        let huge = stroke(&[(-1e6, -1e6), (1e6, 1e6)]);
+        assert!(points_extent(&huge) > 4_000_000_000);
+        let started = std::time::Instant::now();
+        assert!(stroke_coverage_within(&huge, 67_108_864).is_none());
+        // Rendering this stroke takes seconds and gigabytes; refusing it takes neither. The
+        // bound is loose (whole seconds) so a slow machine cannot make this flaky.
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "it was rendered after all: {:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_stroke_inside_the_budget_still_renders_its_real_extent() {
+        let s = stroke(&[(0.0, 0.0), (40.0, 0.0)]);
+        let (bounds, cov) = stroke_coverage_within(&s, 67_108_864).expect("a small stroke fits");
+        assert!(bounds.width() > 40 && bounds.height() > 0, "the dabs reach past the points: {bounds:?}");
+        assert_eq!(cov.len(), bounds.width() as usize * bounds.height() as usize);
+        assert!(cov.iter().any(|&c| c > 0.0), "something was drawn");
+        // The precise check still has the last word: the rendered extent is wider than the
+        // points, so a budget between the two refuses even though the points would pass.
+        let points_only = points_extent(&s);
+        let rendered = u64::from(bounds.width()) * u64::from(bounds.height());
+        assert!(rendered > points_only, "the rendered box is the larger one: {rendered} vs {points_only}");
+        assert!(stroke_coverage_within(&s, rendered - 1).is_none(), "the post-render check still decides");
+        assert!(stroke_coverage_within(&s, rendered).is_some(), "and admits the exact extent");
     }
 }

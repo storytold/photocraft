@@ -14,6 +14,9 @@ pub(super) fn has_layer(s: &Session) -> std::result::Result<(), String> {
 }
 
 pub(super) fn has_pixel_layer(s: &Session) -> std::result::Result<(), String> {
+    if let Some(why) = crate::ink_background_refusal(s) {
+        return Err(why.into());
+    }
     let l = crate::active_layer_of(s)?;
     if matches!(l.content, LayerContent::Raster(_)) {
         Ok(())
@@ -49,23 +52,32 @@ pub fn paint_surface<'a>(doc: &'a mut Document, id: LayerId, p: &Value) -> Resul
     }
 }
 
-pub(crate) fn check_all_unlocked(doc: &Document, id: LayerId) -> Result<()> {
-    let locks = doc.effective_locks(id);
+/// The refusal of an edit to a layer that has no lock of its own but sits in a group or artboard
+/// with Lock all: the group is locked, so the layer is not named (#20890).
+pub const GROUP_LOCKED: &str = "Could not complete your request because its group is locked";
+
+/// The refusal of an edit to the layer `id` that `refuses` (given a set of locks): the layer's own
+/// locks name the layer; a Lock all inherited from a group names the group. Other inherited locks
+/// keep the layer's message.
+fn locked_refusal(doc: &Document, id: LayerId, refuses: impl Fn(photocraft_doc::Locks) -> bool) -> Result<()> {
     let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-    if locks.all {
-        return Err(EngineError::Other(format!("Could not complete your request because the layer \"{}\" is locked", l.name)));
+    let locks = doc.effective_locks(id);
+    if !refuses(locks) {
+        return Ok(());
     }
-    Ok(())
+    if !refuses(l.locks) && locks.all {
+        return Err(EngineError::Other(GROUP_LOCKED.into()));
+    }
+    Err(EngineError::Other(format!("Could not complete your request because the layer \"{}\" is locked", l.name)))
+}
+
+pub(crate) fn check_all_unlocked(doc: &Document, id: LayerId) -> Result<()> {
+    locked_refusal(doc, id, |locks| locks.all)
 }
 
 /// Refuse a layer whose pixels are locked (directly or through a group), with Photoshop's message.
 pub fn check_pixels_unlocked(doc: &Document, id: LayerId) -> Result<()> {
-    let locks = doc.effective_locks(id);
-    let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-    if locks.pixels || locks.all {
-        return Err(EngineError::Other(format!("Could not complete your request because the layer \"{}\" is locked", l.name)));
-    }
-    Ok(())
+    locked_refusal(doc, id, |locks| locks.pixels || locks.all)
 }
 
 /// The params target a grayscale mask of the layer: its layer mask (`"mask"`) or, on a smart
