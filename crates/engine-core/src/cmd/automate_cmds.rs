@@ -13,6 +13,7 @@
 //! Close, Print and Export itself; the app shell fires Start, Open and Save.
 
 use crate::actions_cmds::{Action, ActionList, ActionsExt, ActionsFile};
+use crate::color_cmds::ColorExt;
 use crate::preset_store::PresetStoreExt;
 use photocraft_doc::{Layer, LayerContent};
 use serde_json::{Value, json};
@@ -735,7 +736,11 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(st) = s.active_mut() {
             std::sync::Arc::make_mut(st.doc_mut()).resolution_dpi = res as f32;
         }
-        let fmt = s.active().ok_or(EngineError::NoDocument)?.doc.pixel_format();
+        let sheet = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        let fmt = sheet.pixel_format();
+        // Thumbnails go into the profile the sheet is read in (#13703).
+        let to = s.color().document_profile(sheet);
+        let opts = craft_cms::TransformOptions { intent: s.color().settings.intent(), bpc: s.color().settings.bpc, ..Default::default() };
         for (k, path) in chunk.iter().enumerate() {
             let k = k as u32;
             let (c, r) = if across { (k % cols, k / cols) } else { (k / rows, k % rows) };
@@ -743,7 +748,40 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
             let y0 = vs + f64::from(r) * (cell_h + vs);
             let thumb = (|| -> Result<photocraft_doc::Surface> {
                 let bytes = read_file(path)?;
-                let src = import(&file_name(path), &bytes)?;
+                let mut src = import(&file_name(path), &bytes)?;
+                // As File › Open: an untagged file is in the working space of its mode. The
+                // built-in profile is the fallback when the file's own profile cannot be linked.
+                let embedded = src.icc_profile.take();
+                let builtin = crate::color_cmds::composite_profile(&src);
+                src.icc_profile = embedded;
+                // As File › Open: an untagged RGB file whose EXIF ColorSpace says sRGB is sRGB,
+                // unless Ignore EXIF Profile Tag is set.
+                let exif_srgb = crate::color_cmds::mode_space(src.mode) == craft_cms::ColorSpace::Rgb
+                    && !s.prefs().file_handling.ignore_exif_profile_tag
+                    && src.icc_profile.is_none()
+                    && src.metadata.exif.as_deref().and_then(|e| photocraft_codecs::exif_color_space(e)) == Some(photocraft_codecs::EXIF_COLOR_SPACE_SRGB);
+                if exif_srgb {
+                    src.icc_profile = Some(craft_cms::Builtin::Srgb.profile().to_bytes());
+                }
+                let own = src
+                    .icc_profile
+                    .as_ref()
+                    .and_then(|b| crate::color_cmds::profile_from_bytes(b).ok())
+                    .filter(|p| p.color_space == crate::color_cmds::mode_space(src.mode));
+                let off = s.color().settings.policy(src.mode) == crate::color_cmds::Policy::Off;
+                let working = s.color().working(src.mode);
+                match own {
+                    // Off discards a profile other than the working one; 32-bit linear files keep theirs.
+                    Some(own) if off && !own.same_colors(&working) => {
+                        let linear = src.depth == photocraft_color::SampleType::F32
+                            && (own.same_colors(craft_cms::Builtin::LinearSrgb.profile()) || own.same_colors(craft_cms::builtin::linear_gray()));
+                        if !linear {
+                            src.icc_profile = None;
+                        }
+                    }
+                    None if !off => src.icc_profile = Some(working.to_bytes()),
+                    _ => {}
+                }
                 let mut t = Session::new();
                 t.add_document(src, None);
                 let (w, h) = t.active().map(|d| (f64::from(d.doc.size.width), f64::from(d.doc.size.height))).unwrap_or((1.0, 1.0));
@@ -760,10 +798,13 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
                 let ox = (x0 + (cell_w - tw) / 2.0).round() as i32;
                 let oy = (y0 + (box_h - th) / 2.0).round() as i32;
                 let n = fmt.channels();
-                let mut data = vec![0.0f32; buf.px.len() * n];
-                for (px, out) in buf.px.iter().zip(data.chunks_exact_mut(n)) {
-                    photocraft_raster::from_rgba_into(&fmt, *px, out);
-                }
+                let convert = |from: &craft_cms::Profile| -> Result<Vec<f32>> {
+                    let t = craft_cms::cached(from, &to, opts).map_err(crate::color_cmds::cms_err)?;
+                    let mut data = vec![0.0f32; buf.px.len() * n];
+                    t.convert_f32(buf.px.as_flattened(), 4, &mut data, n, true).map_err(crate::color_cmds::cms_err)?;
+                    Ok(data)
+                };
+                let data = convert(&s.color().composite_profile(d)).or_else(|_| convert(&builtin))?;
                 let mut surf = photocraft_doc::Surface::new(fmt);
                 surf.write_region(photocraft_geom::Rect::new(ox, oy, ox + tw as i32, oy + th as i32), &data);
                 Ok(surf)
@@ -884,3 +925,7 @@ mod contact_sheet_subfolders_tests;
 #[cfg(test)]
 #[path = "automate_cmds/contact_sheet_flatten_tests.rs"]
 mod contact_sheet_flatten_tests;
+
+#[cfg(test)]
+#[path = "automate_cmds/contact_sheet_gray_tests.rs"]
+mod contact_sheet_gray_tests;
