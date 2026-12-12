@@ -93,6 +93,25 @@ fn square_hue(a: f32, b: f32) -> (f32, f32) {
     ((u / 8.0).rem_euclid(1.0), r)
 }
 
+/// The square hues (turns, [`square_hue`]) of the display primaries and secondaries in D50 Lab, in
+/// the order red, yellow, green, cyan, blue, magenta, which sit at 0, 60, ... 300 degrees on the
+/// RGB hue wheel that the colour ranges are built on. Red is at 0.108 turns, not 0, and the
+/// stretches between the anchors are unequal.
+const RANGE_ANCHORS: [f32; 6] = [0.1081, 0.2710, 0.3725, 0.5366, 0.8263, 0.9226];
+
+/// A square hue ([`square_hue`]) as the hue, in turns, the colour range tables are indexed by (the
+/// RGB hue wheel: Reds on 0, Yellows on 60, Blues on 240 degrees): piecewise linear between the
+/// display primaries' and secondaries' own square hues ([`RANGE_ANCHORS`]).
+fn range_hue(square: f32) -> f32 {
+    let n = RANGE_ANCHORS.len();
+    // Turns past the red anchor, so every anchor and the wrapped red at 1 are in increasing order.
+    let t = (square - RANGE_ANCHORS[0]).rem_euclid(1.0);
+    let pos = |i: usize| if i == n { RANGE_ANCHORS[0] + 1.0 } else { RANGE_ANCHORS[i] } - RANGE_ANCHORS[0];
+    let i = (0..n).rev().find(|&i| t >= pos(i)).unwrap_or(0);
+    let (lo, hi) = (pos(i), pos(i + 1));
+    (i as f32 + (t - lo) / (hi - lo)) / n as f32
+}
+
 /// The a, b point at square hue `turns` and radius `r` ([`square_hue`]'s inverse).
 fn square_point(turns: f32, r: f32) -> (f32, f32) {
     let u = (turns.rem_euclid(1.0) * 8.0 + 1.0).rem_euclid(8.0) - 1.0;
@@ -115,16 +134,20 @@ fn square_point(turns: f32, r: f32) -> (f32, f32) {
 /// scales its saturation (raising divides by `1 - s`, lowering multiplies by `1 + s`). The
 /// photoshop corpus's lab8 and lab16 hue-saturation.psd (Hue +40, Saturation +25, Lightness -10)
 /// follow this: L becomes 0.9 L and a colour's angle in a-b turns by 32 to 47 degrees depending
-/// on where it sits on the square, never by a plain 40. Range edits are looked up at the square
-/// hue and add to the master's, their Lightness moving L like the master's (no Lab sample of a
-/// range edit yet).
+/// on where it sits on the square, never by a plain 40. Range edits are looked up at the colour's
+/// place on the RGB hue wheel ([`range_hue`]: Reds, Yellows and Blues named for the colours they
+/// are, not for the square's +a axis) and add to the master's, their Lightness moving L like the
+/// master's (no Lab sample of a range edit yet).
 pub fn lab_hue_saturation(ch: &mut [f32; 3], hue: f32, saturation: f32, lightness: f32, table: Option<&[Vec<f32>; 3]>) {
     let (a, b) = (ch[1] * 255.0 - 128.0, ch[2] * 255.0 - 128.0);
     let (h0, r) = square_hue(a, b);
     // A pixel with no chroma has no hue, so no colour range weighs on it (its square hue of 0
     // would otherwise be the centre of the Reds range, and float noise can put a grey anywhere).
     let (dh, ds, dl) = match table {
-        Some(t) if r > 0.01 => (lut(&t[0], h0), lut(&t[1], h0), lut(&t[2], h0)),
+        Some(t) if r > 0.01 => {
+            let h = range_hue(h0);
+            (lut(&t[0], h), lut(&t[1], h), lut(&t[2], h))
+        }
         _ => (0.0, 0.0, 0.0),
     };
     // L is not clamped here, so a 32-bit L above 1 keeps its range: lowering scales it towards 0,

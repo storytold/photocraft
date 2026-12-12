@@ -793,6 +793,26 @@ fn lab_hue_saturation_range_lightness_leaves_greys_alone() {
     assert!(red[0] < 0.5, "a red kept L at {}", red[0]);
 }
 
+/// A colour range in a Lab document is looked up where the colour sits on the RGB hue wheel: the
+/// display primaries and secondaries are each darkened by their own range alone (#9186).
+#[test]
+fn lab_hue_saturation_ranges_hit_the_colours_they_are_named_for() {
+    // Reds, yellows, greens, cyans, blues, magentas.
+    let colours = [[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 1.0, 1.0], [0.0, 0.0, 1.0], [1.0, 0.0, 1.0]];
+    for (named, colour) in colours.into_iter().enumerate() {
+        let [l, a, b] = srgb_to_lab(colour);
+        for edited in 0..6 {
+            let mut ranges = HueRange::defaults();
+            ranges[edited].lightness = -50.0;
+            let table = hue_range_tables(&ranges);
+            let mut ch = [l / 100.0, (a + 128.0) / 255.0, (b + 128.0) / 255.0];
+            lab_hue_saturation(&mut ch, 0.0, 0.0, 0.0, Some(&table));
+            let darkened = ch[0] < l / 100.0 - 0.01;
+            assert_eq!(darkened, edited == named, "range {edited} on colour {named} ({colour:?}): L {} -> {}", l / 100.0, ch[0]);
+        }
+    }
+}
+
 #[test]
 fn lab_hue_saturation_lightness_alone_keeps_out_of_range_chroma() {
     // a = 200, beyond the stored -128..127 range a 32-bit document can still hold.
