@@ -236,12 +236,36 @@ impl Default for HdrToning {
 }
 
 /// A luminance curve point with normalized input and output.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(from = "SerializedHdrCurvePoint", into = "SerializedHdrCurvePoint")]
 pub struct HdrCurvePoint {
     pub input: f32,
     pub output: f32,
     /// Use the segment's own slope on each side of a corner.
     pub corner: bool,
+}
+
+/// Existing HDR Toning payloads store pairs and use linear segments. A third value preserves a smooth point.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum SerializedHdrCurvePoint {
+    WithFlag(f32, f32, bool),
+    Legacy(f32, f32),
+}
+
+impl From<SerializedHdrCurvePoint> for HdrCurvePoint {
+    fn from(point: SerializedHdrCurvePoint) -> Self {
+        match point {
+            SerializedHdrCurvePoint::WithFlag(input, output, corner) => Self { input, output, corner },
+            SerializedHdrCurvePoint::Legacy(input, output) => Self { input, output, corner: true },
+        }
+    }
+}
+
+impl From<HdrCurvePoint> for SerializedHdrCurvePoint {
+    fn from(HdrCurvePoint { input, output, corner }: HdrCurvePoint) -> Self {
+        if corner { Self::Legacy(input, output) } else { Self::WithFlag(input, output, corner) }
+    }
 }
 
 fn curve_eval(pts: &[HdrCurvePoint], x: f32) -> f32 {
@@ -446,6 +470,25 @@ mod tests {
         match_color(&mut tint, &t, None, &MatchColor { neutralize: true, ..Default::default() });
         let n = lab_stats(&tint, None).unwrap();
         assert!(n.mean[1].abs() < 2.0 && n.mean[2].abs() < 2.0, "{n:?}");
+    }
+
+    #[test]
+    fn hdr_toning_keeps_legacy_serialized_pairs_linear() -> serde_json::Result<()> {
+        let mut payload = serde_json::to_value(HdrToning::default())?;
+        payload["curve"] = serde_json::json!([[0.0, 0.0], [0.25, 0.5], [1.0, 1.0]]);
+        let legacy: HdrToning = serde_json::from_value(payload.clone())?;
+        assert!(legacy.curve.iter().all(|point| point.corner));
+        assert_eq!(serde_json::to_value(&legacy)?, payload);
+
+        payload["curve"][1] = serde_json::json!([0.25, 0.5, false]);
+        let mixed: HdrToning = serde_json::from_value(payload.clone())?;
+        assert!(!mixed.curve[1].corner);
+        assert_ne!(curve_eval(&legacy.curve, 0.5), curve_eval(&mixed.curve, 0.5));
+        assert_eq!(serde_json::to_value(&mixed)?, payload);
+
+        payload["curve"][1] = serde_json::json!([0.25, 0.5, "false"]);
+        assert!(serde_json::from_value::<HdrToning>(payload).is_err());
+        Ok(())
     }
 
     #[test]
