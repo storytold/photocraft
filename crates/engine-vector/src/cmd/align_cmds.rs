@@ -371,9 +371,14 @@ const BLEND_BUFFERS: &str = "Auto-Blend Layers";
 /// the journal are as they were before the call (#21279).
 fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
     let checkpoint = if p.get("contentAwareFill").and_then(Value::as_bool) == Some(true) { Some(crate::analysis_cmds::Checkpoint::of(s)?) } else { None };
+    let revision = s.active().map(|st| st.revision);
     match auto_blend_steps(s, p) {
         Err(e) => {
-            if let Some(checkpoint) = checkpoint {
+            // A refusal before any edit changed nothing: restoring would still move the revision,
+            // which ends what Fade can fade.
+            if let Some(checkpoint) = checkpoint
+                && s.active().map(|st| st.revision) != revision
+            {
                 checkpoint.restore(s)?;
             }
             Err(e)

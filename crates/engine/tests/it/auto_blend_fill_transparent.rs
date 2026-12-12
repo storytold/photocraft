@@ -169,6 +169,17 @@ fn a_failed_fill_takes_the_blend_back_too() {
     assert_eq!(st.selected_layers().len(), 2, "both layers stay selected");
 }
 
+/// A request refused before any edit leaves the document's revision alone, so a Fade that was
+/// available stays available.
+#[test]
+fn a_refused_request_with_fill_keeps_the_revision() {
+    let (mut s, _, _) = pair(20);
+    let (revision, labels_before) = (s.active().unwrap().revision, labels(&s));
+    s.execute("edit.autoBlendLayers", json!({"method": "bogus", "contentAwareFill": true})).unwrap_err();
+    assert_eq!(s.active().unwrap().revision, revision, "nothing changed, so nothing is restored");
+    assert_eq!(labels(&s), labels_before);
+}
+
 /// A group lending its one pixel layer (#14206): the stamp is made of the selected entries, so it is
 /// named after the group and sits above it, not inside it next to the layer the group lent.
 #[test]
