@@ -555,8 +555,10 @@ impl PlaceInput {
             }
         };
         let mut opts = crate::jobs::import_options(prefs);
-        // `page` (#14109): one page of a PDF, over Preferences ▸ File Handling's page range.
-        if let Some(page) = page_param(p, if linked.is_some() { "file.placeLinked" } else { "file.placeEmbedded" })? {
+        // `page` (#14109): one page of a PDF, over Preferences ▸ File Handling's page range. Other files ignore it,
+        // whatever its value.
+        let page = if place_file_is_pdf(name, &file) { page_param(p, if linked.is_some() { "file.placeLinked" } else { "file.placeEmbedded" })? } else { None };
+        if let Some(page) = page {
             opts.pdf_pages = Some((page, page));
         }
         opts.psd_high_memory_approved = approve;
@@ -598,6 +600,23 @@ impl PlaceInput {
 /// The `page` param of a place (#14109): the 1-based page of a PDF to place, `None` without it.
 /// Other file types ignore it. A value that is not a whole number from 1 is an error; a page the
 /// PDF does not have is refused by the import.
+/// Whether the placed file is a PDF: its first bytes are `%PDF-`, or (unreadable here) its name ends in `.pdf`.
+fn place_file_is_pdf(name: &str, file: &PlaceFile) -> bool {
+    const MAGIC: &[u8] = b"%PDF-";
+    let named = name.to_ascii_lowercase().ends_with(".pdf");
+    match file {
+        PlaceFile::Bytes(bytes) => bytes.starts_with(MAGIC),
+        PlaceFile::Path(path) => {
+            use std::io::Read;
+            let mut head = [0u8; 5];
+            match std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut head)) {
+                Ok(()) => head == *MAGIC,
+                Err(_) => named,
+            }
+        }
+    }
+}
+
 fn page_param(p: &Value, cmd: &str) -> Result<Option<u32>> {
     match p.get("page") {
         None | Some(Value::Null) => Ok(None),

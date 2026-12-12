@@ -85,6 +85,11 @@ fn a_file_that_is_not_a_pdf_ignores_the_page() {
         let img = photocraft_codecs::Image::from_u8(20, 10, photocraft_codecs::ChannelLayout::Rgb, vec![200; 20 * 10 * 3]).unwrap();
         photocraft_codecs::encode(&img, photocraft_codecs::Format::Png, &Default::default()).unwrap()
     };
-    let r = place_bytes(&mut s, "one.png", png, None, &json!({"fit": false, "page": 2})).unwrap();
+    let r = place_bytes(&mut s, "one.png", png.clone(), None, &json!({"fit": false, "page": 2})).unwrap();
     assert!((aspect(&r) - 2.0).abs() < 0.05);
+    // Not even a value a PDF would refuse stops it.
+    for page in [json!(0), json!("x")] {
+        let r = place_bytes(&mut s, "one.png", png.clone(), None, &json!({"fit": false, "page": page})).unwrap();
+        assert!((aspect(&r) - 2.0).abs() < 0.05, "{page}");
+    }
 }
