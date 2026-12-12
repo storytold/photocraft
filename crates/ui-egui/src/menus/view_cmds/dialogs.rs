@@ -5,8 +5,10 @@ use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Outcome as _, Props as _, Show as _};
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamResult};
-use craft::ui::runtime::env::Label;
+use craft::ui::runtime::env::{Label, UnitKind};
+use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
 use craft::ui::runtime::requests::PathKind;
+use craft::ui::value_drag::SliderScale;
 
 #[path = "artboard_export_options.rs"]
 mod artboard_export_options;
@@ -41,6 +43,15 @@ const FORM_COMMANDS: [&str; 20] = [
     "image.applyImage",
     "image.calculations",
 ];
+
+/// What the app does once Photomerge's result is in, from the dialog or a background job (#14095): when some or all
+/// images could not be aligned (the result's `warning`; the names are in `failed`), the user gets the reference's
+/// alert with OK. The merged document is open either way.
+pub(crate) fn photomerge_landed(app: &mut PhotocraftApp, command: &str, result: &Value) {
+    if command == "file.automate.photomerge" && result.get("warning").is_some_and(Value::is_string) {
+        let _ = crate::dialogs::alerts::alert(app, tl!(photocraft_engine::photo_cmds::PHOTOMERGE_UNALIGNED));
+    }
+}
 
 /// Whether `key` is the command id of a form this file opens.
 pub(crate) fn is_form(key: &str) -> bool {
@@ -97,7 +108,11 @@ fn derive(id: &str, fields: &mut DialogFields) {
         artboard_name_options::derive(fields);
     }
     if id == "image.applyImage" {
+        apply_image_additive_derive(fields);
         apply_image_source_derive(fields);
+        apply_image_mask_derive(fields);
+    }
+    if id == crate::dialogs::calculations_ui::COMMAND {
         apply_image_mask_derive(fields);
     }
 }
@@ -138,7 +153,7 @@ fn export_formats() -> Vec<(String, Label)> {
     opts(&[("png", tl!("PNG")), ("jpg", tl!("JPEG")), ("psd", tl!("PSD")), ("tiff", tl!("TIFF")), ("webp", tl!("WebP")), ("bmp", tl!("BMP"))])
 }
 
-/// The reference application's File Type list of Artboards to Files, in its order (#13635). Format names, not
+/// The reference application's File Type list of Artboards to Files and of Layer Comps to Files, in its order (#13635, #13947). Format names, not
 /// translated.
 fn artboard_formats() -> Vec<(String, Label)> {
     opts(&[("bmp", "BMP"), ("jpg", "JPEG"), ("pdf", "PDF"), ("psd", "PSD"), ("tga", "Targa"), ("tiff", "TIFF"), ("png8", "PNG-8"), ("png24", "PNG-24")])
@@ -164,6 +179,39 @@ fn blend_modes() -> Vec<(String, Label)> {
         ("add", tl!("Add")),
         ("subtract", tl!("Subtract")),
     ])
+}
+
+/// The Blending row of Image ▸ Calculations (#14523): the reference application's modes in its order, with a line
+/// after Normal, Linear Burn, Linear Dodge (Add), Hard Mix and Subtract. Darker Color and Lighter Color are left out
+/// until the engine accepts them for Calculations (#14513). Add and Subtract have no letter and head their own group.
+fn calculations_blending() -> Param {
+    use craft::ui::patterns::blend_keys::BlendKeyEntry;
+    use photocraft_color::BlendMode;
+    let mode = |key: &str, m: BlendMode, label: &'static str| (crate::panels::blend_entry(key.to_owned(), m), Label::from(label));
+    let modes = vec![
+        mode("normal", BlendMode::Normal, tl!("Normal")),
+        mode("darken", BlendMode::Darken, tl!("Darken")),
+        mode("multiply", BlendMode::Multiply, tl!("Multiply")),
+        mode("colorBurn", BlendMode::ColorBurn, tl!("Color Burn")),
+        mode("linearBurn", BlendMode::LinearBurn, tl!("Linear Burn")),
+        mode("lighten", BlendMode::Lighten, tl!("Lighten")),
+        mode("screen", BlendMode::Screen, tl!("Screen")),
+        mode("colorDodge", BlendMode::ColorDodge, tl!("Color Dodge")),
+        mode("linearDodge", BlendMode::LinearDodge, tl!("Linear Dodge (Add)")),
+        mode("overlay", BlendMode::Overlay, tl!("Overlay")),
+        mode("softLight", BlendMode::SoftLight, tl!("Soft Light")),
+        mode("hardLight", BlendMode::HardLight, tl!("Hard Light")),
+        mode("vividLight", BlendMode::VividLight, tl!("Vivid Light")),
+        mode("linearLight", BlendMode::LinearLight, tl!("Linear Light")),
+        mode("pinLight", BlendMode::PinLight, tl!("Pin Light")),
+        mode("hardMix", BlendMode::HardMix, tl!("Hard Mix")),
+        (BlendKeyEntry::unlettered("add".to_owned()).heads_group(), Label::from(tl!("Add"))),
+        (BlendKeyEntry::unlettered("subtract".to_owned()), Label::from(tl!("Subtract"))),
+        mode("difference", BlendMode::Difference, tl!("Difference")),
+        mode("exclusion", BlendMode::Exclusion, tl!("Exclusion")),
+        mode("divide", BlendMode::Divide, tl!("Divide")),
+    ];
+    Param::new("blending", tl!("Blending"), ParamKind::blend(modes, Some("multiply".to_owned())))
 }
 
 /// A choice id read as words ("colorDodge" is "Color dodge"), translated when the catalog has the sentence.
@@ -197,6 +245,25 @@ fn export_quality() -> Param {
     Param::new("quality", tl!("Quality"), ParamKind::optional_number(0.0, 12.0, None, 10.0, 0)).enabled_when("format", "jpg")
 }
 
+pub(crate) const LAYER_COMPS_TO_FILES: &str = "file.export.layerCompsToFiles";
+
+/// The JPEG quality the last successful run of Layer Comps to Files chose, `None` for the Custom box off (#13954). The
+/// dialog remembers its other rows itself, but not a row with a Custom check box, so the quality is kept in the
+/// preferences. A stored value that isn't a quality in range is ignored.
+fn kept_comps_quality(app: &PhotocraftApp) -> Option<f64> {
+    let kept = app.session.prefs().dialogs.get(LAYER_COMPS_TO_FILES)?.get("quality")?.as_f64()?;
+    (0.0..=12.0).contains(&kept).then_some(kept)
+}
+
+/// After a successful run of Layer Comps to Files: keeps the quality it ran with, or that it ran without one, for the
+/// next open (#13954). Cancel, Escape and a refused or failed run never get here.
+pub(crate) fn keep_comps_quality(app: &mut PhotocraftApp, fields: &DialogFields) {
+    let kept = fields.number("quality").map_or_else(|| json!({}), |quality| json!({"quality": quality}));
+    app.session.edit_prefs(|prefs| {
+        prefs.dialogs.insert(LAYER_COMPS_TO_FILES.into(), kept);
+    });
+}
+
 /// The boards Export Selected Artboards exports: the selected top-level artboards while an artboard is the active
 /// layer, else none (the checkbox is greyed and every board is exported).
 fn selected_artboards(app: &PhotocraftApp) -> Vec<u64> {
@@ -206,6 +273,15 @@ fn selected_artboards(app: &PhotocraftApp) -> Vec<u64> {
         return Vec::new();
     }
     st.selected_layers().iter().copied().filter(is_board).map(|id| id.0).collect()
+}
+
+/// Artboards to Files' Export Selected Artboards boards (#13632): [`selected_artboards`], unless a hidden board is
+/// among them. That case was not measured, so it keeps the export of every board (the checkbox greyed).
+fn selected_visible_artboards(app: &PhotocraftApp) -> Vec<u64> {
+    let selected = selected_artboards(app);
+    let Some(st) = app.session.active() else { return Vec::new() };
+    let hidden = |id: &u64| st.doc.layers.iter().any(|l| l.id.0 == *id && !l.visible);
+    if selected.iter().any(hidden) { Vec::new() } else { selected }
 }
 
 /// Artboards to PDF's Export Selected Artboards (#13647): a checkbox over the command's own `artboards`, the ids of
@@ -230,6 +306,30 @@ fn export_selected_artboards(selected: Vec<u64>) -> Param {
     // Without a row label, so the checkbox names itself, as a check box row does.
     .full_width();
     if any { row.opens_with(FieldValue::Json(opening)) } else { row }
+}
+
+/// Layer Comps to Files' remembered destination when it no longer names a folder (deleted, renamed, an unmounted
+/// drive): the dialog is built over the default destination instead (#13954), so the opening snapshot Reset restores
+/// holds it too. The remembered values take it only while the dialog is built: the saved slot is put back by
+/// [`restore_remembered`], so opening the dialog and cancelling keeps a folder that is only offline. An empty
+/// destination is left as it is. Returns the remembered values to put back, when they were changed.
+fn lend_default_destination(app: &mut PhotocraftApp) -> Option<DialogFields> {
+    let key = SaveKey::named(crate::dialogs::params::memory_scope(LAYER_COMPS_TO_FILES));
+    let ctx = app.ctx().clone();
+    let kept = saved_value::<Option<DialogFields>>(&ctx, &key)?;
+    if !kept.text("dir").is_some_and(|dir| !dir.is_empty() && !std::path::Path::new(dir).is_dir()) {
+        return None;
+    }
+    let mut lent = kept.clone();
+    lent.set("dir", crate::dialogs::file_forms::default_dir(app));
+    set_saved_value::<Option<DialogFields>>(&ctx, &key, Some(lent));
+    Some(kept)
+}
+
+/// Puts back the remembered values [`lend_default_destination`] replaced while the dialog was built.
+fn restore_remembered(app: &PhotocraftApp, kept: DialogFields) {
+    let key = SaveKey::named(crate::dialogs::params::memory_scope(LAYER_COMPS_TO_FILES));
+    set_saved_value::<Option<DialogFields>>(app.ctx(), &key, Some(kept));
 }
 
 /// A document's name without its extension.
@@ -324,15 +424,28 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
                 Param::new("trim", tl!("Trim Layers"), ParamKind::bool(false)),
             ])
         }
-        "file.export.layerCompsToFiles" => {
+        LAYER_COMPS_TO_FILES => {
             let (_, _, name) = doc?;
-            plain(vec![
-                folder("dir", tl!("Destination"), dir),
+            // The remembered quality seeds the opening fields once. As the row's default it would come back after the
+            // Custom box is cleared, which removes the key and lets the next pass fill the default again.
+            let mut opening = DialogFields::new();
+            if let Some(quality) = kept_comps_quality(app) {
+                opening.set("quality", FieldValue::Number(quality));
+            }
+            let rows = vec![
+                // The folder of the last successful run, as the other rows (#13954); one that is gone is dropped on open
+                // ([`lend_default_destination`]). The prefix isn't kept: it is the document's name on each open.
+                folder("dir", tl!("Destination"), dir).remember_text(),
                 Param::new("prefix", tl!("File Name Prefix"), ParamKind::text(stem(&name))),
+                // Right of the prefix field in the reference application, with the same label although it controls the
+                // running index; ticked by default (#13941).
+                Param::new("index", tl!("File Name Prefix:"), ParamKind::bool(true)),
                 Param::new("selectedOnly", tl!("Selected Layer Comp Only"), ParamKind::bool(false)),
-                choice("format", tl!("File Type"), export_formats(), "png"),
+                // The reference application's list, PSD chosen when the dialog opens (#13947); scripts still default to png.
+                choice("format", tl!("File Type:"), artboard_formats(), "psd"),
                 export_quality(),
-            ])
+            ];
+            Some((rows, opening))
         }
         "file.export.artboardsToFiles" => {
             let (_, _, name) = doc?;
@@ -348,6 +461,9 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
                         Some("overlapping".to_owned()),
                     ),
                 ),
+                // Export Selected Artboards, below the overlap radios (#13632): as Artboards to PDF's, ticked when an
+                // artboard is the active layer, else greyed, and set from the selection at every open.
+                export_selected_artboards(selected_visible_artboards(app)),
                 // Include Background in Export, ticked, the last control before the file type (#13631). Unticked, each board's
                 // white fill is left out of PNG, TIFF and WebP files.
                 Param::new("includeBackground", tl!("Include Background in Export"), ParamKind::bool(true)),
@@ -383,7 +499,7 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
                 // Ticked on first open (#13648).
                 Param::new("includeBackground", tl!("Include Background in Export"), ParamKind::bool(true)),
                 Param::new("encoding", tl!("Encoding"), ParamKind::radio(opts(&[("zip", tl!("ZIP")), ("jpeg", tl!("JPEG"))]), Some("jpeg".to_owned()))),
-                Param::new("quality", tl!("Quality"), ParamKind::int(Some(0), Some(12), 10)).enabled_when("encoding", "jpeg"),
+                Param::new("quality", tl!("Quality"), ParamKind::int(Some(0), Some(12), 8)).enabled_when("encoding", "jpeg"),
                 // The page mode, a radio pair with no caption, Multi-Page Document first and selected (#13649).
                 Param::new(
                     "mode",
@@ -414,7 +530,7 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
             plain(vec![
                 destination,
                 Param::new("naming", tl!("File Naming"), ParamKind::text("{name}")),
-                choice("format", tl!("File Type"), export_formats(), "png"),
+                choice("extension", tl!("File Extension"), opts(&[(".psd", ".psd"), (".PSD", ".PSD")]), ".psd"),
             ])
         }
         "layer.new.artboard" => {
@@ -756,6 +872,8 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
         list.extend([("add", tl!("Add")), ("subtract", tl!("Subtract")), ("intersect", tl!("Intersect"))]);
         opts(&list)
     };
+    // The Calculations channel options, for dropping a remembered channel the document no longer lists.
+    let mut calculations_ids: Vec<String> = Vec::new();
     let rows = match id {
         "select.saveSelection" => vec![
             choice("channel", tl!("Channel"), channels(&alphas), "new"),
@@ -772,25 +890,41 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
         }
         "image.applyImage" => {
             // The target's own Layer and Channel rows; another source document has its own pair (#14480).
-            let (layers, layer) = apply_image_layers(d);
+            let (entries, layer) = apply_image_layer_entries(d);
+            let layers: Vec<(String, Label)> = entries.iter().map(|(id, label, _)| (id.clone(), label.clone())).collect();
             let on_target = |row: Param| row.visible_when(SOURCE_IS_TARGET, true);
             let mut rows = apply_image_source_rows(app);
-            // Scale and Offset only affect Add and Subtract.
-            rows.extend([
-                on_target(choice("sourceLayer", tl!("Layer"), layers, &layer)),
-                on_target(choice("sourceChannel", tl!("Channel"), apply_image_target_channels(d, &load, chans.len()), &chans[0])),
-            ]);
+            rows.push(on_target(choice("sourceLayer", tl!("Layer"), layers, &layer)));
+            // The Channel list follows the chosen source layer (#14484): the layer the dialog opens on keeps
+            // `sourceChannel`, every other layer has a row of its own, and only the chosen layer's is shown.
+            let alphas = apply_image_alpha_options(d);
+            let shared = (apply_image_target_channels(&load, chans.len(), &alphas), chans[0].clone());
+            for (id, _, source) in &entries {
+                let (list, default) = apply_image_layer_channels(d, *source, &alphas, shared.clone());
+                let (key, shown) = if *id == layer {
+                    ("sourceChannel".to_string(), DEFAULT_CHANNEL_SHOWN.to_string())
+                } else {
+                    (target_channel_key(id), target_channel_shown_key(id))
+                };
+                rows.push(apply_image_source_channel_row(&key, list, &default, &alphas).visible_when(shown, true));
+            }
             rows.extend(apply_image_other_source_rows(app));
             rows.extend([
                 Param::new("sourceInvert", tl!("Invert"), ParamKind::bool(false)),
                 Param::read_only_text("__target", tl!("Target"), d.name.clone()),
                 choice("blending", tl!("Blending"), blend_modes(), "multiply"),
-                Param::new("opacity", tl!("Opacity"), ParamKind::number(Some(0.0), Some(100.0), 100.0, 1.0, 0)),
-                Param::new("scale", tl!("Scale"), ParamKind::number(Some(0.001), Some(2.0), 1.0, 0.1, 3)),
-                Param::new("offset", tl!("Offset"), ParamKind::int(Some(-255), Some(255), 0)),
-                Param::new("preserveTransparency", tl!("Preserve Transparency"), ParamKind::bool(false)),
+                // A whole percent with "%" and an arrow that opens a 0-100 slider (#14488).
+                Param::new("opacity", tl!("Opacity"), ParamKind::range(0.0, 100.0, 100.0, SliderScale::Linear))
+                    .decimals(0)
+                    .unit(UnitKind::Percent)
+                    .popup_slider(),
+                // Scale and Offset only affect Add and Subtract, so only those show them; hidden, OK sends 1 and 0
+                // (`apply_image_additive_derive`).
+                Param::new("scale", tl!("Scale"), ParamKind::number(Some(0.001), Some(2.0), 1.0, 0.1, 3)).visible_when_in("blending", ADDITIVE),
+                Param::new("offset", tl!("Offset"), ParamKind::int(Some(-255), Some(255), 0)).visible_when_in("blending", ADDITIVE),
+                apply_image_preserve_row(app),
             ]);
-            rows.extend(apply_image_mask_rows(app));
+            rows.extend(apply_image_mask_rows(app, false));
             rows
         }
         "image.calculations" => {
@@ -803,26 +937,80 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
             let alpha_names: Vec<String> = d.channels.iter().map(|c| c.name.clone()).collect();
             let (list, default) =
                 calculations_channels(mode, None, d.background().is_some(), &alpha_names).unwrap_or_else(|| (channels(&load), chans[0].clone()));
-            vec![
-                choice("source1Channel", tl!("Source 1 Channel"), list.clone(), &default),
-                Param::new("source1Invert", tl!("Invert Source 1"), ParamKind::bool(false)),
-                choice("source2Channel", tl!("Source 2 Channel"), list, &default),
-                Param::new("source2Invert", tl!("Invert Source 2"), ParamKind::bool(false)),
-                choice("blending", tl!("Blending"), blend_modes(), "multiply"),
-                Param::new("opacity", tl!("Opacity"), ParamKind::number(Some(0.0), Some(100.0), 100.0, 1.0, 0)),
+            calculations_ids = list.iter().map(|(id, _)| id.clone()).collect();
+            // Blending is remembered for every document; the other rows come back only on the document the last OK
+            // ran on (#14531, `calculations_opened`).
+            let mut rows = vec![
+                choice("source1Channel", tl!("Source 1 Channel"), list.clone(), &default).not_remembered(),
+                Param::new("source1Invert", tl!("Invert Source 1"), ParamKind::bool(false)).not_remembered(),
+                choice("source2Channel", tl!("Source 2 Channel"), list, &default).not_remembered(),
+                Param::new("source2Invert", tl!("Invert Source 2"), ParamKind::bool(false)).not_remembered(),
+                calculations_blending(),
+                Param::new("opacity", tl!("Opacity"), ParamKind::number(Some(0.0), Some(100.0), 100.0, 1.0, 0)).not_remembered(),
                 choice(
                     "result",
                     tl!("Result"),
                     opts(&[("newChannel", tl!("New Channel")), ("newDocument", tl!("New Document")), ("selection", tl!("Selection"))]),
                     "newChannel",
-                ),
-            ]
+                )
+                .not_remembered(),
+            ];
+            // The Mask group (#14528); like the other rows it is not carried to the next opening.
+            rows.extend(apply_image_mask_rows(app, true).into_iter().map(Param::not_remembered));
+            rows
         }
         // `params_for` routes only the four ids above here, so this asks for a new arm instead of
         // letting a fifth channel command quietly take the Calculations rows.
         _ => return None,
     };
-    Some((rows, DialogFields::new()))
+    let fields = if id == "image.calculations" { calculations_opened(app, d.id, &calculations_ids) } else { DialogFields::new() };
+    Some((rows, fields))
+}
+
+/// Where the confirmed Calculations values of a document are kept for this session (#14531).
+fn calculations_memory(doc: photocraft_doc::DocId) -> egui::Id {
+    egui::Id::unique("photocraft.image.calculations").with(doc.0)
+}
+
+/// The values Calculations opens with on `doc`: those of the last OK on it, Blending aside (the dialog's own memory
+/// keeps that for every document); a channel no longer in `channels` falls back to the default.
+fn calculations_opened(app: &PhotocraftApp, doc: photocraft_doc::DocId, channels: &[String]) -> DialogFields {
+    let mut fields: DialogFields = app.ctx().data(|d| d.get_temp(calculations_memory(doc))).unwrap_or_default();
+    for key in ["source1Channel", "source2Channel"] {
+        if fields.text(key).is_some_and(|name| !channels.iter().any(|c| c == name)) {
+            fields.remove(key);
+        }
+    }
+    fields
+}
+
+/// Layer Comps to Files with Selected Layer Comps Only on exports the comp the Layer Comps panel shows as selected (#13945):
+/// the dialog adds it as `"comps": [id]`, which the command takes before the last applied comp. With no comp to target
+/// (none selected and none applied) the run is refused, so it never falls back to every comp. Other commands and an
+/// unticked box pass through.
+pub(crate) fn add_selected_comp(app: &PhotocraftApp, command: &str, params: &mut Value) -> Result<(), String> {
+    if command != "file.export.layerCompsToFiles" || params.get("selectedOnly").and_then(Value::as_bool) != Some(true) || params.get("comps").is_some() {
+        return Ok(());
+    }
+    let Some(id) = crate::panels::comps_ui::target(app) else {
+        return Err(tl!("No layer comp is selected or applied, so nothing was exported.").to_string());
+    };
+    params["comps"] = json!([id]);
+    Ok(())
+}
+
+/// After a successful OK in Calculations opened on `doc`: keeps its values for the next opening on that document.
+pub(crate) fn calculations_confirmed(app: &PhotocraftApp, doc: photocraft_doc::DocId, fields: &DialogFields) {
+    let mut kept = fields.clone();
+    // Blending is the dialog's own memory, and the Preview box (#14530) is not a value of the run.
+    kept.remove("blending");
+    kept.remove("preview");
+    // The Mask group is not carried over: its document is an index of the documents open now (#14528).
+    let mask_keys: Vec<String> = kept.iter().map(|(key, _)| key.to_owned()).filter(|key| key.starts_with("__mask") || key.starts_with("mask")).collect();
+    for key in mask_keys {
+        kept.remove(&key);
+    }
+    app.ctx().data_mut(|d| d.insert_temp(calculations_memory(doc), kept));
 }
 
 /// Apply Image's Source (#14480): the index of one of [`apply_image_documents`], the target by default.
@@ -845,29 +1033,78 @@ fn source_shown_key(index: usize) -> String {
     format!("__sourceShown/{index}")
 }
 
-/// Apply Image's Source row (#14480): the documents of [`apply_image_documents`], the target first chosen at every
-/// opening (the row is not remembered).
+/// Apply Image's Source row (#14480): the documents of [`apply_image_documents`]. It opens on the Source document of
+/// the last OK on this target while that document is still open and listed, otherwise on the target (#14487). The row
+/// holds a place in the document list, which closing a document changes, so the dialog's own memory skips it and
+/// [`apply_image_confirmed`] keeps the document itself.
 fn apply_image_source_rows(app: &PhotocraftApp) -> Vec<Param> {
-    let names: Vec<(String, Label)> = apply_image_documents(app).iter().map(|(i, d)| (i.to_string(), Label::from(d.name.clone()))).collect();
-    let target = app.session.active_index().map(|i| i.to_string()).unwrap_or_default();
-    vec![choice(SOURCE_DOCUMENT, tl!("Source"), names, &target).not_remembered()]
+    let documents = apply_image_documents(app);
+    let names: Vec<(String, Label)> = documents.iter().map(|(i, d)| (i.to_string(), Label::from(d.name.clone()))).collect();
+    let target = app.session.active().map(|st| st.doc.id.0);
+    let kept = app.ctx().data(|d| d.get_temp::<(u64, u64)>(apply_image_source_memory()));
+    let source = kept.filter(|(on, _)| Some(*on) == target).and_then(|(_, source)| documents.iter().find(|(_, d)| d.id.0 == source)).map(|(i, _)| *i);
+    let chosen = source.or_else(|| app.session.active_index()).map(|i| i.to_string()).unwrap_or_default();
+    vec![choice(SOURCE_DOCUMENT, tl!("Source"), names, &chosen).not_remembered()]
+}
+
+/// Where the last OK in Apply Image keeps `(target, source document)` for this session (#14487).
+fn apply_image_source_memory() -> egui::Id {
+    egui::Id::unique("photocraft.image.applyImage.source")
+}
+
+/// Where the last OK in Apply Image keeps `(document, layer, channel)` of the Layer and Channel rows of each source
+/// document other than the target for this session, by document rather than by its place in the list (#14487).
+fn apply_image_source_rows_memory() -> egui::Id {
+    egui::Id::unique("photocraft.image.applyImage.sourceRows")
+}
+
+/// After a successful OK in Apply Image opened on `target`: keeps the chosen Source document for the next opening on
+/// that target, and the Layer and Channel rows of every other source document by document (#14487). The other rows
+/// are the dialog's own memory.
+pub(crate) fn apply_image_confirmed(app: &PhotocraftApp, target: photocraft_doc::DocId, fields: &DialogFields) {
+    let documents = app.session.documents();
+    let source = fields.text(SOURCE_DOCUMENT).and_then(|s| s.parse::<usize>().ok()).and_then(|i| documents.get(i)).map(|st| st.doc.id.0);
+    let rows: Vec<(u64, String, String)> = fields
+        .iter()
+        .filter_map(|(k, _)| k.strip_prefix("__sourceLayer/").and_then(|i| i.parse::<usize>().ok()))
+        .filter_map(|i| {
+            let doc = documents.get(i)?.doc.id.0;
+            Some((doc, fields.text(&source_layer_key(i))?.to_owned(), fields.text(&source_channel_key(i))?.to_owned()))
+        })
+        .collect();
+    app.ctx().data_mut(|d| {
+        if let Some(source) = source {
+            d.insert_temp(apply_image_source_memory(), (target.0, source));
+        } else {
+            d.remove::<(u64, u64)>(apply_image_source_memory());
+        }
+        d.insert_temp(apply_image_source_rows_memory(), rows);
+    });
 }
 
 /// The target's own Channel options: `load` (the Load Selection list: its first `chans` entries the composite, the
 /// colours and the alphas, then transparency, mask and selection) with the alpha channels as
 /// [`apply_image_alpha_options`], so an alpha named as a built-in channel keeps its own option.
-fn apply_image_target_channels(doc: &photocraft_doc::Document, load: &[String], chans: usize) -> Vec<(String, Label)> {
-    let builtins = chans.saturating_sub(doc.channels.len());
+fn apply_image_target_channels(load: &[String], chans: usize, alphas: &[(String, Label)]) -> Vec<(String, Label)> {
+    let builtins = chans.saturating_sub(alphas.len());
     let mut list = channels(load.get(..builtins).unwrap_or_default());
-    list.extend(apply_image_alpha_options(doc));
+    list.extend_from_slice(alphas);
     list.extend(channels(load.get(chans..).unwrap_or_default()));
     list
+}
+
+/// Mark the first alpha option by ID so an alpha named like a built-in still gets its own divider.
+fn apply_image_source_channel_row(key: &str, list: Vec<(String, Label)>, default: &str, alphas: &[(String, Label)]) -> Param {
+    let alpha_start = alphas.first().and_then(|(alpha, _)| list.iter().position(|(id, _)| id == alpha));
+    let row = choice(key, tl!("Channel"), list, default);
+    if let Some(index) = alpha_start { row.separated_at(index) } else { row }
 }
 
 /// The Layer and Channel rows of each source document other than the target (#14480): its Layer list (as the
 /// target's) and its channels (the composite, the colour channels of a colour document, the alpha channels).
 fn apply_image_other_source_rows(app: &PhotocraftApp) -> Vec<Param> {
     let target = app.session.active_index();
+    let kept = app.ctx().data(|d| d.get_temp::<Vec<(u64, String, String)>>(apply_image_source_rows_memory())).unwrap_or_default();
     let mut rows = Vec::new();
     for (i, doc) in apply_image_documents(app).into_iter().filter(|(i, _)| Some(*i) != target) {
         let (layers, layer) = apply_image_layers(doc);
@@ -878,9 +1115,15 @@ fn apply_image_other_source_rows(app: &PhotocraftApp) -> Vec<Param> {
         }
         let composite = names.first().cloned().unwrap_or_default();
         let mut list = channels(&names);
-        list.extend(apply_image_alpha_options(doc));
-        rows.push(choice(&source_layer_key(i), tl!("Layer"), layers, &layer).visible_when(source_shown_key(i), true));
-        rows.push(choice(&source_channel_key(i), tl!("Channel"), list, &composite).visible_when(source_shown_key(i), true));
+        let alphas = apply_image_alpha_options(doc);
+        list.extend_from_slice(&alphas);
+        // The rows hold a place in the document list, which closing a document changes: the dialog's own memory skips
+        // them, and the Layer and Channel of the last OK come back with their document (#14487).
+        let (kept_layer, kept_channel) = kept.iter().find(|(id, _, _)| *id == doc.id.0).map_or((None, None), |(_, l, c)| (Some(l), Some(c)));
+        let layer = kept_layer.filter(|l| layers.iter().any(|(id, _)| id == *l)).cloned().unwrap_or(layer);
+        let channel = kept_channel.filter(|c| list.iter().any(|(id, _)| id == *c)).cloned().unwrap_or(composite);
+        rows.push(choice(&source_layer_key(i), tl!("Layer"), layers, &layer).visible_when(source_shown_key(i), true).not_remembered());
+        rows.push(apply_image_source_channel_row(&source_channel_key(i), list, &channel, &alphas).visible_when(source_shown_key(i), true).not_remembered());
     }
     rows
 }
@@ -899,12 +1142,22 @@ fn apply_image_source_derive(fields: &mut DialogFields) {
     let other = chosen.filter(|i| others.contains(i));
     fields.set(SOURCE_IS_TARGET, other.is_none());
     let invert = fields.bool("sourceInvert") == Some(true);
+    // The target's Channel row of the chosen layer (#14484): the row of a layer other than the one the dialog opens on
+    // has its own key; the chosen layer's is the only one shown.
+    let chosen_layer = fields.text("sourceLayer").unwrap_or("merged").to_owned();
+    let own: Vec<String> = fields.iter().filter_map(|(k, _)| k.strip_prefix("__sourceChannelOf/").map(str::to_owned)).collect();
+    for layer in &own {
+        fields.set(target_channel_shown_key(layer), other.is_none() && *layer == chosen_layer);
+    }
+    fields.set(DEFAULT_CHANNEL_SHOWN, other.is_none() && !own.contains(&chosen_layer));
     let Some(i) = other else {
         // The target's flat keys carry plain names; an alpha or layer the engine would read as something else by its
-        // name goes as an explicit selector in `source`, which the command reads before them.
-        let layer = apply_image_layer_selector(fields.text("sourceLayer").unwrap_or("merged"));
-        let channel = fields.text("sourceChannel").map(apply_image_channel_selector);
-        if !layer.is_string() || channel.as_ref().is_some_and(Value::is_object) {
+        // name goes as an explicit selector in `source`, which the command reads before them. A layer with a Channel
+        // row of its own always goes there: the flat `sourceChannel` belongs to another layer's list.
+        let layer = apply_image_layer_selector(&chosen_layer);
+        let own_channel = fields.text(&target_channel_key(&chosen_layer)).map(str::to_owned);
+        let channel = own_channel.as_deref().or_else(|| fields.text("sourceChannel")).map(apply_image_channel_selector);
+        if own_channel.is_some() || !layer.is_string() || channel.as_ref().is_some_and(Value::is_object) {
             let mut source = json!({"layer": layer, "invert": invert});
             if let (Some(channel), Some(map)) = (channel, source.as_object_mut()) {
                 map.insert("channel".into(), channel);
@@ -924,6 +1177,14 @@ fn apply_image_source_derive(fields: &mut DialogFields) {
 #[cfg(test)]
 #[path = "../../dialogs/apply_image_source_document_tests.rs"]
 mod apply_image_source_document_tests;
+
+#[cfg(test)]
+#[path = "apply_image_channel_list_tests.rs"]
+mod apply_image_channel_list_tests;
+
+#[cfg(test)]
+#[path = "apply_image_remember_tests.rs"]
+mod apply_image_remember_tests;
 
 /// Apply Image's Mask... checkbox (#14489): off by default; ticked, it shows the mask group below it.
 const MASK_ON: &str = "__mask";
@@ -1029,29 +1290,95 @@ fn apply_image_alpha_options(doc: &photocraft_doc::Document) -> Vec<(String, Lab
 /// ([`apply_image_layer_option`]); the engine reads a name as the topmost layer of that name, so a layer below another
 /// of its name is offered by its id ([`LAYER_ID`]).
 fn apply_image_layers(doc: &photocraft_doc::Document) -> (Vec<(String, Label)>, String) {
+    let (entries, default) = apply_image_layer_entries(doc);
+    (entries.into_iter().map(|(id, label, _)| (id, label)).collect(), default)
+}
+
+/// A Layer option: its id, its label and the layer it reads (`None` for Merged).
+type LayerEntry<'a> = (String, Label, Option<&'a photocraft_doc::Layer>);
+
+/// [`apply_image_layers`] with the layer each option reads (`None` for Merged), for the options that depend on it.
+fn apply_image_layer_entries(doc: &photocraft_doc::Document) -> (Vec<LayerEntry<'_>>, String) {
     let all = doc.walk();
     if let [(_, _, only)] = all.as_slice() {
         let id = apply_image_layer_option(&only.name);
-        return (vec![(id.clone(), Label::from(only.name.clone()))], id);
+        return (vec![(id.clone(), Label::from(only.name.clone()), Some(*only))], id);
     }
     let mut names: Vec<&str> = Vec::new();
-    let mut layers = vec![("merged".to_string(), Label::from(tl!("Merged")))];
+    let mut layers = vec![("merged".to_string(), Label::from(tl!("Merged")), None)];
     for (_, _, l) in all.iter().rev() {
         if l.surface().is_none() {
             continue;
         }
         let id = if names.contains(&l.name.as_str()) { format!("{LAYER_ID}{}", l.id.0) } else { apply_image_layer_option(&l.name) };
         names.push(&l.name);
-        layers.push((id, Label::from(l.name.clone())));
+        layers.push((id, Label::from(l.name.clone()), Some(*l)));
     }
     (layers, "merged".to_string())
+}
+
+/// The Channel row of the target's layer `layer` when it is not the layer the dialog opens on (that one keeps
+/// `sourceChannel`): each source layer has its own list (#14484), and only the chosen layer's row is shown.
+fn target_channel_key(layer: &str) -> String {
+    format!("__sourceChannelOf/{layer}")
+}
+
+/// Shows the Channel row of the target's layer `layer` ([`target_channel_key`]).
+fn target_channel_shown_key(layer: &str) -> String {
+    format!("__sourceChannelShown/{layer}")
+}
+
+/// Shows the `sourceChannel` row: the target is the Source and its layer is the one that row belongs to.
+const DEFAULT_CHANNEL_SHOWN: &str = "__sourceChannelShown";
+
+/// The Channel list of the target read through source layer `layer` (`None`: Merged) and the channel the row opens on.
+/// RGB and Grayscale documents list the channels of that source: the composite, the colour channels, the layer's own
+/// Layer Mask (only when it has one) and Transparency (a layer, not Merged), then the alpha channels. The cases the
+/// issue marks *not measured* (other colour modes, Merged on a document without a Background, a layer inside a group)
+/// keep `shared`, the list of today. A Grayscale source lists Gray alone.
+fn apply_image_layer_channels(
+    doc: &photocraft_doc::Document,
+    layer: Option<&photocraft_doc::Layer>,
+    alphas: &[(String, Label)],
+    shared: (Vec<(String, Label)>, String),
+) -> (Vec<(String, Label)>, String) {
+    let mode = doc.pixel_format().mode;
+    if !matches!(mode, photocraft_doc::ColorMode::Rgb | photocraft_doc::ColorMode::Grayscale) || (layer.is_none() && doc.background().is_none()) {
+        return shared;
+    }
+    // A layer inside a group was not measured: it keeps the shared list.
+    if layer.is_some_and(|l| !doc.layers.iter().any(|top| top.id == l.id)) {
+        return shared;
+    }
+    let composite = photocraft_engine::channel_cmds::composite_name(mode);
+    let colors = photocraft_engine::channel_cmds::color_names(mode);
+    // A Grayscale source lists Gray alone: no layer mask, transparency or alpha channels.
+    if colors.len() <= 1 {
+        return (vec![(composite.to_string(), Label::from(tl!("Gray")))], composite.to_string());
+    }
+    let mut options: Vec<(String, Label)> = Vec::new();
+    if colors.len() > 1 {
+        options.push((composite.to_string(), Label::from(tl!("RGB"))));
+        options.extend(colors.iter().map(|n| (n.to_string(), Label::from(tl!(*n)))));
+    } else {
+        options.push((composite.to_string(), Label::from(tl!("Gray"))));
+    }
+    if layer.is_some_and(|l| l.mask.is_some()) {
+        options.push(("mask".to_string(), Label::from(tl!("Layer Mask"))));
+    }
+    // A Background has no transparency of its own (not measured: it reads like Merged).
+    if layer.is_some_and(|l| doc.background().is_none_or(|bg| bg.id != l.id)) {
+        options.push(("transparency".to_string(), Label::from(tl!("Transparency"))));
+    }
+    options.extend_from_slice(alphas);
+    (options, shared.1)
 }
 
 /// The mask Channel list of a source document and its default (#14489): its composite, read as luminosity and so named
 /// Gray, the colour channels of a colour document, then its alpha channels (and Selection while it has one). A colour
 /// document starts at its first colour channel and separates the alpha channels with a rule. A one-channel document
 /// starts at Gray.
-fn apply_image_mask_channel_row(key: &str, doc: &photocraft_doc::Document) -> Param {
+fn apply_image_mask_channel_row(key: &str, doc: &photocraft_doc::Document, first_alpha: bool) -> Param {
     let mode = doc.pixel_format().mode;
     let colour = mode.color_channels() > 1;
     let composite = photocraft_engine::channel_cmds::composite_name(mode).to_string();
@@ -1067,6 +1394,10 @@ fn apply_image_mask_channel_row(key: &str, doc: &photocraft_doc::Document) -> Pa
     let alpha_start = list.len();
     let alphas = apply_image_alpha_options(doc);
     let separate_alpha = colour && !alphas.is_empty();
+    // Calculations starts its mask at the first alpha channel when the document has one (#14528).
+    if first_alpha && let Some((id, _)) = alphas.first() {
+        default = id.clone();
+    }
     list.extend(alphas);
     if doc.selection.is_some() {
         list.extend(channels(&["selection".to_string()]));
@@ -1077,16 +1408,27 @@ fn apply_image_mask_channel_row(key: &str, doc: &photocraft_doc::Document) -> Pa
 
 /// Apply Image's Mask... checkbox and the group it opens (#14489): Source (the documents of [`apply_image_documents`],
 /// the first by default), then that document's Layer and Channel, and Invert.
-fn apply_image_mask_rows(app: &PhotocraftApp) -> Vec<Param> {
+///
+/// Image ▸ Calculations has the same group (#14528): its Source starts at the active document and its Channel at the
+/// first alpha channel (`calculations`).
+fn apply_image_mask_rows(app: &PhotocraftApp, calculations: bool) -> Vec<Param> {
     let documents = apply_image_documents(app);
     let shown = |row: Param| row.visible_when(MASK_ON, true);
     let names: Vec<(String, Label)> = documents.iter().map(|(i, d)| (i.to_string(), Label::from(d.name.clone()))).collect();
-    let first = names.first().map(|(id, _)| id.clone()).unwrap_or_default();
+    let active = app.session.active().map(|st| st.doc.id);
+    let active_index = documents.iter().find(|(_, d)| Some(d.id) == active).map(|(i, _)| i.to_string());
+    let first = active_index.filter(|_| calculations).or_else(|| names.first().map(|(id, _)| id.clone())).unwrap_or_default();
     let mut rows = vec![Param::new(MASK_ON, tl!("Mask…"), ParamKind::bool(false)), shown(choice(MASK_SOURCE, tl!("Source"), names, &first))];
     for (i, doc) in documents {
-        let (layers, layer) = apply_image_layers(doc);
+        let (mut layers, mut layer) = apply_image_layers(doc);
+        // Calculations' Layer defaults to Merged whatever the document: a single-layer document offers its one layer
+        // beside it there (Apply Image's list is unchanged).
+        if calculations && !layers.iter().any(|(id, _)| id == "merged") {
+            layers.insert(0, ("merged".to_string(), Label::from(tl!("Merged"))));
+            layer = "merged".to_string();
+        }
         rows.push(choice(&mask_layer_key(i), tl!("Layer"), layers, &layer).separated_at(1).visible_when(mask_shown_key(i), true));
-        rows.push(apply_image_mask_channel_row(&mask_channel_key(i), doc).visible_when(mask_shown_key(i), true));
+        rows.push(apply_image_mask_channel_row(&mask_channel_key(i), doc, calculations).visible_when(mask_shown_key(i), true));
     }
     rows.push(shown(Param::new(MASK_INVERT, tl!("Invert"), ParamKind::bool(false))));
     rows
@@ -1120,6 +1462,34 @@ fn apply_image_mask_derive(fields: &mut DialogFields) {
 #[cfg(test)]
 #[path = "../../dialogs/apply_image_mask_group_tests.rs"]
 mod apply_image_mask_group_tests;
+
+/// The blend modes that show Apply Image's Scale and Offset rows (#14488).
+const ADDITIVE: [&str; 2] = ["add", "subtract"];
+
+/// Scale and Offset only take part in Add and Subtract: with any other blending they are hidden, and OK sends Scale 1
+/// and Offset 0 (#14488).
+fn apply_image_additive_derive(fields: &mut DialogFields) {
+    if fields.text("blending").is_some_and(|mode| !ADDITIVE.contains(&mode)) {
+        fields.set("scale", FieldValue::Number(1.0));
+        fields.set("offset", FieldValue::Int(0));
+    }
+}
+
+/// Apply Image's Preserve Transparency row, greyed where the target has no transparency to keep (#14488): the
+/// Background layer, and a single targeted channel (one colour channel or an alpha channel).
+fn apply_image_preserve_row(app: &PhotocraftApp) -> Param {
+    use photocraft_engine::channel_cmds::ChannelTarget;
+    let row = Param::new("preserveTransparency", tl!("Preserve Transparency"), ParamKind::bool(false));
+    let Some(st) = app.session.active() else { return row };
+    let background = st.active_layer.is_some_and(|id| st.doc.background().is_some_and(|bg| bg.id == id));
+    let one_channel =
+        photocraft_engine::color_channels::selected(&app.session).is_some_and(|c| c.len() == 1) || matches!(st.channel_view.target, ChannelTarget::Alpha(_));
+    if background || one_channel { row.disabled() } else { row }
+}
+
+#[cfg(test)]
+#[path = "../../dialogs/apply_image_layout_tests.rs"]
+mod apply_image_layout_tests;
 
 /// The Channel options of one Image ▸ Calculations source (#14521), in the reference application's
 /// order: the composite read as "Gray", the mode's colour channels, then the source layer's Layer
@@ -1200,6 +1570,22 @@ pub(crate) fn batch_check(app: &mut PhotocraftApp, result: &ParamResult) -> Resu
         None => return Ok(()),
     };
     crate::dialogs::alerts::show(app, craft::ui::dialog::Alert::new(tl!("Batch"), message));
+    Err(Label::from(message))
+}
+
+/// Layer Comps to Files' OK (#13953): an empty Destination or one that does not exist shows its alert and keeps the
+/// dialog open with its values; nothing is written. The path is checked as typed, as the engine takes it; only the
+/// whitespace-only check trims.
+pub(crate) fn comps_destination_check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
+    let dir = result.fields.text("dir").unwrap_or_default();
+    let message = if dir.trim().is_empty() {
+        tl!("Please specify destination.")
+    } else if cfg!(not(target_arch = "wasm32")) && matches!(std::path::Path::new(&dir).try_exists(), Ok(false)) {
+        tl!("Destination does not exist.")
+    } else {
+        return Ok(());
+    };
+    crate::dialogs::alerts::alert(app, message);
     Err(Label::from(message))
 }
 
@@ -1428,6 +1814,9 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
         "file.openAsSmartObject" => Some(app.open_dialog_as_smart_object()),
         "file.saveACopy" => Some(save_a_copy(app)),
         "file.placeEmbedded" | "file.placeLinked" => {
+            if let Some(why) = app.refuse_place() {
+                return Some(Err(why));
+            }
             if app.ui.transform.is_some() {
                 return Some(Err("Commit or cancel the transform first".into()));
             }
@@ -1477,9 +1866,12 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
             let (doc, layer) = (st.doc.id, st.active_layer?);
             Some(app.pick_file_bytes(move |app, name, bytes| {
                 app.with_document(doc, |app| {
-                    let r = photocraft_engine::smart_cmds::replace_contents_bytes(&mut app.session, layer, &name, bytes).map_err(|e| e.to_string());
+                    let result = photocraft_engine::smart_cmds::replace_contents_bytes(&mut app.session, layer, &name, bytes).map_err(|e| e.to_string());
                     app.sync_views();
-                    r
+                    if let Ok(value) = &result {
+                        crate::notices::io_result_warnings(app, value, tl!("Replaced Smart Object contents"));
+                    }
+                    result
                 })
             }))
         }
@@ -1493,7 +1885,11 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
                 if !std::path::Path::new(&path).is_absolute() {
                     return Err(format!("{path}: Relink to File needs a file on disk"));
                 }
-                app.with_document(doc, |app| app.run("layer.smartObjects.relinkToFile", json!({"layer": layer.0, "path": path})))
+                app.with_document(doc, |app| {
+                    let value = app.run("layer.smartObjects.relinkToFile", json!({"layer": layer.0, "path": path}))?;
+                    crate::notices::io_result_warnings(app, &value, tl!("Relinked Smart Object"));
+                    Ok(value)
+                })
             }))
         }
         "layer.smartObjects.convertToLinked" => {
@@ -1504,7 +1900,11 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
                 Err(e) => return Some(Err(e.to_string())),
             };
             Some(app.pick_save(&name, move |app, path| {
-                app.with_document(doc, |app| app.run("layer.smartObjects.convertToLinked", json!({"layer": layer.0, "path": path})))
+                app.with_document(doc, |app| {
+                    let value = app.run("layer.smartObjects.convertToLinked", json!({"layer": layer.0, "path": path}))?;
+                    crate::notices::io_result_warnings(app, &value, tl!("Converted to a linked Smart Object"));
+                    Ok(value)
+                })
             }))
         }
         "layer.videoLayers.newVideoLayerFromFile" | "layer.videoLayers.replaceFootage" => {
@@ -1532,6 +1932,9 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
         "view.newGuideLayout" => Some(crate::guide_layout_ui::open(app).map(opened).ok_or_else(|| "no document".into())),
         "type.warpText" => Some(crate::dialogs::open_command_dialog(app, id, label).map(opened)),
         "file.scripts.loadFilesIntoStack" => Some(Ok(json!({"dialog": crate::stack_dialog::open(app).value().to_string()}))),
+        // Merge to HDR Pro starts with its source dialog; its OK opens the settings form (#14010). The web build keeps
+        // the settings form: its picker answers with file contents, which the source list (paths) cannot hold.
+        crate::dialogs::hdr_sources_dialog::COMMAND if !cfg!(target_arch = "wasm32") => Some(Ok(opened(crate::dialogs::hdr_sources_dialog::open(app)))),
         "file.export.dataSetsAsFiles" if cfg!(target_arch = "wasm32") => Some(Err(tl!("Data Sets as Files is unavailable on the web").to_string())),
         "file.automate.batch" if crate::actions::selected_action(app).is_none() => Some(Err("record an action in the Actions panel first".into())),
         _ if is_form(id) => {
@@ -1541,11 +1944,25 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
                 let title = Label::from(crate::dialogs::file_info_title(app));
                 Some(Ok(opened(open_form_label(app, id, title, rows, fields, json!({"document": doc.0})))))
             } else {
-                Some(Ok(opened(open_form(app, id, label, rows, fields, Value::Null))))
+                let kept = (id == LAYER_COMPS_TO_FILES).then(|| lend_default_destination(app)).flatten();
+                let dialog = open_form(app, id, label, rows, fields, Value::Null);
+                if let Some(kept) = kept {
+                    restore_remembered(app, kept);
+                }
+                Some(Ok(opened(dialog)))
             }
         }
         _ => None,
     }
+}
+
+/// Merge to HDR Pro's settings form over the sources its source dialog chose (#14010): the command's form with
+/// `paths`, `align` and Manually Set EV's `exposures` (#14013) held in hidden rows. `None` when the command has no form.
+pub(crate) fn open_merge_hdr_settings(app: &mut PhotocraftApp, paths: &[String], align: bool, exposures: Option<&[f64]>) -> Option<DialogId> {
+    let id = crate::dialogs::hdr_sources_dialog::COMMAND;
+    let (rows, fields) = params_for(app, id)?;
+    let rows = crate::dialogs::hdr_sources_dialog::with_sources(rows, paths, align, exposures);
+    Some(open_form(app, id, "Merge to HDR Pro…", rows, fields, Value::Null))
 }
 
 /// The name Save a Copy suggests: "<name> copy.psd" for a document with a file, or with
@@ -1636,6 +2053,9 @@ fn export_contents(app: &mut PhotocraftApp) -> Result<Value, String> {
 }
 
 #[cfg(test)]
+#[path = "../../artboards_to_files_selected_tests.rs"]
+mod artboards_to_files_selected_tests;
+#[cfg(test)]
 #[path = "../../artboards_to_pdf_dialog_tests.rs"]
 mod artboards_to_pdf_dialog_tests;
 #[cfg(test)]
@@ -1644,6 +2064,9 @@ mod artboards_to_pdf_mode_tests;
 #[cfg(test)]
 #[path = "../../artboards_to_pdf_selected_tests.rs"]
 mod artboards_to_pdf_selected_tests;
+#[cfg(test)]
+#[path = "calculations_blending_list_tests.rs"]
+mod calculations_blending_list_tests;
 #[cfg(test)]
 #[path = "calculations_channel_list_tests.rs"]
 mod calculations_channel_list_tests;

@@ -156,6 +156,26 @@ fn source_layer(doc: &Document, p: &Value, cmd: &str) -> Result<Option<LayerId>>
         .ok_or_else(|| bad(cmd, format!("no source layer named \"{name}\"")))
 }
 
+/// Whether source spec `p` names a layer (a name or `{"name":..}`) its document does not have.
+/// Apply Image then records its step and changes nothing, as the reference does (#14506).
+pub(super) fn names_missing_layer(s: &Session, p: &Value) -> Result<bool> {
+    let doc = &s.documents().get(doc_index(s, p, "document")?).ok_or(EngineError::NoDocument)?.doc;
+    let named = match p.get("layer") {
+        Some(Value::String(_)) => true,
+        Some(Value::Object(o)) => o.len() == 1 && o.get("name").is_some_and(Value::is_string),
+        _ => false,
+    };
+    Ok(named && source_layer(doc, p, "").is_err())
+}
+
+/// Apply Image reads "RGB" or an RGB colour channel of a Grayscale source as its Gray (#14506). Only the source:
+/// `rgb_as_gray` is off for its mask, which is not measured and keeps refusing them.
+fn gray_for_rgb_name(cmd: &str, rgb_as_gray: bool, doc: &Document, v: &Value) -> Option<ChanRef> {
+    let name = v.as_str().or_else(|| v.get("color").and_then(Value::as_str))?;
+    let rgb = ["rgb", "red", "green", "blue"].iter().any(|n| n.eq_ignore_ascii_case(name));
+    (rgb_as_gray && cmd == "image.applyImage" && doc.mode == ColorMode::Grayscale && rgb).then_some(ChanRef::Composite)
+}
+
 /// Planes of channel `r` from document `doc` (`layer` = None: merged). A composite gives one
 /// plane per colour channel; everything else gives one plane.
 fn ref_planes(doc: &Document, layer: Option<LayerId>, active: Option<LayerId>, r: ChanRef) -> Result<Vec<Vec<f32>>> {
@@ -283,6 +303,29 @@ pub(super) fn gray_plane(doc: &Document, layer: Option<LayerId>, active: Option<
 /// A source spec `{document?, layer?, channel, invert?}`, reduced to planes over the canvas of
 /// the active document (sizes must match, as in Photoshop).
 pub(super) fn source(s: &Session, p: &Value, cmd: &str, gray: bool) -> Result<Vec<Vec<f32>>> {
+    resolve_source(s, p, cmd, gray)?.planes(cmd)
+}
+
+/// A source spec checked and resolved against the session, ready to read on any thread: the
+/// cheap part of [`source`]. Reading its pixels ([`ResolvedSource::planes`]) renders composites
+/// and walks whole channels, which on a large document takes seconds, so a background job calls
+/// [`resolve_source`] on the UI thread and [`ResolvedSource::planes`] on its worker.
+pub(super) struct ResolvedSource {
+    doc: std::sync::Arc<Document>,
+    r: ChanRef,
+    layer: Option<LayerId>,
+    active: Option<LayerId>,
+    merged_transparency: bool,
+    gray: bool,
+    invert: bool,
+}
+
+pub(super) fn resolve_source(s: &Session, p: &Value, cmd: &str, gray: bool) -> Result<ResolvedSource> {
+    resolve_source_as(s, p, cmd, gray, true)
+}
+
+/// [`resolve_source`]; `rgb_as_gray` off keeps refusing RGB channel names on a Grayscale document (an Apply Image mask).
+fn resolve_source_as(s: &Session, p: &Value, cmd: &str, gray: bool, rgb_as_gray: bool) -> Result<ResolvedSource> {
     let di = doc_index(s, p, "document")?;
     let st = &s.documents()[di];
     let target = s.active().ok_or(EngineError::NoDocument)?;
@@ -311,30 +354,120 @@ pub(super) fn source(s: &Session, p: &Value, cmd: &str, gray: bool) -> Result<Ve
             _ => return Err(bad(cmd, "the source must target one colour or alpha channel")),
         }
     } else {
-        p.get("channel").map_or(Some(ChanRef::Composite), |v| parse_ref(v, &st.doc)).ok_or_else(|| bad(cmd, "unknown `channel`"))?
+        p.get("channel")
+            .map_or(Some(ChanRef::Composite), |v| parse_ref(v, &st.doc).or_else(|| gray_for_rgb_name(cmd, rgb_as_gray, &st.doc, v)))
+            .ok_or_else(|| bad(cmd, "unknown `channel`"))?
     };
     let layer = source_layer(&st.doc, p, cmd)?;
-    let mut planes = if r == ChanRef::Transparency && p.get("layer").is_some_and(|v| v == "merged") {
-        // An explicit merged transparency source reads all visible layers. An omitted layer
-        // retains the existing active-layer transparency behavior.
-        vec![photocraft_compose::render(&st.doc, st.doc.bounds()).px.iter().map(|p| p[3]).collect()]
-    } else if gray {
-        vec![gray_plane(&st.doc, layer, st.active_layer, r)?]
-    } else {
-        ref_planes(&st.doc, layer, st.active_layer, r)?
-    };
-    // Guard every caller (`.remove(0)` / `src[0]`) against an empty source.
-    if planes.is_empty() {
-        return Err(bad(cmd, "the source has no channels"));
-    }
-    if p.get("invert").and_then(Value::as_bool).unwrap_or(false) {
-        for pl in &mut planes {
-            for v in pl.iter_mut() {
-                *v = 1.0 - *v;
-            }
+    // An explicit merged transparency source reads all visible layers. An omitted layer
+    // retains the existing active-layer transparency behavior.
+    let merged_transparency = r == ChanRef::Transparency && p.get("layer").is_some_and(|v| v == "merged");
+    Ok(ResolvedSource {
+        doc: st.doc.clone(),
+        r,
+        layer,
+        active: st.active_layer,
+        merged_transparency,
+        gray,
+        invert: p.get("invert").and_then(Value::as_bool).unwrap_or(false),
+    })
+}
+
+impl ResolvedSource {
+    /// Refuses a document-level channel the source doesn't have (an alpha or colour index, Quick
+    /// Mask), without reading pixels: [`Self::planes`] refuses the same.
+    pub(super) fn check_channel(&self) -> Result<()> {
+        match self.r {
+            ChanRef::Alpha(i) if i >= self.doc.channels.len() => Err(EngineError::Other(format!("no alpha channel {i}"))),
+            ChanRef::Color(k) if k >= color_count(&self.doc) => Err(EngineError::Other(format!("no colour channel {k}"))),
+            ChanRef::QuickMask if self.doc.quick_mask.is_none() => Err(EngineError::Other("not in Quick Mask mode".into())),
+            _ => Ok(()),
         }
     }
-    Ok(planes)
+
+    /// Apply Image refuses Transparency of Merged as its source on a document with a Background,
+    /// whose merged alpha is solid (#14506). Its mask keeps reading it, so only the source asks.
+    pub(super) fn refuse_merged_transparency_on_background(&self, cmd: &str) -> Result<()> {
+        if self.merged_transparency && self.doc.background().is_some() {
+            return Err(bad(cmd, "Could not complete the command because a required channel reference was not provided."));
+        }
+        Ok(())
+    }
+
+    /// A layer's transparency over only the part of the canvas it can cover, as `(band, plane)`:
+    /// the plane is the layer's alpha inside `band` and the layer is transparent outside it.
+    /// `None` when the source is not one layer's own transparency with a transparent default
+    /// pixel (merged, inverted, a Background without alpha, a shape with no pixel cache): use
+    /// [`Self::planes`] then.
+    ///
+    /// [`Self::planes`] reads the whole canvas as RGBA `f32` to keep one channel of it: on a
+    /// gigapixel canvas that is tens of gigabytes of working memory and seconds of conversion,
+    /// even for a layer that covers a corner. This reads the alpha samples alone, only inside
+    /// the layer's tiles, in parallel rows.
+    /// `canceled` is asked between batches of rows: once it says so the rest are left unread
+    /// (the caller then drops the result).
+    pub(super) fn transparency_band(&self, canceled: &dyn Fn() -> bool) -> Option<(photocraft_geom::Rect, Vec<f32>)> {
+        if self.r != ChanRef::Transparency || self.merged_transparency || self.invert {
+            return None;
+        }
+        let doc = &*self.doc;
+        let s = doc.layer(self.layer.or(self.active)?)?.surface()?;
+        let fmt = s.format();
+        if !fmt.alpha {
+            return None;
+        }
+        let a = fmt.mode.color_channels();
+        // Untiled pixels read as the default pixel: it must be transparent for them to be skipped.
+        if s.default_pixel().get(a).is_none_or(|v| *v != 0.0) {
+            return None;
+        }
+        let band = s.tile_bounds().intersect(&doc.bounds());
+        if band.is_empty() {
+            return Some((photocraft_geom::Rect::EMPTY, Vec::new()));
+        }
+        let w = band.width() as usize;
+        let mut plane = vec![0.0f32; w * band.height() as usize];
+        // Rows in parallel, a batch at a time, checking for cancellation between batches.
+        const BATCH_ROWS: usize = 256;
+        for (k, batch) in plane.chunks_mut(w * BATCH_ROWS).enumerate() {
+            if canceled() {
+                break;
+            }
+            let row = |(i, out): (usize, &mut [f32])| s.sample_row_strided(band.y0 + (k * BATCH_ROWS + i) as i32, band.x0, 1, a, out);
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                use rayon::prelude::*;
+                batch.par_chunks_mut(w).enumerate().for_each(row);
+            }
+            #[cfg(target_arch = "wasm32")]
+            batch.chunks_mut(w).enumerate().for_each(row);
+        }
+        Some((band, plane))
+    }
+
+    /// The source's planes over its document's canvas (the heavy part of [`source`]).
+    pub(super) fn planes(&self, cmd: &str) -> Result<Vec<Vec<f32>>> {
+        let doc = &*self.doc;
+        let mut planes = if self.merged_transparency {
+            vec![photocraft_compose::render(doc, doc.bounds()).px.iter().map(|p| p[3]).collect()]
+        } else if self.gray {
+            vec![gray_plane(doc, self.layer, self.active, self.r)?]
+        } else {
+            ref_planes(doc, self.layer, self.active, self.r)?
+        };
+        // Guard every caller (`.remove(0)` / `src[0]`) against an empty source.
+        if planes.is_empty() {
+            return Err(bad(cmd, "the source has no channels"));
+        }
+        if self.invert {
+            for pl in &mut planes {
+                for v in pl.iter_mut() {
+                    *v = 1.0 - *v;
+                }
+            }
+        }
+        Ok(planes)
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -419,7 +552,15 @@ pub(super) fn mask_plane(s: &Session, p: &Value, cmd: &str) -> Result<Option<Vec
     match source_spec(p, "mask", "mask") {
         None | Some(Value::Null) | Some(Value::Bool(false)) => Ok(None),
         Some(m) if m.get("channel").is_none_or(|c| c == "none") => Ok(None),
-        Some(m) => Ok(Some(source(s, &m, cmd, true)?.remove(0))),
+        Some(m) => {
+            // Apply Image ignores a mask from a document of another size (#14506).
+            let size = s.documents().get(doc_index(s, &m, "document")?).map(|d| d.doc.size);
+            if cmd == "image.applyImage" && size != s.active().map(|d| d.doc.size) {
+                return Ok(None);
+            }
+            let planes = resolve_source_as(s, &m, cmd, true, false)?.planes(cmd)?;
+            Ok(Some(planes.into_iter().next().ok_or_else(|| bad(cmd, "the mask has no channel to read"))?))
+        }
     }
 }
 
