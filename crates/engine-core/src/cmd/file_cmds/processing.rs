@@ -1,6 +1,8 @@
 use std::cell::Cell;
 
-use super::batch_run::{BatchInput, TreeNaming, batch_action, batch_inputs_tree, batch_keeps_step, batch_save_point, process_document_copies, process_tree};
+use super::batch_run::{
+    BatchInput, TreeNaming, batch_action, batch_inputs_tree, batch_keeps_step, batch_save_point, charge_script_step, process_document_copies, process_tree,
+};
 use super::open::import_opened;
 use super::paths::{file_name, list_images, read_file, untitled_name};
 use super::save::SaveOpts;
@@ -381,6 +383,8 @@ fn run_processor_action(scratch: &mut Session, action: Option<&ProcessorAction>,
     scratch.recording.skip_saves = true;
     let played = (|| {
         for (id, params) in &action.steps {
+            // Every step of the action is a step of the enclosing script, as in Batch: an image fails once it is spent.
+            charge_script_step(scratch)?;
             // A Save in a smart object's contents document commits the contents, as in a played action; any other
             // Save is the processor's to make.
             let contents = crate::actions_cmds::saves_smart_contents(scratch, id);

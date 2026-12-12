@@ -1443,7 +1443,7 @@ fn batch_open_documents(
 
 /// A Batch run from a script charges each step it executes to the script's total, as nested
 /// playback does (`consume_playback_step`); the Batch itself is only one script step.
-fn charge_script_step(s: &mut Session) -> Result<()> {
+pub(super) fn charge_script_step(s: &mut Session) -> Result<()> {
     if s.recording.script_depth == 0 {
         return Ok(());
     }

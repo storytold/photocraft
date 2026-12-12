@@ -241,6 +241,25 @@ fn the_steps_of_every_image_are_charged_back_to_the_enclosing_budget() {
     assert!(s.recording.script_steps > 5, "{}", s.recording.script_steps);
 }
 
+/// The chosen action's own steps count against the script's step limit: a spent budget fails the image.
+#[test]
+fn the_chosen_actions_own_steps_are_charged_to_the_script_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = crate::session();
+    layered_red(&mut s, "Source").unwrap();
+    invert_action(&mut s, "Invert", None).unwrap();
+    s.recording.script_depth = 1;
+    s.recording.script_steps = 5;
+    let result = s.execute(COMMAND, json!({"source": "current", "output": dir.path().join("a"), "format": "jpg", "action": "Invert"})).unwrap();
+    assert_eq!(result["errors"], json!([]), "{result}");
+    assert_eq!(s.recording.script_steps, 6);
+
+    s.recording.script_steps = crate::automate_cmds::MAX_SCRIPT_STEPS;
+    let result = s.execute(COMMAND, json!({"source": "current", "output": dir.path().join("b"), "format": "jpg", "action": "Invert"})).unwrap();
+    assert_eq!(result["files"], json!([]), "{result}");
+    assert_eq!(result["errors"].as_array().map(Vec::len), Some(1), "{result}");
+}
+
 /// A called action that edits a smart object's contents and saves them commits those edits into the working copy: the
 /// Save inside the contents document is the contents commit, not a file save the processor makes itself.
 #[test]
