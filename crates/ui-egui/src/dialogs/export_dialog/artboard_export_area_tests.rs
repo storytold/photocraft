@@ -114,8 +114,9 @@ fn at(doc: &Document, x: i32, y: i32) -> [f32; 4] {
     photocraft_compose::flatten(doc).get(x, y)
 }
 
-/// Three white boards on a transparent 300 x 200 document: the canvas grows to 350 x 200, the
-/// boards' own union is 350 x 150, and the gap around (125, 125) belongs to no board.
+/// Three white boards on a transparent 300 x 200 document: the canvas grows past 350 wide to hold
+/// them (by whole canvas steps, `artboard_cmds::grow_canvas_by_steps`), the boards' own union is
+/// 350 x 150, and the gap around (125, 125) belongs to no board.
 fn three_boards(app: &mut PhotocraftApp) -> Vec<photocraft_doc::LayerId> {
     let mut ids = Vec::new();
     for rect in [[0, 0, 100, 100], [150, 0, 100, 100], [250, 50, 100, 100]] {
@@ -152,16 +153,17 @@ fn jpg_options() -> ExportOptions {
 fn deleting_two_of_three_boards_keeps_the_canvas_the_three_grew() {
     let (mut app, _sent) = artboard_app(300, 200);
     let ids = three_boards(app.as_mut());
-    assert_eq!((app.session.active().unwrap().doc.size.width, app.session.active().unwrap().doc.size.height), (350, 200), "grown for the boards");
+    let grown = app.session.active().unwrap().doc.size;
+    assert!(grown.width >= 350 && grown.height >= 200, "grown to hold the boards: {grown:?}");
     delete_two(app.as_mut(), &ids);
     let st = app.session.active().unwrap();
     assert_eq!(st.doc.artboards().len(), 1, "the other two boards are gone");
-    assert_eq!((st.doc.size.width, st.doc.size.height), (350, 200), "the canvas keeps the grown size");
+    assert_eq!(st.doc.size, grown, "the canvas keeps the grown size");
     assert_eq!(st.doc.artboards()[0].2.rect, photocraft_geom::Rect::new(0, 0, 100, 100), "the board left on it");
 }
 
 /// Red before the fix: after the deletion the dialog opens on the remaining board's 100 x 100,
-/// not the 350 x 200 the three boards grew the canvas to.
+/// not the canvas the three boards grew.
 #[test]
 fn file_export_as_after_deleting_boards_offers_the_remaining_board() {
     let (mut app, _sent) = artboard_app(300, 200);
@@ -188,7 +190,7 @@ fn the_exported_file_holds_no_empty_ground_where_a_board_was() {
     export_with(&mut h, id, &png_options());
     assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
     let png = exported(&sent);
-    assert_eq!((png.size.width, png.size.height), (100, 100), "the board, not the 350 x 200 canvas: no ground to stay empty");
+    assert_eq!((png.size.width, png.size.height), (100, 100), "the board, not the grown canvas: no ground to stay empty");
     assert_eq!(at(&png, 50, 50), [1.0, 1.0, 1.0, 1.0], "the board paints its white background");
 
     let id = open_and_settle(&mut h);
@@ -202,7 +204,7 @@ fn the_exported_file_holds_no_empty_ground_where_a_board_was() {
 
 /// Red before the fix, and not the deletion case alone: the rule is the boards' union for any
 /// artboard document. With all three boards the export is their 350 x 150 union, not the
-/// 350 x 200 canvas, and the gap between the boards (which belongs to no board) still travels
+/// grown canvas, and the gap between the boards (which belongs to no board) still travels
 /// inside it: a rect union, not a trim to painted pixels.
 #[test]
 fn file_export_as_with_all_boards_uses_the_boards_union_not_the_canvas() {
@@ -210,7 +212,7 @@ fn file_export_as_with_all_boards_uses_the_boards_union_not_the_canvas() {
     three_boards(app.as_mut());
     let mut h = harness(app);
     let id = open_and_settle(&mut h);
-    assert_eq!(h.state().export_open.as_ref().unwrap().source, PixelSize::new(350, 150), "the boards' union, not the 350 x 200 canvas");
+    assert_eq!(h.state().export_open.as_ref().unwrap().source, PixelSize::new(350, 150), "the boards' union, not the grown canvas");
     sent.borrow_mut().clear();
     export_with(&mut h, id, &png_options());
     assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
@@ -262,7 +264,7 @@ fn artboard_layer_export_as_still_opens_with_the_board_size() {
     let mut h = harness(app);
     open_layer(h.state_mut(), ids[0]).unwrap();
     h.run_steps(3);
-    assert_eq!(h.state().export_open.as_ref().unwrap().source, PixelSize::new(100, 100), "guard: the board, not the 350 x 200 canvas");
+    assert_eq!(h.state().export_open.as_ref().unwrap().source, PixelSize::new(100, 100), "guard: the board, not the grown canvas");
     assert_eq!(output_of(&h, &dialog_options(&h)), (Some(100.0), Some(100.0)));
 }
 
