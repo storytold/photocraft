@@ -248,17 +248,26 @@ fn layers_in_rect_with_locks(doc: &Document, r: Rect, group: bool, skip_position
         let shown = |b: Rect| board.map_or(b, |board| b.intersect(&board));
         let mut b = shown(photocraft_compose::layer_bounds(l, canvas));
         // `layer_bounds` keeps a shape to the canvas, where it is drawn; what it draws past it (a feather or
-        // miter included) is measured only when the canvas part misses the box and its reach meets it. Above
-        // the render cap the reach itself counts, so a feather still does.
+        // miter included) is measured only when the canvas part misses the box and its reach meets it.
         if b.intersect(&r).is_empty()
             && let LayerContent::Shape(sh) = &l.content
             && let Some(part) = off_canvas_part(sh)
             && let Some(reach) = photocraft_compose::shape_bounds(&part).map(|s| s.inflate(1))
             && !shown(reach).intersect(&r).is_empty()
         {
-            let area = u64::from(reach.width()) * u64::from(reach.height());
-            let drawn = if area > crate::layer_multi_cmds::SHAPE_BOUNDS_MAX_PX {
-                Some(reach)
+            let px = |r: Rect| u64::from(r.width()) * u64::from(r.height());
+            let drawn = if px(reach) > crate::layer_multi_cmds::SHAPE_BOUNDS_MAX_PX {
+                // Too large to render whole: render it only where the box meets its reach (its gradients still laid
+                // out in the document's frame, a feather blurred over its reach around there) and take that part
+                // when it draws something there. A box that large too counts as meeting it, unrendered.
+                let probe = shown(reach).intersect(&r);
+                let draws = px(probe) > crate::layer_multi_cmds::SHAPE_BOUNDS_MAX_PX || {
+                    let sigma = photocraft_vector::feather::feather_sigma(part.feather);
+                    let coverage = photocraft_vector::feather::grow(probe, sigma);
+                    let shape = photocraft_vector::CompiledShape::with_frames(&part, photocraft_vector::DEFAULT_TOLERANCE, coverage, canvas);
+                    !shape.render(doc.pixel_format(), probe).content_bounds().is_empty()
+                };
+                draws.then_some(probe)
             } else {
                 crate::layer_multi_cmds::shape_pixel_bounds(&part, canvas, doc.pixel_format().sample)
             };
@@ -714,8 +723,8 @@ mod tests {
         assert_eq!(in_rect(&mut s, -12.0), json!([]), "a marquee on that fill, off the canvas");
     }
 
-    /// Review of #23500: a shape too large to render whole for the marquee is measured by its reach,
-    /// which keeps its feather.
+    /// Review of #23500: a shape too large to render whole for the marquee is rendered where the box
+    /// meets its reach (its feather included), so it counts where it draws and not where it is transparent.
     #[test]
     fn a_marquee_meets_the_feather_of_a_shape_above_the_render_cap() {
         let mut s = crate::session();
@@ -730,7 +739,14 @@ mod tests {
         .unwrap();
         let in_rect = |s: &mut Session, x: f64| s.execute("layer.selectInRect", json!({"x": x, "y": 28, "width": 2, "height": 4})).unwrap()["layers"].clone();
         assert_eq!(in_rect(&mut s, -38.0), json!([huge]), "the feather past the path's edge");
+        assert_eq!(in_rect(&mut s, -100.0), json!([huge]), "inside the shape");
         assert_eq!(in_rect(&mut s, -12.0), json!([]), "past the feather");
+        // As large but fully transparent: its reach meets the box, yet it draws nothing there.
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 40, "height": 40, "background": "transparent"})).unwrap();
+        let clear = json!({"gradient": {"stops": [[0, "#ff0000"], [1, "#ff0000"]], "angle": 0, "opacityStops": [[0, 0], [1, 0]]}});
+        s.execute("shape.create", json!({"kind": "rect", "rect": [-8232, 0, 8192, 8192], "fill": clear})).unwrap();
+        assert_eq!(in_rect(&mut s, -100.0), json!([]), "a transparent shape above the render cap");
     }
 
     /// A hide-all mask at density 0 hides nothing (the compositor applies density through
