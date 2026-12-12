@@ -15,8 +15,8 @@ use std::sync::Arc;
 use craft::color_ui::gradient::GradientStops;
 use craft::color_ui::ui::ColorPickerDialog;
 use craft::imaging::layer_style::{
-    BlendIf, BlendIfRange, Blending, EffectId, EffectInstance, EffectKind, EffectSpec, FieldKind, Knockout, LayerStyle, LayerStyleDraft, LayerStylePage,
-    StyleParams, StyleValue,
+    BlendIf, BlendIfRange, Blending, EffectField, EffectId, EffectInstance, EffectKind, EffectSpec, FieldKind, Knockout, LayerStyle, LayerStyleDraft,
+    LayerStylePage, StyleParams, StyleValue,
 };
 use craft::imaging::ui::layer_style::{ContourEditorDialog, HostedLayerStyle, LayerStyleAsk};
 use craft::theme::Srgba;
@@ -44,6 +44,8 @@ use crate::{PhotocraftApp, color_picker_ui};
 
 #[cfg(test)]
 mod bevel_reset_angle_tests;
+#[cfg(test)]
+mod blend_mode_list_tests;
 pub(crate) mod color_picker;
 mod contour;
 #[cfg(test)]
@@ -54,11 +56,19 @@ mod gradient_field;
 #[cfg(test)]
 mod gradient_method_tests;
 #[cfg(test)]
+mod gradient_overlay_dither_tests;
+#[cfg(test)]
 mod outer_glow_last_values_tests;
+#[cfg(test)]
+mod pattern_overlay_link_toggle_tests;
 #[cfg(test)]
 mod pattern_overlay_picker_tests;
 #[cfg(test)]
+mod picker_canvas_sample_tests;
+#[cfg(test)]
 mod satin_canvas_drag_tests;
+#[cfg(test)]
+mod satin_ranges_tests;
 
 /// The Styles preset gallery page id.
 pub const STYLES_PAGE: &str = "styles";
@@ -89,6 +99,8 @@ fn defaults(kind: &str) -> Value {
     let mut p = photocraft_engine::layer_style::effect_defaults(kind);
     if kind == "gradientOverlay" {
         drop_from_to(&mut p);
+        // Dither starts off, as in the reference application (#14901).
+        p["dither"] = json!(false);
     }
     p
 }
@@ -205,8 +217,9 @@ fn values_of(e: &Effect, light: f32) -> Value {
             set(&mut v, "opacity", json!((common.opacity * 100.0).round()));
             set(&mut v, "color", json!(hex(color)));
         }
-        Effect::GradientOverlay { common, gradient: g, interpolation, .. } => {
+        Effect::GradientOverlay { common, gradient: g, dither, interpolation } => {
             set(&mut v, "blend", json!(common.blend.label()));
+            set(&mut v, "dither", json!(dither));
             set(&mut v, "opacity", json!((common.opacity * 100.0).round()));
             let stops = interpolation.as_ref().map_or(&g.stops, |source| &source.stops);
             if let Some(source) = interpolation {
@@ -233,6 +246,7 @@ fn values_of(e: &Effect, light: f32) -> Value {
                     photocraft_doc::effects::GradientStyle::Angle => "angle",
                     photocraft_doc::effects::GradientStyle::Reflected => "reflected",
                     photocraft_doc::effects::GradientStyle::Diamond => "diamond",
+                    photocraft_doc::effects::GradientStyle::ShapeBurst => "shapeburst",
                     photocraft_doc::effects::GradientStyle::Linear => "linear",
                 }),
             );
@@ -540,6 +554,7 @@ pub fn open(app: &mut PhotocraftApp, select: Option<&str>) -> Option<DialogId> {
         .specs(specs)
         .blend_keys(keys)
         .blend_modes(blend_modes(&layer))
+        .blending_options_modes(blending_options_modes(&layer))
         .patterns(PresetSource::new(pattern_presets(app, &ctx), PresetFns::new(pattern_rows)))
         .user_contours(contour::user_contours(app))
         .sampler(contour::sampler)
@@ -644,6 +659,18 @@ fn specs(keys: &HashMap<String, String>, user: &Map<String, Value>, light: f32) 
                     spec.fields.insert(after + 1, field);
                 }
             }
+            if kind == EffectKind::Satin {
+                // #14987: the reference application's Satin Distance runs 1..250 px; a typed 0 becomes 1.
+                if let Some(FieldKind::Slider { min, .. }) = spec.fields.iter_mut().find(|f| f.key == "distance").map(|f| &mut f.kind) {
+                    *min = 1.0;
+                }
+            }
+            if kind == EffectKind::GradientOverlay {
+                // #14901: the reference application's Dither check sits by Blend Mode; the hosted
+                // page draws one row per field, so it is the row right after it.
+                let after = spec.fields.iter().position(|f| f.key == "blend").map_or(0, |at| at + 1);
+                spec.fields.insert(after, EffectField { key: "dither".into(), label: tl!("Dither").to_string().into(), kind: FieldKind::Check });
+            }
             let saved = if kind == EffectKind::OuterGlow { None } else { user.get(*key) };
             spec.defaults = style_params(kind, &fresh_params(key, light, saved), None).over(&spec.defaults);
             Some(spec)
@@ -651,12 +678,25 @@ fn specs(keys: &HashMap<String, String>, user: &Map<String, Value>, light: f32) 
         .collect()
 }
 
-/// The blend modes of the dialog's selects: Photoshop's, plus the layer's own Paint.NET mode when
-/// it has one (an imported .pdn).
+/// The blend modes of the effect pages' selects: the Layers panel's list without Pass Through, so
+/// the layer modes plus the layer's own Paint.NET mode when it has one (an imported .pdn).
 fn blend_modes(layer: &Layer) -> Vec<Entry<String>> {
-    let own = photocraft_color::BlendMode::PAINT_NET_MODES.into_iter().find(|m| m.label() == layer.blend.label());
-    let modes: Vec<_> =
-        photocraft_color::BlendMode::LAYER_MODES.into_iter().chain(own).map(|mode| crate::panels::blend_entry(mode.label().to_string(), mode)).collect();
+    mode_entries(false, layer)
+}
+
+/// The Blending Options page's Blend Mode list: the Layers panel's modes, so a group offers Pass
+/// Through first, with a separator between it and Normal (#14853).
+fn blending_options_modes(layer: &Layer) -> Vec<Entry<String>> {
+    mode_entries(layer.is_group(), layer)
+}
+
+fn mode_entries(group: bool, layer: &Layer) -> Vec<Entry<String>> {
+    use photocraft_color::BlendMode;
+    let modes: Vec<_> = crate::panels::blend_options(group, layer.blend)
+        .into_iter()
+        .map(|(mode, label)| crate::panels::blend_entry(label.to_string(), mode))
+        .map(|entry| if group && entry.key == BlendMode::Normal.label() { entry.heads_group() } else { entry })
+        .collect();
     blend_entries(&modes, |mode| Label::from(tl!(mode.key.as_str()).to_string()))
 }
 
@@ -923,6 +963,38 @@ fn light_to_apply(style: &LayerStyle, initial: Option<f64>) -> Option<f64> {
     light_angle
 }
 
+/// The point a linked Pattern Overlay's phase is measured from, as the renderer anchors it
+/// (`Placement::anchored`): the layer's effects reference point, else the top-left of its effects frame.
+fn pattern_anchor(doc: &Document, layer: LayerId) -> Option<(f64, f64)> {
+    let layer = doc.layer(layer)?;
+    let sb = photocraft_compose::effects_frame(layer, doc.bounds());
+    let fallback = if sb.is_empty() { (0.0, 0.0) } else { (f64::from(sb.x0), f64::from(sb.y0)) };
+    Some(layer.effects.reference.unwrap_or(fallback))
+}
+
+/// `style` with the phase of each loaded Pattern Overlay whose Link with Layer the dialog changed
+/// moved into the other space (#14963): a linked phase is relative to `anchor`, an unlinked one is in
+/// canvas space, so the flag alone would make the pattern jump by the anchor.
+fn relinked(style: &LayerStyle, anchor: (f64, f64)) -> LayerStyle {
+    let mut style = style.clone();
+    for e in style.effects.iter_mut().filter(|e| e.kind == EffectKind::PatternOverlay) {
+        relink_params(&mut e.params, anchor);
+    }
+    style
+}
+
+/// [`relinked`] for one Pattern Overlay's `params`.
+fn relink_params(params: &mut StyleParams, anchor: (f64, f64)) {
+    let Some(Effect::PatternOverlay { link: opened, .. }) = fx_of(params).and_then(|fx| serde_json::from_value(fx).ok()) else { return };
+    let Some(link) = params.bool("link").filter(|link| *link != opened) else { return };
+    let (px, py) = (params.number("phaseX").unwrap_or(0.0), params.number("phaseY").unwrap_or(0.0));
+    let (x, y) = if link { (px - anchor.0, py - anchor.1) } else { (px + anchor.0, py + anchor.1) };
+    if x.is_finite() && y.is_finite() {
+        params.0.insert("phaseX".into(), StyleValue::Number(x));
+        params.0.insert("phaseY".into(), StyleValue::Number(y));
+    }
+}
+
 /// Applies blending, the ordered effect snapshots, and any shared light change in one edit.
 pub(crate) fn apply(style: &LayerStyle, layer: LayerId, light: Option<f64>, run: impl FnOnce(&str, Value) -> Result<Value, String>) -> Result<Value, String> {
     let entries: Vec<Value> = style
@@ -979,7 +1051,10 @@ fn take_child(app: &mut PhotocraftApp, parent: DialogId) -> Option<Child> {
 /// The Layer Style dialog `parent` closed: its child goes with it.
 fn discard_child(app: &mut PhotocraftApp, parent: DialogId) {
     match take_child(app, parent) {
-        Some(Child::Picker { id, .. }) => drop(app.framework.dialogs.take_by_id::<ColorPickerDialog>(id)),
+        Some(Child::Picker { id, .. }) => {
+            drop(app.framework.dialogs.take_by_id::<ColorPickerDialog>(id));
+            color_picker::release_dropper(app, id);
+        }
         Some(Child::Editor { id, .. }) => drop(app.framework.dialogs.take_by_id::<ContourEditorDialog>(id)),
         None => {}
     }
@@ -1022,8 +1097,14 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
             }
             LayerStyleAsk::ApplyStyle(name) => apply_style_preset(app, id, &name),
             LayerStyleAsk::NewStyle => save_new_style(app, id, layer),
-            LayerStyleAsk::MakeDefault(kind, params) => {
+            LayerStyleAsk::MakeDefault(kind, mut params) => {
                 // The stored defaults reach new instances from the next open and, through `set_defaults`, the open dialog.
+                // Same Link with Layer conversion as the preview and OK, so the default keeps the previewed position.
+                if kind == EffectKind::PatternOverlay
+                    && let Some(anchor) = app.session.active().and_then(|s| pattern_anchor(&s.doc, layer))
+                {
+                    relink_params(&mut params, anchor);
+                }
                 let values = style_params_json(&params);
                 match app.run("layer.layerStyle.makeDefault", json!({"kind": kind.key(), "params": values})) {
                     Ok(_) => {
@@ -1049,10 +1130,12 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 
 /// OK: replaces the layer's effects with the style's, as one history step.
 fn finish(app: &mut PhotocraftApp, doc: photocraft_doc::DocId, layer: LayerId, style: &LayerStyle) {
-    let Some(light) = app.session.active().filter(|s| s.doc.id == doc).map(|s| f64::from(s.doc.global_light.angle)) else {
+    let Some((light, anchor)) = app.session.active().filter(|s| s.doc.id == doc).map(|s| (f64::from(s.doc.global_light.angle), pattern_anchor(&s.doc, layer)))
+    else {
         return fail(app, "Layer Style target document changed".into());
     };
-    if let Err(error) = apply(style, layer, Some(light), |id, p| app.run(id, p)) {
+    let applied = anchor.map(|anchor| relinked(style, anchor));
+    if let Err(error) = apply(applied.as_ref().unwrap_or(style), layer, Some(light), |id, p| app.run(id, p)) {
         return fail(app, error);
     }
     keep_last_committed(app, style);
@@ -1083,12 +1166,53 @@ fn apply_style_preset(app: &mut PhotocraftApp, dialog: DialogId, name: &str) {
 /// Saves the draft's enabled instances and blending page as a style preset.
 fn save_new_style(app: &mut PhotocraftApp, dialog: DialogId, layer: LayerId) {
     let Some(style) = app.framework.dialogs.get_by_id::<HostedLayerStyle>(dialog).map(|d| d.draft().style.clone()) else { return };
+    // Same Link with Layer conversion as the preview and OK, so the preset keeps the previewed position.
+    let style = match app.session.active().and_then(|s| pattern_anchor(&s.doc, layer)) {
+        Some(anchor) => relinked(&style, anchor),
+        None => style,
+    };
     let entries: Vec<Value> =
         style.effects.iter().filter(|e| e.on).map(|e| json!([e.kind.key(), with_defaults(e.kind.key(), &style_params_json(&e.params))])).collect();
     let b = &style.blending;
     let params = json!({"layer": layer.0, "effects": entries, "blend": b.blend, "fillOpacity": b.fill_opacity, "opacity": b.opacity});
     if let Ok(v) = app.run("style.presets.new", params) {
         app.ui.status = crate::i18n::fmt(tl!("Style {name} saved"), &[("name", v["name"].as_str().unwrap_or("Style"))]);
+    }
+}
+
+/// Re-anchors a loaded Pattern Overlay's snapshot after Reset to Default supplies phase
+/// coordinates: the explicit default phase is already in the reset's `link` space, so [`relinked`]
+/// must not shift it by the layer anchor while still keeping any unsupplied axis and subsequent
+/// Link toggles in place.
+fn reanchor_pattern_snapshot(draft: &mut LayerStyleDraft, instance: EffectId, has_phase_x: bool, has_phase_y: bool, anchor: Option<(f64, f64)>) {
+    let Some((mut fx, current_link, px, py)) = draft.style.effect(instance).and_then(|e| {
+        let fx: Effect = fx_of(&e.params).and_then(|fx| serde_json::from_value(fx).ok())?;
+        let Effect::PatternOverlay { link: opened, .. } = fx else { return None };
+        let current_link = e.params.bool("link").unwrap_or(opened);
+        Some((fx, current_link, e.params.number("phaseX").unwrap_or(0.0), e.params.number("phaseY").unwrap_or(0.0)))
+    }) else {
+        return;
+    };
+    let Effect::PatternOverlay { link: opened, .. } = &mut fx else { return };
+    if *opened != current_link {
+        if let Some(anchor) = anchor {
+            if !has_phase_x {
+                let x = if current_link { px - anchor.0 } else { px + anchor.0 };
+                if x.is_finite() {
+                    draft.set_param(instance, "phaseX", StyleValue::Number(x));
+                }
+            }
+            if !has_phase_y {
+                let y = if current_link { py - anchor.1 } else { py + anchor.1 };
+                if y.is_finite() {
+                    draft.set_param(instance, "phaseY", StyleValue::Number(y));
+                }
+            }
+        }
+        *opened = current_link;
+        if let Ok(text) = serde_json::to_string(&fx) {
+            draft.set_param(instance, "fx", StyleValue::Other(text));
+        }
     }
 }
 
@@ -1118,9 +1242,18 @@ fn reset_to_default(app: &mut PhotocraftApp, dialog: DialogId, instance: EffectI
         o.insert("angle".into(), json!(light));
     }
     let params = style_params(kind, &values, None);
+    let (has_phase_x, has_phase_y) = (params.number("phaseX").is_some(), params.number("phaseY").is_some());
+    let anchor = (kind == EffectKind::PatternOverlay && has_phase_x != has_phase_y)
+        .then_some(app.layer_style_target)
+        .flatten()
+        .and_then(|(id, doc, layer)| (id == dialog).then_some((doc, layer)))
+        .and_then(|(doc, layer)| app.session.active().filter(|s| s.doc.id == doc).and_then(|s| pattern_anchor(&s.doc, layer)));
     if let Some(d) = app.framework.dialogs.get_mut_by_id::<HostedLayerStyle>(dialog) {
         for (key, value) in params.0 {
             d.draft_mut().set_param(instance, &key, value);
+        }
+        if kind == EffectKind::PatternOverlay && (has_phase_x || has_phase_y) {
+            reanchor_pattern_snapshot(d.draft_mut(), instance, has_phase_x, has_phase_y, anchor);
         }
     }
 }
@@ -1129,7 +1262,8 @@ fn reset_to_default(app: &mut PhotocraftApp, dialog: DialogId, instance: EffectI
 
 /// The style the canvas shows for document `idx` with its memo key: the draft's style (an open
 /// picker's colour laid over it) while Preview is on; `None` for another document, with Preview off
-/// or while the box is held to compare. Key: the style's render hash mixed with the revision.
+/// or while the box is held to compare. Documents can share a revision, so the key also includes
+/// the document and the layer the draft is applied to.
 fn preview_source(app: &PhotocraftApp, idx: usize) -> Option<(LayerStyle, LayerId, u64)> {
     let (id, doc, layer) = app.layer_style_target?;
     if app.session.active_index() != Some(idx) {
@@ -1144,18 +1278,27 @@ fn preview_source(app: &PhotocraftApp, idx: usize) -> Option<(LayerStyle, LayerI
         return None;
     }
     let style = color_picker::preview_style(app)?;
-    let key = (style.render_hash() ^ st.revision.wrapping_mul(0x9e37_79b9_7f4a_7c15)) | 1 << 63;
+    let mut hasher = DefaultHasher::new();
+    (doc, layer, st.revision, style.render_hash()).hash(&mut hasher);
+    let key = hasher.finish() | 1 << 63;
     Some((style, layer, key))
+}
+
+/// What the canvas shows of the dialog's preview, for its version (`region_versions::canvas`): the draft's key while it
+/// previews on the active document. Edits in the dialog change the draft with no command and no input to the canvas.
+pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<u64> {
+    preview_source(app, app.session.active_index()?).map(|(_, _, key)| key)
 }
 
 /// The active document with `style` applied, run on a scratch session (no history).
 fn build_preview(app: &PhotocraftApp, style: &LayerStyle, layer: LayerId) -> Result<Document, String> {
     let st = app.session.active().ok_or("no active document")?;
     let light = f64::from(st.doc.global_light.angle);
+    let applied = pattern_anchor(&st.doc, layer).map(|anchor| relinked(style, anchor));
     let mut s = Session::new();
     s.patterns = app.session.patterns.clone();
     s.add_document((*st.doc).clone(), None);
-    apply(style, layer, Some(light), |id, p| s.execute(id, p).map_err(|e| e.to_string()))?;
+    apply(applied.as_ref().unwrap_or(style), layer, Some(light), |id, p| s.execute(id, p).map_err(|e| e.to_string()))?;
     s.active().map(|d| (*d.doc).clone()).ok_or_else(|| "no preview document".into())
 }
 
