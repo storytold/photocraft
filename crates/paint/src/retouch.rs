@@ -394,6 +394,15 @@ fn composite_coverage(
         if blend == BlendMode::Normal || dissolve_seed.is_some() {
             match a {
                 Some(a) if replace && !lock_transparency => mix_premultiplied(px, src, a, k),
+                // A scattered pixel under Lock Transparent Pixels takes the source colour whole and
+                // keeps its alpha: blending by a partial source alpha would leave the palette (#17839).
+                Some(a) if dissolve_seed.is_some() => {
+                    if src.get(a).is_some_and(|&sa| sa > 0.0)
+                        && let (Some(d), Some(s)) = (px.get_mut(..a), src.get(..a))
+                    {
+                        d.copy_from_slice(s);
+                    }
+                }
                 _ => over_native(&fmt, px, src, k, lock_transparency),
             }
         } else {
@@ -1329,5 +1338,25 @@ mod extent_tests {
         assert!(rendered > points_only, "the rendered box is the larger one: {rendered} vs {points_only}");
         assert!(stroke_coverage_within(&s, rendered - 1).is_none(), "the post-render check still decides");
         assert!(stroke_coverage_within(&s, rendered).is_some(), "and admits the exact extent");
+    }
+}
+
+#[cfg(test)]
+mod dissolve_lock_tests {
+    use super::*;
+
+    /// #17839: under Lock Transparent Pixels a scattered pixel takes the source colour whole, even
+    /// from a partly transparent source, and keeps its own alpha; a fractional blend would leave
+    /// the palette.
+    #[test]
+    fn a_locked_dissolve_pixel_takes_the_whole_source_colour() {
+        let rect = Rect::new(0, 0, 1, 1);
+        let mut target = Surface::new(PixelFormat::RGBA32F);
+        target.write_region(rect, &[0.0, 1.0, 0.0, 1.0]);
+        let paint = Region { rect, ch: 4, data: vec![1.0, 0.0, 0.0, 0.4] };
+        let cov = [1.0];
+        let mix = CoverageMix { rect, cov: &cov, opacity: 1.0, selection: None, lock_transparency: true };
+        restore_coverage_dissolve(&mut target, &mix, &paint, 7);
+        assert_eq!(target.rgba(0, 0), [1.0, 0.0, 0.0, 1.0]);
     }
 }
