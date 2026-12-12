@@ -17,14 +17,15 @@ use craft::ui::dialog::DialogId;
 use photocraft_engine::prefs::ColorPicker;
 
 use crate::PhotocraftApp;
+use crate::color_picker_ui::PickTarget;
 
 /// What the system dialog answered: the picked colour (OK), `None` (Cancel or Escape), or why it could not open.
 pub(crate) type Answer = Result<Option<[u8; 3]>, String>;
 
-/// The system dialogs that are open, each with the picker it answers for.
+/// The system dialogs that are open, each with its picker and exact RGB before quantizing for the OS.
 #[derive(Default)]
 pub(crate) struct SystemPicks {
-    pending: Vec<(DialogId, Receiver<Answer>)>,
+    pending: Vec<(DialogId, Option<[f32; 3]>, Receiver<Answer>)>,
     /// Tests: stands in for the operating system. Each opened dialog leaves its starting colour and the sender its
     /// answer goes through.
     #[cfg(test)]
@@ -50,7 +51,8 @@ pub(crate) fn chosen(app: &PhotocraftApp) -> bool {
 /// aside for the system dialog, which opens on its colour; returns the picker's id either way.
 pub(crate) fn open(app: &mut PhotocraftApp, dialog: ColorPickerDialog, parent: Option<DialogId>) -> DialogId {
     let system = chosen(app);
-    let start = dialog.current().or(dialog.opening()).map_or([0; 3], |picked| rgb8(picked.color));
+    let opening = dialog.current().or(dialog.opening()).map(|picked| picked.color.to_rgb_array());
+    let start = opening.map_or([0; 3], rgb8);
     // An external picker files no canvas eyedropper request, so nothing samples while the system dialog is up; its
     // own sampling settings stay for the built-in picker shown when the system dialog cannot open.
     let dialog = if system { dialog.external(true) } else { dialog };
@@ -60,10 +62,10 @@ pub(crate) fn open(app: &mut PhotocraftApp, dialog: ColorPickerDialog, parent: O
     };
     if system {
         // A picker opened again under the same id (the host replaced it) answers to the new system dialog only.
-        app.system_picks.pending.retain(|(pending, _)| *pending != id);
+        app.system_picks.pending.retain(|(pending, _, _)| *pending != id);
         let (answer, answers) = channel();
         ask(app, start, answer);
-        app.system_picks.pending.push((id, answers));
+        app.system_picks.pending.push((id, opening, answers));
     }
     id
 }
@@ -94,13 +96,13 @@ pub(crate) fn pump(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if app.system_picks.pending.is_empty() {
         return;
     }
-    for (id, answers) in std::mem::take(&mut app.system_picks.pending) {
+    for (id, opening, answers) in std::mem::take(&mut app.system_picks.pending) {
         let answer = match answers.try_recv() {
             Ok(answer) => answer,
             Err(TryRecvError::Empty) => {
                 // A picker closed meanwhile waits for nothing: no repaints until its system dialog answers.
                 if app.framework.dialogs.get_by_id::<ColorPickerDialog>(id).is_some_and(ColorPickerDialog::is_external) {
-                    app.system_picks.pending.push((id, answers));
+                    app.system_picks.pending.push((id, opening, answers));
                 }
                 continue;
             }
@@ -111,7 +113,9 @@ pub(crate) fn pump(app: &mut PhotocraftApp, ctx: &egui::Context) {
             Ok(Some(rgb)) => {
                 // The system dialog knows RGB only: the colour is stored as RGB, and a picker with opacity keeps its own.
                 let alpha = picker.current().map_or(1.0, |c| c.color.a);
-                let [r, g, b] = rgb.map(|v| f32::from(v) / 255.0);
+                // An unchanged system reply must not round a stored gradient stop to 8-bit RGB.
+                let shape_gradient = matches!(app.color_targets.get(&id), Some(PickTarget::ShapeGradientStop(_)));
+                let [r, g, b] = opening.filter(|&color| shape_gradient && rgb8(color) == rgb).unwrap_or_else(|| rgb.map(|v| f32::from(v) / 255.0));
                 picker.set_color(PickedColor::rgb(Srgba { r, g, b, a: alpha }));
                 app.framework.dialogs.confirm_by_id(ctx, id);
             }
@@ -133,8 +137,8 @@ pub(crate) fn pump(app: &mut PhotocraftApp, ctx: &egui::Context) {
 }
 
 /// A colour as 8-bit RGB.
-fn rgb8(c: Srgba) -> [u8; 3] {
-    c.to_rgb_array().map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
+fn rgb8(rgb: [f32; 3]) -> [u8; 3] {
+    rgb.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
 }
 
 /// Windows: the common colour dialog, owned by the app's window so it is modal over it.

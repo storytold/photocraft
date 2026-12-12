@@ -2,16 +2,19 @@
 //! on the colour it would show, and the dialog's OK sets what the app's own picker would set (#19868). A fake stands
 //! in for the operating system: it keeps each dialog's starting colour and answers for it.
 
-use craft::color_ui::ui::ColorPickerDialog;
+use craft::color_ui::ui::{ColorPickerDialog, PickedColor};
 use craft::imaging::ui::layer_style::HostedLayerStyle;
+use craft::theme::Srgba;
 use craft::ui::dialog::DialogId;
 use egui::vec2;
 use egui_kittest::{Harness, kittest::Queryable};
+use photocraft_doc::{Color, Fill, GradientStyle, LayerContent, LayerId};
 use serde_json::json;
 
 use super::Answer;
 use crate::PhotocraftApp;
 use crate::color_picker_ui;
+use crate::shape_fill_ui::Paint;
 
 /// The whole app on a 160 x 120 document, with `setup` run on the session first. `system`: the system picker is
 /// chosen in Preferences.
@@ -173,6 +176,76 @@ fn a_text_style_colour_opens_the_system_dialog() {
     let attrs = &st.doc.text_styles.char_style(style.get()).expect("the style").attrs;
     let color: photocraft_doc::Color = serde_json::from_value(attrs["color"].clone()).expect("a colour");
     assert_eq!(color.to_rgb().map(|v| (v * 255.0).round() as u8), [0, 0, 255]);
+}
+
+fn shape_gradient_harness(system: bool) -> (Harness<'static, Box<PhotocraftApp>>, LayerId) {
+    let h = app_harness(system, |session| {
+        let result = session.execute("shape.create", json!({"rect": [10, 10, 60, 40]})).unwrap();
+        let layer = LayerId(result["layer"].as_u64().unwrap());
+        photocraft_engine::vector_cmds::with_shape(session, layer, "Test gradient", |shape, _| {
+            let stops = vec![(0.0, Color::rgba(0.5, 0.25, 0.75, 0.625)), (1.0, Color::WHITE)];
+            shape.fill = Some(Fill::gradient(stops, 30.0, 0.5, GradientStyle::Radial, false));
+            Ok(())
+        })
+        .unwrap();
+    });
+    let layer = h.state().session.active().unwrap().active_layer.unwrap();
+    (h, layer)
+}
+
+fn shape_gradient(app: &PhotocraftApp, layer: LayerId) -> &Fill {
+    let st = app.session.active().unwrap();
+    let LayerContent::Shape(shape) = &st.doc.layer(layer).unwrap().content else { panic!("the fixture layer must be a shape") };
+    shape.fill.as_ref().unwrap()
+}
+
+fn with_first_stop_color(mut paint: Fill, [r, g, b]: [f32; 3]) -> Fill {
+    let Fill::Gradient { stops, .. } = &mut paint else { panic!("the fixture paint must be a gradient") };
+    stops[0].1 = Color::rgba(r, g, b, stops[0].1.alpha);
+    paint
+}
+
+#[test]
+fn a_system_shape_gradient_picker_preserves_the_exact_opening_color() {
+    let (mut h, layer) = shape_gradient_harness(true);
+    let before = shape_gradient(h.state(), layer).clone();
+    let history = history_len(h.state());
+    let id = crate::shape_fill_ui::open_gradient_stop(h.state_mut(), layer, Paint::Fill, 0).unwrap();
+    h.run_steps(4);
+    let opening = [128, 64, 191];
+    assert_eq!(asked(&h), vec![opening]);
+    answer(&mut h, Ok(Some(opening)));
+    assert!(!picker_open(&h, id));
+    assert_eq!(shape_gradient(h.state(), layer), &before, "the exact original paint survives unchanged OK");
+    assert_eq!(history_len(h.state()), history, "unchanged OK does not add a History step");
+
+    let id = crate::shape_fill_ui::open_gradient_stop(h.state_mut(), layer, Paint::Fill, 0).unwrap();
+    h.run_steps(4);
+    assert_eq!(asked(&h), vec![opening, opening]);
+    let changed = [129, 64, 191];
+    answer(&mut h, Ok(Some(changed)));
+    assert!(!picker_open(&h, id));
+    let expected = with_first_stop_color(before, changed.map(|channel| f32::from(channel) / 255.0));
+    assert_eq!(shape_gradient(h.state(), layer), &expected, "only the requested stop changes");
+    assert_eq!(history_len(h.state()), history + 1);
+}
+
+#[test]
+fn the_built_in_shape_gradient_picker_applies_a_sub_byte_color_change() {
+    let (mut h, layer) = shape_gradient_harness(false);
+    let before = shape_gradient(h.state(), layer).clone();
+    let history = history_len(h.state());
+    let id = crate::shape_fill_ui::open_gradient_stop(h.state_mut(), layer, Paint::Fill, 0).unwrap();
+    h.run_steps(4);
+    assert!(asked(&h).is_empty());
+    let rgb = [0.5001, 0.25, 0.75];
+    assert_eq!(rgb8([rgb[0], rgb[1], rgb[2], 1.0]), [128, 64, 191], "the edit is below the system dialog's precision");
+    let picker = h.state_mut().framework.dialogs.get_mut_by_id::<ColorPickerDialog>(id).unwrap();
+    picker.set_color(PickedColor::rgb(Srgba::from_rgb_array(rgb)));
+    crate::dialogs::testing::confirm(h.state_mut(), id).unwrap();
+    let expected = with_first_stop_color(before, rgb);
+    assert_eq!(shape_gradient(h.state(), layer), &expected);
+    assert_eq!(history_len(h.state()), history + 1);
 }
 
 /// With the own picker chosen nothing changes: the picker is drawn and no system dialog opens.
