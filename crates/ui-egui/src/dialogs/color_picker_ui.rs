@@ -521,13 +521,27 @@ fn commit(app: &mut PhotocraftApp, _id: DialogId, target: PickTarget, picked: &P
             crate::frame_tool::confirm_stroke_color(app, picked.color);
             Ok(json!({ "color": color }))
         }
-        // The Note tool's colour for new notes (#2144).
+        // The Note tool's colour (#2144): with a note selected it recolours that note, one "Note Color" step; with none it
+        // is the default for new notes (#11790).
         PickTarget::NoteColor => {
-            app.ui.analysis.note_color = picked.color.to_rgb_array();
+            let rgb = picked.color.to_rgb_array();
+            if let Some(i) = crate::analysis::selected_note(app) {
+                // OK on the colour the bar shows leaves the note's own (possibly finer) colour alone.
+                if hex(app.ui.analysis.note_color) == hex(rgb) {
+                    return Ok(json!({ "color": color }));
+                }
+                app.run("notes.set", json!({"index": i, "color": hex(rgb)}))?;
+            } else {
+                app.ui.analysis.note_default_color = rgb;
+            }
+            app.ui.analysis.note_color = rgb;
             Ok(json!({ "color": color }))
         }
-        // The pasteboard menu's Select Custom Color…: the custom colour, and use it.
-        PickTarget::Pasteboard => app.run("prefs.set", json!({"values": {"interface.canvasColor": "custom", "interface.canvasCustomColor": color}})),
+        // The pasteboard menu's Select Custom Color…: the custom colour of the current slot, and use it there.
+        PickTarget::Pasteboard => {
+            let slot = crate::prefs_ui::active_pasteboard_slot(app);
+            app.run("prefs.set", json!({"values": {slot.color_key(): "custom", slot.custom_color_key(): color}}))
+        }
         // Remove tool › Overlay options: the colour of its overlay over the brushed area (#12549).
         PickTarget::RemoveOverlayColor => {
             app.ui.tool_options.remove_overlay_color = Some(picked.color.to_rgb_array());

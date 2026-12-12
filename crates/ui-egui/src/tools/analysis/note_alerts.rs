@@ -120,9 +120,11 @@ fn clear_confirmed(app: &mut PhotocraftApp, document: u64) -> Result<(), String>
         return Err(tl!("The document changed. Please choose Clear All again.").into());
     }
     app.run("notes.delete", json!({"all": true}))?;
-    let defaults = super::AnalysisUi::default();
     let a = &mut app.ui.analysis;
-    (a.note_selected, a.note_author, a.note_color) = (None, defaults.note_author, defaults.note_color);
+    a.note_selected = None;
+    // The tool's own defaults, which a selected note never overwrites (#11790).
+    a.note_author.clone_from(&a.note_default_author);
+    a.note_color = a.note_default_color;
     Ok(())
 }
 

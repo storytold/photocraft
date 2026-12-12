@@ -318,7 +318,9 @@ pub(crate) fn bucket_pasteboard_click(app: &mut PhotocraftApp, at: [f64; 2], mod
     }
     let [r, g, b, _] = app.session.tools.foreground;
     let color = crate::color_picker_ui::hex([r, g, b]);
-    if let Err(e) = app.run("prefs.set", json!({"values": {"interface.canvasColor": "custom", "interface.canvasCustomColor": color}})) {
+    // The active document's slot, as the pasteboard menu writes it (#16879).
+    let slot = crate::prefs_ui::active_pasteboard_slot(app);
+    if let Err(e) = app.run("prefs.set", json!({"values": {slot.color_key(): "custom", slot.custom_color_key(): color}})) {
         app.ui.status = e;
         app.ui.status_error = true;
     }
