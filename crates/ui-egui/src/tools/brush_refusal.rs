@@ -137,6 +137,34 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
             None => photocraft_engine::eraser_cmds::background_eraser_target_refusal(&app.session, &params).map(|why| tl!(why).to_owned()),
         };
     }
+    // The History Brush's measured alerts (#12850), on a layer's pixels only: a mask or channel
+    // target, and Indexed or Bitmap documents (not measured), keep today's messages.
+    let history_brush_measured_mode =
+        !matches!(app.session.active().map(|st| st.doc.mode), Some(photocraft_doc::ColorMode::Indexed | photocraft_doc::ColorMode::Bitmap));
+    if tool == Tool::HistoryBrush && history_brush_measured_mode && pixels_target(&crate::canvas::paint_target(app)) {
+        use photocraft_engine::hidden_target::HISTORY_BRUSH_HIDDEN;
+        use photocraft_engine::retouch_cmds::{HISTORY_BRUSH_GROUP, HISTORY_BRUSH_LOCKED, history_brush_refusal};
+        if hidden {
+            return Some(tl!(HISTORY_BRUSH_HIDDEN).to_owned());
+        }
+        // The command's order (`paint.historyBrush`): a group is refused by its precondition, then the
+        // source is resolved, then the layer's locks. The press refuses in the same order, except that
+        // a layer that must be rasterized first keeps the prompt: its source lookup would only report
+        // the missing pixels.
+        if layer_refusal(app, tool) == Some(GROUP) {
+            return Some(tl!(HISTORY_BRUSH_GROUP).to_owned());
+        }
+        if crate::dialogs::rasterize_prompt::needed(app).is_none() {
+            let mut p = crate::retouch_ui::history_brush_params(app);
+            p["target"] = crate::canvas::paint_target(app);
+            if let Some(why) = history_brush_refusal(&app.session, &p) {
+                return Some(tl!(&why).to_owned());
+            }
+        }
+        if layer_refusal(app, tool) == Some(LOCKED) {
+            return Some(tl!(HISTORY_BRUSH_LOCKED).to_owned());
+        }
+    }
     let name = tool_name(app, tool)?;
     // The Blur tool's (#12653), the Art History Brush's (#12638), the Color Replacement tool's (#11924) and the Dodge tool's (#12685) hidden alerts
     // were measured on a layer's pixels only: a hidden mask or channel target keeps the status bar.
@@ -239,6 +267,7 @@ fn locked(locks: photocraft_doc::Locks, tool: Tool) -> bool {
                 | Tool::Dodge
                 | Tool::Burn
                 | Tool::ArtHistoryBrush
+                | Tool::HistoryBrush
                 | Tool::MagicEraser
                 | Tool::PaintBucket
                 | Tool::ColorReplacement
@@ -377,6 +406,10 @@ mod remove_hidden_layer_tests;
 #[cfg(test)]
 #[path = "art_history_refusal_alert_tests.rs"]
 mod art_history_refusal_alert_tests;
+
+#[cfg(test)]
+#[path = "../history_brush_refusal_alert_tests.rs"]
+mod history_brush_refusal_alert_tests;
 
 #[cfg(test)]
 #[path = "../burn_refusal_alert_tests.rs"]
