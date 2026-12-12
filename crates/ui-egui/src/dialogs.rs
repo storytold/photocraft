@@ -418,7 +418,7 @@ pub(crate) mod params {
         for id in hosted(app) {
             let key = key_of(app, id);
             let Some(dialog) = dialog_mut(app, id) else { continue };
-            let (colour, path, dropper, listing, footer, range) = (
+            let (colour, path, dropper, listing, footer, mut range) = (
                 dialog.take_color_request(),
                 dialog.pick_path(),
                 dialog.take_eyedropper(),
@@ -426,6 +426,19 @@ pub(crate) mod params {
                 dialog.take_action(),
                 dialog.take_range_alert(),
             );
+            // Contact Sheet II words its range alerts as the reference does (#13691), from the rows edited in the pass.
+            if key.as_deref() == Some(contact_sheet_ui::COMMAND) {
+                let edited = dialog.take_edited();
+                if range.is_some()
+                    && let Some(message) = contact_sheet_ui::range_message(ctx, dialog.fields(), &edited)
+                {
+                    range = Some(craft::ui::dialog::Alert::new(tl!("Contact Sheet II"), message));
+                }
+                // The caption size row's own alerts (#13690).
+                if let Some(message) = contact_sheet_ui::take_font_size_alert(ctx) {
+                    range = Some(craft::ui::dialog::Alert::new(tl!("Contact Sheet II"), message));
+                }
+            }
             if let Some(alert) = range {
                 let _ = alerts::show(app, alert);
             }
@@ -570,6 +583,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     crate::tools::perspective_crop_ui::answer,
     live_shape_prompt::answer,
     video_transform_prompt::answer,
+    move_background_prompt::answer,
     replace_layer_mask_prompt::answer,
     replace_vector_mask_prompt::answer,
     assign_profile_layers_alert::answer,
@@ -653,6 +667,8 @@ pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
     crate::variables_ui::take,
     convert_profile_adjustment_alert::take_host_closes,
     crate::actions::dialogs::take_stops,
+    // Not a finished dialog's result: what the open Batch form's Source check boxes changed this pass.
+    crate::view_cmds::dialogs::batch_source_take,
 ];
 
 /// Runs the answers of every dialog that finished: parameter dialogs, prompts, then each family's own results. It runs
@@ -1016,6 +1032,7 @@ pub mod live_shape_prompt;
 pub mod mask_trash_prompt;
 pub mod merge_channels_ui;
 pub(crate) mod mode_change_vibrance;
+pub(crate) mod move_background_prompt;
 pub mod new_doc_ui;
 pub mod new_group_ui;
 pub mod new_guide_ui;
