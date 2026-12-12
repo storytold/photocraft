@@ -421,11 +421,11 @@ fn paint_view(props: &mut PaintProps<'_>, ui: &mut egui::Ui) {
     let before = props.values.clone();
     let modes = if matches!(props.tool, PaintTool::Brush | PaintTool::Pencil) { mode_entries(&props.disabled_modes, props.threshold) } else { Vec::new() };
     let mut bar = PaintBar::new(props.tool, &mut props.values).modes(&modes);
-    // The Brush's Opacity and Flow take only digits, `-` and `%` as typed (#17610), and its Opacity
+    // Brush Opacity also accepts a leading `+` (#16813). Flow keeps the #17610 filter. Opacity
     // is where Enter on the canvas puts the keyboard (#17611).
     let brush = props.tool == PaintTool::Brush;
     if brush {
-        bar = bar.whole_percent_typing(true).opacity_key(BRUSH_OPACITY);
+        bar = bar.whole_percent_typing(true).opacity_leading_plus_absolute(true).opacity_key(BRUSH_OPACITY);
     }
     if let Some(eraser) = props.eraser.as_mut() {
         bar = bar.eraser_mode(eraser);
