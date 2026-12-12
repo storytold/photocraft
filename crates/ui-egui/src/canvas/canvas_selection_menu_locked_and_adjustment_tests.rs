@@ -1,6 +1,6 @@
-//! #20560: the marquee and lasso selection menus keep Content-Aware Fill on a locked pixel layer
-//! and Stroke on a Levels adjustment layer (its mask the target), as measured in #19571, and the
-//! engine runs what the menu offers.
+//! #20560, #20831: the marquee and lasso selection menus keep Stroke on a Levels adjustment layer
+//! (its mask the target), as measured in #19571, and the engine runs what the menu offers. A pixel
+//! layer locked on its own gets no Content-Aware Fill row, and no fill from any output.
 
 use photocraft_doc::LayerId;
 use serde_json::json;
@@ -45,37 +45,41 @@ fn read(app: &PhotocraftApp, layer: LayerId, mask: bool) -> Vec<[f32; 4]> {
     px
 }
 
+/// #20831: a layer locked on its own (Lock All or lock pixels) takes no Content-Aware Fill at all.
+/// The selection menu row and the Edit menu item are greyed, and every output — Current Layer, New
+/// Layer and Duplicate Layer — is refused, adding no layer and leaving the pixels as they were, as
+/// the reference application refuses all three.
 #[test]
-fn a_locked_pixel_layer_offers_content_aware_fill_which_fills_a_new_layer() {
+fn a_locked_pixel_layer_gets_no_content_aware_fill() {
     for lock in ["all", "pixels"] {
         for tool in [Tool::RectMarquee, Tool::Lasso] {
             let (mut app, _) = document();
             app.run("layer.lockLayers", json!({lock: true})).unwrap();
             open_menu(&mut app, tool);
-            assert!(offered(&app, "edit.contentAwareFill"), "{lock} {tool:?}: Content-Aware Fill is offered");
+            assert!(!offered(&app, "edit.contentAwareFill"), "{lock} {tool:?}: Content-Aware Fill is greyed");
             assert!(!offered(&app, "edit.deleteAndFillSelection"), "{lock} {tool:?}: Delete and Fill Selection fills in place, so stays greyed");
+            assert!(!crate::menus::is_enabled(&app, "edit.contentAwareFill"), "{lock} {tool:?}: the Edit menu item is greyed");
 
-            // Choosing the row opens the workspace rather than doing nothing.
+            // Choosing the greyed row opens no workspace.
             let ctx = app.ctx().clone();
             choose(&mut app, &ctx, "edit.contentAwareFill");
-            assert!(app.caf.is_some(), "{lock} {tool:?}: the workspace opens");
+            assert!(app.caf.is_none(), "{lock} {tool:?}: the workspace stays closed");
         }
-        // What the workspace's OK runs: Output To a new layer fills, and leaves the locked layer as it was.
+        // What automation gets: every output is refused, and the locked layer keeps its pixels.
         let (mut app, pixels) = document();
         app.run("layer.lockLayers", json!({lock: true})).unwrap();
         app.run("select.rect", json!({"x": 15, "y": 15, "width": 30, "height": 25})).unwrap();
         let before = read(&app, pixels, false);
         let layers = app.session.active().unwrap().doc.walk().len();
-        app.run("edit.contentAwareFill", json!({"output": "new"})).unwrap();
-        assert!(app.session.active().unwrap().doc.walk().len() > layers, "{lock}: the fill went to a new layer");
+        let steps = app.session.active().unwrap().history.past_len();
+        for output in ["current", "new", "duplicate"] {
+            let refusal = app.run("edit.contentAwareFill", json!({"output": output})).unwrap_err();
+            assert!(refusal.contains("locked"), "{lock} {output}: {refusal}");
+            assert!(app.ui.status_error && app.ui.status.contains("locked"), "{lock} {output}: the status explains: {}", app.ui.status);
+        }
+        assert_eq!(app.session.active().unwrap().doc.walk().len(), layers, "{lock}: no layer is added");
         assert_eq!(read(&app, pixels, false), before, "{lock}: the locked layer is unchanged");
-
-        // Output into the locked layer itself says why instead of doing nothing.
-        app.run("layer.select", json!({"layer": pixels.0})).unwrap();
-        let refusal = app.run("edit.contentAwareFill", json!({"output": "current"})).unwrap_err();
-        assert!(refusal.contains("new layer"), "{lock}: {refusal}");
-        assert!(app.ui.status_error && app.ui.status.contains("new layer"), "{lock}: the status explains: {}", app.ui.status);
-        assert_eq!(read(&app, pixels, false), before, "{lock}: and the layer is unchanged");
+        assert_eq!(app.session.active().unwrap().history.past_len(), steps, "{lock}: a refused fill adds no step");
     }
 }
 

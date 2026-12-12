@@ -111,12 +111,14 @@ fn ok_with_png8_writes_indexed_pngs_and_pdf_one_file() {
     }
 }
 
+/// Layer Comps to Files offers the same list, PSD chosen on open (#13947); its engine command still defaults to png.
 #[test]
-fn layer_comps_to_files_keeps_its_list() {
+fn layer_comps_to_files_has_the_same_list() {
     let mut h = harness();
     let dialog = open(&mut h, "file.export.layerCompsToFiles");
-    assert_eq!(field(&h, dialog, "format"), Some(json!("png")));
-    for id in ["png", "jpg", "psd", "tiff", "webp", "bmp"] {
+    assert_eq!(field(&h, dialog, "format"), Some(json!("psd")));
+    for id in ["bmp", "jpg", "pdf", "psd", "tga", "tiff", "png8", "png24"] {
         set(&mut h, dialog, "format", json!(id));
+        assert_eq!(field(&h, dialog, "format"), Some(json!(id)));
     }
 }

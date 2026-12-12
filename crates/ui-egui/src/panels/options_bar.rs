@@ -18,12 +18,14 @@ use craft::ui::text::{NumberField, RangeAlert};
 use photocraft_paint::BrushSettings;
 
 use super::{PhotocraftApp, Tool, Value, icons, json};
+use crate::retouch_ui::bar::history::{BrushToggle, brush_angle, brush_toggle};
 use paint::PaintMode;
 
 pub(crate) mod fill;
 mod navigate;
 mod paint;
 pub(crate) mod selection;
+mod tool_preset_picker;
 
 /// The right-click menu of the tool icon.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -120,8 +122,10 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
         right_end(ui, searching, &workspaces, &mut ends);
     });
-    // A value control of the bar takes the wheel without a click, as the Mode dropdown and the fields did.
-    let shown = bar.show(ui, |ui, _| with_env(ui, |set| set.wheel = Some(WheelScope::Free), |ui| body(app, ui)));
+    // The bar's dropdowns take the wheel without a click; its number fields only once clicked into, and then over the
+    // bar's body (not its leading or trailing group, which lie outside the scope's area) but not over the canvas
+    // (#19747).
+    let shown = bar.show(ui, |ui, _| with_env(ui, |set| set.wheel = Some(WheelScope::Bar), |ui| body(app, ui)));
     if share_clicked && let Err(e) = crate::menus::invoke(app, ui.ctx(), "file.export.shareJpg", json!({})) {
         app.ui.status = e;
     }
@@ -234,6 +238,11 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         return;
     }
     let tool = app.ui.tool;
+    // The Edit Toolbar pseudo-tool has no options: its icon in the lead, then a note saying so (#17833).
+    if tool == Tool::EditToolbar {
+        crate::option_cells::hint(ui, tl!("This tool has no options."));
+        return;
+    }
     // The bar shows the active tool's brush: switch it in before drawing, so a tool change swaps the brush with it
     // (Photoshop keeps one per tool).
     crate::paint_mouse::sync_tool_brush(app);
@@ -241,7 +250,11 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         || tool == Tool::QuickSelection
     {
         crate::brush_picker::show_field(ui, app, true);
-        crate::brush_picker::settings_toggle(ui, app);
+        if tool == Tool::Healing {
+            crate::brush_picker::clone_source_toggle(ui, app);
+        } else {
+            crate::brush_picker::settings_toggle(ui, app);
+        }
         Divider::vertical().show(ui);
     }
     if matches!(tool, Tool::CloneStamp | Tool::PatternStamp | Tool::HistoryBrush | Tool::Healing | Tool::ArtHistoryBrush) {
@@ -279,6 +292,8 @@ struct LeadProps<'a> {
     tool: Tool,
     /// The tool picker is greyed while warping, as in the reference.
     warping: bool,
+    /// The tool preset picker the tool icon opens.
+    picker: tool_preset_picker::PickerProps,
     out: Outbox<'a, LeadEvent>,
 }
 
@@ -288,9 +303,11 @@ enum LeadEvent {
     Home,
     /// A row of the tool icon's menu was picked.
     Reset(Reset),
+    /// The tool preset picker reported something.
+    Picker(tool_preset_picker::PickerEvent),
 }
 
-/// The Home button and the tool's icon with its Reset Tool and Reset All Tools menu.
+/// The Home button and the tool's icon with its Reset Tool and Reset All Tools menu and its tool preset picker.
 fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let documents = app.session.documents().len();
     let auto = app.session.prefs().general.auto_show_home_screen;
@@ -302,6 +319,7 @@ fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         home_enabled: documents > 0 || !on,
         tool: app.ui.tool,
         warping: app.ui.transform.as_ref().is_some_and(|t| t.session.warp().is_some()),
+        picker: tool_preset_picker::PickerProps::of(app),
         out: Outbox::new(&mut sent),
     };
     let _ = MemoView::new("bar-lead", props, lead_view).show(ui);
@@ -313,6 +331,7 @@ fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                     app.ui.status = e;
                 }
             }
+            LeadEvent::Picker(event) => tool_preset_picker::apply(app, event),
         }
     }
 }
@@ -331,6 +350,9 @@ fn lead_view(props: &mut LeadProps<'_>, ui: &mut egui::Ui) {
         if let Some(reset) = Menu::context(tl!("Tool").to_owned(), &tool.response).pick(ui, &rows).picked {
             props.out.send(LeadEvent::Reset(reset));
         }
+        for event in tool_preset_picker::show(ui, &tool.response, &props.picker) {
+            props.out.send(LeadEvent::Picker(event));
+        }
     });
 }
 
@@ -340,7 +362,9 @@ fn stamp_members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
     let brush = (*app.session.tools.brush).clone();
     let doc_mode = app.session.active().map(|st| st.doc.mode);
     let entries = if tool == Tool::HistoryBrush {
-        fill::history_brush_mode_entries(doc_mode)
+        // Behind is greyed on the Background (#12849).
+        let behind = crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind);
+        fill::history_brush_mode_entries(doc_mode).into_iter().map(|e| if e.value() == Some(&PaintMode::Behind) { e.enabled(behind) } else { e }).collect()
     } else {
         let threshold = doc_mode == Some(photocraft_doc::ColorMode::Indexed) && matches!(tool, Tool::CloneStamp | Tool::PatternStamp);
         fill::mode_entries(tool, crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind), threshold)
@@ -348,7 +372,7 @@ fn stamp_members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
     if !entries.is_empty() {
         let current = if tool == Tool::Healing && app.ui.tool_options.healing_replace {
             PaintMode::HealingReplace
-        } else if tool == Tool::PatternStamp && brush.behind {
+        } else if matches!(tool, Tool::PatternStamp | Tool::HistoryBrush) && brush.behind {
             PaintMode::Behind
         } else {
             PaintMode::Blend(crate::blend_keys::brush_tool_mode(tool, brush.mode))
@@ -373,7 +397,7 @@ fn stamp_members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
                 match mode {
                     PaintMode::Blend(blend) => {
                         after.mode = blend;
-                        if tool == Tool::PatternStamp {
+                        if matches!(tool, Tool::PatternStamp | Tool::HistoryBrush) {
                             after.behind = false;
                         }
                     }
@@ -388,10 +412,20 @@ fn stamp_members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
     // Both stamps use whole percents. Only Clone Stamp alerts on an out-of-range commit (#12607).
     if matches!(tool, Tool::CloneStamp | Tool::PatternStamp) {
         let clone_stamp = tool == Tool::CloneStamp;
+        let pattern_stamp = tool == Tool::PatternStamp;
         let (opacity, opacity_alert) = whole_percent_field(ui, tl!("Opacity"), brush.opacity, tl!("Set opacity for stroke"), clone_stamp);
         edit_brush(app, &opacity, |b, v| b.opacity = v);
+        // The Pattern Stamp's Pressure for Opacity follows Opacity, its Airbrush follows Flow and its brush Angle
+        // follows Airbrush (#12878); Pressure for Size comes last on the bar.
+        if pattern_stamp {
+            brush_toggle(ui, app, BrushToggle::PressureOpacity);
+        }
         let (flow, flow_alert) = whole_percent_field(ui, tl!("Flow"), brush.flow, tl!("Set flow rate for stroke"), clone_stamp);
         edit_brush(app, &flow, |b, v| b.flow = v);
+        if pattern_stamp {
+            brush_toggle(ui, app, BrushToggle::Airbrush);
+            brush_angle(ui, app);
+        }
         if clone_stamp && let Some(alert) = opacity_alert.or(flow_alert) {
             crate::option_cells::range_alert(app, ui, &alert);
         }

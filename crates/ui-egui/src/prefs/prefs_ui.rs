@@ -64,12 +64,16 @@ mod startup;
 // PLAN: assumed top-w18's appearance file keeps `display_scale` and `selected_theme` and exports `theme_menu`.
 pub use appearance::{canvas_style, pasteboard_color};
 pub(crate) use appearance::{cycle_appearance, interface_zoom, show_selected_theme, step_brightness, sync_appearance, theme_menu};
-pub(crate) use customize_toolbar::take as take_customize_toolbar;
+#[cfg(test)]
+pub(crate) use customize_toolbar::CustomizeToolbarDialog;
+pub(crate) use customize_toolbar::{open as open_customize_toolbar, take as take_customize_toolbar};
 #[cfg(test)]
 pub(crate) use dialogs::set_draft;
 pub use dialogs::{apply_window, invoke, open_preferences, window_open};
 pub(crate) use dialogs::{feed, overlay_preview, overlay_preview_key, take as take_window};
 pub(crate) use presets::{PRESETS_FAMILY, take as take_presets};
+#[cfg(test)]
+pub(crate) use save::SAVE_FAILED_TITLE;
 pub(crate) use save::save_preferences;
 pub use save::{autosave_now, tick};
 pub use shortcuts::{open as open_shortcuts, recording, shortcuts_open, show as show_shortcuts};
@@ -87,6 +91,10 @@ mod recovery_tests;
 
 #[cfg(test)]
 mod shortcut_capture_tests;
+#[cfg(test)]
+mod shortcut_match_case_tests;
+#[cfg(test)]
+mod shortcut_menu_key_rules_tests;
 #[cfg(test)]
 mod shortcut_set_tests;
 #[cfg(test)]

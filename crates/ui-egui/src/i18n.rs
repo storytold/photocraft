@@ -428,20 +428,43 @@ pub fn language_scope(lang: Lang) -> impl Drop {
 /// Apply a committed language to this context. Font caches are rebuilt only on a language
 /// change, so Han glyphs follow the selected script even when the previous font covered them.
 pub fn sync_context(ctx: &egui::Context, language: &str) {
+    if set_context_language(ctx, language) {
+        crate::theme::install_fonts(ctx);
+        ctx.request_repaint();
+    }
+}
+
+/// Record the language before startup installs fonts, or report a later change to the caller.
+pub(crate) fn set_context_language(ctx: &egui::Context, language: &str) -> bool {
     let lang = Lang::from_pref(language);
     set_current(lang);
     let id = egui::Id::unique("photocraft-ui-language");
     let changed = ctx.data(|data| data.get_temp::<Lang>(id) != Some(lang));
     if changed {
         ctx.data_mut(|data| data.insert_temp(id, lang));
-        crate::theme::install_fonts(ctx);
-        ctx.request_repaint();
     }
+    changed
 }
 
 /// Does `lang` have a catalog entry for this plain string? (English never does: it is the source.)
 pub fn has(lang: Lang, s: &str) -> bool {
     lang.i18n().get(lang.lang, "", s).is_some()
+}
+
+/// Builds what the first frame reads from the catalogs ahead of it: the index, the rows of
+/// `language` (the `interface.language` preference) and the names the language menu lists. The
+/// desktop app runs it on a background thread while its window opens ([`crate::warm`]).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn warm(language: &str) {
+    let lang = Lang::from_pref(language);
+    let _ = tr(lang, "File");
+    let framework = framework_i18n();
+    for l in framework.languages() {
+        let _ = framework.name(l);
+    }
+    if let Some(l) = framework.from_code(lang.code()) {
+        let _ = framework.t(l, "File");
+    }
 }
 
 /// Translate an English UI string into the current language ([`tr`] with [`current`]).
