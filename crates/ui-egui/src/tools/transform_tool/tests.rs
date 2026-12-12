@@ -572,16 +572,16 @@ fn save_for_web_is_off_under_a_pending_transform() {
 fn share_is_refused_under_a_pending_transform() {
     let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
     let ctx = app.ctx().clone();
-    assert!(crate::transform_tool::intercept(&mut app, "file.export.shareJpg").is_none(), "not refused with no box");
+    assert!(crate::transform_tool::intercept(&mut app, "file.export.shareJpg", &json!({})).is_none(), "not refused with no box");
     crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
-    assert!(matches!(crate::transform_tool::intercept(&mut app, "file.export.shareJpg"), Some(Err(_))), "refused under the box");
+    assert!(matches!(crate::transform_tool::intercept(&mut app, "file.export.shareJpg", &json!({})), Some(Err(_))), "refused under the box");
     assert!(crate::menus::invoke(&mut app, &ctx, "file.export.shareJpg", json!({})).is_err(), "Share doesn't run");
     let path = std::env::temp_dir().join(format!("pc-share-{}.jpg", std::process::id())).to_string_lossy().into_owned();
     let r = app.run("file.export.share", json!({"path": path}));
     assert!(r.is_err() && !std::path::Path::new(&path).exists(), "nor does the engine command write");
     assert!(app.ui.transform.is_some(), "the box stays open");
     cancel(&mut app);
-    assert!(crate::transform_tool::intercept(&mut app, "file.export.shareJpg").is_none(), "not refused after the box closes");
+    assert!(crate::transform_tool::intercept(&mut app, "file.export.shareJpg", &json!({})).is_none(), "not refused after the box closes");
 }
 
 /// Layer › Copy CSS reads the committed document, so, as Save for Web (#6737), it is off while a
@@ -2615,15 +2615,15 @@ fn entering_warp_keeps_a_smart_object_box_edits_to_undo() {
         let (got, want) = (session_warp(&app).warp.map(at.x, at.y), map.apply(at));
         assert!((got.0 - want.x).abs() < 1e-6 && (got.1 - want.y).abs() < 1e-6, "the mesh follows the scaled box: {got:?} vs {want:?}");
     }
-    let _ = intercept(&mut app, "edit.undo");
+    let _ = intercept(&mut app, "edit.undo", &json!({}));
     let t = open(&app);
     assert!(t.session.warp().is_none(), "Undo left Warp");
     assert_eq!((rect_of(t), quad_of(t)), (source, scaled), "the scaled box over the object");
-    let _ = intercept(&mut app, "edit.undo");
+    let _ = intercept(&mut app, "edit.undo", &json!({}));
     assert_eq!(quad_of(open(&app)), opened, "the scale is taken back");
     assert!(open(&app).untouched());
-    let _ = intercept(&mut app, "edit.redo");
-    let _ = intercept(&mut app, "edit.redo");
+    let _ = intercept(&mut app, "edit.redo", &json!({}));
+    let _ = intercept(&mut app, "edit.redo", &json!({}));
     assert!(open(&app).session.warp().is_some(), "Redo reaches Warp again");
     leave_warp(&mut app);
     let t = open(&app);
@@ -2690,11 +2690,11 @@ fn an_emptied_paragraph_shows_no_transform_controls() {
     let id = app.run("type.create", json!({"text": "gjpqy", "size": 60, "x": 100, "y": 150, "box": [100, 100, 500, 60]})).unwrap()["layer"].as_u64().unwrap();
     app.ui.tool = crate::state::Tool::Move;
     app.ui.tool_options.move_show_transform = true;
-    assert!(crate::canvas::transform_controls::frame(&app).is_some(), "the paragraph shows its box");
+    assert!(crate::canvas::transform_controls_frame(&app).is_some(), "the paragraph shows its box");
     app.run("type.edit", json!({"layer": id, "text": ""})).unwrap();
     let ctx = app.ctx().clone();
     assert!(begin(&mut app, &ctx).is_err(), "Free Transform refuses the emptied paragraph");
-    assert!(crate::canvas::transform_controls::frame(&app).is_none(), "so the Move tool shows no controls for it");
+    assert!(crate::canvas::transform_controls_frame(&app).is_none(), "so the Move tool shows no controls for it");
 }
 
 #[cfg(test)]

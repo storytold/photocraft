@@ -5,6 +5,8 @@
 use craft::ui::patterns::form_dialogs::HostedParamDialog;
 use serde_json::{Value, json};
 
+use photocraft_engine::actions_cmds::ActionsExt;
+
 use crate::PhotocraftApp;
 
 const AUTO_BLEND: &str = "edit.autoBlendLayers";
@@ -104,7 +106,7 @@ fn a_played_action_is_what_the_dialog_reopens_with() {
     app.run(AUTO_BLEND, json!({"method": "panorama", "seamlessTones": true})).unwrap();
     app.run("history.undo", json!({})).unwrap();
     assert_eq!(method_and_tones(&mut app), (json!("panorama"), json!(true)));
-    let list = &app.session.actions.list;
+    let list = &app.session.actions().list;
     let blend = (0..64).find(|&i| list.action(i).is_some_and(|a| a.name == "Blend")).unwrap();
     app.run("select.allLayers", json!({})).unwrap();
     crate::panels::actions::runner::play_targets(&mut app, &[blend], 0, 0).unwrap();

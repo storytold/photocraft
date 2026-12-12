@@ -75,7 +75,7 @@ fn the_assign_profile_preview_shows_the_mark_and_cancel_takes_it_away() {
             .doc
             .icc_profile
             .as_ref()
-            .is_some_and(|t| !photocraft_engine::color_cmds::ColorExt::color(&app.session).differs_from_working(photocraft_color::ColorMode::Rgb, t)),
+            .is_some_and(|t| !photocraft_engine::color_cmds::ColorExt::color(&*app.session).differs_from_working(photocraft_color::ColorMode::Rgb, t)),
         "the document itself is unchanged"
     );
     crate::dialogs::cancel(&mut app, &ctx, id).unwrap();

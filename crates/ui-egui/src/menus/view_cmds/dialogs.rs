@@ -590,10 +590,6 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
         }
         "file.export.colorLookupTables" => {
             let (_, _, name) = doc?;
-            // The document's checks come first: a refused document shows only the message (#13743).
-            if let Some(Err(msg)) = app.session.active().map(|st| photocraft_engine::file_cmds::color_lookup_check(&st.doc)) {
-                return Some(Err(msg));
-            }
             let base = stem(&name);
             // A selected adjustment is a common use case, but existing no-selection exports
             // continue to bake the entire visible stack. The scope remains explicit in the UI.
@@ -2263,6 +2259,8 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
         crate::dialogs::hdr_sources_dialog::COMMAND if !cfg!(target_arch = "wasm32") => Some(Ok(opened(crate::dialogs::hdr_sources_dialog::open(app)))),
         "file.export.dataSetsAsFiles" if cfg!(target_arch = "wasm32") => Some(Err(tl!("Data Sets as Files is unavailable on the web").to_string())),
         "file.automate.batch" if crate::actions::selected_action(app).is_none() => Some(Err("record an action in the Actions panel first".into())),
+        // The document's checks come first: a refused document shows only the message (#13743).
+        "file.export.colorLookupTables" if color_lookup_refusal(app).is_some() => color_lookup_refusal(app).map(Err),
         _ if is_form(id) => {
             let (rows, fields) = params_for(app, id)?;
             if id == "file.fileInfo" {
@@ -2285,6 +2283,11 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
         }
         _ => None,
     }
+}
+
+/// Why Color Lookup Tables refuses the active document, if it does (#13743).
+fn color_lookup_refusal(app: &PhotocraftApp) -> Option<String> {
+    app.session.active().and_then(|st| photocraft_engine::file_cmds::color_lookup_check(&st.doc).err())
 }
 
 /// Merge to HDR Pro's settings form over the sources its source dialog chose (#14010): the command's form with
