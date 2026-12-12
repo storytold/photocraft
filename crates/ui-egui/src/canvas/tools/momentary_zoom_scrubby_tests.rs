@@ -18,6 +18,8 @@ fn harness(scrubby: bool) -> AppHarness {
         app.run("prefs.set", json!({"path": "general.animatedZoom", "value": false})).unwrap();
         app.ui.tool = Tool::Move;
         app.ui.tool_options.zoom_scrubby = scrubby;
+        // No update check: a release found on the network opens a prompt over the canvas, which takes a click.
+        app.session.edit_prefs(|p| p.general.automatically_check_updates = false);
         app
     });
     h.run_steps(4);
@@ -138,6 +140,27 @@ fn a_secondary_click_while_temporary_zoom_is_held_opens_the_zoom_menu() {
     let menu = h.state().ui.canvas_tool_menu.as_ref().expect("the temporary Zoom menu");
     assert_eq!(menu.kind, crate::canvas_tool_menu::MenuKind::View);
     assert_eq!(menu.tool, Tool::Zoom);
+    assert_eq!(h.state().ui.tool, Tool::Move, "the shortcut leaves the selected tool alone");
+}
+
+#[test]
+fn a_temporary_zoom_pasteboard_menu_stays_open() {
+    let mut h = harness(false);
+    for _ in 0..3 {
+        h.state_mut().run("view.zoomOut", json!({})).unwrap();
+    }
+    h.run_steps(2);
+    let at = active_view(h.state()).unwrap().rect.left_top() + vec2(6.0, 6.0);
+    pointer(&mut h, at, Modifiers::NONE);
+    let mods = primary();
+    key(&mut h, Key::Space, true, mods);
+    for pressed in [true, false] {
+        h.event_modifiers(Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: mods }, mods);
+        h.step();
+    }
+    h.run_steps(2);
+    let menu = h.state().ui.canvas_tool_menu.as_ref().expect("the pasteboard menu stays open on the next passes");
+    assert_eq!(menu.kind, crate::canvas_tool_menu::MenuKind::Pasteboard);
     assert_eq!(h.state().ui.tool, Tool::Move, "the shortcut leaves the selected tool alone");
 }
 

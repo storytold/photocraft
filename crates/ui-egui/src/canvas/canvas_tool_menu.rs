@@ -1877,10 +1877,10 @@ pub fn open(app: &mut PhotocraftApp, tool: Tool, kind: MenuKind, at: Pos2, doc: 
             return false;
         }
         MenuKind::Pasteboard | MenuKind::Guide => {
-            // Space's Hand keeps the menu over the selected tool (#11271); a held zoom key's goes with
-            // the key, as before.
+            // Space's Hand keeps the menu over the selected tool (#11271), and so does a held Zoom's, as its View
+            // menu does: the selected tool has not changed.
             if kind == MenuKind::Pasteboard {
-                menu.under = (tool == Tool::Hand && tool != app.ui.tool).then_some(app.ui.tool);
+                menu.under = (matches!(tool, Tool::Hand | Tool::Zoom) && tool != app.ui.tool).then_some(app.ui.tool);
             }
             menu.kind = kind;
         }
