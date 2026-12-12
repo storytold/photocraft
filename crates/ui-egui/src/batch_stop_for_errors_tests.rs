@@ -419,8 +419,13 @@ fn opened_files_refused_continue_keeps_partial_outputs_and_the_error_log_availab
     assert_eq!(stopped["files"].as_array().map(Vec::len), Some(1));
     assert_eq!(stopped["errors"].as_array().map(Vec::len), Some(2));
     assert!(!output.join("Last good input.png").exists());
-    let logged = std::fs::read_to_string(log).unwrap();
-    assert!(logged.contains("First failed input") && logged.contains("Second failed input"), "{logged}");
+    let bytes = std::fs::read(log).unwrap();
+    let body = bytes.strip_prefix(&[0xfe, 0xff]).expect("the Batch error log has a UTF-16BE BOM");
+    let (units, remainder) = body.as_chunks::<2>();
+    assert!(remainder.is_empty(), "the log has complete UTF-16 code units");
+    let units = units.iter().copied().map(u16::from_be_bytes).collect::<Vec<_>>();
+    let logged = String::from_utf16(&units).unwrap();
+    assert!(logged.contains("File: \"First failed input\"") && logged.contains("File: \"Second failed input\""), "{logged}");
 }
 
 #[test]
