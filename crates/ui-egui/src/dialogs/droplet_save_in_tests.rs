@@ -36,8 +36,23 @@ fn ok_without_a_chosen_file_is_refused_and_writes_nothing() {
     let ctx = app.ctx().clone();
     let id = open_create_droplet(&mut app).unwrap();
     app.ui.notices.clear();
-    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
-    assert!(!app.ui.notices.is_empty(), "a droplet with no file to save to is refused with a notice, not saved somewhere unasked");
+    let refused = crate::dialogs::confirm(&mut app, &ctx, id);
+    assert_eq!(
+        refused,
+        Err("You must choose a file to save the droplet in.".to_string()),
+        "OK is refused: a droplet with no file to save to is not saved somewhere unasked"
+    );
+    let alerts: Vec<String> = app
+        .framework
+        .dialogs
+        .open_dialogs()
+        .into_iter()
+        .filter(|d| d.key.as_deref() == Some("alert"))
+        .filter_map(|d| d.fields.as_ref()?.get("message")?.as_str().map(str::to_string))
+        .collect();
+    assert_eq!(alerts, ["You must choose a file to save the droplet in."], "the refusal raises one alert");
+    assert!(app.ui.notices.is_empty(), "the command never ran, so no error notice");
+    assert_eq!(app.framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields().text("path"), Some(""), "the dialog stays open, path still unchosen");
 }
 
 #[test]
