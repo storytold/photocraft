@@ -52,7 +52,7 @@ pub use info::{CAMERA_FIELDS, camera_data, copyright_marked, read_file_info, sta
 #[cfg(test)]
 use info::{exposure_text, find_element};
 pub use info_gps::{GPS_FIELDS, gps_data};
-pub use open::{PLACE_EMBEDDED, RAW_LAYOUT_KEYS, open_bytes_as, open_bytes_as_with_options, place_bytes, raw_defaults, raw_layout_param};
+pub use open::{PLACE_EMBEDDED, RAW_LAYOUT_KEYS, open_bytes_as, open_bytes_as_with_options, place_bytes, place_refusal, raw_defaults, raw_layout_param};
 pub(crate) use open::{PlaceInput, apply_place, import, import_with_options, tag_exr_colorspace};
 use open::{approve_memory, close_all, close_others, open_as, place, revert};
 pub(crate) use open::{batch_open_notice, batch_open_params, remember_batch_open};
@@ -489,6 +489,10 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 #[path = "file_cmds/load_dicom_files_tests.rs"]
 mod load_dicom_files_tests;
+
+#[cfg(test)]
+#[path = "file_cmds/place_indexed_refused_tests.rs"]
+mod place_indexed_refused_tests;
 
 #[cfg(test)]
 #[path = "file_cmds/place_selection_centre_tests.rs"]
