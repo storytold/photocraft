@@ -535,6 +535,8 @@ fn opens_and_cancels(app: &mut PhotocraftApp, key: &str, what: &str, open: impl 
 /// Liquify, Adaptive Wide Angle and the Filter Gallery open on the layer when no colour set is
 /// targeted: with its mask, an alpha channel or the Quick Mask targeted. OK sends the command no
 /// `target`, so it routes the targeted surface as the command without a target does.
+/// Adaptive Wide Angle is greyed out on an alpha channel or the Quick Mask, as in Photoshop
+/// (#10457).
 #[test]
 fn workspaces_open_on_the_layer_with_a_mask_channel_or_quick_mask_targeted() {
     let setup = |case: &str| {
@@ -551,7 +553,11 @@ fn workspaces_open_on_the_layer_with_a_mask_channel_or_quick_mask_targeted() {
                 app.run("channel.new", json!({"fill": "black"})).unwrap();
                 app.run("channel.target", json!({"channel": 0})).unwrap();
             }
-            _ => drop(app.run("select.editInQuickMaskMode", json!({"on": true})).unwrap()),
+            _ => {
+                // Liquify deforms the Quick Mask (#10457): give it an edge for the stroke to move.
+                app.run("select.rect", json!({"x": 24, "y": 12, "width": 16, "height": 24})).unwrap();
+                app.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+            }
         }
         app.sync_views();
         app
@@ -570,7 +576,11 @@ fn workspaces_open_on_the_layer_with_a_mask_channel_or_quick_mask_targeted() {
         let mut app = setup(case);
         let ctx = app.ctx().clone();
         assert!(crate::canvas::paint_target(&app).get("colors").is_none(), "{case}");
-        opens_and_cancels(&mut app, "filter.adaptiveWideAngle", &format!("{case}: Adaptive Wide Angle"), |app| crate::wide_angle_ui::open(app, &ctx));
+        if case == "mask" {
+            opens_and_cancels(&mut app, "filter.adaptiveWideAngle", &format!("{case}: Adaptive Wide Angle"), |app| crate::wide_angle_ui::open(app, &ctx));
+        } else {
+            assert!(crate::wide_angle_ui::open(&mut app, &ctx).is_err(), "{case}: Adaptive Wide Angle is greyed out on a channel");
+        }
         opens_and_cancels(&mut app, "filter.filterGallery", &format!("{case}: Filter Gallery"), crate::gallery_ui::open);
         open_ws(&mut app).unwrap_or_else(|e| panic!("{case}: Liquify: {e}"));
         assert_eq!(crate::distort_ui::modal_workspace(&app), Some(KEY), "{case}: Liquify");
