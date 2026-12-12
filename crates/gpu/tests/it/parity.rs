@@ -3051,6 +3051,42 @@ fn premerged_vector_stroke_takes_the_layer_blend_mode() {
     check(&mut g, &d, "premerged Screen vector stroke at partial Opacity");
 }
 
+/// A special-eight layer with effects at partial Fill takes Fill inside the blend of its premerge,
+/// on the body and on a shape's vector stroke, as on the CPU (#23394).
+#[test]
+fn special_eight_fill_with_effects_matches_cpu() {
+    let Some(mut g) = gpu() else { return };
+    use photocraft_doc::vector::{Path, ShapeLayer, ShapeStroke, StrokeAlign, Subpath};
+    use photocraft_doc::{Effect, FxCommon};
+
+    let special = [
+        BlendMode::ColorBurn,
+        BlendMode::LinearBurn,
+        BlendMode::ColorDodge,
+        BlendMode::LinearDodge,
+        BlendMode::VividLight,
+        BlendMode::LinearLight,
+        BlendMode::HardMix,
+        BlendMode::Difference,
+    ];
+    for mode in special {
+        let mut d = Document::with_background("t", Size::new(64, 64), ColorMode::Rgb, SampleType::U8, Color::rgb(0.5, 0.5, 0.5));
+        let path = Path::new(vec![Subpath::polygon(&[(10.0, 10.0), (40.0, 10.0), (40.0, 40.0), (10.0, 40.0)])]);
+        let stroke = ShapeStroke { width: 4.0, align: StrokeAlign::Center, paint: Fill::Solid(Color::rgb(0.2, 0.7, 0.4)), ..ShapeStroke::default() };
+        let mut shape = ShapeLayer { path, fill: Some(Fill::Solid(Color::rgb(0.3, 0.6, 0.8))), stroke: Some(stroke), ..ShapeLayer::default() };
+        shape.cache = Some(photocraft_vector::render_shape(&shape, d.pixel_format(), d.bounds()));
+        let mut layer = Layer::new("shape", LayerContent::Shape(shape));
+        layer.blend = mode;
+        layer.fill_opacity = 0.5;
+        layer.effects.items = vec![
+            Effect::ColorOverlay { common: FxCommon::new(BlendMode::Normal, 0.4), color: Color::rgb(0.0, 0.0, 1.0) },
+            Effect::DropShadow(shadow(BlendMode::Multiply, 0.8, 180.0, 6.0, 2.0, 0.0)),
+        ];
+        d.layers.push(layer);
+        check(&mut g, &d, &format!("{mode:?} at Fill 50 % with effects"));
+    }
+}
+
 #[test]
 fn stroked_shapes_with_clipped_layers() {
     let Some(mut g) = gpu() else { return };

@@ -195,6 +195,14 @@ pub fn premerges_layer(layer: &Layer) -> bool {
         }
 }
 
+/// A premerged layer in one of the special eight at Fill below 100 %: the merge takes Fill inside
+/// the blend ([`psblend::composite_fill`]), as the layer composites without effects, so its own
+/// pixels go in at full fill. Plain coverage would mix the full-strength blend in, and adding an
+/// effect that does not touch the interior would change the layer's colour (#23394).
+pub fn premerge_takes_fill(layer: &Layer) -> bool {
+    premerges_layer(layer) && layer.fill_opacity < 1.0 && psblend::fill_is_special(layer.blend)
+}
+
 /// Coverage of `st`'s band around `shape` (row-major over the same region): its inside part as
 /// far in as the inside width, its outside part as far out as the outside width, as the
 /// compositor paints them. The shape Stroke Emboss bevels (#8639).
@@ -304,8 +312,13 @@ pub(crate) fn composite_with_effects_prepared_with<A: BufferAlloc>(
     // keeps its alpha, as in Photoshop.
     let gamma = crate::text_gamma(layer);
     let premerge = premerges_layer(layer);
-    let mut lay = pass.layer_pixels_with(content, &shape, alloc)?;
-    if premerge {
+    let fill_in_blend = premerge_takes_fill(layer);
+    let mut lay = pass.layer_pixels_with(content, &shape, !fill_in_blend, alloc)?;
+    if fill_in_blend {
+        for (lp, wp) in lay.px.iter_mut().zip(&work.px) {
+            *lp = psblend::composite_fill(layer.blend, *wp, *lp, 1.0, layer.fill_opacity, gamma);
+        }
+    } else if premerge {
         for (lp, wp) in lay.px.iter_mut().zip(&work.px) {
             *lp = psblend::composite_gamma(layer.blend, *wp, *lp, 1.0, gamma);
         }
@@ -517,9 +530,10 @@ impl<'a> EffectPass<'a> {
         groups_interior(self.layer)
     }
 
-    /// The layer's own pixels at fill opacity, with their alpha made relative to `shape`.
-    fn layer_pixels_with<A: BufferAlloc>(&self, content: &Buffer, shape: &Map, alloc: &A) -> Result<Buffer, A::Error> {
-        let content_fill = if self.interior_group() { 1.0 } else { self.layer.fill_opacity };
+    /// The layer's own pixels, at fill opacity when `with_fill`, with their alpha made relative to
+    /// `shape`.
+    fn layer_pixels_with<A: BufferAlloc>(&self, content: &Buffer, shape: &Map, with_fill: bool, alloc: &A) -> Result<Buffer, A::Error> {
+        let content_fill = if self.interior_group() || !with_fill { 1.0 } else { self.layer.fill_opacity };
         let relative = self.relative();
         let lay_alpha = |i: usize, p: &[f32; 4], a: f32| {
             if !inside(a) {
@@ -592,11 +606,17 @@ impl<'a> EffectPass<'a> {
         let Some(vs) = self.vstroke else {
             return;
         };
-        let opacity = if crate::split_layer_fill(self.layer) { 1.0 } else { self.layer.fill_opacity };
+        // A premerge that takes Fill inside the blend gives the stroke its Fill there too, so the
+        // stroke then covers by its coverage alone, as the body does (#23394).
+        let fill_in_blend = premerged.is_some() && premerge_takes_fill(self.layer);
+        let fill = self.layer.fill_opacity;
+        let opacity = if crate::split_layer_fill(self.layer) || fill_in_blend { 1.0 } else { fill };
         for (i, ((p, s), a)) in lay.px.iter_mut().zip(&vs.stroke.px).zip(&shape.v).enumerate() {
             if s[3] > 0.0 && inside(*a) {
+                let opaque = [s[0], s[1], s[2], 1.0];
                 let rgb = match premerged.and_then(|(work, gamma)| work.px.get(i).map(|w| (w, gamma))) {
-                    Some((w, gamma)) => psblend::composite_gamma(self.layer.blend, *w, [s[0], s[1], s[2], 1.0], 1.0, gamma),
+                    Some((w, gamma)) if fill_in_blend => psblend::composite_fill(self.layer.blend, *w, opaque, 1.0, fill, gamma),
+                    Some((w, gamma)) => psblend::composite_gamma(self.layer.blend, *w, opaque, 1.0, gamma),
                     None => *s,
                 };
                 *p = psblend::composite(BlendMode::Normal, *p, [rgb[0], rgb[1], rgb[2], opacity * (self.kmask(i) * s[3] / a).min(1.0)], 1.0);

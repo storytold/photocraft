@@ -1488,7 +1488,10 @@ impl<'a> Planner<'a> {
         // relative to the shape (coverage within it), then the shape's alpha applies.
         // Blend Interior Effects as Group builds it at full fill; `effect_paints` applies the fill
         // once the interior effects are on.
-        let fill = if photocraft_compose::effects::groups_interior(layer) { 1.0 } else { layer.fill_opacity };
+        // A premerge in one of the special eight takes Fill inside its blend instead
+        // (`effects::premerge_takes_fill`).
+        let fill_in_blend = photocraft_compose::effects::premerge_takes_fill(layer);
+        let fill = if photocraft_compose::effects::groups_interior(layer) || fill_in_blend { 1.0 } else { layer.fill_opacity };
         let mut l = if relative {
             let c = self.retain(content);
             self.fx_init(clip, lay_src, Some(c), INIT_RELATIVE, fill)
@@ -1505,6 +1508,9 @@ impl<'a> Planner<'a> {
             p.flags = gamma_flag(layer);
             p.extra[3] = photocraft_compose::text_gamma(layer);
             p.clip = Some(clip);
+            if fill_in_blend {
+                p.fill = layer.fill_opacity;
+            }
             l = self.emit(p);
         }
         work.l = l;
@@ -1568,6 +1574,9 @@ impl<'a> Planner<'a> {
         let vstroke = work.vstroke;
         let clip = work.clip;
         if let Some(mut s) = vstroke {
+            // A premerge in one of the special eight takes Fill inside the stroke's blend too, and
+            // the stroke then covers by its coverage alone (`effects::premerge_takes_fill`).
+            let fill_in_blend = work.premerge && photocraft_compose::effects::premerge_takes_fill(layer);
             // A premerged layer's stroke takes the layer's mode against the backdrop and covers
             // the interior effects by its coverage (`effects::paint_vector_stroke`): the opaque
             // stroke blended onto the backdrop, with the stroke's alpha again.
@@ -1581,6 +1590,9 @@ impl<'a> Planner<'a> {
                 p.flags = gamma_flag(layer);
                 p.extra[3] = photocraft_compose::text_gamma(layer);
                 p.clip = Some(clip);
+                if fill_in_blend {
+                    p.fill = layer.fill_opacity;
+                }
                 let blended = self.emit(p);
                 s = self.fx_init(clip, blended, Some(s), INIT_ALPHA, 1.0);
             }
@@ -1589,7 +1601,7 @@ impl<'a> Planner<'a> {
             p.b = Some(self.retain(content));
             p.c = Some(s);
             p.adjust_kind = INIT_VSTROKE;
-            p.opacity = if photocraft_compose::split_layer_fill(layer) { 1.0 } else { layer.fill_opacity };
+            p.opacity = if photocraft_compose::split_layer_fill(layer) || fill_in_blend { 1.0 } else { layer.fill_opacity };
             p.clip = Some(clip);
             l = self.emit(p);
         }
