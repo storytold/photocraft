@@ -604,9 +604,10 @@ pub use saved::{LEGACY_PREFS_FILE, SavedPrefs, SavedPrefsExt, parse_legacy_prefs
 #[cfg(not(target_arch = "wasm32"))]
 pub use saved::{read_saved, settle_loaded, store_options};
 pub use shortcuts::{
-    ALTERNATE_SHORTCUTS, BindKind, LEGACY_UNDO_SHORTCUTS, LOAD_SLOTS, LegacyChannelLayout, MAX_ALTERNATES, MIXER_BRUSH_COMMANDS, PLAY_SHORTCUT_PREFIX,
-    ShortcutSet, TARGET_SLOTS, TEMPORARY_TOOLS, alternate_keys, bindable_items, conflicts, default_alternates, is_action_key, legacy_channel_key,
-    legacy_channel_layout, legacy_channel_shortcuts, legacy_channel_slot, normalize_shortcut, replaced_by_legacy_channel_keys, reserved_shortcut, undo_key,
+    ALTERNATE_SHORTCUTS, BindKind, INVALID_MENU_KEY, LEGACY_UNDO_SHORTCUTS, LOAD_SLOTS, LegacyChannelLayout, MAX_ALTERNATES, MIXER_BRUSH_COMMANDS,
+    PLAY_SHORTCUT_PREFIX, ShortcutSet, TARGET_SLOTS, TEMPORARY_TOOLS, alternate_keys, bindable_items, conflicts, default_alternates, is_action_key,
+    is_default_key, is_menu_command, legacy_channel_key, legacy_channel_layout, legacy_channel_shortcuts, legacy_channel_slot, menu_key_allowed,
+    normalize_shortcut, replaced_by_legacy_channel_keys, reserved_shortcut, undo_key,
 };
 use store::read_lenient;
 pub use store::{InvalidPref, PREFS_VERSION, PrefsStore, read_section};
@@ -730,6 +731,9 @@ impl Default for FileHandling {
 #[serde(default, rename_all = "camelCase")]
 pub struct Export {
     pub quick_export_format: QuickExportFormat,
+    /// PNG › Transparency: on, Quick Export keeps transparent pixels (RGBA); off, it writes an
+    /// opaque RGB PNG matted on white (#13784).
+    pub png_transparency: bool,
     pub quick_export_location: ExportLocation,
     pub jpeg_quality: u32,
     /// Keep the existing lossless Quick Export default until the user opts into lossy WebP.
@@ -747,6 +751,7 @@ impl Default for Export {
     fn default() -> Self {
         Self {
             quick_export_format: QuickExportFormat::Png,
+            png_transparency: true,
             quick_export_location: ExportLocation::Ask,
             jpeg_quality: 85,
             webp_lossless: true,

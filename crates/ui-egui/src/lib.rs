@@ -817,6 +817,8 @@ mod alpha_channel_swatch_pair_tests;
 #[cfg(test)]
 mod artboard_add_mode_tests;
 #[cfg(test)]
+mod artboard_from_group_tool_tests;
+#[cfg(test)]
 mod artboards_to_files_background_tests;
 #[cfg(test)]
 mod background_eraser_tolerance_field_tests;
@@ -1029,6 +1031,8 @@ mod edit_paste_no_document_tests;
 #[cfg(test)]
 mod paste_shortcut_copied_files_tests;
 #[cfg(test)]
+mod transform_clip_tests;
+#[cfg(test)]
 mod transform_controls_pointer_tests;
 #[cfg(test)]
 mod transform_fx_tests;
@@ -1202,6 +1206,9 @@ mod options_bar_mode_wheel_tests;
 mod options_bar_preset_picker_tests;
 
 #[cfg(test)]
+mod type_options_style_wheel_tests;
+
+#[cfg(test)]
 mod gradient_behind_mode_bar_tests;
 
 #[cfg(test)]
@@ -1257,6 +1264,8 @@ mod patch_options_bar_tests;
 mod patch_reset_tool_tests;
 #[cfg(test)]
 mod patch_tool_history_names_tests;
+#[cfg(test)]
+mod patch_use_pattern_bar_tests;
 #[cfg(test)]
 mod polygon_lasso_alt_freehand_cursor_tests;
 #[cfg(test)]
