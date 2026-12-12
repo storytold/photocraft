@@ -670,6 +670,6 @@ mod auto_blend_stack_bottom_mask_tests;
 mod auto_align_vignette_tests;
 
 #[cfg(test)]
-mod auto_blend_seamless_tones_tests;
-#[cfg(test)]
 mod auto_align_reference_tests;
+#[cfg(test)]
+mod auto_blend_seamless_tones_tests;
