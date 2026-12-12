@@ -34,6 +34,8 @@ pub(crate) struct NumberCell<'a> {
     range: RangeInclusive<f64>,
     unit: Option<Label>,
     whole: bool,
+    /// A typed leading `+` sets the number instead of adding to the old value.
+    leading_plus_absolute: bool,
     alert_fractions: bool,
     popup_slider: bool,
     tooltip: Option<Label>,
@@ -51,6 +53,7 @@ pub(crate) fn number<'a>(caption: impl Into<Label>, value: Bind<'a, f32>, range:
         range,
         unit: None,
         whole: false,
+        leading_plus_absolute: false,
         alert_fractions: false,
         popup_slider: false,
         tooltip: None,
@@ -72,6 +75,14 @@ impl<'a> NumberCell<'a> {
     #[must_use]
     pub(crate) fn whole(mut self) -> Self {
         self.whole = true;
+        self
+    }
+
+    /// A number typed with a leading `+` sets that number instead of adding it to the old value;
+    /// arithmetic (`10+5`) and a leading `*` or `/` keep their meaning.
+    #[must_use]
+    pub(crate) fn leading_plus_absolute(mut self) -> Self {
+        self.leading_plus_absolute = true;
         self
     }
 
@@ -124,7 +135,7 @@ impl<'a> NumberCell<'a> {
     /// Shows the cell. Returns the pass's edit events, which a caller keys its history step by
     /// (`history_keys::coalesce`), and the alert of a typed value that was clamped to the range.
     pub(crate) fn show(self, ui: &mut egui::Ui) -> NumberCellOutput {
-        let Self { caption, mut value, range, unit, whole, alert_fractions, popup_slider, tooltip, enabled, icon, take_focus } = self;
+        let Self { caption, mut value, range, unit, whole, leading_plus_absolute, alert_fractions, popup_slider, tooltip, enabled, icon, take_focus } = self;
         let mut side = SideLabel::new().scrub(true);
         if let Some(icon) = icon {
             side = side.icon(icon).layout(FieldLayout::Inside);
@@ -140,6 +151,9 @@ impl<'a> NumberCell<'a> {
                 if !alert_fractions {
                     field = field.commit_decimals(0);
                 }
+            }
+            if leading_plus_absolute {
+                field = field.leading_plus_absolute(true);
             }
             if let Some(unit) = unit.clone() {
                 field = field.unit(unit);

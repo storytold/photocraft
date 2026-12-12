@@ -119,7 +119,9 @@ fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let env = Env::of(ui);
     let (decimal, group) = env.format().separators();
     let units = env.units();
+    // A leading `+` sets the number instead of adding to the old value (#16813); arithmetic keeps working.
     let mut reader = Reader::new()
+        .leading_plus_absolute(true)
         .decimal(decimal)
         .unit("px", 1.0)
         .unit("pixels", 1.0)
