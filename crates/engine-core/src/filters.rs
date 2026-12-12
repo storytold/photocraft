@@ -409,7 +409,14 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
         move |doc, _, ctx| {
             ctx.check()?;
             let prepare_kernel = |fp: &mut FilterParams| ctx.stage(0.0, 0.1, "Preparing filter", |ctl| crate::filters_ext::resolve_shape_kernel(fp, &p, ctl));
-            let filter = |surf: &photocraft_raster::Surface, fp: &FilterParams, area, bounds, sel: Option<&photocraft_raster::Surface>, extent| {
+            let filter = |surf: &photocraft_raster::Surface,
+                          fp: &FilterParams,
+                          area: photocraft_geom::Rect,
+                          bounds,
+                          sel: Option<&photocraft_raster::Surface>,
+                          extent| {
+                // try_apply_in_with clips the requested output to the layer extent before dispatch.
+                let area = area.intersect(&extent);
                 let _working = photocraft_raster::memory::try_reserve_operation(algo::working_bytes(fp, area, bounds, surf.format().channels()))
                     .map_err(EngineError::Other)?;
                 let apply = if ctx.fast_filter_preview() { algo::try_apply_preview_in_with } else { algo::try_apply_in_with };
