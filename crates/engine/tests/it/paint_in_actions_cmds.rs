@@ -1,11 +1,11 @@
-//! Tests that run paint commands, moved from the engine-core `actions_cmds` tests: 6 test(s).
+//! Tests that run paint commands, moved from the engine-core `actions_cmds` tests: 7 test(s).
 
 use photocraft_engine::Session;
 use photocraft_engine::actions_cmds::*;
 
 use photocraft_engine::actions_cmds::ActionsExt;
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 fn pixel(s: &Session, layer: usize, x: i32, y: i32) -> Vec<f32> {
     s.active().unwrap().doc.layers[layer].surface().unwrap().pixel(x, y)
@@ -347,4 +347,28 @@ fn a_set_qualified_play_reaches_that_sets_child() {
     let error = played["failed"]["error"].as_str().unwrap_or_default();
     assert!(error.contains("Child") && error.contains("Missing"), "{played}");
     assert_eq!(pixel(&s, 0, 1, 1), [1.0, 1.0, 1.0, 1.0], "the steps after the lost call do not run");
+}
+
+/// Save Actions writes a bare call to another set's action with that set, so the saved files play
+/// the same action after Load Actions: `Outer` in Runner plays Blue's `Child`, and loaded after a
+/// Red set that holds a `Child` of its own, it still reaches the Blue one (#11523).
+#[test]
+fn a_call_to_another_sets_action_survives_save_and_load() {
+    let action = |name: &str, set: &str, step: ActionStep| Action { set: Some(set.into()), ..Action::new(name, vec![step]) };
+    let fill = |color: &str| ActionStep::new("edit.fill", json!({"contents": "color", "color": color}));
+    let mut s = Session::new();
+    s.actions_mut().list.push(action("Child", "Blue", fill("#0000ff"))).unwrap();
+    s.actions_mut().list.push(action("Outer", "Runner", ActionStep::new("actions.play", json!({"action": "Child"})))).unwrap();
+    let saved: Vec<Value> = ["Blue", "Runner"].iter().map(|set| s.execute("actions.save", json!({"set": set})).unwrap()["data"].clone()).collect();
+
+    let mut s = Session::new();
+    s.actions_mut().list.push(action("Child", "Red", fill("#ff0000"))).unwrap();
+    for data in saved {
+        let r = s.execute("actions.load", json!({"data": data})).unwrap();
+        assert_eq!(r["warnings"], json!([]), "{r}");
+    }
+    s.execute("file.new", json!({"width": 4, "height": 4, "mode": "rgb", "depth": 8})).unwrap();
+    let played = s.execute("actions.play", json!({"action": "Outer"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    assert_eq!(pixel(&s, 0, 1, 1), [0.0, 0.0, 1.0, 1.0], "Outer must play the Blue child");
 }

@@ -287,6 +287,8 @@ pub(super) fn save(s: &mut Session, p: &Value) -> Result<Value> {
     let names: Vec<String> = actions.iter().map(|a| a.name.clone()).collect();
     let keys: Vec<(String, String)> =
         s.prefs().shortcuts.iter().filter_map(|(k, v)| k.strip_prefix(crate::actions_cmds::PLAY_SHORTCUT_PREFIX).map(|n| (n.to_string(), v.clone()))).collect();
+    let actions = qualify_external_calls(&actions, s.actions().list.actions());
+    let actions: Vec<&Action> = actions.iter().collect();
     let (bytes, skipped) = export(&set, &actions, &keys, skip).map_err(|e| bad(cmd, e))?;
     let steps: usize = actions.iter().map(|a| a.steps.len()).sum::<usize>().saturating_sub(skipped.len());
     let mut out = json!({"set": set, "actions": names, "steps": steps, "bytes": bytes.len(), "skipped": skipped});
@@ -301,6 +303,34 @@ pub(super) fn save(s: &mut Session, p: &Value) -> Result<Value> {
         Some(_) => return Err(bad(cmd, "`path` must be a non-empty string")),
     }
     Ok(out)
+}
+
+/// A bare Play call to an action this file does not hold, written with the set that action is in.
+/// The `.atn` names every call's set, and Save Actions writes the file's own set beside a call that
+/// names none; a load reads that as a call into the file's set, which does not hold the child, so the
+/// call would fail after Save and Load Actions (#11523). Named with its real set, it reaches the same
+/// action once that set is loaded too. A call to an action with no set, or to none, is left as it is.
+fn qualify_external_calls(actions: &[&Action], library: &[Action]) -> Vec<Action> {
+    let exported: std::collections::HashSet<&str> = actions.iter().map(|a| a.name.as_str()).collect();
+    actions
+        .iter()
+        .map(|&action| {
+            let mut action = action.clone();
+            for step in &mut action.steps {
+                if step.command != "actions.play" || step.params.get("set").is_some_and(|set| !set.is_null()) {
+                    continue;
+                }
+                let Some(name) = step.params.get("action").and_then(Value::as_str) else { continue };
+                if exported.contains(name) {
+                    continue;
+                }
+                if let Some(set) = library.iter().find(|target| target.name == name).and_then(|target| target.set.clone()) {
+                    step.params["set"] = json!(set);
+                }
+            }
+            action
+        })
+        .collect()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
