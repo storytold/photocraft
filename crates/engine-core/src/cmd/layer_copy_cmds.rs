@@ -389,6 +389,7 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(EngineError::Other(format!("layers can't be copied with a {:?} {role} document", doc.mode)));
         }
     }
+    let board = destination_artboard(&ddoc, p)?;
     // The copies, bottom to top, in a scratch document of the source's colour so they convert
     // the way a whole document does.
     let mut copies = Document::new("", sdoc.size, sdoc.mode, sdoc.depth);
@@ -456,19 +457,32 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     // Measured only when `centerOutside` is asked for: it can render a shape again. The group is centred only when
     // every copy lies wholly off the destination, by the joint bounds of the copies; if any copy meets the canvas,
     // all keep their place (CodeRabbit on #16086).
+    // Artboards stay at the top level, so they can't go inside one (#14613).
+    if board.is_some() && copies.layers.iter().any(|l| l.artboard().is_some()) {
+        return Err(bad("artboards can't be copied into an artboard"));
+    }
     let center_outside = p.get("centerOutside").and_then(Value::as_bool).unwrap_or(false);
-    let (placed, outside) = if center_outside {
+    let (placed, outside) = if center_outside || board.is_some() {
         let sample = sdoc.pixel_format().sample;
         let each: Vec<Rect> = copies.layers.iter().filter_map(|l| crate::damage::align_bounds(l, sdoc.bounds(), sample)).collect();
         let joint = each.iter().fold(Rect::EMPTY, |a, b| a.union(b));
         let placed = if joint.is_empty() { content } else { joint };
-        let dest = ddoc.bounds();
+        // Into an artboard (#14613): the copies keep their source coordinates relative to the board's origin, and are
+        // centred in the board when that puts every one of them wholly off it. Measured against the board moved to the
+        // origin, so a board far out never pushes a source rectangle past the coordinates a layer can have.
+        let dest = board.map_or_else(|| ddoc.bounds(), |(_, b)| Rect::new(0, 0, b.x1.saturating_sub(b.x0), b.y1.saturating_sub(b.y0)));
         let all_off = if each.is_empty() { placed.intersect(&dest).is_empty() } else { each.iter().all(|r| r.intersect(&dest).is_empty()) };
         (placed, all_off)
     } else {
         (content, false)
     };
-    let (dx, dy) = if outside {
+    let (dx, dy) = if let Some((_, b)) = board {
+        let (c, d) = (center(placed), center(Rect::new(0, 0, b.x1.saturating_sub(b.x0), b.y1.saturating_sub(b.y0))));
+        let (bx, by) = (f64::from(b.x0), f64::from(b.y0));
+        // `placed` is in source coordinates, measured against the board at the origin; the board's origin is part of
+        // the offset.
+        if outside { ((d[0] - c[0]).floor() + bx, (d[1] - c[1]).floor() + by) } else { (bx, by) }
+    } else if outside {
         let (c, d) = (center(placed), center(ddoc.bounds()));
         ((d[0] - c[0]).floor(), (d[1] - c[1]).floor())
     } else if p.get("center").and_then(Value::as_bool).unwrap_or(false) {
@@ -481,6 +495,11 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
         point(p, "offset")?.map_or((0.0, 0.0), |o| (o[0], o[1]))
     };
     let (dx, dy) = (dx.round() as i32, dy.round() as i32);
+    // A board far out can put the copies past the coordinates a layer can have: refuse before anything moves.
+    let fits = |v: i32, d: i32| i32::try_from(i64::from(v) + i64::from(d)).is_ok();
+    if board.is_some() && !(fits(placed.x0, dx) && fits(placed.x1, dx) && fits(placed.y0, dy) && fits(placed.y1, dy)) {
+        return Err(bad("the copies would land outside the coordinates a layer can have on that artboard"));
+    }
     translate_copies(&mut copies, &ddoc, dx, dy);
     let patterns: Vec<_> = sdoc.patterns.iter().filter(|pat| !ddoc.patterns.iter().any(|d| d.id == pat.id)).cloned().collect();
     let linked = crate::edit_cmds::linked_to_land(&ddoc, &copies, "copy")?;
@@ -496,7 +515,28 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
         let mut new = Vec::with_capacity(copies.layers.len());
         // The first copy goes where a new layer would; the rest stack above it.
         let mut place = crate::layer_place::Place::AutoEditable;
-        for l in copies.layers {
+        let mut layers = copies.layers.into_iter();
+        // Into an artboard (#14613): above the active layer when it is on that board, else on top of the board's own
+        // layers.
+        if let Some((board, _)) = board {
+            let on_board = active.filter(|a| *a != board && doc.artboard_of(*a) == Some(board));
+            let top = doc.layer(board).and_then(Layer::children).and_then(<[Layer]>::last).map(|l| l.id);
+            match on_board.or(top) {
+                Some(anchor) => above = Some(anchor),
+                None => {
+                    if let Some(mut l) = layers.next() {
+                        // Nothing below it on the empty board to clip to; the copies above keep clipping to it.
+                        l.clipped = false;
+                        let id = l.id;
+                        doc.layer_mut(board).and_then(Layer::children_mut).ok_or_else(|| bad("the artboard is gone"))?.push(l);
+                        above = Some(id);
+                        new.push(id);
+                    }
+                }
+            }
+            place = crate::layer_place::Place::Above;
+        }
+        for l in layers {
             let id = crate::layer_place::insert_new(doc, above, l, place);
             place = crate::layer_place::Place::Above;
             above = Some(id);
@@ -610,13 +650,29 @@ pub(crate) fn duplicate_to_new_document(s: &mut Session, p: &Value) -> Result<Va
     Ok(out)
 }
 
+/// The destination's artboard `artboard` names (#14613), with its rectangle; `None` when the param is absent or
+/// null. A name that is not one of the destination's top-level artboards is an error; with several of that name,
+/// the lowest in the stack.
+fn destination_artboard(ddoc: &Document, p: &Value) -> Result<Option<(LayerId, Rect)>> {
+    match p.get("artboard") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(name)) => ddoc
+            .artboards()
+            .into_iter()
+            .find(|(_, n, _)| *n == name.as_str())
+            .map(|(id, _, board)| Some((id, board.rect)))
+            .ok_or_else(|| bad(format!("`artboard` `{name}` is not an artboard of the destination document"))),
+        Some(other) => Err(bad(format!("`artboard` must be an artboard's name, not {other}"))),
+    }
+}
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![CommandSpec {
         id: CMD,
         label: "Copy Layers to Document",
         menu: &[],
         shortcut: None,
-        params: r##"{"document":index (destination),"layers":[id,…]?=the source's selected layers,"source":index?=active,"selectionOnly":bool=false (copy selected pixels from one raster layer),"center":bool=false (centre on the destination's canvas),"centerOutside":bool=false (centre only copies that would land wholly off the destination's canvas),"at":[x,y]? (centre the copies on this point),"offset":[dx,dy]?=[0,0] (from their place in the source),"name":str? (one layer: the copy's name)}"##,
+        params: r##"{"document":index (destination),"layers":[id,…]?=the source's selected layers,"source":index?=active,"selectionOnly":bool=false (copy selected pixels from one raster layer),"center":bool=false (centre on the destination's canvas),"centerOutside":bool=false (centre only copies that would land wholly off the destination's canvas),"at":[x,y]? (centre the copies on this point),"offset":[dx,dy]?=[0,0] (from their place in the source),"name":str? (one layer: the copy's name),"artboard":str? (an artboard of the destination, by name: the copies go inside it at their source position offset by its origin, centred in it when that puts them wholly off it)}"##,
         enabled,
         run: copy_to_document,
         journal: true,
