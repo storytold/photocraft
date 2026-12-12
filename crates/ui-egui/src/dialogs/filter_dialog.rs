@@ -35,6 +35,7 @@ pub(crate) use rows::{REPLACE_COLOR, replace_color_sample};
 
 const MATCH_COLOR: &str = "image.adjustments.matchColor";
 pub(crate) const SCALE_EFFECTS: &str = "layer.layerStyle.scaleEffects";
+pub(crate) const GLOBAL_LIGHT: &str = "layer.layerStyle.globalLight";
 const CONVERT_PROFILE: &str = "edit.convertToProfile";
 const CONVERT_DITHER_ENABLED: &str = "__convertDitherEnabled";
 const CONVERT_FLATTEN_ENABLED: &str = "__convertFlattenEnabled";
@@ -124,6 +125,10 @@ const FULL_RESOLUTION_PREVIEW: &[&str] = &[
     "filter.stylize.emboss",
     "filter.noise.despeckle",
     "edit.contentAwareFill",
+    // Effect distances and sizes are in document pixels, and the reduced proxy does not scale them: at k = 4 a 6 px
+    // shadow would preview 24 px away (#14674).
+    GLOBAL_LIGHT,
+    SCALE_EFFECTS,
 ];
 
 /// Whether `command` with `params` previews at full resolution: [`FULL_RESOLUTION_PREVIEW`], every
@@ -216,6 +221,8 @@ pub const PREVIEWED: &[&str] = &[
     "layer.matting.defringe",
     "layer.matting.colorDecontaminate",
     "layer.layerStyle.scaleEffects",
+    // The preview runs the command on the preview copy: effects that use Global Light follow it (#14674).
+    GLOBAL_LIGHT,
     "type.warpText",
     // The preview shows the image through the chosen profile, as Photoshop's Preview does.
     "edit.assignProfile",
@@ -1920,6 +1927,8 @@ mod convert_profile_options_tests;
 mod fade_layout_tests;
 #[cfg(test)]
 mod global_light_angle_range_tests;
+#[cfg(test)]
+mod global_light_preview_tests;
 #[cfg(test)]
 mod hdr_toning_methods_tests;
 #[cfg(test)]
