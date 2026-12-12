@@ -387,6 +387,27 @@ pub(crate) fn range_message(ctx: &egui::Context, fields: &DialogFields, edited: 
     messages.all(|m| m.as_ref() == Some(&first)).then_some(first)
 }
 
+/// A gap `v` in the command's shape (`unit` at the sheet's `ppi`) as the spacing rows show it: whole pixels counted at
+/// [`SPACING_PPI`], in the same unit.
+fn shown_spacing(unit: Unit, v: f64, ppi: f64) -> f64 {
+    unit.from_px(unit.to_px(v, ppi, 0.0, 72.0).round(), SPACING_PPI, 0.0, 72.0)
+}
+
+/// A recorded step's spacing in the editor that playback and Record Again open (#13689): the step holds it in the
+/// command's shape, so it is turned into the rows' terms, and OK gives back the recorded gaps. Set on the fields, as
+/// the rows are still greyed on the pass the step turns Use Auto-Spacing off.
+pub(crate) fn recorded_spacing(app: &mut PhotocraftApp, id: DialogId, values: &Value) {
+    let Some(map) = values.as_object() else { return };
+    let unit = unit_of(map.get("units").and_then(Value::as_str).unwrap_or("inches"));
+    let ppi = map.get("resolution").and_then(Value::as_f64).filter(|r| r.is_finite() && *r > 0.0).unwrap_or(300.0);
+    let Some(d) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) else { return };
+    for key in SPACING {
+        if let Some(v) = map.get(key).and_then(Value::as_f64) {
+            d.set_field(key.to_owned(), FieldValue::Number(shown_spacing(unit, v, ppi)));
+        }
+    }
+}
+
 /// The units Width and Height were last shown in, kept by [`follow_units`].
 const UNITS_SHOWN: &str = "unitsShown";
 
@@ -576,10 +597,8 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, mut read: M
     // The spacing comes in the command's shape (in Units at the sheet's resolution); the rows count at [`SPACING_PPI`].
     let unit = unit_of(read.get("units").and_then(Value::as_str).unwrap_or("inches"));
     let ppi = read.get("resolution").and_then(Value::as_f64).filter(|r| r.is_finite() && *r > 0.0).unwrap_or(300.0);
-    let spacing: Vec<(&str, f64)> = SPACING
-        .into_iter()
-        .filter_map(|key| read.get(key).and_then(Value::as_f64).map(|v| (key, unit.from_px(unit.to_px(v, ppi, 0.0, 72.0).round(), SPACING_PPI, 0.0, 72.0))))
-        .collect();
+    let spacing: Vec<(&str, f64)> =
+        SPACING.into_iter().filter_map(|key| read.get(key).and_then(Value::as_f64).map(|v| (key, shown_spacing(unit, v, ppi)))).collect();
     if let Some(units) = read.remove("units") {
         let _ = app.framework.dialogs.set_json_field(ctx, id, "units", units);
         if let Some(d) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id)

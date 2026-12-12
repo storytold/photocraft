@@ -117,3 +117,20 @@ fn load_keeps_the_spacing_pixels_a_file_leaves_out() {
         assert!((p["vertical"].as_f64().unwrap() * 600.0 - 8.0).abs() < 1e-9, "and OK sends 8 px at the new resolution: {p}");
     });
 }
+
+/// Playback and Record Again open the editor on a recorded step: OK gives back the recorded gaps (inches at 300 ppi),
+/// not those numbers read again at 72 px/in.
+#[test]
+fn a_recorded_step_keeps_its_spacing_through_the_editor() {
+    crate::i18n::with_language(crate::i18n::Lang::EN, || {
+        let app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let mut h = super::contact_sheet_layout_tests::harness(app);
+        h.run_steps(2);
+        let recorded = json!({"units": "inches", "resolution": 300.0, "autoSpacing": false, "vertical": 0.5, "horizontal": 1.0});
+        let id = crate::actions::open_recorded_editor(h.state_mut(), super::COMMAND, &recorded).unwrap();
+        h.run_steps(3);
+        let p = params(&h, id);
+        let gap = |key: &str| p[key].as_f64().unwrap_or(f64::NAN);
+        assert!((gap("vertical") - 0.5).abs() < 1e-9 && (gap("horizontal") - 1.0).abs() < 1e-9, "{p}");
+    });
+}

@@ -199,6 +199,9 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
     if !crate::sizing::is_sizing(id) {
         fill_editor(app, dialog, &values);
     }
+    if id == crate::dialogs::contact_sheet_ui::COMMAND {
+        crate::dialogs::contact_sheet_ui::recorded_spacing(app, dialog, &values);
+    }
     Ok(dialog)
 }
 
