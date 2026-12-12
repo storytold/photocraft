@@ -240,6 +240,12 @@ pub fn history_mode(s: &Session, p: &Value) -> Result<BlendMode> {
     Ok(mode)
 }
 
+/// Whether a History Brush stroke scatters whole source pixels (#17839): Dissolve on pixels in an
+/// Indexed Color or Bitmap document. The commit and the live stroke share this condition.
+pub(super) fn history_brush_scatters(mode: BlendMode, p: &Value, doc_mode: photocraft_color::ColorMode) -> bool {
+    mode == BlendMode::Dissolve && super::targets_pixels(p) && matches!(doc_mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap)
+}
+
 /// Behind (#12849), as the Pattern Stamp's: a painting mode, not a blend mode. The source goes
 /// beneath the layer's pixels in Normal, so it shows only where the layer is transparent.
 pub(super) fn history_behind(p: &Value) -> bool {
@@ -329,6 +335,10 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
             Ok(dmg)
         } else if behind {
             Ok(super::pattern_stamp::lay_coverage(surf, bounds, &cov, stroke.brush.opacity, sel, lock, &paint, mode, true))
+        } else if history_brush_scatters(mode, p, pre.mode) {
+            let mix =
+                photocraft_paint::retouch::CoverageMix { rect: bounds, cov: &cov, opacity: stroke.brush.opacity, selection: sel, lock_transparency: lock };
+            Ok(photocraft_paint::retouch::restore_coverage_dissolve(surf, &mix, &paint, stroke.brush.seed))
         } else {
             Ok(restore_coverage(surf, bounds, &cov, stroke.brush.opacity, sel, lock, &paint, mode))
         }
@@ -500,6 +510,10 @@ pub(super) fn spot_healing(s: &mut Session, p: &Value) -> Result<Value> {
 #[cfg(test)]
 #[path = "heal_indexed_tests.rs"]
 mod heal_indexed_tests;
+
+#[cfg(test)]
+#[path = "history_brush_dissolve_tests.rs"]
+mod history_brush_dissolve_tests;
 
 #[cfg(test)]
 #[path = "history_brush_transparency_tests.rs"]
