@@ -1813,6 +1813,9 @@ impl Session {
             return self.dispatch(&other, p, background);
         }
         self.validate_params(id, spec, &params)?;
+        if let Some(inks) = crate::channel_cmds::ink_fan_out(self, id, &params) {
+            return self.dispatch_on_each_ink(id, params, &inks);
+        }
         for before in &hooks.before_command {
             if let Some(v) = before(self, id, spec, &params)? {
                 return Ok(Started::Done(v));
@@ -1939,6 +1942,56 @@ impl Session {
             photocraft_raster::scratch::release();
         }
         out
+    }
+
+    /// Every ink of a Multichannel document is the target (#19850): run `id` on each ink plate in
+    /// turn, as one history step, and give back the last plate's result. A failure on any plate
+    /// leaves the document as it was. Runs inline: a plate's filter or stroke finishes before the
+    /// next starts, so a job-capable command is not started in the background here.
+    fn dispatch_on_each_ink(&mut self, id: &str, params: Value, inks: &[usize]) -> Result<Started> {
+        let index = self.active.ok_or(EngineError::NoDocument)?;
+        let checkpoint = self.docs.get(index).cloned().ok_or(EngineError::NoDocument)?;
+        let action_history = self.action_history.clone();
+        let journal_mark = self.journal.len();
+        // One key for the plates, so their edits share a step; a key the caller gave stays theirs.
+        let key =
+            params.get("coalesce").and_then(Value::as_str).map_or_else(|| format!("inks:{id}:{:?}:{}", checkpoint.doc.id, checkpoint.revision), str::to_string);
+        let mut last = Value::Null;
+        // Each plate is a single-channel target while its command runs, so it isn't fanned out again.
+        if let Some(st) = self.active_mut() {
+            st.channel_view.all_inks = false;
+        }
+        let result = self.run_on_inks(id, &params, inks, &key, &mut last);
+        match result {
+            Ok(()) => {
+                if let Some(st) = self.docs.get_mut(index).filter(|d| d.doc.id == checkpoint.doc.id) {
+                    st.channel_view.all_inks = true;
+                }
+                Ok(Started::Done(last))
+            }
+            Err(e) => {
+                if let Some(slot) = self.docs.get_mut(index).filter(|d| d.doc.id == checkpoint.doc.id) {
+                    *slot = checkpoint;
+                    self.action_history = action_history;
+                }
+                // A plate that was kept before another failed is not a step of the recording.
+                self.journal.truncate(journal_mark);
+                Err(e)
+            }
+        }
+    }
+
+    fn run_on_inks(&mut self, id: &str, params: &Value, inks: &[usize], key: &str, last: &mut Value) -> Result<()> {
+        for &ink in inks {
+            let mut each = if params.is_object() { params.clone() } else { json!({}) };
+            each["target"] = json!({ "channel": ink });
+            each["coalesce"] = json!(key);
+            match self.dispatch(id, each, false)? {
+                Started::Done(v) => *last = v,
+                Started::Job(j) => *last = self.wait_job(j)?,
+            }
+        }
+        Ok(())
     }
 
     /// The one place a command's redraw area spans more than one revision. A command that moved

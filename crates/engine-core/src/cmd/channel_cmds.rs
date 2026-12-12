@@ -154,6 +154,7 @@ pub use targeting::Target;
 pub use targeting::color_restriction;
 pub use targeting::edits_channel;
 pub use targeting::inject_target;
+pub(crate) use targeting::ink_fan_out;
 pub use targeting::is_channel_target;
 pub use targeting::restrict_to_color;
 pub use targeting::target_layer_mask;
