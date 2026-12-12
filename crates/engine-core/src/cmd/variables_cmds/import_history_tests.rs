@@ -57,7 +57,7 @@ fn import_records_one_step_and_undo_redo_restore_only_data_sets() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("sets.csv");
     std::fs::write(&path, "DataSet,Headline,Badge\nNew,Imported,True\nOther,Alternate,False\n").unwrap();
-    let imported = session.execute(IMPORT, json!({"path": path})).unwrap();
+    let imported = session.execute(IMPORT, json!({"path": path, "useFirstColumnForNames": true})).unwrap();
     assert_eq!(imported, json!({"imported": 2}));
 
     let state = session.active().unwrap();
