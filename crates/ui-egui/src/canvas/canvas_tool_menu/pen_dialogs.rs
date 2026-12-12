@@ -119,6 +119,19 @@ fn work_path_params(_: &PhotocraftApp) -> Vec<Param> {
 /// Opens the dialog of `command` for the path `name` (the Paths panel menu, Alt-click on its Stroke
 /// button, the Pen's canvas menu). `name` is unused by Make Work Path, which acts on the selection.
 pub(crate) fn open(app: &mut PhotocraftApp, command: &str, name: &str) {
+    open_with(app, command, name, None);
+}
+
+/// Path Selection's Fill Subpath… and Stroke Subpath… (#13289): the dialog of `command` for the subpaths `subpaths`
+/// of the path `name` only.
+pub(crate) fn open_subpaths(app: &mut PhotocraftApp, command: &str, name: &str, subpaths: &[usize]) {
+    open_with(app, command, name, Some(subpaths));
+}
+
+/// The key of the subpaths a dialog acts on, as their indices joined by commas; absent for the whole path.
+const SUBPATHS: &str = "subpaths";
+
+fn open_with(app: &mut PhotocraftApp, command: &str, name: &str, subpaths: Option<&[usize]>) {
     let build: fn(&PhotocraftApp) -> Vec<Param> = match command {
         "edit.defineCustomShape" => define_custom_shape,
         "path.toSelection" => make_selection_params,
@@ -135,6 +148,9 @@ pub(crate) fn open(app: &mut PhotocraftApp, command: &str, name: &str) {
         // The shape's name is typed; the path it is defined from rides along.
         "edit.defineCustomShape" => fields.set("path", name),
         _ => fields.set("name", name),
+    }
+    if let Some(subpaths) = subpaths {
+        fields.set(SUBPATHS, subpaths.iter().map(usize::to_string).collect::<Vec<_>>().join(","));
     }
     let mut rows = build(app);
     if command == "edit.defineCustomShape" {
@@ -232,6 +248,13 @@ fn command_params(app: &PhotocraftApp, result: &ParamResult) -> Option<Value> {
         "select.toWorkPath" => json!({"tolerance": num("tolerance", 2.0)}),
         _ => return None,
     };
+    let mut params = params;
+    if let Some(list) = f.text(SUBPATHS).filter(|_| matches!(key, "path.fill" | "path.stroke")) {
+        // Only this module writes the list; a part that is not an index is dropped, and the command refuses an empty or
+        // out-of-range list.
+        let subpaths: Vec<u64> = list.split(',').filter_map(|i| i.trim().parse().ok()).collect();
+        params[SUBPATHS] = json!(subpaths);
+    }
     Some(params)
 }
 

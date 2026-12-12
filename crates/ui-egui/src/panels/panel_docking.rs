@@ -75,6 +75,9 @@ pub(crate) fn is_front(app: &PhotocraftApp, id: &str) -> bool {
     layout.panel_state(&panel) == PanelState::Front || (layout.opens_in_flyout(&panel) && app.ui.flyout.as_ref() == Some(&panel))
 }
 
+/// The panel that is a transient window: a fresh launch closes it, and a toggle that finds it in front closes it.
+const TRANSIENT_PANEL: &str = "brushSettings";
+
 /// Shows or hides panel `id` (an id or a label). `Some(true)` opens a hidden panel at its place, and brings a shown
 /// one to the front, expanding its minimized group; `Some(false)` closes it; `None` shows a panel that is hidden,
 /// minimized or behind another tab and closes one that is in front. A panel in a column collapsed to icons opens and
@@ -82,6 +85,22 @@ pub(crate) fn is_front(app: &PhotocraftApp, id: &str) -> bool {
 pub(crate) fn show_panel(app: &mut PhotocraftApp, id: &str, show: Option<bool>) -> Result<bool, String> {
     let panel = registry::normalize(id).ok_or_else(|| format!("`{id}` is not a registered panel"))?;
     let owned = panel.to_owned();
+    // Brush Settings is a transient window (#17659): it shares the Brushes tab group, which is an icon, so a toggle
+    // (F5) that finds it in front closes it as it did when it floated, and does not only close the flyout. A locked
+    // workspace refuses the close: in a flyout the toggle then closes only the flyout, as for any panel of icons.
+    if show.is_none() && panel == TRANSIENT_PANEL && is_front(app, panel) {
+        // The flyout id outlives an expanded column until the next dock pass: only a column of icons opens it.
+        let in_flyout = app.ui.docking.layout().opens_in_flyout(&owned) && app.ui.flyout.as_ref() == Some(&owned);
+        if let Err(error) = apply(app, vec![Action::close(owned)])
+            && !in_flyout
+        {
+            return Err(error);
+        }
+        if in_flyout {
+            app.ui.flyout = None;
+        }
+        return Ok(false);
+    }
     let show = show.unwrap_or_else(|| !is_front(app, panel));
     if app.ui.docking.layout().opens_in_flyout(&owned) {
         app.ui.flyout = show.then_some(owned);
@@ -91,9 +110,11 @@ pub(crate) fn show_panel(app: &mut PhotocraftApp, id: &str, show: Option<bool>) 
         return Ok(false);
     }
     let action = if show { Action::open(owned.clone(), None) } else { Action::close(owned.clone()) };
+    // During the dock pass `apply` only queues the action, so the workspace it makes tells where the panel opens.
+    let (next, _) = planned(app, std::slice::from_ref(&action))?;
     apply(app, vec![action])?;
     // A panel that opened into a column of icons shows in its flyout.
-    if show && app.ui.docking.layout().opens_in_flyout(&owned) {
+    if show && next.layout().opens_in_flyout(&owned) {
         app.ui.flyout = Some(owned);
     }
     Ok(show)
@@ -384,7 +405,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
         && matches!(layout.place(&TOOLBAR.to_owned()), Some(PanelPlace::Dock { ref path, column: 0, .. })
             if matches!(layout.root.as_ref().and_then(|root| node_at(root, path)),
                 Some(Node::Dock { side: DockEdge::Start, columns, .. }) if columns.len() == 2));
-    let config = DockConfig::default().group_order_items(true).native_windows(cfg!(not(target_arch = "wasm32")));
+    // A dock revealed at a window edge covers the canvas instead of taking room from it (#19876).
+    let config = DockConfig::default().group_order_items(true).native_windows(cfg!(not(target_arch = "wasm32"))).overlay_edge_reveals(true);
     let output: DockAreaOutput<String> = {
         let mut panels = Panels { app: &mut *app };
         let mut area = DockArea::new(tl!("Panels").to_string(), Bind::given(workspace), &*specs, &mut panels, config);
@@ -397,7 +419,19 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
         if panels_hidden {
             area = area.hide(if hide_toolbar { HidePanels::All } else { HidePanels::Except(&keeps_toolbar) });
         }
-        area.flyout(Bind::given(flyout)).show(ui)
+        // Hiding the toolbar with its side's panels leaves that side's edge reveal strip free, as the shell does for the
+        // sides it hides itself: the canvas then takes the same room as after Tab.
+        if hide_toolbar {
+            let mut room = ui.max_rect();
+            if crate::direction::is_rtl() {
+                room.max.x -= craft::ui::shell::EDGE_REVEAL_STRIP;
+            } else {
+                room.min.x += craft::ui::shell::EDGE_REVEAL_STRIP;
+            }
+            ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| area.flyout(Bind::given(flyout)).show(ui)).inner
+        } else {
+            area.flyout(Bind::given(flyout)).show(ui)
+        }
     };
     #[cfg(test)]
     probe::record_windows(&ctx, app.ui.docking.layout(), &output.windows);
@@ -860,7 +894,7 @@ pub(crate) fn load(app: &mut PhotocraftApp, saved: &Value) {
 /// closed (its place kept for when it opens). A workspace switch loads it as saved.
 pub(crate) fn load_at_launch(app: &mut PhotocraftApp, saved: &Value) {
     let mut workspace = loaded(saved);
-    let transient = "brushSettings".to_owned();
+    let transient = TRANSIENT_PANEL.to_owned();
     if workspace.layout().contains(&transient)
         && let Err(error) = workspace.apply(Action::close(transient), false, |panel: &String| permissions(panel))
     {
