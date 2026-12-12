@@ -116,6 +116,11 @@ fn current_frame(app: &mut PhotocraftApp, id: LayerId) -> Option<[f64; 4]> {
 /// `edit.transform`, an X or Y change one `layer.translate`. A commit that left the box where it was
 /// (a click with no change, a value the field rounds back to the shown one) changes nothing.
 fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f32, f32), events: &EditEvents<TransformRow>) {
+    // While a transform box is open the section is a read-out ([`transform_section`]): an edit here would change the
+    // layer under the box, which holds its own copy, and Done or Cancel would then mix the two.
+    if app.ui.transform.is_some() {
+        return;
+    }
     for event in events.iter() {
         let (EditEvent::Commit { before: Mixed::Same(before), after, .. } | EditEvent::Set { before: Mixed::Same(before), after, .. }) = event else {
             continue;
@@ -156,6 +161,11 @@ fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f
 /// The section is a memoized view keyed by everything it shows: the layer, its box, the unit, the document's size
 /// and resolution, the link and the language. A command that changes none of them (a layer's opacity, its blend
 /// mode) replays it while the rest of the panel runs. It applies its edits in its run, so a replay applies none.
+///
+/// While a transform box is open (Free Transform, Edit › Transform, the Move tool's handles) the section only reads:
+/// the fields take no caret and no edit, so Enter and Escape stay the transform's. A live shape's fields are greyed
+/// as well; the others keep their look. The key holds whether a box is open and, while one is, the focused widget, so
+/// a caret that lands in a field runs the section, which lets it go.
 fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, bb: [f64; 4]) {
     let (unit, dpi, ppi) = ruler_unit(app);
     let (dw, dh) = app.session.active().map_or((1.0, 1.0), |s| (f64::from(s.doc.size.width), f64::from(s.doc.size.height)));
@@ -164,6 +174,8 @@ fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, 
     let mut key = MemoKey::new();
     key.feed_hash(&(layer.id, bb.map(f64::to_bits), format!("{unit:?}"), [dpi, ppi, dw, dh].map(f64::to_bits), tol.0.to_bits(), tol.1.to_bits()));
     key.feed_hash(&(app.ui.properties_linked, app.session.prefs.settings_rev(), crate::i18n::current().code()));
+    let boxed = app.ui.transform.is_some();
+    key.feed_hash(&(boxed, boxed.then(|| ui.ctx().memory(|m| m.focused()))));
     let body = TransformBody { key: key.finish(), app, layer, bb, unit: (unit, dpi, ppi), doc: (dw, dh), tol };
     let _ = MemoView::new(("photocraft.properties.transform", layer.id.0), body, transform_body).show(ui);
 }
@@ -172,7 +184,7 @@ fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, 
 #[derive(MemoProps)]
 struct TransformBody<'a> {
     key: u128,
-    #[memo_props(covered_by = "key", reason = "the key holds the layer, its box, the unit, the document and the link")]
+    #[memo_props(covered_by = "key", reason = "the key holds the layer, its box, the unit, the document, the link and whether a transform box is open")]
     app: &'a mut PhotocraftApp,
     #[memo_props(covered_by = "key", reason = "the key holds the layer's id and the tolerance its kind sets")]
     layer: &'a Layer,
@@ -198,14 +210,48 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) {
     let rect = Rect::new(bb[0], bb[1], bb[2], bb[3]);
     let corners = [Point::new(bb[0], bb[1]), Point::new(bb[2], bb[1]), Point::new(bb[2], bb[3]), Point::new(bb[0], bb[3])];
     let row = TransformRow::new(BoxState::new(corners, corners[0]), 0.0);
-    let shown = Section::new(tl!("Transform")).show(ui, |ui, _| {
-        TransformFields::new(tl!("Transform"), Bind::given(row), rect, Bind::bound(&mut app.ui.properties_linked))
-            .groups(groups)
-            .document(Size::new(dw, dh))
-            .rulers(CanvasRulers::new(x_text, y_text, Point::ZERO))
-            .size_unit(SizeUnit::length(x_text, y_text))
-            .show(ui)
-    });
+    let boxed = app.ui.transform.is_some();
+    let greyed = boxed && matches!(layer.content, LayerContent::Shape(_));
+    // One nesting with or without a box, so the section and its header keep their ids when a box opens or closes: a
+    // closed section stays closed and a focused header toggle keeps its focus.
+    let mut body = None;
+    let shown = craft::ui::runtime::env::with_env(
+        ui,
+        |set| {
+            if greyed {
+                set.enabled = Some(false);
+            } else if boxed {
+                set.read_only = Some(true);
+            }
+        },
+        |ui| {
+            Section::new(tl!("Transform")).show(ui, |ui, _| {
+                let fields = TransformFields::new(tl!("Transform"), Bind::given(row), rect, Bind::bound(&mut app.ui.properties_linked))
+                    .groups(groups)
+                    .document(Size::new(dw, dh))
+                    .rulers(CanvasRulers::new(x_text, y_text, Point::ZERO))
+                    .size_unit(SizeUnit::length(x_text, y_text))
+                    .show(ui);
+                // Where the section's body (the fields, not the header) stands; a closed section shows none.
+                body = Some(ui.min_rect());
+                fields
+            })
+        },
+    );
+    if boxed {
+        // A click puts no caret in the fields, and a caret they held when the box opened goes: with one, Enter and
+        // Escape would be the field's and not the transform's. Only the body's fields: the section's header (its open
+        // and close toggle) keeps the focus a keyboard user gave it. A field's frame may stand half a point past the
+        // body's edge, so its centre decides.
+        let ctx = ui.ctx();
+        if let Some(body) = body
+            && let Some(id) = ctx.memory(|m| m.focused())
+            && ctx.read_response(id).is_some_and(|r| body.contains(r.rect.center()))
+        {
+            ctx.memory_mut(|m| m.surrender_focus(id));
+        }
+        return;
+    }
     let Some(out) = shown.inner else { return };
     // The bound link already holds this pass's toggle; a toggle carries no edit.
     let linked = app.ui.properties_linked;

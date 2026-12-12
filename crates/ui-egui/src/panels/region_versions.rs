@@ -182,7 +182,8 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
 /// Background stops, the adjustment editors' swatches) and Character (the colour of new type is the foreground).
 /// Character and Paragraph show the type defaults, and they and Properties the values at the caret or selection of the
 /// type being edited, which Glyphs inserts at; Character, Properties and Glyphs list the font families
-/// ([`families_key`](crate::type_tool::families_key)).
+/// ([`families_key`](crate::type_tool::families_key)). Properties also shows whether a transform box is open: its
+/// Transform fields only read while one is (#17887), and a box applied or cancelled without a change runs no command.
 ///
 /// Modifier Keys, Brush Settings, Brushes, Color, Swatches, Gradients, Patterns, Styles, Shapes, Tool Presets and Glyphs
 /// show no document state beyond what their own keys name (Color the targeted alpha channel, Glyphs the active type
@@ -237,6 +238,8 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                 text_target(app),
                 crate::type_tool::families_key(),
                 app.session.active_job().is_some(),
+                // Its Transform fields only read while a transform box is open (#17887).
+                app.ui.transform.is_some(),
             ),
         ),
         // Brush Settings' Transfer section follows the tool, and its Texture section picks from the library's patterns.

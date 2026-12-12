@@ -1,0 +1,349 @@
+//! The Properties panel's Transform fields while a transform box is open (#17887).
+//!
+//! Typed into W, H, X or Y under an open Free Transform box, a value ran `edit.transform` or `layer.translate` on the
+//! layer behind the box: a "Free Transform" step the box did not show, which Cancel kept and Done applied the box on
+//! top of. A caret in a panel field also held Escape, so the transform did not cancel. Now the section only reads
+//! while a box is open: no caret, no edit, a live shape's fields greyed.
+//!
+//! Each test drives the whole window with key and pointer events and reads back the document, the box and History.
+
+use egui::accesskit::Role;
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, vec2};
+use egui_kittest::kittest::NodeT;
+use egui_kittest::{Harness, kittest::Queryable};
+use serde_json::json;
+
+use crate::{PhotocraftApp, Services, Tool};
+
+type H = Harness<'static, Box<PhotocraftApp>>;
+
+/// The panel's four Transform fields.
+const FIELDS: [&str; 4] = ["Width", "Height", "X position", "Y position"];
+
+/// What the document holds besides its background.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    /// A pixel layer filled 200 × 150 at (100, 100), the issue's test layer.
+    Pixels,
+    /// A live rectangle of 200 × 150 at (300, 350).
+    Shape,
+}
+
+/// A 800 × 600 document with one layer of `kind`, selected, under the Move tool.
+fn harness(kind: Kind) -> H {
+    let mut h = Harness::builder().with_size(vec2(1400.0, 900.0)).with_pixels_per_point(1.0).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Services::default());
+        app.run("file.new", json!({"width": 800, "height": 600})).unwrap();
+        match kind {
+            Kind::Pixels => {
+                app.run("layer.new.layer", json!({"name": "Color"})).unwrap();
+                app.run("select.rect", json!({"x": 100, "y": 100, "width": 200, "height": 150})).unwrap();
+                app.run("edit.fill", json!({"color": "#cc6644"})).unwrap();
+                app.run("select.deselect", json!({})).unwrap();
+            }
+            Kind::Shape => {
+                app.run("shape.create", json!({"kind": "rect", "rect": [300, 350, 200, 150], "fill": "#cc6644"})).unwrap();
+            }
+        }
+        app.ui.tool = Tool::Move;
+        app.ui.extras.snap = false;
+        app
+    });
+    h.run_steps(5);
+    h
+}
+
+fn open(h: &mut H) {
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
+    h.run_steps(4);
+    assert!(is_open(h), "Free Transform is open");
+}
+
+fn is_open(h: &H) -> bool {
+    h.state().ui.transform.is_some()
+}
+
+fn click(h: &mut H, at: Pos2) {
+    h.hover_at(at);
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+}
+
+/// Where the number field `label` stands: in the options bar (the first the window lists) or in the Properties panel
+/// (below the bar).
+fn field_at(h: &H, label: &str, panel: bool) -> Pos2 {
+    h.query_all_by_role_and_label(Role::SpinButton, label)
+        .find(|node| !panel || node.rect().min.y > 100.0)
+        .unwrap_or_else(|| panic!("the {label} field (panel: {panel})"))
+        .rect()
+        .center()
+}
+
+/// Whether a text field has the caret.
+fn caret(h: &H) -> bool {
+    h.ctx.text_edit_focused() || h.query_all_by_role(Role::SpinButton).any(|node| node.is_focused())
+}
+
+/// Selects all in the focused field and types `text`.
+fn type_over(h: &mut H, text: &str) {
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(1);
+    h.event(Event::Text(text.into()));
+    h.run_steps(2);
+}
+
+/// What a person does to set a value in Properties: click the field, select all, type `text`, press Tab. Without a
+/// caret the select-all and the digits would be the tools' and menus' keys, so only the Tab is pressed then.
+fn type_in_panel(h: &mut H, label: &str, text: &str) {
+    let at = field_at(h, label, true);
+    click(h, at);
+    if caret(h) {
+        type_over(h, text);
+    }
+    h.key_press(Key::Tab);
+    h.run_steps(4);
+}
+
+/// Sets the options bar's W and H to `percent`, each ended with Tab.
+fn scale_in_bar(h: &mut H, percent: &str) {
+    for label in ["Width", "Height"] {
+        let at = field_at(h, label, false);
+        click(h, at);
+        assert!(caret(h), "a click puts the caret in the bar's {label}");
+        type_over(h, percent);
+        h.key_press(Key::Tab);
+        h.run_steps(4);
+    }
+}
+
+/// The Properties panel's W, H, X and Y: each value and whether it is greyed.
+fn panel(h: &H) -> [(f64, bool); 4] {
+    FIELDS.map(|label| {
+        let node = h
+            .query_all_by_role_and_label(Role::SpinButton, label)
+            .find(|node| node.rect().min.y > 100.0)
+            .unwrap_or_else(|| panic!("Properties shows no {label} field"));
+        let n = node.accesskit_node();
+        (n.value().and_then(|value| number(&value)).unwrap_or(f64::NAN), n.is_disabled())
+    })
+}
+
+/// The number at the start of a shown value ("150 px").
+fn number(text: &str) -> Option<f64> {
+    let text = text.trim().replace('−', "-").replace(',', "");
+    let end = text.find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-')).unwrap_or(text.len());
+    text.get(..end)?.parse().ok()
+}
+
+/// The open box's corners.
+fn quad(h: &H) -> [[f64; 2]; 4] {
+    h.state().ui.transform.as_ref().expect("the box is open").session.quad().map(|p| [p.x, p.y])
+}
+
+/// History's entries, oldest first, the current one last.
+fn history(h: &H) -> Vec<String> {
+    h.state().session.active().unwrap().history.entries()
+}
+
+/// The active layer as it is now.
+fn layer(h: &H) -> photocraft_doc::Layer {
+    let st = h.state().session.active().unwrap();
+    st.doc.layer(st.active_layer.unwrap()).unwrap().clone()
+}
+
+/// The active layer's pixel bounds: [x0, y0, x1, y1].
+fn bounds(h: &H) -> [i32; 4] {
+    let b = layer(h).surface().map(|s| s.content_bounds()).expect("the layer has pixels");
+    [b.x0, b.y0, b.x1, b.y1]
+}
+
+/// Waits for an apply that runs as a job.
+fn settle(h: &mut H) {
+    for _ in 0..200 {
+        h.run_steps(1);
+        if !is_open(h) && crate::transform_tool::committing(h.state()).is_none() {
+            break;
+        }
+    }
+    h.run_steps(4);
+}
+
+/// The issue's steps: Ctrl+T on the 200 × 150 layer, W and H 125 % in the options bar, then 400 typed into one of the
+/// panel's fields and Tab. Nothing changes under the box (no step, the layer and the box as they were) and Done gives
+/// one "Free Transform" step with the box's result: the same as the steps without the panel edit, 250 × 188 at 75, 81.
+#[test]
+fn a_value_typed_in_properties_under_the_box_changes_nothing_and_done_applies_the_box_once() {
+    let control = {
+        let mut h = harness(Kind::Pixels);
+        open(&mut h);
+        scale_in_bar(&mut h, "125");
+        crate::transform_tool::commit(h.state_mut());
+        settle(&mut h);
+        (bounds(&h), history(&h))
+    };
+    assert_eq!(control.0, [75, 81, 325, 269], "the box alone: 250 × 188 at 75, 81");
+    for label in FIELDS {
+        let mut h = harness(Kind::Pixels);
+        let (before, steps) = (layer(&h), history(&h));
+        open(&mut h);
+        scale_in_bar(&mut h, "125");
+        let boxed = quad(&h);
+        type_in_panel(&mut h, label, "400");
+        assert_eq!(history(&h), steps, "{label}: no step under the open box");
+        assert!(layer(&h) == before, "{label}: the layer under the box is as it was");
+        assert!(is_open(&h), "{label}: the box stays open");
+        assert_eq!(quad(&h), boxed, "{label}: the box is as it was");
+        crate::transform_tool::commit(h.state_mut());
+        settle(&mut h);
+        assert!(!is_open(&h), "{label}: Done closes the box");
+        let after = history(&h);
+        assert_eq!(after.len(), steps.len() + 1, "{label}: Done adds one step: {after:?}");
+        assert_eq!(after.last().map(String::as_str), Some("Free Transform"), "{label}: {after:?}");
+        assert_eq!((bounds(&h), after), control, "{label}: the box's result, as without the panel edit");
+    }
+}
+
+/// Cancel after such an edit leaves the layer exactly as it was before Ctrl+T, and History as it was.
+#[test]
+fn cancel_after_a_panel_edit_leaves_the_layer_as_it_was() {
+    for label in FIELDS {
+        let mut h = harness(Kind::Pixels);
+        let (before, steps) = (layer(&h), history(&h));
+        open(&mut h);
+        scale_in_bar(&mut h, "125");
+        type_in_panel(&mut h, label, "400");
+        crate::transform_tool::cancel(h.state_mut());
+        h.run_steps(4);
+        assert!(!is_open(&h), "{label}: Cancel closes the box");
+        assert_eq!(history(&h), steps, "{label}: no step after Cancel");
+        assert!(layer(&h) == before, "{label}: the layer is exactly as before Ctrl+T");
+    }
+}
+
+/// A click in a panel field puts no caret there while the box is open, so one Escape cancels the transform; a caret the
+/// panel held when the box opened goes as well.
+#[test]
+fn escape_cancels_the_transform_with_a_properties_field_clicked() {
+    for label in FIELDS {
+        let mut h = harness(Kind::Pixels);
+        let (before, steps) = (layer(&h), history(&h));
+        open(&mut h);
+        scale_in_bar(&mut h, "125");
+        let at = field_at(&h, label, true);
+        click(&mut h, at);
+        assert!(!caret(&h), "{label}: no caret in the panel under the box");
+        h.key_press(Key::Escape);
+        h.run_steps(6);
+        assert!(!is_open(&h), "{label}: one Escape cancels the transform");
+        assert_eq!(history(&h), steps, "{label}: no step");
+        assert!(layer(&h) == before, "{label}: the layer as it was");
+    }
+    // The caret was in the panel's W before the box opened.
+    let mut h = harness(Kind::Pixels);
+    let at = field_at(&h, "Width", true);
+    click(&mut h, at);
+    assert!(caret(&h), "without a box a click puts the caret in the panel's W");
+    open(&mut h);
+    assert!(!caret(&h), "the box takes the caret from the panel");
+    h.key_press(Key::Escape);
+    h.run_steps(6);
+    assert!(!is_open(&h), "one Escape cancels the transform");
+}
+
+/// On a live shape the panel's Transform fields are greyed from the box's opening, with their values kept, and
+/// enabled again after Done and after Cancel.
+#[test]
+fn a_live_shapes_transform_fields_are_greyed_while_the_box_is_open() {
+    for done in [true, false] {
+        let mut h = harness(Kind::Shape);
+        let own = panel(&h);
+        assert!(own.iter().all(|(_, greyed)| !greyed), "editable without a box: {own:?}");
+        assert_eq!(own.map(|(v, _)| v), [200.0, 150.0, 300.0, 350.0], "the rectangle's own numbers");
+        open(&mut h);
+        let boxed = panel(&h);
+        assert!(boxed.iter().all(|(_, greyed)| *greyed), "greyed while the box is open: {boxed:?}");
+        assert_eq!(boxed.map(|(v, _)| v), own.map(|(v, _)| v), "the values stay");
+        let steps = history(&h);
+        let at = field_at(&h, "Width", true);
+        click(&mut h, at);
+        assert!(!caret(&h), "a greyed field takes no caret");
+        assert_eq!(history(&h), steps);
+        if done {
+            crate::transform_tool::commit(h.state_mut());
+            settle(&mut h);
+        } else {
+            crate::transform_tool::cancel(h.state_mut());
+            h.run_steps(4);
+        }
+        assert!(!is_open(&h));
+        assert!(panel(&h).iter().all(|(_, greyed)| !greyed), "enabled again after {}", if done { "Done" } else { "Cancel" });
+    }
+}
+
+/// Outside a transform the panel's fields work as before: W resizes the layer and X moves it, one step each.
+#[test]
+fn without_a_box_the_panel_edits_the_layer() {
+    let mut h = harness(Kind::Pixels);
+    let steps = history(&h).len();
+    type_in_panel(&mut h, "Width", "400");
+    assert_eq!(bounds(&h), [100, 100, 500, 400], "W 400, linked: 400 × 300 from the top left");
+    assert_eq!(history(&h).len(), steps + 1);
+    type_in_panel(&mut h, "X position", "50");
+    assert_eq!(bounds(&h)[0], 50, "X 50 moves the layer");
+    assert_eq!(history(&h).len(), steps + 2);
+    // A box opened and cancelled leaves the fields as editable as before.
+    open(&mut h);
+    crate::transform_tool::cancel(h.state_mut());
+    h.run_steps(4);
+    type_in_panel(&mut h, "Height", "150");
+    assert_eq!(history(&h).len(), steps + 3, "the panel edits again after the box closed");
+}
+
+/// The section's header toggle keeps keyboard focus while the box is open: only the number fields give theirs up, so
+/// a keyboard user who reaches the toggle can still open and close the section.
+#[test]
+fn the_transform_headers_toggle_keeps_focus_under_the_box() {
+    fn toggle_focused(h: &H) -> bool {
+        h.query_all_by_role_and_label(Role::Button, "Transform").find(|node| node.rect().min.y > 100.0).expect("the Transform section's toggle").is_focused()
+    }
+    fn focus_toggle(h: &mut H) {
+        h.query_all_by_role_and_label(Role::Button, "Transform").find(|node| node.rect().min.y > 100.0).expect("the Transform section's toggle").focus();
+        h.run_steps(4);
+    }
+    let mut h = harness(Kind::Pixels);
+    focus_toggle(&mut h);
+    assert!(toggle_focused(&h), "without a box the toggle takes focus");
+    open(&mut h);
+    assert!(toggle_focused(&h), "the toggle keeps the focus it had when the box opened");
+    let at = field_at(&h, "Width", true);
+    click(&mut h, at);
+    assert!(!caret(&h), "the fields still take no caret");
+    focus_toggle(&mut h);
+    assert!(toggle_focused(&h), "the toggle takes focus under the box");
+    assert!(is_open(&h), "the box stays open");
+}
+
+/// A Transform section the user closed stays closed while a box is open and after it closes: the section is the same
+/// one with or without a box.
+#[test]
+fn a_closed_transform_section_stays_closed_under_the_box() {
+    fn panel_fields(h: &H) -> usize {
+        h.query_all_by_role_and_label(Role::SpinButton, "Width").filter(|node| node.rect().min.y > 100.0).count()
+    }
+    let mut h = harness(Kind::Pixels);
+    assert_eq!(panel_fields(&h), 1, "the section starts open");
+    h.query_all_by_role_and_label(Role::Button, "Transform").find(|node| node.rect().min.y > 100.0).expect("the Transform section's toggle").click();
+    h.run_steps(4);
+    assert_eq!(panel_fields(&h), 0, "closed by its toggle");
+    open(&mut h);
+    assert_eq!(panel_fields(&h), 0, "still closed under the box");
+    crate::transform_tool::cancel(h.state_mut());
+    h.run_steps(4);
+    assert!(!is_open(&h));
+    assert_eq!(panel_fields(&h), 0, "still closed after the box");
+}
