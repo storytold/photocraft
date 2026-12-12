@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-11 · **Last updated:** 2026-11-17 · **Change:** minor (release history completed: all 27 published releases now listed through v0.23.1 (2026-11-12); milestones 0.7/0.8/0.9 moved from "What's next" to history (shipped as v0.7.0, v0.8.2 and v0.9.0, 0.8 released as 0.8.2); alpha gate, focus and estimates unchanged) · **Target:** Adobe Photoshop 2026
+> **Last reviewed:** 2026-10-11 · **Last updated:** 2026-12-12 · **Change:** minor (release history completed: all 33 published releases now listed through v0.24.6 (2026-12-10); milestones 0.7/0.8/0.9 moved from "What's next" to history (shipped as v0.7.0, v0.8.2 and v0.9.0, 0.8 released as 0.8.2); alpha gate, focus and estimates unchanged) · **Target:** Adobe Photoshop 2026
 
 - UI.5: Panels can detach, join other tab groups, split, resize and redock through shared docking transactions. Custom layouts persist with workspaces, respect workspace locking, and retain collapse flags for intact native groups.
 
@@ -61,7 +61,8 @@ real work is ~45%, inside the alpha band (~40–75%), but close to its floor.
 | M12 Pro parity | 🟡 | CMYK / Lab / Indexed / Bitmap / Duotone, ICC + soft proofing, channels + Quick Mask, smart-object stack modes, artboards, layer comps; print, HDR, timeline pending; Photomerge is implemented, with real-world quality validation still open |
 
 Releases, as published on [GitHub Releases](https://github.com/storytold/photocraft/releases),
-oldest first (dates from the release entries; every published release name maps 1:1 to its tag):
+oldest first (dates from the release entries; every published release name maps 1:1 to its tag;
+nightly pre-releases are not listed):
 
 | Version | Released | Notes |
 |---|---|---|
@@ -91,11 +92,17 @@ oldest first (dates from the release entries; every published release name maps 
 | v0.21.0 | 2026-11-06 | |
 | v0.22.0 | 2026-11-09 | |
 | v0.23.0 | 2026-11-11 | |
-| v0.23.1 | 2026-11-12 | latest published release |
+| v0.23.1 | 2026-11-12 | |
+| v0.24.1 | 2026-12-06 | v0.24.0 was tagged but not published as a release |
+| v0.24.2 | 2026-12-06 | |
+| v0.24.3 | 2026-12-07 | |
+| v0.24.4 | 2026-12-09 | |
+| v0.24.5 | 2026-12-10 | |
+| v0.24.6 | 2026-12-10 | latest published release on 2026-12-12 |
 
-The planned milestones 0.7 "files you can trust", 0.8 "fast enough" and 0.9 "feels like
-Photoshop" are history as version numbers: they shipped as v0.7.0, v0.8.2 and v0.9.0 (one
-milestone with different numbering: 0.8 was released as 0.8.2, skipping 0.8.0 and 0.8.1).
+The planned milestones 0.7, 0.8 and 0.9 are history as version numbers: they shipped as
+v0.7.0, v0.8.2 and v0.9.0 (one milestone with different numbering: 0.8 was released as
+0.8.2, skipping 0.8.0 and 0.8.1).
 Each release's own notes list what it carried; the parts of those plans those releases did
 not finish stay under "What's next" below, without a version number.
 
@@ -158,7 +165,7 @@ Each milestone has a **definition of done (DoD)** and must leave `main` green on
 
 | Date | Change | Summary |
 |---|---|---|
-| 2026-11-17 | minor | Release history completed: all 27 published releases listed (latest v0.23.1, 2026-11-12); milestones 0.7/0.8/0.9 moved from "What's next" to history (shipped as v0.7.0, v0.8.2 and v0.9.0, 0.8 released as 0.8.2); unfinished scope kept as unversioned work; alpha gate and estimates unchanged |
+| 2026-12-12 | minor | Release history completed: all 33 published releases listed (latest v0.24.6, 2026-12-10); milestones 0.7/0.8/0.9 moved from "What's next" to history (shipped as v0.7.0, v0.8.2 and v0.9.0, 0.8 released as 0.8.2); unfinished scope kept as unversioned work; alpha gate and estimates unchanged |
 | 2026-11-12 | minor | M11: Edit › Preferences › AI Integrations connects MCP clients to the running app without a terminal or restart; milestones, alpha gate and estimates unchanged |
 | 2026-10-11 | minor | Linked adaptive Unsharp Mask performance and quality evidence; milestones, alpha gate and estimates unchanged |
 | 2026-10-10 | minor | Photomerge is implemented; real-world quality validation remains open |
