@@ -184,7 +184,7 @@ pub(crate) fn queue_import(app: &mut PhotocraftApp, text: String) {
 /// out, the summary, one Undo button that steps the last change and turns into Redo (#14314), and
 /// a pressed key that waits in its cell for Accept, with the instructions under the list while no
 /// cell is being edited (#14310), and a Match Case box beside Search (#14317).
-fn options() -> Options {
+fn options(platform: Platform) -> Options {
     let kys = Format::new(KYS_FORMAT, "Photoshop Keyboard Shortcuts (.kys)", &["kys", "psp"]);
     Options::default().with(|o| {
         o.title = Some(tl!("Keyboard Shortcuts and Menus").to_string());
@@ -197,7 +197,7 @@ fn options() -> Options {
         o.undo = UndoButtons::Toggle;
         o.cell_edit = CellEdit::Pending;
         o.pending_note = Some(Box::new(|_, binding| action_key_note(binding)));
-        o.accept = Some(Box::new(menu_command_key));
+        o.accept = Some(Box::new(move |def, binding| menu_command_key(def, binding, platform)));
         o.instructions = Some(
             tl!("To change a shortcut: choose the set to change, or make a copy with New Set. Click the command's shortcut, press the keys, then press Accept or Enter. OK saves the set.")
                 .to_string(),
@@ -208,7 +208,7 @@ fn options() -> Options {
 /// A menu command refuses a key with neither Ctrl (Cmd on macOS) nor an F-key, with the reference application's
 /// message, and keeps its key (#14307). Tools, held tools, the rows filed under Tools or Actions and commands outside
 /// the menus (Tab, D, X) keep any key, and so does a command's own default key (Quick Mask's Q).
-pub(super) fn menu_command_key(def: &CommandDef, binding: &Binding) -> Result<(), String> {
+pub(super) fn menu_command_key(def: &CommandDef, binding: &Binding, platform: Platform) -> Result<(), String> {
     let in_menus = def.paths.first().and_then(|path| path.first()).is_some_and(|top| crate::menus::TOP_MENUS.contains(&top.as_str()));
     let chord = binding.trigger.chord;
     let allowed = chord.mods.cmd || chord.mods.ctrl || chord.is_function_key();
@@ -219,7 +219,7 @@ pub(super) fn menu_command_key(def: &CommandDef, binding: &Binding) -> Result<()
     {
         return Ok(());
     }
-    let key = binding.trigger.display(Platform::current());
+    let key = binding.trigger.display(platform);
     Err(crate::i18n::fmt(tl!("{key} is an invalid shortcut.  Menu commands must include Ctrl and/or an F-key in their shortcuts."), &[("key", &key)]))
 }
 
@@ -246,7 +246,7 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 fn pass(app: &mut PhotocraftApp, ui: &mut egui::Ui, press_ok: bool) {
     let Some(mut session) = app.prefs_rt.shortcuts.take() else { return };
     let rows = crate::menus::base_rows(app);
-    let options = options();
+    let options = options(session.keymap.platform());
     let builtins = builtins();
     let ShortcutsSession { state, profiles, keymap, menus, pending_import, remembered, legacy_channel } = &mut session;
     if let Some(text) = pending_import.take() {

@@ -2,7 +2,7 @@
 //! with the reference application's message, and keeps its key; `edit.keyboardShortcuts {"set": …}` refuses the same.
 //! Tools and the rows outside the menus keep any key.
 
-use craft::keymap::{Binding, CommandRef};
+use craft::keymap::{Binding, CommandRef, Platform};
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -18,7 +18,7 @@ const RULE: &str = "is an invalid shortcut.  Menu commands must include Ctrl and
 fn accept(app: &PhotocraftApp, id: &str, key: &str) -> Result<(), String> {
     let keymap = draft_keymap(app);
     let def = keymap.bindable(&CommandRef::new(id)).unwrap_or_else(|| panic!("a row for {id}"));
-    super::shortcuts::menu_command_key(def, &Binding::parse(key).unwrap())
+    super::shortcuts::menu_command_key(def, &Binding::parse(key).unwrap(), keymap.platform())
 }
 
 fn open_keys(app: &PhotocraftApp) -> Vec<Binding> {
@@ -122,7 +122,7 @@ fn the_dialog_and_the_engine_refuse_the_same_commands_a_bare_key() {
         let Some(def) = keymap.bindable(&CommandRef::new(id)) else { continue };
         rows += 1;
         for key in ["A", "Shift+J", "Alt+1"] {
-            let dialog = super::shortcuts::menu_command_key(def, &Binding::parse(key).unwrap()).is_err();
+            let dialog = super::shortcuts::menu_command_key(def, &Binding::parse(key).unwrap(), keymap.platform()).is_err();
             let engine = is_menu_command(id) && !menu_key_allowed(key) && !is_default_key(id, key);
             if dialog != engine {
                 differ.push(format!("{id} {key}: dialog refuses {dialog}, engine refuses {engine}"));
@@ -131,4 +131,16 @@ fn the_dialog_and_the_engine_refuse_the_same_commands_a_bare_key() {
     }
     assert!(rows > 500, "the dialog has a row for most commands ({rows})");
     assert!(differ.is_empty(), "{} disagreements:\n{}", differ.len(), differ.join("\n"));
+}
+
+#[test]
+fn refusal_uses_the_dialog_platform_for_the_pressed_key() {
+    let h = harness();
+    let keymap = draft_keymap(h.state());
+    let def = keymap.bindable(&CommandRef::new("file.open")).unwrap();
+    let binding = Binding::parse("Alt+A").unwrap();
+    for platform in [Platform::Mac, Platform::Linux] {
+        let message = super::shortcuts::menu_command_key(def, &binding, platform).unwrap_err();
+        assert!(message.starts_with(&binding.trigger.display(platform)), "{message}");
+    }
 }
