@@ -103,3 +103,22 @@ fn a_held_press_builds_up_through_smoothing_without_catch_up() {
     let held = centre_after_hold(&smoothed, 2000.0);
     assert!(held < click - 50.0, "a 2 s hold is darker than the click: {held} against {click}");
 }
+
+/// The held-time fallback is for points the smoother keeps still, not for points it refuses: a sample whose
+/// coordinate is not a number adds no timed dabs.
+#[test]
+fn a_refused_point_adds_no_held_time() {
+    let smoothed = BrushSettings { smoothing: crate::Smoothing { enabled: true, amount: 0.9, catch_up: false, ..Default::default() }, ..brush(true) };
+    let a = StrokePoint { time: 0.0, ..StrokePoint::new(30.0, 30.0, 1.0) };
+    let count = |points: &[StrokePoint]| {
+        let mut generator = DabGenerator::new(&smoothed, 1.0);
+        let (mut dabs, mut dual) = (Vec::new(), Vec::new());
+        generator.push(points, &mut dabs, &mut dual);
+        dabs.len()
+    };
+    let bad = StrokePoint { time: 2000.0, ..StrokePoint::new(f64::NAN, 30.0, 1.0) };
+    assert_eq!(count(&[a, bad]), count(&[a]), "the refused point is dropped");
+    // A valid point held at the same place still builds up.
+    let held = StrokePoint { time: 2000.0, ..a };
+    assert!(count(&[a, held]) > count(&[a]));
+}

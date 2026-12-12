@@ -1433,6 +1433,9 @@ impl DabGenerator {
             if sm.len() == before
                 && self.walker.interval.is_some()
                 && p.time.is_finite()
+                // A point the smoother refused (a coordinate that is not a number) is dropped, not held.
+                && p.x.is_finite()
+                && p.y.is_finite()
                 && let Some(held) = self.smoother.brush_position()
             {
                 sm.push(StrokePoint { time: p.time, ..held });
