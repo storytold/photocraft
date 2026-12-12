@@ -42,6 +42,8 @@ pub struct RawOpen {
     pub marks: photocraft_io::camera_raw_xmp::Marks,
     /// Marked for deletion in the dialog: Done moves the file to the system's trash.
     pub trash: bool,
+    /// Whether the starting settings came from an automatically loaded sidecar.
+    pub(super) original_from_sidecar: bool,
 }
 
 /// Should an interactive open of `name` show the open-time Camera Raw dialog? `warnings` are
@@ -91,6 +93,7 @@ pub fn queue_open_dialog(
         crop: report.crop,
         marks: report.marks,
         trash: false,
+        original_from_sidecar: false,
     };
     let held = super::filmstrip::HeldRaw::new(app, raw);
     app.raw_shelf.push(held);
@@ -112,6 +115,7 @@ pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut ra
         raw.crop = None;
         raw.marks = Default::default();
     }
+    let kept = kept.map(|kept| super::filmstrip::resume_settings(app, &mut raw, kept)).transpose()?;
     let index = document_index(app, raw.document).ok_or("the raw document was closed")?;
     app.session.set_active(index);
     let (layer, surf, _) = crate::distort_ui::active_pixels(app)?;
@@ -122,12 +126,11 @@ pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut ra
     // The file's sidecar (`IMG_0001.xmp` beside it) fills the dialog, as Camera Raw's does; the
     // status bar names what it could not apply.
     let mut params = CameraRaw::default();
-    let mut from_sidecar = false;
     if let Some((loaded, report, file)) = raw.path.as_deref().and_then(|path| read_configured_sidecar(app, path)) {
         params = loaded;
         raw.crop = report.crop;
         raw.marks = report.marks.clone();
-        from_sidecar = true;
+        raw.original_from_sidecar = true;
         app.ui.status = if report.ignored.is_empty() {
             crate::i18n::fmt(tl!("Settings from {name}"), &[("name", &file)])
         } else {
@@ -139,7 +142,7 @@ pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut ra
         app.ui.status_error = false;
     }
     // Camera Raw Defaults › Apply auto tone: a file without its own settings opens with Auto.
-    let auto_tone = !from_sidecar && app.session.prefs().raw_defaults.apply_auto_tone;
+    let auto_tone = !raw.original_from_sidecar && app.session.prefs().raw_defaults.apply_auto_tone;
     open_raw_pixels(app, ctx, layer, surf, params, RawStart { raw, original: None, auto_tone })
 }
 
@@ -451,11 +454,13 @@ pub fn opened_without_dialog(app: &mut PhotocraftApp, index: usize, name: &str, 
         crop: None,
         marks: Default::default(),
         trash: false,
+        original_from_sidecar: false,
     };
     let mut params = CameraRaw::default();
     let sidecar = path.and_then(|path| read_configured_sidecar(app, path)).map(|(loaded, report, _)| {
         raw.crop = report.crop;
         raw.marks = report.marks;
+        raw.original_from_sidecar = true;
         loaded
     });
     if let Some(loaded) = &sidecar {

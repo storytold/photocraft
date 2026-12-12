@@ -219,6 +219,8 @@ pub(super) fn keep(app: &mut PhotocraftApp, settings: &CameraRaw, demosaic: phot
     let Some(held) = app.raw_shelf.iter_mut().find(|h| h.raw.document == document) else { return };
     held.kept = Some((settings.clone(), original));
     held.raw.demosaic = demosaic;
+    held.raw.crop = raw.crop;
+    held.raw.original_from_sidecar = raw.original_from_sidecar;
     if !thumbnail {
         return;
     }
@@ -238,12 +240,12 @@ pub(super) fn take_item(app: &mut PhotocraftApp, index: usize, settings: CameraR
     let Some(held) = app.raw_shelf.get(index) else { return };
     // A raw no edit reached yet starts from its sidecar: the crop that comes with it stays the raw's, as Open and
     // Done read the raw's kept settings from now on and no longer load the sidecar.
-    let (original, crop) = match &held.kept {
-        Some((_, original)) => (original.clone(), held.raw.crop),
+    let (original, crop, from_sidecar) = match &held.kept {
+        Some((_, original)) => (original.clone(), held.raw.crop, held.raw.original_from_sidecar),
         None => {
             let mut raw = held.raw.clone();
             let original = first_settings(app, &mut raw).1.unwrap_or_default();
-            (original, raw.crop)
+            (original, raw.crop, raw.original_from_sidecar)
         }
     };
     let document = held.raw.document;
@@ -251,6 +253,7 @@ pub(super) fn take_item(app: &mut PhotocraftApp, index: usize, settings: CameraR
     let Some(held) = app.raw_shelf.get_mut(index) else { return };
     held.kept = Some((settings, original));
     held.raw.crop = crop;
+    held.raw.original_from_sidecar = from_sidecar;
     if let Some(demosaic) = demosaic {
         held.raw.demosaic = from_framework(demosaic);
     }
@@ -336,6 +339,7 @@ pub(super) fn with_settings(app: &PhotocraftApp, held: &HeldRaw, item: RawFilmIt
 pub(super) fn first_settings(app: &PhotocraftApp, raw: &mut RawOpen) -> (CameraRaw, Option<CameraRaw>) {
     if let Some((loaded, report, _)) = raw.path.as_deref().and_then(|path| read_configured_sidecar(app, path)) {
         raw.crop = report.crop;
+        raw.original_from_sidecar = true;
         return (loaded.clone(), Some(loaded));
     }
     (default_settings(app, raw), None)
@@ -376,11 +380,12 @@ pub(super) fn open_all(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpe
         .map(|(_, h)| h.raw.document)
         .collect();
     let others: Vec<photocraft_doc::DocId> = app.raw_shelf.iter().map(|h| h.raw.document).filter(|id| *id != raw.document && !dropped.contains(id)).collect();
-    let first = commit_open_raw(app, params, raw, Some(original));
-    if let Ok(v) = &first {
-        return_on_failure(app, v, original);
+    let first = open_entry(app, raw.clone(), Some((params.clone(), original.clone()))).map(|(v, params)| {
         // Only a shown raw that opened gives Apply Previous Settings its settings.
-        super::open::remember_on_success(app, params, v);
+        super::open::remember_on_success(app, &params, &v);
+        v
+    });
+    if first.is_ok() {
         app.raw_shelf.retain(|h| h.raw.document != raw.document);
     }
     if others.is_empty() {
@@ -398,18 +403,13 @@ pub(super) fn open_all(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpe
     }
     for id in others {
         let Some(held) = app.raw_shelf.iter().find(|h| h.raw.document == id) else { continue };
-        let (mut held_raw, kept) = (held.raw.clone(), held.kept.clone());
-        let (p, loaded) = match kept {
-            Some((p, original)) => (p, Some(original)),
-            None => first_settings(app, &mut held_raw),
-        };
-        match commit_open_raw(app, &p, &held_raw, loaded.as_ref()) {
-            Ok(v) => {
-                return_on_failure(app, &v, loaded.as_ref().unwrap_or(&CameraRaw::default()));
+        let name = held.raw.name.clone();
+        match open_entry(app, held.raw.clone(), held.kept.clone()) {
+            Ok((v, _)) => {
                 opened.push(tag_document(app, v));
                 app.raw_shelf.retain(|h| h.raw.document != id);
             }
-            Err(e) => failed.push(format!("{}: {e}", held_raw.name)),
+            Err(e) => failed.push(format!("{name}: {e}")),
         }
     }
     if !failed.is_empty() {
@@ -423,6 +423,59 @@ pub(super) fn open_all(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpe
     close_raws(app, &dropped);
     let opened: Vec<Value> = opened.into_iter().map(|tagged| untag_document(app, tagged)).collect();
     Ok(json!({"opened": opened}))
+}
+
+/// Opens one filmstrip raw with the settings it was left with, else its first ones. Returns the reply and the
+/// settings it opened with.
+fn open_entry(app: &mut PhotocraftApp, mut raw: RawOpen, kept: Option<(CameraRaw, CameraRaw)>) -> Result<(Value, CameraRaw), String> {
+    let (params, original) = match kept {
+        Some(kept) => {
+            let (params, original) = resume_settings(app, &mut raw, kept)?;
+            (params, Some(original))
+        }
+        None => first_settings(app, &mut raw),
+    };
+    let reply = commit_open_raw(app, &params, &raw, original.as_ref())?;
+    return_on_failure(app, &reply, original.as_ref().unwrap_or(&CameraRaw::default()));
+    Ok((reply, params))
+}
+
+/// Under Ignore, move edits from a sidecar baseline onto the defaults for this raw.
+pub(super) fn resume_settings(app: &PhotocraftApp, raw: &mut RawOpen, kept: (CameraRaw, CameraRaw)) -> Result<(CameraRaw, CameraRaw), String> {
+    if !raw.original_from_sidecar || !app.session.prefs().raw_defaults.ignore_xmp_sidecars {
+        return Ok(kept);
+    }
+    let baseline = default_settings(app, raw);
+    let value = |settings: &CameraRaw| serde_json::to_value(settings).map_err(|e| e.to_string());
+    let mut settings = value(&baseline)?;
+    carry_edits(&mut settings, &value(&kept.1)?, &value(&kept.0)?);
+    let settings = serde_json::from_value(settings).map_err(|e| e.to_string())?;
+    raw.original_from_sidecar = false;
+    raw.crop = None;
+    Ok((settings, baseline))
+}
+
+/// Keep individual control edits, including channels within an HSL array or grading wheel.
+/// A curve whose length differs from the default is carried as one value.
+fn carry_edits(default: &mut Value, original: &Value, edited: &Value) {
+    if original == edited {
+        return;
+    }
+    match (default, original, edited) {
+        (Value::Object(base), Value::Object(original), Value::Object(edited)) => {
+            for (key, base) in base {
+                if let (Some(original), Some(edited)) = (original.get(key), edited.get(key)) {
+                    carry_edits(base, original, edited);
+                }
+            }
+        }
+        (Value::Array(base), Value::Array(original), Value::Array(edited)) if base.len() == original.len() && base.len() == edited.len() => {
+            for ((base, original), edited) in base.iter_mut().zip(original).zip(edited) {
+                carry_edits(base, original, edited);
+            }
+        }
+        (base, _, edited) => base.clone_from(edited),
+    }
 }
 
 /// An open's reply with the identity of the document its `document` index names now: closing the raws not selected

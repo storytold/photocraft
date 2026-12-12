@@ -904,6 +904,7 @@ fn auto_tone_of_a_never_shown_raw_matches_the_dialogs() {
         crop: None,
         marks: Default::default(),
         trash: false,
+        original_from_sidecar: false,
     };
     let (unshown, _) = filmstrip::first_settings(&app, &mut raw);
     open_raw(&mut app, &ctx, raw).unwrap();
@@ -949,6 +950,7 @@ fn cancel_closes_the_raw_and_the_preference_skips_the_dialog() {
                 crop: None,
                 marks: Default::default(),
                 trash: false,
+                original_from_sidecar: false,
             }
         )
         .is_err()
