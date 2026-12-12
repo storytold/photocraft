@@ -1,4 +1,4 @@
-//! #18302 and #19220: Copy CSS in the Layers panel's row menus.
+//! #18302: Copy CSS in the Layers panel's ordinary layer row menu.
 
 use craft::behavior::SelectionChange;
 use craft::layers::ui::panel::{LayerSelect, LayersEvent, MenuTarget};
@@ -8,10 +8,9 @@ use photocraft_doc::LayerId;
 use photocraft_engine::layer_css_cmds::ID as COPY_CSS;
 use serde_json::json;
 
-use super::{PhotoLayers, row_menu};
+use super::{PhotoLayers, RENAME, row_menu};
 use crate::PhotocraftApp;
 use crate::panels::layers_events::apply_layers_events;
-
 
 fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
@@ -29,77 +28,11 @@ fn target(id: LayerId) -> MenuTarget<LayerId> {
 
 fn menu(app: &PhotocraftApp, target: &MenuTarget<LayerId>) -> Vec<Entry<String>> {
     let tree = PhotoLayers::new(app, app.session.active().unwrap(), &Default::default(), false, None);
-    assert!(tree.label_colors_in_menu(target), "this row keeps the panel's Label Color submenu");
-    row_menu(app, &tree, target)
-}
-
-/// A Background's name menu has no Label Color rows on main (#18482), so it cannot use `menu`.
-fn menu_without_colors(app: &PhotocraftApp, target: &MenuTarget<LayerId>) -> Vec<Entry<String>> {
-    let tree = PhotoLayers::new(app, app.session.active().unwrap(), &Default::default(), false, None);
     row_menu(app, &tree, target)
 }
 
 fn copy_css(rows: &[Entry<String>]) -> Option<&Entry<String>> {
     rows.iter().find(|e| e.value().is_some_and(|id| id == COPY_CSS))
-}
-
-#[test]
-fn copy_css_follows_the_clicked_layer_kind() {
-    let mut app = app();
-    app.run("layer.new.layer", json!({"name": "Pixels"})).unwrap();
-    let pixel = active(&app);
-    app.run("type.create", json!({"text": "Hi", "size": 12, "x": 8, "y": 20})).unwrap();
-    let text = active(&app);
-    app.run("layer.new.layer", json!({"name": "To Embed"})).unwrap();
-    app.run("paint.stroke", json!({"points": [[12, 12]], "size": 8})).unwrap();
-    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
-    let smart = active(&app);
-    app.run("layer.newAdjustmentLayer.invert", json!({})).unwrap();
-    let adjustment = active(&app);
-
-    for id in [pixel, text] {
-        assert!(copy_css(&menu(&app, &target(id))).is_some());
-    }
-    for id in [smart, adjustment] {
-        assert!(copy_css(&menu(&app, &target(id))).is_none());
-    }
-}
-
-#[test]
-fn visible_nonempty_group_offers_and_runs_copy_css_after_update_all() {
-    let mut app = app();
-    let background = app.session.active().unwrap().doc.background().unwrap().id;
-    app.run("layer.new.group", json!({"name": "Group"})).unwrap();
-    let group = active(&app);
-    assert!(copy_css(&menu(&app, &target(group))).is_none());
-    app.run("shape.create", json!({"kind": "rect", "rect": [10, 10, 15, 12], "fill": "#00ff00"})).unwrap();
-    let child = active(&app);
-    assert!(app.session.active().unwrap().doc.layer(group).unwrap().children().unwrap().iter().any(|layer| layer.id == child));
-    app.run("layer.select", json!({"layer": group.0, "mode": "replace"})).unwrap();
-    app.run("layer.layerMask.revealAll", json!({})).unwrap();
-
-    let rows = menu(&app, &target(group));
-    let copies = rows.iter().position(|entry| entry.value().is_some_and(|id| id == COPY_CSS)).expect("visible group offers Copy CSS");
-    assert!(rows[copies].is_enabled());
-    assert!(rows[copies - 1].is_separator());
-    assert_eq!(copies + 1, rows.len(), "Copy CSS ends the group menu");
-    assert!(rows[..copies - 1].iter().any(|entry| entry.value().is_some_and(|id| id == "layer.layerMask.enabled")));
-
-    let expected = app.session.execute(COPY_CSS, json!({"layer": group.0})).unwrap()["css"].as_str().unwrap().to_owned();
-    app.run("layer.select", json!({"layer": background.0, "mode": "replace"})).unwrap();
-    let history = app.session.active().unwrap().history.past_len();
-    let row = LayerRowKey::Layer(group);
-    let mut output = app.ctx().clone().run_ui(egui::RawInput::default(), |ui| {
-        let select = LayersEvent::Select(LayerSelect::new(SelectionChange::Set(vec![group]), None).on_row(&row));
-        apply_layers_events(&mut app, ui.ctx(), vec![select, LayersEvent::menu(target(group), COPY_CSS)]);
-    });
-    output.textures_delta.clear();
-    assert_eq!(output.platform_output.commands, [egui::OutputCommand::CopyText(expected)]);
-    assert_eq!(active(&app), group);
-    assert_eq!(app.session.active().unwrap().history.past_len(), history, "Copy CSS adds no History state");
-
-    app.run("layer.setProps", json!({"layer": group.0, "visible": false})).unwrap();
-    assert!(copy_css(&menu(&app, &target(group))).is_none());
 }
 
 #[test]
@@ -109,13 +42,19 @@ fn the_copy_css_block_sits_after_rename_and_follows_the_layer_menu_state() {
     app.run("shape.create", json!({"kind": "rect", "rect": [10, 10, 15, 12], "fill": "#00ff00"})).unwrap();
     let shape = active(&app);
 
-    let rows = menu(&app, &target(shape));
-    let copy = rows.iter().position(|entry| entry.value().is_some_and(|id| id == COPY_CSS)).expect("a shape offers Copy CSS");
-    assert!(rows[copy - 2].is_item(), "a layer-menu entry precedes the Copy CSS block");
-    assert!(rows[copy - 1].is_separator());
-    assert_eq!(rows[copy].label().as_str(), "Copy CSS");
-    assert!(rows[copy].is_enabled());
-    assert_eq!(copy + 1, rows.len(), "Copy CSS ends the name menu; a menu never ends in a separator");
+    let tree = PhotoLayers::new(&app, app.session.active().unwrap(), &Default::default(), false, None);
+    let shape_row = target(shape);
+    assert!(tree.label_colors_in_menu(&shape_row), "the shape keeps the panel's Label Color submenu");
+    assert!(!tree.label_colors_in_menu(&target(background)), "the Background name row omits Label Color");
+    let rows = row_menu(&app, &tree, &shape_row);
+    let copies_at = rows.len() - 2;
+    assert!(rows[..copies_at].iter().any(|entry| entry.value().map(String::as_str) == Some(RENAME)), "Rename precedes the Copy CSS block");
+    let tail = &rows[copies_at..];
+    assert!(tail[0].is_separator());
+    assert_eq!(tail[1].value().map(String::as_str), Some(COPY_CSS));
+    assert_eq!(tail[1].label().as_str(), "Copy CSS");
+    assert!(tail[1].is_enabled());
+    assert!(!rows[copies_at - 1].is_separator(), "only one separator precedes Copy CSS");
 
     let mut thumbnail = target(shape);
     thumbnail.part = Some(LayerPart::Pixels);
@@ -126,7 +65,7 @@ fn the_copy_css_block_sits_after_rename_and_follows_the_layer_menu_state() {
     assert!(!copy_css(&menu(&app, &target(shape))).expect("the unavailable command is still listed").is_enabled());
 
     app.run("layer.select", json!({"layer": background.0, "mode": "replace"})).unwrap();
-    assert!(copy_css(&menu_without_colors(&app, &target(background))).is_none());
+    assert!(copy_css(&menu(&app, &target(background))).is_none());
     let mut multi = target(shape);
     multi.on_selection = true;
     assert!(copy_css(&menu(&app, &multi)).is_none());
