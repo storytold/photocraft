@@ -74,7 +74,7 @@ pub(crate) fn grid_cell(v: f64, offset: f64) -> f64 {
 }
 
 #[inline]
-fn lerp_pt(a: &StrokePoint, b: &StrokePoint, f: f64) -> StrokePoint {
+pub(crate) fn lerp_pt(a: &StrokePoint, b: &StrokePoint, f: f64) -> StrokePoint {
     let ff = f as f32;
     StrokePoint {
         x: a.x + (b.x - a.x) * f,
@@ -89,10 +89,32 @@ fn lerp_pt(a: &StrokePoint, b: &StrokePoint, f: f64) -> StrokePoint {
         },
         tilt_x: a.tilt_x + (b.tilt_x - a.tilt_x) * ff,
         tilt_y: a.tilt_y + (b.tilt_y - a.tilt_y) * ff,
-        rotation: a.rotation + (b.rotation - a.rotation) * ff,
+        rotation: turn_toward(a.rotation, b.rotation, ff),
         wheel: a.wheel + (b.wheel - a.wheel) * ff,
         time: a.time + (b.time - a.time) * f,
     }
+}
+
+/// The airbrush's time between dabs in ms (`None` without Build-up).
+fn airbrush_interval_ms(brush: &BrushSettings) -> Option<f64> {
+    brush.build_up.then(|| 1000.0 / f64::from(brush.build_up_rate.clamp(0.1, 1000.0)))
+}
+
+/// The longest wait between two input points whose airbrush dabs the walker still replays, in
+/// ms; past it the walker drops the backlog (a stalled timestamp). `None` without Build-up.
+pub fn airbrush_backlog_ms(brush: &BrushSettings) -> Option<f64> {
+    airbrush_interval_ms(brush).map(|iv| iv * MAX_AIRBRUSH_DABS_PER_SEGMENT as f64)
+}
+
+/// Barrel rotation `from` turned toward `to` by the fraction `f`: linearly when they are at most half a
+/// turn apart, else the shorter way round, in `0..360` (359.6° to 0.4° passes 0°, not 180°).
+#[inline]
+pub(crate) fn turn_toward(from: f32, to: f32, f: f32) -> f32 {
+    if (to - from).abs() <= 180.0 {
+        return from + (to - from) * f;
+    }
+    let d = (to - from + 540.0).rem_euclid(360.0) - 180.0;
+    (from + d * f).rem_euclid(360.0)
 }
 
 // ---------------------------------------------------------------------------
@@ -1056,6 +1078,9 @@ pub fn resolve_no_pen(b: &BrushSettings, p: StrokePoint) -> StrokePoint {
 #[derive(Clone, Debug)]
 pub struct DabGenerator {
     smoother: Smoother,
+    /// Smooth Curves on the input points, before smoothing (smoothing adds dense sub-steps on
+    /// straight lines between input points, which would leave the curve nothing to round).
+    curve: Option<crate::stroke_curve::CurveFit>,
     walker: PathWalker,
     dual_walker: Option<PathWalker>,
     builder: DabBuilder,
@@ -1072,10 +1097,12 @@ impl DabGenerator {
         self
     }
 
-    /// Does the stroke change with time while the pointer is held still (airbrush Build-up, or
-    /// smoothing still catching up)? The canvas then keeps feeding it the held point.
+    /// Does the stroke change with time while the pointer is held still (airbrush Build-up,
+    /// smoothing still catching up, or Smooth Curves holding back the segment to the last point)?
+    /// The canvas then keeps feeding it the held point; a repeat of it lets the curve draw that
+    /// segment.
     pub fn wants_time(&self) -> bool {
-        self.walker.interval.is_some() || self.smoother.lagging()
+        self.walker.interval.is_some() || self.smoother.lagging() || self.curve.as_ref().is_some_and(crate::stroke_curve::CurveFit::pending)
     }
 
     /// See [`Smoother::string`].
@@ -1090,7 +1117,7 @@ impl DabGenerator {
 
     pub fn new(brush: &BrushSettings, zoom: f32) -> Self {
         let brush = brush.bounded_for_render();
-        let interval = brush.build_up.then(|| 1000.0 / f64::from(brush.build_up_rate.clamp(0.1, 1000.0)));
+        let interval = airbrush_interval_ms(&brush);
         let dual_on = brush.dual_brush.enabled;
         let mut walker = if brush.spacing_enabled { PathWalker::new(interval) } else { PathWalker::new(interval).speed_spacing(SPEED_SPACING_MS) };
         // A small aliased tip whose dabs are at most a pixel apart steps pixel by pixel (#2139).
@@ -1103,6 +1130,7 @@ impl DabGenerator {
         }
         Self {
             smoother: Smoother::new(&brush.smoothing, zoom),
+            curve: brush.smooth_curves.then(|| crate::stroke_curve::CurveFit::new().with_backlog_limit(airbrush_backlog_ms(&brush))),
             walker,
             dual_walker: dual_on.then(|| PathWalker::new(None)),
             builder: DabBuilder::new(&brush),
@@ -1131,16 +1159,23 @@ impl DabGenerator {
     pub fn push(&mut self, pts: &[StrokePoint], dabs: &mut Vec<Dab>, dual: &mut Vec<Dab>) {
         let mut sm = std::mem::take(&mut self.scratch);
         sm.clear();
-        for p in pts {
-            // Resolve each endpoint without pen data before smoothing interpolates it with pen
-            // points: its pressure, tilt and rotation come from the pose, also with Pressure
-            // Override on (the smoothed points count as pen points). Overrides still apply after
-            // smoothing.
-            let mut p = *p;
-            if !p.pressure_present {
-                p = resolve_no_pen(&self.builder.brush, p);
+        // Resolve each endpoint without pen data before smoothing (or Smooth Curves) interpolates
+        // it with pen points: its pressure, tilt and rotation come from the pose, also with
+        // Pressure Override on (the smoothed points count as pen points). Overrides still apply
+        // after smoothing.
+        let resolve = |p: &StrokePoint| if p.pressure_present { *p } else { resolve_no_pen(&self.builder.brush, *p) };
+        if let Some(curve) = self.curve.as_mut() {
+            let mut fitted = Vec::with_capacity(pts.len() * 8);
+            for p in pts {
+                curve.push(resolve(p), &mut fitted);
             }
-            self.smoother.push(p, &mut sm);
+            for p in &fitted {
+                self.smoother.push(*p, &mut sm);
+            }
+        } else {
+            for p in pts {
+                self.smoother.push(resolve(p), &mut sm);
+            }
         }
         self.walk(&sm, dabs, dual);
         self.scratch = sm;
@@ -1149,6 +1184,14 @@ impl DabGenerator {
     /// End of stroke.
     pub fn finish(&mut self, dabs: &mut Vec<Dab>, dual: &mut Vec<Dab>) {
         let mut sm = Vec::new();
+        if let Some(curve) = self.curve.as_mut() {
+            // The last segment waits for pen-up.
+            let mut fitted = Vec::new();
+            curve.finish(&mut fitted);
+            for p in &fitted {
+                self.smoother.push(*p, &mut sm);
+            }
+        }
         self.smoother.finish(&mut sm);
         self.walk(&sm, dabs, dual);
         self.walker.finish(&mut |s| self.builder.build_step(s, dabs));

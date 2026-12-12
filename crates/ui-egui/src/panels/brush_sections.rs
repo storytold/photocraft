@@ -395,6 +395,14 @@ impl Pane<'_> {
         }
         self.hardness(ui, &mut b.hardness, d.hardness, &b.tip);
         self.spacing(ui, b, d.spacing);
+        self.stroke_path(ui, b, d);
+    }
+
+    /// The stroke-path options that are not in Photoshop and belong to no switchable section, so
+    /// they stay editable whenever they change strokes (Brush Tip Shape can't be turned off).
+    fn stroke_path(&mut self, ui: &mut Ui, b: &mut BrushSettings, _d: &BrushSettings) {
+        // A curve through the pen's points instead of straight segments.
+        self.check(ui, tl!("Smooth Curves"), &mut b.smooth_curves);
     }
 
     fn shape_dynamics(&mut self, ui: &mut Ui, b: &mut BrushSettings, d: &BrushSettings) {
