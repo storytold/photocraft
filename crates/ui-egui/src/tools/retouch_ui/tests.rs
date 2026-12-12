@@ -259,7 +259,7 @@ fn dab_tools_send_their_bar_values() {
         dab_row("Sponge flow 100", Tool::Sponge, |o| o.sponge_flow = 100.0, "flow", Some(json!(100.0))),
         dab_row("Sponge stored 33.7", Tool::Sponge, |o| o.sponge_flow = 33.7, "flow", Some(json!(34.0))),
         dab_row("Smudge mode", Tool::Smudge, |o| o.smudge_mode = BlendMode::Darken, "mode", Some(json!(BlendMode::Darken.label()))),
-        dab_row("Blur has no mode", Tool::Blur, |_| {}, "mode", None),
+        dab_row("Blur mode", Tool::Blur, |o| o.blur_mode = BlendMode::Darken, "mode", Some(json!(BlendMode::Darken.label()))),
         dab_row("Sharpen has no mode", Tool::Sharpen, |_| {}, "mode", None),
         dab_row("Color Replacement mode", Tool::ColorReplacement, |o| o.cr_mode = "luminosity".into(), "mode", Some(json!("luminosity"))),
         dab_row("Color Replacement limits", Tool::ColorReplacement, |o| o.cr_limits = "findEdges".into(), "limits", Some(json!("findEdges"))),
