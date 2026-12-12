@@ -6,7 +6,8 @@
 //! layer masks, hidden layers and hidden groups), and choosing runs `layer.select`, so the menu is the same
 //! two commands an agent would run. Painting tools keep their plain right-click (the Brush
 //! Preset picker, #268); the ⌘/Ctrl variant reaches the layer list from them too. The menu is
-//! `canvas_tool_menu::MenuKind::Layers`, shown by `canvas_tool_menu::run`.
+//! `canvas_tool_menu::MenuKind::Layers`, shown by `canvas_tool_menu::run`. With the Move tool,
+//! Alt+right-click selects the topmost layer under the pointer at once (#8484).
 
 use craft::keymap::Mods;
 use craft::ui::contract::Entry; // PLAN: assumed path of the framework `Entry`
@@ -94,6 +95,14 @@ pub fn entries(layers: &[(u64, String)], depth: &[u8], isolate: bool, active: Op
         out.push(Entry::new(ISOLATE.to_string(), tl!("Isolate Layers")));
     }
     out
+}
+
+/// Alt+right-click with the Move tool (#8484): select the topmost layer with pixels at document
+/// point (x, y) without opening the menu. False when no layer has pixels there.
+pub fn select_topmost(app: &mut PhotocraftApp, x: f64, y: f64) -> bool {
+    let Some(&(layer, _)) = layers_at(app, x, y).first() else { return false };
+    choose(app, layer);
+    true
 }
 
 /// Choose a layer from the menu: select it (one `layer.select`) and close the menu.
