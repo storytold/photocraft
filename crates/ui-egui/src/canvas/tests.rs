@@ -662,7 +662,7 @@ fn a_secondary_canvas_hand_pans_while_a_transform_is_open() {
 }
 
 /// The canvas can paint a batch as a nested list, which keeps its place in egui's final paint order.
-fn flattened_paint_shapes(output: &egui::FullOutput) -> Vec<&egui::Shape> {
+pub(super) fn flattened_paint_shapes(output: &egui::FullOutput) -> Vec<&egui::Shape> {
     fn open<'a>(shape: &'a egui::Shape, into: &mut Vec<&'a egui::Shape>) {
         match shape {
             egui::Shape::Vec(list) => list.iter().for_each(|shape| open(shape, into)),
