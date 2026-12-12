@@ -1093,6 +1093,11 @@ pub fn layout(doc: &Document, p: &Value, cmd: &str) -> Result<PrintLayout> {
             (c != [255; 3]).then_some(c)
         }
     };
+    // Separations write one grayscale page per process ink; a coloured background has no plates of its own, and
+    // drawn as it is it would put the same RGB fill on every page.
+    if background.is_some() && p.get("colorHandling").and_then(Value::as_str) == Some("separations") {
+        return Err(bad(cmd, "separations print only on white: leave backgroundColor at #ffffff"));
+    }
     let has_marks = marks.corner_crop || marks.center_crop || marks.registration;
     // Scale to Fit Media fits the driver's printable area when it is known (the whole sheet for
     // borderless paper); marks keep their inset inside it. Without one (CUPS, PDF), the paper
