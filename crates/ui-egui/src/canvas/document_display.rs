@@ -8,9 +8,9 @@ use craft::behavior::kurbo::{Point, Rect as Rect64, Size};
 use craft::behavior::{CanvasView, PixelSize};
 use craft::imaging::ui::SelectionOverlay;
 use craft::ui::canvas::{
-    Canvas, CanvasOutput, CanvasScrollbars, CanvasSpace, CoveredEdges, Extent, NavigationOptions, PageBorder, PageFrame, Pasteboard, PasteboardColor,
-    PixelRect, RasterDisplay, RasterSource, RotateView, ScrollBounds, ToolHost, ToolHostResponse, ViewTarget, WheelScheme, canvas_space, easing_view,
-    ruler_guide, tool_pass,
+    Autoscroll, Canvas, CanvasOutput, CanvasScrollbars, CanvasSpace, CoveredEdges, Extent, NavigationOptions, PageBorder, PageFrame, Pasteboard,
+    PasteboardColor, PixelRect, RasterDisplay, RasterSource, RotateView, ScrollBounds, ToolHost, ToolHostResponse, ViewTarget, WheelScheme, canvas_space,
+    easing_view, ruler_guide, tool_pass,
 };
 use craft::ui::canvas_controls::{GuidesOutput, path_runs};
 use craft::ui::contract::{Bind, Props, Show, ShowContainer};
@@ -201,6 +201,17 @@ const FIT_MARGIN_BITMAP_PX: f32 = 10.0;
 /// them. Document chrome draws them `size.icon.md` thick, with no margin.
 pub(crate) fn scroll_bar_thickness(app: &PhotocraftApp, ui: &egui::Ui) -> f32 {
     if app.ui.view.hides_chrome() { 0.0 } else { craft::ui::runtime::env::Env::of(ui).tokens.tokens().size.icon.md }
+}
+
+/// Stops a tool's auto-pan at the visible image edge while keeping the stored view in whole-canvas coordinates.
+pub(super) fn autoscroll_view(view: &mut CanvasView, step: egui::Vec2, size: Size, covered: CoveredEdges) -> bool {
+    let visible_rect = covered.uncovered(view.rect);
+    let mut visible = *view;
+    visible.rect = visible_rect;
+    visible.center = view.to_doc(visible_rect.center());
+    let Some(moved) = Autoscroll::scroll(&mut visible, step, size) else { return false };
+    view.center += moved;
+    true
 }
 
 /// What the view commands fit and fill: the document, its artboard (the active board, else the last, production's
@@ -442,7 +453,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
                 }
             }
             app.tip_cell = None;
-            let response = tools::run(app, ui, host, &input, body_shown);
+            let response = tools::run(app, ui, host, &input, body_shown, target.covered);
             crate::tools::brush_feedback::show_tip_cell(ui, app, body.rect, response.cursor.as_ref());
             hosted = Some(response);
         }
