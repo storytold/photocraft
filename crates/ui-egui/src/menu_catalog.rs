@@ -787,7 +787,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Window", "Workspace"], "New Workspace…", None, "workspace.new"),
     (&["Window", "Workspace"], "Delete Workspace…", None, "workspace.delete"),
     (&["Window", "Workspace"], "---", None, "---"),
-    (&["Window", "Workspace"], "Keyboard Shortcuts…", Some("Cmd+Alt+Shift+K"), "edit.keyboardShortcuts"),
+    (&["Window", "Workspace"], "Keyboard Shortcuts & Menus…", None, "edit.keyboardShortcuts"),
     (&["Window", "Workspace"], "Lock Workspace", None, "workspace.lock"),
     (&["Window"], "---", None, "---"),
     (&["Window"], "Actions", Some("Alt+F9"), "window.panel.actions"),

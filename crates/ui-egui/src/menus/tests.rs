@@ -226,3 +226,23 @@ fn copy_css_puts_the_layers_css_on_the_clipboard() {
     assert!(css.starts_with(".Box {\n  background-image: url(\"Box.png\");\n"), "{css}");
     assert_eq!(out.platform_output.commands, [egui::OutputCommand::CopyText(css)]);
 }
+
+/// #14332: Window › Workspace › Keyboard Shortcuts & Menus… shows no key, also once the command has a key of its
+/// own; Edit › Keyboard Shortcuts… keeps showing it.
+#[test]
+fn window_workspace_keyboard_shortcuts_and_menus_has_no_key() {
+    let mut session = photocraft_engine::Session::new();
+    session.prefs.edit(|p| {
+        p.shortcuts.insert("edit.keyboardShortcuts".into(), "F12".into());
+    });
+    let h = crate::shortcut_dispatch::tests::app_harness(PhotocraftApp::new(session, Default::default()));
+    let rows = crate::menus::menu_rows(h.state());
+    let of = |menu: &str| rows.iter().find(|r| r.command.id == "edit.keyboardShortcuts" && r.path[0] == menu).unwrap();
+    assert_eq!(of("Edit").label, "Keyboard Shortcuts…");
+    assert!(of("Edit").shortcut.is_some(), "Edit's row shows the key");
+    let workspace = of("Window");
+    assert_eq!(workspace.path, ["Window", "Workspace"]);
+    assert_eq!(workspace.label, "Keyboard Shortcuts & Menus…");
+    assert!(workspace.shortcut.is_none(), "the Workspace row shows no key");
+    assert!(workspace.enabled);
+}
