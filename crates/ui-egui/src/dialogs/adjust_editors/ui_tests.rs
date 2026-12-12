@@ -279,6 +279,14 @@ fn color_lookup_picker_cycles_luts_with_the_mouse_wheel() {
     h.run_steps(1);
     assert_eq!(h.state().session.active().unwrap().history.past_len(), steps, "arrow navigation previews");
     assert!(h.state().live_adjust.is_some(), "arrow navigation selects a preview LUT");
+    // Over the open list the wheel only previews and a pick commits, as the keys do; the wheel run this test is about is
+    // the closed field's. Escape ends the keys' preview and closes the list.
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(h.state().live_adjust.is_none(), "Escape drops the previewed LUT");
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), steps, "nothing was picked");
+    h.hover_at(at);
+    h.run_steps(1);
     for _ in 0..3 {
         h.event(egui::Event::MouseWheel {
             source: egui::MouseWheelSource::Unknown,

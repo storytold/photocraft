@@ -278,6 +278,12 @@ fn alt_right_click_with_the_move_tool_on_the_pasteboard_opens_its_menu() {
     assert_eq!(h.state().session.active().unwrap().active_layer, Some(bg), "no layer picked");
     h.state_mut().ui.canvas_tool_menu = None;
     h.run_steps(2);
+    // A fill layer does not reach the pasteboard (#10665), so a plain right-click there opens the pasteboard menu too;
+    // over the image it lists the fill layer, as before.
     tap(&mut h, at, Modifiers::NONE, false);
-    assert!(is_open(&h, Popup::Layers), "a plain right-click lists the fill layer, as before");
+    assert!(h.state().ui.canvas_tool_menu.as_ref().is_some_and(|m| matches!(m.kind, MenuKind::Pasteboard)), "the pasteboard menu");
+    h.state_mut().ui.canvas_tool_menu = None;
+    h.run_steps(2);
+    tap(&mut h, fractional_point(&h, 1.0), Modifiers::NONE, false);
+    assert!(is_open(&h, Popup::Layers), "a plain right-click on the image lists the fill layer, as before");
 }
