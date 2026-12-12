@@ -64,7 +64,7 @@ pub(super) const OPEN_FILTERS: &[(&str, &[&str])] = &[
     ("Keyboard Shortcuts", &["kys"]),
 ];
 
-pub(super) use photocraft_engine::prefs::save_formats::SAVE_FILTERS;
+pub(super) use photocraft_engine::prefs::save_formats::{SAVE_FILTERS, SaveFormats};
 
 /// Save a Copy has measured type lists for these mode/depth combinations.
 #[derive(Clone, Copy)]
@@ -142,8 +142,16 @@ fn netpbm_as_pnm(suggested: &str) -> String {
     if subtype { path.with_extension("pnm").to_string_lossy().into_owned() } else { suggested.to_string() }
 }
 
-/// Lists the save dialog's file types with the `suggested` type first (added if unlisted), so the dialog keeps that extension instead of .psd.
-fn save_filters(suggested: &Path, copy: Option<SaveCopyFormats>) -> Vec<(String, Vec<String>)> {
+/// Whether `ext` belongs to a save format disabled in `formats`.
+fn is_disabled_extension(formats: &SaveFormats, ext: &str) -> bool {
+    SAVE_FILTERS
+        .iter()
+        .any(|(_, exts)| formats.disabled.iter().any(|id| id == exts[0]) && exts.iter().any(|allowed| ext.eq_ignore_ascii_case(allowed)))
+}
+
+/// Lists the save dialog's file types in `formats.enabled` order (omitting disabled formats), with
+/// the `suggested` type first (added if unlisted and not disabled), so the dialog keeps that extension instead of .psd.
+fn save_filters(suggested: &Path, copy: Option<SaveCopyFormats>, formats: &SaveFormats) -> Vec<(String, Vec<String>)> {
     let ext = suggested.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     // A Netpbm subtype's name (an opened .pgm) starts on the Netpbm type as .pnm: the encoder picks
     // the subtype from the image, so the old name could describe other data (CodeRabbit on #9775).
@@ -151,9 +159,11 @@ fn save_filters(suggested: &Path, copy: Option<SaveCopyFormats>) -> Vec<(String,
     if let Some((name, exts)) = OTHER_SAVE_FILTERS.iter().find(|(_, exts)| exts.contains(&ext.as_str())) {
         return vec![(name.to_string(), exts.iter().map(|e| e.to_string()).collect())];
     }
-    let mut v: Vec<(String, Vec<String>)> = SAVE_FILTERS
+    let mut v: Vec<(String, Vec<String>)> = formats
+        .enabled
         .iter()
-        .filter(|(_, exts)| copy.is_none_or(|formats| formats.includes(exts[0])))
+        .filter_map(|id| SAVE_FILTERS.iter().find(|(_, exts)| exts[0] == id.as_str()))
+        .filter(|(_, exts)| copy.is_none_or(|copy_formats| copy_formats.includes(exts[0])))
         .map(|(name, exts)| (name.to_string(), exts.iter().map(|e| e.to_string()).collect()))
         .collect();
     // The type the extension is first for (`.psb` starts on PSB, not on PSD's second extension),
@@ -168,7 +178,7 @@ fn save_filters(suggested: &Path, copy: Option<SaveCopyFormats>) -> Vec<(String,
             exts.insert(0, ext);
             v.insert(0, (name, exts));
         }
-        None if !ext.is_empty() => v.insert(0, (ext.to_ascii_uppercase(), vec![ext])),
+        None if !ext.is_empty() && !is_disabled_extension(formats, &ext) => v.insert(0, (ext.to_ascii_uppercase(), vec![ext])),
         None => {}
     }
     v
@@ -177,12 +187,14 @@ fn save_filters(suggested: &Path, copy: Option<SaveCopyFormats>) -> Vec<(String,
 /// The Save picker for `purpose`, suggesting the file `suggested` (a name, or a path whose folder
 /// the picker starts in) with the types of [`save_filters`]. A name with an extension suggests it
 /// for an answer typed without one.
-pub(super) fn save_request(purpose: &str, suggested: &str, copy: Option<SaveCopyFormats>) -> PickRequest {
+pub(super) fn save_request(purpose: &str, suggested: &str, copy: Option<SaveCopyFormats>, formats: &SaveFormats) -> PickRequest {
     let suggested = netpbm_as_pnm(suggested);
     let mut path = PathBuf::from(suggested);
-    if let Some(formats) = copy
-        && !path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| formats.lists_extension(ext))
-    {
+    let ext = path.extension().and_then(|ext| ext.to_str()).unwrap_or_default();
+    let other_filter = OTHER_SAVE_FILTERS.iter().any(|(_, exts)| exts.iter().any(|allowed| ext.eq_ignore_ascii_case(allowed)));
+    let disallowed_by_copy = copy.is_some_and(|copy_formats| !copy_formats.lists_extension(ext));
+    let disabled_by_prefs = !other_filter && !ext.is_empty() && is_disabled_extension(formats, ext);
+    if disallowed_by_copy || disabled_by_prefs {
         path.set_extension("psd");
     }
     let mut req = PickRequest::save(purpose);
@@ -195,7 +207,7 @@ pub(super) fn save_request(purpose: &str, suggested: &str, copy: Option<SaveCopy
     if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         req = req.directory(dir);
     }
-    for (name, exts) in save_filters(&path, copy) {
+    for (name, exts) in save_filters(&path, copy, formats) {
         let exts: Vec<&str> = exts.iter().map(String::as_str).collect();
         req = req.filter(name, &exts);
     }
