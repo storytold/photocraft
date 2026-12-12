@@ -101,6 +101,15 @@ enum MaskGeometry {
     Path(Rasterizer),
 }
 
+/// Bytes a feathered fill's dense coverage plane and blur may hold: three `f32` planes over the
+/// fill's area, as the compositor charges a feathered vector mask.
+const MAX_FEATHER_WORKING_BYTES: u64 = 512 << 20;
+
+/// Whether a `w` x `h` feathered plane fits [`MAX_FEATHER_WORKING_BYTES`].
+fn fits_feather_budget(w: usize, h: usize) -> bool {
+    (w as u64).checked_mul(h as u64).and_then(|px| px.checked_mul(3 * size_of::<f32>() as u64)).is_some_and(|b| b <= MAX_FEATHER_WORKING_BYTES)
+}
+
 /// A vector mask's immutable geometry and density, reusable across render rectangles.
 pub struct CompiledVectorMask {
     geometry: MaskGeometry,
@@ -296,7 +305,8 @@ impl Paint {
             Fill::Solid(c) => Paint::Solid(rgba(c)),
             // No `..` here on purpose: a new gradient field must fail to compile until the
             // shape renderer honours it (the same sentinel the document/compositor pair uses).
-            Fill::Gradient { stops, angle, scale, style, reverse, opacity_stops, midpoints, offset, dither, align } => {
+            // `interpolation` is Photoshop's own gradient, already baked into `stops` (#13557).
+            Fill::Gradient { stops, angle, scale, style, reverse, opacity_stops, midpoints, offset, dither, align, interpolation: _ } => {
                 let frame = if *align { bounds } else { canvas };
                 let mut stops: Vec<(f32, [f32; 4])> = stops.iter().map(|(p, c)| (*p, rgba(c))).collect();
                 stops.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -362,7 +372,8 @@ fn gradient_units(angle: f64, w: f64, h: f64) -> (f64, f64) {
 /// compositor shares.
 fn gradient_layout(style: GradientStyle, angle: f32, scale: f32, offset: (f32, f32), frame: (f64, f64, f64, f64)) -> (f32, f32, (f32, f32)) {
     let unchanged = (angle, scale, offset);
-    if !matches!(style, GradientStyle::Linear | GradientStyle::Reflected)
+    // Shape Burst reads as Linear anywhere but in a stroke.
+    if !matches!(style, GradientStyle::Linear | GradientStyle::ShapeBurst | GradientStyle::Reflected)
         || !angle.is_finite()
         || !scale.is_finite()
         || !offset.0.is_finite()
@@ -422,7 +433,7 @@ fn gradient_t(style: GradientStyle, angle: f32, scale: f32, reverse: bool, offse
     let (chord, len) = (chord * f64::from(scale.max(1e-3)), len * f64::from(scale.max(1e-3)));
     let corner = 0.5 * (c - s);
     let mut t = match style {
-        GradientStyle::Linear => (along - corner) / chord + 0.5,
+        GradientStyle::Linear | GradientStyle::ShapeBurst => (along - corner) / chord + 0.5,
         GradientStyle::Reflected => ((along - corner) / (chord / 2.0)).abs(),
         GradientStyle::Radial => dx.hypot(dy) / (len / 2.0),
         GradientStyle::Diamond => (along.abs() + across.abs()) / (len / 2.0),
@@ -533,6 +544,12 @@ impl FillCoverage {
         let outside = far.first().copied().unwrap_or(0.0);
         let region = feather::path_area(&shape.path, sigma).intersect(&canvas);
         let (w, h) = (region.width() as usize, region.height() as usize);
+        // The plane spans the path's whole bounds, so a few distant contours can make it
+        // canvas-sized; with the blur's line buffers it is held at once. Same budget as the
+        // compositor's feathered vector masks (`photocraft-compose::masks::build_mask`).
+        if !fits_feather_budget(w, h) {
+            return FillCoverage::Dense(area.clone(), density);
+        }
         let mut values = Vec::new();
         if values.try_reserve_exact(w.saturating_mul(h)).is_err() {
             // Too large to blur: keep the edge hard rather than fail the render.
@@ -707,7 +724,8 @@ impl CompiledShape {
         let native_cmyk = format.mode == ColorMode::Cmyk
             && (self.fill.as_ref().is_some_and(|(_, paint)| matches!(paint, Paint::Cmyk(..)))
                 || self.stroke.as_ref().is_some_and(|(_, paint, _)| matches!(paint, Paint::Cmyk(..))));
-        render_bands(&mut s, area, &|band| {
+        let space = photocraft_color::convert::active_cmyk_space();
+        let render = |band| {
             if native_cmyk {
                 let mut cmyka = self.render_components(band, Paint::cmyka_at);
                 for pixel in &mut cmyka {
@@ -727,7 +745,9 @@ impl CompiledShape {
             }
             let alpha = format.alpha;
             band_tiles(band, &vals, ch, |px| if alpha { px[ch - 1] > 0.0 } else { px.iter().any(|v| *v != 0.0) })
-        });
+        };
+        // A band's RGB↔CMYK conversions run on workers that do not inherit the document profile.
+        render_bands(&mut s, area, &|band| photocraft_color::convert::with_cmyk_space(space.as_ref(), || render(band)));
         s
     }
 }

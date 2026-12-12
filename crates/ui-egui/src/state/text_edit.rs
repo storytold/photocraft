@@ -2,7 +2,16 @@
 
 use serde::{Deserialize, Serialize};
 
-/// A font choice for subsequent typing, invalidated by navigation or a document edit.
+/// Character runs copied (or cut) while editing type, kept beside the plain text on the system clipboard (#18251).
+#[derive(Clone, Debug, PartialEq)]
+pub struct StyledTextClipboard {
+    /// The plain characters that were copied, after the engine's line-break normalisation (`\n`).
+    pub text: String,
+    /// Contiguous character runs of `text`, each `(char_len, style)` in order.
+    pub runs: Vec<(usize, photocraft_doc::text::CharStyle)>,
+}
+
+/// Style choices for subsequent typing, invalidated by navigation or a document edit.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TypeInsertionStyle {
     /// The document the choice was made in.
@@ -15,8 +24,14 @@ pub struct TypeInsertionStyle {
     pub revision: u64,
     /// The caret the choice holds at, in characters.
     pub caret: usize,
-    /// The style the next typed characters take.
+    /// The style at the caret with pending choices applied.
     pub style: photocraft_doc::text::CharStyle,
+    /// Whether typing should set the size instead of inheriting it from the text.
+    #[serde(default)]
+    pub size_explicit: bool,
+    /// Whether typing should set the baseline shift instead of inheriting it from the text.
+    #[serde(default)]
+    pub baseline_shift_explicit: bool,
 }
 
 /// How the commit of a Type Mask combines with the selection that was already there when the mask
