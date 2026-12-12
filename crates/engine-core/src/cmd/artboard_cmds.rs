@@ -231,8 +231,38 @@ pub(crate) fn recorded_duplicate(s: &Session, mut p: Value) -> Value {
 /// Artboard tool draws or places (`layer.new.artboard` with `exactFit`).
 #[must_use = "pass the shift to `follow_shift`, or the Color Samplers and symmetry stay behind (#9302)"]
 pub(crate) fn fit_canvas_for_new_board(doc: &mut Document) -> (i32, i32) {
+    grow_canvas_by_steps(doc, &[])
+}
+
+/// After a move in a document with artboards, grow the canvas over the moved top-level pixel
+/// layers (pixel layers and smart objects outside every board), as the reference application's
+/// Auto-size Canvas does (#23473): a layer moved past an edge grows the canvas the way
+/// [`fit_canvas_for_new_board`] does for a board (800 x 600, a layer moved to 1100-1300 gives
+/// 1600 x 600), so it is not cut off at the old edge. Moving it back keeps the larger canvas.
+/// Layers inside a board are clipped by it and never grow the canvas; a document without
+/// artboards keeps its canvas.
+#[must_use = "pass the shift to `follow_shift`, or the Color Samplers and symmetry stay behind (#9302)"]
+pub(crate) fn fit_canvas_for_moved_layers(doc: &mut Document, ids: &[LayerId]) -> (i32, i32) {
+    if doc.artboards().is_empty() {
+        return (0, 0);
+    }
+    let canvas = doc.bounds();
+    let loose: Vec<Rect> = doc
+        .layers
+        .iter()
+        .filter(|l| ids.contains(&l.id) && !doc.is_background(l.id) && matches!(l.content, LayerContent::Raster(_) | LayerContent::Smart(_)))
+        .filter_map(crate::layer_multi_cmds::layer_bounds)
+        .collect();
+    if loose.iter().all(|r| canvas.contains_rect(r)) {
+        return (0, 0);
+    }
+    grow_canvas_by_steps(doc, &loose)
+}
+
+/// [`fit_canvas_for_new_board`]'s growth over every board and the `extra` rects.
+fn grow_canvas_by_steps(doc: &mut Document, extra: &[Rect]) -> (i32, i32) {
     let max = i64::from(crate::document_preset_cmds::MAX_DIMENSION);
-    let boards: Vec<Rect> = doc.artboards().iter().map(|b| b.2.rect).collect();
+    let boards: Vec<Rect> = doc.artboards().iter().map(|b| b.2.rect).chain(extra.iter().copied()).collect();
     // How far the canvas grows before and after its `len` on one axis, or `None` past the limit.
     let grow = |edges: &dyn Fn(&Rect) -> (i32, i32), len: u32| {
         let len = i64::from(len);
@@ -243,11 +273,11 @@ pub(crate) fn fit_canvas_for_new_board(doc: &mut Document) -> (i32, i32) {
         Some((i32::try_from(before).ok()?, total))
     };
     let (Some((sx, w)), Some((sy, h))) = (grow(&|r| (r.x0, r.x1), doc.size.width), grow(&|r| (r.y0, r.y1), doc.size.height)) else {
-        return fit_canvas(doc);
+        return fit_canvas_over(doc, extra);
     };
     // `translate_doc` checks before it moves anything, so a refusal leaves the document as is.
     if (sx, sy) != (0, 0) && crate::image_cmds::translate_doc(doc, "artboard", sx, sy).is_err() {
-        return fit_canvas(doc);
+        return fit_canvas_over(doc, extra);
     }
     let size = Size::new(w, h);
     if size != doc.size {
@@ -272,8 +302,14 @@ mod from_group_canvas_growth_tests;
 /// caller passes it on.
 #[must_use = "pass the shift to `follow_shift`, or the Color Samplers and symmetry stay behind (#9302)"]
 pub(crate) fn fit_canvas(doc: &mut Document) -> (i32, i32) {
+    fit_canvas_over(doc, &[])
+}
+
+/// [`fit_canvas`]'s exact growth over every board and the `extra` rects (moved loose layers,
+/// when growing by whole canvas steps would pass the largest canvas).
+fn fit_canvas_over(doc: &mut Document, extra: &[Rect]) -> (i32, i32) {
     let max = i64::from(crate::document_preset_cmds::MAX_DIMENSION);
-    let boards: Vec<Rect> = doc.artboards().iter().map(|b| b.2.rect).collect();
+    let boards: Vec<Rect> = doc.artboards().iter().map(|b| b.2.rect).chain(extra.iter().copied()).collect();
     // The canvas and every board, per axis (`lo` ≤ 0 is the canvas origin or a board past it).
     let span = |edges: &dyn Fn(&Rect) -> (i32, i32), len: u32| {
         boards.iter().map(edges).fold((0, i64::from(len)), |(lo, hi), (a, b)| (lo.min(i64::from(a)), hi.max(i64::from(b))))
@@ -1313,12 +1349,12 @@ fn rgb_copy(one: &Document) -> Result<Document> {
 /// `one` flattened over white as a JPEG, for a PDF page. A board past the compositor's render
 /// limit is refused before it is flattened (the flatten would be empty).
 fn jpeg_page(one: &Document, quality: Option<f64>, cmd: &str) -> Result<Vec<u8>> {
-    Ok(jpeg_page_masked(one, quality, false, false, cmd)?.0)
+    Ok(jpeg_page_masked(one, quality.into(), false, false, cmd)?.0)
 }
 
 /// [`jpeg_page`], or with `zip` the page's exact 8-bit RGB samples as a zlib stream (#13651), and,
 /// when `masked`, the page's [`soft_mask`] taken from the composite before it goes over white.
-fn jpeg_page_masked(one: &Document, quality: Option<f64>, zip: bool, masked: bool, cmd: &str) -> Result<(Vec<u8>, Option<Vec<u8>>)> {
+fn jpeg_page_masked(one: &Document, save: crate::file_cmds::SaveOpts, zip: bool, masked: bool, cmd: &str) -> Result<(Vec<u8>, Option<Vec<u8>>)> {
     crate::file_cmds::check_flattenable(one, cmd)?;
     let composite = photocraft_compose::flatten(one);
     let mask = if masked { soft_mask(&composite.px)? } else { None };
@@ -1336,7 +1372,7 @@ fn jpeg_page_masked(one: &Document, quality: Option<f64>, zip: bool, masked: boo
         return Ok((data, mask));
     }
     flat.layers.push(Layer::new("Background", LayerContent::Raster(surf)));
-    Ok((encode(&flat, "page.jpg", quality)?.0, mask))
+    Ok((encode(&flat, "page.jpg", save)?.0, mask))
 }
 
 /// A minimal PDF with one page per image: (width px, height px, dpi, JPEG bytes or a zlib
@@ -1491,7 +1527,9 @@ fn artboards_to_pdf(s: &mut Session, p: &Value) -> Result<Value> {
         None => stem(&path),
     };
     let path = if !per_artboard && path.is_empty() { join(&dir, &format!("{}.pdf", sanitize(&prefix))) } else { path };
-    let quality = f64_param(p, "quality").or(Some(10.0));
+    let quality = f64_param(p, "quality").or(Some(8.0));
+    // Quality 12 writes the colour at full resolution; every other quality keeps the codec's 2x2 (#13652).
+    let save = crate::file_cmds::SaveOpts { quality, jpeg_chroma_subsampling: quality.is_some_and(|q| q >= 12.0).then_some(false), ..Default::default() };
     let zip = match p.get("encoding") {
         None | Some(Value::Null) => false,
         Some(v) => match v.as_str() {
@@ -1517,7 +1555,7 @@ fn artboards_to_pdf(s: &mut Session, p: &Value) -> Result<Value> {
         // shows the board, so its visibility is read from the source.
         let visible = doc.layer(id).is_some_and(|l| l.visible);
         let masked = !background && visible && drop_white_fill(&mut one);
-        let (jpeg, mask) = jpeg_page_masked(&one, quality, zip, masked, cmd)?;
+        let (jpeg, mask) = jpeg_page_masked(&one, save, zip, masked, cmd)?;
         pages.push((one.size.width, one.size.height, doc.resolution_dpi, jpeg, mask));
         names.push(one.name);
     }
@@ -1648,7 +1686,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.export.artboardsToPdf",
             "Artboards to PDF…",
             &["File", "Export"],
-            r##"{"path":str? (.pdf; an explicit path wins for multiPage; with perArtboard supplies dir/prefix defaults),"mode":"multiPage|perArtboard"="multiPage" (Multi-Page Document: one file at "path", else "<dir>/<prefix>.pdf" with portable filename characters; Document Per Artboard: one single-page file per board, "<dir>/<prefix><artboard name>.pdf", spaces kept, characters a file name can't hold become "_", a name an earlier board already took, ignoring case, gets "-2", "-3"…),"dir":folder? (required nonempty when path omitted; else folder of path),"prefix":str=file name of "path" without ".pdf", else the document name,"content":"overlapping|artboard"="overlapping" (Include Overlapping Areas: a board's page also shows the visible boards above it where they overlap it; artboard: Artboard Content Only),"artboards":[id]?,"quality":0..12=10,"includeBackground":bool=true (false: a white board's fill is left out and the page gets a soft mask, so it is transparent where the board's layers have no pixels; an empty board, other fills and documents other than 8-bit RGB keep it),"reversePageOrder":bool=false (the default page order the other way round),"encoding":"jpeg|zip"="jpeg" (zip: lossless Flate pages, quality ignored)} → {path (multi-page), pages, files} (one raster page per board, bottom artboard of the Layers panel first)"##,
+            r##"{"path":str? (.pdf; an explicit path wins for multiPage; with perArtboard supplies dir/prefix defaults),"mode":"multiPage|perArtboard"="multiPage" (Multi-Page Document: one file at "path", else "<dir>/<prefix>.pdf" with portable filename characters; Document Per Artboard: one single-page file per board, "<dir>/<prefix><artboard name>.pdf", spaces kept, characters a file name can't hold become "_", a name an earlier board already took, ignoring case, gets "-2", "-3"…),"dir":folder? (required nonempty when path omitted; else folder of path),"prefix":str=file name of "path" without ".pdf", else the document name,"content":"overlapping|artboard"="overlapping" (Include Overlapping Areas: a board's page also shows the visible boards above it where they overlap it; artboard: Artboard Content Only),"artboards":[id]?,"quality":0..12=8 (quality 12 writes the colour without chroma subsampling),"includeBackground":bool=true (false: a white board's fill is left out and the page gets a soft mask, so it is transparent where the board's layers have no pixels; an empty board, other fills and documents other than 8-bit RGB keep it),"reversePageOrder":bool=false (the default page order the other way round),"encoding":"jpeg|zip"="jpeg" (zip: lossless Flate pages, quality ignored)} → {path (multi-page), pages, files} (one raster page per board, bottom artboard of the Layers panel first)"##,
             export_artboards,
             artboards_to_pdf
         ),
@@ -1721,6 +1759,9 @@ mod from_group_history_name_tests;
 #[path = "artboard_cmds/pdf_page_order_tests.rs"]
 mod pdf_page_order_tests;
 
+#[cfg(test)]
+#[path = "artboard_cmds/pdf_quality_tests.rs"]
+mod pdf_quality_tests;
 #[cfg(test)]
 #[path = "artboard_cmds/pdf_reverse_page_order_tests.rs"]
 mod pdf_reverse_page_order_tests;

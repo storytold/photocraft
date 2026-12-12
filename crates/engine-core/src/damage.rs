@@ -850,7 +850,7 @@ fn unbounded_fill(sh: &photocraft_doc::ShapeLayer) -> bool {
 
 /// Largest area [`shape_pixel_bounds`] renders to find a shape's extent; beyond it the path and
 /// stroke bounds stand in.
-const SHAPE_BOUNDS_MAX_PX: u64 = 64 << 20;
+pub const SHAPE_BOUNDS_MAX_PX: u64 = 64 << 20;
 
 /// Pixels [`shape_pixel_bounds`] renders at a time.
 const SHAPE_BOUNDS_BAND_PX: u64 = 1 << 20;
@@ -861,7 +861,7 @@ const SHAPE_BOUNDS_BAND_PX: u64 = 1 << 20;
 /// everything it can draw (its path, stroke and feather), unclipped, and measured from that. A fill
 /// that shows everywhere (an inverted path, or below 100 % density) has no extent of its own and
 /// keeps the canvas-clipped measure (`None`).
-pub(crate) fn shape_pixel_bounds(sh: &photocraft_doc::ShapeLayer, canvas: Rect, sample: SampleType) -> Option<Rect> {
+pub fn shape_pixel_bounds(sh: &photocraft_doc::ShapeLayer, canvas: Rect, sample: SampleType) -> Option<Rect> {
     if unbounded_fill(sh) {
         return None;
     }

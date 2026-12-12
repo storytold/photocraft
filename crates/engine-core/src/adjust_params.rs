@@ -460,7 +460,9 @@ fn color_of(cmd: &str, key: &str, v: &Value) -> Result<[f32; 3]> {
     match v {
         Value::String(s) => {
             let h = s.trim_start_matches('#');
-            let b = |i: usize| h.get(i..i + 2).and_then(|x| u8::from_str_radix(x, 16).ok()).map(|x| f32::from(x) / 255.0);
+            let b = |i: usize| {
+                h.get(i..i + 2).filter(|x| x.bytes().all(|c| c.is_ascii_hexdigit())).and_then(|x| u8::from_str_radix(x, 16).ok()).map(|x| f32::from(x) / 255.0)
+            };
             match (h.len(), b(0), b(2), b(4)) {
                 (6 | 8, Some(r), Some(g), Some(bb)) => Ok([r, g, bb]),
                 _ => Err(err()),
@@ -554,14 +556,18 @@ fn channel_mixer(r: &Reader<'_>, p: &Value, base: Option<&Adjustment>, mode: Col
     Ok(Adjustment::ChannelMixer { matrix, monochrome, cmyk: None })
 }
 
+pub(crate) fn hue_saturation_bounds(colorize: bool) -> (f32, f32) {
+    if colorize { (0.0, 360.0) } else { (-180.0, 180.0) }
+}
+
 fn hue_saturation(r: &Reader<'_>, base: Option<&Adjustment>) -> Result<Adjustment> {
     let (h, s, l, c, mut ranges) = match base {
         Some(Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges }) => (*hue, *saturation, *lightness, *colorize, ranges.clone()),
         _ => (0.0, 0.0, 0.0, false, HueRange::defaults()),
     };
     let colorize = r.boolean("colorize", c)?;
-    // Colorize hue is 0..360, a shift is -180..180.
-    let hue = if colorize { r.num("hue", h.rem_euclid(360.0), 0.0, 360.0)? } else { r.num("hue", h, -180.0, 180.0)? };
+    let (hue_min, hue_max) = hue_saturation_bounds(colorize);
+    let hue = r.num("hue", if colorize { h.rem_euclid(hue_max) } else { h }, hue_min, hue_max)?;
     // Turning Colorize on starts at 25% saturation unless one is given, like the dialog's
     // checkbox and Photoshop; an explicit 0 stays 0, which colorizes to grey (#2326).
     let s = if colorize && !c { s.max(25.0) } else { s };
