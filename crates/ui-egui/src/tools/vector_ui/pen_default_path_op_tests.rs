@@ -181,7 +181,7 @@ fn each_mode_keeps_the_operation_picked_in_the_other() {
     app.ui.tool_options.vector_mode = VectorMode::Path;
     assert_eq!(pen_path_op(&app.ui.tool_options), Some("combine"), "Path mode keeps its own pick");
     // Pick in Shape mode first: Path mode keeps what it had (the default Exclude).
-    app.ui.tool_options = ToolOptions::default();
+    *app.ui.tool_options = ToolOptions::default();
     app.ui.tool_options.vector_mode = VectorMode::Shape;
     crate::path_components::set_op(&mut app, "intersect").unwrap();
     assert_eq!(pen_path_op(&app.ui.tool_options), Some("intersect"), "Shape mode keeps its pick");
@@ -230,7 +230,7 @@ fn the_two_selection_tools_share_the_path_mode_operation() {
     }
     // And a pick on either selection tool shows on the Pen, each tool starting from fresh settings.
     for (tool, picked) in [(Tool::PathSelection, "subtract"), (Tool::DirectSelection, "combine")] {
-        app.ui.tool_options = ToolOptions::default();
+        *app.ui.tool_options = ToolOptions::default();
         app.ui.tool = tool;
         crate::path_components::set_op(&mut app, picked).unwrap();
         app.ui.tool_options.vector_mode = VectorMode::Path;
