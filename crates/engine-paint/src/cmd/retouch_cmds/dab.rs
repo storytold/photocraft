@@ -318,12 +318,13 @@ fn tone_range(p: &Value, cmd: &str) -> Result<ToneRange> {
 pub(super) enum DabTool {
     Tone { burn: bool, range: ToneRange, exposure: f32, protect: bool, single: bool },
     Sponge { saturate: bool, vibrance: bool, flow: f32, single: bool },
-    Focus { sharpen: bool, strength: f32, protect: bool, canvas: Rect },
+    Focus { sharpen: bool, strength: f32, protect: bool, canvas: Rect, mode: BlendMode },
     Smudge { strength: f32, finger: Option<[f32; 4]>, max_size: f32, mode: BlendMode },
 }
 
-/// `paint.smudge`'s `mode` (#12959): the options bar's seven Painting Modes, Normal when absent.
-fn smudge_mode(p: &Value, cmd: &str) -> Result<BlendMode> {
+/// `paint.blur`'s and `paint.smudge`'s `mode` (#12642, #12959): the options bar's seven Painting
+/// Modes, Normal when absent.
+fn painting_mode(p: &Value, cmd: &str) -> Result<BlendMode> {
     use BlendMode::{Color, Darken, Hue, Lighten, Luminosity, Normal, Saturation};
     let Some(v) = p.get("mode") else { return Ok(Normal) };
     let named = v.as_str().and_then(parse_blend).filter(|m| matches!(m, Normal | Darken | Lighten | Hue | Saturation | Color | Luminosity));
@@ -409,13 +410,15 @@ impl DabTool {
                     protect: flag(p, "protectDetail", true),
                     // Where Blur reads its neighbours; beyond it the edge pixel repeats (#12640).
                     canvas: s.active().map_or(Rect::EMPTY, |st| st.doc.bounds()),
+                    // Blur's Mode (#12642); Sharpen's Mode is its own item and stays Normal.
+                    mode: if sharpen { BlendMode::Normal } else { painting_mode(p, cmd)? },
                 };
                 (tool, if sharpen { "Sharpen Tool" } else { "Blur Tool" })
             }
             "paint.smudge" => {
                 let finger = flag(p, "fingerPainting", false).then_some(s.tools.foreground);
                 let strength = num(p, "strength", 50.0).clamp(1.0, 100.0) / 100.0;
-                (Self::Smudge { strength, finger, max_size: stroke.brush.size, mode: smudge_mode(p, cmd)? }, "Smudge Tool")
+                (Self::Smudge { strength, finger, max_size: stroke.brush.size, mode: painting_mode(p, cmd)? }, "Smudge Tool")
             }
             o => return Err(bad(o, "not a sequential-dab tool")),
         })
@@ -492,7 +495,7 @@ impl DabTool {
             Self::Sponge { saturate, vibrance, .. } => {
                 Box::new(move |work, fp| color_dab(&fmt, work, fp, |k| per_dab(k * 0.5, sp), |c, k| sponge(c, k, saturate, vibrance)))
             }
-            Self::Focus { sharpen: false, strength, canvas, .. } => blur_effect(&fmt, strength, canvas),
+            Self::Focus { sharpen: false, strength, canvas, mode, .. } => blur_effect(&fmt, strength, canvas, mode),
             Self::Focus { protect: false, strength, canvas, .. } => sharpen_effect(&fmt, strength, canvas),
             Self::Focus { sharpen, strength, protect, .. } => {
                 let a = alpha_index(&fmt);
@@ -552,13 +555,40 @@ impl DabTool {
     }
 }
 
+fn blur_mode_pixel(mode: BlendMode, d: [f32; 4], s: [f32; 4], k: f32, hdr: bool, eps: f32) -> [f32; 4] {
+    let (da, sa) = (d[3], s[3]);
+    let oa = da * (1.0 - k) + sa * k;
+    let cb = [d[0], d[1], d[2]];
+    let cs = [s[0], s[1], s[2]];
+    let blended =
+        if da > 0.0 { if hdr { photocraft_color::blend::blend_rgb_hdr(mode, cb, cs) } else { photocraft_color::blend::blend_rgb(mode, cb, cs) } } else { cs };
+    let b: [f32; 3] = std::array::from_fn(|i| blended[i] * da + cs[i] * (1.0 - da));
+    if b.iter().zip(cb).all(|(b, c)| (b - c).abs() <= eps) {
+        return [cb[0], cb[1], cb[2], oa];
+    }
+    let mut out = [0.0; 4];
+    if oa > 0.0 {
+        for i in 0..3 {
+            out[i] = (cb[i] * da * (1.0 - k) + b[i] * sa * k) / oa;
+        }
+    } else {
+        for i in 0..3 {
+            out[i] = cb[i] * (1.0 - k) + cs[i] * k;
+        }
+    }
+    out[3] = oa;
+    out
+}
+
 /// The Blur tool's dab (#12640): each pixel under the tip moves by `strength × tipAlpha` towards
 /// the 3x3 binomial blur of the working copy, read inside `canvas` with the edge pixel repeated
 /// beyond it. Every dab applies in full to the result of the one before, so a drag compounds the
 /// step (four dabs over each point at 25 % spacing) and a click at 50 % does half of 100 %.
-/// Only pixels inside the canvas change.
-fn blur_effect(fmt: &PixelFormat, strength: f32, canvas: Rect) -> DabEffect {
-    let a = alpha_index(fmt);
+/// Mode (#12642) combines the blurred colour with the pixel as a paint colour would; alpha blurs
+/// as in Normal. Only pixels inside the canvas change.
+fn blur_effect(fmt: &PixelFormat, strength: f32, canvas: Rect, mode: BlendMode) -> DabEffect {
+    let fmt = *fmt;
+    let a = alpha_index(&fmt);
     Box::new(move |work, fp| {
         let r = fp.rect.intersect(&work.rect).intersect(&canvas);
         let read = work.rect.intersect(&canvas);
@@ -587,15 +617,35 @@ fn blur_effect(fmt: &PixelFormat, strength: f32, canvas: Rect) -> DabEffect {
                 let o = ((y - r.y0) as usize * rw + (x - r.x0) as usize) * n;
                 let i = (x - wx0) as usize * n;
                 if let (Some(px), Some(b)) = (line.get_mut(i..i + n), out.get(o..o + n)) {
-                    match a {
-                        // Mixed premultiplied, so a partial step next to transparency doesn't
-                        // show the colour stored under transparent pixels.
-                        Some(a) => photocraft_paint::retouch::mix_premultiplied(px, b, a, k),
-                        None => {
-                            for (p, b) in px.iter_mut().zip(b) {
-                                *p += (b - *p) * k;
+                    if mode == BlendMode::Normal {
+                        match a {
+                            // Mixed premultiplied, so a partial step next to transparency doesn't
+                            // show the colour stored under transparent pixels.
+                            Some(a) => photocraft_paint::retouch::mix_premultiplied(px, b, a, k),
+                            None => {
+                                for (p, b) in px.iter_mut().zip(b) {
+                                    *p += (b - *p) * k;
+                                }
                             }
                         }
+                        continue;
+                    }
+                    let d = to_rgba(&fmt, px);
+                    let s = to_rgba(&fmt, b);
+                    let eps = if matches!(fmt.mode, ColorMode::Cmyk | ColorMode::Lab | ColorMode::Grayscale | ColorMode::Bitmap | ColorMode::Duotone) {
+                        1e-6
+                    } else {
+                        0.0
+                    };
+                    let c = blur_mode_pixel(mode, d, s, k, fmt.sample == SampleType::F32, eps);
+                    if c[..3] == d[..3] {
+                        if let Some(a) = a {
+                            px[a] = c[3];
+                        }
+                    } else {
+                        let mut enc = [0.0f32; 8];
+                        from_rgba_into(&fmt, c, &mut enc);
+                        px.copy_from_slice(&enc[..n]);
                     }
                 }
             }
@@ -1170,6 +1220,10 @@ mod burn_32bit_linear_tests;
 #[cfg(test)]
 #[path = "blur_dab_kernel_tests.rs"]
 mod blur_dab_kernel_tests;
+
+#[cfg(test)]
+#[path = "blur_mode_tests.rs"]
+mod blur_mode_tests;
 
 #[cfg(test)]
 #[path = "sharpen_dab_kernel_tests.rs"]

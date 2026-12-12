@@ -1265,6 +1265,8 @@ fn documents_filesystem_path_params(id: &str, params: &str) -> bool {
             | "path.clippingPath.set"
             | "path.rename"
             | "path.stroke"
+            // `"subpaths":[int]` indexes components of the document path (#13289).
+            | "path.fill"
             | "path.toShape"
             | "type.attachToPath"
             | "type.setPathPlacement"
