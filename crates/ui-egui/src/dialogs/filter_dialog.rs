@@ -792,6 +792,17 @@ fn fade_opening(app: &PhotocraftApp, command: &str, reset: &DialogFields) -> Fad
     }
 }
 
+/// Keeps the Opacity of a confirmed Fade for the next opening: its row is a custom one (#13811), which the framework's
+/// memory does not save, so it goes into the dialog's saved values beside the Mode it does (#13812).
+fn remember_fade_opacity(ctx: &egui::Context, fields: &DialogFields) {
+    use craft::ui::runtime::memory::{saved_value, set_saved_value};
+    let Some(opacity) = fields.number("opacity") else { return };
+    let key = SaveKey::named(super::params::memory_scope(super::fade_modes::COMMAND));
+    let mut saved = saved_value::<Option<DialogFields>>(ctx, &key).unwrap_or_default();
+    saved.set("opacity", opacity);
+    set_saved_value::<Option<DialogFields>>(ctx, &key, Some(saved));
+}
+
 /// What Fade's Reset remembers between the dialog's builds.
 #[derive(Default)]
 struct FadeResetState {
@@ -1064,6 +1075,14 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<Dial
     } else {
         dialog_title(command, spec.label)
     };
+    // Fade opens with the Opacity of the last confirmed one. Not in `reset`: Reset after a Mode change alone gives 100 %.
+    let mut fields = fields;
+    if command == super::fade_modes::COMMAND
+        && let Some(opacity) = MemoryStage::peek_saved::<Option<DialogFields>>(app.ctx(), &SaveKey::named(super::params::memory_scope(command)))
+            .and_then(|saved| saved.number("opacity"))
+    {
+        fields.set("opacity", opacity);
+    }
     let build = builder(app, command, title, params, reset, preview);
     let id = if command == SCALE_EFFECTS {
         // Its scale always opens at the schema default of 100 (#14994).
@@ -1734,6 +1753,9 @@ pub(super) fn finish(
             crate::canvas::strokes::set_eraser_mode(app, "brush");
         }
         result.remember(ctx);
+        if cmd == super::fade_modes::COMMAND {
+            remember_fade_opacity(ctx, &result.fields);
+        }
         // A step dialog of a playing action: the action continues after it.
         if let Some(token) = token {
             crate::actions::resume(app, token)?;

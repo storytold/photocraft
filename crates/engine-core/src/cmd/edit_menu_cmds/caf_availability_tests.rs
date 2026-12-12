@@ -13,10 +13,21 @@ fn session(new: Value) -> Session {
     let mut s = crate::session();
     s.execute("file.new", new).unwrap();
     s.execute("layer.new.layer", json!({"name": "Paint"})).unwrap();
-    for x in (0..48).step_by(8) {
-        s.execute("select.rect", json!({"x": x, "y": 0, "width": 4, "height": 32})).unwrap();
-        s.execute("edit.fill", json!({"color": "#3a6ea5"})).unwrap();
-    }
+    // Vertical stripes written directly: `edit.fill` belongs to another engine crate.
+    s.edit("stripes", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let mut px = vec![0.4f32; surf.channels()];
+        *px.last_mut().unwrap() = 1.0;
+        for x in (0..48).step_by(8) {
+            for dx in 0..4 {
+                for y in 0..32 {
+                    surf.write_pixel(x + dx, y, &px);
+                }
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
     s.execute("select.rect", json!({"x": 18, "y": 10, "width": 10, "height": 10})).unwrap();
     s
 }

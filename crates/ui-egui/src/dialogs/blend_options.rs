@@ -52,7 +52,10 @@ pub(crate) fn blend_mode(fields: &DialogFields, key: &str) -> BlendMode {
 /// blends Normal by its opacity and keeps the name.
 pub(crate) fn blending_rows(app: &PhotocraftApp, forced: Option<bool>, threshold: bool) -> Vec<Param> {
     let reader = craft::ui::runtime::env::Env::of_root(app.ctx()).units().reader(None);
-    let decimal = reader.decimal_separator();
+    // The app's own number format, not only the root env's: a dialog opened before the first frame reads the fallback
+    // env, which knows no region.
+    let decimal =
+        crate::i18n::framework_i18n().format().number_ungrouped(0.5, 1).chars().find(|c| !c.is_ascii_digit()).unwrap_or_else(|| reader.decimal_separator());
     let opacity_codec = craft::behavior::NumberCodec::new(reader, 0).parse_with(move |text| opacity_typed(text, decimal));
     let mut preserve = Param::new(PRESERVE, tl!("Preserve Transparency"), ParamKind::bool(forced.unwrap_or(false)));
     if forced.is_some() {

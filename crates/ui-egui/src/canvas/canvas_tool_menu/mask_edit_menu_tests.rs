@@ -43,10 +43,12 @@ fn a_type_mask_edit_has_no_type_layer_rows() {
     }
 }
 
+/// The Type tool's edit menu follows the measured order of #19575: the layer rows (Rasterize Type, Create Work Path,
+/// Convert to Shape, the orientation) live in the type layer menu, the edit menu keeps its Convert row and Warp Text.
 #[test]
-fn the_type_tools_edit_menu_keeps_them() {
+fn the_type_tools_edit_menu_keeps_its_own_rows() {
     let (_, shown) = edit_menu(Tool::Type);
-    for row in LAYER_ROWS {
+    for row in ["Select All", "Faux Bold", "Convert to Paragraph Text", "Warp Text…"] {
         assert!(shown.iter().any(|l| l == row), "the Type tool keeps {row}: {shown:?}");
     }
 }

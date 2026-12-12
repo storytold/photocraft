@@ -178,6 +178,8 @@ fn the_canvas_resolves_the_selection_against_the_properties_preview() {
         "midpoints": [0.5, 0.5],
     });
     app.gradient.panel = Some((layer, preview));
+    // The slot belongs to this document before a stop is put in it: a first pass over another binding drops it.
+    bind_document(app.session.active().map(|st| st.doc.id));
     set_shared_selection(layer, Some(StopRef::Color(2)));
     frame(&mut app);
     assert_eq!(shared_selection(layer), Some(StopRef::Color(2)), "the third stop of the preview stays selected on the canvas");

@@ -23,8 +23,9 @@ fn harness() -> H {
     h
 }
 
+/// Where the group titled `label` starts: its heading (the group around it carries the same name).
 fn y(h: &H, label: &str) -> f32 {
-    h.get_by_label(label).rect().min.y
+    h.get_by_role_and_label(Role::Heading, label).rect().min.y
 }
 
 fn selected(h: &H, label: &str) -> bool {

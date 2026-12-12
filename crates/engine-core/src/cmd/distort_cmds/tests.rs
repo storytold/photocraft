@@ -865,7 +865,17 @@ fn camera_raw_naming_its_layer_is_admitted_by_that_layers_mask() {
     let mut s = session(8);
     let plain = s.active().unwrap().active_layer.unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
-    s.execute("edit.fill", json!({"color": "#808080"})).unwrap();
+    // A flat grey over the whole layer: `edit.fill` belongs to another engine crate.
+    s.edit("fill", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        for y in 0..60 {
+            for x in 0..80 {
+                surf.write_pixel(x, y, &[0.5, 0.5, 0.5, 1.0]);
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
     s.execute("select.rect", json!({"x": 20, "y": 15, "width": 30, "height": 20})).unwrap();
     s.execute("layer.layerMask.revealSelection", json!({})).unwrap();
     let masked = s.active().unwrap().active_layer.unwrap();
@@ -989,7 +999,17 @@ fn liquify_and_camera_raw_add_a_smart_filter_when_the_filter_mask_is_named() {
         s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
         s.execute("filter.blur.gaussianBlur", json!({"radius": 3})).unwrap();
         // A black stroke down x = 30 gives the smart object a filter mask that isn't plain white.
-        s.execute("paint.stroke", json!({"points": [[30, 5], [30, 55]], "size": 8, "hardness": 1, "color": "#000000", "target": "filterMask"})).unwrap();
+        // (Written to the mask directly: `paint.stroke` belongs to another engine crate.)
+        let id = s.active().unwrap().active_layer.unwrap();
+        s.edit("setup", |doc, _| {
+            let mask = crate::smart_cmds::filter_mask_surface(doc, id)?;
+            let black = photocraft_raster::from_rgba(&mask.format(), [0.0, 0.0, 0.0, 1.0]);
+            let r = Rect::new(26, 5, 8, 50);
+            let data: Vec<f32> = (0..(r.width() * r.height()) as usize).flat_map(|_| black.iter().copied()).collect();
+            mask.write_region(r, &data);
+            crate::smart_cmds::refresh_after_filter_mask_edit(doc, id)
+        })
+        .unwrap();
         let canvas = s.active().unwrap().doc.bounds();
         let filter_mask = |s: &Session| smart(s).filter_mask.expect("a filter mask").surface.read_region(canvas);
         let before = filter_mask(&s);
