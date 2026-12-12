@@ -19,6 +19,7 @@ use craft::host::PickId;
 use craft::host::{PickKind, PickRequest, Picked};
 use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::DocId;
+use photocraft_engine::prefs::save_formats::SaveFormats;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -220,10 +221,24 @@ impl PhotocraftApp {
     /// (#1826, #1866). A caller's explicit directory is kept. The chosen folder is remembered for
     /// the document the dialog was asked for.
     pub(crate) fn pick_save(&mut self, suggested: &str, then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static) -> Result<Value, String> {
-        self.pick_save_in(suggested, false, None, then)
+        self.pick_save_in(suggested, false, None, Listed::All, then)
     }
 
-    /// Save a Copy filters the picker by the copied document's mode and depth.
+    /// [`Self::pick_save`] for File › Save As: with `listed`, only the types Edit › Customize Save
+    /// Dialog File Formats leaves enabled, in its order (#18241). A File › Save that has to ask for
+    /// a name passes false and keeps every type (not measured). With a customised list, a layered
+    /// document is not offered the types that can't keep its layers (measured on #18241).
+    pub(crate) fn pick_save_as(
+        &mut self,
+        suggested: &str,
+        listed: bool,
+        then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        self.pick_save_in(suggested, false, None, if listed { Listed::KeepingLayers } else { Listed::All }, then)
+    }
+
+    /// Save a Copy filters the picker by the copied document's mode and depth, then by Edit ›
+    /// Customize Save Dialog File Formats.
     pub(crate) fn pick_save_copy(
         &mut self,
         suggested: &str,
@@ -231,14 +246,14 @@ impl PhotocraftApp {
         depth: SampleType,
         then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
-        self.pick_save_in(suggested, false, SaveCopyFormats::for_document(mode, depth), then)
+        self.pick_save_in(suggested, false, SaveCopyFormats::for_document(mode, depth), Listed::Enabled, then)
     }
 
     /// [`Self::pick_save`] for the export flows (Export As, Quick Export, Save for Web, ...): starts in
     /// the folder [`export_start_dir`] picks (#10192), and once `then` has exported, remembers the
     /// chosen file's folder in `export.lastFolder`; a failed or cancelled export leaves it alone.
     pub(crate) fn pick_export(&mut self, suggested: &str, then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static) -> Result<Value, String> {
-        self.pick_save_in(suggested, true, None, then)
+        self.pick_save_in(suggested, true, None, Listed::All, then)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -274,6 +289,7 @@ impl PhotocraftApp {
         suggested: &str,
         export: bool,
         copy: Option<SaveCopyFormats>,
+        listed: Listed,
         then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
         let mut suggested = PathBuf::from(suggested);
@@ -292,7 +308,8 @@ impl PhotocraftApp {
                 suggested = dir.join(suggested);
             }
         }
-        let request = save_request(if export { "export" } else { "document" }, &suggested.to_string_lossy(), copy);
+        let formats = self.listed_formats(listed);
+        let request = save_request(if export { "export" } else { "document" }, &suggested.to_string_lossy(), copy, formats.as_ref());
         self.ask_file(request, move |app, picked| {
             let Some(path) = path_strings(&picked).into_iter().next() else { return Err(UNEXPECTED.into()) };
             // Some pickers accept a typed extension outside their filter list.
@@ -690,6 +707,41 @@ mod open_as_single_file_tests;
 #[cfg(test)]
 #[path = "file_dialog/place_title_tests.rs"]
 mod place_title_tests;
+
+/// Which save types a document save dialog offers (#18241).
+#[derive(Clone, Copy)]
+enum Listed {
+    /// Every type (Export, File › Save asking for a name, non-document saves).
+    All,
+    /// Only those Edit › Customize Save Dialog File Formats enables, in its order (Save a Copy).
+    Enabled,
+    /// [`Listed::Enabled`], and with a customised list a layered document drops the types that
+    /// can't keep its layers, as measured on #18241 (Save As). The default list keeps every type.
+    KeepingLayers,
+}
+
+impl PhotocraftApp {
+    /// The format list the save dialog for `listed` follows, if any.
+    fn listed_formats(&self, listed: Listed) -> Option<SaveFormats> {
+        let mut formats = match listed {
+            Listed::All => return None,
+            Listed::Enabled | Listed::KeepingLayers => self.session.prefs().save_formats.clone(),
+        };
+        if matches!(listed, Listed::KeepingLayers)
+            && formats != SaveFormats::default()
+            && let Some(st) = self.session.active()
+            && crate::services::plain_raster(&st.doc).is_none()
+        {
+            // TIFF keeps the layers too: a save to it is not a copy (`saves_copy`).
+            formats.enabled.retain(|id| id == "tif" || photocraft_engine::file_cmds::holds(&st.doc, id));
+        }
+        Some(formats)
+    }
+}
+
+#[cfg(test)]
+#[path = "file_dialog/save_formats_custom_list_tests.rs"]
+mod save_formats_custom_list_tests;
 
 #[cfg(test)]
 #[path = "file_dialog/scripts_browse_title_tests.rs"]
