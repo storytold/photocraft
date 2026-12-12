@@ -35,6 +35,27 @@ pub(super) fn resolve_path(s: &Session, name: Option<&str>) -> Result<Path> {
     d.doc.paths.iter().find(|p| p.name == n).map(|p| p.path.clone()).ok_or_else(|| EngineError::Other(format!("no path named \"{n}\"")))
 }
 
+/// `path` cut down to the subpaths `p["subpaths"]` lists (Path Selection's Fill Subpath… and Stroke Subpath…, #13289),
+/// in the path's order; the whole path without the key. An empty list, an index that is not a whole number or is past
+/// the path's last subpath is an error naming `cmd`.
+pub(super) fn chosen_subpaths(path: Path, p: &Value, cmd: &str) -> Result<Path> {
+    let Some(list) = p.get("subpaths").filter(|v| !v.is_null()) else { return Ok(path) };
+    let list = list.as_array().ok_or_else(|| bad(cmd, "`subpaths` must be a list of subpath indices"))?;
+    if list.is_empty() {
+        return Err(bad(cmd, "`subpaths` lists no subpath"));
+    }
+    let count = path.subpaths.len();
+    let mut keep = vec![false; count];
+    for v in list {
+        let i = v.as_u64().and_then(|i| usize::try_from(i).ok()).ok_or_else(|| bad(cmd, "`subpaths` must be a list of subpath indices"))?;
+        let slot = keep.get_mut(i).ok_or_else(|| bad(cmd, format!("subpath {i} is past the path's {count} subpaths")))?;
+        *slot = true;
+    }
+    let subpaths = path.subpaths.into_iter().zip(keep).filter_map(|(sp, k)| k.then_some(sp)).collect();
+    // The listed subpaths are filled or stroked as they are: the whole path's inversion would fill their complement.
+    Ok(Path { subpaths, inverted: false, ..path })
+}
+
 /// The path an edit targets, except a shape layer's (edit those with [`with_shape`], which
 /// re-renders them): `layer`'s vector mask when given, else the work path or a saved path.
 pub fn path_mut<'a>(doc: &'a mut Document, name: &str, layer: Option<LayerId>) -> Result<&'a mut Path> {
@@ -82,6 +103,10 @@ const TOOL_HISTORY_NAMES: [&str; 4] = ["Freeform Pen", "Line Tool", "Triangle To
 /// tool names above; any other `path.set` keeps the normal Work Path or Save Path label.
 pub const PEN_STEP_NAMES: [&str; 6] = ["New Work Path", "New Anchor Point", "Close Path", "New Path Component", "Pick-up Path", "Drag Anchor Point"];
 
+/// The step Path Selection's drag of a whole saved path or shape layer records (#13290), as the
+/// reference application names it. Only `path.set` and `shape.edit` accept it.
+pub const DRAG_PATHS: &str = "Drag Paths";
+
 /// Validate before editing so malformed automation input cannot change the document.
 pub(super) fn pen_history_name<'a>(p: &Value, cmd: &str, default: &'a str) -> Result<&'a str> {
     match p.get("historyName") {
@@ -103,7 +128,13 @@ pub(super) fn path_set(s: &mut Session, p: &Value) -> Result<Value> {
     let path = parse_path(p.get("path").ok_or_else(|| bad(CMD, "missing `path`"))?).map_err(|e| bad(CMD, e))?;
     let name = p.get("name").and_then(Value::as_str).map(str::to_string);
     let append = p.get("op").and_then(Value::as_str).map(|o| op_from(o).ok_or_else(|| bad(CMD, format!("unknown op `{o}`")))).transpose()?;
-    let label = pen_history_name(p, CMD, if is_work(name.as_deref()) { "Work Path" } else { "Save Path" })?;
+    let label = match p.get("historyName").and_then(Value::as_str) {
+        Some(DRAG_PATHS) => DRAG_PATHS,
+        _ => pen_history_name(p, CMD, if is_work(name.as_deref()) { "Work Path" } else { "Save Path" })?,
+    };
+    // Editing the path the painting symmetry is taken from moves the symmetry with it.
+    let source = if is_work(name.as_deref()) { "work".to_owned() } else { name.clone().unwrap_or_default() };
+    let follows = crate::symmetry_cmds::follows_path(s, &source);
     s.edit(label, |doc, _| {
         let merge = |old: Option<&Path>, new: Path| -> Result<Path> {
             let merged = match (old, append) {
@@ -129,12 +160,23 @@ pub(super) fn path_set(s: &mut Session, p: &Value) -> Result<Value> {
             match doc.paths.iter_mut().find(|q| q.name == n) {
                 Some(q) => {
                     q.path = merge(Some(&q.path), path)?;
+                    // A symmetry path edited into one that gives no symmetry is no longer the active one,
+                    // whether or not its symmetry is in force: it has none to give.
+                    if q.symmetry.as_ref().is_some_and(|sym| sym.active)
+                        && !crate::symmetry_cmds::gives_symmetry(q)
+                        && let Some(sym) = q.symmetry.as_mut()
+                    {
+                        sym.active = false;
+                    }
                 }
-                None => doc.paths.push(NamedPath { name: n, path: merge(None, path)?, psd_raw: None }),
+                None => doc.paths.push(NamedPath { name: n, path: merge(None, path)?, psd_raw: None, symmetry: None }),
             }
         }
         Ok(())
     })?;
+    if follows {
+        crate::symmetry_cmds::follow_path_edit(s, &source);
+    }
     let path = resolve_path(s, name.as_deref())?;
     Ok(json!({ "name": name.unwrap_or_else(|| "work".into()), "path": path_json(&path) }))
 }
@@ -457,6 +499,14 @@ pub(super) fn path_rename(s: &mut Session, p: &Value) -> Result<Value> {
     if is_work(Some(&to)) {
         return Err(bad(CMD, "`to` cannot name the work path"));
     }
+    // The painting symmetry taken from the path keeps it under its new name; a saved work path
+    // becomes the active symmetry path.
+    let source = if is_work(name.as_deref()) { "work".to_owned() } else { name.clone().unwrap_or_default() };
+    let follows = crate::symmetry_cmds::follows_path(s, &source);
+    // A path symmetry names its source path, and "layer" names the active layer's path instead.
+    if follows && to == "layer" && s.active().and_then(|st| st.symmetry.as_ref()).and_then(|sym| sym.path_source()).is_some() {
+        return Err(bad(CMD, "the path the painting symmetry is taken from cannot be named \"layer\""));
+    }
     s.edit(if is_work(name.as_deref()) { "Save Path" } else { "Rename Path" }, |doc, _| {
         if doc.paths.iter().any(|q| q.name == to) {
             return Err(EngineError::Other(format!("a path named \"{to}\" already exists")));
@@ -464,7 +514,11 @@ pub(super) fn path_rename(s: &mut Session, p: &Value) -> Result<Value> {
         if is_work(name.as_deref()) {
             // Photoshop: saving the work path turns it into a named path.
             let path = doc.work_path.take().ok_or_else(|| EngineError::Other("no work path".into()))?;
-            doc.paths.push(NamedPath { name: to.clone(), path, psd_raw: None });
+            let symmetry = follows.then(|| {
+                crate::symmetry_cmds::deactivate(doc);
+                photocraft_doc::PathSymmetry { preset: None, active: true }
+            });
+            doc.paths.push(NamedPath { name: to.clone(), path, psd_raw: None, symmetry });
             return Ok(());
         }
         let n = name.clone().unwrap_or_default();
@@ -477,6 +531,13 @@ pub(super) fn path_rename(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Ok(())
     })?;
+    if follows {
+        crate::symmetry_cmds::rename_source(s, &source, &to);
+    }
+    // The symmetry remembered for Last Used Symmetry follows the new name too.
+    if let Some(st) = s.active_mut() {
+        crate::symmetry_cmds::rename_last_used(st, &source, &to);
+    }
     Ok(json!({ "name": to }))
 }
 
@@ -547,7 +608,7 @@ pub(super) fn select_to_work_path(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
-    let path = resolve_path(s, p.get("name").and_then(Value::as_str))?;
+    let path = chosen_subpaths(resolve_path(s, p.get("name").and_then(Value::as_str))?, p, "path.fill")?;
     let fg = s.tools.foreground;
     let c = p.get("color").and_then(color).unwrap_or(Color::rgba(fg[0], fg[1], fg[2], fg[3]));
     let rgb = c.to_rgb();
@@ -560,7 +621,7 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit("Fill Path", |doc, _| {
         let area = doc.bounds();
         let r = vector::fill_rasterizer(&path, vector::DEFAULT_TOLERANCE);
-        // The feather reaches 3σ = 3 × radius (σ = radius, as in Photoshop), plus a pixel.
+        // Allow for the feather kernel and a pixel of antialiasing.
         let feather_pad = (feather.ceil() as i32).saturating_mul(3).saturating_add(1);
         let area = r.pixel_bounds().map_or(area, |b| b.inflate(feather_pad).intersect(&area));
         if area.is_empty() {
@@ -571,7 +632,7 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
             cov.iter_mut().for_each(|v| *v = if *v >= 0.5 { 1.0 } else { 0.0 });
         }
         if feather > 0.0 {
-            cov = sel::feather(&cov, area.width() as usize, area.height() as usize, feather);
+            cov = photocraft_algo::paint::feather_coverage(&cov, area.width() as usize, area.height() as usize, feather);
         }
         // An active selection limits the fill, soft edges included, as every other fill does (#2387).
         if let Some(selection) = doc.selection.as_ref() {
@@ -676,7 +737,7 @@ fn stroke_points(pts: &[(f64, f64)], closed: bool, simulate: bool) -> Vec<photoc
 /// history step. Only `path.stroke` itself is journalled, so a recorded action replays it once.
 fn stroke_with_command(s: &mut Session, p: &Value, cmd: &str, lines: &[vector::Polyline], simulate: bool) -> Result<Value> {
     let mut params = p.as_object().cloned().unwrap_or_default();
-    for k in ["name", "tool", "simulatePressure", "coalesce"] {
+    for k in ["name", "subpaths", "tool", "simulatePressure", "coalesce"] {
         params.remove(k);
     }
     let journal = s.journal.len();
@@ -702,7 +763,7 @@ fn stroke_with_command(s: &mut Session, p: &Value, cmd: &str, lines: &[vector::P
 }
 
 pub(super) fn path_stroke(s: &mut Session, p: &Value) -> Result<Value> {
-    let path = resolve_path(s, p.get("name").and_then(Value::as_str))?;
+    let path = chosen_subpaths(resolve_path(s, p.get("name").and_then(Value::as_str))?, p, "path.stroke")?;
     let tool = p.get("tool").and_then(Value::as_str).unwrap_or("brush");
     let simulate = match p.get("simulatePressure") {
         None | Some(Value::Null) => false,

@@ -224,6 +224,25 @@ fn create_gives_the_new_document_the_picked_pixel_aspect() {
     assert_eq!(h.state().ui.view.pixel_aspect, SQUARE_PIXELS);
 }
 
+/// #14040: on the installed dialog, the Art & Illustration grids keep their pixels and take the Print Resolution
+/// preference, while a print card there keeps its inches at that resolution.
+#[test]
+fn a_pixel_grid_creates_its_pixels_at_the_print_resolution() {
+    let mut app = app();
+    app.session.edit_prefs(|prefs| prefs.units_and_rulers.print_resolution = 200.0);
+    let mut h = harness(app);
+    for (card, size) in [("1000 pixel grid", (1000, 1000)), ("Postcard", (800, 1200))] {
+        let id = open(&mut h);
+        h.get_by_label("Art & Illustration").click();
+        h.run_steps(3);
+        h.get_by_label_contains(card).click();
+        h.run_steps(3);
+        assert!(press_create(&mut h, id), "{card}: Create is enabled");
+        let doc = &h.state().session.active().expect("a document was created").doc;
+        assert_eq!(((doc.size.width, doc.size.height), doc.resolution_dpi), (size, 200.0), "{card}");
+    }
+}
+
 /// #14032: Don't Color Manage, picked under Color Profile, stays picked across a colour mode change, and Create makes
 /// an untagged document of that mode with `file.new`'s `profile: "none"`.
 #[test]
