@@ -389,6 +389,15 @@ impl PhotocraftApp {
                     | "select.object"
                     | "select.loadSelection"
                     | "select.loadLuminosity"
+                    | "channel.load.slot3"
+                    | "channel.load.slot4"
+                    | "channel.load.slot5"
+                    | "channel.load.slot6"
+                    | "channel.load.slot7"
+                    | "channel.load.slot8"
+                    | "channel.load.slot9"
+                    | "channel.load.slot10"
+                    | "channel.load.slot11"
                     | "path.toSelection"
                     | "path.addToSelection"
                     | "path.subtractFromSelection"
@@ -397,6 +406,10 @@ impl PhotocraftApp {
             && self.session.active().is_some_and(|st| st.doc.selection.is_some())
         {
             self.ui.view.extras = true;
+        }
+        // A legacy ⌥⌘ channel key that loaded nothing more than half selected warns (#18436); as a job, `jobs_ui` does.
+        if let Ok(result) = result {
+            crate::shortcut_dispatch::warn_weak_channel_load(self, id, result);
         }
         self.select_attached_type_path(id, result);
         if result.is_ok() && id == "select.toWorkPath" {
@@ -603,6 +616,8 @@ fn without_wrapper(before: &str) -> &str {
     before.strip_suffix("` is not available right now: ").and_then(|head| head.rfind("command `")).and_then(|at| before.get(..at)).unwrap_or(before)
 }
 
+const COLOR_BALANCE_BITMAP_ALERT: &str = "The command \"Color Balance\" is not currently available.";
+
 /// The engine refusal in `error` that the status bar shows in the interface language: Brightness/
 /// Contrast's hidden and empty layer alerts (#14359), Global Light's Background-only reason (#14681), a
 /// filter greyed on a locked layer, Content-Aware Fill's output into a locked layer (#20560), an edit
@@ -629,6 +644,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
         CAF_LOCKED_GROUP,
         GROUP_LOCKED,
         SMART_CONTENTS_OPEN,
+        COLOR_BALANCE_BITMAP_ALERT,
     ]
     .into_iter()
     .find_map(|reason| {
@@ -639,6 +655,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
             CAF_LOCKED_OUTPUT => tl!("the layer is locked, so Content-Aware Fill cannot fill it"),
             CAF_LOCKED_GROUP => tl!("the layer's group is locked, so Content-Aware Fill cannot add a layer to it"),
             GROUP_LOCKED => tl!("Could not complete your request because its group is locked"),
+            COLOR_BALANCE_BITMAP_ALERT => tl!("The command \"Color Balance\" is not currently available."),
             SMART_CONTENTS_OPEN => {
                 tl!("a smart object's contents are open for editing; close the contents document (save it first to keep its edits) before converting it")
             }
@@ -646,6 +663,25 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
         };
         Some(format!("{}{text}", without_wrapper(before)))
     })
+}
+
+#[cfg(test)]
+mod color_balance_bitmap_alert_tests {
+    use super::*;
+
+    #[test]
+    fn bitmap_color_balance_shows_the_translated_alert_without_the_command_wrapper() {
+        let mut session = photocraft_engine::Session::new();
+        session.execute("file.new", json!({"width": 16, "height": 16, "mode": "grayscale", "background": "white"})).unwrap();
+        session.execute("image.mode.bitmap", json!({"method": "threshold"})).unwrap();
+        let mut app = PhotocraftApp::new(session, crate::Services::default());
+        let catalog: &'static str = format!("\t{COLOR_BALANCE_BITMAP_ALERT}\tCommande Balance des couleurs indisponible\n").leak();
+        let language = crate::i18n::fixture_lang("fr", catalog);
+        let error = crate::i18n::with_language(language, || app.run("image.adjustments.colorBalance", json!({"midtones": [8, 0, 0]}))).unwrap_err();
+
+        assert!(error.ends_with(COLOR_BALANCE_BITMAP_ALERT));
+        assert_eq!(app.ui.status, "Commande Balance des couleurs indisponible");
+    }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

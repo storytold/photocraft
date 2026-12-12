@@ -9,7 +9,8 @@
 //! Quick Mask) to straight RGBA, so every colour model and bit depth is handled, and blend the
 //! result through the selection like the other Image › Adjustments commands.
 
-use photocraft_algo::tone::{self, HdrToning, MatchColor, ShadowsHighlights};
+use photocraft_algo::hdr::ToneMethod;
+use photocraft_algo::tone::{self, HdrCurvePoint, HdrToning, MatchColor, ShadowsHighlights};
 use photocraft_doc::adjust::{LutFormat, LutSource};
 use photocraft_doc::{Adjustment, Document, Layer, LayerContent, Rect};
 use photocraft_raster::{Surface, to_rgba};
@@ -913,10 +914,18 @@ fn match_color(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn hdr_toning(s: &mut Session, p: &Value) -> Result<Value> {
     let d = HdrToning::default();
-    let curve: Vec<(f32, f32)> = p
+    // HDR Toning's separate 0–255 curve parameter retains its existing straight-line interpolation.
+    let curve = p
         .get("curve")
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(|v| Some((v.get(0)?.as_f64()? as f32 / 255.0, v.get(1)?.as_f64()? as f32 / 255.0))).collect())
+        .map(|points| {
+            points
+                .iter()
+                .filter_map(|point| {
+                    Some(HdrCurvePoint { input: point.get(0)?.as_f64()? as f32 / 255.0, output: point.get(1)?.as_f64()? as f32 / 255.0, corner: true })
+                })
+                .collect()
+        })
         .unwrap_or_default();
     let h = HdrToning {
         radius: num(p, "radius", d.radius).clamp(1.0, 500.0),
@@ -930,12 +939,29 @@ fn hdr_toning(s: &mut Session, p: &Value) -> Result<Value> {
         saturation: num(p, "saturation", d.saturation).clamp(-100.0, 100.0),
         curve,
     };
+    // The Method menu (#14725): Local Adaptation uses every control above, Exposure and Gamma
+    // only those two, the other two none.
+    let method = match given(p, "method") {
+        None => ToneMethod::LocalAdaptation(h),
+        Some(v) => match v.as_str() {
+            Some("localAdaptation") => ToneMethod::LocalAdaptation(h),
+            Some("exposureGamma") => ToneMethod::ExposureGamma { exposure: h.exposure, gamma: h.gamma },
+            Some("highlightCompression") => ToneMethod::HighlightCompression,
+            Some("equalizeHistogram") => ToneMethod::EqualizeHistogram,
+            _ => {
+                return Err(bad(
+                    "image.adjustments.hdrToning",
+                    format!("method must be one of exposureGamma, highlightCompression, equalizeHistogram, localAdaptation (got {v})"),
+                ));
+            }
+        },
+    };
     // Like Photoshop, HDR Toning flattens the image first (one history step).
     s.edit("HDR Toning", |doc, active| {
         let buf = photocraft_compose::flatten(doc).over_background([1.0, 1.0, 1.0]);
         let (w, hgt) = (buf.rect.width() as usize, buf.rect.height() as usize);
         let mut px = buf.into_px();
-        tone::hdr_toning(&mut px, w, hgt, &h);
+        photocraft_algo::hdr::tone_document(&mut px, w, hgt, &method);
         let fmt = doc.pixel_format();
         let data: Vec<f32> = px.iter().flat_map(|q| photocraft_raster::from_rgba(&fmt, *q)).collect();
         let mut bg = Layer::raster("Background", fmt);
@@ -991,7 +1017,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.adjustments.hdrToning",
             "HDR Toning…",
             ["Image", "Adjustments"],
-            r##"{"radius":1..500=7.68,"strength":0.1..4=0.5296,"gamma":0.01..9.99=1,"exposure":-5..5=0,"detail":-100..300=30,"shadow":-100..100=0,"highlight":-100..100=0,"vibrance":-100..100=0,"saturation":-100..100=20,"curve":[[in,out],…] 0..255} (flattens the image)"##,
+            r##"{"method":"exposureGamma|highlightCompression|equalizeHistogram|localAdaptation"="localAdaptation","radius":1..500=7.68,"strength":0.1..4=0.5296,"gamma":0.01..9.99=1,"exposure":-5..5=0,"detail":-100..300=30,"shadow":-100..100=0,"highlight":-100..100=0,"vibrance":-100..100=0,"saturation":-100..100=20,"curve":[[in,out],…] 0..255} (flattens the image; exposureGamma uses only exposure and gamma, highlightCompression and equalizeHistogram no options)"##,
             hdr_toning_enabled,
             hdr_toning
         ),
@@ -1157,6 +1183,9 @@ mod color_lookup_defaults_tests;
 
 #[cfg(test)]
 mod hdr_toning_defaults_tests;
+
+#[cfg(test)]
+mod hdr_toning_methods_tests;
 
 #[cfg(test)]
 #[path = "color_lookup_layer_order_tests.rs"]

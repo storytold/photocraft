@@ -543,15 +543,23 @@ pub(super) fn shortcut_color_count(doc: &Document) -> usize {
     if count > 1 { count } else { 0 }
 }
 
+/// The channel slot `slot` reaches in `doc`: 2 the composite, 3… the colour channels then the alpha channels, as
+/// the default keys ⌘2, ⌘3… number them. `None` past the last channel.
+pub(super) fn slot_target(doc: &Document, slot: usize) -> Option<ChannelTarget> {
+    let shown_colors = shortcut_color_count(doc);
+    match slot.checked_sub(3) {
+        _ if slot == 2 => Some(ChannelTarget::Composite),
+        Some(n) if n < shown_colors => Some(ChannelTarget::Color(n)),
+        Some(n) if n - shown_colors < doc.channels.len() => Some(ChannelTarget::Alpha(n - shown_colors)),
+        _ => None,
+    }
+}
+
 /// ⌘2 composite, ⌘3… colour channels then alpha channels (Photoshop CC defaults).
 pub(super) fn target_slot(s: &mut Session, slot: usize) -> Result<Value> {
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-    let shown_colors = shortcut_color_count(doc);
-    let t = match slot {
-        2 => ChannelTarget::Composite,
-        n if n - 3 < shown_colors => ChannelTarget::Color(n - 3),
-        n if n - 3 - shown_colors < doc.channels.len() => ChannelTarget::Alpha(n - 3 - shown_colors),
-        _ => return Err(EngineError::Other(format!("no channel for {SLOT_KEY}{slot}"))),
+    let Some(t) = slot_target(doc, slot) else {
+        return Err(EngineError::Other(format!("no channel for {SLOT_KEY}{slot}")));
     };
     target(s, t);
     Ok(list(s))
