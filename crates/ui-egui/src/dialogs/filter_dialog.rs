@@ -468,6 +468,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
     if command == super::auto_align_ui::COMMAND {
         list = super::auto_align_ui::params(app);
     }
+    // Color Settings: the reference dialog's four groups with its captions and profile names (#14227).
+    if command == color_settings_presets::COMMAND {
+        list = super::color_settings_dialog::rows(app);
+    }
     if command == "edit.defineCustomShape" {
         list.insert(0, custom_shape_preview_row(app, None));
     }
@@ -864,7 +868,14 @@ fn usable_working_rgb(app: &PhotocraftApp, id: DialogId, path: &str) -> bool {
 /// How `command`'s dialog lays out: Edit › Fade has its buttons in a column right of its rows, OK above Cancel and the
 /// Preview box under them, as in the reference application (#13815); every other dialog stacks its rows over the buttons.
 fn layout_of(command: &str) -> ParamLayout {
-    if command == super::fade_modes::COMMAND { ParamLayout::Below } else { ParamLayout::Stacked }
+    if command == super::fade_modes::COMMAND {
+        ParamLayout::Below
+    } else if command == color_settings_presets::COMMAND {
+        // Color Settings' option groups as groups, captions before their controls (#14227).
+        ParamLayout::Document
+    } else {
+        ParamLayout::Stacked
+    }
 }
 
 /// Color Settings with the RGB, CMYK and Gray policies all Off: "Ask When Pasting" and "Missing Profiles" are greyed,

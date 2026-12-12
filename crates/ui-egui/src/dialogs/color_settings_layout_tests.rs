@@ -335,3 +335,17 @@ fn the_policy_caption_translates_as_one_string() {
         }
     });
 }
+
+/// The Monitor Profile menu keeps listing the display profiles installed in the system after its
+/// built-ins, by description, as the parsed row did (#6323); the working spaces list theirs too.
+#[test]
+fn the_monitor_and_working_menus_list_installed_profiles_by_description() {
+    use craft::cms::{ColorSpace, ProfileClass};
+    let p = |path: &str, class, color_space| InstalledProfile { path: path.into(), description: path.to_uppercase(), class, color_space };
+    let installed = [p("monitor.icc", ProfileClass::Display, ColorSpace::Rgb), p("gracol.icc", ProfileClass::Output, ColorSpace::Cmyk)];
+    let listed = |options: Vec<(String, Label)>| options.into_iter().map(|(id, label)| (id, label.as_str().to_owned())).collect::<Vec<_>>();
+    let monitor = listed(monitor_options(&installed));
+    assert!(monitor.contains(&("monitor.icc".to_owned(), "MONITOR.ICC".to_owned())), "{monitor:?}");
+    assert!(!monitor.iter().any(|(id, _)| id == "gracol.icc"), "a CMYK profile is no monitor profile");
+    assert!(listed(profile_options(&WORKING_CMYK, "workingCmyk", &installed)).contains(&("gracol.icc".to_owned(), "GRACOL.ICC".to_owned())));
+}
