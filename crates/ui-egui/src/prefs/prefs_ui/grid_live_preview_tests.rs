@@ -31,17 +31,19 @@ fn shapes<'a>(h: &'a Harness<'static, Box<PhotocraftApp>>) -> impl Iterator<Item
     out.into_iter()
 }
 
+/// The marks drawn in `rgb`: a stroked shape is one, a mesh one per quad in that colour (the pixel grid draws all its
+/// lines as one mesh, a quad per line).
 fn marks(h: &Harness<'static, Box<PhotocraftApp>>, rgb: [u8; 3]) -> usize {
     let [r, g, b] = rgb;
     let color = Color32::from_rgb(r, g, b);
     shapes(h)
-        .filter(|shape| match shape {
-            Shape::LineSegment { stroke, .. } => stroke.color == color,
-            Shape::Path(path) => path.stroke.color == egui::epaint::ColorMode::Solid(color),
-            Shape::Mesh(mesh) => mesh.vertices.iter().any(|v| v.color == color),
-            _ => false,
+        .map(|shape| match shape {
+            Shape::LineSegment { stroke, .. } => usize::from(stroke.color == color),
+            Shape::Path(path) => usize::from(path.stroke.color == egui::epaint::ColorMode::Solid(color)),
+            Shape::Mesh(mesh) => mesh.vertices.iter().filter(|v| v.color == color).count().div_ceil(4),
+            _ => 0,
         })
-        .count()
+        .sum()
 }
 
 fn badge(h: &Harness<'static, Box<PhotocraftApp>>, number: &str) -> bool {

@@ -7,6 +7,9 @@ use crate::state::Tool;
 
 type AppHarness = egui_kittest::Harness<'static, Box<PhotocraftApp>>;
 
+#[path = "grid_styles_tests.rs"]
+mod grid_styles_tests;
+
 /// The real canvas on a `size` document at 100 %, rulers on, snapping off, with `tool`.
 fn canvas_harness(size: [u32; 2], tool: Tool) -> AppHarness {
     harness_with_passes(size, tool, false)

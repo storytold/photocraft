@@ -38,6 +38,29 @@ fn pref_rgb(s: &str, fallback: [u8; 3]) -> [u8; 3] {
     photocraft_engine::prefs::parse_hex(s).map_or(fallback, |c| [c[0], c[1], c[2]])
 }
 
+/// The framework's line for the grid's Guides, Grid & Slices style, one device pixel wide in an upright view: Lines
+/// draws solid majors and pixel-dotted subdivisions, Dashed Lines every line one pixel on and one off, and Dots one
+/// pixel where a major line crosses any other line.
+fn grid_line(style: LineStyle) -> GridLine {
+    match style {
+        LineStyle::Lines => GridLine::SolidWithPixelDashes,
+        LineStyle::Dashed => GridLine::PixelDashes,
+        LineStyle::Dots => GridLine::PixelCrossings,
+    }
+}
+
+/// The subdivision colour of a grid drawn in `rgb`: a lighter tint, `rgb` taken 52 % of the way to white (the
+/// reference draws subdivisions of a (130,130,130) grid in (195,195,195)).
+fn grid_minor_rgb(rgb: [u8; 3]) -> [u8; 3] {
+    rgb.map(|c| c + u8::try_from((u16::from(255 - c) * 13 + 12) / 25).unwrap_or(0))
+}
+
+/// The colour of the grid line along the canvas's top row and left column: `rgb` darkened to 86/130 (the reference
+/// draws that edge of a (130,130,130) grid in (86,86,86)).
+fn grid_edge_rgb(rgb: [u8; 3]) -> [u8; 3] {
+    rgb.map(|c| u8::try_from((u16::from(c) * 86 + 65) / 130).unwrap_or(c))
+}
+
 /// The framework's line for a Guides, Grid & Slices line style.
 fn guide_line(style: LineStyle) -> GuideLine {
     match style {
@@ -131,14 +154,17 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
         let preview = crate::prefs_ui::overlay_preview(app);
         let grid = preview.as_ref().unwrap_or(&g);
         let major = grid_major_px(grid, f64::from(doc.resolution_dpi.max(1.0)), [w, h], ppi);
-        let [r, gr, b] = pref_rgb(&grid.grid_color, [140, 140, 140]);
+        let rgb = pref_rgb(&grid.grid_color, [140, 140, 140]);
+        let color = |[r, g, b]: [u8; 3]| DataColor::new(Color32::from_rgb(r, g, b));
         CanvasGrid::new("Grid")
             .spacing(Vec2::new(major[0], major[1]))
             .subdivisions(grid.subdivisions.max(1))
             .origin(zero)
             .bounds(page)
-            .color(DataColor::new(Color32::from_rgb(r, gr, b)))
-            .line(GridLine::from(guide_line(grid.grid_style)))
+            .color(color(rgb))
+            .minor_color(color(grid_minor_rgb(rgb)))
+            .leading_edge_color(color(grid_edge_rgb(rgb)))
+            .line(grid_line(grid.grid_style))
             .show_at(ui, content);
     }
 
