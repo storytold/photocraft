@@ -766,6 +766,8 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
     // The frame list grows only for the frames handed out here, never for a frame number an
     // object the file kept names past its list.
     let mut frames_needed = 0usize;
+    // Whether every layer has an entry in the older Photoshop's list (#23443): see below.
+    let mut all_in_td = true;
     for (index, layer) in objects {
         if !(0..=MAX_TEXT_INDEX).contains(index) {
             continue;
@@ -773,6 +775,7 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
         let text = format!("{}\r", layer.text.replace('\n', "\r"));
         let modes = txt2_mode_runs(layer);
         let at = *index as usize;
+        all_in_td &= td.as_ref().is_some_and(|entries| entries.get(at).is_some());
         // The older Photoshop's copy of this object (#6971), refitted like the numbered one
         // below. The entry's own text is the check, so a file a previous save left with a stale
         // copy beside a current `/1 /1` object is repaired here too.
@@ -949,9 +952,16 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
             _ => {}
         }
     }
-    match outer.get_mut("1") {
-        Some(objs @ E::Dict(_)) => objs.set("1", E::Array(slots)),
-        _ => outer.set("1", E::Dict(vec![("1".into(), E::Array(slots))])),
+    // A file's block that holds only the older Photoshop's objects (no numbered `/1 /1`) gets no
+    // numbered list while those objects still say everything about every layer (text, style and
+    // auto-kern mode): an unedited save then writes the block back byte for byte (#23443). An
+    // edit, or a layer with no older entry, still gets the numbered objects it always got.
+    let older_only = !native && prev.as_ref().is_some_and(|p| p.path(&["1", "1"]).is_none()) && td.is_some() && all_in_td && !td_changed;
+    if !older_only {
+        match outer.get_mut("1") {
+            Some(objs @ E::Dict(_)) => objs.set("1", E::Array(slots)),
+            _ => outer.set("1", E::Dict(vec![("1".into(), E::Array(slots))])),
+        }
     }
     // The older Photoshop's objects, whatever the loop fixed in them (an untouched list is left
     // exactly as the file has it, so the byte-for-byte return below still holds).

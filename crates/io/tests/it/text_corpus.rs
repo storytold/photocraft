@@ -148,6 +148,26 @@ fn corpus_photoshop_txt2_survives_an_unedited_save() {
     println!("Txt2 kept byte-for-byte in {checked} Photoshop type files");
 }
 
+/// #23443: psd-tools' `text.psd` and `pen-text.psd` hold only the older Photoshop's objects
+/// (`/DocumentObjects /TextObjects`, no numbered `/1 /1`). An unedited save writes their `Txt2`
+/// back byte for byte, without a numbered stub per type layer.
+#[cfg(feature = "corpus")]
+#[test]
+fn corpus_photoshop_era_txt2_survives_an_unedited_save() {
+    let txt2 = |doc: &photocraft_doc::Document| doc.metadata.psd_global_blocks.iter().find(|b| &b.1 == b"Txt2").map(|b| b.2.clone());
+    for name in ["text.psd", "pen-text.psd"] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/psd-tools").join(name);
+        assert!(path.is_file(), "{} is missing: run `cargo xtask corpus --all`", path.display());
+        let doc = photocraft_io::import(name, &std::fs::read(&path).unwrap()).unwrap().document;
+        let before = txt2(&doc).unwrap_or_else(|| panic!("{name} has a Txt2 block"));
+        let parsed = photocraft_text::psd::parse_txt2(&before).expect("the file's Txt2 parses");
+        assert!(parsed.path(&["1", "1"]).is_none(), "{name}: the file has no numbered objects");
+        let out = photocraft_io::export(&doc, name, &Default::default()).unwrap().bytes;
+        let back = photocraft_io::import(name, &out).unwrap().document;
+        assert!(txt2(&back) == Some(before), "{name}: Txt2 changed on an unedited save");
+    }
+}
+
 /// #7962: Photoshop's type on a path (`Txt2` frames, EngineData calls it a text box) opens on its
 /// path, at the anchors the generator gave Photoshop; the circle re-renders where Photoshop drew
 /// it; and a save after an edit (new text, a moved path) reopens on the layer's path.
