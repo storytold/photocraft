@@ -482,3 +482,7 @@ mod find_replace_history_tests;
 #[cfg(test)]
 #[path = "edit_menu_cmds/find_replace_document_tests.rs"]
 mod find_replace_document_tests;
+
+#[cfg(test)]
+#[path = "edit_menu_cmds/caf_availability_tests.rs"]
+mod caf_availability_tests;
