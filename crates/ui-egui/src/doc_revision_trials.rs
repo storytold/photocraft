@@ -174,3 +174,28 @@ fn idle_frames_walk_no_document() {
     assert_eq!(photocraft_doc::walks() - walks, 0, "after an edit, idle frames walk nothing again");
     assert_eq!(builds(&h), built, "after an edit, idle frames compute nothing again");
 }
+
+/// A tile that read as zeros scans as not opaque: once a scratch read error starts or ends, the pasteboard measures
+/// the uncovered work again although the document revision did not move.
+#[test]
+fn the_pasteboard_measures_again_after_a_scratch_read_error_transition() {
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 400, "height": 300})).unwrap();
+    s.execute("layer.new.artboard", json!({"rect": [0, 0, 200, 150]})).unwrap();
+    let mut h = harness(s);
+    let builds = |h: &H| h.state().doc_queries.builds();
+    // The canvas draws its pasteboard again when the pointer moves over it.
+    let redraw = |h: &mut H, x: f32| {
+        h.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(x, 450.0)));
+        h.run_steps(4);
+    };
+    redraw(&mut h, 700.0);
+    let built = builds(&h);
+    redraw(&mut h, 710.0);
+    assert_eq!(builds(&h), built, "a redraw with nothing changed measures nothing");
+    crate::scratch_reads::tests::simulate_read_error_transition();
+    redraw(&mut h, 720.0);
+    assert_eq!(builds(&h), built + 1, "a read error or its recovery measures the uncovered work again");
+    redraw(&mut h, 730.0);
+    assert_eq!(builds(&h), built + 1, "and once only");
+}

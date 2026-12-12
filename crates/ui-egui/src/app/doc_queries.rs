@@ -136,7 +136,7 @@ impl DocQueries {
     }
 
     /// Where the shown layers draw outside the artboards of `st`, for the document the canvas shows at display
-    /// revision `shown`, `compute`d when either changes.
+    /// revision `shown` (folded with the scratch read-error generation by the caller), `compute`d when either changes.
     pub(crate) fn uncovered(&self, session: &Session, st: &DocState, shown: u64, compute: impl FnOnce() -> Vec<DocRect>) -> Arc<[DocRect]> {
         self.with(session, st, |entry, builds| match &entry.uncovered {
             Some((at, rects)) if *at == shown => rects.clone(),
