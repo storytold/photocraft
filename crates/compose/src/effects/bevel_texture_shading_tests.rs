@@ -142,3 +142,14 @@ fn only_an_inner_bevel_takes_the_measured_gain() {
     assert!(gain(BevelStyle::InnerBevel) < 0.0);
     assert!(gain(BevelStyle::StrokeEmboss) > 0.0);
 }
+
+#[test]
+fn contour_or_soften_with_a_texture_keeps_the_older_gain() {
+    // #14841 leaves Soften with a texture and the Contour element with a texture unmeasured, so
+    // they keep the older scale: a positive Depth raises the light areas.
+    let gain = |b: Bevel| super::bevel_texture_gain(&b, &super::bevel_geom(&b));
+    let contoured = Bevel { contour: Some(photocraft_doc::BevelContour::default()), ..bevel(1.0, 1.0, false) };
+    let softened = Bevel { soften: 1.0, ..bevel(1.0, 1.0, false) };
+    assert!(gain(contoured) > 0.0);
+    assert!(gain(softened) > 0.0);
+}
