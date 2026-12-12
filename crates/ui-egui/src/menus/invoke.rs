@@ -702,8 +702,6 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
         "select.transformSelection" if params.as_object().is_none_or(|o| o.is_empty()) => {
             crate::transform_tool::begin_selection(app, ctx).map(|_| transform_reply(app))
         }
-        // While editing type, Paste inserts clipboard text at the caret (#18254), not an image layer.
-        "edit.paste" if app.ui.text_edit.is_some() && params.as_object().is_none_or(|o| o.is_empty()) => paste_into_type_edit(app, ctx),
         // With path components selected, Copy copies them, not the layer (#7321).
         "edit.copy" if params.as_object().is_none_or(|o| o.is_empty()) && crate::path_components::copies(app) => crate::path_components::copy(app),
         "edit.paste" if app.session.active().is_some() && params.as_object().is_none_or(|o| o.is_empty()) => {
@@ -918,6 +916,9 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             fire(ctx, CommandRef::new(EditCommands::Paste.id()), FireSource::Menu);
             Some(Ok(Value::Null))
         }
+        // While editing type without the editor's focus, Paste inserts clipboard text at the caret (#18254), not an
+        // image layer.
+        "edit.paste" if app.ui.text_edit.is_some() && params.as_object().is_none_or(|o| o.is_empty()) => Some(paste_into_type_edit(app, ctx)),
         _ => None,
     }
 }
