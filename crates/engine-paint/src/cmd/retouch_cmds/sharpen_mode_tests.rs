@@ -283,6 +283,41 @@ fn the_mode_applies_in_every_colour_mode_and_depth() {
     }
 }
 
+/// The inks (or other native channels) the active layer stores at `(x, Y)`.
+fn native(doc: &Document, layer: LayerId, x: i32) -> [f32; 4] {
+    let px = doc.layer(layer).unwrap().surface().unwrap().pixel(x, Y);
+    std::array::from_fn(|i| px.get(i).copied().unwrap_or(0.0))
+}
+
+#[test]
+fn a_cmyk_document_blends_through_its_own_profile() {
+    // The Mode's round trip through RGB reads and writes a CMYK document's inks with the document's
+    // own profile, in the commit and in the live preview: the dabs run on worker threads, where
+    // nothing names that profile unless the stroke carries it there.
+    let tagged = || {
+        let mut s = two_tone(8, "cmyk", RED, BLUE);
+        std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).icc_profile = Some(craft_cms::Builtin::CoatedFogra39.profile().to_bytes());
+        s
+    };
+    let at = |s: &Session, x: i32| {
+        let st = s.active().unwrap();
+        native(&st.doc, st.active_layer.unwrap(), x)
+    };
+    let mut own = tagged();
+    own.execute("paint.sharpen", stroke(Some("darken"))).unwrap();
+    let mut built_in = two_tone(8, "cmyk", RED, BLUE);
+    built_in.execute("paint.sharpen", stroke(Some("darken"))).unwrap();
+    let apart = XS.iter().flat_map(|&x| (0..4).map(move |i| (x, i))).map(|(x, i)| (at(&own, x)[i] - at(&built_in, x)[i]).abs()).fold(0.0f32, f32::max);
+    assert!(apart > 0.01, "the same inks give the same Darken with and without the document's profile: it was not used");
+    let s = tagged();
+    let live = LiveDab::begin(&s, "paint.sharpen", &stroke(Some("darken"))).unwrap();
+    let layer = s.active().unwrap().active_layer.unwrap();
+    for x in XS {
+        let (shown, stored) = (native(&live.doc, layer, x), at(&own, x));
+        assert!(shown.iter().zip(stored).all(|(a, b)| (a - b).abs() <= 1.5 / 255.0), "the preview at {x} shows {shown:?}, the commit stores {stored:?}");
+    }
+}
+
 #[test]
 fn one_click_with_protect_detail_on_keeps_the_same_ordering() {
     // Protect Detail with a Mode is not measured: the two Modes still only keep the one dab's

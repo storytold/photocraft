@@ -318,8 +318,20 @@ fn tone_range(p: &Value, cmd: &str) -> Result<ToneRange> {
 pub(super) enum DabTool {
     Tone { burn: bool, range: ToneRange, exposure: f32, protect: bool, single: bool },
     Sponge { saturate: bool, vibrance: bool, flow: f32, single: bool },
-    Focus { sharpen: bool, strength: f32, protect: bool, canvas: Rect, mode: BlendMode },
+    Focus { sharpen: bool, strength: f32, protect: bool, canvas: Rect, mode: BlendMode, cmyk: DocCmyk },
     Smudge { strength: f32, finger: Option<[f32; 4]>, max_size: f32, mode: BlendMode },
+}
+
+/// The document's own CMYK profile (`None`: none, or the built-in coated CMYK), for a Sharpen
+/// Mode's round trip through RGB (#12943). The active space is thread-local, so each row worker
+/// enters it. Two are equal when they are the same profile.
+#[derive(Clone, Debug, Default)]
+pub(super) struct DocCmyk(Option<std::sync::Arc<photocraft_color::convert::CmykSpace>>);
+
+impl PartialEq for DocCmyk {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.as_ref().map(|c| c.id) == other.0.as_ref().map(|c| c.id)
+    }
 }
 
 /// `paint.blur`'s, `paint.sharpen`'s and `paint.smudge`'s `mode` (#12642, #12943, #12959): the
@@ -411,6 +423,7 @@ impl DabTool {
                     // Where Blur reads its neighbours; beyond it the edge pixel repeats (#12640).
                     canvas: s.active().map_or(Rect::EMPTY, |st| st.doc.bounds()),
                     mode: painting_mode(p, cmd)?,
+                    cmyk: DocCmyk(crate::brush_cmds::doc_cmyk_space(s)),
                 };
                 (tool, if sharpen { "Sharpen Tool" } else { "Blur Tool" })
             }
@@ -495,9 +508,11 @@ impl DabTool {
                 Box::new(move |work, fp| color_dab(&fmt, work, fp, |k| per_dab(k * 0.5, sp), |c, k| sponge(c, k, saturate, vibrance)))
             }
             Self::Focus { sharpen: false, strength, canvas, mode, .. } => blur_effect(&fmt, strength, canvas, mode),
-            Self::Focus { protect: false, strength, canvas, mode, .. } => sharpen_effect(&fmt, strength, canvas, mode),
-            Self::Focus { sharpen, strength, protect, mode, .. } => {
+            Self::Focus { protect: false, strength, canvas, mode, ref cmyk, .. } => sharpen_effect(&fmt, strength, canvas, mode, cmyk),
+            Self::Focus { sharpen, strength, protect, mode, ref cmyk, .. } => {
                 let a = alpha_index(&fmt);
+                // Normal converts no colour, so it enters no profile.
+                let cmyk = if mode == BlendMode::Normal { None } else { cmyk.0.clone() };
                 // Sharpen sharpens alpha too (#12940), measured at 8 bits only: 16- and 32-bit
                 // layers keep their alpha as before.
                 let keep_alpha = if sharpen && fmt.sample != SampleType::U8 { a } else { None };
@@ -520,25 +535,27 @@ impl DabTool {
                         if y < r.y0 || y >= r.y1 {
                             return;
                         }
-                        for x in r.x0..r.x1 {
-                            // Protect Detail: one click at 50 % does half of what 100 % does, and
-                            // a drag over a point adds up to the reference's 4 dabs (#12938).
-                            // Spread over `1/spacing` dabs (`per_dab`), a click did 7 % of it at
-                            // the default 10 % spacing.
-                            let k = if sharpen && protect { fresh_at(x, y) * strength * share } else { per_dab(fp.at(x, y) * strength, sp) };
-                            if k <= 0.0 {
-                                continue;
-                            }
-                            let o = ((y - r.y0) as usize * rw + (x - r.x0) as usize) * n;
-                            let i = (x - wx0) as usize * n;
-                            let px = &mut line[i..i + n];
-                            let t = painted_target(&fmt, mode, px, &out[o..o + n]);
-                            for (c, (p, want)) in px.iter_mut().zip(&t[..n]).enumerate() {
-                                if Some(c) != keep_alpha {
-                                    *p += (want - *p) * k;
+                        photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
+                            for x in r.x0..r.x1 {
+                                // Protect Detail: one click at 50 % does half of what 100 % does, and
+                                // a drag over a point adds up to the reference's 4 dabs (#12938).
+                                // Spread over `1/spacing` dabs (`per_dab`), a click did 7 % of it at
+                                // the default 10 % spacing.
+                                let k = if sharpen && protect { fresh_at(x, y) * strength * share } else { per_dab(fp.at(x, y) * strength, sp) };
+                                if k <= 0.0 {
+                                    continue;
+                                }
+                                let o = ((y - r.y0) as usize * rw + (x - r.x0) as usize) * n;
+                                let i = (x - wx0) as usize * n;
+                                let px = &mut line[i..i + n];
+                                let t = painted_target(&fmt, mode, px, &out[o..o + n]);
+                                for (c, (p, want)) in px.iter_mut().zip(&t[..n]).enumerate() {
+                                    if Some(c) != keep_alpha {
+                                        *p += (want - *p) * k;
+                                    }
                                 }
                             }
-                        }
+                        });
                     });
                 })
             }
@@ -660,8 +677,10 @@ fn blur_effect(fmt: &PixelFormat, strength: f32, canvas: Rect, mode: BlendMode) 
 /// drag builds dab on dab. Colour is clamped to 0..1 after this mix except in 32-bit documents,
 /// and alpha is sharpened at 8 bits only and clamped the same way (#12940). Only pixels inside the
 /// canvas change. A Mode other than Normal moves the pixel towards [`painted_target`] instead.
-fn sharpen_effect(fmt: &PixelFormat, strength: f32, canvas: Rect, mode: BlendMode) -> DabEffect {
+fn sharpen_effect(fmt: &PixelFormat, strength: f32, canvas: Rect, mode: BlendMode, cmyk: &DocCmyk) -> DabEffect {
     let fmt = *fmt;
+    // Normal converts no colour, so it enters no profile.
+    let cmyk = if mode == BlendMode::Normal { None } else { cmyk.0.clone() };
     let a = alpha_index(&fmt);
     // 16- and 32-bit layers keep their alpha (#12940 measured 8 bits only).
     let keep_alpha = if fmt.sample != SampleType::U8 { a } else { None };
@@ -685,24 +704,26 @@ fn sharpen_effect(fmt: &PixelFormat, strength: f32, canvas: Rect, mode: BlendMod
             if y < r.y0 || y >= r.y1 {
                 return;
             }
-            for x in r.x0..r.x1 {
-                let k = fp.at(x, y) * strength;
-                if k <= 0.0 {
-                    continue;
-                }
-                let o = ((y - r.y0) as usize * rw + (x - r.x0) as usize) * n;
-                let i = (x - wx0) as usize * n;
-                if let (Some(px), Some(s)) = (line.get_mut(i..i + n), out.get(o..o + n)) {
-                    let t = painted_target(&fmt, mode, px, s);
-                    for (c, (p, s)) in px.iter_mut().zip(&t[..n]).enumerate() {
-                        if Some(c) == keep_alpha {
-                            continue;
+            photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
+                for x in r.x0..r.x1 {
+                    let k = fp.at(x, y) * strength;
+                    if k <= 0.0 {
+                        continue;
+                    }
+                    let o = ((y - r.y0) as usize * rw + (x - r.x0) as usize) * n;
+                    let i = (x - wx0) as usize * n;
+                    if let (Some(px), Some(s)) = (line.get_mut(i..i + n), out.get(o..o + n)) {
+                        let t = painted_target(&fmt, mode, px, s);
+                        for (c, (p, s)) in px.iter_mut().zip(&t[..n]).enumerate() {
+                            if Some(c) == keep_alpha {
+                                continue;
+                            }
+                            let v = *p + (s - *p) * k;
+                            *p = if clamp { v.clamp(0.0, 1.0) } else { v };
                         }
-                        let v = *p + (s - *p) * k;
-                        *p = if clamp { v.clamp(0.0, 1.0) } else { v };
                     }
                 }
-            }
+            });
         });
     })
 }
