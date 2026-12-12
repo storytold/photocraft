@@ -465,6 +465,13 @@ How each MCP tool maps onto control methods in bridge mode:
 | `ui_set {fields}` | `ui.set` |
 | `control_call {method, params}` | any method, passed through unchanged |
 
+The `photocraft://document` resource reads the active document. Discover `photocraft://document/{index}`
+through `resources/templates/list` to read any open document as the same JSON without activating it.
+Use the zero-based `index` from `session_list`. Indices follow the current tab order, so refresh the
+list after tabs are reordered or closed. Resource reads are live. PhotoCraft does not advertise
+resource subscriptions because tab indices can be reused and the desktop bridge does not provide
+document-change notifications. Read the resource again for an updated snapshot.
+
 Bridge previews capture the app window. Passing `index` is an error. Headless `render_preview`
 supports `index` without changing the active document. MCP lists only `render_preview`, and
 direct calls using the older `doc_render_preview` name still work.
