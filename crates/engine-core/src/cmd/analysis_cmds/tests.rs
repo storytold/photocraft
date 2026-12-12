@@ -625,3 +625,111 @@ fn geometric_features_match_full_measurements_without_gray() {
         assert!(b.histogram.is_empty());
     }
 }
+
+#[test]
+fn measurement_uses_the_embedded_rgb_profile_for_gray_and_density() {
+    // The bundled Dot Gain 20% profile is a gamma approximation. Its conversion should
+    // be close to the reported measurements while still distinguishing the two source profiles.
+    for (profile, expected) in [("srgb", 105.476562), ("prophoto-compat", 124.863281)] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 160, "height": 120, "background": "#808080"})).unwrap();
+        s.execute("edit.assignProfile", json!({"profile": profile})).unwrap();
+        s.execute("edit.colorSettings", json!({"workingGray": "dot-gain-20-compat"})).unwrap();
+        s.execute("select.rect", json!({"x": 8, "y": 8, "width": 16, "height": 16})).unwrap();
+
+        let result = s.execute("image.analysis.recordMeasurements", json!({"source": "selection"})).unwrap();
+        let values = &result["rows"][0]["values"];
+        let mean = values["grayMean"].as_f64().unwrap();
+        let density = values["integratedDensity"].as_f64().unwrap();
+        assert_eq!(values["area"], 256.0);
+        assert!((mean - expected).abs() < 0.5, "{profile}: {values}");
+        assert!((density / 256.0 - mean).abs() < 0.0001, "{profile}: {values}");
+    }
+}
+
+#[test]
+fn measurement_preserves_native_gray_and_uses_linear_gray_for_float_rgb() {
+    let measure = |s: &mut Session| {
+        s.execute("select.rect", json!({"x": 8, "y": 8, "width": 24, "height": 16})).unwrap();
+        let result = s.execute("image.analysis.recordMeasurements", json!({"source": "selection"})).unwrap();
+        result["rows"][0]["values"].clone()
+    };
+
+    let mut gray = crate::session();
+    gray.execute("file.new", json!({"width": 48, "height": 32, "mode": "grayscale", "background": "white"})).unwrap();
+    gray.execute("edit.assignProfile", json!({"profile": "gray-gamma-2.2"})).unwrap();
+    gray.edit("Set native gray samples", |doc, active| {
+        let layer = doc.layer_mut(active.unwrap()).unwrap();
+        crate::pixels_mut(layer)?.fill_rect(Rect::new(8, 8, 32, 24), &[128.0 / 255.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let values = measure(&mut gray);
+    assert_eq!(values["grayMean"], 128.0);
+    assert!((values["integratedDensity"].as_f64().unwrap() - 384.0 * 128.0).abs() < 0.01, "{values}");
+
+    let mut rgb = session(48, 32, 32);
+    rgb.execute("edit.assignProfile", json!({"profile": "linear-srgb"})).unwrap();
+    set_primary_stripes(&mut rgb, 0.5);
+    let values = measure(&mut rgb);
+    assert_eq!(values["area"], 384.0);
+    assert!((values["grayMin"].as_f64().unwrap() - 0.030305).abs() < 0.0001, "{values}");
+    assert!((values["grayMax"].as_f64().unwrap() - 0.358453).abs() < 0.0001, "{values}");
+    assert!((values["integratedDensity"].as_f64().unwrap() - 64.0).abs() < 0.01, "{values}");
+}
+
+fn set_primary_stripes(s: &mut Session, level: f32) {
+    s.edit("Set primary stripes", |doc, active| {
+        let layer = doc.layer_mut(active.unwrap()).unwrap();
+        let surface = crate::pixels_mut(layer)?;
+        for (channel, x) in [8, 16, 24].into_iter().enumerate() {
+            let mut pixel = [0.0, 0.0, 0.0, 1.0];
+            pixel[channel] = level;
+            surface.fill_rect(Rect::new(x, 8, x + 8, 24), &pixel);
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn measurement_converts_cmyk_and_lab_from_their_native_channels() {
+    for mode in ["cmyk", "lab"] {
+        let mut s = session(48, 32, 8);
+        s.execute("edit.assignProfile", json!({"profile": "srgb"})).unwrap();
+        set_primary_stripes(&mut s, 1.0);
+        s.execute(&format!("image.mode.{mode}"), json!({})).unwrap();
+        s.execute("select.rect", json!({"x": 8, "y": 8, "width": 24, "height": 16})).unwrap();
+        let measured = s.execute("image.analysis.recordMeasurements", json!({"source": "selection"})).unwrap();
+        let values = &measured["rows"][0]["values"];
+        let mean = values["grayMean"].as_f64().unwrap();
+        assert_eq!(values["area"], 384.0);
+        assert!((values["integratedDensity"].as_f64().unwrap() / 384.0 - mean).abs() < 0.0001, "{mode}: {values}");
+
+        // Explicit conversion writes whole 8-bit samples. Measurement retains their fractional
+        // values, so the means can differ by up to half a level.
+        s.execute("image.mode.grayscale", json!({})).unwrap();
+        let gray = s.execute("image.analysis.recordMeasurements", json!({"source": "selection"})).unwrap();
+        let converted_mean = gray["rows"][0]["values"]["grayMean"].as_f64().unwrap();
+        assert!((mean - converted_mean).abs() < 0.51, "{mode}: {mean} vs {converted_mean}");
+    }
+}
+
+#[test]
+fn measurement_of_rgb16_matches_conversion_to_working_gray() {
+    let mut s = session(48, 32, 16);
+    s.execute("edit.assignProfile", json!({"profile": "srgb"})).unwrap();
+    set_primary_stripes(&mut s, 1.0);
+    s.execute("select.rect", json!({"x": 8, "y": 8, "width": 24, "height": 16})).unwrap();
+    let measured = s.execute("image.analysis.recordMeasurements", json!({"source": "selection"})).unwrap();
+    s.execute("image.mode.grayscale", json!({})).unwrap();
+    let converted = s.execute("image.analysis.recordMeasurements", json!({"source": "selection"})).unwrap();
+    let measured = &measured["rows"][0]["values"];
+    let converted = &converted["rows"][0]["values"];
+    for field in ["grayMin", "grayMax", "grayMean"] {
+        let actual = measured[field].as_f64().unwrap();
+        let expected = converted[field].as_f64().unwrap();
+        assert!((actual - expected).abs() < 1.0, "{field}: {actual} vs {expected}");
+    }
+    assert!((measured["integratedDensity"].as_f64().unwrap() / 384.0 - measured["grayMean"].as_f64().unwrap()).abs() < 0.0001);
+}
