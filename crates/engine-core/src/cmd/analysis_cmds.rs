@@ -354,7 +354,7 @@ fn scale_json(sc: &MeasurementScale) -> Value {
 /// The longest name a saved data point set may have.
 const MAX_POINTS_NAME: usize = 100;
 /// The most data point sets that may be saved by name.
-const MAX_POINTS_SETS: usize = 200;
+const MAX_POINTS_SETS: usize = crate::prefs::MAX_DATA_POINT_PRESETS;
 
 fn points_json(points: &DataPoints) -> Value {
     json!({"selected": points.selected, "dataPoints": {"selection": points.of("selection"), "ruler": points.of("ruler"), "count": points.of("count")}})

@@ -139,3 +139,17 @@ fn dotted_preset_names_survive_root_prefs_roundtrip() {
     let applied = later.execute(POINTS, json!({"preset": "Audit.v1"})).unwrap();
     assert_eq!(applied["selected"], saved["selected"]);
 }
+
+/// `prefs.set` keeps the same 200-set limit as saving, for the field and for the whole store.
+#[test]
+fn preference_writes_cannot_store_more_sets_than_saving_allows() {
+    let sets = |n: usize| Value::Object((0..n).map(|i| (format!("Set {i}"), json!(["area"]))).collect());
+    let mut s = session();
+    assert!(s.execute("prefs.set", json!({"path": "dataPointPresets", "value": sets(201)})).is_err());
+    let mut all = s.execute("prefs.get", json!({})).unwrap();
+    all["dataPointPresets"] = sets(201);
+    assert!(s.execute("prefs.set", json!({"path": "", "value": all})).is_err());
+    assert!(s.prefs().data_point_presets.is_empty(), "a refused write stores nothing");
+    s.execute("prefs.set", json!({"path": "dataPointPresets", "value": sets(200)})).unwrap();
+    assert_eq!(s.prefs().data_point_presets.len(), 200);
+}

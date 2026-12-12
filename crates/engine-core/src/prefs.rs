@@ -612,7 +612,7 @@ pub use shortcuts::{
 use store::read_lenient;
 pub use store::{InvalidPref, PREFS_VERSION, PrefsStore, read_section};
 pub use validate::{
-    HIDDEN_UNTIL_IMPLEMENTED, LINUX_ONLY, SECTIONS, choices, gpu_adapter_matches, gridline_range, is_color, is_hidden, normalize_global_light, parse_hex, range,
+    HIDDEN_UNTIL_IMPLEMENTED, LINUX_ONLY, MAX_DATA_POINT_PRESETS, SECTIONS, choices, gpu_adapter_matches, gridline_range, is_color, is_hidden, normalize_global_light, parse_hex, range,
 };
 #[path = "prefs/theme_ids.rs"]
 pub mod theme_ids;
@@ -2050,6 +2050,9 @@ impl Preferences {
         // Checked on the decoded result, so setting the list, `rawDefaults` or the whole store is covered alike.
         if next.raw_defaults.workflow_presets != self.raw_defaults.workflow_presets {
             validate::check_workflow_presets(&next.raw_defaults.workflow_presets)?;
+        }
+        if next.data_point_presets.len() > self.data_point_presets.len() {
+            validate::check_data_point_presets(&next.data_point_presets)?;
         }
         *self = next;
         Ok(())
