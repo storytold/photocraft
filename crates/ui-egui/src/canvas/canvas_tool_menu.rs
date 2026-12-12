@@ -1930,6 +1930,11 @@ pub fn open_at(app: &mut PhotocraftApp, tool: Tool, mods: Mods, at: Pos2, doc: [
 
 fn open_at_from(app: &mut PhotocraftApp, tool: Tool, mods: Mods, at: Pos2, doc: [f64; 2], point: Option<(PathRef, BezierHit)>, source: ContextSource) -> bool {
     use crate::paint_mouse::ContextPopup;
+    let doc = if source == ContextSource::Pointer && tool.is_type() {
+        crate::canvas::document_display::painted_doc_point(app, at).map_or(doc, |point| [point.x, point.y])
+    } else {
+        doc
+    };
     match crate::paint_mouse::context_popup(app, tool, mods, doc, source) {
         Some(ContextPopup::Menu(kind)) => {
             let opened = open(app, tool, kind, at, doc, point);
