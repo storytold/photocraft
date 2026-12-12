@@ -420,6 +420,9 @@ impl crate::ToolState {
 }
 
 fn restore_entry_order(presets: &mut Arc<Vec<BrushPreset>>, order: &[String], entries: &[(String, Option<String>)]) {
+    // An index written before the built-in groups were renamed (#17654) names a preset's group as it was
+    // then, while the preset loaded into the renamed group: compare groups by their current names.
+    let renamed = |(name, group): (String, Option<String>)| (name, group.map(|g| photocraft_paint::presets::current_group(&g).to_string()));
     let mut by_name = HashMap::<String, VecDeque<usize>>::new();
     for (i, name) in order.iter().enumerate() {
         by_name.entry(name.to_ascii_lowercase()).or_default().push_back(i);
@@ -428,12 +431,12 @@ fn restore_entry_order(presets: &mut Arc<Vec<BrushPreset>>, order: &[String], en
     for (i, key) in entries.iter().enumerate() {
         // Older indexes recorded every entry here and could omit the names list.
         let rank = by_name.get_mut(&key.0).and_then(VecDeque::pop_front).unwrap_or(i);
-        positions.entry(key).or_default().push_back(rank);
+        positions.entry(renamed(key.clone())).or_default().push_back(rank);
     }
     let mut ranked: Vec<_> = Arc::unwrap_or_clone(std::mem::take(presets))
         .into_iter()
         .map(|p| {
-            let key = entry_key(&p);
+            let key = renamed(entry_key(&p));
             let rank =
                 positions.get_mut(&key).and_then(VecDeque::pop_front).or_else(|| by_name.get_mut(&key.0).and_then(VecDeque::pop_front)).unwrap_or(usize::MAX);
             (rank, p)

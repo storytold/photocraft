@@ -76,10 +76,11 @@ fn longest_edges([tl, tr, br, bl]: [[f64; 2]; 4]) -> (f64, f64) {
     (len(tl, tr).max(len(bl, br)), len(tl, bl).max(len(tr, br)))
 }
 
-/// Both sides of the old nudge threshold recover the size from the quad's perspective.
+/// Both sides of the old nudge threshold recover the size from the quad's perspective: the width
+/// that keeps both projected axes' detail (the horizontal-only width, 719 and 721, is smaller).
 #[test]
 fn mildly_foreshortened_quads_use_their_recovered_proportions() {
-    for (x, width, height) in [(697.0, 719.0, 289.0), (698.0, 721.0, 257.0)] {
+    for (x, width, height) in [(697.0, 1002.6, 402.4), (698.0, 1124.9, 401.6)] {
         let q = [[100.0, 50.0], [700.0, 50.0], [x, 384.0], [100.0, 450.0]];
         let (w, h) = quad_free_size(&q, CENTER);
         assert!((w - width).abs() <= 1.0 && (h - height).abs() <= 1.0, "bottom right at x = {x}: {w} x {h}");

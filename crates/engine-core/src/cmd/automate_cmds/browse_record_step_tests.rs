@@ -14,8 +14,8 @@ fn script_file(body: &str) -> (tempfile::TempDir, String) {
     (dir, path.to_string_lossy().into_owned())
 }
 
-/// Select all, fill, deselect and add a layer: four commands of their own.
-const FOUR_STEPS: &str = "select.all {}\nedit.fill {\"color\": \"#3366cc\"}\nselect.deselect {}\nlayer.new.layer {}\n";
+/// Select all, invert (a pixel change from this crate), deselect and add a layer: four commands of their own.
+const FOUR_STEPS: &str = "select.all {}\nimage.adjustments.invert {}\nselect.deselect {}\nlayer.new.layer {}\n";
 
 fn new_doc() -> Session {
     let mut s = crate::session();
@@ -112,7 +112,7 @@ fn outside_recording_and_for_script_text_nothing_changes() {
     let start = s.journal.len();
     s.execute("file.scripts.browse", json!({"path": path})).unwrap();
     let ids: Vec<&str> = s.journal[start..].iter().map(|(id, _)| id.as_str()).collect();
-    assert_eq!(ids, ["select.all", "edit.fill", "select.deselect", "layer.new.layer", "file.scripts.browse"]);
+    assert_eq!(ids, ["select.all", "image.adjustments.invert", "select.deselect", "layer.new.layer", "file.scripts.browse"]);
     // Script text while recording keeps recording its commands (#3057).
     let mut s = new_doc();
     s.execute("actions.record", json!({"name": "Text"})).unwrap();
@@ -148,7 +148,17 @@ fn repeat_transform_repeats_a_transform_run_by_a_script_file_while_recording() {
     let mut s = new_doc();
     s.execute("layer.new.layer", json!({})).unwrap();
     s.execute("select.rect", json!({"x": 2, "y": 2, "width": 4, "height": 4})).unwrap();
-    s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    // Red pixels in the selection, written directly: `edit.fill` belongs to another engine crate.
+    s.edit("fill", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        for y in 2..6 {
+            for x in 2..6 {
+                surf.write_pixel(x, y, &[1.0, 0.0, 0.0, 1.0]);
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
     s.execute("select.deselect", json!({})).unwrap();
     s.execute("actions.record", json!({"name": "Scale"})).unwrap();
     s.execute("file.scripts.browse", json!({"path": path})).unwrap();

@@ -1155,7 +1155,8 @@ fn type_size_keys_follow_the_typed_selection() {
     let base = sizes(&h)[0].1;
     press(&mut h, "Cmd+Shift+.");
     assert_eq!(logged(&h), ["type.increaseSize"]);
-    assert_eq!(sizes(&h), [(5, base + 2.0)], "the whole layer grows from the canvas");
+    // The size keys step 1 pt (#17901).
+    assert_eq!(sizes(&h), [(5, base + 1.0)], "the whole layer grows from the canvas");
 
     let ctx = h.ctx.clone();
     crate::type_tool::edit_active(h.state_mut(), &ctx).unwrap();
@@ -1165,7 +1166,7 @@ fn type_size_keys_follow_the_typed_selection() {
     h.run_steps(2);
     press(&mut h, "Cmd+Shift+,");
     assert_eq!(logged(&h), ["type.decreaseSize"]);
-    assert_eq!(sizes(&h), [(2, base), (3, base + 2.0)], "only the selected \"He\" shrinks");
+    assert_eq!(sizes(&h), [(2, base), (3, base + 1.0)], "only the selected \"He\" shrinks");
 }
 
 fn zoom(h: &Harness<'static, Box<PhotocraftApp>>) -> f32 {

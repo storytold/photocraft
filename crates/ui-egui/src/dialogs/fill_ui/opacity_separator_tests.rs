@@ -22,12 +22,15 @@ fn dialog(open: fn(&mut PhotocraftApp)) -> H {
     app.run("select.rect", json!({"x": 5, "y": 5, "width": 10, "height": 10})).unwrap();
     crate::theme::install_fonts(app.ctx());
     crate::theme::apply(app.ctx(), &crate::theme::AppTheme::pro());
-    open(&mut app);
     let mut h = Harness::builder()
         .with_context(app.ctx().clone())
         .with_size(vec2(1200.0, 900.0))
         .with_step_dt(1.0 / 60.0)
         .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    // A frame first, so the root env the dialog's rows read the number format from is the running one, not the
+    // fallback an app that has not drawn yet has.
+    h.run_steps(2);
+    open(h.state_mut());
     h.run_steps(4);
     h
 }
