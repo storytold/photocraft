@@ -173,6 +173,10 @@ fn magic_eraser(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         sel::ColorDistance::LargestChannel
     };
+    let lab_stored = !sample_all
+        && mode == ColorMode::Lab
+        && depth == SampleType::U8
+        && s.active().and_then(|d| d.doc.layer(id)).and_then(Layer::surface).is_some_and(|surf| surf.format().mode == ColorMode::Lab);
     let region = if mode == ColorMode::Rgb && depth == SampleType::F32 {
         // #18065: 32-bit RGB compares 2.2-gamma levels without clamping values above 1.0.
         let (area, img) = if sample_all {
@@ -187,6 +191,16 @@ fn magic_eraser(s: &mut Session, p: &Value) -> Result<Value> {
             (area, sel::float_rgb_levels_image(surf, area))
         };
         sel::wand_region_levels_by(&img, area, (x, y), tolerance, contiguous, anti_alias, None, distance)
+    } else if lab_stored {
+        // #18067: the active-layer Lab case compares stored levels with the same metric.
+        let d = s.active().ok_or(EngineError::NoDocument)?;
+        let surf = d.doc.layer(id).and_then(Layer::surface).ok_or(EngineError::NoLayer(id))?;
+        let area = d.doc.selection.as_ref().filter(|_| contiguous).and_then(|m| hard_bounds(m, d.doc.bounds())).unwrap_or_else(|| d.doc.bounds());
+        let data = sel::stored_levels_planes(surf, area);
+        let pixels = sel::WandPixels { area, data: &data, channels: surf.channels(), alpha: surf.format().alpha.then_some(3) };
+        let mut matcher = sel::WandMatch::new(tolerance, contiguous, anti_alias, sel::WandBound::AtMost);
+        matcher.distance = sel::ColorDistance::Spread;
+        sel::wand_region_on(&pixels, (x, y), &matcher)
     } else {
         let (area, img) = if sample_all {
             crate::selection_cmds::sample_rgba8(s, true)?
@@ -468,6 +482,8 @@ mod magic_eraser_cmyk_levels_tests;
 mod magic_eraser_contiguous_selection_bounds_tests;
 #[cfg(test)]
 mod magic_eraser_float_levels_tests;
+#[cfg(test)]
+mod magic_eraser_lab_levels_tests;
 #[cfg(test)]
 mod magic_eraser_mode_refusal_tests;
 #[cfg(test)]
