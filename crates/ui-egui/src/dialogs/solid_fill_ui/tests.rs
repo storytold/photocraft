@@ -7,7 +7,7 @@ use photocraft_doc::{Fill, LayerContent, LayerId};
 use serde_json::json;
 
 use super::*;
-use crate::color_picker_ui::testing;
+use crate::color_picker_ui::{rgb_hex, testing};
 
 fn harness(ppp: f32) -> (Harness<'static, Box<PhotocraftApp>>, LayerId) {
     let mut s = photocraft_engine::Session::new();
@@ -75,7 +75,7 @@ fn new_solid_color_from_menu_cancel_keeps_document_and_history_unchanged() {
 
     let dialog = open_new(app).expect("a new Solid Color fill opens the shared Color Picker");
     assert!(
-        matches!(color_picker_ui::target(app, dialog), Some(PickTarget::NewSolidFill { document }) if *document == before.id),
+        matches!(color_picker_ui::target(app, dialog), Some(PickTarget::NewSolidFill { document, .. }) if *document == before.id),
         "the picker is for a new fill of the active document"
     );
     assert!(Arc::ptr_eq(&before, &app.session.active().unwrap().doc), "no layer exists until OK");
@@ -118,6 +118,32 @@ fn new_solid_color_from_menu_ok_creates_one_layer_with_chosen_or_default_color()
     assert!(explicit["layer"].as_u64().is_some());
     assert_eq!(app.framework.dialogs.stack().ids().count(), open_before, "parameterised creation stays non-interactive");
     assert_eq!(app.session.active().unwrap().history.entries().len(), steps + 3);
+}
+
+#[test]
+fn hdr_solid_fill_creation_and_edit_keep_exact_rgb_and_edit_alpha() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 32, "height": 32, "depth": 32})).unwrap();
+    let ctx = app.ctx().clone();
+    let initial = [1.2f32, -0.2, 0.33333];
+    let create = open_new(&mut app).unwrap();
+    app.framework.dialogs.set_json_field(&ctx, create, "color", json!(initial)).unwrap();
+    ok(&mut app, create).unwrap();
+    assert_eq!(active_fill(&app).to_rgb(), initial);
+
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    let original = Color::rgba(initial[0], initial[1], initial[2], 0.45678);
+    app.run(cmds::SET, json!({"layer": id.0, "color": original})).unwrap();
+    let before = app.session.active().unwrap().doc.clone();
+    let rgb = [1.25f32, -0.25, 0.33334];
+    let dialog = open(&mut app).unwrap();
+    app.framework.dialogs.set_json_field(&ctx, dialog, "color", json!(rgb)).unwrap();
+    let (shown, _) = display_doc(&mut app, 0).unwrap();
+    let want = Fill::Solid(Color::rgba(rgb[0], rgb[1], rgb[2], original.alpha));
+    assert_eq!(shown.layer(id).unwrap().content, LayerContent::Fill(want.clone()));
+    assert!(Arc::ptr_eq(&app.session.active().unwrap().doc, &before));
+    ok(&mut app, dialog).unwrap();
+    assert_eq!(app.session.active().unwrap().doc.layer(id).unwrap().content, LayerContent::Fill(want));
 }
 
 #[test]
@@ -315,9 +341,11 @@ fn same_hex_inks_preview_and_thumbnail_as_ok_commits_them() {
 fn inks_given_to_a_non_cmyk_fill_in_a_cmyk_document_are_an_edit() {
     let original = Color::rgba(0.2, 0.3, 0.4, 1.0);
     let picked = PickedColor::cmyk(Srgba::from_rgb_array(original.to_rgb()), [30.0, 20.0, 10.0, 40.0]);
-    assert!(is_edit(&picked, original, ColorMode::Cmyk));
-    assert!(!is_edit(&picked, original, ColorMode::Rgb));
-    assert!(picked_color(&picked, original, ColorMode::Cmyk).is_some_and(|c| c.mode == ColorMode::Cmyk && close(c.c, [0.3, 0.2, 0.1, 0.4])));
+    assert!(is_edit(&picked, original, ColorMode::Cmyk, PickerDomain::Legacy));
+    assert!(!is_edit(&picked, original, ColorMode::Rgb, PickerDomain::Legacy));
+    let app = cmyk_app();
+    let doc = &app.session.active().unwrap().doc;
+    assert!(picked_color(&picked, original, doc, PickerDomain::Legacy).is_some_and(|c| c.mode == ColorMode::Cmyk && close(c.c, [0.3, 0.2, 0.1, 0.4])));
 }
 
 /// #8568: a new fill's picker opens with the inks the foreground was picked as, so OK keeps them.

@@ -12,7 +12,6 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::dialogs::blend_options::{blending_params, blending_rows, forced_preserve_transparency, opening_fields, remember_blending};
-use crate::dialogs::fill_ui::hex;
 use crate::dialogs::params::{captured, open_param};
 
 /// The command of the dialog, which is also its dialog key.
@@ -40,6 +39,7 @@ pub fn open(app: &mut PhotocraftApp) -> DialogId {
     let mut held = json!({ "target": target });
     if let Some(st) = app.session.active() {
         held["document"] = json!(st.doc.id.0);
+        held["exactRgb"] = json!(st.doc.depth == photocraft_doc::SampleType::F32);
         held["layer"] = json!(st.active_layer);
     }
     let [r, g, b, _] = app.session.tools.foreground;
@@ -58,7 +58,7 @@ pub fn params(f: &DialogFields, held: &Value) -> Value {
         p.insert("width".into(), json!(width));
     }
     if let Some(color) = f.color("color") {
-        p.insert("color".into(), json!(hex(color)));
+        p.insert("color".into(), crate::color_picker_ui::PickerDomain::for_form(held).color_value(craft::theme::Srgba::from_rgb_array(color)));
     }
     if let Some(location) = f.text("location") {
         p.insert("location".into(), json!(location));

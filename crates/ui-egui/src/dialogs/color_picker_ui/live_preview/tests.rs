@@ -107,6 +107,53 @@ fn a_dialog_colour_follows_the_picker_and_cancel_restores_it() {
     assert_eq!(past(&app), 0);
 }
 
+#[test]
+fn hdr_fill_and_stroke_rows_preview_and_pass_exact_rgb_to_the_parent() {
+    for command in ["edit.fill", "edit.stroke"] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width": 16, "height": 12, "depth": 32})).unwrap();
+        let ctx = app.ctx().clone();
+        let parent = if command == "edit.fill" {
+            let id = crate::fill_ui::open(&mut app);
+            app.framework.dialogs.set_json_field(&ctx, id, "contents", json!("color")).unwrap();
+            id
+        } else {
+            crate::stroke_ui::open(&mut app)
+        };
+        let start = [1.2f32, -0.2, 0.33333];
+        let rgb = [1.25f32, -0.25, 0.33334];
+        app.framework.dialogs.set_json_field(&ctx, parent, "color", json!(start)).unwrap();
+        let before = values(&app, parent);
+        let request = || ColorRequest::new("color", Srgba::from_rgb_array(start));
+
+        let picker = open_for_request(&mut app, parent, request());
+        app.framework.dialogs.set_json_field(&ctx, picker, "color", json!(rgb)).unwrap();
+        assert!(sync(&mut app), "equal displayed bytes still have different HDR values");
+        let form = app.framework.dialogs.get_by_id::<HostedParamDialog>(parent).unwrap();
+        let preview = form.previewed_colors().iter().find(|(key, _)| key == "color").map(|(_, color)| color.to_rgb_array());
+        assert_eq!(preview, Some(rgb));
+        assert_eq!(values(&app, parent), before);
+        crate::dialogs::testing::cancel(&mut app, picker).unwrap();
+        assert_eq!(values(&app, parent), before);
+
+        let picker = open_for_request(&mut app, parent, request());
+        app.framework.dialogs.set_json_field(&ctx, picker, "color", json!(rgb)).unwrap();
+        crate::dialogs::testing::confirm(&mut app, picker).unwrap();
+        let form = app.framework.dialogs.get_by_id::<HostedParamDialog>(parent).unwrap();
+        let held = crate::dialogs::params::captured(&app, command);
+        let params = if command == "edit.fill" { crate::fill_ui::params(form.fields(), &held) } else { crate::stroke_ui::params(form.fields(), &held) };
+        assert_eq!(params["color"], json!(rgb));
+        assert_eq!(past(&app), 0, "answering a child picker does not edit the document");
+        if command == "edit.fill" {
+            crate::dialogs::testing::confirm(&mut app, parent).unwrap();
+            assert_eq!(past(&app), 1);
+            let reopened = crate::fill_ui::open(&mut app);
+            let form = app.framework.dialogs.get_by_id::<HostedParamDialog>(reopened).unwrap();
+            assert_eq!(form.fields().color("color"), Some(rgb));
+        }
+    }
+}
+
 /// The picker's OK only answers the row, still without a history step; the dialog's own OK then makes exactly one,
 /// with the picked colour.
 #[test]

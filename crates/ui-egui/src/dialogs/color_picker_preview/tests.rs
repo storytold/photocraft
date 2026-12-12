@@ -118,6 +118,33 @@ fn ok_commits_exactly_what_the_preview_showed_in_one_history_step() {
 }
 
 #[test]
+fn hdr_type_color_previews_and_commits_without_eight_bit_rounding() {
+    let mut app = app_at(32);
+    let id = new_type_layer(&mut app, "Hello");
+    let (before, _, _, history) = committed(&app);
+    let rgb = [1.25f32, -0.25, 0.33334];
+    let ctx = app.ctx().clone();
+    let read = |doc: &Document| text_in(doc, id).char_runs()[0].style.color.to_rgb();
+
+    crate::type_tool::open_color_picker(&mut app, [0.0; 3]);
+    let dialog = top_picker(&app);
+    app.framework.dialogs.set_json_field(&ctx, dialog, "color", json!(rgb)).unwrap();
+    let (shown, _) = display_doc(&mut app, 0).unwrap();
+    assert_eq!(read(&shown), rgb);
+    assert!(Arc::ptr_eq(&committed(&app).0, &before));
+    crate::dialogs::testing::cancel(&mut app, dialog).unwrap();
+    assert!(Arc::ptr_eq(&committed(&app).0, &before));
+    assert_eq!(committed(&app).3, history);
+
+    crate::type_tool::open_color_picker(&mut app, [0.0; 3]);
+    let dialog = top_picker(&app);
+    app.framework.dialogs.set_json_field(&ctx, dialog, "color", json!(rgb)).unwrap();
+    crate::dialogs::testing::confirm(&mut app, dialog).unwrap();
+    assert_eq!(read(&committed(&app).0), rgb);
+    assert_eq!(committed(&app).3, history + 1);
+}
+
+#[test]
 fn the_preview_follows_every_colour_and_stops_at_the_opening_one() {
     let mut app = app_at(8);
     let id = new_type_layer(&mut app, "Hello");
@@ -318,12 +345,16 @@ fn every_selected_type_layer_is_previewed_and_refreshed() {
     assert_eq!(d.union(&bounds), d, "covers both layers' bounds: {d:?} vs {bounds:?}");
 }
 
-/// Colour stop `i` (by location) of gradient fill layer `id`, as 8-bit RGB.
-fn stop_rgb(doc: &Document, id: LayerId, i: usize) -> [u8; 3] {
+/// Colour stop `i` (by location) of gradient fill layer `id`.
+fn exact_stop_rgb(doc: &Document, id: LayerId, i: usize) -> [f32; 3] {
     let LayerContent::Fill(photocraft_doc::Fill::Gradient { stops, .. }) = &doc.layer(id).unwrap().content else { panic!("not a gradient fill") };
     let mut sorted = stops.clone();
     sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
-    sorted[i].1.to_rgb().map(|v| (v * 255.0).round() as u8)
+    sorted[i].1.to_rgb()
+}
+
+fn stop_rgb(doc: &Document, id: LayerId, i: usize) -> [u8; 3] {
+    exact_stop_rgb(doc, id, i).map(|v| (v * 255.0).round() as u8)
 }
 
 fn new_gradient_fill(app: &mut PhotocraftApp) -> LayerId {
@@ -354,6 +385,24 @@ fn a_gradient_stop_colour_is_previewed_before_ok_and_cancel_changes_nothing() {
         assert_eq!(crate::canvas::display_doc(&mut app, 0).1, 0, "{depth}-bit: the canvas draws the document");
         assert_eq!(stop_rgb(&app.session.active().unwrap().doc, id, 0), [0, 0, 0]);
     }
+}
+
+#[test]
+fn hdr_gradient_stop_preserves_fractional_rgb_within_the_stop_range() {
+    let mut app = app_at(32);
+    let id = new_gradient_fill(&mut app);
+    let (before, _, _, history) = committed(&app);
+    let ctx = app.ctx().clone();
+    let desired = [1.0, 0.0, 0.33334f32];
+    crate::gradient_ui::edit_stop_color(&mut app, id, 0);
+    let dialog = top_picker(&app);
+    app.framework.dialogs.set_json_field(&ctx, dialog, "color", json!([1.25f32, -0.25, 0.33334])).unwrap();
+    let (shown, _) = display_doc(&mut app, 0).unwrap();
+    assert_eq!(exact_stop_rgb(&shown, id, 0), desired);
+    assert!(Arc::ptr_eq(&committed(&app).0, &before));
+    crate::dialogs::testing::confirm(&mut app, dialog).unwrap();
+    assert_eq!(exact_stop_rgb(&committed(&app).0, id, 0), desired);
+    assert_eq!(committed(&app).3, history + 1);
 }
 
 #[test]

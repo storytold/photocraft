@@ -1,6 +1,6 @@
 //! Editing a Solid Color Fill is an undoable content edit, independent of its masks.
 
-use photocraft_color::{Color, ColorMode};
+use photocraft_color::{Color, ColorMode, SampleType};
 use photocraft_doc::{Fill, LayerContent};
 use serde_json::{Value, json};
 
@@ -15,7 +15,7 @@ fn bad(msg: &str) -> EngineError {
 
 /// Parse an RGB picker value or a full colour in its stored model. A three-component RGB
 /// value preserves alpha; opening the picker must not make a translucent fill opaque.
-pub fn color_param(value: &Value, original: Color, mode: ColorMode) -> Result<Color> {
+pub fn color_param(value: &Value, original: Color, mode: ColorMode, depth: SampleType) -> Result<Color> {
     let color = match value {
         Value::String(s) => {
             let h = s.strip_prefix('#').unwrap_or(s);
@@ -28,11 +28,15 @@ pub fn color_param(value: &Value, original: Color, mode: ColorMode) -> Result<Co
             Color::rgba(r, g, b, alpha).in_mode(mode)
         }
         Value::Array(a) if (3..=4).contains(&a.len()) => {
-            let channel = |i: usize| a.get(i).and_then(Value::as_f64).filter(|v| v.is_finite() && (0.0..=1.0).contains(v)).map(|v| v as f32);
-            let (Some(r), Some(g), Some(b)) = (channel(0), channel(1), channel(2)) else {
-                return Err(bad("RGB components must be finite numbers within 0..1"));
+            let unit = |i: usize| a.get(i).and_then(Value::as_f64).filter(|v| (0.0..=1.0).contains(v)).map(|v| v as f32);
+            let hdr = depth == SampleType::F32;
+            let rgb = |i: usize| {
+                if hdr { a.get(i).and_then(Value::as_f64).map(|v| v as f32).filter(|v| v.is_finite()) } else { unit(i) }
             };
-            let alpha = if a.len() == 4 { channel(3).ok_or_else(|| bad("alpha must be a finite number within 0..1"))? } else { original.alpha };
+            let (Some(r), Some(g), Some(b)) = (rgb(0), rgb(1), rgb(2)) else {
+                return Err(bad(if hdr { "RGB components must be finite f32 numbers" } else { "RGB components must be finite numbers within 0..1" }));
+            };
+            let alpha = if a.len() == 4 { unit(3).ok_or_else(|| bad("alpha must be a finite number within 0..1"))? } else { original.alpha };
             Color::rgba(r, g, b, alpha).in_mode(mode)
         }
         Value::Object(_) => serde_json::from_value::<Color>(value.clone()).map_err(|_| bad("invalid stored Color"))?,
@@ -57,7 +61,7 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
     let layer = st.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
     let LayerContent::Fill(Fill::Solid(original)) = layer.content else { return Err(bad("the target must be a Solid Color Fill layer")) };
-    let mut color = color_param(p.get("color").ok_or_else(|| bad("color is required"))?, original, st.doc.mode)?;
+    let mut color = color_param(p.get("color").ok_or_else(|| bad("color is required"))?, original, st.doc.mode, st.doc.depth)?;
     // The inks the colour was picked as: a CMYK document keeps them exactly (#8568).
     if let Some(k) = cmyk_param(SET, p, "cmyk")?
         && st.doc.mode == ColorMode::Cmyk
@@ -84,7 +88,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Solid Color…",
         menu: &[],
         shortcut: None,
-        params: r##"{"layer":id|name? (default active),"document":id? (reject a stale dialog),"color":"#rrggbb"|"#rrggbbaa"|[r,g,b,a?]|{mode,c:[f32;4],alpha:f32},"cmyk":[c,m,y,k]? (inks 0..1 the colour was picked as: a CMYK document keeps exactly these)}; RGB values without alpha preserve it; stored Color preserves its model and precision"##,
+        params: r##"{"layer":id|name? (default active),"document":id? (reject a stale dialog),"color":"#rrggbb"|"#rrggbbaa"|[r,g,b,a?]|{mode,c:[f32;4],alpha:f32},"cmyk":[c,m,y,k]? (inks 0..1 the colour was picked as: a CMYK document keeps exactly these)}; 32-bit RGB arrays accept finite f32 channels outside 0..1; alpha is 0..1 and is preserved when omitted; stored Color preserves its model and precision"##,
         enabled: |s| s.active().map(|_| ()).ok_or_else(|| "no document open".into()),
         run: set,
         journal: true,

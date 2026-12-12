@@ -11,7 +11,7 @@ use craft::theme::Srgba;
 use craft::ui::canvas::ShieldColor;
 use craft::ui::dialog::DialogId;
 
-use super::{PickTarget, rgb_hex};
+use super::{PickTarget, PickerDomain, rgb_hex};
 use crate::PhotocraftApp;
 
 /// A live target as it was when its picker opened.
@@ -25,6 +25,7 @@ enum Before {
 /// One open picker's live target.
 pub(crate) struct Live {
     picker: DialogId,
+    domain: PickerDomain,
     before: Before,
     /// The colour shown in the target; `None` while it shows what it was.
     shown: Option<Srgba>,
@@ -32,15 +33,15 @@ pub(crate) struct Live {
 
 /// Starts previewing picker `picker` when its `target` has a live target.
 pub(super) fn begin(app: &mut PhotocraftApp, picker: DialogId, target: &PickTarget) {
-    let before = match target {
-        PickTarget::Request { parent, key } => Before::Row { parent: *parent, key: key.clone() },
+    let (before, domain) = match target {
+        PickTarget::Request { parent, key, domain } => (Before::Row { parent: *parent, key: key.clone() }, *domain),
         PickTarget::CropShield => {
             let s = &app.ui.tool_options.crop.shield;
-            Before::CropShield { color: s.color, custom: s.custom_color }
+            (Before::CropShield { color: s.color, custom: s.custom_color }, PickerDomain::Legacy)
         }
         _ => return,
     };
-    app.color_picker_live.push(Live { picker, before, shown: None });
+    app.color_picker_live.push(Live { picker, domain, before, shown: None });
 }
 
 #[cfg(test)]
@@ -58,17 +59,17 @@ pub(crate) fn previewed_dialogs(app: &PhotocraftApp) -> Vec<DialogId> {
 
 /// The colour picker `picker` shows: `Some(None)` while it is the one it opened on, `None` once the
 /// picker is closed.
-fn picked(app: &PhotocraftApp, picker: DialogId) -> Option<Option<Srgba>> {
+fn picked(app: &PhotocraftApp, picker: DialogId, domain: PickerDomain) -> Option<Option<Srgba>> {
     let d = app.framework.dialogs.get_by_id::<ColorPickerDialog>(picker)?;
     let color = d.current()?.color;
     let opening = d.opening().map(|o| o.color);
-    Some(opening.is_none_or(|o| !o.same_rgb8(color)).then_some(color))
+    Some(opening.is_none_or(|o| !domain.same_rgb(o, color)).then_some(color))
 }
 
-fn same(a: Option<Srgba>, b: Option<Srgba>) -> bool {
+fn same(domain: PickerDomain, a: Option<Srgba>, b: Option<Srgba>) -> bool {
     match (a, b) {
         (None, None) => true,
-        (Some(a), Some(b)) => a.same_rgb8(b),
+        (Some(a), Some(b)) => domain.same_rgb(a, b),
         _ => false,
     }
 }
@@ -110,13 +111,13 @@ pub(crate) fn sync(app: &mut PhotocraftApp) -> bool {
     let mut live = std::mem::take(&mut app.color_picker_live);
     let mut changed = false;
     live.retain_mut(|l| {
-        let Some(color) = picked(app, l.picker) else {
+        let Some(color) = picked(app, l.picker, l.domain) else {
             if l.shown.is_some() {
                 changed |= show(app, &mut l.before, l.shown, None).is_ok();
             }
             return false;
         };
-        if same(color, l.shown) {
+        if same(l.domain, color, l.shown) {
             return true;
         }
         // A target that refuses (the shield with no Crop options) stops the preview.
