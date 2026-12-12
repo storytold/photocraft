@@ -39,6 +39,8 @@ enum Kind {
     /// The press met one locked layer whose drag runs to the release (`move_lock::released_drag`, #19855): nothing
     /// moves, the drag shows where the box would snap (with a gesture), and the release shows the message.
     LockedDrag,
+    /// A single Background can show an offset and offer conversion on release without moving.
+    Background(crate::move_lock::BackgroundTarget),
 }
 
 /// The gesture in progress, from the press to the release.
@@ -147,9 +149,9 @@ impl MoveTool {
         self.run.as_ref().map(|run| run.kind == Kind::Pixels)
     }
 
-    /// The moved layers' box at the press and the drag offset so far; `None` outside a layer drag.
+    /// The layers' press box and the drag offset so far, including a Background held for conversion.
     pub(crate) fn dragged_box(&self) -> Option<([f64; 4], [f64; 2])> {
-        let r = self.run.as_ref().filter(|r| matches!(r.kind, Kind::Layers | Kind::LockedDrag))?;
+        let r = self.run.as_ref().filter(|r| matches!(r.kind, Kind::Layers | Kind::LockedDrag | Kind::Background(_)))?;
         Some((r.box_rect?, r.delta))
     }
 
@@ -212,6 +214,13 @@ fn inside_selection(app: &PhotocraftApp, p: [f64; 2]) -> bool {
 
 fn rect4(r: photocraft_geom::Rect) -> [f64; 4] {
     [f64::from(r.x0), f64::from(r.y0), f64::from(r.x1), f64::from(r.y1)]
+}
+
+fn inside_document(app: &PhotocraftApp, [x, y]: [f64; 2]) -> bool {
+    app.session.active().is_some_and(|state| {
+        let size = state.doc.size;
+        (0.0..f64::from(size.width)).contains(&x) && (0.0..f64::from(size.height)).contains(&y)
+    })
 }
 
 /// The box of what a drag moves, where it is at the press: the selected pixels' outline (the float's
@@ -324,6 +333,17 @@ fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainSt
     // A locked layer: no drag, and the message once the pointer moves, or on release for the drag of one locked layer,
     // which still snaps and reads its offset where Smart Guides would show it (#19855).
     if crate::move_lock::blocked(app, standing_in) {
+        // Offer conversion only on the lock-refusal route, after Auto-Select could have started a marquee.
+        if !standing_in
+            && mods == Mods::NONE
+            && let Some(target) = crate::move_lock::background_target(app)
+            && inside_document(app, p)
+        {
+            let mut run = Run::plain(Kind::Background(target), p);
+            run.gesture = Some(MoveGesture::press(&style, Point::new(p[0], p[1]), mods, Directions::Eight));
+            run.box_rect = moving_box(app, false);
+            return (ToolAction::Claimed, Some(run));
+        }
         let Some(guides) = crate::move_lock::released_drag(app, standing_in) else {
             return (ToolAction::Claimed, Some(Run::plain(Kind::Refused, p)));
         };
@@ -618,7 +638,9 @@ impl CanvasTool for MoveRun<'_> {
                 }
             }
             Kind::LockedDrag if run.gesture.is_none() => run.moved = true,
-            Kind::Layers | Kind::Pixels | Kind::LockedDrag => self.scope.with_app(|app| follow(run, app, pointer, cx, true, pre_pick_snap)),
+            Kind::Layers | Kind::Pixels | Kind::LockedDrag | Kind::Background(_) => {
+                self.scope.with_app(|app| follow(run, app, pointer, cx, true, pre_pick_snap))
+            }
         }
     }
 
@@ -667,6 +689,12 @@ impl CanvasTool for MoveRun<'_> {
                 crate::move_box::release(app, [at.x, at.y]);
             }
             Kind::Refused | Kind::LockedDrag => {}
+            Kind::Background(target) => {
+                follow(&mut run, app, pointer, cx, false, pre_pick_snap);
+                if run.moved && crate::move_lock::background_target(app) == Some(target) {
+                    crate::dialogs::move_background_prompt::open(app, target);
+                }
+            }
             Kind::Layers | Kind::Pixels => {
                 // A click (released without leaving its press) never moves: `follow` snaps nothing inside the press.
                 follow(&mut run, app, pointer, cx, false, pre_pick_snap);
@@ -772,7 +800,7 @@ impl CanvasTool for MoveRun<'_> {
         let at = cx.pointer.as_ref().zip(cx.space()).map(|(pointer, space)| space.view.to_doc(pointer.pos));
         match self.state.run.as_ref().map(|r| (r.kind, r.picked)) {
             Some((Kind::Layers | Kind::Pixels, picked)) => return Cursor::Painted(PaintedCursor::arrow(!picked)),
-            Some((Kind::Refused | Kind::LockedDrag, _)) => return Cursor::System(CursorIcon::Default),
+            Some((Kind::Refused | Kind::LockedDrag | Kind::Background(_), _)) => return Cursor::System(CursorIcon::Default),
             Some((Kind::Marquee, _)) | None => {}
         }
         self.scope.with_app(|app| {
@@ -804,11 +832,9 @@ impl CanvasTool for MoveRun<'_> {
         // move, so it takes every move too; Rotate View's pending press keeps the host's drag threshold.
         let handed_over = self.state.pending_drag.as_ref().is_some_and(|pending| !pending.resets_rotation);
         handed_over
-            || self
-                .state
-                .run
-                .as_ref()
-                .is_some_and(|run| matches!(run.kind, Kind::Layers | Kind::Pixels) || (run.kind == Kind::LockedDrag && run.gesture.is_some()))
+            || self.state.run.as_ref().is_some_and(|run| {
+                matches!(run.kind, Kind::Layers | Kind::Pixels | Kind::Background(_)) || (run.kind == Kind::LockedDrag && run.gesture.is_some())
+            })
     }
 
     fn command_form(&self) -> ToolPath {

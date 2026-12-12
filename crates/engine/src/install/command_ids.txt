@@ -291,6 +291,8 @@ path.deleteSegment
 path.mergeShapeComponents
 path.deleteComponents
 path.setOperation
+path.copyComponents
+path.pasteComponents
 select.quick
 select.object
 select.subject
@@ -922,6 +924,8 @@ tool.presets.new
 tool.presets.select
 tool.presets.edit
 tool.presets.reset
+tool.presets.sortByTool
+tool.presets.convertAll
 cloneSource.list
 cloneSource.select
 cloneSource.set
