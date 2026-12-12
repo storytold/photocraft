@@ -43,6 +43,8 @@ use crate::panels::preset_browser::{Folder, StyleLibrary};
 use crate::{PhotocraftApp, color_picker_ui};
 
 #[cfg(test)]
+mod bevel_range_alert_tests;
+#[cfg(test)]
 mod bevel_reset_angle_tests;
 #[cfg(test)]
 mod blend_mode_list_tests;
