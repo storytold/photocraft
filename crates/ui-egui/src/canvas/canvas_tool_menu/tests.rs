@@ -90,6 +90,14 @@ pub(super) fn pen_clicks(app: &mut PhotocraftApp, at: &[(f64, f64)]) {
     }
 }
 
+/// The open canvas menu's row named `label`: a menu item, not a control of the same name elsewhere on the canvas (the
+/// image task bar's Free Transform button).
+pub(crate) fn menu_row<'h>(h: &'h Harness<'static, Box<PhotocraftApp>>, label: &'h str) -> Option<egui_kittest::Node<'h>> {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT as _;
+    h.query_all_by_label(label).find(|n| matches!(n.accesskit_node().role(), Role::MenuItem | Role::MenuItemCheckBox | Role::MenuItemRadio))
+}
+
 pub(crate) fn harness(mut app: Box<PhotocraftApp>) -> Harness<'static, Box<PhotocraftApp>> {
     app.sync_views();
     let mut h = Harness::builder().with_size(vec2(1000.0, 700.0)).with_context(app.ctx().clone()).build_ui_state(
@@ -410,7 +418,12 @@ fn context_popup_table() {
         }
         let rect = h.state().last_canvas_rect;
         let at = match row.place {
-            Place::Image => rect.center(),
+            // The image's centre: a fitted image is centred in the part of the canvas the scroll bars leave, not on the
+            // canvas's centre.
+            Place::Image => {
+                let size = h.state().session.active().unwrap().doc.size;
+                screen_of(h.state(), [size.width as f32 / 2.0, size.height as f32 / 2.0])
+            }
             Place::Pasteboard => rect.min + vec2(5.0, 5.0),
             Place::Guide => screen_of(h.state(), [16.0, 8.0]),
         };

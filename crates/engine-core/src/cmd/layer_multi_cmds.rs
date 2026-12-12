@@ -6,7 +6,7 @@
 //! changing it never adds a history step. Every structural change below is one history step.
 
 use photocraft_color::PixelFormat;
-use photocraft_doc::{Document, Layer, LayerContent, LayerId};
+use photocraft_doc::{Document, Layer, LayerContent, LayerId, Locks};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
@@ -18,20 +18,20 @@ mod moves;
 mod selection;
 mod structure;
 
-pub use crate::damage::{layer_bounds, same_pixels, selection_only_change, step_damage};
+pub use crate::damage::{SHAPE_BOUNDS_MAX_PX, layer_bounds, same_pixels, selection_only_change, shape_pixel_bounds, step_damage};
 use align::{align, distribute, position_locked};
 use moves::link_groups;
 pub use moves::shift_surface;
 #[cfg(test)]
 pub(crate) use moves::with_links;
-pub use moves::{move_targets, move_to, moved, moved_target, moved_wrapping, moves_mask_alone, preview_move, translate, wrapped_delta};
+pub use moves::{move_locks, move_targets, move_to, moved, moved_target, moved_wrapping, moves_mask_alone, preview_move, translate, wrapped_delta};
 pub(crate) use moves::{wrap_path, wrap_surface, wraps_linked_masks};
 pub use selection::targets;
 pub use selection::top_level;
 use selection::{doc_state, find_layers, select_all_layers, select_linked};
 pub(crate) use selection::{mask_targets, recorded_step, reselect};
 pub use selection::{select, selected, set_selection};
-pub(crate) use structure::{check_group_depth, relink_copies};
+pub(crate) use structure::{can_group_layers, check_group_depth, relink_copies};
 pub use structure::{delete_selected, duplicate_selected, duplicate_selected_with_links, group_layers, set_visible_selected};
 pub use structure::{deletion_neighbours, merges_clipping_mask};
 use structure::{link_layers, lock_layers, merge_layers, rename_layer, reverse};
@@ -172,12 +172,23 @@ pub fn specs() -> Vec<CommandSpec> {
             has_layer,
             lock_layers
         ),
-        spec!("layer.renameLayer", "Rename Layer", &["Layer"], None, r##"{"layer":id?,"name":str}"##, has_layer, rename_layer),
+        spec!(
+            "layer.renameLayer",
+            "Rename Layer",
+            &["Layer"],
+            None,
+            r##"{"layer":id?,"layers":[id]?,"name":str,"number":bool=false,"start":0..999999999=1,"digits":1..9=3} (layers: rename each listed layer; number: append a space and a zero-padded count in list order)"##,
+            has_layer,
+            rename_layer
+        ),
     ]
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod group_from_layers_history_tests;
 
 #[cfg(test)]
 mod layers_panel_parity_tests;
@@ -198,6 +209,9 @@ mod merge_layers_history_match_tests;
 mod group_from_layers_one_layer_expanded_tests;
 
 #[cfg(test)]
+mod move_board_test_util;
+
+#[cfg(test)]
 mod move_artboard_overlap_tests;
 
 #[cfg(test)]
@@ -208,6 +222,9 @@ mod move_leave_board_top_tests;
 
 #[cfg(test)]
 mod move_nest_locked_target_tests;
+
+#[cfg(test)]
+mod move_board_position_lock_tests;
 
 #[cfg(test)]
 mod move_board_takes_layers_tests;

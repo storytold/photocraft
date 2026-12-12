@@ -36,6 +36,9 @@ mod sampler_menu_tests;
 mod data_points_submenu_tests;
 
 #[cfg(test)]
+mod scale_submenu_tests;
+
+#[cfg(test)]
 #[path = "../count_readout_tests.rs"]
 mod count_readout_tests;
 
@@ -116,10 +119,12 @@ impl Default for AnalysisUi {
 }
 
 const PANELS: [&str; 2] = ["window.panel.measurementLog", "window.panel.notes"];
+pub(crate) const SET_SCALE: &str = "image.analysis.setMeasurementScale";
+pub(crate) const DEFAULT_SCALE: &str = "image.analysis.setMeasurementScale.default";
 
 /// Menu ids implemented by this module rather than engine command specs.
 pub fn handles(id: &str) -> bool {
-    PANELS.contains(&id)
+    id == DEFAULT_SCALE || PANELS.contains(&id)
 }
 
 /// Menu state for the Analysis front ends that act differently from their headless commands.
@@ -128,6 +133,7 @@ pub(crate) fn enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
         // These menu items choose a tool; their engine counterparts read or edit a document.
         "image.analysis.rulerTool" | "image.analysis.countTool" => Some(true),
         "image.analysis.selectDataPoints" => Some(app.session.active().is_some()),
+        DEFAULT_SCALE => Some(app.session.is_enabled(SET_SCALE)),
         _ if handles(id) => Some(true),
         _ => None,
     }
@@ -143,6 +149,7 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         "image.analysis.countTool" => Some(app.ui.tool == Tool::Count),
         // The data point set is always Custom until named presets are supported.
         "image.analysis.selectDataPoints" => Some(true),
+        DEFAULT_SCALE | SET_SCALE => Some(app.session.active().is_some_and(|doc| doc.doc.measurement.scale.is_default() == (id == DEFAULT_SCALE))),
         _ => {
             // View › Proof Setup simulations: checked while that proof is shown.
             // A check item with no document too: an item's kind never changes (native menus).
@@ -171,16 +178,17 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
     }
     Some(match id {
         "image.analysis.rulerTool" => {
-            app.ui.tool = Tool::Ruler;
+            crate::tool_memory::select(app, Tool::Ruler);
             Ok(json!({"tool": "Ruler"}))
         }
         "image.analysis.countTool" => {
-            app.ui.tool = Tool::Count;
+            crate::tool_memory::select(app, Tool::Count);
             Ok(json!({"tool": "Count"}))
         }
         // PLAN: the dialog names in the reply are assumed; `dialogs::open` is `Result<DialogId, String>` (shared.md) and
         // seeds the scale and marker dialogs from the active document.
-        "image.analysis.setMeasurementScale" => {
+        DEFAULT_SCALE => app.run(SET_SCALE, json!({"preset": "default"})),
+        SET_SCALE => {
             app.session.active()?;
             dialogs::open(app, dialogs::Kind::Scale).map(|_| json!({"dialog": "measurementScale"}))
         }

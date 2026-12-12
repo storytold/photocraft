@@ -64,8 +64,10 @@ fn has_smart(s: &Session) -> Enabled {
 }
 
 fn has_linked_smart(s: &Session) -> Enabled {
+    let meta = &s.active().ok_or("no document open")?.doc.metadata;
     match &active_layer(s)?.content {
-        LayerContent::Smart(sm) if matches!(sm.source, SmartSource::Linked { .. }) => Ok(()),
+        // A file embedded in an opened PSD is kept as a `Linked` uuid, but has no file to show.
+        LayerContent::Smart(sm) if !photocraft_io::linked::is_embedded(meta, &sm.source) => Ok(()),
         _ => Err("the active layer is not a linked smart object".into()),
     }
 }
@@ -403,8 +405,26 @@ fn color_decontaminate(s: &mut Session, p: &Value) -> Result<Value> {
 
 // ---------- smart object stack modes ----------
 
-fn stack_mode(s: &mut Session, p: &Value, mode: Option<StackMode>) -> Result<Value> {
+/// Re-rendering reads a linked file from disk. An untrusted session's gate judges that path
+/// first, so a refused file refuses the command rather than recording a mode it can't render
+/// (#18298). Embedded contents, including a PSD's embedded linked data, need no read. Dispatch
+/// asks this at admission, so a refusal leaves a floating selection floating, with no History step.
+pub(crate) fn authorize_stack_mode(s: &Session, cmd: &str, p: &Value) -> Result<()> {
+    if !cmd.starts_with("layer.smartObjects.stackMode.") {
+        return Ok(());
+    }
     let id = layer_param(s, p)?;
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    if let Some(LayerContent::Smart(sm)) = st.doc.layer(id).map(|l| &l.content) {
+        crate::smart_cmds::authorize_source(s, cmd, &st.doc, &sm.source)?;
+    }
+    Ok(())
+}
+
+fn stack_mode(s: &mut Session, p: &Value, cmd: &str, mode: Option<StackMode>) -> Result<Value> {
+    let id = layer_param(s, p)?;
+    // The gate also runs at admission (before a floating selection drops); this covers direct calls.
+    authorize_stack_mode(s, cmd, p)?;
     // The History state of a mode is named after the rendering, with the entry's label; None keeps its own (#18295).
     let name = mode.map_or_else(|| "Stack Mode: None".to_string(), |mode| format!("Rendering Image Stack {}", mode.label()));
     s.edit(&name, |doc, _| {
@@ -428,7 +448,7 @@ macro_rules! stack_spec {
             shortcut: None,
             params: r##"{"layer":id?}"##,
             enabled: has_smart,
-            run: |s, p| stack_mode(s, p, $mode),
+            run: |s, p| stack_mode(s, p, concat!("layer.smartObjects.stackMode.", $id), $mode),
             journal: true,
         }
     };
@@ -736,20 +756,26 @@ fn blend_range(v: &Value) -> Option<BlendRange> {
 pub const GLOBAL_LIGHT_BACKGROUND_ONLY: &str = "the document has only the Background layer";
 
 /// Global Light is greyed in a document whose only layer is the Background (#14681): with any other
-/// layer it is available, even with the Background active and no effects.
+/// layer it is available, even with the Background active and no effects. With no document open it
+/// is available and sets the default for new documents (#14682).
 fn global_light_enabled(s: &Session) -> Enabled {
-    has_doc(s)?;
     let background_only = s.active().is_some_and(|d| matches!(d.doc.layers.as_slice(), [only] if d.doc.is_background(only.id)));
     if background_only { Err(GLOBAL_LIGHT_BACKGROUND_ONLY.into()) } else { Ok(()) }
 }
 
 fn global_light(s: &mut Session, p: &Value) -> Result<Value> {
-    let current = s.active().ok_or(EngineError::NoDocument)?.doc.global_light;
+    let in_document = s.active().is_some();
+    let current = s.active().map_or_else(|| crate::prefs::normalize_global_light(s.prefs().global_light), |st| st.doc.global_light);
     let light = global_light_params(current, p)?;
-    s.edit("Global Light", |doc, _| {
-        doc.global_light = light;
-        Ok(())
-    })?;
+    if in_document {
+        s.edit("Global Light", |doc, _| {
+            doc.global_light = light;
+            Ok(())
+        })?;
+    } else {
+        // No document open: set the Global Light that new documents start with (#14682).
+        s.prefs.edit(|prefs| prefs.global_light = light);
+    }
     Ok(json!({"angle": light.angle, "altitude": light.altitude}))
 }
 
@@ -770,7 +796,8 @@ pub(crate) fn global_light_params(cur: photocraft_doc::effects::GlobalLight, p: 
 }
 
 fn scale_effects(s: &mut Session, p: &Value) -> Result<Value> {
-    let k = num(p, "scale", 100.0).clamp(1.0, 1000.0) / 100.0;
+    // Scripts and JSON can pass more than the dialog maximum (#14989).
+    let pct = p.get("scale").and_then(Value::as_f64).unwrap_or(100.0).max(1.0);
     // Without a `layer` param it acts on the selection, which must be a single layer (#14993).
     if explicit_layer(s, p)?.is_none() {
         scale_effects_enabled(s).map_err(EngineError::Other)?;
@@ -778,15 +805,14 @@ fn scale_effects(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
     // At 100 % nothing changes: the reference adds no history state, so the document stays
     // unmodified and keeps the layer's preserved PSD effects block (#14991).
-    if k == 1.0 {
+    if pct == 100.0 {
         let d = s.active().ok_or(EngineError::NoDocument)?;
         d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
         return Ok(Value::Null);
     }
     s.edit("Scale Effects", |doc, _| {
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-        crate::image_cmds::scale_effects(&mut l.effects, k);
-        l.effects.psd_raw = None;
+        crate::image_cmds::scale_effects_rounded(&mut l.effects, pct);
         Ok(())
     })?;
     Ok(Value::Null)
@@ -794,8 +820,8 @@ fn scale_effects(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Dragging a layer's fx onto another layer in the Layers panel: all its effects (or just the one
 /// at `effect`) move there, or with `copy` are copied. Moving all effects replaces the target's
-/// style, as pasting a layer style does; a single effect replaces the target's effect of the same
-/// kind, else is added.
+/// style, as pasting a layer style does. A single effect is added to the target's; for a kind a
+/// layer holds only one of, it replaces the target's effect of that kind (#16909).
 fn transfer_effects(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "layer.layerStyle.transferEffects";
     let id_of = |key: &str| p.get(key).and_then(Value::as_u64).map(LayerId).ok_or_else(|| bad(CMD, format!("`{key}` must be a layer id")));
@@ -829,7 +855,16 @@ fn transfer_effects(s: &mut Session, p: &Value) -> Result<Value> {
         if index.is_some() {
             dst.effects.enabled = true;
             for e in payload.items {
-                let same = dst.effects.items.iter().position(|x| std::mem::discriminant(x) == std::mem::discriminant(&e));
+                // A new stroke stops at ten, as `layer.layerStyle.stroke` with `add` does (#15140).
+                let is_stroke = |x: &Effect| matches!(x, Effect::Stroke(_));
+                if is_stroke(&e) && dst.effects.items.iter().filter(|x| is_stroke(x)).count() >= crate::layer_style::MAX_STROKES {
+                    return Err(bad(CMD, format!("a layer takes at most {} strokes", crate::layer_style::MAX_STROKES)));
+                }
+                let same = if crate::layer_style::allows_several(&e) {
+                    None
+                } else {
+                    dst.effects.items.iter().position(|x| std::mem::discriminant(x) == std::mem::discriminant(&e))
+                };
                 match same.and_then(|i| dst.effects.items.get_mut(i)) {
                     Some(slot) => *slot = e,
                     None => dst.effects.items.push(e),
@@ -990,12 +1025,8 @@ pub fn is_empty_layer(e: &EngineError) -> bool {
 
 pub fn layer_document(doc: &Document, id: LayerId) -> Result<Document> {
     let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-    let mut alone = l.clone();
-    alone.visible = true;
-    alone.blend = if alone.is_group() { BlendMode::PassThrough } else { BlendMode::Normal };
-    alone.clipped = false;
     let mut tmp = doc.clone();
-    tmp.layers = vec![alone].into();
+    tmp.layers = clipping_stack(doc, id).unwrap_or_else(|| vec![export_base(l)]).into();
     tmp.selection = None;
     let area = doc.bounds();
     let buf = photocraft_compose::render(&tmp, area);
@@ -1025,6 +1056,36 @@ pub fn layer_document(doc: &Document, id: LayerId) -> Result<Document> {
     surf.write_region(Rect::from_xywh(0, 0, b.width(), b.height()), &rows);
     out.layers.push(Layer::new(l.name.clone(), LayerContent::Raster(surf)));
     Ok(out)
+}
+
+/// `l` as an export draws it at the bottom of its stack: shown, unclipped, in Normal (Pass
+/// Through for a group), whatever its own visibility and blend mode.
+fn export_base(l: &Layer) -> Layer {
+    let mut base = l.clone();
+    base.visible = true;
+    base.blend = if base.is_group() { BlendMode::PassThrough } else { BlendMode::Normal };
+    base.clipped = false;
+    base
+}
+
+/// The layers an export of `id` draws when it is part of a clipping group: the base (as
+/// [`export_base`]) and every layer clipped to it, keeping their own settings, whichever of them
+/// `id` is (#14813). `None` when `id` has no clipping group, so it is drawn alone.
+fn clipping_stack(doc: &Document, id: LayerId) -> Option<Vec<Layer>> {
+    let path = doc.path_of(id)?;
+    let (&i, parent) = path.split_last()?;
+    let siblings = if parent.is_empty() { &doc.layers[..] } else { doc.layer_at(parent)?.children()? };
+    // Layers are bottom to top: a clipped layer clips to the nearest unclipped one below it.
+    let base = (0..=i).rev().find(|&b| !siblings[b].clipped)?;
+    let end = (base + 1..siblings.len()).find(|&j| !siblings[j].clipped).unwrap_or(siblings.len());
+    if end == base + 1 {
+        return None;
+    }
+    let mut stack = siblings[base..end].to_vec();
+    stack[0] = export_base(&stack[0]);
+    // The exported layer itself is shown whatever its own visibility, as a layer exported alone is.
+    stack.iter_mut().filter(|l| l.id == id).for_each(|l| l.visible = true);
+    Some(stack)
 }
 
 fn export_layer(s: &mut Session, p: &Value, cmd: &str, png_only: bool) -> Result<Value> {
@@ -1145,7 +1206,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.layerStyle.scaleEffects",
             "Scale Effects…",
             ["Layer", "Layer Style"],
-            r##"{"scale":1..1000=100,"layer":id?}"##,
+            r##"{"scale":1..1000=100,"layer":id?} (%: params (scripts, JSON) may pass more, 5000 scales by 50; sizes and distances are rounded half up to whole pixels within their ranges)"##,
             scale_effects_enabled,
             scale_effects
         ),
@@ -1187,7 +1248,12 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 #[cfg(test)]
+#[path = "layer_menu_cmds/export_clipping_tests.rs"]
+mod export_clipping_tests;
+#[cfg(test)]
 mod global_light_background_only_tests;
+#[cfg(test)]
+mod global_light_new_document_default_tests;
 #[cfg(test)]
 #[path = "scale_effects_multi_select_tests.rs"]
 mod scale_effects_multi_select_tests;
@@ -1198,3 +1264,7 @@ mod scale_effects_noop_tests;
 mod stack_mode_history_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "scale_effects_rounding_tests.rs"]
+mod scale_effects_rounding_tests;
