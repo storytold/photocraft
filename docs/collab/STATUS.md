@@ -2,6 +2,32 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.32 — 2026-12-12 — инкремент 12: исходящая половина host-bridge; truth 6493da9b86
+
+- Truth `collab/integration` `6493da9b86` = `cfa8aed72a` + инкремент 11
+  (`8e89dfbc9f`: per-user undo, host-bridge `session`/`wsUrl`/`token`) +
+  инкремент 12 (`4248e5d6b2`) + merge `origin/main` `b4a31662e9` (11
+  коммитов). Конфликт один — `.github/workflows/release.yml` — снят нашей
+  стороной: `.github` = `fork/main` побайтно, `Cargo.lock` не изменился.
+- Инкремент 12 (`apps/photocraft-web/src/host_bridge.rs`):
+  `photocraft:session-state` `{status: connecting|online|error, participants,
+  error?}` на смену соединения/отказ публикации и `photocraft:presence`
+  `{participants}` на join/leave/роль; участник `{peer, role, self}`, без
+  автора и токена (ADR-0008). `Bridge` над `Sink` дедуплицирует повторы;
+  `ParentSink` постит только same-origin родителю, без `?host=parent` sink'а
+  нет; `Lane::report_host` — каждый кадровый проход.
+- Тесты: 5 host-тестов (online/error, presence join/leave/role, без хоста,
+  без `token`); изолированно web 39/39, wasm32 `check --features collab`,
+  clippy `-p photocraft-web --all-targets -- -D warnings`, fmt — чисто.
+- Гейт `agents` (`cargo xtask ci`, umask 022, `CRAFT_*`): lint-шаги зелёные;
+  nextest **23126/23142**, 16 падений, 95 skipped — все в файлах, побайтно
+  равных `origin/main` (i18n/palette/file_open/text-direction/display_names —
+  craft-i18n/шрифты хоста, `automation::mcp_wait` — память); адаптер и web
+  зелёные. Первый запуск упал на диске; снят `target/debug/incremental` 44 ГБ.
+- Push truth в форк `cfa8aed72a..6493da9b86` + ветка
+  `collab/hostbridge-outgoing`; read-back совпал. #16984/#16985/#21782 —
+  MERGEABLE (форк-CI 422).
+
 ## 5.31 — 2026-12-12 — дрейф `origin/main` a72d0250…aea842220f сведён в truth cfa8aed72a
 
 - Truth `collab/integration` `cb9ac912e7` + merge `origin/main` `a72d0250`
@@ -827,19 +853,20 @@
 
 ## Next session
 
-Truth `collab/integration` `cfa8aed72a` = `cb9ac912e7` + merges `origin/main`
-`a72d0250` (36 коммитов) и `aea842220f` (6 коммитов, 5.31); `.github` =
-`fork/main` побайтно, гейт fmt/clippy зелёные, `test` по adapter+engine-core
-exit 0 (105/105 и 4846/4846). Инкремент 11 (`undo-hostbridge` `8e89dfbc9f`)
-в truth не влит — пункт интегратору.
+Truth `collab/integration` `6493da9b86` = `cfa8aed72a` + инкременты 11
+(`8e89dfbc9f`) и 12 (`4248e5d6b2`) + merge `origin/main` `b4a31662e9`
+(11 коммитов); `.github` = `fork/main` побайтно, `Cargo.lock` не изменился.
+Гейт см. 5.32: lint зелёные, nextest 23126/23142 (падения — host/env в
+файлах, равных `origin/main`), web 39/39, wasm32 `check --features collab`.
 
 0. Документный кодекс на конверте: structural-дельта (`Create` везёт `Layer`)
    и join из компактного журнала (`Document`) — нужен
    `craft-crdt`/`craft-libs#160`.
 1. Контракты `craft-crdt` #345 / `craft-libs` #160 в пине → заменить локальный
    seam; замеры §2 (5.22) не повторять.
-2. Host-bridge §6 outgoing: `photocraft:session-state`/`presence` в iframe
-   кабинета (вход `session`/`wsUrl`/`token` уже читается; TLS/подпись — на
-   стороне хоста).
+2. Host-bridge §6: `session-state`/`presence` сданы (5.32). Дальше —
+   `photocraft:commit`/`committed` (commit делает сервер, кабинет получает
+   байты), `open`/`save`-половина на `craft::web_host`; TLS и подпись
+   идентичности — на стороне кабинета.
 3. Дрейф `origin/main` — рутинный пункт: merge в truth, `.github` не менять
    (пин `fork/main`), гейт на `agents`, push ключом форка.
