@@ -427,12 +427,18 @@ mod tests {
         tool_event(&mut app, ToolEvent::Move { x: 100.0, y: 60.0, pressure: 1.0 }, none);
         tool_event(&mut app, ToolEvent::Up { x: 100.0, y: 60.0 }, none);
         assert!(alpha(&app, 100, 60) == 0.0, "a smoothed drag lags");
-        // ⇧-click: the line runs from the drag's release point all the way to the click.
+        // ⇧-click: the line runs from where the drag's paint ended (#17941) all the way to the
+        // click.
         let shift = egui::Modifiers::SHIFT;
         tool_event(&mut app, ToolEvent::Down { x: 100.0, y: 110.0, pressure: 1.0 }, shift);
         tool_event(&mut app, ToolEvent::Up { x: 100.0, y: 110.0 }, shift);
-        assert_eq!(last_stroke_points(&app), vec![[100.0, 60.0], [100.0, 110.0]]);
-        assert!(alpha(&app, 100, 62) > 0.9 && alpha(&app, 100, 85) > 0.9 && alpha(&app, 100, 110) > 0.9);
+        let points = last_stroke_points(&app);
+        assert_eq!(points.len(), 2, "{points:?}");
+        let [from, to] = [points[0], points[1]];
+        assert_eq!(to, [100.0, 110.0]);
+        assert!(from[1] == 60.0 && from[0] > 10.0 && from[0] < 100.0, "the line starts where the lagging paint ended: {points:?}");
+        let mid = [(from[0] + to[0]) / 2.0, (from[1] + to[1]) / 2.0];
+        assert!(alpha(&app, from[0] as i32, 60) > 0.9 && alpha(&app, mid[0] as i32, mid[1] as i32) > 0.9 && alpha(&app, 100, 110) > 0.9);
         // The options bar's Smoothing is unchanged.
         assert_eq!(app.session.tools.brush.smoothing.amount, 0.6);
     }

@@ -1223,6 +1223,9 @@ mod field_wheel_app_tests;
 mod brush_shift_drag_axis_tests;
 
 #[cfg(test)]
+mod brush_shift_click_fast_stroke_tests;
+
+#[cfg(test)]
 mod marquee_draw_snap_tests;
 
 #[cfg(test)]
