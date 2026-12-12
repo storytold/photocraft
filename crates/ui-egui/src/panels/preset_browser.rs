@@ -881,20 +881,36 @@ fn shape_rows((groups, top): &(Vec<(String, Vec<Swatch>)>, Vec<Swatch>), _: &Env
 }
 
 /// Custom Shape tool drag: places the selected shape in the dragged rect (⇧ keeps proportions).
-pub fn finish_custom_shape(app: &mut PhotocraftApp, rect: [f64; 4], keep: bool, fill: Value, stroke: Value) {
+pub fn finish_custom_shape(
+    app: &mut PhotocraftApp,
+    rect: [f64; 4],
+    keep: bool,
+    fill: Value,
+    stroke: Value,
+    add_to: Option<(photocraft_doc::LayerId, &'static str)>,
+) {
     let name = app.ui.presets_ui.shape().to_string();
-    let r = run(
-        app,
-        "shape.presets.place",
-        json!({"preset": name, "rect": rect, "keepAspect": keep, "fill": fill, "stroke": stroke, "useAlignedRendering": app.ui.tool_options.align_edges}),
-    );
+    let mut params = json!({"preset": name, "rect": rect, "keepAspect": keep, "useAlignedRendering": app.ui.tool_options.align_edges});
+    if let Some((target, op)) = add_to {
+        params["addTo"] = json!(target.0);
+        params["op"] = json!(op);
+    } else {
+        params["fill"] = fill;
+        params["stroke"] = stroke;
+    }
+    let r = run(app, "shape.presets.place", params);
     if let Some(r) = &r {
         // Remember which layer this drag placed: the canvas box with its eight handles goes on the
         // shape just drawn (#13472). The command's answer names the layer.
         let doc = app.session.active().map(|st| st.doc.id);
         let layer = r.get("layer").and_then(Value::as_u64);
         if let (Some(doc), Some(layer)) = (doc, layer) {
-            app.ui.presets_ui.placed_custom_shape = Some((doc, layer));
+            if add_to.is_none() {
+                app.ui.presets_ui.placed_custom_shape = Some((doc, layer));
+            } else if app.ui.presets_ui.placed_custom_shape == Some((doc, layer)) {
+                // A join edits the existing layer: its earlier placement must not keep a box round the combined path.
+                app.ui.presets_ui.placed_custom_shape = None;
+            }
         }
     }
     if r.is_none() && !photocraft_engine::presets::shapes::all_groups(&app.session).iter().any(|g| g.items.iter().any(|s| s.name == name)) {

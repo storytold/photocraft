@@ -265,8 +265,8 @@ pub fn finish_drag(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &ShapeGeo
 /// Finish a Shape-tool drag with the geometry the framework tool committed (⇧ and ⌥ are already in
 /// it): Path mode adds the outline to the Work Path, Custom Shape places the preset, the others
 /// make a shape layer. A geometry too small to draw changes nothing. `mods` are the modifiers held
-/// at the release, `press` the ones held at the press, which can pick the path operation
-/// ([`press_path_op`]).
+/// at release. `press` can pick the Polygon or Custom Shape path operation
+/// ([`press_path_op`], [`custom_press_path_op`]).
 pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &ShapeGeometry, mods: Mods, press: Mods) {
     let Some(geometry) = snapped(geometry, mods.shift, snaps_to_pixels(app, kind)) else { return };
     if draws_path(&app.ui.tool_options) {
@@ -298,6 +298,20 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
         return;
     }
     if let ShapeGeometry::Custom { rect, keep_proportions } = &geometry {
+        // Multi-selection, Path/Pixels mode and multi-subpath presets were not measured.
+        // Their press keys keep the existing options-bar rule, including the compound-shape guard.
+        if kind == ShapeKind::Custom
+            && !press.ctrl
+            && !press.cmd
+            && (press.shift || press.alt)
+            && custom_shape_press_target(app)
+            && let Some(op) = custom_press_path_op(press)
+            && let Some(target) = super::options::selected_shape(&app.session)
+            && let Ok(rect) = serde_json::from_value(json!(box_of(rect)))
+        {
+            crate::preset_panels::finish_custom_shape(app, rect, *keep_proportions, Value::Null, Value::Null, Some((target, op)));
+            return;
+        }
         // With an operation other than New Layer the shape joins the active shape layer as one
         // component, its holes joined to it as in Path mode.
         if let Some(op) = drag_path_op(app, kind, press)
@@ -324,7 +338,7 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
         }
         if let Ok(rect) = serde_json::from_value(json!(box_of(rect))) {
             let (fill, stroke) = (fill_param(app), stroke_param(app));
-            crate::preset_panels::finish_custom_shape(app, rect, *keep_proportions, fill, stroke);
+            crate::preset_panels::finish_custom_shape(app, rect, *keep_proportions, fill, stroke, None);
         }
         return;
     }
@@ -349,8 +363,8 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
     }
 }
 
-/// The operation the next Shape-tool drag is added with: the one the modifiers held at the press
-/// pick ([`press_path_op`]), else the options bar's Path operations; None for a new shape layer.
+/// The shared route uses the Polygon press operation, then the options bar's Path operations.
+/// Custom Shape press operations are handled in [`finish_drag_pressed`] before this fallback.
 fn drag_path_op(app: &PhotocraftApp, kind: ShapeKind, press: Mods) -> Option<&'static str> {
     press_path_op(app, kind, press).or_else(|| super::pen::shape_path_op(&app.ui.tool_options))
 }
@@ -375,6 +389,34 @@ fn press_path_op(app: &PhotocraftApp, kind: ShapeKind, press: Mods) -> Option<&'
         (false, false) => None,
     }
 }
+
+/// The eligible Custom Shape press overrides the options-bar operation (#13469).
+fn custom_press_path_op(press: Mods) -> Option<&'static str> {
+    if press.ctrl || press.cmd {
+        return None;
+    }
+    match (press.shift, press.alt) {
+        (true, true) => Some("intersect"),
+        (true, false) => Some("combine"),
+        (false, true) => Some("subtract"),
+        _ => None,
+    }
+}
+
+fn custom_shape_press_target(app: &PhotocraftApp) -> bool {
+    if app.ui.tool_options.shape_mode != super::VectorMode::Shape
+        || super::options::selected_shape(&app.session).is_none()
+        || app.session.active().is_none_or(|st| st.selected_layers().len() != 1)
+    {
+        return false;
+    }
+    let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
+    groups.iter().flat_map(|group| &group.items).find(|shape| shape.name == app.ui.presets_ui.shape()).is_some_and(|shape| shape.path.subpaths.len() == 1)
+}
+
+#[cfg(test)]
+#[path = "custom_shape_press_path_ops_tests.rs"]
+mod custom_shape_press_path_ops_tests;
 
 fn path_op_of(op: &str) -> photocraft_doc::vector::PathOp {
     use photocraft_doc::vector::PathOp;
