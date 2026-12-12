@@ -385,12 +385,15 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     // ⇧-click connects to the last endpoint, including its pen pressure (#2827), so the renderer
     // interpolates size and opacity across the segment. A "Choose an object" press is no stroke: it
     // takes no anchor, so a ⇧-click stays the click and never becomes a rectangle (#17620).
-    let active = app.session.active().map(|st| st.doc.id);
     let connects = crate::stroke_constraint::connects(tool) && !crate::adjustment_brush::choosing(app, tool);
-    let from = app.last_stroke_end.filter(|(doc, _)| mods.shift && connects && Some(*doc) == active).map(|(_, p)| {
-        let (sx, sy) = snap_aliased_tip(app, tool, p[0], p[1]);
-        [sx, sy, p[2]]
-    });
+    let from = if mods.shift && connects {
+        super::strokes::previous_stroke_end(app, tool).map(|p| {
+            let (sx, sy) = snap_aliased_tip(app, tool, p[0], p[1]);
+            [sx, sy, p[2]]
+        })
+    } else {
+        None
+    };
     // A Background Eraser drag starts at its own press. Only a confirmed ⇧-click connects to the
     // previous stroke, so the live stroke never paints a tentative connecting segment.
     let from = if tool == Tool::BackgroundEraser {
@@ -762,3 +765,7 @@ mod selection_brush_keys_tests;
 #[cfg(test)]
 #[path = "brush_escape_keeps_stroke_tests.rs"]
 mod brush_escape_keeps_stroke_tests;
+
+#[cfg(test)]
+#[path = "pencil_auto_erase_chain_end_tests.rs"]
+mod pencil_auto_erase_chain_end_tests;
