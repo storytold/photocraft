@@ -675,7 +675,14 @@ impl RecoveryStore {
         if let Some((key, cleanup)) = own_key {
             self.cleaning.entry(key).or_default().push(cleanup);
         }
-        earlier.and(adopted)
+        // The removal asked for here comes first; an earlier failure is kept for the next call.
+        match (earlier, adopted) {
+            (Err(earlier), Err(adopted)) => {
+                self.kept_failure.get_or_insert(earlier);
+                Err(adopted)
+            }
+            (earlier, adopted) => earlier.and(adopted),
+        }
     }
 
     /// Wait for every background removal started by [`discard_deferred`](Self::discard_deferred);
@@ -1251,9 +1258,16 @@ mod tests {
         let mut store = discard_off_thread(&gate, store, 1);
 
         store.adopt(2, "doc-spawn-fail");
-        let err = store
-            .autosave_checked_with(&snapshot_with_id(2), 2, None, |_name, _f| Err(std::io::Error::other("simulated thread exhaustion")))
-            .expect_err("spawn failure must be reported");
+        // On a thread, so a replacement that regresses to waiting for the earlier cleanup fails the test instead of hanging it.
+        let attempted = off_thread(move || {
+            let r = store.autosave_checked_with(&snapshot_with_id(2), 2, None, |_name, _f| Err(std::io::Error::other("simulated thread exhaustion")));
+            (store, r)
+        });
+        let Some((mut store, attempted)) = attempted() else {
+            gate.release();
+            panic!("autosaving waited for the previous document's writer");
+        };
+        let err = attempted.expect_err("spawn failure must be reported");
         assert!(err.contains("could not start"), "{err}");
 
         // `flush` must wait for the still-blocked earlier cleanup rather than returning while A is detached.
@@ -1304,6 +1318,37 @@ mod tests {
         store.flush();
         assert!(store.wait_for_cleanups().is_err(), "the removal's failure survived the flush");
         assert!(store.wait_for_cleanups().is_ok(), "and is reported once");
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// When an earlier background removal has failed and removing the entry adopted by the
+    /// document being closed fails too, the call reports the removal it was asked for, and the
+    /// earlier failure is still reported by the next call.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_failed_adopted_removal_is_reported_and_an_earlier_failure_is_kept() {
+        let dir = scratch_dir("both-fail");
+        let gate = Gate::new();
+        let mut store = RecoveryStore::new(&dir);
+        let saver = Autosaver::with_writer(&dir, "doc-first", Vec::new(), gate.writer());
+        saver.request(snapshot(), 1, None, SaveOptions::default());
+        store.savers.insert(1, saver);
+        gate.wait_started(1);
+        // Directories where the sidecars go: neither entry's removal can unlink them.
+        std::fs::create_dir(dir.join("doc-first.json")).unwrap();
+        std::fs::create_dir(dir.join("doc-second.json")).unwrap();
+        let mut store = discard_off_thread(&gate, store, 1);
+        gate.release();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !store.cleaning.values().flatten().all(Cleanup::is_finished) {
+            assert!(std::time::Instant::now() < deadline, "the first removal never finished");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        store.adopt(2, "doc-second");
+        assert!(store.discard_deferred(2).is_err(), "the failed removal is reported");
+        assert!(store.wait_for_cleanups().is_err(), "the earlier failure is not lost");
         drop(store);
         std::fs::remove_dir_all(dir).unwrap();
     }
