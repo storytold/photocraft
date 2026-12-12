@@ -175,3 +175,24 @@ fn native_vector_display_preview_roundtrips_separately_from_original_payload() {
     assert!(smart.vector_preview.is_none());
     assert_eq!(smart.source, SmartSource::Embedded { file_name: "Artwork.ai".into(), bytes: source });
 }
+
+#[test]
+fn a_bundle_opens_even_when_optional_link_size_metadata_is_invalid() {
+    let mut doc = sample();
+    doc.layers.push(linked("/tmp/source.psd"));
+    let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+    for (saved, expected) in [
+        (serde_json::json!({"width": 42, "height": 17}), Some(Size::new(42, 17))),
+        (serde_json::json!({"width": -1, "height": 17}), None),
+        (serde_json::json!({"width": 42, "height": u64::from(u32::MAX) + 1}), None),
+        (serde_json::json!({"width": "42", "height": 17}), None),
+        (serde_json::json!({"height": 17}), None),
+        (serde_json::Value::Null, None),
+    ] {
+        let bundle = rewrite_manifest(&bytes, |manifest| manifest["document"]["layers"][2]["content"]["source_size"] = saved);
+        let reopened = load_from_bytes(&bundle).unwrap();
+        assert_eq!(reopened.layers.len(), doc.layers.len());
+        let LayerContent::Smart(smart) = &reopened.layers[2].content else { panic!("linked smart object missing") };
+        assert_eq!(smart.source_size, expected);
+    }
+}

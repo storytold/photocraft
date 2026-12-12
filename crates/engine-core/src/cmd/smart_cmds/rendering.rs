@@ -1,9 +1,9 @@
-use super::filters::smart;
+use super::filters::{smart, smart_mut};
 use super::source::{
     SourceImage, cache_get, cache_key, cache_put, convert_svg_source, source_bytes, source_surface_from_buffer, svg_source_image_in, vector_scale,
 };
 use super::{
-    Affine, Arc, BlendMode, Document, EngineError, Homography, JobCtx, Layer, LayerContent, LayerId, PixelFormat, Rect, Result, SmartFilter, SmartObject,
+    Affine, Arc, BlendMode, Document, EngineError, Homography, JobCtx, Layer, LayerContent, LayerId, PixelFormat, Rect, Result, Size, SmartFilter, SmartObject,
     SmartSource, Stage, StageKey, Surface, Value, affine_homography, other, placement, stack_cache,
 };
 use std::collections::VecDeque;
@@ -231,7 +231,16 @@ fn apply_smart_filter(f: &SmartFilter, sm: &SmartObject, cur: &Surface, canvas: 
 /// The source placed in document pixels, before any smart filter (uncached test oracle).
 #[cfg(test)]
 pub(super) fn place(name: &str, bytes: &[u8], doc: &Document, sm: &SmartObject) -> Result<Surface> {
-    place_with_svg(name, bytes, doc, sm, photocraft_io::svg::is_svg(bytes), &mut |bytes, scale| svg_source_image_in(bytes, doc, scale))
+    place_with_svg(name, bytes, doc, sm, photocraft_io::svg::is_svg(bytes), None, &mut |bytes, scale| svg_source_image_in(bytes, doc, scale))
+}
+
+fn raster_source(name: &str, bytes: &[u8], doc: &Document, sm: &SmartObject, is_svg: bool) -> Result<SourceImage> {
+    let fmt = doc.pixel_format();
+    match sm.stack_mode {
+        Some(mode) if is_svg => convert_svg_source(stack_image_classified(name, bytes, PixelFormat::RGBA32F, mode, Some(true))?, doc),
+        Some(mode) => stack_image_classified(name, bytes, fmt, mode, Some(false)),
+        None => super::source::source_image_classified(name, bytes, fmt, false),
+    }
 }
 
 fn place_with_svg(
@@ -240,6 +249,7 @@ fn place_with_svg(
     doc: &Document,
     sm: &SmartObject,
     is_svg: bool,
+    prepared: Option<&SourceImage>,
     svg: &mut impl FnMut(&[u8], f64) -> Result<SourceImage>,
 ) -> Result<Surface> {
     let fmt = doc.pixel_format();
@@ -263,11 +273,10 @@ fn place_with_svg(
             }
         });
     }
-    let img = match sm.stack_mode {
-        Some(mode) if is_svg => convert_svg_source(stack_image_classified(name, bytes, PixelFormat::RGBA32F, mode, Some(is_svg))?, doc)?,
-        None if is_svg => svg(bytes, 1.0)?,
-        Some(mode) => stack_image_classified(name, bytes, fmt, mode, Some(is_svg))?,
-        None => super::source::source_image_classified(name, bytes, fmt, is_svg)?,
+    let img = match prepared {
+        Some(img) => img.clone(),
+        None if is_svg && sm.stack_mode.is_none() => svg(bytes, 1.0)?,
+        None => raster_source(name, bytes, doc, sm, is_svg)?,
     };
     // The placed stage is unclipped: a large enough placement (an image scaled to fill a huge
     // frame) would otherwise fill memory before any allocation could fail.
@@ -536,7 +545,7 @@ pub fn render_with_warnings_using(sm: &SmartObject, sources: &mut WarningRenderS
         return Err(other("the smart object has unsupported visible filters"));
     }
     let mut warnings = Vec::new();
-    let placed = place_with_svg(&name, &bytes, doc, sm, true, &mut |_, scale| {
+    let placed = place_with_svg(&name, &bytes, doc, sm, true, None, &mut |_, scale| {
         let (image, omitted) = sources.image(&bytes, scale, name_key)?;
         warnings.extend(omitted);
         Ok(image)
@@ -552,19 +561,27 @@ pub(super) fn render_in(doc: &Document, sm: &SmartObject, ctx: &JobCtx) -> Resul
 }
 
 fn render_in_with_source(doc: &Document, sm: &SmartObject, ctx: &JobCtx, snapshot: Option<(String, Arc<Vec<u8>>)>) -> Result<Option<Surface>> {
+    authorize_filters(sm)?;
+    let Some((name, original)) = snapshot.or_else(|| source_bytes(&doc.metadata, &sm.source)) else { return Ok(None) };
+    let bytes = display_source(sm, &original);
+    render_source(doc, sm, ctx, &name, &bytes, photocraft_io::svg::is_svg(&bytes), None).map(Some)
+}
+
+fn authorize_filters(sm: &SmartObject) -> Result<()> {
     // A trusted UI render may have populated these stages. Check authority even on a hit.
     for filter in sm.smart_filters.iter().filter(|f| sm.filters_enabled && f.visible) {
         crate::jobs::authorize_render_command(&filter.command, &filter.params)?;
     }
-    let Some((name, original)) = snapshot.or_else(|| source_bytes(&doc.metadata, &sm.source)) else { return Ok(None) };
-    let bytes = display_source(sm, &original);
+    Ok(())
+}
+
+fn render_source(doc: &Document, sm: &SmartObject, ctx: &JobCtx, name: &str, bytes: &[u8], is_svg: bool, prepared: Option<&SourceImage>) -> Result<Surface> {
     let (fmt, canvas) = (doc.pixel_format(), doc.bounds());
     // Plain SVG uses the original strict vector path. Gzip sources use ordinary
     // file import and native-size pixels, as existing saved objects expect.
-    let is_svg = photocraft_io::svg::is_svg(&bytes);
     let mut h = blake3::Hasher::new();
     h.update(b"smart-placement-v3:");
-    h.update(&stack_cache::placed_key(&bytes, fmt, sm, canvas));
+    h.update(&stack_cache::placed_key(bytes, fmt, sm, canvas));
     h.update(blake3::hash(name.as_bytes()).as_bytes());
     if is_svg {
         h.update(&crate::color_cmds::document_profile(doc).to_bytes());
@@ -574,14 +591,14 @@ fn render_in_with_source(doc: &Document, sm: &SmartObject, ctx: &JobCtx, snapsho
         if let Some(stage) = stack_cache::get(&placed_key) {
             return Ok(stage);
         }
-        let surface = place_with_svg(&name, &bytes, doc, sm, is_svg, &mut |bytes, scale| svg_source_image_in(bytes, doc, scale))?;
+        let surface = place_with_svg(name, bytes, doc, sm, is_svg, prepared, &mut |bytes, scale| svg_source_image_in(bytes, doc, scale))?;
         let stage = Stage { extent: canvas.union(&surface.content_bounds()), surface };
         stack_cache::put(placed_key, &stage);
         Ok(stage)
     };
     let filters: Vec<&SmartFilter> = sm.smart_filters.iter().filter(|f| sm.filters_enabled && f.visible).collect();
     if filters.is_empty() {
-        return Ok(Some(placed()?.surface));
+        return Ok(placed()?.surface);
     }
     let keys: Vec<StageKey> = filters
         .iter()
@@ -611,10 +628,10 @@ fn render_in_with_source(doc: &Document, sm: &SmartObject, ctx: &JobCtx, snapsho
         stack_cache::put(*key, &cur);
     }
     ctx.progress(1.0, "");
-    Ok(Some(match sm.filter_mask.as_ref().filter(|m| m.enabled) {
+    Ok(match sm.filter_mask.as_ref().filter(|m| m.enabled) {
         Some(m) => photocraft_compose::filter_mask::mix(&placed()?.surface, &cur.surface, m),
         None => cur.surface,
-    }))
+    })
 }
 
 /// Bytes held by rendered smart filter stages.
@@ -696,7 +713,72 @@ pub(super) fn refresh_or_fail(doc: &mut Document, id: LayerId) -> Result<()> {
 }
 
 pub(super) fn refresh_or_fail_in(doc: &mut Document, id: LayerId, ctx: &JobCtx) -> Result<()> {
-    if refresh_in(doc, id, ctx)? {
+    let refreshed = refresh_in(doc, id, ctx)?;
+    require_refresh(doc, id, refreshed)
+}
+
+pub(crate) fn refresh_modified(doc: &mut Document, id: LayerId) -> Result<bool> {
+    refresh_link(doc, id, true)
+}
+
+pub(super) fn refresh_link_or_fail(doc: &mut Document, id: LayerId, recenter: bool) -> Result<()> {
+    let refreshed = refresh_link(doc, id, recenter)?;
+    require_refresh(doc, id, refreshed)
+}
+
+/// A legacy PSD can still have its source canvas in the placed-layer descriptor.
+fn legacy_link_size(sm: &SmartObject) -> Option<(f64, f64)> {
+    use photocraft_io::smart_map::{parse_sold, stored_size};
+
+    let limit = f64::from(photocraft_format::MAX_CANVAS_SIDE);
+    if let Some(size) =
+        sm.psd_raw.as_deref().and_then(|raw| parse_sold(raw)).and_then(|placed| stored_size(&placed.descriptor)).filter(|&(w, h)| w <= limit && h <= limit)
+    {
+        return Some(size);
+    }
+
+    // Old native files only saved the placed pixels. Their bounds are an estimate of the source
+    // canvas when anchored at the placement origin, and can't recover transparent trailing edges.
+    // Don't estimate from a cache with a visible filter or a known gap at the origin.
+    if sm.stack_mode.is_some() || (sm.filters_enabled && sm.smart_filters.iter().any(|filter| filter.visible)) {
+        return None;
+    }
+    let cached = sm.cache.as_ref()?.content_bounds();
+    let [_, _, _, _, x, y] = sm.transform.m;
+    (!cached.is_empty() && f64::from(cached.x0) == x && f64::from(cached.y0) == y).then_some((f64::from(cached.width()), f64::from(cached.height())))
+}
+
+/// Refresh from one authorized snapshot so the new size describes the pixels actually shown.
+fn refresh_link(doc: &mut Document, id: LayerId, recenter: bool) -> Result<bool> {
+    let mut sm = smart(doc, id)?.clone();
+    authorize_filters(&sm)?;
+    let Some((name, original)) = source_bytes(&doc.metadata, &sm.source) else { return Ok(false) };
+    let bytes = display_source(&sm, &original);
+    let is_svg = photocraft_io::svg::is_svg(&bytes);
+    let prepared = (!is_svg || sm.stack_mode.is_some()).then(|| raster_source(&name, &bytes, doc, &sm, is_svg)).transpose()?;
+    let frame = prepared.as_ref().map(|img| img.bounds).or_else(|| photocraft_io::svg::bounded_canvas_bounds(&bytes, 24_000_000).ok());
+    let size = frame.filter(|r| !r.is_empty()).map(|r| Size::new(r.width(), r.height()));
+    let dimensions = |size: Size| (f64::from(size.width), f64::from(size.height));
+    if recenter
+        && sm.warp.is_none()
+        && sm.perspective.is_none()
+        && sm.transform.m[..4] == [1.0, 0.0, 0.0, 1.0]
+        && let Some(new) = size.map(dimensions)
+        && let Some(old) = sm.source_size.map(dimensions).or_else(|| legacy_link_size(&sm))
+        && old != new
+    {
+        sm.transform.m[4] += (old.0 - new.0) / 2.0;
+        sm.transform.m[5] += (old.1 - new.1) / 2.0;
+    }
+    let pixels = render_source(doc, &sm, &JobCtx::new(), &name, &bytes, is_svg, prepared.as_ref())?;
+    sm.cache = Some(pixels);
+    sm.source_size = size;
+    *smart_mut(doc, id)? = sm;
+    Ok(true)
+}
+
+fn require_refresh(doc: &Document, id: LayerId, refreshed: bool) -> Result<()> {
+    if refreshed {
         return Ok(());
     }
     if let SmartSource::Linked { path } = &smart(doc, id)?.source

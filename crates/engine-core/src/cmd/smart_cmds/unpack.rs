@@ -69,6 +69,7 @@ fn embed_nested(meta: &Metadata, l: &mut Layer) {
     if let Some(f) = found {
         if let LayerContent::Smart(sm) = &mut l.content {
             sm.source = SmartSource::Embedded { file_name: f.file_name, bytes: Arc::new(f.bytes) };
+            sm.source_size = None;
         }
         detach_psd(l);
     }

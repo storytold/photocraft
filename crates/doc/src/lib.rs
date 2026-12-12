@@ -620,6 +620,8 @@ pub struct SmartObject {
     pub contents_id: SmartContentsId,
     /// Embedded source file bytes (PSD, PNG, …) or linked path.
     pub source: SmartSource,
+    /// Canvas size recorded when a linked source was placed or updated.
+    pub source_size: Option<Size>,
     /// Optional source-pixel display preview for AI/PDF/EPS; ignored after source bytes change.
     pub vector_preview: Option<VectorPreview>,
     pub transform: Affine,
@@ -656,6 +658,7 @@ impl SmartObject {
         Self {
             contents_id: SmartContentsId::fresh(),
             source,
+            source_size: None,
             vector_preview: None,
             transform,
             smart_filters: Vec::new(),

@@ -118,6 +118,7 @@ fn text_shape_smart_raw_blocks_survive() {
             contents_id: SmartContentsId::fresh(),
             vector_preview: None,
             source: SmartSource::Linked { path: String::new() },
+            source_size: None,
             transform: photocraft_geom::Affine::IDENTITY,
             smart_filters: vec![],
             cache: Some(cache.clone()),

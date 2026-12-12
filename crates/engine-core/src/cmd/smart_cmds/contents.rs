@@ -1,6 +1,6 @@
 use super::filters::{smart, smart_mut};
 use super::placing::detach_psd;
-use super::rendering::{refresh, refresh_or_fail, unapplied_filters};
+use super::rendering::{refresh_link_or_fail, refresh_modified, refresh_or_fail, unapplied_filters};
 use super::source::{authorized_source_bytes, source_bytes};
 use super::{
     Arc, DocId, Document, EngineError, LayerContent, LayerId, Metadata, Result, Session, SmartContentsId, SmartLink, SmartSource, Value, bad, base_name,
@@ -37,13 +37,19 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
         let changed = instances(doc, contents_id);
         let mut warnings = std::collections::BTreeSet::new();
         for &instance in &changed {
-            smart_mut(doc, instance)?.source = new.clone();
+            let sm = smart_mut(doc, instance)?;
+            sm.source = new.clone();
+            sm.source_size = None;
             if !keep_psd {
                 detach_psd(doc.layer_mut(instance).ok_or(EngineError::NoLayer(instance))?);
             }
             warnings
                 .extend(unapplied_filters(smart(doc, instance)?).into_iter().map(|n| format!("the {n} smart filter is not supported, so it was not applied")));
-            refresh_or_fail(doc, instance)?;
+            if matches!(new, SmartSource::Linked { .. }) {
+                refresh_link_or_fail(doc, instance, false)?;
+            } else {
+                refresh_or_fail(doc, instance)?;
+            }
         }
         Ok((doc.id, contents_id, changed, warnings))
     })?;
@@ -211,6 +217,7 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<bool> {
             };
             let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
             sm.source = SmartSource::Embedded { file_name: format!("{stem}.pcraft"), bytes: bytes.clone() };
+            sm.source_size = None;
             detach_psd(doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?);
             refresh_or_fail(doc, id)?;
         }
@@ -257,7 +264,7 @@ pub(super) fn update_all(s: &mut Session) -> Result<Value> {
     let mut updated = Vec::new();
     s.edit("Update All Modified Content", |doc, _| {
         for id in &ids {
-            if refresh(doc, *id)? {
+            if refresh_modified(doc, *id)? {
                 updated.push(id.0);
             }
         }

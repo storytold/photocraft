@@ -1,4 +1,4 @@
-use super::rendering::{refresh_or_fail, unapplied_filters};
+use super::rendering::{refresh_link_or_fail, refresh_or_fail, unapplied_filters};
 use super::source::{SourceImage, buffer_to_surface, cache_put, source_bytes, source_cache_key};
 use super::{
     Affine, Arc, BlendMode, Document, EngineError, Homography, Layer, LayerContent, LayerId, PLACED_KEYS, Rect, Result, Session, Size, SmartContentsId,
@@ -154,7 +154,11 @@ pub(super) fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
         // records no step and leaves the document exactly as it was. The state is unchanged since
         // that render, so the guarded refresh answers from the stack cache rather than placing the
         // contents a second time.
-        refresh_or_fail(doc, id)?;
+        if matches!(super::smart(doc, id)?.source, SmartSource::Linked { .. }) {
+            refresh_link_or_fail(doc, id, false)?;
+        } else {
+            refresh_or_fail(doc, id)?;
+        }
         // `new ∘ old⁻¹ ∘ old` only lands on the reset map to within float noise, and could leave a
         // Distort placement behind as a nearly affine one: store the exact map.
         if let Some(LayerContent::Smart(sm)) = doc.layer_mut(id).map(|l| &mut l.content) {
@@ -408,6 +412,7 @@ pub(super) fn via_copy(s: &mut Session, p: &Value) -> Result<Value> {
             sm.contents_id = SmartContentsId::fresh();
             if let Some((file_name, bytes)) = source_bytes(&doc.metadata, &sm.source) {
                 sm.source = SmartSource::Embedded { file_name, bytes };
+                sm.source_size = None;
             }
         } else {
             return Err(other("the layer is not a smart object"));
