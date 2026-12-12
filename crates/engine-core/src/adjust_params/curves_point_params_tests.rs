@@ -141,9 +141,8 @@ fn an_imported_19_point_curve_survives_the_eyedropper_and_an_edit() {
     let pts: Vec<[f64; 2]> = (0..19).map(|k| [k as f64 * 14.0, (k as f64 * 14.0 + 6.0).min(255.0)]).collect();
     let imported = from_params("curves", &json!({"points": pts}), None, ColorMode::Rgb).unwrap();
     assert!(matches!(&imported, Adjustment::Curves { master, .. } if master.len() == 19));
-    let mut s = crate::Session::new();
-    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
-    s.execute("edit.fill", json!({"color": [0.6, 0.5, 0.4]})).unwrap();
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8, "background": "#998066"})).unwrap();
     s.execute("layer.newAdjustmentLayer.curves", json!({})).unwrap();
     let place = |s: &mut crate::Session, adjustment: &Adjustment| {
         s.edit("Import", |doc, _| {
@@ -200,5 +199,9 @@ fn a_curve_the_eyedropper_grew_past_16_points_stays_editable_by_the_apps_editors
     let edited = from_command_params("curves", &edit, Some(&grown), ColorMode::Rgb).unwrap_or_else(|e| panic!("the editor's edit is refused: {e}"));
     let Adjustment::Curves { per_channel: after, .. } = &edited else { panic!("{edited:?}") };
     assert_eq!(after[0].len(), red_len, "the Red curve keeps every point");
-    assert_eq!(after[0][..red_len - 1], per_channel[0][..red_len - 1], "the points not moved keep their positions");
+    // The editor's points are hundredths of a level, so a point not moved lands within half of one.
+    for (k, (a, b)) in after[0][..red_len - 1].iter().zip(&per_channel[0][..red_len - 1]).enumerate() {
+        let off = (a.input - b.input).abs().max((a.output - b.output).abs()) * 255.0;
+        assert!(off <= 0.005 + 1e-4, "point {k} not moved keeps its position: {a:?} vs {b:?}");
+    }
 }

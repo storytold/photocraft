@@ -238,10 +238,24 @@ fn value_cx(mode: ColorMode, isolated: Option<photocraft_engine::channel_cmds::I
     cx
 }
 
-/// The command parameters of the open adjustment dialog `id`: its value over the parameters it opened with, or `null`
-/// when `id` is not the open adjustment dialog.
+/// The command parameters of the open adjustment dialog `id`: its value over the parameters it opened with, as OK runs
+/// them ([`mark_serialized_curves`]), or `null` when `id` is not the open adjustment dialog.
 pub fn command_params(app: &PhotocraftApp, id: DialogId) -> Value {
-    open_value(app).filter(|open| open.id == id).and_then(|_| open_params(app)).unwrap_or(Value::Null)
+    let Some(open) = open_value(app).filter(|open| open.id == id) else { return Value::Null };
+    let Some(mut params) = open_params(app) else { return Value::Null };
+    mark_serialized_curves(open, &mut params);
+    params
+}
+
+/// The dialog's curve is one the engine wrote (an eyedropper's anchor at hundredths of a level, a 17th point it
+/// placed) with the points the editor adds held to 16: the command keeps it rather than refusing or truncating it.
+fn mark_serialized_curves(open: &OpenAdjust, params: &mut Value) {
+    if open.smart_filter.is_none()
+        && open.kind == "curves"
+        && let Some(object) = params.as_object_mut()
+    {
+        object.insert(photocraft_engine::adjust_params::SERIALIZED_CURVES.into(), json!(true));
+    }
 }
 
 /// The open dialog's context, while the host still holds that dialog.
@@ -1225,14 +1239,7 @@ pub(crate) fn confirmed_command(app: &PhotocraftApp, open: &OpenAdjust, value: &
     };
     let captured = open.smart_filter.as_ref().map_or(Value::Null, |(_, target)| target.clone());
     let (command, mut run_params) = crate::smart_ui::confirm_command(app, &captured, open.command.clone(), params.clone())?;
-    // The dialog's curve is one the engine wrote (an eyedropper's anchor at hundredths of a level, a 17th point it
-    // placed) with the points the editor adds held to 16: the command keeps it rather than refusing it.
-    if open.smart_filter.is_none()
-        && open.kind == "curves"
-        && let Some(object) = run_params.as_object_mut()
-    {
-        object.insert(photocraft_engine::adjust_params::SERIALIZED_CURVES.into(), json!(true));
-    }
+    mark_serialized_curves(open, &mut run_params);
     Ok((command, run_params, params))
 }
 
