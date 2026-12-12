@@ -23,6 +23,24 @@ use crate::state::View;
 /// The smallest a document window gets: the Zoom Resizes Windows wrap never shrinks it below this.
 const MIN_SIZE: Vec2 = vec2(240.0, 160.0);
 
+#[derive(Clone, Copy)]
+struct RaiseRequest {
+    document: DocId,
+    restore_minimized: bool,
+}
+
+fn raise_request_key() -> egui::Id {
+    egui::Id::unique("raise floating document window")
+}
+
+/// Bring the active document's floating window forward on the next root pass.
+pub(crate) fn request_raise(app: &PhotocraftApp, ctx: &egui::Context, restore_minimized: bool) {
+    if let Some(st) = app.session.active() {
+        ctx.data_mut(|data| data.insert_temp(raise_request_key(), RaiseRequest { document: st.doc.id, restore_minimized }));
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
+    }
+}
+
 /// A Standard-mode return keeps its document while the OS reopens the two floating windows.
 #[derive(Clone, Copy)]
 struct ScreenModeReturn {
@@ -476,12 +494,28 @@ fn screen_mode_return(app: &PhotocraftApp, ctx: &egui::Context, hidden: bool) ->
 /// none). `ui` is the frame's root `Ui`: `DocumentWindow` is a container shown in a parent. None shows while the
 /// document area shows the active document full screen ([`full_screen_shows_active`]).
 pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    let raise = ui.ctx().data_mut(|data| {
+        let key = raise_request_key();
+        let request = data.get_temp::<RaiseRequest>(key)?;
+        data.remove::<RaiseRequest>(key);
+        Some(request)
+    });
     let hidden = full_screen_shows_active(app);
     let mut returning = screen_mode_return(app, ui.ctx(), hidden);
     if hidden {
         note_hidden_zooms(app, ui.ctx());
         return;
     }
+    let raise = raise.and_then(|request| {
+        let active = app.session.active()?;
+        let windows = &mut app.ui.document_windows;
+        if active.doc.id != request.document || windows.docked.iter().any(|group| group.documents.contains(&request.document)) {
+            return None;
+        }
+        let (group, _) = windows.floating.iter_mut().find(|(group, _)| group.documents.contains(&request.document))?;
+        group.shown = Some(request.document);
+        Some((group.id, request.restore_minimized))
+    });
     let return_key = egui::Id::unique("screen mode floating document return");
     let mut return_facts = ReturnWindowFacts { windows_ready: true, ..Default::default() };
     let windows: Vec<(u64, Rect)> = app.ui.document_windows.floating.iter().map(|(g, rect)| (g.id, *rect)).collect();
@@ -660,6 +694,9 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             continue;
         }
         follow_os_window(app, ui.ctx(), id, output.response.id);
+        if let Some((_, restore_minimized)) = raise.filter(|(window, _)| *window == id) {
+            raise_window(ui.ctx(), output.response.id, restore_minimized);
+        }
         if follow_minimized(ui.ctx(), id, output.response.id) && app.session.active_index() == Some(doc) {
             // By identity: a later window's close in this pass may shift the document's index.
             minimized_active = Some((id, app.session.documents()[doc].doc.id));
@@ -775,6 +812,22 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         ui.ctx().request_repaint();
     }
 }
+
+fn raise_window(ctx: &egui::Context, container: egui::Id, restore_minimized: bool) {
+    let host = WindowHost::of(ctx);
+    if let Some(viewport) = host.viewport_of(container) {
+        let minimized = ctx.input(|input| input.raw.viewports.get(&viewport).and_then(|info| info.minimized) == Some(true));
+        if restore_minimized || !minimized {
+            host.act(viewport, WindowAction::Focus);
+        }
+    } else {
+        craft::ui::runtime::overlay::raise(ctx, container);
+    }
+}
+
+#[cfg(test)]
+#[path = "activate_raises_floating_window_tests.rs"]
+mod activate_raises_floating_window_tests;
 
 /// Whether the floating document window `window` (the container `container`) took the keyboard because the user
 /// brought it forward. The app has to have seen the window standing without the keyboard once for that: a window
