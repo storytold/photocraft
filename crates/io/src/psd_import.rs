@@ -732,6 +732,7 @@ impl Ctx<'_> {
             filter_mask,
             warp,
             stack_mode: None,
+            interpolation: None,
             perspective,
         };
         crate::smart_map::pin_puppet_meshes(&mut sm);
@@ -1039,6 +1040,22 @@ fn mark_background(file: &PsdFile, layers: &mut [Layer]) {
     }
 }
 
+/// Layer Mask Display Options from the global layer mask info: colour space 0 (RGB) with 16-bit
+/// components, and the opacity in percent. Another colour space, or a short or out-of-range record,
+/// gives `None`: the document then opens with the value last confirmed.
+fn mask_overlay(file: &PsdFile) -> Option<photocraft_doc::MaskOverlay> {
+    let m = file.global_layer_mask.as_ref()?;
+    if m.overlay_color_space()? != 0 {
+        return None;
+    }
+    let [r, g, b, _] = m.color_components()?;
+    let opacity = m.opacity().filter(|&o| o <= 100)?;
+    // The kind byte ends the required record; one cut before it is short.
+    m.kind()?;
+    let c = |v: u16| f32::from(v) / 65535.0;
+    Some(photocraft_doc::MaskOverlay { color: photocraft_doc::Color::rgb(c(r), c(g), c(b)), opacity: f32::from(opacity) / 100.0 })
+}
+
 /// Converts a parsed PSD into a document, preserving best-effort recovery warnings.
 pub fn psd_to_document(file: &PsdFile) -> (Document, Vec<String>) {
     // Never cancelled, so always `Some`; the fallback is unreachable.
@@ -1166,13 +1183,23 @@ fn read_initial_metadata(
     warnings: &mut Vec<String>,
 ) -> (bool, Option<String>) {
     let header = &file.header;
+    // An unusable resolution is reported after the loop, once no later resource can set one.
+    let (mut resolution_set, mut unusable_resolution) = (false, None);
     for resource in &file.resources {
         match resource.id {
             ids::RESOLUTION_INFO => {
                 if let Ok(info) = craft_psd::ResolutionInfo::from_bytes(&resource.data) {
                     let (x, y) = (info.h_res(), info.v_res());
-                    doc.resolution_dpi = x as f32;
-                    warnings.extend(crate::unequal_resolution_warning(x, y));
+                    // Below 1 ppi (the low end of the document range) the field is not a usable
+                    // resolution: some converters write the raw integer 1, 1/65536 ppi, and type
+                    // sized in points then lays out under a pixel (#21255). Keep the default.
+                    if x.is_finite() && x >= 1.0 {
+                        doc.resolution_dpi = x as f32;
+                        resolution_set = true;
+                        warnings.extend(crate::unequal_resolution_warning(x, y));
+                    } else {
+                        unusable_resolution = Some((x, y));
+                    }
                 }
             }
             ids::ICC_PROFILE => doc.icc_profile = Some(Arc::new(resource.data.clone())),
@@ -1194,6 +1221,7 @@ fn read_initial_metadata(
                     name: String::from_utf8_lossy(&resource.name).into_owned(),
                     path,
                     psd_raw: Some(Arc::new(resource.data.clone())),
+                    symmetry: None,
                 }),
                 None => doc.metadata.psd_resources.push((id, String::from_utf8_lossy(&resource.name).into_owned(), Arc::new(resource.data.clone()))),
             },
@@ -1207,6 +1235,12 @@ fn read_initial_metadata(
             id if MAPPED_RESOURCES.contains(&id) => {}
             id => doc.metadata.psd_resources.push((id, String::from_utf8_lossy(&resource.name).into_owned(), Arc::new(resource.data.clone()))),
         }
+    }
+    if let (false, Some((x, y))) = (resolution_set, unusable_resolution) {
+        warnings.push(format!(
+            "the stored resolution ({x} ppi horizontal, {y} ppi vertical) is below 1 ppi; the document opens at {} ppi for both",
+            doc.resolution_dpi
+        ));
     }
     crate::guides_map::apply_colors(doc);
     doc.metadata.psd_global_blocks.extend(global.iter().cloned());
@@ -1322,6 +1356,7 @@ fn psd_to_document_global(
         warnings.push(format!("unknown color mode {}; importing as RGB", h.color_mode.as_u16()));
     }
     let mut doc = Document::new("Untitled", Size::new(h.width, h.height), mode, depth);
+    doc.mask_overlay = mask_overlay(file);
     let (damaged, pattern_error) = read_initial_metadata(file, &global, &mut doc, layered, multichannel, &mut warnings);
 
     let fmt = doc.pixel_format();
@@ -1421,6 +1456,8 @@ fn decode_merged(
     }
 }
 
+/// Fill `doc` from a decoded PSD: its Multichannel planes, its layers, or its flattened
+/// composite, whichever the file holds, then the alpha and spot channels beside them.
 fn import_decoded_content(import: DecodedImport<'_>, doc: &mut Document, cx: &mut Ctx<'_>) {
     if cx.fatal_error.is_some() {
         return;
@@ -1439,6 +1476,8 @@ fn import_decoded_content(import: DecodedImport<'_>, doc: &mut Document, cx: &mu
     }
 }
 
+/// Fill `doc` from a Multichannel PSD's merged planes, with the channel names the file carries.
+/// A plane size that overflows `usize` fails the import with an error; a missing plane is a warning.
 fn import_multichannel(file: &PsdFile, merged: &Option<craft_psd::Result<Vec<u8>>>, doc: &mut Document, cx: &mut Ctx<'_>) {
     if let Some(Ok(all)) = merged {
         let names = file.alpha_channel_names();

@@ -86,8 +86,12 @@ fn several_layers_use_unfiltered_pixels_for_each_smart_object() {
     assert!(cached_alpha(&app, blue, [44, 20]) < 0.95);
     app.session.execute("layer.select", json!({"layer": red.0, "mode": "add"})).unwrap();
 
+    app.background_jobs = true;
     let ctx = app.ctx().clone();
     begin(&mut app, &ctx).unwrap();
+    assert!(app.transform_preparing.is_some(), "filtered layers are composited on a worker");
+    assert!(app.ui.transform.is_none());
+    super::land_jobs(&mut app);
     assert_eq!(preview_color(&app, [8, 20]), egui::Color32::RED);
     assert_eq!(preview_color(&app, [44, 20]), egui::Color32::BLUE);
     assert_eq!(preview_color(&app, [43, 20]).a(), 0);
