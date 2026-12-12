@@ -36,8 +36,9 @@ fn package_skips_psd_embedded_sources_but_collects_external_links() {
     })
     .unwrap();
 
+    // Package works on a document saved to disk (#14073); a link it can't copy would be an error (#14076).
+    super::package_enabled_tests::save_at(&mut s, &format!("{dir}/doc.pcraft"));
     let result = s.execute("file.package", json!({"dir": format!("{dir}/out")})).unwrap();
-    assert_eq!(result["missing"], json!([]));
     assert_eq!(result["links"].as_array().unwrap().len(), 1);
     assert!(result["links"][0].as_str().unwrap().ends_with("Links/external.png"));
 
