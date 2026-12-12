@@ -27,6 +27,12 @@ pub const RESAMPLE: [(&str, &str); 7] = [
     ("preserveDetails", "Preserve Details"),
 ];
 
+/// The other `image.imageSize` filters Export Layer (`layer.exportAs`) accepts by name. Export As
+/// and its presets keep to [`RESAMPLE`]: the dialog holds its method as craft-libs'
+/// `form_dialogs::Resample`, which has none of these, so a preset with one would open and export
+/// as Bicubic Automatic without saying so.
+pub const MORE_RESAMPLE: [&str; 10] = ["lanczos", "lanczos2", "lanczos4", "mitchell", "catmullRom", "bSpline", "gaussian", "hermite", "spline16", "spline36"];
+
 /// Photoshop's Export As default: Bicubic Automatic.
 pub const DEFAULT_RESAMPLE: &str = "bicubicAutomatic";
 
@@ -35,6 +41,22 @@ pub const DEFAULT_RESAMPLE: &str = "bicubicAutomatic";
 pub fn export_resample(v: &str) -> std::result::Result<&'static str, String> {
     RESAMPLE.iter().map(|(k, _)| *k).find(|k| *k == v).ok_or_else(|| {
         let names: Vec<&str> = RESAMPLE.iter().map(|(k, _)| *k).collect();
+        format!("resample must be one of {}", names.join(", "))
+    })
+}
+
+/// Every name [`layer_export_resample`] accepts, except the `lanczos3` alias: [`RESAMPLE`]'s,
+/// then [`MORE_RESAMPLE`].
+pub fn layer_export_resample_names() -> impl Iterator<Item = &'static str> {
+    RESAMPLE.iter().map(|(k, _)| *k).chain(MORE_RESAMPLE)
+}
+
+/// Export Layer's method: `v` when it names one of [`RESAMPLE`] or [`MORE_RESAMPLE`]
+/// (`lanczos3` is `lanczos`); otherwise an error listing the choices.
+pub fn layer_export_resample(v: &str) -> std::result::Result<&'static str, String> {
+    let v = if v == "lanczos3" { "lanczos" } else { v };
+    layer_export_resample_names().find(|k| *k == v).ok_or_else(|| {
+        let names: Vec<&str> = layer_export_resample_names().collect();
         format!("resample must be one of {}", names.join(", "))
     })
 }
@@ -221,6 +243,7 @@ fn rename(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"preset": s.presets().export_presets[index]}))
 }
 
+/// The Export As preset commands: list, get, save, rename and delete.
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec {
@@ -345,6 +368,18 @@ mod tests {
         s.execute("file.export.presets.rename", json!({"name": "second", "newName": "Second"})).unwrap();
         assert_eq!(names(&s), ["one", "Second", "three"], "a change of case of its own name is allowed");
         assert!(s.execute("file.export.presets.rename", json!({"name": "missing", "newName": "x"})).is_err());
+    }
+
+    #[test]
+    fn presets_keep_to_the_dialogs_methods_and_export_layer_takes_every_filter() {
+        let mut s = crate::session();
+        for method in MORE_RESAMPLE.into_iter().chain(["lanczos3"]) {
+            let err = s.execute("file.export.presets.save", json!({"name": method, "settings": {"resample": method}})).unwrap_err().to_string();
+            assert!(err.contains("resample must be one of"), "{method}: {err}");
+            assert_eq!(layer_export_resample(method), Ok(if method == "lanczos3" { "lanczos" } else { method }));
+        }
+        assert!(s.presets().export_presets.is_empty());
+        assert!(layer_export_resample("sinc").is_err());
     }
 
     #[test]
