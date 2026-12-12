@@ -1912,6 +1912,9 @@ pub struct Preferences {
     /// The Color panel's options (what it shows, its ramp, Web colors, which chip it edits),
     /// kept across restarts as Photoshop keeps them. JSON owned by the shell.
     pub color_panel: Value,
+    /// The Actions panel's set folders by name: `true` collapsed, `false` opened. Kept across restarts,
+    /// one key per set so saves of two running instances merge set by set.
+    pub collapsed_action_sets: BTreeMap<String, bool>,
     /// The last choices of dialogs that remember them across restarts, by command id (Edit ›
     /// Fill…: `"edit.fill"` → its params). JSON owned by the shell.
     pub dialogs: BTreeMap<String, Value>,
@@ -1991,8 +1994,13 @@ impl Preferences {
     /// The preferences command validates grid spacing after applying the whole batch.
     fn set_inner(&mut self, path: &str, value: Value, defer_gridline_range: bool) -> std::result::Result<(), String> {
         // `set_path` skips empty segments, so `.alternateShortcuts.x` would reach the typed state
-        // below the per-path validators above; refuse such paths instead.
-        if path.split('.').any(str::is_empty) {
+        // below the per-path validators above; refuse such paths instead. A folder suffix is one
+        // literal map key, including its dots, but must not be empty.
+        let invalid_path = match path.strip_prefix("collapsedActionSets.") {
+            Some(name) => name.is_empty(),
+            None => path.split('.').any(str::is_empty),
+        };
+        if invalid_path {
             return Err(format!("invalid preference path `{path}`"));
         }
         if path == "alternateShortcuts" {
@@ -2079,6 +2087,10 @@ impl Preferences {
             }
             Some(("menus.colors", id)) => {
                 self.menus.colors.remove(id);
+                return Ok(());
+            }
+            Some(("collapsedActionSets", id)) => {
+                self.collapsed_action_sets.remove(id);
                 return Ok(());
             }
             _ => {}

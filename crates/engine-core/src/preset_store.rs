@@ -1153,6 +1153,19 @@ impl PresetStore {
     }
 }
 
+/// Drops the remembered folder state (`collapsedActionSets`) of sets the Actions list no longer has, once both the
+/// preferences and the stored list are loaded: at attach, and again by frontends that load the preferences after
+/// attaching the store. A list that failed to load is not the library, so nothing is dropped then.
+pub fn prune_missing_action_set_preferences(s: &mut Session) {
+    if s.preset_store().is_none_or(PresetStore::actions_load_failed) {
+        return;
+    }
+    let names = crate::actions_edit_cmds::set_names(s);
+    if s.prefs().collapsed_action_sets.keys().any(|name| !names.contains(name)) {
+        s.prefs.edit(|prefs| prefs.collapsed_action_sets.retain(|name, _| names.contains(name)));
+    }
+}
+
 fn builtin_names() -> &'static [String] {
     static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
     NAMES.get_or_init(|| photocraft_paint::presets::builtin_shared().iter().map(|p| p.name.clone()).collect())
@@ -1253,6 +1266,7 @@ impl PresetStoreExt for Session {
             // The merged list differs from the file even when nothing was added.
             self.actions_mut().list.touch();
         }
+        prune_missing_action_set_preferences(self);
         self.brush_presets_changed();
         self.sync_preset_store();
         // A brush remembered from the previous run (or picked before the store loaded) may be

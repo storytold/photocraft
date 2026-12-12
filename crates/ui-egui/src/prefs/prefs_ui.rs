@@ -37,6 +37,9 @@ pub struct Runtime {
     pub(crate) gpu_style: Option<crate::gpu_canvas::CanvasStyle>,
     /// `unitsAndRulers.showRulers` as last applied to View › Rulers.
     show_rulers: Option<bool>,
+    /// The preferences revision and the Actions panel's collapsed sets as `startup::sync_action_sets` last
+    /// matched them (#10585).
+    action_sets_state: Option<(u64, Vec<String>)>,
     /// Tool options as last remembered in the preferences (see `tool_memory`).
     pub(crate) tool_options: Option<crate::state::ToolOptions>,
     pub(crate) selected_tool: Option<crate::state::Tool>,
