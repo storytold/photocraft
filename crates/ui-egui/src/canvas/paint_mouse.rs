@@ -134,9 +134,21 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
             b
         }
     };
-    // The picked preset was the outgoing tool's brush: forget it, so Update Brush can't overwrite
-    // that preset with this tool's brush.
-    app.session.tools.current_preset = None;
+    // The picked preset belongs to the outgoing tool's brush: keep it with that tool, and take the
+    // incoming tool's own (none for a brush not picked from a preset), so Update Brush can't
+    // overwrite one tool's preset with another tool's brush. The engine keeps the set-aside
+    // presets, so renaming or deleting a preset updates them too.
+    let (outgoing, incoming) = (format!("{:?}", app.ui.brush_tool), format!("{tool:?}"));
+    let tools = &mut app.session.tools;
+    tools.tool_presets.retain(|(t, _)| *t != outgoing);
+    if let Some(name) = tools.current_preset.take() {
+        tools.tool_presets.push((outgoing, name));
+    }
+    tools.current_preset = tools.tool_presets.iter().position(|(t, _)| *t == incoming).map(|i| tools.tool_presets.remove(i).1);
+    // The set-aside presets are names: the incoming one is that name's first entry, as for the
+    // other name-based picks, not the outgoing tool's duplicate or its entry still loading.
+    tools.current_preset_occurrence = 0;
+    tools.pending_preset_entry = None;
     app.session.tools.brush_changed();
     app.ui.brush_tool = tool;
 }
@@ -211,10 +223,13 @@ pub(crate) fn select_defined_brush(app: &mut PhotocraftApp, previous: (BrushSett
     let (previous_brush, previous_preset) = previous;
     let brush = std::mem::replace(&mut *app.session.tools.brush, previous_brush);
     let preset = std::mem::replace(&mut app.session.tools.current_preset, previous_preset);
+    // Which same-named entry was defined: the tool switch resets it.
+    let occurrence = app.session.tools.current_preset_occurrence;
     crate::tool_memory::select(app, Tool::Brush);
     sync_tool_brush(app);
     *app.session.tools.brush = brush;
     app.session.tools.current_preset = preset;
+    app.session.tools.current_preset_occurrence = occurrence;
     app.session.tools.brush_changed();
 }
 
