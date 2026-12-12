@@ -265,8 +265,16 @@ fn match_location_spaces(app: &PhotocraftApp) -> Vec<Option<CanvasSpace>> {
                 return None;
             }
             let host = CanvasHost::primary(app, idx);
-            if host.window.is_some() || (arranged && windows.docked.iter().any(|group| group.shown == Some(id))) {
+            if host.window.is_some() {
                 shown_space(app, host)
+            } else if arranged {
+                windows
+                    .docked
+                    .iter()
+                    .find(|group| group.documents.contains(&id))
+                    .and_then(|group| group.shown.or_else(|| group.documents.first().copied()))
+                    .and_then(|shown| crate::canvas::tabs::document_index(app, shown))
+                    .and_then(|shown| shown_space(app, CanvasHost::main(shown)))
             } else if !document_is_floating(app, id) {
                 tab_body
             } else {
