@@ -178,6 +178,20 @@ fn hiding_the_top_adjustment_resumes_every_tile_from_the_cache() {
 }
 
 #[test]
+fn edits_the_compositor_never_reads_keep_the_cached_tiles() {
+    let mut d = stack(SampleType::U8);
+    let bounds = d.bounds();
+    let cache = PrefixCache::default();
+    let _ = render_cached(&d, bounds, &cache);
+    let mut sel = photocraft_raster::Surface::new(photocraft_color::PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false));
+    sel.fill_rect(Rect::new(10, 10, 200, 200), &[1.0]);
+    d.selection = Some(sel);
+    d.name = "renamed".into();
+    same_bits(&render_cached(&d, bounds, &cache), &render(&d, bounds), "selection and name changed");
+    assert!(cache.hits() > 0, "a selection or name change resumed from the cache");
+}
+
+#[test]
 fn a_render_of_an_older_document_cannot_fill_the_cache_for_a_newer_one() {
     // A background redraw an edit restarted may still run on the document before the edit.
     let older = stack(SampleType::U8);
