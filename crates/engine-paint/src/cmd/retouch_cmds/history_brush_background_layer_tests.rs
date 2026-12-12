@@ -86,6 +86,24 @@ fn the_new_background_paints_from_the_old_backgrounds_source() {
     assert!(click(&mut s, former, 70, 70).is_err(), "the former Background stays refused");
 }
 
+/// Undoing Background from Layer and running it again takes the old Background's identity again.
+#[test]
+fn background_from_layer_after_its_undo_takes_the_old_identity_again() {
+    let (mut s, background, a) = document();
+    s.execute("layer.new.layerFromBackground", json!({})).unwrap();
+    s.execute("layer.select", json!({"layer": a.0})).unwrap();
+    s.execute("layer.new.backgroundFromLayer", json!({})).unwrap();
+    assert_eq!(active(&s), background);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.active().unwrap().doc.layer(background).is_none(), "undo frees the old Background's id");
+    s.execute("layer.select", json!({"layer": a.0})).unwrap();
+    s.execute("layer.new.backgroundFromLayer", json!({})).unwrap();
+    let again = active(&s);
+    assert_eq!(again, background, "the repeated conversion takes over the old Background's identity");
+    click(&mut s, again, 70, 70).unwrap();
+    assert_eq!(pixel(&s, again, 70, 70), GREY, "painted from the old Background's source, not A's");
+}
+
 #[test]
 fn a_document_that_never_had_a_background_keeps_the_layers_own_id() {
     let mut s = crate::session();

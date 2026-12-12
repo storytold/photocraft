@@ -124,6 +124,8 @@ fn background_from_layer(s: &mut Session, p: &Value) -> Result<Value> {
     let background = [red, green, blue];
     // The new Background takes over the identity of the one Layer from Background turned into a layer, if
     // that id is free (#17804); a document that never had a Background keeps the layer's own id.
+    // The remembered id stays set: while the new Background holds it, it isn't free, and an undo of
+    // this step frees it again, so running the step again takes the same id.
     let former = s.active().and_then(|st| st.former_background).filter(|f| s.active().is_some_and(|st| st.doc.layer(*f).is_none()));
     let new_id = former.unwrap_or(id);
     // The reference names the state "Convert to Background" however the command runs (#17305).
@@ -185,11 +187,6 @@ fn background_from_layer(s: &mut Session, p: &Value) -> Result<Value> {
         *active = Some(new_id);
         Ok(())
     })?;
-    if former.is_some()
-        && let Some(st) = s.active_mut()
-    {
-        st.former_background = None;
-    }
     crate::extra_cmds::retarget_show_only_in_step(s, solo_before, id, new_id);
     // The Background is the one targeted layer now.
     s.select_layer(new_id)?;
