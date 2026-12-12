@@ -76,3 +76,28 @@ fn only_8_bit_targets_take_the_measured_falloff() {
         assert!(other > eight + 10.0, "{fmt:?}: {other} should stay above the 8-bit {eight}");
     }
 }
+
+/// A cursor-derived boundary is explicit; only unbounded holds use the depth-specific soft profile.
+#[test]
+fn an_explicit_cursor_boundary_limits_airbrush_eraser_in_every_depth() {
+    for fmt in [PixelFormat::RGBA8, PixelFormat::RGBA16, PixelFormat::RGBA32F] {
+        let render = |boundary| {
+            let mut surface = Surface::new(fmt);
+            surface.fill_rect(Rect::new(0, 0, 100, 100), &[1.0, 1.0, 1.0, 1.0]);
+            let brush = BrushSettings { tip_boundary: boundary, ..eraser(0.0, true) };
+            let start = StrokePoint { time: 0.0, ..StrokePoint::new(50.5, 50.5, 1.0) };
+            render_stroke(&mut surface, &brush, &[start, StrokePoint { time: 900.0, ..start }], None, false, 1.0);
+            surface
+        };
+        let bounded = render(Some(0.55));
+        assert!(bounded.rgba(55, 50)[3] < 1.0, "{fmt:?}: the interior is erased");
+        for y in 25..76 {
+            for x in 25..76 {
+                if ((x - 50) as f32).hypot((y - 50) as f32) >= 11.0 {
+                    assert_eq!(bounded.rgba(x, y)[3], 1.0, "{fmt:?}: outside the 11 px outline at ({x}, {y})");
+                }
+            }
+        }
+        assert!(render(None).rgba(62, 50)[3] < 1.0, "{fmt:?}: an unbounded hold still reaches beyond that outline");
+    }
+}
