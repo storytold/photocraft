@@ -2025,7 +2025,11 @@ impl ColorExt for Session {
     }
     fn open_document(&mut self, mut doc: Document, path: Option<String>) -> (usize, Value) {
         let report = self.color().open_policy(&mut doc, self.prefs().file_handling.ignore_exif_profile_tag);
-        (self.add_document(doc, path), report)
+        let i = self.add_document(doc, path);
+        if let Some(st) = self.active_mut() {
+            crate::fx_view_cmds::collapse_all(st);
+        }
+        (i, report)
     }
 }
 
