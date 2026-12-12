@@ -7,6 +7,8 @@
 use serde_json::json;
 
 use craft::behavior::kurbo::{Point, Rect};
+use craft::imaging::ui::select::SelectWords;
+use craft::ui::canvas::ToolContext;
 use craft::ui::canvas_controls::Marquee;
 use craft::ui::contract::Show as _;
 
@@ -85,6 +87,15 @@ pub(crate) fn cancel(app: &mut PhotocraftApp) {
     app.layer_box = None;
 }
 
+/// The marquee's W and H beside the pointer while it is dragged, in the selection marquee's words and units
+/// (Show Transformation Values hides it, as it hides the drag readout).
+pub(crate) fn readout(app: &PhotocraftApp, cx: &mut ToolContext<'_>) {
+    let Some(b) = app.layer_box else { return };
+    let rect = Rect::from_points(Point::new(b.start[0], b.start[1]), Point::new(b.end[0], b.end[1]));
+    let (words, units) = (cx.words::<SelectWords>(), cx.units());
+    cx.readout(vec![(words.width.clone(), units.pixels(rect.width())), (words.height.clone(), units.pixels(rect.height()))]);
+}
+
 /// The marquee being dragged, over the canvas `canvas`.
 pub(crate) fn show(app: &PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect) {
     let Some(b) = app.layer_box else { return };
@@ -130,7 +141,7 @@ mod tests {
         assert!(app.layer_box.is_none());
         // ⇧ adds the second square, dragged up and left from beyond the right edge.
         drag(&mut app, [70.0, 30.0], [50.0, 20.0], egui::Modifiers::SHIFT);
-        let mut sel = app.session.active().unwrap().selected_layers();
+        let mut sel = app.session.active().unwrap().selected_layers().to_vec();
         sel.sort_unstable_by_key(|l| l.0);
         assert_eq!(sel, ids);
     }
@@ -160,10 +171,11 @@ mod tests {
         assert!(app.layer_box.is_none());
     }
 
-    /// #10665: a fill layer, or pixels hanging past the canvas edge, aren't drawn on the
-    /// pasteboard, so a click there still clears the layer selection rather than picking them.
+    /// #10665: a fill layer isn't drawn on the pasteboard, so a click there still clears the
+    /// layer selection rather than picking it. #23499: pixels hanging past the canvas edge are
+    /// picked there, as in the reference application, and the click moves nothing.
     #[test]
-    fn pasteboard_click_deselects_over_fill_layers_and_off_canvas_pixels() {
+    fn pasteboard_click_deselects_over_fill_layers_but_picks_off_canvas_pixels() {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         app.run("file.new", json!({"width": 64, "height": 64, "background": "transparent"})).unwrap();
         app.run("layer.newFillLayer.solidColor", json!({"color": "#00ff00"})).unwrap();
@@ -171,17 +183,23 @@ mod tests {
         let off = app.session.active().unwrap().active_layer.unwrap();
         app.session
             .edit("paint past the edge", |doc, _| {
-                doc.layer_mut(off).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(-20, 0, 10, 64), &[1.0, 0.0, 0.0, 1.0]);
+                doc.layer_mut(off).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(-20, 0, 10, 32), &[1.0, 0.0, 0.0, 1.0]);
                 Ok(())
             })
             .unwrap();
         app.run("layer.new.layer", json!({})).unwrap();
         app.ui.tool = Tool::Move;
         app.ui.tool_options.move_auto_select = true;
-        tool_event(&mut app, ToolEvent::Down { x: -10.0, y: 30.0, pressure: 1.0 }, egui::Modifiers::NONE);
-        tool_event(&mut app, ToolEvent::Up { x: -10.0, y: 30.0 }, egui::Modifiers::NONE);
+        let click = |app: &mut PhotocraftApp, x: f64, y: f64| {
+            tool_event(app, ToolEvent::Down { x, y, pressure: 1.0 }, egui::Modifiers::NONE);
+            tool_event(app, ToolEvent::Up { x, y }, egui::Modifiers::NONE);
+        };
+        click(&mut app, -10.0, 50.0);
         let st = app.session.active().unwrap();
         assert!(st.selected_layers().is_empty() && st.active_layer.is_none(), "selected {:?}", st.selected_layers());
+        click(&mut app, -10.0, 10.0);
+        let st = app.session.active().unwrap();
+        assert_eq!(st.selected_layers(), vec![off], "the pixels past the edge");
         assert_eq!(st.doc.layer(off).unwrap().surface().unwrap().content_bounds().x0, -20, "nothing moved");
     }
 
@@ -205,3 +223,7 @@ mod tests {
         assert_eq!(app.session.active().unwrap().selected_layers(), vec![paint]);
     }
 }
+
+#[cfg(test)]
+#[path = "move_marquee_readout_tests.rs"]
+mod move_marquee_readout_tests;

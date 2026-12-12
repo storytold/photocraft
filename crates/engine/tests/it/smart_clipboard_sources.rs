@@ -254,7 +254,7 @@ fn copy_keeps_selected_external_alias_and_unknown_records_without_reading_their_
 fn copy_refuses_a_truncated_selected_record_without_changing_document_or_clipboard() {
     let (mut s, _) = source_session(fixture(8));
     s.execute("edit.copy", json!({})).unwrap();
-    let before_clip = s.clipboard.clone().unwrap();
+    let before_clip = (*s.clipboard).clone().unwrap();
     s.edit("truncate selected linked record", |doc, _| {
         let (_, _, block) = doc.metadata.psd_global_blocks.iter_mut().find(|(_, k, _)| matches!(k, b"lnk2" | b"lnk3" | b"lnkD")).unwrap();
         let mut truncated = block.to_vec();
@@ -361,7 +361,7 @@ fn ambiguous_invalid_utf8_ids_do_not_replace_the_clipboard() {
     s.execute("edit.fill", json!({"contents":"foreground"})).unwrap();
     s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
     s.execute("edit.copy", json!({})).unwrap();
-    let before_clip = s.clipboard.clone().unwrap();
+    let before_clip = (*s.clipboard).clone().unwrap();
     s.edit("ambiguous source IDs", |doc, active| {
         let LayerContent::Smart(sm) = &mut doc.layer_mut(active.unwrap()).unwrap().content else { panic!("smart") };
         let SmartSource::Embedded { bytes, .. } = &sm.source else { panic!("embedded") };
@@ -396,4 +396,40 @@ fn ambiguous_invalid_utf8_ids_do_not_replace_the_clipboard() {
     assert!(error.to_string().contains("invalid UTF-8"), "{error}");
     assert_eq!(s.active().unwrap().doc, before_doc);
     assert_eq!(s.clipboard.as_ref().unwrap().layers, before_clip.layers);
+}
+
+#[test]
+fn layers_copied_to_another_document_keep_psd_embedded_sources() {
+    // Dragging a layer onto another document's tab or window (#16933): the smart object can still be
+    // opened there, and it survives undo and redo.
+    for depth in [8, 16] {
+        let (mut s, original) = source_session(fixture(depth));
+        let expected = bytes(&s.active().unwrap().doc, original);
+        s.execute("file.new", json!({"width": 8, "height": 6, "depth": depth})).unwrap();
+        let dest = s.active_index().unwrap();
+        let before = s.active().unwrap().doc.clone();
+        let out = s.execute("layer.copyToDocument", json!({"document": dest, "source": 0, "layers": [original.0]})).unwrap();
+        let copied = LayerId(out["layers"][0].as_u64().unwrap());
+        assert_eq!(hash(&bytes(&s.active().unwrap().doc, copied)), hash(&expected), "depth {depth}");
+        let after = s.active().unwrap().doc.clone();
+        // The layers and their source records land in one undoable step.
+        assert!(s.undo());
+        assert_eq!(s.active().unwrap().doc, before, "depth {depth}, after undo");
+        assert!(s.redo());
+        assert_eq!(s.active().unwrap().doc, after, "depth {depth}, after redo");
+        assert_eq!(hash(&bytes(&s.active().unwrap().doc, copied)), hash(&expected), "depth {depth}, after redo");
+        s.execute("layer.smartObjects.editContents", json!({"layer": copied.0})).unwrap();
+        assert_eq!(photocraft_compose::flatten(&s.active().unwrap().doc).px[0], [1.0, 0.0, 0.0, 1.0]);
+    }
+}
+
+#[test]
+fn layers_duplicated_into_a_new_document_keep_psd_embedded_sources() {
+    let (mut s, original) = source_session(fixture(8));
+    let expected = bytes(&s.active().unwrap().doc, original);
+    let out = s.execute("layer.duplicate", json!({"layer": original.0, "document": "new"})).unwrap();
+    let copied = LayerId(out["layers"][0].as_u64().unwrap());
+    assert_eq!(hash(&bytes(&s.active().unwrap().doc, copied)), hash(&expected));
+    s.execute("layer.smartObjects.editContents", json!({"layer": copied.0})).unwrap();
+    assert_eq!(photocraft_compose::flatten(&s.active().unwrap().doc).px[0], [1.0, 0.0, 0.0, 1.0]);
 }
