@@ -341,11 +341,8 @@ impl OverlayPrep {
         let revision = shown.picture.revision(p.id, key);
         let log_key = cache_key(p.id, output);
         app.raster_logs.entry(log_key).or_default().overlay.record(revision, shown);
-        let preview_bounds = app
-            .filter_preview
-            .as_ref()
-            .filter(|preview| preview.key.overlay_only && preview.result.as_ref().is_some_and(|doc| Arc::ptr_eq(doc, &p.doc)))
-            .map(|_| p.bounds);
+        // Keep full-resolution pictures on the flat display path with its detail texture.
+        let preview_bounds = p.reduced.then_some(p.bounds);
         Some(OverlayPrep { idx, picture: p, overlay, tint, key, revision, log_key, preview_bounds })
     }
 

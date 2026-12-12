@@ -486,7 +486,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             Some(Prepared::Cpu(prep)) => (None, Some(prep.source(app))),
             None => (None, None),
         };
-        let overlay_bounds = overlay.as_ref().and_then(|prep| prep.preview_bounds);
+        let overlay_frame = overlay.as_ref().and_then(overlay_placement);
         let overlay = overlay.map(|prep| prep.source(app));
         let bounds = gpu.as_ref().map(GpuPicture::bounds).or_else(|| composite.as_ref().map(|c| c.bounds())).unwrap_or_else(|| doc.bounds());
         let mapping = (bounds != doc.bounds()).then(|| placement(bounds));
@@ -500,9 +500,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         }
         if let Some(overlay) = &overlay {
             let display = RasterDisplay::new(Label::Empty, overlay as &dyn RasterSource).id_salt("pc-channel-view").picture();
-            // Even a full-document overlay can have fewer source pixels at low zoom.
-            let overlay_mapping = overlay_bounds.map(placement).or(mapping);
-            let display = match overlay_mapping {
+            let display = match overlay_frame.or(mapping) {
                 Some(frame) => display.mapped(frame, 1),
                 None => display,
             };
@@ -802,6 +800,11 @@ impl Frame<'_> {
     }
 }
 
+/// A reduced channel picture needs its own mapping even when it covers the full document.
+fn overlay_placement(overlay: &OverlayPrep) -> Option<Homography> {
+    overlay.preview_bounds.map(placement)
+}
+
 /// The unit square onto `bounds`, the document area a reduced or size-changing picture covers.
 fn placement(bounds: DRect) -> Homography {
     let (x0, y0) = (f64::from(bounds.x0), f64::from(bounds.y0));
@@ -817,6 +820,24 @@ mod tests {
     use super::*;
     use crate::canvas::testing;
     use crate::state::Tool;
+
+    #[test]
+    fn a_reduced_channel_preview_reaches_the_opposite_document_corner() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width":2400, "height":2200, "background":"#8040c0"})).unwrap();
+        app.run("channel.target", json!({"channel":"red"})).unwrap();
+        app.sync_views();
+        app.ui.views[0].zoom = 0.25;
+        let ctx = app.ctx().clone();
+        let dialog = crate::adjust_dialog::open(&mut app, "image.adjustments.levels").unwrap();
+        assert!(crate::adjust_dialog::apply_params(&mut app, dialog, &json!({"red":{"inBlack":100}})));
+        let overlay = OverlayPrep::new(&mut app, &ctx, 0, None, None).unwrap();
+        let frame = overlay_placement(&overlay).expect("the reduced preview has a document-space mapping");
+        let size = overlay.source(&app).size();
+        let doc = app.session.active().unwrap().doc.size;
+        assert!(size.width < doc.width && size.height < doc.height);
+        assert_eq!(frame.apply(Point::new(1.0, 1.0)), Point::new(f64::from(doc.width), f64::from(doc.height)));
+    }
 
     /// A 64×64 document with a 16×16 selection, shown by a first pass.
     fn app() -> Box<PhotocraftApp> {
