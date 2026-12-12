@@ -493,6 +493,9 @@ pub struct TextLayer {
     pub transform: Affine,
     /// Rasterized appearance (from PSD or our text engine).
     pub cache: Option<Surface>,
+    /// Whether the cached pixels were read from a file. Older native documents have no
+    /// reliable origin for their text pixels and use `None`.
+    pub cache_from_file: Option<bool>,
     /// Data of the PSD `TySh` block. On export it replaces the `TySh` entry in
     /// [`Layer::psd_blocks`] (the text engine updates this field when it edits text).
     pub psd_raw: Option<Arc<Vec<u8>>>,
@@ -518,6 +521,7 @@ impl Default for TextLayer {
             color: Color::BLACK,
             transform: Affine::IDENTITY,
             cache: None,
+            cache_from_file: Some(false),
             psd_raw: None,
             runs: Vec::new(),
             paragraphs: Vec::new(),

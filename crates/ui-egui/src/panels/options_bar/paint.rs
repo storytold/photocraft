@@ -161,6 +161,11 @@ fn paint_values(app: &PhotocraftApp, tool: Tool, b: &BrushSettings) -> PaintValu
     } else {
         PaintMode::Blend(b.mode)
     };
+    let mode = if tool == Tool::Pencil && !app.held_erase && matches!(mode, PaintMode::Behind | PaintMode::Clear) && brush_mode_menu::pencil_shows_normal(app) {
+        PaintMode::Blend(BlendMode::Normal)
+    } else {
+        mode
+    };
     let mut v = PaintValues::new(mode);
     // #17618: the HUD opacity drag can reach 0 %, while the options bar displays at least 1 %
     // without overwriting `b.opacity` until the field is edited.
@@ -268,7 +273,10 @@ fn apply_values(app: &mut PhotocraftApp, tool: Tool, brush: &mut BrushSettings, 
     m.solid_colors_only = after.mixer.solid_colors_only;
     let o = &mut app.ui.tool_options;
     o.erase_to_history = after.erase_to_history;
-    o.pencil_auto_erase = after.auto_erase;
+    if o.pencil_auto_erase != after.auto_erase {
+        o.pencil_auto_erase = after.auto_erase;
+        app.last_pencil_auto_erase = None;
+    }
     o.mixer_combination = after.mixer.combination;
     if after.mode != before.mode {
         let clear = match tool {
@@ -326,6 +334,8 @@ struct PaintProps<'a> {
     values: PaintValues<PaintMode>,
     /// The Eraser's mode; `None` for the other tools.
     eraser: Option<EraserMode>,
+    /// The stored flag stays in `values`; an unavailable checkbox only changes presentation.
+    erase_to_history_enabled: bool,
     /// The symmetry menu, for the Brush, Pencil and Eraser.
     symmetry: Option<crate::symmetry_ui::MenuInput>,
     /// The Brush's and Pencil's Mode entries the active layer, document and target can't paint with (#11815, #17638).
@@ -377,6 +387,7 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) ->
         tool: paint,
         values: paint_values(app, tool, &app.session.tools.brush),
         eraser: (tool == Tool::Eraser).then(|| eraser_mode_of(&app.ui.tool_options.eraser_mode)),
+        erase_to_history_enabled: tool != Tool::Eraser || crate::eraser_ui::history_available(app),
         symmetry: matches!(tool, Tool::Brush | Tool::Pencil | Tool::Eraser).then(|| crate::symmetry_ui::menu_input(app, ui)),
         disabled_modes: disabled_modes(&modes, brush_mode_menu::limits_layer_mask_modes(app, tool)),
         threshold: modes.threshold,
@@ -420,7 +431,7 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) ->
 fn paint_view(props: &mut PaintProps<'_>, ui: &mut egui::Ui) {
     let before = props.values.clone();
     let modes = if matches!(props.tool, PaintTool::Brush | PaintTool::Pencil) { mode_entries(&props.disabled_modes, props.threshold) } else { Vec::new() };
-    let mut bar = PaintBar::new(props.tool, &mut props.values).modes(&modes);
+    let mut bar = PaintBar::new(props.tool, &mut props.values).modes(&modes).erase_to_history_enabled(props.erase_to_history_enabled);
     // The Brush's Opacity and Flow take only digits, `-` and `%` as typed (#17610), and its Opacity
     // is where Enter on the canvas puts the keyboard (#17611).
     let brush = props.tool == PaintTool::Brush;
@@ -475,6 +486,10 @@ fn paint_view(props: &mut PaintProps<'_>, ui: &mut egui::Ui) {
         props.out.send(PaintEvent::Symmetry(command));
     }
 }
+
+#[cfg(test)]
+#[path = "../../eraser_history_canvas_size_tests.rs"]
+mod eraser_history_canvas_size_tests;
 
 /// Puts a command's error on the status line.
 fn report(app: &mut PhotocraftApp, result: Result<serde_json::Value, String>) {

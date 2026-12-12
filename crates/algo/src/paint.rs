@@ -1,6 +1,7 @@
 //! Paint helpers: bucket fill and the gradient tool.
 
 use photocraft_color::blend::{self, BlendMode};
+use photocraft_color::convert::srgb_to_linear;
 use photocraft_geom::Rect;
 use photocraft_raster::{Surface, from_rgba_into};
 use serde::{Deserialize, Serialize};
@@ -67,6 +68,28 @@ pub fn sample_stops(stops: &[(f32, [f32; 4])], t: f32) -> [f32; 4] {
     }
 }
 
+thread_local! {
+    /// Whether the surface painted on this thread belongs to an RGB document ([`in_document_mode`]).
+    /// Indexed and Multichannel documents keep their layers in RGB surfaces, but only an RGB
+    /// document's 8-bit pixels compare Darker / Lighter Color by whole levels, as the document
+    /// render does (#17533). Unset, an RGB surface counts as an RGB document.
+    static RGB_DOCUMENT: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// Runs `f` painting into a document of colour mode `mode` (`None`: no document, an RGB surface
+/// counts as RGB), then restores the previous setting (also on unwind).
+pub fn in_document_mode<R>(mode: Option<photocraft_color::ColorMode>, f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            RGB_DOCUMENT.with(|d| d.set(self.0));
+        }
+    }
+    let rgb = mode.is_none_or(|m| m == photocraft_color::ColorMode::Rgb);
+    let _restore = Restore(RGB_DOCUMENT.with(|d| d.replace(rgb)));
+    f()
+}
+
 /// Composites `color(i)` over `area` of the surface with per-pixel coverage. Where the coverage is
 /// zero, `rim(x, y)` (when given) is the strength of a bucket's transparent-seed fringe there: the
 /// pixel takes the fill at coverage `rim × (1 − α)`, its own transparency (#11354 review; see
@@ -95,6 +118,9 @@ fn composite_area(
         photocraft_color::SampleType::U16 => Some(65535.0),
         _ => None,
     };
+    // Read here, on the calling thread: the tiles below may run on other threads.
+    let eight_bit_rgb =
+        fmt.sample == photocraft_color::SampleType::U8 && fmt.mode == photocraft_color::ColorMode::Rgb && RGB_DOCUMENT.with(std::cell::Cell::get);
     let tiles: Vec<Rect> = area.tiles().map(|tc| tc.rect().intersect(&area)).filter(|r| !r.is_empty()).collect();
     let src: &Surface = s;
     let work = |r: &Rect| -> Option<(Rect, Vec<f32>)> {
@@ -149,6 +175,11 @@ fn composite_area(
                     continue;
                 }
                 let o = match mode {
+                    // 8-bit RGB pixels compare Darker / Lighter Color by whole levels (#17533).
+                    FillMode::Blend(m @ (BlendMode::DarkerColor | BlendMode::LighterColor)) if eight_bit_rgb => {
+                        let composite = if lock_transparency { blend::composite_atop_8bit } else { blend::composite_8bit };
+                        composite(m, d, color(x, y), k)
+                    }
                     FillMode::Blend(m) => blend_pixel(m, d, color(x, y), k, lock_transparency),
                     // Locked transparency keeps the alpha, so Clear leaves the pixel as it is.
                     FillMode::Clear if lock_transparency => d,
@@ -199,6 +230,25 @@ fn behind(d: [f32; 4], src: [f32; 4], k: f32) -> [f32; 4] {
     [mix(0), mix(1), mix(2), alpha]
 }
 
+/// A ramp baked for an 8-bit document as a 32-bit one holds it: each colour in linear light, the
+/// alpha as it is (#17541). A 32-bit document stores linear light, so the ramp an 8-bit document
+/// shows encoded is the same stops with the sRGB transfer function taken out.
+pub fn in_linear_light(stops: &[(f32, [f32; 4])]) -> Vec<(f32, [f32; 4])> {
+    stops.iter().map(|(t, c)| (*t, [srgb_to_linear(c[0]), srgb_to_linear(c[1]), srgb_to_linear(c[2]), c[3]])).collect()
+}
+
+/// The reference application's Smooth black → white ramp in a 32-bit document: linear light at
+/// every tenth of the way, dither off (#17541). It is the 8-bit Smooth ramp in linear light, read
+/// where the 8-bit code steps near white are too coarse to tell: the baked 8-bit ramp converted
+/// gives 0.772 at 0.9 where the reference holds 0.781.
+pub const SMOOTH_BLACK_TO_WHITE_IN_LINEAR_LIGHT: [f32; 11] = [0.0, 0.0, 0.006, 0.023, 0.062, 0.125, 0.221, 0.363, 0.554, 0.781, 1.0];
+
+/// [`SMOOTH_BLACK_TO_WHITE_IN_LINEAR_LIGHT`] as opaque stops from 0 to 1, straight between the
+/// measured tenths.
+pub fn smooth_black_to_white_in_linear_light() -> Vec<(f32, [f32; 4])> {
+    SMOOTH_BLACK_TO_WHITE_IN_LINEAR_LIGHT.iter().enumerate().map(|(i, v)| (i as f32 / 10.0, [*v, *v, *v, 1.0])).collect()
+}
+
 /// Gradient tool over `area` (the selection bounds or canvas), composited by `mode` (a blend
 /// mode, or Behind, #12011).
 #[allow(clippy::too_many_arguments)]
@@ -229,21 +279,34 @@ pub fn paint_gradient(
         && !dither;
     // 32-bit RGB keeps the blend's values outside 0..1 (#18661).
     let float_rgb = fmt.sample == photocraft_color::SampleType::F32 && fmt.mode == photocraft_color::ColorMode::Rgb;
+    let color = |x: i32, y: i32| {
+        // Sampled one pixel up and left of the pixel centre, where the reference application samples (#12018).
+        let t = tool_gradient_t(shape, from, to, x as f32 - 0.5, y as f32 - 0.5);
+        let mut c = sample_stops(stops, if reverse { 1.0 - t } else { t });
+        if dither {
+            // One quantisation step of monochromatic noise breaks 8-bit banding without speckle.
+            let n = (photocraft_color::dither_noise(x, y) - 0.5) / 255.0;
+            for ch in c.iter_mut().take(3) {
+                *ch = (*ch + n).clamp(0.0, 1.0);
+            }
+        }
+        c
+    };
+    // Dissolve (#17526, #18665): a pixel is painted whole or not at all, by the fixed canvas map
+    // Edit > Fill shares, with opacity times the gradient's alpha as the strength.
+    let dissolve = mode == FillMode::Blend(BlendMode::Dissolve);
     composite_area(
         s,
         area,
         mode,
-        |x, y| opacity * selection.map_or(1.0, |m| m.sample_channel(x, y, 0)),
         |x, y| {
-            // Sampled one pixel up and left of the pixel centre, where the reference application samples (#12018).
-            let t = tool_gradient_t(shape, from, to, x as f32 - 0.5, y as f32 - 0.5);
-            let mut c = sample_stops(stops, if reverse { 1.0 - t } else { t });
-            if dither {
-                // One quantisation step of monochromatic noise breaks 8-bit banding without speckle.
-                let n = (photocraft_color::dither_noise(x, y) - 0.5) / 255.0;
-                for ch in c.iter_mut().take(3) {
-                    *ch = (*ch + n).clamp(0.0, 1.0);
-                }
+            let k = opacity * selection.map_or(1.0, |m| m.sample_channel(x, y, 0));
+            if dissolve && k > 0.0 { if photocraft_color::dissolve_paints(x, y, k * color(x, y)[3]) { 1.0 } else { 0.0 } } else { k }
+        },
+        |x, y| {
+            let mut c = color(x, y);
+            if dissolve {
+                c[3] = 1.0;
             }
             c
         },
@@ -542,6 +605,10 @@ mod paint_gradient_sample_tests;
 mod gradient_hard_mix_tie_tests;
 
 #[cfg(test)]
+#[path = "paint_darker_lighter_document_mode_tests.rs"]
+mod paint_darker_lighter_document_mode_tests;
+
+#[cfg(test)]
 #[path = "gradient_hard_mix_rounded_source_tests.rs"]
 mod gradient_hard_mix_rounded_source_tests;
 
@@ -549,6 +616,10 @@ mod gradient_hard_mix_rounded_source_tests;
 #[cfg(test)]
 #[path = "gradient_cmyk_ink_blend_tests.rs"]
 mod gradient_cmyk_ink_blend_tests;
+
+#[cfg(test)]
+#[path = "gradient_32bit_linear_tests.rs"]
+mod gradient_32bit_linear_tests;
 
 #[cfg(test)]
 #[path = "gradient_32bit_unclamped_tests.rs"]

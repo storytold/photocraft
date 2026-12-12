@@ -360,9 +360,18 @@ pub struct Interface {
     pub favorite_themes: Vec<String>,
     /// Compact or Comfortable controls, shared with the other Craft apps like the mode and themes (#17096).
     pub density: UiDensity,
-    /// Pasteboard colour in standard screen mode (`canvasCustomColor` when "custom").
+    /// Pasteboard colour of the Standard slot ([`PasteboardSlot::Standard`]; `canvasCustomColor` when "custom").
     pub canvas_color: CanvasColor,
     pub canvas_custom_color: String,
+    /// Pasteboard colour of the Full Screen with Menus slot (`fullScreenWithMenusCanvasCustomColor` when "custom").
+    pub full_screen_with_menus_canvas_color: CanvasColor,
+    pub full_screen_with_menus_canvas_custom_color: String,
+    /// Pasteboard colour of the Full Screen slot (`fullScreenCanvasCustomColor` when "custom").
+    pub full_screen_canvas_color: CanvasColor,
+    pub full_screen_canvas_custom_color: String,
+    /// Pasteboard colour of a document with artboards, in every screen mode (`artboardsCanvasCustomColor` when "custom").
+    pub artboards_canvas_color: CanvasColor,
+    pub artboards_canvas_custom_color: String,
     /// Document border in standard screen mode.
     pub canvas_border: CanvasBorder,
     /// UI language: `auto` (follow the system) or a language code such as `en`, `ja`. The list of
@@ -404,7 +413,49 @@ pub struct Interface {
     pub notification_duration_seconds: u32,
 }
 
+/// The pasteboard colour slots of Preferences › Interface: one per screen mode, and one for documents with artboards.
+/// Each has its own colour and its own custom colour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PasteboardSlot {
+    Standard,
+    FullScreenWithMenus,
+    FullScreen,
+    Artboards,
+}
+
+impl PasteboardSlot {
+    /// The `prefs.set` path of the slot's colour choice.
+    pub fn color_key(self) -> &'static str {
+        match self {
+            Self::Standard => "interface.canvasColor",
+            Self::FullScreenWithMenus => "interface.fullScreenWithMenusCanvasColor",
+            Self::FullScreen => "interface.fullScreenCanvasColor",
+            Self::Artboards => "interface.artboardsCanvasColor",
+        }
+    }
+
+    /// The `prefs.set` path of the slot's custom colour (`#rrggbb`).
+    pub fn custom_color_key(self) -> &'static str {
+        match self {
+            Self::Standard => "interface.canvasCustomColor",
+            Self::FullScreenWithMenus => "interface.fullScreenWithMenusCanvasCustomColor",
+            Self::FullScreen => "interface.fullScreenCanvasCustomColor",
+            Self::Artboards => "interface.artboardsCanvasCustomColor",
+        }
+    }
+}
+
 impl Interface {
+    /// The colour choice of pasteboard `slot` and its custom colour.
+    pub fn pasteboard(&self, slot: PasteboardSlot) -> (CanvasColor, &str) {
+        match slot {
+            PasteboardSlot::Standard => (self.canvas_color, &self.canvas_custom_color),
+            PasteboardSlot::FullScreenWithMenus => (self.full_screen_with_menus_canvas_color, &self.full_screen_with_menus_canvas_custom_color),
+            PasteboardSlot::FullScreen => (self.full_screen_canvas_color, &self.full_screen_canvas_custom_color),
+            PasteboardSlot::Artboards => (self.artboards_canvas_color, &self.artboards_canvas_custom_color),
+        }
+    }
+
     /// The theme id of the slot the appearance mode shows; `Auto` answers the dark slot, since the
     /// system's mode is the shell's to read.
     pub fn shown_theme(&self) -> &str {
@@ -450,6 +501,12 @@ impl Default for Interface {
             density: UiDensity::Compact,
             canvas_color: CanvasColor::Default,
             canvas_custom_color: "#282828".into(),
+            full_screen_with_menus_canvas_color: CanvasColor::Default,
+            full_screen_with_menus_canvas_custom_color: "#282828".into(),
+            full_screen_canvas_color: CanvasColor::Black,
+            full_screen_canvas_custom_color: "#282828".into(),
+            artboards_canvas_color: CanvasColor::Default,
+            artboards_canvas_custom_color: "#282828".into(),
             show_canvas_dots: true,
             show_home_recent_files: true,
             canvas_border: CanvasBorder::DropShadow,
@@ -1912,6 +1969,9 @@ pub struct Preferences {
     /// The Color panel's options (what it shows, its ramp, Web colors, which chip it edits),
     /// kept across restarts as Photoshop keeps them. JSON owned by the shell.
     pub color_panel: Value,
+    /// The Actions panel's set folders by name: `true` collapsed, `false` opened. Kept across restarts,
+    /// one key per set so saves of two running instances merge set by set.
+    pub collapsed_action_sets: BTreeMap<String, bool>,
     /// The last choices of dialogs that remember them across restarts, by command id (Edit ›
     /// Fill…: `"edit.fill"` → its params). JSON owned by the shell.
     pub dialogs: BTreeMap<String, Value>,
@@ -1991,8 +2051,13 @@ impl Preferences {
     /// The preferences command validates grid spacing after applying the whole batch.
     fn set_inner(&mut self, path: &str, value: Value, defer_gridline_range: bool) -> std::result::Result<(), String> {
         // `set_path` skips empty segments, so `.alternateShortcuts.x` would reach the typed state
-        // below the per-path validators above; refuse such paths instead.
-        if path.split('.').any(str::is_empty) {
+        // below the per-path validators above; refuse such paths instead. A folder suffix is one
+        // literal map key, including its dots, but must not be empty.
+        let invalid_path = match path.strip_prefix("collapsedActionSets.") {
+            Some(name) => name.is_empty(),
+            None => path.split('.').any(str::is_empty),
+        };
+        if invalid_path {
             return Err(format!("invalid preference path `{path}`"));
         }
         if path == "alternateShortcuts" {
@@ -2079,6 +2144,10 @@ impl Preferences {
             }
             Some(("menus.colors", id)) => {
                 self.menus.colors.remove(id);
+                return Ok(());
+            }
+            Some(("collapsedActionSets", id)) => {
+                self.collapsed_action_sets.remove(id);
                 return Ok(());
             }
             _ => {}

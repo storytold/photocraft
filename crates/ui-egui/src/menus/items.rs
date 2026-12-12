@@ -207,7 +207,9 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
             // Keyboard Shortcuts also belongs to Edit; only its duplicate Workspace row is disabled.
             let workspace_shortcuts = perspective_crop && id == "edit.keyboardShortcuts" && path == ["Window", "Workspace"];
             let mut row = Row::new(path, id, label).enabled(!workspace_shortcuts && is_live(id) && is_enabled(app, id));
-            if let Some(chord) = shortcut_of(app, id, sc) {
+            // Window › Workspace › Keyboard Shortcuts & Menus… shows no key; Edit's row keeps it (#14332).
+            let keyless = path == ["Window", "Workspace"] && id == "edit.keyboardShortcuts";
+            if !keyless && let Some(chord) = shortcut_of(app, id, sc) {
                 row = row.shortcut(chord);
             }
             with_state(app, id, row)
@@ -548,6 +550,17 @@ fn build(app: &PhotocraftApp) -> Built {
     {
         bar.tag_menu(title, role);
     }
+    if app.session.active().is_none()
+        && let Some(view) = bar.menus.iter_mut().find(|menu| menu.role == MenuRole::View)
+    {
+        for child in &mut view.children {
+            if let Node::Submenu { label, enabled, .. } = child
+                && label == "Snap To"
+            {
+                *enabled = false;
+            }
+        }
+    }
     bar.tag_submenu(MenuRole::Edit, "Preferences", ItemRole::Settings);
     // The labels of the two menus come from the language the rest of the model uses.
     let i18n = crate::i18n::framework_i18n();
@@ -571,6 +584,10 @@ fn build(app: &PhotocraftApp) -> Built {
 #[cfg(test)]
 #[path = "background_entry_swap_tests.rs"]
 mod background_entry_swap_tests;
+
+#[cfg(test)]
+#[path = "view_snap_to_enabled_tests.rs"]
+mod view_snap_to_enabled_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "layer_align_selection_label_tests.rs"]

@@ -2,16 +2,22 @@ use super::{
     DocId, PhotocraftApp, Value, actions, canvas, delete_layer_prompt, gpu_canvas, jobs_ui, json, mask_trash_prompt, notices, panel_docking, smart_svg_ui,
     state, transform_tool, type_transform, vector_ui,
 };
+use photocraft_engine::error::AutomationErrorCode;
+use photocraft_engine::{EngineError, Result as EngineResult};
 
 impl PhotocraftApp {
     /// Run an engine command, reporting errors in the status bar.
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        self.run_typed(id, params).map_err(|error| error.to_string())
+    }
+
+    pub(crate) fn run_typed(&mut self, id: &str, params: Value) -> EngineResult<Value> {
         let params = if id == "select.findLayers" { crate::layer_filter_ui::find::params_for_run(self, params) } else { params };
         let library_change = matches!(id, "actions.clearAll" | "actions.reset" | "actions.replace" | "actions.undoLibrary");
         if library_change && let Err(error) = actions::library::idle(self, id) {
             self.ui.status = error.clone();
             self.ui.status_error = true;
-            return Err(error);
+            return Err(EngineError::Other(error));
         }
         // The Selection Brush paints with its round tip whatever sampled tip a preset left in its brush, so
         // ⇧[ / ⇧] step its hardness there too (#20341); the painting tools keep the no-op for sampled tips.
@@ -20,19 +26,19 @@ impl PhotocraftApp {
             && self.session.tools.brush.tip.bitmap().is_some()
         {
             let next = photocraft_engine::brush_key_cmds::hardness_step(self.session.tools.brush.hardness, id == "tools.increaseBrushHardness");
-            return self.run_command("tools.setBrush", json!({"hardness": next}));
+            return self.run_command_typed("tools.setBrush", json!({"hardness": next}));
         }
         if let Some(result) = crate::delete_group_alert::intercept(self, id, &params) {
-            return result;
+            return result.map_err(EngineError::Other);
         }
         if let Some(result) = delete_layer_prompt::intercept(self, id, &params) {
-            return result;
+            return result.map_err(EngineError::Other);
         }
         if let Some(result) = mask_trash_prompt::intercept(self, id, &params) {
-            return result;
+            return result.map_err(EngineError::Other);
         }
         if let Some(result) = crate::dialogs::raw_options_ui::intercept(self, id, &params) {
-            return result;
+            return result.map_err(EngineError::Other);
         }
         // Automation input also gates every step a command runs on its behalf (`actions.play`).
         let gate = if self.automation_input && self.session.authorize.is_none() { self.services.automation_authorize } else { None };
@@ -40,7 +46,9 @@ impl PhotocraftApp {
             self.session.authorize = gate;
         }
         let hint = crate::smart_objects_edit_contents_hint::before(self, id);
-        let result = self.run_command(id, params);
+        // Canvas Size opens on the extension colour of the last run, with or without its dialog (#14581).
+        let extension = (id == "image.canvasSize").then(|| crate::sizing::canvas_extension_of_params(&params));
+        let result = self.run_command_typed(id, params);
         if let (Some(documents), Ok(reply)) = (hint, &result) {
             crate::smart_objects_edit_contents_hint::after(self, documents, reply);
         }
@@ -54,6 +62,9 @@ impl PhotocraftApp {
             && let Ok(reply) = &result
         {
             notices::io_result_warnings(self, reply, tl!("Embedded the linked Smart Object"));
+        }
+        if let Some(color) = extension.filter(|_| result.is_ok()) {
+            crate::sizing::note_canvas_extension(self, color);
         }
         // An explicit channel target (⌘2, ⌘\, ⌘3…) decides what the Layers panel targets too:
         // ⌘2 after the mask was targeted goes back to the layer's pixels.
@@ -86,11 +97,44 @@ impl PhotocraftApp {
         result
     }
 
+    /// An explicit color command that ends the Pencil's Auto Erase chain when it succeeds.
+    pub(crate) fn color_command_resets_pencil_chain(id: &str, params: &Value) -> bool {
+        matches!(id, "tools.swapColors" | "tools.defaultColors" | "swatches.use")
+            || (id == "tools.setColors"
+                && ["foreground", "background", "foregroundCmyk", "backgroundCmyk"].into_iter().any(|role| params.get(role).is_some_and(|v| !v.is_null())))
+    }
+
+    /// A command that ends the Pencil's Auto Erase chain when it succeeds: an explicit color
+    /// command, or an added sampler (view state, so it does not advance document History).
+    pub(crate) fn command_resets_pencil_chain(id: &str, params: &Value) -> bool {
+        id == "view.colorSamplers.add" || Self::color_command_resets_pencil_chain(id, params)
+    }
+
+    /// Whether a script's reply holds a successful step that ends the chain: a script runs its
+    /// steps on the session, past [`Self::run_command`]. The reply has no step parameters, so a
+    /// `tools.setColors` step counts only through the colors the endpoint captures.
+    pub(crate) fn script_resets_pencil_chain(reply: &Value) -> bool {
+        reply["results"].as_array().is_some_and(|steps| {
+            steps.iter().filter(|step| step.get("error").is_none()).any(|step| {
+                let id = step["command"].as_str().unwrap_or_default();
+                Self::command_resets_pencil_chain(id, &Value::Null) || (id == "file.scripts.browse" && Self::script_resets_pencil_chain(&step["result"]))
+            })
+        })
+    }
+
     pub(crate) fn run_command(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        self.run_command_typed(id, params).map_err(|error| error.to_string())
+    }
+
+    fn run_command_typed(&mut self, id: &str, params: Value) -> EngineResult<Value> {
+        let resets_pencil_chain = Self::command_resets_pencil_chain(id, &params);
         let selected = crate::tool_feedback::has_selection(self);
         self.run_depth += 1;
         let r = self.run_command_at_depth(id, params);
         self.run_depth -= 1;
+        if r.as_ref().is_ok_and(|reply| resets_pencil_chain || (id == "file.scripts.browse" && Self::script_resets_pencil_chain(reply))) {
+            self.last_pencil_auto_erase = None;
+        }
         // A new symmetry ends the sessions that frame the one it replaced, so their move can't land
         // on it: the handles and a Transform Symmetry box. A command that fails keeps them.
         if r.is_ok() && matches!(id, "paint.setSymmetry" | "paint.symmetryFromPath" | "paint.symmetryDisable" | "paint.symmetryLastUsed") {
@@ -107,13 +151,13 @@ impl PhotocraftApp {
         r
     }
 
-    fn run_command_at_depth(&mut self, id: &str, params: Value) -> Result<Value, String> {
+    fn run_command_at_depth(&mut self, id: &str, params: Value) -> EngineResult<Value> {
         self.sync_document_snap();
         // Commands never see Apply Data Set's Preview: it is not the document (a Save would write
         // it). The dialog shows it again on the next frame.
         crate::panels::apply_data_set_ui::end_preview(self);
         if !vector_ui::cancel_stale(self) {
-            return Err(self.ui.status.clone());
+            return Err(EngineError::Other(self.ui.status.clone()));
         }
         let clip_read = std::mem::take(&mut self.clip_read_for_paste);
         if self.automation_input
@@ -127,7 +171,7 @@ impl PhotocraftApp {
         // the command doesn't run.
         if photocraft_engine::PRECHECKED.contains(&id) && self.ui.transform.is_some() {
             // Bad params or a command that can't run leave the box as it is.
-            self.session.precheck(id, &params).map_err(|e| e.to_string())?;
+            self.session.precheck(id, &params)?;
             transform_tool::commit(self);
             if transform_tool::committing(self).is_some() {
                 // A click stays a click: it runs when the commit lands (#9974). Only a click in the
@@ -136,42 +180,43 @@ impl PhotocraftApp {
                 let committing_here = self.transform_preview.as_ref().is_some_and(|pv| self.session.active().is_some_and(|st| st.doc.id == pv.doc.id));
                 let click = !self.automation_input && self.session.authorize.is_none() && self.run_depth == 1;
                 if !click || !committing_here || self.after_transform_commit.is_some() {
-                    return Err(tl!("Free Transform is still being applied; try again when it has finished.").into());
+                    return Err(EngineError::Other(tl!("Free Transform is still being applied; try again when it has finished.").into()));
                 }
                 self.after_transform_commit = Some((id.to_string(), params));
                 return Ok(Value::Null);
             }
             if self.ui.transform.is_some() {
-                return Err(if self.ui.status.is_empty() { tl!("The transform couldn't be applied.").into() } else { self.ui.status.clone() });
+                let message = if self.ui.status.is_empty() { tl!("The transform couldn't be applied.").into() } else { self.ui.status.clone() };
+                return Err(EngineError::Other(message));
             }
         }
-        actions::suspended_guard(self, id)?;
+        actions::suspended_guard(self, id).map_err(EngineError::Other)?;
         if let Some(result) = panel_docking::command(self, id, &params) {
-            return result;
+            return result.map_err(EngineError::Other);
         }
         if let Some(result) = smart_svg_ui::intercept(self, id, &params) {
-            return result;
+            return result.map_err(EngineError::Other);
         }
         // Document exports read committed pixels, not the pending Free Transform preview.
         // Check on execution (also dialog OK and automation), leaving Folder processing usable.
         if id == crate::dialogs::image_processor_ui::COMMAND
             && crate::dialogs::image_processor_ui::waits_for_transform(self, params.get("source").and_then(Value::as_str))
         {
-            return Err(tl!("Commit or cancel the transform first").into());
+            return Err(EngineError::Other(tl!("Commit or cancel the transform first").into()));
         }
-        if let Some(r) = transform_tool::intercept(self, id) {
-            return r;
+        if let Some(r) = transform_tool::intercept(self, id, &params) {
+            return r.map_err(EngineError::Other);
         }
         if let Some(r) = crate::crop_ui::intercept(self, id) {
-            return r;
+            return r.map_err(EngineError::Other);
         }
         if id == "edit.undo" && actions::library::edit_undo_label(self).is_some() {
-            return actions::library::undo(self);
+            return actions::library::undo(self).map_err(EngineError::Other);
         }
         let t0 = gpu_canvas::now_ms();
         // Reject an ordinary Paste with no target before reading the operating system clipboard.
         if id == "edit.paste" && self.session.active().is_none() {
-            return Err(photocraft_engine::EngineError::NoDocument.to_string());
+            return Err(EngineError::NoDocument);
         }
         // The OS clipboard is read only on an explicit paste, never in the background (privacy, CPU).
         if matches!(id, "edit.paste" | "edit.pasteSpecial.pasteInPlace" | "file.newFromClipboard") {
@@ -180,7 +225,12 @@ impl PhotocraftApp {
                     None => None,
                     Some(value) => match value.as_str() {
                         Some(mode @ ("pixels" | "path" | "shape")) => Some(mode),
-                        _ => return Err("`as` must be pixels, path or shape".into()),
+                        _ => {
+                            return Err(EngineError::Automation {
+                                code: AutomationErrorCode::InvalidParameters,
+                                message: "`as` must be pixels, path or shape".into(),
+                            });
+                        }
                     },
                 }
             } else {
@@ -191,24 +241,24 @@ impl PhotocraftApp {
                 let (imported, svg_error) = match self.import_os_svg_clipboard() {
                     Ok(imported) => (imported, None),
                     Err(error) if mode == "pixels" => (false, Some(error)),
-                    Err(error) => return Err(error),
+                    Err(error) => return Err(EngineError::Other(error)),
                 };
                 if mode == "pixels"
                     && !imported
                     && !clip_read
                     && let Err(error) = self.import_os_clipboard()
                 {
-                    return Err(svg_error.unwrap_or(error));
+                    return Err(EngineError::Other(svg_error.unwrap_or(error)));
                 }
                 if let Some(error) = svg_error {
                     if self.session.clipboard.is_none() {
-                        return Err(error);
+                        return Err(EngineError::Other(error));
                     }
                     self.ui.status.clear();
                     self.ui.status_error = false;
                 }
             } else if !clip_read {
-                self.import_os_clipboard()?;
+                self.import_os_clipboard().map_err(EngineError::Other)?;
             }
             if paste_as.is_none() && self.session.clipboard.is_none() && self.services.clipboard_get_image.is_some() {
                 if self.services.clipboard_unreadable.as_ref().is_some_and(|unreadable| unreadable()) {
@@ -261,9 +311,9 @@ impl PhotocraftApp {
         let r = if id == "actions.play" {
             actions::play(self, &params)
         } else if photocraft_engine::actions_cmds::shell_view_command(id) {
-            actions::runner::run_view(self, id, params)
+            actions::runner::run_view(self, id, params).map_err(EngineError::Other)
         } else {
-            jobs_ui::run(self, id, params)
+            jobs_ui::run_typed(self, id, params)
         };
         if r.is_ok() && bucket_background.is_some_and(|closed| self.session.documents().iter().all(|st| st.doc.id != closed)) {
             self.ui.tool_options.set_bucket_normal();
@@ -290,7 +340,8 @@ impl PhotocraftApp {
                     self.ui.status_error = false;
                 }
             }
-            Err(e) => {
+            Err(error) => {
+                let e = error.to_string();
                 if id == "file.scripts.imageProcessor" && e == "There were no source files that could be opened by PhotoCraft." {
                     crate::dialogs::alerts::alert(self, e.clone());
                 }
@@ -298,7 +349,7 @@ impl PhotocraftApp {
                 if id == crate::panels::QUICK_MASK && e == quick_mask_refusal {
                     crate::dialogs::alerts::alert(self, tl!(quick_mask_refusal));
                 }
-                self.ui.status = refusal_status(e);
+                self.ui.status = refusal_status(&e);
                 self.ui.status_error = true;
                 // The reference application refuses a locked type layer (#14499) and a missing
                 // replacement file (#14500) with an alert; the alert names no layer or file.
@@ -321,7 +372,7 @@ impl PhotocraftApp {
     /// Keep one view per document, in tab order: a view and its windows stay with their document
     /// when tabs move (`document.move`) or close.
     /// Selects the newly attached type path on composite channel target so the path becomes immediately editable.
-    fn select_attached_type_path(&mut self, command: &str, result: &Result<Value, String>) {
+    fn select_attached_type_path(&mut self, command: &str, result: &EngineResult<Value>) {
         if command != "type.attachToPath" {
             return;
         }
@@ -340,7 +391,7 @@ impl PhotocraftApp {
     fn sync_command_side_effects(
         &mut self,
         id: &str,
-        result: &Result<Value, String>,
+        result: &EngineResult<Value>,
         creates_active_mask: bool,
         creates_active_vector_mask: bool,
         creates_adjustment_or_fill: bool,
@@ -490,6 +541,8 @@ impl PhotocraftApp {
     /// Reconciles canvas view state with open documents in the session.
     pub fn sync_views(&mut self) {
         self.sync_document_snap();
+        // The Layers panel filter belongs to the active document (#10877).
+        crate::layer_filter_ui::per_document::follow_document(self);
         // The Paths panel selection and canvas context menu belong to the active document.
         // Ordinary edits replace the snapshot and advance its revision; a replaced snapshot
         // without a newer revision is a reopened document, even with the same ID.

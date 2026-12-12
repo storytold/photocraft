@@ -247,6 +247,40 @@ fn damage_json(s: &mut Session, dmg: Rect) -> Value {
     json!({ "damage": [dmg.x0, dmg.y0, dmg.width(), dmg.height()] })
 }
 
+/// The reference flat 8-bit grey level for an RGB colour painted onto a mask or channel of an 8-
+/// or 16-bit RGB document (#17704): `0.30 R + 0.59 G + 0.11 B` rounded ties-to-even onto an 8-bit
+/// level, so green `0,200,0` writes flat 118, blue `0,0,255` writes 28, red `255,0,0` writes 76,
+/// and every neutral grey stays unchanged at the document's precision (and 8-bit stroke
+/// dithering preserves exact 8-bit levels).
+fn mask_rgb_gray(c: [f32; 4]) -> [f32; 4] {
+    if c[0] == c[1] && c[1] == c[2] {
+        return c;
+    }
+    let level = ((0.30 * f64::from(c[0]) + 0.59 * f64::from(c[1]) + 0.11 * f64::from(c[2])) * 255.0).round_ties_even();
+    let g = (level / 255.0).clamp(0.0, 1.0) as f32;
+    [g, g, g, c[3]]
+}
+
+/// Whether `target` on `id` is a measured RGB 8- or 16-bit mask/channel target for the Eraser
+/// (#17704): a non-group layer mask (pixel or adjustment layer), a Masked Areas alpha channel, or
+/// Quick Mask. Smart filter masks, group masks, Selected Areas alpha channels, non-RGB or 32-bit
+/// documents, and a stroke a selection limits (not measured) keep their existing conversion.
+fn is_measured_rgb_mask_erase_target(s: &Session, target: crate::channel_cmds::Target, id: Option<photocraft_doc::LayerId>) -> bool {
+    use crate::channel_cmds::Target;
+    use photocraft_color::{ColorMode, SampleType};
+    use photocraft_doc::{ColorIndicates, LayerContent};
+    let Some(st) = s.active() else { return false };
+    if st.doc.mode != ColorMode::Rgb || !matches!(st.doc.depth, SampleType::U8 | SampleType::U16) || st.doc.selection.is_some() {
+        return false;
+    }
+    match target {
+        Target::QuickMask => true,
+        Target::Alpha(i) => st.doc.channels.get(i).is_some_and(|c| c.spot.is_none() && c.indicates != ColorIndicates::SelectedAreas),
+        Target::Mask => id.and_then(|lid| st.doc.layer(lid)).is_some_and(|l| !matches!(l.content, LayerContent::Group(_))),
+        Target::Pixels | Target::FilterMask => false,
+    }
+}
+
 /// The target layer (`None` for a channel), brush and zoom of a stroke. On a mask or channel the
 /// eraser paints the background colour (Photoshop).
 fn stroke_target(s: &Session, p: &Value, brush: BrushSettings) -> Result<(Option<photocraft_doc::LayerId>, BrushSettings, f32)> {
@@ -254,10 +288,48 @@ fn stroke_target(s: &Session, p: &Value, brush: BrushSettings) -> Result<(Option
 
     let target = target_of(p);
     let channel = matches!(target, Target::Alpha(_) | Target::QuickMask);
-    let gray = is_mask_target(p) || channel || crate::color_channels::target(s, p)?.is_some();
+    let colors = crate::color_channels::target(s, p)?;
+    let gray = is_mask_target(p) || channel || colors.is_some();
     let id = if channel { None } else { Some(layer_id(s, p)?) };
-    let brush = if gray && brush.erase { target.erase_with_background(s, brush) } else { brush };
+    let is_eraser = brush.erase && !clear_mode(p);
+    let mut brush = if gray && brush.erase { target.erase_with_background(s, brush) } else { brush };
+    if gray && is_eraser && is_measured_rgb_mask_erase_target(s, target, id) {
+        brush.color = mask_rgb_gray(brush.color);
+    }
     Ok((id, brush, num(p, "zoom").unwrap_or(1.0)))
+}
+
+/// The Eraser's background colour in a Bitmap document (#17702): pure black when its
+/// Grayscale-document ink is 50 % or more, pure white otherwise.
+fn bitmap_erase_bg(s: &Session, c: [f32; 4]) -> [f32; 4] {
+    use crate::color_cmds::ColorExt;
+    use photocraft_color::ColorMode;
+    let opts = craft_cms::TransformOptions { intent: craft_cms::Intent::RelativeColorimetric, bpc: true, ..Default::default() };
+    let dot_gain_20 = s.color().settings.working_gray == craft_cms::Builtin::DotGain20Compat.id();
+    let (dst, cutoff) =
+        if dot_gain_20 { (std::sync::Arc::new(craft_cms::builtin::linear_gray().clone()), 0.30) } else { (s.color().working(ColorMode::Grayscale), 0.5) };
+    let gray = craft_cms::cached(&s.color().working(ColorMode::Rgb), &dst, opts)
+        .ok()
+        .and_then(|t| {
+            let mut out = [0.0f32; 16];
+            (t.eval(&[c[0], c[1], c[2]], &mut out).is_ok() && out[0].is_finite()).then(|| out[0].clamp(0.0, 1.0))
+        })
+        .unwrap_or_else(|| bitmap_gray_fallback(c, dot_gain_20));
+    let bw = if gray <= cutoff { 0.0 } else { 1.0 };
+    [bw, bw, bw, c[3]]
+}
+
+/// The grey of `c` when the colour transform fails, in the space `bitmap_erase_bg` compares it in:
+/// linear reflectance for the Dot Gain 20 % cutoff (each channel decoded before the weighted sum,
+/// as the transform does), the encoded grey otherwise.
+fn bitmap_gray_fallback(c: [f32; 4], linear: bool) -> f32 {
+    use photocraft_color::convert::{rgb_to_gray, srgb_to_linear};
+    let rgb = [c[0], c[1], c[2]];
+    if linear { rgb_to_gray(rgb.map(srgb_to_linear)) } else { rgb_to_gray(rgb) }
+}
+
+fn bitmap_bw_table() -> photocraft_doc::ColorTable {
+    photocraft_doc::ColorTable { colors: vec![[0, 0, 0], [255, 255, 255]], transparent: None }
 }
 
 /// Whether this stroke is the Eraser painting pixels of a Bitmap document (#17703): it uses an
@@ -322,6 +394,10 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
     let bitmap_bg = is_bitmap_pixels.then(|| bitmap_threshold_color(s, bg));
     let bitmap_raw_bg = is_bitmap_pixels.then(|| bitmap_threshold_color(s, raw_bg));
     let threshold = cmd == "paint.stroke" && threshold_mode(s, p).is_some();
+    let bitmap_erase = brush.erase
+        && s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Bitmap)
+        && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels;
+    let erase_bg = if bitmap_erase { bitmap_erase_bg(s, raw_bg) } else { bg };
     let dmg = photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
         s.edit(label, |doc, _| {
             if let Some(l) = live {
@@ -330,7 +406,7 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
                 return Ok(l.bounds);
             }
             let sel = doc.selection.clone();
-            let table = paint_color_table(doc, p);
+            let mut table = paint_color_table(doc, p);
             let bitmap_eraser = is_bitmap_eraser(doc, p, &brush) && !short_low_flow;
             let canvas = doc.bounds();
             let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
@@ -345,7 +421,10 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
             if bitmap_eraser {
                 brush.aliased = true;
             }
-            erase_locked(&mut brush, lock, bitmap_bg.unwrap_or(bg), bg_inks);
+            if bitmap_erase && lock {
+                table.get_or_insert_with(bitmap_bw_table);
+            }
+            erase_locked(&mut brush, lock, if bitmap_erase { erase_bg } else { bitmap_bg.unwrap_or(bg) }, bg_inks);
             if auto_erase {
                 // A stroke in the table's colour starts on what the foreground painted as.
                 let fg = bitmap_fg.unwrap_or_else(|| table.as_ref().map_or(fg, |t| table_color(t, fg)));
@@ -464,7 +543,7 @@ fn matches_auto_erase_foreground(brush: &BrushSettings, surf: &Surface, p0: &Str
 fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
     use photocraft_color::{ColorMode, SampleType, convert::rgb_to_gray};
 
-    let mut brush = pencil_shape(with_blend_mode(resolve_brush(s, p, "paint.pencil")?, p), p)?;
+    let mut brush = pencil_shape(with_blend_mode(s, resolve_brush(s, p, "paint.pencil")?, p, true), p)?;
     let block = flag(p, "block", false);
     if block {
         brush.smoothing.enabled = false;
@@ -515,17 +594,6 @@ fn pencil_gray_in_doc(s: &Session, c: [f32; 4]) -> [f32; 4] {
         return c;
     }
     let g = out[0].clamp(0.0, 1.0);
-    [g, g, g, c[3]]
-}
-
-/// The reference flat 8-bit grey level for an RGB colour painted onto a mask or channel of an 8-
-/// or 16-bit RGB document (#17637): `0.30 R + 0.59 G + 0.11 B` rounded ties-to-even onto an 8-bit
-/// level, so green `0,200,0` writes flat 118, blue `0,0,255` writes 28, red `255,0,0` writes 76,
-/// and every neutral grey stays unchanged (and 8-bit stroke dithering preserves exact 8-bit
-/// levels).
-fn mask_rgb_gray(c: [f32; 4]) -> [f32; 4] {
-    let level = ((0.30 * f64::from(c[0]) + 0.59 * f64::from(c[1]) + 0.11 * f64::from(c[2])) * 255.0).round_ties_even();
-    let g = (level / 255.0).clamp(0.0, 1.0) as f32;
     [g, g, g, c[3]]
 }
 
@@ -615,13 +683,20 @@ fn block_brush(b: BrushSettings, p: &Value) -> Result<BrushSettings> {
         None => 1.0,
         Some(v) => v.as_f64().filter(|z| z.is_finite() && *z > 0.0).ok_or_else(|| bad("paint.pencil", "`zoom` must be a positive number"))?,
     };
+    let size = block_size(zoom);
     Ok(BrushSettings {
-        size: block_size(zoom),
+        size,
         aliased: true,
         square: true,
         pressure_size: false,
         pressure_opacity: false,
-        spacing: 0.25,
+        // One dab per screen pixel along the segment (at least one per document pixel when zoomed in) sweeps the
+        // square with edges straight to the pixel (#17666); a 4 px step steps them. A step of a whole document
+        // pixel at any zoom would stamp a zoomed-out square (up to 100 px, 10,000 pixels a dab) once per
+        // document pixel of path, many times slower, so the step grows with the square: `size / 16` document
+        // pixels, a screen pixel. The walker's `end_step` (#17667) puts the last dab on the segment's end, so
+        // the full square is there.
+        spacing: (1.0 / size).clamp(1.0 / BLOCK_SCREEN_PX as f32, 0.25),
         color: b.color,
         color_cmyk: b.color_cmyk,
         background: b.background,
@@ -642,29 +717,60 @@ fn clear_mode(p: &Value) -> bool {
 /// Applies the options-bar blend `mode` to a brush. `"mode"` accepts any blend-mode name
 /// (normal|multiply|screen|…), or `behind` to paint beneath existing pixels, or `clear` to erase with the brush. The Eraser has no blend mode in
 /// Photoshop, so it is forced to Normal.
-fn with_blend_mode(mut b: BrushSettings, p: &Value) -> BrushSettings {
-    b.erase |= clear_mode(p);
-    if b.erase {
+fn with_blend_mode(s: &Session, mut b: BrushSettings, p: &Value, target_fallback: bool) -> BrushSettings {
+    let mode = p.get("mode").and_then(Value::as_str);
+    let clear = clear_mode(p);
+    let explicit_behind = mode.is_some_and(|m| m.eq_ignore_ascii_case("behind"));
+    let blend = mode.and_then(crate::commands::parse_blend);
+    let behind = explicit_behind || (b.behind && blend.is_none() && !clear);
+    // An explicit Erase still takes precedence. The canvas uses it for held Clear and the Eraser;
+    // a stored Pencil Clear arrives as a mode only. Filled polygons keep their separate contract.
+    let fallback = target_fallback && !b.erase && (clear || behind) && !flag(p, "fill", false) && refuses_stroke_mode(s, p, behind);
+    b.erase |= clear && !fallback;
+    if b.erase || fallback {
         b.mode = photocraft_color::BlendMode::Normal;
         b.behind = false;
-    } else if p.get("mode").and_then(Value::as_str).is_some_and(|m| m.eq_ignore_ascii_case("behind")) {
+    } else if explicit_behind {
         b.mode = photocraft_color::BlendMode::Normal;
         b.behind = true;
-    } else if let Some(m) = p.get("mode").and_then(Value::as_str).and_then(crate::commands::parse_blend) {
+    } else if let Some(m) = blend {
         b.mode = m;
         b.behind = false;
     }
     b
 }
 
+/// A layer mask and transparency-protected pixels refuse the stored mode. RGB/32 Behind and
+/// separate channel targets retain their existing rendering. `behind` is Behind, otherwise Clear.
+/// The canvas asks this at a Pencil press: a refused mode paints as Normal, so the stroke takes
+/// Normal's Auto Erase ⇧-click chain.
+pub fn refuses_stroke_mode(s: &Session, p: &Value, behind: bool) -> bool {
+    use crate::channel_cmds::{Target, target_of};
+    use photocraft_color::{ColorMode, SampleType};
+
+    let Some(st) = s.active() else { return false };
+    if behind && st.doc.mode == ColorMode::Rgb && st.doc.depth == SampleType::F32 {
+        return false;
+    }
+    match target_of(p) {
+        Target::Mask => true,
+        Target::Pixels if crate::color_channels::target(s, p).is_ok_and(|channels| channels.is_none()) => {
+            layer_id(s, p).is_ok_and(|id| st.doc.effective_locks(id).transparency)
+        }
+        _ => false,
+    }
+}
+
 /// [`with_blend_mode`] for the Brush: in Indexed Color, Multiply / Darken / Behind (greyed in the
 /// Mode list but still settable by command, a stored brush or a preset) paint as Threshold; in
 /// Bitmap, Multiply does the same (#17604). Dissolve keeps its mode, also with `behind` set.
-/// `threshold` is [`threshold_mode`]. The Pencil is not measured and keeps its mode.
-fn with_brush_blend_mode(b: BrushSettings, p: &Value, threshold: Option<photocraft_color::ColorMode>) -> BrushSettings {
+/// The remap applies only to the pixel targets selected by [`threshold_mode`].
+fn with_brush_blend_mode(s: &Session, b: BrushSettings, p: &Value) -> BrushSettings {
     use photocraft_color::{BlendMode, ColorMode};
 
-    let mut b = with_blend_mode(b, p);
+    let threshold = threshold_mode(s, p);
+    // Keep Main's existing mode behavior for whole Indexed and Bitmap Brush pixel targets.
+    let mut b = with_blend_mode(s, b, p, threshold.is_none());
     let as_threshold = !b.erase
         && match threshold {
             Some(ColorMode::Indexed) => b.mode != BlendMode::Dissolve && (b.behind || matches!(b.mode, BlendMode::Multiply | BlendMode::Darken)),
@@ -721,7 +827,7 @@ fn spacing_warning(brush: &BrushSettings, pts: &[StrokePoint]) -> Option<(f64, S
 /// dab only, the result also has the dab `pitch` in pixels and `warnings` saying so (#8389).
 pub fn paint_stroke(s: &mut Session, p: &Value) -> Result<Value> {
     let pts = parse_points(p, "paint.stroke")?;
-    let brush = mask_gray_in_doc(s, p, with_brush_blend_mode(resolve_brush(s, p, "paint.stroke")?, p, threshold_mode(s, p)));
+    let brush = mask_gray_in_doc(s, p, with_brush_blend_mode(s, resolve_brush(s, p, "paint.stroke")?, p));
     let label = if brush.erase && !clear_mode(p) { "Eraser" } else { "Brush Tool" };
     if flag(p, "fill", false) {
         return fill_region(s, p, label, brush, pts);
@@ -882,6 +988,9 @@ pub struct LiveStroke {
     colors: Option<crate::color_channels::ColorChannels>,
     sel: Option<Surface>,
     lock: bool,
+    /// An erase (`erase` or `mode: "clear"`) of a locked Bitmap pixel layer: the preview keeps
+    /// black and white only, as the commit does (`stroke_with`, #17702).
+    bitmap_bw: bool,
     layer: Option<photocraft_doc::LayerId>,
     params: Value,
     /// Where the doc shows the stroke's end as finishing it would draw it (see `push`).
@@ -915,8 +1024,7 @@ impl LiveStroke {
             "paint.pencil" => true,
             other => return Err(bad(other, "live strokes are `paint.stroke` or `paint.pencil`")),
         };
-        let brush =
-            if pencil { pencil_brush(s, p)? } else { mask_gray_in_doc(s, p, with_brush_blend_mode(resolve_brush(s, p, cmd)?, p, threshold_mode(s, p))) };
+        let brush = if pencil { pencil_brush(s, p)? } else { mask_gray_in_doc(s, p, with_brush_blend_mode(s, resolve_brush(s, p, cmd)?, p)) };
         let (seed, fg) = (brush.seed, brush.color);
         let (layer, mut brush, zoom) = stroke_target(s, p, brush)?;
         let st = s.active().ok_or(EngineError::NoDocument)?;
@@ -925,6 +1033,8 @@ impl LiveStroke {
         let sel = doc.selection.clone();
         let table = paint_color_table(&doc, p);
         let is_bitmap_pixels = doc.mode == photocraft_color::ColorMode::Bitmap && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels;
+        let bitmap_erase =
+            brush.erase && doc.mode == photocraft_color::ColorMode::Bitmap && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels;
         let bitmap_eraser = is_bitmap_eraser(&doc, p, &brush);
         let canvas = doc.bounds();
         let (surf, lock) = crate::channel_cmds::target_surface(&mut doc, layer, p)?;
@@ -932,10 +1042,14 @@ impl LiveStroke {
         if bitmap_eraser {
             brush.aliased = true;
         }
-        let bg = crate::color_cmds::swatch_in_doc(s, s.tools.background);
+        let bg = if bitmap_erase { bitmap_erase_bg(s, s.tools.background) } else { crate::color_cmds::swatch_in_doc(s, s.tools.background) };
         let bg_inks = s.tools.picked_role_cmyk(1);
         if !pencil && threshold_mode(s, p).is_some() {
             threshold_indexed_bitmap(&mut brush);
+        }
+        if pencil && pencil_opacity_is_switch(s, p, brush.mode) {
+            // The preview is a 50 % switch too, like the commit (#17557).
+            brush.threshold_opacity = true;
         }
         let bitmap_fg = is_bitmap_pixels.then(|| bitmap_threshold_color(s, fg));
         let bitmap_bg = is_bitmap_pixels.then(|| bitmap_threshold_color(s, bg));
@@ -982,6 +1096,7 @@ impl LiveStroke {
             colors: crate::color_channels::target(s, p)?,
             sel,
             lock,
+            bitmap_bw: bitmap_erase && lock,
             layer,
             params: p.clone(),
             tail: Rect::EMPTY,
@@ -1085,7 +1200,8 @@ impl LiveStroke {
             Ok(dmg)
         })?;
         // The preview shows the pixels the commit keeps (see `stroke_with`).
-        if let Some(table) = paint_color_table(&self.doc, &self.params) {
+        let table = paint_color_table(&self.doc, &self.params).or_else(|| self.bitmap_bw.then(bitmap_bw_table));
+        if let Some(table) = table {
             let (surf, _) = crate::channel_cmds::target_surface(std::sync::Arc::make_mut(&mut self.doc), self.layer, &self.params)?;
             keep_in_color_table(&table, &self.pre, surf, dmg);
         }
@@ -1095,9 +1211,31 @@ impl LiveStroke {
 
 fn pencil(s: &mut Session, p: &Value) -> Result<Value> {
     let pts = parse_points(p, "paint.pencil")?;
-    let brush = pencil_brush(s, p)?;
+    let mut brush = pencil_brush(s, p)?;
+    // #17557: in Indexed Color and Bitmap documents the Pencil's Opacity is a 50 % switch.
+    if pencil_opacity_is_switch(s, p, brush.mode) {
+        brush.threshold_opacity = true;
+    }
     let label = if brush.erase && !clear_mode(p) { "Eraser" } else { "Pencil" };
     stroke_with(s, "paint.pencil", p, label, brush, pts, flag(p, "autoErase", false))
+}
+
+/// The Pencil's Opacity is a 50 % switch (#17557) when the stroke paints a document's pixels in
+/// Indexed Color or Bitmap mode (not a mask or channel). `mode` is the stroke's resolved blend
+/// mode (the command's `mode` or the tool's own); the cases #17557 did not measure keep today's
+/// blended opacity: Dissolve, and Darken and Lighten in Bitmap.
+fn pencil_opacity_is_switch(s: &Session, p: &Value, mode: photocraft_color::BlendMode) -> bool {
+    use photocraft_color::{BlendMode, ColorMode};
+    let doc_mode = s.active().map(|st| st.doc.mode);
+    let unmeasured = match mode {
+        BlendMode::Dissolve => true,
+        BlendMode::Darken | BlendMode::Lighten => doc_mode == Some(ColorMode::Bitmap),
+        _ => false,
+    };
+    !unmeasured
+        && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
+        && crate::color_channels::target(s, p).is_ok_and(|c| c.is_none())
+        && matches!(doc_mode, Some(ColorMode::Indexed | ColorMode::Bitmap))
 }
 
 fn pct(p: &Value, k: &str, d: f32) -> f32 {
@@ -1449,6 +1587,9 @@ fn tip_source(d: &crate::DocState) -> TipSource<'_> {
     }
 }
 
+/// The empty sampled area error shared by Define Brush Preset and its script command.
+pub const EMPTY_BRUSH_AREA: &str = "Could not complete the command because the selected area is empty.";
+
 fn define_from_selection(s: &mut Session, p: &Value) -> Result<Value> {
     define_from_selection_with_renderer(s, p, |doc, area, sink| photocraft_compose::try_render_bands(doc, area, 0, sink))
 }
@@ -1601,7 +1742,14 @@ fn define_from_selection_with_renderer(
             return Err(crate::allocation::error("defining a brush from the selection", &error.to_string()));
         }
     }
-    let (brush, tw, th) = sampled_brush(cmd, &v, w, h)?;
+    let (mut brush, tw, th) = sampled_brush(cmd, &v, w, h).map_err(|error| match error {
+        EngineError::BadParams { ref msg, .. } if msg == "the pixels contain no paint (all white or transparent)" => {
+            EngineError::Other(EMPTY_BRUSH_AREA.into())
+        }
+        other => other,
+    })?;
+    // Defined tips start at 10%; image imports retain the shared helper's 25%.
+    brush.spacing = 0.10;
     upsert(
         s,
         BrushPreset {
@@ -2001,7 +2149,7 @@ fn bitmap_threshold_color(s: &Session, c: [f32; 4]) -> [f32; 4] {
             let mut out = [0.0f32; 16];
             (t.eval(&[c[0], c[1], c[2]], &mut out).is_ok() && out[0].is_finite()).then(|| out[0].clamp(0.0, 1.0))
         })
-        .unwrap_or_else(|| photocraft_color::convert::rgb_to_gray([c[0], c[1], c[2]]));
+        .unwrap_or_else(|| bitmap_gray_fallback(c, dot_gain_20));
     let bw = if gray <= cutoff { 0.0 } else { 1.0 };
     [bw, bw, bw, c[3]]
 }
@@ -2094,6 +2242,10 @@ pub(crate) fn keep_in_color_table(table: &photocraft_doc::ColorTable, pre: &Surf
 mod tests;
 
 #[cfg(test)]
+#[path = "../pencil_behind_clear_refused_stroke_tests.rs"]
+mod pencil_behind_clear_refused_stroke_tests;
+
+#[cfg(test)]
 #[path = "brush_indexed_transparent_slot_tests.rs"]
 mod brush_indexed_transparent_slot_tests;
 
@@ -2106,6 +2258,10 @@ mod brush_bitmap_threshold_tests;
 mod pencil_color_channel_grey_tests;
 
 #[cfg(test)]
+#[path = "../eraser_block_sweep_tests.rs"]
+mod eraser_block_sweep_tests;
+
+#[cfg(test)]
 #[path = "../eraser_block_smoothing_tests.rs"]
 mod eraser_block_smoothing_tests;
 
@@ -2116,6 +2272,13 @@ mod brush_mask_gray_level_tests;
 #[cfg(test)]
 #[path = "../brush_color_channel_tests.rs"]
 mod brush_color_channel_tests;
+
+#[cfg(test)]
+mod define_brush_spacing_tests;
+
+#[cfg(test)]
+#[path = "../eraser_mask_gray_level_tests.rs"]
+mod eraser_mask_gray_level_tests;
 
 #[cfg(test)]
 #[path = "color_replacement_modes_tests.rs"]
@@ -2136,6 +2299,9 @@ mod color_replacement_history_name_tests;
 #[path = "color_replacement_channel_target_tests.rs"]
 mod color_replacement_channel_target_tests;
 
+#[cfg(test)]
+#[path = "brush_cmds/define_brush_empty_area_tests.rs"]
+mod define_brush_empty_area_tests;
 #[cfg(test)]
 mod define_brush_merged_source_tests;
 
@@ -2163,6 +2329,10 @@ mod brush_indexed_command_modes_tests;
 
 #[cfg(test)]
 mod define_brush_mask_target_tests;
+
+#[cfg(test)]
+#[path = "../eraser_color_channel_tests.rs"]
+mod eraser_color_channel_tests;
 
 #[cfg(test)]
 #[path = "brush_indexed_threshold_opacity_tests.rs"]
@@ -2235,3 +2405,7 @@ mod preset_tool_options_tests {
         assert!(matches!(&*b.tip, photocraft_paint::TipShape::Sampled(_)), "the defined tip still applies");
     }
 }
+
+#[cfg(test)]
+#[path = "../eraser_bitmap_fallback_tests.rs"]
+mod eraser_bitmap_fallback_tests;

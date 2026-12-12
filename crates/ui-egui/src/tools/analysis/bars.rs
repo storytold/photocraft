@@ -6,6 +6,7 @@ use craft::color_ui::ui::SamplerOptions;
 use craft::draw::ui::measure::{RulerBar, RulerLine};
 use craft::theme::Srgba;
 use craft::ui::buttons::{IconButton, ToggleButton};
+use craft::ui::canvas::CanvasRulers;
 use craft::ui::choice::Swatch;
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, bind_tracked};
 use craft::ui::display::{Divider, Text};
@@ -85,8 +86,15 @@ fn ruler(app: &mut PhotocraftApp, ui: &mut egui::Ui, doc: &photocraft_doc::Docum
     let factor = doc.measurement.scale.factor();
     let can_straighten = app.session.is_enabled("image.analysis.straightenLayer");
     let line = doc.measurement.ruler.as_ref().map(ruler_line);
+    // The readouts are in the Units & Rulers unit, as the canvas's rulers are (#11989); pixels without a document.
+    let rulers = app
+        .session
+        .active_index()
+        .and_then(|idx| crate::canvas::rulers::texts(app, idx))
+        .map_or_else(CanvasRulers::default, |(x, y)| CanvasRulers::new(x, y, Point::ZERO));
     // PLAN: assumed `RulerBar::show(ui)` returns an output with `straighten_layer: bool` and `clear: bool`.
-    let out = RulerBar::new(line, Bind::bound(&mut app.ui.analysis.use_measurement_scale)).factor(factor).can_straighten(can_straighten).show(ui);
+    let out =
+        RulerBar::new(line, Bind::bound(&mut app.ui.analysis.use_measurement_scale)).factor(factor).rulers(rulers).can_straighten(can_straighten).show(ui);
     if out.straighten_layer
         && let Err(why) = app.run("image.analysis.straightenLayer", json!({}))
     {
@@ -188,8 +196,42 @@ fn count(app: &mut PhotocraftApp, ui: &mut egui::Ui, doc: &photocraft_doc::Docum
 }
 
 fn note(app: &mut PhotocraftApp, ui: &mut egui::Ui, doc: &photocraft_doc::Document) {
+    // A selected note shows its own author and colour, and editing them changes it (#11790); with none selected the
+    // bar shows, and edits, the tool's defaults for new notes.
+    let selected = super::selected_note(app);
+    match selected {
+        None => {
+            let a = &mut app.ui.analysis;
+            a.note_author.clone_from(&a.note_default_author);
+            a.note_color = a.note_default_color;
+            a.note_shown = None;
+            a.note_loaded = None;
+        }
+        // Another document's note, or a note selected without loading it: show this one.
+        Some(i) if app.ui.analysis.note_shown != app.session.active().map(|d| (d.doc.id.0, i)) => super::show_note_options(app, i),
+        // The same note, changed since the bar read it (undo, redo): show what it holds now.
+        Some(i) => super::refresh_note_options(app, i),
+    }
+    // The field's draft belongs to the note and the author the bar loaded: once either moves on (another note, an undo),
+    // a later Enter commits what the bar shows, never text the field kept from before.
+    let target = (app.ui.analysis.note_shown, app.ui.analysis.note_loaded.as_ref().map(|(author, _)| author.clone()));
     // In `Field`s: a bare control's label only names it, it is not drawn (#16338).
-    Field::new(Label::from(tl!("Author"))).show(ui, |ui, _| TextField::new(Label::from(tl!("Author")), Bind::bound(&mut app.ui.analysis.note_author)).show(ui));
+    let author = Field::new(Label::from(tl!("Author")))
+        .show(ui, |ui, _| {
+            TextField::new(Label::from(tl!("Author")), Bind::bound(&mut app.ui.analysis.note_author)).submits().edit_target(target.clone()).show(ui)
+        })
+        .inner;
+    let submitted = author.is_some_and(|a| a.submitted);
+    match selected {
+        None => app.ui.analysis.note_default_author.clone_from(&app.ui.analysis.note_author),
+        // Enter commits it to the selected note: one "Note Author" step. An unchanged author runs nothing, so a
+        // recorded action gets no step for it.
+        Some(i) if submitted && app.session.active().and_then(|d| d.doc.notes.get(i)).is_some_and(|n| n.author != app.ui.analysis.note_author) => {
+            let params = json!({"index": i, "author": app.ui.analysis.note_author});
+            run(app, "notes.set", params);
+        }
+        _ => {}
+    }
     let rgb = app.ui.analysis.note_color;
     let swatch = Field::new(Label::from(tl!("Color"))).show(ui, |ui, _| Swatch::new(Label::from(tl!("Color")), Srgba::from_rgb_array(rgb)).show(ui).clicked);
     if swatch.inner == Some(true)

@@ -549,8 +549,12 @@ fn symlink_escape_is_rejected() {
     let (inside, outside, workspace) = roots("symlink");
     std::fs::write(outside.join("secret.txt"), b"outside").unwrap();
     symlink(&outside, inside.join("link")).unwrap();
-    assert!(workspace.read("link/secret.txt").is_err());
-    assert!(workspace.write("link/new.txt", b"blocked").is_err());
+    let read = workspace.read("link/secret.txt").unwrap_err();
+    let write = workspace.write("link/new.txt", b"blocked").unwrap_err();
+    for error in [read, write] {
+        assert_eq!(error.code(), crate::AutomationErrorCode::PathNotAuthorized, "{error}");
+        assert!(error.to_string().starts_with("I/O: automation"), "{error}");
+    }
     assert!(!outside.join("new.txt").exists());
 }
 

@@ -7,7 +7,7 @@ use craft::host::{Host, PickId, PickRequest};
 use craft::ui::buttons::Button;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Outcome as _, Props as _, Show as _, ShowContainer as _, clicked};
-use craft::ui::dialog::DialogId;
+use craft::ui::dialog::{ButtonPlace, DialogId};
 use craft::ui::display::Text;
 use craft::ui::layout_components::Stack;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamResult};
@@ -95,8 +95,12 @@ fn open_form_label(app: &mut PhotocraftApp, id: &str, title: Label, params: Vec<
             image_processor_ui::settings_footer(dialog)
         } else if calculations {
             dialog.previews(true)
-        } else if key == "file.export.artboardsToPdf" {
+        } else if key == "file.export.artboardsToPdf" || key == "file.export.layerCompsToFiles" {
+            // Run, the default button, as in the reference application (#13951 for Layer Comps to Files).
             dialog.ok_label(Label::from(tl!("Run")))
+        } else if key == "file.automate.fitImage" {
+            // OK and Cancel stacked right of the Constrain Within group, as in the reference application (#13851).
+            dialog.shaped(|dialog| dialog.button_place(ButtonPlace::Side))
         } else {
             dialog
         }
@@ -327,9 +331,15 @@ fn lend_default_destination(app: &mut PhotocraftApp) -> Option<DialogFields> {
         return None;
     }
     let mut lent = kept.clone();
-    lent.set("dir", crate::dialogs::file_forms::default_dir(app));
+    lent.set("dir", comps_default_dir(app));
     set_saved_value::<Option<DialogFields>>(&ctx, &key, Some(lent));
     Some(kept)
+}
+
+/// Layer Comps to Files' default destination: an unsaved document has no folder, so it starts empty rather than at the
+/// app's working folder (#13951). A saved document keeps its own folder.
+fn comps_default_dir(app: &PhotocraftApp) -> String {
+    if app.session.active().is_some_and(|d| d.path.is_some()) { crate::dialogs::file_forms::default_dir(app) } else { String::new() }
 }
 
 /// Puts back the remembered values [`lend_default_destination`] replaced while the dialog was built.
@@ -410,15 +420,25 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
             let kept = app.session.prefs().dialogs.get(photocraft_engine::file_cmds::FIT_IMAGE).cloned().unwrap_or_default();
             let size = |key: &str| kept.get(key).and_then(Value::as_u64).filter(|v| (1..=300_000).contains(v)).and_then(|v| i64::try_from(v).ok());
             let enlarge = kept.get("dontEnlarge").and_then(Value::as_bool).unwrap_or(false);
+            // The rows stand in a framed Constrain Within group, "pixels" after each size, as in the reference
+            // application (#13851); OK and Cancel stand on the right (`open_form_label`).
+            let pixels = || Label::from(tl!("pixels"));
             plain(vec![
-                Param::new("width", tl!("Width"), ParamKind::int(Some(1), Some(300_000), size("width").unwrap_or(i64::from(w)))).not_remembered(),
-                Param::new("height", tl!("Height"), ParamKind::int(Some(1), Some(300_000), size("height").unwrap_or(i64::from(h)))).not_remembered(),
+                Param::framed(tl!("Constrain Within")),
+                Param::new("width", tl!("Width"), ParamKind::int(Some(1), Some(300_000), size("width").unwrap_or(i64::from(w))))
+                    .unit_label(pixels())
+                    .not_remembered(),
+                Param::new("height", tl!("Height"), ParamKind::int(Some(1), Some(300_000), size("height").unwrap_or(i64::from(h))))
+                    .unit_label(pixels())
+                    .not_remembered(),
                 Param::new("dontEnlarge", tl!("Don't Enlarge"), ParamKind::bool(enlarge)).not_remembered(),
             ])
         }
         crate::dialogs::conditional_mode_change_dialog::COMMAND => plain(crate::dialogs::conditional_mode_change_dialog::rows()),
         "file.export.layersToFiles" => {
             let (_, _, name) = doc?;
+            // An unsaved document starts with an empty Destination, as the reference does (#13969).
+            let dir = if app.session.active().is_some_and(|d| d.path.is_some()) { dir } else { String::new() };
             plain(vec![
                 folder("dir", tl!("Destination"), dir),
                 Param::new("prefix", tl!("File Name Prefix"), ParamKind::text(stem(&name))),
@@ -441,15 +461,18 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
             let rows = vec![
                 // The folder of the last successful run, as the other rows (#13954); one that is gone is dropped on open
                 // ([`lend_default_destination`]). The prefix isn't kept: it is the document's name on each open.
-                folder("dir", tl!("Destination"), dir).remember_text(),
+                folder("dir", tl!("Destination"), comps_default_dir(app)).remember_text(),
                 Param::new("prefix", tl!("File Name Prefix"), ParamKind::text(stem(&name))),
                 // Right of the prefix field in the reference application, with the same label although it controls the
                 // running index; ticked by default (#13941).
                 Param::new("index", tl!("File Name Prefix:"), ParamKind::bool(true)),
-                Param::new("selectedOnly", tl!("Selected Layer Comp Only"), ParamKind::bool(false)),
+                Param::new("selectedOnly", tl!("Selected Layer Comps Only"), ParamKind::bool(false)),
                 // The reference application's list, PSD chosen when the dialog opens (#13947); scripts still default to png.
                 choice("format", tl!("File Type:"), artboard_formats(), "psd"),
                 export_quality(),
+                // The reference application's help line under the rows; it doesn't change with the file type (#13951).
+                Param::read_only_text("help", Label::Empty, Label::from(tl!("Please specify the format and location for saving each layer comp as a file.")))
+                    .full_width(),
             ];
             Some((rows, opening))
         }
@@ -1863,7 +1886,7 @@ pub(crate) fn batch_check(app: &mut PhotocraftApp, result: &ParamResult) -> Resu
     Err(Label::from(message))
 }
 
-/// Layer Comps to Files' OK (#13953): an empty Destination or one that does not exist shows its alert and keeps the
+/// Layer Comps to Files' and Layers to Files' OK (#13953, #13969): an empty Destination or one that does not exist shows its alert and keeps the
 /// dialog open with its values; nothing is written. The path is checked as typed, as the engine takes it; only the
 /// whitespace-only check trims.
 pub(crate) fn comps_destination_check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {

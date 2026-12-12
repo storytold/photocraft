@@ -525,10 +525,28 @@ pub(crate) fn context_popup(app: &mut PhotocraftApp, tool: Tool, mods: Mods, doc
         }
         return Some(ContextPopup::Menu(MenuKind::BrushMode { plain: !crate::brush_mode_menu::is_gesture(tool, mods) }));
     }
+    // Gradient Ctrl+Alt+right-click opens nothing, on or off the image (#17509).
+    if mods.alt && crate::layer_pick_ui::is_gradient_ctrl_gesture(tool, mods) {
+        return None;
+    }
+    // Alt+right-click with the Move tool selects the topmost layer under the pointer at once,
+    // without the menu, also inside a group with Auto-Select on Group (#8484). On the pasteboard
+    // its colour menu opens instead, also where a fill layer (which covers every point) would be
+    // hit: nothing shows there to pick.
+    if tool == Tool::Move && source == ContextSource::Pointer && mods.alt && !mods.cmd && !mods.ctrl && !mods.shift {
+        if menu::pasteboard_at(app, tool, doc) {
+            return Some(ContextPopup::Menu(MenuKind::Pasteboard));
+        }
+        if crate::layer_pick_ui::select_topmost(app, doc[0], doc[1]) {
+            return None;
+        }
+    }
     if crate::layer_pick_ui::is_gesture(tool, mods) {
         let layers = crate::layer_pick_ui::layers_at(app, doc[0], doc[1]);
         if !layers.is_empty() {
-            return Some(ContextPopup::Menu(MenuKind::Layers { layers, depth: Vec::new(), isolate: false }));
+            // Gradient Ctrl(+Shift)+right-click ends with Isolate Layers like the Frame tool (#17509).
+            let isolate = crate::layer_pick_ui::is_gradient_ctrl_gesture(tool, mods);
+            return Some(ContextPopup::Menu(MenuKind::Layers { layers, depth: Vec::new(), isolate }));
         }
         return (!mods.cmd && menu::pasteboard_at(app, tool, doc)).then_some(ContextPopup::Menu(MenuKind::Pasteboard));
     }

@@ -160,10 +160,17 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         tweak(&mut rules, key, |r| r.hidden());
     }
 
-    // Drawn elsewhere or not at all: the theme and size keys follow the Appearance row, View › Rulers sets showRulers, and the
-    // Graphics block (the backend's row) draws the adapter on Linux.
+    // Drawn elsewhere or not at all: the theme and size keys follow the Appearance row, the pasteboard menu sets the
+    // canvas colours of the other screen modes and of artboards, View › Rulers sets showRulers, and the Graphics block
+    // (the backend's row) draws the adapter on Linux.
     for path in [
         "interface.theme",
+        "interface.fullScreenWithMenusCanvasColor",
+        "interface.fullScreenWithMenusCanvasCustomColor",
+        "interface.fullScreenCanvasColor",
+        "interface.fullScreenCanvasCustomColor",
+        "interface.artboardsCanvasColor",
+        "interface.artboardsCanvasCustomColor",
         "interface.lightTheme",
         "interface.darkTheme",
         "interface.favoriteThemes",
@@ -256,7 +263,20 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
 /// `prefs::Interface` lists its fields in this order.
 fn interface_group(key: &str) -> &'static str {
     match key {
-        "appearanceMode" | "darkTheme" | "lightTheme" | "favoriteThemes" | "density" | "canvasColor" | "canvasCustomColor" | "canvasBorder" => "Appearance",
+        "appearanceMode"
+        | "darkTheme"
+        | "lightTheme"
+        | "favoriteThemes"
+        | "density"
+        | "canvasColor"
+        | "canvasCustomColor"
+        | "fullScreenWithMenusCanvasColor"
+        | "fullScreenWithMenusCanvasCustomColor"
+        | "fullScreenCanvasColor"
+        | "fullScreenCanvasCustomColor"
+        | "artboardsCanvasColor"
+        | "artboardsCanvasCustomColor"
+        | "canvasBorder" => "Appearance",
         "language" | "uiFontSize" | "uiScale" => "Presentation",
         _ => "Options",
     }

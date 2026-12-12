@@ -271,12 +271,13 @@ impl EngineStroke {
     }
 
     /// The brush engine's strokes can change while the pointer is held still (see
-    /// `LiveStroke::wants_time`); the retouch strokes don't.
+    /// `LiveStroke::wants_time`); of the retouch strokes only the History Brush's Airbrush does.
     pub(super) fn wants_time(&self) -> bool {
         match self {
             EngineStroke::Brush(l) => l.wants_time(),
             EngineStroke::Mixer(l) => l.wants_time(),
-            EngineStroke::Retouch(_) | EngineStroke::Dab(_) => false,
+            EngineStroke::Retouch(l) => l.wants_time(),
+            EngineStroke::Dab(_) => false,
         }
     }
 
@@ -709,6 +710,41 @@ pub(super) fn stroke_wants_time(app: &PhotocraftApp) -> bool {
     app.live_stroke.as_ref().is_some_and(LiveStroke::wants_time)
 }
 
+/// The document, History and swatches that still allow the preceding Pencil endpoint.
+#[derive(PartialEq)]
+pub(crate) struct PencilAutoEraseEndpoint {
+    doc: photocraft_doc::DocId,
+    history: u64,
+    colors: [[f32; 4]; 2],
+    inks: [Option<[f32; 4]>; 2],
+}
+
+impl PencilAutoEraseEndpoint {
+    fn current(app: &PhotocraftApp) -> Option<Self> {
+        let st = app.session.active()?;
+        let tools = &app.session.tools;
+        Some(Self {
+            doc: st.doc.id,
+            history: st.history.generation(),
+            colors: [tools.foreground, tools.background],
+            inks: [tools.picked_role_cmyk(0), tools.picked_role_cmyk(1)],
+        })
+    }
+}
+
+/// The endpoint both the actual Shift gesture and its cursor preview may use.
+pub(crate) fn previous_stroke_end(app: &PhotocraftApp, tool: Tool) -> Option<[f64; 3]> {
+    let active = app.session.active()?.doc.id;
+    let (doc, point) = app.last_stroke_end?;
+    if doc != active {
+        return None;
+    }
+    if tool == Tool::Pencil && app.ui.tool_options.pencil_auto_erase && PencilAutoEraseEndpoint::current(app) != app.last_pencil_auto_erase {
+        return None;
+    }
+    Some(point)
+}
+
 /// Ends a painting gesture at its release: the painting part of the old gesture finish. A click
 /// with no drag leaves the one press point (already snapped at the press), so it commits that
 /// one dab and moves nothing.
@@ -724,10 +760,13 @@ pub(crate) fn finish(app: &mut PhotocraftApp, stroke: PaintStroke) {
     let (sx, sy) = snap_aliased_tip(app, d.tool, end[0], end[1]);
     end[0] = sx;
     end[1] = sy;
+    let auto_erase_start = if d.tool == Tool::Pencil && app.ui.tool_options.pencil_auto_erase { PencilAutoEraseEndpoint::current(app) } else { None };
+    let connects = crate::stroke_constraint::connects(d.tool);
+    if connects {
+        app.last_pencil_auto_erase = None;
+    }
     // Where the next ⇧-click line starts.
-    if crate::stroke_constraint::connects(d.tool)
-        && let Some(st) = app.session.active()
-    {
+    if connects && let Some(st) = app.session.active() {
         app.last_stroke_end = Some((st.doc.id, end));
         app.pencil_auto_erase_chain = None;
     }
@@ -765,6 +804,9 @@ pub(crate) fn finish(app: &mut PhotocraftApp, stroke: PaintStroke) {
             chain.background = Some(background);
             app.pencil_auto_erase_chain = Some(chain);
         }
+    }
+    if let Some(before) = auto_erase_start {
+        app.last_pencil_auto_erase = PencilAutoEraseEndpoint::current(app).filter(|after| before.doc == after.doc && before.history != after.history);
     }
 }
 

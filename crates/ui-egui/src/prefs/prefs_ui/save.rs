@@ -5,7 +5,7 @@ use web_time::Instant;
 use craft::platform::autosave::{AutosaveDoc, interval_for_minutes};
 
 use super::appearance::{canvas_style, sync_appearance, sync_display_scale, sync_tooltips};
-use super::startup::{load, presets_store, recovery, sync_rulers};
+use super::startup::{load, presets_store, recovery, sync_action_sets, sync_rulers};
 use super::{PhotocraftApp, prefs};
 
 /// The notice a failed preferences write posts; a later successful write removes it.
@@ -24,6 +24,7 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context, now: Instant) {
     }
     recovery(app);
     sync_rulers(app);
+    sync_action_sets(app);
     sync_display_scale(app, ctx);
     sync_appearance(app, ctx);
     crate::theme::set_ui_font_size(ctx, app.session.prefs().interface.ui_font_size);

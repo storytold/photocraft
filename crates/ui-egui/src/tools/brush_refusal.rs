@@ -49,6 +49,9 @@ fn mode_tool_name(tool: Tool) -> Option<&'static str> {
 pub fn tool_name(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
     match tool {
         Tool::Brush => Some(tl!("brush tool")),
+        // #17708 measured only Lock All on a pixel layer's mask. Other Eraser targets
+        // keep their existing refusal path.
+        Tool::Eraser if layer_refusal(app, tool) == Some(LOCKED) => Some(tl!("eraser")),
         Tool::Blur => Some(tl!("blur tool")),
         // The Magic Eraser's click (#12020).
         Tool::MagicEraser => Some(tl!("magic eraser")),
@@ -93,6 +96,27 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
     {
         return Some(crate::i18n::fmt(tl!(template), &[("tool", name)]));
     }
+    // Classic gradient on pixels in an Indexed Color document (#17536): alert on press, nothing drawn. A mask or
+    // channel target, and a selected Gradient Fill the tool edits live whatever was stored (#18703), keep today's
+    // behaviour.
+    if tool == Tool::Gradient
+        && app.ui.tool_options.gradient_classic
+        && !crate::gradient_ui::live_mode(app)
+        && pixels_target(&crate::canvas::paint_target(app))
+        && app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Indexed)
+    {
+        return Some(crate::i18n::fmt(tl!(INDEXED), &[("tool", tl!("gradient tool"))]));
+    }
+    // Classic gradient on pixels in a Bitmap document (#17540): alert before starting a drag, nothing drawn. A mask or
+    // channel target is not measured and keeps today's behaviour.
+    if tool == Tool::Gradient
+        && app.ui.tool_options.gradient_classic
+        && !crate::tools::gradient_ui::live_mode(app)
+        && pixels_target(&crate::canvas::paint_target(app))
+        && app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Bitmap)
+    {
+        return Some(crate::i18n::fmt(tl!(BITMAP), &[("tool", tl!("gradient tool"))]));
+    }
     if tool == Tool::Remove {
         // Measured on a pixel layer only: a hidden target, a group, a type, shape, Smart Object or
         // fill layer keep today's behaviour.
@@ -136,6 +160,13 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
             Some(_) => None,
             None => photocraft_engine::eraser_cmds::background_eraser_target_refusal(&app.session, &params).map(|why| tl!(why).to_owned()),
         };
+    }
+    // An adjustment layer's content targeted (its thumbnail, or ⌘2 / `channel.target composite`):
+    // the Pencil alerts instead of painting the mask that `paint_target` falls back to (#17563).
+    // Kept before `tool_name`: the Pencil's hidden, locked and group alerts are not measured yet.
+    // A targeted vector mask isn't the content: the Pencil keeps painting the layer mask there.
+    if !hidden && tool == Tool::Pencil && !app.vector_mask_targeted() && adjustment_content_targeted(app) {
+        return Some(crate::i18n::fmt(tl!(CONTENT), &[("tool", tl!("pencil"))]));
     }
     let name = tool_name(app, tool)?;
     // The Blur tool's (#12653), the Art History Brush's (#12638), the Color Replacement tool's (#11924) and the Dodge tool's (#12685) hidden alerts
@@ -212,10 +243,16 @@ fn adjustment_content_targeted(app: &PhotocraftApp) -> bool {
 fn layer_refusal(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
     let st = app.session.active()?;
     let layer = st.active_layer.and_then(|id| st.doc.layer(id))?;
-    if crate::canvas::paint_target(app) != json!("pixels") {
+    let target = crate::canvas::paint_target(app);
+    if target != json!("pixels") || tool == Tool::Eraser {
         // Lock All protects the mask; pixel, transparency and position locks do not.
-        let brush_mask = tool == Tool::Brush && crate::canvas::paint_target(app) == json!("mask");
-        (brush_mask && st.doc.effective_locks(layer.id).all).then_some(LOCKED)
+        // The Eraser was measured only on a shown raster layer's mask (#17708).
+        let mask = target == json!("mask");
+        let measured_tool = tool == Tool::Brush
+            || (tool == Tool::Eraser
+                && matches!(layer.content, photocraft_doc::LayerContent::Raster(_))
+                && st.doc.path_of(layer.id).is_some_and(|path| st.doc.shown_at(&path)));
+        (mask && measured_tool && st.doc.effective_locks(layer.id).all).then_some(LOCKED)
     } else if layer.is_group() {
         Some(GROUP)
     } else if locked(st.doc.effective_locks(layer.id), tool) {
@@ -339,6 +376,10 @@ mod eraser_hidden_alpha_alert_tests {
 }
 
 #[cfg(test)]
+#[path = "../pencil_adjustment_content_alert_tests.rs"]
+mod pencil_adjustment_content_alert_tests;
+
+#[cfg(test)]
 #[path = "../spot_healing_refusal_alert_tests.rs"]
 mod spot_healing_refusal_alert_tests;
 
@@ -393,6 +434,10 @@ mod clone_stamp_refusal_alert_tests;
 #[cfg(test)]
 #[path = "../paint_bucket_refusal_alerts_tests.rs"]
 mod paint_bucket_refusal_alerts_tests;
+
+#[cfg(test)]
+#[path = "../eraser_locked_mask_alert_tests.rs"]
+mod eraser_locked_mask_alert_tests;
 
 #[cfg(test)]
 #[path = "../eraser_adjustment_content_tests.rs"]
@@ -456,3 +501,81 @@ mod background_eraser_target_alert_tests {
 #[cfg(test)]
 #[path = "background_eraser_refusal_alerts_tests.rs"]
 mod background_eraser_refusal_alerts_tests;
+
+#[cfg(test)]
+mod gradient_classic_indexed_alert_tests {
+    use photocraft_color::{Color, ColorMode, SampleType};
+    use photocraft_doc::{ColorTable, Document, Size};
+
+    use super::brush_refusal_alert_tests::{alerts, refused, steps};
+    use super::*;
+
+    const ALERT: &str = "Could not use the gradient tool because it does not work with Indexed Color images (convert image to RGB Color mode to edit).";
+
+    #[test]
+    fn classic_gradient_press_in_indexed_opens_indexed_alert_and_changes_nothing() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let mut doc = Document::with_background("idx", Size::new(64, 64), ColorMode::Indexed, SampleType::U8, Color::WHITE);
+        doc.color_table = Some(ColorTable { colors: vec![[0, 0, 0], [255, 255, 255]], transparent: None });
+        app.session.add_document(doc, None);
+        app.ui.tool = Tool::Gradient;
+        app.ui.tool_options.gradient_classic = true;
+        app.sync_views();
+        // Press (before any move, also a plain click) opens the Indexed alert and draws nothing.
+        refused(&mut app, ALERT);
+        assert!(alerts(&app).is_empty());
+        assert_eq!(steps(&app), 0, "no History state added");
+    }
+
+    #[test]
+    fn classic_gradient_on_a_targeted_mask_in_indexed_gets_no_alert() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let mut doc = Document::with_background("idx", Size::new(64, 64), ColorMode::Indexed, SampleType::U8, Color::WHITE);
+        doc.color_table = Some(ColorTable { colors: vec![[0, 0, 0], [255, 255, 255]], transparent: None });
+        app.session.add_document(doc, None);
+        app.run("layer.new.layer", serde_json::json!({})).unwrap();
+        app.ui.tool = Tool::Gradient;
+        app.ui.tool_options.gradient_classic = true;
+        app.sync_views();
+        assert_eq!(alert(&app, Tool::Gradient, false).as_deref(), Some(ALERT), "pixels are refused");
+        app.run("layer.layerMask.revealAll", serde_json::json!({})).unwrap();
+        app.session.active_mut().unwrap().channel_view.target = photocraft_engine::channel_cmds::ChannelTarget::LayerMask;
+        assert_eq!(alert(&app, Tool::Gradient, false), None, "a mask target keeps today's behaviour");
+    }
+}
+
+#[cfg(test)]
+mod gradient_classic_bitmap_alert_tests {
+    use serde_json::json;
+
+    use super::brush_refusal_alert_tests::{alerts, refused, steps};
+    use super::*;
+
+    const ALERT: &str = "Could not use the gradient tool because it does not work with Bitmap images (convert image to Grayscale mode to edit).";
+
+    #[test]
+    fn classic_gradient_drag_in_bitmap_opens_bitmap_alert() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 64, "height": 64, "mode": "bitmap", "background": "white"})).unwrap();
+        app.ui.tool = Tool::Gradient;
+        app.ui.tool_options.gradient_classic = true;
+        app.sync_views();
+        refused(&mut app, ALERT);
+        assert!(alerts(&app).is_empty());
+        assert_eq!(steps(&app), 0, "no History state added");
+    }
+
+    #[test]
+    fn classic_gradient_on_a_targeted_mask_in_bitmap_gets_no_alert() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 64, "height": 64, "mode": "bitmap", "background": "white"})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.ui.tool = Tool::Gradient;
+        app.ui.tool_options.gradient_classic = true;
+        app.sync_views();
+        assert_eq!(alert(&app, Tool::Gradient, false).as_deref(), Some(ALERT), "pixels are refused");
+        app.run("layer.layerMask.revealAll", json!({})).unwrap();
+        app.session.active_mut().unwrap().channel_view.target = photocraft_engine::channel_cmds::ChannelTarget::LayerMask;
+        assert_eq!(alert(&app, Tool::Gradient, false), None, "a mask target keeps today's behaviour");
+    }
+}

@@ -312,6 +312,8 @@ pub type SameFileFn = Box<dyn Fn(&str, &str) -> bool>;
 /// warnings. Runs on a worker thread (see [`Services::save_file`]). It must call
 /// [`jobs_ui::SaveCtl::commit`] right before replacing the file, and write nothing if that fails.
 pub type SaveFileFn = std::sync::Arc<dyn Fn(&Document, &str, &ExportSettings, &jobs_ui::SaveCtl) -> Result<Vec<String>, String> + Send + Sync>;
+/// Save through the desktop automation write capability while retaining filesystem errors.
+pub type AutomationSaveFn = std::sync::Arc<dyn Fn(&Document, &str, &ExportSettings, &jobs_ui::SaveCtl) -> photocraft_engine::Result<Vec<String>> + Send + Sync>;
 
 /// The revision a document counts as saved at after `written` went to its writer: that one when
 /// the writer confirms the bytes were stored, else still `previous`, so the document stays
@@ -337,15 +339,17 @@ pub struct AutomationReadResult {
     pub save_path: Option<String>,
 }
 /// Read bytes through the desktop control session's authorized read roots.
-pub type AutomationReadFn = Box<dyn FnMut(&str) -> Result<AutomationReadResult, String>>;
+pub type AutomationReadFn = Box<dyn FnMut(&str) -> photocraft_engine::Result<AutomationReadResult>>;
+/// Imports authorized bytes while retaining a memory refusal's byte counts for control clients.
+pub type AutomationImportFn = fn(&str, &[u8], &photocraft_io::ImportOptions) -> photocraft_engine::Result<(Document, Vec<String>)>;
 
 /// Write bytes through the desktop control session's authorized write root.
-pub type AutomationWriteFn = Box<dyn FnMut(&str, &[u8]) -> Result<(), String>>;
+pub type AutomationWriteFn = Box<dyn FnMut(&str, &[u8]) -> photocraft_engine::Result<()>>;
 
 /// Load a directory-form `.pcraft` through the authorized read root, returning its display
 /// name (the file name) and the loaded document. `Ok(None)` marks a regular file: the
 /// caller falls back to the bytes path for the zip form.
-pub type AutomationOpenPcraftFn = Box<dyn FnMut(&str) -> Result<Option<(String, Document)>, String>>;
+pub type AutomationOpenPcraftFn = Box<dyn FnMut(&str) -> photocraft_engine::Result<Option<(String, Document)>>>;
 
 /// Where a path an automation read opened is on disk (absolute), for Open Recent: the person
 /// reopens it outside automation, where a root-relative request path names nothing. `None`
@@ -353,7 +357,7 @@ pub type AutomationOpenPcraftFn = Box<dyn FnMut(&str) -> Result<Option<(String, 
 pub type AutomationLocateFn = Box<dyn Fn(&str) -> Option<String>>;
 
 /// Reject engine commands which still perform ambient filesystem I/O.
-pub type AutomationCommandFn = Box<dyn Fn(&str, &Value) -> Result<(), String>>;
+pub type AutomationCommandFn = Box<dyn Fn(&str, &Value) -> photocraft_engine::Result<()>>;
 /// Same policy as [`AutomationCommandFn`] for each step a command runs (`actions.play`).
 pub type AutomationAuthorizeFn = fn(&str, &Value) -> photocraft_engine::Result<()>;
 
@@ -366,7 +370,7 @@ pub struct AutomationServices {
     pub write: Option<AutomationWriteFn>,
     pub open_pcraft: Option<AutomationOpenPcraftFn>,
     pub locate: Option<AutomationLocateFn>,
-    pub save: Option<SaveFileFn>,
+    pub save: Option<AutomationSaveFn>,
     pub command: Option<AutomationCommandFn>,
     pub authorize: Option<AutomationAuthorizeFn>,
 }
@@ -550,7 +554,7 @@ pub struct Services {
     pub export: Option<ExportFn>,
     /// Background save over the automation write authority (`app.save`, #2017): same worker
     /// contract as `save_file`, but the bytes go through the capability-scoped workspace.
-    pub automation_save: Option<SaveFileFn>,
+    pub automation_save: Option<AutomationSaveFn>,
     /// Show an Open or Save dialog without waiting for it (see `file_dialog`). The web build's file path until
     /// the framework's web `Files` exists (FW-264).
     #[cfg(target_arch = "wasm32")]
@@ -580,6 +584,7 @@ pub struct Services {
     /// File access used only by control/MCP requests. Interactive dialogs keep
     /// using `file_dialog` and `write` with the user's authority.
     pub automation_read: Option<AutomationReadFn>,
+    pub automation_import: Option<AutomationImportFn>,
     pub automation_write: Option<AutomationWriteFn>,
     pub automation_open_pcraft: Option<AutomationOpenPcraftFn>,
     /// Where an automation open's file is on disk, for Open Recent. Without it an automation

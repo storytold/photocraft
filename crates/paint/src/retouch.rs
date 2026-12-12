@@ -302,7 +302,7 @@ pub fn apply_coverage(
     paint: &Region,
     blend: BlendMode,
 ) -> Rect {
-    composite_coverage(target, &CoverageMix { rect, cov, opacity, selection, lock_transparency }, paint, blend, false, false)
+    composite_coverage(target, &CoverageMix { rect, cov, opacity, selection, lock_transparency }, paint, blend, false, false, None)
 }
 
 /// [`apply_coverage`] for the History Brush (#14701): in Normal mode the paint image *replaces*
@@ -320,17 +320,32 @@ pub fn restore_coverage(
     paint: &Region,
     blend: BlendMode,
 ) -> Rect {
-    composite_coverage(target, &CoverageMix { rect, cov, opacity, selection, lock_transparency }, paint, blend, true, false)
+    composite_coverage(target, &CoverageMix { rect, cov, opacity, selection, lock_transparency }, paint, blend, true, false, None)
 }
 
 /// [`restore_coverage`] with a 50 % all-or-nothing threshold for Indexed Color and Bitmap
-/// documents (#17837): pixels whose effective weight `cov × opacity × selection` is below 0.5 are
+/// documents (#17837): pixels whose effective weight `cov x opacity x selection` is below 0.5 are
 /// left untouched; pixels at 0.5 or above composite at full weight `1.0`, never partially blended.
 pub fn restore_coverage_threshold(target: &mut Surface, mix: &CoverageMix<'_>, paint: &Region, blend: BlendMode) -> Rect {
-    composite_coverage(target, mix, paint, blend, true, true)
+    composite_coverage(target, mix, paint, blend, true, true, None)
 }
 
-fn composite_coverage(target: &mut Surface, mix: &CoverageMix<'_>, paint: &Region, blend: BlendMode, replace: bool, threshold: bool) -> Rect {
+/// [`restore_coverage`] in Dissolve mode for Indexed Color and Bitmap documents (#17839): each
+/// pixel is either left alone or replaced by its whole source pixel with probability
+/// `cov x opacity x selection`, never blended.
+pub fn restore_coverage_dissolve(target: &mut Surface, mix: &CoverageMix<'_>, paint: &Region, seed: u64) -> Rect {
+    composite_coverage(target, mix, paint, BlendMode::Dissolve, true, false, Some(seed))
+}
+
+fn composite_coverage(
+    target: &mut Surface,
+    mix: &CoverageMix<'_>,
+    paint: &Region,
+    blend: BlendMode,
+    replace: bool,
+    threshold: bool,
+    dissolve_seed: Option<u64>,
+) -> Rect {
     let CoverageMix { rect, cov, opacity, selection, lock_transparency } = *mix;
     if rect.is_empty() {
         return Rect::EMPTY;
@@ -365,14 +380,29 @@ fn composite_coverage(target: &mut Surface, mix: &CoverageMix<'_>, paint: &Regio
         } else if k <= 0.0 {
             continue;
         }
+        if let Some(seed) = dissolve_seed {
+            if crate::rng::hash2(x, y, seed) >= k {
+                continue;
+            }
+            k = 1.0;
+        }
         let px = &mut region[i * n..(i + 1) * n];
         if lock_transparency && a.is_some_and(|a| px[a] <= 0.0) {
             continue;
         }
         let src = paint.px(x, y);
-        if blend == BlendMode::Normal {
+        if blend == BlendMode::Normal || dissolve_seed.is_some() {
             match a {
                 Some(a) if replace && !lock_transparency => mix_premultiplied(px, src, a, k),
+                // A scattered pixel under Lock Transparent Pixels takes the source colour whole and
+                // keeps its alpha: blending by a partial source alpha would leave the palette (#17839).
+                Some(a) if dissolve_seed.is_some() => {
+                    if src.get(a).is_some_and(|&sa| sa > 0.0)
+                        && let (Some(d), Some(s)) = (px.get_mut(..a), src.get(..a))
+                    {
+                        d.copy_from_slice(s);
+                    }
+                }
                 _ => over_native(&fmt, px, src, k, lock_transparency),
             }
         } else {
@@ -409,7 +439,7 @@ pub fn apply_dab_stroke(
     halo: i32,
     effect: impl FnMut(&mut Region, &Footprint),
 ) -> Result<Rect, StrokeTooLarge> {
-    apply_dab_stroke_opts(target, stroke, selection, lock_transparency, halo, false, effect)
+    apply_dab_stroke_opts(target, stroke, selection, lock_transparency, halo, DabStrokeMode::Plain, effect)
 }
 
 /// Like [`apply_dab_stroke`], but each [`Footprint`] also carries the dab's modulation map
@@ -424,7 +454,33 @@ pub fn apply_dab_stroke_with_mods(
     halo: i32,
     effect: impl FnMut(&mut Region, &Footprint),
 ) -> Result<Rect, StrokeTooLarge> {
-    apply_dab_stroke_opts(target, stroke, selection, lock_transparency, halo, true, effect)
+    apply_dab_stroke_opts(target, stroke, selection, lock_transparency, halo, DabStrokeMode::Modulated, effect)
+}
+
+/// Run Background Eraser dabs, including for a colour-channel target: on the tool's half-tip
+/// spacing grid with Limits Contiguous, on the nominal grid with the other Limits (#18099).
+pub fn apply_background_eraser_dab_stroke(
+    target: &mut Surface,
+    stroke: &Stroke,
+    selection: Option<&Surface>,
+    limits: crate::replace::Limits,
+    effect: impl FnMut(&mut Region, &Footprint),
+) -> Result<Rect, StrokeTooLarge> {
+    let mode = if background_eraser_half_tip(limits) { DabStrokeMode::BackgroundEraser } else { DabStrokeMode::Plain };
+    apply_dab_stroke_opts(target, stroke, selection, false, 0, mode, effect)
+}
+
+/// Whether Background Eraser dabs keep half a tip apart: measured with Limits Contiguous only;
+/// Discontiguous stays on the nominal grid and Find Edges (not measured) keeps it too (#18099).
+pub fn background_eraser_half_tip(limits: crate::replace::Limits) -> bool {
+    limits == crate::replace::Limits::Contiguous
+}
+
+#[derive(PartialEq, Eq)]
+enum DabStrokeMode {
+    Plain,
+    Modulated,
+    BackgroundEraser,
 }
 
 fn apply_dab_stroke_opts(
@@ -433,10 +489,13 @@ fn apply_dab_stroke_opts(
     selection: Option<&Surface>,
     lock_transparency: bool,
     halo: i32,
-    mods: bool,
+    mode: DabStrokeMode,
     mut effect: impl FnMut(&mut Region, &Footprint),
 ) -> Result<Rect, StrokeTooLarge> {
-    let ds = dabs(stroke);
+    let ds = match mode {
+        DabStrokeMode::BackgroundEraser => crate::dabs_with(stroke, crate::dynamics::DabGenerator::new(&stroke.brush, 1.0).for_background_eraser()),
+        DabStrokeMode::Plain | DabStrokeMode::Modulated => dabs(stroke),
+    };
     if ds.is_empty() {
         return Ok(Rect::EMPTY);
     }
@@ -451,7 +510,7 @@ fn apply_dab_stroke_opts(
     let orig = Region::read(target, outer);
     let mut work = orig.clone();
     for (i, d) in ds.iter().enumerate() {
-        let fp = if mods { ctx.footprint_with_mods(d, i) } else { ctx.footprint(d, i) };
+        let fp = if mode == DabStrokeMode::Modulated { ctx.footprint_with_mods(d, i) } else { ctx.footprint(d, i) };
         effect(&mut work, &fp);
     }
     mix_back(target, &orig, &work, bounds, stroke.brush.opacity, selection, lock_transparency);
@@ -1308,5 +1367,25 @@ mod extent_tests {
         assert!(rendered > points_only, "the rendered box is the larger one: {rendered} vs {points_only}");
         assert!(stroke_coverage_within(&s, rendered - 1).is_none(), "the post-render check still decides");
         assert!(stroke_coverage_within(&s, rendered).is_some(), "and admits the exact extent");
+    }
+}
+
+#[cfg(test)]
+mod dissolve_lock_tests {
+    use super::*;
+
+    /// #17839: under Lock Transparent Pixels a scattered pixel takes the source colour whole, even
+    /// from a partly transparent source, and keeps its own alpha; a fractional blend would leave
+    /// the palette.
+    #[test]
+    fn a_locked_dissolve_pixel_takes_the_whole_source_colour() {
+        let rect = Rect::new(0, 0, 1, 1);
+        let mut target = Surface::new(PixelFormat::RGBA32F);
+        target.write_region(rect, &[0.0, 1.0, 0.0, 1.0]);
+        let paint = Region { rect, ch: 4, data: vec![1.0, 0.0, 0.0, 0.4] };
+        let cov = [1.0];
+        let mix = CoverageMix { rect, cov: &cov, opacity: 1.0, selection: None, lock_transparency: true };
+        restore_coverage_dissolve(&mut target, &mix, &paint, 7);
+        assert_eq!(target.rgba(0, 0), [1.0, 0.0, 0.0, 1.0]);
     }
 }

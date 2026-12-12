@@ -63,7 +63,7 @@ mod fade_visibility_tests {
                 assert_eq!(pixel(&s, paint), sharp, "{hide} undoable={undoable}: 0 % fades the blur away");
                 assert!(!visible(&s, bg), "{hide} undoable={undoable}: Fade leaves the Background hidden");
                 assert_eq!(s.active().unwrap().history.undo_label(), Some("Fade Gaussian Blur"));
-                assert!(!s.is_enabled("edit.fade"), "{hide} undoable={undoable}: Fade can't repeat");
+                assert!(s.is_enabled("edit.fade"), "{hide} undoable={undoable}: fading again replaces the Fade (#13804)");
             }
         }
     }
@@ -192,10 +192,10 @@ mod tests {
             s.execute("edit.fade", json!({"opacity": 25})).unwrap();
             let v = px(&s, 5, 5);
             assert!((v[0] - 0.75).abs() < 0.01, "depth {depth}: {v:?}");
-            // One history step, labelled after the faded command, and Fade can't repeat.
+            // One history step, labelled after the faded command; fading again would replace it (#13804).
             assert_eq!(s.active().unwrap().history.past_len(), undo_steps + 1);
             assert_eq!(s.active().unwrap().history.undo_label(), Some("Fade Fill"));
-            assert!(!s.is_enabled("edit.fade"));
+            assert!(s.is_enabled("edit.fade"));
             s.undo();
             assert_eq!(px(&s, 5, 5)[0], 0.0);
         }
