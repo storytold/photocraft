@@ -147,7 +147,47 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "filled": filled }))
 }
 
+/// The reference's alert for a Classic gradient in an Indexed Color document (#17536).
+pub const GRADIENT_INDEXED_ERROR: &str =
+    "Could not use the gradient tool because it does not work with Indexed Color images (convert image to RGB Color mode to edit).";
+
+/// RGB 32-bit can't draw the 12 modes its dropdown greys (#17531). Lab and Grayscale draw every
+/// mode, also the ones greyed there, so only RGB 32-bit is checked.
+fn check_gradient_mode(s: &Session, mode: FillMode) -> Result<()> {
+    if let FillMode::Blend(blend) = mode
+        && let Some(st) = s.active()
+        && st.doc.mode == photocraft_color::ColorMode::Rgb
+        && st.doc.depth == photocraft_color::SampleType::F32
+    {
+        crate::pixel_fill::check_mode_available("paint.gradient", &st.doc, blend)?;
+    }
+    Ok(())
+}
+
+/// A Classic gradient on pixels in an Indexed Color document is refused (#17536). Measured on pixels
+/// only: a mask, alpha channel or Quick Mask keeps today's behaviour.
+fn check_gradient_indexed(s: &Session, p: &Value) -> Result<()> {
+    if crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
+        && s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Indexed)
+    {
+        return Err(EngineError::Other(GRADIENT_INDEXED_ERROR.into()));
+    }
+    Ok(())
+}
+
+/// [`check_gradient_indexed`] and [`check_gradient_mode`] for `paint.gradient`'s params, checked as
+/// the command is admitted, so a refused gradient leaves a floating selection floating. Params
+/// `gradient` rejects for another reason pass here and get that error from it.
+pub(crate) fn gradient_mode_refusal(s: &Session, p: &Value) -> Result<()> {
+    check_gradient_indexed(s, p)?;
+    match fill_mode(p, "paint.gradient", false) {
+        Ok(mode) => check_gradient_mode(s, mode),
+        Err(_) => Ok(()),
+    }
+}
+
 fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
+    check_gradient_indexed(s, p)?;
     let from = point(p, "from").ok_or_else(|| EngineError::BadParams { cmd: "paint.gradient".into(), msg: "missing from".into() })?;
     let to = point(p, "to").ok_or_else(|| EngineError::BadParams { cmd: "paint.gradient".into(), msg: "missing to".into() })?;
     let shape = match p.get("style").and_then(Value::as_str).unwrap_or("linear") {
@@ -223,6 +263,7 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     if mode == FillMode::Behind && target != crate::channel_cmds::Target::Pixels {
         return Err(EngineError::BadParams { cmd: "paint.gradient".into(), msg: "mode `behind` paints only a layer's pixels, not a mask or channel".into() });
     }
+    check_gradient_mode(s, mode)?;
     let dither = b(p, "dither", true); // Photoshop dithers gradients by default (reduces banding).
     let layer = if p.get("layer").is_some() { Some(crate::commands::layer_param(s, p)?) } else { s.active().and_then(|st| st.active_layer) };
     s.edit(step_name(p), |doc, _| {
@@ -367,8 +408,16 @@ pub fn specs() -> Vec<CommandSpec> {
 mod tests;
 
 #[cfg(test)]
+#[path = "gradient_32bit_modes_tests.rs"]
+mod gradient_32bit_modes_tests;
+
+#[cfg(test)]
 #[path = "gradient_mask_greyed_modes_tests.rs"]
 mod gradient_mask_greyed_modes_tests;
+
+#[cfg(test)]
+#[path = "gradient_classic_indexed_tests.rs"]
+mod gradient_classic_indexed_tests;
 
 #[cfg(test)]
 mod bucket_no_op_history_tests;
