@@ -170,12 +170,14 @@ fn calculations_keeps_todays_rounding() {
 }
 
 #[test]
-fn half_opacity_keeps_todays_rounding() {
+fn partial_opacity_keeps_todays_rounding() {
     // Opacity below 100 % is not measured (#14490): the blend is mixed with the target before the
-    // write, so it keeps today's rounding. (50 + 152.5) / 2 = 101.25 stays 101.
+    // write, so it keeps today's rounding. At 61 % the red channel is 50 + 0.61 * (152.5 - 50) =
+    // 112.525 -> 113; truncating the quotient first would give 50 + 0.61 * 102 = 112.22 -> 112
+    // (blue: 251.525 -> 252 against 251.22 -> 251), so this catches a lost opacity guard.
     let mut s = pair(8, "#c86432", "#3296fa");
-    apply(&mut s, json!({"source": {"document": 1}, "blending": "add", "scale": 2, "offset": 0, "opacity": 50}));
-    assert_eq!(levels(&s, RIGHT, 1), [101, 176, 251], "right half at 50 % opacity");
+    apply(&mut s, json!({"source": {"document": 1}, "blending": "add", "scale": 2, "offset": 0, "opacity": 61}));
+    assert_eq!(levels(&s, RIGHT, 1), [113, 182, 252], "right half at 61 % opacity");
 }
 
 #[test]
