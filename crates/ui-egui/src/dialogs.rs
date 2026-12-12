@@ -822,6 +822,7 @@ const ENGINE_READ: &[&str] = &[
     "file.export.saveForWebLegacy",
     contact_sheet_ui::COMMAND,
     photocraft_engine::fill_cmds::REMEMBERED_COLOR,
+    photocraft_engine::color_cmds::CONVERT_PROFILE_MEMORY,
     crate::view_cmds::dialogs::LAYER_COMPS_TO_FILES,
 ];
 

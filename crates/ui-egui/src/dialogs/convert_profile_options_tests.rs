@@ -114,12 +114,18 @@ fn greyed_flatten_shows_false_and_sends_false_while_keeping_its_raw_remembered_v
 fn a_disabled_ok_does_not_replace_the_options_seen_on_a_later_layered_eight_bit_document() {
     let mut h = harness();
     saved(&h, false, true);
+    // saved() seeds legacy modal fields. A prior committed choice also lives in Session prefs,
+    // which the disabled-OK path captures and restores independently of the modal's sent value.
+    h.state_mut().session.prefs.edit(|prefs| {
+        prefs.dialogs.insert(CONVERT_PROFILE.into(), json!({"dither": false, "flatten": true}));
+    });
     document(&mut h, "rgb", 16, 1);
     let id = open(&mut h);
     assert_eq!(checkbox(&h, "Dither"), (false, false));
     assert_eq!(checkbox(&h, "Flatten"), (false, false));
     set(&mut h, id, "profile", json!("adobe-rgb-compat"));
     close(&mut h, id, true);
+    assert_eq!(h.state().session.prefs().dialogs[CONVERT_PROFILE]["flatten"], true, "disabled OK preserves the committed choice");
     document(&mut h, "rgb", 8, 2);
     let id = open(&mut h);
     assert_eq!(checkbox(&h, "Dither"), (true, false));

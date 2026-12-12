@@ -17,6 +17,7 @@ use craft::ui::contract::{Bind, Show as _};
 use craft::ui::dialog::{DialogId, StackDialog, dialog_id};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
 use craft::ui::runtime::env::{Env, Label, UnitKind};
+use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
 use craft::ui::runtime::requests::PathKind;
 use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::text::NumberField;
@@ -331,6 +332,16 @@ pub(crate) fn add_hidden_values(params: &mut Value, hidden: &Map<String, Value>)
 /// then the app's rows (documents, angle dials, units, the rows only the open document can fill).
 pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<Param> {
     let documents = document_keys(spec);
+    let remembered_destination = app.session.active().is_some_and(|st| {
+        matches!(
+            st.doc.mode,
+            photocraft_doc::ColorMode::Rgb
+                | photocraft_doc::ColorMode::Cmyk
+                | photocraft_doc::ColorMode::Grayscale
+                | photocraft_doc::ColorMode::Lab
+                | photocraft_doc::ColorMode::Indexed
+        )
+    });
     let names: Vec<String> = app.session.documents().iter().map(|d| d.doc.name.clone()).collect();
     let allowed = (command == "edit.assignProfile").then(|| {
         let mut listed = Map::new();
@@ -429,6 +440,21 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             }
             if document_derived(command, &p.key) {
                 p = p.not_remembered();
+            }
+            // The engine records committed conversions, including scripts/actions. A stale form's
+            // shared memory must not override that per-source destination or the last conversion options.
+            if command == photocraft_engine::color_cmds::CONVERT_PROFILE_MEMORY
+                && (matches!(p.key.as_str(), "intent" | "bpc" | "dither" | "flatten") || (p.key == "profile" && remembered_destination))
+            {
+                p = p.not_remembered();
+            }
+            if command == photocraft_engine::color_cmds::CONVERT_PROFILE_MEMORY
+                && p.key == "profile"
+                && let ParamKind::Choice { options, .. } = &mut p.kind
+            {
+                for (id, label) in [("working-rgb", tl!("Working RGB")), ("working-cmyk", tl!("Working CMYK")), ("working-gray", tl!("Working Gray"))] {
+                    options.push((id.into(), Label::from(label)));
+                }
             }
             // Global Light's Altitude takes whole degrees, as its Angle does (#14980).
             if command == "layer.layerStyle.globalLight" && p.key == "altitude" {
@@ -628,6 +654,9 @@ fn command_defaults(app: &PhotocraftApp, command: &str, params: &[Param]) -> Map
     }
     if command == "view.proofSetup" {
         proof_setup_defaults(app, &mut map);
+    }
+    if command == photocraft_engine::color_cmds::CONVERT_PROFILE_MEMORY {
+        convert_profile_defaults(app, &mut map);
     }
     if command == "edit.colorSettings"
         && let Ok(Value::Object(current)) = serde_json::to_value(&app.session.color().settings)
@@ -1274,6 +1303,33 @@ fn assign_profile_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>)
     fields.insert("__profiles".into(), json!(allowed));
 }
 
+/// The last committed conversion owns these five rows. Older form memory is a fallback only;
+/// other preferences (including Rasterize Placed) keep the hosted dialog's existing lifecycle.
+fn convert_profile_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>) {
+    use photocraft_doc::ColorMode;
+    let key = photocraft_engine::color_cmds::CONVERT_PROFILE_MEMORY;
+    let legacy = saved_value::<Option<DialogFields>>(app.ctx(), &SaveKey::named(super::params::memory_scope(key)));
+    let memory = app.session.prefs().dialogs.get(key);
+    for field in ["profile", "intent", "bpc", "dither", "flatten", "rasterizePlaced"] {
+        if let Some(value) = legacy.as_ref().and_then(|saved| saved.get(field)).and_then(|v| serde_json::to_value(v).ok()) {
+            fields.insert(field.into(), value);
+        }
+        if let Some(value) = memory.and_then(|saved| saved.get(field)) {
+            fields.insert(field.into(), value.clone());
+        }
+    }
+    let Some(doc) = app.session.active().map(|st| &st.doc) else { return };
+    if matches!(doc.mode, ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Grayscale | ColorMode::Lab | ColorMode::Indexed) {
+        let destination = memory.and_then(|v| v.get("destinations")).and_then(|v| v.get(format!("{:?}", doc.mode))).and_then(Value::as_str);
+        if let Some(destination) = destination.filter(|v| matches!(*v, "working-rgb" | "working-cmyk" | "working-gray" | "lab-d50")) {
+            fields.insert("profile".into(), json!(destination));
+        } else if doc.mode != ColorMode::Grayscale && !fields.contains_key("profile") {
+            // Gray and the other unmeasured sources retain their fresh-settings defaults.
+            fields.insert("profile".into(), json!("working-rgb"));
+        }
+    }
+}
+
 /// Arbitrary rotation starts at the angle that straightens the ruler line, when there is one.
 fn straighten_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>) {
     let Some(r) = app.session.active().and_then(|d| d.doc.measurement.ruler) else { return };
@@ -1556,7 +1612,11 @@ pub(super) fn finish(
             // Block ignores the sampled tip. Brush mode uses it and starts a fresh stroke sequence.
             crate::canvas::strokes::set_eraser_mode(app, "brush");
         }
-        result.remember(ctx);
+        if cmd == CONVERT_PROFILE {
+            remember_convert_profile(ctx, result);
+        } else {
+            result.remember(ctx);
+        }
         // A step dialog of a playing action: the action continues after it.
         if let Some(token) = token {
             crate::actions::resume(app, token)?;
@@ -1565,6 +1625,27 @@ pub(super) fn finish(
         abandon(app, token);
     }
     outcome
+}
+
+/// Retain legacy fallbacks for rows excluded from form memory. Newly remembered rows, including
+/// a profile chosen for an unmeasured source, take precedence over those fallbacks.
+fn remember_convert_profile(ctx: &egui::Context, result: &ParamResult) {
+    let id = SaveKey::named(super::params::memory_scope(CONVERT_PROFILE));
+    let previous = saved_value::<Option<DialogFields>>(ctx, &id);
+    result.remember(ctx);
+    let (Some(previous), Some(mut saved)) = (previous, saved_value::<Option<DialogFields>>(ctx, &id)) else { return };
+    let mut restored = false;
+    for key in ["profile", "intent", "bpc", "dither", "flatten"] {
+        if saved.get(key).is_none()
+            && let Some(legacy) = previous.get(key)
+        {
+            saved.set(key, legacy.clone());
+            restored = true;
+        }
+    }
+    if restored {
+        set_saved_value(ctx, &id, Some(saved));
+    }
 }
 
 /// A disabled form sends false, but #14260's committed-command memory must retain the held choice.
@@ -1912,6 +1993,8 @@ pub struct FilterPreviewKey {
 mod artboard_from_layers_fields_tests;
 #[cfg(test)]
 mod artboard_from_layers_size_range_tests;
+#[cfg(test)]
+mod convert_profile_memory_tests;
 #[cfg(test)]
 #[path = "convert_profile_options_tests.rs"]
 mod convert_profile_options_tests;
