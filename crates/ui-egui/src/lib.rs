@@ -326,6 +326,10 @@ type InfoSampleKey = (DocId, i32, i32, u64, u32, u32);
 pub struct PhotocraftApp {
     pub session: Session,
     pub ui: UiState,
+    /// The scratch disk message the status bar last showed (see `app::show_scratch_status`).
+    shown_scratch_error: Option<String>,
+    /// The unreadable-tile message the status bar last showed, until a healthy frame clears it.
+    blocked_scratch_status: Option<String>,
     pub services: Services,
     /// Canvas caches per (document, display): CPU textures hold monitor values; the GPU
     /// canvas state is shared (`canvas::GPU_OUTPUT`).
