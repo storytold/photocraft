@@ -25,6 +25,29 @@ pub(super) fn has_shape_stroke(s: &Session) -> std::result::Result<(), String> {
     active_shape(s)?.stroke.as_ref().map(|_| ()).ok_or_else(|| "shape has no stroke".into())
 }
 
+/// Whether the locks keep a shape layer's fill and stroke as they are.
+pub fn shape_look_locked(doc: &Document, id: LayerId) -> bool {
+    let locks = doc.effective_locks(id);
+    locks.all || locks.pixels
+}
+
+/// Why Paste Shape Attributes (#18487) can't put the copied fill and stroke on `ids`: nothing
+/// copied, a layer that is no shape layer, or one whose locks keep its look. The menu passes every
+/// selected layer; a call naming its `layer` passes that layer alone.
+pub fn shape_attributes_paste_refusal(s: &Session, ids: &[LayerId]) -> std::result::Result<(), String> {
+    if s.shape_attributes_clipboard.is_none() {
+        return Err("no shape attributes have been copied".into());
+    }
+    let d = s.active().ok_or("no document open")?;
+    if ids.is_empty() {
+        return Err("no layer selected".into());
+    }
+    if !ids.iter().all(|id| d.doc.layer(*id).is_some_and(|l| matches!(l.content, LayerContent::Shape(_)))) {
+        return Err("a target layer is not a shape layer".into());
+    }
+    if ids.iter().any(|id| shape_look_locked(&d.doc, *id)) { Err("a target shape layer is locked".into()) } else { Ok(()) }
+}
+
 pub(super) fn can_paste_shape_fill(s: &Session) -> std::result::Result<(), String> {
     active_shape(s)?;
     s.path_fill_clipboard.as_ref().map(|_| ()).ok_or_else(|| "no shape fill copied".into())
@@ -694,7 +717,7 @@ fn edit_history_name(s: &Session, id: LayerId, p: &Value) -> &'static str {
         _ => None,
     });
     let Some(o) = p.as_object() else { return EDIT };
-    let mut changed = o.keys().map(String::as_str).filter(|k| !matches!(*k, "layer" | "coalesce") && !k.starts_with("__"));
+    let mut changed = o.keys().map(String::as_str).filter(|k| !matches!(*k, "layer" | "coalesce" | "stepName") && !k.starts_with("__"));
     let line = matches!(live, Some(LiveShape::Line { .. } | LiveShape::ArrowLine { .. }));
     match (changed.next(), changed.next()) {
         (Some("arrowStart"), None) if line => "Change Arrowhead Start",
@@ -715,7 +738,12 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
     let fg = s.tools.foreground;
     let fgc = Color::rgba(fg[0], fg[1], fg[2], fg[3]);
     let name = p.get("name").and_then(Value::as_str).map(str::to_string);
-    let label = edit_history_name(s, id, p);
+    let label = match p.get("stepName") {
+        None | Some(Value::Null) => edit_history_name(s, id, p),
+        // Path Selection's drag of the whole shape (#13290).
+        Some(v) if v.as_str() == Some(super::paths::DRAG_PATHS) => super::paths::DRAG_PATHS,
+        Some(_) => return Err(bad(CMD, "`stepName` must be \"Drag Paths\"")),
+    };
     with_shape(s, id, label, |sh, layer| {
         if let Some(v) = p.get("path") {
             sh.path = parse_path(v).map_err(|e| bad(CMD, e))?;

@@ -15,9 +15,9 @@ fn find_replace_without_type_is_enabled_and_leaves_the_document_unchanged() {
         for action in ["changeAll", "find", "change", "changeFind"] {
             let reply = s.execute(COMMAND, json!({"find": "word", "replace": "other", "action": action})).unwrap();
             match action {
-                "changeAll" => assert_eq!(reply, json!({"count": 0, "layers": 0})),
+                "changeAll" => assert_eq!(reply, json!({"count": 0, "layers": 0, "searchEnded": true})),
                 "change" => assert_eq!(reply, json!({"changed": null})),
-                _ => assert_eq!(reply, json!({"found": null, "changed": null})),
+                _ => assert_eq!(reply, json!({"found": null, "changed": null, "searchEnded": true})),
             }
             let st = s.active().unwrap();
             assert!(Arc::ptr_eq(&before, &st.doc));
@@ -43,7 +43,7 @@ fn find_replace_needs_a_document_and_preserves_locked_type_refusal() {
 
     s.execute("layer.setProps", json!({"layer": layer, "locked": false})).unwrap();
     assert!(s.is_enabled(COMMAND));
-    assert_eq!(s.execute(COMMAND, json!({"find": "word", "replace": "other"})).unwrap(), json!({"count": 1, "layers": 1}));
+    assert_eq!(s.execute(COMMAND, json!({"find": "word", "replace": "other"})).unwrap(), json!({"count": 1, "layers": 1, "searchEnded": true}));
     assert!(s.undo());
     let content = &s.active().unwrap().doc.layer(LayerId(layer)).unwrap().content;
     assert!(matches!(content, LayerContent::Text(text) if text.text == "word"));
@@ -58,5 +58,5 @@ fn find_replace_empty_document_without_an_active_layer_is_a_noop() {
     st.set_active_layer(None);
     st.selection_mut().clear();
     assert!(s.is_enabled(COMMAND));
-    assert_eq!(s.execute(COMMAND, json!({"find": "word", "allLayers": false})).unwrap(), json!({"count": 0, "layers": 0}));
+    assert_eq!(s.execute(COMMAND, json!({"find": "word", "allLayers": false})).unwrap(), json!({"count": 0, "layers": 0, "searchEnded": true}));
 }

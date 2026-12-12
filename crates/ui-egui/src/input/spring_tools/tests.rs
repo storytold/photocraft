@@ -168,9 +168,10 @@ fn the_newest_letter_wins_and_release_restores_the_original() {
     let mut h = harness(Tool::Brush);
     down(&mut h, Key::E);
     down(&mut h, Key::L);
-    assert_eq!(h.state().ui.tool, Tool::Lasso);
+    // L picks the lasso slot's first tool, the Selection Brush (#20339).
+    assert_eq!(h.state().ui.tool, Tool::SelectionBrush);
     up(&mut h, Key::E);
-    assert_eq!(h.state().ui.tool, Tool::Lasso, "L is still held");
+    assert_eq!(h.state().ui.tool, Tool::SelectionBrush, "L is still held");
     up(&mut h, Key::L);
     assert_eq!(h.state().ui.tool, Tool::Brush);
 }
@@ -186,4 +187,34 @@ fn a_tool_picked_while_a_letter_is_held_stands() {
     up(&mut h, Key::E);
     assert_eq!(h.state().ui.tool, Tool::Lasso);
     assert_eq!(h.state().ui.spring, None);
+}
+
+#[test]
+fn releasing_a_held_bucket_key_commits_the_shown_background_mode_without_a_drag() {
+    for behind in [false, true] {
+        for background in [false, true] {
+            let mut h = harness(Tool::Brush);
+            h.state_mut().run("file.new", json!({"width": 40, "height": 30, "background": "white"})).unwrap();
+            if !background {
+                h.state_mut().run("layer.new.layer", json!({"name": "Pixels"})).unwrap();
+            }
+            h.state_mut().ui.remember_group_tool(Tool::PaintBucket);
+            h.state_mut().ui.tool_options.bucket_clear = !behind;
+            h.state_mut().ui.tool_options.bucket_behind = behind;
+            h.run_steps(3);
+            down(&mut h, Key::G);
+            wait(&mut h, SPRING_HOLD_SECS + 0.1);
+            assert_eq!(h.state().ui.tool, Tool::PaintBucket);
+            assert_eq!(h.state().ui.tool_options.bucket_clear, !behind);
+            assert_eq!(h.state().ui.tool_options.bucket_behind, behind);
+            up(&mut h, Key::G);
+            assert_eq!(h.state().ui.tool, Tool::Brush);
+            assert!(h.state().ui.spring.is_none());
+            assert_eq!(h.state().ui.tool_options.bucket_clear, !background && !behind);
+            assert_eq!(h.state().ui.tool_options.bucket_behind, !background && behind);
+            if background {
+                assert_eq!(h.state().ui.tool_options.bucket_blend_mode, photocraft_doc::BlendMode::Normal);
+            }
+        }
+    }
 }

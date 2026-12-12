@@ -382,6 +382,8 @@ impl Headless {
     /// saves to the document's own path.
     pub fn save(&mut self, index: Option<usize>, path: Option<&Path>, format: Option<&str>, opts: &ExportOptions) -> Result<Value, AutomationError> {
         let i = self.doc_index(index)?;
+        // The file keeps the Layer Mask Display Options the document shows, also inherited ones.
+        self.session.own_mask_overlay(i);
         let (stored_path, doc) = {
             let state = &self.session.documents()[i];
             (state.path.clone(), state.doc.clone())

@@ -72,11 +72,7 @@ fn point_type_mask_preview_keeps_the_selection_and_hides_only_the_working_row() 
         super::commit(&mut app);
         let (after, key) = crate::canvas::display_doc(&mut app, 0);
         assert_eq!(key, 0);
-        if mode == ColorMode::Multichannel {
-            assert!(after.layer(id).unwrap().visible, "the retained Type layer keeps its visibility");
-        } else {
-            assert!(after.layer(id).is_none(), "the existing selection commit removes the working type layer");
-        }
+        assert!(after.layer(id).is_none(), "{mode:?}: the commit removes the working type layer");
     }
 }
 

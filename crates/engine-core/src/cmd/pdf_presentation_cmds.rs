@@ -71,7 +71,11 @@ fn encode_rgb(rgb: Vec<u8>, width: u32, height: u32, zip: bool, quality: Option<
             .map_err(|e| EngineError::Other(format!("compressing a PDF page: {e}")));
     }
     let image = photocraft_codecs::Image::from_u8(width, height, photocraft_codecs::ChannelLayout::Rgb, rgb).map_err(|e| EngineError::Other(format!("encoding a PDF page: {e}")))?;
-    let opts = photocraft_codecs::EncodeOptions { jpeg_quality: crate::file_cmds::jpeg_quality(quality.unwrap_or(10.0)), ..Default::default() };
+    let opts = photocraft_codecs::EncodeOptions {
+        jpeg_quality: crate::file_cmds::jpeg_quality(quality.unwrap_or(10.0)),
+        jpeg_chroma_subsampling: quality.unwrap_or(10.0) < 12.0,
+        ..Default::default()
+    };
     photocraft_codecs::encode(&image, photocraft_codecs::Format::Jpeg, &opts).map_err(|e| EngineError::Other(format!("encoding a PDF page as JPEG: {e}")))
 }
 
@@ -91,6 +95,8 @@ fn pdf_presentation(s: &mut Session, p: &Value) -> Result<Value> {
         },
     };
     let quality = f64_param(p, "quality").or(Some(10.0));
+    // Quality 12 writes the colour at full resolution, as Artboards to PDF (#13652).
+    let save = crate::file_cmds::SaveOpts { quality, jpeg_chroma_subsampling: quality.is_some_and(|q| q >= 12.0).then_some(false), ..Default::default() };
     let pdf_dpi = f64_param(p, "pdfResolution").unwrap_or(300.0).clamp(1.0, 2400.0) as f32;
 
     // (width px, height px, dpi, payload) per merged page, as raster_pdf takes them.
@@ -121,7 +127,7 @@ fn pdf_presentation(s: &mut Session, p: &Value) -> Result<Value> {
                 // tell from content: the guard refuses before they reach a page, as Artboards
                 // to PDF does for the same helper.
                 let guard = crate::artboard_cmds::ScratchGuard::new(&doc.doc).map_err(|e| bad_input(cmd, &label, e))?;
-                let payload = crate::artboard_cmds::jpeg_page_masked(&doc.doc, quality, zip, false, cmd).map_err(|e| bad_input(cmd, &label, e))?.0;
+                let payload = crate::artboard_cmds::jpeg_page_masked(&doc.doc, save, zip, false, cmd).map_err(|e| bad_input(cmd, &label, e))?.0;
                 guard.check().map_err(|e| bad_input(cmd, &label, e))?;
                 pages.push((doc.doc.size.width, doc.doc.size.height, dpi, payload));
             }
@@ -174,7 +180,7 @@ fn pdf_presentation(s: &mut Session, p: &Value) -> Result<Value> {
                     let dpi = doc.resolution_dpi.max(1.0);
                     let (w, h) = (doc.size.width, doc.size.height);
                     let guard = crate::artboard_cmds::ScratchGuard::new(&doc).map_err(|e| bad_input(cmd, file, e))?;
-                    let payload = crate::artboard_cmds::jpeg_page_masked(&doc, quality, zip, false, cmd).map_err(|e| bad_input(cmd, file, e))?.0;
+                    let payload = crate::artboard_cmds::jpeg_page_masked(&doc, save, zip, false, cmd).map_err(|e| bad_input(cmd, file, e))?.0;
                     guard.check().map_err(|e| bad_input(cmd, file, e))?;
                     pages.push((w, h, dpi, payload));
                 }

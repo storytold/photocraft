@@ -1,7 +1,8 @@
 //! #17831: without Extra Tools the toolbar's "•••" cell is a flyout slot like the others. A press held past the slots'
 //! flyout hold, or a right click, opens a flyout of the one "Edit Toolbar…" row, checked, to the right of the rail; the
 //! row opens Customize Toolbar (#14616). The release that ends the hold, a release away from the flyout and Escape run
-//! nothing, and the current tool stays. A plain click still opens Customize Toolbar (`toolbar_extras_slot_tools_tests`).
+//! nothing, and the current tool stays. A plain click selects the Edit Toolbar pseudo-tool instead (#17833,
+//! `toolbar_ellipsis_click_pseudo_tool_tests`).
 
 use egui::accesskit::{Role, Toggled};
 use egui::{Event, Key, PointerButton, Pos2, vec2};
@@ -88,6 +89,21 @@ fn rows(h: &Harness<'static, Box<PhotocraftApp>>) -> Vec<(String, Option<Toggled
 /// Whether the Customize Toolbar dialog is open (the harness draws only the toolbar, the dialog host is not drawn).
 fn customize_open(h: &Harness<'static, Box<PhotocraftApp>>) -> bool {
     h.state().framework.dialogs.is_open::<crate::prefs_ui::CustomizeToolbarDialog>()
+}
+
+#[test]
+fn edit_toolbar_from_the_edit_menu_leaves_the_tool_and_the_empty_slot_alone() {
+    let mut h = harness(COLUMN);
+    let ctx = h.state().ctx().clone();
+
+    let reply = crate::menus::invoke(h.state_mut(), &ctx, "edit.toolbar", serde_json::json!({})).expect("Edit > Toolbar runs");
+    h.run_steps(4);
+
+    assert!(reply["dialog"].is_string(), "Edit > Toolbar opens the Edit Toolbar dialog");
+    assert!(!h.state().framework.dialogs.is_empty(), "Edit > Toolbar leaves a dialog open");
+    assert_eq!(h.state().ui.tool, Tool::Move, "the current tool stays");
+    assert!(rows(&h).is_empty(), "the menu opens no slot flyout");
+    cell(&h);
 }
 
 #[test]

@@ -527,18 +527,27 @@ fn sponge_single_dab_uses_the_requested_spacing() {
 
 #[test]
 fn sponge_float_rgb_and_lab_keep_the_existing_transfer() {
+    // Only Desaturate with Vibrance on at Flow 50 % was measured in 32-bit RGB and Lab (#13036);
+    // every other combination keeps the legacy transfer.
     for (depth, mode) in [(32, "rgb"), (8, "lab")] {
-        let mut s = session(64, 64, depth, mode);
-        paint_layer(&mut s, |_, _| [200.0 / 255.0, 40.0 / 255.0, 40.0 / 255.0, 1.0]);
-        let [r, g, b, a] = rgba(&s, 32, 32);
-        let [r, g, b] = sponge([r, g, b], 1.0 - 0.75f32.powf(0.25), false, true);
-        let doc = &s.active().unwrap().doc;
-        let fmt = doc.layer(s.active().unwrap().active_layer.unwrap()).unwrap().surface().unwrap().format();
-        let mut expected = Surface::new(fmt);
-        expected.write_region(Rect::new(0, 0, 1, 1), &photocraft_raster::from_rgba(&fmt, [r, g, b, a]));
-        s.execute("paint.sponge", json!({"points": [[32, 32]], "size": 40, "hardness": 100, "spacing": 25, "flow": 50})).unwrap();
-        for (actual, expected) in rgba(&s, 32, 32).into_iter().zip(expected.rgba(0, 0)) {
-            assert!((actual - expected).abs() <= 1e-6, "{mode} {depth}-bit: {actual} vs {expected}");
+        for (flow, sponge_mode, vibrance) in [(50, "saturate", true), (100, "desaturate", true), (50, "desaturate", false), (10, "saturate", false)] {
+            let mut s = session(64, 64, depth, mode);
+            paint_layer(&mut s, |_, _| [200.0 / 255.0, 40.0 / 255.0, 40.0 / 255.0, 1.0]);
+            let [r, g, b, a] = rgba(&s, 32, 32);
+            let amount = 1.0 - (1.0 - flow as f32 / 100.0 * 0.5).powf(0.25);
+            let [r, g, b] = sponge([r, g, b], amount, sponge_mode == "saturate", vibrance);
+            let doc = &s.active().unwrap().doc;
+            let fmt = doc.layer(s.active().unwrap().active_layer.unwrap()).unwrap().surface().unwrap().format();
+            let mut expected = Surface::new(fmt);
+            expected.write_region(Rect::new(0, 0, 1, 1), &photocraft_raster::from_rgba(&fmt, [r, g, b, a]));
+            s.execute(
+                "paint.sponge",
+                json!({"points": [[32, 32]], "size": 40, "hardness": 100, "spacing": 25, "flow": flow, "mode": sponge_mode, "vibrance": vibrance}),
+            )
+            .unwrap();
+            for (actual, expected) in rgba(&s, 32, 32).into_iter().zip(expected.rgba(0, 0)) {
+                assert!((actual - expected).abs() <= 1e-6, "{mode} {depth}-bit {sponge_mode} Flow {flow} Vibrance {vibrance}: {actual} vs {expected}");
+            }
         }
     }
 }
@@ -1681,23 +1690,23 @@ fn content_aware_move_preview_shows_the_result_without_touching_the_session() {
     assert!(content_aware_move_preview(&s, &json!({"offset": [70, 0], "mode": "copy"})).is_err());
 }
 
-/// A 30×30 object in a 60×60 selection, with two 8×8 pieces at the corners of a 400×300 bounding
-/// box (over the 256×256 a preview solves at full resolution) on a 700×400 canvas, dragged by
-/// (250, 60). The selection's bounds decide the preview's scale and placement; its few selected
+/// A 30×30 object in a 60×60 selection, with two 8×8 pieces at the corners of a 320×240 bounding
+/// box (over the 256×256 a preview solves at full resolution) on a 520×340 canvas, dragged by
+/// (150, 60). The selection's bounds decide the preview's scale and placement; its few selected
 /// pixels are what the solves work on, which keeps them short.
 fn large_move(depth: u64) -> Session {
-    let mut s = session(700, 400, depth, "rgb");
+    let mut s = session(520, 340, depth, "rgb");
     paint_layer(&mut s, |x, y| if (195..225).contains(&x) && (145..175).contains(&y) { [0.05, 0.1, 0.9, 1.0] } else { texture(x, y) });
     s.execute("select.rect", json!({"x": 180, "y": 130, "width": 60, "height": 60})).unwrap();
     s.execute("select.rect", json!({"x": 10, "y": 10, "width": 8, "height": 8, "mode": "add"})).unwrap();
-    s.execute("select.rect", json!({"x": 402, "y": 302, "width": 8, "height": 8, "mode": "add"})).unwrap();
+    s.execute("select.rect", json!({"x": 322, "y": 242, "width": 8, "height": 8, "mode": "add"})).unwrap();
     s
 }
 
 #[test]
 fn content_aware_move_previews_large_selections_coarse_then_exact() {
     use crate::jobs::JobCtx;
-    let p = json!({"offset": [250, 60]});
+    let p = json!({"offset": [150, 60]});
     // The small move test covers all depths; the preview sequence needs one.
     for depth in [8] {
         let mut s = large_move(depth);
@@ -1708,20 +1717,20 @@ fn content_aware_move_previews_large_selections_coarse_then_exact() {
         let px = |d: &Document, x, y| d.layers[0].surface().unwrap().rgba(x, y);
         // The object lands where the command puts it (its middle; the coarse pass softens the
         // edges) and its old place is filled.
-        for (x, y) in [(460, 220), (470, 230), (455, 215), (465, 225)] {
+        for (x, y) in [(360, 220), (370, 230), (355, 215), (365, 225)] {
             assert!(is_object(px(&coarse, x, y)), "depth {depth}: the object lands at {x},{y}: {:?}", px(&coarse, x, y));
         }
-        for (x, y) in [(435, 220), (485, 220), (460, 195), (460, 245)] {
+        for (x, y) in [(335, 220), (385, 220), (360, 195), (360, 245)] {
             assert!(!is_object(px(&coarse, x, y)), "depth {depth}: nothing of the object at {x},{y}");
         }
         assert!(!is_object(px(&coarse, 210, 160)), "depth {depth}: the old place is filled");
-        assert!(damage.contains(470, 230) && damage.contains(210, 160), "{damage:?}");
+        assert!(damage.contains(370, 230) && damage.contains(210, 160), "{damage:?}");
         // Outside the selection and where it lands, nothing changes.
-        for (x, y) in [(5, 5), (690, 20), (20, 390)] {
+        for (x, y) in [(5, 5), (510, 20), (20, 330)] {
             assert_eq!(px(&coarse, x, y), rgba(&s, x, y), "depth {depth}: {x},{y} untouched");
         }
         // The session is untouched.
-        assert!(is_object(rgba(&s, 210, 160)) && !is_object(rgba(&s, 460, 220)));
+        assert!(is_object(rgba(&s, 210, 160)) && !is_object(rgba(&s, 360, 220)));
         assert_eq!(s.active().unwrap().revision, before);
         // Cancelled, either pass stops.
         let ctx = JobCtx::new();
@@ -2319,9 +2328,10 @@ fn offer_live(s: &mut Session, cmd: &str, points: &[[f64; 2]], hardness: u32, ex
 /// over semi-transparent pixels and where the stroke doubles back.
 #[test]
 fn live_dab_strokes_commit_their_pixels_and_they_are_the_commands() {
-    let points = [[10.0, 40.0], [100.0, 60.0], [180.0, 40.0], [60.0, 30.0], [150.0, 70.0], [151.0, 70.5], [-15.0, 85.0]];
+    // Keep three pen batches, the close pair, and an off-canvas end on a smaller canvas.
+    let points = [[8.0, 23.0], [44.0, 32.0], [62.0, 23.0], [26.0, 20.0], [60.0, 36.0], [61.0, 36.5], [-15.0, 51.0]];
     for depth in DEPTHS {
-        let mut s = session(200, 90, depth, "rgb");
+        let mut s = session(84, 56, depth, "rgb");
         s.execute("layer.new.layer", json!({})).unwrap();
         paint_layer(&mut s, |x, y| {
             let mut c = texture(x, y);
@@ -2643,20 +2653,28 @@ fn film_grain(x: i32, y: i32) -> [f32; 4] {
 fn spot_healing_keeps_film_grain_through_overlapping_strokes() {
     // #2104: on flat colour with grain the heal must carry the grain, not leave a smooth patch,
     // and must not lose more with each overlapping stroke (each samples the ones before).
-    let red = |s: &Session, x0: i32, x1: i32, y0: i32, y1: i32| {
-        let v: Vec<f32> = (y0..y1).flat_map(|y| (x0..x1).map(move |x| (x, y))).map(|(x, y)| rgba(s, x, y)[0] * 255.0).collect();
-        let m = v.iter().sum::<f32>() / v.len() as f32;
-        (m, (v.iter().map(|a| (a - m).powi(2)).sum::<f32>() / v.len() as f32).sqrt())
+    let mut samples = Vec::new();
+    let mut red = |s: &Session, area: Rect| {
+        let d = s.active().unwrap();
+        let surface = d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap();
+        samples.resize((area.width() * area.height()) as usize, [0.0; 4]);
+        surface.read_rgba_into(area, &mut samples);
+
+        let red_samples = || samples.iter().map(|pixel| pixel[0] * 255.0);
+        let count = samples.len() as f32;
+        let mean = red_samples().sum::<f32>() / count;
+        let deviation = (red_samples().map(|red| (red - mean).powi(2)).sum::<f32>() / count).sqrt();
+        (mean, deviation)
     };
     for (depth, kind) in [(8u64, "contentAware"), (8, "proximityMatch"), (8, "createTexture"), (16, "createTexture")] {
         let mut s = session(400, 300, depth, "rgb");
         s.execute("tools.setBrush", json!({"brush": {"smoothing": {"catchUpOnEnd": true}}})).unwrap();
         paint_layer(&mut s, film_grain);
-        let (m0, sd0) = red(&s, 0, 100, 0, 100);
+        let (m0, sd0) = red(&s, Rect::new(0, 0, 100, 100));
         for i in 0..8 {
             let y = 100 + 10 * i;
             s.execute("paint.spotHealing", json!({"points": [[140, y], [260, y]], "size": 30, "hardness": 100, "type": kind})).unwrap();
-            let (m, sd) = red(&s, 150, 250, y - 4, y + 5);
+            let (m, sd) = red(&s, Rect::new(150, y - 4, 250, y + 5));
             assert!(sd > 0.8 * sd0 && sd < 1.25 * sd0, "{kind} depth {depth} stroke {}: grain {sd} vs {sd0} around", i + 1);
             assert!((m - m0).abs() < 3.0, "{kind} depth {depth} stroke {}: mean {m} vs {m0}", i + 1);
         }

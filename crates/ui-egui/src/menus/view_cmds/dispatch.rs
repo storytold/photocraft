@@ -93,6 +93,15 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
     is_enabled_with_engine(app, id, || app.session.is_enabled(id))
 }
 
+/// View items the reference application greys with no document open: Rulers, Flip Horizontal, Pattern Preview, Extras
+/// and Pixel Aspect Ratio with its submenu (#19551). Show, Snap, Snap To and Guides keep their no-document state.
+pub fn needs_document(id: &str) -> bool {
+    matches!(
+        id,
+        "view.rulers" | "view.extras" | "view.flipHorizontal" | "view.patternPreview" | "view.pixelAspectRatioCorrection" | "view.pixelAspectRatio.custom"
+    ) || id.strip_prefix("view.pixelAspectRatio.").is_some_and(|k| PIXEL_ASPECTS.contains(&k))
+}
+
 /// Keep picker enablement testable with the engine's native filesystem check disabled.
 pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabled: impl FnOnce() -> bool) -> Option<bool> {
     if !handles(id) && !wraps(id) {

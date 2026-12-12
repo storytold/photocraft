@@ -137,11 +137,13 @@ fn a_right_click_selects_and_lists_edit_toolbar_then_every_extra_tool() {
 }
 
 #[test]
-fn without_extra_tools_a_click_opens_customize_toolbar() {
-    let mut h = harness(&[]);
-    assert!(extra_tools(&h.state().session.prefs().toolbar).is_empty());
+fn escape_closes_the_flyout() {
+    let mut h = harness(&["Frame", "Count"]);
     let (at, _) = button(&h, EDIT);
-    press(&mut h, at, PointerButton::Primary);
-    assert!(customize_open(&h), "the Edit Toolbar button opens Customize Toolbar");
-    assert_eq!(h.state().ui.tool, Tool::Brush, "and selects no tool");
+    press(&mut h, at, PointerButton::Secondary);
+    assert!(!rows(&h).is_empty(), "the right click opens the flyout");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert!(rows(&h).is_empty(), "Escape closes it");
+    assert!(!customize_open(&h), "and opens nothing");
 }

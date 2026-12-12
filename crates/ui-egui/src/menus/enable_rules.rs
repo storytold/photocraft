@@ -123,6 +123,10 @@ pub fn disabled_for(doc: &Document, active: Option<&Layer>, id: &str) -> bool {
     if id == "layer.delete.hiddenLayers" && doc.walk().iter().all(|(_, _, l)| l.visible) {
         return true;
     }
+    // Quick Mask greys the Select menu's image-based selections (#17794).
+    if doc.quick_mask.is_some() && matches!(id, "select.colorRange" | "select.focusArea" | "select.subject" | "select.sky") {
+        return true;
+    }
     let Some(l) = active else { return false };
     if crate::doc_props_ui::is_background(doc, l) && background_blocks(id, doc.selection.is_some()) {
         return true;
@@ -222,6 +226,10 @@ pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value)
         return None;
     }
     let st = app.session.active()?;
+    // Quick Mask refuses the Select menu's image-based selections, as `disabled_for` greys them (#17794).
+    if st.doc.quick_mask.is_some() && matches!(id, "select.colorRange" | "select.focusArea" | "select.subject" | "select.sky") {
+        return Some(tl!("This selection isn't available in Quick Mask mode. Leave Quick Mask first.").into());
+    }
     several_layers_block(&st.doc, st.selected_layers(), id).then(|| {
         let name = match id {
             "edit.puppetWarp" => "Puppet Warp",
@@ -278,7 +286,7 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
         // selected is a box over its link group, which doesn't warp either.
         let targets = photocraft_engine::transform_cmds::box_targets(&st.doc, &targets);
         if targets.len() > 1 || targets.first() != st.active_layer.as_ref() {
-            let text = targets.iter().any(|t| st.doc.layer(*t).is_some_and(|l| matches!(l.content, LayerContent::Text(_))));
+            let text = targets.iter().any(|t| st.doc.layer(*t).is_some_and(photocraft_engine::transform_cmds::holds_type));
             return match id {
                 "edit.transform.warp"
                 | "edit.transform.splitWarpCrosswise"
@@ -320,7 +328,7 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     // Editable type can be scaled, rotated and skewed but not distorted (#2630): Photoshop greys
     // Distort and Perspective until the type is rasterized, and the split warps (Warp on type
     // offers only the warp styles, #3004). A targeted unlinked mask or channel of the type layer
-    // is pixels, and can be.
+    // is pixels, and can be. A group holding type moves that type too, so it's greyed as well (#6069).
     if matches!(
         id,
         "edit.transform.distort"
@@ -329,7 +337,7 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
             | "edit.transform.splitWarpHorizontally"
             | "edit.transform.splitWarpVertically"
             | "edit.transform.removeWarpSplit"
-    ) && active.is_some_and(|l| matches!(l.content, LayerContent::Text(_)))
+    ) && active.is_some_and(photocraft_engine::transform_cmds::holds_type)
         && photocraft_engine::transform_cmds::lone_target(&st.doc, st.active_layer, &serde_json::json!({ "target": crate::canvas::paint_target(app) }))
             .is_ok_and(|t| t.is_none())
     {
@@ -659,6 +667,10 @@ mod tests {
 #[cfg(test)]
 #[path = "warp_split_enable_tests.rs"]
 mod warp_split_enable_tests;
+
+#[cfg(test)]
+#[path = "quick_mask_select_menu_tests.rs"]
+mod quick_mask_select_menu_tests;
 
 #[cfg(test)]
 #[path = "locked_layer_filter_enable_tests.rs"]
