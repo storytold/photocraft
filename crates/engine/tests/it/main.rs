@@ -216,6 +216,7 @@ mod transform_again_history_name_tests;
 mod transform_budget_unclamped;
 mod type_format_targets;
 mod type_multichannel_commit;
+mod type_name_psd_reopen;
 mod type_postscript_font;
 mod undo_keeps_active_layer;
 mod ungroup_selection;

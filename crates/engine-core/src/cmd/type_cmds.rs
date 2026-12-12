@@ -736,11 +736,14 @@ fn with_text_layer<R>(s: &mut Session, p: &Value, label: &str, f: impl FnOnce(&m
     let id = layer_id(s, p)?;
     check_text_unlocked(&s.active().ok_or(EngineError::NoDocument)?.doc, id)?;
     let typed = typed_name(s, id);
+    // The Type tool's provisional "Layer N" stays until the commit names the layer, even when the
+    // text reads "Layer 1" for a moment (#12047).
+    let provisional = s.active().is_some_and(|d| d.provisional_names.contains(&id));
     let mut named = None;
     let (r, damage) = s.edit(label, |doc, _| {
         let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-        let auto_named = is_auto_named(l, typed.as_deref());
+        let auto_named = !provisional && is_auto_named(l, typed.as_deref());
         let LayerContent::Text(t) = &mut l.content else {
             return Err(EngineError::Other(format!("layer {} is {} {} layer, not a type layer", id.0, l.content.article(), l.content.kind_name())));
         };
@@ -762,6 +765,9 @@ fn with_text_layer<R>(s: &mut Session, p: &Value, label: &str, f: impl FnOnce(&m
     })?;
     if let Some(n) = named {
         note_typed_name(s, id, &n);
+        if let Some(d) = s.active_mut() {
+            d.provisional_names.remove(&id);
+        }
     }
     if let Some(d) = damage {
         s.hint_damage(d);
@@ -861,12 +867,19 @@ fn shown_style_params<'a>(t: &TextLayer, p: &'a Value) -> Result<std::borrow::Co
 /// Whether a type layer still has the name it got from its text, so the name follows edits to
 /// the text. A layer renamed to anything else keeps its name (#483). A duplicate's name ("Title
 /// copy", "Title copy 2") still comes from its text, so the copy is renamed after its new text
-/// as Photoshop does, unless the user typed that name (`typed`, #9023).
+/// as Photoshop does, unless the user typed that name (`typed`, #9023). The Type tool's new layer
+/// starts under the document's generic "Layer N" name instead, which is *not* an automatic name:
+/// it keeps it while its text is still being edited (`DocState::provisional_names`, also when the
+/// text reads "Layer 1"), and takes the name of the text only when the commit sends `type.edit`
+/// with `name` (#12047).
 pub(crate) fn is_auto_named(l: &Layer, typed: Option<&str>) -> bool {
     let LayerContent::Text(t) = &l.content else { return false };
     let auto = layer_name(&t.text);
-    // Duplicate Layer names a copy of "Title copy" "Title copy 2", not "Title copy copy".
-    l.name == auto || (typed != Some(l.name.as_str()) && copy_root(&l.name).is_some_and(|root| root == copy_root(&auto).unwrap_or(&auto)))
+    let previous = previous_layer_name(&t.text);
+    // Duplicate Layer names a copy of "Title copy" "Title copy 2", not "Title copy copy". A saved copy of a
+    // name the previous rule gave counts too (#12047).
+    let is_copy_of = |root: &str| copy_root(&l.name).is_some_and(|r| r == copy_root(root).unwrap_or(root));
+    l.name == auto || l.name == previous || (typed != Some(l.name.as_str()) && (is_copy_of(&auto) || is_copy_of(&previous)))
 }
 
 /// The name the user last gave layer `id` in the active document, if any (see
@@ -888,12 +901,28 @@ fn copy_root(name: &str) -> Option<&str> {
     (rest.is_empty() || rest.strip_prefix(' ').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))).then_some(root)
 }
 
-/// The name a type layer gets from its text: its first non-empty line, at most 40 characters.
-/// The Type tool names new layers with this too, so `is_auto_named` recognises them.
+/// How long a name taken from the text may be: the reference application cuts it at 63
+/// *characters*, not bytes (#12047).
+const LAYER_NAME_MAX_CHARS: usize = 63;
+
+/// The name a type layer gets from its text: every line run together without a separator, so
+/// "Hello\nB CA" is "HelloB CA" (#12047), cut at [`LAYER_NAME_MAX_CHARS`] characters. A line's
+/// leading and trailing spaces are trimmed and a blank line adds nothing, as they always did;
+/// empty (or all-space) text falls back to "Type Layer". The Type tool gives a new layer the
+/// document's next "Layer N" name instead until its first commit (#12047), and names a layer
+/// whose text was already set (a script's `type.create`) with this.
 pub fn layer_name(text: &str) -> String {
-    let first = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
-    let name: String = first.chars().take(40).collect();
+    let joined: String = text.lines().map(str::trim).collect();
+    let name: String = joined.chars().take(LAYER_NAME_MAX_CHARS).collect();
     if name.is_empty() { "Type Layer".into() } else { name }
+}
+
+/// The name the rule before #12047 gave a type layer: its first non-empty line, at most 40
+/// characters. Documents saved with it keep following their text, so `is_auto_named` still
+/// recognises it.
+fn previous_layer_name(text: &str) -> String {
+    let first = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    first.chars().take(40).collect()
 }
 
 fn info(s: &Session, p: &Value) -> Result<Value> {
@@ -1084,7 +1113,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "New Type Layer",
             menu: &["Layer", "New"],
             shortcut: None,
-            params: r##"{"x":px,"y":px (baseline anchor of point text),"text":str,"box":[x,y,w,h]? (paragraph text),"name":str?,"align":"left|center|right|justify…"?,"orientation":"horizontal|vertical"="horizontal","aboveSelected":bool? (point text above several selected ungrouped layers), …character keys: "font","size":pt=12,"color",…}"##,
+            params: r##"{"x":px,"y":px (baseline anchor of point text),"text":str,"box":[x,y,w,h]? (paragraph text),"name":str?,"provisionalName":bool? (with "name": the Type tool's "Layer N", kept while the text is edited until a type.edit with "name"),"align":"left|center|right|justify…"?,"orientation":"horizontal|vertical"="horizontal","aboveSelected":bool? (point text above several selected ungrouped layers), …character keys: "font","size":pt=12,"color",…}"##,
             enabled: type_create_enabled,
             journal: true,
             run: |s, p| {
@@ -1106,7 +1135,13 @@ pub fn specs() -> Vec<CommandSpec> {
                     Ok(id)
                 })?;
                 if let Some(given) = given {
-                    note_typed_name(s, id, &given);
+                    if p.get("provisionalName").and_then(Value::as_bool) == Some(true) {
+                        if let Some(d) = s.active_mut() {
+                            d.provisional_names.insert(id);
+                        }
+                    } else {
+                        note_typed_name(s, id, &given);
+                    }
                 }
                 let bounds = s.active().and_then(|d| d.doc.layer(id)).and_then(|l| l.surface()).map(|c| {
                     let r = c.content_bounds();

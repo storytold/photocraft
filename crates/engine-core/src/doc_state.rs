@@ -101,6 +101,10 @@ pub struct DocState {
     /// type layer keeps such a name although it looks like a copy's ("Title copy 2"), while a
     /// name Duplicate Layer made still follows the text (#9023). Kept for the session only.
     pub(crate) typed_names: std::collections::HashMap<LayerId, String>,
+    /// Type layers that still carry the Type tool's provisional "Layer N" name (`type.create`'s
+    /// `provisionalName`): text edits leave it alone, even when the text happens to read the same,
+    /// until a `type.edit` with `name` (the first commit) replaces it (#12047). Kept for the session only.
+    pub(crate) provisional_names: std::collections::HashSet<LayerId>,
     /// The count of steps whose damage was not empty: pixel thumbnails (the Channels panel's composite and colour
     /// rows) change only when it moves, so a selection-only or view-only step keeps them. Written only by
     /// `Session::dispatch` and the job apply path.
@@ -206,6 +210,7 @@ impl DocState {
             // `add_document` clears it when Automatically Create First Snapshot is off.
             open_snapshot: Some(0),
             typed_names: Default::default(),
+            provisional_names: Default::default(),
             pixel_revision: 0,
         }
     }
