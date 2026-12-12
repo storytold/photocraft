@@ -584,6 +584,20 @@ fn clear(s: &mut Session) -> Result<Value> {
 }
 
 pub fn specs() -> Vec<CommandSpec> {
+    macro_rules! slice_options_schema {
+        ($address:literal, $result:literal) => {
+            concat!(
+                "{",
+                $address,
+                r##""rect":[x,y,w,h]? (takes precedence) or "x":number?,"y":number?,"width":number?,"height":number? (supply these four together),"##,
+                r##""name":text?,"kind"|"type":"image|img|noImage|none|no-image|table"? (kind takes precedence),"url":text?,"target":text?,"##,
+                r##""message":text?,"alt":text?,"##,
+                r##""cellText":text?,"cellTextIsHtml":bool?,"horizontalAlign":n? (nonnegative, capped at 4),"verticalAlign":n? (nonnegative, capped at 4),"##,
+                r##""background":text? (none, empty, or six hex digits with optional #),"outsets":int[4]? (top, left, bottom, right; clamped to ±10000)} "##,
+                $result
+            )
+        };
+    }
     macro_rules! spec {
         ($id:expr, $label:expr, $menu:expr, $params:expr, $enabled:expr, $run:expr) => {
             CommandSpec { id: $id, label: $label, menu: $menu, shortcut: None, params: $params, enabled: $enabled, journal: true, run: $run }
@@ -594,7 +608,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "slice.new",
             "Slice Tool",
             &[],
-            r##"{"rect":[x,y,w,h] | "x","y","width","height", plus Slice Options ("name","kind":"image|noImage|table","url","target","message","alt","cellText","cellTextIsHtml","background":"none|#rrggbb")?} → {slice, number}"##,
+            slice_options_schema!("", "(requires a rectangle with positive dimensions) → {slice, number}"),
             unlocked,
             new_slice
         ),
@@ -605,17 +619,27 @@ pub fn specs() -> Vec<CommandSpec> {
             "slice.set",
             "Slice Options…",
             &[],
-            r##"{"slice":id | "number":n (an auto slice is promoted), "name"?,"kind":"image|noImage|table"?,"url"?,"target"?,"message"?,"alt"?,"cellText"?,"cellTextIsHtml"?,"horizontalAlign":0..4?,"verticalAlign":0..4?,"background":"none|#rrggbb"?,"outsets":[t,l,b,r]? (layer slices),"rect":[x,y,w,h]? (move/resize; a layer slice becomes a user slice)} → the slice"##,
+            slice_options_schema!(
+                r##""slice":id? or "number":n? (positive resolved slice number),"##,
+                "(give a slice ID or number; an auto slice is promoted, and changing geometry promotes a layer slice) → the slice"
+            ),
             unlocked,
             set_slice
         ),
-        spec!("slice.promote", "Promote", &[], r##"{"slice":id | "number":n} (auto or layer-based → user slice) → {slice}"##, unlocked, promote),
+        spec!(
+            "slice.promote",
+            "Promote",
+            &[],
+            r##"{"slice":id? or "number":n? (positive resolved slice number)} (give a slice ID or number; auto or layer-based becomes user slice) → {slice}"##,
+            unlocked,
+            promote
+        ),
         spec!("slice.delete", "Delete Slice", &[], r##"{"slice":id | "number":n | "slices":[id…]} → {deleted}"##, has_slices, delete),
         spec!(
             "slice.divide",
             "Divide Slice…",
             &[],
-            r##"{"slice":id | "number":n,"horizontal":n=1 (slices down) or "horizontalSize":px (slices px high, the last takes the rest),"vertical":n=1 (slices across) or "verticalSize":px (slices px wide, the last takes the rest); a count and a size on one axis is an error; at most 10000 parts} → {slices}"##,
+            r##"{"slice":id? or "number":n? (positive resolved slice number),"horizontal":n?=1 (slices down, clamped to 1–1000) or "horizontalSize":n? (height in pixels, at least 1),"vertical":n?=1 (slices across, clamped to 1–1000) or "verticalSize":n? (width in pixels, at least 1)} (give a slice ID or number; use either count or size per axis; the last sized part takes the rest; at most 10000 parts) → {slices,count}"##,
             unlocked,
             divide
         ),

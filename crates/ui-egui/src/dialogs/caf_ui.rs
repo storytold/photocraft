@@ -51,6 +51,10 @@ const CANCELLED: &str = "cancelled";
 /// The hosted workspace as the dialog host stores it.
 pub(crate) type Hosted = HostedWorkspace<ContentAwareFillWorkspace>;
 
+pub(crate) fn owns_history_shortcuts(app: &PhotocraftApp) -> bool {
+    app.caf.as_ref().is_some_and(|workspace| app.top_dialog() == Some(workspace.id))
+}
+
 /// The app's side of the open workspace.
 pub(crate) struct CafApp {
     /// The hosted workspace's id on the dialog host.
@@ -252,5 +256,7 @@ impl FillSource for PcFillSource {
 
 #[cfg(test)]
 mod custom_alert_tests;
+#[cfg(test)]
+mod fill_settings_reset_tests;
 #[cfg(test)]
 mod tests;

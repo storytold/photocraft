@@ -2,14 +2,14 @@ use super::PSD_MAX_FILE_SIZE;
 use super::estimate::{MERGED_RENDERED, MERGED_WEIGHT, fit_psd_size, psd_version, sign_global_blocks};
 use super::merged::{cmyk_of, merged_planes, placeholder_planes};
 use super::resources::{
-    global_block, guides_resource, imported_clipping_flatness_edit, imported_resource_data, keep_imported_resource, legacy_name, pascal_names_resource,
-    path_resources, unicode_names_resource,
+    global_block, global_layer_mask, guides_resource, imported_clipping_flatness_edit, imported_resource_data, keep_imported_resource, legacy_name,
+    pascal_names_resource, path_resources, unicode_names_resource,
 };
 use super::smart::{SmartOut, link_group_resource};
 use super::{
-    ColorMode, Compression, Document, Ex, GlobalLayerMask, Header, ImageData, ImageResource, Interrupt, LayerContent, LayerInfo, LayerInfoPlacement,
-    MaskParameters, PixelFormat, PsdExportOptions, PsdFile, PsdMode, ResolutionInfo, SampleType, TaggedBlock, deinterleave, ids, psd_background, psd_depth,
-    psd_mode, q255, version_info_resource,
+    ColorMode, Compression, Document, Ex, Header, ImageData, ImageResource, Interrupt, LayerContent, LayerInfo, LayerInfoPlacement, MaskParameters,
+    PixelFormat, PsdExportOptions, PsdFile, PsdMode, ResolutionInfo, SampleType, TaggedBlock, deinterleave, ids, psd_background, psd_depth, psd_mode, q255,
+    version_info_resource,
 };
 
 /// Converts a document to a PSD file model (see [`document_to_psd_with`]).
@@ -321,7 +321,9 @@ fn export_supported_document(
         resources,
         layer_info,
         layer_info_placement: placement,
-        global_layer_mask: (has_layers || !global_blocks.is_empty()).then(GlobalLayerMask::default),
+        // A document without layers still keeps its mask display options; one written flat by its
+        // mode (Bitmap) has no masks to show them on and keeps its shape.
+        global_layer_mask: (has_layers || !global_blocks.is_empty() || (doc.layers.is_empty() && doc.mask_overlay.is_some())).then(|| global_layer_mask(doc)),
         global_blocks,
         layer_mask_trailing: Vec::new(),
         image_data,
@@ -532,7 +534,7 @@ mod pattern_failure_tests {
             for name in ["Retained first", "Refused second"] {
                 let mut surface = Surface::new(PixelFormat::RGBA8);
                 surface.fill_rect(photocraft_geom::Rect::new(0, 0, 2, 2), &[0.25, 0.5, 0.75, 1.]);
-                doc.patterns.push(Pattern { id: name.into(), name: name.into(), width: 2, height: 2, source_mode: None, surface });
+                doc.patterns.push(Pattern { id: name.into(), name: name.into(), width: 2, height: 2, source_mode: None, source_table: None, surface });
             }
             let before = doc.clone();
             let error = document_to_psd_with_pattern_limit(&doc, 16).unwrap_err();

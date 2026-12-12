@@ -12,7 +12,7 @@
 //! bound in Preferences (`scriptEvents`) and fired by [`fire_event`]: the engine fires New,
 //! Close, Print and Export itself; the app shell fires Start, Open and Save.
 
-use crate::actions_cmds::ActionsExt;
+use crate::actions_cmds::{Action, ActionList, ActionsExt, ActionsFile};
 use crate::preset_store::PresetStoreExt;
 use photocraft_doc::{Layer, LayerContent};
 use serde_json::{Value, json};
@@ -79,6 +79,16 @@ pub fn parse_action(v: &Value, cmd: &str) -> Result<Vec<(String, Value)>> {
         _ => return Err(bad(cmd, "an action must be an array of steps or an object")),
     };
     parse_steps(steps, cmd)
+}
+
+/// Read a droplet's optional action dependencies in their stored order. An empty array is an
+/// explicit empty scope. A missing or null value has no stored scope.
+pub fn parse_called_actions(value: Option<&Value>, cmd: &str) -> Result<Option<Vec<Action>>> {
+    let Some(value) = value.filter(|value| !value.is_null()) else { return Ok(None) };
+    if value.as_array().is_some_and(|actions| actions.len() > 4096) {
+        return Err(bad(cmd, "\"calledActions\" holds more than 4096 actions"));
+    }
+    serde_json::from_value(value.clone()).map(Some).map_err(|e| bad(cmd, format!("\"calledActions\": {e}")))
 }
 
 fn parse_steps(v: &Value, cmd: &str) -> Result<Vec<(String, Value)>> {
@@ -342,7 +352,9 @@ fn create_droplet(s: &mut Session, p: &Value) -> Result<Value> {
     // Play Action steps need their actions when the droplet runs on its own (#2794). Not under
     // `actions`: the CLI reads that key as an action set.
     let called = crate::actions_cmds::called_actions(s.actions().list.actions(), &mut steps);
-    let path = if path.ends_with(".pcdroplet") || path.ends_with(".json") { path.to_string() } else { format!("{path}.pcdroplet") };
+    // The extension is taken as it is spelled: Browse can pick an existing `Photo.PCDROPLET`.
+    let lower = path.to_ascii_lowercase();
+    let path = if lower.ends_with(".pcdroplet") || lower.ends_with(".json") { path.to_string() } else { format!("{path}.pcdroplet") };
     let name = p.get("name").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| stem(&path));
     let steps_json: Vec<Value> = steps.iter().map(|(id, pr)| json!([id, pr])).collect();
     let mut options = serde_json::Map::new();
@@ -559,17 +571,7 @@ fn run_droplet_open(s: &mut Session, cmd: &str, path: &str, steps: &Value, input
     // The droplet plays from the actions it captured (#2794's rule): install them for this run, as
     // the folder path forwards `calledActions` to Batch, so a Play Action step cannot fall back to
     // - or play a wrong same-named action of - the app's live list.
-    let embedded = match called {
-        None | Some(Value::Null) => None,
-        Some(v) => {
-            let actions: Vec<crate::actions_cmds::Action> = serde_json::from_value(v.clone()).map_err(|e| bad(cmd, format!("\"calledActions\": {e}")))?;
-            if actions.len() > 4096 {
-                return Err(bad(cmd, "\"calledActions\" holds more than 4096 actions"));
-            }
-            // In the droplet's order, so its calls by index keep their targets (Batch's own rule).
-            Some(crate::actions_cmds::ActionList::from_file(crate::actions_cmds::ActionsFile::new(actions, Vec::new())))
-        }
-    };
+    let embedded = parse_called_actions(called, cmd)?.map(|actions| ActionList::from_file(ActionsFile::new(actions, Vec::new())));
     let previous_called = std::mem::replace(&mut s.actions_mut().called, embedded);
     // The folder run nests through Batch's own scratch sessions, each raised `batch_depth`; this
     // run plays in the caller's session, so it raises the depth itself and hands it back - a
@@ -692,19 +694,31 @@ fn contact_sheet_sources(p: &Value, cmd: &str) -> Result<Vec<Vec<String>>> {
     }
 }
 
+/// Contact Sheet II's page width and height in pixels, as the reference holds them (#13691).
+pub const CONTACT_SHEET_SIZE_PX: std::ops::RangeInclusive<f64> = 100.0..=29_000.0;
+/// Contact Sheet II's resolution in pixels/inch (#13691).
+pub const CONTACT_SHEET_PPI: std::ops::RangeInclusive<f64> = 35.0..=1_200.0;
+/// Contact Sheet II's columns and rows (#13691).
+pub const CONTACT_SHEET_GRID: std::ops::RangeInclusive<f64> = 1.0..=100.0;
+/// Contact Sheet II's caption size in points (#13690).
+pub const CONTACT_SHEET_FONT_PT: std::ops::RangeInclusive<f64> = 4.0..=72.0;
+
 fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "file.automate.contactSheetII";
     let groups = contact_sheet_sources(p, cmd)?;
     if groups.iter().all(Vec::is_empty) {
         return Err(bad(cmd, "no images to place"));
     }
-    let f = |k: &str, d: f64| p.get(k).and_then(Value::as_f64).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(d);
     let unit = p.get("units").and_then(Value::as_str).unwrap_or("inches");
-    let res = f("resolution", 300.0).clamp(1.0, 10_000.0);
-    let pw = units_px(f("width", 8.0), unit, res).round().clamp(16.0, 30_000.0) as u32;
-    let ph = units_px(f("height", 10.0), unit, res).round().clamp(16.0, 30_000.0) as u32;
-    let cols = f("columns", 5.0).round().clamp(1.0, 100.0) as u32;
-    let rows = f("rows", 6.0).round().clamp(1.0, 100.0) as u32;
+    // The reference's ranges (#13691): a number past one, zero and negative ones included, takes the closest end; a
+    // missing or non-finite one the default.
+    let finite = |k: &str, d: f64| p.get(k).and_then(Value::as_f64).filter(|v| v.is_finite()).unwrap_or(d);
+    let [(size_lo, size_hi), (ppi_lo, ppi_hi), (grid_lo, grid_hi)] = [CONTACT_SHEET_SIZE_PX, CONTACT_SHEET_PPI, CONTACT_SHEET_GRID].map(|r| r.into_inner());
+    let res = finite("resolution", 300.0).clamp(ppi_lo, ppi_hi);
+    let pw = units_px(finite("width", 8.0), unit, res).round().clamp(size_lo, size_hi) as u32;
+    let ph = units_px(finite("height", 10.0), unit, res).round().clamp(size_lo, size_hi) as u32;
+    let cols = finite("columns", 5.0).round().clamp(grid_lo, grid_hi) as u32;
+    let rows = finite("rows", 6.0).round().clamp(grid_lo, grid_hi) as u32;
     let auto = p.get("autoSpacing").and_then(Value::as_bool).unwrap_or(true);
     let gap = (f64::from(pw.min(ph)) * 0.014).max(2.0);
     let hs = if auto { gap } else { p.get("horizontal").and_then(Value::as_f64).map_or(gap, |v| units_px(v, unit, res)) };
@@ -713,7 +727,15 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
     let rotate = p.get("rotateForBestFit").and_then(Value::as_bool).unwrap_or(false);
     let caption = p.get("caption").and_then(Value::as_bool).unwrap_or(true);
     let font = p.get("font").and_then(Value::as_str).unwrap_or(photocraft_text::fonts::DEFAULT_FAMILY).to_string();
-    let font_pt = f("fontSize", 12.0);
+    // The caption size is held to 4..72 pt as the reference's field holds it (#13690), zero and negative sizes
+    // included; a fraction stays as typed.
+    let (pt_lo, pt_hi) = CONTACT_SHEET_FONT_PT.into_inner();
+    let font_pt = finite("fontSize", 12.0).clamp(pt_lo, pt_hi);
+    let font_style = match p.get("fontStyle") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(style)) => Some(style.clone()),
+        Some(_) => return Err(bad(cmd, "\"fontStyle\" must be a style name")),
+    };
     let flatten = p.get("flatten").and_then(Value::as_bool).unwrap_or(false);
     let mode = p.get("mode").and_then(Value::as_str).unwrap_or("rgb").to_string();
     let depth = crate::commands::int(p, "depth").unwrap_or(8);
@@ -784,7 +806,11 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
             if caption {
                 let size_pt = font_pt;
                 let baseline = y0 + box_h + caption_px * 0.72;
-                s.execute("type.create", json!({"x": x0 + cell_w / 2.0, "y": baseline, "text": label, "font": font, "size": size_pt, "align": "center", "color": [0.0, 0.0, 0.0], "name": label}))?;
+                let mut text = json!({"x": x0 + cell_w / 2.0, "y": baseline, "text": label, "font": font, "size": size_pt, "align": "center", "color": [0.0, 0.0, 0.0], "name": label});
+                if let Some(style) = &font_style {
+                    text["fontStyle"] = json!(style);
+                }
+                s.execute("type.create", text)?;
             }
         }
         if flatten {
@@ -815,7 +841,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.automate.contactSheetII",
             "Contact Sheet II…",
             &["File", "Automate"],
-            r##"{"input":folder|[paths],"units":"inches|cm|mm|pixels"="inches","width":8,"height":10,"resolution":ppi=300,"mode":"rgb|gray|cmyk|lab"="rgb","depth":8|16=8,"columns":5,"rows":6,"placeAcrossFirst":bool=true,"autoSpacing":bool=true,"horizontal":units?,"vertical":units?,"rotateForBestFit":bool=false,"caption":bool=true (file name as caption),"font":family?,"fontSize":pt=12,"flatten":bool=false,"includeSubfolders":bool=true (a folder input also takes its subfolders' images, depth first after its own),"groupByFolder":bool=false (with includeSubfolders: each folder starts a new sheet)} → {documents, pages, images}"##,
+            r##"{"input":folder|[paths],"units":"inches|cm|mm|pixels"="inches","width":8,"height":10,"resolution":ppi=300,"mode":"rgb|gray|cmyk|lab"="rgb","depth":8|16=8,"columns":5,"rows":6,"placeAcrossFirst":bool=true,"autoSpacing":bool=true,"horizontal":units?,"vertical":units?,"rotateForBestFit":bool=false,"caption":bool=true (file name as caption),"font":family?,"fontStyle":style? (the family's face for the captions; none: the style type.create starts with, the regular face unless Save Default Type Styles saved another),"fontSize":4..72 pt=12,"flatten":bool=false,"includeSubfolders":bool=true (a folder input also takes its subfolders' images, depth first after its own),"groupByFolder":bool=false (with includeSubfolders: each folder starts a new sheet)} → {documents, pages, images}"##,
             native,
             contact_sheet
         ),
@@ -882,3 +908,11 @@ mod contact_sheet_subfolders_tests;
 #[cfg(test)]
 #[path = "automate_cmds/contact_sheet_flatten_tests.rs"]
 mod contact_sheet_flatten_tests;
+
+#[cfg(test)]
+#[path = "automate_cmds/contact_sheet_ranges_tests.rs"]
+mod contact_sheet_ranges_tests;
+
+#[cfg(test)]
+#[path = "automate_cmds/contact_sheet_caption_font_tests.rs"]
+mod contact_sheet_caption_font_tests;

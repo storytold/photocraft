@@ -180,8 +180,8 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
             let smoothness = (f(p, "smoothness", 100.0) / 100.0).clamp(0.0, 1.0);
             // Smooth at 100 % Smoothness bakes the colour and opacity stops apart: the colours by
             // the method, the opacity by Smooth's measured transparency curve (#12010). Merged
-            // stops would take the nearest stop's alpha. The other methods and Smoothness values
-            // were not measured in the Gradient tool and keep the merged stops.
+            // stops would take the nearest stop's alpha. Other Smoothness values keep that path;
+            // the other methods use straight opacity between the merged stops until measured.
             let split = if m == photocraft_io::GradientMethod::Smooth && smoothness >= 1.0 { split_stops(s, p, fg)? } else { None };
             match split {
                 Some(split)
@@ -198,7 +198,12 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
                 None => {
                     let colors = stops.iter().map(|(t, c)| (*t, photocraft_color::Color::rgba(c[0], c[1], c[2], c[3]))).collect();
                     let mids = vec![0.5; stops.len() - 1];
-                    photocraft_io::bake_gradient(colors, &mids, smoothness, m)
+                    let baked = if m == photocraft_io::GradientMethod::Smooth {
+                        photocraft_io::bake_gradient(colors, &mids, smoothness, m)
+                    } else {
+                        photocraft_io::gradient_bake::bake_with_linear_alpha(colors, &mids, smoothness, m)
+                    };
+                    baked
                         .into_iter()
                         .map(|(t, c)| {
                             let rgb = c.to_rgb();

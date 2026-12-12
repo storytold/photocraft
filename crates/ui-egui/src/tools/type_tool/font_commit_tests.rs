@@ -203,6 +203,51 @@ fn caret_font_choices_style_only_subsequent_typing_including_ime() {
     }
 }
 
+#[test]
+fn a_caret_font_choice_preserves_inherited_metrics_outside_the_authored_range() {
+    for (size, shift) in [(1536.0, 12.0), (18.0, -5001.0)] {
+        let (mut h, id) = fixture(0, "AB");
+        super::commit(h.state_mut());
+        // Seed finite stored metrics a PSD can supply, without authoring them through a command.
+        h.state_mut()
+            .session
+            .edit("Imported type metrics", |doc, _| {
+                let LayerContent::Text(t) = &mut doc.layer_mut(id).unwrap().content else { panic!("text layer") };
+                t.runs = t.char_runs();
+                t.runs[0].style.size_pt = size;
+                t.runs[0].style.baseline_shift_pt = shift;
+                t.sync_summary();
+                Ok(())
+            })
+            .unwrap();
+        // Opening text with a stale rendered cache can already start the coalesced edit.
+        let before = layer(&h.state().session.active().unwrap().doc, id).clone();
+        let past = past_len(&h);
+        let ctx = h.ctx.clone();
+        super::edit_active(h.state_mut(), &ctx).unwrap();
+        select(&mut h, [1, 1]);
+        h.run();
+        let opened = layer(&h.state().session.active().unwrap().doc, id).clone();
+        let opened_past = past_len(&h);
+        choose(&mut h, FONTS[1], "enter");
+        assert_eq!(past_len(&h), opened_past);
+        assert_eq!(layer(&h.state().session.active().unwrap().doc, id), &opened);
+
+        surrender_focus(&mut h);
+        super::host::type_text(h.state_mut(), "X");
+        checkmark(&mut h);
+        let after = layer(&h.state().session.active().unwrap().doc, id).clone();
+        assert_eq!(after.text, "AXB");
+        assert_eq!(families(&saved(&h, id)), [FONTS[0], FONTS[1], FONTS[0]]);
+        assert!(after.char_runs().iter().all(|r| (r.style.size_pt, r.style.baseline_shift_pt) == (size, shift)));
+        assert_eq!(past_len(&h), past + 1);
+        assert!(h.state_mut().session.undo());
+        assert_eq!(layer(&h.state().session.active().unwrap().doc, id), &before);
+        assert!(h.state_mut().session.redo());
+        assert_eq!(layer(&h.state().session.active().unwrap().doc, id), &after);
+    }
+}
+
 /// A commit with a hover preview running ends the preview first, so it never spreads over the whole layer.
 #[test]
 fn global_commit_clears_hover_before_preview_can_expand_to_the_whole_layer() {
@@ -306,6 +351,26 @@ fn backspace_and_delete_preserve_pending_caret_font() {
     super::host::type_text(h.state_mut(), "Z");
     h.run();
     assert_eq!(families(&saved(&h, id)), [FONTS[0], FONTS[1], FONTS[0], FONTS[0], FONTS[0]]);
+}
+
+#[test]
+fn backspace_keeps_the_chosen_font_and_inherits_metrics_from_the_new_neighbor() {
+    let (mut h, id) = fixture(0, "ABC");
+    h.state_mut().run("type.setStyle", json!({"layer": id.0, "range": [1, 2], "size": 48, "baselineShift": 9})).unwrap();
+    select(&mut h, [2, 2]);
+    h.run();
+    choose(&mut h, FONTS[1], "enter");
+    surrender_focus(&mut h);
+    key(h.state_mut(), Key::Backspace);
+    h.run();
+    let (shown, _) = super::options_bar::styles_at(h.state()).unwrap();
+    assert_eq!((shown.size_pt, shown.baseline_shift_pt), (18.0, 0.0));
+    super::host::type_text(h.state_mut(), "X");
+    checkmark(&mut h);
+    let t = layer(&h.state().session.active().unwrap().doc, id);
+    assert_eq!(t.text, "AXC");
+    assert_eq!(families(&saved(&h, id)), [FONTS[0], FONTS[1], FONTS[0]]);
+    assert!(t.char_runs().iter().all(|r| (r.style.size_pt, r.style.baseline_shift_pt) == (18.0, 0.0)));
 }
 
 #[test]

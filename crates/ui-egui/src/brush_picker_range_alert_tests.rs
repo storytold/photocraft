@@ -94,3 +94,43 @@ fn a_value_in_range_and_a_slider_press_open_no_alert() {
     assert!(size_and_hardness(&h).1 > 0.5, "the press moved Hardness");
     assert_eq!(alerts(&h), 0, "nothing was typed out of range");
 }
+
+/// Presses the primary button at `at` and lets it go.
+fn press_at(h: &mut Harness<'static, Box<PhotocraftApp>>, at: egui::Pos2) {
+    h.event(Event::PointerMoved(at));
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(3);
+}
+
+/// #13064: Size typed out of range, then a press outside closes the picker before the field loses focus. The close
+/// commits the value with its one alert; nothing is left pending, so reopening and tabbing out of Size alerts no more.
+#[test]
+fn a_value_left_typed_when_the_picker_closes_raises_no_alert_after_reopening() {
+    let mut h = harness();
+    h.get_all_by_role(egui::accesskit::Role::SpinButton).next().expect("the Size field").click();
+    h.run_steps(1);
+    h.key_press_modifiers(Modifiers::COMMAND, egui::Key::A);
+    h.event(Event::Text("9999".into()));
+    h.run_steps(1);
+    let canvas = h.state().last_canvas_rect;
+    press_at(&mut h, canvas.left_top() + vec2(4.0, 4.0));
+    assert!(h.state().ui.brush_picker.is_none(), "the press outside closed the picker");
+    assert_eq!(size_and_hardness(&h), (5000.0, 0.5), "the close commits the closest value");
+    assert_eq!(alerts(&h), 1, "one range alert for the typed value");
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    let kept = size_and_hardness(&h);
+
+    let c = canvas.center();
+    crate::brush_picker::open(h.state_mut(), [c.x, c.y]);
+    h.run_steps(3);
+    h.get_all_by_role(egui::accesskit::Role::SpinButton).next().expect("the Size field").click();
+    h.run_steps(1);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    assert_eq!(alerts(&h), 0, "tabbing out of an untouched Size raises no alert");
+    assert_eq!(size_and_hardness(&h), kept, "the size is unchanged");
+}

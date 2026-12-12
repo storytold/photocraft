@@ -42,7 +42,8 @@ fn a_new_layer_goes_inside_an_open_active_group_and_above_a_closed_one() {
     let (mut s, a, b) = session();
     select(&mut s, a);
     let g = id(s.execute("layer.groupLayers", json!({})).unwrap());
-    // A group made from layers starts closed: the new layer goes above it.
+    // Closed, the group keeps the new layer out, so it goes above it.
+    set_expanded(&mut s, g, false);
     let above = id(s.execute("layer.new.layer", json!({})).unwrap());
     assert_eq!(top(&s)[1..], [g, above, b]);
     assert_eq!(children(&s, g), vec![a]);
@@ -71,13 +72,13 @@ fn a_new_layer_goes_inside_an_open_active_group_and_above_a_closed_one() {
 }
 
 #[test]
-fn artboards_and_locked_groups_take_new_layers() {
+fn artboards_keep_shared_auto_placement_and_locked_groups_take_new_layers() {
     let (mut s, _, b) = session();
     let board = id(s.execute("layer.new.artboard", json!({"rect": [0, 0, 16, 16]})).unwrap());
     set_expanded(&mut s, board, false);
     select(&mut s, board);
-    let l = id(s.execute("layer.new.layer", json!({})).unwrap());
-    assert_eq!(doc(&s).artboard_of(l), Some(board), "an artboard takes the layer even when closed");
+    let l = id(s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap());
+    assert_eq!(doc(&s).artboard_of(l), Some(board), "shared Auto callers still enter a closed artboard");
     // Photoshop puts a new layer inside an open group locked with Lock All too; the layer is
     // locked through the group.
     select(&mut s, b);

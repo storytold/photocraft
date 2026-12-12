@@ -168,10 +168,23 @@ struct Case {
     after: fn(&mut H),
 }
 
+fn run_footer_cases(cases: &[Case]) {
+    for c in cases {
+        let mut h = harness((c.doc)());
+        (c.before)(&mut h);
+        let label = c.button.replace("Alt", &crate::shortcuts::pretty("Alt"));
+        let at = h.get_by_label(&label).rect().center();
+        click(&mut h, at, c.mods);
+        h.run_steps(2);
+        eprintln!("{}", c.case);
+        (c.after)(&mut h);
+    }
+}
+
 #[test]
-fn footer_buttons_run_photocraft_commands() {
+fn new_group_footer_button_runs_photocraft_commands() {
     let none: fn(&mut H) = |_| {};
-    let cases = [
+    run_footer_cases(&[
         Case { case: "New Group, two selected", doc: || two(true), before: none, button: "Create a new group", mods: Modifiers::NONE, after: grouped },
         Case { case: "Shift New Group, two selected", doc: || two(true), before: none, button: "Create a new group", mods: Modifiers::SHIFT, after: grouped },
         Case {
@@ -272,6 +285,13 @@ fn footer_buttons_run_photocraft_commands() {
             mods: Modifiers::COMMAND,
             after: |h| empty_group(h, ["A", "*", "B"]),
         },
+    ]);
+}
+
+#[test]
+fn new_layer_footer_button_runs_photocraft_commands() {
+    let none: fn(&mut H) = |_| {};
+    run_footer_cases(&[
         Case {
             case: "New Layer: above the active layer",
             doc: || two(false),
@@ -294,6 +314,12 @@ fn footer_buttons_run_photocraft_commands() {
                 assert_eq!((names.len(), names[1].as_str(), names[3].as_str()), (4, "A", "B"));
             },
         },
+    ]);
+}
+
+#[test]
+fn delete_footer_button_runs_photocraft_commands() {
+    run_footer_cases(&[
         Case {
             case: "Delete with the layer mask targeted",
             doc: || masked(true),
@@ -343,6 +369,13 @@ fn footer_buttons_run_photocraft_commands() {
                 assert!(layer(h, "Masked").is_none());
             },
         },
+    ]);
+}
+
+#[test]
+fn add_mask_footer_button_runs_photocraft_commands() {
+    let none: fn(&mut H) = |_| {};
+    run_footer_cases(&[
         Case {
             case: "Add a mask targets it, so the next Delete keeps the layer",
             doc: || two(false),
@@ -379,17 +412,7 @@ fn footer_buttons_run_photocraft_commands() {
                 assert_eq!(h.state().ui.selected_path.as_deref(), Some("layer"), "the mask's path becomes the active path");
             },
         },
-    ];
-    for c in cases {
-        let mut h = harness((c.doc)());
-        (c.before)(&mut h);
-        let label = c.button.replace("Alt", &crate::shortcuts::pretty("Alt"));
-        let at = h.get_by_label(&label).rect().center();
-        click(&mut h, at, c.mods);
-        h.run_steps(2);
-        eprintln!("{}", c.case);
-        (c.after)(&mut h);
-    }
+    ]);
 }
 
 /// The prompt a drop on the trash opened: the layer mask's apply-or-delete question, or with `vector` the vector

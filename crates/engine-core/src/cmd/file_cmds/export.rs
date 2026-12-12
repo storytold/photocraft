@@ -47,6 +47,15 @@ pub struct LayerExportReport {
     pub skipped: Vec<SkippedExportLayer>,
 }
 
+/// A batch exporter's `format` as the extension of every file it writes: leading dots dropped,
+/// lower case, and only ASCII letters and digits, so it stays inside the one filename component
+/// handed to `write` (a separator or `..` would place files outside the chosen folder). `None`
+/// when it is not a bare name.
+pub(crate) fn bare_format(raw: &str) -> Option<String> {
+    let name = raw.trim_start_matches('.').to_ascii_lowercase();
+    (!name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric())).then_some(name)
+}
+
 /// The same export as [`export_layers_with`], with an explanation for every omitted layer.
 /// Groups are walked, as the reference walks them (#13957): a group gets no file, every layer in
 /// it does, named `<prefix>_<group index>s_<index in group>_<name>` (one `<index>s_` per level,
@@ -57,11 +66,9 @@ pub struct LayerExportReport {
 /// successful skips.
 pub fn export_layers_report_with(s: &Session, p: &Value, mut write: impl FnMut(&str, &[u8]) -> Result<()>) -> Result<LayerExportReport> {
     let cmd = "file.export.layersToFiles";
-    let format = p.get("format").and_then(Value::as_str).unwrap_or("png").trim_start_matches('.').to_ascii_lowercase();
-    // The format becomes the file extension inside one filename component handed to `write`.
-    if format.is_empty() || !format.chars().all(|c| c.is_ascii_alphanumeric()) {
+    let Some(format) = bare_format(p.get("format").and_then(Value::as_str).unwrap_or("png")) else {
         return Err(EngineError::BadParams { cmd: cmd.into(), msg: "`format` must be a file extension such as png".into() });
-    }
+    };
     let trim = p.get("trim").and_then(Value::as_bool).unwrap_or(false);
     let visible_only = p.get("visibleOnly").and_then(Value::as_bool).unwrap_or(true);
     // Callers outside `Session::execute` (headless workspace exports) carry the session's gate
@@ -137,7 +144,25 @@ pub fn export_layers_report_with(s: &Session, p: &Value, mut write: impl FnMut(&
         }
 
         let name = file_name(l, &number);
-        let save = include_icc(&mut one, &format, icc, save);
+        let mut save = include_icc(&mut one, &format, icc, save);
+        // TIFF, BMP and Targa files are flattened on white, as the reference writes them (#13967):
+        // a white fill under the layer, and a TIFF without a transparency channel. PNG and PSD
+        // keep transparency; other modes and 32-bit documents keep today's output (not measured), and
+        // so do 16-bit BMP and Targa files (a 16-bit TIFF is measured).
+        let depth = one.depth;
+        let flattens = match format.as_str() {
+            // ZIP- (and JPEG-) compressed TIFF files are not measured and keep today's output.
+            "tif" | "tiff" => {
+                depth != photocraft_color::SampleType::F32
+                    && matches!(save.tiff_compression, None | Some(photocraft_codecs::TiffCompression::None | photocraft_codecs::TiffCompression::Lzw))
+            }
+            "bmp" | "tga" | "targa" => depth == photocraft_color::SampleType::U8,
+            _ => false,
+        };
+        if flattens && one.mode == ColorMode::Rgb {
+            one.layers.insert(0, Layer::new("Background", LayerContent::Fill(photocraft_doc::Fill::Solid(photocraft_color::Color::WHITE))));
+            save.tiff_transparency = Some(false);
+        }
         let (bytes, _warnings) = encode(&one, &name, save)?;
         write(&name, &bytes)?;
         report.files.push(name);
@@ -568,3 +593,7 @@ mod export_clut_stack_tests;
 #[cfg(test)]
 #[path = "layers_to_files_groups_tests.rs"]
 mod layers_to_files_groups_tests;
+
+#[cfg(test)]
+#[path = "layers_to_files_flatten_tests.rs"]
+mod layers_to_files_flatten_tests;
