@@ -178,7 +178,9 @@ pub(crate) fn enabled(app: &PhotocraftApp, item: Item) -> bool {
         return false;
     }
     // The Classic gradient's Indexed Color list keeps only Threshold (Normal) and Dissolve (#17537): the blend keys skip the rest.
+    // Gradient mode keeps its keys.
     if app.ui.tool == Tool::Gradient
+        && app.ui.tool_options.gradient_classic
         && let Item::Blend(mode) = item
         && !matches!(mode, BlendMode::Normal | BlendMode::Dissolve)
         && app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Indexed)

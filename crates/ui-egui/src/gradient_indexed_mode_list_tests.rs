@@ -61,3 +61,14 @@ fn blend_shortcut_skips_greyed_modes_in_indexed_color() {
         assert_eq!(app.ui.tool_options.gradient_blend_mode, expected, "indexed: {indexed}");
     }
 }
+
+/// The limit is the Classic gradient's: in Gradient mode the shortcut still selects Multiply in Indexed Color.
+#[test]
+fn blend_shortcut_in_gradient_mode_keeps_every_mode_in_indexed_color() {
+    use craft::ui::patterns::blend_keys::BlendShortcut;
+    use craft::ui::runtime::commands::CommandRef;
+    let mut app = app(true);
+    app.ui.tool_options.gradient_classic = false;
+    crate::input::blend_keys::fired(&mut app, &crate::input::blend_keys::test_fired(CommandRef::from(BlendShortcut::Multiply)));
+    assert_eq!(app.ui.tool_options.gradient_blend_mode, BlendMode::Multiply);
+}
