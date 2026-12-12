@@ -5,9 +5,10 @@
 //! commands after the host ran, once each, so a second pass in a frame (which gets no new pointer input) edits nothing.
 
 use craft::behavior::kurbo::Point;
-use craft::behavior::{CancelReason, CountMark, Cursor, CursorBadge, CursorIcon, EditEvent, Input, Metrics, Mixed, PaintedCursor};
+use craft::behavior::{CancelReason, CountMark, Cursor, CursorBadge, CursorIcon, EditEvent, Input, Metrics, Mixed, PaintedCursor, PointerButton};
 use craft::color_ui::ui::{ColorSamplerMarks, ColorSamplerPass, ColorSamplerTool, ColorSamplers, SamplerEvent};
 use craft::draw::ui::{RulerLine, RulerTool};
+use craft::keymap::Mods;
 use craft::ui::canvas::{CanvasTool, NoTool, ToolAction, ToolClaims, ToolContext, ToolHostResponse, ToolKey, ToolPath, ToolPointer, canvas_space};
 use craft::ui::contract::{Access, Common, Component, Cx, MeasureCx, PaintUi, Props as _, Role, Show as _};
 use craft::ui::fonts::FontRef;
@@ -160,7 +161,7 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut AnalysisTools, h
             Some((built, size)) => {
                 *samplers = built;
                 let samplers: &'a ColorSamplers = samplers;
-                Box::new(sampler.pass(samplers, size))
+                Box::new(SamplerTool { inner: sampler.pass(samplers, size) })
             }
             None => Box::new(NoTool),
         },
@@ -170,6 +171,76 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut AnalysisTools, h
             let deletable = scope.with_app(|app| super::note_alerts::deletable(app));
             Box::new(NotePass { scope, state: note, deletable })
         }
+    }
+}
+
+/// The Color Sampler tool with ⌘ (Ctrl off the Mac) as the reference application has it (#11731): a plain ⌘ press on
+/// a point carries the point as a plain press does, and off a point the press, the hover and the cursor are the
+/// temporary Move tool's (the layer moves). ⌘ with Alt or Shift is not measured and stays the Move tool's, as the
+/// Eyedropper's ⌘ press does (#11749).
+struct SamplerTool<'a> {
+    inner: ColorSamplerPass<'a>,
+}
+
+impl SamplerTool<'_> {
+    /// Whether `mods` is the plain ⌘ that carries a point it lands on.
+    fn command(mods: Mods) -> bool {
+        mods == Mods::CMD
+    }
+
+    /// The point under the pointer of `cx`, within the tool's reach.
+    fn point_under(&self, cx: &ToolContext<'_>) -> Option<usize> {
+        let pointer = cx.pointer.as_ref()?;
+        self.inner.hit(cx, pointer.pos)
+    }
+}
+
+impl CanvasTool for SamplerTool<'_> {
+    fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
+        // Off a point a ⌘ press is the Move stand-in's.
+        if Self::command(pointer.mods) && self.inner.hit(cx, pointer.pos).is_none() {
+            return ToolAction::Ignored;
+        }
+        self.inner.press(pointer, cx)
+    }
+
+    fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        self.inner.drag(pointer, cx);
+    }
+
+    fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        self.inner.release(pointer, cx);
+    }
+
+    fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
+        self.inner.cancel(reason, cx);
+    }
+
+    fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
+        self.inner.paint(draw, cx);
+    }
+
+    fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
+        self.inner.cursor(cx)
+    }
+
+    /// ⌘ is the Move stand-in's but for a plain ⌘ press, which carries a point it lands on and hands any other to the
+    /// stand-in (`Ignored`).
+    fn takes(&self, button: PointerButton, mods: Mods) -> bool {
+        button == PointerButton::Primary && (!mods.cmd || Self::command(mods))
+    }
+
+    /// Off a point a plain ⌘ press is the Move stand-in's, so hover and cursor are too.
+    fn lends(&self, cx: &ToolContext<'_>) -> bool {
+        Self::command(cx.mods) && self.point_under(cx).is_none()
+    }
+
+    fn autoscrolls(&self) -> bool {
+        self.inner.autoscrolls()
+    }
+
+    fn command_form(&self) -> ToolPath {
+        self.inner.command_form()
     }
 }
 
