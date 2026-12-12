@@ -22,8 +22,16 @@ fn text_of(app: &PhotocraftApp, id: LayerId) -> &photocraft_doc::TextLayer {
 
 fn begin_edit(app: &mut PhotocraftApp, id: LayerId) {
     app.ui.tool = crate::state::Tool::Type;
-    app.ui.text_edit =
-        Some(crate::state::TextEdit { layer: id.0, document: None, caret: 0, anchor: 0, session: "styled-clip-test".into(), created: false, mask: false });
+    app.ui.text_edit = Some(crate::state::TextEdit {
+        layer: id.0,
+        document: None,
+        caret: 0,
+        anchor: 0,
+        session: "styled-clip-test".into(),
+        created: false,
+        mask: false,
+        mask_start_mode: None,
+    });
 }
 
 fn undo_label(app: &PhotocraftApp) -> Option<String> {

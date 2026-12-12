@@ -12,7 +12,7 @@ use photocraft_text::TextLayout;
 use serde_json::json;
 
 use crate::PhotocraftApp;
-use crate::state::TextEdit;
+use crate::state::{MaskSelectionMode, TextEdit};
 
 pub(crate) mod character_menu_ui;
 mod controls;
@@ -143,6 +143,9 @@ mod tests;
 mod mask_replace_selection_tests;
 
 #[cfg(test)]
+mod mask_start_modifiers_tests;
+
+#[cfg(test)]
 mod commit_tests;
 #[cfg(test)]
 mod locked_layer_alert_tests;
@@ -188,7 +191,8 @@ pub(crate) fn select_find_match(app: &mut PhotocraftApp, id: LayerId, range: std
     let vertical = text.orientation == photocraft_doc::text::Orientation::Vertical;
     let previous_tool = app.ui.tool;
     let session = session_key(app);
-    app.ui.text_edit = Some(TextEdit { layer: id.0, document: Some(document.0), caret, anchor, session: session.clone(), created: false, mask: false });
+    app.ui.text_edit =
+        Some(TextEdit { layer: id.0, document: Some(document.0), caret, anchor, session: session.clone(), created: false, mask: false, mask_start_mode: None });
     app.ui.text_edit_return_tool = (!previous_tool.is_type()).then_some(previous_tool);
     app.ui.type_insertion_style = None;
     app.ui.tool = if vertical { crate::state::Tool::VerticalType } else { crate::state::Tool::Type };
