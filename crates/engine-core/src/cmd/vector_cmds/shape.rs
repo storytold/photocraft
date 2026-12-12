@@ -718,7 +718,7 @@ fn edit_history_name(s: &Session, id: LayerId, p: &Value) -> &'static str {
         _ => None,
     });
     let Some(o) = p.as_object() else { return EDIT };
-    let mut changed = o.keys().map(String::as_str).filter(|k| !matches!(*k, "layer" | "coalesce") && !k.starts_with("__"));
+    let mut changed = o.keys().map(String::as_str).filter(|k| !matches!(*k, "layer" | "coalesce" | "stepName") && !k.starts_with("__"));
     let line = matches!(live, Some(LiveShape::Line { .. } | LiveShape::ArrowLine { .. }));
     match (changed.next(), changed.next()) {
         (Some("arrowStart"), None) if line => "Change Arrowhead Start",
@@ -739,7 +739,12 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
     let fg = s.tools.foreground;
     let fgc = Color::rgba(fg[0], fg[1], fg[2], fg[3]);
     let name = p.get("name").and_then(Value::as_str).map(str::to_string);
-    let label = edit_history_name(s, id, p);
+    let label = match p.get("stepName") {
+        None | Some(Value::Null) => edit_history_name(s, id, p),
+        // Path Selection's drag of the whole shape (#13290).
+        Some(v) if v.as_str() == Some(super::paths::DRAG_PATHS) => super::paths::DRAG_PATHS,
+        Some(_) => return Err(bad(CMD, "`stepName` must be \"Drag Paths\"")),
+    };
     with_shape(s, id, label, |sh, layer| {
         if let Some(v) = p.get("path") {
             sh.path = parse_path(v).map_err(|e| bad(CMD, e))?;

@@ -236,3 +236,17 @@ fn invalid_explicit_type_targets_leave_the_whole_batch_unchanged() {
         assert_styles(&text(&s, ids[0]), &before);
     }
 }
+
+/// Shown sizes on a layer scaled unevenly (#5858) are at its vertical scale: 100% wide and 50% high,
+/// a typed 30 pt or a 10 pt step is 60 or 20 pt in the layer's own space; 50% wide and 100% high, as typed.
+#[test]
+fn shown_type_metrics_on_an_unevenly_scaled_layer_use_its_vertical_scale() {
+    let (mut s, ids, _) = fixture();
+    for (m, own) in [([1.0, 0.0, 0.0, 0.5], 2.0), ([0.5, 0.0, 0.0, 1.0], 1.0)] {
+        s.execute("type.edit", json!({"layer": ids[0].0, "transform": [m[0], m[1], m[2], m[3], 20, 80]})).unwrap();
+        s.execute("type.setStyle", json!({"layer": ids[0].0, "metricsAsShown": true, "size": 30, "leading": 40})).unwrap();
+        assert!(text(&s, ids[0]).runs.iter().all(|r| r.style.size_pt == 30.0 * own && r.style.leading_pt == Some(40.0 * own)), "{m:?}");
+        s.execute("type.increaseSizeMore", json!({"layer": ids[0].0})).unwrap();
+        assert!(text(&s, ids[0]).runs.iter().all(|r| r.style.size_pt == 40.0 * own), "{m:?}");
+    }
+}

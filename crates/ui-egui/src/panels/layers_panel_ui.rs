@@ -372,6 +372,12 @@ pub(crate) fn preview_reorder(app: &mut PhotocraftApp, payload: &serde_json::Val
     });
 }
 
+/// What the canvas shows of the reorder preview, for its version (`region_versions::canvas`): its key changes with the
+/// drop target, which can change while the hovered layer stays the same (above or below one row).
+pub(crate) fn reorder_canvas_key(app: &PhotocraftApp) -> Option<u64> {
+    app.reorder_preview.as_ref().map(|cache| cache.key)
+}
+
 /// The cached reorder preview and its compositor cache key for document `index`, if it was built for that document's current revision.
 pub(crate) fn display_reorder(app: &PhotocraftApp, index: usize) -> Option<(std::sync::Arc<Document>, u64)> {
     if !app.ui.layers_settings.options.preview_on_canvas_when_reordering {
@@ -381,6 +387,10 @@ pub(crate) fn display_reorder(app: &PhotocraftApp, index: usize) -> Option<(std:
     let cached = app.reorder_preview.as_ref()?;
     (cached.source == st.doc.id && cached.revision == st.revision).then(|| (cached.document.clone(), cached.key))
 }
+
+#[cfg(test)]
+#[path = "layers_reorder_canvas_key_tests.rs"]
+mod layers_reorder_canvas_key_tests;
 
 #[cfg(test)]
 #[path = "layers_menu_duplicate_tests.rs"]

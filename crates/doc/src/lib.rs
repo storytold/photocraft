@@ -565,6 +565,15 @@ impl TextLayer {
         }
         runs.into_iter().map(|(len, style)| text::ParagraphRun { len, style }).collect()
     }
+    /// The factor between the layer's own points and the size, leading and steps the Type
+    /// controls show: the length of the transform's vertical axis, as the reference application
+    /// reads a layer scaled 100% wide and 65% high at 65% of its size (#5858). Rotation leaves it
+    /// at 1; a degenerate transform reads 1.
+    pub fn shown_scale(&self) -> f32 {
+        let [_, _, c, d, _, _] = self.transform.m;
+        let k = c.hypot(d) as f32;
+        if k.is_finite() && k > 1e-3 { k } else { 1.0 }
+    }
     /// Copies the first run's family, size and colour into the summary fields.
     pub fn sync_summary(&mut self) {
         if let Some(r) = self.runs.first() {

@@ -293,6 +293,115 @@ fn vector_stroke_stays_above_interior_effects_and_below_the_stroke_effect() {
     assert!(close4(px(&d, 20, 20), [0.0, 0.0, 1.0, 1.0]), "overlay on the fill: {:?}", px(&d, 20, 20));
 }
 
+/// A Multiply shape layer with a drop shadow merges into the backdrop before its interior
+/// effects. Its vector stroke is still the layer's own pixels, so it multiplies too: a white
+/// stroke leaves a mid-grey backdrop grey, at full and reduced Fill (#21901).
+#[test]
+fn a_premerged_layers_vector_stroke_takes_the_layer_blend_mode() {
+    let grey = [0.5, 0.5, 0.5, 1.0];
+    let mut d = Document::with_background("t", Size::new(40, 40), ColorMode::Rgb, SampleType::U8, Color::rgb(0.5, 0.5, 0.5));
+    let vs = ShapeStroke { width: 4.0, align: StrokeAlign::Inside, paint: Fill::Solid(Color::WHITE), ..ShapeStroke::default() };
+    let mut l = shape(10.0, 30.0, Fill::Solid(Color::WHITE), Some(vs));
+    l.blend = BlendMode::Multiply;
+    l.effects.items = vec![Effect::DropShadow(Shadow {
+        common: FxCommon::new(BlendMode::Multiply, 0.75),
+        color: Color::BLACK,
+        angle: 90.0,
+        distance: 3.0,
+        size: 0.0,
+        use_global_light: false,
+        spread: 0.0,
+        contour: Contour::Linear,
+        anti_alias: false,
+        noise: 0.0,
+        knocks_out: true,
+    })];
+    d.layers.push(l);
+    assert!(effects::premerges_layer(&d.layers[1]));
+    for fill in [1.0, 0.5] {
+        d.layers[1].fill_opacity = fill;
+        assert!(close4(px(&d, 20, 20), grey), "Fill {fill}: white fill multiplies to the backdrop: {:?}", px(&d, 20, 20));
+        assert!(close4(px(&d, 12, 20), grey), "Fill {fill}: white stroke multiplies to the backdrop: {:?}", px(&d, 12, 20));
+    }
+}
+
+/// The premerged layer's vector stroke covers an opaque colour overlay (it sits above the
+/// interior effects) and blends against the backdrop, not the overlay; the Stroke effect stays
+/// on top, and the layer Opacity and mask apply once (#21901).
+#[test]
+fn a_premerged_layers_vector_stroke_covers_interior_effects_in_the_layer_mode() {
+    let mut d = Document::with_background("t", Size::new(40, 40), ColorMode::Rgb, SampleType::U8, Color::rgb(0.5, 0.5, 0.5));
+    let vs = ShapeStroke { width: 4.0, align: StrokeAlign::Inside, paint: Fill::Solid(Color::rgb(0.5, 1.0, 1.0)), ..ShapeStroke::default() };
+    let mut l = shape(10.0, 30.0, Fill::Solid(Color::WHITE), Some(vs));
+    l.blend = BlendMode::Multiply;
+    l.effects.items = vec![
+        Effect::ColorOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), color: Color::rgb(0.0, 0.0, 1.0) },
+        stroke(1.0, StrokePosition::Inside, FxPaint::Color(Color::rgb(1.0, 1.0, 0.0))),
+    ];
+    d.layers.push(l);
+    assert!(close4(px(&d, 10, 20), [1.0, 1.0, 0.0, 1.0]), "stroke effect on top: {:?}", px(&d, 10, 20));
+    assert!(close4(px(&d, 20, 20), [0.0, 0.0, 1.0, 1.0]), "overlay on the fill: {:?}", px(&d, 20, 20));
+    // (0.5, 1, 1) multiplied onto grey: (0.25, 0.5, 0.5), with no trace of the blue overlay.
+    assert!(close4(px(&d, 12, 20), [0.25, 0.5, 0.5, 1.0]), "vector stroke multiplied onto the backdrop: {:?}", px(&d, 12, 20));
+
+    // Opacity 50 % and a 50 % mask: a quarter of the way from the backdrop to the stroke.
+    d.layers[1].opacity = 0.5;
+    let mut m = LayerMask::reveal_all();
+    m.surface = photocraft_raster::Surface::with_default(PixelFormat::GRAY8, &[0.5]);
+    d.layers[1].mask = Some(m);
+    let p = px(&d, 12, 20);
+    assert!(close4(p, [0.4375, 0.5, 0.5, 1.0]), "mask and opacity once: {p:?}");
+}
+
+#[test]
+fn interior_effects_cover_the_stroke_of_a_shape_without_a_fill() {
+    // #16271: a stroke-only ring with a Gradient Overlay shows the gradient, not the stroke colour.
+    let mut d = doc(40, 40);
+    let vs = ShapeStroke { width: 6.0, align: StrokeAlign::Inside, paint: Fill::Solid(Color::rgb(0.0, 1.0, 0.0)), ..ShapeStroke::default() };
+    let mut l = shape(10.0, 30.0, Fill::Solid(Color::rgb(1.0, 0.0, 0.0)), Some(vs));
+    if let LayerContent::Shape(sh) = &mut l.content {
+        sh.fill = None;
+        sh.cache = Some(photocraft_vector::render_shape(sh, PixelFormat::RGBA8, Rect::new(0, 0, 40, 40)));
+    }
+    let gradient = Gradient { stops: vec![(0.0, Color::rgb(0.0, 0.0, 1.0)), (1.0, Color::rgb(1.0, 0.0, 1.0))], ..Gradient::default() };
+    l.effects.items = vec![Effect::GradientOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), gradient, dither: false, interpolation: None }];
+    d.layers.push(l);
+    let (top, bottom) = (px(&d, 20, 12), px(&d, 20, 27));
+    assert!(top[1] < E && bottom[1] < E, "the overlay hides the green stroke: {top:?} {bottom:?}");
+    assert!((top[0] - bottom[0]).abs() > 0.5, "the ring carries the gradient: {top:?} {bottom:?}");
+    assert!(close4(px(&d, 20, 20), [1.0, 1.0, 1.0, 1.0]), "the hollow middle shows the background: {:?}", px(&d, 20, 20));
+}
+
+#[test]
+fn grouped_interior_fill_keeps_the_stroke_of_a_shape_without_a_fill() {
+    // Blend Interior Effects as Group at Fill 0 scales the interior group away, not the vector stroke.
+    let mut d = doc(40, 40);
+    let vs = ShapeStroke { width: 6.0, align: StrokeAlign::Inside, paint: Fill::Solid(Color::rgb(0.0, 1.0, 0.0)), ..ShapeStroke::default() };
+    let mut l = shape(10.0, 30.0, Fill::Solid(Color::rgb(1.0, 0.0, 0.0)), Some(vs));
+    if let LayerContent::Shape(sh) = &mut l.content {
+        sh.fill = None;
+        sh.cache = Some(photocraft_vector::render_shape(sh, PixelFormat::RGBA8, Rect::new(0, 0, 40, 40)));
+    }
+    l.fill_opacity = 0.0;
+    l.advanced.blend_interior = true;
+    l.effects.items = vec![Effect::DropShadow(Shadow {
+        common: FxCommon::new(BlendMode::Normal, 1.0),
+        color: Color::rgb(0.0, 0.0, 1.0),
+        angle: 180.0,
+        distance: 6.0,
+        size: 0.0,
+        use_global_light: false,
+        spread: 0.0,
+        contour: Contour::Linear,
+        anti_alias: false,
+        noise: 0.0,
+        knocks_out: true,
+    })];
+    d.layers.push(l);
+    let ring = px(&d, 20, 12);
+    assert!(close4(ring, [0.0, 1.0, 0.0, 1.0]), "the green stroke stays: {ring:?}");
+}
+
 #[test]
 fn a_stroked_shapes_mask_applies_to_fill_and_stroke_together() {
     let mut d = Document::new("t", Size::new(40, 40), ColorMode::Rgb, SampleType::U8);
