@@ -862,8 +862,7 @@ fn relink_to_file_picks_a_file_for_every_instance() {
     assert!(app.ui.status_error);
     assert_eq!(ids.map(|id| smart_source(&app, id)), before);
     // A file picked on disk links both instances to its path.
-    let dir = std::env::temp_dir().join(format!("pcraft-relink-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = tempfile::Builder::new().prefix("pcraft-relink-").tempdir().unwrap().keep();
     let path = dir.join("art.png");
     std::fs::write(&path, &png).unwrap();
     let path = path.to_string_lossy().into_owned();
@@ -1504,10 +1503,10 @@ fn save_a_copy_appends_copy_unless_the_preference_says_not_to() {
 }
 
 #[test]
-fn import_variable_data_sets_menu_asks_for_a_csv_and_imports_it() {
+fn parameterized_import_without_a_path_keeps_the_scripted_csv_picker() {
     let (mut app, files, _) = app();
     let ctx = egui::Context::default();
-    assert_eq!(crate::menus::invoke(&mut app, &ctx, "file.import.variableDataSets", json!({})).unwrap(), json!({"fileDialog": "open"}));
+    assert_eq!(crate::menus::invoke(&mut app, &ctx, "file.import.variableDataSets", json!({"delimiter": ","})).unwrap(), json!({"fileDialog": "open"}));
     let asked = last_request(&files);
     assert_eq!((asked.kind, asked.filters), (PickKind::Open, vec![FileFilter::new("Supported Files", &["csv", "txt"])]));
     answer(&files, Picked::Contents(vec![("sets.csv".into(), b"headline\nHello\nWorld\n".to_vec())]));
