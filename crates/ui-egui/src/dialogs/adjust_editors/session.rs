@@ -146,6 +146,43 @@ pub fn layer_reset(app: &mut PhotocraftApp, id: LayerId, adj: &Adjustment) -> Va
     params
 }
 
+/// The keys of `values` that differ from the layer's `committed` settings. A Properties commit sends only
+/// these: the engine merges them over the layer's current adjustment, so a curve the user did not touch (a
+/// file's 17 to 19 points, or fractional coordinates) is never sent back through the command's own limits
+/// and rounding, which would refuse or truncate it.
+fn changed_keys(committed: &Value, values: &Value) -> Value {
+    match (committed.as_object(), values.as_object()) {
+        (Some(old), Some(new)) => {
+            Value::Object(new.iter().filter(|(key, value)| old.get(key.as_str()) != Some(*value)).map(|(key, value)| (key.clone(), value.clone())).collect())
+        }
+        _ => values.clone(),
+    }
+}
+
+/// The `layer.setAdjustment` settings of a Properties commit: only the keys `value` changed against the
+/// layer's `committed` value (see [`changed_keys`]), or None when the change leaves no key to send.
+pub(super) fn commit_params(committed: &AdjustValue, value: &AdjustValue, vcx: &ValueCx) -> Option<Value> {
+    let curves = matches!(value, AdjustValue::Curves { .. });
+    let whole = values::to_params(value, vcx, true);
+    let mut params = changed_keys(&values::to_params(committed, vcx, true), &whole);
+    // A point curve's params leave `pencil` out, and the engine then keeps the layer's own mode: say it, so Edit
+    // points from the pencil turns the layer back to point curves. Asked of the whole value: the changed keys
+    // leave out an unchanged pencil map too.
+    if curves && whole.get("pencil").is_none() {
+        params["pencil"] = json!(false);
+    }
+    // A change below what the params write leaves no key, and a `layer.setAdjustment` without keys resets the layer.
+    if adjust_params::user_keys(&params).is_empty() {
+        return None;
+    }
+    // The edited curve is the layer's own (a file's 17 to 19 points, an eyedropper's anchor at hundredths of a
+    // level) with the points this editor adds held to 16: the command keeps it rather than refusing it.
+    if curves {
+        params[adjust_params::SERIALIZED_CURVES] = json!(true);
+    }
+    Some(params)
+}
+
 /// The Properties-panel editor of an adjustment layer: previews live (`app.live_adjust`) while a
 /// control moves and commits one `layer.setAdjustment` per gesture.
 ///
@@ -298,14 +335,10 @@ fn commit(
     vcx: &ValueCx,
     coalesce: Option<String>,
 ) {
-    if value != committed {
+    if value != committed
+        && let Some(mut params) = commit_params(committed, value, vcx)
+    {
         let rev = app.session.active().map(|s| s.revision);
-        let mut params = values::to_params(value, vcx, true);
-        // A point curve's params leave `pencil` out, and the engine then keeps the layer's own mode: say it, so Edit
-        // points from the pencil turns the layer back to point curves.
-        if matches!(value, AdjustValue::Curves { .. }) && params.get("pencil").is_none() {
-            params["pencil"] = json!(false);
-        }
         params["layer"] = json!(id.0);
         if let Some(key) = coalesce {
             params["coalesce"] = json!(key);

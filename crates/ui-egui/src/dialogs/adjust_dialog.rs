@@ -238,10 +238,30 @@ fn value_cx(mode: ColorMode, isolated: Option<photocraft_engine::channel_cmds::I
     cx
 }
 
-/// The command parameters of the open adjustment dialog `id`: its value over the parameters it opened with, or `null`
-/// when `id` is not the open adjustment dialog.
+/// The command parameters of the open adjustment dialog `id`: its value over the parameters it opened with, as OK runs
+/// them ([`mark_serialized_curves`]), or `null` when `id` is not the open adjustment dialog.
 pub fn command_params(app: &PhotocraftApp, id: DialogId) -> Value {
-    open_value(app).filter(|open| open.id == id).and_then(|_| open_params(app)).unwrap_or(Value::Null)
+    let Some(open) = open_value(app).filter(|open| open.id == id) else { return Value::Null };
+    let Some(mut params) = open_params(app) else { return Value::Null };
+    mark_serialized_curves(open, &mut params);
+    params
+}
+
+/// The dialog's curve is one the engine wrote (an eyedropper's anchor at hundredths of a level, a 17th point it
+/// placed) with the points the editor adds held to 16: the command keeps it rather than refusing or truncating it.
+/// Only a curve the command's own rules would change is marked, so whole-level curves of up to 16 points keep the
+/// params a script would write.
+fn mark_serialized_curves(open: &OpenAdjust, params: &mut Value) {
+    let Some(object) = params.as_object_mut().filter(|_| open.smart_filter.is_none() && open.kind == "curves") else { return };
+    let wide = object.values().filter_map(Value::as_array).any(|curve| {
+        // A pencil map is an array of numbers, not of points, and keeps its own reader.
+        let points: Vec<&Vec<Value>> = curve.iter().filter_map(Value::as_array).collect();
+        points.len() > photocraft_engine::adjust_params::MAX_CURVE_PARAM_POINTS
+            || points.iter().flat_map(|point| point.iter()).any(|v| v.as_f64().is_some_and(|level| level.fract() != 0.0))
+    });
+    if wide {
+        object.insert(photocraft_engine::adjust_params::SERIALIZED_CURVES.into(), json!(true));
+    }
 }
 
 /// The open dialog's context, while the host still holds that dialog.
@@ -1224,7 +1244,8 @@ pub(crate) fn confirmed_command(app: &PhotocraftApp, open: &OpenAdjust, value: &
         None => value.params(edited),
     };
     let captured = open.smart_filter.as_ref().map_or(Value::Null, |(_, target)| target.clone());
-    let (command, run_params) = crate::smart_ui::confirm_command(app, &captured, open.command.clone(), params.clone())?;
+    let (command, mut run_params) = crate::smart_ui::confirm_command(app, &captured, open.command.clone(), params.clone())?;
+    mark_serialized_curves(open, &mut run_params);
     Ok((command, run_params, params))
 }
 
