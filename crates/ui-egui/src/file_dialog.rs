@@ -25,7 +25,7 @@ use crate::PhotocraftApp;
 use crate::file_open::{display_name, path_text};
 
 mod filters;
-use filters::{SaveCopyFormats, open_filters, save_request};
+use filters::{SaveCopyFormats, open_filters, open_filters_named, save_request};
 
 /// What a file or folder dialog asks the user for, on the web build, which keeps its own dialog
 /// path until the framework's web `Files` replaces it (FW-264).
@@ -241,6 +241,34 @@ impl PhotocraftApp {
         self.pick_save_in(suggested, true, None, then)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn pick_export_folder(&mut self, then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static) -> Result<Value, String> {
+        let doc = self.session.active();
+        let document_dir = doc.and_then(|st| {
+            self.save_dirs
+                .get(&st.doc.id)
+                .filter(|dir| folder_exists(dir))
+                .cloned()
+                .or_else(|| st.path.as_deref().and_then(|p| Path::new(p).parent()).map(Path::to_path_buf))
+        });
+        let doc = doc.map(|st| st.doc.id);
+        let mut request = PickRequest::folder("export");
+        if let Some(dir) = export_start_dir(Some(&self.session.prefs().export.last_folder), document_dir, folder_exists) {
+            request = request.directory(dir);
+        }
+        self.ask_file(request, move |app, picked| {
+            let path = path_strings(&picked).into_iter().next().ok_or(UNEXPECTED)?;
+            let exported = then(app, path.clone())?;
+            if let Some(doc) = doc
+                && app.session.documents().iter().any(|st| st.doc.id == doc)
+            {
+                app.save_dirs.insert(doc, PathBuf::from(&path));
+            }
+            app.session.prefs.edit(|prefs| prefs.export.last_folder = path);
+            Ok(exported)
+        })
+    }
+
     fn pick_save_in(
         &mut self,
         suggested: &str,
@@ -312,7 +340,25 @@ impl PhotocraftApp {
         extensions: &[&str],
         then: impl FnOnce(&mut Self, String, Vec<u8>) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
-        let request = self.open_file_request(PickKind::Open, None, extensions);
+        self.pick_file_bytes_titled(extensions, None, None, then)
+    }
+
+    /// [`Self::pick_file_bytes_filtered`] with the picker's `title` and the filter's name (#13846).
+    /// `None` keeps the system's own title and "Supported Files".
+    pub(crate) fn pick_file_bytes_titled(
+        &mut self,
+        extensions: &[&str],
+        title: Option<&str>,
+        filter_name: Option<&str>,
+        then: impl FnOnce(&mut Self, String, Vec<u8>) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        let mut request = open_filters_named(PickRequest::new(PickKind::Open, "file"), extensions, filter_name.unwrap_or("Supported Files"));
+        if let Some(title) = title {
+            request = request.title(title);
+        }
+        if let Some(dir) = last_used_dir(&self.ui.recent_files) {
+            request = request.directory(dir);
+        }
         self.ask_file(request, move |app, picked| {
             let (name, bytes) = read_picked(picked)?;
             then(app, name, bytes)
@@ -333,6 +379,23 @@ impl PhotocraftApp {
         self.ask_file(request, move |app, picked| {
             let files = picked_files(picked)?;
             then(app, files)
+        })
+    }
+
+    /// Same asynchronous picker, offering the named file `types` in order; the first is the
+    /// type the picker starts on.
+    pub(crate) fn pick_file_bytes_typed(
+        &mut self,
+        types: &[(&str, &[&str])],
+        then: impl FnOnce(&mut Self, String, Vec<u8>) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        let mut request = types.iter().fold(PickRequest::open("file"), |req, (name, exts)| req.filter(*name, exts));
+        if let Some(dir) = last_used_dir(&self.ui.recent_files) {
+            request = request.directory(dir);
+        }
+        self.ask_file(request, move |app, picked| {
+            let (name, bytes) = read_picked(picked)?;
+            then(app, name, bytes)
         })
     }
 
@@ -514,8 +577,11 @@ fn web_request(request: &PickRequest) -> FileDialogRequest {
     let initial_dir = request.directory.as_ref().map(|d| path_string(d));
     match request.kind {
         PickKind::Open | PickKind::OpenMany => {
-            // A request with several types is File › Open's; one type is a command's own list.
-            let extensions = (request.filters.len() == 1).then(|| request.filters[0].extensions.clone());
+            // File › Open's types (All Formats first) leave the dialog open to every file; a
+            // command's own types narrow it to all of their extensions (Color Table's ACT, ACO
+            // and PAL).
+            let file_open = request.filters.first().is_some_and(|f| f.extensions.iter().map(String::as_str).eq(filters::OPEN_EXTS.iter().copied()));
+            let extensions = (!file_open && !request.filters.is_empty()).then(|| request.filters.iter().flat_map(|f| f.extensions.iter().cloned()).collect());
             FileDialogRequest::Open { multiple: request.kind == PickKind::OpenMany, initial_dir, extensions }
         }
         PickKind::Folder => FileDialogRequest::Folder { initial_dir },
@@ -624,3 +690,7 @@ mod open_as_single_file_tests;
 #[cfg(test)]
 #[path = "file_dialog/place_title_tests.rs"]
 mod place_title_tests;
+
+#[cfg(test)]
+#[path = "file_dialog/scripts_browse_title_tests.rs"]
+mod scripts_browse_title_tests;
