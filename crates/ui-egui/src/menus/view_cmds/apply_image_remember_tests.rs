@@ -287,3 +287,53 @@ fn the_source_layer_and_channel_follow_the_source_document_when_an_earlier_docum
         "the Layer and Channel of the last OK on \"source\""
     );
 }
+
+/// Ticks Mask, chooses `source` as the mask Source and sets its Layer and Channel rows.
+fn set_mask(app: &mut PhotocraftApp, d: DialogId, source: usize, layer: &str, channel: &str) {
+    set(app, d, json!({"__mask": true}));
+    set(app, d, json!({"__maskSource": source.to_string()}));
+    set(app, d, json!({format!("__maskLayer/{source}"): layer, format!("__maskChannel/{source}"): channel}));
+}
+
+#[test]
+fn the_mask_source_and_its_rows_follow_the_document_when_an_earlier_document_closes() {
+    // #23604: the Mask group's Source and its Layer and Channel rows are kept by document, like the main Source.
+    let mut app = app();
+    activate(&mut app, "source");
+    run(&mut app, "layer.new.layer", json!({"name": "S1"}));
+    activate(&mut app, "target");
+    let source = index_of(&app, "source");
+    let d = open(&mut app);
+    set_mask(&mut app, d, source, "S1", "Red");
+    ok(&mut app, d);
+    // Closing "first" moves "source" up one place in the list.
+    close(&mut app, "first");
+    let source = index_of(&app, "source");
+    let d = open(&mut app);
+    let f = shown(&app, d);
+    assert_eq!((f["__mask"].clone(), f["__maskSource"].clone()), (json!(true), json!(source.to_string())), "still \"source\"");
+    assert_eq!(
+        (f[&format!("__maskLayer/{source}")].clone(), f[&format!("__maskChannel/{source}")].clone()),
+        (json!("S1"), json!("Red")),
+        "the mask Layer and Channel of the last OK on \"source\""
+    );
+}
+
+#[test]
+fn a_closed_mask_source_falls_back_to_the_first_document() {
+    let mut app = app();
+    let source = index_of(&app, "source");
+    let d = open(&mut app);
+    set(&mut app, d, json!({"__mask": true}));
+    set(&mut app, d, json!({"__maskSource": source.to_string()}));
+    set(&mut app, d, json!({format!("__maskChannel/{source}"): "Green"}));
+    ok(&mut app, d);
+    close(&mut app, "source");
+    // "target" now has the place "source" had: the mask Source is the dialog's default, not that place.
+    let d = open(&mut app);
+    let f = shown(&app, d);
+    let first = index_of(&app, "first");
+    assert_eq!(f["__maskSource"], json!(first.to_string()), "the first document, as on a first opening");
+    let target = index_of(&app, "target");
+    assert_eq!(f[&format!("__maskChannel/{target}")], json!("Red"), "\"target\" does not inherit the Channel row of \"source\"");
+}
