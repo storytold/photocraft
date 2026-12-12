@@ -12,6 +12,9 @@ fn scratch_pixels_history_and_failed_save_are_transactional() {
     photocraft_raster::spill::use_test_volume_space();
     let _scratch = crate::lock(&crate::PROCESS);
     let dir = std::env::temp_dir().join(format!("photocraft-engine-scratch-{}", std::process::id()));
+    // Open the scratch file under the test setup budget; the production configure below then
+    // reuses the open file for the same folder.
+    spill::configure_for_tests(&dir, 1).unwrap();
     let mut session = Session::new();
     session.edit_prefs(|p| {
         p.scratch_disks.disks = vec![photocraft_engine::prefs::ScratchDisk { path: dir.to_string_lossy().into(), enabled: true }];
