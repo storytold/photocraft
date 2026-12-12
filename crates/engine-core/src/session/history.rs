@@ -7,7 +7,16 @@ impl Session {
         let before = self.active_layer_stamp();
         let taken = self.undo_step();
         self.note_layer_change(before);
+        self.sync_mask_overlays_after(taken);
         taken
+    }
+
+    /// A history step taken outside `dispatch` brings back the Layer Mask Display Options the state
+    /// had; the live ones go back into the document, so a direct save keeps them (no history step).
+    fn sync_mask_overlays_after(&mut self, taken: bool) {
+        if taken {
+            self.sync_mask_overlays();
+        }
     }
 
     fn undo_step(&mut self) -> bool {
@@ -25,6 +34,7 @@ impl Session {
         st.coalesce = None;
         // The step being undone: the layers whose visibility it changed get it back.
         let changed = st.history.current_visibility().to_vec();
+        let left = st.history.row_id(st.history.past_len());
         let doc = st.doc.clone();
         match st.history.undo(doc) {
             // Undo Clear History: the list comes back, the document is the same one. Not an
@@ -55,6 +65,8 @@ impl Session {
                 let before = std::mem::replace(st.doc_mut(), d);
                 let keep_clean = st.keeps_clean(&before);
                 restore_target(st, layers);
+                channel_cmds::restore_view_after_undo(st, left);
+                crate::symmetry_cmds::restore_state_symmetry(st);
                 st.bump_revision(keep_clean);
                 st.last_damage = damage;
                 st.record_damage();
@@ -69,6 +81,7 @@ impl Session {
         let before = self.active_layer_stamp();
         let taken = self.redo_step();
         self.note_layer_change(before);
+        self.sync_mask_overlays_after(taken);
         taken
     }
 
@@ -80,6 +93,7 @@ impl Session {
         let keep_visibility = !self.visibility_undoable();
         let Some(st) = self.active_mut() else { return false };
         st.coalesce = None;
+        let left = st.history.row_id(st.history.past_len());
         let doc = st.doc.clone();
         match st.history.redo(doc) {
             Some((mut d, layers)) => {
@@ -95,6 +109,8 @@ impl Session {
                 let before = std::mem::replace(st.doc_mut(), d);
                 let keep_clean = st.keeps_clean(&before);
                 restore_target(st, layers);
+                channel_cmds::restore_view_after_redo(st, left);
+                crate::symmetry_cmds::restore_state_symmetry(st);
                 st.bump_revision(keep_clean);
                 st.last_damage = damage;
                 st.record_damage();
@@ -115,6 +131,7 @@ impl Session {
         let before = self.active_layer_stamp();
         let taken = self.rollback_step();
         self.note_layer_change(before);
+        self.sync_mask_overlays_after(taken);
         taken
     }
 
@@ -146,6 +163,7 @@ impl Session {
         // Taking back a selection-only step keeps a clean document clean, as Undo does (#6865).
         let keep_clean = st.keeps_clean(&before);
         restore_target(st, layers);
+        crate::symmetry_cmds::restore_state_symmetry(st);
         st.bump_revision(keep_clean);
         st.last_damage = damage;
         st.record_damage();
@@ -206,7 +224,7 @@ pub(crate) fn restore_target(st: &mut DocState, layers: LayerTarget) {
 
 /// Keep the layer selection valid after the document or the active layer changed: drop deleted
 /// layers, and collapse to the active layer when a command made a non-member active.
-pub(crate) fn fix_selection(st: &mut DocState) {
+pub fn fix_selection(st: &mut DocState) {
     let Some(active) = st.active_layer else {
         st.selection_mut().clear();
         return;

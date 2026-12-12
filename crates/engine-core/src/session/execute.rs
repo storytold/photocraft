@@ -1,5 +1,5 @@
 use super::history::{fix_selection, visibility_changes};
-use super::{Arc, Document, EngineError, LayerId, Result, Session, Value, brush_cmds, channel_cmds, commands, hidden_target, jobs, retouch_cmds, smart_cmds};
+use super::{Arc, Document, EngineError, LayerId, Result, Session, Value, channel_cmds, commands, hidden_target, jobs, smart_cmds};
 use crate::color_channels;
 
 impl Session {
@@ -15,40 +15,13 @@ impl Session {
         let before = self.active_layer_stamp();
         let result = self.dispatch(id, params, false);
         self.note_layer_change(before);
+        // Undo, a document switch or a close can enter or leave Quick Mask too.
+        self.sync_tools_quick_mask();
         match result? {
             jobs::Started::Done(v) => Ok(v),
             // Not reached: inline dispatch never starts a job. Waiting is still correct.
             jobs::Started::Job(j) => self.wait_job(j),
         }
-    }
-
-    /// Offer a finished live stroke to the next command: a `paint.stroke` / `paint.pencil` whose
-    /// params match it exactly takes its pixels instead of rendering the stroke again (its result
-    /// then says `"fromLive": true`); any other command drops the offer. The command still runs
-    /// through the normal dispatch, so authorization, the journal and history are unchanged.
-    pub fn offer_live_stroke(&mut self, live: brush_cmds::LiveStroke) -> Result<()> {
-        self.live_commit = Some(live.into_commit()?);
-        Ok(())
-    }
-
-    /// [`Self::offer_live_stroke`] for a live Clone Stamp or History Brush stroke, taken by the
-    /// `paint.cloneStamp` / `paint.historyBrush` it was drawn for. Refused for the Healing Brush
-    /// (it blends on release) and when the brush, layer or clone source changed during the stroke.
-    pub fn offer_live_retouch(&mut self, live: retouch_cmds::LiveRetouch) -> Result<()> {
-        let commit = live.into_commit(self)?;
-        self.live_commit = Some(commit);
-        Ok(())
-    }
-
-    /// [`Self::offer_live_stroke`] for a live Dodge, Burn, Sponge, Blur, Sharpen or Smudge stroke,
-    /// taken by the command it was drawn for: the stroke's finishing dabs are run first. Refused
-    /// when the brush, tool options or layer changed during the stroke.
-    pub fn offer_live_dab(&mut self, live: retouch_cmds::LiveDab) -> Result<()> {
-        // A refused offer withdraws the previous one too.
-        self.live_commit = None;
-        let commit = live.into_commit(self)?;
-        self.live_commit = Some(commit);
-        Ok(())
     }
 
     /// Withdraw an offer the command didn't take.
@@ -60,7 +33,17 @@ impl Session {
     /// `check_params` hooks.
     pub(crate) fn validate_params(&self, id: &str, spec: &crate::registry::CommandSpec, params: &Value) -> Result<()> {
         crate::param_check::check(spec, params)?;
-        crate::registry::hooks().check_params.iter().try_for_each(|check| check(self, id, params))
+        crate::registry::hooks().check_params.iter().try_for_each(|check| check(self, id, params))?;
+        if id == "layer.new.layer" {
+            crate::new_layer::precheck_mode(self, params)?;
+        }
+        if id == "layer.frame.setContent" {
+            crate::frame_cmds::precheck_set_content(self, params)?;
+        }
+        if id == "layer.setProps" {
+            crate::cmd::table::model::layer_menu::refuse_locks_in_indexed(self, params)?;
+        }
+        Ok(())
     }
 
     /// Check a call without running it: the command exists, its params have the shape
@@ -85,6 +68,9 @@ impl Session {
         if id == "layer.new.group" || id == "layer.new.groupFromLayers" {
             crate::group_options::GroupOptions::parse(id, params)?;
         }
+        if id == "layer.new.layerFromBackground" {
+            crate::extra_cmds::precheck_layer_from_background(self, params)?;
+        }
         // A command that takes `"layer"` (an id or a name, as it resolves it) fails on one the
         // document doesn't have.
         if spec.params.contains("\"layer\":id")
@@ -98,8 +84,8 @@ impl Session {
 
     /// What `dispatch` checks once the params are valid, before a floating selection drops (so a
     /// refused command leaves it floating) and again after: the precondition (on a named layer
-    /// for commands that take one), a job running on the document, a hidden target, the Magic
-    /// Eraser's colour-mode alert. The run params (the Channels panel's target filled in) when it
+    /// for commands that take one), a job running on the document, a hidden target, then the
+    /// engine crates' `admit` hooks (the Magic Eraser's colour-mode alert). The run params (the Channels panel's target filled in) when it
     /// may run.
     pub(crate) fn admit(&mut self, id: &str, spec: &commands::CommandSpec, params: &Value) -> Result<Value> {
         let run_params = channel_cmds::inject_target(self, id, commands::inject_kind(id, params.clone()));
@@ -116,12 +102,9 @@ impl Session {
         if let Some(why) = hidden_target::refusal(self, id, params) {
             return Err(EngineError::Other(why.into()));
         }
-        // The Magic Eraser's alert for an Indexed Color or Bitmap document (#12032), the same
-        // error its `run` gives: checked here too, so a floating selection stays floating (#13169).
-        if id == "paint.magicEraser"
-            && let Some(why) = self.active().and_then(|st| crate::eraser_cmds::magic_eraser_refusal(&st.doc))
-        {
-            return Err(EngineError::Other(why.into()));
+        crate::layer_menu_cmds::authorize_stack_mode(self, id, params)?;
+        for admit in &crate::registry::hooks().admit {
+            admit(self, id, params)?;
         }
         Ok(run_params)
     }
@@ -158,6 +141,14 @@ impl Session {
         self.precondition(spec, &channel_cmds::inject_target(self, id, params.clone())).err().or_else(|| self.job_conflict(id, spec.journal))
     }
 
+    /// Why a background job on the active document stops `id` now, if one does. The Frame tool's
+    /// press uses this to keep the job-conflict message while the Bitmap/Indexed refusal stays
+    /// silent (#13886).
+    pub fn job_conflict_reason(&self, id: &str) -> Option<String> {
+        let spec = commands::find(id)?;
+        self.job_conflict(id, spec.journal)
+    }
+
     /// The command's own precondition for a call with `params` (their target filled in).
     fn precondition(&self, spec: &commands::CommandSpec, params: &Value) -> std::result::Result<(), String> {
         if let Some(why) = color_channels::refusal(self, spec.id, params) {
@@ -189,8 +180,36 @@ impl Session {
             let d = self.active().ok_or_else(|| "no document open".to_string())?;
             return if d.selected_layers().is_empty() { Err("no layer selected".into()) } else { Ok(()) };
         }
+        // Scale Effects naming its layer (a script or agent) is not refused for a
+        // multi-selection; only the menu entry and a call without `layer` are (#14993).
+        if spec.id == "layer.layerStyle.scaleEffects" && params.get("layer").is_some_and(|l| !l.is_null()) {
+            return crate::layer_menu_cmds::has_effects(self);
+        }
         if let Some(why) = bitmap_mode_refusal(self, spec.id, params) {
             return Err(why.into());
+        }
+        // A named layer is converted whatever else is selected; the menu (no params) is greyed
+        // with several layers selected (#17306).
+        if spec.id == crate::background_cmds::CMD && params.get("layer").is_some_and(|l| !l.is_null()) {
+            return crate::background_cmds::can_convert_active(self);
+        }
+        // A named layer takes Paste Shape Attributes whatever else is selected: the check resolves
+        // the named layer itself, so an enablement query (no temporary activation) sees the same
+        // target as the call; the menu (no params) checks every selected layer (#18487).
+        if spec.id == "layer.pasteShapeAttributes" && params.get("layer").is_some_and(|l| !l.is_null()) {
+            let target = commands::explicit_layer(self, params).map_err(|e| e.to_string())?;
+            return crate::vector_cmds::shape_attributes_paste_refusal(self, target.as_slice());
+        }
+        // Copy Shape Attributes naming its layer likewise copies that shape layer whatever is active
+        // or selected.
+        if spec.id == "layer.copyShapeAttributes" && params.get("layer").is_some_and(|l| !l.is_null()) {
+            let target = commands::explicit_layer(self, params).map_err(|e| e.to_string())?;
+            let d = self.active().ok_or("no document open")?;
+            return match target.and_then(|id| d.doc.layer(id)) {
+                Some(l) if matches!(l.content, photocraft_doc::LayerContent::Shape(_)) => Ok(()),
+                Some(_) => Err("the named layer is not a shape layer".into()),
+                None => Err("no such layer".into()),
+            };
         }
         channel_cmds::mask_target_enabled(self, spec.id, params).unwrap_or_else(|| (spec.enabled)(self))
     }
@@ -198,10 +217,15 @@ impl Session {
     /// Whether `id` is a layer command whose `"layer"` param names an existing layer, so it needs no
     /// active layer (#2457). Matches how `layer_param` resolves the layer when the command runs.
     fn names_existing_layer(&self, id: &str, params: &Value) -> bool {
-        (matches!(id, "layer.hideLayers" | "layer.showLayers" | "layer.renameLayer")
+        ((matches!(id, "layer.hideLayers" | "layer.showLayers" | "layer.renameLayer")
             || (id == "layer.setProps"
                 && params.as_object().is_some_and(|o| o.contains_key("visible") && o.keys().all(|k| matches!(k.as_str(), "layer" | "visible" | "coalesce")))))
-            && params.get("layer").and_then(Value::as_u64).is_some_and(|l| self.active().is_some_and(|st| st.doc.layer(LayerId(l)).is_some()))
+            && params.get("layer").and_then(Value::as_u64).is_some_and(|l| self.active().is_some_and(|st| st.doc.layer(LayerId(l)).is_some())))
+            // Rename Layer with a `layers` list renames those layers whatever is selected.
+            || (id == "layer.renameLayer"
+                && params.get("layers").and_then(Value::as_array).is_some_and(|ids| {
+                    !ids.is_empty() && ids.iter().all(|l| l.as_u64().is_some_and(|l| self.active().is_some_and(|st| st.doc.layer(LayerId(l)).is_some())))
+                }))
     }
 
     /// The precondition of a command whose params document `"layer":id` (it acts on that layer),
@@ -333,8 +357,11 @@ impl Session {
             samplers_removed = n - st.color_samplers.len();
         }
         // The painting symmetry stays on its pixels too (Photoshop keeps it as a path).
+        let symmetry_before = st.symmetry.clone();
         if let Some(a) = symmetry_map {
             st.symmetry = st.symmetry.take().and_then(|sym| sym.transform(&a));
+            st.last_symmetry = st.last_symmetry.take().and_then(|sym| sym.transform(&a));
+            crate::symmetry_cmds::redraw_bound_path(st);
         }
         // The pixels the edit can have changed, as its undo would report them: nothing for a
         // selection, guides or a layer's name (a new lasso selection used to recomposite a large
@@ -348,6 +375,8 @@ impl Session {
         let key = self.coalesce_request.clone();
         let st = self.active_mut().ok_or(EngineError::NoDocument)?;
         let layers = st.layer_target();
+        let from = st.history.row_id(st.history.past_len());
+        st.edit_from = from;
         if !record {
             // Nothing to coalesce with: the next recorded step starts a state of its own.
             st.coalesce = None;
@@ -363,6 +392,11 @@ impl Session {
             let changes = visibility_changes(&before, &st.doc);
             st.history.add_current_visibility(&changes);
             st.coalesce = key;
+        }
+        // The state the edit made keeps the symmetry in force, so Undo puts back one it moved and
+        // Redo moves it again. An unrecorded edit that moved it leaves it on the current state.
+        if record || symmetry_before != st.symmetry {
+            crate::symmetry_cmds::state_made(st, from, symmetry_before);
         }
         st.bump_revision(keep_clean);
         st.last_damage = damage;
@@ -416,12 +450,18 @@ fn bitmap_mode_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static
         && !id.ends_with(".list")
         // Only the Filter Gallery answers `{"list": true}` with its catalogue; other commands ignore it.
         && !(id == "filter.filterGallery" && params.get("list").and_then(Value::as_bool) == Some(true));
-    (edits && s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Bitmap)).then_some("not available in Bitmap mode")
+    (edits && s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Bitmap)).then_some(match id {
+        "image.adjustments.colorBalance" => r#"The command "Color Balance" is not currently available."#,
+        _ => "not available in Bitmap mode",
+    })
 }
 
 #[cfg(test)]
 mod bitmap_mode_tests {
     use serde_json::json;
+
+    const COLOR_BALANCE: &str = "image.adjustments.colorBalance";
+    const COLOR_BALANCE_ALERT: &str = r#"The command "Color Balance" is not currently available."#;
 
     /// #10484: Photoshop 2025 on a Bitmap document refuses Gaussian Blur, Add Noise, Levels and
     /// Brightness/Contrast, and runs Invert. They all ran.
@@ -451,6 +491,26 @@ mod bitmap_mode_tests {
         assert!(s.is_enabled("filter.blur.gaussianBlur"));
     }
 
+    #[test]
+    fn bitmap_color_balance_reports_its_alert_without_editing() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 16, "height": 16, "mode": "grayscale", "background": "white"})).unwrap();
+        s.execute("image.mode.bitmap", json!({"method": "threshold"})).unwrap();
+        let before = s.active().unwrap();
+        let document = before.doc.clone();
+        let steps = before.history.past_len();
+
+        assert!(!s.is_enabled(COLOR_BALANCE));
+        assert_eq!(s.disabled_reason(COLOR_BALANCE).as_deref(), Some(COLOR_BALANCE_ALERT));
+        let err = s.execute(COLOR_BALANCE, json!({})).unwrap_err();
+        assert_eq!(err, crate::EngineError::Disabled(COLOR_BALANCE.into(), COLOR_BALANCE_ALERT.into()));
+
+        let after = s.active().unwrap();
+        assert!(std::sync::Arc::ptr_eq(&document, &after.doc));
+        assert_eq!(after.history.past_len(), steps);
+        assert_eq!(s.disabled_reason("image.adjustments.levels").as_deref(), Some("not available in Bitmap mode"));
+    }
+
     /// `{"list": true}` answers a catalogue only where the command has one (the Filter Gallery);
     /// HDR Toning ignored it and edited the Bitmap document.
     #[test]
@@ -467,10 +527,16 @@ mod bitmap_mode_tests {
                 && !id.ends_with(".list");
             if edits {
                 let why = s.disabled_reason_with(id, &list);
-                assert!(why.as_deref().is_some_and(|w| w.contains("Bitmap mode")), "{id} with {{\"list\": true}}: {why:?}");
+                if id == COLOR_BALANCE {
+                    assert_eq!(why.as_deref(), Some(COLOR_BALANCE_ALERT), "{id} with {{\"list\": true}}");
+                } else {
+                    assert!(why.as_deref().is_some_and(|w| w.contains("Bitmap mode")), "{id} with {{\"list\": true}}: {why:?}");
+                }
             }
         }
         let e = s.execute("image.adjustments.hdrToning", json!({"list": true, "exposure": 1})).unwrap_err().to_string();
+        assert!(e.contains("unknown parameter `list`"), "{e}");
+        let e = s.execute("image.adjustments.hdrToning", json!({"exposure": 1})).unwrap_err().to_string();
         assert!(e.contains("Bitmap mode"), "{e}");
         assert_eq!(s.active().unwrap().history.past_len(), steps, "no edit");
         assert!(s.execute("filter.filterGallery", list).unwrap()["filters"].is_array(), "the gallery catalogue still answers");

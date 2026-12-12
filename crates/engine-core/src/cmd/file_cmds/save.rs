@@ -12,11 +12,14 @@ pub fn tiff_would_write_layers(doc: &Document) -> bool {
 /// bits, DPX bits, DDS compression and mipmaps, PSD previews, the PSD merged image and the
 /// `.pcraft` full-size composite.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct SaveOpts {
+pub struct SaveOpts {
     /// Photoshop's 0–12 JPEG scale.
     pub quality: Option<f64>,
     /// JPEG Options › Format Options (`"jpegFormat"`); unset, Baseline ("Standard").
     pub jpeg_format: Option<photocraft_codecs::JpegFormat>,
+    /// JPEG chroma subsampling: `Some(false)` writes full-resolution colour (1x1 sampling);
+    /// unset, the codec's default (2x2).
+    pub jpeg_chroma_subsampling: Option<bool>,
     /// TIFF: keep the layers. Off unless a command's params ask (`"tiffLayers": true`).
     pub tiff_layers: bool,
     /// Targa: 24 or 32 bits per pixel (`"tgaBits"`); unset, 32 with an alpha channel or
@@ -64,6 +67,7 @@ impl Default for SaveOpts {
         SaveOpts {
             quality: None,
             jpeg_format: None,
+            jpeg_chroma_subsampling: None,
             tiff_layers: false,
             tga_bits: None,
             bmp_bits: None,
@@ -91,11 +95,12 @@ impl SaveOpts {
     /// Maximize Compatibility checkbox both start on); `maximizeCompatibility` decides the merged
     /// image for this save instead. The `.pcraft` full-size composite comes from
     /// `pcraftFullComposite`, or without it from the File Handling preference.
-    pub(crate) fn from_params(s: &Session, p: &Value, cmd: &str) -> Result<Self> {
+    pub fn from_params(s: &Session, p: &Value, cmd: &str) -> Result<Self> {
         let file_handling = &s.prefs().file_handling;
         Ok(SaveOpts {
             quality: f64_param(p, "quality"),
             jpeg_format: jpeg_format_param(p, cmd)?,
+            jpeg_chroma_subsampling: None,
             tiff_layers: p.get("tiffLayers").and_then(Value::as_bool).unwrap_or(false),
             tga_bits: tga_bits_param(p, cmd)?,
             bmp_bits: None,
@@ -242,7 +247,7 @@ pub fn dds_param(p: &Value, cmd: &str) -> Result<Option<photocraft_io::DdsOption
         None | Some(Value::Null) => None,
         Some(v) => Some(
             v.as_str()
-                .and_then(photocraft_io::DdsCompression::from_name)
+                .and_then(photocraft_io::dds_compression)
                 .ok_or_else(|| bad(format!("`ddsCompression` must be \"none\", \"bc1\", \"bc2\" or \"bc3\", got {v}")))?,
         ),
     };
@@ -301,10 +306,13 @@ pub(crate) fn encode(doc: &Document, path: &str, save: impl Into<SaveOpts>) -> R
     if let Some(f) = save.jpeg_format {
         opts.encode.jpeg_format = f;
     }
+    if let Some(on) = save.jpeg_chroma_subsampling {
+        opts.encode.jpeg_chroma_subsampling = on;
+    }
     photocraft_io::export(doc, path, &opts).map(|r| (r.bytes, r.warnings)).map_err(|e| EngineError::Other(format!("{path}: {e}")))
 }
 
-pub(crate) fn save_doc(doc: &Document, path: &str, save: impl Into<SaveOpts>) -> Result<Vec<String>> {
+pub fn save_doc(doc: &Document, path: &str, save: impl Into<SaveOpts>) -> Result<Vec<String>> {
     let (bytes, warnings) = encode(doc, path, save)?;
     write_file(path, &bytes)?;
     Ok(warnings)
@@ -329,6 +337,11 @@ pub(super) fn save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
             msg: "`path` is the document's own file, so the copy would replace it: choose another path, or pass \"overwrite\": true".into(),
         });
     }
+    // The copy keeps the Layer Mask Display Options the document shows, also inherited ones.
+    if let Some(index) = s.active_index() {
+        s.own_mask_overlay(index);
+    }
+    let d = s.active().ok_or(EngineError::NoDocument)?;
     let mut doc = (*d.doc).clone();
     if p.get("layers").and_then(Value::as_bool) == Some(false) {
         // "Layers" unchecked in Save a Copy: write the flattened image.
@@ -336,6 +349,18 @@ pub(super) fn save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
         let px = flattened_checked(&doc, fmt, "file.saveACopy")?;
         doc.layers = vec![Layer::new("Background", LayerContent::Raster(px))].into();
     }
-    let warnings = save_doc(&doc, &path, SaveOpts::from_params(s, p, "file.saveACopy")?)?;
+    let opts = SaveOpts::from_params(s, p, "file.saveACopy")?;
+    // "Alpha Channels" unchecked: the copy leaves out the alpha channels, the Quick Mask with
+    // them (#19865). Only the copy changes; the open document stays as it is.
+    let alpha_channels = match p.get("alphaChannels") {
+        None | Some(Value::Null) => true,
+        Some(v) => v
+            .as_bool()
+            .ok_or_else(|| EngineError::BadParams { cmd: "file.saveACopy".into(), msg: format!("`alphaChannels` must be true or false, got {v}") })?,
+    };
+    if !alpha_channels {
+        photocraft_io::tiff_layers::drop_alpha_channels_for_copy(&mut doc, &path, opts.tiff_layers);
+    }
+    let warnings = save_doc(&doc, &path, opts)?;
     Ok(json!({"path": path, "warnings": warnings}))
 }

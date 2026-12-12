@@ -1,13 +1,10 @@
 use super::manage::gray_document;
 use super::planes::{channel_format, edit_mode, next_alpha_name, plane_surface, read_plane, tone};
-use super::refs::{Blending, bad, doc_index, mask_plane, source, source_spec};
+use super::refs::{Blending, bad, doc_index, mask_plane, names_missing_layer, resolve_source, source, source_spec};
 use super::targeting::{Target, is_channel_target, is_spot_target, target_of, target_surface};
+use super::view::{keep_view_for_undo, view_before_step};
 use super::{AlphaChannel, ColorMode, EngineError, Result, SelectionMode, Session, Value, json, sel};
 use photocraft_color::blend::blend_rgb;
-
-#[cfg(test)]
-#[path = "apply_image_preserve_tests.rs"]
-mod apply_image_preserve_tests;
 
 // ---------------------------------------------------------------------------------------------
 // Apply Image / Calculations
@@ -20,9 +17,24 @@ pub(super) fn apply_image(s: &mut Session, p: &Value) -> Result<Value> {
     let src_spec = source_spec(p, "source", "source").unwrap_or_else(|| json!({}));
     // A composite's planes are in its own document's mode, which may not be the target's.
     let src_mode = s.documents().get(doc_index(s, &src_spec, "document")?).map(|d| edit_mode(&d.doc)).ok_or(EngineError::NoDocument)?;
+    // A source layer name the document lacks: one step that changes nothing, as the reference
+    // records it (#14506). The rest of the source is still checked.
+    if names_missing_layer(s, &src_spec)? {
+        let mut rest = src_spec.clone();
+        if let Some(fields) = rest.as_object_mut() {
+            fields.remove("layer");
+        }
+        resolve_source(s, &rest, cmd, false)?.check_channel()?;
+        // The mask is checked as on the normal path, so a bad mask selector is still refused.
+        mask_plane(s, p, cmd)?;
+        s.edit("Apply Image", |_, _| Ok(()))?;
+        return Ok(Value::Null);
+    }
     // A CMYK composite reaches a channel or a layer mask as its luminosity, as Calculations reads
     // it: its planes are ink, and an average of their tones would leave Black alone light gray.
-    let src = source(s, &src_spec, cmd, src_mode == ColorMode::Cmyk && (is_channel_target(p) || target_of(p) == Target::Mask))?;
+    let src = resolve_source(s, &src_spec, cmd, src_mode == ColorMode::Cmyk && (is_channel_target(p) || target_of(p) == Target::Mask))?;
+    src.refuse_merged_transparency_on_background(cmd)?;
+    let src = src.planes(cmd)?;
     let mask = mask_plane(s, p, cmd)?;
     let layer = s.active().and_then(|d| d.active_layer);
     // With only some colour channels targeted each one is a plane of its own.
@@ -155,6 +167,7 @@ pub(super) fn calculations(s: &mut Session, p: &Value) -> Result<Value> {
     let name = p.get("name").and_then(Value::as_str).map(str::to_string);
     match p.get("result").and_then(Value::as_str).unwrap_or("newChannel") {
         "newChannel" => {
+            let before = view_before_step(s);
             let i = s.edit("Calculations", |doc, _| {
                 let name = name.clone().unwrap_or_else(|| next_alpha_name(doc, "Alpha"));
                 let area = doc.bounds();
@@ -162,6 +175,8 @@ pub(super) fn calculations(s: &mut Session, p: &Value) -> Result<Value> {
                 doc.channels.push(AlphaChannel::new(name, plane_surface(&out, area, fmt)));
                 Ok(doc.channels.len() - 1)
             })?;
+            // Undo targets and shows what was before, as after New Channel (#14683).
+            keep_view_for_undo(s, before);
             Ok(json!({ "channel": i }))
         }
         "newDocument" => {
@@ -180,3 +195,7 @@ pub(super) fn calculations(s: &mut Session, p: &Value) -> Result<Value> {
         other => Err(bad(cmd, format!("unknown result `{other}` (newChannel|newDocument|selection)"))),
     }
 }
+
+#[cfg(test)]
+#[path = "apply_image_reference_fallbacks_tests.rs"]
+mod apply_image_reference_fallbacks_tests;
