@@ -274,10 +274,16 @@ pub fn quad_free_size(q: &[[f64; 2]; 4], center: [f64; 2]) -> (f64, f64) {
     let [tl, tr, br, bl] = *q;
     let (edge_w, edge_h) = (len(tl, tr).max(len(bl, br)), len(tl, bl).max(len(tr, br)));
     let near = |v: f64, edge: f64| v.is_finite() && v >= edge / MAX_ESTIMATE_RATIO && v <= edge * MAX_ESTIMATE_RATIO;
-    match perspective_estimate(q, center).map(|(width, aspect)| (width, width / aspect)) {
+    match perspective_size(q, center) {
         Some((w, h)) if near(w, edge_w) && near(h, edge_h) => (w, h),
         _ => (edge_w, edge_h),
     }
+}
+
+/// The projected size, when the quad has a real perspective estimate.
+fn perspective_size(q: &[[f64; 2]; 4], center: [f64; 2]) -> Option<(f64, f64)> {
+    let (width, aspect) = perspective_estimate(q, center)?;
+    Some((width, width / aspect))
 }
 
 /// The width and the aspect ratio of the rectangle `q` shows. The width is the largest horizontal
@@ -849,10 +855,10 @@ fn warp(
 }
 
 #[cfg(test)]
+mod perspective_free_size_fallback_tests;
+
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
 mod perspective_bilinear_reduction_tests;
-
-#[cfg(test)]
-mod perspective_free_size_fallback_tests;
