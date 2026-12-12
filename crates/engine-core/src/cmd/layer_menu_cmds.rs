@@ -64,8 +64,10 @@ fn has_smart(s: &Session) -> Enabled {
 }
 
 fn has_linked_smart(s: &Session) -> Enabled {
+    let meta = &s.active().ok_or("no document open")?.doc.metadata;
     match &active_layer(s)?.content {
-        LayerContent::Smart(sm) if matches!(sm.source, SmartSource::Linked { .. }) => Ok(()),
+        // A file embedded in an opened PSD is kept as a `Linked` uuid, but has no file to show.
+        LayerContent::Smart(sm) if !photocraft_io::linked::is_embedded(meta, &sm.source) => Ok(()),
         _ => Err("the active layer is not a linked smart object".into()),
     }
 }
@@ -754,20 +756,26 @@ fn blend_range(v: &Value) -> Option<BlendRange> {
 pub const GLOBAL_LIGHT_BACKGROUND_ONLY: &str = "the document has only the Background layer";
 
 /// Global Light is greyed in a document whose only layer is the Background (#14681): with any other
-/// layer it is available, even with the Background active and no effects.
+/// layer it is available, even with the Background active and no effects. With no document open it
+/// is available and sets the default for new documents (#14682).
 fn global_light_enabled(s: &Session) -> Enabled {
-    has_doc(s)?;
     let background_only = s.active().is_some_and(|d| matches!(d.doc.layers.as_slice(), [only] if d.doc.is_background(only.id)));
     if background_only { Err(GLOBAL_LIGHT_BACKGROUND_ONLY.into()) } else { Ok(()) }
 }
 
 fn global_light(s: &mut Session, p: &Value) -> Result<Value> {
-    let current = s.active().ok_or(EngineError::NoDocument)?.doc.global_light;
+    let in_document = s.active().is_some();
+    let current = s.active().map_or_else(|| crate::prefs::normalize_global_light(s.prefs().global_light), |st| st.doc.global_light);
     let light = global_light_params(current, p)?;
-    s.edit("Global Light", |doc, _| {
-        doc.global_light = light;
-        Ok(())
-    })?;
+    if in_document {
+        s.edit("Global Light", |doc, _| {
+            doc.global_light = light;
+            Ok(())
+        })?;
+    } else {
+        // No document open: set the Global Light that new documents start with (#14682).
+        s.prefs.edit(|prefs| prefs.global_light = light);
+    }
     Ok(json!({"angle": light.angle, "altitude": light.altitude}))
 }
 
@@ -1333,6 +1341,8 @@ pub fn specs() -> Vec<CommandSpec> {
 mod export_clipping_tests;
 #[cfg(test)]
 mod global_light_background_only_tests;
+#[cfg(test)]
+mod global_light_new_document_default_tests;
 #[cfg(test)]
 #[path = "scale_effects_multi_select_tests.rs"]
 mod scale_effects_multi_select_tests;
