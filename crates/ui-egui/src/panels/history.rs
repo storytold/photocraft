@@ -45,7 +45,8 @@ pub(crate) fn rows(st: &photocraft_engine::DocState) -> Vec<HistoryRow> {
         let Some(id) = st.history.row_id(i) else { continue };
         // The icon follows the engine's stable English name; only the text the panel shows is translated.
         let icon = step_icon(&label);
-        rows.push(HistoryRow::state(id, step_text(&label)).icon(icon).redo(i > past));
+        // The source state a step kept (#12844) is listed last, dimmed and with its name in italics.
+        rows.push(HistoryRow::state(id, step_text(&label)).icon(icon).redo(i > past).italic(st.history.is_kept_source(id)));
     }
     rows
 }

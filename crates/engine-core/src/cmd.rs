@@ -76,6 +76,8 @@ pub mod gradient_fill_cmds;
 pub mod group_view_cmds;
 #[cfg(test)]
 mod history_brush_default_source_tests;
+#[cfg(test)]
+mod history_brush_future_source_tests;
 pub mod history_cmds;
 pub mod history_menu_cmds;
 pub mod history_options_cmds;
