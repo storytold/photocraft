@@ -132,6 +132,8 @@ pub mod render_cmds;
 #[cfg(test)]
 mod rotate_canvas_bitmap_tests;
 #[cfg(test)]
+mod solid_fill_behind_tests;
+#[cfg(test)]
 mod vibrance_use_legacy_tests;
 
 #[cfg(test)]

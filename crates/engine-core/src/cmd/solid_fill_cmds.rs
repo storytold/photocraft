@@ -1,13 +1,15 @@
 //! Editing a Solid Color Fill is an undoable content edit, independent of its masks.
 
 use photocraft_color::{Color, ColorMode};
-use photocraft_doc::{Fill, LayerContent};
+use photocraft_doc::{Fill, Layer, LayerContent};
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, check_pixels_unlocked, cmyk_param, layer_param};
 use crate::{EngineError, Result, Session};
 
 pub const SET: &str = "layer.fill.solidColor.set";
+/// Fills the space behind a layer with a colour, as a Solid Color fill layer below it (#19674).
+pub const FILL_BEHIND: &str = "layer.fillBehind";
 
 fn bad(msg: &str) -> EngineError {
     EngineError::BadParams { cmd: SET.into(), msg: msg.into() }
@@ -78,17 +80,67 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"layer": id.0, "color": color}))
 }
 
+/// Adds a Solid Color fill layer named "Background N" directly below `layer` (default the
+/// active layer), in one history step, and makes it the active layer. A fill layer covers the
+/// whole canvas, so the cut-out above it shows the colour behind it. The colour defaults to the
+/// foreground; `layer` stays untouched. Never goes under the Background layer (it lands above
+/// it, as every "new layer below" does).
+fn fill_behind(s: &mut Session, p: &Value) -> Result<Value> {
+    if !p.is_object() {
+        return Err(EngineError::BadParams { cmd: FILL_BEHIND.into(), msg: "params must be an object".into() });
+    }
+    let anchor = layer_param(s, p)?;
+    let c = crate::cmd::color_param(FILL_BEHIND, p, "color", s.tools.foreground)?;
+    let inks = match cmyk_param(FILL_BEHIND, p, "cmyk")? {
+        Some(k) => Some(k),
+        None if p.get("color").is_none_or(Value::is_null) => s.tools.picked_role_cmyk(0),
+        None => s.tools.matching_cmyk([c[0], c[1], c[2]]),
+    };
+    let id = s.edit(FILL_HISTORY_NAME, |doc, active| {
+        let fill = match inks {
+            Some(k) if doc.mode == ColorMode::Cmyk => Fill::Solid(Color { mode: ColorMode::Cmyk, c: k, alpha: c[3] }),
+            _ => Fill::Solid(Color::rgba(c[0], c[1], c[2], c[3])).in_mode(doc.mode),
+        };
+        if doc.layer(anchor).is_none() {
+            return Err(EngineError::NoLayer(anchor));
+        }
+        let layer = Layer::new(doc.next_layer_name("Background"), LayerContent::Fill(fill));
+        // Under a clipped anchor the fill would join the clipping mask and show only inside its base: it goes below the
+        // base instead, so it stays the background of the whole clip group.
+        let below = if doc.layer(anchor).is_some_and(|l| l.clipped) { crate::clip_group::base_of(doc, anchor).unwrap_or(anchor) } else { anchor };
+        let id = crate::layer_place::insert_new(doc, Some(below), layer, crate::layer_place::Place::Below);
+        *active = Some(id);
+        Ok(id)
+    })?;
+    Ok(json!({ "layer": id.0 }))
+}
+
+/// The history state [`FILL_BEHIND`] records.
+const FILL_HISTORY_NAME: &str = "Background Solid Fill";
+
 pub fn specs() -> Vec<CommandSpec> {
-    vec![CommandSpec {
-        id: SET,
-        label: "Solid Color…",
-        menu: &[],
-        shortcut: None,
-        params: r##"{"layer":id|name? (default active),"document":id? (reject a stale dialog),"color":"#rrggbb"|"#rrggbbaa"|[r,g,b,a?]|{mode,c:[f32;4],alpha:f32},"cmyk":[c,m,y,k]? (inks 0..1 the colour was picked as: a CMYK document keeps exactly these)}; RGB values without alpha preserve it; stored Color preserves its model and precision"##,
-        enabled: |s| s.active().map(|_| ()).ok_or_else(|| "no document open".into()),
-        run: set,
-        journal: true,
-    }]
+    vec![
+        CommandSpec {
+            id: FILL_BEHIND,
+            label: "Fill Behind",
+            menu: &[],
+            shortcut: None,
+            params: r##"{"layer":id|name? (default active: the fill goes directly below it; below a clipped layer, below its clipping base),"color":"#rrggbb"|[r,g,b,a?]=foreground,"cmyk":[c,m,y,k]? (inks, each clamped to 0..1, the colour was picked as: only a CMYK document uses them; other modes take `color`)} → {layer}"##,
+            enabled: |s| s.active().map(|_| ()).ok_or_else(|| "no document open".into()),
+            run: fill_behind,
+            journal: true,
+        },
+        CommandSpec {
+            id: SET,
+            label: "Solid Color…",
+            menu: &[],
+            shortcut: None,
+            params: r##"{"layer":id|name? (default active),"document":id? (reject a stale dialog),"color":"#rrggbb"|"#rrggbbaa"|[r,g,b,a?]|{mode,c:[f32;4],alpha:f32},"cmyk":[c,m,y,k]? (inks 0..1 the colour was picked as: a CMYK document keeps exactly these)}; RGB values without alpha preserve it; stored Color preserves its model and precision"##,
+            enabled: |s| s.active().map(|_| ()).ok_or_else(|| "no document open".into()),
+            run: set,
+            journal: true,
+        },
+    ]
 }
 
 #[cfg(test)]
