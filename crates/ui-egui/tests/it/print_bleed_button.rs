@@ -6,7 +6,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{By, NodeT, Queryable};
 use serde_json::{Value, json};
 
-use super::super::custom_paper_tests::{app_with_document, click, fields, harness};
+use super::super::custom_paper_tests::{app_with_document, click, fields, harness, set_fields};
 use super::BleedDialog;
 use crate::PhotocraftApp;
 
@@ -14,7 +14,13 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 
 /// The Print dialog over a document of `width` x `height` pixels, run in a harness.
 fn print_dialog_of(width: u32, height: u32) -> (H, DialogId) {
-    let (app, id) = app_with_document(json!({"width": width, "height": height, "name": "Bleed"}), None);
+    print_dialog_with(json!({"width": width, "height": height, "name": "Bleed"}), json!({}))
+}
+
+/// The Print dialog over the new document `document`, with `settings` set as its fields.
+fn print_dialog_with(document: Value, settings: Value) -> (H, DialogId) {
+    let (mut app, id) = app_with_document(document, None);
+    set_fields(&mut app, id, settings);
     (harness(app), id)
 }
 
@@ -68,15 +74,21 @@ fn bleed_after_ok(unit: &str, width: &str) -> f64 {
 /// [`bleed_after_ok`] over a document of `pixels` x `pixels_high`.
 fn bleed_after_ok_on(unit: &str, width: &str, pixels: u32, pixels_high: u32) -> f64 {
     let (mut h, id) = print_dialog_of(pixels, pixels_high);
-    open_bleed(&mut h);
+    bleed_after_ok_in(&mut h, id, unit, width)
+}
+
+/// Opens the Bleed dialog over the Print dialog `id` in `h`, picks `unit`, types `width` and presses OK; returns the
+/// print's bleed.
+fn bleed_after_ok_in(h: &mut H, id: DialogId, unit: &str, width: &str) -> f64 {
+    open_bleed(h);
     let ctx = h.ctx.clone();
     let dialog = h.state_mut().framework.dialogs.get_mut::<BleedDialog>().expect("the Bleed dialog");
     dialog.set_json_field(&ctx, "width.unit", json!(unit)).expect("the unit is one of the menu's");
     h.run_steps(3);
-    enter_width(&mut h, width);
-    press_ok(&mut h);
-    assert!(bleed_values(&h).is_none(), "OK closes the Bleed dialog");
-    fields(&h, id)["bleed"].as_f64().expect("bleed is a number")
+    enter_width(h, width);
+    press_ok(h);
+    assert!(bleed_values(h).is_none(), "OK closes the Bleed dialog");
+    fields(h, id)["bleed"].as_f64().expect("bleed is a number")
 }
 
 #[test]
@@ -119,23 +131,28 @@ fn a_width_past_the_range_names_the_range() {
 /// presses OK. Returns the refusal alert's text and checks the print kept its bleed.
 fn refusal_in(unit: &str, width: &str) -> String {
     let (mut h, id) = print_dialog_of(300, 200);
-    let before = fields(&h, id)["bleed"].clone();
-    open_bleed(&mut h);
+    refusal_alert(&mut h, id, unit, width)
+}
+
+/// [`refusal_in`] over the Print dialog `id` in `h`.
+fn refusal_alert(h: &mut H, id: DialogId, unit: &str, width: &str) -> String {
+    let before = fields(h, id)["bleed"].clone();
+    open_bleed(h);
     let ctx = h.ctx.clone();
     let dialog = h.state_mut().framework.dialogs.get_mut::<BleedDialog>().expect("the Bleed dialog");
     dialog.set_json_field(&ctx, "width.unit", json!(unit)).expect("the unit is one of the menu's");
     h.run_steps(3);
-    enter_width(&mut h, width);
-    press_ok(&mut h);
+    enter_width(h, width);
+    press_ok(h);
     let reason = |node: &egui_kittest::kittest::AccessKitNode<'_>| node.label().is_some_and(|text| text.contains("leaves no image inside the trim"));
     let text = h.query_all(By::new().predicate(reason)).next().expect("the refusal shows").accesskit_node().label().expect("a label").to_string();
-    assert_eq!(fields(&h, id)["bleed"], before, "the refused bleed is not kept");
+    assert_eq!(fields(h, id)["bleed"], before, "the refused bleed is not kept");
     text
 }
 
-/// The number the alert gives as its limit: the text after "less than ", before the unit.
+/// The number the alert gives as its limit: the text after "width of ", before the unit.
 fn stated_limit(alert: &str) -> f64 {
-    let after = alert.split("less than ").nth(1).unwrap_or_else(|| panic!("{alert}"));
+    let after = alert.split("width of ").nth(1).unwrap_or_else(|| panic!("{alert}"));
     after.split_whitespace().next().and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("{alert}"))
 }
 
@@ -147,7 +164,7 @@ fn a_bleed_the_engine_refuses_names_its_limit_in_the_dialogs_unit_and_keeps_the_
         let alert = refusal_in(unit, width);
         assert!(!alert.contains("file.print"), "{unit}: no command id: {alert}");
         assert!(!alert.contains("3.000"), "{unit}: not the engine's inches: {alert}");
-        assert!(alert.contains(&format!(" {name}.")), "{unit}: the limit is in {name}: {alert}");
+        assert!(alert.contains(&format!(" {name} or less.")), "{unit}: the limit is in {name}: {alert}");
         let limit = stated_limit(&alert);
         let typed: f64 = width.parse().unwrap();
         assert!(limit > 0.0 && limit < typed, "{unit}: the limit {limit} is under the {typed} that was refused: {alert}");
@@ -161,6 +178,26 @@ fn a_bleed_the_engine_refuses_names_its_limit_in_the_dialogs_unit_and_keeps_the_
             };
         assert!((taken - inches).abs() < 1e-6, "{unit}: the stated limit {limit} is taken as {inches} in, not {taken}");
     }
+}
+
+/// A 792 px square at 72 ppi printed at 10%: 1.1 in on a side, so the engine refuses a bleed of half of that or more.
+fn small_print() -> (H, DialogId) {
+    print_dialog_with(json!({"width": 792, "height": 792, "resolution": 72, "name": "Bleed"}), json!({"scale": 10.0}))
+}
+
+/// The limit a refusal gives is a width the Bleed dialog takes, and the next hundredth is refused: the shown limit is
+/// the widest, so it is not rounded up to what the engine's own check refuses (2 x 0.55 in is the 1.1 in side itself).
+#[test]
+fn the_limit_a_refusal_gives_is_taken_when_typed_and_the_next_hundredth_is_not() {
+    let (mut h, id) = small_print();
+    let alert = refusal_alert(&mut h, id, "in", "1");
+    let limit = stated_limit(&alert);
+    let (mut h, id) = small_print();
+    let taken = bleed_after_ok_in(&mut h, id, "in", &limit.to_string());
+    assert!(taken > 0.0, "the stated limit {limit} in is taken, not {taken}: {alert}");
+    let (mut h, id) = small_print();
+    let beyond = bleed_after_ok_in(&mut h, id, "in", &format!("{:.2}", limit + 0.01));
+    assert_eq!(beyond, 0.0, "{} in is refused: {alert}", limit + 0.01);
 }
 
 #[test]
