@@ -465,7 +465,21 @@ How each MCP tool maps onto control methods in bridge mode:
 | `ui_set {fields}` | `ui.set` |
 | `control_call {method, params}` | any method, passed through unchanged |
 
-Bridge previews capture the app window. Passing `index` is an error. Headless `render_preview`
+### Layer, mask, channel and selection previews
+
+Headless `render_preview` takes an optional `target`, so an agent can check an edit that the flattened composite hides:
+
+| `target` | Extra argument | Image |
+|---|---|---|
+| `composite` (default) | none | the flattened document |
+| `layer` | `layer`: a layer id from `doc_inspect`, or an exact name | that layer alone with its mask and effects, as RGBA on transparency; the other layers, the selection, the layer's blend mode and its clipping do not take part |
+| `mask` | `layer` | that layer's mask as 8-bit grayscale (white reveals); an error when the layer has no mask |
+| `channel` | `channel`: the channel's position or exact name | an alpha or spot channel as 8-bit grayscale |
+| `selection` | none | the selection's coverage as 8-bit grayscale; an error when nothing is selected |
+
+The image is downscaled to `max_side` like the composite preview (same ceilings) and `index` still picks the document. A name shared by several layers is an error that lists their ids. The call changes nothing: no active layer, selection or history entry. Bridge mode refuses `target` because it captures the app window. `layer` and `channel` without a `target` that needs them are an error.
+
+Bridge previews capture the app window. Passing `index` or `target` is an error. Headless `render_preview`
 supports `index` without changing the active document. MCP lists only `render_preview`, and
 direct calls using the older `doc_render_preview` name still work.
 
