@@ -171,7 +171,10 @@ fn shortcut_of(app: &PhotocraftApp, id: &str, catalogue: Option<&str>) -> Option
 }
 
 fn with_state(app: &PhotocraftApp, id: &str, mut row: Row) -> Row {
-    if let Some(on) = checked(app, id) {
+    // A View › Show item that is on while Extras hides it draws the dash in place of its check (#18536).
+    if crate::view_cmds::show_dashed(app, id) {
+        row = row.kind(ItemKind::Mixed);
+    } else if let Some(on) = checked(app, id) {
         row = row.kind(ItemKind::Check(on));
     }
     row

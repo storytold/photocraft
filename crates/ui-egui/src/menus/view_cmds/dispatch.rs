@@ -157,7 +157,11 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     }
     if let Some(k) = id.strip_prefix("view.show.") {
         let mut s = o.show;
-        return show_slot(&mut s, k).map(|b| *b);
+        // The Show item's state (#18536): on, or off with Extras on, keep their check item; an off
+        // item shows nothing while Extras is off. An on item that Extras hides draws the dash
+        // (`show_dashed`).
+        let on = show_slot(&mut s, k)?;
+        return if *on { Some(true) } else { o.extras.then_some(false) };
     }
     if let Some(k) = id.strip_prefix("view.snapTo.") {
         let mut s = o.snap_to;
@@ -204,6 +208,12 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         "view.pixelArtPreview" => o.pixel_art_preview,
         _ => return None,
     })
+}
+
+/// Whether the View › Show item `id` shows the dash in place of its check (#18536): it is on, and
+/// Extras being off hides it.
+pub fn show_dashed(app: &PhotocraftApp, id: &str) -> bool {
+    id.starts_with("view.show.") && !app.ui.view.extras && checked(app, id) == Some(true)
 }
 
 /// Checkmarks of the Type menu's anti-aliasing, orientation and OpenType items, for the layer the

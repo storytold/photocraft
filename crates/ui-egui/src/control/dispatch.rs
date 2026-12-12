@@ -103,6 +103,10 @@ fn menu_list(app: &PhotocraftApp, rows: &[craft::menu::Row]) -> Value {
                 if let Some(color) = color {
                     item["color"] = json!(color);
                 }
+                // The dash a row draws in place of its check (#18536): `checked` stays true, `mixed` tells it apart.
+                if row.kind == craft::menu::ItemKind::Mixed {
+                    item["mixed"] = json!(true);
+                }
                 item
             })
             .collect(),
