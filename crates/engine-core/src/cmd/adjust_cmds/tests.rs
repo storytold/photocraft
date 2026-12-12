@@ -103,6 +103,34 @@ fn shadows_highlights_rejects_unknown_keys_before_editing_pixels() {
 }
 
 #[test]
+fn levels_rejects_unknown_keys_before_editing_pixels() {
+    let mut s = session(8, "rgb");
+    let id = "image.adjustments.levels";
+    let before = pixels(&s);
+    let steps = s.active().unwrap().history.past_len();
+
+    let error = s.execute(id, json!({"gamaa": 2, "inBlack": 24})).unwrap_err();
+    assert!(error.to_string().contains("unknown parameter `gamaa`"), "{error}");
+    assert_eq!(pixels(&s), before);
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+
+    s.execute(id, json!({"gamma": 2, "inBlack": 24, "red": {"gamma": 1.5}})).unwrap();
+    assert_ne!(pixels(&s), before);
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
+
+    for (mode, params) in [
+        ("gray", json!({"gray": {"gamma": 1.5}})),
+        ("cmyk", json!({"black": {"gamma": 1.5}})),
+        ("lab", json!({"lightness": {"gamma": 1.5}, "a": {"outWhite": 200}})),
+    ] {
+        let mut s = session(8, mode);
+        let steps = s.active().unwrap().history.past_len();
+        s.execute(id, params).unwrap_or_else(|e| panic!("{mode}: {e}"));
+        assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
+    }
+}
+
+#[test]
 fn destructive_adjustments_respect_selection() {
     let mut s = session(8, "rgb");
     s.execute("select.all", json!({})).ok();
