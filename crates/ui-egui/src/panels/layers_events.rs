@@ -683,6 +683,10 @@ fn menu_pick(app: &mut PhotocraftApp, ctx: &egui::Context, target: &MenuTarget<L
         }
     }
     if command == layers_tree::RENAME {
+        // On a multi-selection one rename names every selected layer, as Layer › Rename Layer does (#11828).
+        if target.on_selection && crate::dialogs::rename_layers_ui::open(app).is_some() {
+            return;
+        }
         if let Some(id) = layer {
             app.layers_rename = Some(id);
         }

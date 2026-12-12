@@ -266,7 +266,7 @@ fn export_import(s: &mut Session, p: &Value) -> Result<Value> {
                     } else if tools.iter().any(|old| old.name == preset.name) {
                         return Err(bad(cmd, "a preset of that name belongs to another tool; rename it before importing"));
                     } else if tools.len() < crate::presets::tools::MAX_PRESETS {
-                        tools.push(preset);
+                        crate::presets::tools::insert(&mut tools, preset, s.presets().tool_presets_sorted);
                     } else {
                         return Err(bad(cmd, "too many tool presets"));
                     }

@@ -1517,6 +1517,10 @@ mod layers_row_menu_copy_css_svg_tests;
 mod layers_row_menu_type_entries_tests;
 
 #[cfg(test)]
+#[path = "layers_row_menu_fits_tests.rs"]
+mod layers_row_menu_fits_tests;
+
+#[cfg(test)]
 #[path = "../layers_thumbnail_display_colours_tests.rs"]
 mod layers_thumbnail_display_colours_tests;
 
