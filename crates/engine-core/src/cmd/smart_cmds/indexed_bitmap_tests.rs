@@ -46,7 +46,7 @@ fn supported_document_modes_keep_their_smart_object_commands_at_each_depth() {
         for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
             let s = session(document(mode, depth));
             assert!(s.is_enabled(CONVERT), "{mode:?}/{depth:?}");
-            assert!(s.is_enabled(UPDATE_ALL), "{mode:?}/{depth:?}");
+            assert!(!s.is_enabled(UPDATE_ALL), "{mode:?}/{depth:?}");
         }
     }
 }

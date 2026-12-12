@@ -15,7 +15,7 @@ fn submenu(app: &PhotocraftApp) -> Vec<Row> {
     menu_rows(app).into_iter().filter(|r| r.path == ["Layer", "Smart Objects"]).collect()
 }
 
-fn smart_object_app() -> Box<PhotocraftApp> {
+fn painted_app() -> Box<PhotocraftApp> {
     let mut app = app();
     app.run("file.new", json!({"width": 32, "height": 24})).unwrap();
     app.run("layer.new.layer", json!({})).unwrap();
@@ -25,20 +25,32 @@ fn smart_object_app() -> Box<PhotocraftApp> {
             Ok(())
         })
         .unwrap();
+    app
+}
+
+fn smart_object_app() -> Box<PhotocraftApp> {
+    let mut app = painted_app();
     app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
     app
 }
 
 #[test]
-fn embed_all_linked_is_disabled_without_a_linked_smart_object_and_enabled_with_one() {
-    let mut app = smart_object_app();
+fn embed_all_linked_is_disabled_without_a_smart_object_and_enabled_with_one() {
+    let mut app = painted_app();
     app.sync_views();
     let enabled = |app: &PhotocraftApp, id: &str| submenu(app).iter().find(|r| r.command.id == id).unwrap().enabled;
     assert!(!enabled(&app, "layer.smartObjects.embedAllLinked"));
+    assert!(!enabled(&app, "layer.smartObjects.updateAllModifiedContent"));
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.sync_views();
+    assert!(enabled(&app, "layer.smartObjects.embedAllLinked"));
+    assert!(enabled(&app, "layer.smartObjects.updateAllModifiedContent"));
+    assert!(!enabled(&app, "layer.smartObjects.convertToEmbedded"));
     let path = std::env::temp_dir().join(format!("pc-so-menu-{}.pcraft", std::process::id()));
     app.run("layer.smartObjects.convertToLinked", json!({"path": path.to_str().unwrap()})).unwrap();
     app.sync_views();
     assert!(enabled(&app, "layer.smartObjects.embedAllLinked"));
+    assert!(enabled(&app, "layer.smartObjects.updateAllModifiedContent"));
     assert!(enabled(&app, "layer.smartObjects.convertToEmbedded"));
     std::fs::remove_file(&path).ok();
 }
