@@ -193,6 +193,11 @@ impl Session {
         if spec.id == crate::background_cmds::CMD && params.get("layer").is_some_and(|l| !l.is_null()) {
             return crate::background_cmds::can_convert_active(self);
         }
+        // Select and Mask opened with no selection or layer mask makes its selection with the workspace's tools; OK
+        // sends those edits, and they are what the command selects. The parameterless menu entry keeps its rule.
+        if spec.id == "select.refineEdge" && makes_selection(params) {
+            return self.active().map(|_| ()).ok_or_else(|| "no document open".into());
+        }
         // A named layer takes Paste Shape Attributes whatever else is selected: the check resolves
         // the named layer itself, so an enablement query (no temporary activation) sees the same
         // target as the call; the menu (no params) checks every selected layer (#18487).
@@ -439,6 +444,14 @@ impl Session {
         st.last_damage = Some(st.last_damage.map_or(rect, |d| d.intersect(&rect)));
         st.record_damage();
     }
+}
+
+/// Whether `params` (a `select.refineEdge` call) carry a Select and Mask workspace edit that draws a selection: Quick
+/// Selection, Brush, Lasso, Object Selection, Select Subject or Invert (of nothing: the whole canvas). Clear makes none.
+fn makes_selection(params: &Value) -> bool {
+    params.get("edits").and_then(Value::as_array).is_some_and(|edits| {
+        edits.iter().any(|e| matches!(e.get("tool").and_then(Value::as_str), Some("quick" | "brush" | "lasso" | "object" | "subject" | "invert")))
+    })
 }
 
 /// A Bitmap document holds only black and white, so Photoshop greys out its filters and its

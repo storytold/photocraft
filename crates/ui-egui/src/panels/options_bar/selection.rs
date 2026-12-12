@@ -10,7 +10,7 @@ use craft::imaging::ui::select::{SelectionOpWords, selection_operations};
 use craft::ui::bars::ConstraintFields;
 use craft::ui::buttons::{Button, IconButton, ToggleButton};
 use craft::ui::choice::{Checkbox, Segmented};
-use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing, clicked};
 use craft::ui::display::{Divider, Shade, Text};
 use craft::ui::form::Field;
 use craft::ui::layout_components::Row;
@@ -337,11 +337,12 @@ fn anti_alias(app: &mut PhotocraftApp, ui: &mut egui::Ui, enabled: bool) {
 }
 
 /// The command the Select and Mask… button runs.
-const SELECT_AND_MASK: &str = "select.selectAndMask";
+pub(crate) const SELECT_AND_MASK: &str = "select.selectAndMask";
 
-/// The Select and Mask… button's state for the frame input: the command's, as the Select menu reads it.
+/// The Select and Mask… button's state for the frame input: live with a document open, even with no
+/// selection (the Select menu still follows `select.refineEdge`).
 pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandState)> {
-    vec![(CommandRef::new(SELECT_AND_MASK), CommandState::new().enabled(crate::menus::is_enabled(app, SELECT_AND_MASK)))]
+    vec![(CommandRef::new(SELECT_AND_MASK), CommandState::new().enabled(app.session.active().is_some()))]
 }
 
 /// [`command_states`], derived from what the rules read.
@@ -349,12 +350,29 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::syn
     crate::app::framework::derived_states(app, name, &crate::menus::facts::RuleFacts::of(app), || command_states(app))
 }
 
-/// The Select and Mask… button; its enabled state is [`command_states`]'.
-fn select_and_mask(app: &PhotocraftApp, ui: &mut egui::Ui) {
-    if app.session.prefs().workspace.narrow_options_bar() {
-        IconButton::command(IconId::new("layer_mask"), SELECT_AND_MASK).tooltip(label("Select and Mask…")).show(ui);
+/// The Select and Mask… button; enabled from [`command_states`]. A click opens the workspace
+/// even with no selection (which greys the Select menu): with one it goes through `menus::invoke`. The narrow
+/// options bar keeps the icon form.
+fn select_and_mask(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    let enabled = command_states(app).into_iter().find(|(c, _)| *c == CommandRef::new(SELECT_AND_MASK)).is_some_and(|(_, s)| s.is_enabled());
+    let out = if app.session.prefs().workspace.narrow_options_bar() {
+        IconButton::new(IconId::new("layer_mask")).label(label("Select and Mask…")).tooltip(label("Select and Mask…")).enabled(enabled).show(ui)
     } else {
-        Button::command(SELECT_AND_MASK).show(ui);
+        Button::new(label("Select and Mask…")).enabled(enabled).show(ui)
+    };
+    if clicked(&out.response) {
+        // With a selection or a layer mask it is the Select menu's own path. With neither, the menu is greyed and
+        // its path refuses, so the button opens the workspace itself (#18178).
+        let opened = if crate::menus::is_enabled(app, SELECT_AND_MASK) {
+            let ctx = app.ctx().clone();
+            crate::menus::invoke(app, &ctx, SELECT_AND_MASK, serde_json::json!({})).map(|_| ())
+        } else {
+            crate::select_mask_ui::open_without_selection(app).map(|_| ())
+        };
+        if let Err(e) = opened {
+            app.ui.status = crate::app::refusal_status(&e);
+            app.ui.status_error = true;
+        }
     }
 }
 
@@ -730,3 +748,7 @@ mod selection_brush_options_tests;
 #[cfg(test)]
 #[path = "../../selection_brush_overlay_tests.rs"]
 mod selection_brush_overlay_tests;
+
+#[cfg(test)]
+#[path = "../../select_and_mask_button_enabled_tests.rs"]
+mod select_and_mask_button_enabled_tests;

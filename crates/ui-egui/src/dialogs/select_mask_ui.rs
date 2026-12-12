@@ -309,11 +309,21 @@ pub(crate) fn source(app: &PhotocraftApp) -> Option<&PcSelectMaskSource> {
 
 /// Opens the workspace on the selection (or the active layer's mask).
 pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
+    open_with(app, true)
+}
+
+/// Opens the workspace for the options-bar button, which stays enabled with no selection and no layer mask (#18178):
+/// the workspace opens on the document and its tools make the selection. The Select menu keeps [`open`]'s refusal.
+pub(crate) fn open_without_selection(app: &mut PhotocraftApp) -> Result<DialogId, String> {
+    open_with(app, false)
+}
+
+fn open_with(app: &mut PhotocraftApp, needs_selection: bool) -> Result<DialogId, String> {
     // Opening again would drop the open workspace's work: edit it with `ui`, or cancel it.
     if app.framework.dialogs.is_open::<Hosted>() {
         return Err("Select and Mask is already open".into());
     }
-    if let Some(Err(why)) = photocraft_engine::commands::find(CMD).map(|c| (c.enabled)(&app.session)) {
+    if needs_selection && let Some(Err(why)) = photocraft_engine::commands::find(CMD).map(|c| (c.enabled)(&app.session)) {
         return Err(format!("Select and Mask needs a selection or a layer mask ({why})"));
     }
     // A targeted layer mask is what is refined (Photoshop opens on it from the mask's thumbnail).
