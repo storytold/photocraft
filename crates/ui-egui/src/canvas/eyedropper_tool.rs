@@ -299,8 +299,7 @@ impl<'a> PcEyedropper<'a> {
                 params[format!("{key}Cmyk")] = json!(inks);
             }
             if app.run("tools.setColors", params).is_ok() {
-                // Photoshop keeps the colours it picked lately: a sample joins the Recently Used
-                // Colors the popovers show, as the pickers do (#11524).
+                // A sample joins the Recently Used Colors the popovers show, as the pickers do (#11524).
                 crate::paint_picker::remember(app, [c.r, c.g, c.b]);
                 if shape_fill {
                     app.ui.tool_options.shape_fill = true;
