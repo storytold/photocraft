@@ -66,6 +66,8 @@ const MAX_STEPS_PER_STROKE: u64 = 1 << 21;
 /// Bounds work on a hostile segment even when variable pitch prevents skipping rejected candidates.
 const MAX_BACKGROUND_CANDIDATES_PER_SEGMENT: usize = 2 * MAX_DISTANCE_STEPS_PER_SEGMENT;
 const MIN_BACKGROUND_GRID_STEP: f64 = 0.0001;
+/// Relative slack at a segment's end for the Background Eraser's summed grid positions.
+const GRID_END_SLACK: f64 = 1e-6;
 
 /// The dab centre of the pixel-grid cell holding `v` (see [`PathWalker::pixel_grid`]): the
 /// pixel's centre for `offset` 0.5, the nearest pixel corner for 0. A value within rounding
@@ -1186,8 +1188,11 @@ impl BackgroundEraserSpacing {
         }
         let constant = Self::constant_pitch(brush, &from, &point, self.nominal_step);
         let before = walker.step;
+        // A grid slot within rounding of the segment end still lands on it: an f32 Spacing such as
+        // 10 % drifts the summed nominal pitch past an end it divides exactly.
+        let end = len + (len * GRID_END_SLACK).max(1e-9);
         for _ in 0..MAX_BACKGROUND_CANDIDATES_PER_SEGMENT {
-            if walker.next_at > len + 1e-9 {
+            if walker.next_at > end {
                 walker.next_at -= len;
                 return;
             }
@@ -1199,7 +1204,7 @@ impl BackgroundEraserSpacing {
             let accepted = self.stamp(walker, builder, candidate, dabs);
             let advance = if !accepted && constant {
                 // Beyond this segment the pointer direction and pitch can both change.
-                let after_end = (((len + 1e-9 - walker.next_at) / pitch).floor() as u64).saturating_add(1);
+                let after_end = (((end - walker.next_at) / pitch).floor() as u64).saturating_add(1);
                 self.last.as_ref().map_or(1, |last| {
                     let rejected = (last.rejected_run(candidate, dx / len, dy / len) / pitch).floor().max(1.0) as u64;
                     rejected.min(after_end)
@@ -1212,7 +1217,7 @@ impl BackgroundEraserSpacing {
             walker.next_at += pitch * advance as f64;
         }
         // A guarded segment drops its remaining work and restarts from its endpoint, like the ordinary walker.
-        if walker.next_at <= len + 1e-9 {
+        if walker.next_at <= end {
             walker.next_at = Self::pitch(brush, &point, self.nominal_step.saturating_sub(1));
         } else {
             walker.next_at -= len;

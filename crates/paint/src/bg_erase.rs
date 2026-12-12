@@ -575,8 +575,9 @@ mod tests {
             let mut t = s.clone();
             let bs = BgEraseSettings { sampling, limits: Limits::Contiguous, ..Default::default() };
             apply_background_eraser(&mut t, &st, &bs, None).unwrap();
-            // Everything within radius − 1 of the line.
-            for y in 6..24 {
+            // Everything within radius − 2.5 of the line: Contiguous dabs keep half a tip apart, so
+            // the rows 8-9 px off the line keep a scalloped edge, as measured in #18099.
+            for y in 7..23 {
                 for x in 10..51 {
                     assert_eq!(alpha(&t, x, y), 0.0, "{sampling:?} ({x}, {y}) left behind");
                 }
