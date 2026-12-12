@@ -318,12 +318,24 @@ fn tone_range(p: &Value, cmd: &str) -> Result<ToneRange> {
 pub(super) enum DabTool {
     Tone { burn: bool, range: ToneRange, exposure: f32, protect: bool, single: bool },
     Sponge { saturate: bool, vibrance: bool, flow: f32, single: bool },
-    Focus { sharpen: bool, strength: f32, protect: bool, canvas: Rect, mode: BlendMode },
+    Focus { sharpen: bool, strength: f32, protect: bool, canvas: Rect, mode: BlendMode, cmyk: DocCmyk },
     Smudge { strength: f32, finger: Option<[f32; 4]>, max_size: f32, mode: BlendMode },
 }
 
-/// `paint.blur`'s and `paint.smudge`'s `mode` (#12642, #12959): the options bar's seven Painting
-/// Modes, Normal when absent.
+/// The document's own CMYK profile (`None`: none, or the built-in coated CMYK), for a Sharpen
+/// Mode's round trip through RGB (#12943). The active space is thread-local, so each row worker
+/// enters it. Two are equal when they are the same profile.
+#[derive(Clone, Debug, Default)]
+pub(super) struct DocCmyk(Option<std::sync::Arc<photocraft_color::convert::CmykSpace>>);
+
+impl PartialEq for DocCmyk {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.as_ref().map(|c| c.id) == other.0.as_ref().map(|c| c.id)
+    }
+}
+
+/// `paint.blur`'s, `paint.sharpen`'s and `paint.smudge`'s `mode` (#12642, #12943, #12959): the
+/// options bar's seven Painting Modes, Normal when absent.
 fn painting_mode(p: &Value, cmd: &str) -> Result<BlendMode> {
     use BlendMode::{Color, Darken, Hue, Lighten, Luminosity, Normal, Saturation};
     let Some(v) = p.get("mode") else { return Ok(Normal) };
@@ -410,8 +422,8 @@ impl DabTool {
                     protect: flag(p, "protectDetail", true),
                     // Where Blur reads its neighbours; beyond it the edge pixel repeats (#12640).
                     canvas: s.active().map_or(Rect::EMPTY, |st| st.doc.bounds()),
-                    // Blur's Mode (#12642); Sharpen's Mode is its own item and stays Normal.
-                    mode: if sharpen { BlendMode::Normal } else { painting_mode(p, cmd)? },
+                    mode: painting_mode(p, cmd)?,
+                    cmyk: DocCmyk(crate::brush_cmds::doc_cmyk_space(s)),
                 };
                 (tool, if sharpen { "Sharpen Tool" } else { "Blur Tool" })
             }
@@ -496,9 +508,11 @@ impl DabTool {
                 Box::new(move |work, fp| color_dab(&fmt, work, fp, |k| per_dab(k * 0.5, sp), |c, k| sponge(c, k, saturate, vibrance)))
             }
             Self::Focus { sharpen: false, strength, canvas, mode, .. } => blur_effect(&fmt, strength, canvas, mode),
-            Self::Focus { protect: false, strength, canvas, .. } => sharpen_effect(&fmt, strength, canvas),
-            Self::Focus { sharpen, strength, protect, .. } => {
+            Self::Focus { protect: false, strength, canvas, mode, ref cmyk, .. } => sharpen_effect(&fmt, strength, canvas, mode, cmyk),
+            Self::Focus { sharpen, strength, protect, mode, ref cmyk, .. } => {
                 let a = alpha_index(&fmt);
+                // Normal converts no colour, so it enters no profile.
+                let cmyk = if mode == BlendMode::Normal { None } else { cmyk.0.clone() };
                 // Sharpen sharpens alpha too (#12940), measured at 8 bits only: 16- and 32-bit
                 // layers keep their alpha as before.
                 let keep_alpha = if sharpen && fmt.sample != SampleType::U8 { a } else { None };
@@ -521,24 +535,27 @@ impl DabTool {
                         if y < r.y0 || y >= r.y1 {
                             return;
                         }
-                        for x in r.x0..r.x1 {
-                            // Protect Detail: one click at 50 % does half of what 100 % does, and
-                            // a drag over a point adds up to the reference's 4 dabs (#12938).
-                            // Spread over `1/spacing` dabs (`per_dab`), a click did 7 % of it at
-                            // the default 10 % spacing.
-                            let k = if sharpen && protect { fresh_at(x, y) * strength * share } else { per_dab(fp.at(x, y) * strength, sp) };
-                            if k <= 0.0 {
-                                continue;
-                            }
-                            let o = ((y - r.y0) as usize * rw + (x - r.x0) as usize) * n;
-                            let i = (x - wx0) as usize * n;
-                            let px = &mut line[i..i + n];
-                            for c in 0..n {
-                                if Some(c) != keep_alpha {
-                                    px[c] += (out[o + c] - px[c]) * k;
+                        photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
+                            for x in r.x0..r.x1 {
+                                // Protect Detail: one click at 50 % does half of what 100 % does, and
+                                // a drag over a point adds up to the reference's 4 dabs (#12938).
+                                // Spread over `1/spacing` dabs (`per_dab`), a click did 7 % of it at
+                                // the default 10 % spacing.
+                                let k = if sharpen && protect { fresh_at(x, y) * strength * share } else { per_dab(fp.at(x, y) * strength, sp) };
+                                if k <= 0.0 {
+                                    continue;
+                                }
+                                let o = ((y - r.y0) as usize * rw + (x - r.x0) as usize) * n;
+                                let i = (x - wx0) as usize * n;
+                                let px = &mut line[i..i + n];
+                                let t = painted_target(&fmt, mode, px, &out[o..o + n]);
+                                for (c, (p, want)) in px.iter_mut().zip(&t[..n]).enumerate() {
+                                    if Some(c) != keep_alpha {
+                                        *p += (want - *p) * k;
+                                    }
                                 }
                             }
-                        }
+                        });
                     });
                 })
             }
@@ -659,9 +676,12 @@ fn blur_effect(fmt: &PixelFormat, strength: f32, canvas: Rect, mode: BlendMode) 
 /// applies in full to the result of the one before, so a click at 50 % does half of 100 % and a
 /// drag builds dab on dab. Colour is clamped to 0..1 after this mix except in 32-bit documents,
 /// and alpha is sharpened at 8 bits only and clamped the same way (#12940). Only pixels inside the
-/// canvas change.
-fn sharpen_effect(fmt: &PixelFormat, strength: f32, canvas: Rect) -> DabEffect {
-    let a = alpha_index(fmt);
+/// canvas change. A Mode other than Normal moves the pixel towards [`painted_target`] instead.
+fn sharpen_effect(fmt: &PixelFormat, strength: f32, canvas: Rect, mode: BlendMode, cmyk: &DocCmyk) -> DabEffect {
+    let fmt = *fmt;
+    // Normal converts no colour, so it enters no profile.
+    let cmyk = if mode == BlendMode::Normal { None } else { cmyk.0.clone() };
+    let a = alpha_index(&fmt);
     // 16- and 32-bit layers keep their alpha (#12940 measured 8 bits only).
     let keep_alpha = if fmt.sample != SampleType::U8 { a } else { None };
     let clamp = fmt.sample != SampleType::F32;
@@ -684,25 +704,67 @@ fn sharpen_effect(fmt: &PixelFormat, strength: f32, canvas: Rect) -> DabEffect {
             if y < r.y0 || y >= r.y1 {
                 return;
             }
-            for x in r.x0..r.x1 {
-                let k = fp.at(x, y) * strength;
-                if k <= 0.0 {
-                    continue;
-                }
-                let o = ((y - r.y0) as usize * rw + (x - r.x0) as usize) * n;
-                let i = (x - wx0) as usize * n;
-                if let (Some(px), Some(s)) = (line.get_mut(i..i + n), out.get(o..o + n)) {
-                    for (c, (p, s)) in px.iter_mut().zip(s).enumerate() {
-                        if Some(c) == keep_alpha {
-                            continue;
+            photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
+                for x in r.x0..r.x1 {
+                    let k = fp.at(x, y) * strength;
+                    if k <= 0.0 {
+                        continue;
+                    }
+                    let o = ((y - r.y0) as usize * rw + (x - r.x0) as usize) * n;
+                    let i = (x - wx0) as usize * n;
+                    if let (Some(px), Some(s)) = (line.get_mut(i..i + n), out.get(o..o + n)) {
+                        let t = painted_target(&fmt, mode, px, s);
+                        for (c, (p, s)) in px.iter_mut().zip(&t[..n]).enumerate() {
+                            if Some(c) == keep_alpha {
+                                continue;
+                            }
+                            let v = *p + (s - *p) * k;
+                            *p = if clamp { v.clamp(0.0, 1.0) } else { v };
                         }
-                        let v = *p + (s - *p) * k;
-                        *p = if clamp { v.clamp(0.0, 1.0) } else { v };
                     }
                 }
-            }
+            });
         });
     })
+}
+
+/// What a Sharpen dab moves a pixel towards under the options bar's Mode (#12943): the sharpened
+/// value `s` combined with the pixel `px` as a paint colour would be, so Darken keeps the darker of
+/// the two per channel and Hue takes only the sharpened hue. Alpha stays the sharpened alpha, and a
+/// transparent pixel takes the sharpened colour as it is. Normal is `s` itself. Every colour mode
+/// and depth blends through RGB, as Blur's Mode does (#12642); a result equal to either side keeps
+/// that side's channels, so no colour round trip drifts a CMYK or Lab pixel.
+fn painted_target(fmt: &PixelFormat, mode: BlendMode, px: &[f32], s: &[f32]) -> [f32; 8] {
+    let mut t = [0.0f32; 8];
+    let n = s.len().min(t.len());
+    t[..n].copy_from_slice(&s[..n]);
+    if mode == BlendMode::Normal {
+        return t;
+    }
+    let (d, src) = (to_rgba(fmt, px), to_rgba(fmt, s));
+    if d[3] <= 0.0 {
+        return t;
+    }
+    let (cb, cs) = ([d[0], d[1], d[2]], [src[0], src[1], src[2]]);
+    let b = if fmt.sample == SampleType::F32 { photocraft_color::blend::blend_rgb_hdr(mode, cb, cs) } else { photocraft_color::blend::blend_rgb(mode, cb, cs) };
+    let near = |x: [f32; 3], y: [f32; 3]| x.iter().zip(y).all(|(x, y)| (x - y).abs() <= 1e-6);
+    let a = alpha_index(fmt);
+    if near(b, cs) {
+        return t;
+    }
+    if near(b, cb) {
+        for (c, v) in t[..n].iter_mut().enumerate() {
+            if Some(c) != a {
+                *v = px[c];
+            }
+        }
+        return t;
+    }
+    from_rgba_into(fmt, [b[0], b[1], b[2], src[3]], &mut t);
+    if let Some(a) = a {
+        t[a] = s[a];
+    }
+    t
 }
 
 /// The reference application refuses a Dodge, Burn, Sponge, Blur, Sharpen or Smudge stroke in
@@ -1232,3 +1294,7 @@ mod sharpen_dab_kernel_tests;
 #[cfg(test)]
 #[path = "blur_32bit_linear_tests.rs"]
 mod blur_32bit_linear_tests;
+
+#[cfg(test)]
+#[path = "sharpen_mode_tests.rs"]
+mod sharpen_mode_tests;

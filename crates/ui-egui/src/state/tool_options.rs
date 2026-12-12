@@ -365,6 +365,8 @@ pub struct ToolOptions {
     pub blur_mode: photocraft_color::BlendMode,
     /// Smudge �?� Mode (#12959): Normal, Darken, Lighten, Hue, Saturation, Color or Luminosity.
     pub smudge_mode: photocraft_color::BlendMode,
+    /// Sharpen › Mode (#12943): the same seven Painting Modes, the Sharpen tool's own value.
+    pub sharpen_mode: photocraft_color::BlendMode,
     /// Quick Selection enhance edge.
     pub enhance_edge: bool,
     /// Quick Selection › the options bar's New / Add / Subtract mode (#12925).
@@ -882,6 +884,7 @@ impl Default for ToolOptions {
             finger_painting: false,
             blur_mode: photocraft_color::BlendMode::Normal,
             smudge_mode: photocraft_color::BlendMode::Normal,
+            sharpen_mode: photocraft_color::BlendMode::Normal,
             enhance_edge: false,
             quick_selection_mode: QuickSelectionMode::New,
             vector_mode: VectorMode::Path,
