@@ -535,8 +535,7 @@ const GRID_POINTS_MAX: u64 = 256;
 /// The `size` param as grid points: the default when the row is unset, decimals truncated rather
 /// than rounded (the reference exports 9.6 as 9 points), and the 7..=256 range above. A value that
 /// is not a number keeps today's message; one outside the range is a bad param, never a panic.
-/// The command's rule and the form's rule are different on purpose: the form's whole-number row
-/// rounds what is typed (9.6 in the field exports 10), the issue measures truncation for the param.
+/// The form's Grid Size row keeps a typed fraction as it is, so 9.6 typed there exports 9 as well.
 fn grid_points(size: Option<&Value>) -> Result<u64> {
     const CMD: &str = "file.export.colorLookupTables";
     let Some(size) = size.filter(|size| !size.is_null()) else { return Ok(GRID_POINTS_DEFAULT) };

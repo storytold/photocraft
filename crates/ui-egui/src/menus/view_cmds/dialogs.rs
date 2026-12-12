@@ -572,7 +572,10 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
             let scope = if selected_adjustments { "selected" } else { "all" };
             let rows = vec![
                 Param::new("path", tl!("File"), ParamKind::text(format!("{dir}/{base}.cube"))),
-                Param::new("size", tl!("Grid Size"), ParamKind::int(Some(7), Some(256), 32)),
+                // A number row, not a whole-number one: the reference truncates a typed 9.6 to 9 points
+                // and says "A number between 7 and 256", so the row keeps the fraction for the command
+                // to truncate and writes the bounds whole.
+                Param::new("size", tl!("Grid Size"), ParamKind::number(Some(7.0), Some(256.0), 32.0, 1.0, 2)).alert_decimals(0),
                 Param::new("title", tl!("Title"), ParamKind::text(base)),
                 choice("scope", tl!("Scope"), opts(&[("all", tl!("All Visible Layers")), ("selected", tl!("Selected Adjustments"))]), scope),
             ];

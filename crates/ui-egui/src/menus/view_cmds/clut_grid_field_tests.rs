@@ -15,10 +15,8 @@ use serde_json::{Value, json};
 use crate::PhotocraftApp;
 
 const COMMAND: &str = "file.export.colorLookupTables";
-/// The whole sentence the row raises for a value outside 7..256. The issue measured "A number between
-/// 7 and 256 is required. Closest value inserted."; the framework's whole-number row words it as an
-/// integer, the same sentence #14649 shipped for the Opacity row, and that wording is the form's.
-const RANGE_ALERT: &str = "An integer between 7 and 256 is required. Closest value inserted.";
+/// The whole sentence the row raises for a value outside 7..256, as the issue measured it.
+const RANGE_ALERT: &str = "A number between 7 and 256 is required. Closest value inserted.";
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
@@ -147,7 +145,7 @@ fn the_grid_row_opens_at_32_and_outside_7_to_256_the_closest_value_is_inserted_o
     let dir = out_dir("grid");
     let path = dir.join("grid.cube").to_string_lossy().into_owned();
     let (mut h, id) = dialog(&path);
-    assert_eq!(fields(h.state(), id)["size"], 32, "the row opens at 32");
+    assert_eq!(fields(h.state(), id)["size"].as_f64(), Some(32.0), "the row opens at 32");
     for (typed, closest) in [("3", 7.0), ("300", 256.0)] {
         type_and_tab(&mut h, typed);
         assert_eq!(shown_points(&h), Some(closest), "typed {typed}: the closest value goes back into the field");
@@ -171,7 +169,7 @@ fn the_grid_row_opens_at_32_and_outside_7_to_256_the_closest_value_is_inserted_o
     // file holds that many points cubed.
     type_and_tab(&mut h, "3");
     dismiss_alerts(&mut h);
-    assert_eq!(fields(h.state(), id)["size"], 7, "OK sends the corrected value");
+    assert_eq!(fields(h.state(), id)["size"].as_f64(), Some(7.0), "OK sends the corrected value");
     let ctx = h.state().ctx().clone();
     crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
     let text = std::fs::read_to_string(&path).unwrap();
@@ -180,18 +178,22 @@ fn the_grid_row_opens_at_32_and_outside_7_to_256_the_closest_value_is_inserted_o
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The two rules are different on purpose, and both are pinned: the form's whole-number row ROUNDS
-/// what is typed, while the command truncates it (9.6 alone exports 9). 6.9 is outside the range
-/// either way, so the row lifts it to 7 with the alert.
+/// The reference truncates a typed fraction: 9.6 in the field exports 9 points, not the 10 a rounding
+/// row would send. 6.9 is outside the range, so the row lifts it to 7 with the alert.
 #[test]
-fn the_row_rounds_a_typed_fraction_that_the_command_would_truncate() {
-    let dir = out_dir("round");
-    let path = dir.join("round.cube").to_string_lossy().into_owned();
+fn a_typed_fraction_exports_truncated() {
+    let dir = out_dir("truncate");
+    let path = dir.join("truncate.cube").to_string_lossy().into_owned();
     let (mut h, id) = dialog(&path);
     type_and_tab(&mut h, "9.6");
-    assert_eq!(shown_points(&h), Some(10.0), "typed 9.6: the row rounds to 10");
-    assert!(alerts(&h).is_empty(), "10 is inside the range: no alert");
-    assert_eq!(fields(h.state(), id)["size"], 10, "OK would send the rounded 10");
+    assert_eq!(shown_points(&h), Some(9.6), "typed 9.6: the row keeps the fraction");
+    assert!(alerts(&h).is_empty(), "9.6 is inside the range: no alert");
+    let ctx = h.state().ctx().clone();
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("LUT_3D_SIZE 9"), "9.6 exports 9 points");
+    assert_eq!(rows(&text), 9 * 9 * 9, "points cubed rows");
+    let (mut h, id) = dialog(&path);
     type_and_tab(&mut h, "6.9");
     assert_eq!(shown_points(&h), Some(7.0), "typed 6.9: below the range, lifted to 7");
     assert_eq!(alerts(&h), [RANGE_ALERT.to_owned()], "typed 6.9 raises the range alert");

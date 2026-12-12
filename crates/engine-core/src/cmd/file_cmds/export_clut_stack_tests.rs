@@ -224,7 +224,7 @@ fn a_huge_canvas_still_bakes_the_stack() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 200_000, "height": 150_000})).unwrap();
     s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
-    // The default 33 points: 35937 entries, each in a tile of its own at this size.
+    // 33 points (the default before #13749): 35937 entries, each in a tile of its own at this size.
     let cube = s.execute("file.export.colorLookupTables", json!({"size": 33})).unwrap();
     let e = parse(cube["cube"].as_str().unwrap());
     assert_eq!(e.len(), 33 * 33 * 33);

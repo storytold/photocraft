@@ -603,7 +603,7 @@ fn lookup_export_dialog_uses_the_current_adjustment_selection() {
     let id = open_form(&mut app, &ctx, "file.export.colorLookupTables");
     let shown = fields(&app, id);
     assert_eq!(shown["scope"], "selected");
-    assert_eq!(shown["size"], 32);
+    assert_eq!(shown["size"].as_f64(), Some(32.0));
     assert_eq!(choice_ids(&mut app, "file.export.colorLookupTables", "scope"), ["all", "selected"]);
     cancel(&mut app, &ctx, id);
 
