@@ -3,7 +3,7 @@ use craft::behavior::kurbo::Rect;
 use craft::draw::ui::transform::{TransformEdit, TransformSession};
 use craft::imaging::ui::transform_preview::{PreviewPixels, PreviewTextures, StyledPreview};
 
-use super::commit::{DEGENERATE_BOX, cancel, commit};
+use super::commit::{DEGENERATE_BOX, cancel, commit, committing};
 #[cfg(test)]
 use super::draw::texture_quad;
 use super::preview::{Above, AbovePlan, preview_image};
@@ -77,13 +77,13 @@ fn warn_smart_filters(app: &mut PhotocraftApp, ctx: &egui::Context, doc: &Docume
 }
 
 /// Shows the deferred smart-filter notice after release if the box still awaits an explicit commit.
-/// The Frame tool commits its content drag on release, so there is no commit left to warn about.
+/// Wait for a Frame drag's automatic commit: a refusal can leave the box open.
 pub(crate) fn show_held_notice(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    if app.held_notice.is_none() || ctx.input(|i| i.pointer.any_down()) {
+    if app.held_notice.is_none() || ctx.input(|i| i.pointer.any_down()) || app.ui.frame_tool.auto_transform || committing(app).is_some() {
         return;
     }
     let Some(message) = app.held_notice.take() else { return };
-    if !app.ui.frame_tool.auto_transform && (app.ui.transform.is_some() || app.transform_preparing.is_some()) {
+    if app.ui.transform.is_some() || app.transform_preparing.is_some() {
         let _ = crate::dialogs::alerts::info_once(app, tl!(message), SMART_FILTERS_PREF);
     }
 }
@@ -91,14 +91,8 @@ pub(crate) fn show_held_notice(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// The Frame tool's entry: [`begin`] with the session marked to commit when the press that opened it is released.
 pub fn begin_from_frame(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> {
     begin(app, ctx)?;
-    // A box open during the press commits on its release, so there is no commit left to warn about. A box
-    // still preparing (a large layer) opens after the release and needs an explicit commit: it stays an
-    // ordinary session and keeps its deferred notice.
-    let opened = app.ui.transform.is_some();
-    if opened {
-        app.held_notice = None;
-    }
-    app.ui.frame_tool.auto_transform = opened;
+    // Only a box open during the press commits on release. A box still preparing needs an explicit commit.
+    app.ui.frame_tool.auto_transform = app.ui.transform.is_some();
     Ok(())
 }
 
