@@ -39,7 +39,8 @@ fn choosing_an_info_ruler_unit_updates_coordinates_and_canvas_rulers_without_his
         .collect();
     assert_eq!(
         rows,
-        [("Pixels", true), ("Inches", false), ("Centimetres", false), ("Millimetres", false), ("Points", false), ("Picas", false), ("Percent", false),],
+        [("Pixels", true), ("Inches", false), ("Centimetres", false), ("Millimetres", false), ("Points", false), ("Picas", false), ("Percent", false),]
+            .map(|(label, checked)| (label.to_owned(), checked)),
     );
     h.get_by_label("Inches").click();
     h.step();
