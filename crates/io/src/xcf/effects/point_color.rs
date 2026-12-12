@@ -195,6 +195,7 @@ pub(super) fn adjustment(f: &SmartFilter) -> Option<std::result::Result<Adjustme
                 lightness: num("lightness", -100., 100.)?,
                 colorize: boolean("colorize")?,
                 ranges: HueRange::defaults(),
+                inactive: None,
             },
             "image.adjustments.photoFilter" if fields.len() == 3 => {
                 let colors = fields.get("color").and_then(Value::as_array).filter(|v| v.len() == 3).ok_or_else(bad)?;
