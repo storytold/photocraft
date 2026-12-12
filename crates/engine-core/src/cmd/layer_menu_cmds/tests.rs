@@ -193,7 +193,7 @@ fn pattern_styled(pct: f64) -> Session {
         let layer = doc.layer_mut(active.unwrap()).unwrap();
         for e in &mut layer.effects.items {
             if let Effect::Stroke(st) = e {
-                st.paint = photocraft_doc::FxPaint::Pattern { name: "Bubbles".into(), id: String::new(), scale: pct as f32 / 100.0 };
+                st.paint = photocraft_doc::FxPaint::pattern("Bubbles", "", pct as f32 / 100.0);
             }
         }
         Ok(())

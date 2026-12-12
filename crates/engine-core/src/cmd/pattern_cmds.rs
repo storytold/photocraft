@@ -153,6 +153,23 @@ pub fn resolve_effect(s: &Session, fx: photocraft_doc::Effect) -> Result<(photoc
     }
 }
 
+/// The pattern a stroke's params name (`"pattern"`, which clears the stroke's pattern id until
+/// it resolves): the stroke with that pattern's name and id, and the pattern to copy into the
+/// document. Only for params that name one; a stroke pattern from a file or a dialog snapshot
+/// is kept as it is, found or not (#14998).
+pub fn resolve_stroke_pattern(s: &Session, fx: photocraft_doc::Effect) -> Result<(photocraft_doc::Effect, Option<Pattern>)> {
+    use photocraft_doc::{Effect, FxPaint};
+    const CMD: &str = "layer.layerStyle.stroke";
+    let Effect::Stroke(mut st) = fx else { return Ok((fx, None)) };
+    let FxPaint::Pattern { name, id, .. } = &mut st.paint else { return Ok((Effect::Stroke(st), None)) };
+    let key = if id.is_empty() { name.clone() } else { id.clone() };
+    let pat = resolve(s, &key).ok_or_else(|| bad(CMD, format!("no pattern \"{key}\" (see pattern.list)")))?;
+    let pat = paintable(CMD, pat)?;
+    name.clone_from(&pat.name);
+    id.clone_from(&pat.id);
+    Ok((Effect::Stroke(st), Some(pat)))
+}
+
 fn info(p: &Pattern, size: (u32, u32), in_doc: bool, in_library: bool) -> Value {
     let f = p.surface.format();
     json!({

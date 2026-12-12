@@ -1,0 +1,191 @@
+//! #14998: `layer.layerStyle.stroke` takes a pattern with `scale`, `angle`, `link` and
+//! `phaseX` / `phaseY`, as `layer.layerStyle.patternOverlay` does, and a new linked pattern stroke
+//! tiles from the document origin and follows the layer when it moves. Rows on the issue's test
+//! document (see `photocraft-compose`'s `stroke_pattern_tests`): row y = 60 from x 76 to 135.
+
+use super::*;
+use photocraft_color::PixelFormat;
+use photocraft_doc::Pattern;
+use photocraft_geom::Rect;
+use photocraft_raster::Surface;
+use std::sync::Arc;
+
+fn checker() -> Pattern {
+    let mut tile = Surface::new(PixelFormat::RGBA8);
+    tile.fill_rect(Rect::new(0, 0, 16, 16), &[1.0, 1.0, 1.0, 1.0]);
+    tile.fill_rect(Rect::new(0, 0, 8, 8), &[0.0, 0.0, 0.0, 1.0]);
+    tile.fill_rect(Rect::new(8, 8, 16, 16), &[0.0, 0.0, 0.0, 1.0]);
+    Pattern::new("Checker", tile, 16, 16)
+}
+
+/// The test document: 400 x 300, grey Background, active layer "Shape" with the orange rectangle,
+/// and the checker pattern in the document.
+fn session() -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 400, "height": 300, "background": "#808080"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    let doc = Arc::make_mut(s.active_mut().unwrap().doc_mut());
+    doc.patterns.push(checker());
+    doc.layer_mut(id).unwrap().surface_mut().unwrap().fill_rect(Rect::from_xywh(100, 75, 200, 150), &[1.0, 128.0 / 255.0, 0.0, 1.0]);
+    s
+}
+
+fn layer(s: &Session) -> photocraft_doc::Layer {
+    let d = s.active().unwrap();
+    d.doc.layer(d.active_layer.unwrap()).unwrap().clone()
+}
+
+fn stroke_paint(s: &Session) -> FxPaint {
+    layer(s)
+        .effects
+        .items
+        .iter()
+        .find_map(|e| match e {
+            Effect::Stroke(st) => Some(st.paint.clone()),
+            _ => None,
+        })
+        .unwrap()
+}
+
+fn row60(s: &Session) -> String {
+    let doc = &s.active().unwrap().doc;
+    let buf = photocraft_compose::render(doc, doc.bounds());
+    let grey = 128.0 / 255.0;
+    let close = |v: f32, t: f32| (v - t).abs() <= 2.0 / 255.0;
+    (76..136)
+        .map(|x| {
+            let p = buf.get(x, 60);
+            if p[..3].iter().all(|v| close(*v, 0.0)) {
+                '#'
+            } else if p[..3].iter().all(|v| close(*v, 1.0)) {
+                '.'
+            } else if p[..3].iter().all(|v| close(*v, grey)) {
+                'g'
+            } else {
+                '?'
+            }
+        })
+        .collect()
+}
+
+fn assert_row(s: &Session, expected: &str, what: &str) {
+    let actual = row60(s);
+    let ok = actual.len() == expected.len() && actual.chars().zip(expected.chars()).all(|(a, e)| e == '?' || a == e);
+    assert!(ok, "{what}\n  got      {actual}\n  expected {expected}");
+}
+
+const OUTSIDE_20: &str = r#"{"pattern": "Checker", "size": 20, "position": "outside"}"#;
+
+fn params(extra: Value) -> Value {
+    let mut p: Value = serde_json::from_str(OUTSIDE_20).unwrap();
+    if let (Some(o), Some(e)) = (p.as_object_mut(), extra.as_object()) {
+        o.extend(e.clone());
+    }
+    p
+}
+
+#[test]
+fn a_pattern_stroke_takes_the_pattern_with_the_factory_placement() {
+    let mut s = session();
+    s.execute("layer.layerStyle.stroke", params(json!({}))).unwrap();
+    let FxPaint::Pattern { name, id, scale, angle, link, phase } = stroke_paint(&s) else { panic!("not a pattern stroke") };
+    assert_eq!((name.as_str(), id.as_str()), ("Checker", checker().id.as_str()));
+    assert_eq!((scale, angle, link, phase), (1.0, 0.0, true, (0.0, 0.0)));
+    assert_eq!(layer(&s).effects.reference, Some((0.0, 0.0)));
+    assert_row(&s, "gggggggggg??########........########........########........", "pBase");
+}
+
+#[test]
+fn a_linked_pattern_stroke_follows_the_layer_and_an_unlinked_one_stays() {
+    let mut s = session();
+    s.execute("layer.layerStyle.stroke", params(json!({}))).unwrap();
+    s.execute("layer.translate", json!({"dx": 5, "dy": 3})).unwrap();
+    assert_row(&s, "ggggggggggggggggggg??####........########........########...", "pLinkMv");
+    s.execute("layer.layerStyle.stroke", params(json!({"link": false}))).unwrap();
+    assert_row(&s, "ggggggggggggggggggg??.......########........########........", "pNoLinkMv");
+    // Phase stays 0 / 0 in both cases.
+    assert!(matches!(stroke_paint(&s), FxPaint::Pattern { phase: (0.0, 0.0), link: false, .. }));
+}
+
+#[test]
+fn scale_and_phase_place_the_pattern() {
+    let mut s = session();
+    s.execute("layer.layerStyle.stroke", params(json!({"scale": 50}))).unwrap();
+    assert_row(&s, "gggggggggg??....####....####....####....####....####....####", "pScale50");
+    s.execute("layer.layerStyle.stroke", params(json!({"phaseX": 4, "phaseY": 0}))).unwrap();
+    assert_row(&s, "gggggggggg??....########........########........########....", "pPhase");
+    s.execute("layer.layerStyle.stroke", params(json!({"position": "inside"}))).unwrap();
+    assert_row(&s, &"g".repeat(60), "pIn");
+}
+
+#[test]
+fn out_of_range_scale_and_angle_are_clamped() {
+    let mut s = session();
+    s.execute("layer.layerStyle.stroke", params(json!({"scale": 0, "angle": 400}))).unwrap();
+    assert!(matches!(stroke_paint(&s), FxPaint::Pattern { scale: 0.01, angle: 360.0, .. }), "{:?}", stroke_paint(&s));
+    s.execute("layer.layerStyle.stroke", params(json!({"scale": 5000, "angle": -400}))).unwrap();
+    assert!(matches!(stroke_paint(&s), FxPaint::Pattern { scale: 10.0, angle: -360.0, .. }), "{:?}", stroke_paint(&s));
+}
+
+#[test]
+fn editing_a_pattern_stroke_through_replace_keeps_its_placement() {
+    let mut s = session();
+    s.execute("layer.layerStyle.stroke", params(json!({"angle": 30, "phaseX": 2, "phaseY": 7, "link": false}))).unwrap();
+    let fx = serde_json::to_value(&layer(&s).effects.items[0]).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap().0;
+    s.execute("layer.layerStyle.replace", json!({"layer": id, "effects": [{"kind": "stroke", "params": {"scale": 200}, "fx": fx}]})).unwrap();
+    let FxPaint::Pattern { scale, angle, link, phase, .. } = stroke_paint(&s) else { panic!("not a pattern stroke") };
+    assert_eq!((scale, angle, link, phase), (2.0, 30.0, false, (2.0, 7.0)));
+    // A colour turns it back into a colour stroke.
+    s.execute("layer.layerStyle.stroke", json!({"color": "#ff0000"})).unwrap();
+    assert!(matches!(stroke_paint(&s), FxPaint::Color(_)));
+}
+
+#[test]
+fn a_pattern_stroke_leaves_a_linked_pattern_overlays_anchor_alone() {
+    let mut s = session();
+    s.execute("layer.layerStyle.patternOverlay", json!({"pattern": "Checker"})).unwrap();
+    assert_eq!(layer(&s).effects.reference, None);
+    s.execute("layer.layerStyle.stroke", params(json!({}))).unwrap();
+    assert_eq!(layer(&s).effects.reference, None, "the overlay keeps tiling from where it did");
+}
+
+#[test]
+fn bad_pattern_params_are_errors_not_panics() {
+    let mut s = session();
+    assert!(s.execute("layer.layerStyle.stroke", params(json!({"pattern": "no such pattern"}))).is_err());
+    assert!(layer(&s).effects.items.is_empty(), "nothing is added");
+    for bad in [json!({"phaseX": "x"}), json!({"link": 3}), json!({"angle": null}), json!({"scale": [1]}), json!({"pattern": 7})] {
+        let _ = s.execute("layer.layerStyle.stroke", params(bad));
+    }
+    assert!(s.execute("layer.layerStyle.stroke", params(json!({"phaseX": 1e39}))).is_err() || matches!(stroke_paint(&s), FxPaint::Pattern { .. }));
+}
+
+#[test]
+fn a_pattern_stroke_snapshot_with_no_id_passes_replace_as_on_main() {
+    // A stroke pattern with an empty id (as some PSD writers leave it) that `replace` carries
+    // as a snapshot is accepted and kept as it is, found or not: only `"pattern"` looks one up.
+    let mut s = session();
+    let id = s.active().unwrap().active_layer.unwrap().0;
+    for name in ["no such pattern", "Checker"] {
+        let paint = FxPaint::pattern(name, "", 1.0);
+        let fx = Effect::Stroke(StrokeFx {
+            common: FxCommon::new(BlendMode::Normal, 1.0),
+            size: 3.0,
+            position: StrokePosition::Outside,
+            paint: paint.clone(),
+            overprint: false,
+        });
+        let fx = serde_json::to_value(&fx).unwrap();
+        s.execute("layer.layerStyle.replace", json!({"layer": id, "effects": [{"kind": "stroke", "params": {"size": 4}, "fx": fx}]})).unwrap();
+        assert_eq!(stroke_paint(&s), paint, "{name}");
+    }
+    // Naming the pattern still looks it up, and an unknown one is still refused.
+    let fx = serde_json::to_value(&layer(&s).effects.items[0]).unwrap();
+    assert!(
+        s.execute("layer.layerStyle.replace", json!({"layer": id, "effects": [{"kind": "stroke", "params": {"pattern": "nope"}, "fx": fx.clone()}]})).is_err()
+    );
+    s.execute("layer.layerStyle.replace", json!({"layer": id, "effects": [{"kind": "stroke", "params": {"pattern": "Checker"}, "fx": fx}]})).unwrap();
+    assert!(matches!(stroke_paint(&s), FxPaint::Pattern { id, .. } if id == checker().id));
+}

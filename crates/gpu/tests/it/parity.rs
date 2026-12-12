@@ -1821,7 +1821,7 @@ pub(crate) fn checker_pattern() -> Pattern {
 /// Every effect kind with several option combinations, one effect stack per case.
 fn effect_cases() -> Vec<(&'static str, Vec<Effect>)> {
     let pat = checker_pattern();
-    let pat_paint = FxPaint::Pattern { name: pat.name.clone(), id: pat.id.clone(), scale: 1.0 };
+    let pat_paint = FxPaint::pattern(pat.name.clone(), pat.id.clone(), 1.0);
     let mut ds_contour = shadow(BlendMode::Normal, 0.8, 200.0, 4.0, 9.0, 0.35);
     ds_contour.contour = contour();
     ds_contour.knocks_out = false;
@@ -1968,6 +1968,15 @@ fn effect_cases() -> Vec<(&'static str, Vec<Effect>)> {
         ("stroke outside colour", vec![Effect::Stroke(stroke(4.0, StrokePosition::Outside, FxPaint::Color(Color::rgb(0.95, 0.85, 0.1))))]),
         ("stroke inside gradient", vec![Effect::Stroke(stroke(3.0, StrokePosition::Inside, FxPaint::Gradient(gradient())))]),
         ("stroke centre pattern", vec![Effect::Stroke(stroke(5.0, StrokePosition::Center, pat_paint.clone()))]),
+        // #14998: a pattern stroke's own angle, link and phase place it on both renderers.
+        (
+            "stroke pattern unlinked rotated phased",
+            vec![Effect::Stroke(stroke(
+                6.0,
+                StrokePosition::Outside,
+                FxPaint::Pattern { name: pat.name.clone(), id: pat.id.clone(), scale: 1.5, angle: 30.0, link: false, phase: (2.0, 3.0) },
+            ))],
+        ),
         ("colour overlay", vec![Effect::ColorOverlay { common: FxCommon::new(BlendMode::Multiply, 0.7), color: Color::rgb(0.2, 0.7, 0.9) }]),
         (
             "gradient overlay",
@@ -2014,7 +2023,7 @@ fn effect_cases() -> Vec<(&'static str, Vec<Effect>)> {
                     link: true,
                     phase: (0.0, 0.0),
                 },
-                Effect::Stroke(stroke(3.0, StrokePosition::Outside, FxPaint::Pattern { name: "nope".into(), id: "nope".into(), scale: 1.0 })),
+                Effect::Stroke(stroke(3.0, StrokePosition::Outside, FxPaint::pattern("nope", "nope", 1.0))),
                 Effect::Stroke(stroke(6.0, StrokePosition::Outside, FxPaint::Color(Color::rgb(0.0, 0.0, 0.0)))),
             ],
         ),

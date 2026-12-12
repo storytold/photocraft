@@ -13,4 +13,5 @@ mod layer_labels;
 mod roundtrip;
 mod scratch_retry;
 mod smart_contents;
+mod stroke_pattern;
 mod triangle_live;

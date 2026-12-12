@@ -241,7 +241,14 @@ fn parse_stroke(d: &Descriptor) -> StrokeFx {
                 Some(Value::Text(t)) => t.to_string_lossy(),
                 _ => String::new(),
             };
-            FxPaint::Pattern { name: text("Nm  "), id: text("Idnt"), scale: pct(d, "Scl ", 1.0) }
+            // A stroke keeps Link with Layer under `Lnkd` (a Pattern Overlay under `Algn`): read
+            // either, `Lnkd` first. Angle and phase use the overlay's keys (#14998).
+            let (angle, align, phase) = pattern_placement(d);
+            let link = match d.get("Lnkd") {
+                Some(Value::Boolean(on)) => *on,
+                _ => align,
+            };
+            FxPaint::Pattern { name: text("Nm  "), id: text("Idnt"), scale: pct(d, "Scl ", 1.0), angle, link, phase }
         }
         _ => FxPaint::Color(color(d, "Clr ")),
     };
@@ -487,7 +494,7 @@ fn write_one(e: &Effect) -> (&'static str, Descriptor) {
                     d.with("PntT", Value::Enumerated { type_id: Id::new("FrFl"), value: Id::new("SClr") }).with("Clr ", Value::Descriptor(color_to_desc(c)))
                 }
                 FxPaint::Gradient(g) => gradient_keys(d.with("PntT", Value::Enumerated { type_id: Id::new("FrFl"), value: Id::new("GrFl") }), g, None),
-                FxPaint::Pattern { name, id, scale } => d
+                FxPaint::Pattern { name, id, scale, angle, link, phase } => d
                     .with("PntT", Value::Enumerated { type_id: Id::new("FrFl"), value: Id::new("Ptrn") })
                     .with(
                         "Ptrn",
@@ -497,7 +504,15 @@ fn write_one(e: &Effect) -> (&'static str, Descriptor) {
                                 .with("Idnt", Value::Text(UnicodeString::new_nul(id))),
                         ),
                     )
-                    .with("Scl ", unit(b"#Prc", scale * 100.0)),
+                    .with("Scl ", unit(b"#Prc", scale * 100.0))
+                    .with("Lnkd", Value::Boolean(*link))
+                    .with("Angl", unit(b"#Ang", *angle))
+                    .with(
+                        "phase",
+                        Value::Descriptor(
+                            Descriptor::new("Pnt ").with("Hrzn", Value::Double(f64::from(phase.0))).with("Vrtc", Value::Double(f64::from(phase.1))),
+                        ),
+                    ),
             };
             ("FrFX", d)
         }
@@ -700,6 +715,8 @@ pub fn parse_lrfx(data: &[u8]) -> Option<(bool, Vec<Effect>)> {
     Some((true, out))
 }
 
+#[cfg(test)]
+mod stroke_pattern_tests;
 #[cfg(test)]
 #[allow(clippy::unreachable)] // clippy.toml exempts unwrap/expect/panic in tests, not unreachable!
 mod tests;
