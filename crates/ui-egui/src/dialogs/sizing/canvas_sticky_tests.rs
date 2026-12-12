@@ -123,6 +123,16 @@ fn a_run_without_the_dialog_sets_the_colour_it_opens_on() {
     assert_eq!(shown(&app, id)["extension"], json!(CanvasExtension::Black));
 }
 
+/// The engine's named `"gray"` is kept as Gray, not dropped for the colour before it.
+#[test]
+fn a_run_with_gray_sets_gray() {
+    let mut app = app();
+    app.run("image.canvasSize", json!({"width": 420, "height": 320, "anchor": "center", "extensionColor": "black"})).unwrap();
+    app.run("image.canvasSize", json!({"width": 440, "height": 340, "anchor": "center", "extensionColor": "gray"})).unwrap();
+    let id = open(&mut app);
+    assert_eq!(shown(&app, id)["extension"], json!(CanvasExtension::Gray));
+}
+
 /// A run that leaves `extensionColor` out extends with the Background, so that is what the dialog opens on
 /// (CodeRabbit on #16146).
 #[test]

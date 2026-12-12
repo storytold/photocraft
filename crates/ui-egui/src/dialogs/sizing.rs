@@ -134,6 +134,7 @@ fn extension_of(color: &Value) -> Option<CanvasExtension> {
         "background" => CanvasExtension::Background,
         "white" => CanvasExtension::White,
         "black" => CanvasExtension::Black,
+        "gray" => CanvasExtension::Gray,
         "transparent" => CanvasExtension::Transparent,
         hex => {
             let hex = hex.strip_prefix('#')?;
