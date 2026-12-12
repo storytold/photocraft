@@ -291,6 +291,8 @@ path.deleteSegment
 path.mergeShapeComponents
 path.deleteComponents
 path.setOperation
+path.copyComponents
+path.pasteComponents
 select.quick
 select.object
 select.subject
@@ -744,6 +746,17 @@ channel.target.slot6
 channel.target.slot7
 channel.target.slot8
 channel.target.slot9
+channel.target.slot10
+channel.target.slot11
+channel.load.slot3
+channel.load.slot4
+channel.load.slot5
+channel.load.slot6
+channel.load.slot7
+channel.load.slot8
+channel.load.slot9
+channel.load.slot10
+channel.load.slot11
 image.adjustments.shadowsHighlights
 image.adjustments.replaceColor
 image.adjustments.matchColor
@@ -781,6 +794,7 @@ layer.quickExportAsPng
 layer.exportAs
 layer.setLabelColor
 layer.copyCSS
+layer.copySvg
 layer.copyShapeAttributes
 layer.pasteShapeAttributes
 layer.xmpMetadata
@@ -911,6 +925,8 @@ tool.presets.new
 tool.presets.select
 tool.presets.edit
 tool.presets.reset
+tool.presets.sortByTool
+tool.presets.convertAll
 cloneSource.list
 cloneSource.select
 cloneSource.set
