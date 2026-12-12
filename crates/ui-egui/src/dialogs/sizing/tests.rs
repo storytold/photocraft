@@ -236,9 +236,25 @@ fn canvas_size_records_percent_units() {
     let id = open_with(&mut app, CANVAS_COMMAND, &json!({"units":"percent", "height":150})).unwrap();
     confirm_by_id(&mut app, id);
     app.run("actions.stop", json!({})).unwrap();
-    let action = app.session.actions.list.action(0).unwrap();
+    let action = app.session.actions().list.action(0).unwrap();
     assert_eq!(action.name, "Resize");
     let step = action.steps.iter().find(|step| step.command == CANVAS_COMMAND).unwrap();
     assert_eq!(step.params["units"], "percent");
     assert_eq!(step.params["height"].as_f64(), Some(150.0));
+}
+
+#[test]
+fn canvas_size_replays_the_other_percentage_when_an_axis_clamps() {
+    for (width, height, expected) in [(0, 200, (1, 80)), (150, -1, (90, 1))] {
+        let mut app = app_with(30, 20, 72);
+        app.run("actions.record", json!({"name":"Resize"})).unwrap();
+        let id = open_with(&mut app, CANVAS_COMMAND, &json!({"units":"percent", "width":width, "height":height})).unwrap();
+        confirm_by_id(&mut app, id);
+        app.run("actions.stop", json!({})).unwrap();
+        let action = app.session.actions().list.action(0).unwrap();
+        let step = action.steps.iter().find(|step| step.command == CANVAS_COMMAND).unwrap();
+        let mut other = app_with(60, 40, 72);
+        other.run(CANVAS_COMMAND, step.params.clone()).unwrap();
+        assert_eq!(doc_size(&other), photocraft_doc::Size::new(expected.0, expected.1));
+    }
 }

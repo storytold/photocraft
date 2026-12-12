@@ -10,6 +10,8 @@
 use craft::behavior::kurbo::{Point, Rect};
 use craft::ui::canvas_controls::brush::{CoverageMask, StrokeTrail, TrailTone};
 use craft::ui::contract::Show as _;
+use craft::ui::style::DataColor;
+use egui::Color32;
 use photocraft_paint::{BrushSettings, StrokePoint, StrokeRenderer};
 use serde_json::json;
 
@@ -25,6 +27,71 @@ pub struct Trail {
     dabs: Option<Dabs>,
     /// What the footprint shows as.
     tone: TrailTone,
+}
+
+/// What the Remove tool's "Overlay options" popup holds (#12549): the colour it picked, and the
+/// opacity its field shows. A fresh start holds the theme's colour and the share the tool's own trail
+/// tone paints, so the footprint is drawn exactly as it was before the popup existed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct OverlayTint {
+    /// The footprint colour, channels 0..=1, as the Color Picker answered it; `None` shows the theme's.
+    color: Option<[f32; 3]>,
+    /// The footprint's opacity in percent, 1..=100.
+    opacity: f32,
+}
+
+impl Default for OverlayTint {
+    /// A fresh start: the theme's colour and the share the tone paints (#12549).
+    fn default() -> Self {
+        Self::plain()
+    }
+}
+
+impl OverlayTint {
+    /// The tint of a trail painted as `tone`: only the Remove tool's (`Danger`) reads the popup's pair,
+    /// every other tone paints itself. Keyed on the tone the trail was made with, not on the tool now
+    /// in the bar, so a spring-loaded key cannot restyle a stroke already being painted (#12549).
+    pub(crate) fn of(app: &PhotocraftApp, tone: TrailTone) -> Self {
+        if tone != TrailTone::Danger {
+            return Self::plain();
+        }
+        let o = &app.ui.tool_options;
+        Self { color: o.remove_overlay_color, opacity: o.remove_overlay_opacity }
+    }
+
+    /// No colour and the share `Danger` already paints: a trail left to its tone, built without the
+    /// tool options so a canvas pass costs nothing more (#12549).
+    pub(crate) fn plain() -> Self {
+        Self { color: None, opacity: TrailTone::Danger.share() * 100.0 }
+    }
+
+    /// Whether the tint leaves the trail's tone to paint the footprint: no colour, and the opacity the
+    /// tone already shows (#12549).
+    pub(crate) fn is_plain(&self) -> bool {
+        self.props() == (None, None)
+    }
+
+    /// The share of its colour a fully covered texel shows at `opacity` percent; over 100 % is no more
+    /// than the colour itself, under 0 % shows no footprint.
+    pub(crate) fn share(opacity: f32) -> f32 {
+        (opacity / 100.0).clamp(0.0, 1.0)
+    }
+
+    /// The trail props this tint stands for: the colour as the framework takes it, and the share of it.
+    /// An opacity that is still the tone's own needs no share prop, so an untouched overlay paints
+    /// through its tone exactly as before; `(None, None)` is that case (#12549).
+    pub(crate) fn props(&self) -> (Option<DataColor>, Option<f32>) {
+        let share = Self::share(self.opacity);
+        // Remove's own tone is the one whose share the tool options' default carries.
+        let same_as_tone = (share - TrailTone::Danger.share()).abs() < 1e-6;
+        (self.color.map(data_colour), (!same_as_tone).then_some(share))
+    }
+}
+
+/// The colour the person picked (channels 0..=1) as the trail's own colour.
+fn data_colour(rgb: [f32; 3]) -> DataColor {
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    DataColor::new(Color32::from_rgb(byte(rgb[0]), byte(rgb[1]), byte(rgb[2])))
 }
 
 /// The brush stroke behind a [`Trail::feed_dabs`] trail.
@@ -95,12 +162,60 @@ impl Trail {
     }
 
     /// [`Self::feed_reach`] for a whole new drag into the same mask (the Remove Tool's waiting
-    /// strokes, #6555): the earlier strokes' tint stays under it.
+    /// strokes, #6555): the earlier strokes' tint stays under it. A mask only grows, so this is only
+    /// right while every waiting stroke adds; a set that also subtracts restamps the whole thing
+    /// ([`Self::restamp_waiting`], #16613 review).
     pub fn feed_stroke_reach(&mut self, points: &[[f64; 3]], brush: impl FnOnce() -> BrushSettings) {
         self.mask.begin_stroke();
         self.dabs = None;
         self.fed = 0;
         self.feed_reach(points, brush);
+    }
+
+    /// Rebuilds the tint from the whole set of strokes waiting for Enter (#12543): the reach of every
+    /// adding stroke tinted, as [`Self::feed_reach`] shows it, and the reach of every subtracting one
+    /// (the bar's Subtract from brushed area, or an Alt-drag) kept out of it. A [`CoverageMask`] never
+    /// forgets what it was stamped with, and `restamp` keeps the coverage a stroke began with, so a
+    /// Subtract stroke cannot be taken back out of a mask that was fed stroke by stroke: the mask is made
+    /// fresh and the waiting set is written in one pass. That pass is also what the removal cuts, which is
+    /// the point - the tint on the canvas has to be the area OK removes (#16613 review).
+    pub(crate) fn restamp_waiting(&mut self, strokes: &[(Vec<[f64; 3]>, BrushSettings, bool)]) {
+        self.dabs = None;
+        self.fed = 0;
+        struct WaitingStroke {
+            dabs: StrokeRenderer,
+            tail: Option<StrokeRenderer>,
+            bounds: photocraft_geom::Rect,
+            subtract: bool,
+        }
+
+        let mut held = Vec::new();
+        let mut area = photocraft_geom::Rect::EMPTY;
+        for (points, brush, subtract) in strokes {
+            let Some((dabs, tail, reach)) = stroke_reach(brush, points) else { continue };
+            let bounds = dabs.bounds();
+            let bounds = tail.as_ref().map_or(bounds, |tail| bounds.union(&tail.bounds()));
+            held.push(WaitingStroke { dabs, tail, bounds, subtract: *subtract });
+            area = area.union(&reach);
+        }
+        if area.is_empty() {
+            return;
+        }
+        let rect = Rect::new(f64::from(area.x0), f64::from(area.y0), f64::from(area.x1), f64::from(area.y1));
+        // The mask scans the union of all strokes, but no dab outside its own bounds can cover this pixel.
+        let reaches = |stroke: &WaitingStroke, x: i32, y: i32| {
+            stroke.bounds.contains(x, y) && stroke.dabs.coverage_at(x, y).max(stroke.tail.as_ref().map_or(0.0, |tail| tail.coverage_at(x, y))) > 0.0
+        };
+        self.mask.restamp(rect, |p| {
+            let (x, y) = (p.x.floor() as i32, p.y.floor() as i32);
+            if held.iter().any(|stroke| stroke.subtract && reaches(stroke, x, y)) {
+                0.0
+            } else if held.iter().any(|stroke| !stroke.subtract && reaches(stroke, x, y)) {
+                1.0
+            } else {
+                0.0
+            }
+        });
     }
 
     fn feed_dabs_with(&mut self, points: &[[f64; 3]], brush: impl FnOnce() -> BrushSettings, reach: bool) {
@@ -136,10 +251,46 @@ impl Trail {
         self.dabs = Some(dabs);
     }
 
-    /// Shows the footprint as `tone` over the canvas.
-    fn show_as(&mut self, ui: &mut egui::Ui, rect: egui::Rect, label: &'static str, tone: TrailTone) {
-        StrokeTrail::new(label, &mut self.mask).tone(tone).show_at(ui, rect);
+    /// Shows the footprint as `tone` over the canvas. `tint` is what the Remove tool's Overlay options
+    /// popup holds: with either half set, it stands in for the tone's own colour or share (#12549).
+    fn show_as(&mut self, ui: &mut egui::Ui, rect: egui::Rect, label: &'static str, tone: TrailTone, tint: OverlayTint) {
+        let mut trail = StrokeTrail::new(label, &mut self.mask).tone(tone);
+        // An untouched overlay paints through its tone; the popup's pair stands in for it (#12549).
+        if !tint.is_plain() {
+            let (color, share) = tint.props();
+            if let Some(color) = color {
+                trail = trail.color(color);
+            }
+            if let Some(share) = share {
+                trail = trail.share(share);
+            }
+        }
+        trail.show_at(ui, rect);
     }
+}
+
+/// The dabs a finished stroke leaves with `brush` along `points`, and the document area they touch: the
+/// same reach [`Trail::feed_reach`] shows, including what finishing the stroke now would add.
+fn stroke_reach(brush: &BrushSettings, points: &[[f64; 3]]) -> Option<(StrokeRenderer, Option<StrokeRenderer>, photocraft_geom::Rect)> {
+    let fed: Vec<StrokePoint> = points
+        .iter()
+        .filter(|p| p.iter().all(|v| v.is_finite()) && p[0].abs() < 1e7 && p[1].abs() < 1e7)
+        .map(|p| StrokePoint::new(p[0], p[1], p[2] as f32))
+        .collect();
+    if fed.is_empty() {
+        return None;
+    }
+    let mut renderer = StrokeRenderer::new(brush, None, 1.0);
+    renderer.push(&fed);
+    let mut area = renderer.take_dirty_rect();
+    let tail = renderer.tail_preview().map(|mut t| {
+        let r = t.take_dirty_rect();
+        (r, t)
+    });
+    if let Some((r, _)) = &tail {
+        area = area.union(r);
+    }
+    Some((renderer, tail.map(|(_, t)| t), area))
 }
 
 /// How `tool`'s trail shows: the Remove Tool's as what will go, the Spot Healing Brush's dark as
@@ -176,16 +327,22 @@ pub(crate) fn feed(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]]) {
 }
 
 /// Shows the live stroke's trail and, while Remove strokes wait for Enter, their tint. A part
-/// with no trail does nothing.
+/// with no trail does nothing. The Remove tool shows the colour and opacity its Overlay options popup
+/// set (#12549); every other tool's trail paints its tone exactly as before.
 pub(crate) fn show(ui: &mut egui::Ui, app: &mut PhotocraftApp, rect: egui::Rect) {
+    // The live stroke's tint comes from the tone its own trail carries, so a spring-loaded tool key
+    // pressed in the middle of a stroke cannot restyle the footprint already being painted (#12549).
+    let live_tone = app.trail.as_ref().map(|trail| trail.tone);
+    let live = live_tone.map_or_else(OverlayTint::plain, |tone| OverlayTint::of(app, tone));
     if let Some(trail) = app.trail.as_mut() {
         let tone = trail.tone;
-        trail.show_as(ui, rect, tl!("Stroke footprint"), tone);
+        trail.show_as(ui, rect, tl!("Stroke footprint"), tone, live);
     }
-    if app.remove_trail.is_some()
-        && crate::retouch_ui::remove_pending_live(app)
-        && let Some(trail) = app.remove_trail.as_mut()
-    {
-        trail.show_as(ui, rect, tl!("Waiting removals"), TrailTone::Danger);
+    // The waiting strokes are Remove's own, whatever the bar's tool is (#12549): two field reads.
+    if app.remove_trail.is_some() && crate::retouch_ui::remove_pending_live(app) {
+        let waiting = OverlayTint::of(app, TrailTone::Danger);
+        if let Some(trail) = app.remove_trail.as_mut() {
+            trail.show_as(ui, rect, tl!("Waiting removals"), TrailTone::Danger, waiting);
+        }
     }
 }

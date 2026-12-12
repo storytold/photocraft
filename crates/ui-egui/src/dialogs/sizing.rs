@@ -144,7 +144,7 @@ pub(crate) fn open(app: &mut PhotocraftApp, command: &str) -> Option<DialogId> {
     open_with(app, command, &Value::Null)
 }
 
-/// [`open`] with the `width`, `height`, `resolution` and `resample` of a recorded step applied, in pixels.
+/// [`open`] with the size in pixels and any recorded Image Size options.
 pub(crate) fn open_with(app: &mut PhotocraftApp, command: &str, params: &Value) -> Option<DialogId> {
     let prefs = app.session.prefs();
     let ur = &prefs.units_and_rulers;
@@ -163,8 +163,7 @@ pub(crate) fn open_with(app: &mut PhotocraftApp, command: &str, params: &Value) 
     let d = &app.session.active()?.doc;
     let size = PixelSize::new(d.size.width, d.size.height);
     let dpi = f64::from(d.resolution_dpi);
-    let bytes_per_pixel = d.layers.first().and_then(|l| l.surface()).map_or(4, |s| s.format().bytes_per_pixel()) as f64;
-    let image_bytes_per_pixel = flat_bytes_per_pixel(d);
+    let bytes_per_pixel = flat_bytes_per_pixel(d);
     let id = if command == IMAGE_COMMAND {
         // Indexed Color resamples with Nearest Neighbor only, as the command does (#6019).
         let indexed = d.mode == photocraft_color::ColorMode::Indexed;
@@ -175,7 +174,7 @@ pub(crate) fn open_with(app: &mut PhotocraftApp, command: &str, params: &Value) 
         let methods = if indexed { vec![Resample::Automatic, Resample::NearestNeighbor] } else { Vec::new() };
         let values = ImageSizeValues::new(size).pixels_per_inch(dpi).points_per_inch(points).unit(unit).method(method).column_size(columns);
         app.framework.dialogs.open(HostedImageSize::new(values, move |values: Bind<'_, ImageSizeValues>| {
-            ImageSize::new(values).methods(methods.clone()).bytes_per_pixel(image_bytes_per_pixel)
+            ImageSize::new(values).methods(methods.clone()).bytes_per_pixel(bytes_per_pixel)
         }))
     } else {
         let values =
@@ -193,7 +192,7 @@ pub(crate) fn open_with(app: &mut PhotocraftApp, command: &str, params: &Value) 
 fn seed(app: &mut PhotocraftApp, id: DialogId, image: bool, params: &Value) {
     let ctx = app.ctx().clone();
     // Resample first: it decides which fields take input.
-    let keys: &[&str] = if image { &["resample", "resolution", "width", "height"] } else { &["width", "height"] };
+    let keys: &[&str] = if image { &["resample", "resolution", "width", "height", "scaleStyles"] } else { &["width", "height"] };
     for key in keys {
         let Some(value) = params.get(*key).filter(|value| !value.is_null() || *key == "resample") else { continue };
         let value = match (*key, value.as_str()) {
@@ -205,8 +204,8 @@ fn seed(app: &mut PhotocraftApp, id: DialogId, image: bool, params: &Value) {
     }
 }
 
-/// Judges the held OK of the sizing editor of Record Again or of a paused menu step (the only sizing dialogs that hold
-/// their OK): a stale step, a changed document or a denied size refuses it and the editor stays open.
+/// Read the Canvas Size fields before the hosted dialog closes. During action editing,
+/// a stale step, changed document or denied size leaves the editor open.
 fn answer_held(app: &mut PhotocraftApp) {
     let id = dialog_id(HostedImageSize::KEY);
     if let Some(result) = app.framework.dialogs.get_mut_by_id::<HostedImageSize>(id).and_then(HostedImageSize::take_ok) {
@@ -224,9 +223,11 @@ fn answer_held(app: &mut PhotocraftApp) {
                 return None;
             }
             let [width, height] = [fields["width"].as_f64()?, fields["height"].as_f64()?];
-            // A field set to zero or less (through automation) shows that value while the dialog's pixel size is clamped to 1 px; keep the
-            // pixel size then, since the command refuses a percentage that is not positive.
-            (width > 0.0 && height > 0.0).then_some([width, height])
+            // The command requires positive percentages. Encode a clamped axis as one pixel
+            // on the largest supported canvas, so it still rounds or clamps to one pixel
+            // on every smaller canvas without freezing the other axis during playback.
+            let axis = |value: f64| if value > 0.0 { value } else { 100.0 / f64::from(photocraft_format::MAX_CANVAS_SIDE) };
+            Some([axis(width), axis(height)])
         });
         let answer = crate::actions::check_editor(app, id, CANVAS_COMMAND, &canvas_params(&result, app.canvas_size_percent));
         if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedCanvasSize>(id) {
@@ -266,6 +267,7 @@ fn image_params(app: &PhotocraftApp, r: &ImageSizeResult) -> Value {
         "height": r.size.height,
         "resolution": resolution,
         "resample": r.resample.map_or("none", resample_key),
+        "scaleStyles": r.scale_styles,
     })
 }
 
@@ -330,4 +332,12 @@ fn finish(app: &mut PhotocraftApp, id: DialogId, command: &str, params: Option<V
 }
 
 #[cfg(test)]
+mod canvas_extension_greyed_tests;
+#[cfg(test)]
+mod canvas_size_readout_tests;
+#[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "image_size_scale_styles_tests.rs"]
+mod image_size_scale_styles_tests;
