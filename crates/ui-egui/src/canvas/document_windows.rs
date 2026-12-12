@@ -472,6 +472,18 @@ fn screen_mode_return(app: &PhotocraftApp, ctx: &egui::Context, hidden: bool) ->
     })
 }
 
+/// Marks the fallback-layer window a sample landed on for promotion by the next key, and drops a stale root mark
+/// when another press (another window, a panel, the main canvas) moves the keyboard elsewhere (#20144).
+fn note_fallback_sampling(ui: &egui::Ui, sampled_on_fallback: Option<u64>) {
+    if let Some(window) = sampled_on_fallback {
+        ui.ctx().data_mut(|d| d.insert_temp(deferred_activation_key(), DeferredActivation { window, viewport: egui::ViewportId::ROOT }));
+    } else if ui.input(|i| i.pointer.any_pressed())
+        && ui.ctx().data(|d| d.get_temp::<DeferredActivation>(deferred_activation_key())).is_some_and(|pending| pending.viewport == egui::ViewportId::ROOT)
+    {
+        ui.ctx().data_mut(|d| d.remove::<DeferredActivation>(deferred_activation_key()));
+    }
+}
+
 /// The floating document windows, each in its own OS window (or on the fallback layer where there is
 /// none). `ui` is the frame's root `Ui`: `DocumentWindow` is a container shown in a parent. None shows while the
 /// document area shows the active document full screen ([`full_screen_shows_active`]).
@@ -492,6 +504,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // can be found afterwards, and whether a window asked for the keyboard as the app was opening it (#16891).
     let mut shown_by_window: Vec<(usize, egui::Id)> = Vec::with_capacity(windows.len());
     let mut the_app_took_the_keyboard = false;
+    let mut sampled_on_fallback = None;
     let mut minimized_active = None;
     let mut tab_rows = Vec::new();
     let main_focused = WindowHost::of(ui.ctx()).facts(egui::ViewportId::ROOT).is_some_and(|facts| facts.focused && facts.state != WindowState::Minimized);
@@ -724,6 +737,17 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 return_facts.other_focused |= output.focused;
             }
         }
+        // A window on the fallback layer has no OS viewport to gain focus, so the sampling is noted here: its
+        // next key, text or clipboard input promotes it (#20144). A window that is already the active document's
+        // needs no mark: it would outlive the next keyboard-only change of the active document and promote the
+        // window then.
+        if sampling_press
+            && sampling_viewport == egui::ViewportId::ROOT
+            && app.session.active_index() != Some(doc)
+            && WindowHost::of(ui.ctx()).viewport_of(output.response.id).is_none()
+        {
+            sampled_on_fallback = Some(id);
+        }
         shown_by_window.push((doc, output.response.id));
         // A window that took the wanted size shows the whole image: centre it. One the work area capped
         // keeps the zoomed spot.
@@ -753,6 +777,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         app.session.set_active(next);
     }
     finish_screen_mode_return(app, ui.ctx(), returning, return_key, return_facts);
+    note_fallback_sampling(ui, sampled_on_fallback);
     // A window the app opened took the keyboard as it opened: the document that was active when the command ran is
     // still the active one, so its own window is the one the system should hold the keyboard in (#16891). The
     // request goes after the loop, because the window the command opened last is the one that took the keyboard.
@@ -1113,13 +1138,26 @@ pub(super) fn document_window_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui,
         let keyed = deferred.is_some_and(|pending| {
             pending.window == window
                 && pending.viewport == ui.ctx().viewport_id()
-                && pending.viewport != egui::ViewportId::ROOT
-                && ui.input(|i| i.viewport().focused) == Some(true)
-                && WindowHost::of(ui.ctx()).facts(pending.viewport).is_some_and(|facts| facts.focused)
+                && if pending.viewport == egui::ViewportId::ROOT {
+                    // The fallback layer: the window drawn in the root viewport that was sampled last holds the
+                    // keyboard until another press moves it.
+                    ui.input(|i| i.viewport().focused) != Some(false)
+                } else {
+                    ui.input(|i| i.viewport().focused) == Some(true) && WindowHost::of(ui.ctx()).facts(pending.viewport).is_some_and(|facts| facts.focused)
+                }
                 && craft::ui::runtime::keys::keyed(ui.ctx())
         });
         let mut focused = focused;
-        if app.session.active_index() != Some(doc)
+        // A root mark waits for keyed input alone: holding a modifier clears `scoped` without any key having been
+        // pressed, and a modified press elsewhere reaches this branch before the mark is dropped for it. A plain
+        // press in this window's canvas still promotes it.
+        let plain = !scoped && !focus_only;
+        let promote = match deferred {
+            Some(pending) if pending.viewport == egui::ViewportId::ROOT && pending.window == window => keyed || (plain && primary_press_in_canvas(ui, rect)),
+            _ => plain || keyed,
+        };
+        if promote
+            && app.session.active_index() != Some(doc)
             && !app.dialog_open()
             && ((!scoped && !focus_only) || keyed)
             && ui.input(|i| i.viewport().focused) != Some(false)
