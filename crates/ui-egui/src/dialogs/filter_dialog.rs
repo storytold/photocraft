@@ -876,10 +876,10 @@ fn usable_working_rgb(app: &PhotocraftApp, id: DialogId, path: &str) -> bool {
     photocraft_engine::color_cmds::validate_settings(&settings).is_ok()
 }
 
-/// How `command`'s dialog lays out: Edit › Fade has its buttons in a column right of its rows, OK above Cancel and the
-/// Preview box under them, as in the reference application (#13815); every other dialog stacks its rows over the buttons.
+/// Fade and Color Table put their buttons beside the rows, with Preview below the buttons.
+/// Other filter dialogs put their controls across the foot.
 fn layout_of(command: &str) -> ParamLayout {
-    if command == super::fade_modes::COMMAND { ParamLayout::Below } else { ParamLayout::Stacked }
+    if matches!(command, super::fade_modes::COMMAND | "image.mode.colorTable") { ParamLayout::Below } else { ParamLayout::Stacked }
 }
 
 /// Color Settings with the RGB, CMYK and Gray policies all Off: "Ask When Pasting" and "Missing Profiles" are greyed,
