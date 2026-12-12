@@ -1584,6 +1584,79 @@ fn rename_follows_named_batch_steps_in_their_set() {
     assert!(caller[4].params["action"].is_array());
 }
 
+/// A rename follows a Play call qualified with the set the call reaches. A call that names the
+/// renamed action but is qualified with another set reaches nothing, so the rename leaves it naming
+/// what it named and it stays a reported missing target; a call by list index is left alone too
+/// (#11523).
+#[test]
+fn rename_follows_a_set_qualified_play_call_that_reaches_the_action() {
+    let mut s = crate::session();
+    s.actions_mut().list.push(Action { set: Some("A".into()), ..Action::new("Child", Vec::new()) }).unwrap();
+    s.actions_mut().list.push(Action { set: Some("B".into()), ..Action::new("Child 2", Vec::new()) }).unwrap();
+    s.actions_mut()
+        .list
+        .push(Action::new(
+            "Caller",
+            vec![
+                ActionStep::new("actions.play", json!({"action": "Child 2", "set": "B"})),
+                ActionStep::new("actions.play", json!({"action": "Child"})),
+                ActionStep::new("actions.play", json!({"action": 1})),
+                ActionStep::new("actions.play", json!({"action": "Child", "set": "B"})),
+            ],
+        ))
+        .unwrap();
+    s.execute("actions.rename", json!({"action": 1, "name": "Renamed"})).unwrap();
+    let caller = &s.actions().list.actions()[2].steps;
+    assert_eq!(caller[0].params, json!({"action": "Renamed", "set": "B"}), "the call reaching B's child follows it");
+    assert_eq!(caller[1].params, json!({"action": "Child"}), "the unqualified call reaches A's child and stays");
+    assert_eq!(caller[2].params, json!({"action": 1}), "a call by list index names the row outright");
+    assert_eq!(caller[3].params, json!({"action": "Child", "set": "B"}));
+
+    s.execute("actions.rename", json!({"action": 0, "name": "First"})).unwrap();
+    let caller = &s.actions().list.actions()[2].steps;
+    assert_eq!(caller[1].params, json!({"action": "First"}), "the unqualified call reached A's child and follows it");
+    assert_eq!(caller[3].params, json!({"action": "Child", "set": "B"}), "a call that reached nothing is not guessed into the rename");
+}
+
+/// A malformed `set` is refused: falling back to the name alone is exactly how a call lands in
+/// another set, so only an absent or null qualifier keeps the plain lookup by name (#11523).
+#[test]
+fn a_malformed_set_qualifier_is_refused() {
+    let mut s = crate::session();
+    s.actions_mut().list.push(Action { set: Some("A".into()), ..Action::new("Child", Vec::new()) }).unwrap();
+    for params in [
+        json!({"action": "Child", "set": 5}),
+        json!({"action": "Child", "set": ""}),
+        json!({"action": "Child", "set": ["A"]}),
+        json!({"action": "Child", "set": true}),
+    ] {
+        let error = s.execute("actions.play", params.clone()).unwrap_err().to_string();
+        assert!(error.contains("set"), "{params}: {error}");
+    }
+    for params in [json!({"action": "Child"}), json!({"action": "Child", "set": null})] {
+        assert!(s.execute("actions.play", params.clone()).is_ok(), "{params}");
+    }
+}
+
+/// Droplet capture keeps a qualified call it could not resolve a failure: dropping the set would
+/// let the name reach another action and play steps nobody chose (#11523), so it stays a target
+/// past the end, as a missing numeric target already does.
+#[test]
+fn captured_calls_keep_an_unresolvable_qualified_target_failing() {
+    let action = |name: &str, id: &str| Action { set: Some("Blue".into()), ..Action::new(name, vec![ActionStep::new(id, json!({}))]) };
+    let list = vec![action("Rotate", "image.imageRotation.90cw"), action("Child 2", "image.adjustments.invert"), action("Child 3", "image.imageRotation.180")];
+    let mut steps = vec![
+        ("actions.play".into(), json!({"action": "Rotate", "set": "Blue"})),
+        // `Blue` holds only `Child 2` and `Child 3`, genuine names, and no `Child`.
+        ("actions.play".into(), json!({"action": "Child", "set": "Blue"})),
+    ];
+    let called = called_actions(&list, &mut steps);
+    assert_eq!(called.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["Rotate"], "{called:?}");
+    assert_eq!(steps[0].1, json!({"action": "Rotate", "set": "Blue"}), "the call that resolved keeps its target");
+    assert!(steps[1].1.get("set").is_none(), "{}", steps[1].1);
+    assert!(resolve_call(&called, &steps[1].1, "actions.play").is_err(), "the lost call still fails: {}", steps[1].1);
+}
+
 /// All Batch files saved, but the requested error log could not be written: the calling action
 /// stops at that step instead of going on as if the Batch had finished.
 #[test]
