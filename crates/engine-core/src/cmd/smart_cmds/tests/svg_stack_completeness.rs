@@ -85,7 +85,7 @@ fn old_stack_key(bytes: &[u8], fmt: PixelFormat, mode: photocraft_doc::StackMode
 }
 
 fn old_placed_key(bytes: &[u8], doc: &Document, smart: &SmartObject) -> StageKey {
-    let key = stack_cache::placed_key(bytes, doc.pixel_format(), smart, doc.bounds());
+    let key = stack_cache::placed_key(blake3::hash(bytes).as_bytes(), doc.pixel_format(), smart, doc.bounds());
     let mut hash = blake3::Hasher::new();
     hash.update(&key);
     hash.update(&crate::color_cmds::document_profile(doc).to_bytes());

@@ -2,6 +2,7 @@ use super::*;
 
 mod edge_coverage;
 mod filter_mask_paint;
+mod replace_once;
 mod selection;
 mod source_flatten;
 mod stack_cache;
