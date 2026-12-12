@@ -115,6 +115,54 @@ impl AuthorizedWorkspace {
         })
     }
 
+    /// Registers the fonts in the `Document Fonts` folder beside the file `path` names and returns
+    /// their families, sorted (#5464). The folder and its fonts are read through a capability for
+    /// the file's own folder, opened through the root that holds the file, never through a
+    /// pathname: a root link retargeted after launch grants nothing new, and the folder and its
+    /// fonts resolve only inside the document's folder, as the app's open does.
+    pub fn activate_document_fonts(&self, path: &str) -> Vec<String> {
+        use photocraft_engine::document_fonts as fonts;
+        let Some((root, relative)) = self.read.iter().find_map(|root| {
+            let relative = scoped_path(path, root).ok()??;
+            root.dir.metadata(&relative).ok()?;
+            Some((root, relative))
+        }) else {
+            return Vec::new();
+        };
+        let parent = relative.parent().unwrap_or(Path::new(""));
+        let base = if parent.as_os_str().is_empty() { root.dir.try_clone() } else { root.dir.open_dir(parent) };
+        let Ok(base) = base else {
+            return Vec::new();
+        };
+        let folder = Path::new(fonts::FOLDER);
+        let Ok(entries) = base.read_dir(folder) else {
+            return Vec::new();
+        };
+        let mut files: Vec<_> = entries
+            .filter_map(|e| Some(e.ok()?.file_name()))
+            .filter(|name| fonts::is_font_file(Path::new(name)))
+            .filter_map(|name| Some((base.metadata(folder.join(&name)).ok().filter(|m| m.is_file())?, name)))
+            .collect();
+        files.sort_by(|a, b| a.1.cmp(&b.1));
+        // Links to one font are read once and take one place in the quota, as the app's open
+        // dedups the paths they resolve to.
+        #[cfg(unix)]
+        {
+            use cap_std::fs::MetadataExt;
+            let mut seen = std::collections::HashSet::new();
+            files.retain(|(m, _)| seen.insert((m.dev(), m.ino())));
+        }
+        files.truncate(fonts::MAX_FILES);
+        let families = files
+            .iter()
+            .flat_map(|(metadata, name)| {
+                let key = root.path.join(parent).join(folder).join(name);
+                fonts::register(key, font_stamp(metadata), || read_font_in(&base, &folder.join(name)))
+            })
+            .collect();
+        fonts::sorted(families)
+    }
+
     fn open_read(&self, path: &str) -> Result<(cap_std::fs::File, &RootCapability), AutomationError> {
         if self.read.is_empty() {
             return Err(AutomationError::BadRequest(format!("{DENIED}: read authority is absent")));
@@ -366,6 +414,38 @@ const MAX_JPEG_SEGMENTS: usize = 4096;
 /// How many stray bytes and `0xFF` fill bytes together [`jpeg_frame_format`] accepts ahead of one
 /// marker.
 const MAX_JPEG_PADDING: usize = 64;
+
+/// The file a document font's metadata describes, so a font replaced under the same name is read
+/// again rather than taken from the session's registrations.
+fn font_stamp(metadata: &cap_std::fs::Metadata) -> photocraft_engine::document_fonts::Stamp {
+    #[cfg(unix)]
+    let id = {
+        use cap_std::fs::MetadataExt;
+        Some((metadata.dev(), metadata.ino()))
+    };
+    #[cfg(not(unix))]
+    let id = None;
+    photocraft_engine::document_fonts::Stamp::new(metadata.len(), metadata.modified().ok().map(|t| t.into_std()), id)
+}
+
+/// One regular font file at `path` below `dir`, if it is no larger than a document font may be.
+/// The open does not wait on a FIFO or device that has no writer; the regular-file check on the
+/// opened handle then refuses it.
+fn read_font_in(dir: &Dir, path: &Path) -> Option<Vec<u8>> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        options.custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32);
+    }
+    let mut file = dir.open_with(path, &options).ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > photocraft_engine::document_fonts::MAX_FILE_BYTES {
+        return None;
+    }
+    read_to_observed_length(&mut file, metadata.len()).ok()
+}
 
 fn read_to_observed_length(reader: &mut impl Read, observed_length: u64) -> Result<Vec<u8>, AutomationError> {
     // Do not reserve from a potentially stale or attacker-controlled metadata length. Read in

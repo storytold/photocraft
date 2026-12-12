@@ -71,6 +71,7 @@ mod crop_delete_off_background;
 mod csh_import;
 mod current_affinity_artboards;
 mod define_brush_sampled_number;
+mod document_fonts_folder;
 mod duplicate_layer_comps;
 mod duplicate_slices;
 mod duplicate_variables;
