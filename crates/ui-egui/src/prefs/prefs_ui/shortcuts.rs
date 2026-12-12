@@ -389,11 +389,11 @@ fn pass(app: &mut PhotocraftApp, ui: &mut egui::Ui, press_ok: bool) {
             }
         }
         Some(Outcome::Import { .. }) => ask_import(app, state),
-        Some(Outcome::Export { name, json, .. }) => save_text(app, state, &format!("{name}.json"), json),
+        Some(Outcome::Export { name, json, .. }) => save_text(app, state, &format!("{name}.json"), json, false),
         Some(Outcome::ExportAs { format, name, keymap: exported, .. }) if format == KYS_FORMAT => {
-            save_text(app, state, &format!("{name}.kys"), kys::write(&name, &exported));
+            save_text(app, state, &format!("{name}.kys"), kys::write(&name, &exported), false);
         }
-        Some(Outcome::Summary { name, html, .. }) => save_text(app, state, &format!("{name}.html"), html),
+        Some(Outcome::Summary { name, html, .. }) => save_text(app, state, &format!("{name}.htm"), html, true),
         Some(Outcome::Remembered { targets, codes, .. }) => {
             remembered.targets.extend(targets);
             remembered.codes.extend(codes);
@@ -479,17 +479,24 @@ fn ask_import(app: &mut PhotocraftApp, state: &mut DialogState) {
 }
 
 /// Saves `text` through the save dialog under the suggested file name.
-fn save_text(app: &mut PhotocraftApp, state: &mut DialogState, suggested: &str, text: String) {
-    // A set name can hold characters a file name can't.
-    let name: String = suggested.chars().map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c }).collect();
-    let saved = app.pick_save(&name, move |app, path| {
-        let write = app.services.write.as_mut().ok_or("no writer configured")?;
-        write(&path, text.as_bytes())?;
-        Ok(json!({"path": path}))
-    });
-    if let Err(e) = saved {
+fn save_text(app: &mut PhotocraftApp, state: &mut DialogState, suggested: &str, text: String, open_after: bool) {
+    if let Err(e) = save_file(app, suggested, text, open_after) {
         state.show_error(e);
     }
+}
+
+/// [`save_text`] without the dialog; with `open_after` the saved file opens in the default application.
+pub(super) fn save_file(app: &mut PhotocraftApp, suggested: &str, text: String, open_after: bool) -> Result<Value, String> {
+    // A set name can hold characters a file name can't.
+    let name: String = suggested.chars().map(|c| if matches!(c, '/' | '\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c }).collect();
+    app.pick_save(&name, move |app, path| {
+        let write = app.services.write.as_mut().ok_or("no writer configured")?;
+        write(&path, text.as_bytes())?;
+        if open_after {
+            crate::links::open_file(app, &path);
+        }
+        Ok(json!({"path": path}))
+    })
 }
 
 /// Writes the bindings and sets of the dialog (or of an import) to the preferences in one
