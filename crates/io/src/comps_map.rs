@@ -286,12 +286,12 @@ pub fn write_comps_resource(doc: &Document) -> Option<Vec<u8>> {
     Some(VersionedDescriptor::new(d).to_bytes())
 }
 
-fn setting_value(ids: &[u32], st: Option<&CompLayerState>, here: Option<(i32, i32)>) -> Value {
+fn setting_value(ids: &[u32], st: Option<&CompLayerState>, here: Option<(i32, i32)>, hide_uncaptured: bool) -> Value {
     let mut s = obj("null");
+    if let Some(v) = st.map_or_else(|| hide_uncaptured.then_some(false), |state| state.visible) {
+        s = s.with("enab", Value::Boolean(v));
+    }
     if let Some(st) = st {
-        if let Some(v) = st.visible {
-            s = s.with("enab", Value::Boolean(v));
-        }
         // A position whose offset from the layer does not fit an `i32` (e.g. from a `.pcraft`
         // file) is left out rather than wrapped: the comp then records no position (#1017).
         if let (Some((x, y)), Some((hx, hy))) = (st.position, here)
@@ -309,8 +309,8 @@ pub fn write_cmls(comps: &[LayerComp], last: Option<&LayerComp>, l: &Layer, psd_
         return None;
     }
     let here = layer_position(l);
-    let mut settings: Vec<Value> = comps.iter().map(|c| setting_value(&[c.id], c.state(l.id), here)).collect();
-    settings.push(setting_value(&[0], last.and_then(|c| c.state(l.id)), here));
+    let mut settings: Vec<Value> = comps.iter().map(|c| setting_value(&[c.id], c.state(l.id), here, c.apply_visibility)).collect();
+    settings.push(setting_value(&[0], last.and_then(|c| c.state(l.id)), here, false));
     let origin = obj("null").with("Hrzn", Value::Double(0.0)).with("Vrtc", Value::Double(0.0));
     let d = Descriptor::new("null")
         .with("origFXRefPoint", Value::Descriptor(origin))
