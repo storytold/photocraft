@@ -410,28 +410,6 @@ impl PatternLibrary {
     }
 }
 
-#[cfg(test)]
-mod pattern_library_tests {
-    use super::*;
-
-    #[test]
-    fn batch_upsert_replaces_the_same_duplicate_as_sequential_upsert() {
-        let mut first = builtin().remove(0);
-        first.name = "First".into();
-        let mut duplicate = first.clone();
-        duplicate.name = "Duplicate".into();
-        let mut replacement = first.clone();
-        replacement.name = "Replacement".into();
-        let mut actual = PatternLibrary { items: vec![first, duplicate], pixels_rev: 0, stored: Default::default() };
-        let mut expected = actual.clone();
-        expected.upsert(replacement.clone());
-        actual.upsert_all([replacement]);
-        let names = |library: &PatternLibrary| library.items.iter().map(|pattern| pattern.name.clone()).collect::<Vec<_>>();
-        assert_eq!(names(&actual), names(&expected));
-        assert_eq!(actual.pixels_rev, expected.pixels_rev);
-    }
-}
-
 fn hash01(x: u32, y: u32, seed: u32) -> f32 {
     let mut h = x.wrapping_mul(0x8da6_b343) ^ y.wrapping_mul(0xd816_3841) ^ seed.wrapping_mul(0xcb1a_b31f);
     h ^= h >> 13;
@@ -505,3 +483,25 @@ pub type Stamp = (u64, u128);
 /// Stamps of a document's linked files taken on a worker thread: (document id, [(stored path,
 /// the file it resolved to, layer ids, stamp)]).
 pub type LinkScan = Arc<Mutex<Option<(u64, Vec<(String, Option<std::path::PathBuf>, Vec<u64>, Option<Stamp>)>)>>>;
+
+#[cfg(test)]
+mod pattern_library_tests {
+    use super::*;
+
+    #[test]
+    fn batch_upsert_replaces_the_same_duplicate_as_sequential_upsert() {
+        let mut first = builtin().remove(0);
+        first.name = "First".into();
+        let mut duplicate = first.clone();
+        duplicate.name = "Duplicate".into();
+        let mut replacement = first.clone();
+        replacement.name = "Replacement".into();
+        let mut actual = PatternLibrary { items: vec![first, duplicate], pixels_rev: 0, stored: Default::default() };
+        let mut expected = actual.clone();
+        expected.upsert(replacement.clone());
+        actual.upsert_all([replacement]);
+        let names = |library: &PatternLibrary| library.items.iter().map(|pattern| pattern.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&actual), names(&expected));
+        assert_eq!(actual.pixels_rev, expected.pixels_rev);
+    }
+}
