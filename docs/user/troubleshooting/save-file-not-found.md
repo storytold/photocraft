@@ -27,10 +27,11 @@ Then allow PhotoCraft:
 1. In **Windows Security**, choose **Virus & threat protection**.
 2. Under **Ransomware protection**, click **Manage ransomware protection**.
 3. Click **Allow an app through Controlled folder access**, then **Add an allowed app**.
-4. Pick PhotoCraft from **Recently blocked apps**, or choose **Browse all apps** and select `photocraft.exe`. The installer puts it in `C:\Program Files\PhotoCraft` unless you chose another folder.
-5. Save again in PhotoCraft.
+4. Pick PhotoCraft from **Recently blocked apps**, or choose **Browse all apps** and select `photocraft.exe`. Unless you chose another folder, the installer puts it in `%LOCALAPPDATA%\Programs\ArtCraft\PhotoCraft` when installed for you only, or in `C:\Program Files\ArtCraft\PhotoCraft` when installed for all users. The portable version runs from the folder you unzipped it to.
+5. Save your open work to a folder outside Documents, Pictures and Desktop. Windows lets PhotoCraft in only from its next start.
+6. Close PhotoCraft, open it again, and save.
 
-If your PC is managed by work or school, you may not be allowed to change this. Save to a folder outside Documents, Pictures and Desktop instead.
+If your PC is managed by work or school, you may not be allowed to change this. Save to a folder that Controlled folder access doesn't protect instead: **Protected folders**, under **Manage ransomware protection**, lists them, and your administrator may have added more than Documents, Pictures and Desktop. If you can't find one, ask your administrator.
 
 ## Why this happens
 
