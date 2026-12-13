@@ -164,11 +164,6 @@ fn opts(list: &[(&'static str, &'static str)]) -> Vec<(String, Label)> {
     list.iter().map(|(id, label)| ((*id).to_owned(), Label::from(*label))).collect()
 }
 
-/// Options named by the user's own text (action and set names): shown as they are.
-fn named(list: &[String]) -> Vec<(String, Label)> {
-    list.iter().map(|n| (n.clone(), Label::from(n.clone()))).collect()
-}
-
 /// Channel and layer options: the engine's fixed ids read as English words, every other name is data.
 fn channels(list: &[String]) -> Vec<(String, Label)> {
     let special = |id: &str| -> Option<Label> {
@@ -1017,26 +1012,9 @@ pub(crate) fn batch_source_take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// A recorded step's editor passes its `recorded` values: it opens even with no action selected (the step names
 /// its own), and carries the recorded keys that no row here owns through to confirmation.
 fn batch_form(app: &PhotocraftApp, dir: &str, recorded: Option<&Value>) -> Option<(Vec<Param>, DialogFields)> {
-    let (mut names, mut sets) = crate::actions::action_form_choices(app);
-    // A recorded set can be unloaded while other sets still make the dropdown visible. Keep
-    // that exact original choice representable; unrelated injected choices remain invalid.
-    if !sets.is_empty()
-        && let Some(saved) = recorded.and_then(|values| values.get("set")).and_then(Value::as_str)
-        && !sets.iter().any(|set| set == saved)
-    {
-        sets.push(saved.to_owned());
-    }
-    let (name, set) = match (crate::actions::selected_action(app), recorded) {
-        (Some(action), _) => (action.name.clone(), action.set.clone()),
-        (None, Some(values)) => {
-            let name = values.get("action").and_then(Value::as_str).unwrap_or_default().to_owned();
-            if !name.is_empty() && !names.contains(&name) {
-                names.push(name.clone());
-            }
-            (name, values.get("set").and_then(Value::as_str).map(str::to_owned))
-        }
-        (None, None) => return None,
-    };
+    // The Set dropdown is always shown and the Action dropdown lists only the chosen set's actions (#13672); both
+    // rows come from the Actions panel module, which keeps a recorded set or action that is not loaded selectable.
+    let mut rows = crate::actions::set_and_action_rows(app, recorded)?;
     // Recorded settings the form has no row for (a Save and Close destination, the open and naming options of an
     // imported step) are kept as they were recorded.
     let unowned: Vec<String> = recorded
@@ -1045,29 +1023,10 @@ fn batch_form(app: &PhotocraftApp, dir: &str, recorded: Option<&Value>) -> Optio
         .flatten()
         .map(|(key, _)| key.as_str())
         .filter(|key| !key.starts_with("__") && !matches!(*key, "errorLog" | "stopOnError" | "includeNonImages"))
-        // Set owns its value only when its dropdown exists. An unloaded recorded set must not
-        // silently become the same-named ungrouped action when this editor is confirmed.
-        .filter(|key| !BATCH_FORM_KEYS.contains(key) || (*key == "set" && sets.is_empty()))
+        .filter(|key| !BATCH_FORM_KEYS.contains(key))
         .map(str::to_owned)
         .collect();
-    // A recorded step with no set names an action outside any set: its editor opens on None, which
-    // sends no set, instead of on the selected action's set (#20048). Record Again selects the
-    // owner step, whose set would otherwise turn the step into a lookup in the wrong set.
-    let recorded_without_set = recorded.is_some_and(|values| values.get("set").is_none_or(Value::is_null));
-    let (set_options, set) = if recorded_without_set {
-        let mut options = vec![(NO_SET.to_owned(), Label::from(tl!("None")))];
-        options.extend(named(&sets));
-        (options, Some(NO_SET.to_owned()))
-    } else {
-        (named(&sets), set)
-    };
-    let mut rows = Vec::new();
-    // The Set dropdown picks between same-named actions; an action outside any set has none.
-    if !sets.is_empty() {
-        rows.push(Param::new("set", tl!("Set"), ParamKind::choice(set_options, set)));
-    }
     rows.extend([
-        choice("action", tl!("Action"), named(&names), &name),
         // The reference application's three sources, in its order: Import greyed while the app has no
         // import plug-in, Opened Files only while a document is open (#13668). Changing the source
         // takes the Source options with it where it is written, before OK can read them; the folder
