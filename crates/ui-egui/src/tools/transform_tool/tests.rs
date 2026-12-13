@@ -2473,6 +2473,26 @@ fn ending_the_transform_brings_back_the_tools_options_bar() {
     }
 }
 
+#[test]
+fn save_copy_via_the_menu_writes_the_committed_transform() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("moved.psd");
+    let square = photocraft_geom::Rect::new(8, 8, 24, 24);
+    let mut app = app_with_square(64, square);
+    app.background_jobs = false;
+    let ctx = app.ctx().clone();
+    begin(&mut app, &ctx).unwrap();
+    set_quad(&mut app, corners([16.0, 8.0, 32.0, 24.0]));
+    assert!(app.has_unsaved_work());
+    assert!(app.run("file.saveACopy", json!({"path":path})).is_err());
+    assert!(!path.exists());
+    crate::menus::invoke(&mut app, &ctx, "file.saveACopy", json!({"path":path})).unwrap();
+    assert!(app.ui.transform.is_none());
+    let bytes = std::fs::read(&path).unwrap();
+    let doc = photocraft_io::import(path.to_str().unwrap(), &bytes).unwrap().document;
+    assert!(doc.layers.iter().any(|layer| layer.surface().is_some_and(|s| s.content_bounds() == square.translate(8, 0))));
+}
+
 /// #15548: Free Transform on an unturned, unskewed box shows the horizontal skew as "0", not "-0". The field's value
 /// reads the unit it draws after the number.
 #[test]
@@ -2574,12 +2594,14 @@ fn a_placed_smart_object_can_transform_back_to_its_source_rectangle() {
     let before = active_smart(&app);
     let steps = app.session.active().unwrap().history.past_len();
     begin(&mut app, &ctx).unwrap();
+    assert!(super::unsaved_transform(&app).is_none(), "opening a placed box alone does not prompt for a save");
     let rect = open(&app).session.rect();
     let target = BoxState::from_rect(rect);
     box_events(&mut app, 1, &[target]);
     settle(&mut app);
     assert!(!open(&app).untouched());
     assert!(open(&app).session.is_untouched(), "the framework sees its source rectangle");
+    assert_eq!(super::unsaved_transform(&app), Some(app.session.active().unwrap().doc.id), "restoring source placement is an edit");
     commit(&mut app);
     assert!(!app.ui.status_error, "{}", app.ui.status);
     assert!(app.ui.transform.is_none());
