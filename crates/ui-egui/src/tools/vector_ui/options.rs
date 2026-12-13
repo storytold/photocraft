@@ -558,6 +558,7 @@ pub fn shape_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: photocra
         .show(ui);
     let fw::ShapePanelOutput { events, pick_color, screen_pick, out_of_range, .. } = output;
     let paint_gradients = [library.gradient(fw::ShapePaint::Fill), library.gradient(fw::ShapePaint::Stroke)];
+    let stop_color = library.color_requested;
     super::alignment::option(app, ui, Some(id), false, true);
 
     let mut applied = false;
@@ -602,8 +603,14 @@ pub fn shape_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: photocra
         // Only a successful Properties edit updates new-arrow defaults, and only while the box is checked.
         copy_arrow_to_tool_defaults(app, id);
     }
-    // The chip's Color Picker… opens the app's picker for that paint; it starts from the layer's paint, so the request's colour is not used.
-    if let Some((which, _request)) = pick_color {
+    if let Some((which, index)) = stop_color {
+        let which = match which {
+            fw::ShapePaint::Fill => crate::shape_fill_ui::Paint::Fill,
+            _ => crate::shape_fill_ui::Paint::Stroke,
+        };
+        let _ = crate::shape_fill_ui::open_gradient_stop(app, id, which, index);
+    } else if let Some((which, _request)) = pick_color {
+        // The chip's general picker starts from the layer's paint.
         let which = match which {
             fw::ShapePaint::Fill => crate::shape_fill_ui::Paint::Fill,
             _ => crate::shape_fill_ui::Paint::Stroke,
