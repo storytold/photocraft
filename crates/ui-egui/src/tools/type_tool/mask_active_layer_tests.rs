@@ -266,3 +266,74 @@ fn layers_memo_key_tracks_mask_editing_without_a_document_mutation() {
         assert_eq!(app.commands_run, commands);
     }
 }
+
+#[test]
+fn default_info_queries_the_live_mask_without_selecting_or_editing_its_worker() {
+    for tool in MASKS {
+        let (mut app, original) = masking(tool);
+        let worker = app.ui.text_edit.as_ref().unwrap().layer;
+        let document = app.session.active().unwrap().doc.clone();
+        let revision = app.session.active().unwrap().revision;
+        let history = app.session.active().unwrap().history.entries();
+        for params in [json!({}), json!(null), json!({"layer": null})] {
+            let reply = app.run("type.info", params).unwrap();
+            assert_eq!(reply["layer"], worker, "{tool:?}: default query names the editor");
+            assert_eq!(reply["text"], "MASK");
+            assert_eq!(app.session.active().unwrap().active_layer, Some(original));
+            assert!(std::sync::Arc::ptr_eq(&document, &app.session.active().unwrap().doc));
+            assert_eq!(app.session.active().unwrap().revision, revision);
+            assert_eq!(app.session.active().unwrap().history.entries(), history);
+            assert!(app.ui.text_edit.as_ref().is_some_and(|edit| edit.mask));
+        }
+    }
+}
+
+#[test]
+fn info_preserves_explicit_layer_selectors_during_a_mask_edit() {
+    for tool in MASKS {
+        let (mut app, original) = masking(tool);
+        let worker = app.ui.text_edit.as_ref().unwrap().layer;
+        let explicit = app.run("type.info", json!({"layer": worker})).unwrap();
+        assert_eq!(explicit["layer"], worker);
+        assert_eq!(explicit["text"], "MASK");
+        for layer in [json!(original.0), json!("Pix"), json!({"name": "Pix"})] {
+            let error = app.run("type.info", json!({"layer": layer})).unwrap_err();
+            assert!(error.contains("not a type layer"), "{tool:?}: {error}");
+            assert_eq!(app.session.active().unwrap().active_layer, Some(original));
+            assert_eq!(app.ui.text_edit.as_ref().unwrap().layer, worker);
+        }
+        assert!(app.run("type.info", json!({"layer": true})).is_err(), "bad explicit selectors are not silently replaced");
+    }
+}
+
+#[test]
+fn default_info_cannot_redirect_to_a_mask_in_another_document() {
+    for tool in MASKS {
+        let (mut app, _) = masking(tool);
+        let worker = app.ui.text_edit.as_ref().unwrap().layer;
+        let other = photocraft_doc::Document::with_background(
+            "Other",
+            photocraft_geom::Size::new(10, 10),
+            photocraft_doc::ColorMode::Rgb,
+            photocraft_doc::SampleType::U8,
+            photocraft_doc::Color::rgb(1.0, 1.0, 1.0),
+        );
+        app.session.add_document(other, None);
+        let other = app.session.active().unwrap().doc.clone();
+        assert!(app.run("type.info", json!({})).unwrap_err().contains("not a type layer"));
+        assert!(std::sync::Arc::ptr_eq(&other, &app.session.active().unwrap().doc));
+        assert_eq!(app.ui.text_edit.as_ref().unwrap().layer, worker);
+    }
+}
+
+#[test]
+fn default_info_does_not_revive_a_mask_after_the_layer_choice_changed() {
+    for tool in MASKS {
+        let (mut app, original) = masking(tool);
+        let background = background(&app);
+        app.session.select_layer(background).unwrap();
+        app.session.select_layer(original).unwrap();
+        assert!(app.run("type.info", json!({})).unwrap_err().contains("not a type layer"));
+        assert_eq!(app.session.active().unwrap().active_layer, Some(original));
+    }
+}
