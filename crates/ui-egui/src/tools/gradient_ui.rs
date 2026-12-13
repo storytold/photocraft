@@ -30,6 +30,8 @@ pub(crate) mod tool;
 pub(crate) use bar::{bar, reset_greyed_mode};
 
 #[cfg(test)]
+mod canvas_cursors_tests;
+#[cfg(test)]
 mod canvas_history_names_tests;
 #[cfg(test)]
 mod canvas_stop_picker_title_tests;
