@@ -4,7 +4,7 @@ use photocraft_geom::Rect;
 use photocraft_raster::{Interrupt, scratch};
 
 use crate::image::{Edge, Image, premultiply, unpremultiply};
-use crate::photo_util::{par_map, par_rows};
+use crate::photo_util::par_rows;
 use crate::{Ctx, FilterParams, RadialMethod, RadialQuality};
 
 #[cfg(test)]
@@ -332,14 +332,33 @@ pub(crate) fn box_blur(
         // Nothing to read: transparent, as `Image::get` reads outside an image.
         return Some(strips(out).map(|t| (t, vec![0.0; t.width() as usize * oh * n])).collect());
     }
+    // Store the horizontal pass in the output strips themselves (#1637). Each row task
+    // borrows disjoint rows of every strip until the vertical passes take over.
+    let rows = used.height() as usize;
+    let mut done: Vec<Strip> = strips(out)
+        .map(|t| {
+            let w = t.width() as usize * n;
+            let mut data = scratch::take_cap(rows.max(oh) * w);
+            data.resize(rows * w, 0.0);
+            (t, data)
+        })
+        .collect();
+    let mut tasks: Vec<_> = (0..rows.div_ceil(ROWS_PER_TASK)).map(|_| Vec::with_capacity(done.len())).collect();
+    for (t, data) in &mut done {
+        let w = t.width() as usize * n;
+        for (task, chunk) in tasks.iter_mut().zip(data.chunks_mut(w * ROWS_PER_TASK)) {
+            task.push((w, chunk));
+        }
+    }
+
     // Horizontal passes over `used`'s rows only (the repeated rows above and below it would just
     // repeat their results), for the output columns. Each row is extended to the passes' reach by
     // repeating its end pixels.
-    let mut h = scratch::Buf::new(used.height() as usize * ow * n, 0.0f32);
     let (left, right) = ((used.x0 - out.x0.saturating_sub(reach)) as usize, (out.x1.saturating_add(reach) - used.x1) as usize);
-    par_rows(&mut h, ow * ROWS_PER_TASK, n, |task, chunk| {
+    par_rows(&mut tasks, 1, 1, |task, chunks| {
         let mut s = Scratch::new((used.width() as usize + left + right) * n, used.width() as usize * n);
-        for (k, dst) in chunk.chunks_exact_mut(ow * n).enumerate() {
+        let mut dst = scratch::Buf::new(ow * n, 0.0f32);
+        for k in 0..ROWS_PER_TASK.min(rows - task * ROWS_PER_TASK) {
             if ctl.cancelled() {
                 return;
             }
@@ -351,31 +370,35 @@ pub(crate) fn box_blur(
             (0..left).for_each(|_| s.line.extend_from_slice(first));
             s.line.extend_from_slice(&s.row);
             (0..right).for_each(|_| s.line.extend_from_slice(last));
-            line_passes(dst, n, &radii, &mut s, ctl);
+            line_passes(&mut dst, n, &radii, &mut s, ctl);
+            let mut row = &dst[..];
+            for (w, strip) in chunks.iter_mut().flatten() {
+                let w = *w;
+                strip[k * w..(k + 1) * w].copy_from_slice(&row[..w]);
+                row = &row[w..];
+            }
         }
     });
-    // Vertical passes, strip by strip, the same way down the columns.
+    drop(tasks);
+
+    // Once the input rows are in the worker's line buffer, the same strip can hold
+    // the result, even if the output and input have different heights.
     let (top, bottom) = ((used.y0 - out.y0.saturating_sub(reach)) as usize, (out.y1.saturating_add(reach) - used.y1) as usize);
-    let (rows, stride) = (used.height() as usize, ow * n);
-    let strips: Vec<Rect> = strips(out).collect();
-    let done = par_map(strips.len(), |k| {
-        let t = strips[k];
+    par_rows(&mut done, 1, 1, |_, strip| {
         if ctl.cancelled() {
-            return (t, Vec::new());
+            return;
         }
-        let (sx, w) = ((t.x0 - out.x0) as usize * n, t.width() as usize * n);
-        let row = |y: usize| &h[y * stride + sx..y * stride + sx + w];
+        let (t, data) = &mut strip[0];
+        let w = t.width() as usize * n;
         let mut s = Scratch::new((rows + top + bottom) * w, 0);
-        (0..top).for_each(|_| s.line.extend_from_slice(row(0)));
-        (0..rows).for_each(|y| s.line.extend_from_slice(row(y)));
-        (0..bottom).for_each(|_| s.line.extend_from_slice(row(rows - 1)));
-        let mut res = scratch::take(oh * w, 0.0f32);
-        line_passes(&mut res, w, &radii, &mut s, ctl);
-        if ctl.cancelled() {
-            return (t, Vec::new());
+        (0..top).for_each(|_| s.line.extend_from_slice(&data[..w]));
+        s.line.extend_from_slice(data);
+        (0..bottom).for_each(|_| s.line.extend_from_slice(&data[data.len() - w..]));
+        data.resize(oh * w, 0.0);
+        line_passes(data, w, &radii, &mut s, ctl);
+        if !ctl.cancelled() {
+            unpremultiply(data, n, alpha);
         }
-        unpremultiply(&mut res, n, alpha);
-        (t, res)
     });
     (!ctl.cancelled()).then_some(done)
 }
