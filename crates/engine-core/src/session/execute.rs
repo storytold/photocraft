@@ -219,6 +219,11 @@ impl Session {
         if spec.id == crate::background_cmds::CMD && params.get("layer").is_some_and(|l| !l.is_null()) {
             return crate::background_cmds::can_convert_active(self);
         }
+        // Select and Mask opened with no selection or layer mask makes its selection with the workspace's tools; OK
+        // sends those edits, and they are what the command selects. The parameterless menu entry keeps its rule.
+        if spec.id == "select.refineEdge" && makes_selection(params) {
+            return self.active().map(|_| ()).ok_or_else(|| "no document open".into());
+        }
         // A warp that names its layer (an open warp session's commit) runs whatever else is
         // selected; the menu (no params) is greyed with several layers selected.
         if let Some(r) = crate::distort_cmds::named_layer_enabled(spec.id, self, params) {
@@ -478,6 +483,14 @@ impl Session {
         st.last_damage = Some(st.last_damage.map_or(rect, |d| d.intersect(&rect)));
         st.record_damage();
     }
+}
+
+/// Whether `params` (a `select.refineEdge` call) carry a Select and Mask workspace edit that draws a selection: Quick
+/// Selection, Brush, Lasso, Object Selection, Select Subject or Invert (of nothing: the whole canvas). Clear makes none.
+fn makes_selection(params: &Value) -> bool {
+    params.get("edits").and_then(Value::as_array).is_some_and(|edits| {
+        edits.iter().any(|e| matches!(e.get("tool").and_then(Value::as_str), Some("quick" | "brush" | "lasso" | "object" | "subject" | "invert")))
+    })
 }
 
 /// A Bitmap document holds only black and white, so Photoshop greys out its filters and its
