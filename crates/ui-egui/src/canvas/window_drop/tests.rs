@@ -468,3 +468,38 @@ fn a_file_dropped_on_a_native_floating_document_window_places_on_its_canvas_and_
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_drop_on_an_inactive_floating_document_commits_the_previous_document_s_transform() {
+    let (dir, file) = png_file("floating-transform-commit");
+    let second_file = dir.join("second.png");
+    std::fs::copy(&file, &second_file).unwrap();
+    let mut h = harness(2);
+    let ctx = h.ctx.clone();
+    let floating_doc = serde_json::to_value(h.state().session.documents()[1].doc.id).unwrap();
+    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.floatInWindow", json!({"document": floating_doc})).unwrap();
+    h.run_steps(4);
+    crate::menus::invoke(h.state_mut(), &ctx, "document.activate", json!({"document": 0})).unwrap();
+    h.run_steps(4);
+    assert_eq!(h.state().session.active_index(), Some(0));
+
+    let main_canvas = h.state().drop_canvas_rect.expect("main canvas is shown");
+    let win_id = h.state().ui.document_windows.floating[0].0.id;
+    let host = crate::canvas::document_display::CanvasHost { idx: 1, window: Some(win_id) };
+    let floating_canvas = craft::ui::canvas::ToolHost::shown_space(&ctx, host.canvas_id()).expect("floating canvas is shown").view.rect;
+
+    let before = (layers(&h, 0), layers(&h, 1));
+    drop_at(&mut h, &file, main_canvas.center());
+    step_until(&mut h, |h| h.state().ui.transform.is_some());
+    assert_eq!(layers(&h, 0), before.0 + 1, "first placement is open in doc 0");
+
+    // Dropping a second file onto inactive floating doc 1 must commit doc 0's transform in doc 0
+    // (preserving its placed layer) and place the second file in doc 1.
+    drop_at(&mut h, &second_file, floating_canvas.center());
+    step_until(&mut h, |h| layers(h, 1) > before.1);
+    assert_eq!(h.state().session.active_index(), Some(1), "floating document became active");
+    assert_eq!(layers(&h, 0), before.0 + 1, "previous document's placed layer was committed, not cancelled");
+    assert_eq!(layers(&h, 1), before.1 + 1, "second file placed in floating document");
+    assert_eq!(doc_names(&h), vec!["doc-1.png".to_string(), "doc-2.png".to_string()]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

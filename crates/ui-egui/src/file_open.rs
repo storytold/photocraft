@@ -497,7 +497,10 @@ impl PhotocraftApp {
             && !self.place_refused()
             && files.iter().any(|f| to.route(&dropped_name(f)) == DropRoute::Place)
         {
-            crate::transform_tool::commit(self);
+            crate::transform_tool::end_if_left(self);
+            if self.ui.transform.is_some() {
+                crate::transform_tool::commit(self);
+            }
         }
         for f in files {
             let name = dropped_name(&f);
@@ -563,7 +566,10 @@ impl PhotocraftApp {
                 self.session.set_active(shown);
             }
             if self.ui.transform.is_some() && !self.place_refused() {
-                crate::transform_tool::commit(self);
+                crate::transform_tool::end_if_left(self);
+                if self.ui.transform.is_some() {
+                    crate::transform_tool::commit(self);
+                }
             }
         }
         places
