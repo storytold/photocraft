@@ -440,6 +440,9 @@ impl LiveRetouch {
     /// release), and only while the brush, layer and clone source are still the ones the stroke
     /// started with: the document revision doesn't cover those.
     pub(crate) fn into_commit(mut self, s: &Session) -> Result<crate::brush_cmds::LiveCommit> {
+        if self.timed_history_eraser && self.renderer.budget_exhausted() {
+            return Err(bad(&self.cmd, "Erase to History exceeded the stroke budget. Use a smaller brush or a shorter stroke."));
+        }
         let (stroke, id) = parse_brush(s, &self.params, &self.cmd)?;
         let source_unchanged = match &self.paint {
             LivePaint::Clone { map, source, .. } if self.cmd == "paint.cloneStamp" => {
@@ -490,6 +493,9 @@ impl LiveRetouch {
             .collect();
         self.points.extend_from_slice(&pts);
         self.renderer.push(&pts);
+        if self.timed_history_eraser && self.renderer.budget_exhausted() {
+            return Err(bad(&self.cmd, "Erase to History exceeded the stroke budget. Use a smaller brush or a shorter stroke."));
+        }
         if self.wraps() {
             return self.push_periodic();
         }
@@ -506,6 +512,9 @@ impl LiveRetouch {
         let cov = self.renderer.coverage_in(r);
         dmg = dmg.union(&self.composite(r, &cov)?);
         if let Some(mut tail) = self.renderer.tail_preview() {
+            if self.timed_history_eraser && tail.budget_exhausted() {
+                return Err(bad(&self.cmd, "Erase to History exceeded the stroke budget. Use a smaller brush or a shorter stroke."));
+            }
             let r = tail.take_dirty_rect();
             let cov = tail.coverage_in(r);
             self.tail = self.composite(r, &cov)?;
