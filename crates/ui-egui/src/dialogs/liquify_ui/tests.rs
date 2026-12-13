@@ -2,6 +2,7 @@ use super::*;
 use crate::control::dialogs::workspace_ui;
 use craft::imaging::ui::liquify::{BackdropMode, BackdropUse, LiquifySettings};
 use craft::ui::runtime::memory::{saved_value, set_saved_value};
+use photocraft_engine::color_cmds::ColorExt;
 
 const KEY: &str = "filter.liquify";
 
@@ -132,7 +133,7 @@ fn native_component_liquify_preserves_proxy_detail_and_captured_commit_targets()
                     let mut field = LiquifyField::new(bounds, 8.0);
                     field.d.fill([2.0, 0.0]);
                     let mut out = vec![[0; 4]; 64 * 48];
-                    assert!(render_components(&before, bounds, &field, 1.0, &e.target, bounds, bounds, &mut out));
+                    assert!(render_components(&before, bounds, &field, 1.0, &e.target, bounds, bounds, &mut out, None));
                     for y in 0..48 {
                         for x in 0..64 {
                             let mut native = before.pixel(x, y);
@@ -149,7 +150,7 @@ fn native_component_liquify_preserves_proxy_detail_and_captured_commit_targets()
                 {
                     let e = eng(&app);
                     let mut detail = vec![[0; 4]; 64 * 48];
-                    assert!(render_components(&before, bounds, &e.field, 1.0, &e.target, bounds, bounds, &mut detail));
+                    assert!(render_components(&before, bounds, &e.field, 1.0, &e.target, bounds, bounds, &mut detail, e.display.as_deref()));
                     assert_eq!(e.out, detail, "proxy at 100% equals the detail path");
                 }
                 app.run("channel.target", json!({"channel":{"color":1}})).unwrap();
@@ -234,7 +235,7 @@ fn backdrop_keeps_document_detail() {
         .unwrap();
     let canvas = Rect::new(0, 0, w, h);
     let image = load_backdrop(&app, None, canvas);
-    let view = BackdropView(Arc::new(Mutex::new(Backdrop { image, canvas, revision: 0 })));
+    let view = BackdropView(Arc::new(Mutex::new(Backdrop { image, of: None, canvas, revision: 0 })));
     // `n` texels at `factor` from document column `x` (canvas-relative), over the full height.
     let read = |x: i32, factor: u32, n: usize| {
         let x0 = canvas.x0 + x;
@@ -252,7 +253,7 @@ fn backdrop_keeps_document_detail() {
 
 /// `n` texels of `px` (`w` columns) at `factor` from column `x`, one texel high.
 fn backdrop_row(px: &[[f32; 4]], w: usize, x: i32, factor: u32, n: usize) -> Vec<Color32> {
-    let b = BackdropPixels::new(px, w, px.len() / w).expect("a backdrop");
+    let b = BackdropPixels::new(px, w, px.len() / w, None).expect("a backdrop");
     let mut out = ColorImage::filled([n, 1], Color32::TRANSPARENT);
     b.read(PixelRect::new(x, 0, x + n as i32 * factor as i32, factor as i32), factor, &mut out);
     out.pixels
@@ -535,6 +536,8 @@ fn opens_and_cancels(app: &mut PhotocraftApp, key: &str, what: &str, open: impl 
 /// Liquify, Adaptive Wide Angle and the Filter Gallery open on the layer when no colour set is
 /// targeted: with its mask, an alpha channel or the Quick Mask targeted. OK sends the command no
 /// `target`, so it routes the targeted surface as the command without a target does.
+/// Adaptive Wide Angle is greyed out on an alpha channel or the Quick Mask, as in Photoshop
+/// (#10457).
 #[test]
 fn workspaces_open_on_the_layer_with_a_mask_channel_or_quick_mask_targeted() {
     let setup = |case: &str| {
@@ -551,7 +554,11 @@ fn workspaces_open_on_the_layer_with_a_mask_channel_or_quick_mask_targeted() {
                 app.run("channel.new", json!({"fill": "black"})).unwrap();
                 app.run("channel.target", json!({"channel": 0})).unwrap();
             }
-            _ => drop(app.run("select.editInQuickMaskMode", json!({"on": true})).unwrap()),
+            _ => {
+                // Liquify deforms the Quick Mask (#10457): give it an edge for the stroke to move.
+                app.run("select.rect", json!({"x": 24, "y": 12, "width": 16, "height": 24})).unwrap();
+                app.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+            }
         }
         app.sync_views();
         app
@@ -570,7 +577,11 @@ fn workspaces_open_on_the_layer_with_a_mask_channel_or_quick_mask_targeted() {
         let mut app = setup(case);
         let ctx = app.ctx().clone();
         assert!(crate::canvas::paint_target(&app).get("colors").is_none(), "{case}");
-        opens_and_cancels(&mut app, "filter.adaptiveWideAngle", &format!("{case}: Adaptive Wide Angle"), |app| crate::wide_angle_ui::open(app, &ctx));
+        if case == "mask" {
+            opens_and_cancels(&mut app, "filter.adaptiveWideAngle", &format!("{case}: Adaptive Wide Angle"), |app| crate::wide_angle_ui::open(app, &ctx));
+        } else {
+            assert!(crate::wide_angle_ui::open(&mut app, &ctx).is_err(), "{case}: Adaptive Wide Angle is greyed out on a channel");
+        }
         opens_and_cancels(&mut app, "filter.filterGallery", &format!("{case}: Filter Gallery"), crate::gallery_ui::open);
         open_ws(&mut app).unwrap_or_else(|e| panic!("{case}: Liquify: {e}"));
         assert_eq!(crate::distort_ui::modal_workspace(&app), Some(KEY), "{case}: Liquify");
@@ -892,4 +903,196 @@ fn the_preview_on_a_smart_object_follows_its_filter_mask() {
         }
     }
     assert!(masked > 0 && shown_changed > 0, "masked {masked}, changed inside the mask {shown_changed}");
+}
+
+/// A one-layer document filled with `rgba` in `profile` at `depth`, shown on an sRGB monitor.
+fn managed_app(profile: &str, depth: u64, rgba: [f32; 4]) -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.session.execute("file.new", json!({"width": 120, "height": 80, "depth": depth, "background": "transparent"})).unwrap();
+    app.session.execute("edit.assignProfile", json!({"profile": profile})).unwrap();
+    app.session
+        .edit("fixture", |doc, active| {
+            let id = active.unwrap();
+            doc.layers.retain(|layer| layer.id == id);
+            let bounds = doc.bounds();
+            doc.layer_mut(id).unwrap().surface_mut().unwrap().fill_rect(bounds, &rgba);
+            Ok(())
+        })
+        .unwrap();
+    app.session.color_mut().settings.monitor_profile = "srgb".into();
+    app.sync_views();
+    app
+}
+
+/// What the canvas shows for the document's first pixel, premultiplied.
+fn canvas_pixel(app: &PhotocraftApp) -> Color32 {
+    let doc = &app.session.active().unwrap().doc;
+    let (display, _) = crate::canvas::canvas_display(app, doc, None);
+    let image = crate::canvas::display_image(display.as_deref(), &photocraft_compose::flatten(doc));
+    image.pixels[0]
+}
+
+fn close_to(a: Color32, b: Color32) -> bool {
+    a.to_array().iter().zip(b.to_array()).all(|(a, b)| a.abs_diff(b) <= 2)
+}
+
+/// #10847: the preview and the backdrop show a colour-managed document's pixels as the canvas
+/// does, at every depth and opacity, on the layer and on a targeted colour set; they showed the
+/// working values unconverted.
+#[test]
+fn the_preview_and_backdrop_match_the_canvas_on_a_managed_document() {
+    for profile in ["srgb", "prophoto-compat", "linear-srgb"] {
+        for depth in [8, 16, 32] {
+            for alpha in [1.0, 0.37, 0.0] {
+                for component in [false, true] {
+                    let mut app = managed_app(profile, depth, [0.55, 0.35, 0.25, alpha]);
+                    if component {
+                        app.run("channel.target", json!({"colors": [0, 2]})).unwrap();
+                    }
+                    let expected = canvas_pixel(&app);
+                    open_ws(&mut app).unwrap();
+                    let what = format!("{profile}@{depth} alpha {alpha} component {component}");
+                    assert_eq!(eng(&app).native_proxy.is_some(), component, "{what}");
+                    let mut image = ColorImage::filled([120, 80], Color32::TRANSPARENT);
+                    eng(&app).read(pixel_rect(Rect::new(0, 0, 120, 80)), 1, &mut image);
+                    assert!(image.pixels.iter().all(|p| close_to(*p, expected)), "{what}: preview {:?} != {expected:?}", image.pixels[0]);
+                    let canvas = eng(&app).canvas;
+                    let backdrop = load_backdrop(&app, None, canvas).expect("a backdrop");
+                    let mut image = ColorImage::filled([120, 80], Color32::TRANSPARENT);
+                    backdrop.read(pixel_rect(Rect::new(0, 0, 120, 80)), 1, &mut image);
+                    assert!(image.pixels.iter().all(|p| close_to(*p, expected)), "{what}: backdrop {:?} != {expected:?}", image.pixels[0]);
+                }
+            }
+        }
+    }
+}
+
+/// #10847: another monitor profile redraws the open preview through the new conversion.
+#[test]
+fn the_preview_follows_a_changed_monitor_profile() {
+    let mut app = managed_app("prophoto-compat", 16, [0.55, 0.35, 0.25, 1.0]);
+    open_ws(&mut app).unwrap();
+    let before = eng(&app).out.clone();
+    app.session.color_mut().settings.monitor_profile = "display-p3".into();
+    let expected = canvas_pixel(&app);
+    let ctx = app.ctx().clone();
+    settle(&mut app, &ctx);
+    let e = eng(&app);
+    assert_ne!(e.out, before, "the preview was redrawn");
+    let p = e.out[0];
+    assert!(close_to(Color32::from_rgba_premultiplied(p[0], p[1], p[2], p[3]), expected), "{p:?} != {expected:?}");
+}
+
+/// #10847: while the workspace shows a document's samples, converting them (profile, mode or
+/// depth) is refused and leaves the document and the strokes as they were; after Cancel it runs.
+#[test]
+fn converting_the_document_waits_until_liquify_closes() {
+    let mut app = managed_app("prophoto-compat", 8, [0.55, 0.35, 0.25, 1.0]);
+    open_ws(&mut app).unwrap();
+    sweep(&mut app, 40.0);
+    let field = eng(&app).field.clone();
+    let doc = app.session.active().unwrap().doc.clone();
+    for (id, params) in [("edit.convertToProfile", json!({"profile": "linear-srgb"})), ("image.mode.bits16", json!({})), ("image.mode.lab", json!({}))] {
+        let err = app.session.execute(id, params).unwrap_err().to_string();
+        assert!(err.contains("Close Liquify"), "{id}: {err}");
+        assert!(std::sync::Arc::ptr_eq(&doc, &app.session.active().unwrap().doc), "{id}: the document is untouched");
+    }
+    assert_eq!(eng(&app).field, field, "the strokes stay");
+    ctl(&mut app, json!({"cancel": true})).unwrap();
+    assert!(app.liquify.is_none());
+    app.run("edit.convertToProfile", json!({"profile": "linear-srgb"})).unwrap();
+    assert_ne!(app.session.active().unwrap().doc.icc_profile, doc.icc_profile);
+}
+
+#[test]
+fn mapped_previews_encode_float_samples_only_in_the_dirty_region() {
+    use photocraft_color::{ColorMode, PixelFormat, SampleType};
+    let bounds = || Rect::new(0, 0, 96, 64);
+    let mut source = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
+    source.fill_rect(bounds(), &[4.0, 0.002, 0.25, 0.5]);
+    let field = LiquifyField::new(bounds(), 8.0);
+    let proxy = ProxyImage::new(&source, bounds(), 96);
+    let encode = |samples: &[[f32; 4]], dest: &mut [[u8; 4]]| {
+        assert_eq!(samples.len(), dest.len());
+        for (p, pixel) in samples.iter().zip(dest) {
+            for (value, expected) in p.iter().zip([2.0, 0.001, 0.125, 0.5]) {
+                assert!((value - expected).abs() < 1e-6, "working floats must precede clipping/quantisation");
+            }
+            *pixel = [17, 33, 65, 128];
+        }
+    };
+    let mut out = vec![[0; 4]; 96 * 64];
+    proxy.render_mapped(&field, [10, 10, 12, 12], &mut out, encode);
+    assert_eq!(out.iter().filter(|p| **p != [0; 4]).count(), 4);
+    assert_eq!(out[10 * 96 + 10], [17, 33, 65, 128]);
+    out.fill([0; 4]);
+    assert!(ProxyImage::render_full_resolution_mapped(&source, &field, bounds(), Rect::new(10, 10, 12, 12), &mut out, &mut Vec::new(), encode));
+    assert_eq!(out.iter().filter(|p| **p != [0; 4]).count(), 4);
+    assert_eq!(out[10 * 96 + 10], [17, 33, 65, 128]);
+}
+
+#[test]
+fn premultiplied_preview_samples_match_the_straight_canvas_display() {
+    let mut session = photocraft_engine::Session::new();
+    session.color_mut().settings.monitor_profile = "srgb".into();
+    for profile in ["srgb", "prophoto-compat", "linear-srgb"] {
+        session.execute("file.new", json!({"width": 1, "height": 1, "depth": 32})).unwrap();
+        session.execute("edit.assignProfile", json!({"profile": profile})).unwrap();
+        let display = session.color().canvas_display(&session.active().unwrap().doc).unwrap();
+        let pixels: Vec<[f32; 4]> = (0..517)
+            .map(|i| {
+                let rgb = [[0.55, 0.35, 0.25], [0.002, 0.004, 0.01], [4.0, -0.5, 0.25]][i % 3];
+                let alpha = [0.0, 0.001, 0.01, 0.37, 1.0][i % 5];
+                [rgb[0], rgb[1], rgb[2], alpha]
+            })
+            // Full transparent batches and a short tail, even with nonzero working alpha.
+            .chain(std::iter::repeat_n([4.0, -0.5, 0.25, 0.0001], 512))
+            .chain(std::iter::repeat_n([4.0, -0.5, 0.25, 0.37], 5))
+            .collect();
+        let image = display.to_rgba8(&photocraft_compose::Buffer { rect: Rect::new(0, 0, pixels.len() as i32, 1), px: pixels.clone() });
+        let samples: Vec<_> = pixels.iter().map(|p| [p[0] * p[3], p[1] * p[3], p[2] * p[3], p[3]]).collect();
+        let mut out = vec![[0; 4]; samples.len()];
+        display.premultiplied_rgba8(&samples, &mut out);
+        for ((straight, got), pixel) in pixels.iter().zip(out).zip(image.pixels.as_chunks::<4>().0.iter()) {
+            let a = pixel[3];
+            let expected = [0, 1, 2].map(|k| ((u16::from(pixel[k]) * u16::from(a) + 127) / 255) as u8);
+            assert_eq!(got[3], a);
+            assert!(got[..3].iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 1), "{profile} {straight:?}: {got:?} versus {expected:?}");
+        }
+    }
+}
+
+/// The mapped samplers also take float output, including HDR values, chunk tails and dirty edges
+/// on the parallel row path. No texture quantisation is forced on their caller.
+#[test]
+fn mapped_preview_batches_preserve_float_output_and_dirty_edges() {
+    use photocraft_color::{ColorMode, PixelFormat, SampleType};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let bounds = Rect::new(0, 0, 600, 300);
+    let dirty = Rect::new(7, 5, 592, 295);
+    let mut source = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
+    source.fill_rect(bounds, &[4.0, -0.5, 0.002, 0.5]);
+    let field = LiquifyField::new(bounds, 8.0);
+    let proxy = ProxyImage::new(&source, bounds, 600);
+    for detail in [false, true] {
+        let mut out = vec![[-99.0; 4]; 600 * 300];
+        let calls = AtomicUsize::new(0);
+        let encode = |samples: &[[f32; 4]], dest: &mut [[f32; 4]]| {
+            assert_eq!(samples.len(), dest.len());
+            assert!(samples.len() > 1 && samples.len() <= 256);
+            calls.fetch_add(1, Ordering::Relaxed);
+            dest.copy_from_slice(samples);
+        };
+        if detail {
+            assert!(ProxyImage::render_full_resolution_mapped(&source, &field, bounds, dirty, &mut out, &mut Vec::new(), encode));
+        } else {
+            proxy.render_mapped(&field, [7, 5, 592, 295], &mut out, encode);
+        }
+        assert_eq!(calls.load(Ordering::Relaxed), 3 * dirty.height() as usize);
+        for (i, pixel) in out.iter().enumerate() {
+            let (x, y) = ((i % 600) as i32, (i / 600) as i32);
+            let expected = if x >= dirty.x0 && x < dirty.x1 && y >= dirty.y0 && y < dirty.y1 { [2.0, -0.25, 0.001, 0.5] } else { [-99.0; 4] };
+            assert_eq!(*pixel, expected);
+        }
+    }
 }
