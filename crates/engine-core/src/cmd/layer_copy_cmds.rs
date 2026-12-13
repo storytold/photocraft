@@ -492,6 +492,20 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     let linked = crate::edit_cmds::linked_to_land(&ddoc, &copies, "copy")?;
     let styles = std::mem::take(&mut copies.text_styles);
     let was = s.active().map(|st| st.doc.id);
+    // Switching documents ends a Find round and can restore its older selection. A temporary
+    // switch must retain the selection the caller actually sees, including its range anchor.
+    let kept =
+        (!activate && s.active_index() != Some(dest)).then(|| s.active().map(|st| (st.active_layer, st.selection().to_vec(), st.layer_anchor))).flatten();
+    let restore_kept = |s: &mut Session| -> Result<()> {
+        if let Some((active, selected, anchor)) = &kept
+            && s.active()
+                .is_some_and(|st| Some(st.doc.id) == was && (st.active_layer != *active || st.selection() != selected.as_slice() || st.layer_anchor != *anchor))
+        {
+            // An unchanged selection must not advance its revision or reset the channel view.
+            s.restore_layer_selection(*active, selected, *anchor)?;
+        }
+        Ok(())
+    };
     s.set_active(dest);
     // One layer or several, the step is "Duplicate Layer" (#14611).
     let label = "Duplicate Layer";
@@ -519,6 +533,7 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     if edited.is_err() {
         let back = if activate { None } else { s.documents().iter().position(|d| Some(d.doc.id) == was) };
         s.set_active(back.unwrap_or(src));
+        restore_kept(s)?;
     }
     let new = edited?;
     if let (Some(name), [id]) = (typed, new.as_slice()) {
@@ -530,6 +545,7 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     // shows the destination. Found by id, so it still holds if the tabs move before a copy lands.
     if !activate && let Some(i) = s.documents().iter().position(|d| Some(d.doc.id) == was) {
         s.set_active(i);
+        restore_kept(s)?;
     }
     Ok(json!({"document": dest, "layers": new.iter().map(|l| l.0).collect::<Vec<_>>(), "offset": [dx, dy]}))
 }

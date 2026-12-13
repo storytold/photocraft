@@ -20,12 +20,12 @@ fn two_docs() -> Session {
 
 /// What Duplicate Layer… must leave alone in a document: its history, active and selected layers
 /// and pixel selection.
-type State = (Vec<String>, Option<LayerId>, Vec<LayerId>, Option<Vec<u32>>);
+type State = (Vec<String>, Option<LayerId>, Vec<LayerId>, Option<Vec<u32>>, Option<LayerId>);
 
 fn state(s: &Session, i: usize) -> State {
     let st = &s.documents()[i];
     let selection = st.doc.selection.as_ref().map(|mask| mask.read_region(st.doc.bounds()).into_iter().map(f32::to_bits).collect());
-    (st.history.entries(), st.active_layer, st.selected_layers().to_vec(), selection)
+    (st.history.entries(), st.active_layer, st.selected_layers().to_vec(), selection, st.layer_anchor)
 }
 
 fn history(s: &Session, i: usize) -> Vec<String> {
@@ -36,10 +36,12 @@ fn history(s: &Session, i: usize) -> Vec<String> {
 fn duplicate_layer_into_another_document_keeps_the_source_active_and_unchanged() {
     let mut s = two_docs();
     let source = state(&s, 0);
+    let revision = s.documents()[0].revision;
     let target = history(&s, 1);
     let r = s.execute("layer.copyToDocument", json!({"document": 1, "name": "Paper copy", "activate": false})).unwrap();
     assert_eq!(s.active_index(), Some(0), "the source stays the active document");
     assert_eq!(state(&s, 0), source, "the source's history, active layer, selected layers and selection are unchanged");
+    assert_eq!(s.documents()[0].revision, revision, "without Find the selection needs no restoration or revision bump");
     let after = history(&s, 1);
     assert_eq!(after.len(), target.len() + 1, "{after:?}");
     assert_eq!(after.last().map(String::as_str), Some("Duplicate Layer"));
@@ -117,4 +119,95 @@ fn copying_from_another_source_keeps_the_document_that_was_active() {
     assert_eq!(s.active_index(), Some(0), "the document active before the copy stays active, not the source");
     assert_eq!((state(&s, 0), history(&s, 2)), (active, third));
     assert_eq!(history(&s, 1).len(), target + 1);
+}
+
+/// Find narrows a genuine two-layer selection to B. Ending that round would restore A and both
+/// layers; Duplicate Layer must keep the narrowed state the caller saw when it requested the copy.
+fn finding_in_source() -> (Session, LayerId, LayerId) {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width":40,"height":30,"name":"Find source"})).unwrap();
+    let a = LayerId(s.execute("type.create", json!({"text":"haystack","x":1,"y":12,"size":8})).unwrap()["layer"].as_u64().unwrap());
+    let b = LayerId(s.execute("type.create", json!({"text":"needle","x":1,"y":24,"size":8})).unwrap()["layer"].as_u64().unwrap());
+    s.execute("file.new", json!({"width":40,"height":30,"name":"Find target"})).unwrap();
+    s.set_active(0);
+    s.restore_layer_selection(Some(a), &[a, b], Some(a)).unwrap();
+    let found = s.execute("edit.findAndReplaceText", json!({"find":"needle","action":"find","allLayers":false})).unwrap();
+    assert_eq!(found["found"]["layer"].as_u64(), Some(b.0));
+    assert_eq!(s.active().unwrap().active_layer, Some(b));
+    assert_eq!(s.active().unwrap().selected_layers(), &[b]);
+    (s, a, b)
+}
+
+#[test]
+fn copying_after_find_keeps_the_narrowed_source_selection_and_anchor() {
+    for activate in [false, true] {
+        let (mut s, a, b) = finding_in_source();
+        let source = state(&s, 0);
+        let target = history(&s, 1).len();
+        let r = s.execute("layer.copyToDocument", json!({"document":1,"activate":activate})).unwrap();
+        let copy = LayerId(r["layers"][0].as_u64().unwrap());
+        assert_eq!(r["layers"].as_array().map(Vec::len), Some(1), "only the found layer is copied");
+        assert_eq!(history(&s, 1).len(), target + 1);
+        assert_eq!(s.documents()[1].active_layer, Some(copy));
+        assert_eq!(s.documents()[1].selected_layers(), &[copy]);
+        assert_eq!(s.documents()[1].doc.layer(copy).unwrap().name, s.documents()[0].doc.layer(b).unwrap().name);
+        if activate {
+            assert_eq!(s.active_index(), Some(1));
+            assert_eq!(s.documents()[0].active_layer, Some(a), "normal activation still ends Find and restores its original selection");
+            assert_eq!(s.documents()[0].selected_layers(), &[a, b]);
+        } else {
+            assert_eq!(s.active_index(), Some(0));
+            assert_eq!(state(&s, 0), source, "no source history or selection change, including the range anchor");
+        }
+    }
+}
+
+#[test]
+fn a_failed_destination_edit_after_find_restores_the_visible_source_selection() {
+    let (mut s, _, _) = finding_in_source();
+    // Normal placement already avoids exceeding the depth limit. An overdeep imported document
+    // exercises the actual edit rejection after the temporary switch, without a test-only failpoint.
+    let mut group = photocraft_doc::Layer::group("Inner", vec![]);
+    for _ in 0..photocraft_doc::MAX_GROUP_DEPTH {
+        group = photocraft_doc::Layer::group("Outer", vec![group]);
+    }
+    let destination = s.documents()[1].doc.id;
+    std::sync::Arc::make_mut(s.document_mut(destination).unwrap().doc_mut()).layers.push(group);
+    let source = state(&s, 0);
+    let target = state(&s, 1);
+    let target_doc = s.documents()[1].doc.clone();
+    let error = s.execute("layer.copyToDocument", json!({"document":1,"activate":false})).unwrap_err();
+    assert!(error.to_string().contains("Copy Layers would nest layers deeper"), "the failure occurs inside the destination edit: {error}");
+    assert_eq!(s.active_index(), Some(0));
+    assert_eq!(state(&s, 0), source);
+    assert_eq!(state(&s, 1), target);
+    assert_eq!(s.documents()[1].doc, target_doc, "the rejected insertion is atomic");
+}
+
+#[test]
+fn an_early_copy_error_leaves_the_find_round_and_source_selection_intact() {
+    let (mut s, a, b) = finding_in_source();
+    let before = (state(&s, 0), state(&s, 1));
+    let r = s.execute("layer.copyToDocument", json!({"document":1,"layers":[u64::MAX],"activate":false}));
+    assert!(r.is_err());
+    assert_eq!(s.active_index(), Some(0));
+    assert_eq!((state(&s, 0), state(&s, 1)), before);
+    // A rejected call before the temporary switch must not prematurely finish Find.
+    let next = s.execute("edit.findAndReplaceText", json!({"find":"needle","action":"find","allLayers":false})).unwrap();
+    assert!(next["found"].is_null(), "the existing round advances past its only match: {next}");
+    assert_eq!(s.active().unwrap().active_layer, Some(a));
+    assert_eq!(s.active().unwrap().selected_layers(), &[a, b]);
+}
+
+#[test]
+fn keeping_an_already_active_destination_still_selects_its_copies() {
+    let mut s = two_docs();
+    let source = state(&s, 0);
+    s.set_active(1);
+    let r = s.execute("layer.copyToDocument", json!({"source":0,"document":1,"activate":false})).unwrap();
+    let copy = LayerId(r["layers"][0].as_u64().unwrap());
+    assert_eq!(s.active_index(), Some(1));
+    assert_eq!(s.active().unwrap().active_layer, Some(copy));
+    assert_eq!(s.active().unwrap().selected_layers(), &[copy]);
+    assert_eq!(state(&s, 0), source);
 }
