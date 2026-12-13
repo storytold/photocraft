@@ -1576,3 +1576,27 @@ fn a_solid_selection_proof_is_not_inferred_for_other_surfaces() {
     surface.fill_rect(Rect::EMPTY, &[1.0]);
     assert_eq!(surface.known_solid_selection(), None);
 }
+
+/// The shared zeros an unreadable tile reads as cover a whole tile in every pixel format, so
+/// reading one never has to allocate.
+#[test]
+fn the_shared_placeholder_covers_a_tile_of_every_format() {
+    let modes = [
+        ColorMode::Bitmap,
+        ColorMode::Grayscale,
+        ColorMode::Indexed,
+        ColorMode::Rgb,
+        ColorMode::Cmyk,
+        ColorMode::Lab,
+        ColorMode::Multichannel,
+        ColorMode::Duotone,
+    ];
+    for mode in modes {
+        for sample in SampleType::ALL {
+            for alpha in [false, true] {
+                let tile_bytes = (TILE_SIZE as usize).pow(2) * PixelFormat { mode, sample, alpha }.bytes_per_pixel();
+                assert!(tile_bytes <= MAX_TILE_BYTES, "{mode:?} {sample:?} alpha {alpha}");
+            }
+        }
+    }
+}

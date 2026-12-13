@@ -1513,4 +1513,59 @@ mod tests {
         drop((tile, file));
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    // #22716 follow-up: `bytes()` and `bytes_mut()` built their placeholder for an unreadable tile
+    // with an infallible `vec![0; len]`, an allocation that can abort under the same memory
+    // pressure that failed the reload. Here the length is past `isize::MAX`, so that `vec!`
+    // panics with a capacity overflow where real memory pressure would abort.
+    #[test]
+    fn placeholders_of_an_unreadable_tile_never_abort_on_allocation() {
+        let _serial = READ_FAILURES.lock().unwrap_or_else(PoisonError::into_inner);
+        let dir = std::env::temp_dir().join(format!("photocraft-placeholder-alloc-{}", std::process::id()));
+        let file = Arc::new(ScratchFile::create(&dir).unwrap());
+        let extent = file.write(&lz4_flex::block::compress(&[42; 1024])).unwrap();
+        let cell = Cell {
+            data: RwLock::new(None),
+            len: isize::MAX as usize + 1,
+            error: Mutex::new(None),
+            slot: Mutex::new(Some((file.clone(), extent))),
+            referenced: AtomicBool::new(true),
+        };
+        M.live.fetch_add(1, Ordering::Relaxed);
+        let mut tile = crate::Tile { cell: Arc::new(cell) };
+
+        assert!(tile.bytes().is_empty(), "no placeholder fits: the read sees no bytes");
+        assert!(tile.bytes_mut().is_empty(), "no placeholder fits: the write sees no bytes");
+        assert!(tile.scratch_health().is_err(), "the tile still reports it is unreadable");
+        drop((tile, file));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // A tile whose reload failed for lack of memory reads as zeros from a shared buffer, with no
+    // allocation of its own, and a write goes to a placeholder of the tile's length.
+    #[test]
+    fn an_unreadable_tile_reads_zeros_without_allocating() {
+        let _serial = READ_FAILURES.lock().unwrap_or_else(PoisonError::into_inner);
+        let dir = std::env::temp_dir().join(format!("photocraft-placeholder-zeros-{}", std::process::id()));
+        let file = Arc::new(ScratchFile::create(&dir).unwrap());
+        let mut tile = crate::Tile { cell: Cell::new(vec![42; 1024]) };
+        assert_eq!(tile.cell.evict(&file).unwrap(), 1024);
+
+        RELOAD_ALLOC_LEN.with(|c| c.set(Some(isize::MAX as usize)));
+        {
+            let bytes = tile.bytes();
+            assert_eq!(&*bytes, &[0; 1024][..]);
+            assert!(crate::placeholder_is_shared(&bytes), "the zeros are the shared buffer, not a new allocation");
+        }
+        assert!(tile.scratch_health().is_err());
+        RELOAD_ALLOC_LEN.with(|c| c.set(Some(isize::MAX as usize)));
+        {
+            let mut bytes = tile.bytes_mut();
+            assert_eq!(bytes.len(), 1024);
+            bytes.fill(7);
+        }
+        assert_eq!(&*tile.try_bytes().unwrap(), &[42; 1024], "with memory back the real pixels read again");
+        drop((tile, file));
+        let _ = std::fs::remove_dir(&dir);
+    }
 }

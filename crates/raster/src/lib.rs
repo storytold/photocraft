@@ -14,6 +14,7 @@ pub mod scratch;
 mod shift;
 pub use shift::TranslateSteps;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::{Bound, Deref, DerefMut};
@@ -165,15 +166,20 @@ impl Tile {
     fn from_vec(data: Vec<u8>) -> Self {
         Tile { cell: spill::Cell::new(data) }
     }
-    /// The tile's bytes (read back from the scratch disk if needed).
+    /// The tile's bytes (read back from the scratch disk if needed). While the scratch copy is
+    /// unreadable they read as zeros from a shared buffer, without an allocation that could fail
+    /// under the same memory pressure as the reload ([`Tile::scratch_health`] reports it).
     pub fn bytes(&self) -> TileBytes<'_> {
         let guard = self.cell.read();
-        let placeholder = if guard.is_none() { vec![0; self.len()] } else { Vec::new() };
+        let placeholder = if guard.is_none() { read_placeholder(self.len()) } else { Cow::Borrowed(&[][..]) };
         TileBytes(guard, placeholder)
     }
+    /// The tile's bytes for writing. While the scratch copy is unreadable, writes go to a zeroed
+    /// placeholder that is discarded (the transaction refuses to commit it); when even that can't
+    /// be allocated, the placeholder is empty instead of aborting.
     pub fn bytes_mut(&mut self) -> TileBytesMut<'_> {
         let guard = self.cell.write();
-        let placeholder = if guard.is_none() { vec![0; self.len()] } else { Vec::new() };
+        let placeholder = if guard.is_none() { scratch::try_take_exact(self.len(), 0u8).unwrap_or_default() } else { Vec::new() };
         TileBytesMut(guard, placeholder)
     }
     /// `Err` while this tile's scratch copy is unreadable (its bytes read as a placeholder).
@@ -195,7 +201,7 @@ impl Tile {
         if guard.is_none() {
             return Err("a spilled tile could not be read back".to_string());
         }
-        Ok(TileBytes(guard, Vec::new()))
+        Ok(TileBytes(guard, Cow::Borrowed(&[][..])))
     }
     /// Tile-local half-open bounds `(x0, y0, x1, y1)` of the pixels that differ from the encoded
     /// pixel `dp` (one pixel of the tile's format), or `None` when every pixel equals it (or `dp`
@@ -294,8 +300,29 @@ impl std::fmt::Debug for Tile {
     }
 }
 
+/// The largest tile: `TILE_SIZE²` pixels of five 32-bit channels (CMYK with alpha).
+const MAX_TILE_BYTES: usize = (TILE_SIZE as usize) * (TILE_SIZE as usize) * 5 * 4;
+
+/// Zeros an unreadable tile reads as: static, so reading one allocates nothing.
+static ZEROS: [u8; MAX_TILE_BYTES] = [0; MAX_TILE_BYTES];
+
+/// The zeros a tile of `len` bytes reads as while its scratch copy is unreadable: the shared
+/// buffer, or for a tile longer than any pixel format makes, a fallible allocation that is empty
+/// when it fails.
+fn read_placeholder(len: usize) -> Cow<'static, [u8]> {
+    match ZEROS.get(..len) {
+        Some(zeros) => Cow::Borrowed(zeros),
+        None => Cow::Owned(scratch::try_take_exact(len, 0u8).unwrap_or_default()),
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn placeholder_is_shared(bytes: &TileBytes<'_>) -> bool {
+    matches!(bytes.1, Cow::Borrowed(zeros) if std::ptr::eq(zeros.as_ptr(), ZEROS.as_ptr()))
+}
+
 /// Read guard over a tile's bytes; derefs to `[u8]`.
-pub struct TileBytes<'a>(RwLockReadGuard<'a, Option<Vec<u8>>>, Vec<u8>);
+pub struct TileBytes<'a>(RwLockReadGuard<'a, Option<Vec<u8>>>, Cow<'static, [u8]>);
 
 impl Deref for TileBytes<'_> {
     type Target = [u8];
