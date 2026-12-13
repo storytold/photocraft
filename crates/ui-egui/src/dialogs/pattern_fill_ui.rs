@@ -96,6 +96,12 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Option<DialogId> {
     let idx = app.session.active_index()?;
     let st = app.session.active()?;
     let layer = st.active_layer?;
+    let LayerContent::Fill(Fill::Pattern { .. }) = &st.doc.layer(layer)?.content else { return None };
+    // A locked layer is refused before the dialog opens, not at OK (#18346).
+    if let Some(alert) = crate::solid_fill_ui::refuse_locked(app, layer) {
+        return Some(alert);
+    }
+    let st = app.session.active()?;
     let LayerContent::Fill(Fill::Pattern { scale, id, angle, link, phase, .. }) = &st.doc.layer(layer)?.content else { return None };
     let mut options = PatternFillOptions::bitmap(id.clone());
     options.scale = f64::from(*scale) * 100.0;
