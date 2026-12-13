@@ -72,7 +72,6 @@ fn hovering_a_font_previews_the_same_face_as_committing_to_the_selection() {
     app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
     app.run("type.create", json!({"text": "abcdef", "font": "JetBrains Mono", "fontStyle": "Outline", "size": 18})).unwrap();
     let layer = app.session.active().unwrap().active_layer.unwrap();
-<<<<<<< HEAD
     let runs = |doc: &photocraft_doc::Document| {
         let photocraft_doc::LayerContent::Text(text) = &doc.layer(layer).unwrap().content else {
             panic!("type layer");
@@ -82,7 +81,6 @@ fn hovering_a_font_previews_the_same_face_as_committing_to_the_selection() {
     let original = runs(&app.session.active().unwrap().doc);
     assert_eq!(original[0].style.font_style, "Outline");
     app.ui.text_edit =
-        Some(crate::state::TextEdit { layer: layer.0, document: None, caret: 5, anchor: 3, session: "font-preview-test".into(), created: false, mask: false, mask_start_mode: None });
 
 
     crate::type_font_preview::set(&mut app, "Inter".into());
