@@ -35,6 +35,7 @@ pub(crate) const COMMAND: &str = "image.calculations";
 pub(crate) fn preview_request(app: &PhotocraftApp, fields: &Map<String, Value>) -> (String, Value) {
     let mut params = crate::filter_dialog::params_of(fields);
     if let Some(object) = params.as_object_mut() {
+        crate::menus::view_cmds::dialogs::nest_calculations_sources(object);
         object.insert("result".to_owned(), json!("newDocument"));
     }
     (COMMAND.to_owned(), app.with_mask_target(COMMAND, params))

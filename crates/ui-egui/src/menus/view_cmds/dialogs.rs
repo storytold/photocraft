@@ -23,6 +23,9 @@ pub(crate) use artboard_export_options::nest as nest_artboard_export_options;
 #[path = "artboard_name_options.rs"]
 mod artboard_name_options;
 pub(crate) use artboard_name_options::strip as strip_artboard_name_options;
+#[path = "calculations_sources.rs"]
+mod calculations_sources;
+pub(crate) use calculations_sources::nest as nest_calculations_sources;
 
 // ---------- dialogs and pickers in front of engine commands ----------
 
@@ -89,6 +92,7 @@ fn open_form_label(app: &mut PhotocraftApp, id: &str, title: Label, params: Vec<
     let key = id.to_owned();
     let image_processor = id == image_processor_ui::COMMAND;
     let calculations = id == crate::dialogs::calculations_ui::COMMAND;
+    let sources = calculations.then(|| calculations_sources::Sources::new(app)).flatten();
     if image_processor {
         image_processor_ui::settings_opened(app.ctx());
     }
@@ -96,7 +100,8 @@ fn open_form_label(app: &mut PhotocraftApp, id: &str, title: Label, params: Vec<
         derive(&key, fields);
         // Data Sets export starts without a destination, so Enter must not write into the working directory.
         let ready = key != DATA_SETS || fields.text("dir").is_some_and(|dir| !dir.trim().is_empty());
-        let dialog = ParamDialog::command(key.clone(), title.clone(), params.clone()).ok_enabled(ready).values(Bind::bound(fields));
+        let params = sources.as_ref().map_or_else(|| params.clone(), |sources| sources.with_rows(&params, fields));
+        let dialog = ParamDialog::command(key.clone(), title.clone(), params).ok_enabled(ready).values(Bind::bound(fields));
         if image_processor {
             image_processor_ui::settings_footer(dialog)
         } else if calculations {
@@ -1194,8 +1199,6 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
         list.extend([("add", tl!("Add")), ("subtract", tl!("Subtract")), ("intersect", tl!("Intersect"))]);
         opts(&list)
     };
-    // The Calculations channel options, for dropping a remembered channel the document no longer lists.
-    let mut calculations_ids: Vec<String> = Vec::new();
     let rows = match id {
         "select.saveSelection" => vec![
             choice("channel", tl!("Channel"), channels(&alphas), "new"),
@@ -1250,23 +1253,7 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
             rows
         }
         "image.calculations" => {
-            // Image ▸ Calculations lists the channels of the source it reads (#14521), not the shared
-            // list: the form sends no source layer yet, which is Merged, and a merged source has no
-            // Layer Mask or Transparency of its own. Colour modes the issue marks not measured keep the
-            // shared list, as they keep its default - and so does a Merged source on a document without
-            // a Background, which the issue marks not measured as well (whether Transparency is listed
-            // there).
-            let alpha_names: Vec<String> = d.channels.iter().map(|c| c.name.clone()).collect();
-            let (list, default) =
-                calculations_channels(mode, None, d.background().is_some(), &alpha_names).unwrap_or_else(|| (channels(&load), chans[0].clone()));
-            calculations_ids = list.iter().map(|(id, _)| id.clone()).collect();
-            // Blending is remembered for every document; the other rows come back only on the document the last OK
-            // ran on (#14531, `calculations_opened`).
             let mut rows = vec![
-                choice("source1Channel", tl!("Source 1 Channel"), list.clone(), &default).not_remembered(),
-                Param::new("source1Invert", tl!("Invert Source 1"), ParamKind::bool(false)).not_remembered(),
-                choice("source2Channel", tl!("Source 2 Channel"), list, &default).not_remembered(),
-                Param::new("source2Invert", tl!("Invert Source 2"), ParamKind::bool(false)).not_remembered(),
                 calculations_blending(),
                 Param::new("opacity", tl!("Opacity"), ParamKind::number(Some(0.0), Some(100.0), 100.0, 1.0, 0)).not_remembered(),
                 choice(
@@ -1285,27 +1272,21 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
         // letting a fifth channel command quietly take the Calculations rows.
         _ => return None,
     };
-    let fields = if id == "image.calculations" { calculations_opened(app, d.id, &calculations_ids) } else { DialogFields::new() };
-    Some((rows, fields))
+    if id == "image.calculations" {
+        // Blending is remembered across documents, while the per-document values
+        // pass through the source rows again to discard unavailable channels.
+        let mut fields = app.ctx().data(|data| data.get_temp(calculations_memory(d.id))).unwrap_or_default();
+        let rows = calculations_sources::Sources::new(app)?.with_rows(&rows, &mut fields);
+        Some((rows, fields))
+    } else {
+        Some((rows, DialogFields::new()))
+    }
 }
 
 /// Where the confirmed Calculations values of a document are kept for this session (#14531).
 fn calculations_memory(doc: photocraft_doc::DocId) -> egui::Id {
     egui::Id::unique("photocraft.image.calculations").with(doc.0)
 }
-
-/// The values Calculations opens with on `doc`: those of the last OK on it, Blending aside (the dialog's own memory
-/// keeps that for every document); a channel no longer in `channels` falls back to the default.
-fn calculations_opened(app: &PhotocraftApp, doc: photocraft_doc::DocId, channels: &[String]) -> DialogFields {
-    let mut fields: DialogFields = app.ctx().data(|d| d.get_temp(calculations_memory(doc))).unwrap_or_default();
-    for key in ["source1Channel", "source2Channel"] {
-        if fields.text(key).is_some_and(|name| !channels.iter().any(|c| c == name)) {
-            fields.remove(key);
-        }
-    }
-    fields
-}
-
 /// Layer Comps to Files with Selected Layer Comps Only on exports the comp the Layer Comps panel shows as selected (#13945):
 /// the dialog adds it as `"comps": [id]`, which the command takes before the last applied comp. With no comp to target
 /// (none selected and none applied) the run is refused, so it never falls back to every comp. Other commands and an
@@ -1327,6 +1308,7 @@ pub(crate) fn calculations_confirmed(app: &PhotocraftApp, doc: photocraft_doc::D
     // Blending is the dialog's own memory, and the Preview box (#14530) is not a value of the run.
     kept.remove("blending");
     kept.remove("preview");
+    calculations_sources::forget_pickers(&mut kept);
     // The Mask group is not carried over: its document is an index of the documents open now (#14528).
     let mask_keys: Vec<String> = kept.iter().map(|(key, _)| key.to_owned()).filter(|key| key.starts_with("__mask") || key.starts_with("mask")).collect();
     for key in mask_keys {
@@ -1499,6 +1481,9 @@ fn apply_image_source_derive(fields: &mut DialogFields) {
 #[cfg(test)]
 #[path = "../../dialogs/apply_image_source_document_tests.rs"]
 mod apply_image_source_document_tests;
+#[cfg(test)]
+#[path = "../../dialogs/calculations_source_document_tests.rs"]
+mod calculations_source_document_tests;
 
 #[cfg(test)]
 #[path = "apply_image_channel_list_tests.rs"]
