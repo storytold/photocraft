@@ -582,8 +582,11 @@ fn painting_faint_pixels_opaque_relays_an_aligned_overlay_out_live() {
         Ok(())
     })
     .unwrap();
-    s.execute("layer.layerStyle.gradientOverlay", json!({"from":"#000000","to":"#ffffff","style":"linear","angle":0,"scale":100,"opacity":100,"blend":"Normal"}))
-        .unwrap();
+    s.execute(
+        "layer.layerStyle.gradientOverlay",
+        json!({"from":"#000000","to":"#ffffff","style":"linear","angle":0,"scale":100,"opacity":100,"blend":"Normal"}),
+    )
+    .unwrap();
     s.edit("align the overlay with the layer", |doc, _| {
         for effect in &mut doc.layer_mut(id).unwrap().effects.items {
             if let photocraft_doc::Effect::GradientOverlay { gradient, .. } = effect {
