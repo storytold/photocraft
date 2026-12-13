@@ -14,6 +14,29 @@ fn effects(s: &Session) -> Vec<Effect> {
     d.doc.layer(d.active_layer.unwrap()).unwrap().effects.items.clone()
 }
 
+#[test]
+fn pattern_overlay_rejects_an_unknown_scale_before_editing() {
+    let mut s = session();
+    let active = s.active().unwrap().active_layer.unwrap();
+    let target = s.execute("layer.new.layer", json!({"name": "Pattern Target"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.select", json!({"layer": active.0})).unwrap();
+    let cmd = "layer.layerStyle.patternOverlay";
+    s.execute(cmd, json!({"layer": target, "pattern": "Checkerboard", "scale": 125, "enabled": false})).unwrap();
+    let st = s.active().unwrap();
+    let overlay = &st.doc.layer(photocraft_doc::LayerId(target)).unwrap().effects.items[0];
+    assert!(matches!(overlay, Effect::PatternOverlay { scale, common, .. } if *scale == 1.25 && !common.enabled));
+    assert!(effects(&s).is_empty(), "the active layer is not the target");
+    let before = st.doc.clone();
+    let history = st.history.past_len();
+
+    let error = s.execute(cmd, json!({"layer": target, "pattern": "Checkerboard", "scsale": 200})).unwrap_err().to_string();
+    assert!(error.contains("unknown parameter `scsale`") && error.contains("scale"), "{error}");
+    let st = s.active().unwrap();
+    assert_eq!(st.active_layer, Some(active));
+    assert!(std::sync::Arc::ptr_eq(&st.doc, &before), "the layer style stays unchanged");
+    assert_eq!(st.history.past_len(), history);
+}
+
 /// #8639: Stroke Emboss bevels the outline of the layer with its Stroke effect, shading only
 /// the stroke, not the layer; without a stroke it shows nothing, as in Photoshop.
 #[test]
@@ -58,6 +81,24 @@ fn stroke_emboss_shades_the_stroke_band_only() {
     let worst = a.iter().zip(&b).flat_map(|(p, q)| p.iter().zip(q).map(|(x, y)| (x - y).abs())).fold(0.0f32, f32::max);
     // Equal but for float rounding: an effect sends the layer through the effects compositor.
     assert!(worst < 1e-6, "{worst}");
+}
+
+#[test]
+fn bevel_emboss_rejects_an_unknown_key_before_editing() {
+    let mut s = session();
+    let active = s.active().unwrap();
+    let target = active.active_layer.unwrap().0;
+    let before = active.doc.clone();
+    let command = "layer.layerStyle.bevelEmboss";
+    let err = s.execute(command, json!({"layer": target, "size": 7, "deph": 200})).unwrap_err();
+    assert!(err.to_string().contains("unknown parameter `deph`"), "{err}");
+    assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &before));
+
+    s.execute(command, json!({"layer": target, "size": 7, "depth": 200, "enabled": false, "useGlobalLight": false})).unwrap();
+    let list = effects(&s);
+    let Effect::BevelEmboss(bevel) = &list[0] else { panic!("{list:?}") };
+    assert_eq!((bevel.size, bevel.depth), (7.0, 2.0));
+    assert!(!bevel.enabled && !bevel.use_global_light);
 }
 
 #[test]
@@ -484,6 +525,25 @@ fn gradient_overlay_method_matches_photoshop() {
     s.execute("layer.layerStyle.gradientOverlay", json!({"from": "#000000", "to": "#ffffff", "add": true})).unwrap();
     let plain = effects(&s).iter().filter(|e| matches!(e, Effect::GradientOverlay { gradient, .. } if gradient.stops.len() == 2)).count();
     assert_eq!(plain, 1, "the added overlay keeps its two stops");
+}
+
+#[test]
+fn drop_shadow_rejects_an_unknown_key_before_editing() {
+    let mut s = session();
+    let active = s.active().unwrap();
+    let layer = active.active_layer.unwrap();
+    let before = active.doc.clone();
+    let history = active.history.past_len();
+    let error = s.execute("layer.layerStyle.dropShadow", json!({"layer": layer.0, "distnace": 14})).unwrap_err().to_string();
+    assert!(error.contains("unknown parameter `distnace`"), "{error}");
+    let active = s.active().unwrap();
+    assert_eq!(active.doc, before);
+    assert_eq!(active.history.past_len(), history);
+
+    s.execute("layer.layerStyle.dropShadow", json!({"layer": layer.0, "distance": 14, "enabled": false})).unwrap();
+    let Effect::DropShadow(shadow) = &effects(&s)[0] else { panic!("expected a Drop Shadow") };
+    assert_eq!(shadow.distance, 14.0);
+    assert!(!shadow.common.enabled);
 }
 
 #[test]

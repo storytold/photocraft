@@ -186,6 +186,8 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
                 "scale": picker.browser.zoom,
             },
         })),
+        // The options bar's tool preset picker (#16796).
+        "toolPresetPicker": crate::panels::preset_panels::tool_presets::inspect_picker(app),
         "canvasToolMenu": menu.filter(|menu| !matches!(menu.kind, MenuKind::Layers { .. } | MenuKind::BrushMode { .. })).map(|menu| {
             json!({
                 "pos": menu.pos,

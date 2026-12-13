@@ -51,6 +51,8 @@ mod star_radius_bar_tests;
 mod stroke;
 #[cfg(test)]
 mod stroke_options_tests;
+#[cfg(test)]
+mod stroke_picker_tests;
 pub(crate) mod task_bar;
 pub(crate) use properties::properties;
 
@@ -220,6 +222,9 @@ impl FrameTool {
         id
     }
 }
+
+#[cfg(test)]
+mod placeholder_tests;
 
 pub fn selected(app: &PhotocraftApp) -> Option<&Layer> {
     let st = app.session.active()?;
@@ -915,8 +920,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect)
     if let Some(st) = app.session.active() {
         for id in app.doc_queries.empty_frames(&app.session, st).iter() {
             let Some(f) = st.doc.layer(*id).and_then(|l| l.frame.as_ref()) else { continue };
+            // An empty frame's placeholder: its box and an X, whatever its shape (#13872).
             let q = f.corners().map(|p| view.to_screen(KPoint::new(p.x, p.y)));
-            paint_path(&painter, &view, &f.outline(), Stroke::new(1., t.text_faint));
+            painter.add(egui::Shape::closed_line(q.to_vec(), Stroke::new(1., t.text_faint)));
             painter.line_segment([q[0], q[2]], Stroke::new(1., t.text_faint));
             painter.line_segment([q[1], q[3]], Stroke::new(1., t.text_faint));
         }
@@ -1063,6 +1069,16 @@ pub(crate) fn stroke_after_swatch(style: &photocraft_doc::ShapeStroke, paint: &P
     }
 }
 
+/// Commits a full picker color to the next frame's stroke, just like a swatch.
+pub(crate) fn confirm_stroke_color(app: &mut PhotocraftApp, color: craft::theme::Srgba) {
+    let tool = &mut app.ui.frame_tool;
+    let style = tool.stroke.as_ref().unwrap_or(&tool.stroke_style);
+    if let Some(Some(stroke)) = stroke_after_swatch(style, &Paint::Solid(color)) {
+        tool.stroke_style = stroke.clone();
+        tool.stroke = Some(stroke);
+    }
+}
+
 /// The Frame tool's options-bar stroke (#13873): the stroke swatch (No Color by default) with the recent colours and
 /// the swatches, the width (0 to 288 px, decimals kept) and the alignment, always shown. The tool's stroke is the one
 /// shown; its width, alignment and colour are kept in `stroke_style` while it is off. Returns the new stroke when it
@@ -1075,14 +1091,15 @@ fn options_stroke(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> Option<Option<p
     let recent: Vec<craft::theme::Srgba> =
         crate::paint_picker::recent_colors(&app.session).into_iter().map(|c| crate::shape_paint_ui::srgba([c[0], c[1], c[2], 1.0])).collect();
     let shown = crate::shape_paint_ui::paint_of(stroke.as_ref().map(|s| &s.paint));
-    let picked = PaintChip::new(tl!("Stroke Color"), Bind::given(shown), crate::shape_paint_ui::srgba(bg))
+    let fallback = crate::shape_paint_ui::srgba(bg);
+    // No gradient or pattern editor is supplied, so the chip offers only No Color and Solid Color.
+    let picked = PaintChip::new(tl!("Stroke Color"), Bind::given(shown), fallback)
         .tooltip(tl!("Set Frame stroke type"))
+        .full_picker(true)
         .recent(&recent)
         .swatches(&app.session.presets().swatches, Bind::bound(&mut app.ui.paint_folders))
-        .show(ui)
-        .edit
-        .events;
-    if let Some((paint, _)) = stroke::land("frame-bar-paint", &picked) {
+        .show(ui);
+    if let Some((paint, _)) = stroke::land("frame-bar-paint", &picked.edit.events) {
         changed = stroke_after_swatch(&style, &paint);
     }
     let before = style.clone();
@@ -1105,6 +1122,10 @@ fn options_stroke(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> Option<Option<p
     // Whatever the stroke is now, its width, alignment and colour are the next ones to use.
     let kept = changed.clone().flatten().unwrap_or_else(|| style.clone());
     app.ui.frame_tool.stroke_style = photocraft_doc::ShapeStroke { width: style.width, align: style.align, ..kept };
+    if let Some(request) = picked.pick_color {
+        let title = crate::color_picker_ui::title_for(tl!("Stroke Color"));
+        crate::color_picker_ui::open_for(app, &title, request.color.unwrap_or(fallback), None, crate::color_picker_ui::PickTarget::FrameToolStroke);
+    }
     changed
 }
 

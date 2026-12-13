@@ -80,6 +80,19 @@ fn fill_fills_the_enclosed_region_not_the_outline() {
 }
 
 #[test]
+fn a_soft_brush_region_fill_keeps_the_final_gaussian_coverage_level() {
+    let mut s = session(64, 64);
+    s.execute(
+        "paint.stroke",
+        json!({"points": [[16, 16], [48, 16], [48, 48], [16, 48]], "fill": true, "size": 4, "color": "#ff0000", "brush": {"hardness": 0.0}}),
+    )
+    .unwrap();
+    // Sigma 2 puts the last Gaussian sample above half a coverage level, where it rounds to one.
+    assert_eq!(rgba(&s, 10, 32)[3], 1.0 / 255.0);
+    assert_eq!(rgba(&s, 9, 32)[3], 0.0);
+}
+
+#[test]
 fn fill_is_rejected_with_clear_mode() {
     // #3659 review: `"mode":"clear"` maps onto the eraser, so a clear fill would erase the region
     // the outline encloses. Reject it; a selection + delete does that deliberately.
@@ -1902,4 +1915,24 @@ fn enlarged_odd_tip_fringe_stays_clipped_while_shifted_even_tip_survives_live_an
             assert!(actual.rgba(128, 128)[3] > 0.9);
         }
     }
+}
+
+#[test]
+fn color_replacement_and_background_eraser_keep_the_corners_of_a_fast_stroke() {
+    // Neither has Smoothing in the reference application: a fast zigzag keeps its corners even
+    // while the brush has Smoothing ticked at 0 %, which rounds them for the Brush (#2138).
+    let zigzag = json!([[10, 40], [30, 10], [50, 40], [70, 10], [90, 40]]);
+    let paint = |cmd: &str, smoothing: bool| {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 100, "height": 50, "background": "#33993f"})).unwrap();
+        s.execute("tools.setColors", json!({"foreground": "#ff0000"})).unwrap();
+        s.execute("tools.setBrush", json!({"brush": {"smoothing": {"enabled": smoothing, "amount": 0.0}}})).unwrap();
+        s.execute(cmd, json!({"points": zigzag, "size": 4, "hardness": 1.0, "spacing": 0.1})).unwrap();
+        surface(&s)
+    };
+    let all = Rect::new(0, 0, 100, 50);
+    for cmd in ["paint.colorReplacement", "paint.backgroundEraser"] {
+        assert!(same_pixels(&paint(cmd, true), &paint(cmd, false), all), "{cmd}: Smoothing at 0 % changed the stroke");
+    }
+    assert!(!same_pixels(&paint("paint.stroke", true), &paint("paint.stroke", false), all), "the Brush rounds the corners");
 }

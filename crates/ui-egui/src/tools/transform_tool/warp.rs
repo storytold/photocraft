@@ -1,4 +1,5 @@
 use craft::behavior::EditEvents;
+use craft::behavior::kurbo::{Point, Vec2};
 use craft::draw::ui::transform::TransformEdit;
 use craft::imaging::ui::warp::{CylinderValues, WarpMesh};
 
@@ -92,6 +93,28 @@ pub(crate) fn cylinder_edit(app: &mut PhotocraftApp, events: &EditEvents<Cylinde
         let Some(values) = event.landed() else { continue };
         if let Some(warp) = Warp::cylinder(&values.to_array(), b) {
             set_warp(app, warp);
+        }
+    }
+}
+
+/// Where a preset style's bend handle sits ([`Warp::bend_handle`]) and how far it moves for one unit of Bend there
+/// (from the bends either side), or `None` for a warp that is no preset (#22370).
+pub(crate) fn bend_handle(w: &Warp) -> Option<(Point, Vec2)> {
+    let at = |bend: f64| Warp { bend, ..w.clone() }.bend_handle().map(|[x, y]| Point::new(x, y));
+    let here = at(w.bend)?;
+    let (lo, hi) = ((w.bend - 1.0).max(-100.0), (w.bend + 1.0).min(100.0));
+    let per_unit = (at(hi)? - at(lo)?) / (hi - lo);
+    per_unit.is_finite().then_some((here, per_unit))
+}
+
+/// Applies the bend handle's edits of this pass: every bend it reports becomes the preset's Bend, the style and its
+/// other values kept, and a cancelled drag puts back the bend it began with. A pass with no events changes nothing.
+pub(crate) fn bend_edit(app: &mut PhotocraftApp, events: &EditEvents<f64>) {
+    for event in events.iter() {
+        let Some(&bend) = event.landed() else { continue };
+        let Some(w) = app.ui.transform.as_ref().and_then(|t| t.session.warp()).map(|w| w.warp.clone()) else { return };
+        if w.style.is_preset() {
+            set_warp(app, Warp { bend, ..w });
         }
     }
 }
