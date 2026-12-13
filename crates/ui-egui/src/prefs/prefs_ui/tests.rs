@@ -1757,6 +1757,51 @@ fn tool_colors_preserve_finite_hdr_components() {
 }
 
 #[test]
+fn tool_colors_keep_the_background_profile_across_history_churn_and_restart() {
+    use crate::color_picker_ui::{self, inks_of, same_inks};
+    use craft::color_ui::ui::{ColorPickerDialog, PickedColor};
+    use photocraft_engine::color_cmds::ColorExt;
+
+    let (mut app, store) = app_with_store();
+    app.run("edit.colorSettings", json!({"workingCmyk": "coated-cmyk"})).unwrap();
+    app.run("file.new", json!({"width":8, "height":8, "mode":"cmyk"})).unwrap();
+    app.run("edit.assignProfile", json!({"profile":"coated-fogra39"})).unwrap();
+    let converter = craft::cms::convert::CmykConverter::new(app.session.color().document_profile(&app.session.active().unwrap().doc)).unwrap();
+    let typed = [1.0, 0.6, 0.1, 0.35];
+    let mut enter = |target: &str, inks: [f32; 4]| {
+        let color = craft::theme::Srgba::from_rgb_array(converter.to_srgb(inks).map(|v| v.clamp(0.0, 1.0)));
+        let id = color_picker_ui::open(&mut app, target);
+        app.framework.dialogs.get_mut_by_id::<ColorPickerDialog>(id).unwrap().set_color(PickedColor::cmyk(color, inks.map(|v| v * 100.)));
+        crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    };
+    enter("background", typed);
+    for i in 0..photocraft_engine::ToolState::CMYK_PICKS {
+        enter("foreground", [0.5, i as f32 / photocraft_engine::ToolState::CMYK_PICKS as f32, 0.1, 0.2]);
+    }
+    let check = |app: Box<PhotocraftApp>| {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut h = crate::input::shortcut_dispatch::tests::app_harness(app);
+        h.state_mut().run("file.new", json!({"width":8, "height":8, "mode":"rgb"})).unwrap();
+        let id = color_picker_ui::open(h.state_mut(), "background");
+        h.run_steps(6);
+        let picked = color_picker_ui::testing::current(h.state(), id).unwrap();
+        assert!(same_inks(inks_of(&picked).expect("background inks should be visible"), typed));
+        // The model can keep the inks even when the displayed fields have re-separated them.
+        let shown = ["Cyan", "Magenta", "Yellow", "Black"].map(|name| {
+            h.get_by_role_and_label(Role::SpinButton, name).accesskit_node().value().unwrap().trim().trim_end_matches('%').trim().parse::<u8>().unwrap()
+        });
+        assert_eq!(shown, typed.map(|v| (v * 100.0).round() as u8));
+        crate::dialogs::testing::cancel(h.state_mut(), id).unwrap();
+        h
+    };
+    let mut h = check(app);
+    crate::tool_memory::save_on_exit(h.state_mut()).unwrap();
+    drop(h);
+    check(app_on(&store));
+}
+
+#[test]
 fn tool_colors_restore_cmyk_inks_for_picker_and_fill_after_swapping_and_exiting_on_a_mask() {
     let (mut app, store) = app_with_store();
     let cyan = [1.0, 0.0, 0.0, 0.0];
