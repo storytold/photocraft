@@ -216,7 +216,9 @@ fn readback_honors_cancellation_between_bands() {
 #[test]
 fn bounded_readback_preserves_effect_halos_across_seams() {
     let Some((ctx, mut comp, _lock)) = test_gpu() else { return };
-    let mut doc = Document::with_background("fx_doc", Size::new(64, 96), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    // Transparency lets us measure shadow alpha directly and avoids compiling the
+    // background layer's LayerBlend pipeline.
+    let mut doc = Document::new("fx_doc", Size::new(64, 96), ColorMode::Rgb, SampleType::U8);
 
     // The layer crosses the first seam (y=32). Only its shadow reaches the last band (y=64).
     let shape = Rect::new(16, 24, 48, 59);
@@ -258,8 +260,8 @@ fn bounded_readback_preserves_effect_halos_across_seams() {
     let mut banded = Vec::new();
     render_bands(&mut comp, ctx.device(), ctx.queue(), &doc, rect, 32, 32 * 1024, &photocraft_raster::Interrupt::NONE, |band, px| {
         if band.y0 > 0 {
-            // Just outside the shape, only the shadow can darken the white background.
-            assert!(px[shape.x1 as usize][0] < 1.0 - 2.0 / 255.0, "missing shadow at row {}", band.y0);
+            // Just outside the shape, only the shadow contributes alpha.
+            assert!(px[shape.x1 as usize][3] > 2.0 / 255.0, "missing shadow at row {}", band.y0);
             seams += 1;
         }
         banded.extend_from_slice(&px);
