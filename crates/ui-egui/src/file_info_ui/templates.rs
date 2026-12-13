@@ -1,7 +1,7 @@
 //! Native template picks are continued outside the measured form and remain scoped to its opening.
 #[cfg(not(target_arch = "wasm32"))]
 use craft::host::{PickRequest, Picked};
-use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _};
 use craft::ui::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id};
 use craft::ui::patterns::form_dialogs::{DialogFields, FormDialog, Param, ParamKind, ParamRows, set_param_field};
 use craft::ui::pickers::Select;
@@ -212,7 +212,7 @@ fn choose(app: &mut PhotocraftApp, owner: Owner, choice: Choice) -> Result<(), S
                 .file_name(format!("{name}.xmp"))
                 .suggested_extension("xmp");
             app.ask_file(request, move |app, picked| {
-                let result = (|| {
+                let result: Result<Value, String> = (|| {
                     let path = picked_path(picked)?;
                     let mut operation = operation;
                     operation["path"] = json!(path);
