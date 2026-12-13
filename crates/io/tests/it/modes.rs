@@ -2,6 +2,7 @@
 
 use photocraft_color::{Color, ColorMode, SampleType};
 use photocraft_doc::{ColorTable, Document, Duotone, DuotoneInk, Size};
+use photocraft_io::XmpEmbed;
 
 fn doc(mode: ColorMode) -> Document {
     let mut d = Document::with_background("m", Size::new(4, 2), ColorMode::Rgb, SampleType::U8, Color::rgba(1.0, 0.0, 0.0, 1.0));
@@ -165,6 +166,27 @@ fn indexed_png_reports_that_it_is_not_interlaced() {
     assert!(r.warnings.iter().any(|w| w.contains("without interlacing")), "{:?}", r.warnings);
     let plain = photocraft_io::export(&d, "x.png", &Default::default()).unwrap();
     assert!(!plain.warnings.iter().any(|w| w.contains("interlac")), "{:?}", plain.warnings);
+}
+
+/// CodeRabbit on #15023: the palette PNG writes no XMP, so a packet Metadata keeps (Copyright and
+/// Contact Info's part, or all of it) is reported as dropped; Metadata: None drops it silently.
+#[test]
+fn indexed_png_reports_the_xmp_it_drops() {
+    let mut d = doc(ColorMode::Indexed);
+    d.color_table = Some(ColorTable { colors: vec![[0, 0, 0], [255, 0, 0]], transparent: None });
+    d.metadata.xmp = Some(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:rights><rdf:Alt><rdf:li xml:lang="x-default">Example Studio</rdf:li></rdf:Alt></dc:rights></rdf:Description></rdf:RDF></x:xmpmeta>"#
+            .into(),
+    );
+    let warned = |xmp: XmpEmbed| {
+        let mut opts = photocraft_io::ExportOptions { xmp, ..Default::default() };
+        opts.encode.embed_metadata = true;
+        let r = photocraft_io::export(&d, "x.png", &opts).unwrap();
+        assert_eq!(r.bytes[25], 3, "a palette PNG");
+        r.warnings.iter().any(|w| w.contains("XMP"))
+    };
+    assert!(warned(XmpEmbed::Contact) && warned(XmpEmbed::All));
+    assert!(!warned(XmpEmbed::None));
 }
 
 #[test]
