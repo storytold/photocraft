@@ -2216,7 +2216,7 @@ dependencies = [
 [[package]]
 name = "craft-png"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=fe49a1892664a8a289088983a46a62cccb75149a#fe49a1892664a8a289088983a46a62cccb75149a"
+source = "git+https://github.com/storytold/craft-libs?rev=796cefcc240b4eb2045e378ad56a747105317f18#796cefcc240b4eb2045e378ad56a747105317f18"
 dependencies = [
  "png 0.18.1",
  "thiserror 2.0.21",
