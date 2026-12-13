@@ -18,6 +18,9 @@ impl PhotocraftApp {
         if ctx.will_discard() {
             return;
         }
+        // A font preview whose owning control drew no pass this frame (its bar was hidden
+        // mid-hover) ends here, at the frame's close (#23896).
+        crate::type_font_preview::end_if_owner_absent(self);
         let stages = std::mem::take(&mut self.perf.stage);
         let stages = self.slow_frames.finish(stages, gpu_canvas::now_ms(), self.perf.gpu, self.perf.gpu_ms);
         let info = &self.perf.gpu_info;
@@ -216,6 +219,8 @@ impl PhotocraftApp {
 
     /// The frame's UI, between `ui_start` and `finish_frame`.
     fn ui_body(&mut self, ui: &mut egui::Ui) {
+        // The chrome drew this pass: the frame-end sweep may judge the font controls' stamps.
+        self.font_chrome_drawn = true;
         let ctx = ui.ctx().clone();
         let home_escape_blocked = canvas::start_screen::home_escape_blocked(self, &ctx);
         // Each painting tool keeps its own brush (#218), so switch the active tool's brush in

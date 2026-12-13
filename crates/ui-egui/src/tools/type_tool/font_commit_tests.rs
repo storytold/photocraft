@@ -177,7 +177,7 @@ fn caret_font_choices_style_only_subsequent_typing_including_ime() {
         }
         assert_eq!(saved(&h, id), before, "a font choice at a caret never restyles existing characters: {label:?}");
         assert_eq!(h.state().session.active().unwrap().history.entries().len(), steps, "{label:?}");
-        crate::type_font_preview::set(h.state_mut(), font.into());
+        crate::type_font_preview::set(h.state_mut(), font.into(), crate::type_font_preview::FontPreviewOwner::OptionsBar);
         assert!(crate::type_font_preview::display_doc(h.state_mut(), 0).is_none());
         // Two preedit replacements and the final commit keep the pending font.
         surrender_focus(&mut h);

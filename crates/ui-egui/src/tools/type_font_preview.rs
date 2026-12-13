@@ -21,23 +21,84 @@ pub struct TypeFontPreview {
     key: u64,
     original_area: Rect,
     areas: VecDeque<(u64, Rect)>,
+    /// The font control whose hover this preview shows: only it ends or replaces it (#23896).
+    owner: FontPreviewOwner,
+    /// Consecutive chrome passes whose owner did not draw: the sweep ends the preview at two, so
+    /// one odd pass (a relayout pass that skips the bars) never clears a live hover.
+    absent_passes: u32,
+}
+
+/// Which font control owns the live preview: the Type options bar's font list, or the Character
+/// panel's. Each drawn pass stamps its control in `PhotocraftApp::font_preview_drawn`;
+/// [`end_if_owner_absent`] ends a preview whose owner stopped drawing (its bar was hidden).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FontPreviewOwner {
+    /// The options bar's Type bar (`type_tool::options_bar`).
+    OptionsBar,
+    /// The Character panel (`type_tool::panel`).
+    CharacterPanel,
+}
+
+impl FontPreviewOwner {
+    fn index(self) -> usize {
+        match self {
+            FontPreviewOwner::OptionsBar => 0,
+            FontPreviewOwner::CharacterPanel => 1,
+        }
+    }
+}
+
+/// Stamp that `owner`'s font control drew this pass.
+pub(crate) fn note_drawn(app: &mut PhotocraftApp, owner: FontPreviewOwner) {
+    app.font_preview_drawn[owner.index()] = true;
+}
+
+/// End the preview when its owning control is gone: the options bar hidden by its Window toggle
+/// (a flag, checked directly), or the Character panel unseen for two chrome passes in a row (its
+/// dock visibility has no such flag; one ownerless pass alone is a relayout pass and keeps the
+/// preview). Hiding the bar mid-hover means no `Preview::Ended` will ever arrive from it (#23896).
+/// Another control's absence never ends it (#5152).
+pub(crate) fn end_if_owner_absent(app: &mut PhotocraftApp) {
+    let chrome = app.font_chrome_drawn;
+    let drawn = app.font_preview_drawn;
+    app.font_preview_drawn = [false; 2];
+    app.font_chrome_drawn = false;
+    let mut end = false;
+    if let Some(p) = app.type_font_preview.as_mut() {
+        match p.owner {
+            FontPreviewOwner::OptionsBar => {
+                end = !app.ui.panels.options_bar;
+            }
+            FontPreviewOwner::CharacterPanel => {
+                if chrome && !drawn[p.owner.index()] {
+                    p.absent_passes += 1;
+                    end = p.absent_passes >= 2;
+                } else if drawn[p.owner.index()] {
+                    p.absent_passes = 0;
+                }
+            }
+        }
+    }
+    if end {
+        clear(app);
+    }
 }
 
 /// Follows the family a font picker or the type bar reports: `preview` is the family under the
-/// pointer or keyboard lead (`None`: none, which ends the preview), `rested` the one the lead has
-/// rested on. An installed family previews at once. A served family is not on the box yet and
-/// previewing it asks the host for the whole family, so it previews only once `rested` names it;
-/// sweeping a menu would otherwise download every family the pointer passes.
-pub(crate) fn follow(app: &mut PhotocraftApp, preview: Option<&str>, rested: Option<&str>) {
+/// pointer or keyboard lead (`None`: none, which ends the preview when `owner` owns it), `rested`
+/// the one the lead has rested on. An installed family previews at once. A served family is not on
+/// the box yet and previewing it asks the host for the whole family, so it previews only once
+/// `rested` names it; sweeping a menu would otherwise download every family the pointer passes.
+pub(crate) fn follow(app: &mut PhotocraftApp, preview: Option<&str>, rested: Option<&str>, owner: FontPreviewOwner) {
     let Some(family) = preview else {
-        if app.type_font_preview.is_some() {
+        if app.type_font_preview.as_ref().is_some_and(|p| p.owner == owner) {
             clear(app);
         }
         return;
     };
     let installed = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).fonts.has_family(family);
     if installed || rested == Some(family) {
-        set(app, family.to_owned());
+        set(app, family.to_owned(), owner);
     }
 }
 
@@ -95,7 +156,7 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     Some((shown, key))
 }
 
-pub(crate) fn set(app: &mut PhotocraftApp, family: String) {
+pub(crate) fn set(app: &mut PhotocraftApp, family: String, owner: FontPreviewOwner) {
     // A caret's font formats subsequent typing, not the existing layer's pixels.
     if app.ui.text_edit.as_ref().is_some_and(|ed| ed.caret == ed.anchor) {
         clear(app);
@@ -118,6 +179,9 @@ pub(crate) fn set(app: &mut PhotocraftApp, family: String) {
     if app.type_font_preview.as_ref().is_some_and(|p| {
         p.family.as_deref() == Some(family.as_str()) && p.document == st.doc.id && p.revision == st.revision && p.layer == layer && p.range == range
     }) {
+        if let Some(p) = app.type_font_preview.as_mut() {
+            p.owner = owner;
+        }
         return;
     }
     let doc_id = st.doc.id;
@@ -126,7 +190,19 @@ pub(crate) fn set(app: &mut PhotocraftApp, family: String) {
     let previous = app.type_font_preview.take().filter(|p| p.document == doc_id && p.revision == revision && p.layer == layer && p.range == range);
     let (areas, original_area) = previous.map_or((VecDeque::new(), original_area), |p| (p.areas, p.original_area));
     let key = preview_key(revision, layer, range, &family);
-    app.type_font_preview = Some(TypeFontPreview { document: doc_id, revision, layer, range, family: Some(family), shown: None, key, original_area, areas });
+    app.type_font_preview = Some(TypeFontPreview {
+        document: doc_id,
+        revision,
+        layer,
+        range,
+        family: Some(family),
+        shown: None,
+        key,
+        original_area,
+        areas,
+        owner,
+        absent_passes: 0,
+    });
 }
 
 pub(crate) fn clear(app: &mut PhotocraftApp) {
@@ -180,26 +256,55 @@ mod tests {
         let mut app = app_with_type_layer();
 
         // Passing over rows, or resting on another row, asks for nothing.
-        follow(&mut app, Some(a), None);
-        follow(&mut app, Some(b), None);
-        follow(&mut app, Some(a), Some(b));
+        follow(&mut app, Some(a), None, FontPreviewOwner::OptionsBar);
+        follow(&mut app, Some(b), None, FontPreviewOwner::OptionsBar);
+        follow(&mut app, Some(a), Some(b), FontPreviewOwner::OptionsBar);
         assert_eq!(previewed(&app), None);
 
         // Resting on a row asks for the family and previews it.
-        follow(&mut app, Some(a), Some(a));
+        follow(&mut app, Some(a), Some(a), FontPreviewOwner::OptionsBar);
         assert_eq!(previewed(&app), Some(a));
 
         // Leaving the menu clears the preview, and the next hover waits for a rest again.
-        follow(&mut app, None, None);
+        follow(&mut app, None, None, FontPreviewOwner::OptionsBar);
         assert_eq!(previewed(&app), None);
-        follow(&mut app, Some(a), None);
+        follow(&mut app, Some(a), None, FontPreviewOwner::OptionsBar);
         assert_eq!(previewed(&app), None);
     }
 
     #[test]
     fn an_installed_family_previews_at_once() {
         let mut app = app_with_type_layer();
-        follow(&mut app, Some("JetBrains Mono"), None);
+        follow(&mut app, Some("JetBrains Mono"), None, FontPreviewOwner::OptionsBar);
         assert_eq!(previewed(&app), Some("JetBrains Mono"));
+    }
+
+    /// A preview ends when its owning control is hidden (its bar hidden mid-hover, so no
+    /// `Ended` arrives), and only then: another control ending, or merely not drawing, keeps it (#23896, #5152).
+    #[test]
+    fn a_preview_ends_when_its_owner_stops_drawing() {
+        let mut app = app_with_type_layer();
+        follow(&mut app, Some("JetBrains Mono"), None, FontPreviewOwner::OptionsBar);
+        assert_eq!(previewed(&app), Some("JetBrains Mono"));
+
+        // Another control reports its preview ended: not the owner, so the preview stands.
+        follow(&mut app, None, None, FontPreviewOwner::CharacterPanel);
+        assert_eq!(previewed(&app), Some("JetBrains Mono"));
+
+        // The options bar hidden (Window › Options off): the sweep ends its preview.
+        app.ui.panels.options_bar = false;
+        end_if_owner_absent(&mut app);
+        assert_eq!(previewed(&app), None);
+
+        // The Character panel as owner: a drawn pass keeps it, two chrome passes without it end it.
+        app.ui.panels.options_bar = true;
+        follow(&mut app, Some("JetBrains Mono"), None, FontPreviewOwner::CharacterPanel);
+        assert_eq!(previewed(&app), Some("JetBrains Mono"));
+        app.font_chrome_drawn = true;
+        end_if_owner_absent(&mut app);
+        assert_eq!(previewed(&app), Some("JetBrains Mono"), "one ownerless chrome pass is a relayout pass");
+        app.font_chrome_drawn = true;
+        end_if_owner_absent(&mut app);
+        assert_eq!(previewed(&app), None);
     }
 }

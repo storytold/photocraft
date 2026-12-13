@@ -125,7 +125,7 @@ const TRIALS: [Trial; 14] = [
             app.ui.tool = Tool::Type;
             app.run("type.create", json!({"text": "Sample", "font": "Inter", "size": 18})).unwrap();
         },
-        change: |app| crate::type_font_preview::follow(app, Some("JetBrains Mono"), None),
+        change: |app| crate::type_font_preview::follow(app, Some("JetBrains Mono"), None, crate::type_font_preview::FontPreviewOwner::OptionsBar),
         shown: document_shown,
     },
     Trial {
