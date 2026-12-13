@@ -64,9 +64,7 @@ fn has_line(lines: &[SnapLine], axis: Axis, position: f64) -> bool {
 fn paints_outline(shape: &Shape, expected: &[Pos2; 4]) -> bool {
     match shape {
         Shape::Path(path) => {
-            path.closed
-                && path.points.len() == expected.len()
-                && path.points.iter().zip(expected).all(|(actual, expected)| actual.distance(*expected) < 0.01)
+            path.closed && path.points.len() == expected.len() && path.points.iter().zip(expected).all(|(actual, expected)| actual.distance(*expected) < 0.01)
         }
         Shape::Vec(shapes) => shapes.iter().any(|shape| paints_outline(shape, expected)),
         Shape::PaintChunk(chunk) => chunk.iter().any(|shape| paints_outline(&shape.shape, expected)),
