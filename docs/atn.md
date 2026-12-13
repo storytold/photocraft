@@ -287,8 +287,9 @@ writes `null`, `From` and `Nm  ` (only for a name that isn't blank) without them
 native step without a layer of its own frames the selected layers and writes
 `From` = the target layer, a form the recordings don't show. Another `From`, a
 repeated or extra key, or a value of another type stays a kept step; a native step
-with a layer by id, or with the group options the command passes on (colour, mode,
-opacity), refuses export.
+with a layer by id, with a width or height of its own (the dialog sends them only when
+they differ from the layers' bounds), or with the group options the command passes on
+(colour, mode, opacity), refuses export.
 
 Link Layers plays as the toggle the reference application performs (played twice on the same
 layers it links, then unlinks them; see the measurements below). Unlink is explicit and
