@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use craft::behavior::{CancelReason, Cursor, CursorIcon, PaintedCursor, PointerButton, PointerKind};
 use craft::keymap::{Chord, Key, Mods};
-use craft::ui::canvas::{CanvasTool, ToolAction, ToolClaims, ToolContext, ToolHostResponse, ToolKey, ToolPath, ToolPointer};
+use craft::ui::canvas::{CanvasTool, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft::ui::primitives::Draw;
 
 use super::cursor_policy::{alt_loads_mixer, alt_samples, click_tool_cursor, paint_cursor_blocked, sample_target};
@@ -153,12 +153,12 @@ pub(crate) fn stroking(app: &PhotocraftApp) -> Option<&PaintStroke> {
 /// Feeds the live stroke the points the pass's moves added, once per pass and after the host ran,
 /// so the stroke shows them in the same pass. Only the points not yet fed are fed, so a second
 /// pass of the same frame (which sees only its own moves) never repeats the first one's.
-pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut PaintState, _response: &ToolHostResponse) {
+pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut PaintState, primary: bool) {
     let Some(stroke) = state.stroke.as_mut() else { return };
     let ctx = app.ctx().clone();
     // Erase to History clocks stationary dabs only. Wait until this pass's moves have been
     // delivered, so a move does not get a repeat at the old position first.
-    if stroke.tool == Tool::HistoryBrush {
+    if primary && stroke.tool == Tool::HistoryBrush {
         repeat_held_point(app, stroke, ctx.input(|i| i.time) * 1000.0);
     }
     feed_live_stroke(app, stroke);

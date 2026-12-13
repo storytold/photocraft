@@ -394,13 +394,13 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
         _ => return false,
     };
     alt_finger_painting(tool, mods.alt, &mut p);
-    p["points"] = if p["eraseToHistory"].as_bool() == Some(true) && p["brush"]["buildUp"].as_bool() == Some(true) {
+    // The layer mask, an alpha channel or the Quick Mask when targeted, as the Brush paints.
+    p["target"] = crate::canvas::paint_target(app);
+    p["points"] = if p["brush"]["buildUp"].as_bool() == Some(true) && photocraft_engine::retouch_cmds::history_eraser_takes_time(&app.session, &p, cmd) {
         json!(app.stylus.stroke_points(points))
     } else {
         pts
     };
-    // The layer mask, an alpha channel or the Quick Mask when targeted, as the Brush paints.
-    p["target"] = crate::canvas::paint_target(app);
     crate::canvas::unsmoothed_line(&mut p, line);
     let pixels = crate::brush_refusal::pixels_target(&p["target"]);
     let result = app.run(cmd, p);
