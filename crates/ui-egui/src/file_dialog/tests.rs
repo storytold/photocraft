@@ -39,6 +39,26 @@ fn app_with(files: Arc<ScriptedFiles>) -> (Box<PhotocraftApp>, Arc<ScriptedFiles
     (app, files, written)
 }
 
+#[test]
+fn the_mac_save_pickers_identify_save_as_and_save_a_copy() {
+    use craft::host::target::Os;
+
+    for os in [Os::Mac, Os::Windows, Os::Linux] {
+        let (mut app, files, _) = app();
+        let ctx = app.ctx().clone();
+        craft::ui::testing::windows::set_os(&ctx, os);
+        for (command, label) in [("file.saveAs", "Save As"), ("file.saveACopy", "Save a Copy"), ("file.save", "")] {
+            menus::invoke(&mut app, &ctx, command, json!({})).unwrap();
+            let request = files.requests().pop().expect("a save picker request");
+            assert_eq!(request.kind, PickKind::Save);
+            let expected = (os == Os::Mac && !label.is_empty()).then_some(label);
+            assert_eq!(request.title.as_deref(), expected, "{command} on {os:?}");
+            cancel(&files);
+            app.poll_file_dialog();
+        }
+    }
+}
+
 /// The user answers the newest open dialog.
 fn answer(files: &ScriptedFiles, picked: Picked) {
     files.answer(picked).expect("a dialog is open");
