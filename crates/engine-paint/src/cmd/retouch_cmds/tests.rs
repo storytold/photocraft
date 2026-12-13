@@ -3755,6 +3755,25 @@ fn stroke_brush_takes_the_smoothing_param() {
     assert_eq!(stroke_brush(&base, &json!({"smoothing": -5})).smoothing.amount, 0.0);
 }
 
+/// #23964: a retouching stroke's seed comes from its params or its points, as `paint.stroke`'s
+/// does — not from the base brush's stored seed, which made every stroke scatter identically.
+#[test]
+fn stroke_brush_takes_its_seed_from_the_params_or_the_points() {
+    let base = BrushSettings::default();
+    let explicit = stroke_brush(&base, &json!({"seed": 42, "points": [[1, 2], [3, 4]]}));
+    assert_eq!(explicit.seed, 42, "an explicit seed wins");
+    let first = stroke_brush(&base, &json!({"points": [[10, 10, 1.0], [20, 10, 1.0]]}));
+    let again = stroke_brush(&base, &json!({"points": [[10, 10, 1.0], [20, 10, 1.0]]}));
+    assert_eq!(first.seed, again.seed, "the same points replay with the same seed");
+    let other = stroke_brush(&base, &json!({"points": [[10, 10, 1.0], [21, 10, 1.0]]}));
+    assert_ne!(first.seed, other.seed, "a different stroke scatters differently");
+    assert_eq!(
+        first.seed,
+        photocraft_paint::rng::seed_from_bytes(json!([[10, 10, 1.0], [20, 10, 1.0]]).to_string().as_bytes()),
+        "derived exactly as paint.stroke derives it"
+    );
+}
+
 #[test]
 fn content_aware_move_of_an_inverted_selection_fills_the_strip_it_vacates_at_the_canvas_edge() {
     let mut s = session(128, 64, 8, "rgb");
