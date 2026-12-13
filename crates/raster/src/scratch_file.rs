@@ -368,8 +368,8 @@ pub(crate) fn read_exact_at(_file: &File, _buf: &mut [u8], _offset: u64) -> std:
 /// an abort: a reload under memory pressure then makes its tile unreadable (#22716).
 fn zeroed(buf: &mut Vec<u8>, len: usize) -> std::io::Result<()> {
     buf.clear();
-    buf.try_reserve_exact(len)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::OutOfMemory, format!("not enough memory to read back a {len}-byte scratch block: {e}")))?;
+    // A kind-only error: building a message would allocate, which can fail under the same pressure.
+    buf.try_reserve_exact(len).map_err(|_| std::io::Error::from(std::io::ErrorKind::OutOfMemory))?;
     buf.resize(len, 0);
     Ok(())
 }
