@@ -156,12 +156,12 @@ fn camera_value_node(node: &egui_kittest::kittest::AccessKitNode<'_>, label: &st
         (node.role() == Role::MultilineTextInput && node.is_hidden()) || node.children().any(value_input)
     }
 
-    // The selectable value part owns both this label and its folded text input.
-    // A side caption has only its label; stay inside the immediate part container.
+    // The value label sits in the row (a group named after it) next to its folded text input.
+    // A side caption has only its label in its own container; stay inside the immediate parent.
     node.role() == Role::Label
         && node.label().as_deref() == Some(label)
         && node.value().is_some()
-        && node.parent().is_some_and(|part| part.role() == Role::GenericContainer && part.children().any(value_input))
+        && node.parent().is_some_and(|part| matches!(part.role(), Role::GenericContainer | Role::Group) && part.children().any(value_input))
 }
 
 fn camera_value(h: &H, label: &str) -> String {

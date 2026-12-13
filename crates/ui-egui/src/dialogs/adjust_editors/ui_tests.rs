@@ -291,13 +291,18 @@ fn color_lookup_picker_cycles_luts_with_the_mouse_wheel() {
     }
     assert_eq!(h.state().session.active().unwrap().history.past_len(), steps, "cycling remains a preview");
     assert!(h.state().live_adjust.is_some(), "the selected LUT is previewed");
-    // The wheel run commits when the wheel gap passes without a notch (the harness steps 1/60 s).
+    // #6732: over the open list the wheel only previews, also once the wheel gap passes (the harness steps 1/60 s).
     h.run_steps((craft::behavior::GESTURE_GAP * 60.0).ceil() as usize + 4);
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), steps, "a finished wheel run over the open list commits nothing");
+    assert!(h.state().live_adjust.is_some(), "the wheeled LUT stays a preview");
+    // Enter picks the previewed entry.
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
     let (_, after) = layer(&h);
     let Adjustment::ColorLookup { name: after_name, .. } = after else { panic!("Color Lookup layer") };
     assert_ne!(after_name, before_name, "wheel browsing selects a different LUT");
-    assert_eq!(h.state().session.active().unwrap().history.past_len(), steps + 1, "one wheel gesture makes one adjustment edit");
-    assert!(h.state().live_adjust.is_none(), "the completed wheel gesture is committed");
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), steps + 1, "the pick makes one adjustment edit");
+    assert!(h.state().live_adjust.is_none(), "the pick is committed");
 }
 
 fn color_balance_of(a: &Adjustment) -> ([f32; 3], [f32; 3], [f32; 3], bool) {
