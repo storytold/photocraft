@@ -187,6 +187,24 @@ fn a_smoothed_history_eraser_can_hold_and_then_move() {
 }
 
 #[test]
+fn history_eraser_builds_up_at_the_pointer_after_a_flick_only_with_stroke_catch_up() {
+    let end = [60, 35];
+    for (catch_up, pulled_string) in [(true, false), (false, false), (true, true)] {
+        let mut app = setup(true, 1.0, 1.0);
+        let smoothing = json!({"amount": 0.8, "catchUp": catch_up, "catchUpOnEnd": false, "pulledString": pulled_string});
+        app.run("tools.setBrush", json!({"brush": {"smoothing": smoothing}})).unwrap();
+        press(&mut app, [10, 35], Modifiers::NONE);
+        move_in_next_frame(&mut app, end, 0.1);
+        let before = shown(&mut app, end)[2];
+        assert_eq!(before, 0.0, "the smoothed tip still trails the pointer");
+        hold(&mut app, 15);
+        let restored = shown(&mut app, end)[2];
+        assert_eq!(restored > before, catch_up && !pulled_string, "catch-up {catch_up}, pulled string {pulled_string}");
+        release(&mut app, end, Modifiers::NONE);
+    }
+}
+
+#[test]
 fn pulled_string_history_eraser_builds_up_at_rest() {
     let mut app = setup(true, 1.0, 1.0);
     app.run("tools.setBrush", json!({"brush": {"smoothing": {"amount": 0.35, "pulledString": true}}})).unwrap();

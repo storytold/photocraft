@@ -204,16 +204,22 @@ impl Smoother {
         self.pos = Some(cur);
     }
 
-    /// Follow the pen pressure of a held airbrush without moving the smoothed brush or switching
+    /// Advance a held airbrush without letting its repeat timestamps switch
     /// the rest of the path to timed smoothing.
-    fn hold_pressure(&mut self, point: StrokePoint, dt: f64) -> StrokePoint {
-        self.last_input = Some(StrokePoint { time: 0.0, ..point });
+    fn hold_airbrush(&mut self, point: StrokePoint, dt: f64) -> StrokePoint {
+        let point = StrokePoint { time: 0.0, ..point };
+        self.last_input = Some(point);
         let Some(brush) = &mut self.pos else { return point };
         let per_step = smoothing_pull(f64::from(self.cfg.amount));
         let steps = (dt / SMOOTHING_STEP_MS).min(64.0);
-        let fraction = (1.0 - (1.0 - per_step).powf(steps)) as f32;
-        brush.pressure += (point.pressure - brush.pressure) * fraction;
-        brush.pressure_present |= point.pressure_present;
+        let fraction = 1.0 - (1.0 - per_step).powf(steps);
+        if self.cfg.catch_up && !self.cfg.pulled_string {
+            *brush = pull(brush, &point, fraction);
+        } else {
+            // A parked tip can still respond to changes in pen pressure.
+            brush.pressure += (point.pressure - brush.pressure) * fraction as f32;
+            brush.pressure_present |= point.pressure_present;
+        }
         *brush
     }
 
@@ -949,7 +955,7 @@ impl DabGenerator {
                 clock.elapsed = elapsed;
                 // A stationary dab advances the walker at the smoothed brush. The timestamp
                 // never enters the smoother, which can therefore still accept untimed moves.
-                let brush = self.smoother.hold_pressure(point, delta);
+                let brush = self.smoother.hold_airbrush(point, delta);
                 out.push(StrokePoint { time: elapsed, ..brush });
                 return;
             }
