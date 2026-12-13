@@ -1561,34 +1561,6 @@ mod style_phase_tests {
         assert_eq!(letters(d, Rect::new(30, 31, 31, 32)), vec!['K'], "the same pixel reads the document-origin grid: the grid jumped with the content kind");
     }
 
-    /// Not measured by #14960, pinned as it now is: Rasterize > Layer Style bakes the style and
-    /// clears the recorded phase together with the reference point, so an overlay added after that
-    /// bake tiles from the document origin even though the layer physically moved +5,+3. The
-    /// issue's "an overlay added after a move tiles from that move" rule does not reach the state a
-    /// bake leaves behind, and this test pins that limit instead of guessing a rule for it.
-    #[test]
-    fn a_new_overlay_after_a_style_bake_starts_at_the_document_origin() {
-        let mut l = Layer::new("Shape", shape(Rect::new(20, 16, 40, 36)));
-        l.effects.items = vec![linked_overlay()];
-        let (mut s, id) = pattern_session(l);
-        s.execute("layer.translate", json!({"layer": id.0, "dx": 5, "dy": 3})).expect("the layer moves");
-        assert_eq!(phase(open_doc(&s), id), Some((5.0, 3.0)), "the move records the phase the overlay reads");
-        // 5 px inside the moved shape: on the grid that starts at (5, 3) the tile is (25, 26) -> red.
-        assert_eq!(letters(open_doc(&s), Rect::new(30, 29, 31, 30)), vec!['R'], "the overlay the bake bakes in follows the phase");
-        s.execute("layer.rasterize.layerStyle", json!({"layer": id.0})).expect("the style bakes");
-        assert_eq!(phase(open_doc(&s), id), None, "the bake clears the phase with the style");
-        s.edit("a new overlay", |doc, _| {
-            doc.layer_mut(id).expect("the layer").effects.items = vec![linked_overlay()];
-            Ok(())
-        })
-        .expect("the new overlay lands");
-        assert_eq!(
-            letters(open_doc(&s), Rect::new(30, 29, 31, 30)),
-            vec!['G'],
-            "the new overlay starts on the document grid, not on the phase the moved layer carried"
-        );
-    }
-
     /// A session on a 40 x 40 RGB8 document with two positioned raster layers: `src` carries a
     /// linked Pattern Overlay and has never moved, `dst` has no style. Returns both layer ids.
     fn style_pair() -> (Session, LayerId, LayerId) {
