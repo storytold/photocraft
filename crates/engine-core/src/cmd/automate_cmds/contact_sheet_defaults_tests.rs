@@ -7,7 +7,8 @@ use serde_json::{Value, json};
 fn flatten_defaults_on_but_explicit_false_keeps_the_image_layers() {
     let dir = tmp("contact-default-flatten");
     images(&dir, 2, 20, 12);
-    for (value, flattened) in [(None, true), (Some(json!(true)), true), (Some(json!(false)), false), (Some(Value::Null), true), (Some(json!("false")), true)] {
+    for (value, flattened) in [(None, true), (Some(json!(true)), true), (Some(json!(false)), false), (Some(Value::Null), false), (Some(json!("false")), false)]
+    {
         let mut params = json!({"input": dir, "units": "pixels", "width": 200, "height": 200, "caption": false});
         if let Some(value) = value {
             params["flatten"] = value;
