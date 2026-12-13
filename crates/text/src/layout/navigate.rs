@@ -42,6 +42,13 @@ fn joins_previous(c: char) -> bool {
     matches!(u32::from(c), 0x0300..=0x036F | 0x0E31 | 0x0E34..=0x0E3A | 0x0E47..=0x0E4E | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F)
 }
 
+/// Text-space point on one laid-out line box: on a line of the text, not only somewhere in the
+/// rectangle around all of them (beside a short line, between paragraphs).
+pub fn text_point_on_line(layout: &TextLayout, x: f32, y: f32) -> bool {
+    let (x, y) = layout.to_line(x, y);
+    layout.lines.iter().any(|l| x >= l.x0 && x <= l.x1 && y >= l.baseline - l.ascent && y <= l.baseline + l.descent)
+}
+
 /// Character index of the word boundary before (`forward` is false) or after `idx`.
 ///
 /// A word is a run of alphanumeric characters, the rule the Type tool has always used, with the
