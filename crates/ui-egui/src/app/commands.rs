@@ -102,12 +102,19 @@ impl PhotocraftApp {
     pub(crate) fn run_command(&mut self, id: &str, params: Value) -> Result<Value, String> {
         // Samplers are view state here, so adding one does not advance document History.
         let resets_pencil_chain = id == "view.colorSamplers.add" || Self::color_command_resets_pencil_chain(id, &params);
+        let journal_start = self.session.journal.len();
         let selected = crate::tool_feedback::has_selection(self);
         self.run_depth += 1;
         let r = self.run_command_at_depth(id, params);
         self.run_depth -= 1;
-        let script_added_sampler = id == "file.scripts.browse" && r.as_ref().is_ok_and(Self::script_added_color_sampler);
-        if (resets_pencil_chain && r.is_ok()) || script_added_sampler {
+        // Browse keeps its executed color commands and their parameters in the journal.
+        // Sampler adds aren't journaled, so read them from the reply.
+        let script_resets_pencil_chain = id == "file.scripts.browse"
+            && r.as_ref().is_ok_and(|reply| {
+                Self::script_added_color_sampler(reply)
+                    || self.session.journal.iter().skip(journal_start).any(|(id, params)| Self::color_command_resets_pencil_chain(id, params))
+            });
+        if (resets_pencil_chain && r.is_ok()) || script_resets_pencil_chain {
             self.last_pencil_auto_erase = None;
         }
         // A new symmetry ends the sessions that frame the one it replaced, so their move can't land

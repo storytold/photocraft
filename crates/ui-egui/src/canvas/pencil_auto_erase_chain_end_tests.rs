@@ -203,6 +203,35 @@ fn a_browse_script_restarts_the_chain_only_after_a_sampler_was_added() {
 }
 
 #[test]
+fn a_browse_script_color_step_ends_the_chain_even_if_the_colors_end_unchanged() {
+    for params in [
+        json!({"script": "tools.swapColors\ntools.swapColors"}),
+        json!({"steps": [[
+            "file.scripts.browse",
+            {"steps": [
+                ["tools.setColors", {"foreground": "#000000"}],
+                ["tools.setColors", {"foregroundCmyk": [0.0, 0.0, 0.0]}]
+            ]}
+        ]]}),
+    ] {
+        let mut app = scene(true);
+        click(&mut app, 20.0, Modifiers::NONE);
+        let colors = (app.session.tools.foreground, app.session.tools.background);
+        let history = app.session.active().unwrap().history.generation();
+
+        script(&mut app, "file.scripts.browse", json!({"steps": [["tools.setColors", {}], ["tools.setColors", {"foreground": null}]]}));
+        assert!(crate::stroke_constraint::line_preview_start(&app, Tool::Pencil, true).is_some());
+        script(&mut app, "file.scripts.browse", json!({"steps": [["tools.setColors", {"foregroundCmyk": [0.0, 0.0, 0.0]}], "tools.swapColors"]}));
+        assert!(crate::stroke_constraint::line_preview_start(&app, Tool::Pencil, true).is_some());
+
+        script(&mut app, "file.scripts.browse", params);
+        assert_eq!((app.session.tools.foreground, app.session.tools.background), colors);
+        assert_eq!(app.session.active().unwrap().history.generation(), history);
+        assert_restart(&mut app, BLACK);
+    }
+}
+
+#[test]
 fn a_pencil_preset_restarts_the_chain_only_if_it_changes_auto_erase() {
     let mut app = scene(true);
     for (name, auto_erase) in [("Pencil Auto Erase On", true), ("Pencil Auto Erase Off", false)] {
