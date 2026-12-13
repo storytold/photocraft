@@ -2,10 +2,9 @@
 
 use craft::behavior::{Codec, NotAValue};
 use craft::ui::contract::{Bind, Show as _};
-use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamKind};
+use craft::ui::patterns::form_dialogs::{Param, ParamKind};
 use craft::ui::text::TextField;
 use photocraft_engine::file_cmds::normalize_date_created;
-use serde_json::Value;
 
 pub(super) const EXTRA_KEYS: &[&str] = &[
     "contactAddress",
