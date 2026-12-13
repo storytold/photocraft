@@ -193,6 +193,12 @@ fn find_preset<'a>(s: &'a Session, name: &str, cmd: &str) -> Result<&'a BrushPre
     photocraft_paint::presets::find(&s.tools.presets, name).ok_or_else(|| bad(cmd, format!("no brush preset named `{name}`")))
 }
 
+/// Does the tool painting `cmd` have Smoothing? The reference application gives these tools none:
+/// they neither lag nor round the corners of a fast stroke (#2138), whatever the brush says.
+pub(crate) fn has_smoothing(cmd: &str) -> bool {
+    !matches!(cmd, "paint.cloneStamp" | "paint.healingBrush" | "paint.spotHealing" | "paint.colorReplacement" | "paint.backgroundEraser")
+}
+
 /// Resolve the brush for a stroke command: session brush ← `preset` ← `brush` ← legacy scalar
 /// params; colours from the session; seed from `seed` or the points.
 pub fn resolve_brush(s: &Session, p: &Value, cmd: &str) -> Result<BrushSettings> {
@@ -220,9 +226,15 @@ pub fn resolve_brush(s: &Session, p: &Value, cmd: &str) -> Result<BrushSettings>
     if let Some(v) = num(p, "spacing") {
         b.spacing = v.clamp(0.01, 10.0);
     }
-    if let Some(v) = num(p, "smoothing") {
+    // `false` turns Smoothing off, rounded corners included (#2138); a number ticks it.
+    if p.get("smoothing") == Some(&Value::Bool(false)) {
+        b.smoothing.enabled = false;
+    } else if let Some(v) = num(p, "smoothing") {
         b.smoothing.enabled = true;
         b.smoothing.amount = v.clamp(0.0, 1.0);
+    }
+    if !has_smoothing(cmd) {
+        b.smoothing.enabled = false;
     }
     b.color = color(p.get("color"), s.tools.foreground);
     let rgb = [b.color[0], b.color[1], b.color[2]];

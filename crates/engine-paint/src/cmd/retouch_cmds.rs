@@ -149,8 +149,10 @@ pub fn stroke_brush(base: &BrushSettings, p: &Value) -> BrushSettings {
         flow: pct("flow", 100.0, 1.0, 100.0),
         // Brush Settings › Brush Tip Shape › Spacing, as the Brush uses it (#2140).
         spacing: pct("spacing", base.spacing * 100.0, 1.0, 1000.0),
-        // The options bar's Smoothing; the UI sends 0 for a ⇧-click line, which isn't smoothed (#11887).
+        // The options bar's Smoothing; the UI sends `false` for a ⇧-click line, which isn't smoothed
+        // (#11887) and whose joints aren't rounded either (#2138).
         smoothing: match p.get("smoothing") {
+            Some(Value::Bool(false)) => photocraft_paint::Smoothing { enabled: false, ..base.smoothing.clone() },
             Some(_) => photocraft_paint::Smoothing { enabled: true, amount: pct("smoothing", 0.0, 0.0, 100.0), ..base.smoothing.clone() },
             None => base.smoothing.clone(),
         },
@@ -188,6 +190,9 @@ fn parse_brush(s: &Session, p: &Value, cmd: &str) -> Result<(Stroke, Option<Laye
         _ => (*s.tools.brush).clone(),
     };
     let mut brush = stroke_brush(&base, p);
+    if !crate::brush_cmds::has_smoothing(cmd) {
+        brush.smoothing.enabled = false;
+    }
     // The Eraser's Erase to History in Pencil or Block mode paints back through that hard tip.
     if flag(p, "eraseToHistory", false) && (flag(p, "pencil", false) || flag(p, "block", false)) {
         brush = crate::brush_cmds::pencil_shape(brush, p)?;
@@ -232,7 +237,7 @@ fn damage_json(r: Rect) -> Value {
 /// The brush every retouching command shares, plus the tool's own params.
 macro_rules! brush_params {
     ($extra:literal) => {
-        concat!("{", r#""points":[[x,y,pressure?],…],"size":1..5000 px=tool size,"hardness":0..100=tool hardness,"opacity":1..100=100,"flow":1..100=100,"spacing":1..1000 (% of size)=Brush Settings spacing,"smoothing":0..100=options bar Smoothing,"layer":id?=active,"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target"#, $extra, "}")
+        concat!("{", r#""points":[[x,y,pressure?],…],"size":1..5000 px=tool size,"hardness":0..100=tool hardness,"opacity":1..100=100,"flow":1..100=100,"spacing":1..1000 (% of size)=Brush Settings spacing,"smoothing":0..100|false=options bar Smoothing (false: off),"layer":id?=active,"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target"#, $extra, "}")
     };
 }
 
@@ -341,7 +346,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Patch",
             menu: &[],
             shortcut: None,
-            params: r#"{"offset":[dx,dy] (how far the selection was dragged),"mode":"source|destination"="source","transparent":bool=false (Normal Patch option; does not change pixels yet),"diffusion":1..7=5 (Normal Patch; accepted as a whole number, preserving the current pixels at every level),"contentAware":bool=false (fill the selection content-aware from the dragged-to place; a background job),"structure":1..7=4 (content-aware: 3..7 copy the middle exactly, 1..2 re-synthesise more of it),"color":0..10=0 (content-aware: how far the copy's level adapts to the selection's surroundings),"sampleAllLayers":bool=false (content-aware),"layer":id?=active,"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target} → {"damage","offset"}"#,
+            params: r#"{"offset":[dx,dy] (how far the selection was dragged; not needed with "pattern"),"pattern":id? (Use Pattern: heal the selection in place with this tiled pattern as the texture, as a Source patch; refused with "contentAware":true),"mode":"source|destination"="source","transparent":bool=false (Normal Patch option; does not change pixels yet),"diffusion":1..7=5 (Normal Patch; accepted as a whole number, preserving the current pixels at every level),"contentAware":bool=false (fill the selection content-aware from the dragged-to place; a background job),"structure":1..7=4 (content-aware: 3..7 copy the middle exactly, 1..2 re-synthesise more of it),"color":0..10=0 (content-aware: how far the copy's level adapts to the selection's surroundings),"sampleAllLayers":bool=false (content-aware),"layer":id?=active,"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target} → {"damage","offset","pattern"?}"#,
             enabled: patch::enabled,
             run: patch::patch,
             journal: true,
