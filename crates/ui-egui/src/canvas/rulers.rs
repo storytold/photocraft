@@ -156,7 +156,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
         let preview = crate::prefs_ui::overlay_preview(app);
         let grid = preview.as_ref().unwrap_or(&g);
         let major = grid_major_px(grid, f64::from(doc.resolution_dpi.max(1.0)), [w, h], ppi);
-        let [r, gr, b] = pref_rgb(&grid.grid_color, [140, 140, 140]);
+        let [r, gr, b] = pref_rgb(&grid.grid_color, [130, 130, 130]);
         let line = grid_line(grid.grid_style, doc.mode, doc.depth);
         let (minor, leading_edge) = grid_inks(line, [r, gr, b]);
         let mut control = CanvasGrid::new("Grid")
