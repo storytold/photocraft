@@ -503,6 +503,11 @@ pub(crate) fn zoom_hint_inputs(app: &PhotocraftApp) -> Option<(bool, bool)> {
     (app.ui.tool == crate::state::Tool::Zoom).then(|| (app.ui.tool_options.zoom_in, crate::canvas::tools::in_gesture(app)))
 }
 
+/// A held Hand or a Move press supersedes the Rotate View hint.
+pub(crate) fn rotate_view_hint_blocked_by_canvas_tool(app: &PhotocraftApp) -> bool {
+    app.ui.tool == crate::state::Tool::RotateView && (crate::hold_keys::reposition_held(app) || app.canvas_tools.mover.has_active_press())
+}
+
 /// Whether a Zoom tool click in direction `inward` changes the active view's zoom: not at the greatest zoom inward
 /// or at the document's least zoom outward (#17964).
 fn zoom_can_step(app: &PhotocraftApp, inward: bool) -> bool {
@@ -614,8 +619,7 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
         }
         crate::state::Tool::Gradient => crate::gradient_ui::tool::info_hint(pointer::mods(ui.ctx())),
         crate::state::Tool::RotateView if hover_pixel(app).is_some() => {
-            let hand_held = crate::hold_keys::reposition_held(app);
-            let hint = if mods.alt || mods.ctrl || mods.cmd || hand_held {
+            let hint = if mods.alt || mods.ctrl || mods.cmd || rotate_view_hint_blocked_by_canvas_tool(app) {
                 None
             } else if cfg!(target_os = "macos") {
                 Some(tl!("Drag to turn the view in the direction you move.  Hold Option or Command for more options."))
