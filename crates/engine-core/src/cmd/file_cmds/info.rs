@@ -1,5 +1,8 @@
 use super::{EngineError, Result, Session, Value, json};
 
+mod iptc;
+pub use iptc::normalize_date as normalize_date_created;
+
 // ---------- File Info (XMP) ----------
 
 /// The File Info fields we edit, as (JSON key, XMP property, container kind).
@@ -234,6 +237,7 @@ pub fn read_file_info(xmp: Option<&str>) -> Value {
         .map(|(_, _, v)| xml_unescape(v.trim()))
         .or_else(|| find_attr(x, "xmpRights:WebStatement").map(|(_, _, v)| xml_unescape(v)));
     m.insert("copyrightUrl".into(), json!(url.unwrap_or_default()));
+    iptc::read(x, &mut m);
     Value::Object(m)
 }
 
@@ -631,9 +635,10 @@ fn decode_char_refs(s: &str) -> Option<String> {
 /// edit whatever prefix or spacing the producer used (#11116).
 pub fn write_file_info(xmp: Option<&str>, info: &Value) -> String {
     let cur = read_file_info(xmp);
-    // The dialog submits all fields, including unchanged language alternatives.
-    let changed = |key: &str| info.get(key).is_some_and(|v| cur.get(key) != Some(v));
-    let mut x = xmp.filter(|s| rdf_end_tag(s).is_some()).map(str::to_string).unwrap_or_else(|| {
+    let shared_basic = xmp.is_none_or(|packet| iptc::parse(packet).is_some());
+    // Keep the legacy handling for packets without usable namespace declarations.
+    let changed = |key: &str| !(shared_basic && INFO_FIELDS.iter().any(|&(name, _, _)| name == key)) && info.get(key).is_some_and(|v| cur.get(key) != Some(v));
+    let mut x = xmp.filter(|s| rdf_end_tag(s).is_some()).map(str::to_string).or_else(|| xmp.and_then(iptc::expand_empty_rdf).map(|xml| packet_envelope(&xml))).unwrap_or_else(|| {
         "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n </rdf:RDF>\n</x:xmpmeta>\n<?xpacket end=\"w\"?>".to_string()
     });
     for (key, prop, _) in INFO_FIELDS.into_iter().chain([("copyrightStatus", "xmpRights:Marked", ""), ("copyrightUrl", "xmpRights:WebStatement", "")]) {
@@ -682,29 +687,86 @@ pub fn write_file_info(xmp: Option<&str>, info: &Value) -> String {
     if let Some(u) = get("copyrightUrl").as_str().filter(|u| !u.is_empty()) {
         body.push_str(&format!("   <xmpRights:WebStatement>{}</xmpRights:WebStatement>\n", xml_escape(u)));
     }
-    if !body.is_empty() {
-        let (at, bound) = rdf_end_scan(&x).map_or((x.len(), false), |(a, _, bound)| (a, bound));
-        // The inserted description uses the `rdf:` prefix, so it must bind that prefix itself
-        // unless the elements open at the insertion point already bind it (#11116).
-        let bind = if bound { String::new() } else { format!(" xmlns:rdf=\"{RDF_NS}\"") };
-        let desc = format!(
-            "  <rdf:Description rdf:about=\"\"{bind} xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:photoshop=\"http://ns.adobe.com/photoshop/1.0/\" xmlns:xmpRights=\"http://ns.adobe.com/xap/1.0/rights/\">\n{body}  </rdf:Description>\n "
-        );
-        x.insert_str(at, &desc);
-    }
+    append_info_description(&mut x, &body);
+    iptc::write(&mut x, info, shared_basic);
     x
 }
 
+fn packet_envelope(xml: &str) -> String {
+    if xml.contains("<?xpacket") {
+        xml.to_owned()
+    } else {
+        format!("<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n{xml}\n<?xpacket end=\"w\"?>")
+    }
+}
+
+fn append_info_description(x: &mut String, body: &str) {
+    if !body.is_empty() {
+        let (at, bound) = rdf_end_scan(x).map_or((x.len(), false), |(a, _, bound)| (a, bound));
+        x.insert_str(at, &info_description(body, bound));
+    }
+}
+
+fn info_description(body: &str, rdf_bound: bool) -> String {
+    // Bind our prefix explicitly unless the insertion point already binds it (#11116).
+    let bind = if rdf_bound { String::new() } else { format!(" xmlns:rdf=\"{RDF_NS}\"") };
+    let iptc_bind = if body.contains("<Iptc4xmpCore:") { format!(" xmlns:Iptc4xmpCore=\"{}\"", iptc::IPTC_NS) } else { String::new() };
+    format!(
+        "  <rdf:Description rdf:about=\"\"{bind}{iptc_bind} xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:photoshop=\"http://ns.adobe.com/photoshop/1.0/\" xmlns:xmpRights=\"http://ns.adobe.com/xap/1.0/rights/\">\n{body}  </rdf:Description>\n "
+    )
+}
+
 pub(super) fn file_info(s: &mut Session, p: &Value) -> Result<Value> {
-    let keys = ["title", "author", "authorTitle", "description", "keywords", "copyright", "copyrightStatus", "copyrightUrl"];
-    let edits = p.as_object().is_some_and(|m| m.keys().any(|k| keys.contains(&k.as_str())));
-    if edits {
+    let bad = |msg: String| EngineError::BadParams { cmd: "file.fileInfo".into(), msg };
+    let mut edits = serde_json::Map::new();
+    let known = INFO_FIELDS
+        .into_iter()
+        .map(|(key, _, kind)| (key, matches!(kind, "Seq" | "Bag")))
+        .chain([("copyrightStatus", false), ("copyrightUrl", false)])
+        .chain(iptc::fields().map(|&(key, _, _, kind)| (key, kind.is_list())));
+    for (key, list) in known {
+        let Some(value) = p.get(key) else { continue };
+        let values: Vec<_> = if let Some(text) = value.as_str() {
+            vec![text]
+        } else if list && let Some(items) = value.as_array() {
+            items.iter().map(Value::as_str).collect::<Option<_>>().ok_or_else(|| bad(format!("{key} expects a text list")))?
+        } else {
+            return Err(bad(format!("{key} expects {}", if list { "text or a text list" } else { "text" })));
+        };
+        if values
+            .iter()
+            .any(|text| text.chars().any(|c| !matches!(c, '\t' | '\n' | '\r' | ' '..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..='\u{10ffff}')))
+        {
+            return Err(bad(format!("{key} contains a character that cannot be stored in XMP")));
+        }
+        if key == "dateCreated" {
+            let date = iptc::normalize_date(value.as_str().unwrap_or_default()).ok_or_else(|| bad("Date Created expects a valid date or time".into()))?;
+            edits.insert(key.to_owned(), json!(date));
+        } else {
+            edits.insert(key.to_owned(), value.clone());
+        }
+    }
+    if !edits.is_empty() {
         let xmp = s.active().ok_or(EngineError::NoDocument)?.doc.metadata.xmp.clone();
-        let new = write_file_info(xmp.as_deref(), p);
-        s.edit("File Info", |doc, _| {
-            doc.metadata.xmp = Some(new.into());
-            Ok(())
-        })?;
+        if iptc::fields().any(|field| edits.contains_key(field.0)) && xmp.as_deref().is_some_and(|packet| iptc::parse(packet).is_none()) {
+            for &(key, _, _, kind) in iptc::fields() {
+                if let Some(value) = edits.remove(key) {
+                    let empty = if kind.is_list() { iptc::input_list(&value).is_empty() } else { value.as_str() == Some("") };
+                    if !empty {
+                        return Err(bad("The existing XMP packet could not be read safely. IPTC fields were left unchanged.".into()));
+                    }
+                }
+            }
+        }
+        if !edits.is_empty() {
+            let new = write_file_info(xmp.as_deref(), &Value::Object(edits));
+            if xmp.as_deref() != Some(new.as_str()) {
+                s.edit("File Info", |doc, _| {
+                    doc.metadata.xmp = Some(new.into());
+                    Ok(())
+                })?;
+            }
+        }
     }
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let mut info = read_file_info(d.doc.metadata.xmp.as_deref());

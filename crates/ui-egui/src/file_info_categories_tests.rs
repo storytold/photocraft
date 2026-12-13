@@ -517,6 +517,38 @@ fn no_op_basic_confirmation_preserves_dates_and_matches_the_current_command_hist
 }
 
 #[test]
+fn file_info_iptc_uses_one_accessible_draft_with_basic_and_commits_it_once() {
+    let mut h = harness(vec2(1200.0, 900.0), true);
+    open(&mut h);
+    set(&mut h, "author", json!("Initial creator"));
+    set(&mut h, "category", json!("iptc"));
+    h.get_by_role_and_label(Role::Heading, "IPTC Contact");
+    h.get_by_role_and_label(Role::TextInput, "Creator").focus();
+    h.run_steps(2);
+    assert_eq!(dialog(&mut h)["fields"]["author"], "Initial creator");
+    set(&mut h, "author", json!("Metadata Studio"));
+    set(&mut h, "contactCity", json!("Contact City"));
+    set(&mut h, "city", json!("Image City"));
+    set(&mut h, "dateCreated", json!("2024/05/06 07:08:09"));
+    assert_eq!(call(&mut h, "ui.dialog.set", json!({"dialog":"top","field":"dateCreated","value":"2025/02/30 24:61:00"}))["ok"], false);
+    set(&mut h, "category", json!("basic"));
+    assert_eq!(dialog(&mut h)["fields"]["author"], "Metadata Studio");
+    set(&mut h, "description", json!("Shared description"));
+    set(&mut h, "category", json!("iptc"));
+    assert_eq!(dialog(&mut h)["fields"]["description"], "Shared description");
+    let before = h.state().session.active().unwrap().history.entries().len();
+    assert_eq!(call(&mut h, "ui.dialog.confirm", json!({"dialog":"top"}))["ok"], true);
+    let state = h.state().session.active().unwrap();
+    assert_eq!(state.history.entries().len(), before + 1);
+    let stored = photocraft_engine::file_cmds::read_file_info(state.doc.metadata.xmp.as_deref());
+    assert_eq!(stored["city"], "Image City");
+    assert_eq!(stored["contactCity"], "Contact City");
+    assert_eq!(stored["dateCreated"], "2024-05-06T07:08:09");
+    assert_eq!(stored["description"], "Shared description");
+    assert!(state.doc.metadata.xmp.as_deref().unwrap().contains("preserve-me"));
+}
+
+#[test]
 fn xmp_attribute_forms_supply_camera_and_basic_values_and_preserve_unrelated_content() {
     // Our own synthetic XML: ordinary double quotes, single quotes, and XML whitespace variants.
     for (before, around, quote) in [(" ", "", '"'), (" ", "", '\''), ("\t", " \t ", '"'), ("\n", "\r\n", '\''), ("\r", " ", '"')] {

@@ -24,6 +24,8 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 
+mod iptc;
+
 pub(crate) const COMMAND: &str = "file.fileInfo";
 const LAST_CATEGORY: SaveKey = SaveKey::new("photocraft.fileInfo.category");
 const BASIC_KEYS: [&str; 8] = ["title", "author", "authorTitle", "description", "keywords", "copyrightStatus", "copyright", "copyrightUrl"];
@@ -132,9 +134,9 @@ fn camera_rows(camera: &Value) -> (Vec<Param>, DialogFields) {
 
 fn initial_fields(info: &Value) -> DialogFields {
     let mut fields = DialogFields::new();
-    for key in BASIC_KEYS {
-        let text = if key == "keywords" {
-            info[key].as_array().map(|values| values.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; ")).unwrap_or_default()
+    for key in BASIC_KEYS.into_iter().chain(iptc::EXTRA_KEYS.iter().copied()) {
+        let text = if let Some(values) = info[key].as_array() {
+            values.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; ")
         } else if key == "copyrightStatus" {
             info[key].as_str().unwrap_or("unknown").to_owned()
         } else {
@@ -146,8 +148,15 @@ fn initial_fields(info: &Value) -> DialogFields {
     fields
 }
 
-fn command_params(fields: &DialogFields) -> Value {
-    Value::Object(BASIC_KEYS.into_iter().map(|key| (key.to_owned(), json!(fields.text(key).unwrap_or_default()))).collect())
+fn command_params(fields: &DialogFields, opening: &DialogFields) -> Value {
+    Value::Object(
+        BASIC_KEYS
+            .into_iter()
+            .chain(iptc::EXTRA_KEYS.iter().copied())
+            .filter(|&key| fields.text(key) != opening.text(key))
+            .map(|key| (key.to_owned(), json!(fields.text(key).unwrap_or_default())))
+            .collect(),
+    )
 }
 
 /// Opens on the last page shown, keeping Basic's values from this document, not a previous form.
@@ -192,7 +201,7 @@ struct FileInfoDialog {
 
 #[derive(Clone)]
 struct Answer {
-    fields: DialogFields,
+    params: Value,
     programmatic: bool,
 }
 
@@ -200,7 +209,7 @@ impl FileInfoDialog {
     fn file_ok(&mut self, programmatic: bool) {
         if !self.held.is_waiting() && !self.held.is_accepted() {
             self.control_refusal = None;
-            self.held.file(Answer { fields: self.fields.clone(), programmatic });
+            self.held.file(Answer { params: command_params(&self.fields, &self.opening), programmatic });
         }
     }
 }
@@ -292,6 +301,9 @@ impl StackDialog for FileInfoDialog {
                             "basic" => {
                                 ParamRows::new(tl!("Basic"), &rows, Bind::bound(fields)).show(ui);
                             }
+                            "iptc" => {
+                                ParamRows::new(tl!("IPTC"), &iptc::rows(), Bind::bound(fields)).show(ui);
+                            }
                             "cameraData" => {
                                 ParamRows::new(tl!("Camera Data"), &self.camera_params, Bind::bound(&mut self.camera_fields)).read_only(true).show(ui);
                             }
@@ -355,10 +367,12 @@ impl StackDialog for FileInfoDialog {
         } else if matches!(field, "camera" | "document" | "history") || field.starts_with("camera/") {
             return Err(FieldRefusal::ReadOnly.message(field));
         } else {
-            if self.category != "basic" {
-                return Err(FieldRefusal::Inactive.message(field));
-            }
-            set_param_field(&basic_rows(), &mut self.fields, field, value)?;
+            let rows = match self.category {
+                "basic" => basic_rows(),
+                "iptc" => iptc::rows(),
+                _ => return Err(FieldRefusal::Inactive.message(field)),
+            };
+            set_param_field(&rows, &mut self.fields, field, value)?;
         }
         self.held.clear_refusal();
         Ok(())
@@ -386,7 +400,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         app.framework.dialogs.get_mut_by_id::<FileInfoDialog>(id).and_then(|dialog| dialog.held.take().map(|answer| (id, serial, document, answer)))
     });
     if let Some((id, serial, document, answer)) = pending {
-        let params = command_params(&answer.fields);
+        let params = answer.params;
         let result = app
             .with_document(document, |app| {
                 // Programmatic OK judges this app-owned dialog while it is held. Injected input

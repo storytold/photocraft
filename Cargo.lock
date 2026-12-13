@@ -6928,6 +6928,7 @@ dependencies = [
  "photocraft-vector",
  "png 0.18.1",
  "rayon",
+ "roxmltree 0.21.2",
  "same-file",
  "semver",
  "serde",
