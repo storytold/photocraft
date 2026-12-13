@@ -99,7 +99,8 @@ fn failed_import_preserves_existing_sets_and_redo() {
     let params = json!({"path": path});
     assert!(session.execute(IMPORT, params.clone()).is_err(), "missing file");
     std::fs::write(&path, [0xff]).unwrap();
-    assert!(session.execute(IMPORT, params).is_err(), "invalid UTF-8");
+    // Automatic reads such a file as Latin 1 (#13935); UTF-8 chosen explicitly refuses it.
+    assert!(session.execute(IMPORT, json!({"path": path, "encoding": "utf8"})).is_err(), "invalid UTF-8");
     assert!(import_data_sets_text(&mut session, "\u{feff} \r\n\n", &json!({})).is_err(), "empty CSV");
     let state = session.active().unwrap();
     assert!(Arc::ptr_eq(&state.doc, &before));
