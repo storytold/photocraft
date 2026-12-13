@@ -145,6 +145,20 @@ fn the_ring_is_one_device_pixel_on_the_first_column_and_row_and_just_past_the_la
     }
 }
 
+#[test]
+fn a_document_narrower_than_a_device_pixel_on_screen_keeps_its_outline() {
+    // At 50 % a one-pixel document centred on screen spans 199.75 to 200.25: both edges round to the same device pixel.
+    let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 400.0));
+    for (width, height) in [(1, 300), (300, 1), (1, 1)] {
+        let center = Point::new(f64::from(width) / 2.0, f64::from(height) / 2.0);
+        let view = CanvasView::new(screen, center, 0.5);
+        let shapes = tile_bounds_shapes(&view, 1.0, width, height);
+        let [egui::Shape::Mesh(mesh)] = shapes.as_slice() else { panic!("{width} x {height}: one ring mesh, got {shapes:?}") };
+        let top_left = view.to_screen(Point::ORIGIN);
+        assert!(covers(mesh, top_left + egui::vec2(0.25, 0.25)), "{width} x {height}: the outline shows at the document's corner");
+    }
+}
+
 fn ring_meshes(shapes: &[ClippedShape]) -> usize {
     fn count(shape: &egui::Shape) -> usize {
         match shape {

@@ -597,8 +597,10 @@ fn tile_bounds_shapes(view: &CanvasView, ppp: f32, width: u32, height: u32) -> V
     let Ok(mut corners): Result<[Pos2; 4], _> = points.try_into() else { return Vec::new() };
     let pixel = ppp.recip();
     if view.rotation == 0.0 {
-        for corner in &mut corners {
-            *corner = egui::pos2((corner.x * ppp).round() * pixel, (corner.y * ppp).round() * pixel);
+        let snapped = corners.map(|corner| egui::pos2((corner.x * ppp).round() * pixel, (corner.y * ppp).round() * pixel));
+        // A document narrower than a device pixel on screen keeps its own edges rather than rounding to nothing.
+        if snapped[1] != snapped[0] && snapped[3] != snapped[0] {
+            corners = snapped;
         }
     }
     let [a, b, c, d] = corners;
