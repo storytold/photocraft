@@ -11,6 +11,7 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
+import zipfile
 
 HERE = Path(__file__).resolve().parent
 SPEC = importlib.util.spec_from_file_location("photo_nightly_archive", HERE / "nightly-archive.py")
@@ -223,6 +224,60 @@ class ExclusiveOutput(unittest.TestCase):
         self.source.unlink()
         self.assertNotEqual(self.publish().returncode, 0)
         self.assertFalse(self.output.exists())
+
+
+class WebPackage(unittest.TestCase):
+    """packaging/web/package.sh --skip-build on a synthetic Trunk output (issue #17118)."""
+
+    SNIPPET = "snippets/eframe-0123456789abcdef/inline0.js"
+
+    def setUp(self):
+        self.scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(self.scratch.cleanup)
+        self.root = Path(self.scratch.name).resolve()
+        (self.root / "packaging/web").mkdir(parents=True)
+        (self.root / "packaging/env.sh").write_bytes((HERE / "env.sh").read_bytes())
+        for name in ("package.sh", "_headers", ".htaccess", "README.md"):
+            (self.root / "packaging/web" / name).write_bytes((HERE / "web" / name).read_bytes())
+        (self.root / "Cargo.toml").write_text('[workspace.package]\nversion = "9.9.9"\n', encoding="utf-8")
+        app, boot = self.root / "dist/web", self.root / "dist/web-boot"
+        app.mkdir(parents=True)
+        boot.mkdir(parents=True)
+        stem = "photocraft-web-00112233"
+        (app / "index.html").write_text(f'<link rel="modulepreload" href="./{stem}.js">', encoding="utf-8")
+        (app / f"{stem}_bg.wasm").write_bytes(b"\0asm generated fixture")
+        # What wasm-bindgen writes: the glue imports its JS snippets relative to itself.
+        (app / f"{stem}.js").write_text(
+            f"import {{ egui_text_agent_activate }} from './{self.SNIPPET}';\n"
+            f'import * as import1 from "./{self.SNIPPET}"\n', encoding="utf-8")
+        (app / self.SNIPPET).parent.mkdir(parents=True)
+        (app / self.SNIPPET).write_text("export function egui_text_agent_activate() {}\n", encoding="utf-8")
+        (boot / "index.html").write_text('<script type="module" src="./boot.js"></script>', encoding="utf-8")
+        (boot / "boot.js").write_text("import init from './app/photocraft-web.js';\n", encoding="utf-8")
+        self.app = app
+        self.zip = self.root / "out/photocraft-web-9.9.9.zip"
+
+    def package(self):
+        env = {k: v for k, v in os.environ.items() if k not in {"CRAFT_FONTS_DIR", "PHOTOCRAFT_WEB_FONTS_DIR", "PHOTOCRAFT_VERSION"}}
+        env.update(CARGO_TARGET_DIR=str(self.root / "target"), DIST=str(self.root / "out"))
+        return subprocess.run(["bash", str(self.root / "packaging/web/package.sh"), "--skip-build"],
+                              capture_output=True, text=True, timeout=60, env=env, cwd=self.root)
+
+    def test_snippets_ship_next_to_the_glue_that_imports_them(self):
+        result = self.package()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with zipfile.ZipFile(self.zip) as archive:
+            names = set(archive.namelist())
+            self.assertIn("photocraft-web-9.9.9/app/photocraft-web.js", names)
+            self.assertIn(f"photocraft-web-9.9.9/app/{self.SNIPPET}", names)
+            self.assertEqual(archive.read(f"photocraft-web-9.9.9/app/{self.SNIPPET}"), (self.app / self.SNIPPET).read_bytes())
+
+    def test_a_relative_import_missing_from_the_site_fails_the_package(self):
+        (self.app / self.SNIPPET).unlink()
+        result = self.package()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"app/photocraft-web.js imports ./{self.SNIPPET}, which is not in the site", result.stderr)
+        self.assertFalse(self.zip.exists())
 
 
 if __name__ == "__main__":

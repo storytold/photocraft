@@ -5,7 +5,7 @@
 
 use craft::behavior::kurbo::Point;
 use craft::behavior::{CancelReason, Cursor, CursorIcon, GesturePhase, PointerButton};
-use craft::keymap::Mods;
+use craft::keymap::{Key, Mods};
 use craft::ui::canvas::{CanvasTool, ContextSource, ToolAccess, ToolAction, ToolContext, ToolHostResponse, ToolPath, ToolPointer};
 use craft::ui::primitives::{DataWidth, Draw, PaintShape};
 use craft::ui::style::DataColor;
@@ -18,9 +18,22 @@ use crate::PhotocraftApp;
 use crate::canvas::document_display::CanvasHost;
 use crate::canvas::tools::{FamilyTool, ToolScope};
 
-/// How far, in screen pixels, the pointer must move from the press before the drag starts, as in the reference
-/// application (#17520): a press, a smaller move and a release change nothing. At 100 % zoom that is 4 document
-/// pixels on any display.
+/// The Info panel instructions for Gradient and its temporary Move tool.
+pub(crate) fn info_hint(mods: Mods) -> [Option<&'static str>; 2] {
+    if mods.cmd && cfg!(target_os = "macos") {
+        [Some(tl!("Drag to move the layer or selection.")), Some(tl!("Shift and Option change the move options."))]
+    } else if mods.cmd {
+        [Some(tl!("Drag to move the layer or selection.")), Some(tl!("Shift and Alt change the move options."))]
+    } else if mods.is_none() {
+        [Some(tl!("Drag to fill with a gradient.")), None]
+    } else {
+        [None, None]
+    }
+}
+
+/// How far, in screen points, the pointer must move from the press before the drag starts, as in the reference
+/// application (#17520): a press, a smaller move and a release change nothing. At 100 % zoom on a 1x display that is
+/// 4 document pixels; on other displays and at other zooms it stays 4 points (#17858).
 const MIN_DRAG: f32 = 4.0;
 
 /// The drag in progress, kept in `CanvasTools::gradient`. Points are document pixels.
@@ -34,14 +47,18 @@ pub(crate) struct GradientDraw {
     pub(crate) redraw: Option<LayerId>,
     /// Whether the last sample snapped to 45°.
     pub(crate) shift: bool,
-    /// Whether the pointer has moved `MIN_DRAG` screen pixels from the press: only then does the release draw (unless
+    /// Whether this press draws or redraws a live fill, which Space can translate.
+    live: bool,
+    /// The previous unsnapped pointer sample, for translating both endpoints by the same delta.
+    last_pointer: [f32; 2],
+    /// Whether the pointer has moved `MIN_DRAG` screen points from the press: only then does the release draw (unless
     /// it ends back on the press point).
     pub(crate) started: bool,
     /// Whether the drag has started and is not back on its press point, so a right press that ends it makes the
     /// gradient, as a release there would.
     far: bool,
-    /// Where the pointer was when the drag started: the end a new fill keeps on Escape (#17522).
-    first: Option<[f32; 2]>,
+    /// The first qualifying line, before any Space translation: a new fill keeps it on Escape (#17522).
+    first: Option<([f32; 2], [f32; 2])>,
     /// Whether this pass's right press ended the drag, so the canvas menu stays closed for it.
     ended_by_right_press: bool,
 }
@@ -121,13 +138,20 @@ fn commit(app: &mut PhotocraftApp, from: [f32; 2], to: [f32; 2], redraw: Option<
             let _ = crate::dialogs::alerts::alert(app, tl!(message));
             return;
         }
+        let status = (app.ui.status.clone(), app.ui.status_error);
         let result = match redraw {
             Some(id) => app.run(cmds::SET, json!({"layer": id.0, "from": from, "to": to})),
             None => {
-                let p = create_params(app, from, to);
+                let mut p = create_params(app, from, to);
+                p["respectTargetLocks"] = json!(true);
                 app.run(cmds::CREATE, p)
             }
         };
+        if matches!(&result, Err(message) if message == cmds::LOCK_ALL_REFUSAL) {
+            (app.ui.status, app.ui.status_error) = status;
+            crate::dialogs::alerts::alert(app, tl!(cmds::LOCK_ALL_REFUSAL));
+            return;
+        }
         report(app, result);
         return;
     }
@@ -157,6 +181,14 @@ fn commit(app: &mut PhotocraftApp, from: [f32; 2], to: [f32; 2], redraw: Option<
     report(app, result);
 }
 
+#[cfg(test)]
+#[path = "../gradient_live_lock_all_tests.rs"]
+mod gradient_live_lock_all_tests;
+
+#[cfg(test)]
+#[path = "../gradient_live_multi_lock_all_tests.rs"]
+mod gradient_live_multi_lock_all_tests;
+
 /// Says in the status line why a drag changed nothing (a locked layer, no pixels to paint).
 fn report<T, E: std::fmt::Display>(app: &mut PhotocraftApp, result: Result<T, E>) {
     if let Err(error) = result {
@@ -168,30 +200,45 @@ fn report<T, E: std::fmt::Display>(app: &mut PhotocraftApp, result: Result<T, E>
 impl CanvasTool for GradientTool<'_> {
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let Some(at) = doc_at(cx, pointer.pos) else { return ToolAction::Ignored };
-        self.state.redraw = self.scope.with_app(|app| if live_mode(app) { active_gradient(app).map(|(layer, ..)| layer.id) } else { None });
+        let (live, redraw) = self.scope.with_app(|app| {
+            let live = live_mode(app);
+            (live, if live { active_gradient(app).map(|(layer, ..)| layer.id) } else { None })
+        });
+        self.state.live = live;
+        self.state.redraw = redraw;
         self.state.from = Some(at);
         self.state.to = at;
+        self.state.last_pointer = at;
+        self.state.started = false;
         self.state.shift = pointer.mods.shift;
         ToolAction::Claimed
     }
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
-        let (Some(from), Some(at)) = (self.state.from, doc_at(cx, pointer.pos)) else { return };
+        let (Some(mut from), Some(at)) = (self.state.from, doc_at(cx, pointer.pos)) else { return };
+        let previous = std::mem::replace(&mut self.state.last_pointer, at);
+        let translate_live = self.state.live && self.state.started && cx.held(Key::Space);
         if !self.state.started {
             let Some(space) = cx.space() else { return };
             let press = space.view.to_screen(Point::new(f64::from(from[0]), f64::from(from[1])));
-            // Screen points to pixels: the view's 100 % is one document pixel per screen pixel.
-            let ppp = self.scope.with_app(|app| app.ctx().pixels_per_point());
-            let ppp = if ppp.is_finite() && ppp > 0.0 { ppp } else { 1.0 };
-            if press.distance(pointer.pos) * ppp < MIN_DRAG {
+            // Both are screen points: the threshold does not scale with the display's pixels per point (#17858).
+            if press.distance(pointer.pos) < MIN_DRAG {
                 return;
             }
             self.state.started = true;
         }
-        self.state.shift = pointer.mods.shift;
-        self.state.to = snapped(from, at, pointer.mods.shift);
+        if translate_live {
+            let delta = [at[0] - previous[0], at[1] - previous[1]];
+            let translate = |p: [f32; 2]| [p[0] + delta[0], p[1] + delta[1]];
+            from = translate(from);
+            self.state.from = Some(from);
+            self.state.to = translate(self.state.to);
+        } else {
+            self.state.shift = pointer.mods.shift;
+            self.state.to = snapped(from, at, pointer.mods.shift);
+        }
         self.state.far = from != self.state.to;
-        self.state.first.get_or_insert(self.state.to);
+        self.state.first.get_or_insert((from, self.state.to));
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
@@ -213,7 +260,7 @@ impl CanvasTool for GradientTool<'_> {
     fn cancel(&mut self, reason: CancelReason, _cx: &mut ToolContext<'_>) {
         let state = std::mem::take(&mut *self.state);
         let (CancelReason::Escape, Some(from), Some(first)) = (reason, state.from, state.first) else { return };
-        let to = if state.redraw.is_some() { state.to } else { first };
+        let (from, to) = if state.redraw.is_some() { (from, state.to) } else { first };
         if from != to {
             self.scope.with_app(|app| {
                 if live_mode(app) {
@@ -268,3 +315,7 @@ mod drag_threshold_tests;
 #[cfg(test)]
 #[path = "escape_drag_tests.rs"]
 mod escape_drag_tests;
+
+#[cfg(test)]
+#[path = "space_move_tests.rs"]
+mod space_move_tests;

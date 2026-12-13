@@ -128,8 +128,9 @@ mod quick_drop_transparent_tests {
         let mut s = issue_document();
         marquee(&mut s, [50, 50, 350, 300]);
         let before = s.active().unwrap().history.past_len();
-        // Off the canvas: no region, so the transparent frame stays and no step is added.
-        let out = s.execute("select.quick", json!({"points": [[-500.0, -500.0]], "size": 30, "mode": "add"})).unwrap();
+        // Off the canvas: no region, so the transparent frame stays and no step is added. Subtract, because a New or
+        // Add click on the pasteboard now deselects as one step, as the reference application does (#12931).
+        let out = s.execute("select.quick", json!({"points": [[-500.0, -500.0]], "size": 30, "mode": "subtract"})).unwrap();
         assert_eq!(out["changed"], json!(false));
         assert!(at(&s, 60, 60) >= 0.999);
         assert_eq!(s.active().unwrap().history.past_len(), before);
