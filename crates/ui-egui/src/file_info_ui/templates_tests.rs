@@ -76,8 +76,8 @@ fn file_info_templates_import_cancel_keeps_the_draft_and_ok_waits_for_parent_ok(
     let path = dir.path().join("Imported.xmp");
     std::fs::write(&path, packet("Imported", "<test:other>Template property</test:other>")).unwrap();
     set_title(&mut app, "Unsaved title");
-    let owner = owner(&app).unwrap();
-    choose(&mut app, owner, Choice::Import).unwrap();
+    let opening_owner = owner(&app).unwrap();
+    choose(&mut app, opening_owner, Choice::Import).unwrap();
     assert_eq!(files.requests().last().unwrap().title.as_deref(), Some("Import Template"));
     files.answer(Picked::Paths(vec![path.clone()])).unwrap();
     app.poll_file_dialog();
@@ -85,7 +85,7 @@ fn file_info_templates_import_cancel_keeps_the_draft_and_ok_waits_for_parent_ok(
     crate::dialogs::cancel(&mut app, &ctx, dialog_id(IMPORT)).unwrap();
     assert_eq!(draft(&app).fields.text("title"), Some("Unsaved title"));
     assert!(!draft(&app).templates.changed);
-    import_path(&mut app, owner, path.to_str().unwrap().into()).unwrap();
+    import_path(&mut app, opening_owner, path.to_str().unwrap().into()).unwrap();
     app.framework.dialogs.set_json_field(&ctx, dialog_id(IMPORT), "mode", json!("replaceMatching")).unwrap();
     crate::dialogs::confirm(&mut app, &ctx, dialog_id(IMPORT)).unwrap();
     assert_eq!(draft(&app).fields.text("title"), Some("Imported"));
