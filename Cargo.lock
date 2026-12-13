@@ -7206,6 +7206,7 @@ dependencies = [
  "base64 0.23.1",
  "craft-font-catalog",
  "craft-font-manager",
+ "craft-image-codecs",
  "craft-plist",
  "craft-psd",
  "flate2",
