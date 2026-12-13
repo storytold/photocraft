@@ -310,6 +310,10 @@ fn pending_run(p: &TypeInsertionStyle, start: usize, end: usize) -> serde_json::
         "weight": p.style.weight,
         "italic": p.style.italic,
     });
+    // Preserve the selected subfamily when it has no PostScript name.
+    if !p.style.font_style.is_empty() {
+        run["fontStyle"] = json!(p.style.font_style);
+    }
     // Inherited metrics are already copied by the text edit, including imported values
     // outside the command's limits for authored metrics.
     if p.size_explicit {

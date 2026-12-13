@@ -307,9 +307,9 @@ pub(crate) fn equalize_pixels(px: &mut [[f32; 4]], cover: &[f32]) {
 // ---------- transform presets ----------
 
 /// The presets' params: like Free Transform, they follow the Channels and Layers panel target.
-const TRANSFORM_TARGET: &str = r#"{"target":"pixels"|"mask"|"vectorMask"|"quickMask"|{"channel":i}=Channels panel target (an unlinked mask, a vector mask, an alpha channel or the Quick Mask turns alone)}"#;
+const TRANSFORM_TARGET: &str = r#"{"layer":id? (selects a layer or its mask; unused for document-wide alpha channels and Quick Mask),"target":"pixels"|"mask"|"vectorMask"|"quickMask"|{"channel":i}=Channels panel target (an unlinked mask, a vector mask, an alpha channel or the Quick Mask turns alone)}"#;
 
-/// The active layer's vector mask when the target names it, with its path's control bounds.
+/// The named or active layer's vector mask when targeted, with its path's control bounds.
 /// The path tools' Free Transform and `path.transform` reuse those bounds, so a flip mirrors
 /// anchors and Bézier handles about the same box (#12283).
 fn targeted_vector_mask(s: &Session, p: &Value) -> Result<Option<(LayerId, [f64; 4])>> {
@@ -319,9 +319,9 @@ fn targeted_vector_mask(s: &Session, p: &Value) -> Result<Option<(LayerId, [f64;
         return Ok(None);
     }
     let d = s.active().ok_or(EngineError::NoDocument)?;
-    let id = d.active_layer.ok_or(EngineError::Other("no active layer".into()))?;
+    let id = crate::commands::layer_param(s, p)?;
     let l = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-    let vm = l.vector_mask.as_ref().ok_or_else(|| EngineError::Other("the active layer has no vector mask".into()))?;
+    let vm = l.vector_mask.as_ref().ok_or_else(|| EngineError::Other("the layer has no vector mask".into()))?;
     let (x0, y0, x1, y1) = vm.path.control_bounds().ok_or_else(|| EngineError::Other("nothing to transform".into()))?;
     Ok(Some((id, [x0, y0, x1, y1])))
 }
@@ -345,11 +345,17 @@ fn transform_preset(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
         return s.execute("path.transform", json!({"name": "layer", "layer": id.0, "vectorMask": true, "matrix": m}));
     }
     let d = s.active().ok_or(EngineError::NoDocument)?;
+    let explicit = if crate::channel_cmds::is_channel_target(p) { None } else { crate::commands::explicit_layer(s, p)? };
     // A targeted alpha channel, the Quick Mask or an unlinked layer mask turns by itself (#2835).
-    let (b, mut params) = match crate::transform_cmds::lone_target(&d.doc, d.active_layer, p)? {
-        Some(surf) => (crate::transform_cmds::target_frame(&d.doc, surf), json!({"target": p.get("target")})),
+    let (b, mut params) = match crate::transform_cmds::lone_target(&d.doc, explicit.or(d.active_layer), p)? {
+        Some(surf) => {
+            let mut params = json!({"target": p.get("target")});
+            if let Some(id) = explicit {
+                params["layer"] = json!(id.0);
+            }
+            (crate::transform_cmds::target_frame(&d.doc, surf), params)
+        }
         None => {
-            let explicit = crate::commands::explicit_layer(s, p)?;
             let ids = explicit.map_or_else(|| crate::transform_cmds::selection_targets(d), |id| vec![id]);
             let bounds = crate::transform_cmds::transform_frame_of(&d.doc, &ids);
             let params = match explicit {
@@ -530,13 +536,19 @@ fn layer_from_background(s: &mut Session, p: &Value) -> Result<Value> {
         crate::pixel_fill::check_layer_mode_available("layer.new.layerFromBackground", &d.doc, mode)?;
     }
     // The reference names the state "Make Layer" however the command runs (#16760).
-    let id = s.edit("Make Layer", |doc, active| {
+    let selection_before = d.selection().to_vec();
+    let solo_before = solo_before_step(s);
+    let (old_id, id) = s.edit("Make Layer", |doc, active| {
         let bg = doc.background().ok_or(EngineError::Other("the document has no Background layer".into()))?;
         // An empty Name gets the default name, as in the dialog.
-        let (id, name) = (bg.id, opts.name.clone().unwrap_or_else(|| lowest_free_layer_name(doc, bg.id)));
+        let (old_id, name) = (bg.id, opts.name.clone().unwrap_or_else(|| lowest_free_layer_name(doc, bg.id)));
         // The name is read before the layer is unlocked, from the other layers' names.
         let l = doc.background_mut().ok_or(EngineError::Other("the document has no Background layer".into()))?;
         unlock_background(l);
+        // The explicit conversion makes a different layer for the History Brush (#12621): a new id.
+        // The implicit conversions (`background_to_layer`) keep the id.
+        let id = LayerId::fresh();
+        l.id = id;
         l.name = name;
         if let Some(mode) = opts.mode {
             l.blend = mode;
@@ -552,11 +564,21 @@ fn layer_from_background(s: &mut Session, p: &Value) -> Result<Value> {
         if show {
             l.visible = true;
         }
-        if select || active.is_none() {
+        if select || active.is_none() || *active == Some(old_id) {
             *active = Some(id);
         }
-        Ok(id)
+        retarget_layer_refs(doc, old_id, id);
+        Ok((old_id, id))
     })?;
+    retarget_show_only_in_step(s, solo_before, old_id, id);
+    // The selection and the history state's target move to the new id in the same step.
+    let ids = if select { vec![id] } else { selection_before.iter().map(|&l| if l == old_id { id } else { l }).collect() };
+    let active = (select || s.active().is_some_and(|st| st.active_layer == Some(id))).then_some(id);
+    crate::layer_multi_cmds::reselect(s, ids, active);
+    if let Some(st) = s.active_mut() {
+        st.former_background = Some(old_id);
+        st.layer_from_background = Some(id);
+    }
     Ok(json!({"layer": id.0}))
 }
 
@@ -659,6 +681,95 @@ fn lowest_free_layer_name(doc: &Document, renamed: LayerId) -> String {
     let taken: std::collections::HashSet<&str> = doc.layers.iter().filter(|l| l.id != renamed).map(|l| l.name.as_str()).collect();
     // At most `taken.len() + 1` names from 0 are needed, so the search always succeeds.
     (0..=taken.len()).map(|n| format!("Layer {n}")).find(|n| !taken.contains(n.as_str())).unwrap_or_else(|| "Layer".to_string())
+}
+
+/// Points the layer comps, variables and slices that named layer `from` at `to`.
+pub(crate) fn retarget_layer_refs(doc: &mut Document, from: LayerId, to: LayerId) {
+    for comp in doc.layer_comps.iter_mut().chain(doc.last_document_state.as_mut()) {
+        comp.states.iter_mut().filter(|state| state.layer == from).for_each(|state| state.layer = to);
+    }
+    doc.variables.defs.iter_mut().filter(|def| def.layer == from).for_each(|def| def.layer = to);
+    doc.slices.list.iter_mut().filter(|slice| slice.layer == Some(from)).for_each(|slice| slice.layer = Some(to));
+}
+
+/// Points the saved ⌥-click solo state (the layer shown alone and the visibilities from before) at `to` where it
+/// named layer `from`, so the next ⌥-click on the converted layer still restores them.
+pub(crate) fn retarget_show_only(st: &mut crate::doc_state::DocState, from: LayerId, to: LayerId) {
+    if let Some((solo, rows)) = st.show_only.as_mut() {
+        if *solo == from {
+            *solo = to;
+        }
+        rows.iter_mut().filter(|(layer, _)| *layer == from).for_each(|(layer, _)| *layer = to);
+    }
+}
+
+/// The history state the next step starts from and the saved solo state then, for [`retarget_show_only_in_step`].
+pub(crate) fn solo_before_step(s: &Session) -> Option<(u64, Option<crate::doc_state::ShowOnly>)> {
+    let st = s.active()?;
+    Some((st.history.row_id(st.history.past_len())?, st.show_only.clone()))
+}
+
+/// [`retarget_show_only`] for a step that has just run, kept with it: undoing the step brings back the solo state
+/// from before (naming the layer's old id, which undo restores), and redoing it brings back the retargeted one. The
+/// state is view state outside history, so without this an undo leaves it naming an id the document no longer has.
+/// The entries of steps history no longer holds are dropped.
+pub(crate) fn retarget_show_only_in_step(s: &mut Session, before: Option<(u64, Option<crate::doc_state::ShowOnly>)>, from: LayerId, to: LayerId) {
+    let Some(st) = s.active_mut() else { return };
+    retarget_show_only(st, from, to);
+    // Kept even when no solo state changed: a solo made after the step names the new id, which undo must rename back.
+    let Some((start, saved)) = before else { return };
+    let Some(end) = st.history.row_id(st.history.past_len()) else { return };
+    let history = &st.history;
+    st.undo_show_only.retain(|kept| kept.end != end && history.row_of(kept.start).is_some() && history.row_of(kept.end).is_some());
+    let shown_before = history.row_of(start).and_then(|row| history.row_doc(row, &st.doc)).and_then(|doc| doc.layer(from).map(|l| l.visible));
+    let shown = (shown_before, st.doc.layer(to).map(|l| l.visible));
+    let after = st.show_only.clone();
+    st.undo_show_only.push(crate::doc_state::SoloStep { start, end, before: saved, after, from, to, shown });
+}
+
+/// Undo or redo of a retargeting step with layer visibility changes not undoable: a visibility the renamed layer got
+/// after the step (not recorded, so not undone) is kept under the id the state `d` brings back. `left` is the state
+/// left, `st.history` already stands at the new one; the step's own visibility change is still undone and redone.
+pub(crate) fn carry_renamed_visibility(st: &crate::doc_state::DocState, d: &mut std::sync::Arc<Document>, left: Option<u64>, undo: bool) {
+    let (Some(left), Some(id)) = (left, st.history.row_id(st.history.past_len())) else { return };
+    let (start, end) = if undo { (id, left) } else { (left, id) };
+    let Some(step) = st.undo_show_only.iter().find(|step| step.start == start && step.end == end) else { return };
+    let (live_id, live_shown, restored_id) = if undo { (step.to, step.shown.1, step.from) } else { (step.from, step.shown.0, step.to) };
+    let Some(live) = st.doc.layer(live_id).map(|l| l.visible) else { return };
+    if Some(live) == live_shown || d.layer(restored_id).is_none_or(|l| l.visible == live) {
+        return;
+    }
+    if let Some(l) = std::sync::Arc::make_mut(d).layer_mut(restored_id) {
+        l.visible = live;
+    }
+}
+
+/// Undo just left the state `left` for the current one: when that undid a retargeting step, the saved solo state
+/// names the layer's old id again. The state the step left is put back as it was; a solo made since (view state, so
+/// not undone with the step) is kept, with the new id in it named by the old one.
+pub(crate) fn restore_show_only_after_undo(st: &mut crate::doc_state::DocState, left: Option<u64>) {
+    let Some(left) = left else { return };
+    let Some(id) = st.history.row_id(st.history.past_len()) else { return };
+    let Some(step) = st.undo_show_only.iter().find(|step| step.start == id && step.end == left).cloned() else { return };
+    if st.show_only == step.after {
+        st.show_only = step.before;
+    } else {
+        retarget_show_only(st, step.to, step.from);
+    }
+}
+
+/// Redo just left the state `left` for the current one: when that redid a retargeting step, the saved solo state
+/// names the new id again. The state from before the step is replaced by the one it left; a solo made since is kept,
+/// with the old id in it named by the new one.
+pub(crate) fn restore_show_only_after_redo(st: &mut crate::doc_state::DocState, left: Option<u64>) {
+    let Some(left) = left else { return };
+    let Some(id) = st.history.row_id(st.history.past_len()) else { return };
+    let Some(step) = st.undo_show_only.iter().find(|step| step.start == left && step.end == id).cloned() else { return };
+    if st.show_only == step.before {
+        st.show_only = step.after;
+    } else {
+        retarget_show_only(st, step.from, step.to);
+    }
 }
 
 pub(crate) fn unlock_background(l: &mut Layer) {
