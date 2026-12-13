@@ -382,7 +382,7 @@ fn converting_a_smart_object_with_open_contents_editor_is_refused() {
     // the open editor's commit path, so the command refuses rather than losing its edits.
     s.set_active(0);
     let err = s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap_err().to_string();
-    assert!(err.contains("Edit Contents"), "{err}");
+    assert!(err.contains(SMART_CONTENTS_OPEN), "{err}");
     assert!(matches!(s.active().unwrap().doc.layer(smart_id).unwrap().content, LayerContent::Smart(_)), "the refused convert keeps the layer");
     assert_eq!(s.smart_links.len(), 1, "the editor link is still live");
 
