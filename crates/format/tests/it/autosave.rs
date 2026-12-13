@@ -107,7 +107,7 @@ fn background_save_outcomes_report_failure_then_recovery() {
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        panic!("autosave worker did not report its completed write within {PATIENCE:?}");
+        panic!("autosave worker did not report its completed write within {AUTOSAVE_PATIENCE:?}");
     };
     let (revision, result) = receive(&saver);
     assert_eq!(revision, 7);
