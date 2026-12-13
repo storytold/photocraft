@@ -798,7 +798,7 @@ pub(crate) fn refresh_text(doc: &Document, l: &mut Layer) {
     let _ = refresh_transformed_content(doc, l, false);
 }
 
-fn refresh_transformed_content(doc: &Document, l: &mut Layer, check_fallback: bool) -> Result<()> {
+pub(crate) fn refresh_transformed_content(doc: &Document, l: &mut Layer, check_fallback: bool) -> Result<()> {
     match &mut l.content {
         // Its pixels were transformed with it: only the saved type record follows.
         LayerContent::Text(t) if crate::canvas_geom::keeps_own_pixels(t) => crate::type_cmds::refresh_record(doc, t),
