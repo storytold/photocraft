@@ -4,7 +4,9 @@
 use std::collections::HashSet;
 use std::convert::Infallible;
 
-use photocraft_algo::resample::{Resample, crop_surface, largest_resize_rect, resize_surface_in_canvas, scaled_rect, translate_surface};
+use photocraft_algo::resample::{
+    Resample, crop_surface, largest_resize_rect, resize_image_layer_in_canvas, resize_surface_in_canvas, scaled_rect, translate_surface,
+};
 use photocraft_color::{BlendMode, ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{Adjustment, Document, Effect, Effects, FxPaint, Layer, LayerContent, LayerId, Size};
 use photocraft_geom::Rect;
@@ -431,7 +433,11 @@ fn resample_doc_with_styles(doc: &mut Document, cmd: &str, nw: u32, nh: u32, fil
     let canvas = Rect::from_xywh(0, 0, ow, oh);
     let taken = crate::smart_cmds::take_caches(&mut doc.layers);
     for_each_surface(&mut doc.layers, true, &mut |surf, is_mask| {
-        *surf = resize_surface_in_canvas(surf, sx, sy, if is_mask { Resample::Bilinear } else { filter }, canvas);
+        *surf = if cmd == "image.imageSize" && !is_mask {
+            resize_image_layer_in_canvas(surf, sx, sy, filter, canvas)
+        } else {
+            resize_surface_in_canvas(surf, sx, sy, if is_mask { Resample::Bilinear } else { filter }, canvas)
+        };
     });
     let k = ((sx + sy) / 2.0) as f32;
     for_each_layer(&mut doc.layers, &mut |l| {
@@ -1785,3 +1791,7 @@ mod crop_indexed_palette_tests;
 #[cfg(test)]
 #[path = "crop_bitmap_turn_tests.rs"]
 mod crop_bitmap_turn_tests;
+
+#[cfg(test)]
+#[path = "image_size_layer_edge_tests.rs"]
+mod image_size_layer_edge_tests;
