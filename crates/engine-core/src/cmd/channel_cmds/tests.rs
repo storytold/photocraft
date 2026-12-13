@@ -403,6 +403,49 @@ fn quick_mask_odd_states_dont_panic() {
 }
 
 #[test]
+fn channels_from_selections_preserve_soft_edges_and_clip_to_the_canvas() {
+    for depth in [8, 16, 32] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 769, "height": 281, "depth": depth})).unwrap();
+        let area = doc(&s).bounds();
+        for default in [0.0, 0.25] {
+            let mut selection = Surface::with_default(PixelFormat::GRAY8, &[default]);
+            selection.fill_rect(Rect::new(498, 251, 521, 288), &[0.6]);
+            selection.fill_rect(Rect::new(743, 112, 782, 142), &[1.0]);
+            selection.fill_rect(Rect::new(1290, -300, 1300, -285), &[0.8]);
+            let expected = planes::plane_surface(&sel::mask_from_surface(Some(&selection), area), area, channel_format(doc(&s)));
+            s.edit("Selection", |doc, _| {
+                doc.selection = Some(selection);
+                Ok(())
+            })
+            .unwrap();
+            for (command, params) in [("channel.newSpot", json!({})), ("channel.new", json!({"fill":"selection"}))] {
+                s.execute(command, params).unwrap();
+                let channel = &doc(&s).channels.last().unwrap().surface;
+                assert!(channel == &expected, "all stored samples, depth {depth}, default {default}, {command}");
+                if depth == 8 && default == 0.0 {
+                    // Mutating the new channel must not change the selection it was made from.
+                    let patch = Rect::new(500, 252, 501, 253);
+                    s.edit("Edit channel", |doc, _| {
+                        doc.channels[0].surface.fill_rect(patch, &[0.0]);
+                        Ok(())
+                    })
+                    .unwrap();
+                    assert!(doc(&s).selection.as_ref().unwrap().pixel(500, 252)[0] > 0.0);
+                    assert_eq!(doc(&s).channels[0].surface.pixel(500, 252), [0.0]);
+                    assert!(s.undo());
+                }
+                assert!(s.undo());
+                assert!(doc(&s).channels.is_empty());
+            }
+            s.execute("channel.newSpot", json!({"fromSelection": false})).unwrap();
+            assert_eq!(doc(&s).channels[0].surface.tile_count(), 0);
+            assert!(s.undo());
+        }
+    }
+}
+
+#[test]
 fn channel_options_and_spot_channels() {
     let mut s = session();
     rect(&mut s, 0, 0, 10, 10, "replace");
