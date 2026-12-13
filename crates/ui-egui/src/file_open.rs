@@ -396,7 +396,12 @@ impl PhotocraftApp {
             // prompt that is answered later all place the file at its place in the set.
             match self.open_path_placed(abs, None, Some(order)) {
                 Ok(_) => opened += 1,
-                Err(e) => self.open_failed(abs, &e),
+                // At the background job limit the file waits its turn instead of failing: queued
+                // batch opens start as running jobs end (#23908).
+                Err(e) if crate::jobs_ui::is_job_limit_error(&e) => {
+                    self.jobs.pending_opens.push_back(crate::jobs_ui::PendingOpen { path: abs.clone(), order: Some(order) });
+                }
+                Err(e) => self.open_failed_in_batch(abs, &e, Some(order)),
             }
         }
         crate::jobs_ui::end_batch(self);
@@ -433,6 +438,28 @@ impl PhotocraftApp {
     /// Report one failed open in an OK alert, naming its source file once. Pass the source path
     /// when available so its exact prefix can be removed from filesystem read errors too.
     pub fn open_failed(&mut self, source: &str, err: &str) {
+        self.open_failed_in_batch(source, err, None);
+    }
+
+    /// [`Self::open_failed`] for one member of a set opened together: its message joins the set's
+    /// grouped alert instead of its own modal, shown when the set finishes (#23908). The status
+    /// line still names the latest failure at once.
+    pub(crate) fn open_failed_in_batch(&mut self, source: &str, err: &str, order: Option<crate::jobs_ui::OpenOrder>) {
+        let msg = self.open_failure_message(source, err);
+        log::warn!("{msg}");
+        self.ui.status = msg.clone();
+        self.ui.status_error = true;
+        if let Some(order) = order
+            && crate::jobs_ui::note_batch_failure(self, order, msg.clone())
+        {
+            return;
+        }
+        self.show_open_failure_alerts(vec![msg]);
+    }
+
+    /// The one alert line a failed open reports, naming its source file once (its exact prefix
+    /// removed from filesystem read errors too).
+    fn open_failure_message(&self, source: &str, err: &str) -> String {
         let name = display_name(source);
         let source_prefix = format!("{source}: ");
         let name_prefix = format!("{name}: ");
@@ -444,18 +471,47 @@ impl PhotocraftApp {
             .or_else(|| err.strip_prefix(&source_prefix))
             .or_else(|| err.strip_prefix(&name_prefix))
             .unwrap_or(err);
-        let msg = if unrecognized_open_reason(reason) {
+        if unrecognized_open_reason(reason) {
             crate::i18n::fmt(tl!("Could not open \"{name}\" because PhotoCraft does not recognize this type of file."), &[("name", &name)])
         } else {
             let template = "Couldn't open {name}: {error}";
             crate::i18n::fmt(tl!(template), &[("name", &name), ("error", reason)])
-        };
-        log::warn!("{msg}");
-        self.ui.status = msg.clone();
-        self.ui.status_error = true;
-        let id = crate::jobs_ui::open_failure_id(self);
-        self.framework.dialogs.open(OpenFailureAlert { id, alert: HostedAlert::new(Alert::new("PhotoCraft", msg)) });
+        }
     }
+
+    /// Show failed opens in one OK alert, one line per file (#23908).
+    pub(crate) fn show_open_failure_alerts(&mut self, failures: Vec<String>) {
+        if failures.is_empty() {
+            return;
+        }
+        let id = crate::jobs_ui::open_failure_id(self);
+        self.framework.dialogs.open(OpenFailureAlert { id, alert: HostedAlert::new(Alert::new("PhotoCraft", failures.join("\n"))) });
+    }
+
+    /// Start queued batch opens while job slots are free, in the order given: a refusal at the
+    /// limit keeps the file queued for the next freed slot, any other failure is reported with
+    /// its set (#23908).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn drain_pending_opens(&mut self) {
+        while let Some(next) = self.jobs.pending_opens.front() {
+            let (path, order) = (next.path.clone(), next.order);
+            match self.open_path_placed(&path, None, order) {
+                Ok(_) => {
+                    self.jobs.pending_opens.pop_front();
+                }
+                Err(e) if crate::jobs_ui::is_job_limit_error(&e) => break,
+                Err(e) => {
+                    self.jobs.pending_opens.pop_front();
+                    self.open_failed_in_batch(&path, &e, order);
+                    crate::jobs_ui::end_batch(self);
+                }
+            }
+        }
+    }
+
+    /// Queued opens only exist where paths open in the background; elsewhere the queue is empty.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn drain_pending_opens(&mut self) {}
 
     /// Show "Couldn't place <name>: <error>" as an error (status bar + notice).
     pub fn place_failed(&mut self, name: &str, err: &str) {
