@@ -30,8 +30,10 @@
   test-binaries, script-hosts, scorecard) зелёные; nextest **23381 run: 23380
   passed, 1 failed, 92 skipped** — единственный red `photocraft-automation::it
   mcp_wait` (`not enough working memory`; файл побайтно `origin/main` → память
-  хоста), крейт листенера 8/8. `wasm`/`i18n` не запускались — гейт
-  останавливается на первом падении после `test`.
+  хоста), крейт листенера 8/8. `wasm` шаг гейта не запускался (стоп на
+  падении `test`); отдельно `cargo xtask wasm` — 23 крейта + `io --features
+  heif` ok; `i18n`-отчёт не запускался (пользовательских строк инкремент не
+  добавляет).
 - Truth `collab/integration` `3f932cacf0`; `fork/collab/integration-main-candidate`
   FF туда же; `.github` побайтно `fork/main`, пин craft-libs не тронут;
   #16984/#16985 MERGEABLE.
