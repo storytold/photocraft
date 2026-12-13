@@ -289,6 +289,30 @@ fn flush_writes_every_queued_autosave_before_returning() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Repeated saves for a new document keep the worker's recovery lease instead of
+/// superseding it with a fresh generation on each enqueue.
+#[test]
+fn recovery_store_repeated_autosaves_reuse_one_generation() {
+    let dir = temp_dir("store-repeat-generation");
+    let first = Arc::new(version(31, 2, ColorMode::Rgb));
+    let latest = Arc::new(version(31, 5, ColorMode::Grayscale));
+    let mut store = RecoveryStore::new(&dir);
+
+    store.autosave_checked(&first, 1, None).unwrap();
+    store.autosave_checked(&latest, 2, None).unwrap();
+    let done = store.flush();
+    assert!(!done.is_empty(), "the worker reports at least the coalesced latest save");
+    assert!(done.iter().all(|(_, _, result)| result.is_ok()), "all completed writes retain the active lease: {done:?}");
+
+    let entries = list_recovery(&dir);
+    assert_eq!(entries.len(), 1, "one document keeps one recovery entry");
+    assert_eq!(entries[0].info.revision, 2, "the latest revision is persisted");
+    assert_eq!(recover(&entries[0]).unwrap(), *latest);
+    store.discard(31).unwrap();
+    assert!(list_recovery(&dir).is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// #6464 review: a document saved or closed after a flush (the app stayed open because a recovery
 /// write failed) still has its entry removed, so it doesn't come back at the next launch.
 #[test]

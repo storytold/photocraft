@@ -756,11 +756,14 @@ impl RecoveryStore {
         update_file: Option<UpdateRecoveryFile>,
     ) -> std::result::Result<(), String> {
         let id = doc.id.0;
-        let lease = self.adopted.get(&id).cloned().unwrap_or_else(|| {
-            let key = format!("doc-{}-{id}", self.session);
-            claim_recovery_key(&self.dir, &key)
+        let adopted = self.adopted.get(&id).cloned();
+        let key = format!("doc-{}-{id}", self.session);
+        let dir = self.dir.clone();
+        let committed_metadata = self.committed_metadata;
+        let saver = self.savers.entry(id).or_insert_with(|| {
+            let lease = adopted.unwrap_or_else(|| claim_recovery_key(&dir, &key));
+            Autosaver::new_with_lease(dir, lease, committed_metadata)
         });
-        let saver = self.savers.entry(id).or_insert_with(|| Autosaver::new_with_lease(self.dir.clone(), lease, self.committed_metadata));
         let update_file = self.committed_metadata.then(|| update_file.unwrap_or(UpdateRecoveryFile::Detached));
         saver.request_with_update_file(doc.clone(), revision, original_path, SaveOptions::default(), update_file)
     }
