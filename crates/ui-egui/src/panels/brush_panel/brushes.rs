@@ -412,9 +412,13 @@ fn brush_tool_for_pick(app: &mut PhotocraftApp, name: &str) {
 fn command_of(app: &PhotocraftApp, event: PresetEvent<BrushKey>, rows: &[BrushKey]) -> Option<(&'static str, Value)> {
     let presets = app.session.tools.presets.as_ref();
     match event {
-        PresetEvent::Select { key, .. } if let Some((name, occurrence)) = preset_parts(&key) => Some(("tools.setBrush", pick_params(name, occurrence))),
+        PresetEvent::Select { key, .. } => {
+            let (name, occurrence) = preset_parts(&key)?;
+            Some(("tools.setBrush", pick_params(name, occurrence)))
+        }
         // The double click's first click already picked it.
-        PresetEvent::Activate { key, .. } if let Some((name, occurrence)) = preset_parts(&key) => {
+        PresetEvent::Activate { key, .. } => {
+            let (name, occurrence) = preset_parts(&key)?;
             let current = app.session.tools.current_preset.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(&name))
                 && app.session.tools.current_preset_occurrence == occurrence;
             (!current).then(|| ("tools.setBrush", pick_params(name, occurrence)))

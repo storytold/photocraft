@@ -460,7 +460,7 @@ pub struct ToolState {
     /// The library identity of each remembered tool preset, using the same group and within-name
     /// occurrence as `pending_preset_entry`. Older/name-only references have no entry and keep
     /// their first-name-match behavior.
-    pub tool_preset_entries: Vec<(String, Option<(Option<String>, usize)>)>,
+    pub tool_preset_entries: Vec<RememberedToolPreset>,
     /// Which case-insensitive name match was picked. Name-based commands pick the first.
     pub current_preset_occurrence: usize,
     /// The remembered group (None for a factory brush) and occurrence within it,
@@ -502,6 +502,20 @@ pub struct ToolState {
     /// How many "Sampled Brush N" defaults Define Brush Preset stored in this session, which gives the next N. Deleting
     /// or renaming those presets doesn't lower it, and is not saved to settings (#18228).
     pub sampled_brushes: u32,
+}
+
+/// Stable library identity for a same-named brush preset.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PresetEntryIdentity {
+    pub group: Option<String>,
+    pub occurrence: usize,
+}
+
+/// A painting tool's remembered source preset, when that exact library entry is known.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RememberedToolPreset {
+    pub tool: String,
+    pub entry: Option<PresetEntryIdentity>,
 }
 
 /// The colour model a role's kept values ([`ToolState::model_roles`]) are in.
@@ -628,7 +642,7 @@ impl ToolState {
         let exists = |n: &str| presets.iter().any(|p| p.name.eq_ignore_ascii_case(n));
         self.tool_presets.retain(|(_, n)| exists(n));
         let tool_presets = &self.tool_presets;
-        self.tool_preset_entries.retain(|(tool, _)| tool_presets.iter().any(|(saved_tool, _)| saved_tool == tool));
+        self.tool_preset_entries.retain(|entry| tool_presets.iter().any(|(saved_tool, _)| saved_tool == &entry.tool));
         if self.current_preset.as_deref().is_some_and(|c| !exists(c)) {
             self.current_preset = None;
             // The remembered brush names the preset it was picked from: the name went away.
