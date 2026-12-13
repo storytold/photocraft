@@ -40,6 +40,8 @@ pub(crate) fn select(app: &mut PhotocraftApp, tool: Tool) {
     if app.ui.tool != tool {
         crate::panels::options_bar::fill::commit_bucket_mode(app);
     }
+    // A held letter's or the pen eraser's tool chosen explicitly stands from now on.
+    let temporary = app.ui.spring.is_some() || app.stylus.tool_before_eraser.is_some();
     app.stylus.tool_before_eraser = None;
     app.ui.spring = None;
     if app.ui.tool == Tool::Frame && tool != Tool::Frame {
@@ -50,12 +52,24 @@ pub(crate) fn select(app: &mut PhotocraftApp, tool: Tool) {
         app.last_stroke_end = None;
     }
     // PLAN: R95 puts the end of a Type on a Path proposal (`type_path_placement::propose(app, None)`) in `tools::tool_changed` (canvas/tools/mod.rs), not here.
+    if app.ui.tool != tool || temporary {
+        switch_stands(app, tool);
+    }
     if app.ui.tool != tool {
         crate::move_hover::tool_switched(app);
     }
     app.ui.tool = tool;
     ended_by_tool(app);
     crate::dialogs::canvas_input::tool_chosen(app);
+}
+
+/// A switch to `tool` that stands (the toolbar, a menu, a tapped tool letter, a letter with ⇧ or ⌥)
+/// ends the Adjustment Brush's "Choose an object" unless `tool` is the Adjustment Brush itself
+/// (#20043). A held letter that springs back is no such switch, and neither is a new document.
+pub(crate) fn switch_stands(app: &mut PhotocraftApp, tool: Tool) {
+    if tool != Tool::AdjustmentBrush {
+        app.ui.tool_options.adjustment_brush_choose_object = false;
+    }
 }
 
 /// Add New Artboard's placing mode ends with the Artboard tool (#11386): every place that sets
@@ -700,6 +714,13 @@ pub(crate) fn sanitize(o: &mut ToolOptions) {
         *side = if side.is_nan() { 0.0 } else { side.clamp(0.0, f64::MAX) };
     }
     fit(&mut o.magic_eraser_opacity, 1.0, 100.0, d.magic_eraser_opacity);
+    // The Remove tool's Overlay options (#12549): its field allows 1-100 %, and a colour outside the
+    // channels the Color Picker answers (0..=1, which a value that is not a number fails) is dropped
+    // so the tool's own overlay shows.
+    fit(&mut o.remove_overlay_opacity, 1.0, 100.0, d.remove_overlay_opacity);
+    if o.remove_overlay_color.is_some_and(|c| !c.iter().all(|channel| (0.0..=1.0).contains(channel))) {
+        o.remove_overlay_color = d.remove_overlay_color;
+    }
     fit(&mut o.bg_tolerance, 0.0, 100.0, d.bg_tolerance);
     fit(&mut o.cr_tolerance, 0.0, 100.0, d.cr_tolerance);
     let (width_min, width_max) = MagneticSettings::WIDTH_RANGE;
