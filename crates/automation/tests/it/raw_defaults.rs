@@ -73,6 +73,8 @@ fn doc_open_applies_global_and_camera_presets_in_a_scoped_session() {
     let mut local = Headless::trusted_local();
     set_presets(&mut local);
     assert_eq!(open_and_sample(&mut local, dir.join("travel.dng").to_str().unwrap()), global);
+    // The scoped session holds an open directory capability on Windows.
+    drop(scoped);
     for file in ["studio.dng", "travel.dng", "travel.xmp"] {
         std::fs::remove_file(dir.join(file)).unwrap();
     }
