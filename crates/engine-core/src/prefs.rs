@@ -604,13 +604,16 @@ pub use saved::{LEGACY_PREFS_FILE, SavedPrefs, SavedPrefsExt, parse_legacy_prefs
 #[cfg(not(target_arch = "wasm32"))]
 pub use saved::{read_saved, settle_loaded, store_options};
 pub use shortcuts::{
-    ALTERNATE_SHORTCUTS, BindKind, LEGACY_CHANNEL_SHORTCUTS, LEGACY_UNDO_SHORTCUTS, MAX_ALTERNATES, MIXER_BRUSH_COMMANDS, PLAY_SHORTCUT_PREFIX, ShortcutSet,
-    TEMPORARY_TOOLS, alternate_keys, bindable_items, conflicts, default_alternates, is_action_key, normalize_shortcut, replaced_by_legacy_channel_keys,
-    reserved_shortcut, undo_key,
+    ALTERNATE_SHORTCUTS, BindKind, INVALID_MENU_KEY, LEGACY_UNDO_SHORTCUTS, LOAD_SLOTS, LegacyChannelLayout, MAX_ALTERNATES, MIXER_BRUSH_COMMANDS,
+    PLAY_SHORTCUT_PREFIX, ShortcutSet, TARGET_SLOTS, TEMPORARY_TOOLS, alternate_keys, bindable_items, conflicts, default_alternates, is_action_key,
+    is_default_key, is_menu_command, legacy_channel_key, legacy_channel_layout, legacy_channel_shortcuts, legacy_channel_slot, menu_key_allowed,
+    normalize_shortcut, replaced_by_legacy_channel_keys, reserved_shortcut, undo_key,
 };
 use store::read_lenient;
 pub use store::{InvalidPref, PREFS_VERSION, PrefsStore, read_section};
-pub use validate::{HIDDEN_UNTIL_IMPLEMENTED, LINUX_ONLY, SECTIONS, choices, gpu_adapter_matches, gridline_range, is_color, is_hidden, parse_hex, range};
+pub use validate::{
+    HIDDEN_UNTIL_IMPLEMENTED, LINUX_ONLY, SECTIONS, choices, gpu_adapter_matches, gridline_range, is_color, is_hidden, normalize_global_light, parse_hex, range,
+};
 #[path = "prefs/theme_ids.rs"]
 pub mod theme_ids;
 use validate::{check_value, get_path, keyed, set_path};
@@ -728,6 +731,9 @@ impl Default for FileHandling {
 #[serde(default, rename_all = "camelCase")]
 pub struct Export {
     pub quick_export_format: QuickExportFormat,
+    /// PNG › Transparency: on, Quick Export keeps transparent pixels (RGBA); off, it writes an
+    /// opaque RGB PNG matted on white (#13784).
+    pub png_transparency: bool,
     pub quick_export_location: ExportLocation,
     pub jpeg_quality: u32,
     /// Keep the existing lossless Quick Export default until the user opts into lossy WebP.
@@ -745,6 +751,7 @@ impl Default for Export {
     fn default() -> Self {
         Self {
             quick_export_format: QuickExportFormat::Png,
+            png_transparency: true,
             quick_export_location: ExportLocation::Ask,
             jpeg_quality: 85,
             webp_lossless: true,
@@ -1202,6 +1209,9 @@ pub struct TypePrefs {
     /// Favourite font families, starred in the font menu (`type.font.favorite`), in the order
     /// they were added.
     pub favorite_fonts: Vec<String>,
+    /// Selecting one character of a type layer with the mouse while editing shows a flyout of its glyph alternates
+    /// (#17395). Off by default, as in the reference application.
+    pub enable_glyph_alternates: bool,
 }
 
 impl Default for TypePrefs {
@@ -1216,6 +1226,7 @@ impl Default for TypePrefs {
             fill_new_type_layers_with_placeholder: true,
             recent_fonts: 10,
             favorite_fonts: Vec::new(),
+            enable_glyph_alternates: false,
         }
     }
 }
@@ -1739,7 +1750,9 @@ impl ToolbarCustomization {
 
 /// Layer Mask Display Options (double-click the layer mask's row in the Channels panel, or Mask
 /// Options… on its Layers thumbnail): the colour and opacity of the layer mask rubylith (`\`,
-/// ⇧⌥-click the thumbnail). As in Photoshop, one setting for every mask, kept across restarts.
+/// ⇧⌥-click the thumbnail), as last confirmed in any document. Each document keeps its own
+/// (`DocState::mask_overlay`); a new document, or a file without them, starts with these. Kept
+/// across restarts.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LayerMaskOverlay {
@@ -1765,6 +1778,17 @@ impl LayerMaskOverlay {
     /// The opacity as a fraction (0..1); 50 % if the stored value isn't a number.
     pub fn alpha(&self) -> f32 {
         if self.opacity.is_finite() { self.opacity.clamp(0.0, 100.0) / 100.0 } else { 0.5 }
+    }
+
+    /// As a document's display options.
+    pub fn overlay(&self) -> photocraft_doc::MaskOverlay {
+        let [r, g, b] = self.rgb();
+        photocraft_doc::MaskOverlay { color: photocraft_doc::Color::rgb(r, g, b), opacity: self.alpha() }
+    }
+
+    /// The preference holding a document's display options (whole percent, as the dialog shows them).
+    pub fn of(o: photocraft_doc::MaskOverlay) -> Self {
+        Self { color: crate::adjust_params::hex(o.color.to_rgb()), opacity: (o.opacity.clamp(0.0, 1.0) * 100.0).round() }
     }
 }
 
@@ -1857,8 +1881,9 @@ pub struct Preferences {
     /// launch ([`PrefsStore::launch`]). Not saved, and no later edit changes it.
     #[serde(skip)]
     pub legacy_undo_keys: bool,
-    /// Edit › Keyboard Shortcuts › Use Legacy Channel Shortcuts (#14325): in an RGB document
-    /// ⌘1…⌘7 target the channels one key lower ([`LEGACY_CHANNEL_SHORTCUTS`]). Takes effect at once.
+    /// Edit › Keyboard Shortcuts › Use Legacy Channel Shortcuts (#14325, #18436): in RGB, CMYK, Lab and Grayscale
+    /// documents ⌘` and ⌘1…⌘9 target the channels, ⌥ with them loads them ([`legacy_channel_shortcuts`]). Takes
+    /// effect at once.
     pub use_legacy_channel_shortcuts: bool,
     pub menus: MenuCustomization,
     pub toolbar: ToolbarCustomization,
@@ -1934,6 +1959,17 @@ pub struct Preferences {
     pub script_events: ScriptEvents,
     /// Layer Mask Display Options: the layer mask rubylith's colour and opacity.
     pub layer_mask_overlay: LayerMaskOverlay,
+    /// Layer › Layer Style › Global Light… default for new documents.
+    #[serde(default, deserialize_with = "global_light")]
+    pub global_light: photocraft_doc::GlobalLight,
+}
+
+fn global_light<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<photocraft_doc::GlobalLight, D::Error> {
+    let saved = photocraft_doc::GlobalLight::deserialize(d)?;
+    if !saved.angle.is_finite() || !saved.altitude.is_finite() {
+        return Err(serde::de::Error::custom("global light must be finite numbers"));
+    }
+    Ok(normalize_global_light(saved))
 }
 
 impl Preferences {
