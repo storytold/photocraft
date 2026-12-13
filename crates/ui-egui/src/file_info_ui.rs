@@ -24,6 +24,8 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 
+mod media;
+
 pub(crate) const COMMAND: &str = "file.fileInfo";
 const LAST_CATEGORY: SaveKey = SaveKey::new("photocraft.fileInfo.category");
 const BASIC_KEYS: [&str; 8] = ["title", "author", "authorTitle", "description", "keywords", "copyrightStatus", "copyright", "copyrightUrl"];
@@ -132,22 +134,37 @@ fn camera_rows(camera: &Value) -> (Vec<Param>, DialogFields) {
 
 fn initial_fields(info: &Value) -> DialogFields {
     let mut fields = DialogFields::new();
-    for key in BASIC_KEYS {
+    for key in BASIC_KEYS.into_iter().chain(media::EDITABLE) {
         let text = if key == "keywords" {
             info[key].as_array().map(|values| values.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; ")).unwrap_or_default()
         } else if key == "copyrightStatus" {
             info[key].as_str().unwrap_or("unknown").to_owned()
+        } else if media::date_key(key) {
+            media::date_display(info[key].as_str().unwrap_or_default())
         } else {
             info[key].as_str().unwrap_or_default().to_owned()
         };
         fields.set(key, text);
     }
+    fields.set("loop", info["loop"].as_bool().unwrap_or_default());
     fields.snapshot();
     fields
 }
 
-fn command_params(fields: &DialogFields) -> Value {
-    Value::Object(BASIC_KEYS.into_iter().map(|key| (key.to_owned(), json!(fields.text(key).unwrap_or_default()))).collect())
+fn command_params(opening: &DialogFields, fields: &DialogFields) -> Value {
+    Value::Object(
+        BASIC_KEYS
+            .into_iter()
+            .chain(media::EDITABLE)
+            .filter_map(|key| {
+                let text = fields.text(key).unwrap_or_default();
+                if Some(text) == opening.text(key) {
+                    return None;
+                }
+                Some((key.to_owned(), json!(text)))
+            })
+            .collect(),
+    )
 }
 
 /// Opens on the last page shown, keeping Basic's values from this document, not a previous form.
@@ -167,7 +184,10 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
         camera: info["camera"].clone(),
         camera_params,
         camera_fields,
+        audio_params: media::audio_rows(&info),
+        video_params: media::video_rows(&info),
         history: info["history"].as_str().unwrap_or_default().to_owned(),
+        media_info: info,
         category,
         reset_scroll: true,
         held: HeldAnswer::new(),
@@ -183,6 +203,9 @@ struct FileInfoDialog {
     camera: Value,
     camera_params: Vec<Param>,
     camera_fields: DialogFields,
+    audio_params: Vec<Param>,
+    video_params: Vec<Param>,
+    media_info: Value,
     history: String,
     category: &'static str,
     reset_scroll: bool,
@@ -295,6 +318,12 @@ impl StackDialog for FileInfoDialog {
                             "cameraData" => {
                                 ParamRows::new(tl!("Camera Data"), &self.camera_params, Bind::bound(&mut self.camera_fields)).read_only(true).show(ui);
                             }
+                            "audioData" => {
+                                ParamRows::new(tl!("Audio Data"), &self.audio_params, Bind::bound(fields)).show(ui);
+                            }
+                            "videoData" => {
+                                ParamRows::new(tl!("Video Data"), &self.video_params, Bind::bound(fields)).show(ui);
+                            }
                             "history" => {
                                 // design: allow[literal-size/points](File Info History's measured scrolling field height)
                                 Stack::new().fill_width().room_height(60.0).show(ui, |ui, _| {
@@ -335,6 +364,9 @@ impl StackDialog for FileInfoDialog {
         fields.insert("camera".into(), self.camera.clone());
         fields.insert("history".into(), json!(self.history));
         fields.insert("document".into(), json!(self.document.0));
+        for key in media::READ_ONLY {
+            fields.insert(key.into(), self.media_info[key].clone());
+        }
         Some(Value::Object(fields))
     }
 
@@ -352,13 +384,16 @@ impl StackDialog for FileInfoDialog {
                 self.reset_scroll = true;
                 set_saved_value(ctx, &LAST_CATEGORY, category.key.to_owned());
             }
-        } else if matches!(field, "camera" | "document" | "history") || field.starts_with("camera/") {
+        } else if matches!(field, "camera" | "document" | "history") || field.starts_with("camera/") || media::READ_ONLY.contains(&field) {
             return Err(FieldRefusal::ReadOnly.message(field));
         } else {
-            if self.category != "basic" {
-                return Err(FieldRefusal::Inactive.message(field));
-            }
-            set_param_field(&basic_rows(), &mut self.fields, field, value)?;
+            let rows = match self.category {
+                "basic" => &basic_rows(),
+                "audioData" => &self.audio_params,
+                "videoData" => &self.video_params,
+                _ => return Err(FieldRefusal::Inactive.message(field)),
+            };
+            set_param_field(rows, &mut self.fields, field, value)?;
         }
         self.held.clear_refusal();
         Ok(())
@@ -383,15 +418,19 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         .get_by_id::<FileInfoDialog>(dialog_id(COMMAND))
         .and_then(|dialog| app.framework.dialogs.open_serial(dialog.id()).map(|serial| (dialog.id(), serial, dialog.document)));
     let pending = owner.and_then(|(id, serial, document)| {
-        app.framework.dialogs.get_mut_by_id::<FileInfoDialog>(id).and_then(|dialog| dialog.held.take().map(|answer| (id, serial, document, answer)))
+        app.framework.dialogs.get_mut_by_id::<FileInfoDialog>(id).and_then(|dialog| {
+            dialog.held.take().map(|answer| {
+                let params = command_params(&dialog.opening, &answer.fields);
+                (id, serial, document, answer.programmatic, params)
+            })
+        })
     });
-    if let Some((id, serial, document, answer)) = pending {
-        let params = command_params(&answer.fields);
+    if let Some((id, serial, document, programmatic, params)) = pending {
         let result = app
             .with_document(document, |app| {
                 // Programmatic OK judges this app-owned dialog while it is held. Injected input
                 // already goes through the command gate in run_typed.
-                if answer.programmatic
+                if programmatic
                     && !app.automation_input
                     && let Some(authorize) = app.services.automation_command.as_ref()
                     && let Err(error) = authorize(COMMAND, &params)
@@ -407,7 +446,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
             && let Some(dialog) = app.framework.dialogs.get_mut_by_id::<FileInfoDialog>(id)
         {
             dialog.held.answer(result.as_ref().map(|_| ()).map_err(|error| Label::from(error.to_string())));
-            if answer.programmatic {
+            if programmatic {
                 dialog.control_refusal = result.err();
             }
         }

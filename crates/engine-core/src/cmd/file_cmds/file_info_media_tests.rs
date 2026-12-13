@@ -1,0 +1,122 @@
+use super::*;
+use photocraft_doc::Document;
+
+const FOREIGN: &str = "<keep:property keep:note='untouched'><!-- retain -->  value &amp; more </keep:property>";
+const TIMECODE_FORMAT: &str = "dm:timeFormat='25Timecode'";
+
+fn packet() -> String {
+    format!(
+        r#"<m:xmpmeta xmlns:m="adobe:ns:meta/">
+<r:RDF xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<r:Description r:about="" xmlns:dm="http://ns.adobe.com/xmp/1.0/DynamicMedia/"
+ xmlns:dim="http://ns.adobe.com/xap/1.0/sType/Dimensions#" xmlns:keep="urn:photocraft:test" dm:artist='Prior artist' dm:loop="True"
+ dm:trackNumber='4' dm:audioSampleRate="48000" dm:takeNumber="14">
+ {FOREIGN}
+ <dm:duration r:parseType="Resource"><dm:value>320</dm:value><dm:scale>1/25</dm:scale></dm:duration>
+ <dm:videoFrameSize><r:Description dim:w="2048" dim:h="1080"/></dm:videoFrameSize>
+ <dm:startTimecode r:parseType="Resource"><dm:timeValue>01:00:00:04</dm:timeValue></dm:startTimecode>
+ <dm:altTimecode><r:Description {TIMECODE_FORMAT} dm:timeValue='00:09:00:03'/></dm:altTimecode>
+</r:Description></r:RDF></m:xmpmeta>"#
+    )
+}
+
+fn with_packet(packet: Option<&str>) -> Session {
+    let mut session = crate::session();
+    session.execute("file.new", json!({"width": 4, "height": 4})).unwrap();
+    session
+        .edit("Fixture", |doc, _| {
+            doc.metadata.xmp = packet.map(Into::into);
+            Ok(())
+        })
+        .unwrap();
+    session
+}
+
+fn document(s: &Session) -> &Document {
+    &s.active().unwrap().doc
+}
+
+#[test]
+fn file_info_media_reads_namespaced_rdf_and_optional_struct_members() {
+    let mut s = with_packet(Some(&packet()));
+    let info = s.execute("file.fileInfo", json!({})).unwrap();
+    assert_eq!(info["artist"], "Prior artist");
+    assert_eq!(info["sampleRate"], "48000");
+    assert_eq!(info["trackNumber"], "4");
+    assert_eq!(info["shotTake"], "14");
+    assert_eq!(info["loop"], true);
+    assert_eq!(info["durationValue"], "320");
+    assert_eq!(info["durationScale"], "1/25");
+    assert_eq!(info["frameWidth"], "2048");
+    assert_eq!(info["frameHeight"], "1080");
+    assert_eq!(info["startTimecode"], "01:00:00:04");
+    assert_eq!(info["alternateTimecode"], "00:09:00:03");
+    assert_eq!(info["sampleType"], "");
+    assert_eq!(s.execute("file.fileInfo", json!({"trackNumber": "17", "frameWidth": "1", "loop": false})).unwrap(), info);
+}
+
+#[test]
+fn file_info_media_edits_keep_other_bytes_and_are_one_undoable_psd_roundtrip() {
+    let before = packet();
+    let mut s = with_packet(Some(&before));
+    let params = json!({
+        "title": "Music & Film", "copyright": "Our copyright",
+        "artist": "A < B", "comments": "First\nSecond", "releaseDate": "2024/05/06 07:08:09",
+        "shotDate": "2024", "shotTake": "Workshop", "alternateTimecode": "00:19:12:02",
+    });
+    let info = s.execute("file.fileInfo", params.clone()).unwrap();
+    let after = document(&s).metadata.xmp.clone().unwrap();
+    assert!(after.contains(FOREIGN));
+    assert!(after.contains(TIMECODE_FORMAT));
+    assert!(after.contains("dm:takeNumber=\"14\""));
+    assert!(!after.contains("Prior artist"));
+    for (key, value) in params.as_object().unwrap() {
+        if key != "releaseDate" {
+            assert_eq!(&info[key], value);
+        }
+    }
+    assert_eq!(info["releaseDate"], "2024-05-06T07:08:09");
+
+    s.execute("file.fileInfo", json!({"artist": "A < B", "releaseDate": "2024/05/06 07:08:09"})).unwrap();
+    assert!(s.undo());
+    assert_eq!(document(&s).metadata.xmp.as_deref(), Some(before.as_str()));
+    assert!(s.redo());
+    assert_eq!(document(&s).metadata.xmp.as_ref(), Some(&after));
+
+    let (bytes, _) = encode(document(&s), "media.psd", None).unwrap();
+    let imported = photocraft_io::import("media.psd", &bytes).unwrap().document;
+    assert_eq!(imported.metadata.xmp.as_ref(), Some(&after));
+}
+
+#[test]
+fn file_info_media_rejects_hostile_values_without_admitting_other_edits() {
+    let before = packet();
+    let mut s = with_packet(Some(&before));
+    for bad in [
+        json!({"title": "No", "artist": ["unexpected"]}),
+        json!({"scene": "No", "releaseDate": "2025/02/30 25:61:00"}),
+        json!({"scene": "No", "shotDate": "letters"}),
+        json!({"album": "x".repeat(128 * 1024)}),
+        json!({"comments": "bad\u{0}XML"}),
+        json!({"tempo": "NaN"}),
+    ] {
+        assert!(matches!(s.execute("file.fileInfo", bad), Err(EngineError::BadParams { .. })));
+        assert_eq!(document(&s).metadata.xmp.as_deref(), Some(before.as_str()));
+    }
+    assert!(s.undo());
+    assert_ne!(document(&s).metadata.xmp.as_deref(), Some(before.as_str()));
+}
+
+#[test]
+fn file_info_media_noop_does_not_create_xmp_and_edit_works_without_packet() {
+    let mut s = with_packet(None);
+    let absent = s.execute("file.fileInfo", json!({"album": "", "title": "", "loop": true})).unwrap();
+    assert_eq!(absent["loop"], Value::Null);
+    assert_eq!(document(&s).metadata.xmp, None);
+    let back = s.execute("file.fileInfo", json!({"album": "Sessions", "shotDate": "2025-05", "alternateTimecode": "00:01:00:01"})).unwrap();
+    assert_eq!(back["album"], "Sessions");
+    assert_eq!(back["shotDate"], "2025-05");
+    assert_eq!(back["alternateTimecode"], "00:01:00:01");
+    assert!(s.undo());
+    assert_eq!(document(&s).metadata.xmp, None);
+}

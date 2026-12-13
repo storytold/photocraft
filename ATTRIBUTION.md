@@ -157,6 +157,8 @@ Windows nightly signing-policy tests generate dummy environment values, signatur
 
 ## Shared SDK dependency notices
 
+The Audio and Video Data tests use original, synthetic RDF/XML strings assembled from the published [XMP Dynamic Media schema](https://developer.adobe.com/xmp/docs/xmp-namespaces/xmp-dm/). No external media or metadata is bundled.
+
 | Dependency | Source | Licence |
 |---|---|---|
 | `aes` 0.9.4 (unmodified dependency) | [aes 0.9.4](https://crates.io/crates/aes/0.9.4), [upstream](https://github.com/RustCrypto/block-ciphers) | MIT OR Apache-2.0; package licence files checked, copyright notices in `NOTICE` |
@@ -164,4 +166,5 @@ Windows nightly signing-policy tests generate dummy environment values, signatur
 | `cpubits` 0.1.1 (unmodified dependency) | [cpubits 0.1.1](https://crates.io/crates/cpubits/0.1.1), [upstream](https://github.com/RustCrypto/utils) | MIT OR Apache-2.0; package licence files checked, copyright notices in `NOTICE` |
 | `inout` 0.2.6 (unmodified dependency) | [inout 0.2.6](https://crates.io/crates/inout/0.2.6), [upstream](https://github.com/RustCrypto/utils) | MIT OR Apache-2.0; package licence files checked, copyright notices in `NOTICE` |
 | `md-5` 0.11.0 (unmodified dependency) | [md-5 0.11.0](https://crates.io/crates/md-5/0.11.0), [upstream](https://github.com/RustCrypto/hashes) | MIT OR Apache-2.0; package licence files checked, copyright notices in `NOTICE` |
+| `roxmltree` 0.21.2 (unmodified XML dependency) | [roxmltree 0.21.2](https://crates.io/crates/roxmltree/0.21.2) | MIT OR Apache-2.0; package licence files checked, copyright notice in `NOTICE` |
 | `sysinfo` 0.39.6 (unmodified dependency) | [sysinfo 0.39.6](https://crates.io/crates/sysinfo/0.39.6), [upstream](https://github.com/GuillaumeGomez/sysinfo) | MIT; package licence files checked, copyright notices in `NOTICE` |

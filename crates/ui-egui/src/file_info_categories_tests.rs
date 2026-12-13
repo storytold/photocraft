@@ -275,6 +275,73 @@ fn file_info_lists_twelve_categories_in_order_with_only_measured_tooltips() {
 }
 
 #[test]
+fn file_info_media_pages_share_basic_fields_and_commit_once() {
+    let mut h = harness(vec2(1200.0, 1200.0), false);
+    let fixture = r#"<r:RDF xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><r:Description
+        xmlns:dm="http://ns.adobe.com/xmp/1.0/DynamicMedia/" dm:trackNumber="4" dm:loop="True" dm:videoFrameRate="25"/></r:RDF>"#;
+    h.state_mut()
+        .session
+        .edit("Media fixture", |doc, _| {
+            doc.metadata.xmp = Some(fixture.into());
+            Ok(())
+        })
+        .unwrap();
+    let entries = h.state().session.active().unwrap().history.entries().len();
+    open(&mut h);
+    set(&mut h, "title", json!("Shared title"));
+    set(&mut h, "category", json!("audioData"));
+    assert_eq!(dialog(&mut h)["fields"]["title"], "Shared title");
+    h.get_by_role_and_label(Role::TextInput, "Artist");
+    assert_eq!(camera_value(&h, "Track Number"), "4");
+    let reply = call(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "loop", "value": false}));
+    assert_eq!(reply["ok"], false);
+    assert_eq!(dialog(&mut h)["fields"]["loop"], true);
+    set(&mut h, "artist", json!("Performer"));
+    set(&mut h, "copyright", json!("Shared copyright"));
+    set(&mut h, "releaseDate", json!("2024/05/06 07:08:09"));
+    assert_eq!(dialog(&mut h)["fields"]["releaseDate"], "2024-05-06 07:08:09");
+
+    set(&mut h, "category", json!("videoData"));
+    h.get_by_role_and_label(Role::TextInput, "Tape Name");
+    assert_eq!(camera_value(&h, "Frame Rate"), "25");
+    set(&mut h, "shotDate", json!("2024"));
+    set(&mut h, "category", json!("basic"));
+    assert_eq!(dialog(&mut h)["fields"]["copyright"], "Shared copyright");
+    h.get_by_role_and_label(Role::Button, "OK").click();
+    h.run_steps(5);
+    assert!(h.state().framework.dialogs.is_empty());
+    assert_eq!(h.state().session.active().unwrap().history.entries().len(), entries + 1);
+    let info = h.state_mut().session.execute("file.fileInfo", json!({})).unwrap();
+    assert_eq!(info["title"], "Shared title");
+    assert_eq!(info["copyright"], "Shared copyright");
+    assert_eq!(info["artist"], "Performer");
+    assert_eq!(info["releaseDate"], "2024-05-06T07:08:09");
+    assert_eq!(info["shotDate"], "2024");
+
+    open(&mut h);
+    h.get_by_role_and_label(Role::Button, "OK").click();
+    h.run_steps(5);
+    assert_eq!(h.state().session.active().unwrap().history.entries().len(), entries + 1);
+}
+
+#[test]
+fn file_info_media_invalid_date_clears_when_keyboard_focus_moves() {
+    let mut h = harness(vec2(1200.0, 1200.0), false);
+    open(&mut h);
+    set(&mut h, "category", json!("audioData"));
+    let field = h.get_by_role_and_label(Role::TextInput, "Release Date");
+    field.click();
+    h.run_steps(1);
+    h.event(egui::Event::Text("2025/02/30".into()));
+    h.run_steps(2);
+    assert_eq!(h.get_by_role_and_label(Role::TextInput, "Release Date").accesskit_node().value().as_deref(), Some("2025/02/30"));
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    assert_eq!(dialog(&mut h)["fields"]["releaseDate"], "");
+    assert_eq!(h.get_by_role_and_label(Role::TextInput, "Release Date").accesskit_node().value().as_deref(), Some(""));
+}
+
+#[test]
 fn category_click_and_control_switch_are_inspectable_and_reopen_on_the_last_page() {
     let mut h = harness(vec2(1200.0, 900.0), false);
     open(&mut h);

@@ -1,5 +1,8 @@
 use super::{EngineError, Result, Session, Value, json};
 
+mod media;
+pub use media::normalize_media_date;
+
 // ---------- File Info (XMP) ----------
 
 /// The File Info fields we edit, as (JSON key, XMP property, container kind).
@@ -697,20 +700,27 @@ pub fn write_file_info(xmp: Option<&str>, info: &Value) -> String {
 
 pub(super) fn file_info(s: &mut Session, p: &Value) -> Result<Value> {
     let keys = ["title", "author", "authorTitle", "description", "keywords", "copyright", "copyrightStatus", "copyrightUrl"];
-    let edits = p.as_object().is_some_and(|m| m.keys().any(|k| keys.contains(&k.as_str())));
-    if edits {
-        let xmp = s.active().ok_or(EngineError::NoDocument)?.doc.metadata.xmp.clone();
-        let new = write_file_info(xmp.as_deref(), p);
-        s.edit("File Info", |doc, _| {
-            doc.metadata.xmp = Some(new.into());
-            Ok(())
-        })?;
+    let xmp = s.active().ok_or(EngineError::NoDocument)?.doc.metadata.xmp.clone();
+    let base = xmp.as_deref().unwrap_or_default();
+    let media = media::edits(p)?;
+    let current = read_file_info(xmp.as_deref());
+    let basic_changed = keys.iter().any(|key| p.get(key).is_some_and(|v| current.get(key) != Some(v)));
+    let media_packet = media::rewrite(base, &media)?;
+    if basic_changed || media_packet.is_some() {
+        let new = if basic_changed { write_file_info(media_packet.as_deref().or(xmp.as_deref()), p) } else { media_packet.unwrap_or_default() };
+        if new != base {
+            s.edit("File Info", |doc, _| {
+                doc.metadata.xmp = Some(new.into());
+                Ok(())
+            })?;
+        }
     }
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let mut info = read_file_info(d.doc.metadata.xmp.as_deref());
     if let Value::Object(m) = &mut info {
         m.insert("camera".into(), camera_data(d.doc.metadata.exif.as_deref().map(Vec::as_slice), d.doc.metadata.xmp.as_deref()));
         m.insert("history".into(), json!(file_history(d.doc.metadata.xmp.as_deref())));
+        m.extend(media::read(d.doc.metadata.xmp.as_deref().unwrap_or_default()));
     }
     Ok(info)
 }
