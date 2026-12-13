@@ -989,9 +989,7 @@ fn effect_entry(fx: Option<&Value>, kind: &str, mut params: Value, initial_light
                 let shown = values_of(&original, initial_light_angle.unwrap_or(120.0) as f32);
                 // Unedited transparency stops stay out too when only the colours changed: a loaded list
                 // can hold more stops than a command takes (#16354 review).
-                if let Some((edited, opened)) =
-                    gradient_field::stops_from_json(&Value::Object(edits.clone())).zip(gradient_field::stops_from_json(&shown))
-                {
+                if let Some((edited, opened)) = gradient_field::stops_from_json(&Value::Object(edits.clone())).zip(gradient_field::stops_from_json(&shown)) {
                     if gradient_field::same(&edited, &opened) {
                         edits.remove(gradient_field::KEY);
                     }
