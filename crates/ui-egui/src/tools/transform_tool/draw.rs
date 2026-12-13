@@ -91,7 +91,7 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
         warp::bend_edit(app, events);
     }
     match apply {
-        Some(ApplyBy::Key | ApplyBy::DoubleClick) => commit(app),
+        Some(ApplyBy::Key | ApplyBy::DoubleClick | ApplyBy::SecondaryClickOutside { .. }) => commit(app),
         Some(ApplyBy::ClickOutside { at, .. }) => commit::apply_click(app, at),
         _ if let Some(at) = far_press => commit::apply_click(app, at),
         _ => {}
@@ -158,11 +158,10 @@ fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
                 let [_, puppet_warp] = crate::canvas_tool_menu::transform_app_rows();
                 let rows = [puppet_warp];
                 let show = |ui: &mut egui::Ui| {
-                    TransformOverlay::new("Free Transform", &t.session, &settings)
-                        .reference_point_pointer(!crate::frame_tool::frame_transform(t))
-                        .id(id)
-                        .menu_rows(&rows)
-                        .show_at(ui, rect)
+                    let overlay = TransformOverlay::new("Free Transform", &t.session, &settings);
+                    // Frame geometry uses this overlay too; keep its existing context-menu reach.
+                    let overlay = if crate::frame_tool::frame_transform(t) { overlay } else { overlay.context_menu_reach(200.0) };
+                    overlay.reference_point_pointer(!crate::frame_tool::frame_transform(t)).id(id).menu_rows(&rows).show_at(ui, rect)
                 };
                 let shown = match box_menu_words(t, &pv.doc) {
                     Some(words) => with_env(ui, |set| set.words = Some(WordsOverride::Overlay(words)), show),
