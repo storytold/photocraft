@@ -614,7 +614,7 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
         }
         crate::state::Tool::Gradient => crate::gradient_ui::tool::info_hint(pointer::mods(ui.ctx())),
         crate::state::Tool::RotateView if hover_pixel(app).is_some() => {
-            let hand_held = app.canvas_tools.momentary.held() == Some(craft::ui::canvas::MomentaryCommands::Hand);
+            let hand_held = crate::hold_keys::reposition_held(app);
             let hint = if mods.alt || mods.ctrl || mods.cmd || hand_held {
                 None
             } else if cfg!(target_os = "macos") {
