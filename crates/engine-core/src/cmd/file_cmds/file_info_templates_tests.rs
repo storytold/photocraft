@@ -216,6 +216,78 @@ fn file_info_templates_reject_inherited_xml_context_without_changing_metadata() 
     }
 }
 
+#[test]
+fn file_info_templates_ordinary_command_updates_and_clears_namespace_aliases() {
+    for source in [
+        packet("<dc:title>Old</dc:title>").replace("dc:", "d:").replace("xmlns:dc", "xmlns:d"),
+        packet("").replace("rdf:about=\"\"", "rdf:about=\"\" d:title=\"Old\"").replace("xmlns:dc=", "xmlns:d="),
+    ] {
+        let mut session = session();
+        session
+            .edit("Aliased metadata", |doc, _| {
+                doc.metadata.xmp = Some(source.into());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(session.execute("file.fileInfo", json!({"title":"New"})).unwrap()["title"], "New");
+        assert_eq!(session.execute("file.fileInfo", json!({})).unwrap()["title"], "New");
+        let xmp = session.active().unwrap().doc.metadata.xmp.as_deref().unwrap();
+        let tree = craft_xml::parse(xmp.as_bytes()).unwrap();
+        assert_eq!(tree.find_all(craft_xml::Local("title")).count(), 1, "one replacement property");
+        assert!(!xmp.contains("d:title"), "the equivalent alias is removed");
+        assert_eq!(session.execute("file.fileInfo", json!({"title":""})).unwrap()["title"], "");
+        let xmp = session.active().unwrap().doc.metadata.xmp.as_deref().unwrap();
+        assert_eq!(craft_xml::parse(xmp.as_bytes()).unwrap().find_all(craft_xml::Local("title")).count(), 0);
+        assert!(!xmp.contains("d:title"));
+    }
+}
+
+#[test]
+fn file_info_templates_ordinary_command_preserves_lexical_envelope_and_untouched_properties() {
+    let opaque = r#"<fixture:opaque note="é"><dc:title xmlns:dc="urn:foreign">Foreign</dc:title><dc:title>Nested</dc:title></fixture:opaque>"#;
+    let subject = r#"<rdf:Description rdf:about="urn:other" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Other</dc:title></rdf:Description>"#;
+    let mut source = packet(&format!("<!-- untouched comment --><?fixture keep?>{opaque}<dc:title>Old</dc:title>"))
+        .replace("<x:xmpmeta ", "<x:xmpmeta x:xmptk=\"Authored wrapper\" ")
+        .replace("rdf:about=\"\"", "rdf:about=\"\" xmp:CreatorTool=\"Unchanged tool\"")
+        .replace("</rdf:RDF>", &format!("{subject}</rdf:RDF>"));
+    source = format!("<?xpacket begin=\"\u{feff}\"?>\n{source}\n<?xpacket end=\"w\"?>");
+    let mut session = session();
+    session
+        .edit("Lexical metadata", |doc, _| {
+            doc.metadata.xmp = Some(source.clone().into());
+            Ok(())
+        })
+        .unwrap();
+    session.execute("file.fileInfo", json!({"title":"Old"})).unwrap();
+    assert_eq!(session.active().unwrap().doc.metadata.xmp.as_deref(), Some(source.as_str()), "a no-op keeps every byte");
+    session.execute("file.fileInfo", json!({"title":"Nouvelle étiquette"})).unwrap();
+    let xmp = session.active().unwrap().doc.metadata.xmp.as_deref().unwrap();
+    for kept in [opaque, subject, "<!-- untouched comment -->", "<?fixture keep?>", "x:xmptk=\"Authored wrapper\"", "xmp:CreatorTool=\"Unchanged tool\""] {
+        assert!(xmp.contains(kept), "untouched XML remains verbatim: {kept}");
+    }
+    assert!(xmp.starts_with("<?xpacket begin=\"\u{feff}\"?>\n"));
+    assert!(xmp.ends_with("\n<?xpacket end=\"w\"?>"));
+    assert_eq!(read_file_info(Some(xmp))["title"], "Nouvelle étiquette");
+}
+
+#[test]
+fn file_info_templates_ordinary_unsupported_packets_keep_the_legacy_fallback() {
+    for source in [packet("<dc:title>Old</dc:title>").replace("<rdf:RDF ", "<rdf:RDF xml:base=\"https://example.invalid/base/\" "), "<unclosed>".to_owned()] {
+        assert!(validate_template(&source).is_err());
+        let params = json!({"title":"New"});
+        let expected = super::write_file_info(Some(&source), &params);
+        let mut session = session();
+        session
+            .edit("Unsupported imported metadata", |doc, _| {
+                doc.metadata.xmp = Some(source.into());
+                Ok(())
+            })
+            .unwrap();
+        session.execute("file.fileInfo", params).unwrap();
+        assert_eq!(session.active().unwrap().doc.metadata.xmp.as_deref(), Some(expected.as_str()));
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn file_info_templates_native_export_list_and_capped_utf8_import() {

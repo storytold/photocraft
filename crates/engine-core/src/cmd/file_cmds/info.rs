@@ -717,7 +717,10 @@ pub(super) fn file_info(s: &mut Session, p: &Value) -> Result<Value> {
     let edits = packet.is_some() || p.as_object().is_some_and(|m| m.keys().any(|k| keys.contains(&k.as_str())));
     if edits {
         let xmp = s.active().ok_or(EngineError::NoDocument)?.doc.metadata.xmp.clone();
-        let new = packet.unwrap_or_else(|| write_file_info(xmp.as_deref(), p));
+        let new = match packet {
+            Some(packet) => packet,
+            None => templates::write_existing(xmp.as_deref(), p)?,
+        };
         s.edit("File Info", |doc, _| {
             doc.metadata.xmp = Some(new.into());
             Ok(())

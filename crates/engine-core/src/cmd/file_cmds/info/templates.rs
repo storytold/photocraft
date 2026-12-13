@@ -284,6 +284,126 @@ pub(super) fn write_basic(source: Option<&str>, fields: &Value) -> Result<String
     Ok(packet)
 }
 
+/// Ordinary edits retain the original packet's lexical envelope and all untouched properties.
+/// Unsupported imported packets keep the pre-template writer's policy; a supported write error
+/// is propagated instead of falling back after a partial attempt.
+pub(super) fn write_existing(source: Option<&str>, fields: &Value) -> Result<String> {
+    let Some(source) = source else { return Ok(write_file_info(None, fields)) };
+    let current = match basic_fields(source) {
+        Ok(current) => current,
+        Err(_) => return Ok(write_file_info(Some(source), fields)),
+    };
+    let changed: serde_json::Map<_, _> = current
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(key, old)| fields.get(key).filter(|value| *value != old).map(|value| (key.clone(), value.clone())))
+        .collect();
+    if changed.is_empty() {
+        return Ok(source.to_owned());
+    }
+    // A self-closing RDF root has no insertion site; retain the existing replacement policy.
+    if super::rdf_end_scan(source).is_none() {
+        return Ok(write_file_info(Some(source), fields));
+    }
+    let keys: Vec<_> = super::INFO_FIELDS
+        .into_iter()
+        .chain([("copyrightStatus", "xmpRights:Marked", ""), ("copyrightUrl", "xmpRights:WebStatement", "")])
+        .filter(|(key, _, _)| changed.contains_key(*key))
+        .filter_map(|(_, name, _)| {
+            let (prefix, local) = name.split_once(':')?;
+            let uri = match prefix {
+                "dc" => "http://purl.org/dc/elements/1.1/",
+                "photoshop" => "http://ns.adobe.com/photoshop/1.0/",
+                "xmpRights" => "http://ns.adobe.com/xap/1.0/rights/",
+                _ => return None,
+            };
+            Some((uri.to_owned(), local.to_owned()))
+        })
+        .collect();
+    struct Open {
+        namespaces: Namespaces,
+        rdf: bool,
+        description: bool,
+        document: bool,
+        property: bool,
+        remove: Option<usize>,
+    }
+    let mut stack: Vec<Open> = Vec::new();
+    let mut removals = Vec::new();
+    let mut events = craft_xml::Options::default().strict().events(source.as_bytes());
+    while let Some(event) = events.next().map_err(|why| error(why.to_string()))? {
+        let span = events.span();
+        match event {
+            craft_xml::Event::Start { name, attrs } => {
+                let element = El { name, attrs, children: Vec::new() };
+                let empty = Namespaces::new();
+                let namespaces = scope(&element, stack.last().map_or(&empty, |open| &open.namespaces));
+                let name = expanded(&element.name, &namespaces, false)?;
+                let property = stack.last().is_some_and(|open| open.property || open.description);
+                let rdf = !property && name == (RDF.to_owned(), "RDF".to_owned());
+                let description = !property && stack.last().is_some_and(|open| open.rdf) && name == (RDF.to_owned(), "Description".to_owned());
+                let document = description
+                    && !element
+                        .attrs
+                        .iter()
+                        .any(|(name, value)| !value.is_empty() && expanded(name, &namespaces, true).ok() == Some((RDF.to_owned(), "about".to_owned())));
+                if document {
+                    let tag = source.get(span.clone()).ok_or_else(|| error("invalid XML span"))?;
+                    for (name, _) in &element.attrs {
+                        if expanded(name, &namespaces, true).is_ok_and(|key| keys.contains(&key))
+                            && let Some((start, end, _)) = super::find_attr(tag, name)
+                        {
+                            removals.push(span.start + start..span.start + end);
+                        }
+                    }
+                }
+                let remove = (stack.last().is_some_and(|open| open.document) && keys.contains(&name)).then_some(span.start);
+                stack.push(Open { namespaces, rdf, description, document, property, remove });
+            }
+            craft_xml::Event::End { .. } => {
+                let open = stack.pop().ok_or_else(|| error("invalid XML nesting"))?;
+                if let Some(start) = open.remove {
+                    removals.push(start..span.end);
+                }
+            }
+            _ => {}
+        }
+    }
+    removals.sort_unstable_by_key(|span| span.start);
+    let mut end = 0;
+    for span in &removals {
+        // The XML reader reports UTF-8 byte spans. Check every boundary and disjoint ordering
+        // before changing the string, so malformed offsets cannot panic or remove other data.
+        if span.start < end || source.get(span.clone()).is_none() {
+            return Err(error("invalid or overlapping XML spans"));
+        }
+        end = span.end;
+    }
+    let generated = write_file_info(None, &Value::Object(changed));
+    validate_template(&generated)?;
+    let mut body = String::new();
+    if let Some((start, end, _)) = super::find_element(&generated, "rdf:Description") {
+        // Keep the Basic writer's child spelling and Description-level declarations. The
+        // fragment leaves its generated RDF parent, so give it that parent's RDF binding.
+        let fragment = generated.get(start..end).ok_or_else(|| error("invalid generated XML span"))?;
+        let rest = fragment.strip_prefix("<rdf:Description").ok_or_else(|| error("invalid generated description"))?;
+        body = format!("<rdf:Description xmlns:rdf=\"{RDF}\"{rest}");
+        validate_template(&format!("<rdf:RDF xmlns:rdf=\"{RDF}\">{body}</rdf:RDF>"))?;
+    }
+    let mut output = source.to_owned();
+    for span in removals.into_iter().rev() {
+        output.replace_range(span, "");
+    }
+    let (at, _, _) = super::rdf_end_scan(&output).ok_or_else(|| error("the RDF insertion site changed"))?;
+    if !output.is_char_boundary(at) {
+        return Err(error("invalid XML insertion span"));
+    }
+    output.insert_str(at, &body);
+    validate_template(&output)?;
+    Ok(output)
+}
+
 fn text<'a>(value: &'a Value, key: &str) -> Result<Option<&'a str>> {
     value.get(key).map(|v| v.as_str().ok_or_else(|| error(format!("{key} must be text")))).transpose()
 }
