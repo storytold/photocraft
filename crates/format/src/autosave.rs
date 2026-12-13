@@ -144,11 +144,9 @@ fn recovery_key_state(dir: &Path, key: &str) -> RecoveryKeyGeneration {
     static KEYS: OnceLock<RecoveryKeyRegistry> = OnceLock::new();
     let identity = std::fs::canonicalize(dir)
         .unwrap_or_else(|_| if dir.is_absolute() { dir.to_path_buf() } else { std::env::current_dir().unwrap_or_default().join(dir) });
-    let mut dir_identity = identity.to_string_lossy().into_owned();
+    let dir_identity = identity.to_string_lossy().into_owned();
     #[cfg(windows)]
-    {
-        dir_identity.make_ascii_lowercase();
-    }
+    let dir_identity = dir_identity.to_ascii_lowercase();
     let registry = KEYS.get_or_init(|| Mutex::new(HashMap::new()));
     let mut registry = registry.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     registry.retain(|_, current| current.strong_count() > 0);
