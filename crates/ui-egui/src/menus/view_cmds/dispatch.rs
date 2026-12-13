@@ -6,7 +6,7 @@ use super::arrange::{arrange, command as arrange_command, layout_checked};
 use super::dialogs::front;
 use super::options::{pixel_aspect_ratio, show_slot, snap_slot};
 use super::screen_mode_names;
-use super::{LANGUAGE, PIXEL_ASPECTS, PhotocraftApp, SCREEN_MODES, Show, SnapTo, Value, json};
+use super::{LANGUAGE, PIXEL_ASPECTS, PhotocraftApp, SCREEN_MODES, Show, SnapTo, TILE_BOUNDS, Value, json};
 
 /// The ids `panel_docking::command` runs for Window › panels and the Type menu's Character and Paragraph.
 const PANEL_IDS: [&str; 27] = [
@@ -54,7 +54,7 @@ fn is_options_bar(id: &str) -> bool {
 /// Ids handled here (live menu items).
 pub fn handles(id: &str) -> bool {
     if let Some(k) = id.strip_prefix("view.show.") {
-        return show_slot(&mut Show::default(), k).is_some() || k == "all";
+        return show_slot(&mut Show::default(), k).is_some() || k == "all" || id == TILE_BOUNDS;
     }
     if let Some(k) = id.strip_prefix("view.snapTo.") {
         return snap_slot(&mut SnapTo::default(), k).is_some() || k == "all" || k == "none";
@@ -115,6 +115,8 @@ pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabl
         "view.screenMode.cycle" | "view.screenMode.cycleBack" => app.ui.text_edit.is_none() && doc,
         "view.screenMode.fullScreen" | "view.screenMode.fullScreenWithMenuBar" => doc,
         "view.rotateView" | "view.actualSize" => doc,
+        // The tile bounds outline the document among the Pattern Preview copies, so there is nothing to show without them.
+        TILE_BOUNDS => doc && app.ui.view.pattern_preview,
         // None has something to clear only while a Snap To target is checked (#19606).
         "view.snapTo.none" => {
             let s = app.ui.view.snap_to;
@@ -154,6 +156,9 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     // Guides is checked when any guide kind's Show flag is on (#18533).
     if id == "view.show.guides" {
         return Some(o.show.canvas_guides || o.show.artboard_guides);
+    }
+    if id == TILE_BOUNDS {
+        return Some(app.session.active().is_some_and(|d| !o.tile_bounds_hidden.contains(&d.doc.id)));
     }
     if let Some(k) = id.strip_prefix("view.show.") {
         let mut s = o.show;
@@ -359,10 +364,27 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
         app.ui.panels.options_bar = show;
         return Ok(json!(show));
     }
+    let active = app.session.active().map(|d| d.doc.id);
     let o = &mut app.ui.view;
+    if id == TILE_BOUNDS {
+        let doc = active.ok_or("no document open")?;
+        if !o.pattern_preview {
+            return Err("Pattern Preview Tile Bounds needs View › Pattern Preview on".into());
+        }
+        let on = flag_param(p, !o.tile_bounds_hidden.contains(&doc));
+        o.tile_bounds_hidden.retain(|d| *d != doc);
+        if on {
+            // Showing an item turns Extras back on, as for the other Show items.
+            o.extras = true;
+        } else {
+            o.tile_bounds_hidden.push(doc);
+        }
+        return Ok(json!(on));
+    }
     if let Some(k) = id.strip_prefix("view.show.") {
         if k == "all" {
             o.show = Show { layer_edges: true, mesh: true, ..Show::default() };
+            o.tile_bounds_hidden.retain(|d| Some(*d) != active);
             o.extras = true;
             app.ui.extras.grid = true;
             app.ui.extras.guides = true;
@@ -434,7 +456,12 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
             Ok(json!(o.pixel_aspect_correction))
         }
         "view.patternPreview" => {
+            let was = o.pattern_preview;
             o.pattern_preview = flag_param(p, o.pattern_preview);
+            if o.pattern_preview && !was {
+                // Turning Pattern Preview on checks Pattern Preview Tile Bounds again, also where it was unchecked.
+                o.tile_bounds_hidden.clear();
+            }
             Ok(json!(o.pattern_preview))
         }
         "view.pixelArtPreview" => {
