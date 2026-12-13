@@ -1501,12 +1501,13 @@ fn fs_mglow(in: VOut) -> @location(0) vec4<f32> {
 }
 
 // How much a translucent pixel follows the uniform-patch value (`effects::translucent_patch`):
-// 1 for a uniform neighbourhood, falling linearly to 0 as the non-zero neighbours' alpha departs
-// from `a` (p1.z = slack, p1.w = limit). Pixels outside the chunk count as transparent; an
+// 1 for a uniform neighbourhood, falling linearly to 0 as the non-zero neighbours' alpha range
+// grows (p1.z = slack, p1.w = limit). Pixels outside the chunk count as transparent; an
 // isolated partial pixel (fewer than four non-zero pixels around it) gets 0.
 fn partial_alpha_patch(p: vec2<i32>, a: f32) -> f32 {
     var covered = 1.0;
-    var deviation = 0.0;
+    var low = a;
+    var high = a;
     for (var dy = -1; dy <= 1; dy++) {
         for (var dx = -1; dx <= 1; dx++) {
             let q = p + vec2(dx, dy);
@@ -1514,12 +1515,13 @@ fn partial_alpha_patch(p: vec2<i32>, a: f32) -> f32 {
             let v = textureLoad(tex_b, q, 0).r;
             if (v != 0.0) {
                 covered += 1.0;
-                deviation = max(deviation, abs(v - a));
+                low = min(low, v);
+                high = max(high, v);
             }
         }
     }
     if (covered < 4.0) { return 0.0; }
-    return 1.0 - clamp((deviation - op.p1.z) / (op.p1.w - op.p1.z), 0.0, 1.0);
+    return 1.0 - clamp((high - low - op.p1.z) / (op.p1.w - op.p1.z), 0.0, 1.0);
 }
 
 // Last step of a coverage map: p0 = (|A - B| (satin), 1 - v (1: before the contour, 2: after it,

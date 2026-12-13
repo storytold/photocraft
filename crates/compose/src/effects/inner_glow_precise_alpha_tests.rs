@@ -98,6 +98,22 @@ fn other_precise_settings_keep_their_profiles() {
 }
 
 #[test]
+fn precise_inner_glow_keeps_the_edge_ramp_across_a_multistep_transition() {
+    let mut shape = super::Map::new(24, 24, 1.0);
+    for row in shape.v.chunks_exact_mut(shape.w) {
+        for (a, level) in row[10..].iter_mut().zip([255, 223, 191, 159, 127]) {
+            *a = level as f32 / 255.0;
+        }
+        row[15..].fill(127.0 / 255.0);
+    }
+    let precise = glow(GlowTechnique::Precise);
+    let original = super::glow_map(&shape, &Glow { anti_alias: true, ..precise.clone() }, true, (0, 0));
+    let map = super::glow_map(&shape, &precise, true, (0, 0));
+    let start = 12 * shape.w + 11;
+    assert_eq!(map.v[start..start + 3], original.v[start..start + 3]);
+}
+
+#[test]
 fn precise_inner_glow_preserves_transitions_and_isolated_pixels() {
     let mut shape = super::Map::new(9, 9, 0.0);
     shape.v[0] = 0.5;
