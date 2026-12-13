@@ -311,7 +311,12 @@ fn tone_of(tool: Tool) -> TrailTone {
 pub(crate) fn feed(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]]) {
     let Some(st) = app.session.active() else { return };
     let size = [st.doc.size.width, st.doc.size.height];
-    let brush = (*app.session.tools.brush).clone();
+    let mut brush = (*app.session.tools.brush).clone();
+    // The Spot Healing Brush has no Smoothing, so its stroke keeps its corners (#2138); so does
+    // the trail that shows it.
+    if tool == Tool::SpotHealing {
+        brush.smoothing.enabled = false;
+    }
     let trail = app.trail.get_or_insert_with(|| Trail::new(&mut app.texture_serials, size).toned(tone_of(tool)));
     if tool == Tool::QuickSelection {
         trail.feed(points, brush.size);

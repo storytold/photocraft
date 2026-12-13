@@ -100,7 +100,8 @@ impl Session {
         if let Some(why) = color_channels::refusal(self, id, &run_params) {
             return Err(EngineError::Disabled(id.into(), why));
         }
-        if let Err(why) = self.explicit_layer_enabled(spec, params)?.unwrap_or_else(|| self.precondition(spec, &run_params)) {
+        // Both judge the target the command runs with, as `is_enabled_with` does (#10469).
+        if let Err(why) = self.explicit_layer_enabled(spec, &run_params)?.unwrap_or_else(|| self.precondition(spec, &run_params)) {
             return Err(EngineError::Disabled(id.to_string(), why));
         }
         if let Some(why) = self.job_conflict(id, spec.journal) {
@@ -165,6 +166,14 @@ impl Session {
         if self.names_existing_layer(spec.id, params) {
             return Ok(());
         }
+        // Define Custom Shape on a path the call names (`work` or a saved path): the precondition judges that path,
+        // not only the implicit one, as the command itself resolves it (CodeRabbit on #16186).
+        if spec.id == "edit.defineCustomShape"
+            && let Some(named) = params.get("path").and_then(Value::as_str)
+        {
+            let d = self.active().ok_or("no document open")?;
+            return crate::edit_menu_cmds::current_path(&d.doc, d.active_layer, Some(named)).map(|_| ()).ok_or_else(|| "no such path".to_string());
+        }
         // A recorded invalid comp index succeeds without an edit, even with no comps.
         // Ordinary Apply and references by id/name retain the command's usual precondition.
         if spec.id == "layerComp.apply"
@@ -200,6 +209,11 @@ impl Session {
         // with several layers selected (#17306).
         if spec.id == crate::background_cmds::CMD && params.get("layer").is_some_and(|l| !l.is_null()) {
             return crate::background_cmds::can_convert_active(self);
+        }
+        // A warp that names its layer (an open warp session's commit) runs whatever else is
+        // selected; the menu (no params) is greyed with several layers selected.
+        if let Some(r) = crate::distort_cmds::named_layer_enabled(spec.id, self, params) {
+            return r;
         }
         // A named layer takes Paste Shape Attributes whatever else is selected: the check resolves
         // the named layer itself, so an enablement query (no temporary activation) sees the same
