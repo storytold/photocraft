@@ -283,8 +283,7 @@ pub fn finish_drag(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &ShapeGeo
 /// Finish a Shape-tool drag with the geometry the framework tool committed (⇧ and ⌥ are already in
 /// it): Path mode adds the outline to the Work Path, Custom Shape places the preset, the others
 /// make a shape layer. A geometry too small to draw changes nothing. `mods` are the modifiers held
-/// at the release, `press` the ones held at the press, which can pick the path operation
-/// ([`press_path_op`] for the Polygon tool, and the Triangle tool's press, #13366).
+/// at the release, `press` the ones held at the press, which can pick the path operation.
 pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &ShapeGeometry, mods: Mods, press: Mods) {
     let Some(geometry) = snapped(geometry, mods.shift, snaps_to_pixels(app, kind)) else { return };
     let history = tool_history_name(kind)
@@ -355,16 +354,14 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
         Err(e) => return report(app, e),
     };
     p["historyName"] = json!(history);
-    // With an operation other than New Layer the drag joins the active shape layer. The modifiers held
-    // at the press ask for that operation for the Triangle tool in Shape mode only (#13366): the other
-    // Shape tools' rows in the same epic are open, and Path and Pixels mode keep the options bar's rule.
+    // In Shape mode a supported tool's press can pick the operation before the options bar does.
     if let Some(op) = drag_path_op(app, kind, press)
         && let Some(id) = super::options::selected_shape(&app.session)
     {
         p["addTo"] = json!(id.0);
         p["op"] = json!(op);
         // The press's operation is the Polygon tool's own step (#13320); the options bar's stays Add Shape.
-        if press_path_op(app, kind, press).is_some() {
+        if kind == ShapeKind::Polygon && press_path_op(app, kind, press).is_some() {
             p["addHistoryName"] = json!("Polygon Tool");
         }
     }
@@ -373,40 +370,19 @@ pub fn finish_drag_pressed(app: &mut PhotocraftApp, kind: ShapeKind, geometry: &
     }
 }
 
-/// The operation the next Shape-tool drag is added with: the one the modifiers held at the press
-/// pick ([`press_path_op`] for the Polygon tool, [`triangle_press_op`] for the Triangle tool),
-/// else the options bar's Path operations; None for a new shape layer.
+/// The operation picked at the press, then the options bar's operation, or None for a new layer.
 fn drag_path_op(app: &PhotocraftApp, kind: ShapeKind, press: Mods) -> Option<&'static str> {
-    press_path_op(app, kind, press).or_else(|| triangle_press_op(app, kind, press)).or_else(|| super::pen::shape_path_op(&app.ui.tool_options))
+    press_path_op(app, kind, press).or_else(|| super::pen::shape_path_op(&app.ui.tool_options))
 }
 
-/// The Triangle tool's ⇧, ⌥ or ⇧⌥ held at the press, in Shape mode: the drag joins the active shape
-/// layer as a Combine, Subtract or Intersect component (#13366). Not measured, so None: another shape
-/// tool, Path or Pixels mode, a press that also holds Ctrl or Cmd, and no shape layer or a pixel
-/// layer active.
-fn triangle_press_op(app: &PhotocraftApp, kind: ShapeKind, press: Mods) -> Option<&'static str> {
-    if kind != ShapeKind::Triangle || app.ui.tool_options.shape_mode != super::VectorMode::Shape || press.cmd || press.ctrl {
-        return None;
-    }
-    // Several selected layers keep the options bar's rule, as for the Polygon tool's press.
-    if app.session.active().is_none_or(|st| st.selected_layers().len() != 1) {
-        return None;
-    }
-    match (press.shift, press.alt) {
-        (true, false) => Some("combine"),
-        (false, true) => Some("subtract"),
-        (true, true) => Some("intersect"),
-        (false, false) => None,
-    }
-}
-
-/// The Polygon tool's ⇧, ⌥ or ⇧⌥ held at the press, in Shape mode with one shape layer selected:
-/// the drag joins that layer as a Combine, Subtract or Intersect component, as in the reference
-/// application (#13320). The same keys still constrain and draw from the centre while held. Not
-/// measured, so None (the options bar's operation, as before): another shape tool, Path mode, a
-/// pixel layer or none active, several layers selected, and ⌘ / Ctrl held as well.
+/// The Line, Polygon and Triangle tools use the press's ⇧, ⌥ and ⇧⌥ to choose an operation when
+/// one shape layer is selected in Shape mode. Live modifiers still control the drag's geometry.
 fn press_path_op(app: &PhotocraftApp, kind: ShapeKind, press: Mods) -> Option<&'static str> {
-    if kind != ShapeKind::Polygon || app.ui.tool_options.shape_mode != super::VectorMode::Shape || press.cmd || press.ctrl {
+    if !matches!(kind, ShapeKind::Line | ShapeKind::Polygon | ShapeKind::Triangle)
+        || app.ui.tool_options.shape_mode != super::VectorMode::Shape
+        || press.cmd
+        || press.ctrl
+    {
         return None;
     }
     let st = app.session.active()?;

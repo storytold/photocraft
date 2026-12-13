@@ -255,6 +255,9 @@ mod shape_properties_tests;
 mod test_input;
 
 #[cfg(test)]
+mod line_press_path_ops_tests;
+
+#[cfg(test)]
 mod line_shift_snap_tests;
 
 #[cfg(test)]
