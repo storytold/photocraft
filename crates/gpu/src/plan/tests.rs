@@ -305,7 +305,12 @@ fn exterior_effects_merge_from_the_shape() {
     let p = plan(&d).unwrap();
     let fx: Vec<Kernel> = p.passes.iter().skip(2).map(|p| p.kernel).collect();
     assert_eq!(fx, [Kernel::Content, Kernel::FxPaint, Kernel::FxMerge], "{:?}", p.passes);
+    // The shadow still uses its effect map, but neither draw needs the full blend-mode shader.
+    let paint = p.passes.iter().find(|p| p.kernel == Kernel::FxPaint).unwrap();
+    assert!(paint.map.is_some());
+    assert_eq!(paint.draw_kernel(), Kernel::FxPaintSolid);
     let merge = p.passes.last().unwrap();
+    assert_eq!(merge.draw_kernel(), Kernel::FxMergeNormal);
     assert!(merge.flags & F_LAYER_SHAPE != 0);
     assert_eq!(merge.params[0][0], 0.7);
     d.layers[1].effects.items.push(photocraft_doc::Effect::ColorOverlay { common: photocraft_doc::FxCommon::new(BlendMode::Normal, 1.0), color: Color::WHITE });

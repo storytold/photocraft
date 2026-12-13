@@ -307,10 +307,16 @@ fn composite(mode: i32, b: vec4<f32>, s: vec4<f32>, opacity: f32) -> vec4<f32> {
         let m = srgb_to_lab(b.rgb) * (ab * (1.0 - as_) / ao) + srgb_to_lab(s.rgb) * (as_ / ao);
         return vec4(lab_to_srgb(m), ao);
     }
-    let bl = blend_rgb(mode, b.rgb, s.rgb);
+    return composite_result(b, s.rgb, as_, blend_rgb(mode, b.rgb, s.rgb));
+}
+
+// Share the alpha math and operation order across the general and specialized shaders.
+// src is the source colour on transparent pixels, bl the colour where both layers cover.
+fn composite_result(b: vec4<f32>, src: vec3<f32>, as_: f32, bl: vec3<f32>) -> vec4<f32> {
+    let ab = b.a;
     let ao = as_ + ab * (1.0 - as_);
     if (ao <= 0.0) { return vec4(0.0); }
-    let rgb = ((1.0 - as_) * ab * b.rgb + (1.0 - ab) * as_ * s.rgb + as_ * ab * bl) / ao;
+    let rgb = ((1.0 - as_) * ab * b.rgb + (1.0 - ab) * as_ * src + as_ * ab * bl) / ao;
     return vec4(rgb, ao);
 }
 
@@ -1363,16 +1369,12 @@ fn outline_share(cov: f32, l: f32) -> f32 {
     return min(outside / rest, 1.0);
 }
 
-// effects::paint: composite `colour × coverage × opacity` into A. B is the layer (its alpha `a`
+// Both effect paint shaders use the same coverage. B is the layer (its alpha `a`
 // is the effect shape). Coverage `kind`: 0 the effect map, 1 full; then F_KNOCKOUT m × (1 − a k)
 // (k = `p4.w`),
 // F_GATE inside ? m : 0, F_REL inside ? min(m / a, 1) : 0, F_STROKE_OUT inside ? (vector ? 0 : 1)
-// : m. F_REPLACE: the paint replaces A by the coverage instead of blending over it.
-@fragment
-fn fs_fxpaint(in: VOut) -> @location(0) vec4<f32> {
-    let p = local(in.pos);
-    let d = doc_px(p);
-    let dst = textureLoad(tex_a, p, 0);
+// : m.
+fn paint_coverage(p: vec2<i32>, d: vec2<i32>) -> f32 {
     let a = textureLoad(tex_b, p, 0).a;
     let inside_shape = a > INSIDE_EPS;
     var m = 1.0;
@@ -1385,6 +1387,27 @@ fn fs_fxpaint(in: VOut) -> @location(0) vec4<f32> {
     if ((op.flags & F_STROKE_OUT) != 0u && inside_shape) {
         m = select(1.0, 0.0, (op.flags & F_VECTOR) != 0u);
     }
+    return m;
+}
+
+@fragment
+fn fs_fxpaint_solid(in: VOut) -> @location(0) vec4<f32> {
+    let p = local(in.pos);
+    let dst = textureLoad(tex_a, p, 0);
+    let alpha = op.color.a * (paint_coverage(p, doc_px(p)) * op.opacity);
+    if (alpha <= 0.0) { return dst; }
+    // Only Multiply and Normal reach this entry point.
+    let src = op.color.rgb;
+    let bl = select(dst.rgb * src, src, op.mode == M_NORMAL);
+    return composite_result(dst, src, alpha, bl);
+}
+
+@fragment
+fn fs_fxpaint(in: VOut) -> @location(0) vec4<f32> {
+    let p = local(in.pos);
+    let d = doc_px(p);
+    let dst = textureLoad(tex_a, p, 0);
+    let m = paint_coverage(p, d);
     if (i32(op.p2.z) == 4) {
         // effects::paint_glow: the gradient at 1 - strength, opaque from strength 1 / gain (p0.x).
         let k = min(m * op.p0.x, 1.0) * op.opacity;
@@ -1484,17 +1507,35 @@ fn mix_premul(a: vec4<f32>, b: vec4<f32>, k: f32) -> vec4<f32> {
 // The layer with its interior effects (B) over the exterior result (A) in the layer's mode, then
 // layer opacity against the backdrop C. F_ATOP: C is a clipping base: effects were painted over
 // it as if opaque and the base keeps its alpha.
-@fragment
-fn fs_fxmerge(in: VOut) -> @location(0) vec4<f32> {
-    let p = local(in.pos);
-    var w = textureLoad(tex_a, p, 0);
+fn merge_layer(p: vec2<i32>) -> vec4<f32> {
     var l = textureLoad(tex_b, p, 0);
-    let c = textureLoad(tex_c, p, 0);
     if ((op.flags & F_LAYER_SHAPE) != 0u) {
         // fs_fxinit INIT_INSIDE then INIT_ALPHA, on the shape in B.
         l = vec4(l.rgb, select(0.0, op.p0.x, l.a > INSIDE_EPS) * min(l.a, 1.0));
     }
+    return l;
+}
+
+@fragment
+fn fs_fxmerge_normal(in: VOut) -> @location(0) vec4<f32> {
+    let p = local(in.pos);
+    var w = textureLoad(tex_a, p, 0);
+    let l = merge_layer(p);
+    if (l.a > 0.0 && (op.flags & F_NO_LAYER) == 0u) { w = composite_result(w, l.rgb, l.a, l.rgb); }
+    return finish_merge(p, w);
+}
+
+@fragment
+fn fs_fxmerge(in: VOut) -> @location(0) vec4<f32> {
+    let p = local(in.pos);
+    var w = textureLoad(tex_a, p, 0);
+    let l = merge_layer(p);
     if (l.a > 0.0 && (op.flags & F_NO_LAYER) == 0u) { w = composite_g(op.mode, w, l, 1.0, (op.flags & F_TEXT_GAMMA) != 0u); }
+    return finish_merge(p, w);
+}
+
+fn finish_merge(p: vec2<i32>, w: vec4<f32>) -> vec4<f32> {
+    let c = textureLoad(tex_c, p, 0);
     let atop = (op.flags & F_ATOP) != 0u;
     var before = c;
     if (atop) { before = vec4(c.rgb, 1.0); }
