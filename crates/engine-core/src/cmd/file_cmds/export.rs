@@ -7,6 +7,10 @@ use super::{ColorMode, Document, EngineError, Layer, LayerContent, LayerId, Rect
 mod layers_to_files_index_tests;
 
 #[cfg(test)]
+#[path = "layers_to_files_destination_tests.rs"]
+mod layers_to_files_destination_tests;
+
+#[cfg(test)]
 #[path = "layers_to_files_tif_tests.rs"]
 mod layers_to_files_tif_tests;
 
@@ -19,7 +23,16 @@ pub fn layers_to_files_needs_more_layers(doc: &Document) -> bool {
 
 pub(super) fn layers_to_files(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "file.export.layersToFiles";
-    let dir = str_param(p, "dir", cmd).or_else(|_| str_param(p, "output", cmd))?.to_string();
+    // The destination (#13969), before the first write: empty asks for one (the files would land
+    // in the working folder), and a folder that doesn't exist is refused, never created.
+    let dir = str_param(p, "dir", cmd).or_else(|_| str_param(p, "output", cmd)).unwrap_or_default().to_string();
+    if dir.trim().is_empty() {
+        return Err(EngineError::Other("Please specify destination.".into()));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if matches!(std::path::Path::new(&dir).try_exists(), Ok(false)) {
+        return Err(EngineError::Other(format!("Destination does not exist: {dir}")));
+    }
     let report = export_layers_report_with(s, p, |name, bytes| write_file(&join(&dir, name), bytes))?;
     let files: Vec<String> = report.files.iter().map(|name| join(&dir, name)).collect();
     Ok(json!({"files": files, "skipped": report.skipped}))
@@ -308,7 +321,9 @@ fn lut_layers<'a>(doc: &'a Document, ids: Option<&[LayerId]>) -> Result<Vec<&'a 
             layers.push(l);
         }
     }
-    if layers.is_empty() {
+    // An explicit list or the selection must name something to export; the default export of a document whose
+    // adjustment layers are all hidden is the identity table (#13743), as in RGB.
+    if layers.is_empty() && ids.is_some() {
         return Err(EngineError::BadParams { cmd: CMD.into(), msg: "no visible adjustment layers to export".into() });
     }
     Ok(layers)
@@ -534,6 +549,7 @@ pub fn bake_cube(doc: &Document, size: usize, title: &str) -> Result<String> {
 pub(super) fn color_lookup_tables(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "file.export.colorLookupTables";
     let d = s.active().ok_or(EngineError::NoDocument)?;
+    super::color_lookup_check(&d.doc).map_err(EngineError::Other)?;
     let size = match p.get("size") {
         None | Some(Value::Null) => 33,
         Some(v) => v.as_u64().ok_or_else(|| EngineError::BadParams { cmd: CMD.into(), msg: "size must be an integer".into() })?,
@@ -594,6 +610,10 @@ pub(super) fn push_unique(v: &mut Vec<f64>, x: f64) {
 #[cfg(test)]
 #[path = "export_clut_stack_tests.rs"]
 mod export_clut_stack_tests;
+
+#[cfg(test)]
+#[path = "export_clut_checks_tests.rs"]
+mod export_clut_checks_tests;
 
 #[cfg(test)]
 #[path = "layers_to_files_groups_tests.rs"]

@@ -229,6 +229,118 @@ fn delete_action_drops_its_function_key_but_deleting_a_step_keeps_it() {
     assert!(!s.prefs().shortcuts.contains_key(&key), "a new action with the same name starts unbound");
 }
 
+#[test]
+fn deleting_an_action_keeps_surviving_indexed_calls_on_the_same_target() {
+    let mut s = crate::session();
+    let embedded = json!({
+        "action": "Removed",
+        "steps": [["actions.play", {"action": 0}]],
+        "calledActions": [Action::new("Embedded", Vec::new())],
+    });
+    let caller = Action::new(
+        "Caller",
+        vec![
+            ActionStep::new("file.automate.batch", json!({"action": 1})),
+            ActionStep::new("actions.play", json!({"action": 0})),
+            ActionStep::new("file.automate.createDroplet", json!({"action": 1})),
+            ActionStep::new(
+                "file.automate.batch",
+                json!({"steps": [
+                    ["actions.play", {"action": 1}],
+                    {"command": "file.automate.batch", "params": {"action": 0}},
+                ]}),
+            ),
+            ActionStep::new("file.automate.batch", embedded.clone()),
+            ActionStep::new("actions.play", json!({"action": 3})),
+            ActionStep::new("file.automate.createDroplet", json!({"steps": [["actions.play", {"action": 1}]]})),
+            ActionStep::new("file.automate.createDroplet", json!({"action": [{"id": "actions.play", "params": {"action": 0}}]})),
+        ],
+    );
+    s.actions_mut().list = list_of(vec![Action::new("Removed", Vec::new()), Action::new("Survivor", Vec::new()), caller]);
+    s.execute("actions.delete", json!({"action": "Removed"})).unwrap();
+    let actions = s.actions().list.actions();
+    let steps = &actions[1].steps;
+    assert_eq!(actions[crate::file_cmds::batch_action(actions, &steps[0].params).unwrap()].name, "Survivor");
+    assert_eq!(steps[1].params["action"], "Removed", "a deleted target keeps the name it called");
+    assert_eq!(steps[1].params["actionDeleted"], true);
+    let error = resolve(actions, &steps[1].params, "actions.play").unwrap_err().to_string();
+    assert!(error.contains("`Removed` was deleted"), "{error}");
+    assert_eq!(steps[2].params["action"], 0);
+    assert_eq!(steps[3].params["steps"][0][1]["action"], 0);
+    assert_eq!(steps[3].params["steps"][1]["params"]["action"], "Removed");
+    assert_eq!(steps[3].params["steps"][1]["params"]["actionDeleted"], true);
+    assert_eq!(steps[4].params, embedded);
+    assert_eq!(steps[5].params["action"], 3, "an already out-of-range selector stays unchanged");
+    assert_eq!(steps[6].params["steps"][0][1]["action"], 0, "explicit droplet steps still capture the survivor");
+    assert_eq!(steps[7].params["action"][0]["params"]["action"], "Removed", "legacy inline droplets keep the deleted target's name");
+    assert_eq!(steps[7].params["action"][0]["params"]["actionDeleted"], true);
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("survivor.pcdroplet");
+    let mut params = steps[6].params.clone();
+    params["path"] = json!(path);
+    params["shim"] = json!(false);
+    s.execute("file.automate.createDroplet", params).unwrap();
+    let droplet: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(droplet["calledActions"][0]["name"], "Survivor");
+    assert_eq!(droplet["action"]["steps"][0][1]["action"], "Survivor");
+}
+
+#[test]
+fn deleting_an_action_does_not_rebind_named_calls_to_a_later_action() {
+    let mut s = crate::session();
+    let removed = Action { set: Some("Original".into()), ..Action::new("Target", Vec::new()) };
+    let caller = Action::new(
+        "Caller",
+        vec![
+            ActionStep::new("file.automate.batch", json!({"action": "Target", "set": "Original", "calledActions": []})),
+            ActionStep::new("file.automate.batch", json!({"action": "Target", "set": "Other"})),
+            ActionStep::new("actions.conditional", json!({"if": "always", "then": "Target", "else": "Other"})),
+        ],
+    );
+    s.actions_mut().list = list_of(vec![removed.clone(), caller]);
+    s.execute("actions.delete", json!({"action": "Target"})).unwrap();
+    s.actions_mut().list.push(removed).unwrap();
+    let actions = s.actions().list.actions();
+    let steps = &actions[0].steps;
+    assert_eq!(steps[0].params["action"], "Target");
+    assert!(crate::file_cmds::batch_action(actions, &steps[0].params).unwrap_err().to_string().contains("was deleted"));
+    assert_eq!(steps[1].params["action"], "Target", "the removed action was outside this selector's set");
+    assert_eq!(steps[2].params, json!({"if": "always", "then": "Target", "thenDeleted": true, "else": "Other"}));
+}
+
+#[test]
+fn deleting_an_action_keeps_a_named_batch_source_on_its_embedded_targets() {
+    let layer = |name: &str| vec![ActionStep::new("layer.new.layer", json!({"name": name}))];
+    let source = Action::new("Source", vec![ActionStep::new("actions.play", json!({"action": 1})), ActionStep::new("actions.play", json!({"action": 0}))]);
+    let mut s = crate::session();
+    s.actions_mut().list = list_of(vec![Action::new("Removed", layer("removed")), Action::new("Live", layer("live")), source]);
+    s.execute("actions.delete", json!({"action": "Removed"})).unwrap();
+    s.execute("file.new", json!({"width": 4, "height": 4})).unwrap();
+    let embedded = json!([
+        {"name": "E0", "steps": [["layer.new.layer", {"name": "e0"}]]},
+        {"name": "E1", "steps": [["layer.new.layer", {"name": "e1"}]]},
+    ]);
+    let run = s.execute("file.automate.batch", json!({"source": "open", "action": "Source", "calledActions": embedded})).unwrap();
+    assert_eq!(run["errors"], json!([]), "the embedded list never lost a row: {run}");
+    let names: Vec<_> = s.active().unwrap().doc.layers.iter().map(|l| l.name.clone()).collect();
+    assert_eq!(names[names.len() - 2..], ["e1", "e0"], "authored indices still pick the embedded targets: {names:?}");
+    let played = s.execute("actions.play", json!({"action": "Source"})).unwrap();
+    assert!(played["failed"].to_string().contains("was deleted"), "the library call stays refused: {played}");
+    assert_eq!(s.active().unwrap().doc.layers.last().unwrap().name, "live", "the shifted library call still plays Live");
+}
+
+#[test]
+fn a_marked_conditional_refuses_only_its_selected_deleted_branch() {
+    let mut s = crate::session();
+    s.actions_mut().list = list_of(vec![Action::new("Target", Vec::new()), Action::new("Other", Vec::new())]);
+    let step = |condition: &str| json!({"if": condition, "then": "Target", "thenDeleted": true, "else": "Other"});
+    let out = s.execute("actions.conditional", step("never")).unwrap();
+    assert_eq!(out["played"], "Other", "the surviving branch still plays: {out}");
+    let err = s.execute("actions.conditional", step("always")).unwrap_err().to_string();
+    assert!(err.contains("was deleted"), "a namesake does not stand in for the deleted branch: {err}");
+}
+
 fn translated_square(s: &mut Session, depth: u32) {
     s.execute("file.new", json!({"width": 20, "height": 8, "depth": depth, "background": "transparent"})).unwrap();
     s.edit("red square", |doc, _| {
@@ -1584,6 +1696,79 @@ fn rename_follows_named_batch_steps_in_their_set() {
     assert!(caller[4].params["action"].is_array());
 }
 
+/// A rename follows a Play call qualified with the set the call reaches. A call that names the
+/// renamed action but is qualified with another set reaches nothing, so the rename leaves it naming
+/// what it named and it stays a reported missing target; a call by list index is left alone too
+/// (#11523).
+#[test]
+fn rename_follows_a_set_qualified_play_call_that_reaches_the_action() {
+    let mut s = crate::session();
+    s.actions_mut().list.push(Action { set: Some("A".into()), ..Action::new("Child", Vec::new()) }).unwrap();
+    s.actions_mut().list.push(Action { set: Some("B".into()), ..Action::new("Child 2", Vec::new()) }).unwrap();
+    s.actions_mut()
+        .list
+        .push(Action::new(
+            "Caller",
+            vec![
+                ActionStep::new("actions.play", json!({"action": "Child 2", "set": "B"})),
+                ActionStep::new("actions.play", json!({"action": "Child"})),
+                ActionStep::new("actions.play", json!({"action": 1})),
+                ActionStep::new("actions.play", json!({"action": "Child", "set": "B"})),
+            ],
+        ))
+        .unwrap();
+    s.execute("actions.rename", json!({"action": 1, "name": "Renamed"})).unwrap();
+    let caller = &s.actions().list.actions()[2].steps;
+    assert_eq!(caller[0].params, json!({"action": "Renamed", "set": "B"}), "the call reaching B's child follows it");
+    assert_eq!(caller[1].params, json!({"action": "Child"}), "the unqualified call reaches A's child and stays");
+    assert_eq!(caller[2].params, json!({"action": 1}), "a call by list index names the row outright");
+    assert_eq!(caller[3].params, json!({"action": "Child", "set": "B"}));
+
+    s.execute("actions.rename", json!({"action": 0, "name": "First"})).unwrap();
+    let caller = &s.actions().list.actions()[2].steps;
+    assert_eq!(caller[1].params, json!({"action": "First"}), "the unqualified call reached A's child and follows it");
+    assert_eq!(caller[3].params, json!({"action": "Child", "set": "B"}), "a call that reached nothing is not guessed into the rename");
+}
+
+/// A malformed `set` is refused: falling back to the name alone is exactly how a call lands in
+/// another set, so only an absent or null qualifier keeps the plain lookup by name (#11523).
+#[test]
+fn a_malformed_set_qualifier_is_refused() {
+    let mut s = crate::session();
+    s.actions_mut().list.push(Action { set: Some("A".into()), ..Action::new("Child", Vec::new()) }).unwrap();
+    for params in [
+        json!({"action": "Child", "set": 5}),
+        json!({"action": "Child", "set": ""}),
+        json!({"action": "Child", "set": ["A"]}),
+        json!({"action": "Child", "set": true}),
+    ] {
+        let error = s.execute("actions.play", params.clone()).unwrap_err().to_string();
+        assert!(error.contains("set"), "{params}: {error}");
+    }
+    for params in [json!({"action": "Child"}), json!({"action": "Child", "set": null})] {
+        assert!(s.execute("actions.play", params.clone()).is_ok(), "{params}");
+    }
+}
+
+/// Droplet capture keeps a qualified call it could not resolve a failure: dropping the set would
+/// let the name reach another action and play steps nobody chose (#11523), so it stays a target
+/// past the end, as a missing numeric target already does.
+#[test]
+fn captured_calls_keep_an_unresolvable_qualified_target_failing() {
+    let action = |name: &str, id: &str| Action { set: Some("Blue".into()), ..Action::new(name, vec![ActionStep::new(id, json!({}))]) };
+    let list = vec![action("Rotate", "image.imageRotation.90cw"), action("Child 2", "image.adjustments.invert"), action("Child 3", "image.imageRotation.180")];
+    let mut steps = vec![
+        ("actions.play".into(), json!({"action": "Rotate", "set": "Blue"})),
+        // `Blue` holds only `Child 2` and `Child 3`, genuine names, and no `Child`.
+        ("actions.play".into(), json!({"action": "Child", "set": "Blue"})),
+    ];
+    let called = called_actions(&list, &mut steps);
+    assert_eq!(called.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["Rotate"], "{called:?}");
+    assert_eq!(steps[0].1, json!({"action": "Rotate", "set": "Blue"}), "the call that resolved keeps its target");
+    assert!(steps[1].1.get("set").is_none(), "{}", steps[1].1);
+    assert!(resolve_call(&called, &steps[1].1, "actions.play").is_err(), "the lost call still fails: {}", steps[1].1);
+}
+
 /// All Batch files saved, but the requested error log could not be written: the calling action
 /// stops at that step instead of going on as if the Batch had finished.
 #[test]
@@ -1601,8 +1786,27 @@ fn playback_stops_when_a_nested_batch_cannot_write_its_error_log() {
     let played = s.execute("actions.play", json!({"action": "Run"})).unwrap();
     let failed = &played["failed"];
     assert_eq!(failed["step"], 0, "{played}");
+    assert_eq!(failed["errorCode"], "internal_error", "{played}");
     assert!(failed["error"].as_str().unwrap().contains("error log"), "{played}");
     assert!(failed["result"]["errorLogError"].is_string(), "{played}");
     assert_eq!(s.active().unwrap().doc.layers.len(), layers, "the step after the Batch must not run");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cancelled_nested_batch_keeps_its_code_and_partial_results() {
+    let batch = "file.automate.batch";
+    let mut result = json!({"files": ["saved.png"], "skipped": ["pending.png"], "errors": [], "cancelled": true});
+    let message = nested_failure(batch, &result).unwrap();
+    assert_eq!(message, "Batch was cancelled");
+    assert_eq!(nested_step_failure(0, batch, message, result.clone())["errorCode"], "cancelled");
+
+    result["errors"] = json!([{"file": "missing.png", "error": "not found"}]);
+    let message = nested_failure(batch, &result).unwrap();
+    let failed = nested_step_failure(0, batch, message.clone(), result.clone());
+    assert_eq!(failed["errorCode"], "cancelled");
+    assert_eq!(failed["result"], result);
+
+    result["failed"] = json!({"errorCode": "path_not_authorized"});
+    assert_eq!(nested_step_failure(0, batch, message, result)["errorCode"], "path_not_authorized");
 }

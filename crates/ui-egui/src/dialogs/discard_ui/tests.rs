@@ -675,7 +675,11 @@ fn a_synthetic_save_press_on_the_hosted_prompt_is_refused_and_reported() {
         Ok(())
     }));
     app.services.automation_command =
-        Some(Box::new(|id: &str, _: &Value| if id == "file.save" { Err(format!("automation command `{id}` is disabled")) } else { Ok(()) }));
+        Some(Box::new(
+            |id: &str, _: &Value| {
+                if id == "file.save" { Err(photocraft_engine::EngineError::Other(format!("automation command `{id}` is disabled"))) } else { Ok(()) }
+            },
+        ));
     let mut h = prompt_for(app, "file.close", craft::host::target::Os::Windows);
     // S as synthetic input: the window host injects it, and the passes carrying it act for the
     // automation client.
