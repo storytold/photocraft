@@ -3,7 +3,7 @@
 use photocraft_algo::camera_raw::CameraRaw;
 use photocraft_io::{ImportResult, raw::RawTuning};
 
-use super::{EngineError, Result, Session, Value, json};
+use super::{Document, EngineError, Result, Session, Value, json};
 use crate::prefs::RawColorSpace;
 
 /// The prior settings of a sidecar, and its crop (in the raw's stored orientation).
@@ -100,12 +100,24 @@ pub(super) fn prepare(
         let surface = imported.document.layers.iter().find_map(|layer| layer.surface()).ok_or(EngineError::NoDocument)?;
         photocraft_algo::camera_raw::auto_tone(&auto_sample(surface), &mut settings);
     }
-    let camera_matching = photocraft_io::raw::developed_camera_matching(&imported.warnings);
-    let tuning = RawTuning {
+    super::open::raw_defaults(s, &imported.warnings, &mut imported.document);
+    let tuning = sensor_tuning(&settings, defaults.demosaic.method(), crop, &imported.warnings);
+    develop_settings(name, bytes, &mut imported.document, &mut imported.warnings, &mut settings, &tuning).map_err(fail)?;
+    defaults.apply_output_sharpening(&mut settings);
+    Ok(Some((imported, settings)))
+}
+
+fn sensor_tuning(
+    settings: &CameraRaw,
+    demosaic: photocraft_io::raw::Demosaic,
+    crop: Option<photocraft_io::camera_raw_xmp::Crop>,
+    warnings: &[String],
+) -> RawTuning {
+    RawTuning {
         temperature: settings.temperature,
         tint: settings.tint,
         exposure: settings.exposure,
-        demosaic: defaults.demosaic.method(),
+        demosaic,
         shadows: settings.shadows,
         highlights: settings.highlights,
         clarity: settings.clarity,
@@ -113,16 +125,27 @@ pub(super) fn prepare(
         dehaze: settings.dehaze,
         // The sidecar's crop, as the interactive open applies it: before the Camera Raw step.
         crop,
-        camera_matching,
-    };
-    if tuning != (RawTuning { demosaic: opts.demosaic, camera_matching, ..Default::default() }) {
-        super::open::raw_defaults(s, &imported.warnings, &mut imported.document);
-        let (mut developed, wb) = photocraft_io::raw::import_raw_tuned(name, bytes, &tuning).map_err(fail)?;
-        developed.document.resolution_dpi = imported.document.resolution_dpi;
-        if imported.warnings.iter().any(|warning| warning == photocraft_io::raw::CAMERA_MATCH_UNAVAILABLE) {
+        camera_matching: photocraft_io::raw::developed_camera_matching(warnings),
+    }
+}
+
+fn develop_settings(
+    name: &str,
+    bytes: &[u8],
+    document: &mut Document,
+    warnings: &mut Vec<String>,
+    settings: &mut CameraRaw,
+    tuning: &RawTuning,
+) -> std::result::Result<(), photocraft_io::IoError> {
+    let demosaic = photocraft_io::raw::developed_demosaic(warnings).unwrap_or(tuning.demosaic);
+    if *tuning != (RawTuning { demosaic, camera_matching: tuning.camera_matching, ..Default::default() }) {
+        let (mut developed, wb) = photocraft_io::raw::import_raw_tuned(name, bytes, tuning)?;
+        developed.document.resolution_dpi = document.resolution_dpi;
+        if warnings.iter().any(|warning| warning == photocraft_io::raw::CAMERA_MATCH_UNAVAILABLE) {
             developed.warnings.push(photocraft_io::raw::CAMERA_MATCH_UNAVAILABLE.into());
         }
-        imported = developed;
+        *document = developed.document;
+        *warnings = developed.warnings;
         settings.exposure = 0.0;
         settings.shadows = 0.0;
         settings.highlights = 0.0;
@@ -134,8 +157,34 @@ pub(super) fn prepare(
             settings.tint = 0.0;
         }
     }
-    defaults.apply_output_sharpening(&mut settings);
-    Ok(Some((imported, settings)))
+    Ok(())
+}
+
+/// Apply the session's selected preset to a developed RAW before adding it to the caller's session.
+/// The ordinary noninteractive open reads only the explicitly opened file. Batch keeps its separate sidecar policy.
+pub fn apply_raw_opening_preset(s: &Session, name: &str, bytes: &[u8], document: &mut Document, warnings: &mut Vec<String>) -> Result<()> {
+    if !warnings.iter().any(|warning| warning.contains(photocraft_io::raw::DEVELOPED_NOTE)) {
+        return Ok(());
+    }
+    let defaults = &s.prefs().raw_defaults;
+    let Some(mut settings) = defaults.opening_preset(document.metadata.exif.as_deref().map(Vec::as_slice)).cloned() else { return Ok(()) };
+    if !photocraft_io::raw::is_raw(bytes) {
+        return Ok(());
+    }
+    let demosaic = photocraft_io::raw::developed_demosaic(warnings).unwrap_or_else(|| defaults.demosaic.method());
+    let tuning = sensor_tuning(&settings, demosaic, None, warnings);
+    develop_settings(name, bytes, document, warnings, &mut settings, &tuning).map_err(|error| crate::error::io_open_error(name, error))?;
+    if !settings.is_identity() {
+        // Finish the RGB controls on the working-space import, before the caller's document
+        // admission and profile policies. The scratch command only works on in-memory pixels.
+        let mut scratch = Session::new();
+        let index = scratch.add_document(document.clone(), None);
+        apply_rgb_settings(&mut scratch, &settings)?;
+        let state = scratch.close(index).ok_or(EngineError::NoDocument)?;
+        let developed = state.into_document();
+        *document = std::sync::Arc::try_unwrap(developed).unwrap_or_else(|doc| (*doc).clone());
+    }
+    Ok(())
 }
 
 /// A saved installed RAW profile could not be used. Both open paths use the factory space.
@@ -169,7 +218,19 @@ pub fn apply_raw_color_space(s: &mut Session, space: &RawColorSpace) -> Result<O
 /// Finish the same RGB filter and workflow conversions used by interactive Camera Raw opening.
 pub(super) fn finish(s: &mut Session, settings: CameraRaw) -> Result<Option<&'static str>> {
     let defaults = s.batch_raw_open.clone().ok_or_else(|| EngineError::Other("RAW opening settings are missing".into()))?;
-    let full = serde_json::to_value(&settings).map_err(|error| EngineError::Other(error.to_string()))?;
+    apply_rgb_settings(s, &settings)?;
+    let notice = apply_raw_color_space(s, &defaults.color_space)?;
+    if defaults.bit_depth == crate::prefs::RawDepth::Eight {
+        s.execute("image.mode.bits8", json!({}))?;
+    }
+    if defaults.open_as_smart_object {
+        s.execute("layer.smartObjects.convertToSmartObject", json!({}))?;
+    }
+    Ok(notice)
+}
+
+fn apply_rgb_settings(s: &mut Session, settings: &CameraRaw) -> Result<()> {
+    let full = serde_json::to_value(settings).map_err(|error| EngineError::Other(error.to_string()))?;
     let empty = serde_json::to_value(CameraRaw::default()).map_err(|error| EngineError::Other(error.to_string()))?;
     let mut params = serde_json::Map::new();
     if let (Some(full), Some(empty)) = (full.as_object(), empty.as_object()) {
@@ -182,14 +243,7 @@ pub(super) fn finish(s: &mut Session, settings: CameraRaw) -> Result<Option<&'st
     if !params.is_empty() {
         s.execute("filter.cameraRaw", Value::Object(params))?;
     }
-    let notice = apply_raw_color_space(s, &defaults.color_space)?;
-    if defaults.bit_depth == crate::prefs::RawDepth::Eight {
-        s.execute("image.mode.bits8", json!({}))?;
-    }
-    if defaults.open_as_smart_object {
-        s.execute("layer.smartObjects.convertToSmartObject", json!({}))?;
-    }
-    Ok(notice)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -199,3 +253,7 @@ mod raw_defaults_sharpen_tests;
 #[cfg(test)]
 #[path = "raw_defaults_spaces_tests.rs"]
 mod raw_defaults_spaces_tests;
+
+#[cfg(test)]
+#[path = "raw_opening_preset_tests.rs"]
+mod raw_opening_preset_tests;

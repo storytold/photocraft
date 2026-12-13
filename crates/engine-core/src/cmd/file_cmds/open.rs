@@ -242,8 +242,12 @@ pub fn open_bytes_as_with_options(
         return Err(EngineError::Other(format!("{name}: only an embedded preview could be read; Batch cannot process it as the source")));
     }
     let mut doc = r.document;
+    let mut warnings = r.warnings;
     tag_exr_colorspace(s, &decode_name, &mut doc);
-    raw_defaults(s, &r.warnings, &mut doc);
+    raw_defaults(s, &warnings, &mut doc);
+    if raw_settings.is_none() {
+        super::raw_open::apply_raw_opening_preset(s, &decode_name, bytes, &mut doc, &mut warnings)?;
+    }
     let path = match template_name(s, name) {
         Some(untitled) => {
             doc.name = untitled;
@@ -262,7 +266,6 @@ pub fn open_bytes_as_with_options(
     if let Some(st) = s.active_mut() {
         st.source_read_only = r.source_read_only;
     }
-    let mut warnings = r.warnings;
     if let Some(settings) = raw_settings
         && let Some(notice) = super::raw_open::finish(s, settings)?
     {

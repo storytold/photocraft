@@ -196,13 +196,14 @@ impl PhotocraftApp {
         self.sync_document_snap();
         let mut opts = photocraft_engine::jobs::import_options(self.session.prefs());
         opts.psd_high_memory_approved = approved;
-        let (mut doc, warnings) = if let Some(import) = self.services.automation_import {
+        let (mut doc, mut warnings) = if let Some(import) = self.services.automation_import {
             import(name, bytes, &opts)?
         } else {
             let import = self.services.import.as_ref().ok_or_else(|| EngineError::Other("no importer configured".into()))?;
             import(name, bytes, &opts).map_err(EngineError::Other)?
         };
         photocraft_engine::file_cmds::raw_defaults(&self.session, &warnings, &mut doc);
+        photocraft_engine::file_cmds::apply_raw_opening_preset(&self.session, name, bytes, &mut doc, &mut warnings)?;
         // The caller records the path it read from.
         self.session.add_document(doc, None);
         if let Some(st) = self.session.active_mut() {

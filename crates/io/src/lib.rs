@@ -935,7 +935,7 @@ pub fn import_file_for_open_verified(
     ctl: &photocraft_raster::Interrupt,
     identity_out: &mut Option<FileIdentity>,
 ) -> Result<(ImportResult, bool), IoError> {
-    import_verified_file(name, path, expected, None, opts, ctl, identity_out)
+    import_verified_file(name, path, expected, opts, ctl, FileImportReadback { identity_out, content_digest: None, raw_source: None })
 }
 
 /// Opens the claimed file with the native document decoder. The claim must include the Windows
@@ -952,7 +952,42 @@ pub fn import_claimed_native_document(
     if claim.windows_file_id.is_none() {
         return Err(IoError::SourceChanged);
     }
-    import_verified_file(name, path, Some(claim), Some(content_digest), opts, ctl, &mut None)
+    import_verified_file(
+        name,
+        path,
+        Some(claim),
+        opts,
+        ctl,
+        FileImportReadback { identity_out: &mut None, content_digest: Some(content_digest), raw_source: None },
+    )
+}
+
+/// Open from one file handle and retain its bytes only for a developed RAW. This lets callers
+/// apply sensor-stage adjustments without reopening the path or buffering a streamed PSD.
+#[cfg(any(unix, windows))]
+pub fn import_file_with_raw_source(
+    name: &str,
+    path: &std::path::Path,
+    opts: &ImportOptions,
+    ctl: &photocraft_raster::Interrupt,
+) -> Result<(ImportResult, Option<Vec<u8>>), IoError> {
+    let mut raw_source = None;
+    let (imported, _) = import_verified_file(
+        name,
+        path,
+        None,
+        opts,
+        ctl,
+        FileImportReadback { identity_out: &mut None, content_digest: None, raw_source: Some(&mut raw_source) },
+    )?;
+    Ok((imported, raw_source))
+}
+
+#[cfg(any(unix, windows))]
+struct FileImportReadback<'a> {
+    identity_out: &'a mut Option<FileIdentity>,
+    content_digest: Option<&'a mut Option<String>>,
+    raw_source: Option<&'a mut Option<Vec<u8>>>,
 }
 
 #[cfg(any(unix, windows))]
@@ -960,11 +995,11 @@ fn import_verified_file(
     name: &str,
     path: &std::path::Path,
     expected: Option<&FileIdentity>,
-    content_digest: Option<&mut Option<String>>,
     opts: &ImportOptions,
     ctl: &photocraft_raster::Interrupt,
-    identity_out: &mut Option<FileIdentity>,
+    readback: FileImportReadback<'_>,
 ) -> Result<(ImportResult, bool), IoError> {
+    let FileImportReadback { identity_out, content_digest, raw_source } = readback;
     let read_failed = |e: std::io::Error| IoError::Read(format!("{}: {e}", path.display()));
     ctl.check().map_err(|_| IoError::Cancelled)?;
     let source = craft_psd::FileSource::open(path).map_err(read_failed)?;
@@ -1016,7 +1051,13 @@ fn import_verified_file(
             Some(result) => Ok((result, false)),
             None => {
                 let bytes = photocraft_format::read::read_all(&mut file, craft_psd::ReadAt::len(&source)).map_err(read_failed)?;
-                import_for_open_with(name, &bytes, opts, ctl)
+                let result = import_for_open_with(name, &bytes, opts, ctl);
+                if let Some(raw_source) = raw_source
+                    && result.as_ref().is_ok_and(|(imported, _)| imported.warnings.iter().any(|warning| warning.contains(raw::DEVELOPED_NOTE)))
+                {
+                    *raw_source = Some(bytes);
+                }
+                result
             }
         }
     };

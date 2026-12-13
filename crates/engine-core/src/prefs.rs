@@ -1400,15 +1400,23 @@ impl RawDefaults {
 
     /// A preset supplies the adjustments as saved. Auto applies to the baseline when there is no usable preset.
     pub fn opening_adjustments(&self, exif: Option<&[u8]>) -> (photocraft_algo::camera_raw::CameraRaw, bool) {
+        self.opening_preset(exif).map_or_else(|| (Default::default(), self.apply_auto_tone), |preset| (preset.clone(), false))
+    }
+
+    /// Whether an open might need the RAW source again to apply a selected preset at the sensor stage.
+    pub fn may_apply_opening_preset(&self) -> bool {
+        !self.develop_presets.is_empty()
+            && (matches!(self.opening_default, RawOpeningDefault::Preset(_))
+                || self.override_opening_by_camera && self.camera_opening_defaults.iter().any(|row| matches!(row.default, RawOpeningDefault::Preset(_))))
+    }
+
+    /// Resolve the usable named preset for this RAW, if it has one.
+    pub fn opening_preset(&self, exif: Option<&[u8]>) -> Option<&photocraft_algo::camera_raw::CameraRaw> {
         let camera = if self.override_opening_by_camera { exif.and_then(photocraft_io::raw::CameraModel::from_exif) } else { None };
-        let baseline = photocraft_algo::camera_raw::CameraRaw::default();
-        if let RawOpeningDefault::Preset(name) = self.opening_default(camera.as_ref())
-            && let Some(preset) = self.develop_presets.iter().find(|preset| &preset.name == name)
-            && preset.settings.validate_changes(&baseline).is_ok()
-        {
-            return (preset.settings.clone(), false);
-        }
-        (baseline, self.apply_auto_tone)
+        let RawOpeningDefault::Preset(name) = self.opening_default(camera.as_ref()) else { return None };
+        let preset = self.develop_presets.iter().find(|preset| &preset.name == name)?;
+        preset.settings.validate_changes(&Default::default()).ok()?;
+        Some(&preset.settings)
     }
 
     /// Pass just the camera-matching policy to the decoder, which also applies it to path-based opens.
