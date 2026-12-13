@@ -770,3 +770,78 @@ fn a_tool_restores_the_same_duplicate_preset_after_switching() {
     assert!((spacings[0] - 0.25).abs() < f32::EPSILON, "the first duplicate stays unchanged: {spacings:?}");
     assert!((spacings[1] - 0.5).abs() < f32::EPSILON, "only the selected duplicate is updated: {spacings:?}");
 }
+
+/// A parked entry follows its tracked source through a group move, even when a same-name sibling
+/// remains at the old group and would otherwise satisfy the saved group/ordinal.
+#[test]
+fn a_parked_duplicate_follows_its_preset_when_moved_to_another_group() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    let mut first = app.session.tools.presets[0].clone();
+    first.name = "Dup".into();
+    first.group = "G".into();
+    first.builtin = false;
+    first.brush.spacing = 0.25;
+    let mut second = first.clone();
+    second.brush.spacing = 0.75;
+    std::sync::Arc::make_mut(&mut *app.session.tools.presets).extend([first, second]);
+
+    let switch = |app: &mut PhotocraftApp, tool: Tool| {
+        app.ui.tool = tool;
+        sync_tool_brush(app);
+    };
+    switch(&mut app, Tool::Eraser);
+    switch(&mut app, Tool::Brush);
+    app.run("tools.setBrush", json!({"preset": "Dup", "presetOccurrence": 0})).unwrap();
+    switch(&mut app, Tool::Eraser);
+
+    app.run("brush.presets.move", json!({"name": "Dup", "group": "H"})).unwrap();
+    switch(&mut app, Tool::Brush);
+    app.run("tools.setBrush", json!({"brush": {"spacing": 0.5}})).unwrap();
+    app.run("brush.presets.update", json!({})).unwrap();
+
+    let moved = app.session.tools.presets.iter().find(|p| p.name == "Dup" && p.group == "H").unwrap();
+    let sibling = app.session.tools.presets.iter().find(|p| p.name == "Dup" && p.group == "G").unwrap();
+    assert!((moved.brush.spacing - 0.5).abs() < f32::EPSILON, "the moved preset is updated");
+    assert!((sibling.brush.spacing - 0.75).abs() < f32::EPSILON, "the same-name sibling is untouched");
+
+    switch(&mut app, Tool::Eraser);
+    app.run("brush.presets.deleteGroup", json!({"group": "H"})).unwrap();
+    switch(&mut app, Tool::Brush);
+    assert_eq!(app.session.tools.current_preset, None, "deleting the remembered entry must not select its same-name sibling");
+    assert!(app.session.tools.presets.iter().any(|p| p.name == "Dup" && p.group == "G"));
+}
+
+/// A remembered user preset that is not in the first-frame library remains pending until the
+/// asynchronously loaded store attaches and can resolve its exact group entry.
+#[test]
+fn a_parked_preset_waits_for_the_async_library_to_attach() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    let mut saved = app.session.tools.presets[0].clone();
+    saved.name = "Deferred".into();
+    saved.group = "User group".into();
+    saved.builtin = false;
+
+    let switch = |app: &mut PhotocraftApp, tool: Tool| {
+        app.ui.tool = tool;
+        sync_tool_brush(app);
+    };
+    switch(&mut app, Tool::Eraser);
+    app.session.tools.tool_presets.push(("Brush".into(), "Deferred".into()));
+    app.session.tools.tool_preset_entries.push(photocraft_engine::RememberedToolPreset {
+        tool: "Brush".into(),
+        entry: Some(photocraft_engine::PresetEntryIdentity { group: Some("User group".into()), occurrence: 0 }),
+    });
+
+    switch(&mut app, Tool::Brush);
+    assert_eq!(app.session.tools.current_preset.as_deref(), Some("Deferred"));
+    assert_eq!(app.session.tools.pending_preset_entry, Some((Some("User group".into()), 0)));
+
+    let mut opened = photocraft_engine::preset_store::open(Box::new(photocraft_engine::preset_store::MemBackend::default()));
+    opened.presets.push(saved);
+    photocraft_engine::preset_store::PresetStoreExt::attach_preset_store(&mut app.session, opened);
+    assert_eq!(app.session.tools.current_preset.as_deref(), Some("Deferred"));
+    assert_eq!(app.session.tools.pending_preset_entry, None);
+    assert_eq!(app.session.tools.current_preset_occurrence, 0);
+}

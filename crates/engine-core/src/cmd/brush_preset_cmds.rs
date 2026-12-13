@@ -90,23 +90,32 @@ fn index_of(presets: &[BrushPreset], name: &str) -> Option<usize> {
 /// tracked source survives these operations. Capture it after making the library unique
 /// because cloning the library gives the cloned tips fresh sources.
 pub(crate) fn preserve_selection<T>(s: &mut Session, edit: impl FnOnce(&mut Session) -> T) -> T {
+    let parked_sources = capture_parked_tool_sources(s);
     // A restored selection belongs to the disk library. Edits can only affect the
     // currently loaded rows, even if a factory row happens to have its name.
     if s.tools.pending_preset_entry.is_some() {
         let saved_name = s.tools.current_preset.take();
         let result = edit(s);
+        restore_parked_tool_sources(s, parked_sources);
         s.tools.current_preset = saved_name;
         return result;
     }
-    let Some(name) = s.tools.current_preset.as_deref() else { return edit(s) };
+    let Some(name) = s.tools.current_preset.as_deref() else {
+        let result = edit(s);
+        restore_parked_tool_sources(s, parked_sources);
+        return result;
+    };
     if s.tools.presets.iter().filter(|p| p.name.eq_ignore_ascii_case(name)).nth(1).is_none() {
-        return edit(s);
+        let result = edit(s);
+        restore_parked_tool_sources(s, parked_sources);
+        return result;
     }
     let occurrence = s.tools.current_preset_occurrence;
     let saved_entry = s.tools.remembered_preset_entry();
     let source =
         std::sync::Arc::make_mut(&mut *s.tools.presets).iter().filter(|p| p.name.eq_ignore_ascii_case(name)).nth(occurrence).map(|p| p.brush.tip.source());
     let result = edit(s);
+    restore_parked_tool_sources(s, parked_sources);
     let picked = source.and_then(|id| s.tools.presets.iter().position(|p| p.brush.tip.source() == id));
     let (name, occurrence) = picked.map_or((None, 0), |i| {
         let name = &s.tools.presets[i].name;
@@ -120,6 +129,60 @@ pub(crate) fn preserve_selection<T>(s: &mut Session, edit: impl FnOnce(&mut Sess
         s.tools.brush_changed();
     }
     result
+}
+
+/// Capture set-aside tool selections after making the shared library unique, so their tracked
+/// sources survive the same move, rename, and delete operations as the current selection.
+fn capture_parked_tool_sources(s: &mut Session) -> Vec<(String, String, u64)> {
+    let parked: Vec<_> = s
+        .tools
+        .tool_preset_entries
+        .iter()
+        .filter_map(|remembered| {
+            let entry = remembered.entry.as_ref()?;
+            let name = s.tools.tool_presets.iter().find(|(tool, _)| tool == &remembered.tool)?.1.clone();
+            Some((remembered.tool.clone(), name, entry.clone()))
+        })
+        .collect();
+    if parked.is_empty() {
+        return Vec::new();
+    }
+    let presets = std::sync::Arc::make_mut(&mut *s.tools.presets);
+    parked
+        .into_iter()
+        .filter_map(|(tool, name, entry)| {
+            let index = presets
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.name.eq_ignore_ascii_case(&name) && (!p.builtin).then_some(&p.group) == entry.group.as_ref())
+                .nth(entry.occurrence)?
+                .0;
+            Some((tool, presets[index].brush.tip.source()))
+        })
+        .collect()
+}
+
+/// Refresh parked group/occurrence identities from the tracked source after a library edit.
+/// If that source was deleted, drop its name reference so an equal-name sibling cannot inherit it.
+fn restore_parked_tool_sources(s: &mut Session, sources: Vec<(String, u64)>) {
+    for (tool, source) in sources {
+        let picked = s.tools.presets.iter().position(|p| p.brush.tip.source() == source);
+        let Some(index) = picked else {
+            s.tools.tool_presets.retain(|(saved_tool, _)| saved_tool != &tool);
+            s.tools.tool_preset_entries.retain(|entry| entry.tool != tool);
+            continue;
+        };
+        let preset = &s.tools.presets[index];
+        let group = (!preset.builtin).then(|| preset.group.clone());
+        let occurrence =
+            s.tools.presets[..index].iter().filter(|p| p.name.eq_ignore_ascii_case(&preset.name) && (!p.builtin).then_some(&p.group) == group.as_ref()).count();
+        if let Some((_, name)) = s.tools.tool_presets.iter_mut().find(|(saved_tool, _)| saved_tool == &tool) {
+            *name = preset.name.clone();
+        }
+        if let Some(remembered) = s.tools.tool_preset_entries.iter_mut().find(|entry| entry.tool == tool) {
+            remembered.entry = Some(crate::PresetEntryIdentity { group, occurrence });
+        }
+    }
 }
 
 fn find(s: &Session, p: &Value, k: &str, cmd: &str) -> Result<usize> {

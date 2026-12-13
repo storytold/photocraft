@@ -146,6 +146,7 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
     // overwrite one tool's preset with another tool's brush. The engine keeps the set-aside
     // presets, so renaming or deleting a preset updates them too.
     let (outgoing, incoming) = (format!("{:?}", app.ui.brush_tool), format!("{tool:?}"));
+    let preset_store_loaded = app.session.preset_store().is_some();
     let tools = &mut app.session.tools;
     let outgoing_entry = tools.remembered_preset_entry();
     tools.tool_presets.retain(|(t, _)| *t != outgoing);
@@ -157,6 +158,7 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
             entry: outgoing_entry.map(|(group, occurrence)| photocraft_engine::PresetEntryIdentity { group, occurrence }),
         });
     }
+    tools.pending_preset_entry = None;
     let remembered_name = tools.tool_presets.iter().position(|(t, _)| *t == incoming).map(|i| tools.tool_presets.remove(i).1);
     let remembered_entry = tools.tool_preset_entries.iter().position(|entry| entry.tool == incoming).and_then(|i| tools.tool_preset_entries.remove(i).entry);
     tools.current_preset = remembered_name;
@@ -164,12 +166,16 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
     if let (Some(name), Some(entry)) = (tools.current_preset.as_deref(), remembered_entry) {
         match occurrence_of_entry(&tools.presets, name, &entry) {
             Some(occurrence) => tools.current_preset_occurrence = occurrence,
-            // The selected entry no longer exists. Keep its settings but never let Update Brush
-            // fall through to another equal-name preset.
+            None if !preset_store_loaded => {
+                // The desktop library attaches asynchronously. Keep the exact saved entry
+                // pending so switching tools before it loads cannot forget its selection.
+                tools.pending_preset_entry = Some((entry.group, entry.occurrence));
+            }
+            // The loaded library no longer contains the selected entry. Keep its settings but
+            // never let Update Brush fall through to another equal-name preset.
             None => tools.current_preset = None,
         }
     }
-    tools.pending_preset_entry = None;
     app.session.tools.brush_changed();
     app.ui.brush_tool = tool;
 }
