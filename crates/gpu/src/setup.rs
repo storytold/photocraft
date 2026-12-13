@@ -82,7 +82,12 @@ impl Compositor {
     /// GL/GLES serializes pipeline creation on one adapter context, so there it builds one after
     /// another instead of in parallel.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn try_new_with_format_threads_on_backend(device: &wgpu::Device, adapter_backend: wgpu::Backend, acc_format: wgpu::TextureFormat, threads: usize) -> Result<Self, Unsupported> {
+    pub fn try_new_with_format_threads_on_backend(
+        device: &wgpu::Device,
+        adapter_backend: wgpu::Backend,
+        acc_format: wgpu::TextureFormat,
+        threads: usize,
+    ) -> Result<Self, Unsupported> {
         Self::try_new_with_format_threads_classified(device, adapter_backend, acc_format, threads).map_err(|e| Unsupported(e.message))
     }
 
@@ -90,7 +95,12 @@ impl Compositor {
     /// callers that cache deterministic failures across launches. Only recognized shader compiler
     /// diagnostics are marked deterministic; all other wgpu errors are transient or unknown.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn try_new_with_format_threads_classified(device: &wgpu::Device, adapter_backend: wgpu::Backend, acc_format: wgpu::TextureFormat, threads: usize) -> Result<Self, BuildFailure> {
+    pub fn try_new_with_format_threads_classified(
+        device: &wgpu::Device,
+        adapter_backend: wgpu::Backend,
+        acc_format: wgpu::TextureFormat,
+        threads: usize,
+    ) -> Result<Self, BuildFailure> {
         let comp = Self::try_new_with_format(device, acc_format).map_err(|e| BuildFailure { kind: BuildFailureKind::TransientOrUnknown, message: e.0 })?;
         let pipelines = &comp.kit.pipelines;
         // GL/GLES serializes pipeline creation on one adapter context: threads building in
