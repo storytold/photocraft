@@ -1,7 +1,7 @@
 //! Interleaved `f32` image regions and sampling helpers.
 
 use photocraft_geom::Rect;
-use photocraft_raster::Surface;
+use photocraft_raster::{Surface, scratch};
 
 /// How samples outside an image are read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14,13 +14,28 @@ pub enum Edge {
     Wrap,
 }
 
-/// A rectangle of interleaved, normalized samples.
-#[derive(Clone, Debug, PartialEq)]
+/// A rectangle of interleaved, normalized samples. The samples come from, and go back to, the
+/// scratch pool.
+#[derive(Debug, PartialEq)]
 pub struct Image {
     pub rect: Rect,
     /// Channels per pixel (alpha last when the surface has alpha).
     pub ch: usize,
     pub data: Vec<f32>,
+}
+
+impl Clone for Image {
+    fn clone(&self) -> Self {
+        let mut data = scratch::take(self.data.len(), 0.0f32);
+        data.copy_from_slice(&self.data);
+        Image { rect: self.rect, ch: self.ch, data }
+    }
+}
+
+impl Drop for Image {
+    fn drop(&mut self) {
+        scratch::give(std::mem::take(&mut self.data));
+    }
 }
 
 impl Image {
@@ -40,22 +55,45 @@ impl Image {
         let src = Self::read(s, inner);
         let mut img = Self::new(rect, src.ch);
         let ch = src.ch;
-        let w = rect.width() as usize;
-        for y in rect.y0..rect.y1 {
-            let sy = y.clamp(inner.y0, inner.y1 - 1);
-            let row = (y - rect.y0) as usize * w * ch;
-            for x in rect.x0..rect.x1 {
-                let sx = x.clamp(inner.x0, inner.x1 - 1);
-                let d = row + (x - rect.x0) as usize * ch;
-                img.data[d..d + ch].copy_from_slice(src.px(sx, sy));
+        if ch == 0 {
+            return img;
+        }
+        let stride = rect.width() as usize * ch;
+        let left = inner.x0.abs_diff(rect.x0) as usize * ch;
+        let inner_stride = inner.width() as usize * ch;
+        let top = inner.y0.abs_diff(rect.y0) as usize * stride;
+        let (above, rest) = img.data.split_at_mut(top);
+        let (middle, below) = rest.split_at_mut(inner.height() as usize * stride);
+        for (out, src) in middle.chunks_exact_mut(stride).zip(src.data.chunks_exact(inner_stride)) {
+            let (before, rest) = out.split_at_mut(left);
+            let (center, after) = rest.split_at_mut(inner_stride);
+            center.copy_from_slice(src);
+            for pixel in before.chunks_exact_mut(ch) {
+                pixel.copy_from_slice(&src[..ch]);
             }
+            for pixel in after.chunks_exact_mut(ch) {
+                pixel.copy_from_slice(&src[inner_stride - ch..]);
+            }
+        }
+        // Repeated rows include the already extended left and right corners.
+        for row in above.chunks_exact_mut(stride) {
+            row.copy_from_slice(&middle[..stride]);
+        }
+        for row in below.chunks_exact_mut(stride) {
+            row.copy_from_slice(&middle[middle.len() - stride..]);
         }
         img
     }
 
+    /// The samples, taken out of the image (it can't be destructured: it returns them to the
+    /// pool on drop).
+    pub fn into_data(mut self) -> Vec<f32> {
+        std::mem::take(&mut self.data)
+    }
+
     /// New zeroed image.
     pub fn new(rect: Rect, ch: usize) -> Self {
-        Image { rect, ch, data: vec![0.0; rect.width() as usize * rect.height() as usize * ch] }
+        Image { rect, ch, data: scratch::take(rect.width() as usize * rect.height() as usize * ch, 0.0) }
     }
 
     #[inline]
