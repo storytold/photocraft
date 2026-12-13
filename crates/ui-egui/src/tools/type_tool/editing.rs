@@ -287,6 +287,13 @@ pub(crate) fn end_find_match(app: &mut PhotocraftApp) {
 /// layer or document change that takes the work over implicitly and records nothing for an
 /// unchanged session (#12050).
 fn commit_ending(app: &mut PhotocraftApp, by_user: bool) {
+    if by_user
+        && super::insertion_style::pending(app).is_some_and(|style| style.show_run_font)
+        && let Some((style, _)) = super::options_bar::styles_at(app)
+    {
+        let face = super::selected_style(&style);
+        super::defaults::apply_defaults(app, json!({"font": style.font_family, "fontStyle": face}));
+    }
     app.ui.type_insertion_style = None;
     // A box drag in progress keeps the box it reached, as when every move was applied.
     crate::type_box_preview::flush(app);

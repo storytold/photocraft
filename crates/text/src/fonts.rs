@@ -548,6 +548,35 @@ impl FontDb {
         self.missing_glyph_protection
     }
 
+    /// The installed fallback family for a typed grapheme missing from the selected face.
+    /// A face that is unavailable may still be loading, so do not persist a substitute for it.
+    pub fn typing_fallback(&mut self, style: &photocraft_doc::text::CharStyle, grapheme: &str) -> Option<String> {
+        if !self.missing_glyph_protection || grapheme.is_empty() || grapheme.chars().any(char::is_control) {
+            return None;
+        }
+        let mut selected = style.clone();
+        if selected.font_family.is_empty() {
+            selected.font_family = DEFAULT_FAMILY.to_owned();
+        }
+        self.select_named_face(&mut selected);
+        if self.face_covers(&selected.font_family, selected.weight, selected.italic, grapheme)? {
+            return None;
+        }
+        let families: Vec<_> = self.fallback_stack().map(str::to_owned).collect();
+        families.into_iter().find(|family| self.face_covers(family, style.weight, style.italic, grapheme) == Some(true))
+    }
+
+    /// Check the face that CSS weight and slant select, rather than guessing from the family name.
+    fn face_covers(&mut self, family: &str, weight: u16, italic: bool, grapheme: &str) -> Option<bool> {
+        let family = self.fcx.collection.family_by_name(family)?;
+        let slant = if italic { FontStyle::Italic } else { FontStyle::Normal };
+        let face = family.match_font(FontWidth::default(), slant, FontWeight::new(weight.clamp(1, 1000) as f32), true)?;
+        let data = face.load(Some(&mut self.fcx.source_cache))?;
+        let font = skrifa::FontRef::from_index(data.as_ref(), face.index()).ok()?;
+        let cmap = font.charmap();
+        Some(grapheme.chars().all(|ch| cmap.map(ch).is_some_and(|id| id.to_u32() != 0)))
+    }
+
     /// All family names, sorted.
     pub fn families(&mut self) -> Vec<String> {
         // Private system faces (a leading '.', e.g. macOS ".SF NS") are hidden, as in Photoshop.
