@@ -210,7 +210,7 @@ fn copy_stores_character_runs_of_a_whole_layer() {
 #[test]
 fn copied_run_props_keep_alpha_and_clear_the_language() {
     let style = photocraft_doc::text::CharStyle { color: photocraft_color::Color::rgba(1.0, 0.0, 0.0, 0.5), language: None, ..Default::default() };
-    let run = super::run_props(0, 1, &style);
+    let run = super::run_props(0, 1, &style, None);
     let color = run["color"].as_array().expect("colour as float channels");
     assert!((color[3].as_f64().unwrap() - 0.5).abs() < 1e-6, "alpha kept: {color:?}");
     assert!(run["language"].is_null(), "an absent language is sent as null");
@@ -226,6 +226,7 @@ fn paste_of_a_run_with_an_out_of_limit_size_still_inserts() {
     app.ui.styled_text_clipboard = Some(crate::state::StyledTextClipboard {
         text: "Hello".into(),
         runs: vec![(5, photocraft_doc::text::CharStyle { size_pt: 5000.0, tracking: 20_000.0, underline: true, ..Default::default() })],
+        character_styles: Vec::new(),
     });
     begin_edit(&mut app, LayerId(target));
     assert!(LayerHost::new(&mut app, LayerId(target)).replace(4..4, "Hello", EditKind::Pasted).is_some(), "the paste goes through");
@@ -234,6 +235,72 @@ fn paste_of_a_run_with_an_out_of_limit_size_still_inserts() {
     let styles: Vec<_> = t.char_runs().into_iter().map(|r| r.style).collect();
     assert!(styles.iter().all(|s| s.size_pt == 24.0), "the size comes from the caret's style: {styles:?}");
     assert!(styles.iter().any(|s| s.underline), "the in-limit parts of the copied style apply");
+}
+
+#[test]
+fn styled_paste_replaces_caret_features_and_resolves_the_copied_named_style() {
+    use photocraft_doc::text::{FontFeature, FontVariation, TextRun};
+    use photocraft_doc::text_styles::CharacterStyleDef;
+    use std::sync::Arc;
+
+    let mut app = app();
+    let source = LayerId(app.run("type.create", json!({"text": "AB", "x": 20, "y": 80})).unwrap()["layer"].as_u64().unwrap());
+    let sheet = CharacterStyleDef { id: 7, name: "Copy style".into(), attrs: json!({"tracking": 55.0}).as_object().unwrap().clone() };
+    let plain = {
+        let doc = Arc::make_mut(app.session.active_mut().unwrap().doc_mut());
+        doc.text_styles.character.push(sheet.clone());
+        let LayerContent::Text(source) = &mut doc.layer_mut(source).unwrap().content else { panic!("expected type") };
+        let plain = source.runs[0].style.clone();
+        let rich = photocraft_doc::text::CharStyle {
+            font_style: "Source face".into(),
+            postscript_name: Some("SourceFace".into()),
+            features: vec![FontFeature { tag: "ss02".into(), value: 1 }],
+            variations: vec![FontVariation { axis: "wdth".into(), value: 75.0 }, FontVariation { axis: "wght".into(), value: f32::INFINITY }],
+            rotate_roman: true,
+            style_sheet: Some(7),
+            ..plain.clone()
+        };
+        source.runs = vec![TextRun { len: 1, style: plain.clone() }, TextRun { len: 1, style: rich }];
+        plain
+    };
+    begin_edit(&mut app, source);
+    super::remember_selection(&mut app, TextSelection::new(0, 2));
+
+    for matched in [None, Some(19)] {
+        app.run("file.new", json!({"width": 400, "height": 200})).unwrap();
+        let target = LayerId(app.run("type.create", json!({"text": "Z", "x": 20, "y": 80})).unwrap()["layer"].as_u64().unwrap());
+        {
+            let doc = Arc::make_mut(app.session.active_mut().unwrap().doc_mut());
+            doc.text_styles.character.push(CharacterStyleDef { id: 7, name: sheet.name.clone(), attrs: Default::default() });
+            if let Some(id) = matched {
+                doc.text_styles.character.push(CharacterStyleDef { id, ..sheet.clone() });
+            }
+            let LayerContent::Text(target) = &mut doc.layer_mut(target).unwrap().content else { panic!("expected type") };
+            let style = &mut target.runs[0].style;
+            style.font_style = "Caret face".into();
+            style.features = vec![FontFeature { tag: "ss01".into(), value: 1 }];
+            style.variations = vec![FontVariation { axis: "wght".into(), value: 650.0 }];
+            style.rotate_roman = true;
+            style.style_sheet = Some(7);
+        }
+        begin_edit(&mut app, target);
+        assert!(LayerHost::new(&mut app, target).replace(1..1, "AB", EditKind::Pasted).is_some());
+        let text = text_of(&app, target);
+        assert_eq!(text.text, "ZAB");
+        let [caret, a, b] = text.char_runs().try_into().expect("one run per character");
+        assert_eq!(caret.style.features[0].tag, "ss01");
+        assert_eq!(a.style.font_style, plain.font_style);
+        assert_eq!(a.style.postscript_name, plain.postscript_name);
+        assert!(a.style.features.is_empty() && a.style.variations.is_empty());
+        assert!(!a.style.rotate_roman);
+        assert_eq!(a.style.style_sheet, None);
+        assert_eq!(b.style.font_style, "Source face");
+        assert_eq!(b.style.postscript_name.as_deref(), Some("SourceFace"));
+        assert_eq!(b.style.features.iter().map(|feature| feature.tag.as_str()).collect::<Vec<_>>(), ["ss02"]);
+        assert_eq!(b.style.variations, [FontVariation { axis: "wdth".into(), value: 75.0 }]);
+        assert!(b.style.rotate_roman);
+        assert_eq!(b.style.style_sheet, matched);
+    }
 }
 
 /// A Paste with parameters (`as`) while editing type reaches the engine, not the editor's plain Paste.
