@@ -88,6 +88,37 @@ fn busy_native_clipboard_preserves_copied_shape() {
     }
 }
 
+/// Each reads' worker reports only its own open result: a new worker starts with the flag unset
+/// after an earlier one failed to open, and a retired worker that fails to open late does not mark
+/// the current one unreadable.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn each_clipboard_reader_reports_only_its_own_open_failure() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mut os = OsClipboard::default();
+    let start = |os: &mut OsClipboard| -> Arc<AtomicBool> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        os.start_reads(move |unopened: Arc<AtomicBool>, _| {
+            tx.send(unopened).unwrap();
+            |request| Answer::failed(request, "no clipboard in this test".into())
+        });
+        assert!(os.reads.is_some(), "the worker started");
+        rx.recv().unwrap()
+    };
+    let first = start(&mut os);
+    // A copy takes the first worker out of use while it is still opening.
+    os.retired.extend(os.reads.take());
+    let second = start(&mut os);
+    first.store(true, Ordering::SeqCst);
+    assert!(!os.unopened(), "a retired worker's late failure is not the current worker's");
+    second.store(true, Ordering::SeqCst);
+    assert!(os.unopened(), "the current worker's failure is reported");
+    // The reads stop, and the next read starts a new worker.
+    os.reads = None;
+    start(&mut os);
+    assert!(!os.unopened(), "a new worker starts with no failure of its own");
+}
+
 #[test]
 fn xwayland_command_matches_how_photocraft_was_installed() {
     // Flatpak: WAYLAND_DISPLAY doesn't reach the sandbox's socket choice; flatpak's flags do.
@@ -819,4 +850,122 @@ fn tiff_options_reach_the_written_file() {
     let info = photocraft_codecs::tiff_info(&bytes).unwrap();
     assert_eq!(info.pages.iter().map(|p| (p.width, p.compression)).collect::<Vec<_>>(), [(200, 5), (100, 5), (50, 5)]);
     assert!(!photocraft_codecs::decode(&bytes).unwrap().layout().has_alpha());
+}
+
+fn dib_header(width: i32, height: i32, bit_count: u16) -> Vec<u8> {
+    let mut dib = vec![0; 40];
+    dib[0..4].copy_from_slice(&40u32.to_le_bytes());
+    dib[4..8].copy_from_slice(&width.to_le_bytes());
+    dib[8..12].copy_from_slice(&height.to_le_bytes());
+    dib[12..14].copy_from_slice(&1u16.to_le_bytes());
+    dib[14..16].copy_from_slice(&bit_count.to_le_bytes());
+    dib[16..20].copy_from_slice(&0u32.to_le_bytes());
+    dib
+}
+
+#[test]
+fn windows_cf_dib_32_bit_alpha_is_preserved() {
+    let mut dib = dib_header(1, 1, 32);
+    dib[20..24].copy_from_slice(&4u32.to_le_bytes());
+    dib.extend_from_slice(&[0, 0, 255, 128]); // BGRA, half-transparent red
+
+    let (width, height, rgba) = image_from_cf_dib(&dib).unwrap();
+    assert_eq!((width, height), (1, 1));
+    assert_eq!(rgba, [255, 0, 0, 128]);
+}
+
+#[test]
+fn windows_cf_dib_ignores_unused_zero_alpha_byte() {
+    let mut dib = dib_header(1, 1, 32);
+    dib[20..24].copy_from_slice(&4u32.to_le_bytes());
+    dib.extend_from_slice(&[0, 0, 255, 0]); // BI_RGB defines this byte as unused
+
+    let (width, height, rgba) = image_from_cf_dib(&dib).unwrap();
+    assert_eq!((width, height), (1, 1));
+    assert_eq!(rgba, [255, 0, 0, 255]);
+}
+
+#[test]
+fn windows_cf_dib_decodes_24_bit_rows_and_rejects_malformed_data() {
+    let mut dib = dib_header(1, 1, 24);
+    dib[20..24].copy_from_slice(&4u32.to_le_bytes());
+    dib.extend_from_slice(&[0, 0, 255, 0]); // BGR + row padding
+    assert_eq!(image_from_cf_dib(&dib), Some((1, 1, vec![255, 0, 0, 255])));
+
+    assert!(image_from_cf_dib(&dib[..39]).is_none());
+    let mut compressed = dib;
+    compressed[16..20].copy_from_slice(&1u32.to_le_bytes());
+    assert!(image_from_cf_dib(&compressed).is_none());
+}
+
+#[test]
+fn windows_cf_dib_skips_bitfield_masks_and_declared_color_table() {
+    let mut dib = dib_header(1, 1, 32);
+    dib[16..20].copy_from_slice(&3u32.to_le_bytes()); // BI_BITFIELDS
+    dib[32..36].copy_from_slice(&1u32.to_le_bytes()); // one unused color-table entry
+    dib.extend_from_slice(&0x00ff_0000u32.to_le_bytes());
+    dib.extend_from_slice(&0x0000_ff00u32.to_le_bytes());
+    dib.extend_from_slice(&0x0000_00ffu32.to_le_bytes());
+    dib.extend_from_slice(&[0, 0, 0, 0]); // declared color table precedes pixels
+    dib.extend_from_slice(&[0, 0, 255, 0]); // BGRX red
+
+    assert_eq!(image_from_cf_dib(&dib), Some((1, 1, vec![255, 0, 0, 255])));
+}
+
+#[test]
+fn windows_cf_dibv5_alpha_mask_is_preserved() {
+    let mut dib = vec![0; 124];
+    dib[0..4].copy_from_slice(&124u32.to_le_bytes());
+    dib[4..8].copy_from_slice(&1i32.to_le_bytes());
+    dib[8..12].copy_from_slice(&1i32.to_le_bytes());
+    dib[12..14].copy_from_slice(&1u16.to_le_bytes());
+    dib[14..16].copy_from_slice(&32u16.to_le_bytes());
+    dib[16..20].copy_from_slice(&0u32.to_le_bytes()); // BI_RGB with V5 masks
+    dib[20..24].copy_from_slice(&4u32.to_le_bytes());
+    dib[40..44].copy_from_slice(&0x00ff_0000u32.to_le_bytes());
+    dib[44..48].copy_from_slice(&0x0000_ff00u32.to_le_bytes());
+    dib[48..52].copy_from_slice(&0x0000_00ffu32.to_le_bytes());
+    dib[52..56].copy_from_slice(&0xff00_0000u32.to_le_bytes());
+    dib.extend_from_slice(&[0, 0, 255, 128]); // BGRA, half-transparent red
+
+    assert_eq!(image_from_cf_dib(&dib), Some((1, 1, vec![255, 0, 0, 128])));
+}
+
+#[test]
+fn windows_cf_dibv4_alpha_mask_is_preserved_and_a_v4_without_one_stays_opaque() {
+    let v4 = |alpha_mask: u32| {
+        let mut dib = vec![0; 108];
+        dib[0..4].copy_from_slice(&108u32.to_le_bytes());
+        dib[4..8].copy_from_slice(&1i32.to_le_bytes());
+        dib[8..12].copy_from_slice(&1i32.to_le_bytes());
+        dib[12..14].copy_from_slice(&1u16.to_le_bytes());
+        dib[14..16].copy_from_slice(&32u16.to_le_bytes());
+        dib[20..24].copy_from_slice(&4u32.to_le_bytes());
+        dib[40..44].copy_from_slice(&0x00ff_0000u32.to_le_bytes());
+        dib[44..48].copy_from_slice(&0x0000_ff00u32.to_le_bytes());
+        dib[48..52].copy_from_slice(&0x0000_00ffu32.to_le_bytes());
+        dib[52..56].copy_from_slice(&alpha_mask.to_le_bytes());
+        dib.extend_from_slice(&[0, 0, 255, 128]); // BGRA, half-transparent red
+        dib
+    };
+    assert_eq!(image_from_cf_dib(&v4(0xff00_0000)), Some((1, 1, vec![255, 0, 0, 128])));
+    assert_eq!(image_from_cf_dib(&v4(0)), Some((1, 1, vec![255, 0, 0, 255])));
+}
+
+#[test]
+fn windows_cf_dib_transparency_wins_over_opaque_primary_image() {
+    let opaque_red = || (1, 1, vec![255, 0, 0, 255]);
+    let clear_red = || (1, 1, vec![255, 0, 0, 128]);
+    let black = || (1, 1, vec![0, 0, 0, 255]);
+
+    assert_eq!(prefer_image_with_transparency(Ok(Some(opaque_red())), || Some(clear_red())), Ok(Some(clear_red())));
+    // The primary image keeps transparency of its own, and the DIB is not even read.
+    assert_eq!(prefer_image_with_transparency(Ok(Some(clear_red())), || panic!("DIB read for a primary with alpha")), Ok(Some(clear_red())));
+    // An opaque DIB adds nothing: the primary stays, and a missing primary takes the DIB.
+    assert_eq!(prefer_image_with_transparency(Ok(Some(opaque_red())), || Some(black())), Ok(Some(opaque_red())));
+    assert_eq!(prefer_image_with_transparency(Ok(None), || Some(black())), Ok(Some(black())));
+    // A busy clipboard stays an error unless the DIB read found an image.
+    assert_eq!(prefer_image_with_transparency(Err("busy".into()), || None), Err("busy".into()));
+    assert_eq!(prefer_image_with_transparency(Err("busy".into()), || Some(clear_red())), Ok(Some(clear_red())));
+    assert_eq!(prefer_image_with_transparency(Ok(None), || None), Ok(None));
 }

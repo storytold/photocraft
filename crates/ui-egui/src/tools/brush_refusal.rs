@@ -44,7 +44,7 @@ fn mode_tool_name(tool: Tool) -> Option<&'static str> {
 }
 
 /// The tool's name in the alerts, for the tools whose wording was measured: the Brush, the
-/// Blur tool (#12653), the Pattern Stamp (#12886), the Sharpen tool (#12952), the Sponge (#13030), the Smudge tool (#12965), the Burn tool (#12672), the Healing Brush (#12111), the Art History Brush
+/// Blur tool (#12653), the Pattern Stamp (#12886), the Sharpen tool (#12952), the Sponge (#13030), the Smudge tool (#12965), the Burn tool (#12672), the Healing Brush (#12111), the Red Eye tool (#12574), the Art History Brush
 /// (#12638), the Clone Stamp (#12608), the Paint Bucket (#12537), the Color Replacement tool (#11924) and the Classic gradient (the live Gradient makes a fill layer and isn't measured, #12017).
 pub fn tool_name(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
     match tool {
@@ -65,6 +65,7 @@ pub fn tool_name(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
         Tool::SpotHealing => Some(tl!("spot healing brush")),
         Tool::Burn => Some(tl!("burn tool")),
         Tool::Healing => Some(tl!("healing brush")),
+        Tool::RedEye => Some(tl!("red eye removal tool")),
         Tool::ArtHistoryBrush => Some(tl!("art history brush")),
         Tool::CloneStamp => Some(tl!("clone stamp tool")),
         // The Paint Bucket's click (#12537).
@@ -232,10 +233,14 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
         }
     }
     let name = tool_name(app, tool)?;
-    // The Blur tool's (#12653), the Art History Brush's (#12638), the Color Replacement tool's (#11924) and the Dodge tool's (#12685) hidden alerts
-    // were measured on a layer's pixels only: a hidden mask or channel target keeps the status bar.
-    if hidden && matches!(tool, Tool::Blur | Tool::ArtHistoryBrush | Tool::ColorReplacement | Tool::Dodge) && !pixels_target(&crate::canvas::paint_target(app))
-    {
+    // The Blur tool's (#12653), the Color Replacement tool's (#11924) and the Dodge tool's (#12685) hidden alerts were
+    // measured on a layer's pixels only. The Art History Brush (#12638) also alerts for a hidden layer's mask (#18337);
+    // alpha / Quick Mask stay on the status bar.
+    let target = crate::canvas::paint_target(app);
+    if hidden && matches!(tool, Tool::Blur | Tool::ColorReplacement | Tool::Dodge) && !pixels_target(&target) {
+        return None;
+    }
+    if hidden && tool == Tool::ArtHistoryBrush && !pixels_target(&target) && !(mask_target(&target) && art_history_mask_measured(app)) {
         return None;
     }
     // In the cases measured for #18505 the Art History Brush's 16-bit alert outranks the hidden, Lock All and group
@@ -268,7 +273,13 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
     if !hidden && measured && adjustment_content_targeted(app) {
         return Some(crate::i18n::fmt(tl!(CONTENT), &[("tool", name)]));
     }
-    let template = if hidden { HIDDEN } else { layer_refusal(app, tool)? };
+    let template = if hidden {
+        HIDDEN
+    } else if tool == Tool::RedEye {
+        layer_refusal(app, tool).or_else(|| red_eye_target_refusal(app))?
+    } else {
+        layer_refusal(app, tool)?
+    };
     // The Color Replacement tool says a group differently (#11924).
     let template = if tool == Tool::ColorReplacement && template == GROUP { TARGET_GROUP } else { template };
     Some(crate::i18n::fmt(tl!(template), &[("tool", name)]))
@@ -292,6 +303,18 @@ pub(crate) fn pixels_target(target: &serde_json::Value) -> bool {
     }
 }
 
+/// Whether the active layer's raster mask takes the Art History Brush's measured alerts (#18337): an enabled mask on a
+/// layer that is not a group.
+fn art_history_mask_measured(app: &PhotocraftApp) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(photocraft_engine::hidden_target::art_history_mask_measured)
+}
+
+/// Whether `target` is the active layer's mask thumbnail (`"mask"`), not a filter mask or channel.
+pub(crate) fn mask_target(target: &serde_json::Value) -> bool {
+    target.as_str() == Some("mask")
+}
+
 /// Whether the active layer is an adjustment layer whose content, not its mask, is the target:
 /// nothing names the mask (the Layers panel's mask thumbnail, ⌘\, mask view), and no alpha
 /// channel, Quick Mask or filter mask takes the paint instead.
@@ -307,7 +330,23 @@ fn adjustment_content_targeted(app: &PhotocraftApp) -> bool {
     matches!(crate::canvas::paint_target(app).as_str(), Some("mask" | "pixels"))
 }
 
-/// [`GROUP`] or [`LOCKED`] when `tool` can't paint the layer, including the Brush on a locked layer mask.
+/// The Red Eye tool's two refusals past the layer's own (#12574): the target is a layer mask or an
+/// adjustment layer, or several layers are selected.
+fn red_eye_target_refusal(app: &PhotocraftApp) -> Option<&'static str> {
+    use photocraft_engine::redeye_cmds::{MANY_LAYERS_REFUSAL, NOT_PIXEL_REFUSAL};
+    let st = app.session.active()?;
+    let adjustment = st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Adjustment(_)));
+    if adjustment || crate::canvas::paint_target(app) == json!("mask") {
+        Some(NOT_PIXEL_REFUSAL)
+    } else if st.selected_layers().len() > 1 {
+        Some(MANY_LAYERS_REFUSAL)
+    } else {
+        None
+    }
+}
+
+/// [`GROUP`] or [`LOCKED`] when `tool` can't paint the layer, including the Brush and the Art
+/// History Brush on a locked layer mask (#18337).
 fn layer_refusal(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
     let st = app.session.active()?;
     let layer = st.active_layer.and_then(|id| st.doc.layer(id))?;
@@ -315,8 +354,9 @@ fn layer_refusal(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
     if target != json!("pixels") || tool == Tool::Eraser {
         // Lock All protects the mask; pixel, transparency and position locks do not.
         // The Eraser was measured only on a shown raster layer's mask (#17708).
-        let mask = target == json!("mask");
+        let mask = mask_target(&target);
         let measured_tool = tool == Tool::Brush
+            || (tool == Tool::ArtHistoryBrush && art_history_mask_measured(app))
             || (tool == Tool::Eraser
                 && matches!(layer.content, photocraft_doc::LayerContent::Raster(_))
                 && st.doc.path_of(layer.id).is_some_and(|path| st.doc.shown_at(&path)));
@@ -343,6 +383,7 @@ fn locked(locks: photocraft_doc::Locks, tool: Tool) -> bool {
                 | Tool::Smudge
                 | Tool::Dodge
                 | Tool::Burn
+                | Tool::RedEye
                 | Tool::ArtHistoryBrush
                 | Tool::HistoryBrush
                 | Tool::MagicEraser
@@ -660,3 +701,7 @@ mod gradient_classic_bitmap_alert_tests {
         assert_eq!(alert(&app, Tool::Gradient, false), None, "a mask target keeps today's behaviour");
     }
 }
+
+#[cfg(test)]
+#[path = "../red_eye_refusal_alerts_tests.rs"]
+mod red_eye_refusal_alerts_tests;
