@@ -4,21 +4,34 @@
 //! The opt-in controls implement those requirements with existing PhotoCraft operations. Their grouping and
 //! presentation are original; no external interface, artwork, encoding measurements or assets are used.
 
-use super::*;
+use std::path::PathBuf;
+
+use craft::behavior::PixelSize;
 use craft::ui::buttons::{Button, Link};
 use craft::ui::choice::{Checkbox, Radio, RadioGroup};
-use craft::ui::contract::{Bind, Entry, Gap, Props as _, Show as _, ShowContainer as _, Sizing, WrapWidth, clicked};
-use craft::ui::dialog::{DialogStack, FieldRefusal, HeldOk, StackDialog, dialog_id, serde_fields, set_serde_field};
+use craft::ui::contract::{Bind, Entry, Gap, Props as _, SaveKey, Show as _, ShowContainer as _, Sizing, WrapWidth, clicked};
+use craft::ui::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldOk, StackDialog, dialog_id, serde_fields, set_serde_field};
 use craft::ui::display::Text;
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::{Row, Stack};
-use craft::ui::patterns::form_dialogs::{FormDialog, PreviewPane, PreviewView, PreviewZoom, SizingWords};
+use craft::ui::patterns::form_dialogs::{
+    EXPORT_MAX_SCALE, ExportFormatDefaults, ExportMetadata, ExportOptions, ExportPreview, ExportProfile, ExportSize as DialogSize, FormDialog, PreviewPane,
+    PreviewRequest, PreviewState, PreviewView, PreviewZoom, Resample, SizeEstimate, SizingWords,
+};
 use craft::ui::pickers::Select;
 use craft::ui::runtime::env::Env;
 use craft::ui::runtime::memory::{saved_value, set_saved_value};
 use craft::ui::runtime::requests::{PathFilter, PathRequest};
 use craft::ui::text::NumberField;
+use photocraft_geom::Rect;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use super::{
+    ExportOpen, FORMATS, MAX_PX, RESAMPLE_CHOICES, answer_preview, area_json, dialog_formats, export_to, jpg_step_of_preference, layer_file_stem,
+    settings_from, start_preview, working_profile_hash,
+};
+use crate::PhotocraftApp;
 
 const KEY: &str = "file.exportAs";
 const SAVED: SaveKey = SaveKey::new("photocraft.file.export.legacy");
