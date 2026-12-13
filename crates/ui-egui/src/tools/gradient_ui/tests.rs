@@ -64,7 +64,7 @@ fn classic_drag_preserves_preset_transparency_at_all_depths() {
             app.ui.tool_options.gradient_dither = false;
             app.ui.tool_options.fill_opacity = 50.0;
             app.session.tools.foreground = [1.0, 0.0, 0.0, 1.0];
-            app.run("gradient.presets.select", json!({"preset": "Foreground to Transparent"})).unwrap();
+            app.run("gradient.presets.select", json!({"preset": "Foreground to Transparent", "applyToLayer": false})).unwrap();
             let before = app.session.active().unwrap().history.past_len();
             drag(&mut app, [20.0, 60.0], [180.0, 60.0]);
             let st = app.session.active().unwrap();
@@ -81,7 +81,8 @@ fn classic_drag_preserves_preset_transparency_at_all_depths() {
             assert_eq!(st.history.past_len(), before + 1);
             app.run("edit.undo", json!({})).unwrap();
             assert_eq!(app.session.active().unwrap().doc.layers[0].surface().unwrap().pixel(100, 60)[3], 0.0);
-            app.run("gradient.presets.select", json!({"stops": [[0, "#00ff00"], [1, "#00ff00"]], "transparency": [[0, 60], [1, 20]]})).unwrap();
+            app.run("gradient.presets.select", json!({"stops": [[0, "#00ff00"], [1, "#00ff00"]], "transparency": [[0, 60], [1, 20]], "applyToLayer": false}))
+                .unwrap();
             drag(&mut app, [20.0, 60.0], [180.0, 60.0]);
             let px = app.session.active().unwrap().doc.layers[0].surface().unwrap().pixel(100, 60);
             assert!((px[3] - 0.2).abs() < 0.01 && px[1] > 0.99 && px[0] < 0.01, "custom semi-transparent colour: {px:?}");

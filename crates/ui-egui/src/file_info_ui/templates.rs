@@ -137,7 +137,7 @@ fn run(app: &mut PhotocraftApp, owner: Owner, operation: Value) -> Result<Value,
     }
     if owner.automated || app.automation_input {
         match app.services.automation_command.as_ref() {
-            Some(gate) => gate(COMMAND, &params)?,
+            Some(gate) => gate(COMMAND, &params).map_err(|error| error.to_string())?,
             None if owner.command_gate => return Err(tl!("The command permissions changed. Choose the template again.").into()),
             None => {}
         }
