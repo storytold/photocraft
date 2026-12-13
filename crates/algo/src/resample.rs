@@ -42,6 +42,12 @@ enum Kernel {
         a: f64,
         stretch: f64,
     },
+    /// Bicubic with its sample centers constrained to the layer's first and last pixels.
+    KeysOnLayer {
+        a: f64,
+        stretch: f64,
+        centers: (i32, i32),
+    },
     /// Lanczos-3, widened by 1/scale when reducing.
     Lanczos,
 }
@@ -235,6 +241,7 @@ fn weights(o: i32, scale: f64, kernel: Kernel, edge: Option<(i32, i32)>, content
             (klo as i32, w)
         }
         Kernel::Keys { a, stretch } => cubic_weights(position(o, scale, edge), a, stretch),
+        Kernel::KeysOnLayer { a, stretch, centers } => cubic_weights(position(o, scale, Some(centers)), a, stretch),
         // Past a 4096x reduction Lanczos would build a weight per covered source sample (tens of
         // thousands per output sample); the box average that folds the beyond-edge weights is
         // indistinguishable at that scale.
@@ -259,15 +266,12 @@ fn weights(o: i32, scale: f64, kernel: Kernel, edge: Option<(i32, i32)>, content
 /// Taps outside `content` (`[first, last]`) all read the default pixel, so they are folded into
 /// `outside` instead of being read: the read window never grows past the content, however small
 /// the scale (#713).
-fn taps(dst0: i32, dst1: i32, scale: f64, kernel: Kernel, edge: Option<(i32, i32)>, content: (i32, i32), centers: Option<(i32, i32)>) -> Vec<Taps> {
+fn taps(dst0: i32, dst1: i32, scale: f64, kernel: Kernel, edge: Option<(i32, i32)>, content: (i32, i32)) -> Vec<Taps> {
     let clamp = |i: i32| edge.map_or(i, |(a, b)| i.clamp(a, b));
     let kernel = if scale == 1.0 { Kernel::Nearest } else { kernel };
     (dst0..dst1)
         .map(|o| {
-            let (lo, w) = match (kernel, centers) {
-                (Kernel::Keys { a, stretch }, Some(centers)) => cubic_weights(position(o, scale, Some(centers)), a, stretch),
-                _ => weights(o, scale, kernel, edge, content),
-            };
+            let (lo, w) = weights(o, scale, kernel, edge, content);
             let hi = lo + w.len() as i32 - 1;
             // Fold the weights of taps beyond the edge onto the edge sample.
             let start = clamp(lo);
@@ -668,8 +672,12 @@ impl PassState {
         // Clamp only the sample centers, not the taps. The outside of the layer still
         // contributes transparent pixels to the bicubic kernel.
         let centers = canvas.filter(|c| layer_centers && c.x0 < src.x0 && src.x1 < c.x1 && c.y0 < src.y0 && src.y1 < c.y1);
-        let hx = taps(dst.x0, dst.x1, sx, kx, edge.map(|r| (r.x0, r.x1 - 1)), (area.x0, area.x1 - 1), centers.map(|_| (src.x0, src.x1 - 1)));
-        let vy = taps(dst.y0, dst.y1, sy, ky, edge.map(|r| (r.y0, r.y1 - 1)), (area.y0, area.y1 - 1), centers.map(|_| (src.y0, src.y1 - 1)));
+        let on_layer = |kernel, bounds| match kernel {
+            Kernel::Keys { a, stretch } if centers.is_some() => Kernel::KeysOnLayer { a, stretch, centers: bounds },
+            _ => kernel,
+        };
+        let hx = taps(dst.x0, dst.x1, sx, on_layer(kx, (src.x0, src.x1 - 1)), edge.map(|r| (r.x0, r.x1 - 1)), (area.x0, area.x1 - 1));
+        let vy = taps(dst.y0, dst.y1, sy, on_layer(ky, (src.y0, src.y1 - 1)), edge.map(|r| (r.y0, r.y1 - 1)), (area.y0, area.y1 - 1));
         let x_lo = hx.iter().filter(|t| !t.weights.is_empty()).map(|t| t.start).min().unwrap_or(area.x0);
         let x_hi = hx.iter().map(|t| t.start + t.weights.len() as i32).max().unwrap_or(area.x0).max(x_lo);
         let mut def = s.default_pixel();
