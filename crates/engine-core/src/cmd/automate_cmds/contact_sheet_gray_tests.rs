@@ -56,10 +56,15 @@ fn a_grayscale_16_bit_sheet_follows_the_public_srgb_d50_gamma_model() {
     let mut s = crate::session();
     s.execute("edit.colorSettings", json!({"workingGray": "gray-gamma-2.2"})).unwrap();
     let centres = sheet_centres(&mut s, &dir, "gray", 16);
-    for (name, rgb) in COLOURS {
+    // These are public acceptance observations from #13703, separate from the independent model.
+    // Report the actual samples; never adjust the model coefficients to fit this table.
+    for ((name, rgb), accepted_k) in COLOURS.into_iter().zip([49.5f32, 14.0, 72.0, 100.0, 50.2]) {
         let got = centre_of(&centres, name)[0];
         let expected = srgb_gray_gamma22(rgb);
+        let k = (1.0 - got) * 100.0;
+        println!("{name}: actual K {k:.4}%, issue K {accepted_k:.4}%, model K {:.4}%", (1.0 - expected) * 100.0);
         assert!((got - expected).abs() <= 0.01, "{name}: sheet {got}, ICC D50 gamma model {expected}");
+        assert!((k - accepted_k).abs() <= 1.0, "{name}: actual K {k:.4}%, issue acceptance K {accepted_k:.4}%");
     }
 }
 
