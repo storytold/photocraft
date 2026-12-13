@@ -47,14 +47,11 @@ pub(crate) fn formatting_params(app: &PhotocraftApp) -> Option<serde_json::Value
     (!layers.is_empty()).then(|| json!({"layers": layers}))
 }
 
-/// Scale of the target layer's transform. Like Photoshop, sizes show and edit as the layer
-/// appears: a 12 pt layer scaled 200% (common in PSDs) reads 24 pt.
+/// Scale of the target layer's transform ([`TextLayer::shown_scale`]). Like Photoshop, sizes show
+/// and edit as the layer appears: a 12 pt layer scaled 200% (common in PSDs) reads 24 pt.
 pub(super) fn shown_scale(app: &PhotocraftApp) -> f32 {
     let Some((id, _)) = target(app) else { return 1.0 };
-    let Some(t) = app.session.active().and_then(|st| text_layer(&st.doc, LayerId(id))) else { return 1.0 };
-    let m = t.transform.m;
-    let k = (m[0] * m[3] - m[1] * m[2]).abs().sqrt() as f32;
-    if k.is_finite() && k > 1e-3 { k } else { 1.0 }
+    app.session.active().and_then(|st| text_layer(&st.doc, LayerId(id))).map_or(1.0, TextLayer::shown_scale)
 }
 
 /// The styles a new Type-tool layer will receive. Use the same command parameters for the

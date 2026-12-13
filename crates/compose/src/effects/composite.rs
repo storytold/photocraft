@@ -1,6 +1,6 @@
 use super::bevel::{BevelPaint, TextureCtx, bevel_geom, bevel_maps, satin_map};
 use super::distance::{INSIDE_EPS, Metric, dist_outside_by, local_coverage, stroke_inside_distance, stroke_outside_exact};
-use super::paint::{dissolves_in, glow_map, paint_burst, paint_color, paint_fx, paint_glow, paint_pattern, rgb, shadow_map, shape_burst_t};
+use super::paint::{dissolves_in, glow_map, paint_burst, paint_color, paint_fx, paint_glow, paint_gradient, paint_pattern, rgb, shadow_map, shape_burst_t};
 use super::{
     Bevel, BevelStyle, BlendMode, Buffer, Effect, FxArrays, FxMaps, FxPaint, GlobalLight, Layer, MAX_REACH, Map, PREPARED_PATTERN_BYTES, Pattern, Placement,
     PreparedPatterns, Rect, StrokePosition, psblend,
@@ -170,6 +170,14 @@ pub fn groups_interior(layer: &Layer) -> bool {
     layer.advanced.blend_interior && layer.fill_opacity < 1.0
 }
 
+/// A shape without a fill is its stroke: the interior effects (overlays, satin, inner glow and
+/// shadow) paint over its vector stroke, which otherwise stays above them (#16271). Not when the
+/// interior effects are grouped with the content: Fill scales that group, and the vector stroke
+/// keeps its own opacity, so it stays above. Shared by the CPU path and the GPU planner.
+pub fn stroke_under_interior(layer: &Layer) -> bool {
+    matches!(&layer.content, photocraft_doc::LayerContent::Shape(s) if s.fill.is_none()) && !groups_interior(layer)
+}
+
 /// Blend Interior Effects as Group off (Photoshop's default): the layer's mode applies to its
 /// own pixels only, and the interior effects paint over the blended result. The layer is merged
 /// into the backdrop before they paint, so an Overlay colour overlay on a black Color-mode layer
@@ -235,10 +243,20 @@ pub(super) fn blends_inside(layer: &Layer) -> bool {
 }
 
 /// Composites `content` (the layer's own pixels over `big`, alpha already
-/// masked, clipped layers applied) plus its effects into `backdrop`.
-pub fn composite_with_effects(layer: &Layer, content: &Buffer, backdrop: &mut Buffer, maps: &FxMaps, layer_bounds: Rect, patterns: &[Pattern]) {
+/// masked, clipped layers applied) plus its effects into `backdrop`. `quantum` is the document
+/// depth's [`crate::adjustment_quantum`], which a dithered Gradient Overlay is rounded to as in the
+/// committed render.
+pub fn composite_with_effects(
+    layer: &Layer,
+    content: &Buffer,
+    backdrop: &mut Buffer,
+    maps: &FxMaps,
+    layer_bounds: Rect,
+    patterns: &[Pattern],
+    quantum: Option<f32>,
+) {
     let prepared = PreparedPatterns::new(patterns, PREPARED_PATTERN_BYTES);
-    composite_with_effects_prepared(layer, content, backdrop, maps, layer_bounds, &prepared, None);
+    composite_with_effects_prepared(layer, content, backdrop, maps, layer_bounds, &prepared, (None, quantum));
 }
 
 pub(crate) fn composite_with_effects_prepared(
@@ -248,9 +266,9 @@ pub(crate) fn composite_with_effects_prepared(
     maps: &FxMaps,
     layer_bounds: Rect,
     patterns: &PreparedPatterns<'_>,
-    vstroke: Option<VectorStroke<'_>>,
+    (vstroke, quantum): (Option<VectorStroke<'_>>, Option<f32>),
 ) {
-    match composite_with_effects_prepared_with(layer, content, backdrop, (maps, vstroke), layer_bounds, patterns, &InfallibleBufferAlloc) {
+    match composite_with_effects_prepared_with(layer, content, backdrop, (maps, vstroke, quantum), layer_bounds, patterns, &InfallibleBufferAlloc) {
         Ok(()) => {}
         Err(never) => match never {},
     }
@@ -260,13 +278,13 @@ pub(crate) fn composite_with_effects_prepared_with<A: BufferAlloc>(
     layer: &Layer,
     content: &Buffer,
     backdrop: &mut Buffer,
-    prepared: (&FxMaps, Option<VectorStroke<'_>>),
+    prepared: (&FxMaps, Option<VectorStroke<'_>>, Option<f32>),
     layer_bounds: Rect,
     patterns: &PreparedPatterns<'_>,
     alloc: &A,
 ) -> Result<(), A::Error> {
-    let (maps, vstroke) = prepared;
-    let pass = EffectPass::new(layer, maps, content.rect, layer_bounds, patterns, vstroke.as_ref());
+    let (maps, vstroke, quantum) = prepared;
+    let pass = EffectPass::new(layer, maps, content.rect, layer_bounds, patterns, vstroke.as_ref(), quantum);
     let big = pass.big;
     let shape = pass.effect_shape(content);
     let rect = backdrop.rect;
@@ -294,8 +312,13 @@ pub(crate) fn composite_with_effects_prepared_with<A: BufferAlloc>(
     }
     let strokes: Vec<&photocraft_doc::StrokeFx> = pass.items.iter().filter_map(|e| if let Effect::Stroke(s) = e { Some(s) } else { None }).collect();
     let fields = pass.stroke_fields(!strokes.is_empty());
-    pass.paint_interior(&mut lay, &shape);
-    pass.paint_vector_stroke(&mut lay, &shape);
+    if stroke_under_interior(layer) {
+        pass.paint_vector_stroke(&mut lay, &shape, premerge.then_some((&work, gamma)));
+        pass.paint_interior(&mut lay, &shape);
+    } else {
+        pass.paint_interior(&mut lay, &shape);
+        pass.paint_vector_stroke(&mut lay, &shape, premerge.then_some((&work, gamma)));
+    }
     pass.paint_inside_strokes_with(&mut lay, &shape, &strokes, &fields, alloc)?;
     pass.paint_bevel(&mut lay, BevelPaint::Inner, Some(&shape));
     // The shape's own alpha.
@@ -383,6 +406,9 @@ struct EffectPass<'a> {
     anchor: (f64, f64),
     /// The enabled effects. Multiple instances: the first listed is on top, so paint in reverse.
     items: Vec<&'a Effect>,
+    /// The document depth's levels a dithered gradient is rounded to ([`crate::adjustment_quantum`]);
+    /// `None` keeps it in float.
+    quantum: Option<f32>,
 }
 
 impl<'a> EffectPass<'a> {
@@ -393,6 +419,7 @@ impl<'a> EffectPass<'a> {
         layer_bounds: Rect,
         patterns: &'a PreparedPatterns<'a>,
         vstroke: Option<&'a VectorStroke<'a>>,
+        quantum: Option<f32>,
     ) -> Self {
         let sb = layer_bounds;
         Self {
@@ -406,6 +433,7 @@ impl<'a> EffectPass<'a> {
             sb,
             anchor: layer.effects.reference.unwrap_or((f64::from(sb.x0), f64::from(sb.y0))),
             items: layer.effects.items.iter().filter(|e| e.enabled()).collect(),
+            quantum,
         }
     }
 
@@ -520,8 +548,8 @@ impl<'a> EffectPass<'a> {
             }
         }
         for (_, e) in self.rev() {
-            if let Effect::GradientOverlay { common, gradient, .. } = e {
-                paint_fx(lay, &full, &FxPaint::Gradient(gradient.clone()), sb, anchor, big, common.blend, common.opacity, patterns)
+            if let Effect::GradientOverlay { common, gradient, dither, .. } = e {
+                paint_gradient(lay, &full, gradient, dither.then_some(self.quantum), sb, common.blend, common.opacity)
             }
         }
         for (_, e) in self.rev() {
@@ -555,14 +583,23 @@ impl<'a> EffectPass<'a> {
 
     /// A stroked shape's vector stroke: Photoshop draws it above the fill's clipped layers and
     /// interior effects, below the stroke effect (psd-tools stroke-composite).
-    fn paint_vector_stroke(&self, lay: &mut Buffer, shape: &Map) {
+    ///
+    /// `premerged` is the backdrop (with the exterior effects) and the text gamma when the layer
+    /// merged into it before its interior effects ([`premerges_layer`]). The stroke is part of the
+    /// layer's own pixels, so it then takes the layer's mode against that backdrop and covers the
+    /// interior effects by its coverage; the final merge is Normal (#21901).
+    fn paint_vector_stroke(&self, lay: &mut Buffer, shape: &Map, premerged: Option<(&Buffer, f32)>) {
         let Some(vs) = self.vstroke else {
             return;
         };
         let opacity = if crate::split_layer_fill(self.layer) { 1.0 } else { self.layer.fill_opacity };
         for (i, ((p, s), a)) in lay.px.iter_mut().zip(&vs.stroke.px).zip(&shape.v).enumerate() {
             if s[3] > 0.0 && inside(*a) {
-                *p = psblend::composite(BlendMode::Normal, *p, [s[0], s[1], s[2], opacity * (self.kmask(i) * s[3] / a).min(1.0)], 1.0);
+                let rgb = match premerged.and_then(|(work, gamma)| work.px.get(i).map(|w| (w, gamma))) {
+                    Some((w, gamma)) => psblend::composite_gamma(self.layer.blend, *w, [s[0], s[1], s[2], 1.0], 1.0, gamma),
+                    None => *s,
+                };
+                *p = psblend::composite(BlendMode::Normal, *p, [rgb[0], rgb[1], rgb[2], opacity * (self.kmask(i) * s[3] / a).min(1.0)], 1.0);
             }
         }
     }
@@ -824,21 +861,21 @@ fn burst_gradient(st: &photocraft_doc::StrokeFx) -> Option<&photocraft_doc::Grad
     }
 }
 
-/// Shape Burst positions of a stroke's inside part, from the depth `din` of each pixel: the
-/// distance from the layer's edge (the stroke's outer border), or for a Center stroke from its
-/// inner border.
-fn burst_inside(st: &photocraft_doc::StrokeFx, din: &[f32]) -> Vec<f32> {
+/// Sample Shape Burst on the inside part of the stroke, from the layer's edge or, for a
+/// Center stroke, from the stroke's inner border.
+fn burst_inside(st: &photocraft_doc::StrokeFx, din: &[f32]) -> impl Fn(usize) -> f32 {
     let (in_w, _) = stroke_widths(st);
     let center = st.position == StrokePosition::Center;
-    din.iter().map(|&d| shape_burst_t(if center { in_w - d } else { d }, st.size, center)).collect()
+    let size = st.size;
+    move |i| din.get(i).map_or(0.0, |&d| shape_burst_t(if center { in_w - d } else { d }, size, center))
 }
 
-/// Shape Burst positions of a stroke's outside part, from the distance `dout` of each pixel to
-/// the layer: measured from the stroke's outer border.
-fn burst_outside(st: &photocraft_doc::StrokeFx, dout: &[f32]) -> Vec<f32> {
+/// Sample Shape Burst on the outside part, measuring from the stroke's outer border.
+fn burst_outside(st: &photocraft_doc::StrokeFx, dout: &[f32]) -> impl Fn(usize) -> f32 {
     let (_, out_w) = stroke_widths(st);
     let center = st.position == StrokePosition::Center;
-    dout.iter().map(|&d| shape_burst_t(out_w - d, st.size, center)).collect()
+    let size = st.size;
+    move |i| dout.get(i).map_or(0.0, |&d| shape_burst_t(out_w - d, size, center))
 }
 
 /// (inside width, outside width) of a stroke.
@@ -962,7 +999,7 @@ mod outside_stroke_allocation_tests {
         let patterns = PreparedPatterns::new(&[], PREPARED_PATTERN_BYTES);
         let texture = TextureCtx { rect, patterns: &[], anchor: (0.0, 0.0) };
         let maps = build_maps(&layer, shape.v.clone(), rect, &GlobalLight::default(), &texture);
-        let pass = EffectPass::new(&layer, &maps, rect, rect, &patterns, None);
+        let pass = EffectPass::new(&layer, &maps, rect, rect, &patterns, None, None);
         let strokes: Vec<_> = layer.effects.items.iter().filter_map(|effect| if let Effect::Stroke(stroke) = effect { Some(stroke) } else { None }).collect();
         assert!(strokes.iter().any(|stroke| stroke_widths(stroke).1 > 0.0));
         let fields = pass.stroke_fields(true);
@@ -1003,7 +1040,7 @@ mod outside_stroke_allocation_tests {
         let patterns = PreparedPatterns::new(&[], PREPARED_PATTERN_BYTES);
         let texture = TextureCtx { rect, patterns: &[], anchor: (0.0, 0.0) };
         let maps = build_maps(&layer, shape.v.clone(), rect, &GlobalLight::default(), &texture);
-        let pass = EffectPass::new(&layer, &maps, rect, rect, &patterns, None);
+        let pass = EffectPass::new(&layer, &maps, rect, rect, &patterns, None, None);
         let strokes: Vec<_> = layer.effects.items.iter().filter_map(|effect| if let Effect::Stroke(stroke) = effect { Some(stroke) } else { None }).collect();
         assert!(strokes.iter().any(|stroke| stroke_widths(stroke).1 > 0.0));
         let fields = pass.stroke_fields(true);

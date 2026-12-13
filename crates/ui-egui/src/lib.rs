@@ -196,6 +196,7 @@ use input::blend_keys;
 pub use input::hold_keys;
 pub use input::nudge_bundle;
 use input::opacity_keys;
+pub use input::pen_barrel;
 pub use input::shortcut_dispatch;
 pub use input::shortcuts;
 pub use input::spring_tools;
@@ -255,7 +256,7 @@ pub use services::{
     AdoptAutosaveFn, AppendTextFn, AutomationAuthorizeFn, AutomationCommandFn, AutomationLocateFn, AutomationOpenPcraftFn, AutomationReadFn,
     AutomationServices, AutomationWriteFn, AutosaveFn, AutosaveResultsFn, CapsLockFn, ClipboardGetFn, ClipboardGetSvgFn, ClipboardSetFn, ClipboardUnreadableFn,
     CursorPosFn, DiscardAutosaveFn, ExportFn, ExportSettings, ExternalSvgEditor, ExternalSvgSession, ExternalVectorSave, ExternalVectorSource, FileStamp,
-    FileStampFn, FormatChoices, ImportFn, Inbox, LoadTextFn, OpenExternalSvgFn, OpenUrlFn, OsEventsFn, PenEndFn, PhotoshopShortcutsFn, PlaceInbox,
+    FileStampFn, FormatChoices, ImportFn, Inbox, LoadTextFn, OpenExternalSvgFn, OpenUrlFn, OsEventsFn, PenBarrelFn, PenEndFn, PhotoshopShortcutsFn, PlaceInbox,
     PrimaryDownFn, RecoverFn, Recoverable, RightButtonDownFn, SameFileFn, SaveFileFn, SaveTextFn, SaveWindowFn, Services, SystemThemeFn, TabletPollFn, TrashFn,
     WindowFrameFn, WriteFn,
 };
@@ -566,6 +567,10 @@ pub struct PhotocraftApp {
     pub(crate) automation_input: bool,
     /// The direct control-command route keeps Actions playback synchronous and dialog-free.
     pub(crate) programmatic_playback: bool,
+    /// True while the control channel runs a command through `ui.menu.invoke`: the request came
+    /// from an automation client, not from the person at the desktop, so its Batch never parks
+    /// on a Stop For Errors question (see `jobs_ui::run`, #13667).
+    pub(crate) control_invoked: bool,
     /// How many `run_command` calls are on the stack. Only the outermost one writes the frame's
     /// command stage: a nested run (`file.save` → `layer.smartObjects.saveContents`,
     /// `actions.play` → its steps) is already inside the outer call's time.
@@ -816,9 +821,13 @@ mod alpha_channel_swatch_pair_tests;
 #[cfg(test)]
 mod artboard_add_mode_tests;
 #[cfg(test)]
+mod artboard_from_group_tool_tests;
+#[cfg(test)]
 mod artboards_to_files_background_tests;
 #[cfg(test)]
 mod background_eraser_tolerance_field_tests;
+#[cfg(test)]
+mod batch_stop_for_errors_tests;
 #[cfg(test)]
 mod bitmap_quick_mask_alert_tests;
 #[cfg(test)]
@@ -842,9 +851,13 @@ mod global_light_refusal_translation_tests;
 #[cfg(test)]
 mod layer_style_submenu_separator_tests;
 #[cfg(test)]
+mod magic_eraser_options_fields_tests;
+#[cfg(test)]
 mod menu_automate_groups_tests;
 #[cfg(test)]
 mod paint_bucket_options_fields_tests;
+#[cfg(test)]
+mod paint_bucket_pattern_picker_tests;
 #[cfg(test)]
 mod panel_layers_missing_font_badge_tests;
 #[cfg(test)]
@@ -859,6 +872,8 @@ mod paths_scroll_tests;
 mod pattern_stamp_bar_controls_tests;
 #[cfg(test)]
 mod pencil_pressure_toggles_tests;
+#[cfg(test)]
+mod sharpen_bar_pressure_size_tests;
 #[cfg(test)]
 mod smart_objects_edit_contents_hint_tests;
 #[cfg(test)]
@@ -1022,6 +1037,8 @@ mod edit_paste_no_document_tests;
 #[cfg(test)]
 mod paste_shortcut_copied_files_tests;
 #[cfg(test)]
+mod transform_clip_tests;
+#[cfg(test)]
 mod transform_controls_pointer_tests;
 #[cfg(test)]
 mod transform_fx_tests;
@@ -1034,6 +1051,8 @@ mod transform_drag_start_tests;
 #[cfg(test)]
 mod artboard_from_group_label_tests;
 #[cfg(test)]
+mod free_transform_fill_layer_alert_tests;
+#[cfg(test)]
 mod free_transform_points_one_anchor_tests;
 #[cfg(test)]
 mod free_transform_smart_filter_warning_tests;
@@ -1045,6 +1064,8 @@ mod free_transform_video_layer_tests;
 mod layer_props_ui_tests;
 #[cfg(test)]
 mod notice_text_tests;
+#[cfg(test)]
+mod transform_reference_pointer_lost_tests;
 #[cfg(test)]
 mod transform_rotate90_bounds_tests;
 #[cfg(test)]
@@ -1180,6 +1201,8 @@ mod warp_text_dialog_tests;
 
 #[cfg(test)]
 mod options_bar_brush_size_tests;
+#[cfg(test)]
+mod options_bar_field_wheel_focus_tests;
 
 #[cfg(test)]
 mod options_bar_lead_centred_tests;
@@ -1191,10 +1214,15 @@ mod options_bar_mode_wheel_tests;
 mod options_bar_preset_picker_tests;
 
 #[cfg(test)]
+mod type_options_style_wheel_tests;
+
+#[cfg(test)]
 mod gradient_behind_mode_bar_tests;
 
 #[cfg(test)]
 mod options_bar_percent_arrow_repeat_tests;
+#[cfg(test)]
+mod options_bar_percent_slider_popup_tests;
 
 #[cfg(test)]
 mod field_wheel_app_tests;
@@ -1239,9 +1267,13 @@ mod brush_resize_overlay_tests;
 mod stroke_timing_tests;
 
 #[cfg(test)]
+mod patch_options_bar_tests;
+#[cfg(test)]
 mod patch_reset_tool_tests;
 #[cfg(test)]
 mod patch_tool_history_names_tests;
+#[cfg(test)]
+mod patch_use_pattern_bar_tests;
 #[cfg(test)]
 mod polygon_lasso_alt_freehand_cursor_tests;
 #[cfg(test)]
@@ -1284,9 +1316,13 @@ mod layer_comps_to_files_destination_tests;
 #[cfg(test)]
 mod layer_comps_to_files_index_dialog_tests;
 #[cfg(test)]
+mod layer_comps_to_files_remember_tests;
+#[cfg(test)]
 mod layer_comps_to_files_selected_tests;
 #[cfg(test)]
 mod select_and_mask_button_tests;
+#[cfg(test)]
+mod select_mask_wheel_zoom_tests;
 #[cfg(test)]
 mod wand_tolerance_field_tests;
 

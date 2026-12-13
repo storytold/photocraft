@@ -23,6 +23,43 @@ fn active_bounds(s: &Session) -> Rect {
     st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds()
 }
 
+#[test]
+fn arbitrary_rotation_uses_the_stored_sampler_when_a_smart_filter_cannot_render() {
+    let red = [1., 0., 0., 1.];
+    let blue = [0., 0., 1., 1.];
+    let mut s = session();
+    let layer = s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let id = LayerId(layer["layer"].as_u64().unwrap());
+    s.edit("set up a cached Smart Object", |doc, _| {
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(id).unwrap().content else { panic!("smart") };
+        sm.interpolation = Some(Interp::Nearest);
+        sm.smart_filters.push(photocraft_doc::SmartFilter {
+            command: photocraft_io::smart_map::UNSUPPORTED_FILTER.into(),
+            params: json!({"name": "Unsupported test filter"}),
+            blend: photocraft_color::BlendMode::Normal,
+            opacity: 1.0,
+            visible: true,
+        });
+        let cache = sm.cache.as_mut().unwrap();
+        let b = cache.content_bounds();
+        let right_half = Rect::new((b.x0 + b.x1) / 2, b.y0, b.x1, b.y1);
+        cache.fill_rect(right_half, &photocraft_raster::from_rgba(&cache.format(), blue));
+        Ok(())
+    })
+    .unwrap();
+
+    s.execute("image.rotation.arbitrary", json!({"angle": 17, "interpolation": "bicubic"})).unwrap();
+    let st = s.active().unwrap();
+    let LayerContent::Smart(sm) = &st.doc.layer(id).unwrap().content else { panic!("smart") };
+    assert_eq!(sm.sampling(), Interp::Nearest);
+    assert!(crate::smart_cmds::source_box(&st.doc, sm).is_some(), "the source is still available");
+    let cache = sm.cache.as_ref().unwrap();
+    let b = cache.content_bounds();
+    let visible: Vec<_> = (b.y0..b.y1).flat_map(|y| (b.x0..b.x1).map(move |x| cache.rgba(x, y))).filter(|px| px[3] > 0.).collect();
+    assert!(visible.contains(&red) && visible.contains(&blue), "both cached colors survive the turn");
+    assert!(visible.iter().all(|px| *px == red || *px == blue), "the rotation must not blend cached pixels");
+}
+
 // ---- Memory budget (#3773, #7807). Tests run with a 20 MB budget (2²⁰ px of 32-bit CMYK with
 // alpha), so nothing here comes near the real one. ----
 

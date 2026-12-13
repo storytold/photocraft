@@ -5,7 +5,7 @@
 //! 1. the grip (the widget's);
 //! 2. font family dropdown;
 //! 3. font size field;
-//! 4. text colour swatch;
+//! 4. text colour swatch, disabled while type mask text is edited;
 //! 5. Left / Center / Right alignment buttons;
 //! 6. Warp Text button;
 //! 7. the ⋯ menu (the widget's).
@@ -212,7 +212,9 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>) 
             [v[0], v[1], v[2], 1.0]
         })
         .unwrap_or(app.session.tools.foreground);
-    let swatch = Swatch::new(label(tl!("Set text color")), Srgba::from_rgb_array([c[0], c[1], c[2]])).tooltip(tl!("Set text color")).show(ui);
+    // Type mask text makes a selection, not pixels, so it has no colour: the swatch is greyed out.
+    let mask = app.ui.text_edit.as_ref().is_some_and(|ed| ed.mask);
+    let swatch = Swatch::new(label(tl!("Set text color")), Srgba::from_rgb_array([c[0], c[1], c[2]])).tooltip(tl!("Set text color")).enabled(!mask).show(ui);
     if swatch.clicked {
         super::defaults::open_color_picker(app, [c[0], c[1], c[2]]);
     }
@@ -408,3 +410,7 @@ mod tests {
 #[cfg(test)]
 #[path = "task_bar_size_field_tests.rs"]
 mod size_field_tests;
+
+#[cfg(test)]
+#[path = "task_bar_mask_swatch_tests.rs"]
+mod mask_swatch_tests;

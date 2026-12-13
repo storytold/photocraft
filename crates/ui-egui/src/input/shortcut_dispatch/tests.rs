@@ -102,6 +102,73 @@ fn press(h: &mut Harness<'_, Box<PhotocraftApp>>, sc: &str) {
     h.run_steps(2);
 }
 
+#[test]
+fn brush_bracket_repeats_step_size_and_hardness() {
+    let mut h = harness();
+    h.state_mut().ui.tool = Tool::Brush;
+    h.run_steps(2);
+    h.state_mut().run("tools.setBrush", json!({"size": 13.0, "hardness": 0.5})).unwrap();
+    let tip = |h: &Harness<'_, Box<PhotocraftApp>>| {
+        let brush = &h.state().session.tools.brush;
+        (brush.size, brush.hardness)
+    };
+    let send = |h: &mut Harness<'_, Box<PhotocraftApp>>, key, modifiers, pressed, repeat| {
+        h.event(egui::Event::ModifiersChanged(modifiers));
+        h.event(egui::Event::Key { key, physical_key: None, pressed, repeat, modifiers });
+        h.run_steps(2);
+    };
+    // Each step moves the size or the hardness in its direction, on the press and again on every repeat.
+    let stepped = |h: &mut Harness<'_, Box<PhotocraftApp>>, key, modifiers, repeat, hardness: bool, up: bool, what: &str| {
+        let pick = |tip: (f32, f32)| if hardness { tip.1 } else { tip.0 };
+        let before = pick(tip(h));
+        send(h, key, modifiers, true, repeat);
+        let after = pick(tip(h));
+        assert!(if up { after > before } else { after < before }, "{key:?}: {what} (from {before} to {after})");
+    };
+    // A repeat steps the tip exactly as far as a fresh press from the same tip does: not twice, not by another amount.
+    let cycle = |h: &mut Harness<'_, Box<PhotocraftApp>>, key, modifiers, hardness: bool, up: bool| {
+        stepped(h, key, modifiers, false, hardness, up, "initial press");
+        let pressed = tip(h);
+        stepped(h, key, modifiers, true, hardness, up, "repeat while held");
+        let repeated = tip(h);
+        send(h, key, modifiers, false, false);
+        assert_eq!(tip(h), repeated, "{key:?}: release leaves the tip alone");
+        h.state_mut().run("tools.setBrush", json!({"size": pressed.0, "hardness": pressed.1})).unwrap();
+        send(h, key, modifiers, true, false);
+        assert_eq!(tip(h), repeated, "{key:?}: a repeat steps like one press");
+        send(h, key, modifiers, false, false);
+    };
+    for (key, modifiers, hardness, up) in [
+        (Key::CloseBracket, Modifiers::NONE, false, true),
+        (Key::OpenBracket, Modifiers::NONE, false, false),
+        (Key::OpenBracket, Modifiers::SHIFT, true, false),
+        (Key::CloseBracket, Modifiers::SHIFT, true, true),
+    ] {
+        cycle(&mut h, key, modifiers, hardness, up);
+    }
+
+    h.state_mut().session.edit_prefs(|prefs| {
+        prefs.shortcuts.insert("tools.increaseBrushSize".into(), "Alt+Shift+F8".into());
+    });
+    h.run_steps(2);
+    let remap = Modifiers { alt: true, shift: true, ..Modifiers::NONE };
+    cycle(&mut h, Key::F8, remap, false, true);
+    h.state_mut().session.edit_prefs(|prefs| {
+        prefs.shortcuts.remove("tools.increaseBrushSize");
+    });
+
+    // The Magnetic Lasso also binds brackets, but steps its width only on the press.
+    h.state_mut().ui.tool = Tool::MagneticLasso;
+    h.run_steps(2);
+    h.state_mut().ui.tool_options.magnetic.width = 10.0;
+    send(&mut h, Key::CloseBracket, Modifiers::NONE, true, false);
+    let width = h.state().ui.tool_options.magnetic.width;
+    assert!(width > 10.0, "the first press steps the Lasso width");
+    send(&mut h, Key::CloseBracket, Modifiers::NONE, true, true);
+    send(&mut h, Key::CloseBracket, Modifiers::NONE, false, false);
+    assert_eq!(h.state().ui.tool_options.magnetic.width, width);
+}
+
 fn click(h: &mut Harness<'_, Box<PhotocraftApp>>, at: Pos2) {
     h.hover_at(at);
     h.run_steps(1);
@@ -1186,11 +1253,69 @@ fn legacy_channel_keys_target_the_channels_one_key_lower_in_rgb() {
     assert_eq!(item.shortcut.as_ref().map(|c| c.portable()).as_deref(), Some("Cmd+1"), "View › 100% still shows ⌘1");
 }
 
-/// #14325: a Grayscale document keeps today's keys with the box on.
+/// #18436: the legacy keys follow CMYK, Lab and Grayscale: ⌘1 is the first colour channel (Gray in Grayscale), ⌘` the
+/// composite. The RGB-only gate is gone.
 #[test]
-fn legacy_channel_keys_leave_a_grayscale_document_alone() {
-    let fired = legacy_channel_fired(true, "grayscale", json!({}), &["Cmd+4"]);
-    assert_eq!(fired[0], ["channel.target.slot4"], "⌘4 keeps its slot in Grayscale");
+fn legacy_channel_keys_follow_cmyk_lab_and_grayscale() {
+    let cases: [(&str, &[(&str, &str)]); 3] = [
+        (
+            "cmyk",
+            &[("Cmd+1", "channel.target.slot3"), ("Cmd+4", "channel.target.slot6"), ("Cmd+5", "channel.target.slot7"), ("Cmd+`", "channel.target.composite")],
+        ),
+        ("lab", &[("Cmd+1", "channel.target.slot3"), ("Cmd+4", "channel.target.slot6"), ("Cmd+`", "channel.target.composite")]),
+        ("grayscale", &[("Cmd+1", "channel.target.composite"), ("Cmd+2", "channel.target.slot3"), ("Cmd+`", "channel.target.composite")]),
+    ];
+    for (mode, keys) in cases {
+        let pressed: Vec<&str> = keys.iter().map(|(key, _)| *key).collect();
+        let fired = legacy_channel_fired(true, mode, json!({}), &pressed);
+        for ((key, want), log) in keys.iter().zip(&fired) {
+            assert_eq!(log, &[want.to_string()], "{mode} {key} with the box on");
+        }
+    }
+    let today = legacy_channel_fired(false, "cmyk", json!({}), &["Cmd+3"]);
+    assert_eq!(today[0], ["channel.target.slot3"], "⌘3 is Cyan with the box off");
+}
+
+/// CodeRabbit on #23099: CMYK, Lab and Grayscale were measured at 8 bits with no layer mask selected. At 16 bits, or
+/// with a layer mask selected, they keep the default keys (⌘1 100%, ⌘3 the first colour channel), as before #18436.
+#[test]
+fn legacy_channel_keys_leave_unmeasured_cmyk_cases_alone() {
+    for (depth, mask) in [(16, false), (8, true)] {
+        let mut session = photocraft_engine::Session::new();
+        session.execute("file.new", json!({"width": 64, "height": 48, "mode": "cmyk", "depth": depth})).unwrap();
+        session.execute("layer.new.layer", json!({})).unwrap();
+        session.prefs.edit(|p| p.use_legacy_channel_shortcuts = true);
+        let mut h = app_harness(PhotocraftApp::new(session, services()));
+        if mask {
+            h.state_mut().run("layer.layerMask.revealAll", json!({})).unwrap();
+            assert!(h.state().ui.mask_target, "the new mask is selected");
+        }
+        put_focus(&mut h, Place::Canvas);
+        set_dry_run(&h.ctx, true);
+        let fired: Vec<Vec<String>> = ["Cmd+1", "Cmd+3"]
+            .iter()
+            .map(|key| {
+                press(&mut h, key);
+                logged(&h)
+            })
+            .collect();
+        assert!(!fired[0].iter().any(|id| id.starts_with("channel.")), "depth {depth}, mask {mask}: ⌘1 isn't a channel key: {:?}", fired[0]);
+        assert_eq!(fired[1], ["channel.target.slot3"], "depth {depth}, mask {mask}: ⌘3 keeps its default slot");
+    }
+}
+
+/// #18436: ⌘8 and ⌘9 reach the seventh and eighth slot after the colours, and ⌥ with a channel key loads that channel;
+/// ⌥⌘` loads the composite's luminosity. With the box off ⌥⌘2 is Load Luminosity again.
+#[test]
+fn legacy_channel_keys_reach_cmd_9_and_load_with_alt() {
+    let keys = ["Cmd+8", "Cmd+9", "Cmd+Alt+1", "Cmd+Alt+4", "Cmd+Alt+`"];
+    let fired = legacy_channel_fired(true, "rgb", json!({}), &keys);
+    let want = ["channel.target.slot10", "channel.target.slot11", "channel.load.slot3", "channel.load.slot6", "select.loadLuminosity"];
+    for ((key, log), want) in keys.iter().zip(&fired).zip(want) {
+        assert_eq!(log, &[want.to_string()], "{key} with the box on");
+    }
+    let today = legacy_channel_fired(false, "rgb", json!({}), &["Cmd+Alt+2"]);
+    assert_eq!(today[0], ["select.loadLuminosity"], "⌥⌘2 is Load Luminosity with the box off");
 }
 
 /// CodeRabbit on #14859: the legacy keys replace only the default ⌘-digit keys. A key the user assigned to one of those

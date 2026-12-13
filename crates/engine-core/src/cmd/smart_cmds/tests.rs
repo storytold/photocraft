@@ -1,5 +1,6 @@
 use super::*;
 
+mod edge_coverage;
 mod filter_mask_paint;
 mod selection;
 mod source_flatten;
@@ -10,6 +11,60 @@ mod svg_stack_completeness;
 const DEPTHS: [u64; 3] = [8, 16, 32];
 const W: i32 = 64;
 const H: i32 = 48;
+
+/// A placed PNG's committed pixels retain the requested sampler on a source re-render.
+#[test]
+fn smart_object_nearest_transform_keeps_the_png_edge_sharp() {
+    let pixels: Vec<u8> = (0..8).flat_map(|_| (0..8).flat_map(|x| [if x < 4 { 0 } else { 255 }; 3])).collect();
+    let image = photocraft_codecs::Image::from_u8(8, 8, photocraft_codecs::ChannelLayout::Rgb, pixels).unwrap();
+    let png = photocraft_codecs::encode(&image, photocraft_codecs::Format::Png, &Default::default()).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("edge.png");
+    std::fs::write(&path, &png).unwrap();
+    let xs = [26, 29, 30, 31, 32, 33, 34, 37];
+    let hard = [0., 0., 0., 0., 1., 1., 1., 1.];
+
+    for (label, command, smart, interpolation) in [
+        ("raster control", "file.placeEmbedded", false, "nearest"),
+        ("embedded", "file.placeEmbedded", true, "nearest"),
+        ("bicubic control", "file.placeEmbedded", true, "bicubic"),
+        ("linked", "file.placeLinked", true, "nearest"),
+    ] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": W, "height": H, "mode": "rgb", "depth": 8})).unwrap();
+        let mut place = json!({"path": path, "scale": 100, "center": [32, 24]});
+        if command == "file.placeEmbedded" {
+            place["smartObject"] = json!(smart);
+        }
+        let placed = s.execute(command, place).unwrap();
+        assert_eq!(placed["smartObject"], smart, "{label}: layer type");
+        s.execute("edit.transform", json!({"scaleX": 400, "scaleY": 400, "interpolation": interpolation})).unwrap();
+        let result = xs.map(|x| s.execute("document.pixel", json!({"x": x, "y": 24})).unwrap()[0].as_f64().unwrap());
+        if interpolation == "bicubic" {
+            assert_eq!(active_smart(&s).interpolation, Some(photocraft_geom::Interpolation::Bicubic));
+            assert!(result[3] > 0. && result[3] < result[4] && result[4] < 1., "{label}: {result:?}");
+            continue;
+        }
+        assert_eq!(result, hard, "{label}: transform edge");
+        if smart {
+            let state = s.active().unwrap();
+            let id = state.active_layer.unwrap();
+            let saved = photocraft_format::save_to_bytes(&state.doc, &Default::default()).unwrap();
+            let mut reopened = photocraft_format::load_from_bytes(&saved).unwrap();
+            assert!(refresh(&mut reopened, id).unwrap(), "{label}: source re-render");
+            let layer = reopened.layer(id).unwrap().surface().unwrap();
+            assert_eq!(xs.map(|x| layer.rgba(x, 24)[0]), hard.map(|v| v as f32), "{label}: reopen and refresh edge");
+        }
+        if command == "file.placeLinked" {
+            std::fs::remove_file(&path).unwrap();
+            // No new interpolation is requested. The missing link forces a warp of the saved
+            // appearance, which must retain the placement's Nearest sampler.
+            s.execute("edit.transform", json!({"scaleX": 200, "scaleY": 200})).unwrap();
+            let result = xs.map(|x| s.execute("document.pixel", json!({"x": x, "y": 24})).unwrap()[0].as_f64().unwrap());
+            assert_eq!(result, hard, "missing linked source keeps the edge sharp");
+        }
+    }
+}
 
 /// A partial filter strength keeps the source alpha and interpolates the filtered coverage, at every sample depth.
 #[test]
@@ -868,10 +923,8 @@ fn psd_placed_layer_renders_from_lnk2_data() {
     assert_eq!(c.rgba(23, 15), [1.0, 0.0, 0.0, 1.0], "left half red, from the source");
     assert_eq!(c.rgba(37, 15), [0.0, 1.0, 0.0, 1.0]);
     assert!(active_smart(&s).psd_raw.is_some(), "filters alone keep the placed-layer block");
-    // Embedding resolves the lnk2 data.
-    assert!(s.is_enabled("layer.smartObjects.convertToEmbedded"));
-    s.execute("layer.smartObjects.convertToEmbedded", json!({})).unwrap();
-    assert!(matches!(active_smart(&s).source, SmartSource::Embedded { ref file_name, .. } if file_name == "in.png"));
+    // The lnk2 file is embedded in the document already: there is nothing to embed (#18653).
+    assert!(!s.is_enabled("layer.smartObjects.convertToEmbedded"));
 }
 
 #[test]
@@ -1121,6 +1174,27 @@ fn convert_to_layers_round_trips_a_layer_at_every_depth() {
         assert!(matches!(active_layer(&s).content, LayerContent::Smart(_)), "one undoable step");
         assert_eq!(flat(&s), smart);
     }
+}
+
+#[test]
+fn convert_to_layers_brings_the_contents_patterns_into_the_document() {
+    let mut s = session(8);
+    s.execute("layer.newFillLayer.pattern", json!({"pattern": "Bricks"})).unwrap();
+    let before = flat(&s);
+    let pattern_id = s.active().unwrap().doc.patterns[0].id.clone();
+    convert(&mut s);
+    // As if the smart object had been placed from another file: only its contents own the pattern.
+    s.edit("drop patterns", |doc, _| {
+        doc.patterns.clear();
+        Ok(())
+    })
+    .unwrap();
+    assert!(max_diff(&flat(&s), &before) < 1e-6, "the smart object renders from its own contents");
+    convert_to_layers(&mut s);
+    assert!(s.active().unwrap().doc.patterns.iter().any(|p| p.id == pattern_id), "the pattern resource reaches the document");
+    assert!(max_diff(&flat(&s), &before) < 1e-6, "the unpacked fill keeps its pattern");
+    s.undo();
+    assert!(s.active().unwrap().doc.patterns.is_empty(), "undo removes the imported pattern");
 }
 
 #[test]
