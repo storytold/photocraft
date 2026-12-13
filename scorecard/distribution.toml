@@ -36,9 +36,9 @@ note = "release.yml:312"
 
 [[item]]
 id = "DIST-6"
-target = "FreeBSD 14 x86_64 tar.gz (/usr/local tree) built in a FreeBSD VM"
+target = "FreeBSD 15.1+ x86_64 tar.gz (/usr/local tree) built in a FreeBSD VM"
 status = "partial"
-note = "release.yml:242-283 (freebsd job) + packaging/freebsd/package.sh; layout checked with --dry-run, not yet produced by a release run"
+note = "storytold/craft-common-actions/.github/workflows/release.yml (freebsd job, called by the local release workflow) + packaging/freebsd/package.sh; earlier layout check used --dry-run; v0.23.1 publishes x86_64 and aarch64 tarballs; independent runtime compatibility not verified"
 
 [[item]]
 id = "DIST-220-1"

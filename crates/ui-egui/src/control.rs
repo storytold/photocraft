@@ -12,7 +12,7 @@
 //!   `dialogs` lists the framework `DialogHost`'s dialogs in their one stack order (top last);
 //!   `rects` maps each canvas, hosted dialog and the task bar's id to its last on-screen rect;
 //!   the menu tree is `ui.menu.list`
-//! - `ui.set {tool?, panels?, dock?, dockTabs?, dockWidth?, colorPanel?, maskTarget?, vectorMaskTarget?, filterMaskTarget?, selectionMode?, zoom?, center?, rotation?, fit?, theme?, brushSection?, brushTab?, brushesView?, brushPicker?, brushPickerName?, brushPickerStroke?, brushPickerTip?, brushPickerScale?, brushSize?, statusInfo?, marqueeStyle?, marqueeSize?, actionsPanel?, presetBrowsers?, toolbarColumns?, recentView?}`:
+//! - `ui.set {tool?, panels?, dock?, dockTabs?, dockWidth?, colorPanel?, maskTarget?, vectorMaskTarget?, filterMaskTarget?, selectionMode?, zoom?, center?, rotation?, fit?, theme?, brushSection?, brushTab?, brushesView?, brushPicker?, brushPickerName?, brushPickerStroke?, brushPickerTip?, brushPickerScale?, brushSize?, selectionBrush?, statusInfo?, marqueeStyle?, marqueeSize?, actionsPanel?, presetBrowsers?, toolbarColumns?, recentView?}`:
 //!   change UI state; any other field is an error ([`UI_SET_FIELDS`])
 //! - `ui.dialog.open {kind, fields?}` / `ui.dialog.set {dialog, field, value}` / `ui.dialog.confirm {dialog, wait?}` / `ui.dialog.cancel {dialog}`:
 //!   `dialog` is an id as `ui.inspect` lists it, or `"top"` for the top hosted dialog
@@ -102,7 +102,15 @@ const INPUT_OR_READ: &[&str] = &[
 ];
 
 pub fn handle(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequest) -> Reply {
-    if !INPUT_OR_READ.contains(&req.method.as_str()) {
+    // A view command run by id (`engine.execute`, `ui.menu.invoke`) changes only what the view's regions hold in their
+    // versions.
+    let command = match req.method.as_str() {
+        "engine.execute" => req.params.get("command"),
+        "ui.menu.invoke" => req.params.get("id"),
+        _ => None,
+    };
+    let view_only = command.and_then(serde_json::Value::as_str).is_some_and(|id| crate::panels::region_versions::changes_only_the_view(app, id));
+    if !INPUT_OR_READ.contains(&req.method.as_str()) && !view_only {
         app.commands_run += 1;
         ctx.request_repaint();
     }
@@ -115,6 +123,10 @@ pub fn handle(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequest
     outcome
 }
 
+#[cfg(test)]
+mod crop_overlay_orientation_tests;
+#[cfg(test)]
+mod pointer_color_picker_sample_tests;
 #[cfg(test)]
 mod tests;
 

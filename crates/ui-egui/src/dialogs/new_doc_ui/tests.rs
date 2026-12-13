@@ -1,6 +1,9 @@
 use super::*;
 use crate::new_doc_remember_tests::{app, fields, harness, open, press_create};
 use egui_kittest::kittest::Queryable;
+use photocraft_engine::color_cmds::ColorExt;
+use photocraft_engine::prefs::SavedPrefsExt;
+use photocraft_engine::presets::PresetsExt;
 
 /// The default settings with `edit` applied.
 fn options(edit: impl FnOnce(&mut DocumentOptions)) -> DocumentOptions {
@@ -17,7 +20,7 @@ fn color_profile_menu_lists_the_profiles_of_the_modes_space() {
     let lists = profiles(&app);
     let of = |mode: DialogMode| lists.iter().find(|p| p.mode == mode).unwrap_or_else(|| panic!("{mode:?} has a list"));
     let rgb = of(DialogMode::Rgb);
-    assert_eq!(rgb.working, app.session.color.working(photocraft_color::ColorMode::Rgb).description);
+    assert_eq!(rgb.working, app.session.color().working(photocraft_color::ColorMode::Rgb).description);
     assert!(rgb.others.contains(&Builtin::AdobeRgbCompat.id().to_string()));
     assert!(!rgb.others.contains(&Builtin::CoatedCmyk.id().to_string()));
     let cmyk = of(DialogMode::Cmyk);
@@ -141,7 +144,7 @@ fn save_restart_select_create_and_delete_through_the_dialog() {
     h.run_steps(1);
     h.get_by_label("Save Preset").click();
     h.run_steps(3);
-    let stored = h.state().session.presets.documents.clone();
+    let stored = h.state().session.presets().documents.clone();
     assert_eq!(stored.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Wide"]);
     let size = (stored[0].settings.width, stored[0].settings.height);
     assert_eq!(size, (1920, 1080), "the dialog's settings are stored");
@@ -170,7 +173,7 @@ fn save_restart_select_create_and_delete_through_the_dialog() {
     assert_eq!(fields(h.state(), id)["tab"], "saved", "a saved preset opens the Saved tab");
     h.get_by_label("Delete").click();
     h.run_steps(3);
-    assert!(h.state().session.presets.documents.is_empty());
+    assert!(h.state().session.presets().documents.is_empty());
 }
 
 /// Opens New Document, applies `edit` to the settings it shows and presses Create.
@@ -195,7 +198,7 @@ fn create_makes_a_bitmap_document() {
     let doc = &h.state().session.active().expect("a document was created").doc;
     assert_eq!((doc.size.width, doc.size.height), (32, 24));
     assert_eq!(doc.mode, ColorMode::Bitmap, "not a silent RGB document");
-    let recent = &h.state().session.presets.recent_documents;
+    let recent = &h.state().session.presets().recent_documents;
     assert_eq!((recent[0].mode.as_str(), recent[0].depth, recent[0].background.as_str()), ("bitmap", 1, "black"));
     assert_eq!(to_options(&recent[0]).color_mode, DialogMode::Bitmap, "the Recent card opens on Bitmap again");
 }
@@ -219,4 +222,66 @@ fn create_gives_the_new_document_the_picked_pixel_aspect() {
     h.state_mut().ui.shell.custom_pars.clear();
     create_with(&mut h, |o| o.pixel_aspect = "custom:1.25:Cinema".into());
     assert_eq!(h.state().ui.view.pixel_aspect, SQUARE_PIXELS);
+}
+
+/// #14040: on the installed dialog, the Art & Illustration grids keep their pixels and take the Print Resolution
+/// preference, while a print card there keeps its inches at that resolution.
+#[test]
+fn a_pixel_grid_creates_its_pixels_at_the_print_resolution() {
+    let mut app = app();
+    app.session.edit_prefs(|prefs| prefs.units_and_rulers.print_resolution = 200.0);
+    let mut h = harness(app);
+    for (card, size) in [("1000 pixel grid", (1000, 1000)), ("Postcard", (800, 1200))] {
+        let id = open(&mut h);
+        h.get_by_label("Art & Illustration").click();
+        h.run_steps(3);
+        h.get_by_label_contains(card).click();
+        h.run_steps(3);
+        assert!(press_create(&mut h, id), "{card}: Create is enabled");
+        let doc = &h.state().session.active().expect("a document was created").doc;
+        assert_eq!(((doc.size.width, doc.size.height), doc.resolution_dpi), (size, 200.0), "{card}");
+    }
+}
+
+/// #14032: Don't Color Manage, picked under Color Profile, stays picked across a colour mode change, and Create makes
+/// an untagged document of that mode with `file.new`'s `profile: "none"`.
+#[test]
+fn dont_color_manage_survives_a_mode_change_and_creates_an_untagged_document() {
+    let mut h = harness(app());
+    let id = open(&mut h);
+    h.get_by_label("Color Profile").click();
+    h.run_steps(3);
+    h.get_by_label("Don't Color Manage").click();
+    h.run_steps(3);
+    let shown = |h: &crate::new_doc_remember_tests::AppHarness| crate::new_doc_remember_tests::options(h.state(), id);
+    assert_eq!(shown(&h).profile.as_deref(), Some(UNMANAGED));
+    h.get_by_label("Color Mode").click();
+    h.run_steps(3);
+    h.get_by_label("CMYK Color").click();
+    h.run_steps(3);
+    let after = shown(&h);
+    assert_eq!((after.color_mode, after.profile.as_deref()), (DialogMode::Cmyk, Some(UNMANAGED)), "the mode changed and the entry stayed");
+    assert!(press_create(&mut h, id), "Create is enabled");
+    let doc = &h.state().session.active().expect("a document was created").doc;
+    assert_eq!(doc.mode, ColorMode::Cmyk);
+    assert!(doc.icc_profile.is_none(), "Don't Color Manage embeds no profile");
+    let recent = &h.state().session.presets().recent_documents;
+    assert_eq!(recent[0].profile.as_deref(), Some(UNMANAGED), "Create sent `profile: \"none\"`");
+}
+
+/// #14035: Background Contents comes before an Advanced Options disclosure, open by default, that holds Color Profile
+/// and Pixel Aspect Ratio; the depth entries read `8 bit`, `16 bit`, `32 bit`.
+#[test]
+fn advanced_options_follows_background_contents_and_the_float_depth_reads_32_bit() {
+    let mut h = harness(app());
+    let _dialog = open(&mut h);
+    let top = |h: &crate::new_doc_remember_tests::AppHarness, label: &str| h.query_all_by_label(label).map(|n| n.rect().min.y).fold(f32::INFINITY, f32::min);
+    let order = ["Background Contents", "Advanced Options", "Color Profile", "Pixel Aspect Ratio"];
+    let tops: Vec<f32> = order.iter().map(|label| top(&h, label)).collect();
+    assert!(tops.iter().all(|y| y.is_finite()), "every label is shown: {tops:?}");
+    assert!(tops.windows(2).all(|w| w[0] < w[1]), "{order:?} are in this order from the top: {tops:?}");
+    h.get_by_label("Depth").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("32 bit").is_some(), "the float depth reads 32 bit");
+    assert!(h.query_by_label("32 bit (float)").is_none());
 }

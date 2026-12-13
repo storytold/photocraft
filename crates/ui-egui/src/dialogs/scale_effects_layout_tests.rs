@@ -65,6 +65,54 @@ fn the_popup_slider_runs_linearly_over_1_to_1000_and_sets_the_field() {
 }
 
 #[test]
+fn scale_reopens_at_100_and_keeps_the_last_preview_choice() {
+    use egui::accesskit::Toggled;
+
+    let mut h = dialog(SCALE_EFFECTS);
+    h.state_mut().run("layer.layerStyle.dropShadow", json!({"distance": 6, "size": 8})).unwrap();
+    let preview = |h: &Harness<'_, Box<PhotocraftApp>>| h.get_by_role_and_label(Role::CheckBox, "Preview").accesskit_node().toggled();
+    assert_eq!(preview(&h), Some(Toggled::True));
+    h.get_by_role_and_label(Role::CheckBox, "Preview").click();
+    h.run();
+    assert_eq!(preview(&h), Some(Toggled::False));
+
+    h.get_by_role_and_label(Role::Button, "Slider").click();
+    h.run();
+    let middle = h.get_by_role(Role::Slider).rect().center();
+    h.hover_at(middle);
+    h.drag_at(middle);
+    h.run();
+    h.drop_at(middle);
+    h.run();
+    assert_ne!(scale(&h), 100.0);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::Dialog, "Scale Layer Effects").is_none());
+
+    let id = super::filter_dialog::open(h.state_mut(), SCALE_EFFECTS).unwrap();
+    h.run_steps(3);
+    assert_eq!(scale(&h), 100.0);
+    assert_eq!(preview(&h), Some(Toggled::False), "OK keeps Preview off");
+
+    let ctx = h.ctx.clone();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "preview", json!(true)).unwrap();
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::Dialog, "Scale Layer Effects").is_none());
+    let id = super::filter_dialog::open(h.state_mut(), SCALE_EFFECTS).unwrap();
+    h.run_steps(3);
+    assert_eq!(scale(&h), 100.0);
+    assert_eq!(preview(&h), Some(Toggled::True), "Escape keeps the programmatic Preview change");
+
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "preview", json!(false)).unwrap();
+    crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
+    super::filter_dialog::open(h.state_mut(), SCALE_EFFECTS).unwrap();
+    h.run_steps(3);
+    assert_eq!(scale(&h), 100.0);
+    assert_eq!(preview(&h), Some(Toggled::False), "cancelling without a frame keeps the final Preview");
+}
+
+#[test]
 fn other_wide_range_rows_keep_their_drawn_slider() {
     let h = dialog("filter.blur.gaussianBlur");
     assert_eq!(sliders(&h), 1, "Gaussian Blur's 0.1..1000 radius keeps today's slider");

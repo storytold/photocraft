@@ -2,6 +2,7 @@
 //! (Rule 9 in AGENTS.md.) Panics are counted by a hook and reported with the command; a hang is
 //! ended by nextest's slow-timeout and the last `panic_hunt:` line on stderr names it. Opt-in (slow):
 //! `cargo test -p photocraft-engine --test panic_hunt -- --ignored`.
+use photocraft_engine::print_cmds::PrintExt;
 use photocraft_engine::{Session, command_specs};
 use serde_json::{Value, json};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -14,7 +15,7 @@ fn fresh() -> Session {
     photocraft_engine::print_cmds::disable_printing();
     let mut s = Session::new();
     // `file.printers` and `file.print.printers` list no printers and do not ask the spooler.
-    s.printer_source = Some(std::sync::Arc::new(Vec::new));
+    *s.printer_source_mut() = Some(std::sync::Arc::new(Vec::new));
     s.execute("file.new", json!({"width": 24, "height": 16})).unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
     s.execute("select.rect", json!({"x": 1, "y": 1, "width": 6, "height": 5})).unwrap();
@@ -60,9 +61,10 @@ fn run_guarded(id: &str, p: &Value) -> Result<(), String> {
     }
 }
 
-#[test]
-#[ignore = "slow full-registry fuzz; run with --ignored"]
-fn no_command_panics_or_hangs_on_adversarial_params() {
+const SHARDS: usize = 8;
+
+fn run_panic_hunt_shard(shard: usize) {
+    assert!(shard < SHARDS);
     let params: Vec<Value> = vec![
         json!({}),
         json!({"x": -9, "y": -9, "radius": 0, "amount": 0, "angle": 0, "opacity": 0, "scale": 0, "levels": 0, "tolerance": 0, "gamma": 0, "layer": 999999, "channel": 999, "index": 999999, "count": 0}),
@@ -75,7 +77,10 @@ fn no_command_panics_or_hangs_on_adversarial_params() {
         json!({"subtractPoints": "none", "order": ["-"], "labMinimum": [0, 0, 0], "labMaximum": [100, 0, 0]}),
     ];
     let mut bad: Vec<String> = Vec::new();
-    for spec in command_specs() {
+    for (idx, spec) in command_specs().iter().enumerate() {
+        if idx % SHARDS != shard {
+            continue;
+        }
         for p in &params {
             // Print and Print One Copy reach real printers (lp, or the Windows driver): fuzz them
             // as dry runs so the hunt never prints a page.
@@ -92,8 +97,27 @@ fn no_command_panics_or_hangs_on_adversarial_params() {
             }
         }
     }
-    assert!(bad.is_empty(), "{} commands panicked:\n{}", bad.len(), bad.join("\n"));
+    assert!(bad.is_empty(), "shard {shard}: {} commands panicked:\n{}", bad.len(), bad.join("\n"));
 }
+
+macro_rules! panic_hunt_shard {
+    ($name:ident, $shard:expr) => {
+        #[test]
+        #[ignore = "slow full-registry fuzz; run with --ignored"]
+        fn $name() {
+            run_panic_hunt_shard($shard);
+        }
+    };
+}
+
+panic_hunt_shard!(panic_hunt_shard_0, 0);
+panic_hunt_shard!(panic_hunt_shard_1, 1);
+panic_hunt_shard!(panic_hunt_shard_2, 2);
+panic_hunt_shard!(panic_hunt_shard_3, 3);
+panic_hunt_shard!(panic_hunt_shard_4, 4);
+panic_hunt_shard!(panic_hunt_shard_5, 5);
+panic_hunt_shard!(panic_hunt_shard_6, 6);
+panic_hunt_shard!(panic_hunt_shard_7, 7);
 
 /// #4982: a panic the code under test contains still fails the run; a graceful `Err` does not.
 #[test]
