@@ -213,9 +213,8 @@ pub(crate) const ART_HISTORY_TOLERANCE_ALERT: &str = "An integer between 0 and 1
 /// Pattern Stamp: the pattern swatch, Aligned, Impressionist, Scale, Angle.
 pub(super) fn pattern_stamp(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
     // The current pattern as a swatch that opens the pattern picker, before Aligned, as in the reference (#12872).
-    let held = photocraft_engine::presets::patterns::current(&app.session).or(app.session.patterns.items.first());
-    let id = held.map(|p| p.id.clone());
-    let tip = held.map(crate::panels::options_bar::fill::pattern_tip);
+    let id = crate::retouch_ui::pattern_stamp_pattern_id(app);
+    let tip = id.as_deref().and_then(|id| app.session.patterns.items.iter().find(|p| p.id == id)).map(crate::panels::options_bar::fill::pattern_tip);
     let picked = match &id {
         Some(id) => crate::panels::preset_browser::pattern_picker_with_tip(app, ui, id, tip),
         None => {
@@ -231,10 +230,10 @@ pub(super) fn pattern_stamp(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Optio
     let angle = number(tl!("Pattern Angle"), bind_tracked!(app.ui.tool_options => pattern_stamp_angle), -180.0..=180.0).unit("°").show(ui).out_of_range;
     // Pressure for Size closes the bar (#12878).
     brush_toggle(ui, app, BrushToggle::PressureSize);
-    // A pick chooses the pattern the next stroke paints; it is a tool option, so an active Pattern Fill layer keeps
-    // its own pattern (as the Paint Bucket's swatch, #12532).
+    // A pick is the Pattern Stamp's own choice (#12868): it must not change the shared pattern that Fill and the
+    // Paint Bucket paint with.
     if let Some(pattern) = picked {
-        let _ = app.run("pattern.presets.select", json!({"pattern": pattern, "applyToLayer": false}));
+        app.ui.tool_options.pattern_stamp_pattern = Some(pattern);
     }
     scale.or(angle)
 }

@@ -1431,6 +1431,8 @@ mod pattern_stamp_refusal_alert_tests;
 #[cfg(test)]
 mod red_eye_context_menu_tests;
 #[cfg(test)]
+mod red_eye_cursor_tests;
+#[cfg(test)]
 mod red_eye_options_bar_tests;
 
 #[cfg(test)]
@@ -1479,3 +1481,6 @@ mod shape_stroke_width_alert_title_tests;
 
 #[cfg(test)]
 mod view_menu_no_document_tests;
+
+#[cfg(test)]
+mod pattern_stamp_reset_defaults_tests;
