@@ -13,7 +13,9 @@ pub(crate) fn adjustment_layer_active(st: &photocraft_engine::DocState) -> bool 
 
 impl PhotocraftApp {
     /// The visible Quick Mask's document-space frame, using the live channel rather than the
-    /// selection that was transferred into it on entry.
+    /// selection that was transferred into it on entry. Entered without a selection, the channel
+    /// reads empty in Selected Areas mode until it is painted, and the frame is then the canvas;
+    /// once painted, it is the channel's content in either mode (#23809).
     pub(crate) fn quick_mask_transform_bounds(&self) -> Option<photocraft_geom::Rect> {
         use photocraft_engine::channel_cmds::ChannelTarget;
         let st = self.session.active()?;
@@ -21,7 +23,9 @@ impl PhotocraftApp {
             return None;
         }
         let mask = st.doc.quick_mask.as_ref()?;
-        let bounds = if st.doc.quick_mask_unselected { st.doc.bounds() } else { photocraft_compose::bounds::content_bounds(&mask.surface) };
+        let content = photocraft_compose::bounds::content_bounds(&mask.surface);
+        let unselected_start = st.doc.quick_mask_unselected && mask.indicates == photocraft_doc::ColorIndicates::SelectedAreas && content.is_empty();
+        let bounds = if unselected_start { st.doc.bounds() } else { content };
         (!bounds.is_empty()).then_some(bounds)
     }
 
