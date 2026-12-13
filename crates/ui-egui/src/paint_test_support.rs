@@ -1,6 +1,6 @@
-//! Paint inspection shared by unit and integration UI tests.
-
 #![cfg(test)]
+
+//! Paint inspection shared by unit and integration UI tests.
 
 /// Every text shape drawn this frame, including nested lists and retained paint chunks.
 pub(crate) fn drawn_text<State>(h: &egui_kittest::Harness<'_, State>) -> Vec<String> {

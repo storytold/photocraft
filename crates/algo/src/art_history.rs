@@ -6,6 +6,8 @@
 
 #![allow(clippy::needless_range_loop)]
 
+use photocraft_color::{BlendMode, ColorMode, blend::blend_rgb};
+
 /// Mixes the history-state index into dab scatter so two documents with different snapshots diverge.
 pub const RNG_SEED: u32 = 0xA7B1_57E0;
 
@@ -183,16 +185,46 @@ fn dab_radius(size: f32, style: Style) -> Option<f32> {
 
 /// Walk `points` and emit posed dabs. `seed` is typically [`RNG_SEED`] XOR the history index.
 pub fn place_dabs(points: &[[f32; 2]], size: f32, area: f32, style: Style, seed: u32) -> Result<Vec<Dab>, StampError> {
-    if points.is_empty() {
-        return Err(StampError::Empty);
-    }
+    place_dabs_from_points(points.iter().map(|&[x, y]| [x, y, 1.0]), size, area, style, seed, PressureFor::default())
+}
+
+/// Walk `[x, y, pressure]` events. Each event supplies one opacity multiplier for every dab it emits.
+pub fn place_dabs_with_pressure(points: &[[f32; 3]], size: f32, area: f32, style: Style, seed: u32) -> Result<Vec<Dab>, StampError> {
+    place_dabs_from_points(points.iter().copied(), size, area, style, seed, PressureFor { size: false, opacity: true })
+}
+
+/// What an event's pressure scales in the dabs it emits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PressureFor {
+    /// The dab's diameter: a lighter press paints smaller dabs (#18333).
+    pub size: bool,
+    /// The dab's opacity (#18334).
+    pub opacity: bool,
+}
+
+/// Walk `[x, y, pressure]` events. Each event's pressure scales what `scales` names in every dab
+/// it emits; spacing and scatter stay those of the full tip.
+pub fn place_dabs_with_pressure_for(points: &[[f32; 3]], size: f32, area: f32, style: Style, seed: u32, scales: PressureFor) -> Result<Vec<Dab>, StampError> {
+    place_dabs_from_points(points.iter().copied(), size, area, style, seed, scales)
+}
+
+fn place_dabs_from_points(
+    points: impl Iterator<Item = [f32; 3]>,
+    size: f32,
+    area: f32,
+    style: Style,
+    seed: u32,
+    scales: PressureFor,
+) -> Result<Vec<Dab>, StampError> {
+    let mut points = points.peekable();
+    let first = points.next().ok_or(StampError::Empty)?;
     let spacing = spacing_px(size, area, style).ok_or(StampError::Empty)?;
     let radius = dab_radius(size, style).ok_or(StampError::TooLarge)?;
     let curl = style.curl_deg().to_radians();
     let scatter = style.scatter_mul();
     let mut out = Vec::new();
     let mut emit = |i: u32, x: f32, y: f32, tx: f32, ty: f32, pressure: f32| -> Result<(), StampError> {
-        if !(x.is_finite() && y.is_finite() && tx.is_finite() && ty.is_finite()) {
+        if !(x.is_finite() && y.is_finite() && tx.is_finite() && ty.is_finite() && pressure.is_finite()) {
             return Err(StampError::Empty);
         }
         let u = signed01(seed, i, 1);
@@ -211,31 +243,37 @@ pub fn place_dabs(points: &[[f32; 2]], size: f32, area: f32, style: Style, seed:
         if out.len() >= MAX_DABS {
             return Err(StampError::TooLarge);
         }
-        out.push(Dab { x: cx, y: cy, theta, radius, pressure: pressure.clamp(0.0, 1.0) });
+        let pressure = pressure.clamp(0.0, 1.0);
+        out.push(Dab {
+            x: cx,
+            y: cy,
+            theta,
+            radius: if scales.size { radius * pressure } else { radius },
+            pressure: if scales.opacity { pressure } else { 1.0 },
+        });
         Ok(())
     };
 
-    let Some(first) = points.first() else {
-        return Err(StampError::Empty);
-    };
     if !first[0].is_finite() || !first[1].is_finite() {
         return Err(StampError::Empty);
     }
     let (mut px, mut py) = (first[0], first[1]);
     let (mut tx, mut ty) = (1.0f32, 0.0f32);
-    if let Some(second) = points.get(1) {
+    if let Some(second) = points.peek() {
         tx = second[0] - px;
         ty = second[1] - py;
         if tx == 0.0 && ty == 0.0 {
             tx = 1.0;
         }
     }
-    emit(0, px, py, tx, ty, 1.0)?;
+    emit(0, px, py, tx, ty, first[2])?;
 
     let mut carry = 0.0f32;
     let mut i = 1u32;
-    for w in points.windows(2) {
-        let (Some(a), Some(b)) = (w.first(), w.get(1)) else { continue };
+    let mut previous = first;
+    for b in points {
+        let a = previous;
+        previous = b;
         if !(a[0].is_finite() && a[1].is_finite() && b[0].is_finite() && b[1].is_finite()) {
             return Err(StampError::Empty);
         }
@@ -262,7 +300,7 @@ pub fn place_dabs(points: &[[f32; 2]], size: f32, area: f32, style: Style, seed:
             let t = consumed / len;
             px = a[0] + dx * t;
             py = a[1] + dy * t;
-            emit(i, px, py, tx, ty, 1.0)?;
+            emit(i, px, py, tx, ty, b[2])?;
             i = i.saturating_add(1);
             carry = 0.0;
         }
@@ -423,6 +461,77 @@ fn over_native(dst: &mut [f32], src: &[f32], k: f32, alpha: Option<usize>, lock:
     }
 }
 
+/// A Hue, Saturation, Color or Luminosity stroke in a Lab or CMYK document, worked on the
+/// document's own channels (#18330).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NativeBlend {
+    mode: BlendMode,
+    space: ColorMode,
+}
+
+impl NativeBlend {
+    /// `None` unless `mode` is one of the four and `space` is Lab or CMYK; the other pairs were
+    /// not measured and keep the plain coverage mix.
+    pub fn new(mode: BlendMode, space: ColorMode) -> Option<Self> {
+        let ok_mode = matches!(mode, BlendMode::Hue | BlendMode::Saturation | BlendMode::Color | BlendMode::Luminosity);
+        let ok_space = matches!(space, ColorMode::Lab | ColorMode::Cmyk);
+        (ok_mode && ok_space).then_some(Self { mode, space })
+    }
+
+    /// Replace the colour channels of `sampled` (the history state's pixel) by the blend of the
+    /// destination pixel `dst` (the base) with it. Over a partly transparent base the result
+    /// fades to the plain source.
+    fn apply(self, dst: &[f32], sampled: &mut [f32], alpha: Option<usize>) {
+        let base_alpha = alpha.and_then(|a| dst.get(a)).copied().unwrap_or(1.0).clamp(0.0, 1.0);
+        if base_alpha <= 0.0 {
+            return;
+        }
+        let blended = match self.space {
+            ColorMode::Lab => self.lab(dst, sampled),
+            _ => self.cmyk(dst, sampled),
+        };
+        let Some(blended) = blended else { return };
+        for (s, b) in sampled.iter_mut().zip(blended) {
+            *s += (b - *s) * base_alpha;
+        }
+        if self.space == ColorMode::Cmyk
+            && self.mode != BlendMode::Luminosity
+            && let (Some(s), Some(&b)) = (sampled.get_mut(3), dst.get(3))
+        {
+            *s += (b - *s) * base_alpha;
+        }
+    }
+
+    /// Lab: L from the source (Luminosity) or the base; a and b rescaled so that their larger
+    /// magnitude equals the other pixel's (Hue keeps the source's direction at the base's
+    /// strength, Saturation the base's at the source's).
+    fn lab(self, dst: &[f32], src: &[f32]) -> Option<[f32; 3]> {
+        let lab = |px: &[f32]| Some([*px.first()? * 100.0, *px.get(1)? * 255.0 - 128.0, *px.get(2)? * 255.0 - 128.0]);
+        let (b, s) = (lab(dst)?, lab(src)?);
+        let reach = |c: [f32; 3]| c[1].abs().max(c[2].abs());
+        let scaled = |c: [f32; 3], to: f32| {
+            let from = reach(c);
+            let k = if from > 0.0 { to / from } else { 0.0 };
+            [c[1] * k, c[2] * k]
+        };
+        let (l, ab) = match self.mode {
+            BlendMode::Hue => (b[0], scaled(s, reach(b))),
+            BlendMode::Saturation => (b[0], scaled(b, reach(s))),
+            BlendMode::Color => (b[0], [s[1], s[2]]),
+            _ => (s[0], [b[1], b[2]]),
+        };
+        Some([l / 100.0, (ab[0] + 128.0) / 255.0, (ab[1] + 128.0) / 255.0])
+    }
+
+    /// CMYK: the RGB blend formulas on the inverted C, M and Y. [`Self::apply`] takes K from the
+    /// source in Luminosity, else from the base.
+    fn cmyk(self, dst: &[f32], src: &[f32]) -> Option<[f32; 3]> {
+        let inv = |px: &[f32]| Some([1.0 - *px.first()?, 1.0 - *px.get(1)?, 1.0 - *px.get(2)?]);
+        let out = blend_rgb(self.mode, inv(dst)?, inv(src)?);
+        Some([1.0 - out[0], 1.0 - out[1], 1.0 - out[2]])
+    }
+}
+
 fn buf_len(w: usize, h: usize, ch: usize) -> Option<usize> {
     w.checked_mul(h)?.checked_mul(ch)
 }
@@ -488,7 +597,7 @@ fn tile_grid(w: usize, h: usize, origin: (i32, i32), tile: i32) -> Vec<(i32, i32
     tiles
 }
 
-fn stamp_dab_on_rect(p: &mut StampParams<'_>, dab: &Dab, rect: (i32, i32, i32, i32)) -> Result<u32, StampError> {
+fn stamp_dab_on_rect(p: &mut StampParams<'_>, dab: &Dab, rect: (i32, i32, i32, i32), blend: Option<NativeBlend>) -> Result<u32, StampError> {
     let (x0, y0, x1, y1) = rect;
     if x1 <= x0 || y1 <= y0 {
         return Ok(0);
@@ -556,6 +665,9 @@ fn stamp_dab_on_rect(p: &mut StampParams<'_>, dab: &Dab, rect: (i32, i32, i32, i
             let Some(dst) = local.get_mut(li..li + p.ch) else { continue };
             if p.lock_transparent && p.alpha.is_some_and(|a| dst.get(a).is_some_and(|&v| v <= 0.0)) {
                 continue;
+            }
+            if let Some(b) = blend {
+                b.apply(dst, &mut sampled, p.alpha);
             }
             over_native(dst, &sampled, k, p.alpha, p.lock_transparent);
             written = written.saturating_add(1);
@@ -658,6 +770,12 @@ fn start_diff(p: &StampParams<'_>, dab: &Dab) -> Option<(f32, bool)> {
 /// it reaches. Returns how many destination pixels were written (tolerance-skipped dabs count as
 /// zero).
 pub fn stamp(p: &mut StampParams<'_>) -> Result<u32, StampError> {
+    stamp_blended(p, None)
+}
+
+/// [`stamp`] with each dab blended into the destination by `blend`, as a Hue, Saturation, Color or
+/// Luminosity stroke (`None`: the plain Normal mix).
+pub fn stamp_blended(p: &mut StampParams<'_>, blend: Option<NativeBlend>) -> Result<u32, StampError> {
     dest_pixels(p)?;
     if p.src_w == 0 || p.src_h == 0 {
         return Err(StampError::Empty);
@@ -688,12 +806,18 @@ pub fn stamp(p: &mut StampParams<'_>) -> Result<u32, StampError> {
         for tile in overlapping {
             let (bx0, by0, bx1, by1) = bounds;
             let dest_rect = (tile.0.max(bx0), tile.1.max(by0), tile.2.min(bx1), tile.3.min(by1));
-            written = written.saturating_add(stamp_dab_on_rect(p, dab, dest_rect)?);
+            written = written.saturating_add(stamp_dab_on_rect(p, dab, dest_rect, blend)?);
         }
     }
     Ok(written)
 }
 
+#[cfg(test)]
+#[path = "art_history_pen_pressure_size_tests.rs"]
+mod art_history_pen_pressure_size_tests;
+#[cfg(test)]
+#[path = "art_history_pressure_for_opacity_tests.rs"]
+mod art_history_pressure_for_opacity_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

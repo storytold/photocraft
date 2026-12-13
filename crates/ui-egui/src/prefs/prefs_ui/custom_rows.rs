@@ -120,6 +120,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             MEMORY_PERCENT => memory_percent_row(ui, draft),
             MEMORY_MB => self.memory_mb_row(ui, draft),
             RENDERING_MODE => rendering_mode_row(ui, draft),
+            super::fields::EXPORT_LOCATION => export_location_row(ui, draft),
             RAW_XMP_SIDECARS => raw_xmp_sidecars_row(ui, draft),
             GPU_BACKEND => self.gpu_rows(ui, draft),
             SCRATCH_DISKS => scratch_disks_row(ui, draft),
@@ -132,6 +133,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             RAW_COLOR_SPACE => raw_color_space_row(ui, draft),
             RAW_SHARPEN_FOR => raw_sharpen_for_row(ui, draft),
             RAW_SHARPEN_AMOUNT => raw_sharpen_amount_row(ui, draft),
+            super::fields::raw_workflow_presets::WORKFLOW_PRESET => super::fields::raw_workflow_presets::row(ui, draft),
             GRIDLINE_EVERY => gridline_every_row(ui, draft),
             GRID_UNIT => grid_unit_row(ui, draft, self.lang),
             GRID_SUBDIVISIONS => grid_subdivisions_row(ui, draft),
@@ -193,6 +195,20 @@ fn choose(ui: &mut egui::Ui, label: &str, salt: &'static str, current: String, o
         picked = Select::new(label.to_string(), Bind::given(current.clone()), &entries).id_salt(salt).show(ui).value().cloned();
     });
     picked
+}
+
+/// Export › Quick Export Location as the reference application's two radio buttons (#13783). The stored values stay
+/// `ask` and `sameFolder`.
+fn export_location_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let mut v: String = draft.get(super::fields::EXPORT_LOCATION).unwrap_or_else(|| "ask".to_string());
+    let before = v.clone();
+    ui.vertical(|ui| {
+        ui.radio_value(&mut v, "ask".to_string(), tl!("Ask where to export each time"));
+        ui.radio_value(&mut v, "sameFolder".to_string(), tl!("Export files to an assets folder next to the current document"));
+    });
+    if v != before {
+        draft.set(super::fields::EXPORT_LOCATION, &v);
+    }
 }
 
 /// The reference offers embedded DNG XMP, sidecars, or ignoring sidecars. Embedded DNG writing
@@ -665,6 +681,17 @@ fn scratch_disks_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
                 PathSetting::new(tl!("Path"), &path_key, draft, craft::host::PickRequest::folder("scratch")).show(ui);
             }
         });
+        // Which folder that names: on Linux a /tmp kept in memory gives way to one on disk. One line, cut in the
+        // middle with the whole path in its tooltip: wrapped, a long path grew past the Disks field and put Add disk
+        // out of reach.
+        #[cfg(not(target_arch = "wasm32"))]
+        if path.trim() == SYSTEM_TEMP {
+            let dir = photocraft_engine::system_temp_dir().display().to_string();
+            Text::new(crate::i18n::fmt(tl!("System temp folder: {path}"), &[("path", &dir)]))
+                .role(TypeRole::Caption)
+                .elide(craft::ui::display::Elide::Middle)
+                .show(ui);
+        }
     }
     if Button::new(tl!("Add disk")).show(ui).clicked() {
         let mut disks: Vec<Value> = draft.get(SCRATCH_DISKS).unwrap_or_default();

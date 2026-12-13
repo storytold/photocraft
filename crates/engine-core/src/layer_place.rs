@@ -63,13 +63,16 @@ pub enum Place {
     Below,
 }
 
-/// Placement only for the canonical New Layer command. Its expanded/collapsed-artboard rules
-/// must not change shared Auto callers, or the unmeasured locked/hidden and Alt-footer cases.
-pub(crate) fn new_plain_layer(doc: &Document, anchor: Option<LayerId>, below: bool, from_footer: bool) -> Place {
+/// Placement only for the canonical New Layer command, from the menu, the shortcut and the Layers
+/// panel's New Layer button alike (Alt+click's dialog included, #20886). Its expanded/collapsed-
+/// artboard rules must not change shared Auto callers, or the unmeasured locked/hidden cases.
+/// `earlier_footer`: the Alt+click dialog's cases #20886 did not measure (Ctrl+Alt, a neutral
+/// fill), which keep their earlier [`Place::Auto`].
+pub(crate) fn new_plain_layer(doc: &Document, anchor: Option<LayerId>, below: bool, earlier_footer: bool) -> Place {
     if below {
         return Place::Below;
     }
-    if from_footer {
+    if earlier_footer {
         return Place::Auto;
     }
     let board = anchor.and_then(|id| doc.layers.iter().find(|layer| layer.id == id)).filter(|layer| layer.visible && !layer.locks.any());

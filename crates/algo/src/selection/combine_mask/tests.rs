@@ -170,6 +170,30 @@ fn tiles_stay_shared_or_are_pruned() {
     assert!(combine(None, &[], area, SelectionMode::Replace).is_none());
 }
 
+#[test]
+fn a_scaled_band_matches_scaled_combining_over_the_whole_area() {
+    // A layer's transparency loads as a band; with a partial old selection inside the area it
+    // must come out as the channel arithmetic over the whole area with zeros outside the band.
+    let area = Rect::new(0, 0, 600, 300);
+    let band = Rect::new(250, 40, 470, 280);
+    let mut old = Surface::new(PixelFormat::GRAY8);
+    old.fill_rect(Rect::new(20, 15, 400, 200), &[0.6]);
+    let (aw, bw) = (area.width() as usize, band.width() as usize);
+    let mask: Vec<f32> = (0..bw * band.height() as usize).map(|i| (i % 97) as f32 / 96.0).collect();
+    let mut full = vec![0.0; aw * area.height() as usize];
+    for (r, row) in mask.chunks(bw).enumerate() {
+        let start = (band.y0 as usize + r) * aw + band.x0 as usize;
+        full[start..start + bw].copy_from_slice(row);
+    }
+    for mode in MODES {
+        let want = crate::selection::combine_scaled(Some(&old), &full, area, mode);
+        assert_eq!(combine_band_scaled(Some(&old), &mask, band, mode), want, "{mode:?}");
+        if matches!(mode, SelectionMode::Add | SelectionMode::Subtract) {
+            assert_ne!(combine_band(Some(&old), &mask, band, mode), want, "{mode:?}: min / max differ where both are partial");
+        }
+    }
+}
+
 /// Run only in release on CI: compares the former implementation, including dense reads and
 /// band writeback, against the byte path with identical 36 MP inputs and exact output checks.
 #[test]

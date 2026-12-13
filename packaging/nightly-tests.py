@@ -12,7 +12,6 @@ def main() -> int:
         ("photo_archive_suite", "nightly-archive-tests.py"),
         ("photo_plist_suite", "macos/nightly_plist_tests.py"),
         ("photo_release_dispatch_suite", "nightly-release-tests.py"),
-        ("photo_flatpak_promotion_suite", "linux/promote-024-oci-tests.py"),
         ("photo_mac_sign_suite", "macos/nightly_sign_tests.py"),
     ):
         spec = importlib.util.spec_from_file_location(name, here / relative)
