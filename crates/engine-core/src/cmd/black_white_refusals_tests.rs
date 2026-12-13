@@ -50,10 +50,10 @@ fn layer_pixel(s: &Session, id: photocraft_doc::LayerId) -> [f32; 4] {
 /// Black & White is unavailable, running it is refused, and nothing
 /// changes.
 fn assert_unavailable(s: &mut Session, case: &str) {
-    assert_eq!(s.disabled_reason(BW).as_deref(), Some(BLACK_WHITE_UNAVAILABLE), "{case}: greyed");
     let (before, was) = (steps(s), pixel(s));
     let err = s.execute(BW, json!({})).expect_err("Black & White is refused").to_string();
     assert!(err.contains(BLACK_WHITE_UNAVAILABLE), "{case}: {err}");
+    assert_eq!(s.disabled_reason(BW).as_deref(), Some(BLACK_WHITE_UNAVAILABLE), "{case}: greyed");
     assert_eq!(steps(s), before, "{case}: no history state");
     assert_eq!(pixel(s), was, "{case}: no pixel change");
 }
