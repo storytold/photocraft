@@ -1191,6 +1191,10 @@ fn temporary_type_transform_scales_without_reflow_or_leaving_type() {
         h.run_steps(1);
         assert_eq!(selection(&h), (3, 3));
         assert_eq!(history_len(&h), count + 1, "one edit session");
+        // While the edit is open, Undo takes back its last change, the typing, first (#16374).
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(text(h.state(), id).text, before.text);
+        assert_eq!(text(h.state(), id).transform, after.transform, "the transform is an earlier change");
         h.state_mut().run("edit.undo", json!({})).unwrap();
         assert_affine(text(h.state(), id).transform, before.transform);
         assert_eq!(text(h.state(), id).text, before.text);

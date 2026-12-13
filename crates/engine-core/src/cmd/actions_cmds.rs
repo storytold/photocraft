@@ -726,6 +726,7 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
     };
     s.recording.target = Some((s.journal.len(), idx));
     s.recording.script_files.clear();
+    crate::type_edit_steps::forget(s);
     note_automation_edit(s, idx);
     s.recording.take = s.recording.take.wrapping_add(1);
     let name = s.actions().list.action(idx).map(|a| a.name.clone()).unwrap_or_default();
@@ -768,6 +769,7 @@ pub(crate) fn flush_recording(s: &mut Session) -> Result<()> {
     }
     let steps = fold_recorded_nudges(pending_steps(s, idx).cloned());
     s.recording.target = Some((s.journal.len(), idx));
+    crate::type_edit_steps::forget(s);
     if !steps.is_empty() {
         let first = s.actions().list.step_count(idx);
         let with_dialog: Vec<usize> =
