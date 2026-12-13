@@ -38,7 +38,6 @@ pub(crate) const INCOMPLETE: &[&str] = &[
     "path.transform",
     "plugin.run",
     "prefs.set",
-    "select.object",
     "shape.create",
     "shape.edit",
     "type.edit",
