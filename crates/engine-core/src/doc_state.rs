@@ -457,6 +457,10 @@ pub struct ToolState {
     /// Renames and deletes keep them in step with the library like `current_preset`
     /// ([`Self::rename_preset_refs`], [`Self::forget_missing_presets`]).
     pub tool_presets: Vec<(String, String)>,
+    /// The library identity of each remembered tool preset, using the same group and within-name
+    /// occurrence as `pending_preset_entry`. Older/name-only references have no entry and keep
+    /// their first-name-match behavior.
+    pub tool_preset_entries: Vec<(String, Option<(Option<String>, usize)>)>,
     /// Which case-insensitive name match was picked. Name-based commands pick the first.
     pub current_preset_occurrence: usize,
     /// The remembered group (None for a factory brush) and occurrence within it,
@@ -623,6 +627,8 @@ impl ToolState {
         let presets = &self.presets;
         let exists = |n: &str| presets.iter().any(|p| p.name.eq_ignore_ascii_case(n));
         self.tool_presets.retain(|(_, n)| exists(n));
+        let tool_presets = &self.tool_presets;
+        self.tool_preset_entries.retain(|(tool, _)| tool_presets.iter().any(|(saved_tool, _)| saved_tool == tool));
         if self.current_preset.as_deref().is_some_and(|c| !exists(c)) {
             self.current_preset = None;
             // The remembered brush names the preset it was picked from: the name went away.
@@ -704,6 +710,7 @@ impl Default for ToolState {
             brush_gesture: None,
             current_preset: None,
             tool_presets: Vec::new(),
+            tool_preset_entries: Vec::new(),
             current_preset_occurrence: 0,
             pending_preset_entry: None,
             brush_rev: 0,

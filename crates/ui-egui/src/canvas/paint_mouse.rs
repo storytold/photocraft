@@ -147,17 +147,41 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
     // presets, so renaming or deleting a preset updates them too.
     let (outgoing, incoming) = (format!("{:?}", app.ui.brush_tool), format!("{tool:?}"));
     let tools = &mut app.session.tools;
+    let outgoing_entry = tools.remembered_preset_entry();
     tools.tool_presets.retain(|(t, _)| *t != outgoing);
+    tools.tool_preset_entries.retain(|(t, _)| *t != outgoing);
     if let Some(name) = tools.current_preset.take() {
-        tools.tool_presets.push((outgoing, name));
+        tools.tool_presets.push((outgoing.clone(), name));
+        tools.tool_preset_entries.push((outgoing, outgoing_entry));
     }
-    tools.current_preset = tools.tool_presets.iter().position(|(t, _)| *t == incoming).map(|i| tools.tool_presets.remove(i).1);
-    // The set-aside presets are names: the incoming one is that name's first entry, as for the
-    // other name-based picks, not the outgoing tool's duplicate or its entry still loading.
+    let remembered_name = tools.tool_presets.iter().position(|(t, _)| *t == incoming).map(|i| tools.tool_presets.remove(i).1);
+    let remembered_entry = tools.tool_preset_entries.iter().position(|(t, _)| *t == incoming).map(|i| tools.tool_preset_entries.remove(i).1).flatten();
+    tools.current_preset = remembered_name;
     tools.current_preset_occurrence = 0;
+    if let (Some(name), Some(entry)) = (tools.current_preset.as_deref(), remembered_entry) {
+        match occurrence_of_entry(&tools.presets, name, &entry) {
+            Some(occurrence) => tools.current_preset_occurrence = occurrence,
+            // The selected entry no longer exists. Keep its settings but never let Update Brush
+            // fall through to another equal-name preset.
+            None => tools.current_preset = None,
+        }
+    }
     tools.pending_preset_entry = None;
     app.session.tools.brush_changed();
     app.ui.brush_tool = tool;
+}
+
+/// Resolve a remembered preset's group and within-group identity to its current same-name index.
+/// Name-only legacy references intentionally keep the first-match behavior.
+fn occurrence_of_entry(presets: &[photocraft_engine::paint::BrushPreset], name: &str, entry: &(Option<String>, usize)) -> Option<usize> {
+    let (group, within_group) = entry;
+    let index = presets
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.name.eq_ignore_ascii_case(name) && (!p.builtin).then_some(&p.group) == group.as_ref())
+        .nth(*within_group)?
+        .0;
+    Some(presets[..index].iter().filter(|p| p.name.eq_ignore_ascii_case(name)).count())
 }
 
 /// A genuinely new Brush already owns the live brush, so the normal tool-swap path would

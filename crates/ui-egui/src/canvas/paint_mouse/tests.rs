@@ -736,3 +736,37 @@ fn a_returning_tool_does_not_take_the_outgoing_tools_duplicate() {
     assert!((spacings[0] - 0.77).abs() < f32::EPSILON, "the Eraser's preset is updated: {spacings:?}");
     assert!((spacings[1] - 0.77).abs() >= f32::EPSILON, "the Brush's duplicate is untouched: {spacings:?}");
 }
+
+/// A tool's remembered preset keeps the selected duplicate, so Update Brush cannot overwrite the
+/// first equal-name entry after switching away and back.
+#[test]
+fn a_tool_restores_the_same_duplicate_preset_after_switching() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    let mut first = app.session.tools.presets[0].clone();
+    first.name = "Dup".into();
+    first.group = "First group".into();
+    first.builtin = false;
+    first.brush.spacing = 0.25;
+    let mut second = first.clone();
+    second.group = "Second group".into();
+    second.brush.spacing = 0.75;
+    std::sync::Arc::make_mut(&mut *app.session.tools.presets).extend([first, second]);
+
+    let switch = |app: &mut PhotocraftApp, tool: Tool| {
+        app.ui.tool = tool;
+        sync_tool_brush(app);
+    };
+    switch(&mut app, Tool::Brush);
+    app.run("tools.setBrush", json!({"preset": "Dup", "presetOccurrence": 1})).unwrap();
+    switch(&mut app, Tool::Eraser);
+    switch(&mut app, Tool::Brush);
+    assert_eq!(app.session.tools.current_preset.as_deref(), Some("Dup"));
+    assert_eq!(app.session.tools.current_preset_occurrence, 1, "the Brush resumes its second duplicate");
+
+    app.run("tools.setBrush", json!({"brush": {"spacing": 0.5}})).unwrap();
+    app.run("brush.presets.update", json!({})).unwrap();
+    let spacings: Vec<f32> = app.session.tools.presets.iter().filter(|p| p.name == "Dup").map(|p| p.brush.spacing).collect();
+    assert!((spacings[0] - 0.25).abs() < f32::EPSILON, "the first duplicate stays unchanged: {spacings:?}");
+    assert!((spacings[1] - 0.5).abs() < f32::EPSILON, "only the selected duplicate is updated: {spacings:?}");
+}
