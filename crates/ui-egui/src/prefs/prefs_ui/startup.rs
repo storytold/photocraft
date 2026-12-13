@@ -167,14 +167,14 @@ fn start_next_recovery(app: &mut PhotocraftApp) {
             move |ctx| {
                 ctx.check()?;
                 ctx.progress(0.0, "Loading recovery data");
-                let doc = (r.load)().map_err(photocraft_engine::EngineError::Other)?;
+                let loaded = (r.load)().map_err(photocraft_engine::EngineError::Other)?;
                 ctx.check()?;
-                Ok(doc)
+                Ok(loaded)
             },
-            move |s, doc| {
+            move |s, (doc, path)| {
                 let active = s.active().map(|st| st.doc.id);
                 let first = s.documents().is_empty();
-                s.add_document(doc, r.path);
+                s.add_document(doc, path);
                 let st = s.active_mut().ok_or(photocraft_engine::EngineError::NoDocument)?;
                 st.saved_revision = 0;
                 let (id, revision) = (st.doc.id, st.revision);

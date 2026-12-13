@@ -11,7 +11,13 @@ fn document(name: &str) -> Document {
 }
 
 fn entry(key: &str, doc: Document) -> Recoverable {
-    Recoverable { key: key.into(), name: doc.name.clone(), path: Some("original.psb".into()), load: Box::new(move || Ok(doc)), adopt: Box::new(|_| Ok(())) }
+    Recoverable {
+        key: key.into(),
+        name: doc.name.clone(),
+        path: Some("original.psb".into()),
+        load: Box::new(move || Ok((doc, Some("original.psb".into())))),
+        adopt: Box::new(|_| Ok(())),
+    }
 }
 
 type RecoveryLog = Arc<Mutex<Vec<String>>>;
@@ -51,7 +57,7 @@ fn gated(doc: Document) -> (Recoverable, mpsc::Receiver<()>, mpsc::Sender<()>, m
         let _ = started.send(());
         wait.recv_timeout(Duration::from_secs(10)).map_err(|e| e.to_string())?;
         let _ = finished.send(());
-        Ok(doc)
+        Ok((doc, Some("original.psb".into())))
     });
     (item, start, release, finish)
 }
@@ -153,7 +159,7 @@ fn cancelling_recovery_skips_the_queue_and_never_adopts_a_late_result() {
         adopt: Box::new(|_| Ok(())),
         load: Box::new(move || {
             calls.fetch_add(1, Ordering::SeqCst);
-            Ok(document("Second"))
+            Ok((document("Second"), None))
         }),
     };
     let (services, log) = services(vec![pending, second]);

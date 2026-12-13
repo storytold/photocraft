@@ -8,6 +8,9 @@ use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::{DocId, Document};
 use photocraft_format::*;
 
+// Rich autosave fixtures can exceed 30 seconds on a contended Windows runner.
+const AUTOSAVE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
 #[test]
 fn autosave_then_recover() {
     let dir = temp_dir("recovery");
@@ -95,11 +98,9 @@ fn background_save_outcomes_report_failure_then_recovery() {
     saver.request_checked(doc.clone(), 7, None, SaveOptions::default()).unwrap();
 
     // The bound turns a worker that never reports into a failure instead of a hang. Writes still
-    // flush to disk. The old rich fixture took over 30 s on a busy Windows runner, so keep the
-    // generous deadline below the nextest CI profile's 10-minute limit.
-    const PATIENCE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+    // flush to disk. Keep the deadline below the nextest CI profile's 10-minute limit.
     let receive = |saver: &Autosaver| {
-        let deadline = std::time::Instant::now() + PATIENCE;
+        let deadline = std::time::Instant::now() + AUTOSAVE_PATIENCE;
         while std::time::Instant::now() < deadline {
             if let Some(outcome) = saver.take_completed().into_iter().next() {
                 return outcome;
@@ -242,6 +243,7 @@ fn recovered_entries_survive_a_second_crash_until_saved_or_closed() {
         adopt_key(&mut launch, &dir, 20, &keys[0]);
         adopt_key(&mut launch, &dir, 21, &keys[1]);
         launch.autosave(&Arc::new(edited.clone()), 9, None);
+        assert_eq!(launch.flush(), vec![(20, 9, Ok(()))]);
         launch.discard(21).unwrap();
         assert_eq!(list_recovery(&dir).len(), 1, "closing removes the adopted entry");
     }
@@ -427,7 +429,7 @@ fn stale_adoption_neither_revokes_a_writer_nor_overwrites_its_snapshot() {
     let initial = Arc::new(version(1, 1, ColorMode::Rgb));
     let writer = Autosaver::new(&dir, "shared");
     writer.request(initial, 1, None, SaveOptions::default());
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + AUTOSAVE_PATIENCE;
     while writer.take_completed().is_empty() {
         assert!(std::time::Instant::now() < deadline);
         std::thread::sleep(std::time::Duration::from_millis(5));

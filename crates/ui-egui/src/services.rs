@@ -486,6 +486,9 @@ pub type PhotoshopShortcutsFn = Box<dyn FnMut() -> Option<(String, String)>>;
 /// Bind a successfully opened document to the exact recovery snapshot it loaded.
 pub type AdoptRecoveryFn = Box<dyn FnOnce(u64) -> Result<(), String>>;
 
+/// Decode a recovery document together with the original path of that exact snapshot.
+pub type LoadRecoveryFn = Box<dyn FnOnce() -> Result<(Document, Option<String>), String> + Send + 'static>;
+
 /// A recovery entry [`RecoverFn`] found; its loader owns only the data it needs to read.
 pub struct Recoverable {
     pub key: String,
@@ -493,7 +496,7 @@ pub struct Recoverable {
     pub name: String,
     /// Where the user last saved it, if anywhere.
     pub path: Option<String>,
-    pub load: Box<dyn FnOnce() -> Result<Document, String> + Send + 'static>,
+    pub load: LoadRecoveryFn,
 }
 
 /// Append text to a file (History Log).

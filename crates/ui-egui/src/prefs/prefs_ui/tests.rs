@@ -1677,7 +1677,7 @@ fn recovered_documents_adopt_their_entries_until_saved_or_closed() {
                             key: key.into(),
                             name: "R".into(),
                             path: None,
-                            load: Box::new(move || Ok(doc())),
+                            load: Box::new(move || Ok((doc(), None))),
                             adopt: Box::new(move |id| {
                                 adopted.lock().unwrap().push(format!("adopt {id} {key}"));
                                 Ok(())

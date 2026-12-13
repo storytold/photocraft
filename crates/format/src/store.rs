@@ -1241,7 +1241,7 @@ impl PcraftWriter {
     /// atomically and removes unreferenced objects. The whole save holds the bundle's
     /// `save.lock`, so saves of one bundle from other writers or processes wait their turn.
     pub fn save_dir(&mut self, doc: &Document, dir: &Path, opts: &SaveOptions) -> Result<SaveStats> {
-        self.save_recovery_dir(doc, dir, opts, None).map(|(stats, _)| stats)
+        self.save_recovery_dir(doc, dir, opts, None)
     }
 
     pub(crate) fn save_recovery_dir(
@@ -1249,11 +1249,11 @@ impl PcraftWriter {
         doc: &Document,
         dir: &Path,
         opts: &SaveOptions,
-        recovery: Option<(&crate::autosave::RecoveryInfo, &str)>,
-    ) -> Result<(SaveStats, Option<Hash>)> {
+        recovery: Option<crate::autosave::RecoveryWrite<'_>>,
+    ) -> Result<SaveStats> {
         let generation = photocraft_raster::spill::read_error_generation();
         let mut prepared = self.prepare(doc, opts)?;
-        if let Some((info, write_id)) = recovery {
+        let attempted_manifest = if let Some(crate::autosave::RecoveryWrite { info, write_id, attempted_manifest }) = recovery {
             #[derive(serde::Serialize)]
             struct RecoveryMetadata<'a> {
                 #[serde(flatten)]
@@ -1263,11 +1263,20 @@ impl PcraftWriter {
             prepared.model.document.committed_recovery = Some(serde_json::to_value(RecoveryMetadata { info, write_id })?);
             prepared.manifest = manifest_json(&prepared.model, prepared.full_composite)?;
             prepared.stats.manifest_bytes = prepared.manifest.len();
-        }
+            Some(attempted_manifest)
+        } else {
+            None
+        };
         let previews = previews(opts)?;
         prepared.match_previews(&previews)?;
+        if let Some(attempted_manifest) = attempted_manifest {
+            if prepared.manifest.len() > LoadOptions::default().max_manifest_bytes {
+                return Err(FormatError::LimitExceeded("recovery manifest size".into()));
+            }
+            // Keep the identity even if publication reports a late durability error.
+            *attempted_manifest = Some(hash_bytes(&prepared.manifest));
+        }
         let mut writer = craft_pcraft_bundle::ZipBundleWriter::default();
-        let digest = recovery.map(|_| hash_bytes(&prepared.manifest));
         writer.set_manifest(prepared.manifest.clone()).map_err(bundle_error)?;
         for (name, bytes) in previews {
             writer.set_preview(name, bytes).map_err(bundle_error)?;
@@ -1305,7 +1314,7 @@ impl PcraftWriter {
             }
         }
         self.compressed = next;
-        Ok((stats, digest))
+        Ok(stats)
     }
 
     /// The same save path with an injectable publication barrier, for failure/GC ordering tests.

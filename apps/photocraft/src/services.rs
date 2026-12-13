@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 #[cfg(test)]
 mod recovery_tests;
@@ -265,13 +265,23 @@ fn recovery_services(dir: Option<PathBuf>) -> Services {
                     .into_iter()
                     .map(|entry| {
                         let store = store.clone();
-                        let to_load = entry.clone();
+                        let dir = dir.clone();
+                        let loaded = Arc::new(Mutex::new(None));
+                        let to_adopt = loaded.clone();
                         Recoverable {
                             key: entry.info.key.clone(),
                             name: entry.info.document_name.clone(),
                             path: entry.info.original_path.clone(),
-                            load: Box::new(move || photocraft_format::recover(&to_load).map_err(|e| e.to_string())),
-                            adopt: Box::new(move |id| with_store(&store, |s| s.adopt(id, &entry))?.map_err(|e| e.to_string())),
+                            load: Box::new(move || {
+                                let (entry, doc) = photocraft_format::recover_latest(&dir, entry).map_err(|e| e.to_string())?;
+                                let path = entry.info.original_path.clone();
+                                *loaded.lock().map_err(|_| "recovery result is unavailable")? = Some(entry);
+                                Ok((doc, path))
+                            }),
+                            adopt: Box::new(move |id| {
+                                let entry = to_adopt.lock().map_err(|_| "recovery result is unavailable")?.take().ok_or("recovery was not loaded")?;
+                                with_store(&store, |s| s.adopt(id, &entry))?.map_err(|e| e.to_string())
+                            }),
                         }
                     })
                     .collect(),

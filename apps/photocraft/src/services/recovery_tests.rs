@@ -66,7 +66,8 @@ fn deferred_recovery_preserves_pixels_and_metadata_until_the_adopted_entry_is_di
     assert_eq!(pending.path, entry.info.original_path);
 
     // The loader can move to a worker without taking the main thread's recovery store with it.
-    let restored = std::thread::spawn(pending.load).join().unwrap().unwrap();
+    let (restored, path) = std::thread::spawn(pending.load).join().unwrap().unwrap();
+    assert_eq!(path, entry.info.original_path);
     assert_eq!(restored, doc);
     assert_eq!(restored.layers[0].surface().unwrap().pixel(1, 2), vec![1.0, 0.0, 0.0, 1.0]);
     (pending.adopt)(restored.id.0).unwrap();
@@ -76,6 +77,27 @@ fn deferred_recovery_preserves_pixels_and_metadata_until_the_adopted_entry_is_di
     assert!(list_recovery(&dir).is_empty());
     assert!(!entry.bundle.exists());
     assert!(!dir.join(format!("{}.json", pending.key)).exists());
+    drop(services);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn startup_rediscovery_loads_the_newer_snapshot_with_its_own_path_and_adoption() {
+    let (dir, mut replacement, listed) = snapshot("rediscovery");
+    let mut services = recovery_services(Some(dir.clone()));
+    let pending = discovered(&mut services).pop().unwrap();
+    replacement.name = "Newer recovery".into();
+    let writer = photocraft_format::Autosaver::new(&dir, &listed.info.key);
+    writer.request(Arc::new(replacement.clone()), 7, Some("newer.pcraft".into()), photocraft_format::SaveOptions::default());
+    writer.flush().unwrap().unwrap();
+
+    let (restored, path) = std::thread::spawn(pending.load).join().unwrap().unwrap();
+    assert_eq!(restored, replacement);
+    assert_eq!(path.as_deref(), Some("newer.pcraft"));
+    (pending.adopt)(restored.id.0).unwrap();
+    services.discard_autosave.as_mut().unwrap()(restored.id.0).unwrap();
+    assert!(list_recovery(&dir).is_empty(), "discard recognizes the refreshed entry");
+    drop(writer);
     drop(services);
     std::fs::remove_dir_all(dir).unwrap();
 }
