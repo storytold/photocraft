@@ -6,14 +6,14 @@ use std::path::{Path, PathBuf};
 use craft::host::PickRequest;
 use photocraft_color::{ColorMode, SampleType};
 
-/// Everything File › Open reads: PhotoCraft, Photoshop, OpenRaster, Krita and Affinity documents, flat images, and
+/// Everything File › Open reads: PhotoCraft, Photoshop, OpenRaster, Krita and Affinity documents, flat images, EPS, and
 /// Photoshop brushes (.abr), gradients (.grd), layer styles (.asl), swatches (.aco, .act, .ase) and keyboard shortcut sets
 /// (.kys), which go to the preset libraries and Edit › Keyboard Shortcuts.
 pub(super) const OPEN_EXTS: &[&str] = &[
     "pcraft", "pdn", "ora", "xcf", "xcfgz", "gz", "kra", "krz", "psd", "psb", "psdt", "png", "jpg", "jpeg", "tif", "tiff", "tx", "webp", "gif", "bmp", "dib",
     "tga", "ico", "qoi", "exr", "hdr", "pbm", "pgm", "ppm", "pnm", "pam", "pfm", "pcx", "dds", "xpm", "fits", "fit", "fts", "dpx", "cin", "dcm", "dicom",
     "dc3", "iff", "lbm", "ilbm", "heic", "heif", "hif", "dng", "cr2", "cr3", "nef", "nrw", "arw", "pef", "orf", "rw2", "raf", "abr", "grd", "asl", "svg",
-    "svgz", "aco", "act", "ase", "kys", "af", "afdesign", "afphoto", "afpub",
+    "svgz", "aco", "act", "ase", "kys", "af", "afdesign", "afphoto", "afpub", "raw", "eps",
 ];
 const SVG_EXTS: &[&str] = &["svg", "svgz"];
 
@@ -23,7 +23,8 @@ const SVG_EXTS: &[&str] = &["svg", "svgz"];
 /// [`OPEN_EXTS`]. An explicit SVG filter also keeps vector artwork discoverable when a native
 /// picker defaults to another filter.
 pub(super) const OPEN_FILTERS: &[(&str, &[&str])] = &[
-    ("Photoshop", &["psd", "psb", "psdt"]),
+    ("Photoshop", &["psd", "psdt"]),
+    ("Large Document Format", &["psb"]),
     ("PhotoCraft", &["pcraft"]),
     ("Affinity", &["af", "afdesign", "afphoto", "afpub"]),
     ("Amiga IFF", &["iff", "lbm", "ilbm"]),
@@ -31,6 +32,7 @@ pub(super) const OPEN_FILTERS: &[(&str, &[&str])] = &[
     ("DDS", &["dds"]),
     ("DICOM", &["dcm", "dicom", "dc3"]),
     ("DPX and Cineon", &["dpx", "cin"]),
+    ("EPS", &["eps"]),
     ("FITS", &["fits", "fit", "fts"]),
     ("GIF", &["gif"]),
     ("GIMP", &["xcf", "xcfgz", "gz"]),
@@ -42,6 +44,8 @@ pub(super) const OPEN_FILTERS: &[(&str, &[&str])] = &[
     ("OpenRaster", &["ora"]),
     ("Paint.NET", &["pdn"]),
     ("PCX", &["pcx"]),
+    // Any file read as pixel bytes after Raw Options says how (#14051).
+    ("Photoshop Raw", &["raw"]),
     ("PNG", &["png"]),
     ("Portable Bitmap", &["pbm", "pgm", "ppm", "pnm", "pam", "pfm"]),
     ("QOI", &["qoi"]),
@@ -61,41 +65,7 @@ pub(super) const OPEN_FILTERS: &[(&str, &[&str])] = &[
     ("Keyboard Shortcuts", &["kys"]),
 ];
 
-/// File › Save As formats: (filter name, extensions). PSD, PSB and PhotoCraft's own format, which
-/// keep the most of a document, then the rest by name, so a long list stays easy to search. The
-/// filter matching the suggested name's extension comes first, so a .pcraft document saves as
-/// .pcraft by default and everything else keeps defaulting to PSD. The PSD type takes `.psb` too:
-/// Windows adds the selected type's extension to a name whose extension isn't one of the type's,
-/// so `art.psb` typed under the PSD type would come back as `art.psb.psd`.
-pub(super) const SAVE_FILTERS: &[(&str, &[&str])] = &[
-    ("PSD Document", &["psd", "psb"]),
-    ("PSB Large Document", &["psb"]),
-    ("PhotoCraft", &["pcraft"]),
-    ("Amiga IFF", &["iff"]),
-    ("BMP", &["bmp", "dib"]),
-    ("Cineon", &["cin"]),
-    // Game and 3D textures; DDS Options asks for the compression and mipmaps (#1327).
-    ("DDS", &["dds"]),
-    ("DPX", &["dpx"]),
-    ("FITS", &["fits", "fit"]),
-    ("GIF", &["gif"]),
-    // BMP and GIF are also in Photoshop's Save As list; ICO is PhotoCraft's own (#4357): up to
-    // 256×256, with alpha.
-    ("ICO", &["ico"]),
-    ("JPEG", &["jpg", "jpeg"]),
-    ("JPEG XL", &["jxl"]),
-    // The encoder picks P5, P6, P7 or PFM from the image, not from the name, so only the neutral
-    // .pnm is offered: a .pbm or .pgm name would hold pixmap data (CodeRabbit on #9775).
-    ("Netpbm", &["pnm"]),
-    ("OpenEXR", &["exr"]),
-    ("OpenRaster", &["ora"]),
-    ("PDF", &["pdf"]),
-    ("PNG", &["png"]),
-    ("Radiance HDR", &["hdr"]),
-    ("Targa", &["tga"]),
-    ("TIFF", &["tif", "tiff"]),
-    ("WebP", &["webp"]),
-];
+pub(super) use photocraft_engine::prefs::save_formats::SAVE_FILTERS;
 
 /// Save a Copy has measured type lists for these mode/depth combinations.
 #[derive(Clone, Copy)]
@@ -141,9 +111,10 @@ impl SaveCopyFormats {
     }
 }
 
-/// Non-document files the shell saves (Swatches panel exports): offered alone, so the dialog
+/// Non-document files the shell saves (Swatches panel exports, toolbar presets): offered alone, so the dialog
 /// never swaps their extension for a document format's.
-const OTHER_SAVE_FILTERS: &[(&str, &[&str])] = &[("Color Swatches", &["aco"]), ("Color Table", &["act"]), ("Swatch Exchange", &["ase"])];
+const OTHER_SAVE_FILTERS: &[(&str, &[&str])] =
+    &[("Color Swatches", &["aco"]), ("Color Table", &["act"]), ("Swatch Exchange", &["ase"]), ("Custom toolbar", &["tbr"])];
 
 /// The extensions a Netpbm subtype's name carries; the save types offer only the neutral `.pnm`.
 const NETPBM_SUBTYPES: &[&str] = &["pbm", "pgm", "ppm", "pam", "pfm"];
@@ -152,8 +123,14 @@ const NETPBM_SUBTYPES: &[&str] = &["pbm", "pgm", "ppm", "pam", "pfm"];
 /// that reads one kind of file (`extensions` given), only those as "Supported Files", so it does
 /// not inherit the image formats.
 pub(super) fn open_filters(req: PickRequest, extensions: &[&str]) -> PickRequest {
+    open_filters_named(req, extensions, "Supported Files")
+}
+
+/// [`open_filters`] with the one `extensions` filter named `name` (File › Scripts › Browse…'s
+/// "Script Files", #13846); `name` is not used when `extensions` is empty.
+pub(super) fn open_filters_named(req: PickRequest, extensions: &[&str], name: &str) -> PickRequest {
     if !extensions.is_empty() {
-        return req.filter("Supported Files", extensions);
+        return req.filter(name, extensions);
     }
     OPEN_FILTERS.iter().fold(req.filter("All Formats", OPEN_EXTS), |req, (name, exts)| req.filter(*name, exts))
 }

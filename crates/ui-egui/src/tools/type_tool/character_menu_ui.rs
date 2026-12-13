@@ -1,0 +1,256 @@
+//! The Character panel's own panel menu (☰, #17956), in the reference application's order: Change Text Orientation,
+//! the vertical-type rows, Character Alignment, the OpenType submenu, the character toggles (Faux Bold … Strikethrough),
+//! Fractional Widths, System Layout, No Break, Middle Eastern Features and Reset Character. The dock adds its own
+//! rows (Close, Close Tab Group …) after them.
+//!
+//! The toggles and the OpenType rows do what the panel's own buttons do: they set the selected characters while
+//! typing, else every selected type layer, else the next type's style, and show their state as a check mark. Change
+//! Text Orientation runs Type › Orientation on the selected layers. The rows PhotoCraft has no command for yet are
+//! greyed, Standard Vertical Roman Alignment and Fractional Widths with the check the reference shows for horizontal
+//! type. A panel menu submenu can't be greyed (`PanelRow::Submenu` has no enabled state), so Character Alignment and
+//! Middle Eastern Features are greyed rows of their own.
+
+use craft::text::ui::character::{BaselinePosition, Caps};
+use craft::ui::menu::PanelRow;
+use craft::ui::runtime::commands::{CommandRef, CommandSet as _, CommandState};
+use serde_json::{Value, json};
+
+use super::panel::{OPENTYPE_BUTTONS, toggle_opentype};
+use super::{PhotocraftApp, values};
+
+/// The Character panel menu's own commands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft::ui::contract::CommandSet)]
+#[command(prefix = "characterMenu")]
+pub(crate) enum CharacterMenuCommand {
+    #[command(label = "Change Text Orientation")]
+    ChangeTextOrientation,
+    #[command(label = "Standard Vertical Roman Alignment")]
+    StandardVerticalRomanAlignment,
+    #[command(label = "Tate-chu-yoko")]
+    TateChuYoko,
+    #[command(label = "Character Alignment")]
+    CharacterAlignment,
+    #[command(label = "Standard Ligatures")]
+    StandardLigatures,
+    #[command(label = "Contextual Alternates")]
+    ContextualAlternates,
+    #[command(label = "Discretionary Ligatures")]
+    DiscretionaryLigatures,
+    #[command(label = "Swash")]
+    Swash,
+    #[command(label = "Stylistic Alternates")]
+    StylisticAlternates,
+    #[command(label = "Titling Alternates")]
+    TitlingAlternates,
+    #[command(label = "Ordinals")]
+    Ordinals,
+    #[command(label = "Fractions")]
+    Fractions,
+    #[command(label = "Faux Bold")]
+    FauxBold,
+    #[command(label = "Faux Italic")]
+    FauxItalic,
+    #[command(label = "All Caps")]
+    AllCaps,
+    #[command(label = "Small Caps")]
+    SmallCaps,
+    #[command(label = "Superscript")]
+    Superscript,
+    #[command(label = "Subscript")]
+    Subscript,
+    #[command(label = "Underline")]
+    Underline,
+    #[command(label = "Strikethrough")]
+    Strikethrough,
+    #[command(label = "Fractional Widths")]
+    FractionalWidths,
+    #[command(label = "System Layout")]
+    SystemLayout,
+    #[command(label = "No Break")]
+    NoBreak,
+    #[command(label = "Middle Eastern Features")]
+    MiddleEasternFeatures,
+    #[command(label = "Reset Character")]
+    ResetCharacter,
+}
+
+use CharacterMenuCommand as C;
+
+/// The OpenType submenu, in the order of the panel's OpenType buttons ([`OPENTYPE_BUTTONS`]).
+const OPENTYPE: [C; 8] = [
+    C::StandardLigatures,
+    C::ContextualAlternates,
+    C::DiscretionaryLigatures,
+    C::Swash,
+    C::StylisticAlternates,
+    C::TitlingAlternates,
+    C::Ordinals,
+    C::Fractions,
+];
+
+/// The character toggles, in menu order.
+const TOGGLES: [C; 8] = [C::FauxBold, C::FauxItalic, C::AllCaps, C::SmallCaps, C::Superscript, C::Subscript, C::Underline, C::Strikethrough];
+
+/// The rows PhotoCraft has no command for yet: greyed, the first with its check.
+const GREYED: [(C, bool); 8] = [
+    (C::StandardVerticalRomanAlignment, true),
+    (C::TateChuYoko, false),
+    (C::CharacterAlignment, false),
+    (C::FractionalWidths, true),
+    (C::SystemLayout, false),
+    (C::NoBreak, false),
+    (C::MiddleEasternFeatures, false),
+    (C::ResetCharacter, false),
+];
+
+/// The Type › OpenType command the OpenType row `command` mirrors.
+fn opentype_id(command: C) -> Option<&'static str> {
+    let at = OPENTYPE.iter().position(|c| *c == command)?;
+    OPENTYPE_BUTTONS.get(at).map(|(_, id, _)| *id)
+}
+
+/// The rows of the Character panel menu, before the dock's own rows.
+pub(crate) fn panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
+    let command = |c: C| PanelRow::Command(CommandRef::from(c));
+    let mut rows = vec![
+        command(C::ChangeTextOrientation),
+        command(C::StandardVerticalRomanAlignment),
+        command(C::TateChuYoko),
+        PanelRow::Separator,
+        command(C::CharacterAlignment),
+        PanelRow::Separator,
+        PanelRow::Submenu(tl!("OpenType").to_string().into(), OPENTYPE.into_iter().map(command).collect()),
+    ];
+    rows.extend(TOGGLES[..6].iter().copied().map(command));
+    rows.extend([
+        PanelRow::Separator,
+        command(C::Underline),
+        command(C::Strikethrough),
+        PanelRow::Separator,
+        command(C::FractionalWidths),
+        command(C::SystemLayout),
+        PanelRow::Separator,
+        command(C::NoBreak),
+        PanelRow::Separator,
+        command(C::MiddleEasternFeatures),
+        PanelRow::Separator,
+        command(C::ResetCharacter),
+    ]);
+    rows
+}
+
+/// What the menu's marks read, as bits: a type target, its orientation, each toggle's and each OpenType row's check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Shown(u32);
+
+const TARGET: u32 = 1;
+const TOGGLE_AT: u32 = 2;
+const OPENTYPE_AT: u32 = TOGGLE_AT + TOGGLES.len() as u32;
+
+impl Shown {
+    fn of(app: &PhotocraftApp) -> Shown {
+        let v = values::character_values(app);
+        let toggles = [
+            v.faux_bold == Some(true),
+            v.faux_italic == Some(true),
+            v.caps == Some(Caps::AllCaps),
+            v.caps == Some(Caps::SmallCaps),
+            v.position == Some(BaselinePosition::Superscript),
+            v.position == Some(BaselinePosition::Subscript),
+            v.underline == Some(true),
+            v.strikethrough == Some(true),
+        ];
+        let mut bits = if super::target_text(app).is_some() { TARGET } else { 0 };
+        for (i, on) in toggles.into_iter().enumerate() {
+            bits |= u32::from(on) << (TOGGLE_AT as usize + i);
+        }
+        // Without a type layer the rows show the next type's features, which they set then.
+        let defaults = (bits & TARGET == 0).then(|| super::defaults::default_styles(app).0);
+        for (i, (tag, id, _)) in OPENTYPE_BUTTONS.iter().enumerate() {
+            let on = match &defaults {
+                Some(style) => photocraft_engine::type_extra_cmds::feature_on(style, tag),
+                None => crate::view_cmds::checked(app, id).unwrap_or(false),
+            };
+            bits |= u32::from(on) << (OPENTYPE_AT as usize + i);
+        }
+        Shown(bits)
+    }
+
+    /// Whether `command`'s row shows its check.
+    fn checked(self, command: C) -> bool {
+        let bit = |at: u32| self.0 & (1 << at) != 0;
+        if let Some(i) = TOGGLES.iter().position(|c| *c == command) {
+            return bit(TOGGLE_AT + i as u32);
+        }
+        if let Some(i) = OPENTYPE.iter().position(|c| *c == command) {
+            return bit(OPENTYPE_AT + i as u32);
+        }
+        GREYED.iter().any(|(c, on)| *c == command && *on)
+    }
+
+    fn states(self) -> Vec<(CommandRef, CommandState)> {
+        let mut states = vec![(CommandRef::from(C::ChangeTextOrientation), CommandState::new().enabled(self.0 & TARGET != 0))];
+        for command in OPENTYPE.into_iter().chain(TOGGLES) {
+            states.push((CommandRef::from(command), CommandState::new().checked(self.checked(command))));
+        }
+        for (command, on) in GREYED {
+            states.push((CommandRef::from(command), CommandState::new().enabled(false).checked(on)));
+        }
+        states
+    }
+}
+
+/// The state of each command of the menu, derived from the marks they show.
+pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::sync::Arc<crate::app::framework::SourceStates> {
+    let shown = Shown::of(app);
+    crate::app::framework::derived_states(app, name, &shown.0, || shown.states())
+}
+
+/// The style a toggle sets: the opposite of its shown check. All and Small Caps, and Superscript and Subscript, exclude
+/// each other, as one `caps` and one `baseline` value.
+fn toggle_props(command: C, on: bool) -> Option<Value> {
+    Some(match command {
+        C::FauxBold => json!({"fauxBold": !on}),
+        C::FauxItalic => json!({"fauxItalic": !on}),
+        C::AllCaps => json!({"caps": if on { "normal" } else { "allCaps" }}),
+        C::SmallCaps => json!({"caps": if on { "normal" } else { "smallCaps" }}),
+        C::Superscript => json!({"baseline": if on { "normal" } else { "superscript" }}),
+        C::Subscript => json!({"baseline": if on { "normal" } else { "subscript" }}),
+        C::Underline => json!({"underline": !on}),
+        C::Strikethrough => json!({"strikethrough": !on}),
+        _ => return None,
+    })
+}
+
+fn run(app: &mut PhotocraftApp, ctx: &egui::Context, command: C) -> Result<(), String> {
+    let shown = Shown::of(app);
+    if let Some(id) = opentype_id(command) {
+        toggle_opentype(app, id, shown.checked(command));
+        return Ok(());
+    }
+    if command == C::ChangeTextOrientation {
+        let vertical = super::target_text(app).ok_or("No type layer is selected")?.orientation == photocraft_doc::text::Orientation::Vertical;
+        let id = if vertical { "type.orientation.horizontal" } else { "type.orientation.vertical" };
+        crate::menus::invoke(app, ctx, id, json!({}))?;
+        return Ok(());
+    }
+    if let Some(props) = toggle_props(command, shown.checked(command)) {
+        super::defaults::apply(app, props, None);
+    }
+    // The greyed rows have no command yet.
+    Ok(())
+}
+
+/// Runs a fired command of the Character menu; false for another set's command.
+pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
+    let Some(command) = C::from_ref(command) else { return false };
+    if let Err(e) = run(app, ctx, command) {
+        app.ui.status = e;
+        app.ui.status_error = true;
+    }
+    true
+}
+
+#[cfg(test)]
+#[path = "character_panel_menu_tests.rs"]
+mod character_panel_menu_tests;

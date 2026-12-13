@@ -72,12 +72,30 @@ impl B {
                 let d = self.field(if inner { FieldKind::Inside } else { FieldKind::Outside }, g.size);
                 let solid = g.size * g.spread;
                 let soft = (g.size + 1.0 - solid).max(1e-3);
+                let alpha_distance_scale = fx::precise_outer_glow_alpha_distance_scale(g, inner);
+                if alpha_distance_scale > 0.0 {
+                    // Apply the contour in the same pass, before quantizing the final map.
+                    let lut = fx::glow_paint_lut(g, inner);
+                    let mut s = stage(Kernel::MGlow, Some(d), Some(In::Shape), [solid, soft, alpha_distance_scale, flag(lut.is_some())], 1);
+                    s.lut = lut.map(Arc::new);
+                    s.out = Some(0);
+                    self.stages.push(s);
+                    return 1;
+                }
                 self.push(stage(Kernel::MGlow, Some(d), None, [solid, soft, 0.0, 0.0], 0))
             }
             GlowTechnique::Softer => {
                 // Inner glows spread 1 - alpha.
                 let src = if inner { self.shift(In::Shape, 0.0, 0.0, 0.0, true) } else { In::Shape };
-                self.spread_blur(src, (g.size, g.spread), inner, 0.0, 0.0)
+                // #14950: a Size 1 outer glow with Spread 0. `blur_kernel(1.0)` is the identity, so
+                // the glow would stay the hard layer alpha and reach no pixel outside the edge,
+                // exactly as on the CPU. Both compositors expand it by the ¼–½–¼ taps instead
+                // (`photocraft_compose::effects::size_one_kernel`, the kernel `glow_map` applies).
+                if !inner && g.size == 1.0 && g.spread == 0.0 {
+                    self.conv(src, fx::size_one_kernel())
+                } else {
+                    self.spread_blur(src, (g.size, g.spread), inner, 0.0, 0.0)
+                }
             }
         };
         // The same transfer as the CPU's `glow_map`, reach cap included (#11361).

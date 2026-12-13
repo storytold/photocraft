@@ -39,7 +39,7 @@ fn layer_from_background_stays_visible_around_the_artboard() {
 
     session.execute("layer.new.layerFromBackground", json!({})).unwrap();
     let doc = &session.active().unwrap().doc;
-    assert_eq!(doc.layers[0].id, background);
+    assert_ne!(doc.layers[0].id, background, "the converted layer is a different layer");
     assert_eq!(doc.layers[0].name, "Layer 0");
     assert!(doc.background().is_none());
     assert!(!in_pasteboard(doc, around), "the converted pixel layer remains visible around the board");
@@ -48,7 +48,8 @@ fn layer_from_background_stays_visible_around_the_artboard() {
     assert_eq!(photocraft_compose::render(doc, PixelRect::new(100, 100, 101, 101)).px[0], [1.0, 0.0, 0.0, 1.0]);
     assert_eq!(photocraft_compose::render(doc, PixelRect::new(250, 150, 251, 151)).px[0], [0.0, 0.0, 1.0, 1.0]);
 
-    session.execute("layer.setProps", json!({"layer": background.0, "visible": false})).unwrap();
+    let converted = session.active().unwrap().doc.layers[0].id;
+    session.execute("layer.setProps", json!({"layer": converted.0, "visible": false})).unwrap();
     assert!(in_pasteboard(&session.active().unwrap().doc, around), "hiding the layer restores the pasteboard");
 }
 
@@ -71,4 +72,18 @@ fn a_canvas_wide_fill_keeps_the_pasteboard_over_canvas_wide_pixels() {
 
     doc.layers.last_mut().unwrap().visible = false;
     assert!(!in_pasteboard(&doc, around), "a hidden fill leaves the raster visible");
+}
+
+#[test]
+fn an_adjustment_layer_leaves_the_view_as_it_is() {
+    let mut session = Session::new();
+    session.execute("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
+    session.execute("layer.new.artboard", json!({"rect": [200, 100, 300, 200]})).unwrap();
+    let mut doc = (*session.active().unwrap().doc).clone();
+    doc.layers.push(Layer::new("Invert", LayerContent::Adjustment(photocraft_doc::Adjustment::Invert)));
+    let around = Point::new(100.0, 100.0);
+    assert!(!in_pasteboard(&doc, around), "the Background stays open under the adjustment");
+
+    doc.background_mut().unwrap().visible = false;
+    assert!(in_pasteboard(&doc, around), "the adjustment alone does not open the canvas");
 }

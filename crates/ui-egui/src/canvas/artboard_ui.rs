@@ -27,9 +27,17 @@ fn doc_rect(r: photocraft_geom::Rect) -> DocRect {
 /// picture paints each board's background.
 pub(crate) fn pages(app: &PhotocraftApp, idx: usize) -> Arc<[PageFrame]> {
     let Some(st) = app.session.documents().get(idx) else { return Arc::new([]) };
-    app.doc_queries.pages(&app.session, st, || {
+    let show_names = app.ui.view.shows(!app.session.prefs().artboard_names_hidden);
+    app.doc_queries.pages(&app.session, st, show_names, || {
         let active = st.active_layer.and_then(|id| st.doc.artboard_of(id));
-        st.doc.artboards().into_iter().map(|(id, name, a)| PageFrame::new(doc_rect(a.rect)).name(name).active(active == Some(id))).collect()
+        st.doc
+            .artboards()
+            .into_iter()
+            .map(|(id, name, a)| {
+                let frame = PageFrame::new(doc_rect(a.rect)).active(active == Some(id));
+                if show_names { frame.name(name) } else { frame }
+            })
+            .collect()
     })
 }
 
@@ -169,6 +177,23 @@ mod tests {
     }
 
     #[test]
+    fn full_canvas_pixel_layers_open_the_canvas() {
+        // An ordinary pixel layer filling the whole canvas draws around the boards (#18169), with or without a Background.
+        let (mut app, _) = app();
+        app.run("layer.new.artboard", json!({"rect": [0, 0, 40, 50]})).unwrap();
+        let mut doc = (*app.session.active().unwrap().doc).clone();
+        let canvas = doc.bounds();
+        assert!(doc.background().unwrap().visible);
+        let mut px = photocraft_doc::Layer::raster("Wash", doc.pixel_format());
+        px.surface_mut().unwrap().fill_rect(canvas, &[0.0, 0.0, 1.0, 1.0]);
+        doc.layers.push(px);
+        assert_eq!(uncovered(&doc), vec![doc_rect(canvas)], "a visible Background does not hide the full-canvas layer");
+        doc.background_mut().unwrap().locks.position = false;
+        assert!(doc.background().is_none());
+        assert_eq!(uncovered(&doc), vec![doc_rect(canvas)], "the same rule applies without a Background");
+    }
+
+    #[test]
     fn layers_with_an_opaque_default_keep_the_pasteboard() {
         let (mut app, _) = app();
         app.run("layer.new.artboard", json!({"rect": [0, 0, 40, 50]})).unwrap();
@@ -211,9 +236,9 @@ mod tests {
         let a = app.run("layerComp.new", json!({})).unwrap()["comp"].as_u64().unwrap() as u32;
         let b = app.run("layerComp.new", json!({})).unwrap()["comp"].as_u64().unwrap() as u32;
         assert_eq!(crate::comps_ui::target(&app), Some(b));
-        app.ui.layer_comp_selected = Some(a);
+        crate::comps_ui::select(&mut app, Some(a));
         assert_eq!(crate::comps_ui::target(&app), Some(a));
-        app.ui.layer_comp_selected = Some(999);
+        crate::comps_ui::select(&mut app, Some(999));
         assert_eq!(crate::comps_ui::target(&app), Some(b));
     }
 }

@@ -43,10 +43,23 @@ pub(crate) fn rows(st: &photocraft_engine::DocState) -> Vec<HistoryRow> {
     let labels = st.history.entries().into_iter().chain(st.history.redo_labels().map(str::to_string));
     for (i, label) in labels.enumerate() {
         let Some(id) = st.history.row_id(i) else { continue };
+        // The icon follows the engine's stable English name; only the text the panel shows is translated.
         let icon = step_icon(&label);
-        rows.push(HistoryRow::state(id, label).icon(icon).redo(i > past));
+        rows.push(HistoryRow::state(id, step_text(&label)).icon(icon).redo(i > past));
     }
     rows
+}
+
+/// The text a state row shows for the engine's step name `label`: the application-owned names of the Content-Aware Move
+/// tool are translated (each spelled out so `cargo xtask i18n-coverage` lists it); every other name is shown as the
+/// engine wrote it. Snapshot names are the user's own and never pass through here. It matches on the label text, so a
+/// script that passes the same `historyName` gets the translated text too.
+pub(crate) fn step_text(label: &str) -> String {
+    match label {
+        "Content-Aware Move Tool" => tl!("Content-Aware Move Tool").to_string(),
+        "Content-Aware Move Selection" => tl!("Content-Aware Move Selection").to_string(),
+        other => other.to_string(),
+    }
 }
 
 /// The row shown selected: the selected snapshot, else the current state (Photoshop highlights one row).
@@ -221,14 +234,14 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: HistoryEvent) {
 pub(crate) fn step_icon(step: &str) -> IconId {
     IconId::new(match step {
         s if s.contains("Brush") || s.contains("Eraser") => "brush",
-        // Applying a patch edits pixels; only the Patch tool's lasso is a selection step.
-        "Patch Selection" => "adjustments",
+        // Applying a patch or a content-aware move edits pixels; only these tools' lassos are selection steps.
+        "Patch Selection" | "Content-Aware Move Selection" => "adjustments",
         // The Layers panel's controls (layer.setProps).
-        "Opacity Change" | "Fill Opacity Change" | "Blending Change" => "layers",
+        "Master Opacity Change" | "Fill Opacity Change" | "Blending Change" => "layers",
         s if s.contains("Layer") => "layers",
         s if s.contains("Select") || s.contains("Marquee") || s.contains("Deselect") || s.contains("Lasso") => "rect_dashed",
-        // The selections the Patch tool draws (select.lasso's historyName).
-        "Patch Tool" => "rect_dashed",
+        // The selections the Patch and Content-Aware Move tools draw (select.lasso's historyName).
+        "Patch Tool" | "Content-Aware Move Tool" => "rect_dashed",
         s if s.contains("Fill") => "paint_bucket",
         // The opening state: "Open" for a file, "New" for a document from File › New (#14029).
         "Open" | "New" => "image",
@@ -270,3 +283,7 @@ fn forget_stale_selection(app: &mut PhotocraftApp) {
         app.ui.history_snapshot = None;
     }
 }
+
+#[cfg(test)]
+#[path = "layers_opacity_history_name_tests.rs"]
+mod layers_opacity_history_name_tests;

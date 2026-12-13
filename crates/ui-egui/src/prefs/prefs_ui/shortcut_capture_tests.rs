@@ -195,6 +195,30 @@ fn a_user_shortcut_wins_over_a_default_it_was_not_moved_from() {
     assert_eq!(log.last().map(|i| i.0.as_str()), Some("select.modify.feather"), "{log:?}");
 }
 
+/// CodeRabbit on #14859: Use Legacy Channel Shortcuts is part of the dialog's pending state. It
+/// takes effect with OK, and Cancel leaves the stored choice as it was.
+#[test]
+fn the_legacy_channel_checkbox_is_applied_by_ok_and_discarded_by_cancel() {
+    for confirm in [false, true] {
+        let mut h = harness();
+        let ctx = h.ctx.clone();
+        crate::prefs_ui::open_shortcuts(h.state_mut(), 0);
+        h.run_steps(3);
+        assert!(!h.state().session.prefs().use_legacy_channel_shortcuts);
+        h.get_by_label("Use Legacy Channel Shortcuts").click();
+        h.run_steps(3);
+        assert!(!h.state().session.prefs().use_legacy_channel_shortcuts, "ticking alone changes nothing yet");
+        if confirm {
+            press_ok(h.state_mut(), &ctx);
+        } else {
+            assert!(super::shortcuts::cancel(h.state_mut()), "the dialog was open");
+        }
+        h.run_steps(2);
+        assert!(!crate::prefs_ui::shortcuts_open(h.state()), "the dialog closed");
+        assert_eq!(h.state().session.prefs().use_legacy_channel_shortcuts, confirm, "OK applies it, Cancel doesn't");
+    }
+}
+
 /// #15534: Keyboard Shortcuts and Menus lays out both tabs with their full names and switches
 /// between them without clipping or overflowing.
 #[test]

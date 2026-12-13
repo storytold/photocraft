@@ -433,11 +433,19 @@ fn csv_records(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// Minimal CSV field splitter with double-quote support.
+/// Minimal CSV field splitter with double-quote support. An unquoted field loses the spaces around
+/// it, so a header `Title , Badge` names the variables `Title` and `Badge` (#13930); a quoted one
+/// loses the spaces outside its quotes and keeps those inside.
 fn split_csv(line: &str, delim: u8) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut in_q = false;
+    let mut quoted = false;
+    let mut held = 0usize;
+    let field = |cur: &mut String, quoted: bool| {
+        let text = std::mem::take(cur);
+        if quoted { text } else { text.trim_matches(' ').to_string() }
+    };
     let delim = char::from(delim);
     let mut chars = line.chars().peekable();
     while let Some(c) = chars.next() {
@@ -453,19 +461,39 @@ fn split_csv(line: &str, delim: u8) -> Vec<String> {
                 cur.push(c);
             }
         } else if c == '"' {
+            if !quoted && cur.chars().all(|ch| ch == ' ') {
+                // Spaces before the opening quote are not part of the value.
+                cur.clear();
+            }
+            cur.extend(std::iter::repeat_n(' ', held));
+            held = 0;
             in_q = true;
+            quoted = true;
         } else if c == delim {
-            out.push(std::mem::take(&mut cur));
+            // The separator first: with a space as the delimiter, a space after a closing quote
+            // still ends the field.
+            out.push(field(&mut cur, quoted));
+            quoted = false;
+            held = 0;
+        } else if quoted && c == ' ' {
+            // Spaces after a closing quote are held: kept if more text follows, dropped at the
+            // separator or the end of the line.
+            held = held.saturating_add(1);
+        } else if c == ' ' && cur.is_empty() {
+            // Spaces in front of a field are not part of it, whether it is quoted, plain or
+            // partly quoted.
         } else {
+            cur.extend(std::iter::repeat_n(' ', held));
+            held = 0;
             cur.push(c);
         }
     }
-    out.push(cur);
+    out.push(field(&mut cur, quoted));
     out
 }
 
-/// Apply each data set in turn and export the flattened document, restoring the original after.
-/// `{dir, format?("png"), dataSets?[names], missingImage?, start?}` → `{files:[…],count,skipped?,stopped?}`.
+/// Apply each data set to a copy of the document and export it, as a layered PSD by default.
+/// Returns the files and encoder warnings, with optional skip/stop results for missing images.
 fn export_as_files(s: &mut Session, p: &Value) -> Result<Value> {
     let dir = p.get("dir").and_then(Value::as_str).ok_or_else(|| bad("file.export.dataSetsAsFiles", "need `dir`"))?.to_string();
     // The directory appears only once the batch has been planned, as it always did, so a batch
@@ -511,6 +539,7 @@ pub struct StoppedDataSet {
 pub struct DataSetsExportReport {
     pub files: Vec<String>,
     pub skipped: Vec<String>,
+    pub warnings: Vec<String>,
     pub stopped: Option<StoppedDataSet>,
 }
 
@@ -518,7 +547,7 @@ impl DataSetsExportReport {
     /// The command's result, with `files` as the caller names them (joined to its folder).
     pub fn json(&self, files: Vec<String>) -> Value {
         let count = files.len();
-        let mut out = json!({"files": files, "count": count});
+        let mut out = json!({"files": files, "count": count, "warnings": self.warnings});
         // Listed only when a set was left out, so an export without a missing image reads as before.
         if !self.skipped.is_empty() {
             out["skipped"] = json!(self.skipped);
@@ -531,7 +560,8 @@ impl DataSetsExportReport {
 }
 
 /// The bodies of `file.export.dataSetsAsFiles`, streamed to `write` as a single-component
-/// filename plus its bytes: one flattened file per data set. The whole batch is planned first,
+/// filename plus its bytes: one layered PSD per data set by default (`extension` only changes the
+/// case of `.psd`), or one file in another `format`. The whole batch is planned first,
 /// so colliding names are rejected before any file is written, and automation writes exactly
 /// these bytes beneath its write root (#3216) — the two paths cannot drift. Returns the
 /// filenames written, in order.
@@ -543,7 +573,6 @@ pub fn export_data_sets_with(s: &Session, p: &Value, write: impl FnMut(&str, &[u
 /// stopped at (`missingImage`, #13767). `start` resumes a batch at that 0-based position: the
 /// sets before it are not written, and `{index}` keeps counting from the first set.
 pub fn export_data_sets_report_with(s: &Session, p: &Value, mut write: impl FnMut(&str, &[u8]) -> Result<()>) -> Result<DataSetsExportReport> {
-    let format = p.get("format").and_then(Value::as_str).unwrap_or("png");
     let missing = match p.get("missingImage") {
         None | Some(Value::Null) => MissingImage::Error,
         Some(v) => match v.as_str() {
@@ -563,7 +592,10 @@ pub fn export_data_sets_report_with(s: &Session, p: &Value, mut write: impl FnMu
     let original = st.doc.clone();
     let vars = original.variables.clone();
     let wanted: Option<Vec<String>> = p.get("dataSets").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect());
-    let sets: Vec<DataSet> = vars.data_sets.iter().filter(|d| wanted.as_ref().is_none_or(|w| w.contains(&d.name))).cloned().collect();
+    // Each chosen set keeps its place among the document's data sets, whatever its name repeats (CodeRabbit on #16239).
+    let chosen: Vec<(usize, &DataSet)> = vars.data_sets.iter().enumerate().filter(|(_, d)| wanted.as_ref().is_none_or(|w| w.contains(&d.name))).collect();
+    let positions: Vec<usize> = chosen.iter().map(|(i, _)| *i).collect();
+    let sets: Vec<DataSet> = chosen.into_iter().map(|(_, d)| d.clone()).collect();
     if sets.is_empty() {
         return Err(bad("file.export.dataSetsAsFiles", "no data sets to export"));
     }
@@ -574,7 +606,48 @@ pub fn export_data_sets_report_with(s: &Session, p: &Value, mut write: impl FnMu
     for set in &sets {
         authorize_pixel_paths(s, set)?;
     }
-    // Filename template: `{name}` (sanitised data-set name), `{index}` (1-based). Default `{name}`.
+    // The dialog writes only PSD (#13754); the command's `format` keeps every other format for
+    // agents and scripts. Omitted or null means a layered PSD. Checked after the image paths so a
+    // refused path keeps its error. A value that is not a string is an error, never silently
+    // ignored. The format becomes each file's extension, so it is a bare name (`png`, `.jpg`), as
+    // in Export Layers to Files: a separator or `..` in it would place files outside `dir`.
+    let format: String = match p.get("format") {
+        None | Some(Value::Null) => "psd".into(),
+        Some(Value::String(f)) => crate::file_cmds::bare_format(f)
+            .ok_or_else(|| bad("file.export.dataSetsAsFiles", format!("`format` is a format name such as `psd` or `png`, not `{f}`")))?,
+        Some(other) => return Err(bad("file.export.dataSetsAsFiles", format!("`format` is a format name, not {other}"))),
+    };
+    let is_psd = format == "psd";
+    // A PSD's extension is `.psd` (default) or `.PSD`: only the case changes (#13754). Another
+    // format names its files after the format; `extension` is PSD-only.
+    let extension = match p.get("extension") {
+        None | Some(Value::Null) => format.as_str(),
+        Some(other) if !is_psd => {
+            return Err(bad("file.export.dataSetsAsFiles", format!("`extension` applies to PSD only, not to format `{format}` (got {other})")));
+        }
+        Some(Value::String(e)) if matches!(e.as_str(), ".psd" | "psd") => "psd",
+        Some(Value::String(e)) if matches!(e.as_str(), ".PSD" | "PSD") => "PSD",
+        Some(other) => return Err(bad("file.export.dataSetsAsFiles", format!("`extension` is `.psd` or `.PSD`, not {other}"))),
+    };
+    // Every format is written through the shared save path as Save As writes it: the document's
+    // own encoding (a JPEG at its quality, a WebP lossy or lossless as it was opened), with the
+    // File Handling preferences that apply to PSD/PSB (image previews, Maximize Compatibility)
+    // and .pcraft (full-size composite). Ask When Saving has no dialog here, so it saves them,
+    // as Save As does. The command takes no other save params.
+    let file_handling = &s.prefs().file_handling;
+    let save = crate::file_cmds::SaveOpts {
+        image_previews: file_handling.image_previews != crate::prefs::Ask::Never,
+        psd_maximize_compatibility: file_handling.maximize_psd_compatibility != crate::prefs::Ask::Never,
+        pcraft_full_composite: file_handling.pcraft_full_composite,
+        ..Default::default()
+    };
+    // Callers outside `Session::execute` (headless workspace exports) carry the session's gate
+    // and the document's path into `encode` and `apply_to_doc`: a PSD embeds no file a linked
+    // smart object names, and stored relative paths resolve as they do through the command.
+    let _authorization = crate::jobs::render_authorization_scope(s.authorize);
+    let _document = crate::doc_path::scope(st.path.as_deref().map(std::path::Path::new));
+    // Filename template: `{name}` (the data-set name, with only the characters illegal in file names replaced), `{index}`
+    // (1-based, three digits), `{number}`, `{paddedNumber}`, `{document}`. Default `{name}`.
     let template = p.get("naming").and_then(Value::as_str).unwrap_or("{name}");
     // A document name is not a path: a separator in it, or a stem of `.` / `..` before a `/` in
     // the template, must not leave `dir`.
@@ -590,19 +663,51 @@ pub fn export_data_sets_report_with(s: &Session, p: &Value, mut write: impl FnMu
     // Match the case-insensitive comparison used by the other batch exporters.
     let mut claimed = std::collections::HashMap::new();
     let mut names = Vec::new();
+    // As in Photoshop (#13758): a data set name keeps its spaces and other legal characters, and only the nine
+    // characters Windows refuses are mapped, one for one. Typed text in `naming` maps the same ones, except the
+    // separators `/` and `\`, which make folders there. `{number}` is the set's place among the document's data
+    // sets, `{paddedNumber}` the same padded to the digits of their count.
+    let file_char = |c: char| match c {
+        '/' | '\\' | '|' => '_',
+        ':' | '*' | '?' => '-',
+        '"' => '\'',
+        '<' => '(',
+        '>' => ')',
+        c if c.is_control() => '_',
+        c => c,
+    };
+    let typed: String = template.chars().map(|c| if c == '/' || c == '\\' { c } else { file_char(c) }).collect();
+    let width = vars.data_sets.len().to_string().len();
     for (n, set) in sets.iter().enumerate() {
-        let safe: String = set.name.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
-        let stem = template.replace("{name}", &safe).replace("{index}", &format!("{:03}", n + 1)).replace("{document}", &doc_stem);
+        let safe: String = set.name.chars().map(file_char).collect();
+        // A name of only dots and spaces (`.`, `..`, `...`) would name the folder itself, or resolve to its parent before
+        // a `/` in the template (Windows trims them).
+        let safe = if safe.chars().all(|c| c == '.' || c == ' ') { "_".to_string() } else { safe };
+        let number = positions.get(n).copied().unwrap_or(n) + 1;
+        // One pass over the template: a token inside an inserted value is not expanded again.
+        let index = format!("{:03}", n + 1);
+        let number_text = number.to_string();
+        let padded = format!("{number:0width$}");
+        let stem = expand_tokens(
+            &typed,
+            &[
+                ("{name}", safe.as_str()),
+                ("{index}", index.as_str()),
+                ("{number}", number_text.as_str()),
+                ("{paddedNumber}", padded.as_str()),
+                ("{document}", doc_stem.as_str()),
+            ],
+        );
         // Each folder the template makes is checked too: `{document}/{name}` of `nul.psd` would
         // otherwise write into the `nul` device.
-        let name: String = format!("{stem}.{format}")
+        let name: String = format!("{stem}.{extension}")
             .split_inclusive(['/', '\\'])
             .map(|part| {
                 let sep = ["/", "\\"].into_iter().find(|s| part.ends_with(s)).unwrap_or("");
                 crate::file_cmds::portable_device_name(part.strip_suffix(sep).unwrap_or(part).to_string()) + sep
             })
             .collect();
-        if let Some(first) = claimed.insert(name.to_lowercase(), &set.name) {
+        if let Some(first) = claimed.insert(collision_key(&name), &set.name) {
             return Err(bad(
                 "file.export.dataSetsAsFiles",
                 format!("data sets `{first}` and `{}` resolve to the same output `{name}`; include {{index}} in `naming` to use distinct filenames", set.name),
@@ -610,6 +715,7 @@ pub fn export_data_sets_report_with(s: &Session, p: &Value, mut write: impl FnMu
         }
         names.push(name);
     }
+    let prefix = format!("{format}: ");
     let mut report = DataSetsExportReport::default();
     for (n, (set, name)) in sets.iter().zip(&names).enumerate().skip(start) {
         let mut doc = (*original).clone();
@@ -627,13 +733,43 @@ pub fn export_data_sets_report_with(s: &Session, p: &Value, mut write: impl FnMu
             }
             Err(e) => return Err(e),
         }
-        // An untrusted session's PSD export embeds no file a linked smart object names.
-        let opts = photocraft_io::ExportOptions { read_linked_files: s.authorize.is_none(), ..Default::default() };
-        let bytes = photocraft_io::export(&doc, format, &opts).map(|r| r.bytes).map_err(|e| EngineError::Other(format!("export `{}`: {e}", set.name)))?;
+        // The shared encoder: linked-file resolution against the document, the encoder's
+        // warnings and the allocation checkpoint apply as in Save As. `encode` names its format
+        // (`psd: …`); the data set's name replaces it. Other errors (memory) keep their kind.
+        let (bytes, warnings) = crate::file_cmds::encode(&doc, &format, save).map_err(|e| match e {
+            EngineError::Other(m) => EngineError::Other(format!("export `{}`: {}", set.name, m.strip_prefix(prefix.as_str()).unwrap_or(&m))),
+            other => other,
+        })?;
         write(name, &bytes)?;
         report.files.push(name.clone());
+        report.warnings.extend(warnings.into_iter().map(|w| format!("{}: {w}", set.name)));
     }
     Ok(report)
+}
+
+/// What two planned outputs must differ by: the path compared case-insensitively, with the trailing dots and spaces of
+/// each folder segment dropped as Windows does, so `A./out.png` and `A/out.png` are the same file (CodeRabbit on #16239).
+fn collision_key(name: &str) -> String {
+    name.split(['/', '\\']).map(|segment| segment.trim_end_matches(['.', ' '])).collect::<Vec<_>>().join("/").to_lowercase()
+}
+
+/// `template` with each token replaced by its value in one pass: what a value contains is appended as it is, so a data
+/// set named `{number}` stays literal.
+fn expand_tokens(template: &str, tokens: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    'next: while let Some(c) = rest.chars().next() {
+        for (token, value) in tokens {
+            if let Some(after) = rest.strip_prefix(token) {
+                out.push_str(value);
+                rest = after;
+                continue 'next;
+            }
+        }
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out
 }
 
 fn list(s: &mut Session) -> Result<Value> {
@@ -697,7 +833,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.export.dataSetsAsFiles",
             "Data Sets as Files…",
             &["File", "Export"],
-            "{dir, format?:png, dataSets?[names], naming?:\"{name}|{index}|{document}\", missingImage?:error|skip|stop, start?:n} → {files,count,skipped?,stopped?:{name,index,remaining,error}}: apply each data set and export the flattened document; colliding filenames are rejected before writing (include {index} to disambiguate). A set whose Pixel Replacement image does not exist ends the export with an error (missingImage error, the default), is left out and listed in `skipped` (skip), or ends the export without an error, named in `stopped` (stop); `start` resumes at that 0-based set, keeping {index}",
+            "{dir, format?:psd|png|jpg|tif|webp|psb|… (a bare format name), extension?:\".psd\"|\".PSD\" (PSD only), dataSets?[names], missingImage?:error|skip|stop, start?:n, naming?:\"{name}|{index}|{number}|{paddedNumber}|{document}\"} → {files,count,warnings,skipped?,stopped?:{name,index,remaining,error}}: apply each data set and write it as a layered PSD (default) or in another `format`, as Save As writes that format; colliding filenames are rejected before writing (include {index} to disambiguate). Missing replacements error by default, or can be skipped or stop the batch; start resumes from its 0-based index without renumbering files",
             has_data_sets,
             |s, p| export_as_files(s, p)
         ),
@@ -715,11 +851,17 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 #[cfg(test)]
+mod export_file_name_chars_tests;
+#[cfg(test)]
 mod import_history_tests;
 #[cfg(test)]
 mod import_visibility_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "variables_cmds/import_trim_tests.rs"]
+mod import_trim_tests;
 
 #[cfg(test)]
 mod import_enabled_tests;

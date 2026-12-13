@@ -140,7 +140,18 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
     if n.text != d.notes[i].text || n.author != d.notes[i].author {
         n.modified = pdf_date();
     }
-    let label = if n.position != d.notes[i].position { "Move Note" } else { "Edit Note" };
+    // One field changed from the options bar: the reference application's names for it (#11790).
+    let old = &d.notes[i];
+    let only = |author: bool, color: bool| (n.author != old.author) == author && (n.color != old.color) == color && n.text == old.text && n.open == old.open;
+    let label = if n.position != old.position {
+        "Move Note"
+    } else if only(true, false) {
+        "Note Author"
+    } else if only(false, true) {
+        "Note Color"
+    } else {
+        "Edit Note"
+    };
     let out = note_json(i, &n);
     s.edit(label, |d, _| {
         d.notes[i] = n;
@@ -281,7 +292,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Delete Note",
             menu: &[],
             shortcut: None,
-            params: r##"{"index":n}|{"all":true}"##,
+            params: r##"{"index":n?,"all":bool=false} (pass an index or set all to true to delete every note)"##,
             enabled: has_notes,
             run: delete,
             journal: true,
@@ -345,6 +356,13 @@ mod tests {
         let before = s.active().unwrap().history.past_len();
         assert_eq!(s.execute("notes.set", json!({"index": 0, "text": "fixed"})).unwrap()["changed"], false);
         assert_eq!(s.active().unwrap().history.past_len(), before);
+        for (params, key) in [(json!({"index": 1, "noteIndex": 0}), "noteIndex"), (json!({"all": true, "allNotes": false}), "allNotes")] {
+            let err = s.execute("notes.delete", params).unwrap_err().to_string();
+            assert!(err.contains(&format!("unknown parameter `{key}`")), "{err}");
+            let active = s.active().unwrap();
+            assert_eq!(active.doc.notes, d.notes);
+            assert_eq!(active.history.past_len(), before);
+        }
         s.execute("notes.delete", json!({"index": 1})).unwrap();
         assert_eq!(s.execute("notes.list", json!({})).unwrap()["notes"].as_array().unwrap().len(), 1);
         assert!(s.undo());
