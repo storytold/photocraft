@@ -15,8 +15,8 @@ use craft::ui::canvas::ToolHostResponse;
 use craft::ui::contract::Show as _;
 use craft::ui::dialog::{DialogId, DialogResult, StackDialog as _};
 use craft::ui::runtime::commands::{CommandRef, CommandSet as _, CommandState};
-use photocraft_doc::SliceOrigin;
 use photocraft_doc::slices::{self, ResolvedSlice};
+use photocraft_doc::{Document, SliceOrigin};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -82,11 +82,9 @@ fn origin_of(origin: SliceOrigin) -> ItemOrigin {
     }
 }
 
-/// The resolved slices of the active document, with the dragged slice at its proposed rectangle.
-fn items(app: &PhotocraftApp) -> Vec<SliceItem> {
-    let Some(st) = app.session.active() else { return Vec::new() };
-    let preview = app.ui.slices.preview;
-    slices::resolve(&st.doc)
+/// The document's resolved slices, with the dragged slice at its proposed rectangle.
+fn items(doc: &Document, preview: Option<(usize, DocRect)>) -> Vec<SliceItem> {
+    slices::resolve(doc)
         .iter()
         .map(|r| {
             let rect = match preview {
@@ -149,9 +147,10 @@ fn hex(s: &str, fallback: Srgba) -> Srgba {
 pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut SliceTool, _host: CanvasHost) -> FamilyTool<'a> {
     scope.with_app(|app| {
         let mode = if app.ui.tool == Tool::SliceSelect { SliceMode::Select } else { SliceMode::Slice };
+        let items = app.session.active().map_or_else(Vec::new, |st| items(&st.doc, app.ui.slices.preview));
         state
             .mode(mode)
-            .items(&items(app))
+            .items(&items)
             .selected(app.ui.slices.selected)
             .locked(app.session.file_menu.slices_locked)
             .settings(settings(app))
@@ -171,31 +170,36 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut SliceTool, _response: &
 // ---------- the overlay ----------
 
 /// Slice outlines and numbered badges (View › Show › Slices; always while a slice tool is on) over
-/// the document at `at`. Its events, and in Select mode its picks, moves and resizes, go to [`apply`].
-pub(crate) fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: egui::Rect) {
+/// the document in this pane. Only the active document accepts Slice Select input.
+pub(crate) fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: egui::Rect, idx: usize) {
     let tool = app.ui.tool;
     let tool_on = is_slice_tool(tool);
-    let Some(has_slices) = app.session.active().map(|d| !d.doc.slices.is_empty()) else { return };
     if !(tool_on || app.ui.view.shows(app.ui.view.show.slices)) {
         return;
     }
-    let items = items(app);
+    let Some(st) = app.session.documents().get(idx) else { return };
+    let editing = tool_on && app.session.active_index() == Some(idx);
+    let preview = app.ui.slices.preview.filter(|_| editing);
+    let items = items(&st.doc, preview);
+    let has_slices = !st.doc.slices.is_empty();
     let preview = crate::prefs_ui::overlay_preview(app);
     let settings = preview.as_ref().unwrap_or(&app.session.prefs().guides_grid_and_slices);
     let mut overlay = SliceOverlay::new("Slices", &items)
-        .pick(tool == Tool::SliceSelect)
+        .pick(editing && tool == Tool::SliceSelect)
         // In the passive overlay, show the whole-canvas auto slice only when no stored slices exist.
-        .hide_auto(if tool_on { app.ui.slices.hide_auto } else { has_slices })
+        .hide_auto(if editing { app.ui.slices.hide_auto } else { has_slices })
         .numbers(settings.show_slice_numbers)
         .color(outline_color(&settings.slice_color))
         .locked(app.session.file_menu.slices_locked)
         .rules(SliceRules::PHOTOSHOP);
-    if let Some(n) = app.ui.slices.selected.filter(|_| tool_on) {
+    if let Some(n) = app.ui.slices.selected.filter(|_| editing) {
         overlay = overlay.selected_slice(n);
     }
-    let events = overlay.show_at(ui, at).events;
-    for event in events {
-        apply(app, event);
+    let output = overlay.show_at(ui, at);
+    if editing {
+        for event in output.events {
+            apply(app, event);
+        }
     }
 }
 

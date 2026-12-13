@@ -9,12 +9,12 @@ struct Marks {
     solid: usize,
 }
 
-fn marks(app: &mut PhotocraftApp) -> Marks {
+fn marks(app: &mut PhotocraftApp, idx: usize) -> Marks {
     let ctx = app.ctx().clone();
     let rect = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0));
-    let view = app.ui.views[0].clone();
+    let view = app.ui.views[idx].clone();
     let mut output = ctx.run_ui(RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
-        crate::canvas::canvas_view(app, ui, CanvasHost::main(0), rect, view.clone(), true);
+        crate::canvas::canvas_view(app, ui, CanvasHost::main(idx), rect, view.clone(), true);
     });
     // This fixture inspects paint shapes without rendering their textures.
     output.textures_delta.clear();
@@ -56,23 +56,54 @@ fn show_slices_draws_the_whole_canvas_auto_slice_when_no_slices_exist() {
     view.clear_pending();
     let ctx = app.ctx().clone();
 
-    let hidden = marks(&mut app);
+    let hidden = marks(&mut app, 0);
     assert!(hidden.numbers.is_empty() && hidden.dashes == 0);
 
     crate::menus::invoke(&mut app, &ctx, "view.show.slices", json!({"on": true})).unwrap();
-    let shown = marks(&mut app);
+    let shown = marks(&mut app, 0);
     assert_eq!(shown.numbers, ["01"]);
     assert!(shown.dashes > 4 && shown.solid == 0, "the slice uses a dashed border in the preferred color");
     assert!(app.session.active().unwrap().doc.slices.is_empty(), "the view must not create a stored slice");
 
     crate::menus::invoke(&mut app, &ctx, "view.extras", json!({"on": false})).unwrap();
-    let extras_off = marks(&mut app);
+    let extras_off = marks(&mut app, 0);
     assert!(extras_off.numbers.is_empty() && extras_off.dashes == 0);
 
     crate::menus::invoke(&mut app, &ctx, "view.extras", json!({"on": true})).unwrap();
     app.run("slice.new", json!({"rect": [80, 80, 120, 80]})).unwrap();
-    let stored = marks(&mut app);
+    let stored = marks(&mut app, 0);
     assert_eq!(stored.numbers.len(), 1, "only the stored slice has a badge with the Move tool");
     assert_eq!(stored.solid, 1);
     assert_eq!(stored.dashes, 0);
+}
+
+#[test]
+fn each_canvas_draws_its_own_slices_when_another_document_is_active() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 320, "height": 200, "name": "With a slice"})).unwrap();
+    app.run("slice.new", json!({"rect": [80, 60, 110, 70]})).unwrap();
+    app.run("file.new", json!({"width": 240, "height": 160, "name": "Without slices"})).unwrap();
+    app.session.prefs.edit(|prefs| prefs.guides_grid_and_slices.slice_color = "#ff00ff".into());
+    app.ui.tool = Tool::Move;
+    app.ui.extras.rulers = false;
+    app.ui.view.extras = true;
+    app.ui.view.show.slices = true;
+    app.sync_views();
+    for (view, center) in app.ui.views.iter_mut().zip([[160.0, 100.0], [120.0, 80.0]]) {
+        view.zoom = 1.0;
+        view.center = center;
+        view.clear_pending();
+    }
+
+    for active in [1, 0] {
+        assert!(app.session.set_active(active));
+        let stored = marks(&mut app, 0);
+        assert_eq!(stored.solid, 1, "the stored slice belongs to the first document");
+        assert_eq!(stored.dashes, 0);
+        let automatic = marks(&mut app, 1);
+        assert_eq!(automatic.numbers, ["01"]);
+        assert_eq!(automatic.solid, 0);
+        assert!(automatic.dashes > 4, "the second document has only a whole-canvas auto slice");
+        assert_eq!(app.session.active_index(), Some(active));
+    }
 }
