@@ -634,6 +634,9 @@ pub(crate) fn fields(app: &PhotocraftApp, command: &str, params: &[Param]) -> Di
     if command == rows::LENS_BLUR {
         rows::lens_blur_channels(app, &mut fields);
     }
+    if command == "image.adjustments.colorLookup" {
+        fields.set(rows::LUT_ICC, false);
+    }
     if command == crate::bitmap_dialog::COMMAND {
         crate::bitmap_dialog::defaults(app, &mut fields);
     }
@@ -1008,12 +1011,15 @@ fn load_lookup_profile(app: &mut PhotocraftApp, id: DialogId, kind: crate::adjus
                         dialog.clear_field(key);
                     }
                     dialog.set_field("lut", FieldValue::Text("none".into()));
+                    dialog.set_field(rows::LUT_ICC, FieldValue::Bool(true));
                     dialog.set_field("fileName", FieldValue::Text(params["fileName"].as_str().unwrap_or_default().to_owned()));
                     dialog.set_field(kind.profile_key(), FieldValue::Json(params[kind.profile_key()].clone()));
                 }
             }
             Ok(None) => {}
-            Err(error) => crate::dialogs::alerts::report_error(app, error),
+            Err(error) => {
+                crate::dialogs::alerts::alert(app, error);
+            }
         }
         Ok(Value::Null)
     });

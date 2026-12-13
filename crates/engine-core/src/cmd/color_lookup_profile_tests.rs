@@ -65,8 +65,7 @@ fn expected(bytes: &[u8], rgb: [f32; 3]) -> [f32; 3] {
 
 fn rgb_doc(depth: i32) -> Session {
     let mut session = crate::session();
-    session.execute("file.new", json!({"width": 4, "height": 3, "mode": "rgb", "depth": depth})).unwrap();
-    session.execute("edit.fill", json!({"color": "#a36c39"})).unwrap();
+    session.execute("file.new", json!({"width": 4, "height": 3, "mode": "rgb", "depth": depth, "background": "#a36c39"})).unwrap();
     session
 }
 
@@ -107,7 +106,7 @@ fn invalid_lookup_profiles_leave_pixels_and_history_untouched() {
     for (request, message) in [
         (params("abstract", &display), "not an abstract profile"),
         (params("deviceLink", &display), "not a device link profile"),
-        (json!({"abstract": false}), "Give one ICC file path"),
+        (json!({"abstract": false}), "`abstract` must be a string"),
         (json!({"abstract": {"data": ""}}), "nonempty base64"),
         (json!({"deviceLink": {"data": "!!"}}), "not valid base64"),
         (params("deviceLink", &link[..64]), "ICC"),

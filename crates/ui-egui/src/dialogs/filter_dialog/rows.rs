@@ -362,6 +362,7 @@ fn set_lut_choice(fields: &mut DialogFields, choice: &LutChoice) {
     let clear = |fields: &mut DialogFields, keys: &[&str]| keys.iter().for_each(|key| drop(fields.remove(key)));
     if matches!(choice, LutChoice::None | LutChoice::Builtin(_) | LutChoice::Folder(_)) {
         clear(fields, &["abstract", "deviceLink"]);
+        fields.set(LUT_ICC, false);
     }
     fields.remove(LUT_ERROR);
     match choice {
