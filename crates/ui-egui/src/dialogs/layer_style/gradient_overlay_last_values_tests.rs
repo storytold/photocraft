@@ -472,3 +472,35 @@ fn an_unchanged_loaded_overlay_is_still_not_remembered() {
     let next = open_gradient(&mut app);
     assert_eq!(page(&app, next), expected);
 }
+
+/// A loaded overlay with more transparency stops than a command takes, changed only in a colour
+/// stop with OK: the unchanged transparency stops stay out of the command, so the OK applies and
+/// keeps them (#16354 review).
+#[test]
+fn a_colour_edit_keeps_more_transparency_stops_than_a_command_takes() {
+    use photocraft_color::Color;
+    use photocraft_engine::layer_style::MAX_STOPS;
+
+    let n = MAX_STOPS + 1;
+    let at = |i: usize| i as f32 / (n - 1) as f32;
+    let opacity: Vec<(f32, f32)> = (0..n).map(|i| (at(i), if i % 2 == 0 { 1.0 } else { 0.5 })).collect();
+    let mut app = app_with_layer(20);
+    app.run("layer.layerStyle.gradientOverlay", json!({})).unwrap();
+    load_stops(&mut app, vec![(0.0, Color::rgb(1.0, 0.0, 0.0)), (1.0, Color::rgb(0.0, 0.0, 1.0))], opacity.clone());
+
+    let id = open_gradient(&mut app);
+    let fx = first_of(&app, id, GRADIENT);
+    let Some(StyleValue::Gradient(mut stops)) = draft(&app, id).style.effect(fx).unwrap().params.get("stops").cloned() else {
+        panic!("the page shows the loaded gradient")
+    };
+    assert_eq!(stops.opacity.len(), n, "the page shows every transparency stop");
+    stops.color[0] = ColorStop::new(0.0, Srgba::rgb(0.0, 1.0, 0.0));
+    edit(&mut app, id, |d| d.set_param(fx, "stops", StyleValue::Gradient(stops)));
+    ok(&mut app, id);
+    assert!(!app.ui.status_error, "the colour edit applies: {}", app.ui.status);
+
+    let effects = layer_effects(&app);
+    let photocraft_doc::Effect::GradientOverlay { gradient, .. } = &effects[0] else { panic!("expected overlay: {effects:?}") };
+    assert_ne!(gradient.stops.first().map(|s| s.1), Some(Color::rgb(1.0, 0.0, 0.0)), "the first colour changed");
+    assert_eq!(gradient.opacity_stops, opacity, "the transparency stops are kept");
+}

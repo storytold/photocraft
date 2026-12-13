@@ -987,12 +987,17 @@ fn effect_entry(fx: Option<&Value>, kind: &str, mut params: Value, initial_light
             {
                 // Unedited stops must not rebuild a baked curve from their rounded copy.
                 let shown = values_of(&original, initial_light_angle.unwrap_or(120.0) as f32);
-                let unchanged = gradient_field::stops_from_json(&Value::Object(edits.clone()))
-                    .zip(gradient_field::stops_from_json(&shown))
-                    .is_some_and(|(edited, opened)| gradient_field::same(&edited, &opened));
-                if unchanged {
-                    edits.remove(gradient_field::KEY);
-                    edits.remove(gradient_field::OPACITY_KEY);
+                // Unedited transparency stops stay out too when only the colours changed: a loaded list
+                // can hold more stops than a command takes (#16354 review).
+                if let Some((edited, opened)) =
+                    gradient_field::stops_from_json(&Value::Object(edits.clone())).zip(gradient_field::stops_from_json(&shown))
+                {
+                    if gradient_field::same(&edited, &opened) {
+                        edits.remove(gradient_field::KEY);
+                    }
+                    if gradient_field::same_opacity(&edited, &opened) {
+                        edits.remove(gradient_field::OPACITY_KEY);
+                    }
                 }
             }
             json!({"kind": kind, "fx": fx, "params": params})
