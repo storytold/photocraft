@@ -1050,6 +1050,10 @@ impl PhotocraftMcp {
         if p.index.is_some() {
             return Ok(fail("`index` is only supported in headless mode; bridge previews capture the app window"));
         }
+        // An explicit `"composite"` target is refused too: bridge mode takes no `target` at all.
+        if p.target.is_some() {
+            return Ok(fail("`target` is only supported in headless mode; bridge previews capture the app window"));
+        }
         self.screenshot(&b, Some(max)).await
     }
 
