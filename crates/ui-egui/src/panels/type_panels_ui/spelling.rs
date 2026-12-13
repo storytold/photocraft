@@ -31,6 +31,10 @@ pub struct SpellDialog {
     /// continues it ([`crate::actions::resume`]).
     #[serde(skip)]
     pub resume: Option<u64>,
+    /// Ordinary corrections share one run key, bound to the document they opened on.
+    /// Live Type and paused Actions keep their independent history ownership.
+    #[serde(skip)]
+    history: Option<(DocId, String)>,
 }
 
 /// The engine's misspellings, as the raw JSON items of `edit.checkSpelling`. A single-layer check without a layer
@@ -112,7 +116,14 @@ pub fn open_spelling(app: &mut PhotocraftApp, all_layers: bool) -> Result<Value,
     app.session.execute("edit.checkSpelling", params).map_err(|e| e.to_string())?;
     let raw = list(app, all_layers, layer, &[]);
     let type_edit = crate::type_tool::active_edit(app).zip(app.session.active()).map(|(ed, st)| (st.doc.id, ed.session.clone()));
-    app.ui.type_panels.spell = Some(SpellDialog { all_layers, layer, type_edit, resume });
+    // Revisions advance on corrections and undo, so another run after a changed run gets a new
+    // generation. Reopening a no-op run may reuse its key because it made no history to join.
+    let history = if resume.is_none() && type_edit.is_none() {
+        app.session.active().map(|st| (st.doc.id, format!("spellCheck:{}:{}", st.doc.id.0, st.revision)))
+    } else {
+        None
+    };
+    app.ui.type_panels.spell = Some(SpellDialog { all_layers, layer, type_edit, resume, history });
     let items = to_items(app, &raw);
     // Opening over an open dialog replaces it and leaves the replaced one's Cancel as a result; that Cancel is not
     // the new dialog's, so it is dropped.
@@ -155,6 +166,18 @@ fn report(app: &mut PhotocraftApp, result: Result<Value, String>) {
     }
 }
 
+/// The ordinary dialog owns its coalescing key; another document must not adopt that run.
+fn ordinary_history(app: &PhotocraftApp, params: &mut Value) -> Result<(), String> {
+    let Some((document, key)) = app.ui.type_panels.spell.as_ref().filter(|dialog| dialog.resume.is_none()).and_then(|dialog| dialog.history.as_ref()) else {
+        return Ok(());
+    };
+    if app.session.active().map(|st| st.doc.id) != Some(*document) {
+        return Err(tl!("The active document changed while Check Spelling was open").into());
+    }
+    params["coalesce"] = json!(key);
+    Ok(())
+}
+
 /// Replaces the one listed occurrence.
 fn change(app: &mut PhotocraftApp, item: &SpellingItem, to: &str) {
     let opened_edit = app.ui.type_panels.spell.as_ref().filter(|dialog| dialog.resume.is_none()).and_then(|dialog| dialog.type_edit.as_ref());
@@ -165,6 +188,10 @@ fn change(app: &mut PhotocraftApp, item: &SpellingItem, to: &str) {
     }
     let chars = char_range(&text_of(app, item.object), item.range.clone());
     let mut p = json!({ "action": "change", "layer": item.object, "start": chars.start, "end": chars.end, "word": item.word, "replace": to });
+    if let Err(error) = ordinary_history(app, &mut p) {
+        report(app, Err(error));
+        return;
+    }
     // Check All Layers can correct another layer. The live edit's history restores the whole document.
     let session = opened_edit.and_then(|(_, session)| crate::type_tool::active_edit(app).filter(|ed| &ed.session == session).map(|ed| ed.session.as_str()));
     if let Some(session) = session {
@@ -183,6 +210,10 @@ fn change_all(app: &mut PhotocraftApp, item: &SpellingItem, to: &str, all_layers
     let mut p = json!({ "action": "changeAll", "word": item.word, "replace": to, "allLayers": all_layers });
     if !all_layers {
         p["layer"] = json!(item.object);
+    }
+    if let Err(error) = ordinary_history(app, &mut p) {
+        report(app, Err(error));
+        return;
     }
     let result = crate::actions::spelling_change(app, p);
     report(app, result);
@@ -332,3 +363,7 @@ mod spell_order_ui_tests;
 #[cfg(test)]
 #[path = "../type_spell_keys_tests.rs"]
 mod spell_keys_tests;
+
+#[cfg(test)]
+#[path = "../type_spell_history_tests.rs"]
+mod spell_history_tests;
