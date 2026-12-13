@@ -24,6 +24,7 @@ pub(crate) fn cache_bytes(area: photocraft_geom::Rect, bytes_per_pixel: usize) -
 /// document-wide `budget` (bytes of cache still allowed). Returns `false` when the layer went
 /// without pixels because of the budget.
 fn render_bounded(eng: &mut photocraft_text::TextEngine, t: &mut TextLayer, dpi: f32, format: photocraft_color::PixelFormat, budget: &mut u64) -> bool {
+    t.cache_from_file = Some(false);
     let empty = || photocraft_raster::Surface::new(photocraft_color::PixelFormat { alpha: true, ..format });
     let tile_bytes = cache_bytes(photocraft_geom::Rect::new(0, 0, 1, 1), photocraft_color::PixelFormat { alpha: true, ..format }.bytes_per_pixel());
     if *budget < tile_bytes {
@@ -56,9 +57,20 @@ fn render_bounded(eng: &mut photocraft_text::TextEngine, t: &mut TextLayer, dpi:
 /// - a type layer without pixels (ag-psd, GIMP and other writers leave the image data out and
 ///   let Photoshop re-render on open) is rendered from its model, instead of staying empty
 ///   until it is edited.
-pub(crate) fn prepare(doc: &mut Document, txt2: Option<&photocraft_text::engine_data::Value>) {
+///
+/// Documents with no editable type at any nesting depth return before acquiring
+/// the shared text engine; cached type still requires the preparation above. Stops between
+/// layers when `ctl` is cancelled.
+pub(crate) fn prepare(
+    doc: &mut Document,
+    txt2: Option<&photocraft_text::engine_data::Value>,
+    ctl: &photocraft_raster::Interrupt,
+) -> Result<(), photocraft_raster::Cancelled> {
+    if !doc.walk().iter().any(|(_, _, l)| matches!(l.content, LayerContent::Text(_))) {
+        return Ok(());
+    }
     let mut unlimited = u64::MAX;
-    let _ = prepare_within(doc, txt2, &mut unlimited, &photocraft_raster::Interrupt::NONE);
+    prepare_within(doc, txt2, &mut unlimited, ctl).map(|_| ())
 }
 
 /// [`prepare`] with the pixels it may draw limited to `budget` bytes for the whole document

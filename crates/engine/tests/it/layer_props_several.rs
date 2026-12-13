@@ -2,6 +2,7 @@
 //! Photoshop), and Photoshop's History names for each kind of change.
 
 use photocraft_engine::Session;
+use photocraft_engine::actions_cmds::ActionsExt;
 use serde_json::json;
 
 fn doc() -> (Session, Vec<u64>) {
@@ -25,7 +26,7 @@ fn one_change_reaches_every_listed_layer_in_one_step() {
     let steps = s.active().unwrap().history.entries().len();
     s.execute("layer.setProps", json!({"layers": [ids[0], ids[2]], "opacity": 0.4})).unwrap();
     assert_eq!(s.active().unwrap().history.entries().len(), steps + 1, "one step");
-    assert_eq!(last_step(&s), "Opacity Change");
+    assert_eq!(last_step(&s), "Master Opacity Change");
     assert_eq!((layer(&s, ids[0]).opacity, layer(&s, ids[1]).opacity, layer(&s, ids[2]).opacity), (0.4, 1.0, 0.4));
     s.execute("layer.setProps", json!({"layers": ids, "blend": "Multiply"})).unwrap();
     assert_eq!(last_step(&s), "Blending Change");
@@ -89,7 +90,7 @@ fn a_recorded_change_to_the_selected_layers_replays_on_the_selection_in_another_
     s.execute("actions.record", json!({"name": "Multiply"})).unwrap();
     s.execute("layer.setProps", json!({"layers": [ids[1], ids[2]], "blend": "Multiply"})).unwrap();
     s.execute("actions.stop", json!({})).unwrap();
-    let step = s.actions.list[0].steps[0].1.clone();
+    let step = s.actions().list.actions()[0].steps[0].params.clone();
     assert!(step.get("layers").is_none(), "the step plays on the selection, not on these ids: {step}");
 
     let (spare, a, b) = another_document_with_two_selected(&mut s);
@@ -108,7 +109,7 @@ fn a_recorded_change_to_other_layers_than_the_selection_keeps_their_ids() {
     s.execute("actions.record", json!({"name": "Others"})).unwrap();
     s.execute("layer.setProps", json!({"layers": [ids[0], ids[1]], "opacity": 0.5})).unwrap();
     s.execute("actions.stop", json!({})).unwrap();
-    assert_eq!(s.actions.list[0].steps[0].1["layers"], json!([ids[0], ids[1]]));
+    assert_eq!(s.actions().list.actions()[0].steps[0].params["layers"], json!([ids[0], ids[1]]));
 }
 
 #[test]
