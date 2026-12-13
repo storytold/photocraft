@@ -74,7 +74,7 @@ pub fn decode_source(file_name: &str, bytes: &[u8]) -> Result<Document> {
     }
     // Non-SVG sources must keep the common engine admission path, including its
     // allocation checkpoint, typed memory refusals and preview-only rejection.
-    crate::file_cmds::import(file_name, bytes)
+    crate::file_cmds::import(file_name, bytes).map_err(|e| vector_refusal(file_name, bytes).unwrap_or(e))
 }
 
 /// Reuse the central format decision made by this render operation.
@@ -86,7 +86,26 @@ fn decode_source_classified(file_name: &str, bytes: &[u8], svg: bool) -> Result<
             .map(|imported| imported.document)
             .map_err(|e| other(format!("can't read SVG smart object contents: {e}")));
     }
-    crate::file_cmds::import(file_name, bytes).map_err(|e| other(format!("can't read smart object contents \"{file_name}\": {e}")))
+    crate::file_cmds::import(file_name, bytes).map_err(|e| match vector_refusal(file_name, bytes) {
+        Some(refusal) => refusal,
+        None => other(format!("can't read smart object contents \"{file_name}\": {e}")),
+    })
+}
+
+/// The refusal for AI, PDF and EPS artwork that can't be read as smart-object contents. These have no
+/// PhotoCraft importer: PSD import keeps those bytes only for external editing, and the object's pixels
+/// for display. When such a file can't be read, say so and name the way out, instead of the codec's
+/// `unrecognized image format`, which told a user nothing about their edited `.ai` file (#11529). A file
+/// that reads anyway (a raster mislabeled `.ai`) still reads, as any other extension does. `None` when
+/// the file isn't named or sniffed as such artwork.
+fn vector_refusal(file_name: &str, bytes: &[u8]) -> Option<EngineError> {
+    let vector = photocraft_io::vector_preview::is_native_source(bytes)
+        || matches!(file_name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str(), "ai" | "pdf" | "eps");
+    vector.then(|| {
+        other(format!(
+            "can't read smart object contents \"{file_name}\": PhotoCraft doesn't open AI, PDF or EPS artwork; update the vector with layer.smartObjects.updateVectorSource, or replace the contents with an SVG, PNG, PSD or .pcraft file"
+        ))
+    })
 }
 
 fn base_name(path: &str) -> String {
@@ -121,16 +140,17 @@ fn can_reset_transform(s: &Session) -> std::result::Result<(), String> {
     }
     Ok(())
 }
+/// A file embedded in an opened PSD is embedded, though PSD import keeps its uuid as a `Linked` path.
 fn has_linked(s: &Session) -> std::result::Result<(), String> {
-    match active_smart(s)?.source {
-        SmartSource::Linked { .. } => Ok(()),
-        _ => Err("the smart object is embedded".into()),
-    }
+    let source = &active_smart(s)?.source;
+    let meta = &s.active().ok_or("no document open")?.doc.metadata;
+    if photocraft_io::linked::is_embedded(meta, source) { Err("the smart object is embedded".into()) } else { Ok(()) }
 }
 fn linked_layers(doc: &Document) -> Vec<LayerId> {
+    let embedded = photocraft_io::linked::embedded_uuids(&doc.metadata);
     doc.walk()
         .into_iter()
-        .filter(|(_, _, l)| matches!(&l.content, LayerContent::Smart(sm) if matches!(sm.source, SmartSource::Linked { .. })))
+        .filter(|(_, _, l)| matches!(&l.content, LayerContent::Smart(sm) if matches!(&sm.source, SmartSource::Linked { path } if !embedded.contains(path))))
         .map(|(_, _, l)| l.id)
         .collect()
 }
@@ -232,7 +252,7 @@ use filters::{blending_options, delete_filter, edit_filters, move_filter, set_fi
 pub use placing::detach_psd;
 pub(crate) use placing::{affine_homography, empty_layer_to_smart, set_placement, shift_smart, transform_placement};
 use placing::{convert, reset_transform, shift_layer, via_copy};
-pub use placing::{layer_to_smart, layers_to_smart, placed_box, placement};
+pub use placing::{layer_has_smart_content, layer_to_smart, layers_to_smart, placed_box, placement};
 pub use rendering::WarningRenderSources;
 use rendering::refresh_or_fail;
 pub use rendering::render_with_warnings_using;
@@ -242,6 +262,7 @@ pub use rendering::{PIN_SPACE, PIN_SPACE_OBJECT, is_blur_gallery, with_pin_space
 pub use rendering::{SourceCacheStatistics, source_cache_statistics};
 pub use rendering::{
     apply_smart_filters, object_bounds, purge_stack_cache, refresh, refresh_layer, render, render_below_filter, stack_cache_bytes, stack_image,
+    with_source_context,
 };
 pub(crate) use rendering::{render_with_warnings, source_box};
 pub(crate) use source::authorize_source;
@@ -295,7 +316,14 @@ pub fn specs() -> Vec<CommandSpec> {
             let i = s.active_index().ok_or(EngineError::NoDocument)?;
             Ok(json!({"updated": commit_child(s, i)?}))
         }),
-        spec!("layer.smartObjects.replaceContents", "Replace Contents…", SO, r##"{"layer":id?,"path":str}"##, has_smart, replace_contents),
+        spec!(
+            "layer.smartObjects.replaceContents",
+            "Replace Contents…",
+            SO,
+            r##"{"layer":id?,"path":str} → {layer,instances,warnings} — the new contents fill every instance’s existing frame: its position, rotation and size are kept (as Photoshop’s Replace Contents), so a file of another pixel size doesn’t change the object’s box, a repeated Replace Contents fills that same frame again, and a warp of the contents follows them into their new source space. warnings report an instance whose frame couldn’t be measured (its transform was kept), contents of another shape being stretched to fill the frame, and a smart filter that isn’t applied"##,
+            has_smart,
+            replace_contents
+        ),
         spec!(
             "layer.smartObjects.exportContents",
             "Export Contents…",
@@ -326,7 +354,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.smartObjects.convertToLayers",
             "Convert to Layers",
             SO,
-            r##"{"layer":id?} (contents unpacked at the placement: one layer, or a group named after the smart object; smart filters are discarded)"##,
+            r##"{"layer":id?, "retainFilters":bool?} (contents unpacked at the placement: one layer, or a group named after the smart object; smart filters are discarded unless retainFilters is true, which bakes them into the pixels of contents that are one layer; several layers drop them anyway)"##,
             has_smart,
             unpack::convert_to_layers
         ),
@@ -453,6 +481,8 @@ mod unpack;
 mod convert_opacity_tests;
 #[cfg(test)]
 mod indexed_bitmap_tests;
+#[cfg(test)]
+mod psd_embedded_kind_tests;
 #[cfg(test)]
 mod reset_transform_enabled_tests;
 #[cfg(test)]

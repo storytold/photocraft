@@ -23,7 +23,16 @@ pub(super) fn can_caf(s: &Session) -> std::result::Result<(), String> {
 /// outputs, keeping the new layer out of the group.
 pub(super) fn can_caf_workspace(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
+    // As in Photoshop (#14251): not available in Indexed Color, nor on a hidden layer or one in a hidden group.
+    if d.doc.mode == photocraft_doc::ColorMode::Indexed {
+        return Err("not available in Indexed Color".into());
+    }
     let id = any_pixel_layer_id(s, d.active_layer.ok_or("no active layer")?)?;
+    if let Some(layer) = d.doc.layer(id)
+        && !d.doc.path_of(id).is_some_and(|path| d.doc.shown_at(&path))
+    {
+        return Err(format!("the layer \"{}\" is hidden", layer.name));
+    }
     if d.doc.layer(id).is_some_and(|l| l.locks.all || l.locks.pixels) {
         return Err(CAF_LOCKED_OUTPUT.into());
     }
