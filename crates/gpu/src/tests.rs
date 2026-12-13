@@ -287,9 +287,12 @@ fn convert_tiles_converts_each_distinct_tile_once() {
         let mut seen = Vec::new();
         let converted = convert_tiles(&s, tiles, kind, |groups, bytes| {
             for ((t, cs), bytes) in groups.iter().zip(bytes) {
+                // All coordinates share the same tile. Use the last as the reference because conversion uses the first.
+                let &reference = cs.last().expect("a tile group has at least one coordinate");
+                let expected = convert_tile(&s, Some(t), kind, reference);
                 for &c in cs {
                     assert!(s.tile(c).is_some_and(|own| Arc::ptr_eq(own, t)), "{fmt:?} {c:?}");
-                    assert_eq!(bytes, convert_tile(&s, Some(t), kind, c).as_slice(), "{fmt:?} {c:?}");
+                    assert_eq!(bytes, expected.as_slice(), "{fmt:?} {c:?}");
                     seen.push(c);
                 }
             }
