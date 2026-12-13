@@ -403,6 +403,20 @@ fn composite_layer_plain_with<A: BufferAlloc>(
     alloc: &A,
 ) -> Result<(), A::Error> {
     let rect = backdrop.rect;
+    // An ordinary zero-opacity raster cannot contribute, so native conversion must not
+    // validate its hidden channels. Clipping bases, advanced blending, effects and Fill
+    // retain their source coverage and existing special-blend behavior.
+    if alloc.render_mode().is_some()
+        && layer.opacity == 0.0
+        && layer.blend == BlendMode::Normal
+        && matches!(layer.content, LayerContent::Raster(_))
+        && clipped.is_empty()
+        && layer.advanced.is_default()
+        && layer.frame.is_none()
+        && !effects::has_effects(layer)
+    {
+        return Ok(());
+    }
     // A TSL-off stroke base that is transparent here can still have visible clipped siblings;
     // keep the full clipping path for it instead of the stroke-bounds shortcut. Other bases keep
     // the usual skip (their clipped layers vanish with them).
@@ -560,7 +574,9 @@ fn composite_layer_plain_with<A: BufferAlloc>(
         recycle_mask(mask);
         return Ok(());
     }
-    if !matches!(layer.content, LayerContent::Group(_) | LayerContent::Fill(_) | LayerContent::Adjustment(_))
+    // A projected source must go through the fallible profile-aware surface reader.
+    if alloc.render_mode().is_none()
+        && !matches!(layer.content, LayerContent::Group(_) | LayerContent::Fill(_) | LayerContent::Adjustment(_))
         && let Some(s) = layer.surface()
         && layer.blend == BlendMode::Normal
         && opacity >= 1.0
@@ -583,7 +599,8 @@ fn composite_layer_plain_with<A: BufferAlloc>(
     }
     // The row-at-a-time fast path blends like `blend_into_fill`; Transparency Shapes Layer off
     // with one of the special eight needs `blend_layer_into`'s per-pixel mask split.
-    if clipped.is_empty()
+    if alloc.render_mode().is_none()
+        && clipped.is_empty()
         && (layer.advanced.transparency_shapes || !psblend::fill_is_special(layer.blend))
         && let Some(surf) = pixel_surface(layer)
     {
