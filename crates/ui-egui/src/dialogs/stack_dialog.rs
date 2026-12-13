@@ -40,10 +40,11 @@ fn open_for(app: &mut PhotocraftApp, command: &'static str, title: &str, statist
         let modes = photocraft_doc::StackMode::ALL.iter().map(|m| (m.id().to_string(), Label::from(m.label().to_string()))).collect();
         rows.push(Param::new("mode", tl!("Choose Stack Mode:"), ParamKind::choice(modes, Some("median".into()))));
     }
-    let mut source = Param::files("files", tl!("Source Files")).folder_mode(true).open_files(open_files(app));
-    // The reference's hint for Load Layers (#14006); Statistics keeps none (not measured there).
+    let source = Param::files("files", tl!("Source Files")).folder_mode(true).open_files(open_files(app));
+    // The reference's hint for Load Layers (#14006), a line above the file list: the shared Files row shows no hint of
+    // its own. Statistics keeps none (not measured there).
     if !statistics {
-        source = source.hint(tl!("Choose two or more files to load into an image stack."));
+        rows.push(Param::content_line("hint", tl!("Choose two or more files to load into an image stack.")));
     }
     rows.push(source);
     rows.push(Param::new("align", tl!("Attempt to Automatically Align Source Images"), ParamKind::bool(false)));

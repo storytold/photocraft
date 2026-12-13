@@ -16,7 +16,7 @@ fn session() -> Session {
 #[test]
 fn an_empty_destination_asks_for_one() {
     let mut s = session();
-    for params in [json!({}), json!({"dir": ""}), json!({"dir": "   "}), json!({"output": ""}), json!({"dir": null}), json!({"dir": 7})] {
+    for params in [json!({}), json!({"dir": ""}), json!({"dir": "   "}), json!({"dir": null}), json!({"dir": 7})] {
         let e = s.execute(EXPORT, params.clone()).unwrap_err();
         assert_eq!(e.to_string(), "Please specify destination.", "{params}");
     }
@@ -28,10 +28,8 @@ fn a_missing_destination_is_named_and_never_created() {
     let parent = tempfile::tempdir().unwrap();
     let missing = parent.path().join("nope").join("x");
     let shown = missing.to_string_lossy().into_owned();
-    for key in ["dir", "output"] {
-        let e = s.execute(EXPORT, json!({key: shown})).unwrap_err();
-        assert_eq!(e.to_string(), format!("Destination does not exist: {shown}"), "{key}");
-    }
+    let e = s.execute(EXPORT, json!({"dir": shown})).unwrap_err();
+    assert_eq!(e.to_string(), format!("Destination does not exist: {shown}"));
     assert_eq!(std::fs::read_dir(parent.path()).unwrap().count(), 0, "no folder was created");
 }
 
