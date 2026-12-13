@@ -83,7 +83,7 @@ fn start(app: &mut PhotocraftApp, idx: usize, document: DocId, target: Target, o
         .items
         .iter()
         .zip(&swatch_textures)
-        .map(|(p, texture)| PatternSwatch::new(p.id.clone(), p.display_name()).with_picture(texture.id()))
+        .map(|(p, texture)| PatternSwatch::new(p.id.clone(), crate::pattern_names::pattern_label(p)).with_picture(texture.id()))
         .collect();
     let dialog = PatternFillDialog::new(options.clone(), swatches).canvas(CanvasHost::primary(app, idx).canvas_id());
     let id = app.framework.dialogs.open(dialog);
