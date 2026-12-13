@@ -112,7 +112,7 @@ pub fn read_commands(path: &Path) -> Result<Steps, ActionsError> {
 /// Either way the step limit is checked before the entries are collected or parsed further.
 fn parse_commands(text: &str) -> Result<Steps, CommandsError> {
     let entries: Vec<(String, Value)> = match serde_json::from_str::<Value>(text) {
-        Ok(Value::Array(list)) => {
+        Ok(Value::Array(list)) if !is_one_line_pair(text, &list) => {
             if list.len() > COMMANDS_MAX_STEPS {
                 return Err(CommandsError::TooManySteps { count: list.len() });
             }
@@ -137,6 +137,13 @@ fn parse_commands(text: &str) -> Result<Steps, CommandsError> {
         steps.extend(step);
     }
     Ok(steps)
+}
+
+/// A one-line file that is a single `[id, params]` step: as a whole-file array it would read as the
+/// bare id and a second entry, the params object (#23845). Only that exact shape, a string then an
+/// object, counts; any longer or multi-line array is the list of steps.
+fn is_one_line_pair(text: &str, list: &[Value]) -> bool {
+    matches!(list, [Value::String(_), Value::Object(_)]) && text.lines().filter(|l| !l.trim().is_empty()).count() == 1
 }
 
 /// Engine commands to run in order: `(id, params)`.
@@ -238,6 +245,18 @@ mod tests {
         let mut text = "\n\"layer.new.layer\"\n".repeat(COMMANDS_MAX_STEPS);
         text.push_str("\r\n");
         assert_eq!(parse_commands(&text).unwrap().len(), COMMANDS_MAX_STEPS);
+    }
+
+    /// A file holding one `[id, params]` step is that step, not the bare id plus a params object (#23845).
+    #[test]
+    fn commands_one_line_pair_is_one_step() {
+        let steps = parse_commands("[\"layer.new.layer\", {\"name\": \"x\", \"command\": \"layer.delete\"}]\n").unwrap();
+        assert_eq!(steps, vec![("layer.new.layer".to_string(), json!({"name": "x", "command": "layer.delete"}))]);
+        // The same pair among other lines was already one entry; a pretty-printed array is still the list.
+        let lines = parse_commands("[\"layer.new.layer\", {\"name\": \"x\"}]\n\"layer.delete\"\n").unwrap();
+        assert_eq!(lines.len(), 2);
+        let list = parse_commands("[\n\"layer.new.layer\",\n{\"command\": \"layer.delete\"}\n]").unwrap();
+        assert_eq!(list.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["layer.new.layer", "layer.delete"]);
     }
 
     #[test]
