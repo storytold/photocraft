@@ -68,8 +68,8 @@ pub(crate) mod params {
     use super::{
         PhotocraftApp, alerts, brush_preset_dialog, canvas_input, channel_options_ui, color_picker_ui, color_table_ui, contact_sheet_ui, count_group_name_ui,
         duplicate_layer_ui, equalize_ui, file_forms, fill_script_ui, fill_ui, filter_dialog, history_options_ui, image_processor_ui, layer_from_background_ui,
-        merge_channels_ui, new_group_ui, new_layer_ui, paragraph_text_size, raw_options_ui, rename_layers_ui, smart_filter_dialog, snapshot_dialog,
-        stack_dialog, stroke_ui,
+        lens_batch_sources, lens_batch_ui, merge_channels_ui, new_group_ui, new_layer_ui, paragraph_text_size, raw_options_ui, rename_layers_ui,
+        smart_filter_dialog, snapshot_dialog, stack_dialog, stroke_ui,
     };
     use crate::canvas::document_display::CanvasHost;
 
@@ -199,6 +199,12 @@ pub(crate) mod params {
             cancel: Some(filter_dialog::cancel),
             ..ParamFamily::new(|key| key == crate::view_cmds::dialogs::DATA_SETS, crate::view_cmds::dialogs::data_sets_run)
         },
+        ParamFamily {
+            check: Some(lens_batch_ui::check),
+            footer: Some(lens_batch_sources::action),
+            cancel: Some(filter_dialog::cancel),
+            ..ParamFamily::new(|key| key == lens_batch_ui::COMMAND, filter_dialog::run)
+        },
         // Layer Comps to Files holds OK until its destination is judged, so a refusal leaves the dialog open (#13953);
         // Layers to Files the same (#13969).
         ParamFamily {
@@ -295,6 +301,7 @@ pub(crate) mod params {
                 None => dialog,
             }
         });
+        let dialog = if key == "edit.assignProfile" { filter_dialog::assign_profile_host(app, dialog) } else { dialog };
         // Keep Scale Effects' Preview within this app run, including when the dialog is cancelled (#14994).
         let dialog = if key == crate::filter_dialog::SCALE_EFFECTS {
             let ctx = app.ctx();
@@ -1044,6 +1051,7 @@ pub mod jpeg_options_ui;
 pub mod layer_from_background_ui;
 pub mod layer_picker;
 pub mod layer_style;
+pub(crate) mod lens_batch_sources;
 pub(crate) mod lens_batch_ui;
 pub mod liquify_ui;
 pub mod live_shape_prompt;

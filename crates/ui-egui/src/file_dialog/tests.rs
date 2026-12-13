@@ -1105,9 +1105,12 @@ fn same_folder_quick_export_asks_before_replacing_the_documents_own_file() {
     app.run("prefs.set", json!({"path": "export.quickExportLocation", "value": "sameFolder"})).unwrap();
     app.session.active_mut().unwrap().path = Some(own.clone());
     let ctx = egui::Context::default();
+    let quick_export = "file.export.quickExportAsPng";
+    let label = |app: &PhotocraftApp| menus::row(&menus::menu_rows(app), quick_export).unwrap().label.clone();
     // The assets folder location (#13794) writes `photo-assets/photo.png` without a dialog and
-    // never touches the document's own file.
-    menus::invoke(&mut app, &ctx, "file.export.quickExportAsPng", Value::Null).unwrap();
+    // never touches the document's own file, so its item has no ellipsis (#17123).
+    assert_eq!(label(&app), "Quick Export as PNG");
+    menus::invoke(&mut app, &ctx, quick_export, Value::Null).unwrap();
     app.poll_file_dialog();
     assert_eq!(files.open(), 0, "no dialog");
     assert_eq!(std::fs::read(&own).unwrap(), b"original", "the source is untouched");
@@ -1117,10 +1120,21 @@ fn same_folder_quick_export_asks_before_replacing_the_documents_own_file() {
     // Beside a PSD, too, it writes into the assets folder without a prompt.
     app.session.active_mut().unwrap().path = Some(dir.join("photo.psd").to_string_lossy().into_owned());
     std::fs::write(&asset, b"earlier export").unwrap();
-    menus::invoke(&mut app, &ctx, "file.export.quickExportAsPng", Value::Null).unwrap();
+    assert_eq!(label(&app), "Quick Export as PNG");
+    menus::invoke(&mut app, &ctx, quick_export, Value::Null).unwrap();
     app.poll_file_dialog();
     assert_eq!(files.open(), 0, "no dialog");
     assert!(std::fs::read(&asset).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"), "a repeat replaces it");
+
+    // Ask opens a save dialog, so its item ends in an ellipsis (#17123).
+    let same_folder = menus::facts::key(&app);
+    app.run("prefs.set", json!({"path": "export.quickExportLocation", "value": "ask"})).unwrap();
+    assert_ne!(menus::facts::key(&app), same_folder, "the menu refreshes when the destination preference changes");
+    assert_eq!(label(&app), "Quick Export as PNG…");
+    menus::invoke(&mut app, &ctx, quick_export, Value::Null).unwrap();
+    assert_eq!(files.open(), 1, "Ask opens a dialog even beside a PSD");
+    cancel(&files);
+    app.poll_file_dialog();
     std::fs::remove_dir_all(&dir).ok();
 }
 

@@ -826,8 +826,9 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
             } else if let Some(st) = app.session.active_mut()
                 && st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::LayerMask
             {
-                // A mask the engine targeted (Remove Background) is the channel target too; the sync
-                // below would target it again from there (#22233).
+                // A mask the engine targeted (Remove Background, an adjustment layer's mask before a
+                // click on its icon) is the channel target too; the sync below would target it again
+                // from there (#22233, #18822).
                 st.channel_view.target = photocraft_engine::channel_cmds::ChannelTarget::Composite;
             }
             app.sync_mask_targets();
