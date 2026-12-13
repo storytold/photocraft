@@ -776,6 +776,38 @@ fn data_sets_as_files_extension_changes_only_the_case() {
 }
 
 #[test]
+fn data_sets_as_files_unix_compatibility_writes_spaces_as_hyphens() {
+    let (mut s, _, _) = psd_export_session();
+    let plain = tmp("psd-compat-off");
+    let off = s.execute("file.export.dataSetsAsFiles", json!({"dir": plain, "naming": "{number} {name}", "dataSets": ["Data Set 2"]})).unwrap();
+    let off_name = off["files"][0].as_str().unwrap().rsplit('/').next().unwrap().to_owned();
+    assert!(off_name.contains(' '), "{off_name}");
+    // Unix turns every space of the file name into a hyphen, in the name written too (#13763);
+    // Windows and Mac OS change nothing.
+    let dir = tmp("psd-compat-unix");
+    let params =
+        json!({"dir": dir, "naming": "{number} {name}", "dataSets": ["Data Set 2"], "compatibility": {"windows": true, "macintosh": true, "unix": true}});
+    let on = s.execute("file.export.dataSetsAsFiles", params).unwrap();
+    let on_name = on["files"][0].as_str().unwrap().rsplit('/').next().unwrap().to_owned();
+    assert!(!on_name.contains(' ') && on_name != off_name && on_name.replace('-', " ") == off_name, "{on_name} vs {off_name}");
+    assert!(std::path::Path::new(on["files"][0].as_str().unwrap()).is_file());
+    let others = tmp("psd-compat-others");
+    let kept = s
+        .execute(
+            "file.export.dataSetsAsFiles",
+            json!({"dir": others, "naming": "{number} {name}", "dataSets": ["Data Set 2"], "compatibility": {"windows": true, "macintosh": true}}),
+        )
+        .unwrap();
+    assert!(kept["files"][0].as_str().unwrap().ends_with(&off_name));
+    // A wrong shape is an error, and writes nothing.
+    let bad = tmp("psd-compat-bad");
+    for compatibility in [json!(true), json!({"unix": "yes"}), json!({"linux": true})] {
+        assert!(s.execute("file.export.dataSetsAsFiles", json!({"dir": bad, "compatibility": compatibility})).is_err(), "{compatibility}");
+    }
+    assert_eq!(std::fs::read_dir(&bad).unwrap().count(), 0);
+}
+
+#[test]
 fn data_sets_as_files_keeps_other_formats_for_scripts() {
     let (mut s, _, _) = psd_export_session();
     let dir = tmp("psd-png");
