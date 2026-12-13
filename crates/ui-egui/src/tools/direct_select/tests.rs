@@ -498,3 +498,22 @@ fn the_convert_point_tool_edits_selected_saved_paths_without_changing_the_work_p
     assert!(app.session.undo());
     assert_eq!(saved(&app), before_saved);
 }
+
+#[test]
+fn pen_with_command_drag_on_a_visible_handle_keeps_drawing() {
+    for mode in [VectorMode::Path, VectorMode::Shape] {
+        for (index, side, from) in [(1, 2, [130.0, 80.0]), (1, 1, [70.0, 80.0]), (0, 2, [50.0, 30.0])] {
+            let mut app = app(Tool::Pen);
+            app.ui.tool_options.vector_mode = mode;
+            drag(&mut app, [30.0, 30.0], [50.0, 30.0], Modifiers::NONE);
+            drag(&mut app, [100.0, 80.0], [130.0, 80.0], Modifiers::NONE);
+            let to = [from[0], from[1] + 25.0];
+            drag(&mut app, from, to, Modifiers::COMMAND);
+            click(&mut app, [160.0, 150.0], Modifiers::NONE);
+            let knots = app.ui.pen.as_ref().expect("still drawing").triples();
+            assert_eq!(knots.len(), 3, "{mode:?} from {from:?}");
+            assert_eq!(knots[index][side], to);
+            assert_eq!(knots[2][0], [160.0, 150.0]);
+        }
+    }
+}
