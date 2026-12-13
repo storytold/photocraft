@@ -29,7 +29,7 @@ use crate::{ByteSource, FormatError, PcraftWriter, Result, SaveOptions, SaveStat
 type RecoveryKeyId = (String, String);
 type RecoveryGenerationCounter = Mutex<u64>;
 type RecoveryKeyGeneration = Arc<RecoveryGenerationCounter>;
-type WeakRecoveryKeyGeneration = Weak<RecoveryKeyGeneration>;
+type WeakRecoveryKeyGeneration = Weak<RecoveryGenerationCounter>;
 type RecoveryKeyRegistry = Mutex<HashMap<RecoveryKeyId, WeakRecoveryKeyGeneration>>;
 
 /// Sidecar describing an autosave.
