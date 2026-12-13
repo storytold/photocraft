@@ -91,6 +91,12 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
     let (tol, contiguous, aa) = (f(p, "tolerance", 32.0), b(p, "contiguous", true), b(p, "antiAlias", true));
     let opacity = opacity(p, "paint.bucket")?;
     let mode = fill_mode(p, "paint.bucket", true)?;
+    if mode == FillMode::Clear
+        && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
+        && s.active().is_some_and(|d| d.doc.mode == ColorMode::Indexed)
+    {
+        return Err(EngineError::Other("Paint Bucket Clear is unavailable in Indexed Color. Convert the image to RGB Color to clear pixels.".into()));
+    }
     let all = b(p, "sampleAllLayers", false) && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels;
     // Before the region, the target and the document copy: a Bitmap click changes nothing.
     if s.active().is_some_and(|d| d.doc.mode == photocraft_color::ColorMode::Bitmap) {
@@ -99,16 +105,33 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
     // Fill source: foreground colour (default) or a pattern (the Paint Bucket "Fill" dropdown).
     let source = p.get("contents").or_else(|| p.get("source")).and_then(Value::as_str).unwrap_or("foreground");
     // An Indexed Color fill writes one colour-table entry over the whole region, so it never adds
-    // a colour outside the table, and Anti-alias has no effect (#17746). Patterns and opacity
-    // below 100 % (#17747) keep today's fill. A blend mode or a partly selected pixel mixes the
-    // entry with what is there, so those pixels snap back into the table afterwards.
+    // a colour outside the table, and Anti-alias has no effect (#17746). Patterns keep their
+    // existing path. The unmeasured fractional interval between 49 and 50 percent does too
+    // (#17747); whole-percent Indexed fills use Threshold, except for Dissolve's canvas map.
     let indexed = s
         .active()
-        .filter(|_| source != "pattern" && opacity >= 1.0)
+        .filter(|_| source != "pattern" && (opacity <= 0.49 || opacity >= 0.5))
         .and_then(|d| indexed_fill_color(&d.doc, p, c).map(|entry| (entry, d.doc.color_table.clone())));
     let (c, aa, table) = match indexed {
         Some((entry, table)) => (entry, false, table),
         None => (c, aa, None),
+    };
+    let dissolve = table.is_some() && mode == FillMode::Blend(photocraft_color::BlendMode::Dissolve);
+    let strength = opacity;
+    let (opacity, mode) = if table.is_some() {
+        (if dissolve || opacity >= 0.5 { 1.0 } else { 0.0 }, FillMode::Blend(photocraft_color::BlendMode::Normal))
+    } else {
+        (opacity, mode)
+    };
+    // Reuse the fixed Gradient/Edit Fill map without changing generic bucket compositing.
+    // A skipped texel has zero source alpha; selection coverage and palette snapping retain
+    // their existing order, and the region still produces one edit at subthreshold opacity.
+    let foreground = |x, y| {
+        let mut color = c;
+        if dissolve && !photocraft_color::dissolve_paints(x, y, strength) {
+            color[3] = 0.0;
+        }
+        color
     };
     // Other visible layers can define the region, but the fill still writes only to the target.
     let region = if all {
@@ -203,10 +226,10 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
                     bucket_fill_inks(surf, area, (x, y), tol, contiguous, aa, opacity, sel.as_ref(), lock, src, None, mode)
                 }
             } else if let Some(region) = &region {
-                bucket_fill_region_inks(surf, region, opacity, sel.as_ref(), lock, |_, _| c, inks, mode);
+                bucket_fill_region_inks(surf, region, opacity, sel.as_ref(), lock, foreground, inks, mode);
                 true
             } else {
-                bucket_fill_inks(surf, area, (x, y), tol, contiguous, aa, opacity, sel.as_ref(), lock, |_, _| c, inks, mode)
+                bucket_fill_inks(surf, area, (x, y), tol, contiguous, aa, opacity, sel.as_ref(), lock, foreground, inks, mode)
             };
             if let (Some(t), Some(pre)) = (&table, &pre) {
                 crate::brush_cmds::keep_in_color_table(t, pre, surf, area);
@@ -572,6 +595,10 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "paint_bucket_indexed_threshold_tests.rs"]
+mod paint_bucket_indexed_threshold_tests;
 
 #[cfg(test)]
 #[path = "gradient_32bit_modes_tests.rs"]
