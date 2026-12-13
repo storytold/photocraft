@@ -58,7 +58,8 @@ fn opening_a_skill_with_the_keyboard_moves_focus_and_announces_its_title_once() 
     use craft::ui::runtime::frame::take_output;
     use egui::accesskit::Role;
     use egui::{Key, vec2};
-    use egui_kittest::{Harness, kittest::Queryable};
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT, Queryable};
 
     let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
