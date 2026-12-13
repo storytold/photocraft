@@ -392,8 +392,41 @@ fn point_of(d: &Descriptor, key: &str) -> Option<[f64; 2]> {
     Some([num(p.get("Hrzn"))?, num(p.get("Vrtc"))?])
 }
 
-/// Live shape from `vogk` (version 1 + versioned descriptor). Only a single, valid,
-/// untransformed origination maps to a [`LiveShape`].
+/// Whether the origination's `Trnf` (the move or scale applied since the shape was drawn) left it
+/// axis-aligned: the reference application writes the box as it is now, beside that record. A
+/// rotation, skew or mirror leaves no axis-aligned box. `uniform` also asks for an even scale.
+fn axis_aligned(o: &Descriptor, uniform: bool) -> bool {
+    let Some(t) = get_desc(o, "Trnf") else { return true };
+    let g = |k: &str, dv: f64| num(t.get(k)).unwrap_or(dv);
+    let (xx, xy, yx, yy) = (g("xx", 1.0), g("xy", 0.0), g("yx", 0.0), g("yy", 1.0));
+    let even = !uniform || (xx - yy).abs() <= 1e-9 * xx.abs().max(1.0);
+    xy.abs() < 1e-9 && yx.abs() < 1e-9 && xx > 0.0 && yy > 0.0 && even
+}
+
+/// Whether the origination has no `Trnf` other than the identity.
+fn untransformed(o: &Descriptor) -> bool {
+    let Some(t) = get_desc(o, "Trnf") else { return true };
+    let g = |k: &str, dv: f64| num(t.get(k)).unwrap_or(dv);
+    [("xx", 1.0), ("xy", 0.0), ("yx", 0.0), ("yy", 1.0), ("tx", 0.0), ("ty", 0.0)].iter().all(|(k, v)| (g(k, *v) - v).abs() < 1e-9)
+}
+
+/// The box's corners (`keyOriginBoxCorners`), when written, lie on the box.
+fn corners_on_box(o: &Descriptor, rect: [f64; 4]) -> bool {
+    let Some(c) = get_desc(o, "keyOriginBoxCorners") else { return true };
+    let [x, y, w, h] = rect;
+    let want = [("rectangleCornerA", [x, y]), ("rectangleCornerB", [x + w, y]), ("rectangleCornerC", [x + w, y + h]), ("rectangleCornerD", [x, y + h])];
+    want.iter().all(|(k, p)| point_of(c, k).is_some_and(|q| (q[0] - p[0]).abs() < 1e-3 && (q[1] - p[1]).abs() < 1e-3))
+}
+
+/// The box of a rectangle or ellipse origination, when it is still the shape's axis-aligned box.
+fn live_box(o: &Descriptor, uniform: bool) -> Option<[f64; 4]> {
+    let rect = rect_of(o)?;
+    (axis_aligned(o, uniform) && corners_on_box(o, rect)).then_some(rect)
+}
+
+/// Live shape from `vogk` (version 1 + versioned descriptor). Only a single, valid origination
+/// maps to a [`LiveShape`]: a rectangle or ellipse moved or scaled along its axes, a line
+/// untransformed.
 pub fn live_from_vogk(data: &[u8]) -> Option<LiveShape> {
     let d = parse_prefix_versioned(data.get(4..)?)?;
     let Some(Value::List(list)) = d.get("keyDescriptorList") else { return None };
@@ -401,26 +434,21 @@ pub fn live_from_vogk(data: &[u8]) -> Option<LiveShape> {
     if bool_of(o, "keyShapeInvalidated") {
         return None;
     }
-    if let Some(t) = get_desc(o, "Trnf") {
-        let g = |k: &str, dv: f64| num(t.get(k)).unwrap_or(dv);
-        let ident = [("xx", 1.0), ("xy", 0.0), ("yx", 0.0), ("yy", 1.0), ("tx", 0.0), ("ty", 0.0)].iter().all(|(k, v)| (g(k, *v) - v).abs() < 1e-9);
-        if !ident {
-            return None;
-        }
-    }
     let ty = match o.get("keyOriginType") {
         Some(Value::Integer(i)) => *i,
         _ => return None,
     };
     match ty {
-        1 => Some(LiveShape::Rect { rect: rect_of(o)?, radii: [0.0; 4] }),
+        1 => Some(LiveShape::Rect { rect: live_box(o, false)?, radii: [0.0; 4] }),
         2 => {
             let r = get_desc(o, "keyOriginRRectRadii")?;
             let g = |k: &str| num(r.get(k)).unwrap_or(0.0);
-            Some(LiveShape::Rect { rect: rect_of(o)?, radii: [g("topLeft"), g("topRight"), g("bottomRight"), g("bottomLeft")] })
+            let radii = [g("topLeft"), g("topRight"), g("bottomRight"), g("bottomLeft")];
+            // A round corner scaled unevenly is no longer circular, which a radius cannot hold.
+            Some(LiveShape::Rect { rect: live_box(o, radii.iter().any(|r| *r != 0.0))?, radii })
         }
-        5 => Some(LiveShape::Ellipse { rect: rect_of(o)? }),
-        4 => {
+        5 => Some(LiveShape::Ellipse { rect: live_box(o, false)? }),
+        4 if untransformed(o) => {
             let from = point_of(o, "keyOriginLineStart")?;
             let to = point_of(o, "keyOriginLineEnd")?;
             let weight = num(o.get("keyOriginLineWeight")).unwrap_or(1.0);

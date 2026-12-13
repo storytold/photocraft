@@ -195,6 +195,7 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
             }),
             warp: s.warp.clone(),
             stack_mode: s.stack_mode,
+            interpolation: s.interpolation,
             perspective: s.perspective,
         },
     };
@@ -278,11 +279,16 @@ pub(crate) fn doc_m(d: &Document, sink: &mut dyn Sink) -> Result<DocM> {
             psd_global_blocks: d.metadata.psd_global_blocks.iter().map(|(s, k, b)| (hex(s), hex(k), sink.blob(b))).collect(),
         },
         global_light: d.global_light,
-        paths: d.paths.iter().map(|p| NamedPathM { name: p.name.clone(), path: p.path.clone(), psd_raw: opt_blob(&p.psd_raw, sink) }).collect(),
+        paths: d
+            .paths
+            .iter()
+            .map(|p| NamedPathM { name: p.name.clone(), path: p.path.clone(), psd_raw: opt_blob(&p.psd_raw, sink), symmetry: p.symmetry.clone() })
+            .collect(),
         work_path: d.work_path.clone(),
         clipping_path: d.clipping_path.clone(),
         quick_mask: d.quick_mask.as_ref().map(|c| channel_m(c, sink, false)),
         quick_mask_unselected: d.quick_mask_unselected,
+        mask_overlay: d.mask_overlay,
         patterns: d
             .patterns
             .iter()
@@ -554,6 +560,7 @@ impl Loader<'_> {
                 filter_mask,
                 warp,
                 stack_mode,
+                interpolation,
                 perspective,
             } => LayerContent::Smart(SmartObject {
                 contents_id: self.contents_id(*contents_id, source),
@@ -586,6 +593,7 @@ impl Loader<'_> {
                 },
                 warp: warp.clone().filter(|w| w.mesh.as_ref().is_none_or(|m| m.is_valid())),
                 stack_mode: *stack_mode,
+                interpolation: *interpolation,
                 perspective: perspective.filter(|p| p.iter().all(|v| v.is_finite())),
             }),
         };
@@ -685,7 +693,7 @@ impl Loader<'_> {
         }
         let mut paths = Vec::with_capacity(m.paths.len());
         for p in &m.paths {
-            paths.push(NamedPath { name: p.name.clone(), path: p.path.clone(), psd_raw: self.opt_blob(&p.psd_raw)? });
+            paths.push(NamedPath { name: p.name.clone(), path: p.path.clone(), psd_raw: self.opt_blob(&p.psd_raw)?, symmetry: p.symmetry.clone() });
         }
         let mut patterns = Vec::with_capacity(m.patterns.len());
         for p in &m.patterns {
@@ -751,6 +759,8 @@ impl Loader<'_> {
             clipping_path: m.clipping_path.clone(),
             quick_mask,
             quick_mask_unselected: m.quick_mask_unselected,
+            // An opacity outside 0..1 is damage: the session's value applies instead.
+            mask_overlay: m.mask_overlay.filter(|o| (0.0..=1.0).contains(&o.opacity)),
             patterns,
             color_table: m.color_table.clone(),
             color_indices: None,

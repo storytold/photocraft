@@ -11,7 +11,7 @@ fn app(tool: Tool, mode: u8) -> Box<PhotocraftApp> {
     app.run("file.new", json!({"width": 120, "height": 80})).unwrap();
     app.ui.extras.snap = false;
     app.ui.tool = tool;
-    app.ui.selection_mode = mode;
+    app.ui.set_selection_mode(mode);
     app
 }
 
@@ -31,7 +31,7 @@ fn intersecting_without_a_selection_picks_the_row_or_column() {
         let state = app.session.active().unwrap();
         assert_eq!(state.doc.selection.as_ref().unwrap().content_bounds(), line);
         assert_eq!(state.history.undo_label(), Some(label));
-        assert_eq!(app.ui.selection_mode, 3, "the options bar stays in Intersect mode");
+        assert_eq!(app.ui.selection_mode(), 3, "the options bar stays in Intersect mode");
     }
 }
 

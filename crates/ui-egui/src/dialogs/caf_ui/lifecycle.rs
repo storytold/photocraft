@@ -6,7 +6,7 @@ use craft::imaging::ui::fill::{FillCommand, FillEvent, FillLimits, FillOpen, Fil
 use craft::ui::dialog::{DialogId, dialog_id};
 use craft::ui::runtime::env::Label;
 use photocraft_engine::edit_menu_cmds::{MAX_CAF_EDITS, MAX_CAF_POINTS};
-use photocraft_engine::jobs::{JobEvent, JobId, JobOutcome};
+use photocraft_engine::jobs::{JobEvent, JobOutcome};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
@@ -169,11 +169,6 @@ fn remember(app: &mut PhotocraftApp, settings: Value) {
     app.session.prefs.edit(|p| p.dialogs.insert(photocraft_engine::atn_cmds::CAF_WORKSPACE_PREFS.into(), settings));
 }
 
-/// The background job a command's reply says is still running.
-fn pending_job(reply: &Value) -> Option<JobId> {
-    (reply.get("pending") == Some(&Value::Bool(true))).then(|| reply.get("job").and_then(Value::as_u64).map(JobId)).flatten()
-}
-
 /// A background fill ended: its settings are remembered only when it was applied, not when it failed or was
 /// cancelled (#14254).
 pub(crate) fn on_job_event(app: &mut PhotocraftApp, e: &JobEvent) {
@@ -191,7 +186,7 @@ pub(super) fn apply(app: &mut PhotocraftApp, command: &FillCommand) -> Result<()
     match app.run(CMD, plan_params(command, layer)) {
         Ok(reply) => {
             if let Some(settings) = recorded(command) {
-                match pending_job(&reply) {
+                match crate::jobs_ui::pending_job(&reply) {
                     // A background fill can still fail or be cancelled: its settings wait for the job's end.
                     Some(job) => app.jobs.caf_settings.push((job, settings)),
                     None => remember(app, settings),

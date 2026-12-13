@@ -23,6 +23,7 @@ use crate::PhotocraftApp;
 use crate::state::{FreeTransform, MadeLayer, SessionWarp, Tool};
 
 mod begin;
+mod clip;
 pub(crate) use begin::video_layer_to_convert;
 #[cfg(test)]
 pub(crate) use begin::{SMART_FILTERS_ONE, SMART_FILTERS_PREF, SMART_FILTERS_SEVERAL};
@@ -32,36 +33,38 @@ mod options_bar;
 mod preview;
 mod warp;
 
-pub(crate) use begin::begin_content_aware;
 pub(crate) use begin::moving_layers;
 #[cfg(test)]
 pub(crate) use begin::moving_texel;
 pub(crate) use begin::show_held_notice;
 pub use begin::{
-    WARP_ONE_LAYER, begin, begin_copy, begin_from_frame, begin_placed, begin_selection, begin_warp, enter_warp, leave_warp, warps_active_layer, warps_type,
+    WARP_ONE_LAYER, begin, begin_copy, begin_from_frame, begin_placed, begin_selection, begin_symmetry, begin_warp, enter_warp, leave_warp, warps_active_layer,
+    warps_type,
 };
+pub(crate) use begin::{begin_content_aware, begin_from_controls};
+use clip::ClipSource;
 pub(crate) use commit::{SAVE_FOR_WEB, committing};
 pub use commit::{apply_click, auto_commit, cancel, commit, end_if_left, follow_edits, intercept, is_enabled, on_job_event};
 #[cfg(test)]
 pub(crate) use draw::styled_composite;
 pub use draw::{SessionShown, show_in_canvas};
 pub(crate) use draw::{moves_selection, selection_map};
-pub(crate) use options_bar::bar_key;
+pub(crate) use options_bar::{bar_key, bar_layout_key};
 pub use options_bar::{options_bar, reset_warp};
-pub(crate) use preview::read_surface;
 pub(crate) use preview::solo_layer;
 use preview::{Above, composite_image, show_only};
 #[cfg(test)]
 use preview::{covering, preview_image};
+pub(crate) use preview::{poll_preview, read_surface};
 pub use warp::{edit_session_warp, picked_inner_anchor, split};
 
 /// Opens a prepared box once its job has landed (see [`Preparing`]).
-type FinishPrepared = Box<dyn FnOnce(&mut PhotocraftApp, begin::Prepared) -> Result<(), String>>;
+type FinishPrepared = Box<dyn FnOnce(&mut PhotocraftApp, preview::Prepared) -> Result<(), String>>;
 
 /// A large layer's box being prepared as a job (`begin::on_prepared` opens it when it lands).
 pub(crate) struct Preparing {
     job: JobId,
-    out: Arc<std::sync::Mutex<Option<begin::Prepared>>>,
+    out: Arc<std::sync::Mutex<Option<preview::Prepared>>>,
     finish: FinishPrepared,
     /// The document and layer the box is for.
     layer: (DocId, LayerId),
@@ -119,10 +122,11 @@ pub struct OpenPreview {
     pub doc: Arc<Document>,
     pub textures: PreviewTextures,
     pub opacity: f32,
+    preparation: preview::Preparation,
     /// The layers stacked over the moving one, drawn over its pixels ([`Above`]).
     above: Option<Above>,
-    /// A layer with a style: its pixels composited with the style as the box has them now,
-    /// drawn instead of the bare pixels (#3653).
+    /// A layer with a style (#3653) or in a clipping group (#6700): its pixels composited with the
+    /// style, or with the group, as the box has them now, drawn instead of the bare pixels.
     styled: Option<StyledPreview>,
     /// The armed split tool of the Warp phase, one-shot (#12498). Hover, placing and the quick split are the
     /// warp grid's.
@@ -150,9 +154,20 @@ pub struct OpenPreview {
     other_texels: Option<OtherTexels>,
     /// A box over several layers (#6501): their composite, which `textures` holds.
     several: Option<Several>,
+    /// The moving layer's clipping group (#6700), composited through `styled`.
+    clip: Option<clip::ClipPreview>,
+}
+
+/// Whether the open box can draw its moving pixels and the document underneath them.
+pub fn preview_ready(app: &PhotocraftApp) -> bool {
+    app.transform_preview.as_ref().is_some_and(OpenPreview::ready)
 }
 
 impl OpenPreview {
+    pub(crate) fn ready(&self) -> bool {
+        matches!(self.preparation, preview::Preparation::Ready)
+    }
+
     /// A preview of `doc` with `textures` as the moving pixels, with nothing else shown or running.
     fn new(session: u64, doc: Arc<Document>, textures: PreviewTextures, tool: Tool) -> Self {
         Self {
@@ -160,6 +175,7 @@ impl OpenPreview {
             doc,
             textures,
             opacity: 1.0,
+            preparation: preview::Preparation::Ready,
             above: None,
             styled: None,
             split: None,
@@ -172,6 +188,7 @@ impl OpenPreview {
             content_aware: None,
             other_texels: None,
             several: None,
+            clip: None,
         }
     }
 }
@@ -224,9 +241,13 @@ impl Several {
 
     /// Composite the moving layers over their frame and their styles' reach.
     fn render(&mut self, serials: &mut craft::ui::primitives::Serials) -> PreviewTextures {
+        PreviewTextures::new(serials, self.name.clone(), self.pixels())
+    }
+
+    fn pixels(&mut self) -> PreviewPixels {
         self.rect = self.frame.inflate(style_reach(&self.moving, &self.ids));
         let (image, uv) = composite_image(&self.moving, self.rect, self.max_side);
-        PreviewTextures::new(serials, self.name.clone(), PreviewPixels::new(image, uv))
+        PreviewPixels::new(image, uv)
     }
 }
 
@@ -304,11 +325,34 @@ pub(crate) fn default_interpolation(app: &PhotocraftApp) -> Interpolation {
 /// The mode an `edit.transform.*` / `edit.freeTransform` menu id starts.
 pub fn mode_for_command(id: &str) -> TransformMode {
     match id {
+        "edit.transform.scale" => TransformMode::Scale,
         "edit.transform.rotate" => TransformMode::Rotate,
         "edit.transform.skew" => TransformMode::Skew,
         "edit.transform.distort" => TransformMode::Distort,
         "edit.transform.perspective" => TransformMode::Perspective,
         _ => TransformMode::Free,
+    }
+}
+
+/// Sets the mode on an open box, or adds it to the job's box-opening callback.
+pub(crate) fn apply_menu_mode(app: &mut PhotocraftApp, ctx: &egui::Context, mode: TransformMode) {
+    let apply = move |app: &mut PhotocraftApp, ctx: &egui::Context| {
+        if let Some(transform) = app.ui.transform.as_mut() {
+            let now = ctx.input(|input| input.time);
+            let _ = transform.session.apply(craft::draw::ui::transform::TransformEdit::Mode(mode), now);
+        }
+    };
+    if app.ui.transform.is_some() {
+        apply(app, ctx);
+    } else if let Some(preparing) = app.transform_preparing.take() {
+        let ctx = ctx.clone();
+        let open = preparing.finish;
+        let finish = Box::new(move |app: &mut PhotocraftApp, prepared| {
+            open(app, prepared)?;
+            apply(app, &ctx);
+            Ok(())
+        });
+        app.transform_preparing = Some(Preparing { finish, ..preparing });
     }
 }
 
@@ -381,3 +425,9 @@ mod tests;
 
 #[cfg(test)]
 mod reference_point_pref_tests;
+
+#[cfg(test)]
+mod smart_object_bar_tests;
+
+#[cfg(test)]
+mod bar_mode_key_tests;

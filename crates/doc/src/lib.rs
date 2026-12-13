@@ -49,7 +49,8 @@ pub use slices::{Slice, SliceKind, SliceOrigin, Slices};
 pub use text_styles::TextStyles;
 pub use variables::{DataSet, DataValue, PixelAlign, PixelMethod, VarKind, VariableDef, Variables};
 pub use vector::{
-    ClippingPath, FillRule, Knot, LineCap, LineJoin, LiveShape, NamedPath, Path, PathOp, ShapeLayer, ShapeStroke, StrokeAlign, Subpath, VectorMask,
+    ClippingPath, FillRule, Knot, LineCap, LineJoin, LiveShape, NamedPath, Path, PathOp, PathSymmetry, ShapeLayer, ShapeStroke, StrokeAlign, Subpath,
+    VectorMask,
 };
 pub use video::{Timeline, VideoData, VideoSource, VideoTrack, layer_tracks};
 
@@ -552,6 +553,15 @@ impl TextLayer {
         }
         runs.into_iter().map(|(len, style)| text::ParagraphRun { len, style }).collect()
     }
+    /// The factor between the layer's own points and the size, leading and steps the Type
+    /// controls show: the length of the transform's vertical axis, as the reference application
+    /// reads a layer scaled 100% wide and 65% high at 65% of its size (#5858). Rotation leaves it
+    /// at 1; a degenerate transform reads 1.
+    pub fn shown_scale(&self) -> f32 {
+        let [_, _, c, d, _, _] = self.transform.m;
+        let k = c.hypot(d) as f32;
+        if k.is_finite() && k > 1e-3 { k } else { 1.0 }
+    }
     /// Copies the first run's family, size and colour into the summary fields.
     pub fn sync_summary(&mut self) {
         if let Some(r) = self.runs.first() {
@@ -631,6 +641,9 @@ pub struct SmartObject {
     /// Layer › Smart Objects › Stack Mode: when set, the source's top-level layers are combined
     /// per pixel with this statistic instead of composited.
     pub stack_mode: Option<StackMode>,
+    /// Explicit resampling choice for the placement. An imported PSD has no saved sampler,
+    /// so its original filter cache can be reused until a sampler is chosen.
+    pub interpolation: Option<photocraft_geom::Interpolation>,
     /// Distort / Perspective (or an imported placement whose corners aren't a parallelogram): the
     /// full projective map from source pixels to document pixels, row-major 3×3. It overrides
     /// `transform`, which then holds its affine approximation at the source origin.
@@ -652,8 +665,14 @@ impl SmartObject {
             filter_mask: None,
             warp: None,
             stack_mode: None,
+            interpolation: None,
             perspective: None,
         }
+    }
+
+    /// Resampling used to render the placement, including imported PSDs with no known sampler.
+    pub fn sampling(&self) -> photocraft_geom::Interpolation {
+        self.interpolation.unwrap_or_default()
     }
 
     /// Where the placed source lands (transform, perspective and warp), as JSON: the placement a
@@ -975,6 +994,22 @@ impl AlphaChannel {
     }
 }
 
+/// Layer Mask Display Options: the colour and opacity of the layer mask rubylith. One setting per
+/// document, shared by all its layer masks; a PSD keeps it in its global layer mask info.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+pub struct MaskOverlay {
+    pub color: Color,
+    /// 0..1.
+    pub opacity: f32,
+}
+
+impl Default for MaskOverlay {
+    /// Red at 50 %, as for a new alpha channel.
+    fn default() -> Self {
+        Self { color: AlphaChannel::DEFAULT_COLOR, opacity: 0.5 }
+    }
+}
+
 /// A raw PSD global tagged block: (signature, key, data).
 pub type PsdGlobalBlock = ([u8; 4], [u8; 4], Arc<Vec<u8>>);
 
@@ -1031,6 +1066,10 @@ pub struct Document {
     /// Quick Mask was entered with no selection, so an untouched white mask (Color Indicates
     /// Masked Areas) leaves no selection rather than Select All.
     pub quick_mask_unselected: bool,
+    /// Layer Mask Display Options as the file had them, or as the session last gave them before a
+    /// save; `None`: a file without them, which opens with the value last confirmed. The session
+    /// keeps the live value outside history (`DocState::mask_overlay`).
+    pub mask_overlay: Option<MaskOverlay>,
     /// Patterns stored with the document (PSD `Patt`/`Pat2`/`Pat3`): those its layers use, plus
     /// any imported with it.
     pub patterns: Vec<Pattern>,
@@ -1126,6 +1165,7 @@ impl Document {
             clipping_path: None,
             quick_mask: None,
             quick_mask_unselected: false,
+            mask_overlay: None,
             patterns: Vec::new(),
             color_table: None,
             color_indices: None,

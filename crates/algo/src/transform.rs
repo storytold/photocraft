@@ -8,9 +8,9 @@
 //! so shrinking a layer doesn't alias.
 
 use photocraft_color::PixelFormat;
+pub use photocraft_geom::Interpolation as Interp;
 use photocraft_geom::Rect;
 use photocraft_raster::{Interrupt, Surface};
-use serde::{Deserialize, Serialize};
 
 use crate::resample::{Resample, resize_surface};
 
@@ -134,26 +134,6 @@ impl Homography {
     }
 }
 
-/// Resampling used by transforms (Photoshop's interpolation menu).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub enum Interp {
-    Nearest,
-    Bilinear,
-    #[default]
-    Bicubic,
-}
-
-impl Interp {
-    pub fn parse(s: &str) -> Self {
-        match s {
-            "nearest" | "nearestNeighbor" => Interp::Nearest,
-            "bilinear" => Interp::Bilinear,
-            _ => Interp::Bicubic,
-        }
-    }
-}
-
 /// Photoshop's Bicubic: the Keys cubic at a = −0.75 (Catmull-Rom is −0.5), the weights of the
 /// four source pixels around a sample `t` (0..1) past the second. Measured on Photoshop 27.11's
 /// Free Transform: a 200 % step edge matches within 0.5 levels; Catmull-Rom was 6 off.
@@ -169,6 +149,33 @@ pub(crate) fn bicubic(t: f64) -> [f64; 4] {
 /// the warped quad are transparent.
 pub fn warp_surface(src: &Surface, src_rect: Rect, h: &Homography, interp: Interp) -> Result<Surface, photocraft_raster::AllocationError> {
     warp(src, src_rect, h, interp, None, &Interrupt::NONE, false, None)
+}
+
+/// [`warp_surface`] for content whose canvas is `canvas` (a smart object's source): a bicubic
+/// downscale's pre-reduction repeats the canvas edge instead of fading into transparency, so an
+/// opaque edge stays opaque where the placed edge falls on a pixel boundary (#16932).
+pub fn warp_surface_in_canvas(
+    src: &Surface,
+    src_rect: Rect,
+    h: &Homography,
+    interp: Interp,
+    canvas: Rect,
+) -> Result<Surface, photocraft_raster::AllocationError> {
+    warp(src, src_rect, h, interp, None, &Interrupt::NONE, false, Some(canvas))
+}
+
+/// [`warp_surface_in_canvas`] reporting progress per destination tile; `Ok(None)` once `ctl` is
+/// cancelled.
+pub fn warp_surface_in_canvas_with(
+    src: &Surface,
+    src_rect: Rect,
+    h: &Homography,
+    interp: Interp,
+    canvas: Rect,
+    ctl: &Interrupt,
+) -> Result<Option<Surface>, photocraft_raster::AllocationError> {
+    let out = warp(src, src_rect, h, interp, None, ctl, false, Some(canvas))?;
+    Ok((!ctl.cancelled()).then_some(out))
 }
 
 /// [`warp_surface`] reporting progress per destination tile; `Ok(None)` once `ctl` is cancelled.

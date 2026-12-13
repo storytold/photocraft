@@ -11,7 +11,7 @@ use photocraft_color::{BlendMode, Color, ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{
     Adjustment, ClippingPath, Effect, Fill, GlobalLight, Guides, LabelColor, LiveShape, Locks, Path, ShapeStroke, SmartFilter, VectorMask, text,
 };
-use photocraft_geom::{Affine, Size};
+use photocraft_geom::{Affine, Interpolation, Size};
 use serde::{Deserialize, Serialize};
 
 pub use craft_pcraft_format::{FORMAT_VERSION, Hash, TileRef};
@@ -54,6 +54,10 @@ pub struct DocM {
     /// Quick Mask was entered with no selection.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quick_mask_unselected: bool,
+    /// Layer Mask Display Options the document holds (absent in older files and in documents that
+    /// leave them to the session).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask_overlay: Option<photocraft_doc::MaskOverlay>,
     /// Patterns stored with the document.
     #[serde(default)]
     pub patterns: Vec<PatternM>,
@@ -152,6 +156,9 @@ pub struct NamedPathM {
     pub path: Path,
     #[serde(default)]
     pub psd_raw: Option<Hash>,
+    /// A painting symmetry path's type and whether it is the active symmetry; absent for a plain path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symmetry: Option<photocraft_doc::PathSymmetry>,
 }
 
 /// [`photocraft_doc::ColorIndices`]: the layer (by id) and its pixels' indices. Saved only while
@@ -341,6 +348,8 @@ pub enum ContentM {
         warp: Option<photocraft_geom::warp::Warp>,
         #[serde(default)]
         stack_mode: Option<photocraft_doc::StackMode>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        interpolation: Option<Interpolation>,
         /// Distort / Perspective placement (row-major 3×3); absent for affine placements.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         perspective: Option<[f64; 9]>,

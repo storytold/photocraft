@@ -260,6 +260,23 @@ fn batch_override_open_and_unrepresented_open_settings_round_trip() {
     assert!(super::steps_doc::open_to("file.openAs", &json!({"path":"/recorded.png","as":"png"})).is_none());
 }
 
+#[test]
+fn cs6_open_with_the_event_class_and_a_localised_name_imports_as_open() {
+    // #17196: Photoshop CS6 gives the Open descriptor the event's class and a localised name.
+    let mut cs6 = desc("Opn ").with("null", path_value("C:\\in\\photo.psd"));
+    cs6.name = UnicodeString::new_nul("開く");
+    let mut other = cs6.clone();
+    other.class_id = Id::new("Plc ");
+    let file = one_action(vec![item("Opn ", "Open", Some(cs6.clone())), item("Opn ", "Open", Some(other))]);
+    let imp = import(&atn::write(&file).unwrap()).unwrap();
+    assert_eq!(imp.actions[0].steps[0], ActionStep::new("file.openAs", json!({"path": "C:\\in\\photo.psd"})));
+    // Any other class still keeps the step.
+    assert_eq!(imp.actions[0].steps[1].command, PHOTOSHOP_STEP);
+    let (out, skipped) = export("S", &[&imp.actions[0]], &[], false).unwrap();
+    assert!(skipped.is_empty());
+    assert_eq!(import(&out).unwrap().actions[0].steps, imp.actions[0].steps);
+}
+
 /// Unsupported modes and misplaced fields must not lose data through a partial conversion.
 #[test]
 fn batch_unknown_components_wrong_start_placement_and_unsupported_modes_stay_whole() {
@@ -1150,6 +1167,10 @@ fn every_mapped_command_exports_and_imports_back() {
                     // The imported step retains the original descriptor alongside its playable path.
                     back.as_object_mut().unwrap().remove(super::steps_path::SOURCE).unwrap();
                 }
+                if matches!(*id, super::steps_artboard_section::NEW | super::steps_artboard_section::FROM_LAYERS) {
+                    let source = back.as_object_mut().unwrap().remove(super::steps_artboard_section::SOURCE);
+                    assert_eq!(source, Some(json!(photocraft_paint::tile::b64_encode(&descriptor.to_bytes()))), "{id}: recorded descriptor");
+                }
                 if *id == "edit.perspectiveWarp" {
                     back.as_object_mut().unwrap().remove("__atnPerspectiveWarp");
                 }
@@ -2011,14 +2032,16 @@ fn remaining_events_import_in_their_photoshop_shapes() {
     assert_eq!(path_text(&D::Text(UnicodeString::new("x"))), None);
     assert_eq!(path_text(&path_value("")), None);
 
-    // Apply Image by layer name runs on a document; a missing name is a clear error.
+    // Apply Image by layer name runs on a document; a missing name is one step that changes
+    // nothing (#14506).
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
     s.execute("layer.new.layer", json!({"name": "High-Frequency"})).unwrap();
     s.execute("layer.new.layer", json!({"name": "Top"})).unwrap();
     s.execute("image.applyImage", steps[8].params.clone()).unwrap();
-    let e = s.execute("image.applyImage", json!({"source": {"layer": "Nope"}})).unwrap_err().to_string();
-    assert!(e.contains("Nope"), "{e}");
+    let steps = s.active().unwrap().history.past_len();
+    s.execute("image.applyImage", json!({"source": {"layer": "Nope"}})).unwrap();
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
 }
 
 fn channel_ord(value: &str) -> D {
@@ -6452,12 +6475,15 @@ fn gradient_fill_steps_export_and_import_back() {
     let item = export_item("layer.newFillLayer.gradient", &p, "S").unwrap();
     let Mapped::Steps(steps) = (event_for(&item.event).unwrap().from)(item.descriptor.as_ref().unwrap()) else { panic!("did not import") };
     assert_eq!(steps[0].1["stops"], json!([[0.0, "#00ff00"], [1.0, "#ffffff"]]));
-    // What the event cannot hold is refused: a Set without its transparency, toolbox colours,
-    // dragged handles, a path, a midpoint off a whole percent.
+    // What the event cannot hold is refused: a Set without its transparency or its midpoints
+    // (both keep the layer's own; #20004), toolbox colours, dragged handles, a path, a midpoint
+    // off a whole percent.
     for (id, p) in [
-        ("gradient.fill.set", json!({"stops": [[0, "#ff0000"], [1, "#0000ff"]]})),
-        ("gradient.fill.set", json!({"stops": [[0, "foreground"], [1, "#0000ff"]], "transparency": [[0, 100], [1, 100]]})),
-        ("gradient.fill.set", json!({"from": [0, 0], "stops": [[0, "#ff0000"], [1, "#0000ff"]], "transparency": [[0, 100], [1, 100]]})),
+        ("gradient.fill.set", json!({"stops": [[0, "#ff0000"], [1, "#0000ff"]], "midpoints": [0.5]})),
+        ("gradient.fill.set", json!({"stops": [[0, "#ff0000"], [1, "#0000ff"]], "transparency": [[0, 100], [1, 100]]})),
+        ("gradient.fill.set", json!({"stops": [[0, "#ff0000"], [1, "#0000ff"]], "transparency": [[0, 100], [1, 100]], "midpoints": null})),
+        ("gradient.fill.set", json!({"stops": [[0, "foreground"], [1, "#0000ff"]], "transparency": [[0, 100], [1, 100]], "midpoints": [0.5]})),
+        ("gradient.fill.set", json!({"from": [0, 0], "stops": [[0, "#ff0000"], [1, "#0000ff"]], "transparency": [[0, 100], [1, 100]], "midpoints": [0.5]})),
         ("gradient.fill.set", json!({"stops": [[0, "#ff0000"], [1, "#0000ff"]], "transparency": [[0, 100], [1, 100]], "midpoints": [0.333]})),
         ("layer.newFillLayer.gradient", json!({"from": "#ff0000", "to": "#0000ff", "path": "work"})),
         ("layer.newFillLayer.gradient", json!({"from": "#ff0000"})),
