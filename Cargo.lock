@@ -6945,6 +6945,7 @@ dependencies = [
  "craft-ui-macros",
  "craft-xml",
  "dirs",
+ "encoding_rs",
  "exr",
  "flate2",
  "photocraft-algo",
