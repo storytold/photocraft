@@ -467,6 +467,8 @@ pub struct PhotocraftApp {
     /// The document area showing the active document's canvas last frame (not the tabs, the
     /// start screen or an opening file's card): files dropped here are placed as layers.
     pub(crate) drop_canvas_rect: Option<egui::Rect>,
+    /// Fallback-layer floating document canvases shown in the main viewport last frame, in back-to-front order.
+    pub(crate) drop_floating_canvases: Vec<crate::canvas::document_windows::FloatingDropCanvas>,
     /// Where a floating document window's title bar dropped docks its document, in the main window's points, as of
     /// the last frame: the document tab strip, or a band of its height at the top of the document area (#16415).
     pub(crate) dock_drop_rect: Option<egui::Rect>,
