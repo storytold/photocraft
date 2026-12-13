@@ -2285,7 +2285,7 @@ fn point_text_with_equal_boxes_keeps_its_stored_transform() {
                 .with("Btom", D::UnitFloat { unit: *b"#Pnt", value: 356.01 }),
         )
     };
-    let mut tysh = crate::psd::parse_tysh(&crate::psd::build_tysh(&source, 72.0, None)).unwrap();
+    let mut tysh = crate::psd::parse_tysh(&crate::psd::build_tysh(&source, 72.0, None).unwrap()).unwrap();
     tysh.transform = stored;
     tysh.text.items.retain(|(key, _)| !key.is("bounds") && !key.is("boundingBox"));
     tysh.text.items.push((Id::new("bounds"), rect("bounds")));

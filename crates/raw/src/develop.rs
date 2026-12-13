@@ -418,7 +418,7 @@ fn develop_with(s: &Sensor, opts: &DevelopOptions, allow_fused: bool, strip_rows
     let mut rgb: Vec<f32> = Vec::new();
     // The encoded frame, when the fused path made it.
     let mut fused_out: Option<Vec<u16>> = None;
-    let mut pattern: Option<String>;
+    let pattern: Option<String>;
     match &s.cfa {
         Some(cfa) => {
             // One normalized, balanced, clipped CFA row (image row `iy` of the crop).
@@ -652,11 +652,9 @@ fn develop_with(s: &Sensor, opts: &DevelopOptions, allow_fused: bool, strip_rows
         }
     }
 
-    let (mut rgb, w, h) = if warp { warp_linear(s, rgb, w, h, c, crop) } else { (rgb, w, h) };
+    let (mut rgb, w, h) = warp_linear(s, warp, rgb, w, h, c, crop);
     let band = par::band_rows(w);
-    if c != crop {
-        pattern = s.cfa.as_ref().map(|cfa| pattern_name(cfa, bayer, crop.x, crop.y));
-    }
+    let pattern = crop_pattern(s, bayer, c, crop, pattern);
 
     let out = match fused_out {
         Some(out) => out,
@@ -758,7 +756,18 @@ fn plan(s: &Sensor, bayer: bool, shape: Shape, opts: &DevelopOptions, warnings: 
 /// Applies the sensor's `WarpRectilinear` opcodes, in order, to `rgb`: the demosaiced, balanced
 /// camera-space frame (`w × h`) of `region`, which is the active area (the opcodes' image) or, when
 /// that does not hold the crop, the crop itself. Returns the `crop` part of the warped frame.
-fn warp_linear(s: &Sensor, mut rgb: Vec<f32>, w: usize, h: usize, region: crate::sensor::Rect, crop: crate::sensor::Rect) -> (Vec<f32>, usize, usize) {
+fn warp_linear(
+    s: &Sensor,
+    warp: bool,
+    mut rgb: Vec<f32>,
+    w: usize,
+    h: usize,
+    region: crate::sensor::Rect,
+    crop: crate::sensor::Rect,
+) -> (Vec<f32>, usize, usize) {
+    if !warp {
+        return (rgb, w, h);
+    }
     for warp in s.warps.iter().take(crate::opcodes::MAX_WARPS) {
         if let Some(warped) = warp.apply(&rgb, w, h) {
             rgb = warped;
@@ -773,6 +782,15 @@ fn warp_linear(s: &Sensor, mut rgb: Vec<f32>, w: usize, h: usize, region: crate:
         out.extend_from_slice(&row[dx * 3..(dx + crop.width) * 3]);
     }
     (out, crop.width, crop.height)
+}
+
+/// The pattern of the frame `develop` returns: `pattern` as read from the developed region `c`, or,
+/// when a warp developed the active area and the crop was taken after it, the one seen from `crop`.
+fn crop_pattern(s: &Sensor, bayer: bool, c: crate::sensor::Rect, crop: crate::sensor::Rect, pattern: Option<String>) -> Option<String> {
+    if c == crop {
+        return pattern;
+    }
+    s.cfa.as_ref().map(|cfa| pattern_name(cfa, bayer, crop.x, crop.y))
 }
 
 /// The CFA pattern seen from data coordinates (`x`, `y`), as [`RawInfo::cfa`] names it.

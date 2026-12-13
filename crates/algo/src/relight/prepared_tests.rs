@@ -62,7 +62,7 @@ fn compare(a: &Surface, b: &Surface, area: Rect, tolerance: f32) -> f32 {
 }
 
 fn reference(s: &Surface, p: &FilterParams, area: Rect, bounds: Rect, selection: Option<&Surface>, extent: Option<Rect>) -> Surface {
-    crate::apply_tiled_with_impl(s, p, area, bounds, selection, crate::auto_tile(p, bounds), extent, &Interrupt::NONE, false).unwrap()
+    crate::apply_tiled_with_impl(s, p, area, bounds, selection, crate::auto_tile(p, bounds), extent, &Interrupt::NONE, crate::ApplyQuality::Reference).unwrap()
 }
 
 #[test]
@@ -194,7 +194,7 @@ fn one_pixel_axis_and_large_softness_keep_canvas_edge_semantics() {
         // The very wide case deliberately falls back; the narrow/tall case streams.
         let s = fixture(PixelFormat::RGBA8, area, false);
         let p = params(100.0);
-        let fast = crate::apply_tiled_with_impl(&s, &p, area, area, None, 704, Some(area), &Interrupt::NONE, true).unwrap();
+        let fast = crate::apply_tiled_with_impl(&s, &p, area, area, None, 704, Some(area), &Interrupt::NONE, crate::ApplyQuality::Exact).unwrap();
         let old = reference(&s, &p, area, area, None, Some(area));
         compare(&fast, &old, area, 1.0 / 255.0 + 1e-7);
     }
