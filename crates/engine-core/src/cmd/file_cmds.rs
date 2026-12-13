@@ -40,9 +40,9 @@ pub use batch_run::{BatchInput, OutputClaims, encode_batch_error_log, encode_dro
 pub(crate) use batch_run::{ERROR_LOG_CONFLICT, batch_action, batch_inputs, batch_keeps_step, batch_save_point, process_files};
 #[cfg(test)]
 pub(crate) use batch_run::{MAX_SUBFOLDER_DEPTH, list_files_tree};
+pub(crate) use batch_run::{PausedOpenedBatch, check_batch_depth};
 #[cfg(not(target_arch = "wasm32"))]
 pub use batch_run::{list_images_tree_filtered, validate_flat_outputs};
-pub(crate) use batch_run::{PausedOpenedBatch, check_batch_depth};
 pub(crate) use export::bare_format;
 pub use export::{LayerExportReport, SkippedExportLayer, bake_cube, export_layers_report_with, export_layers_with, layers_to_files_needs_more_layers};
 use export::{color_lookup_tables, layers_to_files, push_unique};
