@@ -75,9 +75,20 @@ pub(crate) fn build_maps_prepared(
                 bevel_paint[i] = if strokes_inside(&strokes) { BevelPaint::Inner } else { BevelPaint::Both };
                 match band {
                     Some(band) => {
-                        // The shape keeps its own (anti-aliased) edge; the stroke adds what lies outside it.
-                        let outline = Map { w, h, v: shape.v.iter().zip(&band.v).map(|(a, s)| if *a > INSIDE_EPS { *a } else { a.max(*s) }).collect() };
-                        let mut maps = bevel_maps(&outline, &Bevel { style: BevelStyle::InnerBevel, ..(*b).clone() }, light, tex, patterns).0;
+                        // Strokes wholly outside (and not a vector outline's): Photoshop embosses outward from
+                        // the shape's own edge across the stroke band, shading the stroke's colour before its
+                        // anti-aliased coverage composites — an Outer Bevel of the shape alone, masked to the
+                        // band, painted inside the outside-stroke composite (#24006). Center and Inside strokes
+                        // keep the combined-outline path below.
+                        let outside_only = strokes_outside_only(&strokes)
+                            && (!matches!(layer.content, photocraft_doc::LayerContent::Shape(_)) || crate::effect_outline(layer).is_some());
+                        let mut maps = if outside_only {
+                            bevel_maps(&shape, &Bevel { style: BevelStyle::OuterBevel, ..(*b).clone() }, light, tex, patterns).0
+                        } else {
+                            // The shape keeps its own (anti-aliased) edge; the stroke adds what lies outside it.
+                            let outline = Map { w, h, v: shape.v.iter().zip(&band.v).map(|(a, s)| if *a > INSIDE_EPS { *a } else { a.max(*s) }).collect() };
+                            bevel_maps(&outline, &Bevel { style: BevelStyle::InnerBevel, ..(*b).clone() }, light, tex, patterns).0
+                        };
                         for m in &mut maps {
                             for (v, s) in m.v.iter_mut().zip(&band.v) {
                                 *v *= s;
@@ -223,6 +234,16 @@ fn stroke_band(shape: &Map, st: &photocraft_doc::StrokeFx) -> Map {
 /// the layer, as an Inner Bevel does.
 fn strokes_inside(strokes: &[&photocraft_doc::StrokeFx]) -> bool {
     !strokes.is_empty() && strokes.iter().all(|st| stroke_widths(st).1 <= 0.0)
+}
+
+/// `true` if there are strokes and every one lies wholly outside the layer: Stroke Emboss then
+/// shades outward from the shape's edge across the stroke band (#24006).
+fn strokes_outside_only(strokes: &[&photocraft_doc::StrokeFx]) -> bool {
+    !strokes.is_empty()
+        && strokes.iter().all(|st| {
+            let (inside_w, outside_w) = stroke_widths(st);
+            inside_w <= 0.0 && outside_w > 0.0
+        })
 }
 
 /// `true` if an enabled effect painted inside the layer (with its content) blends in a mode
@@ -691,10 +712,24 @@ impl<'a> EffectPass<'a> {
 
     /// Bevel and emboss effects whose paint is `kind`. Inner ones paint into the layer relative
     /// to its `shape`; the others paint the maps as they are.
+    /// Whether Stroke Emboss shades inside the outside-stroke composite instead of over the finished
+    /// layer: strokes wholly outside a non-vector-outline shape (#24006). The maps are then an
+    /// Outer Bevel of the shape masked to the stroke band (see `build_maps_prepared`).
+    fn stroke_emboss_outside(&self) -> bool {
+        if self.vector_outline() {
+            return false;
+        }
+        let strokes: Vec<&photocraft_doc::StrokeFx> = self.items.iter().filter_map(|e| if let Effect::Stroke(st) = e { Some(st) } else { None }).collect();
+        strokes_outside_only(&strokes)
+    }
+
     fn paint_bevel(&self, target: &mut Buffer, kind: BevelPaint, shape: Option<&Map>) {
         for (i, e) in self.rev() {
             if let Effect::BevelEmboss(b) = e
                 && self.maps.bevel_paint[i] == kind
+                // Outside-only Stroke Emboss already shaded the stroke's colour in the outside-stroke
+                // composite; painting it again over the finished layer would emboss inward (#24006).
+                && !(kind == BevelPaint::Both && b.style == BevelStyle::StrokeEmboss && self.stroke_emboss_outside())
             {
                 let map = |k: usize| match shape {
                     Some(shape) => relative_to_shape(self.fx(i, k), shape),
@@ -748,6 +783,19 @@ impl<'a> EffectPass<'a> {
             match &burst {
                 Some((g, t)) => paint_burst(&mut blended, &ones, g, t, paint_blend, 1.0),
                 None => paint_fx(&mut blended, &ones, &st.paint, self.stroke_frame(st), self.anchor, self.big, paint_blend, 1.0, self.patterns),
+            }
+            // Outside-only Stroke Emboss shades the stroke's colour here, at full coverage, before
+            // its anti-aliased share composites over the backdrop — shading the finished edge pixels
+            // instead leaves the bright seam at the shape's edge (#24006).
+            if self.stroke_emboss_outside() {
+                for (i, e) in self.rev() {
+                    if let Effect::BevelEmboss(b) = e
+                        && b.style == BevelStyle::StrokeEmboss
+                    {
+                        paint_color(&mut blended, &self.fx(i, 0), rgb(&b.highlight_color), b.highlight.blend, b.highlight.opacity);
+                        paint_color(&mut blended, &self.fx(i, 1), rgb(&b.shadow_color), b.shadow.blend, b.shadow.opacity);
+                    }
+                }
             }
             for ((a, b), s) in acc.px.iter_mut().zip(&blended.px).zip(&share) {
                 if *s > 0.0 {
