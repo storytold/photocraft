@@ -61,20 +61,20 @@ fn has_line(lines: &[SnapLine], axis: Axis, position: f64) -> bool {
     lines.iter().any(|line| line.along == axis && line.position == position)
 }
 
-fn assert_preview(app: &mut PhotocraftApp, [x0, y0]: [f64; 2], [x1, y1]: [f64; 2]) {
-    fn paints_outline(shape: &Shape, expected: &[Pos2; 4]) -> bool {
-        match shape {
-            Shape::Path(path) => {
-                path.closed
-                    && path.points.len() == expected.len()
-                    && path.points.iter().zip(expected).all(|(actual, expected)| actual.distance(*expected) < 0.01)
-            }
-            Shape::Vec(shapes) => shapes.iter().any(|shape| paints_outline(shape, expected)),
-            Shape::PaintChunk(chunk) => chunk.iter().any(|shape| paints_outline(&shape.shape, expected)),
-            _ => false,
+fn paints_outline(shape: &Shape, expected: &[Pos2; 4]) -> bool {
+    match shape {
+        Shape::Path(path) => {
+            path.closed
+                && path.points.len() == expected.len()
+                && path.points.iter().zip(expected).all(|(actual, expected)| actual.distance(*expected) < 0.01)
         }
+        Shape::Vec(shapes) => shapes.iter().any(|shape| paints_outline(shape, expected)),
+        Shape::PaintChunk(chunk) => chunk.iter().any(|shape| paints_outline(&shape.shape, expected)),
+        _ => false,
     }
+}
 
+fn assert_preview(app: &mut PhotocraftApp, [x0, y0]: [f64; 2], [x1, y1]: [f64; 2]) {
     app.canvas_tools.frames.as_mut().unwrap().record_paint();
     testing::frame(app);
     let mut paint = app.canvas_tools.frames.as_mut().unwrap().take_paint().unwrap();
@@ -134,6 +134,8 @@ fn paragraph_box_in_a_new_document_window_snaps_to_its_guides() {
     app.ui.panels.context_task_bar = false;
     guide(&mut app, "vertical", 150.25);
     guide(&mut app, "horizontal", 144.75);
+    guide(&mut app, "vertical", 214.0);
+    guide(&mut app, "horizontal", 174.0);
     // Run the whole app so the main canvas can apply View > 200% before New Window takes over the document.
     let mut h = Harness::builder()
         .with_size(egui::vec2(1440.0, 900.0))
@@ -163,6 +165,10 @@ fn paragraph_box_in_a_new_document_window_snaps_to_its_guides() {
     assert_eq!(view.zoom, 1.0);
     // The main area no longer draws this document while the extra window shows it.
     assert_eq!(h.state().ui.views[0].zoom, 2.0, "the primary view keeps its camera");
+    let draws_box = |output: &egui::FullOutput, start: Pos2, end: Pos2| {
+        let corners = [start, Pos2::new(end.x, start.y), end, Pos2::new(start.x, end.y)];
+        output.shapes.iter().any(|shape| paints_outline(&shape.shape, &corners))
+    };
     let anchor = Point::new(100.0, 80.0);
     let (start, end) = (view.to_screen(anchor), view.to_screen(Point::new(145.0, 140.0)));
     assert!(view.rect.contains(start) && view.rect.contains(end));
@@ -182,6 +188,7 @@ fn paragraph_box_in_a_new_document_window_snaps_to_its_guides() {
     assert!(ToolHost::in_gesture(&h.ctx, host.canvas_id()), "the secondary canvas still owns the drag");
     assert_eq!(h.state().canvas_tools.type_tool.press, Some(press), "moving preserves the original press");
     assert!(h.state().ui.text_edit.is_none(), "the box only creates a layer at release");
+    assert!(draws_box(h.output(), start, view.to_screen(Point::new(150.25, 144.75))), "the preview follows the guides in the receiving window");
 
     h.event(Event::PointerButton { pos: end, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
     h.run_steps(2);
@@ -192,6 +199,31 @@ fn paragraph_box_in_a_new_document_window_snaps_to_its_guides() {
     for (actual, expected) in [(x, 100.0), (y, 80.0), (x + width, 150.25), (y + height, 144.75)] {
         assert!((actual - expected).abs() < 0.01, "{actual} should match {expected}");
     }
+
+    commit(h.state_mut());
+    h.run_steps(2);
+    let view = ToolHost::shown_space(&h.ctx, host.canvas_id()).expect("the secondary canvas was shown").view;
+    assert_eq!(view.zoom, 1.0);
+    let start = view.to_screen(Point::new(210.0, 170.0));
+    let end = view.to_screen(Point::new(213.0, 173.0));
+    assert!(view.rect.contains(start) && view.rect.contains(end));
+    h.event(Event::PointerMoved(start));
+    h.run_steps(2);
+    h.event(Event::PointerButton { pos: start, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    assert!(ToolHost::in_gesture(&h.ctx, host.canvas_id()));
+    h.event(Event::PointerMoved(end));
+    h.run_steps(1);
+    assert!(ToolHost::in_gesture(&h.ctx, host.canvas_id()));
+    // Three points on each axis stays below the threshold even though the diagonal exceeds four.
+    for corner in [Point::new(213.0, 173.0), Point::new(214.0, 173.0), Point::new(213.0, 174.0), Point::new(214.0, 174.0)] {
+        assert!(!draws_box(h.output(), start, view.to_screen(corner)), "a small drag has no raw or snapped outline");
+    }
+    h.event(Event::PointerButton { pos: end, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    let point = text(h.state());
+    assert_eq!(point.shape, TextShape::Point);
+    assert_eq!([point.transform.m[4], point.transform.m[5]], [210.0, 170.0], "a click keeps its press point");
 }
 
 #[test]
