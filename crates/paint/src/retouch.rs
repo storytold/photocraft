@@ -163,6 +163,12 @@ pub fn stroke_coverage_within(stroke: &Stroke, max_pixels: u64) -> Option<(Rect,
     coverage_with_renderer(stroke, max_pixels, crate::StrokeRenderer::new(&stroke.brush, None, 1.0))
 }
 
+/// Bounded stroke coverage with a clock that runs only while the brush is held still.
+pub fn stationary_airbrush_coverage_within(stroke: &Stroke, max_pixels: u64) -> Option<(Rect, Vec<f32>)> {
+    let renderer = crate::StrokeRenderer::new(&stroke.brush, None, 1.0).with_stationary_airbrush();
+    coverage_with_renderer(stroke, max_pixels, renderer)
+}
+
 /// History Brush's coverage with the same extent admission as [`stroke_coverage_within`].
 /// Live strokes use [`crate::StrokeRenderer::for_history_brush`] for the identical dab policy.
 pub fn history_brush_coverage_within(stroke: &Stroke, max_pixels: u64) -> Option<(Rect, Vec<f32>)> {
