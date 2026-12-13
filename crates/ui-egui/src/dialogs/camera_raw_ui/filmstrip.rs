@@ -242,9 +242,7 @@ pub(super) fn take_item(app: &mut PhotocraftApp, index: usize, settings: CameraR
     // A raw no edit reached yet starts from its sidecar: the crop that comes with it stays the raw's, as Open and
     // Done read the raw's kept settings from now on and no longer load the sidecar.
     let (original, crop, initial_auto, from_sidecar) = match &held.kept {
-        Some((_, original)) => {
-            (original.clone(), held.raw.crop, held.raw.initial_auto.clone(), held.raw.original_from_sidecar)
-        }
+        Some((_, original)) => (original.clone(), held.raw.crop, held.raw.initial_auto.clone(), held.raw.original_from_sidecar),
         None => {
             let mut raw = held.raw.clone();
             let original = first_settings(app, &mut raw).1.unwrap_or_default();
