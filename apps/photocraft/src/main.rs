@@ -285,6 +285,24 @@ fn claim_single_instance(
                     Break(())
                 }
                 single_instance::Launch::Primary(primary) => Continue(Some(primary)),
+                single_instance::Launch::Unconfirmed(reason) => {
+                    log::warn!("file-open handoff unconfirmed: {reason}");
+                    let message = photocraft_ui_egui::i18n::t(
+                        "PhotoCraft could not confirm that the running window received the files. Check its tabs before opening them again.",
+                    );
+                    use std::io::Write as _;
+                    let _ = writeln!(std::io::stderr(), "{message}");
+                    #[cfg(any(windows, target_os = "linux"))]
+                    if startup_report::needs_dialog(control) {
+                        let _ = rfd::MessageDialog::new()
+                            .set_title("PhotoCraft")
+                            .set_description(message)
+                            .set_level(rfd::MessageLevel::Warning)
+                            .set_buttons(rfd::MessageButtons::Ok)
+                            .show();
+                    }
+                    std::process::exit(1);
+                }
                 single_instance::Launch::Standalone(reason) => {
                     log::warn!("starting a separate PhotoCraft: {reason}");
                     Continue(None)
@@ -711,6 +729,7 @@ fn main() -> eframe::Result {
                 craft::host::Wake::new(move || ctx.request_repaint())
             };
             let settings = settings.and_then(|thread| thread.join().ok()).unwrap_or_else(services::settings_store);
+            let interface = settings.0.get().prefs.interface.clone();
             let mut services = services::native(automation, wake, settings);
             services.preset_store = presets;
             #[cfg(target_os = "linux")]
@@ -733,7 +752,7 @@ fn main() -> eframe::Result {
             let session = Session::new();
             // Before the first pass: the one install of the craft runtime must see every pass from
             // the first (R71); the app then runs on that context.
-            PhotocraftApp::setup_window(&cc.egui_ctx, Default::default(), decision, services::config_dir().as_deref());
+            PhotocraftApp::setup_window_with_preferences(&cc.egui_ctx, Default::default(), decision, services::config_dir().as_deref(), &interface);
             let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), session, services);
             app.open_suite(&cc.egui_ctx);
             app.min_frame_ms = uncapped.then_some(1000.0 / 240.0);
@@ -884,6 +903,7 @@ fn main() -> eframe::Result {
             let mut pen = tablet::start(cc, &app.stylus.feed, wintab);
             app.services.tablet_poll = Some(Box::new(move |ctx, raw_input| pen.raw_input_hook(ctx, raw_input)));
             app.services.right_button_down = tablet::right_button_service();
+            app.services.pen_barrel = tablet::pen_barrel_service(&app.stylus.feed);
             app.services.pen_end = tablet::pen_end_service();
             // Paths on the command line (Linux/Windows file associations, `photocraft a.psd`).
             app.open_paths(&files);

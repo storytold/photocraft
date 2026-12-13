@@ -42,7 +42,9 @@ pub use brush::{
 pub use curve::ResponseCurve;
 pub use mip_cache::{mip_cache_bytes, purge_mip_cache};
 pub use mixer::MixerSettings;
-pub use render::{BrushContext, StrokeRenderer, UnionLive, block_square, grid_center, grid_square, render_stroke, render_stroke_clipped};
+pub use render::{
+    BrushContext, StrokeRenderer, UnionLive, block_square, grid_center, grid_square, render_brush_clear_stroke_clipped, render_stroke, render_stroke_clipped,
+};
 pub use tile::{GrayTile, StoredTile};
 
 /// One input sample. Missing stylus data paints at full pressure unless Brush Pose supplies it.
@@ -183,6 +185,8 @@ pub struct Dab {
     /// The pen pressure at this dab (0..1, 1 for an input without pen data), for effects whose
     /// own setting follows it, like Color Replacement's Tolerance control (#17786).
     pub pressure: f32,
+    /// Laid by the airbrush's clock rather than by spacing ([`dynamics::StepInput::timed`]).
+    pub timed: bool,
 }
 
 impl Dab {
@@ -205,13 +209,17 @@ impl Dab {
             wet: 1.0,
             mix: 1.0,
             pressure: 1.0,
+            timed: false,
         }
     }
 }
 
 /// All primary dabs of a stroke (smoothing, pose, spacing, build-up and dynamics applied).
 pub fn dabs(stroke: &Stroke) -> Vec<Dab> {
-    let mut g = dynamics::DabGenerator::new(&stroke.brush, 1.0);
+    dabs_with(stroke, dynamics::DabGenerator::new(&stroke.brush, 1.0))
+}
+
+fn dabs_with(stroke: &Stroke, mut g: dynamics::DabGenerator) -> Vec<Dab> {
     let (mut out, mut dual) = (Vec::new(), Vec::new());
     g.push(&stroke.points, &mut out, &mut dual);
     g.finish(&mut out, &mut dual);
@@ -505,6 +513,8 @@ mod tests {
 mod airbrush_rate_tests;
 
 #[cfg(test)]
+mod bg_eraser_spacing_half_tip_tests;
+#[cfg(test)]
 mod brush_tests;
 #[cfg(test)]
 mod eraser_soft_build_up_falloff_tests;
@@ -550,6 +560,9 @@ mod brush_noise_strength_tests;
 mod brush_size_fade_end_tests;
 
 #[cfg(test)]
+mod pencil_pressure_min_width_tests;
+
+#[cfg(test)]
 mod brush_wet_edges_profile_tests;
 
 #[cfg(test)]
@@ -557,6 +570,9 @@ mod pressure_toggle_override_tests;
 
 #[cfg(test)]
 mod symmetry_diagonal_angle_tests;
+
+#[cfg(test)]
+mod pencil_thin_tip_mask_tests;
 
 #[cfg(test)]
 mod pencil_small_tip_square_tests;
