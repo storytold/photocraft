@@ -9,7 +9,7 @@
 //! Pascal uuid, Unicode file name, file type, creator, `u64` data length, open-descriptor flag (+
 //! versioned descriptor), then for `liFD` the raw file bytes.
 
-use photocraft_doc::Metadata;
+use photocraft_doc::{Metadata, SmartSource};
 
 /// An embedded file found in a linked-layer block.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,6 +38,30 @@ pub fn embedded_file_name(meta: &Metadata, uuid: &str) -> Option<String> {
         .filter_map(|record| craft_psd::smart::embedded_file_header(record.item()?).ok())
         .find(|header| header.uuid == uuid)
         .map(|header| header.name)
+}
+
+/// Whether a smart object's file is kept inside the document: embedded bytes, or the uuid of an
+/// embedded (`liFD`) file in the PSD's linked-layer blocks, which PSD import keeps as
+/// `Linked { path: <uuid> }`. A path on disk, or the uuid of an external (`liFE`) or alias item, is
+/// linked. Only the item headers are read.
+pub fn is_embedded(meta: &Metadata, source: &SmartSource) -> bool {
+    match source {
+        SmartSource::Embedded { .. } => true,
+        SmartSource::Linked { path } => embedded_file_name(meta, path).is_some(),
+    }
+}
+
+/// The uuids of the embedded (`liFD`) files in the document's PSD linked-layer blocks: the
+/// `Linked` paths [`is_embedded`] counts as embedded, read once for a whole document.
+pub fn embedded_uuids(meta: &Metadata) -> std::collections::HashSet<String> {
+    meta.psd_global_blocks
+        .iter()
+        .filter(|(_, k, _)| matches!(k, b"lnk2" | b"lnk3" | b"lnkD"))
+        .flat_map(|(_, _, data)| craft_psd::smart::iter_linked_records(data))
+        .filter_map(|record| craft_psd::smart::embedded_file_header(record.item()?).ok())
+        .map(|header| header.uuid)
+        .filter(|uuid| !uuid.is_empty())
+        .collect()
 }
 
 /// Every complete embedded file; malformed inner headers do not hide later records.
