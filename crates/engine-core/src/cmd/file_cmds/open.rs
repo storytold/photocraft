@@ -519,17 +519,19 @@ impl PlaceInput {
             Some(v) if !v.is_null() => Some(LayerId(v.as_u64().ok_or_else(|| EngineError::Other("frame must be a frame id or false".into()))?)),
             _ => d.active_layer.and_then(|id| {
                 // Import Image uses implicit Place Embedded. With Lock All on the selected
-                // frame, place beside it at the canvas centre so the place transform can open.
+                // empty frame, place beside it so the place transform can open: at an explicit
+                // `center` when the caller gives one, else at the canvas centre. A filled frame's
+                // Replace Image isn't measured, so it keeps the locked frame's refusal (#20033).
                 // Keep the frame's lock check when a containing group would lock that sibling.
-                let locked_frame = linked.is_none() && d.doc.layer(id).is_some_and(|layer| layer.frame.is_some() && layer.locks.all);
+                let locked_empty_frame = linked.is_none()
+                    && d.doc.layer(id).is_some_and(|layer| layer.frame.is_some() && layer.locks.all && layer.children().is_none_or(|c| c.is_empty()));
                 let locked_parent = d.doc.path_of(id).is_some_and(|mut path| {
                     path.pop();
                     let locks = d.doc.locks_at(&path);
                     locks.all || locks.position
                 });
-                if locked_frame && !locked_parent {
+                if locked_empty_frame && !locked_parent {
                     if let Some(fields) = params.as_object_mut() {
-                        fields.remove("center");
                         fields.remove("centerOnSelection");
                     }
                     None
