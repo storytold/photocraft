@@ -20,7 +20,11 @@
   commit-export 3 557 мс → PSD 10 901 282 B; reopen 1 636 мс; render digest
   4 166 мс (5 тайлов); peak RSS 984 МиБ (baseline 9.3). Commit-PSD больше
   source: в него входят сохранённые psd-блоки исходного файла и merged image.
-- Гейт: `cargo xtask ci` на agents (umask 022, jobs 4) — результат в шине;
+- Гейт: `cargo xtask ci` на agents (umask 022, jobs 4) — lint-шаги зелёные;
+  nextest **23343/23367**, 24 падения, 92 skipped — только host/env в файлах,
+  побайтно равных `origin/main` (8 `camera_raw_scope` — `/tmp` 99%, spilling
+  paused; 14 i18n/palette/file_open/display_names — craft-i18n новее пина;
+  text-direction — шрифты; `mcp_wait` — память). io+adapter 773 PASS/0 FAIL.
   fmt и clippy `-p photocraft-io --tests -D warnings` чисто; без env тест
   выходит за 0.00 с.
 - Ветка `collab/big-psd` `02843fbe0c` (truth `745e2a2a89` + тест), docs —
