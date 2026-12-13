@@ -1587,8 +1587,7 @@ fn replace_link(path: &std::path::Path) -> Result<(), String> {
 /// (#6599). The web downloads directly.
 pub(crate) fn quick_export_asks_for_path(session: &photocraft_engine::Session) -> bool {
     !cfg!(target_arch = "wasm32")
-        && (photocraft_engine::web_cmds::quick_export_target(session).is_none()
-            || photocraft_engine::web_cmds::quick_export_target_is_own_file(session))
+        && (photocraft_engine::web_cmds::quick_export_target(session).is_none() || photocraft_engine::web_cmds::quick_export_target_is_own_file(session))
 }
 
 /// File › Export › Quick Export as PNG: the format, quality, metadata, colour space and location
