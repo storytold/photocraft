@@ -1360,6 +1360,8 @@ mod select_mask_wheel_zoom_tests;
 mod task_bar_more_menu_tests;
 #[cfg(test)]
 mod wand_tolerance_field_tests;
+#[cfg(test)]
+mod web_clock_tests;
 
 #[cfg(test)]
 mod saved_path_edit_tests;
