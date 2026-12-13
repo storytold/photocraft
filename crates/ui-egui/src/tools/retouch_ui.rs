@@ -400,7 +400,11 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
         _ => return false,
     };
     alt_finger_painting(tool, mods.alt, &mut p);
-    p["points"] = pts;
+    p["points"] = if p["eraseToHistory"].as_bool() == Some(true) && p["brush"]["buildUp"].as_bool() == Some(true) {
+        json!(app.stylus.stroke_points(points))
+    } else {
+        pts
+    };
     // The layer mask, an alpha channel or the Quick Mask when targeted, as the Brush paints.
     p["target"] = crate::canvas::paint_target(app);
     crate::canvas::unsmoothed_line(&mut p, line);

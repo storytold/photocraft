@@ -263,8 +263,9 @@ impl EngineStroke {
     }
 
     /// The brush engine's strokes can change while the pointer is held still (see
-    /// `LiveStroke::wants_time`); of the retouch strokes only the History Brush's Airbrush does, and
-    /// a Dodge stroke with the brush's Airbrush build-up on keeps laying dabs while the pointer is held (#12682).
+    /// `LiveStroke::wants_time`); of the retouch strokes only the History Brush's Airbrush does (and
+    /// the Eraser's Erase to History with Airbrush, #18659), and a Dodge stroke with the brush's
+    /// Airbrush build-up on keeps laying dabs while the pointer is held (#12682).
     pub(super) fn wants_time(&self) -> bool {
         match self {
             EngineStroke::Brush(l) => l.wants_time(),
@@ -668,23 +669,27 @@ pub(super) fn offer_live_retouch(app: &mut PhotocraftApp, d: &PaintStroke) {
     // rendered are the points the committing command parses from its params - the one point the
     // release frame adds would otherwise be missing a time, and the command would render the stroke
     // itself instead of taking these pixels.
-    let t0 = app.stylus.point_ms(0);
-    let rest: Vec<_> = d
-        .points
-        .get(fed..)
-        .unwrap_or_default()
-        .iter()
-        .enumerate()
-        .map(|(k, q)| {
-            let mut sp = photocraft_engine::paint::StrokePoint::new(q[0], q[1], q[2] as f32);
-            sp.time = app.stylus.point_ms(fed + k) - t0;
-            sp
-        })
-        .collect();
+    let rest = d.points.get(fed..).unwrap_or_default();
     // A refused offer (the brush changed mid-stroke, say) leaves the commit to render the stroke.
     match stroke {
-        EngineStroke::Retouch(live) if !dab => offer_retouch(app, live, &rest),
-        EngineStroke::Dab(live) if dab => offer_dab(app, live, &rest),
+        EngineStroke::Retouch(live) if !dab => {
+            // `feed_live_stroke`'s own points: the time and the pressure-presence marker as well.
+            let rest: Vec<_> = rest.iter().enumerate().map(|(i, point)| app.stylus.stroke_point(fed + i, point)).collect();
+            offer_retouch(app, live, &rest);
+        }
+        EngineStroke::Dab(live) if dab => {
+            let t0 = app.stylus.point_ms(0);
+            let rest: Vec<_> = rest
+                .iter()
+                .enumerate()
+                .map(|(k, q)| {
+                    let mut sp = photocraft_engine::paint::StrokePoint::new(q[0], q[1], q[2] as f32);
+                    sp.time = app.stylus.point_ms(fed + k) - t0;
+                    sp
+                })
+                .collect();
+            offer_dab(app, live, &rest);
+        }
         _ => {}
     }
 }
@@ -1011,3 +1016,7 @@ mod eraser_block_anchor_tests;
 
 #[cfg(test)]
 mod live_gradient_tests;
+
+#[cfg(test)]
+#[path = "eraser_history_build_up_tests.rs"]
+mod eraser_history_build_up_tests;

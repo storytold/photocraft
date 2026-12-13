@@ -3,8 +3,8 @@ use super::heal::history_source;
 use super::sampling::{SampleLayers, sample_layers};
 use super::{
     BlendMode, BrushSettings, Document, EngineError, LayerId, PixelFormat, Rect, Region, Result, SampleType, Session, Stroke, StrokePoint, Surface, Value,
-    alpha_index, apply_coverage, bad, coverage, damage_json, flag, has_pixel_layer, json, parse_blend, parse_brush, pattern_stamp, periodic, point,
-    reject_huge_stroke, restore_coverage, run_stroke, to_rgba,
+    alpha_index, apply_coverage, bad, coverage, damage_json, flag, has_pixel_layer, history_eraser_takes_time, json, parse_blend, parse_brush, pattern_stamp,
+    periodic, point, reject_huge_stroke, restore_coverage, run_stroke, to_rgba,
 };
 
 /// Where a clone stroke samples: `offset` / `source` params, else the active Clone Source slot,
@@ -378,6 +378,8 @@ pub struct LiveRetouch {
     brush: Box<BrushSettings>,
     /// Every point rendered so far, in order.
     points: Vec<StrokePoint>,
+    /// Whether this Erase to History stroke lays timed airbrush dabs at rest.
+    timed_history_eraser: bool,
 }
 
 impl LiveRetouch {
@@ -442,6 +444,8 @@ impl LiveRetouch {
         } else {
             photocraft_paint::StrokeRenderer::new(&stroke.brush, None, 1.0)
         };
+        let timed_history_eraser = stroke.brush.build_up && history_eraser_takes_time(s, p, cmd);
+        let renderer = if timed_history_eraser { renderer.with_stationary_airbrush() } else { renderer };
         let opacity = stroke.brush.opacity;
         let brush = Box::new(stroke.brush.clone());
         let paint = match paint {
@@ -468,6 +472,7 @@ impl LiveRetouch {
             initial_damage: Rect::EMPTY,
             brush,
             points: Vec::new(),
+            timed_history_eraser,
         };
         let first_damage = live.push(&stroke.points)?;
         live.initial_damage = if live.gradient_damage.is_some() { live.bounds().union(&first_damage) } else { live.bounds() };
@@ -475,9 +480,13 @@ impl LiveRetouch {
     }
 
     /// Whether the stroke changes with time while the pointer is held still, so the canvas keeps
-    /// feeding it the held point. Only the History Brush's Airbrush (`build_up`) does; the other
-    /// retouching strokes lay one dab however long the press is held.
+    /// feeding it the held point. Only the History Brush's Airbrush (`build_up`) does, and the
+    /// Eraser's Erase to History with Airbrush where it was measured (#18659: Brush mode on RGB/8
+    /// layer pixels); the other retouching strokes lay one dab however long the press is held.
     pub fn wants_time(&self) -> bool {
+        if flag(&self.params, "eraseToHistory", false) {
+            return self.timed_history_eraser;
+        }
         self.cmd == "paint.historyBrush" && self.renderer.build_up_wants_time()
     }
 
@@ -532,7 +541,8 @@ impl LiveRetouch {
             base: self.base,
             params: self.params,
             seed: None,
-            points: self.points.iter().map(|q| StrokePoint { time: 0.0, ..*q }).collect(),
+            // The commit parses times only for a timed Erase to History stroke (`parse_brush`).
+            points: if self.timed_history_eraser { self.points.clone() } else { self.points.iter().map(|q| StrokePoint { time: 0.0, ..*q }).collect() },
             surface,
             bounds,
         })
@@ -545,7 +555,8 @@ impl LiveRetouch {
     /// every step.
     /// Invalid coordinates reject the whole batch without changing the preview.
     /// Only the position and pressure of `pts` are used (and the time, for the History Brush's
-    /// Airbrush): the commands take no tilt.
+    /// Airbrush; an Erase to History Airbrush stroke uses the times only while the pointer is
+    /// still): the commands take no tilt.
     pub fn push(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
         let raw_damage = self.push_inner(pts)?;
         if let Some(colors) = self.colors {
@@ -570,6 +581,11 @@ impl LiveRetouch {
                 let mut point = StrokePoint::new(q.x, q.y, q.pressure);
                 if timed {
                     point.time = q.time;
+                }
+                // A timed Erase to History commit parses the points' pressure-presence marker
+                // (`parse_brush`), so the live points keep it too and the commit takes these pixels.
+                if self.timed_history_eraser {
+                    point.pressure_present = q.pressure_present;
                 }
                 point
             })
