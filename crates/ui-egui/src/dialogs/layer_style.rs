@@ -520,7 +520,7 @@ pub fn open(app: &mut PhotocraftApp, select: Option<&str>) -> Option<DialogId> {
     let layer = st.doc.layer(layer_id)?.clone();
     let (light, mode, doc) = (st.doc.global_light.angle, st.doc.mode, st.doc.id);
     let mut user: Map<String, Value> = app.session.presets().layer_defaults.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-    if let Some(last) = app.last_satin.as_ref() {
+    if let Some(last) = app.session.presets().last_satin.as_ref() {
         user.insert("satin".into(), last.clone());
     }
     let keys = blend_keys();
@@ -1112,10 +1112,6 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
                 let values = style_params_json(&params);
                 match app.run("layer.layerStyle.makeDefault", json!({"kind": kind.key(), "params": values})) {
                     Ok(_) => {
-                        // A newly saved Satin default replaces the remembered confirmed settings.
-                        if kind == EffectKind::Satin {
-                            app.last_satin = None;
-                        }
                         if kind == EffectKind::OuterGlow {
                             set_run_value(app.ctx(), &OUTER_GLOW_SESSION, Some(values));
                         }
@@ -1154,7 +1150,7 @@ fn finish(app: &mut PhotocraftApp, doc: photocraft_doc::DocId, layer: LayerId, s
     if let Some(after) = satin(app)
         && (app.opened_on_satin || before.as_ref() != Some(&after))
     {
-        app.last_satin = Some(after);
+        app.session.presets_mut().last_satin = Some(after);
     }
     keep_last_committed(app, style);
     keep_outer_glow(app, layer, style);
@@ -1249,7 +1245,7 @@ fn reset_to_default(app: &mut PhotocraftApp, dialog: DialogId, instance: EffectI
     };
     let Ok(v) = app.run("layer.layerStyle.defaultFor", json!({"kind": kind.key()})) else { return };
     let mut values = v["params"].clone();
-    if matches!(kind, EffectKind::OuterGlow | EffectKind::InnerGlow) {
+    if matches!(kind, EffectKind::OuterGlow | EffectKind::InnerGlow | EffectKind::Satin) {
         // A partial saved default should clear every field seeded from the last OK.
         values = with_defaults(kind.key(), &values);
     }
@@ -1381,6 +1377,33 @@ mod tests;
 #[cfg(test)]
 mod satin_last_values_tests {
     use super::*;
+
+    #[test]
+    fn satin_reset_and_scripted_defaults_replace_remembered_settings() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width":32,"height":32})).unwrap();
+        app.run("layer.layerStyle.makeDefault", json!({"kind":"satin","params":{"opacity":30}})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("layer.layerStyle.satin", json!({"opacity":60,"size":15})).unwrap();
+        let existing = open(&mut app, None).unwrap();
+        crate::dialogs::testing::confirm(&mut app, existing).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        let fresh = open(&mut app, Some("satin")).unwrap();
+        let dialog = app.framework.dialogs.get_by_id::<HostedLayerStyle>(fresh).unwrap();
+        let id = dialog.draft().style.instances(EffectKind::Satin).next().unwrap();
+        reset_to_default(&mut app, fresh, id);
+        let dialog = app.framework.dialogs.get_by_id::<HostedLayerStyle>(fresh).unwrap();
+        let params = &dialog.draft().style.effect(id).unwrap().params;
+        assert_eq!(params.number("opacity"), Some(30.0));
+        assert_eq!(params.number("size"), defaults("satin")["size"].as_f64());
+        crate::dialogs::testing::confirm(&mut app, fresh).unwrap();
+        app.run("layer.layerStyle.makeDefault", json!({"kind":"satin","params":{"opacity":45}})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        let fresh = open(&mut app, Some("satin")).unwrap();
+        let dialog = app.framework.dialogs.get_by_id::<HostedLayerStyle>(fresh).unwrap();
+        let satin = dialog.draft().style.effects.iter().find(|e| e.kind == EffectKind::Satin).unwrap();
+        assert_eq!(satin.params.number("opacity"), Some(45.0));
+    }
 
     #[test]
     fn confirming_the_initial_satin_page_remembers_its_existing_values() {
