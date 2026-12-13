@@ -43,15 +43,18 @@ fn shared_selections_id() -> egui::Id {
 /// Drops selection entries for closed documents or removed layers. The remaining state lives only as long as this app's
 /// egui context.
 pub(crate) fn prune_shared_selections(app: &PhotocraftApp) {
-    let documents: Vec<_> = app.session.documents().iter().map(|state| (state.doc.id, &state.doc)).collect();
     let ctx = app.ctx().clone();
+    let documents = app.session.documents();
     ctx.data_mut(|data| {
-        let selections = data.get_temp_mut_or_default::<SharedSelections>(shared_selections_id());
-        selections.0.retain(|(document, layer), _| documents.iter().any(|(id, doc)| id == document && doc.layer(*layer).is_some()));
+        let key = egui::util::id_type_map::RawKey::new::<SharedSelections>(shared_selections_id());
+        if let Some(selections) = data.get_temp_raw_mut(key).and_then(|value| value.downcast_mut::<SharedSelections>()) {
+            selections.0.retain(|(document, layer), _| documents.iter().any(|state| state.doc.id == *document && state.doc.layer(*layer).is_some()));
+        }
     });
 }
 
 /// The stop selected for `layer` in `document` on the canvas and in Properties, if any.
+#[cfg(test)]
 pub(super) fn shared_selection(ctx: &egui::Context, document: DocId, layer: LayerId) -> Option<StopRef> {
     ctx.data(|data| data.get_temp::<SharedSelections>(shared_selections_id()))
         .and_then(|selections| selections.0.get(&(document, layer)).and_then(|selection| selection.stop))
