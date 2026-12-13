@@ -583,8 +583,8 @@ fn snapped_offset(start: [f64; 2], end: [f64; 2], snap: [f64; 2]) -> Option<[f64
     Some([(dx + snap[0]).round(), (dy + snap[1]).round()])
 }
 
-/// The bounds of `path`'s outline (its curves, not their handles), which a Path Selection drag snaps.
-fn outline_bounds(path: &Path) -> Option<craft::behavior::kurbo::Rect> {
+/// The tight bounds of a path's outline, including Bézier extrema.
+pub(crate) fn outline_bounds(path: &Path) -> Option<craft::behavior::kurbo::Rect> {
     use craft::behavior::kurbo::{CubicBez, ParamCurveExtrema, Rect};
     let point = |p: photocraft_geom::Point| EditPoint::new(p.x, p.y);
     let mut bounds: Option<Rect> = None;
