@@ -105,13 +105,12 @@ fn background_from_layer(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) => LayerId(v.as_u64().ok_or_else(|| EngineError::BadParams { cmd: CMD.into(), msg: "`layer` must be a layer id".into() })?),
     };
     // Adding a layer mask targets it and swaps the toolbox to the mask's swatches.
-    // The measured RGB/8 conversion paints the layer with the pixel background colour.
+    // The measured RGB/8 conversion paints the layer with the pixel background colour;
+    // every other mode and depth keeps the pixel pair the same way (#20647).
     let masked_pixels = s.tools.mask_targeted
         && !s.tools.quick_mask_on
         && s.active().is_some_and(|st| {
-            st.doc.mode == ColorMode::Rgb
-                && st.doc.depth == photocraft_doc::SampleType::U8
-                && st.active_layer == Some(id)
+            st.active_layer == Some(id)
                 && st
                     .doc
                     .layer(id)
