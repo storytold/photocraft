@@ -577,6 +577,11 @@ pub struct BrushSettings {
     /// Shortcut for Shape Dynamics › Size › Pen Pressure (the options-bar button).
     #[serde(alias = "pressure_size")]
     pub pressure_size: bool,
+    /// Transient Background Eraser preparation: retain its pre-Pencil-floor dab sizes.
+    /// Never persisted in a brush preset or exposed as a user setting.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub pencil_pressure_floor_disabled: bool,
     /// Shortcut for Transfer › Opacity › Pen Pressure.
     #[serde(alias = "pressure_opacity")]
     pub pressure_opacity: bool,
@@ -613,6 +618,11 @@ pub struct BrushSettings {
     /// ([`crate::grid_square`]), whatever its angle or roundness. The Eraser's Block mode.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub square: bool,
+    /// Opacity works as a 50 % switch: a pixel whose coverage × opacity × selection is below
+    /// 0.5 is left alone, from 0.5 up it takes the whole brush colour. Set for the Pencil in
+    /// Indexed Color and Bitmap documents (#17557).
+    #[serde(skip)]
+    pub threshold_opacity: bool,
     // --- dynamics sections ---
     pub shape_dynamics: ShapeDynamics,
     pub scattering: Scattering,
@@ -651,6 +661,7 @@ impl Default for BrushSettings {
             flow: 1.0,
             // Off, as the reference application leaves it after Reset Tool (#11809).
             pressure_size: false,
+            pencil_pressure_floor_disabled: false,
             pressure_opacity: false,
             color: [0.0, 0.0, 0.0, 1.0],
             color_cmyk: None,
@@ -665,6 +676,7 @@ impl Default for BrushSettings {
             flip_y: false,
             aliased: false,
             square: false,
+            threshold_opacity: false,
             shape_dynamics: ShapeDynamics::default(),
             scattering: Scattering::default(),
             texture: Texture::default(),

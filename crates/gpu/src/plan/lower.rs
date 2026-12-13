@@ -6,7 +6,8 @@ use photocraft_color::SampleType;
 pub(super) enum Paint<'a> {
     None,
     Color([f32; 3]),
-    Gradient(&'a Gradient),
+    /// A gradient, dithered when the flag is set (Gradient Overlay's Dither, `effects::paint_gradient`).
+    Gradient(&'a Gradient, bool),
     /// A glow's gradient with its opacity gain (`effects::paint_glow`).
     GlowGradient(&'a Gradient, f32),
     Pattern(&'a Pattern, Placement),
@@ -278,7 +279,7 @@ pub fn adjustment_program(adj: &Adjustment, transfer: Transfer, depth: photocraf
             p[0][3] = if adjust::float_tone_extrapolates(adj, Some(depth), mode) { 1.0 } else { 0.0 };
             (7, p, Some(cached_rows(adj, depth, || adjust::tone_luts_depth(adj, Some(depth)).iter().take(3).map(|t| to_row(t)).collect())))
         }
-        Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges } => {
+        Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges, .. } => {
             let sat = adjust::colorize_saturation(saturation / 100.0, lightness / 100.0, *colorize, Some(depth));
             p[0] = [*hue, sat, lightness / 100.0, if *colorize { 1.0 } else { 0.0 }];
             if !*colorize && ranges.iter().any(|r| !r.is_neutral()) {
@@ -289,7 +290,17 @@ pub fn adjustment_program(adj: &Adjustment, transfer: Transfer, depth: photocraf
                 (8, p, None)
             }
         }
-        Adjustment::Vibrance { vibrance, saturation, temperature, tint } => {
+        Adjustment::Vibrance { vibrance, saturation, temperature, tint, use_legacy }
+            if adjust::vibrance_modern::applies(*vibrance, *saturation, *use_legacy, Some(depth), mode)
+                && let Some(table) = adjust::vibrance_modern::rows(*temperature, *tint, *vibrance, *saturation) =>
+        {
+            // The current method (#18837): one measured table (Temperature, Tint and the slider) in
+            // the LUT rows, as for Temperature and Tint alone, with the older maths' sliders at 0.
+            p[0] = [0.0, 0.0, transfer_exponent(transfer), 1.0];
+            p[3][0] = 1.0;
+            (9, p, Some(table))
+        }
+        Adjustment::Vibrance { vibrance, saturation, temperature, tint, .. } => {
             // compose::adjust::vibrance_px; 32-bit samples aren't clipped at 1.
             let hi = if depth == photocraft_color::SampleType::F32 { f32::MAX } else { 1.0 };
             p[0] = [vibrance / 100.0, saturation / 100.0, transfer_exponent(transfer), hi];

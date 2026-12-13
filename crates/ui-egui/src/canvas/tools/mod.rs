@@ -241,18 +241,16 @@ pub(crate) fn family(tool: Tool) -> Family {
 }
 
 /// Whether holding ⌘ (Ctrl off the Mac) over `tool` makes the Move tool take the press: every tool but the ones ⌘ means
-/// something else to (Hand, Zoom, the crops, Slice, the path and shape tools, the Type tools) and the Edit Toolbar
-/// pseudo-tool, which does nothing on the canvas. Rotate View hands off
+/// something else to (Hand, Rotate View, the crops, Slice, the path and shape tools, the Type tools) and the Edit
+/// Toolbar pseudo-tool, which does nothing on the canvas. The Zoom tool is not one of them (#9931): ⌘ alone means
+/// nothing to it, and ⌘Space is the momentary Zoom's key, which wins. Rotate View hands off
 /// only drags, so it keeps the ordinary press behavior around guides and other controls. Perspective Crop hands off
 /// only while nothing is pending (`perspective_crop_ui::hands_command_to_move`), so `run` reads its state. The
 /// selection tools read ⌘ per press themselves and hand the press to the stand-in (`Ignored`) where ⌘ moves the layer.
 /// `run` installs the Command stand-in by it. Snapping also considers the Rotate View and Perspective Crop handoffs.
 pub(crate) fn takes_command_stand_in(tool: Tool) -> bool {
     !tool.is_type()
-        && !matches!(
-            family(tool),
-            Family::Move | Family::Hand | Family::Zoom | Family::RotateView | Family::Crop | Family::PerspectiveCrop | Family::Slice | Family::Inert
-        )
+        && !matches!(family(tool), Family::Move | Family::Hand | Family::RotateView | Family::Crop | Family::PerspectiveCrop | Family::Slice | Family::Inert)
         && family(tool) != Family::Vector
 }
 
@@ -306,6 +304,9 @@ fn hidden_target(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
 /// a group's pixels. Those tools say why in an alert; the other tools say a hidden target in the status bar. True when
 /// the press is refused.
 fn press_refused(app: &mut PhotocraftApp, tool: Tool) -> bool {
+    if crate::eraser_ui::background_eraser_blocked(app, tool) {
+        return true;
+    }
     let hidden = hidden_target(app, tool);
     if let Some(message) = crate::brush_refusal::alert(app, tool, hidden.is_some()) {
         let _ = crate::dialogs::alerts::alert(app, message);
@@ -369,6 +370,9 @@ struct Preflight<'a, 'x> {
     outline_open: bool,
     /// The pass has an Alt stand-in, so a press the preflight hands on (`Ignored`) reaches it.
     alt_stand_in: bool,
+    /// The pass's tool is the framework's Zoom tool, which takes every primary press, and the pass has a Command
+    /// stand-in: a ⌘ primary press is the Move tool's (#9931).
+    command_yields: bool,
     /// Rotate View's primary drag can go to Move when the unmodified Command chord is held.
     rotate_view_stand_in: bool,
     /// Perspective Crop with nothing pending gives a primary ⌘ press to Move; with ⌥ as well it still draws its box.
@@ -419,6 +423,11 @@ impl CanvasTool for Preflight<'_, '_> {
             // (a hidden layer, a Clone Stamp without a source), as quick pick does before it.
             let resizes = crate::brush_resize::PaintResize::chord(tool, pointer.button, pointer.mods);
             if !resizes && self.refused(pointer, at) {
+                return ToolAction::Done;
+            }
+            // The Adjustment Brush's ⌥-click with "Choose an object" on samples; the tool answers the press itself,
+            // while the ⌥ stand-in only lends its pointer (#20043).
+            if self.alt_stand_in && self.scope.with_app(|app| crate::adjustment_brush::alt_click(app, pointer.mods, at)) {
                 return ToolAction::Done;
             }
         }
@@ -477,6 +486,9 @@ impl CanvasTool for Preflight<'_, '_> {
         if !self.dialog && self.scope.with_app(|app| super::quick_pick::takes(app, mods)) {
             return true;
         }
+        if self.command_yields && button == PointerButton::Primary && mods.cmd {
+            return false;
+        }
         if self.rotate_view_stand_in && button == PointerButton::Primary && mods == Mods::CMD {
             return false;
         }
@@ -486,9 +498,13 @@ impl CanvasTool for Preflight<'_, '_> {
         self.inner.takes(button, mods)
     }
 
-    /// A quick-pick chord keeps the pointer: the press is the preflight's.
+    /// A quick-pick chord keeps the pointer: the press is the preflight's. Otherwise the Adjustment
+    /// Brush keeps its own ⌥-press but lends the pointer to the Eyedropper stand-in while "Choose an
+    /// object" is on, so ⌥ shows the eyedropper (#20043); a dialog's canvas pick keeps its own ⌥.
     fn lends(&self, cx: &ToolContext<'_>) -> bool {
-        (self.dialog || !self.scope.with_app(|app| super::quick_pick::takes(app, cx.mods))) && self.inner.lends(cx)
+        (self.dialog || !self.scope.with_app(|app| super::quick_pick::takes(app, cx.mods)))
+            && (self.inner.lends(cx)
+                || (self.own_tool && self.alt_stand_in && self.scope.with_app(|app| super::cursor_policy::adjustment_brush_alt_samples(app, cx.mods))))
     }
 
     fn autoscrolls(&self) -> bool {
@@ -531,7 +547,9 @@ impl Preflight<'_, '_> {
                 return crate::adjustment_brush::press_refused(app);
             }
             // Auto-Select's press picks the layer to move, so the hidden active layer is not its target.
-            let picks = tool == Tool::Move && !crate::move_ui::moves_selected_pixels_with(app, tool) && app.ui.tool_options.move_auto_select != mods.cmd;
+            // ⌘ flips Auto-Select only in the Move tool itself, not in the Move that ⌘ summons (#9619).
+            let flip = mods.cmd && app.ui.tool == Tool::Move;
+            let picks = tool == Tool::Move && !crate::move_ui::moves_selected_pixels_with(app, tool) && app.ui.tool_options.move_auto_select != flip;
             // The Spot Healing Brush's Alt-click heals nothing whatever the target is, so its alert comes before the
             // target-painting refusals (#12563).
             crate::retouch_ui::spot_healing_alt_click(app, tool, mods)
@@ -612,7 +630,7 @@ fn with_rig<R>(
     // an ignored press to the stand-in of a held key.
     let perspective_idle = fam == Family::PerspectiveCrop && crate::perspective_crop_ui::hands_command_to_move(&tools.perspective);
     let command_wanted = stand_ins && !scale_ruler && !transform_open && (rotate_view || perspective_idle || takes_command_stand_in(tool));
-    let alt_wanted = stand_ins && !transform_open && super::cursor_policy::alt_eyedropper(tool);
+    let alt_wanted = stand_ins && !transform_open && (super::cursor_policy::alt_eyedropper(tool) || crate::adjustment_brush::choosing(app, tool));
     let source_wanted = stand_ins && matches!(tool, Tool::CloneStamp | Tool::Healing);
 
     let CanvasTools {
@@ -732,6 +750,7 @@ fn with_rig<R>(
             alt_t = Some(retouch::source_tool(&scope, state, host));
         }
         let alt_stand_in = alt_t.is_some();
+        let command_yields = command_t.is_some() && fam == Family::Zoom;
         let rotate_view_stand_in = rotate_view && command_t.is_some();
         let perspective_stand_in = perspective_idle && command_t.is_some();
         let mut pre = Preflight {
@@ -742,6 +761,7 @@ fn with_rig<R>(
             selected_canvas: primary && !(dialog_picked || scale_ruler || transform_picked || symmetry_picked),
             outline_open,
             alt_stand_in,
+            command_yields,
             rotate_view_stand_in,
             perspective_stand_in,
             own_tool: !dialog_picked && !transform_picked && !symmetry_picked,

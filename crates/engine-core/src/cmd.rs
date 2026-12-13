@@ -34,6 +34,8 @@ pub mod analysis_cmds;
 #[cfg(test)]
 mod arrange_history_names_tests;
 pub mod artboard_cmds;
+#[cfg(test)]
+mod assign_profile_32bit_linear_tests;
 pub mod atn_cmds;
 pub mod automate_cmds;
 pub mod background_cmds;
@@ -44,6 +46,8 @@ pub mod channel_cmds;
 #[cfg(test)]
 mod channel_mixer_refusals_tests;
 pub mod color_cmds;
+#[cfg(test)]
+mod color_lookup_refusals_tests;
 pub mod color_to_alpha_cmds;
 pub mod contour_lib_cmds;
 #[cfg(test)]
@@ -131,6 +135,8 @@ mod remove_background_mask_target_tests;
 pub mod render_cmds;
 #[cfg(test)]
 mod rotate_canvas_bitmap_tests;
+#[cfg(test)]
+mod vibrance_use_legacy_tests;
 
 #[cfg(test)]
 mod rotate_canvas_guides_tests;
@@ -162,6 +168,8 @@ mod type_create_special_modes_refused_tests;
 pub mod type_extra_cmds;
 #[cfg(test)]
 mod type_indexed_mode_tests;
+#[cfg(test)]
+mod type_size_step_tests;
 pub mod type_spell_cmds;
 pub mod variables_cmds;
 mod vector_clipboard;

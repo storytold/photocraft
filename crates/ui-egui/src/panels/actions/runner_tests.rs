@@ -1701,7 +1701,12 @@ fn paused_spelling_checks_the_live_gate_before_resuming_history() {
             }
             _ => {
                 app.automation_input = true;
-                app.services.automation_command = Some(Box::new(|id, _| if id == "edit.checkSpelling" { Err("live spelling gate".into()) } else { Ok(()) }));
+                app.services.automation_command =
+                    Some(Box::new(
+                        |id, _| {
+                            if id == "edit.checkSpelling" { Err(photocraft_engine::EngineError::Other("live spelling gate".into())) } else { Ok(()) }
+                        },
+                    ));
             }
         }
         assert!(spelling_change(&mut app, json!({"action":"changeAll","word":"Teh","replace":"The"})).is_err());
@@ -2101,6 +2106,33 @@ fn a_shortcut_played_action_failing_on_exposure_keeps_its_step_line() {
         crate::i18n::with_language(lang, || crate::shortcut_dispatch::dispatch(&mut app, &ctx, &shortcut_id("Expose")));
         assert_eq!(app.ui.status, format!("Step 1 (image.adjustments.exposure) failed: {expected}"));
     }
+}
+
+#[test]
+fn a_nested_action_keeps_the_typed_path_refusal_in_headless_and_shell_reports() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    add_action(&mut app, new_action("Child", vec![("file.open".into(), json!({"path": "blocked.png"}))]));
+    add_action(&mut app, new_action("Parent", vec![("actions.play".into(), json!({"action": "Child"}))]));
+    app.session.authorize = Some(|id, _| {
+        if id == "file.open" {
+            Err(photocraft_engine::EngineError::Automation {
+                code: photocraft_engine::error::AutomationErrorCode::PathNotAuthorized,
+                message: "open denied".into(),
+            })
+        } else {
+            Ok(())
+        }
+    });
+    let params = json!({"action": "Parent"});
+    let headless = app.session.execute("actions.play", params.clone()).unwrap();
+    app.programmatic_playback = true;
+    let shell = play(&mut app, &params).unwrap();
+    assert_eq!(shell, headless);
+    assert_eq!(shell["ran"], 0);
+    assert_eq!(shell["failed"]["errorCode"], "path_not_authorized");
+    let child = &shell["failed"]["result"]["failed"];
+    assert_eq!(child, &json!({"step": 0, "id": "file.open", "error": "open denied", "errorCode": "path_not_authorized"}));
+    assert!(app.session.documents().is_empty());
 }
 
 /// A shortcut-played action that fails on Global Light keeps its "Step N (id) failed" status line (the played

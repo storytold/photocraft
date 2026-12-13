@@ -110,9 +110,10 @@ impl SaveCopyFormats {
     }
 }
 
-/// Non-document files the shell saves (Swatches panel exports): offered alone, so the dialog
+/// Non-document files the shell saves (Swatches panel exports, toolbar presets): offered alone, so the dialog
 /// never swaps their extension for a document format's.
-const OTHER_SAVE_FILTERS: &[(&str, &[&str])] = &[("Color Swatches", &["aco"]), ("Color Table", &["act"]), ("Swatch Exchange", &["ase"])];
+const OTHER_SAVE_FILTERS: &[(&str, &[&str])] =
+    &[("Color Swatches", &["aco"]), ("Color Table", &["act"]), ("Swatch Exchange", &["ase"]), ("Custom toolbar", &["tbr"])];
 
 /// The extensions a Netpbm subtype's name carries; the save types offer only the neutral `.pnm`.
 const NETPBM_SUBTYPES: &[&str] = &["pbm", "pgm", "ppm", "pam", "pfm"];
@@ -121,8 +122,14 @@ const NETPBM_SUBTYPES: &[&str] = &["pbm", "pgm", "ppm", "pam", "pfm"];
 /// that reads one kind of file (`extensions` given), only those as "Supported Files", so it does
 /// not inherit the image formats.
 pub(super) fn open_filters(req: PickRequest, extensions: &[&str]) -> PickRequest {
+    open_filters_named(req, extensions, "Supported Files")
+}
+
+/// [`open_filters`] with the one `extensions` filter named `name` (File › Scripts › Browse…'s
+/// "Script Files", #13846); `name` is not used when `extensions` is empty.
+pub(super) fn open_filters_named(req: PickRequest, extensions: &[&str], name: &str) -> PickRequest {
     if !extensions.is_empty() {
-        return req.filter("Supported Files", extensions);
+        return req.filter(name, extensions);
     }
     OPEN_FILTERS.iter().fold(req.filter("All Formats", OPEN_EXTS), |req, (name, exts)| req.filter(*name, exts))
 }
