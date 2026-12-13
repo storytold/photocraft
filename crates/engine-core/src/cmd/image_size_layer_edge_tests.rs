@@ -61,7 +61,7 @@ fn horizontal_rounding_keeps_the_vertical_bicubic_layer_edges() {
         s.execute("layer.new.layer", json!({"name": "Top"})).unwrap();
         s.edit("Paint a wide layer", |doc, active| {
             let layer = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
-            layer.fill_rect(Rect::from_xywh(left, 1, right - left, 298), &[0.0, 1.0, 0.0, 1.0]);
+            layer.fill_rect(Rect::new(left, 1, right, 299), &[0.0, 1.0, 0.0, 1.0]);
             Ok(())
         })
         .unwrap();
