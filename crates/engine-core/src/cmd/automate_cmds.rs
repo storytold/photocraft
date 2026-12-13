@@ -1131,6 +1131,23 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
                 if let Some(style) = &font_style {
                     text["fontStyle"] = json!(style);
                 }
+                // Keep the measured baseline for ordinary captions. Accents and descenders use
+                // their actual requested face's ink bounds, not another font's nominal ascent.
+                let caption_layer = crate::type_cmds::new_text_layer(s, &text, "type.create")?;
+                let ink = {
+                    let mut engine = photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let layout = engine.layout(&caption_layer, res as f32);
+                    photocraft_text::render::ink_bounds(&layout)
+                };
+                if let Some([_, top, _, bottom]) = ink {
+                    let lowest = y0 + box_h - top;
+                    let highest = f64::from(r + 1) * cell_h - bottom;
+                    // If the requested type is taller than the remaining cell, do not silently
+                    // shrink its font or invent a different clipping policy.
+                    if lowest.is_finite() && highest.is_finite() && lowest <= highest {
+                        text["y"] = json!(baseline.clamp(lowest, highest));
+                    }
+                }
                 s.execute("type.create", text)?;
             }
         }
