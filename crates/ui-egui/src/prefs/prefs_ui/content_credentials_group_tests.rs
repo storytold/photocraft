@@ -183,3 +183,35 @@ fn the_description_names_nothing_photocraft_lacks() {
     }
     assert!(DESCRIPTION.contains("PhotoCraft"));
 }
+
+/// The Description box is as tall on the Export As Options radios as on the Document Settings controls and as with
+/// the pointer elsewhere, and each text it shows is drawn whole inside it: the box is sized for the longest text it can
+/// show. A text's accessible rect is clipped to the box, so a cut text shows as one ending at the box's edge (or less
+/// than a line tall) instead of above its bottom padding.
+#[test]
+fn the_description_box_holds_each_text_at_one_size() {
+    use super::custom_rows::content_credentials::{EXPORT_DESCRIPTION, EXPORT_DESCRIPTION_NONE, EXPORT_RADIOS, EXPORT_TITLE};
+
+    let mut h = window("none", true);
+    let box_rect = |h: &H| h.get_by_role_and_label(Role::Group, DESCRIPTION_TITLE).rect();
+    hover(&mut h, egui::pos2(2.0, 998.0));
+    let empty = box_rect(&h);
+    let document = h.get_by_role_and_label(Role::Group, TITLE).get_by_role_and_label(Role::RadioButton, NONE).rect().center();
+    let export = h.get_by_role_and_label(Role::Group, EXPORT_TITLE);
+    let targets = [
+        (document, vec![DESCRIPTION]),
+        (export.get_by_role_and_label(Role::RadioButton, EXPORT_RADIOS[0].1).rect().center(), vec![EXPORT_DESCRIPTION, EXPORT_DESCRIPTION_NONE]),
+        (export.get_by_role_and_label(Role::RadioButton, EXPORT_RADIOS[1].1).rect().center(), vec![EXPORT_DESCRIPTION, EXPORT_DESCRIPTION_NONE]),
+    ];
+    for (pos, texts) in targets {
+        hover(&mut h, pos);
+        let shown = box_rect(&h);
+        assert!((shown.height() - empty.height()).abs() < 0.5, "at {pos:?}: {shown:?}, {empty:?} with the pointer elsewhere");
+        for text in texts {
+            let rect = h.get_by_role_and_label(Role::Group, DESCRIPTION_TITLE).get_by_label(text).rect();
+            let line = h.ctx.global_style().text_styles[&egui::TextStyle::Body].size;
+            assert!(rect.min.y >= shown.min.y && rect.height() >= line, "at {pos:?}: {text:?} at {rect:?} in the box {shown:?}");
+            assert!(rect.max.y < shown.max.y - 2.0, "at {pos:?}: {text:?} at {rect:?} is cut by the bottom of the box {shown:?}");
+        }
+    }
+}

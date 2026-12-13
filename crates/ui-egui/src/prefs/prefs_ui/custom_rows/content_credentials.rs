@@ -54,10 +54,10 @@ pub(in super::super) const EXPORT_RADIOS: [(CredentialsExport, &str, &str); 2] =
 pub(in super::super) const EXPORT_NOTE: &str = "Default Export As options are only available on documents with Content Credentials enabled.";
 /// PhotoCraft's own text, not the reference's: it has no Content Credentials cloud and no C2PA writer yet (#1050), so
 /// Attach to file only warns.
-const EXPORT_DESCRIPTION: &str = "When exporting an image as a JPG or PNG using Export As, Attach to file asks for Content \
+pub(in super::super) const EXPORT_DESCRIPTION: &str = "When exporting an image as a JPG or PNG using Export As, Attach to file asks for Content \
 Credentials to be attached directly to the image. PhotoCraft cannot write Content Credentials yet, so such an export is written without them and a \
 warning says so.";
-const EXPORT_DESCRIPTION_NONE: &str = "With None, Export As writes no Content Credentials and gives no warning about them.";
+pub(in super::super) const EXPORT_DESCRIPTION_NONE: &str = "With None, Export As writes no Content Credentials and gives no warning about them.";
 
 /// Draws the two groups and, under them, the Description box.
 pub(in super::super) fn rows(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
@@ -95,21 +95,25 @@ pub(in super::super) fn rows(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     }
     let export_hovered = export_rows(ui, draft);
     GroupBox::new(tl!(DESCRIPTION_TITLE), None).fill(false).show(ui, |ui, _| {
-        // Empty while the pointer is elsewhere, as the reference's box is for the History Log controls. The Document
-        // Settings text, the longer one, keeps its room either way, and the Export As Options text is drawn over that
-        // room, so the box doesn't change size (and clip the text) as the pointer moves.
-        let room = ui.scope(|ui| {
+        // Empty while the pointer is elsewhere, as the reference's box is for the History Log controls. Both texts are
+        // laid out at the same place every frame, the one not shown invisibly, and the box takes the room of the taller
+        // as laid out (which one that is depends on the language and the width), so it doesn't change size, or clip
+        // a text, as the pointer moves.
+        let room = ui.available_rect_before_wrap();
+        let document = ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
             if !hovered || export_hovered {
                 ui.set_invisible();
             }
             Text::new(tl!(DESCRIPTION)).show(ui);
         });
-        if export_hovered {
-            ui.scope_builder(egui::UiBuilder::new().max_rect(room.response.rect), |ui| {
-                Text::new(tl!(EXPORT_DESCRIPTION)).show(ui);
-                Text::new(tl!(EXPORT_DESCRIPTION_NONE)).show(ui);
-            });
-        }
+        let export = ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
+            if !export_hovered {
+                ui.set_invisible();
+            }
+            Text::new(tl!(EXPORT_DESCRIPTION)).show(ui);
+            Text::new(tl!(EXPORT_DESCRIPTION_NONE)).show(ui);
+        });
+        ui.advance_cursor_after_rect(document.response.rect.union(export.response.rect));
     });
 }
 
