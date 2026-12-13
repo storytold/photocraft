@@ -25,7 +25,7 @@ const ANTI_ALIAS_METHODS: [TextAntiAlias; 5] = [TextAntiAlias::None, TextAntiAli
 
 /// A text edit session on layer `layer` with the given selection, as the editor holds it.
 fn edit_of(layer: u64, caret: usize, anchor: usize, session: &str) -> crate::state::TextEdit {
-    crate::state::TextEdit { layer, document: None, caret, anchor, session: session.into(), created: false, mask: false }
+    crate::state::TextEdit { layer, document: None, caret, anchor, session: session.into(), created: false, mask: false, mask_start_mode: None }
 }
 
 /// Starts the session on the active type layer.
@@ -295,6 +295,8 @@ mod panel_defaults {
             for paragraph in [false, true] {
                 let mut app = new_app();
                 app.ui.tool_options = options.clone();
+                // Model the explicit size choice that the Character controls applied in the source document.
+                super::super::defaults::apply_defaults(&mut app, &json!({"size": options.type_size}));
                 app.ui.tool = tool;
                 app.session.tools.foreground = [0.2, 0.4, 0.6, 1.0];
                 let revision = app.session.active().unwrap().revision;
@@ -1191,6 +1193,10 @@ fn temporary_type_transform_scales_without_reflow_or_leaving_type() {
         h.run_steps(1);
         assert_eq!(selection(&h), (3, 3));
         assert_eq!(history_len(&h), count + 1, "one edit session");
+        // While the edit is open, Undo takes back its last change, the typing, first (#16374).
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(text(h.state(), id).text, before.text);
+        assert_eq!(text(h.state(), id).transform, after.transform, "the transform is an earlier change");
         h.state_mut().run("edit.undo", json!({})).unwrap();
         assert_affine(text(h.state(), id).transform, before.transform);
         assert_eq!(text(h.state(), id).text, before.text);
@@ -2018,6 +2024,9 @@ fn selection_bounds(app: &PhotocraftApp) -> Option<photocraft_geom::Rect> {
 /// Click with `tool` at (200, 300), type `text` and commit.
 fn type_with(app: &mut PhotocraftApp, tool: crate::state::Tool, text: &str) {
     app.ui.tool = tool;
+    // This geometry oracle compares the same explicitly chosen size across all Type tools.
+    let size = app.ui.tool_options.type_size;
+    defaults_apply(app, json!({"size": size}));
     drag_create(app, [200.0, 300.0], [200.0, 300.0]);
     type_text(app, text); // replaces the Type tool's selected placeholder
     commit_edit(app);

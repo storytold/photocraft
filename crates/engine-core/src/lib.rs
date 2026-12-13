@@ -153,6 +153,7 @@ pub use cmd::symmetry_cmds;
 pub use cmd::timeline_cmds;
 pub use cmd::transform_cmds;
 pub use cmd::type_cmds;
+pub use cmd::type_edit_steps;
 pub use cmd::type_extra_cmds;
 pub use cmd::type_spell_cmds;
 pub use cmd::variables_cmds;
@@ -256,6 +257,11 @@ pub struct Session {
     batch_history_observer: Option<fn(&Session)>,
     /// Pixels copied with Edit › Copy / Cut (shared by all documents, like Photoshop).
     pub clipboard: craft_tracked::Tracked<Option<state::Clip>>,
+    /// The image the next `filter.vanishingPoint` pastes in place of [`Self::clipboard`] for a
+    /// paste with no `layer` (a workspace given back after a cancelled commit keeps the image it
+    /// showed, though the clipboard changed meanwhile). The command takes it; `None` reads the
+    /// clipboard.
+    pub vanishing_paste: Option<photocraft_raster::Surface>,
     /// Layer › Layer Style › Copy Layer Style: the effects and the Blending Options
     /// ([`CopiedStyle`]: layer opacity, blend mode, fill opacity, Advanced Blending, Blend If, channels).
     pub style_clipboard: craft_tracked::Tracked<Option<CopiedStyle>>,
