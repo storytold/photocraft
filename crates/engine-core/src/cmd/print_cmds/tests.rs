@@ -806,9 +806,11 @@ fn disabled_printing_never_spools() {
 fn printers_lists_the_spooler_destinations_without_a_document() {
     let mut s = crate::session();
     *s.printer_source_mut() = Some(test_printers());
-    let r = s.execute("file.printers", json!({})).unwrap();
-    assert_eq!(r["printers"], json!([{"name": "Studio", "default": false}, {"name": "Office", "default": true}]));
-    assert_eq!(r["default"], "Office");
+    for params in [json!({}), json!({"printServer": null}), json!({"printServer": ""})] {
+        let r = s.execute("file.printers", params).unwrap();
+        assert_eq!(r["printers"], json!([{"name": "Studio", "default": false}, {"name": "Office", "default": true}]));
+        assert_eq!(r["default"], "Office");
+    }
     *s.printer_source_mut() = Some(std::sync::Arc::new(Vec::new));
     let r = s.execute("file.printers", json!({})).unwrap();
     assert_eq!((r["printers"].clone(), r["default"].clone()), (json!([]), Value::Null));
@@ -831,6 +833,16 @@ fn printer_list_rejects_a_misspelled_server_before_querying_the_spooler() {
     *s.printer_source_mut() = Some(std::sync::Arc::new(|| panic!("invalid parameters must not query the local spooler")));
     let err = s.execute("file.printers", json!({"printSever": "office"})).unwrap_err().to_string();
     assert!(err.contains("unknown parameter `printSever`") && err.contains("printServer"), "{err}");
+}
+
+#[test]
+fn printer_list_rejects_non_string_servers_before_querying_the_spooler() {
+    let mut s = crate::session();
+    *s.printer_source_mut() = Some(std::sync::Arc::new(|| panic!("invalid parameters must not query the local spooler")));
+    for server in [json!(42), json!(false), json!(["office"]), json!({"host": "office"})] {
+        let err = s.execute("file.printers", json!({"printServer": server})).unwrap_err().to_string();
+        assert!(err.contains("`printServer` must be a string"), "{err}");
+    }
 }
 
 /// Threads that list printers at the same time enter the spooler one at a time: the stand-in
