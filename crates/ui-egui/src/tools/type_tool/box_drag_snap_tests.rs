@@ -2,11 +2,15 @@
 
 use craft::behavior::Axis;
 use craft::behavior::geometry::SnapLine;
-use egui::{Modifiers, Pos2, Shape};
+use craft::behavior::kurbo::Point;
+use craft::ui::canvas::ToolHost;
+use egui::{Event, Modifiers, PointerButton, Pos2, Shape};
+use egui_kittest::Harness;
 use photocraft_doc::text::TextShape;
 use serde_json::json;
 
 use super::super::{commit, host::type_text};
+use crate::canvas::document_display::CanvasHost;
 use crate::canvas::{ToolEvent, testing, tool_event, tool_event_response};
 use crate::{PhotocraftApp, Tool};
 
@@ -72,6 +76,11 @@ fn paints_outline(shape: &Shape, expected: &[Pos2; 4]) -> bool {
     }
 }
 
+fn draws_box(output: &egui::FullOutput, start: Pos2, end: Pos2) -> bool {
+    let corners = [start, Pos2::new(end.x, start.y), end, Pos2::new(start.x, end.y)];
+    output.shapes.iter().any(|shape| paints_outline(&shape.shape, &corners))
+}
+
 fn assert_preview(app: &mut PhotocraftApp, [x0, y0]: [f64; 2], [x1, y1]: [f64; 2]) {
     app.canvas_tools.frames.as_mut().unwrap().record_paint();
     testing::frame(app);
@@ -121,12 +130,6 @@ fn fractional_press_keeps_its_anchor_and_the_released_edge_matches_the_guides() 
 
 #[test]
 fn paragraph_box_in_a_new_document_window_snaps_to_its_guides() {
-    use crate::canvas::document_display::CanvasHost;
-    use craft::behavior::kurbo::Point;
-    use craft::ui::canvas::ToolHost;
-    use egui::{Event, PointerButton};
-    use egui_kittest::Harness;
-
     let mut app = app(Tool::Type);
     app.ui.extras.rulers = false;
     app.ui.panels.context_task_bar = false;
@@ -164,10 +167,6 @@ fn paragraph_box_in_a_new_document_window_snaps_to_its_guides() {
     assert_eq!(view.zoom, 1.0);
     // The main area no longer draws this document while the extra window shows it.
     assert_eq!(h.state().ui.views[0].zoom, 2.0, "the primary view keeps its camera");
-    let draws_box = |output: &egui::FullOutput, start: Pos2, end: Pos2| {
-        let corners = [start, Pos2::new(end.x, start.y), end, Pos2::new(start.x, end.y)];
-        output.shapes.iter().any(|shape| paints_outline(&shape.shape, &corners))
-    };
     let anchor = Point::new(100.0, 80.0);
     let (start, end) = (view.to_screen(anchor), view.to_screen(Point::new(145.0, 140.0)));
     assert!(view.rect.contains(start) && view.rect.contains(end));
@@ -224,6 +223,10 @@ fn paragraph_box_in_a_new_document_window_snaps_to_its_guides() {
     assert_eq!(point.shape, TextShape::Point);
     assert_eq!([point.transform.m[4], point.transform.m[5]], [210.0, 170.0], "a click keeps its press point");
 
+    assert_fractional_box_drags(&mut h, host, window);
+}
+
+fn assert_fractional_box_drags(h: &mut Harness<'static, Box<PhotocraftApp>>, host: CanvasHost, window: u64) {
     for (zoom, snap, anchor, raw, corner) in [
         (8.0, true, Point::new(22.0, 30.0), Point::new(22.75, 31.0), Point::new(22.625, 31.0)),
         // Five screen points on each axis draw a 0.3125 × 0.3125 box at 1600%.
