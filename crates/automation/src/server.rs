@@ -131,6 +131,25 @@ pub struct ExportLayersParams {
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct LayerExportParams {
+    /// The layer id (from `doc_inspect`).
+    pub layer: u64,
+    /// File beneath the configured automation write root: relative (forward slashes) or absolute.
+    pub path: String,
+    /// Which channel: `pixels` (the layer's raw pixels, mask/blend/effects stripped; default) or
+    /// `mask` (the mask channel as grayscale over the whole canvas, its default filling the rest).
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// Export format by extension (default png).
+    #[serde(default)]
+    pub format: Option<String>,
+    /// Document index from `session_list` (default: the active document; headless mode only).
+    #[serde(default)]
+    pub index: Option<usize>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ExportDataSetsParams {
     /// Directory beneath the configured automation write root: relative (forward slashes) or absolute.
     pub dir: String,
@@ -903,6 +922,31 @@ impl PhotocraftMcp {
         let opts = Value::Object(opts);
         let (dir, index) = (p.dir, p.index);
         self.headless_op(move |h| h.export_layers(index, &dir, &opts)).await.map_or_else(|| Ok(fail(HEADLESS_FILE_TOOL_ERROR)), to_result)
+    }
+
+    #[tool(
+        description = "Export one layer's own channel to a file beneath the write root (#23913): `kind: \"pixels\"` (default) writes the layer's raw pixels with mask, effects, opacity and blend stripped, positioned on the document canvas; `kind: \"mask\"` writes the mask channel as grayscale over the whole canvas (a group's mask included), its default filling the untouched area. Groups have no pixels of their own."
+    )]
+    async fn layer_export(&self, Parameters(p): Parameters<LayerExportParams>) -> Result<CallToolResult, McpError> {
+        let mut opts = json!({"layer": p.layer, "path": p.path});
+        if let Some(v) = &p.kind {
+            opts["kind"] = json!(v);
+        }
+        if let Some(v) = &p.format {
+            opts["format"] = json!(v);
+        }
+        let (index, opts) = (p.index, opts);
+        let headless_opts = opts.clone();
+        if let Some(r) = self.headless_op(move |h| h.export_layer_channel(index, &headless_opts)).await {
+            return to_result(r);
+        }
+        if index.is_some() {
+            return Ok(fail("`index` is only supported in headless mode"));
+        }
+        let Some(b) = self.bridge_client() else {
+            return Ok(no_backend());
+        };
+        to_result(b.call("app.layerExport", opts).await)
     }
 
     #[tool(

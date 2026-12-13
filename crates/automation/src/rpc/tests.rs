@@ -709,6 +709,36 @@ fn doc_export_layers_writes_only_beneath_the_write_root() {
 }
 
 #[test]
+fn layer_export_channel_writes_raw_pixels_beneath_the_write_root() {
+    let base = std::env::temp_dir().join(format!("pc-layer-channel-{}", std::process::id()));
+    let root = base.join("workspace");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&root).unwrap();
+    let mut h = Headless::with_workspace(crate::AuthorizedWorkspace::new(Some(&root), Some(&root)).unwrap());
+    h.handle("doc.new", json!({"width": 12, "height": 8, "background": "white", "name": "card"})).unwrap();
+    let badge = h.handle("engine.execute", json!({"command": "layer.new.layer", "params": {"name": "Badge"}})).unwrap()["layer"].clone();
+
+    // Raw pixels of the (empty, transparent) Badge layer, at the document's size.
+    let exported = h.handle("layer.exportChannel", json!({"layer": badge, "path": "badge.png"})).unwrap();
+    assert_eq!(exported["path"], "badge.png", "{exported}");
+    let bytes = std::fs::read(root.join("badge.png")).unwrap();
+    assert_eq!(photocraft_codecs::decode(&bytes).unwrap().dimensions(), (12, 8));
+
+    // A layer without a mask refuses the mask channel and writes nothing.
+    let refused = h.handle("layer.exportChannel", json!({"layer": badge, "kind": "mask", "path": "badge-mask.png"})).unwrap_err().to_string();
+    assert!(refused.contains("has no mask"), "{refused}");
+    assert!(!root.join("badge-mask.png").exists());
+
+    // Outside the write root nothing is created.
+    let escaped = base.join("escaped.png");
+    let refused = h.handle("layer.exportChannel", json!({"layer": badge, "path": "../escaped.png"})).unwrap_err().to_string();
+    assert!(refused.contains("parent traversal"), "{refused}");
+    assert!(!escaped.exists());
+    drop(h);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
 fn doc_export_data_sets_refuse_collisions_and_import_reads_the_root() {
     let base = std::env::temp_dir().join(format!("pc-doc-data-sets-{}", std::process::id()));
     let root = base.join("workspace");

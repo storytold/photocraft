@@ -10,6 +10,10 @@ mod layers_to_files_index_tests;
 #[path = "layers_to_files_tif_tests.rs"]
 mod layers_to_files_tif_tests;
 
+#[cfg(test)]
+#[path = "export_channels_tests.rs"]
+mod export_channels_tests;
+
 // ---------- Export ----------
 
 /// Layers to Files requires another layer when the document only contains a Background.
@@ -173,6 +177,71 @@ pub fn export_layers_report_with(s: &Session, p: &Value, mut write: impl FnMut(&
         report.files.push(name);
     }
     Ok(report)
+}
+
+/// Export one layer's own channel as a single file, streamed to `write` as one filename (its
+/// extension is the format) plus bytes: `kind: "pixels"` (the default) writes the layer's raw
+/// pixels with its mask, vector mask, effects, opacity and blend stripped — the layer alone,
+/// at its place on the canvas; `kind: "mask"` writes the mask surface's own grayscale values
+/// (density not applied) over the whole canvas, the surface's default filling the untouched
+/// area. A group has no pixels of its own but its mask exports like any layer's. Automation
+/// writes exactly these bytes beneath its write root (#23913).
+pub fn export_layer_channels_with(s: &Session, p: &Value, mut write: impl FnMut(&str, &[u8]) -> Result<()>) -> Result<Vec<String>> {
+    let cmd = "layer.exportChannels";
+    let layer_id =
+        p.get("layer").and_then(Value::as_u64).ok_or_else(|| EngineError::BadParams { cmd: cmd.into(), msg: "`layer` (a layer id) is required".into() })?;
+    let kind = p.get("kind").and_then(Value::as_str).unwrap_or("pixels");
+    if kind != "pixels" && kind != "mask" {
+        return Err(EngineError::BadParams { cmd: cmd.into(), msg: "`kind` must be \"pixels\" or \"mask\"".into() });
+    }
+    let format = bare_format(p.get("format").and_then(Value::as_str).unwrap_or("png"))
+        .ok_or_else(|| EngineError::BadParams { cmd: cmd.into(), msg: "`format` must be a file extension such as png".into() })?;
+    let _authorization = crate::jobs::render_authorization_scope(s.authorize);
+    let save = SaveOpts::from_params(s, p, cmd)?;
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let target = d.doc.layer(LayerId(layer_id)).ok_or_else(|| EngineError::Other(format!("no layer {layer_id}")))?.clone();
+    let mut one = (*d.doc).clone();
+    let name = format!("layer.{format}");
+    if kind == "mask" {
+        let mask = target.mask.as_ref().ok_or_else(|| EngineError::Other(format!("layer {} has no mask", target.name)))?;
+        let rect = one.bounds();
+        let mut values = Vec::new();
+        mask.surface.read_region_into(rect, &mut values);
+        let fmt = one.pixel_format();
+        let mut data = Vec::with_capacity(values.len() * fmt.channels());
+        for v in &values {
+            let mut px = [0.0f32; 8];
+            let k = from_rgba_into(&fmt, [*v, *v, *v, 1.0], &mut px);
+            data.extend_from_slice(&px[..k]);
+        }
+        let mut surf = Surface::new(fmt);
+        surf.write_region(rect, &data);
+        let mut only = Layer::new(target.name.clone(), LayerContent::Raster(surf));
+        only.id = target.id;
+        one.layers = vec![only].into();
+    } else {
+        if target.children().is_some() {
+            return Err(EngineError::Other("a group has no pixels of its own; export a layer inside it, or its mask with kind \"mask\"".into()));
+        }
+        if matches!(target.content, LayerContent::Adjustment(_)) {
+            return Err(EngineError::Other("adjustment layer has no pixels of its own".into()));
+        }
+        let mut only = target;
+        only.visible = true;
+        only.clipped = false;
+        only.blend = photocraft_color::BlendMode::Normal;
+        only.opacity = 1.0;
+        only.fill_opacity = 1.0;
+        only.excluded_channels = 0;
+        only.blend_if = photocraft_doc::BlendIf::default();
+        only.mask = None;
+        only.vector_mask = None;
+        only.effects = photocraft_doc::Effects::default();
+        one.layers = vec![only].into();
+    }
+    let (bytes, _warnings) = encode(&one, &name, save)?;
+    write(&name, &bytes)?;
+    Ok(vec![name])
 }
 
 /// How deep [`plan_layer_exports`] follows groups before refusing the document.

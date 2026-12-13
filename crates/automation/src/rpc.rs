@@ -223,6 +223,12 @@ impl Headless {
                 let opts = Value::Object(opts);
                 if method == "doc.exportLayers" { self.export_layers(index_of(&p)?, dir, &opts) } else { self.export_data_sets(index_of(&p)?, dir, &opts) }
             }
+            "layer.exportChannel" => {
+                if p.get("path").and_then(Value::as_str).is_none() {
+                    return Err(bad("layer.exportChannel needs `path`"));
+                }
+                self.export_layer_channel(index_of(&p)?, &p)
+            }
             "doc.importDataSets" => {
                 let path = str_of(&p, "path").ok_or_else(|| bad("doc.importDataSets needs `path`"))?;
                 let mut opts = p.as_object().cloned().unwrap_or_default();
