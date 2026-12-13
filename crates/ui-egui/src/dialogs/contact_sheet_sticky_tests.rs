@@ -12,7 +12,7 @@ use crate::PhotocraftApp;
 type Change = (&'static str, fn() -> Value);
 
 /// Every value the user can change.
-const CHANGED: [Change; 16] = [
+const CHANGED: [Change; 17] = [
     ("includeSubfolders", || json!(false)),
     ("units", || json!("pixels")),
     ("width", || json!(1200.0)),
@@ -27,10 +27,16 @@ const CHANGED: [Change; 16] = [
     ("rows", || json!(2)),
     ("rotateForBestFit", || json!(true)),
     ("autoSpacing", || json!(false)),
-    // The font before the caption, which greys it.
-    ("font", || json!("Courier")),
+    // The font before the caption, which greys it. A family the Font list holds (#13690).
+    ("font", || json!(other_family())),
+    ("fontSize", || json!(20.0)),
     ("caption", || json!(false)),
 ];
+
+/// A family of the Font list other than the default (#13690).
+fn other_family() -> String {
+    crate::type_tool::families().iter().find(|f| *f != photocraft_text::fonts::DEFAULT_FAMILY).cloned().expect("a second font family")
+}
 
 /// The dialog open from the menu over `app`.
 fn open_in(mut app: Box<PhotocraftApp>) -> (H, DialogId) {
@@ -135,5 +141,5 @@ fn the_folder_and_font_of_the_last_ok_survive_a_restart() {
     let mut session = photocraft_engine::Session::new();
     session.load_prefs_json(&saved).unwrap();
     let (h, id) = open_in(PhotocraftApp::new(session, crate::Services::default()));
-    assert_eq!((field(&h, id, "input"), field(&h, id, "font")), (json!(dir.path().to_string_lossy()), json!("Courier")));
+    assert_eq!((field(&h, id, "input"), field(&h, id, "font")), (json!(dir.path().to_string_lossy()), json!(other_family())));
 }
