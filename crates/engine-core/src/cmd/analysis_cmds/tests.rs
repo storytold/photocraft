@@ -731,9 +731,11 @@ fn eight_bit_selection_measurement_includes_level_127_and_excludes_126() {
     assert_eq!(list_127["rows"][0]["values"]["count"].as_u64(), Some(1));
     assert_eq!(list_127["rows"][0]["values"]["area"].as_f64(), Some(16.0));
 
-    // Uniform level 126 stays below the feature cutoff.
+    // Uniform level 126 stays below the feature cutoff: it logs a Count 0 row (#16508).
     let mut at_126 = make_session([126, 126, 126, 126]);
-    assert!(at_126.execute("image.analysis.recordMeasurements", json!({"source": "selection"})).is_err());
+    at_126.execute("image.analysis.recordMeasurements", json!({"source": "selection"})).unwrap();
+    let list_126 = at_126.execute("measurementLog.list", json!({})).unwrap();
+    assert_eq!(list_126["rows"][0]["values"]["count"].as_u64(), Some(0));
 }
 
 #[test]
@@ -790,4 +792,30 @@ fn auto_record_measurements_requires_an_active_source() {
     let rows = list["rows"].as_array().unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["values"]["area"].as_f64(), Some(19200.0));
+}
+
+#[test]
+fn active_faint_selection_records_count_zero_with_blank_geometry() {
+    use photocraft_color::PixelFormat;
+    use photocraft_raster::Surface;
+
+    for level in [64u8, 126u8] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 4, "height": 4, "background": "white"})).unwrap();
+        s.edit("selection", |doc, _| {
+            let mut sel = Surface::new(PixelFormat::GRAY8);
+            sel.fill_rect(Rect::new(0, 0, 4, 4), &[f32::from(level) / 255.0]);
+            doc.selection = Some(sel);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("image.analysis.recordMeasurements", json!({"source": "selection"})).unwrap();
+        let list = s.execute("measurementLog.list", json!({})).unwrap();
+        assert_eq!(list["rows"].as_array().map(Vec::len), Some(1), "level {level}");
+        let values = &list["rows"][0]["values"];
+        assert_eq!(values["count"].as_u64(), Some(0), "level {level}");
+        assert!(values.get("area").is_none(), "level {level}: area should be blank");
+        assert!(values.get("width").is_none(), "level {level}: width should be blank");
+        assert!(values.get("height").is_none(), "level {level}: height should be blank");
+    }
 }
