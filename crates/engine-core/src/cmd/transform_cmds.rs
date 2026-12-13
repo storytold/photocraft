@@ -448,7 +448,11 @@ fn check_budget_with_limit(src: Rect, h: &Homography, what: &str, format: PixelF
 /// [`check_budget`] for every warp [`transform_layer`] would make of `l` (for a group, of every
 /// layer inside it), so a transform that doesn't fit is refused before any layer is built and a
 /// group that partly fits isn't half-transformed.
-fn check_layer_budget(doc_sel: Option<&Surface>, l: &Layer, h: &Homography, redraw: Option<(Affine, f32, PixelFormat)>) -> Result<()> {
+fn check_layer_budget(doc_sel: Option<&Surface>, l: &Layer, h: &Homography) -> Result<()> {
+    check_layer_budget_with_redraw(doc_sel, l, h, None)
+}
+
+fn check_layer_budget_with_redraw(doc_sel: Option<&Surface>, l: &Layer, h: &Homography, redraw: Option<(Affine, f32, PixelFormat)>) -> Result<()> {
     if h.is_identity() {
         return Ok(());
     }
@@ -525,7 +529,7 @@ fn transform_layer_with(
     interp: Interp,
     ctl: &Interrupt,
 ) -> Result<()> {
-    check_layer_budget(doc_sel, l, h, None)?;
+    check_layer_budget(doc_sel, l, h)?;
     apply_transform(doc_sel, group, l, h, affine, LayerInterpolation::uniform(interp), ctl)
 }
 
@@ -737,7 +741,7 @@ pub(crate) fn transform_by_map(doc: &mut Document, id: LayerId, h: &Homography, 
     let redraw = affine.map(|a| (a, doc.resolution_dpi, doc.pixel_format()));
     let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
     // Price the smart object caches before they are taken: the fallback warp below isn't budgeted.
-    check_layer_budget(None, l, h, redraw)?;
+    check_layer_budget_with_redraw(None, l, h, redraw)?;
     let taken = crate::smart_cmds::take_caches(std::slice::from_mut(l));
     apply_transform(None, group, l, h, affine, LayerInterpolation::uniform(interp), &Interrupt::NONE)?;
     let snapshot = doc.clone();
@@ -1128,7 +1132,7 @@ fn transform_doc(
     let redraw = affine.map(|a| (a, doc.resolution_dpi, doc.pixel_format()));
     for &id in ids {
         let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-        check_layer_budget(layer_sel(l), l, h, redraw)?;
+        check_layer_budget_with_redraw(layer_sel(l), l, h, redraw)?;
     }
     let mut taken = Vec::new();
     for &id in ids {
