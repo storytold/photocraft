@@ -156,6 +156,37 @@ fn subgroup_destinations_resolve_without_creating_top_groups() {
     assert!(groups.iter().any(|g| g["name"] == "Pastels"), "the top-level Pastels group remains");
 }
 
+/// A move whose parent-qualified subgroup destination does not exist errors before anything is
+/// taken out: the preset stays where it was and can still be moved by a retry.
+#[test]
+fn a_move_to_a_missing_subgroup_destination_removes_nothing() {
+    let mut s = crate::session();
+    s.execute("gradient.presets.appendLegacy", json!({})).unwrap();
+    let listed = |s: &mut crate::Session| s.execute("gradient.presets.list", json!({})).unwrap()["groups"].as_array().unwrap().clone();
+
+    let err = s
+        .execute("gradient.presets.edit", json!({"action": "move", "preset": "Gold", "group": "Metals", "to": "Missing", "parent": "Legacy Gradients"}))
+        .unwrap_err();
+    assert!(err.to_string().contains("no subgroup"), "{err}");
+    let groups = listed(&mut s);
+    assert_eq!(total(&groups), 329, "the failed move removed nothing");
+    let metals = groups.iter().find(|g| g["name"] == "Legacy Gradients").unwrap()["subgroups"].as_array().unwrap()[3]["presets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap_or_default())
+        .collect::<Vec<_>>();
+    assert_eq!(metals.first(), Some(&"Gold"), "Gold is still in Metals");
+
+    // The retry with a real destination works.
+    s.execute(
+        "gradient.presets.edit",
+        json!({"action": "move", "preset": "Gold", "group": "Metals", "to": "Photographic Toning", "parent": "Legacy Gradients"}),
+    )
+    .unwrap();
+    assert_eq!(total(&listed(&mut s)), 329);
+}
+
 #[test]
 fn groups_saved_without_subgroups_still_load() {
     // The pre-#17550 saved shape: no "subgroups" key.

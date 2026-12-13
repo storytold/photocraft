@@ -676,30 +676,45 @@ pub(crate) fn edit_groups<T: Named>(groups: &mut Vec<Group<T>>, action: &str, p:
             let to = req_str(p, "to", cmd)?;
             let parent = str_param(p, "parent");
             let loc = find_loc(groups, name, group).ok_or_else(|| bad(cmd, format!("no preset \"{name}\"")))?;
-            let item = loc.take(groups);
-            let at = p.get("index").and_then(Value::as_u64).map(|i| i as usize);
             // The destination is a top group, a subgroup (named by `to` alone when no top group bears the name,
-            // or by `parent` + `to`), or a new top group the missing-group fallback creates.
-            if let Some(parent_name) = parent {
+            // or by `parent` + `to`), or a new top group the missing-group fallback creates. Resolve it before
+            // taking the preset out, so a missing subgroup destination errors without removing anything.
+            enum Dest {
+                Subgroup(usize, usize),
+                Top(usize),
+                NewTop,
+            }
+            let dest = if let Some(parent_name) = parent {
                 let (gi, si) = groups
                     .iter()
                     .enumerate()
                     .find_map(|(gi, g)| if g.name == parent_name { g.subgroups.iter().position(|sg| sg.name == to).map(|si| (gi, si)) } else { None })
                     .ok_or_else(|| bad(cmd, format!("no subgroup \"{to}\" in \"{parent_name}\"")))?;
-                let items = &mut groups[gi].subgroups[si].items;
-                let at = at.map_or(items.len(), |i| i.min(items.len()));
-                items.insert(at, item);
+                Dest::Subgroup(gi, si)
             } else if let Some(ti) = groups.iter().position(|g| g.name == to) {
-                let at = at.map_or(groups[ti].items.len(), |i| i.min(groups[ti].items.len()));
-                groups[ti].items.insert(at, item);
+                Dest::Top(ti)
             } else if let Some((gi, si)) = groups.iter().enumerate().find_map(|(gi, g)| g.subgroups.iter().position(|sg| sg.name == to).map(|si| (gi, si))) {
-                let items = &mut groups[gi].subgroups[si].items;
-                let at = at.map_or(items.len(), |i| i.min(items.len()));
-                items.insert(at, item);
+                Dest::Subgroup(gi, si)
             } else {
-                let ti = group_index(groups, Some(to));
-                let at = at.map_or(groups[ti].items.len(), |i| i.min(groups[ti].items.len()));
-                groups[ti].items.insert(at, item);
+                Dest::NewTop
+            };
+            let item = loc.take(groups);
+            let at = p.get("index").and_then(Value::as_u64).map(|i| i as usize);
+            match dest {
+                Dest::Subgroup(gi, si) => {
+                    let items = &mut groups[gi].subgroups[si].items;
+                    let at = at.map_or(items.len(), |i| i.min(items.len()));
+                    items.insert(at, item);
+                }
+                Dest::Top(ti) => {
+                    let at = at.map_or(groups[ti].items.len(), |i| i.min(groups[ti].items.len()));
+                    groups[ti].items.insert(at, item);
+                }
+                Dest::NewTop => {
+                    let ti = group_index(groups, Some(to));
+                    let at = at.map_or(groups[ti].items.len(), |i| i.min(groups[ti].items.len()));
+                    groups[ti].items.insert(at, item);
+                }
             }
             Ok(json!({"group": to}))
         }

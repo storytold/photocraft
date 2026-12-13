@@ -1337,15 +1337,22 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
             }
             Act::Run(command, params) => {
                 let Some(reply) = run(app, &command, params) else { continue };
-                after(app, ctx, panel, &event, &reply);
+                after(app, ctx, panel, &event, &reply, rows);
             }
         }
     }
 }
 
-/// What a command's reply changes in the panel: the selection follows a rename, a delete clears it, a new group and a
-/// new preset open their rename.
-fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event: &PresetEvent<PresetKey>, reply: &Value) {
+/// The selected key of the preset named by `item_key` once it stands in folder `dest` (a top group's bare name, or
+/// a subgroup's qualified path).
+fn moved_key(item_key: &str, dest: &str) -> String {
+    let (preset, _, _) = item_key_parts(item_key);
+    if dest.contains(SUBGROUP_SEP) { format!("{dest}{SUBGROUP_SEP}{preset}") } else { preset }
+}
+
+/// What a command's reply changes in the panel: the selection follows a rename and a move to the preset's new
+/// folder, a delete clears it, a new group and a new preset open their rename.
+fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event: &PresetEvent<PresetKey>, reply: &Value, rows: &[PresetKey]) {
     let ui = &mut app.ui.presets_ui;
     match event {
         PresetEvent::Rename { key: PresetKey::Item(key), text, .. } if ui.selected.get(panel.id) == Some(key) => {
@@ -1355,6 +1362,38 @@ fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event
                 None => text.clone(),
             };
             ui.selected.insert(panel.id.into(), renamed);
+        }
+        PresetEvent::MoveTo { key: PresetKey::Item(key), group: PresetKey::Group(group), .. } if ui.selected.get(panel.id) == Some(key) => {
+            let moved = moved_key(key, group);
+            ui.selected.insert(panel.id.into(), moved);
+        }
+        PresetEvent::Reorder(edit) => {
+            // The moved preset's selection follows it into its landing folder (the last folder above the
+            // landing row, as `act` reads it); a moved folder's presets keep their keys.
+            if let Some(mv) = edit.value()
+                && let PresetKey::Item(key) = &mv.key
+                && ui.selected.get(panel.id) == Some(key)
+            {
+                let mut moving_folder = false;
+                let remaining: Vec<&PresetKey> = rows
+                    .iter()
+                    .filter(|key| {
+                        let moved = mv.keys.contains(key);
+                        if matches!(key, PresetKey::Group(_)) {
+                            moving_folder = moved;
+                        }
+                        !moved && !(moving_folder && matches!(key, PresetKey::Item(_)))
+                    })
+                    .collect();
+                let head = &remaining[..mv.to.min(remaining.len())];
+                if let Some(folder) = head.iter().rposition(|key| matches!(key, PresetKey::Group(_)))
+                    && let PresetKey::Group(group) = head[folder]
+                    && let PresetKey::Item(key) = &mv.key
+                {
+                    let moved = moved_key(key, group);
+                    ui.selected.insert(panel.id.into(), moved);
+                }
+            }
         }
         PresetEvent::Delete(PresetKey::Item(_)) | PresetEvent::Footer(PresetFooterEvent::Delete) => {
             ui.selected.remove(panel.id);
