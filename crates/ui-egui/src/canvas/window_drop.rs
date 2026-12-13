@@ -72,7 +72,25 @@ impl Component for WindowFiles {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        let vp = cx.ctx.viewport_id();
+        let has_raw = cx.ctx.input(|i| !i.raw.hovered_files.is_empty() || !i.raw.dropped_files.is_empty());
+        let owner_key = egui::Id::unique("photocraft::os_drop_viewport");
+        let allowed = cx.ctx.data_mut(|d| {
+            if has_raw {
+                d.insert_temp(owner_key, vp);
+            }
+            let owner = d.get_temp::<egui::ViewportId>(owner_key);
+            owner.is_none() || owner == Some(vp)
+        });
+        if !allowed {
+            return;
+        }
         self.dropped = cx.window_drop_target::<OsFiles, _>(&WholeWindow::new(cx.rect));
+        if self.dropped.is_some() {
+            cx.ctx.data_mut(|d| {
+                d.remove::<egui::ViewportId>(owner_key);
+            });
+        }
     }
 
     fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
@@ -95,6 +113,14 @@ pub(super) fn take(ui: &mut egui::Ui, rect: Rect) -> Option<OsFiles> {
 /// pass's.
 pub(super) fn open(app: &mut PhotocraftApp, ctx: &egui::Context, files: OsFiles) {
     let at = app.cursor_pos(ctx);
+    if let Some((window, shown, doc_at)) = app.floating_canvas_drop(ctx, at) {
+        if app.session.active_index() != Some(shown) {
+            app.session.set_active(shown);
+        }
+        super::document_windows::raise_in_stacking(ctx, Some(window));
+        app.open_dropped(ctx, files.files, DropTo::Canvas { at: doc_at });
+        return;
+    }
     let mut to = app.drop_to(ctx, at);
     // The files go to the document the canvas shows there, which the drop activates, as a press does: on a pane of
     // Window › Arrange's n-up or Tile arrangement that pane's document; on the single canvas while the active document
@@ -110,6 +136,30 @@ pub(super) fn open(app: &mut PhotocraftApp, ctx: &egui::Context, files: OsFiles)
         app.session.set_active(shown);
         to = app.drop_to(ctx, at);
     }
+    app.open_dropped(ctx, files.files, to);
+}
+
+/// Opens or places `files` dropped onto a native floating document window (`window`, showing `doc`),
+/// using `canvas` in the child viewport's points: on the uncovered canvas they are placed in `doc`,
+/// anywhere else (title bar, status bar, under a modal) they open as documents.
+pub(super) fn open_in_document_window(app: &mut PhotocraftApp, ctx: &egui::Context, window: u64, doc: photocraft_doc::DocId, canvas: Rect, files: OsFiles) {
+    let at = app.cursor_pos(ctx);
+    let uncovered = !app.dialog_open() && at.is_some_and(|p| ctx.layer_id_at(p).is_none_or(|l| l.order == egui::Order::Background));
+    let to = match (at.filter(|_| uncovered), super::tabs::document_index(app, doc)) {
+        (Some(p), Some(idx)) if canvas.contains(p) => {
+            if app.session.active_index() != Some(idx) {
+                app.session.set_active(idx);
+            }
+            super::document_windows::raise_in_stacking(ctx, Some(window));
+            let host = super::document_display::CanvasHost { idx, window: Some(window) };
+            let doc_at = craft::ui::canvas::ToolHost::shown_space(ctx, host.canvas_id()).map(|space| {
+                let d = space.view.to_doc(p);
+                [d.x, d.y]
+            });
+            DropTo::Canvas { at: doc_at }
+        }
+        _ => DropTo::Window,
+    };
     app.open_dropped(ctx, files.files, to);
 }
 

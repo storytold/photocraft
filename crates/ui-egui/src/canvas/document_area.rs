@@ -36,6 +36,7 @@ pub fn document_area(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         app.dock_drop_rect = None;
         // It replaces the canvas too: a file dropped where the canvas was opens, not into the hidden document.
         app.drop_canvas_rect = None;
+        app.drop_floating_canvases.clear();
         app.ui.task_bar_shown = None;
     } else {
         crate::distort_ui::drop_foreign(app, ui.ctx());

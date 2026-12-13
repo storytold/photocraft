@@ -482,10 +482,20 @@ fn screen_mode_return(app: &PhotocraftApp, ctx: &egui::Context, hidden: bool) ->
     })
 }
 
+/// A fallback-layer floating document window's canvas shown in the main viewport, for root and web drop routing.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FloatingDropCanvas {
+    pub window: u64,
+    pub doc: DocId,
+    pub layer: egui::LayerId,
+    pub canvas: Rect,
+}
+
 /// The floating document windows, each in its own OS window (or on the fallback layer where there is
 /// none). `ui` is the frame's root `Ui`: `DocumentWindow` is a container shown in a parent. None shows while the
 /// document area shows the active document full screen ([`full_screen_shows_active`]).
 pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    app.drop_floating_canvases.clear();
     let hidden = full_screen_shows_active(app);
     let mut returning = screen_mode_return(app, ui.ctx(), hidden);
     if hidden {
@@ -557,6 +567,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let mut sampling_press = false;
         let mut sampling_viewport = egui::ViewportId::ROOT;
         let inner = DocumentWindow::new(title).first_placed(rect).overlay(|o| o.size_limits(SizeLimits::at_least(MIN_SIZE))).show(ui, |ui, cx| {
+            let dropped = (ui.ctx().viewport_id() != egui::ViewportId::ROOT).then(|| super::window_drop::take(ui, ui.max_rect())).flatten();
             clicked |= ui.rect_contains_pointer(ui.max_rect()) && ui.input(|i| i.pointer.any_pressed());
             // Ctrl+Alt++ / Ctrl+Alt+- invert Resize Windows to Fit for this zoom only; the preference stays (#18196).
             // The zoom eases in over a few passes, so the press is kept until the pass that lands it. The key is
@@ -661,6 +672,9 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 }
             }
             view = after;
+            if let Some(files) = dropped {
+                super::window_drop::open_in_document_window(app, ui.ctx(), id, document, canvas, files);
+            }
         });
         let output = inner.output;
         dock |= os_move_dropped(app, ui.ctx(), id, output.response.id, bar_rect, dock_target);
@@ -1156,6 +1170,12 @@ pub(super) fn document_window_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui,
         // The host releases ownership during its finishing pass. That pass still belongs to the sample.
         let preserve_active = scoped && (held_sample || super::sampling::inactive_image_press(app, doc, &canvas));
         out = (after, rect, preserve_active);
+        if ui.ctx().viewport_id() == egui::ViewportId::ROOT
+            && rect.is_positive()
+            && let Some(doc_id) = document
+        {
+            app.drop_floating_canvases.push(FloatingDropCanvas { window, doc: doc_id, layer: ui.layer_id(), canvas: rect });
+        }
     });
     out
 }

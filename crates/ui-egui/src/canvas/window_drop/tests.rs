@@ -270,3 +270,236 @@ fn a_folder_dropped_on_an_indexed_document_s_canvas_is_reported_as_a_folder() {
     assert!(h.state().ui.status_error, "the folder is reported as an error");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_file_dropped_on_an_embedded_floating_document_canvas_is_placed_in_that_document() {
+    let (dir, file) = png_file("embedded-floating");
+    let mut h = harness(2);
+    let ctx = h.ctx.clone();
+    let floating_doc = serde_json::to_value(h.state().session.documents()[1].doc.id).unwrap();
+    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.floatInWindow", json!({"document": floating_doc})).unwrap();
+    h.run_steps(4);
+    crate::menus::invoke(h.state_mut(), &ctx, "document.activate", json!({"document": 0})).unwrap();
+    h.run_steps(4);
+    assert_eq!(h.state().session.active_index(), Some(0));
+
+    let win_id = h.state().ui.document_windows.floating[0].0.id;
+    let host = crate::canvas::document_display::CanvasHost { idx: 1, window: Some(win_id) };
+    let canvas = craft::ui::canvas::ToolHost::shown_space(&ctx, host.canvas_id()).expect("floating canvas is shown").view.rect;
+
+    // Web builds route through `dropped_on_canvas`: hovering/dropping on the floating canvas
+    // must classify as placement and activate that floating document before reading `active()`.
+    h.event(egui::Event::PointerMoved(canvas.center()));
+    h.step();
+    assert_eq!(h.state_mut().dropped_on_canvas(&ctx, &["probe.png".to_string()]), vec![true]);
+    assert_eq!(h.state().session.active_index(), Some(1));
+
+    crate::menus::invoke(h.state_mut(), &ctx, "document.activate", json!({"document": 0})).unwrap();
+    h.run_steps(2);
+    let before = (layers(&h, 0), layers(&h, 1));
+    drop_at(&mut h, &file, canvas.center());
+    step_until(&mut h, |h| layers(h, 0) != before.0 || layers(h, 1) != before.1);
+    assert_eq!((layers(&h, 0), layers(&h, 1)), (before.0, before.1 + 1), "the file is placed in the floating document");
+    assert_eq!(doc_names(&h), vec!["doc-1.png".to_string(), "doc-2.png".to_string()], "no new document opens");
+    assert_eq!(h.state().session.active_index(), Some(1), "the drop activates the floating document");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_file_dropped_on_a_native_floating_document_window_places_on_its_canvas_and_opens_on_its_bar() {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::rc::Rc;
+
+    #[derive(Default)]
+    struct NativeHost {
+        windows: HashMap<egui::ViewportId, egui::Rect>,
+        events: HashMap<egui::ViewportId, Vec<egui::Event>>,
+        hovered: HashMap<egui::ViewportId, Vec<egui::HoveredFile>>,
+        dropped: HashMap<egui::ViewportId, Vec<Arc<dyn egui::DroppedFile + Send + Sync>>>,
+        pointer: HashMap<egui::ViewportId, egui::Pos2>,
+        focused_cmds: Vec<egui::ViewportId>,
+        time: f64,
+    }
+
+    impl NativeHost {
+        fn infos(&self) -> egui::ViewportIdMap<egui::ViewportInfo> {
+            let info = |rect: egui::Rect| egui::ViewportInfo {
+                inner_rect: Some(rect),
+                outer_rect: Some(rect),
+                focused: Some(false),
+                native_pixels_per_point: Some(1.0),
+                ..Default::default()
+            };
+            std::iter::once((egui::ViewportId::ROOT, info(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0)))))
+                .chain(self.windows.iter().map(|(&id, &rect)| (id, info(rect))))
+                .collect()
+        }
+    }
+
+    let (dir, file) = png_file("native-floating");
+    let second_file = dir.join("other.png");
+    std::fs::copy(&file, &second_file).unwrap();
+
+    let host = Rc::new(RefCell::new(NativeHost::default()));
+    let render_host = Rc::clone(&host);
+    egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
+        let id = viewport.ids.this;
+        let (input, infos_snapshot) = {
+            let mut h = render_host.borrow_mut();
+            let pos = viewport.builder.position.unwrap_or(egui::pos2(120.0, 90.0));
+            let size = viewport.builder.inner_size.unwrap_or(vec2(500.0, 400.0));
+            let rect = *h.windows.entry(id).or_insert_with(|| egui::Rect::from_min_size(pos, size));
+            let infos = h.infos();
+            let input = egui::RawInput {
+                viewport_id: id,
+                viewports: infos.clone(),
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, rect.size())),
+                events: std::mem::take(h.events.entry(id).or_default()),
+                hovered_files: h.hovered.get(&id).cloned().unwrap_or_default(),
+                dropped_files: std::mem::take(h.dropped.entry(id).or_default()),
+                focused: false,
+                time: Some(h.time),
+                ..Default::default()
+            };
+            (input, infos)
+        };
+        let _ = infos_snapshot;
+        let mut out = ctx.run_ui(input, |ui| (viewport.viewport_ui_cb)(ui));
+        out.textures_delta.clear();
+        let mut h = render_host.borrow_mut();
+        for (&vp, vp_out) in &out.viewport_output {
+            if vp_out.commands.contains(&egui::ViewportCommand::Focus) {
+                h.focused_cmds.push(vp);
+            }
+        }
+    });
+
+    let cursor_host = Rc::clone(&host);
+    let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).with_max_steps(64).build_eframe(move |cc| {
+        use craft::window::policy::{CaptionFamily, Captions, Decision, Desktop, DesktopKind, Frame};
+        let frame = Frame::Integrated(Captions { family: CaptionFamily::Windows, layout: craft::window::Layout::default() });
+        let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
+        PhotocraftApp::setup_window(&cc.egui_ctx, crate::theme::AppTheme::pro(), Decision { frame, overridden: None, desktop }, None);
+        cc.egui_ctx.set_embed_viewports(false);
+        let cursor_host = Rc::clone(&cursor_host);
+        let services = crate::Services {
+            import: Some(Box::new(|name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions| {
+                photocraft_io::import_with_options(name, bytes, opts).map(|r| (r.document, r.warnings)).map_err(|e| e.to_string())
+            })),
+            cursor_pos: Some(Box::new(move |ctx: &egui::Context| cursor_host.borrow().pointer.get(&ctx.viewport_id()).copied())),
+            ..Default::default()
+        };
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), services);
+        app.run("file.new", json!({"width": 320, "height": 240, "name": "doc-1.png"})).unwrap();
+        app.run("file.new", json!({"width": 320, "height": 240, "name": "doc-2.png"})).unwrap();
+        let doc2 = app.session.documents()[1].doc.id;
+        app.ui.document_windows.float(&doc2, egui::Rect::from_min_size(egui::pos2(120.0, 90.0), vec2(500.0, 400.0))).unwrap();
+        app.run("document.activate", json!({"document": 0})).unwrap();
+        app
+    });
+
+    let step_native = |h: &mut H, host: &Rc<RefCell<NativeHost>>| {
+        let (infos, dt_time) = {
+            let mut nh = host.borrow_mut();
+            nh.time += 1.0 / 60.0;
+            (nh.infos(), nh.time)
+        };
+        h.input_mut().viewports = infos;
+        h.input_mut().time = Some(dt_time);
+        h.step();
+        let mut nh = host.borrow_mut();
+        for (&vp, vp_out) in &h.output().viewport_output {
+            if vp_out.commands.contains(&egui::ViewportCommand::Focus) {
+                nh.focused_cmds.push(vp);
+            }
+        }
+    };
+
+    for _ in 0..6 {
+        step_native(&mut h, &host);
+    }
+    let child_vp = *host.borrow().windows.keys().next().expect("native floating viewport opened");
+    let win_id = h.state().ui.document_windows.floating[0].0.id;
+    let space = craft::ui::canvas::ToolHost::shown_space(&h.ctx, crate::canvas::document_display::CanvasHost { idx: 1, window: Some(win_id) }.canvas_id())
+        .expect("floating canvas rendered");
+    let canvas = space.view.rect;
+
+    // 1. Drop onto the floating window's canvas: places as a layer in doc-2.png and focuses the child viewport.
+    let before = (layers(&h, 0), layers(&h, 1));
+    host.borrow_mut().pointer.insert(child_vp, canvas.center());
+    host.borrow_mut().events.entry(child_vp).or_default().push(egui::Event::PointerMoved(canvas.center()));
+    for _ in 0..3 {
+        host.borrow_mut().hovered.insert(child_vp, vec![egui::HoveredFile { path: Some(file.clone()), mime: "image/png".into() }]);
+        step_native(&mut h, &host);
+    }
+    host.borrow_mut().hovered.remove(&child_vp);
+    host.borrow_mut().dropped.entry(child_vp).or_default().push(Arc::new(DroppedPath(file.clone())));
+    let t = std::time::Instant::now();
+    while layers(&h, 1) == before.1 && t.elapsed() < std::time::Duration::from_secs(30) {
+        step_native(&mut h, &host);
+    }
+    assert_eq!((layers(&h, 0), layers(&h, 1)), (before.0, before.1 + 1), "placed in floating document");
+    assert_eq!(doc_names(&h), vec!["doc-1.png".to_string(), "doc-2.png".to_string()], "canvas drop opens no new document");
+    assert_eq!(h.state().session.active_index(), Some(1), "canvas drop activates floating document");
+    assert!(host.borrow().focused_cmds.contains(&child_vp), "floating viewport received focus");
+
+    // 2. Commit Free Transform, then drop onto the floating window's title bar (above the canvas): opens as a new document.
+    crate::transform_tool::commit(h.state_mut());
+    for _ in 0..2 {
+        step_native(&mut h, &host);
+    }
+    let bar_point = egui::pos2(canvas.center().x, (canvas.min.y * 0.5).max(8.0));
+    assert!(!canvas.contains(bar_point), "bar_point is above the canvas");
+    host.borrow_mut().pointer.insert(child_vp, bar_point);
+    host.borrow_mut().events.entry(child_vp).or_default().push(egui::Event::PointerMoved(bar_point));
+    for _ in 0..3 {
+        host.borrow_mut().hovered.insert(child_vp, vec![egui::HoveredFile { path: Some(second_file.clone()), mime: "image/png".into() }]);
+        step_native(&mut h, &host);
+    }
+    host.borrow_mut().hovered.remove(&child_vp);
+    host.borrow_mut().dropped.entry(child_vp).or_default().push(Arc::new(DroppedPath(second_file.clone())));
+    let t = std::time::Instant::now();
+    while doc_names(&h).len() < 3 && t.elapsed() < std::time::Duration::from_secs(30) {
+        step_native(&mut h, &host);
+    }
+    assert_eq!(doc_names(&h), vec!["doc-1.png".to_string(), "doc-2.png".to_string(), "other.png".to_string()], "title-bar drop opens a document");
+    assert_eq!(layers(&h, 1), before.1 + 1, "title-bar drop does not place a layer");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_drop_on_an_inactive_floating_document_commits_the_previous_document_s_transform() {
+    let (dir, file) = png_file("floating-transform-commit");
+    let second_file = dir.join("second.png");
+    std::fs::copy(&file, &second_file).unwrap();
+    let mut h = harness(2);
+    let ctx = h.ctx.clone();
+    let floating_doc = serde_json::to_value(h.state().session.documents()[1].doc.id).unwrap();
+    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.floatInWindow", json!({"document": floating_doc})).unwrap();
+    h.run_steps(4);
+    crate::menus::invoke(h.state_mut(), &ctx, "document.activate", json!({"document": 0})).unwrap();
+    h.run_steps(4);
+    assert_eq!(h.state().session.active_index(), Some(0));
+
+    let main_canvas = h.state().drop_canvas_rect.expect("main canvas is shown");
+    let win_id = h.state().ui.document_windows.floating[0].0.id;
+    let host = crate::canvas::document_display::CanvasHost { idx: 1, window: Some(win_id) };
+    let floating_canvas = craft::ui::canvas::ToolHost::shown_space(&ctx, host.canvas_id()).expect("floating canvas is shown").view.rect;
+
+    let before = (layers(&h, 0), layers(&h, 1));
+    drop_at(&mut h, &file, main_canvas.center());
+    step_until(&mut h, |h| h.state().ui.transform.is_some());
+    assert_eq!(layers(&h, 0), before.0 + 1, "first placement is open in doc 0");
+
+    // Dropping a second file onto inactive floating doc 1 must commit doc 0's transform in doc 0
+    // (preserving its placed layer) and place the second file in doc 1.
+    drop_at(&mut h, &second_file, floating_canvas.center());
+    step_until(&mut h, |h| layers(h, 1) > before.1);
+    assert_eq!(h.state().session.active_index(), Some(1), "floating document became active");
+    assert_eq!(layers(&h, 0), before.0 + 1, "previous document's placed layer was committed, not cancelled");
+    assert_eq!(layers(&h, 1), before.1 + 1, "second file placed in floating document");
+    assert_eq!(doc_names(&h), vec!["doc-1.png".to_string(), "doc-2.png".to_string()]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
