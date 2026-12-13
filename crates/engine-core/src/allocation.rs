@@ -135,6 +135,12 @@ pub fn check_dense_with(area: photocraft_geom::Rect, bytes_per_px: u64, extra: u
     check_budget_with(area, bytes_per_px, extra, MAX_DENSE_BYTES, purpose)
 }
 
+/// [`check_dense`] against a `limit` in bytes, for an operation whose one buffer must stay below
+/// what the allocator can be expected to give, not only below the budget of the whole command.
+pub fn check_dense_within(area: photocraft_geom::Rect, bytes_per_px: u64, limit: u64, purpose: &str) -> Result<()> {
+    check_budget(area, bytes_per_px, limit, purpose)
+}
+
 fn check_budget(area: photocraft_geom::Rect, bytes_per_px: u64, limit: u64, purpose: &str) -> Result<()> {
     check_budget_with(area, bytes_per_px, 0, limit, purpose)
 }
