@@ -735,6 +735,40 @@ fn a_cancelled_save_still_counts_until_its_worker_returns() {
 }
 
 #[test]
+fn jobs_that_only_keep_the_window_drawing_finish_without_beeping() {
+    static BEEPS: AtomicUsize = AtomicUsize::new(0);
+    fn count_beep() {
+        BEEPS.fetch_add(1, Ordering::Relaxed);
+    }
+    BEEPS.store(0, Ordering::Relaxed);
+    let mut h = app_harness_with(crate::Services { beep: Some(count_beep), ..Default::default() });
+    h.state_mut().run("prefs.set", json!({"path": "general.beepWhenDone", "value": true})).unwrap();
+    let mut finish = |command: &str| {
+        let Started::Job(id) = h.state_mut().session.start_job(command, json!({}), "Job", false, |_| Ok(json!({})), |_, result| Ok(result)).unwrap() else {
+            panic!("{command} did not start as a job")
+        };
+        let started = Instant::now();
+        let event = loop {
+            if let Some(event) = h.state_mut().session.poll_jobs().into_iter().find(|event| event.id == id) {
+                break event;
+            }
+            assert!(started.elapsed() < Duration::from_secs(10), "{command} did not finish");
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        let ctx = h.ctx.clone();
+        crate::jobs_ui::on_event(h.state_mut(), &ctx, event);
+    };
+    // They ran on the UI thread before, silently: a beep on every Copy or thumbnail Ctrl+click
+    // is new noise.
+    for command in ["edit.copy", "edit.copyMerged", "select.loadSelection", "select.loadLuminosity"] {
+        finish(command);
+    }
+    assert_eq!(BEEPS.load(Ordering::Relaxed), 0, "no beep for a copy or a selection load");
+    finish("filter.blur.gaussianBlur");
+    assert_eq!(BEEPS.load(Ordering::Relaxed), 1, "other jobs still beep");
+}
+
+#[test]
 fn cancelled_batch_with_partial_results_reports_cancellation_without_beeping() {
     static BEEPS: AtomicUsize = AtomicUsize::new(0);
     fn count_beep() {
