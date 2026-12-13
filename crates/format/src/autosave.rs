@@ -205,6 +205,7 @@ fn claim_recovery_key(dir: &Path, key: &str) -> RecoveryLease {
     let claim = with_recovery_key_lock(dir, key, || write_recovery_owner(dir, key, &token).map_err(FormatError::Io));
     let claim_error = claim.err().map(|error| error.to_string());
     *active = generation;
+    drop(active);
     RecoveryLease {
         key: key.to_owned(),
         generation,
