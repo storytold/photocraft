@@ -84,8 +84,8 @@ fn caption_shape(painter: &egui::Painter) -> egui::Shape {
 #[test]
 fn painter_queued_fully_and_partly_clipped_captions_are_not_visible_evidence() {
     let ctx = egui::Context::default();
-    let output = ctx.run(Default::default(), |ctx| {
-        let mut painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new("caption clip control")));
+    let mut output = ctx.run_pass(Default::default(), |ctx| {
+        let mut painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("caption clip control")));
         let shape = caption_shape(&painter);
         let bounds = shape.visual_bounding_rect();
         assert!(bounds.is_positive());
@@ -96,6 +96,7 @@ fn painter_queued_fully_and_partly_clipped_captions_are_not_visible_evidence() {
             painter.add(shape.clone());
         }
     });
+    output.textures_delta.clear();
     assert_eq!(output.shapes.len(), 3, "the actual painter retains the hidden and partly clipped shapes");
     let mut texts = Vec::new();
     for shape in &output.shapes {
@@ -111,8 +112,8 @@ fn nested_paint_chunks_keep_parent_child_clips_and_post_tessellation_transforms(
     use egui::epaint::ClippedShape;
     let ctx = egui::Context::default();
     let mut expected = egui::Rect::NOTHING;
-    let output = ctx.run(Default::default(), |ctx| {
-        let mut painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new("nested caption clips")));
+    let mut output = ctx.run_pass(Default::default(), |ctx| {
+        let mut painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("nested caption clips")));
         let shape = caption_shape(&painter);
         let bounds = shape.visual_bounding_rect();
         let transform = TSTransform::new(egui::vec2(100.0, 50.0), 2.0);
@@ -126,6 +127,7 @@ fn nested_paint_chunks_keep_parent_child_clips_and_post_tessellation_transforms(
             painter.add(egui::Shape::PaintChunk(vec![outer].into()));
         }
     });
+    output.textures_delta.clear();
     assert_eq!(output.shapes.len(), 3);
     let mut texts = Vec::new();
     for shape in &output.shapes {
