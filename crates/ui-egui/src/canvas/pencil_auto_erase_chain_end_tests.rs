@@ -168,6 +168,72 @@ fn adding_a_sampler_ends_the_chain_without_changing_history() {
 }
 
 #[test]
+fn a_browse_script_restarts_the_chain_only_after_a_sampler_was_added() {
+    for nested in [false, true] {
+        let mut app = scene(true);
+        click(&mut app, 20.0, Modifiers::NONE);
+        let history = app.session.active().unwrap().history.generation();
+        let add = json!(["view.colorSamplers.add", {"x": 42, "y": 10}]);
+        let refused = json!(["view.colorSamplers.add", {"x": -1, "y": 10}]);
+
+        script(&mut app, "file.scripts.browse", json!({"steps": [["brush.get", {}]]}));
+        assert!(crate::stroke_constraint::line_preview_start(&app, Tool::Pencil, true).is_some());
+        script(&mut app, "file.scripts.browse", json!({"steps": [refused.clone(), add.clone()]}));
+        let state = app.session.active().unwrap();
+        assert!(state.color_samplers.is_empty(), "a refused step does not add a sampler or run later steps");
+        assert_eq!(state.history.generation(), history);
+        assert!(crate::stroke_constraint::line_preview_start(&app, Tool::Pencil, true).is_some());
+        click(&mut app, 35.0, Modifiers::SHIFT);
+        assert_eq!(point_count(&app), 2);
+        assert_eq!(pixel(&app, 29)[3], 255);
+
+        let history = app.session.active().unwrap().history.generation();
+        let steps = if nested {
+            // A later refusal doesn't undo the sampler already added by the inner script.
+            json!([["file.scripts.browse", {"steps": [add, refused]}]])
+        } else {
+            json!([add])
+        };
+        script(&mut app, "file.scripts.browse", json!({"steps": steps}));
+        let state = app.session.active().unwrap();
+        assert_eq!(state.color_samplers.len(), 1);
+        assert_eq!(state.history.generation(), history);
+        assert_restart(&mut app, BLACK);
+    }
+}
+
+#[test]
+fn a_pencil_preset_restarts_the_chain_only_if_it_changes_auto_erase() {
+    let mut app = scene(true);
+    for (name, auto_erase) in [("Pencil Auto Erase On", true), ("Pencil Auto Erase Off", false)] {
+        app.run(
+            "tool.presets.new",
+            json!({"name": name, "tool": "pencil", "includeColor": false, "options": {"toolOptions": {"pencil_auto_erase": auto_erase}}}),
+        )
+        .unwrap();
+    }
+    click(&mut app, 20.0, Modifiers::NONE);
+    let history = app.session.active().unwrap().history.generation();
+    let foreground = app.session.tools.foreground;
+    let background = app.session.tools.background;
+
+    crate::preset_panels::tool_presets::select(&mut app, "Missing Pencil Preset");
+    assert!(crate::stroke_constraint::line_preview_start(&app, Tool::Pencil, true).is_some());
+    crate::preset_panels::tool_presets::select(&mut app, "Pencil Auto Erase On");
+    assert!(app.ui.tool_options.pencil_auto_erase);
+    assert!(crate::stroke_constraint::line_preview_start(&app, Tool::Pencil, true).is_some());
+    crate::preset_panels::tool_presets::select(&mut app, "Pencil Auto Erase Off");
+    assert!(!app.ui.tool_options.pencil_auto_erase);
+    crate::preset_panels::tool_presets::select(&mut app, "Pencil Auto Erase On");
+    assert!(app.ui.tool_options.pencil_auto_erase);
+
+    assert_eq!(app.session.active().unwrap().history.generation(), history);
+    assert_eq!(app.session.tools.foreground, foreground);
+    assert_eq!(app.session.tools.background, background);
+    assert_restart(&mut app, BLACK);
+}
+
+#[test]
 fn a_new_history_state_ends_the_chain() {
     let mut app = scene(true);
     click(&mut app, 20.0, Modifiers::NONE);

@@ -88,6 +88,17 @@ impl PhotocraftApp {
                 && ["foreground", "background", "foregroundCmyk", "backgroundCmyk"].into_iter().any(|role| params.get(role).is_some_and(|v| !v.is_null())))
     }
 
+    /// A Browse script reports each executed step, including successful steps before a later failure.
+    fn script_added_color_sampler(reply: &Value) -> bool {
+        reply.get("results").and_then(Value::as_array).is_some_and(|steps| {
+            steps.iter().any(|step| match step["command"].as_str() {
+                Some("view.colorSamplers.add") => step.get("result").is_some() && step.get("error").is_none(),
+                Some("file.scripts.browse") => step.get("result").is_some_and(Self::script_added_color_sampler),
+                _ => false,
+            })
+        })
+    }
+
     pub(crate) fn run_command(&mut self, id: &str, params: Value) -> Result<Value, String> {
         // Samplers are view state here, so adding one does not advance document History.
         let resets_pencil_chain = id == "view.colorSamplers.add" || Self::color_command_resets_pencil_chain(id, &params);
@@ -95,7 +106,8 @@ impl PhotocraftApp {
         self.run_depth += 1;
         let r = self.run_command_at_depth(id, params);
         self.run_depth -= 1;
-        if resets_pencil_chain && r.is_ok() {
+        let script_added_sampler = id == "file.scripts.browse" && r.as_ref().is_ok_and(Self::script_added_color_sampler);
+        if (resets_pencil_chain && r.is_ok()) || script_added_sampler {
             self.last_pencil_auto_erase = None;
         }
         // A new symmetry ends the sessions that frame the one it replaced, so their move can't land

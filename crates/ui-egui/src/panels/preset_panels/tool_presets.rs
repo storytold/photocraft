@@ -71,7 +71,10 @@ pub fn select(app: &mut PhotocraftApp, name: &str) {
                 }
             }
         }
-        if let Ok(opts) = serde_json::from_value(cur) {
+        if let Ok(opts) = serde_json::from_value::<crate::state::ToolOptions>(cur) {
+            if opts.pencil_auto_erase != app.ui.tool_options.pencil_auto_erase {
+                app.last_pencil_auto_erase = None;
+            }
             *app.ui.tool_options = opts;
             if let Some(show) = show_reference_point {
                 crate::transform_tool::set_reference_point(app, show);
