@@ -487,20 +487,8 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             if document_derived(command, &p.key) {
                 p = p.not_remembered();
             }
-            // The engine records committed conversions, including scripts/actions. A stale form's
-            // shared memory must not override that per-source destination or the last conversion options.
-            if command == photocraft_engine::color_cmds::CONVERT_PROFILE_MEMORY
-                && (matches!(p.key.as_str(), "intent" | "bpc" | "dither" | "flatten") || (p.key == "profile" && remembered_destination))
-            {
-                p = p.not_remembered();
-            }
-            if command == photocraft_engine::color_cmds::CONVERT_PROFILE_MEMORY
-                && p.key == "profile"
-                && let ParamKind::Choice { options, .. } = &mut p.kind
-            {
-                for (id, label) in [("working-rgb", tl!("Working RGB")), ("working-cmyk", tl!("Working CMYK")), ("working-gray", tl!("Working Gray"))] {
-                    options.push((id.into(), Label::from(label)));
-                }
+            if command == photocraft_engine::color_cmds::CONVERT_PROFILE_MEMORY {
+                p = convert_profile_param(p, remembered_destination);
             }
             // Global Light's Altitude takes whole degrees, as its Angle does (#14980).
             if command == "layer.layerStyle.globalLight" && p.key == "altitude" {
@@ -568,6 +556,23 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         }));
     }
     list
+}
+
+/// Keep committed conversion memory authoritative while retaining the working-space choices.
+fn convert_profile_param(mut p: Param, remembered_destination: bool) -> Param {
+    // The engine records committed conversions, including scripts/actions. A stale form's
+    // shared memory must not override that per-source destination or the last conversion options.
+    if matches!(p.key.as_str(), "intent" | "bpc" | "dither" | "flatten") || (p.key == "profile" && remembered_destination) {
+        p = p.not_remembered();
+    }
+    if p.key == "profile"
+        && let ParamKind::Choice { options, .. } = &mut p.kind
+    {
+        for (id, label) in [("working-rgb", tl!("Working RGB")), ("working-cmyk", tl!("Working CMYK")), ("working-gray", tl!("Working Gray"))] {
+            options.push((id.into(), Label::from(label)));
+        }
+    }
+    p
 }
 
 /// The read-only shape swatch beside Name, shared by the Edit menu and Pen path dialog. Not a full-width row: one of
