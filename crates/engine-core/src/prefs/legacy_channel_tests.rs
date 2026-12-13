@@ -1,21 +1,22 @@
 //! #14325: Edit › Keyboard Shortcuts › Use Legacy Channel Shortcuts. A stored choice, off by
 //! default and taking effect at once: in an RGB document ⌘1…⌘4 target Red, Green, Blue and the
-//! first alpha channel ([`LEGACY_CHANNEL_SHORTCUTS`]), and ⌘1 / ⌘2 no longer zoom or target the
-//! composite. The key dispatch itself is the shell's; this file checks the table it follows.
+//! first alpha channel ([`legacy_channel_shortcuts`]), and ⌘1 / ⌘2 no longer zoom or target the
+//! composite. The key dispatch itself is the shell's; this file checks the table it follows. The
+//! other modes, ⌘` and the ⌥ loads (#18436) are in `cmd/legacy_channel_modes_tests.rs`.
 
 use crate::cmd::channel_cmds::ChannelTarget;
 use serde_json::{Value, json};
 
-use super::{LEGACY_CHANNEL_SHORTCUTS, SavedPrefsExt, replaced_by_legacy_channel_keys};
+use super::{LegacyChannelLayout, SavedPrefsExt, legacy_channel_shortcuts, replaced_by_legacy_channel_keys};
 use crate::Session;
 
 fn set(s: &mut Session, value: Value) -> Result<Value, String> {
     s.execute("prefs.set", json!({"path": "useLegacyChannelShortcuts", "value": value})).map_err(|e| e.to_string())
 }
 
-/// The command the legacy keys give `key`, in our notation.
+/// The command the legacy keys give `key` in an RGB document, in our notation.
 fn legacy(key: &str) -> Option<&'static str> {
-    LEGACY_CHANNEL_SHORTCUTS.iter().find(|(k, _)| *k == key).map(|(_, id)| *id)
+    legacy_channel_shortcuts(LegacyChannelLayout::Color).into_iter().find(|(k, _)| k == key).map(|(_, id)| id)
 }
 
 /// An RGB document with one alpha channel.
@@ -65,21 +66,20 @@ fn the_legacy_keys_target_red_green_blue_and_the_first_alpha_channel() {
         s.execute(id, json!({})).unwrap();
         assert_eq!(target(&s), want, "{key} → {id}");
     }
-    // One key lower than with the box off, up to ⌘7; ⌘8 and ⌘9 have none.
-    for n in 1..=7 {
+    // One key lower than with the box off, up to ⌘9 (slots 10 and 11, #18436).
+    for n in 1..=9 {
         assert_eq!(legacy(&format!("Cmd+{n}")), Some(format!("channel.target.slot{}", n + 2)).as_deref());
     }
-    assert_eq!(legacy("Cmd+8"), None);
-    assert_eq!(legacy("Cmd+9"), None);
     assert_eq!(legacy("Cmd+0"), None, "⌘0 (Fit on Screen) is not a channel key");
 }
 
 #[test]
 fn the_keys_it_takes_over_are_100_percent_the_composite_and_the_slots() {
-    for id in ["view.actualPixels", "channel.target.composite", "channel.target.slot3", "channel.target.slot9"] {
+    // ⌥⌘2 (Load Luminosity) loads Green with the box on (#18436).
+    for id in ["view.actualPixels", "channel.target.composite", "channel.target.slot3", "channel.target.slot9", "select.loadLuminosity"] {
         assert!(replaced_by_legacy_channel_keys(id), "{id}");
     }
-    for id in ["view.fitOnScreen", "channel.target.layerMask", "select.loadLuminosity", "edit.undo"] {
+    for id in ["view.fitOnScreen", "channel.target.layerMask", "select.loadSelection", "edit.undo"] {
         assert!(!replaced_by_legacy_channel_keys(id), "{id}");
     }
 }
@@ -104,10 +104,13 @@ fn a_missing_slot_names_the_key_that_reached_it() {
     set(&mut s, json!(true)).unwrap();
     let err = s.execute("channel.target.slot7", json!({})).unwrap_err().to_string();
     assert!(err.contains(&format!("no channel for {}", key(5))), "with the legacy keys, ⌘5 reaches slot 7: {err}");
-    // Other modes keep today's keys (not measured).
+    // In an 8-bit Grayscale document with the box on, slot 4 is ⌘3, or ⌘4 with a layer mask selected (#18436): the
+    // message names no key it can't be sure of.
     let mut g = crate::session();
     g.execute("file.new", json!({"width": 4, "height": 4, "mode": "gray"})).unwrap();
-    set(&mut g, json!(true)).unwrap();
     let err = g.execute("channel.target.slot4", json!({})).unwrap_err().to_string();
     assert!(err.contains(&format!("no channel for {}", key(4))), "{err}");
+    set(&mut g, json!(true)).unwrap();
+    let err = g.execute("channel.target.slot4", json!({})).unwrap_err().to_string();
+    assert!(err.contains("no channel for that key") && !err.contains(&key(4)) && !err.contains(&key(3)), "{err}");
 }

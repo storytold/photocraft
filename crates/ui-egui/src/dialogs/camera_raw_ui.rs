@@ -821,8 +821,8 @@ fn finish(app: &mut PhotocraftApp, result: &RawDevelopResult) -> Result<Value, S
             // Apply Previous Settings, in this window and the next, gives a raw the settings of the raw
             // shown at a Done, or at an Open once that raw has opened (`open_all`).
             if result.finish == RawFinish::Done {
-                let reply = filmstrip::done(app, settings);
-                // A failed write keeps the workspace and every raw open, so no edit is lost.
+                let reply = filmstrip::done(app, settings, &raw, &original);
+                // Keep the workspace and every raw open when Done cannot save the edits.
                 if reply.get("done").and_then(Value::as_bool) == Some(false) {
                     return Err(app.ui.status.clone());
                 }
