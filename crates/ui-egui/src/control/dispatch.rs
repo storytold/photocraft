@@ -1424,6 +1424,22 @@ fn input_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequ
     if req.method == "ui.pointer" {
         return Some(pointer(app, ctx, &req.params));
     }
+    // Paste while editing type (#18254): the runtime would ask the window for the clipboard text, which nothing answers
+    // under automation, so the key pastes the text itself when it can read it; else the key goes on as input.
+    if req.method == "ui.key"
+        && is_paste_chord(&req.params)
+        && app.ui.text_edit.is_some()
+        // A modal dialog takes the key, as it takes a real one: the type layer behind it is not written.
+        && !app.dialog_open()
+        // Another text field holding the keyboard (the task bar's Size) takes its own paste, not the type layer.
+        && !ctx.text_edit_focused()
+        && let Some(pasted) = crate::menus::paste_clipboard_text_into_type_edit(app, ctx)
+    {
+        return Some(match pasted {
+            Ok(result) => ok(result),
+            Err(e) => err(e),
+        });
+    }
     let view = crate::canvas::document_display::active_view(app);
     let map = move |_page: usize, at: egui::Pos2| view.as_ref().map(|view| view.to_screen(Point::new(f64::from(at.x), f64::from(at.y))));
     let host = WindowHost::of(ctx);
@@ -1435,6 +1451,30 @@ fn input_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequ
         }
         Err(e) => err(e),
     })
+}
+
+/// Whether a `ui.key` is the plain paste chord: V with Command (or Ctrl off the Mac), not held, with no other modifier.
+/// The flags are read at the top level, or under `modifiers` when it is given (top-level ones are then ignored, as
+/// for `ui.pointer`). A flag that is not a boolean (or null) is no chord: the key goes on to `ui.key`'s own checks,
+/// which refuse it.
+fn is_paste_chord(params: &Value) -> bool {
+    let flags = match params.get("modifiers") {
+        None | Some(Value::Null) => params,
+        Some(grouped @ Value::Object(_)) => grouped,
+        Some(_) => return false,
+    };
+    let flag = |name: &str| match flags.get(name) {
+        None | Some(Value::Null) => Some(false),
+        Some(Value::Bool(on)) => Some(*on),
+        Some(_) => None,
+    };
+    let (Some(command), Some(ctrl), Some(shift), Some(alt)) = (flag("command"), flag("ctrl"), flag("shift"), flag("alt")) else {
+        return false;
+    };
+    // `hold` is the key's own field, not a modifier: a held V is no paste.
+    let released = matches!(params.get("hold"), None | Some(Value::Null) | Some(Value::Bool(false)));
+    let v = params.get("key").and_then(Value::as_str).is_some_and(|key| key.eq_ignore_ascii_case("v"));
+    v && (command || (ctrl && !cfg!(target_os = "macos"))) && !shift && !alt && released
 }
 
 /// What one `ui.pointer` event does.
