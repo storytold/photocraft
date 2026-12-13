@@ -35,8 +35,10 @@ use crate::theme::Tokens;
 /// engine stores it on its presets (empty for the ungrouped).
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, MemoProps, PlainData)]
 pub(crate) enum BrushKey {
-    /// A preset, by name.
+    /// A preset, by name (the first case-insensitive match).
     Preset(String),
+    /// A later same-named preset, by its zero-based occurrence among case-insensitive matches.
+    PresetOccurrence { name: String, occurrence: usize },
     /// A group or a folder inside one.
     Folder {
         /// The group.
@@ -154,7 +156,8 @@ pub(crate) fn preset_rows(presets: &[BrushPreset], env: &Env, parts: BrushCardPa
             let count = counts.get(&(label, &path[..=k])).copied().unwrap_or(0);
             rows.push(PresetRow::group(BrushKey::Folder { group: raw.to_string(), folder: path[..=k].to_vec() }, name.as_str(), k + 1).count(count));
         }
-        rows.push(brush_row(BrushKey::Preset(p.name.clone()), p.name.clone(), path.len() + 1, f64::from(p.brush.size), parts, env, &paint_of(&p.brush)));
+        let occurrence = presets[..i].iter().filter(|q| q.name.eq_ignore_ascii_case(&p.name)).count();
+        rows.push(brush_row(preset_key(p.name.clone(), occurrence), p.name.clone(), path.len() + 1, f64::from(p.brush.size), parts, env, &paint_of(&p.brush)));
     }
     rows
 }
@@ -162,7 +165,21 @@ pub(crate) fn preset_rows(presets: &[BrushPreset], env: &Env, parts: BrushCardPa
 /// The current preset's row: only while a preset of that name exists, so a deleted preset does not stay picked.
 pub(crate) fn current_key(tools: &photocraft_engine::ToolState) -> Option<BrushKey> {
     let name = tools.current_preset.as_deref()?;
-    tools.presets.iter().find(|p| p.name.eq_ignore_ascii_case(name)).map(|p| BrushKey::Preset(p.name.clone()))
+    let (index, preset) = tools.presets.iter().enumerate().filter(|(_, p)| p.name.eq_ignore_ascii_case(name)).nth(tools.current_preset_occurrence)?;
+    let occurrence = tools.presets[..index].iter().filter(|p| p.name.eq_ignore_ascii_case(&preset.name)).count();
+    Some(preset_key(preset.name.clone(), occurrence))
+}
+
+fn preset_key(name: String, occurrence: usize) -> BrushKey {
+    if occurrence == 0 { BrushKey::Preset(name) } else { BrushKey::PresetOccurrence { name, occurrence } }
+}
+
+fn preset_parts(key: &BrushKey) -> Option<(&str, usize)> {
+    match key {
+        BrushKey::Preset(name) => Some((name, 0)),
+        BrushKey::PresetOccurrence { name, occurrence } => Some((name, *occurrence)),
+        BrushKey::Folder { .. } => None,
+    }
 }
 
 /// Every input of the Brushes panel's view: the presets and the brush size it shows, and its own list state.
@@ -394,16 +411,19 @@ fn brush_tool_for_pick(app: &mut PhotocraftApp, name: &str) {
 fn command_of(app: &PhotocraftApp, event: PresetEvent<BrushKey>, rows: &[BrushKey]) -> Option<(&'static str, Value)> {
     let presets = app.session.tools.presets.as_ref();
     match event {
-        PresetEvent::Select { key: BrushKey::Preset(name), .. } => Some(("tools.setBrush", json!({ "preset": name }))),
+        PresetEvent::Select { key, .. } if let Some((name, occurrence)) = preset_parts(&key) => Some(("tools.setBrush", pick_params(name, occurrence))),
         // The double click's first click already picked it.
-        PresetEvent::Activate { key: BrushKey::Preset(name), .. } => {
-            let current = app.session.tools.current_preset.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(&name));
-            (!current).then(|| ("tools.setBrush", json!({ "preset": name })))
+        PresetEvent::Activate { key, .. } if let Some((name, occurrence)) = preset_parts(&key) => {
+            let current = app.session.tools.current_preset.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(&name))
+                && app.session.tools.current_preset_occurrence == occurrence;
+            (!current).then(|| ("tools.setBrush", pick_params(name, occurrence)))
         }
         PresetEvent::Rename { key, text, .. } => {
             let text = text.trim().to_string();
             match key {
-                BrushKey::Preset(name) => (!text.is_empty() && text != name).then(|| ("brush.presets.rename", json!({ "name": name, "newName": text }))),
+                key if let Some((name, _)) = preset_parts(&key) => {
+                    (!text.is_empty() && text != name).then(|| ("brush.presets.rename", json!({ "name": name, "newName": text })))
+                }
                 BrushKey::Folder { group, folder } => {
                     let old = folder.last().unwrap_or(&group);
                     if text.is_empty() || text == *old {
@@ -417,7 +437,7 @@ fn command_of(app: &PhotocraftApp, event: PresetEvent<BrushKey>, rows: &[BrushKe
                 }
             }
         }
-        PresetEvent::Delete(BrushKey::Preset(name)) => Some(("brush.presets.delete", json!({ "name": name }))),
+        PresetEvent::Delete(key) if let Some((name, _)) = preset_parts(&key) => Some(("brush.presets.delete", json!({ "name": name }))),
         PresetEvent::Delete(BrushKey::Folder { group, folder }) => {
             let mut p = json!({ "group": group });
             if !folder.is_empty() {
@@ -425,7 +445,7 @@ fn command_of(app: &PhotocraftApp, event: PresetEvent<BrushKey>, rows: &[BrushKe
             }
             Some(("brush.presets.deleteGroup", p))
         }
-        PresetEvent::MoveTo { key: BrushKey::Preset(name), group: BrushKey::Folder { group, folder }, .. } => {
+        PresetEvent::MoveTo { key, group: BrushKey::Folder { group, folder }, .. } if let Some((name, _)) = preset_parts(&key) => {
             Some(("brush.presets.move", json!({ "name": name, "group": group, "folder": folder })))
         }
         // A drag is applied once, on its commit (or as a single `Set`).
@@ -440,12 +460,16 @@ fn command_of(app: &PhotocraftApp, event: PresetEvent<BrushKey>, rows: &[BrushKe
     }
 }
 
+fn pick_params(name: &str, occurrence: usize) -> Value {
+    if occurrence == 0 { json!({ "preset": name }) } else { json!({ "preset": name, "presetOccurrence": occurrence }) }
+}
+
 /// Whether `k` is `root` or lies inside it.
 fn inside(presets: &[BrushPreset], k: &BrushKey, root: &BrushKey) -> bool {
     let BrushKey::Folder { group: g, folder: f } = root else { return false };
     let at = match k {
         BrushKey::Folder { .. } => Some(k.clone()),
-        BrushKey::Preset(name) => parent_of(presets, name),
+        key if let Some((name, _)) = preset_parts(key) => parent_of(presets, name),
     };
     matches!(at, Some(BrushKey::Folder { group, folder }) if group == *g && folder.starts_with(f))
 }
@@ -479,14 +503,14 @@ pub(super) fn drop_place(
     let dest = match (parent, remaining[shown_before], next) {
         (Some(parent), _, _) => parent.clone(),
         (None, folder @ BrushKey::Folder { .. }, _) => folder.clone(),
-        (None, BrushKey::Preset(_), Some(BrushKey::Preset(after))) => parent_of(presets, after)?,
-        (None, BrushKey::Preset(before), _) => parent_of(presets, before)?,
+        (None, key, Some(after)) if preset_parts(key).is_some() && preset_parts(after).is_some() => parent_of(presets, preset_parts(after)?.0)?,
+        (None, key, _) if preset_parts(key).is_some() => parent_of(presets, preset_parts(key)?.0)?,
     };
     let header = remaining[..to].iter().rposition(|k| **k == dest)?;
     // Right after the destination's own header the preset goes first, even past the hidden rows of a closed one.
     let from = if header == shown_before { header + 1 } else { to };
     let anchor = remaining[from..].iter().take_while(|k| inside(presets, k, &dest)).find_map(|k| match k {
-        BrushKey::Preset(n) => Some(n),
+        key if let Some((n, _)) = preset_parts(key) => Some(n),
         BrushKey::Folder { .. } => None,
     });
     // One header can show two stored groups (presets saved without a group and in "My Brushes"), and the engine counts
@@ -510,7 +534,7 @@ fn reorder_command(presets: &[BrushPreset], mv: &ReorderMove<BrushKey>, rows: &[
     let remaining: Vec<&BrushKey> = rows.iter().filter(|k| !mv.keys.iter().any(|m| *k == m || inside(presets, k, m))).collect();
     let to = mv.to.min(remaining.len());
     match &mv.key {
-        BrushKey::Preset(name) => {
+        key if let Some((name, _)) = preset_parts(key) => {
             let (BrushKey::Folder { group, folder }, index) = drop_place(presets, name, &remaining, to, mv.parent.as_ref(), grid, closed)? else {
                 return None;
             };
@@ -557,7 +581,7 @@ fn reorder_command(presets: &[BrushPreset], mv: &ReorderMove<BrushKey>, rows: &[
                         }
                     }
                 }
-                Some(BrushKey::Preset(_)) => return None,
+                Some(key) if preset_parts(key).is_some() => return None,
             }
             Some(("brush.presets.moveGroup", p))
         }

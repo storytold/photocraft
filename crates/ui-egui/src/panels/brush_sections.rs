@@ -243,7 +243,7 @@ impl Pane<'_> {
             browser = browser.selection(Bind::given(Selection::single(key)));
         }
         browser.show(ui).events.into_iter().find_map(|event| match event {
-            PresetEvent::Select { key: BrushKey::Preset(name), .. } => Some(name),
+            PresetEvent::Select { key: BrushKey::Preset(name) | BrushKey::PresetOccurrence { name, .. }, .. } => Some(name),
             _ => None,
         })
     }

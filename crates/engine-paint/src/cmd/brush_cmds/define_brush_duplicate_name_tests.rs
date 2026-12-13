@@ -99,6 +99,24 @@ fn save_still_replaces_the_first_case_insensitive_name_match() {
 }
 
 #[test]
+fn set_brush_keeps_name_only_first_match_and_accepts_an_explicit_occurrence() {
+    let mut s = session(8);
+    s.execute("edit.defineBrushPreset", json!({"name": "Duplicate"})).unwrap();
+    s.execute("tools.setBrush", json!({"brush": {"size": 37}})).unwrap();
+    set_source(&mut s, Rect::new(2, 1, 6, 3), 0.5);
+    s.execute("edit.defineBrushPreset", json!({"name": "DUPLICATE"})).unwrap();
+    let second_tip = s.tools.brush.tip.clone();
+
+    s.execute("tools.setBrush", json!({"preset": "duplicate"})).unwrap();
+    assert_ne!(s.tools.brush.tip, second_tip, "name-only scripts retain first-match behavior");
+    assert_eq!(s.tools.current_preset_occurrence, 0);
+
+    s.execute("tools.setBrush", json!({"preset": "duplicate", "presetOccurrence": 1})).unwrap();
+    assert_eq!(s.tools.brush.tip, second_tip, "the picker can select the distinct later tip");
+    assert_eq!(s.tools.current_preset_occurrence, 1);
+}
+
+#[test]
 fn unnamed_update_targets_the_newest_duplicate() {
     let mut s = session(8);
     s.execute("edit.defineBrushPreset", json!({"name": "Duplicate"})).unwrap();

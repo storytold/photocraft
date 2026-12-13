@@ -532,6 +532,10 @@ fn preset(name: &str) -> BrushKey {
     BrushKey::Preset(name.into())
 }
 
+fn preset_occurrence(name: &str, occurrence: usize) -> BrushKey {
+    if occurrence == 0 { BrushKey::Preset(name.into()) } else { BrushKey::PresetOccurrence { name: name.into(), occurrence } }
+}
+
 /// A finished reorder gesture of `moved` to `to`, landing in `parent`.
 fn reorder(moved: BrushKey, to: usize, parent: Option<BrushKey>) -> PresetEvent<BrushKey> {
     let mv = ReorderMove::new(moved.clone(), vec![moved], to, false).in_group(parent);
@@ -597,6 +601,41 @@ fn brushes_panel_events_run_their_commands() {
     // The panel's picks go through the same mapping.
     run_picks(&mut app, vec![craft::draw::ui::brush_presets::BrushPick::Select(preset("A1"))], &keys);
     assert_eq!(last_journal(&app), Some(("tools.setBrush".to_string(), json!({"preset": "A1"}))));
+}
+
+#[test]
+fn picker_selects_each_same_named_tip_and_restores_its_row_after_tool_switch() {
+    let mut first = kit("Same name", "Alpha", &[]);
+    first.brush.size = 13.0;
+    first.brush.tip = TipShape::Sampled(GrayTile::from_fn(5, 3, |x, y| if (x + y) % 2 == 0 { 1.0 } else { 0.0 })).into();
+    let mut second = kit("SAME NAME", "Beta", &[]);
+    second.brush.size = 47.0;
+    second.brush.tip = TipShape::Sampled(GrayTile::from_fn(4, 6, |x, y| if x == y % 4 { 0.75 } else { 0.0 })).into();
+    let presets = vec![first.clone(), second.clone()];
+    let mut scratch = app();
+    *scratch.session.tools.presets = std::sync::Arc::new(presets.clone());
+    let mut app = app();
+    *app.session.tools.presets = std::sync::Arc::new(presets);
+
+    let keys: Vec<BrushKey> = rows_of(scratch, PresetView::List).into_iter().map(|row| row.key).collect();
+    let duplicate_keys: Vec<BrushKey> = keys
+        .into_iter()
+        .filter(|key| matches!(key, BrushKey::Preset(name) | BrushKey::PresetOccurrence { name, .. } if name.eq_ignore_ascii_case("same name")))
+        .collect();
+    assert_eq!(duplicate_keys, [preset_occurrence("Same name", 0), preset_occurrence("SAME NAME", 1)]);
+
+    for (key, wanted) in [(duplicate_keys[0].clone(), first), (duplicate_keys[1].clone(), second)] {
+        run_picks(&mut app, vec![craft::draw::ui::brush_presets::BrushPick::Select(key.clone())], &duplicate_keys);
+        assert_eq!(app.session.tools.brush.tip, wanted.brush.tip, "picker row chooses its own tip");
+        assert_eq!(app.session.tools.brush.size, wanted.brush.size);
+        assert_eq!(super::brushes::current_key(&app.session.tools), Some(key.clone()), "the exact duplicate row is selected");
+
+        app.ui.tool = crate::state::Tool::Eraser;
+        crate::paint_mouse::sync_tool_brush(&mut app);
+        app.ui.tool = crate::state::Tool::Brush;
+        crate::paint_mouse::sync_tool_brush(&mut app);
+        assert_eq!(super::brushes::current_key(&app.session.tools), Some(key), "the same row stays selected after switching away");
+    }
 }
 
 /// A fresh session with the Brush tool: shortcuts, the options bar and the Brush Settings body,

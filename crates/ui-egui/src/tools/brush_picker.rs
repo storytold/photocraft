@@ -98,7 +98,11 @@ fn tip_only() -> BrushCardParts {
 pub(crate) fn note_recent(app: &mut PhotocraftApp) {
     let tools = &app.session.tools;
     let current = current_key(tools);
-    let exists = |key: &BrushKey| matches!(key, BrushKey::Preset(name) if tools.presets.iter().any(|p| &p.name == name));
+    let exists = |key: &BrushKey| match key {
+        BrushKey::Preset(name) => tools.presets.iter().any(|p| p.name.eq_ignore_ascii_case(name)),
+        BrushKey::PresetOccurrence { name, occurrence } => tools.presets.iter().filter(|p| p.name.eq_ignore_ascii_case(name)).nth(*occurrence).is_some(),
+        BrushKey::Folder { .. } => false,
+    };
     let mut state = (*app.ui.brush_picker_state).clone();
     if state.note_recent(current.as_ref(), exists) {
         *app.ui.brush_picker_state = state;
