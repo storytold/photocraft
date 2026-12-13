@@ -2,6 +2,35 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.41 — 2026-12-13 — production CommitSink: комната коммитит в `.pcraft` и PSD через io
+
+- `crates/io/src/collab_commit.rs` (L4): `PcraftCommitSink` (`photocraft-format`),
+  `PsdCommitSink` (писатель этого крейта), общий `CommitFile` (хост забирает
+  байты после commit) и `relay_with_commit(doc, CommitFormat)` — точка commit
+  кабинетного хоста с настоящим sink вместо релея без callback (`Unsupported`).
+  Контракт адаптера не менялся, `FailingSink` остаётся refusal-путём тестов.
+- Копии sink'ов убраны из `tests/it/collab_commit.rs` (`.pcraft`) и
+  `tests/it/big_psd.rs` (PSD): оба кейса идут через production-структуры;
+  `commit_ms` в замере PSD остаётся на вызове owner'а, `spent` sink'а убран.
+- Новый `tests/it/collab_host.rs`: комната с raster- и text-слоем (`Shared
+  canvas`), два автора красят по 8×8, owner коммитит; байты открываются
+  io-reader'ом с теми же слоями, id (для `.pcraft`), текстом и пикселями обоих
+  авторов — отдельно `.pcraft` (diff с авторитетным документом пуст) и PSD.
+- `crates/io/examples/collab_host.rs`: `RelayHost` с production sink, stdin
+  `commit` пишет файл в `--out`; прежде такой хост отвечал `Unsupported`.
+- Гейт `agents` (head `ae46e7abf8`, umask 022, `CRAFT_FONTS_DIR`/
+  `CRAFT_I18N_DIR`): линт-шаги `cargo xtask ci` зелёные (fmt, egui-fork,
+  clippy, layers, panel-commands, test-binaries, script-hosts, scorecard);
+  изолированно io it collab 4/4, adapter 119/119 (16 unit + 103 it) и clippy
+  `-p photocraft-io --all-targets -- -D warnings` чисто. nextest **15724: 15708 passed, 16 failed,
+  89 skipped** — все падения в файлах, побайтно равных `origin/main`: 15 в
+  `photocraft-ui-egui` (i18n/palette/file_open/text-direction/display_names —
+  craft-i18n и шрифты хоста) и 1 `mcp_wait` (память). Первый прогон упал на
+  диске хоста (100%, rustc ICE `No space left`), не на коде; после снятия
+  `target/debug/incremental` (33 ГБ) прогон повторён с `CARGO_INCREMENTAL=0`.
+- Дальше: TLS/подпись кабинета на хосте (сторона кабинета), затем общий
+  контракт `craft-crdt`/`craft-libs#160` в пин.
+
 ## 5.40 — 2026-12-13 — truth догнан FF в форк-кандидат; 400 МП и PSD перепрогнаны
 
 - `fork/collab/integration-main-candidate` стоял на `1b9767f0e8`, truth — на
@@ -1090,18 +1119,19 @@
 
 ## Next session
 
-Truth `collab/integration` `745e2a2a89` = `1b9767f0e8` + merge инкремента 16
-(2026-12-12); `.github` побайтно `fork/main`. Гейт инкремента 16 — 5.38,
-PSD-половины commit-seam — 5.39.
+Truth `collab/integration` `02843fbe0c` (2026-12-13); новая ветка
+`collab/prod-commit-sink` `ae46e7abf8` — production-`CommitSink` (5.41).
+`.github` побайтно `fork/main`. Гейт инкремента 17 — 5.40, commit-хоста — 5.41.
 
-0. Commit больше не зависит от реплики-источника: owner просит сервер
-   (`ClientMsg::Commit` → `CommitSink`), ответ — квитанция; fallback-байты идут
-   transferred `ArrayBuffer` через `craft::web_host` (5.37). PSD-половина шва
-   доказана на 100+ МП (5.39). Дальше по `adapters.md` — production-`CommitSink`
-   в кабинетном хосте, TLS и подпись идентичности — на стороне кабинета.
+0. Commit в кабинетном хосте закрыт кодом: `photocraft_io::collab_commit`
+   ставит настоящий sink на релей, `CommitFile` отдаёт байты кабинету; комната
+   с текстом переоткрывается как `.pcraft` и PSD (5.41). Остаётся сторона
+   кабинета: TLS и подпись идентичности на его хосте, хранилище за `CommitFile`.
 1. Контракты `craft-crdt` #345 / `craft-libs` #160 в пине → заменить локальный
    codec/seam общим; production-кодек `photocraft_io::collab_codec` (5.34)
    остаётся источником для серверной реализации. Замеры §2 (5.22) не
    повторять.
 2. Дрейф `origin/main` — рутинный пункт: merge в truth, `.github` не менять
-   (пин `fork/main`), гейт на `agents`, push ключом форка.
+   (пин `fork/main`), гейт на `agents`, push ключом форка. На 2026-12-13
+   `origin/main` `f58d30c047` — предок truth, дрейфа нет.
+

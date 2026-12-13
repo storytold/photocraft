@@ -519,18 +519,34 @@
   refusal, lagging owner), web 44 (квитанция + save-шов). fmt/clippy/layers и
   wasm32 check чисты; `Cargo.lock` и `.github` не менялись.
 
+## Восемнадцатый инкремент (2026-12-13, `collab/prod-commit-sink` `ae46e7abf8`)
+
+- `photocraft_io::collab_commit` — production-`CommitSink` кабинетного хоста:
+  `PcraftCommitSink` (`.pcraft` через `photocraft-format`), `PsdCommitSink`
+  (писатель этого крейта), общий `CommitFile` (хост забирает байты после
+  commit) и `relay_with_commit(doc, CommitFormat)` — релей с настоящим sink
+  вместо `Unsupported`. `FailingSink` остаётся refusal-путём тестов; контракт
+  адаптера не менялся.
+- Копии sink'ов убраны из `tests/it/collab_commit.rs` и `tests/it/big_psd.rs`;
+  новый `tests/it/collab_host.rs` коммитит комнату с raster- и text-слоем и
+  переоткрывает байты io-reader'ом: те же слои, id (`.pcraft`), текст и
+  пиксели обоих авторов, для `.pcraft` ещё пустой diff с авторитетным
+  документом. `examples/collab_host.rs` — `RelayHost` с production sink.
+- Что осталось на стороне кабинета: TLS, подпись идентичности и постоянное
+  хранилище за `CommitFile`.
+
 ## Что осталось до Phase 1 (по возрастанию цены)
 
 | шаг | где |
 |---|---|
-| production-`CommitSink` в кабинетном хосте (`Headless::save` → хранилище кабинета), TLS и подпись идентичности | кабинет |
+| production-`CommitSink` в кабинетном хосте (`photocraft_io::collab_commit`, 5.41); остаётся TLS, подпись идентичности и хранилище кабинета | кабинет |
 | 100+ МП PSD round-trip после мержа; замеры `Patch`/`clone`/`compose`/digest сделаны (STATUS 5.22) | тесты/клиент |
 | Замена локального `seam` общим контрактом `craft-crdt`/`craft-libs` | контракты |
 
 ## Гейты
 
 - `cargo test -p photocraft-collab-adapter`
-- `cargo test -p photocraft-io --test it collab_codec`
+- `cargo test -p photocraft-io --test it collab_codec collab_commit collab_host`
 - `cargo clippy -p photocraft-collab-adapter --all-targets -- -D warnings`
 - `cargo xtask layers`
 - для затронутого движка (если понадобится) — `cargo test -p photocraft-engine`
