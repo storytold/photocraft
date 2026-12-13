@@ -892,6 +892,8 @@ mod pattern_stamp_bar_controls_tests;
 #[cfg(test)]
 mod pencil_behind_clear_refused_tests;
 #[cfg(test)]
+mod pattern_stamp_picker_tests;
+#[cfg(test)]
 mod pencil_pressure_toggles_tests;
 #[cfg(test)]
 mod rasterize_prompt_smart_fill_history_name_tests;
