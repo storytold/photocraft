@@ -1092,8 +1092,8 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<Dial
         fields.set("opacity", opacity);
     }
     let build = builder(app, command, title, params, reset, preview);
-    let id = if assign_memory.is_some() || command == SCALE_EFFECTS {
-        // Assign Profile owns its per-model pick; Scale Effects always starts at its schema default of 100.
+    let id = if command == "edit.assignProfile" || command == SCALE_EFFECTS {
+        // Assign Profile owns its per-model pick (and no pick for Indexed); Scale Effects starts at its schema default of 100.
         // Neither dialog takes the generic command-wide remembered row.
         crate::dialogs::params::open_param_unsaved(app, command, fields, captured, build)
     } else {
