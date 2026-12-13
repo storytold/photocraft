@@ -55,15 +55,17 @@ pub(crate) fn rows(app: &PhotocraftApp) -> Vec<Param> {
 /// target for the next open. Cancel never reaches here, and a run that converted nothing keeps the settings from
 /// before, as in Photoshop.
 pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
+    let record_again = crate::actions::record_again::owns_dialog(app, result.id);
     let params = crate::filter_dialog::command_params(COMMAND, &result.fields);
     match crate::filter_dialog::run_command(app, ctx, COMMAND, result) {
-        Ok(r) => remember(app, &params, &r),
+        Ok(r) if record_again => remember(app, &params, &r),
+        Ok(_) => {}
         Err(error) => crate::notices::error(app, error),
     }
 }
 
 /// Keeps a run's sources and target in the preferences' dialogs map, when the run converted the document.
-fn remember(app: &mut PhotocraftApp, params: &Value, result: &Value) {
+pub(super) fn remember(app: &mut PhotocraftApp, params: &Value, result: &Value) {
     if result.get("changed").and_then(Value::as_bool) != Some(true) {
         return;
     }

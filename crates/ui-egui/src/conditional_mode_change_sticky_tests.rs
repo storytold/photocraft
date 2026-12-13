@@ -240,3 +240,64 @@ fn an_older_preferences_file_loads_and_saving_then_loading_keeps_the_settings() 
         assert_eq!(shown(&h, id), (vec!["RGB Color"], json!("grayscale")), "{what}: {}", file["dialogs"].get(COMMAND).unwrap_or(&Value::Null));
     }
 }
+
+/// A recorded step may commit before its action tail refuses a changed action. The successful
+/// conversion, rather than continuation success, decides which settings reopen next time.
+#[test]
+fn a_committed_conversion_is_remembered_when_action_continuation_fails() {
+    use craft::automation::actions::ActionStep;
+    use photocraft_engine::actions_cmds::{Action, ActionsExt};
+
+    fn deny_mode(id: &str, _: &Value) -> photocraft_engine::Result<()> {
+        if id.starts_with("image.mode.") { Err(photocraft_engine::EngineError::Other("mode conversion denied by test policy".into())) } else { Ok(()) }
+    }
+
+    for case in ["converted", "no change", "invalid sources", "denied", "cancel"] {
+        let mut app = app_on(photocraft_engine::Session::new(), "rgb");
+        let before = json!({"from":["grayscale"],"to":"rgb"});
+        app.session.prefs.edit(|prefs| prefs.dialogs.insert(COMMAND.into(), before.clone()));
+        let mut action = Action::new(
+            "Convert then rename",
+            vec![ActionStep::new(COMMAND, json!({"from":["rgb"],"to":"lab"})), ActionStep::new("layer.renameLayer", json!({"name":"Tail"}))],
+        );
+        action.dialogs.insert(0);
+        app.session.actions_mut().list.push(action).unwrap();
+        let paused = app.run("actions.play", json!({"action":"Convert then rename"})).unwrap();
+        let value = paused["paused"]["dialog"].as_u64().expect("the action paused at its recorded conversion");
+        let id = app.framework.dialogs.open_dialogs().into_iter().map(|dialog| dialog.id).find(|id| id.value() == value).unwrap();
+        assert!(crate::actions::token_of(&app, id).is_some());
+        // The standard recorded editor admits its conversion, but resuming must reject the edited tail.
+        app.session.actions_mut().list.insert_step(0, 1, ActionStep::new("layer.renameLayer", json!({"name":"Changed tail"}))).unwrap();
+        let mut h = crate::warp_text_dialog_tests::harness(app);
+        let history = steps(&h);
+        if case == "denied" {
+            h.state_mut().session.authorize = Some(deny_mode);
+        }
+        set(&mut h, id, "from", if case == "invalid sources" { json!(5) } else { json!(["rgb"]) });
+        set(&mut h, id, "to", json!(if case == "no change" { "rgb" } else { "lab" }));
+        if case == "cancel" {
+            click(&mut h, Role::Button, "Cancel");
+        } else {
+            ok(&mut h, id);
+        }
+        assert!(!is_open(&h, id), "{case}");
+        let converted = matches!(case, "converted" | "invalid sources");
+        assert_eq!(mode(&h), if converted { ColorMode::Lab } else { ColorMode::Rgb }, "{case}");
+        assert_eq!(steps(&h), history + usize::from(converted), "{case}: only the committed conversion adds history");
+        assert_eq!(stored(&h), Some(if case == "converted" { json!({"from":["rgb"],"to":"lab"}) } else { before }), "{case}");
+        assert!(crate::actions::token_of(h.state(), id).is_none(), "{case}: no abandoned continuation");
+        if matches!(case, "converted" | "no change" | "invalid sources") {
+            assert!(h.state().ui.status_error, "{case}: continuation error remains visible");
+            assert!(h.state().ui.status.contains("the action changed while it was paused"), "{case}: {}", h.state().ui.status);
+        }
+        if case == "denied" {
+            assert!(h.state().ui.status_error);
+            assert!(h.state().ui.status.contains("mode conversion denied by test policy"));
+        }
+        // Read the persisted choice through the actual next dialog, rather than only its backing map.
+        let expected = stored(&h).unwrap();
+        let id = reopen(&mut h);
+        assert_eq!(field(&h, id, "from"), expected["from"], "{case}");
+        assert_eq!(field(&h, id, "to"), expected["to"], "{case}");
+    }
+}
