@@ -37,7 +37,7 @@ fn the_page_has_the_quick_export_groups_in_order() {
     let h = harness();
     let order = ["Quick Export Format", "Quick Export Location", "Quick Export Metadata", "Quick Export Color Space"].map(|g| y(&h, g));
     assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}");
-    assert!(h.query_by_label("Convert to sRGB").is_some());
+    assert!(h.query_by_role_and_label(Role::CheckBox, "Convert to sRGB").is_some());
     assert!(h.query_by_label("Last Folder").is_none() && h.query_by_label("Last folder").is_none());
 }
 
