@@ -311,15 +311,15 @@ mod tests {
         assert_eq!(jpeg_size(&progressive), Some((7.0, 5.0)));
         for bad in [
             vec![0xFF, 0xD8],
-            vec![0xFF, 0xD8, 0xFF, 0xE0, 0, 1],       // length below 2
-            vec![0xFF, 0xD8, 0xFF, 0xE0, 0xFF, 0xFF], // length past the end
-            vec![0xFF, 0xD8, 0x00, 0x00],             // not a marker
-            vec![0xFF, 0xD8, 0xFF, 0xDA, 0, 2],       // scan before any frame header
-            vec![0xFF, 0xD8, 0xFF, 0xC0, 0, 17, 8],   // truncated frame header
-            vec![0xFF, 0xD8, 0xFF, 0xC0, 0, 7, 8, 0, 5, 0, 7, 3], // SOF length cannot contain dimensions
-            vec![0xFF, 0xD8, 0xFF, 0xC0, 0, 17, 8, 0, 5, 0, 7, 3], // dimensions present, but SOF is truncated
-            vec![0xFF, 0xD8, 0xFF, 0xC0, 0, 8, 8, 0, 5, 0, 7, 3], // missing component records
-            vec![0xFF, 0xD8, 0xFF, 0xC0, 0, 8, 8, 0, 5, 0, 7, 0], // no components
+            vec![0xFF, 0xD8, 0xFF, 0xE0, 0, 1],                                // length below 2
+            vec![0xFF, 0xD8, 0xFF, 0xE0, 0xFF, 0xFF],                          // length past the end
+            vec![0xFF, 0xD8, 0x00, 0x00],                                      // not a marker
+            vec![0xFF, 0xD8, 0xFF, 0xDA, 0, 2],                                // scan before any frame header
+            vec![0xFF, 0xD8, 0xFF, 0xC0, 0, 17, 8],                            // truncated frame header
+            vec![0xFF, 0xD8, 0xFF, 0xC0, 0, 7, 8, 0, 5, 0, 7, 3],              // SOF length cannot contain dimensions
+            vec![0xFF, 0xD8, 0xFF, 0xC0, 0, 17, 8, 0, 5, 0, 7, 3],             // dimensions present, but SOF is truncated
+            vec![0xFF, 0xD8, 0xFF, 0xC0, 0, 8, 8, 0, 5, 0, 7, 3],              // missing component records
+            vec![0xFF, 0xD8, 0xFF, 0xC0, 0, 8, 8, 0, 5, 0, 7, 0],              // no components
             vec![0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 8, 0, 5, 0, 0, 1, 1, 0x11, 0], // zero width
             vec![0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 8, 0, 0, 0, 7, 1, 1, 0x11, 0], // unresolved height
             [&[0xFF, 0xD8][..], &[0xFF; 64]].concat(),
