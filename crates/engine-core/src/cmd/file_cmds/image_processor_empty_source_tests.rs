@@ -182,6 +182,7 @@ fn a_source_removed_between_formats_keeps_the_written_file_and_read_error() {
                 fs::remove_file(&input).unwrap();
             }
         }),
+        None,
     )
     .unwrap();
     let files = result["files"].as_array().unwrap();
