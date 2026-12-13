@@ -413,6 +413,9 @@ impl Headless {
             }
         };
         let target_text = target.to_str().ok_or_else(|| AutomationError::BadRequest("automation paths must be valid UTF-8".into()))?;
+        // Headless edits and saves often run back to back, before the idle pool drains.
+        // Free unused filter buffers before allocating the encoder's working set (#1637).
+        photocraft_raster::scratch::release();
         let mut warnings = match &self.filesystem {
             Filesystem::Denied => {
                 return Err(AutomationError::PathNotAuthorized("automation filesystem access is not granted: write authority is absent".into()));
