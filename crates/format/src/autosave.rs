@@ -194,6 +194,10 @@ fn recovery_bundle(dir: &Path, key: &str) -> PathBuf {
 }
 
 fn snapshot_digest(bundle: &Path) -> Result<Option<Hash>> {
+    Ok(recovery_manifest_bytes(bundle, &crate::LoadOptions::default())?.map(|bytes| crate::store::hash_bytes(&bytes)))
+}
+
+fn recovery_manifest_bytes(bundle: &Path, opts: &crate::LoadOptions) -> Result<Option<Vec<u8>>> {
     let Some(bundle_meta) = metadata_if_present(bundle)? else { return Ok(None) };
     if !bundle_meta.is_dir() {
         return Err(FormatError::corrupt("recovery bundle is not a directory"));
@@ -202,10 +206,8 @@ fn snapshot_digest(bundle: &Path) -> Result<Option<Hash>> {
     if !manifest_meta.is_file() {
         return Err(FormatError::corrupt("recovery manifest is not a regular file"));
     }
-    let opts = crate::LoadOptions::default();
-    let source = crate::store::DirSource::new(bundle, &opts)?;
-    let bytes = source.get(crate::store::MANIFEST, opts.max_manifest_bytes)?;
-    Ok(Some(crate::store::hash_bytes(&bytes)))
+    let source = crate::store::DirSource::new(bundle, opts)?;
+    source.get(crate::store::MANIFEST, opts.max_manifest_bytes).map(Some)
 }
 
 fn metadata_if_present(path: &Path) -> std::io::Result<Option<std::fs::Metadata>> {
@@ -624,7 +626,9 @@ fn read_recovery_entry(recovery_dir: &Path, key: &str, updated_profile: bool) ->
         saved_at,
         revision: 0,
     };
-    let info = if let Some(metadata) = committed_recovery {
+    // The protected update profile has its own authority to use the metadata
+    // it committed. Normal recovery still reads those private entries as legacy.
+    let info = if let Some(metadata) = committed_recovery.filter(|info| updated_profile || info.get("update_file").is_none()) {
         serde_json::from_value::<RecoveryInfo>(metadata).ok().filter(|info| info.key == key).unwrap_or_else(fallback)
     } else if let Some(bytes) = read_sidecar_bounded(&sidecar, 1 << 20) {
         let mut info = serde_json::from_slice::<RecoveryInfo>(&bytes).ok().filter(|info| info.key == key)?;
@@ -915,7 +919,7 @@ fn sweep_orphans(recovery_dir: &Path, min_age: std::time::Duration) {
             && let Ok(lock) = open_recovery_lock(recovery_dir, &recovery_key_hash(key))
             && lock.try_lock().is_ok()
             && matches!(metadata_if_present(&recovery_dir.join(format!("{key}.json"))), Ok(None))
-            && matches!(snapshot_digest(&path), Ok(None))
+            && incomplete_recovery_bundle(&path)
             && parts.iter().all(|p| untouched_for(p, min_age, true))
         {
             let _ = std::fs::remove_dir_all(&path);
@@ -930,6 +934,16 @@ fn sweep_orphans(recovery_dir: &Path, min_age: std::time::Duration) {
                 sweep_temp_file(&e.path(), min_age);
             }
         }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn incomplete_recovery_bundle(path: &Path) -> bool {
+    let opts = crate::LoadOptions::default();
+    match recovery_manifest_bytes(path, &opts) {
+        Ok(None) => true,
+        Ok(Some(bytes)) => matches!(crate::store::read_manifest_bytes(&bytes, &opts), Err(FormatError::Corrupt(_) | FormatError::Json(_))),
+        Err(_) => false,
     }
 }
 
@@ -1123,7 +1137,7 @@ mod tests {
         let old = UpdateRecoveryFile::Claimed { grant_digest: "12".repeat(32), file_revision: "34".repeat(32), content_digest: None };
         let current = UpdateRecoveryFile::Claimed { grant_digest: "12".repeat(32), file_revision: "56".repeat(32), content_digest: Some("78".repeat(32)) };
         let write = |revision, path: &str, update_file| {
-            let saver = Autosaver::new_with_committed_metadata(dir.clone(), "work", true);
+            let saver = Autosaver::new(&dir, "work");
             saver.request_with_update_file(doc.clone(), revision, Some(path.into()), SaveOptions::default(), Some(update_file)).unwrap();
             assert!(saver.flush().is_some_and(|result| result.is_ok()));
         };
