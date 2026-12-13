@@ -202,11 +202,11 @@ fn shift_added_during_an_alt_copy_keeps_the_existing_copy_route() {
     assert_eq!(after.subpaths[2..], before.transform(&Affine::translate(60.0, 25.0)).subpaths, "copies keep raw travel");
 }
 
-fn snapping_saved_path() -> Box<PhotocraftApp> {
+fn snapping_saved_path(guide: f64) -> Box<PhotocraftApp> {
     let mut app = setup();
     app.run("path.set", json!({"name": "Snapped", "path": photocraft_engine::vector_cmds::path_json(&work(&app))})).unwrap();
     app.ui.selected_path = Some("Snapped".into());
-    app.run("view.newGuide", json!({"orientation": "horizontal", "position": 303.0})).unwrap();
+    app.run("view.newGuide", json!({"orientation": "horizontal", "position": guide})).unwrap();
     app.ui.extras.snap = true;
     app.ui.extras.guides = true;
     app.ui.view.snap_to.guides = true;
@@ -223,12 +223,12 @@ fn saved(app: &PhotocraftApp) -> Path {
 
 #[test]
 fn a_live_snap_target_cannot_pull_a_shift_locked_move_off_its_direction() {
-    let mut control = snapping_saved_path();
+    let mut control = snapping_saved_path(303.0);
     let before = saved(&control);
     let end = drag_to(&mut control, ON_SQUARE, [60.0, 0.0], Modifiers::NONE, Modifiers::NONE);
     tool_event(&mut control, ToolEvent::Up { x: end[0], y: end[1] }, Modifiers::NONE);
     assert_eq!(saved(&control), before.transform(&Affine::translate(60.0, 3.0)), "the real guide pulls a free drag");
-    let mut app = snapping_saved_path();
+    let mut app = snapping_saved_path(303.0);
     let before = saved(&app);
     let end = drag_to(&mut app, ON_SQUARE, [60.0, 25.0], Modifiers::NONE, Modifiers::SHIFT);
     let (kind, shown) = path_selection_preview(&app, &app.session.active().unwrap().doc).unwrap();
@@ -236,4 +236,18 @@ fn a_live_snap_target_cannot_pull_a_shift_locked_move_off_its_direction() {
     assert_eq!(shown, before.transform(&Affine::translate(60.0, 0.0)));
     tool_event(&mut app, ToolEvent::Up { x: end[0], y: end[1] }, Modifiers::SHIFT);
     assert_eq!(saved(&app), shown, "release retains the constraint beside a snap target");
+}
+
+#[test]
+fn releasing_shift_without_pointer_travel_refreshes_the_existing_snap_pull() {
+    let mut app = snapping_saved_path(328.0);
+    let before = saved(&app);
+    let end = drag_to(&mut app, ON_SQUARE, [60.0, 25.0], Modifiers::NONE, Modifiers::SHIFT);
+    let (_, locked) = path_selection_preview(&app, &app.session.active().unwrap().doc).unwrap();
+    assert_eq!(locked, before.transform(&Affine::translate(60.0, 0.0)));
+    tool_event(&mut app, ToolEvent::Move { x: end[0], y: end[1], pressure: 1.0 }, Modifiers::NONE);
+    let (_, shown) = path_selection_preview(&app, &app.session.active().unwrap().doc).unwrap();
+    assert_eq!(shown, before.transform(&Affine::translate(60.0, 28.0)), "the unchanged free-drag route resumes its real guide pull");
+    tool_event(&mut app, ToolEvent::Up { x: end[0], y: end[1] }, Modifiers::NONE);
+    assert_eq!(saved(&app), shown, "the preview and release use the same refreshed snap");
 }
