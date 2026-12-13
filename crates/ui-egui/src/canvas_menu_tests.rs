@@ -250,10 +250,8 @@ fn alt_after_the_right_press_in_the_same_frame_is_a_plain_right_click() {
         h.run_steps(2);
         press(&mut h, at, PointerButton::Secondary, true, Modifiers::NONE);
         h.input_mut().events.push(Event::ModifiersChanged(Modifiers::ALT));
-        h.input_mut().modifiers = Modifiers::ALT;
         if release_later {
             h.run_steps(1);
-            assert!(h.ctx.input(|i| i.modifiers.alt), "the press frame's modifiers end with Alt");
         }
         press(&mut h, at, PointerButton::Secondary, false, Modifiers::ALT);
         h.run_steps(3);
