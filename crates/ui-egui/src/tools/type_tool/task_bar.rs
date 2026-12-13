@@ -287,7 +287,16 @@ mod tests {
 
         // 2. Other tool (e.g. Move), even if a text_edit state existed: not eligible.
         app.ui.tool = Tool::Move;
-        app.ui.text_edit = Some(crate::state::TextEdit { layer: 0, caret: 0, anchor: 0, session: String::new(), created: false, mask: false, document: None });
+        app.ui.text_edit = Some(crate::state::TextEdit {
+            layer: 0,
+            caret: 0,
+            anchor: 0,
+            session: String::new(),
+            created: false,
+            mask: false,
+            mask_start_mode: None,
+            document: None,
+        });
         assert!(!eligible(&app));
 
         // 3. Various other tools: not eligible.
@@ -336,7 +345,16 @@ mod tests {
 
         app.ui.tool = Tool::Type;
         app.ui.panels.context_task_bar = true;
-        app.ui.text_edit = Some(crate::state::TextEdit { layer, caret: 0, anchor: 0, session: String::new(), created: false, mask: false, document: None });
+        app.ui.text_edit = Some(crate::state::TextEdit {
+            layer,
+            caret: 0,
+            anchor: 0,
+            session: String::new(),
+            created: false,
+            mask: false,
+            mask_start_mode: None,
+            document: None,
+        });
 
         let corners = text_anchor(&mut app).expect("anchor rect exists");
         assert_eq!(corners.len(), 4);
@@ -360,7 +378,16 @@ mod tests {
         let layer = created["layer"].as_u64().unwrap();
         app.sync_views();
         app.ui.tool = Tool::Type;
-        app.ui.text_edit = Some(crate::state::TextEdit { layer, caret: 0, anchor: 0, session: String::new(), created: false, mask: false, document: None });
+        app.ui.text_edit = Some(crate::state::TextEdit {
+            layer,
+            caret: 0,
+            anchor: 0,
+            session: String::new(),
+            created: false,
+            mask: false,
+            mask_start_mode: None,
+            document: None,
+        });
         assert!(crate::menus::is_enabled(&app, "type.warpText"));
     }
 
@@ -370,7 +397,16 @@ mod tests {
         let mut app = app_with_doc();
         app.ui.tool = Tool::Type;
         app.ui.panels.context_task_bar = true;
-        app.ui.text_edit = Some(crate::state::TextEdit { layer: 0, caret: 0, anchor: 0, session: String::new(), created: false, mask: false, document: None });
+        app.ui.text_edit = Some(crate::state::TextEdit {
+            layer: 0,
+            caret: 0,
+            anchor: 0,
+            session: String::new(),
+            created: false,
+            mask: false,
+            mask_start_mode: None,
+            document: None,
+        });
         app.ui.task_bar_shown = Some([10.0, 20.0, 110.0, 50.0]);
 
         let ctx = egui::Context::default();
