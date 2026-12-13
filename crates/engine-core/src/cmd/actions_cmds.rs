@@ -137,6 +137,12 @@ impl ActionsExt for Session {
 pub fn playback_params(s: &Session, id: &str, p: &Value) -> Result<Value> {
     let mut p = p.clone();
     forget_attached_indices(id, &mut p);
+    if id == "actions.play"
+        && let Some(params) = p.as_object_mut()
+    {
+        // Legacy Batch and droplet steps can store a note alongside the action selector.
+        params.remove("note");
+    }
     if id == "image.adjustments.gradientMap" {
         // Older saved steps could omit the gradient. They meant the plain black-to-white ramp;
         // new steps already store the source used at dispatch.
@@ -239,6 +245,11 @@ fn skipped_steps(action: &Action, from: usize) -> u64 {
     let disabled = action.disabled.range(from..len).count();
     u64::try_from(from.saturating_add(disabled)).unwrap_or(u64::MAX)
 }
+/// Check the command schema for shell playback, which bypasses engine command dispatch.
+pub fn check_playback_params(params: &Value) -> Result<()> {
+    crate::param_check::check(crate::registry::spec("actions.play")?, params)
+}
+
 /// Shared validation for headless and shell playback. Does not start playback. Returns the
 /// action's index in [`ActionState::playable`], the action and the step playback starts at.
 pub fn playback_plan(s: &Session, p: &Value) -> Result<(usize, Action, usize)> {
