@@ -95,10 +95,14 @@ fn edit_path(s: &mut Session, cmd: &str, p: &Value, label: &str, f: impl FnOnce(
     let shape = layer.filter(|id| s.active().and_then(|d| d.doc.layer(*id)).is_some_and(|l| matches!(l.content, LayerContent::Shape(_))));
     let path = match shape {
         Some(id) => with_shape(s, id, label, |sh, _| {
-            f(&mut sh.path).map_err(|e| bad(cmd, e))?;
             // A shape also keeps its stroke's dash budget, as `shape.edit` checks: an edit (a duplicate doubles the
-            // outline) must not commit a shape later edits refuse.
-            photocraft_vector::flatten::validate_shape(&sh.path, sh.stroke.as_ref()).map_err(|e| bad(cmd, e))?;
+            // outline) must not commit a shape later edits refuse. A shape that was already outside the limits (an
+            // imported file's miter limit or knot count) stays editable, as before the check (#23554).
+            let was_valid = photocraft_vector::flatten::validate_shape(&sh.path, sh.stroke.as_ref()).is_ok();
+            f(&mut sh.path).map_err(|e| bad(cmd, e))?;
+            if was_valid {
+                photocraft_vector::flatten::validate_shape(&sh.path, sh.stroke.as_ref()).map_err(|e| bad(cmd, e))?;
+            }
             sh.live = None;
             sh.psd_raw = None;
             Ok(path_json(&sh.path))
@@ -1045,6 +1049,43 @@ mod tests {
         assert_eq!(s.active().unwrap().history.entries().len(), steps);
         // A plain move of the same shape still works.
         s.execute("path.moveAnchors", json!({"name": "layer", "layer": id, "anchors": [[0, 0], [0, 1]], "move": [0, 10]})).unwrap();
+    }
+
+    /// #23554: a shape imported outside the stroke or size limits (a file's miter limit of 1000, more than 4096 knots)
+    /// keeps its point edits: only an edit that makes a valid shape invalid is refused.
+    #[test]
+    fn a_shape_already_outside_the_limits_stays_editable() {
+        let mut s = session();
+        let line = json!({"subpaths": [{"closed": true, "knots": [[10, 10], [60, 10], [60, 60], [10, 60]]}]});
+        let id = s.execute("shape.create", json!({"kind": "path", "path": line, "stroke": {"width": 1}})).unwrap()["layer"].as_u64().unwrap();
+        let with_shape = |s: &mut Session, f: &dyn Fn(&mut ShapeLayer)| {
+            let doc = std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut());
+            let photocraft_doc::LayerContent::Shape(sh) = &mut doc.layer_mut(LayerId(id)).unwrap().content else { panic!("shape") };
+            f(sh);
+        };
+        let knots = |s: &Session| {
+            let photocraft_doc::LayerContent::Shape(sh) = &s.active().unwrap().doc.layer(LayerId(id)).unwrap().content else { panic!("shape") };
+            sh.path.subpaths.iter().map(|sp| sp.knots.len()).sum::<usize>()
+        };
+        // As the SVG and PSD importers keep it: a miter limit past the 1..500 range.
+        with_shape(&mut s, &|sh| sh.stroke.as_mut().unwrap().miter_limit = 1000.0);
+        let on = |p: serde_json::Value| {
+            let mut p = p;
+            p["name"] = json!("layer");
+            p["layer"] = json!(id);
+            p
+        };
+        s.execute("path.moveAnchors", on(json!({"anchors": [[0, 0], [0, 1]], "move": [0, 10]}))).unwrap();
+        s.execute("path.moveAnchors", on(json!({"anchors": [[0, 2]], "move": [1, 0], "stepName": "Nudge Path"}))).unwrap();
+        s.execute("path.deleteAnchor", on(json!({"subpath": 0, "knot": 3}))).unwrap();
+        assert_eq!(knots(&s), 3);
+        // More than 4096 knots, as a file can hold: moves and deletes still work.
+        with_shape(&mut s, &|sh| {
+            sh.path.subpaths[0].knots = (0..5000).map(|i| photocraft_doc::Knot::corner(10.0 + i as f64 * 0.01, 10.0)).collect();
+        });
+        s.execute("path.moveAnchors", on(json!({"anchors": [[0, 0]], "move": [0, 5]}))).unwrap();
+        s.execute("path.deleteAnchor", on(json!({"subpath": 0, "knot": 4999}))).unwrap();
+        assert_eq!(knots(&s), 4999);
     }
 
     /// Two closed squares; the second subtracts.
