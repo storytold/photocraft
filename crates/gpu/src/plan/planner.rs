@@ -1448,12 +1448,14 @@ impl<'a> Planner<'a> {
         };
         for &(i, e) in &rev {
             if let Effect::DropShadow(s) = e {
-                let (coverage, clip) = if photocraft_compose::effects::distant_drop_shadow(s) {
+                let coverage = if photocraft_compose::effects::distant_drop_shadow(s) {
                     let Some(shadow) = work.distant_shadows[i] else { continue };
-                    (MapRef { fx: shadow, item: 0, map: 0 }, clip.intersect(&self.fx[shadow].region))
+                    MapRef { fx: shadow, item: 0, map: 0 }
                 } else {
-                    (map(i, 0), clip)
+                    map(i, 0)
                 };
+                // The paint writes a fresh accumulator. Zero coverage outside the map copies the
+                // preceding pixels throughout the clip that the merge will read.
                 // The layer hides the shadow beneath it where its fill is see-through, and wholly
                 // in a mode that blends with it (as the CPU renderer: `shadow_see_through`).
                 let flags = if s.knocks_out { F_KNOCKOUT } else { 0 };

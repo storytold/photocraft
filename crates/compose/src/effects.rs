@@ -128,9 +128,25 @@ pub fn distant_drop_shadow(shadow: &Shadow) -> bool {
     distance > MAX_REACH && distance < i32::MAX as f32
 }
 
+fn distant_shadow_size(shadow: &Shadow) -> f32 {
+    shadow.size.clamp(0.0, MAX_REACH).max(0.0)
+}
+
 /// Filter, spread and subpixel padding for a translated Drop Shadow.
 pub fn drop_shadow_halo(shadow: &Shadow) -> i32 {
-    shadow.size.clamp(0.0, MAX_REACH).ceil() as i32 + 2
+    distant_shadow_size(shadow).ceil() as i32 + 2
+}
+
+/// The translated map uses the same bounded filter support on CPU and GPU.
+/// Its displacement is independent of that support.
+pub fn bounded_distant_shadow(shadow: &Shadow) -> std::borrow::Cow<'_, Shadow> {
+    let size = distant_shadow_size(shadow);
+    let spread = shadow.spread.clamp(0.0, 1.0).max(0.0);
+    if size == shadow.size && spread == shadow.spread {
+        std::borrow::Cow::Borrowed(shadow)
+    } else {
+        std::borrow::Cow::Owned(Shadow { size, spread, ..shadow.clone() })
+    }
 }
 
 /// Whole-pixel shadow placement shared by both compositors. Each map is filtered in place
@@ -182,14 +198,18 @@ pub fn bounds_margin(layer: &Layer) -> i32 {
 /// Conservative output bounds for culling and damage. If global light is unavailable, allow the
 /// full range of angles. The actual displaced map uses the resolved angle and its own rectangle.
 pub fn output_bounds(layer: &Layer, source: Rect) -> Rect {
+    output_bounds_with_light(layer, source, None)
+}
+
+pub(crate) fn output_bounds_with_light(layer: &Layer, source: Rect, light: Option<&GlobalLight>) -> Rect {
     if source.is_empty() || !has_effects(layer) {
         return source;
     }
     layer.effects.items.iter().filter(|e| e.enabled()).fold(source.inflate(local_margin(layer)), |bounds, e| match e {
-        Effect::DropShadow(s) if distant_drop_shadow(s) => bounds.union(&if s.use_global_light {
+        Effect::DropShadow(s) if distant_drop_shadow(s) => bounds.union(&if s.use_global_light && light.is_none() {
             source.inflate((s.distance.abs().ceil() as i32).saturating_add(drop_shadow_halo(s)))
         } else {
-            DropShadowOffset::new(s, &GlobalLight::default()).map_or(Rect::EMPTY, |offset| offset.footprint(s, source))
+            DropShadowOffset::new(s, light.unwrap_or(&GlobalLight::default())).map_or(Rect::EMPTY, |offset| offset.footprint(s, source))
         }),
         _ => bounds,
     })
@@ -442,7 +462,7 @@ impl FxMaps {
             let window = visible.inflate(drop_shadow_halo(shadow)).intersect(&whole);
             let shape =
                 Map { w: window.width() as usize, h: window.height() as usize, v: crate::extents::effect_shape_with(layer, offset.source(window), cx, alloc)? };
-            let map = paint::shadow_map_shifted(&shape, shadow, (0.0, 0.0), false, (window.x0, window.y0));
+            let map = paint::shadow_map_shifted(&shape, &bounded_distant_shadow(shadow), (0.0, 0.0), false, (window.x0, window.y0));
             distant_shadows.push((i, window, map));
         }
         if distant_shadows.is_empty() {

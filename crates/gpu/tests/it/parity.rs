@@ -4419,6 +4419,27 @@ fn distant_drop_shadow_matches_cpu_and_draws_in_a_separate_gpu_page() {
     assert!(g.comp.fx_cache_bytes() < 64 * 1024 && g.paged.fx_cache_bytes() < 64 * 1024, "off-canvas source must not pad the GPU maps");
 }
 
+#[test]
+fn distant_drop_shadows_preserve_the_backdrop_and_each_other_in_one_crop() {
+    let Some(mut g) = gpu() else { return };
+    let mut d = Document::with_background("disjoint drop shadows", Size::new(900, 200), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    let mut layer = Layer::raster("source", d.pixel_format());
+    layer.surface_mut().unwrap().fill_rect(Rect::new(32, 50, 132, 150), &[1.0, 0.0, 0.0, 1.0]);
+    layer.effects.items = [(600.0, Color::BLACK), (715.0, Color::rgb(0.0, 0.0, 1.0))]
+        .into_iter()
+        .map(|(distance, color)| Effect::DropShadow(Shadow { color, ..shadow(BlendMode::Normal, 1.0, 180.0, distance, 0.0, 0.0) }))
+        .collect();
+    d.layers.push(layer);
+
+    // Both shadow samples and the gap between them lie in the same 256px GPU page.
+    let crop = Rect::new(300, 100, 780, 101);
+    let pass = diff_rect_full(&mut g, &d, crop, "disjoint distant shadows and backdrop").unwrap();
+    for (x, want) in [(300, [1.0; 4]), (682, [0.0, 0.0, 0.0, 1.0]), (740, [1.0; 4]), (760, [0.0, 0.0, 1.0, 1.0])] {
+        let got = pass.whole[(x - crop.x0) as usize];
+        assert!(worst_diff(&[want], &[got]).0 <= TOL, "pixel at x={x}: {got:?}, expected {want:?}");
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // #14881: the Drop Shadow's Anti-aliased checkbox has to reach the GPU map program too.
 

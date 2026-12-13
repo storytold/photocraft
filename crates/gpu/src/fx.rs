@@ -370,7 +370,7 @@ fn distant_shadow_program(shadow: &Shadow) -> MapProgram {
     // Coordinate translation is already in the shape input. Keep the fractional AA and the
     // spread, blur and contour stages in exactly the same program as a short Drop Shadow.
     let mut b = B { stages: Vec::new(), fields: Vec::new() };
-    let maps = b.shadow(shadow, (0.0, 0.0), false);
+    let maps = b.shadow(&photocraft_compose::effects::bounded_distant_shadow(shadow), (0.0, 0.0), false);
     MapProgram { key: b.key(maps), maps, stages: b.stages, fields: b.fields }
 }
 

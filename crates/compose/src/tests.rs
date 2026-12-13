@@ -1726,6 +1726,47 @@ fn distant_drop_shadows_paint_shadow_only_tiles_without_distance_padding() {
 }
 
 #[test]
+fn distant_shadow_spread_agrees_between_overlapping_windows() {
+    let mut d = doc_white(1_160, 2_000);
+    let mut source = solid_layer("source", Rect::new(32, 100, 33, 101), [1.0, 0.0, 0.0, 1.0]);
+    source.surface_mut().unwrap().fill_rect(Rect::new(32, 1_900, 33, 1_901), &[1.0, 0.0, 0.0, 1.0]);
+    source.effects.items = vec![Effect::DropShadow(Shadow { size: 1_000.0, ..shadow(1_000.0, 180.0) })];
+    d.layers.push(source);
+
+    let wide = render(&d, Rect::new(1_032, 580, 1_033, 702));
+    assert!(close4(wide.px[0], [0.0, 0.0, 0.0, 1.0]), "inside the bounded spread");
+    let separate = px(&d, 1_032, 700);
+    assert!(close4(separate, [1.0; 4]), "outside the bounded spread");
+    assert!(close4(wide.px[120], separate), "independent window size must not change coverage");
+}
+
+#[test]
+fn distant_group_effect_pages_reuse_same_window_within_a_band() {
+    let mut d = doc_white(800, 120);
+    let mut source = solid_layer("source", Rect::new(30, 20, 110, 100), [1.0, 0.0, 0.0, 1.0]);
+    source.effects.items = vec![Effect::DropShadow(shadow(600.0, 180.0))];
+    let mut inner = Layer::group("inner", vec![source]);
+    inner.effects.items = vec![stroke(1.0, StrokePosition::Outside)];
+    let mut outer = Layer::group("outer", vec![inner]);
+    outer.effects.items = vec![stroke(1.0, StrokePosition::Outside)];
+    d.layers.push(outer);
+    let group = &d.layers[1];
+    let patterns = pattern::PreparedPatterns::new(&[], pattern::PREPARED_PATTERN_BYTES);
+    let cx = Ctx::for_doc(&d, &patterns);
+    let rect = Rect::new(630, 40, 640, 50);
+    cx.set_fx_clip(rect);
+    assert!(effect_region(group, rect, &cx).1);
+    let first = effect_maps(group, rect, &cx);
+    let again = effect_maps(group, rect, &cx);
+    assert!(std::sync::Arc::ptr_eq(&first, &again));
+    let wider = effect_maps(group, Rect::new(630, 40, 644, 54), &cx);
+    assert!(!std::sync::Arc::ptr_eq(&first, &wider));
+    cx.set_fx_clip(Rect::new(50, 40, 60, 50));
+    let after_band = effect_maps(group, rect, &cx);
+    assert!(!std::sync::Arc::ptr_eq(&first, &after_band));
+}
+
+#[test]
 fn group_shadow_includes_a_childs_displaced_shadow() {
     let mut d = doc_white(800, 120);
     let mut sq = solid_layer("source", Rect::new(30, 20, 110, 100), [1.0, 0.0, 0.0, 1.0]);

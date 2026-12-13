@@ -124,6 +124,36 @@ struct FxCache {
     layer_bytes: std::collections::HashMap<u64, usize>,
 }
 
+/// Exact-region maps for groups with distant children. These never enter the global cache.
+#[derive(Default)]
+pub(crate) struct PagedFxMaps {
+    maps: std::collections::HashMap<(u64, Rect), std::sync::Arc<effects::FxMaps>>,
+    order: std::collections::VecDeque<(u64, Rect)>,
+    bytes: usize,
+}
+
+impl PagedFxMaps {
+    fn store(&mut self, key: (u64, Rect), maps: std::sync::Arc<effects::FxMaps>) -> std::sync::Arc<effects::FxMaps> {
+        if let Some(finished) = self.maps.get(&key) {
+            return finished.clone();
+        }
+        let budget = effect_cache_budget().min(64 << 20);
+        let bytes = maps.bytes().saturating_add(128);
+        if bytes <= budget {
+            while self.bytes.saturating_add(bytes) > budget {
+                let Some(old) = self.order.pop_front() else { break };
+                if let Some(old) = self.maps.remove(&old) {
+                    self.bytes = self.bytes.saturating_sub(old.bytes().saturating_add(128));
+                }
+            }
+            self.maps.insert(key, maps.clone());
+            self.order.push_back(key);
+            self.bytes += bytes;
+        }
+        maps
+    }
+}
+
 /// Default effect-cache budget (Preferences › Performance can change it).
 pub const DEFAULT_FX_CACHE_BUDGET: usize = 768 << 20;
 
@@ -312,13 +342,26 @@ pub(crate) fn local_effect_maps_with<A: BufferAlloc>(layer: &Layer, rect: Rect, 
     }
     static NO_CACHE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let paged_group = clipped && effects::distant_shadow_in_children(layer);
-    if paged_group || *NO_CACHE.get_or_init(|| std::env::var_os("PHOTOCRAFT_FX_NOCACHE").is_some()) {
+    let no_cache = *NO_CACHE.get_or_init(|| std::env::var_os("PHOTOCRAFT_FX_NOCACHE").is_some());
+    if paged_group || no_cache {
+        let key = (paged_group && !no_cache).then(|| (cx.layer_keys.identity(layer, cx), region));
+        if let Some(key) = key
+            && let Some(maps) = cx.paged_fx.lock().unwrap_or_else(|e| e.into_inner()).maps.get(&key)
+        {
+            return Ok(maps.clone());
+        }
+        // Do not hold a cache lock while composing children: their maps may also be paged.
+        let generation = photocraft_raster::spill::read_error_generation();
         let shape = if region.is_empty() { Vec::new() } else { effect_shape_with(layer, region, cx, alloc)? };
         let mut maps = effects::build_maps_prepared(layer, shape, region, &cx.light, &texture_ctx(layer, region, cx), cx.patterns);
         if paged_group && let Some((shape, whole)) = distant_group_stroke_bounds(layer, cx, alloc)? {
             maps.use_stroke_shape_bounds(shape, whole);
         }
-        return Ok(std::sync::Arc::new(maps));
+        let maps = std::sync::Arc::new(maps);
+        return Ok(match key {
+            Some(key) if photocraft_raster::spill::check_since(generation).is_ok() => cx.paged_fx.lock().unwrap_or_else(|e| e.into_inner()).store(key, maps),
+            _ => maps,
+        });
     }
     let mut h = std::collections::hash_map::DefaultHasher::new();
     cx.layer_keys.identity(layer, cx).hash(&mut h);

@@ -54,6 +54,8 @@ pub(crate) struct Ctx<'a> {
     pub(crate) fx_maps: std::sync::Mutex<std::collections::HashMap<u64, (std::sync::Arc<effects::FxMaps>, bool)>>,
     /// The rectangle being rendered (a band of [`render_bands`]); see [`effect_region`].
     pub(crate) fx_clip: std::sync::Mutex<Option<Rect>>,
+    /// Bounded group pages shared while rendering the current band.
+    pub(crate) paged_fx: std::sync::Mutex<super::fx_cache::PagedFxMaps>,
     /// Gradient stroke shape/whole-region bounds for groups with displaced child shadows.
     pub(crate) paged_stroke_bounds: std::sync::Mutex<std::collections::HashMap<u64, (Rect, Rect)>>,
     /// The whole-region effect maps of this render's layers wouldn't fit in the effect cache
@@ -135,6 +137,7 @@ impl<'a> Ctx<'a> {
             cmyk_shapes: Default::default(),
             fx_maps: Default::default(),
             fx_clip: Default::default(),
+            paged_fx: Default::default(),
             paged_stroke_bounds: Default::default(),
             fx_over_budget: fx_over_budget(&doc.layers, doc.bounds()),
             layer_keys: Default::default(),
@@ -149,6 +152,7 @@ impl<'a> Ctx<'a> {
         if *clip != Some(rect) {
             *clip = Some(rect);
             self.fx_maps.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, (_, clipped)| !*clipped);
+            *self.paged_fx.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
         }
     }
 
