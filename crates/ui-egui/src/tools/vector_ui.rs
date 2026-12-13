@@ -229,6 +229,9 @@ mod paint_tests;
 mod polygon_press_path_ops_tests;
 
 #[cfg(test)]
+mod rectangle_press_path_ops_tests;
+
+#[cfg(test)]
 mod triangle_box_geometry_tests;
 #[cfg(test)]
 mod triangle_properties_fields_tests;
