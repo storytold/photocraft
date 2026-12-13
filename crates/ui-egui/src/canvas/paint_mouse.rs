@@ -100,7 +100,11 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
             let size = if tool == Tool::Remove { REMOVE_TOOL_SIZE } else { current.size };
             // Blur's and Sharpen's (#12947) Pressure for Size is its own bar control, off at first use whatever the outgoing brush has
             // (CodeRabbit on #16117).
-            let pressure_size = if matches!(tool, Tool::Blur | Tool::Sharpen) { false } else { current.pressure_size };
+            let pressure_size = if matches!(tool, Tool::Blur | Tool::Sharpen | Tool::HistoryBrush) { false } else { current.pressure_size };
+            // The History Brush's Angle, Airbrush and pressure toggles are its own bar controls, so they start
+            // at 0° and off too, whatever the outgoing brush has (#12848).
+            let (pressure_opacity, build_up, angle) =
+                if tool == Tool::HistoryBrush { (false, false, 0.0) } else { (current.pressure_opacity, current.build_up, current.angle) };
             // The Brush preset's pressure-controlled size is the Brush's own (#17626): a tool first picked
             // after a Brush whose preset dynamics are untouched gets the generic ones, as before the preset.
             let shape_dynamics = if outgoing_tool == Tool::Brush && current.shape_dynamics == brush_preset_dynamics() {
@@ -118,6 +122,9 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
                 flow,
                 size,
                 pressure_size,
+                pressure_opacity,
+                build_up,
+                angle,
                 shape_dynamics,
                 ..current
             };
@@ -134,9 +141,21 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
             b
         }
     };
-    // The picked preset was the outgoing tool's brush: forget it, so Update Brush can't overwrite
-    // that preset with this tool's brush.
-    app.session.tools.current_preset = None;
+    // The picked preset belongs to the outgoing tool's brush: keep it with that tool, and take the
+    // incoming tool's own (none for a brush not picked from a preset), so Update Brush can't
+    // overwrite one tool's preset with another tool's brush. The engine keeps the set-aside
+    // presets, so renaming or deleting a preset updates them too.
+    let (outgoing, incoming) = (format!("{:?}", app.ui.brush_tool), format!("{tool:?}"));
+    let tools = &mut app.session.tools;
+    tools.tool_presets.retain(|(t, _)| *t != outgoing);
+    if let Some(name) = tools.current_preset.take() {
+        tools.tool_presets.push((outgoing, name));
+    }
+    tools.current_preset = tools.tool_presets.iter().position(|(t, _)| *t == incoming).map(|i| tools.tool_presets.remove(i).1);
+    // The set-aside presets are names: the incoming one is that name's first entry, as for the
+    // other name-based picks, not the outgoing tool's duplicate or its entry still loading.
+    tools.current_preset_occurrence = 0;
+    tools.pending_preset_entry = None;
     app.session.tools.brush_changed();
     app.ui.brush_tool = tool;
 }
@@ -211,10 +230,13 @@ pub(crate) fn select_defined_brush(app: &mut PhotocraftApp, previous: (BrushSett
     let (previous_brush, previous_preset) = previous;
     let brush = std::mem::replace(&mut *app.session.tools.brush, previous_brush);
     let preset = std::mem::replace(&mut app.session.tools.current_preset, previous_preset);
+    // Which same-named entry was defined: the tool switch resets it.
+    let occurrence = app.session.tools.current_preset_occurrence;
     crate::tool_memory::select(app, Tool::Brush);
     sync_tool_brush(app);
     *app.session.tools.brush = brush;
     app.session.tools.current_preset = preset;
+    app.session.tools.current_preset_occurrence = occurrence;
     app.session.tools.brush_changed();
 }
 
@@ -525,10 +547,28 @@ pub(crate) fn context_popup(app: &mut PhotocraftApp, tool: Tool, mods: Mods, doc
         }
         return Some(ContextPopup::Menu(MenuKind::BrushMode { plain: !crate::brush_mode_menu::is_gesture(tool, mods) }));
     }
+    // Gradient Ctrl+Alt+right-click opens nothing, on or off the image (#17509).
+    if mods.alt && crate::layer_pick_ui::is_gradient_ctrl_gesture(tool, mods) {
+        return None;
+    }
+    // Alt+right-click with the Move tool selects the topmost layer under the pointer at once,
+    // without the menu, also inside a group with Auto-Select on Group (#8484). On the pasteboard
+    // its colour menu opens instead, also where a fill layer (which covers every point) would be
+    // hit: nothing shows there to pick.
+    if tool == Tool::Move && source == ContextSource::Pointer && mods.alt && !mods.cmd && !mods.ctrl && !mods.shift {
+        if menu::pasteboard_at(app, tool, doc) {
+            return Some(ContextPopup::Menu(MenuKind::Pasteboard));
+        }
+        if crate::layer_pick_ui::select_topmost(app, doc[0], doc[1]) {
+            return None;
+        }
+    }
     if crate::layer_pick_ui::is_gesture(tool, mods) {
         let layers = crate::layer_pick_ui::layers_at(app, doc[0], doc[1]);
         if !layers.is_empty() {
-            return Some(ContextPopup::Menu(MenuKind::Layers { layers, depth: Vec::new(), isolate: false }));
+            // Gradient Ctrl(+Shift)+right-click ends with Isolate Layers like the Frame tool (#17509).
+            let isolate = crate::layer_pick_ui::is_gradient_ctrl_gesture(tool, mods);
+            return Some(ContextPopup::Menu(MenuKind::Layers { layers, depth: Vec::new(), isolate }));
         }
         return (!mods.cmd && menu::pasteboard_at(app, tool, doc)).then_some(ContextPopup::Menu(MenuKind::Pasteboard));
     }

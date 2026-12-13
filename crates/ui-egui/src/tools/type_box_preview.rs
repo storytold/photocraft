@@ -893,7 +893,7 @@ mod tests {
         let ctx = app.ctx().clone();
         let frame = |app: &PhotocraftApp| {
             let st = app.session.active().unwrap();
-            let b = photocraft_engine::transform_cmds::transform_frame(&st.doc, st.doc.layer(id).unwrap());
+            let b = photocraft_engine::transform_cmds::transform_frame_of(&st.doc, &[id]);
             [b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64]
         };
         let before = frame(&app);

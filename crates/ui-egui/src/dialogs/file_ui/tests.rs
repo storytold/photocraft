@@ -524,7 +524,7 @@ fn save_for_web_authorizes_generated_palette_before_opening_a_picker() {
         set_option(&mut app, id, "format", json!(WebFormat::Gif));
         if synthetic_input {
             app.automation_input = true;
-            app.services.automation_command = Some(Box::new(|cmd, p| deny_palette(cmd, p).map_err(|e| e.to_string())));
+            app.services.automation_command = Some(Box::new(deny_palette));
         } else {
             app.session.authorize = Some(deny_palette);
         }

@@ -313,6 +313,9 @@ fn base_root() -> RootEnv {
     // The reference application's pointers are black and white in every theme: no accent tint on the painted ones
     // (#21093).
     root.values.set(craft::ui::primitives::DrawingCursorLook::Monochrome);
+    // Dialogs head with a flat title strip: the title centred on an unframed close x in the top corner, which turns
+    // red under the pointer (#23779).
+    root.values.set(craft::ui::dialog::DialogHeaderLook::Flat);
     root
 }
 
@@ -752,7 +755,11 @@ fn run_tool(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef)
     let Some(command) = crate::panels::tool_commands::ToolCommand::from_ref(command) else {
         return false;
     };
-    crate::tool_memory::select(app, crate::panels::tool_commands::tool_of(command));
+    let tool = crate::panels::tool_commands::tool_of(command);
+    // The toolbar click that asked "Crop the image?" (#11969) queued this command: the answer switches.
+    if !crate::perspective_crop_ui::holds(app, tool) {
+        crate::tool_memory::select(app, tool);
+    }
     true
 }
 
