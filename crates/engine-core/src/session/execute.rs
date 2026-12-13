@@ -43,6 +43,14 @@ impl Session {
         if id == "layer.setProps" {
             crate::cmd::table::model::layer_menu::refuse_locks_in_indexed(self, params)?;
         }
+        // The one place New Group and Group from Layers refuse a Mode the document greys (#18278): `execute` and
+        // `precheck` both come through here.
+        if id == "layer.new.group" || id == "layer.new.groupFromLayers" {
+            let opts = crate::group_options::GroupOptions::parse(id, params)?;
+            if let (Some(blend), Some(st)) = (opts.blend(), self.active()) {
+                crate::pixel_fill::check_group_mode_available(id, &st.doc, blend)?;
+            }
+        }
         Ok(())
     }
 
@@ -92,7 +100,8 @@ impl Session {
         if let Some(why) = color_channels::refusal(self, id, &run_params) {
             return Err(EngineError::Disabled(id.into(), why));
         }
-        if let Err(why) = self.explicit_layer_enabled(spec, params)?.unwrap_or_else(|| self.precondition(spec, &run_params)) {
+        // Both judge the target the command runs with, as `is_enabled_with` does (#10469).
+        if let Err(why) = self.explicit_layer_enabled(spec, &run_params)?.unwrap_or_else(|| self.precondition(spec, &run_params)) {
             return Err(EngineError::Disabled(id.to_string(), why));
         }
         if let Some(why) = self.job_conflict(id, spec.journal) {
@@ -157,6 +166,14 @@ impl Session {
         if self.names_existing_layer(spec.id, params) {
             return Ok(());
         }
+        // Define Custom Shape on a path the call names (`work` or a saved path): the precondition judges that path,
+        // not only the implicit one, as the command itself resolves it (CodeRabbit on #16186).
+        if spec.id == "edit.defineCustomShape"
+            && let Some(named) = params.get("path").and_then(Value::as_str)
+        {
+            let d = self.active().ok_or("no document open")?;
+            return crate::edit_menu_cmds::current_path(&d.doc, d.active_layer, Some(named)).map(|_| ()).ok_or_else(|| "no such path".to_string());
+        }
         // A recorded invalid comp index succeeds without an edit, even with no comps.
         // Ordinary Apply and references by id/name retain the command's usual precondition.
         if spec.id == "layerComp.apply"
@@ -193,6 +210,11 @@ impl Session {
         if spec.id == crate::background_cmds::CMD && params.get("layer").is_some_and(|l| !l.is_null()) {
             return crate::background_cmds::can_convert_active(self);
         }
+        // A warp that names its layer (an open warp session's commit) runs whatever else is
+        // selected; the menu (no params) is greyed with several layers selected.
+        if let Some(r) = crate::distort_cmds::named_layer_enabled(spec.id, self, params) {
+            return r;
+        }
         // A named layer takes Paste Shape Attributes whatever else is selected: the check resolves
         // the named layer itself, so an enablement query (no temporary activation) sees the same
         // target as the call; the menu (no params) checks every selected layer (#18487).
@@ -217,10 +239,15 @@ impl Session {
     /// Whether `id` is a layer command whose `"layer"` param names an existing layer, so it needs no
     /// active layer (#2457). Matches how `layer_param` resolves the layer when the command runs.
     fn names_existing_layer(&self, id: &str, params: &Value) -> bool {
-        (matches!(id, "layer.hideLayers" | "layer.showLayers" | "layer.renameLayer")
+        ((matches!(id, "layer.hideLayers" | "layer.showLayers" | "layer.renameLayer")
             || (id == "layer.setProps"
                 && params.as_object().is_some_and(|o| o.contains_key("visible") && o.keys().all(|k| matches!(k.as_str(), "layer" | "visible" | "coalesce")))))
-            && params.get("layer").and_then(Value::as_u64).is_some_and(|l| self.active().is_some_and(|st| st.doc.layer(LayerId(l)).is_some()))
+            && params.get("layer").and_then(Value::as_u64).is_some_and(|l| self.active().is_some_and(|st| st.doc.layer(LayerId(l)).is_some())))
+            // Rename Layer with a `layers` list renames those layers whatever is selected.
+            || (id == "layer.renameLayer"
+                && params.get("layers").and_then(Value::as_array).is_some_and(|ids| {
+                    !ids.is_empty() && ids.iter().all(|l| l.as_u64().is_some_and(|l| self.active().is_some_and(|st| st.doc.layer(LayerId(l)).is_some())))
+                }))
     }
 
     /// The precondition of a command whose params document `"layer":id` (it acts on that layer),

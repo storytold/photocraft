@@ -505,7 +505,7 @@ fn a_shift_click_dodge_line_commits_its_live_pixels_unsmoothed() {
     let (_, p) = app.session.journal.iter().rev().find(|(id, _)| id == "paint.dodge").cloned().expect("a committed line");
     let ends: Vec<[f64; 2]> = p["points"].as_array().unwrap().iter().map(|q| [q[0].as_f64().unwrap(), q[1].as_f64().unwrap()]).collect();
     assert_eq!(ends, vec![[100.0, 50.0], [160.0, 70.0]]);
-    assert_eq!(p["smoothing"], json!(0.0));
+    assert_eq!(p["smoothing"], json!(false));
     assert!(app.retouch_from_live, "the release took the live pixels instead of rendering the line again");
     assert_eq!(app.session.tools.brush.smoothing.amount, 0.6);
 }

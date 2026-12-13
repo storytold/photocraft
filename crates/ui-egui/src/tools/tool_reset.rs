@@ -123,6 +123,7 @@ fn reset_all(app: &mut PhotocraftApp) {
     // Resize Windows to Fit (Preferences › Zoom Resizes Windows) goes back to off (#18192).
     app.session.prefs.edit(|p| p.general.zoom_resizes_windows = false);
     app.ui.artboard_tool = Default::default();
+    app.session.tools.tool_presets.clear();
     // Toolbar slots show each group's default tool again (#18193).
     app.ui.group_tools.clear();
     app.prefs_rt.group_tools = Some(Vec::new());
@@ -325,15 +326,19 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         Tool::Dodge | Tool::Burn => reset!(tone_range, exposure, protect_tones),
         Tool::Sponge => reset!(sponge_mode, sponge_flow, vibrance),
         Tool::Slice => reset!(slice_style, slice_width, slice_height),
-        Tool::Pen => reset!(vector_mode, align_edges, pen_path_op, pen_auto_add_delete, path_options),
-        Tool::CurvaturePen => reset!(vector_mode, align_edges, pen_path_op),
-        Tool::FreeformPen => reset!(vector_mode, align_edges, pen_path_op, curve_fit),
+        Tool::Pen => reset!(vector_mode, align_edges, pen_path_op, pen_path_mode_op, pen_auto_add_delete, path_options),
+        Tool::CurvaturePen => reset!(vector_mode, align_edges, pen_path_op, pen_path_mode_op),
+        Tool::FreeformPen => reset!(vector_mode, align_edges, pen_path_op, pen_path_mode_op, curve_fit),
         Tool::Line => reset!(
             shape_mode,
             shape_path_op,
             shape_fill,
+            shape_fill_color,
+            shape_fill_cmyk,
             align_edges,
             stroke_width,
+            shape_stroke_color,
+            shape_stroke_cmyk,
             shape_stroke,
             shape_fill_gradient,
             shape_stroke_gradient,
@@ -351,7 +356,11 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             shape_mode,
             shape_path_op,
             shape_fill,
+            shape_fill_color,
+            shape_fill_cmyk,
             stroke_width,
+            shape_stroke_color,
+            shape_stroke_cmyk,
             shape_stroke,
             shape_fill_gradient,
             shape_stroke_gradient,
@@ -371,7 +380,11 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             shape_mode,
             shape_path_op,
             shape_fill,
+            shape_fill_color,
+            shape_fill_cmyk,
             stroke_width,
+            shape_stroke_color,
+            shape_stroke_cmyk,
             shape_stroke,
             shape_fill_gradient,
             shape_stroke_gradient,
@@ -387,7 +400,11 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
                 shape_mode,
                 shape_path_op,
                 shape_fill,
+                shape_fill_color,
+                shape_fill_cmyk,
                 stroke_width,
+                shape_stroke_color,
+                shape_stroke_cmyk,
                 shape_stroke,
                 shape_fill_gradient,
                 shape_stroke_gradient,
@@ -583,6 +600,25 @@ mod tests {
         let distinct: std::collections::BTreeSet<&String> = keys.iter().collect();
         assert!(!keys.is_empty());
         assert_eq!(keys.len(), distinct.len(), "one key per tool with the option");
+    }
+
+    /// Reset All Tools gives every tool the default brush, so no tool comes back marking the
+    /// preset its old brush was picked from (#9014): Update Brush would overwrite that preset
+    /// with the default brush.
+    #[test]
+    fn reset_all_tools_forgets_every_tools_preset() {
+        let mut app = app();
+        let preset = app.session.tools.presets[0].name.clone();
+        let switch = |app: &mut PhotocraftApp, tool: Tool| {
+            app.ui.tool = tool;
+            crate::paint_mouse::sync_tool_brush(app);
+        };
+        switch(&mut app, Tool::Brush);
+        app.run("tools.setBrush", json!({"preset": preset})).unwrap();
+        switch(&mut app, Tool::Eraser);
+        reset_all(&mut app);
+        switch(&mut app, Tool::Brush);
+        assert_eq!(app.session.tools.current_preset, None, "the Brush has the default brush, not the preset's");
     }
 }
 

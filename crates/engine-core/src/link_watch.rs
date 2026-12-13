@@ -44,12 +44,15 @@ fn stamp(_: Option<&std::path::Path>) -> Option<Stamp> {
     None
 }
 
-/// The files of `d`'s linked smart objects, with the layers showing each.
+/// The files of `d`'s linked smart objects, with the layers showing each. A file embedded in an
+/// opened PSD (a `Linked` uuid, [`photocraft_io::linked::is_embedded`]) is not on disk.
 pub fn linked_files(d: &Document) -> Vec<(String, Vec<u64>)> {
     let mut by_file: BTreeMap<String, Vec<u64>> = BTreeMap::new();
+    let embedded = photocraft_io::linked::embedded_uuids(&d.metadata);
     for (_, _, l) in d.walk() {
         if let LayerContent::Smart(sm) = &l.content
             && let SmartSource::Linked { path } = &sm.source
+            && !embedded.contains(path)
         {
             by_file.entry(path.clone()).or_default().push(l.id.0);
         }

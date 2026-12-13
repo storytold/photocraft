@@ -237,6 +237,30 @@ fn colr_v1_gradient_runs_across_the_glyph() {
     }
 }
 
+#[test]
+fn checked_redraw_reports_layered_colour_glyph_work_exhaustion() {
+    use crate::render::{MAX_PASS_PIXELS, check_raster_limits, rasterize_passes};
+
+    let inter = fonts::INTER_REGULAR.as_slice();
+    let h = gid(inter, 'H');
+    let font = with_tables(inter, &[(*b"COLR", colr_v1_gradient(h, 0, 1500)), (*b"CPAL", cpal(&[RED, BLUE]))]);
+    let xf = Affine::IDENTITY;
+    let format = PixelFormat::RGBA8;
+    let plain = layout_with("I", font.clone(), Color::BLACK);
+    let plain_ink = ink_rect(&plain, &xf);
+    let limit = u64::from(plain_ink.width()) * u64::from(plain_ink.height()) + 1;
+    assert!(rasterize_passes(&plain, &xf, format, AntiAlias::Sharp, None, true, limit).is_ok());
+
+    let mixed = layout_with("IH", font, Color::BLACK);
+    assert!(check_raster_limits(&mixed, &xf, format, None).is_ok());
+    assert_eq!(rasterize_passes(&mixed, &xf, format, AntiAlias::Sharp, None, true, limit).err(), Some(ink_rect(&mixed, &xf)));
+    assert!(rasterize_passes(&mixed, &xf, format, AntiAlias::Sharp, None, true, MAX_PASS_PIXELS).is_ok());
+
+    let empty = TextLayout::default();
+    let blank = rasterize_passes(&empty, &xf, format, AntiAlias::Sharp, None, true, 0).unwrap();
+    assert!(blank.rect.is_empty());
+}
+
 /// A COLR v1 table whose `base` paints itself (PaintColrGlyph), a cycle skrifa refuses to walk.
 fn colr_v1_cycle(base: u16) -> Vec<u8> {
     let mut t = Vec::new();
