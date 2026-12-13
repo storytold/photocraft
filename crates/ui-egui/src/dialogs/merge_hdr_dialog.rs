@@ -94,7 +94,7 @@ pub(crate) fn feed(app: &mut PhotocraftApp) {
 pub(crate) fn display_pixels(pixels: &[[f32; 4]], white: f32, position: f64) -> Vec<u8> {
     let position = if position.is_finite() { position.clamp(1.0 / 256.0, 1.0) as f32 } else { 1.0 };
     let scale = 1.0 / (white.max(0.000001) * position);
-    let channel = |v: f32| ((v * scale).clamp(0.0, 1.0) * 255.0).round() as u8;
+    let channel = |v: f32| (photocraft_color::convert::linear_to_srgb((v * scale).clamp(0.0, 1.0)) * 255.0).round() as u8;
     pixels.iter().flat_map(|q| [channel(q[0]), channel(q[1]), channel(q[2]), 255]).collect()
 }
 
@@ -234,8 +234,15 @@ pub(crate) fn handoff(app: &mut PhotocraftApp, ctx: &egui::Context, reply: &Valu
     if reply.get(TONING).and_then(Value::as_bool) != Some(true) {
         return Ok(());
     }
-    if app.session.active().map(|state| state.doc.id.0) != reply.get("documentId").and_then(Value::as_u64) {
-        return Err(tl!("The merged HDR result is no longer active. Activate it and open RAW Develop to continue toning.").to_string());
+    let layer = reply.get("layerId").and_then(Value::as_u64);
+    let unchanged = app.session.active().is_some_and(|state| {
+        Some(state.doc.id.0) == reply.get("documentId").and_then(Value::as_u64)
+            && layer.is_some()
+            && state.active_layer.map(|id| id.0) == layer
+            && Some(state.revision) == reply.get("revision").and_then(Value::as_u64)
+    });
+    if !unchanged {
+        return Err(tl!("The merged HDR result changed or is no longer active. Select the intended layer and open RAW Develop to continue toning.").to_string());
     }
     if app.raw.is_some() {
         return Err(tl!("RAW Develop is already open. Finish that edit before toning the merged result.").to_string());

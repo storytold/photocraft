@@ -1721,13 +1721,18 @@ fn merge_to_hdr(s: &mut Session, p: &Value) -> Result<Value> {
         s.execute("layer.flattenImage", json!({}))?;
     }
     // Admission may replace a persisted/reserved identity; use the actual result, not the constructor's ID.
-    let document_id = s.documents().get(idx).ok_or_else(|| bad(cmd, "The merged document is unavailable"))?.doc.id.0;
+    let result = s.documents().get(idx).ok_or_else(|| bad(cmd, "The merged document is unavailable"))?;
+    let document_id = result.doc.id.0;
+    let layer_id = result.active_layer.map(|layer| layer.0);
+    let revision = result.revision;
     let ev0 = exposures[order[0]];
     Ok(json!({
         "document": idx,
         "mode": mode,
         "toneInRaw": tone_in_raw,
         "documentId": document_id,
+        "layerId": layer_id,
+        "revision": revision,
         "exposureSource": source,
         "ev": exposures.iter().map(|e| (e / ev0).log2()).collect::<Vec<_>>(),
         "offsets": offsets,
