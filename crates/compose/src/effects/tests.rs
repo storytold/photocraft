@@ -1374,7 +1374,9 @@ fn stroke_emboss_bevels_every_stroke_even_a_transparent_one() {
             overprint: false,
         })
     };
-    let emboss = Effect::BevelEmboss(bevel_of(BevelStyle::StrokeEmboss, BevelTechnique::Smooth));
+    let mut b = bevel_of(BevelStyle::StrokeEmboss, BevelTechnique::Smooth);
+    b.size = 10.0;
+    let emboss = Effect::BevelEmboss(b);
     let maps = |effects: Vec<Effect>| {
         let mut l =
             photocraft_doc::Layer::new("L", photocraft_doc::LayerContent::Raster(photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8)));
@@ -1383,11 +1385,11 @@ fn stroke_emboss_bevels_every_stroke_even_a_transparent_one() {
         let m = build_maps(&l, square(60, 20, 40).v, Rect::new(0, 0, 60, 60), &GlobalLight::default(), &no_tex());
         (m.per[n - 1].clone(), m.bevel_paint[n - 1])
     };
-    // 7 px above the shape: inside the 10 px band only; the bevel (light from the top) lights it.
+    // 7 px above the shape: inside the 10 px band only; the outward bevel (light from the top) lights it.
     let lit = |m: &[Map]| m[0].v[13 * 60 + 30];
     let (two, paint) = maps(vec![stroke(4.0, StrokePosition::Outside, 1.0), stroke(10.0, StrokePosition::Outside, 1.0), emboss.clone()]);
     assert!(lit(&two) > 0.1, "{}", lit(&two));
-    assert_eq!(paint, BevelPaint::Both);
+    assert_eq!(paint, BevelPaint::Outer);
     let (thin, _) = maps(vec![stroke(4.0, StrokePosition::Outside, 1.0), emboss.clone()]);
     assert_eq!(lit(&thin), 0.0);
     let (clear, _) = maps(vec![stroke(10.0, StrokePosition::Outside, 0.0), emboss.clone()]);

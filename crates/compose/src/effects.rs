@@ -441,6 +441,8 @@ mod gradient_overlay_dither_tests;
 #[cfg(test)]
 mod inner_glow_noise_tests;
 #[cfg(test)]
+mod stroke_emboss_outside_tests;
+#[cfg(test)]
 mod stroke_partial_alpha_tests;
 #[cfg(test)]
 mod stroke_shape_burst_tests;
