@@ -518,3 +518,15 @@ fn a_none_droplet_gets_no_shim_even_when_one_is_asked_for() {
     assert!(r["shim"].is_string(), "a folder droplet still gets the shim: {r}");
     assert!(std::path::Path::new(r["shim"].as_str().unwrap()).exists(), "the shim file is written");
 }
+
+/// A chosen file keeps its spelling: `Photo.PCDROPLET` is the droplet, not `Photo.PCDROPLET.pcdroplet`.
+#[test]
+fn an_uppercase_droplet_extension_is_the_droplets_own() {
+    let (_tmp, dir) = tmp("upper-ext");
+    let path = format!("{dir}/Photo.PCDROPLET");
+    let r =
+        crate::session().execute("file.automate.createDroplet", json!({"path": &path, "steps": [["image.imageRotation.90cw", {}]], "shim": false})).unwrap();
+    assert_eq!(r["path"].as_str(), Some(path.as_str()));
+    assert!(std::fs::metadata(&path).is_ok(), "written where it was chosen");
+    assert!(std::fs::metadata(format!("{path}.pcdroplet")).is_err(), "no suffixed sibling");
+}

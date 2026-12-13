@@ -195,6 +195,11 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
     if id == "layer.frame.convert" && params.as_object().is_none_or(|o| o.is_empty()) {
         return Some(frame_convert_dialog(app, id));
     }
+    // Artboard from Group from the menu makes the Artboard tool current, its bar showing the new board, as in Photoshop
+    // (#14563). Run through the engine, an action or the control channel's command, the tool stays.
+    if id == "layer.new.artboardFromGroup" {
+        return Some(app.run(id, params.clone()).inspect(|_| crate::tool_memory::select(app, crate::state::Tool::Artboard)));
+    }
     // Row menus may name a layer. Confirmed fields and explicit automation/replay continue to
     // the engine; only the UI's empty or layer-only request asks for the dialog first.
     if id == "layer.new.frameFromLayers" && (params.is_null() || params.as_object().is_some_and(|p| p.keys().all(|key| key == "layer"))) {
@@ -358,8 +363,14 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
             p.insert("mode".into(), json!(mode));
             crate::vector_ui::path_to_selection(app, Value::Object(p))
         }
-        // Layer › Rename Layer from a menu starts in-place renaming in the Layers panel.
+        // Layer › Rename Layer from a menu starts in-place renaming in the Layers panel; with several
+        // layers selected it opens Rename Layers, which names them all (#11828).
         "layer.renameLayer" if params.get("name").is_none() => {
+            if params.get("layer").is_none()
+                && let Some(dialog) = crate::dialogs::rename_layers_ui::open(app)
+            {
+                return Ok(Some(dialog_reply(dialog)));
+            }
             let st = app.session.active().ok_or("no document")?;
             let id = params.get("layer").and_then(Value::as_u64).or(st.active_layer.map(|l| l.0)).ok_or("no active layer")?;
             st.doc.layer(photocraft_doc::LayerId(id)).ok_or("no such layer")?;
@@ -691,10 +702,19 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
         "select.transformSelection" if params.as_object().is_none_or(|o| o.is_empty()) => {
             crate::transform_tool::begin_selection(app, ctx).map(|_| transform_reply(app))
         }
+        // With path components selected, Copy copies them, not the layer (#7321).
+        "edit.copy" if params.as_object().is_none_or(|o| o.is_empty()) && crate::path_components::copies(app) => crate::path_components::copy(app),
         "edit.paste" if app.session.active().is_some() && params.as_object().is_none_or(|o| o.is_empty()) => {
+            // An image copied in another app since the path components is newer: it is read first.
+            let read = app.import_os_clipboard();
+            // While a Copy job still runs, the pixels it makes are the newer copy: Paste waits for
+            // it (the busy error from the read) rather than pasting the older components.
+            if app.session.clipboard_busy().is_none() && crate::path_components::pastes(app) {
+                return crate::path_components::paste(app);
+            }
+            read?;
             // The engine centres on an active selection first. Without one, a visible in-app
             // copy keeps its origin and anything else is centred in the view.
-            app.import_os_clipboard()?;
             app.clip_read_for_paste = true;
             let external = app.clip_external;
             let visible = !external
@@ -711,6 +731,17 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
                 _ => json!({}),
             };
             app.run("edit.paste", p)
+        }
+        // Components copied after any pixels paste in place here too (they always paste in place);
+        // otherwise the engine's Paste in Place runs as before.
+        "edit.pasteSpecial.pasteInPlace" if app.session.active().is_some() && params.as_object().is_none_or(|o| o.is_empty()) => {
+            let read = app.import_os_clipboard();
+            if app.session.clipboard_busy().is_none() && crate::path_components::pastes(app) {
+                return crate::path_components::paste(app);
+            }
+            read?;
+            app.clip_read_for_paste = true;
+            app.run("edit.pasteSpecial.pasteInPlace", json!({}))
         }
         // Layer › New › Layer… (⇧⌘N) asks first, as in Photoshop; with params it runs as is.
         crate::new_layer_ui::COMMAND if params.as_object().is_none_or(|o| o.is_empty()) || crate::new_layer_ui::from_footer_request(&params) => {
@@ -790,10 +821,26 @@ fn invoke_export_command(app: &mut PhotocraftApp, id: &str, params: &Value) -> R
         layer if matches!(layer, "layer.exportAs" | "layer.quickExportAsPng") && params.as_object().is_none_or(|object| object.is_empty()) => {
             let selected = app.session.active().and_then(|document| document.active_layer).ok_or("no active layer")?;
             if layer == "layer.exportAs" {
-                // Several layers (artboards, say) selected: one file each (#3629).
-                let layers = app.session.active().map(|document| document.selected_layers()).unwrap_or_default();
+                // Several layers (artboards, say) selected: one file each (#3629). The rows follow
+                // the Layers panel, top to bottom (#14803); the session keeps its selection bottom
+                // to top, so the order is rebuilt from the layer paths: siblings top to bottom, a group
+                // before its own members.
+                let layers: Vec<photocraft_doc::LayerId> = app
+                    .session
+                    .active()
+                    .map(|document| {
+                        let index = document.doc.layers.index();
+                        let mut layers = document.selected_layers().to_vec();
+                        layers.sort_by(|a, b| {
+                            let (a, b) = (index.path(*a).unwrap_or_default(), index.path(*b).unwrap_or_default());
+                            // The first differing step decides, higher sibling index first; a path that
+                            // ends where the other goes on is the parent, which is listed first.
+                            a.iter().zip(b).find(|(x, y)| x != y).map_or_else(|| a.len().cmp(&b.len()), |(x, y)| y.cmp(x))
+                        });
+                        layers
+                    })
+                    .unwrap_or_default();
                 if layers.len() > 1 {
-                    let layers = layers.to_vec();
                     Some(Ok(json!({"dialog": crate::export_dialog::open_layers(app, &layers)?.value()})))
                 } else {
                     Some(Ok(json!({"dialog": crate::export_dialog::open_layer(app, selected)?.value()})))
@@ -807,8 +854,82 @@ fn invoke_export_command(app: &mut PhotocraftApp, id: &str, params: &Value) -> R
     Ok(result)
 }
 
+/// Preference key for the Convert to Point Text overflow warning (#18341).
+pub(crate) const POINT_OVERFLOW_PREF: &str = "type.convertToPointText.overflow";
+
+/// Held while the overflow warning is open, with the document and the state of it the warning was about.
+pub(crate) struct PointOverflowAsk {
+    params: Value,
+    document: photocraft_doc::DocId,
+    revision: u64,
+}
+
+/// Whether the paragraph type layer the command targets (`params.layer`, else the active layer) has a box that hides
+/// any of its text.
+fn paragraph_overflows(app: &PhotocraftApp, params: &Value) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    let target = params.get("layer").and_then(Value::as_u64).map(photocraft_doc::LayerId).or(st.active_layer);
+    let Some(layer) = target.and_then(|id| st.doc.layer(id)) else { return false };
+    let photocraft_doc::LayerContent::Text(text) = &layer.content else { return false };
+    if !matches!(text.shape, photocraft_doc::text::TextShape::Box { .. }) {
+        return false;
+    }
+    let layout = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()).layout(text, st.doc.resolution_dpi);
+    // Vertical type keeps its hidden text when converted, so there is nothing to warn about.
+    !layout.vertical && layout.overflows(&text.text)
+}
+
+/// Opens the overflow warning; returns true when the caller should stop (dialog open or already open).
+fn ask_point_overflow(app: &mut PhotocraftApp, params: &Value) -> bool {
+    if !paragraph_overflows(app, params) || crate::dialogs::alerts::dismissed(app, POINT_OVERFLOW_PREF) {
+        return false;
+    }
+    let Some((document, revision)) = app.session.active().map(|st| (st.doc.id, st.revision)) else { return false };
+    use craft::behavior::IconId;
+    use craft::ui::dialog::{PromptChoice, StandardPrompt};
+    let prompt = StandardPrompt::custom(tl!("Some of the text does not fit in its box and will be deleted if you convert to point text. Continue?").to_owned())
+        .title(tl!("Convert to Point Text").to_owned())
+        .icon(IconId::new("warning"))
+        .button(PromptChoice::Proceed, tl!("OK").to_owned())
+        .button(PromptChoice::Cancel, tl!("Cancel").to_owned())
+        .dont_show_again()
+        .tag(PointOverflowAsk { params: params.clone(), document, revision });
+    let _ = crate::dialogs::alerts::open_prompt(app, prompt);
+    true
+}
+
+/// `PROMPTS` row for the Convert to Point Text overflow warning (#18341).
+pub(crate) fn answer_point_overflow(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut craft::ui::dialog::PromptAnswer) -> bool {
+    use craft::ui::dialog::PromptChoice;
+    let Some(ask) = answer.take_tag::<PointOverflowAsk>() else { return false };
+    if answer.choice != PromptChoice::Proceed {
+        return true;
+    }
+    // The warning was about one document as it was then: another document made active, or an edit since, would
+    // convert (and drop text from) something the warning did not look at.
+    if app.session.active().is_none_or(|st| st.doc.id != ask.document || st.revision != ask.revision) {
+        crate::dialogs::alerts::report_error(app, tl!("The document changed. Choose Convert to Point Text again."));
+        return true;
+    }
+    let history = crate::panels::history::mark(app);
+    let result = app.run("type.convertToPointText", ask.params);
+    crate::panels::history::file(app, history);
+    match result {
+        Ok(_) if answer.skip => crate::dialogs::alerts::remember_skip(app, POINT_OVERFLOW_PREF),
+        Ok(_) => {}
+        Err(error) => crate::dialogs::alerts::report_error(app, error),
+    }
+    true
+}
+
 fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
     match id {
+        "type.convertToPointText" => Some((|| {
+            if ask_point_overflow(app, params) {
+                return Ok(Value::Null);
+            }
+            app.run(id, params.clone())
+        })()),
         "type.pasteLoremIpsum" if app.ui.text_edit.is_none() && params.as_object().is_none_or(|object| object.is_empty()) => Some(Ok(Value::Null)),
         "type.increaseSize" | "type.decreaseSize" | "type.increaseSizeMore" | "type.decreaseSizeMore"
             if params.as_object().is_none_or(|object| object.is_empty()) =>
@@ -854,8 +975,28 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             fire(ctx, CommandRef::new(EditCommands::SelectAll.id()), FireSource::Menu);
             Some(Ok(Value::Null))
         }
+        // Copy/Cut/Paste while the type editor holds the keyboard: the editor takes the framework's `EditCommands` itself
+        // (its copy hook keeps the character runs, #18251). Without the editor's focus (an options-bar combo, a panel) the
+        // engine paths below stay in charge, so an image or a copied layer still pastes.
+        "edit.copy" | "edit.cut" if app.ui.text_edit.is_some() && type_editor_has_focus(ctx) => {
+            use craft::ui::runtime::commands::{CommandSet, EditCommands, FireSource, fire};
+            let command = if id == "edit.cut" { EditCommands::Cut } else { EditCommands::Copy };
+            fire(ctx, CommandRef::new(command.id()), FireSource::Menu);
+            Some(Ok(Value::Null))
+        }
+        // Only a bare Paste: one with parameters (such as `as`) stays on the engine path.
+        "edit.paste" if app.ui.text_edit.is_some() && type_editor_has_focus(ctx) && params.as_object().is_none_or(|object| object.is_empty()) => {
+            use craft::ui::runtime::commands::{CommandSet, EditCommands, FireSource, fire};
+            fire(ctx, CommandRef::new(EditCommands::Paste.id()), FireSource::Menu);
+            Some(Ok(Value::Null))
+        }
         _ => None,
     }
+}
+
+/// Whether keyboard focus is on a framework text editor (the type editor is the one open while `text_edit` is set).
+fn type_editor_has_focus(ctx: &egui::Context) -> bool {
+    craft::ui::runtime::focus::focused_rec(ctx).is_some_and(|rec| rec.stop.text && !rec.stop.host)
 }
 
 fn type_command_target(app: &PhotocraftApp) -> Option<Value> {
@@ -973,6 +1114,16 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
         // Edit › Assign Profile on a document with layers asks first (#14235).
         "edit.assignProfile" if params.as_object().is_none_or(|object| object.is_empty()) && crate::dialogs::assign_profile_layers_alert::asks(app) => {
             Some(Ok(dialog_reply(crate::dialogs::assign_profile_layers_alert::open(app))))
+        }
+        // Convert to Layers on a smart object with smart filters asks whether to keep them (#18469).
+        "layer.smartObjects.convertToLayers" if params.as_object().is_none_or(|object| object.is_empty()) => {
+            use crate::dialogs::convert_layers_filters_prompt::{Before, before};
+            before(app).map(|r| {
+                r.map(|b| match b {
+                    Before::Asked(id) => dialog_reply(id),
+                    Before::Ran(reply) => reply,
+                })
+            })
         }
         fl if crate::filter_dialog::has_dialog(fl) && params.as_object().is_none_or(|object| object.is_empty()) => {
             Some(crate::filter_dialog::open(app, fl).map(dialog_reply))

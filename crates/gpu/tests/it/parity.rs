@@ -570,10 +570,12 @@ fn disjoint_partial_damages_admit_whole_chunks_not_damage_rects() {
     doc.layers[2].opacity = 0.6;
     strokes(&mut g, &doc, 1);
     assert_eq!(g.comp.composite_cache_bytes(), bytes, "partial damages must not add entries");
-    // A full-canvas render still populates the whole chunks, and the top edit afterwards hits.
-    check(&mut g, &doc, "full refresh after strokes");
-    doc.layers[2].opacity = 0.6;
-    let stats = diff_rect(&mut g, &doc, doc.bounds(), "top edit after strokes").unwrap();
+    // A full refresh keeps the chunks resident. A visible top-layer edit must still reuse them.
+    let before_edit = check_full(&mut g, &doc, "full refresh after strokes");
+    doc.layers[2].opacity = 0.9;
+    let after_edit = check_full(&mut g, &doc, "top edit after strokes");
+    assert!(worst_diff(&before_edit.whole, &after_edit.whole).0 > 2.0 * TOL, "the opacity edit must visibly change the render");
+    let stats = after_edit.whole_stats;
     assert!(stats.prefix_hits > 0, "{stats:?}");
     // A repeated partial rectangle keeps hitting its whole chunk.
     let at = Rect::new(40, 30, 80, 60);
@@ -810,10 +812,10 @@ fn adjustments() -> Vec<Adjustment> {
             black: Vec::new(),
             pencil: false,
         },
-        Adjustment::HueSaturation { hue: 40.0, saturation: 30.0, lightness: -10.0, colorize: false, ranges: HueRange::defaults() },
-        Adjustment::HueSaturation { hue: 200.0, saturation: 50.0, lightness: 20.0, colorize: true, ranges: HueRange::defaults() },
-        Adjustment::HueSaturation { hue: 30.0, saturation: 0.0, lightness: -15.0, colorize: true, ranges: HueRange::defaults() },
-        Adjustment::HueSaturation { hue: -10.0, saturation: 10.0, lightness: 5.0, colorize: false, ranges: hue_ranges() },
+        Adjustment::HueSaturation { hue: 40.0, saturation: 30.0, lightness: -10.0, colorize: false, ranges: HueRange::defaults(), inactive: None },
+        Adjustment::HueSaturation { hue: 200.0, saturation: 50.0, lightness: 20.0, colorize: true, ranges: HueRange::defaults(), inactive: None },
+        Adjustment::HueSaturation { hue: 30.0, saturation: 0.0, lightness: -15.0, colorize: true, ranges: HueRange::defaults(), inactive: None },
+        Adjustment::HueSaturation { hue: -10.0, saturation: 10.0, lightness: 5.0, colorize: false, ranges: hue_ranges(), inactive: None },
         Adjustment::Vibrance { vibrance: 50.0, saturation: -20.0, temperature: 0.0, tint: 0.0, use_legacy: true },
         Adjustment::Vibrance { vibrance: -60.0, saturation: 0.0, temperature: 0.0, tint: 0.0, use_legacy: true },
         Adjustment::Vibrance { vibrance: 0.0, saturation: -100.0, temperature: 0.0, tint: 0.0, use_legacy: true },
@@ -876,13 +878,13 @@ fn hdr_hue_saturation_bright_colours() {
     bg.surface_mut().unwrap().write_region(Rect::from_xywh(0, 0, 4, 1), &px);
     d.layers.push(bg);
     for (hue, saturation) in [(40.0, 0.0), (0.0, 25.0), (0.0, -25.0), (40.0, 75.0)] {
-        let hs = Adjustment::HueSaturation { hue, saturation, lightness: 0.0, colorize: false, ranges: HueRange::defaults() };
+        let hs = Adjustment::HueSaturation { hue, saturation, lightness: 0.0, colorize: false, ranges: HueRange::defaults(), inactive: None };
         d.layers.push(Layer::new("hs", LayerContent::Adjustment(hs)));
         check(&mut g, &d, &format!("hue {hue} saturation {saturation} on bright colours"));
         d.layers.pop();
     }
     // A PSD can store a Colorize saturation beyond 100: clamped before the 32-bit scaling on both.
-    let hs = Adjustment::HueSaturation { hue: 200.0, saturation: 150.0, lightness: 50.0, colorize: true, ranges: HueRange::defaults() };
+    let hs = Adjustment::HueSaturation { hue: 200.0, saturation: 150.0, lightness: 50.0, colorize: true, ranges: HueRange::defaults(), inactive: None };
     d.layers.push(Layer::new("hs", LayerContent::Adjustment(hs)));
     check(&mut g, &d, "colorize saturation 150");
 }
@@ -907,15 +909,15 @@ fn adjustment_layers() {
         d.layers.push(Layer::new("pf", LayerContent::Adjustment(pf)));
         check(&mut g, &d, &format!("photo filter {depth:?}"));
         // Colorize: the saturation scaled by 1 - |lightness| at 32 bits (compose::adjust::colorize_saturation).
-        let hs = Adjustment::HueSaturation { hue: -160.0, saturation: 40.0, lightness: 5.0, colorize: true, ranges: HueRange::defaults() };
+        let hs = Adjustment::HueSaturation { hue: -160.0, saturation: 40.0, lightness: 5.0, colorize: true, ranges: HueRange::defaults(), inactive: None };
         d.layers.push(Layer::new("hs", LayerContent::Adjustment(hs)));
         check(&mut g, &d, &format!("colorize {depth:?}"));
         // Hue/Saturation: at 32 bits the raised saturation isn't clipped.
-        let hs = Adjustment::HueSaturation { hue: 40.0, saturation: 25.0, lightness: -10.0, colorize: false, ranges: HueRange::defaults() };
+        let hs = Adjustment::HueSaturation { hue: 40.0, saturation: 25.0, lightness: -10.0, colorize: false, ranges: HueRange::defaults(), inactive: None };
         d.layers.push(Layer::new("hs2", LayerContent::Adjustment(hs)));
         check(&mut g, &d, &format!("hue/saturation {depth:?}"));
         // A range's saturation multiplies the master's factor (#14741).
-        let hs = Adjustment::HueSaturation { hue: 0.0, saturation: 60.0, lightness: 0.0, colorize: false, ranges: hue_ranges() };
+        let hs = Adjustment::HueSaturation { hue: 0.0, saturation: 60.0, lightness: 0.0, colorize: false, ranges: hue_ranges(), inactive: None };
         d.layers.push(Layer::new("hs3", LayerContent::Adjustment(hs)));
         check(&mut g, &d, &format!("hue/saturation ranges {depth:?}"));
         // Off again: stacked under Threshold, it puts a 16-bit sample on the level's edge.
@@ -978,7 +980,14 @@ fn groups_masks_and_clipping() {
         c1.opacity = 0.6;
         let mut c2 = Layer::new(
             "hs",
-            LayerContent::Adjustment(Adjustment::HueSaturation { hue: 90.0, saturation: 20.0, lightness: 0.0, colorize: false, ranges: HueRange::defaults() }),
+            LayerContent::Adjustment(Adjustment::HueSaturation {
+                hue: 90.0,
+                saturation: 20.0,
+                lightness: 0.0,
+                colorize: false,
+                ranges: HueRange::defaults(),
+                inactive: None,
+            }),
         );
         c2.clipped = true;
         d.layers.extend([base, c1, c2]);
