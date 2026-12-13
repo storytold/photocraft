@@ -900,6 +900,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "cap"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6f125eb85b84a24c36b02ed1d22c9dd8632f53b3cde6e4d23512f94021030003"
+
+[[package]]
 name = "cap-primitives"
 version = "4.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1375,6 +1381,7 @@ dependencies = [
  "craft-keymap",
  "craft-layers",
  "craft-menu",
+ "craft-metafile",
  "craft-pages",
  "craft-palette",
  "craft-platform",
@@ -2056,6 +2063,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-metafile"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=16bddc30a99520a1cd356cd0ffc61d7a0ecc1a7d#16bddc30a99520a1cd356cd0ffc61d7a0ecc1a7d"
+dependencies = [
+ "encoding_rs",
+ "image",
+ "kurbo 0.13.1",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-naming"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=6bc55e53820ebde79ef39e9d328d7abe7f50858e#6bc55e53820ebde79ef39e9d328d7abe7f50858e"
@@ -2176,22 +2194,28 @@ name = "craft-platform"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=6bc55e53820ebde79ef39e9d328d7abe7f50858e#6bc55e53820ebde79ef39e9d328d7abe7f50858e"
 dependencies = [
+ "arboard",
  "async-channel",
  "async-io",
  "async-process",
+ "clipboard-win",
  "craft-appkit",
  "craft-atomic",
  "craft-docpath",
  "craft-host",
  "craft-i18n",
+ "craft-png",
  "craft-theme",
+ "craft-win32",
  "futures-lite",
+ "image",
  "js-sys",
  "log",
  "notify",
  "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
  "objc2-core-graphics",
+ "objc2-foundation 0.3.2",
  "rfd",
  "serde",
  "serde_json",
@@ -2204,6 +2228,7 @@ dependencies = [
  "web-time",
  "winapi-util",
  "windows 0.62.2",
+ "wl-clipboard-rs",
  "x11rb",
  "xcap",
  "zbus",
@@ -2214,6 +2239,15 @@ name = "craft-plist"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=6bc55e53820ebde79ef39e9d328d7abe7f50858e#6bc55e53820ebde79ef39e9d328d7abe7f50858e"
 dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "craft-png"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=16bddc30a99520a1cd356cd0ffc61d7a0ecc1a7d#16bddc30a99520a1cd356cd0ffc61d7a0ecc1a7d"
+dependencies = [
+ "png 0.18.1",
  "thiserror 2.0.21",
 ]
 
@@ -6471,7 +6505,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.45.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6685,6 +6719,7 @@ dependencies = [
  "async-signal",
  "base64 0.22.1",
  "blake3",
+ "cap",
  "chrono",
  "clap",
  "clipboard-win",
@@ -6727,6 +6762,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "tiny-skia 0.12.0",
  "wayland-backend",
  "winit",
  "winresource",
