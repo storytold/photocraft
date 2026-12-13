@@ -437,8 +437,8 @@ fn load_thumbnail_image_bounded(path: &str, file_len: u64) -> Option<ColorImage>
                     return downsample_rgba(rgba.width(), rgba.height(), rgba.data(), 256);
                 }
             }
-        } else if let Ok(bytes) = std::fs::read(std_path)
-            && let Ok(Some(png_bytes)) = photocraft_format::read_thumbnail(&bytes)
+        } else if let Ok(file) = std::fs::File::open(std_path)
+            && let Ok(Some(png_bytes)) = photocraft_format::read_thumbnail_seekable(file, MAX_THUMBNAIL_FILE_SIZE)
             && let Ok(img) = photocraft_codecs::decode_with(&png_bytes, &decode_opts)
         {
             let rgba = img.convert(photocraft_codecs::ChannelLayout::Rgba, photocraft_codecs::SampleType::U8);
