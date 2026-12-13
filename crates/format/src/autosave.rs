@@ -26,6 +26,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::{ByteSource, FormatError, PcraftWriter, Result, SaveOptions, SaveStats, manifest::Hash};
 
+type RecoveryKeyId = (String, String);
+type RecoveryGenerationCounter = Mutex<u64>;
+type RecoveryKeyGeneration = Arc<RecoveryGenerationCounter>;
+type WeakRecoveryKeyGeneration = Weak<RecoveryKeyGeneration>;
+type RecoveryKeyRegistry = Mutex<HashMap<RecoveryKeyId, WeakRecoveryKeyGeneration>>;
+
 /// Sidecar describing an autosave.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RecoveryInfo {
@@ -62,7 +68,7 @@ pub struct RecoveryEntry {
     pub bundle: PathBuf,
     committed_manifest: Option<Hash>,
     generation: u64,
-    generation_state: Arc<Mutex<u64>>,
+    generation_state: RecoveryKeyGeneration,
     generation_token: Option<String>,
     generation_valid: bool,
 }
@@ -94,7 +100,7 @@ type CompletedWrites = Arc<Mutex<Vec<SaveOutcome>>>;
 struct RecoveryLease {
     key: String,
     generation: u64,
-    current: Arc<Mutex<u64>>,
+    current: RecoveryKeyGeneration,
     token: String,
     claim_error: Option<String>,
     #[cfg(test)]
@@ -134,8 +140,8 @@ impl TestPause {
     }
 }
 
-fn recovery_key_state(dir: &Path, key: &str) -> Arc<Mutex<u64>> {
-    static KEYS: OnceLock<Mutex<HashMap<(String, String), Weak<Mutex<u64>>>>> = OnceLock::new();
+fn recovery_key_state(dir: &Path, key: &str) -> RecoveryKeyGeneration {
+    static KEYS: OnceLock<RecoveryKeyRegistry> = OnceLock::new();
     let identity = std::fs::canonicalize(dir)
         .unwrap_or_else(|_| if dir.is_absolute() { dir.to_path_buf() } else { std::env::current_dir().unwrap_or_default().join(dir) });
     let mut dir_identity = identity.to_string_lossy().into_owned();
@@ -147,12 +153,14 @@ fn recovery_key_state(dir: &Path, key: &str) -> Arc<Mutex<u64>> {
     let mut registry = registry.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     registry.retain(|_, current| current.strong_count() > 0);
     let id = (dir_identity, key.to_owned());
-    let current = registry.get(&id).and_then(Weak::upgrade).unwrap_or_else(|| {
-        let current = Arc::new(Mutex::new(0));
-        registry.insert(id.clone(), Arc::downgrade(&current));
-        current
-    });
-    current
+    match registry.get(&id).and_then(Weak::upgrade) {
+        Some(current) => current,
+        None => {
+            let current = Arc::new(Mutex::new(0));
+            registry.insert(id, Arc::downgrade(&current));
+            current
+        }
+    }
 }
 
 fn recovery_owner_path(dir: &Path, key: &str) -> PathBuf {
@@ -245,7 +253,7 @@ fn remove_entry_if_generation(
     generation: u64,
     generation_token: Option<&str>,
     generation_valid: bool,
-    current: &Arc<Mutex<u64>>,
+    current: &RecoveryKeyGeneration,
 ) -> Result<()> {
     if !generation_valid {
         return Ok(());
@@ -829,11 +837,15 @@ impl RecoveryStore {
         #[cfg(test)]
         let test_write_pause = self.test_write_pause.clone();
         let saver = self.savers.entry(id).or_insert_with(|| {
-            let mut lease = adopted.unwrap_or_else(|| claim_recovery_key(&dir, &key));
+            let lease = adopted.unwrap_or_else(|| claim_recovery_key(&dir, &key));
             #[cfg(test)]
-            if lease.test_write_pause.is_none() {
-                lease.test_write_pause = test_write_pause;
-            }
+            let lease = {
+                let mut lease = lease;
+                if lease.test_write_pause.is_none() {
+                    lease.test_write_pause = test_write_pause;
+                }
+                lease
+            };
             Autosaver::new_with_lease(dir, lease, committed_metadata)
         });
         let update_file = self.committed_metadata.then(|| update_file.unwrap_or(UpdateRecoveryFile::Detached));
