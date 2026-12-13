@@ -114,3 +114,42 @@ fn a_target_changed_mid_drag_reshapes_the_copy_to_the_targeted_channels() {
     assert!(px[0] < 0.5, "red takes the copy's red: {px:?}");
     assert!(px[1] > 0.5 && px[2] > 0.5, "green and blue keep the white below: {px:?}");
 }
+
+#[test]
+fn rgba_drag_copy_matches_the_converted_backdrop_at_each_depth() {
+    use photocraft_doc::{ColorMode, Layer, SampleType, Size};
+    use photocraft_geom::Rect;
+
+    // The offset lands partly outside the canvas and crosses x=256. Its last pixel is in
+    // an untouched tile and the adjacent source pixel is transparent.
+    let source = Rect::new(0, 0, 4, 1);
+    let offset = [254, 1];
+    let destination = Rect::new(254, 1, 257, 2);
+    let pixels = [[0.8, 0.2, 0.4, 0.5], [0.6, 0.4, 0.1, 0.0], [0.9, 0.6, 0.2, 0.75], [0.2, 0.3, 0.4, 1.0]];
+
+    for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
+        let mut doc = Document::new("copy", Size::new(257, 4), ColorMode::Rgb, depth);
+        doc.layers.push(Layer::raster("Pixels", doc.pixel_format()));
+        let layer = doc.layers[0].id;
+        let surface = doc.layers[0].surface_mut().unwrap();
+        let format = surface.format();
+        assert!(format.alpha, "{depth:?}");
+        let red = if depth == SampleType::F32 { 1.5 } else { 0.125 };
+        surface.write_pixel(254, 1, &[red, 0.625, 0.25, 0.75]);
+        surface.write_pixel(255, 1, &[0.125, 0.625, 0.25, 0.25]);
+
+        let mut backdrop = [[0.0; 4]; 3];
+        surface.read_rgba_into(destination, &mut backdrop);
+        let mut expected = surface.clone();
+        for (index, (s, d)) in pixels.into_iter().zip(backdrop).enumerate().filter(|(_, (s, _))| s[3] > 0.0) {
+            let alpha = s[3] + d[3] * (1.0 - s[3]);
+            let channel = |i: usize| (s[i] * s[3] + d[i] * d[3] * (1.0 - s[3])) / alpha;
+            expected.write_pixel(destination.x0 + index as i32, 1, &[channel(0), channel(1), channel(2), alpha]);
+        }
+
+        let (shown, changed) = super::with_copy(&doc, layer, &json!({}), None, source, &pixels, offset).unwrap();
+        assert_eq!(changed, destination);
+        let samples = shown.layers[0].surface().unwrap().read_region(doc.bounds());
+        assert_eq!(samples, expected.read_region(doc.bounds()), "{depth:?}");
+    }
+}
