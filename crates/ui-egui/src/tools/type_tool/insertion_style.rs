@@ -109,6 +109,8 @@ pub(super) fn rebase(app: &mut PhotocraftApp, mut kept: TypeInsertionStyle, prop
     style.font_family.clone_from(&chosen.font_family);
     style.weight = chosen.weight;
     style.italic = chosen.italic;
+    // The chosen subfamily is the face's identity when it has no PostScript name.
+    style.font_style.clone_from(&chosen.font_style);
     style.postscript_name.clone_from(&chosen.postscript_name);
     style.variations.clone_from(&chosen.variations);
     if props.get("size").is_some() {
@@ -312,6 +314,11 @@ pub(super) fn replace(app: &mut PhotocraftApp, start: usize, end: usize, text: &
             "weight": p.style.weight,
             "italic": p.style.italic,
         });
+        // A family alone picks that family's default face; the chosen subfamily keeps the
+        // chosen face, also one without a PostScript name.
+        if !p.style.font_style.is_empty() {
+            run["fontStyle"] = json!(p.style.font_style);
+        }
         // Inherited metrics are already copied by the text edit, including imported values
         // outside the command's limits for authored metrics.
         if p.size_explicit {

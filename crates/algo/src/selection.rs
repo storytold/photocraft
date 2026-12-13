@@ -618,6 +618,24 @@ pub fn wand_region_with_reference(
     region_by_rule(img, area, seed, Some(reference), tolerance, contiguous, anti_alias, within, ColorDistance::LargestChannel, MatchRule::Wand)
 }
 
+/// The Paint Bucket's match rule for callers outside this crate, over the 8-bit RGBA sample of a
+/// straight picture whose alpha is as stored. Without `stored`, the rule of a single-layer RGB/8
+/// fill over its own pixels; with the sample's alphas as a 16-bit layer stores them, the rule of a
+/// single-layer RGB/16 fill, which reads a candidate's alpha only where the seed's is an exact 8-bit
+/// step. The Paint Bucket uses it on the composite of the visible layers when it samples all layers
+/// (#17734).
+pub fn bucket_region_rgba8(
+    img: &[[u8; 4]],
+    stored: Option<&Surface>,
+    area: Rect,
+    seed: (i32, i32),
+    tolerance: f32,
+    contiguous: bool,
+    anti_alias: bool,
+) -> Option<Region> {
+    wand_region_bucket(img, area, seed, tolerance, contiguous, anti_alias, stored.map_or(BucketAlpha::Visible, BucketAlpha::Stepped16))
+}
+
 /// Which Paint Bucket inputs use the measured visible-alpha class (#17733).
 #[derive(Clone, Copy)]
 pub(crate) enum BucketAlpha<'a> {
@@ -969,6 +987,9 @@ fn wand_fill<const CH: usize>(px: &WandPixels, seed: (i32, i32), how: &WandMatch
         let v = px.data.get(i * CH..i * CH + CH)?;
         let d = if rgba {
             how.distance.rgb([v[0], v[1], v[2], v[3]], [target[0], target[1], target[2], target[3]])
+        } else if CH == 3 && alpha.is_none() && how.distance == ColorDistance::Spread {
+            // The Lab Magic Eraser uses the same spread for an opaque three-channel surface.
+            how.distance.rgb([v[0], v[1], v[2], 255], [target[0], target[1], target[2], 255])
         } else {
             (0..CH).filter(|&c| Some(c) != alpha).map(|c| (v[c] as i32 - target[c] as i32).abs()).max().unwrap_or(0)
         };
