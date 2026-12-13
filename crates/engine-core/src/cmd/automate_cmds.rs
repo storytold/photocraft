@@ -1103,7 +1103,18 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
             };
             let label = stem(path);
             s.edit("Contact Sheet", |doc, active| {
-                let l = Layer::new(label.clone(), LayerContent::Raster(surf));
+                let mut l = Layer::new(label.clone(), LayerContent::Raster(surf));
+                if !flatten {
+                    // Black outside this image's existing cell. Round outward so fractional
+                    // placement never clips a thumbnail's edge; store only the clipped cell,
+                    // not a full-sheet mask allocation for every image (#13701).
+                    let cell = photocraft_geom::Rect::new(x0.floor() as i32, y0.floor() as i32, (x0 + cell_w).ceil() as i32, (y0 + box_h).ceil() as i32)
+                        .intersect(&doc.bounds());
+                    let mut mask = photocraft_doc::LayerMask::hide_all();
+                    mask.surface = photocraft_doc::Surface::new(photocraft_color::PixelFormat::GRAY8.with_sample(fmt.sample));
+                    mask.surface.fill_rect(cell, &[1.0]);
+                    l.mask = Some(mask);
+                }
                 *active = Some(l.id);
                 doc.layers.push(l);
                 Ok(())
@@ -1216,6 +1227,10 @@ mod tests;
 #[cfg(test)]
 #[path = "automate_cmds/contact_sheet_subfolders_tests.rs"]
 mod contact_sheet_subfolders_tests;
+
+#[cfg(test)]
+#[path = "automate_cmds/contact_sheet_masks_tests.rs"]
+mod contact_sheet_masks_tests;
 
 #[cfg(test)]
 #[path = "automate_cmds/contact_sheet_flatten_tests.rs"]
