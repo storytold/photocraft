@@ -204,7 +204,7 @@ impl PhotocraftApp {
         }
         // This run's RAW preview is temporary, not an input of another current/open-document run.
         if id == crate::dialogs::image_processor_ui::COMMAND && crate::dialogs::image_processor_ui::first_raw::has_pending(self) {
-            return Err(tl!("Finish the current RAW dialog before starting Image Processor.").into());
+            return Err(EngineError::Other(tl!("Finish the current RAW dialog before starting Image Processor.").into()));
         }
         // Document exports read committed pixels, not the pending Free Transform preview.
         // Check on execution (also dialog OK and automation), leaving Folder processing usable.
