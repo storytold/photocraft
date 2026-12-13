@@ -95,6 +95,12 @@ fn to_items(app: &PhotocraftApp, raw: &[Value]) -> Vec<SpellingItem> {
 /// Lists the misspellings again with the hosted dialog's Check All Layers and ignored words, and keeps the session's
 /// `all_layers` at what the dialog has. Single-layer checks stay on the opening layer.
 fn relist(app: &mut PhotocraftApp) -> Vec<SpellingItem> {
+    // A successful list clears the status of the preceding correction. Keep a stale run's
+    // refusal visible, and never replace its list with another document's words.
+    if let Err(error) = ordinary_run_guard(app) {
+        report(app, Err(error));
+        return Vec::new();
+    }
     let Some(dialog) = app.framework.dialogs.get::<CheckSpellingDialog>() else { return Vec::new() };
     let (checked, ignored) = (dialog.all_layers_checked(), dialog.ignored().to_vec());
     let Some(spell) = app.ui.type_panels.spell.as_mut() else { return Vec::new() };
@@ -166,15 +172,21 @@ fn report(app: &mut PhotocraftApp, result: Result<Value, String>) {
     }
 }
 
-/// The ordinary dialog owns its coalescing key; another document must not adopt that run.
-fn ordinary_history(app: &PhotocraftApp, params: &mut Value) -> Result<(), String> {
-    let Some((document, key)) = app.ui.type_panels.spell.as_ref().filter(|dialog| dialog.resume.is_none()).and_then(|dialog| dialog.history.as_ref()) else {
-        return Ok(());
-    };
-    if app.session.active().map(|st| st.doc.id) != Some(*document) {
+/// A correction and its subsequent relist belong to the ordinary run's opening document.
+fn ordinary_run_guard(app: &PhotocraftApp) -> Result<(), String> {
+    let source = app.ui.type_panels.spell.as_ref().filter(|dialog| dialog.resume.is_none()).and_then(|dialog| dialog.history.as_ref());
+    if source.is_some_and(|(document, _)| app.session.active().map(|st| st.doc.id) != Some(*document)) {
         return Err(tl!("The active document changed while Check Spelling was open").into());
     }
-    params["coalesce"] = json!(key);
+    Ok(())
+}
+
+/// The ordinary dialog owns its coalescing key; another document must not adopt that run.
+fn ordinary_history(app: &PhotocraftApp, params: &mut Value) -> Result<(), String> {
+    ordinary_run_guard(app)?;
+    if let Some((_, key)) = app.ui.type_panels.spell.as_ref().filter(|dialog| dialog.resume.is_none()).and_then(|dialog| dialog.history.as_ref()) {
+        params["coalesce"] = json!(key);
+    }
     Ok(())
 }
 

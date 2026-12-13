@@ -234,10 +234,11 @@ fn a_stale_ordinary_run_cannot_change_another_document() {
     let other = session.active().unwrap().doc.clone();
     let other_history = session.active().unwrap().history.entries();
     change(&mut h, "Change All", "The");
-    assert!(h.state().ui.status_error, "the stale spelling run is refused");
     assert_eq!(h.state().session.documents()[0].doc.as_ref(), source.as_ref());
     assert_eq!(h.state().session.documents()[0].history.entries(), source_history);
     assert_eq!(h.state().session.documents()[1].doc.as_ref(), other.as_ref());
     assert_eq!(h.state().session.documents()[1].history.entries(), other_history);
+    assert!(h.state().ui.status_error, "the stale spelling run is refused");
+    assert_eq!(h.state().ui.status, "The active document changed while Check Spelling was open", "relisting must preserve the real refusal");
     press(&mut h, "Done");
 }
