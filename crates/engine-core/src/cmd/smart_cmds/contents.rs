@@ -1,6 +1,6 @@
 use super::filters::{smart, smart_mut};
 use super::placing::{detach_psd, snap_affine};
-use super::rendering::{refresh, refresh_or_fail, source_box, unapplied_filters};
+use super::rendering::{refresh, refresh_or_fail, source_box, unapplied_filter_warning, unapplied_filters};
 use super::source::{authorized_source_bytes, source_bytes};
 use super::{
     Affine, Arc, DocId, Document, EngineError, LayerContent, LayerId, Metadata, Result, Session, SmartContentsId, SmartLink, SmartObject, SmartSource, Value,
@@ -49,8 +49,7 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
             if fit {
                 warnings.extend(fit_replaced_contents(doc, instance, frame)?);
             }
-            warnings
-                .extend(unapplied_filters(smart(doc, instance)?).into_iter().map(|n| format!("the {n} smart filter is not supported, so it was not applied")));
+            warnings.extend(unapplied_filters(smart(doc, instance)?).iter().map(|name| unapplied_filter_warning(name)));
             refresh_or_fail(doc, instance)?;
         }
         Ok((doc.id, contents_id, changed, warnings))
@@ -92,8 +91,7 @@ pub(super) fn convert_to_embedded(s: &mut Session, p: &Value) -> Result<Value> {
         let mut warnings = std::collections::BTreeSet::new();
         for &instance in &changed {
             smart_mut(doc, instance)?.source = new.clone();
-            warnings
-                .extend(unapplied_filters(smart(doc, instance)?).into_iter().map(|n| format!("the {n} smart filter is not supported, so it was not applied")));
+            warnings.extend(unapplied_filters(smart(doc, instance)?).iter().map(|name| unapplied_filter_warning(name)));
             refresh_or_fail(doc, instance)?;
         }
         Ok((doc.id, warnings))
