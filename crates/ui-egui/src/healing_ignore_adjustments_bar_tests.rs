@@ -2,7 +2,6 @@ use egui::accesskit::{Role, Toggled};
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
-use crate::app::framework::BuildApp as _;
 use crate::options_bar_mode_wheel_tests::harness;
 use crate::state::Tool;
 
