@@ -67,8 +67,13 @@ fn scan(source: &str) -> Vec<(usize, &'static str)> {
     if has_test_inner_attribute(&structure) {
         return Vec::new();
     }
+    let macro_tokens = macro_token_tree_mask(&structure);
     let mut i = 0;
     while i < structure.len() {
+        if macro_tokens[i] {
+            i += 1;
+            continue;
+        }
         if structure.get(i) != Some(&'#') || structure.get(i + 1) != Some(&'[') {
             i += 1;
             continue;
@@ -158,6 +163,118 @@ fn matching_char(chars: &[char], open: usize, left: char, right: char) -> Option
     None
 }
 
+/// Mark macro token trees so attributes in tokens are not mistaken for Rust attributes.
+fn macro_token_tree_mask(structure: &[char]) -> Vec<bool> {
+    let mut masked = vec![false; structure.len()];
+    for bang in 0..structure.len() {
+        if structure[bang] != '!' || masked[bang] {
+            continue;
+        }
+
+        let macro_rules = keyword_before(structure, bang, "macro_rules");
+        if !macro_rules && !macro_path_segment_before(structure, bang) {
+            continue;
+        }
+
+        let mut open = bang + 1;
+        while structure.get(open).is_some_and(|c| c.is_whitespace()) {
+            open += 1;
+        }
+        if macro_rules {
+            if structure.get(open) == Some(&'r') && structure.get(open + 1) == Some(&'#') {
+                open += 2;
+            }
+            while structure.get(open).is_some_and(|c| is_ident_char(*c)) {
+                open += 1;
+            }
+            while structure.get(open).is_some_and(|c| c.is_whitespace()) {
+                open += 1;
+            }
+        }
+
+        let Some(left) = structure.get(open).copied() else { continue };
+        let right = match left {
+            '(' => ')',
+            '[' => ']',
+            '{' => '}',
+            _ => continue,
+        };
+        let Some(close) = matching_char(structure, open, left, right) else { continue };
+        masked[open..=close].fill(true);
+    }
+    masked
+}
+
+fn keyword_before(structure: &[char], at: usize, keyword: &str) -> bool {
+    let mut end = at;
+    while end > 0 && structure[end - 1].is_whitespace() {
+        end -= 1;
+    }
+    let start = end.saturating_sub(keyword.len());
+    end - start == keyword.len() && structure[start..end].iter().copied().eq(keyword.chars()) && (start == 0 || !is_ident_char(structure[start - 1]))
+}
+
+fn macro_path_segment_before(structure: &[char], at: usize) -> bool {
+    let mut end = at;
+    while end > 0 && structure[end - 1].is_whitespace() {
+        end -= 1;
+    }
+    let mut start = end;
+    while start > 0 && is_ident_char(structure[start - 1]) {
+        start -= 1;
+    }
+    if start == end {
+        return false;
+    }
+    let name: String = structure[start..end].iter().collect();
+    let raw = start >= 2 && structure[start - 1] == '#' && structure[start - 2] == 'r' && (start == 2 || !is_ident_char(structure[start - 3]));
+    raw || !matches!(
+        name.as_str(),
+        "as" | "async"
+            | "await"
+            | "break"
+            | "const"
+            | "continue"
+            | "crate"
+            | "default"
+            | "dyn"
+            | "else"
+            | "enum"
+            | "extern"
+            | "false"
+            | "fn"
+            | "for"
+            | "if"
+            | "impl"
+            | "in"
+            | "let"
+            | "loop"
+            | "match"
+            | "mod"
+            | "move"
+            | "mut"
+            | "pub"
+            | "ref"
+            | "return"
+            | "self"
+            | "Self"
+            | "static"
+            | "struct"
+            | "super"
+            | "trait"
+            | "true"
+            | "type"
+            | "union"
+            | "unsafe"
+            | "use"
+            | "where"
+    )
+}
+
+fn is_ident_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
 /// Evaluate only the `test` part of cfg expressions. Other predicates are unknown.
 fn cfg_without_test(expr: &str) -> Option<bool> {
     let expr = expr.trim();
@@ -225,6 +342,22 @@ fn test_item_end(structure: &[char], mut start: usize) -> Option<usize> {
     }
     if structure.get(start) == Some(&'{') {
         return matching_char(structure, start, '{', '}').map(|i| i + 1);
+    }
+    let const_block = structure.get(start..start + "const".len()).is_some_and(|word| word.iter().copied().eq("const".chars()))
+        && !structure.get(start + "const".len()).is_some_and(|c| is_ident_char(*c));
+    if const_block {
+        let mut block = start + "const".len();
+        while structure.get(block).is_some_and(|c| c.is_whitespace()) {
+            block += 1;
+        }
+        if structure.get(block) == Some(&'{') {
+            let end = matching_char(structure, block, '{', '}')? + 1;
+            let mut after = end;
+            while structure.get(after).is_some_and(|c| c.is_whitespace()) {
+                after += 1;
+            }
+            return Some(if structure.get(after) == Some(&';') { after + 1 } else { end });
+        }
     }
     let header: String = structure.iter().skip(start).take(160).collect();
     let kind = item_keyword(&header)?;
@@ -563,6 +696,44 @@ fn production() {
 }
 "#;
         assert_eq!(scan(source), [(7, "powershell")]);
+    }
+
+    #[test]
+    fn macro_tokens_are_distinguished_from_attributes_in_expression_blocks() {
+        let source = r#"
+macro_rules! emit { (#[cfg(test)] $item:item) => { #[cfg(test)] $item }; }
+qualified::invoke! { #[cfg(test)] fn generated() {} }
+fn expressions() {
+    let negated = ! { #[cfg(test)] const { true }; true };
+    let compared = value != { #[cfg(test)] const { true }; true };
+}
+#[cfg(test)] fn real_test() {}
+"#;
+        let (_, structure) = super::mask(source);
+        let masked = super::macro_token_tree_mask(&structure);
+        let attrs: Vec<_> = source.match_indices("#[cfg(test)]").map(|(at, _)| at).collect();
+        assert_eq!(attrs.len(), 6);
+        assert!(masked[attrs[0]] && masked[attrs[1]] && masked[attrs[2]]);
+        assert!(!masked[attrs[3]] && !masked[attrs[4]] && !masked[attrs[5]]);
+    }
+
+    #[test]
+    fn inline_const_boundary_stops_before_the_neighboring_item() {
+        fn end(source: &str) -> Option<usize> {
+            let (_, structure) = super::mask(source);
+            let (attrs_end, test_only) = super::leading_test_attributes(&structure, 0)?;
+            test_only.then(|| super::test_item_end(&structure, attrs_end)).flatten()
+        }
+
+        let semicolon = "#[cfg(test)] const { true };\nfn neighbor() {}\n";
+        let boundary = end(semicolon).expect("inline const statement");
+        assert_eq!(semicolon.as_bytes()[boundary - 1], b';');
+        assert!(semicolon[boundary..].trim_start().starts_with("fn neighbor"));
+
+        let expression = "#[cfg(test)] const { true }\nfn neighbor() {}\n";
+        let boundary = end(expression).expect("inline const expression");
+        assert_eq!(expression.as_bytes()[boundary - 1], b'}');
+        assert!(expression[boundary..].trim_start().starts_with("fn neighbor"));
     }
 
     #[test]
