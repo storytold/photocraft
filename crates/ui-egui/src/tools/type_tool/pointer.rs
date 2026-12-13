@@ -213,7 +213,7 @@ struct BoxDrag {
 
 /// The raw motion decides if there is a box. Snap only its moving corner, using the modifiers
 /// held at press. The preview keeps the raw press point. A snapped axis saves both corners
-/// exactly, while an unsnapped axis keeps the existing rounding for the saved box.
+/// exactly. Round an unsnapped axis unless that would collapse its span to zero.
 fn box_drag(app: &PhotocraftApp, start: kurbo::Point, end: kurbo::Point, alt: bool, mods: Mods, snap: Option<&Snap>, point_zoom: f64) -> Option<BoxDrag> {
     if !makes_box(point_zoom, [start.x, start.y], [end.x, end.y]) {
         return None;
@@ -222,14 +222,22 @@ fn box_drag(app: &PhotocraftApp, start: kurbo::Point, end: kurbo::Point, alt: bo
         .filter(|_| !alt && app.ui.tool == crate::state::Tool::Type)
         .map_or_else(|| (end, Vec::new()), |snap| snap.point(end, mods, GestureSnap::default()));
     // A target at the anchor (or beyond it) must not collapse or reverse an otherwise valid drag.
-    let accepted = |axis, anchor: f64, raw: f64, target: f64| lines.iter().any(|line| line.along == axis) && (target - anchor) * (raw - anchor).signum() >= 1.0;
+    let accepted = |axis, anchor: f64, raw: f64, target: f64| {
+        let directed_span = ((target - anchor) * (raw - anchor).signum()) as f32;
+        directed_span > 0.0 && lines.iter().any(|line| line.along == axis)
+    };
     let x = accepted(Axis::Y, start.x, end.x, target.x);
     let y = accepted(Axis::X, start.y, end.y, target.y);
     lines.retain(|line| if line.along == Axis::Y { x } else { y });
     let end = kurbo::Point::new(if x { target.x } else { end.x }, if y { target.y } else { end.y });
     let outline = kurbo::Rect::from_points(start, end);
-    let saved = |value: f64, snapped| if snapped { value } else { value.round() };
-    let params = [saved(outline.x0, x), saved(outline.y0, y), saved(outline.width(), x), saved(outline.height(), y)];
+    let saved_axis = |origin: f64, span: f64, snapped| {
+        let rounded = span.round();
+        if snapped || rounded == 0.0 { (origin, span) } else { (origin.round(), rounded) }
+    };
+    let (left, width) = saved_axis(outline.x0, outline.width(), x);
+    let (top, height) = saved_axis(outline.y0, outline.height(), y);
+    let params = [left, top, width, height];
     Some(BoxDrag { corners: [start, end], params, lines })
 }
 

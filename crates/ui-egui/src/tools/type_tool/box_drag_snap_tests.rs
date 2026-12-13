@@ -134,6 +134,7 @@ fn paragraph_box_in_a_new_document_window_snaps_to_its_guides() {
     guide(&mut app, "horizontal", 144.75);
     guide(&mut app, "vertical", 214.0);
     guide(&mut app, "horizontal", 174.0);
+    guide(&mut app, "vertical", 22.625);
     // Run the whole app so the main canvas can apply View > 200% before New Window takes over the document.
     let mut h = Harness::builder()
         .with_size(egui::vec2(1440.0, 900.0))
@@ -222,6 +223,41 @@ fn paragraph_box_in_a_new_document_window_snaps_to_its_guides() {
     let point = text(h.state());
     assert_eq!(point.shape, TextShape::Point);
     assert_eq!([point.transform.m[4], point.transform.m[5]], [210.0, 170.0], "a click keeps its press point");
+
+    for (zoom, snap, anchor, raw, corner) in [
+        (8.0, true, Point::new(22.0, 30.0), Point::new(22.75, 31.0), Point::new(22.625, 31.0)),
+        // Five screen points on each axis draw a 0.3125 × 0.3125 box at 1600%.
+        (16.0, false, Point::new(40.25, 50.125), Point::new(40.5625, 50.4375), Point::new(40.5625, 50.4375)),
+    ] {
+        commit(h.state_mut());
+        h.state_mut().ui.extras.snap = snap;
+        let window_view = h.state_mut().ui.window_views.get_mut(&window).unwrap();
+        window_view.center = [anchor.x as f32, anchor.y as f32];
+        window_view.zoom = zoom;
+        window_view.clear_pending();
+        h.run_steps(6);
+        let view = ToolHost::shown_space(&h.ctx, host.canvas_id()).expect("the secondary canvas was shown").view;
+        assert_eq!(view.zoom, f64::from(zoom));
+        assert_eq!(h.state().ui.views[0].zoom, 2.0);
+
+        let (start, end) = (view.to_screen(anchor), view.to_screen(raw));
+        assert!(view.rect.contains(start) && view.rect.contains(end));
+        h.event(Event::PointerMoved(start));
+        h.run_steps(2);
+        h.event(Event::PointerButton { pos: start, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+        assert!(ToolHost::in_gesture(&h.ctx, host.canvas_id()));
+        h.event(Event::PointerMoved(end));
+        h.run_steps(1);
+        assert!(draws_box(h.output(), start, view.to_screen(corner)), "the fractional preview at zoom {zoom} keeps its drawn box");
+
+        h.event(Event::PointerButton { pos: end, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+        h.run_steps(2);
+        let expected = [anchor.x, anchor.y, corner.x - anchor.x, corner.y - anchor.y];
+        for (actual, expected) in box_geometry(h.state()).into_iter().zip(expected) {
+            assert!((actual - expected).abs() < 0.01, "at zoom {zoom}, {actual} should match {expected}");
+        }
+    }
 }
 
 #[test]
@@ -257,14 +293,16 @@ fn nearby_targets_cannot_turn_a_raw_click_into_a_box_or_collapse_a_raw_box() {
     assert_eq!(text.shape, TextShape::Point);
     assert_eq!([text.transform.m[4], text.transform.m[5]], [22.0, 30.0]);
 
-    let mut drag = app(Tool::Type);
-    guide(&mut drag, "vertical", 22.0);
-    guide(&mut drag, "horizontal", 144.0);
-    down(&mut drag, [22.0, 30.0], Modifiers::NONE);
-    let lines = moved(&mut drag, [27.0, 140.0], Modifiers::NONE);
-    assert!(!has_line(&lines, Axis::Y, 22.0) && has_line(&lines, Axis::X, 144.0), "{lines:?}");
-    up(&mut drag, [27.0, 140.0], Modifiers::NONE);
-    assert_eq!(box_geometry(&drag), [22.0, 30.0, 5.0, 114.0]);
+    for target in [22.0, 21.75] {
+        let mut drag = app(Tool::Type);
+        guide(&mut drag, "vertical", target);
+        guide(&mut drag, "horizontal", 144.0);
+        down(&mut drag, [22.0, 30.0], Modifiers::NONE);
+        let lines = moved(&mut drag, [27.0, 140.0], Modifiers::NONE);
+        assert!(!has_line(&lines, Axis::Y, target) && has_line(&lines, Axis::X, 144.0), "{lines:?}");
+        up(&mut drag, [27.0, 140.0], Modifiers::NONE);
+        assert_eq!(box_geometry(&drag), [22.0, 30.0, 5.0, 114.0]);
+    }
 }
 
 #[test]
