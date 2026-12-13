@@ -97,6 +97,41 @@ struct RecoveryLease {
     current: Arc<Mutex<u64>>,
     token: String,
     claim_error: Option<String>,
+    #[cfg(test)]
+    test_write_pause: Option<TestPause>,
+}
+
+/// Per-instance test gate for a specific autosave/cleanup boundary; absent from production builds.
+#[cfg(test)]
+#[derive(Clone, Default)]
+struct TestPause(Arc<(Mutex<(bool, bool)>, std::sync::Condvar)>);
+
+#[cfg(test)]
+impl TestPause {
+    fn pause(&self) {
+        let (state, changed) = &*self.0;
+        let mut state = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.0 = true;
+        changed.notify_all();
+        while !state.1 {
+            state = changed.wait(state).unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+
+    fn wait_until_entered(&self) {
+        let (state, changed) = &*self.0;
+        let mut state = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        while !state.0 {
+            state = changed.wait(state).unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+
+    fn release(&self) {
+        let (state, changed) = &*self.0;
+        let mut state = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.1 = true;
+        changed.notify_all();
+    }
 }
 
 fn recovery_key_state(dir: &Path, key: &str) -> Arc<Mutex<u64>> {
@@ -170,7 +205,15 @@ fn claim_recovery_key(dir: &Path, key: &str) -> RecoveryLease {
     let claim = with_recovery_key_lock(dir, key, || write_recovery_owner(dir, key, &token).map_err(FormatError::Io));
     let claim_error = claim.err().map(|error| error.to_string());
     *active = generation;
-    RecoveryLease { key: key.to_owned(), generation, current, token, claim_error }
+    RecoveryLease {
+        key: key.to_owned(),
+        generation,
+        current,
+        token,
+        claim_error,
+        #[cfg(test)]
+        test_write_pause: None,
+    }
 }
 
 fn remove_entry_if_current(dir: &Path, lease: &RecoveryLease) -> Result<()> {
@@ -393,6 +436,10 @@ fn worker(
                         Some(token) if token == lease.token => {}
                         None if lease.claim_error.is_some() => write_recovery_owner(recovery_dir, &lease.key, &lease.token).map_err(FormatError::Io)?,
                         _ => return Ok(None),
+                    }
+                    #[cfg(test)]
+                    if let Some(pause) = &lease.test_write_pause {
+                        pause.pause();
                     }
                     create_owner_only(&bundle)?;
                     let stats = writer.save_recovery_dir(&job.snapshot, &bundle, &job.opts, committed_metadata.then_some(&job.info))?;
@@ -697,6 +744,12 @@ pub struct RecoveryStore {
     savers: HashMap<u64, Autosaver>,
     adopted: HashMap<u64, RecoveryLease>,
     committed_metadata: bool,
+    #[cfg(test)]
+    test_write_pause: Option<TestPause>,
+    #[cfg(test)]
+    test_cleanup_pause: Option<TestPause>,
+    #[cfg(test)]
+    test_discard_started: Option<Sender<()>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -716,7 +769,19 @@ impl RecoveryStore {
         let t = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
         let session = format!("{t:x}_{:x}_{:x}", std::process::id(), STORES.fetch_add(1, Ordering::Relaxed));
         sweep_orphans(&dir, ORPHAN_AGE);
-        RecoveryStore { dir, session, savers: HashMap::new(), adopted: HashMap::new(), committed_metadata }
+        RecoveryStore {
+            dir,
+            session,
+            savers: HashMap::new(),
+            adopted: HashMap::new(),
+            committed_metadata,
+            #[cfg(test)]
+            test_write_pause: None,
+            #[cfg(test)]
+            test_cleanup_pause: None,
+            #[cfg(test)]
+            test_discard_started: None,
+        }
     }
 
     /// Load every recoverable document, newest first, with the entry it came from. Nothing is
@@ -760,8 +825,14 @@ impl RecoveryStore {
         let key = format!("doc-{}-{id}", self.session);
         let dir = self.dir.clone();
         let committed_metadata = self.committed_metadata;
+        #[cfg(test)]
+        let test_write_pause = self.test_write_pause.clone();
         let saver = self.savers.entry(id).or_insert_with(|| {
-            let lease = adopted.unwrap_or_else(|| claim_recovery_key(&dir, &key));
+            let mut lease = adopted.unwrap_or_else(|| claim_recovery_key(&dir, &key));
+            #[cfg(test)]
+            if lease.test_write_pause.is_none() {
+                lease.test_write_pause = test_write_pause;
+            }
             Autosaver::new_with_lease(dir, lease, committed_metadata)
         });
         let update_file = self.committed_metadata.then(|| update_file.unwrap_or(UpdateRecoveryFile::Detached));
@@ -794,11 +865,19 @@ impl RecoveryStore {
     /// Document `doc_id` was saved or closed: remove its recovery data, both its own autosaves
     /// and the entry it adopted.
     pub fn discard(&mut self, doc_id: u64) -> Result<()> {
+        #[cfg(test)]
+        if let Some(started) = self.test_discard_started.take() {
+            let _ = started.send(());
+        }
         let own = self.savers.remove(&doc_id).map(|mut saver| {
             saver.shutdown();
             saver.lease.clone()
         });
         let adopted = self.adopted.remove(&doc_id);
+        #[cfg(test)]
+        if let Some(pause) = self.test_cleanup_pause.take() {
+            pause.pause();
+        }
         if let Some(lease) = own {
             remove_entry_if_current(&self.dir, &lease)?;
         }
@@ -916,6 +995,64 @@ fn note(last: &Arc<Mutex<Option<Result<SaveStats>>>>, r: Result<SaveStats>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn recovery_test_doc(id: u64, x: i32, mode: photocraft_color::ColorMode) -> Arc<Document> {
+        let mut doc = Document::new("Recovery generation", photocraft_doc::Size { width: 8, height: 8 }, mode, photocraft_color::SampleType::U8);
+        doc.id = photocraft_doc::DocId(id);
+        let mut layer = photocraft_doc::Layer::raster("Pixels", doc.pixel_format());
+        layer.surface_mut().unwrap().write_pixel(x, 0, &[1.0, 0.0, 0.0, 1.0]);
+        doc.layers.push(layer);
+        Arc::new(doc)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn discard_waits_for_its_write_then_preserves_a_newer_adopted_generation() {
+        let dir = std::env::temp_dir().join(format!(
+            "pcraft-recovery-generation-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
+        ));
+        let initial = recovery_test_doc(1, 1, photocraft_color::ColorMode::Rgb);
+        let mut seed = RecoveryStore::new(&dir);
+        seed.adopt(1, "shared");
+        seed.autosave_checked(&initial, 1, None).unwrap();
+        assert_eq!(seed.flush(), vec![(1, 1, Ok(()))]);
+        drop(seed);
+
+        let write_pause = TestPause::default();
+        let cleanup_pause = TestPause::default();
+        let a_doc = recovery_test_doc(10, 3, photocraft_color::ColorMode::Rgb);
+        let mut a = RecoveryStore::new(&dir);
+        a.adopt(10, "shared");
+        a.test_write_pause = Some(write_pause.clone());
+        a.test_cleanup_pause = Some(cleanup_pause.clone());
+        let (discard_started_tx, discard_started_rx) = mpsc::channel();
+        a.test_discard_started = Some(discard_started_tx);
+        a.autosave_checked(&a_doc, 2, None).unwrap();
+        write_pause.wait_until_entered();
+
+        let discard = std::thread::spawn(move || a.discard(10));
+        discard_started_rx.recv().expect("A entered discard while its writer is paused");
+        write_pause.release();
+        cleanup_pause.wait_until_entered();
+
+        let b_doc = recovery_test_doc(20, 5, photocraft_color::ColorMode::Grayscale);
+        let mut b = RecoveryStore::new(&dir);
+        b.adopt(20, "shared");
+        b.autosave_checked(&b_doc, 3, None).unwrap();
+        assert_eq!(b.flush(), vec![(20, 3, Ok(()))]);
+
+        cleanup_pause.release();
+        assert!(discard.join().unwrap().is_ok(), "A's stale cleanup completes without deleting B's snapshot");
+        let entries = list_recovery(&dir);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].info.revision, 3);
+        assert_eq!(recover(&entries[0]).unwrap(), *b_doc);
+        b.discard(20).unwrap();
+        assert!(list_recovery(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_spawn_failure_is_reported_not_silent() {
