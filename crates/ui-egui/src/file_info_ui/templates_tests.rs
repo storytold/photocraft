@@ -138,6 +138,44 @@ fn file_info_templates_delayed_export_rechecks_current_command_authority() {
     assert_eq!(draft(&app).fields.text("title"), Some("Opening"));
 }
 
+#[test]
+fn file_info_templates_denied_directory_write_leaves_no_folder_or_picker_request() {
+    let (mut app, dir, files) = app();
+    let folder = dir.path().join("Metadata Templates");
+    assert!(!folder.exists());
+    app.session.authorize =
+        Some(
+            |_, params| {
+                if params["template"]["action"] == "export" { Err(photocraft_engine::EngineError::Other("template write denied".into())) } else { Ok(()) }
+            },
+        );
+    let owner = owner(&app).unwrap();
+    assert!(choose(&mut app, owner, Choice::Export).unwrap_err().contains("template write denied"));
+    assert!(!folder.exists());
+    assert!(files.requests().is_empty());
+    assert_eq!(draft(&app).fields.text("title"), Some("Opening"));
+}
+
+#[test]
+fn file_info_templates_directory_permission_does_not_replace_destination_permission() {
+    let (mut app, dir, files) = app();
+    app.session.authorize = Some(|_, params| {
+        if params["template"]["path"].as_str().is_some_and(|path| path.ends_with(".xmp")) {
+            Err(photocraft_engine::EngineError::Other("destination denied".into()))
+        } else {
+            Ok(())
+        }
+    });
+    let owner = owner(&app).unwrap();
+    choose(&mut app, owner, Choice::Export).unwrap();
+    assert!(dir.path().join("Metadata Templates").is_dir());
+    let path = dir.path().join("denied.xmp");
+    files.answer(Picked::Paths(vec![path.clone()])).unwrap();
+    app.poll_file_dialog();
+    assert!(!path.exists());
+    assert!(draft(&app).templates.error.as_deref().unwrap().contains("destination denied"));
+}
+
 fn capture(h: &mut Harness<'_, Box<PhotocraftApp>>, name: &str) {
     if let Some(dir) = std::env::var_os("PHOTOCRAFT_FILE_INFO_TEMPLATE_SNAPSHOTS") {
         let dir = std::path::PathBuf::from(dir);
@@ -190,4 +228,11 @@ fn file_info_templates_footer_exposes_unavailable_empty_entry_and_three_import_r
     assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Template Folder").accesskit_node().value().as_deref(), Some("fixture"));
     assert_eq!(draft(h.state()).fields.text("title"), Some("Opening"), "Import Options Cancel keeps the pending fields");
     capture(&mut h, "04-last-picked-template");
+    crate::dialogs::cancel(h.state_mut(), &ctx, dialog_id(COMMAND)).unwrap();
+    crate::file_info_ui::open(h.state_mut()).unwrap();
+    h.run_steps(4);
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Template Folder").accesskit_node().value().as_deref(), Some("fixture"));
+    assert!(!h.state().framework.dialogs.is_open::<ImportOptions>(), "restoring a selection does not import it again");
+    assert_eq!(draft(h.state()).fields.text("title"), Some("Opening"));
+    assert!(!draft(h.state()).templates.changed);
 }

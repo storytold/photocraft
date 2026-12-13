@@ -209,6 +209,10 @@ pub fn copyright_marked(xmp: Option<&str>) -> bool {
 
 /// File Info fields read from an XMP packet.
 pub fn read_file_info(xmp: Option<&str>) -> Value {
+    xmp.and_then(|packet| templates::basic_fields(packet).ok()).unwrap_or_else(|| read_basic_fields(xmp))
+}
+
+fn read_basic_fields(xmp: Option<&str>) -> Value {
     let mut m = serde_json::Map::new();
     let x = xmp.unwrap_or("");
     for (key, prop, kind) in INFO_FIELDS {
@@ -706,15 +710,14 @@ pub(super) fn file_info(s: &mut Session, p: &Value) -> Result<Value> {
         .get("packet")
         .map(|packet| {
             let packet = packet.as_str().ok_or_else(|| EngineError::Other("File Info packet must be text".into()))?;
-            validate_template(packet)?;
-            Ok::<_, EngineError>(packet)
+            templates::write_basic(Some(packet), p)
         })
         .transpose()?;
     let keys = ["title", "author", "authorTitle", "description", "keywords", "copyright", "copyrightStatus", "copyrightUrl"];
     let edits = packet.is_some() || p.as_object().is_some_and(|m| m.keys().any(|k| keys.contains(&k.as_str())));
     if edits {
         let xmp = s.active().ok_or(EngineError::NoDocument)?.doc.metadata.xmp.clone();
-        let new = write_file_info(packet.or(xmp.as_deref()), p);
+        let new = packet.unwrap_or_else(|| write_file_info(xmp.as_deref(), p));
         s.edit("File Info", |doc, _| {
             doc.metadata.xmp = Some(new.into());
             Ok(())

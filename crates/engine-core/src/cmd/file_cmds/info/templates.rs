@@ -92,6 +92,11 @@ fn properties(element: &El, inherited: &Namespaces, parent_is_rdf: bool, output:
             return Err(error("the packet has too many properties"));
         }
     } else {
+        // Rebuilding descriptions drops their ancestors. Do not silently discard inherited
+        // language/base/space semantics, which can change relative RDF values.
+        if element.attrs.iter().any(|(name, _)| expanded(name, &namespaces, true).is_ok_and(|(uri, _)| uri == craft_xml::XML_NS)) {
+            return Err(error("this packet uses an unsupported inherited XML context"));
+        }
         let is_rdf = name == (RDF.to_owned(), "RDF".to_owned());
         for child in element.elements() {
             properties(child, &namespaces, is_rdf, output, bytes, depth + 1)?;
@@ -241,12 +246,40 @@ pub fn merge_template(base: &str, template: &str, mode: &str) -> Result<String> 
         merged.retain(|old| old.key != property.key);
         merged.push(property);
     }
+    let packet = packet(merged);
+    validate_template(&packet)?;
+    Ok(packet)
+}
+
+fn packet(properties: impl IntoIterator<Item = Property>) -> String {
     let mut rdf = El::new("rdf:RDF").with_attr("xmlns:rdf", RDF);
-    for Property { key: (subject, _, _), element } in merged {
+    for Property { key: (subject, _, _), element } in properties {
         // Separate descriptions keep each property's inherited namespace bindings independent.
         rdf.push(El::new("rdf:Description").with_attr("rdf:about", subject).with_child(element));
     }
-    let packet = El::new("x:xmpmeta").with_attr("xmlns:x", "adobe:ns:meta/").with_child(rdf).to_xml();
+    El::new("x:xmpmeta").with_attr("xmlns:x", "adobe:ns:meta/").with_child(rdf).to_xml()
+}
+
+fn basic(property: &Property) -> bool {
+    property.key.0.is_empty() && editable_property(&property.key)
+}
+
+pub(super) fn basic_fields(source: &str) -> Result<Value> {
+    let basic = packet(parse(source)?.into_iter().filter(basic));
+    Ok(super::read_basic_fields(Some(&basic)))
+}
+
+/// Apply Basic edits only to the document subject's editable properties. The legacy text
+/// writer sees a Basic-only packet, so it cannot remove same-spelled opaque descendants.
+pub(super) fn write_basic(source: Option<&str>, fields: &Value) -> Result<String> {
+    let mut properties = source.map(parse).transpose()?.unwrap_or_default();
+    let editable =
+        packet(properties.iter().filter(|property| basic(property)).map(|property| Property { key: property.key.clone(), element: property.element.clone() }));
+    let written = write_file_info(Some(&editable), fields);
+    let replacements = parse(&written)?;
+    properties.retain(|property| !basic(property));
+    properties.extend(replacements);
+    let packet = packet(properties);
     validate_template(&packet)?;
     Ok(packet)
 }
@@ -263,7 +296,7 @@ fn current_packet(session: &Session, operation: &Value) -> Result<String> {
     if !fields.is_object() {
         return Err(error("fields must be an object"));
     }
-    let packet = write_file_info(base.as_deref(), &fields);
+    let packet = write_basic(base.as_deref(), &fields)?;
     validate_template(&packet)?;
     Ok(packet)
 }

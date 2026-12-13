@@ -158,6 +158,64 @@ fn file_info_templates_refuse_bad_and_huge_packets_atomically() {
     assert!(merge_template(&packet(""), &packet(""), "guess").is_err());
 }
 
+#[test]
+fn file_info_templates_supplied_aliases_are_read_and_updated_without_duplicate_properties() {
+    let source = packet("<dc:title><rdf:Alt><rdf:li>Aliased title</rdf:li></rdf:Alt></dc:title>").replace("dc:", "d:").replace("xmlns:dc", "xmlns:d");
+    let mut session = session();
+    let reply = session.execute("file.fileInfo", json!({"packet":source})).unwrap();
+    assert_eq!(reply["title"], "Aliased title");
+    assert_eq!(session.execute("file.fileInfo", json!({})).unwrap()["title"], "Aliased title");
+    let reply = session.execute("file.fileInfo", json!({"packet":source,"title":"Draft"})).unwrap();
+    assert_eq!(reply["title"], "Draft");
+    let tree = craft_xml::parse(session.active().unwrap().doc.metadata.xmp.as_deref().unwrap().as_bytes()).unwrap();
+    assert_eq!(tree.find_all(craft_xml::Local("title")).count(), 1);
+}
+
+#[test]
+fn file_info_templates_basic_edits_preserve_foreign_nested_and_other_subject_properties() {
+    let source = packet(
+        r#"<fixture:opaque><dc:title xmlns:dc="urn:foreign">Foreign nested</dc:title><dc:title>DC nested</dc:title></fixture:opaque><dc:title>Document title</dc:title>"#,
+    ).replace("</rdf:RDF>", r#"<rdf:Description rdf:about="urn:other" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Other subject</dc:title></rdf:Description></rdf:RDF>"#);
+    let mut session = session();
+    for operation in [
+        json!({"template":{"action":"export","base":source,"fields":{"title":"Draft"}}}),
+        json!({"template":{"action":"apply","base":source,"packet":packet(""),"mode":"replaceMatching","fields":{"title":"Draft"}}}),
+    ] {
+        let reply = session.execute("file.fileInfo", operation).unwrap();
+        let output = reply["packet"].as_str().unwrap();
+        assert_eq!(read_file_info(Some(output))["title"], "Draft");
+        let tree = craft_xml::parse(output.as_bytes()).unwrap();
+        let opaque = tree.find(craft_xml::Local("opaque")).unwrap();
+        assert_eq!(opaque.elements().map(|child| child.deep_text()).collect::<Vec<_>>(), ["Foreign nested", "DC nested"]);
+        assert_eq!(opaque.elements().next().unwrap().attr("xmlns:dc"), Some("urn:foreign"));
+        assert!(
+            tree.find_all(craft_xml::Local("Description"))
+                .any(|description| description.attr("rdf:about") == Some("urn:other") && description.deep_text() == "Other subject")
+        );
+        session.execute("file.fileInfo", json!({"packet":output,"title":"Accepted"})).unwrap();
+        let accepted = session.active().unwrap().doc.metadata.xmp.as_deref().unwrap();
+        assert_eq!(read_file_info(Some(accepted))["title"], "Accepted");
+        assert!(accepted.contains("Foreign nested") && accepted.contains("DC nested") && accepted.contains("Other subject"));
+    }
+}
+
+#[test]
+fn file_info_templates_reject_inherited_xml_context_without_changing_metadata() {
+    let mut session = session();
+    let before = session.active().unwrap().doc.metadata.xmp.clone();
+    let steps = session.active().unwrap().history.past_len();
+    for (ancestor, context) in
+        [("rdf:RDF", "xml:base=\"https://example.invalid/base/\""), ("x:xmpmeta", "xml:lang=\"en\""), ("rdf:RDF", "xml:space=\"preserve\"")]
+    {
+        let source = packet(r#"<fixture:relative rdf:resource="item"/>"#).replacen(&format!("<{ancestor} "), &format!("<{ancestor} {context} "), 1);
+        assert!(validate_template(&source).is_err());
+        assert!(session.execute("file.fileInfo", json!({"packet":source})).is_err());
+        assert!(session.execute("file.fileInfo", json!({"template":{"action":"apply","packet":source}})).is_err());
+        assert_eq!(session.active().unwrap().doc.metadata.xmp, before);
+        assert_eq!(session.active().unwrap().history.past_len(), steps);
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn file_info_templates_native_export_list_and_capped_utf8_import() {

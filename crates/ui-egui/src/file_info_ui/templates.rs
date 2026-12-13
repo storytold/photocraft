@@ -1,20 +1,24 @@
 //! Native template picks are continued outside the measured form and remain scoped to its opening.
 #[cfg(not(target_arch = "wasm32"))]
 use craft::host::{PickRequest, Picked};
-use craft::ui::contract::{Bind, Entry, Props as _, Show as _};
+use craft::ui::contract::{Bind, Entry, Props as _, SaveKey, Show as _};
 use craft::ui::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id};
 use craft::ui::patterns::form_dialogs::{DialogFields, FormDialog, Param, ParamKind, ParamRows, set_param_field};
 use craft::ui::pickers::Select;
+use craft::ui::runtime::memory::{saved_value, set_saved_value};
 use photocraft_doc::DocId;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{COMMAND, FileInfoDialog, PhotocraftApp, command_params, initial_fields};
 
 const IMPORT: &str = "file.fileInfo.importOptions";
+const LAST_TEMPLATE: SaveKey = SaveKey::new("photocraft.fileInfo.template");
 type Gate = fn(&str, &Value) -> photocraft_engine::Result<()>;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 enum Choice {
+    #[default]
     Folder,
     Import,
     Export,
@@ -45,7 +49,8 @@ impl State {
             .and_then(|folder| folder.to_str().map(str::to_owned));
         #[cfg(target_arch = "wasm32")]
         let folder = None;
-        let mut state = Self { packet, changed: false, folder, files: Vec::new(), selected: Choice::Folder, pending: None, error: None };
+        let selected = saved_value(app.ctx(), &LAST_TEMPLATE);
+        let mut state = Self { packet, changed: false, folder, files: Vec::new(), selected, pending: None, error: None };
         if let Err(error) = state.refresh(app) {
             state.error = Some(error);
         }
@@ -82,6 +87,7 @@ impl State {
             && let Some(choice) = shown.value().cloned()
         {
             self.selected = choice.clone();
+            set_saved_value(ui.ctx(), &LAST_TEMPLATE, choice.clone());
             self.pending = Some(choice);
         }
     }
@@ -124,24 +130,29 @@ fn current(app: &PhotocraftApp, owner: Owner) -> bool {
         && app.session.documents().iter().any(|state| state.doc.id == owner.document)
 }
 
-fn run(app: &mut PhotocraftApp, owner: Owner, operation: Value) -> Result<Value, String> {
+fn authorize(app: &PhotocraftApp, owner: Owner, params: &Value) -> Result<(), String> {
     if !current(app, owner) {
         return Err(tl!("The File Info dialog changed. Choose the template again.").into());
     }
-    let params = json!({"template":operation});
     if let Some(gate) = owner.gate {
-        gate(COMMAND, &params).map_err(|error| error.to_string())?;
+        gate(COMMAND, params).map_err(|error| error.to_string())?;
     }
     if let Some(gate) = app.session.authorize {
-        gate(COMMAND, &params).map_err(|error| error.to_string())?;
+        gate(COMMAND, params).map_err(|error| error.to_string())?;
     }
     if owner.automated || app.automation_input {
         match app.services.automation_command.as_ref() {
-            Some(gate) => gate(COMMAND, &params).map_err(|error| error.to_string())?,
+            Some(gate) => gate(COMMAND, params).map_err(|error| error.to_string())?,
             None if owner.command_gate => return Err(tl!("The command permissions changed. Choose the template again.").into()),
             None => {}
         }
     }
+    Ok(())
+}
+
+fn run(app: &mut PhotocraftApp, owner: Owner, operation: Value) -> Result<Value, String> {
+    let params = json!({"template":operation});
+    authorize(app, owner, &params)?;
     let saved = app.session.authorize;
     app.session.authorize = owner.gate.or(saved);
     let result = app.with_document(owner.document, |app| app.run(COMMAND, params));
@@ -200,8 +211,9 @@ fn choose(app: &mut PhotocraftApp, owner: Owner, choice: Choice) -> Result<(), S
         }
         Choice::Export => {
             let operation = dialog.templates.operation(&dialog.fields, "export");
-            // Check the ordinary path gate before creating even the configured template folder.
-            run(app, owner, json!({"action":"list","folder":folder}))?;
+            // Directory creation is a write, independently authorized before the native picker.
+            // The eventual destination file is authorized again in the deferred export below.
+            authorize(app, owner, &json!({"template":{"action":"export","path":folder}}))?;
             std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
             let document = app.session.documents().iter().find(|state| state.doc.id == owner.document).ok_or("the document is closed")?;
             let name = std::path::Path::new(&document.doc.name).file_stem().and_then(|name| name.to_str()).unwrap_or("Untitled");
