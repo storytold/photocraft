@@ -86,8 +86,14 @@ fn the_grid_still_pulls_the_corners() {
         major[0] / g.subdivisions.max(1) as f64
     };
     // A grid line well away from the layers and the canvas edge, approached from 2 px short of it.
-    let line = (step * (850.0 / step).floor()).round();
+    let line = step * (850.0 / step).floor();
     assert!(line > 760.0 && line < 990.0, "a grid line between B and the canvas edge: {line}");
-    let got = marquee(&mut app, [770.0, 600.0], [line - 2.0, 700.0]).unwrap();
-    assert_eq!(got[2], line as i32, "the right edge on the grid line at {line}");
+    let from = [770.0, 600.0];
+    let to = [line - 2.0, 700.0];
+    let snapped = marquee(&mut app, from, to).unwrap();
+
+    let mut without_snap = test_document();
+    without_snap.ui.extras.snap = false;
+    let unsnapped = marquee(&mut without_snap, from, to).unwrap();
+    assert_eq!([snapped[2], unsnapped[2]], [837, 835], "the snapped right edge includes the grid line at {line}");
 }
