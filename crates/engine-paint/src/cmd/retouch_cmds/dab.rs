@@ -431,6 +431,7 @@ fn smudge_decay_bounds(s: &Session, p: &Value, stroke: &Stroke, strength: f32, m
     if b.pressure_size
         || b.pressure_opacity
         || b.shape_dynamics.enabled
+        || b.color_dynamics.enabled
         || b.transfer.enabled
         || b.pose.enabled
         || b.scattering.enabled
@@ -442,6 +443,7 @@ fn smudge_decay_bounds(s: &Session, p: &Value, stroke: &Stroke, strength: f32, m
         || b.roundness != 1.0
         || b.angle != 0.0
         || b.square
+        || b.aliased
         || b.flow != 1.0
         || b.opacity != 1.0
         || !matches!(&*b.tip, photocraft_paint::TipShape::Round)

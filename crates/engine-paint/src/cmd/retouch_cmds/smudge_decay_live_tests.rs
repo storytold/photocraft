@@ -160,3 +160,25 @@ fn smudge_decay_keeps_masks_and_disjoint_dabs_legacy() {
     p["spacing"] = json!(1000);
     assert_legacy(fixture(8, "rgb", false), p);
 }
+
+fn diagonal_params() -> Value {
+    let mut p = params(350, 300, false);
+    p["points"] = json!([[350.25, 300.25], [450.75, 330.75]]);
+    p
+}
+
+#[test]
+fn smudge_decay_keeps_color_dynamics_on_the_legacy_path() {
+    let mut s = fixture(8, "rgb", false);
+    s.execute("tools.setBrush", json!({"brush":{"colorDynamics":{"enabled":true}}})).unwrap();
+    assert!(s.tools.brush.color_dynamics.enabled, "the real command enabled Color Dynamics");
+    assert_legacy(s, diagonal_params());
+}
+
+#[test]
+fn smudge_decay_keeps_aliased_round_tips_on_the_legacy_path() {
+    let mut s = fixture(8, "rgb", false);
+    s.execute("tools.setBrush", json!({"brush":{"aliased":true,"square":false}})).unwrap();
+    assert!(s.tools.brush.aliased && !s.tools.brush.square, "the real command selected the aliased round tip");
+    assert_legacy(s, diagonal_params());
+}
