@@ -320,6 +320,69 @@ fn discard_after_flush_removes_the_entry() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A cleanup held by one app store must not remove the newer snapshot another store adopted from
+/// the same recovery folder while that cleanup was waiting for its own writer to finish.
+#[test]
+fn stale_store_cleanup_preserves_a_newer_adopted_generation() {
+    if let Some(dir) = std::env::var_os("PHOTOCRAFT_TEST_CROSS_PROCESS_RECOVERY") {
+        let mut later = RecoveryStore::new(dir);
+        later.adopt(20, "shared");
+        let newest = Arc::new(version(20, 5, ColorMode::Grayscale));
+        later.autosave(&newest, 9, None);
+        assert_eq!(later.flush(), vec![(20, 9, Ok(()))]);
+        return;
+    }
+
+    let dir = temp_dir("cross-store-generation");
+    let original = Arc::new(version(1, 2, ColorMode::Rgb));
+    save_once(&dir, "shared", (*original).clone());
+
+    let mut earlier = RecoveryStore::new(&dir);
+    earlier.adopt(10, "shared");
+    let first = Arc::new(version(10, 3, ColorMode::Rgb));
+    earlier.autosave(&first, 4, None);
+    earlier.flush();
+    let stale_entry = list_recovery(&dir).pop().expect("first store wrote the adopted key");
+
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--exact")
+        .arg("autosave::stale_store_cleanup_preserves_a_newer_adopted_generation")
+        .env("PHOTOCRAFT_TEST_CROSS_PROCESS_RECOVERY", &dir)
+        .output()
+        .unwrap();
+    assert!(child.status.success(), "second process failed: {}", String::from_utf8_lossy(&child.stderr));
+
+    discard_recovery(&dir, &stale_entry).unwrap();
+    // The old store's delayed close/discard has no authority over the generation adopted later.
+    earlier.discard(10).unwrap();
+    let entries = list_recovery(&dir);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].info.key, "shared");
+    assert_eq!(entries[0].info.revision, 9);
+    assert_eq!(recover(&entries[0]).unwrap(), version(20, 5, ColorMode::Grayscale));
+
+    // The process-written entry can still be deliberately removed by a fresh adoption.
+    let mut current = RecoveryStore::new(&dir);
+    current.adopt(20, "shared");
+    current.discard(20).unwrap();
+    assert!(list_recovery(&dir).is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn legacy_recovery_without_owner_marker_remains_readable_and_discardable() {
+    let dir = temp_dir("legacy-recovery-owner");
+    let doc = version(1, 3, ColorMode::Rgb);
+    save_once(&dir, "legacy", doc.clone());
+    std::fs::remove_file(dir.join(".legacy.recovery-owner")).unwrap();
+
+    let entry = list_recovery(&dir).pop().expect("legacy entry is still listed");
+    assert_eq!(recover(&entry).unwrap(), doc);
+    discard_recovery(&dir, &entry).unwrap();
+    assert!(list_recovery(&dir).is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn new_documents_never_overwrite_surviving_entries() {
     let snapshot = |x, mode| {
