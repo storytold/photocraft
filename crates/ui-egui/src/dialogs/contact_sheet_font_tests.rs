@@ -111,6 +111,7 @@ fn style_lists_the_faces_of_the_family_shown_and_follows_the_font() {
 #[test]
 fn ok_sets_the_captions_in_the_chosen_style() {
     let (mut h, id) = opened();
+    set(&mut h, id, "flatten", json!(false));
     let (family, other) = family_with_faces();
     let dir = image_folder();
     set(&mut h, id, "input", json!(dir.path().to_string_lossy()));

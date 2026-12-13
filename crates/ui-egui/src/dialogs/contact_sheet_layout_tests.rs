@@ -3,7 +3,8 @@
 
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{HostedParamDialog, ParamKind};
-use egui_kittest::kittest::Queryable;
+use egui::accesskit::Role;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -73,6 +74,35 @@ fn options(key: &str) -> Vec<(String, String)> {
     options.iter().map(|(id, label)| (id.clone(), label.as_str().to_owned())).collect()
 }
 
+/// The real number field uses the display unit, while the dialog keeps canonical pixels/inch.
+#[test]
+fn fresh_defaults_show_centimetres_and_confirm_a_flat_300_ppi_sheet() {
+    crate::i18n::with_language(crate::i18n::Lang::EN, || {
+        let (mut h, id) = opened();
+        assert_eq!(field(&h, id, "units"), json!("cm"));
+        assert_eq!(field(&h, id, "resolution.unit"), json!("cm"));
+        for (label, expected) in [("Width", 20.32), ("Height", 25.4), ("Resolution", 118.11)] {
+            let node = h
+                .query_all_by_role(Role::SpinButton)
+                .find(|node| node.accesskit_node().label().is_some_and(|name| name.trim_end_matches(':') == label))
+                .unwrap_or_else(|| panic!("the {label} field"));
+            let value = node.accesskit_node().numeric_value().expect("a displayed number");
+            assert!((value - expected).abs() < 0.005, "{label}: {value}");
+        }
+        assert_eq!(field(&h, id, "flatten"), json!(true));
+        assert_eq!(field(&h, id, "resolution"), json!(300.0));
+        let dir = image_folder();
+        set(&mut h, id, "input", json!(dir.path().to_string_lossy()));
+        crate::dialogs::testing::confirm(h.state_mut(), id).expect("the defaults run");
+        h.run_steps(4);
+        assert!(h.state().framework.dialogs.is_empty());
+        let doc = &h.state().session.active().unwrap().doc;
+        assert_eq!((doc.size.width, doc.size.height, doc.resolution_dpi), (2400, 3000, 300.0));
+        assert_eq!(doc.layers.len(), 1);
+        assert!(doc.background().is_none());
+    });
+}
+
 #[test]
 fn the_four_sections_and_their_rows_follow_the_reference_order() {
     crate::i18n::with_language(crate::i18n::Lang::EN, || {
@@ -127,7 +157,7 @@ fn switching_units_converts_width_and_height() {
         let (mut h, id) = opened();
         let size = |h: &H| (num(h, id, "width"), num(h, id, "height"));
         let close = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6;
-        assert!(close(size(&h), (8.0, 10.0)));
+        assert!(close(size(&h), (20.32, 25.4)));
         for (unit, want) in [("cm", (20.32, 25.4)), ("pixels", (2400.0, 3000.0)), ("inches", (8.0, 10.0)), ("pixels", (2400.0, 3000.0)), ("cm", (20.32, 25.4))]
         {
             pick_unit(&mut h, id, unit);
@@ -181,7 +211,7 @@ fn width_and_height_refuse_a_value_their_rows_cannot_hold() {
         let dialogs = &mut h.state_mut().framework.dialogs;
         assert!(dialogs.set_json_field(&ctx, id, "width", json!("bad")).is_err(), "a text width");
         assert!(dialogs.set_json_field(&ctx, id, "height", json!(-1.0)).is_err(), "a negative height");
-        assert_eq!((num(&h, id, "width"), num(&h, id, "height")), (8.0, 10.0), "the size stays");
+        assert_eq!((num(&h, id, "width"), num(&h, id, "height")), (20.32, 25.4), "the size stays");
     });
 }
 
@@ -218,9 +248,9 @@ fn ok_runs_the_command_with_the_same_params() {
         let before = params(&h);
         for (key, want) in [
             ("input", json!("")),
-            ("units", json!("inches")),
-            ("width", json!(8.0)),
-            ("height", json!(10.0)),
+            ("units", json!("cm")),
+            ("width", json!(20.32)),
+            ("height", json!(25.4)),
             ("resolution", json!(300.0)),
             ("mode", json!("rgb")),
             ("depth", json!(8)),
@@ -231,14 +261,14 @@ fn ok_runs_the_command_with_the_same_params() {
             ("rotateForBestFit", json!(false)),
             ("caption", json!(true)),
             ("fontSize", json!(12.0)),
-            ("flatten", json!(false)),
+            ("flatten", json!(true)),
             ("includeSubfolders", json!(true)),
             ("groupByFolder", json!(false)),
         ] {
             assert_eq!(before.get(key), Some(&want), "{key}: {before}");
         }
         assert!(before.get("resolution.unit").is_none() && before.get("place").is_none(), "only the command's keys: {before}");
-        set(&mut h, id, "resolution.unit", json!("cm"));
+        set(&mut h, id, "resolution.unit", json!("in"));
         assert_eq!(params(&h), before, "the resolution unit is view state");
         set(&mut h, id, "depth", json!("16"));
         set(&mut h, id, "place", json!("down"));

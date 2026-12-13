@@ -367,6 +367,8 @@ fn reset_asks_first_and_yes_restores_the_defaults_with_no_folder() {
         set(&mut h, id, "input", json!("/tmp/sheets"));
         set(&mut h, id, "columns", json!(3));
         set(&mut h, id, "units", json!("pixels"));
+        set(&mut h, id, "resolution.unit", json!("in"));
+        set(&mut h, id, "flatten", json!(false));
         let ctx = h.ctx.clone();
         super::super::footer(h.state_mut(), &ctx, id, "reset");
         let prompt = h.state().framework.dialogs.get::<StandardPrompt>().map(StackDialog::id).expect("Reset… asks first");
@@ -378,10 +380,16 @@ fn reset_asks_first_and_yes_restores_the_defaults_with_no_folder() {
         h.run_steps(3);
         let shown = ["input", "columns", "units"].map(|key| field(&h, id, key));
         if yes {
-            assert_eq!(shown, [json!(""), json!(5), json!("inches")], "Yes restores the defaults");
-            assert_eq!(field(&h, id, "width"), json!(8.0), "the size is not converted");
+            assert_eq!(shown, [json!(""), json!(5), json!("cm")], "Yes restores the defaults");
+            assert_eq!(field(&h, id, "width"), json!(20.32), "the size is not converted");
+            assert_eq!(field(&h, id, "height"), json!(25.4));
+            assert_eq!(field(&h, id, "resolution.unit"), json!("cm"));
+            assert_eq!(field(&h, id, "resolution"), json!(300.0));
+            assert_eq!(field(&h, id, "flatten"), json!(true));
         } else {
             assert_eq!(shown, [json!("/tmp/sheets"), json!(3), json!("pixels")], "No changes nothing");
+            assert_eq!(field(&h, id, "resolution.unit"), json!("in"));
+            assert_eq!(field(&h, id, "flatten"), json!(false));
         }
     }
 }
