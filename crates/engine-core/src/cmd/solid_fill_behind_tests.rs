@@ -95,6 +95,29 @@ fn bad_input_is_refused_and_changes_nothing() {
     assert_eq!((steps(&s), names(&s)), (before, layers));
 }
 
+/// The image of a clipped frame places beside the frame: the fill goes below the frame's clipping
+/// base, unclipped, as for the frame itself.
+#[test]
+fn the_image_of_a_clipped_frame_gets_the_fill_below_the_clipping_base() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 16, "height": 16, "background": "white"})).unwrap();
+    s.execute("layer.new.layer", json!({"name": "Base"})).unwrap();
+    let cutout = s.execute("layer.new.layer", json!({"name": "Cutout"})).unwrap()["layer"].as_u64().unwrap();
+    let frame = s.execute("layer.new.frameFromLayers", json!({"layer": cutout})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.createClippingMask", json!({"layer": frame})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    assert!(doc.layer(photocraft_doc::LayerId(frame)).unwrap().clipped, "the frame is clipped to Base");
+    let image = doc.layer(photocraft_doc::LayerId(frame)).unwrap().children().unwrap()[0].id;
+
+    let id = s.execute(FILL, json!({"layer": image.0, "color": "#336699"})).unwrap()["layer"].as_u64().unwrap();
+    let names = names(&s);
+    let at = names.iter().position(|n| n == "Background 1").expect("the fill");
+    assert_eq!(names.get(at + 1).map(String::as_str), Some("Base"), "below the clipping base: {names:?}");
+    let doc = &s.active().unwrap().doc;
+    assert!(!doc.layer(photocraft_doc::LayerId(id)).unwrap().clipped, "a background fill is not clipped");
+    assert_eq!(doc.layer(photocraft_doc::LayerId(frame)).unwrap().children().unwrap().len(), 1, "the frame keeps only its image");
+}
+
 #[test]
 fn a_clipped_anchor_gets_the_fill_below_its_clipping_base_unclipped() {
     let mut s = crate::session();
