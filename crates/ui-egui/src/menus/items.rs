@@ -284,7 +284,9 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     if let Some(item) = find(&mut rows, "file.export.quickExportAsPng") {
         let prefs = app.session.prefs();
         let format = quick_export_format_name(cfg!(target_arch = "wasm32"), prefs.export.quick_export_format, prefs.export.png_smaller_file);
-        item.label = format!("Quick Export as {format}");
+        // An ellipsis when the item opens a save dialog first (#17123).
+        let ellipsis = if crate::export_dialog::quick_export_asks_for_path(&app.session) { "…" } else { "" };
+        item.label = format!("Quick Export as {format}{ellipsis}");
     }
     // Smart Objects › Reveal in Finder names this platform's file manager (UI-217-19).
     if let Some(item) = find(&mut rows, "layer.smartObjects.revealInFinder") {
