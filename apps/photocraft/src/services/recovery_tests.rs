@@ -97,7 +97,6 @@ fn startup_rediscovery_loads_the_newer_snapshot_with_its_own_path_and_adoption()
     (pending.adopt)(restored.id.0).unwrap();
     services.discard_autosave.as_mut().unwrap()(restored.id.0).unwrap();
     assert!(list_recovery(&dir).is_empty(), "discard recognizes the refreshed entry");
-    drop(writer);
     drop(services);
     std::fs::remove_dir_all(dir).unwrap();
 }
