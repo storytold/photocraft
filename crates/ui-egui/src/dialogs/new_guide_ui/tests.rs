@@ -290,7 +290,8 @@ fn draft_cannot_commit_after_guides_are_locked() {
 
 fn deny_edits(h: &mut H, message: &'static str) {
     h.state_mut().automation_input = true;
-    h.state_mut().services.automation_command = Some(Box::new(move |id, _| if id == "view.editGuide" { Err(message.into()) } else { Ok(()) }));
+    h.state_mut().services.automation_command =
+        Some(Box::new(move |id, _| if id == "view.editGuide" { Err(photocraft_engine::EngineError::Other(message.into())) } else { Ok(()) }));
 }
 
 /// A late policy refusal retains the typed proposal and history until a successful retry.

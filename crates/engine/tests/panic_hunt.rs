@@ -132,3 +132,19 @@ fn contained_panics_count_and_graceful_errors_do_not() {
     });
     assert!(graceful);
 }
+
+/// #17734: All Layers on a canvas over the renderer's pixel cap (2^30) gets no region and fills
+/// nothing; at 16 bits it once panicked on the empty render.
+#[test]
+fn an_all_layers_bucket_on_a_canvas_too_large_to_render_fills_nothing() {
+    for depth in [8, 16] {
+        let finished = run_counted(|| {
+            let mut s = Session::new();
+            s.execute("file.new", json!({"width": 300000, "height": 4000, "depth": depth, "background": "transparent"})).unwrap();
+            s.execute("layer.new.layer", json!({})).unwrap();
+            let out = s.execute("paint.bucket", json!({"x": 1, "y": 1, "sampleAllLayers": true, "antiAlias": false})).unwrap();
+            assert_eq!(out["filled"], false);
+        });
+        assert!(finished, "depth {depth}");
+    }
+}
