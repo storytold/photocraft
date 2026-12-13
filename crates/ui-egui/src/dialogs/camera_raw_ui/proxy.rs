@@ -91,6 +91,14 @@ impl ProxyJob {
     }
 
     pub(crate) fn run(self) -> ProxyFrame {
+        // Never asked to stop, the develop finishes: the fallback is not reached.
+        let fallback = self.base.proxy.clone();
+        self.run_until(&|| false).unwrap_or_else(|| ProxyFrame { px: fallback.to_vec(), ms: 0.0, develop_ms: 0.0, backend: "cpu" })
+    }
+
+    /// [`run`](Self::run), asking `stop` between the CPU develop's stages: `None` when it ended early. The GPU's
+    /// develop is one pass and runs to its end.
+    pub(crate) fn run_until(self, stop: &dyn Fn() -> bool) -> Option<ProxyFrame> {
         let ProxyJob { base, params } = self;
         let t0 = crate::gpu_canvas::now_ms();
         let (pw, ph) = base.size;
@@ -110,7 +118,9 @@ impl ProxyJob {
                 Some(out) => (out, "gpu"),
                 None => {
                     let mut px = input.to_vec();
-                    photocraft_algo::camera_raw::develop(&mut px, pw, ph, &p, &inputs, float);
+                    if !photocraft_algo::camera_raw::develop_until(&mut px, pw, ph, &p, &inputs, float, stop) {
+                        return None;
+                    }
                     (px, "cpu")
                 }
             };
@@ -130,6 +140,6 @@ impl ProxyJob {
             #[cfg(target_arch = "wasm32")]
             px.iter_mut().zip(proxy.iter().zip(mask.iter())).for_each(blend);
         }
-        ProxyFrame { px, ms: crate::gpu_canvas::now_ms() - t0, develop_ms, backend }
+        Some(ProxyFrame { px, ms: crate::gpu_canvas::now_ms() - t0, develop_ms, backend })
     }
 }

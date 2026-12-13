@@ -141,6 +141,7 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
             color: t.color,
             transform: t.transform,
             cache: t.cache.as_ref().map(|s| surface_m(s, sink)),
+            cache_from_file: t.cache_from_file,
             psd_raw: opt_blob(&t.psd_raw, sink),
             runs: t.runs.clone(),
             paragraphs: t.paragraphs.clone(),
@@ -195,6 +196,7 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
             }),
             warp: s.warp.clone(),
             stack_mode: s.stack_mode,
+            interpolation: s.interpolation,
             perspective: s.perspective,
         },
     };
@@ -259,6 +261,7 @@ pub(crate) fn doc_m(d: &Document, sink: &mut dyn Sink) -> Result<DocM> {
     Ok(DocM {
         id: d.id.0,
         name: d.name.clone(),
+        committed_recovery: None,
         size: d.size,
         resolution_dpi: d.resolution_dpi,
         mode: d.mode,
@@ -287,6 +290,7 @@ pub(crate) fn doc_m(d: &Document, sink: &mut dyn Sink) -> Result<DocM> {
         clipping_path: d.clipping_path.clone(),
         quick_mask: d.quick_mask.as_ref().map(|c| channel_m(c, sink, false)),
         quick_mask_unselected: d.quick_mask_unselected,
+        mask_overlay: d.mask_overlay,
         patterns: d
             .patterns
             .iter()
@@ -511,23 +515,37 @@ impl Loader<'_> {
             }
             ContentM::Adjustment { adjustment } => LayerContent::Adjustment(adjustment.clone()),
             ContentM::Fill { fill } => LayerContent::Fill(fill.clone()),
-            ContentM::Text { text, font_family, size_pt, color, transform, cache, psd_raw, runs, paragraphs, shape, orientation, antialias, warp } => {
-                LayerContent::Text(TextLayer {
-                    text: text.clone(),
-                    font_family: font_family.clone(),
-                    size_pt: *size_pt,
-                    color: *color,
-                    transform: *transform,
-                    cache: self.opt_surface(cache)?,
-                    psd_raw: self.opt_blob(psd_raw)?,
-                    runs: runs.clone(),
-                    paragraphs: paragraphs.clone(),
-                    shape: shape.clone(),
-                    orientation: *orientation,
-                    antialias: *antialias,
-                    warp: warp.clone(),
-                })
-            }
+            ContentM::Text {
+                text,
+                font_family,
+                size_pt,
+                color,
+                transform,
+                cache,
+                cache_from_file,
+                psd_raw,
+                runs,
+                paragraphs,
+                shape,
+                orientation,
+                antialias,
+                warp,
+            } => LayerContent::Text(TextLayer {
+                text: text.clone(),
+                font_family: font_family.clone(),
+                size_pt: *size_pt,
+                color: *color,
+                transform: *transform,
+                cache: self.opt_surface(cache)?,
+                cache_from_file: *cache_from_file,
+                psd_raw: self.opt_blob(psd_raw)?,
+                runs: runs.clone(),
+                paragraphs: paragraphs.clone(),
+                shape: shape.clone(),
+                orientation: *orientation,
+                antialias: *antialias,
+                warp: warp.clone(),
+            }),
             ContentM::Shape { fill, cache, psd_raw, path, stroke, use_aligned_rendering, live, arrow_live, triangle_live, density, feather } => {
                 LayerContent::Shape(ShapeLayer {
                     path: path.clone(),
@@ -558,6 +576,7 @@ impl Loader<'_> {
                 filter_mask,
                 warp,
                 stack_mode,
+                interpolation,
                 perspective,
             } => LayerContent::Smart(SmartObject {
                 contents_id: self.contents_id(*contents_id, source),
@@ -590,6 +609,7 @@ impl Loader<'_> {
                 },
                 warp: warp.clone().filter(|w| w.mesh.as_ref().is_none_or(|m| m.is_valid())),
                 stack_mode: *stack_mode,
+                interpolation: *interpolation,
                 perspective: perspective.filter(|p| p.iter().all(|v| v.is_finite())),
             }),
         };
@@ -755,6 +775,8 @@ impl Loader<'_> {
             clipping_path: m.clipping_path.clone(),
             quick_mask,
             quick_mask_unselected: m.quick_mask_unselected,
+            // An opacity outside 0..1 is damage: the session's value applies instead.
+            mask_overlay: m.mask_overlay.filter(|o| (0.0..=1.0).contains(&o.opacity)),
             patterns,
             color_table: m.color_table.clone(),
             color_indices: None,
