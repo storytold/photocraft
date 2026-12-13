@@ -1090,6 +1090,8 @@ mod vector_mask_trash_skip_tests;
 pub(crate) mod video_transform_prompt;
 pub mod vp_ui;
 pub mod wide_angle_ui;
+#[cfg(test)]
+mod workspace_undo_keys_tests;
 
 /// Confirm and cancel a dialog from a test, on the app's own context.
 #[cfg(test)]
