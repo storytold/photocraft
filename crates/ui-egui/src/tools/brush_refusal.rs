@@ -150,15 +150,18 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
         // The command's order (`paint.historyBrush`): a group is refused by its precondition, then the
         // source is resolved, then the layer's locks. The press refuses in the same order, except that
         // a layer that must be rasterized first keeps the prompt: its source lookup would only report
-        // the missing pixels.
+        // the missing pixels. An unmeasured source failure keeps the status-bar path instead of
+        // outranking it with the lock alert below.
         if layer_refusal(app, tool) == Some(GROUP) {
             return Some(tl!(HISTORY_BRUSH_GROUP).to_owned());
         }
         if crate::dialogs::rasterize_prompt::needed(app).is_none() {
             let mut p = crate::retouch_ui::history_brush_params(app);
             p["target"] = crate::canvas::paint_target(app);
-            if let Some(why) = history_brush_refusal(&app.session, &p) {
-                return Some(tl!(&why).to_owned());
+            match history_brush_refusal(&app.session, &p) {
+                Ok(Some(why)) => return Some(tl!(&why).to_owned()),
+                Ok(None) => {}
+                Err(_) => return None,
             }
         }
         if layer_refusal(app, tool) == Some(LOCKED) {

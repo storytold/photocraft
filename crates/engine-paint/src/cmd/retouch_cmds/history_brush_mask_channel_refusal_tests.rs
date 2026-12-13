@@ -46,6 +46,18 @@ fn distinguishes_missing_alpha_and_quick_mask_sources() {
     assert_refused(&mut session, json!("quickMask"), first_channel, HISTORY_BRUSH_MISSING_CHANNEL);
 }
 
+/// Indexed documents were not measured for the pixel-target refusals (#12850), but the mask and
+/// channel refusals are older than that measuring: an Indexed history state without the targeted
+/// channel still refuses with the History Brush's missing-channel text, not the generic one.
+#[test]
+fn an_indexed_document_keeps_the_missing_channel_refusal() {
+    let mut session = document();
+    session.execute("image.mode.indexedColor", json!({})).unwrap();
+    let snapshot = session.active().unwrap().history.past_len();
+    session.execute("channel.new", json!({"fill": "white"})).unwrap();
+    assert_refused(&mut session, json!({"channel": 0}), snapshot, HISTORY_BRUSH_MISSING_CHANNEL);
+}
+
 #[test]
 fn existing_gray_surfaces_still_paint_from_history() {
     for (command, options, target) in [

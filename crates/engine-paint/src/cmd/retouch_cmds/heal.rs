@@ -146,19 +146,25 @@ pub(super) fn history_brush_enabled(s: &Session) -> std::result::Result<(), Stri
 
 /// The History Brush's refusal on a layer's pixels, if any, for the canvas's press preflight: its
 /// group, locks or source are checked here so the alert opens at the press, not on release. The
-/// engine command returns the same texts.
-pub fn history_brush_refusal(s: &Session, p: &Value) -> Option<String> {
+/// engine command returns the same texts. `Ok(Some)` is a measured refusal to alert on, `Ok(None)` a
+/// usable source (the lock check may still alert), and `Err` an unmeasured source failure (a format
+/// or bit-depth error): the command resolves the source before the layer's locks, so the press must
+/// not outrank it with the lock alert and instead keep the status-bar path it had before (#12850).
+pub fn history_brush_refusal(s: &Session, p: &Value) -> std::result::Result<Option<String>, String> {
     use crate::channel_cmds::{Target, target_of};
     if target_of(p) != Target::Pixels {
-        return None;
+        return Ok(None);
     }
-    let id = crate::commands::layer_param(s, p).ok()?;
-    let why = history_source(s, Some(id), p, "paint.historyBrush").err()?.to_string();
+    let Ok(id) = crate::commands::layer_param(s, p) else { return Ok(None) };
+    let why = match history_source(s, Some(id), p, "paint.historyBrush") {
+        Ok(_) => return Ok(None),
+        Err(e) => e.to_string(),
+    };
     // Only the measured refusals (#12850) become press alerts; format and bit-depth errors from the
     // source keep the status-bar path they had before.
     const MEASURED: [&str; 5] =
         [HISTORY_BRUSH_NO_SOURCE, HISTORY_BRUSH_CANVAS_SIZE, HISTORY_BRUSH_LACKS_LAYER, HISTORY_BRUSH_MISSING_LAYER, HISTORY_BRUSH_MISSING_CHANNEL];
-    MEASURED.contains(&why.as_str()).then_some(why)
+    if MEASURED.contains(&why.as_str()) { Ok(Some(why)) } else { Err(why) }
 }
 
 /// The History Brush's source: the targeted surface (pixels, mask, channel) as it was in History
@@ -263,7 +269,9 @@ pub(super) fn history_source(s: &Session, id: Option<LayerId>, p: &Value, cmd: &
             let only = only.surface().ok_or_else(missing)?;
             Ok(if only.format() == fmt { only.clone() } else { only.convert(fmt) })
         }
-        Err(_) if measured_mode && !erase => {
+        // The mask and channel refusals are the pre-existing History Brush texts in every mode; only
+        // the pixel-target measured texts are confined to measured modes (#12850).
+        Err(_) if cmd == "paint.historyBrush" && !erase && (measured_mode || target != Target::Pixels) => {
             let message = match target {
                 Target::Mask if id.is_some_and(|id| st.doc.layer(id).is_some_and(|layer| layer.mask.is_some())) => {
                     if id.is_some_and(|id| source_doc.layer(id).is_none()) { HISTORY_BRUSH_MISSING_LAYER } else { HISTORY_BRUSH_MISSING_CHANNEL }

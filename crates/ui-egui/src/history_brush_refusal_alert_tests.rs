@@ -140,9 +140,11 @@ fn a_solid_fill_layer_offers_rasterizing_before_source_refusals() {
 #[test]
 fn a_bit_depth_change_keeps_the_status_bar_path() {
     // The source is 8-bit, the document now 16-bit: a format refusal, not one of the measured alerts,
-    // so the press shows no modal and the status bar carries the error as before.
+    // so the press shows no modal and the status bar carries the error as before. Lock All does not
+    // outrank it: the command resolves the source before the layer's locks.
     let mut app = app(Tool::HistoryBrush);
     app.run("image.mode.bits16", json!({})).unwrap();
+    app.run("layer.lockLayers", json!({ "all": true })).unwrap();
     stroke(&mut app);
     assert!(alerts(&app).is_empty(), "no modal for a format refusal: {:?}", alerts(&app));
     assert!(app.ui.status_error, "the status bar carries it: {:?}", app.ui.status);
