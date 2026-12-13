@@ -283,6 +283,23 @@ fn image_size_with_a_new_resolution_scales_type_with_the_pixels_only() {
     }
 }
 
+/// A `percent` of null is the same as leaving it out, as it is for the other optional sizes; a
+/// supplied value that is not a finite positive number is still refused, and resizes nothing
+/// (#11575 review).
+#[test]
+fn image_size_reads_a_null_percent_as_omitted() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 32, "height": 24, "resolution": 72})).unwrap();
+    s.execute("image.imageSize", json!({"resolution": 144, "keepPrintSize": true, "percent": null})).unwrap();
+    assert_eq!((doc(&s).size.width, doc(&s).size.height), (64, 48), "a null percent leaves the step as the step without it");
+    for percent in [json!("50"), json!(0), json!(-50), json!(true), json!([50])] {
+        let before = (doc(&s).size.width, doc(&s).size.height);
+        let e = s.execute("image.imageSize", json!({"resolution": 144, "percent": percent.clone()})).unwrap_err();
+        assert!(e.to_string().contains("percent"), "{percent}: {e}");
+        assert_eq!((doc(&s).size.width, doc(&s).size.height), before, "{percent} must not resize");
+    }
+}
+
 /// Type in a font that isn't installed keeps its own pixels (a PSD's rendering), resampled,
 /// through Image Size instead of re-rendering in a substitute face (#8860). Export As
 /// previews through Image Size, so its preview showed the wrong font. Type in an installed
@@ -302,6 +319,7 @@ fn image_size_keeps_the_pixels_of_type_in_a_missing_font() {
                     let mut cache = Surface::new(fmt);
                     cache.fill_rect(Rect::new(10, 20, 90, 60), &photocraft_raster::from_rgba(&fmt, [0.4, 0.2, 0.6, 1.0]));
                     t.cache = Some(cache.clone());
+                    t.cache_from_file = Some(true);
                     *active = Some(doc.insert_above(None, Layer::new("Hello!", LayerContent::Text(t))));
                     Ok(cache)
                 })

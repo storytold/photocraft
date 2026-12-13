@@ -317,6 +317,8 @@ pub struct LiveRetouch {
     tail: Rect,
     /// The document and revision the stroke started on.
     base: (photocraft_doc::DocId, u64),
+    gradient_damage: Option<crate::brush_cmds::live_damage::Tracker>,
+    initial_damage: Rect,
     brush: Box<BrushSettings>,
     /// Every point rendered so far, in order.
     points: Vec<StrokePoint>,
@@ -374,6 +376,8 @@ impl LiveRetouch {
         let sel = doc.selection.clone();
         let (surf, lock) = crate::channel_cmds::target_surface(&mut doc, id, p)?;
         let pre_surf = surf.clone();
+        let gradient_damage =
+            if matches!(&paint, LivePaint::History(_)) && super::targets_pixels(p) { crate::brush_cmds::live_damage::Tracker::new(&pre, id) } else { None };
         // Use the same coverage policy as the command's replay path.
         let renderer = if cmd == "paint.historyBrush" && !flag(p, "eraseToHistory", false) {
             photocraft_paint::StrokeRenderer::for_history_brush(&stroke.brush)
@@ -404,12 +408,28 @@ impl LiveRetouch {
             lock,
             tail: Rect::EMPTY,
             base,
+            gradient_damage,
+            initial_damage: Rect::EMPTY,
             brush,
             points: Vec::new(),
             timed_history_eraser,
         };
-        live.push(&stroke.points)?;
+        let first_damage = live.push(&stroke.points)?;
+        live.initial_damage = if live.gradient_damage.is_some() { live.bounds().union(&first_damage) } else { live.bounds() };
         Ok(live)
+    }
+
+    /// Whether the stroke changes with time while the pointer is held still, so the canvas keeps
+    /// feeding it the held point. Only the History Brush's Airbrush (`build_up`) does; the other
+    /// retouching strokes lay one dab however long the press is held.
+    pub fn wants_time(&self) -> bool {
+        self.timed_history_eraser || (self.cmd == "paint.historyBrush" && self.renderer.build_up_wants_time())
+    }
+
+    /// Composite damage of the points rendered by begin, including a changed gradient frame.
+    /// Kept separate from bounds(), which describes the painted pixels taken by the commit.
+    pub fn initial_damage(&self) -> Rect {
+        self.initial_damage
     }
 
     /// Everything the stroke has touched so far.
@@ -428,11 +448,6 @@ impl LiveRetouch {
     /// Every point rendered so far, in order.
     pub fn points(&self) -> &[StrokePoint] {
         &self.points
-    }
-
-    /// Whether the canvas should keep feeding the position of a held pointer.
-    pub fn wants_time(&self) -> bool {
-        self.timed_history_eraser
     }
 
     /// The finished stroke as its commit would take it over ([`Session::offer_live_retouch`]).
@@ -457,9 +472,20 @@ impl LiveRetouch {
             return Err(bad(&self.cmd, "the brush, layer or clone source document changed during the stroke"));
         }
         let bounds = self.bounds();
+        let timed = self.timed_history_eraser;
         let (surf, _) = crate::channel_cmds::target_surface(std::sync::Arc::make_mut(&mut self.doc), self.id, &self.params)?;
         let surface = surf.clone();
-        Ok(crate::brush_cmds::LiveCommit { mixer: None, cmd: self.cmd, base: self.base, params: self.params, seed: None, points: self.points, surface, bounds })
+        Ok(crate::brush_cmds::LiveCommit {
+            mixer: None,
+            cmd: self.cmd,
+            base: self.base,
+            params: self.params,
+            seed: None,
+            // An Erase to History stroke's command parses the times too; the others' don't.
+            points: self.points.iter().map(|q| if timed { *q } else { StrokePoint { time: 0.0, ..*q } }).collect(),
+            surface,
+            bounds,
+        })
     }
 
     /// Render more points; returns the rectangle that changed. Each changed area is redrawn from
@@ -468,25 +494,37 @@ impl LiveRetouch {
     /// the stroke now would add is drawn too (a lone first dab shows on the press), and redrawn on
     /// every step.
     /// Invalid coordinates reject the whole batch without changing the preview.
-    /// Position and pressure are always used. An Erase to History Airbrush stroke also uses the
-    /// sample times while the pointer is still.
+    /// Only the position and pressure of `pts` are used (and the time, for the History Brush's
+    /// Airbrush; an Erase to History Airbrush stroke also keeps the pressure-presence marker): the
+    /// commands take no tilt.
     pub fn push(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
-        let damage = self.push_inner(pts)?;
+        let raw_damage = self.push_inner(pts)?;
         if let Some(colors) = self.colors {
             let (surf, _) = crate::channel_cmds::target_surface(std::sync::Arc::make_mut(&mut self.doc), self.id, &self.params)?;
-            crate::color_channels::restrict_region(&self.pre_surf, surf, colors, damage)?;
+            crate::color_channels::restrict_region(&self.pre_surf, surf, colors, raw_damage)?;
+        }
+        let mut damage = raw_damage;
+        if let Some(tracker) = &mut self.gradient_damage {
+            damage = damage.union(&tracker.damage(&self.doc, raw_damage));
         }
         Ok(damage)
     }
 
     fn push_inner(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
         crate::brush_cmds::check_coords(pts, &self.cmd)?;
+        // The commands take no tilt; only the History Brush's Airbrush takes the clock, for its
+        // timed dabs (`wants_time`).
+        let timed = self.wants_time();
+        let marked = self.timed_history_eraser;
         let pts: Vec<_> = pts
             .iter()
             .map(|q| {
                 let mut point = StrokePoint::new(q.x, q.y, q.pressure);
-                if self.timed_history_eraser {
+                if timed {
                     point.time = q.time;
+                }
+                if marked {
+                    point.pressure_present = q.pressure_present;
                 }
                 point
             })
@@ -575,8 +613,15 @@ impl LiveRetouch {
         } else if clone {
             apply_clone_coverage(surf, r, cov, self.opacity, self.sel.as_ref(), self.lock, &paint, self.mode)
         } else if history && !behind {
-            // As the commit paints it (`heal::history_brush`): the source state replaces the pixels.
-            restore_coverage(surf, r, cov, self.opacity, self.sel.as_ref(), self.lock, &paint, self.mode)
+            // As the commit paints it (`heal::history_brush`): the source state replaces the pixels,
+            // scattered whole in Dissolve mode for Indexed Color and Bitmap documents.
+            if super::heal::history_brush_scatters(self.mode, &self.params, self.pre.mode) {
+                let mix =
+                    photocraft_paint::retouch::CoverageMix { rect: r, cov, opacity: self.opacity, selection: self.sel.as_ref(), lock_transparency: self.lock };
+                photocraft_paint::retouch::restore_coverage_dissolve(surf, &mix, &paint, self.brush.seed)
+            } else {
+                restore_coverage(surf, r, cov, self.opacity, self.sel.as_ref(), self.lock, &paint, self.mode)
+            }
         } else {
             pattern_stamp::lay_coverage(surf, r, cov, self.opacity, self.sel.as_ref(), self.lock, &paint, self.mode, behind)
         };

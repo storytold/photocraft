@@ -85,8 +85,12 @@ fn origin_of(origin: SliceOrigin) -> ItemOrigin {
 /// The resolved slices of the active document, with the dragged slice at its proposed rectangle.
 fn items(app: &PhotocraftApp) -> Vec<SliceItem> {
     let Some(st) = app.session.active() else { return Vec::new() };
-    let preview = app.ui.slices.preview;
-    slices::resolve(&st.doc)
+    items_of(&st.doc, app.ui.slices.preview)
+}
+
+/// The resolved slices of `doc`, with the slice of `preview` at its proposed rectangle.
+fn items_of(doc: &photocraft_doc::Document, preview: Option<(usize, DocRect)>) -> Vec<SliceItem> {
+    slices::resolve(doc)
         .iter()
         .map(|r| {
             let rect = match preview {
@@ -171,19 +175,23 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut SliceTool, _response: &
 // ---------- the overlay ----------
 
 /// Slice outlines and numbered badges (View › Show › Slices; always while a slice tool is on) over
-/// the document at `at`. Its events, and in Select mode its picks, moves and resizes, go to [`apply`].
-pub(crate) fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: egui::Rect) {
-    let tool = app.ui.tool;
-    let tool_on = is_slice_tool(tool);
-    let Some(has_slices) = app.session.active().map(|d| !d.doc.slices.is_empty()) else { return };
-    if !(tool_on || app.ui.view.shows(app.ui.view.show.slices)) {
+/// document `idx`, shown at `at`. Its events, and in Select mode its picks, moves and resizes, go to
+/// [`apply`]; they act on the active document, so only its canvas takes them. Another document on
+/// screen (a tiled pane, a floating window) shows its own slices, passively.
+pub(crate) fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: egui::Rect, idx: usize) {
+    if !(is_slice_tool(app.ui.tool) || app.ui.view.shows(app.ui.view.show.slices)) {
         return;
     }
-    let items = items(app);
+    let Some(doc) = app.session.documents().get(idx).map(|st| st.doc.clone()) else { return };
+    let own = app.session.active_index() == Some(idx);
+    let tool = app.ui.tool;
+    let tool_on = own && is_slice_tool(tool);
+    let has_slices = !doc.slices.is_empty();
+    let items = items_of(&doc, app.ui.slices.preview.filter(|_| own));
     let preview = crate::prefs_ui::overlay_preview(app);
     let settings = preview.as_ref().unwrap_or(&app.session.prefs().guides_grid_and_slices);
     let mut overlay = SliceOverlay::new("Slices", &items)
-        .pick(tool == Tool::SliceSelect)
+        .pick(tool_on && tool == Tool::SliceSelect)
         // In the passive overlay, show the whole-canvas auto slice only when no stored slices exist.
         .hide_auto(if tool_on { app.ui.slices.hide_auto } else { has_slices })
         .numbers(settings.show_slice_numbers)
@@ -194,6 +202,9 @@ pub(crate) fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: eg
         overlay = overlay.selected_slice(n);
     }
     let events = overlay.show_at(ui, at).events;
+    if !own {
+        return;
+    }
     for event in events {
         apply(app, event);
     }
