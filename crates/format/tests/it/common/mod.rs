@@ -88,6 +88,8 @@ pub fn rich_doc(mode: ColorMode, depth: SampleType) -> Document {
             lightness: 5.0,
             colorize: false,
             ranges: photocraft_doc::adjust::HueRange::defaults(),
+            // The Colorize set kept while Colorize is off (#14747).
+            inactive: Some([200.0, 40.0, -10.0]),
         }),
     );
     adj.visible = false;
@@ -113,6 +115,7 @@ pub fn rich_doc(mode: ColorMode, depth: SampleType) -> Document {
             offset: (0.1, -0.2),
             dither: true,
             align: false,
+            interpolation: None,
         }),
     );
 
@@ -156,6 +159,7 @@ pub fn rich_doc(mode: ColorMode, depth: SampleType) -> Document {
                 dashes: vec![2.0, 1.0],
                 dash_offset: 0.5,
             }),
+            use_aligned_rendering: false,
             live: Some(LiveShape::Rect { rect: [1.0, 2.0, 30.0, 40.0], radii: [4.0, 0.0, 4.0, 0.0] }),
             cache: Some(cache.clone()),
             psd_raw: Some(blob(10, 30)),
@@ -196,6 +200,7 @@ pub fn rich_doc(mode: ColorMode, depth: SampleType) -> Document {
             }),
             warp: Some(photocraft_geom::warp::Warp::custom(photocraft_geom::warp::BezierMesh::identity([0.0, 0.0, 48.0, 24.0], 2, 1), [0.0, 0.0, 48.0, 24.0])),
             stack_mode: Some(photocraft_doc::StackMode::Median),
+            interpolation: Some(photocraft_geom::Interpolation::Nearest),
             // Distort / Perspective placement, so the round trip covers it.
             perspective: Some([1.0, 0.1, 2.0, 0.05, 1.0, 3.0, 0.001, 0.0005, 1.0]),
         }),
@@ -214,6 +219,7 @@ pub fn rich_doc(mode: ColorMode, depth: SampleType) -> Document {
             filter_mask: None,
             warp: None,
             stack_mode: None,
+            interpolation: Default::default(),
             perspective: None,
         }),
     );
@@ -229,6 +235,7 @@ pub fn rich_doc(mode: ColorMode, depth: SampleType) -> Document {
     d.channels.push(AlphaChannel { spot: Some((Color::rgb(1.0, 0.0, 0.5), 0.7)), ..AlphaChannel::new("Spot", ch.clone()) });
     d.quick_mask = Some(AlphaChannel::new("Quick Mask", ch));
     d.quick_mask_unselected = true;
+    d.mask_overlay = Some(photocraft_doc::MaskOverlay { color: Color::rgb(0.25, 0.5, 1.0), opacity: 0.75 });
     let mut pat = Surface::new(PixelFormat::new(photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U16, true));
     scribble(&mut pat, 21, false);
     d.patterns.push(photocraft_doc::Pattern::new("$$$/Patterns/Test=Scribble", pat, 32, 24));
@@ -249,8 +256,8 @@ pub fn rich_doc(mode: ColorMode, depth: SampleType) -> Document {
     d.metadata.psd_resources.push((1036, "thumb".into(), blob(16, 20)));
     d.metadata.psd_global_blocks.push((*b"8BIM", *b"Patt", blob(17, 50)));
     d.global_light = GlobalLight { angle: 120.0, altitude: 30.0 };
-    d.paths.push(NamedPath { name: "Path 1".into(), path: vector_path(), psd_raw: Some(blob(18, 52)) });
-    d.paths.push(NamedPath { name: "Empty".into(), path: Path::default(), psd_raw: None });
+    d.paths.push(NamedPath { name: "Path 1".into(), path: vector_path(), psd_raw: Some(blob(18, 52)), symmetry: None });
+    d.paths.push(NamedPath { name: "Empty".into(), path: Path::default(), psd_raw: None, symmetry: None });
     let mut wp = vector_path();
     wp.fill_rule = FillRule::EvenOdd;
     d.work_path = Some(wp);

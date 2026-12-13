@@ -7,7 +7,7 @@ use serde_json::json;
 
 use super::brush_refusal_alert_tests::{active, alerts, app, refused, steps, stroke};
 use super::*;
-use crate::control::{ControlRequest, Outcome, handle};
+use crate::control::{ControlRequest, Reply, handle};
 
 #[test]
 fn a_hidden_target_layer() {
@@ -54,7 +54,7 @@ fn the_alert_is_listed_and_confirmed_over_the_control_channel() {
     let mut call = |method: &str, params: serde_json::Value| {
         let (req, _rx) = ControlRequest::new(method, params);
         match handle(&mut app, &ctx, &req) {
-            Outcome::Done(v) => v,
+            Reply::Done(v) => v,
             _ => panic!("{method}: expected an immediate reply"),
         }
     };
@@ -72,13 +72,12 @@ fn the_brush_and_the_other_tools_keep_todays_behaviour() {
     app.run("layer.lockLayers", json!({"pixels": true})).unwrap();
     stroke(&mut app);
     assert!(alerts(&app).is_empty());
-    // The Blur tool, the Smudge tool's neighbour in the toolbar, has no layer alerts yet: the
-    // status bar says a hidden target.
-    let mut app = self::app(Tool::Blur);
+    // The History Brush uses the status bar for a hidden target.
+    let mut app = self::app(Tool::HistoryBrush);
     let id = active(&app);
     app.run("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
     stroke(&mut app);
     assert!(alerts(&app).is_empty());
     assert_eq!(app.ui.status, photocraft_engine::hidden_target::HIDDEN);
-    assert_eq!(tool_name(&app, Tool::Blur), None);
+    assert_eq!(tool_name(&app, Tool::HistoryBrush), None);
 }
