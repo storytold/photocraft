@@ -722,7 +722,7 @@ pub(crate) fn grow_hint(doc: &Document, hint: Rect) -> Rect {
 
 #[cfg(test)]
 #[test]
-fn distant_drop_shadow_damage_reaches_the_translated_tile() {
+fn distant_drop_shadow_damage_reaches_the_translated_tile() -> Result<(), &'static str> {
     use photocraft_color::{Color, ColorMode};
     use photocraft_doc::Effect;
     use photocraft_geom::Size;
@@ -730,7 +730,9 @@ fn distant_drop_shadow_damage_reaches_the_translated_tile() {
     let mut before = Document::new("damage", Size::new(1_400, 220), ColorMode::Rgb, SampleType::U8);
     let mut layer = Layer::raster("source", before.pixel_format());
     layer.surface_mut().unwrap().fill_rect(Rect::new(32, 50, 132, 150), &[1.0, 0.0, 0.0, 1.0]);
-    let Effect::DropShadow(mut shadow) = Effect::default_drop_shadow() else { unreachable!() };
+    let Effect::DropShadow(mut shadow) = Effect::default_drop_shadow() else {
+        return Err("the default effect must be a drop shadow");
+    };
     shadow.distance = 1_000.0;
     shadow.angle = 180.0;
     shadow.use_global_light = false;
@@ -743,10 +745,13 @@ fn distant_drop_shadow_damage_reaches_the_translated_tile() {
     let tile_edit = step_damage(&before, &after).expect("painting a tile has bounded damage");
     assert!(tile_edit.contains(1_085, 100), "the erased pixels also remove shadow coverage: {tile_edit:?}");
 
-    let Effect::DropShadow(shadow) = &mut after.layers[0].effects.items[0] else { unreachable!() };
+    let Effect::DropShadow(shadow) = &mut after.layers[0].effects.items[0] else {
+        return Err("the edited layer must retain its drop shadow");
+    };
     shadow.distance = 700.0;
     let style_edit = step_damage(&before, &after).expect("changing the shadow distance has bounded damage");
     assert!(style_edit.contains(1_085, 100) && style_edit.contains(785, 100), "{style_edit:?}");
+    Ok(())
 }
 
 /// How far layer `l`'s own effects carry a change to its pixels: 0 without effects.
