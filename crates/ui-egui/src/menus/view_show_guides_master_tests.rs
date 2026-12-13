@@ -175,6 +175,25 @@ fn guides_hidden_before_the_update_stay_hidden_after_a_restart() {
     assert!(!crate::canvas::guide_select::interactive(&app));
 }
 
+/// #18903: Guides turned off in a canvas-only document leaves Artboard Guides on, and a restart
+/// keeps it on.
+#[test]
+fn artboard_guides_left_on_by_a_canvas_only_guides_off_survive_a_restart() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 300, "height": 200})).unwrap();
+    app.run("view.newGuide", json!({"orientation": "vertical", "position": 20})).unwrap();
+    app.ui.view.show.canvas_guides = true;
+    app.ui.view.show.artboard_guides = true;
+    assert_eq!(invoke(&mut app, &ctx, GUIDES, json!({})).unwrap(), json!(false));
+    assert!(app.ui.view.show.artboard_guides);
+    crate::view_cmds::persist(&mut app, &ctx);
+
+    let app = restored(app.session.prefs().view_extras.clone());
+    assert!(!app.ui.view.show.canvas_guides, "Canvas Guides stays off");
+    assert!(app.ui.view.show.artboard_guides, "Artboard Guides keeps its setting");
+}
+
 #[test]
 fn canvas_guides_turned_on_after_guides_off_take_clicks() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
