@@ -168,6 +168,7 @@ pub fn range(path: &str) -> Option<(f64, f64)> {
     Some(match path {
         "actions.pauseSeconds" => (1.0, 60.0),
         "fileHandling.recentFileCount" => (0.0, 100.0),
+        "fileHandling.saveToFileMinutes" => (1.0, 60.0),
         "tools.nudgeBundlePauseMs" => (100.0, 10_000.0),
         "fileHandling.rasterizeSvgGroupsDeeperThan" => (0.0, photocraft_doc::MAX_GROUP_DEPTH as f64),
         "interface.notificationDurationSeconds" => (1.0, 120.0),

@@ -259,6 +259,7 @@ impl PhotocraftApp {
             workspaces: Default::default(),
             // Off until `prefs_ui::load` sets the saved interval.
             autosave: craft::platform::autosave::Autosave::new(None),
+            save_to_file: Default::default(),
             // The feed the runtime was installed with: each pointer the canvas takes carries the pen's reading.
             stylus: stylus::Stylus::over(pen_feed),
             background_jobs: false,

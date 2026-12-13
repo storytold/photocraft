@@ -193,6 +193,9 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     // The browser presents frames itself: Low-Latency Drawing does nothing there.
     if cfg!(target_arch = "wasm32") {
         tweak(&mut rules, "performance.lowLatencyDrawing", |r| r.hidden());
+        // The web build saves by downloading: it makes no automatic saves to a file.
+        tweak(&mut rules, "fileHandling.saveToFileAutomatically", |r| r.hidden());
+        tweak(&mut rules, "fileHandling.saveToFileMinutes", |r| r.hidden());
     }
     tweak(&mut rules, "tools.eraseWithBrushTipOnStylusEraser", |r| {
         r.label("Use Paintbrush Tip to Erase While Using a Stylus Eraser")
@@ -335,6 +338,8 @@ fn label_override(key: &str) -> Option<&'static str> {
         "showReferencePoint" => "Show Reference Point when using Transform",
         "doNotAppendCopy" => "Do not append \"copy\" to filename when saving a copy",
         "pcraftFullComposite" => "Save Full-Size Composite in .pcraft Files",
+        "saveToFileAutomatically" => "Save Changes to File Automatically",
+        "saveToFileMinutes" => "Save Every (minutes)",
         "generatorEnabled" => "Enable Generator",
         "lowLatencyDrawing" => "Low-Latency Drawing (vsync off, applies at next launch)",
         "sizeLimitMb" => "Scratch Size Limit (MB, 0 = No Limit)",

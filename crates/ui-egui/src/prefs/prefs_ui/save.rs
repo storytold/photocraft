@@ -42,7 +42,8 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context, now: Instant) {
         app.prefs_rt.gpu_style = Some(style);
     }
     autosave(app, now);
-    if let Some(at) = [save_at, app.autosave.deadline()].into_iter().flatten().min() {
+    let save_to_file_at = crate::save_to_file::tick(app, ctx, now);
+    if let Some(at) = [save_at, app.autosave.deadline(), save_to_file_at].into_iter().flatten().min() {
         ctx.request_repaint_after(at.saturating_duration_since(now));
     }
     #[cfg(not(target_arch = "wasm32"))]

@@ -98,6 +98,7 @@ mod paint_test_support;
 mod app;
 mod input;
 mod prefs;
+mod save_to_file;
 mod services;
 mod smart_objects_edit_contents_hint;
 #[cfg(not(target_arch = "wasm32"))]
@@ -728,6 +729,8 @@ pub struct PhotocraftApp {
     pub workspaces: craft::ui::contract::Tracked<workspace_ui::Workspaces>,
     /// Autosave timing and its retry state (`prefs_ui`).
     pub(crate) autosave: craft::platform::autosave::Autosave,
+    /// Save Changes to File Automatically's timer (`save_to_file`).
+    pub(crate) save_to_file: save_to_file::Timer,
     /// GPU canvas renderer, when running on the wgpu backend (see [`Self::set_wgpu`]). Dropped
     /// for the rest of the session when the device is lost (see `gpu_status`).
     gpu: Option<gpu_canvas::GpuCanvas>,
@@ -1110,6 +1113,8 @@ mod transform_selection_rules_tests;
 mod psd_open_tests;
 #[cfg(test)]
 mod save_identity_tests;
+#[cfg(test)]
+mod save_to_file_tests;
 
 #[cfg(test)]
 mod move_shift_click_tests;
