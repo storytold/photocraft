@@ -59,3 +59,17 @@ fn explicit_locked_frame_target_still_refuses_the_import() {
     assert!(refusal.to_string().contains("the frame or its containing group is locked"));
     assert_eq!(session.active().unwrap().doc, before);
 }
+
+#[test]
+fn implicit_embed_in_a_locked_group_refuses_without_edit() {
+    let (mut session, frame) = frame_session(true);
+    session.execute("layer.groupLayers", json!({"layer": frame.0})).unwrap();
+    session.execute("layer.lockLayers", json!({"all": true})).unwrap();
+    session.execute("layer.select", json!({"layer": frame.0})).unwrap();
+    let before = session.active().unwrap().doc.clone();
+
+    let result = place_bytes(&mut session, "image.png", png(), None, &json!({}));
+    assert!(result.is_err(), "placing beside the frame would inherit the group's lock");
+    assert_eq!(session.active().unwrap().doc, before);
+    assert_eq!(session.active().unwrap().active_layer, Some(frame));
+}
