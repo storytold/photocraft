@@ -885,18 +885,19 @@ fn swatch_key(draft: &LayerStyleDraft) -> (&'static str, u64, u64) {
     ("layer-style-swatch", draft.render_hash(), crate::scratch_reads::generation())
 }
 
+/// Renders the Layer Style dialog's preview swatch image for `style` using `patterns`.
+fn preview_swatch_image(patterns: &PatternLibrary, style: &LayerStyle) -> ColorImage {
+    match pending_style(patterns, style) {
+        Some(preset) => crate::panels::preset_browser::preview_style_image(patterns, &preset),
+        None => ColorImage::from_rgba_unmultiplied([1, 1], &[0, 0, 0, 0]),
+    }
+}
+
 /// Paints the preview swatch: the draft's style on a sample square, rebuilt when its render hash changes.
 fn preview_thumb(app: &PhotocraftApp) -> impl Fn(&ContentPainterCx, Rect, &LayerStyleDraft) + Send + Sync + 'static {
     let patterns = app.session.patterns.clone();
     move |cx, rect, draft| {
-        paint_picture(cx, rect, swatch_key(draft), || {
-            let mut scratch = Session::new();
-            scratch.patterns = patterns.clone();
-            match pending_style(&patterns, &draft.style) {
-                Some(preset) => crate::panels::preset_browser::style_image(&scratch, &preset),
-                None => ColorImage::from_rgba_unmultiplied([1, 1], &[0, 0, 0, 0]),
-            }
-        });
+        paint_picture(cx, rect, swatch_key(draft), || preview_swatch_image(&patterns, &draft.style));
     }
 }
 
@@ -1370,7 +1371,7 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
 /// the real one (instance snapshots, blending options and patterns all apply).
 pub(crate) fn pending_style(patterns: &PatternLibrary, style: &LayerStyle) -> Option<StylePreset> {
     let mut s = Session::new();
-    s.patterns = patterns.clone();
+    s.patterns = crate::panels::preset_browser::preview_patterns(patterns);
     s.execute("file.new", json!({"width": 8, "height": 8})).ok()?;
     let layer = LayerId(s.execute("layer.new.layer", json!({})).ok()?.get("layer")?.as_u64()?);
     apply(style, layer, None, |cmd, p| s.execute(cmd, p).map_err(|e| e.to_string())).ok()?;
@@ -1402,3 +1403,5 @@ mod tests;
 
 #[cfg(test)]
 mod inner_glow_last_values_tests;
+#[cfg(test)]
+mod style_thumbnail_saved_pattern_tests;
