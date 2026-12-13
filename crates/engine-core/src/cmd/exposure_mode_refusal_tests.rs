@@ -193,5 +193,10 @@ fn the_refusal_keeps_its_english_text_and_names_its_mode_for_the_app() {
         crate::adjust_cmds::exposure_mode_refusal_parts(&format!("action `Inner` step 2 failed: {mode_why}")),
         Some(("action `Inner` step 2 failed: ", "CMYK Color"))
     );
+    let batch_prefix = "Batch input `Exposure needs an RGB or Grayscale document (this one is sample).png`: ";
+    assert_eq!(
+        crate::adjust_cmds::exposure_mode_refusal_parts(&format!("{batch_prefix}{mode_why}")),
+        Some((batch_prefix, "CMYK Color"))
+    );
     assert_eq!(crate::adjust_cmds::exposure_mode_refusal_parts("x Exposure needs an RGB or Grayscale document (this one is CMYK Color)"), None);
 }

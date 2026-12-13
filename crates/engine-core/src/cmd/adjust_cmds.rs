@@ -477,7 +477,7 @@ pub const EXPOSURE_MODE_REFUSAL: &str = "Exposure needs an RGB or Grayscale docu
 /// failure). `None` for any other text.
 pub fn exposure_mode_refusal_parts(error: &str) -> Option<(&str, &str)> {
     let (head, tail) = EXPOSURE_MODE_REFUSAL.split_once("{mode}")?;
-    let (before, after) = error.split_once(head)?;
+    let (before, after) = error.rsplit_once(head)?;
     (before.is_empty() || before.ends_with(": ")).then_some(())?;
     Some((before, after.strip_suffix(tail)?))
 }
