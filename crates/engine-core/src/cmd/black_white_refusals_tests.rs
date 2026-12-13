@@ -175,7 +175,10 @@ fn rgb_at_8_16_and_32_bit_works() {
 
 #[test]
 fn a_visible_pixel_layer_works() {
-    assert_works(&mut session(), "visible pixel layer");
+    let mut s = session();
+    let state = s.active().unwrap();
+    assert!(state.doc.layer(state.active_layer.unwrap()).unwrap().surface().unwrap().tile_count() > 0, "the mutation control has real stored pixels");
+    assert_works(&mut s, "visible pixel layer");
 }
 
 #[test]
@@ -282,8 +285,23 @@ fn an_opaque_default_with_no_stored_tiles_is_not_empty() {
         Ok(())
     })
     .unwrap();
-    assert_eq!(s.active().unwrap().doc.layer(s.active().unwrap().active_layer.unwrap()).unwrap().surface().unwrap().tile_count(), 0);
-    assert_works(&mut s, "opaque tileless default");
+    let state = s.active().unwrap();
+    let mut baseline = state.doc.layer(state.active_layer.unwrap()).unwrap().surface().unwrap().clone();
+    assert_eq!(baseline.tile_count(), 0);
+    assert!(baseline.content_bounds().is_empty(), "the generic adjustment extent excludes pixels equal to the default");
+    // Preserve the pre-existing sparse application path, not an assumed color change: the
+    // generic adjuster has no content extent here. Stored RGB mutation has its own control above.
+    let adjustment = crate::adjust_params::default_for("blackWhite", photocraft_color::ColorMode::Rgb).unwrap();
+    crate::pixels::adjust_surface(&mut baseline, &adjustment, None, photocraft_color::ColorMode::Rgb).unwrap();
+    assert!(s.is_enabled(BW), "opaque default pixels are not refused as an empty layer");
+    let before = steps(&s);
+    s.execute(BW, json!({})).expect("opaque tileless content remains allowed");
+    assert_eq!(steps(&s), before + 1, "preserve the existing successful command's history semantics");
+    let state = s.active().unwrap();
+    let actual = state.doc.layer(state.active_layer.unwrap()).unwrap().surface().unwrap();
+    assert_eq!(actual.rgba(4, 4), baseline.rgba(4, 4), "match the unchanged generic sparse baseline");
+    assert_eq!(actual.default_pixel(), baseline.default_pixel());
+    assert_eq!(actual.tile_count(), baseline.tile_count());
 }
 
 #[test]
