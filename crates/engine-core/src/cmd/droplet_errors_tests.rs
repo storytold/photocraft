@@ -364,10 +364,7 @@ fn a_destination_none_droplet_follows_the_errors_choice() {
     assert_eq!(r["errors"].as_array().map(Vec::len), Some(2), "{r}");
     assert!(r.get("skipped").is_none(), "{r}");
     let text = decode_be(&std::fs::read(&log).expect("the None droplet writes its log"));
-    assert!(
-        text.starts_with("Start Droplet\r\n\r\n") && text.ends_with("\r\nEnd Droplet\r\n"),
-        "{text:?}"
-    );
+    assert!(text.starts_with("Start Droplet\r\n\r\n") && text.ends_with("\r\nEnd Droplet\r\n"), "{text:?}");
     assert_eq!(text.matches("File: ").count(), 2, "{text:?}");
 }
 
