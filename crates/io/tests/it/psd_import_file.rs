@@ -50,7 +50,7 @@ fn open(name: &str, path: &std::path::Path) -> Result<ImportResult, photocraft_i
 fn import_file_opens_what_importing_the_bytes_opens_part(part: usize) {
     let dir = TempDir::new(&format!("same-{part}"));
     let mut checked = 0;
-    for case in testgen::all_cases().into_iter().skip(part).step_by(4) {
+    for case in testgen::cases_for_partition(part, std::num::NonZeroUsize::new(4).unwrap()) {
         let ext = if case.file.header.version.is_psb() { "psb" } else { "psd" };
         let name = format!("case.{ext}");
         let bytes = case.file.to_bytes().unwrap();
