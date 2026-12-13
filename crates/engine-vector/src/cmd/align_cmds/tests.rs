@@ -248,6 +248,10 @@ fn panorama_preserves_coverage_where_a_vector_mask_hides_the_other_layer() {
     assert!(s.active().unwrap().doc.layer(right).unwrap().vector_mask.as_ref().unwrap().enabled);
     s.undo();
     assert_eq!(sample(&s), before);
+
+    s.execute("edit.autoBlendLayers", json!({"method":"panorama"})).unwrap();
+    let seamless = sample(&s);
+    assert!((seamless[80][3] - before[80][3]).abs() < 1.0 / 255.0, "seamless coverage: {:?}", seamless[80]);
 }
 
 /// #14214: the Background can't take a mask, and Auto-Blend leaves it the Background (no mask).
@@ -651,6 +655,34 @@ fn panorama_refuses_a_constant_fallback_for_an_oversized_vector_mask() {
     select(&mut s, &[id, other]);
     let error = s.execute("edit.autoBlendLayers", json!({"method":"panorama", "seamlessTones": false})).unwrap_err();
     assert!(error.to_string().contains("vector mask"), "{error}");
+    assert!(s.active().unwrap().doc.layer(id).unwrap().mask.is_none());
+}
+
+#[test]
+fn panorama_counts_all_retained_feather_halos_before_rendering() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width":8192,"height":8192,"background":"transparent"})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    let path = json!({"subpaths":[{"closed":true,"knots":[[0,0],[4100,0],[4100,8192],[0,8192]]}]});
+    s.execute("layer.vectorMask.add", json!({"layer":id.0,"path":path})).unwrap();
+    let mut ids = vec![id];
+    s.edit("Tiny images with large masks", |doc, _| {
+        let layer = doc.layer_mut(id).unwrap();
+        layer.surface_mut().unwrap().fill_rect(Rect::new(4096, 4096, 4106, 4106), &[1.; 4]);
+        layer.vector_mask.as_mut().unwrap().feather = 1000.0;
+        let source = layer.clone();
+        for _ in 1..64 {
+            let mut copy = source.clone();
+            copy.id = LayerId::fresh();
+            ids.push(copy.id);
+            doc.layers.push(copy);
+        }
+        Ok(())
+    })
+    .unwrap();
+    select(&mut s, &ids);
+    let err = s.execute("edit.autoBlendLayers", json!({"method":"panorama"})).unwrap_err();
+    assert!(err.to_string().contains("blend fewer"), "{err}");
     assert!(s.active().unwrap().doc.layer(id).unwrap().mask.is_none());
 }
 

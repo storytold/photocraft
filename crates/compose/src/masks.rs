@@ -201,6 +201,11 @@ pub fn combined_mask(layer: &Layer, canvas: Rect) -> Option<Surface> {
     Some(cached_mask(cache(), key(layer, canvas), || (build_mask(layer, canvas), layer.mask.as_ref().map(|m| m.surface.clone()))))
 }
 
+/// Upper bound for the tiles retained by a combined mask over its non-constant area.
+pub fn mask_storage_bytes(area: Rect) -> u64 {
+    photocraft_raster::tile_storage_bytes(area, &FORMAT)
+}
+
 /// Whether the compositor can rasterize this working area without falling back to a constant mask.
 pub fn mask_area_fits(area: Rect) -> bool {
     const MAX_MASK_WORKING_BYTES: u64 = 512 << 20;

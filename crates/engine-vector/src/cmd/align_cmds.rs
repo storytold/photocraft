@@ -286,7 +286,7 @@ fn blend_bytes_per_pixel(layers: u64, channels: u64, fuse: bool) -> u64 {
 const BLEND_BUFFERS: &str = "Auto-Blend Layers";
 
 /// The seam replaces the pixel mask. Only the retained vector mask affects coverage.
-fn panorama_mask(layer: &Layer, area: Rect, canvas: Rect) -> Result<Option<Surface>> {
+fn panorama_mask_region(layer: &Layer, area: Rect, canvas: Rect) -> Result<Option<(Rect, Rect)>> {
     use photocraft_vector::feather::{feather_sigma, path_area};
     let Some(mask) = layer.vector_mask.as_ref().filter(|mask| mask.enabled) else { return Ok(None) };
     let bounds = layer.surface().ok_or(EngineError::NoLayer(layer.id))?.content_bounds().intersect(&area);
@@ -298,6 +298,11 @@ fn panorama_mask(layer: &Layer, area: Rect, canvas: Rect) -> Result<Option<Surfa
     if !photocraft_compose::masks::mask_area_fits(working) {
         return Err(EngineError::Other("Auto-Blend cannot render this vector mask at full coverage. Blend a smaller area.".into()));
     }
+    Ok(Some((bounds, working)))
+}
+
+fn panorama_mask(layer: &Layer, area: Rect, canvas: Rect) -> Result<Option<Surface>> {
+    let Some((bounds, _)) = panorama_mask_region(layer, area, canvas)? else { return Ok(None) };
     let vector_only = Layer { mask: None, ..layer.clone() };
     Ok(photocraft_compose::masks::combined_mask(&vector_only, bounds))
 }
@@ -367,7 +372,18 @@ fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // The fallback (the canvas) can still be past the budget: a huge canvas, or sparse layers
     // whose content bounds fill it. Refuse before any layer is expanded into dense buffers.
-    if px_of(&area).saturating_mul(per_px) > MAX_BLEND_BYTES {
+    // All feathered masks stay alive together during seam selection. Charge their
+    // non-constant tiles, including the halo outside the dense blend area.
+    let mut bytes = px_of(&area).saturating_mul(per_px);
+    if vector_masks > 0 {
+        for id in &ids {
+            let layer = doc.layer(*id).ok_or(EngineError::NoLayer(*id))?;
+            if let Some((_, working)) = panorama_mask_region(layer, area, canvas)? {
+                bytes = bytes.saturating_add(photocraft_compose::masks::mask_storage_bytes(working).saturating_sub(px_of(&area).saturating_mul(4)));
+            }
+        }
+    }
+    if bytes > MAX_BLEND_BYTES {
         return Err(EngineError::Other(format!(
             "Auto-Blend would need more than {} MB for {} layers over {} x {} px; blend fewer or smaller layers",
             MAX_BLEND_BYTES >> 20,
@@ -426,7 +442,21 @@ fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
         let opt = BlendOptions { seamless, gains: seamless, geometry: None, masks: &masks, budget: None };
         let b = seam_blend(surfs, area, &order, opt, None)?;
         let weights: Vec<Vec<f32>> = b.layers.iter().map(|(_, m)| m.read_region(area)).collect();
-        let blended = seamless.then(|| b.composite.read_region(area));
+        let blended = seamless.then(|| {
+            let mut pixels = b.composite.read_region(area);
+            if vector_masks > 0 && fmt.alpha {
+                // The selected source remains visible through its vector mask. At
+                // partial coverage, let it supply the edge once instead of stacking
+                // the same alpha in the merged layer above it.
+                let n = fmt.channels();
+                for (i, pixel) in pixels.chunks_exact_mut(n).enumerate() {
+                    if pixel[n - 1] < 1.0 && weights.iter().zip(&masks).any(|(w, m)| m.is_some() && w[i] > 0.0) {
+                        pixel[n - 1] = 0.0;
+                    }
+                }
+            }
+            pixels
+        });
         (weights, blended)
     };
     // The depth map: the layer each pixel is sharpest in, from the focus volume guided by the
