@@ -455,13 +455,7 @@ fn pick_with_power(adapters: &[Candidate], power: wgpu::PowerPreference) -> Opti
 
 /// The workaround is considered only for automatic Linux launches without an explicit adapter
 /// or backend override. The detection closure is lazy so ordinary systems do not probe Vulkan.
-fn linux_auto_nvk_workaround(
-    plan: &Plan,
-    os: Os,
-    wanted: Option<&str>,
-    linux: bool,
-    detect: impl FnOnce() -> bool,
-) -> bool {
+fn linux_auto_nvk_workaround(plan: &Plan, os: Os, wanted: Option<&str>, linux: bool, detect: impl FnOnce() -> bool) -> bool {
     linux && os == Os::Other && plan.backend == GpuBackend::Auto && plan.env.is_none() && wanted.is_none() && detect()
 }
 
@@ -483,13 +477,7 @@ fn linux_vulkan_has_nvk_gm108_adapter(desc: &wgpu::InstanceDescriptor) -> bool {
 
 /// Select a different surface-compatible physical adapter only when the normal power-ranked
 /// choice is the affected NVK/GM108 device. If no safe alternative exists, keep the original.
-fn pick_with_nvk_workaround(
-    adapters: &[Candidate],
-    backend: GpuBackend,
-    os: Os,
-    enabled: bool,
-    power: wgpu::PowerPreference,
-) -> Option<(usize, bool)> {
+fn pick_with_nvk_workaround(adapters: &[Candidate], backend: GpuBackend, os: Os, enabled: bool, power: wgpu::PowerPreference) -> Option<(usize, bool)> {
     // All non-workaround selectors retain their established CPU, Windows and explicit-adapter
     // ranking. The wgpu power preference is reproduced only for the Linux NVK automatic path.
     if !enabled {
@@ -588,9 +576,8 @@ pub fn configure(setup: &mut egui_wgpu::WgpuSetup, plan: &Plan, os: Os, wanted: 
         }
         let vulkan_left_out = auto_backends.is_some_and(|b| !b.contains(wgpu::Backends::VULKAN));
         let wanted = applicable_adapter(wanted, plan.backend, ADAPTER_CHOICE);
-        let linux_auto_nvk = linux_auto_nvk_workaround(plan, os, wanted.as_deref(), ADAPTER_CHOICE, || {
-            linux_vulkan_has_nvk_gm108_adapter(&create.instance_descriptor)
-        });
+        let linux_auto_nvk =
+            linux_auto_nvk_workaround(plan, os, wanted.as_deref(), ADAPTER_CHOICE, || linux_vulkan_has_nvk_gm108_adapter(&create.instance_descriptor));
         // Keep ordinary Linux automatic launches on wgpu's native adapter selection. Only adjust
         // the backend set and install a selector when preflight finds the affected NVK/GM108 adapter.
         if linux_auto_nvk {
@@ -618,8 +605,8 @@ pub fn configure(setup: &mut egui_wgpu::WgpuSetup, plan: &Plan, os: Os, wanted: 
                         }
                     })
                     .collect();
-                let (i, nvk_avoided) = pick_with_nvk_workaround(&cands, backend, os, linux_auto_nvk, power)
-                    .ok_or_else(|| "no graphics adapter found".to_string())?;
+                let (i, nvk_avoided) =
+                    pick_with_nvk_workaround(&cands, backend, os, linux_auto_nvk, power).ok_or_else(|| "no graphics adapter found".to_string())?;
                 if nvk_avoided {
                     let selected = adapters[i].get_info();
                     let message = format!(

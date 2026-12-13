@@ -220,10 +220,7 @@ fn linux_auto_nvk_fallback_avoids_the_same_nvidia_gpu_across_backends() {
 #[test]
 fn disabled_nvk_workaround_preserves_existing_selector_ranking() {
     use wgpu::{Backend as B, DeviceType as T, PowerPreference as P};
-    let adapters = [
-        cand(INTEL, T::IntegratedGpu, B::Vulkan),
-        cand(NVIDIA, T::DiscreteGpu, B::Vulkan),
-    ];
+    let adapters = [cand(INTEL, T::IntegratedGpu, B::Vulkan), cand(NVIDIA, T::DiscreteGpu, B::Vulkan)];
     assert_eq!(pick(&adapters, Auto, Os::Other), Some(1));
     assert_eq!(
         pick_with_nvk_workaround(&adapters, Auto, Os::Other, false, P::LowPower),
@@ -246,20 +243,13 @@ fn linux_auto_honors_power_preference_without_changing_unaffected_selection() {
     let mut affected = nvidia;
     affected.nvk_gm108 = true;
     let affected_adapters = [intel, affected];
-    assert_eq!(
-        pick_with_nvk_workaround(&affected_adapters, Auto, Os::Other, true, P::HighPerformance),
-        Some((0, true))
-    );
+    assert_eq!(pick_with_nvk_workaround(&affected_adapters, Auto, Os::Other, true, P::HighPerformance), Some((0, true)));
     assert_eq!(
         pick_with_nvk_workaround(&affected_adapters, Auto, Os::Other, true, P::LowPower),
         Some((0, false)),
         "low-power preference already chooses Intel; no workaround is needed"
     );
-    assert_eq!(
-        pick_with_nvk_workaround(&[affected, intel], Auto, Os::Other, true, P::None),
-        Some((1, true)),
-        "none starts from the first enumerated adapter"
-    );
+    assert_eq!(pick_with_nvk_workaround(&[affected, intel], Auto, Os::Other, true, P::None), Some((1, true)), "none starts from the first enumerated adapter");
 }
 
 #[test]
