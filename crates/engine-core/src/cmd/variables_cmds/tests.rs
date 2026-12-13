@@ -360,7 +360,8 @@ fn csv_import_errors_leave_existing_data_sets_unchanged() {
     for bytes in [b"".as_slice(), b"DataSet,headline\nrow,\xff".as_slice()] {
         std::fs::write(&csv, bytes).unwrap();
         let before = s.active().unwrap().doc.clone();
-        assert!(s.execute("file.import.variableDataSets", json!({"path": csv})).is_err());
+        // Automatic reads the `\xff` row as Latin 1 (#13935); UTF-8 chosen explicitly refuses it.
+        assert!(s.execute("file.import.variableDataSets", json!({"path": csv, "encoding": "utf8"})).is_err());
         assert!(Arc::ptr_eq(&before, &s.active().unwrap().doc));
         assert_eq!(doc(&s).variables.data_sets[0].name, "Сохранённый набор");
     }
