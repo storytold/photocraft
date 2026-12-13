@@ -787,8 +787,18 @@ pub(crate) enum PathSelectionEvent {
     /// The release: the drag from `start` to `end`, pulled `snap` further by View › Snap To, with the
     /// press-time owner `drain` set (none when no owner was set).
     /// `shift` is Shift as held at the press: an empty click then keeps the selected layers.
-    /// `duplicate` for a press with ⌥ alone ([`duplicates`]).
-    Release { start: [f64; 2], end: [f64; 2], snap: [f64; 2], shift: bool, owner: Option<super::VectorOwner>, duplicate: bool },
+    /// `duplicate` for a press with ⌥ alone ([`duplicates`]). `end` stays raw until the host drains
+    /// the press hit-test; `shift_now` and `on_selected` carry the open drag's release facts.
+    Release {
+        start: [f64; 2],
+        end: [f64; 2],
+        snap: [f64; 2],
+        shift: bool,
+        owner: Option<super::VectorOwner>,
+        duplicate: bool,
+        shift_now: bool,
+        on_selected: bool,
+    },
 }
 
 /// A Path Selection drag in progress.
@@ -934,9 +944,11 @@ impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
 
     fn press(&mut self, pointer: &craft::ui::canvas::ToolPointer, cx: &mut craft::ui::canvas::ToolContext<'_>) -> craft::ui::canvas::ToolAction {
         let Some(at) = doc_point(pointer, cx) else { return craft::ui::canvas::ToolAction::Ignored };
-        self.tool.drag =
-            Some(PathSelectionDrag { start: at, last: at, mods: pointer.mods, shift: pointer.mods.shift, on_selected: false, owner: None, snap: [0.0; 2] });
-        self.tool.events.push(PathSelectionEvent::Press { at, shift: pointer.mods.shift });
+        // A coalesced release can cause ToolHost to begin and end the gesture in one pass.
+        // Its fallback press pointer carries the release modifiers; retain the actual button-down latch.
+        let mods = craft::ui::runtime::pointer::frame(self.scope.ctx()).press_mods.unwrap_or(pointer.mods);
+        self.tool.drag = Some(PathSelectionDrag { start: at, last: at, mods, shift: pointer.mods.shift, on_selected: false, owner: None, snap: [0.0; 2] });
+        self.tool.events.push(PathSelectionEvent::Press { at, shift: mods.shift });
         craft::ui::canvas::ToolAction::Claimed
     }
 
@@ -959,9 +971,18 @@ impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
     fn release(&mut self, pointer: &craft::ui::canvas::ToolPointer, cx: &mut craft::ui::canvas::ToolContext<'_>) {
         let Some(mut d) = self.tool.drag.take() else { return };
         d.shift = pointer.mods.shift;
-        let end = path_selection_end(&d, doc_point(pointer, cx).unwrap_or(d.last));
+        let end = doc_point(pointer, cx).unwrap_or(d.last);
         let snap = self.snap_at(&d, end, cx);
-        self.tool.events.push(PathSelectionEvent::Release { start: d.start, end, snap, shift: d.mods.shift, owner: d.owner, duplicate: duplicates(d.mods) });
+        self.tool.events.push(PathSelectionEvent::Release {
+            start: d.start,
+            end,
+            snap,
+            shift: d.mods.shift,
+            owner: d.owner,
+            duplicate: duplicates(d.mods),
+            shift_now: d.shift,
+            on_selected: d.on_selected,
+        });
     }
 
     fn cancel(&mut self, _reason: craft::behavior::CancelReason, _cx: &mut craft::ui::canvas::ToolContext<'_>) {
@@ -1012,7 +1033,12 @@ fn path_selection_end(drag: &PathSelectionDrag, end: [f64; 2]) -> [f64; 2] {
     if !drag.constrained() {
         return end;
     }
-    let end = craft::behavior::geometry::axis_or_diagonal(EditPoint::new(drag.start[0], drag.start[1]), EditPoint::new(end[0], end[1]));
+    constrained_path_end(drag.start, end)
+}
+
+/// The one constraint endpoint, shared by the open outline/readout and the host's ordered release.
+pub(super) fn constrained_path_end(start: [f64; 2], end: [f64; 2]) -> [f64; 2] {
+    let end = craft::behavior::geometry::axis_or_diagonal(EditPoint::new(start[0], start[1]), EditPoint::new(end[0], end[1]));
     [end.x, end.y]
 }
 

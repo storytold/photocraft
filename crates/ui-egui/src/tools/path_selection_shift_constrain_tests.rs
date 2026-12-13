@@ -251,3 +251,93 @@ fn releasing_shift_without_pointer_travel_refreshes_the_existing_snap_pull() {
     tool_event(&mut app, ToolEvent::Up { x: end[0], y: end[1] }, Modifiers::NONE);
     assert_eq!(saved(&app), shown, "the preview and release use the same refreshed snap");
 }
+
+/// A real OS-style pointer batch, not WindowHost's deliberately one-pass-per-injected-step helper.
+fn pointer_batch(app: &mut PhotocraftApp, from: [f64; 2], to: [f64; 2], pressed: Modifiers, released: Modifiers) {
+    use crate::canvas::testing;
+    testing::modifiers(app, Modifiers::NONE);
+    testing::shown(app);
+    let (from, to) = (testing::to_screen(app, from), testing::to_screen(app, to));
+    let ctx = app.ctx().clone();
+    let mut frames = app.canvas_tools.frames.take().expect("the existing native canvas fixture");
+    app.canvas_tools.last_response = None;
+    app.framework_before_input(&ctx);
+    frames.frame_without_input(
+        vec![
+            egui::Event::PointerMoved(from),
+            egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: pressed },
+            egui::Event::PointerMoved(to),
+            egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: released },
+        ],
+        |ui| {
+            crate::shortcut_dispatch::record_view_commands(app);
+            crate::shortcuts::handle(app, &ui.ctx().clone());
+            egui::CentralPanel::default().show(ui, |ui| testing::document_area(app, ui));
+            crate::dialogs::run(app, ui);
+            crate::shortcuts::escape_keys(app, &ui.ctx().clone());
+        },
+    );
+    app.canvas_tools.frames = Some(frames);
+    testing::shown(app);
+}
+
+#[test]
+fn coalesced_native_events_keep_both_measured_shift_constraints() {
+    for (by, locked) in [([60.0, 25.0], [60.0, 0.0]), ([60.0, 50.0], [50.0, 50.0])] {
+        let mut app = setup();
+        let before = work(&app);
+        pointer_batch(&mut app, ON_SQUARE, [ON_SQUARE[0] + by[0], ON_SQUARE[1] + by[1]], Modifiers::NONE, Modifiers::SHIFT);
+        assert_eq!(work(&app), before.transform(&Affine::translate(locked[0], locked[1])));
+    }
+}
+
+#[test]
+fn coalesced_native_events_keep_press_time_shift_selection() {
+    let mut app = setup();
+    let before = work(&app);
+    pointer_batch(&mut app, ON_TRIANGLE, [ON_TRIANGLE[0] + 60.0, ON_TRIANGLE[1] + 25.0], Modifiers::SHIFT, Modifiers::NONE);
+    let after = work(&app);
+    assert_eq!(after.subpaths[1], before.subpaths[1], "the press removes the triangle before the move");
+    assert_eq!(after.subpaths[0], before.transform(&Affine::translate(60.0, 25.0)).subpaths[0]);
+}
+
+#[test]
+fn coalesced_native_events_leave_new_and_unselected_component_drags_free() {
+    for keep_square in [false, true] {
+        let mut app = setup();
+        click(&mut app, OFF_BOTH, Modifiers::NONE);
+        if keep_square {
+            click(&mut app, ON_SQUARE, Modifiers::NONE);
+        }
+        let before = work(&app);
+        pointer_batch(&mut app, ON_TRIANGLE, [ON_TRIANGLE[0] + 60.0, ON_TRIANGLE[1] + 25.0], Modifiers::NONE, Modifiers::SHIFT);
+        let after = work(&app);
+        assert_eq!(after.subpaths[0], before.subpaths[0]);
+        assert_eq!(after.subpaths[1], before.transform(&Affine::translate(60.0, 25.0)).subpaths[1]);
+    }
+}
+
+#[test]
+fn a_release_queued_before_drain_uses_that_drains_press_hit_test() {
+    use super::{
+        super::host::{VectorTools, drain},
+        PathSelectionEvent,
+    };
+    let mut app = setup();
+    let before = work(&app);
+    let mut tools = VectorTools::default();
+    // The pass already took its drag at release; no live drag remains for Press to update.
+    tools.path_selection.events.push(PathSelectionEvent::Press { at: ON_SQUARE, shift: false });
+    tools.path_selection.events.push(PathSelectionEvent::Release {
+        start: ON_SQUARE,
+        end: [ON_SQUARE[0] + 60.0, ON_SQUARE[1] + 25.0],
+        snap: [0.0; 2],
+        shift: false,
+        owner: None,
+        duplicate: false,
+        shift_now: true,
+        on_selected: false,
+    });
+    drain(&mut app, &mut tools, &craft::ui::canvas::ToolHostResponse::default());
+    assert_eq!(work(&app), before.transform(&Affine::translate(60.0, 0.0)), "the ordered hit test, not the stale release snapshot, authorizes the lock");
+}

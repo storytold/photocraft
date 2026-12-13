@@ -205,6 +205,9 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
         }
     }
     // PLAN: assumed `PathSelectionTool::owned_by(&mut self, owner: Option<VectorOwner>)` (tools-w35, R94).
+    // A host pass may queue its press and release before this drain. Prefer that ordered hit-test
+    // to the release snapshot, whose drag was already taken before the press could update it.
+    let mut selected_in_pass = None;
     for event in state.path_selection.take_events() {
         match event {
             PathSelectionEvent::Press { at, shift } => {
@@ -218,12 +221,19 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
                 }
                 let on_selected = crate::path_components::press(app, at, shift);
                 state.path_selection.pressed_on_selected(on_selected);
+                selected_in_pass = Some(on_selected);
                 if let Some(owner) = VectorOwner::capture(app) {
                     state.path_selection.owned_by(owner);
                 }
             }
-            PathSelectionEvent::Release { start, end, snap, shift, owner, duplicate } => {
+            PathSelectionEvent::Release { start, end, snap, shift, owner, duplicate, shift_now, on_selected } => {
+                let on_selected = selected_in_pass.take().unwrap_or(on_selected);
                 if owner.is_none_or(|o| o.valid(app)) {
+                    let (end, snap) = if on_selected && shift_now && !shift && !duplicate {
+                        (super::path_ops::constrained_path_end(start, end), [0.0; 2])
+                    } else {
+                        (end, snap)
+                    };
                     super::path_ops::path_selection_finish_snapped(app, start, end, snap, shift, duplicate);
                 }
             }
