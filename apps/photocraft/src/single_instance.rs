@@ -706,6 +706,11 @@ fn send(contact: &Contact, paths: &[String], deadline: Instant) -> Result<(), Se
     }
     // The primary must answer before our deadline, so it waits a little less than we do.
     let left = time_left(deadline).map_err(retry)?;
+    if prepare && left <= REPLY_MARGIN {
+        // Sent now, the files could reach the primary with no time left for its receipt, and the
+        // launch would stop without opening them; retrying ends in a standalone launch instead.
+        return Err(SendError::Retry("out of time before sending the files".into()));
+    }
     let wait_ms = u64::try_from(left.saturating_sub(REPLY_MARGIN).as_millis()).unwrap_or(u64::MAX);
     let request = json!({"token": contact.token, "open": paths, "wait_ms": wait_ms});
     let unresolved = |reason| if prepare { SendError::Unconfirmed(reason) } else { SendError::Retry(reason) };

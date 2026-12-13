@@ -357,6 +357,22 @@ fn a_lost_receipt_stops_the_launch_after_the_other_instance_received_the_paths()
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The last try of a launch must not send files it has no time left to hear a receipt for: a hung
+/// instance's late "not taken" would read as a lost receipt and the file would never open.
+#[test]
+fn a_launch_out_of_time_keeps_its_files_and_retries() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let contact = Contact { endpoint: Endpoint::Port(listener.local_addr().unwrap().port()), token: generate_token().unwrap(), prepares_open: true };
+    let sender = std::thread::spawn(move || send(&contact, &["a.psd".into()], Instant::now() + REPLY_MARGIN));
+    let (stream, _) = listener.accept().unwrap();
+    let mut stream = Stream::Tcp(stream);
+    let deadline = Instant::now() + REPLY_MARGIN * 4;
+    assert!(read_request(&stream, deadline).is_some_and(|probe| probe.contains("prepare_open")));
+    write_message(&mut stream, &json!({"ready": true}), deadline).unwrap();
+    assert!(matches!(sender.join().unwrap(), Err(SendError::Retry(_))));
+    assert!(read_request(&stream, deadline).is_none(), "no files were sent");
+}
+
 /// Review of #3755, point 2 and the smaller points: who takes part in single-instance.
 #[test]
 fn only_per_user_launches_without_process_options_take_part() {
