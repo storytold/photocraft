@@ -52,3 +52,37 @@ fn bulb_and_commands_leave_the_document_and_history_unchanged() {
     assert_eq!(h.state_mut().run("ui.learn.close", json!({})).unwrap()["open"], false);
     assert_eq!(session_snapshot(h.state()), before);
 }
+
+#[test]
+fn opening_a_skill_with_the_keyboard_moves_focus_and_announces_its_title_once() {
+    use craft::ui::runtime::frame::take_output;
+    use egui::accesskit::Role;
+    use egui::{Key, vec2};
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+        app
+    });
+    h.run_steps(8);
+    h.get_by_label("Explore starter tutorials").click();
+    h.run_steps(4);
+    let title = "Organize Layers";
+    h.get_by_role_and_label(Role::Button, title).focus();
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::Button, title).is_focused());
+    h.key_press(Key::Enter);
+    let mut announcements = 0;
+    for _ in 0..4 {
+        h.run_steps(1);
+        announcements += take_output(&h.ctx).announcements.iter().filter(|text| text.as_str() == title).count();
+    }
+    assert!(h.get_by_role_and_label(Role::Button, "Back to Skills").is_focused());
+    assert_eq!(announcements, 1);
+    assert!(h.query_all_by_role(Role::Status).any(|node| node.accesskit_node().label().is_some_and(|label| label.contains(title))));
+    h.key_press(Key::Tab);
+    h.run_steps(4);
+    assert!(h.get_by_role_and_label(Role::Button, "Learn home").is_focused(), "redrawing the detail does not take focus back");
+}

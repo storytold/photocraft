@@ -4,6 +4,7 @@ use craft::behavior::IconId;
 use craft::ui::contract::Show as _;
 use craft::ui::display::Icon;
 use craft::ui::primitives::{AppIcons, IconSpec, register_app_icons};
+use craft::ui::runtime::access::{Politeness, announce};
 use egui::{Context, Id, Panel, ScrollArea, Ui};
 use serde_json::{Value, json};
 
@@ -25,12 +26,13 @@ enum Tab {
     Skills,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct State {
     open: bool,
     tab: Tab,
     skill: Option<usize>,
     expanded: Option<usize>,
+    focus_detail: bool,
 }
 
 fn key() -> Id {
@@ -54,8 +56,7 @@ pub(crate) fn set_open(ctx: &Context, open: bool) {
     let mut view = state(ctx);
     if view.open != open {
         view.open = open;
-        view.skill = None;
-        view.expanded = None;
+        go_main(&mut view);
         save(ctx, view);
     }
 }
@@ -88,6 +89,7 @@ fn switch_tab(view: &mut State, tab: Tab) {
 fn go_main(view: &mut State) {
     view.skill = None;
     view.expanded = None;
+    view.focus_detail = false;
 }
 
 pub(super) fn show(ui: &mut Ui, ctx: &Context) {
@@ -95,10 +97,10 @@ pub(super) fn show(ui: &mut Ui, ctx: &Context) {
     if !view.open {
         return;
     }
-    let before = (view.open, view.tab, view.skill, view.expanded);
+    let before = view;
     let width = WIDTH.min(ui.available_width() * 0.5);
     Panel::right("photocraft_learn").resizable(false).exact_size(width).show(ui, |ui| draw(ui, &mut view));
-    if before != (view.open, view.tab, view.skill, view.expanded) {
+    if before != view {
         save(ctx, view);
     }
 }
@@ -114,15 +116,20 @@ fn draw(ui: &mut Ui, view: &mut State) {
         });
     });
     if let Some(index) = view.skill {
+        let skill = &skills()[index];
         ui.horizontal(|ui| {
-            let back = ui.button(tl!("Back to Skills")).clicked();
-            let home = ui.button(tl!("Learn home")).clicked();
-            if back || home {
+            let back = ui.button(tl!("Back to Skills"));
+            if std::mem::take(&mut view.focus_detail) {
+                back.request_focus();
+                announce(ui.ctx(), skill.title.as_str(), Politeness::Polite);
+            }
+            let home = ui.button(tl!("Learn home"));
+            if back.clicked() || home.clicked() {
                 go_main(view);
             }
         });
         if view.skill.is_some() {
-            ScrollArea::vertical().id_salt(("learn_skill", index)).show(ui, |ui| detail(ui, view, &skills()[index]));
+            ScrollArea::vertical().id_salt(("learn_skill", index)).show(ui, |ui| detail(ui, view, skill));
         }
         return;
     }
@@ -152,6 +159,7 @@ fn draw(ui: &mut Ui, view: &mut State) {
                         Icon::new(IconSpec::svg(IconId::new(skill.icon))).show(ui);
                         if ui.button(skill.title.as_str()).clicked() {
                             view.skill = Some(index);
+                            view.focus_detail = true;
                         }
                     });
                     ui.weak(skill.description.as_str());
