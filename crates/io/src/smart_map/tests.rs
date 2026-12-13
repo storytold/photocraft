@@ -1980,8 +1980,11 @@ fn quilt_of(d: &Descriptor) -> Option<&Descriptor> {
 #[test]
 fn a_split_warp_past_the_quilt_limit_keeps_its_placement() {
     use photocraft_geom::warp::BezierMesh;
-    let mut mesh = BezierMesh::identity([0.0, 0.0, 50.0, 25.0], crate::blocks::QUILT_MAX_PATCHES, 1);
-    assert!(mesh.split_u(0.005));
+    // The mesh type itself stops at 64 patches a side, as a quilt does, so past-the-limit meshes are
+    // fitted knot by knot.
+    let patches = crate::blocks::QUILT_MAX_PATCHES + 1;
+    let us: Vec<f64> = (0..=patches).map(|i| i as f64 / patches as f64).collect();
+    let mut mesh = BezierMesh::fit(&|s, t| [50.0 * s, 25.0 * t], us, vec![0.0, 1.0]);
     mesh.points[0] = [-10.0, -5.0];
     let warp = Warp::custom(mesh, [0.0, 0.0, 50.0, 25.0]);
     let transform = Affine { m: [2.0, 0.0, 0.0, 2.0, 120.0, 210.0] };
