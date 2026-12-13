@@ -1431,9 +1431,9 @@ mod pattern_stamp_refusal_alert_tests;
 #[cfg(test)]
 mod red_eye_context_menu_tests;
 #[cfg(test)]
-mod red_eye_options_bar_tests;
-#[cfg(test)]
 mod red_eye_cursor_tests;
+#[cfg(test)]
+mod red_eye_options_bar_tests;
 
 #[cfg(test)]
 mod clone_stamp_indexed_bar_tests;
