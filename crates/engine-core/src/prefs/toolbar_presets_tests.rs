@@ -270,9 +270,15 @@ fn the_dialogs_preset_previews_add_no_step_to_the_action_being_recorded() {
     s.execute("edit.toolbar", json!({"loadPreset": {"data": b64_encode(&bytes)}, "apply": false})).unwrap();
     s.execute("edit.toolbar", json!({"savePreset": true, "apply": false})).unwrap();
     s.execute("edit.toolbar", json!({"showColors": false})).unwrap();
+    let dir = std::env::temp_dir().join(format!("photocraft-tbr-record-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("kept.tbr");
+    s.execute("edit.toolbar", json!({"savePreset": {"path": path.to_str().unwrap()}, "apply": false})).unwrap();
     s.execute("actions.stop", json!({})).unwrap();
     let steps = s.execute("actions.get", json!({"action": "Toolbar"})).unwrap()["steps"].clone();
     let steps = steps.as_array().unwrap();
-    assert_eq!(steps.len(), 1, "only the call that keeps the layout is recorded");
+    assert_eq!(steps.len(), 2, "the layout change and the file write are recorded, the previews are not: {steps:?}");
     assert_ne!(steps[0][1]["apply"], json!(false));
+    assert!(steps[1][1]["savePreset"].get("path").is_some());
+    let _ = std::fs::remove_dir_all(&dir);
 }
