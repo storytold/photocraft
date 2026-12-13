@@ -2180,3 +2180,37 @@ fn trim_checkbox_drag_clears_then_checks_without_touching_the_fourth_side() {
     fast_checkbox_drag(&mut h, [left, bottom, top]);
     assert_eq!(states(h.state()), [true; 4]);
 }
+
+/// #24019: the Color Table dialog's params in every Load…/preset order. A preset picked after
+/// Load… (Table off Custom) drops the loaded colours and transparent entry, for the preview and
+/// OK alike; Load… after a preset (Table on Custom) keeps them; Reset's opened-with fields send
+/// no loaded colours.
+#[test]
+fn color_table_params_follow_the_load_and_preset_order() {
+    use craft::ui::patterns::form_dialogs::FieldValue;
+    let loaded = |fields: &mut DialogFields| {
+        fields.set("colors", FieldValue::List(vec![FieldValue::Text("#ffff00".into()), FieldValue::Text("#ff00ff".into())]));
+        fields.set("transparent", FieldValue::Int(0));
+    };
+    // Preset after Load…: only the preset name goes out.
+    let mut fields = DialogFields::new();
+    loaded(&mut fields);
+    fields.set("table", FieldValue::Text("blackBody".into()));
+    let p = command_params("image.mode.colorTable", &fields);
+    assert_eq!(p["table"], "blackBody");
+    assert!(p.get("colors").is_none() && p.get("transparent").is_none(), "loaded colours dropped for the preset: {p}");
+
+    // Load… after a preset: Table is on Custom, the loaded colours go out.
+    let mut fields = DialogFields::new();
+    fields.set("table", FieldValue::Text("custom".into()));
+    loaded(&mut fields);
+    let p = command_params("image.mode.colorTable", &fields);
+    assert_eq!(p["colors"], serde_json::json!(["#ffff00", "#ff00ff"]));
+    assert_eq!(p["transparent"], 0);
+
+    // Reset: the fields the dialog opened with (Custom, nothing loaded) send no colours.
+    let mut fields = DialogFields::new();
+    fields.set("table", FieldValue::Text("custom".into()));
+    let p = command_params("image.mode.colorTable", &fields);
+    assert!(p.get("colors").is_none() && p.get("transparent").is_none(), "opened-with params carry no colours: {p}");
+}
