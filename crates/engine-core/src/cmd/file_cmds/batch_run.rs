@@ -7,7 +7,6 @@ use super::save::{SaveOpts, encode, save_doc, save_doc_as};
 use super::{Arc, Document, EngineError, Result, Session, Value, batch_naming, json, str_param};
 use crate::actions_cmds::ActionsExt;
 use crate::color_cmds::ColorExt;
-#[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
 
 /// Inputs of a batch command: `"input"` is a folder or an array of files.
@@ -69,22 +68,57 @@ pub(crate) const MAX_SUBFOLDER_FILES: usize = 100_000;
 /// subfolders, each tagged with its relative folder. `output` (when inside the input folder, as
 /// the dialog's default `<input>/batch` is) is not walked, so a rerun doesn't process its results.
 pub(crate) fn batch_inputs_tree(p: &Value, cmd: &str, output: &str) -> Result<Vec<BatchInput>> {
-    collect_inputs(p, cmd, output, false)
+    match recursive_folder(p, cmd)? {
+        Some(dir) => list_files_tree(dir, output, cmd, false),
+        None => flat_inputs(p, cmd, false),
+    }
 }
 
-/// Collect folder inputs with Batch's explicit unsupported-file policy; arrays keep their order.
-fn collect_inputs(p: &Value, cmd: &str, output: &str, include_non_images: bool) -> Result<Vec<BatchInput>> {
-    let recurse = match p.get("includeSubfolders") {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(b)) => *b,
-        Some(_) => return Err(EngineError::BadParams { cmd: cmd.into(), msg: "\"includeSubfolders\" must be true or false".into() }),
-    };
+fn recursive_folder<'a>(p: &'a Value, cmd: &str) -> Result<Option<&'a str>> {
+    match p.get("includeSubfolders") {
+        None | Some(Value::Null | Value::Bool(false)) => Ok(None),
+        Some(Value::Bool(true)) => Ok(p.get("input").or_else(|| p.get("files")).and_then(Value::as_str)),
+        Some(_) => Err(EngineError::BadParams { cmd: cmd.into(), msg: "\"includeSubfolders\" must be true or false".into() }),
+    }
+}
+
+/// Collect flat inputs with Batch's explicit unsupported-file policy; arrays keep their order.
+fn flat_inputs(p: &Value, cmd: &str, include_non_images: bool) -> Result<Vec<BatchInput>> {
     match p.get("input").or_else(|| p.get("files")) {
-        Some(Value::String(dir)) if recurse => list_files_tree(dir, output, cmd, include_non_images),
         Some(Value::String(dir)) if include_non_images => {
             Ok(list_files(dir, true)?.into_iter().map(|path| BatchInput { path, rel_dir: String::new() }).collect())
         }
         _ => Ok(batch_inputs(p, cmd)?.into_iter().map(|path| BatchInput { path, rel_dir: String::new() }).collect()),
+    }
+}
+
+#[derive(Default)]
+struct BatchFolderInputs {
+    files: Vec<BatchInput>,
+    // Positions in traversal order, kept out of text path and output planning.
+    unrepresentable: Vec<(usize, PathBuf)>,
+}
+
+fn batch_folder_inputs(p: &Value, cmd: &str, output: &str, include_non_images: bool) -> Result<BatchFolderInputs> {
+    let Some(dir) = recursive_folder(p, cmd)? else {
+        return Ok(BatchFolderInputs { files: flat_inputs(p, cmd, include_non_images)?, ..Default::default() });
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let skip = (!output.is_empty()).then(|| Path::new(output));
+        let mut inputs = BatchFolderInputs::default();
+        for (index, (path, rel)) in list_file_paths_tree(Path::new(dir), skip, cmd, include_non_images)?.into_iter().enumerate() {
+            if let Some(input) = text_batch_path(&path, &rel) {
+                inputs.files.push(input);
+            } else {
+                inputs.unrepresentable.push((index, path));
+            }
+        }
+        Ok(inputs)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        list_files_tree(dir, output, cmd, include_non_images).map(|files| BatchFolderInputs { files, ..Default::default() })
     }
 }
 
@@ -95,7 +129,14 @@ fn collect_inputs(p: &Value, cmd: &str, output: &str, include_non_images: bool) 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn list_files_tree(dir: &str, skip: &str, cmd: &str, include_non_images: bool) -> Result<Vec<BatchInput>> {
     let skip = (!skip.is_empty()).then(|| Path::new(skip));
-    list_file_paths_tree(Path::new(dir), skip, cmd, include_non_images)?.into_iter().map(|(path, rel)| batch_path(path, rel, cmd)).collect()
+    // Other tree consumers retain their existing text-path behavior.
+    Ok(list_file_paths_tree(Path::new(dir), skip, cmd, include_non_images)?
+        .into_iter()
+        .map(|(path, rel)| BatchInput {
+            path: path.to_string_lossy().into_owned(),
+            rel_dir: rel.iter().map(|part| part.to_string_lossy()).collect::<Vec<_>>().join("/"),
+        })
+        .collect())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -160,11 +201,15 @@ fn list_file_paths_tree(root: &Path, skip: Option<&Path>, cmd: &str, include_non
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn text_batch_path(path: &Path, rel: &Path) -> Option<BatchInput> {
+    let input = path.to_str()?;
+    let rel = rel.iter().map(|part| part.to_str()).collect::<Option<Vec<_>>>()?.join("/");
+    Some(BatchInput { path: input.to_owned(), rel_dir: rel })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn batch_path(path: PathBuf, rel: PathBuf, cmd: &str) -> Result<BatchInput> {
-    let invalid = || EngineError::BadParams { cmd: cmd.into(), msg: format!("batch input path must be valid UTF-8: {path:?}") };
-    let input = path.to_str().ok_or_else(invalid)?;
-    let rel = rel.iter().map(|part| part.to_str()).collect::<Option<Vec<_>>>().ok_or_else(invalid)?.join("/");
-    Ok(BatchInput { path: input.to_owned(), rel_dir: rel })
+    text_batch_path(&path, &rel).ok_or_else(|| EngineError::BadParams { cmd: cmd.into(), msg: format!("batch input path must be valid UTF-8: {path:?}") })
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -172,21 +217,7 @@ pub(crate) fn list_files_tree(dir: &str, _skip: &str, _cmd: &str, _include_non_i
     Err(EngineError::Other(format!("cannot list {dir}: no file system on the web")))
 }
 
-/// Image-only tree traversal for callers that report a bad file per image (Contact Sheet, Droplet):
-/// a name that is not valid UTF-8 becomes a lossy path that fails on its own, not the whole listing.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn list_images_tree(dir: &str, skip: &str, cmd: &str) -> Result<Vec<BatchInput>> {
-    let skip = (!skip.is_empty()).then(|| Path::new(skip));
-    Ok(list_file_paths_tree(Path::new(dir), skip, cmd, false)?
-        .into_iter()
-        .map(|(path, rel)| BatchInput {
-            path: path.to_string_lossy().into_owned(),
-            rel_dir: rel.iter().map(|part| part.to_string_lossy()).collect::<Vec<_>>().join("/"),
-        })
-        .collect())
-}
-
-#[cfg(target_arch = "wasm32")]
+/// Image-only tree traversal shared by callers that handle errors per input.
 pub fn list_images_tree(dir: &str, skip: &str, cmd: &str) -> Result<Vec<BatchInput>> {
     list_files_tree(dir, skip, cmd, false)
 }
@@ -657,10 +688,13 @@ fn batch_outcome(files: Vec<String>, errors: Vec<Value>, stopped: Option<(String
 /// droplet writes its own log, so it names the same rule there (#13713).
 pub(crate) const ERROR_LOG_CONFLICT: &str = "\"errorLog\" must not replace an input or batch output";
 
-fn validate_error_log(policy: &BatchPolicy, inputs: impl IntoIterator<Item = String>, outputs: impl IntoIterator<Item = String>) -> Result<()> {
+fn validate_error_log(
+    policy: &BatchPolicy,
+    inputs: impl IntoIterator<Item = impl AsRef<Path>>,
+    outputs: impl IntoIterator<Item = impl AsRef<Path>>,
+) -> Result<()> {
     let Some(log) = &policy.error_log else { return Ok(()) };
-    let conflicts = |path: String| super::paths::same_destination(log, &path);
-    if inputs.into_iter().chain(outputs).any(conflicts) {
+    if inputs.into_iter().any(|path| super::paths::same_destination(log, path)) || outputs.into_iter().any(|path| super::paths::same_destination(log, path)) {
         return Err(EngineError::BadParams { cmd: "file.automate.batch".into(), msg: ERROR_LOG_CONFLICT.into() });
     }
     Ok(())
@@ -670,19 +704,24 @@ fn validate_error_log(policy: &BatchPolicy, inputs: impl IntoIterator<Item = Str
 /// identities once for the whole plan, so aliases and large folder batches stay safe and linear.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn validate_flat_outputs(outputs: &[(String, String)]) -> Result<()> {
-    validate_written_outputs(outputs, &|_| true)
+    validate_written_outputs(outputs, &|_| true, std::iter::empty())
 }
 
 /// [`validate_flat_outputs`] for the outputs at the indices `written` accepts: every input stays a
 /// source, but an input that fails before it is opened writes nothing to its name.
 #[cfg(not(target_arch = "wasm32"))]
-fn validate_written_outputs(outputs: &[(String, String)], written: &dyn Fn(usize) -> bool) -> Result<()> {
+fn validate_written_outputs<'a>(
+    outputs: &[(String, String)],
+    written: &dyn Fn(usize) -> bool,
+    unrepresentable: impl IntoIterator<Item = &'a Path>,
+) -> Result<()> {
     let sources: std::collections::HashMap<_, _> =
         outputs.iter().enumerate().filter_map(|(index, (input, _))| std::fs::canonicalize(input).ok().map(|identity| (identity, index))).collect();
+    let unrepresentable: std::collections::HashSet<_> = unrepresentable.into_iter().filter_map(|path| std::fs::canonicalize(path).ok()).collect();
     for (index, (_, output)) in outputs.iter().enumerate().filter(|(index, _)| written(*index)) {
         let identity = super::paths::destination_identity(std::path::Path::new(output))
             .ok_or_else(|| EngineError::BadParams { cmd: "file.automate.batch".into(), msg: format!("output path cannot be resolved safely: {output}") })?;
-        if sources.get(&identity).is_some_and(|&source_index| source_index != index) {
+        if unrepresentable.contains(&identity) || sources.get(&identity).is_some_and(|&source_index| source_index != index) {
             return Err(EngineError::BadParams {
                 cmd: "file.automate.batch".into(),
                 msg: format!("output would replace another input file: {output}; choose a different destination or naming template"),
@@ -703,9 +742,12 @@ pub(super) fn process_batch_outputs(
     ctx: &crate::jobs::JobCtx,
     f: &dyn Fn(&mut Session, &str) -> Result<bool>,
 ) -> Result<Value> {
-    process_batch_outputs_with(BatchRun { raw_ppi, format, save, policy, input: None, check_duplicates: false }, outputs, ctx, &|scratch, out| {
-        f(scratch, out).map_err(FileFailure::from)
-    })
+    process_batch_outputs_with(
+        BatchRun { raw_ppi, format, save, policy, input: None, check_duplicates: false },
+        outputs.into_iter().map(Ok).collect(),
+        ctx,
+        &|scratch, out| f(scratch, out).map_err(FileFailure::from),
+    )
 }
 
 struct BatchRun<'a> {
@@ -717,11 +759,13 @@ struct BatchRun<'a> {
     check_duplicates: bool,
 }
 
+type PlannedBatchInput = std::result::Result<(String, String), PathBuf>;
+
 /// Share background progress, interruption and write ordering across native and recorded inputs.
 /// Recorded opening and destination policy vary without replacing those lifecycle checks.
 fn process_batch_outputs_with(
     config: BatchRun<'_>,
-    outputs: Vec<(String, String)>,
+    outputs: Vec<PlannedBatchInput>,
     ctx: &crate::jobs::JobCtx,
     f: &dyn Fn(&mut Session, &str) -> std::result::Result<bool, FileFailure>,
 ) -> Result<Value> {
@@ -733,7 +777,15 @@ fn process_batch_outputs_with(
     let mut stopped = None;
     let mut done = 0;
     let mut interrupted = Vec::new();
-    for (index, (path, out)) in outputs.iter().enumerate() {
+    for (index, planned) in outputs.iter().enumerate() {
+        let display_path;
+        let path = match planned {
+            Ok((path, _)) => path,
+            Err(native) => {
+                display_path = format!("{native:?}");
+                &display_path
+            }
+        };
         if ctx.cancelled() {
             break;
         }
@@ -743,15 +795,22 @@ fn process_batch_outputs_with(
             break;
         }
         ctx.progress(index as f32 / total.max(1) as f32, &format!("{} of {total}: {}", index + 1, file_name(path)));
-        let result = process_one(
-            raw_ppi,
-            path,
-            out,
-            save,
-            ProcessOptions { format: Some(format), written: check_duplicates.then_some(&written), ctx: Some(ctx), input, unique: false },
-            f,
-        );
-        if result.is_ok() {
+        let (out, result) = match planned {
+            Ok((input_path, output)) => (
+                Some(output),
+                process_one(
+                    raw_ppi,
+                    input_path,
+                    output,
+                    save,
+                    ProcessOptions { format: Some(format), written: check_duplicates.then_some(&written), ctx: Some(ctx), input, unique: false },
+                    f,
+                ),
+            ),
+            Err(_) => (None, Err(EngineError::Other(format!("batch input path must be valid UTF-8: {path}")).into())),
+        };
+        let written_out = out.filter(|_| result.is_ok());
+        if let Some(out) = written_out {
             written.record(out, path);
         }
         // An input that failed on its own (not because it was stopped) stays a failure with its
@@ -760,7 +819,7 @@ fn process_batch_outputs_with(
         if ctx.cancelled() {
             ctx.publish_batch_preview(path, None);
             // A cancel that lands while the result is written still leaves that file written.
-            if result.is_ok() {
+            if let Some(out) = written_out {
                 files.push(out.clone());
                 done = index + 1;
             } else if let Some(failure) = failure {
@@ -795,9 +854,7 @@ fn process_batch_outputs_with(
         ctx.publish_batch_preview(path, None);
         done = index + 1;
         match result {
-            Ok(_) => {
-                files.push(out.clone());
-            }
+            Ok(_) => files.extend(written_out.cloned()),
             Err(error) => {
                 errors.push(error.value("file", path));
                 if policy.stop_on_error {
@@ -822,7 +879,10 @@ fn process_batch_outputs_with(
         ctx.progress(1.0, "");
     }
     let mut skipped = interrupted;
-    skipped.extend(outputs.iter().skip(done).map(|(path, _)| path.clone()));
+    skipped.extend(outputs.iter().skip(done).map(|input| match input {
+        Ok((path, _)) => path.clone(),
+        Err(path) => format!("{path:?}"),
+    }));
     let mut result = batch_outcome(files, errors, stopped.map(|at| (at, skipped.clone())), policy.error_log.as_deref().filter(|_| log_failure.is_none()));
     if !skipped.is_empty() {
         result["skipped"] = json!(skipped);
@@ -1036,7 +1096,8 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         str_param(p, "output", cmd)?.to_string()
     };
-    let inputs = if source == "folder" { collect_inputs(p, cmd, &output, include_non_images)? } else { Vec::new() };
+    let BatchFolderInputs { files: inputs, unrepresentable } =
+        if source == "folder" { batch_folder_inputs(p, cmd, &output, include_non_images)? } else { BatchFolderInputs::default() };
     if save_and_close
         && inputs.iter().any(|input| s.documents().iter().any(|doc| doc.path.as_deref().is_some_and(|path| super::paths::same_file(&input.path, path))))
     {
@@ -1054,8 +1115,11 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
     let mut playback_steps = 0;
     if nested || named {
         let spent = if nested { s.recording.playback_steps } else { 0 };
-        playback_steps =
-            spent.saturating_add((steps.len().max(1) as u64).saturating_mul(if source == "open" { s.documents().len() } else { inputs.len() } as u64));
+        playback_steps = spent.saturating_add((steps.len().max(1) as u64).saturating_mul(if source == "open" {
+            s.documents().len()
+        } else {
+            inputs.len() + unrepresentable.len()
+        } as u64));
         if playback_steps > crate::actions_cmds::MAX_PLAYBACK_STEPS {
             return Err(EngineError::BatchLimit(format!("invalid parameters for `{cmd}`: this batch would exceed the action playback step limit")));
         }
@@ -1142,12 +1206,23 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         }
     };
     #[cfg(not(target_arch = "wasm32"))]
-    validate_written_outputs(&outputs, &|index| inputs.get(index).is_none_or(counts))?;
-    // Every input is protected; a refused input's name is never written, so the log may take it.
+    validate_written_outputs(&outputs, &|index| inputs.get(index).is_none_or(counts), unrepresentable.iter().map(|(_, path)| path.as_path()))?;
+    // Every native source is protected, but a refused input has no result path. A refused input's
+    // name is never written, so the log may take it.
+    let sources = outputs.iter().map(|(path, _)| Path::new(path)).chain(unrepresentable.iter().map(|(_, path)| path.as_path()));
     // The same plan is reported in `plannedOutputs`: the names belong to the run whether or not the
     // entry wrote them, and a droplet guards its own log with them (#13713 review).
-    let planned: Vec<String> = outputs.iter().zip(&inputs).filter(|(_, input)| counts(input)).map(|((_, out), _)| out.clone()).collect();
-    validate_error_log(&policy, outputs.iter().map(|(path, _)| path.clone()), planned.iter().cloned())?;
+    let planned_outputs: Vec<String> = outputs.iter().zip(&inputs).filter(|(_, input)| counts(input)).map(|((_, out), _)| out.clone()).collect();
+    validate_error_log(&policy, sources, planned_outputs.iter().map(Path::new))?;
+
+    let mut planned = Vec::with_capacity(outputs.len() + unrepresentable.len());
+    let mut ready = outputs.into_iter().map(Ok);
+    for (index, path) in unrepresentable {
+        let preceding = index - planned.len();
+        planned.extend(ready.by_ref().take(preceding));
+        planned.push(Err(path));
+    }
+    planned.extend(ready);
     let was_playing = nested;
     #[cfg(test)]
     let history_observer = s.batch_history_observer;
@@ -1339,15 +1414,15 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
             };
             let mut result = process_batch_outputs_with(
                 BatchRun { raw_ppi, format: &format, save, policy: &policy, input: Some(&input), check_duplicates },
-                outputs,
+                planned,
                 ctx,
                 &run,
             )?;
             // `files` only names the results that were written. The plan says which names the run
             // took for itself, so a caller that writes its own log can protect the entries that
             // failed before their write (#13713 review).
-            if !planned.is_empty() {
-                result["plannedOutputs"] = json!(planned);
+            if !planned_outputs.is_empty() {
+                result["plannedOutputs"] = json!(planned_outputs);
             }
             let notices = notices.into_inner();
             if !notices.is_empty() {
