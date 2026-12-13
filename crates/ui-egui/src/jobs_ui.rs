@@ -216,13 +216,24 @@ pub(crate) fn run_typed(app: &mut PhotocraftApp, id: &str, params: Value) -> pho
     if id == "file.automate.batch" {
         app.session.set_batch_failure_questions(app.background_jobs && !app.programmatic_playback && !app.automation_input && !app.control_invoked);
     }
+    // A synchronous script calls Session::execute for its nested queries, bypassing the shell's
+    // top-level type.info adapter. Carry only this live worker's query target, never its edit target.
+    let query_worker = (id == "file.scripts.browse")
+        .then(|| crate::type_tool::active_edit(app).filter(|edit| edit.mask).map(|edit| photocraft_doc::LayerId(edit.layer)))
+        .flatten();
     // A place is also a job where there are no threads (the web build): the session steps it a
     // slice per frame, and every other command stays synchronous there.
     let place = matches!(id, "file.placeEmbedded" | "file.placeLinked") && place_in_background(app);
     if !app.background_jobs && !place {
-        return app.session.execute(id, params);
+        return match query_worker {
+            Some(worker) => app.session.with_type_info_target(worker, |session| session.execute(id, params)),
+            None => app.session.execute(id, params),
+        };
     }
-    let started = app.session.start(id, params);
+    let started = match query_worker {
+        Some(worker) => app.session.with_type_info_target(worker, |session| session.start(id, params)),
+        None => app.session.start(id, params),
+    };
     // A Batch the engine refused, or ran without a worker, never consumed the opt-in: drop it
     // here so a later Batch from another route cannot park on a question no one answers.
     app.session.set_batch_failure_questions(false);

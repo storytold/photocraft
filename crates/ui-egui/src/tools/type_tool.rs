@@ -206,3 +206,6 @@ pub(crate) fn select_find_match(app: &mut PhotocraftApp, id: LayerId, range: std
 
 #[cfg(test)]
 mod mask_active_layer_tests;
+
+#[cfg(test)]
+mod mask_nested_query_tests;
