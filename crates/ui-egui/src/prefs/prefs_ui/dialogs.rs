@@ -334,6 +334,8 @@ pub(crate) fn preference_pages() -> Vec<PageInfo> {
         .into_iter()
         .map(|page| match page {
             StandardPage::Integrations => PageInfo::new("integrations", "AI Integrations"),
+            // Cursors draws its own rows, so Search needs their words to find it by a setting (#19430).
+            StandardPage::Cursors => page.info().search_words(super::custom_rows::CURSORS_SEARCH_WORDS.iter().copied()),
             _ => page.info(),
         })
         .collect();

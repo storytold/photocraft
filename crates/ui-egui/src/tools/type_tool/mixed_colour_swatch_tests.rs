@@ -133,8 +133,16 @@ fn mixed_colors_in_an_edit_selection_start_the_picker_at_white() {
     let id = create(&mut app, "#00ff00");
     recolour(&mut app, id, 2, 5, "#0000ff");
     select(&mut app, &[id]);
-    app.ui.text_edit =
-        Some(crate::state::TextEdit { layer: id.0, document: None, caret: 4, anchor: 1, session: "mixed-edit".into(), created: false, mask: false });
+    app.ui.text_edit = Some(crate::state::TextEdit {
+        layer: id.0,
+        document: None,
+        caret: 4,
+        anchor: 1,
+        session: "mixed-edit".into(),
+        created: false,
+        mask: false,
+        mask_start_mode: None,
+    });
     let mut h = bar_harness(app);
     click_well(&mut h);
     assert_eq!(opening(&h), "#ffffff", "the selection covers both colours");
@@ -146,8 +154,16 @@ fn one_color_in_an_edit_selection_keeps_the_picker_start() {
     let id = create(&mut app, "#00ff00");
     recolour(&mut app, id, 2, 5, "#0000ff");
     select(&mut app, &[id]);
-    app.ui.text_edit =
-        Some(crate::state::TextEdit { layer: id.0, document: None, caret: 5, anchor: 2, session: "single-edit".into(), created: false, mask: false });
+    app.ui.text_edit = Some(crate::state::TextEdit {
+        layer: id.0,
+        document: None,
+        caret: 5,
+        anchor: 2,
+        session: "single-edit".into(),
+        created: false,
+        mask: false,
+        mask_start_mode: None,
+    });
     let mut h = bar_harness(app);
     click_well(&mut h);
     assert_eq!(opening(&h), "#0000ff", "the selection is one colour, so its picker start stays");
@@ -218,8 +234,16 @@ fn task_bar_harness(app: Box<PhotocraftApp>) -> Harness<'static, Box<PhotocraftA
 /// An open text-edit session on layer `id` with the caret at `caret` and the selection end at `anchor`, as the
 /// editor holds it; the contextual task bar shows while such a session is live.
 fn session(app: &mut PhotocraftApp, id: LayerId, caret: usize, anchor: usize) {
-    app.ui.text_edit =
-        Some(crate::state::TextEdit { layer: id.0, document: None, caret, anchor, session: "mixed-task-bar".into(), created: false, mask: false });
+    app.ui.text_edit = Some(crate::state::TextEdit {
+        layer: id.0,
+        document: None,
+        caret,
+        anchor,
+        session: "mixed-task-bar".into(),
+        created: false,
+        mask: false,
+        mask_start_mode: None,
+    });
     app.ui.panels.context_task_bar = true;
     app.sync_views();
 }

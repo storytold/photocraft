@@ -100,6 +100,7 @@ fn an_open_text_edit_keeps_the_toggle_live() {
             session: "orientation-toggle-test".into(),
             created: false,
             mask: false,
+            mask_start_mode: None,
         });
         let h = bar(app);
         assert!(!greyed(&h), "{tool:?}: the edited layer is a text target");

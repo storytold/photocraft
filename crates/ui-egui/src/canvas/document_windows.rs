@@ -687,7 +687,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let mut clicked = false;
         let mut sampling_press = false;
         let mut sampling_viewport = egui::ViewportId::ROOT;
-        let mut row_height = 0.0;
+        let row_height = 0.0;
         // A palette stays in front of the main window while the app is active, so a click on the toolbar or a panel
         // no longer sends the document behind it (#10893); it drops below a dialog the main window opens, staying
         // shown, as a filter dialog previews its result on the document, and behind other apps' windows while the app

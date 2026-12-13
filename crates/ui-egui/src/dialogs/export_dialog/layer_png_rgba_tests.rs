@@ -10,9 +10,9 @@ use std::sync::Arc;
 use photocraft_codecs::ChannelLayout;
 use serde_json::{Map, Value, json};
 
-use super::{effective_source_profile, estimate, export_document, preview_proxy, settings, source_document, source_scoped_settings, write_export};
+use super::{effective_source_profile, export_document, preview_proxy, settings, source_document, source_scoped_settings, write_export};
 #[cfg(not(target_arch = "wasm32"))]
-use super::{estimate_native, exact_estimate};
+use super::{encode_preview_native, exact_estimate, preview_from_proxy, preview_sync};
 use crate::{PhotocraftApp, Services, menus};
 use craft::host::{Picked, ScriptedFiles};
 
@@ -565,7 +565,7 @@ fn estimate_app() -> (Box<PhotocraftApp>, Rc<RefCell<Vec<crate::services::Export
 /// `confirm_layers` scope the kept alpha on the source document. For a grayscale source under
 /// "Convert to sRGB" the written file is RGB while the label sized an RGBA encode of the converted
 /// copy. Every estimate path must ask for exactly the settings the writer will use: the proxy
-/// `estimate` (its encoder settings observed directly), the native proxy `estimate_native`, and
+/// `preview_sync` (its encoder settings observed directly), the native proxy `preview_from_proxy`, and
 /// the full `exact_estimate`.
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
@@ -588,10 +588,10 @@ fn the_size_estimates_use_the_scoped_settings_for_an_unmeasured_source_mode() {
     // The proxy paths: this small document keeps the proxy at full size, so its estimate is the
     // encode's own byte count.
     let proxy = preview_proxy(&doc, &f, &profile).unwrap();
-    assert_eq!(estimate_native(&doc, &proxy, &f), Some(file.len() as u64));
+    assert_eq!(preview_from_proxy(&doc, &proxy, &f, encode_preview_native).ok().and_then(|p| p.estimate), Some(file.len() as u64));
     // `estimate` goes through the app's exporter: ask it directly what it was handed.
     let (app2, asked) = estimate_app();
-    assert_eq!(estimate(&app2, &doc, &proxy, &f), Some(file.len() as u64));
+    assert_eq!(preview_sync(&app2, &doc, &f, &profile).ok().and_then(|p| p.estimate), Some(file.len() as u64));
     assert_eq!(asked.borrow().as_slice(), &[source_scoped_settings(&doc, &f)], "the estimate encodes with the writer's settings");
     // The exact estimate encodes the full image; its length must be the writer's file size.
     assert_eq!(exact_estimate(&doc, &f, &profile), Some(file.len() as u64));
@@ -613,9 +613,9 @@ fn the_size_estimates_keep_rgba_for_the_measured_layer_case() {
     let file = export_as(&mut app, &written, &f);
     assert_eq!(png(&file).2, ChannelLayout::Rgba, "the writer keeps the alpha channel");
     let proxy = preview_proxy(&doc, &f, &profile).unwrap();
-    assert_eq!(estimate_native(&doc, &proxy, &f), Some(file.len() as u64));
+    assert_eq!(preview_from_proxy(&doc, &proxy, &f, encode_preview_native).ok().and_then(|p| p.estimate), Some(file.len() as u64));
     let (app2, asked) = estimate_app();
-    assert_eq!(estimate(&app2, &doc, &proxy, &f), Some(file.len() as u64));
+    assert_eq!(preview_sync(&app2, &doc, &f, &profile).ok().and_then(|p| p.estimate), Some(file.len() as u64));
     assert_eq!(asked.borrow().as_slice(), &[source_scoped_settings(&doc, &f)], "and asks for it with the writer's settings");
     assert!(asked.borrow()[0].layer_alpha, "the RGB 8-bit source keeps the request");
     assert_eq!(exact_estimate(&doc, &f, &profile), Some(file.len() as u64));

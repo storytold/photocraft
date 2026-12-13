@@ -25,8 +25,8 @@ use craft::behavior::{CancelReason, Cursor, GesturePhase, PointerButton};
 use craft::draw::ui::{CropShown, CropToolPass};
 use craft::keymap::{Key, Mods};
 use craft::ui::canvas::{
-    Autoscroll, CanvasTool, CoveredEdges, HandTool, Momentary, MomentaryCommands, NavigationOptions, NoTool, RotateViewTool, Snap, StandInKey, ToolAccess,
-    ToolAction, ToolClaims, ToolContext, ToolHost, ToolHostResponse, ToolKey, ToolPass, ToolPath, ToolPointer, ToolRegion, ZoomTool, canvas_snap,
+    CanvasTool, CoveredEdges, HandTool, Momentary, MomentaryCommands, NavigationOptions, NoTool, RotateViewTool, Snap, StandInKey, ToolAccess, ToolAction,
+    ToolClaims, ToolContext, ToolHost, ToolHostResponse, ToolKey, ToolPass, ToolPath, ToolPointer, ToolRegion, ZoomTool, canvas_snap,
 };
 use craft::ui::primitives::Draw;
 use craft::ui::runtime::env::Env;

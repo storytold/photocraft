@@ -2,6 +2,7 @@
 //! (`pcraftFullComposite`), and leave it out by default, as the app's Save does.
 
 use photocraft_automation::{Headless, files};
+use photocraft_engine::color_cmds::ColorExt;
 use photocraft_format::zip::ZipReader;
 use serde_json::json;
 
@@ -39,7 +40,7 @@ fn scripted_native_saves_write_the_full_size_composite_when_asked() {
     headless.handle("doc.new", json!({"width": 40, "height": 30, "name": "Full"})).unwrap();
     headless.handle("engine.execute", json!({"command":"image.adjustments.invert", "params":{}})).unwrap();
     let doc = headless.session.active().unwrap().doc.clone();
-    let srgb = headless.session.color.resolve("srgb", None, None).unwrap().to_bytes();
+    let srgb = headless.session.color().resolve("srgb", None, None).unwrap().to_bytes();
     let flattened = photocraft_compose::render(&doc, doc.bounds()).to_rgba8().pixels;
 
     let (bytes, _) = files::save_bytes(&doc, "Full.pcraft", None, &Default::default()).unwrap();
@@ -84,8 +85,8 @@ fn scripted_native_saves_keep_assigned_display_p3_profile_and_samples() {
         })
         .unwrap();
     let native = photocraft_compose::thumbnail(&headless.session.active().unwrap().doc, 1024).pixels;
-    let p3 = headless.session.color.resolve("display-p3", None, None).unwrap().to_bytes();
-    let srgb = headless.session.color.resolve("srgb", None, None).unwrap().to_bytes();
+    let p3 = headless.session.color().resolve("display-p3", None, None).unwrap().to_bytes();
+    let srgb = headless.session.color().resolve("srgb", None, None).unwrap().to_bytes();
     assert_ne!(p3, srgb, "the independent expected profile must distinguish P3 from sRGB");
     headless.handle("engine.execute", json!({"command": "edit.assignProfile", "params": {"profile": "display-p3"}})).unwrap();
     let doc = headless.session.active().unwrap().doc.clone();

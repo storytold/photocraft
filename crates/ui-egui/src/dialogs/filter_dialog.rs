@@ -78,6 +78,24 @@ fn is_pixel_param(key: &str) -> bool {
     )
 }
 
+/// A range field's unit. Unsharp Mask uses tenths of a pixel, including the 0.1 px minimum. A plain "px" label instead
+/// of the pixel unit kind keeps the field at the default precision, so it shows what the preview and Apply use: the
+/// pixel kind would show whole pixels.
+fn range_unit(command: &str, p: Param) -> Param {
+    let ParamKind::Range { max, .. } = p.kind else { return p };
+    if command == "filter.sharpen.unsharpMask" && p.key == "radius" {
+        p.decimals(1).unit_label(Label::from(tl!("px")))
+    } else if is_pixel_param_of(command, &p.key) {
+        p.unit(UnitKind::Pixels)
+    } else if p.key == "angle" {
+        p.unit(UnitKind::Degrees)
+    } else if p.key == "amount" && max <= 500.0 {
+        p.unit(UnitKind::Percent)
+    } else {
+        p
+    }
+}
+
 /// [`is_pixel_param`] for `key` of `command`. Some commands use those names for relative values:
 /// Tree's and Picture Frame's `size` (a fraction of the canvas, an ornament scale) and Lens
 /// Correction's perspective `horizontal` / `vertical` (-100..100), and Lighting Effects' light
@@ -458,21 +476,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             if command == SCALE_EFFECTS && p.key == "scale" {
                 return scale_effects_row(p);
             }
-            // Unsharp Mask uses tenths of a pixel, including the 0.1 px minimum. A plain "px" label instead of
-            // the pixel unit kind keeps the field at the default precision, so it shows what the preview and
-            // Apply use: the pixel kind would show whole pixels.
-            let tenths = command == "filter.sharpen.unsharpMask" && p.key == "radius";
-            if let ParamKind::Range { max, .. } = p.kind {
-                if tenths {
-                    p = p.decimals(1).unit_label(Label::from(tl!("px")));
-                } else if is_pixel_param_of(command, &p.key) {
-                    p = p.unit(UnitKind::Pixels);
-                } else if p.key == "angle" {
-                    p = p.unit(UnitKind::Degrees);
-                } else if p.key == "amount" && max <= 500.0 {
-                    p = p.unit(UnitKind::Percent);
-                }
-            }
+            p = range_unit(command, p);
             if let ParamKind::Choice { options, .. } = &mut p.kind {
                 // The profile menus also list the profiles installed in the system, by description.
                 options.extend(rows::installed_choices(command, &p.key, &installed).into_iter().map(|(path, description)| (path, Label::from(description))));

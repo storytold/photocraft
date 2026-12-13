@@ -12,7 +12,6 @@ use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::Env;
 use craft::ui::text::{NumberField, RangeAlert, TextWords};
 use photocraft_doc::{ColorMode, SampleType};
-use serde_json::json;
 
 use crate::PhotocraftApp;
 use crate::tools::option_cells::{hint, number};

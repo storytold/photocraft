@@ -255,7 +255,11 @@ fn memory_confirmation_dialog_and_cancel_lifecycle() {
 
     assert_eq!(call(&mut app, "ui.dialog.cancel", json!({"dialog": dlg_id}))["ok"], true);
     assert!(no_dialog(&app));
-    assert_eq!(app.home_screen_up(), app.ui.chrome.shows_home(0, app.session.prefs().general.auto_show_home_screen), "declined: back to Home as before");
+    assert_eq!(
+        app.home_screen_up(),
+        app.ui.chrome.shows_home(0, app.session.documents_generation(), app.session.prefs().general.auto_show_home_screen),
+        "declined: back to Home as before"
+    );
     assert!(app.session.take_pending_preflight(preflight_id).is_none(), "pending preflight dropped on cancel");
     assert!(app.held_memory_prompts.is_empty());
     assert!(app.prompt_order.is_empty());

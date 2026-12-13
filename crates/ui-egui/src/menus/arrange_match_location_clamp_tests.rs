@@ -6,6 +6,7 @@ use egui_kittest::Harness;
 use serde_json::json;
 
 use crate::canvas::document_display::{CanvasHost, active_view};
+use crate::state::ViewKey;
 use crate::{PhotocraftApp, Services};
 
 type H = Harness<'static, Box<PhotocraftApp>>;
@@ -110,23 +111,23 @@ fn match_location_clamps_a_hidden_tab_of_a_floating_window() {
     {
         let windows = &mut h.state_mut().ui.document_windows;
         for group in &mut windows.docked {
-            group.documents.retain(|doc| *doc != ids[2]);
-            group.shown = Some(ids[0]);
+            group.documents.retain(|doc| *doc != ViewKey::first(ids[2]));
+            group.shown = Some(ViewKey::first(ids[0]));
         }
-        windows.floating[0].0.documents.push(ids[2]);
-        windows.floating[0].0.shown = Some(ids[1]);
+        windows.floating[0].0.documents.push(ViewKey::first(ids[2]));
+        windows.floating[0].0.shown = Some(ViewKey::first(ids[1]));
     }
     let window = h.state().ui.document_windows.floating[0].0.id;
     menu(&mut h, "window.document.0");
     set_camera(&mut h, 0, [100.0, 100.0], 1.0);
     set_camera(&mut h, 2, [1000.0, 750.0], 1.0);
     h.run_steps(6);
-    let body = ToolHost::shown_space(&h.ctx, CanvasHost { idx: 1, window: Some(window) }.canvas_id()).expect("the floating window draws").view.rect;
+    let body = ToolHost::shown_space(&h.ctx, CanvasHost { idx: 1, window: Some(window), view: 0 }.canvas_id()).expect("the floating window draws").view.rect;
     assert!(body.width() / 2.0 > 100.0 && body.height() / 2.0 > 100.0, "unclamped, the window's body would show pasteboard");
 
     menu(&mut h, MATCH_LOCATION);
     // Pick the hidden tab in its window, as a click on the window's tab strip does.
-    h.state_mut().ui.document_windows.floating[0].0.shown = Some(ids[2]);
+    h.state_mut().ui.document_windows.floating[0].0.shown = Some(ViewKey::first(ids[2]));
     h.state_mut().session.set_active(2);
     h.run_steps(4);
     let shown = active_view(h.state()).unwrap();
@@ -153,7 +154,7 @@ fn match_location_and_all_clamp_a_hidden_tab_to_its_arranged_pane() {
                 let shown = group.shown.expect("a shown tab");
                 let hidden = *group.documents.iter().find(|&&doc| doc != shown).expect("a hidden tab in that pane");
                 let source = windows.docked.iter().find(|other| other.id != group.id).and_then(|other| other.shown).expect("the other pane's document");
-                let index = |id| h.state().session.documents().iter().position(|doc| doc.doc.id == id).unwrap();
+                let index = |key: ViewKey| h.state().session.documents().iter().position(|doc| doc.doc.id == key.doc).unwrap();
                 let (source_idx, shown_idx, hidden_idx) = (index(source), index(shown), index(hidden));
                 menu(&mut h, &format!("window.document.{source_idx}"));
                 set_camera(&mut h, source_idx, requested, 1.0);

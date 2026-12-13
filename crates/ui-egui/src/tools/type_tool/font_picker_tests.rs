@@ -80,7 +80,18 @@ fn hovering_a_font_previews_the_same_face_as_committing_to_the_selection() {
     };
     let original = runs(&app.session.active().unwrap().doc);
     assert_eq!(original[0].style.font_style, "Outline");
-    app.ui.text_edit = crate::type_font_preview::set(&mut app, "Inter".into());
+    app.ui.text_edit = Some(crate::state::TextEdit {
+        layer: layer.0,
+        document: None,
+        caret: 5,
+        anchor: 3,
+        session: "font-preview-test".into(),
+        created: false,
+        mask: false,
+        mask_start_mode: None,
+    });
+
+    crate::type_font_preview::set(&mut app, "Inter".into());
     let (preview, _) = crate::type_font_preview::display_doc(&mut app, 0).expect("preview document");
     let previewed = runs(&preview);
     assert_eq!(previewed.iter().map(|run| run.len).collect::<Vec<_>>(), [3, 2, 1]);

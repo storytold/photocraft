@@ -279,7 +279,7 @@ fn transform_preview_stays_visible_while_panning() {
 }
 
 /// Texture meshes, in paint order, whose triangles and clip both cover the screen point.
-fn pictures_at(h: &Harness<'_, PhotocraftApp>, point: Pos2) -> Vec<TextureId> {
+fn pictures_at(h: &Harness<'_, Box<PhotocraftApp>>, point: Pos2) -> Vec<TextureId> {
     fn triangle_contains([a, b, c]: [Pos2; 3], point: Pos2) -> bool {
         let side = |a: Pos2, b: Pos2, p: Pos2| {
             let (edge, rel) = (b - a, p - a);

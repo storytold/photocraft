@@ -339,6 +339,7 @@ pub(crate) struct TypeSnapshot {
 impl TypeSnapshot {
     /// Read from the app as it stands at this moment: today's live reading, what the plain drag and
     /// the click create with. The start's mask mode comes from the press, so the caller sets it.
+    #[cfg(test)]
     pub(crate) fn live(app: &PhotocraftApp) -> Self {
         Self::at_zoom(app, app.current_zoom())
     }

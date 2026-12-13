@@ -190,7 +190,7 @@ fn a_floating_window_moved_before_its_tab_row_growth_applies_keeps_the_growth() 
         app.run("file.new", json!({"width": 200, "height": 150, "name": "Before"})).unwrap();
         app.sync_views();
         let doc = active(&app);
-        assert!(app.ui.document_windows.float(&doc, window_rect()).is_some(), "the document floats");
+        assert!(app.ui.document_windows.float(&ViewKey::first(doc), window_rect()).is_some(), "the document floats");
         app
     });
     // The host's facts never take a size the app asks for: they keep the height the window opened at, as the OS
@@ -254,7 +254,7 @@ fn a_floating_window_resized_in_width_before_its_tab_row_growth_applies_keeps_th
         app.run("file.new", json!({"width": 200, "height": 150, "name": "Before"})).unwrap();
         app.sync_views();
         let doc = active(&app);
-        assert!(app.ui.document_windows.float(&doc, window_rect()).is_some(), "the document floats");
+        assert!(app.ui.document_windows.float(&ViewKey::first(doc), window_rect()).is_some(), "the document floats");
         app
     });
     // The host's facts never take a size the app asks for, as the OS does for the passes before it applies a new one.
@@ -313,7 +313,7 @@ fn a_floating_window_at_its_smallest_height_keeps_its_canvas_when_a_tab_closes_a
         app.run("file.new", json!({"width": 200, "height": 150, "name": "Before"})).unwrap();
         app.sync_views();
         let doc = active(&app);
-        assert!(app.ui.document_windows.float(&doc, window_rect()).is_some(), "the document floats");
+        assert!(app.ui.document_windows.float(&ViewKey::first(doc), window_rect()).is_some(), "the document floats");
         app
     });
     let steps = |h: &mut Harness<'static, App>, n: usize| {

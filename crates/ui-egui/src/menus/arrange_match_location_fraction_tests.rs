@@ -24,7 +24,7 @@ fn match_all_from_a_floating_viewport_requests_a_main_window_repaint() {
     app.session.set_active(1);
     let floating_doc = app.session.active().unwrap().doc.id;
     invoke(&mut app, "window.arrange.floatInWindow");
-    assert!(app.ui.document_windows.floating.iter().any(|(group, _)| group.documents.contains(&floating_doc)));
+    assert!(app.ui.document_windows.floating.iter().any(|(group, _)| group.documents.contains(&crate::state::ViewKey::first(floating_doc))));
     app.ui.views[0].zoom = 0.25;
     app.ui.views[1].zoom = 0.5;
 
