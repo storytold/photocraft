@@ -432,3 +432,41 @@ fn ui_set_toolbar_columns_sets_the_toolbar_columns_steps() {
         assert_eq!(saved(&app), before, "{bad}");
     }
 }
+
+/// The highest opaque fill at a point, including retained paint chunks from the app shell.
+fn fill_at(shapes: &[egui::epaint::ClippedShape], pos: egui::Pos2) -> Option<egui::Color32> {
+    fn fill(shape: &egui::Shape, pos: egui::Pos2) -> Option<egui::Color32> {
+        match shape {
+            egui::Shape::Rect(rect) if rect.fill.a() == 255 && rect.rect.contains(pos) => Some(rect.fill),
+            egui::Shape::Vec(shapes) => shapes.iter().rev().find_map(|shape| fill(shape, pos)),
+            egui::Shape::PaintChunk(shapes) => fill_at(shapes, pos),
+            _ => None,
+        }
+    }
+    shapes.iter().rev().filter(|shape| shape.clip_rect.contains(pos)).find_map(|shape| fill(&shape.shape, pos))
+}
+
+#[test]
+fn the_app_shell_paints_the_dock_gutter_in_the_dock_colour() {
+    use crate::theme::{AppTheme, Tokens};
+    use egui_kittest::Harness;
+
+    for theme in [AppTheme::pro_light(), AppTheme::studio(), AppTheme::pro_medium()] {
+        let mut h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).with_max_steps(64).build_eframe(move |cc| {
+            PhotocraftApp::setup_context(&cc.egui_ctx, theme.clone());
+            let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+            app.save_theme(&theme).unwrap();
+            app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+            app
+        });
+        h.run_steps(5);
+        let canvas = h.state().last_canvas_rect;
+        let column = probe::dock_columns(&h.ctx)
+            .into_iter()
+            .filter(|rect| rect.left() > canvas.right() && rect.y_range().contains(canvas.center().y))
+            .min_by(|a, b| a.left().total_cmp(&b.left()))
+            .expect("an end dock to the right of the canvas");
+        let at = egui::pos2((canvas.right() + column.left()) / 2.0, canvas.center().y);
+        assert_eq!(fill_at(&h.output().shapes, at), Some(Tokens::get(&h.ctx).dock), "the dock gutter at {at:?} is backed by the shell");
+    }
+}
