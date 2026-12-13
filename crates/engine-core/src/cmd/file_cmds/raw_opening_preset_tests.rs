@@ -6,7 +6,7 @@ use serde_json::json;
 fn open_bytes_applies_the_configured_raw_preset_without_batch_state() {
     let (w, h) = (48, 32);
     let raw = DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 65535)).build();
-    let mut session = Session::new();
+    let mut session = crate::session();
     let open_and_sample = |session: &mut Session| {
         open_bytes_as(session, "studio.dng", &raw, None, None).unwrap();
         let state = session.active().unwrap();
