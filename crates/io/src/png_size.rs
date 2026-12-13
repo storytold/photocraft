@@ -70,5 +70,14 @@ mod tests {
         assert!(matches!(other, IoError::Codec(CodecError::LimitExceeded(_))), "{other}");
         let cancelled = refusal(b"not a png", &limits, IoError::Cancelled);
         assert!(matches!(cancelled, IoError::Cancelled));
+        // A 64 × 64 PNG header, within every limit: a limit error it hits is not about its size,
+        // so it passes through unchanged.
+        let mut small = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        small.extend_from_slice(&64u32.to_be_bytes());
+        small.extend_from_slice(&64u32.to_be_bytes());
+        small.extend_from_slice(&[8, 0, 0, 0, 0]);
+        assert_eq!(codecs::png_probe::declared_dimensions(&small), Some((64, 64)));
+        let within = refusal(&small, &limits, IoError::Codec(CodecError::LimitExceeded("memory".into())));
+        assert!(matches!(&within, IoError::Codec(CodecError::LimitExceeded(m)) if m == "memory"), "{within}");
     }
 }

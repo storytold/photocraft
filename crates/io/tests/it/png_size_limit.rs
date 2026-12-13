@@ -39,7 +39,7 @@ fn message(r: Result<impl Sized, IoError>) -> String {
 
 #[test]
 fn a_png_over_2_30_pixels_names_its_size_and_the_limit() {
-    // The issue's file: 47,000 × 48,000 px, 2.256 gigapixels.
+    // 47,000 × 48,000 px, 2.26 GP, about the size of the file in #23713.
     let png = header_only(47_000, 48_000);
     let expected = "this PNG is 47,000 × 48,000 px (2.26 gigapixels); PhotoCraft opens PNGs up to 1,073,741,824 px (2^30)";
     let e = message(import("big.png", &png));
