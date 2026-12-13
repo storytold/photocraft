@@ -169,9 +169,15 @@ fn refuses_masks(id: &str) -> bool {
 /// edits a targeted layer mask (`"target":"mask"`) needs the layer to have a mask, whatever its
 /// content, plus an RGB or Grayscale document for the Camera Raw Filter; and Liquify and Camera
 /// Raw on an alpha channel or the Quick Mask need that channel, not a pixel layer. None when the
-/// command's own precondition applies. Channel Mixer checks every target but the filter mask
-/// itself, a layer mask included (#14406).
+/// command's own precondition applies. Channel Mixer and Hue/Saturation check every target but the
+/// filter mask itself, a layer mask included (#14406, #14749).
 pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
+    // Hue/Saturation refuses a targeted layer mask (#14749).
+    if id == crate::adjust_cmds::HUE_SATURATION_ID
+        && let Some(r) = crate::adjust_cmds::hue_saturation_enabled_with(s, p)
+    {
+        return Some(r);
+    }
     // Brightness/Contrast refuses a hidden pixel layer, judged on the call's own params so that a
     // channel target or a `"layer"` they name counts, not only the active layer (#14359).
     if id == crate::adjust_cmds::BRIGHTNESS_CONTRAST_ID
