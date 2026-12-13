@@ -891,10 +891,13 @@ fn source_scoped_settings(doc: &Document, f: &Map<String, Value>) -> ExportSetti
     s
 }
 
+/// Longest side of a general Export As preview proxy.
+const PREVIEW_PROXY_SIDE: u32 = 512;
+
 /// The preview and size estimate share a single reduced document. Resizing every layer twice is
 /// especially expensive for layered PSDs, even when the canvas itself is small.
 fn preview_proxy(doc: &Document, f: &Map<String, Value>, source_profile: &Profile) -> Result<Document, String> {
-    export_for_encoding(doc, f, Some(if s_fmt(f) == "ico" { 256 } else { 512 }), source_profile)
+    export_for_encoding(doc, f, Some(if s_fmt(f) == "ico" { 256 } else { PREVIEW_PROXY_SIDE }), source_profile)
 }
 
 fn scaled_estimate(bytes: usize, doc: &Document, proxy: &Document, f: &Map<String, Value>) -> u64 {
@@ -907,13 +910,6 @@ fn scaled_estimate(bytes: usize, doc: &Document, proxy: &Document, f: &Map<Strin
     };
     let small = (proxy.size.width as f64 * proxy.size.height as f64).max(1.0);
     (bytes as f64 * full / small) as u64
-}
-
-/// Estimated size (bytes) from the already prepared proxy encode, scaled by pixel count.
-fn estimate(app: &PhotocraftApp, doc: &Document, proxy: &Document, f: &Map<String, Value>) -> Option<u64> {
-    let export = app.services.export.as_ref()?;
-    let (bytes, _) = export(proxy, &format!("estimate.{}", s_fmt(f)), &source_scoped_settings(doc, f)).ok()?;
-    Some(scaled_estimate(bytes.len(), doc, proxy, f))
 }
 
 struct PreviewPixels {
@@ -931,9 +927,36 @@ fn preview_pixels(proxy: &Document, f: &Map<String, Value>, estimate: Option<u64
     PreviewPixels { estimate, width: img.width as usize, height: img.height as usize, rgba: img.pixels }
 }
 
+/// Reuses the size estimate's encoded proxy so lossy WebP displays the pixels the selected quality actually writes.
+fn preview_from_proxy(
+    doc: &Document,
+    proxy: &Document,
+    fields: &Map<String, Value>,
+    encode: impl FnOnce(&Document, &str, &ExportSettings) -> Result<Vec<u8>, String>,
+) -> Result<PreviewPixels, String> {
+    let options = source_scoped_settings(doc, fields);
+    let encoded = encode(proxy, &format!("estimate.{}", s_fmt(fields)), &options);
+    let estimate = encoded.as_ref().ok().map(|bytes| scaled_estimate(bytes.len(), doc, proxy, fields));
+    if options.webp_quality.is_none() {
+        return Ok(preview_pixels(proxy, fields, estimate));
+    }
+    let max_pixels = u64::from(PREVIEW_PROXY_SIDE).pow(2);
+    let limits = photocraft_codecs::Limits { max_width: PREVIEW_PROXY_SIDE, max_height: PREVIEW_PROXY_SIDE, max_pixels, max_alloc: max_pixels * 8 };
+    let image =
+        photocraft_codecs::decode_with(&encoded?, &photocraft_codecs::DecodeOptions { limits, ..Default::default() }).map_err(|error| error.to_string())?;
+    if image.width() != proxy.size.width || image.height() != proxy.size.height {
+        return Err("export preview size does not match the proxy".into());
+    }
+    let rgba = image.convert(photocraft_codecs::ChannelLayout::Rgba, photocraft_codecs::SampleType::U8);
+    Ok(PreviewPixels { estimate, width: rgba.width() as usize, height: rgba.height() as usize, rgba: rgba.into_data() })
+}
+
 fn preview_sync(app: &PhotocraftApp, doc: &Document, f: &Map<String, Value>, source_profile: &Profile) -> Result<PreviewPixels, String> {
     let proxy = preview_proxy(doc, f, source_profile)?;
-    Ok(preview_pixels(&proxy, f, estimate(app, doc, &proxy, f)))
+    preview_from_proxy(doc, &proxy, f, |proxy, path, settings| {
+        let export = app.services.export.as_ref().ok_or("no exporter installed")?;
+        export(proxy, path, settings).map(|(bytes, _)| bytes)
+    })
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -978,8 +1001,7 @@ fn poll_or_start_preview(
         let prepared = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let source = source_document_from(doc.clone(), &fields).unwrap_or(doc);
             let proxy = preview_proxy(&source, &fields, &source_profile)?;
-            let estimate = estimate_native(&source, &proxy, &fields);
-            Ok::<_, String>(preview_pixels(&proxy, &fields, estimate))
+            preview_from_proxy(&source, &proxy, &fields, encode_preview_native)
         }))
         .unwrap_or_else(|_| Err("preview worker panicked".into()));
         *shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(prepared);
@@ -996,9 +1018,8 @@ fn poll_or_start_preview(
 
 /// The native exporter uses this same IO encoder. Keep the entire estimate off the UI thread.
 #[cfg(not(target_arch = "wasm32"))]
-fn estimate_native(doc: &Document, proxy: &Document, f: &Map<String, Value>) -> Option<u64> {
-    let bytes = photocraft_io::export(proxy, &format!("estimate.{}", s_fmt(f)), &source_scoped_settings(doc, f).io_options()).ok()?.bytes;
-    Some(scaled_estimate(bytes.len(), doc, proxy, f))
+fn encode_preview_native(proxy: &Document, path: &str, settings: &ExportSettings) -> Result<Vec<u8>, String> {
+    photocraft_io::export(proxy, path, &settings.io_options()).map(|encoded| encoded.bytes).map_err(|error| error.to_string())
 }
 
 /// Exports up to this many pixels get an exact size: the full image encoded as Export will

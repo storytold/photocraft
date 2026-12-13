@@ -411,7 +411,7 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
             let params = params.clone();
             app.pick_file_bytes_filtered(&["csv", "txt"], move |app, _name, bytes| {
                 app.refocus(doc)?;
-                let text = data_sets_text(bytes)?;
+                let text = data_sets_text(&bytes, &params)?;
                 // A file that does not fit the document's variables is refused with an alert
                 // that says why, and nothing changes (#13923).
                 if let Some(problem) = photocraft_engine::data_sets_problem(&app.session, &text, &params) {
@@ -874,11 +874,11 @@ fn problem_text(problem: &photocraft_engine::ImportProblem) -> String {
     }
 }
 
-/// The text of a picked Variable Data Sets file. Invalid UTF-8 is refused, as the engine's
-/// path-based import refuses it, so a failed read never replaces the document's data sets with
-/// U+FFFD-substituted values.
-pub(super) fn data_sets_text(bytes: Vec<u8>) -> Result<String, String> {
-    String::from_utf8(bytes).map_err(|e| format!("the data set file is not valid UTF-8: {e}"))
+/// The text of a picked Variable Data Sets file, decoded with the params' `encoding` by the same
+/// function the engine's path-based import uses (#13935), so a file it refuses is refused here
+/// too and a failed read never replaces the document's data sets.
+pub(super) fn data_sets_text(bytes: &[u8], params: &Value) -> Result<String, String> {
+    photocraft_engine::decode_data_sets(bytes, params).map_err(|e| e.to_string())
 }
 
 fn open_path(app: &mut PhotocraftApp, path: &str) -> Result<Value, String> {
