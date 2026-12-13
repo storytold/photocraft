@@ -1699,6 +1699,45 @@ fn drop_shadow_falls_away_from_light() {
 }
 
 #[test]
+fn distant_drop_shadows_paint_shadow_only_tiles_without_distance_padding() {
+    let ink = [0.0, 0.0, 0.0, 1.0];
+    for distance in [300, 500, 600, 1_000, 5_000] {
+        let mut d = doc_white(1_400.max(distance as u32 + 200), 200);
+        let mut sq = solid_layer("source", Rect::new(32, 50, 132, 150), [1.0, 0.0, 0.0, 1.0]);
+        sq.effects.items = vec![Effect::DropShadow(shadow(distance as f32, 180.0))];
+        d.layers.push(sq);
+        assert!(close4(px(&d, 82 + distance, 100), ink), "{distance}px shadow");
+        assert!(close4(px(&d, 82 + distance / 2, 100), [1.0; 4]), "{distance}px gap");
+    }
+
+    let mut d = doc_white(200, 200);
+    let mut sq = solid_layer("off-canvas source", Rect::new(-29_968, 50, -29_868, 150), [1.0, 0.0, 0.0, 1.0]);
+    sq.effects.items = vec![Effect::DropShadow(Shadow { use_global_light: true, ..shadow(30_000.0, 0.0) })];
+    d.global_light.angle = 180.0;
+    d.layers.push(sq);
+    assert!(close4(px(&d, 82, 100), ink));
+    assert!(close4(px(&d, 20, 100), [1.0; 4]));
+
+    let patterns = pattern::PreparedPatterns::new(&[], pattern::PREPARED_PATTERN_BYTES);
+    let cx = Ctx::for_doc(&d, &patterns);
+    let tile = Rect::new(64, 80, 96, 112);
+    let maps = crate::fx_cache::effect_maps_with(&d.layers[1], tile, &cx, &InfallibleBufferAlloc).unwrap();
+    assert!(maps.bytes() > 0 && maps.bytes() < 32 * 1024, "{} bytes for a 32px tile", maps.bytes());
+}
+
+#[test]
+fn group_shadow_includes_a_childs_displaced_shadow() {
+    let mut d = doc_white(800, 120);
+    let mut sq = solid_layer("source", Rect::new(30, 20, 110, 100), [1.0, 0.0, 0.0, 1.0]);
+    sq.effects.items = vec![Effect::DropShadow(shadow(600.0, 180.0))];
+    let mut group = Layer::group("styled group", vec![sq]);
+    group.effects.items = vec![Effect::DropShadow(shadow(20.0, 180.0))];
+    d.layers.push(group);
+    assert!(close4(px(&d, 720, 60), [0.0, 0.0, 0.0, 1.0]), "only the group casts this shadow");
+    assert!(close4(px(&d, 500, 60), [1.0; 4]));
+}
+
+#[test]
 fn group_effects_reach_past_children_effects() {
     // A child's outside stroke reaches further than its group's drop shadow: the group's shadow
     // follows the stroke, not the child's pixels alone (#3274).

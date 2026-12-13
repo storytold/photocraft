@@ -580,8 +580,7 @@ fn costly_to_redraw(doc: &Document, bounds: Option<Rect>) -> bool {
 fn shape_reach(l: &photocraft_doc::Layer, canvas: Rect) -> Option<Rect> {
     let photocraft_doc::LayerContent::Shape(sh) = &l.content else { return None };
     let b = photocraft_vector::CompiledShape::new(sh, photocraft_vector::DEFAULT_TOLERANCE, canvas).bounds()?;
-    let m = if photocraft_compose::effects::has_effects(l) { photocraft_compose::effects::margin(l) } else { 0 };
-    Some(b.inflate(m))
+    Some(photocraft_compose::effects::output_bounds(l, b))
 }
 
 /// `ids` and every layer inside them (groups move their contents), in document order. Only the

@@ -46,9 +46,12 @@ pub(crate) fn layer_composite_bounds_uncropped(solo: &Document) -> Rect {
         .iter()
         .filter(|layer| layer.visible)
         .map(|layer| {
-            let margin = if photocraft_compose::effects::has_effects(layer) { photocraft_compose::effects::margin(layer) } else { 0 };
-            let bounds = photocraft_compose::layer_bounds(layer, canvas);
-            if bounds.is_empty() { bounds } else { bounds.inflate(margin) }
+            let bounds = if photocraft_compose::effects::distant_shadow_in_children(layer) {
+                photocraft_compose::effect_source_bounds(layer, canvas)
+            } else {
+                photocraft_compose::layer_bounds(layer, canvas)
+            };
+            photocraft_compose::effects::output_bounds(layer, bounds)
         })
         .filter(|bounds| !bounds.is_empty())
         .fold(canvas, |a, b| a.union(&b));

@@ -21,7 +21,7 @@ pub fn layer_bounds(layer: &Layer, canvas: Rect) -> Rect {
 /// then the region keeps its size while the layer moves (a Move tool drag), so its maps move with
 /// it instead of being rebuilt every frame (#761). The maps are exact either way.
 pub fn effect_region(layer: &Layer, canvas: Rect) -> Rect {
-    let m = photocraft_compose::effects::margin(layer);
+    let m = photocraft_compose::effects::local_margin(layer);
     let (whole, window) = (photocraft_compose::effect_source_bounds(layer, canvas).inflate(m), canvas.inflate(m));
     let area = |r: Rect| u64::from(r.width()) * u64::from(r.height());
     if area(whole) <= area(window).saturating_add(area(window) / 4) { whole } else { whole.intersect(&window) }

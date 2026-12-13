@@ -14,10 +14,8 @@ fn flag(v: bool) -> f32 {
 
 impl B {
     /// Drop or Inner Shadow stages. Returns the number of maps written.
-    pub(super) fn shadow(&mut self, s: &Shadow, light: &GlobalLight, inner: bool) -> usize {
+    pub(super) fn shadow(&mut self, s: &Shadow, (dx, dy): (f32, f32), inner: bool) -> usize {
         // shadow_map
-        let angle = if s.use_global_light { light.angle } else { s.angle };
-        let (dx, dy) = offset(angle, s.distance);
         // #14933: a Size 1 inner shadow with Choke 0. `blur_kernel(1.0)` is the identity, and the
         // `× shape` step below would then remove the whole shadow, exactly as on the CPU. Both
         // compositors expand the inverted shape by the ¼–½–¼ taps instead

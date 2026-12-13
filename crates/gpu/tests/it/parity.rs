@@ -4339,6 +4339,56 @@ fn anti_aliased_inner_shadow_gated_neighbours_match_the_cpu() {
 /// The #14881 test document: the #14934 canvas and orange rectangle under a black Multiply Drop
 /// Shadow (Global Light 120 / 30, Noise 0, Contour Gaussian) with Size, Spread, Distance and
 /// Anti-aliased as given.
+#[test]
+fn distant_drop_shadow_matches_cpu_and_draws_in_a_separate_gpu_page() {
+    let Some(mut g) = gpu() else { return };
+    let make = |width: u32, source: Rect, distance: f32| {
+        let mut d = Document::with_background("distant drop shadow", Size::new(width, 200), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+        let mut layer = Layer::raster("source", d.pixel_format());
+        layer.surface_mut().unwrap().fill_rect(source, &[1.0, 0.0, 0.0, 1.0]);
+        layer.effects.items = vec![Effect::DropShadow(Shadow {
+            common: FxCommon::new(BlendMode::Normal, 1.0),
+            color: Color::BLACK,
+            angle: 180.0,
+            use_global_light: false,
+            distance,
+            spread: 0.0,
+            size: 0.0,
+            contour: photocraft_doc::Contour::Linear,
+            anti_alias: false,
+            noise: 0.0,
+            knocks_out: true,
+        })];
+        d.layers.push(layer);
+        d
+    };
+
+    let mut d = make(5_200, Rect::new(32, 50, 132, 150), 600.0);
+    for (distance, former) in [(600, None), (1_000, Some(600)), (5_000, Some(1_000))] {
+        let Effect::DropShadow(shadow) = &mut d.layers[1].effects.items[0] else { unreachable!() };
+        shadow.distance = distance as f32;
+        let x = 82 + distance;
+        let dest = Rect::new(x, 100, x + 1, 101);
+        let shadow = diff_rect_full(&mut g, &d, dest, "distant shadow, no source in the requested region").unwrap();
+        assert!(shadow.whole[0][0] < 0.01 && shadow.whole[0][3] > 0.99, "{distance}px shadow: {:?}", shadow.whole);
+        if let Some(former) = former {
+            let old = Rect::new(82 + former, 100, 83 + former, 101);
+            let background = diff_rect_full(&mut g, &d, old, "former shadow footprint must clear").unwrap();
+            assert!(background.whole[0][0] > 0.99, "{distance}px left old shadow coverage");
+        }
+    }
+
+    g.comp.forget_doc(d.id);
+    g.paged.forget_doc(d.id);
+    // A 300px-wide shadow from outside the canvas straddles two 256px effect-map pages.
+    let max = make(380, Rect::new(-29_960, 50, -29_660, 150), 30_000.0);
+    let dest = Rect::new(248, 92, 264, 108);
+    let shadow = diff_rect_full(&mut g, &max, dest, "30000px shadow across effect-map pages").unwrap();
+    assert!(shadow.whole.iter().all(|p| p[0] < 0.01 && p[3] > 0.99));
+    assert!(shadow.whole_stats.fx_pixels > 0 && shadow.paged_stats.fx_pixels > 0);
+    assert!(g.comp.fx_cache_bytes() < 1 << 20 && g.paged.fx_cache_bytes() < 1 << 20, "translation must not pad the GPU maps");
+}
+
 fn drop_shadow_doc(size: f32, spread: f32, distance: f32, anti_aliased: bool) -> Document {
     let mut d = inner_shadow_doc(size, spread, distance, anti_aliased);
     if let Some(px) = d.layers.get_mut(1) {

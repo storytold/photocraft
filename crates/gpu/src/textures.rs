@@ -123,8 +123,9 @@ pub(crate) type Cell = (i32, i32);
 pub(crate) type ResKey = (LayerId, Role, Cell);
 
 /// Effect maps of a layer: over its whole effect region (`None`), or one page cell of a region
-/// larger than the texture limit.
-pub(crate) type FxKey = (LayerId, Option<Cell>);
+/// larger than the texture limit. A displaced shadow keeps its enabled effect index and
+/// translation in the key so neither another shadow nor a change of light can reuse its shape.
+pub(crate) type FxKey = (LayerId, Option<Cell>, Option<(usize, photocraft_compose::effects::DropShadowOffset)>);
 
 pub(crate) struct CachedPattern {
     pub(crate) fingerprint: u64,

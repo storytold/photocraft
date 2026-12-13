@@ -207,8 +207,12 @@ fn fx_cache() -> &'static std::sync::Mutex<FxCache> {
 /// the caller composites the layer over, lies within the render rectangle: a group's effect shape
 /// (or anything else rendering children over a wider area) gets the whole region.
 pub(crate) fn effect_region(layer: &Layer, rect: Rect, cx: &Ctx) -> (Rect, bool) {
-    let m = effects::margin(layer);
-    let region = effect_source_bounds(layer, cx.canvas).inflate(m).intersect(&cx.canvas.inflate(m));
+    let m = effects::local_margin(layer);
+    let region = local_map_region(layer, cx.canvas, m);
+    if effects::distant_shadow_in_children(layer) {
+        let part = region.intersect(&rect.inflate(m.saturating_mul(2)));
+        return (part, part != region);
+    }
     let clip = *cx.fx_clip.lock().unwrap_or_else(|e| e.into_inner());
     match clip {
         Some(c) if c.contains_rect(&rect) && (advanced::shapeless(layer) || cx.fx_over_budget) && effects::maps_are_local(layer) => {
@@ -217,6 +221,34 @@ pub(crate) fn effect_region(layer: &Layer, rect: Rect, cx: &Ctx) -> (Rect, bool)
         }
         _ => (region, false),
     }
+}
+
+fn local_map_region(layer: &Layer, canvas: Rect, margin: i32) -> Rect {
+    effect_source_bounds(layer, canvas).inflate(margin).intersect(&canvas.inflate(margin))
+}
+
+/// Gradient strokes use the group's actual alpha bounds, even when its effect maps are paged
+/// because a child casts a distant shadow. Read that alpha in tiles so the frame spans the whole
+/// group without needing a map that spans the gap.
+pub(crate) fn distant_group_stroke_bounds<A: BufferAlloc>(layer: &Layer, cx: &Ctx, alloc: &A) -> Result<Option<(Rect, Rect)>, A::Error> {
+    use photocraft_doc::{Effect, FxPaint};
+    if !layer.effects.items.iter().any(|e| e.enabled() && matches!(e, Effect::Stroke(s) if matches!(s.paint, FxPaint::Gradient(_)))) {
+        return Ok(None);
+    }
+    let key = cx.layer_keys.identity(layer, cx);
+    if let Some(bounds) = cx.paged_stroke_bounds.lock().unwrap_or_else(|e| e.into_inner()).get(&key).copied() {
+        return Ok(Some(bounds));
+    }
+    let region = local_map_region(layer, cx.canvas, effects::local_margin(layer));
+    let mut shape = Rect::EMPTY;
+    for tile in region.tiles() {
+        let rect = tile.rect().intersect(&region);
+        let samples = effect_shape_with(layer, rect, cx, alloc)?;
+        shape = shape.union(&effects::stroke_shape_bounds(&samples, rect));
+    }
+    let bounds = (shape, region);
+    cx.paged_stroke_bounds.lock().unwrap_or_else(|e| e.into_inner()).insert(key, bounds);
+    Ok(Some(bounds))
 }
 
 /// Whether the effect maps of the visible layers of `layers` (groups included), each over its
@@ -234,8 +266,8 @@ pub(crate) fn fx_region_bytes(layers: &[Layer], canvas: Rect) -> u64 {
         let mut total = 0u64;
         for l in layers.iter().filter(|l| l.visible) {
             if effects::has_effects(l) {
-                let m = effects::margin(l);
-                let region = effect_source_bounds(l, canvas).inflate(m).intersect(&canvas.inflate(m));
+                let m = effects::local_margin(l);
+                let region = local_map_region(l, canvas, m);
                 let maps = effects::map_count(l) as u64;
                 let px = u64::from(region.width()) * u64::from(region.height());
                 total = total.saturating_add(maps.saturating_mul(px).saturating_mul(4));
@@ -258,13 +290,18 @@ const MAX_FX_BUILD_BYTES: u64 = if cfg!(target_pointer_width = "64") { 4 << 30 }
 /// canvas grown likewise; see [`effect_region`]), built once per layer state and shared by every
 /// tile. `rect` is what the caller composites the layer over (see [`effect_region`]).
 pub(crate) fn effect_maps(layer: &Layer, rect: Rect, cx: &Ctx) -> std::sync::Arc<effects::FxMaps> {
-    match effect_maps_with(layer, rect, cx, &InfallibleBufferAlloc) {
+    match local_effect_maps_with(layer, rect, cx, &InfallibleBufferAlloc) {
         Ok(maps) => maps,
         Err(never) => match never {},
     }
 }
 
 pub(crate) fn effect_maps_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &Ctx, alloc: &A) -> Result<std::sync::Arc<effects::FxMaps>, A::Error> {
+    let maps = local_effect_maps_with(layer, rect, cx, alloc)?;
+    effects::FxMaps::with_distant_shadows(maps, layer, rect, cx, alloc)
+}
+
+pub(crate) fn local_effect_maps_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &Ctx, alloc: &A) -> Result<std::sync::Arc<effects::FxMaps>, A::Error> {
     use std::hash::{Hash, Hasher};
     let (mut region, clipped) = effect_region(layer, rect, cx);
     // Non-local effects keep their whole source region, which a few distant pixels stretch over
@@ -274,9 +311,14 @@ pub(crate) fn effect_maps_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &C
         region = Rect::EMPTY;
     }
     static NO_CACHE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *NO_CACHE.get_or_init(|| std::env::var_os("PHOTOCRAFT_FX_NOCACHE").is_some()) {
+    let paged_group = clipped && effects::distant_shadow_in_children(layer);
+    if paged_group || *NO_CACHE.get_or_init(|| std::env::var_os("PHOTOCRAFT_FX_NOCACHE").is_some()) {
         let shape = if region.is_empty() { Vec::new() } else { effect_shape_with(layer, region, cx, alloc)? };
-        return Ok(std::sync::Arc::new(effects::build_maps_prepared(layer, shape, region, &cx.light, &texture_ctx(layer, region, cx), cx.patterns)));
+        let mut maps = effects::build_maps_prepared(layer, shape, region, &cx.light, &texture_ctx(layer, region, cx), cx.patterns);
+        if paged_group && let Some((shape, whole)) = distant_group_stroke_bounds(layer, cx, alloc)? {
+            maps.use_stroke_shape_bounds(shape, whole);
+        }
+        return Ok(std::sync::Arc::new(maps));
     }
     let mut h = std::collections::hash_map::DefaultHasher::new();
     cx.layer_keys.identity(layer, cx).hash(&mut h);

@@ -27,6 +27,7 @@ impl Compositor {
         let (content_src, mask_src) = if is_group { (None, None) } else { fx::shape_sources(layer) };
         let frame = self.frame;
         let (rw, rh) = (region.width(), region.height());
+        let shape = |r: Rect| fx::shape(doc, layer, f.shadow.map_or(r, |(_, offset)| offset.source(r)));
 
         // What changed: everything (new settings / size), the position only, some tiles, or
         // nothing.
@@ -44,7 +45,10 @@ impl Compositor {
             rebuild = false;
             for (old, cur) in e.tiles.iter().zip([content_src, mask_src]) {
                 let d = match (old, cur) {
-                    (Some(o), Some(s)) => fx::damage(o, s),
+                    (Some(o), Some(s)) => {
+                        let d = fx::damage(o, s);
+                        f.shadow.map_or(d, |(_, offset)| offset.destination(d))
+                    }
                     (None, None) => Rect::EMPTY,
                     // A source appeared or vanished (the key changes with it too).
                     _ => region,
@@ -63,7 +67,7 @@ impl Compositor {
             // children's tiles by position, so a moved group always misses it (#8334); the shape
             // check decides whether the kept maps are reused. Programs that sample a pattern by
             // document position are re-run below (`anchored`).
-            let v = fx::shape(doc, layer, region);
+            let v = shape(region);
             match self.fx.get_mut(&key) {
                 Some(e) if v == e.shape_cpu => {
                     e.region = region;
@@ -112,10 +116,10 @@ impl Compositor {
 
         let t_trace = web_time_now();
         let mut staged = 0u64;
-        // Shape over the damage (compose's own alpha).
+        // Shape over the damage, sampled at the source for displaced shadows.
         if !damage.is_empty() {
             stats.fx_shapes += 1;
-            let v = fresh.take().filter(|_| damage == region).unwrap_or_else(|| fx::shape(doc, layer, damage));
+            let v = fresh.take().filter(|_| damage == region).unwrap_or_else(|| shape(damage));
             fx::paste(&mut e.shape_cpu, region, damage, &v);
             e.shape.write_r32(queue, region, damage, &v);
             staged += v.len() as u64 * 4;
@@ -126,8 +130,7 @@ impl Compositor {
         // Filled shapes stroke their outline (the effect shape); others estimate it.
         let stroke_shape = fx::StrokeShape::of(layer);
         let anchor = layer.effects.reference.unwrap_or((f64::from(f.bounds.x0), f64::from(f.bounds.y0)));
-        let progs: Vec<fx::MapProgram> =
-            layer.effects.items.iter().filter(|e| e.enabled()).map(|e| fx::program_with(e, &doc.global_light, stroke_shape, &doc.patterns, anchor)).collect();
+        let progs = fx::layer_programs(f, &doc.global_light, stroke_shape, &doc.patterns, anchor);
         let want = field_reaches(&progs);
         e.fields.retain(|k, _| want.contains_key(k));
         // Each field to recompute: over which rectangle, exact up to which reach.
