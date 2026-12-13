@@ -206,8 +206,8 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                 app.session.active().filter(|st| super::layers_tree::uses_thumbnail_display(&st.doc)).map(|_| app.session.color().monitor().content_hash());
             // The missing-font badges need the scan's result (#18326).
             let fonts = crate::type_tool::families_key();
-            // The panel is shut while Remove strokes wait, a state that runs no command (#12545).
-            let shut = crate::retouch_ui::bar::strokes_wait(app);
+            // Remove strokes and a Type Mask's editing lifetime disable the panel without a command.
+            let shut = crate::retouch_ui::bar::strokes_wait(app) || crate::type_tool::mask_editing(app);
             version(app, (app.canvas_hover_layer, fonts, app.session.active_tracked().map(|st| st.revision().count), requests, crop, monitor, shut))
         }
         "info" => {
