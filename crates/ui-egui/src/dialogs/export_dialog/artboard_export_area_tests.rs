@@ -48,6 +48,10 @@ fn artboard_app_with_picks(width: u32, height: u32) -> (Box<PhotocraftApp>, Sent
             Ok((Vec::new(), Vec::new()))
         })),
         write: Some(Box::new(|_, _| Ok(()))),
+        // main's Scale All path now writes through the exclusive export writer (`write_new`,
+        // #20132), so the mock must provide it too, or the confirm fails with
+        // "no exclusive export writer configured".
+        write_new: Some(Box::new(|_, _| Ok(()))),
         ..Default::default()
     };
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
@@ -150,11 +154,15 @@ fn jpg_options() -> ExportOptions {
 fn deleting_two_of_three_boards_keeps_the_canvas_the_three_grew() {
     let (mut app, _sent) = artboard_app(300, 200);
     let ids = three_boards(app.as_mut());
-    assert_eq!((app.session.active().unwrap().doc.size.width, app.session.active().unwrap().doc.size.height), (350, 200), "grown for the boards");
+    // main changed the canvas-growth rule for `layer.new.artboard` (fit_canvas_for_new_board,
+    // #14565): a board past an edge grows the canvas by the whole old canvas width, so the three
+    // boards on a 300 px canvas grow it to 600 px, not the exact 350 px fit. This guard still
+    // pins that the canvas grows and keeps the grown size after the deletion.
+    assert_eq!((app.session.active().unwrap().doc.size.width, app.session.active().unwrap().doc.size.height), (600, 200), "grown for the boards");
     delete_two(app.as_mut(), &ids);
     let st = app.session.active().unwrap();
     assert_eq!(st.doc.artboards().len(), 1, "the other two boards are gone");
-    assert_eq!((st.doc.size.width, st.doc.size.height), (350, 200), "the canvas keeps the grown size");
+    assert_eq!((st.doc.size.width, st.doc.size.height), (600, 200), "the canvas keeps the grown size");
     assert_eq!(st.doc.artboards()[0].2.rect, photocraft_geom::Rect::new(0, 0, 100, 100), "the board left on it");
 }
 
