@@ -9,9 +9,10 @@
 //! possessive `'s` is ignored, typographic apostrophes count as `'`, and tokens containing digits
 //! are skipped.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 static WORDS_GZ: &[u8] = include_bytes!("../../../assets/dict/en_US-scowl-50.txt.gz");
 
@@ -144,12 +145,42 @@ pub fn misspellings_for_layer(layer: &photocraft_doc::TextLayer, user: &HashSet<
 
 /// A word list with frequency levels.
 pub struct Dictionary {
-    /// Word (as listed) → SCOWL level.
-    words: HashMap<String, u8>,
-    /// Lowercase form → listed forms (for case-insensitive lookups and suggestions).
-    by_lower: HashMap<String, Vec<String>>,
-    /// Lowercase words grouped by char length, for suggestions.
-    by_len: Vec<Vec<(String, Vec<char>, u8)>>,
+    word_count: usize,
+    /// One lowercase key shared with the suggestion buckets.
+    by_lower: HashMap<Arc<str>, WordForms>,
+    by_len: Vec<SuggestionBucket>,
+}
+
+struct WordForm {
+    /// `None` reuses the lowercase key as the literal spelling.
+    literal: Option<Box<str>>,
+    rank: u8,
+}
+
+impl WordForm {
+    fn spelling<'a>(&'a self, lower: &'a str) -> &'a str {
+        self.literal.as_deref().unwrap_or(lower)
+    }
+}
+
+struct WordForms {
+    /// Most keys have one spelling. Allocate the variant list only when needed.
+    first: WordForm,
+    additional: Vec<WordForm>,
+}
+
+impl WordForms {
+    fn iter(&self) -> impl Iterator<Item = &WordForm> {
+        std::iter::once(&self.first).chain(&self.additional)
+    }
+}
+
+#[derive(Default)]
+struct SuggestionBucket {
+    words: Vec<(Arc<str>, u8)>,
+    /// All words here have the same character count. Decode only the lengths requested by a
+    /// suggestion, into one allocation for the whole bucket.
+    chars: OnceLock<Vec<char>>,
 }
 
 /// A misspelled word in a string.
@@ -174,34 +205,15 @@ impl Dictionary {
 
     /// German's `priority<TAB>surface form` format keeps literal `#` and whitespace in forms.
     fn from_ranked_literals(list: &str) -> Dictionary {
-        let mut words = HashMap::new();
-        let mut by_lower: HashMap<String, Vec<String>> = HashMap::new();
-        for line in list.lines() {
-            let Some((priority, word)) = line.split_once('\t') else { continue };
+        Self::from_ranked_words(list.lines().filter_map(|line| {
+            let (priority, word) = line.split_once('\t')?;
             let level = match priority {
                 "10" => 10,
                 "50" => 50,
-                _ => continue,
+                _ => return None,
             };
-            if word.is_empty() || words.contains_key(word) {
-                continue;
-            }
-            words.insert(word.to_string(), level);
-            by_lower.entry(word.to_lowercase()).or_default().push(word.to_string());
-        }
-        let mut by_len: Vec<Vec<(String, Vec<char>, u8)>> = Vec::new();
-        for (lw, forms) in &by_lower {
-            let n = lw.chars().count();
-            if by_len.len() <= n {
-                by_len.resize(n + 1, Vec::new());
-            }
-            let lvl = forms.iter().filter_map(|f| words.get(f)).min().copied().unwrap_or(50);
-            by_len[n].push((lw.clone(), lw.chars().collect(), lvl));
-        }
-        for v in &mut by_len {
-            v.sort();
-        }
-        Dictionary { words, by_lower, by_len }
+            Some((word, level))
+        }))
     }
 
     /// The bundled English dictionary (decoded once).
@@ -216,42 +228,59 @@ impl Dictionary {
 
     /// Builds a dictionary from one word per line; `#NN` lines set the level of the words after.
     pub fn from_list(list: &str) -> Dictionary {
-        let mut words = HashMap::new();
-        let mut by_lower: HashMap<String, Vec<String>> = HashMap::new();
         let mut level = 50u8;
-        for line in list.lines() {
+        Self::from_ranked_words(list.lines().filter_map(|line| {
             let w = line.trim();
             if let Some(l) = w.strip_prefix('#') {
                 level = l.parse().unwrap_or(level);
+                return None;
+            }
+            Some((w, level))
+        }))
+    }
+
+    fn from_ranked_words<'a>(words: impl Iterator<Item = (&'a str, u8)>) -> Dictionary {
+        let mut word_count = 0;
+        let mut by_lower = HashMap::<Arc<str>, WordForms>::new();
+        for (word, rank) in words {
+            if word.is_empty() {
                 continue;
             }
-            if w.is_empty() || words.contains_key(w) {
-                continue;
+            let lower = word.to_lowercase();
+            let literal = (word != lower.as_str()).then(|| word.into());
+            let form = WordForm { literal, rank };
+            match by_lower.entry(Arc::from(lower)) {
+                Entry::Vacant(entry) => {
+                    entry.insert(WordForms { first: form, additional: Vec::new() });
+                }
+                Entry::Occupied(mut entry) => {
+                    let forms = entry.get_mut();
+                    if forms.iter().any(|listed| listed.literal == form.literal) {
+                        continue;
+                    }
+                    forms.additional.push(form);
+                }
             }
-            words.insert(w.to_string(), level);
-            by_lower.entry(w.to_lowercase()).or_default().push(w.to_string());
+            word_count += 1;
         }
-        let mut by_len: Vec<Vec<(String, Vec<char>, u8)>> = Vec::new();
-        for (lw, forms) in &by_lower {
-            let n = lw.chars().count();
-            if by_len.len() <= n {
-                by_len.resize(n + 1, Vec::new());
+        let mut by_len = Vec::<SuggestionBucket>::new();
+        for (lower, forms) in &by_lower {
+            let len = lower.chars().count();
+            if by_len.len() <= len {
+                by_len.resize_with(len + 1, SuggestionBucket::default);
             }
-            let lvl = forms.iter().filter_map(|f| words.get(f)).min().copied().unwrap_or(50);
-            by_len[n].push((lw.clone(), lw.chars().collect(), lvl));
+            let rank = forms.iter().map(|form| form.rank).min().unwrap_or(forms.first.rank);
+            by_len[len].words.push((Arc::clone(lower), rank));
         }
-        for v in &mut by_len {
-            v.sort();
-        }
-        Dictionary { words, by_lower, by_len }
+        Dictionary { word_count, by_lower, by_len }
     }
 
     pub fn len(&self) -> usize {
-        self.words.len()
+        self.word_count
     }
 
     pub fn is_empty(&self) -> bool {
-        self.words.is_empty()
+        self.word_count == 0
     }
 
     /// Whether `word` is spelled correctly (also accepting `user` words, compared without case).
@@ -263,15 +292,18 @@ impl Dictionary {
             return true;
         }
         let lower = w.to_lowercase();
-        if user.contains(&lower) || self.words.contains_key(w) {
+        if user.contains(&lower) {
             return true;
         }
-        let Some(forms) = self.by_lower.get(&lower) else {
+        let Some(forms) = self.by_lower.get(lower.as_str()) else {
             return false;
         };
+        if forms.iter().any(|form| form.spelling(&lower) == w) {
+            return true;
+        }
         let all_caps = w.chars().filter(|c| c.is_alphabetic()).all(char::is_uppercase);
         let first_cap = w.chars().next().is_some_and(char::is_uppercase) && w.chars().skip(1).all(|c| !c.is_uppercase());
-        forms.iter().any(|f| {
+        forms.iter().map(|form| form.spelling(&lower)).any(|f| {
             let f_lower = f.chars().all(|c| !c.is_uppercase());
             // "the" → "The"/"THE"; "Paris" → "PARIS"; "NASA" stays as listed (exact match above).
             all_caps || (f_lower && first_cap) || (first_cap && capitalize(f) == w)
@@ -281,6 +313,9 @@ impl Dictionary {
     /// Up to `max` suggestions for a misspelled word, nearest first (then most common), with the
     /// word's case pattern and possessive ending applied.
     pub fn suggest(&self, word: &str, max: usize) -> Vec<String> {
+        if max == 0 {
+            return Vec::new();
+        }
         let normalized = normalize(word);
         let (w, suffix) = normalized
             .strip_suffix("'s")
@@ -303,16 +338,22 @@ impl Dictionary {
         let mut found: Vec<(usize, bool, u8, &str)> = Vec::new();
         let mut rows = Rows::default();
         for len in n.saturating_sub(max_d)..=(n + max_d) {
-            let Some(bucket) = self.by_len.get(len) else {
+            let Some(bucket) = self.by_len.get(len).filter(|bucket| !bucket.words.is_empty()) else {
                 continue;
             };
-            for (cand, cc, lvl) in bucket {
+            let chars = bucket.chars.get_or_init(|| {
+                let mut chars = Vec::with_capacity(bucket.words.len() * len);
+                chars.extend(bucket.words.iter().flat_map(|(word, _)| word.chars()));
+                chars
+            });
+            for ((cand, rank), cc) in bucket.words.iter().zip(chars.chunks_exact(len)) {
+                let cand = cand.as_ref();
                 // The input's ending is restored below; do not append it to another possessive.
                 if !suffix.is_empty() && cand.ends_with("'s") {
                     continue;
                 }
                 if let Some(d) = distance(&lc, cc, max_d, &mut rows) {
-                    found.push((d, !anagram(cand), *lvl, cand));
+                    found.push((d, !anagram(cand), *rank, cand));
                 }
             }
         }
@@ -322,7 +363,7 @@ impl Dictionary {
         let mut out: Vec<String> = Vec::new();
         for (_, _, _, cand) in found {
             // Common (lowercase) forms before proper nouns: "brwon" → "brown", then "Brown".
-            let mut forms: Vec<&String> = self.by_lower.get(cand).into_iter().flatten().collect();
+            let mut forms: Vec<&str> = self.by_lower.get(cand).into_iter().flat_map(WordForms::iter).map(|form| form.spelling(cand)).collect();
             forms.sort_by_key(|f| f.chars().any(char::is_uppercase));
             for form in forms {
                 let mut s = if all_caps {
@@ -330,7 +371,7 @@ impl Dictionary {
                 } else if first_cap {
                     capitalize(form)
                 } else {
-                    form.clone()
+                    form.to_owned()
                 };
                 s.push_str(suffix);
                 if !out.contains(&s) && s != normalized {
