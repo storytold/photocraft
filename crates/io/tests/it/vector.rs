@@ -216,6 +216,85 @@ fn shape_layer_typed_roundtrip() {
     }
 }
 
+/// `vogk` as the reference application writes it for a rectangle on `rect` (`[x, y, w, h]`, where
+/// it is now) with `radii`, after a move or scale recorded as `trnf` (`[xx, xy, yx, yy, tx, ty]`).
+fn transformed_vogk(rect: [f64; 4], radii: f64, trnf: [f64; 6]) -> Vec<u8> {
+    use craft_psd::descriptor::{Descriptor, Value, VersionedDescriptor};
+    let px = |v: f64| Value::UnitFloat { unit: *b"#Pxl", value: v };
+    let [x, y, w, h] = rect;
+    let bbox = Descriptor::new("unitRect")
+        .with("unitValueQuadVersion", Value::Integer(1))
+        .with("Top ", px(y))
+        .with("Left", px(x))
+        .with("Btom", px(y + h))
+        .with("Rght", px(x + w));
+    let pnt = |p: [f64; 2]| Value::Descriptor(Descriptor::new("Pnt ").with("Hrzn", Value::Double(p[0])).with("Vrtc", Value::Double(p[1])));
+    let corners = [("rectangleCornerA", [x, y]), ("rectangleCornerB", [x + w, y]), ("rectangleCornerC", [x + w, y + h]), ("rectangleCornerD", [x, y + h])]
+        .into_iter()
+        .fold(Descriptor::new("null"), |d, (k, p)| d.with(k, pnt(p)));
+    let rounded = ["topRight", "topLeft", "bottomLeft", "bottomRight"]
+        .into_iter()
+        .fold(Descriptor::new("radii").with("unitValueQuadVersion", Value::Integer(1)), |d, k| d.with(k, px(radii)));
+    let t = ["xx", "xy", "yx", "yy", "tx", "ty"].into_iter().zip(trnf).fold(Descriptor::new("Trnf"), |d, (k, v)| d.with(k, Value::Double(v)));
+    let o = Descriptor::new("null")
+        .with("keyOriginType", Value::Integer(if radii > 0.0 { 2 } else { 1 }))
+        .with("keyOriginResolution", Value::Double(72.0))
+        .with("keyOriginRRectRadii", Value::Descriptor(rounded))
+        .with("keyOriginShapeBBox", Value::Descriptor(bbox))
+        .with("keyOriginBoxCorners", Value::Descriptor(corners))
+        .with("Trnf", Value::Descriptor(t))
+        .with("keyOriginIndex", Value::Integer(0));
+    let d = Descriptor::new("null").with("keyDescriptorList", Value::List(vec![Value::Descriptor(o)]));
+    let mut out = 1u32.to_be_bytes().to_vec();
+    out.extend(VersionedDescriptor::new(d).to_bytes());
+    out
+}
+
+/// The shape a PSD shape layer opens as, from its path (`vsms`) and its origination (`vogk`).
+fn opened(path: &Path, vogk: &[u8]) -> ShapeLayer {
+    let vsms = vector_map::vmsk_bytes(path, 0, 256, 256);
+    let mut sh = ShapeLayer::default();
+    let block = |k: &[u8; 4]| match k {
+        b"vsms" => Some(vsms.clone()),
+        b"vogk" => Some(vogk.to_vec()),
+        _ => None,
+    };
+    vector_map::shape_from_blocks(&mut sh, &block, 256, 256, 72.0);
+    sh
+}
+
+/// #22755: a rectangle moved or scaled after it was drawn opens as a live rectangle on the box
+/// its path fills, so Properties shows its Shape section and corner radii, and saving keeps its
+/// `vogk`. A rotated one stays a plain path.
+#[test]
+fn moved_and_scaled_rectangles_open_live() {
+    let close = |a: f64, b: f64| (a - b).abs() < 1e-3;
+    let on_path = |live: &Option<LiveShape>, path: &Path| {
+        let (l, t, r, b) = path.control_bounds().unwrap();
+        matches!(live, Some(LiveShape::Rect { rect, .. }) if close(rect[0], l) && close(rect[1], t) && close(rect[0] + rect[2], r) && close(rect[1] + rect[3], b))
+    };
+    // Drawn at 10,20 40x30 with 4 px corners, then scaled 2x and moved to 25,34 80x60.
+    let path = photocraft_vector::shapes::rounded_rect(25.0, 34.0, 80.0, 60.0, [8.0; 4]);
+    let vogk = transformed_vogk([25.0, 34.0, 80.0, 60.0], 8.0, [2.0, 0.0, 0.0, 2.0, 5.0, -6.0]);
+    let sh = opened(&path, &vogk);
+    assert!(on_path(&sh.live, &path), "a scaled, moved rounded rectangle is live on its path's box: {:?}", sh.live);
+    assert!(matches!(sh.live, Some(LiveShape::Rect { radii, .. }) if radii.iter().all(|r| close(*r, 8.0))), "{:?}", sh.live);
+    let mut raw = vec![(*b"vogk", vogk.clone())];
+    vector_map::shape_blocks(&sh, &mut raw, 256, 256, 72.0);
+    assert!(raw.iter().any(|(k, d)| k == b"vogk" && *d == vogk), "an unedited origination saves unchanged");
+
+    // Moved only, square corners.
+    let path = photocraft_vector::shapes::rect(8.0, -14.0, 22.0, 22.0);
+    let sh = opened(&path, &transformed_vogk([8.0, -14.0, 22.0, 22.0], 0.0, [1.0, 0.0, 0.0, 1.0, 3.0, -8.0]));
+    assert!(on_path(&sh.live, &path), "a moved rectangle is live on its path's box: {:?}", sh.live);
+
+    // A rotation, or round corners scaled unevenly, has no live rectangle.
+    let rotated = transformed_vogk([8.0, -14.0, 22.0, 22.0], 0.0, [0.0, 1.0, -1.0, 0.0, 60.0, 0.0]);
+    assert_eq!(opened(&path, &rotated).live, None);
+    let uneven = transformed_vogk([8.0, -14.0, 22.0, 22.0], 4.0, [2.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+    assert_eq!(opened(&path, &uneven).live, None);
+}
+
 /// #6180: Appearance fill and stroke alphas survive PSD save/load, and a redraw
 /// (move/crop) uses those values instead of snapping to opaque.
 #[test]
