@@ -254,21 +254,29 @@ fn build_mask_within(layer: &Layer, canvas: Rect, budget: u64) -> Surface {
     // reach of mask around it, so every block gets the values one dense build would (#17060).
     let samples = budget / (std::mem::size_of::<f32>() as u64 * 3);
     let (w, h) = (u64::from(area.width()), u64::from(area.height()));
-    let (step, reach) = if w.saturating_mul(h) <= samples {
-        (w.max(h), 0)
+    let (step_x, step_y, reach) = if w.saturating_mul(h) <= samples {
+        (w, h, 0)
     } else {
         let reach = photocraft_vector::feather::reach(sv).max(photocraft_vector::feather::reach(sp)) as u64;
         // Never below 64 px, so a tiny budget still makes progress; the real budget leaves
-        // blocks of about 690 px even at the 1000 px feather limit.
-        (samples.isqrt().saturating_sub(reach.saturating_mul(2)).max(64), reach)
+        // square blocks of about 690 px even at the 1000 px feather limit.
+        let square = samples.isqrt().saturating_sub(reach.saturating_mul(2)).max(64);
+        // Bands spanning the smaller side need no halo along it, and cost far less than squares.
+        let band = |span: u64| (span.saturating_mul(64 + 2 * reach) <= samples).then(|| (samples / span).saturating_sub(2 * reach).max(64));
+        match if w <= h { band(w) } else { band(h) } {
+            Some(len) if w <= h => (w, len, reach),
+            Some(len) => (len, h, reach),
+            None => (square, square, reach),
+        }
     };
-    let (step, reach) = (i32::try_from(step).unwrap_or(i32::MAX), i32::try_from(reach).unwrap_or(i32::MAX));
+    let (step_x, step_y) = (i32::try_from(step_x).unwrap_or(i32::MAX), i32::try_from(step_y).unwrap_or(i32::MAX));
+    let reach = i32::try_from(reach).unwrap_or(i32::MAX);
     let mut y0 = area.y0;
     while y0 < area.y1 {
-        let y1 = y0.saturating_add(step).min(area.y1);
+        let y1 = y0.saturating_add(step_y).min(area.y1);
         let mut x0 = area.x0;
         while x0 < area.x1 {
-            let x1 = x0.saturating_add(step).min(area.x1);
+            let x1 = x0.saturating_add(step_x).min(area.x1);
             let block = Rect::new(x0, y0, x1, y1);
             let context = Rect::new(x0.saturating_sub(reach), y0.saturating_sub(reach), x1.saturating_add(reach), y1.saturating_add(reach)).intersect(&area);
             let v = mask_values(compiled.as_ref(), pixel, context, sv, sp);
