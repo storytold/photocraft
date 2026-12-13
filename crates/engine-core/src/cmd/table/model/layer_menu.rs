@@ -205,7 +205,7 @@ fn deletion_and_selection() -> Vec<CommandSpec> {
             "Select Layer",
             [],
             None,
-            r##"{"layer":id|str|{"index":uint}|{"ordinal":"Trgt|Frwr|Bckw|Frnt|Back"} | "name":str,"occurrence":index?,"mode":"replace|toggle|range|add|remove"="replace"} | {"layers":[id,…]} (layers: exactly these selected, the last active; typed references use the recorded full layer stack; name occurrence: zero-based document walk order; required for duplicate names; toggle = ⌘-click, range = ⇧-click, remove = deselect it, keeping at least one)"##,
+            r##"{"layer":id|str|{"name":str}|{"background":true}|{"index":uint}|{"ordinal":"Trgt|Frwr|Bckw|Frnt|Back"}?,"name":str?,"occurrence":index?,"mode":"replace|toggle|range|add|remove"="replace","layers":[id,…]?} (choose layer, name, or layers; layers selects exactly those IDs with the last active; typed references use the recorded full layer stack; name occurrence is zero-based document walk order and is required for duplicate names; remove keeps at least one layer selected)"##,
             has_doc,
             crate::layer_multi_cmds::select
         ),
