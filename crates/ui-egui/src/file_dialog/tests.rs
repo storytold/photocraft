@@ -1803,6 +1803,22 @@ fn a_file_dialog_nobody_answers_is_replaced_by_the_next_ask() {
     assert!(!app.file_dialog_open());
 }
 
+/// #20435: a stale portal Save whose answer came but was not yet collected is delivered, not
+/// forgotten, when the next ask replaces it.
+#[test]
+fn a_stale_file_dialog_that_was_answered_keeps_its_answer() {
+    let ctx = egui::Context::default();
+    let (mut app, files, written) = app();
+    menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
+    let pending = app.file_dialog.as_mut().expect("the dialog is pending");
+    pending.closable = true;
+    pending.since = pending.since.checked_sub(STALE_AFTER * 2).expect("an earlier instant");
+    // The user chose a file, and the app asks again before the next poll.
+    answer(&files, chose("/pics/late.pcraft"));
+    let _ = menus::invoke(&mut app, &ctx, "file.save", json!({}));
+    assert!(written.borrow().iter().any(|p| p == "/pics/late.pcraft"), "the chosen file was saved: {:?}", written.borrow());
+}
+
 /// #20435: the file service can close only a portal Save. Any other dialog stays on screen after it
 /// is forgotten and a new one would only queue behind it, so it is never replaced: the next ask is
 /// refused, and the dialog in use keeps its answer.

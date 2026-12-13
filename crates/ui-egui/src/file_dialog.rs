@@ -181,7 +181,14 @@ impl PhotocraftApp {
     #[cfg(not(target_arch = "wasm32"))]
     fn drop_stale_file_dialog(&mut self) -> bool {
         let Some(pending) = self.file_dialog.as_ref().filter(|p| p.closable && p.since.elapsed() >= STALE_AFTER) else { return false };
-        self.framework.files().forget(pending.id);
+        let id = pending.id;
+        // An answer that already came is the user's choice: deliver it rather than forget it. Its action may ask for
+        // another dialog, which then stays.
+        if let Some(picked) = self.take_picked() {
+            let _ = self.finish_file_dialog(picked);
+            return self.file_dialog.is_none();
+        }
+        self.framework.files().forget(id);
         let _ = self.finish_file_dialog(Picked::Cancelled);
         true
     }
