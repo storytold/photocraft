@@ -266,10 +266,21 @@ pub(crate) fn command_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
         push_row(&mut rows, &mut index, def);
     }
     for (letter, first) in crate::tool_shortcuts::group_letters() {
-        let label = format!("Next {}", first.label());
+        // A letter the user gave tools of another group names the tools it cycles now (#14208).
+        let label = match crate::tool_shortcuts::first_with_letter(app, letter).unwrap_or(first) {
+            now if now.key() != letter => format!("Next {} ({letter})", now.label()),
+            now => format!("Next {}", now.label()),
+        };
         let mut def = app_row(&next_in_group_id(letter), &label).with_path(vec!["Tools".into(), label.clone()]);
         def.defaults.extend(binding(&format!("Shift+{}", letter.to_ascii_uppercase())));
         push_row(&mut rows, &mut index, def);
+    }
+    // A letter the user gave several tools steps them with Shift+letter too (#14208). The key is set once every row
+    // is in, as only a Shift+letter no other command holds is the row's default.
+    let shared_letters = crate::tool_shortcuts::shared_letters(app);
+    for &(letter, first) in &shared_letters {
+        let label = format!("Next {} ({letter})", first.label());
+        push_row(&mut rows, &mut index, app_row(&next_in_group_id(letter), &label).with_path(vec!["Tools".into(), label.clone()]));
     }
     // The held erase key is momentary; the hand and zoom keys are the runtime's.
     for &(id, label, key) in photocraft_engine::prefs::TEMPORARY_TOOLS {
@@ -362,7 +373,38 @@ pub(crate) fn command_rows(app: &PhotocraftApp) -> Vec<CommandDef> {
     if let Some(&at) = index.get("layer.smartObjects.revealInFinder") {
         rows[at].label = crate::menus::reveal_label().into();
     }
+    // A shared letter's Shift+letter is its row's default only while no other command has that key in the shortcuts
+    // in effect: Shift+F stays Cycle Screen Mode Backward when the user gives F to tools.
+    if !shared_letters.is_empty() {
+        let bridged = bridged_rows();
+        for (letter, _) in shared_letters {
+            let id = next_in_group_id(letter);
+            let Some(key) = binding(&format!("Shift+{letter}")) else { continue };
+            if !key_held_elsewhere(app, rows.iter().chain(&bridged), &id, &key)
+                && let Some(&at) = index.get(&id)
+            {
+                rows[at].defaults.push(key);
+            }
+        }
+    }
     rows
+}
+
+/// Whether a command other than `own` has `key` in the shortcuts in effect: a key the user gave it (the active
+/// shortcut set's bindings), else one of its defaults among `rows`.
+fn key_held_elsewhere<'a>(app: &PhotocraftApp, rows: impl Iterator<Item = &'a CommandDef>, own: &str, key: &Binding) -> bool {
+    let prefs = app.session.prefs();
+    let is_key = |text: &str| binding(text).as_ref() == Some(key);
+    let assigned = prefs.shortcuts.iter().any(|(id, text)| id != own && is_key(text))
+        || prefs.alternate_shortcuts.iter().any(|(id, list)| id != own && list.iter().any(|text| is_key(text)));
+    assigned
+        || rows.filter(|row| row.command.id != own).any(|row| {
+            let id = row.command.id.as_str();
+            // A changed main key leaves only the default alternates; changed alternates leave only the default main key.
+            let main = usize::from(prefs.shortcuts.contains_key(id));
+            let alternates = !prefs.alternate_shortcuts.contains_key(id);
+            row.defaults.iter().enumerate().any(|(at, default)| default == key && at >= main && (at == 0 || alternates))
+        })
 }
 
 /// The command of the runtime's keymap that menu row `id` runs: the framework command a row of [`RUNTIME_COMMANDS`]
@@ -497,24 +539,42 @@ pub(crate) fn overrides(app: &PhotocraftApp, rows: &[CommandDef]) -> Overrides {
     overrides
 }
 
-/// Whether Use Legacy Channel Shortcuts applies now: it is on and the active document is RGB (#14325).
-pub(crate) fn legacy_channel_keys_on(app: &PhotocraftApp) -> bool {
-    app.session.prefs().use_legacy_channel_shortcuts && app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Rgb)
+/// The layout Use Legacy Channel Shortcuts gives the active document's channel keys now: `None` while it is off, with
+/// no document, or in a mode the reference application wasn't measured in (#14325, #18436). CMYK, Lab and Grayscale
+/// were measured at 8 bits with no layer mask selected; at 16 or 32 bits or with a layer mask selected they keep the
+/// default keys, as before #18436. RGB keeps the legacy keys in every case, as since #14325.
+pub(crate) fn legacy_channel_layout(app: &PhotocraftApp) -> Option<photocraft_engine::prefs::LegacyChannelLayout> {
+    if !app.session.prefs().use_legacy_channel_shortcuts {
+        return None;
+    }
+    let st = app.session.active()?;
+    let mask_selected = app.ui.mask_target && st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|layer| layer.mask.is_some());
+    let measured = st.doc.mode == photocraft_doc::ColorMode::Rgb || (st.doc.depth == photocraft_color::SampleType::U8 && !mask_selected);
+    photocraft_engine::prefs::legacy_channel_layout(st.doc.mode).filter(|_| measured)
 }
 
-/// Use Legacy Channel Shortcuts (#14325): in an RGB document ⌘1…⌘7 target the channels one key lower
-/// ([`photocraft_engine::prefs::LEGACY_CHANNEL_SHORTCUTS`]). They take the default ⌘-digit keys of 100%, the composite
-/// and the channel slots, never a key the user gave a command or an action holds; ⌥⌘0 still zooms to 100%. Only the
-/// keymap changes: the menus ([`crate::menus::items`]) and Edit › Keyboard Shortcuts show the commands' own keys, as
-/// the reference application does.
+/// Whether Use Legacy Channel Shortcuts applies now ([`legacy_channel_layout`]).
+pub(crate) fn legacy_channel_keys_on(app: &PhotocraftApp) -> bool {
+    legacy_channel_layout(app).is_some()
+}
+
+/// Use Legacy Channel Shortcuts (#14325, #18436): ⌘` and ⌘1…⌘9 target the channels of an RGB, CMYK, Lab or Grayscale
+/// document and ⌥ with them loads them ([`photocraft_engine::prefs::legacy_channel_shortcuts`]). They take the default
+/// ⌘-digit and ⌥⌘-digit keys of 100%, the composite, Load Luminosity and the channel slots, never a key the user gave a
+/// command or an action holds; ⌥⌘0 still zooms to 100%. Only the keymap changes: the menus ([`crate::menus::items`])
+/// and Edit › Keyboard Shortcuts show the commands' own keys, as the reference application does.
 fn legacy_channel_keys(app: &PhotocraftApp, rows: &[CommandDef], taken: &[Chord], overrides: &mut Overrides) {
-    use photocraft_engine::prefs::{LEGACY_CHANNEL_SHORTCUTS, replaced_by_legacy_channel_keys};
-    if !legacy_channel_keys_on(app) {
-        return;
-    }
+    use photocraft_engine::prefs::{legacy_channel_shortcuts, replaced_by_legacy_channel_keys};
+    let Some(layout) = legacy_channel_layout(app) else { return };
+    let table = legacy_channel_shortcuts(layout);
     let prefs = app.session.prefs();
     let chord = |key: &str| Chord::parse(key).ok();
-    let digits: Vec<Chord> = (1..=9).filter_map(|n| chord(&format!("Cmd+{n}"))).collect();
+    // The keys the table owns: every ⌘-digit and ⌥⌘-digit key, and ⌘` / ⌥⌘`.
+    let digits: Vec<Chord> = ["`", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+        .iter()
+        .flat_map(|key| [format!("Cmd+{key}"), format!("Cmd+Alt+{key}")])
+        .filter_map(|key| chord(&key))
+        .collect();
     // A key the user gave the command (main or further) is theirs, not a default the table replaces.
     let explicit = |id: &str, key: &str| {
         let key = chord(key);
@@ -530,17 +590,29 @@ fn legacy_channel_keys(app: &PhotocraftApp, rows: &[CommandDef], taken: &[Chord]
         keys.retain(|key| !held_by_action(taken, key) && (explicit(id, key) || !chord(key).is_some_and(|c| digits.contains(&c))));
         // A command the user left without a key stays without one.
         let cleared = prefs.shortcuts.get(id).is_some_and(String::is_empty);
-        if let Some((key, _)) = LEGACY_CHANNEL_SHORTCUTS.iter().find(|(_, command)| *command == id)
-            && !cleared
-            && !held_by_action(taken, key)
-            && !chord(key).is_some_and(|c| user.contains(&c))
-        {
-            keys.push((*key).to_string());
+        for (key, _) in table.iter().filter(|(_, command)| *command == id) {
+            if !cleared && !held_by_action(taken, key) && !chord(key).is_some_and(|c| user.contains(&c)) && !keys.contains(key) {
+                keys.push(key.clone());
+            }
         }
         match runtime_by_id().get(id) {
             Some(bridged) => overrides.insert(bridged.command().key(), keys),
             None => overrides.insert(id, keys),
         };
+    }
+}
+
+/// The commands a legacy ⌥⌘ channel key runs: they warn when the channel they loaded leaves no pixel more than half
+/// selected (#18436).
+pub(crate) fn loads_channel_by_key(id: &str) -> bool {
+    id == "select.loadLuminosity" || id.starts_with("channel.load.slot")
+}
+
+/// After a channel load by key ([`loads_channel_by_key`]) whose `result` reports no pixel more than half selected:
+/// the reference application's warning, after the step was recorded (#18436).
+pub(crate) fn warn_weak_channel_load(app: &mut PhotocraftApp, id: &str, result: &serde_json::Value) {
+    if loads_channel_by_key(id) && result.get("noPixelsAbove50Percent").and_then(serde_json::Value::as_bool) == Some(true) {
+        crate::dialogs::alerts::alert(app, tl!("No pixels are more than 50% selected. The selection edges will not be visible."));
     }
 }
 
@@ -783,13 +855,17 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
         let keyed_tool = || (f.source == FireSource::Key).then(|| crate::panels::tool_commands::ToolCommand::from_ref(&f.command)).flatten();
         if let Some(tool) = crate::tool_shortcuts::tool(id).or_else(|| keyed_tool().map(crate::panels::tool_commands::tool_of)) {
             match f.phase {
-                // A key the user gave this tool selects exactly it (#4086); its letter belongs to the group.
-                FirePhase::Press if !crate::tool_shortcuts::uses_default(app, tool) => crate::tool_memory::select(app, tool),
-                FirePhase::Press => {
-                    let step = tool_step(app, f);
-                    pick_tool(app, tool.key(), step, true, f.time);
-                }
-                FirePhase::Release => crate::spring_tools::released(app, tool.key(), f.time),
+                // A key the user gave this tool alone selects exactly it (#4086); a letter tools share picks
+                // within them (#14208).
+                FirePhase::Press => match crate::tool_shortcuts::letter(app, tool) {
+                    Some(letter) => {
+                        let step = tool_step(app, f);
+                        pick_tool(app, letter, step, true, f.time);
+                        crate::spring_tools::held_by(app, id, letter);
+                    }
+                    None => crate::tool_memory::select(app, tool),
+                },
+                FirePhase::Release => crate::spring_tools::command_released(app, id, crate::tool_shortcuts::letter(app, tool).unwrap_or(tool.key()), f.time),
                 FirePhase::Repeat => {}
             }
             continue;
@@ -906,11 +982,11 @@ fn held_by_perspective_crop(app: &PhotocraftApp, f: &Fired) -> bool {
     crate::tool_shortcuts::tool(id).or(keyed).is_some_and(|tool| crate::tool_shortcuts::uses_default(app, tool))
 }
 
-/// Selects the tool the key `letter` picks. The group is the tools of that letter the user has not remapped, in the
+/// Selects the tool the key `letter` picks. The group is the tools [`crate::tool_shortcuts::letter`] gives that letter, in the
 /// toolbar layout's order across slots (Edit › Toolbar); the rail's last-used memory is `app.ui.group_tools`, with the group's index among the letters as
 /// the slot. `plain` is a letter press with no Shift step: only those spring (#2672). `at` is the press's input time.
 fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool, at: f64) {
-    let mut group: Vec<Tool> = Tool::ALL.iter().copied().filter(|t| t.key() == letter && crate::tool_shortcuts::uses_default(app, *t)).collect();
+    let mut group: Vec<Tool> = Tool::ALL.iter().copied().filter(|t| crate::tool_shortcuts::letter(app, *t) == Some(letter)).collect();
     let order = crate::panels::toolbar::layout_order(&app.session.prefs().toolbar);
     group.sort_by_key(|t| order.iter().position(|x| x == t).unwrap_or(usize::MAX));
     let tools: Vec<RailTool<Tool>> = group.iter().map(|t| RailTool::new(*t, crate::panels::tool_commands::command_of(*t))).collect();

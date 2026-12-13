@@ -135,3 +135,15 @@ fn a_right_click_selects_and_lists_edit_toolbar_then_every_extra_tool() {
     assert!(customize_open(&h), "Edit Toolbar… opens Customize Toolbar");
     assert_eq!(h.state().ui.tool, Tool::Count, "and selects nothing");
 }
+
+#[test]
+fn escape_closes_the_flyout() {
+    let mut h = harness(&["Frame", "Count"]);
+    let (at, _) = button(&h, EDIT);
+    press(&mut h, at, PointerButton::Secondary);
+    assert!(!rows(&h).is_empty(), "the right click opens the flyout");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert!(rows(&h).is_empty(), "Escape closes it");
+    assert!(!customize_open(&h), "and opens nothing");
+}
