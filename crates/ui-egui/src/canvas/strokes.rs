@@ -271,12 +271,14 @@ impl EngineStroke {
     }
 
     /// The brush engine's strokes can change while the pointer is held still (see
-    /// `LiveStroke::wants_time`); the retouch strokes don't.
+    /// `LiveStroke::wants_time`); of the retouch strokes only the History Brush's Airbrush does, and
+    /// a Dodge stroke with the brush's Airbrush build-up on keeps laying dabs while the pointer is held (#12682).
     pub(super) fn wants_time(&self) -> bool {
         match self {
             EngineStroke::Brush(l) => l.wants_time(),
             EngineStroke::Mixer(l) => l.wants_time(),
-            EngineStroke::Retouch(_) | EngineStroke::Dab(_) => false,
+            EngineStroke::Retouch(l) => l.wants_time(),
+            EngineStroke::Dab(l) => l.wants_time(),
         }
     }
 
@@ -294,6 +296,14 @@ impl EngineStroke {
             Self::Retouch(s) => s.bounds(),
             Self::Dab(s) => s.bounds(),
             Self::Mixer(s) => s.bounds(),
+        }
+    }
+    /// Include live gradient relayout in the first update; other live tools use their bounds.
+    fn initial_damage(&self) -> DRect {
+        match self {
+            Self::Brush(stroke) => stroke.initial_damage(),
+            Self::Retouch(stroke) => stroke.initial_damage(),
+            _ => self.bounds(),
         }
     }
     pub(super) fn push(&mut self, pts: &[photocraft_engine::paint::StrokePoint]) -> photocraft_engine::Result<DRect> {
@@ -452,11 +462,12 @@ pub(super) fn stroke_params(app: &PhotocraftApp, d: &PaintStroke, points: &[Vec<
 }
 
 /// A ⇧-click line isn't smoothed, so it ends at the click whatever Catch-up on Stroke End is set
-/// to (#11887). Applied to the params of every painting tool's live preview and commit alike, so
-/// a retouching stroke's commit still takes the pixels its preview drew.
+/// to (#11887), and its joints stay sharp: Smoothing at 0 % would still round them (#2138).
+/// Applied to the params of every painting tool's live preview and commit alike, so a retouching
+/// stroke's commit still takes the pixels its preview drew.
 pub(crate) fn unsmoothed_line(p: &mut serde_json::Value, line: bool) {
     if line && let Some(o) = p.as_object_mut() {
-        o.insert("smoothing".into(), json!(0.0));
+        o.insert("smoothing".into(), json!(false));
     }
 }
 
@@ -516,7 +527,7 @@ pub(super) fn begin_live_stroke(app: &PhotocraftApp, d: &PaintStroke) -> Option<
     } else if let Some((cmd, mut p)) = crate::retouch_ui::dab_params(app, d.tool) {
         // The params `retouch_ui::finish_stroke` commits; Sample All Layers isn't previewed.
         crate::retouch_ui::alt_finger_painting(d.tool, d.modifiers.alt, &mut p);
-        p["points"] = json!(d.points);
+        p["points"] = crate::retouch_ui::dab_points(app, d.tool, &d.points);
         p["target"] = paint_target(app);
         unsmoothed_line(&mut p, d.line);
         EngineStroke::Dab(Box::new(photocraft_engine::retouch_cmds::LiveDab::begin(&app.session, cmd, &p).ok()?))
@@ -552,7 +563,7 @@ pub(super) fn begin_live_stroke(app: &PhotocraftApp, d: &PaintStroke) -> Option<
         EngineStroke::Brush(Box::new(photocraft_engine::brush_cmds::LiveStroke::begin_with(&app.session, stroke_command(app, d.tool), &p).ok()?))
     };
     let n = STROKES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) & 0xff_ffff;
-    let damage = vec![stroke.bounds()];
+    let damage = vec![stroke.initial_damage()];
     Some(LiveStroke {
         seed: stroke.seed(),
         auto_erase_background: stroke.auto_erase_background(),
@@ -661,7 +672,23 @@ pub(super) fn offer_live_retouch(app: &mut PhotocraftApp, d: &PaintStroke) {
     if steps.iter().any(Result::is_err) {
         return;
     }
-    let rest: Vec<_> = d.points.get(fed..).unwrap_or_default().iter().map(|q| photocraft_engine::paint::StrokePoint::new(q[0], q[1], q[2] as f32)).collect();
+    // The same times `feed_live_stroke` gave the points before them, so the points the live stroke
+    // rendered are the points the committing command parses from its params - the one point the
+    // release frame adds would otherwise be missing a time, and the command would render the stroke
+    // itself instead of taking these pixels.
+    let t0 = app.stylus.point_ms(0);
+    let rest: Vec<_> = d
+        .points
+        .get(fed..)
+        .unwrap_or_default()
+        .iter()
+        .enumerate()
+        .map(|(k, q)| {
+            let mut sp = photocraft_engine::paint::StrokePoint::new(q[0], q[1], q[2] as f32);
+            sp.time = app.stylus.point_ms(fed + k) - t0;
+            sp
+        })
+        .collect();
     // A refused offer (the brush changed mid-stroke, say) leaves the commit to render the stroke.
     match stroke {
         EngineStroke::Retouch(live) if !dab => offer_retouch(app, live, &rest),
@@ -709,6 +736,41 @@ pub(super) fn stroke_wants_time(app: &PhotocraftApp) -> bool {
     app.live_stroke.as_ref().is_some_and(LiveStroke::wants_time)
 }
 
+/// The document, History and swatches that still allow the preceding Pencil endpoint.
+#[derive(PartialEq)]
+pub(crate) struct PencilAutoEraseEndpoint {
+    doc: photocraft_doc::DocId,
+    history: u64,
+    colors: [[f32; 4]; 2],
+    inks: [Option<[f32; 4]>; 2],
+}
+
+impl PencilAutoEraseEndpoint {
+    fn current(app: &PhotocraftApp) -> Option<Self> {
+        let st = app.session.active()?;
+        let tools = &app.session.tools;
+        Some(Self {
+            doc: st.doc.id,
+            history: st.history.generation(),
+            colors: [tools.foreground, tools.background],
+            inks: [tools.picked_role_cmyk(0), tools.picked_role_cmyk(1)],
+        })
+    }
+}
+
+/// The endpoint both the actual Shift gesture and its cursor preview may use.
+pub(crate) fn previous_stroke_end(app: &PhotocraftApp, tool: Tool) -> Option<[f64; 3]> {
+    let active = app.session.active()?.doc.id;
+    let (doc, point) = app.last_stroke_end?;
+    if doc != active {
+        return None;
+    }
+    if tool == Tool::Pencil && app.ui.tool_options.pencil_auto_erase && PencilAutoEraseEndpoint::current(app) != app.last_pencil_auto_erase {
+        return None;
+    }
+    Some(point)
+}
+
 /// Ends a painting gesture at its release: the painting part of the old gesture finish. A click
 /// with no drag leaves the one press point (already snapped at the press), so it commits that
 /// one dab and moves nothing.
@@ -724,10 +786,13 @@ pub(crate) fn finish(app: &mut PhotocraftApp, stroke: PaintStroke) {
     let (sx, sy) = snap_aliased_tip(app, d.tool, end[0], end[1]);
     end[0] = sx;
     end[1] = sy;
+    let auto_erase_start = if d.tool == Tool::Pencil && app.ui.tool_options.pencil_auto_erase { PencilAutoEraseEndpoint::current(app) } else { None };
+    let connects = crate::stroke_constraint::connects(d.tool);
+    if connects {
+        app.last_pencil_auto_erase = None;
+    }
     // Where the next ⇧-click line starts.
-    if crate::stroke_constraint::connects(d.tool)
-        && let Some(st) = app.session.active()
-    {
+    if connects && let Some(st) = app.session.active() {
         app.last_stroke_end = Some((st.doc.id, end));
         app.pencil_auto_erase_chain = None;
     }
@@ -765,6 +830,9 @@ pub(crate) fn finish(app: &mut PhotocraftApp, stroke: PaintStroke) {
             chain.background = Some(background);
             app.pencil_auto_erase_chain = Some(chain);
         }
+    }
+    if let Some(before) = auto_erase_start {
+        app.last_pencil_auto_erase = PencilAutoEraseEndpoint::current(app).filter(|after| before.doc == after.doc && before.history != after.history);
     }
 }
 
@@ -880,8 +948,12 @@ pub(super) fn snap_aliased_tip(app: &PhotocraftApp, tool: Tool, x: f64, y: f64) 
 /// "mask" when the Layers panel targets (or the canvas shows) the active layer's mask, or the layer
 /// is an adjustment layer with one (it has no pixels: #4298), else "pixels".
 pub fn paint_target(app: &PhotocraftApp) -> serde_json::Value {
+    app.session.active().map_or_else(|| json!("pixels"), |st| paint_target_for_document(app, st))
+}
+
+/// The same target policy for a live document that is not necessarily the active tab.
+pub(crate) fn paint_target_for_document(app: &PhotocraftApp, st: &photocraft_engine::DocState) -> serde_json::Value {
     use photocraft_engine::channel_cmds::ChannelTarget;
-    let Some(st) = app.session.active() else { return json!("pixels") };
     // A targeted alpha channel (Channels panel) or Quick Mask mode wins over the layer.
     match st.channel_view.target {
         ChannelTarget::Alpha(i) if i < st.doc.channels.len() => return json!({ "channel": i }),
@@ -895,14 +967,14 @@ pub fn paint_target(app: &PhotocraftApp) -> serde_json::Value {
             // switches, so an adjustment layer's mask and a layer that needs rasterizing first
             // keep the layer's own target below.
             let raster = st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Raster(_)));
-            if raster && let Some(colors) = photocraft_engine::color_channels::selected(&app.session) {
+            if raster && let Some(colors) = st.channel_view.color_selection(photocraft_engine::channel_cmds::color_count(&st.doc)) {
                 return colors.params();
             }
         }
         _ => {}
     }
     // A smart object's targeted (or shown) filter mask takes the paint (FILE-215-3).
-    if app.filter_mask_targeted() {
+    if app.filter_mask_targeted_for_document(st) {
         return json!("filterMask");
     }
     let has_mask = st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| l.mask.is_some());
@@ -936,3 +1008,6 @@ mod eraser_shift_click_mode_change_tests;
 #[cfg(test)]
 #[path = "eraser_block_anchor_tests.rs"]
 mod eraser_block_anchor_tests;
+
+#[cfg(test)]
+mod live_gradient_tests;
