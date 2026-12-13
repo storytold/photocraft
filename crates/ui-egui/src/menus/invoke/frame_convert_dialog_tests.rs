@@ -215,6 +215,40 @@ fn frame_from_layers_menu_and_named_row_requests_open_before_a_single_confirmed_
 }
 
 #[test]
+fn frame_from_layers_checks_the_target_before_opening_the_dialog() {
+    const FROM_LAYERS: &str = "layer.new.frameFromLayers";
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = app.ctx().clone();
+    PhotocraftApp::setup_context(&ctx, Default::default());
+    app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    app.run("layer.new.layer", json!({"name": "Pixel layer"})).unwrap();
+    let pixels = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.new.group", json!({"name": "Group"})).unwrap();
+    let group = app.session.active().unwrap().active_layer.unwrap();
+    let frame = app.run("layer.new.frame", json!({"x": 4, "y": 4, "width": 20, "height": 20})).unwrap()["layer"].as_u64().unwrap();
+    let before = history(&app);
+
+    app.session.set_active_layer(Some(pixels));
+    for (target, expected) in [(group.0, "a group can't be framed"), (frame, "the layer is already a frame")] {
+        let err = crate::menus::invoke(&mut app, &ctx, FROM_LAYERS, json!({"layer": target})).unwrap_err();
+        assert!(err.contains(expected), "{err}");
+        assert!(app.framework.dialogs.is_empty());
+        assert_eq!(app.session.active().unwrap().selected_layers(), &[pixels]);
+        assert_eq!(history(&app), before);
+    }
+
+    app.session.set_active_layer(Some(group));
+    let err = crate::menus::invoke(&mut app, &ctx, FROM_LAYERS, json!({})).unwrap_err();
+    assert!(err.contains("a group can't be framed"), "{err}");
+    assert!(app.framework.dialogs.is_empty());
+
+    let reply = crate::menus::invoke(&mut app, &ctx, FROM_LAYERS, json!({"layer": pixels.0})).unwrap();
+    assert_eq!(reply["dialog"], top(&app).value().to_string());
+    assert_eq!(app.session.active().unwrap().selected_layers(), &[group]);
+    assert_eq!(history(&app), before);
+}
+
+#[test]
 fn frame_dialog_refuses_another_document_and_accepts_the_original_again() {
     for command in [COMMAND, "layer.new.frameFromLayers"] {
         for pointer in [false, true] {
