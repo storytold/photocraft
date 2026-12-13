@@ -260,3 +260,19 @@ fn the_reply_gives_only_the_letters_the_call_set() {
     assert_eq!(letters.get("Hand"), Some(&json!("K")), "and the given one");
     assert!(!letters.contains_key("Zoom"), "a tool the call set no letter for is left out: {letters:?}");
 }
+
+#[test]
+fn the_dialogs_preset_previews_add_no_step_to_the_action_being_recorded() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let bytes = save(&mut s);
+    s.execute("actions.record", json!({"name": "Toolbar"})).unwrap();
+    s.execute("edit.toolbar", json!({"loadPreset": {"data": b64_encode(&bytes)}, "apply": false})).unwrap();
+    s.execute("edit.toolbar", json!({"savePreset": true, "apply": false})).unwrap();
+    s.execute("edit.toolbar", json!({"showColors": false})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    let steps = s.execute("actions.get", json!({"action": "Toolbar"})).unwrap()["steps"].clone();
+    let steps = steps.as_array().unwrap();
+    assert_eq!(steps.len(), 1, "only the call that keeps the layout is recorded");
+    assert_ne!(steps[0][1]["apply"], json!(false));
+}
