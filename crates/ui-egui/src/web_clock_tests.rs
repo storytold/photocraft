@@ -23,6 +23,59 @@ fn std_time_imports(code: &str) -> Vec<String> {
         .collect()
 }
 
+/// `line` without the contents of its string and char literals, so a literal brace is not counted as structure.
+fn without_literals(line: &str) -> String {
+    let mut out = String::new();
+    let (mut in_string, mut escaped) = (false, false);
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if in_string {
+            match (escaped, c) {
+                (true, _) => escaped = false,
+                (false, '\') => escaped = true,
+                (false, '"') => {
+                    in_string = false;
+                    out.push('"');
+                }
+                _ => {}
+            }
+        } else if c == '"' {
+            in_string = true;
+            out.push('"');
+        } else if c == ''' {
+            // A char literal such as `'{'` or `'''`; a lifetime has no closing quote two or three chars on.
+            let rest: String = chars.clone().take(3).collect();
+            let len = if rest.starts_with('\') { rest.chars().skip(2).position(|c| c == ''').map_or(0, |i| i + 3) } else if rest.chars().nth(1) == Some(''') { 2 } else { 0 };
+            chars.by_ref().take(len).for_each(drop);
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The local names under which `declarations` import `std::time::<clock>`: the clock's own name unless every import of
+/// it is renamed (`use std::time::Instant as Clock;`), plus each rename.
+fn local_names(declarations: &[String], clock: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut plain = false;
+    for declaration in declarations {
+        for (at, _) in declaration.match_indices(clock) {
+            let after = &declaration[at + clock.len()..];
+            if let Some(rest) = after.strip_prefix("as") {
+                let alias: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+                names.push(alias);
+            } else if !declaration[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_') && !after.starts_with(|c: char| c.is_alphanumeric() || c == '_') {
+                plain = true;
+            }
+        }
+    }
+    if plain {
+        names.push(clock.to_string());
+    }
+    names
+}
+
 /// The lines that read a `std` clock in code the web build can run, as `line: text`.
 fn std_clock_reads(text: &str) -> Vec<String> {
     let mut kept = Vec::new();
@@ -40,8 +93,9 @@ fn std_clock_reads(text: &str) -> Vec<String> {
             skipping = Some((depth, false));
             pending = false;
         }
-        let opens = code.matches('{').count() as i32;
-        let closes = code.matches('}').count() as i32;
+        let structure = without_literals(code);
+        let opens = structure.matches('{').count() as i32;
+        let closes = structure.matches('}').count() as i32;
         if let Some((at, opened)) = skipping.as_mut() {
             depth += opens - closes;
             *opened |= opens > 0;
@@ -55,14 +109,12 @@ fn std_clock_reads(text: &str) -> Vec<String> {
     }
     let code = kept.iter().map(|(_, c)| *c).collect::<Vec<_>>().join("\n");
     let declarations = std_time_imports(&code);
-    let imports = |name: &str| declarations.iter().any(|declaration| declaration.contains(name));
-    let (instant, system) = (imports("Instant"), imports("SystemTime"));
+    let calls: Vec<String> = ["Instant", "SystemTime"].iter().flat_map(|clock| local_names(&declarations, clock)).map(|name| format!("{name}::now")).collect();
     kept.iter()
         .filter(|(_, c)| {
             c.contains("std::time::Instant::now")
                 || c.contains("std::time::SystemTime::now")
-                || (instant && c.contains("Instant::now"))
-                || (system && c.contains("SystemTime::now"))
+                || calls.iter().any(|call| c.contains(call.as_str()))
         })
         .map(|(n, c)| format!("{n}: {}", c.trim()))
         .collect()
@@ -148,6 +200,26 @@ fn neither() {
 }
 "#;
     assert_eq!(std_clock_reads(source), ["8: let _ = std::time::Instant::now();", "12: let _ = std::time::SystemTime::now();"]);
+}
+
+/// A literal brace does not end or extend a skipped item, and a renamed import is read under its new name.
+#[test]
+fn the_scan_ignores_literal_braces_and_follows_renamed_imports() {
+    let braces = "#[cfg(test)]
+fn fixture() {
+    let brace = \"{\";
+}
+fn preview() {
+    let _ = std::time::Instant::now();
+}
+";
+    assert_eq!(std_clock_reads(braces), ["6: let _ = std::time::Instant::now();"]);
+    let renamed = "use std::time::Instant as Clock;
+fn preview() {
+    let _ = Clock::now();
+}
+";
+    assert_eq!(std_clock_reads(renamed), ["3: let _ = Clock::now();"]);
 }
 
 #[test]
