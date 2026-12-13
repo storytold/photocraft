@@ -54,7 +54,7 @@ fn bulb_and_commands_leave_the_document_and_history_unchanged() {
 }
 
 #[test]
-fn opening_a_skill_with_the_keyboard_moves_focus_and_announces_its_title_once() {
+fn keyboard_navigation_moves_focus_and_announces_learn_page_changes_once() {
     use craft::ui::runtime::frame::take_output;
     use egui::accesskit::Role;
     use egui::{Key, vec2};
@@ -70,7 +70,7 @@ fn opening_a_skill_with_the_keyboard_moves_focus_and_announces_its_title_once() 
     h.run_steps(8);
     h.get_by_label("Explore starter tutorials").click();
     h.run_steps(4);
-    let title = "Organize Layers";
+    let title = "Crop and straighten";
     h.get_by_role_and_label(Role::Button, title).focus();
     h.run_steps(2);
     assert!(h.get_by_role_and_label(Role::Button, title).is_focused());
@@ -86,4 +86,25 @@ fn opening_a_skill_with_the_keyboard_moves_focus_and_announces_its_title_once() 
     h.key_press(Key::Tab);
     h.run_steps(4);
     assert!(h.get_by_role_and_label(Role::Button, "Learn home").is_focused(), "redrawing the detail does not take focus back");
+
+    let returned = "Returned to Skills";
+    for route in ["Learn home", "Back to Skills"] {
+        assert!(h.get_by_role_and_label(Role::Button, route).is_focused());
+        h.key_press(Key::Enter);
+        let mut announcements = 0;
+        for _ in 0..4 {
+            h.run_steps(1);
+            announcements += take_output(&h.ctx).announcements.iter().filter(|text| text.as_str() == returned).count();
+        }
+        assert!(h.get_by_role_and_label(Role::Button, title).is_focused(), "{route} returns focus to the skill card");
+        assert_eq!(announcements, 1, "{route} announces the return once");
+        assert!(h.query_all_by_role(Role::Status).any(|node| node.accesskit_node().label().is_some_and(|label| label.contains(returned))));
+        if route == "Learn home" {
+            h.key_press(Key::Enter);
+            h.run_steps(4);
+        }
+    }
+    h.key_press(Key::Tab);
+    h.run_steps(4);
+    assert!(h.get_by_role_and_label(Role::Button, "Paint with a sampled color").is_focused(), "redrawing the list does not take focus back");
 }

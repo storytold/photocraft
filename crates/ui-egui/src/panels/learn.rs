@@ -33,6 +33,7 @@ struct State {
     skill: Option<usize>,
     expanded: Option<usize>,
     focus_detail: bool,
+    focus_skill: Option<usize>,
 }
 
 fn key() -> Id {
@@ -90,6 +91,7 @@ fn go_main(view: &mut State) {
     view.skill = None;
     view.expanded = None;
     view.focus_detail = false;
+    view.focus_skill = None;
 }
 
 pub(super) fn show(ui: &mut Ui, ctx: &Context) {
@@ -126,6 +128,7 @@ fn draw(ui: &mut Ui, view: &mut State) {
             let home = ui.button(tl!("Learn home"));
             if back.clicked() || home.clicked() {
                 go_main(view);
+                view.focus_skill = Some(index);
             }
         });
         if view.skill.is_some() {
@@ -157,7 +160,13 @@ fn draw(ui: &mut Ui, view: &mut State) {
                 ui.push_id(index, |ui| {
                     ui.horizontal(|ui| {
                         Icon::new(IconSpec::svg(IconId::new(skill.icon))).show(ui);
-                        if ui.button(skill.title.as_str()).clicked() {
+                        let card = ui.button(skill.title.as_str());
+                        if view.focus_skill == Some(index) {
+                            view.focus_skill = None;
+                            card.request_focus();
+                            announce(ui.ctx(), tl!("Returned to Skills"), Politeness::Polite);
+                        }
+                        if card.clicked() {
                             view.skill = Some(index);
                             view.focus_detail = true;
                         }
