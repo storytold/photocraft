@@ -22,6 +22,80 @@ fn background(s: &Session) -> u64 {
     s.active().unwrap().doc.layers[0].id.0
 }
 
+fn rename_test_names<const N: usize>(s: &Session, ids: [u64; N]) -> [String; N] {
+    let doc = &s.active().unwrap().doc;
+    ids.map(|id| doc.layer(LayerId(id)).unwrap().name.clone())
+}
+
+#[test]
+fn recorded_batch_rename_follows_the_other_documents_selection_in_panel_order() {
+    let mut s = session();
+    let bottom = new_layer(&mut s, "Source bottom");
+    let top = new_layer(&mut s, "Source top");
+    s.execute("layer.select", json!({"layer": bottom, "mode": "add"})).unwrap();
+    s.execute("actions.record", json!({"name": "Number selection"})).unwrap();
+    s.execute("layer.renameLayer", json!({"layers": [top, bottom], "name": "Frame", "number": true})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    let action = s.execute("actions.get", json!({"action": "Number selection"})).unwrap();
+    assert_eq!(action["steps"][0][1]["layers"], "selected");
+    assert_eq!(rename_test_names(&s, [top, bottom]), ["Frame 001", "Frame 002"]);
+
+    s.execute("file.new", json!({"width": 32, "height": 32, "background": "white"})).unwrap();
+    let unrelated = new_layer(&mut s, "Unrelated");
+    let bottom = new_layer(&mut s, "Destination bottom");
+    let top = new_layer(&mut s, "Destination top");
+    s.execute("layer.select", json!({"layer": bottom, "mode": "add"})).unwrap();
+    let played = s.execute("actions.play", json!({"action": "Number selection"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    assert_eq!(rename_test_names(&s, [top, bottom, unrelated]), ["Frame 001", "Frame 002", "Unrelated"]);
+}
+
+#[test]
+fn recorded_batch_rename_retains_explicit_name_occurrences_and_list_order() {
+    let mut s = session();
+    let first = new_layer(&mut s, "Copy");
+    new_layer(&mut s, "Copy");
+    let end = new_layer(&mut s, "End");
+    s.execute("actions.record", json!({"name": "Rename named layers"})).unwrap();
+    s.execute("layer.renameLayer", json!({"layers": [end, first], "name": "Shot", "number": true})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    let action = s.execute("actions.get", json!({"action": "Rename named layers"})).unwrap();
+    assert_eq!(action["steps"][0][1]["layers"], json!(["End", {"name": "Copy", "occurrence": 0}]));
+
+    s.execute("file.new", json!({"width": 32, "height": 32, "background": "white"})).unwrap();
+    let unrelated = new_layer(&mut s, "Unrelated");
+    let first = new_layer(&mut s, "Copy");
+    let second = new_layer(&mut s, "Copy");
+    let end = new_layer(&mut s, "End");
+    s.execute("layer.select", json!({"layer": unrelated})).unwrap();
+    let played = s.execute("actions.play", json!({"action": "Rename named layers"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    assert_eq!(rename_test_names(&s, [end, first, second, unrelated]), ["Shot 001", "Shot 002", "Copy", "Unrelated"]);
+
+    s.execute("layer.renameLayer", json!({"layer": end, "name": "End"})).unwrap();
+    s.execute("layer.renameLayer", json!({"layer": second, "name": "Other"})).unwrap();
+    let before = rename_test_names(&s, [unrelated, first, second, end]);
+    let played = s.execute("actions.play", json!({"action": "Rename named layers"})).unwrap();
+    assert_eq!(played["failed"]["id"], "layer.renameLayer", "{played}");
+    assert_eq!(rename_test_names(&s, [unrelated, first, second, end]), before);
+}
+
+#[test]
+fn legacy_numeric_batch_rename_fails_in_an_action_and_still_works_as_a_direct_command() {
+    use crate::actions_cmds::{Action, ActionStep, ActionsExt};
+
+    let mut s = session();
+    let first = new_layer(&mut s, "Unrelated first");
+    let second = new_layer(&mut s, "Unrelated second");
+    let params = json!({"layers": [first, second], "name": "Old"});
+    s.actions_mut().list.push(Action::new("Legacy batch rename", vec![ActionStep::new("layer.renameLayer", params.clone())])).unwrap();
+    let played = s.execute("actions.play", json!({"action": "Legacy batch rename"})).unwrap();
+    assert!(played["failed"]["error"].as_str().is_some_and(|error| error.contains("re-record")), "{played}");
+    assert_eq!(rename_test_names(&s, [first, second]), ["Unrelated first", "Unrelated second"]);
+    s.execute("layer.renameLayer", params).unwrap();
+    assert_eq!(rename_test_names(&s, [first, second]), ["Old", "Old"]);
+}
+
 #[test]
 fn the_active_layer_is_implicit() {
     let mut s = session();
