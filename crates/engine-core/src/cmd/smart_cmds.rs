@@ -475,11 +475,9 @@ mod stack_cache;
 mod unpack;
 
 #[cfg(test)]
-<<<<<<< HEAD
 mod document_wide_enabled_tests;
-=======
+#[cfg(test)]
 mod history_names_tests;
->>>>>>> refs/sm/18806
 #[cfg(test)]
 mod indexed_bitmap_tests;
 #[cfg(test)]
