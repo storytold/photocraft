@@ -1,7 +1,9 @@
 //! Session-only Learn pane. The body reserves its column before laying out the workspace.
 
 use craft::behavior::IconId;
+use craft::ui::buttons::Button;
 use craft::ui::contract::Show as _;
+use craft::ui::contract::clicked;
 use craft::ui::display::Icon;
 use craft::ui::primitives::{AppIcons, IconSpec, register_app_icons};
 use craft::ui::runtime::access::{Politeness, announce};
@@ -112,9 +114,9 @@ fn navigation_button(ui: &mut Ui, id: &'static str, label: &str, move_focus: boo
     ui.push_id(id, |ui| {
         if move_focus && !ui.is_sizing_pass() {
             let ctx = ui.ctx().clone();
-            focus::request_first_in(&ctx, || ui.button(label))
+            focus::request_first_in(&ctx, || Button::new(label).show(ui).response)
         } else {
-            (ui.button(label), false)
+            (Button::new(label).show(ui).response, false)
         }
     })
     .inner
@@ -138,8 +140,8 @@ fn draw(ui: &mut Ui, view: &mut State) {
                 view.focus_detail = false;
                 announce(ui.ctx(), skill.title.as_str(), Politeness::Polite);
             }
-            let home = ui.push_id("learn-home", |ui| ui.button(tl!("Learn home"))).inner;
-            if back.clicked() || home.clicked() {
+            let home = ui.push_id("learn-home", |ui| Button::new(tl!("Learn home")).show(ui)).inner;
+            if clicked(&back) || clicked(&home) {
                 go_main(view);
                 view.focus_skill = Some(index);
             }
