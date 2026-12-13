@@ -654,6 +654,16 @@ fn gradient_stops_are_found_by_bisection_and_agree_with_a_scan() {
     assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
 }
 
+#[test]
+fn feathered_fill_plane_is_bounded_by_the_mask_budget() {
+    // 512 MiB / 12 bytes a pixel: about 44.7 Mpx.
+    assert!(fits_feather_budget(6000, 7000));
+    assert!(!fits_feather_budget(7000, 7000));
+    // Two contours at opposite corners of a 300000 px canvas.
+    assert!(!fits_feather_budget(300_000, 300_000));
+    assert!(!fits_feather_budget(usize::MAX, usize::MAX));
+}
+
 /// Cancellable coverage preserves curved boolean geometry, and discards partial scanlines.
 #[test]
 fn coverage_interrupt_preserves_geometry_and_stops_during_render() {
@@ -716,4 +726,28 @@ fn flatten_interrupt_stops_during_preparation() {
     assert!(flatten::flatten_path_with(&path, DEFAULT_TOLERANCE, &Interrupt::cancel_only(&cancel)).is_none());
     assert_eq!(polls.load(Ordering::Relaxed), 6);
     assert_eq!(flatten::flatten_path_with(&path, DEFAULT_TOLERANCE, &Interrupt::NONE), Some(flatten_path(&path, DEFAULT_TOLERANCE)));
+}
+
+/// Review of #23758: a shape skips its render only where every pixel's stored alpha is zero, so the
+/// skip matches the render: the fill and stroke add up, and a deeper document keeps fainter alpha.
+#[test]
+fn a_shape_may_draw_only_with_alpha_the_document_stores() {
+    let faint = |alpha: f32| Fill::Solid(Color { alpha, ..Color::rgb(1.0, 0.0, 0.0) });
+    let fill = ShapeLayer { fill: Some(faint(0.0015)), ..Default::default() };
+    assert!(!shape_may_draw(&fill, SampleType::U8), "8-bit rounds the faint fill to zero");
+    assert!(shape_may_draw(&fill, SampleType::U16), "16-bit stores it");
+    let both = ShapeLayer { stroke: Some(ShapeStroke { width: 2.0, paint: faint(0.0015), ..Default::default() }), ..fill.clone() };
+    assert!(shape_may_draw(&both, SampleType::U8), "fill and stroke together reach a stored level");
+    // At the 8-bit half step the render's rounding decides: a fill there under a feather, or a fill and a
+    // faint stroke composited, can store 1, so neither skips.
+    let edge = ShapeLayer { fill: Some(faint(f32::from_bits(0x3b00_807f))), feather: 2.97, ..Default::default() };
+    assert!(shape_may_draw(&edge, SampleType::U8), "a feathered fill at the half step");
+    let stroked = ShapeLayer {
+        fill: Some(faint(f32::from_bits(0x3aea_1fd8))),
+        stroke: Some(ShapeStroke { width: 2.0, paint: faint(f32::from_bits(0x3937_5d10)), ..Default::default() }),
+        ..Default::default()
+    };
+    assert!(shape_may_draw(&stroked, SampleType::U8), "a fill and stroke at the half step");
+    let clear = ShapeLayer { fill: Some(faint(0.0)), stroke: Some(ShapeStroke { width: 0.0, ..Default::default() }), ..Default::default() };
+    assert!(!shape_may_draw(&clear, SampleType::F32), "a clear fill and no stroke");
 }

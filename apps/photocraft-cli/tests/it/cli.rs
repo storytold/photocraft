@@ -1334,7 +1334,7 @@ fn mcp_stdio_handshake_and_tool_call() {
     send(json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}));
     let tools = recv(2);
     let names: Vec<&str> = tools["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
-    assert!(names.contains(&"command_run") && names.contains(&"doc_render_preview"), "{names:?}");
+    assert!(names.contains(&"command_run") && names.contains(&"render_preview") && !names.contains(&"doc_render_preview"), "{names:?}");
     send(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"doc_new","arguments":{"width":8,"height":8}}}));
     let r = recv(3);
     assert_ne!(r["result"]["isError"], true, "{r}");

@@ -73,17 +73,17 @@ pub(crate) fn check(spec: &CommandSpec, params: &Value) -> Result<()> {
 }
 
 /// Keys accepted beyond the docs: every pixel filter runs on a named `"layer"` (the Filter
-/// Gallery and Smart Filters record it), every adjustment on a `"layer"` and a
-/// `"channel"`/`"targetChannel"` (`adjust_params` reads them for all kinds), and `_`-prefixed
-/// keys are the engine's own bookkeeping (a PSD-embedded displacement map, an imported action's
-/// descriptor), never typed by a caller.
+/// Gallery and Smart Filters record it) and takes `"rasterize"` (`filters::rasterize_then_filter`),
+/// every adjustment on a `"layer"` and a `"channel"`/`"targetChannel"` (`adjust_params` reads them
+/// for all kinds), and `_`-prefixed keys are the engine's own bookkeeping (a PSD-embedded
+/// displacement map, an imported action's descriptor), never typed by a caller.
 /// Whether `id` is on the incomplete-docs list: unknown keys are not rejected yet.
 pub fn is_incomplete(id: &str) -> bool {
     crate::registry::is_incomplete(id)
 }
 
 fn implied(id: &str, key: &str) -> bool {
-    (key == "layer" && id.starts_with("filter."))
+    (matches!(key, "layer" | "rasterize") && id.starts_with("filter."))
         || (id.starts_with("image.adjustments.") && matches!(key, "layer" | "channel" | "targetChannel"))
         // Shared Select > Modify callers can send this flag. Border always uses the canvas edge.
         || (id == "select.modify.border" && key == "applyAtCanvasBounds")
