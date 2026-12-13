@@ -292,7 +292,7 @@ fn commit_ending(app: &mut PhotocraftApp, by_user: bool) {
         && let Some((style, _)) = super::options_bar::styles_at(app)
     {
         let face = super::selected_style(&style);
-        super::defaults::apply_defaults(app, json!({"font": style.font_family, "fontStyle": face}));
+        super::defaults::apply_defaults(app, &json!({"font": style.font_family, "fontStyle": face}));
     }
     app.ui.type_insertion_style = None;
     // A box drag in progress keeps the box it reached, as when every move was applied.
