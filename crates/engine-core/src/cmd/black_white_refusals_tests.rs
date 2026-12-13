@@ -105,6 +105,60 @@ fn an_empty_pixel_layer_stops_with_the_empty_layer_alert() {
     assert_eq!(steps(&s), before, "no history state");
 }
 
+/// Execution admission runs before the float hook; availability deliberately does not check emptiness.
+#[test]
+fn an_empty_target_refusal_keeps_the_float_selection_and_history_for_execute_and_start() {
+    for start_job in [false, true] {
+        let mut s = session();
+        s.execute("layer.new.layer", json!({"name": "Empty"})).unwrap();
+        s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
+        // Keep a redo state too: an accidental Move would discard it.
+        s.execute("select.deselect", json!({})).unwrap();
+        s.undo();
+        assert!(s.active().unwrap().history.can_redo(), "fixture must contain a redo state");
+        s.execute("select.float", json!({"dx": 1})).unwrap();
+        assert!(s.active().unwrap().history.can_redo(), "floating must retain the redo state before refusal");
+        assert!(s.is_enabled(BW), "empty targets remain available");
+        let st = s.active().unwrap();
+        let before = (steps(&s), st.history.can_redo(), st.revision, pixel(&s));
+        let selection: Vec<_> = (0..16).flat_map(|y| (0..16).map(move |x| (x, y))).map(|(x, y)| st.doc.selection.as_ref().unwrap().rgba(x, y)).collect();
+        let float = crate::float_cmds::floating(st).unwrap().clone();
+        let error = if start_job { s.start(BW, json!({})).err() } else { s.execute(BW, json!({})).err() }.expect("empty target must be refused");
+        assert_eq!(error.to_string(), BLACK_WHITE_EMPTY);
+        let st = s.active().unwrap();
+        assert_eq!((steps(&s), st.history.can_redo(), st.revision, pixel(&s)), before, "no edit or redo loss");
+        let pending = crate::float_cmds::floating(st).expect("the valid piece still floats");
+        assert_eq!((pending.layer, pending.offset, pending.revision, pending.moved), (float.layer, float.offset, float.revision, float.moved));
+        assert!(std::sync::Arc::ptr_eq(&pending.parts, &float.parts), "the pending cut is retained");
+        let after: Vec<_> = (0..16).flat_map(|y| (0..16).map(move |x| (x, y))).map(|(x, y)| st.doc.selection.as_ref().unwrap().rgba(x, y)).collect();
+        assert_eq!(after, selection, "the selection has not translated");
+        // An explicit later drop still performs exactly the original pending move.
+        s.execute("select.drop", json!({})).unwrap();
+        assert!(crate::float_cmds::floating(s.active().unwrap()).is_none());
+        assert_eq!(steps(&s), before.0 + 1);
+        let selection = s.active().unwrap().doc.selection.as_ref().unwrap();
+        assert_eq!(selection.rgba(2, 2)[0], 0.0);
+        assert_eq!(selection.rgba(3, 2)[0], 1.0);
+    }
+}
+
+#[test]
+fn a_nonempty_target_still_drops_the_float_then_applies_black_white() {
+    let mut s = session();
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
+    s.execute("select.float", json!({"dx": 1})).unwrap();
+    let before = steps(&s);
+    let was = pixel(&s);
+    assert!(s.is_enabled(BW));
+    s.execute(BW, json!({})).unwrap();
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_none());
+    assert_eq!(steps(&s), before + 2, "the original Move and adjustment steps");
+    let now = pixel(&s);
+    assert_ne!(now, was, "the real stored RGB pixel was adjusted");
+    assert_eq!(now[3], was[3]);
+    assert!((now[0] - now[1]).abs() < 1e-3 && (now[1] - now[2]).abs() < 1e-3, "gray: {now:?}");
+}
+
 #[test]
 fn explicit_pixels_in_cmyk_are_refused_over_a_targeted_alpha_channel() {
     let mut s = session();
