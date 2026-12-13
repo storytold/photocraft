@@ -432,15 +432,7 @@ pub(crate) fn create_layer(app: &mut PhotocraftApp, mut p: serde_json::Value, ta
 /// A release that makes new text: from `start` to `end` in document units. A drag of at least 4 screen points both
 /// ways makes a paragraph box; anything less is a click, which makes point text, or text on or in the path under it.
 /// `alt_at_press` is ⌥ held at the press of the gesture.
-fn create_text(
-    app: &mut PhotocraftApp,
-    start: [f64; 2],
-    end: [f64; 2],
-    bounds: Option<[f64; 4]>,
-    alt_at_press: bool,
-    shift_at_press: bool,
-    zoom: f32,
-) {
+fn create_text(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], bounds: Option<[f64; 4]>, alt_at_press: bool, shift_at_press: bool, zoom: f32) {
     let (w, h) = ((end[0] - start[0]).abs(), (end[1] - start[1]).abs());
     let is_box = bounds.is_some();
     // Photoshop (#12044): Alt+drag with the Type tool sizes the new paragraph box in the
