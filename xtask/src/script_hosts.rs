@@ -227,8 +227,9 @@ fn test_item_end(structure: &[char], mut start: usize) -> Option<usize> {
         return matching_char(structure, start, '{', '}').map(|i| i + 1);
     }
     let header: String = structure.iter().skip(start).take(160).collect();
-    let semicolon_item = item_keyword(&header).is_some_and(|k| matches!(k, "const" | "static" | "type" | "use" | "let"));
-    let (mut paren, mut bracket, mut angle) = (0usize, 0usize, 0usize);
+    let kind = item_keyword(&header)?;
+    let semicolon_item = matches!(kind, "const" | "static" | "type" | "use" | "let");
+    let (mut paren, mut bracket, mut brace, mut angle) = (0usize, 0usize, 0usize, 0usize);
     let mut i = start;
     while i < structure.len() {
         match structure[i] {
@@ -236,16 +237,20 @@ fn test_item_end(structure: &[char], mut start: usize) -> Option<usize> {
             ')' => paren = paren.saturating_sub(1),
             '[' => bracket += 1,
             ']' => bracket = bracket.saturating_sub(1),
-            '<' if paren == 0 && bracket == 0 => angle += 1,
-            '>' if paren == 0 && bracket == 0 && i > 0 && structure[i - 1] != '-' => angle = angle.saturating_sub(1),
-            '{' if paren == 0 && bracket == 0 && angle == 0 => {
+            '{' if angle > 0 && paren == 0 && bracket == 0 => brace += 1,
+            '}' if brace > 0 && paren == 0 && bracket == 0 => brace -= 1,
+            // In semicolon-terminated declarations, comparisons in initializers cannot open
+            // generic arguments. Braced const arguments in type positions are balanced above.
+            '<' if paren == 0 && bracket == 0 && brace == 0 && !semicolon_item => angle += 1,
+            '>' if paren == 0 && bracket == 0 && brace == 0 && i > 0 && structure[i - 1] != '-' => angle = angle.saturating_sub(1),
+            '{' if paren == 0 && bracket == 0 && brace == 0 && angle == 0 => {
                 if semicolon_item {
                     i = matching_char(structure, i, '{', '}')? + 1;
                     continue;
                 }
                 return matching_char(structure, i, '{', '}').map(|end| end + 1);
             }
-            ';' if paren == 0 && bracket == 0 && angle == 0 => return Some(i + 1),
+            ';' if paren == 0 && bracket == 0 && brace == 0 && angle == 0 => return Some(i + 1),
             _ => {}
         }
         i += 1;
@@ -261,9 +266,9 @@ fn item_keyword(header: &str) -> Option<&str> {
             rest = r.get(r.find(')')? + 1..)?.trim_start();
         }
     }
-    if let Some(r) = rest.strip_prefix("const ") {
+    if let Some(r) = rest.strip_prefix("const").filter(|r| r.starts_with(char::is_whitespace)) {
         let r = r.trim_start();
-        if ["fn ", "unsafe fn ", "extern ", "unsafe extern "].iter().any(|prefix| r.starts_with(prefix)) {
+        if starts_keyword(r, "fn") || starts_keyword(r, "unsafe") || starts_keyword(r, "extern") {
             return Some("fn");
         }
     }
@@ -275,6 +280,10 @@ fn item_keyword(header: &str) -> Option<&str> {
     ["const", "static", "type", "use", "let", "mod", "fn", "struct", "enum", "trait", "impl"]
         .into_iter()
         .find(|kw| rest.strip_prefix(kw).is_some_and(|r| r.starts_with(char::is_whitespace) || r.starts_with('<') || r.starts_with('!')))
+}
+
+fn starts_keyword(text: &str, keyword: &str) -> bool {
+    text.strip_prefix(keyword).is_some_and(|rest| rest.starts_with(char::is_whitespace))
 }
 
 /// Blanks `v[from..to]`, keeping line breaks so line numbers stay.
@@ -554,6 +563,36 @@ fn production() {
 }
 "#;
         assert_eq!(scan(source), [(7, "powershell")]);
+    }
+
+    #[test]
+    fn test_item_boundary_requires_a_whole_item_and_preserves_its_neighbor() {
+        fn end(source: &str) -> Option<usize> {
+            let (_, structure) = super::mask(source);
+            let (attrs_end, test_only) = super::leading_test_attributes(&structure, 0)?;
+            test_only.then(|| super::test_item_end(&structure, attrs_end)).flatten()
+        }
+
+        // cfg(test) can guard a field or enum variant. Neither is a whole Rust item, so the
+        // scanner leaves it and the surrounding production declaration visible.
+        assert_eq!(end("#[cfg(test)] field: u32,\n"), None);
+        assert_eq!(end("#[cfg(test)] Variant { value: u32 },\n"), None);
+
+        let comparison = "#[cfg(test)]\nconst VALUE: bool = 1 < 2;\nfn neighbor() {}\n";
+        let boundary = end(comparison).expect("complete test const");
+        assert_eq!(boundary + 1, comparison.find("fn neighbor").unwrap());
+
+        let generic = "#[cfg(test)]\nfn fixture<T: Trait<Assoc = Wrap<Inner>>>() where T: Other<Assoc = Wrap<Inner>> { }\nfn neighbor() {}\n";
+        let boundary = end(generic).expect("complete generic test function");
+        assert_eq!(boundary + 1, generic.find("fn neighbor").unwrap());
+
+        let const_generic = "#[cfg(test)]\nfn fixture<T, const N: usize>() where T: Trait<{ N < 2 }> { }\nfn neighbor() {}\n";
+        let boundary = end(const_generic).expect("complete const-generic test function");
+        assert_eq!(boundary + 1, const_generic.find("fn neighbor").unwrap());
+
+        let const_fn = "#[cfg(test)]\nconst\nfn fixture() { }\nfn neighbor() {}\n";
+        let boundary = end(const_fn).expect("complete whitespace-separated const fn");
+        assert_eq!(boundary + 1, const_fn.find("fn neighbor").unwrap());
     }
 
     #[test]
