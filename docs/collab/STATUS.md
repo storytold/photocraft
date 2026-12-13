@@ -2,6 +2,37 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.42 — 2026-12-13 — кабинет: TLS-дверь, подписанная идентичность, коммиты на диске
+
+- `crates/io/src/collab_cabinet.rs` (L4, `cfg(not(target_arch = "wasm32"))`) —
+  три вещи кабинета вокруг адаптера; контракт адаптера и провод не менялись.
+- `CommitStore`: `commit.bin` + `commit.json` (формат, версия, размер, BLAKE3),
+  запись через synced `.tmp` и rename, манифест последним — недописанный стор
+  `latest` отвергает, а не отдаёт файл с чужой версией; размер и digest
+  сверяются до выдачи. `drain(format, version, file)` забирает ожидающий файл
+  из `CommitFile` под версией из `CommitReceipt` — рестарт отдаёт последний
+  коммит.
+- `CabinetKey`: тикет `peer.expiry.mac` (keyed BLAKE3 по room/peer/expiry);
+  `identity_of_target` — `Unsigned` на голый `?peer=`, `Forgery` на другую
+  комнату/ключ/правку, `Expired` по часам; ключ redacted в `Debug`, в ошибках и
+  URL его нет. `TlsFront`: сертификат и ключ читаются на старте (плохая пара —
+  отказ старта), rustls (`ring`, уже в графе) терминирует TLS, релею уходит
+  head только с `?peer=<verified>`; голое имя и истёкший тикет — `403` мимо
+  релея.
+- `examples/collab_host.rs --store DIR` (рестарт печатает версию и размер); депы `rustls`/`serde`
+  названы в io (граф не меняется), `Cargo.lock` довёл `craft-web-host` до пина.
+- Тесты `tests/it/collab_cabinet.rs` (4): рестарт отдаёт те же байты, и они
+  открываются как `.pcraft` комнаты; повреждённый файл, манифест без файла и
+  нечитаемый манифест — `Corrupt`; идентичность — только подписанный этой
+  комнатой тикет; дверь отдаёт подписанную идентичность релею, голому имени и
+  истёкшему тикету — `403`. Изолированно: io it collab 11/11, clippy io
+  `--all-targets -D warnings`, fmt, wasm32 check io, `xtask layers` 30/30.
+- Гейт `agents` (head `c77e1e8974`, `cargo xtask ci`, umask 022, шрифты и i18n с хоста, `-j 4`):
+  lint-шаги зелёные; nextest **23373 run: 23357 passed, 16 failed, 92 skipped** —
+  15 в `photocraft-ui-egui` (i18n/palette/file_open/text-direction/display_names:
+  craft-i18n новее пина, шрифты хоста) и 1 `mcp_wait` (память); io и адаптер зелёные.
+- Дальше: общий контракт `craft-crdt`/`craft-libs#160` в пин; развёртывание кабинета (сертификат, ключ, стор) — у деплоя.
+
 ## 5.41 — 2026-12-13 — production CommitSink: комната коммитит в `.pcraft` и PSD через io
 
 - `crates/io/src/collab_commit.rs` (L4): `PcraftCommitSink` (`photocraft-format`),
@@ -1119,18 +1150,20 @@
 
 ## Next session
 
-Truth `collab/integration` `02843fbe0c` (2026-12-13); новая ветка
-`collab/prod-commit-sink` `ae46e7abf8` — production-`CommitSink` (5.41).
-`.github` побайтно `fork/main`. Гейт инкремента 17 — 5.40, commit-хоста — 5.41.
+Truth `collab/integration` `c77e1e8974` (2026-12-13); ветка
+`collab/cabinet-side` `c77e1e8974` — сторона кабинета (5.42).
+`.github` побайтно `fork/main`. Гейты: инкремента 17 — 5.40, commit-хоста —
+5.41, кабинета — 5.42.
 
-0. Commit в кабинетном хосте закрыт кодом: `photocraft_io::collab_commit`
-   ставит настоящий sink на релей, `CommitFile` отдаёт байты кабинету; комната
-   с текстом переоткрывается как `.pcraft` и PSD (5.41). Остаётся сторона
-   кабинета: TLS и подпись идентичности на его хосте, хранилище за `CommitFile`.
+0. Сторона кабинета закрыта кодом: `photocraft_io::collab_cabinet` — `CommitStore`
+   (файл на диске, рестарт отдаёт последний коммит, `Corrupt` на повреждённом
+   сторе), `CabinetKey` (подписанный тикет вместо голого `?peer=`) и `TlsFront`
+   (rustls `ring`, `403` до релея). Развёртывание — сертификат, ключ и каталог
+   стора — остаётся у деплоя кабинета, не у кода.
 1. Контракты `craft-crdt` #345 / `craft-libs` #160 в пине → заменить локальный
-   codec/seam общим; production-кодек `photocraft_io::collab_codec` (5.34)
-   остаётся источником для серверной реализации. Замеры §2 (5.22) не
-   повторять.
+   codec/seam общим; production-кодек `photocraft_io::collab_codec` (5.34) и
+   кодек коммита (5.41) остаются источником для серверной реализации. Замеры §2
+   (5.22) не повторять.
 2. Дрейф `origin/main` — рутинный пункт: merge в truth, `.github` не менять
    (пин `fork/main`), гейт на `agents`, push ключом форка. На 2026-12-13
    `origin/main` `f58d30c047` — предок truth, дрейфа нет.

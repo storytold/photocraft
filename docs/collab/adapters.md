@@ -535,18 +535,53 @@
 - Что осталось на стороне кабинета: TLS, подпись идентичности и постоянное
   хранилище за `CommitFile`.
 
+## Девятнадцатый инкремент (2026-12-13, `collab/cabinet-side` `c77e1e8974`)
+
+- `crates/io/src/collab_cabinet.rs` (L4, `cfg(not(target_arch = "wasm32"))`) —
+  три вещи кабинета вокруг адаптера; контракт адаптера и провод не менялись.
+- `CommitStore`: `commit.bin` плюс манифест `commit.json` (формат, версия,
+  размер, BLAKE3). Оба пишутся через synced `.tmp` и rename, манифест
+  последним, поэтому стор, в котором процесс умер посередине, `latest`
+  отвергает (`Corrupt`) вместо того, чтобы отдать файл с чужой версией; размер
+  и digest сверяются до выдачи. `drain(format, version, file)` забирает
+  ожидающий файл из `CommitFile` под версией из `CommitReceipt` — релей после
+  рестарта отдаёт последний коммит.
+- `CabinetKey` — подпись идентичности участника: тикет `peer.expiry.mac`,
+  keyed BLAKE3 по `room`, `peer` и `expiry`; `identity_of_target` отвечает
+  `Unsigned` на голый `?peer=`, `Forgery` на другую комнату, другой ключ,
+  правку имени или срока, `Expired` по часам. Ключ redacted в `Debug`, в
+  ошибках и в URL его нет; имя проверяется тем же узким правилом, что у
+  `RelayHost`.
+- `TlsFront` — TLS-листенер перед плоским сокетом релея: сертификат и ключ
+  читаются один раз на старте (плохая пара — отказ старта, не первого
+  клиента), rustls (`ring`, уже в графе зависимостей) терминирует соединение,
+  тикет проверяется, и релею уходит head только с `?peer=<verified>`; голое
+  имя, чужой и истёкший тикет получают `403` и до релея не доходят. После head
+  дверь — байтовая труба; одна TLS-половина обслуживает оба направления через
+  короткий read-таймаут с `yield` (rustls переживает повтор чтения).
+- `crates/io/examples/collab_host.rs`: `--store DIR` — commit ложится на диск,
+  рестарт печатает версию, размер и digest найденного файла.
+- Зависимости: `rustls` и `serde` названы в `photocraft-io` (новых крейтов в
+  графе нет — rustls/ring уже приходят через другие крейты); `Cargo.lock` заодно
+  довёл `craft-web-host` до пина craft-libs.
+- Тесты `crates/io/tests/it/collab_cabinet.rs`: рестарт отдаёт те же байты и они
+  открываются как `.pcraft` комнаты (слой и имя); повреждённый файл, манифест
+  без файла и нечитаемый манифест — `Corrupt`; идентичность — только
+  подписанный этой комнатой тикет; дверь отдаёт подписанную идентичность живому
+  релею и отвечает `403` голому имени и истёкшему тикету, мимо релея.
+
 ## Что осталось до Phase 1 (по возрастанию цены)
 
 | шаг | где |
 |---|---|
-| production-`CommitSink` в кабинетном хосте (`photocraft_io::collab_commit`, 5.41); остаётся TLS, подпись идентичности и хранилище кабинета | кабинет |
+| production-`CommitSink` (5.41) и сторона кабинета — TLS, подпись идентичности, хранилище коммитов (5.42) | кабинет |
 | 100+ МП PSD round-trip после мержа; замеры `Patch`/`clone`/`compose`/digest сделаны (STATUS 5.22) | тесты/клиент |
 | Замена локального `seam` общим контрактом `craft-crdt`/`craft-libs` | контракты |
 
 ## Гейты
 
 - `cargo test -p photocraft-collab-adapter`
-- `cargo test -p photocraft-io --test it collab_codec collab_commit collab_host`
+- `cargo test -p photocraft-io --test it collab_codec collab_commit collab_host collab_cabinet`
 - `cargo clippy -p photocraft-collab-adapter --all-targets -- -D warnings`
 - `cargo xtask layers`
 - для затронутого движка (если понадобится) — `cargo test -p photocraft-engine`
