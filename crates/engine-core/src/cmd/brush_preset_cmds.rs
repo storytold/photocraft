@@ -133,7 +133,7 @@ pub(crate) fn preserve_selection<T>(s: &mut Session, edit: impl FnOnce(&mut Sess
 
 /// Capture set-aside tool selections after making the shared library unique, so their tracked
 /// sources survive the same move, rename, and delete operations as the current selection.
-fn capture_parked_tool_sources(s: &mut Session) -> Vec<(String, String, u64)> {
+fn capture_parked_tool_sources(s: &mut Session) -> Vec<(String, u64)> {
     let parked: Vec<_> = s
         .tools
         .tool_preset_entries
