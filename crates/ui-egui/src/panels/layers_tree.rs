@@ -430,8 +430,9 @@ impl LayerTree for PhotoLayers {
         let blended = self.live_layer(l);
         info.advanced_blending = blended.excluded_channels != 0 || blended.advanced != Default::default() || !blended.blend_if.is_default();
         if let LayerContent::Smart(sm) = &l.content {
-            info.smart = Some(match sm.source {
-                photocraft_doc::SmartSource::Linked { .. } => SmartSource::Linked,
+            // A file embedded in an opened PSD keeps its uuid as a `Linked` path: it reads as embedded (#23667).
+            info.smart = Some(match &sm.source {
+                photocraft_doc::SmartSource::Linked { path } if !self.psd_embedded.contains(path) => SmartSource::Linked,
                 _ => SmartSource::Embedded,
             });
             info.has_smart_filters = !sm.smart_filters.is_empty();
