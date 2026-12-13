@@ -163,15 +163,19 @@ impl Unit {
     /// This unit → document pixels (inverse of [`Unit::from_px`]).
     pub fn to_px(self, v: f64, dpi: f64, extent: f64, ppi: f64) -> f64 {
         let dpi = dpi.max(1e-6);
-        match self {
-            Unit::Pixels => v,
+        let px = match self {
+            Unit::Pixels => return v,
             Unit::Inches => v * dpi,
             Unit::Centimeters => v / 2.54 * dpi,
             Unit::Millimeters => v / 25.4 * dpi,
             Unit::Points => v / ppi.max(1e-6) * dpi,
             Unit::Picas => v * 12.0 / ppi.max(1e-6) * dpi,
             Unit::Percent => v * extent / 100.0,
-        }
+        };
+        // Rounding error leaves whole lengths like 1 cm at 635 ppi at 249.99999999999997 px, a pixel short once
+        // floored (#22065); no single operation order avoids it for every unit and resolution.
+        let whole = px.round();
+        if (px - whole).abs() <= whole.abs().max(1.0) * 8.0 * f64::EPSILON { whole } else { px }
     }
     /// Short suffix for readouts ("px", "in", "cm", …).
     pub fn suffix(self) -> &'static str {
