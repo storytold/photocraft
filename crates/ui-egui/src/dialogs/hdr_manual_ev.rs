@@ -293,6 +293,8 @@ fn set_image(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), S
             let shown = (key == SET).then(|| list.get(at(fields)).filter(|v| !v.is_null()).cloned()).flatten();
             fields.set(key, FieldValue::Json(Value::Array(list)));
             if let Some(values) = shown {
+                // An entry's missing values are the defaults, as OK reads it, not what the fields held.
+                load_values(fields, &json!({BY: CAMERA, TIME: DEFAULT_TIME, F_STOP: DEFAULT_F_STOP, ISO: DEFAULT_ISO, EV: 0.0}));
                 load_values(fields, &values);
             }
             Ok(())

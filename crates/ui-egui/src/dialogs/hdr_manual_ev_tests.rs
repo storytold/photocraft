@@ -397,3 +397,20 @@ fn a_set_write_from_automation_is_what_ok_and_a_step_keep() {
     set(&mut app, id, SET, json!([Value::Null, {BY: EV_MODE, EV: 3.0}, Value::Null]));
     assert_eq!(values(&app, id).text(TIME), Some("1/30"), "a null entry for the shown image leaves the fields");
 }
+
+/// A `set` entry that leaves out some values means their defaults, for the image shown as for the others (OK reads an
+/// entry on its own): it does not take over what the fields held before.
+#[test]
+fn a_set_entry_without_some_values_shows_their_defaults() {
+    let mut fields = DialogFields::new();
+    fields.set(AT, FieldValue::Int(0));
+    fields.set(SEEN, FieldValue::Json(json!([true, true])));
+    fields.set(SET, FieldValue::Json(json!([Value::Null, Value::Null])));
+    fields.set(F_STOP, FieldValue::Text("8.0".into()));
+    fields.set(ISO, FieldValue::Text("400".into()));
+    let entry = json!({BY: CAMERA, TIME: "1/30"});
+    set_image(&mut fields, SET, json!([entry, entry])).unwrap();
+    assert_eq!((fields.text(TIME), fields.text(F_STOP), fields.text(ISO)), (Some("1/30"), Some(DEFAULT_F_STOP), Some(DEFAULT_ISO)));
+    let evs = evs_by_position(&fields, 2).unwrap();
+    assert_eq!(evs.first(), evs.get(1), "the shown image and the other read the same entry the same way");
+}
