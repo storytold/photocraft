@@ -79,6 +79,11 @@ pub fn select(app: &mut PhotocraftApp, name: &str) {
         let mut stored = stored.clone();
         // PLAN: `tool_memory::upgrade(&mut Value)` per cx.P6 (tools-w71) does not exist at the base.
         crate::tool_memory::upgrade(&mut stored);
+        // A Pen preset from before #12905 holds one `pen_path_op` for both modes: clear the
+        // Path-mode pick so Path mode falls back to it.
+        if let Some(o) = stored.as_object_mut().filter(|o| o.contains_key("pen_path_op")) {
+            o.entry("pen_path_mode_op").or_insert(Value::Null);
+        }
         // Resize Windows to Fit is the preference, not a ToolOptions field (#18192).
         let zoom_resizes = stored.get(ZOOM_RESIZES_WINDOWS).and_then(Value::as_bool);
         let show_reference_point = stored
