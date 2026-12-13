@@ -52,3 +52,27 @@ fn image_size_and_fit_image_keep_the_measured_bicubic_layer_edges() {
         }
     }
 }
+
+#[test]
+fn horizontal_rounding_keeps_the_vertical_bicubic_layer_edges() {
+    for (left, right, edge_alpha) in [(1, 399, 0.75), (0, 400, 0.5)] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 400, "height": 300, "depth": 8, "background": "white"})).unwrap();
+        s.execute("layer.new.layer", json!({"name": "Top"})).unwrap();
+        s.edit("Paint a wide layer", |doc, active| {
+            let layer = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            layer.fill_rect(Rect::from_xywh(left, 1, right - left, 298), &[0.0, 1.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+
+        s.execute("image.imageSize", json!({"width": 200, "height": 150, "resample": "bicubic"})).unwrap();
+        let doc = &s.active().unwrap().doc;
+        let layer = doc.layers.iter().find(|layer| layer.name == "Top").unwrap().surface().unwrap();
+        assert_eq!(layer.covered_bounds(), Rect::from_xywh(0, 0, 200, 150));
+        for (y, expected) in [(0, edge_alpha), (1, 1.0), (148, 1.0), (149, edge_alpha)] {
+            let pixel = layer.read_region(Rect::from_xywh(100, y, 1, 1));
+            assert!((pixel[3] - expected).abs() <= 2.0 / 255.0, "left={left}, y={y}: {pixel:?}");
+        }
+    }
+}

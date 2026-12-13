@@ -413,7 +413,7 @@ fn resize_controlled(
     canvas: Option<Rect>,
     budget: usize,
     ctl: &photocraft_raster::Interrupt,
-    layer_centers: bool,
+    mut layer_centers: bool,
 ) -> Surface {
     let (sx, sy) = scale;
     let mut cur: Option<Surface> = None;
@@ -423,7 +423,14 @@ fn resize_controlled(
         if ctl.cancelled() {
             return Surface::new(s.format());
         }
-        let next = resize_pass(cur.as_ref().unwrap_or(s), p, canvas, budget, ctl, layer_centers);
+        let input = cur.as_ref().unwrap_or(s);
+        // Clear pixels carry no colour after premultiplication (#10639).
+        let bounds = input.covered_bounds();
+        if cur.is_none() {
+            // Keep the ordinary rule for layers that already meet the canvas edge.
+            layer_centers &= canvas.is_some_and(|c| c.x0 < bounds.x0 && bounds.x1 < c.x1 && c.y0 < bounds.y0 && bounds.y1 < c.y1);
+        }
+        let next = resize_pass(input, bounds, p, canvas, budget, ctl, layer_centers);
         canvas = canvas.map(|c| scaled_rect(c, p.sx, p.sy));
         cur = Some(next);
     }
@@ -653,12 +660,8 @@ struct PassState {
 impl PassState {
     /// Prepares `pass` over `s`; `None` when the output is empty. With `canvas`, the content and
     /// the canvas repeat their edge outwards (see [`resize_surface_in_canvas`]).
-    fn new(s: &Surface, pass: Pass, canvas: Option<Rect>, budget: usize, layer_centers: bool) -> Option<Self> {
+    fn new(s: &Surface, src: Rect, pass: Pass, canvas: Option<Rect>, budget: usize, layer_centers: bool) -> Option<Self> {
         let Pass { sx, sy, kx, ky } = pass;
-        // Covered, not content, bounds: a clear pixel carries no colour once premultiplied, so it is the
-        // default pixel whatever its stored colour. Otherwise white and black copies of one shape
-        // reached different distances past it, and the white one kept ringing alpha the black one lost (#10639).
-        let src = s.covered_bounds();
         let edge = canvas.map(|c| src.union(&c)).filter(|a| !a.is_empty());
         let fmt = s.format();
         let dst = scaled_rect(src, sx, sy);
@@ -669,15 +672,16 @@ impl PassState {
         let alpha = fmt.alpha;
         // With `edge`, every tap is clamped into the edge area, which holds the content.
         let area = edge.unwrap_or(src);
-        // Clamp only the sample centers, not the taps. The outside of the layer still
-        // contributes transparent pixels to the bicubic kernel.
-        let centers = canvas.filter(|c| layer_centers && c.x0 < src.x0 && src.x1 < c.x1 && c.y0 < src.y0 && src.y1 < c.y1);
-        let on_layer = |kernel, bounds| match kernel {
-            Kernel::Keys { a, stretch } if centers.is_some() => Kernel::KeysOnLayer { a, stretch, centers: bounds },
+        // A pass can round the layer onto the canvas border on one axis while the
+        // other axis still has transparent pixels around it. Clamp centers per axis.
+        let on_layer = |kernel, (first, last), interior| match kernel {
+            Kernel::Keys { a, stretch } if layer_centers && interior => Kernel::KeysOnLayer { a, stretch, centers: (first, last - 1) },
             _ => kernel,
         };
-        let hx = taps(dst.x0, dst.x1, sx, on_layer(kx, (src.x0, src.x1 - 1)), edge.map(|r| (r.x0, r.x1 - 1)), (area.x0, area.x1 - 1));
-        let vy = taps(dst.y0, dst.y1, sy, on_layer(ky, (src.y0, src.y1 - 1)), edge.map(|r| (r.y0, r.y1 - 1)), (area.y0, area.y1 - 1));
+        let kx = on_layer(kx, (src.x0, src.x1), canvas.is_some_and(|c| c.x0 < src.x0 && src.x1 < c.x1));
+        let ky = on_layer(ky, (src.y0, src.y1), canvas.is_some_and(|c| c.y0 < src.y0 && src.y1 < c.y1));
+        let hx = taps(dst.x0, dst.x1, sx, kx, edge.map(|r| (r.x0, r.x1 - 1)), (area.x0, area.x1 - 1));
+        let vy = taps(dst.y0, dst.y1, sy, ky, edge.map(|r| (r.y0, r.y1 - 1)), (area.y0, area.y1 - 1));
         let x_lo = hx.iter().filter(|t| !t.weights.is_empty()).map(|t| t.start).min().unwrap_or(area.x0);
         let x_hi = hx.iter().map(|t| t.start + t.weights.len() as i32).max().unwrap_or(area.x0).max(x_lo);
         let mut def = s.default_pixel();
@@ -792,9 +796,9 @@ impl PassState {
 
 /// One pass. With `canvas`, the content and the canvas repeat their edge outwards (see
 /// [`resize_surface_in_canvas`]).
-fn resize_pass(s: &Surface, pass: Pass, canvas: Option<Rect>, budget: usize, ctl: &photocraft_raster::Interrupt, layer_centers: bool) -> Surface {
+fn resize_pass(s: &Surface, bounds: Rect, pass: Pass, canvas: Option<Rect>, budget: usize, ctl: &photocraft_raster::Interrupt, layer_centers: bool) -> Surface {
     let mut out = Surface::with_default(s.format(), &s.default_pixel());
-    let Some(st) = PassState::new(s, pass, canvas, budget, layer_centers) else { return out };
+    let Some(st) = PassState::new(s, bounds, pass, canvas, budget, layer_centers) else { return out };
     let bands: Vec<usize> = (0..st.bands()).collect();
     // Bands go into the output a group at a time, so the `f32` rows held at once are bounded by
     // the group, not by the whole destination (#1544).
@@ -872,7 +876,7 @@ impl ResizeSteps {
                 None => {
                     if let Some(pass) = self.passes.next() {
                         let out = Surface::with_default(self.src.format(), &self.src.default_pixel());
-                        match PassState::new(&self.src, pass, self.canvas, READ_BUDGET, false) {
+                        match PassState::new(&self.src, self.src.covered_bounds(), pass, self.canvas, READ_BUDGET, false) {
                             Some(state) => self.run = Some(PassRun { pass, state, out, next: 0 }),
                             None => self.advance(out, pass),
                         }
