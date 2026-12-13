@@ -433,6 +433,8 @@ fn shift_click(app: &mut PhotocraftApp, x: f64, y: f64, alt: bool) -> Option<usi
         app.ui.status_error = true;
         None
     } else {
+        // As the Color Sampler tool's click: a new point with no marker or Info row would look like nothing happened.
+        app.ui.analysis.hide_color_samplers = false;
         Some(count)
     }
 }
