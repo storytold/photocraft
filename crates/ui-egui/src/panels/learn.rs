@@ -5,6 +5,7 @@ use craft::ui::contract::Show as _;
 use craft::ui::display::Icon;
 use craft::ui::primitives::{AppIcons, IconSpec, register_app_icons};
 use craft::ui::runtime::access::{Politeness, announce};
+use craft::ui::runtime::focus;
 use egui::{Context, Id, Panel, ScrollArea, Ui};
 use serde_json::{Value, json};
 
@@ -107,6 +108,18 @@ pub(super) fn show(ui: &mut Ui, ctx: &Context) {
     }
 }
 
+fn navigation_button(ui: &mut Ui, id: &'static str, label: &str, move_focus: bool) -> (egui::Response, bool) {
+    ui.push_id(id, |ui| {
+        if move_focus && !ui.is_sizing_pass() {
+            let ctx = ui.ctx().clone();
+            focus::request_first_in(&ctx, || ui.button(label))
+        } else {
+            (ui.button(label), false)
+        }
+    })
+    .inner
+}
+
 fn draw(ui: &mut Ui, view: &mut State) {
     ui.horizontal(|ui| {
         ui.heading(tl!("Learn"));
@@ -120,12 +133,12 @@ fn draw(ui: &mut Ui, view: &mut State) {
     if let Some(index) = view.skill {
         let skill = &skills()[index];
         ui.horizontal(|ui| {
-            let back = ui.button(tl!("Back to Skills"));
-            if std::mem::take(&mut view.focus_detail) {
-                back.request_focus();
+            let (back, focused) = navigation_button(ui, "back-to-skills", tl!("Back to Skills"), view.focus_detail);
+            if focused {
+                view.focus_detail = false;
                 announce(ui.ctx(), skill.title.as_str(), Politeness::Polite);
             }
-            let home = ui.button(tl!("Learn home"));
+            let home = ui.push_id("learn-home", |ui| ui.button(tl!("Learn home"))).inner;
             if back.clicked() || home.clicked() {
                 go_main(view);
                 view.focus_skill = Some(index);
@@ -160,10 +173,9 @@ fn draw(ui: &mut Ui, view: &mut State) {
                 ui.push_id(index, |ui| {
                     ui.horizontal(|ui| {
                         Icon::new(IconSpec::svg(IconId::new(skill.icon))).show(ui);
-                        let card = ui.button(skill.title.as_str());
-                        if view.focus_skill == Some(index) {
+                        let (card, focused) = navigation_button(ui, "skill-card", skill.title.as_str(), view.focus_skill == Some(index));
+                        if focused {
                             view.focus_skill = None;
-                            card.request_focus();
                             announce(ui.ctx(), tl!("Returned to Skills"), Politeness::Polite);
                         }
                         if card.clicked() {
