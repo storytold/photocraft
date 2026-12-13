@@ -156,6 +156,9 @@ fn image_canvas_and_reset_controls_change_the_real_export_without_editing_the_do
     let history = h.state().session.active().unwrap().history.past_len();
     number(&mut h, "Width", "16");
     assert_eq!(fields(&h)["size"], json!(DialogSize::pixels(16, 10)));
+    number(&mut h, "Scale", "12.5");
+    assert_eq!(fields(&h)["size"], json!(DialogSize::Scale(12.5)), "Scale retains the current decimal behavior");
+    number(&mut h, "Scale", "50");
     number(&mut h, "Canvas Width", "40");
     number(&mut h, "Canvas Height", "24");
     click(&mut h, Role::Button, "Reset");
@@ -204,7 +207,7 @@ fn compact_metadata_and_color_controls_have_real_encoder_effects_and_ignore_quic
     for (metadata, srgb, embed) in [(false, true, true), (true, true, true), (true, false, false)] {
         let mut source = document();
         source.icc_profile = Some(Builtin::DisplayP3.profile().to_bytes());
-        source.metadata.xmp = Some(r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">legacy-export-fixture</x:xmpmeta>"#.into());
+        source.metadata.xmp = Some(r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title><rdf:Alt><rdf:li xml:lang="x-default">legacy-export-fixture</rdf:li></rdf:Alt></dc:title><dc:description>private-fixture-note</dc:description></rdf:Description></rdf:RDF></x:xmpmeta>"#.into());
         let (mut h, writes) = harness(source.clone(), true);
         h.state_mut().run("prefs.set", json!({"path": "export.convertToSrgb", "value": false})).unwrap();
         invoke(&mut h, COMMAND);
@@ -212,7 +215,7 @@ fn compact_metadata_and_color_controls_have_real_encoder_effects_and_ignore_quic
             h.get_by_role_and_label(Role::Dialog, "Export As").get_by_role_and_label(Role::CheckBox, "Convert to sRGB").accesskit_node().toggled(),
             Some(Toggled::True)
         );
-        click(&mut h, Role::RadioButton, if metadata { "All" } else { "None" });
+        click(&mut h, Role::RadioButton, if metadata { "Copyright and Contact Info" } else { "None" });
         if !srgb {
             click(&mut h, Role::CheckBox, "Convert to sRGB");
         }
@@ -229,7 +232,9 @@ fn compact_metadata_and_color_controls_have_real_encoder_effects_and_ignore_quic
             let profile = Profile::parse(imported.icc_profile.as_deref().unwrap()).unwrap();
             assert!(profile.same_colors(if srgb { Builtin::Srgb.profile() } else { Builtin::DisplayP3.profile() }));
         }
-        assert_eq!(bytes[0].windows(b"legacy-export-fixture".len()).any(|w| w == b"legacy-export-fixture"), metadata);
+        let packet = imported.metadata.xmp.as_deref().unwrap_or("");
+        assert_eq!(packet.contains("legacy-export-fixture"), metadata);
+        assert!(!packet.contains("private-fixture-note"), "Copyright retains upstream privacy filtering");
         assert!(!h.state().session.prefs().export.convert_to_srgb);
         assert_eq!(*h.state().session.active().unwrap().doc, source);
     }
@@ -256,8 +261,9 @@ fn changing_the_preference_does_not_change_quick_export_png_or_jpg_bytes() {
     let dir = tempfile::tempdir().unwrap();
     let mut session = photocraft_engine::Session::new();
     session.add_document(document(), None);
-    for format in ["png", "jpg"] {
+    for (format, png_smaller) in [("png", false), ("png", true), ("jpg", false)] {
         session.execute("prefs.set", json!({"path": "export.quickExportFormat", "value": format})).unwrap();
+        session.execute("prefs.set", json!({"path": "export.pngSmallerFile", "value": png_smaller})).unwrap();
         session.execute("prefs.set", json!({"path": "export.metadata", "value": "none"})).unwrap();
         let mut outputs = Vec::new();
         for enabled in [false, true] {
@@ -330,4 +336,23 @@ fn format_and_control_channel_path_are_effective_but_setting_a_path_does_not_exp
     let bytes = writes.borrow();
     assert_eq!(bytes.len(), 1);
     assert_eq!(bytes[0].get(..2), Some([0xff, 0xd8].as_slice()), "the selected format reached the JPEG encoder");
+}
+
+#[test]
+fn compact_export_preserves_the_current_artboard_union_crop() {
+    let (mut h, writes) = harness(document(), true);
+    h.state_mut().run("layer.new.artboard", json!({"rect": [4, 3, 16, 10], "background": "white"})).unwrap();
+    let before = h.state().session.active().unwrap().doc.clone();
+    invoke(&mut h, COMMAND);
+    assert_eq!(fields(&h)["canvasWidth"], 16);
+    assert_eq!(fields(&h)["canvasHeight"], 10);
+    click(&mut h, Role::Button, "Export");
+    h.run_steps(8);
+    let bytes = writes.borrow();
+    assert_eq!(bytes.len(), 1);
+    let decoded = photocraft_codecs::decode(&bytes[0]).unwrap();
+    assert_eq!(decoded.dimensions(), (16, 10));
+    let rgba = decoded.convert(photocraft_codecs::ChannelLayout::Rgba, photocraft_codecs::SampleType::U8);
+    assert_eq!(rgba.data()[3], 255, "the white board begins at the cropped corner, not scaled transparent ground");
+    assert!(Arc::ptr_eq(&before, &h.state().session.active().unwrap().doc));
 }

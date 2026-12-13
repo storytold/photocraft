@@ -118,6 +118,10 @@ pub const F_LAB: u32 = 65536;
 /// blend modes clip only below 0 (`psblend::HDR`).
 pub const F_HDR: u32 = 262144;
 
+/// 8-bit RGB document: Darker Color and Lighter Color compare whole-level luminosities
+/// (`psblend::EIGHT_BIT`).
+pub const F_EIGHT_BIT: u32 = 33_554_432;
+
 /// `Lerp`: A rounded to `p0.x` steps per unit (adjustment results on integer documents).
 pub const F_QUANT: u32 = 32768;
 
@@ -299,6 +303,9 @@ impl<'a> Planner<'a> {
         }
         if self.cx.depth == photocraft_color::SampleType::F32 {
             pass.flags |= F_HDR;
+        }
+        if self.cx.depth == photocraft_color::SampleType::U8 && self.cx.mode == photocraft_color::ColorMode::Rgb {
+            pass.flags |= F_EIGHT_BIT;
         }
         let (a, b, c, d) = (pass.a, pass.b, pass.c, pass.d);
         self.passes.push(pass);

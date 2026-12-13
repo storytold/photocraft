@@ -214,7 +214,10 @@ impl StackDialog for HostedLegacyExportAs {
                     }
                 }
             }
-            _ => set_serde_field(&mut self.values.options, field, value)?,
+            _ => {
+                set_serde_field(&mut self.values.options, field, value)?;
+                self.values.options = self.values.options.clone().fitted(&dialog_formats(), &RESAMPLE_CHOICES, self.source);
+            }
         }
         self.revision = self.revision.saturating_add(1);
         self.wanted = true;
@@ -273,6 +276,19 @@ fn number(ui: &mut egui::Ui, label: String, value: f64, range: std::ops::RangeIn
     let mut edited = Some(value);
     Field::new(label.clone()).show(ui, |ui, _| {
         NumberField::new(label, Bind::bound(&mut edited)).range(range).step(1.0).show(ui);
+    });
+    edited.filter(|v| v.is_finite()).map(f64::round).filter(|v| *v != value)
+}
+
+fn scale_number(ui: &mut egui::Ui, value: f64) -> Option<f64> {
+    let label = tl!("Scale").to_string();
+    let mut edited = Some(value);
+    Field::new(label.clone()).show(ui, |ui, _| {
+        NumberField::new(label, Bind::bound(&mut edited))
+            .unit_kind(craft::ui::runtime::env::UnitKind::Percent)
+            .range(1.0..=EXPORT_MAX_SCALE)
+            .step(1.0)
+            .show(ui);
     });
     edited.filter(|v| v.is_finite() && *v != value)
 }
@@ -339,7 +355,7 @@ fn image_controls(ui: &mut egui::Ui, values: &mut Values, source: PixelSize) {
         }
         Checkbox::new(tl!("Constrain proportions").to_string(), Bind::bound(&mut values.options.lock_aspect)).show(ui);
         let percent = f64::from(values.options.output_size(source).width) / f64::from(source.width.max(1)) * 100.0;
-        if let Some(scale) = number(ui, tl!("Scale").to_string(), percent, 1.0..=1000.0) {
+        if let Some(scale) = scale_number(ui, percent) {
             values.options.size = DialogSize::Scale(scale);
         }
         let words = Env::of(ui).words::<SizingWords>();
@@ -378,8 +394,7 @@ fn metadata_controls(ui: &mut egui::Ui, values: &mut Values) {
     FieldGroup::new(tl!("Metadata").to_string()).show(ui, |ui, _| {
         RadioGroup::new(tl!("Metadata").to_string(), Bind::bound(&mut values.options.metadata)).show(ui, |ui, _| {
             Radio::new(ExportMetadata::None).label(tl!("None").to_string()).show(ui);
-            Radio::new(ExportMetadata::Exif).label(tl!("EXIF").to_string()).show(ui);
-            Radio::new(ExportMetadata::All).label(tl!("All").to_string()).show(ui);
+            Radio::new(ExportMetadata::Copyright).label(tl!("Copyright and Contact Info").to_string()).show(ui);
         });
     });
 }
@@ -413,7 +428,7 @@ fn preview_controls(ui: &mut egui::Ui, preview: Option<&ExportPreview>, view: &m
     });
 }
 
-pub(super) fn open(app: &mut PhotocraftApp, stem: String, source: PixelSize) -> Result<DialogId, String> {
+pub(super) fn open(app: &mut PhotocraftApp, stem: String, source: PixelSize, area: Option<Rect>) -> Result<DialogId, String> {
     let prefs = app.session.prefs().export.clone();
     let mut defaults = ExportFormatDefaults::default();
     defaults.jpeg_quality = jpg_step_of_preference(u8::try_from(prefs.jpeg_quality.clamp(1, 100)).unwrap_or(85));
@@ -429,6 +444,7 @@ pub(super) fn open(app: &mut PhotocraftApp, stem: String, source: PixelSize) -> 
         #[cfg(test)]
         dialog: id,
         layers: Vec::new(),
+        area,
         source,
         texture: None,
         picking: false,
@@ -443,6 +459,9 @@ pub(super) fn drive(app: &mut PhotocraftApp, ctx: &egui::Context, open: &mut Exp
         Some(DialogResult::Ok(answer)) => {
             let mut fields = settings_from(&answer.values.options, open.source);
             answer.values.augment(&mut fields);
+            if let Some(area) = open.area {
+                fields.insert("__area".into(), area_json(area));
+            }
             match export_to(app, &fields, &answer.path.to_string_lossy()) {
                 Ok(_) => set_saved_value(ctx, &SAVED, Some(answer.values)),
                 Err(error) => {
