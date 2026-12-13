@@ -39,11 +39,11 @@ pub(in super::super) const RADIOS: [(CredentialsDocuments, &str, &str); 3] = [
 pub(in super::super) const ASK_LABEL: &str = "Enable collecting attribution and history data:";
 pub(in super::super) const ASK_CHECKBOX: &str = "Ask when opening";
 pub(in super::super) const DESCRIPTION_TITLE: &str = "Description";
-pub(in super::super) const DESCRIPTION: &str = "Content Credentials can help you get credit for your work and share more information about how it was \
-made. They allow you to apply information about yourself and your creative process to your content. You can choose to save Content Credentials to new \
-documents by default, to saved documents that have existing Content Credentials, or both. Content Credentials will always be included with content made \
-or edited with generative AI to promote transparency around its use, but information about yourself and your creative process will only be included \
-when selected by you in Window > Content Credentials.";
+/// In PhotoCraft's own words: the reference's text also speaks of generative AI and of a Content Credentials panel,
+/// and PhotoCraft has neither.
+pub(in super::super) const DESCRIPTION: &str = "Content Credentials attach information about who made a document and how it \
+was edited, so that others can see where it came from. Choose whether PhotoCraft saves them to new documents by default, to saved documents that \
+already have Content Credentials, or to both.";
 
 pub(in super::super) const EXPORT_TITLE: &str = "Content Credentials (Beta): Export As Options";
 /// No "Publish to Content Credentials cloud" radio: PhotoCraft has no Content Credentials cloud (#16840).

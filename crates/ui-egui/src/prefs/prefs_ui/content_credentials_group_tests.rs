@@ -173,3 +173,13 @@ fn preferences_search_finds_the_group_by_its_drawn_labels() {
         assert!(shown, "searching {query:?} shows the Content Credentials group");
     }
 }
+
+/// The Description is PhotoCraft's own text: it names nothing PhotoCraft lacks (generative AI, a Content Credentials
+/// panel under Window).
+#[test]
+fn the_description_names_nothing_photocraft_lacks() {
+    for missing in ["generative AI", "Window >"] {
+        assert!(!DESCRIPTION.contains(missing), "{missing:?} in {DESCRIPTION:?}");
+    }
+    assert!(DESCRIPTION.contains("PhotoCraft"));
+}
