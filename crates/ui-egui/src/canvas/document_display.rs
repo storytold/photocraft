@@ -1035,7 +1035,7 @@ fn canvas_controls(
         crate::blur_pins::overlay(app, ui, rect);
     }
     let doc = app.session.documents()[host.idx].doc.id;
-    if let Some(shown) = crate::vector_ui::overlay::show_paths(app, ui, rect, doc) {
+    if let Some(shown) = crate::vector_ui::overlay::show_paths(app, ui, rect, doc, &space.view) {
         let frame = craft::ui::runtime::pointer::frame(ui.ctx());
         let pointer = crate::direct_select::edits::PassPointer::of(&frame, &space.view);
         crate::direct_select::edits::apply(app, &shown.output, &shown.refs, app.ui.tool, frame.mods, pointer);

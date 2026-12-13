@@ -365,6 +365,19 @@ pub(crate) fn path_tool(tool: Tool, mods: Mods) -> Option<PathTool> {
     }
 }
 
+/// The anchors the user picked on the live Pen draft, without the endpoint
+/// fallback used to show direction handles. Only these may receive key edits.
+pub(crate) fn pen_draft_selection(app: &PhotocraftApp) -> Option<(PathSelection, KnotRef)> {
+    let pen = drafted(app)?;
+    let ds = &app.ui.direct_selection;
+    let picked = if ds.target == Some(PathRef::Pen) && still_valid(app, ds) {
+        selection(app, BezierTool::Direct)
+    } else {
+        PathSelection::new(Some(PathRef::Pen.key()), Vec::new(), None)
+    };
+    Some((picked, KnotRef::new(0, pen.draft.knots.len() - 1)))
+}
+
 /// The selection the overlay shows for `bezier`: this selection while it still holds, else none.
 /// Path Selection's ⌘/Ctrl (Direct Selection) moves the anchor pressed alone, not the selected
 /// component it belongs to (#13284), so the component's anchors are not Direct Selection's.
