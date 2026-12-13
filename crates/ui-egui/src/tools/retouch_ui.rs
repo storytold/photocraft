@@ -57,6 +57,9 @@ fn clone_params_for(app: &PhotocraftApp, stroke_tool: Tool) -> Option<Value> {
     let sample = if clone_stamp_indexed(app) { "current" } else { o.clone_sample.as_str() };
     let aligned = if stroke_tool == Tool::Healing { o.healing_aligned } else { o.clone_aligned };
     let mut p = json!({"aligned": aligned, "sampleLayer": sample, "mode": mode, "wrap": app.ui.view.pattern_preview});
+    if stroke_tool == Tool::Healing {
+        p["ignoreAdjustments"] = json!(o.healing_ignore_adjustments);
+    }
     // The Healing Brush's Replace row (#12101): the stroke copies the source; the word rides the
     // params in place of the brush's blend mode. The Clone Stamp never sends it.
     if app.ui.tool == Tool::Healing && o.healing_replace {
@@ -1117,6 +1120,10 @@ mod smudge_bar_angle_tests;
 #[cfg(test)]
 #[path = "../healing_aligned_default_tests.rs"]
 mod healing_aligned_default_tests;
+
+#[cfg(test)]
+#[path = "../healing_ignore_adjustments_bar_tests.rs"]
+mod healing_ignore_adjustments_bar_tests;
 
 #[cfg(test)]
 #[path = "../smudge_bar_pressure_size_tests.rs"]

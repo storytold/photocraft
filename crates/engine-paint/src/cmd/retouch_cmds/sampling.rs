@@ -7,9 +7,19 @@ use super::{Document, Footprint, LayerId, PixelFormat, Rect, Region, Result, Sur
 // ---------------------------------------------------------------------------------------------
 
 pub(super) fn sample_layers(p: &Value, cmd: &str) -> Result<SampleLayers> {
+    let ignore_adjustments = if matches!(cmd, "paint.healingBrush" | "healing.preview") {
+        match p.get("ignoreAdjustments") {
+            None => false,
+            Some(value) => value.as_bool().ok_or_else(|| bad(cmd, "`ignoreAdjustments` must be a boolean"))?,
+        }
+    } else {
+        false
+    };
     match string(p, "sampleLayer", "current") {
         "current" => Ok(SampleLayers::Current),
+        "currentAndBelow" if ignore_adjustments => Ok(SampleLayers::CurrentAndBelowNoAdjustments),
         "currentAndBelow" => Ok(SampleLayers::CurrentAndBelow),
+        "all" if ignore_adjustments => Ok(SampleLayers::AllNoAdjustments),
         "all" => Ok(SampleLayers::All),
         o => Err(bad(cmd, format!("unknown sampleLayer `{o}` (current|currentAndBelow|all)"))),
     }

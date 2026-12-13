@@ -156,6 +156,7 @@ pub(crate) fn clone_source(app: &mut PhotocraftApp, at: [f64; 2]) -> Option<Clon
     }
     // Both tools repeat source reads in Pattern Preview; this also refreshes a stationary hover.
     let wrap = app.ui.view.pattern_preview;
+    let ignore_adjustments = tool == Tool::Healing && app.ui.tool_options.healing_ignore_adjustments;
     let st = app.session.active()?;
     let target = paint_target(app);
     if slot.document.is_some_and(|id| id != st.doc.id) && photocraft_engine::channel_cmds::gray_target(&json!({"target": target})).is_some() {
@@ -173,7 +174,7 @@ pub(crate) fn clone_source(app: &mut PhotocraftApp, at: [f64; 2]) -> Option<Clon
         1.0
     };
     let key = format!(
-        "{tool:?}:{source_revision:?}:{:?}:{}:{:?}:{:?}:{map:?}:{:?}:{}:{}:{}:{}:{wrap}:{}:{}:{}:{}",
+        "{tool:?}:{source_revision:?}:{:?}:{}:{:?}:{:?}:{map:?}:{:?}:{}:{ignore_adjustments}:{}:{}:{}:{wrap}:{}:{}:{}:{}",
         st.doc.id,
         st.revision,
         st.active_layer,
@@ -211,7 +212,7 @@ pub(crate) fn clone_source(app: &mut PhotocraftApp, at: [f64; 2]) -> Option<Clon
             ),
         };
         let mut buf = if tool == Tool::Healing {
-            photocraft_engine::retouch_cmds::healing_preview_periodic(&app.session, rect, &map, &app.ui.tool_options.clone_sample, wrap)
+            photocraft_engine::retouch_cmds::healing_preview_with_options(&app.session, rect, &map, &app.ui.tool_options.clone_sample, wrap, ignore_adjustments)
         } else {
             photocraft_engine::retouch_cmds::clone_preview_periodic(&app.session, rect, &map, &app.ui.tool_options.clone_sample, wrap)
         }
