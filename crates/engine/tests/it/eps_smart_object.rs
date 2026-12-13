@@ -1,8 +1,9 @@
-//! EPS files serve as smart-object contents (#11631): Replace Contents accepts one, and its
-//! contents render what the PostScript paints.
+//! EPS files open as documents and serve as smart-object contents (#11631): File › Open and
+//! Replace Contents accept one, and both render what the PostScript paints.
 
 use photocraft_doc::{LayerContent, LayerId};
 use photocraft_engine::Session;
+use photocraft_engine::file_cmds::open_bytes_as;
 use photocraft_engine::smart_cmds::{decode_source, source_bytes};
 use photocraft_geom::Rect;
 use serde_json::json;
@@ -48,4 +49,21 @@ fn replace_contents_takes_an_eps_and_renders_what_it_paints() {
     let (x, y) = ((painted.x0 + painted.x1) / 2, (painted.y0 + painted.y1) / 2);
     let red = surf.read_region(Rect::new(x, y, x + 1, y + 1));
     assert!(red[0] > 0.9 && red[2] < 0.1 && red[3] > 0.9, "the painted part is red: {red:?}");
+}
+
+/// File › Open reads an EPS as a document of its bounding box's shape, painted where the
+/// PostScript paints and empty elsewhere (no page colour).
+#[test]
+fn file_open_reads_an_eps_as_a_document() {
+    let mut s = Session::new();
+    open_bytes_as(&mut s, "art.eps", EPS.as_bytes(), None, Some("/art/art.eps".into())).unwrap();
+    let doc = &s.active().unwrap().doc;
+    let (w, h) = (doc.size.width, doc.size.height);
+    assert!(w > h, "the 2:1 bounding box stays wider than tall: {w}x{h}");
+    let flat = photocraft_compose::flatten(doc);
+    let fw = (flat.rect.x1 - flat.rect.x0) as usize;
+    let at = |x: u32, y: u32| flat.px[(y as i32 - flat.rect.y0) as usize * fw + (x as i32 - flat.rect.x0) as usize];
+    let (left, right) = (at(w / 4, h / 2), at(w * 3 / 4, h / 2));
+    assert!(left[0] > 0.9 && left[1] < 0.1 && left[3] > 0.9, "the painted half is red: {left:?}");
+    assert!(right[3] < 0.1, "the unpainted half stays empty: {right:?}");
 }
