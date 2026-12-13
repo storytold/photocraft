@@ -80,73 +80,84 @@ fn apply_loaded(app: &mut PhotocraftApp, layer: LayerId, loaded: Result<LutFile,
     }
 }
 
-/// The lookup the panel's radio rows choose between, as the reference application lists them.
+/// The mutually exclusive sources for Color Lookup.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Lookup {
+pub(crate) enum Lookup {
     Lut,
     Abstract,
     DeviceLink,
 }
 
-/// The row of the profile kind `kind`: its radio's label, its dropdown's name and face, and the class the file must have.
-fn profile_row(kind: Lookup) -> (&'static str, &'static str, &'static str, craft::cms::ProfileClass) {
-    match kind {
-        Lookup::Abstract => (tl!("Abstract"), tl!("Abstract Profile"), tl!("Load Abstract Profile…"), craft::cms::ProfileClass::Abstract),
-        _ => (tl!("Device Link"), tl!("Device Link Profile"), tl!("Load DeviceLink Profile…"), craft::cms::ProfileClass::DeviceLink),
+impl Lookup {
+    pub(crate) fn profile_key(self) -> &'static str {
+        match self {
+            Self::Abstract => "abstract",
+            Self::DeviceLink => "deviceLink",
+            Self::Lut => "lut",
+        }
     }
 }
 
-/// What a picked ICC profile file means for the row of `kind`: the wrong kind of profile is refused, and the right
-/// kind is reported as not applied yet (applying abstract and device link profiles is #14428), so the layer keeps its
-/// LUT either way and the status bar says why.
-fn profile_answer(kind: Lookup, name: &str, bytes: &[u8]) -> String {
-    let (_, _, _, class) = profile_row(kind);
-    match craft::cms::Profile::parse(bytes) {
-        Ok(profile) if profile.class == class => {
-            let template = match kind {
-                Lookup::Abstract => tl!("Applying abstract profiles is not supported yet: {name} was not applied, the layer keeps its LUT."),
-                _ => tl!("Applying device link profiles is not supported yet: {name} was not applied, the layer keeps its LUT."),
-            };
-            crate::i18n::fmt(template, &[("name", name)])
+/// A profile radio and dropdown, shared between the Image Adjustments dialog and Properties.
+pub(crate) fn profile_controls(ui: &mut egui::Ui, kind: Lookup, selected: Option<&str>) -> bool {
+    let (label, name, load) = match kind {
+        Lookup::Abstract => (tl!("Abstract"), tl!("Abstract Profile"), tl!("Load Abstract Profile…")),
+        _ => (tl!("Device Link"), tl!("Device Link Profile"), tl!("Load DeviceLink Profile…")),
+    };
+    Radio::new(kind).label(label).show(ui);
+    let entries = [Entry::new(1u8, load), Entry::new(2u8, tl!("Other")).enabled(false)];
+    Select::new(name, Bind::given(0u8), &entries).unlisted_label(selected.unwrap_or(load).to_owned()).show(ui).events.committed().is_some()
+}
+
+pub(crate) fn profile_request() -> PickRequest {
+    PickRequest::open("iccProfile").title(tl!("Load")).filter(tl!("ICC Profile"), &["icc", "icm"])
+}
+
+/// Validate the file before changing any selection. The embedded payload works on the web,
+/// survives smart-filter replay and does not rely on a path from a temporary picker result.
+pub(crate) fn picked_profile_params(picked: Picked, kind: Lookup) -> Result<Option<Value>, String> {
+    let limit = photocraft_compose::adjust::lookup_profile::MAX_PROFILE_BYTES;
+    let (name, bytes) = match picked {
+        Picked::Paths(paths) => {
+            let Some(path) = paths.into_iter().next() else { return Ok(None) };
+            let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+            let bytes = photocraft_format::read_file_limited(&path, limit as u64).map_err(|error| format!("{name}: {error}"))?;
+            (name, bytes)
         }
-        Ok(_) => {
-            let template = match kind {
-                Lookup::Abstract => tl!("{name} is not an abstract profile."),
-                _ => tl!("{name} is not a device link profile."),
-            };
-            crate::i18n::fmt(template, &[("name", name)])
+        Picked::Contents(files) => {
+            let Some(file) = files.into_iter().next() else { return Ok(None) };
+            file
         }
-        Err(e) => crate::i18n::fmt(tl!("{name} could not be read as an ICC profile: {error}"), &[("name", name), ("error", &e.to_string())]),
+        Picked::Saved { .. } => return Err(crate::file_dialog::UNEXPECTED.into()),
+        Picked::Unavailable(error) | Picked::Failed(error) => return Err(error),
+        _ => return Ok(None),
+    };
+    if bytes.len() > limit {
+        return Err(tl!("The ICC profile exceeds the 32 MiB limit.").to_owned());
+    }
+    let params = json!({(kind.profile_key()): {"data": photocraft_paint::tile::b64_encode(&bytes)}, "fileName": name});
+    match photocraft_engine::adjust_cmds::lookup_from_params(&params, None) {
+        Ok(_) => Ok(Some(params)),
+        Err(photocraft_engine::EngineError::BadParams { msg, .. }) => Err(match msg.as_str() {
+            "The selected profile is not an abstract profile." => tl!("The selected profile is not an abstract profile.").to_owned(),
+            "The selected profile is not a device link profile." => tl!("The selected profile is not a device link profile.").to_owned(),
+            _ => msg,
+        }),
+        Err(error) => Err(error.to_string()),
     }
 }
 
-/// Asks for an ICC profile for the row of `kind` (its radio or its dropdown's Load entry, as the reference application
-/// opens the Load dialog from both) and reports what it means in the status bar.
-fn ask_profile(app: &mut PhotocraftApp, kind: Lookup) {
-    let request = PickRequest::open("iccProfile").title(tl!("Load")).filter(tl!("ICC Profile"), &["icc", "icm"]);
-    let asked = app.ask_file(request, move |app, picked| {
-        let (name, bytes) = match picked {
-            Picked::Paths(paths) => {
-                let Some(path) = paths.into_iter().next() else { return Ok(Value::Null) };
-                let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
-                let bytes = std::fs::read(&path).map_err(|e| format!("{name}: {e}"))?;
-                (name, bytes)
-            }
-            Picked::Contents(files) => {
-                let Some(file) = files.into_iter().next() else { return Ok(Value::Null) };
-                file
-            }
-            Picked::Saved { .. } => return Err(crate::file_dialog::UNEXPECTED.into()),
-            Picked::Unavailable(error) | Picked::Failed(error) => return Err(error),
-            _ => return Ok(Value::Null),
-        };
-        app.ui.status = profile_answer(kind, &name, &bytes);
-        app.ui.status_error = true;
+fn ask_profile(app: &mut PhotocraftApp, layer: LayerId, kind: Lookup) {
+    let asked = app.ask_file(profile_request(), move |app, picked| {
+        if let Some(params) = picked_profile_params(picked, kind)? {
+            set_adjustment(app, layer, params);
+        }
         Ok(Value::Null)
     });
-    if let Err(e) = asked {
-        app.ui.status = e;
-        app.ui.status_error = true;
+    if let Err(error) = asked
+        && error != crate::file_dialog::CANCELLED
+    {
+        crate::dialogs::alerts::report_error(app, error);
     }
 }
 
@@ -166,10 +177,14 @@ fn order_pair(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, key: &str
 /// The Color Lookup layer's controls, as the reference application lays them out: three radio rows, 3DLUT File,
 /// Abstract and Device Link, each with its dropdown; the Dither checkbox; and Data Order and Table Order while a `.cube`
 /// is the LUT. There is no interpolation choice: a new layer interpolates tetrahedrally, as the dialog does (#18364);
-/// an agent can still set `interpolation` through `layer.setAdjustment`. The profile rows load a profile and say that
-/// applying it is not supported yet: the layer always holds a LUT, so its radio stays on 3DLUT File.
+/// an agent can still set `interpolation` through `layer.setAdjustment`.
 pub fn color_lookup_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj: &Adjustment) {
-    let Adjustment::ColorLookup { dither, source, .. } = adj else { return };
+    let Adjustment::ColorLookup { dither, source, name, .. } = adj else { return };
+    let selected = match source.as_ref().map(|source| source.format) {
+        Some(photocraft_doc::adjust::LutFormat::AbstractProfile) => Lookup::Abstract,
+        Some(photocraft_doc::adjust::LutFormat::DeviceLinkProfile) => Lookup::DeviceLink,
+        _ => Lookup::Lut,
+    };
     let mut shown = choice_of(adj);
     if let Some((layer, params)) = &app.live_adjust
         && *layer == id
@@ -180,7 +195,7 @@ pub fn color_lookup_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: Layer
     let folder = Some(app.session.prefs().file_handling.lut_folder.clone()).filter(|f| !f.is_empty()).map(PathBuf::from);
     let mut picked = None;
     let mut asked = None;
-    let rows = RadioGroup::new(tl!("Lookup"), Bind::given(Lookup::Lut)).show(ui, |ui, _| {
+    let rows = RadioGroup::new(tl!("Lookup"), Bind::given(selected)).show(ui, |ui, _| {
         egui::Grid::new(("colorLookupRows", id.0)).num_columns(2).show(ui, |ui| {
             Radio::new(Lookup::Lut).label(tl!("3DLUT File")).show(ui);
             let mut picker = LutPicker::new(Bind::given(shown.clone()));
@@ -190,20 +205,17 @@ pub fn color_lookup_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: Layer
             picked = Some(picker.show(ui));
             ui.end_row();
             for kind in [Lookup::Abstract, Lookup::DeviceLink] {
-                let (label, name, load, _) = profile_row(kind);
-                Radio::new(kind).label(label).show(ui);
-                // One entry, Load …; the face reads the same while nothing is loaded, as no profile ever is.
-                let entries = [Entry::new(true, load)];
-                let out = Select::new(name, Bind::given(false), &entries).unlisted_label(load).show(ui);
-                if out.events.committed().is_some() {
+                if profile_controls(ui, kind, (selected == kind).then_some(name.as_str())) {
                     asked = Some(kind);
                 }
                 ui.end_row();
             }
         });
     });
-    if let Some(kind) = rows.output.events.committed().copied().filter(|kind| *kind != Lookup::Lut) {
-        asked = Some(kind);
+    match rows.output.events.committed().copied() {
+        Some(Lookup::Lut) if selected != Lookup::Lut => set_adjustment(app, id, json!({"lut": "none"})),
+        Some(kind) if kind != Lookup::Lut => asked = Some(kind),
+        _ => {}
     }
     if let Some(out) = picked {
         for event in &out.edit.events {
@@ -227,9 +239,9 @@ pub fn color_lookup_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: Layer
         }
     }
     if let Some(kind) = asked {
-        ask_profile(app, kind);
+        ask_profile(app, id, kind);
     }
-    let dithered = Checkbox::new(Bind::given(*dither)).label(tl!("Dither")).show(ui);
+    let dithered = Checkbox::new(Bind::given(*dither)).label(tl!("Dither")).enabled(selected == Lookup::Lut).show(ui);
     if let Some(on) = dithered.events.committed().copied() {
         set_adjustment(app, id, json!({"dither": on}));
     }

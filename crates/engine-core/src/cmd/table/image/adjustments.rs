@@ -65,7 +65,7 @@ pub fn specs() -> Vec<CommandSpec> {
         (
             "colorLookup",
             "Color Lookup…",
-            r##"{"lut":"none|warm|cool|tealOrange|bleachBypass|fadedFilm|dayForNight|monoContrast|crossProcess"="none","file":text,"dataOrder":"rgb|bgr"="rgb","tableOrder":"rgb|bgr"="bgr","interpolation":"trilinear|tetrahedral"="tetrahedral","dither":bool=true,"data":text,"dataEncoding":"text|base64"="text","fileName":text,"lutFormat":"auto|cube|3dl|look"="auto"} (file: LUT path; data: file text or encoded bytes; lutFormat overrides format detection, auto detects it; dataOrder/tableOrder: how a 3D .cube's lines and nodes are ordered, ignored for other files)"##,
+            r##"{"lut":"none|warm|cool|tealOrange|bleachBypass|fadedFilm|dayForNight|monoContrast|crossProcess"="none","file":text,"abstract":text|{"path":text}|{"data":base64},"deviceLink":text|{"path":text}|{"data":base64},"dataOrder":"rgb|bgr"="rgb","tableOrder":"rgb|bgr"="bgr","interpolation":"trilinear|tetrahedral"="tetrahedral","dither":bool=true,"data":text,"dataEncoding":"text|base64"="text","fileName":text,"lutFormat":"auto|cube|3dl|look"="auto"} (file: LUT path; data: file text or encoded bytes; lutFormat overrides format detection, auto detects it; dataOrder/tableOrder: how a 3D .cube's lines and nodes are ordered, ignored for other files)"##,
         ),
     ];
     /// Composed layer options (`path`, `opacity`, `name`, `mode`, `clipToPrevious`) belong immediately
@@ -207,6 +207,19 @@ pub fn specs() -> Vec<CommandSpec> {
                 } else {
                     adj
                 };
+                let recorded = recorded.or_else(|| {
+                    if let photocraft_doc::Adjustment::ColorLookup { source: Some(source), .. } = &adj
+                        && source.format.is_profile()
+                    {
+                        let mut params = p.clone();
+                        if let (Value::Object(params), Value::Object(embedded)) = (&mut params, crate::adjust_params::to_params(&adj)) {
+                            params.extend(embedded);
+                        }
+                        Some(params)
+                    } else {
+                        None
+                    }
+                });
                 let adj = crate::adjust_params::image_adjustment(adj);
                 let label = adj.label().to_string();
                 // Color Lookup's refusals (#14429) come after params parsing, so a wrong-typed

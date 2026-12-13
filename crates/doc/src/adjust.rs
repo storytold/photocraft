@@ -26,9 +26,20 @@ pub enum LutFormat {
     ThreeDl,
     #[serde(rename = "look")]
     Look,
+    #[serde(rename = "abstract")]
+    AbstractProfile,
+    #[serde(rename = "deviceLink")]
+    DeviceLinkProfile,
 }
 
-/// A Color Lookup's LUT file as loaded: its format and bytes, and for a 3D `.cube` the Data Order and Table Order it
+impl LutFormat {
+    /// Whether the retained source is an ICC transform instead of a sampled cube.
+    pub fn is_profile(self) -> bool {
+        matches!(self, Self::AbstractProfile | Self::DeviceLinkProfile)
+    }
+}
+
+/// A Color Lookup's source file as loaded: its format and bytes, and for a 3D `.cube` the Data Order and Table Order it
 /// was read in (the table holds the file in those orders; the bytes stay as loaded).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct LutSource {
@@ -331,7 +342,7 @@ pub enum Adjustment {
         cmyk: Option<[[f32; 5]; 4]>,
     },
     /// A 3D LUT: `size`³ RGB triplets, red varying fastest (`((b·size + g)·size + r)·3`), in 0..=1.
-    /// `lut` is None for a lookup Photoshop stores as an ICC profile (identity here).
+    /// ICC lookups keep their profile in `source` and have no sampled LUT.
     ColorLookup {
         name: String,
         lut: Option<Arc<Vec<f32>>>,
@@ -342,7 +353,7 @@ pub enum Adjustment {
         /// Ordered dither of ±½ an 8-bit step to hide banding (Photoshop's "Dither").
         #[serde(default)]
         dither: bool,
-        /// The LUT file `lut` was read from, embedded unchanged on PSD save as Photoshop does.
+        /// The input file, either the LUT `lut` was read from or an ICC lookup profile.
         /// None for a table made in PhotoCraft (a built-in look); a save also ignores it when
         /// it no longer parses to `lut`.
         #[serde(default, skip_serializing_if = "Option::is_none")]

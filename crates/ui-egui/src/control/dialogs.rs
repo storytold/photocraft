@@ -432,6 +432,14 @@ fn set(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value) ->
         return err("confirm or cancel the color picker first");
     }
     let value = p.get("value").cloned().unwrap_or(Value::Null);
+    // Preview can evaluate an ICC source immediately, before the normal confirmation gate.
+    if matches!(field, "abstract" | "deviceLink")
+        && key_of(app, id).as_deref() == Some("image.adjustments.colorLookup")
+        && let Some(authorize) = app.services.automation_command.as_ref()
+        && let Err(error) = authorize("image.adjustments.colorLookup", &json!({field: value}))
+    {
+        return super::control_error(error);
+    }
     // An adjustment dialog's address (`target`, `layer`, `document`) is not one of its fields: it retargets the dialog.
     if matches!(field, "target" | "layer" | "document") && app.adjust_open.as_ref().is_some_and(|open| open.id == id) {
         return if crate::adjust_dialog::apply_params(app, id, &json!({ field: value })) {

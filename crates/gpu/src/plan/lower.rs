@@ -208,7 +208,8 @@ pub fn adjustment_on_gpu(adj: &Adjustment, mode: photocraft_color::ColorMode) ->
         photocraft_color::ColorMode::Cmyk => cmyk_channel_adjustment(adj),
         _ => false,
     };
-    !tone_in_space && !own_channels
+    let icc_lookup = matches!(adj, Adjustment::ColorLookup { source: Some(source), .. } if source.format.is_profile());
+    !tone_in_space && !own_channels && !icc_lookup
 }
 
 /// A tone transfer as the shader's `t_decode`/`t_encode` exponent (0: the sRGB curve).

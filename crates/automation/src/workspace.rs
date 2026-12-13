@@ -803,6 +803,11 @@ pub fn authorize_desktop_engine_step(id: &str, params: &Value) -> photocraft_eng
 }
 
 fn params_contain_ambient_path(id: &str, params: &Value) -> bool {
+    if matches!(id, "image.adjustments.colorLookup" | "layer.newAdjustmentLayer.colorLookup" | "layer.setAdjustment")
+        && ["abstract", "deviceLink"].iter().filter_map(|key| params.get(*key)).any(|source| source.is_string() || source.get("path").is_some())
+    {
+        return true;
+    }
     let keys: &[&str] = match id {
         "image.adjustments.colorLookup" | "layer.newAdjustmentLayer.colorLookup" | "layer.setAdjustment" => &["file"],
         "filter.distort.displace" => &["mapPath"],

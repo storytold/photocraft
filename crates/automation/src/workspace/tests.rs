@@ -1846,3 +1846,15 @@ fn lens_profile_file_paths_are_ambient_reads() {
     assert!(authorize_engine_command("filter.lensCorrection", &serde_json::json!({"profilePath": ""})).is_ok());
     assert!(authorize_engine_command("filter.lensCorrection", &serde_json::json!({"profileXml": "<CameraProfiles/>"})).is_ok());
 }
+
+#[test]
+fn color_lookup_profile_commands_allow_embedded_data_and_refuse_paths() {
+    for id in ["image.adjustments.colorLookup", "layer.newAdjustmentLayer.colorLookup", "layer.setAdjustment"] {
+        for key in ["abstract", "deviceLink"] {
+            for source in [serde_json::json!("look.icc"), serde_json::json!({"path": "look.icc"})] {
+                assert!(authorize_engine_command(id, &serde_json::json!({key: source})).is_err(), "{id} {key}");
+            }
+            assert!(authorize_engine_command(id, &serde_json::json!({key: {"data": "AA=="}})).is_ok(), "{id} {key}");
+        }
+    }
+}

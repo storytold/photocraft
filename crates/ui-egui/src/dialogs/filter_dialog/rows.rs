@@ -21,7 +21,7 @@ use craft::imaging::ui::color_range::{ColorSamples, SampleSign, SampleTool};
 use craft::keymap::Mods;
 use craft::theme::Srgba;
 use craft::ui::buttons::ToggleButton;
-use craft::ui::choice::Swatch;
+use craft::ui::choice::{Radio, RadioGroup, Swatch};
 use craft::ui::contract::{Bind, Entry, Outcome as _, Props as _, Show as _, ShowContainer as _};
 use craft::ui::dialog::{DialogId, StackDialog as _};
 use craft::ui::display::Text;
@@ -60,6 +60,7 @@ const LUT_SIZE: &str = "lutSize";
 const LUT_ERROR: &str = "lutError";
 /// Whether the chosen LUT is a `.cube` table: Data Order and Table Order show only then (#14423).
 const LUT_CUBE: &str = "lutCube";
+pub(super) const LUT_ICC: &str = "lutIcc";
 /// A LUT Load 3D LUT… read. The picker hands over the parsed table, not the file's format, so the row can't tell a
 /// `.cube` from a `.3dl` or `.look`: such a LUT takes no Data Order or Table Order, as before #14423.
 const LUT_PICKED: &str = "lutPicked";
@@ -359,6 +360,9 @@ fn order_row(key: &str, label: Label, default: &str) -> Param {
 /// Writes a picked choice as the command's `lut` / `file` parameters; the loaded LUT already held is no pick.
 fn set_lut_choice(fields: &mut DialogFields, choice: &LutChoice) {
     let clear = |fields: &mut DialogFields, keys: &[&str]| keys.iter().for_each(|key| drop(fields.remove(key)));
+    if matches!(choice, LutChoice::None | LutChoice::Builtin(_) | LutChoice::Folder(_)) {
+        clear(fields, &["abstract", "deviceLink"]);
+    }
     fields.remove(LUT_ERROR);
     match choice {
         LutChoice::None => {
@@ -397,16 +401,48 @@ pub(crate) fn take_loaded_lut(fields: &mut DialogFields, lut: &craft::cms::lutfi
 /// application does (#14422). The rows that are remembered, Dither and Interpolation, come back as OK'd.
 fn color_lookup(app: &PhotocraftApp, params: &mut Vec<Param>) {
     let at = params.iter().position(|p| p.key == "lut").unwrap_or(params.len());
-    params.retain(|p| !matches!(p.key.as_str(), "lut" | "file"));
+    params.retain(|p| !matches!(p.key.as_str(), "lut" | "file" | "abstract" | "deviceLink"));
     let folder = Some(app.session.prefs().file_handling.lut_folder.clone()).filter(|f| !f.is_empty()).map(PathBuf::from);
     // PLAN: `craft::cms` needs the umbrella's `cms` feature in crates/ui-egui/Cargo.toml (as `panels/adjust_ui.rs`).
     // The folder is read from the preferences here: `__lutFolder` cannot be a `DialogFields` key.
-    let row = Param::custom("lut", Label::from(tl!("3D LUT File")), move |ui, fields, _| {
-        let mut picker = LutPicker::new(Bind::given(lut_choice(fields)));
-        if let Some(folder) = &folder {
-            picker = picker.folder(folder.clone());
+    let row = Param::custom("lut", Label::from(tl!("3D LUT File")), move |ui, fields, cx| {
+        use crate::adjust_ui::Lookup;
+        let selected = if fields.get("abstract").is_some() {
+            Lookup::Abstract
+        } else if fields.get("deviceLink").is_some() {
+            Lookup::DeviceLink
+        } else {
+            Lookup::Lut
+        };
+        let is_icc = selected != Lookup::Lut;
+        if fields.bool(LUT_ICC) != Some(is_icc) {
+            fields.set(LUT_ICC, is_icc);
         }
-        let out: LutPickerOutput = picker.show(ui);
+        let mut out = None;
+        let rows = RadioGroup::new(tl!("Lookup"), Bind::given(selected)).show(ui, |ui, _| {
+            egui::Grid::new("colorLookupSources").num_columns(2).show(ui, |ui| {
+                Radio::new(Lookup::Lut).label(tl!("3D LUT File")).show(ui);
+                let mut picker = LutPicker::new(Bind::given(lut_choice(fields)));
+                if let Some(folder) = &folder {
+                    picker = picker.folder(folder.clone());
+                }
+                out = Some(picker.show(ui));
+                ui.end_row();
+                for kind in [Lookup::Abstract, Lookup::DeviceLink] {
+                    let name = (selected == kind).then_some(fields.text("fileName")).flatten();
+                    if crate::adjust_ui::profile_controls(ui, kind, name) {
+                        cx.request_action(kind.profile_key());
+                    }
+                    ui.end_row();
+                }
+            });
+        });
+        match rows.output.events.committed().copied() {
+            Some(Lookup::Lut) if selected != Lookup::Lut => set_lut_choice(fields, &LutChoice::None),
+            Some(kind) if kind != Lookup::Lut => cx.request_action(kind.profile_key()),
+            _ => {}
+        }
+        let Some(out): Option<LutPickerOutput> = out else { return rows.response().clone() };
         for event in &out.edit.events {
             if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event {
                 set_lut_choice(fields, after);
@@ -423,8 +459,11 @@ fn color_lookup(app: &PhotocraftApp, params: &mut Vec<Param>) {
         }
         out.edit.response
     })
-    .companions(["file", "data", "fileName"]);
+    .companions(["file", "data", "fileName", "abstract", "deviceLink"]);
     params.insert(at.min(params.len()), row);
+    if let Some(dither) = params.iter_mut().find(|p| p.key == "dither") {
+        *dither = dither.clone().enabled_when(LUT_ICC, false);
+    }
     for (key, label, default) in [("dataOrder", Label::from(tl!("Data Order")), "rgb"), ("tableOrder", Label::from(tl!("Table Order")), "bgr")] {
         if let Some(p) = params.iter_mut().find(|p| p.key == key) {
             *p = order_row(key, label, default);
