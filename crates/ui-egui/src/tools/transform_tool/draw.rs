@@ -9,7 +9,7 @@ use craft::behavior::kurbo::{CubicBez, ParamCurve, Point, Rect};
 use craft::draw::ui::pen::{AnchorsShown, BezierOverlay, BezierTool, EditPath, EditSubpath, Knot, PathSelection};
 use craft::draw::ui::transform::{ApplyBy, Interpolation, TransformEdit, TransformOverlay, TransformPhase, TransformRequest};
 use craft::imaging::ui::selection::PointMap;
-use craft::imaging::ui::transform_preview::{PreviewDisplay, PreviewMap, TransformPreview};
+use craft::imaging::ui::transform_preview::{PreviewDisplay, PreviewMap, StyledSource, TransformPreview};
 use craft::imaging::ui::warp::{CylinderValues, CylinderWarp, WarpBend, WarpEdit, WarpGrid, WarpMesh};
 use craft::ui::canvas::{RasterDisplay, canvas_space};
 use craft::ui::contract::{Bind, Props as _, Show as _};
@@ -18,7 +18,7 @@ use craft::ui::runtime::env::{Env, Word, WordRows, WordsOverride, with_env};
 use photocraft_doc::{DocId, Document, LayerContent, LayerId};
 use photocraft_geom::warp::{Warp, WarpStyle};
 
-use super::{OpenPreview, begin, cancel, commit, warp};
+use super::{ClipSource, OpenPreview, begin, cancel, commit, warp};
 use crate::PhotocraftApp;
 use crate::state::{FreeTransform, SessionWarp};
 use crate::transform_fx::LayerStyleSource;
@@ -155,10 +155,13 @@ fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
             } else {
                 // Resolved against the canvas `ui` before `with_env` opens its child, so the id matches the Move tool's controls.
                 let id = super::box_id(ui);
+                let [_, puppet_warp] = crate::canvas_tool_menu::transform_app_rows();
+                let rows = [puppet_warp];
                 let show = |ui: &mut egui::Ui| {
                     TransformOverlay::new("Free Transform", &t.session, &settings)
                         .reference_point_pointer(!crate::frame_tool::frame_transform(t))
                         .id(id)
+                        .menu_rows(&rows)
                         .show_at(ui, rect)
                 };
                 let shown = match box_menu_words(t, &pv.doc) {
@@ -225,8 +228,9 @@ fn show_preview(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
     let mark = PaintSlot::reserve(ui.painter());
     let display = preview_display(app, ui.ctx());
     let boxed = t.session.phase() == TransformPhase::Box;
-    // The layers that get the styled preview stay PhotoCraft's: a visible layer with a style.
-    let source = LayerStyleSource::new(app).filter(|_| boxed && pv.styled.is_some());
+    // The layers that get the styled preview stay PhotoCraft's: a visible layer with a style or
+    // in a clipping group.
+    let source = composited(app).filter(|_| boxed && pv.styled.is_some());
     let (map, textures) = match t.session.warp() {
         Some(w) => (PreviewMap::mesh(&w.mesh, t.session.rect()), &pv.textures),
         None => {
@@ -245,7 +249,7 @@ fn show_preview(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
         preview = preview.display(display);
     }
     if let (Some(styled), Some(source)) = (&pv.styled, &source) {
-        preview = preview.styled(styled, source);
+        preview = preview.styled(styled, source.as_ref());
     }
     preview.show_at(ui, rect);
     if let Some(above) = &pv.above
@@ -256,19 +260,28 @@ fn show_preview(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
     mark.take_after(ui.ctx())
 }
 
-/// What the box draws for the styled layer at `zoom`, as the framework's styled preview builds it: the composite and its
-/// plan, or `None` when the box draws the bare pixels (no style, a warp, a part of the layer, the Frame tool). Tests
-/// read the pixels here; the preview keeps them as a texture.
+/// What composites the moving layer in place of its bare pixels: its clipping group (#6700),
+/// which takes its style along, else its style.
+fn composited(app: &PhotocraftApp) -> Option<Box<dyn StyledSource + '_>> {
+    match ClipSource::new(app) {
+        Some(clip) => Some(Box::new(clip)),
+        None => LayerStyleSource::new(app).map(|s| Box::new(s) as Box<dyn StyledSource + '_>),
+    }
+}
+
+/// What the box draws for the styled or clipped layer at `zoom`, as the framework's styled preview builds it: the
+/// composite and its plan, or `None` when the box draws the bare pixels (no style and no clipping group, a warp, a
+/// part of the layer, the Frame tool). Tests read the pixels here; the preview keeps them as a texture.
 #[cfg(test)]
 pub(crate) fn styled_composite(app: &PhotocraftApp, zoom: f32) -> Option<(egui::ColorImage, craft::imaging::ui::transform_preview::StylePlan)> {
     use craft::behavior::geometry::Homography;
-    use craft::imaging::ui::transform_preview::{PreviewTextures, StyledFrame, StyledSource as _, resample};
+    use craft::imaging::ui::transform_preview::{PreviewTextures, StyledFrame, resample};
     let (t, pv) = (app.ui.transform.as_ref()?, app.transform_preview.as_ref()?);
     if crate::frame_tool::frame_transform(t) || t.session.phase() != TransformPhase::Box || t.session.warp().is_some() {
         return None;
     }
     pv.styled.as_ref()?;
-    let source = LayerStyleSource::new(app)?;
+    let source = composited(app)?;
     let frame = StyledFrame::new(&pv.textures, texture_quad(t, pv), [pv.doc.size.width, pv.doc.size.height], zoom);
     let plan = craft::imaging::ui::transform_preview::StylePlan::new(
         frame.quad,
@@ -564,6 +577,10 @@ mod warp_grid_type_tests;
 #[cfg(test)]
 #[path = "context_menu_path_label_tests.rs"]
 mod context_menu_path_label_tests;
+
+#[cfg(test)]
+#[path = "context_menu_entries_tests.rs"]
+mod context_menu_entries_tests;
 
 #[cfg(test)]
 #[path = "../../free_transform_far_drag_tests.rs"]
