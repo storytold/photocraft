@@ -27,6 +27,10 @@ use photocraft_engine::export_preset_cmds::{DEFAULT_RESAMPLE, export_resample};
 
 use crate::{ExportSettings, PhotocraftApp};
 
+mod legacy;
+#[cfg(test)]
+mod legacy_layout_tests;
+
 const FORMATS: [(&str, &str); 7] = [("png", "PNG"), ("jpg", "JPG"), ("webp", "WebP"), ("tif", "TIFF"), ("tga", "TGA"), ("ico", "ICO"), ("jxl", "JPEG XL")];
 
 /// The command id Export As records its automation step under (#7207) and replays from.
@@ -39,7 +43,7 @@ const REMEMBER: SaveKey = SaveKey::new("photocraft.file.export.exportAs");
 /// The dialog's own settings: the form of the recorded step (#7207), of a saved export preset and of
 /// the pipeline's input below. [`options_of`] and [`settings_from`] convert it to and from the
 /// dialog's [`ExportOptions`].
-const SETTINGS: [&str; 14] = [
+const SETTINGS: [&str; 17] = [
     "format",
     "quality",
     "lossless",
@@ -54,6 +58,9 @@ const SETTINGS: [&str; 14] = [
     "lockAspect",
     "profile",
     "embedProfile",
+    "canvasWidth",
+    "canvasHeight",
+    "smallerFile",
 ];
 
 fn settings_of(f: &Map<String, Value>) -> Map<String, Value> {
@@ -69,8 +76,8 @@ fn valid_setting(key: &str, v: &Value) -> bool {
         "format" => v.as_str().is_some_and(|s| FORMATS.iter().any(|(k, _)| *k == s)),
         "quality" => num(1.0, 100.0),
         "scale" => num(1.0, 1000.0),
-        "width" | "height" => num(1.0, MAX_PX),
-        "lossless" | "transparency" | "lockAspect" | "embedProfile" => v.is_boolean(),
+        "width" | "height" | "canvasWidth" | "canvasHeight" => num(1.0, MAX_PX),
+        "lossless" | "transparency" | "lockAspect" | "embedProfile" | "smallerFile" => v.is_boolean(),
         "resample" => v.as_str().is_some_and(|s| export_resample(s).is_ok()),
         "metadata" => one_of(&["none", "exif", "all"]),
         "tgaBits" => one_of(&["auto", "24", "32"]),
@@ -263,6 +270,8 @@ pub(crate) fn settings_from(options: &ExportOptions, source: PixelSize) -> Map<S
 /// source size its settings are for, the preview in progress and the texture it shows. The dialog
 /// has one id, so the app keeps one of these.
 pub(crate) struct ExportOpen {
+    /// The opt-in compact dialog; normal and layer Export As keep the existing host.
+    legacy: bool,
     /// The dialog's id, which the tests read to drive it.
     #[cfg(test)]
     pub(crate) dialog: DialogId,
@@ -340,6 +349,9 @@ fn stem_of(name: &str) -> String {
 pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     let st = app.session.active().ok_or("no document")?;
     let (stem, size) = (stem_of(&st.doc.name), st.doc.size);
+    if app.session.prefs().export.use_legacy_export_as {
+        return legacy::open(app, stem, PixelSize::new(size.width, size.height));
+    }
     open_sized(app, stem, PixelSize::new(size.width, size.height), Vec::new())
 }
 
@@ -388,6 +400,7 @@ fn open_sized(app: &mut PhotocraftApp, stem: String, source: PixelSize, layers: 
         .folder_export(!cfg!(target_arch = "wasm32"));
     let id = app.framework.dialogs.open(dialog);
     app.export_open = Some(ExportOpen {
+        legacy: false,
         #[cfg(test)]
         dialog: id,
         layers,
@@ -671,18 +684,66 @@ fn export_document(doc: &Document, f: &Map<String, Value>, max_side: Option<u32>
     if srgb && (doc.mode != ColorMode::Rgb || !source_profile.same_bytes(craft::cms::Builtin::Srgb.profile())) {
         session.execute("edit.convertToProfile", json!({"profile": "srgb", "intent": "perceptual"})).map_err(|e| e.to_string())?;
     }
-    let (w, h) = export_pixels(f64::from(doc.size.width), f64::from(doc.size.height), f, max_side)?;
+    let (mut w, mut h) = export_pixels(f64::from(doc.size.width), f64::from(doc.size.height), f, max_side)?;
+    let mut canvas = legacy_canvas(f)?;
+    if let (Some(size), Some(limit)) = (canvas, max_side) {
+        // Bound both the resized image and the canvas in a proxy. A huge cropped image must not
+        // allocate its full-size intermediate merely because the requested canvas is small.
+        let full = export_pixels(f64::from(doc.size.width), f64::from(doc.size.height), f, None)?;
+        let long = full.0.max(full.1).max(size.0).max(size.1);
+        let factor = (f64::from(limit) / long).min(1.0);
+        (w, h) = scaled_size(full.0, full.1, factor);
+        canvas = Some(scaled_size(size.0, size.1, factor));
+    }
     if s_fmt(f) == "ico" && (w > 256.0 || h > 256.0) && max_side.is_none() {
         return Err("ICO export is limited to 256 × 256 pixels; reduce the export scale".into());
     }
     if (w - doc.size.width as f64).abs() >= 1.0 || (h - doc.size.height as f64).abs() >= 1.0 {
         session.execute("image.imageSize", json!({"width": w, "height": h, "resample": resample})).map_err(|e| e.to_string())?;
     }
+    if let Some((width, height)) = canvas {
+        session
+            .execute("image.canvasSize", json!({"width": width, "height": height, "anchor": "center", "extensionColor": "transparent"}))
+            .map_err(|e| e.to_string())?;
+    }
     let fmt = s_fmt(f);
+    if f.get("smallerFile").and_then(Value::as_bool) == Some(true) && fmt != "png" {
+        return Err("Smaller File applies only to PNG export".into());
+    }
     if !f.get("transparency").and_then(Value::as_bool).unwrap_or(true) || fmt == "jpg" {
         session.execute("layer.flattenImage", json!({})).map_err(|e| e.to_string())?;
     }
+    if f.get("smallerFile").and_then(Value::as_bool) == Some(true) {
+        let current = session.active().ok_or("export failed")?;
+        if u64::from(current.doc.size.width).saturating_mul(u64::from(current.doc.size.height)) > photocraft_compose::MAX_RENDER_PIXELS {
+            return Err("image is too large for indexed PNG conversion; choose a smaller image size".into());
+        }
+        crate::app::ensure_memory_to_save(&current.doc, "export.png")?;
+        // Reuse the existing bounded Indexed Color conversion, with its existing quantizer defaults.
+        // This affects the exported clone only; ordinary and Quick Export maps never carry this flag.
+        session
+            .execute("image.mode.indexedColor", json!({"colors": 256, "transparency": f.get("transparency").and_then(Value::as_bool).unwrap_or(true)}))
+            .map_err(|e| e.to_string())?;
+    }
     session.active().map(|d| (*d.doc).clone()).ok_or_else(|| "export failed".into())
+}
+
+/// The compact dialog's independent canvas, absent from ordinary Export As and Quick Export.
+fn legacy_canvas(f: &Map<String, Value>) -> Result<Option<(f64, f64)>, String> {
+    match (f.get("canvasWidth"), f.get("canvasHeight")) {
+        (None, None) => Ok(None),
+        (Some(w), Some(h)) => {
+            let width = finite_px(w.as_f64().ok_or("canvasWidth must be a number")?)?;
+            let height = finite_px(h.as_f64().ok_or("canvasHeight must be a number")?)?;
+            // The same full-canvas limit as the compositor/flatten commands, before the new
+            // canvas can reach an encoder or the indexed conversion's full RGBA working buffer.
+            if (width as u64).saturating_mul(height as u64) > photocraft_compose::MAX_RENDER_PIXELS {
+                return Err("export canvas exceeds the render limit; choose a smaller canvas".into());
+            }
+            Ok(Some((width, height)))
+        }
+        _ => Err("canvasWidth and canvasHeight must be provided together".into()),
+    }
 }
 
 /// Materialize the source interpretation only on the copy handed to an encoder.
@@ -791,11 +852,15 @@ fn preview_proxy(doc: &Document, f: &Map<String, Value>, source_profile: &Profil
 }
 
 fn scaled_estimate(bytes: usize, doc: &Document, proxy: &Document, f: &Map<String, Value>) -> u64 {
-    let full = match (f.get("width").and_then(Value::as_f64), f.get("height").and_then(Value::as_f64)) {
-        (Some(w), Some(h)) if w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 => w * h,
-        _ => {
-            let scale = n(f, "scale", 100.0) / 100.0;
-            doc.size.width as f64 * scale * doc.size.height as f64 * scale
+    let full = if let Ok(Some((w, h))) = legacy_canvas(f) {
+        w * h
+    } else {
+        match (f.get("width").and_then(Value::as_f64), f.get("height").and_then(Value::as_f64)) {
+            (Some(w), Some(h)) if w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 => w * h,
+            _ => {
+                let scale = n(f, "scale", 100.0) / 100.0;
+                doc.size.width as f64 * scale * doc.size.height as f64 * scale
+            }
         }
     };
     let small = (proxy.size.width as f64 * proxy.size.height as f64).max(1.0);
@@ -903,7 +968,7 @@ const EXACT_ESTIMATE_PX: f64 = 40_000_000.0;
 fn exact_estimate(doc: &Document, f: &Map<String, Value>, source_profile: &Profile) -> Option<u64> {
     // The size `export_document` will make: exact pixels only in pixel mode, else the scale.
     let (w, h) = export_pixels(f64::from(doc.size.width), f64::from(doc.size.height), f, None).ok()?;
-    let px = w * h;
+    let px = legacy_canvas(f).ok()?.map_or(w * h, |(cw, ch)| (w * h).max(cw * ch));
     if !px.is_finite() || px > EXACT_ESTIMATE_PX {
         return None;
     }
@@ -978,6 +1043,9 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 
 /// Runs one step of [`take`] on `open`; `false` once the dialog is closed.
 fn drive(app: &mut PhotocraftApp, ctx: &egui::Context, open: &mut ExportOpen) -> bool {
+    if open.legacy {
+        return legacy::drive(app, ctx, open);
+    }
     match app.framework.dialogs.take::<HostedExportAs>() {
         Some(DialogResult::Ok(result)) => {
             if let Err(error) = finish(app, ctx, open, result) {
@@ -1098,6 +1166,11 @@ fn start_preview(app: &PhotocraftApp, open: &ExportOpen, request: PreviewRequest
     if let Some(layer) = open.layers.first() {
         settings.insert("__layer".into(), json!(layer.0));
     }
+    if open.legacy
+        && let Some(dialog) = app.framework.dialogs.get::<legacy::HostedLegacyExportAs>()
+    {
+        dialog.augment(&mut settings);
+    }
     let profile = effective_source_profile(app, &doc);
     let signature = format!("{}:{}", Value::Object(settings.clone()), profile.content_hash());
     let layer = open.layers.first().map(|layer| layer.0);
@@ -1142,8 +1215,14 @@ fn answer_preview(app: &mut PhotocraftApp, ctx: &egui::Context, open: &mut Expor
             done = true;
         }
     }
-    if let (Some(preview), Some(dialog)) = (give, app.framework.dialogs.get_mut::<HostedExportAs>()) {
-        dialog.set_preview(preview);
+    if let Some(preview) = give {
+        if open.legacy {
+            if let Some(dialog) = app.framework.dialogs.get_mut::<legacy::HostedLegacyExportAs>() {
+                dialog.set_preview(preview);
+            }
+        } else if let Some(dialog) = app.framework.dialogs.get_mut::<HostedExportAs>() {
+            dialog.set_preview(preview);
+        }
     }
     if !done {
         open.work = Some(work);

@@ -1,0 +1,333 @@
+//! PhotoCraft #13800. Every image and metadata packet below is generated here in memory.
+
+use super::*;
+use craft::ui::dialog::StackDialog as _;
+use egui::accesskit::{Role, Toggled};
+use egui::{Event, Key, Modifiers};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+type H = Harness<'static, Box<PhotocraftApp>>;
+type Writes = Rc<RefCell<Vec<Vec<u8>>>>;
+
+fn document() -> Document {
+    let mut session = photocraft_engine::Session::new();
+    session.execute("file.new", json!({"width": 32, "height": 20, "background": "transparent", "name": "export-fixture"})).unwrap();
+    session.execute("layer.new.layer", json!({"name": "Generated blocks"})).unwrap();
+    let state = session.active_mut().unwrap();
+    let layer = state.active_layer.unwrap();
+    let doc = Arc::make_mut(state.doc_mut());
+    let surface = doc.layer_mut(layer).unwrap().surface_mut().unwrap();
+    surface.fill_rect(photocraft_geom::Rect::new(4, 4, 16, 16), &[1.0, 0.0, 0.0, 1.0]);
+    surface.fill_rect(photocraft_geom::Rect::new(16, 4, 28, 16), &[0.0, 0.0, 1.0, 1.0]);
+    doc.clone()
+}
+
+fn harness(doc: Document, enabled: bool) -> (H, Writes) {
+    harness_rendered(doc, enabled, false)
+}
+
+fn harness_rendered(doc: Document, enabled: bool, gpu: bool) -> (H, Writes) {
+    let writes = Writes::default();
+    let captured = writes.clone();
+    let files = Arc::new(craft::host::ScriptedFiles::answering([craft::host::Picked::Paths(vec!["compact.png".into()])]));
+    let services = crate::Services {
+        files: Some(files),
+        export: Some(Box::new(|doc, path, settings| {
+            photocraft_io::export(doc, path, &settings.io_options()).map(|r| (r.bytes, r.warnings)).map_err(|e| e.to_string())
+        })),
+        write: Some(Box::new(move |_, bytes| {
+            captured.borrow_mut().push(bytes.to_vec());
+            Ok(())
+        })),
+        ..Default::default()
+    };
+    let builder = Harness::builder().with_size(egui::vec2(1300.0, 1000.0)).with_max_steps(64);
+    let builder = if gpu { builder.wgpu() } else { builder };
+    let mut h = builder.build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), services);
+        app.session.add_document(doc, None);
+        app.run("prefs.set", json!({"path": "interface.language", "value": "en"})).unwrap();
+        app.run("prefs.set", json!({"path": "export.useLegacyExportAs", "value": enabled})).unwrap();
+        app
+    });
+    h.run_steps(4);
+    (h, writes)
+}
+
+fn invoke(h: &mut H, command: &str) {
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, command, json!({})).unwrap();
+    h.run_steps(5);
+}
+
+fn fields(h: &H) -> Value {
+    h.state().framework.dialogs.get::<legacy::HostedLegacyExportAs>().expect("compact Export As").json_fields().unwrap()
+}
+
+fn number(h: &mut H, name: &str, text: &str) {
+    h.get_by_role_and_label(Role::Dialog, "Export As").get_by_role_and_label(Role::SpinButton, name).click();
+    h.run_steps(1);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.event(Event::Text(text.into()));
+    h.key_press(Key::Tab);
+    h.run_steps(3);
+}
+
+fn click(h: &mut H, role: Role, name: &str) {
+    if let Some(modal) = h.query_by_role_and_label(Role::Dialog, "Export As") {
+        modal.get_by_role_and_label(role, name).click();
+    } else {
+        h.get_by_role_and_label(role, name).click();
+    }
+    h.run_steps(5);
+}
+
+#[test]
+fn legacy_export_preference_is_off_for_new_and_old_preferences() {
+    let default = photocraft_engine::prefs::Export::default();
+    assert!(!default.use_legacy_export_as);
+    let mut old = serde_json::to_value(default).unwrap();
+    old.as_object_mut().unwrap().remove("useLegacyExportAs");
+    let loaded: photocraft_engine::prefs::Export = serde_json::from_value(old).unwrap();
+    assert!(!loaded.use_legacy_export_as);
+}
+
+#[test]
+fn the_normal_export_command_selects_only_the_opted_in_dialog() {
+    let (mut h, _) = harness(document(), false);
+    let mut ordinary = None;
+    for enabled in [false, true, false] {
+        h.state_mut().run("prefs.set", json!({"path": "export.useLegacyExportAs", "value": enabled})).unwrap();
+        invoke(&mut h, COMMAND);
+        assert_eq!(h.state().framework.dialogs.get::<legacy::HostedLegacyExportAs>().is_some(), enabled);
+        assert_eq!(h.state().framework.dialogs.get::<HostedExportAs>().is_some(), !enabled);
+        if !enabled {
+            let options = h.state().framework.dialogs.get::<HostedExportAs>().unwrap().options().clone();
+            if let Some(before) = &ordinary {
+                assert_eq!(&options, before, "switching back retains the ordinary defaults");
+            }
+            ordinary = Some(options);
+        }
+        let id = h.state().export_open.as_ref().unwrap().dialog;
+        let ctx = h.ctx.clone();
+        h.state_mut().framework.dialogs.cancel_by_id(&ctx, id);
+        h.run_steps(3);
+    }
+}
+
+#[test]
+fn the_existing_export_shortcut_respects_the_same_preference() {
+    for enabled in [false, true] {
+        let (mut h, _) = harness(document(), enabled);
+        let mac = cfg!(target_os = "macos");
+        h.key_press_modifiers(Modifiers { ctrl: !mac, mac_cmd: mac, alt: true, shift: true, command: true }, Key::W);
+        h.run_steps(6);
+        assert_eq!(h.state().framework.dialogs.get::<legacy::HostedLegacyExportAs>().is_some(), enabled);
+        assert_eq!(h.state().framework.dialogs.get::<HostedExportAs>().is_some(), !enabled);
+    }
+}
+
+#[test]
+fn export_preferences_label_click_opts_in_through_its_options_group() {
+    let (mut h, _) = harness(document(), false);
+    invoke(&mut h, "file.export.exportPreferences");
+    let checkbox = h.get_by_role_and_label(Role::CheckBox, "Use legacy “Export As”");
+    assert_eq!(checkbox.accesskit_node().toggled(), Some(Toggled::False));
+    let rect = checkbox.rect();
+    // The trailing part of this labelled checkbox is text, beyond its check box.
+    crate::layers_panel_nodes::click(&mut h, egui::pos2(rect.right() - 8.0, rect.center().y), Modifiers::NONE);
+    assert_eq!(h.get_by_role_and_label(Role::CheckBox, "Use legacy “Export As”").accesskit_node().toggled(), Some(Toggled::True));
+    click(&mut h, Role::Button, "OK");
+    assert!(h.state().session.prefs().export.use_legacy_export_as);
+    invoke(&mut h, COMMAND);
+    assert!(h.state().framework.dialogs.get::<legacy::HostedLegacyExportAs>().is_some());
+}
+
+#[test]
+fn image_canvas_and_reset_controls_change_the_real_export_without_editing_the_document() {
+    let source = document();
+    let (mut h, writes) = harness(source.clone(), true);
+    invoke(&mut h, COMMAND);
+    let original = h.state().session.active().unwrap().doc.clone();
+    let history = h.state().session.active().unwrap().history.past_len();
+    number(&mut h, "Width", "16");
+    assert_eq!(fields(&h)["size"], json!(DialogSize::pixels(16, 10)));
+    number(&mut h, "Canvas Width", "40");
+    number(&mut h, "Canvas Height", "24");
+    click(&mut h, Role::Button, "Reset");
+    assert_eq!((fields(&h)["canvasWidth"].as_u64(), fields(&h)["canvasHeight"].as_u64()), (Some(16), Some(10)));
+    number(&mut h, "Canvas Width", "40");
+    number(&mut h, "Canvas Height", "24");
+    click(&mut h, Role::Button, "Export");
+    h.run_steps(8);
+    let bytes = writes.borrow();
+    assert_eq!(bytes.len(), 1, "one actual encoded file was written");
+    let decoded = photocraft_codecs::decode(&bytes[0]).unwrap();
+    assert_eq!(decoded.dimensions(), (40, 24));
+    let rgba = decoded.convert(photocraft_codecs::ChannelLayout::Rgba, photocraft_codecs::SampleType::U8);
+    assert_eq!(rgba.data()[3], 0, "the larger canvas has transparent borders");
+    let current = h.state().session.active().unwrap();
+    assert_eq!(*current.doc, source);
+    assert!(Arc::ptr_eq(&original, &current.doc));
+    assert_eq!(current.history.past_len(), history);
+}
+
+#[test]
+fn smaller_file_is_effective_png_palette_encoding_with_existing_transparency_behavior() {
+    let source = document();
+    let before = source.clone();
+    let profile = photocraft_engine::color_cmds::document_profile(&source);
+    for transparent in [false, true] {
+        let mut f =
+            json!({"format": "png", "scale": 100, "profile": "document", "transparency": transparent, "embedProfile": false}).as_object().unwrap().clone();
+        let full = export_for_encoding(&source, &f, None, &profile).unwrap();
+        let full = photocraft_io::export(&full, "full.png", &settings(&f).io_options()).unwrap().bytes;
+        assert!(photocraft_codecs::png_palette(&full).unwrap().is_none());
+        f.insert("smallerFile".into(), json!(true));
+        let indexed = export_for_encoding(&source, &f, None, &profile).unwrap();
+        assert_eq!(indexed.mode, ColorMode::Indexed);
+        let small = photocraft_io::export(&indexed, "small.png", &settings(&f).io_options()).unwrap().bytes;
+        let palette = photocraft_codecs::png_palette(&small).unwrap().expect("an actual indexed PNG");
+        assert!(palette.colors.len() <= 256);
+        assert_eq!(palette.transparent.is_some(), transparent);
+    }
+    assert_eq!(source, before, "conversion does not mutate the source");
+}
+
+#[test]
+fn compact_metadata_and_color_controls_have_real_encoder_effects_and_ignore_quick_export_conversion() {
+    use craft::cms::Builtin;
+    for (metadata, srgb, embed) in [(false, true, true), (true, true, true), (true, false, false)] {
+        let mut source = document();
+        source.icc_profile = Some(Builtin::DisplayP3.profile().to_bytes());
+        source.metadata.xmp = Some(r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">legacy-export-fixture</x:xmpmeta>"#.into());
+        let (mut h, writes) = harness(source.clone(), true);
+        h.state_mut().run("prefs.set", json!({"path": "export.convertToSrgb", "value": false})).unwrap();
+        invoke(&mut h, COMMAND);
+        assert_eq!(
+            h.get_by_role_and_label(Role::Dialog, "Export As").get_by_role_and_label(Role::CheckBox, "Convert to sRGB").accesskit_node().toggled(),
+            Some(Toggled::True)
+        );
+        click(&mut h, Role::RadioButton, if metadata { "All" } else { "None" });
+        if !srgb {
+            click(&mut h, Role::CheckBox, "Convert to sRGB");
+        }
+        if !embed {
+            click(&mut h, Role::CheckBox, "Embed Color Profile");
+        }
+        click(&mut h, Role::Button, "Export");
+        h.run_steps(8);
+        let bytes = writes.borrow();
+        assert_eq!(bytes.len(), 1);
+        let imported = photocraft_io::import("compact.png", &bytes[0]).unwrap().document;
+        assert_eq!(imported.icc_profile.is_some(), embed);
+        if embed {
+            let profile = Profile::parse(imported.icc_profile.as_deref().unwrap()).unwrap();
+            assert!(profile.same_colors(if srgb { Builtin::Srgb.profile() } else { Builtin::DisplayP3.profile() }));
+        }
+        assert_eq!(bytes[0].windows(b"legacy-export-fixture".len()).any(|w| w == b"legacy-export-fixture"), metadata);
+        assert!(!h.state().session.prefs().export.convert_to_srgb);
+        assert_eq!(*h.state().session.active().unwrap().doc, source);
+    }
+}
+
+#[test]
+fn canvas_preview_is_bounded_and_bad_canvas_params_are_refused() {
+    let doc = document();
+    let profile = photocraft_engine::color_cmds::document_profile(&doc);
+    let mut f = json!({"format": "png", "scale": 1000, "canvasWidth": 1000, "canvasHeight": 500}).as_object().unwrap().clone();
+    let proxy = export_document(&doc, &f, Some(64), &profile).unwrap();
+    assert!(proxy.size.width <= 64 && proxy.size.height <= 64);
+    f.insert("canvasWidth".into(), json!(0));
+    assert!(export_document(&doc, &f, None, &profile).is_err());
+    f.remove("canvasWidth");
+    assert!(export_document(&doc, &f, None, &profile).is_err());
+    f.insert("canvasWidth".into(), json!(300_000));
+    f.insert("canvasHeight".into(), json!(300_000));
+    assert!(export_document(&doc, &f, None, &profile).is_err(), "an absurd canvas is rejected before allocating its pixels");
+}
+
+#[test]
+fn changing_the_preference_does_not_change_quick_export_png_or_jpg_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = photocraft_engine::Session::new();
+    session.add_document(document(), None);
+    for format in ["png", "jpg"] {
+        session.execute("prefs.set", json!({"path": "export.quickExportFormat", "value": format})).unwrap();
+        session.execute("prefs.set", json!({"path": "export.metadata", "value": "none"})).unwrap();
+        let mut outputs = Vec::new();
+        for enabled in [false, true] {
+            session.execute("prefs.set", json!({"path": "export.useLegacyExportAs", "value": enabled})).unwrap();
+            let path = dir.path().join(format!("quick-{enabled}.{format}"));
+            session.execute("file.export.quickExport", json!({"path": path.to_string_lossy()})).unwrap();
+            outputs.push(std::fs::read(path).unwrap());
+        }
+        assert_eq!(outputs[0], outputs[1], "Quick Export {format} encoding is unchanged");
+    }
+}
+
+#[test]
+fn the_smaller_file_checkbox_reaches_the_actual_png_encoder() {
+    let (mut h, writes) = harness(document(), true);
+    invoke(&mut h, COMMAND);
+    click(&mut h, Role::CheckBox, "Smaller File");
+    assert_eq!(fields(&h)["smallerFile"], true);
+    click(&mut h, Role::Button, "Export");
+    h.run_steps(8);
+    let bytes = writes.borrow();
+    assert_eq!(bytes.len(), 1);
+    assert!(photocraft_codecs::png_palette(&bytes[0]).unwrap().is_some(), "the checkbox produced an indexed PNG");
+}
+
+#[test]
+fn fit_and_zoom_work_in_the_original_compact_layout() {
+    let screenshots = std::env::var_os("PHOTOCRAFT_LEGACY_EXPORT_SNAPSHOTS").map(std::path::PathBuf::from);
+    let (mut h, _) = harness_rendered(document(), true, screenshots.is_some());
+    invoke(&mut h, COMMAND);
+    let fit = h.get_by_role_and_label(Role::Dialog, "Export As").get_by_role_and_label(Role::Button, "Fit to screen").rect();
+    let out = h.get_by_role_and_label(Role::Dialog, "Export As").get_by_role_and_label(Role::Button, "Zoom out").rect();
+    assert!(fit.right() <= out.left(), "Fit precedes the zoom controls");
+    h.get_by_role_and_label(Role::Dialog, "Export As").get_by_label("Export preview");
+    h.get_by_role_and_label(Role::Dialog, "Export As").get_by_role_and_label(Role::RadioButton, "None");
+    h.get_by_role_and_label(Role::Dialog, "Export As").get_by_role_and_label(Role::CheckBox, "Embed Color Profile");
+    number(&mut h, "Zoom", "100");
+    let at_100 = h.get_by_role_and_label(Role::Dialog, "Export As").get_by_role_and_label(Role::SpinButton, "Zoom").value();
+    click(&mut h, Role::Button, "Fit to screen");
+    assert_ne!(
+        h.get_by_role_and_label(Role::Dialog, "Export As").get_by_role_and_label(Role::SpinButton, "Zoom").value(),
+        at_100,
+        "Fit changes the magnification of this small generated image"
+    );
+    if let Some(dir) = screenshots {
+        std::fs::create_dir_all(&dir).unwrap();
+        h.render().unwrap().save(dir.join("compact-export-as.png")).unwrap();
+    }
+}
+
+#[test]
+fn format_and_control_channel_path_are_effective_but_setting_a_path_does_not_export() {
+    let (mut h, writes) = harness(document(), true);
+    invoke(&mut h, COMMAND);
+    let ctx = h.ctx.clone();
+    let dialog = h.state_mut().framework.dialogs.get_mut::<legacy::HostedLegacyExportAs>().unwrap();
+    assert!(dialog.set_json_field(&ctx, "quality", json!("bad")).unwrap_err().contains("takes no input"), "PNG has no quality row");
+    click(&mut h, Role::ComboBox, "Format");
+    h.get_by_role_and_label(Role::ListBoxOption, "JPG").click();
+    h.run_steps(4);
+    assert_eq!(fields(&h)["format"], "jpg");
+    let dialog = h.state_mut().framework.dialogs.get_mut::<legacy::HostedLegacyExportAs>().unwrap();
+    assert!(dialog.set_json_field(&ctx, "smallerFile", json!("bad")).unwrap_err().contains("takes no input"));
+    dialog.set_json_field(&ctx, "path", json!("script.jpg")).unwrap();
+    h.run_steps(3);
+    assert!(writes.borrow().is_empty(), "preparing a destination does not silently export");
+    let id = h.state().export_open.as_ref().unwrap().dialog;
+    crate::dialogs::testing::confirm(h.state_mut(), id).unwrap();
+    h.run_steps(6);
+    let bytes = writes.borrow();
+    assert_eq!(bytes.len(), 1);
+    assert_eq!(bytes[0].get(..2), Some([0xff, 0xd8].as_slice()), "the selected format reached the JPEG encoder");
+}

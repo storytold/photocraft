@@ -730,6 +730,8 @@ impl Default for FileHandling {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Export {
+    /// Use the compact Export As controls. This changes only that dialog, never Quick Export encoding.
+    pub use_legacy_export_as: bool,
     pub quick_export_format: QuickExportFormat,
     /// PNG › Transparency: on, Quick Export keeps transparent pixels (RGBA); off, it writes an
     /// opaque RGB PNG matted on white (#13784).
@@ -750,6 +752,7 @@ pub struct Export {
 impl Default for Export {
     fn default() -> Self {
         Self {
+            use_legacy_export_as: false,
             quick_export_format: QuickExportFormat::Png,
             png_transparency: true,
             quick_export_location: ExportLocation::Ask,

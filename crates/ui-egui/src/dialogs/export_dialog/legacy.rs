@@ -1,0 +1,501 @@
+//! Compact Export As, built from PhotoCraft's form and preview components.
+//!
+//! Functional requirements: <https://github.com/storytold/photocraft/issues/13800>.
+//! The opt-in controls implement those requirements with existing PhotoCraft operations. Their grouping and
+//! presentation are original; no external interface, artwork, encoding measurements or assets are used.
+
+use super::*;
+use craft::ui::buttons::{Button, Link};
+use craft::ui::choice::{Checkbox, Radio, RadioGroup};
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, clicked};
+use craft::ui::dialog::{DialogStack, FieldRefusal, HeldOk, StackDialog, dialog_id, serde_fields, set_serde_field};
+use craft::ui::display::Text;
+use craft::ui::form::{Field, FieldGroup};
+use craft::ui::layout_components::{Row, Stack};
+use craft::ui::patterns::form_dialogs::{FormDialog, PreviewPane, PreviewView, PreviewZoom, SizingWords};
+use craft::ui::pickers::Select;
+use craft::ui::runtime::env::Env;
+use craft::ui::runtime::memory::{saved_value, set_saved_value};
+use craft::ui::runtime::requests::{PathFilter, PathRequest};
+use craft::ui::text::NumberField;
+use serde::{Deserialize, Serialize};
+
+const KEY: &str = "file.exportAs";
+const SAVED: SaveKey = SaveKey::new("photocraft.file.export.legacy");
+const GUIDE: &str = "https://github.com/storytold/photocraft/blob/main/docs/user/guides/export-an-image.md";
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct Values {
+    pub options: ExportOptions,
+    /// None follows Image Size; Reset removes the independent canvas size.
+    pub canvas: Option<[u32; 2]>,
+    pub smaller_file: bool,
+}
+
+impl Values {
+    pub(super) fn augment(&self, fields: &mut Map<String, Value>) {
+        if let Some([width, height]) = self.canvas {
+            fields.insert("canvasWidth".into(), json!(width));
+            fields.insert("canvasHeight".into(), json!(height));
+        }
+        if self.options.format == "png" && self.smaller_file {
+            fields.insert("smallerFile".into(), json!(true));
+        }
+    }
+
+    fn canvas_size(&self, source: PixelSize) -> PixelSize {
+        self.canvas.map_or_else(|| self.options.output_size(source), |[w, h]| PixelSize::new(w, h))
+    }
+}
+
+pub(super) struct Answer {
+    values: Values,
+    path: PathBuf,
+}
+
+pub(super) struct HostedLegacyExportAs {
+    id: DialogId,
+    file_name: String,
+    source: PixelSize,
+    values: Values,
+    opening: Values,
+    defaults: ExportFormatDefaults,
+    open: bool,
+    view: PreviewView,
+    preview: Option<ExportPreview>,
+    revision: u64,
+    wanted: bool,
+    pick: Option<PathRequest>,
+    path: Option<PathBuf>,
+    path_answered: bool,
+    saving: bool,
+}
+
+impl HostedLegacyExportAs {
+    fn new(ctx: &egui::Context, file_name: String, source: PixelSize, options: ExportOptions, defaults: ExportFormatDefaults) -> Self {
+        let mut values = saved_value::<Option<Values>>(ctx, &SAVED).unwrap_or(Values { options, ..Values::default() });
+        values.options = values.options.fitted(&dialog_formats(), &RESAMPLE_CHOICES, source);
+        values.options.scale_all.clear();
+        if values.canvas.is_some_and(|s| s.into_iter().any(|v| v == 0 || f64::from(v) > MAX_PX)) {
+            values.canvas = None;
+        }
+        Self {
+            id: dialog_id(KEY),
+            file_name,
+            source,
+            opening: values.clone(),
+            values,
+            defaults,
+            open: true,
+            view: PreviewView::fitting(),
+            preview: None,
+            revision: 0,
+            wanted: true,
+            pick: None,
+            path: None,
+            path_answered: false,
+            saving: false,
+        }
+    }
+
+    pub(super) fn augment(&self, fields: &mut Map<String, Value>) {
+        self.values.augment(fields);
+    }
+
+    fn wanted_preview(&mut self) -> Option<PreviewRequest<ExportOptions>> {
+        std::mem::take(&mut self.wanted).then(|| PreviewRequest::new(self.revision, self.values.options.clone()))
+    }
+
+    pub(super) fn set_preview(&mut self, preview: ExportPreview) {
+        if preview.revision == self.revision {
+            self.preview = Some(preview);
+        }
+    }
+
+    fn request_save(&mut self) {
+        if self.saving {
+            return;
+        }
+        let formats = dialog_formats();
+        let format = formats.iter().find(|f| f.id == self.values.options.format);
+        let extension = format.map_or("png", |f| f.extension);
+        let filters = format.map(|f| PathFilter::new(f.name, &[f.extension]));
+        // Keep the common app filename sanitization, including portable device names. Bound
+        // the suggestion as the normal SDK dialog does; the user can choose another name.
+        let bounded: String = self.file_name.chars().take(80).collect();
+        let stem = if bounded.chars().all(|c| c.is_whitespace() || c == '.') { tl!("Untitled").to_string() } else { layer_file_stem(&bounded) };
+        self.pick = Some(PathRequest::save("path", format!("{stem}.{extension}"), filters));
+        self.saving = true;
+    }
+
+    fn cancel_requests(&mut self) {
+        self.saving = false;
+        self.pick = None;
+        self.path = None;
+        self.path_answered = false;
+    }
+}
+
+impl StackDialog for HostedLegacyExportAs {
+    type Result = Answer;
+    fn id(&self) -> DialogId {
+        self.id
+    }
+    fn key(&self) -> Option<&str> {
+        Some(KEY)
+    }
+    fn held_state(&self) -> Option<HeldOk> {
+        self.saving.then_some(HeldOk::Waiting)
+    }
+
+    fn confirm(&mut self, _: &egui::Context) -> Option<Answer> {
+        if let Some(path) = self.path.take() {
+            return Some(Answer { values: self.values.clone(), path });
+        }
+        self.request_save();
+        None
+    }
+
+    fn json_fields(&self) -> Option<Value> {
+        let Value::Object(mut fields) = serde_fields(&self.values.options)? else { return None };
+        let canvas = self.values.canvas_size(self.source);
+        fields.insert("canvasWidth".into(), json!(canvas.width));
+        fields.insert("canvasHeight".into(), json!(canvas.height));
+        fields.insert("smallerFile".into(), json!(self.values.smaller_file));
+        fields.insert("path".into(), self.path.as_ref().map_or(Value::Null, |p| json!(p.to_string_lossy())));
+        Some(Value::Object(fields))
+    }
+
+    fn set_json_field(&mut self, _: &egui::Context, field: &str, value: Value) -> Result<(), String> {
+        let rejected = || FieldRefusal::Rejects(&value).message(field);
+        let format = dialog_formats().into_iter().find(|f| f.id == self.values.options.format);
+        let inactive = match field {
+            "bits" | "scale_all" => true, // The compact dialog offers one file and automatic bit depth.
+            "lossless" => format.as_ref().is_none_or(|f| !f.lossless),
+            "quality" => format.as_ref().is_none_or(|f| !f.quality || (f.lossless && self.values.options.lossless)),
+            "transparency" => format.as_ref().is_none_or(|f| !f.transparency),
+            _ => false,
+        };
+        if inactive {
+            return Err(FieldRefusal::Inactive.message(field));
+        }
+        match field {
+            "path" => {
+                self.path = Some(PathBuf::from(value.as_str().filter(|p| !p.is_empty()).ok_or_else(rejected)?));
+                return Ok(());
+            }
+            "canvasWidth" | "canvasHeight" => {
+                let v = value.as_f64().filter(|v| v.is_finite() && v.fract() == 0.0 && (1.0..=MAX_PX).contains(v)).ok_or_else(rejected)? as u32;
+                let mut size = self.values.canvas_size(self.source);
+                if field == "canvasWidth" {
+                    size.width = v;
+                } else {
+                    size.height = v;
+                }
+                self.values.canvas = Some([size.width, size.height]);
+            }
+            "smallerFile" => {
+                if self.values.options.format != "png" {
+                    return Err(FieldRefusal::Inactive.message(field));
+                }
+                self.values.smaller_file = value.as_bool().ok_or_else(rejected)?;
+            }
+            "format" => {
+                let format = value.as_str().filter(|s| FORMATS.iter().any(|(key, _)| key == s)).ok_or_else(rejected)?;
+                if self.values.options.format != format {
+                    self.values.options.format = format.to_owned();
+                    if format == "jpg" {
+                        self.values.options.quality = self.defaults.jpeg_quality;
+                    }
+                    if format == "webp" {
+                        self.values.options.quality = self.defaults.webp_quality;
+                        self.values.options.lossless = self.defaults.webp_lossless;
+                    }
+                }
+            }
+            _ => set_serde_field(&mut self.values.options, field, value)?,
+        }
+        self.revision = self.revision.saturating_add(1);
+        self.wanted = true;
+        Ok(())
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui, _: &DialogStack) -> Option<DialogResult<Answer>> {
+        let measuring = craft::ui::runtime::measure::active(ui.ctx());
+        if !measuring
+            && self.path_answered
+            && let Some(path) = self.path.take()
+        {
+            return Some(DialogResult::Ok(Answer { values: self.values.clone(), path }));
+        }
+        let before = self.values.clone();
+        let source = self.source;
+        let defaults = self.defaults;
+        let preview = self.preview.clone();
+        let view = &mut self.view;
+        let shown = FormDialog::new(tl!("Export As").to_string(), Bind::bound(&mut self.values))
+            .opened(Bind::bound(&mut self.open))
+            .opening(self.opening.clone())
+            .ok_label(tl!("Export").to_string())
+            .ok_enabled(!self.saving)
+            .accept_stays_open(true)
+            .enter_confirms(false)
+            .show(ui, |ui, _, values| {
+                // A compact PhotoCraft form: two control rows above one preview, not an external window replica.
+                Stack::new().show(ui, |ui, _| {
+                    Row::new().show(ui, |ui, _| {
+                        output_controls(ui, values, defaults);
+                        image_controls(ui, values, source);
+                        canvas_controls(ui, values, source);
+                    });
+                    Row::new().show(ui, |ui, _| {
+                        metadata_controls(ui, values);
+                        color_controls(ui, values);
+                    });
+                    preview_controls(ui, preview.as_ref(), view);
+                    Link::new(tl!("Learn more about export options.").to_string()).url(GUIDE).show(ui);
+                });
+                true
+            });
+        if !measuring && before != self.values {
+            self.revision = self.revision.saturating_add(1);
+            self.wanted = true;
+        }
+        if !measuring && shown.picked == Some(0) {
+            self.request_save();
+        }
+        shown.closed.map(|_| DialogResult::Cancel)
+    }
+}
+
+fn number(ui: &mut egui::Ui, label: String, value: f64, range: std::ops::RangeInclusive<f64>) -> Option<f64> {
+    let mut edited = Some(value);
+    Field::new(label.clone()).show(ui, |ui, _| {
+        NumberField::new(label, Bind::bound(&mut edited)).range(range).step(1.0).show(ui);
+    });
+    edited.filter(|v| v.is_finite() && *v != value)
+}
+
+fn output_controls(ui: &mut egui::Ui, values: &mut Values, defaults: ExportFormatDefaults) {
+    FieldGroup::new(tl!("File").to_string()).show(ui, |ui, _| {
+        let entries: Vec<_> = FORMATS.iter().map(|(id, name)| Entry::new((*id).to_string(), *name)).collect();
+        let before = values.options.format.clone();
+        Field::new(tl!("Format").to_string()).show(ui, |ui, _| {
+            Select::new(tl!("Format").to_string(), Bind::bound(&mut values.options.format), &entries).show(ui);
+        });
+        if before != values.options.format {
+            if values.options.format == "jpg" {
+                values.options.quality = defaults.jpeg_quality;
+            }
+            if values.options.format == "webp" {
+                values.options.quality = defaults.webp_quality;
+                values.options.lossless = defaults.webp_lossless;
+            }
+        }
+        let formats = dialog_formats();
+        if let Some(format) = formats.iter().find(|f| f.id == values.options.format) {
+            if format.lossless {
+                Checkbox::new(tl!("Lossless").to_string(), Bind::bound(&mut values.options.lossless)).show(ui);
+            }
+            if format.quality && (!format.lossless || !values.options.lossless) {
+                let range = format.quality_steps();
+                if let Some(v) = number(ui, tl!("Quality").to_string(), f64::from(values.options.quality), f64::from(*range.start())..=f64::from(*range.end()))
+                {
+                    values.options.quality = v as u8;
+                }
+            }
+            if format.transparency {
+                Checkbox::new(tl!("Transparency").to_string(), Bind::bound(&mut values.options.transparency)).show(ui);
+            }
+        }
+        if values.options.format == "png" {
+            Checkbox::new(tl!("Smaller File").to_string(), Bind::bound(&mut values.smaller_file))
+                .tooltip(tl!("Use an indexed PNG with up to 256 colors.").to_string())
+                .show(ui);
+        }
+    });
+}
+
+fn image_controls(ui: &mut egui::Ui, values: &mut Values, source: PixelSize) {
+    FieldGroup::new(tl!("Image Size").to_string()).show(ui, |ui, _| {
+        let size = values.options.output_size(source);
+        if let Some(w) = number(ui, tl!("Width").to_string(), f64::from(size.width), 1.0..=MAX_PX) {
+            let h = if values.options.lock_aspect {
+                (f64::from(size.height) * w / f64::from(size.width.max(1))).round().clamp(1.0, MAX_PX) as u32
+            } else {
+                size.height
+            };
+            values.options.size = DialogSize::pixels(w as u32, h);
+        }
+        let size = values.options.output_size(source);
+        if let Some(h) = number(ui, tl!("Height").to_string(), f64::from(size.height), 1.0..=MAX_PX) {
+            let w = if values.options.lock_aspect {
+                (f64::from(size.width) * h / f64::from(size.height.max(1))).round().clamp(1.0, MAX_PX) as u32
+            } else {
+                size.width
+            };
+            values.options.size = DialogSize::pixels(w, h as u32);
+        }
+        Checkbox::new(tl!("Constrain proportions").to_string(), Bind::bound(&mut values.options.lock_aspect)).show(ui);
+        let percent = f64::from(values.options.output_size(source).width) / f64::from(source.width.max(1)) * 100.0;
+        if let Some(scale) = number(ui, tl!("Scale").to_string(), percent, 1.0..=1000.0) {
+            values.options.size = DialogSize::Scale(scale);
+        }
+        let words = Env::of(ui).words::<SizingWords>();
+        let entries: Vec<_> = std::iter::once(Resample::Automatic)
+            .chain(RESAMPLE_CHOICES.into_iter().filter(|method| *method != Resample::Automatic))
+            .map(|method| {
+                Entry::new(
+                    method,
+                    if method == Resample::Automatic { craft::ui::runtime::env::Label::from(tl!("Bicubic Auto").to_string()) } else { method.label(&words) },
+                )
+            })
+            .collect();
+        Field::new(tl!("Resample").to_string()).show(ui, |ui, _| {
+            Select::new(tl!("Resample").to_string(), Bind::bound(&mut values.options.resample), &entries).show(ui);
+        });
+    });
+}
+
+fn canvas_controls(ui: &mut egui::Ui, values: &mut Values, source: PixelSize) {
+    FieldGroup::new(tl!("Canvas Size").to_string()).show(ui, |ui, _| {
+        let size = values.canvas_size(source);
+        if let Some(w) = number(ui, tl!("Canvas Width").to_string(), f64::from(size.width), 1.0..=MAX_PX) {
+            values.canvas = Some([w as u32, size.height]);
+        }
+        let size = values.canvas_size(source);
+        if let Some(h) = number(ui, tl!("Canvas Height").to_string(), f64::from(size.height), 1.0..=MAX_PX) {
+            values.canvas = Some([size.width, h as u32]);
+        }
+        if clicked(&Button::new(tl!("Reset").to_string()).show(ui)) {
+            values.canvas = None;
+        }
+    });
+}
+
+fn metadata_controls(ui: &mut egui::Ui, values: &mut Values) {
+    FieldGroup::new(tl!("Metadata").to_string()).show(ui, |ui, _| {
+        RadioGroup::new(tl!("Metadata").to_string(), Bind::bound(&mut values.options.metadata)).show(ui, |ui, _| {
+            Radio::new(ExportMetadata::None).label(tl!("None").to_string()).show(ui);
+            Radio::new(ExportMetadata::Exif).label(tl!("EXIF").to_string()).show(ui);
+            Radio::new(ExportMetadata::All).label(tl!("All").to_string()).show(ui);
+        });
+    });
+}
+
+fn color_controls(ui: &mut egui::Ui, values: &mut Values) {
+    FieldGroup::new(tl!("Color Space").to_string()).show(ui, |ui, _| {
+        let mut srgb = values.options.profile == ExportProfile::Srgb;
+        Checkbox::new(tl!("Convert to sRGB").to_string(), Bind::bound(&mut srgb)).show(ui);
+        values.options.profile = if srgb { ExportProfile::Srgb } else { ExportProfile::Document };
+        Checkbox::new(tl!("Embed Color Profile").to_string(), Bind::bound(&mut values.options.embed_profile)).show(ui);
+    });
+}
+
+fn preview_controls(ui: &mut egui::Ui, preview: Option<&ExportPreview>, view: &mut PreviewView) {
+    let state = preview.map_or(PreviewState::Pending(None), |p| p.state.clone());
+    let shown = PreviewPane::state(tl!("Export preview").to_string(), state, view).show(ui);
+    *view = shown.view.unwrap_or(shown.shown);
+    Row::new().show(ui, |ui, _| {
+        if clicked(&Button::new(tl!("Fit to screen").to_string()).show(ui)) {
+            *view = PreviewView::fitting();
+        }
+        if let Some(next) = PreviewZoom::new(view).show(ui).view {
+            *view = next;
+        }
+        let caption = match preview.and_then(|p| p.estimate) {
+            Some(SizeEstimate::Exact(bytes)) => format!("{:.1} KB", bytes as f64 / 1000.0),
+            Some(SizeEstimate::Proxy(bytes)) => format!("{} {:.1} KB", tl!("About"), bytes as f64 / 1000.0),
+            _ => tl!("Calculating file size…").to_string(),
+        };
+        Text::new(caption).show(ui);
+    });
+}
+
+pub(super) fn open(app: &mut PhotocraftApp, stem: String, source: PixelSize) -> Result<DialogId, String> {
+    let prefs = app.session.prefs().export.clone();
+    let mut defaults = ExportFormatDefaults::default();
+    defaults.jpeg_quality = jpg_step_of_preference(u8::try_from(prefs.jpeg_quality.clamp(1, 100)).unwrap_or(85));
+    defaults.webp_quality = u8::try_from(prefs.webp_quality.clamp(1, 100)).unwrap_or(85);
+    defaults.webp_lossless = prefs.webp_lossless;
+    let mut options = ExportOptions::default();
+    options.quality = defaults.jpeg_quality;
+    options.lossless = defaults.webp_lossless;
+    let dialog = HostedLegacyExportAs::new(app.ctx(), stem, source, options, defaults);
+    let id = app.framework.dialogs.open(dialog);
+    app.export_open = Some(ExportOpen {
+        legacy: true,
+        #[cfg(test)]
+        dialog: id,
+        layers: Vec::new(),
+        source,
+        texture: None,
+        picking: false,
+        work: None,
+        last: None,
+    });
+    Ok(id)
+}
+
+pub(super) fn drive(app: &mut PhotocraftApp, ctx: &egui::Context, open: &mut ExportOpen) -> bool {
+    match app.framework.dialogs.take::<HostedLegacyExportAs>() {
+        Some(DialogResult::Ok(answer)) => {
+            let mut fields = settings_from(&answer.values.options, open.source);
+            answer.values.augment(&mut fields);
+            match export_to(app, &fields, &answer.path.to_string_lossy()) {
+                Ok(_) => set_saved_value(ctx, &SAVED, Some(answer.values)),
+                Err(error) => {
+                    app.ui.status = error;
+                    app.ui.status_error = true;
+                }
+            }
+            return false;
+        }
+        Some(_) => return false,
+        None => {}
+    }
+    let Some(dialog) = app.framework.dialogs.get_mut::<HostedLegacyExportAs>() else { return false };
+    let wanted = dialog.wanted_preview();
+    let pick = dialog.pick.take();
+    if let Some(request) = pick {
+        let suggested = request.file_name.unwrap_or_default();
+        let answer = |app: &mut PhotocraftApp, path: String| -> Result<Value, String> {
+            if let Some(open) = app.export_open.as_mut() {
+                open.picking = false;
+            }
+            if let Some(dialog) = app.framework.dialogs.get_mut::<HostedLegacyExportAs>() {
+                dialog.path = Some(PathBuf::from(path));
+                dialog.path_answered = true;
+            }
+            Ok(json!({}))
+        };
+        match app.pick_export(&suggested, answer) {
+            Ok(_) => open.picking = true,
+            Err(error) => {
+                if let Some(dialog) = app.framework.dialogs.get_mut::<HostedLegacyExportAs>() {
+                    dialog.cancel_requests();
+                }
+                if error != crate::file_dialog::CANCELLED {
+                    app.ui.status = error;
+                    app.ui.status_error = true;
+                }
+            }
+        }
+    } else if open.picking && !app.file_dialog_open() {
+        open.picking = false;
+        if let Some(dialog) = app.framework.dialogs.get_mut::<HostedLegacyExportAs>() {
+            dialog.cancel_requests();
+        }
+    }
+    let wanted = wanted.or_else(|| {
+        let (revision, options, hash, scratch) = open.last.as_ref()?;
+        (working_profile_hash(app) != *hash || crate::scratch_reads::generation() != *scratch).then(|| PreviewRequest::new(*revision, options.clone()))
+    });
+    if let Some(request) = wanted {
+        open.last = Some((request.revision, request.options.clone(), working_profile_hash(app), crate::scratch_reads::generation()));
+        open.work = start_preview(app, open, request);
+    }
+    answer_preview(app, ctx, open);
+    true
+}
