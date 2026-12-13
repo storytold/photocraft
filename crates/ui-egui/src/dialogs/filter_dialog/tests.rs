@@ -591,7 +591,7 @@ fn unsharp_mask_keeps_the_typed_fractional_radius_through_apply() {
         .accesskit_node()
         .value()
         .unwrap_or_default();
-    assert!(shown.contains("1.5") || shown.contains("1,5"), "the field shows the typed tenths, not a rounded pixel: {shown:?}");
+    assert!(matches!(shown.trim(), "1.5 px" | "1,5 px"), "Radius shows the typed tenths with the pixel unit: {shown:?}");
     assert!(ok(h.state_mut(), id), "OK applies the filter");
     let (_, applied) = h.state().session.journal.iter().rev().find(|(name, _)| name == command).expect("the applied filter command");
     assert_eq!(applied["radius"], json!(1.5), "the applied command keeps the fraction");
