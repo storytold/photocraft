@@ -291,11 +291,9 @@ pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         let free_controls = last.is_none() && crate::canvas::transform_controls_frame(app).is_some();
         return Some(last.is_some_and(|command| command == id) || (free_controls && id == "edit.freeTransform"));
     }
-    // Edit › Transform › Warp carries a check while the active layer is warped (a smart object
-    // with a stored warp, or a Warp box open), as the reference's does: picking it then edits
-    // that warp (#9798).
+    // Edit › Transform › Warp is checked while its Warp session is open (#18200).
     if id == "edit.transform.warp" {
-        return Some(crate::transform_tool::warps_active_layer(app));
+        return Some(app.ui.transform.as_ref().is_some_and(|t| t.session.warp().is_some()));
     }
     // Layer › Layer Style carries a check mark in front of each effect the active layer has (#14844).
     // Several instances of one kind are allowed, so an entry is checked while the layer holds at
