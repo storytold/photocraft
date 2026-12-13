@@ -304,6 +304,9 @@ fn hidden_target(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
 /// a group's pixels. Those tools say why in an alert; the other tools say a hidden target in the status bar. True when
 /// the press is refused.
 fn press_refused(app: &mut PhotocraftApp, tool: Tool) -> bool {
+    if crate::eraser_ui::background_eraser_blocked(app, tool) {
+        return true;
+    }
     let hidden = hidden_target(app, tool);
     if let Some(message) = crate::brush_refusal::alert(app, tool, hidden.is_some()) {
         let _ = crate::dialogs::alerts::alert(app, message);
@@ -422,6 +425,11 @@ impl CanvasTool for Preflight<'_, '_> {
             if !resizes && self.refused(pointer, at) {
                 return ToolAction::Done;
             }
+            // The Adjustment Brush's ⌥-click with "Choose an object" on samples; the tool answers the press itself,
+            // while the ⌥ stand-in only lends its pointer (#20043).
+            if self.alt_stand_in && self.scope.with_app(|app| crate::adjustment_brush::alt_click(app, pointer.mods, at)) {
+                return ToolAction::Done;
+            }
         }
         self.inner.press(pointer, cx)
     }
@@ -490,9 +498,13 @@ impl CanvasTool for Preflight<'_, '_> {
         self.inner.takes(button, mods)
     }
 
-    /// A quick-pick chord keeps the pointer: the press is the preflight's.
+    /// A quick-pick chord keeps the pointer: the press is the preflight's. Otherwise the Adjustment
+    /// Brush keeps its own ⌥-press but lends the pointer to the Eyedropper stand-in while "Choose an
+    /// object" is on, so ⌥ shows the eyedropper (#20043); a dialog's canvas pick keeps its own ⌥.
     fn lends(&self, cx: &ToolContext<'_>) -> bool {
-        (self.dialog || !self.scope.with_app(|app| super::quick_pick::takes(app, cx.mods))) && self.inner.lends(cx)
+        (self.dialog || !self.scope.with_app(|app| super::quick_pick::takes(app, cx.mods)))
+            && (self.inner.lends(cx)
+                || (self.own_tool && self.alt_stand_in && self.scope.with_app(|app| super::cursor_policy::adjustment_brush_alt_samples(app, cx.mods))))
     }
 
     fn autoscrolls(&self) -> bool {
@@ -535,7 +547,9 @@ impl Preflight<'_, '_> {
                 return crate::adjustment_brush::press_refused(app);
             }
             // Auto-Select's press picks the layer to move, so the hidden active layer is not its target.
-            let picks = tool == Tool::Move && !crate::move_ui::moves_selected_pixels_with(app, tool) && app.ui.tool_options.move_auto_select != mods.cmd;
+            // ⌘ flips Auto-Select only in the Move tool itself, not in the Move that ⌘ summons (#9619).
+            let flip = mods.cmd && app.ui.tool == Tool::Move;
+            let picks = tool == Tool::Move && !crate::move_ui::moves_selected_pixels_with(app, tool) && app.ui.tool_options.move_auto_select != flip;
             // The Spot Healing Brush's Alt-click heals nothing whatever the target is, so its alert comes before the
             // target-painting refusals (#12563).
             crate::retouch_ui::spot_healing_alt_click(app, tool, mods)
@@ -616,7 +630,7 @@ fn with_rig<R>(
     // an ignored press to the stand-in of a held key.
     let perspective_idle = fam == Family::PerspectiveCrop && crate::perspective_crop_ui::hands_command_to_move(&tools.perspective);
     let command_wanted = stand_ins && !scale_ruler && !transform_open && (rotate_view || perspective_idle || takes_command_stand_in(tool));
-    let alt_wanted = stand_ins && !transform_open && super::cursor_policy::alt_eyedropper(tool);
+    let alt_wanted = stand_ins && !transform_open && (super::cursor_policy::alt_eyedropper(tool) || crate::adjustment_brush::choosing(app, tool));
     let source_wanted = stand_ins && matches!(tool, Tool::CloneStamp | Tool::Healing);
 
     let CanvasTools {
