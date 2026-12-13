@@ -164,7 +164,7 @@ fn cfg_without_test(expr: &str) -> Option<bool> {
     if expr == "test" {
         return Some(false);
     }
-    if expr == "" {
+    if expr.is_empty() {
         return None;
     }
     let open = expr.find('(')?;
