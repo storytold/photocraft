@@ -137,6 +137,7 @@ pub fn specs() -> Vec<CommandSpec> {
             // modes, a hidden pixel layer and a layer mask (#14429).
             enabled: match kind {
                 "brightnessContrast" => crate::adjust_cmds::brightness_contrast_enabled,
+                "colorBalance" => crate::adjust_cmds::color_balance_enabled,
                 "channelMixer" => crate::adjust_cmds::channel_mixer_target_enabled,
                 "colorLookup" => crate::adjust_cmds::color_lookup_enabled,
                 _ => crate::adjust_cmds::has_adjustable,
@@ -145,6 +146,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 let kind = p.get("__kind").and_then(Value::as_str).unwrap_or("invert").to_string();
                 if kind == "brightnessContrast" {
                     crate::adjust_cmds::brightness_contrast_empty_refusal(s, p)?;
+                }
+                if kind == "colorBalance" {
+                    crate::adjust_cmds::color_balance_refusal(s, p)?;
                 }
                 if kind == "channelMixer" {
                     crate::adjust_cmds::channel_mixer_refusal(s, p)?;
