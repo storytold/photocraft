@@ -85,8 +85,8 @@ pub(super) fn prepare(
     let prior = if defaults.ignore_xmp_sidecars { None } else { prior_settings(path)? };
     let crop = prior.as_ref().and_then(|(_, crop)| *crop);
     let prior = prior.map(|(settings, _)| settings);
-    let mut settings = prior.clone().unwrap_or_default();
-    let opts = crate::jobs::import_options(s.prefs());
+    let mut opts = crate::jobs::import_options(s.prefs());
+    opts.camera_matching = defaults.camera_matching();
     let mut imported = photocraft_io::import_with_options(name, bytes, &opts).map_err(fail)?;
     if imported.preview_only || !imported.warnings.iter().any(|warning| warning.contains(photocraft_io::raw::DEVELOPED_NOTE)) {
         return Err(match as_ext {
@@ -94,10 +94,13 @@ pub(super) fn prepare(
             None => EngineError::Other(format!("{shown}: complete RAW development is required")),
         });
     }
-    if prior.is_none() && defaults.apply_auto_tone {
+    let (mut settings, auto) =
+        prior.map_or_else(|| defaults.opening_adjustments(imported.document.metadata.exif.as_deref().map(Vec::as_slice)), |settings| (settings, false));
+    if auto {
         let surface = imported.document.layers.iter().find_map(|layer| layer.surface()).ok_or(EngineError::NoDocument)?;
         photocraft_algo::camera_raw::auto_tone(&auto_sample(surface), &mut settings);
     }
+    let camera_matching = photocraft_io::raw::developed_camera_matching(&imported.warnings);
     let tuning = RawTuning {
         temperature: settings.temperature,
         tint: settings.tint,
@@ -110,11 +113,15 @@ pub(super) fn prepare(
         dehaze: settings.dehaze,
         // The sidecar's crop, as the interactive open applies it: before the Camera Raw step.
         crop,
+        camera_matching,
     };
-    if tuning != (RawTuning { demosaic: opts.demosaic, ..Default::default() }) {
+    if tuning != (RawTuning { demosaic: opts.demosaic, camera_matching, ..Default::default() }) {
         super::open::raw_defaults(s, &imported.warnings, &mut imported.document);
         let (mut developed, wb) = photocraft_io::raw::import_raw_tuned(name, bytes, &tuning).map_err(fail)?;
         developed.document.resolution_dpi = imported.document.resolution_dpi;
+        if imported.warnings.iter().any(|warning| warning == photocraft_io::raw::CAMERA_MATCH_UNAVAILABLE) {
+            developed.warnings.push(photocraft_io::raw::CAMERA_MATCH_UNAVAILABLE.into());
+        }
         imported = developed;
         settings.exposure = 0.0;
         settings.shadows = 0.0;

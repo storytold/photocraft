@@ -982,7 +982,7 @@ pub(crate) fn after_open(
         notices::io_warnings(app, &opened, warnings);
         // A raw that opened without the dialog is developed by its sidecar / Camera Raw Defaults.
         if let Some(index) = app.session.active_index() {
-            crate::camera_raw_ui::opened_without_dialog(app, index, name, path, warnings);
+            crate::camera_raw_ui::opened_without_dialog(app, index, name, path, bytes, warnings);
         }
     }
     // Script events bound to "Open Document".

@@ -409,6 +409,36 @@ fn camera_rendering(cam: &[[f32; 3]], w: usize, h: usize) -> Vec<u8> {
     jpeg(Image::from_u8(w as u32, h as u32, ChannelLayout::Rgb, px).unwrap())
 }
 
+#[test]
+fn camera_matching_replaces_calibrated_color_and_survives_redevelopment() {
+    use photocraft_io::raw::{CameraMatching, CameraModel, RawTuning, import_raw_tuned};
+
+    let (w, h) = (480, 320);
+    let camera = patches(w, h);
+    let preview = camera_rendering(&camera, w, h);
+    let mut raw = DngSpec::cfa(w, h, mosaic(&camera, w, [0, 1, 1, 2], 0, 65535));
+    raw.make = "PhotoCraft Test".into();
+    raw.model = "Studio".into();
+    raw.as_shot_neutral = Some([1.0; 3]);
+    raw.color_matrix1 = Some((21, [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]));
+    raw.ifd0_extra.push((514, Val::Long(vec![preview.len() as u32])));
+    raw.ifd0_extra.push((513, Val::Long(vec![0])));
+    let preview_offset = raw.build().len() as u32;
+    raw.ifd0_extra.last_mut().unwrap().1 = Val::Long(vec![preview_offset]);
+    let mut bytes = raw.build();
+    bytes.extend(preview);
+
+    let factory = import("studio.dng", &bytes).unwrap();
+    let policy = CameraMatching { global: false, cameras: vec![(CameraModel { make: raw.make, model: raw.model }, true)] };
+    let opts = photocraft_io::ImportOptions { camera_matching: Some(std::sync::Arc::new(policy)), ..Default::default() };
+    let matched = photocraft_io::import_with_options("studio.dng", &bytes, &opts).unwrap();
+    assert!(fitted(&matched.warnings), "{:?}", matched.warnings);
+    let redeveloped = import_raw_tuned("studio.dng", &bytes, &RawTuning { camera_matching: true, ..Default::default() }).unwrap().0;
+    let pixels = |r: &photocraft_io::ImportResult| photocraft_io::document_to_image(&r.document, &mut Vec::new()).unwrap().data().to_vec();
+    assert_ne!(pixels(&factory), pixels(&matched), "camera rendering changes the sensor develop");
+    assert_eq!(pixels(&matched), pixels(&redeveloped), "re-developing retains the camera rendering");
+}
+
 fn jpeg(img: Image) -> Vec<u8> {
     photocraft_codecs::encode(&img, Format::Jpeg, &EncodeOptions { jpeg_quality: 95, ..Default::default() }).unwrap()
 }

@@ -73,6 +73,7 @@ pub(super) struct PrefsCustom {
     gpu_info: Vec<String>,
     adapters: Vec<String>,
     installed_ram: Option<u64>,
+    raw_cameras: super::fields::raw_opening_defaults::Cameras,
     /// The agent link's state, for the Agents page.
     #[cfg(not(target_arch = "wasm32"))]
     agent_status: craft::automation::agents::AgentLinkStatus,
@@ -99,6 +100,7 @@ impl PrefsCustom {
             gpu_info,
             adapters: app.perf.gpu_info.adapters.clone(),
             installed_ram: crate::gpu_canvas::physical_memory().filter(|n| *n > 0),
+            raw_cameras: super::fields::raw_opening_defaults::cameras(app),
             #[cfg(not(target_arch = "wasm32"))]
             agent_status: app.services.agent_link.as_ref().map(|link| link.status().clone()).unwrap_or_default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -134,6 +136,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             RAW_SHARPEN_FOR => raw_sharpen_for_row(ui, draft),
             RAW_SHARPEN_AMOUNT => raw_sharpen_amount_row(ui, draft),
             super::fields::raw_workflow_presets::WORKFLOW_PRESET => super::fields::raw_workflow_presets::row(ui, draft),
+            super::fields::raw_opening_defaults::GLOBAL => super::fields::raw_opening_defaults::rows(ui, draft, &self.raw_cameras),
             GRIDLINE_EVERY => gridline_every_row(ui, draft),
             GRID_UNIT => grid_unit_row(ui, draft, self.lang),
             GRID_SUBDIVISIONS => grid_subdivisions_row(ui, draft),

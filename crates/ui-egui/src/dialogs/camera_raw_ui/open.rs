@@ -31,6 +31,8 @@ pub struct RawOpen {
     pub developed_with: photocraft_io::raw::Demosaic,
     /// The method chosen in the dialog: Open re-develops when it differs from `developed_with`.
     pub demosaic: photocraft_io::raw::Demosaic,
+    /// The camera matching request the import used to choose the raw's base look.
+    pub camera_matching: bool,
     /// The file decoded once for the dialog's preview and for Open's re-develop (the sensor data
     /// is 2 bytes per pixel): freed with the last copy of this, when the dialog closes.
     pub decoded: Option<std::sync::Arc<photocraft_io::raw::RawDecode>>,
@@ -89,6 +91,7 @@ pub fn queue_open_dialog(
         bytes: bytes.cloned(),
         developed_with: method,
         demosaic: method,
+        camera_matching: photocraft_io::raw::developed_camera_matching(warnings),
         decoded: None,
         crop: report.crop,
         marks: report.marks,
@@ -124,13 +127,9 @@ pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut ra
     }
     // The file's sidecar (`IMG_0001.xmp` beside it) fills the dialog, as Camera Raw's does; the
     // status bar names what it could not apply.
-    let mut params = CameraRaw::default();
-    let mut from_sidecar = false;
-    if let Some((loaded, report, file)) = raw.path.as_deref().and_then(|path| read_configured_sidecar(app, path)) {
-        params = loaded;
+    let (params, auto_tone) = if let Some((loaded, report, file)) = raw.path.as_deref().and_then(|path| read_configured_sidecar(app, path)) {
         raw.crop = report.crop;
         raw.marks = report.marks.clone();
-        from_sidecar = true;
         app.ui.status = if report.ignored.is_empty() {
             crate::i18n::fmt(tl!("Settings from {name}"), &[("name", &file)])
         } else {
@@ -140,9 +139,10 @@ pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut ra
             )
         };
         app.ui.status_error = false;
-    }
-    // Camera Raw Defaults › Apply auto tone: a file without its own settings opens with Auto.
-    let auto_tone = !from_sidecar && app.session.prefs().raw_defaults.apply_auto_tone;
+        (loaded, false)
+    } else {
+        opening_adjustments(app, raw.document)
+    };
     open_raw_pixels(app, ctx, layer, surf, params, RawStart { raw, original: None, auto_tone })
 }
 
@@ -159,12 +159,19 @@ fn attach_decode(raw: &mut RawOpen) {
         _ => None,
     };
     if let Some(b) = file {
-        raw.decoded = photocraft_io::raw::take_kept_decode(&b).or_else(|| photocraft_io::raw::RawDecode::new(&b).ok().map(std::sync::Arc::new));
+        raw.decoded = photocraft_io::raw::take_kept_decode(&b)
+            .filter(|decode| decode.camera_matching() == raw.camera_matching)
+            .or_else(|| photocraft_io::raw::RawDecode::with_camera_matching(&b, raw.camera_matching).ok().map(std::sync::Arc::new));
     }
 }
 
 pub(super) fn document_index(app: &PhotocraftApp, id: photocraft_doc::DocId) -> Option<usize> {
     app.session.documents().iter().position(|st| st.doc.id == id)
+}
+
+pub(super) fn opening_adjustments(app: &PhotocraftApp, id: photocraft_doc::DocId) -> (CameraRaw, bool) {
+    let exif = document_index(app, id).and_then(|i| app.session.documents().get(i)).and_then(|st| st.doc.metadata.exif.as_deref().map(Vec::as_slice));
+    app.session.prefs().raw_defaults.opening_adjustments(exif)
 }
 
 /// The non-default settings of `p` as engine params.
@@ -234,9 +241,10 @@ pub(super) fn commit_open_raw(app: &mut PhotocraftApp, params: &CameraRaw, raw: 
         // The sidecar's crop: re-developing crops the document, before the Camera Raw step, so
         // the post-crop vignette centres on the crop as in Camera Raw.
         crop,
+        camera_matching: raw.camera_matching,
     };
     // The open itself: the default settings, developed with the method it was opened with.
-    let as_opened = photocraft_io::raw::RawTuning { demosaic: raw.developed_with, ..Default::default() };
+    let as_opened = photocraft_io::raw::RawTuning { demosaic: raw.developed_with, camera_matching: raw.camera_matching, ..Default::default() };
     // Without the file the raw-stage settings stay RGB adjustments, like the filter's.
     let source = match (&raw.bytes, &raw.path) {
         (Some(b), _) => Some(photocraft_engine::jobs::OpenSource::Bytes(b.clone())),
@@ -437,7 +445,14 @@ fn finish_open_raw(
 /// A raw that opened without the dialog (Camera Raw Defaults › Open in Camera Raw off): its
 /// sidecar's settings develop it as the dialog's Open would, and the Camera Raw Defaults apply.
 /// `warnings` are the import's; only a developed raw qualifies.
-pub fn opened_without_dialog(app: &mut PhotocraftApp, index: usize, name: &str, path: Option<&str>, warnings: &[String]) {
+pub fn opened_without_dialog(
+    app: &mut PhotocraftApp,
+    index: usize,
+    name: &str,
+    path: Option<&str>,
+    bytes: Option<&std::sync::Arc<Vec<u8>>>,
+    warnings: &[String],
+) {
     if !warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE)) {
         return;
     }
@@ -451,29 +466,28 @@ pub fn opened_without_dialog(app: &mut PhotocraftApp, index: usize, name: &str, 
         decoded: None,
         developed_with: method,
         demosaic: method,
+        camera_matching: photocraft_io::raw::developed_camera_matching(warnings),
         crop: None,
         initial_auto: None,
         marks: Default::default(),
         trash: false,
     };
-    let mut params = CameraRaw::default();
     let sidecar = path.and_then(|path| read_configured_sidecar(app, path)).map(|(loaded, report, _)| {
         raw.crop = report.crop;
         raw.marks = report.marks;
         loaded
     });
-    if let Some(loaded) = &sidecar {
-        params = loaded.clone();
-    } else if app.session.prefs().raw_defaults.apply_auto_tone
-        && let Some(px) = app.session.active().and_then(|st| st.doc.layer(st.active_layer?)).and_then(|l| l.surface()).map(|s| sample_pixels(s, 512))
-    {
+    let (mut params, auto_tone) = sidecar.as_ref().map_or_else(|| opening_adjustments(app, document), |settings| (settings.clone(), false));
+    // Preserve the existing no-dialog Auto behavior for pathless raws.
+    raw.bytes = bytes.filter(|_| !auto_tone).cloned();
+    if auto_tone && let Some(px) = app.session.active().and_then(|st| st.doc.layer(st.active_layer?)).and_then(|l| l.surface()).map(|s| sample_pixels(s, 512)) {
         photocraft_algo::camera_raw::auto_tone(&px, &mut params);
     }
     let r = if params.is_identity() && raw.crop.is_none() {
         let defaults = app.session.prefs().raw_defaults.clone();
         finish_open_raw(app, index, params, None, &raw, &defaults)
     } else {
-        commit_open_raw(app, &params, &raw, sidecar.as_ref())
+        commit_open_raw(app, &params, &raw, (!auto_tone).then_some(&params))
     };
     if let Err(e) = r {
         app.ui.status = e;

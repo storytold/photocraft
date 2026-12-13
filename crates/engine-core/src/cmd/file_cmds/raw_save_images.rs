@@ -35,6 +35,8 @@ pub struct RawSaveInput {
     pub settings: CameraRaw,
     /// Its demosaic.
     pub demosaic: Demosaic,
+    /// The rendering used to open the raw in RAW Develop.
+    pub camera_matching: bool,
     /// Its sidecar's crop, which the develop applies as Open does.
     pub crop: Option<photocraft_io::camera_raw_xmp::Crop>,
 }
@@ -42,7 +44,7 @@ pub struct RawSaveInput {
 impl RawSaveInput {
     /// The raw named `name` at `path`, developed with `settings` and `demosaic`.
     pub fn new(name: impl Into<String>, path: Option<String>, settings: CameraRaw, demosaic: Demosaic) -> Self {
-        RawSaveInput { name: name.into(), path, bytes: None, settings, demosaic, crop: None }
+        RawSaveInput { name: name.into(), path, bytes: None, settings, demosaic, camera_matching: false, crop: None }
     }
 
     /// The raw's bytes, so it is not read again.
@@ -198,6 +200,7 @@ fn develop(prefs: &Preferences, input: &RawSaveInput, bytes: &[u8], options: &Sa
         texture: s.texture,
         dehaze: s.dehaze,
         crop: input.crop,
+        camera_matching: input.camera_matching,
     };
     let (developed, white_balance) =
         photocraft_io::raw::import_raw_tuned(&input.name, bytes, &tuning).map_err(|error| EngineError::Other(error.to_string()))?;

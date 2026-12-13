@@ -52,6 +52,7 @@ craft-crs = { workspace = true }
 craft-xml = { workspace = true }
 thiserror = { workspace = true }
 ttf-parser = "0.25.1"
+serde = { workspace = true }
 serde_json = { workspace = true }
 blake3 = { version = "1.8", default-features = false, features = ["pure"] }
 # pdn.rs inflates Paint.NET's gzip pixel chunks.

@@ -306,6 +306,7 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
         return;
     }
     super::fields::raw_workflow_presets::forget_prompt(app.ctx());
+    super::fields::raw_opening_defaults::forget_controls(app.ctx());
     let doc = match SettingsDocument::new(PrefPages::of(app.session.prefs())) {
         Ok(doc) => doc,
         Err(error) => {
@@ -402,6 +403,9 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if let Some(request) = picked {
         crate::color_picker_ui::open_for_window(app, PickWindow::Preferences, request);
     }
+    if super::fields::raw_opening_defaults::take_import_request(ctx) && window_open(app) {
+        import_raw_develop_preset(app);
+    }
     if let Some(notice) = range_alert {
         let alert =
             if notice.error_icon { Alert::new(notice.title, Label::Empty).tone(Tone::Bad, notice.message) } else { Alert::new(notice.title, notice.message) };
@@ -418,6 +422,38 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         ctx.request_repaint();
     }
     if let Err(error) = write_all(app, batches)
+        && let Some(dialog) = app.framework.dialogs.get_mut::<PrefsDialog>()
+    {
+        dialog.state.error = Some(error);
+    }
+}
+
+fn import_raw_develop_preset(app: &mut PhotocraftApp) {
+    use super::fields::raw_opening_defaults::{PRESETS, parse_preset, upsert_preset};
+    use craft::host::{PickRequest, Picked};
+    let request = PickRequest::open("raw-develop-preset").filter(tl!("RAW Develop Settings").to_string(), &["xmp"]);
+    let result = app.ask_file(request, |app, picked| {
+        let (path, bytes) = match picked {
+            Picked::Paths(paths) => {
+                let path = paths.first().ok_or(crate::file_dialog::CANCELLED)?;
+                let bytes =
+                    photocraft_format::read_file_limited(path, photocraft_io::camera_raw_xmp::MAX_XMP_BYTES as u64).map_err(|error| error.to_string())?;
+                (path.to_string_lossy().into_owned(), bytes)
+            }
+            Picked::Contents(contents) => contents.into_iter().next().ok_or(crate::file_dialog::CANCELLED)?,
+            _ => return Err(crate::file_dialog::CANCELLED.into()),
+        };
+        let preset = parse_preset(&path, &bytes)?;
+        if let Some(doc) = app.framework.dialogs.get_mut::<PrefsDialog>().and_then(|dialog| dialog.doc.as_mut()) {
+            let draft = doc.draft_mut();
+            let mut presets = draft.get(PRESETS).unwrap_or_default();
+            upsert_preset(&mut presets, preset);
+            draft.set(PRESETS, &presets);
+            app.ctx().request_repaint();
+        }
+        Ok(json!({}))
+    });
+    if let Err(error) = result
         && let Some(dialog) = app.framework.dialogs.get_mut::<PrefsDialog>()
     {
         dialog.state.error = Some(error);

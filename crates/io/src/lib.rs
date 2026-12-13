@@ -683,7 +683,7 @@ pub fn import_with_svg_group_depth_and_interrupt(
 }
 
 /// The user's settings that shape an import.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ImportOptions {
     /// SVG groups nested deeper than this are rasterised.
     pub max_group_depth: usize,
@@ -692,6 +692,7 @@ pub struct ImportOptions {
     /// Keep a developed raw's sensor data for its open-time Camera Raw dialog
     /// ([`raw::take_kept_decode`]) instead of decoding the file again there.
     pub keep_raw: bool,
+    pub camera_matching: Option<std::sync::Arc<raw::CameraMatching>>,
     /// PSD layer/mask/merged pixel allowance, including conversion workspace, and the
     /// equivalent allowance for a layered TIFF's composite and retained decoded image. May
     /// lower the default cap; 0 uses the adaptive budget. Does not cover metadata or
@@ -725,6 +726,7 @@ impl Default for ImportOptions {
             max_group_depth: photocraft_doc::MAX_GROUP_DEPTH,
             demosaic: raw::Demosaic::default(),
             keep_raw: false,
+            camera_matching: None,
             psd_max_pixel_bytes: 0,
             flat_max_pixel_bytes: 0,
             pdf_dpi: 300.0,
@@ -1176,13 +1178,7 @@ fn import_stages(
         Route::Xcf => xcf::import(name, bytes, ctl),
         Route::GzippedXcf => xcf::import(name, &xcf::gunzip(bytes)?, ctl),
         Route::Pdn => pdn::import(name, bytes, ctl),
-        Route::Raw => {
-            if opts.keep_raw {
-                raw::import_raw_demosaic_keeping(name, bytes, opts.demosaic)
-            } else {
-                raw::import_raw_demosaic(name, bytes, opts.demosaic)
-            }
-        }
+        Route::Raw => raw::import_raw_matching(name, bytes, opts.demosaic, opts.keep_raw, opts.camera_matching.as_deref()),
         Route::Svg => svg::import_svg_with_group_depth(name, bytes, opts.max_group_depth),
         // A `.tx` texture opens as its first MIP level, read-only.
         Route::Flat if is_tx_texture(name, bytes) => flat::import_tx(name, bytes, opts, ctl),

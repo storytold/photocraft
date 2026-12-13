@@ -334,27 +334,31 @@ pub(super) fn with_settings(app: &PhotocraftApp, held: &HeldRaw, item: RawFilmIt
 }
 
 /// The settings Open develops a never-shown filmstrip raw with, and what they started from:
-/// its sidecar's, else the Camera Raw Defaults' Auto when that is on, else the defaults.
+/// its sidecar's or the selected opening default.
 pub(super) fn first_settings(app: &PhotocraftApp, raw: &mut RawOpen) -> (CameraRaw, Option<CameraRaw>) {
     if let Some((loaded, report, _)) = raw.path.as_deref().and_then(|path| read_configured_sidecar(app, path)) {
         raw.crop = report.crop;
         return (loaded.clone(), Some(loaded));
     }
-    let auto = default_auto_settings(app, raw);
-    raw.initial_auto = auto.clone().map(std::sync::Arc::new);
-    (auto.unwrap_or_default(), None)
-}
-
-/// The settings Reset to Default gives `raw`: the Camera Raw Defaults' Auto when that is on, else
-/// the defaults. Its sidecar is not read.
-pub(super) fn default_settings(app: &PhotocraftApp, raw: &RawOpen) -> CameraRaw {
-    default_auto_settings(app, raw).unwrap_or_default()
-}
-
-fn default_auto_settings(app: &PhotocraftApp, raw: &RawOpen) -> Option<CameraRaw> {
-    if !app.session.prefs().raw_defaults.apply_auto_tone {
-        return None;
+    let (settings, auto_tone) = super::open::opening_adjustments(app, raw.document);
+    if auto_tone {
+        let auto = auto_settings(app, raw);
+        raw.initial_auto = auto.clone().map(std::sync::Arc::new);
+        (auto.unwrap_or(settings), None)
+    } else {
+        raw.initial_auto = None;
+        let initial = (!settings.is_identity()).then(|| settings.clone());
+        (settings, initial)
     }
+}
+
+/// The opening default Reset to Default gives this raw, independent of its sidecar.
+pub(super) fn default_settings(app: &PhotocraftApp, raw: &RawOpen) -> CameraRaw {
+    let (settings, auto_tone) = super::open::opening_adjustments(app, raw.document);
+    if auto_tone { auto_settings(app, raw).unwrap_or(settings) } else { settings }
+}
+
+fn auto_settings(app: &PhotocraftApp, raw: &RawOpen) -> Option<CameraRaw> {
     let st = app.session.documents().get(super::open::document_index(app, raw.document)?)?;
     let surf = st.doc.layers.iter().find_map(|l| l.surface())?;
     let (area, w, h) = super::convert::preview_area(st.doc.bounds(), surf).ok()?;
