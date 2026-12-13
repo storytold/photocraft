@@ -296,3 +296,30 @@ fn psd_template_open_keeps_print_metadata_opaque_without_a_save_path() {
     assert_eq!(opened.doc.print_settings.unwrap().scale, 75.0);
     assert!(opened.doc.metadata.xmp.as_deref().unwrap().contains("urn:photocraft:print:1"));
 }
+
+#[test]
+fn changing_only_global_paper_with_fit_on_keeps_saved_manual_scale_and_document_clean() {
+    let mut s = session();
+    let first = json!({"paper": "letter", "scaleToFit": true, "scale": 75.0});
+    remember_print(&mut s, &first).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("Fit.pcraft");
+    std::fs::write(&path, photocraft_format::save_to_bytes(&s.active().unwrap().doc, &photocraft_format::SaveOptions::default()).unwrap()).unwrap();
+    s.saved_to(path.to_string_lossy().into_owned());
+    let before = s.active().unwrap().doc.clone();
+    let revision = s.active().unwrap().revision;
+    let mut second = print_dialog_settings(&s);
+    second["paper"] = json!("a4");
+    assert_ne!(layout(&before, &first, "file.print").unwrap().rect, layout(&before, &second, "file.print").unwrap().rect);
+    assert_eq!(second["scale"], 75.0, "Fit uses an effective render scale without overwriting the saved manual field");
+    remember_print(&mut s, &second).unwrap();
+    assert!(!s.active().unwrap().is_dirty());
+    assert_eq!(s.active().unwrap().revision, revision);
+    assert!(Arc::ptr_eq(&before, &s.active().unwrap().doc));
+    second["scaleToFit"] = json!(false);
+    second["scale"] = json!(50.0);
+    remember_print(&mut s, &second).unwrap();
+    assert!(s.active().unwrap().is_dirty(), "explicitly changing Fit remains a document setting");
+    assert_eq!(s.active().unwrap().doc.print_settings.unwrap().scale, 50.0);
+    assert!(!s.active().unwrap().doc.print_settings.unwrap().scale_to_fit);
+}

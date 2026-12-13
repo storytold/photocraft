@@ -117,3 +117,30 @@ fn changing_documents_while_print_is_open_cannot_save_into_the_new_document() {
     assert!(Arc::ptr_eq(&second, &h.state().session.active().unwrap().doc));
     assert!(h.state().session.prefs().dialogs.get(PRINT_UNIT_PREF).is_none());
 }
+
+#[test]
+fn global_paper_change_with_fit_on_updates_derived_size_without_dirtying_the_document() {
+    let (app, first) = app_with_document(json!({"width": 600, "height": 400}), None);
+    let mut h = harness(app);
+    set_fields(h.state_mut(), first, json!({"scale": 75.0, "scaleToFit": true}));
+    h.run_steps(3);
+    click(&mut h, "Done");
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("Fit.pcraft");
+    let bytes = photocraft_format::save_to_bytes(&h.state().session.active().unwrap().doc, &photocraft_format::SaveOptions::default()).unwrap();
+    std::fs::write(&path, bytes).unwrap();
+    h.state_mut().session.saved_to(path.to_string_lossy().into_owned());
+    let before = h.state().session.active().unwrap().doc.clone();
+    let revision = h.state().session.active().unwrap().revision;
+    let next = open_print(h.state_mut());
+    h.run_steps(3);
+    let width = fields(&h, next)["printWidth"].as_f64().unwrap();
+    set_fields(h.state_mut(), next, json!({"paper": "a4"}));
+    h.run_steps(3);
+    assert_ne!(fields(&h, next)["printWidth"].as_f64().unwrap(), width, "Fit updates the displayed size for the global paper");
+    assert_eq!(fields(&h, next)["scale"], 75.0, "current Fit UI keeps the disabled manual Scale value");
+    click(&mut h, "Done");
+    assert!(!h.state().session.active().unwrap().is_dirty());
+    assert_eq!(h.state().session.active().unwrap().revision, revision);
+    assert!(Arc::ptr_eq(&before, &h.state().session.active().unwrap().doc));
+}
