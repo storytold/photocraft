@@ -1086,11 +1086,17 @@ fn registry_filesystem_path_params_are_classified() {
         "paths": ["/outside/photocraft-probe.psd"],
     });
     let preference_probe = serde_json::json!({"path": ".scriptEvents", "value": {}});
+    // File Info accepts filesystem paths only inside its template operation.
+    let template_probe = serde_json::json!({"template":{"action":"export","path":"/outside/photocraft-probe.xmp"}});
     let unclassified: Vec<_> = photocraft_engine::command_specs()
         .iter()
         .filter(|spec| documents_filesystem_path_params(spec.id, spec.params))
         .filter(|spec| {
-            let params = if spec.id == "prefs.set" { &preference_probe } else { &probe };
+            let params = match spec.id {
+                "prefs.set" => &preference_probe,
+                "file.fileInfo" => &template_probe,
+                _ => &probe,
+            };
             authorize_engine_command(spec.id, params).is_ok()
         })
         .map(|spec| spec.id)

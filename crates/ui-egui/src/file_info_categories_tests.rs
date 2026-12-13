@@ -271,7 +271,7 @@ fn file_info_lists_twelve_categories_in_order_with_only_measured_tooltips() {
     h.get_by_role_and_label(Role::TextInput, "Document Title");
     assert!(h.query_by_role_and_label(Role::Heading, "Camera Information").is_none(), "Camera Data isn't appended to Basic");
     h.get_by_role_and_label(Role::Button, "Preferences");
-    h.get_by_role_and_label(Role::Button, "Template Folder");
+    h.get_by_role_and_label(Role::ComboBox, "Template Folder");
 }
 
 #[test]
