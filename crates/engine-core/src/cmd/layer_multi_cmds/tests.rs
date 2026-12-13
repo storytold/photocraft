@@ -94,6 +94,29 @@ fn translate_in_points_follows_the_resolution() {
     }
 }
 
+#[test]
+fn layer_select_rejects_misspelled_keys_without_changing_the_selection() {
+    let mut s = session(8);
+    let a = rect_layer(&mut s, Rect::new(10, 10, 20, 20));
+    let a_name = doc(&s).layer(a).unwrap().name.clone();
+    let b = rect_layer(&mut s, Rect::new(30, 10, 40, 20));
+    let id = "layer.select";
+    let error = s.execute(id, json!({"layer": a.0, "mdoe": "add"})).unwrap_err();
+    assert!(error.to_string().contains("unknown parameter `mdoe`"), "{error}");
+    assert_eq!(sel(&s), vec![b]);
+    assert_eq!(s.active().unwrap().active_layer, Some(b));
+
+    s.execute(id, json!({"name": a_name, "occurrence": 0, "mode": "add"})).unwrap();
+    assert_eq!(s.active().unwrap().active_layer, Some(a));
+    assert!(sel(&s).contains(&b));
+
+    s.execute(id, json!({"layer": {"ordinal": "Frnt"}})).unwrap();
+    assert_eq!(sel(&s), vec![b]);
+    s.execute(id, json!({"layers": [b.0, a.0]})).unwrap();
+    assert_eq!(s.active().unwrap().active_layer, Some(a));
+    assert_eq!(sel(&s).len(), 2);
+}
+
 /// `remove` deselects a selected layer, leaves an unselected one alone and never empties the
 /// selection.
 #[test]
