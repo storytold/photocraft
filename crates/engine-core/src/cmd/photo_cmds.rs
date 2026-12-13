@@ -335,25 +335,34 @@ impl Sources {
     }
 }
 
+/// Whether Photomerge or Merge to HDR Pro takes the session's open documents as inputs.
+pub fn uses_open_documents(p: &Value) -> bool {
+    p.get("useOpenDocuments").and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// Resolve the file inputs used by Photomerge and Merge to HDR Pro.
+pub fn input_files(p: &Value) -> Result<Vec<String>> {
+    // "Use open documents" ignores the dialog's prefilled folder (#13580).
+    // An explicit file list still adds to the open documents.
+    match p.get("paths").or_else(|| p.get("input")).filter(|v| !(uses_open_documents(p) && v.is_string())) {
+        Some(Value::Array(a)) => Ok(a.iter().filter_map(Value::as_str).map(str::to_string).collect()),
+        Some(Value::String(dir)) => list_images(dir),
+        _ => Ok(Vec::new()),
+    }
+}
+
 /// Flattens the open documents and files named by `p` into common-format sources. With a
 /// `budget`, each source is read, imported and admitted by [`SourceLoad`]; `None` (Merge to HDR
 /// Pro) only flattens, as before. `cmd` names the command in errors.
 fn load_sources(s: &Session, p: &Value, cmd: &str, budget: Option<usize>) -> Result<Loaded> {
     let mut src = Sources::default();
     let mut load = SourceLoad::new(budget);
-    // "Use open documents" merges exactly the open documents; the dialog also sends its prefilled
-    // folder (a string), which is not scanned then (#13580). Explicit file lists still add on top.
-    let open = p.get("useOpenDocuments").and_then(Value::as_bool).unwrap_or(false);
-    if open {
+    if uses_open_documents(p) {
         for d in s.documents() {
             src.add(&mut load, d.doc.name.clone(), &d.doc, 0, cmd)?;
         }
     }
-    let paths: Vec<String> = match p.get("paths").or_else(|| p.get("input")).filter(|v| !(open && v.is_string())) {
-        Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).map(str::to_string).collect(),
-        Some(Value::String(dir)) => list_images(dir)?,
-        _ => Vec::new(),
-    };
+    let paths = input_files(p)?;
     #[cfg(not(target_arch = "wasm32"))]
     if src.out.is_empty()
         && paths.len() >= 2
