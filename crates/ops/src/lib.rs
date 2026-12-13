@@ -413,6 +413,15 @@ impl History {
         self.undo.iter().map(|state| state.id).chain(std::iter::once(self.current_id)).chain(self.redo.iter().rev().map(|state| state.id))
     }
 
+    /// The ids of every state that can still come back: the rows, the states Clear History took
+    /// off while it can be undone, and the states the latest record evicted while a rollback can
+    /// put them back.
+    pub fn kept_ids(&self) -> impl Iterator<Item = u64> + '_ {
+        let cleared = self.cleared.iter().flat_map(|c| c.undo.iter().chain(c.redo.iter()));
+        let evicted = self.last_record.iter().flat_map(|r| r.evicted.iter().map(|(_, state)| state));
+        self.row_ids().chain(cleared.chain(evicted).map(|state| state.id))
+    }
+
     /// The History panel row of the state with id `id`, if it is still held.
     pub fn row_of(&self, id: u64) -> Option<usize> {
         let past = self.undo.len();

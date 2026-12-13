@@ -150,7 +150,7 @@ fn new_layer_respects_existing_clipping_groups_at_the_new_anchor() {
 mod separate_groups;
 
 #[test]
-fn two_ordinary_groups_use_the_top_child_and_explicit_footer_placements_keep_the_active_anchor() {
+fn separate_ordinary_groups_and_explicit_below_keep_the_active_anchor() {
     let a = pixels("A");
     let b = pixels("B");
     let (a_id, b_id) = (a.id, b.id);
@@ -173,8 +173,9 @@ fn two_ordinary_groups_use_the_top_child_and_explicit_footer_placements_keep_the
     create(&mut s, json!({"position": "below"}), &[0, 0]);
     assert!(s.undo());
 
+    // #20886: Alt+click's dialog follows the topmost selected layer, as the menu does.
     select(&mut s, &[high_id, a_id]);
-    create(&mut s, json!({(FOOTER_ORIGIN): true}), &[0, 1]);
+    create(&mut s, json!({(FOOTER_ORIGIN): true}), &[3]);
     assert!(s.undo());
 
     select(&mut s, &[a_id]);
