@@ -133,7 +133,7 @@ their names and need revalidation.
   small boot module. You can also precompress and let the server send `Content-Encoding: br`.
 - **Caching:** `Cache-Control: public, max-age=31536000, immutable` on the files whose names
   carry a hash (the parts and `photocraft-web-boot-<hash>.*`), and `no-cache` on `index.html`,
-  `app/photocraft-web.js` and `app/parts.txt`. The sample `_headers` and `.htaccess` do this.
+  `app/photocraft-web.js`, `app/parts.txt` and everything in `app/snippets/` (their directory names hash the crate and version, not the contents). The sample `_headers` and `.htaccess` do this.
 - **HTTPS:** WebGPU (and the clipboard) only work in a secure context, which means `https://`
   or `http://localhost`. Over plain HTTP elsewhere, the app falls back to WebGL2.
 - **No special isolation headers:** PhotoCraft doesn't use `SharedArrayBuffer`, so it doesn't
