@@ -23,6 +23,8 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 
+mod templates;
+
 pub(crate) const COMMAND: &str = "file.fileInfo";
 const LAST_CATEGORY: SaveKey = SaveKey::new("photocraft.fileInfo.category");
 const BASIC_KEYS: [&str; 8] = ["title", "author", "authorTitle", "description", "keywords", "copyrightStatus", "copyright", "copyrightUrl"];
@@ -157,9 +159,11 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     let selected = saved_value::<String>(app.ctx(), &LAST_CATEGORY);
     let category = CATEGORIES.iter().find(|category| category.key == selected).map_or("basic", |category| category.key);
     let fields = initial_fields(&info);
+    let templates = templates::State::new(app);
     let (camera_params, camera_fields) = camera_rows(&info["camera"]);
     Ok(app.framework.dialogs.open(FileInfoDialog {
         document,
+        templates,
         title,
         opening: fields.clone(),
         fields,
@@ -175,6 +179,7 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
 
 struct FileInfoDialog {
     document: DocId,
+    templates: templates::State,
     title: Label,
     fields: DialogFields,
     opening: DialogFields,
@@ -190,13 +195,18 @@ struct FileInfoDialog {
 #[derive(Clone)]
 struct Answer {
     fields: DialogFields,
+    packet: Option<String>,
     programmatic: bool,
 }
 
 impl FileInfoDialog {
     fn file_ok(&mut self, programmatic: bool) {
         if !self.held.is_waiting() && !self.held.is_accepted() {
-            self.held.file(Answer { fields: self.fields.clone(), programmatic });
+            self.held.file(Answer {
+                fields: self.fields.clone(),
+                packet: self.templates.changed.then(|| self.templates.packet.clone()).flatten(),
+                programmatic,
+            });
         }
     }
 }
@@ -234,6 +244,7 @@ impl StackDialog for FileInfoDialog {
         let mut reset_scroll = self.reset_scroll;
         let waiting = self.held.is_waiting();
         let error = self.held.refusal().map(|(error, _)| error.clone());
+        let template_error = self.templates.error.clone();
         let rows = basic_rows();
         let shown = FormDialog::new(self.title.clone(), Bind::bound(&mut self.fields))
             .opening(self.opening.clone())
@@ -242,10 +253,10 @@ impl StackDialog for FileInfoDialog {
             .accept_stays_open(true)
             .ok_enabled(!waiting)
             .footer_extra(|ui| {
-                // These future File Info subdialogs are outside #13828; don't invent their behaviour.
+                // Preferences remains a separate File Info item.
                 Row::new().show(ui, |ui, _| {
                     Button::new(tl!("Preferences")).enabled(false).show(ui);
-                    Button::new(tl!("Template Folder")).enabled(false).show(ui);
+                    self.templates.show(ui, !waiting);
                 });
             })
             .shaped(|dialog| {
@@ -303,6 +314,9 @@ impl StackDialog for FileInfoDialog {
                         });
                     });
                 });
+                if let Some(error) = template_error.as_ref() {
+                    Notice::new(Tone::Bad, error.clone()).layout(NoticeLayout::Inline).show(ui);
+                }
                 if let Some(error) = &error {
                     Notice::new(Tone::Bad, error.clone()).layout(NoticeLayout::Inline).show(ui);
                 }
@@ -364,6 +378,7 @@ impl StackDialog for FileInfoDialog {
 /// The held OK applies through the normal command path before the host closes the dialog.
 /// A refused command keeps the draft and captured document; a successful one runs only once.
 pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    templates::take(app);
     let closed = app
         .framework
         .dialogs
@@ -382,7 +397,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         app.framework.dialogs.get_mut_by_id::<FileInfoDialog>(id).and_then(|dialog| dialog.held.take().map(|answer| (id, serial, document, answer)))
     });
     if let Some((id, serial, document, answer)) = pending {
-        let params = command_params(&answer.fields);
+        let mut params = command_params(&answer.fields);
+        if let Some(packet) = &answer.packet {
+            params["packet"] = json!(packet);
+        }
         let result = app.with_document(document, |app| {
             // ui.dialog.confirm judges command dialogs even without an injected input pass. The
             // generic control adapter recognizes HostedParamDialog; this app-owned family keeps

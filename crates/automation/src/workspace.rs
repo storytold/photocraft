@@ -869,6 +869,10 @@ fn preference_uses_ambient_filesystem(path: &str) -> bool {
 
 fn command_uses_ambient_path(id: &str, params: &Value) -> bool {
     match id {
+        "file.fileInfo" => params.get("template").is_some_and(|operation| {
+            // Native template folders and paths are ambient; packet operations remain in memory.
+            operation.get("action").and_then(Value::as_str) == Some("list") || operation.get("path").is_some()
+        }),
         "actions.load"
         | "actions.replace"
         | "brush.presets.importAbr"
@@ -984,3 +988,6 @@ mod tests;
 #[cfg(test)]
 #[path = "workspace/stack_mode_allowed_tests.rs"]
 mod stack_mode_allowed_tests;
+
+#[cfg(test)]
+mod file_info_templates_tests;

@@ -1,0 +1,193 @@
+//! #13842 native File Info drafts, authored metadata, and scripted platform pickers.
+#![cfg(not(target_arch = "wasm32"))]
+
+use std::sync::Arc;
+
+use craft::host::ScriptedFiles;
+use egui::accesskit::Role;
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+
+use super::*;
+use crate::app::framework::BuildApp as _;
+
+fn packet(title: &str, extra: &str) -> String {
+    format!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:test="https://example.invalid/file-info-template/"><dc:title><rdf:Alt><rdf:li xml:lang="x-default">{title}</rdf:li></rdf:Alt></dc:title>{extra}</rdf:Description></rdf:RDF></x:xmpmeta>"#
+    )
+}
+
+fn app() -> (Box<PhotocraftApp>, tempfile::TempDir, Arc<ScriptedFiles>) {
+    let dir = tempfile::tempdir().unwrap();
+    let files = Arc::new(ScriptedFiles::held());
+    let services = crate::Services { settings: Some(craft::settings::SettingsStore::open_at(dir.path())), files: Some(files.clone()), ..Default::default() };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.run("file.new", json!({"width":16,"height":12,"name":"Template sample.psd"})).unwrap();
+    app.session
+        .edit("Synthetic metadata", |doc, _| {
+            doc.metadata.xmp = Some(packet("Opening", "<test:opaque>Retain unknown</test:opaque>").into());
+            Ok(())
+        })
+        .unwrap();
+    app.sync_views();
+    crate::file_info_ui::open(&mut app).unwrap();
+    (app, dir, files)
+}
+
+fn draft(app: &PhotocraftApp) -> &FileInfoDialog {
+    app.framework.dialogs.get::<FileInfoDialog>().unwrap()
+}
+
+fn set_title(app: &mut PhotocraftApp, title: &str) {
+    let ctx = app.ctx().clone();
+    app.framework.dialogs.set_json_field(&ctx, dialog_id(COMMAND), "title", json!(title)).unwrap();
+}
+
+#[test]
+fn file_info_templates_export_uses_unsaved_draft_picker_folder_and_full_packet() {
+    let (mut app, dir, files) = app();
+    let opening = app.session.active().unwrap().doc.metadata.xmp.clone();
+    let steps = app.session.active().unwrap().history.past_len();
+    set_title(&mut app, "Unsaved title");
+    let owner = owner(&app).unwrap();
+    choose(&mut app, owner, Choice::Export).unwrap();
+    let request = files.requests().pop().unwrap();
+    assert_eq!(request.title.as_deref(), Some("Export Template"));
+    assert_eq!(request.file_name.as_deref(), Some("Template sample.xmp"));
+    assert_eq!(request.directory, Some(dir.path().join("Metadata Templates")));
+    assert_eq!(request.filters[0].extensions, ["xmp"]);
+    let path = dir.path().join("Metadata Templates").join("Exported.xmp");
+    files.answer(Picked::Paths(vec![path.clone()])).unwrap();
+    app.poll_file_dialog();
+    let exported = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(photocraft_engine::file_cmds::read_file_info(Some(&exported))["title"], "Unsaved title");
+    assert!(exported.contains("Retain unknown"));
+    assert_eq!(draft(&app).templates.files, [("Exported".to_owned(), path.to_str().unwrap().to_owned())]);
+    assert_eq!(app.session.active().unwrap().doc.metadata.xmp, opening);
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps);
+}
+
+#[test]
+fn file_info_templates_import_cancel_keeps_the_draft_and_ok_waits_for_parent_ok() {
+    let (mut app, dir, files) = app();
+    let ctx = app.ctx().clone();
+    let opening = app.session.active().unwrap().doc.metadata.xmp.clone();
+    let steps = app.session.active().unwrap().history.past_len();
+    let path = dir.path().join("Imported.xmp");
+    std::fs::write(&path, packet("Imported", "<test:other>Template property</test:other>")).unwrap();
+    set_title(&mut app, "Unsaved title");
+    let owner = owner(&app).unwrap();
+    choose(&mut app, owner, Choice::Import).unwrap();
+    assert_eq!(files.requests().last().unwrap().title.as_deref(), Some("Import Template"));
+    files.answer(Picked::Paths(vec![path.clone()])).unwrap();
+    app.poll_file_dialog();
+    assert_eq!(app.framework.dialogs.get::<ImportOptions>().unwrap().fields.text("mode"), Some("replaceAll"));
+    crate::dialogs::cancel(&mut app, &ctx, dialog_id(IMPORT)).unwrap();
+    assert_eq!(draft(&app).fields.text("title"), Some("Unsaved title"));
+    assert!(!draft(&app).templates.changed);
+    import_path(&mut app, owner, path.to_str().unwrap().into()).unwrap();
+    app.framework.dialogs.set_json_field(&ctx, dialog_id(IMPORT), "mode", json!("replaceMatching")).unwrap();
+    crate::dialogs::confirm(&mut app, &ctx, dialog_id(IMPORT)).unwrap();
+    assert_eq!(draft(&app).fields.text("title"), Some("Imported"));
+    assert!(draft(&app).templates.packet.as_deref().unwrap().contains("Retain unknown"));
+    assert_eq!(app.session.active().unwrap().doc.metadata.xmp, opening);
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps);
+    crate::dialogs::cancel(&mut app, &ctx, dialog_id(COMMAND)).unwrap();
+    assert_eq!(app.session.active().unwrap().doc.metadata.xmp, opening, "parent Cancel discards imported unknown properties too");
+
+    crate::file_info_ui::open(&mut app).unwrap();
+    let owner = owner(&app).unwrap();
+    import_path(&mut app, owner, path.to_str().unwrap().into()).unwrap();
+    crate::dialogs::confirm(&mut app, &ctx, dialog_id(IMPORT)).unwrap();
+    crate::dialogs::confirm(&mut app, &ctx, dialog_id(COMMAND)).unwrap();
+    assert!(!app.framework.dialogs.is_open::<FileInfoDialog>());
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1);
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("File Info"));
+    assert_eq!(app.run(COMMAND, json!({})).unwrap()["title"], "Imported");
+    assert!(!app.session.active().unwrap().doc.metadata.xmp.as_deref().unwrap().contains("Retain unknown"), "default replace-all clears old properties");
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(app.session.active().unwrap().doc.metadata.xmp, opening);
+}
+
+#[test]
+fn file_info_templates_delayed_export_cannot_write_for_a_reopened_dialog() {
+    let (mut app, dir, files) = app();
+    let ctx = app.ctx().clone();
+    let owner = owner(&app).unwrap();
+    choose(&mut app, owner, Choice::Export).unwrap();
+    crate::dialogs::cancel(&mut app, &ctx, dialog_id(COMMAND)).unwrap();
+    crate::file_info_ui::open(&mut app).unwrap();
+    let path = dir.path().join("must-not-write.xmp");
+    files.answer(Picked::Paths(vec![path.clone()])).unwrap();
+    app.poll_file_dialog();
+    assert!(!path.exists());
+    assert_eq!(draft(&app).fields.text("title"), Some("Opening"));
+}
+
+#[test]
+fn file_info_templates_delayed_export_rechecks_current_command_authority() {
+    let (mut app, dir, files) = app();
+    let owner = owner(&app).unwrap();
+    choose(&mut app, owner, Choice::Export).unwrap();
+    app.session.authorize = Some(|_, _| Err(photocraft_engine::EngineError::Other("template access denied".into())));
+    let path = dir.path().join("denied.xmp");
+    files.answer(Picked::Paths(vec![path.clone()])).unwrap();
+    app.poll_file_dialog();
+    assert!(!path.exists());
+    assert!(draft(&app).templates.error.as_deref().unwrap().contains("template access denied"));
+    assert_eq!(draft(&app).fields.text("title"), Some("Opening"));
+}
+
+fn capture(h: &mut Harness<'_, Box<PhotocraftApp>>, name: &str) {
+    if let Some(dir) = std::env::var_os("PHOTOCRAFT_FILE_INFO_TEMPLATE_SNAPSHOTS") {
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        h.render().unwrap().save(dir.join(format!("{name}.png"))).unwrap();
+        std::fs::write(dir.join(format!("{name}.tree.txt")), format!("{h:#?}")).unwrap();
+    }
+}
+
+#[test]
+fn file_info_templates_footer_exposes_unavailable_empty_entry_and_three_import_radios() {
+    let (app, dir, _) = app();
+    let snapshots = std::env::var_os("PHOTOCRAFT_FILE_INFO_TEMPLATE_SNAPSHOTS").is_some();
+    let _gpu = snapshots.then(photocraft_testkit::gpu_lock);
+    let builder = Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(1200.0, 900.0)).with_max_steps(64);
+    let builder = if snapshots { builder.wgpu() } else { builder };
+    let mut h = builder.build_app(|ui, app| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::ComboBox, "Template Folder").click();
+    h.run_steps(4);
+    assert!(h.get_by_label("No Templates Found").accesskit_node().is_disabled());
+    capture(&mut h, "01-no-templates");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    crate::dialogs::cancel(h.state_mut(), &ctx, dialog_id(COMMAND)).unwrap();
+    let folder = dir.path().join("Metadata Templates");
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("fixture.xmp");
+    std::fs::write(&path, packet("Picked", "")).unwrap();
+    crate::file_info_ui::open(h.state_mut()).unwrap();
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::ComboBox, "Template Folder").click();
+    h.run_steps(4);
+    capture(&mut h, "02-saved-template-menu");
+    h.get_by_label("fixture").click();
+    h.run_steps(4);
+    for label in [
+        "Clear existing properties and replace with template properties",
+        "Keep original metadata, but replace matching properties from template",
+        "Keep original metadata, but append matching properties from template",
+    ] {
+        h.get_by_role_and_label(Role::RadioButton, label);
+    }
+    assert!(h.state().framework.dialogs.is_open::<FileInfoDialog>());
+    capture(&mut h, "03-import-options");
+    crate::dialogs::cancel(h.state_mut(), &ctx, dialog_id(IMPORT)).unwrap();
+    h.run_steps(4);
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Template Folder").accesskit_node().value().as_deref(), Some("fixture"));
+    assert_eq!(draft(h.state()).fields.text("title"), Some("Opening"), "Import Options Cancel keeps the pending fields");
+    capture(&mut h, "04-last-picked-template");
+}

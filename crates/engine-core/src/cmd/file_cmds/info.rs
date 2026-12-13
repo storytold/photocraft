@@ -1,5 +1,8 @@
 use super::{EngineError, Result, Session, Value, json};
 
+mod templates;
+pub use templates::{MAX_TEMPLATE_BYTES, merge_template, validate_template};
+
 // ---------- File Info (XMP) ----------
 
 /// The File Info fields we edit, as (JSON key, XMP property, container kind).
@@ -696,11 +699,22 @@ pub fn write_file_info(xmp: Option<&str>, info: &Value) -> String {
 }
 
 pub(super) fn file_info(s: &mut Session, p: &Value) -> Result<Value> {
+    if let Some(operation) = p.get("template") {
+        return templates::operation(s, operation);
+    }
+    let packet = p
+        .get("packet")
+        .map(|packet| {
+            let packet = packet.as_str().ok_or_else(|| EngineError::Other("File Info packet must be text".into()))?;
+            validate_template(packet)?;
+            Ok::<_, EngineError>(packet)
+        })
+        .transpose()?;
     let keys = ["title", "author", "authorTitle", "description", "keywords", "copyright", "copyrightStatus", "copyrightUrl"];
-    let edits = p.as_object().is_some_and(|m| m.keys().any(|k| keys.contains(&k.as_str())));
+    let edits = packet.is_some() || p.as_object().is_some_and(|m| m.keys().any(|k| keys.contains(&k.as_str())));
     if edits {
         let xmp = s.active().ok_or(EngineError::NoDocument)?.doc.metadata.xmp.clone();
-        let new = write_file_info(xmp.as_deref(), p);
+        let new = write_file_info(packet.or(xmp.as_deref()), p);
         s.edit("File Info", |doc, _| {
             doc.metadata.xmp = Some(new.into());
             Ok(())
