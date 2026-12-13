@@ -1,6 +1,6 @@
 use super::content::{channel_weights, empty_in, render_content_with, restore_channels, surface_to_buffer_with};
 use super::ctx::Ctx;
-use super::extents::{effects_frame, effects_reach, mask_k, mask_vals, recycle_mask, shapeless_stroke_bounds};
+use super::extents::{effects_frame, effects_frames, effects_reach, mask_k, mask_vals, recycle_mask, shapeless_stroke_bounds};
 use super::fx_cache::effect_maps_with;
 use super::{BlendMode, Buffer, BufferAlloc, Fill, InfallibleBufferAlloc, Layer, LayerContent, Rect, Surface, advanced, blend, effects, psblend, shape_split};
 
@@ -633,7 +633,7 @@ fn composite_layer_effects_with<A: BufferAlloc>(layer: &Layer, clipped: &[Layer]
         &content,
         backdrop,
         (&maps, vstroke, adjustment_quantum(cx.depth)),
-        effects_frame(layer, cx.canvas),
+        effects_frames(layer, cx.canvas),
         cx.patterns,
         alloc,
     )?;
@@ -809,7 +809,7 @@ fn composite_atop_any_with<A: BufferAlloc>(layer: &Layer, base: &mut Buffer, cx:
             &content,
             &mut opaque,
             (&maps, vstroke, adjustment_quantum(cx.depth)),
-            effects_frame(layer, cx.canvas),
+            effects_frames(layer, cx.canvas),
             cx.patterns,
             alloc,
         )?;

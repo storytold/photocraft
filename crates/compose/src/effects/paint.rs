@@ -396,7 +396,19 @@ pub fn gradient_units(angle: f32, w: f32, h: f32) -> (f32, f32) {
 /// Gradient parameter `t` in `0..=1` for pixel centre `(x, y)` inside `bounds`.
 #[allow(clippy::too_many_arguments)]
 pub fn gradient_t(style: GradientStyle, angle: f32, scale: f32, reverse: bool, offset: (f32, f32), bounds: Rect, x: f32, y: f32) -> f32 {
-    GradientMapping::new(style, angle, scale, reverse, offset, bounds).t(x, y)
+    GradientMapping::new(style, angle, scale, reverse, offset, bounds, false).t(x, y)
+}
+
+/// [`gradient_t`] for a Gradient Overlay (#14907): Radial, Angle and Diamond sample the pixel's
+/// top-left corner, as Linear and Reflected already do, so their centre falls on one pixel
+/// (the reference application's (200, 150) on a 200 × 150 layer at (100, 75)) instead of between
+/// four; a Diamond's radius is one pixel short of half its length (its row and column then
+/// match the measured ones exactly). Linear and Reflected are [`gradient_t`] bit for bit. Gradient
+/// fills, gradient strokes, shape gradients and overlays on `bounds` with an odd width or height
+/// ([`crate::fill_layout::overlay_centres_on_corner`]) were not measured and keep [`gradient_t`].
+#[allow(clippy::too_many_arguments)]
+pub fn overlay_gradient_t(style: GradientStyle, angle: f32, scale: f32, reverse: bool, offset: (f32, f32), bounds: Rect, x: f32, y: f32) -> f32 {
+    GradientMapping::new(style, angle, scale, reverse, offset, bounds, crate::fill_layout::overlay_centres_on_corner(bounds)).t(x, y)
 }
 
 /// Geometry used to sample a gradient. Stops and coverage are independent of this mapping.
@@ -410,10 +422,12 @@ pub struct GradientMapping {
     c: f32,
     chord: f32,
     len: f32,
+    /// Sampled the Gradient Overlay way ([`overlay_gradient_t`]).
+    overlay: bool,
 }
 
 impl GradientMapping {
-    fn new(style: GradientStyle, angle: f32, scale: f32, reverse: bool, offset: (f32, f32), bounds: Rect) -> Self {
+    fn new(style: GradientStyle, angle: f32, scale: f32, reverse: bool, offset: (f32, f32), bounds: Rect, overlay: bool) -> Self {
         let w = bounds.width().max(1) as f32;
         let h = bounds.height().max(1) as f32;
         let cx = bounds.x0 as f32 + w / 2.0 + offset.0 * w;
@@ -421,13 +435,21 @@ impl GradientMapping {
         let (s, c) = angle.to_radians().sin_cos();
         let (chord, len) = gradient_units(angle, w, h);
         let (chord, len) = (chord * scale.max(1e-3), len * scale.max(1e-3));
-        Self { style, reverse, angle, cx, cy, s, c, chord, len }
+        Self { style, reverse, angle, cx, cy, s, c, chord, len, overlay }
     }
 
     /// Prepare the same snapped mapping used to paint a layer effect in its supplied frame.
     pub fn for_effect(gradient: &Gradient, frame: Rect) -> Self {
         let (angle, scale, offset) = crate::fill_layout::gradient_layout(gradient.style, gradient.angle, gradient.scale, gradient.offset, frame);
-        Self::new(gradient.style, angle, scale, gradient.reverse, offset, frame)
+        Self::new(gradient.style, angle, scale, gradient.reverse, offset, frame, false)
+    }
+
+    /// The mapping a Gradient Overlay paints with in its box `frame` ([`paint_gradient_overlay`]):
+    /// laid out ([`crate::fill_layout::overlay_gradient_layout`]) and sampled ([`overlay_gradient_t`])
+    /// the overlay way on an even-sized frame (#14907), else as [`Self::for_effect`].
+    pub fn for_overlay(gradient: &Gradient, frame: Rect) -> Self {
+        let (angle, scale, offset) = crate::fill_layout::overlay_gradient_layout(gradient.style, gradient.angle, gradient.scale, gradient.offset, frame);
+        Self::new(gradient.style, angle, scale, gradient.reverse, offset, frame, crate::fill_layout::overlay_centres_on_corner(frame))
     }
 
     /// Compare only inputs used by the current style. For Linear and Reflected, a centre
@@ -435,6 +457,7 @@ impl GradientMapping {
     pub fn same_mapping(&self, other: &Self) -> bool {
         self.style == other.style
             && self.reverse == other.reverse
+            && self.overlay == other.overlay
             && match self.style {
                 GradientStyle::Linear | GradientStyle::ShapeBurst | GradientStyle::Reflected => {
                     self.c == other.c
@@ -450,7 +473,11 @@ impl GradientMapping {
     }
 
     fn t(&self, x: f32, y: f32) -> f32 {
-        let (dx, dy) = (x - self.cx, y - self.cy);
+        let (mut dx, mut dy) = (x - self.cx, y - self.cy);
+        // An overlay's Radial, Angle and Diamond sample the pixel's top-left corner (overlay_gradient_t).
+        if self.overlay && matches!(self.style, GradientStyle::Radial | GradientStyle::Angle | GradientStyle::Diamond) {
+            (dx, dy) = (dx - 0.5, dy - 0.5);
+        }
         // Distance along the gradient direction (y axis points down).
         let along = dx * self.c - dy * self.s;
         let across = dx * self.s + dy * self.c;
@@ -459,11 +486,11 @@ impl GradientMapping {
         // shape-fx2 2.8 → 1.1/255, gradient-fill.psd 1.9 → 0.5/255).
         let corner = 0.5 * (self.c - self.s);
         let t = match self.style {
-            // An actual Stroke samples Shape Burst from its distance map before this fallback.
+            // Shape Burst follows a stroke's outline ([`shape_burst_t`]); anywhere else it reads as Linear.
             GradientStyle::Linear | GradientStyle::ShapeBurst => (along - corner) / self.chord + 0.5,
             GradientStyle::Reflected => ((along - corner) / (self.chord / 2.0)).abs(),
             GradientStyle::Radial => (dx * dx + dy * dy).sqrt() / (self.len / 2.0),
-            GradientStyle::Diamond => (along.abs() + across.abs()) / (self.len / 2.0),
+            GradientStyle::Diamond => (along.abs() + across.abs()) / if self.overlay { (self.len / 2.0 - 1.0).max(0.5) } else { self.len / 2.0 },
             // Clockwise sweep starting at the gradient angle.
             GradientStyle::Angle => ((self.angle.to_radians() - (-dy).atan2(dx)) / std::f32::consts::TAU).rem_euclid(1.0),
         };
@@ -812,8 +839,21 @@ pub(super) fn paint_fx(
 /// layers' noise (`gradient_fill::dither_to`, at each document pixel), as Gradient Overlay's Dither
 /// does (#14901), rounded to the document depth's levels it holds (`None` inside: a float document).
 pub(super) fn paint_gradient(dst: &mut Buffer, m: &Map, g: &Gradient, dither: Option<Option<f32>>, shape_bounds: Rect, blend: BlendMode, opacity: f32) {
+    paint_gradient_at(dst, m, g, dither, shape_bounds, blend, opacity, false);
+}
+
+/// A Gradient Overlay's paint: [`paint_gradient`] laid out and sampled the overlay way
+/// ([`crate::fill_layout::overlay_gradient_layout`], [`overlay_gradient_t`]; #14907) when
+/// `shape_bounds` is even-sized ([`crate::fill_layout::overlay_centres_on_corner`]), else as today.
+pub(super) fn paint_gradient_overlay(dst: &mut Buffer, m: &Map, g: &Gradient, dither: Option<Option<f32>>, shape_bounds: Rect, blend: BlendMode, opacity: f32) {
+    paint_gradient_at(dst, m, g, dither, shape_bounds, blend, opacity, crate::fill_layout::overlay_centres_on_corner(shape_bounds));
+}
+
+/// [`paint_gradient`]; `overlay` lays the gradient out and samples it the Gradient Overlay way (#14907).
+#[allow(clippy::too_many_arguments)]
+fn paint_gradient_at(dst: &mut Buffer, m: &Map, g: &Gradient, dither: Option<Option<f32>>, shape_bounds: Rect, blend: BlendMode, opacity: f32, overlay: bool) {
     let prepared = PreparedGradient::new(g);
-    let mapping = GradientMapping::for_effect(g, shape_bounds);
+    let mapping = if overlay { GradientMapping::for_overlay(g, shape_bounds) } else { GradientMapping::for_effect(g, shape_bounds) };
     let big = dst.rect;
     let w = big.width() as usize;
     paint(

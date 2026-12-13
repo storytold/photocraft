@@ -250,7 +250,7 @@ pub(super) fn merge_down(s: &mut Session, upper: LayerId) -> Result<Value> {
             ctx.progress(0.0, label);
             let below = doc.layer(lower).ok_or(EngineError::NoLayer(lower))?;
             let above = doc.layer(upper).ok_or(EngineError::NoLayer(upper))?;
-            Ok(pixels::merge_down(&doc, below, above))
+            pixels::merge_down(&doc, below, above)
         },
         move |s, merged| {
             s.edit(label, |doc, active| {
@@ -325,7 +325,7 @@ fn merged_group(doc: &Document, id: LayerId) -> Result<Layer> {
     solo.clipped = false;
     let mut tmp = doc.clone();
     tmp.layers = vec![solo].into();
-    let mut merged = Layer::new(group.name.clone(), LayerContent::Raster(pixels::composite_layers_uncropped(&tmp, fmt)));
+    let mut merged = Layer::new(group.name.clone(), LayerContent::Raster(pixels::composite_layers_uncropped(&tmp, fmt)?));
     merged.id = group.id;
     merged.opacity = group.opacity;
     merged.blend = if group.blend == photocraft_doc::BlendMode::PassThrough { photocraft_doc::BlendMode::Normal } else { group.blend };
