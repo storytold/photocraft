@@ -63,3 +63,7 @@ pub(crate) fn write<'a>(packet: Option<&'a str>, settings: Option<PrintSettings>
     }
     Ok(Some(Cow::Owned(merged)))
 }
+
+#[cfg(test)]
+#[path = "print_settings_xmp/tests.rs"]
+mod tests;

@@ -693,6 +693,9 @@ fn stopped_with_report(e: &JobEvent) -> bool {
 /// Handles one finished job: optional completion beep, waiting control replies, and the
 /// command-specific open, save, transform and recovery paths.
 fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
+    if matches!(e.command.as_str(), "file.print" | "file.printOneCopy") {
+        crate::file_ui::print::completed_unit(app, e.id.0, matches!(&e.outcome, JobOutcome::Done(_)));
+    }
     let cancelled_batch = stopped_with_report(&e);
     // Preferences ▸ General ▸ Beep When Done (off by default): a finished operation beeps, like
     // the reference application's cue. Cancelling is the user's own action and stays silent.

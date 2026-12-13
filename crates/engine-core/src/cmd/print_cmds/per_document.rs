@@ -29,7 +29,41 @@ const KEYS: &[&str] = &[
 ];
 
 pub(super) fn settings(p: &serde_json::Value) -> crate::Result<photocraft_doc::PrintSettings> {
-    let settings: photocraft_doc::PrintSettings = serde_json::from_value(p.clone()).map_err(|e| super::bad("file.print", e.to_string()))?;
+    use photocraft_doc::PrintSettings;
+    use serde_json::Value;
+    // Match layout's established optional-value semantics. In particular, null bleed means
+    // zero, optional flags use their defaults, and an absent/nonpositive scale means 100%.
+    let flag = |key: &str, default| p.get(key).and_then(Value::as_bool).unwrap_or(default);
+    let center = flag("center", true);
+    let position = |key: &str| -> crate::Result<f64> {
+        match p.get(key) {
+            None => Ok(0.0),
+            Some(value) => {
+                value.as_f64().or_else(|| center.then_some(0.0)).ok_or_else(|| super::bad("file.print", "print positions must be finite numbers in inches"))
+            }
+        }
+    };
+    let bleed = match p.get("bleed") {
+        None | Some(Value::Null) => 0.0,
+        Some(value) => value
+            .as_f64()
+            .filter(|value| value.is_finite() && *value >= 0.0)
+            .ok_or_else(|| super::bad("file.print", "bleed is a width in inches, 0 or more"))?,
+    };
+    let settings = PrintSettings {
+        center,
+        top: position("top")?,
+        left: position("left")?,
+        scale: p.get("scale").and_then(Value::as_f64).filter(|value| *value > 0.0).unwrap_or(100.0),
+        scale_to_fit: flag("scaleToFit", false),
+        corner_crop_marks: flag("cornerCropMarks", false),
+        center_crop_marks: flag("centerCropMarks", false),
+        registration_marks: flag("registrationMarks", false),
+        description: flag("description", false),
+        labels: flag("labels", false),
+        emulsion_down: flag("emulsionDown", false),
+        bleed,
+    };
     if !settings.is_valid() {
         return Err(super::bad("file.print", "Print position, scale and bleed must be finite; scale must be positive and bleed nonnegative"));
     }

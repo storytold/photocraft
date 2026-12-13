@@ -20,8 +20,8 @@
 
 use std::io::Write as _;
 
-mod windows_marks;
 mod per_document;
+mod windows_marks;
 pub(crate) use per_document::carry as carry_print_settings;
 
 use photocraft_color::ColorMode;
@@ -1051,7 +1051,6 @@ pub fn layout(doc: &Document, p: &Value, cmd: &str) -> Result<PrintLayout> {
 
 /// Lays out, renders and (unless dry-run) spools a print. Shared by Print and Print One Copy.
 fn do_print(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
-    per_document::settings(p)?;
     let output = p.get("output").and_then(Value::as_str).filter(|v| !v.is_empty());
     let send = p.get("send").and_then(Value::as_bool).unwrap_or(output.is_none());
     let dry = p.get("dryRun").and_then(Value::as_bool).unwrap_or(false);

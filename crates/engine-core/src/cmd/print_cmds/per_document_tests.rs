@@ -142,8 +142,8 @@ fn malformed_done_or_failed_print_cannot_partly_change_document_or_preferences()
     let before = s.active().unwrap().doc.clone();
     let revision = s.active().unwrap().revision;
     let preferences = s.prefs().dialogs.clone();
-    assert!(remember_print(&mut s, &json!({"scale": "bad", "printer": "Do not store"})).is_err());
-    assert!(remember_print(&mut s, &json!({"scale": -1.0, "printer": "Do not store"})).is_err());
+    assert!(remember_print(&mut s, &json!({"bleed": "bad", "printer": "Do not store"})).is_err());
+    assert!(remember_print(&mut s, &json!({"bleed": -1.0, "printer": "Do not store"})).is_err());
     assert!(s.execute("file.print", json!({"scale": 75.0, "send": false})).is_err());
     assert!(Arc::ptr_eq(&before, &s.active().unwrap().doc));
     assert_eq!(s.active().unwrap().revision, revision);
@@ -162,4 +162,137 @@ fn reloaded_global_preferences_cannot_seed_another_documents_placement() {
     assert_eq!(seed["left"], 0.0);
     assert_eq!(seed["printer"], "Office");
     assert_eq!(per_document::seed_one_copy(&reopened)["scale"], 75.0, "never-printed One Copy retains its legacy fallback");
+}
+
+#[test]
+fn direct_history_selection_rollback_and_nonlinear_drop_keep_print_settings() {
+    for route in ["select", "rollback", "drop"] {
+        let mut s = session();
+        s.execute("layer.new.layer", json!({"name": "Image edit"})).unwrap();
+        let current = s.active().unwrap().history.past_len();
+        remember_print(&mut s, &json!({"scale": 75.0, "registrationMarks": true})).unwrap();
+        let settings = s.active().unwrap().doc.print_settings;
+        match route {
+            "select" => {
+                s.execute("history.selectState", json!({"state": 0})).unwrap();
+            }
+            "rollback" => {
+                assert!(s.rollback());
+            }
+            _ => {
+                s.active_mut().unwrap().history.non_linear = true;
+                s.execute("history.deleteState", json!({"state": current})).unwrap();
+            }
+        }
+        assert_eq!(s.active().unwrap().doc.print_settings, settings, "{route}");
+        assert!(s.active().unwrap().is_dirty(), "{route}");
+    }
+}
+
+#[test]
+fn action_with_an_image_edit_records_only_its_image_step_and_keeps_print_choices_on_undo() {
+    let mut s = session();
+    s.prefs.edit(|prefs| prefs.actions.create_single_history_state = true);
+    let count = s.active().unwrap().history.entries().len();
+    crate::action_history::begin(&mut s, "Image and Print");
+    s.execute("layer.new.layer", json!({"name": "Image edit"})).unwrap();
+    remember_print(&mut s, &json!({"scale": 75.0})).unwrap();
+    crate::action_history::finish(&mut s);
+    assert_eq!(s.active().unwrap().history.entries().len(), count + 1);
+    assert!(s.undo());
+    assert_eq!(s.active().unwrap().doc.print_settings.unwrap().scale, 75.0);
+    assert!(s.redo());
+    assert_eq!(s.active().unwrap().doc.print_settings.unwrap().scale, 75.0);
+}
+
+#[test]
+fn native_and_psd_reopened_documents_override_another_jobs_placement() {
+    let mut source = session();
+    remember_print(&mut source, &json!({"scale": 75.0, "left": 1.0, "cornerCropMarks": true})).unwrap();
+    let doc = &source.active().unwrap().doc;
+    let bytes = photocraft_format::save_to_bytes(doc, &photocraft_format::SaveOptions::default()).unwrap();
+    let native = photocraft_format::load_from_bytes(&bytes).unwrap();
+    let bytes = photocraft_io::document_to_psd(doc).unwrap().to_bytes().unwrap();
+    let (psd, _) = photocraft_io::psd_to_document(&craft_psd::PsdFile::from_bytes(&bytes).unwrap());
+    for doc in [native, psd] {
+        let mut reopened = crate::session();
+        reopened.file_menu.last_print = Some(json!({"scale": 25.0, "left": 9.0, "printer": "Global printer"}));
+        reopened.add_document(doc, None);
+        let seed = print_dialog_settings(&reopened);
+        assert_eq!(seed["scale"], 75.0);
+        assert_eq!(seed["left"], 1.0);
+        assert_eq!(seed["cornerCropMarks"], true);
+        assert_eq!(seed["printer"], "Global printer");
+        assert_eq!(per_document::seed_one_copy(&reopened)["scale"], 75.0);
+    }
+}
+
+#[test]
+fn saving_print_metadata_clears_dirty_and_an_unchanged_done_stays_clean() {
+    let mut s = session();
+    let p = json!({"scale": 75.0});
+    remember_print(&mut s, &p).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("Print.pcraft");
+    let bytes = photocraft_format::save_to_bytes(&s.active().unwrap().doc, &photocraft_format::SaveOptions::default()).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    s.saved_to(path.to_string_lossy().into_owned());
+    let revision = s.active().unwrap().revision;
+    let history = s.active().unwrap().history.entries();
+    assert!(!s.active().unwrap().is_dirty());
+    remember_print(&mut s, &p).unwrap();
+    assert!(!s.active().unwrap().is_dirty());
+    assert_eq!(s.active().unwrap().revision, revision);
+    remember_print(&mut s, &json!({"scale": 50.0})).unwrap();
+    assert!(s.active().unwrap().is_dirty());
+    assert_eq!(s.active().unwrap().history.entries(), history);
+}
+
+#[test]
+fn optional_print_value_defaults_match_the_existing_layout_and_ui_units_stay_separate() {
+    let mut s = session();
+    s.prefs.edit(|prefs| {
+        prefs.dialogs.insert("file.print.units".into(), json!("pt"));
+    });
+    remember_print(&mut s, &json!({"scale": null, "center": null, "bleed": null})).unwrap();
+    assert_eq!(s.active().unwrap().doc.print_settings, None);
+    assert!(!s.active().unwrap().is_dirty());
+    assert_eq!(s.prefs().dialogs.get("file.print.units"), Some(&json!("pt")));
+    let mut params = json!({"scale": 75.0, "labelText": "Title"});
+    super::journal_params(&s, "file.print", &mut params);
+    assert_eq!(params, json!({"scale": 75.0}), "existing recording keeps command choices and omits its document title");
+}
+
+#[test]
+fn file_info_keeps_owned_print_xmp_opaque_and_the_next_psd_save_uses_the_live_settings() {
+    let mut s = session();
+    remember_print(&mut s, &json!({"scale": 75.0})).unwrap();
+    let (doc, _) = photocraft_io::psd_to_document(&photocraft_io::document_to_psd(&s.active().unwrap().doc).unwrap());
+    let packet = doc.metadata.xmp.as_deref().unwrap().to_string();
+    let mut reopened = crate::session();
+    reopened.add_document(doc, None);
+    reopened.execute("file.fileInfo", json!({"title": "Updated title"})).unwrap();
+    let edited = reopened.active().unwrap().doc.metadata.xmp.as_deref().unwrap();
+    let property = packet.split("<pcprint:SettingsV1>").nth(1).unwrap().split("</pcprint:SettingsV1>").next().unwrap();
+    assert!(edited.contains(property), "File Info treats Print metadata as an unknown property");
+    remember_print(&mut reopened, &json!({"scale": 50.0})).unwrap();
+    let file = photocraft_io::document_to_psd(&reopened.active().unwrap().doc).unwrap();
+    let (saved, _) = photocraft_io::psd_to_document(&file);
+    assert_eq!(saved.print_settings.unwrap().scale, 50.0, "the retained packet cannot override newer typed settings");
+    assert!(saved.metadata.xmp.as_deref().unwrap().contains("Updated title"));
+}
+
+#[test]
+fn psd_template_open_keeps_print_metadata_opaque_without_a_save_path() {
+    let mut source = session();
+    remember_print(&mut source, &json!({"scale": 75.0})).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("Print.psdt");
+    let bytes = photocraft_io::document_to_psd(&source.active().unwrap().doc).unwrap().to_bytes().unwrap();
+    std::fs::write(&path, bytes).unwrap();
+    source.execute("file.openAs", json!({"path": path.to_string_lossy()})).unwrap();
+    let opened = source.active().unwrap();
+    assert!(opened.path.is_none());
+    assert_eq!(opened.doc.print_settings.unwrap().scale, 75.0);
+    assert!(opened.doc.metadata.xmp.as_deref().unwrap().contains("urn:photocraft:print:1"));
 }

@@ -37,6 +37,9 @@ fn document_print_settings_native_roundtrip_at_all_depths() {
 fn old_native_manifest_without_print_settings_uses_document_defaults() {
     let doc = Document::new("Old Print defaults", Size::new(6, 4), ColorMode::Rgb, SampleType::U8);
     let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+    let zip = photocraft_format::zip::ZipReader::new(&bytes).unwrap();
+    let manifest: serde_json::Value = serde_json::from_slice(&zip.read(zip.find("manifest.json").unwrap(), 1 << 20).unwrap()).unwrap();
+    assert!(manifest["document"].get("print_settings").is_none(), "the old-file fixture actually omits the new optional field");
     let restored = load_from_bytes(&bytes).unwrap();
     assert_eq!(restored.print_settings, None);
     assert_eq!(restored.print_settings.unwrap_or_default(), PrintSettings::default());

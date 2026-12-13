@@ -2,7 +2,7 @@ use super::*;
 use photocraft_doc::{Knot, NamedPath, Path, Subpath};
 
 /// Compares signed-offset layout with actual PDF image operators and whole-page mirroring
-/// across scale/fit/orientation cases, while checking the source document stays unchanged.
+/// across scale/fit/orientation cases, while checking only Print metadata changes.
 #[test]
 fn negative_print_positions_match_pdf_without_changing_the_document() {
     let dir = tmp("negative-position");
@@ -34,7 +34,11 @@ fn negative_print_positions_match_pdf_without_changing_the_document() {
         assert!(content.contains(&format!("q {w:.3} 0 0 {h:.3} {x:.3} {y:.3} cm /Im0 Do Q")));
         assert_eq!(content.contains(&format!("q -1 0 0 1 {:.2} 0 cm", preview.paper.0)), mirrored);
         let after = s.active().unwrap();
-        assert_eq!(after.revision, revision);
+        assert_eq!(after.revision, revision + 1);
+        assert!(after.is_dirty());
+        assert_eq!(after.last_damage, Some(photocraft_geom::Rect::EMPTY));
+        assert_eq!(after.doc.print_settings.unwrap().left, -0.5);
+        assert_eq!(after.doc.print_settings.unwrap().top, -0.25);
         assert_eq!(after.doc.size, before.size);
         assert_eq!(after.doc.resolution_dpi, before.resolution_dpi);
         assert_eq!(photocraft_compose::thumbnail(&before, 32).pixels, photocraft_compose::thumbnail(&after.doc, 32).pixels);
