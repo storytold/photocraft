@@ -1,5 +1,5 @@
 use super::clone_sampling::{self, CloneFrom};
-use super::heal::history_source;
+use super::heal::{history_eraser_renderer, history_source};
 use super::sampling::{SampleLayers, sample_layers};
 use super::{
     BlendMode, BrushSettings, Document, EngineError, LayerId, PixelFormat, PointBounds, Rect, Region, Result, SampleType, Session, Stroke, StrokePoint,
@@ -440,10 +440,10 @@ impl LiveRetouch {
         let gradient_damage =
             if matches!(&paint, LivePaint::History(_)) && super::targets_pixels(p) { crate::brush_cmds::live_damage::Tracker::new(&pre, id) } else { None };
         // Use the same coverage policy as the command's replay path.
-        let renderer = if cmd == "paint.historyBrush" && !flag(p, "eraseToHistory", false) {
-            photocraft_paint::StrokeRenderer::for_history_brush(&stroke.brush)
-        } else {
-            photocraft_paint::StrokeRenderer::new(&stroke.brush, None, 1.0)
+        let renderer = match cmd {
+            "paint.historyBrush" if flag(p, "eraseToHistory", false) => history_eraser_renderer(&stroke, p, surf.format()),
+            "paint.historyBrush" => photocraft_paint::StrokeRenderer::for_history_brush(&stroke.brush),
+            _ => photocraft_paint::StrokeRenderer::new(&stroke.brush, None, 1.0),
         };
         let timed_history_eraser = stroke.brush.build_up && history_eraser_takes_time(s, p, cmd);
         let renderer = if timed_history_eraser { renderer.with_stationary_airbrush() } else { renderer };
