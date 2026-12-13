@@ -166,7 +166,8 @@ fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f
 /// the fields take no caret and no edit, so Enter and Escape stay the transform's. A live shape's fields are greyed
 /// as well; the others keep their look. The key holds whether a box is open and, while one is, the focused widget, so
 /// a caret that lands in a field runs the section, which lets it go.
-fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, bb: [f64; 4]) {
+/// `type_box`: the box is a type layer's changed Free Transform box ([`changed_type_box`]); its fields are greyed too.
+fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, bb: [f64; 4], type_box: bool) {
     let (unit, dpi, ppi) = ruler_unit(app);
     let (dw, dh) = app.session.active().map_or((1.0, 1.0), |s| (f64::from(s.doc.size.width), f64::from(s.doc.size.height)));
     let step = |extent: f64| (unit.to_px(0.05, dpi, extent, ppi) - unit.to_px(0.0, dpi, extent, ppi)).abs();
@@ -175,8 +176,8 @@ fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, 
     key.feed_hash(&(layer.id, bb.map(f64::to_bits), format!("{unit:?}"), [dpi, ppi, dw, dh].map(f64::to_bits), tol.0.to_bits(), tol.1.to_bits()));
     key.feed_hash(&(app.ui.properties_linked, app.session.prefs.settings_rev(), crate::i18n::current().code()));
     let boxed = app.ui.transform.is_some();
-    key.feed_hash(&(boxed, boxed.then(|| ui.ctx().memory(|m| m.focused()))));
-    let body = TransformBody { key: key.finish(), app, layer, bb, unit: (unit, dpi, ppi), doc: (dw, dh), tol };
+    key.feed_hash(&(boxed, type_box, boxed.then(|| ui.ctx().memory(|m| m.focused()))));
+    let body = TransformBody { key: key.finish(), app, layer, bb, unit: (unit, dpi, ppi), doc: (dw, dh), tol, type_box };
     let _ = MemoView::new(("photocraft.properties.transform", layer.id.0), body, transform_body).show(ui);
 }
 
@@ -196,11 +197,13 @@ struct TransformBody<'a> {
     doc: (f64, f64),
     #[memo_props(covered_by = "key", reason = "the key holds the tolerances")]
     tol: (f32, f32),
+    #[memo_props(covered_by = "key", reason = "the key holds whether the box is a type layer's changed one")]
+    type_box: bool,
 }
 
 /// The Transform section's run: the fields, then the edits they report.
 fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) {
-    let TransformBody { app, layer, bb, unit: (unit, dpi, ppi), doc: (dw, dh), tol, .. } = body;
+    let TransformBody { app, layer, bb, unit: (unit, dpi, ppi), doc: (dw, dh), tol, type_box, .. } = body;
     let (unit, dpi, ppi, dw, dh, bb) = (*unit, *dpi, *ppi, *dw, *dh, *bb);
     let (x_text, y_text) = (ruler_text(unit, dpi, ppi, dw), ruler_text(unit, dpi, ppi, dh));
     // `TransformGroups` is non-exhaustive: start from none and switch the shown groups on.
@@ -211,7 +214,7 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) {
     let corners = [Point::new(bb[0], bb[1]), Point::new(bb[2], bb[1]), Point::new(bb[2], bb[3]), Point::new(bb[0], bb[3])];
     let row = TransformRow::new(BoxState::new(corners, corners[0]), 0.0);
     let boxed = app.ui.transform.is_some();
-    let greyed = boxed && matches!(layer.content, LayerContent::Shape(_));
+    let greyed = boxed && (*type_box || matches!(layer.content, LayerContent::Shape(_)));
     // Only the fields go greyed or read-only: the section's header (its open and close toggle) stays usable while a
     // box is open. One nesting with or without a box, so the fields keep their ids when a box opens or closes.
     let mut body = None;
@@ -258,14 +261,50 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) {
     apply_transform(app, layer, linked, *tol, &out.events);
 }
 
+/// A type layer's Free Transform box once it has been changed (#20037): the axis-aligned bounds of the box as last
+/// applied, so a running drag shows the values from before it. `None` for any other layer, with no box open on this
+/// layer alone, and for a box not changed yet; Warp keeps today's committed values.
+fn changed_type_box(app: &PhotocraftApp, layer: &Layer) -> Option<[f64; 4]> {
+    if !matches!(layer.content, LayerContent::Text(_)) {
+        return None;
+    }
+    let t = app.ui.transform.as_ref()?;
+    let alone = t.layers.iter().all(|&id| id == t.layer);
+    if t.layer != layer.id.0 || !alone || t.selection || t.target.is_some() || t.path.is_some() || t.session.warp().is_some() {
+        return None;
+    }
+    let quad = t.session.applied_state().quad;
+    if quad == BoxState::from_rect(t.session.rect()).quad {
+        return None;
+    }
+    let (xs, ys) = (quad.map(|p| p.x), quad.map(|p| p.y));
+    let lo = |v: [f64; 4]| v.into_iter().fold(f64::INFINITY, f64::min);
+    let hi = |v: [f64; 4]| v.into_iter().fold(f64::NEG_INFINITY, f64::max);
+    Some([lo(xs), lo(ys), hi(xs), hi(ys)])
+}
+
+/// [`changed_type_box`] of the active layer, for the Properties panel's version: releasing a drag on the box changes
+/// what the Transform section shows without running a command or changing the document. A running drag leaves it as it
+/// was.
+pub(crate) fn changed_type_box_key(app: &PhotocraftApp) -> Option<[u64; 4]> {
+    let st = app.session.active()?;
+    let layer = st.doc.layer(st.active_layer?)?;
+    changed_type_box(app, layer).map(|bb| bb.map(f64::to_bits))
+}
+
 /// Properties body for a non-adjustment layer: Transform, Align and Distribute, the kind's own
 /// sections (Character/Paragraph/Type Options for type, Appearance/Shape for shapes), then Quick
 /// Actions, all with the same collapsible headers (#155). `components`: the Transform of selected path components is
 /// already shown, in place of the layer's.
 pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, components: bool) {
     if !components && let Some(s) = layer.surface() {
-        let bb = frame(layer, app.layer_frame_bounds(layer, s));
-        transform_section(app, ui, layer, bb);
+        match changed_type_box(app, layer) {
+            Some(bb) => transform_section(app, ui, layer, bb, true),
+            None => {
+                let bb = frame(layer, app.layer_frame_bounds(layer, s));
+                transform_section(app, ui, layer, bb, false);
+            }
+        }
     }
     // Gradient fills: their gradient first, as in Photoshop's Properties panel.
     if matches!(layer.content, LayerContent::Fill(photocraft_doc::Fill::Gradient { .. })) {
@@ -692,3 +731,6 @@ mod tests {
 #[cfg(test)]
 #[path = "path_components_properties_tests.rs"]
 mod path_components_properties_tests;
+#[cfg(test)]
+#[path = "properties_type_transform_greyed_tests.rs"]
+mod properties_type_transform_greyed_tests;
