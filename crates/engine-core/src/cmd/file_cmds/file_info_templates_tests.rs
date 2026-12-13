@@ -311,3 +311,45 @@ fn file_info_templates_native_export_list_and_capped_utf8_import() {
     }
     assert_eq!(session.execute("file.fileInfo", json!({})).unwrap()["title"], "Opening");
 }
+
+#[test]
+fn file_info_templates_ordinary_edit_keeps_namespace_free_opaque_children_verbatim() {
+    let opaque = r#"<fixture:opaque note="é"><child xmlns="">Payload &amp; bytes<!-- keep --><?fixture unchanged?><d:title xmlns:d="urn:foreign">Not the document title</d:title><item><leaf>Nested</leaf></item></child></fixture:opaque>"#;
+    let source = packet(&format!("{opaque}<d:title>Old</d:title>")).replace("xmlns:dc=", "xmlns:d=");
+    validate_template(&source).expect("namespace-free descendants of an opaque property are accepted");
+    let mut session = session();
+    session
+        .edit("Opaque child metadata", |doc, _| {
+            doc.metadata.xmp = Some(source.clone().into());
+            Ok(())
+        })
+        .unwrap();
+    let steps = session.active().unwrap().history.past_len();
+    assert_eq!(session.execute("file.fileInfo", json!({"title":"New"})).unwrap()["title"], "New");
+    let updated = session.active().unwrap().doc.metadata.xmp.as_deref().unwrap().to_owned();
+    assert!(updated.contains(opaque), "the opaque subtree keeps every original UTF-8 byte");
+    assert!(!updated.contains("<d:title>Old</d:title>"), "the real document-subject alias is replaced");
+    assert_eq!(session.active().unwrap().history.past_len(), steps + 1);
+    session.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(session.active().unwrap().doc.metadata.xmp.as_deref(), Some(source.as_str()));
+    session.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(session.active().unwrap().doc.metadata.xmp.as_deref(), Some(updated.as_str()));
+    assert_eq!(session.execute("file.fileInfo", json!({"title":""})).unwrap()["title"], "");
+    let cleared = session.active().unwrap().doc.metadata.xmp.as_deref().unwrap();
+    assert!(cleared.contains(opaque), "clearing a Basic field also leaves the opaque payload untouched");
+    validate_template(cleared).unwrap();
+}
+
+#[test]
+fn file_info_templates_still_require_namespaces_at_owned_property_boundaries() {
+    for property in [r#"<title xmlns="">Unqualified</title>"#, r#"<d:title xmlns:d="">Unbound alias</d:title>"#] {
+        let source = packet(property);
+        assert!(validate_template(&source).is_err(), "an unqualified property is not an accepted template");
+        let mut session = session();
+        let before = session.active().unwrap().doc.metadata.xmp.clone();
+        let steps = session.active().unwrap().history.past_len();
+        assert!(session.execute("file.fileInfo", json!({"packet":source,"title":"New"})).is_err());
+        assert_eq!(session.active().unwrap().doc.metadata.xmp, before);
+        assert_eq!(session.active().unwrap().history.past_len(), steps);
+    }
+}

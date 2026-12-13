@@ -339,10 +339,13 @@ pub(super) fn write_existing(source: Option<&str>, fields: &Value) -> Result<Str
                 let element = El { name, attrs, children: Vec::new() };
                 let empty = Namespaces::new();
                 let namespaces = scope(&element, stack.last().map_or(&empty, |open| &open.namespaces));
-                let name = expanded(&element.name, &namespaces, false)?;
                 let property = stack.last().is_some_and(|open| open.property || open.description);
-                let rdf = !property && name == (RDF.to_owned(), "RDF".to_owned());
-                let description = !property && stack.last().is_some_and(|open| open.rdf) && name == (RDF.to_owned(), "Description".to_owned());
+                // The accepted property parser treats descendants as opaque XML. Keep their scope/nesting,
+                // including xmlns="", without interpreting their names as new RDF property boundaries.
+                let name = if stack.last().is_some_and(|open| open.property) { None } else { Some(expanded(&element.name, &namespaces, false)?) };
+                let rdf = !property && name.as_ref().is_some_and(|(uri, local)| uri == RDF && local == "RDF");
+                let description =
+                    !property && stack.last().is_some_and(|open| open.rdf) && name.as_ref().is_some_and(|(uri, local)| uri == RDF && local == "Description");
                 let document = description
                     && !element
                         .attrs
@@ -358,7 +361,7 @@ pub(super) fn write_existing(source: Option<&str>, fields: &Value) -> Result<Str
                         }
                     }
                 }
-                let remove = (stack.last().is_some_and(|open| open.document) && keys.contains(&name)).then_some(span.start);
+                let remove = (stack.last().is_some_and(|open| open.document) && name.as_ref().is_some_and(|name| keys.contains(name))).then_some(span.start);
                 stack.push(Open { namespaces, rdf, description, document, property, remove });
             }
             craft_xml::Event::End { .. } => {
