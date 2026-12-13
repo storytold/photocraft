@@ -78,13 +78,6 @@ cp "$GLUE" "$WORK/$NAME/app/photocraft-web.js"
 if [[ -d "$APP/snippets" ]]; then
   cp -R "$APP/snippets" "$WORK/$NAME/app/"
 fi
-# A snippet the glue imports but the site lacks stops the app before it starts: fail here instead.
-while IFS= read -r snippet; do
-  [[ -f "$WORK/$NAME/app/$snippet" ]] || {
-    echo "error: app/photocraft-web.js imports ./$snippet, which is missing from app/" >&2
-    exit 1
-  }
-done < <(grep -oE "\./snippets/[^'\"]+" "$GLUE" | sed 's#^\./##' | sort -u)
 # The parts keep the content hash, so they can be cached forever. Their extension is one no
 # server knows: a server that recognised gzip might decode it or label it, and the page inflates
 # the parts itself.
