@@ -7,7 +7,7 @@
 use super::*;
 use craft::ui::buttons::{Button, Link};
 use craft::ui::choice::{Checkbox, Radio, RadioGroup};
-use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, clicked};
+use craft::ui::contract::{Bind, Entry, Gap, Props as _, Show as _, ShowContainer as _, Sizing, WrapWidth, clicked};
 use craft::ui::dialog::{DialogStack, FieldRefusal, HeldOk, StackDialog, dialog_id, serde_fields, set_serde_field};
 use craft::ui::display::Text;
 use craft::ui::form::{Field, FieldGroup};
@@ -247,12 +247,12 @@ impl StackDialog for HostedLegacyExportAs {
             .show(ui, |ui, _, values| {
                 // A compact PhotoCraft form: two control rows above one preview, not an external window replica.
                 Stack::new().show(ui, |ui, _| {
-                    Row::new().show(ui, |ui, _| {
+                    Row::new().gap(Gap::Section).wrap(true).wrap_width(WrapWidth::Room).show(ui, |ui, _| {
                         output_controls(ui, values, defaults);
                         image_controls(ui, values, source);
                         canvas_controls(ui, values, source);
                     });
-                    Row::new().show(ui, |ui, _| {
+                    Row::new().gap(Gap::Section).wrap(true).wrap_width(WrapWidth::Room).show(ui, |ui, _| {
                         metadata_controls(ui, values);
                         color_controls(ui, values);
                     });
@@ -275,7 +275,7 @@ impl StackDialog for HostedLegacyExportAs {
 fn number(ui: &mut egui::Ui, label: String, value: f64, range: std::ops::RangeInclusive<f64>) -> Option<f64> {
     let mut edited = Some(value);
     Field::new(label.clone()).show(ui, |ui, _| {
-        NumberField::new(label, Bind::bound(&mut edited)).range(range).step(1.0).show(ui);
+        NumberField::new(label.clone(), Bind::bound(&mut edited)).range(range.clone()).step(1.0).show(ui);
     });
     edited.filter(|v| v.is_finite()).map(f64::round).filter(|v| *v != value)
 }
@@ -284,7 +284,7 @@ fn scale_number(ui: &mut egui::Ui, value: f64) -> Option<f64> {
     let label = tl!("Scale").to_string();
     let mut edited = Some(value);
     Field::new(label.clone()).show(ui, |ui, _| {
-        NumberField::new(label, Bind::bound(&mut edited))
+        NumberField::new(label.clone(), Bind::bound(&mut edited))
             .unit_kind(craft::ui::runtime::env::UnitKind::Percent)
             .range(1.0..=EXPORT_MAX_SCALE)
             .step(1.0)
@@ -294,7 +294,7 @@ fn scale_number(ui: &mut egui::Ui, value: f64) -> Option<f64> {
 }
 
 fn output_controls(ui: &mut egui::Ui, values: &mut Values, defaults: ExportFormatDefaults) {
-    FieldGroup::new(tl!("File").to_string()).show(ui, |ui, _| {
+    FieldGroup::new(tl!("File").to_string()).sizing(Sizing::Content).show(ui, |ui, _| {
         let entries: Vec<_> = FORMATS.iter().map(|(id, name)| Entry::new((*id).to_string(), *name)).collect();
         let before = values.options.format.clone();
         Field::new(tl!("Format").to_string()).show(ui, |ui, _| {
@@ -312,7 +312,7 @@ fn output_controls(ui: &mut egui::Ui, values: &mut Values, defaults: ExportForma
         let formats = dialog_formats();
         if let Some(format) = formats.iter().find(|f| f.id == values.options.format) {
             if format.lossless {
-                Checkbox::new(tl!("Lossless").to_string(), Bind::bound(&mut values.options.lossless)).show(ui);
+                Checkbox::new(Bind::bound(&mut values.options.lossless)).label(tl!("Lossless").to_string()).show(ui);
             }
             if format.quality && (!format.lossless || !values.options.lossless) {
                 let range = format.quality_steps();
@@ -322,11 +322,12 @@ fn output_controls(ui: &mut egui::Ui, values: &mut Values, defaults: ExportForma
                 }
             }
             if format.transparency {
-                Checkbox::new(tl!("Transparency").to_string(), Bind::bound(&mut values.options.transparency)).show(ui);
+                Checkbox::new(Bind::bound(&mut values.options.transparency)).label(tl!("Transparency").to_string()).show(ui);
             }
         }
         if values.options.format == "png" {
-            Checkbox::new(tl!("Smaller File").to_string(), Bind::bound(&mut values.smaller_file))
+            Checkbox::new(Bind::bound(&mut values.smaller_file))
+                .label(tl!("Smaller File").to_string())
                 .tooltip(tl!("Use an indexed PNG with up to 256 colors.").to_string())
                 .show(ui);
         }
@@ -334,7 +335,7 @@ fn output_controls(ui: &mut egui::Ui, values: &mut Values, defaults: ExportForma
 }
 
 fn image_controls(ui: &mut egui::Ui, values: &mut Values, source: PixelSize) {
-    FieldGroup::new(tl!("Image Size").to_string()).show(ui, |ui, _| {
+    FieldGroup::new(tl!("Image Size").to_string()).sizing(Sizing::Content).show(ui, |ui, _| {
         let size = values.options.output_size(source);
         if let Some(w) = number(ui, tl!("Width").to_string(), f64::from(size.width), 1.0..=MAX_PX) {
             let h = if values.options.lock_aspect {
@@ -353,8 +354,12 @@ fn image_controls(ui: &mut egui::Ui, values: &mut Values, source: PixelSize) {
             };
             values.options.size = DialogSize::pixels(w, h as u32);
         }
-        Checkbox::new(tl!("Constrain proportions").to_string(), Bind::bound(&mut values.options.lock_aspect)).show(ui);
-        let percent = f64::from(values.options.output_size(source).width) / f64::from(source.width.max(1)) * 100.0;
+        Checkbox::new(Bind::bound(&mut values.options.lock_aspect)).label(tl!("Constrain proportions").to_string()).show(ui);
+        // Keep the requested percentage; rounding the output dimensions must not rewrite it.
+        let percent = match values.options.size {
+            DialogSize::Scale(percent) => percent,
+            _ => f64::from(values.options.output_size(source).width) / f64::from(source.width.max(1)) * 100.0,
+        };
         if let Some(scale) = scale_number(ui, percent) {
             values.options.size = DialogSize::Scale(scale);
         }
@@ -375,7 +380,7 @@ fn image_controls(ui: &mut egui::Ui, values: &mut Values, source: PixelSize) {
 }
 
 fn canvas_controls(ui: &mut egui::Ui, values: &mut Values, source: PixelSize) {
-    FieldGroup::new(tl!("Canvas Size").to_string()).show(ui, |ui, _| {
+    FieldGroup::new(tl!("Canvas Size").to_string()).sizing(Sizing::Content).show(ui, |ui, _| {
         let size = values.canvas_size(source);
         if let Some(w) = number(ui, tl!("Canvas Width").to_string(), f64::from(size.width), 1.0..=MAX_PX) {
             values.canvas = Some([w as u32, size.height]);
@@ -391,7 +396,7 @@ fn canvas_controls(ui: &mut egui::Ui, values: &mut Values, source: PixelSize) {
 }
 
 fn metadata_controls(ui: &mut egui::Ui, values: &mut Values) {
-    FieldGroup::new(tl!("Metadata").to_string()).show(ui, |ui, _| {
+    FieldGroup::new(tl!("Metadata").to_string()).sizing(Sizing::Content).show(ui, |ui, _| {
         RadioGroup::new(tl!("Metadata").to_string(), Bind::bound(&mut values.options.metadata)).show(ui, |ui, _| {
             Radio::new(ExportMetadata::None).label(tl!("None").to_string()).show(ui);
             Radio::new(ExportMetadata::Copyright).label(tl!("Copyright and Contact Info").to_string()).show(ui);
@@ -400,11 +405,11 @@ fn metadata_controls(ui: &mut egui::Ui, values: &mut Values) {
 }
 
 fn color_controls(ui: &mut egui::Ui, values: &mut Values) {
-    FieldGroup::new(tl!("Color Space").to_string()).show(ui, |ui, _| {
+    FieldGroup::new(tl!("Color Space").to_string()).sizing(Sizing::Content).show(ui, |ui, _| {
         let mut srgb = values.options.profile == ExportProfile::Srgb;
-        Checkbox::new(tl!("Convert to sRGB").to_string(), Bind::bound(&mut srgb)).show(ui);
+        Checkbox::new(Bind::bound(&mut srgb)).label(tl!("Convert to sRGB").to_string()).show(ui);
         values.options.profile = if srgb { ExportProfile::Srgb } else { ExportProfile::Document };
-        Checkbox::new(tl!("Embed Color Profile").to_string(), Bind::bound(&mut values.options.embed_profile)).show(ui);
+        Checkbox::new(Bind::bound(&mut values.options.embed_profile)).label(tl!("Embed Color Profile").to_string()).show(ui);
     });
 }
 

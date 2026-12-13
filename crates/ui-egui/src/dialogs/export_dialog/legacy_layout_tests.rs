@@ -156,8 +156,14 @@ fn image_canvas_and_reset_controls_change_the_real_export_without_editing_the_do
     let history = h.state().session.active().unwrap().history.past_len();
     number(&mut h, "Width", "16");
     assert_eq!(fields(&h)["size"], json!(DialogSize::pixels(16, 10)));
-    number(&mut h, "Scale", "12.5");
-    assert_eq!(fields(&h)["size"], json!(DialogSize::Scale(12.5)), "Scale retains the current decimal behavior");
+    number(&mut h, "Scale", "13.5");
+    assert_eq!(fields(&h)["size"], json!(DialogSize::Scale(13.5)), "Scale retains the requested decimal despite pixel rounding");
+    let displayed_scale = h.get_by_role_and_label(Role::Dialog, "Export As").get_by_role_and_label(Role::SpinButton, "Scale").value().unwrap();
+    assert_eq!(
+        displayed_scale.trim_end_matches('%').trim().parse::<f64>().unwrap(),
+        13.5,
+        "the displayed percentage remains exact after the field loses focus"
+    );
     number(&mut h, "Scale", "50");
     number(&mut h, "Canvas Width", "40");
     number(&mut h, "Canvas Height", "24");
@@ -204,7 +210,7 @@ fn smaller_file_is_effective_png_palette_encoding_with_existing_transparency_beh
 #[test]
 fn compact_metadata_and_color_controls_have_real_encoder_effects_and_ignore_quick_export_conversion() {
     use craft::cms::Builtin;
-    for (metadata, srgb, embed) in [(false, true, true), (true, true, true), (true, false, false)] {
+    for (metadata, srgb, embed) in [(false, true, true), (true, true, true), (true, false, true), (true, false, false)] {
         let mut source = document();
         source.icc_profile = Some(Builtin::DisplayP3.profile().to_bytes());
         source.metadata.xmp = Some(r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title><rdf:Alt><rdf:li xml:lang="x-default">legacy-export-fixture</rdf:li></rdf:Alt></dc:title><dc:description>private-fixture-note</dc:description></rdf:Description></rdf:RDF></x:xmpmeta>"#.into());
