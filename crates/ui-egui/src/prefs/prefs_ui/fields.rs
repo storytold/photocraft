@@ -725,6 +725,8 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     // The pause that bundles arrow-key nudges means nothing with Bundle Arrow-Key Nudges off.
     tweak(&mut rules, "tools.nudgeBundlePauseMs", |r| r.shown_when("tools.bundleNudges", "true"));
     tweak(&mut rules, "tools.layerMaskDoubleClickAnswered", |r| r.hidden());
+    // Custom UI Scale (%) only applies when UI Scale is set to Custom (#23833).
+    tweak(&mut rules, "interface.uiScaleCustom", |r| r.shown_when("interface.uiScale", "custom"));
 
     tweak(&mut rules, super::custom_rows::SPRING_TIMING, |r| r.label("Timing Sensitivity").custom_rows().shown_when("tools.springLoadedToolShortcuts", "true"));
 
@@ -1057,7 +1059,7 @@ fn interface_group(key: &str) -> &'static str {
         | "artboardsCanvasColor"
         | "artboardsCanvasCustomColor"
         | "canvasBorder" => "Appearance",
-        "language" | "uiFontSize" | "uiScale" => "Presentation",
+        "language" | "uiFontSize" | "uiScale" | "uiScaleCustom" => "Presentation",
         _ => "Options",
     }
 }
@@ -1099,6 +1101,7 @@ fn label_override(key: &str) -> Option<&'static str> {
         "pngTransparency" => "Transparency",
         "notificationAutoHide" => "Auto Hide Notifications",
         "notificationDurationSeconds" => "Notification Duration (seconds)",
+        "uiScaleCustom" => "Custom UI Scale (%)",
         "disableBrushOpacityOnHud" => "Disable brush opacity based on HUD vertical movement",
         // Interface › Options, the name the Menus tab's hint points to (#25065).
         "showMenuColors" => "Show Menu Colors",

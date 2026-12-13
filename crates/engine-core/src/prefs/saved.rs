@@ -325,6 +325,7 @@ impl SavedPrefsExt for Session {
         // Apply from another Preferences tab, which validates every value, would reject it.
         prefs.performance.effect_cache_mb = accepted_effect_cache_mb(prefs.performance.effect_cache_mb, SMALL_ADDRESS_SPACE);
         prefs.global_light = super::normalize_global_light(prefs.global_light);
+        prefs.interface.ui_scale_custom = prefs.interface.ui_scale_custom.clamp(super::UI_SCALE_MIN, super::UI_SCALE_MAX);
         // Open Recent slots change with the file list. Old bindings must not reserve keys,
         // even after switching to a saved shortcut set.
         let active = (&mut prefs.shortcuts, &mut prefs.alternate_shortcuts);
