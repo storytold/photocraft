@@ -60,7 +60,7 @@ pub(super) fn tabs(app: &PhotocraftApp, ui: &mut egui::Ui) -> DocumentTabsOutput
         .filter_map(|(i, key)| {
             let st = docs.get(i)?;
             let zoom = view_of(app, key).map_or(100.0, |v| v.zoom * 100.0);
-            Some(DocumentTab::new(DocTab::View(key), tab_title_at(app, i, zoom)).modified(st.is_dirty()))
+            Some(DocumentTab::new(DocTab::View(key), tab_title_at(app, i, zoom)).modified(st.is_dirty()).spaced_mark(true))
         })
         .collect();
     tabs.extend(
@@ -445,3 +445,7 @@ mod convert_profile_preview_title_tests;
 #[cfg(test)]
 #[path = "tab_title_multichannel_tests.rs"]
 mod tab_title_multichannel_tests;
+
+#[cfg(test)]
+#[path = "tab_unsaved_mark_spacing_tests.rs"]
+mod tab_unsaved_mark_spacing_tests;

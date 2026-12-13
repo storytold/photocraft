@@ -204,9 +204,9 @@ fn thin_holes_are_filled_the_same_on_any_number_of_threads() {
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn results_do_not_depend_on_the_thread_count() {
-    // Big enough for the parallel passes, and for PatchMatch to sweep in wavefronts where
-    // there are fewer bands than threads (never with one thread).
-    let (w, h) = (300, 260);
+    // The coarsest canvas (68 x 61) still clears PAR_MIN. Keep the hole large enough for
+    // wavefronts in the two finer levels with 16 threads, but not with 1 or 3 threads.
+    let (w, h) = (272, 244);
     for (ch, adapt) in [(3, Adapt::NONE), (4, Adapt { gain: (0.9, 1.1), bias: 0.04 })] {
         let img = busy(w, h, ch, 3);
         let hole = disc(w, h, 140.0, 130.0, 40.0);

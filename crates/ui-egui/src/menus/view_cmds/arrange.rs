@@ -1,12 +1,13 @@
 use craft::behavior::canvas::ZoomScheme;
 use craft::behavior::kurbo::{Point, Rect as DocRect, Size};
+use craft::behavior::placement::{cascade, cascade_rects};
 use craft::ui::canvas::{CanvasScrollbars, CanvasSpace, ToolHost};
 use craft::ui::docking::{ArrangeCommands, ArrangeSpace, Arranged, arrange as run_arrange};
 use photocraft_doc::DocId;
 
 use super::{PhotocraftApp, Value, json};
 use crate::canvas::document_display::CanvasHost;
-use crate::canvas::document_windows::{front_key, host_of, make_front, views_of};
+use crate::canvas::document_windows::{front_key, host_of, initial_size, make_front, views_of};
 use crate::state::{View, ViewKey};
 
 /// Window › Arrange ids (`window.arrange.<name>`) and the framework command each runs: the one table that says which
@@ -77,8 +78,7 @@ fn screen_position(v: &Value, app: &PhotocraftApp) -> Option<[f32; 2]> {
     Some([x + origin.x, y + origin.y])
 }
 
-/// The area and sizes the framework's arrangements work in: the document area, not the app's whole content. New
-/// windows take half of it; a window that follows its document's size is resized by `DocumentWindow` afterwards.
+/// The document area and the default size of windows in a cascade.
 pub(super) fn space(app: &PhotocraftApp) -> ArrangeSpace<ViewKey> {
     // The framework places a new window on the desktop and cascades within this area, while the document area is a
     // rect of the app window's own points: move it across by where the app window stands.
@@ -97,13 +97,25 @@ pub(crate) fn document_area_laid_out(app: &mut PhotocraftApp, area: egui::Rect) 
     if pending.is_empty() {
         return;
     }
+    place_windows(app, |id| pending.contains(&id));
+}
+
+/// Delay first placement until the real document area is known. Float All uses the same
+/// cascade, but moves every window in the order chosen by the shared arrangement.
+fn place_windows(app: &mut PhotocraftApp, place: impl Fn(u64) -> bool) {
     let space = space(app);
-    let windows = &mut app.ui.document_windows.floating;
-    let slots = craft::behavior::placement::cascade_rects(space.area, space.size, windows.len(), space.step);
-    for ((group, rect), slot) in windows.iter_mut().zip(slots) {
-        if pending.contains(&group.id) {
-            *rect = slot;
+    let pixels_per_point = app.ctx().pixels_per_point();
+    let documents = app.session.documents();
+    let mut previous = None;
+    for (group, rect) in &mut app.ui.document_windows.floating {
+        if place(group.id) {
+            let size = documents
+                .iter()
+                .find(|st| Some(st.doc.id) == group.shown.map(|key| key.doc))
+                .map_or(space.size, |st| initial_size(st.doc.size, space.area.size(), pixels_per_point));
+            *rect = previous.map_or_else(|| egui::Rect::from_min_size(space.area.min, size), |prior| cascade(prior, size, space.area, space.step));
         }
+        previous = Some(*rect);
     }
 }
 
@@ -118,8 +130,24 @@ pub(super) fn arrange(app: &mut PhotocraftApp, k: &str, p: &Value) -> Result<Val
     if matches!(command, ArrangeCommands::NewWindowForDocument) {
         return new_window(app, k);
     }
-    let space = space(app);
+    let mut space = space(app);
+    let pixels_per_point = app.ctx().pixels_per_point();
+    if matches!(command, ArrangeCommands::FloatInWindow)
+        && let Some(idx) = app.session.active_index()
+        && let Some(dimensions) = app.session.documents().get(idx).map(|st| st.doc.size)
+    {
+        // A view alone in a floating window keeps it.
+        if let Some(front) = front_key(app, idx)
+            && app.ui.document_windows.floating.iter().any(|(group, _)| group.documents == [front])
+        {
+            return Ok(json!({"arrange": k}));
+        }
+        space.size = initial_size(dimensions, space.area.size(), pixels_per_point);
+    }
     let arranged = run_arrange(&mut app.ui.document_windows, command, &space);
+    if matches!(command, ArrangeCommands::FloatAllInWindows) {
+        place_windows(app, |_| true);
+    }
     crate::canvas::document_area::apply_arranged(app, arranged);
     match arranged {
         Arranged::Views { zoom, location, rotation, .. } => match_views(app, zoom, location, rotation),
@@ -164,7 +192,8 @@ fn new_window(app: &mut PhotocraftApp, k: &str) -> Result<Value, String> {
         None => {
             let view = app.ui.views.get(idx).cloned().ok_or("no document")?;
             let around = space(app);
-            let space = ArrangeSpace::new(around.area, around.size, around.step, Some(key));
+            let window = initial_size(size, around.area.size(), app.ctx().pixels_per_point());
+            let space = ArrangeSpace::new(around.area, window, around.step, Some(key));
             let arranged = run_arrange(&mut app.ui.document_windows, ArrangeCommands::NewWindowForDocument, &space);
             crate::canvas::document_area::apply_arranged(app, arranged);
             app.ui.extra_views.insert(key, view);
@@ -179,14 +208,15 @@ fn new_window(app: &mut PhotocraftApp, k: &str) -> Result<Value, String> {
 /// view) and screen position (`[x, y]` in points, default the next cascade slot): dragging a tab off the tab strip uses
 /// all three. A view alone in a floating window keeps it.
 fn float_in_window(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> {
-    let id = match p.get("document") {
-        None | Some(Value::Null) => app.session.active().ok_or("no document")?.doc.id,
+    let idx = match p.get("document") {
+        None | Some(Value::Null) => app.session.active_index().ok_or("no document")?,
 
         Some(v) => serde_json::from_value::<DocId>(v.clone())
             .ok()
-            .filter(|id| app.session.documents().iter().any(|st| st.doc.id == *id))
+            .and_then(|id| crate::canvas::tabs::document_index(app, id))
             .ok_or("document must be the id of an open document")?,
     };
+    let (id, dimensions) = app.session.documents().get(idx).map(|st| (st.doc.id, st.doc.size)).ok_or("no document")?;
     let doc = match p.get("view") {
         None | Some(Value::Null) => app.ui.extra_views.front(id),
         Some(v) => v
@@ -201,16 +231,15 @@ fn float_in_window(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> 
         Some(v) => Some(screen_position(v, app).ok_or("position must be [x, y] in points")?),
     };
     let space = space(app);
-    // A document alone in a floating window keeps the window where it is.
-    let kept = app.ui.document_windows.floating.iter().find(|(group, _)| group.documents == [doc]).map(|(_, rect)| rect.min);
+    // A view alone in a floating window keeps the window where it is.
+    let kept = app.ui.document_windows.floating.iter().find(|(group, _)| group.documents == [doc]).map(|(_, rect)| *rect);
+    let size = kept.map_or_else(|| initial_size(dimensions, space.area.size(), app.ctx().pixels_per_point()), |rect| rect.size());
     let min = match (position, kept) {
         (Some([x, y]), _) => egui::pos2(x, y),
-        (None, Some(min)) => min,
-        (None, None) => craft::behavior::placement::cascade_rects(space.area, space.size, app.ui.document_windows.floating.len() + 1, space.step)
-            .pop()
-            .map_or(space.area.min, |r| r.min),
+        (None, Some(rect)) => rect.min,
+        (None, None) => cascade_rects(space.area, size, app.ui.document_windows.floating.len() + 1, space.step).pop().map_or(space.area.min, |r| r.min),
     };
-    let window = app.ui.document_windows.float(&doc, egui::Rect::from_min_size(min, space.size)).ok_or("the document is in no window")?;
+    let window = app.ui.document_windows.float(&doc, egui::Rect::from_min_size(min, size)).ok_or("the document is in no window")?;
     if position.is_some() {
         app.pending_float_placement.retain(|id| *id != window);
     } else if kept.is_none() && app.document_arrange_area.is_none() {

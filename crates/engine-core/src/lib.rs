@@ -261,6 +261,13 @@ pub struct Session {
     pub path_fill_clipboard: Option<photocraft_doc::Fill>,
     /// Complete stroke and the source layer's Align Edges setting.
     pub path_stroke_clipboard: Option<(photocraft_doc::ShapeStroke, bool)>,
+    /// Path components copied with Path Selection (`path.copyComponents`, #7321), and the pixel
+    /// clipboard's revision then: Paste adds them to a path while no pixels were copied since.
+    pub path_clipboard: Option<(photocraft_doc::Path, craft_tracked::Revision)>,
+    /// Pixels were copied after `path_clipboard` and have since left the pixel clipboard (an imported
+    /// image that went stale was dropped): the components are still older than that copy. Cleared by
+    /// the next component copy.
+    pub path_clipboard_overtaken: bool,
     /// Layers panel row menu › Copy Shape Attributes (#18487).
     pub shape_attributes_clipboard: Option<CopiedShapeAttributes>,
     /// Open Edit Contents documents and the smart objects they update.
@@ -357,7 +364,11 @@ mod embed_all_linked_tests;
 #[cfg(test)]
 mod fill_layer_mode_tests;
 #[cfg(test)]
+mod fill_quick_mask_opacity_rounding_tests;
+#[cfg(test)]
 mod group_layers_starts_open_tests;
+#[cfg(test)]
+mod group_modes_gray_lab16_tests;
 #[cfg(test)]
 mod locked_group_child_message_tests;
 #[cfg(test)]
