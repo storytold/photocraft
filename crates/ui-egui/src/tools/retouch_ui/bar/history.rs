@@ -149,6 +149,9 @@ pub(crate) const ART_HISTORY_TOLERANCE_ALERT: &str = "An integer between 0 and 1
 /// Pattern Stamp: Aligned, Impressionist, Pattern, Scale, Angle.
 pub(super) fn pattern_stamp(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
     let patterns: Vec<Entry<String>> = app.session.patterns.items.iter().map(|p| Entry::new(p.id.clone(), p.display_name().to_string())).collect();
+    // Each entry's thumbnail, as in the Patterns panel and the Fill dialog's pattern list, so a
+    // pattern can be picked by sight, not by name alone (#23957).
+    let swatches = crate::panels::preset_browser::pattern_swatches(app);
     let held = photocraft_engine::presets::patterns::current(&app.session).or(app.session.patterns.items.first()).map(|p| p.id.clone());
     let mut picked = held.clone().unwrap_or_default();
     let (aligned, impressionist) = bind_tracked!(app.ui.tool_options => pattern_stamp_aligned, pattern_stamp_impressionist);
@@ -159,7 +162,7 @@ pub(super) fn pattern_stamp(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Optio
         Text::new(tl!("No patterns")).shade(Shade::Faint).show(ui);
     } else {
         Field::new(tl!("Pattern")).side(SideLabel::new().scrub(true)).sizing(Sizing::Content).show(ui, |ui, _| {
-            Select::new(tl!("Pattern"), Bind::bound(&mut picked), &patterns).show(ui);
+            Select::new(tl!("Pattern"), Bind::bound(&mut picked), &patterns).picture(crate::panels::preset_browser::pattern_thumbnail(&swatches)).show(ui);
         });
     }
     let scale = number(tl!("Scale"), bind_tracked!(app.ui.tool_options => pattern_stamp_scale), 1.0..=1000.0).unit("%").show(ui).out_of_range;
