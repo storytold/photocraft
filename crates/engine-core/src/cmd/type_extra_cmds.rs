@@ -87,10 +87,12 @@ pub fn with_text<R>(s: &mut Session, p: &Value, label: &str, f: impl FnOnce(&mut
     let id = layer_param(s, p)?;
     check_text_unlocked(&s.active().ok_or(EngineError::NoDocument)?.doc, id)?;
     let typed = typed_name(s, id);
+    // The Type tool's provisional "Layer N" stays until the commit names the layer (#12047).
+    let provisional = s.active().is_some_and(|d| d.provisional_names.contains(&id));
     s.edit(label, |doc, _| {
         let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-        let auto_named = is_auto_named(l, typed.as_deref());
+        let auto_named = !provisional && is_auto_named(l, typed.as_deref());
         let LayerContent::Text(t) = &mut l.content else {
             return Err(EngineError::Other(format!("layer {} is {} {} layer, not a type layer", id.0, l.content.article(), l.content.kind_name())));
         };
@@ -772,11 +774,12 @@ impl NumeralsStyle {
 }
 
 /// Is the OpenType toggle `tag` on for a character style? (`liga`/`dlig` have dedicated fields.)
+/// The toggle is the style's first entry for the tag, on at 1; a character's own alternate follows it.
 pub fn feature_on(st: &photocraft_doc::text::CharStyle, tag: &str) -> bool {
     match tag {
         "liga" => st.ligatures,
         "dlig" => st.discretionary_ligatures,
-        _ => st.features.iter().any(|f| f.tag == tag && f.value > 0),
+        _ => st.features.iter().find(|f| f.tag == tag).is_some_and(|f| f.value == 1),
     }
 }
 
@@ -815,6 +818,13 @@ fn set_feature(st: &mut photocraft_doc::text::CharStyle, tag: &str, on: bool) {
         "liga" => st.ligatures = on,
         "dlig" => st.discretionary_ligatures = on,
         _ => {
+            // A character's own alternate from a PSD follows the flag (`feature_on`) as a later
+            // entry; Photoshop keeps it apart from the flag, so only the flag changes.
+            let first = st.features.iter().position(|f| f.tag == tag);
+            if let Some(i) = first.filter(|&i| st.features[i + 1..].iter().any(|f| f.tag == tag)) {
+                st.features[i].value = u16::from(on);
+                return;
+            }
             st.features.retain(|f| f.tag != tag);
             if on {
                 st.features.push(FontFeature { tag: tag.into(), value: 1 });

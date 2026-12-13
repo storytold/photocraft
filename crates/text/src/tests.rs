@@ -358,6 +358,141 @@ fn horizontal_scale_breaks_paragraph_lines_at_the_scaled_width() {
     }
 }
 
+/// Photoshop justifies a line that a forced line break (Shift+Return, U+0003) ends, like the
+/// paragraph's other lines, by widening its word spaces: in a justified paragraph of
+/// `instructions.psd` the line "…ΜΙΚΑ ΕΠΕ Δη-" before its forced break reaches the box's right
+/// edge. We left it ragged, as the paragraph's last line. The last line still is.
+#[test]
+fn a_forced_line_break_line_is_justified() {
+    let mut e = TextEngine::new();
+    let text = "aaa bbb ccc\u{3}ddd eee";
+    for align in [TextAlign::JustifyLeft, TextAlign::JustifyCenter, TextAlign::JustifyAll] {
+        let mut t = point(text, 12.0);
+        t.shape = TextShape::Box { x: 0.0, y: 0.0, width: 300.0, height: 200.0 };
+        let l = e.layout(&with_para(t, ParagraphStyle { align, ..Default::default() }), 72.0);
+        assert_eq!(l.lines.len(), 2, "{align:?}");
+        let first = &l.lines[0];
+        assert!(first.x0.abs() < 0.5 && (first.x1 - 300.0).abs() < 0.5, "{align:?}: the forced-break line spans the box: {first:?}");
+        // Only the word spaces grew: the letters of a word keep their spacing.
+        let xs: Vec<f32> = l.clusters.iter().filter(|c| c.line == 0).map(|c| c.x).collect();
+        for (w, word) in [(0usize, "aaa"), (8, "ccc")] {
+            let plain = e.layout(&point(word, 12.0), 72.0);
+            let px: Vec<f32> = plain.clusters.iter().map(|c| c.x).collect();
+            for i in 1..3 {
+                let (got, want) = (xs[w + i] - xs[w], px[i] - px[0]);
+                assert!((got - want).abs() < 0.01, "{align:?}: letter {i} of the word at {w} moved: {got} vs {want}");
+            }
+        }
+        if align != TextAlign::JustifyAll {
+            assert!(l.lines[1].x1 < 200.0, "{align:?}: the paragraph's last line stays unjustified: {:?}", l.lines[1]);
+        }
+    }
+}
+
+/// A justified line's slack is measured on its extent as its end is: a trailing tab (here before
+/// the forced break, and on a Justify All last line) lies past that end, so the line still reaches
+/// the box edge rather than stopping a tab short. Underlines and strikethroughs follow the
+/// stretched words, in separately styled runs and in vertical type.
+#[test]
+fn justified_lines_end_at_the_edge_and_carry_their_decorations() {
+    let mut e = TextEngine::new();
+    let boxed = |t: TextLayer, align: TextAlign, vertical: bool| {
+        let mut t = t;
+        t.shape = TextShape::Box { x: 0.0, y: 0.0, width: if vertical { 200.0 } else { 300.0 }, height: if vertical { 300.0 } else { 200.0 } };
+        if vertical {
+            t.orientation = Orientation::Vertical;
+        }
+        with_para(t, ParagraphStyle { align, ..Default::default() })
+    };
+    // A trailing tab: the forced-break line, and the last line under Justify All.
+    for (text, align, line) in [("aaa bbb\t\u{3}ccc", TextAlign::JustifyLeft, 0usize), ("aaa bbb\t", TextAlign::JustifyAll, 0)] {
+        let l = e.layout(&boxed(point(text, 12.0), align, false), 72.0);
+        let ln = &l.lines[line];
+        assert!((ln.x1 - 300.0).abs() < 0.5, "{align:?} {text:?}: the line reaches the edge: {ln:?}");
+    }
+    // Decorations: one underlined run, then two runs ("aaa bbb " and "ccc"), across the stretched
+    // forced-break line and the Justify All last line.
+    let u = CharStyle { underline: true, size_pt: 12.0, ..Default::default() };
+    for align in [TextAlign::JustifyLeft, TextAlign::JustifyAll] {
+        let text = if align == TextAlign::JustifyAll { "aaa bbb ccc" } else { "aaa bbb ccc\u{3}ddd" };
+        for runs in [vec![(text.len(), u.clone())], vec![(8, u.clone()), (text.len() - 8, u.clone())]] {
+            let l = e.layout(&boxed(runs_of(text, &runs), align, false), 72.0);
+            let cl: Vec<&crate::layout::ClusterInfo> = l.clusters.iter().filter(|c| c.line == 0).collect();
+            let at = |byte: usize| cl.iter().find(|c| c.range.start == byte).map_or(f32::NAN, |c| c.x);
+            let end = cl.iter().filter(|c| c.range.end <= 11).map(|c| c.x + c.advance).fold(f32::MIN, f32::max);
+            let d = &l.decorations;
+            if runs.len() == 1 {
+                assert!(
+                    (d[0].x0 - at(0)).abs() < 0.01 && (d[0].x1 - end).abs() < 0.01,
+                    "{align:?}: the underline spans the stretched line: {:?}, words {} to {end}",
+                    d[0],
+                    at(0)
+                );
+            } else {
+                assert!(
+                    (d[0].x1 - at(8)).abs() < 0.01 && (d[1].x0 - at(8)).abs() < 0.01,
+                    "{align:?}: the runs meet where \"ccc\" starts ({}): {:?} {:?}",
+                    at(8),
+                    d[0],
+                    d[1]
+                );
+                assert!((d[1].x1 - end).abs() < 0.01, "{align:?}: the second run's underline ends with \"ccc\" ({end}): {:?}", d[1]);
+            }
+        }
+    }
+    // Vertical type: the decoration's extent along the column (y) follows the stretched column.
+    let l = e.layout(&boxed(runs_of("aaa bbb ccc\u{3}ddd", &[(15, u.clone())]), TextAlign::JustifyLeft, true), 72.0);
+    let cl: Vec<&crate::layout::ClusterInfo> = l.clusters.iter().filter(|c| c.line == 0).collect();
+    let end = cl.iter().filter(|c| c.range.end <= 11).map(|c| c.x + c.advance).fold(f32::MIN, f32::max);
+    assert!((end - 300.0).abs() < 0.5, "the column is justified: {end}");
+    // Vertical runs split per word; the first column's underline pieces sit at its right edge.
+    let reach = l.decorations.iter().filter(|d| d.x1 > 199.0).map(|d| d.y1).fold(f32::MIN, f32::max);
+    assert!((reach - end).abs() < 0.01, "the vertical underline follows the column to {end}: {:?}", l.decorations);
+}
+
+#[test]
+fn justified_first_lines_end_at_the_edge_past_a_first_line_indent() {
+    // The first line starts after its first-line indent (20 pt at 72 dpi: 20 px), so justifying
+    // it fills the box from there: the forced-break line, and a one-line Justify All paragraph.
+    let mut e = TextEngine::new();
+    for (text, align) in [("aaa bbb\u{3}ccc", TextAlign::JustifyLeft), ("aaa bbb", TextAlign::JustifyAll)] {
+        for indent in [20.0, -10.0] {
+            let mut t = point(text, 12.0);
+            t.shape = TextShape::Box { x: 0.0, y: 0.0, width: 300.0, height: 200.0 };
+            let l = e.layout(&with_para(t, ParagraphStyle { align, first_line_indent_pt: indent, start_indent_pt: 15.0, ..Default::default() }), 72.0);
+            let ln = &l.lines[0];
+            assert!((ln.x0 - 15.0 - indent).abs() < 0.5 && (ln.x1 - 300.0).abs() < 0.5, "{align:?} {text:?} indent {indent}: {ln:?}");
+        }
+    }
+}
+
+#[test]
+fn justification_moves_each_glyph_and_underline_with_its_own_character() {
+    // Kerning of -1000 after the space pulls "b" left of "a", so the clusters' starts are out of
+    // order; each glyph and the underline's ends still move with the character they belong to.
+    let mut e = TextEngine::new();
+    let u = CharStyle { underline: true, size_pt: 12.0, ..Default::default() };
+    let runs = runs_of("a b\u{3}c", &[(1, u.clone()), (1, CharStyle { kern: -1000.0, ..u.clone() }), (3, u.clone())]);
+    let mut lay = |align: TextAlign| {
+        let mut t = runs.clone();
+        t.shape = TextShape::Box { x: 0.0, y: 0.0, width: 300.0, height: 200.0 };
+        e.layout(&with_para(t, ParagraphStyle { align, ..Default::default() }), 72.0)
+    };
+    let (plain, just) = (lay(TextAlign::Left), lay(TextAlign::JustifyLeft));
+    let cluster = |l: &crate::TextLayout, byte: usize| l.clusters.iter().find(|c| c.line == 0 && c.range.start == byte).map_or(f32::NAN, |c| c.x);
+    assert!(cluster(&plain, 2) < cluster(&plain, 0), "\"b\" starts before \"a\": {} vs {}", cluster(&plain, 2), cluster(&plain, 0));
+    for (g, r) in just.glyph_ranges.iter().enumerate().filter(|(_, r)| r.start < 3) {
+        let moved = just.glyphs[g].x - plain.glyphs[g].x;
+        let caret = cluster(&just, r.start) - cluster(&plain, r.start);
+        assert!((moved - caret).abs() < 0.01, "glyph {g} ({r:?}) moved {moved}, its character {caret}");
+    }
+    // One underline per run: "a", the space, then "b".
+    let d: Vec<_> = just.decorations.iter().filter(|d| d.y0 == just.decorations[0].y0).collect();
+    let a = just.clusters[0].clone();
+    assert!((d[0].x0 - a.x).abs() < 0.01 && (d[0].x1 - a.x - a.advance).abs() < 0.01, "\"a\" keeps its underline: {:?} vs {a:?}", d[0]);
+    assert!((d[2].x1 - 300.0).abs() < 0.5, "\"b\"'s ends at the edge: {:?}", d[2]);
+}
+
 #[test]
 fn alignment_point_and_box() {
     let mut e = TextEngine::new();
@@ -615,10 +750,12 @@ fn faux_bold_at_display_sizes_grows_the_outline_by_size_over_72() {
         let base = CharStyle { size_pt: px, ..Default::default() };
         let (plain, prect) = ink(&mut e, base.clone());
         let (bold, brect) = ink(&mut e, CharStyle { faux_bold: true, ..base });
-        // The outline grows by the ring on every side, so the ink rectangle grows by twice it.
+        // The outline grows by the ring on every side, so the ink rectangle grows by twice it, and
+        // the "i" sits further right by the H's wider advance (55/2048 em, as in Photoshop).
         let ring = crate::render::faux_bold_radius(px);
         let grew = (brect.width() - prect.width()) as f32;
-        assert!((grew - 2.0 * ring).abs() <= 1.5, "{px} px: width grew {grew}, expected about {}", 2.0 * ring);
+        let expected = 2.0 * ring + 55.0 / 2048.0 * px;
+        assert!((grew - expected).abs() <= 1.5, "{px} px: width grew {grew}, expected about {expected}");
         // Heavier by the perimeter's worth of ink. Pinned per size, because a thicker ring here is
         // exactly the jump a PSD's faux-bold layer shows when a click re-renders it.
         ratios.push(bold / plain);
@@ -633,6 +770,60 @@ fn faux_bold_at_display_sizes_grows_the_outline_by_size_over_72() {
     }
     assert!((1.55..=1.75).contains(&ratios[0]), "12 px: {:.2}x, expected about 1.64x", ratios[0]);
     assert!(ratios[0] > ratios[4], "the pixel floor fades out: {:.2}x at 12 px, {:.2}x at 200 px", ratios[0], ratios[4]);
+}
+
+/// Photoshop's faux bold widens every character's advance by the same amount, as tracking would:
+/// 55/2048 em (59/2048 em with faux italic too), scaled with the glyph by horizontal scale. In its
+/// record of `photoshop/text/faux-bold-italic-runs.psd` each faux-bold Arial glyph at 20 px is
+/// 0.5371 px wider than plain, so a faux-bold paragraph fits fewer words on a line than plain text.
+/// Plain text, and vertical type (no Photoshop reference), lay out as before.
+#[test]
+fn faux_bold_widens_every_advance_like_photoshop() {
+    let mut e = TextEngine::new();
+    let text = "Hi, faux bold";
+    let xs = |e: &mut TextEngine, s: CharStyle, vertical: bool| {
+        let mut t = styled(text, CharStyle { size_pt: 40.0, ..s });
+        if vertical {
+            t.orientation = Orientation::Vertical;
+        }
+        e.layout(&t, 72.0).clusters.iter().map(|c| if vertical { c.x } else { c.x + c.advance }).collect::<Vec<f32>>()
+    };
+    for (italic, units, hs) in [(false, 55.0, 1.0), (true, 59.0, 1.0), (false, 55.0, 0.5)] {
+        let base = CharStyle { faux_italic: italic, horizontal_scale: hs, ..Default::default() };
+        let plain = xs(&mut e, base.clone(), false);
+        let bold = xs(&mut e, CharStyle { faux_bold: true, ..base }, false);
+        let step = units / 2048.0 * 40.0 * hs;
+        for (i, (p, b)) in plain.iter().zip(&bold).enumerate() {
+            let want = p + step * (i + 1) as f32;
+            assert!((b - want).abs() < 0.01, "italic {italic} hs {hs}: character {i} ends at {b}, expected {want} (plain {p})");
+        }
+    }
+    let vertical = xs(&mut e, CharStyle::default(), true);
+    assert_eq!(xs(&mut e, CharStyle { faux_bold: true, ..Default::default() }, true), vertical, "vertical type keeps its advances");
+}
+
+/// The direction mark an explicit paragraph direction puts before the text (U+200E/U+200F) is ours,
+/// not Photoshop's: letter spacing (faux bold's widening, tracking) must not give it an advance, or
+/// the paragraph's first glyph starts late and its first line grows. An explicit-LTR paragraph lays
+/// out exactly as an automatic one.
+#[test]
+fn the_direction_mark_gets_no_letter_spacing() {
+    let mut e = TextEngine::new();
+    let glyphs = |e: &mut TextEngine, s: &CharStyle, direction: TextDirection| {
+        let t = with_para(styled("Hi, faux bold", CharStyle { size_pt: 40.0, ..s.clone() }), ParagraphStyle { direction, ..Default::default() });
+        let l = e.layout(&t, 72.0);
+        // The characters' positions (the mark has no cluster of its own).
+        (l.clusters.iter().map(|c| c.x).collect::<Vec<f32>>(), l.lines[0].x1)
+    };
+    for s in [CharStyle { faux_bold: true, ..Default::default() }, CharStyle { tracking: 200.0, ..Default::default() }] {
+        let (auto, auto_x1) = glyphs(&mut e, &s, TextDirection::Auto);
+        let (ltr, ltr_x1) = glyphs(&mut e, &s, TextDirection::Ltr);
+        assert_eq!(auto.len(), ltr.len());
+        for (a, l) in auto.iter().zip(&ltr) {
+            assert!((a - l).abs() < 0.01, "bold {} tracking {}: character at {l}, automatic direction puts it at {a}", s.faux_bold, s.tracking);
+        }
+        assert!((auto_x1 - ltr_x1).abs() < 0.01, "line ends {ltr_x1} vs {auto_x1}");
+    }
 }
 
 /// #3705: Faux bold dilation must scale with horizontal and vertical glyph scaling.
@@ -1101,6 +1292,82 @@ fn txt2_carries_opentype_features() {
         [(1, "/85 1".to_string()), (1, "/85 (x) /20 (x) /25 (true)".to_string()), (1, "/85 -1".to_string()), (4, "/85 99999999999 /999 true".to_string())];
     crate::psd::apply_txt2(&mut t, &tysh, &crate::psd::parse_txt2(&txt2_with_styles(text, &odd)).unwrap());
     assert_eq!(feats(&t), vec![vec![f("ss01", 0)]]);
+}
+
+/// [`txt2_with_styles`] plus the text model's glyph alternates (`/9 /0`), each run's alternate
+/// given as its `/0` dictionary's EngineData text (`""` for none).
+fn txt2_with_alternates(text: &str, styles: &[(usize, String)], alternates: &[(usize, &str)]) -> Vec<u8> {
+    let mut v = txt2_with_styles(text, styles);
+    let tail = b"] >> >> >> ] >>";
+    v.truncate(v.len() - tail.len());
+    v.extend_from_slice(b"] >> /9 << /0 [ ");
+    for (len, pick) in alternates {
+        v.extend_from_slice(format!("<< /0 << {pick} >> /1 {len} >> ").as_bytes());
+    }
+    v.extend_from_slice(b"] >> >> >> ] >>");
+    v
+}
+
+/// A character set to one of its alternates in Photoshop (the Glyphs panel) is kept only in
+/// `Txt2`'s glyph alternates, as the feature and alternate number that pick it: "MIKA" with the
+/// A at its second stylistic alternate (`(salt) [ 2 ]`). Import gives that character `salt` at 2,
+/// which our layout draws as Photoshop does; before, the A fell back to its default glyph. The
+/// alternate follows the run's on/off flag for the feature (0 when off), which stays the first
+/// entry: saving reads the flag from it, so an unedited save writes the file's `Txt2` back
+/// whatever the alternate's number, with the flag on or off.
+#[test]
+fn txt2_glyph_alternates_pick_the_characters_glyph() {
+    let feats = |l: &TextLayer| {
+        l.char_runs().iter().map(|r| (r.len, r.style.features.iter().map(|f| (f.tag.clone(), f.value)).collect::<Vec<_>>())).collect::<Vec<_>>()
+    };
+    let f = |tag: &str, value: u16| (tag.to_string(), value);
+    let text = "MIKA";
+    let tysh = with_text_index(&crate::psd::build_tysh(&styled(text, CharStyle::default()), 72.0, None).unwrap(), 0);
+    let salt_a = "/0 << /0 264 /1 (salt) /2 [ 2 ] >>";
+    let prev = txt2_with_alternates(text, &[(5, "/11 1 /28 false".into())], &[(3, ""), (1, salt_a), (1, "")]);
+    let mut back = crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap();
+    crate::psd::apply_txt2(&mut back, &tysh, &crate::psd::parse_txt2(&prev).unwrap());
+    assert_eq!(feats(&back), vec![(3, vec![]), (1, vec![f("salt", 0), f("salt", 2)])]);
+    // Saving: the unedited layer writes the file's block back byte for byte (#2374). The
+    // alternate is no flag: an edited save (another tracking) keeps the A's `/28` off, and
+    // EngineData gets no `StylisticAlternates`.
+    assert_eq!(crate::psd::build_txt2(&[(0, &back)], Some(&prev)), prev);
+    let mut edited = back.clone();
+    edited.runs.iter_mut().for_each(|r| r.style.tracking = 50.0);
+    let out = crate::psd::parse_txt2(&crate::psd::build_txt2(&[(0, &edited)], Some(&prev))).unwrap();
+    let runs =
+        out.path(&["1", "1"]).and_then(|o| o.as_array()).and_then(|a| a.first()).and_then(|o| o.path(&["0", "6", "0"])).and_then(|r| r.as_array()).unwrap();
+    let flags: Vec<Option<bool>> = runs.iter().map(|r| r.path(&["0", "0", "6", "28"]).and_then(|v| v.as_bool())).collect();
+    assert!(!flags.is_empty() && flags.iter().all(|v| *v == Some(false)), "{runs:?}");
+    let engine = String::from_utf8_lossy(&crate::engine_data::write(&crate::psd::build_engine_data(&back, None, 72.0))).into_owned();
+    assert!(!engine.contains("StylisticAlternates"), "{engine}");
+    // A character's own alternate comes after its run's flag (on here), so it wins when shaping
+    // (the later setting does), and the run keeps its flag. With the flag on and alternate 3, or
+    // the flag off and alternate 1, the unedited save still writes the file's block back.
+    let prev = txt2_with_alternates(text, &[(5, "/11 1 /28 true".into())], &[(3, ""), (1, "/0 << /0 271 /1 (salt) /2 [ 3 ] >>")]);
+    let mut back = crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap();
+    crate::psd::apply_txt2(&mut back, &tysh, &crate::psd::parse_txt2(&prev).unwrap());
+    assert_eq!(feats(&back), vec![(3, vec![f("salt", 1)]), (1, vec![f("salt", 1), f("salt", 3)])]);
+    assert_eq!(crate::psd::build_txt2(&[(0, &back)], Some(&prev)), prev, "flag on, alternate 3");
+    let prev = txt2_with_alternates(text, &[(5, "/11 1 /28 false".into())], &[(3, ""), (1, "/0 << /0 257 /1 (salt) /2 [ 1 ] >>")]);
+    let mut back = crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap();
+    crate::psd::apply_txt2(&mut back, &tysh, &crate::psd::parse_txt2(&prev).unwrap());
+    assert_eq!(feats(&back), vec![(3, vec![]), (1, vec![f("salt", 0), f("salt", 1)])]);
+    assert_eq!(crate::psd::build_txt2(&[(0, &back)], Some(&prev)), prev, "flag off, alternate 1");
+    // Malformed alternates change nothing and don't panic: a tag that is no OpenType tag, a zero,
+    // negative or oversized number, no number, wrong types, and lengths past the text.
+    let odd = [
+        (1, "/0 << /0 1 /1 (salty) /2 [ 2 ] >>"),
+        (1, "/0 << /0 1 /1 (salt) /2 [ 0 ] >>"),
+        (1, "/0 << /0 1 /1 (salt) /2 [ -2 ] >>"),
+        (1, "/0 << /0 1 /1 (salt) /2 [ 99999999999 ] >>"),
+        (1, "/0 << /1 (salt) /2 [ ] >>"),
+        (1, "/0 (salt)"),
+        (100, "/0 << /0 1 /1 7 /2 2 >>"),
+    ];
+    let mut back = crate::psd::text_layer_from_tysh(&tysh, 72.0).unwrap();
+    crate::psd::apply_txt2(&mut back, &tysh, &crate::psd::parse_txt2(&txt2_with_alternates(text, &[(5, "/11 1".into())], &odd)).unwrap());
+    assert_eq!(feats(&back), vec![(4, vec![])]);
 }
 
 /// A `Txt2` written by [`crate::psd::build_txt2`] (what PSD export writes for the type layers)
