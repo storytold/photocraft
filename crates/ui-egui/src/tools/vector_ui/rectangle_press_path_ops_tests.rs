@@ -72,11 +72,25 @@ fn operation(press: Modifiers, op: PathOp, from: [f64; 2], to: [f64; 2], expecte
     let mut app = app();
     let (layers, history) = counts(&app);
     let foreground = app.session.tools.foreground;
+    let journal_start = app.session.journal.len();
+    let initial = active(&app).1.path;
+    let envelope = testing::view(&app).unwrap();
+    let screen_points = [testing::to_screen(&app, from), testing::to_screen(&app, to)];
     drag(&mut app, from, to, press, press);
     assert_eq!(counts(&app), (layers, history + 1));
     let (name, shape) = active(&app);
     assert_eq!(name, "Rectangle 1");
-    assert_eq!(shape.path.subpaths.len(), 2);
+    assert_eq!(
+        shape.path.subpaths.len(),
+        2,
+        "press={press:?} latched={:?} from={from:?} to={to:?} screen={screen_points:?} observed={:?} view={envelope:?} initial={initial:?} final={:?} history={:?} commands={:?} status={:?}",
+        app.canvas_tools.vector.press_mods,
+        app.ctx().input(|input| input.pointer.latest_pos()),
+        shape.path,
+        app.session.active().unwrap().history.undo_label(),
+        app.session.journal.get(journal_start..),
+        (app.ui.status_error, &app.ui.status)
+    );
     assert_eq!(shape.path.subpaths[1].op, op);
     assert_box(bounds(&shape.path.subpaths[1]), expected);
     assert_eq!(app.session.tools.foreground, foreground, "Alt must not sample the foreground with a shape active");
