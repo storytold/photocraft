@@ -23,6 +23,7 @@ use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::text::NumberField;
 use photocraft_doc::Document;
 use photocraft_engine::color_cmds::ColorSettings;
+
 use serde_json::{Map, Value, json};
 
 use crate::PhotocraftApp;
@@ -1069,7 +1070,7 @@ pub fn open_previewing(app: &mut PhotocraftApp, command: &str) -> Result<DialogI
 fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<DialogId, String> {
     let spec = photocraft_engine::commands::find(command).ok_or_else(|| format!("{command} has no dialog"))?;
     let params = params(app, command, spec.params);
-    let fields = fields(app, command, &params);
+    let mut fields = fields(app, command, &params);
     let params = if command == "edit.definePattern" { super::define_pattern_dialog::rows(app, &fields, params)? } else { params };
     let params = if command == "edit.defineBrushPreset" { brush_name_row(&fields, params) } else { params };
     let captured = if command == MATCH_COLOR {
@@ -1081,6 +1082,14 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<Dial
         Value::Null
     };
     let reset = reset_values(&params, &fields);
+    let assign_memory = (command == "edit.assignProfile").then(|| assign_profile_memory_key(app)).flatten();
+    if let Some(key) = &assign_memory
+        && let Some(profile) = craft::ui::runtime::memory::saved_value::<Option<String>>(app.ctx(), key)
+        && let Some(field) = params.iter().find(|param| param.key == "profile").and_then(|param| field_for(param, &json!(profile)))
+    {
+        // The current model's list still decides compatibility, including removed installed profiles.
+        fields.set("profile", field);
+    }
     // Photoshop titles the Scale Effects… dialog with the longer name (#14996).
     let title = if command == SCALE_EFFECTS {
         Label::from(tl!("Scale Layer Effects"))
@@ -1090,7 +1099,6 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<Dial
         dialog_title(command, spec.label)
     };
     // Fade opens with the Opacity of the last confirmed one. Not in `reset`: Reset after a Mode change alone gives 100 %.
-    let mut fields = fields;
     if command == super::fade_modes::COMMAND
         && let Some(opacity) = MemoryStage::peek_saved::<Option<DialogFields>>(app.ctx(), &SaveKey::named(super::params::memory_scope(command)))
             .and_then(|saved| saved.number("opacity"))
@@ -1098,8 +1106,9 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<Dial
         fields.set("opacity", opacity);
     }
     let build = builder(app, command, title, params, reset, preview);
-    let id = if command == SCALE_EFFECTS {
-        // Its scale always opens at the schema default of 100 (#14994).
+    let id = if assign_memory.is_some() || command == SCALE_EFFECTS {
+        // Assign Profile owns its per-model pick; Scale Effects always starts at its schema default of 100.
+        // Neither dialog takes the generic command-wide remembered row.
         crate::dialogs::params::open_param_unsaved(app, command, fields, captured, build)
     } else {
         crate::dialogs::params::open_param(app, command, fields, captured, build)
@@ -1143,6 +1152,37 @@ fn brush_name_row(fields: &DialogFields, mut params: Vec<Param>) -> Vec<Param> {
         *row = name;
     }
     params
+}
+
+fn assign_profile_memory_key(app: &PhotocraftApp) -> Option<craft::ui::runtime::memory::SaveKey> {
+    use photocraft_doc::ColorMode;
+    let name = match app.session.active()?.doc.mode {
+        ColorMode::Rgb => "photocraft.assign_profile_rgb",
+        ColorMode::Cmyk => "photocraft.assign_profile_cmyk",
+        ColorMode::Grayscale => "photocraft.assign_profile_gray",
+        _ => return None,
+    };
+    Some(craft::ui::runtime::memory::SaveKey::new(name))
+}
+
+/// Only Assign Profile opts into keeping live close values. The profile follows the model at
+/// open; Preview is one preference across models. First use retains the hosted dialog's defaults.
+pub(crate) fn assign_profile_host(app: &PhotocraftApp, mut dialog: HostedParamDialog) -> HostedParamDialog {
+    use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
+    // Indexed can assign a profile too, even though it has no per-model pick to remember.
+    let key = assign_profile_memory_key(app);
+    let preview_key = SaveKey::new("photocraft.assign_profile_preview");
+    if saved_value::<Option<bool>>(app.ctx(), &preview_key) == Some(false) {
+        dialog = dialog.preview_off();
+    }
+    dialog.on_close_values(move |ctx, fields, preview| {
+        if let Some(key) = key
+            && let Some(profile) = fields.text("profile")
+        {
+            set_saved_value(ctx, &key, Some(profile.to_owned()));
+        }
+        set_saved_value(ctx, &preview_key, Some(preview));
+    })
 }
 
 /// A filter dialog for `command` whose parameters follow `spec` (registry notation) instead of the
@@ -2311,6 +2351,10 @@ mod multi_channel_dialog_tests {
         assert_eq!(preview.layer(layer).unwrap().surface(), app.session.active().unwrap().doc.layer(layer).unwrap().surface());
     }
 }
+
+#[cfg(test)]
+#[path = "assign_profile_cancel_memory_tests.rs"]
+mod assign_profile_cancel_memory_tests;
 
 #[cfg(test)]
 #[path = "../define_custom_shape_thumbnail_tests.rs"]
