@@ -487,7 +487,11 @@ fn cups_spool(job: &PrintJob) -> std::result::Result<String, SpoolError> {
 /// `craft-print` (`lpstat`, the Windows spooler) where that is the route; over IPP for a named
 /// server and where there is no `lp` (a sandbox).
 fn system_printers(s: &mut Session, p: &Value) -> Result<Value> {
-    let named = p.get("printServer").and_then(Value::as_str).filter(|v| !v.is_empty());
+    let named = match p.get("printServer") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(server)) => (!server.is_empty()).then_some(server.as_str()),
+        Some(_) => return Err(bad("file.printers", "`printServer` must be a string")),
+    };
     if named.is_none() && (stand_in_printers(s.printer_source(), cfg!(target_arch = "wasm32")).is_some() || system_spooler().is_some()) {
         return Ok(printers_answer(system_printer_list(s)));
     }
@@ -2064,7 +2068,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Printers",
             menu: &[],
             shortcut: None,
-            params: r##"{} → {printers:[{name, default}], default:name|null} (the system spooler's printers; a name is Print's "printer")"##,
+            params: r##"{"printServer":str? (host[:port] or a socket path, with the system spooler as the default)} → {server:str|null, printers:[{name, default, info?, state?, acceptingJobs?, class?}], default:name|null, note:str?} (a name is Print's "printer". CUPS entries also include info, state, acceptingJobs and class. With no server named, an available system spooler returns its list without a note. On Unix, a named server uses CUPS directly. Without a named server or a spooler, Unix looks for the default CUPS endpoint. An unreachable named CUPS endpoint, an undetected default CUPS endpoint, or an unsupported route returns an empty list with a note. A failed listing request to an available CUPS endpoint returns a command error.)"##,
             enabled: crate::commands::always,
             journal: false,
             run: system_printers,
