@@ -256,6 +256,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
                 app.ui.direct_selection.escape_hidden = None;
             }
             app.ui.selected_path = selected;
+            crate::direct_select::clear_stale_escape(app);
         }
         PathsEvent::LoadSelection { key, operation, .. } => {
             let Some(name) = name_of(&doc, &key) else { return };
