@@ -1043,27 +1043,53 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
     let mode = p.get("mode").and_then(Value::as_str).unwrap_or("rgb").to_string();
     let depth = crate::commands::int(p, "depth").unwrap_or(8);
     let caption_px = if caption { font_pt * res / 72.0 * 1.1 } else { 0.0 };
-    // Cells split the page with no outer margin, in whole points: the reference's 2400 px / 5 columns
-    // at 300 ppi (115.2 pt) is measured as a 479 px (115 pt) pitch (#13699). Exact cells are used
-    // when whole points would drift the last image box's centre out of its exact page / n cell; the
-    // box is centred in the cell above `below` (the caption strip).
+    // Keep the existing whole-point candidate policy, then check complete rounded image
+    // bounds too: a centre-only check can hide edges crossing the exact page/grid cell.
     let pt = res / 72.0;
     let cell = |len: u32, n: u32, below: f64| {
         let exact = f64::from(len) / f64::from(n);
         let whole = (exact / pt + 1e-6).floor() * pt;
         (if f64::from(n - 1) * (exact - whole) < (whole - below) / 2.0 { whole } else { exact }).max(1.0)
     };
-    let (cell_w, cell_h) = (cell(pw, cols, 0.0), cell(ph, rows, caption_px));
-    // Each image box is inset by half the spacing on every side; auto-spacing uses 1 % of the shorter cell side.
-    let auto_inset = cell_w.min(cell_h) * 0.01;
-    // The inset leaves the box at least 1 px above `below`, so a wide spacing cannot push the caption out of the cell.
-    let inset = |key: &str, cell: f64, below: f64| {
-        let manual = if auto { None } else { p.get(key).and_then(Value::as_f64).map(|v| units_px(v, unit, res) / 2.0) };
-        manual.unwrap_or(auto_inset).clamp(0.0, ((cell - below - 1.0) / 2.0).max(0.0))
+    let boxes = |cell_w: f64, cell_h: f64| {
+        // Each image box is inset by half the spacing; auto-spacing uses 1 % of the shorter cell.
+        let auto_inset = cell_w.min(cell_h) * 0.01;
+        let inset = |key: &str, cell: f64, below: f64| {
+            let manual = if auto { None } else { p.get(key).and_then(Value::as_f64).map(|v| units_px(v, unit, res) / 2.0) };
+            manual.unwrap_or(auto_inset).clamp(0.0, ((cell - below - 1.0) / 2.0).max(0.0))
+        };
+        let (ix, iy) = (inset("horizontal", cell_w, 0.0), inset("vertical", cell_h, caption_px));
+        (ix, iy, (cell_w - 2.0 * ix).max(1.0), (cell_h - 2.0 * iy - caption_px).max(1.0))
     };
-    let (ix, iy) = (inset("horizontal", cell_w, 0.0), inset("vertical", cell_h, caption_px));
-    let box_w = (cell_w - 2.0 * ix).max(1.0);
-    let box_h = (cell_h - 2.0 * iy - caption_px).max(1.0);
+    let (mut cell_w, mut cell_h) = (cell(pw, cols, 0.0), cell(ph, rows, caption_px));
+    let (ix, iy, box_w, box_h) = boxes(cell_w, cell_h);
+    // The ranges above make count nonzero and keep these widened products/page edges bounded.
+    let pixel_cell = |index: u32, count: u32, length: u32| {
+        let (index, count, length) = (u64::from(index), u64::from(count), u64::from(length));
+        ((index * length).div_ceil(count) as i32, ((index + 1) * length / count) as i32)
+    };
+    let contained = |len: u32, n: u32, pitch: f64, inset: f64, box_size: f64| {
+        let size = box_size.floor().max(1.0);
+        // The largest admitted thumbnail extent contains every smaller centred rounded one.
+        (0..n).all(|i| {
+            let start = (f64::from(i) * pitch + inset + (box_size - size) / 2.0).round();
+            let (left, right) = pixel_cell(i, n, len);
+            start >= f64::from(left) && start + size <= f64::from(right)
+        })
+    };
+    let bounded_x = !contained(pw, cols, cell_w, ix, box_w);
+    let bounded_y = !contained(ph, rows, cell_h, iy, box_h);
+    if bounded_x {
+        cell_w = (f64::from(pw) / f64::from(cols)).max(1.0);
+    }
+    if bounded_y {
+        cell_h = (f64::from(ph) / f64::from(rows)).max(1.0);
+    }
+    let (ix, iy, box_w, box_h) = boxes(cell_w, cell_h);
+    let pixel_offset = |offset: f64, size: f64, cell: Option<(i32, i32)>| {
+        let (offset, size) = (offset.round() as i32, size as i32);
+        cell.filter(|(left, right)| right.saturating_sub(*left) >= size).map_or(offset, |(left, right)| offset.clamp(left, right.saturating_sub(size)))
+    };
     let per_page = (cols * rows) as usize;
     let mut docs = Vec::new();
     let mut placed = 0usize;
@@ -1082,34 +1108,41 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
             let (c, r) = if across { (k % cols, k / cols) } else { (k / rows, k % rows) };
             let x0 = f64::from(c) * cell_w + ix;
             let y0 = f64::from(r) * cell_h + iy;
-            let thumb = (|| -> Result<photocraft_doc::Surface> {
+            let cell_x = bounded_x.then(|| pixel_cell(c, cols, pw));
+            let cell_y = bounded_y.then(|| pixel_cell(r, rows, ph));
+            // Fractional cells need both a fitting size and a fitting rounded offset. When a
+            // cell contains no complete pixel, retain the existing minimum-one-pixel behavior.
+            let fit_w = cell_x.filter(|(left, right)| right > left).map_or(box_w, |(left, right)| box_w.min(f64::from(right.saturating_sub(left))));
+            let fit_h = cell_y.filter(|(left, right)| right > left).map_or(box_h, |(left, right)| box_h.min(f64::from(right.saturating_sub(left))));
+            let thumb = (|| -> Result<(photocraft_doc::Surface, i32)> {
                 let bytes = read_file(path)?;
                 let src = import(&file_name(path), &bytes)?;
                 let mut t = Session::new();
                 t.add_document(src, None);
                 let (w, h) = t.active().map(|d| (f64::from(d.doc.size.width), f64::from(d.doc.size.height))).unwrap_or((1.0, 1.0));
-                let fit = |w: f64, h: f64| (box_w / w).min(box_h / h);
+                let fit = |w: f64, h: f64| (fit_w / w).min(fit_h / h);
                 if rotate && fit(h, w) > fit(w, h) * 1.001 {
                     t.execute("image.imageRotation.90cw", json!({}))?;
                 }
                 let (w, h) = t.active().map(|d| (f64::from(d.doc.size.width), f64::from(d.doc.size.height))).unwrap_or((1.0, 1.0));
                 let k = fit(w, h);
-                let (tw, th) = ((w * k).round().min(box_w.floor()).max(1.0), (h * k).round().min(box_h.floor()).max(1.0));
+                let (tw, th) = ((w * k).round().min(fit_w.floor()).max(1.0), (h * k).round().min(fit_h.floor()).max(1.0));
                 t.execute("image.imageSize", json!({"width": tw, "height": th, "resample": "bicubic"}))?;
                 let d = &t.active().ok_or(EngineError::NoDocument)?.doc;
                 let buf = photocraft_compose::flatten(d);
-                let ox = (x0 + (box_w - tw) / 2.0).round() as i32;
-                let oy = (y0 + (box_h - th) / 2.0).round() as i32;
+                let ox = pixel_offset(x0 + (box_w - tw) / 2.0, tw, cell_x);
+                let oy = pixel_offset(y0 + (box_h - th) / 2.0, th, cell_y);
                 let n = fmt.channels();
                 let mut data = vec![0.0f32; buf.px.len() * n];
                 for (px, out) in buf.px.iter().zip(data.chunks_exact_mut(n)) {
                     photocraft_raster::from_rgba_into(&fmt, *px, out);
                 }
                 let mut surf = photocraft_doc::Surface::new(fmt);
-                surf.write_region(photocraft_geom::Rect::new(ox, oy, ox + tw as i32, oy + th as i32), &data);
-                Ok(surf)
+                let bounds = photocraft_geom::Rect::new(ox, oy, ox + tw as i32, oy + th as i32);
+                surf.write_region(bounds, &data);
+                Ok((surf, bounds.y1))
             })();
-            let surf = match thumb {
+            let (surf, image_bottom) = match thumb {
                 Ok(s) => s,
                 Err(e) => {
                     errors.push(json!({"file": path, "error": e.to_string()}));
@@ -1140,7 +1173,7 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
                     photocraft_text::render::ink_bounds(&layout)
                 };
                 if let Some([_, top, _, bottom]) = ink {
-                    let lowest = y0 + box_h - top;
+                    let lowest = f64::from(image_bottom) - top;
                     let highest = f64::from(r + 1) * cell_h - bottom;
                     // If the requested type is taller than the remaining cell, do not silently
                     // shrink its font or invent a different clipping policy.

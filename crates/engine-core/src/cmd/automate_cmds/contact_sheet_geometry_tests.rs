@@ -116,15 +116,8 @@ fn unmeasured_sizes_keep_every_image_and_caption_apart_on_the_page() {
     for p in runs {
         let d = sheet(dir.path(), p.clone());
         let page = d.bounds();
-        // Each image's centre lies in its cell of the exact page / columns by page / rows grid, row by row.
-        let (cols, rows) = (p["columns"].as_i64().unwrap() as i32, p["rows"].as_i64().unwrap() as i32);
-        let images = d.layers.iter().filter(|l| matches!(l.content, LayerContent::Raster(_))).skip(1);
-        for (n, l) in images.enumerate() {
-            let (b, n) = (l.surface().unwrap().content_bounds(), n as i32);
-            let (cx, cy) = ((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2);
-            let (w, h) = (d.size.width as i32 / cols, d.size.height as i32 / rows);
-            assert!(cx / w == n % cols && cy / h == n / cols, "{p}: {} centred at {cx},{cy}, outside its cell", l.name);
-        }
+        // The whole rounded image, not only its centre, stays inside its exact grid cell.
+        assert_images_in_cells(&d, p["columns"].as_u64().unwrap() as u32, p["rows"].as_u64().unwrap() as u32, true);
         let placed: Vec<Rect> = d.layers.iter().skip(1).map(|l| l.surface().unwrap().content_bounds()).collect();
         assert_eq!(placed.len(), if p["caption"] == false { 6 } else { 12 }, "{p}");
         for (i, a) in placed.iter().enumerate() {
@@ -161,4 +154,107 @@ fn a_high_glyph_caption_does_not_overlap_the_image_or_leave_its_cell() {
     let (placed, caption) = (bounds(&d, "Áj", false), bounds(&d, "Áj", true));
     assert!(caption.y0 >= placed.y1, "high glyph caption {caption:?} overlaps image {placed:?}");
     assert!(Rect::new(0, 0, 200, 200).contains_rect(&caption), "high glyph caption {caption:?} leaves its cell");
+}
+
+fn assert_images_in_cells(d: &Document, cols: u32, rows: u32, across: bool) {
+    for (k, layer) in d.layers.iter().filter(|l| !d.is_background(l.id) && matches!(l.content, LayerContent::Raster(_))).enumerate() {
+        let k = k as u32;
+        let (c, r) = if across { (k % cols, k / cols) } else { (k / rows, k % rows) };
+        let edge = |i: u32, count: u32, length: u32| {
+            let (i, count, length) = (u64::from(i), u64::from(count), u64::from(length));
+            ((i * length).div_ceil(count) as i32, ((i + 1) * length / count) as i32)
+        };
+        let (left, right) = edge(c, cols, d.size.width);
+        let (top, bottom) = edge(r, rows, d.size.height);
+        let cell = Rect::new(left, top, right, bottom);
+        let image = layer.surface().unwrap().content_bounds();
+        assert!(!image.is_empty() && cell.contains_rect(&image), "{}: rounded image {image:?} crosses exact cell {cell:?}", layer.name);
+    }
+}
+
+#[test]
+fn whole_point_pitch_keeps_full_rounded_images_inside_landscape_portrait_and_multirow_cells() {
+    for (width, height, cols, rows, across) in [(1024, 400, 6, 1, true), (400, 1024, 1, 6, true), (1024, 800, 6, 2, false)] {
+        let dir = tempfile::Builder::new().prefix("geometry-full-cell").tempdir().unwrap();
+        for k in 0..cols * rows {
+            image(dir.path(), &format!("sq{k:02}"), 150, 150, "#808080");
+        }
+        let d = sheet(
+            dir.path(),
+            json!({"units":"pixels","width":width,"height":height,"resolution":300,
+            "columns":cols,"rows":rows,"caption":false,"placeAcrossFirst":across}),
+        );
+        assert_images_in_cells(&d, cols, rows, across);
+        if width == 1024 && height == 400 {
+            let b = bounds(&d, "sq05", false);
+            assert_eq!((b.x0, b.x1), (855, 1022), "the last square is inside its 853.333..1024 cell");
+        }
+    }
+}
+
+#[test]
+fn fractional_boxes_keep_accented_caption_pixels_below_rounded_images_in_every_row() {
+    let dir = tempfile::Builder::new().prefix("geometry-fractional-ink").tempdir().unwrap();
+    let names = ["Áj", "Áj1", "Áj2", "Áj3"];
+    for name in names {
+        image(dir.path(), name, 150, 150, "#808080");
+    }
+    for width in [380, 400] {
+        let d = sheet(
+            dir.path(),
+            json!({"units":"pixels","width":width,"height":400,"resolution":72,
+            "columns":2,"rows":2,"fontSize":12,"font":"Inter","fontStyle":"Regular"}),
+        );
+        for (k, name) in names.into_iter().enumerate() {
+            let (image, ink) = (bounds(&d, name, false), bounds(&d, name, true));
+            let cell = Rect::new((k as i32 % 2) * width / 2, (k as i32 / 2) * 200, (k as i32 % 2 + 1) * width / 2, (k as i32 / 2 + 1) * 200);
+            assert!(ink.y0 >= image.y1, "{width}px {name}: actual ink {ink:?} overlaps rounded image {image:?}");
+            assert!(cell.contains_rect(&ink), "{width}px {name}: ink {ink:?} leaves cell {cell:?}");
+            let layer = d.layers.iter().find(|l| l.name == name && matches!(l.content, LayerContent::Text(_))).unwrap();
+            let LayerContent::Text(t) = &layer.content else { panic!("text caption") };
+            assert_eq!(t.size_pt, 12.0, "the fit never shrinks the chosen type");
+        }
+        assert_eq!(bounds(&d, "Áj", false).y1, if width == 380 { 185 } else { 184 });
+    }
+}
+
+#[test]
+fn zero_and_small_spacing_fit_complete_pixels_in_fractional_fallback_cells() {
+    for (width, height, cols, rows) in [(100, 100, 3, 3), (851, 400, 5, 1), (400, 851, 1, 5)] {
+        let dir = tempfile::Builder::new().prefix("geometry-fractional-cells").tempdir().unwrap();
+        for k in 0..cols * rows {
+            image(dir.path(), &format!("sq{k:02}"), 150, 150, "#808080");
+        }
+        for spacing in [0.0, 0.2] {
+            let d = sheet(
+                dir.path(),
+                json!({"units":"pixels","width":width,"height":height,"resolution":300,
+                "columns":cols,"rows":rows,"caption":false,"autoSpacing":false,"horizontal":spacing,"vertical":spacing}),
+            );
+            assert_images_in_cells(&d, cols, rows, true);
+            if width == 100 && spacing == 0.0 {
+                assert_eq!(bounds(&d, "sq04", false), Rect::new(34, 34, 66, 66), "the central 33.333px cell admits only 32 complete pixels");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_undersized_fractional_cell_keeps_the_existing_minimum_one_pixel_image() {
+    let dir = tempfile::Builder::new().prefix("geometry-one-pixel").tempdir().unwrap();
+    for k in 0..3 {
+        image(dir.path(), &format!("one{k}"), 1, 1, "#808080");
+    }
+    // Cell1 is 1.01..2.02: ceil(left)==floor(right), so no complete pixel fits.
+    // Containment is impossible there; the existing minimum-one rule still paints one pixel.
+    let d = sheet(
+        dir.path(),
+        json!({"units":"pixels","width":101,"height":100,"resolution":72,
+        "columns":100,"rows":1,"caption":false,"autoSpacing":false,"horizontal":0,"vertical":0}),
+    );
+    for k in 0..3 {
+        let b = bounds(&d, &format!("one{k}"), false);
+        assert_eq!((b.width(), b.height()), (1, 1));
+        assert!(d.bounds().contains_rect(&b));
+    }
 }
