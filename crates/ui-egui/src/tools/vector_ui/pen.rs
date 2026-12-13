@@ -948,11 +948,11 @@ pub(super) fn freeform_finish_continued(app: &mut PhotocraftApp, points: &[[f64;
         pen = joined;
     }
     pen.owner = Some(owner);
-    let work_path = app.session.active().map(|st| st.doc.work_path.clone());
+    let into_work_path = pen.owner.as_ref().is_some_and(|o| matches!(&o.target, super::PenTarget::Path { name, .. } if name == "work"));
     match commit_path_named(app, &pen, closed, true) {
         // Only a stroke into the Work Path arms ↩: a saved path or a new shape layer does not.
         Ok(()) => {
-            app.ui.freeform_enter_ready = app.session.active().filter(|st| Some(&st.doc.work_path) != work_path.as_ref()).map(|st| (st.doc.id, st.revision));
+            app.ui.freeform_enter_ready = app.session.active().filter(|_| into_work_path).map(|st| (st.doc.id, st.revision));
         }
         Err(e) => {
             app.ui.pen = Some(PenPath { commit_failed: true, freeform_origin: true, ..pen });
