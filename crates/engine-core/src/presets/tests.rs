@@ -415,6 +415,42 @@ fn shapes_place_as_shape_layers() {
 }
 
 #[test]
+fn moving_a_shape_by_position_moves_the_named_row_only() {
+    use crate::presets::{Group, shapes::ShapePreset};
+
+    let mut s = session(8);
+    let shape = |name: &str, id: &str| ShapePreset { name: name.into(), path: Default::default(), id: Some(id.into()) };
+    s.presets_mut().shapes = vec![
+        Group::new("Source", vec![shape("Heart", "first"), shape("Box", "other"), shape("Heart", "second")]),
+        Group::new("Destination", vec![shape("Heart", "third")]),
+    ];
+    let before = s.presets().shapes.clone();
+    for bad in [
+        json!({"action": "move", "preset": "Heart", "position": 2, "to": "Destination"}),
+        json!({"action": "move", "preset": "Heart", "group": "Source", "position": 1, "to": "Destination"}),
+        json!({"action": "move", "preset": "Heart", "group": "Source", "position": 9, "to": "Destination"}),
+        json!({"action": "move", "preset": "Heart", "group": "Source", "position": 2.5, "to": "Destination"}),
+    ] {
+        assert!(s.execute("shape.presets.edit", bad).is_err());
+        assert_eq!(s.presets().shapes, before, "an invalid source does not mutate either group");
+    }
+
+    let reorder = json!({"action": "move", "preset": "Heart", "group": "Source", "position": 2, "to": "Source", "index": 1});
+    assert_eq!(s.execute("shape.presets.edit", reorder).unwrap(), json!({"group": "Source", "position": 1}));
+    assert_eq!(s.presets().shapes[0].items.iter().map(|shape| shape.id.as_deref().unwrap()).collect::<Vec<_>>(), ["first", "second", "other"]);
+
+    let move_to = json!({"action": "move", "preset": "Heart", "group": "Source", "position": 1, "to": "Destination"});
+    assert_eq!(s.execute("shape.presets.edit", move_to).unwrap(), json!({"group": "Destination", "position": 1}));
+    assert_eq!(s.presets().shapes[0].items[0].id.as_deref(), Some("first"));
+    assert_eq!(s.presets().shapes[1].items[0].id.as_deref(), Some("third"));
+    assert_eq!(s.presets().shapes[1].items[1].id.as_deref(), Some("second"));
+
+    let old_move = json!({"action": "move", "preset": "Heart", "group": "Destination", "to": "Source"});
+    assert_eq!(s.execute("shape.presets.edit", old_move).unwrap(), json!({"group": "Source"}));
+    assert_eq!(s.presets().shapes[0].items.last().unwrap().id.as_deref(), Some("third"));
+}
+
+#[test]
 fn custom_shapes_join_the_shapes_panel() {
     let mut s = session(8);
     s.execute("shape.create", json!({"kind": "star", "rect": [0, 0, 30, 30]})).unwrap();
