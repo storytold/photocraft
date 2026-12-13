@@ -23,7 +23,7 @@ fn app(kind: &str) -> Box<PhotocraftApp> {
     app.background_jobs = false;
     app.run("file.new", json!({"width": 200, "height": 120, "background": "white"})).unwrap();
     match kind {
-        "Type" => app.run("type.create", json!({"x": 20, "y": 60, "text": "Hello world"})).map(|_| ()),
+        "Type" => app.run("type.create", json!({"x": 60, "y": 55, "text": "Hello world"})).map(|_| ()),
         "Shape" => app.run("shape.create", json!({"kind": "rect", "rect": [20, 40, 90, 70], "fill": "#ff0000"})).map(|_| ()),
         "Smart Object" => {
             app.run("layer.new.layer", json!({})).unwrap();
@@ -320,4 +320,49 @@ fn a_pixel_layer_patch_still_applies_without_asking() {
     assert!(!app.ui.status_error, "{}", app.ui.status);
     assert_eq!(patch_params(&app), vec![json!({"offset": [60, 0], "mode": "source", "target": "pixels"})]);
     assert_eq!(past(&app), before + 1);
+}
+
+/// Review round: OK on a Type layer whose glyphs lie nowhere the patch would repair gets the Patch
+/// tool's own refusal alert, and the text stays a Type layer: a refused patch must not rasterize it
+/// first and report only in the status bar.
+#[test]
+fn ok_on_a_type_layer_with_no_pixels_in_the_area_refuses_and_keeps_the_text() {
+    let mut app = app("Pixel");
+    // Source mode repairs the selected area (40..80 x 40..70); the text sits far from it.
+    app.run("type.create", json!({"x": 130, "y": 100, "text": "Hi"})).unwrap();
+    assert_eq!(active_content(&app), "Type");
+    let before = (past(&app), app.session.active().unwrap().doc.clone());
+    drag_patch(&mut app);
+    let id = prompt(&app).expect("the prompt");
+    answer(&mut app, id);
+    let alerts: Vec<String> =
+        app.framework.dialogs.open_dialogs().iter().filter_map(|d| d.fields.as_ref()?.get("message")?.as_str().map(str::to_owned)).collect();
+    assert_eq!(alerts, ["Could not use the patch tool because the selected area is empty."], "the standard refusal alert is up: {}", app.ui.status);
+    assert_eq!(active_content(&app), "Type", "the refused patch left the text editable");
+    assert_eq!(past(&app), before.0, "no rasterize step was recorded");
+    assert_eq!(*app.session.active().unwrap().doc, *before.1, "the document is untouched");
+    assert!(patch_params(&app).is_empty());
+}
+
+/// Review round: the refusal must not depend on the Type layer's rendered pixels being cached when the question
+/// opens. With the cache empty, OK still refuses before rasterizing: the alert is up, the text stays a Type layer
+/// and no History step is added.
+#[test]
+fn ok_refuses_before_rasterizing_even_when_the_type_cache_is_empty() {
+    let mut app = app("Pixel");
+    app.run("type.create", json!({"x": 130, "y": 100, "text": "Hi"})).unwrap();
+    let text = app.session.active().unwrap().active_layer.unwrap();
+    let st = app.session.active_mut().unwrap();
+    let photocraft_doc::LayerContent::Text(t) = &mut std::sync::Arc::make_mut(st.doc_mut()).layer_mut(text).unwrap().content else { panic!("a type layer") };
+    t.cache = None;
+    drag_patch(&mut app);
+    let id = prompt(&app).expect("the prompt");
+    let before = (past(&app), app.session.active().unwrap().doc.clone());
+    answer(&mut app, id);
+    let alerts: Vec<String> =
+        app.framework.dialogs.open_dialogs().iter().filter_map(|d| d.fields.as_ref()?.get("message")?.as_str().map(str::to_owned)).collect();
+    assert_eq!(alerts, ["Could not use the patch tool because the selected area is empty."], "the standard refusal alert is up: {}", app.ui.status);
+    assert_eq!(active_content(&app), "Type", "the refused patch left the text editable");
+    assert_eq!(past(&app), before.0, "no rasterize step was recorded");
+    assert_eq!(*app.session.active().unwrap().doc, *before.1, "the document is untouched");
 }
