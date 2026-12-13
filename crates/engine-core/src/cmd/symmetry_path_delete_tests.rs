@@ -166,7 +166,6 @@ fn deleting_another_path_or_a_path_beside_a_preset_changes_nothing() {
     assert_eq!(symmetry(&s), preset, "a preset symmetry survives the path being deleted");
 }
 
-<<<<<<< HEAD
 /// An action can delete a path it made itself before it deletes the path whose symmetry was in
 /// force at its start: undo must bring back the symmetry of the boundary, not stop at the entry
 /// of the path the action only made temporarily.
@@ -451,7 +450,8 @@ fn undo_of_an_action_that_stepped_back_before_deleting_restores_the_starting_sym
     s.execute("edit.undo", json!({})).unwrap();
     assert!(has_path(&s, "Path 1") && has_path(&s, "Marker"), "undo restores the state the action started from");
     assert_eq!(symmetry(&s), original, "and the symmetry in force there");
-=======
+}
+
 /// #21546: deleting a saved path called "layer" leaves the symmetry another path gives alone, even
 /// when that path's own name is the key a naive mapping of "layer" would use.
 #[test]
@@ -483,5 +483,4 @@ fn deleting_the_path_a_preset_symmetry_is_bound_to_turns_it_off_even_when_rename
     assert!(s.active().unwrap().symmetry.is_none(), "its path is gone, so symmetry is off");
     assert!(s.undo());
     assert!(s.active().unwrap().symmetry.is_some(), "undo brings the symmetry back");
->>>>>>> refs/sm/21708
 }
