@@ -340,13 +340,27 @@ impl TypeSnapshot {
     /// Read from the app as it stands at this moment: today's live reading, what the plain drag and
     /// the click create with. The start's mask mode comes from the press, so the caller sets it.
     pub(crate) fn live(app: &PhotocraftApp) -> Self {
-        Self {
-            tool: app.ui.tool,
-            options: (*app.ui.tool_options).clone(),
-            placeholder: app.session.prefs().type_.fill_new_type_layers_with_placeholder,
-            mask_start_mode: None,
-        }
+        Self::at_zoom(app, app.current_zoom())
     }
+
+    /// `live` for the view the gesture ran in: the computed new-type size follows that view's zoom.
+    pub(crate) fn at_zoom(app: &PhotocraftApp, zoom: f32) -> Self {
+        let mut options = (*app.ui.tool_options).clone();
+        // Only the gesture's snapshot takes the computed size: displaying it never rewrites saved tool defaults.
+        // The active-layer inheritance in create_params still wins, and the other type tools keep their defaults.
+        if let Some(size) = super::options_bar::creation_size_at_zoom(app, zoom) {
+            options.type_size = size;
+        }
+        Self { tool: app.ui.tool, options, placeholder: app.session.prefs().type_.fill_new_type_layers_with_placeholder, mask_start_mode: None }
+    }
+}
+
+/// The modifiers held at a gesture's press.
+#[derive(Clone, Copy)]
+struct PressKeys {
+    alt: bool,
+    shift: bool,
+    shift_alt: bool,
 }
 
 /// #12508: the selection mode the modifiers held at the gesture's press give the mask's commit.
@@ -455,24 +469,16 @@ pub(crate) fn create_layer(app: &mut PhotocraftApp, mut p: serde_json::Value, ta
 
 /// A release that makes new text: from `start` to `end` in document units. A drag of at least 4 screen points both
 /// ways makes a paragraph box; anything less is a click, which makes point text, or text on or in the path under it.
-/// `alt_at_press` is ⌥ held at the press of the gesture, `shift_at_press` ⇧ held alone and `shift_alt_at_press` ⇧ and ⌥
-/// held together.
-fn create_text(
-    app: &mut PhotocraftApp,
-    start: [f64; 2],
-    end: [f64; 2],
-    bounds: Option<[f64; 4]>,
-    alt_at_press: bool,
-    shift_at_press: bool,
-    shift_alt_at_press: bool,
-) {
+/// `keys` are the modifiers held at the press of the gesture; `zoom` is the device-pixel zoom of the view it ran in.
+fn create_text(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], bounds: Option<[f64; 4]>, keys: PressKeys, zoom: f32) {
+    let PressKeys { alt: alt_at_press, shift: shift_at_press, shift_alt: shift_alt_at_press } = keys;
     let (w, h) = ((end[0] - start[0]).abs(), (end[1] - start[1]).abs());
     let is_box = bounds.is_some();
     // A plain drag or click reads the tool, its options and the placeholder preference as they
     // stand at its release, as they always have (#12044). The Paragraph Text Size dialog below
     // takes this same snapshot, so the mask it creates combines the way this gesture started
     // (#12508).
-    let mut snapshot = TypeSnapshot::live(app);
+    let mut snapshot = TypeSnapshot::at_zoom(app, zoom);
     snapshot.mask_start_mode = mask_start_mode(app, is_box, alt_at_press, shift_at_press, shift_alt_at_press);
     // Photoshop (#12044): Alt+drag with the Type tool sizes the new paragraph box in the
     // Paragraph Text Size dialog instead of committing the drag, and its OK creates the text.
@@ -597,6 +603,7 @@ impl CanvasTool for TypeTool<'_> {
         let Some(space) = cx.space() else { return };
         let end = space.view.to_doc(pointer.pos);
         let ctx = self.scope.ctx().clone();
+        let zoom = (space.view.zoom * f64::from(ctx.pixels_per_point())) as f32;
         self.scope.with_app(|app| {
             // A ⇧-drag from the press that committed is not measured: it makes nothing, as before, whether or not it
             // is big enough for a box, and also when it comes back near its start before release.
@@ -604,7 +611,7 @@ impl CanvasTool for TypeTool<'_> {
                 return;
             }
             let bounds = box_drag(app, start, end, alt, mods, self.snap.as_ref(), space.view.zoom).map(|drag| drag.params);
-            create_text(app, [start.x, start.y], [end.x, end.y], bounds, alt, shift, shift_alt);
+            create_text(app, [start.x, start.y], [end.x, end.y], bounds, PressKeys { alt, shift, shift_alt }, zoom);
             // The new session's editor takes the keyboard from the pass it opens, as an edit of existing text does.
             if app.ui.text_edit.is_some() {
                 super::editing::focus_editor(&ctx);

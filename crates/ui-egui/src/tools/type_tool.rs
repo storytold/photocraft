@@ -17,6 +17,7 @@ use crate::state::{MaskSelectionMode, TextEdit};
 pub(crate) mod character_menu_ui;
 mod controls;
 mod defaults;
+pub mod edit_steps;
 mod editing;
 mod fonts;
 mod glyph_alternates;
@@ -24,6 +25,9 @@ mod host;
 mod insertion_style;
 mod layout;
 mod options_bar;
+#[cfg(test)]
+pub(crate) use defaults::apply_defaults;
+pub(crate) use options_bar::{new_type_size, remember_size_choice};
 mod panel;
 mod pointer;
 pub mod task_bar;
