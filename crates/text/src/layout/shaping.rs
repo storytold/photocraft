@@ -11,7 +11,8 @@ use photocraft_doc::text::{CharStyle, ParagraphStyle, TextAlign, TextDirection};
 use super::area::{LineMetrics, MAX_AREA_PASSES, area_metrics, break_area};
 use super::paragraphs::{TabWidth, strip_break, tab_widths};
 use super::style::{
-    SYNTHETIC_SMALL_CAPS_SCALE, SmallCapsMode, drawn_style, effective_horizontal_scale, feature_list, hangul_runs, probe_smcp, small_caps_mode, style_props,
+    PALT, SYNTHETIC_SMALL_CAPS_SCALE, SmallCapsMode, drawn_style, effective_horizontal_scale, feature_list, hangul_runs, probe_smcp,
+    proportional_metrics, small_caps_mode, style_props,
 };
 use super::vertical::vertical_class;
 use super::{Env, FORCED_LINE_BREAK, Flow, LRM, RLM, RunBrush, Slot, VClass};
@@ -176,6 +177,13 @@ fn push_cased(ptext: &mut String, small_caps: &mut Vec<(Range<usize>, f32)>, ch:
         }
     }
     ptext.push(ch);
+}
+
+/// Metrics kerning's proportional CJK widths (`palt`) for a horizontal run piece starting at
+/// `start` (see [`proportional_metrics`]).
+fn push_proportional(b: &mut parley::RangedBuilder<'_, RunBrush>, mut feats: Vec<String>, start: usize, piece: &str) {
+    feats.push(PALT.into());
+    b.push(StyleProperty::FontFeatures(FontFeatures::Source(Cow::Owned(feats.join(", ")))), start..start + piece.len());
 }
 
 /// One run piece of vertical type, whose upright stretches get the vertical alternates and their
@@ -424,6 +432,8 @@ impl<'a> Para<'a> {
         if env.vertical {
             let piece = VerticalPiece { style: &env.styles[ri], run: ri, small_caps: env.small_caps[ri], start: range.start };
             piece.push_all(b, self.text_of(range));
+        } else if proportional_metrics(&env.styles[ri]) {
+            push_proportional(b, feature_list(&env.styles[ri], env.small_caps[ri]), range.start, self.text_of(range));
         }
     }
 
