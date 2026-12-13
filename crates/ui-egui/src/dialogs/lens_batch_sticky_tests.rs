@@ -238,6 +238,10 @@ fn a_non_menu_generic_form_does_not_read_or_replace_the_menu_settings() {
     let fixed = json!({"input": [dir.path().join("a.png")], "output": dir.path().join("generic")}).as_object().unwrap().clone();
     let id = crate::filter_dialog::open_with_spec(h.state_mut(), COMMAND, command.label, &spec, fixed);
     h.run_steps(4);
+    // A real menu invocation must keep the generic opening and its fixed input/output owner.
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, COMMAND, json!({})).unwrap();
+    h.run_steps(4);
     assert_ne!(value(&h, id, "format"), json!("tiff"));
     set(&mut h, id, "format", json!("png"));
     crate::dialogs::testing::confirm(h.state_mut(), id).unwrap();
@@ -245,4 +249,27 @@ fn a_non_menu_generic_form_does_not_read_or_replace_the_menu_settings() {
     assert_eq!(h.state().ui.lens_batch_kept, kept);
     let id = reopen(&mut h);
     assert_changed(&h, id);
+}
+
+#[test]
+fn repeated_menu_open_keeps_its_successful_ok_for_the_third_opening() {
+    let (mut h, _) = opened();
+    // Open the actual menu again before any confirmation; a replacement's queued Cancel
+    // must not erase the active form's capture when the result pump next runs.
+    let ctx = h.ctx.clone();
+    let reply = crate::menus::invoke(h.state_mut(), &ctx, COMMAND, json!({})).unwrap();
+    let name = reply["dialog"].as_str().unwrap();
+    let id = h.state().framework.dialogs.open_dialogs().into_iter().map(|d| d.id).find(|id| id.value().to_string() == name).unwrap();
+    h.run_steps(4);
+    let dir = source();
+    let output = dir.path().join("reentrant-output");
+    inputs(&mut h, id, dir.path(), &output);
+    changed(&mut h, id);
+    h.run_steps(3);
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    assert!(h.state().framework.dialogs.is_empty());
+    assert!(output.join("a.tiff").exists(), "the second real menu request still runs its actual batch");
+    let third = reopen(&mut h);
+    assert_changed(&h, third);
 }

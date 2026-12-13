@@ -504,6 +504,11 @@ impl<'a> Para<'a> {
         let mut want: Vec<f32> = first.iter().map(|t| t.width).collect();
         for _ in 0..4 {
             let spacing: Vec<f32> = first.iter().zip(&want).map(|(t, w)| w / t.scale - (t.advance - self.tab_px)).collect();
+            // A tab in a run at 0 % horizontal scale divides by zero (#17962): shape no further and
+            // keep the safe layout, so no non-finite spacing reaches the glyph positions.
+            if spacing.iter().any(|s| !s.is_finite()) {
+                return None;
+            }
             let mut next = self.shape(lcx, fcx, &spacing, roman_spacing);
             let (next_slots, next_full) = self.break_lines(&mut next, flow);
             let got: Vec<f32> = self.tab_widths(&next).iter().map(|t| t.width).collect();
