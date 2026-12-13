@@ -39,19 +39,23 @@ fn harness(mut app: Box<PhotocraftApp>, width: f32, scale: f32) -> Harness<'stat
 
 #[test]
 fn properties_combine_buttons_match_menu_and_whole_document_undo_redo() {
-    for (command, label) in OPERATIONS {
-        let app = fixture();
-        let state = app.session.active().unwrap();
-        assert_eq!(state.selected_layers().len(), 2);
-        assert!(crate::menus::is_enabled(&app, command), "menu control: {command}");
-        let before = state.doc.clone();
-        let history = state.history.past_len();
+    let app = fixture();
+    let state = app.session.active().unwrap();
+    let before = state.doc.clone();
+    let history = state.history.past_len();
+    let active = state.active_layer;
+    let selected = state.selected_layers().to_vec();
+    let anchor = state.layer_anchor;
+    assert_eq!(selected.len(), 2);
+    let mut h = harness(app, 1200.0, 1.0);
+    assert!(std::sync::Arc::ptr_eq(&before, &h.state().session.active().unwrap().doc), "drawing must not edit");
+
+    for (index, (command, label)) in OPERATIONS.into_iter().enumerate() {
+        assert!(crate::menus::is_enabled(h.state(), command), "menu control: {command}");
         let mut reference = photocraft_engine::Session::new();
         reference.add_document((*before).clone(), None);
-        reference.restore_layer_selection(state.active_layer, state.selected_layers(), state.layer_anchor).unwrap();
+        reference.restore_layer_selection(active, &selected, anchor).unwrap();
         let mut reference = PhotocraftApp::new(reference, crate::Services::default());
-        let mut h = harness(app, 1200.0, 1.0);
-        assert!(std::sync::Arc::ptr_eq(&before, &h.state().session.active().unwrap().doc), "drawing must not edit");
         h.get_by_label(label).click();
         h.run_steps(4);
         let ctx = reference.ctx().clone();
@@ -67,6 +71,18 @@ fn properties_combine_buttons_match_menu_and_whole_document_undo_redo() {
         h.state_mut().run("edit.redo", json!({})).unwrap();
         h.run_steps(3);
         assert_eq!(h.state().session.active().unwrap().doc, after, "{command}: whole document redo");
+
+        if index + 1 < OPERATIONS.len() {
+            // Restore the starting selection, including its anchor, before reusing Properties.
+            h.state_mut().run("edit.undo", json!({})).unwrap();
+            h.state_mut().session.restore_layer_selection(active, &selected, anchor).unwrap();
+            h.run_steps(3);
+            let restored = h.state().session.active().unwrap();
+            assert_eq!(restored.doc, before, "{command}: next operation starts from the original document");
+            assert_eq!(restored.history.past_len(), history);
+            assert_eq!(restored.selected_layers(), selected.as_slice());
+            assert_eq!((restored.active_layer, restored.layer_anchor), (active, anchor));
+        }
     }
 }
 

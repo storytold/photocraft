@@ -2,6 +2,7 @@
 //! Leading with a bare caret keeps doing nothing; a selection or an unedited layer still resizes
 //! immediately.
 
+use craft::text::ui::editor::{CaretAffinity, TextEditorHost as _};
 use egui::{Key, Modifiers, vec2};
 use egui_kittest::Harness;
 use photocraft_doc::{LayerContent, LayerId};
@@ -77,13 +78,28 @@ fn bare_caret_size_keys_apply_only_to_newly_typed_characters() {
 
 #[test]
 fn bare_caret_baseline_shift_keys_apply_only_to_newly_typed_characters() {
+    for baseline in ["normal", "superscript"] {
+        check_bare_caret_baseline_shift(baseline);
+    }
+}
+
+fn check_bare_caret_baseline_shift(baseline: &str) {
     let (mut h, id) = harness();
+    h.state_mut().run("type.setStyle", json!({"layer": id, "baseline": baseline})).unwrap();
     edit_at_caret(&mut h, 4);
 
+    let caret_top =
+        |app: &mut PhotocraftApp, at| crate::tools::type_tool::host::LayerHost::new(app, LayerId(id)).caret(at, CaretAffinity::Downstream).unwrap().top.y;
+    let initial = caret_top(h.state_mut(), 4);
+    let neighbor = caret_top(h.state_mut(), 3);
     press(&mut h, Modifiers::SHIFT | Modifiers::ALT, Key::ArrowUp);
+    let raised = caret_top(h.state_mut(), 4);
+    assert!(raised < initial, "{baseline}: the caret rises before typing X");
+    assert_eq!(caret_top(h.state_mut(), 3), neighbor, "{baseline}: the caret before D stays put");
     assert_eq!(runs(&h, id), vec![("ABCDEFGH\nIJKLMNOP".into(), 48.0, 0.0, None)], "existing text keeps baseline shift 0");
 
     crate::tools::type_tool::host::type_text(h.state_mut(), "X");
+    assert!((caret_top(h.state_mut(), 5) - raised).abs() < 0.001, "{baseline}: typing X keeps the displayed baseline");
     let after_x = runs(&h, id);
     assert_eq!(after_x.len(), 3, "X has its own run: {after_x:?}");
     assert_eq!(after_x[0].0, "ABCD");
@@ -97,8 +113,11 @@ fn bare_caret_baseline_shift_keys_apply_only_to_newly_typed_characters() {
     // Step down twice at the new caret and type Y: Y drops below 0 while X keeps its positive shift.
     press(&mut h, Modifiers::SHIFT | Modifiers::ALT, Key::ArrowDown);
     press(&mut h, Modifiers::SHIFT | Modifiers::ALT, Key::ArrowDown);
+    let lowered = caret_top(h.state_mut(), 5);
+    assert!(lowered > initial, "{baseline}: the caret drops below its original baseline before typing Y");
     crate::tools::type_tool::host::type_text(h.state_mut(), "Y");
     super::commit(h.state_mut());
+    assert!((caret_top(h.state_mut(), 6) - lowered).abs() < 0.001, "{baseline}: the caret matches Y's committed baseline");
     let after_y = runs(&h, id);
     assert_eq!(after_y.len(), 4, "X and Y each have their own shift: {after_y:?}");
     assert_eq!(after_y[1].2, up, "X keeps its shift");
