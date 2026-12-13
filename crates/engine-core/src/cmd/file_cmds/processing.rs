@@ -10,6 +10,9 @@ use super::{
 };
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "image_processor_copyright_tests.rs"]
+mod image_processor_copyright_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "image_processor_empty_source_tests.rs"]
 mod image_processor_empty_source_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -116,8 +119,9 @@ pub(super) fn image_processor(s: &mut Session, p: &Value) -> Result<Value> {
         _ => return Err(EngineError::BadParams { cmd: cmd.into(), msg: "source must be folder, current or open".into() }),
     };
     let output = str_param(p, "output", cmd)?.to_string();
+    let copyright = copyright_param(p)?;
     if p.get("format").is_none() && ["jpeg", "psd", "tiff"].iter().any(|key| p.get(key).is_some()) {
-        return image_processor_formats(s, p, source, &output);
+        return image_processor_formats(s, p, source, &output, copyright);
     }
     let format = p.get("format").and_then(Value::as_str).unwrap_or("jpg");
     // The format becomes a filename extension, never a path supplied by a caller.
@@ -136,6 +140,9 @@ pub(super) fn image_processor(s: &mut Session, p: &Value) -> Result<Value> {
         }
         if let Some(fp) = &fit {
             fit_image(scratch, fp)?;
+        }
+        if let Some(text) = copyright {
+            stamp_copyright(scratch, text)?;
         }
         Ok(false)
     };
@@ -192,6 +199,163 @@ fn require_opened_source(opened: &Cell<bool>) -> Result<()> {
 
 fn image_processor_param(message: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: IMAGE_PROCESSOR.into(), msg: message.into() }
+}
+
+/// The Copyright Info text (`"copyright"`): absent, null or blank leaves each result's copyright
+/// metadata as its source had it (#13901).
+fn copyright_param(p: &Value) -> Result<Option<&str>> {
+    match p.get("copyright") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.as_str()).filter(|text| !text.trim().is_empty())),
+        Some(_) => Err(image_processor_param("copyright must be text")),
+    }
+}
+
+/// Marks the processed copy as a copyrighted work owned by `text`: File Info's Copyright Notice and
+/// Copyright Status in the XMP packet (`dc:rights`, `xmpRights:Marked`), and the EXIF Copyright tag
+/// that flat formats carry. Only the scratch copy changes; the source document stays as it was.
+fn stamp_copyright(scratch: &mut Session, text: &str) -> Result<()> {
+    let doc = &scratch.active().ok_or(EngineError::NoDocument)?.doc;
+    let xmp = super::write_file_info(doc.metadata.xmp.as_deref(), &json!({"copyright": text, "copyrightStatus": "copyrighted"}));
+    let exif = exif_with_copyright(doc.metadata.exif.as_deref().map(Vec::as_slice), text);
+    scratch.edit("File Info", |doc, _| {
+        doc.metadata.xmp = Some(xmp.into());
+        doc.metadata.exif = Some(std::sync::Arc::new(exif));
+        Ok(())
+    })?;
+    Ok(())
+}
+
+const EXIF_COPYRIGHT: u16 = 0x8298;
+const EXIF_ASCII: u16 = 2;
+
+/// `exif` with IFD0's Copyright tag set to `text`. Every other tag is kept byte for byte: the new
+/// IFD0 is appended after the existing data and the header points to it, so no offset the old
+/// entries hold moves. A missing or unreadable block becomes a fresh one with only the Copyright tag.
+fn exif_with_copyright(exif: Option<&[u8]>, text: &str) -> Vec<u8> {
+    const PREFIX: &[u8] = b"Exif\0\0";
+    let mut value = text.as_bytes().to_vec();
+    value.push(0);
+    let (prefix, body) = match exif {
+        Some(exif) if exif.starts_with(PREFIX) => (PREFIX, &exif[PREFIX.len()..]),
+        Some(exif) => (&[][..], exif),
+        None => (&[][..], &[][..]),
+    };
+    let mut out = prefix.to_vec();
+    out.extend(with_copyright_ifd0(body, &value).unwrap_or_else(|| fresh_copyright_exif(&value)));
+    out
+}
+
+/// A little-endian TIFF block whose IFD0 holds only the Copyright tag.
+fn fresh_copyright_exif(value: &[u8]) -> Vec<u8> {
+    let mut out = b"II*\0".to_vec();
+    out.extend(8u32.to_le_bytes());
+    // The header points at offset 8, where the new IFD0 lands.
+    append_ifd0(&mut out, TiffOrder::Little, Vec::new(), 0, value).unwrap_or_default()
+}
+
+/// The byte order a TIFF block declares in its header.
+#[derive(Clone, Copy)]
+enum TiffOrder {
+    Little,
+    Big,
+}
+
+impl TiffOrder {
+    fn of(body: &[u8]) -> Option<Self> {
+        match body.get(0..4)? {
+            [b'I', b'I', 42, 0] => Some(TiffOrder::Little),
+            [b'M', b'M', 0, 42] => Some(TiffOrder::Big),
+            _ => None,
+        }
+    }
+
+    fn u16(self, b: &[u8], at: usize) -> Option<u16> {
+        let b: [u8; 2] = b.get(at..at.checked_add(2)?)?.try_into().ok()?;
+        Some(match self {
+            TiffOrder::Little => u16::from_le_bytes(b),
+            TiffOrder::Big => u16::from_be_bytes(b),
+        })
+    }
+
+    fn u32(self, b: &[u8], at: usize) -> Option<u32> {
+        let b: [u8; 4] = b.get(at..at.checked_add(4)?)?.try_into().ok()?;
+        Some(match self {
+            TiffOrder::Little => u32::from_le_bytes(b),
+            TiffOrder::Big => u32::from_be_bytes(b),
+        })
+    }
+
+    fn put_u16(self, out: &mut Vec<u8>, v: u16) {
+        out.extend(match self {
+            TiffOrder::Little => v.to_le_bytes(),
+            TiffOrder::Big => v.to_be_bytes(),
+        });
+    }
+
+    fn put_u32(self, out: &mut Vec<u8>, v: u32) {
+        out.extend(match self {
+            TiffOrder::Little => v.to_le_bytes(),
+            TiffOrder::Big => v.to_be_bytes(),
+        });
+    }
+}
+
+/// A classic TIFF block with a new IFD0 that holds the old entries, minus any Copyright, plus
+/// Copyright = `value`; `None` when `body` is not a readable classic TIFF block.
+fn with_copyright_ifd0(body: &[u8], value: &[u8]) -> Option<Vec<u8>> {
+    let order = TiffOrder::of(body)?;
+    let ifd = usize::try_from(order.u32(body, 4)?).ok()?;
+    let count = usize::from(order.u16(body, ifd)?);
+    let entries_at = ifd.checked_add(2)?;
+    let next = order.u32(body, entries_at.checked_add(count.checked_mul(12)?)?)?;
+    let mut entries = Vec::with_capacity(count + 1);
+    for i in 0..count {
+        let at = entries_at + i * 12;
+        let tag = order.u16(body, at)?;
+        if tag != EXIF_COPYRIGHT {
+            entries.push((tag, body.get(at..at + 12)?.to_vec()));
+        }
+    }
+    append_ifd0(&mut body.to_vec(), order, entries, next, value)
+}
+
+/// Appends an IFD0 holding `entries` (whole 12-byte entries, by tag) and Copyright = `value` to
+/// `out`, followed by the value when it does not fit in its entry, and points the header at it.
+/// `None` when the block would outgrow 32-bit offsets.
+fn append_ifd0(out: &mut Vec<u8>, order: TiffOrder, mut entries: Vec<(u16, Vec<u8>)>, next: u32, value: &[u8]) -> Option<Vec<u8>> {
+    if out.len() % 2 == 1 {
+        out.push(0);
+    }
+    let ifd = out.len();
+    let count = entries.len() + 1;
+    let data_at = ifd + 2 + count * 12 + 4;
+    let mut copyright = Vec::with_capacity(12);
+    order.put_u16(&mut copyright, EXIF_COPYRIGHT);
+    order.put_u16(&mut copyright, EXIF_ASCII);
+    order.put_u32(&mut copyright, u32::try_from(value.len()).ok()?);
+    if value.len() <= 4 {
+        copyright.extend(value);
+        copyright.resize(12, 0);
+    } else {
+        order.put_u32(&mut copyright, u32::try_from(data_at).ok()?);
+    }
+    entries.push((EXIF_COPYRIGHT, copyright));
+    // TIFF readers expect IFD entries in ascending tag order.
+    entries.sort_by_key(|(tag, _)| *tag);
+    order.put_u16(out, u16::try_from(count).ok()?);
+    for (_, entry) in &entries {
+        out.extend(entry);
+    }
+    order.put_u32(out, next);
+    if value.len() > 4 {
+        out.extend(value);
+    }
+    u32::try_from(out.len()).ok()?;
+    let mut header = Vec::with_capacity(4);
+    order.put_u32(&mut header, u32::try_from(ifd).ok()?);
+    out.get_mut(4..8)?.copy_from_slice(&header);
+    Some(std::mem::take(out))
 }
 
 struct ProcessorFormat {
@@ -251,7 +415,7 @@ enum ProcessorInputs<'a> {
     Documents(Vec<&'a crate::DocState>),
 }
 
-fn image_processor_formats(s: &Session, p: &Value, source: &str, output: &str) -> Result<Value> {
+fn image_processor_formats(s: &Session, p: &Value, source: &str, output: &str, copyright: Option<&str>) -> Result<Value> {
     // Resolve all settings and collect inputs before a format can write any files.
     let mut formats = Vec::new();
     for (key, extension) in [("jpeg", "jpg"), ("psd", "psd"), ("tiff", "tif")] {
@@ -270,10 +434,16 @@ fn image_processor_formats(s: &Session, p: &Value, source: &str, output: &str) -
         _ if s.documents().is_empty() => return Err(EngineError::NoDocument),
         _ => ProcessorInputs::Documents(s.documents().iter().map(|st| &**st).collect()),
     };
-    run_processor_formats(s, &inputs, output, formats)
+    run_processor_formats(s, &inputs, output, formats, copyright)
 }
 
-fn run_processor_formats(s: &Session, inputs: &ProcessorInputs<'_>, output: &str, formats: impl IntoIterator<Item = ProcessorFormat>) -> Result<Value> {
+fn run_processor_formats(
+    s: &Session,
+    inputs: &ProcessorInputs<'_>,
+    output: &str,
+    formats: impl IntoIterator<Item = ProcessorFormat>,
+    copyright: Option<&str>,
+) -> Result<Value> {
     let mut files = Vec::new();
     let mut errors = Vec::new();
     let opened = Cell::new(false);
@@ -291,6 +461,9 @@ fn run_processor_formats(s: &Session, inputs: &ProcessorInputs<'_>, output: &str
             }
             if format.srgb {
                 scratch.execute("edit.convertToProfile", json!({"profile": "srgb", "flatten": true}))?;
+            }
+            if let Some(text) = copyright {
+                stamp_copyright(scratch, text)?;
             }
             Ok(false)
         };

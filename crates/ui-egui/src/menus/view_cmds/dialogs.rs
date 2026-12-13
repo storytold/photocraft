@@ -652,6 +652,9 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
             Param::new("tiff/resize", tl!("Resize to Fit"), ParamKind::bool(false)).enabled_when("tiff/enabled", true),
             Param::new("tiff/width", tl!("W"), ParamKind::int(Some(1), Some(30_000), 1)).enabled_when("tiff/resize", true),
             Param::new("tiff/height", tl!("H"), ParamKind::int(Some(1), Some(30_000), 1)).enabled_when("tiff/resize", true),
+            Param::section(tl!("Preferences")),
+            // Empty on first open: results keep their sources' copyright metadata (#13901).
+            Param::new("copyright", tl!("Copyright Info"), ParamKind::text("")),
         ]),
         "file.automate.batch" => batch_form(app, &dir, None),
         "select.saveSelection" | "select.loadSelection" | "image.applyImage" | "image.calculations" => channel_form(app, id),
