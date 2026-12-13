@@ -175,6 +175,8 @@ fn closed_path_forward_hit_after_last_caret() {
         app.ui.tool_options.type_align = align.into();
         let path = photocraft_vector::shapes::rect(20.0, 20.0, 200.0, 100.0);
         app.run("path.set", json!({"path": photocraft_engine::vector_cmds::path_json(&path)})).unwrap();
+        app.ui.selected_path = Some("work".into());
+        app.ui.selected_path = Some("work".into());
         click(&mut app, 20.0, 45.0, Modifiers::NONE);
         insert(&mut app, "ssssssssssss");
         let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
@@ -196,6 +198,7 @@ fn open_path_hits_keep_endpoint_clamping() {
     let mut app = app();
     let path = photocraft_doc::vector::Path::new(vec![photocraft_doc::vector::Subpath::polyline(&[(20.0, 100.0), (380.0, 100.0)])]);
     app.run("path.set", json!({"path": photocraft_engine::vector_cmds::path_json(&path)})).unwrap();
+    app.ui.selected_path = Some("work".into());
     click(&mut app, 200.0, 100.0, Modifiers::NONE);
     insert(&mut app, "ssss");
     let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
@@ -209,6 +212,7 @@ fn closed_path_upstream_caret_rectangle_left_edge_roundtrip() {
     let mut app = app();
     let path = photocraft_vector::shapes::rect(20.0, 20.0, 200.0, 100.0);
     app.run("path.set", json!({"path": photocraft_engine::vector_cmds::path_json(&path)})).unwrap();
+    app.ui.selected_path = Some("work".into());
     click(&mut app, 20.0, 45.0, Modifiers::NONE);
     insert(&mut app, "ssssssssssss");
     let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
@@ -254,6 +258,7 @@ fn caret_hits_type_on_a_path_along_the_curve() {
             Ok(())
         })
         .unwrap();
+    app.ui.selected_path = Some("work".into());
     click(&mut app, 300.0, 20.0, Modifiers::NONE);
     insert(&mut app, "ABCDEFGH");
     let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
@@ -362,6 +367,7 @@ fn closed_path_aligned_selection_highlights_every_visible_cluster() {
         app.ui.tool_options.type_align = align.into();
         let path = photocraft_vector::shapes::rect(20.0, 20.0, 200.0, 100.0);
         app.run("path.set", json!({"path":photocraft_engine::vector_cmds::path_json(&path)})).unwrap();
+        app.ui.selected_path = Some("work".into());
         click(&mut app, 20.0, 45.0, Modifiers::NONE);
         insert(&mut app, "ssssssssssss");
         let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
