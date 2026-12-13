@@ -14,6 +14,7 @@
 //! Close, Print and Export itself; the app shell fires Start, Open and Save.
 
 use crate::actions_cmds::{Action, ActionList, ActionsExt, ActionsFile};
+use crate::color_cmds::ColorExt;
 use crate::preset_store::PresetStoreExt;
 use photocraft_doc::{Layer, LayerContent};
 use serde_json::{Value, json};
@@ -1061,7 +1062,11 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(st) = s.active_mut() {
             std::sync::Arc::make_mut(st.doc_mut()).resolution_dpi = res as f32;
         }
-        let fmt = s.active().ok_or(EngineError::NoDocument)?.doc.pixel_format();
+        let sheet = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        let fmt = sheet.pixel_format();
+        // Thumbnails go into the profile the sheet is read in (#13703).
+        let to = s.color().document_profile(sheet);
+        let opts = craft_cms::TransformOptions { intent: s.color().settings.intent(), bpc: s.color().settings.bpc, ..Default::default() };
         for (k, path) in chunk.iter().enumerate() {
             let k = k as u32;
             let (c, r) = if across { (k % cols, k / cols) } else { (k / rows, k % rows) };
@@ -1069,7 +1074,13 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
             let y0 = vs + f64::from(r) * (cell_h + vs);
             let thumb = (|| -> Result<photocraft_doc::Surface> {
                 let bytes = read_file(path)?;
-                let src = import(&file_name(path), &bytes)?;
+                let mut src = import(&file_name(path), &bytes)?;
+                // Follow File > Open's profile assignment, EXIF opt-out and policy decisions.
+                // Retain the mode's built-in composite profile if an embedded profile cannot link.
+                let embedded = src.icc_profile.take();
+                let builtin = crate::color_cmds::composite_profile(&src);
+                src.icc_profile = embedded;
+                let _ = s.color().open_policy(&mut src, s.prefs().file_handling.ignore_exif_profile_tag);
                 let mut t = Session::new();
                 t.add_document(src, None);
                 let (w, h) = t.active().map(|d| (f64::from(d.doc.size.width), f64::from(d.doc.size.height))).unwrap_or((1.0, 1.0));
@@ -1086,10 +1097,16 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
                 let ox = (x0 + (cell_w - tw) / 2.0).round() as i32;
                 let oy = (y0 + (box_h - th) / 2.0).round() as i32;
                 let n = fmt.channels();
-                let mut data = vec![0.0f32; buf.px.len() * n];
-                for (px, out) in buf.px.iter().zip(data.chunks_exact_mut(n)) {
-                    photocraft_raster::from_rgba_into(&fmt, *px, out);
+                let transform = craft_cms::cached(&s.color().composite_profile(d), &to, opts)
+                    .or_else(|_| craft_cms::cached(&builtin, &to, opts))
+                    .map_err(crate::color_cmds::cms_err)?;
+                let len = buf.px.len().checked_mul(n).ok_or_else(|| bad(cmd, "thumbnail sample count overflowed"))?;
+                let bytes = len.checked_mul(std::mem::size_of::<f32>()).ok_or_else(|| bad(cmd, "thumbnail byte count overflowed"))?;
+                if bytes as u64 > crate::allocation::MAX_DENSE_BYTES {
+                    return Err(bad(cmd, "thumbnail conversion exceeds the dense buffer limit"));
                 }
+                let mut data = crate::allocation::filled(len, 0.0f32, "contact sheet thumbnail conversion")?;
+                transform.convert_f32(buf.px.as_flattened(), 4, &mut data, n, true).map_err(crate::color_cmds::cms_err)?;
                 let mut surf = photocraft_doc::Surface::new(fmt);
                 surf.write_region(photocraft_geom::Rect::new(ox, oy, ox + tw as i32, oy + th as i32), &data);
                 Ok(surf)
@@ -1232,3 +1249,7 @@ mod contact_sheet_caption_font_tests;
 #[cfg(test)]
 #[path = "automate_cmds/browse_record_step_tests.rs"]
 mod browse_record_step_tests;
+
+#[cfg(test)]
+#[path = "automate_cmds/contact_sheet_gray_tests.rs"]
+mod contact_sheet_gray_tests;
