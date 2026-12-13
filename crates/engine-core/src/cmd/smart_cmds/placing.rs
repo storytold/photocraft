@@ -399,13 +399,16 @@ fn retarget_layer_refs(doc: &mut Document, from: LayerId, to: LayerId) {
 
 pub(super) fn via_copy(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
-    s.edit("New Smart Object via Copy", |doc, active| {
+    let mut contents = None;
+    let result = s.edit("New Smart Object via Copy", |doc, active| {
         let src = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
         let mut copy = src.duplicate();
         copy.name = doc.copy_name(&src.name);
         if let LayerContent::Smart(sm) = &mut copy.content {
             // Independent contents: resolve to embedded bytes and drop the shared PSD uuid.
+            let original = sm.contents_id;
             sm.contents_id = SmartContentsId::fresh();
+            contents = Some((original, sm.contents_id));
             if let Some((file_name, bytes)) = source_bytes(&doc.metadata, &sm.source) {
                 sm.source = SmartSource::Embedded { file_name, bytes };
             }
@@ -416,7 +419,14 @@ pub(super) fn via_copy(s: &mut Session, p: &Value) -> Result<Value> {
         let new_id = doc.insert_above(Some(id), copy);
         *active = Some(new_id);
         Ok(json!({"layer": new_id.0}))
-    })
+    })?;
+    // The copy's contents came from the same file: Edit Contents resolves their relative links there too (#12239).
+    if let (Some((original, fresh)), Some(parent)) = (contents, s.active().map(|d| d.doc.id))
+        && let Some(origin) = s.smart_origins.iter().find(|(doc, c, _)| (*doc, *c) == (parent, original)).map(|(_, _, o)| o.clone())
+    {
+        s.smart_origins.push((parent, fresh, origin));
+    }
+    Ok(result)
 }
 
 #[cfg(test)]

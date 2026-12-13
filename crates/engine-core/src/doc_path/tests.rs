@@ -137,6 +137,28 @@ fn edit_contents_resolves_links_against_the_embedded_file() {
     assert!(bare.execute("layer.smartObjects.editContents", json!({"layer": nested.0})).is_err());
 }
 
+/// New Smart Object via Copy gives the copy independent contents from the same file: its Edit
+/// Contents resolves the relative links there as the original's does (#12239).
+#[test]
+fn a_copy_via_new_smart_object_keeps_the_embedded_origin() {
+    let d = dir("embedded-origin-copy");
+    png(&d.join("red.png"), |_| [255, 0, 0]);
+    let (mut inner, id) = document(&d, &d.join("red.png"));
+    relink(&mut inner, id, "red.png");
+    let inner_file = d.join("inner.pcraft");
+    inner.execute("file.saveACopy", json!({"path": inner_file.to_string_lossy()})).unwrap();
+
+    let other = dir("embedded-origin-copy-parent");
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+    s.active_mut().unwrap().path = Some(other.join("outer.pcraft").to_string_lossy().into_owned());
+    s.execute("file.placeEmbedded", json!({"path": inner_file.to_string_lossy(), "smartObject": true})).unwrap();
+    s.execute("layer.smartObjects.newSmartObjectViaCopy", json!({})).unwrap();
+    s.execute("layer.smartObjects.editContents", json!({})).unwrap();
+    let nested = s.active().unwrap().doc.walk().into_iter().find(|(_, _, l)| matches!(l.content, LayerContent::Smart(_))).map(|(_, _, l)| l.id).unwrap();
+    s.execute("layer.smartObjects.editContents", json!({"layer": nested.0})).expect("the copy's relative link resolves next to inner.pcraft");
+}
+
 /// The origin belongs to the document the contents were placed into: another document's
 /// embedded object that carries the same contents id (as a file opened with kept ids can) gets
 /// no base folder from it.
