@@ -2,14 +2,14 @@
 title: Save As says "File not found" in Documents or Pictures
 description: On Windows, saving or exporting into Documents, Pictures or Desktop can fail with "File not found" when Windows Security's Controlled folder access blocks PhotoCraft. Allow PhotoCraft through it, or save to another folder.
 order: 25
-verified: 0.18.0
+verified: 0.24.6
 ---
 
 The most likely cause is Windows Security's **Controlled folder access**, which stops apps it doesn't know from writing to Documents, Pictures and Desktop. Allow PhotoCraft through it, or save to a folder outside those.
 
 ## Symptoms
 
-- On Windows 10 or 11, you choose **File › Save As…** or export, pick a folder such as Documents or Pictures, and click **Save**.
+- On Windows 10 or 11, you choose **File › Save As…** or export, pick a folder such as Documents or Pictures (also when OneDrive keeps them, as in `OneDrive\Pictures`), and click **Save**.
 - The Windows save dialog shows "File not found. Check the file name and try again." and nothing is saved ([issue 5750](https://github.com/storytold/photocraft/issues/5750), [issue 7600](https://github.com/storytold/photocraft/issues/7600), [issue 7999](https://github.com/storytold/photocraft/issues/7999)).
 - **File › Save** on a file that is already in one of those folders fails with an error that the folder is not writable (Access is denied).
 - Saving the same file to another folder, such as `C:\Temp`, works.
