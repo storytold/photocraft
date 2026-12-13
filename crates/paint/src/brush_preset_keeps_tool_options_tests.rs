@@ -58,3 +58,23 @@ fn explicit_tool_capture_and_older_saved_presets_keep_applying_stored_options() 
     let round_trip: BrushPreset = serde_json::from_value(serde_json::to_value(&preset).unwrap()).unwrap();
     assert_eq!(round_trip.picked_over(&current), preset.picked_over(&current), "explicit ordinary capture survives persistence");
 }
+
+/// #20097: built-ins whose design depends on a low Flow capture tool settings so picking them
+/// applies their flow instead of painting at the tool's 100 % default.
+#[test]
+fn low_flow_builtins_apply_their_designed_flow_when_picked() {
+    let presets = crate::presets::builtin_shared();
+    let current = BrushSettings { flow: 1.0, opacity: 0.75, mode: BlendMode::Multiply, ..Default::default() };
+    for (name, expected_flow) in [("Airbrush Soft", 0.1), ("Airbrush Pressure Flow", 0.15), ("Watercolor Wash", 0.35), ("Ink Wash Sponge", 0.6)] {
+        let preset = crate::presets::find(&presets, name).unwrap();
+        assert!(preset.captures.tool_settings, "{name} should capture tool settings");
+        let picked = preset.picked_over(&current);
+        assert!((picked.flow - expected_flow).abs() < 1e-6, "{name}: expected flow {expected_flow}, got {}", picked.flow);
+    }
+    // Every built-in whose flow is below 1.0 must capture tool settings so its flow is not dropped.
+    for preset in presets.iter() {
+        if preset.brush.flow < 1.0 {
+            assert!(preset.captures.tool_settings, "{} sets flow {} without capturing tool settings", preset.name, preset.brush.flow);
+        }
+    }
+}
