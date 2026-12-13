@@ -101,11 +101,8 @@ fn psd_merged_image_matches_composite_and_drops_near_opaque_alpha() {
 
 #[test]
 fn flat_import_converts_rgb_in_bands() {
-    // An opaque RGB file becomes an RGBA document. One row beyond the production band boundary
-    // still exercises the second band while keeping the complete pixel and alpha checks.
-    let w = 4000u32;
-    let band_rows = photocraft_compose::band_rows_for(w, 0) as u32;
-    let h = band_rows + 1;
+    // An opaque RGB file becomes an RGBA document (converted in ~32 MB bands: 36 MB here).
+    let (w, h) = (4000u32, 3000u32);
     let px: Vec<u8> = (0..w * h * 3).map(|i| (i % 251) as u8).collect();
     let img = photocraft_codecs::Image::from_u8(w, h, photocraft_codecs::ChannelLayout::Rgb, px.clone()).unwrap();
     let bytes = photocraft_codecs::encode(&img, photocraft_codecs::Format::Png, &Default::default()).unwrap();
