@@ -1147,7 +1147,8 @@ mod tests {
     /// A `w × h` sensor with a pseudo-random gradient, black 64, white 4000.
     fn test_sensor(w: usize, h: usize, cfa: Option<crate::Cfa>, samples: usize) -> Sensor {
         use crate::*;
-        let data = (0..w * h * samples).map(|i| 64 + ((i * 7919 + i / w * 104_729 + i / 5 * 31) % 4100) as u16).collect();
+        // In u64 so wide fixtures don't overflow `usize` on wasm32.
+        let data = (0..(w * h * samples) as u64).map(|i| 64 + ((i * 7919 + i / w as u64 * 104_729 + i / 5 * 31) % 4100) as u16).collect();
         Sensor {
             format: RawFormat::Dng,
             make: None,
@@ -1676,7 +1677,7 @@ mod tests {
                 let mut s = test_sensor(w, h, crate::Cfa::bayer(pattern), 1);
                 // Below the sensor clip (0.99 of white), so the strips run rather than the
                 // whole-frame highlight rebuild.
-                s.data = (0..w * h).map(|i| 64 + ((i * 7919 + i / w * 104_729 + i / 5 * 31) % 3800) as u16).collect();
+                s.data = (0..(w * h) as u64).map(|i| 64 + ((i * 7919 + i / w as u64 * 104_729 + i / 5 * 31) % 3800) as u16).collect();
                 assert!(s.data.iter().all(|&v| (f32::from(v) - 64.0) / (4000.0 - 64.0) < SENSOR_CLIP));
                 s.color.as_shot_neutral = Some([0.57, 1.0, 0.73]);
                 let demosaic = if k % 2 == 0 { Demosaic::Ahd } else { Demosaic::Bilinear };
