@@ -4,6 +4,8 @@
 
 use crate::color_cmds::ColorExt;
 use crate::presets::PresetsExt;
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -140,8 +142,33 @@ fn migrate_reference_point(v: &mut Value) {
 /// section errors out.
 pub fn parse_legacy_prefs(bytes: &[u8]) -> std::result::Result<(SavedPrefs, Vec<craft::settings::SectionError>), String> {
     let text = std::str::from_utf8(bytes).map_err(|e| format!("preferences: {e}"))?;
-    let (saved, invalid) = parse_prefs_json(text)?;
+    let (mut saved, invalid) = parse_prefs_json(text)?;
+    remap_legacy_window_ids(&mut saved.prefs);
     Ok((saved, invalid.iter().map(reset_value).collect()))
+}
+
+/// Old JSON could store a floating Properties window with its high bit set. Dock window IDs
+/// identify windows, while panel names hold their placement references. Give each out-of-range
+/// ID one unused TOML integer, shared across the live, named and old Reset layouts.
+fn remap_legacy_window_ids(prefs: &mut Preferences) {
+    const MAX_TOML_ID: u64 = i64::MAX as u64;
+    let windows: Vec<_> = std::iter::once(&mut prefs.panel_layout)
+        .chain(prefs.workspaces.values_mut())
+        .filter_map(|layout| layout.get_mut("docking")?.as_object_mut())
+        .flat_map(|workspace| workspace.iter_mut())
+        .filter(|(name, _)| matches!(name.as_str(), "layout" | "saved"))
+        .filter_map(|(_, layout)| layout.get_mut("floating")?.as_array_mut())
+        .flatten()
+        .filter_map(|window| window.get_mut("id"))
+        .collect();
+    let used: BTreeSet<_> = windows.iter().filter_map(|id| id.as_u64()).collect();
+    let free = (1..=MAX_TOML_ID).filter(|id| !used.contains(id));
+    let remapped: BTreeMap<_, _> = used.range((MAX_TOML_ID + 1)..).copied().zip(free).collect();
+    for id in windows {
+        if let Some(replacement) = id.as_u64().and_then(|old| remapped.get(&old)) {
+            *id = json!(replacement);
+        }
+    }
 }
 
 /// [`parse_legacy_prefs`] over the store's read of the one legacy path ([`store_options`] names only
@@ -274,6 +301,7 @@ impl SavedPrefsExt for Session {
         // or by a 64-bit build; a hand-edited 0) loads as the nearest value it does. Otherwise
         // Apply from another Preferences tab, which validates every value, would reject it.
         prefs.performance.effect_cache_mb = accepted_effect_cache_mb(prefs.performance.effect_cache_mb, SMALL_ADDRESS_SPACE);
+        prefs.global_light = super::normalize_global_light(prefs.global_light);
         self.color_mut().settings = color_settings;
         // A number outside 0..MAX reads, but `validate_settings` would then refuse every later
         // Color Settings edit: reset it like an unreadable value.
@@ -337,7 +365,8 @@ pub(super) fn set_pref(s: &mut Session, path: &str, value: Value, validate_color
     }
     let mut next = s.prefs().clone();
     let mut color_changed = false;
-    if path.is_empty() || SECTIONS.iter().any(|(id, _)| *id == path) || matches!(path, "shortcuts" | "alternateShortcuts" | "menus" | "toolbar") {
+    if path.is_empty() || SECTIONS.iter().any(|(id, _)| *id == path) || matches!(path, "shortcuts" | "alternateShortcuts" | "menus" | "toolbar" | "globalLight")
+    {
         // Whole section (or everything): merge the object key by key so each value is checked.
         let obj = value.as_object().ok_or_else(|| format!("`{path}` needs an object"))?;
         let current = s.prefs().interface.clone();

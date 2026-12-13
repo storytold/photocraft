@@ -130,10 +130,10 @@ fn rotate_arbitrary_keeps_the_pixels_of_type_in_a_missing_font() {
             s.execute("image.rotation.arbitrary", json!({"angle": 30, "interpolation": "bilinear"})).unwrap();
             let LayerContent::Group(g) = &doc(&s).layers.last().unwrap().content else { panic!("group") };
             let LayerContent::Text(t) = &g.children[0].content else { panic!("type layer") };
-            // The edit's map: 30° clockwise about the centres of the old and new canvases.
-            let new = doc(&s).size;
+            // The edit's map: 30° clockwise about the old centre, which lands on the middle of the
+            // unrounded turned box (#14471: the box starts at the new canvas's top-left).
             let (sn, cs) = 30f64.to_radians().sin_cos();
-            let (nx, ny) = (f64::from(new.width) / 2.0, f64::from(new.height) / 2.0);
+            let (nx, ny) = ((100.0 * cs + 60.0 * sn) / 2.0, (100.0 * sn + 60.0 * cs) / 2.0);
             let a = [cs, sn, -sn, cs, nx - (cs * 50.0 - sn * 30.0), ny - (sn * 50.0 + cs * 30.0)];
             let h = Homography([a[0], a[2], a[4], a[1], a[3], a[5], 0.0, 0.0, 1.0]);
             let turned = photocraft_algo::transform::warp_surface(&cache, cache.content_bounds(), &h, Interp::Bilinear).unwrap();
