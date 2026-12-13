@@ -364,20 +364,6 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
             p.insert("mode".into(), json!(mode));
             crate::vector_ui::path_to_selection(app, Value::Object(p))
         }
-        // Layer › Rename Layer from a menu starts in-place renaming in the Layers panel; with several
-        // layers selected it opens Rename Layers, which names them all (#11828).
-        "layer.renameLayer" if params.get("name").is_none() => {
-            if params.get("layer").is_none()
-                && let Some(dialog) = crate::dialogs::rename_layers_ui::open(app)
-            {
-                return Ok(Some(dialog_reply(dialog)));
-            }
-            let st = app.session.active().ok_or("no document")?;
-            let id = params.get("layer").and_then(Value::as_u64).or(st.active_layer.map(|l| l.0)).ok_or("no active layer")?;
-            st.doc.layer(photocraft_doc::LayerId(id)).ok_or("no such layer")?;
-            app.layers_rename = Some(photocraft_doc::LayerId(id));
-            Ok(Value::Null)
-        }
         "layer.duplicate" if params.as_object().is_none_or(|o| o.is_empty()) => crate::duplicate_layer_ui::open(app).map(dialog_reply),
         "file.new" if params.as_object().is_none_or(|o| o.is_empty()) => Ok(dialog_reply(crate::new_doc_ui::open(app))),
         "file.open" => {
@@ -542,8 +528,13 @@ fn no_document(message: &str) -> EngineError {
 
 fn invoke_document_command(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<EngineResult<Value>> {
     match id {
-        // Layer › Rename Layer from a menu starts in-place renaming in the Layers panel.
+        // The menu opens Rename Layers for a multi-selection and renames a single layer in place (#11828).
         "layer.renameLayer" if params.get("name").is_none() => Some((|| {
+            if params.get("layer").is_none()
+                && let Some(dialog) = crate::dialogs::rename_layers_ui::open(app)
+            {
+                return Ok(dialog_reply(dialog));
+            }
             let st = app.session.active().ok_or_else(|| no_document("no document"))?;
             let id = params.get("layer").and_then(Value::as_u64).or(st.active_layer.map(|l| l.0));
             let id = photocraft_doc::LayerId(id.ok_or_else(|| EngineError::Other("no active layer".into()))?);
