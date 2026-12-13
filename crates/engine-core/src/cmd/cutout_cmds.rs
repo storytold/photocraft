@@ -4,9 +4,10 @@
 //! the Background layer into a normal layer first and has no menu item.
 
 use photocraft_algo::matting::{self, RefineParams};
-use photocraft_algo::segment::subject;
-use photocraft_doc::{Document, Layer, LayerContent, LayerMask};
+use photocraft_algo::segment::{Region, Sampler, subject};
+use photocraft_doc::{Document, Layer, LayerContent, LayerId, LayerMask};
 use photocraft_geom::Rect;
+use photocraft_raster::{Cancelled, Interrupt};
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, layer_param};
@@ -39,12 +40,70 @@ fn enabled(s: &Session) -> std::result::Result<(), String> {
 /// Where the subject is looked for: the layer's own pixels within the canvas. A photo that
 /// doesn't fill the canvas (placed, or the canvas grown) would otherwise stand out from the
 /// empty canvas around it as the subject, and the mask would reveal its whole rectangle, which a
-/// Stroke then outlines (#8235). The whole canvas when sampling all layers.
+/// Stroke then outlines (#8235). The whole canvas when sampling all layers. [`find_subject`]
+/// widens it to the canvas for one opaque object that fills these bounds (#19672).
 fn subject_area(l: &Layer, canvas: Rect, sample_all: bool) -> Rect {
     let Some(s) = l.surface().filter(|_| !sample_all) else { return canvas };
     let empty_around = s.format().alpha && s.default_pixel().last().is_some_and(|a| *a <= 0.0);
     let b = s.content_bounds().intersect(&canvas);
     if empty_around && !b.is_empty() { b } else { canvas }
+}
+
+/// Select Subject over `area`. When that finds nothing and the layer's pixels are one opaque
+/// object that fills `area` (its content bounds) exactly, there is no background left in the
+/// area to tell the object from, while the transparency around it on the canvas is one (#19672):
+/// Select Subject then searches the whole `canvas`, as `select.subject` does. When the subject it
+/// finds there touches the object, the region is the object: `area`, whose edge is the layer's
+/// own hard alpha edge (Select Subject's edge around it is a pixel soft on either side).
+/// Several objects, or soft or partly transparent ones, leave transparency inside `area` and
+/// keep the narrow search alone.
+///
+/// Returns the region and whether it is the object's own edge (which is then not refined).
+fn find_subject(
+    doc: &Document,
+    id: LayerId,
+    smp: &dyn Sampler,
+    area: Rect,
+    canvas: Rect,
+    ctl: &Interrupt,
+) -> std::result::Result<Option<(Region, bool)>, Cancelled> {
+    if let Some(region) = subject::select_subject_with(smp, area, ctl)? {
+        return Ok(Some((region, false)));
+    }
+    let opaque = match doc.layer(id) {
+        Some(l) if area != canvas => fills_opaque(l, area, ctl)?,
+        _ => false,
+    };
+    if !opaque {
+        return Ok(None);
+    }
+    let Some(found) = subject::select_subject_with(smp, canvas, ctl)? else { return Ok(None) };
+    let near = found.bbox.intersect(&area);
+    let touches = (near.y0..near.y1).any(|y| (near.x0..near.x1).any(|x| found.at(x, y) >= 0.5));
+    let len = (area.width() as usize).checked_mul(area.height() as usize);
+    Ok(len.filter(|_| touches).map(|len| (Region { bbox: area, mask: vec![255; len] }, true)))
+}
+
+/// Whether every pixel of `l` in `area` is fully opaque, read in strips of rows.
+fn fills_opaque(l: &Layer, area: Rect, ctl: &Interrupt) -> std::result::Result<bool, Cancelled> {
+    const ROWS: i32 = 64;
+    let Some(s) = l.surface() else { return Ok(false) };
+    let n = s.channels();
+    if !s.format().alpha || n == 0 || area.is_empty() {
+        return Ok(false);
+    }
+    let mut buf = Vec::new();
+    let mut y = area.y0;
+    while y < area.y1 {
+        ctl.check()?;
+        let y1 = y.saturating_add(ROWS).min(area.y1);
+        s.read_region_into(Rect::new(area.x0, y, area.x1, y1), &mut buf);
+        if !buf.chunks_exact(n).all(|p| p.last().is_some_and(|a| *a >= 1.0)) {
+            return Ok(false);
+        }
+        y = y1;
+    }
+    Ok(true)
 }
 
 fn run(s: &mut Session, p: &Value) -> Result<Value> {
@@ -54,21 +113,23 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     check(doc, layer).map_err(EngineError::Other)?;
     let sample_all = p.get("sampleAllLayers").and_then(Value::as_bool).unwrap_or(false);
     let refine = p.get("refine").and_then(Value::as_bool).unwrap_or(true);
-    let area = subject_area(layer, doc.bounds(), sample_all);
-    crate::jobs::edit_job(
+    let canvas = doc.bounds();
+    let area = subject_area(layer, canvas, sample_all);
+    let view_before = crate::channel_cmds::view_before_step(s);
+    crate::jobs::edit_job_then(
         s,
         "Remove Background",
         move |doc, _, ctx| {
             // Cancel reaches the min cuts inside Select Subject, so Esc doesn't wait for them.
             let found = ctx
-                .stage(0.1, 0.6, "Finding subject", |ctl| with_doc_sampler(doc, Some(id), sample_all, |smp, _| subject::select_subject_with(smp, area, ctl)))
+                .stage(0.1, 0.6, "Finding subject", |ctl| with_doc_sampler(doc, Some(id), sample_all, |smp, doc| find_subject(doc, id, smp, area, canvas, ctl)))
                 .map_err(|_| EngineError::Cancelled)?;
-            let region = found.ok_or_else(|| EngineError::Other("no subject found".into()))?;
+            let (region, exact) = found.ok_or_else(|| EngineError::Other("no subject found".into()))?;
             let mut surface = matting::region_surface(&region);
             if ctx.cancelled() {
                 return Err(EngineError::Cancelled);
             }
-            if refine {
+            if refine && !exact {
                 let refined = ctx.stage(0.6, 0.95, "Refining edge", |interrupt| {
                     with_doc_sampler(doc, Some(id), sample_all, |smp, _| matting::refine_surface_with_interrupt(smp, &surface, area, &REFINE, None, interrupt))
                 });
@@ -84,8 +145,20 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
             let b = surface.content_bounds();
             Ok([b.x0, b.y0, b.width() as i32, b.height() as i32])
         },
-        move |bounds| json!({ "layer": id.0, "bounds": bounds }),
+        move |s, bounds| {
+            target_new_mask(s, id, view_before);
+            Ok(json!({ "layer": id.0, "bounds": bounds }))
+        },
     )
+}
+
+/// The new mask becomes the edit target, as after Add Layer Mask (#19673): the next brush stroke
+/// edits it. Undo targets what was before. Only for the active layer: the target is its mask.
+fn target_new_mask(s: &mut Session, id: LayerId, view_before: Option<(u64, crate::channel_cmds::ChannelView)>) {
+    if s.active().and_then(|st| st.active_layer) == Some(id) {
+        crate::channel_cmds::keep_view_for_undo(s, view_before);
+        crate::channel_cmds::target_layer_mask(s);
+    }
 }
 
 /// Remove Background command spec (no menu path: a Properties Quick Action in Photoshop).
@@ -235,6 +308,20 @@ mod tests {
     }
 
     #[test]
+    fn fills_opaque_stops_between_strips_when_cancelled() {
+        let (s, _) = disc(8);
+        let l = layer(&s, active_id(&s));
+        let area = Rect::new(0, 0, 200, 160);
+        let never = || false;
+        assert_eq!(fills_opaque(l, area, &Interrupt::cancel_only(&never)), Ok(true));
+        // Cancelled during the second strip: the remaining strips are not read.
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let second = || calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 1;
+        assert_eq!(fills_opaque(l, area, &Interrupt::cancel_only(&second)), Err(Cancelled));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 2);
+    }
+
+    #[test]
     fn remove_background_without_a_subject_leaves_the_document() {
         let mut s = session_with(32, 32, 8, |_, _| [0.5, 0.5, 0.5]);
         let before = s.active().unwrap().revision;
@@ -338,3 +425,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "remove_background_transparent_layer_tests.rs"]
+mod remove_background_transparent_layer_tests;

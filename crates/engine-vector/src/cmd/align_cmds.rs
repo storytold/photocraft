@@ -1,4 +1,5 @@
-//! Edit › Auto-Align Layers and Auto-Blend Layers, on the selected pixel layers.
+//! Edit › Auto-Align Layers and Auto-Blend Layers, on the selected pixel layers; Auto-Blend also
+//! takes the pixels a selected group lends it (#14206).
 //!
 //! Both share Photomerge's registration and blending ([`photocraft_algo::panorama`] via
 //! `photo_cmds`). Auto-Align matches Harris / steered-BRIEF features between every pair of
@@ -55,6 +56,19 @@ fn pinned(doc: &Document, id: LayerId) -> bool {
     l.all || l.pixels || (l.position && !doc.is_background(id))
 }
 
+/// Whether only the position lock keeps layer `id` from moving (no lock all, no pixel lock).
+fn position_locked_only(doc: &Document, id: LayerId) -> bool {
+    let l = doc.effective_locks(id);
+    l.position && !l.all && !l.pixels
+}
+
+/// The reference when the selection holds the Background (#14199): it stays put and the other layers align to it,
+/// a position-locked layer among them included. A layer with lock all or a pixel lock still wins (not measured).
+fn background_reference(doc: &Document, ids: &[LayerId]) -> Option<LayerId> {
+    let bg = ids.iter().copied().find(|id| doc.is_background(*id))?;
+    ids.iter().filter(|id| pinned(doc, **id)).all(|id| position_locked_only(doc, *id)).then_some(bg)
+}
+
 fn two_layers(s: &Session) -> std::result::Result<(), String> {
     s.active().ok_or("no document open")?;
     if selected_pixel_layers(s).len() < 2 { Err("select two or more pixel layers in the Layers panel".into()) } else { Ok(()) }
@@ -75,7 +89,87 @@ fn blend_enabled(s: &Session) -> std::result::Result<(), String> {
     if has_type_or_smart_object(s) {
         return Err(BLEND_UNAVAILABLE.into());
     }
-    two_layers(s)
+    s.active().ok_or("no document open")?;
+    // Auto-Blend counts what [`blend_layers`] collects, which is more than `two_layers` sees when a
+    // group is selected (#14206).
+    if blend_layers(s).0.len() < 2 { Err("select two or more pixel layers in the Layers panel".into()) } else { Ok(()) }
+}
+
+/// The layers Auto-Blend works on, and the selected entries they came from, in stack order.
+///
+/// The selected pixel layers, plus the pixels of a selected group (#14206): with a group and a
+/// pixel layer selected, the reference application blends the group's pixels in and masks them to
+/// their side of the seam, while the group itself takes no mask. A group lends its pixels only
+/// when [`blend_donor`] accepts it. A group whose own pixel layer is selected next to it lends that
+/// layer once: `selected_layers` puts the group before its child, and the child is then skipped
+/// where it appears, so the group stays the entry the added layers sit above.
+/// The entries are the selected pixel layers and a lending group in place of its layer. The top
+/// entry is the anchor of the layers the blend adds, and the entries are what Fill Transparent
+/// Areas stamps, so a selected group keeps the merged layers beside it instead of gaining one
+/// inside; for a selection of pixel layers the entries are the blended layers.
+fn blend_layers(s: &Session) -> (Vec<LayerId>, Vec<LayerId>) {
+    let Some(st) = s.active() else { return (Vec::new(), Vec::new()) };
+    let selected = st.selected_layers();
+    let donor = blend_donor(&st.doc, selected);
+    let mut ids: Vec<LayerId> = Vec::with_capacity(selected.len());
+    let mut entries: Vec<LayerId> = Vec::with_capacity(selected.len());
+    for id in selected {
+        let Some(l) = st.doc.layer(*id) else { continue };
+        match &l.content {
+            LayerContent::Raster(_) if Some(*id) == donor.map(|(_, child)| child) => {}
+            LayerContent::Raster(_) => {
+                ids.push(*id);
+                entries.push(*id);
+            }
+            LayerContent::Group(_) if donor.is_some_and(|(group, _)| group == *id) => {
+                if let Some((_, child)) = donor {
+                    ids.push(child);
+                }
+                entries.push(*id);
+            }
+            _ => {}
+        }
+    }
+    (ids, entries)
+}
+
+/// The group whose pixels join the blend and the layer it lends, or `None` when no selected group
+/// does. The measured case of #14206: the selection holds exactly one group, that group sits at the
+/// top level of the stack, it holds exactly one pixel layer, and it is a plain group - shown, with
+/// no mask of its own, not clipped to the layer below, and not an artboard or a frame; its pixel
+/// layer is shown too.
+///
+/// The refusals keep today's behaviour for the shapes the issue did not measure. A group holding
+/// several layers or none that is a pixel layer, a group inside another group and a second selected
+/// group lend nothing. A hidden group shows no pixels, and neither does a group whose only pixel
+/// layer is hidden, so blending either one's pixels would leave its part of the overlap uncovered.
+/// A masked group multiplies
+/// Auto-Blend's mask, which lands on the layer
+/// inside it, with its own, so the two sides would no longer cover the seam once. A group clipped to
+/// the layer below it shows only where that layer does, while the blend reads its raw pixels, so the
+/// two sides would cover a part of the seam the composite never draws. An artboard clips
+/// its children to its rect and a frame draws over them, so a mask inside either one gives a result
+/// the reference application was never measured against. Group opacity, Fill and a non-Pass-Through
+/// blend mode are not measured either and are left alone: such a group still lends its layer.
+fn blend_donor(doc: &Document, selected: &[LayerId]) -> Option<(LayerId, LayerId)> {
+    let groups: Vec<LayerId> = selected.iter().copied().filter(|id| doc.layer(*id).is_some_and(Layer::is_group)).collect();
+    let [g] = groups.as_slice() else { return None };
+    if doc.layers.index().depth(*g) != Some(0) {
+        return None;
+    }
+    let l = doc.layer(*g)?;
+    if !l.visible || l.clipped || l.frame.is_some() || l.mask.is_some() || l.vector_mask.is_some() {
+        return None;
+    }
+    let LayerContent::Group(group) = &l.content else { return None };
+    if group.artboard.is_some() {
+        return None;
+    }
+    let [child] = group.children.as_slice() else { return None };
+    if !child.visible || !matches!(child.content, LayerContent::Raster(_)) {
+        return None;
+    }
+    Some((*g, child.id))
 }
 
 fn auto_align(s: &mut Session, p: &Value) -> Result<Value> {
@@ -98,9 +192,13 @@ fn auto_align(s: &mut Session, p: &Value) -> Result<Value> {
     let reference = match p.get("reference").and_then(Value::as_u64) {
         Some(r) if ids.contains(&LayerId(r)) => LayerId(r),
         Some(r) => return Err(bad(cmd, format!("reference {r} is not a selected pixel layer"))),
-        // As in Photoshop, a locked layer stays put: it becomes the reference (#7080).
-        None => ids.iter().copied().find(|id| pinned(&doc, *id)).unwrap_or(ids[0]),
+        // As in Photoshop, a selected Background is the reference (#14199); else a locked layer stays put and becomes
+        // the reference (#7080).
+        None => background_reference(&doc, &ids).or_else(|| ids.iter().copied().find(|id| pinned(&doc, *id))).unwrap_or(ids[0]),
     };
+    // Whether `background_reference` chose it: a Background that is the reference some other way (named by the caller,
+    // or taken as the first locked layer because it is locked all) keeps today's refusal to move a locked layer.
+    let auto_background = p.get("reference").and_then(Value::as_u64).is_none() && background_reference(&doc, &ids) == Some(reference);
     let ref_idx = ids.iter().position(|i| *i == reference).unwrap_or(0);
     let area = doc.bounds();
     let surfs: Vec<&Surface> = ids.iter().map(|id| doc.layer(*id).and_then(|l| l.surface()).ok_or(EngineError::NoLayer(*id))).collect::<Result<_>>()?;
@@ -136,7 +234,10 @@ fn auto_align(s: &mut Session, p: &Value) -> Result<Value> {
     if moves.is_empty() {
         return Err(EngineError::Other("Auto-Align couldn't find enough matching detail between the layers".into()));
     }
-    if let Some(l) = moves.iter().find(|&&i| pinned(&doc, ids[i])).and_then(|&i| doc.layer(ids[i])) {
+    // Onto a Background chosen automatically, a layer held only by its position lock moves too (#14199); an explicit
+    // `reference` that would move a locked layer is still refused (CodeRabbit on #16073).
+    let movable = |id: LayerId| !pinned(&doc, id) || (auto_background && position_locked_only(&doc, id));
+    if let Some(l) = moves.iter().find(|&&i| !movable(ids[i])).and_then(|&i| doc.layer(ids[i])) {
         return Err(EngineError::Other(format!("Auto-Align can't move the locked layer \"{}\"", l.name)));
     }
     let mut warped: Vec<(LayerId, Surface, Option<Surface>)> = moves
@@ -270,7 +371,7 @@ fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
     if has_type_or_smart_object(s) {
         return Err(EngineError::Other(BLEND_UNAVAILABLE.into()));
     }
-    let ids = selected_pixel_layers(s);
+    let (ids, entries) = blend_layers(s);
     if ids.len() < 2 {
         return Err(bad(cmd, "select two or more pixel layers"));
     }
@@ -290,8 +391,18 @@ fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
     if want_depth && method != "stack" {
         return Err(bad(cmd, "`depthMap` needs `method`: stack"));
     }
+    // Fill Transparent Areas (#14211): a wrong type is an error, not "off".
+    let fill_transparent = match p.get("contentAwareFill") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(on)) => *on,
+        Some(_) => return Err(bad(cmd, "`contentAwareFill` must be a boolean")),
+    };
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let doc: std::sync::Arc<Document> = st.doc.clone();
+    // Its merged layer stamps the visible selected layers: refuse before the blend changes anything.
+    if fill_transparent && !ids.iter().any(|id| doc.layer(*id).is_some_and(|l| l.visible)) {
+        return Err(EngineError::Other("the selected layers are all hidden".into()));
+    }
     let mut union = Rect::EMPTY;
     let mut content_px = 0u64;
     let px_of = |r: &Rect| u64::from(r.width()) * u64::from(r.height());
@@ -394,7 +505,9 @@ fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
         }
         out
     });
-    let top = *ids.last().ok_or_else(|| EngineError::Other("Auto-Blend needs two or more layers".into()))?;
+    // The merged and Depth layers go above the top entry that took part: above a selected group
+    // rather than inside it (#14206); with pixel layers only, that entry is the top blended layer.
+    let top = entries.last().copied().ok_or_else(|| EngineError::Other("Auto-Blend needs two or more layers".into()))?;
     let label = "Auto-Blend Layers";
     // The Background can't have a mask. In a two-layer panorama Photoshop leaves it the
     // Background, unmasked under the other layer (#14214); otherwise (not measured yet) it
@@ -416,13 +529,10 @@ fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // Stack Images leaves the bottom layer showing everywhere, under the sharp parts of the
     // layers above (#14212). Measured with two layers, Seamless Tones off and no masks before;
-    // the cases not measured keep complementary masks. The reveal must leave the composite as it
-    // was, so it is kept only where the layer above hides every bottom pixel it uncovers.
-    let reveal_bottom = method == "stack"
-        && !seamless
-        && ids.len() == 2
-        && ids.iter().all(|id| doc.layer(*id).is_some_and(|l| l.mask.is_none()))
-        && revealing_the_bottom_keeps_the_composite(&doc, &ids, area, &alpha, &weights);
+    // the other runs keep complementary masks. Within that case the mask is white whatever the
+    // layers hold (#16725): a soft or styled top, a group, effects or Advanced Blending on the
+    // bottom, or bottom pixels past the blended area, even where that changes the composite.
+    let reveal_bottom = method == "stack" && !seamless && ids.len() == 2 && ids.iter().all(|id| doc.layer(*id).is_some_and(|l| l.mask.is_none()));
     let (new_layer, depth_layer) = s.edit(label, |doc, active| {
         for (i, (id, wt)) in ids.iter().zip(&weights).enumerate() {
             if doc.is_background(*id) {
@@ -468,46 +578,56 @@ fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
         *active = Some(nid);
         Ok((Some(nid), depth_id))
     })?;
-    Ok(json!({"method": method, "layers": ids.iter().map(|i| i.0).collect::<Vec<_>>(), "blended": new_layer.map(|l| l.0), "depth": depth_layer.map(|l| l.0)}))
+    let merged = if fill_transparent { Some(fill_transparent_areas(s, &entries)?) } else { None };
+    Ok(json!({
+        "method": method,
+        "layers": ids.iter().map(|i| i.0).collect::<Vec<_>>(),
+        "blended": new_layer.map(|l| l.0),
+        "depth": depth_layer.map(|l| l.0),
+        "merged": merged.map(|l| l.0),
+    }))
 }
 
-/// Whether a reveal-all mask on the bottom of two stacked layers draws the same composite as its
-/// focus-weight mask (#14212). The reveal uncovers bottom pixels wherever that weight is below 1;
-/// each one must sit under an opaque, fully weighted pixel of the top layer, drawn normally at
-/// full opacity and not clipped, since a clipped top takes its coverage from the bottom's mask.
-/// Both must sit in the same group: a group holding only the top (its opacity, fill, blend or
-/// mask) would thin the top's coverage over the bottom, and so would Blend If on the top. The
-/// bottom must have no effects, which would trace the wider mask, no Advanced Blending that acts
-/// (a knockout or blend that ignores its transparency covers all the mask reveals), and no pixels
-/// outside `area`, which its old mask hid: neither content nor an opaque default pixel, which
-/// `content_bounds` leaves out.
-fn revealing_the_bottom_keeps_the_composite(doc: &Document, ids: &[LayerId], area: Rect, alpha: &[Vec<f32>], weights: &[Vec<f32>]) -> bool {
-    let (Some(bottom), Some(top)) = (doc.layer(ids[0]), doc.layer(ids[1])) else { return false };
-    let index = doc.layers.index();
-    if index.parent(ids[0]) != index.parent(ids[1]) {
-        return false;
-    }
-    let bottom_inside = bottom.surface().is_some_and(|s| {
-        let b = s.content_bounds();
-        to_rgba(&s.format(), &s.default_pixel())[3] <= 0.0 && (b.is_empty() || b.intersect(&area) == b)
+/// Auto-Blend's Fill Transparent Areas (#14211), after the blend: a stamp of the entries that took
+/// part, a lending group as itself (#14206) (`<top entry> (merged)`, selected alone, history state
+/// "Stamp Layers"), a "Trim" state (the canvas never changes, so it changes nothing) and, where
+/// the merged layer has transparent pixels, "Load Selection" of them and a Content-Aware Fill
+/// with its defaults (state "Fill"), each its own undo step. These are the registered commands, so
+/// the fill is the one `edit.contentAwareFill` makes.
+fn fill_transparent_areas(s: &mut Session, ids: &[LayerId]) -> Result<LayerId> {
+    let layers: Vec<u64> = ids.iter().map(|id| id.0).collect();
+    s.execute("layer.select", json!({"layers": layers}))?;
+    let stamped = s.execute("layer.stampDown", json!({}))?;
+    let merged = stamped.get("layer").and_then(Value::as_u64).map(LayerId).ok_or_else(|| EngineError::Other("Stamp Layers made no layer".into()))?;
+    s.edit("Trim", |_, _| Ok(()))?;
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let bounds = st.doc.bounds();
+    let transparent = st.doc.layer(merged).and_then(Layer::surface).is_some_and(|surf| {
+        let fmt = surf.format();
+        // A pixel the layer does not hold is transparent, so a layer short of the canvas counts too.
+        let held = surf.content_bounds();
+        // Load Selection stores the coverage as 8 bits, so an alpha that rounds to 255 selects
+        // nothing; count only what the selection will hold, or the fill finds it empty.
+        held.intersect(&bounds) != bounds || surf.read_region(bounds).chunks(fmt.channels()).any(|px| to_rgba(&fmt, px)[3] < 1.0 - 0.5 / 255.0)
     });
-    let no_effects = |l: &Layer| !l.effects.enabled || l.effects.items.iter().all(|e| !e.enabled());
-    let top_plain = top.visible
-        && top.blend == photocraft_color::BlendMode::Normal
-        && top.opacity >= 1.0
-        && top.fill_opacity >= 1.0
-        && !top.clipped
-        && top.vector_mask.is_none()
-        && top.excluded_channels == 0
-        && !photocraft_compose::blend_if_active(top, doc.mode)
-        && no_effects(top);
-    if !bottom_inside || !no_effects(bottom) || photocraft_compose::advanced_active(bottom, &[]) || !top_plain {
-        return false;
+    if transparent {
+        s.execute("select.loadSelection", json!({"channel": "transparency", "layer": merged.0, "invert": true}))?;
+        let st = s.active().ok_or(EngineError::NoDocument)?;
+        if st.doc.selection.as_ref().is_none_or(|m| m.content_bounds().is_empty()) {
+            return Ok(merged);
+        }
+        // The current state's id changes when the fill adds a state, even at `max_states`,
+        // where the oldest state drops out and the count of past states stays the same.
+        let current = |s: &Session| s.active().and_then(|st| st.history.row_id(st.history.past_len()));
+        let before = current(s);
+        s.execute("edit.contentAwareFill", json!({"layer": merged.0}))?;
+        if current(s) != before
+            && let Some(st) = s.active_mut()
+        {
+            st.history.set_current_label("Fill");
+        }
     }
-    // Masks are 8-bit: a weight that rounds to 255 shows the pixel in full. Pixel alpha keeps the
-    // document's depth, so the top must be exactly opaque.
-    let full = |v: f32| v >= 1.0 - 0.5 / 255.0;
-    (0..alpha[0].len()).all(|i| alpha[0][i] <= 0.0 || full(weights[0][i]) || (alpha[1][i] >= 1.0 && full(weights[1][i])))
+    Ok(merged)
 }
 
 macro_rules! spec {
@@ -528,7 +648,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "edit.autoBlendLayers",
             "Auto-Blend Layers…",
-            r##"{"method":"panorama|stack","seamlessTones":bool=true,"haloControl":0..8=2,"depthMap":bool=false}"##,
+            r##"{"method":"panorama|stack","seamlessTones":bool=true,"haloControl":0..8=2,"depthMap":bool=false,"contentAwareFill":bool=false (Fill Transparent Areas: adds a "<top layer> (merged)" stamp of the blended layers, selected alone, and fills its transparent pixels as edit.contentAwareFill does)}"##,
             blend_enabled,
             auto_blend
         ),
@@ -545,4 +665,10 @@ mod auto_blend_background_tests;
 mod auto_blend_stack_bottom_mask_tests;
 
 #[cfg(test)]
+mod auto_blend_group_tests;
+
+#[cfg(test)]
 mod auto_align_vignette_tests;
+
+#[cfg(test)]
+mod auto_align_reference_tests;

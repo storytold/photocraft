@@ -65,7 +65,7 @@ fn decompress(data: &[u8], expected: usize, what: &str) -> Result<Vec<u8>> {
     decompress_bounded(data, expected, Some(expected), what)
 }
 
-fn hash_bytes(b: &[u8]) -> Hash {
+pub(crate) fn hash_bytes(b: &[u8]) -> Hash {
     craft_pcraft_bundle::hash_content(b)
 }
 
@@ -304,11 +304,15 @@ pub(crate) fn read_full_composite_entry(src: &dyn ByteSource, opts: &LoadOptions
 
 pub(crate) fn read_manifest(src: &dyn ByteSource, opts: &LoadOptions) -> Result<Manifest> {
     let raw = src.get(MANIFEST, opts.max_manifest_bytes)?;
+    read_manifest_bytes(&raw, opts)
+}
+
+pub(crate) fn read_manifest_bytes(raw: &[u8], opts: &LoadOptions) -> Result<Manifest> {
     // serde_json stops at 128 levels (about 40 nested groups); `read_manifest_with` checks the
     // nesting and the items in one pass, then parses without that limit.
     let limits = manifest_limits(opts.max_manifest_bytes);
     let mut layers = Vec::new();
-    let mut m: Manifest = craft_pcraft_format::read_manifest_with(&raw, &limits, crate::migrate::STEPS, FORMAT_VERSION, |mut document| {
+    let mut m: Manifest = craft_pcraft_format::read_manifest_with(raw, &limits, crate::migrate::STEPS, FORMAT_VERSION, |mut document| {
         layers = take_array(&mut document, "/layers");
         Ok::<_, FormatError>(serde_json::from_value(document)?)
     })?;
@@ -441,6 +445,10 @@ pub(crate) fn load(src: &dyn ByteSource, opts: &LoadOptions) -> Result<Document>
 /// content.
 pub(crate) fn load_measured(src: &dyn ByteSource, opts: &LoadOptions) -> Result<(Document, u64)> {
     let m = read_manifest(src, opts)?;
+    load_manifest(src, opts, &m)
+}
+
+pub(crate) fn load_manifest(src: &dyn ByteSource, opts: &LoadOptions, m: &Manifest) -> Result<(Document, u64)> {
     admit_canvas(m.document.size, opts)?;
     let mut fetch = LoadFetch { src, opts: *opts, total: 0, blobs: HashMap::new() };
     let mut loader = Loader {
@@ -1233,8 +1241,23 @@ impl PcraftWriter {
     /// atomically and removes unreferenced objects. The whole save holds the bundle's
     /// `save.lock`, so saves of one bundle from other writers or processes wait their turn.
     pub fn save_dir(&mut self, doc: &Document, dir: &Path, opts: &SaveOptions) -> Result<SaveStats> {
+        self.save_recovery_dir(doc, dir, opts, None)
+    }
+
+    pub(crate) fn save_recovery_dir(
+        &mut self,
+        doc: &Document,
+        dir: &Path,
+        opts: &SaveOptions,
+        recovery: Option<&crate::autosave::RecoveryInfo>,
+    ) -> Result<SaveStats> {
         let generation = photocraft_raster::spill::read_error_generation();
         let mut prepared = self.prepare(doc, opts)?;
+        if let Some(recovery) = recovery {
+            prepared.model.document.committed_recovery = Some(serde_json::to_value(recovery)?);
+            prepared.manifest = manifest_json(&prepared.model, prepared.full_composite)?;
+            prepared.stats.manifest_bytes = prepared.manifest.len();
+        }
         let previews = previews(opts)?;
         prepared.match_previews(&previews)?;
         let mut writer = craft_pcraft_bundle::ZipBundleWriter::default();

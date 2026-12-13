@@ -1,5 +1,6 @@
 use craft::color_ui::ui::{ColorPickerDialog, PickedColor};
 use craft::theme::Srgba;
+use craft::ui::style::{StyleCx, SurroundLook};
 use egui::vec2;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -25,12 +26,13 @@ fn harness(app: Box<PhotocraftApp>) -> Harness<'static, Box<PhotocraftApp>> {
 #[test]
 fn side_buttons_and_keyboard_confirm_or_cancel_without_changing_the_other_color() {
     for target in ["foreground", "background"] {
-        for action in ["OK", "Cancel", "Enter", "Escape"] {
-            let mut h = harness(PhotocraftApp::new(photocraft_engine::Session::new(), Default::default()));
+        let mut h = harness(PhotocraftApp::new(photocraft_engine::Session::new(), Default::default()));
+        // Reopen with a new choice each time so a cancelled pick would visibly change the tool colour.
+        for (action, color) in [("OK", "#336699"), ("Cancel", "#995533"), ("Enter", "#558833"), ("Escape", "#883355")] {
             let original_fg = h.state().session.tools.foreground;
             let original_bg = h.state().session.tools.background;
             let id = open(h.state_mut(), target);
-            testing::set_color(h.state_mut(), id, "#336699");
+            testing::set_color(h.state_mut(), id, color);
             h.run_steps(4);
             match action {
                 "Enter" => h.key_press(egui::Key::Enter),
@@ -42,12 +44,12 @@ fn side_buttons_and_keyboard_confirm_or_cancel_without_changing_the_other_color(
             let confirm = matches!(action, "OK" | "Enter");
             let tools = &h.state().session.tools;
             if confirm && target == "foreground" {
-                assert_eq!(hex([tools.foreground[0], tools.foreground[1], tools.foreground[2]]), "#336699", "{target}: {action}");
+                assert_eq!(hex([tools.foreground[0], tools.foreground[1], tools.foreground[2]]), color, "{target}: {action}");
             } else {
                 assert_eq!(tools.foreground, original_fg, "{target}: {action}");
             }
             if confirm && target == "background" {
-                assert_eq!(hex([tools.background[0], tools.background[1], tools.background[2]]), "#336699", "{target}: {action}");
+                assert_eq!(hex([tools.background[0], tools.background[1], tools.background[2]]), color, "{target}: {action}");
             } else {
                 assert_eq!(tools.background, original_bg, "{target}: {action}");
             }
@@ -105,9 +107,8 @@ fn sample_at(app: &mut PhotocraftApp, x: f64, y: f64) {
     crate::canvas::testing::click(app, [x, y], egui::Modifiers::NONE);
 }
 
-/// The top picker takes the colour under a canvas press, and nothing off the image, over transparency or at a point
-/// that is not finite; `ui.pointer` samples instead of driving the Brush; a dialog opened over the picker takes the
-/// input.
+/// The top picker samples the image and its visible pasteboard. Transparent pixels and points outside the view
+/// do not sample. `ui.pointer` samples instead of driving the Brush, and a dialog opened over the picker takes the input.
 #[test]
 fn the_top_picker_samples_the_image() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
@@ -120,10 +121,18 @@ fn the_top_picker_samples_the_image() {
     assert_eq!(dialog_color(&app, id), "#00ff00");
     let opening = app.framework.dialogs.get_by_id::<ColorPickerDialog>(id).and_then(|d| d.opening()).expect("the picker remembers its opening colour");
     assert_eq!(rgb_hex(opening.color), "#000000", "the current colour stays");
-    // Off the image or over transparency nothing changes.
-    for (x, y) in [(35.0, 5.0), (-3.0, 5.0), (5.0, 20.0), (1e12, -1e12), (f64::NAN, f64::INFINITY)] {
+    // Transparent pixels, remote points and nonfinite points leave the current sample alone.
+    for (x, y) in [(35.0, 5.0), (1e12, -1e12), (f64::NAN, f64::INFINITY)] {
         sample_at(&mut app, x, y);
         assert_eq!(dialog_color(&app, id), "#00ff00", "({x}, {y})");
+    }
+    let fill = StyleCx::with_root(app.ctx(), |style| SurroundLook::of(style.tokens).fill);
+    let pasteboard = format!("#{:02x}{:02x}{:02x}", fill.r(), fill.g(), fill.b());
+    for (x, y) in [(-3.0, 5.0), (5.0, 21.0)] {
+        sample_at(&mut app, 25.5, 5.5);
+        assert_eq!(dialog_color(&app, id), "#00ff00");
+        sample_at(&mut app, x, y);
+        assert_eq!(dialog_color(&app, id), pasteboard, "({x}, {y})");
     }
 
     // Agents: `ui.pointer` samples into the picker instead of driving the tool. The events queue and are delivered on

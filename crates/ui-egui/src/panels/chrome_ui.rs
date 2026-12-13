@@ -22,6 +22,13 @@ pub struct ChromeState {
     /// Home screen shown over the open documents (Options bar › Home); holds the document count
     /// when it was opened, so opening or creating a document leaves it.
     pub home: Option<usize>,
+    /// Escape can reveal the empty workspace without changing the startup preference. A new document clears it.
+    #[serde(skip)]
+    empty_home_dismissed: bool,
+    /// Auto-show decides when to enter Home, not whether an already visible Home stays up.
+    /// This is transient: a new session still follows its saved startup preference.
+    #[serde(skip)]
+    empty_auto_home_visible: bool,
     /// How the Home screen lists recent files: thumbnail cards or a text list.
     #[serde(default)]
     pub home_recent_view: RecentView,
@@ -38,16 +45,39 @@ impl ChromeState {
     /// Closing a tab that returns to that count must not bring Home back (#3981): once the
     /// document set has changed, the overlay is gone until the user opens Home again.
     pub fn shows_home(&mut self, documents: usize, auto_show: bool) -> bool {
+        if documents > 0 {
+            self.empty_home_dismissed = false;
+        }
         if self.home.is_some_and(|n| n != documents) {
             self.home = None;
         }
-        (documents == 0 && auto_show) || self.home == Some(documents)
+        self.empty_auto_home_visible = documents == 0 && !self.empty_home_dismissed && (auto_show || self.empty_auto_home_visible);
+        self.empty_auto_home_visible || self.home == Some(documents)
+    }
+
+    /// Shows Home explicitly, including over an empty workspace with auto-show disabled.
+    pub fn reveal_home(&mut self, documents: usize) {
+        self.empty_home_dismissed = false;
+        self.home = Some(documents);
+    }
+
+    /// Leaves Home for the document or the empty workspace, without changing saved preferences.
+    pub fn dismiss_home(&mut self, documents: usize) {
+        self.home = None;
+        self.empty_home_dismissed = documents == 0;
     }
 }
 
 impl Default for ChromeState {
     fn default() -> Self {
-        Self { status_info: "dimensions".into(), home: None, home_recent_view: RecentView::default(), home_recent_sort: RecentSort::default() }
+        Self {
+            status_info: "dimensions".into(),
+            home: None,
+            empty_home_dismissed: false,
+            empty_auto_home_visible: false,
+            home_recent_view: RecentView::default(),
+            home_recent_sort: RecentSort::default(),
+        }
     }
 }
 
@@ -391,3 +421,7 @@ mod tests {
         assert_eq!(marquee_end("fixedRatio", w, h, false, [0.0, 0.0], [50.0, 20.0]), [50.0, 50.0]);
     }
 }
+
+#[cfg(test)]
+#[path = "../home_auto_show_pref_tests.rs"]
+mod home_auto_show_pref_tests;

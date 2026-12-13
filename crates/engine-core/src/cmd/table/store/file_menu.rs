@@ -62,6 +62,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     d
                 };
                 doc.resolution_dpi = res;
+                doc.global_light = crate::prefs::normalize_global_light(s.prefs().global_light);
                 // Capture the selected working space when the document opens (#8832).
                 if spec != "none" {
                     let prof = s.color().resolve(spec, Some(&doc), None)?;
