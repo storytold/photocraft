@@ -2,6 +2,35 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.40 — 2026-12-13 — truth догнан FF в форк-кандидат; 400 МП и PSD перепрогнаны
+
+- `fork/collab/integration-main-candidate` стоял на `1b9767f0e8`, truth — на
+  `02843fbe0c`. Вытолкнуто FF `1b9767f0e8..02843fbe0c` ключом форка; диапазон —
+  2 коммита, 4 файла (`crates/collab-adapter/tests/it/big_doc.rs`, `main.rs`,
+  `crates/io/tests/it/big_psd.rs`, `main.rs`), `.github/workflows` не трогает,
+  поэтому scope `workflow` не нужен. `fork/collab/integration` уже был на той
+  же голове.
+- Перепрогон на `agents` (head `02843fbe0c`, `-j 4`, umask 022,
+  `CRAFT_FONTS_DIR`/`CRAFT_I18N_DIR`, profile test):
+  `CRAFT_BIG_DOC=1 cargo test -p photocraft-collab-adapter --test it big_doc` —
+  1 passed (102 filtered): `side=10000 layers=4 megapixels=400 strokes=14
+  join_ms=0.49 apply_ms=19.14 undo_ms=1.90 replay_ms=0.06 late_join_ms=0.34
+  snapshot_ms=45.66 max_frame_bytes=123 snapshot_bytes=92538 peak_rss_mib=19.4`.
+  `CRAFT_BIG_PSD=1 cargo test -p photocraft-io --test it big_psd` — 1 passed
+  (681 filtered): `source_bytes=6402340 export_ms=1614.07 import_ms=12.53
+  join_ms=0.27 apply_ms=3.47 commit_ms=3682.40 psd_bytes=10901282
+  reopen_ms=1824.79 render_digest_ms=4820.07 peak_rss_mib=962.8`.
+- Числа 400 МП в хронологии — 5.38 (артефакт
+  `.craft/artifacts/20261212/photocraft-big-doc-20261212.md`), PSD 100+ МП —
+  5.39 (`.craft/artifacts/20261212/photocraft-psd-roundtrip-100mp-20261212.md`);
+  повтор совпадает по порядку величин.
+- PR: #16984 (docs) получает этот раздел новым коммитом; #16985 (адаптер,
+  `453d2c57b0`) не несёт `big_doc.rs`/`codec.rs` — его код не тронут, PR
+  остаётся «под клик». `origin/main` без дрейфа (`0` коммитов позади).
+- Дальше: production-`CommitSink` в кабинетном хосте (TLS/подпись — сторона
+  кабинета); затем замена локального codec/seam контрактом `craft-crdt`/
+  `craft-libs#160`, когда он войдёт в пин.
+
 ## 5.39 — 2026-12-13 — PSD round-trip 100+ МП: открыть, править вдвоём, commit, переоткрыть
 
 - `crates/io/tests/it/big_psd.rs` (+`main.rs`): TASK «Тесты» Round-trip PSD,
