@@ -74,14 +74,54 @@ pub(super) fn lock_layers(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"layers": sel.len()}))
 }
 
+/// Renames one layer, or with `layers` each listed layer (#11828). With `number` each name gets a
+/// space and a zero-padded count, in the order listed: "Frame 001", "Frame 002", ...
 pub(super) fn rename_layer(s: &mut Session, p: &Value) -> Result<Value> {
-    let name = p.get("name").and_then(Value::as_str).filter(|n| !n.trim().is_empty()).ok_or_else(|| bad("layer.renameLayer", "missing `name`"))?.to_string();
-    let id = crate::commands::layer_param(s, p)?;
+    const ID: &str = "layer.renameLayer";
+    let name = p.get("name").and_then(Value::as_str).filter(|n| !n.trim().is_empty()).ok_or_else(|| bad(ID, "missing `name`"))?.to_string();
+    let ids = match p.get("layers") {
+        None | Some(Value::Null) => vec![crate::commands::layer_param(s, p)?],
+        Some(Value::Array(list)) => {
+            let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+            let mut ids = Vec::with_capacity(list.len());
+            for v in list {
+                let id = LayerId(v.as_u64().ok_or_else(|| bad(ID, "`layers` lists layer ids"))?);
+                doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+            if ids.is_empty() {
+                return Err(bad(ID, "`layers` is empty"));
+            }
+            ids
+        }
+        Some(_) => return Err(bad(ID, "`layers` must be a list of layer ids")),
+    };
+    let number = match p.get("number") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(bad(ID, "`number` must be true or false")),
+    };
+    let start = match p.get("start") {
+        None | Some(Value::Null) => 1,
+        Some(v) => v.as_u64().filter(|n| *n <= 999_999_999).ok_or_else(|| bad(ID, "`start` must be a whole number from 0 to 999999999"))?,
+    };
+    let digits = match p.get("digits") {
+        None | Some(Value::Null) => 3,
+        Some(v) => v.as_u64().filter(|n| (1..=9).contains(n)).and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad(ID, "`digits` must be from 1 to 9"))?,
+    };
+    let names: Vec<(LayerId, String)> =
+        ids.iter().zip(start..).map(|(id, n)| (*id, if number { format!("{name} {n:0digits$}") } else { name.clone() })).collect();
     s.edit("Name Change", |doc, _| {
-        doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?.name.clone_from(&name);
+        for (id, name) in &names {
+            doc.layer_mut(*id).ok_or(EngineError::NoLayer(*id))?.name.clone_from(name);
+        }
         Ok(())
     })?;
-    crate::type_cmds::note_typed_name(s, id, &name);
+    for (id, name) in &names {
+        crate::type_cmds::note_typed_name(s, *id, name);
+    }
     Ok(Value::Null)
 }
 
@@ -157,7 +197,8 @@ pub(super) fn group_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
     group_layers_with(s, p, &ids, true)
 }
 
-/// Group Layers (⌘G) moves the explicit layer or the selection into a new, collapsed group.
+/// Group Layers (⌘G) moves the explicit layer or the selection into a new group: open when it
+/// holds one layer or group, collapsed for a multi-selection (#18492).
 pub fn group_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let ids = match crate::commands::explicit_layer(s, p)? {
         Some(id) => vec![id],
@@ -173,7 +214,8 @@ fn group_layers_with(s: &mut Session, p: &Value, ids: &[LayerId], from_layers: b
         return Err(EngineError::Other("no layer selected".into()));
     }
     let opts = crate::group_options::GroupOptions::parse("layer.groupLayers", p)?;
-    let expanded = from_layers && ids.len() == 1;
+    // Both commands open the group when it holds one layer or group (#18492).
+    let expanded = ids.len() == 1;
     let history_label = if from_layers { "Create Group from Layers" } else { "Group Layers" };
     let gid = s.edit(history_label, |doc, active| {
         // A base takes the layers clipped to it into the group, still clipped, whether they were

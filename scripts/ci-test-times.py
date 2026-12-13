@@ -5,16 +5,20 @@
 
 The gate's build job balances its per-shard archives by these times (xtask/src/shards.rs). Take a
 completed main run, which runs every test; refresh after large test changes. The script refuses other
-runs (pull requests leave packages out of the Windows tests) and incomplete runs unless given --force.
+runs (pull requests can omit packages from the desktop tests) and incomplete runs unless given --force.
+A forced refresh warns when it accepts a run the script would otherwise reject.
+Main's Linux gate runs on the cluster's self-hosted runners (`linux-cluster` rows), pull requests on
+GitHub's hosted ones (`linux` rows), so the hosted rows can only come from a pull request: take one
+whose `platforms` job skipped no package, with --force.
 Each platform present must have all its timing shards succeed and report complete timings. Individual
-shards can be empty. A run without Windows shards refreshes the Linux rows only and keeps the Windows
-ones. Needs a GitHub token: GH_TOKEN or GITHUB_TOKEN, else the one `gh auth token` prints.
+shards can be empty. A run refreshes the rows of the runner kinds it has shards on and keeps the
+others. Needs a GitHub token: GH_TOKEN or GITHUB_TOKEN, else the one `gh auth token` prints.
 
 Rows, tab-separated:
     bin   <os> <binary-id> <test count> <total seconds>
     test  <os> <binary-id> <seconds> <test name>     (tests of TEST_ROW_SECONDS or more)
-Linux rows leave out shard 1, which runs nextest's `gpu` group alone (`--gpu-shard` in ci.yml):
-the build job plans the other shards with them.
+Linux rows include shard 1, which runs nextest's `gpu` group, then a share of the other tests
+(`--gpu-shard` in ci.yml): the build job makes that share smaller by the group's times.
 """
 
 import argparse
@@ -33,10 +37,11 @@ TEST_ROW_SECONDS = 1.0
 API = 'https://api.github.com'
 TIMEOUT = 60
 JOBS_PER_PAGE = 100
-# The gate's shard jobs per OS, and the shards whose tests the plan does not balance.
+# The gate's shard jobs of each set of rows.
 JOBS = {
-    'linux': (re.compile(r'^gate / test (\d+)/(\d+) \((?:ubuntu-[^)]+|artcraft-k8s-main)\)$'), {1}),
-    'windows': (re.compile(r'^windows / test (\d+)/(\d+) \(windows'), set()),
+    'linux': re.compile(r'^gate / test (\d+)/(\d+) \(ubuntu-[^)]+\)$'),
+    'linux-cluster': re.compile(r'^gate / test (\d+)/(\d+) \(artcraft-k8s-main\)$'),
+    'windows': re.compile(r'^windows / test (\d+)/(\d+) \(windows'),
 }
 # Colour codes; the API's logs carry the escape character, which `gh run view --log` prints as the two characters `^[`.
 ANSI = re.compile(r'(?:\x1b|\^\[)\[[0-9;]*m')
@@ -48,12 +53,20 @@ BOUNDARY = re.compile(
 )
 HEADER = """\
 # Test times of the CI gate's shards, which the build job balances its per-shard archives by
-# (xtask/src/shards.rs). Written by scripts/ci-test-times.py from run {run}; refresh it after large
-# test changes. A missing or stale row only costs balance: the build's own test listing decides
-# which tests run.
+# (xtask/src/shards.rs). Written by scripts/ci-test-times.py; refresh it after large test changes.
+# A missing or stale row only costs balance: the build's own test listing decides which tests run.
+# `linux` rows are from GitHub's hosted runners (pull requests), `linux-cluster` rows from main's
+# self-hosted cluster runners.
 # bin  <os> <binary-id> <test count> <total seconds>
 # test <os> <binary-id> <seconds> <test name>
 """
+# One header line per set of rows: the run they come from.
+SOURCE = re.compile(r'^# (\S+) rows: run (\d+)$')
+# The single source line of a file written before the rows were kept per runner kind.
+OLD_SOURCE = re.compile(r'^# .*from run (\d+)')
+# xtask's line before the GPU shard's gpu round (`ci tests --shard 1 --gpu`), which a second round
+# for the shard's share of the other tests follows.
+GPU_ROUND = re.compile(r'\bshard \d+: the gpu group of \d+ test binaries')
 
 
 def parse_log(text):
@@ -93,8 +106,11 @@ def complete_timings(text):
         raise ValueError('a Nextest invocation has no summary')
     if not profiles:
         raise ValueError('no timed test results')
-    # ci-test-shard.sh extracts the archive, then xtask runs test and panic_hunt.
-    if profiles != ['default', 'ci', 'ci']:
+    # ci-test-shard.sh extracts the archive, then xtask runs test and panic_hunt: once, or on the
+    # Linux GPU shard twice (the gpu group, then the shard's share of the other tests). A GPU shard
+    # from before the second round names no gpu round and ran once.
+    rounds = 2 if GPU_ROUND.search(clean) else 1
+    if profiles != ['default'] + ['ci', 'ci'] * rounds:
         raise ValueError('missing or unexpected Nextest invocation sequence for the archive shard')
     return times
 
@@ -116,7 +132,16 @@ def merge(old_text, fresh, run):
             if line and not line.startswith('#') and line.split('\t')[1] not in fresh]
     body = kept + [row for os_name in sorted(fresh) for row in fresh[os_name]]
     body.sort(key=lambda r: (r.split('\t')[1], r.split('\t')[0] != 'bin', r.split('\t')[2]))
-    return HEADER.format(run=run) + '\n'.join(body) + '\n'
+    sources = {}
+    old_run = 'unknown'
+    for line in old_text.splitlines():
+        if match := SOURCE.match(line):
+            sources[match[1]] = match[2]
+        elif match := OLD_SOURCE.match(line):
+            old_run = match[1]
+    sources = {os_name: sources.get(os_name, old_run) for os_name in {row.split('\t')[1] for row in kept}}
+    sources.update({os_name: str(run) for os_name in fresh})
+    return HEADER + ''.join(f'# {os_name} rows: run {source}\n' for os_name, source in sorted(sources.items())) + '\n'.join(body) + '\n'
 
 
 def refusal(run, default_branch='main'):
@@ -124,9 +149,9 @@ def refusal(run, default_branch='main'):
     package. Require a completed run before trusting its matrix of observed jobs."""
     if run['event'] not in ('push', 'schedule') or run['headBranch'] != default_branch:
         return (f"run {run.get('databaseId', '')} is a {run['event']} run on {run['headBranch']}: only main's push and "
-                'nightly runs test every package (pull requests leave some out on Windows); --force takes it anyway')
+                'nightly runs test every package (pull requests can omit packages on Linux and Windows)')
     if run['status'] != 'completed':
-        return f"run {run.get('databaseId', '')} is {run['status']}, not completed; --force takes it anyway"
+        return f"run {run.get('databaseId', '')} is {run['status']}, not completed"
     return None
 
 
@@ -221,7 +246,7 @@ def fetch_log(token, repo, job_id):
 
 def timing_jobs(os_name, jobs):
     """Return the complete, successful set of timing shards, or reject the refresh."""
-    pattern, skip = JOBS[os_name]
+    pattern = JOBS[os_name]
     by_shard = {}
     total = None
     for job in jobs:
@@ -235,7 +260,7 @@ def timing_jobs(os_name, jobs):
         by_shard[shard] = job
     if total is None:
         return []
-    expected = set(range(1, total + 1)) - skip
+    expected = set(range(1, total + 1))
     missing = sorted(expected - by_shard.keys())
     if missing:
         raise ValueError(f"{os_name} is missing timing shards {', '.join(map(str, missing))} of {total}")
@@ -255,8 +280,10 @@ def main():
     token = github_token()
     run = fetch_run(token, args.repo, args.run)
     reason = refusal(run)
-    if reason and not args.force:
-        sys.exit(reason)
+    if reason:
+        if not args.force:
+            sys.exit(f'{reason}; --force takes it anyway')
+        print(f'warning: {reason}. Proceeding with --force.', file=sys.stderr)
     try:
         selected = {os_name: timing_jobs(os_name, run['jobs']) for os_name in JOBS}
     except ValueError as error:

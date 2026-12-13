@@ -22,6 +22,7 @@ fn quad_array(q: [Point; 4]) -> [[f64; 2]; 4] {
 /// The camelCase name the record gives a mode.
 fn mode_name(mode: TransformMode) -> &'static str {
     match mode {
+        TransformMode::Scale => "scale",
         TransformMode::Rotate => "rotate",
         TransformMode::Skew => "skew",
         TransformMode::Distort => "distort",
