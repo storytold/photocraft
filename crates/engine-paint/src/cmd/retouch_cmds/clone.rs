@@ -3,8 +3,8 @@ use super::heal::history_source;
 use super::sampling::{SampleLayers, sample_layers};
 use super::{
     BlendMode, BrushSettings, Document, EngineError, LayerId, PixelFormat, PointBounds, Rect, Region, Result, SampleType, Session, Stroke, StrokePoint,
-    Surface, Value, alpha_index, apply_coverage, bad, coverage, damage_json, flag, has_pixel_layer, history_eraser_takes_time, json, parse_blend,
-    parse_brush, pattern_stamp, periodic, point, reject_huge_stroke, restore_coverage, run_stroke, to_rgba,
+    Surface, Value, alpha_index, apply_coverage, bad, coverage, damage_json, flag, has_pixel_layer, history_eraser_takes_time, json, parse_blend, parse_brush,
+    pattern_stamp, periodic, point, reject_huge_stroke, restore_coverage, run_stroke, to_rgba,
 };
 
 /// Where a clone stroke samples: `offset` / `source` params, else the active Clone Source slot,
