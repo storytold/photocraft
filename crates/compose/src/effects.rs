@@ -129,7 +129,7 @@ pub fn distant_drop_shadow(shadow: &Shadow) -> bool {
 }
 
 /// Filter, spread and subpixel padding for a translated Drop Shadow.
-fn drop_shadow_halo(shadow: &Shadow) -> i32 {
+pub fn drop_shadow_halo(shadow: &Shadow) -> i32 {
     shadow.size.clamp(0.0, MAX_REACH).ceil() as i32 + 2
 }
 

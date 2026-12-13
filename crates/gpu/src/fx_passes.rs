@@ -179,10 +179,13 @@ impl Compositor {
         }
         self.staged += staged;
         for (i, prog) in progs.iter().enumerate() {
+            let Some(e) = self.fx.get_mut(&key) else { return Ok(()) };
             if prog.maps == 0 {
+                // This slot can stop drawing while the shared shape continues tracking edits.
+                // If the program returns later, its old maps cannot be reused with that shape.
+                e.progs[i] = ProgState { key: 0, maps: Vec::new() };
                 continue;
             }
-            let Some(e) = self.fx.get_mut(&key) else { return Ok(()) };
             // A texture placed in document space (not linked to the layer) stays put while the
             // layer moves, so its maps change even when the program does not.
             let anchored = moved && prog.stages.iter().any(|s| s.pattern.is_some());

@@ -1270,7 +1270,7 @@ impl<'a> Planner<'a> {
         let items: Vec<&'a Effect> = layer.effects.items.iter().filter(|e| e.enabled()).collect();
         check_effect_gradients(&items)?;
         let canvas = self.cx.canvas;
-        use photocraft_compose::effects::{DropShadowOffset, distant_drop_shadow};
+        use photocraft_compose::effects::{DropShadowOffset, distant_drop_shadow, drop_shadow_halo};
         let region = bounds::effect_region(layer, canvas);
         let sb = photocraft_compose::paint_bounds(layer).unwrap_or_else(|| bounds::layer_bounds(layer, canvas));
         let source = photocraft_compose::advanced::effects_source(layer);
@@ -1290,7 +1290,8 @@ impl<'a> Planner<'a> {
             }
             shadow_bounds = shadow_bounds.union(&footprint);
             distant_shadows[i] = Some(self.fx.len());
-            self.fx.push(FxLayer { layer: source.clone(), region: footprint, bounds: sb, shadow: Some((i, offset)) });
+            let region = bounds::whole_or_window(footprint, canvas.inflate(drop_shadow_halo(s)));
+            self.fx.push(FxLayer { layer: source.clone(), region, bounds: sb, shadow: Some((i, offset)) });
         }
         let clip = if bounds::transparent_outside(layer) { region.union(&shadow_bounds) } else { canvas };
         // A stroked shape's vector stroke goes above its clipped layers and interior effects

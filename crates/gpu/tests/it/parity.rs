@@ -4333,12 +4333,6 @@ fn anti_aliased_inner_shadow_gated_neighbours_match_the_cpu() {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// #14881: the Drop Shadow's Anti-aliased checkbox has to reach the GPU map program too.
-
-/// The #14881 test document: the #14934 canvas and orange rectangle under a black Multiply Drop
-/// Shadow (Global Light 120 / 30, Noise 0, Contour Gaussian) with Size, Spread, Distance and
-/// Anti-aliased as given.
 #[test]
 fn distant_drop_shadow_matches_cpu_and_draws_in_a_separate_gpu_page() {
     let Some(mut g) = gpu() else { return };
@@ -4378,8 +4372,34 @@ fn distant_drop_shadow_matches_cpu_and_draws_in_a_separate_gpu_page() {
         }
     }
 
-    g.comp.forget_doc(d.id);
-    g.paged.forget_doc(d.id);
+    let mut round_trip = make(1_100, Rect::new(24, 50, 324, 150), 40.0);
+    let Effect::DropShadow(mut padding) = round_trip.layers[1].effects.items[0].clone() else { unreachable!() };
+    // A slightly longer ordinary shadow fixes the region and page apron through the round
+    // trip. Its zero opacity leaves the edited shadow's coverage visible in isolation.
+    padding.distance = 45.0;
+    padding.common.opacity = 0.0;
+    round_trip.layers[1].effects.items.push(Effect::DropShadow(padding));
+    let tail = Rect::new(340, 100, 357, 101);
+    let short = diff_rect_full(&mut g, &round_trip, tail, "short shadow before switching").unwrap();
+    assert!(short.whole[0][0] < 0.01 && short.whole[16][0] < 0.01);
+
+    let Effect::DropShadow(shadow) = &mut round_trip.layers[1].effects.items[0] else { unreachable!() };
+    shadow.distance = 600.0;
+    let distant = diff_rect_full(&mut g, &round_trip, tail, "ordinary map slot suspended").unwrap();
+    assert!(distant.whole.iter().all(|p| p[0] > 0.99));
+    round_trip.layers[1].surface_mut().unwrap().fill_rect(Rect::new(292, 90, 308, 110), &[0.0; 4]);
+    let edited = diff_rect_full(&mut g, &round_trip, tail, "shape edited while ordinary map is suspended").unwrap();
+    assert!(edited.whole_stats.fx_shapes > 0 && edited.paged_stats.fx_shapes > 0);
+
+    let Effect::DropShadow(shadow) = &mut round_trip.layers[1].effects.items[0] else { unreachable!() };
+    shadow.distance = 40.0;
+    let short = diff_rect_full(&mut g, &round_trip, tail, "restored short shadow uses the edited shape").unwrap();
+    assert!(short.whole[0][0] > 0.99 && short.whole[16][0] < 0.01, "the hole clears only the affected shadow pixels");
+
+    for id in [d.id, round_trip.id] {
+        g.comp.forget_doc(id);
+        g.paged.forget_doc(id);
+    }
     // A 300px-wide shadow from outside the canvas straddles two 256px effect-map pages.
     let max = make(380, Rect::new(-29_960, 50, -29_660, 150), 30_000.0);
     let dest = Rect::new(248, 92, 264, 108);
@@ -4387,8 +4407,24 @@ fn distant_drop_shadow_matches_cpu_and_draws_in_a_separate_gpu_page() {
     assert!(shadow.whole.iter().all(|p| p[0] < 0.01 && p[3] > 0.99));
     assert!(shadow.whole_stats.fx_pixels > 0 && shadow.paged_stats.fx_pixels > 0);
     assert!(g.comp.fx_cache_bytes() < 1 << 20 && g.paged.fx_cache_bytes() < 1 << 20, "translation must not pad the GPU maps");
+    g.comp.forget_doc(max.id);
+    g.paged.forget_doc(max.id);
+
+    // The shifted source bounds cover about 1.7M pixels but only one corner enters this canvas.
+    // Its tiny visible fragment must not allocate the rest of the below-device-limit footprint.
+    let mut corner = make(64, Rect::new(-594, 6, -590, 10), 600.0);
+    corner.layers[1].surface_mut().unwrap().fill_rect(Rect::new(-1_900, -1_300, -1_899, -1_299), &[1.0, 0.0, 0.0, 1.0]);
+    let shadow = diff_rect_full(&mut g, &corner, Rect::new(7, 7, 8, 8), "only the distant shadow's corner enters the canvas").unwrap();
+    assert!(shadow.whole[0][0] < 0.01 && shadow.whole[0][3] > 0.99);
+    assert!(g.comp.fx_cache_bytes() < 64 * 1024 && g.paged.fx_cache_bytes() < 64 * 1024, "off-canvas source must not pad the GPU maps");
 }
 
+// ---------------------------------------------------------------------------------------------
+// #14881: the Drop Shadow's Anti-aliased checkbox has to reach the GPU map program too.
+
+/// The #14881 test document: the #14934 canvas and orange rectangle under a black Multiply Drop
+/// Shadow (Global Light 120 / 30, Noise 0, Contour Gaussian) with Size, Spread, Distance and
+/// Anti-aliased as given.
 fn drop_shadow_doc(size: f32, spread: f32, distance: f32, anti_aliased: bool) -> Document {
     let mut d = inner_shadow_doc(size, spread, distance, anti_aliased);
     if let Some(px) = d.layers.get_mut(1) {

@@ -22,7 +22,12 @@ pub fn layer_bounds(layer: &Layer, canvas: Rect) -> Rect {
 /// it instead of being rebuilt every frame (#761). The maps are exact either way.
 pub fn effect_region(layer: &Layer, canvas: Rect) -> Rect {
     let m = photocraft_compose::effects::local_margin(layer);
-    let (whole, window) = (photocraft_compose::effect_source_bounds(layer, canvas).inflate(m), canvas.inflate(m));
+    whole_or_window(photocraft_compose::effect_source_bounds(layer, canvas).inflate(m), canvas.inflate(m))
+}
+
+/// Keep cheaply reusable map dimensions for small overhangs. Large ones only need the canvas
+/// and the effect's filter halo, including for a shadow whose shape lies outside the canvas.
+pub(crate) fn whole_or_window(whole: Rect, window: Rect) -> Rect {
     let area = |r: Rect| u64::from(r.width()) * u64::from(r.height());
     if area(whole) <= area(window).saturating_add(area(window) / 4) { whole } else { whole.intersect(&window) }
 }
