@@ -42,10 +42,8 @@ fn stack_image_classified(
         photocraft_algo::stack::Depth::Float => b"float:",
     };
     let path: &[u8] = if svg { b"svg" } else { b"import" };
-    key.0 = *blake3::hash(
-        &[&key.0[..], b"stack-source-v5:", depth_tag, blake3::hash(file_name.as_bytes()).as_bytes(), mode.id().as_bytes(), path].concat(),
-    )
-    .as_bytes();
+    key.0 = *blake3::hash(&[&key.0[..], b"stack-source-v5:", depth_tag, blake3::hash(file_name.as_bytes()).as_bytes(), mode.id().as_bytes(), path].concat())
+        .as_bytes();
     if let Some(img) = cache_get(&key) {
         return Ok(img);
     }
