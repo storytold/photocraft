@@ -74,9 +74,9 @@ fn a_drag_on_the_shape_above_the_frame_moves_the_shape() {
 #[test]
 fn elsewhere_in_the_frame_the_drag_moves_the_frame() {
     let (mut app, frame, shape) = app();
-    // Inside the frame, below the shape's bottom edge.
+    // Inside the frame, left of the shape.
     // Far enough that the release is a drag, not a click.
-    drag(&mut app, [470.0, 180.0], [510.0, 200.0]);
+    drag(&mut app, [440.0, 130.0], [480.0, 150.0]);
     assert_eq!(frame_box(&app, frame), [470, 120, 560, 220]);
     assert_eq!(shape_box(&app, shape), [450.0, 50.0, 550.0, 150.0], "the shape stayed");
     assert_eq!(entries(&app).last().map(String::as_str), Some("Move"));

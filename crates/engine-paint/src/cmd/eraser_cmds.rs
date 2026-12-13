@@ -278,7 +278,8 @@ pub fn background_eraser_target_refusal(s: &Session, p: &Value) -> Option<&'stat
     match (&layer.content, target) {
         (LayerContent::Raster(_), Target::Mask) => {
             if layer.mask.is_none() {
-                Some(MISSING_LAYER_MASK)
+                // A 32-bit document is refused for its depth first, as the live stroke does (#11912).
+                measured_depth.then_some(MISSING_LAYER_MASK)
             } else {
                 (measured_depth && matches!(st.doc.mode, ColorMode::Rgb | ColorMode::Lab | ColorMode::Grayscale)).then_some(CHANNEL_TARGET_REFUSED)
             }
