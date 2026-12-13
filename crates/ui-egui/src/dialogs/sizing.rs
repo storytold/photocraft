@@ -144,7 +144,7 @@ pub(crate) fn open(app: &mut PhotocraftApp, command: &str) -> Option<DialogId> {
     open_with(app, command, &Value::Null)
 }
 
-/// [`open`] with the `width`, `height`, `resolution` and `resample` of a recorded step applied, in pixels.
+/// [`open`] with the size in pixels and any recorded Image Size options.
 pub(crate) fn open_with(app: &mut PhotocraftApp, command: &str, params: &Value) -> Option<DialogId> {
     let prefs = app.session.prefs();
     let ur = &prefs.units_and_rulers;
@@ -157,8 +157,7 @@ pub(crate) fn open_with(app: &mut PhotocraftApp, command: &str, params: &Value) 
     let d = &app.session.active()?.doc;
     let size = PixelSize::new(d.size.width, d.size.height);
     let dpi = f64::from(d.resolution_dpi);
-    let bytes_per_pixel = d.layers.first().and_then(|l| l.surface()).map_or(4, |s| s.format().bytes_per_pixel()) as f64;
-    let image_bytes_per_pixel = flat_bytes_per_pixel(d);
+    let bytes_per_pixel = flat_bytes_per_pixel(d);
     let id = if command == IMAGE_COMMAND {
         // Indexed Color resamples with Nearest Neighbor only, as the command does (#6019).
         let indexed = d.mode == photocraft_color::ColorMode::Indexed;
@@ -169,7 +168,7 @@ pub(crate) fn open_with(app: &mut PhotocraftApp, command: &str, params: &Value) 
         let methods = if indexed { vec![Resample::Automatic, Resample::NearestNeighbor] } else { Vec::new() };
         let values = ImageSizeValues::new(size).pixels_per_inch(dpi).points_per_inch(points).unit(unit).method(method).column_size(columns);
         app.framework.dialogs.open(HostedImageSize::new(values, move |values: Bind<'_, ImageSizeValues>| {
-            ImageSize::new(values).methods(methods.clone()).bytes_per_pixel(image_bytes_per_pixel)
+            ImageSize::new(values).methods(methods.clone()).bytes_per_pixel(bytes_per_pixel)
         }))
     } else {
         let values =
@@ -186,7 +185,7 @@ pub(crate) fn open_with(app: &mut PhotocraftApp, command: &str, params: &Value) 
 fn seed(app: &mut PhotocraftApp, id: DialogId, image: bool, params: &Value) {
     let ctx = app.ctx().clone();
     // Resample first: it decides which fields take input.
-    let keys: &[&str] = if image { &["resample", "resolution", "width", "height"] } else { &["width", "height"] };
+    let keys: &[&str] = if image { &["resample", "resolution", "width", "height", "scaleStyles"] } else { &["width", "height"] };
     for key in keys {
         let Some(value) = params.get(*key) else { continue };
         let value = match (*key, value.as_str()) {
@@ -247,6 +246,7 @@ fn image_params(app: &PhotocraftApp, r: &ImageSizeResult) -> Value {
         "height": r.size.height,
         "resolution": resolution,
         "resample": r.resample.map_or("none", resample_key),
+        "scaleStyles": r.scale_styles,
     })
 }
 
@@ -305,4 +305,12 @@ fn finish(app: &mut PhotocraftApp, id: DialogId, command: &str, params: Option<V
 }
 
 #[cfg(test)]
+mod canvas_extension_greyed_tests;
+#[cfg(test)]
+mod canvas_size_readout_tests;
+#[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "image_size_scale_styles_tests.rs"]
+mod image_size_scale_styles_tests;

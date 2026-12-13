@@ -4,7 +4,7 @@ use super::kit::{Kit, tex_entry, uniform_entry};
 use super::paging::{cell_rect, field_reaches, first_error, grid_rects};
 use super::pipelines::{NO_EFFECT_MAPS, Pipelines};
 use super::textures::{FxEntry, Resident, Tex, TexKind};
-use super::{Compositor, DeviceHealth, DocId, Document, Fault, HashMap, LayerContent, Plan, Rect, Role, TILE_SIZE, Unsupported, fx, plan, prefix, timing};
+use super::{Compositor, DeviceHealth, DocId, Document, Fault, HashMap, Plan, Rect, TILE_SIZE, Unsupported, fx, plan, prefix, suffix, timing};
 
 /// Classification of a synchronous compositor pipeline build failure.
 ///
@@ -146,9 +146,10 @@ impl Compositor {
             residents: HashMap::new(),
             fx: HashMap::new(),
             prefix: prefix::Prefix::default(),
+            suffix: suffix::Suffix::default(),
             temps: Vec::new(),
             patterns: HashMap::new(),
-            pattern_mode: photocraft_color::ColorMode::Rgb,
+            pattern_space: photocraft_compose::pattern::PatternSpace::Mode(photocraft_color::ColorMode::Rgb),
             pattern_doc: DocId(0),
             pattern_budget: PATTERN_BUDGET,
             max_dim: 0,
@@ -199,6 +200,7 @@ impl Compositor {
         self.fx.clear();
         self.temps.clear();
         self.prefix.clear();
+        self.suffix.clear();
     }
 
     /// The page side layer surfaces are stored in.
@@ -239,6 +241,7 @@ impl Compositor {
         self.lent = 0;
         self.exact_resident = false;
         self.lend();
+        self.fit_composite_caches();
     }
 
     /// Record that a render needs `needed` bytes of layer pages and return the resident budget
@@ -275,7 +278,7 @@ impl Compositor {
 
     /// Bytes held by reusable lower-stack chunks, within the overall cache allowance.
     pub fn composite_cache_bytes(&self) -> u64 {
-        self.prefix.bytes()
+        self.prefix.bytes().saturating_add(self.suffix.bytes())
     }
 
     /// Cap lower-stack reuse (default at most 512 MiB); zero disables it. The released allowance
@@ -284,25 +287,39 @@ impl Compositor {
         let caches = self.fx_budget.saturating_add(self.prefix.budget());
         self.prefix.set_budget(bytes.min(caches));
         self.fx_budget = caches.saturating_sub(self.prefix.budget());
+        self.fit_composite_caches();
     }
 
-    /// Bytes of the layer pages a render of `region` needs resident (each layer and mask
-    /// surface's tiles within the region's page cells, in their texture format).
+    /// The stack-above cache shares the lower-stack allowance: when a smaller allowance no longer
+    /// holds both, drop it, as the lower-stack cache drops itself (`Prefix::set_budget`).
+    fn fit_composite_caches(&mut self) {
+        if self.prefix.bytes().saturating_add(self.suffix.bytes()) > self.prefix.budget() {
+            self.suffix.clear();
+        }
+    }
+
+    /// Bytes of the layer pages a render of `region` needs resident (the tiles, within each of
+    /// the region's page cells, of the layer and mask surfaces that draw in that cell's part of
+    /// the region, in their texture format).
     pub fn working_set(&self, doc: &Document, region: Rect) -> u64 {
         let Ok(plan) = plan(doc) else { return 0 };
         let grid = tile_grid(doc.bounds());
-        let cells = grid_rects(region.intersect(&doc.bounds()), self.page)
-            .into_iter()
-            .map(|r| cell_rect((r.x0.div_euclid(self.page as i32), r.y0.div_euclid(self.page as i32)), self.page))
-            .fold(Rect::EMPTY, |a, c| if a.is_empty() { c } else { a.union(&c) });
+        let runs = super::batch::batch_runs(&plan);
         let mut seen = std::collections::HashSet::new();
         let mut total = 0u64;
-        for p in &plan.passes {
-            let sources = [p.tex.as_ref().map(|t| (t.layer, t.role, t.surface.get())), p.mask.as_ref().map(|m| (m.layer, Role::Mask, m.surface.get()))];
-            for (layer, role, s) in sources.into_iter().flatten() {
-                if seen.insert((layer, role)) {
-                    let a = s.tile_bounds().intersect(&grid).intersect(&cells);
-                    total += a.width() as u64 * a.height() as u64 * TexKind::for_surface(role, s.format()).bytes_per_pixel() as u64;
+        // Cell by cell, as a render binds them: only the passes that draw in the cell's part of
+        // the region (`cells::live_passes`) bring their pages in.
+        for part in grid_rects(region.intersect(&doc.bounds()), self.page) {
+            let cell = (part.x0.div_euclid(self.page as i32), part.y0.div_euclid(self.page as i32));
+            let cr = cell_rect(cell, self.page);
+            let live = super::cells::live_passes(&plan, &runs, &grid_rects(part, self.chunk));
+            for (p, _) in plan.passes.iter().zip(&live).filter(|(_, l)| **l) {
+                let sources = [p.tex.as_ref().map(|t| (t.layer, t.role, t.surface.get())), p.mask.as_ref().map(|m| (m.layer, m.role, m.surface.get()))];
+                for (layer, role, s) in sources.into_iter().flatten() {
+                    if seen.insert((layer, role, cell)) {
+                        let a = s.tile_bounds().intersect(&grid).intersect(&cr);
+                        total += a.width() as u64 * a.height() as u64 * TexKind::for_surface(role, s.format()).bytes_per_pixel() as u64;
+                    }
                 }
             }
         }
@@ -346,7 +363,23 @@ impl Compositor {
     /// larger than the limit are built per page cell.
     pub fn supports(&self, doc: &Document) -> Result<(), Unsupported> {
         let p = plan(doc)?;
+        self.check_accumulation(&p)?;
         self.check_fx(doc, &p)
+    }
+
+    /// Half-float accumulation keeps Color Burn, Color Dodge, Vivid Light and Hard Mix with
+    /// Transparency Shapes Layer off on the CPU: below full Fill their formulas divide by a quantity
+    /// the content's alpha is part of (`plan::fill_divides`), so the precision the slots lose shows.
+    /// A layer with effects takes its alpha through the effect passes instead, which this does not
+    /// refuse.
+    pub(crate) fn check_accumulation(&self, p: &Plan<'_>) -> Result<(), Unsupported> {
+        let divides = |pass: &plan::Pass<'_>| pass.flags & plan::F_SHAPELESS != 0 && plan::fill_divides(pass.mode);
+        if self.acc_format == wgpu::TextureFormat::Rgba16Float && p.passes.iter().any(divides) {
+            return Err(Unsupported(
+                "Transparency Shapes Layer off with Color Burn, Color Dodge, Vivid Light or Hard Mix on half-float accumulation (composited on the CPU)".into(),
+            ));
+        }
+        Ok(())
     }
 
     /// Whether the maps of an effect region are built per page cell (it exceeds the limit).
@@ -356,14 +389,14 @@ impl Compositor {
 
     /// How far beyond a page cell the effect maps of `f` must be computed to be exact in it.
     pub(crate) fn fx_apron(doc: &Document, f: &plan::FxLayer<'_>) -> i32 {
-        let vector_shape = matches!(f.layer.content, LayerContent::Shape(_)) && photocraft_compose::effect_outline(f.layer).is_none();
+        let stroke_shape = fx::StrokeShape::of(f.layer.as_ref());
         let progs: Vec<fx::MapProgram> = f
             .layer
             .effects
             .items
             .iter()
             .filter(|e| e.enabled())
-            .map(|e| fx::program_with(e, &doc.global_light, vector_shape, &doc.patterns, (0.0, 0.0)))
+            .map(|e| fx::program_with(e, &doc.global_light, stroke_shape, &doc.patterns, (0.0, 0.0)))
             .collect();
         let want = field_reaches(&progs);
         // Distance fields are exact one pixel inside the window they are computed from.
@@ -394,7 +427,7 @@ impl Compositor {
                 if noisy {
                     return Err(Unsupported(format!("effect noise on `{}` uses the CPU path", f.layer.name)));
                 }
-                for s in fx::program_with(e, &doc.global_light, false, &doc.patterns, (0.0, 0.0)).stages {
+                for s in fx::program_with(e, &doc.global_light, fx::StrokeShape::Other, &doc.patterns, (0.0, 0.0)).stages {
                     if s.lut.as_ref().is_some_and(|l| l.len() > 4096) {
                         return Err(Unsupported(format!("effect blur on `{}` too wide for the GPU path", f.layer.name)));
                     }
@@ -430,6 +463,7 @@ impl Compositor {
         self.fx.retain(|_, e| e.doc != doc);
         self.patterns.retain(|_, p| p.doc != doc);
         self.prefix.forget(doc);
+        self.suffix.forget(doc);
     }
 
     /// [`Self::forget_doc`] for every document `keep` rejects: what the compositor holds for
@@ -442,6 +476,7 @@ impl Compositor {
             .chain(self.fx.values().map(|e| e.doc))
             .chain(self.patterns.values().map(|p| p.doc))
             .chain(self.prefix.doc())
+            .chain(self.suffix.doc())
             .filter(|d| !keep(*d))
             .collect();
         gone.sort_by_key(|d| d.0);
@@ -461,6 +496,7 @@ impl Compositor {
             .chain(self.fx.values().map(|e| e.doc))
             .chain(self.patterns.values().map(|p| p.doc))
             .chain(self.prefix.doc())
+            .chain(self.suffix.doc())
             .collect();
         docs.sort_by_key(|d| d.0);
         docs.dedup();
