@@ -776,7 +776,8 @@ fn export_document(doc: &Document, f: &Map<String, Value>, max_side: Option<u32>
         (w, h) = scaled_size(full.0, full.1, factor);
         canvas = Some(scaled_size(size.0, size.1, factor));
     }
-    if s_fmt(f) == "ico" && (w > 256.0 || h > 256.0) && max_side.is_none() {
+    let final_size = canvas.unwrap_or((w, h));
+    if s_fmt(f) == "ico" && (final_size.0 > 256.0 || final_size.1 > 256.0) && max_side.is_none() {
         return Err("ICO export is limited to 256 × 256 pixels; reduce the export scale".into());
     }
     if (w - doc.size.width as f64).abs() >= 1.0 || (h - doc.size.height as f64).abs() >= 1.0 {

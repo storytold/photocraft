@@ -4,7 +4,8 @@
 //! The opt-in controls implement those requirements with existing PhotoCraft operations. Their grouping and
 //! presentation are original; no external interface, artwork, encoding measurements or assets are used.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use craft::behavior::PixelSize;
 use craft::ui::buttons::{Button, Link};
@@ -83,6 +84,8 @@ pub(super) struct HostedLegacyExportAs {
     path: Option<PathBuf>,
     path_answered: bool,
     saving: bool,
+    instance: Arc<()>,
+    pick_identity: Option<Arc<()>>,
 }
 
 impl HostedLegacyExportAs {
@@ -109,6 +112,8 @@ impl HostedLegacyExportAs {
             path: None,
             path_answered: false,
             saving: false,
+            instance: Arc::new(()),
+            pick_identity: None,
         }
     }
 
@@ -139,11 +144,32 @@ impl HostedLegacyExportAs {
         let bounded: String = self.file_name.chars().take(80).collect();
         let stem = if bounded.chars().all(|c| c.is_whitespace() || c == '.') { tl!("Untitled").to_string() } else { layer_file_stem(&bounded) };
         self.pick = Some(PathRequest::save("path", format!("{stem}.{extension}"), filters));
+        self.pick_identity = Some(Arc::new(()));
         self.saving = true;
+    }
+
+    fn answer_path(&mut self, instance: &Arc<()>, request: &Arc<()>, format: &str, path: PathBuf) -> Result<bool, String> {
+        if !Arc::ptr_eq(&self.instance, instance) || !self.pick_identity.as_ref().is_some_and(|pending| Arc::ptr_eq(pending, request)) {
+            return Ok(false);
+        }
+        if self.values.options.format != format {
+            self.cancel_requests();
+            return Err(tl!("The export format changed. Choose Export again to select a destination.").to_string());
+        }
+        if let Err(error) = validate_path(format, &path) {
+            self.cancel_requests();
+            return Err(error);
+        }
+        self.path = Some(path);
+        self.path_answered = true;
+        self.saving = false;
+        self.pick_identity = None;
+        Ok(true)
     }
 
     fn cancel_requests(&mut self) {
         self.saving = false;
+        self.pick_identity = None;
         self.pick = None;
         self.path = None;
         self.path_answered = false;
@@ -195,7 +221,9 @@ impl StackDialog for HostedLegacyExportAs {
         }
         match field {
             "path" => {
-                self.path = Some(PathBuf::from(value.as_str().filter(|p| !p.is_empty()).ok_or_else(rejected)?));
+                let path = PathBuf::from(value.as_str().filter(|p| !p.is_empty()).ok_or_else(rejected)?);
+                validate_path(&self.values.options.format, &path)?;
+                self.path = Some(path);
                 return Ok(());
             }
             "canvasWidth" | "canvasHeight" => {
@@ -218,6 +246,8 @@ impl StackDialog for HostedLegacyExportAs {
                 let format = value.as_str().filter(|s| FORMATS.iter().any(|(key, _)| key == s)).ok_or_else(rejected)?;
                 if self.values.options.format != format {
                     self.values.options.format = format.to_owned();
+                    self.path = None;
+                    self.path_answered = false;
                     if format == "jpg" {
                         self.values.options.quality = self.defaults.jpeg_quality;
                     }
@@ -283,6 +313,12 @@ impl StackDialog for HostedLegacyExportAs {
         }
         shown.closed.map(|_| DialogResult::Cancel)
     }
+}
+
+fn validate_path(format: &str, path: &Path) -> Result<(), String> {
+    let actual = path.extension().and_then(|ext| ext.to_str()).and_then(photocraft_formats::from_extension);
+    let expected = photocraft_formats::from_extension(format);
+    if expected.is_some() && actual == expected { Ok(()) } else { Err(tl!("The file extension must match the selected export format.").to_string()) }
 }
 
 fn number(ui: &mut egui::Ui, label: String, value: f64, range: std::ops::RangeInclusive<f64>) -> Option<f64> {
@@ -352,7 +388,7 @@ fn image_controls(ui: &mut egui::Ui, values: &mut Values, source: PixelSize) {
         let size = values.options.output_size(source);
         if let Some(w) = number(ui, tl!("Width").to_string(), f64::from(size.width), 1.0..=MAX_PX) {
             let h = if values.options.lock_aspect {
-                (f64::from(size.height) * w / f64::from(size.width.max(1))).round().clamp(1.0, MAX_PX) as u32
+                (f64::from(source.height) * w / f64::from(source.width.max(1))).round().clamp(1.0, MAX_PX) as u32
             } else {
                 size.height
             };
@@ -361,7 +397,7 @@ fn image_controls(ui: &mut egui::Ui, values: &mut Values, source: PixelSize) {
         let size = values.options.output_size(source);
         if let Some(h) = number(ui, tl!("Height").to_string(), f64::from(size.height), 1.0..=MAX_PX) {
             let w = if values.options.lock_aspect {
-                (f64::from(size.width) * h / f64::from(size.height.max(1))).round().clamp(1.0, MAX_PX) as u32
+                (f64::from(source.width) * h / f64::from(source.height.max(1))).round().clamp(1.0, MAX_PX) as u32
             } else {
                 size.width
             };
@@ -489,23 +525,34 @@ pub(super) fn drive(app: &mut PhotocraftApp, ctx: &egui::Context, open: &mut Exp
             }
             return false;
         }
+        // Keep an outstanding picker continuation until its service answers. The exact opening
+        // and request guards drain a late answer as Cancelled without touching a newer dialog.
         Some(_) => return false,
         None => {}
     }
     let Some(dialog) = app.framework.dialogs.get_mut::<HostedLegacyExportAs>() else { return false };
     let wanted = dialog.wanted_preview();
     let pick = dialog.pick.take();
+    let instance = dialog.instance.clone();
+    let pick_identity = dialog.pick_identity.clone();
+    let format = dialog.values.options.format.clone();
     if let Some(request) = pick {
+        let Some(pick_identity) = pick_identity else { return true };
         let suggested = request.file_name.unwrap_or_default();
-        let answer = |app: &mut PhotocraftApp, path: String| -> Result<Value, String> {
-            if let Some(open) = app.export_open.as_mut() {
+        let answer = move |app: &mut PhotocraftApp, path: String| -> Result<Value, String> {
+            let Some(dialog) = app.framework.dialogs.get_mut::<HostedLegacyExportAs>() else { return Err(crate::file_dialog::CANCELLED.into()) };
+            let answered = dialog.answer_path(&instance, &pick_identity, &format, PathBuf::from(path));
+            // A stale answer must not change a newer opening's picker state.
+            if !matches!(answered, Ok(false))
+                && let Some(open) = app.export_open.as_mut()
+            {
                 open.picking = false;
             }
-            if let Some(dialog) = app.framework.dialogs.get_mut::<HostedLegacyExportAs>() {
-                dialog.path = Some(PathBuf::from(path));
-                dialog.path_answered = true;
+            match answered {
+                Ok(true) => Ok(json!({})),
+                Ok(false) => Err(crate::file_dialog::CANCELLED.into()),
+                Err(error) => Err(error),
             }
-            Ok(json!({}))
         };
         match app.pick_export(&suggested, answer) {
             Ok(_) => open.picking = true,
@@ -535,4 +582,73 @@ pub(super) fn drive(app: &mut PhotocraftApp, ctx: &egui::Context, open: &mut Exp
     }
     answer_preview(app, ctx, open);
     true
+}
+
+#[cfg(test)]
+mod picker_tests {
+    use super::*;
+
+    fn dialog() -> HostedLegacyExportAs {
+        HostedLegacyExportAs::new(
+            &egui::Context::default(),
+            "fixture".into(),
+            PixelSize::new(32, 20),
+            ExportOptions::default(),
+            ExportFormatDefaults::default(),
+        )
+    }
+
+    #[test]
+    fn picked_extensions_follow_the_canonical_encoder_aliases() {
+        for (format, paths) in [("jpg", &["image.jpg", "image.JPEG"][..]), ("tif", &["image.TIFF", "image.tif"][..]), ("png", &["image.PNG"][..])] {
+            for path in paths {
+                assert!(validate_path(format, Path::new(path)).is_ok(), "{format}: {path}");
+            }
+        }
+        for path in ["image.jpg", "image", "image.png.jpg"] {
+            assert!(validate_path("png", Path::new(path)).is_err(), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_late_answer_cannot_complete_a_different_opening_or_a_new_request() {
+        let mut a = dialog();
+        a.request_save();
+        let old_instance = a.instance.clone();
+        let old_pick = a.pick_identity.clone().unwrap();
+        let format = a.values.options.format.clone();
+        let mut b = dialog();
+        b.request_save();
+        let new_pick = b.pick_identity.clone().unwrap();
+        assert!(!b.answer_path(&old_instance, &old_pick, &format, "old.png".into()).unwrap());
+        assert!(b.saving && b.path.is_none() && !b.path_answered);
+        assert!(Arc::ptr_eq(b.pick_identity.as_ref().unwrap(), &new_pick));
+        a.cancel_requests();
+        a.request_save();
+        assert!(!a.answer_path(&old_instance, &old_pick, &format, "old.png".into()).unwrap());
+        assert!(a.saving && a.path.is_none() && !a.path_answered);
+    }
+
+    #[test]
+    fn mismatched_extension_and_changed_format_refuse_without_a_ready_export() {
+        let mut a = dialog();
+        a.values.options.format = "png".into();
+        for changed in [false, true] {
+            a.values.options.format = "png".into();
+            a.request_save();
+            let instance = a.instance.clone();
+            let pick = a.pick_identity.clone().unwrap();
+            if changed {
+                a.values.options.format = "jpg".into();
+            }
+            let path = if changed { "old.png" } else { "wrong.jpg" };
+            assert!(a.answer_path(&instance, &pick, "png", path.into()).is_err());
+            assert!(!a.saving && a.path.is_none() && !a.path_answered && a.pick_identity.is_none());
+        }
+        a.values.options.format = "jpg".into();
+        a.request_save();
+        assert!(a.answer_path(&a.instance.clone(), &a.pick_identity.clone().unwrap(), "jpg", "ok.JPEG".into()).unwrap());
+        assert_eq!(a.path.as_deref(), Some(Path::new("ok.JPEG")));
+        assert!(a.path_answered);
+    }
 }

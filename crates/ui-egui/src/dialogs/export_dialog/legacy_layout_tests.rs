@@ -30,9 +30,13 @@ fn harness(doc: Document, enabled: bool) -> (H, Writes) {
 }
 
 fn harness_rendered(doc: Document, enabled: bool, gpu: bool) -> (H, Writes) {
+    let files = Arc::new(craft::host::ScriptedFiles::answering([craft::host::Picked::Paths(vec!["compact.png".into()])]));
+    harness_with_files(doc, enabled, gpu, files)
+}
+
+fn harness_with_files(doc: Document, enabled: bool, gpu: bool, files: Arc<craft::host::ScriptedFiles>) -> (H, Writes) {
     let writes = Writes::default();
     let captured = writes.clone();
-    let files = Arc::new(craft::host::ScriptedFiles::answering([craft::host::Picked::Paths(vec!["compact.png".into()])]));
     let services = crate::Services {
         files: Some(files),
         export: Some(Box::new(|doc, path, settings| {
@@ -381,4 +385,95 @@ fn compact_replay_keeps_optional_canvas_and_palette_settings_without_destination
     }
     assert_eq!(legacy_canvas(&replay).unwrap(), Some((40.0, 24.0)));
     assert_eq!(options_of(&replay), options, "the common options still round-trip");
+}
+
+#[test]
+fn constrained_repeated_pixel_edits_always_use_the_source_aspect_ratio() {
+    let (mut h, _) = harness(document(), true);
+    invoke(&mut h, COMMAND);
+    number(&mut h, "Width", "1");
+    number(&mut h, "Width", "32");
+    assert_eq!(fields(&h)["size"], json!(DialogSize::pixels(32, 20)));
+    number(&mut h, "Height", "1");
+    number(&mut h, "Height", "20");
+    assert_eq!(fields(&h)["size"], json!(DialogSize::pixels(32, 20)));
+    click(&mut h, Role::CheckBox, "Constrain proportions");
+    number(&mut h, "Width", "16");
+    assert_eq!(fields(&h)["size"], json!(DialogSize::pixels(16, 20)), "unlocked edits keep the other dimension");
+}
+
+#[test]
+fn ico_limits_the_final_canvas_and_encodes_a_valid_cropped_icon() {
+    let mut source = document();
+    source.size = Size::new(512, 512);
+    let before = source.clone();
+    let profile = photocraft_engine::color_cmds::document_profile(&source);
+    let mut fields = json!({"format": "ico", "scale": 100, "canvasWidth": 32, "canvasHeight": 32}).as_object().unwrap().clone();
+    let out = export_for_encoding(&source, &fields, None, &profile).unwrap();
+    assert_eq!(out.size, Size::new(32, 32));
+    let encoded = photocraft_io::export(&out, "cropped.ico", &settings(&fields).io_options()).unwrap();
+    assert_eq!(photocraft_codecs::decode(&encoded.bytes).unwrap().dimensions(), (32, 32));
+    fields.insert("canvasWidth".into(), json!(257));
+    assert!(export_document(&source, &fields, None, &profile).is_err());
+    fields.remove("canvasWidth");
+    fields.remove("canvasHeight");
+    assert!(export_document(&source, &fields, None, &profile).is_err(), "without canvas the image limit remains");
+    assert_eq!(source, before);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn cancelling_a_picker_opening_cannot_export_the_next_compact_dialog() {
+    let files = Arc::new(craft::host::ScriptedFiles::held());
+    let (mut h, writes) = harness_with_files(document(), true, false, files.clone());
+    invoke(&mut h, COMMAND);
+    click(&mut h, Role::Button, "Export");
+    assert!(h.state().file_dialog_open());
+    let id = h.state().framework.dialogs.get::<legacy::HostedLegacyExportAs>().unwrap().id();
+    let ctx = h.ctx.clone();
+    crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
+    assert!(h.state().file_dialog_open(), "retain the owned continuation until the host answers");
+    assert_eq!(files.open(), 1);
+    invoke(&mut h, COMMAND);
+    let before = fields(&h);
+    let folder = h.state().session.prefs().export.last_folder.clone();
+    let old = files.answer(craft::host::Picked::Paths(vec!["old.png".into()])).unwrap();
+    h.state_mut().poll_file_dialog();
+    assert!(!h.state().file_dialog_open(), "the old Pending is consumed through its exact guard");
+    assert!(craft::host::Files::take_answer(files.as_ref(), old).is_none(), "the service ticket was drained");
+    h.run_steps(3);
+    assert!(writes.borrow().is_empty());
+    assert_eq!(fields(&h), before, "the late answer changed no field or destination");
+    assert_eq!(h.state().session.prefs().export.last_folder, folder, "stale picks do not update remembered folders");
+    assert!(!h.state().ui.status_error, "a stale answer is a quiet cancellation");
+    assert!(h.state().framework.dialogs.get::<legacy::HostedLegacyExportAs>().is_some());
+    click(&mut h, Role::Button, "Export");
+    files.answer(craft::host::Picked::Paths(vec!["new.png".into()])).unwrap();
+    h.state_mut().poll_file_dialog();
+    h.run_steps(5);
+    assert_eq!(writes.borrow().len(), 1, "the new opening needs its own Export and path");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_wrong_picker_extension_reports_an_error_without_writing_then_allows_retry() {
+    let files = Arc::new(craft::host::ScriptedFiles::held());
+    let (mut h, writes) = harness_with_files(document(), true, false, files.clone());
+    invoke(&mut h, COMMAND);
+    click(&mut h, Role::CheckBox, "Smaller File");
+    click(&mut h, Role::Button, "Export");
+    files.answer(craft::host::Picked::Paths(vec!["wrong.jpg".into()])).unwrap();
+    h.state_mut().poll_file_dialog();
+    h.run_steps(3);
+    assert!(writes.borrow().is_empty());
+    assert!(h.state().ui.status_error);
+    assert!(h.state().ui.status.contains("extension"));
+    assert!(h.state().framework.dialogs.get::<legacy::HostedLegacyExportAs>().is_some());
+    click(&mut h, Role::Button, "Export");
+    files.answer(craft::host::Picked::Paths(vec!["correct.PNG".into()])).unwrap();
+    h.state_mut().poll_file_dialog();
+    h.run_steps(5);
+    let bytes = writes.borrow();
+    assert_eq!(bytes.len(), 1);
+    assert!(photocraft_codecs::png_palette(&bytes[0]).unwrap().is_some());
 }
