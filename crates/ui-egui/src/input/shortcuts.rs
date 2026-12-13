@@ -338,6 +338,13 @@ pub fn escape_keys(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// Selection Esc stages, and the `+` / `−` path operations.
 /// Runs last, so every state that owns Esc has already had its chance.
 fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    // A different target ends the Convert Point Escape stage even when no key was pressed.
+    if app.ui.tool == Tool::ConvertPoint
+        && let Some(hidden) = app.ui.direct_selection.escape_hidden
+        && app.session.active().and_then(|st| st.doc.paths.get(hidden)).is_none_or(|path| app.ui.selected_path.as_deref() != Some(path.name.as_str()))
+    {
+        app.ui.direct_selection.escape_hidden = None;
+    }
     // A Properties Levels/Curves eyedropper: Esc disarms it.
     if !app.dialog_open() && crate::layer_picker::armed(app).is_some() && crate::window_keys::take_escape(ctx) {
         crate::layer_picker::cancel(app);

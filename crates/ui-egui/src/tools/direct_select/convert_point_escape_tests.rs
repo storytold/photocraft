@@ -59,6 +59,33 @@ fn convert_point_escape_hides_saved_anchors_then_untargets_the_path() {
 }
 
 #[test]
+fn convert_point_escape_restarts_after_switching_saved_paths() {
+    let mut app = app();
+    let path = json!({"subpaths": [{"knots": [[400, 160], [520, 160]]}]});
+    app.run("path.set", json!({"name": "Path 2", "path": path})).unwrap();
+    app.ui.selected_path = Some("Path 1".into());
+    let n = steps(&app);
+
+    escape(&mut app);
+    assert_eq!(shown(&app, PathRef::Saved(0)), Some(AnchorsShown::Hidden));
+
+    app.ui.selected_path = Some("Path 2".into());
+    testing::frame(&mut app);
+    assert_eq!(shown(&app, PathRef::Saved(1)), Some(AnchorsShown::All));
+
+    app.ui.selected_path = Some("Path 1".into());
+    testing::frame(&mut app);
+    assert_eq!(shown(&app, PathRef::Saved(0)), Some(AnchorsShown::All));
+    escape(&mut app);
+    assert_eq!(app.ui.selected_path.as_deref(), Some("Path 1"));
+    assert_eq!(shown(&app, PathRef::Saved(0)), Some(AnchorsShown::Hidden));
+
+    escape(&mut app);
+    assert_eq!(app.ui.selected_path, None);
+    assert_eq!(steps(&app), n);
+}
+
+#[test]
 fn convert_point_escape_keeps_the_work_path_and_the_saved_anchor_hit() {
     let mut app = app();
     let line = json!({"subpaths": [{"knots": [[500, 100], [650, 100]]}]});
