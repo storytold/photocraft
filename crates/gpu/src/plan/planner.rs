@@ -118,6 +118,10 @@ pub const F_LAB: u32 = 65536;
 /// blend modes clip only below 0 (`psblend::HDR`).
 pub const F_HDR: u32 = 262144;
 
+/// 8-bit RGB document: Darker Color and Lighter Color compare whole-level luminosities
+/// (`psblend::EIGHT_BIT`).
+pub const F_EIGHT_BIT: u32 = 33_554_432;
+
 /// `Lerp`: A rounded to `p0.x` steps per unit (adjustment results on integer documents).
 pub const F_QUANT: u32 = 32768;
 
@@ -299,6 +303,9 @@ impl<'a> Planner<'a> {
         }
         if self.cx.depth == photocraft_color::SampleType::F32 {
             pass.flags |= F_HDR;
+        }
+        if self.cx.depth == photocraft_color::SampleType::U8 && self.cx.mode == photocraft_color::ColorMode::Rgb {
+            pass.flags |= F_EIGHT_BIT;
         }
         let (a, b, c, d) = (pass.a, pass.b, pass.c, pass.d);
         self.passes.push(pass);
@@ -1567,7 +1574,23 @@ impl<'a> Planner<'a> {
         let mut l = work.l;
         let vstroke = work.vstroke;
         let clip = work.clip;
-        if let Some(s) = vstroke {
+        if let Some(mut s) = vstroke {
+            // A premerged layer's stroke takes the layer's mode against the backdrop and covers
+            // the interior effects by its coverage (`effects::paint_vector_stroke`): the opaque
+            // stroke blended onto the backdrop, with the stroke's alpha again.
+            if work.premerge {
+                let src = self.retain(s);
+                let opaque = self.fx_init(clip, src, None, INIT_OPAQUE, 1.0);
+                let mut p = Pass::new(Kernel::Blend, 0);
+                p.a = Some(self.retain(work.w));
+                p.b = Some(opaque);
+                p.mode = layer.blend;
+                p.flags = gamma_flag(layer);
+                p.extra[3] = photocraft_compose::text_gamma(layer);
+                p.clip = Some(clip);
+                let blended = self.emit(p);
+                s = self.fx_init(clip, blended, Some(s), INIT_ALPHA, 1.0);
+            }
             let mut p = Pass::new(Kernel::FxInit, 0);
             p.a = Some(l);
             p.b = Some(self.retain(content));

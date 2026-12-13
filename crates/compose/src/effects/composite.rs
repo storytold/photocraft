@@ -126,6 +126,8 @@ pub(crate) fn build_maps_prepared(
     } else {
         (None, None)
     };
+    let gradient_shape =
+        items.iter().any(|e| matches!(e, Effect::Stroke(st) if matches!(st.paint, FxPaint::Gradient(_)))).then(|| super::GradientShape::new(&shape, rect));
     let mut frames: Vec<(u32, Rect)> = Vec::new();
     for e in &items {
         if let Effect::Stroke(st) = e
@@ -133,11 +135,14 @@ pub(crate) fn build_maps_prepared(
         {
             let out_w = stroke_widths(st).1;
             if !frames.iter().any(|f| f.0 == out_w.to_bits()) {
-                frames.push((out_w.to_bits(), stroke_frame(&shape, out_w, rect)));
+                frames.push((out_w.to_bits(), stroke_frame(gradient_shape.as_ref().map_or(Rect::EMPTY, |s| s.bounds), out_w, rect)));
             }
         }
     }
-    FxMaps { rect, arrays: std::sync::Arc::new(FxArrays { shape, per, bevel_paint, din, dout, dout_exact, vdout, vdout_exact, outline, frames }) }
+    FxMaps {
+        rect,
+        arrays: std::sync::Arc::new(FxArrays { shape, per, bevel_paint, din, dout, dout_exact, vdout, vdout_exact, outline, frames, gradient_shape }),
+    }
 }
 
 /// Far outside any shape (distance fill for cropped distance fields).
@@ -313,11 +318,11 @@ pub(crate) fn composite_with_effects_prepared_with<A: BufferAlloc>(
     let strokes: Vec<&photocraft_doc::StrokeFx> = pass.items.iter().filter_map(|e| if let Effect::Stroke(s) = e { Some(s) } else { None }).collect();
     let fields = pass.stroke_fields(!strokes.is_empty());
     if stroke_under_interior(layer) {
-        pass.paint_vector_stroke(&mut lay, &shape);
+        pass.paint_vector_stroke(&mut lay, &shape, premerge.then_some((&work, gamma)));
         pass.paint_interior(&mut lay, &shape);
     } else {
         pass.paint_interior(&mut lay, &shape);
-        pass.paint_vector_stroke(&mut lay, &shape);
+        pass.paint_vector_stroke(&mut lay, &shape, premerge.then_some((&work, gamma)));
     }
     pass.paint_inside_strokes_with(&mut lay, &shape, &strokes, &fields, alloc)?;
     pass.paint_bevel(&mut lay, BevelPaint::Inner, Some(&shape));
@@ -583,14 +588,23 @@ impl<'a> EffectPass<'a> {
 
     /// A stroked shape's vector stroke: Photoshop draws it above the fill's clipped layers and
     /// interior effects, below the stroke effect (psd-tools stroke-composite).
-    fn paint_vector_stroke(&self, lay: &mut Buffer, shape: &Map) {
+    ///
+    /// `premerged` is the backdrop (with the exterior effects) and the text gamma when the layer
+    /// merged into it before its interior effects ([`premerges_layer`]). The stroke is part of the
+    /// layer's own pixels, so it then takes the layer's mode against that backdrop and covers the
+    /// interior effects by its coverage; the final merge is Normal (#21901).
+    fn paint_vector_stroke(&self, lay: &mut Buffer, shape: &Map, premerged: Option<(&Buffer, f32)>) {
         let Some(vs) = self.vstroke else {
             return;
         };
         let opacity = if crate::split_layer_fill(self.layer) { 1.0 } else { self.layer.fill_opacity };
         for (i, ((p, s), a)) in lay.px.iter_mut().zip(&vs.stroke.px).zip(&shape.v).enumerate() {
             if s[3] > 0.0 && inside(*a) {
-                *p = psblend::composite(BlendMode::Normal, *p, [s[0], s[1], s[2], opacity * (self.kmask(i) * s[3] / a).min(1.0)], 1.0);
+                let rgb = match premerged.and_then(|(work, gamma)| work.px.get(i).map(|w| (w, gamma))) {
+                    Some((w, gamma)) => psblend::composite_gamma(self.layer.blend, *w, [s[0], s[1], s[2], 1.0], 1.0, gamma),
+                    None => *s,
+                };
+                *p = psblend::composite(BlendMode::Normal, *p, [rgb[0], rgb[1], rgb[2], opacity * (self.kmask(i) * s[3] / a).min(1.0)], 1.0);
             }
         }
     }
@@ -883,20 +897,12 @@ pub fn stroke_widths(st: &photocraft_doc::StrokeFx) -> (f32, f32) {
 /// spans the gradient over the stroke's extent, not the layer's: a 4 px outside stroke around a
 /// 22 px square runs its 90° gradient over 28 px (psd-tools stroke-effects), a 3 px one around
 /// 36 px of type over 40 px (psd-tools effect-stroke-gradient).
-fn stroke_frame(shape: &Map, out_w: f32, rect: Rect) -> Rect {
-    let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0usize, 0usize);
-    for y in 0..shape.h {
-        for x in 0..shape.w {
-            if shape.v[y * shape.w + x] > INSIDE_EPS {
-                (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1));
-            }
-        }
-    }
-    if x0 == usize::MAX {
+fn stroke_frame(bounds: Rect, out_w: f32, rect: Rect) -> Rect {
+    if bounds.is_empty() {
         return rect;
     }
     let grow = if out_w.is_finite() { (out_w.min(MAX_REACH).ceil() as i32 - 1).max(0) } else { 0 };
-    Rect::new(rect.x0 + x0 as i32, rect.y0 + y0 as i32, rect.x0 + x1 as i32, rect.y0 + y1 as i32).inflate(grow)
+    bounds.inflate(grow)
 }
 
 /// A stroked shape's vector stroke, composited apart from its fill (which the compositor then

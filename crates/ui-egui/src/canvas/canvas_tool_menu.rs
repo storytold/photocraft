@@ -253,8 +253,9 @@ pub const TYPE_EDIT_MENU_OTHER: &[Row] =
 /// The type edit menu's Clear row: deletes the selected characters of the running edit (#19575).
 pub const EDIT_CLEAR: &str = "edit.clear";
 
-/// The right-click menu while a Type Mask tool edits its mask text (#12084): its own rows, which
-/// the reference measurement of the type edit menu (#19575) did not cover.
+/// The right-click menu while a Type Mask tool edits its mask text (#12084): the type edit rows
+/// without the type layer rows a mask has no layer for (Rasterize Type, Create Work Path, Convert
+/// to Shape) and without Horizontal and Vertical, as the reference's menu.
 pub const TYPE_MASK_EDIT_MENU: &[Row] = &[
     Some(("Undo", "edit.undo")),
     None,
@@ -268,13 +269,6 @@ pub const TYPE_MASK_EDIT_MENU: &[Row] = &[
     None,
     Some(("Faux Bold", FAUX_BOLD)),
     Some(("Faux Italic", FAUX_ITALIC)),
-    None,
-    Some(("Rasterize Type", "type.rasterizeTypeLayer")),
-    Some(("Create Work Path", "type.createWorkPath")),
-    Some(("Convert to Shape", "type.convertToShape")),
-    None,
-    Some(("Horizontal", "type.orientation.horizontal")),
-    Some(("Vertical", "type.orientation.vertical")),
     None,
     Some(("None", "type.antiAlias.none")),
     Some(("Sharp", "type.antiAlias.sharp")),
@@ -671,14 +665,16 @@ pub(crate) fn run_canvas_color(app: &mut PhotocraftApp, _ctx: &Context, command:
     true
 }
 
-/// The next pasteboard colour, round and round (`backward`: the previous). Saved like a choice in the pasteboard menu
-/// (`interface.canvasColor`).
+/// The next pasteboard colour, round and round (`backward`: the previous). Saved like a choice in the pasteboard menu,
+/// in the active document's slot (the screen mode's, or Artboards, #16879).
 pub fn cycle_canvas_color(app: &mut PhotocraftApp, backward: bool) -> Result<(), String> {
+    let slot = crate::prefs_ui::active_pasteboard_slot(app);
     let n = CANVAS_COLORS.len();
-    let at = CANVAS_COLORS.iter().position(|c| *c == app.session.prefs().interface.canvas_color).unwrap_or(0);
+    let current = app.session.prefs().interface.pasteboard(slot).0;
+    let at = CANVAS_COLORS.iter().position(|c| *c == current).unwrap_or(0);
     let next = if backward { (at + n - 1) % n } else { (at + 1) % n };
     let name = CANVAS_COLORS.get(next).map_or("default", |c| c.name());
-    app.run("prefs.set", json!({"values": {"interface.canvasColor": name}})).map(|_| ())
+    app.run("prefs.set", json!({"values": {slot.color_key(): name}})).map(|_| ())
 }
 
 /// The Zoom tool's context menu: the fixed zooms of the View menu, then the zoom steps last, in
@@ -1017,16 +1013,24 @@ fn shape_layer_row(command: &str) -> bool {
     )
 }
 
-/// Shape tools whose right-click opens [`SHAPE_MENU`]: the Line (#13249), the Rectangle (#13341)
-/// the Triangle (#13367), and the Star (#16874).
+/// Shape tools whose right-click opens [`SHAPE_MENU`]: the Line (#13249), the Rectangle (#13341),
+/// the Triangle (#13367), the Polygon (#13323) and the Star (#16874). The other shape tools join
+/// here once measured.
 pub fn shape_tool_menu(tool: Tool) -> bool {
-    matches!(tool, Tool::Line | Tool::Rectangle | Tool::Triangle | Tool::Star)
+    matches!(tool, Tool::Line | Tool::Rectangle | Tool::Triangle | Tool::Polygon | Tool::Star)
 }
 
 /// Shape tools whose menu was measured in Path mode too, over a Work Path with a pixel layer
-/// active: the Rectangle (#13341) and the Triangle (#13367).
+/// active: the Rectangle (#13341), the Triangle (#13367) and the Polygon (#13323).
 fn shape_menu_in_path_mode(tool: Tool) -> bool {
-    matches!(tool, Tool::Rectangle | Tool::Triangle)
+    matches!(tool, Tool::Rectangle | Tool::Triangle | Tool::Polygon)
+}
+
+/// The Polygon's Path mode menu (#13323), measured over a Work Path of two polygons: the fill and
+/// stroke rows read Fill Subpath… / Stroke Subpath… and, with Define Custom Shape…, are greyed.
+/// These commands take no subpath yet, so greyed they can't act on the whole path instead.
+fn polygon_path_menu(app: &PhotocraftApp, menu: &CanvasToolMenu) -> bool {
+    menu.tool == Tool::Polygon && menu.has_path && app.ui.tool_options.shape_mode == craft::draw::ui::VectorMode::Path
 }
 
 /// Does a right-click with shape tool `tool` at document point `doc` open its menu? Only where
@@ -1091,6 +1095,13 @@ pub(crate) fn row_label(app: &PhotocraftApp, menu: &CanvasToolMenu, label: &'sta
     }
     if command == PASTEBOARD_TASK_BAR && !app.ui.panels.context_task_bar {
         return "Show Contextual Task Bar";
+    }
+    if polygon_path_menu(app, menu) {
+        match command {
+            "path.fill" => return "Fill Subpath…",
+            "path.stroke" => return "Stroke Subpath…",
+            _ => {}
+        }
     }
     if menu.tool == Tool::PathSelection {
         return path_selection_row_label(app, menu, label, command);
@@ -1524,7 +1535,7 @@ pub(crate) fn mode_checked(app: &PhotocraftApp, menu: &CanvasToolMenu, command: 
     match &menu.kind {
         MenuKind::Crop { .. } => crop_checked(app, command),
         MenuKind::Guide => command == "view.lockGuides" && app.ui.extras.lock_guides,
-        MenuKind::Pasteboard => pasteboard_choice(command) == Some(app.session.prefs().interface.canvas_color),
+        MenuKind::Pasteboard => pasteboard_choice(command) == Some(app.session.prefs().interface.pasteboard(crate::prefs_ui::active_pasteboard_slot(app)).0),
         MenuKind::TypeEdit { .. } if indexed_antialias_row(app, command) => false,
         MenuKind::TypeEdit { .. } | MenuKind::TypeLayer { .. } => type_checked(app, command),
         _ if is_eyedropper(menu) => eyedropper_size(command).is_some_and(|n| app.ui.tool_options.eyedropper.size.pixels() == n),
@@ -1649,7 +1660,7 @@ fn spelling_at(app: &mut PhotocraftApp, doc: [f64; 2]) -> Option<Spelling> {
 /// The spelling rows heading the type edit menu (label, id): the suggestions, or a greyed note
 /// when there are none, then Add to Dictionary. Empty away from a misspelled word.
 pub fn spelling_rows(menu: &CanvasToolMenu) -> Vec<(String, String)> {
-    let MenuKind::TypeEdit { spelling: Some(sp) } = &menu.kind else { return Vec::new() };
+    let MenuKind::TypeEdit { spelling: Some(sp), .. } = &menu.kind else { return Vec::new() };
     let mut rows: Vec<(String, String)> = sp.suggestions.iter().enumerate().map(|(i, s)| (s.clone(), format!("{SPELLING_REPLACE}{i}"))).collect();
     if rows.is_empty() {
         rows.push(("No Spelling Suggestions".into(), SPELLING_NONE.into()));
@@ -1693,7 +1704,10 @@ pub fn engine_call(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) ->
     }
     let typing = matches!(menu.kind, MenuKind::TypeEdit { .. } | MenuKind::TypeLayer { .. });
     match pasteboard_choice(command) {
-        Some(c) if menu.kind == MenuKind::Pasteboard => ("prefs.set".into(), json!({"values": {"interface.canvasColor": c.name()}})),
+        Some(c) if menu.kind == MenuKind::Pasteboard => {
+            let key = crate::prefs_ui::active_pasteboard_slot(app).color_key();
+            ("prefs.set".into(), json!({"values": {key: c.name()}}))
+        }
         _ if menu.kind == MenuKind::Pasteboard => ("prefs.set".into(), json!({})),
         _ if typing && matches!(command, FAUX_BOLD | FAUX_ITALIC) => ("type.setStyle".into(), json!({})),
         _ if is_spelling(menu, command) => spelling_call(menu, command),
@@ -1704,7 +1718,7 @@ pub fn engine_call(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) ->
 /// The `edit.checkSpelling` call a spelling row makes: replace the word with a suggestion, or add
 /// it to the user dictionary.
 fn spelling_call(menu: &CanvasToolMenu, command: &str) -> (String, Value) {
-    let MenuKind::TypeEdit { spelling: Some(sp) } = &menu.kind else { return ("edit.checkSpelling".into(), json!({})) };
+    let MenuKind::TypeEdit { spelling: Some(sp), .. } = &menu.kind else { return ("edit.checkSpelling".into(), json!({})) };
     let replace = command.strip_prefix(SPELLING_REPLACE).and_then(|n| n.parse::<usize>().ok()).and_then(|n| sp.suggestions.get(n));
     match replace {
         Some(to) => {
@@ -1740,7 +1754,8 @@ fn choose_pasteboard(app: &mut PhotocraftApp, menu: &CanvasToolMenu, command: &s
         return crate::menus::invoke(app, &ctx, command, json!({})).map(|_| ());
     }
     if command == PASTEBOARD_PICK {
-        let rgb = prefs::parse_hex(&app.session.prefs().interface.canvas_custom_color).map_or([0.5; 3], |c| c.map(|v| f32::from(v) / 255.0));
+        let custom = app.session.prefs().interface.pasteboard(crate::prefs_ui::active_pasteboard_slot(app)).1;
+        let rgb = prefs::parse_hex(custom).map_or([0.5; 3], |c| c.map(|v| f32::from(v) / 255.0));
         crate::color_picker_ui::open_for_target(app, "pasteboard", "Color Picker (Custom Canvas Color)", rgb)?;
         return Ok(());
     }
@@ -1865,6 +1880,9 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
         if shape_layer_row(command) {
             return crate::menus::is_enabled(app, command);
         }
+        if polygon_path_menu(app, menu) && matches!(command, "edit.defineCustomShape" | "path.fill" | "path.stroke") {
+            return false;
+        }
     }
     let Some(st) = app.session.active() else { return false };
     let layer = st.active_layer.and_then(|id| st.doc.layer(id));
@@ -1912,6 +1930,13 @@ pub fn open_at(app: &mut PhotocraftApp, tool: Tool, mods: Mods, at: Pos2, doc: [
 
 fn open_at_from(app: &mut PhotocraftApp, tool: Tool, mods: Mods, at: Pos2, doc: [f64; 2], point: Option<(PathRef, BezierHit)>, source: ContextSource) -> bool {
     use crate::paint_mouse::ContextPopup;
+    // The Custom Shape tool's right-click opens its Shape picker at the pointer, never a menu (#13463).
+    // Command / Ctrl keep the layer picker, as for every tool. Outside the image it was not measured,
+    // so it keeps the pasteboard colour menu.
+    if tool == Tool::CustomShape && !mods.cmd && at.x.is_finite() && at.y.is_finite() && !pasteboard_at(app, tool, doc) {
+        crate::panels::preset_browser::open_shape_popover(app, [at.x, at.y]);
+        return true;
+    }
     match crate::paint_mouse::context_popup(app, tool, mods, doc, source) {
         Some(ContextPopup::Menu(kind)) => {
             let opened = open(app, tool, kind, at, doc, point);
@@ -1997,15 +2022,16 @@ pub fn open(app: &mut PhotocraftApp, tool: Tool, kind: MenuKind, at: Pos2, doc: 
             menu.kind = MenuKind::Crop { presets };
             menu.target = crop_target(app);
         }
-        MenuKind::Layers { .. } => {
+        MenuKind::Layers { isolate, .. } => {
             let layers = crate::layer_pick_ui::layers_at(app, doc[0], doc[1]);
             if layers.is_empty() {
                 return false;
             }
-            // The Frame tool's picker nests frames' images and ends with Isolate Layers (#13885).
+            // The Frame tool's picker nests frames' images and ends with Isolate Layers (#13885);
+            // Gradient Ctrl(+Shift)+right-click keeps Isolate Layers from `context_popup` (#17509).
             let frame = tool == Tool::Frame;
             let (layers, depth) = if frame { crate::layer_pick_ui::frame_rows(app, layers) } else { (layers, Vec::new()) };
-            menu.kind = MenuKind::Layers { layers, depth, isolate: frame };
+            menu.kind = MenuKind::Layers { layers, depth, isolate: isolate || frame };
         }
         MenuKind::TypeEdit { .. } => {
             if !editing_text(app, tool) {
@@ -2508,6 +2534,7 @@ pub(crate) fn run(
         }
     }
     crate::brush_picker::show_at(ui, app);
+    crate::panels::preset_browser::show_shape_popover(ui, app);
 }
 
 #[cfg(test)]
@@ -2563,6 +2590,12 @@ mod type_off_text_tests;
 mod vertical_mask_idle_menu_tests;
 
 #[cfg(test)]
+mod mask_edit_menu_tests;
+
+#[cfg(test)]
+mod custom_shape_picker_tests;
+
+#[cfg(test)]
 mod add_anchor_menu_tests;
 #[cfg(test)]
 mod delete_anchor_menu_tests;
@@ -2587,6 +2620,9 @@ mod rectangle_menu_tests;
 
 #[cfg(test)]
 mod triangle_menu_tests;
+
+#[cfg(test)]
+mod polygon_menu_tests;
 
 #[cfg(test)]
 mod wand_menu_tests;

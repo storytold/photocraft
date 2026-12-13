@@ -441,6 +441,7 @@ fn selected_layers_changed(st: &photocraft_engine::DocState, t: &FreeTransform, 
 /// rebuilt from the current one. The moving pixels keep the session's. Called before the canvas
 /// reads the preview, so it never caches a revision with the old preview.
 pub fn follow_edits(app: &mut PhotocraftApp) {
+    let authorize = super::preview_authorization(app);
     let (Some(t), Some(pv)) = (&app.ui.transform, app.transform_preview.as_mut()) else { return };
     if !pv.ready() {
         return;
@@ -460,10 +461,36 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
         a.rebuild(&st.doc, *top);
         a.hide_in(&mut pd.layers);
     }
+    // A clipping mask made or released while the box is open changes the group it previews with.
+    let mut bare = None;
+    if let Some(c) = pv.clip.as_mut() {
+        c.follow(&st.doc, LayerId(t.layer));
+        c.hide_in(&mut pd);
+        if c.grouped() && pv.styled.is_none() {
+            pv.styled = Some(craft::imaging::ui::transform_preview::StyledPreview::new(format!("transform-{}-styled", pv.session)));
+            bare = Some(c.frame());
+        }
+    }
+    // A flattened layer's texels (type, shapes, smart objects, groups) hold its opacity and fill,
+    // which the composite now applies: prepare them again without, over the same rectangle.
+    if let Some((b, max_side)) = bare
+        && let Some(moving) = pv.doc.layer(LayerId(t.layer)).filter(|l| !matches!(l.content, LayerContent::Raster(_)))
+    {
+        let mut doc = (*st.doc).clone();
+        if let Some(l) = doc.layer_mut(moving.id) {
+            l.content = moving.content.clone();
+        }
+        // Hidden now, the layer or its groups may be shown again: the visibility hides the preview.
+        super::clip::show_with_ancestors(&mut doc, moving.id);
+        let (image, uv) = super::preview::preview_image(&doc, moving.id, None, b, max_side, true);
+        let pixels = craft::imaging::ui::transform_preview::PreviewPixels::new(image, uv);
+        pv.textures = craft::imaging::ui::transform_preview::PreviewTextures::new(&mut app.texture_serials, format!("transform-{}", pv.session), pixels);
+    }
     // Several layers' opacity, fill, visibility and styles are in their composite: composite them
     // again when an edit changed how they look.
     if let Some(sv) = pv.several.as_mut() {
-        let now = Several::shown(&st.doc, &sv.ids, &sv.lifted);
+        let authorize = pv.source_authorize.or(authorize);
+        let now = photocraft_engine::smart_cmds::with_source_context(st.path.as_deref(), authorize, || Several::shown(&st.doc, &sv.ids, &sv.lifted));
         if now.layers != sv.moving.layers {
             sv.moving = now;
             pv.textures = sv.render(&mut app.texture_serials);
@@ -507,6 +534,9 @@ pub(crate) const SAVE_FOR_WEB: &str = "file.export.saveForWebLegacy";
 /// Layer › Copy CSS: refused under an open box too, as it would copy the bounds from before it.
 const COPY_CSS: &str = photocraft_engine::layer_css_cmds::ID;
 
+/// Layer › Copy SVG: refused under an open box for the same reason (#18300).
+const COPY_SVG: &str = photocraft_engine::layer_svg_cmds::ID;
+
 /// File › Share: refused under an open box too, as it would share the committed pixels without the box.
 /// Both ids: the menu and options-bar one, and the engine command the control channel can call.
 const SHARE_MENU: &str = "file.export.shareJpg";
@@ -548,8 +578,8 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
         // No Toggle Last State or history jump under the box, and one box at a time.
         "edit.toggleLastState" | "history.selectState" | "edit.contentAwareScale" | "edit.puppetWarp" => Some(false),
         // Save for Web exports the committed document and would ignore the pending box (#6737).
-        // Copy CSS, likewise, would copy the layers' bounds from before the box.
-        SAVE_FOR_WEB | COPY_CSS | SHARE_MENU | SHARE => Some(false),
+        // Copy CSS and Copy SVG, likewise, would copy the layers' bounds from before the box.
+        SAVE_FOR_WEB | COPY_CSS | COPY_SVG | SHARE_MENU | SHARE => Some(false),
         // Rotate and Flip turn the box (not while warping, where the mesh is the box).
         _ if preset_for_command(id).is_some() => Some(t.session.warp().is_none()),
         // Editable type can't be distorted (#2630, as #2701 rules for the menus outside a box).
@@ -575,7 +605,16 @@ pub(super) fn moves_type(app: &PhotocraftApp, t: &FreeTransform) -> bool {
 fn box_command(id: &str) -> bool {
     matches!(
         id,
-        "edit.undo" | "edit.redo" | "edit.toggleLastState" | "edit.contentAwareScale" | "edit.puppetWarp" | SAVE_FOR_WEB | COPY_CSS | SHARE_MENU | SHARE
+        "edit.undo"
+            | "edit.redo"
+            | "edit.toggleLastState"
+            | "edit.contentAwareScale"
+            | "edit.puppetWarp"
+            | SAVE_FOR_WEB
+            | COPY_CSS
+            | COPY_SVG
+            | SHARE_MENU
+            | SHARE
     ) || preset_for_command(id).is_some()
 }
 
@@ -593,7 +632,7 @@ pub fn reads_the_pixels(id: &str) -> bool {
 }
 
 /// `None` for other commands or when not transforming.
-pub fn intercept(app: &mut PhotocraftApp, id: &str) -> Option<Result<serde_json::Value, String>> {
+pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &serde_json::Value) -> Option<Result<serde_json::Value, String>> {
     let warping = app.ui.transform.as_ref()?.session.warp().is_some();
     if committing(app).is_some() {
         return box_command(id).then(|| Err(if warping { STILL_WARPING } else { STILL_APPLYING }.into()));
@@ -601,13 +640,22 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str) -> Option<Result<serde_json:
     match id {
         "edit.undo" => Some(Ok(step(app, false))),
         "edit.redo" => Some(Ok(step(app, true))),
-        "edit.toggleLastState" | "history.selectState" | "edit.contentAwareScale" | "edit.puppetWarp" | SAVE_FOR_WEB | COPY_CSS | SHARE_MENU | SHARE => {
-            Some(Err("Commit or cancel the transform first".into()))
-        }
+        "edit.toggleLastState"
+        | "history.selectState"
+        | "edit.contentAwareScale"
+        | "edit.puppetWarp"
+        | SAVE_FOR_WEB
+        | COPY_CSS
+        | COPY_SVG
+        | SHARE_MENU
+        | SHARE => Some(Err("Commit or cancel the transform first".into())),
         _ => {
             let preset = preset_for_command(id)?;
             if warping {
                 return Some(Err("Commit or cancel the transform first".into()));
+            }
+            if let Err(error) = photocraft_engine::check_command_parameter_keys(id, params) {
+                return Some(Err(error.to_string()));
             }
             let now = app.nudge_bundle.now;
             if let Some(t) = app.ui.transform.as_mut() {

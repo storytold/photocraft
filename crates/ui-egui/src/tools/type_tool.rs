@@ -14,10 +14,12 @@ use serde_json::json;
 use crate::PhotocraftApp;
 use crate::state::TextEdit;
 
+pub(crate) mod character_menu_ui;
 mod controls;
 mod defaults;
 mod editing;
 mod fonts;
+mod glyph_alternates;
 mod host;
 mod insertion_style;
 mod layout;
@@ -56,7 +58,7 @@ pub(crate) use options_bar::styles_at;
 pub(crate) use panel::toggle_opentype;
 pub use panel::{character_panel, type_properties};
 #[cfg(test)]
-pub(crate) use pointer::{PathClick, path_target};
+pub(crate) use pointer::{PathClick, PathSource, path_target};
 pub(crate) use pointer::{TypeSnapshot, TypeState, box_shape, create_layer, create_params, drain, tool};
 pub use task_bar::show as show_task_bar;
 pub(crate) use values::doc_unit;
@@ -121,6 +123,8 @@ mod vertical_cursor_tests;
 mod canvas_tests;
 #[cfg(test)]
 mod ctrl_period_cancel_tests;
+#[cfg(test)]
+mod saved_path_tests;
 
 #[cfg(test)]
 mod font_commit_tests;
@@ -155,6 +159,9 @@ mod unchanged_edit_history_tests;
 
 #[cfg(test)]
 mod vertical_mask_alt_drag_tests;
+
+#[cfg(test)]
+mod shift_click_while_editing_tests;
 
 #[cfg(test)]
 mod special_modes_overlay_tests;

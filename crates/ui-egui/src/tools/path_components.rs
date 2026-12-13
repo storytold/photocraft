@@ -16,7 +16,8 @@ use crate::PhotocraftApp;
 use crate::direct_select::{DirectSelection, PathRef, active_paths};
 use crate::state::Tool;
 
-/// The `pen_path_op` value of an operation (`Join` belongs to its component's first subpath).
+/// The Path Operations value of an operation, as the tools store it (`Join` belongs to its
+/// component's first subpath; `pen_path_mode_op` and `shape_path_op` use the same names).
 fn op_value(op: PathOp) -> &'static str {
     match op {
         PathOp::Combine | PathOp::Join => "combine",
@@ -48,6 +49,18 @@ pub(crate) fn untarget_saved_path_off(app: &mut PhotocraftApp, at: [f64; 2], tol
 /// reached. `None` with nothing selected, a selection on a path that is gone or locked, or another
 /// tool (they show no selection, so they act on none).
 pub(crate) fn selected(app: &PhotocraftApp) -> Option<(PathRef, Path, Vec<usize>)> {
+    let (r, path) = selection_target(app)?;
+    let components = path.components();
+    let mut heads: Vec<usize> =
+        app.ui.direct_selection.anchors.iter().filter_map(|[s, _]| components.iter().find(|c| c.contains(s)).map(|c| c.start)).collect();
+    heads.sort_unstable();
+    heads.dedup();
+    (!heads.is_empty()).then_some((r, path, heads))
+}
+
+/// The path the component selection is on, when it may be acted on: the checks `selected` makes
+/// before it works out the components.
+fn selection_target(app: &PhotocraftApp) -> Option<(PathRef, Path)> {
     if !matches!(app.ui.tool, Tool::PathSelection | Tool::DirectSelection) {
         return None;
     }
@@ -56,12 +69,7 @@ pub(crate) fn selected(app: &PhotocraftApp) -> Option<(PathRef, Path, Vec<usize>
         return None;
     }
     let r = sel.target.filter(|r| *r != PathRef::Pen && crate::direct_select::writable(app, r))?;
-    let (_, path) = crate::direct_select::candidates(app).into_iter().find(|(p, _)| *p == r)?;
-    let components = path.components();
-    let mut heads: Vec<usize> = sel.anchors.iter().filter_map(|[s, _]| components.iter().find(|c| c.contains(s)).map(|c| c.start)).collect();
-    heads.sort_unstable();
-    heads.dedup();
-    (!heads.is_empty()).then_some((r, path, heads))
+    crate::direct_select::candidates(app).into_iter().find(|(p, _)| *p == r)
 }
 
 /// Deselects every component (and anchor), leaving the path itself as it is. Shared with Direct
@@ -85,12 +93,12 @@ pub(crate) fn selected_op(app: &PhotocraftApp) -> Option<&'static str> {
 /// component always combines (it is what the others act on), so it keeps its operation.
 pub(crate) fn set_op(app: &mut PhotocraftApp, op: &str) -> Result<(), String> {
     if op == "newLayer" {
-        *crate::vector_ui::path_op_field(app) = op.into();
+        crate::vector_ui::set_path_op(app, op);
         return Ok(());
     }
     let selection = selected(app);
     if !(app.ui.tool == Tool::PathSelection && selection.is_some()) {
-        *crate::vector_ui::path_op_field(app) = op.into();
+        crate::vector_ui::set_path_op(app, op);
     }
     let Some((r, path, heads)) = selection else { return Ok(()) };
     let heads: Vec<usize> = heads.into_iter().filter(|h| *h != 0).collect();
@@ -224,6 +232,11 @@ pub(crate) fn press(app: &mut PhotocraftApp, at: [f64; 2], shift: bool) {
         (false, true) => current,
         (false, false) => vec![hit.start],
     };
+    select(app, r, &path, &heads);
+}
+
+/// Selects the components of `path` (on `r`) that start at `heads`; none deselects.
+fn select(app: &mut PhotocraftApp, r: PathRef, path: &Path, heads: &[usize]) {
     let components = path.components();
     let anchors = components
         .iter()
@@ -238,10 +251,75 @@ pub(crate) fn press(app: &mut PhotocraftApp, at: [f64; 2], shift: bool) {
             target: Some(r),
             anchors,
             owner: crate::direct_select::Owner::current(app),
-            signature: Some(selection_signature(&path)),
+            signature: Some(selection_signature(path)),
             ..Default::default()
         }
     };
+}
+
+/// Does Edit › Copy copy path components (#7321): some are selected, on a path other than a Type
+/// Path (which holds one subpath).
+pub(crate) fn copies(app: &PhotocraftApp) -> bool {
+    // The menus ask every frame: stop at the first selected anchor on a component rather than
+    // working out every selected component as `selected` does.
+    selection_target(app).is_some_and(|(r, path)| {
+        let components = path.components();
+        !matches!(r, PathRef::TypePath(_)) && app.ui.direct_selection.anchors.iter().any(|[s, _]| components.iter().any(|c| c.contains(s)))
+    })
+}
+
+/// Edit › Copy with components selected: copies them (`path.copyComponents`), not the layer.
+pub(crate) fn copy(app: &mut PhotocraftApp) -> Result<serde_json::Value, String> {
+    let (r, _, heads) = selected(app).filter(|(r, ..)| !matches!(r, PathRef::TypePath(_))).ok_or(tl!("no path components are selected"))?;
+    let mut params = r.params(app);
+    params["subpaths"] = json!(heads);
+    // An image copied in another app before now is older than these components: read it first, so
+    // Paste does not take it for a newer copy. A failed read leaves nothing to order against, but
+    // a pixel Copy job still running finishes after these components and would win Paste: wait.
+    if let Some(why) = app.session.clipboard_busy() {
+        return Err(why);
+    }
+    let _ = app.import_os_clipboard();
+    app.run("path.copyComponents", params)
+}
+
+/// Does Edit › Paste add copied path components: they were copied after any pixels, a document is
+/// open and no type is being edited.
+pub(crate) fn pastes(app: &PhotocraftApp) -> bool {
+    app.ui.text_edit.is_none() && app.session.active().is_some() && photocraft_engine::path_edit_cmds::components_copied_last(&app.session)
+}
+
+/// Edit › Paste of copied components: they are added in place to the path Path Selection edits
+/// (the selected saved path, the targeted vector mask or the active shape layer's path, or the
+/// Work Path), else to the Work Path, which they make when there is none, and selected, as in the
+/// reference application. On a shape layer they become more of its components, not a new layer.
+/// A locked or hidden layer path and a Type Path refuse them rather than handing them to the Work
+/// Path.
+pub(crate) fn paste(app: &mut PhotocraftApp) -> Result<serde_json::Value, String> {
+    let r = match target(app) {
+        Some((PathRef::TypePath(_), _)) => return Err(tl!("a Type Path takes no pasted components").into()),
+        Some((r, _)) if r != PathRef::Work => r,
+        _ if app.ui.selected_path.as_deref() != Some("work") && uneditable_layer_path(app) => {
+            return Err(tl!("the active layer's path is locked or hidden").into());
+        }
+        _ => PathRef::Work,
+    };
+    let params = r.params(app);
+    let result = app.run("path.pasteComponents", params)?;
+    let heads: Vec<usize> = result.get("subpaths").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+    if let Some(path) = crate::direct_select::path_of(app, &r).map(std::borrow::Cow::into_owned) {
+        select(app, r, &path, &heads);
+    }
+    Ok(result)
+}
+
+/// The active layer's targeted vector mask, shape path or Type Path exists but cannot be edited, so it left
+/// the active paths.
+fn uneditable_layer_path(app: &PhotocraftApp) -> bool {
+    crate::vector_ui::targeted_vector_mask(app)
+        .or_else(|| crate::vector_ui::active_shape_path(app))
+        .or_else(|| crate::vector_ui::active_type_path(app))
+        .is_some_and(|(id, _)| !crate::direct_select::writable(app, &PathRef::Layer(id)))
 }
 
 /// Path Selection's drag by `d` with components selected on the path it edits: moves those
@@ -438,6 +516,10 @@ mod path_selection_enter_escape_tests;
 #[cfg(test)]
 #[path = "path_selection_delete_key_tests.rs"]
 mod path_selection_delete_key_tests;
+
+#[cfg(test)]
+#[path = "path_selection_copy_paste_tests.rs"]
+mod path_selection_copy_paste_tests;
 
 #[cfg(test)]
 #[path = "path_selection_alt_duplicate_tests.rs"]
