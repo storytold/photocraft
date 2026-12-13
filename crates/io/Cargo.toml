@@ -64,6 +64,8 @@ png = "0.18"
 ttf-parser = { version = "0.25", default-features = false }
 # PDF import (pdf_import.rs): craft-pdf rasterizes pages in pure Rust; no shared library ships.
 craft-pdf = { workspace = true }
+# EPS import (eps_import.rs): craft-ps runs the PostScript and writes a PDF for the PDF importer.
+craft-ps = { workspace = true }
 # Editable PDF import (pdf_editable.rs): craft-pdf's Device trait uses kurbo paths and transforms.
 # This is the same kurbo 0.13 that craft-pdf already links; naming it adds no crate to the graph.
 kurbo = { version = "0.13", optional = true }
