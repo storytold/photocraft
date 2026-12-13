@@ -8,6 +8,9 @@ use serde_json::json;
 
 use crate::{PhotocraftApp, Services};
 
+#[path = "scale_effects_field_tests.rs"]
+mod field;
+
 const SCALE_EFFECTS: &str = "layer.layerStyle.scaleEffects";
 
 /// The app with a document open and `command`'s dialog shown through `dialogs::run`.
