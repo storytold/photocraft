@@ -216,15 +216,14 @@ fn readback_honors_cancellation_between_bands() {
 #[test]
 fn bounded_readback_preserves_effect_halos_across_seams() {
     let Some((ctx, mut comp, _lock)) = test_gpu() else { return };
-    let (w, h) = (256, 256);
-    let mut doc = Document::with_background("fx_doc", Size::new(w, h), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    let mut doc = Document::with_background("fx_doc", Size::new(64, 96), ColorMode::Rgb, SampleType::U8, Color::WHITE);
 
-    // Layer positioned right across row 128 (the middle of the canvas)
+    // The layer crosses the first seam (y=32). Only its shadow reaches the last band (y=64).
+    let shape = Rect::new(16, 24, 48, 59);
     let mut s = Surface::new(doc.pixel_format());
-    s.fill_rect(Rect::new(50, 110, 200, 145), &[0.9, 0.1, 0.1, 1.0]);
+    s.fill_rect(shape, &[0.9, 0.1, 0.1, 1.0]);
     let mut layer = Layer::new("shadow_layer", LayerContent::Raster(s));
 
-    // Drop shadow with blur radius 16 extending downward and upward
     let Effect::DropShadow(mut shadow) = Effect::default_drop_shadow() else { unreachable!() };
     shadow.distance = 8.0;
     shadow.size = 16.0;
@@ -254,14 +253,21 @@ fn bounded_readback_preserves_effect_halos_across_seams() {
     }
     let full = render_to_vec(&mut comp, ctx.device(), ctx.queue(), &doc, rect).expect("full readback");
 
-    // Render with bands of 32 rows so the shadow seamlessly crosses multiple band boundaries
+    // At 64 pixels wide, 32 rows fit the staging budget even with 16-byte pixels.
+    let mut seams = 0;
     let mut banded = Vec::new();
-    render_bands(&mut comp, ctx.device(), ctx.queue(), &doc, rect, 32, 32 * 1024, &photocraft_raster::Interrupt::NONE, |_band_rect, px| {
+    render_bands(&mut comp, ctx.device(), ctx.queue(), &doc, rect, 32, 32 * 1024, &photocraft_raster::Interrupt::NONE, |band, px| {
+        if band.y0 > 0 {
+            // Just outside the shape, only the shadow can darken the white background.
+            assert!(px[shape.x1 as usize][0] < 1.0 - 2.0 / 255.0, "missing shadow at row {}", band.y0);
+            seams += 1;
+        }
         banded.extend_from_slice(&px);
         Ok::<(), std::convert::Infallible>(())
     })
     .expect("banded readback with effects");
 
+    assert!(seams >= 2, "expected multiple band boundaries");
     assert_eq!(full.len(), banded.len());
     for (i, (f, b)) in full.iter().zip(&banded).enumerate() {
         for c in 0..4 {
