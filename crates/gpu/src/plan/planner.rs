@@ -164,6 +164,12 @@ pub const F_TEXT_GAMMA: u32 = 8192;
 /// `INIT_ALPHA` in the merge, for a layer with no interior effects between them.
 pub const F_LAYER_SHAPE: u32 = 1_048_576;
 
+/// `FxMerge` and `FxStroke` of a premerged layer (`effects::premerges_layer`): B holds the
+/// layer already blended onto the backdrop, so `FxMerge` mixes A towards B by the shape's alpha
+/// (in `layer_tex`) instead of compositing over A a second time (#23867), and `FxStroke` keeps its
+/// full outside band beneath that mix.
+pub const F_PREMERGE: u32 = 33_554_432;
+
 /// `Blend` / `LayerBlend` of a special-eight layer with Transparency Shapes Layer off: the pass
 /// carries the layer's mask (`MaskUse`) beside the already masked content. Coverage is Opacity ×
 /// mask alone, and the content's own alpha (the masked alpha over the mask) joins Fill inside the
@@ -1619,17 +1625,30 @@ impl<'a> Planner<'a> {
                 if in_w > 0.0 {
                     let paint = self.fx_paint(&st.paint, anchor);
                     let frame = self.fx.get(fx).and_then(|f| photocraft_compose::stroke_frame(self.cx.doc, &f.layer, st)).unwrap_or(sb);
-                    l = self.paint(
-                        l,
-                        content,
-                        Cov::Map(map(i, 1), (in_w + 0.5).clamp(0.0, 1.0)),
-                        &paint,
-                        st.common.blend,
-                        st.common.opacity,
-                        if st.common.blend == BlendMode::Normal { F_GATE | F_REPLACE } else { F_GATE },
-                        clip,
-                        frame,
-                    );
+                    if st.common.blend == BlendMode::Normal && work.premerge {
+                        if !matches!(paint, Paint::None) {
+                            let mut p = self.fx_pass(l, content, &paint, st.common.blend, st.common.opacity, F_GATE | F_REPLACE | F_PREMERGE, clip, frame);
+                            self.release(l);
+                            p.adjust_kind = 0;
+                            p.map = Some(map(i, 1));
+                            p.params[2][3] = (in_w + 0.5).clamp(0.0, 1.0);
+                            p.extra[3] = 1.0;
+                            p.c = Some(self.retain(work.w));
+                            l = self.emit(p);
+                        }
+                    } else {
+                        l = self.paint(
+                            l,
+                            content,
+                            Cov::Map(map(i, 1), (in_w + 0.5).clamp(0.0, 1.0)),
+                            &paint,
+                            st.common.blend,
+                            st.common.opacity,
+                            if st.common.blend == BlendMode::Normal { F_GATE | F_REPLACE } else { F_GATE },
+                            clip,
+                            frame,
+                        );
+                    }
                 }
             }
         }
@@ -1667,6 +1686,9 @@ impl<'a> Planner<'a> {
     }
 
     fn effect_alpha(&mut self, work: &mut EffectState<'a>) {
+        if work.premerge {
+            return;
+        }
         let content = work.content;
         let mut l = work.l;
         let clip = work.clip;
@@ -1700,7 +1722,7 @@ impl<'a> Planner<'a> {
             .collect();
         if !outs.is_empty() {
             let (mut acc, mut cover): (Option<Slot>, Option<Slot>) = (None, None);
-            if outline || !vector_shape {
+            if !work.premerge && (outline || !vector_shape) {
                 // The layer's alpha rides along the coverage: `effects::outline_share`, and for
                 // pixel layers the stroke's share beneath a partly covering layer (fill < 100 %).
                 let ll = self.retain(l);
@@ -1708,7 +1730,11 @@ impl<'a> Planner<'a> {
             }
             for (n, &(i, st)) in outs.iter().enumerate() {
                 let paint = self.fx_paint(&st.paint, anchor);
-                let flags = F_STROKE_OUT | if vector_shape { F_VECTOR } else { 0 } | if outline { F_OUTLINE } else { 0 } | if n == 0 { F_FIRST } else { 0 };
+                let flags = F_STROKE_OUT
+                    | if vector_shape { F_VECTOR } else { 0 }
+                    | if outline { F_OUTLINE } else { 0 }
+                    | if work.premerge { F_PREMERGE } else { 0 }
+                    | if n == 0 { F_FIRST } else { 0 };
                 let frame = self.fx.get(fx).and_then(|f| photocraft_compose::stroke_frame(self.cx.doc, &f.layer, st)).unwrap_or(sb);
                 // Share × blended colour, then coverage (both read the coverage so far).
                 let mut p = self.fx_pass_kernel(Kernel::FxStroke, w, content, &paint, st.common.blend, st.common.opacity, flags, clip, frame);
@@ -1797,9 +1823,10 @@ impl<'a> Planner<'a> {
             p.a = Some(w);
             p.b = Some(l);
             p.c = Some(self.retain(backdrop));
+            p.d = premerge.then(|| self.retain(content));
             p.mode = mode;
             p.opacity = layer.opacity;
-            p.flags = if atop { F_ATOP } else { 0 } | gamma_flag(layer);
+            p.flags = if atop { F_ATOP } else { 0 } | gamma_flag(layer) | if premerge { F_PREMERGE } else { 0 };
             p.extra[3] = photocraft_compose::text_gamma(layer);
             p.clip = Some(clip);
             self.emit(p)
@@ -1810,9 +1837,10 @@ impl<'a> Planner<'a> {
             p.a = Some(w);
             p.b = Some(l);
             p.c = Some(self.retain(w));
+            p.d = premerge.then(|| self.retain(content));
             p.mode = mode;
             p.opacity = 1.0;
-            p.flags = gamma_flag(layer);
+            p.flags = gamma_flag(layer) | if premerge { F_PREMERGE } else { 0 };
             p.extra[3] = photocraft_compose::text_gamma(layer);
             p.clip = Some(clip);
             let mut m = self.emit(p);

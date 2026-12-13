@@ -3111,6 +3111,86 @@ fn premerged_vector_stroke_takes_the_layer_blend_mode() {
     check(&mut g, &d, "premerged Screen vector stroke at partial Opacity");
 }
 
+/// #23867: a premerged layer with effects over a partly transparent backdrop must not double-count
+/// the backdrop's alpha on CPU or GPU, including with outside strokes and emboss bevels.
+#[test]
+fn premerged_layer_with_effects_over_partial_alpha_backdrop() {
+    let Some(mut g) = gpu() else { return };
+    use photocraft_doc::{Effect, FxCommon, FxPaint, StrokeFx, StrokePosition};
+    use photocraft_raster::Surface;
+
+    let mut d = Document::new("t", Size::new(64, 64), ColorMode::Rgb, SampleType::U8);
+    let fmt = d.pixel_format();
+    let mut bg = Surface::new(fmt);
+    bg.write_region(Rect::new(0, 0, 64, 64), &vec![0.5f32; 64 * 64 * 4]);
+    d.layers.push(Layer::new("bg", LayerContent::Raster(bg)));
+
+    let mut fg = Surface::new(fmt);
+    let mut px = Vec::with_capacity(28 * 28 * 4);
+    for y in 0..28 {
+        for x in 0..28 {
+            let a = if x == 0 || y == 0 || x == 27 || y == 27 { 0.5 } else { 1.0 };
+            px.extend_from_slice(&[0.8, 0.2, 0.1, a]);
+        }
+    }
+    fg.write_region(Rect::new(16, 16, 44, 44), &px);
+    let mut layer = Layer::new("fg", LayerContent::Raster(fg));
+    layer.blend = BlendMode::Difference;
+    layer.fill_opacity = 0.5;
+    layer.effects.items = vec![Effect::DropShadow(shadow(BlendMode::Multiply, 0.75, 120.0, 6.0, 2.0, 0.0))];
+    d.layers.push(layer);
+
+    check(&mut g, &d, "premerged Difference with drop shadow over partial alpha");
+    d.layers[1].effects.items.push(Effect::Stroke(StrokeFx {
+        common: FxCommon::new(BlendMode::Normal, 0.8),
+        size: 3.0,
+        position: StrokePosition::Outside,
+        paint: FxPaint::Color(Color::rgb(0.1, 0.6, 0.9)),
+        overprint: false,
+    }));
+    check(&mut g, &d, "premerged Difference with outside stroke over partial alpha");
+    d.layers[1].blend = BlendMode::Normal;
+    d.layers[1].fill_opacity = 0.0;
+    d.layers[1].effects.items = vec![Effect::ColorOverlay { common: FxCommon::new(BlendMode::Multiply, 0.5), color: Color::rgb(1.0, 0.5, 0.0) }];
+    check(&mut g, &d, "premerged Normal with Multiply Color Overlay over partial alpha");
+
+    // Translucent Normal Inside stroke on a premerged layer over partial-alpha and opaque backdrops.
+    d.layers[1].blend = BlendMode::Multiply;
+    d.layers[1].fill_opacity = 1.0;
+    d.layers[1].effects.items = vec![Effect::Stroke(StrokeFx {
+        common: FxCommon::new(BlendMode::Normal, 0.2),
+        size: 4.0,
+        position: StrokePosition::Inside,
+        paint: FxPaint::Color(Color::rgb(1.0, 0.0, 0.0)),
+        overprint: false,
+    })];
+    check(&mut g, &d, "premerged Multiply with translucent Normal Inside stroke over partial alpha");
+    let mut opaque_bg = Surface::new(fmt);
+    let mut opaque_px = Vec::with_capacity(64 * 64 * 4);
+    for _ in 0..64 * 64 {
+        opaque_px.extend_from_slice(&[0.0, 1.0, 0.0, 1.0]);
+    }
+    opaque_bg.write_region(Rect::new(0, 0, 64, 64), &opaque_px);
+    d.layers[0].content = LayerContent::Raster(opaque_bg);
+    check(&mut g, &d, "premerged Multiply with translucent Normal Inside stroke over opaque backdrop");
+
+    // Lab document edge coverage mixing on a premerged layer.
+    let mut lab = Document::new("lab", Size::new(32, 32), ColorMode::Lab, SampleType::U8);
+    let lfmt = lab.pixel_format();
+    lab.layers.push(Layer::new("bg", LayerContent::Fill(Fill::Solid(Color::rgb(1.0, 0.0, 0.0)))));
+    let mut lfg = Surface::new(lfmt);
+    let mut lfg_px = Vec::with_capacity(16 * 16 * 4);
+    for _ in 0..16 * 16 {
+        lfg_px.extend_from_slice(&[1.0, 0.5, 0.5, 0.5]);
+    }
+    lfg.write_region(Rect::new(8, 8, 24, 24), &lfg_px);
+    let mut llayer = Layer::new("fg", LayerContent::Raster(lfg));
+    llayer.blend = BlendMode::Multiply;
+    llayer.effects.items = vec![Effect::ColorOverlay { common: FxCommon::new(BlendMode::Normal, 1.0), color: Color::rgb(0.0, 1.0, 0.0) }];
+    lab.layers.push(llayer);
+    check(&mut g, &lab, "premerged Lab layer edge coverage mix");
+}
+
 #[test]
 fn stroked_shapes_with_clipped_layers() {
     let Some(mut g) = gpu() else { return };
