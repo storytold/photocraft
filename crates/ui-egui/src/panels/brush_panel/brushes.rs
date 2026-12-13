@@ -419,7 +419,7 @@ fn command_of(app: &PhotocraftApp, event: PresetEvent<BrushKey>, rows: &[BrushKe
         // The double click's first click already picked it.
         PresetEvent::Activate { key, .. } => {
             let (name, occurrence) = preset_parts(&key)?;
-            let current = app.session.tools.current_preset.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(&name))
+            let current = app.session.tools.current_preset.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(name))
                 && app.session.tools.current_preset_occurrence == occurrence;
             (!current).then(|| ("tools.setBrush", pick_params(name, occurrence)))
         }

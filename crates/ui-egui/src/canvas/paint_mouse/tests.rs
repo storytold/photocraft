@@ -840,7 +840,7 @@ fn a_parked_preset_waits_for_the_async_library_to_attach() {
 
     let mut opened = photocraft_engine::preset_store::open(Box::new(photocraft_engine::preset_store::MemBackend::default()));
     opened.presets.push(saved);
-    photocraft_engine::preset_store::PresetStoreExt::attach_preset_store(&mut app.session, opened);
+    app.session.attach_preset_store(opened);
     assert_eq!(app.session.tools.current_preset.as_deref(), Some("Deferred"));
     assert_eq!(app.session.tools.pending_preset_entry, None);
     assert_eq!(app.session.tools.current_preset_occurrence, 0);
