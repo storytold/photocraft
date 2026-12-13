@@ -760,7 +760,7 @@ fn batch_quiet_raw_applies_prior_settings_and_workflow_without_touching_inputs()
     assert!(s.batch_open_notices.is_none());
 }
 
-/// #9985: quiet RAW opening crops to the sidecar's crop, as the interactive open does.
+/// Quiet RAW opening applies a saved crop unless RAW Defaults ignores sidecars.
 #[test]
 fn batch_quiet_raw_applies_the_sidecar_crop() {
     use photocraft_raw::testgen::{DngSpec, mosaic, scene};
@@ -771,14 +771,27 @@ fn batch_quiet_raw_applies_the_sidecar_crop() {
     std::fs::write(&path, &bytes).unwrap();
     let crop = photocraft_io::camera_raw_xmp::Crop { top: 0.25, left: 0.125, bottom: 0.75, right: 0.625 };
     let xmp = photocraft_io::camera_raw_xmp::save_with_crop(&photocraft_algo::camera_raw::CameraRaw::default(), Some(crop));
-    std::fs::write(join(&dir, "raw.xmp"), &xmp).unwrap();
+    let sidecar = join(&dir, "raw.xmp");
+    std::fs::write(&sidecar, &xmp).unwrap();
     let mut s = crate::session();
     let output = join(&dir, "out");
-    let p = json!({"input":[path],"output":output,"format":"psd","suppressOpenOptions":true,"suppressWarnings":true,"steps":[]});
-    let result = s.execute("file.automate.batch", p).unwrap();
+    let mut p = json!({"input":[path],"output":output,"format":"psd","suppressOpenOptions":true,"suppressWarnings":true,"steps":[]});
+    let result = s.execute("file.automate.batch", p.clone()).unwrap();
     assert!(result["errors"].as_array().unwrap().is_empty(), "{result}");
     let actual = photocraft_io::import("raw.psd", &std::fs::read(join(&output, "raw.psd")).unwrap()).unwrap().document;
     assert_eq!((actual.size.width, actual.size.height), (12, 8), "the 24x16 frame cropped to x 3..15, y 4..12");
+
+    let ignored = join(&dir, "ignored");
+    p["output"] = json!(ignored);
+    // A directory at the sidecar path is refused by the ordinary reader even before XML is parsed.
+    std::fs::rename(&sidecar, join(&dir, "original.xmp")).unwrap();
+    std::fs::create_dir(&sidecar).unwrap();
+    s.execute("prefs.set", json!({"path":"rawDefaults.ignoreXmpSidecars","value":true})).unwrap();
+    let result = s.execute("file.automate.batch", p).unwrap();
+    assert!(result["errors"].as_array().unwrap().is_empty(), "{result}");
+    let actual = photocraft_io::import("raw.psd", &std::fs::read(join(&ignored, "raw.psd")).unwrap()).unwrap().document;
+    assert_eq!((actual.size.width, actual.size.height), (24, 16), "ignoring sidecars keeps the full RAW extent");
+    assert!(std::path::Path::new(&sidecar).is_dir());
 }
 
 fn tmp(name: &str) -> String {
@@ -855,6 +868,233 @@ fn batch_stop_on_error_reports_skipped_inputs_and_writes_the_error_log() {
     assert!(text.starts_with("Start Batch\r\n\r\n") && text.contains(&format!("File: \"{file}\"\r\nError: ")), "{text}");
     assert!(text.ends_with("End Batch\r\n"), "{text}");
     assert!(!std::path::Path::new(&join(&output, "good.png")).exists());
+}
+
+/// Stop For Errors on a desktop run (#13667): the worker parks on the failing input and asks;
+/// Continue records the error in the report and the errorLog and processes the remaining inputs.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn stop_for_errors_asks_about_the_failing_input_and_continue_runs_the_rest() {
+    use std::time::Duration;
+
+    let dir = tmp("batch-stop-ask-continue");
+    let first = png(&dir, "first.png", 8, 6, "#ff0000");
+    let second = png(&dir, "second.png", 8, 6, "#00ff00");
+    let third = png(&dir, "third.png", 8, 6, "#0000ff");
+    let outputs =
+        vec![(first.clone(), join(&dir, "out/first.png")), (second.clone(), join(&dir, "out/second.png")), (third.clone(), join(&dir, "out/third.png"))];
+    let first_out = join(&dir, "out/first.png");
+    let third_out = join(&dir, "out/third.png");
+    let log = join(&dir, "errors.txt");
+    let ctx = crate::jobs::JobCtx::new();
+    ctx.enable_batch_questions();
+    let worker_ctx = ctx.clone();
+    let worker_log = log.clone();
+    let worker = std::thread::spawn(move || {
+        let policy = super::batch_run::BatchPolicy { stop_on_error: true, error_log: Some(worker_log) };
+        super::batch_run::process_batch_outputs(72.0, outputs, "png", SaveOpts::default(), &policy, &worker_ctx, &|_, out| {
+            if out.ends_with("second.png") {
+                return Err(EngineError::Other("The command \"Invert\" is not currently available.".into()));
+            }
+            Ok(false)
+        })
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !ctx.batch_waiting_for_decision() && std::time::Instant::now() < deadline {
+        std::thread::yield_now();
+    }
+    assert!(ctx.batch_waiting_for_decision(), "the failing input parked the run instead of ending it");
+    let (input, message) = ctx.batch_failure_question().expect("the question names the failing file and shows its error");
+    assert_eq!(input, second, "the question carries the failing file");
+    assert_eq!(message, "The command \"Invert\" is not currently available.", "the question shows the step error");
+    assert!(!ctx.request_batch_interrupt(), "Esc while the failure question is open changes nothing");
+    assert!(ctx.decide_batch_interrupt(true), "Continue answers through the existing interrupt channel");
+    let result = worker.join().unwrap().unwrap();
+    assert_eq!(result["errors"], json!([{"file": second, "error": "The command \"Invert\" is not currently available."}]), "{result}");
+    assert_eq!(result["files"], json!([first_out, third_out]), "{result}");
+    assert!(result.get("stopped").is_none(), "Continue goes on with the next file: {result}");
+    assert!(result.get("skipped").is_none(), "{result}");
+    let text = batch_log(&log);
+    assert!(text.contains("second.png") && text.contains("The command \"Invert\""), "{text}");
+}
+
+/// Continue on the first failure question leads to the same question again when the next
+/// input fails too; each failure keeps its own entry (#13667).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn stop_for_errors_asks_again_when_the_next_input_fails() {
+    use std::time::Duration;
+
+    let dir = tmp("batch-stop-ask-twice");
+    let first = png(&dir, "first.png", 8, 6, "#ff0000");
+    let second = png(&dir, "second.png", 8, 6, "#00ff00");
+    let third = png(&dir, "third.png", 8, 6, "#0000ff");
+    let outputs =
+        vec![(first.clone(), join(&dir, "out/first.png")), (second.clone(), join(&dir, "out/second.png")), (third.clone(), join(&dir, "out/third.png"))];
+    let ctx = crate::jobs::JobCtx::new();
+    ctx.enable_batch_questions();
+    let worker_ctx = ctx.clone();
+    let worker = std::thread::spawn(move || {
+        let policy = super::batch_run::BatchPolicy { stop_on_error: true, error_log: None };
+        super::batch_run::process_batch_outputs(72.0, outputs, "png", SaveOpts::default(), &policy, &worker_ctx, &|_, out| {
+            if out.ends_with("second.png") || out.ends_with("third.png") {
+                return Err(EngineError::Other(format!("step failed on {out}")));
+            }
+            Ok(false)
+        })
+    });
+    let waited = |ctx: &crate::jobs::JobCtx| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !ctx.batch_waiting_for_decision() && std::time::Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        ctx.batch_waiting_for_decision()
+    };
+    assert!(waited(&ctx), "the first failing input parked the run");
+    assert_eq!(ctx.batch_failure_question().expect("first question").0, second, "{ctx:?}");
+    assert!(ctx.decide_batch_interrupt(true));
+    assert!(waited(&ctx), "the second failing input asks the same question again");
+    assert_eq!(ctx.batch_failure_question().expect("second question").0, third, "{ctx:?}");
+    assert!(ctx.decide_batch_interrupt(true));
+    let result = worker.join().unwrap().unwrap();
+    assert_eq!(result["errors"].as_array().map(Vec::len), Some(2), "{result}");
+    assert_eq!(result["files"], json!([join(&dir, "out/first.png")]), "{result}");
+    assert!(result.get("stopped").is_none(), "{result}");
+}
+
+/// Stop on the failure question ends the run with today's partial result: the same report a
+/// run that could not ask produced (#13667).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn stop_for_errors_stop_answers_with_the_partial_result_of_an_unasked_run() {
+    use std::time::Duration;
+
+    let dir = tmp("batch-stop-ask-stop");
+    let inputs = [png(&dir, "first.png", 8, 6, "#ff0000"), png(&dir, "second.png", 8, 6, "#00ff00"), png(&dir, "third.png", 8, 6, "#0000ff")];
+    let outputs = |dir: &str| inputs.iter().cloned().zip(["first", "second", "third"].map(|name| join(dir, &format!("out/{name}.png")))).collect::<Vec<_>>();
+    let failing = |out: &str| out.ends_with("second.png");
+
+    let asked_ctx = crate::jobs::JobCtx::new();
+    asked_ctx.enable_batch_questions();
+    let worker_ctx = asked_ctx.clone();
+    let asked_outputs = outputs(&dir);
+    let worker = std::thread::spawn(move || {
+        let policy = super::batch_run::BatchPolicy { stop_on_error: true, error_log: None };
+        super::batch_run::process_batch_outputs(72.0, asked_outputs, "png", SaveOpts::default(), &policy, &worker_ctx, &|_, out| {
+            if failing(out) {
+                return Err(EngineError::Other("boom".into()));
+            }
+            Ok(false)
+        })
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !asked_ctx.batch_waiting_for_decision() && std::time::Instant::now() < deadline {
+        std::thread::yield_now();
+    }
+    assert!(asked_ctx.batch_waiting_for_decision(), "the failing input parked the run");
+    assert!(asked_ctx.decide_batch_interrupt(false), "Stop answers through the same channel");
+    let asked = worker.join().unwrap().unwrap();
+
+    let plain_policy = super::batch_run::BatchPolicy { stop_on_error: true, error_log: None };
+    let plain_ctx = crate::jobs::JobCtx::new();
+    let plain = super::batch_run::process_batch_outputs(72.0, outputs(&dir), "png", SaveOpts::default(), &plain_policy, &plain_ctx, &|_, out| {
+        if failing(out) {
+            return Err(EngineError::Other("boom".into()));
+        }
+        Ok(false)
+    })
+    .unwrap();
+    assert_eq!(asked, plain, "Stop leaves today's stopped-and-skipped report");
+    assert_eq!(asked["stopped"], json!(inputs[1]), "{asked}");
+    assert_eq!(asked["skipped"], json!([inputs[2]]), "{asked}");
+}
+
+/// A jobs.cancel landing while the worker is parked on the failure question wakes it
+/// instead of hanging it: the run ends like the Stop answer does and its report says the
+/// run was cancelled as well (#13667).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn cancelling_while_parked_on_the_failure_question_ends_the_run_and_says_so() {
+    use std::time::Duration;
+
+    let dir = tmp("batch-stop-ask-cancel");
+    let first = png(&dir, "first.png", 8, 6, "#ff0000");
+    let second = png(&dir, "second.png", 8, 6, "#00ff00");
+    let third = png(&dir, "third.png", 8, 6, "#0000ff");
+    let outputs =
+        vec![(first.clone(), join(&dir, "out/first.png")), (second.clone(), join(&dir, "out/second.png")), (third.clone(), join(&dir, "out/third.png"))];
+    let ctx = crate::jobs::JobCtx::new();
+    ctx.enable_batch_questions();
+    let worker_ctx = ctx.clone();
+    let worker = std::thread::spawn(move || {
+        let policy = super::batch_run::BatchPolicy { stop_on_error: true, error_log: None };
+        super::batch_run::process_batch_outputs(72.0, outputs, "png", SaveOpts::default(), &policy, &worker_ctx, &|_, out| {
+            if out.ends_with("second.png") {
+                return Err(EngineError::Other("boom".into()));
+            }
+            Ok(false)
+        })
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !ctx.batch_waiting_for_decision() && std::time::Instant::now() < deadline {
+        std::thread::yield_now();
+    }
+    assert!(ctx.batch_waiting_for_decision(), "the failing input parked the run");
+    ctx.cancel();
+    let result = worker.join().expect("the parked worker wakes on cancel instead of hanging").unwrap();
+    assert_eq!(result["stopped"], json!(second), "{result}");
+    assert_eq!(result["skipped"], json!([third]), "{result}");
+    assert_eq!(result["errors"].as_array().map(Vec::len), Some(1), "{result}");
+    assert_eq!(result["cancelled"], json!(true), "{result}");
+}
+
+/// A run no desktop can answer (the CLI, the control channel's `engine.execute`, MCP):
+/// Stop For Errors keeps today's behaviour and ends at the first failure without parking.
+#[test]
+fn stop_for_errors_without_a_question_channel_ends_at_the_first_failure() {
+    let dir = tmp("batch-stop-no-channel");
+    let first = png(&dir, "first.png", 8, 6, "#ff0000");
+    let second = png(&dir, "second.png", 8, 6, "#00ff00");
+    let ctx = crate::jobs::JobCtx::new();
+    let policy = super::batch_run::BatchPolicy { stop_on_error: true, error_log: None };
+    let result = super::batch_run::process_batch_outputs(
+        72.0,
+        vec![(first, join(&dir, "out/first.png")), (second.clone(), join(&dir, "out/second.png"))],
+        "png",
+        SaveOpts::default(),
+        &policy,
+        &ctx,
+        &|_, out| {
+            if out.ends_with("second.png") {
+                return Err(EngineError::Other("boom".into()));
+            }
+            Ok(false)
+        },
+    )
+    .unwrap();
+    assert!(ctx.batch_failure_question().is_none(), "no question was parked");
+    assert_eq!(result["stopped"], json!(second), "{result}");
+    assert_eq!(result["errors"].as_array().map(Vec::len), Some(1), "{result}");
+}
+
+/// The Opened Files source runs synchronously on the caller's thread, so its Stop For Errors
+/// branch keeps today's end-at-first-failure: the failing document is reported, the rest
+/// skipped, and nothing parks (#13667).
+#[test]
+fn stop_for_errors_open_documents_batch_ends_at_the_first_failure() {
+    let dir = tmp("batch-stop-open-docs");
+    let mut s = crate::session();
+    s.execute("file.new", json!({"name": "first", "width": 2, "height": 2})).unwrap();
+    s.execute("file.new", json!({"name": "second", "width": 2, "height": 2})).unwrap();
+    let result = s
+        .execute(
+            "file.automate.batch",
+            json!({"source": "open", "output": join(&dir, "out"), "format": "png", "stopOnError": true, "steps": [["layer.select", {"layer": "does not exist"}]]}),
+        )
+        .unwrap();
+    assert_eq!(result["stopped"], json!("first"), "{result}");
+    assert_eq!(result["errors"].as_array().map(Vec::len), Some(1), "{result}");
+    assert_eq!(result["skipped"], json!(["second"]), "{result}");
 }
 
 #[test]
@@ -1654,6 +1894,23 @@ fn save_a_copy_keeps_path_and_dirty_state() {
     assert!(s.execute("file.saveACopy", json!({})).is_err());
 }
 
+/// `file.saveACopy` takes Alpha Channels off (#19865): the copy reopens out of Quick Mask, while
+/// the open document stays in Quick Mask with no new history step.
+#[test]
+fn save_a_copy_alpha_channels_off_leaves_the_quick_mask_out_of_the_copy() {
+    let dir = tmp("copy-quick-mask");
+    let mut s = session(20, 10, 8);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    let out = join(&dir, "copy.psd");
+    s.execute("file.saveACopy", json!({"path": out, "alphaChannels": false})).unwrap();
+    let back = photocraft_io::import("copy.psd", &std::fs::read(&out).unwrap()).unwrap().document;
+    assert!(back.quick_mask.is_none(), "the copy reopened in Quick Mask");
+    assert!(doc(&s).quick_mask.is_some(), "the open document left Quick Mask");
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+}
+
 /// A copy over the document's own file, however the path is spelt, would replace it (a lossy
 /// re-encode can't be undone), so it is refused unless `overwrite` is passed (#7437).
 #[test]
@@ -1793,7 +2050,14 @@ fn save_a_copy_writes_the_dds_options_asked_for() {
     let mut s = session(8, 8, 8);
     let state = |s: &Session| s.active().map(|st| (st.revision, st.path.clone(), st.is_dirty()));
     let before = state(&s);
-    for bad in [json!({"ddsCompression": "bc7"}), json!({"ddsCompression": 1}), json!({"ddsMipmaps": "yes"}), json!({"ddsMipmaps": 1})] {
+    for bad in [
+        json!({"ddsCompression": "bc7"}),
+        json!({"ddsCompression": "bc4"}),
+        json!({"ddsCompression": "ati2"}),
+        json!({"ddsCompression": 1}),
+        json!({"ddsMipmaps": "yes"}),
+        json!({"ddsMipmaps": 1}),
+    ] {
         let out = join(&dir, "bad.dds");
         let mut p = bad.clone();
         p["path"] = json!(out);
@@ -2876,7 +3140,8 @@ fn load_files_into_stack_and_image_processor_and_batch() {
     let r = s.execute("file.scripts.loadFilesIntoStack", json!({"paths": [a, b]})).unwrap();
     assert_eq!(r["layers"], 2);
     assert_eq!((doc(&s).size.width, doc(&s).size.height), (40, 30));
-    assert_eq!(doc(&s).layers[0].name, "a.png");
+    // The first file is the top layer (#13995): b.png, the last, is the bottom one.
+    assert_eq!(doc(&s).layers[0].name, "b.png");
     // Image Processor: fit into 20×20 JPEGs.
     let out = join(&dir, "jpg");
     let r = s.execute("file.scripts.imageProcessor", json!({"input": input, "output": out, "format": "jpg", "width": 20, "height": 20})).unwrap();
@@ -4028,6 +4293,14 @@ fn save_a_copy_writes_the_tiff_pyramid_and_transparency_asked_for() {
 }
 
 #[test]
+fn sanitize_strips_mixed_dots_and_spaces_at_the_edges() {
+    assert_eq!(sanitize(". ."), "layer");
+    assert_eq!(sanitize(". . ."), "layer");
+    assert_eq!(sanitize("a ."), "a");
+    assert_eq!(sanitize(" . a"), "a");
+}
+
+#[test]
 fn sanitize_keeps_windows_device_names_off_the_disk() {
     assert_eq!(sanitize("nul"), "nul_");
     assert_eq!(sanitize("CON"), "CON_");
@@ -4581,5 +4854,46 @@ fn save_and_close_refuses_a_read_only_source() {
         let error = result["errors"][0]["error"].as_str().unwrap_or_default();
         assert!(error.contains("cannot replace this source"), "overrideOpen {override_open}: {result}");
         assert_eq!(std::fs::read(&source).unwrap(), bytes, "overrideOpen {override_open}: the source is unchanged");
+    }
+}
+
+/// #14119: Batch uses the current input name and the action step's explicit format for RAW refusals.
+#[test]
+fn batch_raw_open_as_reports_decode_and_preview_refusals() {
+    use photocraft_raw::testgen::{DngSpec, cr3_preview, mosaic, scene};
+    let dir = tmp("batch-raw-open-as");
+    let (w, h) = (24, 16);
+    let mut truncated = DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 65535)).build();
+    truncated.truncate(400);
+    let img = photocraft_codecs::Image::from_u8(32, 20, photocraft_codecs::ChannelLayout::Rgb, vec![180; 32 * 20 * 3]).unwrap();
+    let jpeg = photocraft_codecs::encode(&img, photocraft_codecs::Format::Jpeg, &Default::default()).unwrap();
+    let preview = cr3_preview(&jpeg, 6);
+    for (name, bytes, format, expected) in [
+        ("first.dng", truncated, "dng", "\"first.dng\" could not be opened as DNG: unsupported camera raw"),
+        ("second.cr3", preview, "cr3", "\"second.cr3\" could not be opened as CR3: complete RAW development is required"),
+    ] {
+        assert!(photocraft_io::raw::is_raw(&bytes), "the input must reach the RAW path");
+        let input = join(&dir, name);
+        std::fs::write(&input, bytes).unwrap();
+        let output = join(&dir, "out");
+        let recorded = join(&dir, "recorded-but-missing.raw");
+        let result = crate::session()
+            .execute(
+                "file.automate.batch",
+                json!({
+                    "input": [input],
+                    "output": output,
+                    "format": "psd",
+                    "overrideOpen": true,
+                    "suppressOpenOptions": true,
+                    "steps": [["file.openAs", {"path": recorded, "as": format}]],
+                }),
+            )
+            .unwrap();
+        let errors = result["errors"].as_array().unwrap();
+        assert_eq!(errors.len(), 1, "{result}");
+        let error = errors[0]["error"].as_str().unwrap();
+        assert!(error.starts_with(expected), "{result}");
+        assert!(!error.contains("recorded-but-missing"), "{result}");
     }
 }

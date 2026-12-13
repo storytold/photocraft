@@ -95,10 +95,16 @@ pub fn rebake(mut edited: Fill, before: &Fill, original: &Fill) -> Fill {
 }
 
 /// `f` with its colours in `mode`'s model, as a fill layer of a document in that mode holds them
-/// ([`Fill::in_mode`]). A kept gradient whose render stops are still it baked has its own stops
-/// converted and is baked again: converting the baked stops (which baking gives as RGB in
-/// every mode, as a PSD import leaves them; the compositors read them in any mode) would no
-/// longer match the record, and a save would drop it.
+/// ([`Fill::in_mode`]). A kept gradient whose render stops are still it baked is baked again:
+/// - Smooth keeps its own stops in the model they were given in, as the reference application's
+///   gradient does, and converts their bake once: its curve comes from the stops' RGB colours,
+///   and a CMYK document renders it converted (an RGB red stop renders as that red painted).
+///   Converting the kept stops first would bake from their CMYK round trip, off by up to 7 levels.
+/// - Other methods have their own stops converted and baked from them, as before.
+///
+/// Converting the baked stops of either afterwards would no longer match the record, and a save
+/// would drop it; [`gradient_bake::interpolation_matches`] compares each baked colour in the stored
+/// stop's mode.
 pub fn fill_in_mode(f: Fill, mode: ColorMode) -> Fill {
     let baked = matches!(&f, Fill::Gradient { stops, opacity_stops, interpolation: Some(src), .. }
         if gradient_bake::interpolation_matches(src, stops, opacity_stops));
@@ -107,8 +113,12 @@ pub fn fill_in_mode(f: Fill, mode: ColorMode) -> Fill {
     }
     let mut f = f;
     if let Fill::Gradient { stops, interpolation: Some(src), .. } = &mut f {
-        src.stops.iter_mut().for_each(|(_, c)| *c = c.in_mode(mode));
-        *stops = gradient_bake::bake_interpolation(src);
+        if gradient_bake::interpolation_method(src) == Some(gradient_bake::Method::Smooth) {
+            *stops = gradient_bake::bake_interpolation(src).into_iter().map(|(t, c)| (t, c.in_mode(mode))).collect();
+        } else {
+            src.stops.iter_mut().for_each(|(_, c)| *c = c.in_mode(mode));
+            *stops = gradient_bake::bake_interpolation(src);
+        }
     }
     f
 }

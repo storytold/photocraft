@@ -176,11 +176,13 @@ fn an_erased_sampling_area_previews_as_an_error() {
 }
 
 /// A fill the engine refuses reaches the workspace as the held OK's `Err`: the engine's reason shows, no history
-/// step is added, and once the lock is lifted OK fills once and closes.
+/// step is added, and once the lock is lifted OK fills once and closes. A layer locked while the workspace is open
+/// refuses every output there (#20831).
 #[test]
 fn a_failed_ok_keeps_the_workspace_open() {
     let mut app = app_with_selection();
     open(&mut app).unwrap();
+    ui(&mut app, json!({"output": "current"})).unwrap();
     let steps = app.session.active().unwrap().history.past_len();
     app.session.execute("layer.setProps", json!({"locks": {"pixels": true}})).unwrap();
     let steps = app.session.active().unwrap().history.past_len().max(steps);
@@ -204,6 +206,7 @@ fn a_failed_ok_keeps_the_workspace_open() {
 fn undo_and_redo_of_a_stroke_clear_a_failed_oks_error() {
     let mut app = app_with_selection();
     open(&mut app).unwrap();
+    ui(&mut app, json!({"output": "current"})).unwrap();
     ui(&mut app, json!({"stroke": {"points": [[20.0, 20.0], [60.0, 20.0]], "size": 10}})).unwrap();
     app.session.execute("layer.setProps", json!({"locks": {"pixels": true}})).unwrap();
     assert!(ui(&mut app, json!({"commit": true})).is_err(), "the engine refuses the locked layer");

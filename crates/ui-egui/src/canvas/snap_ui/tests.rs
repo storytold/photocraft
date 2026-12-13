@@ -74,6 +74,81 @@ fn move_tool_snaps_to_other_layer_edges_with_smart_guides() {
     assert_eq!(mover_bounds(&app).x0, 300);
 }
 
+#[test]
+fn rotate_view_move_excludes_its_own_layer_after_releasing_command() {
+    let mut app = app_with_box();
+    app.ui.tool = Tool::RotateView;
+    app.ui.tool_options.move_auto_select = false;
+    app.ui.extras.snap = true;
+    app.ui.view.show.smart_guides = true;
+    tool_event(&mut app, ToolEvent::Down { x: 60.0, y: 60.0, pressure: 1.0 }, egui::Modifiers::COMMAND);
+    tool_event(&mut app, ToolEvent::Move { x: 85.0, y: 100.0, pressure: 1.0 }, egui::Modifiers::COMMAND);
+
+    tool_event(&mut app, ToolEvent::Move { x: 63.0, y: 100.0, pressure: 1.0 }, egui::Modifiers::NONE);
+    assert_eq!(app.canvas_tools.mover.offset().unwrap().0, 3, "the layer does not snap back to its own edge");
+
+    let lines = tool_event_response(&mut app, ToolEvent::Move { x: 323.0, y: 100.0, pressure: 1.0 }, egui::Modifiers::NONE).snapped;
+    assert!(has_line(&lines, 300.0), "an unrelated layer remains a target");
+    tool_event(&mut app, ToolEvent::Up { x: 323.0, y: 100.0 }, egui::Modifiers::NONE);
+    assert_eq!(mover_bounds(&app).x0, 300);
+    assert_eq!(app.ui.tool, Tool::RotateView);
+}
+
+#[test]
+fn rotate_view_uses_the_point_picked_layer_for_the_first_snap_sample() {
+    for (first_x, expected_dx) in [(63.0, 3), (323.0, 260)] {
+        let mut app = app_with_box();
+        let st = app.session.active().unwrap();
+        let mover = st.active_layer.unwrap();
+        let target = st.doc.walk().into_iter().find(|(_, _, layer)| layer.name == "target").unwrap().2.id;
+        app.run("layer.select", json!({"layer": target.0})).unwrap();
+        app.ui.tool = Tool::RotateView;
+        app.ui.tool_options.move_auto_select = false;
+        app.ui.extras.snap = true;
+        app.ui.view.show.smart_guides = true;
+
+        tool_event(&mut app, ToolEvent::Down { x: 60.0, y: 60.0, pressure: 1.0 }, egui::Modifiers::COMMAND);
+        assert_eq!(app.session.active().unwrap().active_layer, Some(target), "the point pick waits for the drag");
+        let first = tool_event_response(&mut app, ToolEvent::Move { x: first_x, y: 100.0, pressure: 1.0 }, egui::Modifiers::NONE);
+        assert_eq!(app.session.active().unwrap().active_layer, Some(mover), "the drag uses the press modifiers for the pick");
+        assert_eq!(app.canvas_tools.mover.offset().unwrap().0, expected_dx, "the first sample uses the picked layer's exclusions");
+        assert_eq!(has_line(&first.snapped, 300.0), expected_dx == 260, "the previously selected layer remains a snap target");
+
+        let next = tool_event_response(&mut app, ToolEvent::Move { x: 322.0, y: 101.0, pressure: 1.0 }, egui::Modifiers::NONE);
+        assert!(has_line(&next.snapped, 300.0), "the following sample still snaps to the unrelated layer");
+        tool_event(&mut app, ToolEvent::Up { x: 322.0, y: 101.0 }, egui::Modifiers::NONE);
+        assert_eq!(mover_bounds(&app).x0, 300);
+    }
+}
+
+#[test]
+fn rotate_view_move_does_not_draw_a_guide_to_its_own_edge() {
+    let mut app = app_with_box();
+    app.ui.tool = Tool::RotateView;
+    app.ui.tool_options.move_auto_select = false;
+    app.ui.extras.snap = false;
+    app.ui.view.show.smart_guides = true;
+    tool_event(&mut app, ToolEvent::Down { x: 60.0, y: 60.0, pressure: 1.0 }, egui::Modifiers::COMMAND);
+    let own = tool_event_response(&mut app, ToolEvent::Move { x: 60.0, y: 100.0, pressure: 1.0 }, egui::Modifiers::NONE).snapped;
+    assert_eq!(app.canvas_tools.mover.offset().unwrap().0, 0);
+    assert!(!has_line(&own, 40.0), "the moving layer is not its own Smart Guide target");
+    let other = tool_event_response(&mut app, ToolEvent::Move { x: 320.0, y: 100.0, pressure: 1.0 }, egui::Modifiers::NONE).snapped;
+    assert!(has_line(&other, 300.0), "an unrelated layer still supplies a guide");
+    tool_event(&mut app, ToolEvent::Up { x: 320.0, y: 100.0 }, egui::Modifiers::NONE);
+}
+
+#[test]
+fn rotate_view_move_excludes_the_selection_while_dragging_its_pixels() {
+    let mut app = app_with_box();
+    app.ui.tool = Tool::RotateView;
+    app.run("select.rect", json!({"x": 40, "y": 40, "width": 40, "height": 40})).unwrap();
+    tool_event(&mut app, ToolEvent::Down { x: 60.0, y: 60.0, pressure: 1.0 }, egui::Modifiers::COMMAND);
+    tool_event(&mut app, ToolEvent::Move { x: 70.0, y: 90.0, pressure: 1.0 }, egui::Modifiers::NONE);
+    assert!(app.canvas_tools.mover.layer_drag().unwrap().moves_selection);
+    assert!(!snap(&app, 0).options().selection, "the selection moves together with its pixels");
+    tool_event(&mut app, ToolEvent::Up { x: 70.0, y: 90.0 }, egui::Modifiers::NONE);
+}
+
 /// The auto-selected layer is the moving set; an empty layer gives no box and no snap.
 #[test]
 fn move_tool_box_and_snapping_follow_the_auto_selected_layer() {

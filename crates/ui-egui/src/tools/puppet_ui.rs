@@ -283,12 +283,34 @@ fn update<R>(app: &mut PhotocraftApp, f: impl FnOnce(&mut PuppetSession) -> R) -
 /// Applies one edit to the session. An `Err` (a refused remesh) is also kept as the bar's notice; any other edit
 /// clears the notice.
 fn apply_edit(app: &mut PhotocraftApp, edit: PinEdit) -> Result<(), String> {
-    update(app, |s| {
+    // View › Show › Mesh is the same Show Mesh as the pin warp (#18535).
+    let mesh = match &edit {
+        PinEdit::ShowMesh(on) => Some(*on),
+        _ => None,
+    };
+    let result = update(app, |s| {
         let result = s.warp.apply(edit, &mut s.solver);
         s.notice = result.clone().err();
         result
     })
-    .unwrap_or_else(|| Err(tl!("Puppet Warp is not active").into()))
+    .unwrap_or_else(|| Err(tl!("Puppet Warp is not active").into()));
+    if result.is_ok()
+        && let Some(on) = mesh
+    {
+        app.ui.view.show.mesh = on;
+    }
+    result
+}
+
+/// Pull View › Show › Mesh into an open pin-warp session when the menu changed it.
+fn sync_show_mesh_from_view(app: &mut PhotocraftApp) {
+    let want = app.ui.view.show.mesh;
+    let Some(have) = app.distort.puppet.as_ref().map(|s| s.warp.show_mesh()) else {
+        return;
+    };
+    if have != want {
+        let _ = apply_edit(app, PinEdit::ShowMesh(want));
+    }
 }
 
 /// Whether the pin menu is open. The canvas pass opens it before the tool menus are asked for, so a right-click that
@@ -451,7 +473,9 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context, command: &str) -> Res
     let image = crate::distort_ui::surface_image(&surface, bounds, 2048);
     let document = st.doc.id;
     let key = app.ui.alloc_id();
-    let settings: PinWarpSettings = memory::saved_value(ctx, &SETTINGS_KEY);
+    let mut settings: PinWarpSettings = memory::saved_value(ctx, &SETTINGS_KEY);
+    // Mesh shares View › Show › Mesh so the menu and the options bar stay one setting (#18535).
+    settings.show_mesh = app.ui.view.show.mesh;
     let textures = PreviewTextures::new(&mut app.texture_serials, format!("puppet-{key}"), PreviewPixels::new(image, [1.0, 1.0]));
     let solver = PuppetPinSolver::new(surface, bounds, &settings.options);
     if solver.is_empty() {
@@ -535,6 +559,7 @@ pub fn control(app: &mut PhotocraftApp, ui: &Value) -> Result<Value, String> {
 /// pointer and key input produced, so a second pass in one frame applies nothing the first did; Enter commits and
 /// Escape with no drag cancels.
 pub fn canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Rect) {
+    sync_show_mesh_from_view(app);
     let Some(size) = app.session.active().map(|st| [st.doc.size.width, st.doc.size.height]) else { return };
     let Some(s) = app.distort.puppet.as_ref() else { return };
     let b = s.bounds;
@@ -572,6 +597,7 @@ pub(crate) fn bar_key(app: &PhotocraftApp) -> Option<u64> {
 /// The options bar: Mode, Density, Expansion, Show Mesh, the selected pin's depth and rotation, Remove All Pins,
 /// commit and cancel.
 pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    sync_show_mesh_from_view(app);
     let Some(s) = app.distort.puppet.as_ref() else { return };
     let output = PinWarpBar::new(&s.warp).notice(s.notice.as_deref()).show(ui);
     for edit in output.edits {

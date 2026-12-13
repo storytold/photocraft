@@ -1,11 +1,12 @@
 //! The Background Eraser's compact brush popup (#11910): the Brush Preset picker's compact form
 //! (no preset list, search or gear) that its options-bar chip and a canvas right-click open, as in
-//! Photoshop. The picker's head shows Size, Hardness and the tip widget; [`rows`] adds Spacing and
-//! the "Size:" and "Tolerance:" pen selects (Off · Pen Pressure · Stylus Wheel), each with the
-//! reference's tablet warning while it is set to a pen control (#18059).
+//! Photoshop. The picker's head shows Size, Hardness and the tip widget. [`rows`] adds Spacing,
+//! Angle, Roundness and the "Size:" and "Tolerance:" pen selects, with their tablet warnings.
 //!
-//! The Color Replacement tool's popup (#11931) is the same compact form: [`color_replacement_rows`]
-//! adds the Angle and Roundness fields after Spacing and alerts on a Spacing typed out of range.
+//! The Color Replacement tool's popup (#11931) uses the same fields and additionally reports
+//! values typed out of range for the caller's alert. Quick Selection's popup (#12928) is the same
+//! without the "Tolerance:" select, which belongs to the erasing and replacing tools:
+//! [`quick_selection_rows`].
 //!
 //! The rows edit the caller's copy of the brush; the Tolerance control is a tool option
 //! (`ToolOptions::bg_tolerance_control`, `ToolOptions::cr_tolerance_control`).
@@ -75,13 +76,13 @@ fn warning(ui: &mut egui::Ui) {
     Icon::new(IconSpec::svg(IconId::new("warning"))).tone(Tone::Warn).label(tl!(PRESSURE_WARNING).to_owned()).show(ui);
 }
 
-/// The app rows of the compact picker, under its head: Spacing, the "Size:" and "Tolerance:" selects
-/// and their tablet warnings. They edit `brush` and the tool's Tolerance control. Returns the coalesce
-/// key of a Spacing edit, so the caller commits a scrub as one history step.
+/// The Background Eraser's rows under the compact picker's head. Returns the coalesce key of a
+/// brush edit, so the caller commits a scrub as one history step.
 pub fn rows(ui: &mut egui::Ui, brush: &mut BrushSettings, tolerance_control: &mut String) -> Option<String> {
     let (key, _) = spacing_row(ui, brush);
-    pen_rows(ui, brush, tolerance_control);
-    key
+    let tip = tip_rows(ui, brush);
+    pen_rows(ui, brush, Some(tolerance_control));
+    key.or(tip.key)
 }
 
 /// What the Color Replacement rows report: the coalesce key of a brush edit, and a value typed out of
@@ -97,8 +98,25 @@ pub struct RowsOutput {
 /// Roundness fields, then the "Size:" and "Tolerance:" selects with their tablet warnings. The Angle
 /// is the brush's own, so it is the value the options bar and the Brush Settings panel show.
 pub fn color_replacement_rows(ui: &mut egui::Ui, brush: &mut BrushSettings, tolerance_control: &mut String) -> RowsOutput {
+    compact_rows(ui, brush, Some(tolerance_control))
+}
+
+/// Quick Selection's rows under the compact picker's head (#12928): the Color Replacement rows without
+/// the "Tolerance:" select, so Spacing, Angle, Roundness and "Size:".
+pub fn quick_selection_rows(ui: &mut egui::Ui, brush: &mut BrushSettings) -> RowsOutput {
+    compact_rows(ui, brush, None)
+}
+
+/// Spacing, Angle, Roundness and the pen selects; the "Tolerance:" select only with a `tolerance_control`.
+fn compact_rows(ui: &mut egui::Ui, brush: &mut BrushSettings, tolerance_control: Option<&mut String>) -> RowsOutput {
     let (spacing_key, spacing_alert) = spacing_row(ui, brush);
-    let mut out = RowsOutput { key: spacing_key, out_of_range: spacing_alert };
+    let tip = tip_rows(ui, brush);
+    pen_rows(ui, brush, tolerance_control);
+    RowsOutput { key: spacing_key.or(tip.key), out_of_range: spacing_alert.or(tip.out_of_range) }
+}
+
+/// The compact picker's numeric fields edit the same brush as its tip widget.
+fn tip_rows(ui: &mut egui::Ui, brush: &mut BrushSettings) -> RowsOutput {
     let angle = crate::tools::option_cells::number(tl!("Angle"), Bind::bound(&mut brush.angle), -180.0..=180.0).whole().unit("°").show(ui);
     let mut roundness = brush.roundness * 100.0;
     let shown = roundness;
@@ -106,12 +124,8 @@ pub fn color_replacement_rows(ui: &mut egui::Ui, brush: &mut BrushSettings, tole
     if roundness != shown {
         brush.roundness = (roundness / 100.0).clamp(0.01, 1.0);
     }
-    for cell in [&angle, &round] {
-        out.key = out.key.or_else(|| cell.events.iter().find_map(|e| crate::history_keys::coalesce("brush", e)));
-    }
-    out.out_of_range = out.out_of_range.or(angle.out_of_range).or(round.out_of_range);
-    pen_rows(ui, brush, tolerance_control);
-    out
+    let key = [&angle, &round].into_iter().flat_map(|cell| cell.events.iter()).find_map(|e| crate::history_keys::coalesce("brush", e));
+    RowsOutput { key, out_of_range: angle.out_of_range.or(round.out_of_range) }
 }
 
 /// The Spacing slider (1 to 1000 %, whole percents). Returns the coalesce key of an edit and the alert
@@ -128,8 +142,9 @@ fn spacing_row(ui: &mut egui::Ui, brush: &mut BrushSettings) -> (Option<String>,
     (key, out.out_of_range)
 }
 
-/// The "Size:" and "Tolerance:" pen selects, each with its tablet warning while set to a pen control.
-fn pen_rows(ui: &mut egui::Ui, brush: &mut BrushSettings, tolerance_control: &mut String) {
+/// The "Size:" and, with a `tolerance_control`, "Tolerance:" pen selects, each with its tablet warning
+/// while set to a pen control.
+fn pen_rows(ui: &mut egui::Ui, brush: &mut BrushSettings, tolerance_control: Option<&mut String>) {
     let entries = pen_entries();
     let size = Row::new().show(ui, |ui, _| {
         let control = size_control(brush);
@@ -142,6 +157,7 @@ fn pen_rows(ui: &mut egui::Ui, brush: &mut BrushSettings, tolerance_control: &mu
     if let Some(Some(control)) = size.inner {
         set_size_control(brush, &control);
     }
+    let Some(tolerance_control) = tolerance_control else { return };
     Row::new().show(ui, |ui, _| {
         let picked = Select::new(tl!("Tolerance:"), Bind::given(tolerance_control.clone()), &entries).show(ui).events.committed().cloned();
         if warns(tolerance_control) {
@@ -156,3 +172,7 @@ fn pen_rows(ui: &mut egui::Ui, brush: &mut BrushSettings, tolerance_control: &mu
 #[cfg(test)]
 #[path = "bg_eraser_popup_warning_tests.rs"]
 mod warning_tests;
+
+#[cfg(test)]
+#[path = "../background_eraser_popup_angle_roundness_tests.rs"]
+mod angle_roundness_tests;
