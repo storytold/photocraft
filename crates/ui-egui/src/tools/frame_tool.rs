@@ -32,7 +32,7 @@ use craft::ui::primitives::Draw;
 use craft::ui::text::NumberField;
 use egui::{Pos2, Stroke, StrokeKind};
 use photocraft_doc::StrokeAlign;
-use photocraft_doc::{Frame, Layer, LayerContent, LayerId};
+use photocraft_doc::{DocId, Frame, Layer, LayerContent, LayerId};
 use photocraft_engine::presets::PresetsExt;
 use photocraft_geom::{Affine, Point, Rect};
 use serde::{Deserialize, Serialize};
@@ -44,6 +44,8 @@ mod content_drag_tests;
 #[cfg(test)]
 mod options_stroke_target_tests;
 mod properties;
+#[cfg(test)]
+mod properties_stroke_picker_tests;
 #[cfg(test)]
 mod properties_stroke_range_tests;
 #[cfg(test)]
@@ -347,11 +349,10 @@ fn shape_params(app: &PhotocraftApp, r: [i64; 4]) -> Value {
     if let Some(percent) = star_percent(&app.ui.frame_tool) {
         p["starRatio"] = json!(percent);
     }
-    if shape == "custom" {
-        let name = app.ui.presets_ui.shape();
-        if let Some(sh) = photocraft_engine::presets::shapes::all_groups(&app.session).iter().flat_map(|g| &g.items).find(|s| s.name == name) {
-            p["path"] = photocraft_engine::vector_cmds::path_json(&sh.path);
-        }
+    if shape == "custom"
+        && let Some(sh) = crate::panels::preset_browser::chosen_shape(app)
+    {
+        p["path"] = photocraft_engine::vector_cmds::path_json(&sh.path);
     }
     if let Some(s) = &app.ui.frame_tool.stroke {
         p["stroke"] = stroke::json(s);
@@ -1158,6 +1159,23 @@ pub(crate) fn confirm_stroke_color(app: &mut PhotocraftApp, color: craft::theme:
         tool.stroke_style = stroke.clone();
         tool.stroke = Some(stroke);
     }
+}
+
+/// The Color Picker's OK for the stroke of frame `layer` in Properties (#2144): the stroke takes the colour and keeps its
+/// width, alignment and the colour's alpha; a frame whose stroke was turned off meanwhile gets the default stroke.
+pub(crate) fn confirm_frame_stroke_color(app: &mut PhotocraftApp, document: DocId, layer: LayerId, color: craft::theme::Srgba) -> Result<Value, String> {
+    let st = app.session.active().ok_or("no document open")?;
+    if st.doc.id != document {
+        return Err("the target document is no longer active".into());
+    }
+    let frame = st.doc.layer(layer).and_then(|l| l.frame.as_ref()).ok_or("the target frame no longer exists")?;
+    let mut s = frame.stroke.clone().unwrap_or_default();
+    let alpha = match s.paint {
+        photocraft_doc::Fill::Solid(c) => c.alpha,
+        _ => 1.0,
+    };
+    s.paint = photocraft_doc::Fill::Solid(photocraft_doc::Color::rgba(color.r, color.g, color.b, alpha));
+    app.run("layer.frame.set", json!({"layer": layer.0, "stroke": stroke::json(&s)}))
 }
 
 /// The Frame tool's options-bar stroke (#13873): the stroke swatch (No Color by default) with the recent colours and
