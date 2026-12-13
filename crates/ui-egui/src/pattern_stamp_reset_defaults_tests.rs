@@ -82,6 +82,23 @@ fn the_tools_own_pattern_is_what_the_stroke_uses() {
     assert_ne!(photocraft_engine::presets::patterns::current(&app.session).map(|p| p.id.clone()), own);
 }
 
+/// A deleted first built-in must not leave Reset Tool storing its id: the tool's own pattern goes
+/// to the first built-in of the group that still exists in the session library.
+#[test]
+fn reset_skips_a_deleted_first_builtin_pattern() {
+    let mut app = app();
+    let group = photocraft_engine::presets::patterns::builtin_groups().into_iter().next().expect("a builtin group");
+    let (first, second) = (group.items[0].clone(), group.items[1].clone());
+    app.session.patterns.items.retain(|p| p.id != first);
+    pick(&mut app, Tool::PatternStamp);
+    app.ui.tool_options.pattern_stamp_pattern = Some(first.clone());
+
+    invoke(&mut app, "tool.reset", json!({}));
+
+    assert_eq!(app.ui.tool_options.pattern_stamp_pattern.as_deref(), Some(second.as_str()), "the first builtin still in the library");
+    assert_eq!(crate::retouch_ui::pattern_stamp_pattern_id(&app).as_deref(), Some(second.as_str()), "the stroke paints with it");
+}
+
 #[test]
 fn a_recorded_pattern_the_library_no_longer_holds_falls_back_to_the_shared_one() {
     let mut app = app();

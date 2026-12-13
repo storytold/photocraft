@@ -92,14 +92,14 @@ fn reset_tool(app: &mut PhotocraftApp, tool: Tool) {
     if tool == Tool::Zoom {
         app.session.prefs.edit(|p| p.general.zoom_resizes_windows = false);
     }
-    // Pattern Stamp: its own pattern goes back to the first of the first default group, while Fill
-    // and the Paint Bucket keep the shared pattern selection (#12868). A missing built-in leaves
-    // the tool following the shared selection, so no stale id can be painted.
+    // Pattern Stamp: its own pattern goes back to the first pattern of the first default group that
+    // still exists in the session library (a deleted built-in must not leave a stale id stored),
+    // while Fill and the Paint Bucket keep the shared pattern selection (#12868). No built-in left in
+    // that group leaves the tool following the shared selection, so no stale id can be painted.
     if tool == Tool::PatternStamp
         && let Some(id) = photocraft_engine::presets::patterns::builtin_groups()
             .first()
-            .and_then(|g| g.items.first())
-            .filter(|id| app.session.patterns.items.iter().any(|p| p.id == **id))
+            .and_then(|g| g.items.iter().find(|id| app.session.patterns.items.iter().any(|p| &p.id == *id)))
     {
         app.ui.tool_options.pattern_stamp_pattern = Some(id.clone());
     }
