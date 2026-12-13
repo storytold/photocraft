@@ -508,6 +508,10 @@ mod paint_bucket_refusal_alerts_tests;
 mod eraser_locked_mask_alert_tests;
 
 #[cfg(test)]
+#[path = "history_brush_format_alert_tests.rs"]
+mod history_brush_format_alert_tests;
+
+#[cfg(test)]
 #[path = "../eraser_adjustment_content_tests.rs"]
 mod eraser_adjustment_content_tests;
 
