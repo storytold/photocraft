@@ -362,7 +362,8 @@ fn gesture_open<T>(events: &EditEvents<T>) -> bool {
 }
 
 /// Where the box puts the moving texture's corners: the box's own, or, when the texture covers
-/// more than the frame (the styles of a box over several layers reach past it), where the frame's
+/// more than the frame (the styles of a box over several layers, or a paragraph's letters outside
+/// its text box, reach past it), where the frame's
 /// transform takes the texture's rect.
 pub(super) fn texture_quad(t: &FreeTransform, pv: &OpenPreview) -> [Point; 4] {
     let quad = t.session.quad();
@@ -372,10 +373,14 @@ pub(super) fn texture_quad(t: &FreeTransform, pv: &OpenPreview) -> [Point; 4] {
         let b = p.frame;
         return [(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)].map(|(x, y)| m.apply(Point::new(x, y)));
     }
-    match pv.several.as_ref() {
-        Some(sv) => several_quad(t, sv),
-        None => quad,
-    }
+    let bounds = match (pv.texture_frame, pv.several.as_ref()) {
+        (Some(frame), _) => Some(frame),
+        (None, Some(sv)) => return several_quad(t, sv),
+        (None, None) => pv.texture_rect.map(|r| Rect::new(f64::from(r.x0), f64::from(r.y0), f64::from(r.x1), f64::from(r.y1))),
+    };
+    let Some(r) = bounds else { return quad };
+    let Some(h) = t.session.homography() else { return quad };
+    [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)].map(|(x, y)| h.apply(Point::new(x, y)))
 }
 
 /// Where the box puts the texture of the moving layers `sv`: the box's own quad when they fill it,
@@ -385,9 +390,9 @@ fn several_quad(t: &FreeTransform, sv: &super::Several) -> [Point; 4] {
     if sv.rect == sv.frame {
         return quad;
     }
+    let r = Rect::new(f64::from(sv.rect.x0), f64::from(sv.rect.y0), f64::from(sv.rect.x1), f64::from(sv.rect.y1));
     let Some(h) = t.session.homography() else { return quad };
-    let r = sv.rect;
-    [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)].map(|(x, y)| h.apply(Point::new(f64::from(x), f64::from(y))))
+    [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)].map(|(x, y)| h.apply(Point::new(x, y)))
 }
 
 /// The monitor conversion of the preview, or `None` when the display is the identity. Selection
