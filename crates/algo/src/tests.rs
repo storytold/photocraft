@@ -1,5 +1,6 @@
 use super::*;
 use photocraft_color::{PixelFormat, SampleType};
+mod adversarial_native;
 mod ext;
 mod mosaic;
 mod selection_mix;
@@ -109,6 +110,8 @@ fn all_filters() -> Vec<FilterParams> {
         FilterParams::SmartSharpen { amount: 100.0, radius: 1.0, reduce_noise: 20.0 },
         FilterParams::HighPass { radius: 3.0 },
         FilterParams::AddNoise { amount: 25.0, distribution: Distribution::Gaussian, monochromatic: false, seed: 3 },
+        FilterParams::AddNoise { amount: 25.0, distribution: Distribution::Uniform, monochromatic: true, seed: 3 },
+        FilterParams::AddNoise { amount: 25.0, distribution: Distribution::Gaussian, monochromatic: true, seed: 3 },
         FilterParams::Median { radius: 2.0 },
         FilterParams::DustAndScratches { radius: 2.0, threshold: 10.0 },
         FilterParams::Minimum { radius: 1.0, preserve: Preserve::Squareness },
@@ -290,24 +293,49 @@ fn high_pass_of_flat_is_mid_gray() {
     assert!((p[0] - 0.5).abs() < 1e-5 && (p[1] - 0.5).abs() < 1e-5);
 }
 
+/// Both noise distributions preserve alpha and share a seeded value across color channels.
 #[test]
 fn noise_is_deterministic_monochrome_and_centred() {
-    let s = flat(SampleType::F32, R, [0.5, 0.5, 0.5, 1.0]);
-    let p = FilterParams::AddNoise { amount: 50.0, distribution: Distribution::Uniform, monochromatic: true, seed: 1 };
-    let a = run(&s, &p);
-    assert_eq!(a, run(&s, &p));
-    let v = a.read_region(R);
-    let mut mean = 0.0;
-    for px in v.as_chunks::<4>().0 {
-        assert_eq!(px[0], px[1]);
-        assert_eq!(px[1], px[2]);
-        assert!((px[0] - 0.5).abs() <= 0.25 + 1e-6);
-        mean += px[0];
+    for distribution in [Distribution::Uniform, Distribution::Gaussian] {
+        let s = flat(SampleType::F32, R, [0.5, 0.5, 0.5, 1.0]);
+        let p = FilterParams::AddNoise { amount: 50.0, distribution, monochromatic: true, seed: 1 };
+        let a = run(&s, &p);
+        assert_eq!(a, run(&s, &p));
+        let v = a.read_region(R);
+        let mut mean = 0.0;
+        for px in v.as_chunks::<4>().0 {
+            assert_eq!(px[0], px[1]);
+            assert_eq!(px[1], px[2]);
+            if matches!(distribution, Distribution::Uniform) {
+                assert!((px[0] - 0.5).abs() <= 0.25 + 1e-6);
+            }
+            assert_eq!(px[3], 1.0);
+            mean += px[0];
+        }
+        mean /= (v.len() / 4) as f32;
+        assert!((mean - 0.5).abs() < 0.03, "{mean}");
+        let other_seed = run(&s, &FilterParams::AddNoise { amount: 50.0, distribution, monochromatic: true, seed: 2 });
+        assert_ne!(a, other_seed);
     }
-    mean /= (v.len() / 4) as f32;
-    assert!((mean - 0.5).abs() < 0.03, "{mean}");
-    let other_seed = run(&s, &FilterParams::AddNoise { amount: 50.0, distribution: Distribution::Uniform, monochromatic: true, seed: 2 });
-    assert_ne!(a, other_seed);
+}
+
+/// RGB8 goldens from 799e1296's original Add Noise, before monochrome sampling was hoisted.
+#[test]
+fn monochrome_noise_matches_original_rgb8_bytes() {
+    let area = Rect::new(0, 0, 3, 2);
+    let mut source = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, false));
+    source.fill_rect(area, &[0.5, 0.5, 0.5]);
+    let rgb_bytes = |surface: &Surface| surface.read_region(area).iter().map(|v| (v * 255.0).round() as u8).collect::<Vec<_>>();
+    let cases: [(Distribution, [u8; 18]); 2] = [
+        (Distribution::Uniform, [65, 65, 65, 96, 96, 96, 134, 134, 134, 67, 67, 67, 86, 86, 86, 118, 118, 118]),
+        (Distribution::Gaussian, [105, 105, 105, 104, 104, 104, 117, 117, 117, 103, 103, 103, 167, 167, 167, 136, 136, 136]),
+    ];
+    for (distribution, expected) in cases {
+        let monochrome = apply(&source, &FilterParams::AddNoise { amount: 50.0, distribution, monochromatic: true, seed: 1 }, area, area, None);
+        assert_eq!(rgb_bytes(&monochrome).as_slice(), expected.as_slice(), "{distribution:?}");
+        let colored = apply(&source, &FilterParams::AddNoise { amount: 50.0, distribution, monochromatic: false, seed: 1 }, area, area, None);
+        assert!(rgb_bytes(&colored).as_chunks::<3>().0.iter().any(|pixel| pixel[0] != pixel[1] || pixel[1] != pixel[2]), "{distribution:?}");
+    }
 }
 
 #[test]
@@ -712,4 +740,64 @@ fn blur_halos_follow_the_clamped_radius_and_never_overflow() {
     assert_eq!(smart(f32::INFINITY).halo(), Halo::Radius(101));
     let gaussian = FilterParams::GaussianBlur { radius: f32::INFINITY };
     assert_eq!(gaussian.halo(), Halo::Radius(i32::MAX));
+}
+
+/// Radial Blur reads past the frame as its edge pixels, as Photoshop does (#10542): a Spin arc
+/// leaves the canvas near the corners, and an opaque layer stays opaque there instead of fading.
+/// Photoshop 2025, Spin 10 on an opaque 200 × 200 layer: every pixel keeps full alpha.
+#[test]
+fn radial_spin_keeps_an_opaque_layer_opaque_at_the_corners() {
+    let b = Rect::new(0, 0, 64, 64);
+    let mut src = crate::image::Image::new(b, 4);
+    for px in src.data.as_chunks_mut::<4>().0 {
+        px.copy_from_slice(&[0.8, 0.5, 0.2, 1.0]);
+    }
+    let ctx = Ctx { bounds: b, mode: photocraft_color::ColorMode::Rgb, alpha: true };
+    for method in [RadialMethod::Spin, RadialMethod::Zoom] {
+        let params = FilterParams::RadialBlur { amount: 10.0, method, quality: RadialQuality::Good, center_x: 0.5, center_y: 0.5 };
+        let out = kernel(&params, &src, b, &ctx);
+        for (i, px) in out.as_chunks::<4>().0.iter().enumerate() {
+            let (x, y) = (i % 64, i / 64);
+            assert!((px[3] - 1.0).abs() < 1e-5, "{method:?} at ({x}, {y}): alpha {}", px[3]);
+            assert!((px[0] - 0.8).abs() < 1e-5, "{method:?} at ({x}, {y}): red {}", px[0]);
+        }
+    }
+}
+
+/// Displace reads the output area grown by its map's reach (#10444). Without a selection the
+/// engine frames the canvas and the layer's pixels past it, so that source reaches past the canvas
+/// into the frame, and filter admission prices it (tanish2k09 review on #10462): at least the
+/// source [`distort2::displace_source`] allocates, past the canvas too, beyond what a filter that
+/// reads only the canvas is charged.
+#[test]
+fn displace_admission_counts_a_frame_past_the_canvas() {
+    let params = FilterParams::Displace { horizontal: 10.0, vertical: 10.0, stretch: true, undefined: UndefinedAreas::Repeat, map: None, map_8bit: true };
+    let canvas = Rect::new(0, 0, 128, 128);
+    let frame = Rect::new(0, 0, 256, 256);
+    let mut layer = Surface::new(PixelFormat::RGBA8);
+    layer.fill_rect(frame, &[0.5, 0.25, 0.75, 1.0]);
+    let source = distort2::displace_source(&layer, canvas, frame, (10.0, 10.0), UndefinedAreas::Repeat);
+    assert!(source.rect.intersect(&frame).size().area() > canvas.size().area(), "the source reaches past the canvas into the frame");
+    let floats = 4 * 4u64;
+    let canvas_only = FilterParams::Shear { points: vec![[0.0, 0.0], [1.0, 0.0]], undefined: UndefinedAreas::Repeat };
+    let extra = working_bytes(&params, canvas, frame, 4) - working_bytes(&canvas_only, canvas, canvas, 4);
+    assert!(extra >= (source.rect.size().area() - canvas.size().area()) * floats, "the source's pixels past the canvas, as floats: {extra}");
+}
+
+/// CodeRabbit on #10462: a layer pixel a million pixels past the canvas on both axes makes
+/// Displace's frame about 10¹² pixels, but Displace reads only the canvas grown by its map's
+/// reach, so admission charges the same as for a frame of the canvas alone, a few MB, not 16 TB.
+#[test]
+fn displace_admission_prices_its_source_not_a_frame_to_a_far_pixel() {
+    let params = FilterParams::Displace { horizontal: 10.0, vertical: 10.0, stretch: true, undefined: UndefinedAreas::Wrap, map: None, map_8bit: true };
+    let canvas = Rect::new(0, 0, 128, 128);
+    let mut layer = Surface::new(PixelFormat::RGBA8);
+    layer.fill_rect(canvas, &[0.5, 0.25, 0.75, 1.0]);
+    layer.write_pixel(1_000_000, 1_000_000, &[1.0, 0.0, 0.0, 1.0]);
+    let frame = canvas.union(&layer.content_bounds());
+    let bytes = working_bytes(&params, canvas, frame, 4);
+    assert_eq!(bytes, working_bytes(&params, canvas, canvas, 4), "the frame's size is not charged");
+    assert!(bytes < 64 << 20, "{bytes} bytes");
+    let source = distort2::displace_source(&layer, canvas, frame, (10.0, 10.0), UndefinedAreas::Wrap);
+    assert!(bytes >= source.data.len() as u64 * 4, "at least the source it reads");
 }

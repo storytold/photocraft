@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct CurvePoint {
     pub input: f32,
     pub output: f32,
@@ -18,7 +18,7 @@ pub fn is_identity_curve(points: &[CurvePoint]) -> bool {
 }
 
 /// A 3D LUT file format (Photoshop's `LUTFormat`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub enum LutFormat {
     #[serde(rename = "cube")]
     Cube,
@@ -28,11 +28,18 @@ pub enum LutFormat {
     Look,
 }
 
-/// A Color Lookup's LUT file as loaded: its format and bytes.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// A Color Lookup's LUT file as loaded: its format and bytes, and for a 3D `.cube` the Data Order and Table Order it
+/// was read in (the table holds the file in those orders; the bytes stay as loaded).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct LutSource {
     pub format: LutFormat,
     pub bytes: Arc<Vec<u8>>,
+    /// Data Order BGR: each line of the file read as blue, green, red.
+    #[serde(default)]
+    pub data_order_bgr: bool,
+    /// Table Order RGB: the red index the slowest-changing one, not the standard fastest.
+    #[serde(default)]
+    pub table_order_rgb: bool,
 }
 
 /// Entries in a pencil-drawn Curves map (one per 8-bit level, as in PSD `curv` maps).
@@ -92,7 +99,7 @@ pub fn lut3d_len(size: u32) -> Option<usize> {
     usize::try_from(size).ok()?.checked_pow(3)?.checked_mul(3)
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct LevelsChannel {
     pub in_black: f32,
     pub in_white: f32,
@@ -111,7 +118,7 @@ impl Default for LevelsChannel {
 /// happens in display RGB; `Cmyk` and `Lab` records are applied to the pixel converted into that
 /// space (the same conversions the document's surfaces use), so ink and Lab channel edits behave
 /// like Photoshop's in CMYK and Lab documents. Grayscale documents use `Rgb` with the master record.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub enum ToneSpace {
     /// `per_channel` = red, green, blue.
     #[default]
@@ -125,7 +132,7 @@ pub enum ToneSpace {
 }
 
 /// One of Hue/Saturation's six colour ranges (reds, yellows, greens, cyans, blues, magentas).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct HueRange {
     /// Hue shift in degrees (-180..=180).
     pub hue: f32,
@@ -190,12 +197,39 @@ impl HueRange {
     }
 }
 
+/// A Vibrance saved before Use Legacy existed used the older method (#18837).
+fn legacy_vibrance() -> bool {
+    true
+}
+
 fn default_hue_ranges() -> [HueRange; 6] {
     HueRange::defaults()
 }
 
+/// Hue/Saturation's Colorize hue / saturation / lightness while it was never set (what Photoshop
+/// writes into `hue2`'s colorize slot).
+pub const HUE_SATURATION_COLORIZE_DEFAULTS: [f32; 3] = [30.0, 25.0, 0.0];
+/// Hue/Saturation's master hue / saturation / lightness while it was never set.
+pub const HUE_SATURATION_MASTER_DEFAULTS: [f32; 3] = [0.0; 3];
+
+/// A gradient as Photoshop's Gradient Editor holds it (#8351): a few colour stops, a midpoint
+/// on each segment, Smoothness and the interpolation method, which renderers bake into dense
+/// linear stops.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+pub struct GradientSource {
+    /// Colour stops (location 0..1, sRGB), in location order.
+    pub stops: Vec<(f32, [f32; 3])>,
+    /// Where each segment's halfway colour sits, as a fraction of it (0.5 = the middle): one per
+    /// segment, `stops.len() - 1`.
+    pub midpoints: Vec<f32>,
+    /// Photoshop's Smoothness, 0..1.
+    pub smoothness: f32,
+    /// `classic`, `perceptual`, `linear` or `smooth`.
+    pub method: String,
+}
+
 /// Photoshop adjustment layers (Layer → New Adjustment Layer).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub enum Adjustment {
     BrightnessContrast {
         brightness: f32,
@@ -237,8 +271,21 @@ pub enum Adjustment {
     Vibrance {
         vibrance: f32,
         saturation: f32,
+        /// Color Temperature, −100..100 (0 = none) (#18836). Documents saved before this field load it as 0.
+        #[serde(default)]
+        temperature: f32,
+        /// Color Tint, −100..100 (positive toward magenta) (#18836). Loads as 0 when absent.
+        #[serde(default)]
+        tint: f32,
+        /// Use Legacy (#18837): Vibrance and Saturation use the older method of the reference
+        /// application (also Image › Adjustments › Vibrance's) instead of its current one. New
+        /// layers start with it off; documents saved before this field load it on, so they keep
+        /// their look.
+        #[serde(default = "legacy_vibrance")]
+        use_legacy: bool,
     },
-    /// Master hue / saturation / lightness (or the Colorize colour) plus six hue ranges.
+    /// The active hue / saturation / lightness (master, or the Colorize colour when `colorize`)
+    /// plus six hue ranges.
     HueSaturation {
         hue: f32,
         saturation: f32,
@@ -246,6 +293,12 @@ pub enum Adjustment {
         colorize: bool,
         #[serde(default = "default_hue_ranges")]
         ranges: [HueRange; 6],
+        /// The other hue / saturation / lightness set, kept while it is not shown: the Colorize
+        /// values when `colorize` is off, the master values when it is on (PSD `hue2` stores
+        /// both). `None` is that set at its defaults (colorize 30 / 25 / 0, master 0 / 0 / 0);
+        /// files from before the field load as `None`. Rendering reads only the active set.
+        #[serde(default)]
+        inactive: Option<[f32; 3]>,
     },
     ColorBalance {
         shadows: [f32; 3],
@@ -262,9 +315,20 @@ pub enum Adjustment {
         density: f32,
         preserve_luminosity: bool,
     },
+    /// `matrix`: one row per RGB output (red, green, blue), each `[red, green, blue, constant]`
+    /// as fractions (1 = 100 %); with `monochrome` the first row is the gray mix.
     ChannelMixer {
         matrix: [[f32; 4]; 3],
         monochrome: bool,
+        /// A CMYK document's mixer (Photoshop's Cyan, Magenta, Yellow and Black outputs): one row
+        /// per output, each `[cyan, magenta, yellow, black, constant]`, evaluated on the ink
+        /// amounts (0 none, 1 full; a positive constant adds ink). When set, `matrix` is unused;
+        /// with `monochrome` the first row is the mix the black ink gets, and cyan, magenta and
+        /// yellow are cleared. `.pcraft` files from builds before #8047 have no such field and
+        /// load as `None`; those builds ignore it, so they reopen a CMYK mixer as `matrix`
+        /// (identity) and drop the ink rows on their next save.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cmyk: Option<[[f32; 5]; 4]>,
     },
     /// A 3D LUT: `size`³ RGB triplets, red varying fastest (`((b·size + g)·size + r)·3`), in 0..=1.
     /// `lut` is None for a lookup Photoshop stores as an ICC profile (identity here).
@@ -292,11 +356,17 @@ pub enum Adjustment {
         level: f32,
     },
     GradientMap {
+        /// The gradient as rendered: linear sRGB stops.
         stops: Vec<(f32, [f32; 3])>,
         reverse: bool,
         /// Ordered dither of ±½ an 8-bit step to hide banding.
         #[serde(default)]
         dither: bool,
+        /// The gradient as Photoshop's Gradient Editor holds it, when the map has one (#8351):
+        /// `stops` is it baked for rendering. The editor shows these stops, and a PSD save writes
+        /// them, not the dense baked ones.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<GradientSource>,
     },
     /// Per range (reds, yellows, greens, cyans, blues, magentas, whites, neutrals, blacks) the
     /// cyan, magenta, yellow and black change in percent (-100..=100), as in Photoshop.
@@ -311,6 +381,9 @@ pub enum Adjustment {
         raw: std::sync::Arc<[u8]>,
     },
 }
+
+/// The neutral CMYK Channel Mixer: each ink from itself at 100 %, no constant.
+pub const CMYK_MIXER_IDENTITY: [[f32; 5]; 4] = [[1.0, 0.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0, 0.0]];
 
 impl Adjustment {
     pub fn label(&self) -> &str {
@@ -336,7 +409,7 @@ impl Adjustment {
     }
 
     pub fn default_hue_saturation() -> Self {
-        Adjustment::HueSaturation { hue: 0.0, saturation: 0.0, lightness: 0.0, colorize: false, ranges: HueRange::defaults() }
+        Adjustment::HueSaturation { hue: 0.0, saturation: 0.0, lightness: 0.0, colorize: false, ranges: HueRange::defaults(), inactive: None }
     }
 
     pub fn identity_curves() -> Self {
@@ -375,7 +448,8 @@ mod tests {
     #[test]
     fn old_files_get_neutral_new_fields() {
         let a: Adjustment = serde_json::from_str(r#"{"HueSaturation":{"hue":1.0,"saturation":2.0,"lightness":3.0,"colorize":false}}"#).unwrap();
-        assert!(matches!(a, Adjustment::HueSaturation { ranges, .. } if ranges == HueRange::defaults()));
+        assert!(matches!(&a, Adjustment::HueSaturation { ranges, .. } if *ranges == HueRange::defaults()));
+        assert!(matches!(&a, Adjustment::HueSaturation { inactive: None, .. }), "no second H/S/L set: that set is at its defaults");
         let c: Adjustment = serde_json::from_str(r#"{"Curves":{"master":[],"per_channel":[[],[],[]]}}"#).unwrap();
         assert!(matches!(c, Adjustment::Curves { space: ToneSpace::Rgb, pencil: false, .. }));
         let g: Adjustment = serde_json::from_str(r#"{"GradientMap":{"stops":[],"reverse":true}}"#).unwrap();

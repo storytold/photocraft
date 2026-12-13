@@ -3,7 +3,7 @@ use super::consts::{MAP16, MAP32};
 use super::kit::MapDraw;
 use super::paging::field_reaches;
 use super::textures::{FxEntry, FxKey, ProgState, Stats, Tex};
-use super::{Arc, Compositor, Document, FieldKind, HashMap, LayerContent, Rect, Unsupported, fx, plan};
+use super::{Compositor, Document, FieldKind, HashMap, LayerContent, Rect, Unsupported, fx, plan};
 
 impl Compositor {
     /// Build or update the effect maps of one layer over `region`: its whole effect region, or
@@ -20,7 +20,7 @@ impl Compositor {
         region: Rect,
         stats: &mut Stats,
     ) -> Result<(), Unsupported> {
-        let layer = f.layer;
+        let layer = &*f.layer;
         let canvas = doc.bounds();
         let is_group = matches!(layer.content, LayerContent::Group(_));
         let shape_key = if is_group { fx::group_key(layer, &doc.global_light, &mut |_| {}) } else { fx::shape_key(layer, canvas) };
@@ -31,8 +31,13 @@ impl Compositor {
         // What changed: everything (new settings / size), the position only, some tiles, or
         // nothing.
         let mut damage = Rect::EMPTY;
-        let prev = self.fx.get(&key).filter(|e| e.shape_key == shape_key).map(|e| e.region);
+        let cached = self.fx.get(&key).map(|e| (e.region, e.shape_key == shape_key));
+        let prev = cached.filter(|c| c.1).map(|c| c.0);
         let mut rebuild = true;
+        // The shape over the whole region when a move check computed it and it differed.
+        let mut fresh = None;
+        // Kept maps moved with the layer: programs that sample the document by position redo.
+        let mut moved = false;
         if prev == Some(region)
             && let Some(e) = self.fx.get(&key)
         {
@@ -47,20 +52,31 @@ impl Compositor {
                 damage = if damage.is_empty() { d } else { damage.union(&d) };
             }
             damage = damage.intersect(&region);
-        } else if let Some(old) = prev
+        } else if let Some((old, same_key)) = cached
+            && (same_key || is_group)
+            && old != region
             && (old.width(), old.height()) == (rw, rh)
             && !region.is_empty()
         {
             // Moved by whole pixels: maps are computed relative to the region, so if the shape
-            // moved unchanged with it, every map is still exact.
+            // moved unchanged with it, every map is still exact. A group's key holds its
+            // children's tiles by position, so a moved group always misses it (#8334); the shape
+            // check decides whether the kept maps are reused. Programs that sample a pattern by
+            // document position are re-run below (`anchored`).
             let v = fx::shape(doc, layer, region);
-            if let Some(e) = self.fx.get_mut(&key)
-                && v == e.shape_cpu
-            {
-                e.region = region;
-                rebuild = false;
+            match self.fx.get_mut(&key) {
+                Some(e) if v == e.shape_cpu => {
+                    e.region = region;
+                    if is_group {
+                        e._pin = fx::group_pins(layer, &doc.global_light);
+                        e.shape_key = shape_key;
+                    }
+                    rebuild = false;
+                    moved = true;
+                    photocraft_raster::scratch::give(v);
+                }
+                _ => fresh = Some(v),
             }
-            photocraft_raster::scratch::give(v);
         }
         if rebuild {
             let shape = Tex::map(device, "pc_fx_shape", region, MAP32);
@@ -72,13 +88,7 @@ impl Compositor {
                     region,
                     shape_key,
                     tiles: [None, None],
-                    _pin: if is_group {
-                        let mut pin = Vec::new();
-                        fx::group_key(layer, &doc.global_light, &mut |t| pin.push(Arc::downgrade(t)));
-                        pin
-                    } else {
-                        Vec::new()
-                    },
+                    _pin: if is_group { fx::group_pins(layer, &doc.global_light) } else { Vec::new() },
                     shape_cpu: vec![0.0; n],
                     shape,
                     fields: HashMap::new(),
@@ -105,7 +115,7 @@ impl Compositor {
         // Shape over the damage (compose's own alpha).
         if !damage.is_empty() {
             stats.fx_shapes += 1;
-            let v = fx::shape(doc, layer, damage);
+            let v = fresh.take().filter(|_| damage == region).unwrap_or_else(|| fx::shape(doc, layer, damage));
             fx::paste(&mut e.shape_cpu, region, damage, &v);
             e.shape.write_r32(queue, region, damage, &v);
             staged += v.len() as u64 * 4;
@@ -114,10 +124,10 @@ impl Compositor {
 
         // Programs, and the distance fields they read (max reach per field).
         // Filled shapes stroke their outline (the effect shape); others estimate it.
-        let vector_shape = matches!(layer.content, LayerContent::Shape(_)) && photocraft_compose::effect_outline(layer).is_none();
+        let stroke_shape = fx::StrokeShape::of(layer);
         let anchor = layer.effects.reference.unwrap_or((f64::from(f.bounds.x0), f64::from(f.bounds.y0)));
         let progs: Vec<fx::MapProgram> =
-            layer.effects.items.iter().filter(|e| e.enabled()).map(|e| fx::program_with(e, &doc.global_light, vector_shape, &doc.patterns, anchor)).collect();
+            layer.effects.items.iter().filter(|e| e.enabled()).map(|e| fx::program_with(e, &doc.global_light, stroke_shape, &doc.patterns, anchor)).collect();
         let want = field_reaches(&progs);
         e.fields.retain(|k, _| want.contains_key(k));
         // Each field to recompute: over which rectangle, exact up to which reach.
@@ -158,7 +168,7 @@ impl Compositor {
         }
 
         if let Some(t) = t_trace.filter(|_| !damage.is_empty()) {
-            eprintln!("effect maps of `{}`: shape + distance fields over {damage:?} in {:.2} ms (CPU)", layer.name, t.elapsed().as_secs_f64() * 1000.0);
+            eprintln!("effect maps of {:?}: shape + distance fields over {damage:?} in {:.2} ms (CPU)", layer.name, t.elapsed().as_secs_f64() * 1000.0);
         }
         e.progs.truncate(progs.len());
         while e.progs.len() < progs.len() {
@@ -170,7 +180,10 @@ impl Compositor {
                 continue;
             }
             let Some(e) = self.fx.get_mut(&key) else { return Ok(()) };
-            let same = e.progs[i].key == prog.key && e.progs[i].maps.len() == prog.maps;
+            // A texture placed in document space (not linked to the layer) stays put while the
+            // layer moves, so its maps change even when the program does not.
+            let anchored = moved && prog.stages.iter().any(|s| s.pattern.is_some());
+            let same = e.progs[i].key == prog.key && e.progs[i].maps.len() == prog.maps && !anchored;
             let d = if same { damage } else { region };
             if d.is_empty() {
                 continue;
@@ -182,7 +195,12 @@ impl Compositor {
                 };
             }
             stats.fx_programs += 1;
-            self.run_program(device, queue, encoder, key, i, prog, d, stats);
+            if let Err(error) = self.run_program(device, queue, encoder, key, i, prog, d, stats) {
+                // A failed pattern upload leaves these freshly allocated effect maps
+                // incomplete; a later retry must rebuild rather than reuse them.
+                self.fx.remove(&key);
+                return Err(error);
+            }
         }
         Ok(())
     }
@@ -199,10 +217,10 @@ impl Compositor {
         prog: &fx::MapProgram,
         d: Rect,
         stats: &mut Stats,
-    ) {
+    ) -> Result<(), Unsupported> {
         let pattern_views: Vec<Option<wgpu::TextureView>> =
-            prog.stages.iter().map(|s| s.pattern.as_ref().map(|p| self.pattern_view(device, queue, p))).collect();
-        let Some(e) = self.fx.get(&key) else { return };
+            prog.stages.iter().map(|s| s.pattern.as_ref().map(|p| self.pattern_view(device, queue, p)).transpose()).collect::<Result<_, _>>()?;
+        let Some(e) = self.fx.get(&key) else { return Ok(()) };
         let region = e.region;
         let shape = e.shape.view.clone();
         let finals: Vec<Option<wgpu::TextureView>> = e.progs[item].maps.iter().map(|m| m.as_ref().map(|t| t.view.clone())).collect();
@@ -253,7 +271,7 @@ impl Compositor {
                 lut: s.lut.clone(),
             });
         }
-        self.kit.run(device, queue, encoder, &draws);
+        self.kit.run(device, queue, encoder, &draws)
     }
 }
 

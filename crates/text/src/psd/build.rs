@@ -1,4 +1,7 @@
-use super::edit::{TEMPLATE_NODES, edited_object, fits, is_stub, names_one_frame, new_object, pad_frames, td_edited_object, with_modes};
+use super::edit::{
+    TEMPLATE_NODES, all_copies_fit, compact, copies_fit_plus, edited_object, fits, is_stub, names_one_frame, new_object, pad_frames, td_edited_object,
+    with_modes,
+};
 use super::import::{OPENTYPE_KEYS, TXT2_FEATURES, TXT2_STYLISTIC_SETS, kern_units, manual, object_frame, pair_runs, parse_txt2, postscript_for, real};
 use super::{
     AntiAlias, Caps, CharStyle, Color, ColorMode, D, Descriptor, E, FontBaseline, Id, Kerning, Orientation, ParagraphStyle, TextAlign, TextLayer, TextShape,
@@ -206,13 +209,34 @@ fn char_spans(layer: &TextLayer) -> Vec<(usize, i64)> {
 /// (`/11`). Photoshop reads the character style from here rather than from EngineData, and quit
 /// on a run holding only the auto-kern mode. `None` when `base` has no style dictionary or is
 /// larger than a template may be (it is copied once per run).
-fn txt2_style_runs(layer: &TextLayer, base: &E, fonts: &mut Vec<E>, dpi: f32, seed_empty: bool) -> Option<Vec<E>> {
+fn txt2_style_runs(layer: &TextLayer, base: &E, fonts: &mut Vec<E>, dpi: f32, seed_empty: bool) -> Result<Option<Vec<E>>, Txt2Error> {
     if !matches!(base.path(&["0", "0", "6"]), Some(E::Dict(_))) || !fits(base, &mut { TEMPLATE_NODES }) {
-        return None;
+        return Ok(None);
     }
     let k = if dpi.is_finite() && dpi > 0.0 { dpi / 72.0 } else { 1.0 };
     let runs = layer.char_runs();
     let spans = char_spans(layer);
+    // A template too large to copy once per run is compacted rather than given up on: falling
+    // back would keep the file's old style runs, so the edit would not reach the saved file.
+    let compacted;
+    // Each run can gain up to TXT2_ADDED_KEYS keys the template may lack (size, leading, features...).
+    const TXT2_ADDED_KEYS: usize = 18;
+    const TXT2_ADDED_KEY_BYTES: usize = 32;
+    let base = if copies_fit_plus(base, spans.len(), TXT2_ADDED_KEYS, TXT2_ADDED_KEY_BYTES) {
+        base
+    } else {
+        let Some(c) = compact(base, &["0", "0", "6"]).filter(|c| copies_fit_plus(c, spans.len(), TXT2_ADDED_KEYS, TXT2_ADDED_KEY_BYTES)) else {
+            return Ok(None);
+        };
+        // The fill colour is written into the style's paint dictionary (`/53`): compacting must not
+        // drop it, or the saved run would have no colour at all.
+        let paint = ["0", "0", "6", "53"];
+        if base.path(&paint).is_some() && c.path(&paint).is_none() {
+            return Err(Txt2Error::FillColourDropped);
+        }
+        compacted = c;
+        &compacted
+    };
     let default = CharStyle::default();
     let mut out = Vec::with_capacity(spans.len());
     let mut looked_up = std::collections::HashMap::new();
@@ -220,7 +244,7 @@ fn txt2_style_runs(layer: &TextLayer, base: &E, fonts: &mut Vec<E>, dpi: f32, se
         let s = runs.get(ri).map_or(&default, |r| &r.style);
         let font = *looked_up.entry(postscript_for(s)).or_insert_with_key(|name| txt2_font(fonts, name, seed_empty));
         let mut run = base.clone();
-        let style = run.get_mut("0")?.get_mut("0")?.get_mut("6")?;
+        let Some(style) = run.get_mut("0").and_then(|r| r.get_mut("0")).and_then(|r| r.get_mut("6")) else { return Ok(None) };
         if let Some(font) = font {
             style.set("0", E::Int(font));
         }
@@ -247,8 +271,26 @@ fn txt2_style_runs(layer: &TextLayer, base: &E, fonts: &mut Vec<E>, dpi: f32, se
         run.set("1", E::Int(n));
         out.push(run);
     }
-    Some(out)
+    Ok(Some(out))
 }
+
+/// Why [`build_txt2_at`] refused to write a block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Txt2Error {
+    /// A text style's fill-colour dictionary is too large to copy into each style run; writing the
+    /// runs without it would lose the requested colour.
+    FillColourDropped,
+}
+
+impl std::fmt::Display for Txt2Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::FillColourDropped => f.write_str("a text style's fill colour is too large to rewrite, so its style cannot be restyled"),
+        }
+    }
+}
+
+impl std::error::Error for Txt2Error {}
 
 /// Whether the style runs of a `Txt2` text model (`/6 /0`) agree with `layer`'s character runs
 /// on every key [`txt2_style_runs`] writes, the auto-kern mode aside ([`with_modes`] refits that
@@ -473,9 +515,29 @@ fn td_restyled(entry: &E, layer: &TextLayer, fonts: &mut Vec<E>, dpi: f32) -> Op
     }
     let k = if dpi.is_finite() && dpi > 0.0 { dpi / 72.0 } else { 1.0 };
     let runs = layer.char_runs();
+    let spans = char_spans(layer);
+    // As in `txt2_style_runs`: compact a template too large to copy per run, so the edit still
+    // reaches this copy instead of the entry keeping its old style.
+    let compacted;
+    // Each run can gain the `Features` keys set below (17 + 7 option flags + the style-set mask), the run
+    // `Length`, and the paint `Type`/`Values`; a bound on their nodes and key bytes (longest key 21 bytes).
+    const TD_ADDED_KEYS: usize = 40;
+    const TD_ADDED_KEY_BYTES: usize = 1024;
+    let base = if copies_fit_plus(base, spans.len(), TD_ADDED_KEYS, TD_ADDED_KEY_BYTES) {
+        base
+    } else {
+        compacted = compact(base, &["RunData", "StyleSheet", "Features"]).filter(|c| copies_fit_plus(c, spans.len(), TD_ADDED_KEYS, TD_ADDED_KEY_BYTES))?;
+        // As for the Txt2 runs: a restyle that would drop the fill colour dictionary is not made, so
+        // the entry keeps the colour the file has rather than none.
+        let paint = ["RunData", "StyleSheet", "Features", "FillColor"];
+        if base.path(&paint).is_some() && compacted.path(&paint).is_none() {
+            return None;
+        }
+        &compacted
+    };
     let default = CharStyle::default();
     let mut out = Vec::new();
-    for (ri, n) in char_spans(layer) {
+    for (ri, n) in spans {
         let s = runs.get(ri).map_or(&default, |r| &r.style);
         let mut run = base.clone();
         let features = run.get_mut("RunData")?.get_mut("StyleSheet")?.get_mut("Features")?;
@@ -593,9 +655,12 @@ fn txt2_only_opentype(style: &CharStyle) -> bool {
 /// Optical — and so are Stylistic Sets and the other [`TXT2_FEATURES`] flags (#10308). A fresh
 /// document of ordinary Metrics text with no such OpenType settings has nothing to put in the
 /// block. Writing Photoshop's empty `<< /0 << >> >>` stub anyway makes some readers (Photopea)
-/// fail (#3514); the export omits the block for such a document.
+/// fail (#3514); the export omits the block for such a document. Type on a path needs it too: its
+/// path and range live only in the block's frame (see `psd_path`).
 pub fn needs_txt2(objects: &[(i32, &TextLayer)]) -> bool {
-    objects.iter().any(|(_, l)| l.char_runs().iter().any(|r| r.style.kerning == Kerning::Optical || txt2_only_opentype(&r.style)))
+    objects.iter().any(|(_, l)| {
+        matches!(l.shape, TextShape::Path { .. }) || l.char_runs().iter().any(|r| r.style.kerning == Kerning::Optical || txt2_only_opentype(&r.style))
+    })
 }
 
 /// A `/53` SimplePaint dictionary (`<< /99 /SimplePaint /0 << >> >>`) for a fresh style run.
@@ -652,12 +717,14 @@ fn fresh_point_text_object(frame: usize, text: &str) -> E {
 /// is kept, and a block whose content comes out unchanged is returned byte for byte (#2374:
 /// Photoshop refused files whose `Txt2` an unedited save had stripped).
 pub fn build_txt2(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>) -> Vec<u8> {
-    build_txt2_at(objects, previous, 72.0)
+    // A refused restyle keeps the file's block as it was.
+    build_txt2_at(objects, previous, 72.0).unwrap_or_else(|_| previous.map(<[u8]>::to_vec).unwrap_or_default())
 }
 
 /// [`build_txt2`] for a document of `dpi` (the style runs of new and edited objects carry sizes
-/// in the document's points, as EngineData does).
-pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi: f32) -> Vec<u8> {
+/// in the document's points, as EngineData does). An error when a restyle would lose a style's
+/// fill colour ([`Txt2Error`]); nothing is written then.
+pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi: f32) -> Result<Vec<u8>, Txt2Error> {
     let prev = previous.and_then(parse_txt2);
     let prev_objects: &[E] = prev.as_ref().and_then(|p| p.path(&["1", "1"]).and_then(E::as_array)).unwrap_or(&[]);
     let mut slots: Vec<E> = prev_objects.to_vec();
@@ -788,14 +855,32 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
         // from these runs, so the template's (or the old text's) would show, and come back on
         // reopen. They are built on one of the object's own runs, every key Photoshop wrote kept;
         // without a template run, a minimal base is filled the same way (#10308).
-        let styled = (!unchanged)
-            .then(|| {
-                let file_base = (!is_stub(&object)).then(|| model.path(&["6", "0"]).and_then(E::as_array).and_then(<[E]>::first).cloned()).flatten();
-                let base = file_base.or_else(|| native.then(minimal_txt2_style_run))?;
-                txt2_style_runs(layer, &base, &mut fonts, dpi, seed_empty)
-            })
-            .flatten();
-        let file_runs = reuse.then(|| model.path(&["6", "0"]).and_then(E::as_array)).flatten().and_then(|runs| with_modes(runs, &modes));
+        let styled = if unchanged {
+            None
+        } else {
+            let file_base = (!is_stub(&object)).then(|| model.path(&["6", "0"]).and_then(E::as_array).and_then(<[E]>::first).cloned()).flatten();
+            match file_base.or_else(|| native.then(minimal_txt2_style_run)) {
+                Some(base) => txt2_style_runs(layer, &base, &mut fonts, dpi, seed_empty)?,
+                None => None,
+            }
+        };
+        // The file's own runs, moved out of the model (it gets the runs written below), so keeping
+        // them copies nothing.
+        let file_runs = if reuse && styled.is_none() {
+            model
+                .get_mut("6")
+                .and_then(|r| r.get_mut("0"))
+                .and_then(|r| match std::mem::replace(r, E::Array(Vec::new())) {
+                    E::Array(runs) => Some(runs),
+                    other => {
+                        *r = other;
+                        None
+                    }
+                })
+                .and_then(|runs| with_modes(runs, &modes))
+        } else {
+            None
+        };
         let runs = styled.or(file_runs).unwrap_or_else(|| {
             modes
                 .iter()
@@ -885,14 +970,17 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
     if let (Some(bytes), Some(p)) = (previous, &prev)
         && *p == outer
     {
-        return bytes.to_vec();
+        return Ok(bytes.to_vec());
     }
-    match outer {
+    Ok(match outer {
         E::Dict(items) => ed::write_bare(&items),
         // Unreachable: `parse_txt2` and the fallback above both yield a dictionary.
         _ => ed::write_bare(&[]),
-    }
+    })
 }
+
+/// The largest EngineData `AntiAlias` number a platform-mode file keeps; the named modes are 0-4.
+const MAX_PLATFORM_ANTIALIAS: f64 = 255.0;
 
 /// Updates (or creates) an EngineData tree for `layer`.
 pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E {
@@ -924,20 +1012,57 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
             fonts.len() - 1
         }
     };
-    let mut sruns = Vec::new();
-    let mut slens = Vec::new();
+    let old_style = template_runs(&e, "StyleRun");
+    let old_para = template_runs(&e, "ParagraphRun");
+    let shift = OffsetMap::new(e.path(&["EngineDict", "Editor", "Text"]).and_then(E::as_str), &ed_text);
+    // The template's starts are offsets in the old text: one inside a surrogate pair of the new
+    // text can't be a cut, or the importer would read that run as a whole character.
+    let mut pair_halves = Vec::new();
+    let mut at = 0i64;
+    for c in ed_text.chars() {
+        if c.len_utf16() == 2 {
+            pair_halves.push(at + 1);
+        }
+        at += c.len_utf16() as i64;
+    }
+    // Each output run is a model run piece: its model data and the template run it keeps keys from.
+    let mut datas = Vec::new();
+    let mut pieces = Vec::new();
+    let mut at16 = 0i64;
     for (ri, pair, n) in pair_runs(&ed_text, &runs) {
         let Some(r) = runs.get(ri) else { continue };
         let fi = font_index(postscript_for(&r.style));
         let mut data = style_sheet_data(&r.style, fi, k);
         data.set("AutoKerning", E::Bool(pair.0));
         data.set("Kerning", E::Int(pair.1));
-        sruns.push(E::Dict(vec![("StyleSheet".into(), E::Dict(vec![("StyleSheetData".into(), data)]))]));
-        slens.push(E::Int(n as i64));
+        // Keys the model doesn't hold (language, stroke, no-break, ...) stay as the run at the
+        // same place had them, so a model run splits where the template's runs do; an OpenType
+        // key the model leaves out means off, so it goes.
+        let end = at16 + n as i64;
+        let (old_at, old_end) = (shift.old_of(at16), shift.old_of(end));
+        let first = old_style.partition_point(|(start, _)| *start <= old_at);
+        let cuts = old_style[first..]
+            .iter()
+            .map(|(start, _)| *start)
+            .take_while(|s| *s < old_end)
+            .map(|s| shift.new_of(s))
+            .filter(|s| *s > at16 && *s < end && pair_halves.binary_search(s).is_err());
+        let mut from = at16;
+        for to in cuts.chain([end]) {
+            if to <= from && to != end {
+                continue;
+            }
+            pieces.push((datas.len(), run_index(&old_style, shift.old_of(from)), from == at16, to - from));
+            from = to;
+        }
+        datas.push(data);
+        at16 = end;
     }
-    let mut pruns = Vec::new();
-    let mut plens = Vec::new();
+    let (sruns, slens) = style_runs(&datas, pieces, &old_style);
+    // Paragraphs keep the keys of the template paragraph their text starts in.
+    let mut para_at = Vec::with_capacity(paras.len());
     let mut at = 0usize;
+    let mut at16 = 0i64;
     for (i, p) in paras.iter().enumerate() {
         let piece = &text[at..at + p.len];
         at += p.len;
@@ -945,10 +1070,24 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
         if i + 1 == paras.len() {
             n += 1;
         }
-        pruns.push(E::Dict(vec![(
-            "ParagraphSheet".into(),
-            E::Dict(vec![("DefaultStyleSheet".into(), E::Int(0)), ("Properties".into(), paragraph_properties(&p.style, k))]),
-        )]));
+        para_at.push((run_index(&old_para, shift.old_of(at16)), n));
+        at16 += n;
+    }
+    let old_props: Vec<_> = old_para.iter().map(|(_, r)| r.path(&["ParagraphSheet", "Properties"])).collect();
+    let old_props = affordable(&old_props, para_at.iter().map(|p| p.0));
+    let mut pruns = Vec::new();
+    let mut plens = Vec::new();
+    for (p, (old, n)) in paras.iter().zip(para_at) {
+        // Spacing, hyphenation zones, composer, kinsoku and `LeadingType` aren't in the model:
+        // the paragraph the text came from keeps them.
+        let old = old.and_then(|i| old_props.get(i)).and_then(Option::as_ref);
+        let mut props = paragraph_properties(&p.style, k);
+        // `LeadingType` 0 is only our default for a paragraph that has none.
+        if let (E::Dict(items), Some(_)) = (&mut props, old.and_then(|o| o.get("LeadingType"))) {
+            items.retain(|(key, _)| key != "LeadingType");
+        }
+        let props = over(old, props, &[]);
+        pruns.push(E::Dict(vec![("ParagraphSheet".into(), E::Dict(vec![("DefaultStyleSheet".into(), E::Int(0)), ("Properties".into(), props)]))]));
         plens.push(E::Int(n));
     }
 
@@ -972,19 +1111,22 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
         sr.set("IsJoinable", E::Int(2));
     }
     dict.set("StyleRun", sr);
-    dict.set(
-        "AntiAlias",
-        E::Int(match layer.antialias {
-            AntiAlias::None => 0,
-            AntiAlias::Crisp => 1,
-            AntiAlias::Strong => 2,
-            AntiAlias::Smooth => 3,
-            AntiAlias::Sharp => 4,
-            // No Photoshop file confirms the platform modes' numbers here; the `AntA` descriptor
-            // carries the exact mode, and Smooth is the closest.
-            AntiAlias::Windows | AntiAlias::WindowsLcd => 3,
-        }),
-    );
+    let antialias = match layer.antialias {
+        AntiAlias::None => 0,
+        AntiAlias::Crisp => 1,
+        AntiAlias::Strong => 2,
+        AntiAlias::Smooth => 3,
+        AntiAlias::Sharp => 4,
+        // The platform modes have no number of their own here that we know; the `AntA`
+        // descriptor carries the exact mode. A platform-mode file keeps its own number (7 in the
+        // corpora); otherwise Smooth is the closest.
+        AntiAlias::Windows | AntiAlias::WindowsLcd => dict
+            .get("AntiAlias")
+            .and_then(E::as_f64)
+            .filter(|n| n.is_finite() && n.fract() == 0.0 && (5.0..=MAX_PLATFORM_ANTIALIAS).contains(n))
+            .map_or(3, |n| n as i64),
+    };
+    dict.set("AntiAlias", E::Int(antialias));
     if dict.get("UseFractionalGlyphWidths").is_none() {
         dict.set("UseFractionalGlyphWidths", E::Bool(true));
     }
@@ -1067,6 +1209,126 @@ pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E 
     e
 }
 
+/// The template's runs of `EngineDict/<key>`, each with its UTF-16 start offset. A template
+/// whose lengths don't pair up with its runs (missing, short, not numbers or not positive) gives
+/// no runs: its starts can't be trusted to say which run covers a place.
+fn template_runs(e: &E, key: &str) -> Vec<(i64, E)> {
+    let runs = e.path(&["EngineDict", key, "RunArray"]).and_then(E::as_array).unwrap_or_default();
+    let lens = e.path(&["EngineDict", key, "RunLengthArray"]).and_then(E::as_array).unwrap_or_default();
+    if runs.len() != lens.len() {
+        return Vec::new();
+    }
+    let mut at = 0i64;
+    let mut out = Vec::with_capacity(runs.len());
+    for (r, n) in runs.iter().zip(lens) {
+        let Some(n) = n.as_f64().filter(|n| n.is_finite() && *n >= 1.0) else {
+            return Vec::new();
+        };
+        out.push((at, r.clone()));
+        at = at.saturating_add(n as i64);
+    }
+    out
+}
+
+/// Maps UTF-16 offsets between the template's text and the new text, which differ by one edit:
+/// the common prefix and suffix line up, and the changed middle maps position by position
+/// (clamped to the other side's middle).
+struct OffsetMap {
+    prefix: i64,
+    suffix: i64,
+    old_len: i64,
+    new_len: i64,
+}
+
+impl OffsetMap {
+    /// A template without text maps every offset to itself.
+    fn new(old: Option<&str>, new: &str) -> Self {
+        let new: Vec<u16> = new.encode_utf16().collect();
+        let old: Vec<u16> = old.map_or_else(|| new.clone(), |o| o.encode_utf16().collect());
+        let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+        let room = old.len().min(new.len()) - prefix;
+        let suffix = old.iter().rev().zip(new.iter().rev()).take(room).take_while(|(a, b)| a == b).count();
+        Self { prefix: prefix as i64, suffix: suffix as i64, old_len: old.len() as i64, new_len: new.len() as i64 }
+    }
+
+    fn old_of(&self, new: i64) -> i64 {
+        if new >= self.new_len - self.suffix {
+            new + self.old_len - self.new_len
+        } else if new <= self.prefix {
+            new
+        } else {
+            self.prefix + (new - self.prefix).min(self.old_len - self.prefix - self.suffix)
+        }
+    }
+
+    fn new_of(&self, old: i64) -> i64 {
+        if old >= self.old_len - self.suffix {
+            old + self.new_len - self.old_len
+        } else if old <= self.prefix {
+            old
+        } else {
+            self.prefix + (old - self.prefix).min(self.new_len - self.prefix - self.suffix)
+        }
+    }
+}
+
+/// The output style runs and their lengths for `pieces` (the index of the model data in `datas`,
+/// the template run it keeps keys from, whether it starts a model run, and its UTF-16 length);
+/// adjacent pieces of one model run that come out the same merge.
+fn style_runs(datas: &[E], pieces: Vec<(usize, Option<usize>, bool, i64)>, old_style: &[(i64, E)]) -> (Vec<E>, Vec<E>) {
+    let sheets: Vec<_> = old_style.iter().map(|(_, r)| r.path(&["StyleSheet", "StyleSheetData"])).collect();
+    let sheets = affordable(&sheets, pieces.iter().map(|p| p.1));
+    let mut sruns = Vec::new();
+    let mut slens = Vec::new();
+    for (di, old, starts_model_run, len) in pieces {
+        let (Some(data), old) = (datas.get(di), old.and_then(|i| sheets.get(i)).and_then(Option::as_ref)) else { continue };
+        let run = E::Dict(vec![("StyleSheet".into(), E::Dict(vec![("StyleSheetData".into(), over(old, data.clone(), &OPENTYPE_KEYS.map(|(key, _)| key)))]))]);
+        match (sruns.last(), slens.last_mut()) {
+            (Some(last), Some(E::Int(n))) if *last == run && !starts_model_run => *n += len,
+            _ => {
+                sruns.push(run);
+                slens.push(E::Int(len));
+            }
+        }
+    }
+    (sruns, slens)
+}
+
+/// The index of the template run covering UTF-16 offset `at` (the last one past the old text's end).
+fn run_index(runs: &[(i64, E)], at: i64) -> Option<usize> {
+    let i = runs.partition_point(|(start, _)| *start <= at);
+    (!runs.is_empty()).then(|| i.saturating_sub(1))
+}
+
+/// The template values `uses` copies (by index, one copy per output run), as many as fit the copy
+/// budget: whole, else with their oversized values compacted out, else none (the output then has
+/// the model's keys alone, as before the template's keys were kept).
+fn affordable(values: &[Option<&E>], uses: impl Iterator<Item = Option<usize>> + Clone) -> Vec<Option<E>> {
+    let fit = |vs: &[Option<E>]| all_copies_fit(uses.clone().flatten().filter_map(|i| vs.get(i).and_then(Option::as_ref)));
+    let whole: Vec<Option<E>> = values.iter().map(|v| v.cloned()).collect();
+    if fit(&whole) {
+        return whole;
+    }
+    let small: Vec<Option<E>> = values.iter().map(|v| v.and_then(|v| compact(v, &[]))).collect();
+    if fit(&small) {
+        return small;
+    }
+    vec![None; values.len()]
+}
+
+/// `model` over `old`: `old`'s keys, minus `drop`, then every key of `model` (in `old`'s order
+/// for keys both have). `old` that isn't a dictionary adds nothing.
+fn over(old: Option<&E>, model: E, drop: &[&str]) -> E {
+    let Some(E::Dict(items)) = old else { return model };
+    let mut out = E::Dict(items.iter().filter(|(k, _)| !drop.contains(&k.as_str())).cloned().collect());
+    if let E::Dict(model) = model {
+        for (k, v) in model {
+            out.set(&k, v);
+        }
+    }
+    out
+}
+
 /// The anti-aliasing mode for EngineData's `AntiAlias` number, as Photoshop writes it: 0 None,
 /// 1 Crisp, 2 Strong, 3 Smooth, 4 Sharp. Other numbers (platform modes) are left to `AntA`.
 pub(super) fn engine_antialias(n: f64) -> Option<AntiAlias> {
@@ -1081,8 +1343,10 @@ pub(super) fn engine_antialias(n: f64) -> Option<AntiAlias> {
 }
 
 /// Builds the `TySh` block for `layer`, patching its current `psd_raw` when present.
-/// `ink` is the layer's rendered bounds in text space (for `bounds`/`boundingBox`).
-pub fn build_tysh(layer: &TextLayer, dpi: f32, ink: Option<[f32; 4]>) -> Vec<u8> {
+/// `ink` is the layer's rendered bounds in text space (for `bounds`/`boundingBox`). `None` when
+/// the block can't be written (see [`super::write_tysh`]): the layer then has no `TySh`, as for an
+/// unreadable one, and PSD export writes it as pixels with a warning.
+pub fn build_tysh(layer: &TextLayer, dpi: f32, ink: Option<[f32; 4]>) -> Option<Vec<u8>> {
     let old = layer.psd_raw.as_deref().and_then(|d| parse_tysh(d));
     let template = old.as_ref().and_then(|t| engine_data(&t.text));
     let e = build_engine_data(layer, template, dpi);
@@ -1150,4 +1414,61 @@ pub fn build_tysh(layer: &TextLayer, dpi: f32, ink: Option<[f32; 4]>) -> Vec<u8>
     let warped = warp.as_ref().is_some_and(|w| enum_value(w, "warpStyle").is_some_and(|s| s != "warpNone"));
     let bounds = if warped { [l, t, r, b] } else { [0.0; 4] };
     write_tysh(&TySh { transform: layer.transform, text, warp, bounds })
+}
+
+#[cfg(test)]
+mod copy_budget_tests {
+    use super::{CharStyle, E, TextLayer, td_restyled, txt2_style_runs};
+    use photocraft_doc::text::TextRun;
+
+    /// A style edit on a layer whose template holds an oversized value still writes the layer's
+    /// style (from the compacted template), rather than giving up and keeping the old runs.
+    #[test]
+    fn an_oversized_template_still_takes_the_new_style() {
+        let style = E::Dict(vec![("1".into(), E::Real(12.0)), ("99".into(), E::String("x".repeat(1 << 20)))]);
+        let base = E::Dict(vec![("0".into(), E::Dict(vec![("0".into(), E::Dict(vec![("6".into(), style)]))])), ("1".into(), E::Int(1))]);
+        // 100 single-letter runs alternating sizes: 100 copies of 1 MiB are past the budget.
+        let text = "ab".repeat(50);
+        let runs = (0..100).map(|i| TextRun { len: 1, style: CharStyle { size_pt: if i % 2 == 0 { 30.0 } else { 40.0 }, ..Default::default() } }).collect();
+        let layer = TextLayer { text, runs, ..Default::default() };
+        let out = txt2_style_runs(&layer, &base, &mut Vec::new(), 72.0, false).unwrap().expect("styled runs");
+        assert!(out.len() >= 100);
+        assert!(out.iter().all(|r| r.path(&["0", "0", "6", "99"]).is_none()));
+        let size = |r: &E| {
+            r.path(&["0", "0", "6", "1"]).and_then(|v| match v {
+                E::Real(f) => Some(*f),
+                E::Int(i) => Some(*i as f64),
+                _ => None,
+            })
+        };
+        assert_eq!(size(&out[0]), Some(30.0));
+        assert_eq!(size(&out[1]), Some(40.0));
+    }
+
+    /// A template whose fill-colour dictionary is past the copy budget cannot be restyled without
+    /// losing the colour: refused, not written colourless.
+    #[test]
+    fn an_oversized_fill_colour_refuses_the_restyle() {
+        let paint = E::Dict(vec![("0".into(), E::Dict(vec![("99".into(), E::String("x".repeat(1 << 20)))]))]);
+        let style = E::Dict(vec![("1".into(), E::Real(12.0)), ("53".into(), paint)]);
+        let base = E::Dict(vec![("0".into(), E::Dict(vec![("0".into(), E::Dict(vec![("6".into(), style)]))])), ("1".into(), E::Int(1))]);
+        let text = "ab".repeat(50);
+        let runs = (0..100).map(|i| TextRun { len: 1, style: CharStyle { size_pt: if i % 2 == 0 { 30.0 } else { 40.0 }, ..Default::default() } }).collect();
+        let layer = TextLayer { text, runs, ..Default::default() };
+        assert_eq!(txt2_style_runs(&layer, &base, &mut Vec::new(), 72.0, false), Err(super::Txt2Error::FillColourDropped));
+    }
+
+    /// The legacy `TextObjects` copy: an oversized fill-colour dictionary is not compacted away, so
+    /// the entry is left with the colour the file has instead of a colourless restyle.
+    #[test]
+    fn an_oversized_legacy_fill_colour_keeps_the_entry() {
+        let colour = E::Dict(vec![("Color".into(), E::Dict(vec![("Pad".into(), E::String("x".repeat(1 << 20)))]))]);
+        let features = E::Dict(vec![("FillColor".into(), colour)]);
+        let run = E::Dict(vec![("RunData".into(), E::Dict(vec![("StyleSheet".into(), E::Dict(vec![("Features".into(), features)]))]))]);
+        let entry = E::Dict(vec![("Model".into(), E::Dict(vec![("StyleRun".into(), E::Dict(vec![("RunArray".into(), E::Array(vec![run]))]))]))]);
+        let text = "ab".repeat(50);
+        let runs = (0..100).map(|i| TextRun { len: 1, style: CharStyle { size_pt: if i % 2 == 0 { 30.0 } else { 40.0 }, ..Default::default() } }).collect();
+        let layer = TextLayer { text, runs, ..Default::default() };
+        assert_eq!(td_restyled(&entry, &layer, &mut Vec::new(), 72.0), None);
+    }
 }

@@ -7,12 +7,15 @@
 //! Every [`Adjustment`] kind is written (`vibA`, `blnc`, `blwh`, `phfl` and `mixr` included);
 //! a Color Lookup without a table is written as an identity cube and a Gradient Map with fewer
 //! than two stops as the equivalent two-stop gradient, so nothing is dropped on save. Blocks
-//! that cannot be read (noise gradients, profile lookups, CMYK channel mixers, unknown versions)
+//! that cannot be read (noise gradients, profile lookups, ink channel mixers outside CMYK documents, unknown versions)
 //! stay [`Adjustment::Unsupported`] and are written back verbatim.
 
+use craft_psd::descriptor::{Descriptor, Value, VersionedDescriptor};
 use photocraft_doc::Adjustment;
-use photocraft_doc::adjust::{CURVE_MAP_LEN, CurvePoint, HueRange, LevelsChannel, LutFormat, LutSource, ToneSpace, curve_map};
-use photocraft_psd::descriptor::{Descriptor, Value, VersionedDescriptor};
+use photocraft_doc::adjust::{
+    CURVE_MAP_LEN, CurvePoint, HUE_SATURATION_COLORIZE_DEFAULTS, HUE_SATURATION_MASTER_DEFAULTS, HueRange, LevelsChannel, LutFormat, LutSource, ToneSpace,
+    curve_map,
+};
 
 mod encode;
 
@@ -21,26 +24,32 @@ pub const ADJUSTMENT_KEYS: [&[u8; 4]; 16] =
     [b"levl", b"curv", b"hue2", b"brit", b"nvrt", b"thrs", b"post", b"expA", b"vibA", b"blnc", b"mixr", b"grdm", b"phfl", b"selc", b"blwh", b"clrL"];
 
 fn be16(d: &[u8], at: usize) -> Option<u16> {
-    d.get(at..at + 2).map(|b| u16::from_be_bytes([b[0], b[1]]))
+    d.get(at..at.checked_add(2)?).map(|b| u16::from_be_bytes([b[0], b[1]]))
 }
+/// The signed 16-bit big-endian value at `at`, or `None` past the end of `d`.
 fn bei16(d: &[u8], at: usize) -> Option<i16> {
     be16(d, at).map(|v| v as i16)
 }
 fn bef32(d: &[u8], at: usize) -> Option<f32> {
-    d.get(at..at + 4).map(|b| f32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+    d.get(at..at.checked_add(4)?).map(|b| f32::from_be_bytes([b[0], b[1], b[2], b[3]]))
 }
 
+/// An adjustment PhotoCraft has no model for, kept verbatim so a save writes it back unchanged.
 fn unsupported(key: &[u8; 4], data: &[u8]) -> Adjustment {
     Adjustment::Unsupported { psd_key: String::from_utf8_lossy(key).into_owned(), raw: data.into() }
 }
 
+/// One Levels record at byte `at`: the five 16-bit big-endian values of a channel (input black
+/// and white, output black and white, gamma). `None` where the block ends before the record,
+/// which a truncated or hostile `levl` can do (#8615).
 fn levels_rec(d: &[u8], at: usize) -> Option<LevelsChannel> {
+    let at = |off: usize| -> Option<usize> { at.checked_add(off) };
     Some(LevelsChannel {
-        in_black: f32::from(be16(d, at)?) / 255.0,
-        in_white: f32::from(be16(d, at + 2)?) / 255.0,
-        out_black: f32::from(be16(d, at + 4)?) / 255.0,
-        out_white: f32::from(be16(d, at + 6)?) / 255.0,
-        gamma: f32::from(be16(d, at + 8)?) / 100.0,
+        in_black: f32::from(be16(d, at(0)?)?) / 255.0,
+        in_white: f32::from(be16(d, at(2)?)?) / 255.0,
+        out_black: f32::from(be16(d, at(4)?)?) / 255.0,
+        out_white: f32::from(be16(d, at(6)?)?) / 255.0,
+        gamma: f32::from(be16(d, at(8)?)?) / 100.0,
     })
 }
 
@@ -53,7 +62,7 @@ fn parse_curves(d: &[u8]) -> Option<Adjustment> {
         return None;
     }
     let bits = u32::from_be_bytes(d.get(3..7)?.try_into().ok()?);
-    let mut at = 7;
+    let mut at = 7usize;
     let line = || vec![CurvePoint { input: 0.0, output: 0.0 }, CurvePoint { input: 1.0, output: 1.0 }];
     let mut curves: Vec<Vec<CurvePoint>> = vec![line(), line(), line(), line(), line()];
     for bit in 0..32usize {
@@ -61,20 +70,20 @@ fn parse_curves(d: &[u8]) -> Option<Adjustment> {
             continue;
         }
         if pencil {
-            let map = d.get(at..at + CURVE_MAP_LEN)?;
-            at += CURVE_MAP_LEN;
+            let map = d.get(at..at.checked_add(CURVE_MAP_LEN)?)?;
+            at = at.checked_add(CURVE_MAP_LEN)?;
             if let Some(slot) = curves.get_mut(bit) {
                 *slot = curve_map(&map.iter().map(|&b| f32::from(b) / 255.0).collect::<Vec<_>>());
             }
             continue;
         }
         let n = usize::from(be16(d, at)?);
-        at += 2;
+        at = at.checked_add(2)?;
         let mut pts = Vec::with_capacity(n.min(64));
         for _ in 0..n {
             let out = be16(d, at)?;
-            let inp = be16(d, at + 2)?;
-            at += 4;
+            let inp = be16(d, at.checked_add(2)?)?;
+            at = at.checked_add(4)?;
             pts.push(CurvePoint { input: f32::from(inp) / 255.0, output: f32::from(out) / 255.0 });
         }
         if let Some(slot) = curves.get_mut(bit) {
@@ -108,7 +117,7 @@ fn desc_bool(d: &Descriptor, key: &str) -> Option<bool> {
 pub enum Channels {
     /// Records 1..=3 are R, G, B.
     Rgb,
-    /// Record 1 is the gray channel (applied to all three display channels).
+    /// Record 1 is the gray channel (read into `master` when record 0 is neutral, else applied to all three display channels).
     Gray,
     /// Records 1..=4 are cyan, magenta, yellow, black ([`ToneSpace::Cmyk`]).
     Cmyk,
@@ -167,9 +176,13 @@ pub fn unreadable_reason(key: &[u8; 4], data: &[u8]) -> Option<String> {
 /// (modern brightness/contrast parameters). Levels/Curves store the
 /// composite record first, then one per document channel (see [`Channels`]).
 pub fn parse(key: &[u8; 4], data: &[u8], cged: Option<&[u8]>, channels: Channels) -> Adjustment {
-    // A CMYK Channel Mixer (any record using the fourth, black, source) has no RGB meaning:
-    // keep it raw. Mixers written by `write` leave that source at 0 and map in every mode.
-    if key == b"mixr" && matches!(channels, Channels::Cmyk | Channels::Other) && (0..).map_while(|r| bei16(data, 4 + r * 10 + 6)).any(|k| k != 0) {
+    // A CMYK document's mixer has Photoshop's four ink outputs.
+    if key == b"mixr" && channels == Channels::Cmyk && !legacy_rgb_mixer(data) {
+        return parse_cmyk_mixer(data).unwrap_or_else(|| unsupported(key, data));
+    }
+    // In other modes a mixer using the fourth (black) source has no RGB meaning: keep it raw.
+    // Mixers written by `write` from RGB outputs leave that source at 0.
+    if key == b"mixr" && channels != Channels::Cmyk && (0..).map_while(|r| bei16(data, 4 + r * 10 + 6)).any(|k| k != 0) {
         return unsupported(key, data);
     }
     let mut a = parse_any(key, data, cged);
@@ -196,13 +209,30 @@ pub fn parse(key: &[u8; 4], data: &[u8], cged: Option<&[u8]>, channels: Channels
     }
     match (&mut a, channels) {
         (_, Channels::Rgb | Channels::Cmyk | Channels::Lab) => {}
-        (Adjustment::Levels { per_channel, .. }, Channels::Gray) => {
-            let g = per_channel[0].clone();
-            *per_channel = [g.clone(), g.clone(), g];
+        (Adjustment::Levels { master, per_channel, .. }, Channels::Gray) => {
+            // Photoshop stores Grayscale Levels in record 1 with a neutral record 0, while
+            // PhotoCraft keeps Grayscale tone settings in `master` so the Properties panel,
+            // eyedroppers and commands read and edit the same record (#21294).
+            if *master == LevelsChannel::default() {
+                *master = per_channel[0].clone();
+                *per_channel = Default::default();
+            } else {
+                let g = per_channel[0].clone();
+                *per_channel = [g.clone(), g.clone(), g];
+            }
         }
-        (Adjustment::Curves { per_channel, .. }, Channels::Gray) => {
-            let g = per_channel[0].clone();
-            *per_channel = [g.clone(), g.clone(), g];
+        (Adjustment::Curves { master, per_channel, pencil, .. }, Channels::Gray) => {
+            // The same record-1 layout as Levels above, behind a straight record 0 (#21294). A pencil
+            // map always has 256 points from 0 to 1, so a straight one lies on the diagonal.
+            let straight = photocraft_doc::adjust::is_identity_curve(master) || (*pencil && master.iter().all(|p| p.output == p.input));
+            if straight {
+                let line = || vec![CurvePoint { input: 0.0, output: 0.0 }, CurvePoint { input: 1.0, output: 1.0 }];
+                *master = per_channel[0].clone();
+                *per_channel = [line(), line(), line()];
+            } else {
+                let g = per_channel[0].clone();
+                *per_channel = [g.clone(), g.clone(), g];
+            }
         }
         (Adjustment::Levels { per_channel, .. }, Channels::Other) => *per_channel = Default::default(),
         (Adjustment::Curves { per_channel, .. }, Channels::Other) => {
@@ -214,6 +244,9 @@ pub fn parse(key: &[u8; 4], data: &[u8], cged: Option<&[u8]>, channels: Channels
     a
 }
 
+/// A PSD adjustment block as an [`Adjustment`]: `key` says which kind, `data` is the block and
+/// `cged` its modern descriptor where Photoshop wrote one. Anything this reader cannot model, or
+/// whose block is too short for what it claims, falls back to [`unsupported`] and is kept raw.
 fn parse_any(key: &[u8; 4], data: &[u8], cged: Option<&[u8]>) -> Adjustment {
     let parsed = match key {
         b"nvrt" => Some(Adjustment::Invert),
@@ -245,15 +278,19 @@ fn parse_any(key: &[u8; 4], data: &[u8], cged: Option<&[u8]>) -> Adjustment {
                     *r = HueRange { hue: h, saturation: s, lightness: l, bounds: HueRange::canonical_bounds([a, b, c, d]) };
                 }
             }
-            let hue = f32::from(bei16(data, base)?);
-            Some(Adjustment::HueSaturation {
-                // Photoshop stores the colorize hue signed (200 as -160); the model keeps 0..360.
-                hue: if colorize { hue.rem_euclid(360.0) } else { hue },
-                saturation: f32::from(bei16(data, base + 2)?),
-                lightness: f32::from(bei16(data, base + 4)?),
-                colorize,
-                ranges,
-            })
+            // The colorize triplet at byte 4, the master one at byte 10. Photoshop stores the
+            // colorize hue signed (200 as -160); the model keeps 0..360.
+            let triplet = |at: usize, colorize_slot: bool| -> Option<[f32; 3]> {
+                let hue = f32::from(bei16(data, at)?);
+                let hue = if colorize_slot { hue.rem_euclid(360.0) } else { hue };
+                Some([hue, f32::from(bei16(data, at + 2)?), f32::from(bei16(data, at + 4)?)])
+            };
+            let [hue, saturation, lightness] = triplet(base, colorize)?;
+            // The other set is kept (#14747); one at its defaults, or a truncated block, reads as
+            // `None`.
+            let (other_at, defaults) = if colorize { (10, HUE_SATURATION_MASTER_DEFAULTS) } else { (4, HUE_SATURATION_COLORIZE_DEFAULTS) };
+            let inactive = triplet(other_at, !colorize).filter(|t| *t != defaults);
+            Some(Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges, inactive })
         })(),
         b"expA" => (|| Some(Adjustment::Exposure { exposure: bef32(data, 2)?, offset: bef32(data, 6)?, gamma: bef32(data, 10)? }))(),
         b"levl" => (|| {
@@ -279,7 +316,7 @@ fn parse_any(key: &[u8; 4], data: &[u8], cged: Option<&[u8]>) -> Adjustment {
 }
 
 fn be32(d: &[u8], at: usize) -> Option<u32> {
-    d.get(at..at + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+    d.get(at..at.checked_add(4)?).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
 }
 
 /// `grdm` (Adobe spec, "Gradient settings"): version (1, or 3 with an interpolation method
@@ -300,34 +337,46 @@ fn parse_gradient_map(d: &[u8]) -> Option<Adjustment> {
         _ => return None,
     };
     // The gradient's name (UTF-16 units); checked, as `len * 2` overflows a 32-bit `usize`.
-    at = (be32(d, at)? as usize).checked_mul(2)?.checked_add(at + 4)?;
+    at = (be32(d, at)? as usize).checked_mul(2)?.checked_add(at.checked_add(4)?)?;
     let n = usize::from(be16(d, at)?);
-    at += 2;
+    at = at.checked_add(2)?;
     let mut stops = Vec::with_capacity(n);
     let mut mids = Vec::with_capacity(n);
     for _ in 0..n {
         let loc = (be32(d, at)? as f32 / 4096.0).clamp(0.0, 1.0);
-        let mid = be32(d, at + 4)? as f32 / 100.0;
-        let space = be16(d, at + 8)?;
-        let c = |k: usize| be16(d, at + 10 + 2 * k);
+        let mid = be32(d, at.checked_add(4)?)? as f32 / 100.0;
+        let space = be16(d, at.checked_add(8)?)?;
+        let c = |k: usize| be16(d, at.checked_add(10)?.checked_add(k.checked_mul(2)?)?);
         stops.push((loc, crate::channel_map::decode_known_color(space, [c(0)?, c(1)?, c(2)?, c(3)?])?));
         mids.push(mid);
-        at += 20;
+        at = at.checked_add(20)?;
     }
     if stops.len() < 2 {
         return None;
     }
     let nt = usize::from(be16(d, at)?);
-    at += 2 + nt * 10 + 2; // transparency stops, expansion count
+    // transparency stops, expansion count
+    at = at.checked_add(4)?.checked_add(nt.checked_mul(10)?)?;
     let smooth = f32::from(be16(d, at)?) / 4096.0;
     // Midpoint k applies to the segment after stop k (in location order).
     let mut order: Vec<usize> = (0..stops.len()).collect();
     order.sort_by(|a, b| stops[*a].0.total_cmp(&stops[*b].0));
     let mids: Vec<f32> = order.iter().skip(1).map(|i| mids[*i]).collect();
-    let baked = crate::gradient_bake::bake(stops, &mids, smooth, crate::gradient_bake::Method::from_code(method));
+    let method = crate::gradient_bake::Method::from_code(method);
+    // Kept as Photoshop's editor holds it, so the editor shows these stops (#8351).
+    let source = photocraft_doc::adjust::GradientSource {
+        stops: order.iter().filter_map(|i| stops.get(*i)).map(|(t, c)| (*t, c.to_rgb())).collect(),
+        midpoints: mids.clone(),
+        smoothness: smooth.clamp(0.0, 1.0),
+        method: method.name().to_string(),
+    };
+    let baked = crate::gradient_bake::bake(stops, &mids, smooth, method);
     let mut stops: Vec<(f32, [f32; 3])> = baked.iter().map(|(t, c)| (*t, c.to_rgb())).collect();
     stops.sort_by(|a, b| a.0.total_cmp(&b.0));
-    Some(Adjustment::GradientMap { stops, reverse, dither })
+    // A plain gradient (Classic, no Smoothness, midpoints halfway) bakes to its own stops: only
+    // one that baking changed needs its source kept.
+    let source = (stops != source.stops).then_some(source);
+    Some(Adjustment::GradientMap { stops, reverse, dither, source })
 }
 
 /// Points an imported `grdm` block at `target` when only Reverse and/or Dither differ (the
@@ -335,7 +384,7 @@ fn parse_gradient_map(d: &[u8]) -> Option<Adjustment> {
 /// (in whatever colour space it stored them), smoothness and method survive the save. `false`
 /// leaves `data` untouched.
 pub(crate) fn retarget_gradient_map(data: &mut [u8], target: &Adjustment, channels: Channels) -> bool {
-    let Adjustment::GradientMap { stops, reverse, dither } = target else { return false };
+    let Adjustment::GradientMap { stops, reverse, dither, .. } = target else { return false };
     let same_stops = matches!(parse(b"grdm", data, None, channels), Adjustment::GradientMap { stops: s, .. } if s == *stops);
     match (same_stops, data.get_mut(2..4)) {
         (true, Some(flags)) => {
@@ -355,7 +404,7 @@ pub(crate) fn is_unpadded_photocraft_gradient_map(data: &[u8]) -> bool {
         return false;
     }
     match parse_gradient_map(data) {
-        Some(Adjustment::GradientMap { stops, reverse, dither }) => {
+        Some(Adjustment::GradientMap { stops, reverse, dither, .. }) => {
             let padded = write_gradient_map(&stops, reverse, dither);
             padded.len() == data.len() + 2 && padded.starts_with(data)
         }
@@ -366,19 +415,31 @@ pub(crate) fn is_unpadded_photocraft_gradient_map(data: &[u8]) -> bool {
 /// `grdm` version 1 for [`Adjustment::GradientMap`] (Classic interpolation, Smoothness 0, so
 /// the stops are reproduced exactly).
 fn write_gradient_map(stops: &[(f32, [f32; 3])], reverse: bool, dither: bool) -> Vec<u8> {
+    write_grdm(stops, &[], 0.0, crate::gradient_bake::Method::Classic, reverse, dither)
+}
+
+/// `grdm` with Photoshop's gradient settings: the midpoint of segment k (after stop k, in
+/// location order, `0..1`) is stored on stop k + 1, Smoothness in 4096ths, and a method other
+/// than Classic in a version 3 block (#8351).
+fn write_grdm(stops: &[(f32, [f32; 3])], mids: &[f32], smooth: f32, method: crate::gradient_bake::Method, reverse: bool, dither: bool) -> Vec<u8> {
     let mut v = Vec::new();
-    put16(&mut v, 1);
+    let code = method.code();
+    put16(&mut v, if code.is_some() { 3 } else { 1 });
     v.push(u8::from(reverse));
     v.push(u8::from(dither));
+    if let Some(code) = code {
+        v.extend_from_slice(code);
+    }
     let name: Vec<u16> = "Custom".encode_utf16().chain(std::iter::once(0)).collect();
     v.extend_from_slice(&(name.len() as u32).to_be_bytes());
     for u in name {
         put16(&mut v, u);
     }
     put16(&mut v, stops.len().min(usize::from(u16::MAX)) as u16);
-    for (t, c) in stops.iter().take(usize::from(u16::MAX)) {
+    for (k, (t, c)) in stops.iter().take(usize::from(u16::MAX)).enumerate() {
+        let mid = k.checked_sub(1).and_then(|s| mids.get(s)).copied().filter(|m| m.is_finite()).map_or(50, |m| (m.clamp(0.05, 0.95) * 100.0).round() as u32);
         v.extend_from_slice(&((t.clamp(0.0, 1.0) * 4096.0).round() as u32).to_be_bytes());
-        v.extend_from_slice(&50u32.to_be_bytes());
+        v.extend_from_slice(&mid.to_be_bytes());
         put16(&mut v, 0);
         for x in c {
             put16(&mut v, (x.clamp(0.0, 1.0) * 65535.0).round() as u16);
@@ -393,7 +454,7 @@ fn write_gradient_map(stops: &[(f32, [f32; 3])], reverse: bool, dither: bool) ->
         put16(&mut v, 255);
     }
     put16(&mut v, 2); // expansion count
-    put16(&mut v, 0); // smoothness
+    put16(&mut v, (if smooth.is_finite() { smooth.clamp(0.0, 1.0) } else { 0.0 } * 4096.0).round() as u16); // smoothness
     put16(&mut v, 32); // length
     put16(&mut v, 0); // mode
     v.extend_from_slice(&0u32.to_be_bytes()); // random seed
@@ -481,18 +542,18 @@ fn read_lookup(d: &[u8]) -> Result<Adjustment, String> {
         tetrahedral: false,
         dither: desc_bool(&desc, "Dthr").unwrap_or(false),
         // Kept so a save embeds the file as loaded (Photoshop never converts it).
-        source: Some(LutSource { format, bytes: std::sync::Arc::new(bytes.clone()) }),
+        source: Some(LutSource { format, bytes: std::sync::Arc::new(bytes.clone()), data_order_bgr: false, table_order_rgb: false }),
     })
 }
 
 /// A LUT file's table, read the way a PSD read does (an XML file tagged `.cube` is sniffed as `.look`).
-fn parse_lut_source(format: LutFormat, bytes: &[u8]) -> Result<photocraft_cms::lutfile::LutFile, photocraft_cms::lutfile::LutError> {
+fn parse_lut_source(format: LutFormat, bytes: &[u8]) -> Result<craft_cms::lutfile::LutFile, craft_cms::lutfile::LutError> {
     let format = match format {
-        LutFormat::Cube => photocraft_cms::lutfile::Format::Cube,
-        LutFormat::ThreeDl => photocraft_cms::lutfile::Format::ThreeDl,
-        LutFormat::Look => photocraft_cms::lutfile::Format::Look,
+        LutFormat::Cube => craft_cms::lutfile::Format::Cube,
+        LutFormat::ThreeDl => craft_cms::lutfile::Format::ThreeDl,
+        LutFormat::Look => craft_cms::lutfile::Format::Look,
     };
-    photocraft_cms::lutfile::parse(&format!("x.{}", format.extension()), bytes)
+    craft_cms::lutfile::parse(&format!("x.{}", format.extension()), bytes)
 }
 
 /// Photoshop's `LUTFormatType` value for a format.
@@ -526,12 +587,21 @@ fn versioned(d: &[u8]) -> Option<Descriptor> {
     VersionedDescriptor::parse_prefix(d).ok().map(|(v, _)| v.descriptor)
 }
 
-/// `vibA` (Adobe spec, "Vibrance"): a versioned descriptor with `vibrance` and `Strt`
-/// (saturation), both integers in -100..=100. Photoshop omits a key whose value is 0.
+/// `vibA` (Adobe spec, "Vibrance"): a versioned descriptor with `vibrance`, `Strt`
+/// (saturation), `temperature` and `tint` (#18836), all integers in −100..=100. Photoshop
+/// omits a key whose value is 0; a descriptor without the temperature keys loads them as 0.
+/// `useLegacy` (#18837) is written only as `false`, by layers on the current method: a missing
+/// key (every file from before the key existed, and legacy layers since) means Use Legacy on.
 fn parse_vibrance(d: &[u8]) -> Option<Adjustment> {
     let desc = versioned(d)?;
     let get = |k: &str| desc_num(&desc, k).unwrap_or(0.0).clamp(-100.0, 100.0);
-    Some(Adjustment::Vibrance { vibrance: get("vibrance"), saturation: get("Strt") })
+    Some(Adjustment::Vibrance {
+        vibrance: get("vibrance"),
+        saturation: get("Strt"),
+        temperature: get("temperature"),
+        tint: get("tint"),
+        use_legacy: desc_bool(&desc, "useLegacy").unwrap_or(true),
+    })
 }
 
 /// `blnc` (Adobe spec, "Color Balance"): shadows, midtones and highlights as three i16 each
@@ -645,7 +715,48 @@ fn parse_channel_mixer(d: &[u8]) -> Option<Adjustment> {
     let first = rec(0)?;
     // A monochrome block may carry only the gray record.
     let (g, b) = if monochrome { (rec(1).unwrap_or([0.0; 4]), rec(2).unwrap_or([0.0; 4])) } else { (rec(1)?, rec(2)?) };
-    Some(Adjustment::ChannelMixer { matrix: [first, g, b], monochrome })
+    Some(Adjustment::ChannelMixer { matrix: [first, g, b], monochrome, cmyk: None })
+}
+
+/// `mixr` in a CMYK document: the same layout with four output records (cyan, magenta,
+/// yellow, black), each using all four sources (cyan, magenta, yellow, black) and the constant,
+/// on ink amounts. Photoshop writes exactly these four records (photoshop corpus cmyk8 and
+/// cmyk16 channel-mixer.psd: a 44-byte block whose black record is all zeros, and whose merged
+/// image has no black ink). A monochrome block may carry only its first record (the mix the
+/// black ink gets); no Photoshop sample of one exists yet, and an unedited one is saved back as
+/// it was read.
+/// A Channel Mixer block PhotoCraft wrote in its RGB layout before CMYK mixers were read
+/// ([`encode::channel_mixer`]): its fourth record repeats the first and no record uses the black
+/// source. Read as CMYK rows, that fourth record would set the black ink to the cyan mix
+/// (`K' = C`), so such a block in a CMYK document keeps the RGB reading it had. A CMYK block
+/// whose black output is exactly the cyan mix with no black source would read the same way.
+fn legacy_rgb_mixer(d: &[u8]) -> bool {
+    let record = |r: usize| d.get(4 + r * 10..4 + (r + 1) * 10);
+    let no_black = (0..4).all(|r| record(r).and_then(|rec| rec.get(6..8)) == Some(&[0, 0][..]));
+    d.len() == 44 && no_black && record(0).is_some() && record(0) == record(3)
+}
+
+fn parse_cmyk_mixer(d: &[u8]) -> Option<Adjustment> {
+    if be16(d, 0)? != 1 {
+        return None;
+    }
+    let monochrome = be16(d, 2)? != 0;
+    let rec = |r: usize| -> Option<[f32; 5]> {
+        let at = 4 + r * 10;
+        let v = |k: usize| bei16(d, at + k * 2).map(|x| f32::from(x).clamp(-200.0, 200.0) / 100.0);
+        Some([v(0)?, v(1)?, v(2)?, v(3)?, v(4)?])
+    };
+    let identity = photocraft_doc::adjust::CMYK_MIXER_IDENTITY;
+    let mut rows = identity;
+    for (r, row) in rows.iter_mut().enumerate() {
+        *row = match rec(r) {
+            Some(v) => v,
+            None if monochrome && r > 0 => identity[r],
+            None => return None,
+        };
+    }
+    let matrix = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+    Some(Adjustment::ChannelMixer { matrix, monochrome, cmyk: Some(rows) })
 }
 
 fn put16(v: &mut Vec<u8>, x: u16) {
@@ -666,6 +777,44 @@ fn levels_write(v: &mut Vec<u8>, c: &LevelsChannel) {
     put16(v, (c.gamma * 100.0).round().clamp(1.0, 999.0) as u16);
 }
 
+/// The Channel Mixer `adj` reshaped for a document whose `mixr` records are `channels`, or None
+/// when it already has that shape (or is not a mixer). A PSD stores no output shape: a CMYK
+/// document reads four ink records and every other mode three RGB records, so a mixer of the
+/// other shape could not be read back as it is. An RGB mixer in a CMYK document becomes ink
+/// outputs (cyan from the red row, magenta from green, yellow from blue, sources red, green,
+/// blue as cyan, magenta, yellow) with black passed through; a CMYK mixer elsewhere keeps its
+/// cyan, magenta and yellow rows as red, green and blue without the black source. A CMYK mixer
+/// mixes ink amounts and an RGB one light (ink = 1 - light, ignoring black), so each row keeps
+/// its sources and its constant becomes `complement_constant`. Either is an approximation, so
+/// the caller warns.
+pub fn mixer_for(adj: &Adjustment, channels: Channels) -> Option<Adjustment> {
+    let Adjustment::ChannelMixer { matrix, monochrome, cmyk } = adj else { return None };
+    match (cmyk, channels == Channels::Cmyk) {
+        (None, true) => {
+            let mut rows = photocraft_doc::adjust::CMYK_MIXER_IDENTITY;
+            for (row, m) in rows.iter_mut().zip(matrix) {
+                *row = [m[0], m[1], m[2], 0.0, complement_constant(m[0], m[1], m[2], m[3])];
+            }
+            let matrix = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+            Some(Adjustment::ChannelMixer { matrix, monochrome: *monochrome, cmyk: Some(rows) })
+        }
+        (Some(rows), false) => {
+            let matrix = std::array::from_fn(|i| rows.get(i).map_or([0.0; 4], |r| [r[0], r[1], r[2], complement_constant(r[0], r[1], r[2], r[4])]));
+            Some(Adjustment::ChannelMixer { matrix, monochrome: *monochrome, cmyk: None })
+        }
+        _ => None,
+    }
+}
+
+/// The constant of a mixer row with sources `a`, `b`, `c` and constant `k` once it mixes the
+/// complements of its inputs and output (ink for light, or light for ink): 1 - a - b - c - k,
+/// since 1 - (a(1 - x) + b(1 - y) + c(1 - z) + k) = ax + by + cz + (1 - a - b - c - k). It is
+/// rounded to the whole percent a `mixr` record stores and kept to its -200..200 %, so the saved
+/// block reads back the same.
+fn complement_constant(a: f32, b: f32, c: f32, k: f32) -> f32 {
+    ((1.0 - a - b - c - k) * 100.0).round().clamp(-200.0, 200.0) / 100.0
+}
+
 /// Serializes an adjustment into its PSD blocks: `(key, data)` pairs
 /// (Brightness/Contrast also writes a `CgEd` descriptor). Every evaluated kind has an
 /// encoding; the result is empty only for an [`Adjustment::Unsupported`] with a malformed key.
@@ -676,8 +825,8 @@ pub fn write(adj: &Adjustment) -> Vec<([u8; 4], Vec<u8>)> {
         Adjustment::Threshold { level } => return block(b"thrs", encode::words(&[q255(*level).max(1), 0])),
         Adjustment::Posterize { levels } => return block(b"post", encode::words(&[(*levels).clamp(2, 255) as u16, 0])),
         Adjustment::BrightnessContrast { brightness, contrast, legacy } => return encode::brightness_contrast(*brightness, *contrast, *legacy),
-        Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges } => {
-            return block(b"hue2", encode::hue_saturation([*hue, *saturation, *lightness], *colorize, ranges));
+        Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges, inactive } => {
+            return block(b"hue2", encode::hue_saturation([*hue, *saturation, *lightness], *colorize, ranges, *inactive));
         }
         Adjustment::Exposure { exposure, offset, gamma } => return block(b"expA", encode::exposure(*exposure, *offset, *gamma)),
         Adjustment::Levels { master, per_channel, space, black } => return block(b"levl", encode::levels(master, per_channel, *space, black)),
@@ -688,10 +837,19 @@ pub fn write(adj: &Adjustment) -> Vec<([u8; 4], Vec<u8>)> {
         Adjustment::ColorLookup { name, lut, size, dither, source, .. } => {
             return block(b"clrL", encode::color_lookup(name, lut.as_deref().map(Vec::as_slice), *size, *dither, source.as_ref()));
         }
-        Adjustment::GradientMap { stops, reverse, dither } => {
+        Adjustment::GradientMap { source: Some(src), reverse, dither, .. } if src.stops.len() >= 2 => {
+            // Photoshop's own gradient, as its editor holds it, rather than the dense baked stops (#8351).
+            let mut stops = src.stops.clone();
+            stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let method = crate::gradient_bake::Method::from_name(&src.method).unwrap_or(crate::gradient_bake::Method::Classic);
+            return block(b"grdm", write_grdm(&stops, &src.midpoints, src.smoothness, method, *reverse, *dither));
+        }
+        Adjustment::GradientMap { stops, reverse, dither, .. } => {
             return block(b"grdm", write_gradient_map(&encode::gradient_stops(stops), *reverse, *dither));
         }
-        Adjustment::Vibrance { vibrance, saturation } => return block(b"vibA", encode::vibrance(*vibrance, *saturation)),
+        Adjustment::Vibrance { vibrance, saturation, temperature, tint, use_legacy } => {
+            return block(b"vibA", encode::vibrance(*vibrance, *saturation, *temperature, *tint, *use_legacy));
+        }
         Adjustment::ColorBalance { shadows, midtones, highlights, preserve_luminosity } => {
             return block(b"blnc", encode::color_balance([shadows, midtones, highlights], *preserve_luminosity));
         }
@@ -699,7 +857,8 @@ pub fn write(adj: &Adjustment) -> Vec<([u8; 4], Vec<u8>)> {
         Adjustment::PhotoFilter { color, density, preserve_luminosity } => {
             return block(b"phfl", encode::photo_filter(*color, *density, *preserve_luminosity));
         }
-        Adjustment::ChannelMixer { matrix, monochrome } => {
+        Adjustment::ChannelMixer { cmyk: Some(rows), monochrome, .. } => return block(b"mixr", encode::channel_mixer_cmyk(rows, *monochrome)),
+        Adjustment::ChannelMixer { matrix, monochrome, cmyk: None } => {
             return block(b"mixr", encode::channel_mixer(matrix, *monochrome));
         }
         Adjustment::Unsupported { psd_key, raw } => {

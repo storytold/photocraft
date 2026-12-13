@@ -1,9 +1,11 @@
-//! Layers panel right-click menu in Photoshop's order. Items are command ids from the menu catalog;
-//! unavailable ones are greyed using the same enablement as the main menus. Items marked as menu
-//! invocations (`Value::Null` params) go through `menus::invoke`, so dialogs open like in the menu bar.
+//! The Layers panel's right-click menu entries in Photoshop's order. Items are command ids from the
+//! menu catalog; the panel greys unavailable ones with the main menus' enablement and runs them as
+//! menu invocations, so dialogs open like in the menu bar.
 
-use photocraft_doc::{LabelColor, Layer, LayerContent};
-use serde_json::{Value, json};
+use photocraft_doc::text::TextShape;
+use photocraft_doc::{ColorMode, LabelColor, Layer, LayerContent};
+
+use super::layers_tree::{COLLAPSE_ALL, EFFECTS_TOGGLE, LAYER_CLEANUP, RENAME};
 
 /// One entry: label, command id. `None` = separator.
 pub type Entry = Option<(&'static str, &'static str)>;
@@ -49,23 +51,272 @@ pub fn single_layer_only(id: &str) -> bool {
     matches!(id, "layer.layerStyle.blendingOptions" | "layer.layerStyle.copyLayerStyle") || (id.starts_with("layer.layerMask.") && !adds_mask)
 }
 
+/// Entries the row menu leaves out while their command is off instead of greying them: the reference shows Paste
+/// Shape Attributes only once shape attributes were copied (#18487).
+pub(crate) fn hidden_while_off(id: &str) -> bool {
+    id == "layer.pasteShapeAttributes"
+}
+
+/// Entries a single layer's name menu keeps, greyed, while their command is off (#18482).
+/// The reference lists Mask All Objects on the Background row (#18483) and Copy CSS on eligible layer rows (#18302).
+pub(crate) fn listed_while_off(id: &str) -> bool {
+    id == "layer.maskAllObjects" || id == photocraft_engine::layer_css_cmds::ID
+}
+
+/// The untranslated label of a layer row that names one layer or several: Duplicate, Delete and
+/// Rasterize act on every selected layer, so with several selected (`multi`) they read in the
+/// plural, as in Photoshop. `None` for other commands. Shared by this menu and the canvas tools'
+/// layer menu (#12358).
+pub(crate) fn layer_count_label(command: &str, multi: bool) -> Option<&'static str> {
+    let (one, several) = match command {
+        "layer.duplicate" => ("Duplicate Layer…", "Duplicate Layers…"),
+        "layer.delete" => ("Delete Layer", "Delete Layers"),
+        "layer.rasterize.layer" => ("Rasterize Layer", "Rasterize Layers"),
+        _ => return None,
+    };
+    Some(if multi { several } else { one })
+}
+
+/// The context menu entries for a layer's row: [`entries`], led on the Background's row
+/// (`background`, [`photocraft_doc::Document::is_background`]) by Layer from Background… and a
+/// separator, the Layer › New entry (#16764), except for Bitmap and Multichannel's short menus
+/// (#18165). A multi-selection keeps the plain entries. The base of a clip group
+/// (`clip_base`, [`photocraft_engine::layer_multi_cmds::merges_clipping_mask`]) reads Merge Clipping Mask in place of
+/// Merge Down (#18481).
+///
+/// A plain group's row, and a selection of several layers with a plain group among them
+/// (`selection_has_group`), get the group menus instead ([`group_row_menu`]).
+pub fn row_entries(l: &Layer, multi: bool, has_selection: bool, background: bool, clip_base: bool, mode: ColorMode, selection_has_group: bool) -> Vec<Entry> {
+    // #18165 measured these single Background rows only; other rows and multi-selections
+    // retain the ordinary menu, including the existing command routing.
+    if short_background_menu(mode, background, multi) {
+        let mut v = Vec::new();
+        if mode == ColorMode::Bitmap {
+            v.push(Some((tl!("Quick Export as PNG"), "layer.quickExportAsPng")));
+            v.push(Some((tl!("Export As…"), "layer.exportAs")));
+            v.push(None);
+        }
+        v.push(Some((tl!("Artboard from Layers…"), "layer.new.artboardFromLayers")));
+        return v;
+    }
+    if group_row_menu(l, multi, selection_has_group) {
+        return if multi { multi_group_entries() } else { group_entries(l) };
+    }
+    let mut v: Vec<Entry> = Vec::new();
+    if background && !multi {
+        v.push(Some((tl!("Layer from Background…"), "layer.new.layerFromBackground")));
+        v.push(None);
+    }
+    v.extend(entries(l, multi, has_selection));
+    if clip_base
+        && !multi
+        && let Some(merge) = v.iter_mut().flatten().find(|e| e.1 == "layer.mergeDown")
+    {
+        *merge = (tl!("Merge Clipping Mask"), "layer.mergeLayers");
+    }
+    v
+}
+
+/// A group of layers: not an artboard or a frame, which keep the layer menu.
+pub(crate) fn plain_group(l: &Layer) -> bool {
+    l.is_group() && l.artboard().is_none() && l.frame.is_none()
+}
+
+/// Whether the row menu is one of the group menus: the right-clicked plain group's own, or, with several layers
+/// selected (`multi`), the menu of a selection with a plain group in it (`selection_has_group`). A selection
+/// without a group keeps the layer menu (#17357 measured selections with a group only).
+pub(crate) fn group_row_menu(l: &Layer, multi: bool, selection_has_group: bool) -> bool {
+    if multi { selection_has_group } else { plain_group(l) }
+}
+
+/// A plain group's row menu in the reference's order (#17355), trimmed to its state (#17356): entries that do
+/// not apply are left out, not greyed. An empty group has nothing to export, merge, lock or copy as CSS; a
+/// locked one (Lock All) cannot be deleted, styled or converted; a hidden one is not merged and offers Show
+/// Group; a mask and effects each add their block. Rename Group… is the panel's own entry.
+fn group_entries(l: &Layer) -> Vec<Entry> {
+    let empty = l.children().is_none_or(<[Layer]>::is_empty);
+    let locked = l.locks.all;
+    let hidden = !l.visible;
+    // Layer Cleanup is greyed on every group the reference was measured with; PhotoCraft has no such command.
+    let mut v: Vec<Entry> = vec![Some((tl!("Layer Cleanup"), LAYER_CLEANUP)), None];
+    v.push(Some((tl!("New Layer…"), "layer.new.layer")));
+    v.push(Some((tl!("New Group…"), "layer.new.group")));
+    v.push(Some((tl!("Duplicate Group…"), "layer.duplicate")));
+    if !locked {
+        v.push(Some((tl!("Delete Group"), "layer.delete")));
+    }
+    v.push(Some((tl!("Ungroup Layers"), "layer.ungroupLayers")));
+    v.push(None);
+    if !empty {
+        v.push(Some((tl!("Quick Export as PNG"), "layer.quickExportAsPng")));
+        v.push(Some((tl!("Export As…"), "layer.exportAs")));
+        v.push(None);
+    }
+    if !empty && !hidden {
+        v.push(Some((tl!("Merge Group"), "layer.mergeGroup")));
+    }
+    if !hidden {
+        v.push(Some((tl!("Merge Visible"), "layer.mergeVisible")));
+    }
+    v.push(Some((tl!("Flatten Image"), "layer.flattenImage")));
+    v.push(None);
+    if !empty {
+        v.push(Some((tl!("Lock Group"), "layer.lockLayers")));
+    }
+    v.push(Some((tl!("Rename Group…"), RENAME)));
+    // Hide Layers shows the targeted layers when they are all hidden already, so one command serves both.
+    v.push(Some((if hidden { tl!("Show Group") } else { tl!("Hide Group") }, "layer.hideLayers")));
+    v.push(None);
+    if !locked {
+        v.push(Some((tl!("Blending Options…"), "layer.layerStyle.blendingOptions")));
+        v.push(None);
+    }
+    v.push(Some((tl!("New Group from Layers…"), "layer.new.groupFromLayers")));
+    v.push(Some((tl!("Collapse All Groups"), COLLAPSE_ALL)));
+    v.push(None);
+    v.push(Some((tl!("New Artboard"), "layer.new.artboard")));
+    v.push(Some((tl!("Artboard from Group"), "layer.new.artboardFromGroup")));
+    v.push(Some((tl!("Artboard from Layers…"), "layer.new.artboardFromLayers")));
+    v.push(None);
+    if !locked {
+        v.push(Some((tl!("Convert to Smart Object"), "layer.smartObjects.convertToSmartObject")));
+    }
+    v.push(Some((tl!("Update All Modified Content"), "layer.smartObjects.updateAllModifiedContent")));
+    v.push(None);
+    if let Some(mask) = &l.mask {
+        v.push(Some((tl!(mask_toggle_label(mask.enabled)), "layer.layerMask.enabled")));
+        v.push(None);
+    }
+    if !l.effects.items.is_empty() {
+        v.push(Some((tl!("Copy Layer Style"), "layer.layerStyle.copyLayerStyle")));
+        v.push(Some((tl!("Clear Layer Style"), "layer.layerStyle.clear")));
+        v.push(None);
+    }
+    // The reference's Copy SVG follows; PhotoCraft has no Copy SVG command yet.
+    if !empty && !hidden {
+        v.push(Some((tl!("Copy CSS"), "layer.copyCSS")));
+    }
+    v
+}
+
+/// The row menu of a selection of several layers with a group among them, in the reference's order (#17357).
+/// Ungroup Layers is listed whatever else is selected. Rename Layer… is the panel's own entry.
+fn multi_group_entries() -> Vec<Entry> {
+    vec![
+        Some((tl!("Layer Cleanup"), LAYER_CLEANUP)),
+        None,
+        Some((tl!("New Layer…"), "layer.new.layer")),
+        Some((tl!("New Group…"), "layer.new.group")),
+        Some((tl!("Duplicate Layers…"), "layer.duplicate")),
+        Some((tl!("Delete Layers"), "layer.delete")),
+        Some((tl!("Ungroup Layers"), "layer.ungroupLayers")),
+        None,
+        Some((tl!("Quick Export as PNG"), "layer.quickExportAsPng")),
+        Some((tl!("Export As…"), "layer.exportAs")),
+        None,
+        Some((tl!("Merge Layers"), "layer.mergeLayers")),
+        Some((tl!("Merge Visible"), "layer.mergeVisible")),
+        Some((tl!("Flatten Image"), "layer.flattenImage")),
+        None,
+        Some((tl!("Link Layers"), "layer.linkLayers")),
+        Some((tl!("Lock Layers…"), "layer.lockLayers")),
+        Some((tl!("Rename Layer…"), RENAME)),
+        Some((tl!("Hide Layers"), "layer.hideLayers")),
+        None,
+        Some((tl!("New Group from Layers…"), "layer.new.groupFromLayers")),
+        Some((tl!("Collapse All Groups"), COLLAPSE_ALL)),
+        Some((tl!("Frame from Layers…"), "layer.new.frameFromLayers")),
+        None,
+        Some((tl!("New Artboard"), "layer.new.artboard")),
+        Some((tl!("Artboard from Layers…"), "layer.new.artboardFromLayers")),
+        None,
+        Some((tl!("Convert to Smart Object"), "layer.smartObjects.convertToSmartObject")),
+        Some((tl!("Update All Modified Content"), "layer.smartObjects.updateAllModifiedContent")),
+    ]
+}
+
+/// The measured short row menu excludes the host's Rename and Label Color additions too.
+pub(crate) fn short_background_menu(mode: ColorMode, background: bool, multi: bool) -> bool {
+    background && !multi && matches!(mode, ColorMode::Bitmap | ColorMode::Multichannel)
+}
+
+/// Frame, artboard and video rows were not measured for the common entries (#18483); they keep today's menu.
+fn keeps_today_common_menu(l: &Layer) -> bool {
+    l.artboard().is_some() || l.frame.is_some() || l.video.is_some()
+}
+
+/// Mask All Objects closes the smart object block of pixel, smart object, adjustment and Background rows, set off from
+/// Rasterize Layer (#18483).
+fn mask_all_objects(v: &mut Vec<Entry>, offered: bool) {
+    if offered {
+        v.push(Some((tl!("Mask All Objects"), "layer.maskAllObjects")));
+        v.push(None);
+    }
+}
+
 /// The context menu entries for a layer (Photoshop 2026 order, trimmed to the layer kind).
 pub fn entries(l: &Layer, multi: bool, has_selection: bool) -> Vec<Entry> {
+    // #18483: single rows (except frames, artboards and video) gain New Layer/Group, Collapse All
+    // Groups, New Artboard, Lock/Hide and (on some kinds) Mask All Objects.
+    let common = !multi && !keeps_today_common_menu(l);
     let mut v: Vec<Entry> = vec![Some((tl!("Blending Options…"), "layer.layerStyle.blendingOptions"))];
     v.push(None);
-    v.push(Some((if multi { tl!("Duplicate Layers…") } else { tl!("Duplicate Layer…") }, "layer.duplicate")));
-    v.push(Some((if multi { tl!("Delete Layers") } else { tl!("Delete Layer") }, "layer.delete")));
+    if common {
+        v.push(Some((tl!("New Layer…"), "layer.new.layer")));
+        v.push(Some((tl!("New Group…"), "layer.new.group")));
+    }
+    for id in ["layer.duplicate", "layer.delete"] {
+        if let Some(label) = layer_count_label(id, multi) {
+            v.push(Some((tl!(label), id)));
+        }
+    }
     // Groups the clicked layer, or the whole selection when several layers are selected, after
     // Photoshop's New Group dialog.
     v.push(Some((tl!("Group from Layers…"), "layer.new.groupFromLayers")));
+    if common {
+        v.push(Some((tl!("Collapse All Groups"), COLLAPSE_ALL)));
+    }
     v.push(None);
-    v.push(Some((tl!("Quick Export As PNG"), "layer.quickExportAsPng")));
+    v.push(Some((tl!("Quick Export as PNG"), "layer.quickExportAsPng")));
     v.push(Some((tl!("Export As…"), "layer.exportAs")));
     v.push(None);
+    if multi {
+        v.push(Some((tl!("Merge Layers"), "layer.mergeLayers")));
+    } else if matches!(l.content, LayerContent::Group(_)) {
+        // Photoshop's Merge Group: a group merges itself, not into the layer below (#3832).
+        v.push(Some((tl!("Merge Group"), "layer.mergeGroup")));
+    } else {
+        v.push(Some((tl!("Merge Down"), "layer.mergeDown")));
+    }
+    v.push(Some((tl!("Merge Visible"), "layer.mergeVisible")));
+    v.push(Some((tl!("Flatten Image"), "layer.flattenImage")));
+    v.push(None);
+    // Lock Layers…, Rename Layer… and Hide (Show) Layers form one block below the merge block, as in the group menu
+    // (#18483); other rows get Rename with the link items from the panel (#17254).
+    if common {
+        v.push(Some((tl!("Lock Layers…"), "layer.lockLayers")));
+        v.push(Some((tl!("Rename Layer…"), RENAME)));
+        v.push(Some((if l.visible { tl!("Hide Layers") } else { tl!("Show Layers") }, if l.visible { "layer.hideLayers" } else { "layer.showLayers" })));
+        v.push(None);
+    }
+    // A group's row leads the artboard block with New Artboard and Artboard from Group (#14566); the
+    // right-click selected the row, so both act on the clicked group. Other measured single rows
+    // get New Artboard… before Artboard from Layers… (#18483). Artboards, frames, video and a
+    // multi-selection keep the block as it was.
+    if !multi && l.is_group() && l.artboard().is_none() && l.frame.is_none() && l.video.is_none() {
+        v.push(Some((tl!("New Artboard"), "layer.new.artboard")));
+        v.push(Some((tl!("Artboard from Group"), "layer.new.artboardFromGroup")));
+    } else if common && !l.is_group() {
+        v.push(Some((tl!("New Artboard…"), "layer.new.artboard")));
+    }
     v.push(Some((tl!("Artboard from Layers…"), "layer.new.artboardFromLayers")));
-    v.push(Some((tl!("Frame from Layers…"), "layer.new.frameFromLayers")));
+    // One frame entry, as in the reference (#17327): type and shape rows convert to a frame,
+    // other rows make one from the layers.
     if !multi && matches!(l.content, LayerContent::Shape(_) | LayerContent::Text(_)) {
-        v.push(Some((tl!("Convert to Frame…"), "layer.frame.convert")));
+        // No dialog from the row, so no ellipsis; the catalogs have the "…" form only.
+        v.push(Some((tl!("Convert to Frame…").trim_end_matches('…'), "layer.frame.convert")));
+    } else {
+        v.push(Some((tl!("Frame from Layers…"), "layer.new.frameFromLayers")));
     }
     v.push(None);
     v.push(Some((tl!("Convert to Smart Object"), "layer.smartObjects.convertToSmartObject")));
@@ -73,25 +324,49 @@ pub fn entries(l: &Layer, multi: bool, has_selection: bool) -> Vec<Entry> {
         // One item for the whole selection, whatever the clicked layer is: Rasterize acts on every
         // selected layer. Edit Contents and Convert to Layers work on one layer, so they are not
         // offered here.
-        v.push(Some(("Rasterize Layers", "layer.rasterize.layer")));
+        let id = "layer.rasterize.layer";
+        if let Some(label) = layer_count_label(id, multi) {
+            v.push(Some((label, id)));
+        }
     } else {
         match &l.content {
-            LayerContent::Text(_) => v.push(Some(("Rasterize Type", "layer.rasterize.type"))),
+            LayerContent::Text(_) => {}
             LayerContent::Shape(_) => v.push(Some(("Rasterize Layer", "layer.rasterize.shape"))),
             LayerContent::Smart(_) => {
+                // After Convert to Smart Object: New Smart Object via Copy, then the edit/replace
+                // block with Relink to File… before Replace Contents… (#18908), Export Contents…, Convert to Linked…,
+                // Convert to Layers (#18485).
+                v.push(Some((tl!("New Smart Object via Copy"), "layer.smartObjects.newSmartObjectViaCopy")));
                 v.push(Some((tl!("Edit Contents"), "layer.smartObjects.editContents")));
-                v.push(Some((tl!("Replace Contents…"), "layer.smartObjects.replaceContents")));
+                v.push(Some((tl!("Reset Transform"), "layer.smartObjects.resetTransform")));
                 v.push(Some((tl!("Relink to File…"), "layer.smartObjects.relinkToFile")));
+                v.push(Some((tl!("Replace Contents…"), "layer.smartObjects.replaceContents")));
+                v.push(Some((tl!("Export Contents…"), "layer.smartObjects.exportContents")));
+                v.push(Some((tl!("Convert to Linked…"), "layer.smartObjects.convertToLinked")));
                 v.push(Some((tl!("Convert to Layers"), "layer.smartObjects.convertToLayers")));
+                mask_all_objects(&mut v, common);
                 v.push(Some(("Rasterize Layer", "layer.rasterize.smartObject")));
             }
             LayerContent::Fill(_) => v.push(Some(("Rasterize Layer", "layer.rasterize.fillContent"))),
-            _ => v.push(Some(("Rasterize Layer", "layer.rasterize.layer"))),
+            content => {
+                mask_all_objects(&mut v, common && matches!(content, LayerContent::Raster(_) | LayerContent::Adjustment(_)));
+                v.push(Some(("Rasterize Layer", "layer.rasterize.layer")));
+            }
         }
     }
     // Photoshop offers it under Rasterize Layer for a layer with a style (it bakes the effects).
-    if multi || !l.effects.items.is_empty() {
+    if multi || (!matches!(l.content, LayerContent::Text(_)) && !l.effects.items.is_empty()) {
         v.push(Some(("Rasterize Layer Style", "layer.rasterize.layerStyle")));
+    }
+    // The shape attributes block (#18487): one shape layer copies and pastes, a selection only pastes (it is off,
+    // and left out, unless every selected layer is a shape layer). Paste is left out until something was copied
+    // ([`hidden_while_off`]).
+    if let LayerContent::Shape(_) = l.content {
+        v.push(None);
+        if !multi {
+            v.push(Some((tl!("Copy Shape Attributes"), "layer.copyShapeAttributes")));
+        }
+        v.push(Some((tl!("Paste Shape Attributes"), "layer.pasteShapeAttributes")));
     }
     v.push(None);
     // A selection has no single mask to toggle, apply or delete, so its menu offers Add Layer Mask only.
@@ -106,6 +381,23 @@ pub fn entries(l: &Layer, multi: bool, has_selection: bool) -> Vec<Entry> {
         if l.clipped { tl!("Release Clipping Mask") } else { tl!("Create Clipping Mask") },
         if l.clipped { "layer.releaseClippingMask" } else { "layer.createClippingMask" },
     )));
+    if !multi && let LayerContent::Text(text) = &l.content {
+        v.push(None);
+        match text.shape {
+            TextShape::Point => v.push(Some(("Convert to Paragraph Text", "type.convertToParagraphText"))),
+            TextShape::Box { .. } => v.push(Some(("Convert to Point Text", "type.convertToPointText"))),
+            TextShape::Path { .. } | TextShape::Area { .. } => {}
+        }
+        v.push(Some(("Warp Text…", "type.warpText")));
+        v.push(None);
+        v.push(Some((tl!("Create Work Path"), "type.createWorkPath")));
+        v.push(Some((tl!("Convert to Shape"), "type.convertToShape")));
+        v.push(None);
+        v.push(Some(("Rasterize Type", "layer.rasterize.type")));
+        if !l.effects.items.is_empty() {
+            v.push(Some(("Rasterize Layer Style", "layer.rasterize.layerStyle")));
+        }
+    }
     v.push(None);
     v.push(Some((tl!("Link Layers"), "layer.linkLayers")));
     v.push(Some((tl!("Select Linked Layers"), "layer.selectLinkedLayers")));
@@ -113,25 +405,29 @@ pub fn entries(l: &Layer, multi: bool, has_selection: bool) -> Vec<Entry> {
     v.push(Some((tl!("Copy Layer Style"), "layer.layerStyle.copyLayerStyle")));
     v.push(Some((tl!("Paste Layer Style"), "layer.layerStyle.pasteLayerStyle")));
     v.push(Some((tl!("Clear Layer Style"), "layer.layerStyle.clear")));
-    v.push(None);
-    if multi {
-        v.push(Some((tl!("Merge Layers"), "layer.mergeLayers")));
-    } else if matches!(l.content, LayerContent::Group(_)) {
-        // Photoshop's Merge Group: a group merges itself, not into the layer below (#3832).
-        v.push(Some((tl!("Merge Group"), "layer.mergeGroup")));
-    } else {
-        v.push(Some((tl!("Merge Down"), "layer.mergeDown")));
-    }
-    v.push(Some((tl!("Merge Visible"), "layer.mergeVisible")));
-    v.push(Some((tl!("Flatten Image"), "layer.flattenImage")));
     v
 }
 
-/// The layer style menu of an effect row ("Effects" or one effect) under a layer (#2846), in
-/// Photoshop's order. It acts on that layer, like Layer ▸ Layer Style.
-pub fn effects_entries() -> Vec<Entry> {
+/// The layer style menu of a layer's `fx` badge and its effect rows ("Effects" or one effect) (#2846, #18488), in
+/// Photoshop's order. It acts on that layer, like Layer ▸ Layer Style; `effects_on` says which way the first entry
+/// turns the layer's effects.
+pub fn effects_entries(effects_on: bool) -> Vec<Entry> {
+    let toggle = if effects_on { tl!("Disable Layer Effects") } else { tl!("Enable Layer Effects") };
     vec![
+        Some((toggle, EFFECTS_TOGGLE)),
+        None,
         Some((tl!("Blending Options…"), "layer.layerStyle.blendingOptions")),
+        None,
+        Some((tl!("Bevel & Emboss…"), "layer.layerStyle.bevelEmboss")),
+        Some((tl!("Stroke…"), "layer.layerStyle.stroke")),
+        Some((tl!("Inner Shadow…"), "layer.layerStyle.innerShadow")),
+        Some((tl!("Inner Glow…"), "layer.layerStyle.innerGlow")),
+        Some((tl!("Satin…"), "layer.layerStyle.satin")),
+        Some((tl!("Color Overlay…"), "layer.layerStyle.colorOverlay")),
+        Some((tl!("Gradient Overlay…"), "layer.layerStyle.gradientOverlay")),
+        Some((tl!("Pattern Overlay…"), "layer.layerStyle.patternOverlay")),
+        Some((tl!("Outer Glow…"), "layer.layerStyle.outerGlow")),
+        Some((tl!("Drop Shadow…"), "layer.layerStyle.dropShadow")),
         None,
         Some((tl!("Copy Layer Style"), "layer.layerStyle.copyLayerStyle")),
         Some((tl!("Paste Layer Style"), "layer.layerStyle.pasteLayerStyle")),
@@ -144,180 +440,53 @@ pub fn effects_entries() -> Vec<Entry> {
     ]
 }
 
-/// Render the menu. Pushes `(command, params)` actions; `Value::Null` params mean "invoke like the
-/// menu item" (opens the command's dialog when it has one).
-pub fn show(app: &crate::PhotocraftApp, ui: &mut egui::Ui, l: &Layer, on_set: bool, actions: &mut Vec<(String, Value)>) -> bool {
-    crate::widgets::menu_scroll(ui, |ui| {
-        ui.set_min_width(220.0);
-        let mut rename = false;
-        let has_selection = app.session.active().is_some_and(|s| s.doc.selection.is_some());
-        items(app, ui, l, on_set, entries(l, on_set, has_selection), actions);
-        ui.separator();
-        if ui.button(tl!("Rename Layer…")).clicked() {
-            rename = true;
-            ui.close();
-        }
-        color_menu(app, ui, l, on_set, actions);
-        rename
-    })
-}
-
-/// The menu of `l`'s layer-mask thumbnail (#4575), in Photoshop's order. It acts on `l`, which it
-/// selects first like the row menu.
-pub fn show_mask(app: &crate::PhotocraftApp, ui: &mut egui::Ui, l: &Layer, actions: &mut Vec<(String, Value)>) {
-    let Some(mask) = &l.mask else { return };
-    crate::widgets::menu_scroll(ui, |ui| {
-        ui.set_min_width(220.0);
-        let edits = vec![
-            Some((tl!(mask_toggle_label(mask.enabled)), "layer.layerMask.enabled")),
-            Some((tl!("Delete Layer Mask"), "layer.layerMask.delete")),
-            Some((tl!("Apply Layer Mask"), "layer.layerMask.apply")),
-        ];
-        items(app, ui, l, false, edits, actions);
-        ui.separator();
-        // ⌘⇧-, ⌘⌥- and ⌘⇧⌥-clicking the thumbnail, as menu items.
-        let loads =
-            [(tl!("Add Mask to Selection"), "add"), (tl!("Subtract Mask from Selection"), "subtract"), (tl!("Intersect Mask with Selection"), "intersect")];
-        for (label, operation) in loads {
-            if ui.button(label).clicked() {
-                actions.push(("layer.select".into(), json!({"layer": l.id.0})));
-                actions.push(("select.loadSelection".into(), json!({"channel": "mask", "layer": l.id.0, "operation": operation})));
-                ui.close();
-            }
-        }
-        ui.separator();
-        if ui.add_enabled(crate::menus::is_enabled(app, "select.selectAndMask"), egui::Button::new(tl!("Select and Mask…"))).clicked() {
-            // Like double-clicking the thumbnail with that preference on: it refines the mask.
-            actions.push(("layer.select".into(), json!({"layer": l.id.0})));
-            actions.push(("ui.maskTarget".into(), json!(true)));
-            actions.push(("select.selectAndMask".into(), Value::Null));
-            ui.close();
-        }
-        // Layer Mask Display Options: the rubylith's colour and opacity (`channel.options`).
-        if ui.button(tl!("Mask Options…")).clicked() {
-            actions.push(("layer.select".into(), json!({"layer": l.id.0})));
-            actions.push(("ui.maskTarget".into(), json!(true)));
-            actions.push(("channel.options".into(), Value::Null));
-            ui.close();
-        }
-    });
-}
-
-/// Render the layer style menu of `l`'s effect rows ([`effects_entries`]); the actions select `l`
-/// first when it isn't the active layer.
-pub fn show_effects(app: &crate::PhotocraftApp, ui: &mut egui::Ui, l: &Layer, actions: &mut Vec<(String, Value)>) {
-    crate::widgets::menu_scroll(ui, |ui| {
-        ui.set_min_width(200.0);
-        items(app, ui, l, false, effects_entries(), actions);
-    });
-}
-
-/// The command items of a layer menu, separators collapsed.
-fn items(app: &crate::PhotocraftApp, ui: &mut egui::Ui, l: &Layer, on_set: bool, entries: Vec<Entry>, actions: &mut Vec<(String, Value)>) {
-    let mut last_sep = true;
-    for e in entries {
-        match e {
-            None => {
-                if !last_sep {
-                    ui.separator();
-                }
-                last_sep = true;
-            }
-            Some((label, id)) => {
-                // Skip commands this build doesn't have rather than showing dead items.
-                if photocraft_engine::commands::find(id).is_none() && !crate::menu_catalog::CATALOG.iter().any(|m| m.3 == id) {
-                    continue;
-                }
-                last_sep = false;
-                // Enablement is exact for the active layer (or the selection); another row is
-                // selected first when clicked, so its items stay available.
-                let is_active = app.session.active().is_some_and(|s| s.active_layer == Some(l.id));
-                let enabled = !(on_set && single_layer_only(id)) && if on_set || is_active { crate::menus::is_enabled(app, id) } else { true };
-                if ui.add_enabled(enabled, egui::Button::new(tl!(&label))).clicked() {
-                    if !on_set {
-                        actions.push(("layer.select".into(), json!({"layer": l.id.0})));
-                    }
-                    actions.push((id.into(), Value::Null));
-                    ui.close();
-                }
-            }
-        }
-    }
-}
-
 pub(crate) fn color_name(color: LabelColor) -> &'static str {
     crate::i18n::tr_ctx(crate::i18n::current(), "layerLabel", color.label())
 }
 
-fn common_color(app: &crate::PhotocraftApp, l: &Layer, on_set: bool) -> Option<LabelColor> {
-    if !on_set {
-        return Some(l.label);
-    }
-    let st = app.session.active()?;
-    let ids = st.selected_layers();
-    let mut labels = ids.iter().filter_map(|id| st.doc.layer(*id).map(|l| l.label));
-    let first = labels.next()?;
-    labels.all(|c| c == first).then_some(first)
-}
-
-fn color_menu(app: &crate::PhotocraftApp, ui: &mut egui::Ui, l: &Layer, on_set: bool, actions: &mut Vec<(String, Value)>) {
-    ui.menu_button(tl!("Color"), |ui| {
-        color_choices(app, ui, l, on_set, actions);
-    });
-}
-
-/// The eye column opens the same color choices directly, without the row's full context menu.
-pub(crate) fn color_choices(app: &crate::PhotocraftApp, ui: &mut egui::Ui, l: &Layer, on_set: bool, actions: &mut Vec<(String, Value)>) {
-    let current = common_color(app, l, on_set);
-    crate::widgets::menu_scroll(ui, |ui| {
-        ui.set_min_width(170.0);
-        for color in LabelColor::ALL {
-            if color == LabelColor::Red {
-                ui.separator();
-            }
-            if color_button(ui, color, current == Some(color)).clicked() {
-                let params = if on_set {
-                    json!({"color": color.id()})
-                } else {
-                    actions.push(("layer.select".into(), json!({"layer": l.id.0})));
-                    json!({"layer": l.id.0, "color": color.id()})
-                };
-                actions.push(("layer.setLabelColor".into(), params));
-                ui.close();
-            }
-        }
-    });
-}
-
-fn color_button(ui: &mut egui::Ui, color: LabelColor, checked: bool) -> egui::Response {
-    use egui::{Atom, Rect, Stroke, StrokeKind, vec2};
-    let t = crate::theme::Tokens::get(ui.ctx());
-    let check_id = egui::IdSalt::new(("label-check", color.id()));
-    let swatch_id = egui::IdSalt::new(("label-swatch", color.id()));
-    let name = color_name(color);
-    let button = egui::Button::new((Atom::custom(check_id, vec2(14.0, 16.0)), Atom::custom(swatch_id, vec2(16.0, 16.0)), name, Atom::grow())).atom_ui(ui);
-    if checked && let Some(rect) = button.rect(check_id) {
-        crate::icons::paint(ui, rect, "check", 14.0, t.icon);
-    }
-    if let Some(rect) = button.rect(swatch_id) {
-        let rect = Rect::from_center_size(rect.center(), vec2(16.0, 16.0));
-        let p = ui.painter();
-        if let Some((swatch, _)) = t.layer_label_colors(color) {
-            p.rect_filled(rect, t.radius_sm, swatch);
-        } else {
-            let stroke = Stroke::new(1.0, t.text_dim);
-            p.rect_stroke(rect, t.radius_sm, stroke, StrokeKind::Inside);
-            let r = rect.shrink(4.0);
-            p.line_segment([r.left_top(), r.right_bottom()], stroke);
-            p.line_segment([r.right_top(), r.left_bottom()], stroke);
-        }
-    }
-    button.response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), checked, name));
-    button.response
-}
-
-#[cfg(test)]
-mod color_tests;
-
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "layer_menu_artboard_group_tests.rs"]
+mod layer_menu_artboard_group_tests;
+
+#[cfg(test)]
+#[path = "layer_menu_frame_entry_tests.rs"]
+mod layer_menu_frame_entry_tests;
+
+#[cfg(test)]
+#[path = "background_row_menu_tests.rs"]
+mod background_row_menu_tests;
+
+#[cfg(test)]
+#[path = "background_row_menu_special_modes_tests.rs"]
+mod background_row_menu_special_modes_tests;
+
+#[cfg(test)]
+#[path = "layers_group_row_menu_tests.rs"]
+mod layers_group_row_menu_tests;
+
+#[cfg(test)]
+#[path = "layers_group_menu_state_tests.rs"]
+mod layers_group_menu_state_tests;
+
+#[cfg(test)]
+#[path = "layers_multi_row_menu_tests.rs"]
+mod layers_multi_row_menu_tests;
+
+#[cfg(test)]
+#[path = "layers_row_menu_copy_shape_attributes_tests.rs"]
+mod layers_row_menu_copy_shape_attributes_tests;
+
+#[cfg(test)]
+#[path = "layers_row_menu_common_entries_tests.rs"]
+mod layers_row_menu_common_entries_tests;
+
+#[cfg(test)]
+#[path = "layers_row_menu_smart_object_entries_tests.rs"]
+mod layers_row_menu_smart_object_entries_tests;
+
+#[cfg(test)]
+#[path = "layer_menu_order_tests.rs"]
+mod layer_menu_order_tests;

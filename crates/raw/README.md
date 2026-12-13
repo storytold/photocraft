@@ -38,6 +38,9 @@ Implemented only from public specifications, papers and observation of files:
   stored in the files; they were recovered by black-box analysis of CC0 raw.pixls.us samples (the
   same scenes shot compressed and uncompressed) for LightCraft (storytold/lightcraft#86) and
   verified there on ~45 files from ~35 bodies.
+  The "lossy after split" fixed-rate section (word size, prefix-to-category tables, bin-centre
+  dequantisation, end-of-strip rule) was likewise derived by black-box analysis of 11 CC0
+  raw.pixls.us files for LightCraft (storytold/lightcraft#633).
 * Sony cRAW (ARW 2): H. Dietz, "Sony ARW2 Compression: Artifacts And Credible Repair"
   (Electronic Imaging 2016) and the RawDigger / diglloyd write-ups of the 11 + 7-bit scheme;
   the exact bit layout and tone-curve scale were established by observation of sample files.
@@ -72,24 +75,25 @@ camera colour tables were copied.
 | DNG | Uncompressed (8–16 bit, packed or not), Deflate (compression 8, predictors 1 and 2), lossless JPEG, lossy JPEG (DNG 1.4 compression 34892: 8-bit baseline JPEG tiles or strips, gray for CFA, YCbCr-coded RGB for LinearRaw; decoded by `zune-jpeg`, the stored 8-bit values then go through the same LinearizationTable / BlackLevel / WhiteLevel as every other depth) and JPEG XL (DNG 1.7, e.g. Samsung Expert RAW; decoded by `jxl-oxide`; not in wasm32 builds, where it is `Unsupported`); strips and tiles; CFA (Bayer) and LinearRaw (three-sample colour, or one-sample monochrome such as Leica Monochrom and film-scanner DNGs, developed as neutral grey with no white balance or colour matrix); LinearizationTable, BlackLevel (+ repeat, DeltaH/V), WhiteLevel, ActiveArea, DefaultCrop, ColorMatrix1/2, CameraCalibration, ForwardMatrix, AnalogBalance, AsShotNeutral / AsShotWhiteXY, BaselineExposure, Orientation, floating-point JPEG XL raw data (DNG 1.7 lossy LinearRaw, as Adobe DNG Converter writes it; scaled by the highest WhiteLevel), OpcodeList2 GainMap (lens shading) and MapPolynomial |
 | DNG (floating point other than JPEG XL; opcodes other than OpcodeList2 GainMap and MapPolynomial; ProfileGainTableMap) | Unsupported / not applied (reported) |
 | CR2 | Lossless JPEG with slices, borders and as-shot white balance from the maker note, black measured on the masked border. CR2 has no CFA tag and the row phase varies by model, so it is measured from the data (the green diagonal), with a Canon model-ID table as the fallback (see `src/cr2.rs`) |
-| CR2 sRAW / mRAW | Unsupported |
+| CR2 sRAW / mRAW (subsampled YCbCr) | Decoded to camera RGB and developed like LinearRaw: Canon's subsampled lossless JPEG (Y 2×2 or 2×1), BT.601 inverse, bilinear chroma, the per-shot sRAW gains from ColorData (version 15: EOS 6D Mark II, 77D, 200D, 800D; other bodies warn and rely on the fitted camera look). See `src/sraw.rs` |
 | NEF / NRW, ARW, PEF and other TIFF/EP raws | Uncompressed and lossless-JPEG (incl. Sony lossless ARW) CFA data |
-| Nikon compressed NEF (compression 34713): lossless and lossy type 1 / 2, 12 and 14 bit | Decoded: fixed Huffman tables + maker-note `0x0096` seeds and curve (see `src/nefc.rs`). BlackLevel `0x003d` is read in 14-bit units. "Lossy after split" files are unsupported (preview fallback) |
+| Nikon compressed NEF (compression 34713): lossless and lossy type 1 / 2, 12 and 14 bit | Decoded: fixed Huffman tables + maker-note `0x0096` seeds and curve (see `src/nefc.rs`). BlackLevel `0x003d` is read in 14-bit units. "Lossy after split" files (a split row in `0x0096`) are decoded: rows from the split on are fixed-rate words of `bits - 4` bits (storytold/lightcraft#633); a strip that does not end as that rule says falls back to the preview |
 | Sony compressed ARW ("cRAW", SonyRawFileType 2) | Decoded: 11-bit min/max + 7-bit delta blocks, SonyToneCurve to 14 bits; applied WB and black from plain tags or encrypted SR2SubIFD with the measured common key. If metadata is unreadable, black falls back to 512 and WB to grey-world. Measured ILCE-7 / ILCE-6000 image area; camera colour calibration remains incomplete |
 | Panasonic / Leica RW2, RawFormat 5 (12- and 14-bit packed) | Decoded, with PanasonicRaw black / white / WB / sensor borders |
 | Panasonic / Leica RW2, RawFormat 3 and 4 (vendor-compressed, 12-bit) | Decoded; the black level is read 15 counts above the recorded tag; PanasonicRaw white / WB / sensor borders |
 | Olympus ORF, uncompressed 16-bit (E-1, E-400…) | Decoded, with ImageProcessing black / WB / ValidBits / crop |
-| Nikon "lossy after split" NEF, Sony "Compressed RAW 2", Pentax compressed PEF, RW2 RawFormat 6 and newer, Olympus compressed ORF | Unsupported: no public description of these codes was found apart from GPL decoder source, which this crate may not use (clean-room). `photocraft-io` opens the embedded JPEG preview instead |
+| Sony "Compressed RAW 2", Pentax compressed PEF, RW2 RawFormat 6 and newer, Olympus compressed ORF | Unsupported: no public description of these codes was found apart from GPL decoder source, which this crate may not use (clean-room). `photocraft-io` opens the embedded JPEG preview instead |
 | Fujifilm RAF, uncompressed (X-Trans I–V, GFX and Bayer bodies since about 2010) | Decoded: 16-bit containers (either byte order), 12-bit LSB-first packing, 14-bit packing in 32-bit words; X-Trans 6×6 or Bayer 2×2 layout, black, as-shot WB, crop, RawExposureBias, orientation from the preview's EXIF |
-| Fujifilm compressed RAF, early FinePix / SuperCCD RAF (no CFA TIFF) | Unsupported (no public description of the compression); preview fallback |
+| Fujifilm compressed RAF, lossless and lossy (X-Trans and Bayer, 12/14/16-bit) | Decoded (`rafc.rs`): ported from LightCraft's clean-room decoder (storytold/lightcraft `crates/raw/src/vendor/rafc.rs`, MIT OR Apache-2.0, same organisation), verified there sample for sample on 24 files from 13 bodies; here on an X-T30 lossless file |
+| Early FinePix / SuperCCD RAF (no CFA TIFF) | Unsupported; preview fallback |
 | CR3 | Native CRX unsupported; bounded JPEG-track/PRVW preview fallback with CMT1 orientation. I/O labels the result as an 8-bit camera preview |
 | X-Trans and other periodic non-Bayer CFAs (up to 16×16) | Demosaiced by one pattern-agnostic edge-directed method, whatever `Demosaic` is chosen |
 
 Nikon maker-note compression modes 6/10 select checked little-endian packed 12/14-bit
 rows even when TIFF Compression is 34713. The modern lossy `0x44 0x40` curve uses
 its smaller encoded domain while preserving sensor ADUs. Valid Nikon CropArea
-coordinates take precedence over model fallbacks. HE/HE* and lossy-after-split
-remain unsupported. Four pinned CC0 Z6 files cover both bit depths and both paths.
+coordinates take precedence over model fallbacks. HE/HE* remain unsupported;
+lossy-after-split strips are decoded (see the NEF row above). Four pinned CC0 Z6 files cover both bit depths and both paths.
 
 ## Development pipeline
 
@@ -109,7 +113,7 @@ limit checks peak live development buffers instead of summing disjoint phases. A
 simultaneous scratch bands only when required; normal load balancing and pixels are preserved.
 The default 2 GiB limit is unchanged and excludes caller-owned sensor/document storage.
 
-Files without colour calibration (CR2, NEF, ARW, RW2, ORF, RAF…) have no camera matrix. Every one of
+Files without colour calibration (CR2, NEF, ARW, RW2, ORF, RAF…) carry no camera matrix. Every one of
 them carries a JPEG the camera rendered from the same sensor data, so `fit_look` estimates the
 camera's rendering per file: both the sensor data (white-balanced as `develop` does) and the
 decoded JPEG are reduced to a common grid of at most 256 cells on the long edge, and a 3×3
@@ -126,6 +130,20 @@ profile is read in the colour space the raw states (`embedded_preview_color_spac
 ColorSpace (a Sony body set to Adobe RGB writes Uncalibrated with Interoperability "R03"), else a
 Nikon maker note's ColorSpace (0x001E; Nikon writes no EXIF ColorSpace), sRGB when the file says
 nothing.
+
+Measured camera matrices (`spectral`, from `craft_develop::sensor::spectral` in craft-libs): for 52
+camera models (22 Canon, 11 Nikon, 11 Sony, 3 Fujifilm, 5 others) plus their aliases and
+same-sensor bodies, DNG ColorMatrix1/2 and ForwardMatrix1/2 for Standard Illuminant A and D65,
+fitted by LightCraft to the cameras' measured spectral sensitivities from rawtoaces-data (Academy
+Software Foundation, Apache-2.0; attribution in craft-libs), and one camera (Canon EOS D60) fitted
+to photographs of a colour chart.
+When no fitted look is used (the fit was rejected) and the file carries no calibration of its own
+(a DNG's, or a measured profile in `cameras.rs`, which always win), `develop` uses them through the
+DNG colour model instead of the neutral fallback and notes "colour from the measured camera matrices of …".
+When the camera's JPEG is black and white (a film simulation such as Acros, a monochrome picture
+style), `fit_look` keeps the matrices' colour and fits only the tone curve, from the lightness of
+the same cells; it is used when it lowers the held-out mean L\* error to at most 85 % of the
+matrices' without a curve.
 Camera Raw's tuned import fits at the default exposure and as-shot white balance first,
 then applies the user's Exposure, Temperature and Tint to that same rendering.
 The D5100's measured image area is 4928 × 3264 at (8, 8) in a 4992 × 3280
@@ -137,10 +155,13 @@ For a slightly tighter camera JPEG, fitting can align the reference proxy using 
 90–100% centred search on training cells. It requires a strong correlation improvement and
 retains the held-out colour gates; the developed crop and camera calibration are unchanged.
 
-Without a usable fit (no preview, an unrelated, monochrome or differently shaped one, or a fit that
-does not clearly help) the documented neutral fallback stays: the white-balanced camera channels are
-treated as linear sRGB primaries, with no tone curve (plausible but flat, greyish colours; converting
-to DNG gives calibrated colour), and `develop` says so.
+Without a usable fit (no preview, an unrelated or differently shaped one, or a fit that does not
+clearly help), a camera with measured spectral matrices (see above) develops through them, with no
+tone curve; with a black-and-white preview it keeps them and fits only the tone curve. Only when
+there is no usable look, no calibration in the file and no spectral matrix does the documented
+neutral fallback apply: the white-balanced camera channels are treated as linear sRGB primaries,
+with no tone curve (plausible but flat, greyish colours; converting to DNG gives calibrated
+colour), and `develop` says so.
 
 Measured on 8 Nikon D3200 NEFs (12-bit lossy compressed, indoor scenes) against each file's
 embedded JPEG (mean CIE76 ΔE, 300-pixel grid, full develop output in sRGB): fallback 11.6–26.0,

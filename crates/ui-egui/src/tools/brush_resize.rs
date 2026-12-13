@@ -1,246 +1,404 @@
 //! Photoshop's on-canvas brush resize (#231, #297): with a painting tool, Alt+right-drag
 //! (Windows, Linux) or Control+Option+drag (macOS; Control+Alt+drag works everywhere) changes the
-//! brush instead of painting. Left and right
-//! set the diameter (the circle's edge follows the pointer), up and down the hardness (down makes
-//! it harder). The brush circle stays where the drag began, tinted to show the hardness, with a
-//! Diameter/Hardness readout beside the pointer.
+//! brush instead of painting. Left and right set the diameter, up and down the hardness (the opacity
+//! with "Vary Round Brush Hardness on HUD" off). The gesture, its rates and its readout rows are the
+//! framework's `BrushResize`; this file applies its steps to the brush and shows its falloff preview.
 //!
 //! The change is `tools.setBrush` calls sharing one `coalesce` key, so the whole drag is one
 //! journal entry (Rule 1) and, the brush being tool state, no history step. Krita's ⇧+drag (the
 //! request in #231) is not used: ⇧ is Photoshop's straight-line modifier for painting tools.
 
-use std::sync::atomic::{AtomicU64, Ordering};
-
-use egui::{Color32, Pos2, Stroke, vec2};
+use craft::behavior::{CancelReason, GesturePhase, PointerButton};
+use craft::keymap::Mods;
+use craft::ui::canvas::{ToolContext, ToolPointer};
+use craft::ui::canvas_controls::CanvasControlWords;
+use craft::ui::canvas_controls::brush::{BrushDimensions, BrushLevel, BrushResize, BrushResizeOptions, ResizeStep, TipFalloff};
+use craft::ui::contract::Show as _;
+use craft::ui::runtime::env::UnitKind;
+use craft::ui::style::DataColor;
 use photocraft_engine::paint::MAX_BRUSH_SIZE;
-use serde_json::json;
 
 use crate::PhotocraftApp;
-use crate::canvas::{ToolEvent, ViewXform};
 use crate::state::Tool;
 
-/// Screen points of vertical drag that take the hardness from 0 % to 100 %.
-pub const HARDNESS_TRAVEL: f32 = 200.0;
-/// The brush size range (`tools.setBrush` accepts the same).
-const SIZE: std::ops::RangeInclusive<f32> = 1.0..=MAX_BRUSH_SIZE;
+/// Screen points of vertical drag that take the hardness from 0 % to 100 %: Photoshop's rate of
+/// 0.25 % per screen point (#11891, #17569), where 50 points down from 0 % give 13 % and 150 points
+/// give 38 %.
+const HARDNESS_TRAVEL: f32 = 400.0;
+/// Screen points of vertical drag that take the opacity from 0 % to 100 % when "Vary Round Brush
+/// Hardness on HUD" is off.
+const OPACITY_TRAVEL: f32 = 400.0;
+/// Screen points of vertical drag that take the Color Replacement Tolerance from 0 % to 100 % when "Vary Round Brush
+/// Hardness on HUD" is off: the reference's 0.25 % per screen point, where 50 points down from 30 % give 43 % (#17760).
+const TOLERANCE_TRAVEL: f32 = 400.0;
+/// The overlay alpha of the preview tint.
+const TINT_ALPHA: u8 = 110;
 
-/// A resize drag in progress.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Resize {
-    /// Where the drag began, in document pixels: the circle stays there.
-    pub anchor: [f64; 2],
-    /// The brush's diameter and vertical value when it began (its hardness, or its opacity with
-    /// "Vary Round Brush Hardness on HUD" off).
-    pub start: (f32, f32),
-    /// The `coalesce` key of this drag's `tools.setBrush` calls.
+/// The brush resize drag of the painting tools, kept in `PhotocraftApp::brush_resize`. The painting tool takes it
+/// out of the app for each call, so its methods get the app as an argument.
+#[derive(Default)]
+pub(crate) struct PaintResize {
+    resize: BrushResize,
+    /// Numbers the drags: the `coalesce` key of one drag's `tools.setBrush` calls.
     key: u64,
-    /// Begun by an Alt+right-drag (#297): it ends when the right button is up.
-    pub secondary: bool,
+    /// Whether the running resize was started with Ctrl as well as Alt (the primary-button chord).
+    needs_ctrl: bool,
+    /// The screen point of the last movement the resize took: where it ends when the chord is let go.
+    last: Option<egui::Pos2>,
+    /// The Color Replacement Tolerance when the drag began, put back as it was on a cancel (#17760).
+    start_tolerance: Option<f32>,
+    /// The exact starting opacity, restored on cancel only if the drag changed it.
+    start_opacity: f32,
+    /// The exact starting hardness, and the whole-percent level the drag started from: a step whose level is still the
+    /// start level (a diameter-only movement) keeps the exact value instead of writing the rounded one.
+    start_hardness: f32,
+    start_level: f64,
+    opacity_changed: bool,
+    /// Whether this drag has set the brush yet: a later step back to the start values then puts them back.
+    applied: bool,
 }
 
-/// Tools the gesture resizes: every painting tool, and Quick Selection (it has a brush too).
-pub fn applies(tool: Tool) -> bool {
-    tool.is_brushlike() || tool == Tool::QuickSelection
+/// Tools that have a brush the gesture can resize: every painting tool, Quick Selection and the Selection Brush.
+fn brushlike(tool: Tool) -> bool {
+    tool.is_brushlike() || matches!(tool, Tool::QuickSelection | Tool::SelectionBrush)
 }
 
-/// Control+Alt (Control+Option on a Mac): `ctrl` is the Control key on every platform.
-pub fn is_gesture(mods: egui::Modifiers) -> bool {
-    mods.ctrl && mods.alt
+/// Tools the gesture resizes. The Eraser's Block mode has no size or hardness to change (#17696).
+fn applies(app: &PhotocraftApp) -> bool {
+    !crate::eraser_ui::block_mode(app, app.ui.tool) && brushlike(app.ui.tool)
 }
 
-/// Alt (Option) with the right button: Photoshop's Windows gesture (#297). The left button with
-/// Alt alone stays the painting tools' eyedropper. Shift+Alt+right is Photoshop's HUD Color
-/// Picker (#6098), so Shift disqualifies the resize gesture.
-pub fn is_right_gesture(mods: egui::Modifiers) -> bool {
-    mods.alt && !mods.shift
+/// Whether the vertical movement takes the hardness, else the opacity: "Vary Round Brush Hardness on HUD" is on and
+/// the tip is round. The Brush's sampled tip has no hardness to vary, so it takes the opacity either way (#17617).
+fn varies_hardness(app: &PhotocraftApp) -> bool {
+    let sampled_brush = app.ui.tool == Tool::Brush && app.session.tools.brush.tip.bitmap().is_some();
+    app.session.prefs().tools.vary_round_brush_hardness_on_hud && !sampled_brush
 }
 
-/// The diameter and hardness a drag from `start` by (`dx`, `dy`) document pixels gives at `zoom`.
-pub fn resized(start: (f32, f32), dx: f64, dy: f64, zoom: f32) -> (f32, f32) {
-    let dx = if dx.is_finite() { dx as f32 } else { 0.0 };
-    let dy = if dy.is_finite() { dy as f32 } else { 0.0 };
-    let zoom = if zoom.is_finite() && zoom > 0.0 { zoom } else { 1.0 };
-    let size = (start.0 + 2.0 * dx).round().clamp(*SIZE.start(), *SIZE.end());
-    let hardness = (start.1 + dy * zoom / HARDNESS_TRAVEL).clamp(0.0, 1.0);
-    // Whole percent, like the readout and the options bar.
-    (size, (hardness * 100.0).round() / 100.0)
+/// Whether the level row is the Color Replacement Tolerance: the tool has no opacity, and the reference's "Opacity"
+/// row shows and, with "Vary Round Brush Hardness on HUD" off, changes its Tolerance (#17760).
+fn levels_tolerance(app: &PhotocraftApp) -> bool {
+    app.ui.tool == Tool::ColorReplacement
 }
 
-/// Route a tool event: true when it belongs to a resize drag (begun here with Control+Alt held,
-/// or an Alt+right-drag `armed` for this press, or already in progress), so the tool never sees
-/// it.
-pub fn pointer(app: &mut PhotocraftApp, ev: ToolEvent, mods: egui::Modifiers, armed: bool) -> bool {
-    static KEY: AtomicU64 = AtomicU64::new(0);
-    match ev {
-        ToolEvent::Down { x, y, .. } => {
-            // A new press ends any resize whose release was never seen.
-            app.brush_resize = None;
-            if app.drag.is_some() || !applies(app.ui.tool) || !(armed || is_gesture(mods)) {
-                return false;
-            }
-            let vary = app.session.prefs().tools.vary_round_brush_hardness_on_hud;
-            let (size, v) = {
-                let b = &app.session.tools.brush;
-                (b.size, if vary { b.hardness } else { b.opacity })
-            };
-            app.brush_resize = Some(Resize { anchor: [x, y], start: (size, v), key: KEY.fetch_add(1, Ordering::Relaxed), secondary: armed });
-            true
-        }
-        ToolEvent::Move { x, y, .. } => match app.brush_resize {
-            Some(r) => {
-                update(app, r, x, y);
-                true
-            }
-            None => false,
-        },
-        ToolEvent::Up { x, y } => match app.brush_resize.take() {
-            Some(r) => {
-                update(app, r, x, y);
-                true
-            }
-            None => false,
-        },
-    }
-}
-
-/// End an Alt+right-drag resize whose button is no longer down (its release went elsewhere, e.g.
-/// outside the window), so it can't swallow the next stroke.
-pub fn release_stale(app: &mut PhotocraftApp, secondary_down: bool) {
-    if !secondary_down && app.brush_resize.is_some_and(|r| r.secondary) {
-        app.brush_resize = None;
-    }
-}
-
-fn update(app: &mut PhotocraftApp, r: Resize, x: f64, y: f64) {
-    // Screen-relative, as in Photoshop (#4228): right is bigger and down harder on screen, however
-    // the view is rotated or flipped. The screen delta over the zoom is in document pixels at 0°.
-    let (dx, dy, zoom) = match ViewXform::active(app) {
-        Some(xf) if xf.zoom.is_finite() && xf.zoom > 0.0 => {
-            let d = xf.to_screen(x as f32, y as f32) - xf.to_screen(r.anchor[0] as f32, r.anchor[1] as f32);
-            (f64::from(d.x / xf.zoom), f64::from(d.y / xf.zoom), xf.zoom)
-        }
-        // No view: document axes, mirrored by View › Flip Horizontal.
-        _ => ((x - r.anchor[0]) * if app.ui.view.flip_horizontal { -1.0 } else { 1.0 }, y - r.anchor[1], app.point_zoom()),
-    };
-    let (size, v) = resized(r.start, dx, dy, zoom);
-    // "Vary Round Brush Hardness on HUD" (Preferences ▸ Tools, on by default): off, the vertical
-    // movement takes the opacity instead of the hardness, as in Photoshop.
-    let vary = app.session.prefs().tools.vary_round_brush_hardness_on_hud;
-    let b = &app.session.tools.brush;
-    if b.size == size && if vary { b.hardness == v } else { b.opacity == v } {
-        return;
-    }
-    let brush = if vary { json!({ "size": size, "hardness": v }) } else { json!({ "size": size, "opacity": v }) };
-    let p = json!({ "brush": brush, "coalesce": format!("brush-resize:{}", r.key) });
-    if let Err(e) = app.run("tools.setBrush", p) {
-        app.ui.status = e;
-    }
-}
-
-/// Draw the resize feedback: the brush circle at the anchor, filled with the brush preview
-/// colour as a dab of the brush's hardness covers (Photoshop's), and the readout beside the pointer.
-/// Returns true while a resize is in progress (the canvas then hides its cursor).
-pub fn draw(app: &PhotocraftApp, painter: &egui::Painter, xf: &ViewXform) -> bool {
-    let Some(r) = app.brush_resize else { return false };
-    let b = &app.session.tools.brush;
-    let c = xf.to_screen(r.anchor[0] as f32, r.anchor[1] as f32);
-    let radius = (b.size / 2.0 * xf.zoom).max(1.0);
-    tip_preview(painter, c, b.size / 2.0, xf.zoom, b.hardness, preview_tint(app));
-    painter.circle_stroke(c, radius + 0.5, Stroke::new(1.0, Color32::from_black_alpha(140)));
-    painter.circle_stroke(c, radius, Stroke::new(1.0, Color32::from_white_alpha(220)));
-    // Photoshop hides the pointer while the circle stays put.
-    painter.ctx().set_cursor_icon(egui::CursorIcon::None);
-    let at = painter.ctx().pointer_latest_pos().unwrap_or(c);
-    let (label, value) = if app.session.prefs().tools.vary_round_brush_hardness_on_hud {
-        (tl!("Hardness:"), format!("{}%", (b.hardness * 100.0).round() as i64))
+/// How a resize behaves for the current preferences.
+fn options(app: &PhotocraftApp) -> BrushResizeOptions {
+    let options = BrushResizeOptions::new(f64::from(MAX_BRUSH_SIZE));
+    let options = if varies_hardness(app) {
+        options.level(BrushLevel::Hardness).travel(HARDNESS_TRAVEL)
+    } else if levels_tolerance(app) {
+        options.level(BrushLevel::Opacity).travel(TOLERANCE_TRAVEL)
     } else {
-        (tl!("Opacity:"), format!("{}%", (b.opacity * 100.0).round() as i64))
+        let travel = if app.session.prefs().tools.disable_brush_opacity_on_hud { 0.0 } else { OPACITY_TRAVEL };
+        options.level(BrushLevel::Opacity).travel(travel)
     };
-    crate::canvas::draw_readout(painter.ctx(), "brush-resize-readout", at, [tl!("Diameter:"), label], [format!("{} px", b.size.round() as i64), value]);
-    true
+    // Preferences ▸ Cursors ▸ Brush Preview colour; red, as in Photoshop, when it is unreadable.
+    let [r, g, b] =
+        crate::color_picker_ui::parse_hex(&app.session.prefs().cursors.brush_preview_color).map_or([255, 0, 0], |c| c.map(|v| (v * 255.0).round() as u8));
+    // The Brush judges each movement on its own and clamps the vertical value as it goes (#17614); the other tools'
+    // drags were not measured and keep measuring from the press.
+    let options = options.step_by_axis(app.ui.tool == Tool::Brush);
+    options.tint(DataColor::new(egui::Color32::from_rgba_unmultiplied(r, g, b, TINT_ALPHA)))
 }
 
-/// The tip preview's tint: Preferences ▸ Cursors ▸ Brush Preview colour (red by default, as in
-/// Photoshop), at the overlay's alpha. Unreadable values keep the red.
-fn preview_tint(app: &PhotocraftApp) -> Color32 {
-    let alpha = 110;
-    crate::color_picker_ui::parse_hex(&app.session.prefs().cursors.brush_preview_color).map_or(Color32::from_rgba_unmultiplied(255, 0, 0, alpha), |c| {
-        Color32::from_rgba_unmultiplied((c[0] * 255.0).round() as u8, (c[1] * 255.0).round() as u8, (c[2] * 255.0).round() as u8, alpha)
-    })
-}
+impl PaintResize {
+    /// Whether the current painting tool takes a press of `button` with `mods` held: the gesture's buttons and chords
+    /// on a tool it resizes. The Eraser's Block mode still takes the chord so the paint tool claims the press without
+    /// resizing, erasing or opening a menu (#17696).
+    pub(crate) fn takes(app: &PhotocraftApp, button: PointerButton, mods: Mods) -> bool {
+        if crate::eraser_ui::block_mode(app, app.ui.tool) {
+            return BrushResize::chord(button, mods);
+        }
+        applies(app) && BrushResize::takes(button, mods)
+    }
 
-/// Liquify density preview, kept separate from the paint engine's hardness falloff.
-/// A round tip of `radius` screen points: solid out to `hardness` of the radius, fading to clear
-/// at the edge. One mesh (two rings and a centre), so its cost doesn't grow with the brush.
-pub(crate) fn liquify_tip_preview(painter: &egui::Painter, c: Pos2, radius: f32, hardness: f32, color: Color32) {
-    let clip = painter.clip_rect();
-    if !clip.expand(radius).contains(c) {
-        return;
+    /// Whether a press of `button` with `mods` on the painting `tool` is the resize gesture's chord (Ctrl+Alt with the
+    /// primary button): the tool takes that press even where it would hand the press to the ⌘ stand-in. Block mode
+    /// stays a chord here so the press reaches [`press`](Self::press), which claims it without resizing (#17696).
+    pub(crate) fn chord(tool: Tool, button: PointerButton, mods: Mods) -> bool {
+        brushlike(tool) && BrushResize::chord(button, mods)
     }
-    // Enough segments for a smooth edge at any size, capped so huge brushes stay cheap.
-    let n = ((radius * 0.5) as usize).clamp(24, 160);
-    let inner = radius * hardness.clamp(0.0, 1.0);
-    let clear = Color32::TRANSPARENT;
-    let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(c, color);
-    for k in 0..n {
-        let a = k as f32 / n as f32 * std::f32::consts::TAU;
-        let d = vec2(a.cos(), a.sin());
-        mesh.colored_vertex(c + d * inner, color);
-        mesh.colored_vertex(c + d * radius, clear);
-    }
-    let n = n as u32;
-    for k in 0..n {
-        let (i0, o0) = (1 + 2 * k, 2 + 2 * k);
-        let (i1, o1) = (1 + 2 * ((k + 1) % n), 2 + 2 * ((k + 1) % n));
-        mesh.add_triangle(0, i0, i1);
-        mesh.add_triangle(i0, o0, o1);
-        mesh.add_triangle(i0, o1, i1);
-    }
-    painter.add(mesh);
-}
 
-/// The round tip as the brush engine paints it: `radius` document pixels at `zoom` screen points
-/// per document pixel, solid out to its core and then the engine's falloff (`tip_falloff`) out to
-/// its reach, past the radius for a soft tip, so the disc shows what a dab of this hardness covers.
-/// One mesh of rings, so its cost doesn't grow with the brush.
-fn tip_preview(painter: &egui::Painter, c: Pos2, radius: f32, zoom: f32, hardness: f32, color: Color32) {
-    /// Rings across the falloff: the shoulder is smooth, so linear steps between them are close.
-    const RINGS: usize = 16;
-    if !(radius.is_finite() && zoom.is_finite() && radius > 0.0 && zoom > 0.0) {
-        return;
+    /// Whether a resize runs.
+    pub(crate) fn active(&self) -> bool {
+        self.resize.active()
     }
-    let (core, _) = photocraft_paint::tip_shape(radius, hardness);
-    let reach = photocraft_paint::tip_reach(radius, hardness).max(core);
-    let outer = reach * zoom;
-    let clip = painter.clip_rect();
-    if !clip.expand(outer).contains(c) {
-        return;
+
+    /// A press: begins a resize when it is the gesture's chord on a tool it resizes, and says whether it did, so the
+    /// tool paints nothing. In the Eraser's Block mode the chord is claimed without beginning a resize (#17696).
+    pub(crate) fn press(&mut self, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> bool {
+        if !BrushResize::chord(pointer.button, pointer.mods) {
+            return false;
+        }
+        if crate::eraser_ui::block_mode(app, app.ui.tool) {
+            return true;
+        }
+        if !applies(app) {
+            return false;
+        }
+        let Some(space) = cx.space() else { return false };
+        let brush = &app.session.tools.brush;
+        let tolerance = app.ui.tool_options.cr_tolerance;
+        let level = if varies_hardness(app) {
+            brush.hardness
+        } else if levels_tolerance(app) {
+            tolerance / 100.0
+        } else {
+            brush.opacity
+        };
+        // The drag starts from the whole percent the readout shows (#17569): the brush keeps the
+        // level as `f32`, where 38 % is a hair below 0.38, which would round a 25.5 % result down.
+        let level = (f64::from(level) * 100.0).round() / 100.0;
+        let start = BrushDimensions::new(f64::from(brush.size), level);
+        if self.resize.begin(&space.view, pointer.pos, start, &options(app)).is_none() {
+            return false;
+        }
+        self.key += 1;
+        self.needs_ctrl = pointer.button == PointerButton::Primary;
+        self.last = Some(pointer.pos);
+        self.start_tolerance = levels_tolerance(app).then_some(tolerance);
+        self.start_opacity = brush.opacity;
+        self.start_hardness = brush.hardness;
+        self.start_level = level;
+        self.opacity_changed = false;
+        self.applied = false;
+        self.hud(app, cx);
+        true
     }
-    // Enough segments for a smooth edge at any size, capped so huge brushes stay cheap.
-    let n = ((outer * 0.5) as usize).clamp(24, 160);
-    let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(c, color);
-    for k in 0..=RINGS {
-        let d = core + (reach - core) * k as f32 / RINGS as f32;
-        // The last ring is the reach, where the falloff has run out.
-        let tint = if k == RINGS { Color32::TRANSPARENT } else { color.gamma_multiply(photocraft_paint::tip_falloff(d, radius, hardness)) };
-        for j in 0..n {
-            let a = j as f32 / n as f32 * std::f32::consts::TAU;
-            mesh.colored_vertex(c + vec2(a.cos(), a.sin()) * d * zoom, tint);
+
+    /// Whether `mods` still hold the chord the resize started with: Alt, and Ctrl too for the primary-button chord
+    /// (#17616). Letting go of either ends the resize.
+    fn chord_held(&self, mods: Mods) -> bool {
+        mods.alt && (!self.needs_ctrl || mods.ctrl)
+    }
+
+    /// Ends the resize where its last movement left it, keeping the values reached: the chord was let go.
+    fn end_at_last(&mut self, app: &mut PhotocraftApp, cx: &mut ToolContext<'_>) {
+        let Some(space) = cx.space() else { return };
+        let step = match self.last.take() {
+            Some(at) => self.resize.finish(&space.view, at),
+            None => self.resize.cancel(),
+        };
+        self.apply(app, step);
+    }
+
+    /// Every pass of a running resize: letting go of the chord ends it even with the pointer still. Before the press
+    /// leaves the click distance the host hands the tool pointer moves only, so a modifier change alone reaches no
+    /// `drag` (#17616). A window that lost focus lets go of every key too; the host cancels the press with a lost
+    /// pointer later in that pass, and that cancel puts the start values back, so the resize is left to it.
+    pub(crate) fn each_pass(&mut self, app: &mut PhotocraftApp, cx: &mut ToolContext<'_>) {
+        let focused = app.ctx().input(|input| input.focused);
+        if self.resize.active() && focused && !self.chord_held(cx.mods) {
+            self.end_at_last(app, cx);
         }
     }
-    let n = n as u32;
-    let at = |ring: u32, j: u32| 1 + ring * n + j % n;
-    for j in 0..n {
-        mesh.add_triangle(0, at(0, j), at(0, j + 1));
-        for ring in 0..RINGS as u32 {
-            mesh.add_triangle(at(ring, j), at(ring + 1, j), at(ring + 1, j + 1));
-            mesh.add_triangle(at(ring, j), at(ring + 1, j + 1), at(ring, j + 1));
+
+    /// The pointer moved during a resize. Applies only the movement this call carries: a pass without pointer input
+    /// does not call it, so a second pass in a frame sets nothing again.
+    pub(crate) fn drag(&mut self, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        if !self.chord_held(pointer.mods) {
+            self.end_at_last(app, cx);
+            return;
+        }
+        let Some(space) = cx.space() else { return };
+        let step = self.resize.track(&space.view, pointer.pos);
+        self.last = Some(pointer.pos);
+        self.apply(app, step);
+        self.hud(app, cx);
+    }
+
+    /// The button came up: the last values stay.
+    pub(crate) fn release(&mut self, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        if !self.chord_held(pointer.mods) {
+            self.end_at_last(app, cx);
+            return;
+        }
+        self.last = None;
+        let Some(space) = cx.space() else { return };
+        let step = self.resize.finish(&space.view, pointer.pos);
+        self.apply(app, step);
+    }
+
+    /// Ends the resize. Escape keeps the values the drag reached (#17615); a lost pointer (and every
+    /// other cancel) puts back the values the resize started from. The drag already wrote each step
+    /// into the brush, so Escape only drops the gesture.
+    pub(crate) fn cancel(&mut self, app: &mut PhotocraftApp, reason: CancelReason) {
+        self.last = None;
+        let step = self.resize.cancel();
+        if reason == CancelReason::Escape {
+            return;
+        }
+        self.apply(app, step);
+    }
+
+    /// Asks for the diameter and level readout beside the pointer while a resize runs. `hud`, not `readout`: Show
+    /// Transformation Values never hides it. The request lasts one pass, so the tool repeats it every pass.
+    /// The Background Eraser shows its Tolerance on the third row labeled Opacity (#18053).
+    /// The round-tip Brush (#16792), the Art History Brush (#18512) and round-tip Mixer Brush (#17736) show their
+    /// opacity.
+    /// Color Replacement shows its tolerance (#17760).
+    pub(crate) fn hud(&self, app: &PhotocraftApp, cx: &mut ToolContext<'_>) {
+        if !self.resize.active() {
+            return;
+        }
+
+        let words = cx.words::<CanvasControlWords>();
+        let mut rows = self.resize.readout_rows(&cx.units(), &words);
+        // The reference's third row is there beside a Hardness row; with "Vary Round Brush Hardness on HUD" off the
+        // level row is already Opacity, and a second one would repeat it.
+        if varies_hardness(app) {
+            let brush = &app.session.tools.brush;
+            let stored_opacity = (f64::from(brush.opacity) * 100.0).round();
+            let opacity = match app.ui.tool {
+                // This tool has no opacity: the reference shows its Tolerance, including 0 and 100 % (#18053).
+                Tool::BackgroundEraser => Some(f64::from(app.ui.tool_options.bg_tolerance)),
+                Tool::ArtHistoryBrush => Some(stored_opacity),
+                // Only the round tip gets the row (#16792, #17736): a sampled Brush tip has no Hardness row (#17617).
+                Tool::Brush | Tool::MixerBrush => brush.tip.bitmap().is_none().then_some(stored_opacity),
+                _ => None,
+            };
+            if let Some(opacity) = opacity {
+                rows.push((words.opacity.clone(), cx.units().percent(opacity)));
+            }
+        }
+        if levels_tolerance(app) && varies_hardness(app) {
+            let tolerance = cx.units().text(UnitKind::Percent, f64::from(app.ui.tool_options.cr_tolerance), 0..=0);
+            rows.push((words.opacity.clone(), tolerance));
+        }
+        cx.hud(rows);
+    }
+
+    /// The falloff preview at the press point, shown in the canvas body (`brush_feedback::show`). Nothing while no
+    /// resize runs.
+    pub(crate) fn show_preview(&self, ui: &mut egui::Ui, app: &PhotocraftApp, rect: egui::Rect) {
+        // The brush already holds the resize's current values: each step is applied as it comes.
+        let brush = &app.session.tools.brush;
+        let (radius, hardness) = (brush.size / 2.0, brush.hardness);
+        let (core, _) = photocraft_paint::tip_shape(radius, hardness);
+        let reach = photocraft_paint::tip_reach(radius, hardness).max(core);
+        let falloff = TipFalloff::sampled(f64::from(core), f64::from(reach), |d| photocraft_paint::tip_falloff(d as f32, radius, hardness));
+        if let Some(preview) = self.resize.preview(&falloff) {
+            preview.show_at(ui, rect);
         }
     }
-    painter.add(mesh);
+
+    /// Sets the brush to the step's values: an `Update` or `Commit` that changed them, or a `Cancel`'s start values.
+    fn apply(&mut self, app: &mut PhotocraftApp, step: Option<ResizeStep>) {
+        let Some(step) = step else { return };
+        let cancel = step.phase == GesturePhase::Cancel;
+        // A step back to the start values (`changed` false) puts them back as a cancel does, once the drag has set
+        // anything (#17614: a drag back to the press point returns to the start); before that it has nothing to set.
+        let back = !step.changed && !cancel;
+        if back && !self.applied {
+            return;
+        }
+        self.applied = true;
+        let restore = cancel || back;
+        let vary = varies_hardness(app);
+        let tolerance = !vary && self.start_tolerance.is_some();
+        let size = step.dimensions.diameter.round() as f32;
+        // Whole percent, like the readout and the options bar.
+        let level = ((step.dimensions.level * 100.0).round() / 100.0) as f32;
+        // The level has not moved off its start (a diameter-only step, or one back to the start): the exact start value
+        // stays, not the whole percent the drag started from.
+        let level_at_start = step.dimensions.level == self.start_level;
+        let before = (*app.session.tools.brush).clone();
+        let mut after = before.clone();
+        after.size = size;
+        if vary {
+            after.hardness = if level_at_start { self.start_hardness } else { level };
+        } else if tolerance {
+            // A cancel, or a level still at its start, keeps the exact Tolerance, which the start level rounded to a
+            // whole percent.
+            let start = self.start_tolerance.filter(|_| restore || level_at_start);
+            app.ui.tool_options.cr_tolerance = start.unwrap_or(level * 100.0);
+        } else if !restore && !app.session.prefs().tools.disable_brush_opacity_on_hud {
+            after.opacity = if level_at_start { self.start_opacity } else { level };
+        }
+        if restore && self.opacity_changed {
+            after.opacity = self.start_opacity;
+        }
+        // #17618: the HUD opacity drag can reach 0 % while `tools.setBrush` keeps its 1 % floor for
+        // typed input, digit keys and default command callers (#11812). A cancel that restores a start
+        // value of 0 % takes the same path, so Escape does not raise it to 1 %.
+        if !vary && !tolerance && after.opacity < 0.01 {
+            if before != after {
+                let p = serde_json::json!({
+                    "brush": {"size": after.size, "opacity": after.opacity},
+                    "coalesce": format!("brush-resize:{}", self.key),
+                    "allowZeroOpacity": true,
+                });
+                if let Err(e) = app.run("tools.setBrush", p) {
+                    app.ui.status = e;
+                }
+            }
+            if !cancel {
+                self.opacity_changed |= app.session.tools.brush.opacity.to_bits() != before.opacity.to_bits();
+            }
+            return;
+        }
+        crate::panels::brush_panel::commit_keyed(app, &before, &after, Some(format!("brush-resize:{}", self.key)));
+        if !cancel {
+            self.opacity_changed |= app.session.tools.brush.opacity.to_bits() != before.opacity.to_bits();
+        }
+    }
 }
 
 #[cfg(test)]
+#[path = "brush_hud_disable_opacity_tests.rs"]
+mod brush_hud_disable_opacity_tests;
+
+#[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "brush_resize_escape_tests.rs"]
+mod brush_resize_escape_tests;
+
+#[cfg(test)]
+#[path = "brush_resize_background_eraser_opacity_row_tests.rs"]
+mod background_eraser_opacity_row_tests;
+
+#[cfg(test)]
+#[path = "brush_resize_art_history_opacity_row_tests.rs"]
+mod art_history_opacity_row_tests;
+
+#[cfg(test)]
+#[path = "brush_resize_color_replacement_tolerance_tests.rs"]
+mod color_replacement_tolerance_tests;
+
+#[cfg(test)]
+#[path = "brush_resize_alt_release_tests.rs"]
+mod brush_resize_alt_release_tests;
+
+#[cfg(test)]
+#[path = "../brush_resize_hardness_rate_tests.rs"]
+mod brush_resize_hardness_rate_tests;
+
+#[cfg(test)]
+#[path = "brush_resize_opacity_rate_tests.rs"]
+mod brush_resize_opacity_rate_tests;
+
+#[cfg(test)]
+#[path = "mixer_hud_opacity_row_tests.rs"]
+mod mixer_hud_opacity_row_tests;
+
+#[cfg(test)]
+#[path = "brush_resize_brush_opacity_row_tests.rs"]
+mod brush_opacity_row_tests;
+
+#[cfg(test)]
+#[path = "brush_resize_opacity_zero_tests.rs"]
+mod brush_resize_opacity_zero_tests;
+
+#[cfg(test)]
+#[path = "eraser_block_mode_resize_tests.rs"]
+mod eraser_block_mode_resize_tests;
+
+#[cfg(test)]
+#[path = "brush_resize_axis_tests.rs"]
+mod brush_resize_axis_tests;
+
+#[cfg(test)]
+#[path = "brush_resize_sampled_tip_tests.rs"]
+mod brush_resize_sampled_tip_tests;
