@@ -164,8 +164,8 @@ fn features_area_perimeter_circularity() {
     assert_eq!(f.len(), 2);
     assert_eq!(f[0].area, 100.0);
     assert_eq!(f[0].bounds, Rect::new(102, 202, 112, 212));
-    // Straight edges exact, corners cut by √½: 4·9 + 4·√½.
-    assert!((f[0].perimeter - (36.0 + 4.0 * std::f64::consts::FRAC_1_SQRT_2)).abs() < 1e-9, "{}", f[0].perimeter);
+    // Straight edges and square corners exact: the pixel-edge outline.
+    assert!((f[0].perimeter - 40.0).abs() < 1e-9, "{}", f[0].perimeter);
     assert!(f[0].circularity() > 0.75 && f[0].circularity() < 0.9);
     assert_eq!(f[0].gray_min, 0.0);
     assert_eq!(f[0].gray_max, 255.0);
@@ -207,6 +207,33 @@ fn even_gray_median_is_the_lower_middle_sample_above_the_minimum() {
     let features = measure_features(&[true; 4], &gray, 4, 1, (0, 0), 255.0);
     assert_eq!(features.len(), 1);
     assert_eq!(round4(features[0].gray_median), 16.0);
+}
+
+#[test]
+fn rectangle_perimeter_keeps_its_corners_and_a_staircase_its_diagonal() {
+    // #16495: a 24 × 16 selection at (16, 16) on 160 × 120 reads 80 px and circularity 0.753982
+    // in the reference application.
+    let (w, h) = (160usize, 120usize);
+    let mask: Vec<bool> = (0..w * h).map(|i| (16..40).contains(&(i % w)) && (16..32).contains(&(i / w))).collect();
+    let f = measure_features(&mask, &vec![0.5; w * h], w, h, (0, 0), 255.0);
+    assert_eq!(f.len(), 1);
+    assert!((f[0].perimeter - 80.0).abs() < 1e-9, "{}", f[0].perimeter);
+    assert!((f[0].circularity() - 0.753982).abs() < 1e-6, "{}", f[0].circularity());
+    // A one-pixel-thick bar is a rectangle too: its pixel-edge outline.
+    let mask: Vec<bool> = (0..w * h).map(|i| (16..40).contains(&(i % w)) && i / w == 16).collect();
+    let f = measure_features(&mask, &vec![0.5; w * h], w, h, (0, 0), 255.0);
+    assert!((f[0].perimeter - 50.0).abs() < 1e-9, "{}", f[0].perimeter);
+    // Right triangles whose hypotenuse steps one or two pixels at a time: the steps stay
+    // diagonal, so the perimeter stays near legs + hypotenuse, well short of the pixel-edge
+    // outline 4 × 40; only the right angle is square.
+    for step in [1, 2] {
+        let (w, h) = (44usize, 44usize);
+        let mask: Vec<bool> =
+            (0..w * h).map(|i| (2..42).contains(&(i % w)) && (2..42).contains(&(i / w)) && (i % w - 2) / step <= (i / w - 2) / step).collect();
+        let f = measure_features(&mask, &vec![0.5; w * h], w, h, (0, 0), 255.0);
+        let ideal = 80.0 + 40.0 * std::f64::consts::SQRT_2;
+        assert!((f[0].perimeter / ideal - 1.0).abs() < 0.1, "step {step}: {} vs {ideal}", f[0].perimeter);
+    }
 }
 
 #[test]
@@ -324,9 +351,9 @@ fn count_groups_markers_and_undo() {
     s.execute("count.setGroup", json!({"group": 0, "markerSize": 50, "labelSize": 20, "visible": false, "name": "Spots"})).unwrap();
     let g = &d(&s).measurement.count_groups[0];
     assert_eq!((g.marker_size, g.label_size, g.visible, g.name.as_str()), (10, 20, false, "Spots"));
-    // Record counts.
+    // Record counts (group 0 is hidden, so only group 1's visible marker is counted).
     let r = s.execute("image.analysis.recordMeasurements", json!({"source": "count"})).unwrap();
-    assert_eq!(r["rows"][0]["values"]["count"], 2);
+    assert_eq!(r["rows"][0]["values"]["count"], 1);
     s.execute("count.clear", json!({})).unwrap();
     assert_eq!(d(&s).measurement.count_total(), 1, "clears the active group only");
     s.execute("count.clear", json!({"group": "all"})).unwrap();
@@ -774,6 +801,34 @@ fn transparent_pixels_bin_as_white_in_mixed_grayscale_selection() {
     assert!((one["grayMean"].as_f64().unwrap() - 128.0).abs() < 1e-3, "{one}");
     assert!((one["integratedDensity"].as_f64().unwrap() - 2048.0).abs() < 1e-2, "{one}");
     assert_eq!(one["histogram"][128].as_u64(), Some(16));
+}
+
+#[test]
+fn measurement_log_counts_only_visible_count_groups() {
+    let mut s = session(160, 120, 8);
+    s.execute("image.analysis.selectDataPoints", json!({"reset": true})).unwrap();
+    s.execute("count.newGroup", json!({"name": "Group A"})).unwrap();
+    s.execute("count.add", json!({"x": 24, "y": 24})).unwrap();
+    s.execute("count.add", json!({"x": 48, "y": 24})).unwrap();
+    s.execute("count.newGroup", json!({"name": "Group B"})).unwrap();
+    s.execute("count.add", json!({"x": 24, "y": 64})).unwrap();
+    s.execute("count.setGroup", json!({"group": 0, "active": true})).unwrap();
+
+    // Both groups visible -> Count 3.
+    s.execute("image.analysis.recordMeasurements", json!({"source": "count"})).unwrap();
+    // Hide Group A (2 markers) while active -> Count 1.
+    s.execute("count.setGroup", json!({"group": 0, "visible": false})).unwrap();
+    s.execute("image.analysis.recordMeasurements", json!({"source": "count"})).unwrap();
+    // Hide Group B (1 marker) too -> Count 0 (row still appended).
+    s.execute("count.setGroup", json!({"group": 1, "active": true, "visible": false})).unwrap();
+    s.execute("image.analysis.recordMeasurements", json!({"source": "count"})).unwrap();
+
+    let list = s.execute("measurementLog.list", json!({})).unwrap();
+    let counts: Vec<Option<u64>> = list["rows"].as_array().unwrap().iter().map(|r| r["values"]["count"].as_u64()).collect();
+    assert_eq!(counts, vec![Some(3), Some(1), Some(0)]);
+    // Total stored markers still includes hidden groups.
+    let info = s.execute("image.analysis.info", json!({})).unwrap();
+    assert_eq!(info["count"]["total"].as_u64(), Some(3));
 }
 
 #[test]
