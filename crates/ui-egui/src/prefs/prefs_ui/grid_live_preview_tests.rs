@@ -35,13 +35,14 @@ fn marks(h: &Harness<'static, Box<PhotocraftApp>>, rgb: [u8; 3]) -> usize {
     let [r, g, b] = rgb;
     let color = Color32::from_rgb(r, g, b);
     shapes(h)
-        .filter(|shape| match shape {
-            Shape::LineSegment { stroke, .. } => stroke.color == color,
-            Shape::Path(path) => path.stroke.color == egui::epaint::ColorMode::Solid(color),
-            Shape::Mesh(mesh) => mesh.vertices.iter().any(|v| v.color == color),
-            _ => false,
+        .map(|shape| match shape {
+            Shape::LineSegment { stroke, .. } => usize::from(stroke.color == color),
+            Shape::Path(path) => usize::from(path.stroke.color == egui::epaint::ColorMode::Solid(color)),
+            // The pixel grid batches every line into one mesh with a quad (four vertices) per line.
+            Shape::Mesh(mesh) => mesh.vertices.iter().filter(|v| v.color == color).count() / 4,
+            _ => 0,
         })
-        .count()
+        .sum()
 }
 
 fn badge(h: &Harness<'static, Box<PhotocraftApp>>, number: &str) -> bool {

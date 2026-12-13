@@ -1,4 +1,4 @@
-//! The New Brush Preset dialog (#4490), as in Photoshop: the brush's tip and size on the left, the
+//! The New Brush dialog (#4490), as in Photoshop: the brush's tip and size on the left, the
 //! name and what the preset captures beside it, OK and Cancel below. Every way of making a preset
 //! opens it: the picker's [+] and its gear menu, the Brush Settings [+] and the Brushes tab's [+].
 //! Nothing is saved until OK.
@@ -25,11 +25,16 @@ pub(crate) fn owns(key: &str) -> bool {
     key == KEY
 }
 
-/// The name the dialog suggests: the current preset's name and the first free number after it
-/// ("Soft Round 1"), so OK never overwrites a preset; "Brush N" when the brush isn't a preset's.
-pub fn suggested_name(presets: &[BrushPreset], current: Option<&str>) -> String {
+/// The name the dialog suggests, as Photoshop does (#19843): the tip's name, the size in px and
+/// the first free number ("Hard Round 40 1"), so OK never overwrites a preset. The tip's name is
+/// the current preset's: the built-in presets are named after their tips. A brush that isn't a
+/// preset's has no tip name, so it keeps "Brush N".
+pub fn suggested_name(presets: &[BrushPreset], current: Option<&str>, size: f32) -> String {
     match current.filter(|n| presets.iter().any(|p| p.name.eq_ignore_ascii_case(n))) {
-        Some(base) => (1..).map(|n| format!("{base} {n}")).find(|n| !taken(presets.iter().map(|p| p.name.as_str()), n)).unwrap_or_else(|| base.to_string()),
+        Some(tip) => {
+            let base = format!("{tip} {}", size.round() as i64);
+            (1..).map(|n| format!("{base} {n}")).find(|n| !taken(presets.iter().map(|p| p.name.as_str()), n)).unwrap_or_else(|| base.to_string())
+        }
         None => crate::brush_panel::new_preset_name(presets),
     }
 }
@@ -48,8 +53,10 @@ fn preset_names(app: &PhotocraftApp) -> Vec<String> {
 pub fn open(app: &mut PhotocraftApp, brush: Option<&BrushSettings>) -> DialogId {
     let tools = &app.session.tools;
     let names = preset_names(app);
-    let suggested = suggested_name(&tools.presets, tools.current_preset.as_deref());
     let shown: BrushSettings = brush.unwrap_or(&tools.brush).clone();
+    // The size in the name is the shown brush's, the number under the thumbnail and the size a
+    // preset keeps: the Brush Settings panel's copy can be ahead of the tool's brush by a frame.
+    let suggested = suggested_name(&tools.presets, tools.current_preset.as_deref(), shown.size);
     let captured = match brush.and_then(|b| serde_json::to_value(b).ok()) {
         Some(b) => json!({ "brush": b }),
         None => Value::Null,
@@ -59,15 +66,16 @@ pub fn open(app: &mut PhotocraftApp, brush: Option<&BrushSettings>) -> DialogId 
         let typed = if fields.contains("name") { name(fields).to_string() } else { suggested.trim().to_string() };
         let why = problem(&names, &typed);
         let tip = shown.clone();
+        // As the reference leaves the boxes (#19843): Capture Brush Size off, Include Tool Settings on.
         let rows = vec![
             Param::custom("tip", tl!("Tip"), move |ui, _fields, _cx| tip_row(ui, &tip)),
             Param::new("name", tl!("Name:"), ParamKind::text(suggested.clone())),
-            Param::new("captureSize", tl!("Capture Brush Size in Preset"), ParamKind::bool(true)),
-            Param::new("toolSettings", tl!("Include Tool Settings"), ParamKind::bool(false)),
+            Param::new("captureSize", tl!("Capture Brush Size in Preset"), ParamKind::bool(false)),
+            Param::new("toolSettings", tl!("Include Tool Settings"), ParamKind::bool(true)),
             // Include Color belongs to the tool settings: only with them, as in Photoshop.
             Param::new("color", tl!("Include Color"), ParamKind::bool(false)).enabled_when("toolSettings", true),
         ];
-        let mut dialog = ParamDialog::command(KEY, tl!("New Brush Preset"), rows).values(Bind::bound(fields)).ok_enabled(why.is_none());
+        let mut dialog = ParamDialog::command(KEY, tl!("New Brush"), rows).values(Bind::bound(fields)).ok_enabled(why.is_none());
         if let Some(why) = why {
             dialog = dialog.ok_reason(Label::from(why));
         }

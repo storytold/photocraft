@@ -1,7 +1,7 @@
 # Dialogs
 
 Modal parameter windows hosted by the craft framework's `DialogHost`. They mirror Photoshop: no
-dimmed backdrop, canvas pan/zoom under an open dialog, Tab cycles text and number fields only, Esc
+dimmed backdrop, canvas pan/zoom under an open dialog, Tab cycles through dialog controls, Esc
 cancels, Enter confirms when OK is enabled. Automation drives the same field map as the UI
 (`ui.dialog.*` in [`control-protocol.md`](control-protocol.md)).
 
@@ -113,7 +113,8 @@ Other dedicated families open from their menu, tool or panel code with their own
 
 ### Keyboard and focus
 
-11. **Tab / ⇧Tab** move between text and number fields (`FocusPolicy::DIALOG` with `initial: FirstField`), with select-all on keyboard arrival.
+11. **Tab / ⇧Tab** move forward and backward through the top dialog's focusable controls, including fields, unit lists and buttons.
+    Focus wraps within the dialog ([#19904](https://github.com/storytold/photocraft/issues/19904)).
 12. **Open on first value:** value-first dialogs focus their first field.
 13. **Enter** confirms when OK is enabled.
 14. **Esc** on the top dialog with no popup open cancels. **Click outside does not dismiss.** Esc ignores Alt.

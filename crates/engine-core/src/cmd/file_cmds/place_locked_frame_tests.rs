@@ -45,7 +45,7 @@ fn implicit_embed_still_fills_an_unlocked_frame() {
     let result = place_bytes(&mut session, "image.png", png(), None, &json!({})).unwrap();
     let state = session.active().unwrap();
     assert_eq!(result["frame"], frame.0);
-    assert_eq!(state.active_layer, Some(frame));
+    assert_eq!(state.active_layer, result["layer"].as_u64().map(LayerId));
     let children = state.doc.layer(frame).unwrap().children().unwrap();
     assert_eq!(children.len(), 1);
     assert_eq!(result["layer"], children[0].id.0);
