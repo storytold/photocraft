@@ -1582,20 +1582,27 @@ fn replace_link(path: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether Quick Export needs a save dialog: the assets folder location writes directly, saved or
+/// not (#13794), unless it has no target or the export would replace the document's own file
+/// (#6599). The web downloads directly.
+pub(crate) fn quick_export_asks_for_path(session: &photocraft_engine::Session) -> bool {
+    !cfg!(target_arch = "wasm32")
+        && (photocraft_engine::web_cmds::quick_export_target(session).is_none() || photocraft_engine::web_cmds::quick_export_target_is_own_file(session))
+}
+
 /// File › Export › Quick Export as PNG: the format, quality, metadata, colour space and location
 /// from File › Export › Export Preferences (engine `file.export.quickExport`). On the web (no
 /// file system) it falls back to a PNG download through the export service.
 pub fn quick_export_png(app: &mut PhotocraftApp) -> Result<Value, String> {
     if !cfg!(target_arch = "wasm32") {
-        let prefs = app.session.prefs().export.clone();
-        let fmt = serde_json::to_value(prefs.quick_export_format).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_else(|| "png".into());
         // The assets folder location writes without asking, saved or not (#13794), except when
         // that would replace the document's own file: then the save dialog asks, so replacing it
         // is the user's choice (#6599).
-        let target = photocraft_engine::web_cmds::quick_export_target(&app.session).is_some();
-        if target && !photocraft_engine::web_cmds::quick_export_target_is_own_file(&app.session) {
+        if !quick_export_asks_for_path(&app.session) {
             return quick_export(app, json!({}));
         }
+        let format = app.session.prefs().export.quick_export_format;
+        let fmt = serde_json::to_value(format).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_else(|| "png".into());
         let st = app.session.active().ok_or("no document")?;
         let stem = st.doc.name.rsplit_once('.').map_or(st.doc.name.as_str(), |(a, _)| a);
         let (suggested, doc) = (format!("{stem}.{fmt}"), st.doc.id);
