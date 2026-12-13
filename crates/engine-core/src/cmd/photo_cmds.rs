@@ -11,7 +11,7 @@ use photocraft_algo::exif;
 use photocraft_algo::hdr::{self, MergeOptions, ToneMethod};
 use photocraft_algo::panorama::{self, AlignOptions, Alignment, Layout, Placement, RoiImage};
 use photocraft_algo::scancrop;
-use photocraft_algo::tone::HdrToning;
+use photocraft_algo::tone::{HdrCurvePoint, HdrToning};
 use photocraft_algo::transform::{Homography, Interp, warp_surface};
 use photocraft_algo::warp::warp_mesh_surface;
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
@@ -1486,8 +1486,45 @@ fn shift_rgba(px: &[[f32; 4]], w: usize, h: usize, dx: i32, dy: i32) -> Vec<[f32
         .collect()
 }
 
+/// The most points a Merge to HDR Pro toning curve may have, end points included.
+const MAX_HDR_CURVE_POINTS: usize = 16;
+
+/// The Local Adaptation curve takes percentage pairs with an optional boolean Corner flag.
+/// The default is smooth. An absent, null or empty curve is the identity.
+fn hdr_curve_param(p: &Value, cmd: &str) -> Result<Vec<HdrCurvePoint>> {
+    let v = match p.get("curve") {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(v) => v,
+    };
+    let a = v.as_array().ok_or_else(|| bad(cmd, "`curve` is a list of [input %, output %, corner?] points"))?;
+    if a.len() > MAX_HDR_CURVE_POINTS {
+        return Err(bad(cmd, format!("`curve` takes at most {MAX_HDR_CURVE_POINTS} points")));
+    }
+    let mut pts = Vec::with_capacity(a.len());
+    // Compared as given, before the narrowing to f32 can move either side of a tie.
+    let mut prev_input: Option<f64> = None;
+    for (i, pt) in a.iter().enumerate() {
+        let point = pt.as_array().filter(|values| matches!(values.len(), 2 | 3));
+        let xy = point.and_then(|values| Some((values[0].as_f64()?, values[1].as_f64()?)));
+        let Some((x, y)) = xy.filter(|(x, y)| (0.0..=100.0).contains(x) && (0.0..=100.0).contains(y)) else {
+            return Err(bad(cmd, format!("`curve`[{i}] must be [input %, output %, corner?], with percentages in 0..100")));
+        };
+        let corner = match point.and_then(|values| values.get(2)) {
+            Some(flag) => flag.as_bool().ok_or_else(|| bad(cmd, format!("`curve`[{i}]: corner must be a boolean")))?,
+            None => false,
+        };
+        if prev_input.is_some_and(|px| px >= x) {
+            return Err(bad(cmd, format!("`curve`[{i}]: inputs must increase from one point to the next")));
+        }
+        prev_input = Some(x);
+        pts.push(HdrCurvePoint { input: (x / 100.0) as f32, output: (y / 100.0) as f32, corner });
+    }
+    Ok(pts)
+}
+
 fn merge_to_hdr(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "file.automate.mergeToHdrPro";
+    let curve = hdr_curve_param(p, cmd)?;
     let t0 = Stopwatch::start();
     let (srcs, _fmt, icc) = load_sources(s, p, cmd, None)?;
     if srcs.len() < 2 {
@@ -1585,7 +1622,7 @@ fn merge_to_hdr(s: &mut Session, p: &Value) -> Result<Value> {
                     highlight: f("highlight", 0.0).clamp(-100.0, 100.0),
                     vibrance: f("vibrance", 0.0).clamp(-100.0, 100.0),
                     saturation: f("saturation", 20.0).clamp(-100.0, 100.0),
-                    curve: Vec::new(),
+                    curve,
                 }),
                 "exposureGamma" => ToneMethod::ExposureGamma { exposure: f("exposure", 0.0), gamma: f("gamma", 1.0) },
                 "highlightCompression" => ToneMethod::HighlightCompression,
@@ -1783,7 +1820,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Merge to HDR Pro…",
             menu: &["File", "Automate"],
             shortcut: None,
-            params: r##"{"paths":[str]|folder,"useOpenDocuments":bool=false,"exposures":[ev]? (default EXIF, else estimated),"align":bool=true,"removeGhosts":bool=false,"ghostBase":int?,"mode":"32|16|8","method":"localAdaptation|exposureGamma|highlightCompression|equalizeHistogram","radius":1..500=7,"strength":0.1..4=0.52,"gamma":0.1..2=1,"exposure":-5..5=0,"detail":-100..300=30,"shadow":-100..100=0,"highlight":-100..100=0,"vibrance":-100..100=0,"saturation":-100..100=20} → new document (32-bit linear, or tone-mapped 16/8-bit)"##,
+            params: r##"{"paths":[str]|folder,"useOpenDocuments":bool=false,"exposures":[ev]? (default EXIF, else estimated),"align":bool=true,"removeGhosts":bool=false,"ghostBase":int?,"mode":"32|16|8","method":"localAdaptation|exposureGamma|highlightCompression|equalizeHistogram","radius":1..500=7,"strength":0.1..4=0.52,"gamma":0.1..2=1,"exposure":-5..5=0,"detail":-100..300=30,"shadow":-100..100=0,"highlight":-100..100=0,"vibrance":-100..100=0,"saturation":-100..100=20,"curve":[[input %,output %,corner?:bool],…] 0..100 (localAdaptation: luminance curve, smooth points unless corner is true, inputs strictly increasing, at most 16 points; empty or absent is identity)} → new document (32-bit linear, or tone-mapped 16/8-bit)"##,
             enabled: always,
             run: merge_to_hdr,
             journal: true,
@@ -1801,6 +1838,8 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+#[cfg(test)]
+mod merge_hdr_curve_tests;
 #[cfg(test)]
 mod photomerge_fill_layer_tests;
 #[cfg(test)]

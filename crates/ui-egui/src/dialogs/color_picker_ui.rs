@@ -23,7 +23,7 @@ use std::hash::Hash;
 
 use crate::PhotocraftApp;
 use crate::dialogs::{channel_options_ui, params};
-use crate::shape_fill_ui::ShapeTarget;
+use crate::shape_fill_ui::{GradientStopTarget, ShapeTarget};
 
 /// RGB precision of the target captured when a picker opens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,6 +95,8 @@ pub(crate) enum PickTarget {
     Command { command: String, params: Value, document: Option<DocId>, domain: PickerDomain },
     /// A shape layer's fill or stroke, or the next shape's colours.
     Shape(ShapeTarget),
+    /// A single colour stop in a shape layer's gradient fill or stroke.
+    ShapeGradientStop(GradientStopTarget),
     /// The colour of a Solid Color fill layer.
     SolidFill { document: DocId, layer: LayerId, domain: PickerDomain },
     /// A Solid Color fill layer created on OK.
@@ -142,6 +144,7 @@ impl PickTarget {
             PickTarget::Background => "background".into(),
             PickTarget::Command { .. } => "command".into(),
             PickTarget::Shape(_) => "shape".into(),
+            PickTarget::ShapeGradientStop(_) => "shapeGradientStop".into(),
             PickTarget::SolidFill { .. } => "solidFill".into(),
             PickTarget::NewSolidFill { .. } => "newSolidFill".into(),
             PickTarget::Request { key, .. } | PickTarget::Window { key, .. } => key.clone(),
@@ -164,6 +167,7 @@ enum Identity<'a> {
     Window(PickWindow, &'a str),
     Command(&'a str, Option<u64>),
     Shape(bool, Option<u64>),
+    ShapeGradientStop(u64, u64, bool, usize),
     SolidFill(u64, u64),
     NewSolidFill(u64),
 }
@@ -183,6 +187,7 @@ impl PickTarget {
             PickTarget::Window { window, key } => Identity::Window(*window, key),
             PickTarget::Command { command, document, .. } => Identity::Command(command, document.map(|d| d.0)),
             PickTarget::Shape(t) => Identity::Shape(t.which == crate::shape_fill_ui::Paint::Stroke, t.layer.map(|l| l.0)),
+            PickTarget::ShapeGradientStop(t) => Identity::ShapeGradientStop(t.document.0, t.layer.0, t.which == crate::shape_fill_ui::Paint::Stroke, t.index),
             PickTarget::SolidFill { document, layer, .. } => Identity::SolidFill(document.0, layer.0),
             PickTarget::NewSolidFill { document, .. } => Identity::NewSolidFill(document.0),
         }
@@ -430,6 +435,16 @@ pub(crate) fn window_picker_state(app: &PhotocraftApp, window: PickWindow) -> (O
     (shown, waiting)
 }
 
+/// What a picker shows: the dialog, its colour and the inks it was picked as.
+pub(crate) type ShownKey = (DialogId, [u32; 4], Option<[u32; 4]>);
+
+/// What picker `id` shows, for the canvas version of a preview that follows it (`region_versions::canvas`): a drag in
+/// the picker changes its colour with no command and no input to the canvas.
+pub(crate) fn shown_key(app: &PhotocraftApp, id: DialogId) -> Option<ShownKey> {
+    let picked = app.framework.dialogs.get_by_id::<ColorPickerDialog>(id)?.current()?;
+    Some((id, picked.color.to_array().map(f32::to_bits), inks_of(&picked).map(|inks| inks.map(f32::to_bits))))
+}
+
 /// The Color Picker, when it is the top dialog (another dialog opened over it takes the input).
 pub(crate) fn top(app: &PhotocraftApp) -> Option<DialogId> {
     let id = app.framework.dialogs.stack().top()?;
@@ -563,6 +578,7 @@ fn commit(app: &mut PhotocraftApp, _id: DialogId, target: PickTarget, picked: &P
             Ok(r)
         }
         PickTarget::Shape(t) => crate::shape_fill_ui::confirm(app, t, picked),
+        PickTarget::ShapeGradientStop(t) => crate::shape_fill_ui::confirm_gradient_stop(app, t, picked),
         PickTarget::SolidFill { document, layer, domain } => crate::solid_fill_ui::confirm(app, *document, *layer, *domain, picked),
         PickTarget::NewSolidFill { document, domain } => crate::solid_fill_ui::confirm_new(app, *document, *domain, picked),
         PickTarget::Request { parent, key, domain } => {
@@ -598,13 +614,27 @@ fn commit(app: &mut PhotocraftApp, _id: DialogId, target: PickTarget, picked: &P
             crate::frame_tool::confirm_stroke_color(app, picked.color);
             Ok(json!({ "color": color }))
         }
-        // The Note tool's colour for new notes (#2144).
+        // The Note tool's colour (#2144): with a note selected it recolours that note, one "Note Color" step; with none it
+        // is the default for new notes (#11790).
         PickTarget::NoteColor => {
-            app.ui.analysis.note_color = picked.color.to_rgb_array();
+            let rgb = picked.color.to_rgb_array();
+            if let Some(i) = crate::analysis::selected_note(app) {
+                // OK on the colour the bar shows leaves the note's own (possibly finer) colour alone.
+                if hex(app.ui.analysis.note_color) == hex(rgb) {
+                    return Ok(json!({ "color": color }));
+                }
+                app.run("notes.set", json!({"index": i, "color": hex(rgb)}))?;
+            } else {
+                app.ui.analysis.note_default_color = rgb;
+            }
+            app.ui.analysis.note_color = rgb;
             Ok(json!({ "color": color }))
         }
-        // The pasteboard menu's Select Custom Color…: the custom colour, and use it.
-        PickTarget::Pasteboard => app.run("prefs.set", json!({"values": {"interface.canvasColor": "custom", "interface.canvasCustomColor": color}})),
+        // The pasteboard menu's Select Custom Color…: the custom colour of the current slot, and use it there.
+        PickTarget::Pasteboard => {
+            let slot = crate::prefs_ui::active_pasteboard_slot(app);
+            app.run("prefs.set", json!({"values": {slot.color_key(): "custom", slot.custom_color_key(): color}}))
+        }
         // Remove tool › Overlay options: the colour of its overlay over the brushed area (#12549).
         PickTarget::RemoveOverlayColor => {
             app.ui.tool_options.remove_overlay_color = Some(picked.color.to_rgb_array());

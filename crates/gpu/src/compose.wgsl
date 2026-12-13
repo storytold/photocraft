@@ -56,6 +56,7 @@ const F_FIRST: u32 = 2048u;      // outside strokes: nothing accumulated yet
 const F_CHANNELS: u32 = 4096u;   // lerp: per-channel weights in p0 (channel restrictions)
 const F_LAB: u32 = 65536u;      // Lab document: Normal mixes in CIELAB
 const F_HDR: u32 = 262144u;     // 32-bit float document: HDR blends and Exposure retain values above 1
+const F_EIGHT_BIT: u32 = 33554432u; // 8-bit RGB document: Darker / Lighter Color compare whole levels
 const F_QUANT: u32 = 32768u;    // lerp: A rounded to p0.x steps (adjustment results, integer docs)
 const F_ADD_DIFF: u32 = 16384u;  // lerp: A + opacity * (B - C) premultiplied (clips on pass-through groups, knockout); p0.x: gate on the shape in layer_tex (knockout)
 const F_MIX_C: u32 = 4194304u;   // lerp: A mixed towards B by C's alpha * opacity (knockout); p0.y: keep A's alpha at most; p0.z: individually blended clipped layers and masks hiding effects (B where C >= 1, else the clamped mix even at 0; with p0.x, C is an F_COVER record, its opacity already applied; with p0.w, A untouched where C covers nothing: masks hiding effects); p0.x without p0.z: knockout over an F_COVER record, mixing wherever the coverage is not empty
@@ -268,6 +269,18 @@ fn set_sat(c: vec3<f32>, s: f32) -> vec3<f32> {
     return vec3(0.0);
 }
 
+// What Darker Color and Lighter Color compare: `lum`, or on 8-bit documents
+// photocraft_color::blend::level_lum (the 8-bit pixel's whole level, a half rounding down; integer
+// arithmetic, as float division is not exact).
+fn color_lum(c: vec3<f32>) -> f32 {
+    if ((op.flags & F_EIGHT_BIT) == 0u) { return lum(c); }
+    // floor plus the fraction's own test, like the CPU's round(): adding 0.5 first rounds a
+    // value just below a half level up in f32.
+    let s = clamp(c, vec3(0.0), vec3(1.0)) * 255.0;
+    let q = vec3<u32>(floor(s) + select(vec3(0.0), vec3(1.0), fract(s) >= vec3(0.5)));
+    return f32((30u * q.r + 59u * q.g + 11u * q.b + 49u) / 100u);
+}
+
 fn blend_rgb(mode: i32, cb: vec3<f32>, cs: vec3<f32>) -> vec3<f32> {
     // blend_rgb_within: 32-bit documents keep values above 1 (f32::MAX).
     let top = select(1.0, F32_MAX, (op.flags & F_HDR) != 0u);
@@ -276,8 +289,8 @@ fn blend_rgb(mode: i32, cb: vec3<f32>, cs: vec3<f32>) -> vec3<f32> {
         case 25: { return set_lum(set_sat(cb, sat(cs)), lum(cb), top); } // Saturation
         case 26: { return set_lum(cs, lum(cb), top); }                  // Color
         case 27: { return set_lum(cb, lum(cs), top); }                  // Luminosity
-        case 7: { return select(cb, cs, lum(cs) < lum(cb)); }      // DarkerColor
-        case 12: { return select(cb, cs, lum(cs) > lum(cb)); }     // LighterColor
+        case 7: { return select(cb, cs, color_lum(cs) < color_lum(cb)); }  // DarkerColor
+        case 12: { return select(cb, cs, color_lum(cs) > color_lum(cb)); } // LighterColor
         default: {
             return vec3(blend_channel(mode, cb.r, cs.r), blend_channel(mode, cb.g, cs.g), blend_channel(mode, cb.b, cs.b));
         }
@@ -1278,6 +1291,13 @@ fn pattern_sample(d: vec2<i32>) -> vec4<f32> {
     return vec4(acc.rgb / acc.a, min(acc.a, 1.0));
 }
 
+// effects::glow_jitter: the gradient position `t` moved by up to ± `amount`, from the pixel's
+// noise with the axes swapped (not Dissolve's speckle).
+fn glow_jitter(t: f32, amount: f32, d: vec2<i32>) -> f32 {
+    if (amount <= 0.0) { return t; }
+    return clamp(t + min(amount, 1.0) * (2.0 * dissolve_noise(d.yx) - 1.0), 0.0, 1.0);
+}
+
 // Effect paint colour at `d`: p2.z = 0 solid (`color`), 1 gradient (stops in `lut_tex`,
 // dithered when p3.x is set, to p3.y levels), 2 pattern (4, a glow's gradient, is resolved in `fs_fxpaint`).
 fn fx_color(d: vec2<i32>) -> vec4<f32> {
@@ -1373,11 +1393,13 @@ fn fs_fxpaint(in: VOut) -> @location(0) vec4<f32> {
         m = select(1.0, 0.0, (op.flags & F_VECTOR) != 0u);
     }
     if (i32(op.p2.z) == 4) {
-        // effects::paint_glow: the gradient at 1 - strength, opaque from strength 1 / gain (p0.x).
+        // effects::paint_glow: the gradient at 1 - strength, opaque from strength 1 / gain (p0.x),
+        // its colour moved by Jitter (p0.z), its opacity not.
         let k = min(m * op.p0.x, 1.0) * op.opacity;
         if (k <= 0.0) { return dst; }
-        let t = 1.0 - clamp(m, 0.0, 1.0);
-        return fx_composite(d, dst, vec4(lut(0, t), lut(1, t), lut(2, t), lut(3, t) * k));
+        let t0 = 1.0 - clamp(m, 0.0, 1.0);
+        let t = glow_jitter(t0, op.p0.z, d);
+        return fx_composite(d, dst, vec4(lut(0, t), lut(1, t), lut(2, t), lut(3, t0) * k));
     }
     let k = m * op.opacity;
     if (k <= 0.0) { return dst; }
