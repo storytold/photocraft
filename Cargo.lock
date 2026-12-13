@@ -7023,6 +7023,7 @@ dependencies = [
  "photocraft-doc",
  "photocraft-geom",
  "photocraft-raster",
+ "photocraft-testkit",
  "photocraft-vector",
  "pollster 1.0.1",
  "rayon",
@@ -7174,6 +7175,7 @@ name = "photocraft-testkit"
 version = "0.24.6"
 dependencies = [
  "memory-stats",
+ "naga",
  "serde_json",
  "wgpu",
 ]

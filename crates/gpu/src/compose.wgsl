@@ -553,9 +553,26 @@ fn lut3(n: i32, r: i32, g: i32, b: i32) -> vec3<f32> {
     return vec3(lut_at(i), lut_at(i + 1), lut_at(i + 2));
 }
 
+// The 4x4 Bayer matrix (rows 0 8 2 10 / 12 4 14 6 / 3 11 1 9 / 15 7 13 5), built from the bits of x ^ y and y
+// rather than read from an array: GLSL ES on Mali refuses an array with no precision (#23355).
 fn bayer4(p: vec2<i32>) -> f32 {
-    var m = array<f32, 16>(0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
-    return (m[(p.y & 3) * 4 + (p.x & 3)] + 0.5) / 16.0 - 0.5;
+    let x = p.x & 3;
+    let y = p.y & 3;
+    let d = x ^ y;
+    let m = ((d & 1) << 3) | ((y & 1) << 2) | (((d >> 1) & 1) << 1) | ((y >> 1) & 1);
+    return (f32(m) + 0.5) / 16.0 - 0.5;
+}
+
+// Component `i` (0..15) of the four vectors `a`, `b`, `c`, `d` read in order: an array index without an array
+// (#23355).
+fn pick16(a: vec4<f32>, b: vec4<f32>, c: vec4<f32>, d: vec4<f32>, i: u32) -> f32 {
+    let k = i % 4u;
+    switch (i / 4u) {
+        case 0u: { return a[k]; }
+        case 1u: { return b[k]; }
+        case 2u: { return c[k]; }
+        default: { return d[k]; }
+    }
 }
 
 // compose::adjust::lut3d_sample
@@ -785,7 +802,7 @@ fn adjust(c: vec3<f32>) -> vec3<f32> {
         }
         case 12: {                                                             // Black & White
             // compose::adjust::black_white_gray: grey + secondary + primary parts, weighted.
-            var w = array<f32, 6>(p0.x, p0.y, p0.z, p0.w, p1.x, p1.y);
+            // The six weights are p0.xyzw, p1.xy.
             let mx = max(c.r, max(c.g, c.b));
             let mn = min(c.r, min(c.g, c.b));
             let mid = c.r + c.g + c.b - mx - mn;
@@ -794,7 +811,7 @@ fn adjust(c: vec3<f32>) -> vec3<f32> {
             var secondary = 5;
             if (c.b <= c.r && c.b <= c.g) { secondary = 1; } else if (c.r <= c.g) { secondary = 3; }
             // 32-bit: superwhites stay, up to Photoshop's 16
-            let g = clamp(mn + (mid - mn) * w[secondary] / 100.0 + (mx - mid) * w[primary] / 100.0, 0.0, select(1.0, 16.0, hdr));
+            let g = clamp(mn + (mid - mn) * pick16(p0, p1, p1, p1, u32(secondary)) / 100.0 + (mx - mid) * pick16(p0, p1, p1, p1, u32(primary)) / 100.0, 0.0, select(1.0, 16.0, hdr));
             if (p1.z > 0.5) {
                 if (hdr) { return set_lum(p2.rgb, g, F32_MAX); }                // 32-bit: nothing clips at 1
                 return clamp(set_lum(p2.rgb, g, 1.0), vec3(0.0), vec3(1.0));   // Color blend of the tint
@@ -1166,10 +1183,9 @@ fn bi_ramp(lo: f32, hi: f32, x: f32) -> f32 {
 // How much of value `v` (0..255) shows through range `e` (0 = Gray, then the channels) on side
 // `s` (0 = this layer, 1 = underlying). The ranges are packed by `plan::blend_if_params`.
 fn bi_weight(e: u32, s: u32, v: f32) -> f32 {
-    var f = array<vec4<f32>, 4>(op.p0, op.p1, op.p2, op.p3);
     let i = (e * 2u + s) * 2u;
-    let black = f[i / 4u][i % 4u];
-    let white = f[(i + 1u) / 4u][(i + 1u) % 4u];
+    let black = pick16(op.p0, op.p1, op.p2, op.p3, i);
+    let white = pick16(op.p0, op.p1, op.p2, op.p3, i + 1u);
     let b_lo = floor(black / 256.0);
     let b_hi = black - b_lo * 256.0;
     let w_lo = floor(white / 256.0);
@@ -1243,13 +1259,14 @@ fn pattern_tap(u0: f32, v0: f32) -> vec4<f32> {
     let ix = i32(x0);
     let iy = i32(y0);
     var acc = vec4(0.0);
-    let wy = array<f32, 2>(1.0 - fy, fy);
-    let wx = array<f32, 2>(1.0 - fx, fx);
+    // The weights of row j and column i, as selects rather than two-element arrays (#23355).
     for (var j = 0; j < 2; j++) {
-        if (wy[j] == 0.0) { continue; }
+        let wy = select(1.0 - fy, fy, j == 1);
+        if (wy == 0.0) { continue; }
         for (var i = 0; i < 2; i++) {
-            if (wx[i] == 0.0) { continue; }
-            acc += textureLoad(pat_tex, vec2(wrap(ix + i, tw), wrap(iy + j, th)), 0) * (wx[i] * wy[j]);
+            let wx = select(1.0 - fx, fx, i == 1);
+            if (wx == 0.0) { continue; }
+            acc += textureLoad(pat_tex, vec2(wrap(ix + i, tw), wrap(iy + j, th)), 0) * (wx * wy);
         }
     }
     return acc;
