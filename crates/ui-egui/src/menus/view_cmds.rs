@@ -230,8 +230,16 @@ mod calculations_remember_tests;
 mod fit_image_sticky_tests;
 
 #[cfg(test)]
+#[path = "view_cmds/fit_image_layout_tests.rs"]
+mod fit_image_layout_tests;
+
+#[cfg(test)]
 #[path = "view_cmds/save_a_copy_name_tests.rs"]
 mod save_a_copy_name_tests;
+
+#[cfg(test)]
+#[path = "view_cmds/batch_source_options_tests.rs"]
+mod batch_source_options_tests;
 
 #[cfg(test)]
 #[path = "view_cmds/file_info_title_labels_tests.rs"]

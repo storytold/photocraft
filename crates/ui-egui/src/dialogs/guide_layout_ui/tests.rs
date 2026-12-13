@@ -341,3 +341,14 @@ fn the_first_layout_seeds_the_gutter_with_non_pixel_rulers() {
     assert_eq!(fields(&h, id)["columns"]["gutter"]["value"], 12.0, "seeded from the preference");
     assert_eq!(fields(&h, id)["columns"]["gutter"]["unit"], "points");
 }
+
+/// The canvas is memoized: the preview's guides move with the dialog's values, with no input reaching the canvas.
+#[test]
+fn changing_the_columns_changes_the_canvas_version() {
+    let mut h = harness(app());
+    let id = open_dialog(&mut h);
+    set_group(&mut h, id, "columns", |c| c["number"] = json!(3));
+    let first = crate::panels::region_versions::canvas(h.state());
+    set_group(&mut h, id, "columns", |c| c["number"] = json!(5));
+    assert_ne!(crate::panels::region_versions::canvas(h.state()), first);
+}
