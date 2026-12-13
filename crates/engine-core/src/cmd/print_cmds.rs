@@ -21,6 +21,8 @@
 use std::io::Write as _;
 
 mod windows_marks;
+mod per_document;
+pub(crate) use per_document::carry as carry_print_settings;
 
 use photocraft_color::ColorMode;
 use photocraft_doc::{Document, LayerContent, SmartSource};
@@ -1049,6 +1051,7 @@ pub fn layout(doc: &Document, p: &Value, cmd: &str) -> Result<PrintLayout> {
 
 /// Lays out, renders and (unless dry-run) spools a print. Shared by Print and Print One Copy.
 fn do_print(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
+    per_document::settings(p)?;
     let output = p.get("output").and_then(Value::as_str).filter(|v| !v.is_empty());
     let send = p.get("send").and_then(Value::as_bool).unwrap_or(output.is_none());
     let dry = p.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
@@ -1075,7 +1078,7 @@ fn do_print(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
                 render_and_spool(&doc, &worker_params, &command, spooler.as_ref(), label_text)
             },
             move |s, result| {
-                remember_print(s, &params);
+                per_document::remember(s, Some(doc_id), &params)?;
                 // A user can switch tabs while printing. Hooks belong to the source document;
                 // a closed source has no document left to modify, as for background saves.
                 let viewed = s.active().map(|st| st.doc.id);
@@ -1091,7 +1094,7 @@ fn do_print(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
         );
     }
     let result = render_and_spool(&doc, p, cmd, spooler.as_ref(), label_text)?;
-    remember_print(s, p);
+    remember_print(s, p)?;
     crate::automate_cmds::fire_event(s, "print");
     Ok(result)
 }
@@ -1346,27 +1349,16 @@ pub(crate) fn journal_params(_: &Session, id: &str, p: &mut Value) {
 /// Where the settings of the last print are kept in Preferences' remembered dialog settings.
 pub const REMEMBERED: &str = "file.print";
 
-/// Print One Copy repeats these, and Print opens with them. They are kept in the preferences as
-/// well, so they survive a relaunch, as Photoshop's do (#7410).
-pub fn remember_print(s: &mut Session, p: &Value) {
-    let mut remembered = p.clone();
-    if let Some(o) = remembered.as_object_mut() {
-        o.remove("output");
-        o.remove("dryRun");
-        // Output and dry-run choices are not remembered, so a send override must not survive them.
-        o.remove("send");
-        // The driver's printable area belongs to the printer and paper chosen now: the dialog
-        // reads it again, and a later print to PDF or another printer must not inherit it.
-        o.remove("printable");
-        // The label is the title of the document that was printed, not a setting: the next print
-        // of another document must label that document's own title.
-        o.remove("labelText");
-    }
-    let kept = remembered.clone();
-    s.prefs.edit(|prefs| {
-        prefs.dialogs.insert(REMEMBERED.into(), kept);
-    });
-    s.file_menu.last_print = Some(remembered);
+/// Remember a successful Print or Done, marking only a changed document layout modified.
+/// The last-job snapshot remains available for Print One Copy; dialogs use [`print_dialog_settings`].
+pub fn remember_print(s: &mut Session, p: &Value) -> Result<()> {
+    let document = s.active().map(|st| st.doc.id);
+    per_document::remember(s, document, p)
+}
+
+/// Global choices overlaid with the active document's layout and marks, or document defaults.
+pub fn print_dialog_settings(s: &Session) -> Value {
+    per_document::seed(s)
 }
 
 /// Drops the `printer` of the settings `q` (and its driver settings) when the print server lists
@@ -1597,7 +1589,7 @@ fn print(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn print_one_copy(s: &mut Session, p: &Value) -> Result<Value> {
-    let mut q = last_print(s).unwrap_or_else(|| json!({}));
+    let mut q = per_document::seed_one_copy(s);
     // A printer remembered from an earlier session may be gone: then the default takes the job,
     // as the Print dialog falls back (#7410). A list that can't be read decides nothing.
     if let Ok(listed) = system_printers(s, &q) {
@@ -2019,3 +2011,7 @@ mod package_psd_embedded_tests;
 #[cfg(test)]
 #[path = "print_cmds/label_text_tests.rs"]
 mod label_text_tests;
+
+#[cfg(test)]
+#[path = "print_cmds/per_document_tests.rs"]
+mod per_document_tests;

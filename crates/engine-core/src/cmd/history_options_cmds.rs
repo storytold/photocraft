@@ -172,6 +172,7 @@ pub(crate) fn delete_state(s: &mut Session, i: usize, current: usize) -> Result<
     if keep_visibility {
         crate::carry_visibility(&st.doc, &mut d, &changed);
     }
+    crate::print_cmds::carry_print_settings(&st.doc, &mut d);
     let damage = crate::layer_multi_cmds::step_damage(&d, &st.doc);
     *st.doc_mut() = d;
     crate::restore_target(st, layers);

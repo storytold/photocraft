@@ -71,6 +71,7 @@ fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
     if doc.name != start.name {
         std::sync::Arc::make_mut(&mut doc).name.clone_from(&start.name);
     }
+    crate::print_cmds::carry_print_settings(&start, &mut doc);
     let damage = crate::layer_multi_cmds::step_damage(&start, &doc);
     *st.doc_mut() = doc;
     // Stepping only over selection changes keeps a clean document clean (#6865).

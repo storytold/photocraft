@@ -61,6 +61,9 @@ pub struct DocM {
     /// leave them to the session).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mask_overlay: Option<photocraft_doc::MaskOverlay>,
+    /// Print layout and marks; absent in older documents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub print_settings: Option<photocraft_doc::PrintSettings>,
     /// Patterns stored with the document.
     #[serde(default)]
     pub patterns: Vec<PatternM>,

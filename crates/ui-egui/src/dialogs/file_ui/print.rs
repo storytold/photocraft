@@ -110,8 +110,17 @@ fn write_settings(fields: &mut DialogFields, settings: &Settings) {
 /// Opens the Print dialog seeded from the last print (also from an earlier session), filling
 /// missing fields with defaults. The printer list is asked for by the dialog's first pass
 /// (`take`). Returns the dialog's id without submitting a print job.
+const PRINT_DOCUMENT: &str = "print-origin-document";
+
 pub fn open_print(app: &mut PhotocraftApp) -> DialogId {
-    let last = photocraft_engine::print_cmds::last_print(&app.session);
+    let origin = app.session.active().map(|state| state.doc.id);
+    app.ctx().data_mut(|data| {
+        data.remove::<photocraft_doc::DocId>(egui::Id::unique(PRINT_DOCUMENT));
+        if let Some(origin) = origin {
+            data.insert_temp(egui::Id::unique(PRINT_DOCUMENT), origin);
+        }
+    });
+    let last = Some(photocraft_engine::print_cmds::print_dialog_settings(&app.session));
     let mut fields = DialogFields::new();
     let mut state = State::default();
     let mut paper = Value::String("letter".into());
@@ -831,6 +840,12 @@ mod print_bleed_button;
 /// Files the dialog's answer: Print runs `file.print`, Done keeps the settings without printing.
 /// The panel's printer, copies, two-sided mode and grayscale go into the parameters.
 fn finish(app: &mut PhotocraftApp, answer: PrintAnswer) {
+    let origin = app.ctx().data(|data| data.get_temp::<photocraft_doc::DocId>(egui::Id::unique(PRINT_DOCUMENT)));
+    if origin.is_some() && origin != app.session.active().map(|state| state.doc.id) {
+        app.ui.status = tl!("The document changed while Print was open. Reopen Print for the current document.").to_string();
+        app.ui.status_error = true;
+        return;
+    }
     let mut fields = answer.fields;
     write_settings(&mut fields, &answer.settings);
     match answer.finish {
@@ -840,7 +855,12 @@ fn finish(app: &mut PhotocraftApp, answer: PrintAnswer) {
                 app.ui.status_error = true;
             }
         }
-        PrintFinish::Done | _ => photocraft_engine::print_cmds::remember_print(&mut app.session, &print_params(&fields)),
+        PrintFinish::Done | _ => {
+            if let Err(e) = photocraft_engine::print_cmds::remember_print(&mut app.session, &print_params(&fields)) {
+                app.ui.status = e.to_string();
+                app.ui.status_error = true;
+            }
+        }
     }
 }
 

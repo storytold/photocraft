@@ -41,6 +41,7 @@ pub mod annotations_map;
 pub mod asl_map;
 pub mod blocks;
 pub mod camera_raw_xmp;
+mod print_settings_xmp;
 mod channel_map;
 pub mod comps_map;
 pub mod doc_path;
