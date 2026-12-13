@@ -32,7 +32,7 @@ fn without_literals(line: &str) -> String {
         if in_string {
             match (escaped, c) {
                 (true, _) => escaped = false,
-                (false, '\') => escaped = true,
+                (false, '\\') => escaped = true,
                 (false, '"') => {
                     in_string = false;
                     out.push('"');
@@ -42,10 +42,16 @@ fn without_literals(line: &str) -> String {
         } else if c == '"' {
             in_string = true;
             out.push('"');
-        } else if c == ''' {
-            // A char literal such as `'{'` or `'''`; a lifetime has no closing quote two or three chars on.
+        } else if c == '\'' {
+            // A char literal such as `'{'` or `'\''`; a lifetime has no closing quote two or three chars on.
             let rest: String = chars.clone().take(3).collect();
-            let len = if rest.starts_with('\') { rest.chars().skip(2).position(|c| c == ''').map_or(0, |i| i + 3) } else if rest.chars().nth(1) == Some(''') { 2 } else { 0 };
+            let len = if rest.starts_with('\\') {
+                rest.chars().skip(2).position(|c| c == '\'').map_or(0, |i| i + 3)
+            } else if rest.chars().nth(1) == Some('\'') {
+                2
+            } else {
+                0
+            };
             chars.by_ref().take(len).for_each(drop);
         } else {
             out.push(c);
