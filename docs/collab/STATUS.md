@@ -2,6 +2,31 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.43 — 2026-12-13 — inc19 гейт перезамер: пин i18n `e56d2624` снимает 15 red, остаётся 1 `mcp_wait`
+
+- Truth `collab/integration` `c77e1e8974` (inc19, кабинет); код, контракт
+  адаптера, пин `craft-libs` и `.github` (побайтно `fork/main`) не тронуты.
+  `cargo xtask ci` на `agents`, umask 022, `CARGO_INCREMENTAL=0`,
+  `CARGO_BUILD_JOBS=4`, `CRAFT_FONTS_DIR=/home/markin/craft-fonts` (`b076417`),
+  `CRAFT_I18N_DIR=/home/markin/build/i18n-e56d2624` (пин `craft-i18n.rev`
+  `e56d2624`; каталог по приложению — chair `gate/env` 05:32Z).
+- Lint-шаги (fmt, egui-fork, clippy, layers, panel-commands, test-binaries,
+  script-hosts, scorecard) зелёные; шаги после `test` (panic_hunt, doctest,
+  wasm, i18n-отчёт) не запускались — гейт останавливается на первом падении.
+- Workspace: nextest **23373 run: 23372 passed, 1 failed, 92 skipped**
+  (1455 с). Единственный red — `photocraft-automation::it mcp_wait::…`:
+  `not enough working memory for this operation`; файл побайтно равен
+  `origin/main`, а изолированно `mcp_wait` проходит **11/11** (5.6 с) →
+  нагрузка/память хоста, не код.
+- Прежние 16 red (§5.42): 15 в `photocraft-ui-egui` (i18n/palette/file_open/
+  text-direction/display_names) давал общий каталог `craft-i18n` новее пина —
+  с пином `e56d2624` они исчезли (включая `text-direction`); остался 1
+  `mcp_wait` (память).
+- Отдельно: адаптер **119/119** (0 skipped), io collab **11/11** (1479
+  skipped) — код комнаты и кабинета зелёный на том же head.
+- Дальше: общий контракт `craft-crdt`/`craft-libs#160` в пин (Next session §1);
+  `mcp_wait` — среда, не переписывать.
+
 ## 5.42 — 2026-12-13 — кабинет: TLS-дверь, подписанная идентичность, коммиты на диске
 
 - `crates/io/src/collab_cabinet.rs` (L4, `cfg(not(target_arch = "wasm32"))`) —
@@ -1153,7 +1178,8 @@
 Truth `collab/integration` `c77e1e8974` (2026-12-13); ветка
 `collab/cabinet-side` `c77e1e8974` — сторона кабинета (5.42).
 `.github` побайтно `fork/main`. Гейты: инкремента 17 — 5.40, commit-хоста —
-5.41, кабинета — 5.42.
+5.41, кабинета — 5.42, inc19 перезамер с пином i18n — 5.43 (workspace
+23372/23373, 1 `mcp_wait`-память; адаптер 119/119, io collab 11/11).
 
 0. Сторона кабинета закрыта кодом: `photocraft_io::collab_cabinet` — `CommitStore`
    (файл на диске, рестарт отдаёт последний коммит, `Corrupt` на повреждённом
