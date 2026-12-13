@@ -326,7 +326,7 @@ impl PhotocraftApp {
             jobs_ui::run_typed(self, id, params)
         };
         if let (Some(params), Ok(reply)) = (processor_params, &r) {
-            r = crate::dialogs::image_processor_ui::first_raw::start(self, params, reply.clone());
+            r = crate::dialogs::image_processor_ui::first_raw::start(self, params, reply.clone()).map_err(EngineError::Other);
         }
         if r.is_ok() && bucket_background.is_some_and(|closed| self.session.documents().iter().all(|st| st.doc.id != closed)) {
             self.ui.tool_options.set_bucket_normal();
