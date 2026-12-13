@@ -503,9 +503,9 @@ fn for_each_band(p: &Pattern, w: u32, h: u32, mut f: impl FnMut(&[[f32; 4]])) {
 }
 
 /// A layer mask is the edit target: the active pixel layer's or group's mask is targeted, the active layer is an
-/// adjustment layer with a mask, which is what it edits, or every colour channel is hidden with no alpha channel shown, so
-/// the mask is the picture (as the desktop's target rule reads it). A shown filter mask is not the layer mask. Define
-/// Pattern and Define Brush Preset are greyed then (#18232).
+/// adjustment layer with a mask, which is what it edits, unless its own icon is the target (#18822), or every colour
+/// channel is hidden with no alpha channel shown, so the mask is the picture (as the desktop's target rule reads it). A
+/// shown filter mask is not the layer mask. Define Pattern and Define Brush Preset are greyed then (#18232).
 pub fn layer_mask_targeted(s: &Session) -> bool {
     let Some(st) = s.active() else { return false };
     let Some(layer) = st.active_layer.and_then(|id| st.doc.layer(id)).filter(|l| l.mask.is_some()) else { return false };
@@ -518,7 +518,9 @@ pub fn layer_mask_targeted(s: &Session) -> bool {
             let view = &st.channel_view;
             let colors_off = view.visible_colors(crate::channel_cmds::color_count(&st.doc)) == 0;
             let alpha_on = (0..st.doc.channels.len()).any(|i| view.alpha_shown(i));
-            matches!(layer.content, LayerContent::Adjustment(_)) || (colors_off && !alpha_on)
+            // An adjustment layer edits its mask unless its own icon is the target (#18822).
+            let icon = view.adjustment_icon == st.active_layer && crate::mask_view_cmds::current(st).is_none();
+            (matches!(layer.content, LayerContent::Adjustment(_)) && !icon) || (colors_off && !alpha_on)
         }
         _ => false,
     }

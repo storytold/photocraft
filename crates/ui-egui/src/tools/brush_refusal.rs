@@ -445,13 +445,12 @@ mod eraser_hidden_alpha_alert_tests {
 }
 
 #[cfg(test)]
-<<<<<<< HEAD
 #[path = "../pencil_adjustment_content_alert_tests.rs"]
 mod pencil_adjustment_content_alert_tests;
-=======
+
+#[cfg(test)]
 #[path = "../mixer_brush_adjustment_content_alert_tests.rs"]
 mod mixer_brush_adjustment_content_alert_tests;
->>>>>>> refs/sm/19323
 
 #[cfg(test)]
 #[path = "../spot_healing_refusal_alert_tests.rs"]
