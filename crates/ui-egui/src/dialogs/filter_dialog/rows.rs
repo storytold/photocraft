@@ -253,7 +253,7 @@ pub(crate) fn lens_blur_channels(app: &PhotocraftApp, fields: &mut DialogFields)
 // --- Installed profiles ----------------------------------------------------------------------------------------
 
 /// Schema dialogs whose `profile` menu lists the installed profiles after the built-ins.
-const PROFILE_DIALOGS: &[&str] = &["edit.assignProfile", "edit.convertToProfile", "view.proofSetup"];
+const PROFILE_DIALOGS: &[&str] = &["edit.assignProfile", "view.proofSetup"];
 
 /// Which installed profiles a menu of `cmd` lists after its built-ins, if it lists any: every
 /// destination profile for the `profile` menus of [`PROFILE_DIALOGS`], and for Color Settings'

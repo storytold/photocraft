@@ -88,8 +88,8 @@ fn fresh_dither_is_on_with_the_measured_depth_and_mode_enabled_states() {
         let form = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap();
         assert_eq!(form.fields().get(CONVERT_DITHER_ENABLED), Some(&FieldValue::Bool(enabled)), "typed enable flag for {mode} {depth}");
         assert_eq!(form.fields().get(CONVERT_FLATTEN_ENABLED), Some(&FieldValue::Bool(false)));
-        assert_eq!(checkbox(&h, "Dither"), (enabled, true), "{mode} {depth}");
-        assert_eq!(checkbox(&h, "Flatten"), (false, false));
+        assert_eq!(checkbox(&h, "Use Dither"), (enabled, true), "{mode} {depth}");
+        assert_eq!(checkbox(&h, "Flatten to Preserve Appearance"), (false, false));
         assert_eq!(sent(&h, id)["flatten"], false);
         close(&mut h, id, false);
     }
@@ -103,7 +103,7 @@ fn greyed_flatten_shows_false_and_sends_false_while_keeping_its_raw_remembered_v
         document(&mut h, mode, depth, 1);
         let id = open(&mut h);
         assert_eq!(raw(&h, id, "flatten"), Some(true));
-        assert_eq!(checkbox(&h, "Flatten"), (false, false));
+        assert_eq!(checkbox(&h, "Flatten to Preserve Appearance"), (false, false));
         assert_eq!(sent(&h, id)["flatten"], false);
         assert_eq!(raw(&h, id, "dither"), Some(false));
         close(&mut h, id, false);
@@ -116,14 +116,14 @@ fn a_disabled_ok_does_not_replace_the_options_seen_on_a_later_layered_eight_bit_
     saved(&h, false, true);
     document(&mut h, "rgb", 16, 1);
     let id = open(&mut h);
-    assert_eq!(checkbox(&h, "Dither"), (false, false));
-    assert_eq!(checkbox(&h, "Flatten"), (false, false));
+    assert_eq!(checkbox(&h, "Use Dither"), (false, false));
+    assert_eq!(checkbox(&h, "Flatten to Preserve Appearance"), (false, false));
     set(&mut h, id, "profile", json!("adobe-rgb-compat"));
     close(&mut h, id, true);
     document(&mut h, "rgb", 8, 2);
     let id = open(&mut h);
-    assert_eq!(checkbox(&h, "Dither"), (true, false));
-    assert_eq!(checkbox(&h, "Flatten"), (true, true));
+    assert_eq!(checkbox(&h, "Use Dither"), (true, false));
+    assert_eq!(checkbox(&h, "Flatten to Preserve Appearance"), (true, true));
     assert_eq!(sent(&h, id)["flatten"], true);
     close(&mut h, id, false);
 }
@@ -133,7 +133,7 @@ fn layered_documents_keep_the_unmeasured_fresh_flatten_default_and_accept_both_c
     let mut h = harness();
     document(&mut h, "rgb", 8, 2);
     let id = open(&mut h);
-    assert_eq!(checkbox(&h, "Flatten"), (true, false));
+    assert_eq!(checkbox(&h, "Flatten to Preserve Appearance"), (true, false));
     set(&mut h, id, "flatten", json!(true));
     set(&mut h, id, "dither", json!(false));
     assert_eq!(sent(&h, id)["flatten"], true);
@@ -147,8 +147,8 @@ fn grayscale_duotone_and_multichannel_keep_their_previous_defaults_and_enabled_s
         let mut h = harness();
         document(&mut h, mode, depth, 1);
         let id = open(&mut h);
-        assert_eq!(checkbox(&h, "Dither"), (true, false), "{mode}");
-        assert_eq!(checkbox(&h, "Flatten"), (true, false), "{mode}");
+        assert_eq!(checkbox(&h, "Use Dither"), (true, false), "{mode}");
+        assert_eq!(checkbox(&h, "Flatten to Preserve Appearance"), (true, false), "{mode}");
         close(&mut h, id, false);
     }
 }
@@ -196,7 +196,7 @@ fn one_layer_ok_keeps_a_previously_saved_true_in_the_engine_memory_object() {
         prefs.dialogs.insert(CONVERT_PROFILE.into(), json!({"flatten": true, "intent": "saturation"}));
     });
     let id = open(&mut h);
-    assert_eq!(checkbox(&h, "Flatten"), (false, false));
+    assert_eq!(checkbox(&h, "Flatten to Preserve Appearance"), (false, false));
     assert_eq!(raw(&h, id, "flatten"), Some(true));
     assert_eq!(sent(&h, id)["flatten"], false);
     set(&mut h, id, "profile", json!("adobe-rgb-compat"));

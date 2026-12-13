@@ -138,8 +138,8 @@ fn color_settings_working_spaces_list_installed_profiles_of_their_space() {
     assert_eq!(paths("workingGray"), ["gray.icc"]);
     assert!(paths("policyCmyk").is_empty() && paths("intent").is_empty());
     assert_eq!(rows::installed_choices("edit.colorSettings", "workingCmyk", &installed)[0].1, "GRACOL.ICC", "listed by description");
-    // The profile dialogs keep listing every destination profile.
-    assert_eq!(rows::installed_choices("edit.convertToProfile", "profile", &installed).len(), 5);
+    // Proof Setup still uses the shared, unfiltered profile menu.
+    assert_eq!(rows::installed_choices("view.proofSetup", "profile", &installed).len(), 5);
     assert!(rows::installed_choices("filter.blur.gaussianBlur", "profile", &installed).is_empty());
 }
 
