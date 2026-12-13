@@ -41,9 +41,14 @@ pub(super) fn read_sidecar(_: &str) -> Option<(CameraRaw, photocraft_io::camera_
 }
 
 /// Read a sidecar for the app's automatic open and filmstrip paths, unless the user chose to
-/// ignore adjacent XMP files. Explicit Load Settings remains a separate file-picker action.
+/// ignore adjacent XMP files or this is Image Processor's gated first preview. Explicit Load
+/// Settings remains a separate file-picker action.
 pub(super) fn read_configured_sidecar(app: &PhotocraftApp, path: &str) -> Option<(CameraRaw, photocraft_io::camera_raw_xmp::LoadReport, String)> {
-    if app.session.prefs().raw_defaults.ignore_xmp_sidecars { None } else { read_sidecar(path) }
+    if app.session.prefs().raw_defaults.ignore_xmp_sidecars || crate::dialogs::image_processor_ui::first_raw::skips_implicit_sidecar(app, path) {
+        None
+    } else {
+        read_sidecar(path)
+    }
 }
 
 /// Keep the develop settings beside the raw file (Camera Raw Defaults › Write xmp sidecars):

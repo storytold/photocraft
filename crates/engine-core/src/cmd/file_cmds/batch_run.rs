@@ -191,6 +191,19 @@ pub(super) fn process_tree(
     naming: TreeNaming<'_>,
     f: &dyn Fn(&mut Session, &str) -> Result<bool>,
 ) -> Value {
+    process_tree_prepared(s, inputs, output, (format, save, naming), None, f)
+}
+
+/// Image Processor's run-local RAW settings use the same naming/export path and scratch ownership.
+pub(super) fn process_tree_prepared(
+    s: &Session,
+    inputs: &[BatchInput],
+    output: &str,
+    options: (&str, SaveOpts, TreeNaming<'_>),
+    prepare: Option<PrepareInput<'_>>,
+    f: &dyn Fn(&mut Session, &str) -> Result<bool>,
+) -> Value {
+    let (format, save, naming) = options;
     let (suffix, unique) = match naming {
         TreeNaming::Suffix(suffix) => (suffix, false),
         TreeNaming::Unique => ("", true),
@@ -199,7 +212,7 @@ pub(super) fn process_tree(
         let ext = if format == "same" { same_format(path) } else { format.trim_start_matches('.').to_ascii_lowercase() };
         (path.as_str(), join(&join(output, rel_dir), &format!("{}{suffix}.{ext}", stem(path))))
     });
-    process_outputs(s, outputs, save, unique, f)
+    process_outputs(s, outputs, save, unique, prepare, f)
 }
 
 /// The extension a batch output takes with Format "Same": the input's own, except for formats
@@ -297,6 +310,7 @@ fn process_outputs<'a>(
     outputs: impl IntoIterator<Item = (&'a str, String)>,
     save: SaveOpts,
     unique: bool,
+    prepare: Option<PrepareInput<'_>>,
     f: &dyn Fn(&mut Session, &str) -> Result<bool>,
 ) -> Value {
     // The scratch sessions have default preferences; a raw opens at the user's Raw Defaults.
@@ -313,7 +327,9 @@ fn process_outputs<'a>(
         f(scratch, out).map_err(FileFailure::from)
     };
     for (path, out) in outputs {
-        let options = ProcessOptions { format: None, written: (!unique).then_some(&written), ctx: None, input: None, unique };
+        let notices = std::cell::RefCell::new(Vec::new());
+        let input = prepare.map(|prepare| InputPolicy { prepare, notices: &notices });
+        let options = ProcessOptions { format: None, written: (!unique).then_some(&written), ctx: None, input: input.as_ref(), unique };
         let r = process_one(raw_ppi, path, &out, save, options, &run);
         match r {
             Ok(Some(PublishedOutput { path: out, warning })) => {
@@ -332,7 +348,7 @@ fn process_outputs<'a>(
     json!({"files": files, "errors": errors})
 }
 
-type PrepareInput<'a> = &'a dyn Fn(&mut Session, &str) -> Result<()>;
+pub(super) type PrepareInput<'a> = &'a dyn Fn(&mut Session, &str) -> Result<()>;
 
 /// Process the current in-memory images in scratch sessions: unsaved edits are included and
 /// resizing never touches the open documents' pixels, selection, history or save state.

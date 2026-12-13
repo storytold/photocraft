@@ -717,6 +717,12 @@ pub(crate) fn describe(app: &PhotocraftApp) -> Value {
     result
 }
 
+/// Show Image Processor's sole temporary first raw through the ordinary import workspace.
+pub(crate) fn open_processor_raw(app: &mut PhotocraftApp, document: photocraft_doc::DocId, name: &str, path: &str, warnings: &[String]) -> Result<(), String> {
+    queue_open_dialog(app, document, name, Some(path), None, warnings)?;
+    filmstrip::open_held(app, &app.ctx().clone(), 0)
+}
+
 /// The result pump (a `TAKERS` row): answers the workspace's events, files a held OK, and ends a cancelled session.
 /// Each call acts on what the workspace reported since the last call, whatever number of passes the frame ran: the host keeps
 /// every pass's events and a held OK is taken once. A finish or cancel leaves its reply for the menu request that
@@ -774,7 +780,7 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
         save_images::sync_progress(app);
     }
     if let Some(result) = hosted_mut(app).and_then(Hosted::take_ok) {
-        let outcome = finish(app, &result);
+        let outcome = crate::dialogs::image_processor_ui::first_raw::finish(app, &result).unwrap_or_else(|| finish(app, &result));
         if let Some(hosted) = hosted_mut(app) {
             hosted.answer_ok(outcome.as_ref().map(|_| ()).map_err(|e| Label::from(e.clone())));
         }
@@ -782,6 +788,7 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
     }
     match app.framework.dialogs.take::<Hosted>() {
         Some(DialogResult::Cancel) => {
+            crate::dialogs::image_processor_ui::first_raw::cancel(app);
             open::cancel(app);
             reply.get_or_insert(Ok(json!({"cancelled": true})));
         }
