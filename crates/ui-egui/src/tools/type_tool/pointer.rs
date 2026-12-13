@@ -457,7 +457,15 @@ pub(crate) fn create_layer(app: &mut PhotocraftApp, mut p: serde_json::Value, ta
 /// ways makes a paragraph box; anything less is a click, which makes point text, or text on or in the path under it.
 /// `alt_at_press` is ⌥ held at the press of the gesture, `shift_at_press` ⇧ held alone and `shift_alt_at_press` ⇧ and ⌥
 /// held together.
-fn create_text(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], bounds: Option<[f64; 4]>, alt_at_press: bool, shift_at_press: bool, shift_alt_at_press: bool) {
+fn create_text(
+    app: &mut PhotocraftApp,
+    start: [f64; 2],
+    end: [f64; 2],
+    bounds: Option<[f64; 4]>,
+    alt_at_press: bool,
+    shift_at_press: bool,
+    shift_alt_at_press: bool,
+) {
     let (w, h) = ((end[0] - start[0]).abs(), (end[1] - start[1]).abs());
     let is_box = bounds.is_some();
     // A plain drag or click reads the tool, its options and the placeholder preference as they
