@@ -16,6 +16,7 @@ use egui::Color32;
 use photocraft_color::PixelFormat;
 use photocraft_doc::{AlphaChannel, ColorMode, Document};
 use photocraft_engine::channel_cmds::{ChannelView, color_count};
+use photocraft_engine::color_cmds::ColorExt;
 use photocraft_engine::mask_view_cmds::MaskViewMode;
 use photocraft_geom::Rect;
 use photocraft_raster::{Surface, from_rgba, to_rgba};
@@ -62,10 +63,10 @@ impl Default for Look {
 }
 
 impl Look {
-    /// The current preferences of `s`.
-    pub fn of(s: &photocraft_engine::Session) -> Self {
-        let p = s.prefs();
-        Self { in_color: p.interface.show_channels_in_color, mask_rgb: p.layer_mask_overlay.rgb(), mask_opacity: p.layer_mask_overlay.alpha() }
+    /// The current preferences of `s`, with the Layer Mask Display Options of document `st`.
+    pub fn of(s: &photocraft_engine::Session, st: &photocraft_engine::DocState) -> Self {
+        let o = st.mask_overlay;
+        Self { in_color: s.prefs().interface.show_channels_in_color, mask_rgb: o.color.to_rgb(), mask_opacity: o.opacity.clamp(0.0, 1.0) }
     }
 }
 
@@ -81,7 +82,7 @@ pub struct Screen {
 impl Screen {
     /// How the canvas shows `doc` on `display` (`None`: the main window's).
     pub fn of(app: &PhotocraftApp, doc: &Document, display: Option<u32>) -> Screen {
-        let color = &app.session.color;
+        let color = app.session.color();
         let display = display.or(color.main_display);
         let Ok(d) = color.canvas_display_for(doc, display) else { return Screen::default() };
         let proof = color.proof_ref(doc.id).is_some_and(|p| p.enabled);
@@ -91,7 +92,7 @@ impl Screen {
 
     /// A key that changes with [`Screen::of`].
     pub fn key(app: &PhotocraftApp, doc: &Document, display: Option<u32>) -> u64 {
-        let color = &app.session.color;
+        let color = app.session.color();
         color.display_signature_for(doc, display.or(color.main_display))
     }
 
@@ -447,7 +448,10 @@ fn render_with_source(
         }
     };
     let quick = doc.quick_mask.as_ref().filter(|_| !v.quick_mask_hidden && !solo_quick);
-    for ch in overlays.into_iter().chain(quick) {
+    let saved = overlays.len();
+    for (k, ch) in overlays.into_iter().chain(quick).enumerate() {
+        // Saved channels store the gray they show; the Quick Mask stores selection strength.
+        let coverage = |x: f32| if k < saved { ch.saved_overlay_coverage(x) } else { ch.overlay_coverage(x) };
         // Spot channels reach here only in Multichannel documents, whose composite already prints
         // them: they show more solid as solidity rises.
         let (color, opacity) = match ch.spot {
@@ -455,9 +459,9 @@ fn render_with_source(
             None => (ch.color, ch.opacity),
         };
         if ch.spot.is_some() {
-            tint(sample(&ch.surface, r, factor), color, opacity, &|x| photocraft_compose::multichannel::dot_gain(ch.overlay_coverage(x), gain));
+            tint(sample(&ch.surface, r, factor), color, opacity, &|x| photocraft_compose::multichannel::dot_gain(coverage(x), gain));
         } else {
-            tint(sample(&ch.surface, r, factor), color, opacity, &|x| ch.overlay_coverage(x));
+            tint(sample(&ch.surface, r, factor), color, opacity, &coverage);
         }
     }
     // ⇧⌥-click mask view (#196): the layer mask tinted over the hidden areas in the Layer Mask
@@ -471,7 +475,7 @@ fn render_with_source(
 
 /// `r` of a one-channel surface sampled every `factor` px, mapped to colours row by row (in
 /// parallel off the web).
-fn mask_px(s: &Surface, r: Rect, factor: u32, color: impl Fn(f32) -> Color32 + Sync) -> Vec<Color32> {
+pub(crate) fn mask_px(s: &Surface, r: Rect, factor: u32, color: impl Fn(f32) -> Color32 + Sync) -> Vec<Color32> {
     let (w, h) = (r.width().div_ceil(factor) as usize, r.height().div_ceil(factor) as usize);
     let mut px = vec![Color32::TRANSPARENT; w * h];
     let row = |y: usize, out: &mut [Color32]| {
@@ -527,7 +531,7 @@ impl Overlay {
         if view.is_plain(&st.doc) {
             return None;
         }
-        let look = Look::of(&app.session);
+        let look = Look::of(&app.session, st);
         let inks = prints_inks(doc, &view);
         let (screen, screen_key) = if inks { (Screen::of(app, doc, display), Screen::key(app, doc, display)) } else { (Screen::default(), 0) };
         let key = view_key(&view, look) ^ screen_key.rotate_left(17);

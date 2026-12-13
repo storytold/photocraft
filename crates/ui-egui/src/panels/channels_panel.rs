@@ -144,8 +144,8 @@ pub(crate) fn rows(app: &PhotocraftApp) -> Vec<ChannelRow<Row>> {
     let doc = &st.doc;
     let view = &st.channel_view;
     let mask_view = photocraft_engine::mask_view_cmds::current(st).map(|v| v.mode);
-    let mode = doc.pixel_format().mode;
-    let colors = mode.color_channels();
+    let mode = channel_cmds::display_mode(doc);
+    let colors = doc.pixel_format().mode.color_channels();
     let quick = doc.quick_mask.is_some();
     let masked = st.active_layer.and_then(|id| doc.layer(id)).filter(|l| l.mask.is_some());
     let mask_targeted = mask_row_targeted(masked.is_some(), app.ui.mask_target, view.target, quick);
@@ -153,8 +153,9 @@ pub(crate) fn rows(app: &PhotocraftApp) -> Vec<ChannelRow<Row>> {
     // Multichannel images are their ink channels only (no composite or colour rows).
     let multichannel = doc.mode == photocraft_doc::ColorMode::Multichannel;
     let mut keys = if multichannel { Vec::new() } else { vec![Row::Composite] };
-    if colors > 1 && !multichannel {
-        keys.extend((0..colors).map(Row::Color));
+    let names = channel_cmds::color_names(mode);
+    if names.len() > 1 && !multichannel {
+        keys.extend((0..names.len()).map(Row::Color));
     }
     if masked.is_some() {
         keys.push(Row::LayerMask);
@@ -174,9 +175,39 @@ pub(crate) fn rows(app: &PhotocraftApp) -> Vec<ChannelRow<Row>> {
             let mut row = ChannelRow::new(key, row_kind(key, &context), name);
             row.visible = visible;
             row.targeted = selected;
+            // In Quick Mask the footer greys Save Selection and lets Delete leave Quick Mask (#19852).
+            row.quick_mask_footer = key == Row::QuickMask;
             row
         })
         .collect()
+}
+
+/// With Use Legacy Channel Shortcuts on, the key column shows the legacy keys (#18436): RGB `Ctrl+~`, Red `Ctrl+1` …,
+/// Alpha 1 `Ctrl+4`; Grayscale Gray `Ctrl+1`, Alpha 1 `Ctrl+2`. `None` while the default keys apply, which the panel
+/// numbers itself.
+pub(crate) fn legacy_shortcut_labels(app: &PhotocraftApp, rows: &[ChannelRow<Row>]) -> Option<Vec<Option<String>>> {
+    let layout = crate::shortcut_dispatch::legacy_channel_layout(app)?;
+    let colors = rows.iter().filter(|row| matches!(row.key, Row::Color(_))).count();
+    let label = |row: &ChannelRow<Row>| {
+        let slot = match row.key {
+            Row::Composite => 2,
+            Row::Color(k) => 3 + k,
+            Row::Alpha(i) => 3 + colors + i,
+            Row::QuickMask | Row::LayerMask => return None,
+        };
+        legacy_chord_text(&photocraft_engine::prefs::legacy_channel_key(layout, slot)?)
+    };
+    Some(rows.iter().map(label).collect())
+}
+
+/// The chord text of the legacy channel key `key` (a digit or `` ` ``) on this platform. The reference application
+/// names the key left of 1 by its shifted glyph: `Ctrl+~`.
+fn legacy_chord_text(key: &str) -> Option<String> {
+    let chord = craft::keymap::Chord::new(Mods::CMD, craft::keymap::Key::parse(key)?).display(craft::keymap::Platform::current());
+    match key {
+        "`" => chord.strip_suffix('`').map(|mods| format!("{mods}~")),
+        _ => Some(chord),
+    }
 }
 
 /// The layer whose mask the temporary mask row shows.
@@ -206,6 +237,9 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let Some(st) = app.session.active() else { return };
         let source = ChannelThumbs::new(app, st);
         let mut panel = ChannelsPanel::new(&rows).thumbnails(&thumbnails, &source);
+        if let Some(labels) = legacy_shortcut_labels(app, &rows) {
+            panel = panel.shortcut_labels(labels);
+        }
         if let Some(key) = rename {
             panel = panel.start_rename(key);
         }
@@ -330,7 +364,11 @@ fn drop_action(row: Row, name: &str, mask_layer: Option<u64>, on: ChannelsFooter
     match (on, row) {
         (ChannelsFooterButton::Delete, Row::Alpha(i)) => Some(("channel.delete".into(), json!({ "channel": i }))),
         // `PhotocraftApp::run` asks "Apply mask to layer before removing?", like dropping the mask's Layers thumbnail.
-        (ChannelsFooterButton::Delete, Row::LayerMask) => Some(crate::mask_trash_prompt::drop_action(mask_layer?, crate::mask_thumbs_ui::MaskKind::Pixel)),
+        (ChannelsFooterButton::Delete, Row::LayerMask) => {
+            Some(crate::mask_trash_prompt::drop_action(mask_layer?, crate::mask_thumbs_ui::MaskKind::Pixel, false))
+        }
+        // Delete on the Quick Mask row leaves Quick Mask, as the Quick Mask button does (#19852).
+        (ChannelsFooterButton::Delete, Row::QuickMask) => Some(("select.editInQuickMaskMode".into(), json!({ "on": false }))),
         (ChannelsFooterButton::Delete, _) => None,
         // The engine would name a mask's copy after the composite; Photoshop says "Layer 1 Mask copy".
         (ChannelsFooterButton::New, Row::LayerMask) => Some(("channel.duplicate".into(), json!({ "channel": "mask", "name": format!("{name} copy") }))),
@@ -345,7 +383,8 @@ fn drop_action(row: Row, name: &str, mask_layer: Option<u64>, on: ChannelsFooter
 fn run_drop(app: &mut PhotocraftApp, key: Row, button: ChannelsFooterButton) {
     let name = rows(app).into_iter().find(|r| r.key == key).map(|r| r.name).unwrap_or_default();
     if let Some((cmd, params)) = drop_action(key, &name, masked_layer(app), button) {
-        let _ = app.run(&cmd, params);
+        // Leaving Quick Mask goes where the Quick Mask button goes, so an empty mask warns "No pixels are selected.".
+        let _ = if cmd == super::QUICK_MASK { super::run_quick_mask(app, params) } else { app.run(&cmd, params) };
     }
 }
 
@@ -374,7 +413,7 @@ fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command: ChannelsCo
             return;
         }
         ChannelsCommands::ExitQuickMask => {
-            let _ = app.run("select.editInQuickMaskMode", json!({ "on": false }));
+            let _ = super::run_quick_mask(app, json!({ "on": false }));
             return;
         }
         _ => {}
@@ -437,8 +476,8 @@ pub(crate) fn panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
     channels::panel_rows()
 }
 
-/// The state of each command of the set: the framework's rule over the rows, with Merge Channels… waiting for
-/// enough grayscale documents of one size.
+/// The state of each command of the set: the framework's rule over the rows, with engine
+/// preconditions for New Channel… and Merge Channels….
 pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandState)> {
     let merge = crate::menus::is_enabled(app, "channel.merge");
     let rows = rows(app);
@@ -451,6 +490,7 @@ pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandSta
         .into_iter()
         .map(|(command, state)| {
             let state = match command {
+                ChannelsCommands::NewChannel => CommandState::new().enabled(app.session.is_enabled(crate::channel_options_ui::NEW_CHANNEL)),
                 ChannelsCommands::MergeChannels => CommandState::new().enabled(merge),
                 ChannelsCommands::Duplicate if composite_of_several || several_targeted => CommandState::new().enabled(false),
                 _ => state,
@@ -458,6 +498,19 @@ pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandSta
             (CommandRef::from(command), state)
         })
         .collect()
+}
+
+/// What [`command_states`] reads: the rules (the active document and its channel view among them) and the mask target.
+#[derive(craft::ui::contract::MemoProps)]
+struct StatesFacts<'a> {
+    rules: crate::menus::facts::RuleFacts<'a>,
+    mask_target: bool,
+}
+
+/// [`command_states`], derived from [`StatesFacts`].
+pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::sync::Arc<crate::app::framework::SourceStates> {
+    let facts = StatesFacts { rules: crate::menus::facts::RuleFacts::of(app), mask_target: app.ui.mask_target };
+    crate::app::framework::derived_states(app, name, &facts, || command_states(app))
 }
 
 /// Runs a fired command of the Channels set; false for another set's command.
@@ -471,7 +524,7 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &
         }
         return true;
     }
-    let mods = craft::ui::runtime::pointer::frame(ctx).mods;
+    let mods = craft::ui::runtime::pointer::mods(ctx);
     if let Some(event) = command.event(&rows(app), mods) {
         apply(app, ctx, event);
     }
@@ -480,3 +533,19 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "channels_legacy_keys_tests.rs"]
+mod channels_legacy_keys_tests;
+
+#[cfg(test)]
+#[path = "channels_indexed_rows_tests.rs"]
+mod channels_indexed_rows_tests;
+
+#[cfg(test)]
+#[path = "channels_multichannel_thumbnail_tests.rs"]
+mod channels_multichannel_thumbnail_tests;
+
+#[cfg(test)]
+#[path = "channels_quick_mask_footer_tests.rs"]
+mod channels_quick_mask_footer_tests;

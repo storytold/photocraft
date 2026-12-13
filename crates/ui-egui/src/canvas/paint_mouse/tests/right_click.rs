@@ -84,3 +84,38 @@ fn a_hud_color_picker_press_moved_a_few_pixels_opens_no_menu() {
         assert!(strokes(&h).is_empty(), "{by:?}");
     }
 }
+
+/// A pen tap made with the barrel button held is a right-click on the canvas (#19098): Windows Ink gives the app a
+/// left press for it, and the platform's barrel reading (`Services::pen_barrel`) turns it into a right one before egui
+/// sees it, so the Brush Preset picker opens and nothing paints. Without the button the same tap paints.
+#[test]
+fn a_pen_tap_with_the_barrel_button_held_opens_the_brush_picker() {
+    let held = std::rc::Rc::new(std::cell::Cell::new(false));
+    let mut h = harness(None);
+    let read = held.clone();
+    let mut was_held = false;
+    h.state_mut().services.pen_barrel = Some(Box::new(move || {
+        let now = read.get();
+        let pressed = now && !was_held;
+        was_held = now;
+        crate::pen_barrel::BarrelInput { held: now, pressed, clicked: false, tipless: false }
+    }));
+    let c = h.state().last_canvas_rect.center();
+    h.event(egui::Event::PointerMoved(c));
+    h.run_steps(1);
+    held.set(true);
+    button(&mut h, c, PointerButton::Primary, true);
+    button(&mut h, c, PointerButton::Primary, false);
+    held.set(false);
+    h.run_steps(2);
+    assert!(picker_at(&h).is_some(), "the barrel tap opens the Brush Preset picker");
+    assert!(strokes(&h).is_empty(), "and paints nothing");
+    // Close the picker, then the same tap without the button paints.
+    key(&mut h, egui::Key::Escape, Modifiers::NONE);
+    assert!(picker_at(&h).is_none(), "Escape closes the picker");
+    button(&mut h, c, PointerButton::Primary, true);
+    button(&mut h, c, PointerButton::Primary, false);
+    h.run_steps(2);
+    assert!(picker_at(&h).is_none(), "a plain tap opens no picker");
+    assert!(!strokes(&h).is_empty(), "a plain tap paints");
+}

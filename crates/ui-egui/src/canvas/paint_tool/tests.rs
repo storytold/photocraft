@@ -52,7 +52,7 @@ fn harness(mut app: Box<PhotocraftApp>) -> Harness<'static, Box<PhotocraftApp>> 
             if !ctx.fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
                 return;
             }
-            egui::CentralPanel::default().show(ui, |ui| crate::canvas::document_area(app, ui));
+            egui::CentralPanel::default().show(ui, |ui| crate::canvas::testing::document_area(app, ui));
         },
         app,
     );
@@ -150,9 +150,11 @@ fn spot_healing_trail_is_the_coverage_the_heal_uses() {
     for x in [40.0, 60.0, 80.0] {
         tool_event(&mut app, ToolEvent::Move { x, y: 30.0, pressure: 0.5 }, M);
     }
-    // The stroke the heal gets on release, and its coverage.
+    // The stroke the heal gets on release, and its coverage. The Spot Healing Brush has no
+    // Smoothing (#2138), so its stroke isn't smoothed.
     let points = stroke_points(&app);
-    let brush = photocraft_engine::retouch_cmds::stroke_brush(&app.session.tools.brush, &json!({}));
+    let mut brush = photocraft_engine::retouch_cmds::stroke_brush(&app.session.tools.brush, &json!({}));
+    brush.smoothing.enabled = false;
     let (b, cov) = photocraft_paint::retouch::stroke_coverage(&photocraft_paint::Stroke { brush, points });
     let shown = trail(&app).expect("the trail shows while dragging");
     let mut soft = 0;
@@ -215,7 +217,12 @@ fn mixer_drag_shows_actual_mixed_paint_before_release_and_alt_never_paints() {
 #[test]
 fn mixer_release_includes_a_new_endpoint_and_deferred_frame_samples() {
     for failed in [false, true] {
-        let mut h = harness(mixer_app());
+        let mut app = mixer_app();
+        // Smoothing off: this is about which points reach the commit, and the Mixer Brush's
+        // first-use 10 % lag (measured, #11888) would hold the brush short of the release point.
+        crate::paint_mouse::sync_tool_brush(&mut app);
+        app.run("tools.setBrush", json!({"brush": {"smoothing": {"amount": 0.0}}})).unwrap();
+        let mut h = harness(app);
         let before = h.state().session.active().unwrap().doc.clone();
         let p = |h: &Harness<'static, Box<PhotocraftApp>>, x: f64| at(h, x, 30.0);
         let start = p(&h, 20.0);
@@ -305,7 +312,8 @@ fn mixer_background_window_keeps_and_commits_control_strokes() {
     assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1);
     assert!(app.session.journal.iter().any(|(id, _)| id == "paint.mixerBrush"));
     let st = app.session.active().unwrap();
-    assert!(st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(60, 30)[3] > 0.0);
+    // At the press: the tool's 10 % Smoothing leaves a quick three-sample stroke short of its end.
+    assert!(st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(20, 30)[3] > 0.0);
 }
 
 /// A tip above the live preview's 1024 px paints on release, as main and Photoshop paint it
@@ -351,17 +359,19 @@ fn brush_drag_shows_the_real_stroke_and_commits_it() {
     }
     let (shown, key) = display_doc(&mut app, 0);
     assert_ne!(key, 0);
-    // A partial value two thirds of the way out: the soft tip, not a hard flat stand-in.
-    assert!(alpha(&shown, 40, 30) > 0.5 && (0.01..0.95).contains(&alpha(&shown, 40, 36)), "soft stroke while drawing");
-    assert_eq!(alpha(&app.session.documents()[0].doc, 40, 30), 0.0, "not committed yet");
+    // Near the start, which the brush has passed even with the tool's 10 % Smoothing lagging
+    // behind the quick moves. A partial value two thirds of the way out: the soft tip, not a
+    // hard flat stand-in.
+    assert!(alpha(&shown, 15, 30) > 0.5 && (0.01..0.95).contains(&alpha(&shown, 15, 36)), "soft stroke while drawing");
+    assert_eq!(alpha(&app.session.documents()[0].doc, 15, 30), 0.0, "not committed yet");
     // The canvas redraws only what the stroke touched.
     let dk = canvas_display(&app, &app.session.documents()[0].doc, None).1;
     let d = damage_since(&app, 0, (rev, dk), (rev, key), dk, (rev, None)).unwrap();
-    assert!(d.contains(40, 30) && !d.contains(40, 2) && d.height() < 60, "{d:?}");
+    assert!(d.contains(15, 30) && !d.contains(15, 2) && d.height() < 60, "{d:?}");
     tool_event(&mut app, ToolEvent::Up { x: 100.0, y: 30.0 }, M);
     let doc = app.session.documents()[0].doc.clone();
     assert!(app.live_stroke.is_none() && display_doc(&mut app, 0).1 == 0);
-    assert_eq!((alpha(&doc, 40, 30), alpha(&doc, 40, 38)), (alpha(&shown, 40, 30), alpha(&shown, 40, 38)), "commit matches the preview");
+    assert_eq!((alpha(&doc, 15, 30), alpha(&doc, 15, 38)), (alpha(&shown, 15, 30), alpha(&shown, 15, 38)), "commit matches the preview");
 }
 
 #[test]
@@ -371,7 +381,10 @@ fn live_stroke_uses_pen_tilt_and_redraws_partially() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     let ctx = app.ctx().clone();
     app.run("file.new", json!({"width": 4097, "height": 90, "background": "transparent"})).unwrap();
-    let tilt = json!({"size": 30, "hardness": 1.0, "spacing": 0.05, "shapeDynamics": {"enabled": true, "size": {"control": "penTilt"}}});
+    // Smoothing off: the default 10 % lag (measured, #11888) on wall-clock times would leave the
+    // preview's tail anywhere short of the release, so the comparison below couldn't hold.
+    let tilt =
+        json!({"size": 30, "hardness": 1.0, "spacing": 0.05, "smoothing": {"amount": 0.0}, "shapeDynamics": {"enabled": true, "size": {"control": "penTilt"}}});
     app.run("tools.setBrush", json!({ "brush": tilt })).unwrap();
     app.ui.tool = Tool::Brush;
     let mut seen = composite_revision(&mut app, &ctx, 0, None);
@@ -390,7 +403,6 @@ fn live_stroke_uses_pen_tilt_and_redraws_partially() {
     let (a, b) = (doc.layers[0].surface().unwrap(), shown.layers[0].surface().unwrap());
     // 60° tilt shrinks the dab well below 30 px: the preview shows that size, as committed.
     assert!(a.rgba(500, 45)[3] > 0.5 && a.rgba(500, 45 + 12)[3] == 0.0);
-    // (The smoothed tail catches up to the end point only when the stroke finishes.)
     assert!((0..90).all(|y| (0..700).all(|x| a.rgba(x, y) == b.rgba(x, y))), "commit matches the preview");
 }
 
@@ -488,10 +500,14 @@ fn painting_a_group_is_refused_at_the_press_with_a_message() {
         let seen = errors(&app).len();
         app.ui.tool = tool;
         tool_event(&mut app, ToolEvent::Down { x: 10.0, y: 10.0, pressure: 1.0 }, M);
-        // Brush and Classic gradient use the measured alerts (#11898, #12017).
+        // Brush, Classic gradient, Magic Eraser and Paint Bucket use the measured alerts (#11898, #12017, #12020, #12537).
         let want = match tool {
             Tool::Brush => "Could not use the brush tool because the pixels in a group cannot be edited without merging the group.".to_string(),
+            Tool::MagicEraser => "Could not use the magic eraser because the pixels in a group cannot be edited without merging the group.".to_string(),
             Tool::Gradient => "Could not use the gradient tool because the pixels in a group cannot be edited without merging the group.".to_string(),
+            Tool::PaintBucket => "Could not use the paint bucket because the pixels in a group cannot be edited without merging the group.".to_string(),
+            // The Clone Stamp's own text with Sample: Current Layer (#12608).
+            Tool::CloneStamp => "Could not use the clone stamp tool because the source is a group.".to_string(),
             _ => format!("Could not use the {} because the target layer is a group.", tool.label()),
         };
         assert_eq!(errors(&app)[seen..], [want], "{tool:?}");
@@ -511,8 +527,9 @@ fn painting_a_group_is_refused_at_the_press_with_a_message() {
     app.ui.tool = Tool::RectMarquee;
     tool_event(&mut app, ToolEvent::Down { x: 10.0, y: 10.0, pressure: 1.0 }, M);
     assert_eq!(errors(&app).len(), seen);
-    tool_event(&mut app, ToolEvent::Move { x: 20.0, y: 15.0, pressure: 1.0 }, M);
-    tool_event(&mut app, ToolEvent::Up { x: 20.0, y: 15.0 }, M);
+    // y 19, out of reach of the document's centre line (y 10), which still pulls a drawn corner (#16862).
+    tool_event(&mut app, ToolEvent::Move { x: 20.0, y: 19.0, pressure: 1.0 }, M);
+    tool_event(&mut app, ToolEvent::Up { x: 20.0, y: 19.0 }, M);
     assert!(app.session.active().unwrap().doc.selection.is_some(), "a marquee still selects with a group active");
     app.run("select.deselect", json!({})).unwrap();
     // A group's mask can be painted: targeting it paints, without the message.
