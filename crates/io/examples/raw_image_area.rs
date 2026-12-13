@@ -29,7 +29,7 @@ fn sensor_plane(s: &photocraft_raw::Sensor) -> Plane {
     (w, h, out)
 }
 
-fn jpeg_plane(jpeg: &[u8]) -> Result<Plane, String> {
+fn jpeg_plane(jpeg: &[u8]) -> Result<(Plane, (usize, usize)), String> {
     let img = codecs::decode_as(Format::Jpeg, jpeg).map_err(|e| e.to_string())?;
     let rgb = img.convert(ChannelLayout::Rgb, SampleType::U8);
     let (fw, fh) = (rgb.width() as usize, rgb.height() as usize);
@@ -46,7 +46,7 @@ fn jpeg_plane(jpeg: &[u8]) -> Result<Plane, String> {
             out[y * w + x] = sum / (12.0 * 255.0);
         }
     }
-    Ok((w, h, out))
+    Ok(((w, h, out), (fw, fh)))
 }
 
 /// Normalized cross-correlation of `j` placed at (`ox`, `oy`) in `s`, over every `step`-th sample.
@@ -86,11 +86,11 @@ fn main() {
             }
         };
         let crop = sensor.crop;
-        let Some(preview) = photocraft_raw::embedded_preview(&bytes) else {
+        let Some(preview) = photocraft_raw::embedded_jpeg_preview(&bytes) else {
             println!("{path}: no embedded JPEG; crop {crop:?}");
             continue;
         };
-        let j = match jpeg_plane(preview.jpeg) {
+        let (j, (pw, ph)) = match jpeg_plane(&preview) {
             Ok(j) => j,
             Err(e) => {
                 println!("{path}: embedded JPEG not decoded: {e}");
@@ -98,13 +98,13 @@ fn main() {
             }
         };
         let s = sensor_plane(&sensor);
-        if (crop.width, crop.height) == (2 * j.0, 2 * j.1) || (crop.width, crop.height) == (preview.width as usize, preview.height as usize) {
+        if (crop.width, crop.height) == (2 * j.0, 2 * j.1) || (crop.width, crop.height) == (pw, ph) {
             println!("{path}: already cropped to the JPEG's {}x{} at ({}, {})", crop.width, crop.height, crop.x, crop.y);
             continue;
         }
         // A JPEG much smaller than the data is a reduced preview, not the image area.
         if j.0 > s.0 || j.1 > s.1 || 4 * j.0 < 3 * s.0 || 4 * j.1 < 3 * s.1 {
-            println!("{path}: JPEG {}x{} doesn't measure {}x{} sensor data (crop {crop:?})", preview.width, preview.height, sensor.width, sensor.height);
+            println!("{path}: JPEG {}x{} doesn't measure {}x{} sensor data (crop {crop:?})", pw, ph, sensor.width, sensor.height);
             continue;
         }
         let mut scores: Vec<(f64, usize, usize)> = Vec::new();

@@ -2290,7 +2290,7 @@ fn point_text_with_equal_boxes_keeps_its_stored_transform() {
     tysh.text.items.retain(|(key, _)| !key.is("bounds") && !key.is("boundingBox"));
     tysh.text.items.push((Id::new("bounds"), rect("bounds")));
     tysh.text.items.push((Id::new("boundingBox"), rect("boundingBox")));
-    let data = crate::psd::write_tysh(&tysh);
+    let data = crate::psd::write_tysh(&tysh).unwrap();
 
     let mut engine = TextEngine::new();
     let mut imported = crate::psd::text_layer_from_tysh(&data, 72.0).unwrap();
