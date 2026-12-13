@@ -1350,8 +1350,9 @@ fn moved_key(item_key: &str, dest: &str) -> String {
     if dest.contains(SUBGROUP_SEP) { format!("{dest}{SUBGROUP_SEP}{preset}") } else { preset }
 }
 
-/// What a command's reply changes in the panel: the selection follows a rename and a move to the preset's new
-/// folder, a delete clears it, a new group and a new preset open their rename.
+/// What a command's reply changes in the panel: the selection follows a rename (of the preset, its subgroup or its
+/// folder) and a move to the preset's new folder, a delete clears it, a new group and a new preset open their
+/// rename.
 fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event: &PresetEvent<PresetKey>, reply: &Value, rows: &[PresetKey]) {
     let ui = &mut app.ui.presets_ui;
     match event {
@@ -1393,6 +1394,20 @@ fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event
                     let moved = moved_key(key, group);
                     ui.selected.insert(panel.id.into(), moved);
                 }
+            }
+        }
+        PresetEvent::Rename { key: PresetKey::Group(group), text, .. } => {
+            // A subgroup preset's key starts with its folder's qualified path: a rename rewrites that prefix
+            // (a top group's presets key by bare name, so they are not affected).
+            if let Some(selected) = ui.selected.get(panel.id).cloned()
+                && (selected == group.as_str() || selected.starts_with(&format!("{group}{SUBGROUP_SEP}")))
+            {
+                let renamed_group = match group.rfind(SUBGROUP_SEP) {
+                    Some(at) => format!("{}{SUBGROUP_SEP}{}", &group[..at], text),
+                    None => text.clone(),
+                };
+                let renamed = format!("{}{}", renamed_group, &selected[group.len()..]);
+                ui.selected.insert(panel.id.into(), renamed);
             }
         }
         PresetEvent::Delete(PresetKey::Item(_)) | PresetEvent::Footer(PresetFooterEvent::Delete) => {

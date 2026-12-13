@@ -98,6 +98,31 @@ fn after_a_move_the_selection_follows_the_preset() {
     assert_eq!(app3.ui.presets_ui.selected.get(panel.id).map(String::as_str), Some("a1"));
 }
 
+/// After a subgroup is renamed, a selected preset inside it keeps a key that still resolves: the
+/// folder path prefix is rewritten with the new name.
+#[test]
+fn after_a_subgroup_rename_the_selection_follows() {
+    let panel = PresetPanel { id: "gradients", label: "Gradients", prefix: "gradient.presets", new_params: || json!({"name": "New"}), rename_new: true };
+    let ctx = egui::Context::default();
+    let gold = format!("Legacy Gradients{SUBGROUP_SEP}Metals{SUBGROUP_SEP}Gold");
+    let subgroup = format!("Legacy Gradients{SUBGROUP_SEP}Metals");
+
+    let mut app1 = app();
+    app1.ui.presets_ui.selected.insert(panel.id.into(), gold.clone());
+    after(&mut app1, &ctx, panel, &PresetEvent::rename(group(&subgroup), "Shiny Metals"), &json!({}), &[]);
+    assert_eq!(
+        app1.ui.presets_ui.selected.get(panel.id).map(String::as_str),
+        Some(format!("Legacy Gradients{SUBGROUP_SEP}Shiny Metals{SUBGROUP_SEP}Gold").as_str()),
+        "the selection's subgroup path follows the rename"
+    );
+
+    // A preset outside the renamed subgroup is untouched.
+    let mut app2 = app();
+    app2.ui.presets_ui.selected.insert(panel.id.into(), "Spectrum".into());
+    after(&mut app2, &ctx, panel, &PresetEvent::rename(group(&subgroup), "Shiny Metals"), &json!({}), &[]);
+    assert_eq!(app2.ui.presets_ui.selected.get(panel.id).map(String::as_str), Some("Spectrum"));
+}
+
 fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
