@@ -45,6 +45,9 @@ const MATCH_COLOR: &str = "image.adjustments.matchColor";
 const COLOR_LOOKUP: &str = "image.adjustments.colorLookup";
 pub(crate) const REPLACE_COLOR: &str = "image.adjustments.replaceColor";
 const RADIAL_BLUR: &str = "filter.blur.radialBlur";
+const HDR_TONING: &str = "image.adjustments.hdrToning";
+/// The note HDR Toning shows in place of options for Highlight Compression and Equalize Histogram (#14725).
+const HDR_NO_OPTIONS: &str = "__hdrNoOptions";
 
 /// Where Indexed Color's custom matte colour is kept; `matte` is `custom` while it applies.
 pub(crate) const MATTE_COLOR: &str = "matteColor";
@@ -70,6 +73,7 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
         COLOR_LOOKUP => color_lookup(app, params),
         REPLACE_COLOR => replace_color(app, params),
         RADIAL_BLUR => radial_blur(params),
+        HDR_TONING => hdr_toning(params),
         _ if crate::blur_pins::handles(command) => {
             if let Some((kind, bounds, start)) = crate::blur_pins::initial(app, command) {
                 let canvas = crate::blur_pins::canvas_bounds(app).unwrap_or(bounds);
@@ -628,6 +632,34 @@ pub(crate) fn replace_color_sample(app: &mut PhotocraftApp, id: DialogId, at: [f
         dialog.answer_eyedropper("color", Srgba::from_rgb_array(rgb));
     }
     true
+}
+
+// --- HDR Toning ------------------------------------------------------------------------------------------------
+
+/// HDR Toning's Method menu, in the reference application's order with Local Adaptation the default, and the rows
+/// each method shows (#14725): Local Adaptation all of them, Exposure and Gamma only those two, the other two a note.
+fn hdr_toning(params: &mut Vec<Param>) {
+    const LOCAL: &str = "localAdaptation";
+    const EXPOSURE_GAMMA: &str = "exposureGamma";
+    let options = vec![
+        (EXPOSURE_GAMMA.to_owned(), Label::from(tl!("Exposure and Gamma"))),
+        ("highlightCompression".to_owned(), Label::from(tl!("Highlight Compression"))),
+        ("equalizeHistogram".to_owned(), Label::from(tl!("Equalize Histogram"))),
+        (LOCAL.to_owned(), Label::from(tl!("Local Adaptation"))),
+    ];
+    let method = Param::new("method", Label::from(tl!("Method")), ParamKind::choice(options, Some(LOCAL.into())));
+    params.retain(|p| p.key != "method");
+    for p in params.iter_mut() {
+        *p = match p.key.as_str() {
+            "exposure" | "gamma" => p.clone().visible_when_in("method", [LOCAL, EXPOSURE_GAMMA]),
+            _ => p.clone().visible_when("method", LOCAL),
+        };
+    }
+    params.insert(0, method);
+    let note = Param::custom(HDR_NO_OPTIONS, Label::Empty, |ui, _, _| ui.label(tl!("There are no options for this HDR Toning method")))
+        .visible_when_in("method", ["highlightCompression", "equalizeHistogram"])
+        .not_remembered();
+    params.insert(1, note);
 }
 
 // --- Radial Blur -----------------------------------------------------------------------------------------------
