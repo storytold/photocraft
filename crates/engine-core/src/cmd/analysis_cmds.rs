@@ -814,8 +814,11 @@ fn gray_values(d: &Document, r: Rect, n: usize, color: &ColorState) -> Result<Ve
     Ok(gray)
 }
 
+/// A luminosity plane and, for the colour modes that have them, its [`channel_levels`].
+type GrayImage = (Vec<f32>, Option<Vec<Vec<u8>>>);
+
 /// The luminosity of the composite over `r`, and its [`channel_levels`].
-fn gray_image(d: &Document, r: Rect, n: usize, color: &ColorState) -> Result<(Vec<f32>, Option<Vec<Vec<u8>>>)> {
+fn gray_image(d: &Document, r: Rect, n: usize, color: &ColorState) -> Result<GrayImage> {
     let gray = gray_values(d, r, n, color)?;
     let levels = if matches!(d.mode, ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Lab) {
         let buf = photocraft_compose::render(d, r);

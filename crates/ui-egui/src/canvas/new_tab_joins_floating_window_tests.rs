@@ -130,8 +130,8 @@ fn window_and_canvas(h: &Harness<'_, Box<PhotocraftApp>>) -> (f32, f32) {
     let app = h.state();
     let (group, rect) = &app.ui.document_windows.floating[0];
     let shown = group.shown.or_else(|| group.documents.first().copied()).expect("the window shows a document");
-    let idx = crate::canvas::tabs::document_index(app, shown).expect("its document is open");
-    let canvas = super::CanvasHost { idx, window: Some(group.id) }.canvas_id();
+    let idx = crate::canvas::tabs::document_index(app, shown.doc).expect("its document is open");
+    let canvas = super::CanvasHost { idx, window: Some(group.id), view: shown.view }.canvas_id();
     let space = craft::ui::canvas::ToolHost::shown_space(&h.ctx, canvas).expect("the window drew its canvas");
     (rect.height(), space.view.rect.height())
 }

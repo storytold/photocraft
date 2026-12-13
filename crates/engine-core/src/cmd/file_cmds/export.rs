@@ -635,6 +635,8 @@ mod export_clut_stack_tests;
 #[cfg(test)]
 #[path = "export_clut_checks_tests.rs"]
 mod export_clut_checks_tests;
+
+#[cfg(test)]
 #[path = "export_clut_grid_tests.rs"]
 mod export_clut_grid_tests;
 

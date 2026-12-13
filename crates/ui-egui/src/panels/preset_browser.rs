@@ -226,7 +226,11 @@ pub(crate) fn panel_key(app: &PhotocraftApp, panel: &str) -> u64 {
     match panel {
         "patterns" => (patterns_stamp(&app.session.patterns), app.services.preset_store.is_some()).hash(&mut hasher),
         "styles" => patterns_stamp(&app.session.patterns).hash(&mut hasher),
-        "shapes" => photocraft_engine::presets::shapes::custom_shapes(&app.session).iter().for_each(|shape| shape_key(shape).hash(&mut hasher)),
+        "shapes" => {
+            let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
+            let keys = shape_keys(&groups);
+            groups.iter().zip(&keys).flat_map(|(group, keys)| group.items.iter().zip(keys)).for_each(|(shape, key)| shape_key(key, shape).hash(&mut hasher));
+        }
         "toolPresets" => app.ui.tool.hash(&mut hasher),
         _ => {}
     }

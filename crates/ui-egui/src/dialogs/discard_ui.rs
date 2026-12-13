@@ -429,7 +429,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         let remaining = app.discard.as_ref().map_or(1, |p| p.docs.len());
         // Apply to All is offered only while several documents are left, and never for a revert:
         // the dialog decides from `remaining` and the scope.
-        app.framework.dialogs.open(HostedUnsavedChangesDialog::new(UnsavedChangesDialog::new(scope, name).document_wording(true).remaining(remaining)));
+        app.framework.dialogs.open(HostedUnsavedChangesDialog::new(UnsavedChangesDialog::new(scope, name).remaining(remaining)));
         if let Some(p) = app.discard.as_mut() {
             p.asked = Some(doc);
         }
@@ -483,7 +483,7 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId, answer: Answe
         Answer::Discard => advance(app, ctx),
         Answer::Save => {
             authorize_save(app, from_control)?;
-            if save(app, ctx, doc, from_control)? {
+            if save(app, ctx, doc, from_control).map_err(photocraft_engine::EngineError::Other)? {
                 advance(app, ctx);
             }
         }

@@ -124,7 +124,7 @@ fn paint_format(app: &PhotocraftApp) -> Option<photocraft_color::PixelFormat> {
         return None;
     }
     let alt = craft::ui::runtime::pointer::mods(app.ctx()).alt || app.ui.shell.latched.alt;
-    if crate::eraser_ui::drag_tool(app, app.ui.tool, alt) != app.ui.tool {
+    if crate::eraser_ui::planned_drag_tool(app, app.ui.tool, alt, false) != Some(app.ui.tool) {
         return None;
     }
     let st = app.session.active()?;

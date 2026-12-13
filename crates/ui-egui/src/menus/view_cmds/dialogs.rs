@@ -159,6 +159,11 @@ pub(super) fn rows_for_fields(id: &str, params: &[Param], fields: &DialogFields)
     rows
 }
 
+/// Options named by the user's own text (action and set names): shown as they are.
+fn named(list: &[String]) -> Vec<(String, Label)> {
+    list.iter().map(|n| (n.clone(), Label::from(n.clone()))).collect()
+}
+
 /// Choice options from `(id, label)` pairs whose labels are `tl!` literals at the call site.
 fn opts(list: &[(&'static str, &'static str)]) -> Vec<(String, Label)> {
     list.iter().map(|(id, label)| ((*id).to_owned(), Label::from(*label))).collect()

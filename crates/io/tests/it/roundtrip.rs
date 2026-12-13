@@ -185,6 +185,7 @@ fn smart_object_svgz_vector_block_keeps_unknown_payloads() {
                 filter_mask: None,
                 warp: None,
                 stack_mode: None,
+                interpolation: None,
                 perspective: None,
             }),
         );
@@ -221,6 +222,7 @@ fn smart_object_svgz_marker_is_found_behind_an_unknown_payload() {
             filter_mask: None,
             warp: None,
             stack_mode: None,
+            interpolation: None,
             perspective: None,
         }),
     );
