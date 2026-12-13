@@ -41,9 +41,9 @@ pub(crate) const COMMAND: &str = "file.export.exportAs";
 /// and `ExportAsResult::remember` writes them after a successful export.
 const REMEMBER: SaveKey = SaveKey::new("photocraft.file.export.exportAs");
 
-/// The dialog's own settings: the form of the recorded step (#7207), of a saved export preset and of
-/// the pipeline's input below. [`options_of`] and [`settings_from`] convert it to and from the
-/// dialog's [`ExportOptions`].
+/// The allowed settings of either dialog: the recorded step (#7207), a saved export preset and
+/// the pipeline's input. [`options_of`] and [`settings_from`] convert the common [`ExportOptions`];
+/// the compact dialog optionally adds canvas dimensions and indexed PNG encoding.
 const SETTINGS: [&str; 17] = [
     "format",
     "quality",

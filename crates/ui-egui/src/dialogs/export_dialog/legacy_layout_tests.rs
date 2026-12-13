@@ -362,3 +362,23 @@ fn compact_export_preserves_the_current_artboard_union_crop() {
     assert_eq!(rgba.data()[3], 255, "the white board begins at the cropped corner, not scaled transparent ground");
     assert!(Arc::ptr_eq(&before, &h.state().session.active().unwrap().doc));
 }
+
+#[test]
+fn compact_replay_keeps_optional_canvas_and_palette_settings_without_destination_state() {
+    let options = ExportOptions::default();
+    let mut fields = settings_from(&options, PixelSize::new(32, 20));
+    let legacy = legacy::Values { options: options.clone(), canvas: Some([40, 24]), smaller_file: true };
+    legacy.augment(&mut fields);
+    fields.insert("path".into(), json!("owned-output.png"));
+    fields.insert("layer".into(), json!(42));
+    fields.insert("__area".into(), json!([4, 3, 16, 10]));
+    let replay = settings_of(&fields);
+    assert_eq!(replay["canvasWidth"], 40);
+    assert_eq!(replay["canvasHeight"], 24);
+    assert_eq!(replay["smallerFile"], true);
+    for key in ["path", "layer", "__area"] {
+        assert!(!replay.contains_key(key), "destination/document state is not a dialog setting: {key}");
+    }
+    assert_eq!(legacy_canvas(&replay).unwrap(), Some((40.0, 24.0)));
+    assert_eq!(options_of(&replay), options, "the common options still round-trip");
+}
