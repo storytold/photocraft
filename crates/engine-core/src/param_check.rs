@@ -20,8 +20,6 @@ use crate::{EngineError, Result};
 /// crate lists its own commands and hands the list to the install ([`crate::registry::Install::incomplete`]).
 pub(crate) const INCOMPLETE: &[&str] = &[
     "actions.photoshopStep",
-    "brush.presets.move",
-    "brush.presets.moveGroup",
     "file.automate.batch",
     "file.automate.createDroplet",
     "file.export.renderVideo",
