@@ -64,9 +64,10 @@ fn drag(h: &mut Harness<'static, Box<PhotocraftApp>>, from: Pos2, to: Pos2) {
     h.run_steps(4);
 }
 
-/// The Lasso slot's flyout rows, opened from the toolbar: the slot's button and the Polygonal Lasso row.
+/// The Lasso slot's flyout rows, opened from the toolbar: the slot's button (it shows the Selection
+/// Brush, the slot's first tool) and the Polygonal Lasso row.
 fn lasso_flyout(h: &mut Harness<'static, Box<PhotocraftApp>>) -> (Rect, Rect) {
-    let button = rect_of(h, "Lasso Tool").expect("the Lasso slot is drawn");
+    let button = rect_of(h, "Selection Brush Tool").expect("the Lasso slot is drawn");
     right_click(h, button);
     let row = rect_of(h, "Polygonal Lasso Tool").expect("the Lasso flyout is open");
     (button, row)

@@ -10,6 +10,8 @@
 //! other things with other tools, so the shell gives them to it only for the painting tools
 //! (the tool host's `ToolKey::Nudge` route, `move_mods::arrow_key`).
 
+use std::collections::HashMap;
+
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, always};
@@ -18,10 +20,11 @@ use crate::{EngineError, Result, Session};
 /// Photoshop's largest brush diameter, in pixels.
 pub const MAX_SIZE: f32 = 5000.0;
 
-/// `[` / `]`: the next diameter in the key's direction, following the measured size table
-/// through 1500 px (#12936), then continuing in 100 px steps to the maximum. Intermediate
-/// sizes snap in that direction, and the 1 px endpoint stays reachable (#3229).
+/// `[` / `]`: round the diameter to the nearest whole pixel, then step to the strictly
+/// smaller or larger entry in the measured size table through 1500 px (#12936).
+/// The table continues in 100 px steps to the maximum, and 1 px stays reachable (#3229).
 fn size_step(size: f32, up: bool) -> f32 {
+    let size = size.round();
     let mut steps = [
         1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 15.0, 20.0, 25.0, 30.0, 35.0, 40.0, 45.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0, 125.0, 150.0, 175.0,
         200.0, 250.0, 300.0,
@@ -33,7 +36,7 @@ fn size_step(size: f32, up: bool) -> f32 {
 
 /// ⇧[ / ⇧]: to the largest quarter (0, 25, 50, 75, 100 %) below the hardness, or the smallest one
 /// above it (#17694). A hardness within a hair of a quarter counts as that quarter.
-fn hardness_step(hardness: f32, up: bool) -> f32 {
+pub fn hardness_step(hardness: f32, up: bool) -> f32 {
     let quarters = hardness * 4.0;
     let quarters = if (quarters - quarters.round()).abs() < 1e-3 { quarters.round() } else { quarters };
     let next = if up { quarters.floor() + 1.0 } else { quarters.ceil() - 1.0 };
@@ -58,30 +61,42 @@ pub fn panel_layout(presets: &[photocraft_paint::BrushPreset]) -> Vec<usize> {
         p.folder.get(..p.folder.len().min(crate::brush_preset_cmds::MAX_FOLDER_DEPTH)).unwrap_or_default()
     }
     fn flatten(presets: &[photocraft_paint::BrushPreset], items: &[usize], depth: usize, out: &mut Vec<usize>) {
-        let mut seen: Vec<&str> = Vec::new();
+        let mut folders: HashMap<&str, Vec<usize>> = HashMap::new();
         for &i in items {
-            let Some(p) = presets.get(i) else { continue };
-            match path(p).get(depth) {
+            if let Some(name) = path(&presets[i]).get(depth) {
+                folders.entry(name).or_default().push(i);
+            }
+        }
+        if folders.is_empty() {
+            out.extend_from_slice(items);
+            return;
+        }
+        // Emit each folder at its first preset, preserving the leaves between folders.
+        for &i in items {
+            match path(&presets[i]).get(depth) {
                 None => out.push(i),
-                Some(name) if !seen.contains(&name.as_str()) => {
-                    seen.push(name);
-                    let inside: Vec<usize> = items.iter().copied().filter(|&j| presets.get(j).is_some_and(|q| path(q).get(depth) == Some(name))).collect();
-                    flatten(presets, &inside, depth + 1, out);
+                Some(name) => {
+                    if let Some(inside) = folders.remove(name.as_str()) {
+                        flatten(presets, &inside, depth + 1, out);
+                    }
                 }
-                Some(_) => {}
             }
         }
     }
-    let mut groups: Vec<(&str, Vec<usize>)> = Vec::new();
+
+    let mut group_slots = HashMap::new();
+    let mut groups = Vec::new();
     for (i, p) in presets.iter().enumerate() {
         let group = if p.group.is_empty() { UNGROUPED } else { p.group.as_str() };
-        match groups.iter_mut().find(|(g, _)| *g == group) {
-            Some((_, v)) => v.push(i),
-            None => groups.push((group, vec![i])),
-        }
+        let slot = *group_slots.entry(group).or_insert_with(|| {
+            let next = groups.len();
+            groups.push(Vec::new());
+            next
+        });
+        groups[slot].push(i);
     }
     let mut out = Vec::with_capacity(presets.len());
-    for (_, items) in &groups {
+    for items in &groups {
         flatten(presets, items, 0, &mut out);
     }
     out
@@ -207,6 +222,10 @@ mod hardness_snap_tests;
 mod brush_preset_keys_no_current_tests;
 
 #[cfg(test)]
+#[path = "brush_size_keys_fractional_tests.rs"]
+mod brush_size_keys_fractional_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -285,6 +304,26 @@ mod tests {
         assert_eq!(names, ["Foo", "Baz", "Bar"]);
         // The panel lists the skipped duplicate; stepping does not.
         assert_eq!(panel_layout(&presets).len(), panel_order(&presets).len() + 1);
+    }
+
+    #[test]
+    fn panel_layout_keeps_first_folder_positions_with_interleaved_groups() {
+        let presets = [
+            preset("alpha nested", "Alpha", &["Shared", "Inner"], 1.0),
+            preset("beta folder", "Beta", &["Shared"], 1.0),
+            preset("alpha top", "Alpha", &[], 1.0),
+            preset("alpha folder", "Alpha", &["Shared"], 1.0),
+            preset("ungrouped folder", "", &["Shared"], 1.0),
+            preset("alpha other folder", "Alpha", &["Other"], 1.0),
+            preset("my brushes nested", UNGROUPED, &["Shared", "Inner"], 1.0),
+            preset("alpha nested later", "Alpha", &["Shared", "Inner"], 1.0),
+            preset("beta top", "Beta", &[], 1.0),
+            preset("alpha other nested", "Alpha", &["Other", "Inner"], 1.0),
+            preset("ungrouped top", "", &[], 1.0),
+            preset("my brushes folder", UNGROUPED, &["Shared"], 1.0),
+            preset("alpha top later", "Alpha", &[], 1.0),
+        ];
+        assert_eq!(panel_layout(&presets), [0, 7, 3, 2, 5, 9, 12, 1, 8, 4, 6, 11, 10]);
     }
 
     #[test]

@@ -81,6 +81,7 @@ fn pcraft_roundtrips_camera_raw_smart_filter_params() {
             filter_mask: None,
             warp: None,
             stack_mode: None,
+            interpolation: Default::default(),
             perspective: None,
         }),
     );

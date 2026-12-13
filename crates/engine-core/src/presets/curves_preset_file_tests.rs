@@ -667,3 +667,18 @@ fn a_full_preset_list_is_capped_on_both_sides() {
     t.load_presets_json(json!({"curves_presets": bigger}));
     assert_eq!(stored(&t).len(), curves::MAX_PRESETS, "a longer saved list is cut to the cap");
 }
+
+/// The settings file can't hold the null that selects the Default curve: restoring a snapshot taken
+/// with Default selected selects Default again, whatever the session selected since.
+#[test]
+fn a_saved_default_curve_selection_comes_back_from_the_settings_file() {
+    use crate::prefs::SavedPrefsExt;
+    let mut s = crate::session();
+    save(&mut s, &json!({"curves": one_curve(), "name": "Mine"})).expect("a save works");
+    s.presets_mut().curves_preset = None;
+    let snapshot = s.saved_prefs();
+    s.presets_mut().curves_preset = Some("Mine".into());
+    s.set_saved_prefs(snapshot);
+    assert_eq!(s.presets().curves_preset, None);
+    assert_eq!(stored(&s).len(), 1, "the preset itself stays");
+}

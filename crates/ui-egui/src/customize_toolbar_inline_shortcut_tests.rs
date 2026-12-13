@@ -354,7 +354,7 @@ fn done_refuses_a_letter_a_command_took_while_the_dialog_was_open() {
     let mut app = app();
     let id = open_dialog(&mut app);
     dialog_mut(&mut app).set_letter(Tool::Move, "j").unwrap();
-    app.run("edit.keyboardShortcuts", json!({"set": {"edit.copy": "J"}})).unwrap();
+    app.run("edit.keyboardShortcuts", json!({"set": {"edit.copy": "J"}, "checkMenuKeys": false})).unwrap();
     confirm(&mut app, id).unwrap();
     assert_eq!(stored(&app, Tool::Move).as_deref(), Some("V"), "Move keeps V");
     let copy = crate::shortcuts::effective_shortcut(&app, "edit.copy", crate::shortcuts::default_shortcut("edit.copy").as_deref());

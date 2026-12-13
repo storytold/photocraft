@@ -156,16 +156,32 @@ fn camera_value_node(node: &egui_kittest::kittest::AccessKitNode<'_>, label: &st
         (node.role() == Role::MultilineTextInput && node.is_hidden()) || node.children().any(value_input)
     }
 
-    // The selectable value part owns both this label and its folded text input.
+    // The selectable value part owns both this label and its folded text input. The framework's row is a labelled group
+    // (a generic container in older ones) around the caption, the value and the input.
     // A side caption has only its label; stay inside the immediate part container.
     node.role() == Role::Label
         && node.label().as_deref() == Some(label)
         && node.value().is_some()
-        && node.parent().is_some_and(|part| part.role() == Role::GenericContainer && part.children().any(value_input))
+        && node.parent().is_some_and(|part| matches!(part.role(), Role::GenericContainer | Role::Group) && part.children().any(value_input))
 }
 
 fn camera_value(h: &H, label: &str) -> String {
     h.get_by(|node| camera_value_node(node, label)).accesskit_node().value().unwrap().to_owned()
+}
+
+/// The first line of `label`'s text that reaches into its view. The view's accessibility bounds stay on the view as
+/// it scrolls, so the folded text input, laid out with the text, tells which line the view shows at its top.
+fn first_line_in_view(h: &H, label: &str) -> Option<usize> {
+    use egui::accesskit::Role;
+
+    fn input(node: egui_kittest::kittest::AccessKitNode<'_>) -> Option<egui_kittest::kittest::AccessKitNode<'_>> {
+        if node.role() == Role::MultilineTextInput { Some(node) } else { node.children().find_map(input) }
+    }
+
+    let value = h.get_by(|node| camera_value_node(node, label));
+    let top = f64::from(value.rect().top());
+    let input = value.accesskit_node().parent()?.children().find_map(input)?;
+    input.children().position(|run| run.bounding_box().is_some_and(|line| line.y1 > top + 0.5))
 }
 
 #[test]
@@ -199,6 +215,7 @@ fn file_info_history_shows_selectable_text_and_keeps_it_through_ok() {
         if title.is_none() {
             let text = h.get_by(|node| camera_value_node(node, "History")).rect();
             let footer = h.get_by_role_and_label(Role::Button, "OK").rect();
+            let top_line = first_line_in_view(&h, "History").expect("the History text has lines");
             h.hover_at(text.left_top() + vec2(10.0, 10.0));
             for _ in 0..4 {
                 h.event(egui::Event::MouseWheel {
@@ -210,8 +227,8 @@ fn file_info_history_shows_selectable_text_and_keeps_it_through_ok() {
                 });
                 h.run_steps(1);
             }
-            let moved_y = h.query_by(|node| camera_value_node(node, "History")).map(|node| node.rect().top());
-            assert_ne!(moved_y, Some(text.top()), "the History field really scrolled");
+            let scrolled_to = first_line_in_view(&h, "History").expect("the History text has lines");
+            assert!(scrolled_to > top_line, "the History field really scrolled: line {top_line} -> {scrolled_to}");
             assert_eq!(h.get_by_role_and_label(Role::Button, "OK").rect(), footer);
         }
         let rejected = call(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "history", "value": "replacement"}));
@@ -432,15 +449,24 @@ fn command_control_held_ok_keeps_captured_document_and_retries_after_both_author
     h.run_steps(4);
     h.get_by_role_and_label(Role::Dialog, "first");
     let before: Vec<_> = h.state().session.documents().iter().map(|state| (state.doc.clone(), state.revision, state.history.entries())).collect();
-    h.state_mut().services.automation_command = Some(Box::new(|id, _| if id == "file.fileInfo" { Err("command denied".into()) } else { Ok(()) }));
+    h.state_mut().services.automation_command = Some(Box::new(|id, _| {
+        if id == "file.fileInfo" {
+            Err(photocraft_engine::EngineError::Automation {
+                code: photocraft_engine::error::AutomationErrorCode::PathNotAuthorized,
+                message: "command denied".into(),
+            })
+        } else {
+            Ok(())
+        }
+    }));
     let denied = call(&mut h, "ui.dialog.confirm", json!({"dialog":"top"}));
-    assert_eq!(denied["ok"], false, "{denied}");
+    assert_eq!(denied, json!({"ok":false, "error":"command denied", "errorCode":"path_not_authorized"}));
     assert_eq!(dialog(&mut h)["fields"]["title"], "Captured title");
     h.state_mut().services.automation_command = None;
     h.state_mut().services.automation_authorize =
         Some(|id, _| if id == "file.fileInfo" { Err(photocraft_engine::EngineError::Other("engine denied".into())) } else { Ok(()) });
     let failed = call(&mut h, "ui.dialog.confirm", json!({"dialog":"top"}));
-    assert_eq!(failed["ok"], false, "{failed}");
+    assert_eq!(failed, json!({"ok":false, "error":"engine denied", "errorCode":"internal_error"}));
     assert_eq!(dialog(&mut h)["fields"]["title"], "Captured title");
     for (state, (doc, revision, history)) in h.state().session.documents().iter().zip(&before) {
         assert!(Arc::ptr_eq(doc, &state.doc));

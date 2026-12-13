@@ -62,6 +62,22 @@ fn numeric_subfamilies_with_identical_weights_select_distinct_faces() {
 }
 
 #[test]
+fn an_unspecified_style_prefers_regular_between_faces_with_identical_attributes() {
+    let mut db = FontDb::new();
+    db.register_font_data(numeric_font(&INTER_SEMIBOLD, "Outline", ""));
+    db.register_font_data(numeric_font(&INTER_REGULAR, "Regular", "NumericTestRegular"));
+
+    let faces = db.faces("Numeric Test");
+    assert_eq!(faces.iter().map(|face| face.style.as_str()).collect::<Vec<_>>(), ["Outline", "Regular"]);
+    assert!(faces.iter().all(|face| face.weight == 400.0 && !face.italic));
+    assert_eq!(db.postscript_at_weight("Numeric Test", 400, false, None).as_deref(), Some("NumericTestRegular"));
+    assert!(db.postscript_at_weight("Numeric Test", 400, false, Some("Outline")).is_none(), "a nameless explicit face must not acquire Regular's name");
+    assert_eq!(db.postscript_at_weight("Numeric Test", 400, false, Some("Unknown")).as_deref(), Some("NumericTestRegular"));
+    assert!(db.postscript_at_weight("Numeric Test", 500, false, None).is_none());
+    assert!(db.postscript_at_weight("Numeric Test", 400, true, None).is_none());
+}
+
+#[test]
 fn numeric_styles_shape_different_outlines_and_keep_psd_identity() {
     use photocraft_doc::{TextLayer, text::TextRun};
     let mut engine = crate::TextEngine::new();
@@ -131,22 +147,6 @@ fn collection_isolation_preserves_requested_face() {
     let isolated = isolated_face(blob, 1).unwrap();
     let font = skrifa::FontRef::from_index(isolated.as_ref(), 0).unwrap();
     assert_eq!(font.localized_strings(StringId::POSTSCRIPT_NAME).english_or_first().unwrap().to_string(), "Collection30");
-}
-
-#[test]
-#[ignore = "requires locally installed Yoon 500 fonts; no font files are distributed"]
-fn installed_yoon_numeric_faces() {
-    let mut db = FontDb::with_system_fonts();
-    for family in ["Yoon YoonGothic500", "Yoon YoonMyungjo500"] {
-        let faces = db.faces(family);
-        for name in ["20", "30", "40", "50"] {
-            let face = faces.iter().find(|f| f.style == name).expect("installed numeric face");
-            let mut style =
-                CharStyle { font_family: family.into(), font_style: name.into(), postscript_name: face.postscript_name.clone(), ..Default::default() };
-            db.select_named_face(&mut style);
-            assert_eq!(db.faces(&style.font_family)[0].postscript_name, face.postscript_name);
-        }
-    }
 }
 
 /// A copy of `source` whose name table spells the family in English and in Japanese.
