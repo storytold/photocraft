@@ -8,6 +8,7 @@ use skrifa::instance::{LocationRef, NormalizedCoord, Size};
 use skrifa::outline::DrawSettings;
 use skrifa::{GlyphId, MetadataProvider};
 
+use crate::bitmap_glyphs;
 use crate::color_glyphs::{Ink, Limits, NoPaint, OutlineBounds, Painter, Shape};
 use crate::layout::{DecorationRect, GlyphOrient, PlacedGlyph, TextLayout, effective_horizontal_scale};
 use crate::raster::{Bounds, Coverage, LineSink, Pen, Xform, rect_to};
@@ -31,7 +32,8 @@ pub fn faux_bold_radius(size_px: f32) -> f32 {
 
 /// Largest raster we produce (pixels), as a guard against absurd sizes.
 const MAX_PIXELS: u64 = 256 * 1024 * 1024;
-/// Cumulative coverage-pixel work budget across the colour passes of one render.
+/// Cumulative work budget across the colour passes of one render, in coverage pixels and the
+/// encoded PNG bytes of bitmap glyphs.
 pub(crate) const MAX_PASS_PIXELS: u64 = MAX_PIXELS * 4;
 /// Peak working bytes one rasterization may keep live. [`MAX_PIXELS`] does not bound them: the
 /// accumulator and the output surface are both `stride` deep, so a CMYK render reserves several
@@ -100,7 +102,7 @@ fn plan_color_passes(
     for (_, _, pass) in colors {
         let sub = if per_colour {
             let mut bounds = Bounds::default();
-            draw(layout, &xf, &mut bounds, Some(pass), warp);
+            draw(layout, &xf, &mut bounds, Some(pass), warp, &[]);
             bounds.rect.map_or(Ok(Rect::EMPTY), rect_from_bounds).ok()?.intersect(&whole)
         } else {
             whole
@@ -203,7 +205,7 @@ fn is_bold(layout: &TextLayout, g: &PlacedGlyph) -> bool {
     layout.styles.get(g.style as usize).is_some_and(|s| s.faux_bold) || face_bold
 }
 
-/// Whether a path boundary hides any glyph with a drawable outline.
+/// Whether a path boundary hides any drawable glyph.
 /// Uses the same glyph centers and placement rules as rasterization.
 pub fn path_overflows(layout: &TextLayout, shape: &photocraft_doc::text::TextShape) -> bool {
     let left = layout.line_bounds().map_or(0.0, |bounds| f64::from(bounds[0]));
@@ -219,8 +221,9 @@ fn glyph_is_placed(layout: &TextLayout, g: &PlacedGlyph, warp: Option<&Warp>) ->
         return false;
     };
     let coords: Vec<NormalizedCoord> = face.coords.iter().map(|&c| NormalizedCoord::from_bits(c)).collect();
-    // A colour glyph paints its layers, so it counts even when its base glyph has no outline.
-    if font.outline_glyphs().get(GlyphId::new(g.id)).is_none() && color_glyph(&font, GlyphId::new(g.id), &coords).is_none() {
+    // A colour glyph can paint layers or a bitmap even without a base outline.
+    let id = GlyphId::new(g.id);
+    if font.outline_glyphs().get(id).is_none() && color_glyph(&font, id, &coords).is_none() && bitmap_glyphs::get(&font, id, face.size_px).is_none() {
         return false;
     }
     if let Some(w) = warp
@@ -286,11 +289,13 @@ pub(crate) fn visible_color_passes(layout: &TextLayout, warp: Option<&Warp>) -> 
 /// Off the web, the glyphs are decoded and flattened on all cores, a batch at a time, and their
 /// lines handed to `sink` in glyph order: the very lines, in the very order, of a serial walk.
 /// [`Coverage`] and [`Bounds`] take them on all cores too, bit for bit as one at a time (#7090).
-fn draw(layout: &TextLayout, transform: &Xform, sink: &mut impl LineSink, only: Option<&Pass>, warp: Option<&Warp>) {
-    let glyphs: Box<dyn Iterator<Item = &PlacedGlyph>> = match only {
-        Some(p) => Box::new(p.glyphs.iter().filter_map(|&i| layout.glyphs.get(i))),
-        None => Box::new(layout.glyphs.iter()),
+/// Glyphs whose index is in `painted_bitmaps` (sorted) already painted as bitmaps and are skipped.
+fn draw(layout: &TextLayout, transform: &Xform, sink: &mut impl LineSink, only: Option<&Pass>, warp: Option<&Warp>, painted_bitmaps: &[usize]) {
+    let glyphs: Box<dyn Iterator<Item = (usize, &PlacedGlyph)>> = match only {
+        Some(p) => Box::new(p.glyphs.iter().filter_map(|&i| Some((i, layout.glyphs.get(i)?)))),
+        None => Box::new(layout.glyphs.iter().enumerate()),
     };
+    let glyphs = glyphs.filter(|(i, _)| painted_bitmaps.binary_search(i).is_err()).map(|(_, g)| g);
     draw_glyphs(layout, transform, sink, only.is_none(), warp, glyphs);
     let decorations: Box<dyn Iterator<Item = &DecorationRect>> = match only {
         Some(p) => Box::new(p.decorations.iter().filter_map(|&i| layout.decorations.get(i))),
@@ -423,10 +428,20 @@ fn draw_one(layout: &TextLayout, transform: &Xform, sink: &mut impl LineSink, bo
         }
         return;
     }
-    let Some(outline) = font.outline_glyphs().get(GlyphId::new(g.id)) else {
+    let Some((glyph, bend)) = place(layout, g, &font, face.size_px, &coords, warp) else {
         return;
     };
-    let Some((glyph, bend)) = place(layout, g, &font, face.size_px, &coords, warp) else {
+    // Reserve both possible extents without decoding untrusted images in
+    // the bounds pass. The plain pass suppresses only bitmaps that painted.
+    if bounds_only
+        && st.color.alpha > 0.0
+        && !font.bitmap_strikes().is_empty()
+        && let Some((bitmap, m)) = bitmap_glyphs::place_for_output(&font, GlyphId::new(g.id), face.size_px, (glyph, bend), transform)
+        && let Some([x0, y0, x1, y1]) = bitmap_glyphs::bounds(&bitmap, &m)
+    {
+        rect_to(sink, &Xform::IDENTITY, x0, y0, x1, y1);
+    }
+    let Some(outline) = font.outline_glyphs().get(GlyphId::new(g.id)) else {
         return;
     };
     let settings = || DrawSettings::unhinted(Size::new(face.size_px), LocationRef::new(&coords));
@@ -628,6 +643,63 @@ fn paint_color_glyphs(
     Some(())
 }
 
+fn paint_bitmap_glyphs(
+    layout: &TextLayout,
+    xf: &Xform,
+    warp: Option<&Warp>,
+    format: &PixelFormat,
+    acc: &mut [f32],
+    size: (usize, usize),
+    limits: &mut Limits,
+    dirty_rows: &mut [bool],
+) -> Vec<usize> {
+    let strikes: Vec<_> = layout
+        .faces
+        .iter()
+        .map(|face| {
+            let font = skrifa::FontRef::from_index(face.font.data.as_ref(), face.font.index).ok()?;
+            (!font.bitmap_strikes().is_empty()).then_some(font)
+        })
+        .collect();
+    let mut painted = Vec::new();
+    if strikes.iter().all(Option::is_none) {
+        return painted;
+    }
+    for (i, g) in layout.glyphs.iter().enumerate() {
+        let Some(Some(font)) = strikes.get(g.face as usize) else { continue };
+        let (Some(st), Some(face)) = (layout.styles.get(g.style as usize), layout.faces.get(g.face as usize)) else { continue };
+        let opacity = st.color.alpha.clamp(0.0, 1.0);
+        if !st.color.alpha.is_finite() || opacity <= 0.0 {
+            continue;
+        }
+        let id = GlyphId::new(g.id);
+        let coords: Vec<_> = face.coords.iter().map(|&c| NormalizedCoord::from_bits(c)).collect();
+        if color_glyph(font, id, &coords).is_some() {
+            continue;
+        }
+        let Some(placed) = place(layout, g, font, face.size_px, &coords, warp) else { continue };
+        let Some((bitmap, m)) = bitmap_glyphs::place_for_output(font, id, face.size_px, placed, xf) else { continue };
+        if painted.try_reserve(1).is_err() {
+            break;
+        }
+        match bitmap_glyphs::paint(&bitmap, &m, opacity, format, acc, size, limits) {
+            Some(true) => {
+                // The unpremultiply pass visits only the rows it is told about.
+                if let Some([_, top, _, bottom]) = bitmap_glyphs::bounds(&bitmap, &m) {
+                    let row = |v: f64| v.clamp(0.0, size.1 as f64) as usize;
+                    for dirty in dirty_rows.iter_mut().take(row(bottom.ceil())).skip(row(top.floor())) {
+                        *dirty = true;
+                    }
+                }
+                painted.push(i);
+            }
+            Some(false) => {}
+            None => break,
+        }
+    }
+    painted
+}
+
 /// One glyph into `pen`: its thickened `bold` outline when there is one, else the font's own.
 fn draw_glyph(
     outline: &skrifa::outline::OutlineGlyph,
@@ -723,11 +795,11 @@ fn rect_from_bounds([x0, y0, x1, y1]: [f64; 4]) -> Result<Rect, Rect> {
     Ok(rect)
 }
 
-/// Text-space bounds of the drawn glyph outlines and decorations, unrounded (`[x0, y0, x1, y1]`),
+/// Text-space bounds of the drawn glyphs and decorations, unrounded (`[x0, y0, x1, y1]`),
 /// or `None` when nothing is drawn.
 pub fn ink_bounds(layout: &TextLayout) -> Option<[f64; 4]> {
     let mut b = Bounds::default();
-    draw(layout, &Xform::IDENTITY, &mut b, None, None);
+    draw(layout, &Xform::IDENTITY, &mut b, None, None, &[]);
     b.rect
 }
 
@@ -739,7 +811,7 @@ pub fn ink_rect_warped(layout: &TextLayout, transform: &Affine, warp: Option<&Wa
 /// Missing ink has an empty rectangle. Ink outside the supported span is a refusal.
 fn checked_ink_rect(layout: &TextLayout, transform: &Affine, warp: Option<&Warp>) -> Result<Rect, Rect> {
     let mut b = Bounds::default();
-    draw(layout, &Xform(transform.m), &mut b, None, warp);
+    draw(layout, &Xform(transform.m), &mut b, None, warp, &[]);
     b.rect.map_or(Ok(Rect::EMPTY), rect_from_bounds)
 }
 
@@ -796,6 +868,14 @@ pub(crate) fn rasterize_passes(
     let mut dirty_rows = Vec::new();
     dirty_rows.try_reserve_exact(h).map_err(|_| rect)?;
     dirty_rows.resize(h, false);
+    // Colour glyphs and bitmaps get what the plain passes left of both budgets: the bytes beside
+    // the accumulator and the output surface ([`fits_raster_budget`]), and the pixel work.
+    let deep = (w as u64).saturating_mul(h as u64).saturating_mul(stride as u64).saturating_mul(size_of::<f32>() as u64 + format.sample.bytes() as u64);
+    let mut limits = Limits { bytes: budget.saturating_sub(deep), work };
+    // Plain glyphs and decorations are already paid for. Bitmaps may use only
+    // what remains, and are painted first so decorations still cover them.
+    let before_bitmaps = limits.work;
+    let painted_bitmaps = paint_bitmap_glyphs(layout, &xf, warp, &format, &mut acc, (w, h), &mut limits, &mut dirty_rows);
     for ((c, _, pass), sub) in colors.iter().zip(pass_rects) {
         if sub.is_empty() {
             continue;
@@ -803,7 +883,7 @@ pub(crate) fn rasterize_passes(
         let (sw, sh) = (sub.width() as usize, sub.height() as usize);
         let xf = Xform([1.0, 0.0, 0.0, 1.0, -sub.x0 as f64, -sub.y0 as f64]).mul(&xf);
         let mut cov = Coverage::try_new(sw, sh).ok_or(rect)?;
-        draw(layout, &xf, &mut cov, Some(pass), warp);
+        draw(layout, &xf, &mut cov, Some(pass), warp, &painted_bitmaps);
         let cov = cov.finish().ok_or(rect)?;
         let comps = color_in(&format, c);
         let a = c.alpha.clamp(0.0, 1.0);
@@ -816,11 +896,11 @@ pub(crate) fn rasterize_passes(
         }
         composite(&mut acc, w, sub, &cov, stride, &comps, a, antialias);
     }
-    // Colour glyphs get what the plain passes left of both budgets: the bytes beside the
-    // accumulator and the output surface ([`fits_raster_budget`]), and the pixel work.
-    let deep = (w as u64).saturating_mul(h as u64).saturating_mul(stride as u64).saturating_mul(size_of::<f32>() as u64 + format.sample.bytes() as u64);
-    let limits = Limits { bytes: budget.saturating_sub(deep), work };
-    paint_color_glyphs(layout, &xf, warp, &format, antialias, &mut acc, (w, h), limits, &mut dirty_rows).ok_or(rect)?;
+    // A bitmap can also use work that COLR painting otherwise would have had. Keep completed
+    // ink rather than blanking the entire layer in that case.
+    if paint_color_glyphs(layout, &xf, warp, &format, antialias, &mut acc, (w, h), limits, &mut dirty_rows).is_none() && limits.work == before_bitmaps {
+        return Err(rect);
+    }
     // Unpremultiply.
     unpremultiply(&mut acc, w, n, stride, format.sample, &dirty_rows);
     let mut surface = Surface::new(format);
@@ -1007,7 +1087,7 @@ mod tests {
                     let shape = TextShape::Path { path: path.clone(), start: 20.0, end, flip };
                     let warp = Warp::on_path(&shape).unwrap();
                     let mut bounds = Bounds::default();
-                    draw(&layout, &Xform::IDENTITY, &mut bounds, None, Some(&warp));
+                    draw(&layout, &Xform::IDENTITY, &mut bounds, None, Some(&warp), &[]);
                     match (bounds.rect, expected) {
                         (None, None) => {}
                         (Some(r), Some((a, b))) => {
@@ -1033,7 +1113,7 @@ mod tests {
         let mut serial_bounds = Bounds::default();
         layout.glyphs.iter().for_each(|g| draw_one(layout, &Xform::IDENTITY, &mut serial_bounds, true, None, g));
         let mut bounds = Bounds::default();
-        draw(layout, &Xform::IDENTITY, &mut bounds, None, None);
+        draw(layout, &Xform::IDENTITY, &mut bounds, None, None, &[]);
         let [x0, y0, x1, y1] = bounds.rect.expect("the text has ink");
         assert_eq!(Some([x0, y0, x1, y1]), serial_bounds.rect);
 
@@ -1042,7 +1122,7 @@ mod tests {
         let mut serial = Coverage::try_new(w, h).unwrap();
         layout.glyphs.iter().for_each(|g| draw_one(layout, &xf, &mut serial, false, None, g));
         let mut batched = Coverage::try_new(w, h).unwrap();
-        draw(layout, &xf, &mut batched, None, None);
+        draw(layout, &xf, &mut batched, None, None, &[]);
         let (serial, batched) = (serial.finish().unwrap(), batched.finish().unwrap());
         assert!(serial.iter().any(|&c| c > 0.0), "the serial walk drew ink");
         let differ = serial.iter().zip(&batched).filter(|(a, b)| a.to_bits() != b.to_bits()).count();
