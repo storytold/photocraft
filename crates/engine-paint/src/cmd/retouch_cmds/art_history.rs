@@ -293,6 +293,12 @@ fn source_surface(s: &Session, id: Option<photocraft_doc::LayerId>, p: &Value) -
         paint_source(st, p, CMD)?
     };
     refuse_format(&st.doc, &doc, pixels)?;
+    // The Art History Brush wasn't measured with Layer from Background (#12621): a source from
+    // before that step still finds the converted layer under the Background's old id, as before.
+    let id = id.map(|id| match st.id_before_layer_from_background(id) {
+        Some(old) if pixels && doc.layer(id).is_none() && doc.layer(old).is_some() => old,
+        _ => id,
+    });
     super::history_source(s, id, p, CMD).map_err(|e| {
         if crate::channel_cmds::read_target_surface(&doc, id, p).is_err() {
             if pixels {

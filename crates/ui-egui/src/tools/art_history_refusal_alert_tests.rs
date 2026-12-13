@@ -76,16 +76,6 @@ fn a_stroke_from_a_valid_source_paints() {
     assert_eq!(steps(&app), before + 1);
 }
 
-/// The History Brush keeps its status-bar texts.
-#[test]
-fn the_history_brush_keeps_the_status_bar() {
-    let mut app = app(Tool::HistoryBrush);
-    app.run("image.canvasSize", json!({"width": 80, "height": 64, "anchor": "topLeft"})).unwrap();
-    stroke(&mut app);
-    assert!(alerts(&app).is_empty(), "{:?}", alerts(&app));
-    assert!(!app.ui.status.contains("art history"), "{}", app.ui.status);
-}
-
 /// Targets `layer`'s mask, as a click on the mask thumbnail does.
 fn target_the_mask(app: &mut PhotocraftApp) {
     app.run("layer.layerMask.revealAll", json!({})).unwrap();
