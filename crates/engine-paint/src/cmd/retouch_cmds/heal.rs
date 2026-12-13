@@ -1,3 +1,5 @@
+use photocraft_paint::StrokeRenderer;
+
 use super::clone::{apply_clone_coverage, blend_param, clamp_samples, clone_mapping, clone_result, clone_sample};
 use super::periodic;
 use super::sampling::{SampleLayers, composite_region, sample_all_layers, sample_layers};
@@ -326,6 +328,12 @@ thread_local! {
     pub(super) static CONVERTED_TILES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// Erase to History uses the Pencil Eraser's format-dependent tip in Pencil mode.
+pub(super) fn history_eraser_renderer(stroke: &Stroke, p: &Value, format: PixelFormat) -> StrokeRenderer {
+    let tip_format = (flag(p, "pencil", false) && !flag(p, "block", false)).then_some(format);
+    StrokeRenderer::for_coverage(&stroke.brush, tip_format, 1.0)
+}
+
 /// The History Brush has the same restricted blend modes as Fill in Indexed and Bitmap documents.
 pub fn history_brush_greyed_modes(mode: photocraft_color::ColorMode) -> &'static [BlendMode] {
     use photocraft_color::{ColorMode, SampleType};
@@ -440,7 +448,8 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
             photocraft_paint::retouch::stationary_airbrush_coverage_within(&stroke, MAX_STROKE_PIXELS)
                 .ok_or_else(|| bad(CMD, format!("stroke too large (at most {MAX_STROKE_PIXELS} px)")))?
         } else if erase {
-            coverage(CMD, &stroke)?
+            photocraft_paint::retouch::coverage_with_renderer(&stroke, MAX_STROKE_PIXELS, history_eraser_renderer(&stroke, p, surf.format()))
+                .ok_or_else(|| bad(CMD, format!("stroke too large (at most {MAX_STROKE_PIXELS} px)")))?
         } else if let Some(ts) = &threshold_stroke {
             photocraft_paint::retouch::history_brush_coverage_within(ts, MAX_STROKE_PIXELS)
                 .ok_or_else(|| bad(CMD, format!("stroke too large (at most {MAX_STROKE_PIXELS} px)")))?
