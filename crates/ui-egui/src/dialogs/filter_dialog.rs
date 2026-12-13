@@ -1530,6 +1530,9 @@ pub(super) fn finish(
     {
         crate::view_cmds::dialogs::apply_image_confirmed(app, doc, &result.fields);
     }
+    if outcome.is_ok() && cmd == super::lens_batch_ui::COMMAND {
+        crate::view_cmds::dialogs::lens_batch_confirmed(app, &result.fields);
+    }
     // A filter that runs as a background job keeps its preview on screen until the job
     // lands (`canvas::committed_filter_preview`) instead of flashing the unfiltered image.
     let running =

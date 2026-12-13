@@ -242,6 +242,9 @@ impl Default for DocumentSnap {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UiState {
     pub tool: Tool,
+    /// Lens Correction batch settings from the last successful menu OK, for this session only.
+    #[serde(skip)]
+    pub lens_batch_kept: craft::ui::patterns::form_dialogs::DialogFields,
     /// Session-only Import Data Set settings and the current opening.
     #[serde(skip)]
     pub import_data_set_dialog: crate::import_data_set_dialog::State,
@@ -607,6 +610,7 @@ impl Default for UiState {
     fn default() -> Self {
         Self {
             tool: Tool::Move,
+            lens_batch_kept: Default::default(),
             import_data_set_dialog: Default::default(),
             group_tools: Vec::new(),
             spring: None,
