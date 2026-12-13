@@ -420,7 +420,7 @@ fn record_selection_preserves_small_calibrated_areas() {
 fn log_delete_and_csv_export() {
     let mut s = session(10, 10, 8);
     assert!(!s.is_enabled("measurementLog.delete"));
-    s.execute("image.analysis.recordMeasurements", json!({"dateTime": "t"})).unwrap();
+    s.execute("image.analysis.recordMeasurements", json!({"source": "selection", "dateTime": "t"})).unwrap();
     s.execute("image.analysis.rulerTool", json!({"start": [0, 0], "end": [3, 4]})).unwrap();
     s.execute("image.analysis.recordMeasurements", json!({"source": "ruler", "dateTime": "t"})).unwrap();
     let r = s.execute("measurementLog.list", json!({})).unwrap();
@@ -772,4 +772,22 @@ fn transparent_pixels_bin_as_white_in_mixed_grayscale_selection() {
     assert!((one["grayMean"].as_f64().unwrap() - 128.0).abs() < 1e-3, "{one}");
     assert!((one["integratedDensity"].as_f64().unwrap() - 2048.0).abs() < 1e-2, "{one}");
     assert_eq!(one["histogram"][128].as_u64(), Some(16));
+}
+
+#[test]
+fn auto_record_measurements_requires_an_active_source() {
+    let mut s = session(160, 120, 8);
+    s.execute("image.analysis.selectDataPoints", json!({"reset": true})).unwrap();
+    // No selection, ruler or count markers: auto mode refuses and leaves the log empty.
+    assert!(s.execute("image.analysis.recordMeasurements", json!({"source": "auto"})).is_err());
+    let list = s.execute("measurementLog.list", json!({})).unwrap();
+    assert_eq!(list["rows"].as_array().map(Vec::len), Some(0));
+
+    // After Select All, auto mode records the 19,200 px² selection row.
+    s.execute("select.all", json!({})).unwrap();
+    s.execute("image.analysis.recordMeasurements", json!({"source": "auto"})).unwrap();
+    let list = s.execute("measurementLog.list", json!({})).unwrap();
+    let rows = list["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["values"]["area"].as_f64(), Some(19200.0));
 }
