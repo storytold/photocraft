@@ -2,6 +2,40 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.44 — 2026-12-13 — инкремент 20: кабинетный листенер — тикет до upgrade, health/metrics, лимиты
+
+- `crates/collab-server` (L5, `xtask/src/layers.rs`; `#![cfg(not(target_arch =
+  "wasm32"))]`): один TCP-listener = одна комната поверх `RelayService`;
+  `wire::ClientMsg/ServerMsg` не менялись. `Server::bind/bind_with`, `Config`
+  (комната), `Limits`, `Metrics`.
+- Тикет кабинета (`CabinetKey::identity_of_target`, формат `peer.expiry.mac`)
+  проверяется **до** upgrade: голый `?peer=`, просроченный и чужой — `403` до
+  `101`, тело — фиксированная фраза (target и тикет не эхо; `Malformed`'s
+  `Display` не используется — он печатает префикс тикета); пир — из тикета.
+- `/healthz` и `/metrics` (Prometheus: live/accepted, refusals по причинам,
+  frames) отвечают до upgrade и без тикета; пробы не занимают слот, поэтому
+  полная комната остаётся наблюдаемой.
+- `Limits`: соединения (слот резервируется на upgrade; сверх — `503`), кадр
+  (`TcpWebSocket::set_frame_limit`, проверка до аллокации; сверх — закрытие и
+  `refused_frame`) и `head_timeout` (только на чтение head; на upgrade
+  снимается, иначе молчащий пир резался бы). `TcpWebSocket` получил
+  `read_handshake`/`accept_head`. Сервер ничего не логирует.
+- Тесты: 8 (2 unit + 6 it) — сходимость двух клиентов через сокет; голый/
+  просроченный/чужой тикет отвергнут до upgrade без эха; пробы без тикета;
+  лимит соединений отказывает `503`, а держатель слота пишет; оверсайз-кадр
+  закрывает соединение; молчащий пир переживает head-timeout.
+- Гейт `agents` (head `3f932cacf0`, `cargo xtask ci`, umask 022,
+  `CARGO_INCREMENTAL=0`, `CARGO_BUILD_JOBS=4`, шрифты и i18n по пину
+  `e56d2624`): lint-шаги (fmt, egui-fork, clippy, layers, panel-commands,
+  test-binaries, script-hosts, scorecard) зелёные; nextest **23381 run: 23380
+  passed, 1 failed, 92 skipped** — единственный red `photocraft-automation::it
+  mcp_wait` (`not enough working memory`; файл побайтно `origin/main` → память
+  хоста), крейт листенера 8/8. `wasm`/`i18n` не запускались — гейт
+  останавливается на первом падении после `test`.
+- Truth `collab/integration` `3f932cacf0`; `fork/collab/integration-main-candidate`
+  FF туда же; `.github` побайтно `fork/main`, пин craft-libs не тронут;
+  #16984/#16985 MERGEABLE.
+
 ## 5.43 — 2026-12-13 — inc19 гейт перезамер: пин i18n `e56d2624` снимает 15 red, остаётся 1 `mcp_wait`
 
 - Truth `collab/integration` `c77e1e8974` (inc19, кабинет); код, контракт
@@ -1175,17 +1209,20 @@
 
 ## Next session
 
-Truth `collab/integration` `c77e1e8974` (2026-12-13); ветка
-`collab/cabinet-side` `c77e1e8974` — сторона кабинета (5.42).
-`.github` побайтно `fork/main`. Гейты: инкремента 17 — 5.40, commit-хоста —
-5.41, кабинета — 5.42, inc19 перезамер с пином i18n — 5.43 (workspace
-23372/23373, 1 `mcp_wait`-память; адаптер 119/119, io collab 11/11).
+Truth `collab/integration` `3f932cacf0` (2026-12-13); ветки `collab/cabinet-side`
+(`c77e1e8974`) и `collab/server-listener` (`3f932cacf0`) — сторона кабинета
+(5.42) и кабинетный листенер (5.44). `.github` побайтно `fork/main`. Гейты:
+инкремента 17 — 5.40, commit-хоста — 5.41, кабинета — 5.42, inc19 с пином
+i18n — 5.43 (23372/23373), листенера — 5.44 (23380/23381, 1 `mcp_wait`-память;
+крейт листенера 8/8, адаптер 119/119 на том же head).
 
-0. Сторона кабинета закрыта кодом: `photocraft_io::collab_cabinet` — `CommitStore`
-   (файл на диске, рестарт отдаёт последний коммит, `Corrupt` на повреждённом
-   сторе), `CabinetKey` (подписанный тикет вместо голого `?peer=`) и `TlsFront`
-   (rustls `ring`, `403` до релея). Развёртывание — сертификат, ключ и каталог
-   стора — остаётся у деплоя кабинета, не у кода.
+0. Сторона кабинета и листенер закрыты кодом: `photocraft_io::collab_cabinet` —
+   `CommitStore` (файл на диске, рестарт отдаёт последний коммит, `Corrupt` на
+   повреждённом сторе), `CabinetKey` (подписанный тикет вместо голого `?peer=`)
+   и `TlsFront` (rustls `ring`, `403` до релея); `photocraft-collab-server` —
+   TCP-листенер одной комнаты с той же проверкой тикета до upgrade, `/healthz`/
+   `/metrics` без тикета и лимитами. Развёртывание — сертификат, ключ, каталог
+   стора и адрес листенера — остаётся у деплоя кабинета, не у кода.
 1. Контракты `craft-crdt` #345 / `craft-libs` #160 в пине → заменить локальный
    codec/seam общим; production-кодек `photocraft_io::collab_codec` (5.34) и
    кодек коммита (5.41) остаются источником для серверной реализации. Замеры §2
