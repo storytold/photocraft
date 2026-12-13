@@ -37,7 +37,7 @@ struct SharedSelections(HashMap<(DocId, LayerId), SharedSelection>);
 const SHARED_SELECTIONS_ID: &str = "photocraft.gradient.shared-selections";
 
 fn shared_selections_id() -> egui::Id {
-    egui::Id::new(SHARED_SELECTIONS_ID)
+    egui::Id::unique(SHARED_SELECTIONS_ID)
 }
 
 /// Drops selection entries for closed documents or removed layers. The remaining state lives only as long as this app's

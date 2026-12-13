@@ -181,7 +181,6 @@ fn moving_a_selected_stop_keeps_the_shared_selection() {
 fn deleting_a_selected_canvas_stop_clears_both_surfaces_and_undo_stays_clear() {
     let mut app = make_fill_app();
     let layer = fill_layer(&app);
-    let document = document(&app);
     let before = past(&app);
 
     let on_line = [20.0 + 160.0 / 3.0, 60.0];
@@ -216,7 +215,6 @@ fn deleting_a_selected_properties_stop_clears_both_surfaces_and_undo_stays_clear
     let mut app = make_fill_app();
     click(&mut app, [20.0 + 160.0 / 3.0, 60.0], Modifiers::NONE);
     let layer = fill_layer(&app);
-    let document = document(&app);
     let mut h = props(app);
     let middle = marker(&h, "Color stop 2 of 3");
     click_at(&mut h, middle.center());
