@@ -146,6 +146,8 @@ pub(crate) struct ChipLibrary<'a> {
     /// The gradients the chips' editors produced this pass, fill then stroke.
     edited: [Option<photocraft_doc::Fill>; 2],
     swatch_inks: [Option<[f32; 4]>; 2],
+    /// The stop whose picker was requested this pass.
+    pub(crate) color_requested: Option<(ShapePaint, usize)>,
 }
 
 impl<'a> ChipLibrary<'a> {
@@ -164,7 +166,18 @@ impl<'a> ChipLibrary<'a> {
         current: [Option<photocraft_doc::Fill>; 2],
     ) -> Self {
         let default_gradient = gradients.default_fill();
-        ChipLibrary { recent, swatches, folders, gradients, gradient_state, current, default_gradient, edited: [None, None], swatch_inks: [None; 2] }
+        ChipLibrary {
+            recent,
+            swatches,
+            folders,
+            gradients,
+            gradient_state,
+            current,
+            default_gradient,
+            edited: [None, None],
+            swatch_inks: [None; 2],
+            color_requested: None,
+        }
     }
 
     /// The gradient chip `which` stands for: the one its editor produced this pass, else its own gradient, else the
@@ -191,7 +204,7 @@ fn slot(which: ShapePaint) -> usize {
 pub(crate) fn decorate_chip<'c>(chip: PaintChip<'c>, which: ShapePaint, library: &'c mut ChipLibrary<'_>, ui: &mut egui::Ui) -> PaintChipOutput {
     let from = library.gradient(which);
     let default_preview = gradient_preview(&library.default_gradient);
-    let ChipLibrary { recent, swatches, folders, gradients, gradient_state, edited, swatch_inks, .. } = library;
+    let ChipLibrary { recent, swatches, folders, gradients, gradient_state, edited, swatch_inks, color_requested, .. } = library;
     let edited = &mut edited[slot(which)];
     let folders: &mut PresetState<SwatchKey> = folders;
     let out = chip
@@ -201,7 +214,11 @@ pub(crate) fn decorate_chip<'c>(chip: PaintChip<'c>, which: ShapePaint, library:
         .gradient_editor(default_preview, move |ui: &mut egui::Ui| {
             // A second run in the same pass starts from what the first produced.
             let base = edited.clone().unwrap_or_else(|| from.clone());
-            let picked = crate::shape_gradient_ui::editor(ui, &base, gradients, Bind::bound(&mut **gradient_state))?;
+            let (picked, request) = crate::shape_gradient_ui::editor(ui, &base, gradients, Bind::bound(&mut **gradient_state));
+            if let Some(index) = request {
+                *color_requested = Some((which, index));
+            }
+            let picked = picked?;
             let preview = gradient_preview(&picked);
             *edited = Some(picked);
             Some(preview)

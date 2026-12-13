@@ -72,6 +72,25 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) -> bo
 /// The cells of the bar for `tool`.
 fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpen) {
     let target = selected_shape(&app.session);
+    // Select: which layers' shapes a press picks, first on the Path Selection bar (#13272). Direct Selection's picking
+    // does not read it, so its bar leaves it out.
+    if tool == Tool::PathSelection {
+        let choices = [craft::ui::contract::Entry::new(false, tl!("Active Layers")), craft::ui::contract::Entry::new(true, tl!("All Layers"))];
+        let picked = Field::new(tl!("Select:"))
+            .show(ui, |ui, _| {
+                craft::ui::pickers::Select::new(tl!("Select:"), Bind::given(app.ui.tool_options.path_select_all_layers), &choices)
+                    .show(ui)
+                    .events
+                    .committed()
+                    .copied()
+            })
+            .inner
+            .flatten();
+        if let Some(all) = picked {
+            app.ui.tool_options.path_select_all_layers = all;
+        }
+        Divider::vertical().show(ui);
+    }
     // Direct Selection shares the Path Selection bar (#13219).
     if matches!(tool, Tool::PathSelection | Tool::DirectSelection) && !crate::direct_select::active_paths(app).is_empty() {
         path_operations_menu(app, ui);
@@ -541,6 +560,7 @@ pub fn shape_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: photocra
     let fw::ShapePanelOutput { events, pick_color, screen_pick, out_of_range, .. } = output;
     let paint_gradients = [library.gradient(fw::ShapePaint::Fill), library.gradient(fw::ShapePaint::Stroke)];
     let inks = library.inks(cmyk_document);
+    let stop_color = library.color_requested;
     super::alignment::option(app, ui, Some(id), false, true);
 
     let mut applied = false;
@@ -589,8 +609,14 @@ pub fn shape_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: photocra
         // Only a successful Properties edit updates new-arrow defaults, and only while the box is checked.
         copy_arrow_to_tool_defaults(app, id);
     }
-    // The chip's Color Picker… opens the app's picker for that paint; it starts from the layer's paint, so the request's colour is not used.
-    if let Some((which, _request)) = pick_color {
+    if let Some((which, index)) = stop_color {
+        let which = match which {
+            fw::ShapePaint::Fill => crate::shape_fill_ui::Paint::Fill,
+            _ => crate::shape_fill_ui::Paint::Stroke,
+        };
+        let _ = crate::shape_fill_ui::open_gradient_stop(app, id, which, index);
+    } else if let Some((which, _request)) = pick_color {
+        // The chip's general picker starts from the layer's paint.
         let which = match which {
             fw::ShapePaint::Fill => crate::shape_fill_ui::Paint::Fill,
             _ => crate::shape_fill_ui::Paint::Stroke,

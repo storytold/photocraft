@@ -645,13 +645,14 @@ fn paths_export_as_illustrator_postscript() {
         let tri = Subpath::polygon(&[(10.0, 10.0), (100.0, 10.0), (50.0, 90.0)]);
         let mut curve = Subpath::polyline(&[(0.0, 0.0), (300.0, 150.0)]);
         curve.knots[0] = Knot::smooth(photocraft_geom::Point::new(0.0, 0.0), photocraft_geom::Point::new(0.0, 0.0), photocraft_geom::Point::new(50.0, 0.0));
-        d.paths.push(NamedPath { name: "Shapes".into(), path: Path::new(vec![tri, curve]), psd_raw: None });
+        d.paths.push(NamedPath { name: "Shapes".into(), path: Path::new(vec![tri, curve]), psd_raw: None, symmetry: None });
         Ok(())
     })
     .unwrap();
     let r = s.execute("file.export.pathsToIllustrator", json!({})).unwrap();
-    let ai = r["ai"].as_str().unwrap();
-    assert!(ai.starts_with("%!PS-Adobe-2.0 EPSF-1.2"));
+    // LF line endings for these checks; the file has CR ones (#13779).
+    let ai = &r["ai"].as_str().unwrap().replace('\r', "\n");
+    assert!(ai.starts_with("%!PS-Adobe-2.0\n"));
     assert!(ai.contains("%%BoundingBox: 0 0 300 150"));
     assert!(ai.contains("1 XR\n10.0000 140.0000 m\n100.0000 140.0000 L\n"), "{ai}");
     assert!(ai.contains("\nn\n*U\n") && ai.contains("\nN\n*U\n"));

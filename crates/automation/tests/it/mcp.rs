@@ -88,7 +88,7 @@ async fn lists_expected_tools() {
         "doc_save",
         "doc_export",
         "doc_inspect",
-        "doc_render_preview",
+        "render_preview",
         "doc_select",
         "doc_close",
         "command_list",
@@ -270,6 +270,9 @@ async fn tool_schemas_pass_strict_validators() {
     for k in ["kind", "x", "y", "pressure"] {
         assert!(event["properties"][k].is_object(), "ui_pointer event field {k}: {event}");
     }
+    // #19482: `wait` and `kind: "wait"` are how an agent holds a timed tool (Zoom press-and-hold).
+    assert!(event["properties"]["wait"].is_object(), "ui_pointer event field wait: {event}");
+    assert!(event["properties"]["kind"].to_string().contains("\"wait\""), "ui_pointer kind lists wait: {event}");
     let step = &schema("command_batch")["properties"]["steps"]["items"];
     assert!(step["properties"]["id"]["description"].as_str().is_some_and(|d| d.contains("layer.new.layer")), "{step}");
     client.cancel().await.unwrap();
@@ -345,17 +348,25 @@ async fn errors_are_tool_errors_not_crashes() {
     let client = connect(PhotocraftMcp::headless()).await;
     let r = call(&client, "command_run", json!({"id": "no.such.command"})).await;
     assert_eq!(r.is_error, Some(true));
+    assert_eq!(r.structured_content.as_ref().unwrap()["code"], "unknown_command");
     assert!(text(&r).contains("unknown command"));
+    let r = call(&client, "command_run", json!({"id": "file.__missing_command__"})).await;
+    assert_eq!(r.is_error, Some(true));
+    assert_eq!(r.structured_content.as_ref().unwrap()["code"], "unknown_command");
     // #3674: the error names the nearest registered id.
     let r = call(&client, "command_run", json!({"id": "engine.commands"})).await;
     assert_eq!(r.is_error, Some(true));
     assert!(text(&r).contains("did you mean `command.list`"), "{}", text(&r));
     let r = call(&client, "doc_inspect", json!({"index": 0})).await;
     assert_eq!(r.is_error, Some(true));
+    assert_eq!(r.structured_content.as_ref().unwrap()["code"], "no_document");
+    let r = call(&client, "doc_select", json!({"index": 0})).await;
+    assert_eq!(r.structured_content.as_ref().unwrap()["code"], "no_document");
     let r = call(&client, "doc_open", json!({"path": "/definitely/missing.png"})).await;
     assert_eq!(r.is_error, Some(true));
     let r = call(&client, "doc_export", json!({})).await;
     assert_eq!(r.is_error, Some(true));
+    assert_eq!(r.structured_content.as_ref().unwrap()["code"], "invalid_parameters");
     // Quality 0 is refused, not clamped to 1 (serde already refuses 500, -1 and "85").
     let r = call(&client, "doc_save", json!({"path": "q.jpg", "quality": 0})).await;
     assert_eq!(r.is_error, Some(true));
@@ -372,6 +383,7 @@ async fn preview_budget_failure_preserves_the_mcp_session() {
     for side in [0, 2049] {
         let reply = call(&client, "doc_render_preview", json!({"max_side": side})).await;
         assert_eq!(reply.is_error, Some(true));
+        assert_eq!(reply.structured_content.as_ref().unwrap()["code"], "budget_exceeded");
         assert!(text(&reply).contains("preview side exceeds"));
     }
     let preview = call(&client, "doc_render_preview", json!({"max_side": 32})).await;
@@ -383,23 +395,38 @@ async fn preview_budget_failure_preserves_the_mcp_session() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn bridge_doc_save_rejects_headless_only_options_instead_of_saving_with_defaults() {
-    // Bridge mode forwards only the path to the running app: quality/format/tiffLayers/index
-    // must be refused up front (no bridge connection needed for that) rather than silently
-    // saving with the app's current settings.
+    // Options the desktop cannot apply must fail before the bridge sends a save.
     let server = PhotocraftMcp::bridge("127.0.0.1:1", &"a".repeat(64)).unwrap();
     let client = connect(server).await;
     for params in [
-        json!({"path": "out.jpg", "quality": 50}),
         json!({"path": "out.png", "format": "png"}),
-        json!({"path": "out.tif", "tiffLayers": true}),
         json!({"path": "out.pcraft", "pcraftFullComposite": true}),
         json!({"path": "out.pcraft", "pcraftFullComposite": false}),
+        json!({"path": "out.dpx", "dpxBits": 10}),
+        json!({"path": "out.pdf", "pdfSpotPlates": false}),
         json!({"path": "out.pcraft", "index": 0}),
     ] {
         let r = call(&client, "doc_save", params.clone()).await;
         assert_eq!(r.is_error, Some(true), "{params}: {:?}", text(&r));
         assert!(text(&r).contains("headless"), "{params}: {}", text(&r));
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bridge_doc_export_forwards_exact_quality_and_tiff_layers() {
+    let (addr, app) = fake_app().await;
+    let client = connect(PhotocraftMcp::bridge(&addr, CONTROL_TOKEN).unwrap()).await;
+    for (tool, path, quality) in [("doc_export", "out.jpg", 38), ("doc_save", "out.webp", 73)] {
+        let r = json_of(&call(&client, tool, json!({"path": path, "quality": quality})).await);
+        assert_eq!(r["saved"], json!({"path": path, "qualityPercent": quality}));
+    }
+    let saved = json_of(&call(&client, "doc_export", json!({"path": "out.tif", "tiffLayers": true})).await);
+    assert_eq!(saved["saved"], json!({"path": "out.tif", "tiffLayers": true}));
+    let refused = call(&client, "doc_export", json!({"path": "out.jpg", "quality": 101})).await;
+    assert_eq!(refused.is_error, Some(true));
+    client.cancel().await.unwrap();
+    let seen = tokio::time::timeout(std::time::Duration::from_secs(5), app).await.unwrap().unwrap();
+    assert_eq!(seen.iter().filter(|request| request["method"] == "app.save").count(), 3);
 }
 
 /// #946: like headless mode, a bridged `doc_save` without `path` reaches the app's `app.save`,
@@ -467,9 +494,11 @@ async fn bridge_doc_save_forwards_dds_options() {
     let client = connect(PhotocraftMcp::bridge(&addr, CONTROL_TOKEN).unwrap()).await;
     let saved = json_of(&call(&client, "doc_save", json!({"path": "out.dds", "ddsCompression": "DXT5", "ddsMipmaps": true})).await);
     assert_eq!(saved, json!({"saved": {"path": "out.dds", "ddsCompression": "bc3", "ddsMipmaps": true}}));
-    let r = call(&client, "doc_save", json!({"path": "out.dds", "ddsCompression": "bc7"})).await;
-    assert_eq!(r.is_error, Some(true), "{}", text(&r));
-    assert!(text(&r).contains("ddsCompression"), "{}", text(&r));
+    for bad in ["bc7", "bc4", "ATI2"] {
+        let r = call(&client, "doc_save", json!({"path": "out.dds", "ddsCompression": bad})).await;
+        assert_eq!(r.is_error, Some(true), "{bad}: {}", text(&r));
+        assert!(text(&r).contains("ddsCompression"), "{bad}: {}", text(&r));
+    }
     client.cancel().await.unwrap();
     app.abort();
 }
@@ -491,9 +520,11 @@ async fn headless_doc_save_writes_dds_options() {
         let bytes = std::fs::read(dir.join(params["path"].as_str().unwrap())).unwrap();
         assert_eq!((&bytes[84..88], u32::from_le_bytes(bytes[28..32].try_into().unwrap())), (&fourcc[..], mips), "{params}");
     }
-    let r = call(&client, "doc_export", json!({"path": "bad.dds", "ddsCompression": "bc7"})).await;
-    assert_eq!(r.is_error, Some(true), "{}", text(&r));
-    assert!(!dir.join("bad.dds").exists());
+    for bad in ["bc7", "bc5", "ati1"] {
+        let r = call(&client, "doc_export", json!({"path": "bad.dds", "ddsCompression": bad})).await;
+        assert_eq!(r.is_error, Some(true), "{bad}: {}", text(&r));
+        assert!(!dir.join("bad.dds").exists(), "{bad}");
+    }
     client.cancel().await.unwrap();
     cleanup(&dir);
 }
@@ -841,6 +872,10 @@ async fn filesystem_policy_rejects_absolute_and_escaping_paths_before_effects() 
     let client = connect(headless_in(&root)).await;
 
     assert_ne!(call(&client, "doc_open", json!({"path": "inside.png"})).await.is_error, Some(true));
+    let missing = call(&client, "doc_open", json!({"path": "missing.png"})).await;
+    assert_eq!(missing.is_error, Some(true));
+    assert_eq!(missing.structured_content.as_ref().unwrap()["code"], "file_not_found");
+    assert!(text(&missing).contains("missing.png"));
     // An absolute path beneath the root is the same file (#2176).
     let inside = call(&client, "doc_open", json!({"path": root.join("inside.png").to_string_lossy()})).await;
     assert_ne!(inside.is_error, Some(true), "{}", text(&inside));
@@ -848,6 +883,7 @@ async fn filesystem_policy_rejects_absolute_and_escaping_paths_before_effects() 
     let response = call(&client, "doc_save", json!({"path": absolute.to_string_lossy()})).await;
     assert_eq!(response.is_error, Some(true));
     assert!(text(&response).contains("automation path rejected"), "{}", text(&response));
+    assert_eq!(response.structured_content.as_ref().unwrap()["code"], "path_not_authorized");
     assert!(!absolute.exists());
 
     for path in ["../outside/traversal.png", "..\\outside\\mixed.png", "C:/outside/prefix.png", ""] {
@@ -1054,7 +1090,7 @@ async fn embedded_smart_objects_can_be_edited_saved_and_unpacked_without_file_au
     // An explicit target works even with a regular pixel layer selected.
     run("layer.new.layer", json!({"name": "Other layer"})).await;
     assert_eq!(run("layer.smartObjects.editContents", json!({"layer": outer})).await["document"], 1);
-    // A smart object cannot be converted again, so nest one inside the contents instead.
+    // Nest one smart object inside the contents.
     run("layer.smartObjects.convertToSmartObject", json!({})).await;
     assert_eq!(run("layer.smartObjects.editContents", json!({})).await["document"], 2);
     run("layer.setProps", json!({"name": "Edited photo", "opacity": 0.5})).await;
@@ -1120,6 +1156,10 @@ async fn fake_app() -> (String, tokio::task::JoinHandle<Vec<Value>>) {
 ///
 /// [`ServerHandshake`]: photocraft_automation::security::ServerHandshake
 async fn fake_app_with_screenshot(screenshot_png: Option<Vec<u8>>) -> (String, tokio::task::JoinHandle<Vec<Value>>) {
+    fake_app_with_responses(screenshot_png, None).await
+}
+
+async fn fake_app_with_responses(screenshot_png: Option<Vec<u8>>, job: Option<Value>) -> (String, tokio::task::JoinHandle<Vec<Value>>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     let h = tokio::spawn(async move {
@@ -1142,6 +1182,8 @@ async fn fake_app_with_screenshot(screenshot_png: Option<Vec<u8>>) -> (String, t
                 "ui.inspect" => {
                     json!({"id": id, "ok": true, "result": {"tool": "brush", "panels": ["layers"]}})
                 }
+                "engine.execute" if job.is_some() => json!({"id": id, "ok": true, "result": {"job": 7, "pending": true}}),
+                "jobs.list" if job.is_some() => json!({"id": id, "ok": true, "result": {"jobs": [job.as_ref()]}}),
                 "engine.execute" => {
                     json!({"id": id, "ok": true, "result": {"ran": req["params"]["command"], "params": req["params"]["params"], "wait": req["params"]["wait"]}})
                 }
@@ -1171,6 +1213,59 @@ async fn fake_app_with_screenshot(screenshot_png: Option<Vec<u8>>) -> (String, t
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn bridge_poll_keeps_cancelled_outputs_and_typed_memory_refusals() {
+    let partial = json!({"files": ["a.png"], "cancelled": true});
+    let cases = [
+        ("file.automate.batch", json!({"id": 7, "state": "cancelled", "result": partial}), json!({"code": "cancelled", "partialResult": partial})),
+        (
+            "filter.blur.gaussianBlur",
+            json!({"id": 7, "state": "failed", "error": "Too big", "errorCode": "budget_exceeded", "required": 800, "hardLimit": 400}),
+            json!({"code": "budget_exceeded", "required": 800, "hardLimit": 400}),
+        ),
+    ];
+    for (command, job, expected) in cases {
+        let (addr, app) = fake_app_with_responses(None, Some(job)).await;
+        let client = connect(PhotocraftMcp::bridge(&addr, CONTROL_TOKEN).unwrap()).await;
+        let reply = call(&client, "command_run", json!({"id": command})).await;
+        assert_eq!(reply.is_error, Some(true));
+        let payload = reply.structured_content.as_ref().unwrap();
+        for (field, value) in expected.as_object().unwrap() {
+            assert_eq!(&payload[field], value, "{reply:?}");
+        }
+        client.cancel().await.unwrap();
+        app.abort();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn action_path_refusals_keep_the_code_and_partial_report_in_both_backends() {
+    use photocraft_automation::{Backend, Headless};
+    use photocraft_engine::actions_cmds::{Action, ActionStep, ActionsExt};
+    use std::sync::{Arc, Mutex};
+
+    let mut headless = Headless::new();
+    let blocked = Action::new("Blocked", vec![ActionStep::new("file.open", json!({"path": "blocked.png"}))]);
+    headless.session.actions_mut().list.push(blocked).unwrap();
+    let client = connect(PhotocraftMcp::with_backend(Backend::Headless(Arc::new(Mutex::new(headless))))).await;
+    let args = json!({"id": "actions.play", "params": {"action": "Blocked"}});
+    let actual = call(&client, "command_run", args.clone()).await;
+    assert_eq!(actual.is_error, Some(true));
+    let actual = actual.structured_content.unwrap();
+    assert_eq!(actual["code"], "path_not_authorized");
+    assert_eq!(actual["partialResult"]["ran"], 0);
+    assert_eq!(actual["partialResult"]["failed"]["id"], "file.open");
+    client.cancel().await.unwrap();
+
+    let (addr, app) = fake_app_with_responses(None, Some(json!({"id": 7, "state": "done", "result": actual["partialResult"]}))).await;
+    let client = connect(PhotocraftMcp::bridge(&addr, CONTROL_TOKEN).unwrap()).await;
+    let bridged = call(&client, "command_run", args).await;
+    assert_eq!(bridged.is_error, Some(true));
+    assert_eq!(bridged.structured_content.unwrap(), actual);
+    client.cancel().await.unwrap();
+    app.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn bridge_forwards_to_control_protocol() {
     let (addr, app) = fake_app().await;
     let client = connect(PhotocraftMcp::bridge(&addr, CONTROL_TOKEN).unwrap()).await;
@@ -1191,8 +1286,14 @@ async fn bridge_forwards_to_control_protocol() {
     let e = call(&client, "control_call", json!({"method": "bogus.method"})).await;
     assert_eq!(e.is_error, Some(true));
     assert!(text(&e).contains("unknown tool"));
-    let r = call(&client, "doc_select", json!({"index": 0})).await;
-    assert_eq!(r.is_error, Some(true));
+    let selected = json_of(&call(&client, "doc_select", json!({"index": 2})).await);
+    assert_eq!(selected["ran"], "document.activate");
+    assert_eq!(selected["params"], json!({"document": 2}));
+    for (args, index) in [(json!({"index": 1}), json!(1)), (json!({}), Value::Null)] {
+        let closed = json_of(&call(&client, "doc_close", args).await);
+        assert_eq!(closed["ran"], "file.close");
+        assert_eq!(closed["params"], json!({"document": index, "save": "discard"}));
+    }
 
     client.cancel().await.unwrap();
     app.abort();
@@ -1341,6 +1442,7 @@ async fn bridge_hides_and_refuses_headless_file_tools() {
             let result = call(&client, name, params).await;
             assert_eq!(result.is_error, Some(true), "{name}: {}", text(&result));
             assert!(text(&result).contains("headless"), "{name}: {}", text(&result));
+            assert_eq!(result.structured_content.as_ref().unwrap()["code"], "command_disabled", "{name}");
         }
     }
     client.cancel().await.unwrap();
@@ -1356,9 +1458,12 @@ async fn headless_previews_preserve_document_indices() {
     json_of(&call(&client, "doc_new", json!({"width": 12, "height": 6, "background": "white"})).await);
     json_of(&call(&client, "doc_new", json!({"width": 6, "height": 12, "background": "black"})).await);
     for (args, dimensions, pixel) in [(json!({"index": 0, "max_side": 6}), (6, 3), [255, 255, 255, 255]), (json!({"max_side": 6}), (3, 6), [0, 0, 0, 255])] {
-        let reply = call(&client, "doc_render_preview", args).await;
+        let reply = call(&client, "render_preview", args.clone()).await;
         assert_ne!(reply.is_error, Some(true), "{}", text(&reply));
         let image = reply.content.iter().find_map(|content| content.as_image()).expect("preview");
+        let alias = call(&client, "doc_render_preview", args).await;
+        assert_eq!(alias.is_error, reply.is_error);
+        assert_eq!(alias.content.iter().find_map(|item| item.as_image()).expect("legacy preview").data, image.data);
         let png = base64::engine::general_purpose::STANDARD.decode(&image.data).unwrap();
         let image = photocraft_codecs::decode(&png).unwrap();
         assert_eq!(image.dimensions(), dimensions);
@@ -1366,7 +1471,7 @@ async fn headless_previews_preserve_document_indices() {
     }
     assert_eq!(json_of(&call(&client, "session_list", json!({})).await)["active"], 1);
     let tools = client.list_all_tools().await.unwrap();
-    let schema = &tools.iter().find(|tool| tool.name == "doc_render_preview").unwrap().input_schema;
+    let schema = &tools.iter().find(|tool| tool.name == "render_preview").unwrap().input_schema;
     assert!(schema["properties"].get("index").is_some(), "{schema:?}");
     client.cancel().await.unwrap();
 }
@@ -1600,8 +1705,7 @@ async fn convention_tools_have_titles_hints_and_strict_schemas() {
     let client = connect(PhotocraftMcp::headless()).await;
     let tools = client.list_all_tools().await.unwrap();
     assert!(tools.iter().any(|t| t.name == "render_preview"));
-    // The existing documented spelling remains listed.
-    assert!(tools.iter().any(|t| t.name == "doc_render_preview"));
+    assert!(tools.iter().all(|t| t.name != "doc_render_preview"));
     for tool in tools {
         let value = serde_json::to_value(&tool).unwrap();
         assert!(value["title"].as_str().is_some_and(|s| !s.is_empty()), "{value}");
@@ -1627,7 +1731,6 @@ async fn convention_tool_hints_match_what_each_tool_does() {
         ("doc_inspect", READ),
         ("session_list", READ),
         ("render_preview", READ),
-        ("doc_render_preview", READ),
         ("jobs_list", READ),
         ("doc_new", ADDS),
         ("doc_open", ADDS),
@@ -1687,6 +1790,26 @@ async fn convention_unknown_arguments_name_the_key_without_side_effects() {
     }
     assert_eq!(json_of(&call(&client, "session_list", json!({})).await)["documents"], json!([]));
     client.cancel().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unknown_tool_does_not_resolve_the_live_backend() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static CONSULTED: AtomicBool = AtomicBool::new(false);
+    let dir = tmp("unknown-tool-live");
+    let mut config = photocraft_automation::live::LiveConfig::new(dir.clone());
+    config.default_folder = None;
+    config.allowed = |_| {
+        CONSULTED.store(true, Ordering::Relaxed);
+        false
+    };
+    let client = connect(PhotocraftMcp::live(config)).await;
+    let result = client.call_tool(CallToolRequestParams::new("not_a_photocraft_tool")).await;
+    assert!(result.is_err(), "an unknown tool must return a protocol error");
+    assert!(!CONSULTED.load(Ordering::Relaxed));
+    client.cancel().await.unwrap();
+    cleanup(&dir);
 }
 
 #[tokio::test(flavor = "multi_thread")]
