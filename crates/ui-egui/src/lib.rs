@@ -890,6 +890,8 @@ mod paths_scroll_tests;
 #[cfg(test)]
 mod pattern_stamp_bar_controls_tests;
 #[cfg(test)]
+mod pattern_stamp_picker_tests;
+#[cfg(test)]
 mod pencil_behind_clear_refused_tests;
 #[cfg(test)]
 mod pencil_pressure_toggles_tests;
@@ -1243,6 +1245,9 @@ mod type_options_style_wheel_tests;
 
 #[cfg(test)]
 mod gradient_behind_mode_bar_tests;
+
+#[cfg(test)]
+mod gradient_behind_greyed_per_layer_tests;
 
 #[cfg(test)]
 mod options_bar_percent_arrow_repeat_tests;
