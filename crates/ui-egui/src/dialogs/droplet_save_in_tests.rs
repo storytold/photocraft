@@ -87,6 +87,6 @@ fn the_path_row_has_a_browse_button() {
         .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
     PhotocraftApp::setup_context(&h.ctx, Default::default());
     h.run_steps(4);
-    // The Output folder row has one; the Path row adds another.
-    assert!(h.query_all_by_role_and_label(Role::Button, "Browse…").count() >= 2, "the Path row offers a Browse button");
+    // The Path row has the only one: the Output folder row has Choose… (#15872).
+    assert_eq!(h.query_all_by_role_and_label(Role::Button, "Browse…").count(), 1, "the Path row offers a Browse button");
 }
