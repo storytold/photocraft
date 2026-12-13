@@ -1,5 +1,5 @@
 use super::*;
-use photocraft_doc::{Adjustment, BlendRange, Color, Fill, LayerMask};
+use photocraft_doc::{Adjustment, BlendRange, Color, Fill, LayerMask, Path, Subpath, VectorMask};
 
 const CANVAS: Size = Size { width: 70, height: 50 };
 
@@ -538,6 +538,18 @@ fn lossy_documents() -> Vec<(&'static str, Document)> {
             let mut l = block("Masked", fmt, 0, 0, 20, 20, 9);
             l.mask = Some(LayerMask::reveal_all());
             with(&move |d| d.layers.push(l.clone()))
+        }),
+        // A turned-off mask is kept by the document (Shift-click turns it back on); OpenRaster
+        // has nowhere to keep it.
+        ("disabled mask", {
+            let mut l = block("Masked", fmt, 0, 0, 20, 20, 9);
+            l.mask = Some(LayerMask { enabled: false, ..LayerMask::hide_all() });
+            with(&move |d| d.layers.push(l.clone()))
+        }),
+        ("disabled group mask", with(&|d| d.layers[3].mask = Some(LayerMask { enabled: false, ..LayerMask::hide_all() }))),
+        ("disabled vector mask", {
+            let square = Path::new(vec![Subpath::polygon(&[(2.0, 2.0), (12.0, 2.0), (12.0, 12.0), (2.0, 12.0)])]);
+            with(&move |d| d.layers[1].vector_mask = Some(VectorMask { enabled: false, ..VectorMask::new(square.clone()) }))
         }),
         ("clipped", with(&|d| d.layers[1].clipped = true)),
         ("channel blending", with(&|d| d.layers[0].excluded_channels = 1)),
