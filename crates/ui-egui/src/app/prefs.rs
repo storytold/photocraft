@@ -103,7 +103,7 @@ impl PhotocraftApp {
         if let Some(interface) = interface {
             crate::i18n::set_context_language(ctx, &interface.language);
             theme::set_ui_font_size(ctx, interface.ui_font_size);
-            let zoom = crate::prefs_ui::interface_zoom(interface.ui_scale, ctx);
+            let zoom = crate::prefs_ui::interface_zoom(interface, ctx);
             // Before the first pass, the viewport needs the saved zoom immediately.
             ctx.options_mut(|options| options.zoom_factor = zoom);
         }
