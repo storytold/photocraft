@@ -39,12 +39,14 @@ fn replace_open(h: &mut Harness<'static, Box<PhotocraftApp>>) {
 
 #[test]
 fn a_menu_command_refuses_a_key_without_ctrl_or_an_f_key_and_keeps_its_key() {
+    let mut h = harness();
     for (key, mods, text) in [(Key::A, Modifiers::NONE, "A"), (Key::A, Modifiers::SHIFT, "Shift+A"), (Key::A, Modifiers::ALT, "Alt+A")] {
-        let mut h = harness();
         crate::prefs_ui::open_shortcuts(h.state_mut(), 0);
         h.run_steps(2);
+        assert!(h.query_all_by_label_contains(RULE).next().is_none(), "{text}: no warning before the key");
         let before = open_keys(h.state());
         replace_open(&mut h);
+        assert!(crate::prefs_ui::recording(h.state()), "{text}: the replacement is recording");
         tap(&mut h, key, mods);
         let shown: Vec<String> = h.query_all_by_label_contains(RULE).filter_map(|node| node.accesskit_node().label()).collect();
         assert!(!shown.is_empty(), "{text}: the dialog shows the rule's message");
@@ -53,6 +55,12 @@ fn a_menu_command_refuses_a_key_without_ctrl_or_an_f_key_and_keeps_its_key() {
         assert_eq!(open_keys(h.state()), before, "{text}: Open keeps its key");
         let session = h.state().prefs_rt.shortcuts.as_ref().expect("the dialog is open");
         assert!(session.keymap.overrides().is_empty(), "{text}: nothing is modified");
+
+        assert!(super::shortcuts::cancel(h.state_mut()), "{text}: close the dialog before the next case");
+        h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+        h.run_steps(2);
+        assert!(!crate::prefs_ui::shortcuts_open(h.state()), "{text}: the dialog is gone");
+        assert!(h.state().session.prefs().shortcuts.is_empty(), "{text}: nothing is saved");
     }
 }
 
