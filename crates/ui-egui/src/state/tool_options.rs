@@ -371,11 +371,21 @@ pub struct ToolOptions {
     pub quick_selection_mode: QuickSelectionMode,
     /// Pen: a work path or a shape layer.
     pub vector_mode: VectorMode,
-    /// Pen, Freeform Pen and Curvature Pen › Path Operations (#1397): how a new path combines with
-    /// the path or shape it is drawn into: "newLayer" (Shape mode: a new shape layer; Path mode
-    /// draws it as "combine"), "combine", "subtract", "intersect" or "exclude".
+    /// Pen, Freeform Pen and Curvature Pen › Path Operations (#1397, #12905), the Shape-mode half
+    /// of the setting: how a new path combines with the shape it is drawn into: "newLayer" (a new
+    /// shape layer), "combine", "subtract", "intersect" or "exclude". Path mode has its own value,
+    /// [`Self::pen_path_mode_op`], which Path Selection and Direct Selection share.
     #[serde(default = "default_pen_path_op")]
     pub pen_path_op: String,
+    /// The Path-mode half of the Pen family's Path Operations (#12905): the operation a subpath is
+    /// added to a document path or vector mask with, one value shared by the Pen, the Freeform Pen,
+    /// the Curvature Pen, Path Selection and Direct Selection. `None` means Path mode has no value of
+    /// its own yet and falls back to `pen_path_op` - the only value a settings file from an older
+    /// build wrote; with that at its "newLayer" default, Path mode reads Exclude Overlapping Shapes,
+    /// where the older build combined. Any pick that would move that fallback (a Path-mode pick,
+    /// or a Shape-mode one) first pins the resolved value here.
+    #[serde(default)]
+    pub pen_path_mode_op: Option<String>,
     /// Shape tools › Path operations (#13235): how a drag combines with the active shape layer
     /// (Shape mode) or work path (Path mode). Same values as `pen_path_op`; in Path mode "newLayer"
     /// means Exclude Overlapping Shapes.
@@ -384,10 +394,17 @@ pub struct ToolOptions {
     /// Shape tools: a shape layer or the work path, as Photoshop's tool mode (#9453). Shape by
     /// default, where the Pen's own mode defaults to Path.
     pub shape_mode: VectorMode,
-    /// Shape tools: fill with the foreground colour, stroke width (0 = none), rectangle corner
-    /// radius, polygon sides, line weight.
+    /// Shape tools: fill on/off and colour, stroke width (0 = none) and colour, rectangle corner
+    /// radius, polygon sides, line weight. The colours are the tool's own, independent of the
+    /// foreground and background colours, as in Photoshop (#6695).
     pub shape_fill: bool,
+    pub shape_fill_color: [f32; 4],
     pub stroke_width: f32,
+    pub shape_stroke_color: [f32; 4],
+    /// The inks the tool's Fill / Stroke colour was picked as in a CMYK document's Color Picker,
+    /// so a CMYK document's next shape keeps them exactly; `None` when picked as RGB.
+    pub shape_fill_cmyk: Option<[f32; 4]>,
+    pub shape_stroke_cmyk: Option<[f32; 4]>,
     #[serde(default)]
     pub shape_stroke: crate::shape_stroke_ui::StrokeOptions,
     /// Shape tools: the gradient the next shape's fill / stroke takes (the swatches' Gradient
@@ -886,10 +903,15 @@ impl Default for ToolOptions {
             quick_selection_mode: QuickSelectionMode::New,
             vector_mode: VectorMode::Path,
             pen_path_op: default_pen_path_op(),
+            pen_path_mode_op: None,
             shape_path_op: default_shape_path_op(),
             shape_mode: VectorMode::Shape,
             shape_fill: true,
+            shape_fill_color: [0.0, 0.0, 0.0, 1.0],
             stroke_width: 0.0,
+            shape_stroke_color: [1.0, 1.0, 1.0, 1.0],
+            shape_fill_cmyk: None,
+            shape_stroke_cmyk: None,
             shape_stroke: Default::default(),
             shape_fill_gradient: None,
             shape_stroke_gradient: None,
