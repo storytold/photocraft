@@ -927,7 +927,9 @@ fn gradient_drop_target(doc: &photocraft_doc::Document, x: i32, y: i32) -> Optio
             return Some(layer.id);
         }
         let hit = match &layer.content {
-            LayerContent::Group(_) | LayerContent::Adjustment(_) => false,
+            LayerContent::Group(_) => false,
+            // A covered adjustment stops the search and keeps the old active-layer insertion.
+            LayerContent::Adjustment(_) => true,
             LayerContent::Text(text) => text.cache.as_ref().is_some_and(|surface| photocraft_compose::bounds::content_bounds(surface).contains(x, y)),
             LayerContent::Fill(fill @ Fill::Gradient { .. }) => {
                 let frame = photocraft_compose::fill_frame(layer, canvas);

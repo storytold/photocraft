@@ -151,6 +151,49 @@ fn drops_edit_shape_and_gradient_fill_in_place() {
 }
 
 #[test]
+fn a_drop_over_an_adjustment_keeps_active_layer_insertion() {
+    use photocraft_doc::{Adjustment, Layer, LayerMask};
+    use photocraft_geom::Rect;
+
+    let mut s = session();
+    let background = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let anchor = s.active().unwrap().active_layer.unwrap();
+    let shape = s.execute("shape.create", json!({"kind": "rect", "rect": [20, 20, 50, 45], "fill": "#ff0000"})).unwrap();
+    let shape = LayerId(shape["layer"].as_u64().unwrap());
+    let adjustment = s
+        .edit("adjustment over a shape", |doc, active| {
+            let mut layer = Layer::new("Invert", LayerContent::Adjustment(Adjustment::Invert));
+            let mut mask = LayerMask::hide_all();
+            mask.surface.fill_rect(Rect::new(20, 20, 45, 65), &[1.0]);
+            layer.mask = Some(mask);
+            let id = layer.id;
+            doc.layers.push(layer);
+            *active = Some(anchor);
+            Ok(id)
+        })
+        .unwrap();
+    let before = s.active().unwrap().doc.clone();
+
+    assert_eq!(apply_at(&mut s, 60, 40), shape, "the uncovered part of the shape is edited in place");
+    history(&s, "Set Shape Layer Fill");
+    s.execute("edit.undo", json!({})).unwrap();
+
+    let fill = apply_at(&mut s, 30, 40);
+    history(&s, "New Gradient Fill Layer");
+    let after = s.active().unwrap();
+    assert_eq!(after.active_layer, Some(fill));
+    assert_eq!(after.doc.layers.iter().map(|layer| layer.id).collect::<Vec<_>>(), [background, anchor, fill, shape, adjustment]);
+    assert_eq!(after.doc.layer(shape).unwrap().content, before.layer(shape).unwrap().content);
+    assert_eq!(after.doc.layer(adjustment), before.layer(adjustment));
+    let inserted = after.doc.layer(fill).unwrap();
+    assert!(!inserted.clipped && matches!(inserted.content, LayerContent::Fill(Fill::Gradient { .. })));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &before));
+    assert_eq!(s.active().unwrap().active_layer, Some(anchor));
+}
+
+#[test]
 fn drops_convert_solid_and_pattern_fills_in_place() {
     use photocraft_doc::{Color, Layer, Pattern};
     use photocraft_geom::Rect;
