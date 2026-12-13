@@ -15,7 +15,7 @@ use craft::ui::canvas::{RasterDisplay, canvas_space};
 use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::primitives::PaintSlot;
 use craft::ui::runtime::env::{Env, Word, WordRows, WordsOverride, with_env};
-use photocraft_doc::{DocId, Document, LayerContent, LayerId};
+use photocraft_doc::{DocId, LayerContent, LayerId};
 use photocraft_geom::warp::{Warp, WarpStyle};
 
 use super::{ClipSource, OpenPreview, begin, cancel, commit, warp};
@@ -164,7 +164,7 @@ fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
                         .menu_rows(&rows)
                         .show_at(ui, rect)
                 };
-                let shown = match box_menu_words(t, &pv.doc) {
+                let shown = match box_menu_words(t, pv) {
                     Some(words) => with_env(ui, |set| set.words = Some(WordsOverride::Overlay(words)), show),
                     None => show(ui),
                 };
@@ -197,12 +197,16 @@ fn far_plain_press(ui: &egui::Ui, t: &FreeTransform, held: Option<BoxPart>) -> O
 }
 
 /// The menu names the resolved session target, independently of the current tool or active layer.
-fn box_menu_words(t: &FreeTransform, doc: &Document) -> Option<WordRows> {
+fn box_menu_words(t: &FreeTransform, pv: &OpenPreview) -> Option<WordRows> {
+    // An anchor-only box keeps the inherited label rather than naming the entire path.
+    if pv.path_points.is_some() {
+        return None;
+    }
     let shape = t.layers.is_empty()
         && !t.selection
         && t.target.is_none()
         && t.content_aware.is_none()
-        && doc.layer(LayerId(t.layer)).is_some_and(|layer| matches!(layer.content, LayerContent::Shape(_)));
+        && pv.doc.layer(LayerId(t.layer)).is_some_and(|layer| matches!(layer.content, LayerContent::Shape(_)));
     (t.path.is_some() || shape).then(|| WordRows::new().row(Word::keyed("transformMenu.freeTransform", "Free Transform"), tl!("Free Transform Path")))
 }
 
