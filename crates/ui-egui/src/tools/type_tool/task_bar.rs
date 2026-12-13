@@ -172,7 +172,12 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>) 
         fam = picked;
         app.ui.tool_options.type_font = fam.clone();
         let st = styles(&fam);
-        if !st.contains(&style) {
+        // A style row picked in an expanded family names its style; a family row keeps the current style if it has it.
+        if let Some(picked_style) = pick.picked_style.filter(|s| st.contains(s)) {
+            style = picked_style;
+            app.ui.tool_options.type_style = style.clone();
+            apply(app, json!({"font": fam, "fontStyle": style}), None);
+        } else if !st.contains(&style) {
             style = st.first().cloned().unwrap_or_else(|| "Regular".into());
             app.ui.tool_options.type_style = style.clone();
             apply(app, json!({"font": fam, "fontStyle": style}), None);

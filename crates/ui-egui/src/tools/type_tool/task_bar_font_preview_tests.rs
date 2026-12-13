@@ -89,3 +89,30 @@ fn a_family_clicked_in_the_task_bar_list_applies_to_the_text() {
     assert_eq!(layer_font(&h), other, "the picked family is the layer's");
     assert!(h.state().ui.text_edit.is_some(), "the text edit stays open");
 }
+
+#[test]
+fn a_style_row_clicked_in_an_expanded_family_applies_its_style() {
+    let mut h = editing();
+    let before = layer_font(&h);
+    // A family other than the layer's with a style besides its first, which a family-only pick would never choose.
+    let (family, style) = super::super::fonts::families()
+        .iter()
+        .filter(|f| **f != before)
+        .find_map(|f| super::super::fonts::styles(f).get(1).map(|s| (f.clone(), s.clone())))
+        .expect("a family with two styles");
+
+    bar_font(&h).click();
+    h.run_steps(2);
+    bar_font(&h).type_text(&family);
+    h.run_steps(2);
+    h.get_by_label(&format!("Expand {family}")).click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::TreeItem, &style).click();
+    h.run_steps(3);
+
+    let app = h.state();
+    let layer = app.ui.text_edit.as_ref().expect("a text edit is live").layer;
+    let doc = &app.session.active().expect("a document").doc;
+    let run = super::super::text_layer(doc, super::super::LayerId(layer)).expect("a text layer").char_runs()[0].style.clone();
+    assert_eq!((run.font_family, run.font_style), (family, style), "the style row's family and style are the layer's");
+}
