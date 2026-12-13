@@ -3,7 +3,7 @@
 
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_geom::Rect;
-use photocraft_raster::{from_rgba_into, to_rgba};
+use photocraft_raster::{Interrupt, from_rgba_into, to_rgba};
 
 use crate::Ctx;
 use crate::image::Image;
@@ -294,6 +294,97 @@ pub(crate) fn gauss_blur_n(buf: &mut [f32], w: usize, h: usize, n: usize, sigma:
     }
 }
 
+/// Samples one task of the parallel row passes blurs (64 KiB).
+#[cfg(not(target_arch = "wasm32"))]
+const PAR_ROW_SAMPLES: usize = 16 * 1024;
+
+/// Samples one block of the parallel column passes gathers (128 KiB).
+#[cfg(not(target_arch = "wasm32"))]
+const PAR_BLOCK_SAMPLES: usize = 32 * 1024;
+
+/// [`gauss_blur_n`] for one large buffer: the row passes split by rows and the column passes by
+/// column blocks, run in parallel. Every line goes through the same running sums as in the serial
+/// version, so the result is bit-identical. `false` when `ctl` cancelled it part way; the buffer
+/// is then partly blurred.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn gauss_blur_n_par(buf: &mut [f32], w: usize, h: usize, n: usize, sigma: f32, ctl: &Interrupt) -> bool {
+    use rayon::prelude::*;
+    let band = w * n;
+    if sigma < 0.3 || band == 0 || h == 0 || buf.len() < band.saturating_mul(h) {
+        gauss_blur_n(buf, w, h, n, sigma);
+        return !ctl.cancelled();
+    }
+    let radii = gauss_box_radii(sigma);
+    // Rows: every full row of `buf`, as `box_rows_n` does; each row takes all three passes.
+    let full = buf.len() - buf.len() % band;
+    let rows = (PAR_ROW_SAMPLES / band).max(1);
+    buf[..full].par_chunks_mut(rows * band).for_each(|chunk| {
+        if ctl.cancelled() {
+            return;
+        }
+        let mut scratch = Vec::with_capacity(band);
+        for row in chunk.chunks_exact_mut(band) {
+            for &r in radii.iter().filter(|&&r| r > 0) {
+                box_line_n(row, w, n, r, &mut scratch);
+            }
+        }
+    });
+    if ctl.cancelled() {
+        return false;
+    }
+    // Columns: a block gathers its columns into one contiguous line per column and channel
+    // (`box_cols_n`'s runs), blurs them as one-channel lines and hands back its rows, which are
+    // then copied into place. The blocks together hold one copy of the buffer.
+    let cols = (PAR_BLOCK_SAMPLES / (h * n)).clamp(1, w);
+    let src: &[f32] = buf;
+    let starts: Vec<usize> = (0..w).step_by(cols).collect();
+    let blocks: Vec<Vec<f32>> = starts
+        .par_iter()
+        .map(|&x0| {
+            if ctl.cancelled() {
+                return Vec::new();
+            }
+            let runs = cols.min(w - x0) * n;
+            let mut lines = vec![0.0f32; runs * h];
+            for y in 0..h {
+                for (k, &v) in src[y * band + x0 * n..][..runs].iter().enumerate() {
+                    lines[k * h + y] = v;
+                }
+            }
+            let mut scratch = Vec::with_capacity(h);
+            for line in lines.chunks_exact_mut(h) {
+                for &r in radii.iter().filter(|&&r| r > 0) {
+                    box_line_n(line, h, 1, r, &mut scratch);
+                }
+            }
+            let mut block = vec![0.0f32; runs * h];
+            for (k, line) in lines.chunks_exact(h).enumerate() {
+                for (y, &v) in line.iter().enumerate() {
+                    block[y * runs + k] = v;
+                }
+            }
+            block
+        })
+        .collect();
+    if ctl.cancelled() {
+        return false;
+    }
+    buf[..band * h].par_chunks_mut(band).enumerate().for_each(|(y, row)| {
+        for (&x0, block) in starts.iter().zip(&blocks) {
+            let runs = block.len() / h;
+            row[x0 * n..][..runs].copy_from_slice(&block[y * runs..][..runs]);
+        }
+    });
+    !ctl.cancelled()
+}
+
+/// [`gauss_blur_n`] for one large buffer (single-threaded on WebAssembly).
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn gauss_blur_n_par(buf: &mut [f32], w: usize, h: usize, n: usize, sigma: f32, ctl: &Interrupt) -> bool {
+    gauss_blur_n(buf, w, h, n, sigma);
+    !ctl.cancelled()
+}
+
 /// Jittered feature point of grid cell `(cx, cy)` (cells of `cell` px anchored at `origin`).
 #[inline]
 pub(crate) fn cell_point(cx: i32, cy: i32, cell: f32, seed: u32, origin: (f32, f32)) -> (f32, f32) {
@@ -346,7 +437,7 @@ pub(crate) fn add_sample_premul(src: &Image, x: f32, y: f32, clip: Rect, alpha: 
 
 #[cfg(test)]
 mod tests {
-    use super::{box_cols_n, box_cols_strided, box_line_n, box_rows_n};
+    use super::{box_cols_n, box_cols_strided, box_line_n, box_rows_n, gauss_blur_n, gauss_blur_n_par};
 
     /// The pre-split row pass, kept verbatim as the reference: one clamped accumulator per
     /// channel, stepped with `clamp(x + r + 1) - clamp(x - r)`.
@@ -444,6 +535,21 @@ mod tests {
                 let bits = |v: &Vec<f32>| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
                 assert_eq!(bits(&a), bits(&b), "{w}x{h}x{n} r{r} diverged");
             }
+        }
+    }
+
+    /// The parallel Gaussian must produce the serial one's bytes, including the rows past `h`
+    /// that only the row passes touch.
+    #[test]
+    fn parallel_gauss_matches_the_serial_one() {
+        for (w, h, n, sigma, extra) in [(301, 257, 4, 9.0, 0), (67, 1500, 1, 30.0, 0), (5, 3, 2, 40.0, 5), (1, 1, 4, 2.0, 0), (130, 90, 5, 0.5, 3)] {
+            let mut a = ramp(w, h + extra, n);
+            a.extend_from_slice(&[0.25; 3]);
+            let mut b = a.clone();
+            gauss_blur_n(&mut a, w, h, n, sigma);
+            assert!(gauss_blur_n_par(&mut b, w, h, n, sigma, &photocraft_raster::Interrupt::NONE));
+            let bits = |v: &Vec<f32>| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+            assert_eq!(bits(&a), bits(&b), "{w}x{h}x{n} sigma {sigma} diverged");
         }
     }
 
