@@ -343,3 +343,14 @@ fn escape_after_a_delete_and_an_add_that_restore_the_positions_touches_nothing()
     crate::canvas::testing::key(&mut app, egui::Key::Escape, Modifiers::NONE);
     assert_eq!(samplers(&app), before, "another command changed the list, so Escape replays nothing");
 }
+
+/// #19025: a Shift+click that adds a sampler while Color Samplers are hidden shows them again, as the Color Sampler
+/// tool does.
+#[test]
+fn shift_click_while_samplers_are_hidden_shows_them_again() {
+    let mut app = app();
+    app.ui.analysis.hide_color_samplers = true;
+    click(&mut app, 650.3, 400.3, SHIFT);
+    assert_eq!(samplers(&app).len(), 1, "the Shift+click added a sampler");
+    assert!(!app.ui.analysis.hide_color_samplers, "a successful add shows Color Samplers again");
+}
