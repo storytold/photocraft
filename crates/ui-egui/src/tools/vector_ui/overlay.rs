@@ -4,7 +4,7 @@ use craft::ui::contract::{Bind, Show as _};
 use photocraft_doc::vector::Path;
 use photocraft_doc::{DocId, Document, LayerContent};
 
-use super::path_ops::{MovedPath, active_type_path, edit_path, path_selection_preview, targeted_vector_mask, work_path_shown_in};
+use super::path_ops::{MovedPath, active_type_path, edit_path, path_selection_preview_with, targeted_vector_mask, work_path_shown_in};
 use crate::PhotocraftApp;
 use crate::direct_select::PathRef;
 use crate::state::Tool;
@@ -61,7 +61,7 @@ fn editing_tool(app: &PhotocraftApp, mods: Mods) -> Option<BezierTool> {
 /// selected saved path, the active shape layer's path, a targeted vector mask, a type path, the
 /// Path Selection drag's moved copy and the open Pen draft. The Paths-panel selection and the
 /// targets belong to the active document.
-fn shown_paths(app: &PhotocraftApp, doc: &Document) -> Vec<(PathRef, EditPath)> {
+fn shown_paths(app: &PhotocraftApp, doc: &Document, presentation: Option<(&craft::behavior::CanvasView, Mods)>) -> Vec<(PathRef, EditPath)> {
     let active = app.session.active().is_some_and(|st| st.doc.id == doc.id);
     let tool = app.ui.tool;
     let anchors = shows_anchors(tool);
@@ -69,7 +69,7 @@ fn shown_paths(app: &PhotocraftApp, doc: &Document) -> Vec<(PathRef, EditPath)> 
     let mut add = |r: PathRef, p: &Path| out.push((r, edit_path(p, r.key())));
     if paths_shown(app) {
         // A Path Selection drag shows its path where the release will put it.
-        let moving = path_selection_preview(app, doc);
+        let moving = path_selection_preview_with(app, doc, presentation);
         let moved = |which: MovedPath| moving.as_ref().filter(|(m, _)| *m == which).map(|(_, p)| p);
         // The Work Path is drawn only while it is the path selected in the Paths panel or a path
         // tool is active, as in Photoshop: a Work Path left unselected (one a PSD arrived with,
@@ -120,7 +120,7 @@ fn shown_paths(app: &PhotocraftApp, doc: &Document) -> Vec<(PathRef, EditPath)> 
 
 /// What [`show_paths`] shows for the canvas of `doc` with `mods` held: the overlay tool and each
 /// path with its `PathRef` and whether its anchors show. The one builder of the overlay's paths.
-fn plan(app: &PhotocraftApp, doc: DocId, mods: Mods) -> (BezierTool, Vec<(PathRef, EditPath, AnchorsShown)>) {
+fn plan(app: &PhotocraftApp, doc: DocId, mods: Mods, view: Option<&craft::behavior::CanvasView>) -> (BezierTool, Vec<(PathRef, EditPath, AnchorsShown)>) {
     let Some(state) = app.session.documents().iter().find(|s| s.doc.id == doc) else { return (BezierTool::Anchors, Vec::new()) };
     let active = app.session.active().is_some_and(|st| st.doc.id == doc);
     if active
@@ -131,7 +131,7 @@ fn plan(app: &PhotocraftApp, doc: DocId, mods: Mods) -> (BezierTool, Vec<(PathRe
         return (bezier, refs.into_iter().zip(paths).map(|(r, p)| (r, p, AnchorsShown::All)).collect());
     }
     let anchors = if shows_anchors(app.ui.tool) { AnchorsShown::All } else { AnchorsShown::Hidden };
-    (BezierTool::Anchors, shown_paths(app, &state.doc).into_iter().map(|(r, p)| (r, p, anchors)).collect())
+    (BezierTool::Anchors, shown_paths(app, &state.doc, view.map(|view| (view, mods))).into_iter().map(|(r, p)| (r, p, anchors)).collect())
 }
 
 /// The overlay can hide one path's anchors through its selection while keeping its pointer targets.
@@ -167,7 +167,8 @@ fn overlay_selection(app: &PhotocraftApp, tool: BezierTool) -> PathSelection {
 /// then told so (`edits::not_shown`).
 pub(crate) fn show_paths(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Rect, doc: DocId) -> Option<BezierShown> {
     let mods = craft::ui::runtime::pointer::mods(ui.ctx());
-    let (tool, shown) = plan(app, doc, mods);
+    let space = craft::ui::canvas::canvas_space(&craft::ui::runtime::env::Env::of(ui).view());
+    let (tool, shown) = plan(app, doc, mods, space.as_ref().map(|space| &space.view));
     if shown.is_empty() {
         crate::direct_select::edits::not_shown(app);
         return None;
@@ -185,7 +186,7 @@ pub(crate) fn show_paths(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::R
 /// What [`show_paths`] would show in the canvas of `doc` with no modifier held, without a pass.
 #[cfg(test)]
 pub(crate) fn overlay_paths(app: &PhotocraftApp, doc: DocId) -> Vec<(PathRef, EditPath, AnchorsShown)> {
-    let (tool, mut paths) = plan(app, doc, Mods::default());
+    let (tool, mut paths) = plan(app, doc, Mods::default(), None);
     let selection = overlay_selection(app, tool);
     for (_, path, anchors) in &mut paths {
         if !path.subpaths.is_empty() && (0..path.subpaths.len()).all(|subpath| !selection.shows(path.key, subpath)) {

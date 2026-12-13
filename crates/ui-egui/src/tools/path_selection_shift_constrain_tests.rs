@@ -369,3 +369,86 @@ fn a_release_queued_before_drain_uses_that_drains_press_hit_test() {
     drain(&mut app, &mut tools, &craft::ui::canvas::ToolHostResponse::default());
     assert_eq!(work(&app), before.transform(&Affine::translate(60.0, 0.0)), "the ordered hit test, not the stale release snapshot, authorizes the lock");
 }
+
+/// The rectangle outlines painted by exactly one modifier-only framework pass, before any settling frame.
+/// Inspect actual draw commands, not the drag model after ToolHost::each_pass has already changed it.
+fn modifier_only_paint(app: &mut PhotocraftApp, mods: Modifiers) -> Vec<egui::Rect> {
+    use crate::canvas::testing;
+    fn outlines(shape: &egui::Shape, transform: egui::emath::TSTransform, out: &mut Vec<egui::Rect>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| outlines(shape, transform, out)),
+            egui::Shape::PaintChunk(shapes) => {
+                shapes.iter().for_each(|clipped| outlines(&clipped.shape, transform * clipped.transform_after_tessellation, out))
+            }
+            egui::Shape::Path(path) if path.closed && path.points.len() >= 4 && !path.stroke.is_empty() => {
+                out.push(egui::Rect::from_points(&path.points.iter().map(|point| transform * *point).collect::<Vec<_>>()));
+            }
+            _ => {}
+        }
+    }
+    let ctx = app.ctx().clone();
+    let mut frames = app.canvas_tools.frames.take().unwrap();
+    frames.record_paint();
+    app.canvas_tools.last_response = None;
+    app.framework_before_input(&ctx);
+    let mut passes = 0;
+    frames.frame_without_input(vec![egui::Event::ModifiersChanged(mods)], |ui| {
+        passes += 1;
+        crate::shortcut_dispatch::record_view_commands(app);
+        crate::shortcuts::handle(app, &ui.ctx().clone());
+        egui::CentralPanel::default().show(ui, |ui| testing::document_area(app, ui));
+        crate::dialogs::run(app, ui);
+        crate::shortcuts::escape_keys(app, &ui.ctx().clone());
+    });
+    let mut paint = frames.take_paint().unwrap();
+    paint.textures_delta.clear();
+    app.canvas_tools.frames = Some(frames);
+    assert_eq!(passes, 1, "the observation is the first modifier-only pass, with no settling or layout rerun");
+    let mut rects = Vec::new();
+    for clipped in paint.shapes {
+        outlines(&clipped.shape, clipped.transform_after_tessellation, &mut rects);
+    }
+    rects
+}
+
+fn assert_painted_square(app: &PhotocraftApp, rects: &[egui::Rect], offset: [f64; 2], stale: [f64; 2]) {
+    let square = |by: [f64; 2]| {
+        egui::Rect::from_two_pos(
+            crate::canvas::testing::to_screen(app, [100.0 + by[0], 300.0 + by[1]]),
+            crate::canvas::testing::to_screen(app, [300.0 + by[0], 500.0 + by[1]]),
+        )
+    };
+    let near = |a: egui::Rect, b: egui::Rect| a.min.distance(b.min) < 1.0 && a.max.distance(b.max) < 1.0;
+    assert!(
+        rects.iter().any(|rect| near(*rect, square(offset))),
+        "this pass painted the current square outline: expected {:?}, painted {rects:?}",
+        square(offset)
+    );
+    assert!(!rects.iter().any(|rect| near(*rect, square(stale))), "this pass did not paint the previous constraint: {rects:?}");
+    let rows = &app.canvas_tools.last_response.as_ref().unwrap().readout.as_ref().unwrap().rows;
+    let units = Env::of_root(app.ctx()).units();
+    assert_eq!(
+        rows.iter().map(|(label, value)| (label.as_str(), value.clone())).collect::<Vec<_>>(),
+        vec![("→", units.text(UnitKind::Pixels, offset[0], 1..=1)), ("↓", units.text(UnitKind::Pixels, offset[1], 1..=1))]
+    );
+}
+
+#[test]
+fn the_first_stationary_shift_pass_paints_the_constraint_matching_its_readout() {
+    let mut app = setup();
+    let before = work(&app);
+    drag_to(&mut app, ON_SQUARE, [60.0, 25.0], Modifiers::NONE, Modifiers::NONE);
+    let painted = modifier_only_paint(&mut app, Modifiers::SHIFT);
+    assert_painted_square(&app, &painted, [60.0, 0.0], [60.0, 25.0]);
+    assert_eq!(work(&app), before, "presentation does not write the document");
+}
+
+#[test]
+fn the_first_stationary_shift_release_pass_paints_the_real_guide_pull_matching_its_readout() {
+    let mut app = snapping_saved_path(328.0);
+    let before = saved(&app);
+    drag_to(&mut app, ON_SQUARE, [60.0, 25.0], Modifiers::NONE, Modifiers::SHIFT);
+    let painted = modifier_only_paint(&mut app, Modifiers::NONE);
+    assert_painted_square(&app, &painted, [60.0, 28.0], [60.0, 0.0]);
+    assert_eq!(saved(&app), before, "presentation does not write the document");
+}

@@ -657,21 +657,41 @@ fn outline_snap(
     travel: craft::behavior::kurbo::Vec2,
     shape: Option<photocraft_doc::LayerId>,
 ) -> craft::behavior::kurbo::Vec2 {
-    use craft::behavior::geometry::{SNAP_PX, SnapKinds};
     use craft::behavior::kurbo::Vec2;
-    let (Some(idx), Some(reach)) = (app.session.active_index(), cx.space().map(|space| space.view.doc_len(SNAP_PX as f32))) else { return Vec2::ZERO };
+    let Some(view) = cx.space().map(|space| &space.view) else { return Vec2::ZERO };
+    let Some(snap) = outline_snap_targets(app, view, cx.mods, moved, shape) else { return Vec2::ZERO };
+    if !snap.lines.is_empty() {
+        // Whole pixels, as `snapped_offset` moves the outline the preview shows and the release commits.
+        let at = path.transform(&Affine::translate((travel.x + snap.pull.x).round(), (travel.y + snap.pull.y).round()));
+        cx.add_snapped(snap.lines.into_iter().map(|line| meeting_line(&snap.targets, &at, line)));
+    }
+    snap.pull
+}
+
+/// One target calculation for the host and the pre-host presentation. Only the host publishes smart guides.
+struct OutlineSnap {
+    pull: craft::behavior::kurbo::Vec2,
+    targets: std::sync::Arc<craft::behavior::geometry::SnapTargets>,
+    lines: Vec<craft::behavior::geometry::SnapLine>,
+}
+
+fn outline_snap_targets(
+    app: &PhotocraftApp,
+    view: &craft::behavior::CanvasView,
+    mods: craft::keymap::Mods,
+    moved: craft::behavior::kurbo::Rect,
+    shape: Option<photocraft_doc::LayerId>,
+) -> Option<OutlineSnap> {
+    use craft::behavior::geometry::{SNAP_PX, SnapKinds};
+    let idx = app.session.active_index()?;
     let options = crate::canvas::snap_ui::options(app, app.session.documents().get(idx).map(|st| st.doc.id));
-    if !options.on || craft::ui::canvas::snap_suspended(cx.mods, craft::keymap::Platform::current(), options.suspend, false) {
-        return Vec2::ZERO;
+    if !options.on || craft::ui::canvas::snap_suspended(mods, craft::keymap::Platform::current(), options.suspend, false) {
+        return None;
     }
     let targets = crate::canvas::snap_ui::canvas_targets(app, idx, shape);
-    let (pull, lines) = targets.snap_rect_of(moved, reach, SnapKinds::ALL);
-    if shape.is_some() && options.smart_guides {
-        // Whole pixels, as `snapped_offset` moves the outline the preview shows and the release commits.
-        let at = path.transform(&Affine::translate((travel.x + pull.x).round(), (travel.y + pull.y).round()));
-        cx.add_snapped(lines.into_iter().map(|line| meeting_line(&targets, &at, line)));
-    }
-    pull
+    let (pull, lines) = targets.snap_rect_of(moved, view.doc_len(SNAP_PX as f32), SnapKinds::ALL);
+    let lines = if shape.is_some() && options.smart_guides { lines } else { Vec::new() };
+    Some(OutlineSnap { pull, targets, lines })
 }
 
 /// `line`, a smart guide of the snap of the moved outline `path`, reaching from the far end of its target to where
@@ -1064,11 +1084,50 @@ pub(crate) enum MovedPath {
 /// The outline of a Path Selection drag, moved to the offset used by [`path_selection_finish`].
 /// The preview never edits the document. A vector mask keeps its ordinary outline during a plain drag; an ⌥-drag shows
 /// its copies.
+#[cfg(test)]
 pub(crate) fn path_selection_preview(app: &PhotocraftApp, doc: &Document) -> Option<(MovedPath, Path)> {
+    path_selection_preview_with(app, doc, None)
+}
+
+/// Only a modifier transition needs a presentation copy. A stable paint reuses the host's accepted snap.
+fn presentation_drag<'a>(
+    app: &PhotocraftApp,
+    drag: &'a PathSelectionDrag,
+    view: &craft::behavior::CanvasView,
+    mods: craft::keymap::Mods,
+) -> std::borrow::Cow<'a, PathSelectionDrag> {
+    if mods.shift == drag.shift {
+        return std::borrow::Cow::Borrowed(drag);
+    }
+    let mut current = drag.clone();
+    current.shift = mods.shift;
+    current.snap = [0.0; 2];
+    if !current.constrained() && path_selection_offset(current.start, current.last).is_some() {
+        let travel = craft::behavior::kurbo::Vec2::new(current.last[0] - current.start[0], current.last[1] - current.start[1]);
+        if let Some((outline, _, shape)) = snapped_outline(app)
+            && let Some(snap) = outline_snap_targets(app, view, mods, outline + travel, shape)
+            && snap.pull.x.is_finite()
+            && snap.pull.y.is_finite()
+        {
+            current.snap = [snap.pull.x, snap.pull.y];
+        }
+    }
+    std::borrow::Cow::Owned(current)
+}
+
+/// The actual overlay draws before ToolHost::each_pass updates the drag. Use this pass's modifiers/view,
+/// without changing gesture state or rescanning snap targets while the stored presentation is already current.
+pub(super) fn path_selection_preview_with(
+    app: &PhotocraftApp,
+    doc: &Document,
+    presentation: Option<(&craft::behavior::CanvasView, craft::keymap::Mods)>,
+) -> Option<(MovedPath, Path)> {
     let d = app.canvas_tools.vector.path_selection.drag().filter(|d| d.owner.as_ref().is_some_and(|o| o.valid(app)))?;
     if app.session.active().is_none_or(|st| st.doc.id != doc.id) {
         return None;
     }
+    let d = presentation.map_or(std::borrow::Cow::Borrowed(d), |(view, mods)| presentation_drag(app, d, view, mods));
+    let d = d.as_ref();
     let [dx, dy] = selection_drag_offset(d, d.last).filter(|o| o.iter().all(|v| v.is_finite()))?;
     if duplicates(d.mods)
         && let Some((r, path)) = crate::path_components::duplicated_selected(app, [dx, dy])
