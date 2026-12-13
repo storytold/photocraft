@@ -56,10 +56,11 @@ fn stroke_emboss_shades_the_stroke_band_only() {
     };
     let at = |px: &[[f32; 4]], x: usize, y: usize| px[y * 120 + x];
     let (plain, embossed) = (render(true, None), render(true, Some("stroke")));
-    // The stroked outline is bevelled inward, inside the stroke only (the stroke covers rows
-    // 15..25 above the shape and 65..75 below it; flat it is 0.753): its top edge faces the
-    // light, its bottom edge away from it, and the stroke's inner part stays flat.
-    for ((x, y), change) in [((60, 16), 1.0), ((60, 73), -1.0), ((60, 23), 0.0), ((60, 66), 0.0)] {
+    // Outside Stroke Emboss bevels outward from the shape edge across the stroke (the stroke
+    // covers rows 15..25 above the shape and 65..75 below it; flat it is 0.753): the 6 px bevel
+    // hugs the shape edge (top facing the light, bottom facing away), while the outer edge of
+    // the 10 px stroke stays flat (#24006).
+    for ((x, y), change) in [((60, 23), 1.0), ((60, 66), -1.0), ((60, 16), 0.0), ((60, 73), 0.0)] {
         let (e, p) = (at(&embossed, x, y)[0], at(&plain, x, y)[0]);
         let ok = if change > 0.0 {
             e > p + 0.1
