@@ -451,3 +451,36 @@ fn undo_of_an_action_that_stepped_back_before_deleting_restores_the_starting_sym
     assert!(has_path(&s, "Path 1") && has_path(&s, "Marker"), "undo restores the state the action started from");
     assert_eq!(symmetry(&s), original, "and the symmetry in force there");
 }
+
+/// #21546: deleting a saved path called "layer" leaves the symmetry another path gives alone, even
+/// when that path's own name is the key a naive mapping of "layer" would use.
+#[test]
+fn deleting_a_saved_path_called_layer_leaves_the_symmetry_of_a_path_named_like_it() {
+    let mut s = session();
+    let lookalike = "saved path \"layer\"";
+    s.execute("path.set", json!({"name": "layer", "saved": true, "path": {"subpaths": [{"knots": [[100, 50], [150, 50], [200, 100]]}]}})).unwrap();
+    add_path(&mut s, lookalike);
+    s.execute("paint.symmetryFromPath", json!({"name": lookalike})).unwrap();
+    let before = symmetry(&s);
+    assert_eq!(before["source"], lookalike);
+
+    s.execute("path.delete", json!({"name": "layer"})).unwrap();
+    assert!(!has_path(&s, "layer"));
+    assert_eq!(symmetry(&s), before, "the symmetry of another path stays on");
+}
+
+/// #21546: a straight symmetry bound to a saved path that was renamed "layer" ends with that path.
+#[test]
+fn deleting_the_path_a_preset_symmetry_is_bound_to_turns_it_off_even_when_renamed_layer() {
+    let mut s = session();
+    s.execute("paint.setSymmetry", json!({"mode": "vertical", "history": true})).unwrap();
+    let bound =
+        s.active().unwrap().doc.paths.iter().find(|p| p.symmetry.as_ref().is_some_and(|sym| sym.active)).map(|p| p.name.clone()).expect("a symmetry path");
+    s.execute("path.rename", json!({"name": bound, "to": "layer"})).unwrap();
+    assert!(s.active().unwrap().symmetry.as_ref().is_some_and(|sym| sym.bound_path() == Some("layer")), "the symmetry follows the rename");
+
+    s.execute("path.delete", json!({"name": "layer"})).unwrap();
+    assert!(s.active().unwrap().symmetry.is_none(), "its path is gone, so symmetry is off");
+    assert!(s.undo());
+    assert!(s.active().unwrap().symmetry.is_some(), "undo brings the symmetry back");
+}
