@@ -460,8 +460,8 @@ pub(crate) mod params {
             {
                 dialog.answer_color(&row, colour);
             }
-            if let Some(request) = path {
-                start_pick(app, ctx, id, file_forms::with_pick_defaults(key.as_deref(), request));
+            if let Some(request) = path.or_else(|| file_forms::droplet_path_request(key.as_deref(), footer.as_deref())) {
+                start_pick(app, ctx, id, request);
             }
             if let Some(request) = dropper {
                 canvas_input::arm_dropper(app, id, request.key);
@@ -1063,6 +1063,8 @@ pub mod new_doc_ui;
 pub mod new_group_ui;
 pub mod new_guide_ui;
 pub mod new_layer_ui;
+#[cfg(test)]
+mod number_field_letter_filter_tests;
 pub mod open_prompt;
 pub mod palette;
 pub mod paragraph_text_size;
