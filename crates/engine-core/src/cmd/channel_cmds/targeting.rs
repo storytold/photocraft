@@ -179,6 +179,13 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
     {
         return Some(r);
     }
+    // Black & White's mode/visibility rule applies only to the resolved pixel target (#14401).
+    // A mask or channel named in the call must keep its existing path, even over hidden pixels.
+    if id == crate::adjust_cmds::BLACK_WHITE_ID
+        && let Some(r) = crate::adjust_cmds::black_white_enabled_with(s, p)
+    {
+        return Some(r);
+    }
     if id == crate::adjust_cmds::CHANNEL_MIXER_ID
         && let Some(r) = crate::adjust_cmds::channel_mixer_enabled_with(s, p)
     {
