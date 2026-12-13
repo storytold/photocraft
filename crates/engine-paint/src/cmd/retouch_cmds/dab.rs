@@ -2,7 +2,7 @@ use super::sampling::{AllLayers, sample_all_layers};
 use super::{
     BlendMode, BrushSettings, Document, EngineError, Footprint, IndexedParallelIterator, LayerId, ParallelIterator, ParallelSliceMut, PixelFormat, Rect,
     Region, Result, Session, Smudge, Stroke, StrokePoint, Surface, ToneRange, Value, alpha_index, apply_dab_stroke, bad, damage_json, dodge_burn, flag,
-    from_rgba_into, has_pixel_layer, json, local_sharpen, num, parse_blend, parse_brush, run_stroke, sponge, string, to_rgba,
+    from_rgba_into, has_pixel_layer, json, local_sharpen, num, parse_blend, parse_brush, run_stroke, sponge, string, targets_pixels, to_rgba,
 };
 use photocraft_algo::retouch::{
     SPONGE_SINGLE_CHANNEL_FLOW, local_blur3x3, local_sharpen3x3, luma, single_channel_midtones, sponge_chroma_gain, sponge_oklab_chroma, sponge_rgb,
@@ -319,7 +319,7 @@ pub(super) enum DabTool {
     Tone { burn: bool, range: ToneRange, exposure: f32, protect: bool, single: bool },
     Sponge { saturate: bool, vibrance: bool, flow: f32, single: bool },
     Focus { sharpen: bool, strength: f32, protect: bool, canvas: Rect, mode: BlendMode },
-    Smudge { strength: f32, finger: Option<[f32; 4]>, max_size: f32, mode: BlendMode },
+    Smudge { strength: f32, finger: Option<[f32; 4]>, max_size: f32, mode: BlendMode, decay: Option<Rect>, hard_finger_start: bool },
 }
 
 /// `paint.blur`'s and `paint.smudge`'s `mode` (#12642, #12959): the options bar's seven Painting
@@ -342,20 +342,20 @@ pub(crate) type DabEffect = Box<dyn FnMut(&mut Region, &Footprint) + Send>;
 #[derive(Clone, Copy)]
 enum DabNeighborhood {
     Halo(i32),
-    Smudge(i32),
+    Smudge { radius: i32, decay: Option<Rect> },
 }
 
 impl DabNeighborhood {
     fn halo(self) -> i32 {
         match self {
-            Self::Halo(radius) | Self::Smudge(radius) => radius,
+            Self::Halo(radius) | Self::Smudge { radius, .. } => radius,
         }
     }
 
     fn read_rect(self, rect: Rect, dab: &photocraft_paint::Dab) -> Rect {
         match self {
             Self::Halo(radius) => rect.inflate(radius),
-            Self::Smudge(radius) => {
+            Self::Smudge { radius, .. } => {
                 let (x, y) = (dab.center.x.floor() as i32, dab.center.y.floor() as i32);
                 rect.union(&Rect::new(
                     x.saturating_sub(radius),
@@ -366,6 +366,49 @@ impl DabNeighborhood {
             }
         }
     }
+
+    fn for_format(self, format: PixelFormat) -> Self {
+        match self {
+            Self::Smudge { radius, decay } => {
+                Self::Smudge { radius, decay: decay.filter(|_| format.mode == ColorMode::Rgb && format.sample == SampleType::U8) }
+            }
+            other => other,
+        }
+    }
+}
+
+/// Keep unmeasured targets and brush dynamics on the original Smudge path.
+fn smudge_decay_bounds(s: &Session, p: &Value, stroke: &Stroke, strength: f32, mode: BlendMode) -> Option<Rect> {
+    if !(0.0..1.0).contains(&strength)
+        || mode != BlendMode::Normal
+        || !targets_pixels(p)
+        || sample_all_layers(p)
+        || crate::color_channels::target(s, p).ok()?.is_some()
+    {
+        return None;
+    }
+    let b = &stroke.brush;
+    if b.pressure_size
+        || b.pressure_opacity
+        || b.shape_dynamics.enabled
+        || b.transfer.enabled
+        || b.pose.enabled
+        || b.scattering.enabled
+        || b.texture.enabled
+        || b.dual_brush.enabled
+        || b.noise
+        || b.wet_edges
+        || b.build_up
+        || b.roundness != 1.0
+        || b.angle != 0.0
+        || b.square
+        || b.flow != 1.0
+        || b.opacity != 1.0
+        || !matches!(&*b.tip, photocraft_paint::TipShape::Round)
+    {
+        return None;
+    }
+    s.active().map(|st| st.doc.bounds())
 }
 
 impl DabTool {
@@ -418,7 +461,9 @@ impl DabTool {
             "paint.smudge" => {
                 let finger = flag(p, "fingerPainting", false).then_some(s.tools.foreground);
                 let strength = num(p, "strength", 50.0).clamp(1.0, 100.0) / 100.0;
-                (Self::Smudge { strength, finger, max_size: stroke.brush.size, mode: painting_mode(p, cmd)? }, "Smudge Tool")
+                let mode = painting_mode(p, cmd)?;
+                let decay = smudge_decay_bounds(s, p, stroke, strength, mode);
+                (Self::Smudge { strength, finger, max_size: stroke.brush.size, mode, decay, hard_finger_start: stroke.brush.hardness == 1.0 }, "Smudge Tool")
             }
             o => return Err(bad(o, "not a sequential-dab tool")),
         })
@@ -432,7 +477,7 @@ impl DabTool {
             // Blur's 3x3 step (#12640) and Sharpen's without Protect Detail (#12939) read one pixel
             // around the dab.
             Self::Focus { .. } => DabNeighborhood::Halo(1),
-            Self::Smudge { max_size, .. } => DabNeighborhood::Smudge(Smudge::sampling_radius(*max_size)),
+            Self::Smudge { max_size, decay, .. } => DabNeighborhood::Smudge { radius: Smudge::sampling_radius(*max_size), decay: *decay },
             _ => DabNeighborhood::Halo(0),
         }
     }
@@ -542,13 +587,16 @@ impl DabTool {
                     });
                 })
             }
-            Self::Smudge { strength, finger, max_size, mode } => {
+            Self::Smudge { strength, finger, max_size, mode, decay, hard_finger_start } => {
                 let finger_px = finger.map(|fg| photocraft_raster::from_rgba(&fmt, fg));
                 // The Mode was measured in 8-bit RGB (#12959); other colour modes and depths smudge as Normal.
                 let measured = fmt.mode == photocraft_color::ColorMode::Rgb && fmt.sample == photocraft_color::SampleType::U8;
                 let mode = if measured { mode } else { BlendMode::Normal };
                 // Premultiplied mixing: transparent pixels carry no colour, so no dark fringes.
-                let mut sm = Smudge::new(strength, finger_px, max_size).with_alpha(alpha_index(&fmt)).with_mode(mode);
+                let mut sm = Smudge::new(strength, finger_px, max_size)
+                    .with_alpha(alpha_index(&fmt))
+                    .with_mode(mode)
+                    .with_stroke_decay(decay.filter(|_| measured), hard_finger_start);
                 Box::new(move |work, fp| sm.dab(work, fp))
             }
         }
@@ -852,6 +900,8 @@ pub struct LiveDab {
     done: usize,
     effect: DabEffect,
     neighborhood: DabNeighborhood,
+    /// Only admitted Smudge transport may write the preceding footprint's trailing pixels.
+    previous_smudge: Option<(photocraft_geom::Point, Rect)>,
     pre_surf: Surface,
     colors: Option<crate::color_channels::ColorChannels>,
     work: WorkTiles,
@@ -969,6 +1019,7 @@ impl LiveDab {
         let (surf, lock) = crate::channel_cmds::target_surface(&mut doc, id, p)?;
         let pre_surf = surf.clone();
         let effect = effect(&pre_surf);
+        let neighborhood = neighborhood.for_format(pre_surf.format());
         // Generate the same dabs as `apply_dab_stroke` (zoom 1), without a StrokeRenderer:
         // its accumulated coverage isn't used here, and each effect rasterizes its own footprint.
         let ctx = photocraft_paint::BrushContext::new(&stroke.brush);
@@ -983,6 +1034,7 @@ impl LiveDab {
             done: 0,
             effect,
             neighborhood,
+            previous_smudge: None,
             work: WorkTiles::new(pre_surf.channels()),
             pre_surf,
             colors,
@@ -1045,11 +1097,18 @@ impl LiveDab {
             if r.is_empty() {
                 continue;
             }
-            let mut region = self.work.read(&self.pre_surf, self.neighborhood.read_rect(r, d));
+            let written = match self.neighborhood {
+                DabNeighborhood::Smudge { radius, decay: Some(bounds) } => {
+                    let previous = self.previous_smudge.replace((d.center, r));
+                    Smudge::transport_rect(previous, d.center, r, radius, bounds).unwrap_or(r)
+                }
+                _ => r,
+            };
+            let mut region = self.work.read(&self.pre_surf, self.neighborhood.read_rect(written, d));
             let fp = if self.footprint_mods { ctx.footprint_with_mods(d, self.done.saturating_add(k)) } else { ctx.footprint(d, self.done.saturating_add(k)) };
             (self.effect)(&mut region, &fp);
-            self.work.write(&self.pre_surf, &region.crop(r));
-            dmg = dmg.union(&r);
+            self.work.write(&self.pre_surf, &region.crop(written));
+            dmg = dmg.union(&written);
         }
         self.done = self.done.saturating_add(new.len());
         new.clear();
@@ -1232,3 +1291,7 @@ mod sharpen_dab_kernel_tests;
 #[cfg(test)]
 #[path = "blur_32bit_linear_tests.rs"]
 mod blur_32bit_linear_tests;
+
+#[cfg(test)]
+#[path = "smudge_decay_live_tests.rs"]
+mod smudge_decay_live_tests;

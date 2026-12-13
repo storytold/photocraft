@@ -566,3 +566,6 @@ mod pencil_thin_tip_mask_tests;
 
 #[cfg(test)]
 mod pencil_small_tip_square_tests;
+
+#[cfg(test)]
+mod smudge_decay_tests;
