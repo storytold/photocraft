@@ -236,19 +236,23 @@ fn check_spelling(s: &mut Session, p: &Value) -> Result<Value> {
         "add" | "addToDictionary" => add_word(s, p),
         "removeFromDictionary" => remove_word(s, p),
         "suggest" => {
+            let cmd = "edit.checkSpelling";
             let w = p.get("word").and_then(Value::as_str).unwrap_or("");
             let ok = accepted(s, p);
-            let language = Language::from_tag(p.get("language").and_then(Value::as_str));
+            // Untagged text is American English; a tag the caller names must have a dictionary, or the word would go
+            // unchecked (#23877).
+            let language = match p.get("language") {
+                None | Some(Value::Null) => Language::English,
+                Some(v) => {
+                    let tag = v.as_str().ok_or_else(|| bad(cmd, "`language` must be a BCP-47 tag such as `en-US` or `de`"))?;
+                    Language::from_tag(Some(tag))
+                        .ok_or_else(|| bad(cmd, format!("no spelling dictionary for language {tag:?}; this build checks en-US (untagged text) and de")))?
+                }
+            };
+            let dictionary = language.dictionary();
             let max = p.get("suggestions").and_then(Value::as_u64).unwrap_or(5) as usize;
-            let (correct, suggestions) = language.map_or_else(
-                || (true, Vec::new()),
-                |language| {
-                    let dictionary = language.dictionary();
-                    (dictionary.check(w, &ok), dictionary.suggest(w, max))
-                },
-            );
-            Ok(json!({ "word": w, "correct": correct, "suggestions": suggestions,
-                    "language": language.map(Language::tag), "languageName": language.map(Language::name) }))
+            Ok(json!({ "word": w, "correct": dictionary.check(w, &ok), "suggestions": dictionary.suggest(w, max),
+                    "language": language.tag(), "languageName": language.name() }))
         }
         other => Err(bad("edit.checkSpelling", format!("unknown action {other:?}"))),
     }
@@ -302,7 +306,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Check Spelling…",
             menu: &["Edit"],
             shortcut: None,
-            params: r#"{"action":"list|change|changeAll|addToDictionary|removeFromDictionary|suggest"="list","allLayers":bool=true,"layer":id|name? (check one layer),"from":id|null? (all layers: start at this type layer, go up and wrap; default: the active layer; null, or a `from` that is not a type layer: top to bottom),"ignore":[word]? (Ignore All for this check),"suggestions":n=5; change: "layer"? (default: the active layer),"start","end" (chars),"word"? (verified),"replace"; changeAll: "word","replace"; addToDictionary/removeFromDictionary/suggest: "word"; suggest: "language":BCP-47? (default en-US; unsupported languages are not flagged)} → list: {"misspellings":[{"layer","start","end","word","suggestions","language","languageName"}],"count"} (an action records only a call without "action", as {"allLayers"} with its dialog on)"#,
+            params: r#"{"action":"list|change|changeAll|addToDictionary|removeFromDictionary|suggest"="list","allLayers":bool=true,"layer":id|name? (check one layer),"from":id|null? (all layers: start at this type layer, go up and wrap; default: the active layer; null, or a `from` that is not a type layer: top to bottom),"ignore":[word]? (Ignore All for this check),"suggestions":n=5; change: "layer"? (default: the active layer),"start","end" (chars),"word"? (verified),"replace"; changeAll: "word","replace"; addToDictionary/removeFromDictionary: "word"; suggest: "word","language":str? (a BCP-47 tag such as en-US or de; untagged text is en-US; a language with no bundled dictionary is refused)} → list: {"misspellings":[{"layer","start","end","word","suggestions","language","languageName"}],"count"} (an action records only a call without "action", as {"allLayers"} with its dialog on)"#,
             // Any open document, also one without type layers, where it lists nothing.
             enabled: crate::commands::has_doc,
             journal: true,
@@ -517,3 +521,7 @@ mod enabled_tests;
 #[cfg(test)]
 #[path = "type_spell_order_tests.rs"]
 mod order_tests;
+
+#[cfg(test)]
+#[path = "type_spell_unsupported_language_tests.rs"]
+mod unsupported_language_tests;
