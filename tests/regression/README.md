@@ -1,6 +1,6 @@
 # PhotoCraft release regression
 
-The Rust integration test runs the CLI inside the staged macOS DMG. It draws two strokes with the same brush and different pressures, saves the document, then reopens it and checks that the lower-pressure stroke is visible and narrower. The fixture contains two synthetic pressure samples authored for this test.
+The Rust integration test runs the CLI inside the staged macOS DMG. It draws two strokes with the same brush and different pressures, saves the document, then reopens it. It checks that each stroke has a continuous cross-section through its center and that the lower-pressure stroke is narrower. The fixture contains two synthetic pressure samples authored for this test.
 
 On Apple Silicon, put Python 3.9+ and Cargo on your PATH and run from the PhotoCraft checkout that matches the DMG's build commit. Use PhotoCraft's pinned Rust toolchain. The Python runner mounts the DMG and invokes Cargo for the small, standalone test crate. Cargo reuses the checkout's target directory and dependency cache. The application binary comes from the staged DMG.
 
