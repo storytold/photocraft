@@ -32,7 +32,7 @@ mod raw_open;
 mod raw_save_images;
 mod save;
 
-pub use batch_naming::plan as plan_batch_names;
+pub use batch_naming::{plan as plan_batch_names, preview_batch_name};
 use batch_run::batch;
 pub(crate) use batch_run::check_batch_depth;
 pub use batch_run::same_format as batch_same_format;
