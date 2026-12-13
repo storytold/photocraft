@@ -2,6 +2,32 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.39 — 2026-12-13 — PSD round-trip 100+ МП: открыть, править вдвоём, commit, переоткрыть
+
+- `crates/io/tests/it/big_psd.rs` (+`main.rs`): TASK «Тесты» Round-trip PSD,
+  env-gate `CRAFT_BIG_PSD=1` (без переменной — skip, не `#[ignore]`). Кейс в
+  `photocraft-io` (L4), не в адаптере: PSD reader/writer — L4, а `cargo xtask
+  layers` не пускает L2 dev-depend на L4; комната, реплики и commit-seam —
+  код адаптера.
+- Сценарий: 10 000² × 3 слоя пишутся writer'ом (source PSD) и открываются в
+  документ комнаты; `MockRelay` с `CommitSink` на `export(..., .psd)`; owner и
+  editor дают по два штриха (две пары в одном тайле); owner коммитит; байты
+  PSD парсятся и сериализуются `PsdFile::{from_bytes,to_bytes}` побайтно;
+  `import` переоткрывает, `assert_docs_eq` сверяет слои и пиксели, а
+  render-digest по тайлам RGBA8 — картинку.
+- Замер (agents, test profile, 2026-12-13T00:03Z): source PSD 6 402 340 B,
+  export 1 639 мс; import 13.5 мс, join 0.33 мс, 4 штриха apply 3.5 мс;
+  commit-export 3 557 мс → PSD 10 901 282 B; reopen 1 636 мс; render digest
+  4 166 мс (5 тайлов); peak RSS 984 МиБ (baseline 9.3). Commit-PSD больше
+  source: в него входят сохранённые psd-блоки исходного файла и merged image.
+- Гейт: `cargo xtask ci` на agents (umask 022, jobs 4) — результат в шине;
+  fmt и clippy `-p photocraft-io --tests -D warnings` чисто; без env тест
+  выходит за 0.00 с.
+- Ветка `collab/big-psd` `02843fbe0c` (truth `745e2a2a89` + тест), docs —
+  `collab/docs`; #16984/#16985 не трогались (MERGEABLE проверить после push).
+- Не установлено: PSD извне (не writer'а PhotoCraft) на 100 МП; файл без
+  слоёв, где merged image — единственный источник, — отдельный кейс.
+
 ## 5.38 — 2026-12-12 — инкремент 16: 400 МП в комнате — join снапшотом, 14 штрихов, undo, хвост, лимиты
 
 - `crates/collab-adapter/tests/it/big_doc.rs` (+`main.rs`): headless-кейс
@@ -1031,15 +1057,15 @@
 
 ## Next session
 
-Truth `collab/integration` `1b9767f0e8` = `5609eae79f` + merge `origin/main`
-`f58d30c047`; `.github` побайтно `fork/main`. Гейт см. 5.37.
+Truth `collab/integration` `745e2a2a89` = `1b9767f0e8` + merge инкремента 16
+(2026-12-12); `.github` побайтно `fork/main`. Гейт инкремента 16 — 5.38,
+PSD-половины commit-seam — 5.39.
 
 0. Commit больше не зависит от реплики-источника: owner просит сервер
    (`ClientMsg::Commit` → `CommitSink`), ответ — квитанция; fallback-байты идут
-   transferred `ArrayBuffer` через `craft::web_host` (5.37). Дальше по
-   `adapters.md` — production-`CommitSink` в кабинетном хосте (сейчас шов
-   объявлен, тестовый `PcraftSink` — в `photocraft-io`), TLS и подпись
-   идентичности — на стороне кабинета.
+   transferred `ArrayBuffer` через `craft::web_host` (5.37). PSD-половина шва
+   доказана на 100+ МП (5.39). Дальше по `adapters.md` — production-`CommitSink`
+   в кабинетном хосте, TLS и подпись идентичности — на стороне кабинета.
 1. Контракты `craft-crdt` #345 / `craft-libs` #160 в пине → заменить локальный
    codec/seam общим; production-кодек `photocraft_io::collab_codec` (5.34)
    остаётся источником для серверной реализации. Замеры §2 (5.22) не
