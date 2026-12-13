@@ -3652,26 +3652,29 @@ fn recursive_engine_batch_reports_an_unrepresentable_input_per_file() {
 
     let dir = tmp("batch-native-name");
     let input = join(&dir, "in");
-    let subfolder = join(&input, "sub");
-    std::fs::create_dir_all(&subfolder).unwrap();
-    png(&subfolder, "good.png", 8, 8, "#ff0000");
-    let bad = std::path::Path::new(&subfolder).join(std::ffi::OsStr::from_bytes(b"bad-\xff.txt"));
-    std::fs::write(&bad, b"unsupported").unwrap();
+    let output = join(&input, "bad-\u{fffd}");
+    let unrepresentable = std::path::Path::new(&input).join(std::ffi::OsStr::from_bytes(b"bad-\xff"));
+    let later = join(&input, "z");
+    std::fs::create_dir_all(&unrepresentable).unwrap();
+    std::fs::create_dir_all(&later).unwrap();
+    png(&input, "a.png", 8, 8, "#ff0000");
+    png(&later, "good.png", 8, 8, "#00ff00");
+    let bad = unrepresentable.join("a.png");
+    std::fs::copy(png(&dir, "native.png", 8, 8, "#0000ff"), &bad).unwrap();
+    assert!(!std::path::Path::new(&output).exists());
 
-    let output = join(&dir, "out");
     let result = crate::session()
-        .execute(
-            "file.automate.batch",
-            json!({"steps": [], "input": input, "output": output, "format": "png", "includeSubfolders": true, "includeNonImages": true}),
-        )
+        .execute("file.automate.batch", json!({"steps": [], "input": input, "output": output, "format": "png", "includeSubfolders": true}))
         .unwrap();
-    let exported = join(&output, "good.png");
-    assert_eq!(result["files"], json!([exported]), "{result}");
-    assert!(std::path::Path::new(&exported).is_file());
+    let first = join(&output, "a.png");
+    let last = join(&output, "good.png");
+    assert_eq!(result["files"], json!([first, last]), "{result}");
+    assert!(std::path::Path::new(&first).is_file());
+    assert!(std::path::Path::new(&last).is_file());
     let errors = result["errors"].as_array().unwrap();
     assert_eq!(errors.len(), 1, "{result}");
-    assert_eq!(errors[0]["file"].as_str(), Some(bad.to_string_lossy().as_ref()));
-    assert!(errors[0]["error"].as_str().unwrap().contains("unsupported Batch folder input"), "{result}");
+    assert_eq!(errors[0]["file"], format!("{bad:?}"));
+    assert_eq!(errors[0]["error"], format!("batch input path must be valid UTF-8: {bad:?}"));
 }
 
 /// The subfolder walk stops at `MAX_SUBFOLDER_DEPTH` levels.
