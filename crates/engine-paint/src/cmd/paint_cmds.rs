@@ -1,6 +1,9 @@
 //! Paint helpers: Paint Bucket and Gradient tool.
 
-use photocraft_algo::paint::{FillMode, GradientShape, bucket_fill_inks, bucket_fill_region_inks, paint_gradient};
+use photocraft_algo::paint::{
+    FillMode, GradientDither, GradientShape, bucket_fill_inks, bucket_fill_region_inks, in_linear_light, paint_gradient, sample_stops,
+    smooth_black_to_white_in_linear_light,
+};
 use photocraft_color::{ColorMode, SampleType};
 use serde_json::{Value, json};
 
@@ -36,6 +39,14 @@ fn point(p: &Value, k: &str) -> Option<(f32, f32)> {
     Some((a.first()?.as_f64()? as f32, a.get(1)?.as_f64()? as f32))
 }
 
+/// Two opaque stops, black at 0 and white at 1: the pair whose 32-bit ramp was measured (#17541).
+fn black_to_white(stops: &[(f32, [f32; 4])]) -> bool {
+    let [(t0, c0), (t1, c1)] = stops else { return false };
+    let half_code = 0.5 / 255.0;
+    let grey = |c: [f32; 4], v: f32| c[3] > 1.0 - half_code && [c[0], c[1], c[2]].iter().all(|x| (x - v).abs() <= half_code);
+    t0.abs() <= half_code && (t1 - 1.0).abs() <= half_code && grey(*c0, 0.0) && grey(*c1, 1.0)
+}
+
 /// `opacity` (1..100 %) as a coverage in 0.01..=1, clamped like the Magic Eraser's: a value
 /// above 1 would overshoot the blend (#4167).
 fn opacity(p: &Value, cmd: &str) -> Result<f32> {
@@ -62,6 +73,17 @@ fn fill_mode(p: &Value, cmd: &str, clear: bool) -> Result<FillMode> {
 /// The reference's alert for a Paint Bucket click in a Bitmap document (#12536).
 pub const BITMAP_REFUSAL: &str = "Could not use the paint bucket because it does not work with Bitmap images (convert image to Grayscale mode to edit).";
 
+/// The colour-table entry a colour fill of `p`'s target writes in an Indexed Color document: the
+/// nearest opaque entry to `c`, at full alpha. `None` outside Indexed Color, and for masks and
+/// channels, which are gray.
+fn indexed_fill_color(doc: &photocraft_doc::Document, p: &Value, c: [f32; 4]) -> Option<[f32; 4]> {
+    let pixels = crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels;
+    let table = doc.color_table.as_ref().filter(|_| pixels && doc.mode == photocraft_color::ColorMode::Indexed)?;
+    let level = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let [r, g, b] = table.rgb(table.nearest_opaque([level(c[0]), level(c[1]), level(c[2])])?);
+    Some([r, g, b, 1.0])
+}
+
 fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
     let fg = s.tools.foreground;
     let c = color(p.get("color"), fg);
@@ -74,17 +96,59 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
     if s.active().is_some_and(|d| d.doc.mode == photocraft_color::ColorMode::Bitmap) {
         return Err(EngineError::Other(BITMAP_REFUSAL.into()));
     }
+    // Fill source: foreground colour (default) or a pattern (the Paint Bucket "Fill" dropdown).
+    let source = p.get("contents").or_else(|| p.get("source")).and_then(Value::as_str).unwrap_or("foreground");
+    // An Indexed Color fill writes one colour-table entry over the whole region, so it never adds
+    // a colour outside the table, and Anti-alias has no effect (#17746). Patterns and opacity
+    // below 100 % (#17747) keep today's fill. A blend mode or a partly selected pixel mixes the
+    // entry with what is there, so those pixels snap back into the table afterwards.
+    let indexed = s
+        .active()
+        .filter(|_| source != "pattern" && opacity >= 1.0)
+        .and_then(|d| indexed_fill_color(&d.doc, p, c).map(|entry| (entry, d.doc.color_table.clone())));
+    let (c, aa, table) = match indexed {
+        Some((entry, table)) => (entry, false, table),
+        None => (c, aa, None),
+    };
     // Other visible layers can define the region, but the fill still writes only to the target.
     let region = if all {
-        let (area, img) = crate::selection_cmds::sample_rgba8(s, true)?;
-        let region = photocraft_algo::selection::wand_region(&img, area, (x, y), tol, contiguous, aa);
-        drop(img);
-        region
+        // All Layers matches the composite as a single-layer fill matches its own pixels (#17734),
+        // measured for RGB/8 with Anti-alias off into a layer whose transparency is not locked.
+        // RGB/16 takes its single-layer rule too, which reads a candidate's stored alpha where the
+        // seed's is an exact 8-bit step, so its composite is sampled with those alphas. Anti-alias
+        // on, a transparency-locked target, and the other modes and depths keep the Magic Wand's
+        // rule.
+        let rgb = |depth| s.active().is_some_and(|d| d.doc.mode == ColorMode::Rgb && d.doc.depth == depth);
+        // A `layer` that does not resolve reads as unlocked here and fails the command where it did.
+        let locked = crate::commands::layer_param(s, p).is_ok_and(|id| s.active().is_some_and(|d| d.doc.effective_locks(id).transparency));
+        if !aa && !locked && rgb(SampleType::U8) {
+            let (area, img) = crate::selection_cmds::sample_rgba8(s, true)?;
+            let region = photocraft_algo::selection::bucket_region_rgba8(&img, None, area, (x, y), tol, contiguous, aa);
+            drop(img);
+            region
+        } else if !aa && !locked && rgb(SampleType::U16) {
+            let d = s.active().ok_or(EngineError::NoDocument)?;
+            let area = d.doc.bounds();
+            let rendered = photocraft_compose::render(&d.doc, area);
+            let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            let mut stored = photocraft_raster::Surface::new(photocraft_color::PixelFormat::new(ColorMode::Rgb, SampleType::U16, true));
+            // A canvas over the renderer's pixel cap comes back empty: no region, as at 8 bits.
+            let region = stored.try_write_region(area, rendered.px.as_flattened()).ok().and_then(|()| {
+                let img: Vec<[u8; 4]> = rendered.px.iter().map(|p| p.map(q)).collect();
+                drop(rendered);
+                photocraft_algo::selection::bucket_region_rgba8(&img, Some(&stored), area, (x, y), tol, contiguous, aa)
+            });
+            drop(stored);
+            region
+        } else {
+            let (area, img) = crate::selection_cmds::sample_rgba8(s, true)?;
+            let region = photocraft_algo::selection::wand_region(&img, area, (x, y), tol, contiguous, aa);
+            drop(img);
+            region
+        }
     } else {
         None
     };
-    // Fill source: foreground colour (default) or a pattern (the Paint Bucket "Fill" dropdown).
-    let source = p.get("contents").or_else(|| p.get("source")).and_then(Value::as_str).unwrap_or("foreground");
     let pattern = if source == "pattern" {
         let pat = crate::pattern_cmds::resolve_param(s, "paint.bucket", p)?;
         // Through the grey profile where Edit › Fill and a pattern fill layer paint so (#14975).
@@ -117,35 +181,50 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
         crate::channel_cmds::target_surface(&mut probe, layer, p)?;
         return Ok(json!({ "filled": false }));
     }
-    let filled = s.edit("Paint Bucket", |doc, _| {
-        let area = doc.bounds();
-        let sel = doc.selection.clone();
-        let (surf, lock) = crate::channel_cmds::target_surface(doc, layer, p)?;
-        let ok = if all && region.is_none() {
-            false
-        } else if let Some((tile, scale, angle, phase)) = &pattern {
-            // Render the pattern over the canvas once, then sample it at each filled pixel.
-            let place = photocraft_compose::pattern::Placement::new(photocraft_geom::Rect::EMPTY, false, *phase, *scale, *angle);
-            let rendered = photocraft_compose::pattern::render(tile, &place, area);
-            let w = area.width() as usize;
-            let src = |px: i32, py: i32| rendered[(py - area.y0) as usize * w + (px - area.x0) as usize];
-            if let Some(region) = &region {
-                bucket_fill_region_inks(surf, region, opacity, sel.as_ref(), lock, src, None, mode);
+    let doc_mode = s.active().map(|d| d.doc.mode);
+    let filled = photocraft_algo::paint::in_document_mode(doc_mode, || {
+        s.edit("Paint Bucket", |doc, _| {
+            let area = doc.bounds();
+            let sel = doc.selection.clone();
+            let (surf, lock) = crate::channel_cmds::target_surface(doc, layer, p)?;
+            let pre = table.as_ref().map(|_| surf.clone());
+            let ok = if all && region.is_none() {
+                false
+            } else if let Some((tile, scale, angle, phase)) = &pattern {
+                // Render the pattern over the canvas once, then sample it at each filled pixel.
+                let place = photocraft_compose::pattern::Placement::new(photocraft_geom::Rect::EMPTY, false, *phase, *scale, *angle);
+                let rendered = photocraft_compose::pattern::render(tile, &place, area);
+                let w = area.width() as usize;
+                let src = |px: i32, py: i32| rendered[(py - area.y0) as usize * w + (px - area.x0) as usize];
+                if let Some(region) = &region {
+                    bucket_fill_region_inks(surf, region, opacity, sel.as_ref(), lock, src, None, mode);
+                    true
+                } else {
+                    bucket_fill_inks(surf, area, (x, y), tol, contiguous, aa, opacity, sel.as_ref(), lock, src, None, mode)
+                }
+            } else if let Some(region) = &region {
+                bucket_fill_region_inks(surf, region, opacity, sel.as_ref(), lock, |_, _| c, inks, mode);
                 true
             } else {
-                bucket_fill_inks(surf, area, (x, y), tol, contiguous, aa, opacity, sel.as_ref(), lock, src, None, mode)
+                bucket_fill_inks(surf, area, (x, y), tol, contiguous, aa, opacity, sel.as_ref(), lock, |_, _| c, inks, mode)
+            };
+            if let (Some(t), Some(pre)) = (&table, &pre) {
+                crate::brush_cmds::keep_in_color_table(t, pre, surf, area);
             }
-        } else if let Some(region) = &region {
-            bucket_fill_region_inks(surf, region, opacity, sel.as_ref(), lock, |_, _| c, inks, mode);
-            true
-        } else {
-            bucket_fill_inks(surf, area, (x, y), tol, contiguous, aa, opacity, sel.as_ref(), lock, |_, _| c, inks, mode)
-        };
-        surf.prune();
-        Ok(ok)
+            surf.prune();
+            Ok(ok)
+        })
     })?;
     Ok(json!({ "filled": filled }))
 }
+
+/// The reference's alert for a Classic gradient in an Indexed Color document (#17536).
+pub const GRADIENT_INDEXED_ERROR: &str =
+    "Could not use the gradient tool because it does not work with Indexed Color images (convert image to RGB Color mode to edit).";
+
+/// The reference's alert for a Classic gradient in a Bitmap document (#17540).
+pub const GRADIENT_BITMAP_ERROR: &str =
+    "Could not use the gradient tool because it does not work with Bitmap images (convert image to Grayscale mode to edit).";
 
 /// RGB 32-bit can't draw the 12 modes its dropdown greys (#17531). Lab and Grayscale draw every
 /// mode, also the ones greyed there, so only RGB 32-bit is checked.
@@ -160,10 +239,28 @@ fn check_gradient_mode(s: &Session, mode: FillMode) -> Result<()> {
     Ok(())
 }
 
-/// [`check_gradient_mode`] for `paint.gradient`'s params, checked as the command is admitted, so a
-/// refused mode leaves a floating selection floating. Params `gradient` rejects for another reason
-/// pass here and get that error from it.
+/// A Classic gradient on pixels in an Indexed Color (#17536) or Bitmap (#17540) document is refused.
+/// Measured on pixels only: a mask, alpha channel or Quick Mask keeps today's behaviour. The Bitmap
+/// refusal is the Classic gradient's: a `"classic": false` call (Gradient mode, not measured there)
+/// keeps painting.
+fn check_gradient_indexed(s: &Session, p: &Value) -> Result<()> {
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return Ok(());
+    }
+    match s.active().map(|st| st.doc.mode) {
+        Some(photocraft_color::ColorMode::Indexed) => Err(EngineError::Other(GRADIENT_INDEXED_ERROR.into())),
+        Some(photocraft_color::ColorMode::Bitmap) if p.get("classic").and_then(Value::as_bool) != Some(false) => {
+            Err(EngineError::Other(GRADIENT_BITMAP_ERROR.into()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// [`check_gradient_indexed`] and [`check_gradient_mode`] for `paint.gradient`'s params, checked as
+/// the command is admitted, so a refused gradient leaves a floating selection floating. Params
+/// `gradient` rejects for another reason pass here and get that error from it.
 pub(crate) fn gradient_mode_refusal(s: &Session, p: &Value) -> Result<()> {
+    check_gradient_indexed(s, p)?;
     match fill_mode(p, "paint.gradient", false) {
         Ok(mode) => check_gradient_mode(s, mode),
         Err(_) => Ok(()),
@@ -171,6 +268,7 @@ pub(crate) fn gradient_mode_refusal(s: &Session, p: &Value) -> Result<()> {
 }
 
 fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
+    check_gradient_indexed(s, p)?;
     let from = point(p, "from").ok_or_else(|| EngineError::BadParams { cmd: "paint.gradient".into(), msg: "missing from".into() })?;
     let to = point(p, "to").ok_or_else(|| EngineError::BadParams { cmd: "paint.gradient".into(), msg: "missing to".into() })?;
     let shape = match p.get("style").and_then(Value::as_str).unwrap_or("linear") {
@@ -198,15 +296,45 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     // where straight stops give 0.0625.
     let method_param = p.get("method");
     let method = method_param.and_then(Value::as_str).and_then(photocraft_io::GradientMethod::from_name);
-    let stops = match method {
+    // A 32-bit RGB or Grayscale layer holds a black → white ramp in linear light (#17541), measured
+    // for two opaque stops at 0 and 1 with a method. The other documents and stops keep the ramp
+    // as baked for 8 bits.
+    let linear_light = black_to_white(&stops)
+        && method.is_some()
+        && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
+        && s.active().is_some_and(|st| matches!((st.doc.mode, st.doc.depth), (ColorMode::Rgb | ColorMode::Grayscale, SampleType::F32)));
+    let dither = GradientDither::from(b(p, "dither", true)); // Photoshop dithers by default.
+    let (stops, dither) = match method {
         Some(m) if stops.len() >= 2 => {
             let smoothness = (f(p, "smoothness", 100.0) / 100.0).clamp(0.0, 1.0);
+            let rgb8_pixels = matches!(m, photocraft_io::GradientMethod::Smooth | photocraft_io::GradientMethod::Perceptual)
+                && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
+                && s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Rgb && st.doc.depth == photocraft_color::SampleType::U8);
+            let neutral_linear =
+                rgb8_pixels && shape == GradientShape::Linear && stops.iter().all(|(_, [r, g, b, _])| r == g && g == b && (0.0..=1.0).contains(r));
+            let split_opacity = m == photocraft_io::GradientMethod::Smooth && smoothness >= 1.0;
+            let source = if neutral_linear || split_opacity { gradients::tool_fill_stops(s, p)? } else { None };
+            let colors = source.as_ref().map_or(&[][..], |(colors, _)| colors.as_slice());
+            let ends = colors.first().zip(colors.last());
+            // Preserve each edge independently. Coincident stops at that edge can encode a hard transition.
+            let plateau_ends = ends.filter(|_| neutral_linear).map(|(first, last)| {
+                let first = colors.get(1).filter(|next| next.0 > first.0).map(|_| *first);
+                let last = colors.iter().rev().nth(1).filter(|prev| prev.0 < last.0).map(|_| *last);
+                [first, last]
+            });
+            let dither = if neutral_linear && dither == GradientDither::On {
+                // Opacity knots and the baked sample grid can extend past the original colour stops.
+                let (start, end) = ends.map_or((0.0, 1.0), |(first, last)| (first.0, last.0));
+                GradientDither::RampOnly { start, end }
+            } else {
+                dither
+            };
             // Smooth at 100 % Smoothness bakes the colour and opacity stops apart: the colours by
             // the method, the opacity by Smooth's measured transparency curve (#12010). Merged
             // stops would take the nearest stop's alpha. Other Smoothness values keep that path;
             // the other methods use straight opacity between the merged stops until measured.
-            let split = if m == photocraft_io::GradientMethod::Smooth && smoothness >= 1.0 { split_stops(s, p, fg)? } else { None };
-            match split {
+            let split = if split_opacity { split_stops(source, p, fg)? } else { None };
+            let mut baked = match split {
                 Some(split)
                     if crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Mask
                         && s.active().is_some_and(|st| {
@@ -215,13 +343,18 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
                                 && matches!(st.doc.depth, SampleType::U8 | SampleType::U16)
                         }) =>
                 {
-                    smooth_split_stops_with(split, photocraft_io::gradient_bake::bake_smooth_mask_opacity)
+                    smooth_split_stops_with(split, photocraft_io::gradient_bake::bake_smooth_mask_opacity, false)
                 }
+                Some(split) if rgb8_pixels => smooth_split_stops_with(split, photocraft_io::bake_gradient_smooth_opacity, true),
                 Some(split) => smooth_split_stops(split),
                 None => {
+                    // In a 32-bit document Linear and Classic are one ramp: Classic's curve in linear light.
+                    let m = if linear_light && m == photocraft_io::GradientMethod::Linear { photocraft_io::GradientMethod::Classic } else { m };
                     let colors = stops.iter().map(|(t, c)| (*t, photocraft_color::Color::rgba(c[0], c[1], c[2], c[3]))).collect();
                     let mids = vec![0.5; stops.len() - 1];
-                    let baked = if m == photocraft_io::GradientMethod::Smooth {
+                    let baked = if rgb8_pixels {
+                        photocraft_io::gradient_bake::bake_rgb8_tool(colors, &mids, smoothness, m)
+                    } else if m == photocraft_io::GradientMethod::Smooth {
                         photocraft_io::bake_gradient(colors, &mids, smoothness, m)
                     } else {
                         photocraft_io::gradient_bake::bake_with_linear_alpha(colors, &mids, smoothness, m)
@@ -234,8 +367,19 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
                         })
                         .collect()
                 }
+            };
+            if let Some(ends) = plateau_ends.filter(|ends| ends.iter().any(Option::is_some)) {
+                retain_gradient_plateaus(&mut baked, ends);
             }
+            (baked, dither)
         }
+        _ => (stops, dither),
+    };
+    let stops = match (linear_light, method) {
+        // The Smooth table was measured at Smoothness 100 only; lower values keep the baked ramp.
+        (true, Some(photocraft_io::GradientMethod::Smooth)) if f(p, "smoothness", 100.0) >= 100.0 => smooth_black_to_white_in_linear_light(),
+        (true, Some(photocraft_io::GradientMethod::Perceptual)) => in_linear_light(&stops),
+        // Classic is its curve in linear light already; Linear was baked as Classic.
         _ => stops,
     };
     let reverse = b(p, "reverse", false);
@@ -247,11 +391,13 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::BadParams { cmd: "paint.gradient".into(), msg: "mode `behind` paints only a layer's pixels, not a mask or channel".into() });
     }
     check_gradient_mode(s, mode)?;
-    let dither = b(p, "dither", true); // Photoshop dithers gradients by default (reduces banding).
     let layer = if p.get("layer").is_some() { Some(crate::commands::layer_param(s, p)?) } else { s.active().and_then(|st| st.active_layer) };
     s.edit(step_name(p), |doc, _| {
         // The measured 50% setting uses 8-bit source coverage for these layer masks and Classic pixel gradients.
+        // Dissolve's strength already counts in 8-bit levels: it keeps 50 %, so its pixels are the same at
+        // every depth and a higher opacity never paints fewer (#18665).
         let opacity = if p.get("opacity").and_then(Value::as_f64) == Some(50.0)
+            && mode != FillMode::Blend(photocraft_color::BlendMode::Dissolve)
             && match target {
                 crate::channel_cmds::Target::Mask => {
                     matches!((doc.mode, doc.depth), (ColorMode::Rgb | ColorMode::Grayscale, _) | (ColorMode::Cmyk | ColorMode::Lab, SampleType::U8))
@@ -278,11 +424,43 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
         } else {
             mode
         };
+        let doc_mode = Some(doc.mode);
         let (surf, lock) = crate::channel_cmds::target_surface(doc, layer, p)?;
-        paint_gradient(surf, area, from, to, shape, &stops, reverse, opacity, mode, dither, sel.as_ref(), lock);
+        photocraft_algo::paint::in_document_mode(doc_mode, || {
+            paint_gradient(surf, area, from, to, shape, &stops, reverse, opacity, mode, dither, sel.as_ref(), lock);
+        });
         Ok(())
     })?;
     Ok(Value::Null)
+}
+
+/// Preserve the end colours after baking, including when an edge falls between bake samples.
+/// Added positions take their alpha from the finished opacity curve.
+fn retain_gradient_plateaus(baked: &mut gradients::Stops, ends: [Option<(f32, photocraft_color::Color)>; 2]) {
+    let ends = ends.map(|edge| edge.map(|(t, color)| (t, color.to_rgb())));
+    let missing = ends.map(|edge| {
+        let (t, [r, g, b]) = edge?;
+        let index = baked.partition_point(|(position, _)| *position < t);
+        if baked.get(index).is_some_and(|(position, _)| *position == t) {
+            return None;
+        }
+        Some((index, (t, [r, g, b, sample_stops(baked, t)[3]])))
+    });
+    for (index, stop) in missing.into_iter().rev().flatten() {
+        baked.insert(index, stop);
+    }
+    let [first, last] = ends;
+    for (t, color) in baked {
+        if let Some((start, rgb)) = first
+            && *t <= start
+        {
+            color[..3].copy_from_slice(&rgb);
+        } else if let Some((end, rgb)) = last
+            && *t >= end
+        {
+            color[..3].copy_from_slice(&rgb);
+        }
+    }
 }
 
 /// The History step `p` makes: a drag into a layer mask names the mask (#17519); every other
@@ -304,12 +482,17 @@ pub(crate) const GRADIENT_MASK_STEP: &str = "Draw gradient on mask";
 /// every interval into four (385 stops instead of 97), and `paint_gradient` scans the stops for
 /// every pixel. Positions that differ still go through `apply_opacity`.
 pub(crate) fn smooth_split_stops(stops: gradients::FillStops) -> gradients::Stops {
-    smooth_split_stops_with(stops, photocraft_io::bake_gradient_smooth_opacity)
+    smooth_split_stops_with(stops, photocraft_io::bake_gradient_smooth_opacity, false)
 }
 
-fn smooth_split_stops_with((cs, os): gradients::FillStops, bake_opacity: impl FnOnce(Vec<(f32, f32)>, &[f32]) -> Vec<(f32, f32)>) -> gradients::Stops {
+fn smooth_split_stops_with(
+    (cs, os): gradients::FillStops,
+    bake_opacity: impl FnOnce(Vec<(f32, f32)>, &[f32]) -> Vec<(f32, f32)>,
+    rgb8_pixels: bool,
+) -> gradients::Stops {
     let mids = vec![0.5; cs.len().saturating_sub(1)];
-    let colours: gradients::Stops = photocraft_io::bake_gradient(cs, &mids, 1.0, photocraft_io::GradientMethod::Smooth)
+    let bake = if rgb8_pixels { photocraft_io::gradient_bake::bake_rgb8_tool } else { photocraft_io::bake_gradient };
+    let colours: gradients::Stops = bake(cs, &mids, 1.0, photocraft_io::GradientMethod::Smooth)
         .into_iter()
         .map(|(t, c)| {
             let rgb = c.to_rgb();
@@ -334,8 +517,8 @@ fn smooth_split_stops_with((cs, os): gradients::FillStops, bake_opacity: impl Fn
 /// The Gradient tool's colour stops (opaque) and opacity stops kept apart, for Smooth's own
 /// transparency curve. `None` when the opacity is constant, or when legacy `colors` carry their
 /// own alpha (that case keeps the merged stops). A single colour stop spans the whole gradient.
-fn split_stops(s: &Session, p: &Value, fg: [f32; 4]) -> Result<Option<gradients::FillStops>> {
-    let (mut cs, os) = match gradients::tool_fill_stops(s, p)? {
+fn split_stops(source: Option<gradients::FillStops>, p: &Value, fg: [f32; 4]) -> Result<Option<gradients::FillStops>> {
+    let (mut cs, os) = match source {
         Some(split) => split,
         None => {
             // The legacy `colors` list, evenly spaced.
@@ -379,7 +562,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Gradient",
             menu: &[],
             shortcut: None,
-            params: r##"{"from":[x,y],"to":[x,y],"style":"linear|radial|angle|reflected|diamond"="linear","colors":["#rrggbb",…]? (evenly spaced),"gradient":preset name?,"stops":[[t,"#rrggbb"|"foreground"|"background"],…]?,"transparency":[[t,0..100],…]? (default: the current gradient, see gradient.presets.select),"method":"classic|perceptual|linear|smooth"? (Photoshop's interpolation; omitted: straight stops),"smoothness":0..100=100,"reverse":bool=false,"dither":bool=true,"opacity":1..100=100,"mode":"normal|multiply|…|behind (paints only transparency)"="normal","layer":id? (default: the active layer; a layer name also works),"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target,"classic":bool? (the Gradient tool's mode: false = Gradient mode, whose refusals on a hidden or Lock All layer's mask use that mode's texts; true or omitted = the generic refusals)}"##,
+            params: r##"{"from":[x,y],"to":[x,y],"style":"linear|radial|angle|reflected|diamond"="linear","colors":["#rrggbb",…]? (evenly spaced),"gradient":preset name?,"stops":[[t,"#rrggbb"|"foreground"|"background"],…]?,"transparency":[[t,0..100],…]? (default: the current gradient, see gradient.presets.select),"method":"classic|perceptual|linear|smooth"? (Photoshop's interpolation; omitted: straight stops; in an 8-bit RGB document a gray Smooth or Perceptual ramp of this tool stays neutral, live Gradient Fill layers keep their own bake),"smoothness":0..100=100,"reverse":bool=false,"dither":bool=true,"opacity":1..100=100,"mode":"normal|multiply|…|behind (paints only transparency)"="normal","layer":id? (default: the active layer; a layer name also works),"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target,"classic":bool? (the Gradient tool's mode: false = Gradient mode, whose refusals on a hidden or Lock All layer's mask use that mode's texts; true or omitted = the generic refusals)}"##,
             enabled: crate::cmd::has_paintable,
             run: gradient,
             journal: true,
@@ -399,10 +582,17 @@ mod gradient_32bit_modes_tests;
 mod gradient_mask_greyed_modes_tests;
 
 #[cfg(test)]
+#[path = "gradient_classic_indexed_tests.rs"]
+mod gradient_classic_indexed_tests;
+
+#[cfg(test)]
 mod bucket_no_op_history_tests;
 
 #[cfg(test)]
 mod bucket_bitmap_tests;
+
+#[cfg(test)]
+mod paint_bucket_all_layers_rule_tests;
 
 #[cfg(test)]
 #[path = "gradient_mask_smooth_transparency_tests.rs"]
@@ -414,3 +604,18 @@ mod bucket_behind_tests;
 #[cfg(test)]
 #[path = "gradient_opacity_step_tests.rs"]
 mod gradient_opacity_step_tests;
+
+#[cfg(test)]
+#[path = "gradient_classic_bitmap_tests.rs"]
+mod gradient_classic_bitmap_tests;
+
+#[cfg(test)]
+#[path = "gradient_dissolve_tests.rs"]
+mod gradient_dissolve_tests;
+
+#[cfg(test)]
+mod gradient_32bit_linear_tests;
+
+#[cfg(test)]
+#[path = "gradient_smooth_neutral_tests.rs"]
+mod gradient_smooth_neutral_tests;

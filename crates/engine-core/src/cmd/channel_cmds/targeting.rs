@@ -148,11 +148,29 @@ fn edits_mask(id: &str) -> bool {
         // Copying a targeted mask (#2928).
         || matches!(id, "edit.copy" | "edit.cut" | "edit.clear")
         || FILL_KEY_IDS.contains(&id)
+        // Liquify (#10457) and Puppet Warp deform a targeted mask.
+        || id == crate::distort_cmds::LIQUIFY
+        || id == crate::distort_cmds::PUPPET
 }
 
-/// The precondition of `id` when `p` targets the active layer's mask (`"target":"mask"`): the
-/// layer needs a mask. None when another precondition applies. Channel Mixer checks every target
-/// but the filter mask itself, a layer mask included (#14406).
+fn has_mask(s: &Session, p: &Value) -> std::result::Result<(), String> {
+    addressed_layer(s, p).and_then(|l| if l.mask.is_some() { Ok(()) } else { Err("the target layer has no layer mask".into()) })
+}
+
+/// Filters that work on a layer's pixels only: Lens Correction, Adaptive Wide Angle and Vanishing
+/// Point, which Photoshop greys out while a mask or channel is targeted (#10457).
+fn refuses_masks(id: &str) -> bool {
+    matches!(id, crate::lens_cmds::LENS | crate::lens_cmds::WIDE | crate::vp_cmds::VP)
+}
+
+/// The precondition of `id` for the target in `p` (named by the caller or filled in from the
+/// Channels panel), when the target decides it: Lens Correction, Adaptive Wide Angle and Vanishing
+/// Point refuse any mask or channel; what edits a smart object's filter mask needs one; and what
+/// edits a targeted layer mask (`"target":"mask"`) needs the layer to have a mask, whatever its
+/// content, plus an RGB or Grayscale document for the Camera Raw Filter; and Liquify and Camera
+/// Raw on an alpha channel or the Quick Mask need that channel, not a pixel layer. None when the
+/// command's own precondition applies. Channel Mixer checks every target but the filter mask
+/// itself, a layer mask included (#14406).
 pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
     // Brightness/Contrast refuses a hidden pixel layer, judged on the call's own params so that a
     // channel target or a `"layer"` they name counts, not only the active layer (#14359).
@@ -166,14 +184,38 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
     {
         return Some(r);
     }
+    // Color Lookup greys some modes, a layer mask and a hidden pixel layer, a named one included
+    // (#14429).
+    if id == crate::adjust_cmds::COLOR_LOOKUP_ID
+        && let Some(r) = crate::adjust_cmds::color_lookup_enabled_with(s, p)
+    {
+        return Some(r);
+    }
     match target_of(p) {
+        // Photoshop greys these out on a targeted mask or channel, so a target named in the params
+        // is refused as one from the Channels panel is (#10457).
+        t if t != Target::Pixels && refuses_masks(id) => Some(Err("not available while a mask or channel is targeted".into())),
         // The commands that paint, fill, filter or adjust the filter mask need a smart object with
         // smart filters, not a pixel layer. Paste keeps its own check (something to paste).
         Target::FilterMask if follows_filter_mask(id) && !PASTE_IDS.contains(&id) => {
             Some(addressed_layer(s, p).and_then(crate::smart_cmds::filter_mask_paintable))
         }
-        Target::Mask if edits_mask(id) => {
-            Some(addressed_layer(s, p).and_then(|l| if l.mask.is_some() { Ok(()) } else { Err("the target layer has no layer mask".into()) }))
+        Target::Mask if edits_mask(id) => Some(has_mask(s, p)),
+        // The Camera Raw Filter filters a targeted mask too (#10457), in the document modes it
+        // takes on a layer.
+        Target::Mask if id == crate::lens_cmds::RAW => Some(has_mask(s, p).and_then(|()| crate::lens_cmds::raw_mode(s))),
+        // An alpha channel or the Quick Mask named in the params takes Liquify and the Camera Raw
+        // Filter on any layer, as one targeted in the Channels panel does (#10457).
+        t @ (Target::Alpha(_) | Target::QuickMask) if id == crate::distort_cmds::LIQUIFY || id == crate::lens_cmds::RAW => {
+            let st = s.active()?;
+            let exists = match t {
+                Target::Alpha(i) => i < st.doc.channels.len(),
+                _ => st.doc.quick_mask.is_some(),
+            };
+            if !exists {
+                return Some(Err("the targeted channel doesn't exist".into()));
+            }
+            Some(if id == crate::lens_cmds::RAW { crate::lens_cmds::raw_mode(s) } else { Ok(()) })
         }
         _ => None,
     }
@@ -287,6 +329,11 @@ pub(crate) fn routed(id: &str) -> bool {
 /// Fill in `"target"` from the targeted channel (or Quick Mask mode) when the caller gave none.
 pub fn inject_target(s: &Session, id: &str, params: Value) -> Value {
     if !routed(id) || params.get("target").is_some() {
+        return params;
+    }
+    // Edit › Transform's presets on a named layer turn that layer's pixels, as Free Transform does
+    // (`transform_cmds::with_panel_target`): the panel's target belongs to the active layer.
+    if follows_vector_mask_target(id) && !matches!(params.get("layer"), None | Some(Value::Null)) {
         return params;
     }
     let Some(st) = s.active() else { return params };
@@ -419,6 +466,14 @@ pub(crate) fn clear_channel(doc: &mut Document, target: &Value, background: [f32
     }
     let (surf, _) = target_surface(doc, None, target)?;
     crate::pixel_fill::fill_color(surf, area, [background[0], background[1], background[2], 1.0], sel.as_ref())
+}
+
+/// Whether a filter would edit a mask or channel instead of the layer's pixels: a targeted layer
+/// mask, alpha channel or Quick Mask (what [`inject_target`] adds to a filter's params). Photoshop
+/// greys out Lens Correction, Adaptive Wide Angle and Vanishing Point then (#10457). A set of
+/// colour channels is still the layer's pixels.
+pub(crate) fn filters_target_a_channel(s: &Session) -> bool {
+    target_of(&inject_target(s, "filter.liquify", Value::Null)) != Target::Pixels
 }
 
 /// The active document targets an alpha channel or is in Quick Mask mode, so pixel commands

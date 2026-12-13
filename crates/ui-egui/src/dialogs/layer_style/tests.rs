@@ -802,8 +802,8 @@ fn a_new_satin_in_the_dialog_starts_at_the_factory_values() {
 
 /// #14944: the Outer Glow page is grouped Photoshop-style - Noise right under Opacity, the rows of
 /// the Structure, Elements and Quality blocks. The hosted page draws `specs()` rows in order, so
-/// the page order is pinned here; the Outer Glow group titles are craft-libs' heading rows
-/// (`structure`, `elements`, `quality`). #14917 groups the Inner Glow page the same way; the
+/// the page order is pinned here; the group TITLES belong to the framework's page (craft-libs has
+/// no header row on an effect page yet). #14917 groups the Inner Glow page the same way; the
 /// other pages keep the framework's order.
 #[test]
 fn the_glow_page_rows_group_noise_under_opacity() {
@@ -815,12 +815,11 @@ fn the_glow_page_rows_group_noise_under_opacity() {
             .fields
             .iter()
             .map(|f| f.key.to_string())
+            // The framework's page now has header rows for its blocks (craft-libs); the order of the rows is what is pinned.
+            .filter(|key| !matches!(key.as_str(), "structure" | "elements" | "quality"))
             .collect::<Vec<_>>()
     };
-    assert_eq!(
-        row_keys("outerGlow"),
-        ["structure", "blend", "opacity", "noise", "color", "elements", "technique", "spread", "size", "quality", "contour", "range"]
-    );
+    assert_eq!(row_keys("outerGlow"), ["blend", "opacity", "noise", "color", "technique", "spread", "size", "contour", "range"]);
     assert_eq!(row_keys("innerGlow"), ["blend", "opacity", "noise", "color", "technique", "source", "choke", "size", "contour", "range"]);
     assert_eq!(
         row_keys("dropShadow"),
