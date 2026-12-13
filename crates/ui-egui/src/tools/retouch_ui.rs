@@ -244,7 +244,7 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
     // before the run: the new layer is the active one afterwards.
     let remove_edits = tool == Tool::Remove && remove_on_smart_object(app);
     let (cmd, mut p): (&str, Value) = match tool {
-        Tool::SpotHealing => ("paint.spotHealing", json!({"type": o.spot_type, "sampleAllLayers": o.sample_all.spot_healing})),
+        Tool::SpotHealing => ("paint.spotHealing", json!({"type": o.spot_type, "mode": o.spot_mode, "sampleAllLayers": o.sample_all.spot_healing})),
         Tool::Remove => {
             // The bar's Subtract from brushed area, or Alt held during the drag (#12543), takes the
             // stroke's footprint out of the pending area instead of adding to it. That holds with

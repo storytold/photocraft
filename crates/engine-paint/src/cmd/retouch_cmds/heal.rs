@@ -427,13 +427,24 @@ enum SpotType {
     ProximityMatch,
 }
 
-/// Fill the stroke area with no source, then gradient-domain blend it into its surroundings. With
-/// `all` (Sample All Layers) it heals what is visible, so it works on an empty layer above the image.
+enum SpotMode {
+    Blend(BlendMode),
+    Replace,
+}
+
+struct SpotOptions {
+    kind: SpotType,
+    mode: SpotMode,
+    sample_all: bool,
+}
+
+/// Fill the stroke area from its surroundings, then adapt the patch to the destination unless
+/// using Replace. Sample All Layers heals what is visible, even on an empty layer above the image.
 ///
 /// Photoshop 25.4 (measured): a dab changes exactly the brush's footprint, and Content-Aware takes
 /// its texture from around it, as Edit › Fill does from its window
 /// ([`crate::content_sampling::sampling_window`] of the stroke's bounds), which is what this samples.
-fn spot_heal_surface(surf: &mut Surface, pre: &Document, stroke: &Stroke, kind: SpotType, all: bool, sel: Option<&Surface>, lock: bool) -> Result<Rect> {
+fn spot_heal_surface(surf: &mut Surface, pre: &Document, stroke: &Stroke, options: SpotOptions, sel: Option<&Surface>, lock: bool) -> Result<Rect> {
     let (bounds, cov) = coverage("paint.spotHealing", stroke)?;
     let size = stroke.brush.size;
     let region_rect = crate::content_sampling::sampling_window(bounds, pre.bounds());
@@ -443,7 +454,7 @@ fn spot_heal_surface(surf: &mut Surface, pre: &Document, stroke: &Stroke, kind: 
     // Proximity Match looks for its source anywhere in that window.
     let margin = (region_rect.width().max(region_rect.height()) / 2) as i32;
     let fmt = surf.format();
-    let img = if all { composite_region(pre, None, SampleLayers::All, region_rect, fmt) } else { Region::read(surf, region_rect) };
+    let img = if options.sample_all { composite_region(pre, None, SampleLayers::All, region_rect, fmt) } else { Region::read(surf, region_rect) };
     let (w, h, ch) = (img.width(), img.height(), img.ch);
     let bw = bounds.width() as usize;
     let mut stroke_cov = vec![0.0f32; w * h];
@@ -461,10 +472,9 @@ fn spot_heal_surface(surf: &mut Surface, pre: &Document, stroke: &Stroke, kind: 
     // carry synthesised values that differ from the untouched surroundings: that mismatch is what the
     // membrane corrects (otherwise the Dirichlet data would be all zero and the blend a no-op).
     let domain = dilate(w, h, &hole, 2);
-    let heal_mask = dilate(w, h, &hole, 1);
     let content_aware =
         |img: &[f32]| inpaint::complete(w, h, ch, img, &domain, &CompleteParams::default()).unwrap_or_else(|| poisson::membrane_fill(w, h, ch, img, &domain));
-    let filled = match kind {
+    let filled = match options.kind {
         SpotType::ContentAware => content_aware(&img.data),
         SpotType::CreateTexture => inpaint::synthesize(w, h, ch, &img.data, &domain, (size / 4.0).clamp(6.0, 32.0) as usize, 0x5eed),
         SpotType::ProximityMatch => {
@@ -476,10 +486,14 @@ fn spot_heal_surface(surf: &mut Surface, pre: &Document, stroke: &Stroke, kind: 
         }
     };
     let src = Region { rect: region_rect, ch, data: filled };
-    let healed = heal_region(&fmt, &src, &img, &heal_mask);
+    let (paint, blend) = match options.mode {
+        SpotMode::Blend(blend) => (heal_region(&fmt, &src, &img, &dilate(w, h, &hole, 1)), blend),
+        // As with the Healing Brush, Replace copies the source patch without the healing solve.
+        SpotMode::Replace => (src, BlendMode::Normal),
+    };
     let dmg = bounds.intersect(&region_rect);
     let dmg_cov: Vec<f32> = (dmg.y0..dmg.y1).flat_map(|y| (dmg.x0..dmg.x1).map(move |x| (x, y))).map(|(x, y)| stroke_cov[img.index(x, y)]).collect();
-    Ok(apply_coverage(surf, dmg, &dmg_cov, stroke.brush.opacity, sel, lock, &healed, BlendMode::Normal))
+    Ok(apply_coverage(surf, dmg, &dmg_cov, stroke.brush.opacity, sel, lock, &paint, blend))
 }
 
 pub(super) fn spot_healing(s: &mut Session, p: &Value) -> Result<Value> {
@@ -492,8 +506,23 @@ pub(super) fn spot_healing(s: &mut Session, p: &Value) -> Result<Value> {
         "proximityMatch" => SpotType::ProximityMatch,
         o => return Err(bad(CMD, format!("unknown type `{o}` (contentAware|createTexture|proximityMatch)"))),
     };
-    let all = sample_all_layers(p);
-    let dmg = run_stroke(s, "Spot Healing Brush", id, p, |pre, surf, sel, lock| spot_heal_surface(surf, pre, &stroke, kind, all, sel, lock))?;
+    let mode = match p.get("mode") {
+        None => "normal",
+        Some(value) => value.as_str().ok_or_else(|| bad(CMD, "mode must be a string"))?,
+    };
+    let mode = match mode {
+        "normal" => SpotMode::Blend(BlendMode::Normal),
+        "replace" => SpotMode::Replace,
+        "multiply" => SpotMode::Blend(BlendMode::Multiply),
+        "screen" => SpotMode::Blend(BlendMode::Screen),
+        "darken" => SpotMode::Blend(BlendMode::Darken),
+        "lighten" => SpotMode::Blend(BlendMode::Lighten),
+        "color" => SpotMode::Blend(BlendMode::Color),
+        "luminosity" => SpotMode::Blend(BlendMode::Luminosity),
+        other => return Err(bad(CMD, format!("unknown blend mode `{other}`"))),
+    };
+    let options = SpotOptions { kind, mode, sample_all: sample_all_layers(p) };
+    let dmg = run_stroke(s, "Spot Healing Brush", id, p, |pre, surf, sel, lock| spot_heal_surface(surf, pre, &stroke, options, sel, lock))?;
     Ok(json!({ "damage": damage_json(dmg) }))
 }
 

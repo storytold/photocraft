@@ -336,7 +336,9 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Spot Healing Brush",
             menu: &[],
             shortcut: None,
-            params: brush_params!(r#","type":"contentAware|createTexture|proximityMatch"="contentAware","sampleAllLayers":bool=false"#),
+            params: brush_params!(
+                r#","type":"contentAware|createTexture|proximityMatch"="contentAware","mode":"normal|replace|multiply|screen|darken|lighten|color|luminosity"="normal","sampleAllLayers":bool=false"#
+            ),
             enabled: has_pixel_layer,
             run: spot_healing,
             journal: true,
@@ -466,6 +468,9 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod spot_healing_mode_tests;
 
 #[cfg(test)]
 mod clone_source_layer_tests;

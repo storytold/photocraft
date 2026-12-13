@@ -329,6 +329,8 @@ pub struct ToolOptions {
     pub healing_replace: bool,
     /// Spot Healing: contentAware | createTexture | proximityMatch
     pub spot_type: String,
+    /// Spot Healing blend mode, including Replace. Passed to the stroke as a tool option.
+    pub spot_mode: String,
     /// Patch: source (repair the selection) | destination (repair where it is dragged).
     pub patch_mode: String,
     /// Normal Patch option; the pixel operation is unchanged until its effect is measured.
@@ -861,6 +863,7 @@ impl Default for ToolOptions {
             clone_sample: "current".into(),
             healing_replace: false,
             spot_type: "contentAware".into(),
+            spot_mode: "normal".into(),
             patch_mode: "source".into(),
             patch_transparent: false,
             patch_diffusion: 5.0,
