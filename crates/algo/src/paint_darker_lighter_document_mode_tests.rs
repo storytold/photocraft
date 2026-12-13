@@ -1,0 +1,47 @@
+//! #17533: Darker / Lighter Color compare whole levels in an 8-bit RGB document only. Indexed and
+//! Multichannel documents keep their layers in RGB surfaces too, and keep the unrounded compare, as
+//! the document render does.
+
+use photocraft_color::{ColorMode, PixelFormat};
+use photocraft_raster::Surface;
+
+use super::{BlendMode, FillMode, GradientShape, Rect, in_document_mode, paint_gradient};
+
+/// A flat (79, 140, 201) Lighter Color gradient over opaque grey 128: one whole level apart, equal
+/// once rounded. Returns the painted pixel.
+fn lighter_over_grey(mode: Option<ColorMode>) -> Vec<f32> {
+    let mut surface = Surface::new(PixelFormat::RGBA8);
+    let grey = 128.0 / 255.0;
+    surface.fill_rect(Rect::new(0, 0, 4, 1), &[grey, grey, grey, 1.0]);
+    let c = [79.0 / 255.0, 140.0 / 255.0, 201.0 / 255.0, 1.0];
+    in_document_mode(mode, || {
+        paint_gradient(
+            &mut surface,
+            Rect::new(0, 0, 4, 1),
+            (0.0, 0.0),
+            (4.0, 0.0),
+            GradientShape::Linear,
+            &[(0.0, c), (1.0, c)],
+            false,
+            1.0,
+            FillMode::Blend(BlendMode::LighterColor),
+            false,
+            None,
+            false,
+        );
+    });
+    surface.pixel(1, 0)
+}
+
+#[test]
+fn only_an_rgb_document_compares_whole_levels() {
+    let grey = 128.0 / 255.0;
+    for mode in [None, Some(ColorMode::Rgb)] {
+        let p = lighter_over_grey(mode);
+        assert!((p[0] - grey).abs() < 0.5 / 255.0, "{mode:?}: the tie keeps the base, got {p:?}");
+    }
+    for mode in [ColorMode::Indexed, ColorMode::Multichannel] {
+        let p = lighter_over_grey(Some(mode));
+        assert!((p[0] - 79.0 / 255.0).abs() < 0.5 / 255.0, "{mode:?}: the unrounded compare takes the source, got {p:?}");
+    }
+}
