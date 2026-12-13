@@ -137,14 +137,17 @@ fn import_flat_impl_with_options(
     }
     // A PNG whose rows come in final order is decoded straight into the tiles.
     let streamed = match stream_min {
-        Some(min) if format == Some(Format::Png) => import_png_streamed(name, bytes, opts, ctl, min)?,
+        Some(min) if format == Some(Format::Png) => {
+            import_png_streamed(name, bytes, opts, ctl, min).map_err(|e| crate::png_size::refusal(bytes, &decode_limits(opts), e))?
+        }
         _ => None,
     };
     let (mut r, img) = match streamed {
         Some(r) => (r, None),
         None => {
             let limits = decode_limits(opts);
-            let img = codecs::decode_as_with(format.ok_or(codecs::CodecError::UnknownFormat)?, bytes, &codecs::DecodeOptions { limits, ..Default::default() })?;
+            let img = codecs::decode_as_with(format.ok_or(codecs::CodecError::UnknownFormat)?, bytes, &codecs::DecodeOptions { limits, ..Default::default() })
+                .map_err(|e| if format == Some(Format::Png) { crate::png_size::refusal(bytes, &limits, e.into()) } else { e.into() })?;
             ctl.check().map_err(|_| IoError::Cancelled)?;
             ctl.progress(0.6);
             (image_to_document_with(name, &img, ctl)?, Some(img))
