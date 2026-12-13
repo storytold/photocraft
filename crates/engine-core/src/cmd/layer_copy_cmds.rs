@@ -423,6 +423,9 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
         }
         copies.layers.push(l);
     }
+    // A smart object imported from a PSD names its contents in the source's `lnk` blocks: they
+    // travel with it, or it can no longer be opened or re-rendered there (#16933).
+    crate::edit_cmds::copy_linked_sources(&sdoc, &mut copies)?;
     // A name other than the copy's own was typed (#9023).
     let mut typed = None;
     if let (Some(name), [l]) = (p.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()), copies.layers.as_mut_slice()) {
@@ -480,6 +483,7 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     let (dx, dy) = (dx.round() as i32, dy.round() as i32);
     translate_copies(&mut copies, &ddoc, dx, dy);
     let patterns: Vec<_> = sdoc.patterns.iter().filter(|pat| !ddoc.patterns.iter().any(|d| d.id == pat.id)).cloned().collect();
+    let linked = crate::edit_cmds::linked_to_land(&ddoc, &copies, "copy")?;
     let styles = std::mem::take(&mut copies.text_styles);
     s.set_active(dest);
     // One layer or several, the step is "Duplicate Layer" (#14611).
@@ -487,6 +491,7 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     let edited = s.edit(label, |doc, active| {
         doc.patterns.extend(patterns);
         land_text_styles(doc, styles);
+        doc.metadata.psd_global_blocks.extend(linked);
         let mut above = *active;
         let mut new = Vec::with_capacity(copies.layers.len());
         // The first copy goes where a new layer would; the rest stack above it.
@@ -563,6 +568,8 @@ pub(crate) fn duplicate_to_new_document(s: &mut Session, p: &Value) -> Result<Va
         }
         nd.layers.push(l);
     }
+    // The new document holds the `lnk` records its smart objects name (#16933).
+    crate::edit_cmds::copy_linked_sources(&sdoc, &mut nd)?;
     // Contents ids belong to a document: fresh ones keep the copies independent of the
     // source while preserving sharing within the batch (as `adapt_copies` does).
     let mut contents = HashMap::new();
