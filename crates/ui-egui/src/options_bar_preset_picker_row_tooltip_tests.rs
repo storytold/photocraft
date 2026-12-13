@@ -108,3 +108,40 @@ fn a_click_below_the_rows_deselects_without_applying_anything() {
     assert_eq!(h.state().session.journal.len(), journal, "no command ran");
     assert!(picker(&h).is_some() && h.state().ui.tool_preset_picker, "the picker stays open");
 }
+
+/// A press that began below the browser and a release inside it, in one input pass, is not a click
+/// on the empty part: egui's `interact_pos()` in that pass is the release, so the press point must
+/// come from the press event itself (#19788).
+#[test]
+fn a_press_below_the_browser_released_inside_it_in_one_pass_keeps_the_selection() {
+    let mut h = opened(Tool::Gradient);
+    let at = row(&h, "Reflected Gradient").expect("the row").center();
+    click(&mut h, at);
+    assert_eq!(h.state().ui.presets_ui.selected.get("toolPresets").map(String::as_str), Some("Reflected Gradient"), "the row is selected");
+    let applied_style = h.state().ui.tool_options.gradient_style.clone();
+
+    let popover = picker(&h).expect("the picker stays open after a pick");
+    let check_top = h
+        .query_all_by_role_and_label(Role::CheckBox, "Current Tool Only")
+        .map(|n| n.rect())
+        .find(|r| popover.contains_rect(*r))
+        .expect("the picker's check box")
+        .top();
+    // The browser ends a few points above the check box: press just below its bottom edge,
+    // release just above it, both in one pass.
+    let release = Pos2::new(popover.center().x, check_top - 6.0);
+    let press = Pos2::new(popover.center().x, check_top - 2.0);
+    h.hover_at(press);
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: press, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.event(egui::Event::PointerButton { pos: release, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(3);
+
+    assert_eq!(
+        h.state().ui.presets_ui.selected.get("toolPresets").map(String::as_str),
+        Some("Reflected Gradient"),
+        "a press that began outside the browser does not deselect"
+    );
+    assert_eq!(h.state().ui.tool_options.gradient_style, applied_style, "no preset was applied");
+    assert!(picker(&h).is_some() && h.state().ui.tool_preset_picker, "the picker stays open");
+}

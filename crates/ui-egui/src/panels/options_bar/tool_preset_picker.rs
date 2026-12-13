@@ -108,7 +108,17 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
                         let mut press_at: Option<egui::Pos2> = ui.ctx().data(|d| d.get_temp(press_key));
                         let released = ui.ctx().input(|i| {
                             if i.pointer.button_pressed(egui::PointerButton::Primary) {
-                                press_at = i.pointer.interact_pos();
+                                // The press event's own position, not `interact_pos()`: a press and a
+                                // release in one pass leave `interact_pos()` at the release, which would
+                                // record an outside press as starting inside the browser.
+                                press_at = i
+                                    .events
+                                    .iter()
+                                    .find_map(|event| match event {
+                                        egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. } => Some(*pos),
+                                        _ => None,
+                                    })
+                                    .or_else(|| i.pointer.interact_pos());
                             } else if !i.pointer.any_down() && !i.pointer.button_released(egui::PointerButton::Primary) {
                                 press_at = None;
                             }
