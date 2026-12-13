@@ -166,10 +166,8 @@ fn separate_straight_lines_are_refused() {
 
 #[test]
 fn a_line_beside_a_triangle_is_stored() {
-    let mut s = with_work_path(Path::new(vec![
-        Subpath::polyline(&[(10.0, 100.0), (150.0, 100.0)]),
-        Subpath::polygon(&[(10.0, 10.0), (90.0, 10.0), (50.0, 80.0)]),
-    ]));
+    let mut s =
+        with_work_path(Path::new(vec![Subpath::polyline(&[(10.0, 100.0), (150.0, 100.0)]), Subpath::polygon(&[(10.0, 10.0), (90.0, 10.0), (50.0, 80.0)])]));
     assert_eq!(define_custom_shape_refusal(&s, None), None);
     s.execute("edit.defineCustomShape", json!({"name": "Mixed"})).unwrap();
     assert_eq!(stored(&s), 1);
