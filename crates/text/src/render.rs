@@ -643,13 +643,15 @@ fn paint_color_glyphs(
     Some(())
 }
 
+/// Paints the bitmap glyphs (sbix, CBDT) of `layout` into the premultiplied accumulator `acc`
+/// (`size`, `format`'s colour channels then alpha) within `limits`, and returns the indices, in
+/// order, of the glyphs that painted: their outlines are left out of the plain passes.
 fn paint_bitmap_glyphs(
     layout: &TextLayout,
     xf: &Xform,
     warp: Option<&Warp>,
     format: &PixelFormat,
-    acc: &mut [f32],
-    size: (usize, usize),
+    (acc, size): (&mut [f32], (usize, usize)),
     limits: &mut Limits,
     dirty_rows: &mut [bool],
 ) -> Vec<usize> {
@@ -875,7 +877,7 @@ pub(crate) fn rasterize_passes(
     // Plain glyphs and decorations are already paid for. Bitmaps may use only
     // what remains, and are painted first so decorations still cover them.
     let before_bitmaps = limits.work;
-    let painted_bitmaps = paint_bitmap_glyphs(layout, &xf, warp, &format, &mut acc, (w, h), &mut limits, &mut dirty_rows);
+    let painted_bitmaps = paint_bitmap_glyphs(layout, &xf, warp, &format, (acc.as_mut_slice(), (w, h)), &mut limits, &mut dirty_rows);
     for ((c, _, pass), sub) in colors.iter().zip(pass_rects) {
         if sub.is_empty() {
             continue;
