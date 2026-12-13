@@ -26,5 +26,8 @@ pub fn import(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt) -
     let options = ImportOptions { pdf_pages: None, ..*opts };
     let mut result = crate::pdf_import::import_transparent(name, &converted.pdf, &options, ctl)?;
     result.warnings.extend(converted.warnings.into_iter().map(|w| format!("EPS: {w}")));
+    // Nothing writes EPS back: Save asks for a new file instead of replacing the artwork, whatever
+    // the source is named.
+    result.source_read_only = true;
     Ok(result)
 }

@@ -1802,6 +1802,9 @@ mod tests {
     fn eps_renders_what_its_postscript_paints() {
         assert_eq!(import_preflight("art.eps", EPS), ImportPreflight::Unbounded);
         left_red_right_clear(&import("art.eps", EPS).expect("EPS by content"));
+        // Opened as EPS under another format's name, the source still is not saved over.
+        let misnamed = crate::import_with_options_as("art.psd", EPS, Some("eps"), &crate::ImportOptions::default()).expect("EPS named .psd");
+        assert!(misnamed.source_read_only, "an EPS source is not replaced by Save");
         left_red_right_clear(&crate::import_with_options_as("contents", EPS, Some("eps"), &crate::ImportOptions::default()).expect("EPS by explicit type"));
         let legacy = [&b"%!PS-Adobe-3.0\n%AI5_FileFormat 3\n"[..], &EPS[EPS.iter().position(|&b| b == b'\n').unwrap_or(0) + 1..]].concat();
         assert_eq!(photocraft_formats::detect("old.ai", &legacy), Some(photocraft_formats::Format::Illustrator));
