@@ -25,6 +25,9 @@ pub(crate) const LAST_CREATED: SaveKey = SaveKey::new("photocraft.file.new");
 /// The SAVED-tier key of the dialog's place and size.
 const WINDOW: SaveKey = SaveKey::new("photocraft.file.new.window");
 
+/// The Color Profile entry Don't Color Manage (#14032): the `profile` that makes `file.new` create an untagged document.
+const UNMANAGED: &str = "none";
+
 /// The colour modes the dialog offers, with the engine's mode of each.
 const MODES: [(ColorMode, DialogMode); 5] = [
     (ColorMode::Bitmap, DialogMode::Bitmap),
@@ -51,8 +54,12 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> DialogId {
         let mut dialog = NewDocumentDialog::new(Bind::bound(options))
             .background_color(background)
             .profiles(profiles.clone())
+            .unmanaged_profile(UNMANAGED)
             .custom_pixel_aspects(custom.clone())
             .app_name("PhotoCraft")
+            // Saved is the second tab, and Create (Enter too) is greyed while it holds no presets (#14037).
+            .saved_after_recent(true)
+            .grey_create_on_empty_saved(true)
             .remember(WINDOW);
         if let Some(size) = clipboard {
             dialog = dialog.clipboard(size);
@@ -289,3 +296,6 @@ pub(crate) fn to_options(settings: &DocumentSettings) -> DocumentOptions {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod saved_tab_tests;

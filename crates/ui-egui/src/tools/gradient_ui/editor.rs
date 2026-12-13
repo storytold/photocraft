@@ -12,7 +12,7 @@ use craft::ui::layout_components::Row;
 use craft::ui::runtime::env::Label;
 use serde_json::json;
 
-use super::{properties_panel, selected_gradient, stops};
+use super::{properties_panel, selected_gradient, stop_color_picker_title, stops};
 use crate::{PhotocraftApp, color_picker_ui, panel_docking};
 
 /// The panel body: the selected gradient fill layer's rows, else the tool gradient's stop bar with Save As Preset and
@@ -69,7 +69,7 @@ fn tool_gradient(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let rgb = shown.color.get(requested.index).map_or([0.0; 3], |s| [s.color.r, s.color.g, s.color.b]);
         color_picker_ui::open_for_command(
             app,
-            "Color Picker (Stop Color)",
+            &stop_color_picker_title(),
             rgb,
             photocraft_engine::presets::gradients::STOP,
             json!({"action": "color", "index": requested.index}),

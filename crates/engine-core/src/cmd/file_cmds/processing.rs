@@ -1,12 +1,17 @@
+use std::cell::Cell;
+
 use super::batch_run::{BatchInput, TreeNaming, batch_inputs_tree, process_document_copies, process_tree};
 use super::open::import_opened;
-use super::paths::{file_name, list_images, read_file, stem, untitled_name};
+use super::paths::{file_name, list_images, read_file, untitled_name};
 use super::save::SaveOpts;
 use super::{
     ColorMode, Document, EngineError, Layer, LayerContent, LayerId, Result, Session, Surface, Value, buffer_surface, flattened_checked, json, size_param,
     str_param,
 };
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "image_processor_empty_source_tests.rs"]
+mod image_processor_empty_source_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "image_processor_formats_tests.rs"]
 mod image_processor_formats_tests;
@@ -101,7 +106,8 @@ pub(super) fn parse_steps(v: &Value) -> Result<Vec<(String, Value)>> {
 /// Resize and export folder inputs or copies of the current/all open documents.
 /// An omitted `source` keeps the folder-input contract; document sources include unsaved
 /// edits without modifying the original documents. Invalid parameters and missing documents
-/// return an error; processing failures and output-name collisions appear in per-file errors.
+/// return an error, as does a folder source with no openable images. Processing failures and
+/// output-name collisions appear in per-file errors.
 pub(super) fn image_processor(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = IMAGE_PROCESSOR;
     let source = match p.get("source") {
@@ -134,8 +140,11 @@ pub(super) fn image_processor(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(false)
     };
     let r = if source == "folder" {
-        let inputs = batch_inputs_tree(p, cmd, &output)?;
-        process_tree(s, &inputs, &output, format, save, TreeNaming::Unique, &process)
+        let inputs = image_processor_folder_inputs(p, &output)?;
+        let opened = Cell::new(false);
+        let result = process_image_processor_folder(s, &inputs, &output, format, save, &opened, &process);
+        require_opened_source(&opened)?;
+        result
     } else {
         let documents = if source == "current" { vec![s.active().ok_or(EngineError::NoDocument)?] } else { s.documents().iter().map(|st| &**st).collect() };
         if documents.is_empty() {
@@ -148,6 +157,38 @@ pub(super) fn image_processor(s: &mut Session, p: &Value) -> Result<Value> {
 
 const IMAGE_PROCESSOR: &str = "file.scripts.imageProcessor";
 const IMAGE_PROCESSOR_NO_FORMAT: &str = "You must save to at least one file type.";
+const IMAGE_PROCESSOR_NO_SOURCE: &str = "There were no source files that could be opened by PhotoCraft.";
+
+fn image_processor_folder_inputs(p: &Value, output: &str) -> Result<Vec<BatchInput>> {
+    if p.get("input").or_else(|| p.get("files")).and_then(Value::as_str) == Some("") {
+        // Treat the empty dialog field as an empty file list while retaining normal validation.
+        let mut params = p.clone();
+        params["input"] = json!([]);
+        return batch_inputs_tree(&params, IMAGE_PROCESSOR, output);
+    }
+    batch_inputs_tree(p, IMAGE_PROCESSOR, output)
+}
+
+/// The runner calls `process` only after it opens an input. Export and processing failures
+/// still belong in the per-file report, even when none of the opened inputs could be saved.
+fn process_image_processor_folder(
+    s: &Session,
+    inputs: &[BatchInput],
+    output: &str,
+    format: &str,
+    save: SaveOpts,
+    opened: &Cell<bool>,
+    process: &dyn Fn(&mut Session, &str) -> Result<bool>,
+) -> Value {
+    process_tree(s, inputs, output, format, save, TreeNaming::Unique, &|scratch, out| {
+        opened.set(true);
+        process(scratch, out)
+    })
+}
+
+fn require_opened_source(opened: &Cell<bool>) -> Result<()> {
+    if opened.get() { Ok(()) } else { Err(EngineError::Other(IMAGE_PROCESSOR_NO_SOURCE.into())) }
+}
 
 fn image_processor_param(message: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: IMAGE_PROCESSOR.into(), msg: message.into() }
@@ -224,17 +265,22 @@ fn image_processor_formats(s: &Session, p: &Value, source: &str, output: &str) -
         return Err(image_processor_param(IMAGE_PROCESSOR_NO_FORMAT));
     }
     let inputs = match source {
-        "folder" => ProcessorInputs::Folder(batch_inputs_tree(p, IMAGE_PROCESSOR, output)?),
+        "folder" => ProcessorInputs::Folder(image_processor_folder_inputs(p, output)?),
         "current" => ProcessorInputs::Documents(vec![s.active().ok_or(EngineError::NoDocument)?]),
         _ if s.documents().is_empty() => return Err(EngineError::NoDocument),
         _ => ProcessorInputs::Documents(s.documents().iter().map(|st| &**st).collect()),
     };
+    run_processor_formats(s, &inputs, output, formats)
+}
+
+fn run_processor_formats(s: &Session, inputs: &ProcessorInputs<'_>, output: &str, formats: impl IntoIterator<Item = ProcessorFormat>) -> Result<Value> {
     let mut files = Vec::new();
     let mut errors = Vec::new();
+    let opened = Cell::new(false);
     for format in formats {
         // The existing runners prepare fresh scratch documents for each output.
         let process = |scratch: &mut Session, out: &str| {
-            if let ProcessorInputs::Folder(inputs) = &inputs
+            if let ProcessorInputs::Folder(inputs) = inputs
                 && super::paths::is_file(out)
                 && inputs.iter().any(|input| super::paths::same_file(&input.path, out))
             {
@@ -248,8 +294,8 @@ fn image_processor_formats(s: &Session, p: &Value, source: &str, output: &str) -
             }
             Ok(false)
         };
-        let mut result = match &inputs {
-            ProcessorInputs::Folder(inputs) => process_tree(s, inputs, output, format.extension, format.save, TreeNaming::Unique, &process),
+        let mut result = match inputs {
+            ProcessorInputs::Folder(inputs) => process_image_processor_folder(s, inputs, output, format.extension, format.save, &opened, &process),
             ProcessorInputs::Documents(documents) => process_document_copies(s, documents, output, format.extension, format.save, &process),
         };
         if let Some(Value::Array(written)) = result.get_mut("files").map(Value::take) {
@@ -265,7 +311,17 @@ fn image_processor_formats(s: &Session, p: &Value, source: &str, output: &str) -
             }));
         }
     }
+    if matches!(inputs, ProcessorInputs::Folder(_)) {
+        require_opened_source(&opened)?;
+    }
     Ok(json!({"files": files, "errors": errors}))
+}
+
+/// Auto-Align's `reference` for a stack of `n` files whose first file is the layer `first`: two files leave the choice
+/// to Auto-Align (its default, the bottom layer, is the reference the application was measured to use, #13995); three
+/// or more are not measured and keep today's reference, the first file.
+pub(super) fn align_reference(first: Option<LayerId>, n: usize) -> Value {
+    first.filter(|_| n > 2).map_or(Value::Null, |id| json!(id.0))
 }
 
 pub(super) fn load_files_into_stack(s: &mut Session, p: &Value) -> Result<Value> {
@@ -283,20 +339,29 @@ pub(super) fn load_files_into_stack(s: &mut Session, p: &Value) -> Result<Value>
         let bytes = read_file(path)?;
         docs.push((file_name(path), import_opened(s, &file_name(path), &bytes)?));
     }
-    let first = &docs[0].1;
+    // The last file is the bottom layer and gives the stack its mode, depth, resolution and
+    // profile, as the reference's Load Layers does (#13995).
+    let Some((_, base)) = docs.last() else { return Err(EngineError::BadParams { cmd: cmd.into(), msg: "no files to load".into() }) };
     let w = docs.iter().map(|(_, d)| d.size.width).max().unwrap_or(1);
     let h = docs.iter().map(|(_, d)| d.size.height).max().unwrap_or(1);
     // A new unsaved "Untitled-N" document, like Photoshop's Load Layers, not one named after a file.
     let doc_name = untitled_name("Untitled", |n| s.documents().iter().any(|d| d.doc.name == n) || s.held_open_named(n));
-    // The smart object (Create Smart Object) keeps the first file's name.
-    let smart_name = stem(&paths[0]);
-    let mut stack = Document::new(doc_name, photocraft_doc::Size::new(w, h), first.mode, first.depth);
-    stack.resolution_dpi = first.resolution_dpi;
-    stack.icc_profile = first.icc_profile.clone();
+    // A 16-bit file raises an 8-bit stack to 16 bits/channel, as the reference does (#13997); a
+    // 32-bit file doesn't, and a 16- or 32-bit base keeps its depth.
+    let raise = base.depth == photocraft_color::SampleType::U8 && docs.iter().any(|(_, d)| d.depth == photocraft_color::SampleType::U16);
+    let depth = if raise { photocraft_color::SampleType::U16 } else { base.depth };
+    let mut stack = Document::new(doc_name, photocraft_doc::Size::new(w, h), base.mode, depth);
+    stack.resolution_dpi = base.resolution_dpi;
+    stack.icc_profile = base.icc_profile.clone();
     let fmt = stack.pixel_format();
-    // First file at the bottom, like Photoshop's script.
-    for (name, d) in &docs {
-        stack.layers.push(Layer::new(name.clone(), LayerContent::Raster(flattened_checked(d, fmt, cmd)?)));
+    // The first file on top, the last at the bottom (layers are stored bottom first).
+    let mut first = None;
+    for (i, (name, d)) in docs.iter().enumerate().rev() {
+        let layer = Layer::new(name.clone(), LayerContent::Raster(flattened_checked(d, fmt, cmd)?));
+        if i == 0 {
+            first = Some(layer.id);
+        }
+        stack.layers.push(layer);
     }
     let n = stack.layers.len();
     let smart = p.get("createSmartObject").and_then(Value::as_bool).unwrap_or(false);
@@ -308,17 +373,20 @@ pub(super) fn load_files_into_stack(s: &mut Session, p: &Value) -> Result<Value>
         // for Layer › Smart Objects › Stack Mode. Like Photoshop, they sit at the top level of the
         // contents, with no wrapper group.
         let layers = std::mem::take(&mut *stack.layers);
-        let smart = crate::smart_cmds::layers_to_smart(&stack, &smart_name, layers)?;
+        let smart = crate::smart_cmds::layers_to_smart(&stack, &top_layer_name(&layers), layers)?;
         stack.layers = vec![smart].into();
     }
     let i = s.add_document(stack, None);
     if align {
         s.execute("select.allLayers", json!({}))?;
-        s.execute("edit.autoAlignLayers", json!({"projection": "auto"}))?;
+        // Two files: the bottom layer, now the last file, is the reference (measured, #13995). Three or more
+        // files are not measured and keep today's reference, the first file (it used to be the bottom layer).
+        let reference = align_reference(first, n);
+        s.execute("edit.autoAlignLayers", json!({"projection": "auto", "reference": reference}))?;
         if smart {
             s.edit("Convert to Smart Object", |doc, active| {
                 let layers = std::mem::take(&mut *doc.layers);
-                let smart = crate::smart_cmds::layers_to_smart(doc, &smart_name, layers)?;
+                let smart = crate::smart_cmds::layers_to_smart(doc, &top_layer_name(&layers), layers)?;
                 *active = Some(smart.id);
                 doc.layers = vec![smart].into();
                 Ok(())
@@ -329,6 +397,13 @@ pub(super) fn load_files_into_stack(s: &mut Session, p: &Value) -> Result<Value>
         }
     }
     Ok(json!({"document": i, "layers": n}))
+}
+
+/// The smart object of Load Files into Stack (Create Smart Object) is named exactly like the top
+/// layer inside it, extension included, as the reference names it (#13998); its contents take
+/// the same text (`<name>.pcraft`).
+fn top_layer_name(layers: &[Layer]) -> String {
+    layers.last().map(|l| l.name.clone()).unwrap_or_default()
 }
 
 // ---------- Scripts: flatten effects / masks ----------

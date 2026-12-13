@@ -73,7 +73,32 @@ fn salt(app: &PhotocraftApp) -> Option<(DocId, u64, Tool)> {
 fn box_shows(app: &PhotocraftApp) -> bool {
     app.ui.transform.is_none()
         && app.ui.view.shows(app.ui.view.show.target_path)
-        && matches!(app.ui.tool, Tool::PathSelection | Tool::Rectangle | Tool::EllipseShape | Tool::Triangle | Tool::Polygon | Tool::Star | Tool::Line)
+        && matches!(
+            app.ui.tool,
+            Tool::PathSelection | Tool::Rectangle | Tool::EllipseShape | Tool::Triangle | Tool::Polygon | Tool::Star | Tool::Line | Tool::CustomShape
+        )
+}
+
+/// The shape layers the box or a corner widget is editing: the selected shape layers while one of them holds a press.
+/// They are not snap targets, so a handle does not snap to the starting edges and centres of the shapes it scales.
+pub(crate) fn pressed_layers(app: &PhotocraftApp) -> Vec<LayerId> {
+    if !editing(app) {
+        return Vec::new();
+    }
+    let mut layers: Vec<LayerId> = if box_shows(app) {
+        selection(app, live_line(app).is_some()).map(|(layers, _)| layers.into_iter().map(LayerId).collect()).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    // The corner widgets show without the box (Target Path hidden, the Move tool) and beside other layers in a mixed
+    // selection: the shapes they round are not targets either.
+    for target in corner_targets(app) {
+        let id = LayerId(target.key);
+        if !layers.contains(&id) {
+            layers.push(id);
+        }
+    }
+    layers
 }
 
 /// The selected shape layers and the box round their paths `[x0, y0, x1, y1]`. `None` unless at least
@@ -84,6 +109,16 @@ fn selection(app: &PhotocraftApp, flat_ok: bool) -> Option<(Vec<u64>, [f64; 4])>
     let ids = st.selected_layers();
     if ids.is_empty() {
         return None;
+    }
+    // #13472: with the Custom Shape tool, the box goes on the layer that tool last placed, and on no other
+    // selection. A placed custom shape is a plain path shape in the document, like a Pen or Make Shape one,
+    // so those layers keep today's no-box look with this tool (not measured); the placement record lives in
+    // the Shapes panel's state, set by the tool's own drag.
+    if app.ui.tool == Tool::CustomShape {
+        let (doc, placed) = app.ui.presets_ui.placed_custom_shape?;
+        if st.doc.id != doc || ids != [LayerId(placed)] {
+            return None;
+        }
     }
     let mut layers = Vec::with_capacity(ids.len());
     let mut rect: Option<[f64; 4]> = None;
@@ -294,12 +329,12 @@ fn corner_target(layer: u64, live: &LiveShape) -> Option<CornerTarget> {
             let corners = (0..4).map(|i| CornerPoint::new(at(v[i]), at(v[(i + 3) % 4]), at(v[(i + 1) % 4]), radii[i], CornerKind::Round)).collect();
             Some(CornerTarget::new(layer, corners, true))
         }
-        LiveShape::Polygon { rect, sides, star_ratio, corner_radius } => {
+        LiveShape::Polygon { rect, sides, star_ratio, corner_radius, fills_box } => {
             let [x, y, w, h] = normal_rect(rect)?;
             if !(star_ratio.is_finite() && corner_radius.is_finite()) {
                 return None;
             }
-            let sharp = shapes::polygon(x, y, w, h, sides, star_ratio);
+            let sharp = shapes::regular_polygon(x, y, w, h, sides, star_ratio, fills_box);
             let vertices: Vec<[f64; 2]> = sharp.subpaths.first()?.knots.iter().map(|k| [k.anchor.x, k.anchor.y]).collect();
             let n = vertices.len();
             // A star's inner points stay sharp, so they have no widget.
@@ -356,9 +391,9 @@ fn rounded_path(live: &LiveShape, radii: &[f64]) -> Option<Path> {
             let at = |i: usize| radii.get(i).copied().unwrap_or(0.0);
             Some(shapes::rounded_rect(x, y, w, h, [at(0), at(1), at(2), at(3)]))
         }
-        LiveShape::Polygon { rect, sides, star_ratio, .. } => {
+        LiveShape::Polygon { rect, sides, star_ratio, fills_box, .. } => {
             let corner_radius = radii.first().copied().unwrap_or(0.0);
-            Some(shapes::live_path(&LiveShape::Polygon { rect, sides, star_ratio, corner_radius }))
+            Some(shapes::live_path(&LiveShape::Polygon { rect, sides, star_ratio, corner_radius, fills_box }))
         }
         LiveShape::Triangle { rect, .. } => Some(shapes::live_path(&LiveShape::Triangle { rect, corner_radius: radii.first().copied().unwrap_or(0.0) })),
         LiveShape::Ellipse { .. } | LiveShape::Line { .. } | LiveShape::ArrowLine { .. } => None,
@@ -410,11 +445,19 @@ fn commit_corners(app: &mut PhotocraftApp, targets: &[CornerTarget], change: Opt
     for edit in &change.targets {
         let Some(target) = targets.iter().find(|t| t.key == edit.key) else { continue };
         let radii = &edit.radii;
-        let params = if target.individual {
+        let mut params = if target.individual {
             json!({"layer": edit.key, "radii": radii, "coalesce": key})
         } else {
             json!({"layer": edit.key, "cornerRadius": radii.first().copied().unwrap_or(0.0), "coalesce": key})
         };
+        // #13300 measures Properties, not this widget: declare the unchanged canvas label explicitly.
+        let polygon = app.session.active().and_then(|st| st.doc.layer(LayerId(edit.key))).is_some_and(|layer| match &layer.content {
+            LayerContent::Shape(sh) => matches!(sh.live.as_ref(), Some(LiveShape::Polygon { star_ratio, .. }) if *star_ratio >= 1.0),
+            _ => false,
+        });
+        if polygon {
+            params["historyName"] = json!("Edit Shape");
+        }
         if !run_or_report(app, "shape.edit", params) {
             break;
         }

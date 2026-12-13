@@ -55,24 +55,37 @@ pub fn list_images(dir: &str) -> Result<Vec<String>> {
     list_files(dir, false)
 }
 
+/// Whether `path` names a file the batch commands open as an image: [`list_images`]'s rule, for
+/// a dialog that picks files one by one (Load Files into Stack's Browse…, #14005).
+pub fn is_openable_image(path: &str) -> bool {
+    openable_name(path)
+}
+
 /// Sorted regular files, optionally retaining unsupported names for per-file Batch errors.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn list_files(dir: &str, include_non_images: bool) -> Result<Vec<String>> {
-    let rd = std::fs::read_dir(dir).map_err(|e| EngineError::Other(format!("{dir}: {e}")))?;
+    let mut out: Vec<_> = list_file_paths(std::path::Path::new(dir), include_non_images)?.into_iter().map(|path| path.to_string_lossy().into_owned()).collect();
+    out.sort();
+    Ok(out)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn list_file_paths(dir: &std::path::Path, include_non_images: bool) -> Result<Vec<std::path::PathBuf>> {
+    let read_error = |error| EngineError::Other(format!("{}: {error}", dir.display()));
+    let rd = std::fs::read_dir(dir).map_err(read_error)?;
     let mut out = Vec::new();
     for entry in rd {
-        let path = entry.map_err(|e| EngineError::Other(format!("{dir}: {e}")))?.path();
-        if !include_non_images && !openable_name(&path.to_string_lossy()) {
+        let path = entry.map_err(read_error)?.path();
+        if !include_non_images && !openable_name(&path.file_name().unwrap_or_default().to_string_lossy()) {
             continue;
         }
         match std::fs::metadata(&path) {
-            Ok(metadata) if metadata.is_file() => out.push(path.to_string_lossy().into_owned()),
+            Ok(metadata) if metadata.is_file() => out.push(path),
             Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {} // broken link or entry removed during traversal
             Err(error) => return Err(EngineError::Other(format!("{}: {error}", path.display()))),
         }
     }
-    out.sort();
     Ok(out)
 }
 
@@ -102,11 +115,12 @@ pub(crate) fn openable_name(path: &str) -> bool {
 /// raws whose usual files `photocraft_raw::decode` develops. Not CR3, ORF, RAF, RW2, SRF or SR2:
 /// CR3, compressed ORF and RAF and RW2 raw formats other than 3, 4 and 5 aren't decoded yet, and
 /// import falls back to the embedded JPEG preview with only a warning, which a batch must not
-/// process silently.
+/// process silently. Also `.tx` render textures: they open as the TIFF they are, but `tx` isn't a
+/// TIFF extension, so a save under that name isn't a plain TIFF without its MIP levels.
 #[cfg(not(target_arch = "wasm32"))]
 const OPENABLE: &[&str] = &[
     "pdn", "ora", "xcf", "xcfgz", "kra", "krz", "psd", "psb", "psdt", "pcraft", "svg", "svgz", "af", "afdesign", "afphoto", "afpub", "dng", "cr2", "nef",
-    "nrw", "arw", "pef",
+    "nrw", "arw", "pef", "tx",
 ];
 
 pub(crate) fn file_name(path: &str) -> String {
@@ -176,7 +190,7 @@ pub fn template_name(s: &Session, path: &str) -> Option<String> {
     is_template(path).then(|| untitled_name("Untitled", |n| s.documents().iter().any(|d| d.doc.name == n)))
 }
 
-pub(crate) fn stem(path: &str) -> String {
+pub fn stem(path: &str) -> String {
     let n = file_name(path);
     match n.rfind('.') {
         Some(i) if i > 0 => n[..i].to_string(),
@@ -313,7 +327,7 @@ pub(crate) fn forward_slashes(path: String) -> String {
     if path.starts_with(r"\\") { path } else { path.replace('\\', "/") }
 }
 
-pub(crate) fn join(dir: &str, name: &str) -> String {
+pub fn join(dir: &str, name: &str) -> String {
     if dir.is_empty() {
         name.to_string()
     } else if dir.ends_with('/') || dir.ends_with('\\') {
@@ -325,9 +339,9 @@ pub(crate) fn join(dir: &str, name: &str) -> String {
 
 /// A file-name-safe version of a layer name. A Windows device name (`nul`, `con.v2`) gets a `_`
 /// before its first dot, so the file or folder is usable on Windows, wherever it was written.
-pub(crate) fn sanitize(name: &str) -> String {
+pub fn sanitize(name: &str) -> String {
     let s: String = name.chars().map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_' | ' ' | '.') { c } else { '_' }).collect();
-    let s = s.trim().trim_matches('.').to_string();
+    let s = s.trim_matches(|c: char| c == '.' || c.is_whitespace()).to_string();
     if s.is_empty() { "layer".into() } else { portable_device_name(s) }
 }
 

@@ -183,8 +183,9 @@ fn gradient_step(t: &Descriptor) -> Option<Value> {
 /// The `gradientLayer` descriptor for a Gradient Fill step: the recorded one while the params are
 /// still what it imports as, else one written from the params. That needs every stop as
 /// `#rrggbb` on a 1/4096 location, whole-percent midpoints and, for a Set (`set`), the
-/// transparency stops: Photoshop's Set replaces the whole gradient, where the command keeps the
-/// layer's own transparency.
+/// transparency stops and the midpoints: Photoshop's Set replaces the whole gradient, where the
+/// command keeps the layer's own transparency, and its own midpoints when the stop count stays
+/// (#20004).
 fn gradient_desc(p: &Value, set: bool) -> Option<Descriptor> {
     if let Some(t) = jstr(p, GRADIENT_DESCRIPTOR).and_then(photocraft_paint::tile::b64_decode).and_then(|b| Descriptor::from_bytes(&b).ok()) {
         let (mut a, mut b) = (Value::Object(gradient_params(&t)?), p.clone());
@@ -196,7 +197,9 @@ fn gradient_desc(p: &Value, set: bool) -> Option<Descriptor> {
         }
     }
     const KEYS: &[&str] = &["style", "angle", "reverse", "dither", "align", "scale", "offset", "stops", "transparency", "midpoints", GRADIENT_DESCRIPTOR];
-    if p.as_object()?.iter().any(|(k, v)| !v.is_null() && !KEYS.contains(&k.as_str())) || (set && p.get("transparency").is_none()) {
+    if p.as_object()?.iter().any(|(k, v)| !v.is_null() && !KEYS.contains(&k.as_str()))
+        || (set && (p.get("transparency").is_none() || p.get("midpoints").is_none_or(Value::is_null)))
+    {
         return None;
     }
     let location = |v: &Value| {
@@ -578,6 +581,12 @@ pub(super) fn make_from(d: &Descriptor) -> Mapped {
     if let Some(mapped) = new_document_from_descriptor(d) {
         return mapped;
     }
+    // A Make aimed at a whole document is not a document duplicate (#15185). Measured in the
+    // reference application, `Mk  ` with a `Dcmn` target - the target ordinal with or without
+    // `Nm  ` and `Mrgd`, the document by its recorded title, or the `Dcmn` class with `Usng` =
+    // the target document - answers "The command Make is not currently available" and makes no
+    // copy. Those shapes stay kept steps that stop the action; only the `Dplc` event duplicates
+    // a document (`steps_layer::duplicate_from`).
     let Some(r) = get_ref(d, "null") else { return Mapped::Unsupported { harmless: false } };
     let using = get_obj(d, "Usng");
     let type_desc = using.and_then(|u| get_obj(u, "Type"));
@@ -997,7 +1006,7 @@ fn background_from(d: &Descriptor) -> Mapped {
     // On an image that opened as a normal layer there is no Background to convert;
     // Photoshop stops there, but the step's purpose (an editable layer) is met.
     // Photoshop's `set` of another layer doesn't target it: the selected layer stays.
-    let mut v = vec![("layer.new.layerFromBackground", json!({"ifPresent": true, "select": false}))];
+    let mut v = vec![("layer.new.layerFromBackground", json!({"ifPresent": true, "select": false, "show": false}))];
     let mut props = Map::new();
     props.insert("layer".into(), "Layer 0".into());
     if let Some(t) = get_obj(d, "T   ") {

@@ -50,9 +50,16 @@ impl GroupOptions {
         Ok(Self { name, color, blend, opacity })
     }
 
-    /// Sets the mode, opacity and colour of a new `group`. A colour also reaches every layer inside
-    /// it, as Layer › Layer Color does on a group; "No Color" leaves the layers' own colours alone.
-    pub(crate) fn apply(&self, group: &mut Layer) {
+    /// The Mode the params asked for, if any (for greying checks before the edit).
+    pub(crate) fn blend(&self) -> Option<BlendMode> {
+        self.blend
+    }
+
+    /// Sets the mode, opacity and colour of a new `group`. With `tag_layers` a colour also reaches
+    /// every layer inside it, as Layer › Layer Color does on a group; without it only the group takes
+    /// the colour and the layers keep their own tags, as Group from Layers does (#18279). "No Color"
+    /// leaves the layers' own colours alone.
+    pub(crate) fn apply(&self, group: &mut Layer, tag_layers: bool) {
         if let Some(blend) = self.blend {
             group.blend = blend;
         }
@@ -61,6 +68,7 @@ impl GroupOptions {
         }
         match self.color {
             Some(LabelColor::None) | None => {}
+            Some(color) if !tag_layers => group.label = color,
             Some(color) => {
                 // Explicit stack: documents can nest groups deeply.
                 let mut stack = vec![group];
