@@ -391,6 +391,28 @@ fn bicubic_reduction_keeps_source_edge_samples_and_ignores_pixels_outside_the_re
 }
 
 #[test]
+fn bicubic_ringing_cannot_increase_fractional_edge_coverage() {
+    let rect = Rect::new(0, 0, 16, 8);
+    let half = Homography([0.5, 0.0, 0.25, 0.0, 0.5, 0.0, 0.0, 0.0, 1.0]);
+    let mut src = Surface::new(PixelFormat::RGBA32F);
+    for x in [0, 14] {
+        src.fill_rect(Rect::new(x, 0, x + 2, 8), &[0.5, 0.0, 0.0, 1.0]);
+    }
+    let out = warp_surface(&src, rect, &half, Interp::Bicubic).unwrap();
+    // The projected rectangle spans [0.25, 8.25]. Ringing beside the transparent gap
+    // must neither enlarge its footprint nor brighten the straight colour.
+    for (x, coverage) in [(0, 0.75), (8, 0.25)] {
+        let pixel = out.rgba(x, 2);
+        // The right edge also samples some transparency from the gap.
+        assert!(pixel[3] > 0.0 && pixel[3] <= coverage, "alpha at {x}: {pixel:?}");
+        if x == 0 {
+            assert_eq!(pixel[3], coverage);
+        }
+        assert!((pixel[0] - 0.5).abs() < 1e-6, "red at {x}: {pixel:?}");
+    }
+}
+
+#[test]
 fn bicubic_reduction_antialiases_fractional_placement_edges() {
     let rect = Rect::new(0, 0, 9, 8);
     let mut src = Surface::new(PixelFormat::RGBA32F);

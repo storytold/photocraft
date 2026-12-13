@@ -603,7 +603,8 @@ fn warp(
                         }
                     }
                 }
-                let al = (acc[a] * opacity).clamp(0.0, 1.0);
+                // Bicubic ringing can overshoot opaque, but cannot increase geometric coverage.
+                let al = acc[a].clamp(0.0, 1.0) * opacity;
                 if al <= 0.0 {
                     continue;
                 }
