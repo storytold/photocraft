@@ -60,6 +60,8 @@ mod gradient_overlay_dither_tests;
 #[cfg(test)]
 mod outer_glow_last_values_tests;
 #[cfg(test)]
+mod panel_live_tests;
+#[cfg(test)]
 mod pattern_overlay_link_toggle_tests;
 #[cfg(test)]
 mod pattern_overlay_picker_tests;
@@ -1307,6 +1309,21 @@ fn build_preview(app: &PhotocraftApp, style: &LayerStyle, layer: LayerId) -> Res
 pub(crate) fn preview_document(app: &PhotocraftApp) -> Option<(Arc<Document>, u64)> {
     let (style, layer, key) = preview_source(app, app.session.active_index()?)?;
     build_preview(app, &style, layer).ok().map(|doc| (Arc::new(doc), key))
+}
+
+/// The open dialog's live preview of document `doc`, as the canvas shows it while Preview is on, for the Layers panel's
+/// Opacity, Fill and blending badge (#14861). `None` with Preview off, while comparing, on another document, or before
+/// the canvas built the preview for the dialog's current values.
+pub(crate) fn live_document(app: &PhotocraftApp, doc: photocraft_doc::DocId) -> Option<Arc<Document>> {
+    let idx = app.session.active_index()?;
+    if app.session.active()?.doc.id != doc {
+        return None;
+    }
+    let (_, _, key) = preview_source(app, idx)?;
+    match &app.style_preview {
+        Some((built, Ok(shown))) if *built == key => Some(Arc::clone(shown)),
+        _ => None,
+    }
 }
 
 /// The Layer Style step of `canvas::display_doc`: the preview for document `idx`, built once per
