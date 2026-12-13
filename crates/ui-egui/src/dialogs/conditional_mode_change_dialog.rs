@@ -76,16 +76,25 @@ fn remember(app: &mut PhotocraftApp, params: &Value, result: &Value) {
 /// one) and a known target id. Anything else (a hand-edited preferences file, a value set over the
 /// control channel) is `None`, so the defaults are used instead of it.
 fn settings(from: Option<&Value>, to: Option<&Value>) -> Option<Value> {
-    let to = norm(to?.as_str()?);
-    if !TARGETS.iter().any(|(id, _)| *id == to) {
-        return None;
-    }
-    let given: Vec<String> = match from? {
-        Value::String(v) => vec![norm(v)],
-        Value::Array(a) => a.iter().map(|v| v.as_str().map(norm)).collect::<Option<_>>()?,
+    let matches = |value: &str, id: &str| value.eq_ignore_ascii_case(id) || (id == "grayscale" && value.eq_ignore_ascii_case("gray"));
+    let to = to?.as_str()?;
+    let to = TARGETS.iter().find(|(id, _)| matches(to, id))?.0;
+    let given = from?;
+    match given {
+        Value::String(_) => {}
+        Value::Array(values) if values.iter().all(Value::is_string) => {}
         _ => return None,
+    }
+    // Preferences and automation values are not trusted. Only the eight known ids are copied,
+    // instead of allocating a normalized string for every input or its unbounded spelling.
+    let selected = |id: &str| {
+        let is = |value: &Value| value.as_str().is_some_and(|value| value.eq_ignore_ascii_case("any") || matches(value, id));
+        match given {
+            Value::Array(values) => values.iter().any(is),
+            value => is(value),
+        }
     };
-    let from: Vec<&str> = SOURCES.iter().map(|(id, _)| *id).filter(|id| given.iter().any(|v| v == "any" || v == id)).collect();
+    let from: Vec<&str> = SOURCES.iter().map(|(id, _)| *id).filter(|id| selected(id)).collect();
     (!from.is_empty()).then(|| json!({"from": from, "to": to}))
 }
 

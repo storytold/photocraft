@@ -102,16 +102,23 @@ fn after_rgb_to_lab() -> (H, DialogId) {
 }
 
 #[test]
-fn cancel_and_runs_that_converted_nothing_keep_the_settings_from_before() {
+fn cancel_escape_and_runs_that_converted_nothing_keep_the_settings_from_before() {
     let before = (vec!["RGB Color"], json!("lab"));
     let (mut h, id) = after_rgb_to_lab();
     click(&mut h, Role::Button, "All");
     set(&mut h, id, "to", json!("cmyk"));
-    crate::dialogs::testing::cancel(h.state_mut(), id).expect("Cancel");
-    h.run_steps(3);
+    click(&mut h, Role::Button, "Cancel");
     assert!(!is_open(&h, id), "Cancel closes the dialog");
     let id = reopen(&mut h);
     assert_eq!(shown(&h, id), before, "after Cancel");
+
+    click(&mut h, Role::Button, "All");
+    set(&mut h, id, "to", json!("cmyk"));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(!is_open(&h, id), "Escape closes the dialog");
+    let id = reopen(&mut h);
+    assert_eq!(shown(&h, id), before, "after Escape");
 
     // The Lab document is not ticked: OK converts nothing.
     let history = steps(&h);
@@ -125,6 +132,23 @@ fn cancel_and_runs_that_converted_nothing_keep_the_settings_from_before() {
     assert_eq!((mode(&h), steps(&h)), (ColorMode::Lab, history), "already Lab Color");
     let id = reopen(&mut h);
     assert_eq!(shown(&h, id), before, "after a run already in the target mode");
+}
+
+#[test]
+fn a_refused_nested_conversion_keeps_the_previous_successful_settings() {
+    fn deny_mode(id: &str, _: &Value) -> photocraft_engine::Result<()> {
+        if id.starts_with("image.mode.") { Err(photocraft_engine::EngineError::Other("mode conversion denied by test policy".into())) } else { Ok(()) }
+    }
+    let (mut h, id) = after_rgb_to_lab();
+    let before = stored(&h);
+    let history = steps(&h);
+    h.state_mut().session.authorize = Some(deny_mode);
+    run(&mut h, id, &["Lab Color"], "rgb");
+    assert_eq!(mode(&h), ColorMode::Lab);
+    assert_eq!(steps(&h), history);
+    assert_eq!(stored(&h), before, "an error from the nested conversion is not a successful run");
+    let id = reopen(&mut h);
+    assert_eq!(shown(&h, id), (vec!["RGB Color"], json!("lab")));
 }
 
 /// A target the list does not hold is refused before OK, and a run whose `from` the dialog cannot show stores nothing.
@@ -155,6 +179,36 @@ fn the_settings_of_a_converting_run_survive_a_restart() {
     // A restart reads them back, on a document of another mode.
     let (h, id) = restarted(&saved, "grayscale");
     assert_eq!(shown(&h, id), (vec!["Grayscale", "RGB Color"], json!("lab")));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn successful_dialog_settings_survive_the_native_settings_store_restart() {
+    use craft::settings::testing::MemoryFiles;
+    use craft::settings::{Location, OpenOptions, SettingsStore};
+    use photocraft_engine::prefs::SavedPrefs;
+    use std::sync::Arc;
+
+    const DIRECTORY: &str = "/memory/conditional-mode-change";
+    let files = Arc::new(MemoryFiles::new());
+    let services = || {
+        let options = OpenOptions::new(Location::Dir(DIRECTORY.into())).debounce(std::time::Duration::ZERO).files(files.clone());
+        crate::Services { settings: Some(SettingsStore::<SavedPrefs>::open_with(options)), ..Default::default() }
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services());
+    app.run("file.new", json!({"width":40,"height":20})).unwrap();
+    let (mut h, id) = open_in(app);
+    run(&mut h, id, &["RGB Color", "Grayscale"], "lab");
+    crate::prefs_ui::save_preferences(h.state_mut()).unwrap();
+    let config = files.text(&std::path::Path::new(DIRECTORY).join("config.toml")).expect("the real settings writer wrote the memory file");
+    let saved: Value = toml::from_str(&config).unwrap();
+    assert_eq!(saved["dialogs"][COMMAND], json!({"from":["grayscale","rgb"],"to":"lab"}));
+
+    let mut next = PhotocraftApp::new(photocraft_engine::Session::new(), services());
+    next.run("file.new", json!({"width":40,"height":20,"mode":"grayscale"})).unwrap();
+    let (next, id) = open_in(next);
+    assert_eq!(shown(&next, id), (vec!["Grayscale", "RGB Color"], json!("lab")));
+    assert_eq!(stored(&next), Some(json!({"from":["grayscale","rgb"],"to":"lab"})), "startup migration retains the successful-run key");
 }
 
 #[test]
