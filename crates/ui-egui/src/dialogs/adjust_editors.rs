@@ -726,3 +726,6 @@ mod ui_tests;
 
 #[cfg(test)]
 mod curve_point_keys_tests;
+
+#[cfg(test)]
+mod hue_saturation_reset_tests;
