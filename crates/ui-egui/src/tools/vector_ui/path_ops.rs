@@ -658,8 +658,8 @@ fn outline_snap(
     shape: Option<photocraft_doc::LayerId>,
 ) -> craft::behavior::kurbo::Vec2 {
     use craft::behavior::kurbo::Vec2;
-    let Some(view) = cx.space().map(|space| &space.view) else { return Vec2::ZERO };
-    let Some(snap) = outline_snap_targets(app, view, cx.mods, moved, shape) else { return Vec2::ZERO };
+    let Some(space) = cx.space() else { return Vec2::ZERO };
+    let Some(snap) = outline_snap_targets(app, &space.view, cx.mods, moved, shape) else { return Vec2::ZERO };
     if !snap.lines.is_empty() {
         // Whole pixels, as `snapped_offset` moves the outline the preview shows and the release commits.
         let at = path.transform(&Affine::translate((travel.x + snap.pull.x).round(), (travel.y + snap.pull.y).round()));
