@@ -531,7 +531,7 @@
 	Adaptive Wide Angle…	Adaptyvusis platus kampas…
 	Camera Raw Filter…	„Camera Raw“ filtras…
 	Liquify…	Suskystinimas…
-	Vanishing Point…	Išnykimo taškas…
+	Vanishing Point…	Sueigos taškas…
 	Blur	Suliejimas
 	Blur Gallery	Suliejimo galerija
 	Field Blur…	Lauko suliejimas…
@@ -2723,12 +2723,12 @@ curves	Smooth	Glotnus
 	Edit Plane	Redaguoti plokštumą
 	Create Plane	Sukurti plokštumą
 	Grid Size:	Tinklelio dydis:
-	Vanishing Point: click four corners to create a plane	Perspektyvos taškas: spustelėkite keturis kampus, kad sukurtumėte plokštumą
-	Vanishing Point is not active	Perspektyvos taškas neaktyvus
-	Apply Vanishing Point ({key})	Taikyti nykstančio taško perspektyvą ({key})
+	Vanishing Point: click four corners to create a plane	Sueigos taškas: spustelėkite keturis kampus, kad sukurtumėte plokštumą
+	Vanishing Point is not active	Sueigos taškas neaktyvus
+	Apply Vanishing Point ({key})	Taikyti sueigos tašką ({key})
 	Fix the red plane first: its corners must form a convex quad	Pirmiausia pataisykite raudoną plokštumą: jos kampai turi sudaryti išgaubtą keturkampį
 	Alt-click a plane to set the clone source	Spustelėkite plokštumą laikydami Alt, kad nustatytumėte klonavimo šaltinį
-	Too many clone strokes: apply Vanishing Point first	Per daug klonavimo potėpių: pirmiausia pritaikykite nykstantį tašką
+	Too many clone strokes: apply Vanishing Point first	Per daug klonavimo potėpių: pirmiausia pritaikykite sueigos tašką
 	Onion Skin	Kadrų persidengimas
 	Marching Ants	Judantis punktyras
 	On Black	Juodame fone
@@ -3883,7 +3883,7 @@ layerLabel	No Color	Be spalvos
 	Twirl	Sūkurys
 	Unsharp Mask	Kontūro aštrinimas
 	Use File › Open to open an image.	Vaizdui atidaryti naudokite Failas › Atidaryti.
-	Vanishing Point	Išnykimo taškas
+	Vanishing Point	Sueigos taškas
 	Variable Data Sets	Kintamieji duomenų rinkiniai
 	Video Frames to Layers	Vaizdo įrašo kadrai į sluoksnius
 	WIA Support	WIA palaikymas
