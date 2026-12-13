@@ -26,6 +26,9 @@ use photocraft_doc::LayerId;
 use photocraft_geom::Rect as DRect;
 
 #[cfg(test)]
+#[path = "checkerboard_screen_pixels_tests.rs"]
+mod checkerboard_screen_pixels_tests;
+#[cfg(test)]
 #[path = "image_scroll_bounds_tests.rs"]
 mod image_scroll_bounds_tests;
 #[cfg(test)]
@@ -275,10 +278,11 @@ enum Prepared {
     Cpu(CompositePrep),
 }
 
-/// The pasteboard colour: Preferences › Interface's, else black in Full Screen Mode (the backdrop there) and the
-/// theme's canvas otherwise.
-fn pasteboard_color(app: &PhotocraftApp) -> PasteboardColor {
-    match crate::prefs_ui::pasteboard_color(app) {
+/// The pasteboard colour of document `idx`: its slot's in Preferences › Interface (the screen mode's, or Artboards for a
+/// document with artboards), else black in Full Screen Mode (the backdrop there) and the theme's canvas otherwise.
+fn pasteboard_color(app: &PhotocraftApp, idx: usize) -> PasteboardColor {
+    let slot = crate::prefs_ui::pasteboard_slot(app, app.session.documents().get(idx).map(|st| &*st.doc));
+    match crate::prefs_ui::slot_color(app, slot) {
         Some(color) => PasteboardColor::Custom(DataColor::new(color)),
         None if app.ui.view.hides_chrome() => PasteboardColor::Black,
         None => PasteboardColor::Default,
@@ -332,13 +336,17 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     let label = super::tabs::tab_title_at(app, idx, view.zoom * 100.0);
     let navigation = navigation(app);
     let follows_pointer = view_follows_pointer(app, idx);
-    let checker = checkerboard(app);
+    // The document grid uses device pixels, just like 100% zoom. Checker paints in this viewport's points.
+    let checker = checkerboard(app).map(|mut checker| {
+        checker.size = checker.size.map(|size| size / ppp);
+        checker
+    });
     let snap = super::snap_ui::snap(app, idx);
     let target = view_target(app, idx, ppp, scroll_bar_thickness(app, ui));
     let state = &app.session.documents()[idx];
     let (fit_doc, active, selected) = (std::sync::Arc::clone(&state.doc), state.active_layer, state.selected_layers.clone());
     let fit_layers = move || Some(layer_bounds(&fit_doc, active, &selected));
-    let pasteboard = pasteboard_color(app);
+    let pasteboard = pasteboard_color(app, idx);
     let primary = host.is_primary(app);
     // Where the tool takes a press over the canvas controls this pass, asked before the canvas shows.
     let regions = tools::claimed_regions(app, ctx, host);
@@ -708,7 +716,7 @@ fn canvas_controls(
     crate::frame_tool::show(app, ui, rect);
     crate::shape_controls::show(app, ui);
     let live = crate::gradient_ui::live_overlay::show(app, ui, rect);
-    crate::slice_ui::canvas_controls(ui, app, rect);
+    crate::slice_ui::canvas_controls(ui, app, rect, host.idx);
     crate::symmetry_ui::canvas_controls(ui, app, rect);
     if primary && app.session.active_index() == Some(host.idx) {
         crate::perspective_crop_ui::body(app, ui, rect);

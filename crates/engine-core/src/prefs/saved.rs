@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    InvalidPref, PREFS_VERSION, Preferences, SECTIONS, SMALL_ADDRESS_SPACE, accepted_effect_cache_mb, migrate_integrations, read_lenient, set_path,
+    InvalidPref, PREFS_VERSION, Preferences, SECTIONS, SMALL_ADDRESS_SPACE, accepted_effect_cache_mb, keyed, migrate_integrations, read_lenient, set_path,
     strip_nulls, theme_ids,
 };
 use crate::Session;
@@ -377,12 +377,8 @@ pub(super) fn set_pref(s: &mut Session, path: &str, value: Value, validate_color
                 color_changed |= set_pref(s, "colorSettings", v.clone(), validate_color)?;
                 continue;
             }
-            if v.is_object()
-                && !p.starts_with("shortcuts")
-                && !p.starts_with("alternateShortcuts")
-                && !p.ends_with(".colors")
-                && next.get(&p).is_some_and(|c| c.is_object())
-            {
+            // A map keyed by command id or set name takes its object whole (its keys hold dots).
+            if v.is_object() && keyed(&format!("{p}.")).is_none() && next.get(&p).is_some_and(|c| c.is_object()) {
                 for (k2, v2) in v.as_object().into_iter().flatten() {
                     let p2 = format!("{p}.{k2}");
                     if applies(&p2, v2) {

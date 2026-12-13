@@ -2,8 +2,8 @@ use super::bevel::{BevelPaint, TextureCtx, bevel_geom, bevel_maps, satin_map};
 use super::distance::{INSIDE_EPS, Metric, dist_outside_by, local_coverage, stroke_inside_distance, stroke_outside_exact};
 use super::paint::{dissolves_in, glow_map, paint_burst, paint_color, paint_fx, paint_glow, paint_gradient, paint_pattern, rgb, shadow_map, shape_burst_t};
 use super::{
-    Bevel, BevelStyle, BlendMode, Buffer, Effect, FxArrays, FxMaps, FxPaint, GlobalLight, Layer, MAX_REACH, Map, PREPARED_PATTERN_BYTES, Pattern, Placement,
-    PreparedPatterns, Rect, StrokePosition, distant_drop_shadow, psblend,
+    Bevel, BevelStyle, BlendMode, Buffer, Effect, FxArrays, FxMaps, FxPaint, GlobalLight, Glow, Layer, MAX_REACH, Map, PREPARED_PATTERN_BYTES, Pattern,
+    Placement, PreparedPatterns, Rect, StrokePosition, distant_drop_shadow, psblend,
 };
 use crate::{BufferAlloc, InfallibleBufferAlloc};
 
@@ -139,6 +139,8 @@ pub(crate) fn build_maps_prepared(
     } else {
         (None, None)
     };
+    let gradient_shape =
+        items.iter().any(|e| matches!(e, Effect::Stroke(st) if matches!(st.paint, FxPaint::Gradient(_)))).then(|| super::GradientShape::new(&shape, rect));
     let mut frames: Vec<(u32, Rect)> = Vec::new();
     for e in &items {
         if let Effect::Stroke(st) = e
@@ -146,7 +148,7 @@ pub(crate) fn build_maps_prepared(
         {
             let out_w = stroke_widths(st).1;
             if !frames.iter().any(|f| f.0 == out_w.to_bits()) {
-                frames.push((out_w.to_bits(), stroke_frame(&shape, out_w, rect)));
+                frames.push((out_w.to_bits(), stroke_frame(gradient_shape.as_ref().map_or(Rect::EMPTY, |s| s.bounds), out_w, rect)));
             }
         }
     }
@@ -154,6 +156,7 @@ pub(crate) fn build_maps_prepared(
         rect,
         arrays: std::sync::Arc::new(FxArrays { shape, per, bevel_paint, din, dout, dout_exact, vdout, vdout_exact, outline, frames }),
         distant_shadows: Vec::new(),
+        arrays: std::sync::Arc::new(FxArrays { shape, per, bevel_paint, din, dout, dout_exact, vdout, vdout_exact, outline, frames, gradient_shape }),
     }
 }
 
@@ -582,7 +585,9 @@ impl<'a> EffectPass<'a> {
         }
         for (i, e) in self.rev() {
             if let Effect::InnerGlow(g) = e {
-                paint_glow(lay, &relative_to_shape(self.fx(i, 0), shape), g, sb, anchor, big, patterns);
+                // Inner Glow's Jitter is not measured yet: it keeps painting without scatter.
+                let unjittered = Glow { jitter: 0.0, ..g.clone() };
+                paint_glow(lay, &relative_to_shape(self.fx(i, 0), shape), &unjittered, sb, anchor, big, patterns);
             }
         }
         if self.interior_group() {
@@ -909,10 +914,6 @@ pub fn stroke_widths(st: &photocraft_doc::StrokeFx) -> (f32, f32) {
 /// spans the gradient over the stroke's extent, not the layer's: a 4 px outside stroke around a
 /// 22 px square runs its 90° gradient over 28 px (psd-tools stroke-effects), a 3 px one around
 /// 36 px of type over 40 px (psd-tools effect-stroke-gradient).
-fn stroke_frame(shape: &Map, out_w: f32, rect: Rect) -> Rect {
-    stroke_frame_from_bounds(stroke_shape_bounds(&shape.v, rect), out_w, rect)
-}
-
 pub(crate) fn stroke_shape_bounds(samples: &[f32], rect: Rect) -> Rect {
     let (w, h) = (rect.width() as usize, rect.height() as usize);
     let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0usize, 0usize);
@@ -935,6 +936,10 @@ pub(crate) fn stroke_frame_from_bounds(shape: Rect, out_w: f32, empty: Rect) -> 
     }
     let grow = if out_w.is_finite() { (out_w.min(MAX_REACH).ceil() as i32 - 1).max(0) } else { 0 };
     shape.inflate(grow)
+}
+
+fn stroke_frame(bounds: Rect, out_w: f32, rect: Rect) -> Rect {
+    stroke_frame_from_bounds(bounds, out_w, rect)
 }
 
 /// A stroked shape's vector stroke, composited apart from its fill (which the compositor then
