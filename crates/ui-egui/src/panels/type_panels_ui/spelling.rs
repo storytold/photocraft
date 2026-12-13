@@ -95,17 +95,18 @@ fn to_items(app: &PhotocraftApp, raw: &[Value]) -> Vec<SpellingItem> {
 /// Lists the misspellings again with the hosted dialog's Check All Layers and ignored words, and keeps the session's
 /// `all_layers` at what the dialog has. Single-layer checks stay on the opening layer.
 fn relist(app: &mut PhotocraftApp) -> Vec<SpellingItem> {
+    let Some(dialog) = app.framework.dialogs.get::<CheckSpellingDialog>() else { return Vec::new() };
+    let (checked, ignored) = (dialog.all_layers_checked(), dialog.ignored().to_vec());
+    let Some(spell) = app.ui.type_panels.spell.as_mut() else { return Vec::new() };
+    spell.all_layers = checked;
+    let layer = spell.layer;
+    // Keep the hosted checkbox for Done's recording even when the document changed.
     // A successful list clears the status of the preceding correction. Keep a stale run's
     // refusal visible, and never replace its list with another document's words.
     if let Err(error) = ordinary_run_guard(app) {
         report(app, Err(error));
         return Vec::new();
     }
-    let Some(dialog) = app.framework.dialogs.get::<CheckSpellingDialog>() else { return Vec::new() };
-    let (checked, ignored) = (dialog.all_layers_checked(), dialog.ignored().to_vec());
-    let Some(spell) = app.ui.type_panels.spell.as_mut() else { return Vec::new() };
-    spell.all_layers = checked;
-    let layer = spell.layer;
     let raw = list(app, checked, layer, &ignored);
     to_items(app, &raw)
 }

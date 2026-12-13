@@ -202,7 +202,7 @@ fn spelling_outside_the_type_edit_keeps_its_own_history() {
     spell_change(&mut h);
     let history = &h.state().session.active().unwrap().history;
     assert_eq!(history.past_len(), original_steps + 1);
-    assert_eq!(history.undo_label(), Some("Check Spelling"));
+    assert_eq!(history.undo_label(), Some("Spell Check"));
     assert_eq!(text(&h, id).text, "The cat");
 }
 

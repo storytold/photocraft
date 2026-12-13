@@ -242,3 +242,33 @@ fn a_stale_ordinary_run_cannot_change_another_document() {
     assert_eq!(h.state().ui.status, "The active document changed while Check Spelling was open", "relisting must preserve the real refusal");
     press(&mut h, "Done");
 }
+
+#[test]
+fn a_stale_run_records_the_current_all_layers_checkbox_without_editing_either_document() {
+    let (mut app, _, _) = two_layers("Teh dog");
+    let duplicate = app.session.active().unwrap().doc.as_ref().clone();
+    let second = app.session.add_document(duplicate, None);
+    assert!(app.session.set_active(0));
+    app.run("actions.record", json!({"name":"Stale spelling"})).unwrap();
+    let mut h = open(app);
+    assert!(h.state().framework.dialogs.get::<CheckSpellingDialog>().unwrap().all_layers_checked());
+    let docs: Vec<_> = h.state().session.documents().iter().map(|st| (st.doc.clone(), st.history.entries())).collect();
+    assert!(h.state_mut().session.set_active(second));
+    let ctx = h.ctx.clone();
+    let id = h.state().framework.dialogs.get::<CheckSpellingDialog>().unwrap().id();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "allLayers", json!(false)).unwrap();
+    h.run_steps(3);
+    assert!(h.state().ui.status_error);
+    assert_eq!(h.state().ui.status, "The active document changed while Check Spelling was open");
+    assert!(!h.state().ui.type_panels.spell.as_ref().unwrap().all_layers, "Done must record the current checkbox despite refusing the stale relist");
+    press(&mut h, "Done");
+    h.state_mut().run("actions.stop", json!({})).unwrap();
+    let action = h.state().session.actions().list.action(0).unwrap();
+    assert_eq!(action.steps, vec![ActionStep::new("edit.checkSpelling", json!({"allLayers":false}))]);
+    assert_eq!(action.dialogs.iter().copied().collect::<Vec<_>>(), [0]);
+    assert!(h.state().ui.type_panels.spell.is_none());
+    for (st, (doc, history)) in h.state().session.documents().iter().zip(docs) {
+        assert_eq!(st.doc.as_ref(), doc.as_ref(), "the stale checkbox and Done edit neither document");
+        assert_eq!(st.history.entries(), history);
+    }
+}
