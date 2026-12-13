@@ -69,12 +69,8 @@ fn discarded(app: &PhotocraftApp, id: &str, params: &Value) -> (Option<DocId>, V
     let docs = app.session.documents();
     let target = params.get("document").and_then(Value::as_u64).map(|i| i as usize).or(app.session.active_index());
     let transform = crate::transform_tool::unsaved_transform(app);
-    let mut dirty: Vec<_> = affected(app, id, target)
-        .into_iter()
-        .filter_map(|i| docs.get(i))
-        .filter(|d| d.is_dirty() || Some(d.doc.id) == transform)
-        .map(|d| d.doc.id)
-        .collect();
+    let mut dirty: Vec<_> =
+        affected(app, id, target).into_iter().filter_map(|i| docs.get(i)).filter(|d| d.is_dirty() || Some(d.doc.id) == transform).map(|d| d.doc.id).collect();
     dirty.sort_by_key(|id| Some(*id) != transform);
     (target.and_then(|i| docs.get(i)).map(|d| d.doc.id), dirty)
 }
