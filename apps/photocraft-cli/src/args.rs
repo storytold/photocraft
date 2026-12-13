@@ -151,11 +151,11 @@ pub(crate) struct InfoArgs {
 
 /// Open a file (or start a new document), run engine commands in order, save the result
 ///
-/// Prints each command's JSON result. Give exactly one of <FILE> or --new, and at least one --cmd
-/// or --out. An --out that is the <FILE> is refused, as the result would replace the original;
-/// --in-place allows it.
+/// Prints each command's JSON result. Give <FILE> or --new, and at least one --cmd or --out.
+/// Photomerge and Merge to HDR Pro can start the command list with their own input paths.
+/// An --out that is an input file is refused unless --in-place is given.
 #[derive(Args)]
-#[command(group(ArgGroup::new("source").args(["file", "new"]).required(true)))]
+#[command(group(ArgGroup::new("source").args(["file", "new"])))]
 #[command(group(ArgGroup::new("work").args(["cmd", "out"]).required(true).multiple(true)))]
 pub(crate) struct RunArgs {
     /// The document to open
@@ -172,7 +172,7 @@ pub(crate) struct RunArgs {
     /// Save the result to this file
     #[arg(long, value_name = "FILE")]
     pub(crate) out: Option<PathBuf>,
-    /// Allow an --out that is the <FILE>, replacing the original
+    /// Allow --out to replace an input file
     #[arg(long)]
     pub(crate) in_place: bool,
     /// Explicitly approve high-memory PSD/PSB imports within the hard memory budget
@@ -608,8 +608,23 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Cli, clap::Error> {
         }
         _ => {}
     }
+    if let Command::Run(run) = &cli.command
+        && run.file.is_none()
+        && run.new.is_none()
+        && !matches!(run.steps.first(), Some(Step::Cmd(id)) if is_photo_merge(id))
+    {
+        return Err(cmd.error(ErrorKind::MissingRequiredArgument, RunSourceRequired));
+    }
     Ok(cli)
 }
+
+pub(crate) fn is_photo_merge(id: &str) -> bool {
+    matches!(id, "file.automate.photomerge" | "file.automate.mergeToHdrPro")
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("give <FILE> or --new, or start with Photomerge or Merge to HDR Pro and supply its input paths")]
+struct RunSourceRequired;
 
 fn check_gpu_env(cmd: &mut clap::Command, m: &ArgMatches) -> Result<(), clap::Error> {
     if m.value_source("gpu") == Some(ValueSource::CommandLine) || m.value_source("no_gpu") == Some(ValueSource::CommandLine) {
