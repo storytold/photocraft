@@ -407,6 +407,16 @@ fn shaders_validate() {
     }
 }
 
+/// #23355: on ARM Mali the WebGL2 backend refuses a shader whose GLSL holds an array type, so the canvas shaders
+/// come out of naga without one.
+#[test]
+fn shaders_have_no_array_types_on_webgl2() {
+    for (name, src) in [("canvas", CANVAS_WGSL), ("mip", MIP_WGSL), ("encode", ENCODE_WGSL)] {
+        let found = photocraft_testkit::gles::webgl2_array_types(src).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(found.is_empty(), "{name} has array types in its WebGL2 GLSL:\n{}", found.join("\n"));
+    }
+}
+
 #[test]
 fn failed_gpu_attempt_is_recorded_separately_and_counted_in_frame_time() {
     let mut perf = Perf::default();
