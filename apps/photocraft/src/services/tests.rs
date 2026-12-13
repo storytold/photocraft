@@ -173,15 +173,26 @@ const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
 /// One app launch with crash recovery in `dir` (dropping it is the crash: background writes
 /// already queued finish, nothing else runs).
 fn launch(dir: &Path) -> Box<PhotocraftApp> {
-    let mut app = PhotocraftApp::new(Session::new(), recovery_services(Some(dir.to_path_buf())));
+    let mut services = recovery_services(Some(dir.to_path_buf()));
+    let discovered = Rc::new(Cell::new(false));
+    let observed = discovered.clone();
+    let mut recover = services.recover.take().unwrap();
+    services.recover = Some(Box::new(move || {
+        let entries = recover().expect("recovery discovery succeeded");
+        observed.set(entries.is_some());
+        Ok(entries)
+    }));
+
+    let mut app = PhotocraftApp::new(Session::new(), services);
     let ctx = app.ctx().clone();
-    prefs_ui::tick(&mut app, &ctx, std::time::Instant::now());
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while app.session.has_jobs() && std::time::Instant::now() < deadline {
+    while !discovered.get() || app.session.has_jobs() {
+        let now = std::time::Instant::now();
+        assert!(now < deadline, "recovery discovery and jobs should finish");
+        prefs_ui::tick(&mut app, &ctx, now);
         photocraft_ui_egui::jobs_ui::tick(&mut app, &ctx);
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
-    assert!(!app.session.has_jobs(), "recovery finished");
     app
 }
 
