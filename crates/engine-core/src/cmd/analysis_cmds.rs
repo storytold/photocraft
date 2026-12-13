@@ -480,7 +480,7 @@ fn gray_range(depth: SampleType) -> f64 {
     }
 }
 
-/// Split `mask` (w×h, true = selected) into 8-connected features and measure each against the
+/// Split `mask` (w×h, true = selected) into 4-connected features and measure each against the
 /// gray image `gray` (0–1). Returns features in scan order of their first pixel; `origin` offsets
 /// the reported bounds.
 pub fn measure_features(mask: &[bool], gray: &[f32], w: usize, h: usize, origin: (i32, i32), range: f64) -> Vec<Feature> {
@@ -488,7 +488,8 @@ pub fn measure_features(mask: &[bool], gray: &[f32], w: usize, h: usize, origin:
 }
 
 fn measure_features_impl(mask: &[bool], gray: Option<&[f32]>, w: usize, h: usize, origin: (i32, i32), range: f64) -> Vec<Feature> {
-    // Two-pass connected components.
+    // Two-pass 4-connected components (selections touching only at a diagonal corner stay
+    // separate features, matching Photoshop #16509).
     let mut label = vec![u32::MAX; w * h];
     let mut parent: Vec<u32> = Vec::new();
     for y in 0..h {
@@ -497,23 +498,17 @@ fn measure_features_impl(mask: &[bool], gray: Option<&[f32]>, w: usize, h: usize
             if !mask[i] {
                 continue;
             }
-            let mut nbrs = [u32::MAX; 4];
+            let mut nbrs = [u32::MAX; 2];
             if x > 0 {
                 nbrs[0] = label[i - 1];
             }
             if y > 0 {
                 nbrs[1] = label[i - w];
-                if x > 0 {
-                    nbrs[2] = label[i - w - 1];
-                }
-                if x + 1 < w {
-                    nbrs[3] = label[i - w + 1];
-                }
             }
             label[i] = join(&mut parent, &nbrs);
         }
     }
-    // Unselected pixels split into 4-connected regions, the counterpart of 8-connected features;
+    // Unselected pixels split into 8-connected regions, the counterpart of 4-connected features;
     // region 0 is what lies past the image edge and every pixel joined to it.
     let mut region = vec![u32::MAX; w * h];
     let mut region_parent: Vec<u32> = vec![0];
@@ -523,7 +518,7 @@ fn measure_features_impl(mask: &[bool], gray: Option<&[f32]>, w: usize, h: usize
             if mask[i] {
                 continue;
             }
-            let mut nbrs = [u32::MAX; 3];
+            let mut nbrs = [u32::MAX; 5];
             if x == 0 || y == 0 || x + 1 == w || y + 1 == h {
                 nbrs[0] = 0;
             }
@@ -532,6 +527,12 @@ fn measure_features_impl(mask: &[bool], gray: Option<&[f32]>, w: usize, h: usize
             }
             if y > 0 {
                 nbrs[2] = region[i - w];
+                if x > 0 {
+                    nbrs[3] = region[i - w - 1];
+                }
+                if x + 1 < w {
+                    nbrs[4] = region[i - w + 1];
+                }
             }
             region[i] = join(&mut region_parent, &nbrs);
         }

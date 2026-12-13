@@ -148,7 +148,7 @@ fn measurement_scale_set_query_default_and_undo() {
 
 #[test]
 fn features_area_perimeter_circularity() {
-    // A 10×10 square and a 1-pixel diagonal line of 5 pixels (one 8-connected feature).
+    // A 10×10 square and a 1-pixel horizontal bar of 5 pixels (two 4-connected features).
     let (w, h) = (30usize, 20usize);
     let mut mask = vec![false; w * h];
     for y in 2..12 {
@@ -157,7 +157,7 @@ fn features_area_perimeter_circularity() {
         }
     }
     for i in 0..5 {
-        mask[(5 + i) * w + 20 + i] = true;
+        mask[5 * w + 20 + i] = true;
     }
     let gray: Vec<f32> = (0..w * h).map(|i| if i % 2 == 0 { 0.0 } else { 1.0 }).collect();
     let f = measure_features(&mask, &gray, w, h, (100, 200), 255.0);
@@ -233,13 +233,12 @@ fn a_hole_adds_nothing_to_the_perimeter_and_an_island_in_it_counts_its_own() {
     assert_eq!(f.len(), 2);
     assert!((f[0].perimeter - 40.0).abs() < 1e-9, "{}", f[0].perimeter);
     assert!((f[1].perimeter - 8.0).abs() < 1e-9, "{}", f[1].perimeter);
-    // A one-pixel hole whose diagonal neighbours are outside: filling it leaves the outer outline,
-    // and so the perimeter, as it was.
-    let rows = [".......", "...##..", "...#...", "...#.#.", "...##.#", ".....#."];
-    let (w, h) = (7usize, 6usize);
+    // A one-pixel hole: filling it leaves the outer outline, and so the perimeter, as it was.
+    let rows = ["......", ".###..", ".#.#..", ".###..", "......"];
+    let (w, h) = (6usize, 5usize);
     let mut mask: Vec<bool> = rows.iter().flat_map(|r| r.bytes().map(|b| b == b'#')).collect();
     let holed = measure_features(&mask, &vec![0.5; w * h], w, h, (0, 0), 255.0);
-    mask[4 * w + 5] = true;
+    mask[2 * w + 2] = true;
     let filled = measure_features(&mask, &vec![0.5; w * h], w, h, (0, 0), 255.0);
     assert_eq!((holed.len(), filled.len()), (1, 1));
     assert!((holed[0].perimeter - filled[0].perimeter).abs() < 1e-9, "{} vs {}", holed[0].perimeter, filled[0].perimeter);
@@ -837,6 +836,24 @@ fn transparent_pixels_bin_as_white_in_mixed_grayscale_selection() {
     assert!((one["grayMean"].as_f64().unwrap() - 128.0).abs() < 1e-3, "{one}");
     assert!((one["integratedDensity"].as_f64().unwrap() - 2048.0).abs() < 1e-2, "{one}");
     assert_eq!(one["histogram"][128].as_u64(), Some(16));
+}
+
+#[test]
+fn corner_touching_selections_are_measured_as_separate_features() {
+    for second in [(12, 12), (13, 13)] {
+        let mut s = session(32, 32, 8);
+        s.execute("select.rect", json!({"x": 8, "y": 8, "width": 4, "height": 4, "mode": "replace"})).unwrap();
+        s.execute("select.rect", json!({"x": second.0, "y": second.1, "width": 4, "height": 4, "mode": "add"})).unwrap();
+        s.execute("image.analysis.recordMeasurements", json!({"source": "selection"})).unwrap();
+        let list = s.execute("measurementLog.list", json!({})).unwrap();
+        let rows = list["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 3, "second square at {second:?}: summary + 2 features");
+        assert_eq!(rows[0]["values"]["count"].as_u64(), Some(2));
+        assert_eq!(rows[0]["values"]["area"].as_f64(), Some(32.0));
+        assert_eq!(rows[1]["values"]["area"].as_f64(), Some(16.0));
+        assert_eq!(rows[2]["values"]["area"].as_f64(), Some(16.0));
+        assert_eq!(rows[1]["values"]["perimeter"], rows[2]["values"]["perimeter"], "symmetric squares must have equal perimeter");
+    }
 }
 
 #[test]
