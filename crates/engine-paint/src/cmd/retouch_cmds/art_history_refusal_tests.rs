@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::{CANVAS_SIZE, GROUP, LACKS_LAYER, LOCKED, NO_SOURCE};
 use crate::Session;
-use crate::hidden_target::{ART_HISTORY_HIDDEN, HIDDEN, HISTORY_BRUSH_HIDDEN};
+use crate::hidden_target::{ART_HISTORY_HIDDEN, HISTORY_BRUSH_HIDDEN};
 use crate::retouch_cmds::{HISTORY_BRUSH_CANVAS_SIZE, HISTORY_BRUSH_GROUP, HISTORY_BRUSH_LACKS_LAYER, HISTORY_BRUSH_LOCKED, HISTORY_BRUSH_NO_SOURCE};
 
 /// An RGB document with a red "Layer 1" above the white Background, the layer active. History

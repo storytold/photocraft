@@ -2518,6 +2518,8 @@ mod pencil_color_channel_grey_tests;
 #[cfg(test)]
 #[path = "../eraser_block_sweep_tests.rs"]
 mod eraser_block_sweep_tests;
+
+#[cfg(test)]
 #[path = "../eraser_multichannel_tests.rs"]
 mod eraser_multichannel_tests;
 
