@@ -5,8 +5,9 @@
 use craft::behavior::canvas::zoom::wrapped_canvas;
 use craft::behavior::kurbo::Size;
 use craft::host::target::WindowState;
-use craft::ui::canvas::ToolHost;
+use craft::ui::canvas::{ToolHost, ViewCommands, ViewRequest};
 use craft::ui::contract::{Show as _, ShowContainer as _, SizeLimits};
+use craft::ui::runtime::commands::{CommandChain, take_around};
 use craft::ui::runtime::windows::{WindowAction, WindowHost, WindowLevel};
 use craft::ui::shell::{DocumentWindow, ScreenMode, Title, TitleBar, Wrapped};
 use craft::ui::tabs::{DocumentTab, DocumentTabs};
@@ -257,40 +258,64 @@ pub(crate) fn baseline(seen_doc: DocId, shown_doc: DocId, seen_zoom: f32, start_
 /// nothing later undoes it. The canvas runs the queued requests in order, so the last one decides: Fit Screen then Fill
 /// Screen is Fill Screen, and either followed by Actual Pixels is neither. A view a new window places fitted
 /// (`ViewRequest::Place`) is not asked: that window is sized by Float in Window (#16892).
-///
-/// What the runtime fires at the canvas itself (a chord such as Ctrl+0, a menu-bar row) never enters this queue: the
-/// canvas takes it inside its own pass and the app is told nothing then, so those do not size the window (#18195).
-fn asked_fit_or_fill(view: &View) -> Option<craft::ui::canvas::ViewCommands> {
-    use craft::ui::canvas::{ViewCommands, ViewRequest};
+fn asked_fit_or_fill(view: &View) -> Option<ViewCommands> {
     view.pending.last().and_then(|request| match request {
         ViewRequest::Command(command @ (ViewCommands::FitOnScreen | ViewCommands::FillScreen)) => Some(*command),
         _ => None,
     })
 }
 
-/// The canvas size the floating window of this pass would have at the largest size its monitor's work area allows,
-/// the frame around the canvas kept; `None` where the window or its monitor is unknown (no OS window, maximised,
-/// minimised), which leaves Fit and Fill Screen sizing the image to the window.
-fn free_canvas(ctx: &egui::Context, canvas: Rect) -> Option<Vec2> {
-    let host = WindowHost::of(ctx);
-    let viewport = ctx.viewport_id();
-    let facts = host.facts(viewport).filter(|facts| facts.state == WindowState::Normal)?;
-    let frame = facts.outer?.size() - facts.inner.size();
-    let monitor = host.monitor_of(viewport)?;
-    let biggest = at_scale(ctx, |z| craft::behavior::placement::capped(vec2(1.0e5, 1.0e5), &monitor, frame * z, MIN_SIZE * z));
-    Some(canvas.size() + biggest - facts.inner.size())
+/// The bounds used for both the zoom calculation and the native resize that follows it.
+struct FitFillWindow {
+    inner_size: Vec2,
+    outer: Rect,
+    frame: Vec2,
+    area: Rect,
+    max_inner: Vec2,
 }
 
-/// `size_in_native_points` (given the interface scale, the context's zoom factor) in egui points. The window's own rects
-/// and the canvas are in egui points, which the interface scale shrinks against the desktop's points, and the monitor's
-/// work area, and what [`craft::behavior::placement::capped`] makes of it, is in the desktop's own points.
-fn at_scale(ctx: &egui::Context, size_in_native_points: impl FnOnce(f32) -> Vec2) -> Vec2 {
-    let zoom = ctx.zoom_factor();
-    size_in_native_points(zoom) / zoom
+impl FitFillWindow {
+    /// Uses the main document area on the same monitor. A window on a different monitor, or without a measured
+    /// document area, keeps the monitor's work area. All bounds returned here are in the window's egui points.
+    fn new(ctx: &egui::Context, main_area: Option<Rect>) -> Option<Self> {
+        let host = WindowHost::of(ctx);
+        let viewport = ctx.viewport_id();
+        let facts = host.facts(viewport).filter(|facts| facts.state == WindowState::Normal)?;
+        let outer = facts.outer?;
+        let inner_size = facts.inner.size();
+        let frame = outer.size() - inner_size;
+        let monitor = host.monitor_of(viewport)?;
+        let zoom = ctx.zoom_factor();
+        let scale = facts.scale?;
+        let monitor_area = monitor.work_points_at(scale * zoom);
+        let monitor_cap = craft::behavior::placement::capped(monitor_area.size() * zoom, &monitor, frame * zoom, MIN_SIZE * zoom) / zoom;
+        let area = main_area
+            .filter(|_| host.monitor_of(egui::ViewportId::ROOT).is_some_and(|root| root.key == monitor.key))
+            .and_then(|area| {
+                let main = host.facts(egui::ViewportId::ROOT)?;
+                (main.scale == Some(scale)).then(|| area.translate(main.inner.min.to_vec2()).intersect(monitor_area))
+            })
+            .filter(|area| (area.size() - frame).min_elem() >= 1.0)
+            .unwrap_or(monitor_area);
+        let max_inner = (area.size() - frame).min(monitor_cap).max(Vec2::splat(1.0 / zoom));
+        Some(Self { inner_size, outer, frame, area, max_inner })
+    }
+
+    fn free_canvas(&self, canvas: Rect) -> Vec2 {
+        (self.max_inner - (self.inner_size - canvas.size())).max(Vec2::splat(1.0))
+    }
+
+    /// Keeps the top-left corner while the new size fits and moves it only as far as needed otherwise.
+    fn resize(&self, ctx: &egui::Context, canvas: Rect, wanted: Vec2) -> bool {
+        let asked = self.inner_size - canvas.size() + wanted;
+        let size = asked.max(MIN_SIZE).min(self.max_inner) + self.frame;
+        let min = self.outer.min.min(self.area.max - size).max(self.area.min);
+        WindowHost::of(ctx).set_outer(ctx.viewport_id(), Rect::from_min_size(min, size))
+    }
 }
 
 /// The view a Fit Screen or Fill Screen (`command`) gives a floating window that may grow to `free`, the canvas size at
-/// the largest the work area allows: `drawn` is the view the window's canvas showed this pass at `canvas`, `start` the
+/// the largest the available area allows: `drawn` is the view the window's canvas showed this pass at `canvas`, `start` the
 /// view it started the pass with. Fit Screen fits the image to the free area; Fill Screen covers it. The window then
 /// wraps to this view ([`wrapped_canvas`]), so Fit Screen sizes it to the fitted image and Fill Screen to the free area.
 fn fit_fill_view(
@@ -308,34 +333,6 @@ fn fit_fill_view(
     view.center = craft::behavior::kurbo::Point::new(f64::from(start.center[0]), f64::from(start.center[1]));
     command.apply(&mut view, target, None, ppp, &craft::behavior::canvas::ZoomScheme::PHOTOSHOP);
     view
-}
-
-/// Sizes the floating window of this pass so its `canvas` becomes `wanted`, at most the work area of its monitor: its
-/// top-left corner stays where it is while the new size fits, else the window moves up and left just enough to stay
-/// inside the work area, as the reference application does (#18195). Returns false where the window or its monitor is
-/// unknown, which leaves the window as it is.
-fn size_window_to(ctx: &egui::Context, canvas: Rect, wanted: Vec2) -> bool {
-    let host = WindowHost::of(ctx);
-    let viewport = ctx.viewport_id();
-    let Some(facts) = host.facts(viewport).filter(|facts| facts.state == WindowState::Normal) else { return false };
-    let (Some(outer), Some(scale), Some(monitor)) = (facts.outer, facts.scale, host.monitor_of(viewport)) else { return false };
-    let frame = outer.size() - facts.inner.size();
-    let asked = facts.inner.size() - canvas.size() + wanted;
-    let size = at_scale(ctx, |z| craft::behavior::placement::capped(asked * z, &monitor, frame * z, MIN_SIZE * z)) + frame;
-    // The work area in the window's own (egui) points: the pixels over the monitor's scale and the interface scale.
-    let per_point = scale * ctx.zoom_factor();
-    let area = monitor.work_px.map_or_else(
-        || {
-            let native = monitor.points_at(scale);
-            Rect::from_min_max(native.min / ctx.zoom_factor(), native.max / ctx.zoom_factor())
-        },
-        |([x, y], [w, h])| {
-            let px = Rect::from_min_size(egui::pos2(x as f32, y as f32), vec2(w as f32, h as f32));
-            Rect::from_min_max(px.min / per_point, px.max / per_point)
-        },
-    );
-    let min = egui::pos2((area.max.x - size.x).min(outer.min.x).max(area.min.x), (area.max.y - size.y).min(outer.min.y).max(area.min.y));
-    host.set_outer(viewport, Rect::from_min_size(min, size))
 }
 
 /// A Ctrl+Alt++ / Ctrl+Alt+- press: the zoom the window had drawn and the frame of the press. It
@@ -518,6 +515,8 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             group.shown = Some(active);
         }
         let tab_row = window_tabs(app, id);
+        // Grouped tabs retain their existing monitor cap.
+        let fit_fill_area = if tab_row.is_none() { app.document_arrange_area } else { None };
         let shown = app.ui.document_windows.floating.iter().find(|(g, _)| g.id == id).and_then(|(g, _)| g.shown.or_else(|| g.documents.first().copied()));
         let Some(doc) = shown.and_then(|d| crate::canvas::tabs::document_index(app, d)) else { continue };
         let document = app.session.documents()[doc].doc.id;
@@ -551,11 +550,13 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             if app.session.documents()[doc].is_dirty() { Title::unsaved(text) } else { Title::new(text) }
         };
         let mut view = start.clone();
+        let mut fit_or_fill = asked_fit_or_fill(&start);
         let mut dock = false;
         let mut bar_rect = None;
         let mut clicked = false;
         let mut sampling_press = false;
         let mut sampling_viewport = egui::ViewportId::ROOT;
+        let mut row_height = 0.0;
         // A palette stays in front of the main window while the app is active, so a click on the toolbar or a panel
         // no longer sends the document behind it (#10893); it drops below a dialog the main window opens, staying
         // shown, as a filter dialog previews its result on the document, and behind other apps' windows while the app
@@ -585,13 +586,27 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 let row = egui::Panel::top(egui::IdSalt::new(("floating document tabs", id)))
                     .resizable(false)
                     .frame(egui::Frame::NONE)
-                    .show(ui, |ui| DocumentTabs::new(tl!("Documents"), tabs).selected(*selected).large(large).tear_off(true).show(ui))
-                    .inner;
-                tab_rows.push(row);
+                    .show(ui, |ui| DocumentTabs::new(tl!("Documents"), tabs).selected(*selected).large(large).tear_off(true).show(ui));
+                row_height = row.response.rect.height();
+                tab_rows.push(row.inner);
             }
             // The window's status bar along its bottom, before the canvas takes the rest; a zoom typed into it applies
             // to the view the canvas draws this pass.
             let host = CanvasHost { idx: doc, window: Some(id) };
+            let viewport = ui.ctx().viewport_id();
+            if viewport != egui::ViewportId::ROOT
+                && WindowHost::of(ui.ctx())
+                    .facts(viewport)
+                    .is_some_and(|facts| facts.state == WindowState::Normal && facts.outer.is_some() && facts.scale.is_some())
+            {
+                // The commands routed here by the menu bar or a shortcut ordinarily run inside the canvas.
+                // Put them after the app's queued requests so the window can honor the same final command.
+                let chain = CommandChain::default();
+                while let Some((command, _)) = take_around::<ViewCommands>(ui.ctx(), host.canvas_id(), &chain) {
+                    view.request(command);
+                    fit_or_fill = asked_fit_or_fill(&view);
+                }
+            }
             let shown = ToolHost::shown_space(ui.ctx(), host.canvas_id()).map(|space| space.view);
             let edited = egui::Panel::bottom(egui::IdSalt::new(("floating document status", id)))
                 .resizable(false)
@@ -613,8 +628,9 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             // The view the window's canvas showed this pass, kept by the tool host that ran in it.
             // Fit Screen and Fill Screen in a floating window size the window to the result, with the preference on
             // or off: Fit Screen to the image fitted to the free area, Fill Screen to the free area (#18195).
-            let sized = asked_fit_or_fill(&start).and_then(|command| {
-                let free = free_canvas(ui.ctx(), canvas)?;
+            let sized = fit_or_fill.and_then(|command| {
+                let window = FitFillWindow::new(ui.ctx(), fit_fill_area)?;
+                let free = window.free_canvas(canvas);
                 let drawn = ToolHost::shown_space(ui.ctx(), host.canvas_id()).map(|space| space.view)?;
                 let fitted = fit_fill_view(
                     command,
@@ -625,14 +641,18 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                     &super::view_target(app, doc, ui.ctx().pixels_per_point(), super::scroll_bar_thickness(app, ui)),
                     ui.ctx().pixels_per_point(),
                 );
-                // The window's size is the canvas's frame (rulers, scroll bars) around the image at the new zoom.
-                let mut framed = fitted;
-                framed.rect = drawn.rect;
-                let wanted = wrapped_canvas(&framed, doc_size, canvas);
-                Some((fitted, wanted))
+                let wanted = if command == ViewCommands::FillScreen {
+                    free
+                } else {
+                    // Fit wraps the window's frame around the image at the fitted zoom.
+                    let mut framed = fitted;
+                    framed.rect = drawn.rect;
+                    wrapped_canvas(&framed, doc_size, canvas)
+                };
+                Some((window, fitted, wanted))
             });
-            if let Some((fitted, wanted)) = sized
-                && size_window_to(ui.ctx(), canvas, wanted)
+            if let Some((window, fitted, wanted)) = sized
+                && window.resize(ui.ctx(), canvas, wanted)
             {
                 after.set_from(&fitted, ui.ctx().pixels_per_point());
                 // The window now fits this zoom: no later pass wraps it again (#18194).
@@ -680,6 +700,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             minimized_active = Some((id, app.session.documents()[doc].doc.id));
         }
         sync_inline_floating_rect(app, ui.ctx(), id, output.response.id, output.response.rect);
+        fit_tab_row(app, ui.ctx(), id, row_height);
         if output.close_requested.is_some() {
             if own {
                 // A New Window for Document is a second view: closing it leaves the document open.
@@ -894,6 +915,29 @@ fn dropped_on_main(ui: &egui::Ui, window: u64, bar: Rect, target: Option<Rect>) 
     target.translate(main.inner.min.to_vec2()).contains(facts.inner.min + pos.to_vec2())
 }
 
+/// Grows the floating window `window` by its tab row when the row appears and shrinks it by the row when the row goes,
+/// so its canvas keeps its size as the window goes from one document to two and back (#20664). `row` is the height
+/// of the tab row the window showed this pass, `0` without one; the window changes by how far it differs from the
+/// row it was last fitted to, which also follows a row that changes height (Large Tabs).
+fn fit_tab_row(app: &mut PhotocraftApp, ctx: &egui::Context, window: u64, row: f32) {
+    let key = egui::Id::unique(("floating document tab row", window));
+    // A window not yet fitted has no row in its rect: every floating window starts with one document (Float in Window,
+    // a tab torn off, Float All, New Window for Document) and gains a tab only through `join_active_window`.
+    let fitted = ctx.data(|d| d.get_temp::<f32>(key)).unwrap_or(0.0);
+    let grow = row - fitted;
+    if !grow.is_finite() || grow.abs() < 0.5 {
+        return;
+    }
+    if let Some((_, rect)) = app.ui.document_windows.floating.iter_mut().find(|(group, _)| group.id == window) {
+        // Never below the window's smallest height, which the OS holds it at: a row taken off a window at that height
+        // leaves the window as it is, and the next row is added to the height it really has.
+        rect.max.y = (rect.max.y + grow).max(rect.min.y + MIN_SIZE.y);
+        ctx.data_mut(|d| d.insert_temp(key, row));
+        // The pass that drew the window is over: another places it at its new size without waiting for input.
+        ctx.request_repaint();
+    }
+}
+
 /// Keeps the rect the floating window `window` is placed at (`DocumentWindow::first_placed`, the container `container`)
 /// where its OS window is. The placed rect is the caller's: the framework puts the window back there on every pass, so
 /// without this a move by the title bar or by the OS snapped back at the next pass (#16415). A minimized or maximized
@@ -915,10 +959,27 @@ fn follow_os_window(app: &mut PhotocraftApp, ctx: &egui::Context, window: u64, c
     if !placed.is_finite() || placed.width() <= 0.0 || placed.height() <= 0.0 {
         return;
     }
-    if let Some((_, rect)) = app.ui.document_windows.floating.iter_mut().find(|(group, _)| group.id == window)
-        && *rect != placed
-    {
-        *rect = placed;
+    // Only a place the OS reports anew is where the window went: a size the app gave the rect since (a tab row's,
+    // #20664) holds, though the facts of the passes before the OS applies it still have the window where it was. A
+    // report that moves the window but keeps a side of the size the OS last reported is a move while that side is
+    // pending: the window goes where the OS has it and keeps that side as the app gave it.
+    let key = egui::Id::unique(("floating document reported", window));
+    let last = ctx.data(|d| d.get_temp::<Rect>(key));
+    if last == Some(placed) {
+        return;
+    }
+    ctx.data_mut(|d| d.insert_temp(key, placed));
+    if let Some((_, rect)) = app.ui.document_windows.floating.iter_mut().find(|(group, _)| group.id == window) {
+        *rect = match last {
+            // Each side of the size on its own: a width the OS reports anew does not take a height the app gave the rect
+            // that the OS has not applied yet, nor the other way round.
+            Some(last) => {
+                let width = if last.width() == placed.width() { rect.width() } else { placed.width() };
+                let height = if last.height() == placed.height() { rect.height() } else { placed.height() };
+                Rect::from_min_size(placed.min, egui::vec2(width, height))
+            }
+            None => placed,
+        };
     }
 }
 
