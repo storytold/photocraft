@@ -21,6 +21,8 @@ pub struct Prompt {
     params: Value,
     /// The document the command was aimed at (`document` param, else the active one), if it has one.
     target: Option<DocId>,
+    /// Save may temporarily activate an inactive target; its close keeps the request's original identity.
+    original_active: Option<DocId>,
     docs: Vec<DocId>,
     /// The document the open question was opened for. A prompt that replaced this one (quitting
     /// over a pending close) starts with `None`, so the question still open is recognised as the
@@ -92,7 +94,17 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
         log::warn!("quitting a window that lost its GPU device before its unsaved work could be saved for recovery");
         return false;
     }
-    let prompt = Prompt { id: id.to_string(), params: params.clone(), target, docs, asked: None, auto: None, auto_answered: None, auto_control: false };
+    let prompt = Prompt {
+        id: id.to_string(),
+        params: params.clone(),
+        target,
+        original_active: app.session.active().map(|state| state.doc.id),
+        docs,
+        asked: None,
+        auto: None,
+        auto_answered: None,
+        auto_control: false,
+    };
     match &app.discard {
         None => ask(app, prompt),
         // Quitting overrides whatever is pending: it covers every document, so nothing is lost.
@@ -151,6 +163,7 @@ pub fn close_decision(app: &mut PhotocraftApp) -> CloseDecision {
 /// Moves on to the next document, or runs the parked action once none are left.
 fn advance(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let Some(p) = app.discard.as_mut() else { return };
+    let original_active = p.original_active;
     let answered = (!p.docs.is_empty()).then(|| p.docs.remove(0));
     let (next, one_by_one) = (p.docs.first().copied(), !matches!(reach(&p.id), Some(Reach::Target)));
     // Close All, Close Others and quitting close each document once it is answered, as Photoshop
@@ -158,7 +171,7 @@ fn advance(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // looks like it is being asked about again (#2547). Cancel then keeps only the unanswered ones.
     if one_by_one {
         if let Some(i) = answered.and_then(|d| index_of(app, d))
-            && let Err(e) = crate::menus::invoke_unguarded(app, ctx, "file.close", json!({"document": i}))
+            && let Err(e) = invoke_after_prompt(app, ctx, "file.close", json!({"document": i}), original_active)
         {
             app.ui.status = e;
             app.ui.status_error = true;
@@ -189,25 +202,39 @@ fn advance(app: &mut PhotocraftApp, ctx: &egui::Context) {
             return;
         }
     }
-    let Some(Prompt { id, mut params, target, .. }) = app.discard.take() else { return };
+    let Some(Prompt { id, mut params, target, original_active, .. }) = app.discard.take() else { return };
     if id == EXIT {
         app.allow_close = true;
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         return;
     }
-    if let Some(target) = target {
+    // Close All has no document parameter: only targeted commands need their tab index refreshed.
+    if !matches!(reach(&id), Some(Reach::All))
+        && let Some(target) = target
+    {
         // The tab may have moved since the command was issued; aim it at the same document.
-        params = match index_of(app, target) {
-            Some(i) => json!({"document": i}),
-            // Close All may have closed its target above already; it still closes the rest.
-            None if matches!(reach(&id), Some(Reach::All)) => json!({}),
+        match index_of(app, target) {
+            // Revert reads the active document and takes no document parameter.
+            Some(i) if id == "file.revert" => {
+                app.session.set_active(i);
+            }
+            Some(i) => params = json!({"document": i}),
             None => return,
-        };
+        }
     }
-    if let Err(e) = crate::menus::invoke_unguarded(app, ctx, &id, params) {
+    if let Err(e) = invoke_after_prompt(app, ctx, &id, params, original_active) {
         app.ui.status = e;
         app.ui.status_error = true;
     }
+}
+
+/// Carry the request's identity without changing which tab Save or a hook left active.
+/// Restore an enclosing close context even when invocation refuses the close.
+fn invoke_after_prompt(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value, original_active: Option<DocId>) -> Result<Value, String> {
+    let previous = app.close_request_active.replace(original_active);
+    let result = crate::menus::invoke_unguarded(app, ctx, id, params);
+    app.close_request_active = previous;
+    result
 }
 
 /// Saves `doc`; true once it is saved. A document without a file to write back to asks where in
@@ -294,7 +321,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
             }
             // A refused Save leaves this document first: the next frame asks about it normally.
             if let Err(e) = apply(app, ctx, doc, answer, from_control) {
-                app.ui.status = e;
+                app.ui.status = e.to_string();
                 app.ui.status_error = true;
             }
             ctx.request_repaint();
@@ -327,7 +354,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
             apply_to_rest(app, doc, answer, from_control);
         }
         if let Err(e) = apply(app, ctx, doc, answer, from_control) {
-            app.ui.status = e;
+            app.ui.status = e.to_string();
             app.ui.status_error = true;
         }
         return;
@@ -384,7 +411,7 @@ fn apply_to_rest(app: &mut PhotocraftApp, doc: DocId, answer: Answer, from_contr
 /// Acts on the answer about `doc`, the document the prompt is asking about. `from_control` says
 /// a control client gave it (`ui.dialog.confirm`). Save is refused when automation may not run
 /// File › Save (see [`authorize_save`]); the prompt stays up.
-fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId, answer: Answer, from_control: bool) -> Result<(), String> {
+fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId, answer: Answer, from_control: bool) -> photocraft_engine::Result<()> {
     match answer {
         Answer::Cancel => app.discard = None,
         Answer::Discard => advance(app, ctx),
@@ -406,19 +433,19 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId, answer: Answe
 /// services' policy) and the command callback both judge it, and with neither available the
 /// Save is refused rather than run unjudged. A control client's `ui.dialog.confirm` calls it with
 /// `from_control` before it confirms a Save, so a refusal leaves the question open.
-pub(crate) fn authorize_save(app: &PhotocraftApp, from_control: bool) -> Result<(), String> {
+pub(crate) fn authorize_save(app: &PhotocraftApp, from_control: bool) -> photocraft_engine::Result<()> {
     if !(from_control || app.automation_input || app.session.authorize.is_some()) {
         return Ok(());
     }
     let params = json!({});
     let gate = app.session.authorize.or(app.services.automation_authorize);
     if let Some(gate) = gate {
-        gate("file.save", &params).map_err(|e| e.to_string())?;
+        gate("file.save", &params)?;
     }
     match app.services.automation_command.as_ref() {
         Some(authorize) => authorize("file.save", &params),
         None if gate.is_some() => Ok(()),
-        None => Err("automation command `file.save` is refused: no automation policy is available to judge it".into()),
+        None => Err(photocraft_engine::EngineError::Other("automation command `file.save` is refused: no automation policy is available to judge it".into())),
     }
 }
 

@@ -394,6 +394,32 @@ fn paths_set_rename_delete_list() {
 }
 
 #[test]
+fn path_set_rejects_a_misspelled_append_operation_before_replacing_the_work_path() {
+    let mut s = session(100, 100, 8);
+    let outer = json!({"subpaths": [{"knots": [[10, 10], [80, 10], [80, 80], [10, 80]]}]});
+    let inner = json!({"subpaths": [{"knots": [[20, 20], [40, 20], [30, 40]]}]});
+    s.execute("path.set", json!({"path": outer})).unwrap();
+    let state = s.active().unwrap();
+    let before = state.doc.clone();
+    let history = state.history.past_len();
+
+    let error = s.execute("path.set", json!({"path": inner, "po": "subtract"})).unwrap_err();
+    assert!(error.to_string().contains("unknown parameter `po`"), "{error}");
+    let state = s.active().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&state.doc, &before));
+    assert_eq!(state.history.past_len(), history);
+
+    s.execute("path.set", json!({"path": inner, "op": "subtract", "historyName": "New Path Component"})).unwrap();
+    let state = s.active().unwrap();
+    let subpaths = &state.doc.work_path.as_ref().unwrap().subpaths;
+    assert_eq!(subpaths.len(), 2);
+    assert_eq!(&subpaths[0], &before.work_path.as_ref().unwrap().subpaths[0]);
+    assert_eq!(subpaths[1].op, PathOp::Subtract);
+    assert_eq!(state.history.past_len(), history + 1);
+    assert_eq!(state.history.undo_label(), Some("New Path Component"));
+}
+
+#[test]
 fn path_to_selection_matches_analytic_shape() {
     let mut s = session(200, 200, 8);
     // Circle of radius 60 at (100, 100) as a work path.
@@ -461,9 +487,17 @@ fn path_to_shape_keeps_a_saved_path() {
 fn path_to_shape_rejects_bad_input_without_changing_history() {
     let mut s = session(80, 80, 8);
     assert!(s.execute("path.toShape", json!({})).is_err(), "no path");
-    s.execute("path.set", json!({"path": {"subpaths": [{"knots": [[12, 12], [60, 12], [60, 60]]}]}})).unwrap();
+    let path = json!({"subpaths": [{"knots": [[12, 12], [60, 12], [60, 60]]}]});
+    s.execute("path.set", json!({"path": path})).unwrap();
+    s.execute("path.set", json!({"name": "Saved", "path": path})).unwrap();
     let before = doc(&s).clone();
     let history = s.active().unwrap().history.past_len();
+
+    let err = s.execute("path.toShape", json!({"nmae": "Saved"})).unwrap_err().to_string();
+    assert!(err.contains("unknown parameter `nmae`"), "{err}");
+    assert_eq!(*doc(&s), before, "a misspelled selector must not consume the Work Path");
+    assert_eq!(s.active().unwrap().history.past_len(), history);
+
     for p in [
         json!({"name": "missing"}),
         json!({"name": 42}),
@@ -612,6 +646,24 @@ fn the_fixed_mode_path_commands_combine_as_their_mode() {
 }
 
 #[test]
+fn fixed_mode_path_commands_reject_a_misspelled_path_without_editing_selection() {
+    let mut s = session(80, 80, 8);
+    let square = |x: f64| path_json(&vector::shapes::rect(x, 20.0, 30.0, 30.0));
+    s.execute("path.set", json!({"path": square(30.0)})).unwrap();
+    s.execute("path.set", json!({"name": "Sq", "path": square(40.0)})).unwrap();
+    s.execute("select.rect", json!({"x": 10, "y": 20, "width": 30, "height": 30})).unwrap();
+
+    let before = doc(&s).clone();
+    let history = s.active().unwrap().history.past_len();
+    for id in ["path.addToSelection", "path.subtractFromSelection", "path.intersectWithSelection"] {
+        let err = s.execute(id, json!({"nmae": "Sq"})).unwrap_err();
+        assert!(matches!(err, EngineError::BadParams { cmd, msg } if cmd == id && msg.contains("unknown parameter") && msg.contains("nmae")));
+        assert_eq!(*doc(&s), before, "{id}: the document changed");
+        assert_eq!(s.active().unwrap().history.past_len(), history, "{id}: history changed");
+    }
+}
+
+#[test]
 fn selection_to_work_path_roundtrip_iou() {
     let mut s = session(240, 180, 8);
     // An anti-aliased donut plus a rectangle, from a path, as the selection.
@@ -747,6 +799,24 @@ fn fill_path_stays_inside_the_selection() {
     s.execute("path.set", json!({"path": {"subpaths": [{"closed": true, "knots": [[10, 10], [90, 10], [90, 90], [10, 90]]}]}})).unwrap();
     s.execute("path.fill", json!({"color": "#ff0000"})).unwrap();
     assert!(alpha(&s, 30, 50) > 0.99 && alpha(&s, 70, 50) > 0.99);
+}
+
+#[test]
+fn fill_path_keeps_the_gaussian_tail_that_make_selection_trims() {
+    let mut s = session(64, 64, 32);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("path.set", json!({"path": {"subpaths": [{"closed": true, "knots": [[16, 16], [48, 16], [48, 48], [16, 48]]}]}})).unwrap();
+    s.execute("path.fill", json!({"color": "#ff0000", "feather": 2, "antiAlias": false})).unwrap();
+    let layer = doc(&s).layer(s.active().unwrap().active_layer.unwrap()).unwrap();
+    let pixels = layer.surface().unwrap();
+    let tail = pixels.rgba(10, 32)[3];
+    assert!(tail > 0.5 / 255.0 && tail < 0.96 / 255.0, "the last Gaussian sample survives as float paint: {tail}");
+    assert_eq!(pixels.rgba(9, 32)[3], 0.0, "outside the kernel reach");
+
+    s.execute("path.toSelection", json!({"feather": 2, "antiAlias": false})).unwrap();
+    let selection = doc(&s).selection.as_ref().unwrap();
+    assert_eq!(selection.sample_channel(10, 32, 0), 0.0, "the same shape still trims its selection tail");
+    assert!(selection.sample_channel(11, 32, 0) > 0.0);
 }
 
 #[test]
