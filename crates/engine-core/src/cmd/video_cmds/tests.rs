@@ -621,6 +621,28 @@ fn video_frames_to_layers_takes_every_gif_frame() {
 }
 
 #[test]
+fn replace_footage_rejects_unknown_options_before_replacing_frames() {
+    let path = format!("{}/replacement.gif", tmpdir("replace-options"));
+    write_gif(&path, 8, 8, &[([255, 0, 0], 5), ([0, 0, 255], 5)]);
+    let mut s = session();
+    let blank = s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
+    let layer = LayerId(blank["layer"].as_u64().unwrap());
+    let before = s.active().unwrap();
+    let (doc, history) = (before.doc.clone(), before.history.past_len());
+
+    let command = "layer.videoLayers.replaceFootage";
+    let error = s.execute(command, json!({"path": &path, "pth": &path})).unwrap_err().to_string();
+    assert!(error.contains("unknown parameter `pth`") && error.contains("expected: path"), "{error}");
+    let after = s.active().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&after.doc, &doc), "the rejected command never edits the document");
+    assert_eq!(after.history.past_len(), history);
+
+    let result = s.execute(command, json!({"path": &path})).unwrap();
+    assert_eq!(result["frames"], 2);
+    assert_eq!(frames(&s, layer), 2);
+}
+
+#[test]
 fn a_truncated_gif_import_is_reported_as_salvaged() {
     // #11113: the codecs keep the frames before the damage; the command must still disclose
     // that the animation arrived shortened, not report a plain success.
