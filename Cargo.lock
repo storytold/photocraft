@@ -7240,6 +7240,7 @@ dependencies = [
  "flate2",
  "image",
  "photocraft-raw",
+ "photocraft-testkit",
  "rayon",
  "zune-core",
  "zune-jpegxl",

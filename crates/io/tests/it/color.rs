@@ -136,7 +136,7 @@ fn cmyk_fills_survive_psd_roundtrip_at_every_depth() {
 #[cfg(feature = "corpus")]
 #[test]
 fn uncached_cmyk_gradient_corpus_roundtrip() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/psd-tools/colormodes/4x4_16bit_cmyk.psd");
+    let path = photocraft_testkit::corpus::root().join("psd-tools/colormodes/4x4_16bit_cmyk.psd");
     let bytes = std::fs::read(path).expect("run cargo xtask corpus --all");
     let doc = import("x.psd", &bytes).unwrap().document;
     assert!(doc.layers.iter().any(|l| matches!(l.content, photocraft_doc::LayerContent::Fill(_)) && l.fill_cache.is_none()));

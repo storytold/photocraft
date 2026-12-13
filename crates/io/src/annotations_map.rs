@@ -468,7 +468,7 @@ mod tests {
     use super::*;
 
     #[cfg(feature = "corpus")]
-    const SAMPLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../corpus/psd/ag-psd/read-write/annotations/src.psd");
+    const SAMPLE: &str = "psd/ag-psd/read-write/annotations/src.psd";
 
     #[cfg(feature = "corpus")]
     fn anno_of(bytes: &[u8]) -> Option<Vec<u8>> {
@@ -480,7 +480,7 @@ mod tests {
     #[cfg(feature = "corpus")]
     #[test]
     fn parses_and_rewrites_the_sample_byte_exact() {
-        let file = std::fs::read(SAMPLE).unwrap_or_else(|e| panic!("{SAMPLE}: {e}: run `cargo xtask corpus --all`"));
+        let file = std::fs::read(photocraft_testkit::corpus::root().join(SAMPLE)).unwrap_or_else(|e| panic!("{SAMPLE}: {e}: run `cargo xtask corpus --all`"));
         let raw = anno_of(&file).unwrap();
         let notes = parse_anno(&raw).unwrap();
         assert_eq!(notes.len(), 2);

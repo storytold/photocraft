@@ -113,7 +113,6 @@ fn rgb_monochrome_mixer_in_a_cmyk_document_is_not_written_as_cmyk() {
 #[cfg(feature = "corpus")]
 mod corpus {
     use super::*;
-    use std::path::Path;
 
     /// Photoshop's CMYK Channel Mixer (photoshop corpus cmyk8 and cmyk16 channel-mixer.psd, made
     /// with cyan 80/30/-10, magenta 10/90/0 +5 and yellow 0/20/70 and no black record): read as
@@ -121,7 +120,7 @@ mod corpus {
     /// Photoshop's merged image (black ink cleared everywhere), and saved back byte for byte.
     #[test]
     fn photoshop_cmyk_channel_mixers_read_render_and_save_back() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/photoshop/adjustments");
+        let root = photocraft_testkit::corpus::root().join("photoshop/adjustments");
         let rows = [[0.8, 0.3, -0.1, 0.0, 0.0], [0.1, 0.9, 0.0, 0.0, 0.05], [0.0, 0.2, 0.7, 0.0, 0.0], [0.0; 5]];
         for dir in ["cmyk8", "cmyk16"] {
             let path = root.join(dir).join("channel-mixer.psd");

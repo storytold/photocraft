@@ -13,7 +13,7 @@ use photocraft_geom::Rect;
 use photocraft_io::{ExportOptions, export, import};
 
 fn fixture(name: &str) -> Vec<u8> {
-    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/gimp").join(name);
+    let p = photocraft_testkit::corpus::root().join("gimp").join(name);
     std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}: run `cargo xtask corpus --gimp`", p.display()))
 }
 

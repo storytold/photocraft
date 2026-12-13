@@ -7,14 +7,14 @@
 
 #![cfg(feature = "corpus")]
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use craft_psd::PsdFile;
 use craft_psd::descriptor::Value as D;
 use photocraft_text::engine_data::Value as E;
 
 fn corpus(rel: &str) -> PsdFile {
-    let path: PathBuf = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/photoshop").join(rel);
+    let path: PathBuf = photocraft_testkit::corpus::root().join("photoshop").join(rel);
     let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e} (run `cargo xtask corpus --all`)", path.display()));
     PsdFile::from_bytes(&bytes).unwrap()
 }

@@ -257,7 +257,7 @@ fn big_documents_use_the_psb_signature() {
 /// at 8 and 16 bits. Binary files stay out of this repository: run the script to write them
 /// to `corpus/layered-tiff/` (gitignored); without them these checks are skipped.
 fn fixture(name: &str) -> Option<Vec<u8>> {
-    let bytes = std::fs::read(format!("{}/../../corpus/layered-tiff/{name}", env!("CARGO_MANIFEST_DIR"))).ok();
+    let bytes = std::fs::read(photocraft_testkit::corpus::root().join("layered-tiff").join(name)).ok();
     if bytes.is_none() {
         eprintln!("skipped {name}: run `python scripts/layered_tiff_fixtures.py` to write corpus/layered-tiff/");
     }

@@ -4,8 +4,6 @@
 //! to be read as first, so the first spot plane vanished and punched a hole in the image.
 
 #[cfg(feature = "corpus")]
-use std::path::PathBuf;
-
 use craft_psd::PsdFile;
 use craft_psd::resources::ImageResource;
 use photocraft_color::{Color, ColorMode, PixelFormat, SampleType};
@@ -196,7 +194,7 @@ fn alternate_resource_duplicates_and_unknown_spaces_round_trip() {
 
 #[cfg(feature = "corpus")]
 fn psd_tools(name: &str) -> Vec<u8> {
-    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus/psd-tools").join(name);
+    let p = photocraft_testkit::corpus::root().join("psd-tools").join(name);
     std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}: run `cargo xtask corpus --all`", p.display()))
 }
 

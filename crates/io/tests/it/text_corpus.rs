@@ -7,8 +7,6 @@
 //! geometry (ink bounds and alpha overlap) and is reported; the assertions are loose.
 
 #[cfg(feature = "corpus")]
-use std::path::Path;
-
 #[cfg(feature = "corpus")]
 use photocraft_doc::Layer;
 use photocraft_doc::LayerContent;
@@ -113,7 +111,7 @@ fn corpus_text_layers() {
 #[cfg(feature = "corpus")]
 #[test]
 fn corpus_tysh_lossless() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/psd/ag-psd/read-write/text/src.psd");
+    let root = photocraft_testkit::corpus::root().join("psd/ag-psd/read-write/text/src.psd");
     let bytes = std::fs::read(&root).unwrap_or_else(|e| panic!("{}: {e}: run `cargo xtask corpus --all`", root.display()));
     let doc = photocraft_io::import("src.psd", &bytes).unwrap().document;
     let out = photocraft_io::export(&doc, "out.psd", &Default::default()).unwrap().bytes;
@@ -156,7 +154,7 @@ fn corpus_photoshop_txt2_survives_an_unedited_save() {
 fn corpus_photoshop_path_text_opens_on_its_path() {
     use photocraft_doc::text::TextShape;
     use photocraft_geom::Point;
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/photoshop/text");
+    let root = photocraft_testkit::corpus::root().join("photoshop/text");
     let k = 0.5522847498 * 96.0;
     let cases: [(&str, bool, Vec<[f64; 2]>); 2] = [
         // Photoshop sets the type from the closed path's last anchor (the bottom).
@@ -304,7 +302,7 @@ fn created_text_layer_roundtrips_through_psd() {
 fn corpus_text_psd_legacy_objects_are_edited_in_place() {
     use photocraft_text::engine_data::Value as E;
 
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/psd-tools/text.psd");
+    let path = photocraft_testkit::corpus::root().join("psd-tools/text.psd");
     assert!(path.is_file(), "{} is missing: run `cargo xtask corpus --all`", path.display());
     let bytes = std::fs::read(&path).unwrap();
     let doc = photocraft_io::import("text.psd", &bytes).unwrap().document;

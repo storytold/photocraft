@@ -99,7 +99,7 @@ fn raster_layer_with_stale_blocks_writes_none() {
 #[cfg(feature = "corpus")]
 #[test]
 fn photoshop_fill_and_smart_layers_stay_rasterized() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus");
+    let root = photocraft_testkit::corpus::root();
     for (file, want) in [("psd-tools/gradient-fill.psd", "fill"), ("photoshop/smart-filters/sf-none-plain.psd", "smart")] {
         let path = root.join(file);
         let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e} (run `cargo xtask corpus --all`)", path.display()));

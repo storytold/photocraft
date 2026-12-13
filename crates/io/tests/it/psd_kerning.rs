@@ -6,8 +6,6 @@
 //! `corpus` feature (`cargo xtask test-corpus`).
 
 #[cfg(feature = "corpus")]
-use std::path::Path;
-
 use photocraft_doc::text::{CharStyle, Kerning, TextRun};
 use photocraft_doc::{Document, Layer, LayerContent, TextLayer};
 use photocraft_text::engine_data::Value as E;
@@ -487,7 +485,7 @@ fn photoshop_positions(txt2: &E, index: usize) -> Option<Vec<f64>> {
 #[test]
 fn photoshop_kerning_oracles() {
     use Kerning::{Metrics as M, Off as O, Optical as P};
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/photoshop/text");
+    let dir = photocraft_testkit::corpus::root().join("photoshop/text");
     assert!(dir.is_dir(), "{} is missing: run `cargo xtask corpus --all`", dir.display());
     let mut engine = photocraft_text::TextEngine::with_system_fonts();
     let arial = engine.fonts.has_family("Arial");

@@ -116,7 +116,7 @@ fn truncated_layer_sections_are_not_recovered() {
 #[cfg(feature = "corpus")]
 #[test]
 fn reported_group_divider_fixture_opens_with_its_group() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/psd-tools/blend-modes/group-divider-blend-mode.psd");
+    let path = photocraft_testkit::corpus::root().join("psd-tools/blend-modes/group-divider-blend-mode.psd");
     let bytes = std::fs::read(path).expect("run cargo xtask corpus --psd-tools");
     let result = import("group-divider-blend-mode.psd", &bytes).expect("#6152 opens");
     assert_eq!(result.document.layer_count(), 1);

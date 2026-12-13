@@ -12,7 +12,7 @@ const CELL: i32 = 64;
 
 /// rgb-blend-modes.psd as imported, and Photoshop's merged image of it.
 fn load() -> (Document, Vec<[f32; 4]>) {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/psd-tools/blend-modes/rgb-blend-modes.psd");
+    let path = photocraft_testkit::corpus::root().join("psd-tools/blend-modes/rgb-blend-modes.psd");
     let bytes = std::fs::read(path).expect("run cargo xtask corpus --psd-tools");
     let doc = import("rgb-blend-modes.psd", &bytes).expect("opens").document;
     let file = PsdFile::from_bytes(&bytes).expect("parses");

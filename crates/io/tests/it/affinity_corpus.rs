@@ -6,8 +6,6 @@
 #![cfg(feature = "corpus")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::path::PathBuf;
-
 use photocraft_io::{ExportOptions, export, import};
 
 /// (file, ceiling, in the gate's sample). Measured differences when the importer landed are in the
@@ -56,7 +54,7 @@ const FILES: &[(&str, f64, bool)] = &[
 ];
 
 fn corpus(rel: &str) -> Vec<u8> {
-    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus/affinity").join(rel);
+    let p = photocraft_testkit::corpus::root().join("affinity").join(rel);
     std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}: run `cargo xtask corpus --affinity`", p.display()))
 }
 

@@ -8,7 +8,7 @@ use photocraft_raw::{Limits, RawError, RawFormat};
 use std::path::PathBuf;
 
 fn pixls(name: &str) -> PathBuf {
-    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus/pixls").join(name);
+    let p = photocraft_testkit::corpus::root().join("pixls").join(name);
     if !p.is_file() {
         panic!("{} is missing: run `cargo xtask corpus --pixls` (or `--all`) first", p.display());
     }

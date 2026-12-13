@@ -109,7 +109,7 @@ fn compound_roundtrip_expectation_keeps_properties_targets_flags_and_action_meta
 
 #[test]
 fn atn_corpus_loads_saves_and_reloads() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/atn");
+    let root = photocraft_testkit::corpus::root().join("atn");
     assert!(root.is_dir(), "{} is missing: run `cargo xtask corpus --atn`", root.display());
     let mut files = Vec::new();
     collect(&root, &mut files);

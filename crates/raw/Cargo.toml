@@ -26,6 +26,7 @@ flate2 = { workspace = true, optional = true }
 rayon = { workspace = true }
 
 [dev-dependencies]
+photocraft-testkit = { workspace = true }
 photocraft-raw = { path = ".", features = ["testgen"] }
 # Writes sRGB PNG previews in the `rawinfo` example.
 photocraft-codecs = { workspace = true }

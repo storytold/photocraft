@@ -2,8 +2,6 @@
 //! unchanged, regenerated after edits.
 
 #[cfg(feature = "corpus")]
-use std::path::PathBuf;
-
 use craft_psd::PsdFile;
 use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::{Document, MeasurementScale, Note};
@@ -13,7 +11,7 @@ use photocraft_io::{ExportOptions, export, import};
 
 #[cfg(feature = "corpus")]
 fn corpus(rel: &str) -> Vec<u8> {
-    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus/psd").join(rel);
+    let p = photocraft_testkit::corpus::root().join("psd").join(rel);
     std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}: run `cargo xtask corpus --all`", p.display()))
 }
 

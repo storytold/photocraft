@@ -213,7 +213,7 @@ fn resources_and_global_blocks_survive_a_save() {
 #[cfg(feature = "corpus")]
 #[test]
 fn corpus_multichannel_round_trip_keeps_channels_and_resources() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/psd/psd-tools/colormodes/4x4_16bit_multichannel.psd");
+    let path = photocraft_testkit::corpus::root().join("psd/psd-tools/colormodes/4x4_16bit_multichannel.psd");
     assert!(path.is_file(), "{} is missing: run `cargo xtask corpus --all`", path.display());
     let bytes = std::fs::read(&path).unwrap();
     let f = PsdFile::from_bytes(&bytes).unwrap();

@@ -14,8 +14,6 @@
 //! with the corpus fonts installed (see the corpus README), so the floor counts on none of them.
 #![cfg(feature = "corpus")]
 
-use std::path::Path;
-
 use craft_psd::PsdFile;
 use photocraft_doc::{Document, LayerContent};
 
@@ -76,7 +74,7 @@ fn rerender(doc: &mut Document) -> Result<usize, String> {
 fn screen_motion_blur_retains_input_coverage() {
     // Reads the command registry (the smart filters' commands) before any session exists.
     photocraft_engine::install().unwrap();
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/photoshop/smart-filters/sf-blend-screen-100.psd");
+    let path = photocraft_testkit::corpus::root().join("photoshop/smart-filters/sf-blend-screen-100.psd");
     let bytes = std::fs::read(&path).expect("Screen/Motion Blur oracle missing: run cargo xtask corpus --all");
     let file = PsdFile::from_bytes(&bytes).expect("parse Screen/Motion Blur oracle");
     let mut doc = photocraft_io::import("sf-blend-screen-100.psd", &bytes).expect("import Screen/Motion Blur oracle").document;
