@@ -5,8 +5,9 @@
 //!
 //! The copies keep their names, content, masks, styles and blending; they land above the
 //! destination's active layer as one history step there, and the destination becomes the active
-//! document. Pixels are converted to the destination's colour profile (Color Settings' intent and
-//! black point compensation) and bit depth, as Photoshop converts dragged layers.
+//! document (with `activate` false, as Duplicate Layer… sends, the active document stays active).
+//! Pixels are converted to the destination's colour profile (Color Settings' intent and black
+//! point compensation) and bit depth, as Photoshop converts dragged layers.
 
 use crate::color_cmds::ColorExt;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -358,6 +359,11 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     if src == dest {
         return Err(bad("the destination is the source document (use layer.duplicate)"));
     }
+    let activate = match p.get("activate") {
+        None => true,
+        Some(Value::Bool(on)) => *on,
+        Some(_) => return Err(bad("`activate` must be a boolean")),
+    };
     let (from, to) = (&s.documents()[src], &s.documents()[dest]);
     let (sdoc, ddoc) = (from.doc.clone(), to.doc.clone());
     let floating = crate::float_cmds::floating(from).cloned();
@@ -485,6 +491,7 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     let patterns: Vec<_> = sdoc.patterns.iter().filter(|pat| !ddoc.patterns.iter().any(|d| d.id == pat.id)).cloned().collect();
     let linked = crate::edit_cmds::linked_to_land(&ddoc, &copies, "copy")?;
     let styles = std::mem::take(&mut copies.text_styles);
+    let was = s.active().map(|st| st.doc.id);
     s.set_active(dest);
     // One layer or several, the step is "Duplicate Layer" (#14611).
     let label = "Duplicate Layer";
@@ -507,9 +514,11 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
         crate::layer_multi_cmds::check_group_depth(doc, "Copy Layers")?;
         Ok(new)
     });
-    // Nothing changed: the source stays the active document.
+    // Nothing changed: the source stays the active document, or with `activate` false the
+    // document that was active before the call.
     if edited.is_err() {
-        s.set_active(src);
+        let back = if activate { None } else { s.documents().iter().position(|d| Some(d.doc.id) == was) };
+        s.set_active(back.unwrap_or(src));
     }
     let new = edited?;
     if let (Some(name), [id]) = (typed, new.as_slice()) {
@@ -517,6 +526,11 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let last = new.last().copied();
     crate::layer_multi_cmds::reselect(s, new.clone(), last);
+    // Duplicate Layer… into another document leaves the active document active (#14605); a drag
+    // shows the destination. Found by id, so it still holds if the tabs move before a copy lands.
+    if !activate && let Some(i) = s.documents().iter().position(|d| Some(d.doc.id) == was) {
+        s.set_active(i);
+    }
     Ok(json!({"document": dest, "layers": new.iter().map(|l| l.0).collect::<Vec<_>>(), "offset": [dx, dy]}))
 }
 
@@ -616,7 +630,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Copy Layers to Document",
         menu: &[],
         shortcut: None,
-        params: r##"{"document":index (destination),"layers":[id,…]?=the source's selected layers,"source":index?=active,"selectionOnly":bool=false (copy selected pixels from one raster layer),"center":bool=false (centre on the destination's canvas),"centerOutside":bool=false (centre only copies that would land wholly off the destination's canvas),"at":[x,y]? (centre the copies on this point),"offset":[dx,dy]?=[0,0] (from their place in the source),"name":str? (one layer: the copy's name)}"##,
+        params: r##"{"document":index (destination),"layers":[id,…]?=the source's selected layers,"source":index?=active,"selectionOnly":bool=false (copy selected pixels from one raster layer),"center":bool=false (centre on the destination's canvas),"centerOutside":bool=false (centre only copies that would land wholly off the destination's canvas),"at":[x,y]? (centre the copies on this point),"offset":[dx,dy]?=[0,0] (from their place in the source),"name":str? (one layer: the copy's name),"activate":bool=true (false: the active document stays active)}"##,
         enabled,
         run: copy_to_document,
         journal: true,
