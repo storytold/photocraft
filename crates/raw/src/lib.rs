@@ -55,6 +55,7 @@ mod par;
 mod saturation;
 mod sensor;
 mod shared;
+pub mod spectral;
 mod tone;
 
 #[cfg(feature = "testgen")]
