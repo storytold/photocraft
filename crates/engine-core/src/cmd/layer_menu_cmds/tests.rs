@@ -320,9 +320,8 @@ fn blend_if_rejects_bad_params() {
     for bad in [
         json!({"channel": "cyan", "thisLayer": [10, 255]}),
         json!({"channel": 4, "thisLayer": [10, 255]}),
-        json!({"channel": "gray", "thisLayer": [200, 100]}),
         json!({"channel": "gray", "thisLayer": [0, 300]}),
-        json!({"channel": "gray", "thisLayer": [0, 10, 5, 255]}),
+        json!({"channel": "gray", "thisLayer": [0, 10, 20, 15]}),
         json!({"channel": "gray", "underlying": [1, 2, 3]}),
         json!({"channel": "gray", "underlying": "dark"}),
         json!("gray"),
@@ -331,6 +330,15 @@ fn blend_if_rejects_bad_params() {
     }
     assert!(active(&s).blend_if.is_default());
     assert_eq!(s.active().unwrap().history.past_len(), steps);
+}
+
+/// #23998: the black pair may run past the white pair (each pair ordered on its own), as in
+/// Photoshop, where both Blend If sliders move freely over 0..255.
+#[test]
+fn blend_if_pairs_may_cross() {
+    let mut s = session(8, "rgb");
+    s.execute("layer.layerStyle.blendingOptions", json!({"blendIf": {"channel": "gray", "thisLayer": [100, 200, 50, 150]}})).unwrap();
+    assert_eq!(active(&s).blend_if.get(0)[0], BlendRange { black: [100, 200], white: [50, 150] });
 }
 
 #[test]
