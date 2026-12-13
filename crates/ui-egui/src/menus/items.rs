@@ -170,9 +170,11 @@ fn shortcut_of(app: &PhotocraftApp, id: &str, catalogue: Option<&str>) -> Option
     }
 }
 
-fn with_state(app: &PhotocraftApp, id: &str, mut row: Row) -> Row {
+pub(super) fn with_state(app: &PhotocraftApp, id: &str, mut row: Row) -> Row {
     if let Some(on) = checked(app, id) {
-        row = row.kind(ItemKind::Check(on));
+        // While View › Snap is off, a checked Snap To target shows the mixed dash instead of a check (#19608).
+        let dashed = on && id.starts_with("view.snapTo.") && !app.active_snap();
+        row = row.kind(if dashed { ItemKind::Mixed } else { ItemKind::Check(on) });
     }
     row
 }
