@@ -277,8 +277,9 @@ fn rows(shown: Arc<Shown>, count: usize) -> Vec<Param> {
 }
 
 /// Automation's write to the image row: an `image` position steps there as **<** / **>** do ([`go`]), and a position
-/// past the images is refused; `seen` and `set` take a list with one entry per image. The image count is the length
-/// of the `seen` list, which [`open`] creates with one entry per image.
+/// past the images is refused; `seen` and `set` take a list with one entry per image. A `set` list's entry for the
+/// image shown goes into the fields, so OK and the next step keep it rather than the fields' older values. The image
+/// count is the length of the `seen` list, which [`open`] creates with one entry per image.
 fn set_image(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), String> {
     let count = json_list(fields, SEEN).len();
     if key == AT {
@@ -289,7 +290,11 @@ fn set_image(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), S
     }
     match value {
         Value::Array(list) if list.len() == count => {
+            let shown = (key == SET).then(|| list.get(at(fields)).filter(|v| !v.is_null()).cloned()).flatten();
             fields.set(key, FieldValue::Json(Value::Array(list)));
+            if let Some(values) = shown {
+                load_values(fields, &values);
+            }
             Ok(())
         }
         _ => Err(format!("{key} must be a list with one entry per image ({count})")),

@@ -371,3 +371,29 @@ fn an_image_write_from_automation_steps_like_the_arrows() {
     assert_eq!(json_list(&fields, SET).len(), 3);
     assert!(app.framework.dialogs.set_json_field(&ctx, id, SEEN, json!([true, true, true, true, true])).is_err(), "the seen list keeps one entry per image");
 }
+
+/// Automation's `set` write is what OK merges and what a step keeps: the shown image's entry is loaded into the fields,
+/// so the fields' older values do not overwrite it.
+#[test]
+fn a_set_write_from_automation_is_what_ok_and_a_step_keep() {
+    let paths = pngs("auto-set", &[("a.png", 40, None), ("b.png", 110, None), ("c.png", 220, None)]);
+    let mut app = new_app();
+    let (id, _) = through_sources(&mut app, &paths).unwrap();
+    let list = json!([{BY: EV_MODE, EV: 2.0}, {BY: EV_MODE, EV: 0.0}, {BY: EV_MODE, EV: -2.0}]);
+    set(&mut app, id, SET, list.clone());
+    let fields = values(&app, id);
+    assert_eq!((fields.text(BY), fields.number(EV)), (Some(EV_MODE), Some(2.0)), "the shown image's entry is in the fields");
+    assert_eq!(evs_by_position(&fields, 3), Some(vec![2.0, 0.0, -2.0]), "OK merges the values set");
+    step(&mut app, id, 1, 3);
+    step(&mut app, id, 2, 3);
+    let fields = values(&app, id);
+    let first = json_list(&fields, SET).first().cloned().unwrap_or_default();
+    assert_eq!((first.get(BY), first.get(EV)), (Some(&json!(EV_MODE)), Some(&json!(2.0))), "stepping away keeps image 1's entry as set");
+    assert_eq!(evs_by_position(&fields, 3), Some(vec![2.0, 0.0, -2.0]));
+
+    let mut app = new_app();
+    let (id, _) = through_sources(&mut app, &paths).unwrap();
+    set(&mut app, id, TIME, json!("1/30"));
+    set(&mut app, id, SET, json!([Value::Null, {BY: EV_MODE, EV: 3.0}, Value::Null]));
+    assert_eq!(values(&app, id).text(TIME), Some("1/30"), "a null entry for the shown image leaves the fields");
+}
