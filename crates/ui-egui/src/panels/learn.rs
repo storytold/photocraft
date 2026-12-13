@@ -114,9 +114,9 @@ fn navigation_button(ui: &mut Ui, id: &'static str, label: &str, move_focus: boo
     ui.push_id(id, |ui| {
         if move_focus && !ui.is_sizing_pass() {
             let ctx = ui.ctx().clone();
-            focus::request_first_in(&ctx, || Button::new(label).show(ui).response)
+            focus::request_first_in(&ctx, || Button::new(label.to_owned()).show(ui).response)
         } else {
-            (Button::new(label).show(ui).response, false)
+            (Button::new(label.to_owned()).show(ui).response, false)
         }
     })
     .inner
