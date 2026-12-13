@@ -293,6 +293,12 @@ pub fn develop_sensor(s: &Sensor, opts: &DevelopOptions) -> Result<Developed> {
 /// [`develop_sensor`]; `allow_fused` false keeps the full-frame path (what the tests compare the
 /// fused one against).
 fn develop(s: &Sensor, opts: &DevelopOptions, allow_fused: bool) -> Result<Developed> {
+    develop_with(s, opts, allow_fused, None)
+}
+
+/// [`develop`]; `strip_rows` replaces the rows a shared Bayer strip keeps (the tests compare
+/// strip heights with it).
+fn develop_with(s: &Sensor, opts: &DevelopOptions, allow_fused: bool, strip_rows: Option<usize>) -> Result<Developed> {
     let c = s.crop;
     let samples = s.width.checked_mul(s.height).and_then(|n| n.checked_mul(s.samples));
     if c.is_empty()
@@ -326,7 +332,8 @@ fn develop(s: &Sensor, opts: &DevelopOptions, allow_fused: bool) -> Result<Devel
     let shared = matches!(opts.demosaic, Demosaic::Bilinear | Demosaic::Ahd);
     let fused = allow_fused && opts.tone.is_neutral() && s.black_point <= 0.0 && (bayer || !shared);
     let orient_copy = opts.orient && (2..=8).contains(&s.orientation);
-    let jobs = working_memory(c.width, c.height, s.cfa.is_some(), bayer, Shape { fused, orient_copy }, opts, par::workers())?;
+    let (jobs, planned_rows) = plan(c.width, c.height, s.cfa.is_some(), bayer, Shape { fused, orient_copy }, opts, par::workers())?;
+    let strip = strip_rows.unwrap_or(planned_rows).max(1);
     let mut warnings = s.warnings.clone();
     let sc = Scale::new(s);
 
@@ -536,8 +543,8 @@ fn develop(s: &Sensor, opts: &DevelopOptions, allow_fused: bool) -> Result<Devel
                     });
                     fused_out = Some(o);
                 } else {
-                    par::chunks_mut_grouped(&mut o, band * w * 3, jobs, |b, chunk| {
-                        let y0 = b * band;
+                    par::chunks_mut_grouped(&mut o, strip * w * 3, jobs, |b, chunk| {
+                        let y0 = b * strip;
                         let rows = chunk.len() / (w * 3);
                         let y_start = y0.saturating_sub(PAD);
                         let y_end = (y0 + rows + PAD).min(h);
@@ -807,7 +814,7 @@ fn rebuild_white(to_prophoto: &Mat3) -> [f32; 3] {
     }
 }
 
-/// How the frame is developed, for [`working_memory`].
+/// How the frame is developed, for [`plan`].
 #[derive(Clone, Copy)]
 struct Shape {
     /// Demosaic and encode band by band (no full RGB frame).
@@ -824,6 +831,12 @@ fn fused_band_bytes(w: usize, h: usize, band_rows: usize, window: bool) -> u64 {
     let window = if window { (rows + 2 * PAD as u64).saturating_mul((w + 2 * PAD) as u64).saturating_mul(4) } else { 0 };
     rgb.saturating_add(window)
 }
+
+/// Rows a shared Bayer strip keeps when it fits the memory limit. craft-develop demosaics each
+/// strip on its own, in AHD tiles of 128 pixels with a 6-pixel margin, so an inside strip of
+/// 116 rows plus `PAD` above and below is exactly one row of tiles. `par::band_rows` strips (10
+/// rows for a 6264-pixel-wide frame) made every tile compute 34 rows to keep 10 (#23901).
+const SHARED_STRIP_ROWS: usize = 128 - 2 * PAD;
 
 // Shared Bayer strip demosaic at the pinned craft-develop revision. Count outer
 // buffers per live strip and the nested AHD tile scratch per active rayon worker.
@@ -856,7 +869,10 @@ fn shared_bayer_peak(w: usize, h: usize, rows: usize, ahd: bool, jobs: usize, wo
 /// the f32 RGB frame: it has the u16 output (6 bytes a pixel) next to the CFA plane, plus a band
 /// buffer and the scratch per simultaneous band, and an orientation copy of the output afterwards. Sensor storage belongs
 /// to the caller and is checked separately by the decoder.
-fn working_memory(w: usize, h: usize, cfa: bool, bayer: bool, shape: Shape, opts: &DevelopOptions, workers: usize) -> Result<usize> {
+///
+/// Returns the bands to run at once and the rows each shared Bayer strip keeps
+/// (`par::band_rows` for the other paths, which don't use it).
+fn plan(w: usize, h: usize, cfa: bool, bayer: bool, shape: Shape, opts: &DevelopOptions, workers: usize) -> Result<(usize, usize)> {
     let limits = &opts.limits;
     let Shape { fused, orient_copy } = shape;
     limits.check(w as u64, h as u64, if fused { 6 } else { 18 })?;
@@ -870,6 +886,7 @@ fn working_memory(w: usize, h: usize, cfa: bool, bayer: bool, shape: Shape, opts
     });
     let mut peak = output.saturating_add(table);
     let mut jobs = workers.max(1);
+    let mut strip_rows = par::band_rows(w);
     // Fused: the u16 output and, per worker running a band, one band of f32 RGB.
     let band_of = |rows: usize, window: bool| if fused { fused_band_bytes(w, h, rows, window) } else { 0 };
     // Fewer bands at once when the bands of every worker don't fit next to `base` (at least one).
@@ -892,9 +909,13 @@ fn working_memory(w: usize, h: usize, cfa: bool, bayer: bool, shape: Shape, opts
         let plane = if fused && bayer { 0 } else { plane };
         let mut mosaic = pixels.saturating_mul(frame).saturating_add(plane).saturating_add(table);
         if bayer && fused && matches!(opts.demosaic, Demosaic::Bilinear | Demosaic::Ahd) {
-            let rows = par::band_rows(w);
+            let ahd = opts.demosaic == Demosaic::Ahd;
+            // Tile-high strips when one fits next to the output, else the narrower bands.
+            let tall_fits = mosaic.saturating_add(shared_bayer_peak(w, h, SHARED_STRIP_ROWS.min(h), ahd, 1, workers.max(1))) <= limits.max_alloc;
+            let rows = if tall_fits { SHARED_STRIP_ROWS } else { par::band_rows(w).min(SHARED_STRIP_ROWS) };
+            strip_rows = rows;
             jobs = jobs.min(h.div_ceil(rows)).max(1);
-            let strip_peak = |jobs| shared_bayer_peak(w, h, rows.min(h), opts.demosaic == Demosaic::Ahd, jobs, workers.max(1));
+            let strip_peak = |jobs| shared_bayer_peak(w, h, rows.min(h), ahd, jobs, workers.max(1));
             while jobs > 1 && mosaic.saturating_add(strip_peak(jobs)) > limits.max_alloc {
                 jobs -= 1;
             }
@@ -917,7 +938,13 @@ fn working_memory(w: usize, h: usize, cfa: bool, bayer: bool, shape: Shape, opts
     if peak > limits.max_alloc || usize::try_from(peak).is_err() {
         return Err(RawError::LimitExceeded(format!("{peak} bytes of RAW working memory exceed {}", limits.max_alloc)));
     }
-    Ok(jobs.max(1))
+    Ok((jobs.max(1), strip_rows))
+}
+
+/// The bands [`plan`] runs at once.
+#[cfg(test)]
+fn working_memory(w: usize, h: usize, cfa: bool, bayer: bool, shape: Shape, opts: &DevelopOptions, workers: usize) -> Result<usize> {
+    plan(w, h, cfa, bayer, shape, opts, workers).map(|(jobs, _)| jobs)
 }
 
 /// Gain-map factors (DNG OpcodeList2 GainMap) for data row `y`, columns
@@ -1635,6 +1662,50 @@ mod tests {
             opts.limits.max_alloc -= 1;
             assert!(working_memory(w, h, true, true, FUSED, &opts, workers).is_err());
         }
+    }
+
+    /// Tile-high shared Bayer strips (#23901) give the same pixels as the `par::band_rows` strips
+    /// they replace: frames whose old and new strip seams fall on different rows, one strip
+    /// tall, with a last strip shorter than its padding, a single row, and narrow enough for
+    /// `band_rows` to be taller than the new strips; every CFA phase, both shared methods.
+    #[test]
+    fn shared_bayer_strip_height_does_not_change_pixels() {
+        let frames = [(6264, 119), (1031, 250), (600, 233), (300, 117), (97, 1), (5, 130)];
+        for (w, h) in frames {
+            for (k, pattern) in ["RGGB", "GRBG", "GBRG", "BGGR"].into_iter().enumerate() {
+                let mut s = test_sensor(w, h, crate::Cfa::bayer(pattern), 1);
+                // Below the sensor clip (0.99 of white), so the strips run rather than the
+                // whole-frame highlight rebuild.
+                s.data = (0..w * h).map(|i| 64 + ((i * 7919 + i / w * 104_729 + i / 5 * 31) % 3800) as u16).collect();
+                assert!(s.data.iter().all(|&v| (f32::from(v) - 64.0) / (4000.0 - 64.0) < SENSOR_CLIP));
+                s.color.as_shot_neutral = Some([0.57, 1.0, 0.73]);
+                let demosaic = if k % 2 == 0 { Demosaic::Ahd } else { Demosaic::Bilinear };
+                let opts = DevelopOptions { demosaic, ..Default::default() };
+                let old = with_threads(3, || develop_with(&s, &opts, true, Some(par::band_rows(w))).unwrap());
+                let new = with_threads(3, || develop_with(&s, &opts, true, None).unwrap());
+                assert_eq!((new.width, new.height), (old.width, old.height));
+                let first_difference = old.rgb.as_chunks::<3>().0.iter().zip(new.rgb.as_chunks::<3>().0).position(|(a, b)| a != b);
+                assert_eq!(old.rgb.len(), new.rgb.len());
+                assert_eq!(first_difference, None, "{w}x{h} {pattern} {demosaic:?}: first differing pixel (index)");
+            }
+        }
+    }
+
+    /// A 6264-pixel-wide frame keeps 116 rows a strip (one row of AHD tiles with the padding)
+    /// rather than `band_rows`' 10, and only falls back to the narrower bands when a tall strip
+    /// does not fit next to the output.
+    #[test]
+    fn shared_bayer_strips_are_one_tile_row_high_when_they_fit() {
+        let (w, h, workers) = (6264usize, 4180usize, 16);
+        let opts = DevelopOptions::default();
+        assert_eq!(plan(w, h, true, true, FUSED, &opts, workers).unwrap(), (workers, SHARED_STRIP_ROWS));
+        assert_eq!(SHARED_STRIP_ROWS + 2 * PAD, 128);
+        let base = (w * h * 6) as u64 + (GAMMA_STEPS as u64 + 2) * 4;
+        let mut tight = opts.clone();
+        tight.limits.max_alloc = base + shared_bayer_peak(w, h, SHARED_STRIP_ROWS, true, 1, workers) - 1;
+        let (jobs, rows) = plan(w, h, true, true, FUSED, &tight, workers).unwrap();
+        assert_eq!(rows, par::band_rows(w));
+        assert!(base + shared_bayer_peak(w, h, rows, true, jobs, workers) <= tight.limits.max_alloc);
     }
 
     #[test]
