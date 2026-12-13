@@ -2065,7 +2065,7 @@ dependencies = [
 [[package]]
 name = "craft-metafile"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=16bddc30a99520a1cd356cd0ffc61d7a0ecc1a7d#16bddc30a99520a1cd356cd0ffc61d7a0ecc1a7d"
+source = "git+https://github.com/storytold/craft-libs?rev=0ed021f96935bf6e1d97cd1970484dbaee8aefe7#0ed021f96935bf6e1d97cd1970484dbaee8aefe7"
 dependencies = [
  "encoding_rs",
  "image",
@@ -2206,16 +2206,20 @@ dependencies = [
  "craft-i18n",
  "craft-png",
  "craft-theme",
+ "craft-wayland",
  "craft-win32",
  "futures-lite",
+ "getrandom 0.3.4",
  "image",
  "js-sys",
+ "libc",
  "log",
  "notify",
  "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
+ "raw-window-handle",
  "rfd",
  "serde",
  "serde_json",
@@ -2245,7 +2249,7 @@ dependencies = [
 [[package]]
 name = "craft-png"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=16bddc30a99520a1cd356cd0ffc61d7a0ecc1a7d#16bddc30a99520a1cd356cd0ffc61d7a0ecc1a7d"
+source = "git+https://github.com/storytold/craft-libs?rev=0ed021f96935bf6e1d97cd1970484dbaee8aefe7#0ed021f96935bf6e1d97cd1970484dbaee8aefe7"
 dependencies = [
  "png 0.18.1",
  "thiserror 2.0.21",
@@ -7123,7 +7127,7 @@ dependencies = [
  "craft-file-formats",
  "craft-image-codecs",
  "craft-kra",
- "craft-metadata 0.1.0 (git+https://github.com/storytold/craft-libs?rev=163f1b20315ffacaf8a6e085f4ae7fc568c08ff2)",
+ "craft-metadata",
  "craft-ora",
  "craft-pdf",
  "craft-pdn",
