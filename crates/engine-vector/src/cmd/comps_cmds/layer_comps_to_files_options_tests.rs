@@ -1,7 +1,7 @@
 //! Layer Comps to Files takes Include ICC Profile and the per-type options of its dialog (#13949): BMP and Targa depth,
 //! JPEG and PDF quality, PDF encoding, TIFF compression, PNG transparency and interlacing, and PSD Maximize
 //! Compatibility. Without them a script call writes what it wrote before; bad values are errors that write nothing,
-//! except `quality`, which keeps the command's old behaviour: out of range is clamped, a non-number is ignored.
+//! except a `quality` out of range, which keeps the command's old behaviour and is clamped.
 
 use super::*;
 use photocraft_doc::Layer;
@@ -173,8 +173,8 @@ fn jpeg_data(bytes: &[u8]) -> &[u8] {
 }
 
 #[test]
-fn quality_out_of_range_is_clamped_and_a_non_number_is_ignored() {
-    // As before #13949: 99 is clamped to 12 and "abc" falls back to the default; both write the file.
+fn quality_out_of_range_is_clamped_and_a_non_number_is_an_error() {
+    // As before #13949, 99 is clamped to 12 and writes the file. Quality as text is an error that writes nothing (#13949).
     for (format, options) in [("jpg", json!({})), ("pdf", json!({"encoding": "jpeg"}))] {
         let with = |quality: Option<Value>| {
             let mut o = options.clone();
@@ -187,9 +187,17 @@ fn quality_out_of_range_is_clamped_and_a_non_number_is_ignored() {
         let clamped = with(Some(json!(99)));
         assert!(jpeg_data(&clamped) == jpeg_data(&twelve), "{format}: 99 writes what 12 writes");
         let default = with(None);
-        let ignored = with(Some(json!("abc")));
-        assert!(jpeg_data(&ignored) == jpeg_data(&default), "{format}: \"abc\" writes what no quality writes");
         assert!(jpeg_data(&twelve) != jpeg_data(&default), "{format}: the default is not 12");
+        for bad in [json!("abc"), json!(true), json!([8])] {
+            let dir = out_dir();
+            let mut p = options.clone();
+            p["dir"] = json!(dir.0.to_string_lossy());
+            p["format"] = json!(format);
+            p["quality"] = bad.clone();
+            let r = session().execute("file.export.layerCompsToFiles", p);
+            assert!(r.is_err(), "{format}: quality {bad} is refused");
+            assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 0, "{format}: quality {bad} writes nothing");
+        }
     }
 }
 
@@ -277,4 +285,61 @@ fn png24_reports_the_encoders_warnings() {
     s.execute("layerComp.new", json!({"name": "Big"})).unwrap();
     let w = warnings_of(s, "png24", json!({"pngInterlaced": true}));
     assert!(w.iter().any(|w| w.contains("without interlacing")), "{w:?}");
+}
+
+/// The JPEG of the one page of a PDF with JPEG encoding.
+fn pdf_jpeg(pdf: &[u8]) -> &[u8] {
+    let at = pdf.windows(10).position(|w| w == b"/DCTDecode").expect("a JPEG page");
+    let start = at + pdf[at..].windows(7).position(|w| w == b"stream\n").expect("its stream") + 7;
+    let end = start + pdf[start..].windows(10).position(|w| w == b"\nendstream").expect("its end");
+    &pdf[start..end]
+}
+
+/// A PDF page with JPEG encoding is untagged DeviceRGB, read as sRGB: a comp of a Display P3 document is converted to
+/// sRGB first, so its colours keep their look; an untagged document's samples are written as they are. The JPEG in the
+/// page holds no profile either.
+#[test]
+fn a_pdf_jpeg_page_holds_srgb_samples_and_no_profile() {
+    const P3: [f32; 3] = [0.6, 0.4, 0.2];
+    let centre = |profile: Option<&str>, options: Value| {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 32, "height": 24})).unwrap();
+        if let Some(profile) = profile {
+            s.execute("edit.assignProfile", json!({"profile": profile})).unwrap();
+        }
+        s.edit("fill", |doc, _| {
+            let fmt = doc.pixel_format();
+            let mut a = Layer::raster("Colour", fmt);
+            a.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 32, 24), &photocraft_raster::from_rgba(&fmt, [P3[0], P3[1], P3[2], 1.0]));
+            doc.layers.push(a);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("layerComp.new", json!({"name": "Shown"})).unwrap();
+        let dir = out_dir();
+        let mut p = json!({"dir": dir.0.to_string_lossy(), "format": "pdf", "encoding": "jpeg", "quality": 12});
+        for (k, v) in options.as_object().unwrap() {
+            p[k] = v.clone();
+        }
+        let r = s.execute("file.export.layerCompsToFiles", p).unwrap();
+        let pdf = std::fs::read(r["files"][0].as_str().unwrap()).unwrap();
+        let jpeg = pdf_jpeg(&pdf);
+        let doc = photocraft_io::import("page.jpg", jpeg).unwrap().document;
+        let px = photocraft_compose::flatten(&doc).px[12 * 32 + 16];
+        ([px[0], px[1], px[2]], contains(jpeg, b"ICC_PROFILE"))
+    };
+    let near = |a: [f32; 3], b: [f32; 3], tol: f32| a.iter().zip(b).all(|(x, y)| (x - y).abs() <= tol);
+    let p3 = craft_cms::Builtin::DisplayP3.profile();
+    let to_srgb = craft_cms::cached(p3, craft_cms::Builtin::Srgb.profile(), craft_cms::TransformOptions::default()).unwrap();
+    let mut srgb = [0.0f32; 16];
+    to_srgb.eval(&P3, &mut srgb).unwrap();
+    let srgb = [srgb[0], srgb[1], srgb[2]];
+    assert!(!near(srgb, P3, 0.03), "the colour differs between the spaces: {srgb:?}");
+    for options in [json!({}), json!({"iccProfile": false}), json!({"iccProfile": true})] {
+        let (got, p3_icc) = centre(Some("display-p3"), options.clone());
+        assert!(near(got, srgb, 0.015), "{options}: P3 {P3:?} written as sRGB {srgb:?}, got {got:?}");
+        let (got, untagged_icc) = centre(None, options.clone());
+        assert!(near(got, P3, 0.015), "{options}: an untagged document's samples are kept, got {got:?}");
+        assert!(!p3_icc && !untagged_icc, "{options}: the page's JPEG holds no profile");
+    }
 }

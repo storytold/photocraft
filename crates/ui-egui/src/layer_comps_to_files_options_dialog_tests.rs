@@ -169,8 +169,61 @@ fn tiff_quality_is_greyed_unless_the_compression_is_jpeg() {
     let ctx = h.ctx.clone();
     assert!(h.state_mut().framework.dialogs.set_json_field(&ctx, dialog, "tiff.quality", json!(5)).is_err(), "the greyed Quality takes no input");
     assert!(sent(&h, dialog).get("quality").is_none());
-    set(&mut h, dialog, "tiff.tiffCompression", json!("jpeg"));
-    assert_eq!(sent(&h, dialog), json!({"tiffCompression": "jpeg", "quality": 8.0, "iccProfile": true}));
+    // JPEG compression is greyed until the TIFF exporter writes it, so the Quality stays greyed and unsent.
+    set(&mut h, dialog, "tiff.tiffCompression", json!("lzw"));
+    assert_eq!(sent(&h, dialog), json!({"tiffCompression": "lzw", "iccProfile": true}));
+}
+
+/// The choices the encoders can't write yet (16-bit BMP and Targa, TIFF JPEG compression) show greyed and take no pick,
+/// so OK never sends a value the command refuses.
+#[test]
+fn choices_the_encoders_cannot_write_are_greyed() {
+    let mut h = harness();
+    let (t, dir) = tmp();
+    let dialog = open(&mut h, &dir, "bmp");
+    let ctx = h.ctx.clone();
+    for (format, key, depth) in [("bmp", "bmp.bmpBits", "bmpBits"), ("tga", "tga.tgaBits", "tgaBits")] {
+        set(&mut h, dialog, "format", json!(format));
+        assert!(h.get_by_role_and_label(Role::RadioButton, "16bit").accesskit_node().is_disabled(), "{format}: 16bit is greyed");
+        assert!(!h.get_by_role_and_label(Role::RadioButton, "24bit").accesskit_node().is_disabled(), "{format}: 24bit takes a pick");
+        assert!(!h.get_by_role_and_label(Role::RadioButton, "32bit").accesskit_node().is_disabled(), "{format}: 32bit takes a pick");
+        click(&mut h, Role::RadioButton, "16bit");
+        assert!(h.state_mut().framework.dialogs.set_json_field(&ctx, dialog, key, json!("16")).is_err(), "{format}: 16 is refused");
+        assert_eq!(sent(&h, dialog)[depth], json!(24), "{format}: the depth stays 24");
+        set(&mut h, dialog, key, json!("32"));
+        assert_eq!(sent(&h, dialog)[depth], json!(32), "{format}: 32 is taken");
+    }
+    set(&mut h, dialog, "format", json!("tiff"));
+    assert!(h.state_mut().framework.dialogs.set_json_field(&ctx, dialog, "tiff.tiffCompression", json!("jpeg")).is_err(), "TIFF JPEG is refused");
+    assert_eq!(sent(&h, dialog)["tiffCompression"], json!("none"));
+    for kept in ["none", "lzw", "zip"] {
+        set(&mut h, dialog, "tiff.tiffCompression", json!(kept));
+    }
+    // The Targa run with the defaults the dialog leaves writes its file.
+    set(&mut h, dialog, "format", json!("tga"));
+    set(&mut h, dialog, "tga.tgaBits", json!("24"));
+    crate::dialogs::testing::confirm(h.state_mut(), dialog).unwrap();
+    assert_eq!(written(t.path())[16], 24);
+}
+
+/// A run whose file could not hold an option (PNG-8 has no interlacing writer) reports the reply's warnings with the
+/// success alert; a run without warnings posts no notice.
+#[test]
+fn the_runs_warnings_are_reported() {
+    let warned = |h: &H| h.state().ui.notices.iter().any(|n| n.lines.iter().any(|l| l.contains("without interlacing")));
+    let mut h = harness();
+    let (_t, dir) = tmp();
+    let dialog = open(&mut h, &dir, "png8");
+    h.state_mut().ui.notices.clear();
+    crate::dialogs::testing::confirm(h.state_mut(), dialog).unwrap();
+    assert!(!warned(&h), "nothing to report");
+    let (_t, dir) = tmp();
+    let dialog = open(&mut h, &dir, "png8");
+    click(&mut h, Role::CheckBox, "Interlaced");
+    h.state_mut().ui.notices.clear();
+    crate::dialogs::testing::confirm(h.state_mut(), dialog).unwrap();
+    assert!(warned(&h), "the PNG-8 interlacing warning is reported: {:?}", h.state().ui.notices.iter().map(|n| (&n.title, &n.lines)).collect::<Vec<_>>());
+    assert!(h.state().ui.status.contains("without interlacing"), "{}", h.state().ui.status);
 }
 
 #[test]

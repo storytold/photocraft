@@ -15,8 +15,11 @@ pub(super) fn rows() -> Vec<Param> {
     let of = |kind: &str, param: &str, label: &'static str, row: ParamKind| Param::new(format!("{kind}.{param}"), label, row).visible_when("format", kind);
     let section = |kind: &str, title: &'static str| Param::section(Label::from(title)).visible_when("format", kind);
     let quality = |kind: &str| of(kind, "quality", tl!("Quality"), ParamKind::range(0.0, 12.0, 8.0, SliderScale::Linear)).decimals(1);
+    // The reference application's choices; the ones the encoders can't write yet (16-bit BMP and Targa, JPEG
+    // compression in a TIFF) show greyed, so the dialog never sends a choice the command refuses.
     let depth = |kind: &str, param: &str| {
         of(kind, param, tl!("Depth"), ParamKind::radio(opts(&[("16", tl!("16bit")), ("24", tl!("24bit")), ("32", tl!("32bit"))]), Some("24".to_owned())))
+            .disabled_option("16", tl!("Not available yet"))
     };
     let compression = opts(&[("none", tl!("None")), ("lzw", tl!("LZW")), ("zip", tl!("ZIP")), ("jpeg", tl!("JPEG"))]);
     let png = |kind: &str, title: &'static str| {
@@ -40,7 +43,8 @@ pub(super) fn rows() -> Vec<Param> {
         section("tga", tl!("Targa Options:")),
         depth("tga", "tgaBits"),
         section("tiff", tl!("TIFF Options:")),
-        of("tiff", "tiffCompression", tl!("Image Compression"), ParamKind::choice(compression, Some("none".to_owned()))),
+        of("tiff", "tiffCompression", tl!("Image Compression"), ParamKind::choice(compression, Some("none".to_owned())))
+            .disabled_option("jpeg", tl!("Not available yet")),
         // Greyed unless the compression is JPEG.
         quality("tiff").enabled_when("tiff.tiffCompression", "jpeg"),
     ];

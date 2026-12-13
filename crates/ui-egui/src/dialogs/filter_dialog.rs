@@ -1542,9 +1542,15 @@ pub(super) fn finish(
         Some(p) if outcome.is_ok() && running => p.committing = true,
         _ => app.filter_preview = None,
     }
-    // A finished Layer Comps to Files says so (#13953); scripts get the reply and no alert.
-    if outcome.is_ok() && cmd == "file.export.layerCompsToFiles" {
+    // A finished Layer Comps to Files says so (#13953); scripts get the reply and no alert. What a file could not hold
+    // (a PNG-8 not interlaced, a profile a PDF with JPEG encoding drops) is reported as well (#13949).
+    if let Ok(r) = &outcome
+        && cmd == "file.export.layerCompsToFiles"
+    {
         crate::dialogs::alerts::alert(app, tl!("Layer Comps To Files was successful."));
+        let label = photocraft_engine::commands::find(&cmd).map_or("Command", |c| c.label);
+        let what = crate::i18n::t(label).trim_end_matches('…').to_string();
+        crate::notices::io_result_warnings(app, r, &what);
     }
     if outcome.is_ok() && cmd == "view.newGuideLayout" {
         app.ui.view.guide_layout = params;
