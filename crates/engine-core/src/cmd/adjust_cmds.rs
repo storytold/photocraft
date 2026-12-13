@@ -440,61 +440,6 @@ pub(crate) fn has_adjustable(s: &Session) -> std::result::Result<(), String> {
     adjustable_layer_ok(s, None)
 }
 
-/// The layer-content half of [`has_adjustable`] for one layer: `None` is the active layer (what
-/// the menu and every other Image > Adjustments command checks), an id is the layer a step's
-/// params resolve to. A command that edits a layer it names must be checked on that layer: the
-/// active layer can be a group or an adjustment layer, which is never adjustable (#14429).
-fn adjustable_layer_ok(s: &Session, layer: Option<photocraft_doc::LayerId>) -> std::result::Result<(), String> {
-    if crate::channel_cmds::edits_channel(s) {
-        return Ok(());
-    }
-    if let Some(why) = crate::ink_background_refusal(s) {
-        return Err(why.into());
-    }
-    let d = s.active().ok_or("no document open")?;
-    let l = layer.or(d.active_layer).and_then(|id| d.doc.layer(id)).ok_or("no active layer")?;
-    match &l.content {
-        LayerContent::Raster(_) => Ok(()),
-        LayerContent::Smart(sm) if sm.cache.is_some() => Ok(()),
-        // "active layer" in the text, as every Image > Adjustments check says it.
-        other => Err(format!("active layer is {} {} layer, not a pixel layer", other.article(), other.kind_name())),
-    }
-}
-
-/// Image › Adjustments › Brightness/Contrast's id.
-pub(crate) const BRIGHTNESS_CONTRAST_ID: &str = "image.adjustments.brightnessContrast";
-/// The reference application's alert for Brightness/Contrast on a hidden pixel layer.
-pub const BRIGHTNESS_CONTRAST_UNAVAILABLE: &str = "The command \"Brightness/Contrast\" is not currently available.";
-/// The reference application's alert for Brightness/Contrast on an empty pixel layer.
-pub const BRIGHTNESS_CONTRAST_EMPTY: &str = "Could not complete the Brightness/Contrast command because the active layer is empty.";
-
-/// Brightness/Contrast's precondition with no params: the Channels panel's target, as
-/// [`brightness_contrast_enabled_with`] checks it, else [`has_adjustable`].
-pub(crate) fn brightness_contrast_enabled(s: &Session) -> std::result::Result<(), String> {
-    let p = crate::channel_cmds::inject_target(s, BRIGHTNESS_CONTRAST_ID, Value::Null);
-    brightness_contrast_enabled_with(s, &p).unwrap_or_else(|| has_adjustable(s))
-}
-
-/// Brightness/Contrast's precondition for a call with `p`, its target filled in from the Channels
-/// panel (#14359): [`has_adjustable`]'s, and a hidden pixel layer (the active one or the one
-/// `"layer"` names) greys the item, as in the reference application. An alpha channel or Quick
-/// Mask target keeps [`has_adjustable`] alone; `None` for a layer mask or a filter mask, which keep
-/// their own checks. A layer inside a hidden group and a hidden smart object keep today's
-/// behaviour (not measured).
-pub(crate) fn brightness_contrast_enabled_with(s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
-    use crate::channel_cmds::Target;
-    match crate::channel_cmds::target_of(p) {
-        Target::Mask | Target::FilterMask => None,
-        Target::Alpha(_) | Target::QuickMask => Some(has_adjustable(s)),
-        Target::Pixels => {
-            let d = s.active()?;
-            let layer = crate::commands::layer_param(s, p).ok().and_then(|id| d.doc.layer(id));
-            let hidden = layer.is_some_and(|l| !l.visible && matches!(l.content, LayerContent::Raster(_)));
-            Some(if hidden { Err(BRIGHTNESS_CONTRAST_UNAVAILABLE.into()) } else { has_adjustable(s) })
-        }
-    }
-}
-
 /// Image > Adjustments > Black & White's id.
 pub(crate) const BLACK_WHITE_ID: &str = "image.adjustments.blackWhite";
 /// Why Black & White cannot adjust this target.
@@ -556,6 +501,61 @@ pub(crate) fn black_white_refusal(s: &Session, p: &Value) -> Result<()> {
         return Err(EngineError::Other(BLACK_WHITE_EMPTY.into()));
     }
     Ok(())
+}
+
+/// The layer-content half of [`has_adjustable`] for one layer: `None` is the active layer (what
+/// the menu and every other Image > Adjustments command checks), an id is the layer a step's
+/// params resolve to. A command that edits a layer it names must be checked on that layer: the
+/// active layer can be a group or an adjustment layer, which is never adjustable (#14429).
+fn adjustable_layer_ok(s: &Session, layer: Option<photocraft_doc::LayerId>) -> std::result::Result<(), String> {
+    if crate::channel_cmds::edits_channel(s) {
+        return Ok(());
+    }
+    if let Some(why) = crate::ink_background_refusal(s) {
+        return Err(why.into());
+    }
+    let d = s.active().ok_or("no document open")?;
+    let l = layer.or(d.active_layer).and_then(|id| d.doc.layer(id)).ok_or("no active layer")?;
+    match &l.content {
+        LayerContent::Raster(_) => Ok(()),
+        LayerContent::Smart(sm) if sm.cache.is_some() => Ok(()),
+        // "active layer" in the text, as every Image > Adjustments check says it.
+        other => Err(format!("active layer is {} {} layer, not a pixel layer", other.article(), other.kind_name())),
+    }
+}
+
+/// Image › Adjustments › Brightness/Contrast's id.
+pub(crate) const BRIGHTNESS_CONTRAST_ID: &str = "image.adjustments.brightnessContrast";
+/// The reference application's alert for Brightness/Contrast on a hidden pixel layer.
+pub const BRIGHTNESS_CONTRAST_UNAVAILABLE: &str = "The command \"Brightness/Contrast\" is not currently available.";
+/// The reference application's alert for Brightness/Contrast on an empty pixel layer.
+pub const BRIGHTNESS_CONTRAST_EMPTY: &str = "Could not complete the Brightness/Contrast command because the active layer is empty.";
+
+/// Brightness/Contrast's precondition with no params: the Channels panel's target, as
+/// [`brightness_contrast_enabled_with`] checks it, else [`has_adjustable`].
+pub(crate) fn brightness_contrast_enabled(s: &Session) -> std::result::Result<(), String> {
+    let p = crate::channel_cmds::inject_target(s, BRIGHTNESS_CONTRAST_ID, Value::Null);
+    brightness_contrast_enabled_with(s, &p).unwrap_or_else(|| has_adjustable(s))
+}
+
+/// Brightness/Contrast's precondition for a call with `p`, its target filled in from the Channels
+/// panel (#14359): [`has_adjustable`]'s, and a hidden pixel layer (the active one or the one
+/// `"layer"` names) greys the item, as in the reference application. An alpha channel or Quick
+/// Mask target keeps [`has_adjustable`] alone; `None` for a layer mask or a filter mask, which keep
+/// their own checks. A layer inside a hidden group and a hidden smart object keep today's
+/// behaviour (not measured).
+pub(crate) fn brightness_contrast_enabled_with(s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
+    use crate::channel_cmds::Target;
+    match crate::channel_cmds::target_of(p) {
+        Target::Mask | Target::FilterMask => None,
+        Target::Alpha(_) | Target::QuickMask => Some(has_adjustable(s)),
+        Target::Pixels => {
+            let d = s.active()?;
+            let layer = crate::commands::layer_param(s, p).ok().and_then(|id| d.doc.layer(id));
+            let hidden = layer.is_some_and(|l| !l.visible && matches!(l.content, LayerContent::Raster(_)));
+            Some(if hidden { Err(BRIGHTNESS_CONTRAST_UNAVAILABLE.into()) } else { has_adjustable(s) })
+        }
+    }
 }
 
 /// Image › Adjustments › Channel Mixer's id.
