@@ -2,9 +2,9 @@ use super::clone_sampling::{self, CloneFrom};
 use super::heal::history_source;
 use super::sampling::{SampleLayers, sample_layers};
 use super::{
-    BlendMode, BrushSettings, Document, EngineError, LayerId, PixelFormat, Rect, Region, Result, SampleType, Session, Stroke, StrokePoint, Surface, Value,
-    alpha_index, apply_coverage, bad, coverage, damage_json, flag, has_pixel_layer, history_eraser_takes_time, json, parse_blend, parse_brush, pattern_stamp,
-    periodic, point, reject_huge_stroke, restore_coverage, run_stroke, to_rgba,
+    BlendMode, BrushSettings, Document, EngineError, LayerId, PixelFormat, PointBounds, Rect, Region, Result, SampleType, Session, Stroke, StrokePoint,
+    Surface, Value, alpha_index, apply_coverage, bad, coverage, damage_json, flag, has_pixel_layer, history_eraser_takes_time, json, parse_blend,
+    parse_brush, pattern_stamp, periodic, point, reject_huge_stroke, restore_coverage, run_stroke, to_rgba,
 };
 
 /// Where a clone stroke samples: `offset` / `source` params, else the active Clone Source slot,
@@ -380,6 +380,7 @@ pub struct LiveRetouch {
     points: Vec<StrokePoint>,
     /// Whether this Erase to History stroke lays timed airbrush dabs at rest.
     timed_history_eraser: bool,
+    point_bounds: PointBounds,
 }
 
 impl LiveRetouch {
@@ -473,6 +474,7 @@ impl LiveRetouch {
             brush,
             points: Vec::new(),
             timed_history_eraser,
+            point_bounds: PointBounds::EMPTY,
         };
         let first_damage = live.push(&stroke.points)?;
         live.initial_damage = if live.gradient_damage.is_some() { live.bounds().union(&first_damage) } else { live.bounds() };
@@ -590,6 +592,13 @@ impl LiveRetouch {
                 point
             })
             .collect();
+        // A live stroke grows after it starts: admit the grown box before anything is mutated (#8666).
+        if !pts.is_empty() {
+            let mut grown = self.point_bounds;
+            grown.add(&pts);
+            grown.reject_huge(&self.cmd, &self.brush)?;
+            self.point_bounds = grown;
+        }
         self.points.extend_from_slice(&pts);
         self.renderer.push(&pts);
         if self.wraps() {
