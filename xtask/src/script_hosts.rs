@@ -8,10 +8,10 @@
 //! (craft-win32, craft-appkit, craft-wayland) behind a safe API instead.
 //!
 //! The check reads every `.rs` file under `apps/` and `crates/` except tests, examples and benches
-//! (`tests/`, `examples/`, `benches/`, `tests.rs`, `*_tests.rs` and inline `#[cfg(test)] mod … { }`
-//! blocks) and refuses, outside comments, the name of a script host as a word and the markers of
-//! code compiled at run time. A use that must stay for now is listed in [`ALLOWLIST`] with the
-//! reason.
+//! (`tests/`, `examples/`, `benches/`, `tests.rs`, `*_tests.rs`, `#[test]`/`#[cfg(test)]` items,
+//! inline test modules, and explicitly pathed support modules included only by test code) and
+//! refuses, outside comments, the name of a script host as a word and the markers of code compiled
+//! at run time. A use that must stay for now is listed in [`ALLOWLIST`] with the reason.
 
 use std::path::Path;
 
@@ -61,20 +61,220 @@ fn found_in(line: &str) -> Vec<&'static str> {
     found
 }
 
-/// The `(line number, host or marker)` pairs of `source` outside comments and inline test modules.
+/// The `(line number, host or marker)` pairs of `source` outside comments and test-only code.
 fn scan(source: &str) -> Vec<(usize, &'static str)> {
     let (mut code, structure) = mask(source);
+    if has_test_inner_attribute(&structure) {
+        return Vec::new();
+    }
     let mut i = 0;
     while i < structure.len() {
-        if let Some(end) = starts(&structure, i, "#[cfg(test)]").then(|| test_module_end(&structure, i)).flatten() {
-            blank(&mut code, i, end);
-            i = end;
-        } else {
+        if structure.get(i) != Some(&'#') || structure.get(i + 1) != Some(&'[') {
             i += 1;
+            continue;
         }
+        let Some((attrs_end, test_only)) = leading_test_attributes(&structure, i) else {
+            i += 1;
+            continue;
+        };
+        if !test_only {
+            i = attrs_end;
+            continue;
+        }
+        let Some(end) = test_item_end(&structure, attrs_end) else {
+            i = attrs_end.max(i + 1);
+            continue;
+        };
+        blank(&mut code, i, end);
+        i = end;
     }
     let code: String = code.into_iter().collect();
     code.lines().enumerate().flat_map(|(i, line)| found_in(line).into_iter().map(move |what| (i + 1, what))).collect()
+}
+
+/// Parse a run of outer attributes at `at`, returning the first item byte and whether one of
+/// those attributes makes it test-only. Unknown cfg predicates remain production-visible.
+fn leading_test_attributes(structure: &[char], at: usize) -> Option<(usize, bool)> {
+    let mut cursor = at;
+    let mut test_only = false;
+    loop {
+        while structure.get(cursor).is_some_and(|c| c.is_whitespace()) {
+            cursor += 1;
+        }
+        if structure.get(cursor) != Some(&'#') || structure.get(cursor + 1) != Some(&'[') {
+            break;
+        }
+        let close = matching_char(structure, cursor + 1, '[', ']')?;
+        let attr: String = structure[cursor + 2..close].iter().collect();
+        let attr = attr.trim();
+        if attr == "test" {
+            test_only = true;
+        }
+        if let Some(cfg) = attr.strip_prefix("cfg").and_then(|s| s.trim().strip_prefix('(')).and_then(|s| s.strip_suffix(')')) {
+            test_only |= cfg_without_test(cfg) == Some(false);
+        }
+        cursor = close + 1;
+    }
+    Some((cursor, test_only))
+}
+
+fn has_test_inner_attribute(structure: &[char]) -> bool {
+    let mut cursor = 0;
+    loop {
+        while structure.get(cursor).is_some_and(|c| c.is_whitespace()) {
+            cursor += 1;
+        }
+        if structure.get(cursor) != Some(&'#') || structure.get(cursor + 1) != Some(&'!') || structure.get(cursor + 2) != Some(&'[') {
+            return false;
+        }
+        let Some(close) = matching_char(structure, cursor + 2, '[', ']') else { return false };
+        let attr: String = structure[cursor + 3..close].iter().collect();
+        if attr
+            .trim()
+            .strip_prefix("cfg")
+            .and_then(|s| s.trim().strip_prefix('('))
+            .and_then(|s| s.strip_suffix(')'))
+            .is_some_and(|cfg| cfg_without_test(cfg) == Some(false))
+        {
+            return true;
+        }
+        cursor = close + 1;
+    }
+}
+
+fn matching_char(chars: &[char], open: usize, left: char, right: char) -> Option<usize> {
+    let mut depth = 0usize;
+    for (i, c) in chars.iter().enumerate().skip(open) {
+        if *c == left {
+            depth += 1;
+        }
+        if *c == right {
+            depth = depth.checked_sub(1)?;
+            if depth == 0 {
+                return Some(i);
+            }
+        }
+    }
+    None
+}
+
+/// Evaluate only the `test` part of cfg expressions. Other predicates are unknown.
+fn cfg_without_test(expr: &str) -> Option<bool> {
+    let expr = expr.trim();
+    if expr == "test" {
+        return Some(false);
+    }
+    if expr == "" {
+        return None;
+    }
+    let open = expr.find('(')?;
+    if !expr.ends_with(')') {
+        return None;
+    }
+    let name = expr[..open].trim();
+    let args = split_cfg_args(&expr[open + 1..expr.len() - 1]);
+    let values: Vec<_> = args.iter().map(|arg| cfg_without_test(arg)).collect();
+    match name {
+        "all" if values.contains(&Some(false)) => Some(false),
+        "all" if values.iter().all(|v| *v == Some(true)) => Some(true),
+        "any" if values.contains(&Some(true)) => Some(true),
+        "any" if values.iter().all(|v| *v == Some(false)) => Some(false),
+        "not" if values.len() == 1 => values[0].map(|v| !v),
+        _ => None,
+    }
+}
+
+fn split_cfg_args(expr: &str) -> Vec<&str> {
+    let mut args = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    let mut quoted = false;
+    let mut escaped = false;
+    for (i, c) in expr.char_indices() {
+        if quoted {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                quoted = false;
+            }
+            continue;
+        }
+        match c {
+            '"' => quoted = true,
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                args.push(expr[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    if !expr[start..].trim().is_empty() {
+        args.push(expr[start..].trim());
+    }
+    args
+}
+
+/// Locate the end of a test-only item, including where clauses and nested delimiters.
+fn test_item_end(structure: &[char], mut start: usize) -> Option<usize> {
+    while structure.get(start).is_some_and(|c| c.is_whitespace()) {
+        start += 1;
+    }
+    if structure.get(start) == Some(&'{') {
+        return matching_char(structure, start, '{', '}').map(|i| i + 1);
+    }
+    let header: String = structure.iter().skip(start).take(160).collect();
+    let semicolon_item = item_keyword(&header).is_some_and(|k| matches!(k, "const" | "static" | "type" | "use" | "let"));
+    let (mut paren, mut bracket, mut angle) = (0usize, 0usize, 0usize);
+    let mut i = start;
+    while i < structure.len() {
+        match structure[i] {
+            '(' => paren += 1,
+            ')' => paren = paren.saturating_sub(1),
+            '[' => bracket += 1,
+            ']' => bracket = bracket.saturating_sub(1),
+            '<' if paren == 0 && bracket == 0 => angle += 1,
+            '>' if paren == 0 && bracket == 0 && i > 0 && structure[i - 1] != '-' => angle = angle.saturating_sub(1),
+            '{' if paren == 0 && bracket == 0 && angle == 0 => {
+                if semicolon_item {
+                    i = matching_char(structure, i, '{', '}')? + 1;
+                    continue;
+                }
+                return matching_char(structure, i, '{', '}').map(|end| end + 1);
+            }
+            ';' if paren == 0 && bracket == 0 && angle == 0 => return Some(i + 1),
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn item_keyword(header: &str) -> Option<&str> {
+    let mut rest = header.trim_start();
+    if let Some(r) = rest.strip_prefix("pub") {
+        rest = r.trim_start();
+        if let Some(r) = rest.strip_prefix('(') {
+            rest = r.get(r.find(')')? + 1..)?.trim_start();
+        }
+    }
+    if let Some(r) = rest.strip_prefix("const ") {
+        let r = r.trim_start();
+        if ["fn ", "unsafe fn ", "extern ", "unsafe extern "].iter().any(|prefix| r.starts_with(prefix)) {
+            return Some("fn");
+        }
+    }
+    for prefix in ["async ", "unsafe ", "default ", "auto ", "extern "] {
+        if let Some(r) = rest.strip_prefix(prefix) {
+            rest = r.trim_start();
+        }
+    }
+    ["const", "static", "type", "use", "let", "mod", "fn", "struct", "enum", "trait", "impl"]
+        .into_iter()
+        .find(|kw| rest.strip_prefix(kw).is_some_and(|r| r.starts_with(char::is_whitespace) || r.starts_with('<') || r.starts_with('!')))
 }
 
 /// Blanks `v[from..to]`, keeping line breaks so line numbers stay.
@@ -167,68 +367,6 @@ fn raw_start(chars: &[char], i: usize) -> bool {
     };
     let hashes = chars[i + 1..].iter().take_while(|&&c| c == '#').count();
     token_start && chars.get(i + 1 + hashes) == Some(&'"')
-}
-
-/// The end (exclusive) of the inline test module whose `#[cfg(test)]` is at `at` in `structure`,
-/// or `None` when no `mod name { … }` follows it; more attributes may come between.
-fn test_module_end(structure: &[char], at: usize) -> Option<usize> {
-    let skip_space = |mut k: usize| {
-        while structure.get(k).is_some_and(|c| c.is_whitespace()) {
-            k += 1;
-        }
-        k
-    };
-    let keyword = |k: usize, kw: &str| starts(structure, k, kw) && !word(structure.get(k + kw.len()).copied());
-    let mut k = skip_space(at + "#[cfg(test)]".len());
-    while starts(structure, k, "#[") {
-        k += 1;
-        let mut depth = 0;
-        while k < structure.len() {
-            depth += match structure[k] {
-                '[' => 1,
-                ']' => -1,
-                _ => 0,
-            };
-            k += 1;
-            if depth == 0 {
-                break;
-            }
-        }
-        k = skip_space(k);
-    }
-    if keyword(k, "pub") {
-        k = skip_space(k + 3);
-        if structure.get(k) == Some(&'(') {
-            k = skip_space(k + structure[k..].iter().position(|&c| c == ')')? + 1);
-        }
-    }
-    if !keyword(k, "mod") {
-        return None;
-    }
-    k = skip_space(k + 3);
-    // A raw identifier, such as `mod r#tests`.
-    if starts(structure, k, "r#") {
-        k += 2;
-    }
-    while word(structure.get(k).copied()) {
-        k += 1;
-    }
-    k = skip_space(k);
-    if structure.get(k) != Some(&'{') {
-        return None;
-    }
-    let mut depth = 0i64;
-    for (j, &c) in structure.iter().enumerate().skip(k) {
-        depth += match c {
-            '{' => 1,
-            '}' => -1,
-            _ => 0,
-        };
-        if depth == 0 {
-            return Some(j + 1);
-        }
-    }
-    Some(structure.len())
 }
 
 fn skipped(path: &Path) -> bool {
@@ -381,6 +519,50 @@ mod tests {
         assert_eq!(scan(source), [(4, "powershell")]);
         let source = "#[cfg(test)]\nmod tests {\n    fn brace() { assert_eq!(\"{\".len(), '{'.len_utf8()); let _ = r#\"{\"#; }\n} fn production() { Command::new(\"powershell\"); }\n";
         assert_eq!(scan(source), [(4, "powershell")]);
+    }
+
+    #[test]
+    fn test_only_items_are_ignored_but_production_cfg_items_remain_visible() {
+        let source = r#"
+#[cfg(test)]
+#[allow(dead_code)]
+fn r#fixture<T>() where T: Default { Command::new("powershell"); }
+#[cfg(all(test, feature = "fixture"))]
+const TEST_HOST: &str = "wscript";
+#[cfg(all(test, not(windows)))]
+fn platform_fixture() { Command::new("cscript"); }
+#[test]
+fn another_fixture() { Command::new("cscript"); }
+#[cfg(test)] { Command::new("pwsh"); }
+#[cfg(not(test))]
+fn production() { Command::new("mshta"); }
+#[cfg(any(test, unix))]
+fn mixed() { Command::new("osascript"); }
+"#;
+        assert_eq!(scan(source), [(13, "mshta"), (15, "osascript")]);
+    }
+
+    #[test]
+    fn test_only_const_functions_and_conditional_statements_are_ignored() {
+        let source = r#"
+#[cfg(test)]
+const fn r#fixture() { Command::new("wscript"); }
+fn production() {
+    #[cfg(test)]
+    let _ = { Command::new("cscript"); };
+    let _ = { Command::new("powershell"); };
+}
+"#;
+        assert_eq!(scan(source), [(7, "powershell")]);
+    }
+
+    #[test]
+    fn test_only_file_guards_exclude_attributed_support_modules() {
+        assert!(scan("#![cfg(test)]\nfn fixture() { Command::new(\"powershell\"); }\n").is_empty());
+        assert!(scan(include_str!("../../crates/ui-egui/src/tools/move_lock_test_util.rs")).is_empty());
+        assert!(scan(include_str!("../../crates/ui-egui/src/paint_test_support.rs")).is_empty());
+        assert_eq!(scan("#![cfg(not(test))]\nfn production() { Command::new(\"powershell\"); }\n"), [(2, "powershell")]);
+        assert_eq!(scan("#![cfg(any(test, unix))]\nfn mixed() { Command::new(\"pwsh\"); }\n"), [(2, "pwsh")]);
     }
 
     #[test]
