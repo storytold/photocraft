@@ -13,6 +13,7 @@ use craft_font_catalog::{Catalog, FontEnv, Limits, Os, Source};
 use craft_font_manager::axes::{FontAxis, NamedInstance, read_axes, read_named_instances};
 use parley::FontContext;
 use parley::fontique::{Blob, Collection, CollectionOptions, FontInfoOverride, FontStyle, FontWeight, FontWidth, GenericFamily, SourceCache};
+use photocraft_doc::text::Caps;
 use skrifa::raw::{FileRef, TableProvider, types::Tag};
 use skrifa::{MetadataProvider, string::StringId};
 
@@ -559,22 +560,33 @@ impl FontDb {
             selected.font_family = DEFAULT_FAMILY.to_owned();
         }
         self.select_named_face(&mut selected);
-        if self.face_covers(&selected.font_family, selected.weight, selected.italic, grapheme)? {
+        if self.face_covers(&selected.font_family, selected.weight, selected.italic, selected.caps, grapheme)? {
             return None;
         }
         let families: Vec<_> = self.fallback_stack().map(str::to_owned).collect();
-        families.into_iter().find(|family| self.face_covers(family, style.weight, style.italic, grapheme) == Some(true))
+        families.into_iter().find(|family| self.face_covers(family, style.weight, style.italic, style.caps, grapheme) == Some(true))
     }
 
     /// Check the face that CSS weight and slant select, rather than guessing from the family name.
-    fn face_covers(&mut self, family: &str, weight: u16, italic: bool, grapheme: &str) -> Option<bool> {
+    fn face_covers(&mut self, family: &str, weight: u16, italic: bool, caps: Caps, grapheme: &str) -> Option<bool> {
         let family = self.fcx.collection.family_by_name(family)?;
         let slant = if italic { FontStyle::Italic } else { FontStyle::Normal };
         let face = family.match_font(FontWidth::default(), slant, FontWeight::new(weight.clamp(1, 1000) as f32), true)?;
         let data = face.load(Some(&mut self.fcx.source_cache))?;
         let font = skrifa::FontRef::from_index(data.as_ref(), face.index()).ok()?;
+        let uppercase = caps == Caps::AllCaps || (caps == Caps::SmallCaps && !Self::has_gsub_feature(&font, Tag::new(b"smcp")));
         let cmap = font.charmap();
-        Some(grapheme.chars().all(|ch| cmap.map(ch).is_some_and(|id| id.to_u32() != 0)))
+        let covered = |ch| cmap.map(ch).is_some_and(|id| id.to_u32() != 0);
+        Some(grapheme.chars().all(|ch| {
+            // Layout keeps the source character when uppercasing would move its byte offsets.
+            if uppercase {
+                let mut mapped = ch.to_uppercase();
+                if mapped.clone().map(char::len_utf8).sum::<usize>() == ch.len_utf8() {
+                    return mapped.all(covered);
+                }
+            }
+            covered(ch)
+        }))
     }
 
     /// All family names, sorted.
@@ -640,6 +652,10 @@ impl FontDb {
         let Ok(font) = skrifa::FontRef::from_index(blob.as_ref(), font.index()) else {
             return false;
         };
+        Self::has_gsub_feature(&font, feature)
+    }
+
+    fn has_gsub_feature(font: &skrifa::FontRef<'_>, feature: Tag) -> bool {
         font.gsub()
             .ok()
             .and_then(|gsub| gsub.feature_list().ok())

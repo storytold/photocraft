@@ -89,3 +89,21 @@ fn fallback_applies_to_ime_commit_and_leaves_paste_and_protection_off_alone() {
     assert_runs(&off, off_id, &[(with_probe.as_str(), MONO_FAMILY)]);
     off.session.edit_prefs(|prefs| prefs.type_.missing_glyph_protection = true);
 }
+
+#[test]
+fn fallback_checks_the_glyph_rendered_by_caps() {
+    let beta_symbol = "\u{03d0}"; // JetBrains Mono covers capital Beta but not the lowercase beta symbol.
+    let (mut plain, id) = fixture();
+    commit_tests::type_keys(&mut plain, beta_symbol);
+    assert_runs(&plain, id, &[("x", MONO_FAMILY), (beta_symbol, DEFAULT_FAMILY)]);
+
+    for caps in ["all", "small"] {
+        let (mut app, id) = fixture();
+        app.run("type.setStyle", json!({"layer": id.0, "caps": caps})).unwrap();
+        commit_tests::type_keys(&mut app, beta_symbol);
+        let actual = runs(&app, id);
+        let text: String = actual.iter().map(|(text, _)| text.as_str()).collect();
+        assert_eq!(text, format!("x{beta_symbol}"), "{caps} preserves the typed character");
+        assert!(actual.iter().all(|(_, family)| family == MONO_FAMILY), "{caps}: {actual:?}");
+    }
+}
