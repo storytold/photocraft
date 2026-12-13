@@ -4,20 +4,18 @@
 //!
 //! Layout: `<recovery_dir>/<key>.pcraft/` (directory bundles, so repeated
 //! autosaves write only changed tiles) plus `<key>.json` with
-//! [`RecoveryInfo`]. Hidden per-key owner and lock files fence cleanup across
-//! separate app processes. Native targets only (threads and a filesystem).
+//! [`RecoveryInfo`]. A bounded set of locks serializes snapshot replacement and
+//! cleanup across app processes. The committed manifest identifies the snapshot. Native targets only (threads and a filesystem).
 //!
 //! [`RecoveryStore`] is the app-facing lifecycle: an entry is only deleted once
 //! the document is saved or closed, never just because it was recovered.
 
 use std::collections::BTreeSet;
 use std::collections::HashMap;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::sync::{OnceLock, Weak};
 use std::thread::JoinHandle;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -25,12 +23,6 @@ use photocraft_doc::Document;
 use serde::{Deserialize, Serialize};
 
 use crate::{ByteSource, FormatError, PcraftWriter, Result, SaveOptions, SaveStats, manifest::Hash};
-
-type RecoveryKeyId = (String, String);
-type RecoveryGenerationCounter = Mutex<u64>;
-type RecoveryKeyGeneration = Arc<RecoveryGenerationCounter>;
-type WeakRecoveryKeyGeneration = Weak<RecoveryGenerationCounter>;
-type RecoveryKeyRegistry = Mutex<HashMap<RecoveryKeyId, WeakRecoveryKeyGeneration>>;
 
 /// Sidecar describing an autosave.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -66,21 +58,12 @@ pub enum UpdateRecoveryFile {
 pub struct RecoveryEntry {
     pub info: RecoveryInfo,
     pub bundle: PathBuf,
-    committed_manifest: Option<Hash>,
-    generation: u64,
-    generation_state: RecoveryKeyGeneration,
-    generation_token: Option<String>,
-    generation_valid: bool,
+    committed_manifest: Hash,
 }
 
 impl PartialEq for RecoveryEntry {
     fn eq(&self, other: &Self) -> bool {
-        self.info == other.info
-            && self.bundle == other.bundle
-            && self.committed_manifest == other.committed_manifest
-            && self.generation == other.generation
-            && self.generation_token == other.generation_token
-            && self.generation_valid == other.generation_valid
+        self.info == other.info && self.bundle == other.bundle && self.committed_manifest == other.committed_manifest
     }
 }
 
@@ -94,17 +77,29 @@ struct Job {
 type SaveOutcome = (u64, std::result::Result<(), String>);
 type CompletedWrites = Arc<Mutex<Vec<SaveOutcome>>>;
 
-/// The current owner of one recovery key. The shared in-process generation and
-/// on-disk owner token fence stale writes and cleanup from separate stores/processes.
+/// The exact snapshot a worker or recovered document may replace or remove.
 #[derive(Clone)]
 struct RecoveryLease {
-    key: String,
-    generation: u64,
-    current: RecoveryKeyGeneration,
-    token: String,
-    claim_error: Option<String>,
+    target: Arc<Mutex<RecoveryTarget>>,
+    fallback: Option<String>,
     #[cfg(test)]
     test_write_pause: Option<TestPause>,
+}
+
+struct RecoveryTarget {
+    key: String,
+    manifest: Option<Hash>,
+}
+
+impl RecoveryLease {
+    fn new(key: String, manifest: Option<Hash>, fallback: Option<String>) -> Self {
+        Self {
+            target: Arc::new(Mutex::new(RecoveryTarget { key, manifest })),
+            fallback,
+            #[cfg(test)]
+            test_write_pause: None,
+        }
+    }
 }
 
 /// Per-instance test gate for a specific autosave/cleanup boundary; absent from production builds.
@@ -140,61 +135,52 @@ impl TestPause {
     }
 }
 
-fn recovery_key_state(dir: &Path, key: &str) -> RecoveryKeyGeneration {
-    static KEYS: OnceLock<RecoveryKeyRegistry> = OnceLock::new();
-    let identity = std::fs::canonicalize(dir)
-        .unwrap_or_else(|_| if dir.is_absolute() { dir.to_path_buf() } else { std::env::current_dir().unwrap_or_default().join(dir) });
-    let dir_identity = identity.to_string_lossy().into_owned();
+fn recovery_key_hash(key: &str) -> Hash {
+    // Use the same lock bucket for names which can alias on a case-insensitive volume.
+    crate::store::hash_bytes(key.to_ascii_lowercase().as_bytes())
+}
+
+fn open_recovery_lock(dir: &Path, key_hash: &str) -> Result<std::fs::File> {
+    create_owner_only(dir)?;
+    // Permanent bounded buckets are never unlinked while another process can hold one.
+    let path = dir.join(format!(".recovery-lock-{}", &key_hash[..2]));
+    #[cfg(unix)]
+    let lock = {
+        use rustix::fs::{Mode, OFlags, open};
+        let flags = OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        std::fs::File::from(open(&path, flags, Mode::RUSR | Mode::WUSR).map_err(std::io::Error::from)?)
+    };
+    #[cfg(not(unix))]
+    let lock = {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+            options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        }
+        options.open(&path)?
+    };
+    let metadata = lock.metadata()?;
     #[cfg(windows)]
-    let dir_identity = dir_identity.to_ascii_lowercase();
-    let registry = KEYS.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut registry = registry.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    registry.retain(|_, current| current.strong_count() > 0);
-    let id = (dir_identity, key.to_owned());
-    match registry.get(&id).and_then(Weak::upgrade) {
-        Some(current) => current,
-        None => {
-            let current = Arc::new(Mutex::new(0));
-            registry.insert(id, Arc::downgrade(&current));
-            current
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(FormatError::corrupt("recovery lock is a reparse point"));
         }
     }
-}
-
-fn recovery_owner_path(dir: &Path, key: &str) -> PathBuf {
-    dir.join(format!(".{key}.recovery-owner"))
-}
-
-fn recovery_lock_path(dir: &Path, key: &str) -> PathBuf {
-    dir.join(format!(".{key}.recovery-lock"))
+    if !metadata.is_file() {
+        return Err(FormatError::corrupt("recovery lock is not a regular file"));
+    }
+    Ok(lock)
 }
 
 fn with_recovery_key_lock<T>(dir: &Path, key: &str, operation: impl FnOnce() -> Result<T>) -> Result<T> {
-    create_owner_only(dir)?;
-    let lock = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(recovery_lock_path(dir, key))?;
+    let lock = open_recovery_lock(dir, &recovery_key_hash(key))?;
     lock.lock()?;
     operation()
-}
-
-fn read_recovery_owner(dir: &Path, key: &str) -> std::io::Result<Option<String>> {
-    match std::fs::read_to_string(recovery_owner_path(dir, key)) {
-        Ok(token) => Ok(Some(token)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
-fn write_recovery_owner(dir: &Path, key: &str, token: &str) -> std::io::Result<()> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(recovery_owner_path(dir, key))?;
-    file.write_all(token.as_bytes())?;
-    file.sync_all()
 }
 
 fn new_recovery_token() -> String {
@@ -203,73 +189,82 @@ fn new_recovery_token() -> String {
     format!("{:x}-{:x}-{:x}", std::process::id(), time, TOKENS.fetch_add(1, Ordering::Relaxed))
 }
 
-fn claim_recovery_key(dir: &Path, key: &str) -> RecoveryLease {
-    let current = recovery_key_state(dir, key);
-    let mut active = current.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let generation = active.wrapping_add(1).max(1);
-    let token = new_recovery_token();
-    let claim = with_recovery_key_lock(dir, key, || write_recovery_owner(dir, key, &token).map_err(FormatError::Io));
-    let claim_error = claim.err().map(|error| error.to_string());
-    *active = generation;
-    drop(active);
-    RecoveryLease {
-        key: key.to_owned(),
-        generation,
-        current,
-        token,
-        claim_error,
-        #[cfg(test)]
-        test_write_pause: None,
+fn recovery_bundle(dir: &Path, key: &str) -> PathBuf {
+    dir.join(format!("{key}.pcraft"))
+}
+
+fn snapshot_digest(bundle: &Path) -> Result<Option<Hash>> {
+    let Some(bundle_meta) = metadata_if_present(bundle)? else { return Ok(None) };
+    if !bundle_meta.is_dir() {
+        return Err(FormatError::corrupt("recovery bundle is not a directory"));
+    }
+    let Some(manifest_meta) = metadata_if_present(&bundle.join(crate::store::MANIFEST))? else { return Ok(None) };
+    if !manifest_meta.is_file() {
+        return Err(FormatError::corrupt("recovery manifest is not a regular file"));
+    }
+    let opts = crate::LoadOptions::default();
+    let source = crate::store::DirSource::new(bundle, &opts)?;
+    let bytes = source.get(crate::store::MANIFEST, opts.max_manifest_bytes)?;
+    Ok(Some(crate::store::hash_bytes(&bytes)))
+}
+
+fn metadata_if_present(path: &Path) -> std::io::Result<Option<std::fs::Metadata>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => Ok(Some(meta)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
 fn remove_entry_if_current(dir: &Path, lease: &RecoveryLease) -> Result<()> {
-    let mut active = lease.current.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(error) = &lease.claim_error {
-        return Err(FormatError::Io(std::io::Error::other(format!("could not claim recovery entry: {error}"))));
+    let target = lease.target.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    match &target.manifest {
+        Some(expected) => remove_entry_if_snapshot(dir, &target.key, expected),
+        None => Ok(()),
     }
-    if *active != lease.generation {
-        return Ok(());
-    }
-    let result = with_recovery_key_lock(dir, &lease.key, || {
-        if read_recovery_owner(dir, &lease.key)?.as_deref() != Some(lease.token.as_str()) {
-            return Ok(false);
-        }
-        write_recovery_owner(dir, &lease.key, &new_recovery_token()).map_err(FormatError::Io)?;
-        remove_entry(dir, &lease.key)?;
-        Ok(true)
-    })?;
-    if result {
-        *active = active.wrapping_add(1).max(1);
-    }
-    Ok(())
 }
 
-fn remove_entry_if_generation(
-    dir: &Path,
-    key: &str,
-    generation: u64,
-    generation_token: Option<&str>,
-    generation_valid: bool,
-    current: &RecoveryKeyGeneration,
-) -> Result<()> {
-    if !generation_valid {
-        return Ok(());
+const DISCARDED_SUFFIX: &str = ".recovery-discarded";
+
+fn remove_entry_if_snapshot(dir: &Path, key: &str, expected: &Hash) -> Result<()> {
+    if sanitize(key) != key {
+        return Err(FormatError::corrupt("recovery entry key contains path components"));
     }
-    let mut active = current.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if *active != generation {
-        return Ok(());
-    }
-    let result = with_recovery_key_lock(dir, key, || {
-        if read_recovery_owner(dir, key)?.as_deref() != generation_token {
-            return Ok(false);
+    let bundle = recovery_bundle(dir, key);
+    let key_hash = recovery_key_hash(key);
+    let retired = dir.join(format!(".{key_hash}-{expected}{DISCARDED_SUFFIX}"));
+    let lock = open_recovery_lock(dir, &key_hash)?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => {
+            return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "recovery is busy; cleanup can be retried").into());
         }
-        write_recovery_owner(dir, key, &new_recovery_token()).map_err(FormatError::Io)?;
-        remove_entry(dir, key)?;
-        Ok(true)
-    })?;
-    if result {
-        *active = active.wrapping_add(1).max(1);
+        Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
+    }
+    // Retry disk cleanup of this exact retired generation, even when the live
+    // key now points at a different snapshot.
+    remove_discarded_bundle(&retired)?;
+    if snapshot_digest(&bundle)?.as_ref() != Some(expected) {
+        return Ok(());
+    }
+    // Delete metadata first; the manifest still identifies the bundle if this
+    // fails or the following rename must be retried. New bundles also carry
+    // their recovery metadata in that manifest.
+    match std::fs::remove_file(dir.join(format!("{key}.json"))) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    crate::rename_noreplace(&bundle, &retired)?;
+    remove_discarded_bundle(&retired)
+}
+
+fn remove_discarded_bundle(path: &Path) -> Result<()> {
+    if let Some(meta) = metadata_if_present(path)? {
+        if !meta.is_dir() {
+            return Err(FormatError::corrupt("retired recovery bundle is not a directory"));
+        }
+        std::fs::remove_dir_all(path)?;
     }
     Ok(())
 }
@@ -295,30 +290,24 @@ fn sanitize(key: &str) -> String {
 impl Autosaver {
     /// `key` identifies the document across autosaves (e.g. its DocId).
     pub fn new(recovery_dir: impl Into<PathBuf>, key: &str) -> Self {
-        Self::new_with_committed_metadata(recovery_dir.into(), key, false)
-    }
-
-    fn new_with_committed_metadata(dir: PathBuf, key: &str, committed_metadata: bool) -> Self {
+        let dir = recovery_dir.into();
         let key = sanitize(key);
-        let lease = claim_recovery_key(&dir, &key);
-        Self::new_with_lease(dir, lease, committed_metadata)
+        let manifest = snapshot_digest(&recovery_bundle(&dir, &key)).ok().flatten();
+        Self::new_with_lease(dir, RecoveryLease::new(key, manifest, None))
     }
 
-    fn new_with_lease(dir: PathBuf, lease: RecoveryLease, committed_metadata: bool) -> Self {
-        let key = lease.key.clone();
+    fn new_with_lease(dir: PathBuf, lease: RecoveryLease) -> Self {
+        let key = lease.target.lock().unwrap_or_else(std::sync::PoisonError::into_inner).key.clone();
         let (tx, rx) = mpsc::channel::<Job>();
         let last = Arc::new(Mutex::new(None));
         let completed = Arc::new(Mutex::new(Vec::new()));
-        let bundle = dir.join(format!("{key}.pcraft"));
-        let sidecar = dir.join(format!("{key}.json"));
+        let worker_dir = dir.clone();
         let last2 = last.clone();
         let completed2 = completed.clone();
         let lease2 = lease.clone();
         // A thread that never started must not look like a working autosave: record the
         // failure where `last_result`/`flush` report it, so recovery health checks see it.
-        let spawned = std::thread::Builder::new()
-            .name(format!("autosave-{key}"))
-            .spawn(move || worker(rx, bundle, sidecar, last2, completed2, lease2, committed_metadata));
+        let spawned = std::thread::Builder::new().name(format!("autosave-{key}")).spawn(move || worker(rx, &worker_dir, last2, completed2, lease2));
         let handle = match spawned {
             Ok(h) => Some(h),
             Err(e) => {
@@ -417,48 +406,14 @@ fn create_owner_only(dir: &Path) -> std::io::Result<()> {
     builder.create(dir)
 }
 
-fn worker(
-    rx: Receiver<Job>,
-    bundle: PathBuf,
-    sidecar: PathBuf,
-    last: Arc<Mutex<Option<Result<SaveStats>>>>,
-    completed: CompletedWrites,
-    lease: RecoveryLease,
-    committed_metadata: bool,
-) {
+fn worker(rx: Receiver<Job>, recovery_dir: &Path, last: Arc<Mutex<Option<Result<SaveStats>>>>, completed: CompletedWrites, lease: RecoveryLease) {
     let mut writer = PcraftWriter::new();
     while let Ok(mut job) = rx.recv() {
         // Coalesce: skip to the newest queued snapshot.
         while let Ok(newer) = rx.try_recv() {
             job = newer;
         }
-        let r = {
-            let active = lease.current.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if *active != lease.generation {
-                Err(FormatError::Io(std::io::Error::other("autosave was superseded by a newer recovery owner")))
-            } else {
-                let recovery_dir = bundle.parent().unwrap_or_else(|| Path::new("."));
-                match with_recovery_key_lock(recovery_dir, &lease.key, || {
-                    match read_recovery_owner(recovery_dir, &lease.key)? {
-                        Some(token) if token == lease.token => {}
-                        None if lease.claim_error.is_some() => write_recovery_owner(recovery_dir, &lease.key, &lease.token).map_err(FormatError::Io)?,
-                        _ => return Ok(None),
-                    }
-                    #[cfg(test)]
-                    if let Some(pause) = &lease.test_write_pause {
-                        pause.pause();
-                    }
-                    create_owner_only(&bundle)?;
-                    let stats = writer.save_recovery_dir(&job.snapshot, &bundle, &job.opts, committed_metadata.then_some(&job.info))?;
-                    write_sidecar(&sidecar, &serde_json::to_vec_pretty(&job.info)?)?;
-                    Ok(Some(stats))
-                }) {
-                    Ok(Some(stats)) => Ok(stats),
-                    Ok(None) => Err(FormatError::Io(std::io::Error::other("autosave was superseded by a newer recovery owner"))),
-                    Err(error) => Err(error),
-                }
-            }
-        };
+        let r = save_job(&mut writer, recovery_dir, &mut job, &lease);
         if let Ok(mut results) = completed.lock() {
             results.push((job.info.revision, r.as_ref().map(|_| ()).map_err(ToString::to_string)));
         }
@@ -466,6 +421,62 @@ fn worker(
             *g = Some(r);
         }
     }
+}
+
+fn save_job(writer: &mut PcraftWriter, dir: &Path, job: &mut Job, lease: &RecoveryLease) -> Result<SaveStats> {
+    let mut target = lease.target.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(stats) = save_snapshot(writer, dir, job, &mut target, lease)? {
+        return Ok(stats);
+    }
+    // If someone saved the recovered key since we loaded it, keep this editor's
+    // subsequent changes recoverable under its own key instead of taking over.
+    if let Some(fallback) = &lease.fallback
+        && target.key != *fallback
+    {
+        *target = RecoveryTarget { key: fallback.clone(), manifest: None };
+        if let Some(stats) = save_snapshot(writer, dir, job, &mut target, lease)? {
+            return Ok(stats);
+        }
+    }
+    Err(FormatError::Io(std::io::Error::other("autosave was superseded by a newer recovery snapshot")))
+}
+
+fn save_snapshot(writer: &mut PcraftWriter, dir: &Path, job: &mut Job, target: &mut RecoveryTarget, _lease: &RecoveryLease) -> Result<Option<SaveStats>> {
+    let key = target.key.as_str();
+    with_recovery_key_lock(dir, key, || {
+        let bundle = recovery_bundle(dir, key);
+        if snapshot_digest(&bundle)? != target.manifest {
+            return Ok(None);
+        }
+        #[cfg(test)]
+        if let Some(pause) = &_lease.test_write_pause {
+            pause.pause();
+        }
+        job.info.key.clear();
+        job.info.key.push_str(key);
+        let sidecar = serde_json::to_vec_pretty(&job.info)?;
+        create_owner_only(&bundle)?;
+        let write = new_recovery_token();
+        let (stats, digest) = match writer.save_recovery_dir(&job.snapshot, &bundle, &job.opts, Some((&job.info, &write))) {
+            Ok(saved) => saved,
+            Err(error) => {
+                // A durability error can arrive after the atomic rename. Learn
+                // only this write's committed digest, never another snapshot's.
+                if let Some((manifest, _, digest)) = committed_manifest(&bundle, key)
+                    && manifest.document.committed_recovery.as_ref().and_then(|info| info.get("write_id")).and_then(serde_json::Value::as_str)
+                        == Some(write.as_str())
+                {
+                    target.manifest = Some(digest);
+                }
+                return Err(error);
+            }
+        };
+        // The manifest commit is authoritative even if refreshing the legacy
+        // sidecar fails. Subsequent saves and cleanup use the committed digest.
+        target.manifest = digest;
+        write_sidecar(&dir.join(format!("{key}.json")), &sidecar)?;
+        Ok(Some(stats))
+    })
 }
 
 /// Publish a recovery sidecar atomically: a flushed temporary file renamed over the old one.
@@ -587,113 +598,47 @@ fn list_recovery_entries(recovery_dir: &Path, entry: fn(&Path, &str) -> Option<R
             name.strip_suffix(".json").or_else(|| name.strip_suffix(".pcraft")).map(str::to_string)
         })
         .collect();
-    let mut out: Vec<RecoveryEntry> = keys
-        .iter()
-        .filter_map(|key| {
-            // Snapshot ownership before reading the bundle: an adoption that races with this
-            // listing makes the returned entry stale, so its later discard cannot delete the new save.
-            let state = recovery_key_state(recovery_dir, key);
-            let active = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let generation = *active;
-            let owner = with_recovery_key_lock(recovery_dir, key, || read_recovery_owner(recovery_dir, key).map_err(FormatError::Io));
-            drop(active);
-            entry(recovery_dir, key).map(|mut entry| {
-                entry.generation = generation;
-                entry.generation_state = state;
-                match owner {
-                    Ok(token) => {
-                        entry.generation_token = token;
-                        entry.generation_valid = true;
-                    }
-                    Err(_) => entry.generation_valid = false,
-                }
-                entry
-            })
-        })
-        .collect();
+    let mut out: Vec<_> = keys.iter().filter_map(|key| entry(recovery_dir, key)).collect();
     out.sort_by(|a, b| b.info.saved_at.cmp(&a.info.saved_at).then(a.info.key.cmp(&b.info.key)));
     out
 }
 
-/// `key`'s entry. The sidecar is tried again last: it can appear after the first look, once the
-/// bundle it describes is committed, and is never removed by a save.
 fn recovery_entry(recovery_dir: &Path, key: &str) -> Option<RecoveryEntry> {
-    let bundle = recovery_dir.join(format!("{key}.pcraft"));
-    sidecar_entry(recovery_dir, key, &bundle).or_else(|| sidecarless_entry(recovery_dir, &bundle)).or_else(|| sidecar_entry(recovery_dir, key, &bundle))
+    read_recovery_entry(recovery_dir, key, false)
 }
 
 fn updated_recovery_entry(recovery_dir: &Path, key: &str) -> Option<RecoveryEntry> {
-    let bundle = recovery_dir.join(format!("{key}.pcraft"));
-    let Some((manifest, saved_at, manifest_digest)) = committed_manifest(&bundle, key) else {
-        return recovery_entry(recovery_dir, key).map(|mut entry| {
-            entry.info.original_path = None;
-            entry.info.update_file = Some(UpdateRecoveryFile::Detached);
-            entry
-        });
-    };
-    let Some(metadata) = manifest.document.committed_recovery else {
-        return recovery_entry(recovery_dir, key).map(|mut entry| {
-            // Legacy snapshots can still match the initial grant. A sidecar never supplies
-            // authority to attach a snapshot to a later file revision.
-            entry.info.update_file = None;
-            entry.committed_manifest = Some(manifest_digest);
-            entry
-        });
-    };
-    // A malformed or mismatched stamp cannot associate a readable snapshot with a file.
-    let info = serde_json::from_value::<RecoveryInfo>(metadata).ok().filter(|info| info.key == key).unwrap_or_else(|| RecoveryInfo {
+    read_recovery_entry(recovery_dir, key, true)
+}
+
+fn read_recovery_entry(recovery_dir: &Path, key: &str, updated_profile: bool) -> Option<RecoveryEntry> {
+    let bundle = recovery_bundle(recovery_dir, key);
+    let (manifest, saved_at, committed_manifest) = committed_manifest(&bundle, key)?;
+    let crate::manifest::DocM { name, committed_recovery, .. } = manifest.document;
+    let sidecar = recovery_dir.join(format!("{key}.json"));
+    let fallback = || RecoveryInfo {
         key: key.to_owned(),
-        document_name: manifest.document.name,
+        document_name: name.clone(),
         original_path: None,
-        update_file: Some(UpdateRecoveryFile::Detached),
+        update_file: updated_profile.then_some(UpdateRecoveryFile::Detached),
         saved_at,
         revision: 0,
-    });
-    Some(RecoveryEntry {
-        info,
-        bundle,
-        committed_manifest: Some(manifest_digest),
-        generation: 0,
-        generation_state: Arc::new(Mutex::new(0)),
-        generation_token: None,
-        generation_valid: true,
-    })
-}
-
-fn sidecar_entry(recovery_dir: &Path, key: &str, bundle: &Path) -> Option<RecoveryEntry> {
-    let bytes = read_sidecar_bounded(&recovery_dir.join(format!("{key}.json")), 1 << 20)?;
-    let info = serde_json::from_slice::<RecoveryInfo>(&bytes).ok()?;
-    (sanitize(&info.key) == info.key && info.key == key && bundle.join(crate::store::MANIFEST).is_file()).then(|| RecoveryEntry {
-        info,
-        bundle: bundle.to_path_buf(),
-        committed_manifest: None,
-        generation: 0,
-        generation_state: Arc::new(Mutex::new(0)),
-        generation_token: None,
-        generation_valid: true,
-    })
-}
-
-/// A committed `<key>.pcraft` bundle (its manifest is written last) whose sidecar was never
-/// published, e.g. a crash during a document's first autosave. The metadata is rebuilt from the
-/// manifest (read like a load reads it) and its modification time. Incomplete bundles (no
-/// readable manifest) and bundles with anything at the sidecar's path are not entries.
-fn sidecarless_entry(recovery_dir: &Path, bundle: &Path) -> Option<RecoveryEntry> {
-    let key = bundle.file_name()?.to_str()?.strip_suffix(".pcraft")?;
-    if std::fs::symlink_metadata(recovery_dir.join(format!("{key}.json"))).is_ok() {
+    };
+    let info = if let Some(metadata) = committed_recovery {
+        serde_json::from_value::<RecoveryInfo>(metadata).ok().filter(|info| info.key == key).unwrap_or_else(fallback)
+    } else if let Some(bytes) = read_sidecar_bounded(&sidecar, 1 << 20) {
+        let mut info = serde_json::from_slice::<RecoveryInfo>(&bytes).ok().filter(|info| info.key == key)?;
+        if updated_profile {
+            // A legacy sidecar never authorizes attaching a later protected file revision.
+            info.update_file = None;
+        }
+        info
+    } else if metadata_if_present(&sidecar).ok()?.is_none() {
+        fallback()
+    } else {
         return None;
-    }
-    let (manifest, saved_at, _) = committed_manifest(bundle, key)?;
-    let info = RecoveryInfo { key: key.to_string(), document_name: manifest.document.name, original_path: None, update_file: None, saved_at, revision: 0 };
-    Some(RecoveryEntry {
-        info,
-        bundle: bundle.to_path_buf(),
-        committed_manifest: None,
-        generation: 0,
-        generation_state: Arc::new(Mutex::new(0)),
-        generation_token: None,
-        generation_valid: true,
-    })
+    };
+    Some(RecoveryEntry { info, bundle, committed_manifest })
 }
 
 fn committed_manifest(bundle: &Path, key: &str) -> Option<(crate::Manifest, u64, Hash)> {
@@ -711,13 +656,10 @@ fn committed_manifest(bundle: &Path, key: &str) -> Option<(crate::Manifest, u64,
 
 /// Load a recovered document.
 pub fn recover(entry: &RecoveryEntry) -> Result<Document> {
-    let Some(expected) = entry.committed_manifest.as_ref() else {
-        return crate::load_path(&entry.bundle);
-    };
     let opts = crate::LoadOptions::default();
     let source = crate::store::DirSource::new(&entry.bundle, &opts)?;
     let raw = source.get(crate::store::MANIFEST, opts.max_manifest_bytes)?;
-    if &crate::store::hash_bytes(&raw) != expected {
+    if crate::store::hash_bytes(&raw) != entry.committed_manifest {
         return Err(FormatError::corrupt("the recovery snapshot changed after it was listed"));
     }
     let manifest = crate::store::read_manifest_bytes(&raw, &opts)?;
@@ -726,14 +668,10 @@ pub fn recover(entry: &RecoveryEntry) -> Result<Document> {
 
 /// Delete a recovery entry.
 pub fn discard_recovery(recovery_dir: &Path, entry: &RecoveryEntry) -> Result<()> {
-    remove_entry_if_generation(
-        recovery_dir,
-        &entry.info.key,
-        entry.generation,
-        entry.generation_token.as_deref(),
-        entry.generation_valid,
-        &entry.generation_state,
-    )
+    if entry.bundle != recovery_bundle(recovery_dir, &entry.info.key) {
+        return Err(FormatError::corrupt("recovery entry belongs to a different folder"));
+    }
+    remove_entry_if_snapshot(recovery_dir, &entry.info.key, &entry.committed_manifest)
 }
 
 /// The crash-recovery autosaves of one app session, keyed by document id (the `DocId` value).
@@ -750,6 +688,7 @@ pub struct RecoveryStore {
     session: String,
     savers: HashMap<u64, Autosaver>,
     adopted: HashMap<u64, RecoveryLease>,
+    cleanup: HashMap<u64, Vec<RecoveryLease>>,
     committed_metadata: bool,
     #[cfg(test)]
     test_write_pause: Option<TestPause>,
@@ -781,6 +720,7 @@ impl RecoveryStore {
             session,
             savers: HashMap::new(),
             adopted: HashMap::new(),
+            cleanup: HashMap::new(),
             committed_metadata,
             #[cfg(test)]
             test_write_pause: None,
@@ -799,14 +739,22 @@ impl RecoveryStore {
         entries.into_iter().filter_map(|e| recover(&e).ok().map(|doc| (e, doc))).collect()
     }
 
-    /// Document `doc_id` was opened from the recovery entry `key`: its autosaves now replace that
-    /// entry, and [`discard`](Self::discard) removes it.
-    pub fn adopt(&mut self, doc_id: u64, key: &str) {
-        // A new store adopting a key becomes its current writer. Any older store's in-flight
-        // writes and later cleanup are fenced by this generation change.
-        self.savers.remove(&doc_id);
-        let key = sanitize(key);
-        self.adopted.insert(doc_id, claim_recovery_key(&self.dir, &key));
+    /// Remember the exact snapshot loaded for this document. Merely adopting an
+    /// entry does not change any on-disk state or interrupt another autosaver.
+    pub fn adopt(&mut self, doc_id: u64, entry: &RecoveryEntry) -> Result<()> {
+        if entry.bundle != recovery_bundle(&self.dir, &entry.info.key) {
+            return Err(FormatError::corrupt("recovery entry belongs to a different folder"));
+        }
+        if let Some(mut saver) = self.savers.remove(&doc_id) {
+            saver.shutdown();
+            self.cleanup.entry(doc_id).or_default().push(saver.lease.clone());
+        }
+        let fallback = format!("doc-{}-{doc_id}-{}", self.session, new_recovery_token());
+        let lease = RecoveryLease::new(entry.info.key.clone(), Some(entry.committed_manifest.clone()), Some(fallback));
+        if let Some(previous) = self.adopted.insert(doc_id, lease) {
+            self.cleanup.entry(doc_id).or_default().push(previous);
+        }
+        Ok(())
     }
 
     /// Queue an autosave of `doc` (returns immediately; see [`Autosaver::request`]).
@@ -831,11 +779,10 @@ impl RecoveryStore {
         let adopted = self.adopted.get(&id).cloned();
         let key = format!("doc-{}-{id}", self.session);
         let dir = self.dir.clone();
-        let committed_metadata = self.committed_metadata;
         #[cfg(test)]
         let test_write_pause = self.test_write_pause.clone();
         let saver = self.savers.entry(id).or_insert_with(|| {
-            let lease = adopted.unwrap_or_else(|| claim_recovery_key(&dir, &key));
+            let lease = adopted.unwrap_or_else(|| RecoveryLease::new(key, None, None));
             #[cfg(test)]
             let lease = {
                 let mut lease = lease;
@@ -844,7 +791,7 @@ impl RecoveryStore {
                 }
                 lease
             };
-            Autosaver::new_with_lease(dir, lease, committed_metadata)
+            Autosaver::new_with_lease(dir, lease)
         });
         let update_file = self.committed_metadata.then(|| update_file.unwrap_or(UpdateRecoveryFile::Detached));
         saver.request_with_update_file(doc.clone(), revision, original_path, SaveOptions::default(), update_file)
@@ -889,13 +836,21 @@ impl RecoveryStore {
         if let Some(pause) = self.test_cleanup_pause.take() {
             pause.pause();
         }
-        if let Some(lease) = own {
-            remove_entry_if_current(&self.dir, &lease)?;
+        let pending = self.cleanup.entry(doc_id).or_default();
+        pending.extend(own);
+        pending.extend(adopted);
+        let mut failure = None;
+        pending.retain(|lease| match remove_entry_if_current(&self.dir, lease) {
+            Ok(()) => false,
+            Err(error) => {
+                failure.get_or_insert(error);
+                true
+            }
+        });
+        if pending.is_empty() {
+            self.cleanup.remove(&doc_id);
         }
-        if let Some(lease) = adopted {
-            remove_entry_if_current(&self.dir, &lease)?;
-        }
-        Ok(())
+        failure.map_or(Ok(()), Err)
     }
 }
 
@@ -929,8 +884,20 @@ fn sweep_orphans(recovery_dir: &Path, min_age: std::time::Duration) {
             continue;
         }
         let name = e.file_name();
+        if let Some(identity) = name.to_str().and_then(|name| name.strip_prefix('.')).and_then(|name| name.strip_suffix(DISCARDED_SUFFIX))
+            && let Some((key, snapshot)) = identity.split_once('-')
+            && [key, snapshot].into_iter().all(|part| part.len() == 64 && part.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        {
+            if untouched_for(&path, min_age, false)
+                && let Ok(lock) = open_recovery_lock(recovery_dir, key)
+                && lock.try_lock().is_ok()
+            {
+                let _ = remove_discarded_bundle(&path);
+            }
+            continue;
+        }
         let Some(key) = name.to_str().and_then(|n| n.strip_suffix(".pcraft")) else { continue };
-        if key.is_empty() || sanitize(key) != key {
+        if sanitize(key) != key {
             continue;
         }
         // Anything at the sidecar's path (even a broken one) keeps the bundle.
@@ -943,7 +910,14 @@ fn sweep_orphans(recovery_dir: &Path, min_age: std::time::Duration) {
                 .flatten()
                 .collect();
         // A committed bundle is recoverable work: keep exactly what `list_recovery` lists.
-        if !has_sidecar && sidecarless_entry(recovery_dir, &path).is_none() && parts.iter().all(|p| untouched_for(p, min_age, true)) {
+        if !has_sidecar
+            && parts.iter().all(|p| untouched_for(p, min_age, true))
+            && let Ok(lock) = open_recovery_lock(recovery_dir, &recovery_key_hash(key))
+            && lock.try_lock().is_ok()
+            && matches!(metadata_if_present(&recovery_dir.join(format!("{key}.json"))), Ok(None))
+            && matches!(snapshot_digest(&path), Ok(None))
+            && parts.iter().all(|p| untouched_for(p, min_age, true))
+        {
             let _ = std::fs::remove_dir_all(&path);
         } else {
             bundles.extend(parts);
@@ -980,21 +954,6 @@ fn untouched_for(path: &Path, min_age: std::time::Duration, missing_ok: bool) ->
     }
 }
 
-fn remove_entry(dir: &Path, key: &str) -> Result<()> {
-    if sanitize(key) != key {
-        return Err(FormatError::corrupt("recovery entry key contains path components"));
-    }
-    let bundle = dir.join(format!("{key}.pcraft"));
-    if bundle.exists() {
-        std::fs::remove_dir_all(bundle)?;
-    }
-    let sidecar = dir.join(format!("{key}.json"));
-    if sidecar.exists() {
-        std::fs::remove_file(sidecar)?;
-    }
-    Ok(())
-}
-
 /// Record the outcome of the last save attempt where `last_result`/`flush` report it. A
 /// poisoned lock keeps the previous result rather than panicking in a crash-recovery path.
 fn note(last: &Arc<Mutex<Option<Result<SaveStats>>>>, r: Result<SaveStats>) {
@@ -1025,17 +984,15 @@ mod tests {
             SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
         ));
         let initial = recovery_test_doc(1, 1, photocraft_color::ColorMode::Rgb);
-        let mut seed = RecoveryStore::new(&dir);
-        seed.adopt(1, "shared");
-        seed.autosave_checked(&initial, 1, None).unwrap();
-        assert_eq!(seed.flush(), vec![(1, 1, Ok(()))]);
-        drop(seed);
+        let seed = Autosaver::new(&dir, "shared");
+        seed.request_checked(initial, 1, None, SaveOptions::default()).unwrap();
+        assert!(seed.flush().unwrap().is_ok());
 
         let write_pause = TestPause::default();
         let cleanup_pause = TestPause::default();
         let a_doc = recovery_test_doc(10, 3, photocraft_color::ColorMode::Rgb);
         let mut a = RecoveryStore::new(&dir);
-        a.adopt(10, "shared");
+        a.adopt(10, &list_recovery(&dir)[0]).unwrap();
         a.test_write_pause = Some(write_pause.clone());
         a.test_cleanup_pause = Some(cleanup_pause.clone());
         let (discard_started_tx, discard_started_rx) = mpsc::channel();
@@ -1043,19 +1000,29 @@ mod tests {
         a.autosave_checked(&a_doc, 2, None).unwrap();
         write_pause.wait_until_entered();
 
+        let (listed_tx, listed_rx) = mpsc::channel();
+        let reader_dir = dir.clone();
+        let reader = std::thread::spawn(move || listed_tx.send(list_recovery(&reader_dir)).unwrap());
+        let listed = listed_rx.recv_timeout(std::time::Duration::from_secs(10));
+        if listed.is_err() {
+            write_pause.release();
+        }
+        let listed = listed.expect("discovery must not wait for the autosave lock");
+        reader.join().unwrap();
+
         let discard = std::thread::spawn(move || a.discard(10));
         discard_started_rx.recv().expect("A entered discard while its writer is paused");
         write_pause.release();
         cleanup_pause.wait_until_entered();
-
         let b_doc = recovery_test_doc(20, 5, photocraft_color::ColorMode::Grayscale);
         let mut b = RecoveryStore::new(&dir);
-        b.adopt(20, "shared");
+        b.adopt(20, &list_recovery(&dir)[0]).unwrap();
         b.autosave_checked(&b_doc, 3, None).unwrap();
         assert_eq!(b.flush(), vec![(20, 3, Ok(()))]);
 
         cleanup_pause.release();
         assert!(discard.join().unwrap().is_ok(), "A's stale cleanup completes without deleting B's snapshot");
+        assert_eq!(listed.iter().map(|entry| entry.info.revision).collect::<Vec<_>>(), [1]);
         let entries = list_recovery(&dir);
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].info.revision, 3);

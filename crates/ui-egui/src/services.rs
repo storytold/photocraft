@@ -473,24 +473,23 @@ pub type AutosaveFn = Box<dyn FnMut(&std::sync::Arc<Document>, u64, Option<&str>
 pub type AutosaveResultsFn = Box<dyn FnMut() -> Vec<(u64, u64, Result<(), String>)>>;
 
 /// Drop the recovery data of a document (by `DocId` value) once it is saved or closed.
-pub type DiscardAutosaveFn = Box<dyn FnMut(u64)>;
+pub type DiscardAutosaveFn = Box<dyn FnMut(u64) -> Result<(), String>>;
 
-/// List recoverable documents without decoding them. Their data stays until the documents are
-/// saved or closed; the shell runs each entry's loader on a background worker.
-pub type RecoverFn = Box<dyn FnMut() -> Vec<Recoverable>>;
+/// Poll discovery of recoverable documents. None means discovery is still running.
+/// The shell decodes each returned entry separately on its existing job path.
+pub type RecoverFn = Box<dyn FnMut() -> Result<Option<Vec<Recoverable>>, String>>;
 
 /// Photoshop's own keyboard shortcut set on this machine, as (source path, `.kys` XML text):
 /// the newest install's live `Keyboard Shortcuts.psp` on the desktop, `None` without one.
 pub type PhotoshopShortcutsFn = Box<dyn FnMut() -> Option<(String, String)>>;
 
-/// A recovered document (by `DocId` value, once open) takes over its recovery entry (by key):
-/// its autosaves replace the entry, and saving or closing it drops the entry.
-pub type AdoptAutosaveFn = Box<dyn FnMut(u64, &str)>;
+/// Bind a successfully opened document to the exact recovery snapshot it loaded.
+pub type AdoptRecoveryFn = Box<dyn FnOnce(u64) -> Result<(), String>>;
 
 /// A recovery entry [`RecoverFn`] found; its loader owns only the data it needs to read.
 pub struct Recoverable {
-    /// The recovery entry to adopt once loading succeeds (see [`AdoptAutosaveFn`]).
     pub key: String,
+    pub adopt: AdoptRecoveryFn,
     pub name: String,
     /// Where the user last saved it, if anywhere.
     pub path: Option<String>,
@@ -669,7 +668,6 @@ pub struct Services {
     pub flush_autosaves: Option<AutosaveResultsFn>,
     pub discard_autosave: Option<DiscardAutosaveFn>,
     pub recover: Option<RecoverFn>,
-    pub adopt_autosave: Option<AdoptAutosaveFn>,
     /// History Log text file output.
     pub append_text: Option<AppendTextFn>,
     /// OS requests (macOS open-documents / quit Apple events), polled every frame.

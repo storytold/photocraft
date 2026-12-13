@@ -11,20 +11,30 @@ fn document(name: &str) -> Document {
 }
 
 fn entry(key: &str, doc: Document) -> Recoverable {
-    Recoverable { key: key.into(), name: doc.name.clone(), path: Some("original.psb".into()), load: Box::new(move || Ok(doc)) }
+    Recoverable { key: key.into(), name: doc.name.clone(), path: Some("original.psb".into()), load: Box::new(move || Ok(doc)), adopt: Box::new(|_| Ok(())) }
 }
 
 type RecoveryLog = Arc<Mutex<Vec<String>>>;
 
-fn services(entries: Vec<Recoverable>) -> (Services, RecoveryLog) {
-    let mut entries = Some(entries);
+fn services(mut entries: Vec<Recoverable>) -> (Services, RecoveryLog) {
     let log: RecoveryLog = Arc::default();
-    let (adopted, discarded) = (log.clone(), log.clone());
+    for entry in &mut entries {
+        let adopted = log.clone();
+        let key = entry.key.clone();
+        entry.adopt = Box::new(move |id| {
+            adopted.lock().unwrap().push(format!("adopt {id} {key}"));
+            Ok(())
+        });
+    }
+    let mut entries = Some(entries);
+    let discarded = log.clone();
     (
         Services {
-            recover: Some(Box::new(move || entries.take().unwrap_or_default())),
-            adopt_autosave: Some(Box::new(move |id, key| adopted.lock().unwrap().push(format!("adopt {id} {key}")))),
-            discard_autosave: Some(Box::new(move |id| discarded.lock().unwrap().push(format!("discard {id}")))),
+            recover: Some(Box::new(move || Ok(Some(entries.take().unwrap_or_default())))),
+            discard_autosave: Some(Box::new(move |id| {
+                discarded.lock().unwrap().push(format!("discard {id}"));
+                Ok(())
+            })),
             ..Default::default()
         },
         log,
@@ -74,7 +84,7 @@ fn recovery_is_deferred_until_after_app_construction() {
     let services = Services {
         recover: Some(Box::new(move || {
             called.fetch_add(1, Ordering::SeqCst);
-            Vec::new()
+            Ok(Some(Vec::new()))
         })),
         ..Default::default()
     };
@@ -140,6 +150,7 @@ fn cancelling_recovery_skips_the_queue_and_never_adopts_a_late_result() {
         key: "second".into(),
         name: "Second".into(),
         path: None,
+        adopt: Box::new(|_| Ok(())),
         load: Box::new(move || {
             calls.fetch_add(1, Ordering::SeqCst);
             Ok(document("Second"))
@@ -167,7 +178,8 @@ fn cancelling_recovery_skips_the_queue_and_never_adopts_a_late_result() {
 
 #[test]
 fn failed_recovery_reports_the_error_and_continues_to_the_next_entry() {
-    let broken = Recoverable { key: "broken".into(), name: "Broken".into(), path: None, load: Box::new(|| Err("corrupt tile".into())) };
+    let broken =
+        Recoverable { key: "broken".into(), name: "Broken".into(), path: None, load: Box::new(|| Err("corrupt tile".into())), adopt: Box::new(|_| Ok(())) };
     let (services, log) = services(vec![broken, entry("good", document("Good"))]);
     let mut app = PhotocraftApp::new(Session::new(), services);
     let ctx = app.ctx().clone();
@@ -194,7 +206,7 @@ fn disabled_recovery_never_discovers_or_decodes_entries() {
         Services {
             recover: Some(Box::new(move || {
                 called.fetch_add(1, Ordering::SeqCst);
-                vec![entry("disabled", document("Disabled"))]
+                Ok(Some(vec![entry("disabled", document("Disabled"))]))
             })),
             ..Default::default()
         },

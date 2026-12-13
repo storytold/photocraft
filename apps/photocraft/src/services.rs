@@ -229,6 +229,8 @@ fn with_store<R>(store: &SharedRecovery, f: impl FnOnce(&mut RecoveryStore) -> R
 /// until a newer autosave replaces them or they're saved or closed (see [`RecoveryStore`]).
 fn recovery_services(dir: Option<PathBuf>) -> Services {
     let recover_dir = dir.clone();
+    let has_store = dir.is_some();
+    let mut discovery = None;
     let store: SharedRecovery = Rc::new(RefCell::new(dir.map(RecoveryStore::new)));
     let (s1, s2, s4, s5) = (store.clone(), store.clone(), store.clone(), store.clone());
     Services {
@@ -237,23 +239,43 @@ fn recovery_services(dir: Option<PathBuf>) -> Services {
         })),
         autosave_results: Some(Box::new(move || with_store(&s4, |s| s.take_completed()).unwrap_or_default())),
         flush_autosaves: Some(Box::new(move || with_store(&s5, RecoveryStore::flush).unwrap_or_default())),
-        discard_autosave: Some(Box::new(move |id: u64| {
-            let _ = with_store(&s2, |s| s.discard(id));
-        })),
+        discard_autosave: has_store
+            .then(|| Box::new(move |id| with_store(&s2, |s| s.discard(id))?.map_err(|e| e.to_string())) as photocraft_ui_egui::DiscardAutosaveFn),
         recover: Some(Box::new(move || {
-            let Some(dir) = recover_dir.as_ref() else { return Vec::new() };
-            photocraft_format::list_recovery(dir)
-                .into_iter()
-                .map(|e| Recoverable {
-                    key: e.info.key.clone(),
-                    name: e.info.document_name.clone(),
-                    path: e.info.original_path.clone(),
-                    load: Box::new(move || photocraft_format::recover(&e).map_err(|e| e.to_string())),
-                })
-                .collect()
-        })),
-        adopt_autosave: Some(Box::new(move |id: u64, key: &str| {
-            let _ = with_store(&store, |s| s.adopt(id, key));
+            let Some(dir) = recover_dir.as_ref() else { return Ok(Some(Vec::new())) };
+            if discovery.is_none() {
+                let dir = dir.clone();
+                let (tx, rx) = std::sync::mpsc::channel();
+                let _ = std::thread::Builder::new()
+                    .name("recovery-discovery".into())
+                    .spawn(move || {
+                        let _ = tx.send(photocraft_format::list_recovery(&dir));
+                    })
+                    .map_err(|e| format!("Could not start recovery discovery: {e}"))?;
+                discovery = Some(rx);
+            }
+            let Some(receiver) = &discovery else { return Ok(None) };
+            let entries = match receiver.try_recv() {
+                Ok(entries) => entries,
+                Err(std::sync::mpsc::TryRecvError::Empty) => return Ok(None),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => return Err("Recovery discovery stopped before returning entries".into()),
+            };
+            Ok(Some(
+                entries
+                    .into_iter()
+                    .map(|entry| {
+                        let store = store.clone();
+                        let to_load = entry.clone();
+                        Recoverable {
+                            key: entry.info.key.clone(),
+                            name: entry.info.document_name.clone(),
+                            path: entry.info.original_path.clone(),
+                            load: Box::new(move || photocraft_format::recover(&to_load).map_err(|e| e.to_string())),
+                            adopt: Box::new(move |id| with_store(&store, |s| s.adopt(id, &entry))?.map_err(|e| e.to_string())),
+                        }
+                    })
+                    .collect(),
+            ))
         })),
         ..Default::default()
     }

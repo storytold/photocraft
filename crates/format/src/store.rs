@@ -1241,7 +1241,7 @@ impl PcraftWriter {
     /// atomically and removes unreferenced objects. The whole save holds the bundle's
     /// `save.lock`, so saves of one bundle from other writers or processes wait their turn.
     pub fn save_dir(&mut self, doc: &Document, dir: &Path, opts: &SaveOptions) -> Result<SaveStats> {
-        self.save_recovery_dir(doc, dir, opts, None)
+        self.save_recovery_dir(doc, dir, opts, None).map(|(stats, _)| stats)
     }
 
     pub(crate) fn save_recovery_dir(
@@ -1249,18 +1249,25 @@ impl PcraftWriter {
         doc: &Document,
         dir: &Path,
         opts: &SaveOptions,
-        recovery: Option<&crate::autosave::RecoveryInfo>,
-    ) -> Result<SaveStats> {
+        recovery: Option<(&crate::autosave::RecoveryInfo, &str)>,
+    ) -> Result<(SaveStats, Option<Hash>)> {
         let generation = photocraft_raster::spill::read_error_generation();
         let mut prepared = self.prepare(doc, opts)?;
-        if let Some(recovery) = recovery {
-            prepared.model.document.committed_recovery = Some(serde_json::to_value(recovery)?);
+        if let Some((info, write_id)) = recovery {
+            #[derive(serde::Serialize)]
+            struct RecoveryMetadata<'a> {
+                #[serde(flatten)]
+                info: &'a crate::autosave::RecoveryInfo,
+                write_id: &'a str,
+            }
+            prepared.model.document.committed_recovery = Some(serde_json::to_value(RecoveryMetadata { info, write_id })?);
             prepared.manifest = manifest_json(&prepared.model, prepared.full_composite)?;
             prepared.stats.manifest_bytes = prepared.manifest.len();
         }
         let previews = previews(opts)?;
         prepared.match_previews(&previews)?;
         let mut writer = craft_pcraft_bundle::ZipBundleWriter::default();
+        let digest = recovery.map(|_| hash_bytes(&prepared.manifest));
         writer.set_manifest(prepared.manifest.clone()).map_err(bundle_error)?;
         for (name, bytes) in previews {
             writer.set_preview(name, bytes).map_err(bundle_error)?;
@@ -1298,7 +1305,7 @@ impl PcraftWriter {
             }
         }
         self.compressed = next;
-        Ok(stats)
+        Ok((stats, digest))
     }
 
     /// The same save path with an injectable publication barrier, for failure/GC ordering tests.

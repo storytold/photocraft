@@ -1664,11 +1664,29 @@ fn recovered_documents_adopt_their_entries_until_saved_or_closed() {
             l1.lock().unwrap().push(format!("save {}", d.id.0));
             Ok(())
         })),
-        discard_autosave: Some(Box::new(move |id: u64| l2.lock().unwrap().push(format!("discard {id}")))),
-        recover: Some(Box::new(move || {
-            ["a", "b"].map(|key| crate::Recoverable { key: key.into(), name: "R".into(), path: None, load: Box::new(move || Ok(doc())) }).into()
+        discard_autosave: Some(Box::new(move |id: u64| {
+            l2.lock().unwrap().push(format!("discard {id}"));
+            Ok(())
         })),
-        adopt_autosave: Some(Box::new(move |id: u64, key: &str| l3.lock().unwrap().push(format!("adopt {id} {key}")))),
+        recover: Some(Box::new(move || {
+            Ok(Some(
+                ["a", "b"]
+                    .map(|key| {
+                        let adopted = l3.clone();
+                        crate::Recoverable {
+                            key: key.into(),
+                            name: "R".into(),
+                            path: None,
+                            load: Box::new(move || Ok(doc())),
+                            adopt: Box::new(move |id| {
+                                adopted.lock().unwrap().push(format!("adopt {id} {key}"));
+                                Ok(())
+                            }),
+                        }
+                    })
+                    .into(),
+            ))
+        })),
         ..Default::default()
     };
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
