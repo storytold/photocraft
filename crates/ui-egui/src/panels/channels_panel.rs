@@ -97,7 +97,13 @@ fn row_presentation(row: Row, context: &RowPresentationContext<'_>, mask_visible
             (context.view.target == ChannelTarget::Composite && !context.quick && !context.mask_targeted)
                 || context.view.color_selection(context.colors).is_some_and(|c| c.contains(k)),
         ),
-        Row::Alpha(i) => (context.doc.channels[i].name.clone(), context.view.alpha_shown(i), context.view.target == ChannelTarget::Alpha(i)),
+        Row::Alpha(i) => {
+            let channel = &context.doc.channels[i];
+            // The engine's real target: one row, or every ink while a Multichannel document has all
+            // its inks targeted, as the colour rows are while the composite is (#19850).
+            let targeted = context.view.target == ChannelTarget::Alpha(i) || (context.view.all_inks && !context.quick && channel.spot.is_some());
+            (channel.name.clone(), context.view.alpha_shown(i), targeted)
+        }
         Row::QuickMask => ("Quick Mask".to_string(), !context.view.quick_mask_hidden, context.view.target == ChannelTarget::Composite),
         Row::LayerMask => (context.masked.map_or_else(String::new, mask_row_name), mask_visible, context.mask_targeted),
     };
@@ -541,6 +547,10 @@ mod channels_legacy_keys_tests;
 #[cfg(test)]
 #[path = "channels_indexed_rows_tests.rs"]
 mod channels_indexed_rows_tests;
+
+#[cfg(test)]
+#[path = "channels_multichannel_rows_tests.rs"]
+mod channels_multichannel_rows_tests;
 
 #[cfg(test)]
 #[path = "channels_multichannel_thumbnail_tests.rs"]
