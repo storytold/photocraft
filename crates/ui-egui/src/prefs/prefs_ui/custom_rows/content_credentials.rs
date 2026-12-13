@@ -42,8 +42,8 @@ pub(in super::super) const DESCRIPTION_TITLE: &str = "Description";
 /// In PhotoCraft's own words: the reference's text also speaks of generative AI and of a Content Credentials panel,
 /// and PhotoCraft has neither.
 pub(in super::super) const DESCRIPTION: &str = "Content Credentials attach information about who made a document and how it \
-was edited, so that others can see where it came from. Choose whether PhotoCraft saves them to new documents by default, to saved documents that \
-already have Content Credentials, or to both.";
+was edited, so that others can see where it came from. Choose whether PhotoCraft saves them to no documents, only to saved documents that \
+already have Content Credentials, or to those and to new documents too.";
 
 pub(in super::super) const EXPORT_TITLE: &str = "Content Credentials (Beta): Export As Options";
 /// No "Publish to Content Credentials cloud" radio: PhotoCraft has no Content Credentials cloud (#16840).
