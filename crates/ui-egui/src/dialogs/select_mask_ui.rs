@@ -439,7 +439,6 @@ fn run_held_ok(app: &mut PhotocraftApp, id: DialogId) {
     }
 }
 
-
 /// Runs `select.refineEdge` for OK's `command`; a failure goes to the status bar.
 fn run_ok(app: &mut PhotocraftApp, command: &SelectMaskCommand) -> Result<Value, String> {
     let target_mask = source(app).is_some_and(|s| s.target_mask);
@@ -450,7 +449,6 @@ fn run_ok(app: &mut PhotocraftApp, command: &SelectMaskCommand) -> Result<Value,
     }
     answer
 }
-
 
 /// Count selected pixels without allocating a canvas-sized mask. Missing tiles use the surface's
 /// default value, including an inverted selection whose default is selected.

@@ -118,9 +118,7 @@ fn std_clock_reads(text: &str) -> Vec<String> {
     let calls: Vec<String> = ["Instant", "SystemTime"].iter().flat_map(|clock| local_names(&declarations, clock)).map(|name| format!("{name}::now")).collect();
     kept.iter()
         .filter(|(_, c)| {
-            c.contains("std::time::Instant::now")
-                || c.contains("std::time::SystemTime::now")
-                || calls.iter().any(|call| c.contains(call.as_str()))
+            c.contains("std::time::Instant::now") || c.contains("std::time::SystemTime::now") || calls.iter().any(|call| c.contains(call.as_str()))
         })
         .map(|(n, c)| format!("{n}: {}", c.trim()))
         .collect()
