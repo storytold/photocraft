@@ -21,7 +21,7 @@ use craft::ui::value_drag::AngleDial;
 use photocraft_doc::Layer;
 use serde_json::json;
 
-use super::live_overlay::{bind_document, held_selection, set_shared_selection};
+use super::live_overlay::{held_selection, removed_stop, set_shared_selection};
 use super::{cmds, edit_stop_color, edited_fill, fill_of, stops};
 use crate::PhotocraftApp;
 
@@ -51,6 +51,8 @@ fn absorb(events: &mut EditEvents<GradientFill>, lifted: EditEvents<GradientFill
 /// pass of a frame, so the events kept from the pass that did are applied once.
 pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
     let Some(fill) = fill_of(layer) else { return };
+    let Some(state) = app.session.active() else { return };
+    let (document, revision) = (state.doc.id, state.revision);
     let committed = stops::fill_value(fill);
     let preview = app.gradient.panel.clone().filter(|(id, _)| *id == layer.id);
     let value = match &preview {
@@ -64,12 +66,10 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
     // The editor applies a sampled colour to the stop shared with the canvas overlay.
     let owner = ("gradient-fill", layer.id.0);
     let sampled = crate::screen_picker::take(app, owner);
-    let document = app.session.active().map(|s| s.doc.id);
     let mut events: Vec<EditEvent<GradientFill>> = Vec::new();
     let mut requested = None;
     let mut pick = None;
-    bind_document(document);
-    let mut selection = held_selection(layer.id, &value.stops);
+    let mut selection = held_selection(ui.ctx(), document, layer.id, &value.stops, revision);
     with_env(
         ui,
         |set| set.id_salt = Some(egui::Id::unique(("gradient-properties", document, layer.id.0))),
@@ -132,7 +132,16 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
             });
         },
     );
-    set_shared_selection(layer.id, selection);
+    let removed = events.iter().any(|event| match event {
+        EditEvent::Set { before, after, .. } | EditEvent::Commit { before, after, .. } => {
+            before.same().is_some_and(|before| removed_stop(&before.stops, &after.stops))
+        }
+        EditEvent::Update { value, .. } => removed_stop(&value.stops, &committed.stops),
+        _ => false,
+    });
+    if removed {
+        selection = None;
+    }
     for event in &events {
         match event {
             EditEvent::Set { after, .. } | EditEvent::Commit { after, .. } => {
@@ -155,4 +164,27 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
     if let Some(gesture) = pick {
         crate::screen_picker::hold(app, ui.ctx(), owner, gesture);
     }
+    let current_stops = displayed_stops(app, layer, &value.stops);
+    let current_revision = app.session.active().map_or(revision, |state| state.revision);
+    set_shared_selection(ui.ctx(), document, layer.id, selection, &current_stops, current_revision);
+}
+
+/// The committed or Properties-preview stops after this pass, so the shared selection is validated against the same
+/// value both editors are showing.
+fn displayed_stops(
+    app: &PhotocraftApp,
+    layer: &Layer,
+    fallback: &craft::color_ui::ui::gradient::GradientStops,
+) -> craft::color_ui::ui::gradient::GradientStops {
+    let Some(state) = app.session.active() else { return fallback.clone() };
+    let Some(current_layer) = state.doc.layer(layer.id) else { return fallback.clone() };
+    let Some(committed) = fill_of(current_layer) else { return fallback.clone() };
+    let fill = app
+        .gradient
+        .panel
+        .clone()
+        .filter(|(id, _)| *id == layer.id)
+        .and_then(|(_, params)| edited_fill(app, current_layer, state.doc.bounds(), cmds::SET, &params))
+        .unwrap_or_else(|| committed.clone());
+    stops::of_fill(&fill)
 }

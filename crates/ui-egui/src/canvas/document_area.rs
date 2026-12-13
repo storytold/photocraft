@@ -65,6 +65,7 @@ pub(crate) fn each_pass(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if crate::jobs_ui::batch_preview_key(app).is_some() {
         return;
     }
+    crate::gradient_ui::live_overlay::prune_shared_selections(app);
     retain_gpu_documents(app);
     publish_shown(app);
     crate::transform_tool::poll_preview(app, ctx);
