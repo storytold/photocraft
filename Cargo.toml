@@ -59,6 +59,8 @@ craft-print = { git = "https://github.com/storytold/craft-libs", rev = "0ed021f9
 # HEIC/HEIF: the shared decoder (replaces crates/heif; craft-libs#784).
 craft-heif = { git = "https://github.com/storytold/craft-libs", rev = "0ed021f96935bf6e1d97cd1970484dbaee8aefe7" }
 craft-pdf = { git = "https://github.com/storytold/craft-libs", rev = "0ed021f96935bf6e1d97cd1970484dbaee8aefe7", features = ["raster", "write-raster"] }
+# EPS reading: a PostScript interpreter that writes what an EPS paints as a one-page PDF.
+craft-ps = { git = "https://github.com/storytold/craft-libs", rev = "0ed021f96935bf6e1d97cd1970484dbaee8aefe7", features = ["read"] }
 craft-xml = { git = "https://github.com/storytold/craft-libs", rev = "0ed021f96935bf6e1d97cd1970484dbaee8aefe7" }
 craft-docpath = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "0ed021f96935bf6e1d97cd1970484dbaee8aefe7" }
 craft-jpeg = { git = "https://github.com/storytold/craft-libs", rev = "0ed021f96935bf6e1d97cd1970484dbaee8aefe7" }

@@ -20,7 +20,7 @@ use craft_pdf::raster::{self, RenderCache};
 #[cfg(not(target_arch = "wasm32"))]
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 #[cfg(not(target_arch = "wasm32"))]
-use photocraft_doc::{Artboard, Document, Group, Layer, LayerContent};
+use photocraft_doc::{Artboard, ArtboardBackground, Document, Group, Layer, LayerContent};
 #[cfg(not(target_arch = "wasm32"))]
 use photocraft_geom::{Rect, Size};
 use photocraft_raster::Interrupt;
@@ -48,6 +48,18 @@ pub fn import(_name: &str, _bytes: &[u8], _opts: &ImportOptions, _ctl: &Interrup
 /// Renders the selected PDF pages and opens each as one artboard.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn import(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt) -> Result<ImportResult, IoError> {
+    import_pages(name, bytes, opts, ctl, true)
+}
+
+/// Same as [`import`] (pages stay transparent where nothing is painted, #15407), for a PDF made from
+/// artwork that has no page of its own (a converted EPS).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn import_transparent(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt) -> Result<ImportResult, IoError> {
+    import_pages(name, bytes, opts, ctl, true)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn import_pages(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt, transparent: bool) -> Result<ImportResult, IoError> {
     /// The most pages one import renders.
     const MAX_PAGES: usize = 16;
     /// Gap between the artboards, in document pixels.
@@ -158,7 +170,7 @@ pub fn import(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt) -
                     if layers.iter().any(|layer| matches!(&layer.content, LayerContent::Text(_))) {
                         editable_text = true;
                     }
-                    let group = Group { children: layers, expanded: true, artboard: Some(Artboard::new(rect)), frame_stroke: None };
+                    let group = Group { children: layers, expanded: true, artboard: Some(page_artboard(rect, transparent)), frame_stroke: None };
                     doc.layers.push(Layer::new(format!("Page {page_number}"), LayerContent::Group(group)));
                     x = x.saturating_add(width).saturating_add(GAP);
                     ctl.progress((index + 1) as f32 / count as f32);
@@ -224,9 +236,7 @@ pub fn import(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt) -
             surface.write_region(Rect::from_xywh(x as i32, top, width, band_height), &data);
         }
         let layer = Layer::new(format!("Page {page_number}"), LayerContent::Raster(surface));
-        // A transparent board, so the page's clear areas aren't painted white under it.
-        let artboard = Artboard { background: photocraft_doc::ArtboardBackground::Transparent, ..Artboard::new(rect) };
-        let group = Group { children: vec![layer], expanded: true, artboard: Some(artboard), frame_stroke: None };
+        let group = Group { children: vec![layer], expanded: true, artboard: Some(page_artboard(rect, transparent)), frame_stroke: None };
         doc.layers.push(Layer::new(format!("Page {page_number}"), LayerContent::Group(group)));
         x = x.saturating_add(width).saturating_add(GAP);
         ctl.progress((index + 1) as f32 / count as f32);
@@ -288,6 +298,16 @@ fn render_page<'a>(
 }
 
 /// One page's raster width or height in pixels at `dpi`, at least one.
+/// A page's artboard: white like a PDF page, or transparent for artwork with no page (an EPS).
+#[cfg(not(target_arch = "wasm32"))]
+fn page_artboard(rect: Rect, transparent: bool) -> Artboard {
+    let mut artboard = Artboard::new(rect);
+    if transparent {
+        artboard.background = ArtboardBackground::Transparent;
+    }
+    artboard
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn page_pixels(points: f64, dpi: f64) -> u32 {
     (points * dpi / 72.0).round().max(1.0) as u32

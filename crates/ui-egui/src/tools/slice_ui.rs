@@ -135,7 +135,7 @@ pub fn slice_color(app: &PhotocraftApp) -> Srgba {
 }
 
 fn outline_color(color: &str) -> Srgba {
-    hex(color, Srgba::rgb(f32::from(0x38_u8) / 255.0, f32::from(0xb5_u8) / 255.0, 1.0))
+    hex(color, Srgba::rgb(f32::from(0x4a_u8) / 255.0, f32::from(0x84_u8) / 255.0, 1.0))
 }
 
 /// The inverse of a slice colour, (255-r, 255-g, 255-b); the selected user slice's frame is drawn in it.
