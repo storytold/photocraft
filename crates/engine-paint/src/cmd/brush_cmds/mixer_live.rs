@@ -13,6 +13,10 @@ use photocraft_paint::{BrushContext, Dab};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+#[cfg(test)]
+#[path = "../../mixer_alt_click_empty_tests.rs"]
+mod mixer_alt_click_empty_tests;
+
 const CMD: &str = "paint.mixerBrush";
 const MAX_TILES: usize = 256;
 /// The largest tip the live preview renders; larger valid tips render on release.
@@ -400,7 +404,10 @@ pub(super) fn run(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(damage_json(s, damage))
 }
 
-/// Sampling changes only session tool state, never document pixels or document Undo.
+/// Sampling loads the session's tool state and never changes document pixels. A load adds one
+/// "Mixer Brush" history state with the pixels as they are, as the reference's ⌥-click does
+/// (#11954); a failed sample adds none. Over a floating selection the move is dropped first as its
+/// own state, so a load then adds two: the move, then "Mixer Brush".
 pub(super) fn sample(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("points").and_then(Value::as_array).is_some_and(|v| v.len() != 1) {
         return Err(bad("brush.mixer.sample", "exactly one sample point is required"));
@@ -477,12 +484,26 @@ pub(super) fn sample(s: &mut Session, p: &Value) -> Result<Value> {
         average[3] += c[3];
     }
     if average[3] <= 0.0 {
-        return Err(bad("brush.mixer.sample", "the sampled area contains no paint; the previous brush load is unchanged"));
+        // With Load after each stroke off an empty Alt+click is not measured: keep the refusal.
+        if !brush.mixer.load_after_stroke {
+            return Err(bad("brush.mixer.sample", "the sampled area contains no paint; the previous brush load is unchanged"));
+        }
+        // An empty sample empties the brush like Clean Brush. Its transparent tip image stays
+        // as the spatial load, so the automatic Load reloads it (painting nothing) until a new
+        // foreground colour or Load Brush.
+        s.tools.mixer.clean();
+        s.tools.mixer.spatial = Some(load);
+        s.tools.mixer.color = Some(s.tools.foreground);
+        return Ok(json!({"width":64,"height":64,"color":null}));
     }
     for k in 0..3 {
         average[k] /= average[3];
     }
     average[3] = 1.0;
+    // A floating selection's move is dropped as its own state first, so the load's state comes
+    // after it and Undo steps back over the load before the move.
+    crate::float_cmds::drop_floating(s)?;
+    s.edit("Mixer Brush", |_, _| Ok(()))?;
     s.tools.mixer.load(average);
     s.tools.mixer.spatial = Some(load);
     s.tools.mixer.pickup = None;
