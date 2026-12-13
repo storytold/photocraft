@@ -29,7 +29,7 @@ enum Tab {
     Skills,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 struct State {
     open: bool,
     tab: Tab,
@@ -37,6 +37,7 @@ struct State {
     expanded: Option<usize>,
     focus_detail: bool,
     focus_skill: Option<usize>,
+    announcement: Option<String>,
 }
 
 fn key() -> Id {
@@ -102,7 +103,7 @@ pub(super) fn show(ui: &mut Ui, ctx: &Context) {
     if !view.open {
         return;
     }
-    let before = view;
+    let before = view.clone();
     let width = WIDTH.min(ui.available_width() * 0.5);
     Panel::right("photocraft_learn").resizable(false).exact_size(width).show(ui, |ui| draw(ui, &mut view));
     if before != view {
@@ -123,6 +124,9 @@ fn navigation_button(ui: &mut Ui, id: &'static str, label: &str, move_focus: boo
 }
 
 fn draw(ui: &mut Ui, view: &mut State) {
+    if let Some(message) = &view.announcement {
+        ui.label(message).widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Status, true, message));
+    }
     ui.horizontal(|ui| {
         ui.heading(tl!("Learn"));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -138,6 +142,7 @@ fn draw(ui: &mut Ui, view: &mut State) {
             let (back, focused) = navigation_button(ui, "back-to-skills", tl!("Back to Skills"), view.focus_detail);
             if focused {
                 view.focus_detail = false;
+                view.announcement = Some(skill.title.clone());
                 announce(ui.ctx(), skill.title.as_str(), Politeness::Polite);
             }
             let home = ui.push_id("learn-home", |ui| Button::new(tl!("Learn home")).show(ui)).inner;
@@ -178,6 +183,7 @@ fn draw(ui: &mut Ui, view: &mut State) {
                         let (card, focused) = navigation_button(ui, "skill-card", skill.title.as_str(), view.focus_skill == Some(index));
                         if focused {
                             view.focus_skill = None;
+                            view.announcement = Some(tl!("Returned to Skills").into());
                             announce(ui.ctx(), tl!("Returned to Skills"), Politeness::Polite);
                         }
                         if card.clicked() {
