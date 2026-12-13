@@ -1,5 +1,5 @@
 //! The Layers panel filter's control channel and the app's side of it. craft-layers' `LayerFilter`
-//! (kept in `UiState::layer_filter`) draws the filter row and decides what each type lists; this
+//! (kept in `UiState::layer_filter`, the active document's: [`per_document`]) draws the filter row and decides what each type lists; this
 //! module reads `ui.set {layerFilter}` into a `LayerFilter` ([`patched`]) and applies a filter to
 //! the panel with the selection change Photoshop makes ([`apply`], [`deselect_hidden`]). The types
 //! are Kind, Name, Effect (#10880), Mode, Attribute (#10881), Color (#5898), Smart Object,
@@ -95,11 +95,16 @@ pub fn patched(current: &LayerFilter, v: &Value) -> Result<LayerFilter, String> 
     Ok(f)
 }
 
-/// Store `filter` as the Layers panel's filter; a change deselects what it hides
-/// ([`deselect_hidden`]), an unchanged filter does nothing.
-pub fn apply(app: &mut PhotocraftApp, filter: LayerFilter) {
+/// Store `filter` as the active document's Layers panel filter; a change deselects what it hides
+/// ([`deselect_hidden`]), an unchanged filter does nothing. A refused deselection (an automation
+/// policy) puts the filter back and returns the refusal, so nothing changes.
+pub fn apply(app: &mut PhotocraftApp, filter: LayerFilter) -> Result<(), String> {
     let before = std::mem::replace(&mut app.ui.layer_filter, filter);
-    deselect_hidden(app, &before);
+    let applied = deselect_hidden(app, &before);
+    if applied.is_err() {
+        app.ui.layer_filter = before;
+    }
+    applied
 }
 
 /// Whether [`apply`]ing `filter` keeps the active layer active: a filter that hides it hands the
@@ -119,28 +124,40 @@ pub(crate) fn keeps_active(app: &PhotocraftApp, filter: &LayerFilter) -> bool {
 /// When the panel's filter is no longer `before`, deselect the layers it hides, as the panel's
 /// own filter row does (#10879): the listed ones stay selected, one of them active, and a Smart
 /// Filter row selected on its own stays so only while it is listed. Like any layer selection this
-/// is no history step.
-pub(crate) fn deselect_hidden(app: &mut PhotocraftApp, before: &LayerFilter) {
+/// is no history step. The selection changes run as the commands a click in the panel runs; while an
+/// automation request runs, its policy (`Session::authorize`) judges each of them first, and the first
+/// refusal is returned before the selection changes.
+pub(crate) fn deselect_hidden(app: &mut PhotocraftApp, before: &LayerFilter) -> Result<(), String> {
     let filter = app.ui.layer_filter.clone();
     if filter == *before {
-        return;
+        return Ok(());
     }
-    let Some(st) = app.session.active() else { return };
+    let Some(st) = app.session.active() else { return Ok(()) };
     let doc = st.doc.id;
     let picked = crate::smart_ui::selected(&app.smart_filter_picks, &st.doc, st.active_layer);
     let pick_hidden = picked.is_some() && super::layers_tree::PhotoLayers::new(app, st, &filter, false, picked).selected_filter().is_none();
     let select = filter.deselect_hidden(&super::layers_tree::PhotoLayers::new(app, st, &filter, false, None));
+    if let Some(select) = select {
+        let mut actions = Vec::new();
+        super::layers_events::selection_actions(select.change, st.selected_layers(), &mut actions);
+        if let Some(authorize) = app.session.authorize {
+            for (id, params) in &actions {
+                authorize(id, params).map_err(|error| error.to_string())?;
+            }
+        }
+        for (id, params) in actions {
+            app.run(&id, params)?;
+        }
+    }
     if pick_hidden {
         crate::smart_ui::deselect(&mut app.smart_filter_picks, doc);
     }
-    let Some(select) = select else { return };
-    let Some(st) = app.session.active() else { return };
-    let mut actions = Vec::new();
-    super::layers_events::selection_actions(select.change, st.selected_layers(), &mut actions);
-    for (id, params) in actions {
-        let _ = app.run(&id, params);
-    }
+    Ok(())
 }
+
+pub mod per_document;
+#[cfg(test)]
+mod per_document_tests;
 
 pub mod find;
 
