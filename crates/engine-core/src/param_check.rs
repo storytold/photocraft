@@ -26,7 +26,6 @@ pub(crate) const INCOMPLETE: &[&str] = &[
     "file.printOneCopy",
     "file.scripts.browse",
     "image.adjustments.curves",
-    "image.adjustments.levels",
     "layer.layerStyle.innerShadow",
     "layer.layerStyle.stroke",
     "layer.new.artboard",
