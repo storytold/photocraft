@@ -186,6 +186,19 @@ fn iris_depths_models_selection_tiles_and_cancellation() {
 }
 
 #[test]
+fn field_band_budget_counts_the_per_row_span_table() {
+    // One pixel wide: the per-row span table outweighs the f32 samples, so a band must be
+    // charged for it to stay within the budget.
+    let area = Rect::new(0, 0, 1, 1_800_000);
+    let budget = 256u64 << 20;
+    let plan = Bands::plan(area, 5, 1, budget).expect("bands");
+    let rows = u64::from(plan.rows);
+    let spans = rows * std::mem::size_of::<[(usize, usize); LEVELS + 1]>() as u64;
+    assert!(plan.bytes >= spans, "{plan:?} leaves out the span table");
+    assert!(plan.bytes <= budget, "{plan:?} exceeds the budget");
+}
+
+#[test]
 fn field_bands_match_the_tiled_kernel_across_band_seams() {
     let bounds = Rect::new(-17, 11, 140, 230);
     let area = Rect::new(-9, 17, 131, 222);

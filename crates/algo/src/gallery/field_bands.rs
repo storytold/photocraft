@@ -42,7 +42,9 @@ impl Bands {
         let bytes = |rows: u64| -> Option<u64> {
             let window = w.checked_add(pad)?.checked_mul(rows.checked_add(pad)?)?.checked_mul(n)?.checked_mul(3)?;
             let output = w.checked_mul(rows)?.checked_mul(n + 1)?;
-            window.checked_add(output)?.checked_mul(4)
+            // The per-row span table (`spans` in `apply`) is not f32 samples.
+            let spans = rows.checked_mul(std::mem::size_of::<[(usize, usize); LEVELS + 1]>() as u64)?;
+            window.checked_add(output)?.checked_mul(4)?.checked_add(spans)
         };
         let fixed = bytes(0)?;
         let per_row = bytes(1)?.checked_sub(fixed)?;
