@@ -699,7 +699,7 @@ fn canvas_controls(
     reported.transform_snapped = session.snapped;
     reported.transform_picture = session.picture;
     crate::cam_transform::show(app, ui, rect);
-    super::transform_controls::show(app, ui, rect, session_box_shown);
+    super::transform_controls::show(app, ui, rect, host.idx, session_box_shown);
     crate::transform_tool::show_held_notice(app, ui.ctx());
     crate::move_box::show(app, ui, rect);
     crate::move_hover::show(app, ui, rect, pointer);

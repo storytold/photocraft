@@ -111,7 +111,7 @@ pub(super) fn healing_brush(s: &mut Session, p: &Value) -> Result<Value> {
             healed
         };
         if wrap {
-            return periodic::stroke(pre, surf, &stroke, sel, lock, mode, CMD, fmt, |_, r| {
+            return periodic::stroke(pre, surf, &stroke, sel, lock, mode, false, CMD, fmt, |_, r| {
                 let part = healed.crop(r);
                 if part.rect == r { Ok(part) } else { Err(bad(CMD, "the healed patch does not cover the stroke")) }
             });

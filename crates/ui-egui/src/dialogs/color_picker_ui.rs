@@ -349,6 +349,16 @@ pub(crate) fn window_picker_state(app: &PhotocraftApp, window: PickWindow) -> (O
     (shown, waiting)
 }
 
+/// What a picker shows: the dialog, its colour and the inks it was picked as.
+pub(crate) type ShownKey = (DialogId, [u32; 4], Option<[u32; 4]>);
+
+/// What picker `id` shows, for the canvas version of a preview that follows it (`region_versions::canvas`): a drag in
+/// the picker changes its colour with no command and no input to the canvas.
+pub(crate) fn shown_key(app: &PhotocraftApp, id: DialogId) -> Option<ShownKey> {
+    let picked = app.framework.dialogs.get_by_id::<ColorPickerDialog>(id)?.current()?;
+    Some((id, picked.color.to_array().map(f32::to_bits), inks_of(&picked).map(|inks| inks.map(f32::to_bits))))
+}
+
 /// The Color Picker, when it is the top dialog (another dialog opened over it takes the input).
 pub(crate) fn top(app: &PhotocraftApp) -> Option<DialogId> {
     let id = app.framework.dialogs.stack().top()?;

@@ -193,6 +193,12 @@ fn find_preset<'a>(s: &'a Session, name: &str, cmd: &str) -> Result<&'a BrushPre
     photocraft_paint::presets::find(&s.tools.presets, name).ok_or_else(|| bad(cmd, format!("no brush preset named `{name}`")))
 }
 
+/// Does the tool painting `cmd` have Smoothing? The reference application gives these tools none:
+/// they neither lag nor round the corners of a fast stroke (#2138), whatever the brush says.
+pub(crate) fn has_smoothing(cmd: &str) -> bool {
+    !matches!(cmd, "paint.cloneStamp" | "paint.healingBrush" | "paint.spotHealing" | "paint.colorReplacement" | "paint.backgroundEraser")
+}
+
 /// Resolve the brush for a stroke command: session brush ← `preset` ← `brush` ← legacy scalar
 /// params; colours from the session; seed from `seed` or the points.
 pub fn resolve_brush(s: &Session, p: &Value, cmd: &str) -> Result<BrushSettings> {
@@ -220,9 +226,15 @@ pub fn resolve_brush(s: &Session, p: &Value, cmd: &str) -> Result<BrushSettings>
     if let Some(v) = num(p, "spacing") {
         b.spacing = v.clamp(0.01, 10.0);
     }
-    if let Some(v) = num(p, "smoothing") {
+    // `false` turns Smoothing off, rounded corners included (#2138); a number ticks it.
+    if p.get("smoothing") == Some(&Value::Bool(false)) {
+        b.smoothing.enabled = false;
+    } else if let Some(v) = num(p, "smoothing") {
         b.smoothing.enabled = true;
         b.smoothing.amount = v.clamp(0.0, 1.0);
+    }
+    if !has_smoothing(cmd) {
+        b.smoothing.enabled = false;
     }
     b.color = color(p.get("color"), s.tools.foreground);
     let rgb = [b.color[0], b.color[1], b.color[2]];
@@ -1422,6 +1434,33 @@ fn has_selection_and_pixels(s: &Session) -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// Where Define Brush Preset reads the tip from (#18233): the merged colour image, one colour channel of it, or a
+/// grey plane (an alpha or spot channel, or the Quick Mask).
+enum TipSource<'a> {
+    Composite,
+    /// The first targeted colour channel in panel order, of an RGB document.
+    Color(usize),
+    Plane(&'a photocraft_doc::AlphaChannel),
+}
+
+fn tip_source(d: &crate::DocState) -> TipSource<'_> {
+    use crate::channel_cmds::ChannelTarget;
+    // An active Quick Mask is the source whichever channel the panel still targets.
+    if let Some(quick_mask) = d.doc.quick_mask.as_ref() {
+        return TipSource::Plane(quick_mask);
+    }
+    match d.channel_view.target {
+        ChannelTarget::Alpha(i) => d.doc.channels.get(i).map_or(TipSource::Composite, TipSource::Plane),
+        ChannelTarget::Composite => TipSource::Composite,
+        ChannelTarget::Color(_) if d.doc.mode == photocraft_color::ColorMode::Rgb => d
+            .channel_view
+            .color_selection(crate::channel_cmds::color_count(&d.doc))
+            .and_then(|c| c.indices().next())
+            .map_or(TipSource::Composite, TipSource::Color),
+        _ => TipSource::Composite,
+    }
+}
+
 fn define_from_selection(s: &mut Session, p: &Value) -> Result<Value> {
     define_from_selection_with_renderer(s, p, |doc, area, sink| photocraft_compose::try_render_bands(doc, area, 0, sink))
 }
@@ -1459,7 +1498,12 @@ fn define_from_selection_with_renderer(
     let mask_bytes = sel.map_or(0, |sel| (sel.channels() as u64).saturating_mul(4));
     let band_rows = area.height().min(photocraft_compose::band_rows_for(area.width(), 0) as u32);
     let band_bytes = u64::from(area.width()).saturating_mul(u64::from(band_rows)).saturating_mul(16);
-    let dense_bytes = (len as u64).saturating_mul(4u64.saturating_add(mask_bytes)).saturating_add(band_bytes);
+    let source_tip = tip_source(d);
+    let plane_bytes = match source_tip {
+        TipSource::Plane(ch) => (ch.surface.channels() as u64).saturating_mul(4),
+        _ => 0,
+    };
+    let dense_bytes = (len as u64).saturating_mul(4u64.saturating_add(mask_bytes).saturating_add(plane_bytes)).saturating_add(band_bytes);
     if dense_bytes > crate::allocation::MAX_DENSE_BYTES {
         return Err(EngineError::Other(format!(
             "defining a brush from the selection would need {} MB of working memory for a {} x {} px area (limit {} MB); the document was not changed",
@@ -1470,17 +1514,27 @@ fn define_from_selection_with_renderer(
         )));
     }
     let mut v = crate::allocation::filled(len, 0.0, "defining a brush from the selection")?;
+    let plane = match source_tip {
+        // A tile that cannot be read back from the scratch disk is not a lack of memory: say what failed.
+        TipSource::Plane(ch) => match ch.surface.try_read_region(area) {
+            Ok(read) => Some((read, ch.surface.channels())),
+            Err(photocraft_raster::AllocationError::ScratchRead(why)) => {
+                return Err(EngineError::Other(format!(
+                    "the channel's pixels could not be read back from the scratch disk ({why}); the brush preset was not changed"
+                )));
+            }
+            Err(error) => return Err(error.into()),
+        },
+        _ => None,
+    };
     let sc = sel.map_or(1, |sel| sel.channels());
     // A selection mask, when present, is a second buffer of the same size; it must fail gracefully too
     // (review of #5469), so read it through the fallible allocator.
     let sv = sel.map(|sel| crate::allocation::read_region(sel, area, "defining a brush from the selection")).transpose()?;
     // The compositor keeps RGB document encoding; other document models produce
     // the existing RGB numeric view (including the document-profile CMYK conversion).
-    let source = if d.doc.mode == ColorMode::Rgb {
-        crate::color_cmds::document_profile(&d.doc)
-    } else {
-        crate::color_cmds::working_profile(photocraft_color::ColorMode::Rgb)
-    };
+    let source =
+        if d.doc.mode == ColorMode::Rgb { s.color().document_profile(&d.doc) } else { crate::color_cmds::working_profile(photocraft_color::ColorMode::Rgb) };
     // RGB captures use Image > Mode > Grayscale's working space and conversion settings.
     // Other colour models still arrive in the compositor's existing RGB view.
     let (destination, intent, bpc) = if d.doc.mode == ColorMode::Rgb {
@@ -1493,41 +1547,65 @@ fn define_from_selection_with_renderer(
     let mut converted = [0.0f32; 16];
     // Keep the allocation boundary fallible before entering compositor-owned scratch storage.
     crate::allocation::checkpoint("defining a brush from the selection")?;
-    let rendered = render(&d.doc, area, &mut |band| -> Result<()> {
-        for (row, pixels) in band.px.chunks_exact(w).enumerate() {
-            let y = (band.rect.y0 - area.y0) as usize + row;
-            for (x, c) in pixels.iter().enumerate() {
-                let selected = sv.as_ref().map_or(1.0, |sv| sv[(y * w + x) * sc]);
+    let color_channel = match source_tip {
+        TipSource::Color(k) => Some(k),
+        _ => None,
+    };
+    let rendered = if let Some((grey, gc)) = &plane {
+        // The channel as greyscale, dark = density; the image content is ignored.
+        (|| -> Result<()> {
+            for (i, d) in v.iter_mut().enumerate() {
+                let selected = sv.as_ref().map_or(1.0, |sv| sv[i * sc]);
                 // Known-zero contributions leave the freshly zeroed density alone.
                 if selected == 0.0 {
                     continue;
                 }
-                if c[3] == 0.0 {
-                    continue;
+                // A non-finite sample would otherwise become an artificial hole in the tip.
+                if !grey[i * gc].is_finite() {
+                    return Err(bad(cmd, "brush source contains a non-finite channel value"));
                 }
-                // A sampled profile curve can clamp infinity to a finite endpoint;
-                // reject contributing invalid source values before the CMS can hide them.
-                if c.iter().any(|channel| !channel.is_finite()) {
-                    return Err(bad(cmd, "brush source contains a non-finite colour channel"));
-                }
-                // Composite over white before the nonlinear gray conversion. The
-                // selection scales the resulting density once; alpha is already in it.
-                let over_white = [c[0], c[1], c[2]].map(|channel| channel * c[3] + (1.0 - c[3]));
-                let value = if d.doc.mode == ColorMode::Grayscale {
-                    // The native gray channel already defines density, regardless of its ICC curve.
-                    over_white[0]
-                } else {
-                    gray.eval(&over_white, &mut converted).map_err(|e| bad(cmd, format!("cannot convert brush source to gray: {e}")))?;
-                    converted[0]
-                };
-                if !value.is_finite() {
-                    return Err(bad(cmd, "brush source converted to a non-finite gray value"));
-                }
-                v[y * w + x] = ((1.0 - value) * selected).clamp(0.0, 1.0);
+                *d = ((1.0 - grey[i * gc]) * selected).clamp(0.0, 1.0);
             }
-        }
-        Ok(())
-    });
+            Ok(())
+        })()
+        .map_err(photocraft_compose::RenderBandsError::Sink)
+    } else {
+        render(&d.doc, area, &mut |band| -> Result<()> {
+            for (row, pixels) in band.px.chunks_exact(w).enumerate() {
+                let y = (band.rect.y0 - area.y0) as usize + row;
+                for (x, c) in pixels.iter().enumerate() {
+                    let selected = sv.as_ref().map_or(1.0, |sv| sv[(y * w + x) * sc]);
+                    // Known-zero contributions leave the freshly zeroed density alone.
+                    if selected == 0.0 {
+                        continue;
+                    }
+                    if c[3] == 0.0 {
+                        continue;
+                    }
+                    // A sampled profile curve can clamp infinity to a finite endpoint;
+                    // reject contributing invalid source values before the CMS can hide them.
+                    if c.iter().any(|channel| !channel.is_finite()) {
+                        return Err(bad(cmd, "brush source contains a non-finite colour channel"));
+                    }
+                    if let Some(k) = color_channel {
+                        // One colour channel shown as greyscale: no working-grey conversion.
+                        let value = c[k] * c[3] + (1.0 - c[3]);
+                        v[y * w + x] = ((1.0 - value) * selected).clamp(0.0, 1.0);
+                        continue;
+                    }
+                    // Composite over white before the nonlinear gray conversion. The
+                    // selection scales the resulting density once; alpha is already in it.
+                    let over_white = [c[0], c[1], c[2]].map(|channel| channel * c[3] + (1.0 - c[3]));
+                    gray.eval(&over_white, &mut converted).map_err(|e| bad(cmd, format!("cannot convert brush source to gray: {e}")))?;
+                    if !converted[0].is_finite() {
+                        return Err(bad(cmd, "brush source converted to a non-finite gray value"));
+                    }
+                    v[y * w + x] = ((1.0 - converted[0]) * selected).clamp(0.0, 1.0);
+                }
+            }
+            Ok(())
+        })
+    };
     match rendered {
         Ok(()) => {}
         Err(photocraft_compose::RenderBandsError::Sink(error)) => return Err(error),
@@ -1536,7 +1614,17 @@ fn define_from_selection_with_renderer(
         }
     }
     let (brush, tw, th) = sampled_brush(cmd, &v, w, h)?;
-    upsert(s, BrushPreset { name: name.clone(), brush: brush.clone(), builtin: false, group: String::new(), folder: Vec::new(), captures: Default::default() });
+    upsert(
+        s,
+        BrushPreset {
+            name: name.clone(),
+            brush: brush.clone(),
+            builtin: false,
+            group: String::new(),
+            folder: Vec::new(),
+            captures: PresetCaptures { tool_settings: false, ..Default::default() },
+        },
+    );
     *s.tools.brush = brush;
     s.tools.current_preset = Some(name.clone());
     s.tools.brush_changed();
@@ -2070,6 +2158,9 @@ mod define_brush_no_selection_tests;
 mod define_brush_color_density_tests;
 
 #[cfg(test)]
+mod define_brush_untagged_working_rgb_tests;
+
+#[cfg(test)]
 mod define_brush_working_gray_tests;
 
 #[cfg(test)]
@@ -2088,6 +2179,9 @@ mod define_brush_mask_target_tests;
 #[cfg(test)]
 #[path = "brush_indexed_threshold_opacity_tests.rs"]
 mod brush_indexed_threshold_opacity_tests;
+
+#[cfg(test)]
+mod define_brush_channel_target_tests;
 
 #[cfg(test)]
 mod preset_tool_options_tests {
@@ -2124,5 +2218,32 @@ mod preset_tool_options_tests {
         let b = &s.tools.brush;
         assert_eq!((b.mode, b.opacity, b.flow, b.pressure_size, b.pressure_opacity), (photocraft_color::BlendMode::Multiply, 0.5, 0.6, true, false));
         assert_eq!(s.active().unwrap().history.past_len(), history);
+    }
+
+    #[test]
+    fn picking_a_defined_brush_keeps_tool_options() {
+        // photocraft#20095: Define Brush Preset has no capture boxes, so its preset must not
+        // carry the sampled brush's Mode, Opacity, Flow and pressure toggles into later picks.
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
+        s.edit("setup", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(4, 4, 8, 8), &[0.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("select.rect", json!({"x": 2, "y": 2, "width": 10, "height": 10})).unwrap();
+        s.execute("brush.defineFromSelection", json!({"name": "Defined"})).unwrap();
+        let defined = s.tools.brush.clone();
+        s.execute("tools.setBrush", json!({"preset": "Hard Round"})).unwrap();
+        s.execute("tools.setBrush", json!({"mode": "Multiply", "opacity": 0.5, "flow": 0.6, "pressureSize": !defined.pressure_size})).unwrap();
+        s.execute("tools.setBrush", json!({"preset": "Defined"})).unwrap();
+        let b = &s.tools.brush;
+        assert_eq!(
+            (b.mode, b.opacity, b.flow, b.pressure_size),
+            (photocraft_color::BlendMode::Multiply, 0.5, 0.6, !defined.pressure_size),
+            "the defined preset's own options differ: {:?}",
+            (defined.mode, defined.opacity, defined.flow)
+        );
+        assert!(matches!(&*b.tip, photocraft_paint::TipShape::Sampled(_)), "the defined tip still applies");
     }
 }
