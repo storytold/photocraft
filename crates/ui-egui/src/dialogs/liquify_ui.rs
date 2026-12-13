@@ -4,8 +4,10 @@
 //! pixels: a CPU proxy (the layer box-downsampled once to at most 1600 px, `ProxyImage`) that is
 //! re-rendered through the displacement field only where a dab changed it, shown to the workspace
 //! through [`PcLiquifySource`]. Above 100 % the display asks for full-resolution regions, which are
-//! rendered from the layer and the field on demand. OK answers the recorded steps, and
-//! `filter.liquify` replays them on the document, so it gets the same field as the preview.
+//! rendered from the layer and the field on demand. Both stay working-space floats until the last
+//! step, which converts them for the monitor as the canvas does (`encode_preview`). OK answers the
+//! recorded steps, and `filter.liquify` replays them on the document, so it gets the same field as
+//! the preview.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -40,6 +42,20 @@ const DAMAGE_RING: usize = 64;
 
 type Hosted = HostedWorkspace<LiquifyWorkspace>;
 
+type Display = photocraft_engine::display_color::CanvasDisplay;
+
+/// Final texture encoding of premultiplied working-space samples, as the canvas shows them: through
+/// the document's display conversion, or straight to bytes when it has none (#10847).
+fn encode_preview(display: Option<&Display>, samples: &[[f32; 4]], out: &mut [[u8; 4]]) {
+    if let Some(display) = display {
+        display.premultiplied_rgba8(samples, out);
+    } else {
+        for (rgba, pixel) in samples.iter().zip(out) {
+            *pixel = rgba.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+        }
+    }
+}
+
 /// Native component sampling keeps the other components and opacity at the destination. Work
 /// stays bounded by the dirty proxy/viewport rectangle; a dab never scans the full source.
 #[allow(clippy::too_many_arguments)]
@@ -52,6 +68,7 @@ fn render_components(
     bounds: Rect,
     dirty: Rect,
     out: &mut [[u8; 4]],
+    display: Option<&Display>,
 ) -> bool {
     let Ok(Some(colors)) = photocraft_engine::color_channels::explicit(&json!({"target":target}), source.format().mode.color_channels()) else { return false };
     let width = bounds.width() as usize;
@@ -61,42 +78,47 @@ fn render_components(
     let fmt = source.format();
     let mut native = vec![0.0; fmt.channels()];
     let dirty = dirty.intersect(&bounds);
+    // Bounded batches of working floats for the display conversion, as the RGB samplers use.
+    const BATCH: usize = 256;
+    let mut samples = [[0.0; 4]; BATCH];
     for y in dirty.y0..dirty.y1 {
-        for x in dirty.x0..dirty.x1 {
-            let px = f64::from(field.bounds.x0) + (f64::from(x.saturating_sub(source_bounds.x0)) + 0.5) * scale;
-            let py = f64::from(field.bounds.y0) + (f64::from(y.saturating_sub(source_bounds.y0)) + 0.5) * scale;
-            let displacement = field.sample(px, py);
-            let sx = (f64::from(x) + displacement[0] / scale).clamp(f64::from(source_bounds.x0), f64::from(source_bounds.x1 - 1));
-            let sy = (f64::from(y) + displacement[1] / scale).clamp(f64::from(source_bounds.y0), f64::from(source_bounds.y1 - 1));
-            let (x0, y0) = (sx.floor() as i32, sy.floor() as i32);
-            let (fx, fy) = ((sx - f64::from(x0)) as f32, (sy - f64::from(y0)) as f32);
-            let taps = [
-                (x0, y0, (1.0 - fx) * (1.0 - fy)),
-                (x0.saturating_add(1).min(source_bounds.x1 - 1), y0, fx * (1.0 - fy)),
-                (x0, y0.saturating_add(1).min(source_bounds.y1 - 1), (1.0 - fx) * fy),
-                (x0.saturating_add(1).min(source_bounds.x1 - 1), y0.saturating_add(1).min(source_bounds.y1 - 1), fx * fy),
-            ];
-            let alpha_index = fmt.mode.color_channels();
-            let alpha = |tx, ty| if fmt.alpha { source.sample_channel(tx, ty, alpha_index) } else { 1.0 };
-            let warped_alpha: f32 = taps.iter().map(|(tx, ty, w)| alpha(*tx, *ty) * w).sum();
-            for (channel, value) in native.iter_mut().enumerate() {
-                *value = if colors.contains(channel) {
-                    if warped_alpha > 0.0 {
-                        taps.iter().map(|(tx, ty, w)| source.sample_channel(*tx, *ty, channel) * alpha(*tx, *ty) * w).sum::<f32>() / warped_alpha
+        let start = (y - bounds.y0) as usize * width + (dirty.x0 - bounds.x0) as usize;
+        let Some(row) = out.get_mut(start..start + dirty.width() as usize) else { return false };
+        for (batch, dest) in row.chunks_mut(BATCH).enumerate() {
+            for (offset, sample) in samples.iter_mut().take(dest.len()).enumerate() {
+                let x = dirty.x0 + (batch * BATCH + offset) as i32;
+                let px = f64::from(field.bounds.x0) + (f64::from(x.saturating_sub(source_bounds.x0)) + 0.5) * scale;
+                let py = f64::from(field.bounds.y0) + (f64::from(y.saturating_sub(source_bounds.y0)) + 0.5) * scale;
+                let displacement = field.sample(px, py);
+                let sx = (f64::from(x) + displacement[0] / scale).clamp(f64::from(source_bounds.x0), f64::from(source_bounds.x1 - 1));
+                let sy = (f64::from(y) + displacement[1] / scale).clamp(f64::from(source_bounds.y0), f64::from(source_bounds.y1 - 1));
+                let (x0, y0) = (sx.floor() as i32, sy.floor() as i32);
+                let (fx, fy) = ((sx - f64::from(x0)) as f32, (sy - f64::from(y0)) as f32);
+                let taps = [
+                    (x0, y0, (1.0 - fx) * (1.0 - fy)),
+                    (x0.saturating_add(1).min(source_bounds.x1 - 1), y0, fx * (1.0 - fy)),
+                    (x0, y0.saturating_add(1).min(source_bounds.y1 - 1), (1.0 - fx) * fy),
+                    (x0.saturating_add(1).min(source_bounds.x1 - 1), y0.saturating_add(1).min(source_bounds.y1 - 1), fx * fy),
+                ];
+                let alpha_index = fmt.mode.color_channels();
+                let alpha = |tx, ty| if fmt.alpha { source.sample_channel(tx, ty, alpha_index) } else { 1.0 };
+                let warped_alpha: f32 = taps.iter().map(|(tx, ty, w)| alpha(*tx, *ty) * w).sum();
+                for (channel, value) in native.iter_mut().enumerate() {
+                    *value = if colors.contains(channel) {
+                        if warped_alpha > 0.0 {
+                            taps.iter().map(|(tx, ty, w)| source.sample_channel(*tx, *ty, channel) * alpha(*tx, *ty) * w).sum::<f32>() / warped_alpha
+                        } else {
+                            0.0
+                        }
                     } else {
-                        0.0
-                    }
-                } else {
-                    source.sample_channel(x, y, channel)
-                };
+                        source.sample_channel(x, y, channel)
+                    };
+                }
+                let rgba = photocraft_raster::to_rgba(&fmt, &native);
+                let a = rgba[3].clamp(0.0, 1.0);
+                *sample = [rgba[0] * a, rgba[1] * a, rgba[2] * a, a];
             }
-            let rgba = photocraft_raster::to_rgba(&fmt, &native);
-            let a = rgba[3].clamp(0.0, 1.0);
-            let encoded = [rgba[0] * a, rgba[1] * a, rgba[2] * a, a].map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
-            let index = (y - bounds.y0) as usize * width + (x - bounds.x0) as usize;
-            if let Some(pixel) = out.get_mut(index) {
-                *pixel = encoded;
-            }
+            encode_preview(display, &samples[..dest.len()], dest);
         }
     }
     true
@@ -225,9 +247,9 @@ impl PreviewSelection {
     }
 }
 
-/// `new` over `old` (premultiplied RGBA8) by coverage `c`.
-fn mix(new: [u8; 4], old: [f32; 4], c: f32) -> [u8; 4] {
-    std::array::from_fn(|k| (f32::from(new[k]) * c + old[k].clamp(0.0, 1.0) * 255.0 * (1.0 - c) + 0.5).clamp(0.0, 255.0) as u8)
+/// `new` over `old` (both premultiplied RGBA8 as shown) by coverage `c`.
+fn mix(new: [u8; 4], old: [u8; 4], c: f32) -> [u8; 4] {
+    std::array::from_fn(|k| (f32::from(new[k]) * c + f32::from(old[k]) * (1.0 - c) + 0.5).clamp(0.0, 255.0) as u8)
 }
 
 fn union(a: Option<[usize; 4]>, b: [usize; 4]) -> Option<[usize; 4]> {
@@ -266,7 +288,10 @@ struct Engine {
     source: Surface,
     target: Value,
     native_proxy: Option<Surface>,
-    /// The proxy through the field and the selection, premultiplied.
+    /// The document's display conversion, as the canvas uses it; `None` shows the working values
+    /// as they are, as the canvas does then (#10847).
+    display: Option<Arc<Display>>,
+    /// The proxy through the field and the selection, premultiplied and converted for the monitor.
     out: Vec<[u8; 4]>,
     /// Proxy pixels to re-render (x0, y0, x1, y1).
     dirty: Option<[usize; 4]>,
@@ -326,20 +351,26 @@ impl Engine {
         if let Some(source) = &self.native_proxy {
             let bounds = Rect::new(0, 0, self.proxy.w as i32, self.proxy.h as i32);
             let dirty = Rect::new(r[0] as i32, r[1] as i32, r[2] as i32, r[3] as i32);
-            render_components(source, bounds, field, self.proxy.scale, &self.target, bounds, dirty, &mut self.out);
+            render_components(source, bounds, field, self.proxy.scale, &self.target, bounds, dirty, &mut self.out, self.display.as_deref());
         } else {
-            self.proxy.render(field, r, &mut self.out);
+            let display = self.display.as_deref();
+            self.proxy.render_mapped(field, r, &mut self.out, |samples, out| encode_preview(display, samples, out));
         }
         let Some(sel) = &self.selection else { return };
         let w = self.proxy.w;
+        let (x0, x1) = (r[0].min(w), r[2].min(w));
+        if x0 >= x1 {
+            return;
+        }
+        let originals = sel.base.as_ref().map_or(&self.proxy.px, |(_, p)| &p.px);
+        // The originals go through the same display conversion as the warped pixels, a row at a time.
+        let mut old = vec![[0u8; 4]; x1 - x0];
         for y in r[1]..r[3].min(self.proxy.h) {
-            for x in r[0]..r[2].min(w) {
+            let Some(row) = originals.get(y * w + x0..y * w + x1) else { continue };
+            encode_preview(self.display.as_deref(), row, &mut old);
+            for (x, old) in (x0..x1).zip(&old) {
                 let i = y * w + x;
-                let old = match &sel.base {
-                    Some((_, p)) => p.px.get(i),
-                    None => self.proxy.px.get(i),
-                };
-                if let (Some(c), Some(old), Some(new)) = (sel.proxy.get(i), old, self.out.get_mut(i))
+                if let (Some(c), Some(new)) = (sel.proxy.get(i), self.out.get_mut(i))
                     && *c < 1.0
                 {
                     *new = mix(*new, *old, *c);
@@ -355,18 +386,22 @@ impl Engine {
         let (w, dw) = (bounds.width() as usize, dirty.width() as usize);
         // One row of originals at a time: the crop can be millions of pixels.
         let mut old = vec![[0.0f32; 4]; dw];
+        let mut shown = vec![[0u8; 4]; dw];
         for y in dirty.y0..dirty.y1 {
             sel.base.as_ref().map_or(&self.source, |(b, _)| b).read_rgba_into(Rect::new(dirty.x0, y, dirty.x1, y + 1), &mut old);
+            // Straight to premultiplied, as the preview's pixels are, then through the display.
+            for o in &mut old {
+                *o = [o[0] * o[3], o[1] * o[3], o[2] * o[3], o[3]];
+            }
+            encode_preview(self.display.as_deref(), &old, &mut shown);
             for x in dirty.x0..dirty.x1 {
                 let c = sel.mask.value(x, y).clamp(0.0, 1.0);
                 if c >= 1.0 {
                     continue;
                 }
                 let at = ((y - bounds.y0) as usize) * w + (x - bounds.x0) as usize;
-                if let (Some(new), Some(o)) = (buf.get_mut(at), old.get((x - dirty.x0) as usize)) {
-                    // Straight to premultiplied, as the preview's pixels are.
-                    let o = [o[0] * o[3], o[1] * o[3], o[2] * o[3], o[3]];
-                    *new = mix(*new, o, c);
+                if let (Some(new), Some(o)) = (buf.get_mut(at), shown.get((x - dirty.x0) as usize)) {
+                    *new = mix(*new, *o, c);
                 }
             }
         }
@@ -377,6 +412,13 @@ impl Engine {
         self.dirty = Some([0, 0, self.proxy.w, self.proxy.h]);
         self.render_dirty();
         self.invalidate();
+    }
+
+    /// Shows the picture through `display` (the canvas's conversion changed: another monitor or
+    /// document profile): the whole preview is redrawn.
+    fn set_display(&mut self, display: Option<Arc<Display>>) {
+        self.display = display;
+        self.upload();
     }
 
     /// Turns Preview on or off: the whole preview is redrawn with, or without, the warp.
@@ -478,10 +520,13 @@ impl Engine {
             let mut buf = vec![[0u8; 4]; render.width() as usize * render.height() as usize];
             let field = self.shown_field();
             let rendered = if self.native_proxy.is_some() {
-                render_components(&self.source, self.canvas, field, 1.0, &self.target, render, render, &mut buf)
+                render_components(&self.source, self.canvas, field, 1.0, &self.target, render, render, &mut buf, self.display.as_deref())
             } else {
                 let mut scratch = Vec::new();
-                ProxyImage::render_full_resolution(&self.source, field, render, render, &mut buf, &mut scratch)
+                let display = self.display.as_deref();
+                ProxyImage::render_full_resolution_mapped(&self.source, field, render, render, &mut buf, &mut scratch, |samples, out| {
+                    encode_preview(display, samples, out);
+                })
             };
             if rendered {
                 self.select_view(&mut buf, render, render);
@@ -539,6 +584,8 @@ impl Engine {
 /// The backdrop the workspace shows, rendered by the app.
 struct Backdrop {
     image: Option<BackdropPixels>,
+    /// The Use the image shows, so a display change can load it again.
+    of: Option<Option<u64>>,
     canvas: Rect,
     revision: u64,
 }
@@ -604,23 +651,34 @@ impl Grid {
 }
 
 impl BackdropPixels {
-    /// `px` (straight RGBA, `w` × `h`) premultiplied, with its halved levels down to one pixel.
-    fn new(px: &[[f32; 4]], w: usize, h: usize) -> Option<BackdropPixels> {
+    /// `px` (straight RGBA working values, `w` × `h`) premultiplied and converted for the monitor
+    /// through `display` as the canvas shows them (#10847), with its halved levels down to one pixel.
+    fn new(px: &[[f32; 4]], w: usize, h: usize, display: Option<&Display>) -> Option<BackdropPixels> {
         if w == 0 || h == 0 || w.checked_mul(h) != Some(px.len()) {
             return None;
         }
-        let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-        let premultiply = |p: &[f32; 4]| {
-            let a = p[3].clamp(0.0, 1.0);
-            Color32::from_rgba_premultiplied(byte(p[0] * a), byte(p[1] * a), byte(p[2] * a), byte(a))
+        let row = |(src, dst): (&[[f32; 4]], &mut [Color32])| {
+            let premultiplied: Vec<[f32; 4]> = src
+                .iter()
+                .map(|p| {
+                    let a = p[3].clamp(0.0, 1.0);
+                    [p[0] * a, p[1] * a, p[2] * a, a]
+                })
+                .collect();
+            let mut bytes = vec![[0u8; 4]; src.len()];
+            encode_preview(display, &premultiplied, &mut bytes);
+            for (d, b) in dst.iter_mut().zip(bytes) {
+                *d = Color32::from_rgba_premultiplied(b[0], b[1], b[2], b[3]);
+            }
         };
+        let mut full = vec![Color32::TRANSPARENT; px.len()];
         #[cfg(not(target_arch = "wasm32"))]
-        let full = {
+        {
             use rayon::prelude::*;
-            px.par_iter().map(premultiply).collect()
-        };
+            px.par_chunks(w).zip(full.par_chunks_mut(w)).for_each(row);
+        }
         #[cfg(target_arch = "wasm32")]
-        let full = px.iter().map(premultiply).collect();
+        px.chunks(w).zip(full.chunks_mut(w)).for_each(row);
         let mut levels = vec![Grid { w, h, px: full }];
         while let Some(last) = levels.last().filter(|g| g.w > 1 || g.h > 1) {
             let next = last.halved();
@@ -809,6 +867,9 @@ pub struct LiquifyApp {
     layers: Vec<(u64, String)>,
     /// The background job applying the strokes of a held OK: OK is answered when it ends.
     applying: Option<JobId>,
+    /// Holds off conversions of the document's samples while the workspace shows them (#10847):
+    /// the engine refuses them until this is dropped with the workspace.
+    _profile_conversion: Arc<()>,
 }
 
 impl LiquifyApp {
@@ -827,6 +888,7 @@ impl LiquifyApp {
 
 /// Opens the workspace on the active layer.
 pub fn open(app: &mut PhotocraftApp, _ctx: &egui::Context) -> Result<DialogId, String> {
+    crate::distort_ui::dialog_can_open(app, photocraft_engine::distort_cmds::LIQUIFY)?;
     let (layer, mut surf, _) = crate::distort_ui::active_filter_target(app)?;
     let doc = &app.session.active().ok_or("no document")?.doc;
     let canvas = doc.bounds();
@@ -904,6 +966,7 @@ fn open_on(
         set_saved_value(&ctx, &REMEMBERED, Some(stored));
     }
     let document = st.doc.id;
+    let (display, _) = crate::canvas::canvas_display(app, &st.doc, None);
     let steps: Vec<LiquifyStep> = strokes.iter().filter_map(step_of).collect();
     let size = [canvas.width(), canvas.height()];
     let field = LiquifyField::from_strokes(canvas, cell, &strokes);
@@ -915,6 +978,7 @@ fn open_on(
         source: surf,
         target,
         native_proxy,
+        display,
         out,
         dirty: None,
         identity: None,
@@ -937,9 +1001,10 @@ fn open_on(
         id: DialogId::NULL,
         smart_filter,
         engine: Arc::new(Mutex::new(engine)),
-        backdrop: Arc::new(Mutex::new(Backdrop { image: None, canvas, revision: 0 })),
+        backdrop: Arc::new(Mutex::new(Backdrop { image: None, of: None, canvas, revision: 0 })),
         layers,
         applying: None,
+        _profile_conversion: app.session.hold_profile_conversion(document),
     };
     let source: Arc<dyn LiquifySource> = Arc::new(state.source());
     // OK is held: a failed apply keeps the workspace open with the reason (`take`).
@@ -961,7 +1026,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     };
     let events = hosted.take_events();
     let done = hosted.take_ok();
-    let mut wanted = None;
+    let mut wanted = refresh_display(app);
     if !events.is_empty()
         && let Some(l) = app.liquify.as_ref()
     {
@@ -986,6 +1051,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
                 {
                     let mut b = lock(&l.backdrop);
                     b.image = image;
+                    b.of = Some(of);
                     b.revision += 1;
                 }
                 let source: Arc<dyn LiquifySource> = Arc::new(l.source());
@@ -1007,6 +1073,21 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         }
         ctx.request_repaint();
     }
+}
+
+/// Follows the canvas's display conversion (another monitor, or the document's profile assigned
+/// anew): when it changed, the picture is redrawn through the new one, and the Use of a loaded
+/// backdrop comes back to be loaded again (#10847).
+fn refresh_display(app: &PhotocraftApp) -> Option<Option<u64>> {
+    let l = app.liquify.as_ref()?;
+    let st = app.session.active().filter(|st| st.doc.id == l.document)?;
+    let (display, _) = crate::canvas::canvas_display(app, &st.doc, None);
+    let mut engine = lock(&l.engine);
+    if engine.display.as_ref().map(|d| d.key) == display.as_ref().map(|d| d.key) {
+        return None;
+    }
+    engine.set_display(display);
+    lock(&l.backdrop).of
 }
 
 /// A background apply of a held OK ended: applied closes the workspace, failed or cancelled keeps it open with its
@@ -1090,7 +1171,8 @@ pub(crate) fn describe(app: &PhotocraftApp) -> Option<Value> {
 fn load_backdrop(app: &PhotocraftApp, of: Option<u64>, canvas: Rect) -> Option<BackdropPixels> {
     let st = app.session.active()?;
     let buf = photocraft_compose::render(&backdrop_doc(&st.doc, of), canvas);
-    BackdropPixels::new(&buf.px, canvas.width() as usize, canvas.height() as usize)
+    let (display, _) = crate::canvas::canvas_display(app, &st.doc, None);
+    BackdropPixels::new(&buf.px, canvas.width() as usize, canvas.height() as usize, display.as_deref())
 }
 
 /// The document [`load_backdrop`] renders for Use `of`.

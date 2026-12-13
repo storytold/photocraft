@@ -509,14 +509,18 @@ fn a_none_droplet_gets_no_shim_even_when_one_is_asked_for() {
     assert_eq!(r["shim"], Value::Null, "no launcher for a run that can only be refused: {r}");
     assert!(!std::path::Path::new(&format!("{dir}/NoShim.command")).exists());
 
-    let r = crate::session()
-        .execute(
-            "file.automate.createDroplet",
-            json!({"path": format!("{dir}/WithShim"), "steps": [["image.adjustments.invert", {}]], "destination": "folder", "output": format!("{dir}/out"), "shim": true}),
-        )
-        .unwrap();
-    assert!(r["shim"].is_string(), "a folder droplet still gets the shim: {r}");
-    assert!(std::path::Path::new(r["shim"].as_str().unwrap()).exists(), "the shim file is written");
+    // The Windows shortcut starts an installed photocraft-cli.exe and is refused without one (droplet_windows_shim_tests).
+    #[cfg(not(windows))]
+    {
+        let r = crate::session()
+            .execute(
+                "file.automate.createDroplet",
+                json!({"path": format!("{dir}/WithShim"), "steps": [["image.adjustments.invert", {}]], "destination": "folder", "output": format!("{dir}/out"), "shim": true}),
+            )
+            .unwrap();
+        assert!(r["shim"].is_string(), "a folder droplet still gets the shim: {r}");
+        assert!(std::path::Path::new(r["shim"].as_str().unwrap()).exists(), "the shim file is written");
+    }
 }
 
 /// A chosen file keeps its spelling: `Photo.PCDROPLET` is the droplet, not `Photo.PCDROPLET.pcdroplet`.
