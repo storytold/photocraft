@@ -252,11 +252,15 @@ fn the_canvas_resolves_the_selection_against_the_properties_preview() {
         "transparency": [[0.0, 100.0], [1.0, 100.0]],
         "midpoints": [0.5, 0.5],
     });
-    app.gradient.panel = Some((layer, preview));
-    // The third stop exists in the Properties preview, so the per-document/layer selection is valid there.
-    let preview_stops = craft::color_ui::ui::gradient::GradientStops::new(
-        (0..3).map(|i| craft::color_ui::ui::gradient::ColorStop::new(i as f32 / 2.0, craft::theme::Srgba::new(0.0, 0.0, 0.0, 1.0))).collect(),
-    );
+    app.gradient.panel = Some((layer, preview.clone()));
+    // Resolve the same panel parameters through the production command path. Building a color-only
+    // GradientStops fixture here omits the preview's opacity row, so held_selection correctly
+    // treats it as a different structure and clears the selection before the canvas can read it.
+    let layer_value = app.session.active().unwrap().doc.layer(layer).unwrap();
+    let preview_fill = super::super::edited_fill(&app, layer_value, app.session.active().unwrap().doc.bounds(), cmds::SET, &preview)
+        .expect("the Properties preview is a valid gradient fill");
+    let preview_stops = super::super::stops::of_fill(&preview_fill);
+    assert_eq!(preview_stops.color.len(), 3, "the Properties preview adds its third color stop");
     set_shared_selection(app.ctx(), document, layer, Some(StopRef::Color(2)), &preview_stops, revision(&app));
     frame(&mut app);
     assert_eq!(selected(&app, layer), Some(StopRef::Color(2)), "the third stop of the preview stays selected on the canvas");
