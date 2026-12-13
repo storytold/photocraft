@@ -263,6 +263,32 @@ fn off_canvas_shapes_survive_conversion_and_move_back() {
 }
 
 #[test]
+fn hidden_fill_or_group_does_not_expand_the_smart_object_render() {
+    for hide_group in [false, true] {
+        let mut s = session(8);
+        paint(&mut s);
+        let painted = s.active().unwrap().active_layer.unwrap();
+        let expected = flat(&s);
+        // Including this mask in the render would exceed the dense allocation limit.
+        let path = json!({"subpaths": [{"closed": true, "knots": [[24000, 24000], [24010, 24000], [24010, 24010], [24000, 24010]]}]});
+        s.execute("layer.newFillLayer.solidColor", json!({"color": "#e53532", "path": path})).unwrap();
+        if hide_group {
+            s.execute("layer.groupLayers", json!({})).unwrap();
+        }
+        let hidden = s.active().unwrap().active_layer.unwrap();
+        s.execute("layer.setProps", json!({"layer": hidden.0, "visible": false})).unwrap();
+        crate::layer_multi_cmds::set_selection(&mut s, vec![painted, hidden], Some(hidden), None).unwrap();
+        convert(&mut s);
+        assert_eq!(max_diff(&flat(&s), &expected), 0.0);
+        let embedded = active_smart(&s);
+        let SmartSource::Embedded { file_name, bytes } = &embedded.source else { panic!("expected an embedded source") };
+        let inner = decode_source(file_name, bytes).unwrap();
+        assert!(!inner.layer(hidden).unwrap().visible);
+        assert!(inner.walk().into_iter().any(|(_, _, layer)| matches!(layer.content, LayerContent::Fill(_)) && layer.vector_mask.is_some()));
+    }
+}
+
+#[test]
 fn off_canvas_solid_fill_vector_mask_survives_conversion() {
     let mut s = session(8);
     let path = json!({"subpaths": [{"closed": true, "knots": [[10, 8], [50, 8], [50, 32], [10, 32]]}]});

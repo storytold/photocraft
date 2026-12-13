@@ -211,9 +211,14 @@ pub(super) fn shift_layer(l: &mut Layer, dx: i32, dy: i32) {
     }
 }
 
-fn subtree_bounds(l: &Layer, canvas: Rect) -> Rect {
+fn subtree_bounds(l: &Layer, canvas: Rect, has_fx: &mut bool) -> Rect {
+    // Keep hidden content in the embedded document without allocating a render for it.
+    if !l.visible {
+        return Rect::EMPTY;
+    }
+    *has_fx |= l.effects.enabled && !l.effects.items.is_empty();
     match &l.content {
-        LayerContent::Group(g) => g.children.iter().map(|c| subtree_bounds(c, canvas)).fold(Rect::EMPTY, |a, b| a.union(&b)),
+        LayerContent::Group(g) => g.children.iter().map(|c| subtree_bounds(c, canvas, has_fx)).fold(Rect::EMPTY, |a, b| a.union(&b)),
         LayerContent::Fill(_) => photocraft_compose::bounded_fill_mask_area(l).map_or(canvas, |bounds| canvas.union(&bounds)),
         LayerContent::Adjustment(_) => canvas,
         _ => l.surface().map_or(Rect::EMPTY, Surface::content_bounds),
@@ -354,8 +359,9 @@ pub fn layers_to_smart(doc: &Document, name: &str, mut layers: Vec<Layer>) -> Re
     let fmt = doc.pixel_format();
     let cmyk = photocraft_compose::cmyk_space(doc);
     photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || layers.iter_mut().try_for_each(|l| extend_conversion_shapes(l, canvas, fmt)))?;
-    let has_fx = layers.iter().any(|l| any_layer(l, &|x| x.effects.enabled && !x.effects.items.is_empty()));
-    let region = layers.iter().map(|l| subtree_bounds(l, canvas)).fold(canvas, |a, b| a.union(&b)).inflate(if has_fx { 256 } else { 0 });
+    let mut has_fx = false;
+    let bounds = layers.iter().map(|l| subtree_bounds(l, canvas, &mut has_fx)).fold(canvas, |a, b| a.union(&b));
+    let region = bounds.inflate(if has_fx { 256 } else { 0 });
     crate::allocation::check_dense(region, 16, "converting to a Smart Object")?;
     sub.layers = layers.into();
 
