@@ -253,31 +253,59 @@ fn releasing_shift_without_pointer_travel_refreshes_the_existing_snap_pull() {
 }
 
 /// A real OS-style pointer batch, not WindowHost's deliberately one-pass-per-injected-step helper.
+/// H0 holds input after the press; the press machine can then owe Release after DragStart. A stable view
+/// (`testing::shown`) alone does not mean that input has reached the tool. Follow the framework's
+/// `Fixture::frame_through` contract with bounded empty frames, recording the real tool's phases.
 fn pointer_batch(app: &mut PhotocraftApp, from: [f64; 2], to: [f64; 2], pressed: Modifiers, released: Modifiers) {
     use crate::canvas::testing;
+    use craft::behavior::GesturePhase;
+    use craft::ui::testing::Frames;
+
+    fn frame(app: &mut PhotocraftApp, frames: &mut Frames, events: Vec<egui::Event>, phases: &mut Vec<GesturePhase>) {
+        let ctx = app.ctx().clone();
+        app.canvas_tools.last_response = None;
+        app.framework_before_input(&ctx);
+        frames.frame_without_input(events, |ui| {
+            crate::shortcut_dispatch::record_view_commands(app);
+            crate::shortcuts::handle(app, &ui.ctx().clone());
+            egui::CentralPanel::default().show(ui, |ui| testing::document_area(app, ui));
+            if let Some(phase) = app.canvas_tools.last_response.as_ref().and_then(|response| response.gesture) {
+                phases.push(phase);
+            }
+            crate::dialogs::run(app, ui);
+            crate::shortcuts::escape_keys(app, &ui.ctx().clone());
+        });
+    }
+
     testing::modifiers(app, Modifiers::NONE);
     testing::shown(app);
     let (from, to) = (testing::to_screen(app, from), testing::to_screen(app, to));
-    let ctx = app.ctx().clone();
     let mut frames = app.canvas_tools.frames.take().expect("the existing native canvas fixture");
-    app.canvas_tools.last_response = None;
-    app.framework_before_input(&ctx);
-    frames.frame_without_input(
+    let mut phases = Vec::new();
+    frame(
+        app,
+        &mut frames,
         vec![
             egui::Event::PointerMoved(from),
             egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: pressed },
             egui::Event::PointerMoved(to),
             egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: released },
         ],
-        |ui| {
-            crate::shortcut_dispatch::record_view_commands(app);
-            crate::shortcuts::handle(app, &ui.ctx().clone());
-            egui::CentralPanel::default().show(ui, |ui| testing::document_area(app, ui));
-            crate::dialogs::run(app, ui);
-            crate::shortcuts::escape_keys(app, &ui.ctx().clone());
-        },
+        &mut phases,
     );
+    // The original OS envelope stays a single frame. Only the runtime's deferred delivery is pumped.
+    for _ in 0..8 {
+        if phases.contains(&GesturePhase::Commit) {
+            break;
+        }
+        frame(app, &mut frames, Vec::new(), &mut phases);
+    }
     app.canvas_tools.frames = Some(frames);
+    let begin = phases.iter().position(|phase| *phase == GesturePhase::Begin);
+    let update = phases.iter().position(|phase| *phase == GesturePhase::Update);
+    assert!(matches!((begin, update), (Some(begin), Some(update)) if begin < update), "the actual canvas tool began then dragged: {phases:?}");
+    assert_eq!(phases.last(), Some(&GesturePhase::Commit), "the deferred release reached the actual canvas tool: {phases:?}");
+    assert!(!crate::canvas::tools::in_gesture(app), "no raw gesture remains pending");
     testing::shown(app);
 }
 
