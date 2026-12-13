@@ -82,6 +82,39 @@ fn file_info_templates_do_not_confuse_the_same_prefix_bound_to_different_namespa
 }
 
 #[test]
+fn file_info_templates_preserve_extension_qname_value_bindings_and_nested_shadowing() {
+    let mut session = session();
+    let source = packet(
+        r#"<dc:creator><rdf:Seq><rdf:li>First</rdf:li><rdf:li>Second</rdf:li></rdf:Seq></dc:creator><fixture:opaque xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:types="https://example.invalid/outer-type/" xsi:type="types:Custom"><fixture:child xmlns="" xmlns:types="https://example.invalid/inner-type/" xsi:type="types:Nested">Opaque payload</fixture:child></fixture:opaque>"#,
+    );
+    session
+        .edit("QName fixture", |doc, _| {
+            doc.metadata.xmp = Some(source.into());
+            Ok(())
+        })
+        .unwrap();
+    let exported = session.execute("file.fileInfo", json!({"template":{"action":"export","fields":{"title":"Draft"}}})).unwrap();
+    let imported = session.execute("file.fileInfo", json!({"template":{"action":"apply","packet":exported["packet"],"mode":"replaceAll"}})).unwrap();
+    for packet in [exported["packet"].as_str().unwrap(), imported["packet"].as_str().unwrap()] {
+        let fields = read_file_info(Some(packet));
+        assert_eq!(fields["title"], "Draft");
+        assert_eq!(fields["author"], "First; Second", "editable fields keep their established canonical reading");
+        let tree = craft_xml::parse(packet.as_bytes()).unwrap();
+        let opaque = tree.find(craft_xml::Local("opaque")).unwrap();
+        assert_eq!(opaque.attr("xsi:type"), Some("types:Custom"));
+        assert_eq!(opaque.ns_decls().find(|(prefix, _)| *prefix == "types"), Some(("types", "https://example.invalid/outer-type/")));
+        let child = opaque.child(craft_xml::Local("child")).unwrap();
+        assert_eq!(child.attr("xsi:type"), Some("types:Nested"));
+        assert_eq!(child.ns_decls().find(|(prefix, _)| *prefix == "types"), Some(("types", "https://example.invalid/inner-type/")));
+        assert_eq!(child.text(), "Opaque payload");
+        assert_eq!(child.ns_decls().find(|(prefix, _)| prefix.is_empty()), Some(("", "")), "a default namespace reset remains local");
+        for element in std::iter::once(&tree).chain(tree.descendants()) {
+            assert!(!element.ns_decls().any(|(prefix, uri)| !prefix.is_empty() && uri.is_empty()), "a namespace reset never becomes an empty prefixed binding");
+        }
+    }
+}
+
+#[test]
 fn file_info_templates_only_apply_on_the_final_ok_as_one_undoable_file_info_step() {
     let mut session = session();
     let opening = session.active().unwrap().doc.metadata.xmp.clone();

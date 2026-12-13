@@ -114,6 +114,15 @@ fn push_property(output: &mut Vec<Property>, bytes: &mut usize, property: Proper
     Ok(())
 }
 
+fn editable_property(key: &PropertyKey) -> bool {
+    matches!(
+        (key.1.as_str(), key.2.as_str()),
+        ("http://purl.org/dc/elements/1.1/", "title" | "creator" | "description" | "subject" | "rights")
+            | ("http://ns.adobe.com/photoshop/1.0/", "AuthorsPosition")
+            | ("http://ns.adobe.com/xap/1.0/rights/", "Marked" | "WebStatement")
+    )
+}
+
 fn parse(packet: &str) -> Result<Vec<Property>> {
     if packet.trim().is_empty() || packet.len() > MAX_TEMPLATE_BYTES {
         return Err(error("the XMP packet is empty or exceeds 4 MiB"));
@@ -124,11 +133,13 @@ fn parse(packet: &str) -> Result<Vec<Property>> {
     let raw = options.parse(packet.as_bytes()).map_err(|why| error(why.to_string()))?;
     let mut uris = std::collections::BTreeSet::new();
     for element in std::iter::once(&raw).chain(raw.descendants()) {
-        uris.extend(element.ns_decls().map(|(_, uri)| uri.to_owned()));
+        uris.extend(element.ns_decls().filter(|(_, uri)| !uri.is_empty()).map(|(_, uri)| uri.to_owned()));
     }
     if uris.len() > 64 || uris.iter().map(String::len).sum::<usize>() > 8192 {
         return Err(error("the packet declares too many namespaces"));
     }
+    let mut original = Vec::new();
+    properties(&raw, &Namespaces::new(), false, &mut original, &mut 0, 0)?;
     let bindings: Vec<_> = uris
         .into_iter()
         .enumerate()
@@ -166,6 +177,20 @@ fn parse(packet: &str) -> Result<Vec<Property>> {
     }
     let mut result = Vec::new();
     properties(&root, &Namespaces::new(), false, &mut result, &mut 0, 0)?;
+    if result.len() != original.len() {
+        return Err(error("the packet's property context could not be retained"));
+    }
+    for (property, original) in result.iter_mut().zip(original) {
+        if property.key != original.key {
+            return Err(error("the packet's property context could not be retained"));
+        }
+        if !editable_property(&property.key) {
+            // Extension values can contain QNames whose schemas we do not know. Keep their
+            // original El and namespace scope, including nested shadowing, instead of guessing
+            // which strings need rewriting when the editable fields use canonical prefixes.
+            property.element = original.element;
+        }
+    }
     Ok(result)
 }
 
