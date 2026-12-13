@@ -174,6 +174,19 @@ fn soft_shape_frame_skips_a_subtracted_margin() {
     }
 }
 
+#[test]
+fn crossing_frame_combines_cached_interior_with_painted_overhang() {
+    let canvas = Rect::new(0, 0, 16000, 16000);
+    let mut cut = Subpath::polygon(&[(-50.0, 50.0), (15950.0, 50.0), (15950.0, 15700.0), (-50.0, 15700.0)]);
+    cut.op = photocraft_doc::vector::PathOp::Subtract;
+    let path = Path::new(vec![Subpath::polygon(&[(-10.0, 100.0), (15900.0, 100.0), (15900.0, 15900.0), (-10.0, 15900.0)]), cut]);
+    let format = doc(SampleType::U8).pixel_format();
+    let mut sh = ShapeLayer { path, fill: Some(Fill::Solid(Color::BLACK)), ..ShapeLayer::default() };
+    let painted = Rect::new(0, 15700, 15900, 15900);
+    sh.cache = Some(photocraft_vector::render_shape(&sh, format, painted));
+    assert_eq!(shape_transform_frame(&sh, format, canvas), Rect::new(-10, 15700, 15900, 15900));
+}
+
 /// A soft shape inside a large canvas keeps its exact frame, however many pixels the scan of its
 /// empty margin covers: the scan budget applies only beyond the canvas.
 #[test]

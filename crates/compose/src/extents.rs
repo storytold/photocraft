@@ -243,32 +243,48 @@ pub fn shape_transform_frame(sh: &photocraft_doc::ShapeLayer, format: photocraft
         hard.density = 1.0;
         hard.feather = 0.0;
         hard.path.inverted = false;
-        return full_shape_frame(&hard, format, canvas).unwrap_or(Rect::EMPTY);
+        return full_shape_frame(&hard, format, canvas, false).unwrap_or(Rect::EMPTY);
     }
     if shape_render_reach(sh).is_none_or(|reach| canvas.contains_rect(&reach)) {
         return cached();
     }
-    cached().union(&full_shape_frame(sh, format, canvas).unwrap_or(Rect::EMPTY))
+    cached().union(&full_shape_frame(sh, format, canvas, sh.cache.is_some()).unwrap_or(Rect::EMPTY))
 }
 
-fn full_shape_frame(sh: &photocraft_doc::ShapeLayer, format: photocraft_color::PixelFormat, canvas: Rect) -> Option<Rect> {
+fn full_shape_frame(sh: &photocraft_doc::ShapeLayer, format: photocraft_color::PixelFormat, canvas: Rect, cached: bool) -> Option<Rect> {
     let shape = photocraft_vector::CompiledShape::new(sh, photocraft_vector::DEFAULT_TOLERANCE, canvas);
     let bounds = shape.bounds()?;
-    // Interactive framing scans edge strips. The part inside the canvas is always scanned exactly;
-    // on very large or mostly empty paths, use the compiled outline bounds once the scan beyond
-    // the canvas would need more than this much work.
-    let mut remaining = 1 << 20;
+    // Keep wholly in-canvas shapes exact. For a crossing outline, every pixel in a
+    // rendered strip costs work, including the portion on the canvas.
+    let mut remaining = if canvas.contains_rect(&bounds) { u64::MAX } else { 1 << 20 };
     let mut over_budget = false;
-    let frame = trim_to_painted(bounds, |strip| {
-        let area = |r: Rect| if r.is_empty() { 0 } else { u64::from(r.width()) * u64::from(r.height()) };
-        let pixels = area(strip).saturating_sub(area(strip.intersect(&canvas)));
-        if pixels > remaining {
-            over_budget = true;
-            return strip;
-        }
-        remaining -= pixels;
-        shape.render(format, strip).content_bounds()
-    });
+    let mut scan = |region: Rect| {
+        trim_to_painted(region, |strip| {
+            let pixels = u64::from(strip.width()) * u64::from(strip.height());
+            if pixels > remaining {
+                over_budget = true;
+                return strip;
+            }
+            remaining -= pixels;
+            shape.render(format, strip).content_bounds()
+        })
+    };
+    let inside = bounds.intersect(&canvas);
+    // The caller already includes cached hard paint. Scan only the four outside
+    // strips so a narrow overhang cannot trigger another full-canvas rasterization.
+    let frame = if cached && !inside.is_empty() {
+        [
+            Rect::new(bounds.x0, bounds.y0, bounds.x1, inside.y0),
+            Rect::new(bounds.x0, inside.y1, bounds.x1, bounds.y1),
+            Rect::new(bounds.x0, inside.y0, inside.x0, inside.y1),
+            Rect::new(inside.x1, inside.y0, bounds.x1, inside.y1),
+        ]
+        .into_iter()
+        .filter_map(&mut scan)
+        .reduce(|a, b| a.union(&b))
+    } else {
+        scan(bounds)
+    };
     if over_budget { Some(bounds) } else { frame }
 }
 
