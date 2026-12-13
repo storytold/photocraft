@@ -204,7 +204,7 @@ pub(super) fn path_delete(s: &mut Session, p: &Value) -> Result<Value> {
     let name = p.get("name").and_then(Value::as_str).map(str::to_string);
     // `"name": "layer"` with a `layer`: that layer's vector mask (#13291). A shape layer's own
     // path is never deleted here. Without a `layer`, "layer" is a saved path's name as ever.
-    if name.as_deref() == Some("layer")
+    if names_layer(p)
         && let Some(layer) = p.get("layer")
     {
         if !layer.is_u64() {
