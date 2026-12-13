@@ -110,8 +110,10 @@ pub(crate) fn document_area_laid_out(app: &mut PhotocraftApp, area: egui::Rect) 
 /// Match commands over the document views.
 pub(super) fn arrange(app: &mut PhotocraftApp, k: &str, p: &Value) -> Result<Value, String> {
     let command = command(k).ok_or_else(|| format!("unknown arrangement {k}"))?;
-    let given = |key: &str| p.get(key).is_some_and(|v| !v.is_null());
-    if matches!(command, ArrangeCommands::FloatInWindow) && (given("document") || given("position")) {
+    // Float in Window keeps the window a document already has, with the place and size the user left it at. The
+    // framework's arrangement would replace that rect with the next cascade slot, so every form of the command goes
+    // through `float_in_window`, the menu's parameterless one included (#23876).
+    if matches!(command, ArrangeCommands::FloatInWindow) {
         return float_in_window(app, p);
     }
     let space = space(app);
@@ -138,7 +140,8 @@ fn keep_own_view(app: &mut PhotocraftApp) {
 }
 
 /// Float in Window for a given document (default the active one) and screen position (`[x, y]` in points, default the
-/// next cascade slot): dragging a tab off the tab strip uses both. A document alone in a floating window keeps it.
+/// next cascade slot): dragging a tab off the tab strip uses both. A document alone in a floating window keeps it, at
+/// the size the user left it.
 fn float_in_window(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> {
     let doc = match p.get("document") {
         None | Some(Value::Null) => app.session.active().ok_or("no document")?.doc.id,
@@ -153,16 +156,19 @@ fn float_in_window(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> 
         Some(v) => Some(screen_position(v, app).ok_or("position must be [x, y] in points")?),
     };
     let space = space(app);
-    // A document alone in a floating window keeps the window where it is.
-    let kept = app.ui.document_windows.floating.iter().find(|(group, _)| group.documents == [doc]).map(|(_, rect)| rect.min);
-    let min = match (position, kept) {
-        (Some([x, y]), _) => egui::pos2(x, y),
-        (None, Some(min)) => min,
-        (None, None) => craft::behavior::placement::cascade_rects(space.area, space.size, app.ui.document_windows.floating.len() + 1, space.step)
-            .pop()
-            .map_or(space.area.min, |r| r.min),
+    // A document alone in a floating window keeps the window: the same place and the same size.
+    let kept = app.ui.document_windows.floating.iter().find(|(group, _)| group.documents == [doc]).map(|(_, rect)| *rect);
+    let rect = match (position, kept) {
+        (Some([x, y]), _) => egui::Rect::from_min_size(egui::pos2(x, y), space.size),
+        (None, Some(kept)) => kept,
+        (None, None) => {
+            let min = craft::behavior::placement::cascade_rects(space.area, space.size, app.ui.document_windows.floating.len() + 1, space.step)
+                .pop()
+                .map_or(space.area.min, |r| r.min);
+            egui::Rect::from_min_size(min, space.size)
+        }
     };
-    let window = app.ui.document_windows.float(&doc, egui::Rect::from_min_size(min, space.size)).ok_or("the document is in no window")?;
+    let window = app.ui.document_windows.float(&doc, rect).ok_or("the document is in no window")?;
     if position.is_some() {
         app.pending_float_placement.retain(|id| *id != window);
     } else if kept.is_none() && app.document_arrange_area.is_none() {
@@ -321,3 +327,7 @@ pub(crate) fn document_is_floating(app: &PhotocraftApp, doc: DocId) -> bool {
 #[cfg(test)]
 #[path = "../arrange_match_location_fraction_tests.rs"]
 mod arrange_match_location_fraction_tests;
+
+#[cfg(test)]
+#[path = "../arrange_float_keeps_rect_tests.rs"]
+mod arrange_float_keeps_rect_tests;
