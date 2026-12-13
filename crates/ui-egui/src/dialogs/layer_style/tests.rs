@@ -815,6 +815,8 @@ fn the_glow_page_rows_group_noise_under_opacity() {
             .fields
             .iter()
             .map(|f| f.key.to_string())
+            // The framework's page now has header rows for its blocks (craft-libs); the order of the rows is what is pinned.
+            .filter(|key| !matches!(key.as_str(), "structure" | "elements" | "quality"))
             .collect::<Vec<_>>()
     };
     assert_eq!(row_keys("outerGlow"), ["blend", "opacity", "noise", "color", "technique", "spread", "size", "contour", "range"]);
