@@ -108,3 +108,42 @@ fn distort_and_perspective_corner_drags_scale_editable_type() {
         assert!(matches!(st.doc.layer(st.active_layer.unwrap()).unwrap().content, photocraft_doc::LayerContent::Text(_)), "still editable type");
     }
 }
+
+/// #6069: a group holding type moves that type, so Distort and Perspective are greyed on it as on
+/// the type itself, and a ⌘-drag of its box's corner scales instead of distorting. Enter then
+/// commits, and the type stays editable, instead of the engine refusing the distorted box.
+#[test]
+fn a_group_holding_type_is_not_distorted() {
+    use crate::canvas::{ToolEvent, tool_event};
+    let mut app = app();
+    let text = app.session.active().unwrap().active_layer.unwrap();
+    let before = type_bounds(&app);
+    app.run("layer.groupLayers", json!({})).unwrap();
+    let st = app.session.active().unwrap();
+    assert!(st.doc.layer(st.active_layer.unwrap()).unwrap().is_group(), "the group is active");
+    assert!(crate::menus::is_enabled(&app, "edit.freeTransform"));
+    for id in ["edit.transform.distort", "edit.transform.perspective"] {
+        assert!(!crate::menus::is_enabled(&app, id), "{id} is greyed on a group holding type");
+    }
+    let ctx = crate::canvas::testing::ctx(&app);
+    crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
+    assert!(!crate::menus::is_enabled(&app, "edit.transform.distort"), "greyed in the open box too");
+    let quad = |app: &PhotocraftApp| app.ui.transform.as_ref().unwrap().session.quad().map(|p| [p.x, p.y]);
+    let q0 = quad(&app);
+    let [x, y] = q0[1];
+    let cmd = egui::Modifiers::COMMAND;
+    tool_event(&mut app, ToolEvent::Down { x, y, pressure: 1.0 }, cmd);
+    tool_event(&mut app, ToolEvent::Move { x: x + 15.0, y: y - 10.0, pressure: 1.0 }, cmd);
+    tool_event(&mut app, ToolEvent::Up { x: x + 15.0, y: y - 10.0 }, cmd);
+    let q = quad(&app);
+    assert_ne!(q, q0, "the drag scaled the box");
+    let skew = (0..2).map(|k| (q[0][k] + q[2][k] - q[1][k] - q[3][k]).abs()).fold(0.0, f64::max);
+    assert!(skew < 1e-6, "the box stays a parallelogram: {q:?}");
+    crate::transform_tool::commit(&mut app);
+    assert_eq!(app.ui.status, "", "the commit goes through");
+    assert!(app.ui.transform.is_none(), "the box closed");
+    let st = app.session.active().unwrap();
+    let after = st.doc.layer(text).unwrap();
+    assert!(matches!(after.content, photocraft_doc::LayerContent::Text(_)), "still editable type");
+    assert_ne!(after.surface().unwrap().content_bounds(), before, "the type scaled with the group");
+}
