@@ -1304,7 +1304,6 @@ pub fn working_bytes(params: &FilterParams, area: Rect, bounds: Rect, channels: 
                 let scratch = tile.saturating_mul(tile).saturating_mul(tile_buffers(params));
                 base.saturating_add(side.saturating_mul(side).saturating_add(scratch).saturating_mul(floats).saturating_mul(threads))
             }
-
         }
     };
     windows.saturating_add(shape_blur_bytes(params, bounds, tile, channels as u64, threads)).max(relight::prepared_bytes(params, area, bounds, channels as u64))
