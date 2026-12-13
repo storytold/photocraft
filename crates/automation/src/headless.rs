@@ -317,6 +317,51 @@ impl Headless {
         })
     }
 
+    /// Export one layer's own channel (`kind: "pixels"` raw, mask/blend/effects stripped, or
+    /// `kind: "mask"` as grayscale) to `path`: beneath the write root in a workspace session,
+    /// as given in a trusted-local one (#23913). The bytes come from the engine's export core,
+    /// so headless and the app's bridge method write the same file.
+    pub fn export_layer_channel(&mut self, index: Option<usize>, params: &Value) -> Result<Value, AutomationError> {
+        let path = params
+            .get("path")
+            .and_then(Value::as_str)
+            .filter(|p| !p.is_empty())
+            .ok_or_else(|| AutomationError::BadRequest("`path` is required".into()))?
+            .to_string();
+        self.on_doc(index, |this| {
+            // Refuse before encoding when no write authority exists at all.
+            match &this.filesystem {
+                Filesystem::Workspace(_) | Filesystem::TrustedLocal => {}
+                Filesystem::Denied => {
+                    return Err(AutomationError::BadRequest("automation filesystem access is not granted: write authority is absent".into()));
+                }
+            }
+            this.sync_jobs();
+            let mut captured: Option<Vec<u8>> = None;
+            let files = file_cmds::export_layer_channels_with(&this.session, params, |_name, bytes| {
+                captured = Some(bytes.to_vec());
+                Ok(())
+            })?;
+            let bytes = captured.ok_or_else(|| AutomationError::BadRequest("the layer channel export wrote no file".into()))?;
+            match &this.filesystem {
+                Filesystem::Workspace(workspace) => workspace.write(&path, &bytes)?,
+                Filesystem::TrustedLocal => {
+                    let target = std::path::Path::new(&path);
+                    if let Some(parent) = target.parent()
+                        && !parent.as_os_str().is_empty()
+                    {
+                        std::fs::create_dir_all(parent).map_err(|e| AutomationError::Io(e.to_string()))?;
+                    }
+                    std::fs::write(target, &bytes).map_err(|e| AutomationError::Io(e.to_string()))?;
+                }
+                Filesystem::Denied => {
+                    return Err(AutomationError::BadRequest("automation filesystem access is not granted: write authority is absent".into()));
+                }
+            }
+            Ok(json!({"path": path, "files": files}))
+        })
+    }
+
     /// Export each data set of a document as its own file (a layered PSD unless `format` names another) beneath the write root: the
     /// capability-scoped `file.export.dataSetsAsFiles` (#3216). As in the command, the whole
     /// batch is planned first and colliding names are refused before any file is written; the

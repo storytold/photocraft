@@ -1625,6 +1625,20 @@ fn app_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlReques
             }
             Err(e) => err(e),
         },
+        "app.layerExport" => match (str_param(p, "path"), p.get("layer").and_then(Value::as_u64)) {
+            (Some(path), Some(layer)) => {
+                let path = path.to_string();
+                let mut params = json!({"layer": layer});
+                for key in ["kind", "format"] {
+                    if let Some(v) = p.get(key) {
+                        params[key] = v.clone();
+                    }
+                }
+                run_waiting(app, wait_param(p), move |app| app.layer_export_automation(&path, params))
+            }
+            (None, _) => err("missing `path`"),
+            _ => err("missing `layer` (a layer id)"),
+        },
         "app.quit" => {
             app.allow_close = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);

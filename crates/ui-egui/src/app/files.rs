@@ -853,6 +853,24 @@ impl PhotocraftApp {
         self.saved_automation(doc, revision, &target, &warnings, false);
         Ok(reply(&target, &warnings))
     }
+
+    /// Export one layer's own channel (`params`: `layer`, `kind`, `format`) to `path` through
+    /// the control session's capability-scoped writer: the bridge half of the automation
+    /// `layer_export` tool (#23913). The bytes come from the engine's export core, the same one
+    /// headless mode writes.
+    pub fn layer_export_automation(&mut self, path: &str, params: Value) -> Result<Value, String> {
+        let _ = self.session.active().ok_or("no document")?;
+        let mut captured: Option<Vec<u8>> = None;
+        let files = photocraft_engine::file_cmds::export_layer_channels_with(&self.session, &params, |_name, bytes| {
+            captured = Some(bytes.to_vec());
+            Ok(())
+        })
+        .map_err(|e| e.to_string())?;
+        let bytes = captured.ok_or("the layer channel export wrote no file")?;
+        let write = self.services.automation_write.as_mut().ok_or("automation write authority is not configured")?;
+        write(path, &bytes)?;
+        Ok(json!({"path": path, "files": files}))
+    }
 }
 
 /// The name a new document starts with.

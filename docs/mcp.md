@@ -150,6 +150,9 @@ protocol messages. For `serve`, explicit credential flags require `--port` (or
   `hasVectorMask` for vector mask presence, and `vectorMaskEnabled` (`true`/`false` when
   present, `null` when absent). A disabled vector mask still has `hasVectorMask:true`.
 - `render_preview`: bounded PNG content; `index` and `max_side` (default 1024, maximum 2048).
+- `layer_export`: one layer's raw pixels (mask, effects, opacity and blend stripped) or its
+  mask channel as grayscale (`kind: "mask"`, a group's mask included), to a file beneath the
+  write root, at the layer's place on the canvas (#23913).
 - `ui_inspect` and `ui_screenshot`: live app state/window in bridge mode.
 
 `render_preview` is the only preview tool listed. Existing clients can still call the
