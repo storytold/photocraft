@@ -375,11 +375,11 @@ pub(super) fn merge_layers(s: &mut Session) -> Result<Value> {
             let mut solo = (*doc).clone();
             solo.layers = merged_ids.iter().filter_map(|id| doc.layer(*id)).filter(|l| l.visible).cloned().collect();
             let fmt = doc.pixel_format();
-            Ok(if is_background {
+            if is_background {
                 crate::pixels::composite_layers(&solo, fmt, None)
             } else {
                 crate::pixels::composite_layers_uncropped(&solo, PixelFormat::new(fmt.mode, fmt.sample, true))
-            })
+            }
         },
         move |s, pixels| {
             let mid = s.edit(label, |doc, active| {
@@ -479,7 +479,7 @@ fn merge_clipping_mask(s: &mut Session, base_id: LayerId) -> Result<Value> {
             crate::pixels::composite_layers(&solo, format, None)
         } else {
             crate::pixels::composite_layers_uncropped(&solo, PixelFormat::new(format.mode, format.sample, true))
-        };
+        }?;
         let mut merged = Layer::new(base.name.clone(), LayerContent::Raster(pixels));
         merged.id = base_id;
         merged.blend = base.blend;
