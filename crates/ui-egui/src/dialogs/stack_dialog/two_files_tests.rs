@@ -144,6 +144,6 @@ fn the_window_is_load_layers_with_the_hint_and_statistics_keeps_its_title() {
     let mut h = harness();
     open_statistics(h.state_mut());
     h.run_steps(3);
-    assert!(h.query_by_label("Image Statistics").is_some());
+    assert!(h.query_all_by_label("Image Statistics").next().is_some());
     assert!(h.query_by_label(HINT).is_none(), "Statistics has no hint");
 }

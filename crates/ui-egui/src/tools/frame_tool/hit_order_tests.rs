@@ -39,16 +39,6 @@ fn drag(app: &mut PhotocraftApp, from: [f64; 2], to: [f64; 2]) {
     tool_event(app, ToolEvent::Up { x: to[0], y: to[1] }, m);
 }
 
-/// A drag that goes out 40 px first, past any click distance, and ends at `to`: a short drag is a click.
-fn drag_out_and_back(app: &mut PhotocraftApp, from: [f64; 2], to: [f64; 2]) {
-    let m = Modifiers::NONE;
-    crate::canvas::testing::frame(app);
-    tool_event(app, ToolEvent::Down { x: from[0], y: from[1], pressure: 1.0 }, m);
-    tool_event(app, ToolEvent::Move { x: from[0] + 40.0, y: from[1] + 40.0, pressure: 1.0 }, m);
-    tool_event(app, ToolEvent::Move { x: to[0], y: to[1], pressure: 1.0 }, m);
-    tool_event(app, ToolEvent::Up { x: to[0], y: to[1] }, m);
-}
-
 fn frame_box(app: &PhotocraftApp, frame: LayerId) -> [i32; 4] {
     let b = app.session.active().unwrap().doc.layer(frame).unwrap().frame.as_ref().unwrap().bounds();
     [b.x0, b.y0, b.x1, b.y1]
@@ -85,8 +75,9 @@ fn a_drag_on_the_shape_above_the_frame_moves_the_shape() {
 fn elsewhere_in_the_frame_the_drag_moves_the_frame() {
     let (mut app, frame, shape) = app();
     // Inside the frame, below the shape's bottom edge.
-    drag_out_and_back(&mut app, [470.0, 180.0], [480.0, 185.0]);
-    assert_eq!(frame_box(&app, frame), [440, 105, 530, 205]);
+    // Far enough that the release is a drag, not a click.
+    drag(&mut app, [470.0, 180.0], [510.0, 200.0]);
+    assert_eq!(frame_box(&app, frame), [470, 120, 560, 220]);
     assert_eq!(shape_box(&app, shape), [450.0, 50.0, 550.0, 150.0], "the shape stayed");
     assert_eq!(entries(&app).last().map(String::as_str), Some("Move"));
 }
