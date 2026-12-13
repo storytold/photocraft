@@ -1522,10 +1522,60 @@ fn hdr_curve_param(p: &Value, cmd: &str) -> Result<Vec<HdrCurvePoint>> {
     Ok(pts)
 }
 
-fn merge_to_hdr(s: &mut Session, p: &Value) -> Result<Value> {
+struct HdrRadiance {
+    w: usize,
+    h: usize,
+    icc: Option<std::sync::Arc<Vec<u8>>>,
+    merged: hdr::Merged,
+    exposures: Vec<f64>,
+    source: &'static str,
+    offsets: Vec<(i32, i32)>,
+    order: Vec<usize>,
+}
+
+/// A bounded display proxy and full-image luminance histogram of the actual merged radiance.
+pub struct HdrPreview {
+    /// Proxy width, at most 512 pixels.
+    pub width: usize,
+    /// Proxy height, at most 512 pixels.
+    pub height: usize,
+    /// Sampled linear radiance, before any white-point view scale.
+    pub pixels: Vec<[f32; 4]>,
+    /// Full-image luminance counts, normalized by `white` into 256 bins.
+    pub histogram: [u64; 256],
+    /// Brightest finite RGB component, with a positive lower bound for an all-black image.
+    pub white: f32,
+}
+
+/// Reads the same radiance as the merge without creating or changing any document. White-point scaling is left
+/// entirely to the view; the output command never reads a preview slider.
+pub fn hdr_white_point_preview(s: &Session, p: &Value) -> Result<HdrPreview> {
+    let HdrRadiance { w, h, merged, .. } = hdr_radiance(s, p)?;
+    let white = merged.px.iter().flat_map(|q| q.iter().take(3)).copied().filter(|v| v.is_finite()).fold(0.000001f32, f32::max);
+    let mut histogram = [0u64; 256];
+    for q in &merged.px {
+        let luma = (0.2126 * q[0] + 0.7152 * q[1] + 0.0722 * q[2]) / white;
+        let bin = (luma.clamp(0.0, 1.0) * 255.0) as usize;
+        if let Some(count) = histogram.get_mut(bin) {
+            *count = count.saturating_add(1);
+        }
+    }
+    let step = w.max(h).div_ceil(512).max(1);
+    let (width, height) = (w.div_ceil(step), h.div_ceil(step));
+    let mut pixels = Vec::new();
+    pixels.try_reserve_exact(width.saturating_mul(height)).map_err(|_| EngineError::Other("HDR preview allocation failed".into()))?;
+    for y in (0..h).step_by(step) {
+        for x in (0..w).step_by(step) {
+            if let Some(q) = merged.px.get(y.saturating_mul(w).saturating_add(x)) {
+                pixels.push(*q);
+            }
+        }
+    }
+    Ok(HdrPreview { width, height, pixels, histogram, white })
+}
+
+fn hdr_radiance(s: &Session, p: &Value) -> Result<HdrRadiance> {
     let cmd = "file.automate.mergeToHdrPro";
-    let curve = hdr_curve_param(p, cmd)?;
-    let t0 = Stopwatch::start();
     let (srcs, _fmt, icc) = load_sources(s, p, cmd, None)?;
     if srcs.len() < 2 {
         return Err(bad(cmd, "Merge to HDR Pro needs two or more exposures"));
@@ -1605,6 +1655,15 @@ fn merge_to_hdr(s: &mut Session, p: &Value) -> Result<Value> {
             response: None,
         },
     );
+    Ok(HdrRadiance { w, h, icc, merged, exposures, source, offsets, order })
+}
+
+fn merge_to_hdr(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "file.automate.mergeToHdrPro";
+    let curve = hdr_curve_param(p, cmd)?;
+    let t0 = Stopwatch::start();
+    let HdrRadiance { w, h, icc, merged, exposures, source, offsets, order } = hdr_radiance(s, p)?;
+    let area = Rect::new(0, 0, w as i32, h as i32);
     let mode = p.get("mode").and_then(|v| v.as_str().map(str::to_string).or_else(|| v.as_u64().map(|n| n.to_string()))).unwrap_or_else(|| "32".into());
     let (depth, mut px) = match mode.as_str() {
         "32" => (SampleType::F32, merged.px.clone()),
@@ -1654,10 +1713,21 @@ fn merge_to_hdr(s: &mut Session, p: &Value) -> Result<Value> {
     bg.locks.position = true;
     doc.layers.push(bg);
     let idx = s.add_document(doc, None);
+    // Headless callers opt in explicitly; the UI offers this only for 32-bit output. Keep the result open even
+    // if a later editor cannot open it. These are the existing document operations, in the measured order.
+    let tone_in_raw = mode == "32" && p.get("toneInRaw").and_then(Value::as_bool).unwrap_or(false);
+    if tone_in_raw {
+        s.execute("layer.smartObjects.convertToSmartObject", json!({}))?;
+        s.execute("layer.flattenImage", json!({}))?;
+    }
+    // Admission may replace a persisted/reserved identity; use the actual result, not the constructor's ID.
+    let document_id = s.documents().get(idx).ok_or_else(|| bad(cmd, "The merged document is unavailable"))?.doc.id.0;
     let ev0 = exposures[order[0]];
     Ok(json!({
         "document": idx,
         "mode": mode,
+        "toneInRaw": tone_in_raw,
+        "documentId": document_id,
         "exposureSource": source,
         "ev": exposures.iter().map(|e| (e / ev0).log2()).collect::<Vec<_>>(),
         "offsets": offsets,
@@ -1820,7 +1890,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Merge to HDR Pro…",
             menu: &["File", "Automate"],
             shortcut: None,
-            params: r##"{"paths":[str]|folder,"useOpenDocuments":bool=false,"exposures":[ev]? (default EXIF, else estimated),"align":bool=true,"removeGhosts":bool=false,"ghostBase":int?,"mode":"32|16|8","method":"localAdaptation|exposureGamma|highlightCompression|equalizeHistogram","radius":1..500=7,"strength":0.1..4=0.52,"gamma":0.1..2=1,"exposure":-5..5=0,"detail":-100..300=30,"shadow":-100..100=0,"highlight":-100..100=0,"vibrance":-100..100=0,"saturation":-100..100=20,"curve":[[input %,output %,corner?:bool],…] 0..100 (localAdaptation: luminance curve, smooth points unless corner is true, inputs strictly increasing, at most 16 points; empty or absent is identity)} → new document (32-bit linear, or tone-mapped 16/8-bit)"##,
+            params: r##"{"paths":[str]|folder,"useOpenDocuments":bool=false,"exposures":[ev]? (default EXIF, else estimated),"align":bool=true,"removeGhosts":bool=false,"ghostBase":int?,"mode":"32|16|8","toneInRaw":bool=false (32-bit: convert to Smart Object then flatten; UI opens RAW Develop, cancellation keeps result),"method":"localAdaptation|exposureGamma|highlightCompression|equalizeHistogram","radius":1..500=7,"strength":0.1..4=0.52,"gamma":0.1..2=1,"exposure":-5..5=0,"detail":-100..300=30,"shadow":-100..100=0,"highlight":-100..100=0,"vibrance":-100..100=0,"saturation":-100..100=20,"curve":[[input %,output %,corner?:bool],…] 0..100 (localAdaptation: luminance curve, smooth points unless corner is true, inputs strictly increasing, at most 16 points; empty or absent is identity)} → new document (32-bit linear, or tone-mapped 16/8-bit)"##,
             enabled: always,
             run: merge_to_hdr,
             journal: true,

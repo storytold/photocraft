@@ -77,6 +77,9 @@ fn open_form(app: &mut PhotocraftApp, id: &str, title: &str, params: Vec<Param>,
 
 /// [`open_form`] with its title already built (File Info's document name, #13824).
 fn open_form_label(app: &mut PhotocraftApp, id: &str, title: Label, params: Vec<Param>, fields: DialogFields, fixed: Value) -> DialogId {
+    if id == crate::dialogs::merge_hdr_dialog::COMMAND {
+        return crate::dialogs::merge_hdr_dialog::open(app, params, fields, fixed, title);
+    }
     if id == crate::dialogs::lens_batch_ui::COMMAND {
         crate::dialogs::lens_batch_ui::opened(app.ctx());
     }
@@ -2255,7 +2258,13 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
 /// `paths`, `align` and Manually Set EV's `exposures` (#14013) held in hidden rows. `None` when the command has no form.
 pub(crate) fn open_merge_hdr_settings(app: &mut PhotocraftApp, paths: &[String], align: bool, exposures: Option<&[f64]>) -> Option<DialogId> {
     let id = crate::dialogs::hdr_sources_dialog::COMMAND;
-    let (rows, fields) = params_for(app, id)?;
+    let (rows, mut fields) = params_for(app, id)?;
+    fields.set("paths", craft::ui::patterns::form_dialogs::FieldValue::Json(json!(paths)));
+    fields.set("useOpenDocuments", craft::ui::patterns::form_dialogs::FieldValue::Json(json!(false)));
+    fields.set("align", craft::ui::patterns::form_dialogs::FieldValue::Json(json!(align)));
+    if let Some(exposures) = exposures {
+        fields.set("exposures", craft::ui::patterns::form_dialogs::FieldValue::Json(json!(exposures)));
+    }
     let rows = crate::dialogs::hdr_sources_dialog::with_sources(rows, paths, align, exposures);
     Some(open_form(app, id, "Merge to HDR Pro…", rows, fields, Value::Null))
 }
