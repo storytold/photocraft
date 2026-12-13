@@ -23,7 +23,8 @@
       "covers": [{"interaction": "paint.stroke", "entry_point": "bundled-cli"}],
       "fixtures": ["brush-pressure"],
       "artifacts": ["macos-universal-dmg"],
-      "adapter_files": ["Cargo.toml", "Cargo.lock", "tests/it/main.rs"],
+      "checks": ["pressure-changes-width", "width-survives-reopen"],
+      "adapter_files": ["Cargo.toml", "Cargo.lock", "tests/it/main.rs", "tests/it/session.rs"],
       "command": [
         "{python}", "-B", "-m", "craft_regression.macos",
         "{artifact:macos-universal-dmg}", "{work}", "{fixture:brush-pressure}",
