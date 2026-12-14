@@ -57,3 +57,36 @@ fn clone_stamp_toggle_tracks_clone_source_without_changing_brush_settings() {
     h.run_steps(3);
     assert_eq!(toggled(&h, SOURCE), Some(Toggled::True), "tracks the Window menu");
 }
+
+#[test]
+fn clone_stamp_toggle_matches_window_menu_for_a_collapsed_flyout() {
+    const SOURCE: &str = "Toggle the Clone Source panel";
+    const ID: &str = "cloneSource";
+    let mut h = bar();
+    let ctx = h.ctx.clone();
+    for (command, params) in [
+        ("window.panel.cloneSource", json!({"show": true})),
+        ("window.panel.dock", json!({"panel": ID, "side": "start"})),
+        ("window.panel.iconic", json!({"panel": ID, "iconic": true})),
+    ] {
+        crate::menus::invoke(h.state_mut(), &ctx, command, params).unwrap();
+    }
+    h.run_steps(3);
+    assert!(h.state().ui.docking.layout().opens_in_flyout(&ID.to_owned()));
+    for (click, expected) in [(false, false), (true, true), (true, false), (true, true)] {
+        if click {
+            h.get_by_role_and_label(Role::Button, SOURCE).click();
+            h.run_steps(3);
+        }
+        assert!(crate::panel_docking::is_shown(h.state(), ID), "the panel stays in the dock");
+        assert_eq!(h.state().ui.flyout.as_deref() == Some(ID), expected, "the flyout's visibility");
+        let (request, _rx) = crate::control::ControlRequest::new("ui.menu.list", json!({}));
+        let crate::control::Reply::Done(listed) = crate::control::handle(h.state_mut(), &ctx, &request) else {
+            panic!("expected an immediate Window menu listing");
+        };
+        let menu_item = listed["result"].as_array().unwrap().iter().find(|item| item["id"] == "window.panel.cloneSource").unwrap();
+        assert_eq!(menu_item["checked"], expected, "Window menu check");
+        let button = h.get_by_role_and_label(Role::Button, SOURCE);
+        assert_eq!(button.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True), expected, "options bar check");
+    }
+}
