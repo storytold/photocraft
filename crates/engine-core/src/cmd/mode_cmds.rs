@@ -185,6 +185,7 @@ pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: 
         let fmt = doc.pixel_format();
         let dpi = doc.resolution_dpi;
         let background_id = doc.background().map(|l| l.id);
+        let transparent_index = doc.mode == ColorMode::Indexed && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some());
         // Type in a font that isn't installed turns its own pixels, as it can't re-render (#8860): transform_layer
         // warps them with the layer (#7278).
         for l in doc.layers.iter_mut() {
@@ -196,13 +197,18 @@ pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: 
                 if interp == Interp::Bicubic {
                     clamp_float_overshoot(surf, &mut rotated, &h);
                 }
-                let mut base = Surface::new(fmt);
-                let fill = photocraft_raster::from_rgba(&fmt, bg);
-                // One shared tile per full tile, not a canvas-sized float buffer.
-                base.fill_rect(canvas, &fill);
-                crate::transform_cmds::composite_over(&mut base, &rotated);
-                base.prune();
-                *surf = base;
+                if transparent_index {
+                    // The Index layer's clear pixels stay clear: no background colour under them.
+                    *surf = rotated;
+                } else {
+                    let mut base = Surface::new(fmt);
+                    let fill = photocraft_raster::from_rgba(&fmt, bg);
+                    // One shared tile per full tile, not a canvas-sized float buffer.
+                    base.fill_rect(canvas, &fill);
+                    crate::transform_cmds::composite_over(&mut base, &rotated);
+                    base.prune();
+                    *surf = base;
+                }
                 if let Some(m) = l.mask.as_mut() {
                     m.surface = crate::transform_cmds::warp_gray(&m.surface, &h, interp)?;
                 }

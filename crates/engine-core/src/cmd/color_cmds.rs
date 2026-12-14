@@ -1789,6 +1789,8 @@ fn convert_to_profile(s: &mut Session, p: &Value) -> Result<Value> {
     // even with `discard`.
     let discard_measured_adjustments = discard_adjustments && doc.mode == ColorMode::Rgb && doc.depth == SampleType::U8 && dst.color_space == ColorSpace::Gray;
     s.edit("Convert to Profile", |doc, active| {
+        // The destination is never Indexed: a transparent Exact Index layer is freed of its Indexed-only locks.
+        clear_indexed_only_locks(doc, ColorMode::Rgb);
         if flatten {
             // Flatten consumes the displayed image; discarded hidden objects need no source read.
             flatten_for_conversion(doc, active, "edit.convertToProfile")?;

@@ -542,9 +542,13 @@ fn layer_from_background(s: &mut Session, p: &Value) -> Result<Value> {
         let bg = doc.background().ok_or(EngineError::Other("the document has no Background layer".into()))?;
         // An empty Name gets the default name, as in the dialog.
         let (old_id, name) = (bg.id, opts.name.clone().unwrap_or_else(|| lowest_free_layer_name(doc, bg.id)));
+        let clear_artboard = is_transparent_index(doc);
         // The name is read before the layer is unlocked, from the other layers' names.
         let l = doc.background_mut().ok_or(EngineError::Other("the document has no Background layer".into()))?;
         unlock_background(l);
+        if clear_artboard {
+            l.locks.artboard = false;
+        }
         // The explicit conversion makes a different layer for the History Brush (#12621): a new id.
         // The implicit conversions (`background_to_layer`) keep the id.
         let id = LayerId::fresh();
@@ -776,8 +780,12 @@ pub(crate) fn unlock_background(l: &mut Layer) {
     l.name = "Layer 0".into();
     l.locks.transparency = false;
     l.locks.position = false;
-    // The transparent Exact Index layer's Prevent Auto-Nesting lock goes with its Background traits.
-    l.locks.artboard = false;
+}
+
+/// A transparent Exact Index document: its layer's Prevent Auto-Nesting lock is an Indexed-only
+/// Background trait, so it goes with them (an RGB Background keeps one it was given itself).
+fn is_transparent_index(doc: &photocraft_doc::Document) -> bool {
+    doc.mode == photocraft_color::ColorMode::Indexed && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some())
 }
 
 /// Before `id` gets a layer mask: the Background can't have one, so it becomes a normal layer
@@ -790,8 +798,12 @@ pub fn background_to_layer_for_mask(doc: &mut photocraft_doc::Document, id: phot
 /// it into a normal layer ("Layer 0"), as Photoshop does before an edit the Background can't
 /// take (moving, transforming, exposing transparency, a style). Other layers are left alone.
 pub fn background_to_layer(doc: &mut photocraft_doc::Document, id: photocraft_doc::LayerId) {
+    let clear_artboard = is_transparent_index(doc);
     if let Some(l) = doc.background_mut().filter(|l| l.id == id) {
         unlock_background(l);
+        if clear_artboard {
+            l.locks.artboard = false;
+        }
     }
 }
 
