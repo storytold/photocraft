@@ -1638,10 +1638,17 @@ fn app_open(app: &mut PhotocraftApp, path: &str, approved: bool) -> Reply {
             // The file the tab writes back to, by where it is: a root-relative request path names a
             // file in the working directory to File › Save and to the comparison of files (#21863).
             let save_path = save_path.map(|request| app.services.automation_write_location.as_ref().and_then(|locate| locate(&request)).unwrap_or(request));
+            let mut recorded = None;
             if let Some(state) = app.session.active_mut()
                 && state.path.is_some()
             {
                 state.path = save_path;
+                recorded = state.path.clone().map(|own| (state.doc.id, own));
+            }
+            // `opened_from_listed` stamped the request path; File › Save checks the recorded one for
+            // another app's changes, so stamp the file it names.
+            if let Some((doc, own)) = recorded {
+                app.remember_stamp(doc, &own);
             }
         }
         Ok(json!({"path": path, "name": name, "warnings": warnings}))

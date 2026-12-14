@@ -1275,6 +1275,44 @@ fn an_automation_open_below_the_write_root_records_the_file_by_its_location() {
     assert_eq!(app.session.active().unwrap().path.as_deref(), Some("/write-root/t.psd"));
 }
 
+/// File › Save asks before replacing a file another app changed. After an automation open
+/// records the file by its location, that check must look at the location's stamp, not at the
+/// request path's, which names a file in the working directory.
+#[test]
+fn an_automation_open_below_the_write_root_notices_another_apps_change_to_that_file() {
+    use photocraft_color::{ColorMode, SampleType};
+    use photocraft_doc::Document;
+    use photocraft_geom::Size;
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::rc::Rc;
+
+    // How many times each path was written, standing in for its size and modification time.
+    let disk: Rc<RefCell<HashMap<String, u64>>> = Rc::default();
+    disk.borrow_mut().extend([("/write-root/t.psd".to_string(), 1), ("t.psd".to_string(), 1)]);
+    let read = disk.clone();
+    let services = crate::Services {
+        import: Some(Box::new(|name: &str, _b: &[u8], _opts: &photocraft_io::ImportOptions| {
+            Ok((Document::new(name, Size::new(4, 4), ColorMode::Rgb, SampleType::U8), Vec::new()))
+        })),
+        automation_read: Some(Box::new(|path: &str| {
+            Ok(crate::AutomationReadResult { name: path.to_string(), bytes: b"x".to_vec(), save_path: Some(path.to_string()) })
+        })),
+        automation_write_location: Some(Box::new(|path: &str| Some(format!("/write-root/{path}")))),
+        file_stamp: Some(Box::new(move |path: &str| read.borrow().get(path).map(|&n| crate::FileStamp { len: n, modified: None }))),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    let ctx = app.ctx().clone();
+    let r = call(&mut app, &ctx, "app.open", json!({"path": "t.psd"}));
+    assert_eq!(r["ok"], true, "{r}");
+    let doc = app.session.active().unwrap().doc.id;
+    assert!(!app.changed_on_disk(doc, "/write-root/t.psd"), "just opened, so unchanged");
+
+    *disk.borrow_mut().get_mut("/write-root/t.psd").unwrap() += 1;
+    assert!(app.changed_on_disk(doc, "/write-root/t.psd"), "another app wrote the file the tab records");
+}
+
 #[test]
 fn automation_open_and_save_use_the_roots_and_reply_with_warnings() {
     use photocraft_color::{ColorMode, SampleType};
