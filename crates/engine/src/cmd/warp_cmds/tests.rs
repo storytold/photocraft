@@ -171,37 +171,43 @@ fn smart_object_cylinder_is_stored_in_source_space() {
 
 /// The fit that keeps a rotated smart object's placement follows the document warp inside the
 /// contents also on a layer of real size, where the warp's seams cross the fit's patches at an
-/// angle (a cylinder's fold, the knots of a custom mesh): it takes more patches then.
+/// angle (a cylinder's fold, the knots of a custom mesh): it takes more patches then, and puts
+/// them where the error is.
 #[test]
 fn placed_warp_follows_the_document_warp_on_a_large_rotated_layer() {
-    for degrees in [30.0f64, 90.0, 200.0] {
-        let (sin, cos) = degrees.to_radians().sin_cos();
-        let place = Homography([cos, -sin, 700.0 - 500.0 * (cos - sin), sin, cos, 700.0 - 500.0 * (sin + cos), 0.0, 0.0, 1.0]);
-        let inv = place.inverse().unwrap();
-        let corners = [[0.0, 0.0], [1000.0, 0.0], [1000.0, 1000.0], [0.0, 1000.0]].map(|p| hom_apply(&place, p));
-        let b = corners.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]);
-        let sc = [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]].map(|p| hom_apply(&inv, p));
-        let sb = sc.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]);
-        let cylinder = Warp::cylinder(&[b[0], b[3], b[2], b[1], 0.3, 0.3, 0.5], b).unwrap();
-        // A custom mesh of 3x3 patches with an inner point dragged by 5% of the layer.
-        let mut mesh = BezierMesh::identity(b, 3, 3);
-        let size = (b[2] - b[0]).min(b[3] - b[1]);
-        let knot = 3 * mesh.nx() + 3;
-        mesh.points[knot][0] += 0.05 * size;
-        mesh.points[knot][1] -= 0.05 * size;
-        for w in [cylinder, Warp::custom(mesh, b)] {
-            let stored = placed_warp(&w, &place, &inv, sb).unwrap();
-            let mut worst = 0.0f64;
-            for j in 1..20 {
-                for i in 1..20 {
-                    let p = hom_apply(&place, [i as f64 * 50.0, j as f64 * 50.0]);
-                    let want = w.map(p[0], p[1]);
-                    let at = stored.map(i as f64 * 50.0, j as f64 * 50.0);
-                    let got = hom_apply(&place, [at.0, at.1]);
-                    worst = worst.max((want.0 - got[0]).hypot(want.1 - got[1]));
+    // The layer's side, the rotation, the error allowed (document pixels).
+    for (side, degrees, allowed) in [(1000.0f64, 30.0f64, 1.0f64), (1000.0, 90.0, 1.0), (1000.0, 200.0, 1.0), (3000.0, 45.0, 4.0)] {
+        {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            let h = side / 2.0;
+            let place = Homography([cos, -sin, 1.4 * side - h * (cos - sin), sin, cos, 1.4 * side - h * (sin + cos), 0.0, 0.0, 1.0]);
+            let inv = place.inverse().unwrap();
+            let corners = [[0.0, 0.0], [side, 0.0], [side, side], [0.0, side]].map(|p| hom_apply(&place, p));
+            let b = corners.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]);
+            let sc = [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]].map(|p| hom_apply(&inv, p));
+            let sb = sc.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]);
+            let cylinder = Warp::cylinder(&[b[0], b[3], b[2], b[1], 0.3, 0.3, 0.5], b).unwrap();
+            // A custom mesh of 3x3 patches with an inner point dragged by 5% of the layer.
+            let mut mesh = BezierMesh::identity(b, 3, 3);
+            let size = (b[2] - b[0]).min(b[3] - b[1]);
+            let knot = 3 * mesh.nx() + 3;
+            mesh.points[knot][0] += 0.05 * size;
+            mesh.points[knot][1] -= 0.05 * size;
+            for w in [cylinder, Warp::custom(mesh, b)] {
+                let stored = placed_warp(&w, &place, &inv, sb).unwrap();
+                let mut worst = 0.0f64;
+                for j in 0..=100 {
+                    for i in 0..=100 {
+                        let (x, y) = (i as f64 * side / 100.0, j as f64 * side / 100.0);
+                        let p = hom_apply(&place, [x, y]);
+                        let want = w.map(p[0], p[1]);
+                        let at = stored.map(x, y);
+                        let got = hom_apply(&place, [at.0, at.1]);
+                        worst = worst.max((want.0 - got[0]).hypot(want.1 - got[1]));
+                    }
                 }
+                assert!(worst < allowed, "{side} px at {degrees} degrees, {:?}: off by {worst} px", w.style);
             }
-            assert!(worst < 1.0, "{degrees} degrees, {:?}: off by {worst} px", w.style);
         }
     }
 }
