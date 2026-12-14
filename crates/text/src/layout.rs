@@ -374,6 +374,7 @@ impl Layouter {
             box_rect,
             path_range: crate::warp::path_range_length(&t.shape).map(|n| n.min(f32::MAX as f64) as f32),
             area,
+            fractional_widths: t.fractional_widths,
         };
         let mut flow = Flow::default();
         for (pi, prange) in split_paragraphs(&t.text).into_iter().enumerate() {
@@ -436,6 +437,8 @@ struct Env<'a> {
     /// `None` keeps legacy alignment around the start anchor (an alignment span of zero).
     path_range: Option<f32>,
     area: Option<crate::area::AreaShape>,
+    /// Off: each character's spacing is a whole number of pixels ([`TextLayer::fractional_widths`]).
+    fractional_widths: bool,
 }
 
 impl Env<'_> {

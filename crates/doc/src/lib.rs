@@ -512,6 +512,10 @@ pub struct TextLayer {
     pub antialias: text::AntiAlias,
     /// Warp Text settings (applied to the glyph outlines when rendering).
     pub warp: Option<text::TextWarp>,
+    /// Fractional widths: characters advance by their exact widths. Off, each character's
+    /// spacing (advance, tracking and kerning) is a whole number of text-space pixels, as the
+    /// reference application lays out a type layer it saved with the setting off.
+    pub fractional_widths: bool,
 }
 
 impl Default for TextLayer {
@@ -531,6 +535,7 @@ impl Default for TextLayer {
             orientation: text::Orientation::Horizontal,
             antialias: text::AntiAlias::Smooth,
             warp: None,
+            fractional_widths: true,
         }
     }
 }

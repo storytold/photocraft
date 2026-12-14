@@ -4799,3 +4799,255 @@ fn tysh_rebuild_bounds_the_kept_keys_copied_into_each_run() {
     assert!(huge < sheets.len(), "the 1 MiB value is not copied into all {} runs", sheets.len());
     assert!(sheets.iter().all(|s| s.get("NoBreak").and_then(E::as_bool) == Some(true)), "small kept keys stay");
 }
+
+/// #5608: with fractional widths off, the line's extent is the sum of its whole-pixel character
+/// spacings, so a centred line still centres on its anchor and its trailing space stays outside
+/// its extent.
+#[test]
+fn whole_pixel_spacing_keeps_alignment_and_the_line_extent() {
+    let mut e = TextEngine::new();
+    let mut centred = |fractional_widths: bool| {
+        let t = TextLayer { fractional_widths, ..with_para(point("Wavy type, 1:1 ", 13.0), ParagraphStyle { align: TextAlign::Center, ..Default::default() }) };
+        e.layout(&t, 72.0).lines[0].clone()
+    };
+    let (exact, snapped) = (centred(true), centred(false));
+    let whole = |v: f32| (v - v.round()).abs() < 1e-3;
+    assert!(!whole(exact.x1 - exact.x0), "the sample needs a fractional width: {exact:?}");
+    assert!(whole(snapped.x1 - snapped.x0), "{snapped:?}");
+    assert!((snapped.x0 + snapped.x1).abs() < 0.01, "centred on the anchor: {snapped:?}");
+    // 14 characters before the trailing space, each moved by at most half a pixel.
+    assert!(((snapped.x1 - snapped.x0) - (exact.x1 - exact.x0)).abs() <= 7.0, "{exact:?} vs {snapped:?}");
+}
+
+/// #5608: with fractional widths off, a right-to-left line's trailing space, which it shows
+/// before its ink, keeps its exact advance like a left-to-right line's, and the line's extent
+/// is still the sum of its characters' whole-pixel spacings.
+#[test]
+fn whole_pixel_spacing_keeps_a_right_to_left_lines_trailing_space_exact() {
+    let mut e = TextEngine::new();
+    let text = "שלום ";
+    let mut lay = |fractional_widths: bool| {
+        let t = TextLayer { fractional_widths, ..with_para(point(text, 13.0), ParagraphStyle { direction: TextDirection::Rtl, ..Default::default() }) };
+        e.layout(&t, 72.0)
+    };
+    let (exact, snapped) = (lay(true), lay(false));
+    let whole = |v: f32| (v - v.round()).abs() < 1e-3;
+    let space = |l: &crate::TextLayout| l.clusters.iter().find(|c| c.range.start == text.len() - 1).cloned().expect("the trailing space has a caret stop");
+    let (exact_space, snapped_space) = (space(&exact), space(&snapped));
+    assert!(!whole(exact_space.advance), "the sample needs a fractional space: {exact_space:?}");
+    assert!((snapped_space.advance - exact_space.advance).abs() < 1e-3, "the trailing space keeps its advance: {snapped_space:?} vs {exact_space:?}");
+    let ink: Vec<_> = snapped.clusters.iter().filter(|c| c.range.start < text.len() - 1).collect();
+    assert!(!ink.is_empty() && ink.iter().all(|c| whole(c.advance)), "whole-pixel letters: {ink:?}");
+    let line = &snapped.lines[0];
+    assert!(whole(line.x1 - line.x0), "{line:?}");
+}
+
+/// #5608: with fractional widths off, a justified line still ends where it does with them on:
+/// its characters advance by whole pixels and its word spaces, which justification sizes, take
+/// back the difference, so rounding never pushes the line past its box.
+#[test]
+fn whole_pixel_spacing_keeps_justified_lines_at_their_width() {
+    let mut e = TextEngine::new();
+    let text = "aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa";
+    let mut lay = |fractional_widths: bool| {
+        let style = CharStyle { font_family: "Inter".into(), size_pt: 13.0, tracking: 15.0, ..Default::default() };
+        let t = TextLayer { shape: TextShape::Box { x: 0.0, y: 0.0, width: 150.0, height: 1000.0 }, fractional_widths, ..styled(text, style) };
+        e.layout(&with_para(t, ParagraphStyle { align: TextAlign::JustifyLeft, ..Default::default() }), 72.0)
+    };
+    let (exact, snapped) = (lay(true), lay(false));
+    assert!(exact.lines.len() > 2, "{:?}", exact.lines);
+    assert_eq!(snapped.lines.len(), exact.lines.len(), "lines break at the same places");
+    let whole = |v: f32| (v - v.round()).abs() < 1e-3;
+    let ink = |l: &crate::TextLayout, li: usize| l.clusters.iter().filter(|c| c.line == li && &text[c.range.clone()] != " ").cloned().collect::<Vec<_>>();
+    let end = |l: &crate::TextLayout, li: usize| ink(l, li).iter().map(|c| c.x + c.advance).fold(f32::MIN, f32::max);
+    let mut drifts = Vec::new();
+    // Every line but the paragraph's last is justified.
+    for li in 0..exact.lines.len() - 1 {
+        let letters = ink(&snapped, li);
+        assert!(letters.iter().all(|c| whole(c.advance)), "line {li}: whole-pixel letters: {letters:?}");
+        // How far rounding each letter alone would move the line's end.
+        drifts.push(ink(&exact, li).iter().map(|c| c.advance.round() - c.advance).sum::<f32>());
+        let (got, want) = (end(&snapped, li), end(&exact, li));
+        assert!((got - want).abs() < 0.05, "line {li} ends at {got}, justified to {want}");
+        assert!(got <= 150.5, "line {li} stays inside the box: {got}");
+    }
+    assert!(drifts.iter().any(|d| d.abs() > 1.0), "the sample needs letters whose rounding adds up: {drifts:?}");
+}
+
+/// #5608: with fractional widths off, the characters a ligature takes in without a glyph of their
+/// own (here a joiner Inter shapes into the "b" before it) are ink, not word spaces: on a
+/// justified box line each keeps a whole-pixel advance and the line still ends at its justified
+/// width.
+#[test]
+fn whole_pixel_spacing_keeps_ligature_parts_as_letters() {
+    let mut e = TextEngine::new();
+    let text =
+        "ab\u{200D}a ab\u{200D}a ab\u{200D}a ab\u{200D}a ab\u{200D}a ab\u{200D}a ab\u{200D}a ab\u{200D}a ab\u{200D}a ab\u{200D}a ab\u{200D}a ab\u{200D}a";
+    let mut lay = |fractional_widths: bool| {
+        let style = CharStyle { font_family: "Inter".into(), size_pt: 13.0, tracking: 15.0, ..Default::default() };
+        let t = TextLayer { shape: TextShape::Box { x: 0.0, y: 0.0, width: 150.0, height: 1000.0 }, fractional_widths, ..styled(text, style) };
+        e.layout(&with_para(t, ParagraphStyle { align: TextAlign::JustifyLeft, ..Default::default() }), 72.0)
+    };
+    let (exact, snapped) = (lay(true), lay(false));
+    assert!(exact.lines.len() > 2, "{:?}", exact.lines);
+    assert_eq!(snapped.lines.len(), exact.lines.len(), "lines break at the same places");
+    let whole = |v: f32| (v - v.round()).abs() < 1e-3;
+    let ink = |l: &crate::TextLayout, li: usize| l.clusters.iter().filter(|c| c.line == li && &text[c.range.clone()] != " ").cloned().collect::<Vec<_>>();
+    let end = |l: &crate::TextLayout, li: usize| ink(l, li).iter().map(|c| c.x + c.advance).fold(f32::MIN, f32::max);
+    let joiners = |l: &crate::TextLayout| l.clusters.iter().filter(|c| &text[c.range.clone()] == "\u{200D}").map(|c| c.advance).collect::<Vec<_>>();
+    assert!(joiners(&exact).iter().any(|&a| a > 0.5), "the sample needs a joiner with a share of its ligature's advance: {:?}", joiners(&exact));
+    for li in 0..exact.lines.len() - 1 {
+        let letters = ink(&snapped, li);
+        assert!(letters.iter().all(|c| whole(c.advance)), "line {li}: whole-pixel letters, ligature parts included: {letters:?}");
+        let (got, want) = (end(&snapped, li), end(&exact, li));
+        assert!((got - want).abs() < 0.05, "line {li} ends at {got}, justified to {want}");
+    }
+}
+
+/// #5608: with fractional widths off, a justified line with a tab still ends at its justified
+/// width: the tab stop absorbs the rounding before it, so only the word spaces after the tab give
+/// back the rounding after it.
+#[test]
+fn whole_pixel_spacing_keeps_justified_lines_with_a_tab_at_their_width() {
+    let mut e = TextEngine::new();
+    let text = "aaa\taaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa";
+    let mut lay = |fractional_widths: bool| {
+        let style = CharStyle { font_family: "Inter".into(), size_pt: 13.0, tracking: 15.0, ..Default::default() };
+        let t = TextLayer { shape: TextShape::Box { x: 0.0, y: 0.0, width: 150.0, height: 1000.0 }, fractional_widths, ..styled(text, style) };
+        e.layout(&with_para(t, ParagraphStyle { align: TextAlign::JustifyLeft, ..Default::default() }), 72.0)
+    };
+    let (exact, snapped) = (lay(true), lay(false));
+    assert!(exact.lines.len() > 2, "{:?}", exact.lines);
+    assert_eq!(snapped.lines.len(), exact.lines.len(), "lines break at the same places");
+    let ink = |l: &crate::TextLayout| l.clusters.iter().filter(|c| c.line == 0 && !text[c.range.clone()].trim().is_empty()).cloned().collect::<Vec<_>>();
+    let end = |l: &crate::TextLayout| ink(l).iter().map(|c| c.x + c.advance).fold(f32::MIN, f32::max);
+    let before_tab = |l: &crate::TextLayout| ink(l).iter().filter(|c| c.range.start < 3).map(|c| c.advance.round() - c.advance).sum::<f32>();
+    assert!(before_tab(&exact).abs() > 0.1, "the sample needs rounding before the tab: {:?}", ink(&exact));
+    let (got, want) = (end(&snapped), end(&exact));
+    assert!((got - want).abs() < 0.05, "the tab's line ends at {got}, justified to {want}");
+}
+
+/// #5608: with fractional widths off, a justified line whose characters before a tab round past
+/// the tab stop the exact pen stops short of still tabs to that stop, as with them on, so the
+/// line ends at its justified width rather than one tab interval later.
+#[test]
+fn whole_pixel_spacing_keeps_a_justified_lines_tab_on_its_stop() {
+    let mut e = TextEngine::new();
+    let text = "aaa\taaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa aaaa";
+    let mut lay = |size_pt: f32, fractional_widths: bool| {
+        let style = CharStyle { font_family: "Inter".into(), size_pt, ..Default::default() };
+        let t = TextLayer { shape: TextShape::Box { x: 0.0, y: 0.0, width: 300.0, height: 1000.0 }, fractional_widths, ..styled(text, style) };
+        e.layout(&with_para(t, ParagraphStyle { align: TextAlign::JustifyLeft, ..Default::default() }), 72.0)
+    };
+    let ink = |l: &crate::TextLayout| l.clusters.iter().filter(|c| c.line == 0 && !text[c.range.clone()].trim().is_empty()).cloned().collect::<Vec<_>>();
+    let end = |l: &crate::TextLayout| ink(l).iter().map(|c| c.x + c.advance).fold(f32::MIN, f32::max);
+    // A size whose three letters fall just short of the 36 px stop and round to reach it.
+    let size = (0..400)
+        .map(|i| 10.0 + i as f32 * 0.05)
+        .find(|&size| {
+            let l = lay(size, true);
+            let letters: Vec<_> = ink(&l).into_iter().filter(|c| c.range.start < 3).collect();
+            let pen = letters.iter().map(|c| c.x + c.advance).fold(f32::MIN, f32::max);
+            let rounded = letters.iter().map(|c| c.advance.round()).sum::<f32>();
+            l.lines.len() > 1 && pen < 35.95 && pen > 35.0 && rounded >= 36.0
+        })
+        .expect("a size whose letters round onto the tab stop");
+    let (exact, snapped) = (lay(size, true), lay(size, false));
+    assert_eq!(snapped.lines.len(), exact.lines.len(), "lines break at the same places");
+    let after_tab = |l: &crate::TextLayout| cluster_x(l, 4);
+    assert!((after_tab(&exact) - 36.0).abs() < 0.05, "size {size}: {}", after_tab(&exact));
+    assert!((after_tab(&snapped) - 36.0).abs() < 0.05, "size {size}: the tab stays on its stop: {}", after_tab(&snapped));
+    let (got, want) = (end(&snapped), end(&exact));
+    assert!((got - want).abs() < 0.05, "size {size}: the tab's line ends at {got}, justified to {want}");
+}
+
+/// #5608: with fractional widths off, a justified line with one word and so no word space to
+/// take back the rounding still ends inside its box: its letters keep whole-pixel advances that
+/// are never negative, each stays within half a pixel of where it is with the setting on, so no
+/// glyph is pushed past the width the line was wrapped to, and the line ends where it ends with
+/// the setting on.
+#[test]
+fn whole_pixel_spacing_keeps_a_one_word_justified_line_inside_its_box() {
+    let mut e = TextEngine::new();
+    let word_len = 30;
+    let text = format!("{} {}", "a".repeat(word_len), "a".repeat(word_len));
+    let mut lay = |size_pt: f32, width: f32, align: TextAlign, fractional_widths: bool| {
+        let style = CharStyle { font_family: "Inter".into(), size_pt, ..Default::default() };
+        let t = TextLayer { shape: TextShape::Box { x: 0.0, y: 0.0, width, height: 1000.0 }, fractional_widths, ..styled(&text, style) };
+        e.layout(&with_para(t, ParagraphStyle { align, ..Default::default() }), 72.0)
+    };
+    let word = |l: &crate::TextLayout| l.clusters.iter().filter(|c| c.line == 0 && c.range.end <= word_len).cloned().collect::<Vec<_>>();
+    let end = |l: &crate::TextLayout| word(l).iter().map(|c| c.x + c.advance).fold(f32::MIN, f32::max);
+    let whole = |v: f32| (v - v.round()).abs() < 1e-3;
+    let mut rounded_far = 0;
+    for size in (0..20).map(|i| 10.0 + i as f32 * 0.37) {
+        let plain = lay(size, 1000.0, TextAlign::Left, true);
+        if word(&plain).iter().map(|c| c.advance.round() - c.advance).sum::<f32>() > 1.0 {
+            rounded_far += 1;
+        }
+        // A box just wide enough for the first word, so each line holds one word.
+        let width = end(&plain) + 0.01;
+        for align in [TextAlign::JustifyLeft, TextAlign::JustifyAll] {
+            let (exact, snapped) = (lay(size, width, align, true), lay(size, width, align, false));
+            assert_eq!(exact.lines.len(), 2, "size {size}, {align:?}: one word a line: {:?}", exact.lines);
+            assert_eq!(snapped.lines.len(), exact.lines.len(), "lines break at the same places");
+            let (want, got) = (word(&exact), word(&snapped));
+            assert_eq!(got.len(), want.len(), "size {size}, {align:?}: the same letters");
+            for (g, w) in got.iter().zip(&want) {
+                assert!(g.advance >= 0.0, "size {size}, {align:?}: a negative advance: {g:?}");
+                assert!((g.x - w.x).abs() <= 0.5 + 1e-3, "size {size}, {align:?}: a letter moved more than half a pixel: {g:?} vs {w:?}");
+            }
+            let letters = &got[..got.len() - 1];
+            assert!(letters.iter().all(|c| whole(c.advance)), "size {size}, {align:?}: whole-pixel letters: {letters:?}");
+            let line_end = end(&snapped);
+            assert!(line_end <= width + 1e-3, "size {size}, {align:?}: the one-word line ends at {line_end}, past its {width} px box");
+            assert!((line_end - end(&exact)).abs() < 0.05, "size {size}, {align:?}: the line ends at {line_end}, justified to {}", end(&exact));
+        }
+    }
+    assert!(rounded_far > 0, "the sample needs sizes whose letters round up by more than a pixel");
+}
+
+/// #5608 review: with fractional widths off, a justified line whose letters round up by more in
+/// all than its one word space is wide never gives that space a negative advance, so the second
+/// word never overlaps the first; the line still ends where it ends with the setting on.
+#[test]
+fn whole_pixel_spacing_never_gives_a_justified_word_space_a_negative_advance() {
+    let mut e = TextEngine::new();
+    let word_len = 24;
+    let word = "a".repeat(word_len);
+    let text = format!("{word} {word} {word}");
+    let mut lay = |size_pt: f32, width: f32, fractional_widths: bool| {
+        let style = CharStyle { font_family: "Inter".into(), size_pt, ..Default::default() };
+        let t = TextLayer { shape: TextShape::Box { x: 0.0, y: 0.0, width, height: 1000.0 }, fractional_widths, ..styled(&text, style) };
+        e.layout(&with_para(t, ParagraphStyle { align: TextAlign::JustifyLeft, ..Default::default() }), 72.0)
+    };
+    // The first line's two words and the space between them.
+    let first = |l: &crate::TextLayout| l.clusters.iter().filter(|c| c.line == 0 && c.range.end <= 2 * word_len + 1).cloned().collect::<Vec<_>>();
+    let end = |l: &crate::TextLayout| first(l).iter().map(|c| c.x + c.advance).fold(f32::MIN, f32::max);
+    let mut squeezed = 0;
+    for size in (0..30).map(|i| 10.0 + i as f32 * 0.29) {
+        let plain = lay(size, 1000.0, true);
+        // A box just wide enough for the first two words, so the space is barely stretched.
+        let width = end(&plain) + 0.01;
+        let (exact, snapped) = (lay(size, width, true), lay(size, width, false));
+        assert_eq!(exact.lines.len(), 2, "size {size}: two words on the first line: {:?}", exact.lines);
+        assert_eq!(snapped.lines.len(), exact.lines.len(), "lines break at the same places");
+        let (want, got) = (first(&exact), first(&snapped));
+        assert_eq!(got.len(), want.len(), "size {size}: the same characters");
+        let space = want.iter().find(|c| c.range.start == word_len).map_or(0.0, |c| c.advance);
+        let letters: f32 = want.iter().filter(|c| c.range.start != word_len).map(|c| c.advance.round() - c.advance).sum();
+        if letters > space {
+            squeezed += 1;
+        }
+        for (i, g) in got.iter().enumerate() {
+            assert!(g.advance >= 0.0, "size {size}: a negative advance: {g:?}");
+            if let Some(next) = got.get(i + 1) {
+                assert!(next.x >= g.x - 1e-3, "size {size}: a character overlaps the one before it: {next:?} after {g:?}");
+            }
+        }
+        let line_end = end(&snapped);
+        assert!(line_end <= width + 1e-3, "size {size}: the line ends at {line_end}, past its {width} px box");
+        assert!((line_end - end(&exact)).abs() < 0.05, "size {size}: the line ends at {line_end}, justified to {}", end(&exact));
+    }
+    assert!(squeezed > 0, "the sample needs sizes whose letters round up by more than the space is wide");
+}

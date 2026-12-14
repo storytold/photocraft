@@ -29,6 +29,8 @@ struct KernSlot {
     size: f32,
     rtl: bool,
     blank: bool,
+    /// Draws something: not blank, or a glyphless part of a ligature a box line draws (#5608).
+    ink: bool,
     /// Advance along the line (px, horizontal scale included).
     advance: f32,
     /// What horizontal scale adds to the shaped advance (px; negative below 100%).
@@ -145,6 +147,12 @@ fn collect_kern_slots(line: &Line<'_>, para: &Para<'_>) -> Vec<KernSlot> {
             let mut gl = c.glyphs();
             let first = gl.next().map(|g| g.id);
             let last = gl.last().map(|g| g.id).or(first);
+            let prefix = c.text_range().end <= para.prefix.len();
+            let blank = prefix
+                || match &hidden {
+                    Some(h) => h.binary_search(&c.text_range().start).is_ok(),
+                    None => first.is_none() || c.is_space_or_nbsp(),
+                };
             slots.push(KernSlot {
                 run: run.index(),
                 start: c.text_range().start,
@@ -155,11 +163,9 @@ fn collect_kern_slots(line: &Line<'_>, para: &Para<'_>) -> Vec<KernSlot> {
                 coords: run.normalized_coords().to_vec(),
                 size: run.font_size(),
                 rtl: c.is_rtl(),
-                blank: c.text_range().end <= para.prefix.len()
-                    || match &hidden {
-                        Some(h) => h.binary_search(&c.text_range().start).is_ok(),
-                        None => first.is_none() || c.is_space_or_nbsp(),
-                    },
+                blank,
+                // Point text already counts a visible ligature's continuation as drawn.
+                ink: !blank || (!prefix && hidden.is_none() && c.is_ligature_continuation() && !c.is_space_or_nbsp()),
                 upright: env.vertical && c.first_style().brush.1 != VClass::Rotate as u8,
                 advance: c.advance() * hs,
                 growth: c.advance() * (hs - 1.0),
@@ -425,12 +431,102 @@ impl Para<'_> {
         kern_px
     }
 
+    /// Fractional widths off (#5608): each character's spacing along the line (its advance with
+    /// tracking and horizontal scale, plus its kerning) becomes a whole number of text-space
+    /// pixels, by adding the rounding to its kerning, so carets, alignment and the line's extent
+    /// follow. The line's trailing whitespace (after its last ink in the text, which a
+    /// right-to-left line shows before that ink) is outside its extent and keeps its exact
+    /// advance. On a line justified to fill its width (`fills_width`), the word spaces between
+    /// its ink, which justification sizes, take back what rounding added to its characters, so
+    /// the line fills that width and no more. A tab stop absorbs everything before it (the tab's
+    /// own kerning is set by [`Self::apply_tab_stops`], which picks such a line's stops from its
+    /// unrounded pen), so only the rounding after the line's last tab is taken back, by the word
+    /// spaces after it. A line with no such word space (one word), or whose word spaces are too
+    /// narrow to take the rounding back without a negative advance, rounds its characters' pen
+    /// positions instead (its word spaces included), so each stays within half a pixel of its
+    /// exact place and the rounding never accumulates; its last character then ends at the line's
+    /// exact extent, inside its box.
+    fn whole_pixel_spacing(&self, slots: &[KernSlot], kern_px: &mut [f32], fills_width: bool) {
+        let (Some(first_ink), Some(last_ink)) = (slots.iter().position(|s| s.ink), slots.iter().rposition(|s| s.ink)) else { return };
+        let ink_end = slots.iter().filter(|s| s.ink).map(|s| s.text_range.end).max().unwrap_or(0);
+        let after_tab = slots.iter().rposition(|s| s.tab).map_or(0, |t| t + 1);
+        let mut word_space: Vec<bool> = slots
+            .iter()
+            .enumerate()
+            .map(|(j, s)| fills_width && !s.ink && !s.tab && j > first_ink && j < last_ink && j >= after_tab && s.start >= self.prefix.len())
+            .collect();
+        let mut spaces = word_space.iter().filter(|&&space| space).count();
+        let kept = |s: &KernSlot, space: bool| !(space || s.tab || s.start < self.prefix.len() || (!s.ink && s.text_range.start >= ink_end));
+        if spaces > 0 {
+            // What rounding each spacing would add after the last tab, for the word spaces to take back.
+            let rounding: f32 = slots
+                .iter()
+                .zip(kern_px.iter())
+                .zip(&word_space)
+                .skip(after_tab)
+                .filter(|((s, _), space)| kept(s, **space))
+                .map(|((s, kern), _)| s.advance + kern)
+                .filter(|spacing| spacing.is_finite())
+                .map(|spacing| spacing.round() - spacing)
+                .sum();
+            let back = rounding / spaces as f32;
+            let squeezed = slots.iter().zip(kern_px.iter()).zip(&word_space).any(|((s, kern), space)| *space && s.advance + kern - back < 0.0);
+            if squeezed {
+                word_space.fill(false);
+                spaces = 0;
+            }
+        }
+        // One word filling its width, or word spaces too narrow for the take-back: round pen
+        // positions after the last tab, not each spacing.
+        let by_position = fills_width && spaces == 0;
+        let (mut exact_pen, mut pen) = (0.0f32, 0.0f32);
+        let mut added = 0.0f32;
+        for (j, ((s, kern), &space)) in slots.iter().zip(kern_px.iter_mut()).zip(&word_space).enumerate() {
+            if !kept(s, space) {
+                continue;
+            }
+            let spacing = s.advance + *kern;
+            if !spacing.is_finite() {
+                continue;
+            }
+            if by_position && j >= after_tab {
+                exact_pen += spacing;
+                let rounded = exact_pen.round();
+                *kern += rounded - pen - spacing;
+                pen = rounded;
+                added = pen - exact_pen;
+            } else {
+                let rounding = spacing.round() - spacing;
+                *kern += rounding;
+                if j >= after_tab {
+                    added += rounding;
+                }
+            }
+        }
+        if spaces > 0 {
+            let back = added / spaces as f32;
+            for (kern, _) in kern_px.iter_mut().zip(&word_space).filter(|(_, space)| **space) {
+                *kern -= back;
+            }
+        } else if by_position && last_ink >= after_tab {
+            // No word space to take it back: the last character takes back the at most half a
+            // pixel its rounded position is off by, so the line ends at its exact extent, inside
+            // its box.
+            if let Some(kern) = kern_px.get_mut(last_ink) {
+                *kern -= added;
+            }
+        }
+    }
+
     /// Tabs: the "kerning" after a tab takes the pen to the next stop, measured from the anchor or
     /// the box edge as if the line were left-aligned (alignment then moves the whole line).
     /// Returns the tab width and horizontal-scale growth in the line's trailing whitespace, which
-    /// is outside its extent.
-    fn apply_tab_stops(&self, slots: &[KernSlot], kern_px: &mut [f32], line_index: usize) -> (f32, f32) {
+    /// is outside its extent. With `exact_kern` (a justified line's kerning before whole-pixel
+    /// spacing), each stop is the one the unrounded pen reaches, so rounding before a tab never
+    /// carries it on to the following stop and past the line's justified width.
+    fn apply_tab_stops(&self, slots: &[KernSlot], kern_px: &mut [f32], exact_kern: Option<&[f32]>, line_index: usize) -> (f32, f32) {
         let mut pos = self.indent_start + if line_index == 0 { self.first_indent } else { 0.0 };
+        let mut exact_pos = pos;
         let mut trailing_tabs = 0.0f32;
         let mut trailing_growth = 0.0f32;
         // Whether every slot after `j` is blank, from one reverse scan rather than one per slot.
@@ -441,12 +537,17 @@ impl Para<'_> {
                 trailing_growth += s.growth;
             }
             if s.tab {
-                kern_px[j] = super::next_tab_stop(pos, self.tab_px) - pos - s.advance;
+                kern_px[j] = super::next_tab_stop(exact_pos, self.tab_px) - pos - s.advance;
                 if rest_blank {
                     trailing_tabs += kern_px[j];
                 }
             }
-            pos += s.advance + kern_px.get(j).copied().unwrap_or(0.0);
+            let kern = kern_px.get(j).copied().unwrap_or(0.0);
+            pos += s.advance + kern;
+            exact_pos = match exact_kern {
+                Some(exact) if !s.tab => exact_pos + s.advance + exact.get(j).copied().unwrap_or(0.0),
+                _ => pos,
+            };
         }
         (trailing_tabs, trailing_growth)
     }
@@ -552,7 +653,17 @@ impl Para<'_> {
         let slots = collect_kern_slots(line, self);
         let adv = m.advance - self.trailing_blank(&slots, m.trailing_whitespace);
         let mut kern_px = self.kerning(optical, &slots);
-        let (trailing_tabs, trailing_growth) = self.apply_tab_stops(&slots, &mut kern_px, f.index);
+        let justified = matches!(self.ps.align, TextAlign::JustifyLeft | TextAlign::JustifyCenter | TextAlign::JustifyRight | TextAlign::JustifyAll);
+        let mut exact_kern = None;
+        if !env.fractional_widths {
+            // Justified lines fill their width, except a paragraph's last unless it is Justify All.
+            let fills_width = env.wraps && justified && (!f.last || self.ps.align == TextAlign::JustifyAll);
+            if fills_width {
+                exact_kern = Some(kern_px.clone());
+            }
+            self.whole_pixel_spacing(&slots, &mut kern_px, fills_width);
+        }
+        let (trailing_tabs, trailing_growth) = self.apply_tab_stops(&slots, &mut kern_px, exact_kern.as_deref(), f.index);
         let line_kern: f32 = kern_px.iter().sum::<f32>() - trailing_tabs;
         let growth = if self.env.path_range.is_some() { slots.iter().map(|s| s.growth).sum::<f32>() - trailing_growth } else { 0.0 };
         let dx = self.line_start(f, m.offset, adv, line_kern + growth);
@@ -565,7 +676,7 @@ impl Para<'_> {
             }
         }
         if env.vertical {
-            state.extra -= squeeze_punctuation(env.text, &mut out.clusters[c0..], &mut out.glyphs[g0..]);
+            state.extra -= squeeze_punctuation(env.text, &mut out.clusters[c0..], &mut out.glyphs[g0..], env.fractional_widths);
         }
         if env.wraps && f.last && self.ps.align == TextAlign::JustifyAll {
             let slack = self.justify_avail(f) - (adv + state.extra);
@@ -573,7 +684,6 @@ impl Para<'_> {
         }
         // A line a forced line break (Shift+Return) ends is justified like the paragraph's other
         // lines, as in Photoshop; parley leaves a line ending in a newline unjustified.
-        let justified = matches!(self.ps.align, TextAlign::JustifyLeft | TextAlign::JustifyCenter | TextAlign::JustifyRight | TextAlign::JustifyAll);
         if env.wraps && justified && !f.last && self.text_of(line.text_range()).ends_with('\n') {
             let slack = self.justify_avail(f) - (adv + state.extra);
             state.extra += justify_spaces(out, (c0, g0, d0), &state.owners, env.vertical, slack, env.text);

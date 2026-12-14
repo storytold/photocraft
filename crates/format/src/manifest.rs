@@ -304,6 +304,11 @@ pub enum ContentM {
         antialias: text::AntiAlias,
         #[serde(default)]
         warp: Option<text::TextWarp>,
+        /// Fractional widths, written only when off (`Some(false)`). Absent, the layer's `psd_raw`
+        /// EngineData says it, else it is on: files from before the field existed keep the
+        /// setting of a type layer they brought in from a PSD.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fractional_widths: Option<bool>,
     },
     Shape {
         fill: Option<Fill>,
