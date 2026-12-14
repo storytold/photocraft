@@ -280,7 +280,13 @@ fn text_layers(
             if let LayerContent::Text(text) = &layer.content {
                 let shared = photocraft_text::shared();
                 let mut engine = shared.lock().unwrap_or_else(|error| error.into_inner());
-                let layout = engine.layout(text, dpi as f32);
+                // Faux bold widens each glyph's advance in the layout; the PDF's origins are those of the plain glyphs
+                // its fake bold was stroked over, so the origins are checked against the layout without it.
+                let mut plain = text.clone();
+                for run in &mut plain.runs {
+                    run.style.faux_bold = false;
+                }
+                let layout = engine.layout(&plain, dpi as f32);
                 // PDF spacing is already in the glyph origins. A word-gap heuristic cannot
                 // preserve TJ, character spacing, or explicitly positioned glyphs. Keep a run
                 // editable only if the actual text layout reproduces every recorded origin.

@@ -34,11 +34,13 @@ fn embedded_smart_object_row_lists_the_measured_entries() {
     let m = menu(&app, id);
     let convert = at(&m, "layer.smartObjects.convertToSmartObject");
     let via_copy = at(&m, "layer.smartObjects.newSmartObjectViaCopy");
+    let relink = at(&m, "layer.smartObjects.relinkToFile");
     let replace = at(&m, "layer.smartObjects.replaceContents");
     let export = at(&m, "layer.smartObjects.exportContents");
     let to_linked = at(&m, "layer.smartObjects.convertToLinked");
     let to_layers = at(&m, "layer.smartObjects.convertToLayers");
     assert_eq!(via_copy, convert + 1, "New Smart Object via Copy follows Convert to Smart Object");
+    assert!(relink < replace, "Relink to File… before Replace Contents… (#18908)");
     assert!(export > replace, "Export Contents… after Replace Contents…");
     assert!(to_linked < to_layers, "Convert to Linked… before Convert to Layers");
     assert_eq!(m[convert].as_ref().map(|(_, on)| *on), Some(true), "Convert to Smart Object stays live on a smart object");

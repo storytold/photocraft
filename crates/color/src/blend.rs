@@ -569,6 +569,36 @@ pub fn blend_rgb_within(mode: BlendMode, cb: [f32; 3], cs: [f32; 3], top: f32) -
     }
 }
 
+/// [`blend_rgb`] on 8-bit pixels: Darker Color and Lighter Color compare whole-level
+/// luminosities of the 8-bit pixels and keep the base when the two are equal (#17533). The other
+/// modes are [`blend_rgb`]. 16- and 32-bit documents were not measured and keep [`blend_rgb`].
+pub fn blend_rgb_8bit(mode: BlendMode, cb: [f32; 3], cs: [f32; 3]) -> [f32; 3] {
+    match mode {
+        BlendMode::DarkerColor => {
+            if level_lum(cs) < level_lum(cb) {
+                cs
+            } else {
+                cb
+            }
+        }
+        BlendMode::LighterColor => {
+            if level_lum(cs) > level_lum(cb) {
+                cs
+            } else {
+                cb
+            }
+        }
+        m => blend_rgb(m, cb, cs),
+    }
+}
+
+/// [`lum`] of the 8-bit pixel nearest `c`, as a whole level 0..=255; a half level rounds down.
+/// Integer arithmetic, so a half is exact.
+fn level_lum(c: [f32; 3]) -> u32 {
+    let [r, g, b] = c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u32);
+    (30 * r + 59 * g + 11 * b + 49) / 100
+}
+
 /// [`blend_rgb`] for 32-bit float documents: separable modes use [`blend_channel_hdr`], and the
 /// non-separable ones keep values above 1 ([`blend_rgb_within`] at `f32::MAX`).
 pub fn blend_rgb_hdr(mode: BlendMode, cb: [f32; 3], cs: [f32; 3]) -> [f32; 3] {
@@ -647,6 +677,18 @@ fn nonseparable_hdr_wide(mode: BlendMode, cb: [f32; 3], cs: [f32; 3]) -> [f32; 3
 /// `αo·Co = (1−αs)·αb·Cb + (1−αb)·αs·Cs + αs·αb·B(Cb,Cs)`.
 /// Dissolve must be resolved by the caller (per-pixel coverage decision) before calling.
 pub fn composite(mode: BlendMode, backdrop: [f32; 4], source: [f32; 4], opacity: f32) -> [f32; 4] {
+    composite_with(blend_rgb, mode, backdrop, source, opacity)
+}
+
+/// [`composite`] blending with [`blend_rgb_8bit`], for 8-bit pixels.
+pub fn composite_8bit(mode: BlendMode, backdrop: [f32; 4], source: [f32; 4], opacity: f32) -> [f32; 4] {
+    composite_with(blend_rgb_8bit, mode, backdrop, source, opacity)
+}
+
+type BlendRgb = fn(BlendMode, [f32; 3], [f32; 3]) -> [f32; 3];
+
+#[inline]
+fn composite_with(blend: BlendRgb, mode: BlendMode, backdrop: [f32; 4], source: [f32; 4], opacity: f32) -> [f32; 4] {
     let ab = backdrop[3];
     let as_ = source[3] * opacity;
     if as_ <= 0.0 {
@@ -654,7 +696,7 @@ pub fn composite(mode: BlendMode, backdrop: [f32; 4], source: [f32; 4], opacity:
     }
     let cb = [backdrop[0], backdrop[1], backdrop[2]];
     let cs = [source[0], source[1], source[2]];
-    let b = blend_rgb(mode, cb, cs);
+    let b = blend(mode, cb, cs);
     let ao = as_ + ab * (1.0 - as_);
     if ao <= 0.0 {
         return [0.0; 4];
@@ -672,11 +714,21 @@ pub fn composite(mode: BlendMode, backdrop: [f32; 4], source: [f32; 4], opacity:
 /// Transparency): "source atop", `Co = (1−αs)·Cb + αs·B(Cb,Cs)`, `αo = αb`. Unlike source-over
 /// followed by restoring the alpha, a half-transparent backdrop takes the new colour by `αs` alone.
 pub fn composite_atop(mode: BlendMode, backdrop: [f32; 4], source: [f32; 4], opacity: f32) -> [f32; 4] {
+    composite_atop_with(blend_rgb, mode, backdrop, source, opacity)
+}
+
+/// [`composite_atop`] blending with [`blend_rgb_8bit`], for 8-bit pixels.
+pub fn composite_atop_8bit(mode: BlendMode, backdrop: [f32; 4], source: [f32; 4], opacity: f32) -> [f32; 4] {
+    composite_atop_with(blend_rgb_8bit, mode, backdrop, source, opacity)
+}
+
+#[inline]
+fn composite_atop_with(blend: BlendRgb, mode: BlendMode, backdrop: [f32; 4], source: [f32; 4], opacity: f32) -> [f32; 4] {
     let as_ = source[3] * opacity;
     if as_ <= 0.0 {
         return backdrop;
     }
-    let b = blend_rgb(mode, [backdrop[0], backdrop[1], backdrop[2]], [source[0], source[1], source[2]]);
+    let b = blend(mode, [backdrop[0], backdrop[1], backdrop[2]], [source[0], source[1], source[2]]);
     let mut out = backdrop;
     for i in 0..3 {
         out[i] = (1.0 - as_) * backdrop[i] + as_ * b[i];
@@ -798,3 +850,7 @@ mod key_tests {
         assert_eq!(BlendMode::from_key("no-such-mode"), None);
     }
 }
+
+#[cfg(test)]
+#[path = "blend/darker_lighter_tie_tests.rs"]
+mod darker_lighter_tie_tests;

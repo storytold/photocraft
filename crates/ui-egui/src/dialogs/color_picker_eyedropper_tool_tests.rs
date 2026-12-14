@@ -172,7 +172,8 @@ fn a_type_edit_keeps_the_type_tool() {
     app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
     crate::tool_memory::select(&mut app, Tool::Type);
     let layer = app.run("type.create", json!({"text": "Hello", "color": "#000000", "size": 24, "x": 20, "y": 50})).unwrap()["layer"].as_u64().unwrap();
-    app.ui.text_edit = Some(crate::state::TextEdit { layer, document: None, caret: 0, anchor: 0, session: "s".into(), created: false, mask: false });
+    app.ui.text_edit =
+        Some(crate::state::TextEdit { layer, document: None, caret: 0, anchor: 0, session: "s".into(), created: false, mask: false, mask_start_mode: None });
     assert!(app.ui.text_edit.is_some());
     let id = open(&mut app, "foreground");
     crate::canvas::testing::frame(&mut app);
@@ -258,8 +259,16 @@ fn a_letter_held_through_the_close_gives_back_the_tool_from_before_the_picker() 
     // V held: the Move tool springs in over the Eyedropper.
     let app = h.state_mut();
     app.ui.tool = Tool::Move;
-    app.ui.spring =
-        Some(crate::spring_tools::Spring { previous: Tool::Eyedropper, tool: Tool::Move, keys: vec!['v'], since: 0.0, up: None, used: true, released: false });
+    app.ui.spring = Some(crate::spring_tools::Spring {
+        previous: Tool::Eyedropper,
+        tool: Tool::Move,
+        keys: vec!['v'],
+        commands: vec![],
+        since: 0.0,
+        up: None,
+        used: true,
+        released: false,
+    });
     h.run_steps(2);
     assert_eq!(h.state().ui.tool, Tool::Move, "the held letter's tool while the picker is open");
     close_with(&mut h, "Cancel");
@@ -294,8 +303,16 @@ fn a_letter_held_when_the_picker_opens_gives_back_the_selected_tool() {
         let mut h = harness(Tool::Brush);
         let app = h.state_mut();
         app.ui.tool = Tool::Move;
-        app.ui.spring =
-            Some(crate::spring_tools::Spring { previous: Tool::Brush, tool: Tool::Move, keys: vec!['v'], since: 0.0, up: None, used: true, released: false });
+        app.ui.spring = Some(crate::spring_tools::Spring {
+            previous: Tool::Brush,
+            tool: Tool::Move,
+            keys: vec!['v'],
+            commands: vec![],
+            since: 0.0,
+            up: None,
+            used: true,
+            released: false,
+        });
         open(h.state_mut(), "foreground");
         h.run_steps(4);
         assert_eq!(h.state().ui.tool, Tool::Eyedropper, "release first {release_first}: the Eyedropper while open");

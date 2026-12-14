@@ -32,7 +32,7 @@ use craft::ui::primitives::Draw;
 use craft::ui::text::NumberField;
 use egui::{Pos2, Stroke, StrokeKind};
 use photocraft_doc::StrokeAlign;
-use photocraft_doc::{Frame, Layer, LayerContent, LayerId};
+use photocraft_doc::{DocId, Frame, Layer, LayerContent, LayerId};
 use photocraft_engine::presets::PresetsExt;
 use photocraft_geom::{Affine, Point, Rect};
 use serde::{Deserialize, Serialize};
@@ -45,12 +45,18 @@ mod content_drag_tests;
 mod options_stroke_target_tests;
 mod properties;
 #[cfg(test)]
+mod properties_stroke_picker_tests;
+#[cfg(test)]
+mod properties_stroke_range_tests;
+#[cfg(test)]
 mod snap_tests;
 #[cfg(test)]
 mod star_radius_bar_tests;
 mod stroke;
 #[cfg(test)]
 mod stroke_options_tests;
+#[cfg(test)]
+mod stroke_picker_tests;
 pub(crate) mod task_bar;
 pub(crate) use properties::properties;
 
@@ -169,9 +175,10 @@ fn snapped(snaps: Option<KRect>, delta: craft::behavior::kurbo::Vec2, mods: Mods
 }
 
 /// A press inside a frame that holds an image (#13878): a drag moves the image alone, one "Move" step on release,
-/// and leaves it the active layer; a click keeps frame and image selected.
+/// and leaves it the active layer; a click keeps frame and image selected. Without a frame, a shape lying above an
+/// empty frame under the press (#13882): a drag moves the shape and the frame stays.
 struct ImageMove {
-    frame: LayerId,
+    frame: Option<LayerId>,
     image: LayerId,
     gesture: MoveGesture,
     /// The host called `drag` in this press: the pointer went past the click distance.
@@ -235,22 +242,50 @@ fn path_visible(doc: &photocraft_doc::Document, path: &[usize]) -> bool {
 fn visible(app: &PhotocraftApp, id: LayerId) -> bool {
     app.session.active().is_some_and(|st| st.doc.path_of(id).is_some_and(|p| path_visible(&st.doc, &p)))
 }
-fn content_layer(app: &PhotocraftApp, r: [i64; 4]) -> Option<u64> {
-    let st = app.session.active()?;
-    st.doc.walk().into_iter().rev().find_map(|(path, _, l)| {
-        if !matches!(l.content, LayerContent::Raster(_) | LayerContent::Smart(_)) || st.doc.is_background(l.id) || !path_visible(&st.doc, &path) {
-            return None;
-        }
-        let locks = st.doc.effective_locks(l.id);
-        if locks.position || locks.all || photocraft_engine::frame_cmds::frame_of(&st.doc, l.id).is_some() {
-            return None;
-        }
-        let b = photocraft_engine::transform_cmds::transform_bounds(&st.doc, l);
-        (!b.is_empty() && i64::from(b.x0) < r[2] && r[0] < i64::from(b.x1) && i64::from(b.y0) < r[3] && r[1] < i64::from(b.y1)).then_some(l.id.0)
-    })
+fn content_layer(app: &PhotocraftApp, r: [i64; 4]) -> Result<Option<u64>, String> {
+    let Some(st) = app.session.active() else { return Ok(None) };
+    st.doc
+        .walk()
+        .into_iter()
+        .rev()
+        .find_map(|(path, _, l)| {
+            if !matches!(l.content, LayerContent::Raster(_) | LayerContent::Smart(_)) || st.doc.is_background(l.id) || !path_visible(&st.doc, &path) {
+                return None;
+            }
+            let locks = st.doc.effective_locks(l.id);
+            if locks.position || locks.all || photocraft_engine::frame_cmds::frame_of(&st.doc, l.id).is_some() {
+                return None;
+            }
+            let b = photocraft_engine::transform_cmds::transform_bounds(&st.doc, l);
+            if b.is_empty() || !(i64::from(b.x0) < r[2] && r[0] < i64::from(b.x1) && i64::from(b.y0) < r[3] && r[1] < i64::from(b.y1)) {
+                return None;
+            }
+            // Each frame dimension must reach one third of the layer's unclipped bounds, not just overlap it (#13861).
+            // Widen before subtracting so even extreme input coordinates cannot overflow.
+            let whole = photocraft_engine::transform_cmds::whole_layer_bounds(&st.doc, l);
+            let width = i128::from(r[2]) - i128::from(r[0]);
+            let height = i128::from(r[3]) - i128::from(r[1]);
+            if width * 3 < i128::from(whole.x1) - i128::from(whole.x0) || height * 3 < i128::from(whole.y1) - i128::from(whole.y0) {
+                return None;
+            }
+            // Raster capture converts the complete layer to a Smart Object. Its raw bounds
+            // can survive a mask that leaves nothing to convert; try the next usable layer.
+            // Existing Smart Objects are captured directly, without this conversion.
+            if matches!(l.content, LayerContent::Raster(_)) {
+                match photocraft_engine::smart_cmds::layer_has_smart_content(&st.doc, l) {
+                    Ok(true) => {}
+                    Ok(false) => return None,
+                    Err(e) => return Some(Err(e.to_string())),
+                }
+            }
+            Some(Ok(l.id.0))
+        })
+        .transpose()
 }
 #[cfg(test)]
 mod content_pick_tests;
+#[cfg(test)]
+mod content_threshold_tests;
 
 fn report(app: &mut PhotocraftApp, r: Result<Value, String>) {
     if let Err(e) = r {
@@ -314,11 +349,10 @@ fn shape_params(app: &PhotocraftApp, r: [i64; 4]) -> Value {
     if let Some(percent) = star_percent(&app.ui.frame_tool) {
         p["starRatio"] = json!(percent);
     }
-    if shape == "custom" {
-        let name = app.ui.presets_ui.shape();
-        if let Some(sh) = photocraft_engine::presets::shapes::all_groups(&app.session).iter().flat_map(|g| &g.items).find(|s| s.name == name) {
-            p["path"] = photocraft_engine::vector_cmds::path_json(&sh.path);
-        }
+    if shape == "custom"
+        && let Some(sh) = crate::panels::preset_browser::chosen_shape(app)
+    {
+        p["path"] = photocraft_engine::vector_cmds::path_json(&sh.path);
     }
     if let Some(s) = &app.ui.frame_tool.stroke {
         p["stroke"] = stroke::json(s);
@@ -352,6 +386,44 @@ fn inside(f: &Frame, p: [f64; 2]) -> bool {
     let (Some(x1), Some(y1)) = (x.checked_add(1), y.checked_add(1)) else { return false };
     photocraft_vector::path_coverage(&f.outline(), Rect::new(x, y, x1, y1)).first().is_some_and(|v| *v > 0.0)
 }
+/// Whether a group above the layer at `path` clips it away at `p`: a frame group clips its children to its
+/// outline, and a group's enabled vector mask to its path. A shape visible there only outside that outline
+/// is not what the press is on.
+fn clipped_by_ancestor(doc: &photocraft_doc::Document, path: &[usize], pixel: Rect, p: [f64; 2]) -> bool {
+    (1..path.len()).filter_map(|n| doc.layer_at(path.get(..n)?)).any(|group| {
+        group.frame.as_ref().is_some_and(|f| !inside(f, p))
+            || group.vector_mask.as_ref().is_some_and(|m| m.enabled && !photocraft_vector::path_coverage(&m.path, pixel).first().is_some_and(|v| *v > 0.0))
+    })
+}
+/// The shape layer drawn above the empty frame `frame` whose fill covers `p` (#13882): visible,
+/// not position-locked, the topmost one. Other kinds of layers above a frame, and frames that hold
+/// an image, weren't measured and keep today's press.
+fn shape_above(app: &PhotocraftApp, frame: LayerId, p: [f64; 2]) -> Option<LayerId> {
+    let st = app.session.active()?;
+    if !st.doc.layer(frame)?.children().is_none_or(<[Layer]>::is_empty) {
+        return None;
+    }
+    let (x, y) = (p[0].floor() as i32, p[1].floor() as i32);
+    let pixel = Rect::new(x, y, x.checked_add(1)?, y.checked_add(1)?);
+    for (path, _, l) in st.doc.walk().into_iter().rev() {
+        if l.id == frame {
+            return None;
+        }
+        let LayerContent::Shape(sh) = &l.content else { continue };
+        let locks = st.doc.effective_locks(l.id);
+        if path_visible(&st.doc, &path)
+            && !(locks.all || locks.position)
+            && sh.fill.is_some()
+            && photocraft_vector::path_coverage(&sh.path, pixel).first().is_some_and(|v| *v > 0.0)
+            && !clipped_by_ancestor(&st.doc, &path, pixel, p)
+        {
+            return Some(l.id);
+        }
+    }
+    None
+}
+#[cfg(test)]
+mod hit_order_tests;
 pub(crate) fn frame_at(app: &PhotocraftApp, p: [f64; 2]) -> Option<LayerId> {
     let st = app.session.active()?;
     let zoom = f64::from(app.point_zoom());
@@ -390,7 +462,7 @@ fn frame_affine(b: &BoxState) -> Affine {
 fn child_box(app: &PhotocraftApp, id: LayerId) -> Option<BoxState> {
     let st = app.session.active()?;
     let child = st.doc.layer(id)?.children()?.first()?;
-    let b = photocraft_engine::transform_cmds::transform_frame(&st.doc, child);
+    let b = photocraft_engine::transform_cmds::content_frame(&st.doc, child);
     Some(BoxState::from_rect(KRect::new(f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1))))
 }
 
@@ -492,6 +564,11 @@ fn press_rule(app: &mut PhotocraftApp, at: KPoint, clicks: u32, reach: f64, styl
             && child_box(app, id).is_some_and(|b| matches!(content_part(&b, at, reach, reference_point), BoxPart::Corner(_) | BoxPart::Edge(_)))
     });
     let Some(id) = content_control.then(|| active.map(|(id, _)| id)).flatten().or_else(|| frame_at(app, p)) else { return Pressed::Draw };
+    // A shape lying above an empty frame where the press is: the drag moves the shape, one "Move" step, and the
+    // frame stays (#13882). The frame's bounds are no gesture for it, so it does not snap them.
+    if !content_control && let Some(shape) = shape_above(app, id, p) {
+        return Pressed::Image(ImageMove { frame: None, image: shape, gesture: MoveGesture::press(style, at, mods, Directions::Eight), dragged: false });
+    }
     let (frame, t, image) = {
         let Some(st) = app.session.active() else { return Pressed::Done };
         let Some(l) = st.doc.layer(id) else { return Pressed::Done };
@@ -518,7 +595,7 @@ fn press_rule(app: &mut PhotocraftApp, at: KPoint, clicks: u32, reach: f64, styl
     if t == Target::Both
         && let Some(image) = image
     {
-        return Pressed::Image(ImageMove { frame: id, image, gesture: MoveGesture::press(style, at, mods, Directions::Eight), dragged: false });
+        return Pressed::Image(ImageMove { frame: Some(id), image, gesture: MoveGesture::press(style, at, mods, Directions::Eight), dragged: false });
     }
     if t != Target::Frame {
         let ctx = app.ctx().clone();
@@ -645,7 +722,9 @@ fn release_image(app: &mut PhotocraftApp, m: ImageMove, at: KPoint, mods: Mods, 
     if !dragged || (dx, dy) == (0, 0) {
         return;
     }
-    select(app, frame, Target::Content);
+    if let Some(frame) = frame {
+        select(app, frame, Target::Content);
+    }
     let r = app.run("layer.translate", json!({"layer":image.0,"dx":dx,"dy":dy}));
     report(app, r);
 }
@@ -723,8 +802,13 @@ fn make_frame(app: &mut PhotocraftApp, b: KRect) {
         return;
     }
     let mut p = shape_params(app, r);
-    if let Some(id) = content_layer(app, r) {
-        p["layer"] = json!(id);
+    match content_layer(app, r) {
+        Ok(Some(id)) => p["layer"] = json!(id),
+        Ok(None) => {}
+        Err(e) => {
+            report(app, Err(e));
+            return;
+        }
     }
     match app.run("layer.new.frame", p) {
         Ok(v) => {
@@ -1067,6 +1151,33 @@ pub(crate) fn stroke_after_swatch(style: &photocraft_doc::ShapeStroke, paint: &P
     }
 }
 
+/// Commits a full picker color to the next frame's stroke, just like a swatch.
+pub(crate) fn confirm_stroke_color(app: &mut PhotocraftApp, color: craft::theme::Srgba) {
+    let tool = &mut app.ui.frame_tool;
+    let style = tool.stroke.as_ref().unwrap_or(&tool.stroke_style);
+    if let Some(Some(stroke)) = stroke_after_swatch(style, &Paint::Solid(color)) {
+        tool.stroke_style = stroke.clone();
+        tool.stroke = Some(stroke);
+    }
+}
+
+/// The Color Picker's OK for the stroke of frame `layer` in Properties (#2144): the stroke takes the colour and keeps its
+/// width, alignment and the colour's alpha; a frame whose stroke was turned off meanwhile gets the default stroke.
+pub(crate) fn confirm_frame_stroke_color(app: &mut PhotocraftApp, document: DocId, layer: LayerId, color: craft::theme::Srgba) -> Result<Value, String> {
+    let st = app.session.active().ok_or("no document open")?;
+    if st.doc.id != document {
+        return Err("the target document is no longer active".into());
+    }
+    let frame = st.doc.layer(layer).and_then(|l| l.frame.as_ref()).ok_or("the target frame no longer exists")?;
+    let mut s = frame.stroke.clone().unwrap_or_default();
+    let alpha = match s.paint {
+        photocraft_doc::Fill::Solid(c) => c.alpha,
+        _ => 1.0,
+    };
+    s.paint = photocraft_doc::Fill::Solid(photocraft_doc::Color::rgba(color.r, color.g, color.b, alpha));
+    app.run("layer.frame.set", json!({"layer": layer.0, "stroke": stroke::json(&s)}))
+}
+
 /// The Frame tool's options-bar stroke (#13873): the stroke swatch (No Color by default) with the recent colours and
 /// the swatches, the width (0 to 288 px, decimals kept) and the alignment, always shown. The tool's stroke is the one
 /// shown; its width, alignment and colour are kept in `stroke_style` while it is off. Returns the new stroke when it
@@ -1079,14 +1190,15 @@ fn options_stroke(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> Option<Option<p
     let recent: Vec<craft::theme::Srgba> =
         crate::paint_picker::recent_colors(&app.session).into_iter().map(|c| crate::shape_paint_ui::srgba([c[0], c[1], c[2], 1.0])).collect();
     let shown = crate::shape_paint_ui::paint_of(stroke.as_ref().map(|s| &s.paint));
-    let picked = PaintChip::new(tl!("Stroke Color"), Bind::given(shown), crate::shape_paint_ui::srgba(bg))
+    let fallback = crate::shape_paint_ui::srgba(bg);
+    // No gradient or pattern editor is supplied, so the chip offers only No Color and Solid Color.
+    let picked = PaintChip::new(tl!("Stroke Color"), Bind::given(shown), fallback)
         .tooltip(tl!("Set Frame stroke type"))
+        .full_picker(true)
         .recent(&recent)
         .swatches(&app.session.presets().swatches, Bind::bound(&mut app.ui.paint_folders))
-        .show(ui)
-        .edit
-        .events;
-    if let Some((paint, _)) = stroke::land("frame-bar-paint", &picked) {
+        .show(ui);
+    if let Some((paint, _)) = stroke::land("frame-bar-paint", &picked.edit.events) {
         changed = stroke_after_swatch(&style, &paint);
     }
     let before = style.clone();
@@ -1109,6 +1221,10 @@ fn options_stroke(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> Option<Option<p
     // Whatever the stroke is now, its width, alignment and colour are the next ones to use.
     let kept = changed.clone().flatten().unwrap_or_else(|| style.clone());
     app.ui.frame_tool.stroke_style = photocraft_doc::ShapeStroke { width: style.width, align: style.align, ..kept };
+    if let Some(request) = picked.pick_color {
+        let title = crate::color_picker_ui::title_for(tl!("Stroke Color"));
+        crate::color_picker_ui::open_for(app, &title, request.color.unwrap_or(fallback), None, crate::color_picker_ui::PickTarget::FrameToolStroke);
+    }
     changed
 }
 
