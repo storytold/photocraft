@@ -1,7 +1,7 @@
 //! #18534: View › Show per-document state and new-document defaults.
 
 use egui::{Color32, Pos2, Rect, Shape, vec2};
-use photocraft_engine::prefs::LineStyle;
+use photocraft_engine::prefs::{GuideLineStyle, LineStyle};
 use photocraft_engine::{Session, prefs::SavedPrefsExt};
 use serde_json::{Value, json};
 
@@ -89,7 +89,7 @@ fn per_document_show_flags_stay_isolated_in_menus_and_canvas() {
         g.grid_color = "#39af42".into();
         g.guide_color = "#bc254d".into();
         g.grid_style = LineStyle::Lines;
-        g.guide_style = LineStyle::Lines;
+        g.guide_style = GuideLineStyle::Lines;
     });
 
     create_doc(&mut app, "Doc A");
