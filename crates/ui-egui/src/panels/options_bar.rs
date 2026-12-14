@@ -608,3 +608,11 @@ mod history_brush_indexed_mode_menu_tests;
 #[cfg(test)]
 #[path = "../history_brush_bar_controls_tests.rs"]
 mod history_brush_bar_controls_tests;
+
+#[cfg(test)]
+#[path = "../tools/gradient_method_dropdown_tests.rs"]
+mod gradient_method_dropdown_tests;
+
+#[cfg(test)]
+#[path = "../tools/gradient_transparency_ui_tests.rs"]
+mod gradient_transparency_ui_tests;
