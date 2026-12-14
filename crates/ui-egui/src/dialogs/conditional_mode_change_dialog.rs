@@ -11,7 +11,7 @@ use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft::ui::layout::GridFit;
 use craft::ui::layout_components::{Grid, Row, Stack};
-use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamKind, ParamResult};
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::Label;
 use serde_json::{Value, json};
 
@@ -51,13 +51,29 @@ pub(crate) fn rows(app: &PhotocraftApp) -> Vec<Param> {
     ]
 }
 
+/// A recorded step owns its source set; omission means every source, independently of menu memory.
+/// Keep explicit values verbatim, as the engine accepts legacy source forms and decides whether they match.
+pub(crate) fn open_recorded(app: &mut PhotocraftApp, values: &Value) -> craft::ui::dialog::DialogId {
+    let params = rows(app);
+    let mut fields = DialogFields::new();
+    fields.set("from", FieldValue::Json(values.get("from").cloned().unwrap_or_else(|| json!("any"))));
+    crate::dialogs::params::open_param(app, COMMAND, fields, Value::Null, move |fields| {
+        ParamDialog::command(COMMAND, tl!("Conditional Mode Change"), params.clone()).values(Bind::bound(fields))
+    })
+}
+
 /// The `ParamFamily::run` of the dialog: OK runs the command and, when it converted the document, keeps its sources and
 /// target for the next open. Cancel never reaches here, and a run that converted nothing keeps the settings from
 /// before, as in Photoshop.
 pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
     let params = crate::filter_dialog::command_params(COMMAND, &result.fields);
+    let record_again = crate::actions::record_again::owns_dialog(app, result.id);
     match crate::filter_dialog::run_command(app, ctx, COMMAND, result) {
-        Ok(r) => remember(app, &params, &r),
+        Ok(r) => {
+            // Record Again wraps the executed command reply; ordinary OK returns it directly.
+            let conversion = if record_again { r.get("result").unwrap_or(&Value::Null) } else { &r };
+            remember(app, &params, conversion);
+        }
         Err(error) => crate::notices::error(app, error),
     }
 }
@@ -80,9 +96,10 @@ fn settings(from: Option<&Value>, to: Option<&Value>) -> Option<Value> {
     let to = to?.as_str()?;
     let to = TARGETS.iter().find(|(id, _)| matches(to, id))?.0;
     let given = from?;
+    let known = |value: &Value| value.as_str().is_some_and(|value| value.eq_ignore_ascii_case("any") || SOURCES.iter().any(|(id, _)| matches(value, id)));
     match given {
-        Value::String(_) => {}
-        Value::Array(values) if values.iter().all(Value::is_string) => {}
+        Value::String(_) if known(given) => {}
+        Value::Array(values) if values.iter().all(known) => {}
         _ => return None,
     }
     // Preferences and automation values are not trusted. Only the eight known ids are copied,

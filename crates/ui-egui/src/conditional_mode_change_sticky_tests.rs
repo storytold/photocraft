@@ -228,9 +228,13 @@ fn an_older_preferences_file_loads_and_saving_then_loading_keeps_the_settings() 
     let mut oldest = current.clone();
     oldest.as_object_mut().unwrap().remove("dialogs");
     let mut files = vec![("no entry", older), ("no dialogs map", oldest)];
-    for entry in
-        [json!({"from": [1, 2], "to": "lab"}), json!({"from": ["rgb"], "to": "xyz"}), json!({"from": ["rgb"], "to": 5}), json!({"from": ["xyz"], "to": "lab"})]
-    {
+    for entry in [
+        json!({"from": [1, 2], "to": "lab"}),
+        json!({"from": ["rgb"], "to": "xyz"}),
+        json!({"from": ["rgb"], "to": 5}),
+        json!({"from": ["xyz"], "to": "lab"}),
+        json!({"from": ["lab", "not-a-mode"], "to": "cmyk"}),
+    ] {
         let mut file = current.clone();
         file["dialogs"][COMMAND] = entry;
         files.push(("corrupt entry", file));
@@ -238,5 +242,61 @@ fn an_older_preferences_file_loads_and_saving_then_loading_keeps_the_settings() 
     for (what, file) in files {
         let (h, id) = restarted(&file.to_string(), "rgb");
         assert_eq!(shown(&h, id), (vec!["RGB Color"], json!("grayscale")), "{what}: {}", file["dialogs"].get(COMMAND).unwrap_or(&Value::Null));
+    }
+}
+
+/// Record Again opens the selected recorded command's real editor and owns its confirmation.
+fn recorded(mode: &str, params: Value) -> (H, DialogId) {
+    use photocraft_engine::actions_cmds::{Action, ActionStep, ActionsExt};
+    let mut app = app_on(photocraft_engine::Session::new(), mode);
+    let action = Action::new("Conversion", vec![ActionStep::new(COMMAND, params)]);
+    app.session.actions_mut().list.push(action).unwrap();
+    use craft::automation::ui::actions::{ActionSelection, ActionsPanelCommands};
+    use craft::ui::runtime::commands::CommandRef;
+    app.ui.actions.panel.selected = Some(ActionSelection::Step(0, 0));
+    let ctx = app.ctx().clone();
+    assert!(crate::actions::menu::run_fired(&mut app, &ctx, &CommandRef::from(ActionsPanelCommands::RecordAgain)));
+    let id = app.framework.dialogs.stack().top().unwrap();
+    (crate::warp_text_dialog_tests::harness(app), id)
+}
+
+#[test]
+fn record_again_remembers_only_a_conversion_and_cancel_keeps_the_step() {
+    for (source, target, converted) in [("rgb", "lab", true), ("cmyk", "lab", false), ("rgb", "rgb", false)] {
+        let original = json!({"from":source,"to":target});
+        let (mut h, id) = recorded("rgb", original.clone());
+        ok(&mut h, id);
+        assert!(!is_open(&h, id));
+        assert_eq!(mode(&h), if converted { ColorMode::Lab } else { ColorMode::Rgb });
+        assert_eq!(stored(&h), converted.then(|| json!({"from":["rgb"],"to":"lab"})));
+    }
+    let original = json!({"from":"rgb","to":"lab"});
+    let (mut h, _) = recorded("rgb", original.clone());
+    click(&mut h, Role::Button, "Cancel");
+    assert_eq!(mode(&h), ColorMode::Rgb);
+    assert_eq!(stored(&h), None);
+    use photocraft_engine::actions_cmds::ActionsExt;
+    assert_eq!(h.state().session.actions().list.actions()[0].steps[0].params, original);
+}
+
+#[test]
+fn a_recorded_step_without_sources_keeps_the_engines_any_source_default() {
+    let (mut h, id) = recorded("lab", json!({"to":"rgb"}));
+    assert_eq!(field(&h, id, "from"), json!("any"));
+    ok(&mut h, id);
+    assert_eq!(mode(&h), ColorMode::Rgb);
+    assert_eq!(stored(&h), Some(json!({"from":["bitmap","grayscale","duotone","indexed","rgb","cmyk","lab","multichannel"],"to":"rgb"})));
+    let id = reopen(&mut h);
+    assert_eq!(field(&h, id, "from"), json!(["bitmap", "grayscale", "duotone", "indexed", "rgb", "cmyk", "lab", "multichannel"]));
+}
+
+#[test]
+fn valid_saved_source_aliases_and_mixed_modes_are_retained() {
+    for (sources, expected) in [(json!(["gray", "RGB"]), json!(["grayscale", "rgb"])), (json!(["cmyk", "lab"]), json!(["cmyk", "lab"]))] {
+        let mut session = photocraft_engine::Session::new();
+        session.prefs.edit(|p| p.dialogs.insert(COMMAND.into(), json!({"from":sources,"to":"LAB"})));
+        let (h, id) = open_in(app_on(session, "rgb"));
+        assert_eq!(field(&h, id, "from"), expected);
+        assert_eq!(field(&h, id, "to"), json!("lab"));
     }
 }
