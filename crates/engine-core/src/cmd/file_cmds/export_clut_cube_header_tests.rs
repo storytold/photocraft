@@ -114,3 +114,40 @@ fn shared_writer_keeps_empty_and_quoted_titles_and_red_fastest_order() {
         );
     }
 }
+
+#[test]
+fn optional_copyright_adds_only_one_cube_comment() {
+    let mut s = session(8);
+    let export = |s: &mut Session, p: Value| s.execute("file.export.colorLookupTables", p).unwrap()["cube"].as_str().unwrap().to_owned();
+    let base = json!({"size": 7, "title": "My Look"});
+    let plain = export(&mut s, base.clone());
+    for empty in [Value::Null, json!(""), json!("   ")] {
+        let mut p = base.clone();
+        p["copyright"] = empty;
+        assert_eq!(export(&mut s, p), plain);
+    }
+    let mut p = base;
+    p["copyright"] = json!("  Studio & Co. \"Éditions\"  ");
+    let year_before = chrono::Utc::now().format("%Y").to_string();
+    let tagged = export(&mut s, p);
+    let year_after = chrono::Utc::now().format("%Y").to_string();
+    let (creator, payload) = plain.split_once('\n').unwrap();
+    let (tagged_creator, rest) = tagged.split_once('\n').unwrap();
+    let (comment, tagged_payload) = rest.split_once('\n').unwrap();
+    assert_eq!(tagged_creator, creator);
+    assert_eq!(tagged_payload, payload);
+    assert!([year_before, year_after].iter().any(|year| comment == format!("# Copyright (c) {year} Studio & Co. \"Éditions\"")), "{comment:?}");
+    assert_eq!(craft_cms::lutfile::parse_cube(&tagged).unwrap().title, "My Look");
+}
+
+#[test]
+fn invalid_copyright_does_not_write_the_cube() {
+    let mut s = session(8);
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("metadata.cube");
+    for invalid in [json!(42), json!("Owner\nLUT_3D_SIZE 2"), json!("Owner\u{2028}TITLE test"), json!("Owner\0")] {
+        let err = s.execute("file.export.colorLookupTables", json!({"size": 7, "path": target, "copyright": invalid})).unwrap_err();
+        assert!(err.to_string().contains("copyright"), "{err}");
+        assert!(!target.exists());
+    }
+}

@@ -577,6 +577,11 @@ pub(super) fn color_lookup_tables(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "file.export.colorLookupTables";
     let d = s.active().ok_or(EngineError::NoDocument)?;
     super::color_lookup_check(&d.doc).map_err(EngineError::Other)?;
+    let copyright = match p.get("copyright") {
+        None | Some(Value::Null) => "",
+        Some(Value::String(text)) if !text.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')) => text.trim(),
+        Some(_) => return Err(EngineError::BadParams { cmd: CMD.into(), msg: "copyright must be single-line text without control characters".into() }),
+    };
     let size = grid_points(p.get("size"))?;
     let scope = match p.get("scope") {
         None | Some(Value::Null) => "all",
@@ -605,12 +610,20 @@ pub(super) fn color_lookup_tables(s: &mut Session, p: &Value) -> Result<Value> {
     let title = p.get("title").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| stem(&d.doc.name));
     // The default bakes the whole visible stack of an RGB document (#13742); an explicit list or
     // the selection, and other modes, keep the adjustment-only table.
-    let (cube, count) = if explicit.is_none() && d.doc.mode == ColorMode::Rgb {
+    let (mut cube, count) = if explicit.is_none() && d.doc.mode == ColorMode::Rgb {
         (bake_cube_stack(size as usize, &title, &d.doc)?, stack_layers(&d.doc).len())
     } else {
         let layers = lut_layers(&d.doc, explicit.as_deref())?;
         (bake_cube_layers(size as usize, &title, &layers, d.doc.depth), layers.len())
     };
+    if !copyright.is_empty() {
+        // The shared writer puts the creator on the first line. A CUBE comment leaves its
+        // TITLE and LUT data untouched, and works for both returned and saved exports.
+        if let Some(creator_end) = cube.find('\n') {
+            let year = chrono::Utc::now().format("%Y");
+            cube.insert_str(creator_end + 1, &format!("# Copyright (c) {year} {copyright}\n"));
+        }
+    }
     match p.get("path").and_then(Value::as_str) {
         Some(path) => {
             write_file(path, cube.as_bytes())?;
