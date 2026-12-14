@@ -373,3 +373,126 @@ fn bitmap_documents_refuse_plugin_filters_but_keep_plugin_management() {
     assert!(list["plugins"].as_array().unwrap().iter().any(|p| p["id"] == id));
     s.execute("plugin.remove", json!({"id": id})).unwrap();
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+fn with_user_dir(ids: &[&str], body: impl FnOnce(&std::path::Path)) {
+    static LOCK: Mutex<()> = Mutex::new(());
+    let _guard = LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = tempfile::tempdir().unwrap();
+    let plugins_dir = dir.path().join("Plugins");
+    set_user_dir(Some(plugins_dir.clone()));
+    struct Reset<'a>(&'a [&'a str]);
+    impl Drop for Reset<'_> {
+        fn drop(&mut self) {
+            set_user_dir(None);
+            for id in self.0 {
+                registry::remove(id);
+            }
+        }
+    }
+    let _reset = Reset(ids);
+    body(&plugins_dir);
+}
+
+/// #24159: plug-ins installed via `plugin.install` (by file path or base64 `data`) are saved in
+/// the user plug-in folder, survive removing the original file and restarting, update on replace,
+/// and stop reloading once removed with `plugin.remove`.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn installed_plugins_persist_in_user_dir_and_reload_after_restart() {
+    let from_path_id = "test.persist.from_path";
+    let from_data_id = "test.persist.from_data";
+    with_user_dir(&[from_path_id, from_data_id], |plugins_dir| {
+        // Empty / missing Plugins folder is a quiet no-op and does not create the folder.
+        let missing_dir = plugins_dir.with_file_name("MissingPlugins");
+        let initial = load_dir(&missing_dir);
+        assert!(initial.loaded.is_empty() && initial.failed.is_empty());
+        assert!(!missing_dir.exists());
+
+        let src_dir = tempfile::tempdir().unwrap();
+        let src_path = src_dir.path().join("sample.wasm");
+        let v1_bytes = wat_plugin(from_path_id, "{}", GREY);
+        std::fs::write(&src_path, &v1_bytes).unwrap();
+        let data_bytes = wat_plugin(from_data_id, "{}", GREY);
+
+        let mut s = crate::session();
+        let r = s.execute("plugin.install", json!({"path": src_path.to_str().unwrap()})).unwrap();
+        assert_eq!(r["source"], src_path.to_str().unwrap());
+        s.execute("plugin.install", json!({"data": b64(&data_bytes)})).unwrap();
+        assert!(stored_path(plugins_dir, from_path_id).is_file());
+        assert!(stored_path(plugins_dir, from_data_id).is_file());
+
+        // Delete the original source file and clear the in-memory registry to simulate a restart.
+        drop(src_dir);
+        assert!(registry::remove(from_path_id));
+        assert!(registry::remove(from_data_id));
+        assert!(registry::get(from_path_id).is_none());
+        assert!(registry::get(from_data_id).is_none());
+
+        let reloaded = load_user_dir();
+        assert!(reloaded.loaded.iter().any(|id| id == from_path_id), "{reloaded:?}");
+        assert!(reloaded.loaded.iter().any(|id| id == from_data_id), "{reloaded:?}");
+        assert!(registry::get(from_path_id).is_some());
+        assert!(registry::get(from_data_id).is_some());
+
+        // Reloaded plug-ins actually run on a document.
+        let mut d = doc(16);
+        d.execute("plugin.run", json!({"id": from_path_id})).unwrap();
+        assert!((pixels(&d)[0] - 0.5).abs() < 1e-4);
+
+        // `replace: false` fails without overwriting the persisted module.
+        let v2_bytes = wat_plugin(from_path_id, r#"{"amount":{"type":"number","min":0,"max":1,"default":1}}"#, GREY);
+        assert!(s.execute("plugin.install", json!({"data": b64(&v2_bytes), "replace": false})).is_err());
+        assert_eq!(std::fs::read(stored_path(plugins_dir, from_path_id)).unwrap(), v1_bytes);
+
+        // `replace: true` updates the persisted module so the next launch loads the new version.
+        s.execute("plugin.install", json!({"data": b64(&v2_bytes)})).unwrap();
+        assert_eq!(std::fs::read(stored_path(plugins_dir, from_path_id)).unwrap(), v2_bytes);
+        registry::remove(from_path_id);
+        load_user_dir();
+        assert!(!registry::get(from_path_id).unwrap().manifest().params.is_empty());
+
+        // Removing a plug-in deletes its persisted file so it does not come back on restart.
+        s.execute("plugin.remove", json!({"id": from_path_id})).unwrap();
+        assert!(!stored_path(plugins_dir, from_path_id).exists());
+        registry::remove(from_data_id);
+        let after_remove = load_user_dir();
+        assert!(!after_remove.loaded.iter().any(|id| id == from_path_id));
+        assert!(after_remove.loaded.iter().any(|id| id == from_data_id));
+        assert!(registry::get(from_path_id).is_none());
+        assert!(registry::get(from_data_id).is_some());
+    });
+}
+
+/// #24159: reserved Windows device names and case-differing IDs get safe, distinct stored names,
+/// and a corrupt `.wasm` file in the folder does not block valid plug-ins from reloading.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn user_dir_handles_reserved_ids_case_collisions_and_corrupt_files() {
+    let ids = ["CON", "test.Persist.Case", "test.persist.case"];
+    with_user_dir(&ids, |plugins_dir| {
+        let mut s = crate::session();
+        for id in ids {
+            s.execute("plugin.install", json!({"data": b64(&wat_plugin(id, "{}", GREY))})).unwrap();
+        }
+        let con_path = stored_path(plugins_dir, "CON");
+        let upper_path = stored_path(plugins_dir, "test.Persist.Case");
+        let lower_path = stored_path(plugins_dir, "test.persist.case");
+        assert!(con_path.file_name().unwrap().to_string_lossy().starts_with("plugin-"));
+        assert_ne!(
+            upper_path.file_name().unwrap().to_string_lossy().to_ascii_lowercase(),
+            lower_path.file_name().unwrap().to_string_lossy().to_ascii_lowercase(),
+            "case-differing IDs must not collide on case-insensitive filesystems"
+        );
+        std::fs::write(plugins_dir.join("broken.wasm"), b"not wasm").unwrap();
+
+        for id in ids {
+            registry::remove(id);
+        }
+        let report = load_user_dir();
+        assert!(report.failed.iter().any(|(f, _)| f.ends_with("broken.wasm")), "{report:?}");
+        for id in ids {
+            assert!(registry::get(id).is_some(), "{id} should still reload");
+        }
+    });
+}
