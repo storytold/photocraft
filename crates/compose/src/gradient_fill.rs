@@ -172,7 +172,7 @@ fn render_ramp<const N: usize>(f: &Fill, rect: Rect, frame: Rect, ramp: Option<R
 }
 
 fn render_ramp_into<const N: usize>(f: &Fill, rect: Rect, frame: Rect, ramp: Option<Ramp<N>>, quantum: Option<f32>, px: &mut [[f32; N]]) {
-    let (Some(ramp), Fill::Gradient { angle, scale, style, reverse, offset, dither: dith, .. }) = (ramp, f) else {
+    let (Some(ramp), Fill::Gradient { angle, scale, aspect_ratio, style, reverse, offset, dither: dith, .. }) = (ramp, f) else {
         px.fill([0.0; N]);
         return;
     };
@@ -182,10 +182,20 @@ fn render_ramp_into<const N: usize>(f: &Fill, rect: Rect, frame: Rect, ramp: Opt
     }
     // Linear and Reflected end points on whole pixels, as Photoshop (crate::fill_layout).
     let (angle, scale, offset) = &crate::fill_layout::gradient_layout(*style, *angle, *scale, *offset, frame);
+    let ratio = if aspect_ratio.is_finite() { aspect_ratio.clamp(1.0, 20.0) } else { 1.0 };
+    let elliptical = ratio != 1.0 && matches!(style, GradientStyle::Radial | GradientStyle::Diamond);
+    let (sin, cos) = angle.to_radians().sin_cos();
+    let [cx, cy] = centre(*offset, frame);
     let row = |y: i32, out: &mut [[f32; N]]| {
         for (i, p) in out.iter_mut().enumerate() {
             let x = rect.x0 + i as i32;
-            let t = crate::effects::gradient_t(*style, *angle, *scale, *reverse, *offset, frame, x as f32 + 0.5, y as f32 + 0.5);
+            let (mut sx, mut sy) = (x as f32 + 0.5, y as f32 + 0.5);
+            if elliptical {
+                let across = (sx - cx) * sin + (sy - cy) * cos;
+                sx += across * (ratio - 1.0) * sin;
+                sy += across * (ratio - 1.0) * cos;
+            }
+            let t = crate::effects::gradient_t(*style, *angle, *scale, *reverse, *offset, frame, sx, sy);
             *p = ramp.sample(t);
             if *dith {
                 dither_channels_to(p.get_mut(..N.saturating_sub(1)).unwrap_or_default(), x, y, quantum);
@@ -367,6 +377,7 @@ mod tests {
     #[test]
     fn ramp_midpoints_and_opacity() {
         let f = Fill::Gradient {
+            aspect_ratio: 1.0,
             stops: vec![(1.0, Color::WHITE), (0.0, Color::BLACK)],
             angle: 0.0,
             scale: 1.0,

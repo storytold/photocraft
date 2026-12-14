@@ -349,6 +349,9 @@ pub enum Fill {
         stops: Vec<(f32, Color)>,
         angle: f32,
         scale: f32,
+        /// Radius along the gradient divided by the perpendicular radius (Radial/Diamond).
+        #[serde(default = "gradient_aspect_default")]
+        aspect_ratio: f32,
         style: GradientStyle,
         reverse: bool,
         /// Opacity stops `(location, opacity)` (both `0..=1`); empty = each colour stop's alpha.
@@ -393,6 +396,10 @@ pub enum Fill {
     },
 }
 
+fn gradient_aspect_default() -> f32 {
+    1.0
+}
+
 impl Fill {
     /// A gradient fill with the classic settings: opaque stops at their alpha, 50 % midpoints,
     /// centred, no dither, aligned with the layer.
@@ -401,6 +408,7 @@ impl Fill {
             stops,
             angle,
             scale,
+            aspect_ratio: 1.0,
             style,
             reverse,
             opacity_stops: Vec::new(),
@@ -446,13 +454,13 @@ impl std::hash::Hash for Fill {
         std::mem::discriminant(self).hash(h);
         match self {
             Fill::Solid(c) => color(h, c),
-            Fill::Gradient { stops, angle, scale, style, reverse, opacity_stops, midpoints, offset, dither, align, interpolation } => {
+            Fill::Gradient { stops, angle, scale, aspect_ratio, style, reverse, opacity_stops, midpoints, offset, dither, align, interpolation } => {
                 stops.len().hash(h);
                 for (at, c) in stops {
                     bits(*at).hash(h);
                     color(h, c);
                 }
-                [*angle, *scale, offset.0, offset.1].map(bits).hash(h);
+                [*angle, *scale, *aspect_ratio, offset.0, offset.1].map(bits).hash(h);
                 std::mem::discriminant(style).hash(h);
                 (reverse, dither, align).hash(h);
                 opacity_stops.len().hash(h);

@@ -685,6 +685,7 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
             let default_mask = crate::commands::layer_panel_option(s, "useDefaultMasksOnFillLayers", true);
             let id = s.edit("New Gradient Fill Layer", |doc, active| {
                 let fill = Fill::Gradient {
+                    aspect_ratio: 1.0,
                     stops: stops_new,
                     angle: 90.0,
                     scale: 1.0,

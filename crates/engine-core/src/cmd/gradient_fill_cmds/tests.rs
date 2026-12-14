@@ -523,8 +523,20 @@ fn a_shape_burst_fill_is_reported_as_linear_and_can_be_edited() {
     let mut s = session(8, "white");
     s.execute(CREATE, json!({"from": [0, 0], "to": [40, 0]})).unwrap();
     let Fill::Gradient { stops, angle, scale, reverse, opacity_stops, midpoints, offset, dither, align, interpolation, .. } = active_fill(&s) else { panic!() };
-    let burst =
-        Fill::Gradient { stops, angle, scale, style: GradientStyle::ShapeBurst, reverse, opacity_stops, midpoints, offset, dither, align, interpolation };
+    let burst = Fill::Gradient {
+        aspect_ratio: 1.0,
+        stops,
+        angle,
+        scale,
+        style: GradientStyle::ShapeBurst,
+        reverse,
+        opacity_stops,
+        midpoints,
+        offset,
+        dither,
+        align,
+        interpolation,
+    };
     set_active_fill(&mut s, burst);
     let g = s.execute(GET, json!({})).unwrap();
     assert_eq!(g["style"], "linear", "{g}");

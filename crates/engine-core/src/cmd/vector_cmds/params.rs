@@ -143,10 +143,12 @@ pub fn path_json(p: &Path) -> Value {
 pub(super) fn fill_json(f: &Fill) -> Value {
     match f {
         Fill::Solid(c) => json!(hex(c)),
-        Fill::Gradient { stops, angle, scale, style, reverse, opacity_stops, midpoints, offset, dither, align, interpolation: _ } => json!({ "gradient": {
+        Fill::Gradient { aspect_ratio, stops, angle, scale, style, reverse, opacity_stops, midpoints, offset, dither, align, interpolation: _ } => {
+            json!({ "gradient": {
             "stops": stops.iter().map(|(t, c)| json!([t, hex(c)])).collect::<Vec<_>>(),
-            "angle": angle, "scale": scale * 100.0, "style": format!("{style:?}").to_ascii_lowercase(), "reverse": reverse,
-            "opacityStops": opacity_stops, "midpoints": midpoints, "offset": [offset.0, offset.1], "dither": dither, "align": align } }),
+            "angle": angle, "scale": scale * 100.0, "aspectRatio": aspect_ratio, "style": format!("{style:?}").to_ascii_lowercase(), "reverse": reverse,
+            "opacityStops": opacity_stops, "midpoints": midpoints, "offset": [offset.0, offset.1], "dither": dither, "align": align } })
+        }
         Fill::Pattern { name, scale, .. } => json!({ "pattern": name, "scale": scale * 100.0 }),
     }
 }
@@ -191,7 +193,14 @@ pub(super) fn parse_fill(v: &Value) -> std::result::Result<Option<Fill>, String>
             g.get("reverse").and_then(Value::as_bool).unwrap_or(false),
         );
         // The rest of a gradient, so a read-modify-write (the shape swatches) loses nothing.
-        if let Fill::Gradient { opacity_stops, midpoints, offset, dither, align, .. } = &mut fill {
+        if let Fill::Gradient { aspect_ratio, opacity_stops, midpoints, offset, dither, align, .. } = &mut fill {
+            if let Some(v) = g.get("aspectRatio") {
+                *aspect_ratio = v
+                    .as_f64()
+                    .filter(|v| v.is_finite() && (1.0..=20.0).contains(v))
+                    .map(|v| v as f32)
+                    .ok_or("gradient aspectRatio must be a finite number from 1 to 20")?;
+            }
             let unit = |v: &Value| v.as_f64().map(|n| n.clamp(0.0, 1.0) as f32);
             if let Some(a) = list("opacityStops", "opacity stops")? {
                 *opacity_stops = a.iter().filter_map(|s| Some((unit(s.get(0)?)?, unit(s.get(1)?)?))).collect();

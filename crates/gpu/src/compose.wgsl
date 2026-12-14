@@ -847,6 +847,8 @@ fn gradient_t(d: vec2<i32>) -> f32 {
     let dy = f32(d.y) + 0.5 - cy;
     let along = dx * c - dy * s;
     let across = dx * s + dy * c;
+    var ratio = 1.0;
+    if ((op.flags & F_GRADIENT) != 0u) { ratio = clamp(op.p3.x, 1.0, 20.0); }
     let len = max(sqrt((c * w) * (c * w) + (s * h) * (s * h)), 1.0) * max(op.p0.y, 1e-3);
     // effects::gradient_t: Linear / Reflected span the bounds' chord along the angle.
     let chord = max(min(w / max(abs(c), 1e-6), h / max(abs(s), 1e-6)), 1.0) * max(op.p0.y, 1e-3);
@@ -854,10 +856,14 @@ fn gradient_t(d: vec2<i32>) -> f32 {
     let corner = 0.5 * (c - s);
     var t: f32;
     switch i32(op.p0.w) {
-        case 1: { t = sqrt(dx * dx + dy * dy) / (len / 2.0); }                  // Radial
+        case 1: {
+            // Keep ratio 1's original arithmetic, including existing effect gradients.
+            if (ratio == 1.0) { t = sqrt(dx * dx + dy * dy) / (len / 2.0); }
+            else { t = sqrt(along * along + across * across * ratio * ratio) / (len / 2.0); }
+        }                                                                    // Radial
         case 2: { t = rem_euclid((a - atan2(-dy, dx)) / 6.28318530718, 1.0); }   // Angle
         case 3: { t = abs((along - corner) / (chord / 2.0)); }                  // Reflected
-        case 4: { t = (abs(along) + abs(across)) / (len / 2.0); }               // Diamond
+        case 4: { t = (abs(along) + abs(across) * ratio) / (len / 2.0); }       // Diamond
         default: { t = (along - corner) / chord + 0.5; }                        // Linear
     }
     t = clamp(t, 0.0, 1.0);
