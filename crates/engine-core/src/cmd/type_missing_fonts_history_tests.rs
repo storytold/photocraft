@@ -63,3 +63,20 @@ fn a_run_that_replaces_nothing_adds_no_state() {
         assert_eq!(history(&s), before, "{map}");
     }
 }
+
+/// #18328: the missing runs are reported in characters, not bytes, however many multi-byte characters come before them
+/// and however many runs there are.
+#[test]
+fn missing_font_ranges_count_characters_across_several_runs() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 300, "height": 120})).unwrap();
+    s.execute("type.create", json!({"x": 20, "y": 70, "text": "é€ab€é", "size": 36})).unwrap();
+    s.execute("type.setStyle", json!({"font": MISSING, "range": [2, 4]})).unwrap();
+    s.execute("type.setStyle", json!({"font": MISSING, "range": [5, 6]})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    let layer = doc.walk().into_iter().find_map(|(_, _, l)| match &l.content {
+        photocraft_doc::LayerContent::Text(t) => Some(t.clone()),
+        _ => None,
+    });
+    assert_eq!(super::missing_font_ranges(&layer.unwrap()), vec![(2, 4), (5, 6)]);
+}

@@ -23,6 +23,7 @@ mod glyph_alternates;
 mod host;
 mod insertion_style;
 mod layout;
+pub(crate) mod missing_font_alert;
 mod options_bar;
 mod panel;
 mod pointer;
