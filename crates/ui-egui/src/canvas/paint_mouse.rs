@@ -100,7 +100,11 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
             let size = if tool == Tool::Remove { REMOVE_TOOL_SIZE } else { current.size };
             // Blur's and Sharpen's (#12947) Pressure for Size is its own bar control, off at first use whatever the outgoing brush has
             // (CodeRabbit on #16117).
-            let pressure_size = if matches!(tool, Tool::Blur | Tool::Sharpen) { false } else { current.pressure_size };
+            let pressure_size = if matches!(tool, Tool::Blur | Tool::Sharpen | Tool::HistoryBrush) { false } else { current.pressure_size };
+            // The History Brush's Angle, Airbrush and pressure toggles are its own bar controls, so they start
+            // at 0° and off too, whatever the outgoing brush has (#12848).
+            let (pressure_opacity, build_up, angle) =
+                if tool == Tool::HistoryBrush { (false, false, 0.0) } else { (current.pressure_opacity, current.build_up, current.angle) };
             // The Brush preset's pressure-controlled size is the Brush's own (#17626): a tool first picked
             // after a Brush whose preset dynamics are untouched gets the generic ones, as before the preset.
             let shape_dynamics = if outgoing_tool == Tool::Brush && current.shape_dynamics == brush_preset_dynamics() {
@@ -118,6 +122,9 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
                 flow,
                 size,
                 pressure_size,
+                pressure_opacity,
+                build_up,
+                angle,
                 shape_dynamics,
                 ..current
             };
@@ -130,6 +137,16 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
                     b.shape_dynamics = BrushSettings::default().shape_dynamics;
                 }
                 crate::bg_eraser_popup::set_size_control(&mut b, crate::bg_eraser_popup::PEN_PRESSURE);
+            }
+            // The Spot Healing Brush starts with the measured tip (#12560); the rest of its brush
+            // wasn't measured, so it is the current brush as for the other tools.
+            if tool == Tool::SpotHealing {
+                let (size, hardness, spacing) = HEALING_BRUSH_TIP;
+                // A carried Dual Brush keeps its ratio to the tip, as any resize does.
+                b.resize_with_dual_brush(size);
+                (b.hardness, b.spacing, b.spacing_enabled) = (hardness, spacing, true);
+                (b.angle, b.roundness) = (0.0, 1.0);
+                b.tip = photocraft_engine::paint::TipShape::Round.into();
             }
             b
         }
@@ -243,7 +260,7 @@ fn save_brush(app: &mut PhotocraftApp, tool: Tool, brush: BrushSettings) {
 
 /// The session's own brush fields, which a tool swap never carries: the colours, the erase flag
 /// and the stroke seed (a stroke's replay seed is the command's, not the tool's).
-fn session_fields(current: &BrushSettings, brush: &BrushSettings) -> BrushSettings {
+pub(crate) fn session_fields(current: &BrushSettings, brush: &BrushSettings) -> BrushSettings {
     BrushSettings { color: current.color, background: current.background, erase: current.erase, seed: current.seed, ..brush.clone() }
 }
 
@@ -257,7 +274,8 @@ const MIXER_BRUSH_TIP: (f32, f32, f32) = (35.0, 0.0, 0.25);
 const ERASER_TOOL_TIP: (f32, f32, f32) = (13.0, 1.0, 0.25);
 /// The Background Eraser's tip after Reset Tool (#11911): a 13 px hard round at 25 % spacing.
 const BACKGROUND_ERASER_TIP: (f32, f32, f32) = (13.0, 1.0, 0.25);
-/// The Healing Brush's tip after Reset Tool (#12099): a 19 px hard round at 25 % spacing.
+/// The Healing Brush's tip after Reset Tool (#12099): a 19 px hard round at 25 % spacing. The Spot
+/// Healing Brush has the same measured tip (#12560).
 const HEALING_BRUSH_TIP: (f32, f32, f32) = (19.0, 1.0, 0.25);
 /// The Pencil tool's starting and Reset Tool tip, as the reference measures it (#12200): size,
 /// hardness and spacing of a 1 px hard round at 25 % spacing.
@@ -285,6 +303,8 @@ const QUICK_SELECTION_TIP: (f32, f32) = (1.0, 0.25);
 /// The Quick Selection tool's size on first use and after Reset Tool (#12929): 30 px. A reset
 /// keeps its hardness, spacing and angle (#12929).
 const QUICK_SELECTION_SIZE: f32 = 30.0;
+/// The Pattern Stamp's tip after Reset Tool (#12868): a 21 px soft round at 25 % spacing.
+const PATTERN_STAMP_TIP: (f32, f32, f32) = (21.0, 0.0, 0.25);
 
 /// Quick Selection's brush the first time it is picked (#12928, #12929): its own tip at 30 px, with
 /// the session's own fields of `current`.
@@ -296,14 +316,15 @@ pub(crate) fn first_quick_selection_brush(current: &BrushSettings) -> BrushSetti
 /// `tool`'s brush as it starts out (Reset Tool, #2825): the default brush at Photoshop's
 /// smoothing, with the session's own fields of `current`. The Brush tool's tip is
 /// [`BRUSH_TOOL_TIP`], the Mixer Brush's [`MIXER_BRUSH_TIP`] and measured mixer settings, the
-/// Eraser's [`ERASER_TOOL_TIP`] with no smoothing, the Background Eraser's [`BACKGROUND_ERASER_TIP`], the Healing Brush's
-/// [`HEALING_BRUSH_TIP`], the Burn, Dodge and Sponge tools' [`TONING_TOOL_TIP`], the Clone Stamp's
+/// Eraser's [`ERASER_TOOL_TIP`] with no smoothing, the Background Eraser's [`BACKGROUND_ERASER_TIP`], the Healing and Spot Healing
+/// Brushes' [`HEALING_BRUSH_TIP`], the Burn, Dodge and Sponge tools' [`TONING_TOOL_TIP`], the Clone Stamp's
 /// [`CLONE_STAMP_TIP`] and the Art History Brush's [`ART_HISTORY_BRUSH_TIP`], both with no
 /// smoothing, the Remove tool's size [`REMOVE_TOOL_SIZE`], the Smudge tool's [`SMUDGE_TOOL_TIP`],
 /// the Color Replacement tool's [`COLOR_REPLACEMENT_TIP`] and the Pencil's [`PENCIL_TOOL_TIP`].
-/// Quick Selection gets [`QUICK_SELECTION_SIZE`] but keeps its hardness, spacing and angle
-/// (#12929); the History Brush keeps the default tip, with its size following pen pressure
-/// (#17824); the other tools keep the default tip.
+/// The Pattern Stamp's [`PATTERN_STAMP_TIP`] comes back on Reset Tool only (#12868). Quick
+/// Selection gets [`QUICK_SELECTION_SIZE`] but keeps its hardness, spacing and angle (#12929);
+/// the History Brush keeps the default tip, with its size following pen pressure (#17824); the
+/// other tools keep the default tip.
 pub(crate) fn fresh_brush(tool: Tool, current: &BrushSettings) -> BrushSettings {
     let mut brush = BrushSettings { smoothing: first_smoothing(), ..BrushSettings::default() };
     match tool {
@@ -330,7 +351,7 @@ pub(crate) fn fresh_brush(tool: Tool, current: &BrushSettings) -> BrushSettings 
             crate::bg_eraser_popup::set_size_control(&mut brush, crate::bg_eraser_popup::PEN_PRESSURE);
         }
         Tool::BackgroundEraser => (brush.size, brush.hardness, brush.spacing) = BACKGROUND_ERASER_TIP,
-        Tool::Healing => (brush.size, brush.hardness, brush.spacing) = HEALING_BRUSH_TIP,
+        Tool::Healing | Tool::SpotHealing => (brush.size, brush.hardness, brush.spacing) = HEALING_BRUSH_TIP,
         Tool::Pencil => {
             (brush.size, brush.hardness, brush.spacing) = PENCIL_TOOL_TIP;
             // Its preset follows pen pressure even with both options-bar overrides off (#17764).
@@ -357,6 +378,10 @@ pub(crate) fn fresh_brush(tool: Tool, current: &BrushSettings) -> BrushSettings 
             brush.smoothing.amount = 0.0;
             // Its preset scales size with pen pressure while both bar toggles are off (#18333).
             crate::bg_eraser_popup::set_size_control(&mut brush, crate::bg_eraser_popup::PEN_PRESSURE);
+        }
+        Tool::PatternStamp => {
+            (brush.size, brush.hardness, brush.spacing) = PATTERN_STAMP_TIP;
+            brush.smoothing.amount = 0.0;
         }
         Tool::Remove => brush.size = REMOVE_TOOL_SIZE,
         Tool::AdjustmentBrush => (brush.size, brush.hardness) = ADJUSTMENT_BRUSH_TIP,
