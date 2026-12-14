@@ -143,10 +143,11 @@ pub(crate) fn path_selection_cursor(app: &PhotocraftApp, mods: Mods, at: Option<
 
 /// Tools on which holding ⌥ (Alt) switches to the Eyedropper: a click or drag sets the
 /// foreground colour, as with the Eyedropper itself (#417, the Background Eraser #11906, the Color
-/// Replacement tool #11914).
+/// Replacement tool #11914, the Magic
+/// Eraser #11998).
 pub(crate) fn alt_samples(tool: Tool, mods: craft::keymap::Mods) -> bool {
     // Control+Alt is the brush-resize drag (`brush_resize`), not sampling.
-    mods.alt && !mods.ctrl && matches!(tool, Tool::Brush | Tool::Pencil | Tool::Gradient | Tool::PaintBucket | Tool::BackgroundEraser | Tool::ColorReplacement)
+    mods.alt && !mods.ctrl && matches!(tool, Tool::Brush | Tool::Pencil | Tool::Gradient | Tool::PaintBucket | Tool::BackgroundEraser | Tool::ColorReplacement | Tool::MagicEraser)
 }
 
 /// Whether ⌥ is the Adjustment Brush's Eyedropper stand-in: only while its "Choose an object"
@@ -482,3 +483,7 @@ mod caps_lock_other_cursors_tests;
 #[cfg(test)]
 #[path = "line_alt_eyedropper_tests.rs"]
 mod line_alt_eyedropper_tests;
+
+#[cfg(test)]
+#[path = "../magic_eraser_alt_eyedropper_tests.rs"]
+mod magic_eraser_alt_eyedropper_tests;
