@@ -169,6 +169,20 @@ fn label_text_selected(ctx: &egui::Context) -> bool {
     selected
 }
 
+/// Clipboard events of one key closer together than this, in seconds, are a held key's auto-repeat
+/// (systems repeat every 30–40 ms by default); taps by hand are further apart.
+const CLIPBOARD_REPEAT_GAP: f64 = 0.1;
+
+/// The clipboard key of the last clipboard event, until a key event ends its hold (#21320).
+#[derive(Clone, Copy)]
+struct ClipboardHold {
+    key: Key,
+    /// When its last event came.
+    at: f64,
+    /// The modifiers of an event that still has to run, unless a repeat follows it.
+    waiting: Option<Modifiers>,
+}
+
 /// ⌘C, as egui-winit's `Event::Copy` or as a key press (the web, the Mac menu's key equivalent),
 /// without ⇧ (Copy Merged) or ⌥.
 fn plain_copy(e: &egui::Event, mods: Modifiers) -> bool {
@@ -202,6 +216,17 @@ fn plain_copy(e: &egui::Event, mods: Modifiers) -> bool {
 /// Every press made here comes with its release: egui-winit sends none for a key it turned into a
 /// clipboard event, and a letter left down reads as held, so its next press would be a repeat that
 /// runs no shortcut (C picked no Crop tool after a copy, V no Move tool after a paste).
+///
+/// Holding a clipboard shortcut runs its command once, not on every auto-repeat: egui-winit ignores
+/// winit's repeat flag and sends a new Copy, Cut or Paste event for each repeat while the shortcut
+/// is held, so the key of the last one is remembered, and more events of that key are not each a
+/// press, until a real key event or a change of modifiers ends the hold (#21320).
+///
+/// On Windows and Linux the letter of a clipboard shortcut gives no key event: its press becomes the
+/// clipboard event and its release nothing. A second tap with the modifier still held is told from
+/// an auto-repeat by rhythm. A hold's first repeat comes after the system's initial delay, which a
+/// tap can match, but the next one follows within [`CLIPBOARD_REPEAT_GAP`]. So a later event of the
+/// same key waits that long: it runs if nothing follows it, and is a repeat if something does.
 pub fn clipboard_keys(ctx: &egui::Context, typing: bool, raw: &mut egui::RawInput) {
     let text_selected = label_text_selected(ctx);
     let press = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
@@ -224,7 +249,17 @@ pub fn clipboard_keys(ctx: &egui::Context, typing: bool, raw: &mut egui::RawInpu
         }
         raw.events = out;
     }
+    // A [`ClipboardHold`].
+    let last_clipboard = egui::Id::unique("pc-last-clipboard-key");
+    let now = raw.time.unwrap_or_else(|| ctx.input(|i| i.time));
     if typing {
+        // A key or modifier event inside the text field ends the hold, as it does outside: the
+        // field's own typing must not leave it stale (#21320). An event still waiting was for the
+        // document, which no longer has the keyboard.
+        let waiting = ctx.data(|d| d.get_temp::<ClipboardHold>(last_clipboard)).is_some_and(|h| h.waiting.is_some());
+        if waiting || raw.events.iter().any(|e| matches!(e, egui::Event::ModifiersChanged(_) | egui::Event::Key { .. })) {
+            ctx.data_mut(|d| d.remove::<ClipboardHold>(last_clipboard));
+        }
         // A text field copies and pastes on egui's Copy / Cut / Paste events, which egui-winit
         // makes from the window's key and so never sends as key presses. A ⌘C / ⌘X / ⌘V press
         // here is the Mac menu's key equivalent (AppKit takes the key while Edit › Copy, Cut or
@@ -254,6 +289,18 @@ pub fn clipboard_keys(ctx: &egui::Context, typing: bool, raw: &mut egui::RawInpu
     let plain_v = egui::Id::unique("pc-plain-v-down");
     // ⌘ was held since the last key press without it: a swallowed ⌘V can be under way.
     let command_lately = egui::Id::unique("pc-paste-command-lately");
+    let saw_v_press = || {
+        ctx.data_mut(|d| {
+            d.insert_temp(seen, true);
+            d.remove_temp::<bool>(plain_v);
+        });
+    };
+    let run = |out: &mut Vec<egui::Event>, key, held| {
+        if key == Key::V {
+            saw_v_press();
+        }
+        out.extend([press(key, held), release(key, held)]);
+    };
     // The modifiers held at each event: last frame's, updated as the events report changes.
     let mut mods = ctx.input(|i| i.modifiers);
     if mods.command {
@@ -268,20 +315,41 @@ pub fn clipboard_keys(ctx: &egui::Context, typing: bool, raw: &mut egui::RawInpu
             if mods.command {
                 ctx.data_mut(|d| d.insert_temp(command_lately, true));
             }
+            // A real key event or a change of modifiers ends the hold: an event still waiting
+            // was a tap of its own.
+            let ended = ctx.data_mut(|d| {
+                let hold = d.get_temp::<ClipboardHold>(last_clipboard);
+                d.remove::<ClipboardHold>(last_clipboard);
+                hold
+            });
+            if let Some(ClipboardHold { key, waiting: Some(held), .. }) = ended {
+                run(&mut out, key, held);
+            }
         }
         if text_selected && plain_copy(&e, mods) {
             out.push(egui::Event::Copy);
             continue;
         }
         if let Some((key, held)) = clipboard_press(&e, mods, cfg!(target_os = "windows")) {
-            if key == Key::V {
-                ctx.data_mut(|d| {
-                    d.insert_temp(seen, true);
-                    d.remove_temp::<bool>(plain_v);
-                });
+            // One run per hold (#21320); see the function's comment for the waiting.
+            let last = ctx.data(|d| d.get_temp::<ClipboardHold>(last_clipboard));
+            let same = last.filter(|h| h.key == key);
+            // Too long after the last event of this key to be sure it is a repeat.
+            let late = same.is_some_and(|h| !(0.0..CLIPBOARD_REPEAT_GAP).contains(&(now - h.at)));
+            // An event still waiting that no repeat followed: another key's, or this key's last.
+            if let Some(ClipboardHold { key: before, waiting: Some(mods_then), .. }) = last
+                && (before != key || late)
+            {
+                run(&mut out, before, mods_then);
             }
-            if unpaired.take_if(|k| *k == key).is_none() {
-                out.extend([press(key, held), release(key, held)]);
+            ctx.data_mut(|d| d.insert_temp(last_clipboard, ClipboardHold { key, at: now, waiting: late.then_some(held) }));
+            if same.is_none() {
+                if key == Key::V {
+                    saw_v_press();
+                }
+                if unpaired.take_if(|k| *k == key).is_none() {
+                    out.extend([press(key, held), release(key, held)]);
+                }
             }
             continue;
         }
@@ -292,10 +360,7 @@ pub fn clipboard_keys(ctx: &egui::Context, typing: bool, raw: &mut egui::RawInpu
             egui::Event::Key { key: key @ (Key::C | Key::X | Key::V), pressed: true, modifiers, .. } if modifiers.command => {
                 unpaired = Some(*key);
                 if *key == Key::V {
-                    ctx.data_mut(|d| {
-                        d.insert_temp(seen, true);
-                        d.remove_temp::<bool>(plain_v);
-                    });
+                    saw_v_press();
                 }
             }
             egui::Event::Key { key, pressed: true, modifiers, .. } if !modifiers.command => {
@@ -334,6 +399,18 @@ pub fn clipboard_keys(ctx: &egui::Context, typing: bool, raw: &mut egui::RawInpu
             _ => {}
         }
         out.push(e);
+    }
+    if let Some(mut hold) = ctx.data(|d| d.get_temp::<ClipboardHold>(last_clipboard))
+        && let Some(held) = hold.waiting
+    {
+        if (0.0..CLIPBOARD_REPEAT_GAP).contains(&(now - hold.at)) {
+            // Nothing else may wake the app before the wait is over.
+            ctx.request_repaint();
+        } else {
+            run(&mut out, hold.key, held);
+            hold.waiting = None;
+            ctx.data_mut(|d| d.insert_temp(last_clipboard, hold));
+        }
     }
     raw.events = out;
 }
