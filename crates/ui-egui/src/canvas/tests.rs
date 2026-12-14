@@ -78,6 +78,9 @@ fn a_closed_document_releases_the_navigators_covering_texture() {
     let mut app = app_on_two_displays();
     let ctx = app.ctx().clone();
     let first = app.session.active().unwrap().doc.id;
+    // The texture lasts as long as a box is open on the document.
+    crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
+    assert!(app.transform_preview.is_some(), "a box is open");
     let tex = ctx.load_texture("navigator-above-test", egui::ColorImage::filled([8, 8], egui::Color32::WHITE), TextureOptions::LINEAR);
     let id = tex.id();
     ctx.data_mut(|d| d.insert_temp(crate::transform_tool::navigator_above_key(first), ((0u64, 0u64, 0u64), tex)));

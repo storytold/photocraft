@@ -597,6 +597,12 @@ impl PhotocraftApp {
         crate::object_finder::drop_stale_kept(self);
         let ids: Vec<DocId> = self.session.documents().iter().map(|d| d.doc.id).collect();
         crate::menus::retain_transform_modes(self);
+        // The Navigator's texture for the layers over a Free Transform box lasts as long as the box (#17186).
+        let boxed = self.transform_preview.as_ref().map(|pv| pv.doc.id);
+        let ctx = self.ctx().clone();
+        for id in ids.iter().filter(|id| Some(**id) != boxed) {
+            crate::transform_tool::forget_navigator_above(&ctx, *id);
+        }
         // Where the document of view `i` is now. Views not tracked yet keep their index.
         let now = |i: usize| match self.view_docs.get(i) {
             Some(id) => ids.iter().position(|d| d == id),

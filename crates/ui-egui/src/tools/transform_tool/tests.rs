@@ -2734,6 +2734,44 @@ fn the_navigator_follows_the_open_box_and_lets_go_when_it_ends() {
     assert!(!bounds(h.state()).is_positive(), "the box ended: nothing extra");
 }
 
+/// #17186: the Navigator's texture for the layers over the box goes when the box ends, not only when the document closes.
+#[test]
+fn the_navigators_covering_texture_goes_when_the_box_ends() {
+    let mut h = harness(app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24)), egui::vec2(1400.0, 900.0));
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    let doc = h.state().session.active().unwrap().doc.id;
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
+    h.run_steps(2);
+    let tex = ctx.load_texture("navigator-above-test", egui::ColorImage::filled([8, 8], egui::Color32::WHITE), egui::TextureOptions::LINEAR);
+    let id = tex.id();
+    ctx.data_mut(|d| d.insert_temp(navigator_above_key(doc), ((0u64, 0u64, 0u64), tex)));
+    h.run_steps(2);
+    assert!(ctx.tex_manager().read().meta(id).is_some(), "the texture stays while the box is open");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(h.state().ui.transform.is_none());
+    assert!(ctx.tex_manager().read().meta(id).is_none(), "the box ended: the texture is released");
+}
+
+/// A large covering composite is shrunk to the Navigator's scale, keeping its look and its transparency.
+#[test]
+fn the_navigator_shrinks_a_large_covering_composite() {
+    assert_eq!(super::draw::navigator_size([100, 100], [100, 100], [100, 100]), None, "a small one is kept");
+    let size = super::draw::navigator_size([4096, 2048], [4096, 2048], [4096, 2048]).unwrap();
+    assert!(size[0] < 4096 && size[1] < 2048 && size[0] > size[1], "shrunk, keeping its shape: {size:?}");
+    let mut image = egui::ColorImage::filled([64, 64], egui::Color32::TRANSPARENT);
+    for y in 0..64 {
+        for x in 0..32 {
+            image.pixels[y * 64 + x] = egui::Color32::from_rgba_premultiplied(255, 0, 0, 255);
+        }
+    }
+    let small = super::draw::shrink(&image, [8, 8]);
+    assert_eq!(small.size, [8, 8]);
+    assert_eq!(small.pixels[0], egui::Color32::from_rgba_premultiplied(255, 0, 0, 255), "the covered side stays opaque");
+    assert_eq!(small.pixels[7], egui::Color32::TRANSPARENT, "the open side stays clear");
+}
+
 /// #17186: the Navigator panel replays its last run while its version holds, so the version must move with the box.
 #[test]
 fn a_box_drag_moves_the_navigator_panels_version() {

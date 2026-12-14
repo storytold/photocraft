@@ -316,6 +316,11 @@ pub(crate) fn navigator_shapes(app: &PhotocraftApp, ctx: &egui::Context, rect: e
         let handle = match kept {
             Some((r, handle)) if r == revision => handle,
             _ => {
+                // The Navigator draws it small: shrink it before the colour conversion and the upload, so a large
+                // composite costs neither a full-size copy nor a full-size texture on the UI thread.
+                let small = navigator_size(image.size, [area.width() as usize, area.height() as usize], [width as usize, height as usize])
+                    .map(|size| shrink(image, size));
+                let image = small.as_ref().unwrap_or(image);
                 let shown = display.as_ref().map_or_else(|| image.clone(), |d| (d.convert)(image));
                 let handle = ctx.load_texture("navigator-above", shown, egui::TextureOptions::LINEAR);
                 ctx.data_mut(|d| d.insert_temp(key, (revision, handle.clone())));
@@ -328,6 +333,55 @@ pub(crate) fn navigator_shapes(app: &PhotocraftApp, ctx: &egui::Context, rect: e
         push(handle.id(), &points, &uv, vec![0, 1, 2, 0, 2, 3], egui::Color32::WHITE);
     }
     shapes
+}
+
+/// How many texels the Navigator's picture of the whole document keeps along its longer side. It draws the
+/// document at about 512 pixels, so this leaves room for a high-density screen.
+const NAVIGATOR_TEXELS: f32 = 1024.0;
+
+/// The size to shrink the covering composite (`image`, spanning `area` canvas pixels of a `document`) to for the
+/// Navigator: the area at the scale the Navigator keeps. `None` when the composite is no larger than that.
+pub(super) fn navigator_size(image: [usize; 2], area: [usize; 2], document: [usize; 2]) -> Option<[usize; 2]> {
+    let longer = document[0].max(document[1]);
+    if longer == 0 {
+        return None;
+    }
+    let keep = (NAVIGATOR_TEXELS / longer as f32).min(1.0);
+    let target = area.map(|side| ((side as f32 * keep).ceil() as usize).max(1));
+    (image[0] > target[0] || image[1] > target[1]).then(|| [target[0].min(image[0]), target[1].min(image[1])])
+}
+
+/// `image` (premultiplied texels) averaged down to `size`: each new texel takes at most 4 × 4 evenly spaced texels
+/// of the block it covers, so the work follows the new size and not the old one.
+pub(super) fn shrink(image: &egui::ColorImage, size: [usize; 2]) -> egui::ColorImage {
+    let [width, height] = image.size;
+    let [out_width, out_height] = size;
+    let mut pixels = Vec::with_capacity(out_width * out_height);
+    let block = |index: usize, out: usize, whole: usize| {
+        let (from, to) = (index * whole / out, ((index + 1) * whole / out).max(index * whole / out + 1).min(whole));
+        (from, to, (to - from).div_ceil(4).max(1))
+    };
+    for oy in 0..out_height {
+        let (y0, y1, ystep) = block(oy, out_height, height);
+        for ox in 0..out_width {
+            let (x0, x1, xstep) = block(ox, out_width, width);
+            let (mut sum, mut count) = ([0u32; 4], 0u32);
+            for y in (y0..y1).step_by(ystep) {
+                for x in (x0..x1).step_by(xstep) {
+                    if let Some(p) = image.pixels.get(y * width + x) {
+                        for (s, c) in sum.iter_mut().zip(p.to_array()) {
+                            *s += u32::from(c);
+                        }
+                        count += 1;
+                    }
+                }
+            }
+            let count = count.max(1);
+            let [r, g, b, a] = sum.map(|s| ((s + count / 2) / count) as u8);
+            pixels.push(egui::Color32::from_rgba_premultiplied(r, g, b, a));
+        }
+    }
+    egui::ColorImage { size, pixels, source_size: egui::vec2(out_width as f32, out_height as f32) }
 }
 
 /// The Navigator's texture for the layers over the box: the state it was built for, and the handle.
