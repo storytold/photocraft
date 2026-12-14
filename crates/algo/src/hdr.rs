@@ -228,24 +228,66 @@ pub struct Merged {
 /// Merges aligned exposures (`w × h` each) into a radiance map, scaled so the base exposure's
 /// well-exposed pixels keep their linear values.
 pub fn merge(w: usize, h: usize, imgs: &[&[[f32; 4]]], opts: &MergeOptions) -> Merged {
+    match merge_with(w, h, imgs, opts, &|| Ok::<(), std::convert::Infallible>(())) {
+        Ok(merged) => merged,
+        Err(never) => match never {},
+    }
+}
+
+/// The same radiance calculation, with cooperative cancellation between rows and compute phases.
+/// A single response-curve solve and ghost-mask blur have no interruption hook of their own.
+pub fn merge_cancellable(w: usize, h: usize, imgs: &[&[[f32; 4]]], opts: &MergeOptions, cancelled: &(impl Fn() -> bool + Sync)) -> Option<Merged> {
+    let length = w.checked_mul(h)?;
+    if length == 0
+        || imgs.is_empty()
+        || opts.exposures.len() != imgs.len()
+        || imgs.iter().any(|image| image.len() < length)
+        || opts.response.as_ref().is_some_and(|channels| channels.iter().any(|channel| channel.len() < 256))
+    {
+        return None;
+    }
+    let stopped = std::sync::atomic::AtomicBool::new(false);
+    merge_with(w, h, imgs, opts, &|| {
+        if stopped.load(std::sync::atomic::Ordering::Relaxed) || cancelled() {
+            stopped.store(true, std::sync::atomic::Ordering::Relaxed);
+            Err(())
+        } else {
+            Ok(())
+        }
+    })
+    .ok()
+}
+
+fn merge_with<E>(w: usize, h: usize, imgs: &[&[[f32; 4]]], opts: &MergeOptions, checkpoint: &(impl Fn() -> Result<(), E> + Sync)) -> Result<Merged, E> {
+    checkpoint()?;
     let p = imgs.len();
     let log_dt: Vec<f64> = opts.exposures.iter().map(|e| e.max(1e-12).ln()).collect();
     let well = |im: &[[f32; 4]]| im.iter().step_by(3).filter(|q| (0.1..0.9).contains(&luma(**q))).count();
     let base = opts.ghost_base.filter(|b| *b < p).unwrap_or_else(|| (0..p).max_by_key(|&j| well(imgs[j])).unwrap_or(0));
-    let response = opts.response.clone().unwrap_or_else(|| {
+    checkpoint()?;
+    let response = if let Some(response) = &opts.response {
+        response.clone()
+    } else {
         let mut order: Vec<usize> = (0..p).collect();
         order.sort_by(|&a, &b| opts.exposures[a].total_cmp(&opts.exposures[b]));
         let mid = order[p / 2];
         let samples = sample_pixels(w, h, imgs[mid], 160);
-        std::array::from_fn(|c| {
+        let mut response = std::array::from_fn(|_| Vec::new());
+        for (c, channel) in response.iter_mut().enumerate() {
+            checkpoint()?;
             let z: Vec<Vec<u8>> = imgs.iter().map(|im| samples.iter().map(|&i| (im[i][c].clamp(0.0, 1.0) * 255.0).round() as u8).collect()).collect();
-            response_curve(&z, &log_dt, 40.0)
-        })
-    });
+            *channel = response_curve(&z, &log_dt, 40.0);
+        }
+        response
+    };
+    checkpoint()?;
     let mut px = vec![[0.0f32; 4]; w * h];
     let mut ghost = vec![0.0f32; w * h];
     let resp = &response;
     par_rows(&mut px, w, 1, |y, row| {
+        if checkpoint().is_err() {
+            return;
+        }
         for (x, out) in row.iter_mut().enumerate() {
             let i = y * w + x;
             let mut alpha = 0.0f32;
@@ -273,10 +315,14 @@ pub fn merge(w: usize, h: usize, imgs: &[&[[f32; 4]]], opts: &MergeOptions) -> M
             out[3] = alpha;
         }
     });
+    checkpoint()?;
     let mut ghost_fraction = 0.0;
     if opts.remove_ghosts && p > 1 {
         // Weighted variance of per-exposure log radiance (luminance).
         let score: Vec<f32> = crate::photo_util::par_map(w * h, |i| {
+            if checkpoint().is_err() {
+                return 0.0;
+            }
             let (mut s, mut s2, mut sw) = (0.0f64, 0.0f64, 0.0f64);
             for j in 0..p {
                 let q = imgs[j][i];
@@ -300,7 +346,11 @@ pub fn merge(w: usize, h: usize, imgs: &[&[[f32; 4]]], opts: &MergeOptions) -> M
         // are clipped or black and so carry no weight above (#14020): each value bounds the log
         // radiance (an interval; one-sided where it is clipped), and a pixel is a ghost when some
         // frame's interval misses the base's by more than a factor of two in any channel.
+        checkpoint()?;
         let clash: Vec<bool> = crate::photo_util::par_map(w * h, |i| {
+            if checkpoint().is_err() {
+                return false;
+            }
             let bounds = |j: usize, c: usize| -> (f64, f64) {
                 let v = imgs[j][i][c].clamp(0.0, 1.0);
                 let l = g_at(&response[c], v) - log_dt[j];
@@ -318,18 +368,28 @@ pub fn merge(w: usize, h: usize, imgs: &[&[[f32; 4]]], opts: &MergeOptions) -> M
                 })
             })
         });
+        checkpoint()?;
         for i in 0..w * h {
+            if i % w.max(1) == 0 {
+                checkpoint()?;
+            }
             ghost[i] = if score[i] > 0.35 || clash[i] { 1.0 } else { 0.0 };
         }
         // Grow and feather the mask.
         let r = (w.max(h) as f32 / 200.0).max(2.0);
+        checkpoint()?;
         crate::fxutil::gauss_blur_n(&mut ghost, w, h, 1, r);
+        checkpoint()?;
         for g in ghost.iter_mut() {
             *g = (*g * 3.0).min(1.0);
         }
         ghost_fraction = ghost.iter().filter(|g| **g > 0.5).count() as f64 / (w * h).max(1) as f64;
         let ld = log_dt[base];
+        checkpoint()?;
         for i in 0..w * h {
+            if i % w.max(1) == 0 {
+                checkpoint()?;
+            }
             if ghost[i] <= 0.0 {
                 continue;
             }
@@ -342,6 +402,7 @@ pub fn merge(w: usize, h: usize, imgs: &[&[[f32; 4]]], opts: &MergeOptions) -> M
     }
     // Scale per channel so the base exposure's well-exposed pixels map to their linear values.
     for c in 0..3 {
+        checkpoint()?;
         let mut r: Vec<f64> = (0..w * h)
             .step_by(37)
             .filter_map(|i| {
@@ -351,14 +412,19 @@ pub fn merge(w: usize, h: usize, imgs: &[&[[f32; 4]]], opts: &MergeOptions) -> M
             .collect();
         r.sort_by(f64::total_cmp);
         let k = if r.is_empty() { 1.0 } else { r[r.len() / 2] } * opts.exposures[base];
-        for q in px.iter_mut() {
+        for (i, q) in px.iter_mut().enumerate() {
+            if i % w.max(1) == 0 {
+                checkpoint()?;
+            }
             q[c] = (q[c] as f64 * k) as f32;
         }
     }
     let mut l: Vec<f32> = px.iter().step_by(13).filter(|q| q[3] > 0.0).map(|q| luma(*q).max(1e-9)).collect();
+    checkpoint()?;
     l.sort_by(f32::total_cmp);
+    checkpoint()?;
     let stops = if l.is_empty() { 0.0 } else { (l[(l.len() as f64 * 0.999) as usize % l.len()] as f64 / l[l.len() / 100] as f64).log2() };
-    Merged { px, response, ghost_base: base, ghost_fraction, stops }
+    Ok(Merged { px, response, ghost_base: base, ghost_fraction, stops })
 }
 
 // ---------- tone mapping ----------
@@ -658,3 +724,47 @@ mod tests {
 #[cfg(test)]
 #[path = "hdr_ghost_clipped_tests.rs"]
 mod hdr_ghost_clipped_tests;
+
+#[cfg(test)]
+mod cancellation_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn inputs() -> (Vec<[f32; 4]>, Vec<[f32; 4]>, MergeOptions) {
+        let a: Vec<_> = (0..128).map(|i| [0.1 + (i % 8) as f32 * 0.04, 0.2, 0.3, 1.0]).collect();
+        let b = a.iter().map(|p| [p[0] * 2.0, p[1] * 2.0, p[2] * 2.0, 1.0]).collect();
+        let response = std::array::from_fn(|_| (0..256).map(|i| ((i + 1) as f64 / 256.0).ln()).collect());
+        (a, b, MergeOptions { exposures: vec![1.0, 2.0], remove_ghosts: false, ghost_base: None, response: Some(response) })
+    }
+
+    #[test]
+    fn noncancelled_merge_preserves_all_existing_outputs_with_and_without_ghost_removal() {
+        let (a, b, mut options) = inputs();
+        for ghosts in [false, true] {
+            options.remove_ghosts = ghosts;
+            let expected = merge(8, 16, &[&a, &b], &options);
+            let actual = merge_cancellable(8, 16, &[&a, &b], &options, &|| false).unwrap();
+            assert_eq!(actual.px, expected.px);
+            assert_eq!(actual.response, expected.response);
+            assert_eq!((actual.ghost_base, actual.ghost_fraction, actual.stops), (expected.ghost_base, expected.ghost_fraction, expected.stops));
+        }
+    }
+
+    #[test]
+    fn cancellation_before_and_during_pixel_rows_returns_no_partial_radiance() {
+        let (a, b, options) = inputs();
+        assert!(merge_cancellable(8, 16, &[&a, &b], &options, &|| true).is_none());
+        let checks = AtomicUsize::new(0);
+        assert!(merge_cancellable(8, 16, &[&a, &b], &options, &|| checks.fetch_add(1, Ordering::Relaxed) >= 7).is_none());
+        assert!(checks.load(Ordering::Relaxed) > 7, "the calculation reached cancellation checkpoints inside its work");
+    }
+
+    #[test]
+    fn malformed_preview_geometry_and_incomplete_inputs_are_refused() {
+        let (a, b, options) = inputs();
+        for (w, h) in [(0, 16), (usize::MAX, 2), (9, 16)] {
+            assert!(merge_cancellable(w, h, &[&a, &b], &options, &|| false).is_none());
+        }
+        assert!(merge_cancellable(8, 16, &[], &options, &|| false).is_none());
+    }
+}

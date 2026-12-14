@@ -11,6 +11,9 @@ use craft::ui::value_drag::SliderScale;
 use serde_json::Value;
 use std::sync::{Arc, Mutex, PoisonError};
 
+#[path = "merge_hdr_preview_worker.rs"]
+mod preview_worker;
+
 pub const COMMAND: &str = "file.automate.mergeToHdrPro";
 pub const WHITE_POINT: &str = "__whitePointPreview";
 pub const TONING: &str = "toneInRaw";
@@ -21,27 +24,30 @@ struct Shown {
 }
 #[derive(Default)]
 struct PreviewState {
-    request: Option<Value>,
+    request: Option<preview_worker::Request>,
     result: Option<Result<Shown, String>>,
     attempts: i64,
 }
 type SharedPreview = Arc<Mutex<PreviewState>>;
 #[derive(Clone, Default)]
-struct Feeds(Vec<(DialogId, SharedPreview)>);
+struct Feeds {
+    dialogs: Vec<(DialogId, SharedPreview)>,
+    worker: Arc<Mutex<preview_worker::Worker>>,
+}
 fn feed_key() -> egui::Id {
     egui::Id::unique("merge-hdr-white-point-feeds")
 }
 
-/// Run after remembered values have been applied. Non-32-bit opens do no merge; a source configuration is prepared
-/// only once, including failures. Slider changes never read or merge sources again.
+/// Pump one background preparation after remembered values have been applied. Retain the worker
+/// even after its dialog closes, so a noninterruptible decoder cannot overlap the next request.
 pub(crate) fn feed(app: &mut PhotocraftApp) {
     let ctx = app.ctx().clone();
     let mut feeds = ctx.data_mut(|data| data.get_temp::<Feeds>(feed_key()).unwrap_or_default());
-    feeds.0.retain(|(id, _)| app.framework.dialogs.get_by_id::<HostedParamDialog>(*id).is_some());
-    for (id, shared) in &feeds.0 {
-        let Some(dialog) = app.framework.dialogs.get_by_id::<HostedParamDialog>(*id) else { continue };
+    feeds.dialogs.retain(|(id, _)| app.framework.dialogs.get_by_id::<HostedParamDialog>(*id).is_some());
+    let wanted = feeds.dialogs.last().and_then(|(id, shared)| {
+        let dialog = app.framework.dialogs.get_by_id::<HostedParamDialog>(*id)?;
         if dialog.fields().text("mode") != Some("32") {
-            continue;
+            return None;
         }
         let params = super::filter_dialog::command_params(COMMAND, dialog.fields());
         let mut request = serde_json::Map::new();
@@ -50,28 +56,63 @@ pub(crate) fn feed(app: &mut PhotocraftApp) {
                 request.insert(key.to_owned(), value.clone());
             }
         }
-        let request = Value::Object(request);
+        let params = Value::Object(request);
+        let documents = if params.get("useOpenDocuments").and_then(Value::as_bool) == Some(true) {
+            app.session.documents().iter().map(|state| (state.doc.id.0, state.revision)).collect()
+        } else {
+            Vec::new()
+        };
+        let request = preview_worker::Request { dialog: *id, params, documents };
         let mut state = shared.lock().unwrap_or_else(PoisonError::into_inner);
         if state.request.as_ref() != Some(&request) {
             state.request = Some(request.clone());
-            state.attempts = state.attempts.saturating_add(1);
-            let prepare = || {
-                // The source dialog already checks automation reads. Repeat its gates for direct/recorded settings
-                // editors, so preview preparation cannot bypass their live or captured policy.
-                crate::actions::authorize_panel_preview(app, *id, COMMAND, &request)?;
-                crate::actions::authorize_owned(app, COMMAND, &request, None, app.automation_input)?;
-                photocraft_engine::photo_cmds::hdr_white_point_preview(&app.session, &request)
-                    .map(|image| Shown { image, texture: Mutex::new(None) })
-                    .map_err(|error| error.to_string())
-            };
-            state.result = Some(prepare());
+            state.result = None;
+        }
+        Some((request, Arc::clone(shared)))
+    });
+    {
+        let mut worker = feeds.worker.lock().unwrap_or_else(PoisonError::into_inner);
+        worker.want(wanted.as_ref().map(|(request, _)| request.clone()));
+        if let Some((request, outcome)) = worker.poll()
+            && let Some((_, shared)) = wanted.as_ref().filter(|(wanted, _)| *wanted == request)
+        {
+            // Recheck the live and captured policy before exposing a result prepared off-thread.
+            let result = preview_authorized(app, request.dialog, &request.params).and(outcome).map(|image| Shown { image, texture: Mutex::new(None) });
+            shared.lock().unwrap_or_else(PoisonError::into_inner).result = Some(result);
+        }
+        if !worker.busy()
+            && let Some((request, shared)) = &wanted
+        {
+            let mut state = shared.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.result.is_none() {
+                state.attempts = state.attempts.saturating_add(1);
+                let prepared = preview_authorized(app, request.dialog, &request.params)
+                    .and_then(|()| photocraft_engine::photo_cmds::hdr_preview::prepare(&app.session, &request.params).map_err(|error| error.to_string()));
+                match prepared {
+                    Ok(prepared) => {
+                        if let Err(error) = worker.start(request.clone(), ctx.clone(), move |cancel| prepared.run(cancel).map_err(|error| error.to_string())) {
+                            state.result = Some(Err(error));
+                        }
+                    }
+                    Err(error) => state.result = Some(Err(error)),
+                }
+            }
+        }
+        if worker.busy() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(30));
+        }
+    }
+    for (id, shared) in &feeds.dialogs {
+        let state = shared.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.request.is_none() {
+            continue;
         }
         let ready = matches!(state.result, Some(Ok(_)));
         let error = match &state.result {
             Some(Err(error)) => error.clone(),
             _ => String::new(),
         };
-        // Reset drops shell keys added after opening. Restore them even when the radiance cache is still valid.
+        // Reset drops shell keys added after opening. Restore them even when the proxy remains valid.
         let refresh = app.framework.dialogs.get_by_id::<HostedParamDialog>(*id).is_some_and(|dialog| {
             let fields = dialog.fields();
             fields.bool("__previewReady") != Some(ready)
@@ -88,6 +129,12 @@ pub(crate) fn feed(app: &mut PhotocraftApp) {
         }
     }
     ctx.data_mut(|data| data.insert_temp(feed_key(), feeds));
+}
+
+fn preview_authorized(app: &PhotocraftApp, id: DialogId, request: &Value) -> Result<(), String> {
+    // The source dialog checks automation reads; direct/recorded settings must retain those gates.
+    crate::actions::authorize_panel_preview(app, id, COMMAND, request)?;
+    crate::actions::authorize_owned(app, COMMAND, request, None, app.automation_input)
 }
 
 /// A plain linear display-only scale. The left end lowers the white point and brightens the proxy.
@@ -225,7 +272,7 @@ pub(crate) fn open(app: &mut PhotocraftApp, rows_in: Vec<Param>, fields: DialogF
             tl!("OK")
         }))
     });
-    app.ctx().data_mut(|data| data.get_temp_mut_or_default::<Feeds>(feed_key()).0.push((id, shared)));
+    app.ctx().data_mut(|data| data.get_temp_mut_or_default::<Feeds>(feed_key()).dialogs.push((id, shared)));
     id
 }
 

@@ -114,11 +114,32 @@ fn set(app: &mut PhotocraftApp, id: craft::ui::dialog::DialogId, key: &str, valu
     app.framework.dialogs.set_json_field(&ctx, id, key, value).unwrap();
     super::testing::show(app);
     super::testing::show(app);
+    wait_preview(app, id);
+}
+fn wait_preview(app: &mut PhotocraftApp, id: craft::ui::dialog::DialogId) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while values(app, id).text("mode") == Some("32")
+        && values(app, id).bool("__previewReady") != Some(true)
+        && values(app, id).text("__previewError").is_none_or(str::is_empty)
+    {
+        assert!(std::time::Instant::now() < until, "the tiny authored preview must finish");
+        std::thread::yield_now();
+        super::testing::show(app);
+    }
 }
 fn set_h(h: &mut Harness<'static, Box<PhotocraftApp>>, id: craft::ui::dialog::DialogId, key: &str, value: Value) {
     let ctx = h.ctx.clone();
     h.state_mut().framework.dialogs.set_json_field(&ctx, id, key, value).unwrap();
     h.run_steps(3);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while values(h.state(), id).text("mode") == Some("32")
+        && values(h.state(), id).bool("__previewReady") != Some(true)
+        && values(h.state(), id).text("__previewError").is_none_or(str::is_empty)
+    {
+        assert!(std::time::Instant::now() < until, "the tiny authored preview must finish");
+        std::thread::yield_now();
+        h.run_steps(1);
+    }
 }
 fn document_pixels(doc: &photocraft_doc::Document) -> Vec<[f32; 4]> {
     let surface = doc.layers.first().unwrap().surface().unwrap();
@@ -351,6 +372,7 @@ fn preview_failure_is_reported_without_changing_documents_or_retrying_each_frame
     for _ in 0..3 {
         super::testing::show(&mut app);
     }
+    wait_preview(&mut app, id);
     let fields = values(&app, id);
     assert_eq!(fields.bool("__previewReady"), Some(false));
     assert!(!fields.text("__previewError").unwrap().is_empty());
@@ -439,4 +461,33 @@ fn the_linear_white_point_proxy_is_srgb_encoded_before_byte_quantization() {
     assert_eq!(hdr::display_pixels(&samples, 1.0, 1.0), vec![0, 118, 188, 255, 10, 255, 255, 255]);
     assert_eq!(samples[0], [0.0, 0.18, 0.5, 0.25], "encoding changes only display bytes");
     assert_eq!(hdr::display_pixels(&[[0.09, 0.25, 0.5, 1.0]], 1.0, 0.5), vec![118, 188, 255, 255]);
+}
+
+#[test]
+fn a_completed_preview_rechecks_authorization_before_it_becomes_visible() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let denied = std::sync::Arc::new(AtomicBool::new(false));
+    let checks = std::sync::Arc::new(AtomicUsize::new(0));
+    let policy = denied.clone();
+    let seen = checks.clone();
+    let services = crate::Services {
+        automation_command: Some(Box::new(move |_, _| {
+            seen.fetch_add(1, Ordering::Relaxed);
+            if policy.load(Ordering::Relaxed) { Err("preview permission changed".into()) } else { Ok(()) }
+        })),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(sources(), services);
+    app.automation_input = true;
+    let id = open(&mut app);
+    // Call the actual pump once: egui may otherwise perform multiple layout passes inside one show.
+    // Results are polled before starting, so this call cannot publish its new preparation.
+    hdr::feed(&mut app);
+    assert!(checks.load(Ordering::Relaxed) > 0);
+    denied.store(true, Ordering::Relaxed);
+    wait_preview(&mut app, id);
+    assert_eq!(values(&app, id).bool("__previewReady"), Some(false));
+    assert_eq!(values(&app, id).text("__previewError"), Some("preview permission changed"));
+    assert!(checks.load(Ordering::Relaxed) >= 2);
+    assert_eq!(app.session.documents().len(), 2);
 }
