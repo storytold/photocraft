@@ -665,6 +665,9 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
                     if doc.is_some() { "current" } else { "folder" },
                 ),
                 folder("input", tl!("Input Folder"), dir.clone()).visible_when("source", "folder"),
+                Param::new("openFirstImage", tl!("Open First Image to Apply Settings"), ParamKind::bool(false))
+                    .enabled_when("source", "folder")
+                    .tooltip(tl!("Choose settings in RAW Develop for the first RAW image and use them for this run.")),
                 Param::new("includeSubfolders", tl!("Include All Subfolders"), ParamKind::bool(false)).visible_when("source", "folder"),
                 folder("output", tl!("Output Folder"), format!("{dir}/processed")),
                 Param::section(tl!("File Type")),

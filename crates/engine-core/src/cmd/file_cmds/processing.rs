@@ -116,7 +116,11 @@ pub(super) fn parse_steps(v: &Value) -> Result<Vec<(String, Value)>> {
 /// output-name collisions appear in per-file errors.
 pub(super) fn image_processor(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = IMAGE_PROCESSOR;
+    if s.image_processor_raw_preview.is_some_and(|id| s.documents().iter().any(|state| state.doc.id == id)) {
+        return Err(EngineError::Other("Finish the current RAW dialog before starting Image Processor.".into()));
+    }
     super::batch_run::check_batch_depth(s, cmd)?;
+    let raw = first_raw::options(p)?;
     let source = match p.get("source") {
         None | Some(Value::Null) => "folder",
         Some(Value::String(source)) if matches!(source.as_str(), "folder" | "current" | "open") => source.as_str(),
@@ -125,7 +129,7 @@ pub(super) fn image_processor(s: &mut Session, p: &Value) -> Result<Value> {
     let output = str_param(p, "output", cmd)?.to_string();
     let action = processor_action(s, p)?;
     if p.get("format").is_none() && ["jpeg", "psd", "tiff"].iter().any(|key| p.get(key).is_some()) {
-        let result = image_processor_formats(s, p, source, &output, action.as_ref());
+        let result = image_processor_formats(s, p, source, &output, raw, action.as_ref());
         if let Some(action) = &action {
             action.hand_back(s);
         }
@@ -155,8 +159,11 @@ pub(super) fn image_processor(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let r = if source == "folder" {
         let inputs = image_processor_folder_inputs(p, &output)?;
+        if let Some(request) = first_raw::request(&raw, &inputs)? {
+            return Ok(request);
+        }
         let opened = Cell::new(false);
-        let result = process_image_processor_folder(s, &inputs, &output, format, save, &opened, &process);
+        let result = process_image_processor_folder(FolderSource { session: s, raw: raw.selected.as_ref() }, &inputs, &output, format, save, &opened, &process);
         if let Some(action) = &action {
             action.hand_back(s);
         }
@@ -175,6 +182,30 @@ pub(super) fn image_processor(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(r)
 }
 
+impl Session {
+    /// Reserve the actual first-RAW preview for its owning UI continuation. Scratch sessions
+    /// start without this marker; it is view state, not a preference or document edit.
+    pub fn hold_image_processor_raw_preview(&mut self, document: photocraft_doc::DocId) {
+        self.image_processor_raw_preview = Some(document);
+    }
+
+    /// A persisted document id alone is not ownership: closing the preview releases it,
+    /// even when a saved copy with the same id is opened later.
+    pub fn owns_image_processor_raw_preview(&self, document: photocraft_doc::DocId) -> bool {
+        self.image_processor_raw_preview == Some(document) && self.documents().iter().any(|state| state.doc.id == document)
+    }
+
+    /// Take only this continuation's live ownership before destructive UI cleanup.
+    /// Always clear its marker, including when `close` already removed the document.
+    pub fn release_image_processor_raw_preview(&mut self, document: photocraft_doc::DocId) -> bool {
+        let owned = self.owns_image_processor_raw_preview(document);
+        if self.image_processor_raw_preview == Some(document) {
+            self.image_processor_raw_preview = None;
+        }
+        owned
+    }
+}
+
 const IMAGE_PROCESSOR: &str = "file.scripts.imageProcessor";
 const IMAGE_PROCESSOR_NO_FORMAT: &str = "You must save to at least one file type.";
 const IMAGE_PROCESSOR_NO_SOURCE: &str = "There were no source files that could be opened by PhotoCraft.";
@@ -191,8 +222,16 @@ fn image_processor_folder_inputs(p: &Value, output: &str) -> Result<Vec<BatchInp
 
 /// The runner calls `process` only after it opens an input. Export and processing failures
 /// still belong in the per-file report, even when none of the opened inputs could be saved.
+#[path = "image_processor_first_raw.rs"]
+mod first_raw;
+
+struct FolderSource<'a> {
+    session: &'a Session,
+    raw: Option<&'a first_raw::Settings>,
+}
+
 fn process_image_processor_folder(
-    s: &Session,
+    source: FolderSource<'_>,
     inputs: &[BatchInput],
     output: &str,
     format: &str,
@@ -200,10 +239,16 @@ fn process_image_processor_folder(
     opened: &Cell<bool>,
     process: &dyn Fn(&mut Session, &str) -> Result<bool>,
 ) -> Value {
-    process_tree(s, inputs, output, format, save, TreeNaming::Unique, &|scratch, out| {
+    let process = |scratch: &mut Session, out: &str| {
         opened.set(true);
         process(scratch, out)
-    })
+    };
+    if let Some(selected) = source.raw {
+        let prepare = |scratch: &mut Session, path: &str| first_raw::prepare(scratch, source.session, selected, path);
+        super::batch_run::process_tree_prepared(source.session, inputs, output, (format, save, TreeNaming::Unique), Some(&prepare), &process)
+    } else {
+        process_tree(source.session, inputs, output, format, save, TreeNaming::Unique, &process)
+    }
 }
 
 fn require_opened_source(opened: &Cell<bool>) -> Result<()> {
@@ -417,11 +462,11 @@ fn run_processor_action(scratch: &mut Session, action: Option<&ProcessorAction>,
 }
 
 enum ProcessorInputs<'a> {
-    Folder(Vec<BatchInput>),
+    Folder(Vec<BatchInput>, Option<&'a first_raw::Settings>),
     Documents(Vec<&'a crate::DocState>),
 }
 
-fn image_processor_formats(s: &Session, p: &Value, source: &str, output: &str, action: Option<&ProcessorAction>) -> Result<Value> {
+fn image_processor_formats(s: &Session, p: &Value, source: &str, output: &str, raw: first_raw::Options, action: Option<&ProcessorAction>) -> Result<Value> {
     // Resolve all settings and collect inputs before a format can write any files.
     let mut formats = Vec::new();
     for (key, extension) in [("jpeg", "jpg"), ("psd", "psd"), ("tiff", "tif")] {
@@ -435,7 +480,13 @@ fn image_processor_formats(s: &Session, p: &Value, source: &str, output: &str, a
         return Err(image_processor_param(IMAGE_PROCESSOR_NO_FORMAT));
     }
     let inputs = match source {
-        "folder" => ProcessorInputs::Folder(image_processor_folder_inputs(p, output)?),
+        "folder" => {
+            let inputs = image_processor_folder_inputs(p, output)?;
+            if let Some(request) = first_raw::request(&raw, &inputs)? {
+                return Ok(request);
+            }
+            ProcessorInputs::Folder(inputs, raw.selected.as_ref())
+        }
         "current" => ProcessorInputs::Documents(vec![s.active().ok_or(EngineError::NoDocument)?]),
         _ if s.documents().is_empty() => return Err(EngineError::NoDocument),
         _ => ProcessorInputs::Documents(s.documents().iter().map(|st| &**st).collect()),
@@ -457,11 +508,12 @@ fn run_processor_formats_with(
 ) -> Result<Value> {
     let mut files = Vec::new();
     let mut errors = Vec::new();
+    let mut notices = Vec::new();
     let opened = Cell::new(false);
     for format in formats {
         // The existing runners prepare fresh scratch documents for each output.
         let process = |scratch: &mut Session, out: &str| {
-            if let ProcessorInputs::Folder(inputs) = inputs
+            if let ProcessorInputs::Folder(inputs, _) = inputs
                 && super::paths::is_file(out)
                 && inputs.iter().any(|input| super::paths::same_file(&input.path, out))
             {
@@ -477,11 +529,16 @@ fn run_processor_formats_with(
             Ok(false)
         };
         let mut result = match inputs {
-            ProcessorInputs::Folder(inputs) => process_image_processor_folder(s, inputs, output, format.extension, format.save, &opened, &process),
+            ProcessorInputs::Folder(inputs, raw) => {
+                process_image_processor_folder(FolderSource { session: s, raw: *raw }, inputs, output, format.extension, format.save, &opened, &process)
+            }
             ProcessorInputs::Documents(documents) => process_document_copies(s, documents, output, format.extension, format.save, &process),
         };
         if let Some(Value::Array(written)) = result.get_mut("files").map(Value::take) {
             files.extend(written);
+        }
+        if let Some(Value::Array(opened)) = result.get_mut("notices").map(Value::take) {
+            notices.extend(opened);
         }
         if let Some(Value::Array(failed)) = result.get_mut("errors").map(Value::take) {
             errors.extend(failed.into_iter().map(|mut failure| {
@@ -493,10 +550,14 @@ fn run_processor_formats_with(
             }));
         }
     }
-    if matches!(inputs, ProcessorInputs::Folder(_)) {
+    if matches!(inputs, ProcessorInputs::Folder(..)) {
         require_opened_source(&opened)?;
     }
-    Ok(json!({"files": files, "errors": errors}))
+    let mut result = json!({"files": files, "errors": errors});
+    if !notices.is_empty() {
+        result["notices"] = json!(notices);
+    }
+    Ok(result)
 }
 
 /// Auto-Align's `reference` for a stack of `n` files whose first file is the layer `first`: two files leave the choice
@@ -674,3 +735,7 @@ pub(super) fn flatten_all_masks(s: &mut Session) -> Result<Value> {
     })?;
     Ok(json!({"flattened": n, "skipped": skipped}))
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "image_processor_open_first_tests.rs"]
+mod image_processor_open_first_tests;

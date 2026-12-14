@@ -70,6 +70,19 @@ pub(super) fn prepare(
     path: Option<&str>,
     bytes: &[u8],
 ) -> Result<Option<(ImportResult, CameraRaw)>> {
+    prepare_with_settings(s, name, shown, as_ext, path, bytes, None)
+}
+
+/// Explicit run-local settings override per-file sidecars, without changing Batch's default path.
+pub(super) fn prepare_with_settings(
+    s: &Session,
+    name: &str,
+    shown: &str,
+    as_ext: Option<&str>,
+    path: Option<&str>,
+    bytes: &[u8],
+    explicit: Option<(&CameraRaw, Option<photocraft_io::camera_raw_xmp::Crop>)>,
+) -> Result<Option<(ImportResult, CameraRaw)>> {
     // An error names the file as chosen and, for Open As, the format asked for, like the other Open As path.
     let fail = |error: photocraft_io::IoError| match as_ext {
         Some(ext) => crate::error::io_open_as_error(shown, ext, error),
@@ -79,10 +92,16 @@ pub(super) fn prepare(
     if !photocraft_io::raw::is_raw(bytes) {
         return Ok(None);
     }
-    if s.authorize.is_some() || crate::jobs::authorization_installed() {
+    if explicit.is_none() && (s.authorize.is_some() || crate::jobs::authorization_installed()) {
         return Err(EngineError::Other("RAW sidecar opening requires a trusted session; no implicit read capability is available".into()));
     }
-    let prior = if defaults.ignore_xmp_sidecars { None } else { prior_settings(path)? };
+    let prior = if let Some((settings, crop)) = explicit {
+        Some((settings.clone(), crop))
+    } else if defaults.ignore_xmp_sidecars {
+        None
+    } else {
+        prior_settings(path)?
+    };
     let crop = prior.as_ref().and_then(|(_, crop)| *crop);
     let prior = prior.map(|(settings, _)| settings);
     let mut settings = prior.clone().unwrap_or_default();

@@ -94,6 +94,11 @@ impl PhotocraftApp {
         {
             notices::io_result_warnings(self, reply, tl!("Gradient Map"));
         }
+        if id == crate::dialogs::image_processor_ui::COMMAND
+            && let Ok(reply) = &result
+        {
+            crate::dialogs::image_processor_ui::first_raw::report_notices(self, reply);
+        }
         if id == "file.automate.batch"
             && let Ok(reply) = &result
         {
@@ -204,6 +209,10 @@ impl PhotocraftApp {
         }
         if let Some(result) = smart_svg_ui::intercept(self, id, &params) {
             return result.map_err(EngineError::Other);
+        }
+        // This run's RAW preview is temporary, not an input of another current/open-document run.
+        if id == crate::dialogs::image_processor_ui::COMMAND && crate::dialogs::image_processor_ui::first_raw::has_pending(self) {
+            return Err(EngineError::Other(tl!("Finish the current RAW dialog before starting Image Processor.").into()));
         }
         // Document exports read committed pixels, not the pending Free Transform preview.
         // Check on execution (also dialog OK and automation), leaving Folder processing usable.
@@ -316,13 +325,17 @@ impl PhotocraftApp {
         } else {
             None
         };
-        let r = if id == "actions.play" {
+        let processor_params = (id == crate::dialogs::image_processor_ui::COMMAND).then(|| params.clone());
+        let mut r = if id == "actions.play" {
             actions::play(self, &params)
         } else if photocraft_engine::actions_cmds::shell_view_command(id) {
             actions::runner::run_view(self, id, params).map_err(EngineError::Other)
         } else {
             jobs_ui::run_typed(self, id, params)
         };
+        if let (Some(params), Ok(reply)) = (processor_params, &r) {
+            r = crate::dialogs::image_processor_ui::first_raw::start(self, params, reply.clone()).map_err(EngineError::Other);
+        }
         if r.is_ok() && bucket_background.is_some_and(|closed| self.session.documents().iter().all(|st| st.doc.id != closed)) {
             self.ui.tool_options.set_bucket_normal();
         }
