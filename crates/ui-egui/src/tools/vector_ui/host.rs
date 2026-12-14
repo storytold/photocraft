@@ -5,13 +5,14 @@
 //! the draft in `app.ui.pen`, engine commands and dialogs after the run. A tool switch cancels the Pen through
 //! `ToolHost::cancel`, which ends it with `PenEnd::Interrupted`; the next `drain` commits the draft.
 
-use craft::behavior::EditEvent;
 use craft::behavior::geometry::{SnapKind, SnapKinds};
+use craft::behavior::{CancelReason, Cursor, EditEvent, PointerButton};
 use craft::draw::geometry::ShapeGeometry;
 use craft::draw::ui::pen::{AnchorTool, PenDraft, PenEvent, PenTool};
 use craft::draw::ui::{EditSubpath, KnotRef, PathTool, PenEnd, PenMode, ShapeDragEvent, ShapeDragOptions, ShapeDragTool, ShapeKind};
 use craft::keymap::Mods;
-use craft::ui::canvas::ToolHostResponse;
+use craft::ui::canvas::{CanvasTool, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolHostResponse, ToolKey, ToolPath, ToolPointer, ToolRegion};
+use craft::ui::primitives::Draw;
 use serde_json::json;
 
 use super::freeform::{Admit, FreeformPenTool, freeform_locked_shape};
@@ -99,6 +100,7 @@ fn configure(app: &PhotocraftApp, state: &mut VectorTools) -> Which {
                 Admit::Open
             };
             state.freeform.admission(admit);
+            state.freeform.enter_after_stroke(pen::freeform_enter_armed(app));
             Which::Freeform
         }
         Tool::PathSelection => Which::PathSelection,
@@ -135,7 +137,7 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut VectorTools, hos
     let which = scope.with_app(|app| configure(app, state));
     // `&mut T` is a `CanvasTool` where `T` is (R92): the selected tool runs as it is.
     match which {
-        Which::Pen => Box::new(&mut state.pen),
+        Which::Pen => Box::new(PenPass { scope, pen: &mut state.pen, pressed: false }),
         Which::Anchors(tool) => Box::new(AnchorTool::new(tool).draft(&mut state.pen)),
         Which::Shapes => Box::new(&mut state.shapes),
         Which::Freeform => {
@@ -143,6 +145,89 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut VectorTools, hos
             Box::new(&mut state.freeform)
         }
         Which::PathSelection => Box::new(PathSelectionPass { scope, tool: &mut state.path_selection }),
+    }
+}
+
+/// The Pen and the Curvature Pen for one pass: the framework's tool, plus the Pen's bare ↩ with nothing being drawn.
+struct PenPass<'a> {
+    scope: &'a ToolScope<'a>,
+    pen: &'a mut PenTool,
+    /// The Pen took a press in this pass: drawing may have begun though `app.ui.pen` hears of it only at `drain`.
+    pressed: bool,
+}
+
+/// #17301: the Pen's bare ↩ with nothing being drawn and the Work Path selected (after Esc ended the path) deselects
+/// it, as ↩ while drawing does (#12892): still listed in the Paths panel, but not drawn, the Make buttons greyed, no
+/// History step, and the next path replaces it. A saved path, a shape layer's path, a vector mask and the Curvature
+/// Pen (which keeps its Work Path selected on ↩ while drawing) are left alone: not measured.
+fn deselect_idle_work_path(app: &mut PhotocraftApp) -> bool {
+    let idle = app.ui.pen.as_ref().is_none_or(|p| p.draft.knots.is_empty());
+    let has_work_path = app.session.active().is_some_and(|st| st.doc.work_path.is_some());
+    if app.ui.tool != Tool::Pen || !idle || !has_work_path || app.ui.selected_path.as_deref() != Some("work") {
+        return false;
+    }
+    pen::deselect_finished_work_path(app);
+    true
+}
+
+impl CanvasTool for PenPass<'_> {
+    fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
+        self.pen.each_pass(cx);
+    }
+    fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
+        self.pressed = true;
+        self.pen.press(pointer, cx)
+    }
+    fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        self.pen.drag(pointer, cx);
+    }
+    fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        self.pen.release(pointer, cx);
+    }
+    fn hover(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        self.pen.hover(pointer, cx);
+    }
+    fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
+        self.pen.cancel(reason, cx);
+    }
+    fn claims(&self) -> ToolClaims {
+        self.pen.claims()
+    }
+    fn regions(&self) -> Vec<ToolRegion> {
+        self.pen.regions()
+    }
+    fn key(&mut self, key: &ToolKey, cx: &mut ToolContext<'_>) -> bool {
+        if self.pen.key(key, cx) {
+            return true;
+        }
+        !self.pressed && matches!(key, ToolKey::Submit) && cx.mods == Mods::NONE && self.scope.with_app(deselect_idle_work_path)
+    }
+    fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
+        self.pen.paint(draw, cx);
+    }
+    fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
+        self.pen.cursor(cx)
+    }
+    fn takes(&self, button: PointerButton, mods: Mods) -> bool {
+        self.pen.takes(button, mods)
+    }
+    fn autoscrolls(&self) -> bool {
+        self.pen.autoscrolls()
+    }
+    fn autoscrolls_on_hover(&self) -> bool {
+        self.pen.autoscrolls_on_hover()
+    }
+    fn view_only(&self) -> bool {
+        self.pen.view_only()
+    }
+    fn takes_every_move(&self) -> bool {
+        self.pen.takes_every_move()
+    }
+    fn access(&self, cx: &ToolContext<'_>) -> Option<ToolAccess> {
+        self.pen.access(cx)
+    }
+    fn command_form(&self) -> ToolPath {
+        self.pen.command_form()
     }
 }
 
@@ -194,6 +279,9 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
     if state.freeform.owner.is_none() && (state.freeform.draft.is_open() || state.freeform.closed.is_some()) {
         state.freeform.owner = capture_pen_owner(app);
         state.freeform.target = VectorOwner::capture(app);
+    }
+    if state.freeform.take_entered() {
+        pen::freeform_enter(app);
     }
     if let Some((points, straight, owner, target)) = state.freeform.take_finished()
         && target.is_none_or(|t| t.valid(app))

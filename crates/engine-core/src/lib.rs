@@ -13,7 +13,7 @@ pub mod adjust_params;
 pub mod allocation;
 pub mod brush_defs;
 pub mod build_info;
-mod canvas_geom;
+pub mod canvas_geom;
 mod channel_clip;
 mod clip_group;
 pub mod color_channels;
@@ -58,8 +58,8 @@ mod slots;
 pub mod snap;
 mod state;
 pub use variables_cmds::{
-    DATA_SET_FILE_MISSING, DATA_SET_LAYER_LOCKED, DataSetsExportReport, StoppedDataSet, data_set_preview, export_data_sets_report_with, export_data_sets_with,
-    import_data_sets_text,
+    DATA_SET_ENCODINGS, DATA_SET_FILE_MISSING, DATA_SET_LAYER_LOCKED, DATA_SET_PARSE_FAILED, DataSetsExportReport, ImportProblem, StoppedDataSet,
+    data_set_preview, data_sets_problem, decode_data_sets, export_data_sets_report_with, export_data_sets_with, import_data_sets_text,
 };
 pub use video_cmds::render_video_with;
 
@@ -153,6 +153,7 @@ pub use cmd::symmetry_cmds;
 pub use cmd::timeline_cmds;
 pub use cmd::transform_cmds;
 pub use cmd::type_cmds;
+pub use cmd::type_edit_steps;
 pub use cmd::type_extra_cmds;
 pub use cmd::type_spell_cmds;
 pub use cmd::variables_cmds;
@@ -256,6 +257,11 @@ pub struct Session {
     batch_history_observer: Option<fn(&Session)>,
     /// Pixels copied with Edit › Copy / Cut (shared by all documents, like Photoshop).
     pub clipboard: craft_tracked::Tracked<Option<state::Clip>>,
+    /// The image the next `filter.vanishingPoint` pastes in place of [`Self::clipboard`] for a
+    /// paste with no `layer` (a workspace given back after a cancelled commit keeps the image it
+    /// showed, though the clipboard changed meanwhile). The command takes it; `None` reads the
+    /// clipboard.
+    pub vanishing_paste: Option<photocraft_raster::Surface>,
     /// Layer › Layer Style › Copy Layer Style: the effects and the Blending Options
     /// ([`CopiedStyle`]: layer opacity, blend mode, fill opacity, Advanced Blending, Blend If, channels).
     pub style_clipboard: craft_tracked::Tracked<Option<CopiedStyle>>,
@@ -385,5 +391,7 @@ mod tests;
 
 #[cfg(test)]
 mod dense_budget_tests;
+#[cfg(test)]
+mod new_layer_cmyk_neutral_tests;
 
 pub mod command_hints;
