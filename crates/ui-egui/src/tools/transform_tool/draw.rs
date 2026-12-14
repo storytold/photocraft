@@ -276,7 +276,11 @@ fn show_preview(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
 
 /// What composites the moving layer in place of its bare pixels: its clipping group (#6700),
 /// which takes its style along, else its style.
+/// A box over several layers composites only their stack, with a shown layer between them (#17842).
 fn composited(app: &PhotocraftApp) -> Option<Box<dyn StyledSource + '_>> {
+    if app.transform_preview.as_ref().is_some_and(|pv| pv.several.is_some()) {
+        return super::preview::StackSource::new(app).map(|s| Box::new(s) as Box<dyn StyledSource + '_>);
+    }
     match ClipSource::new(app) {
         Some(clip) => Some(Box::new(clip)),
         None => LayerStyleSource::new(app).map(|s| Box::new(s) as Box<dyn StyledSource + '_>),
