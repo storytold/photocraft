@@ -206,6 +206,12 @@ pub(crate) mod params {
             cancel: Some(filter_dialog::cancel),
             ..ParamFamily::new(|key| matches!(key, "file.export.layerCompsToFiles" | "file.export.layersToFiles"), filter_dialog::run)
         },
+        // Artboards to PDF keeps its dialog open on a destination that does not exist (#13657).
+        ParamFamily {
+            check: Some(crate::view_cmds::dialogs::artboards_pdf_destination_check),
+            cancel: Some(filter_dialog::cancel),
+            ..ParamFamily::new(|key| key == "file.export.artboardsToPdf", filter_dialog::run)
+        },
         ParamFamily { cancel: Some(filter_dialog::cancel), ..ParamFamily::new(crate::view_cmds::dialogs::is_form, filter_dialog::run) },
         crate::prefs_ui::PRESETS_FAMILY,
         crate::swatches_ui::SWATCH_NAME_FAMILY,
@@ -447,8 +453,8 @@ pub(crate) mod params {
             {
                 dialog.answer_color(&row, colour);
             }
-            if let Some(request) = path {
-                start_pick(app, ctx, id, file_forms::with_pick_defaults(key.as_deref(), request));
+            if let Some(request) = path.or_else(|| file_forms::droplet_path_request(key.as_deref(), footer.as_deref())) {
+                start_pick(app, ctx, id, request);
             }
             if let Some(request) = dropper {
                 canvas_input::arm_dropper(app, id, request.key);
@@ -966,6 +972,8 @@ pub mod camera_raw_ui;
 pub(crate) mod canvas_input;
 pub mod channel_options_ui;
 #[cfg(test)]
+mod color_lookup_dialog_tests;
+#[cfg(test)]
 mod color_lookup_no_remember_tests;
 #[cfg(test)]
 mod color_lookup_order_ui_tests;
@@ -974,6 +982,7 @@ mod color_lookup_smart_edit_tests;
 pub(crate) mod color_picker_preview;
 pub mod color_picker_ui;
 pub mod color_range_ui;
+pub(crate) mod color_settings_dialog;
 #[cfg(test)]
 mod color_settings_policy_greying_tests;
 pub mod color_table_ui;

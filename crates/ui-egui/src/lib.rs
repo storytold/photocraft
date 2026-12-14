@@ -1233,6 +1233,9 @@ mod type_options_style_wheel_tests;
 mod gradient_behind_mode_bar_tests;
 
 #[cfg(test)]
+mod gradient_behind_greyed_per_layer_tests;
+
+#[cfg(test)]
 mod options_bar_percent_arrow_repeat_tests;
 #[cfg(test)]
 mod options_bar_percent_slider_popup_tests;
@@ -1314,6 +1317,8 @@ mod artboards_overlap_dialog_tests;
 mod artboards_to_files_types_tests;
 #[cfg(test)]
 mod artboards_to_pdf_reverse_tests;
+#[cfg(test)]
+mod artboards_to_pdf_run_messages_tests;
 #[cfg(test)]
 mod browse_field_tests;
 #[cfg(test)]

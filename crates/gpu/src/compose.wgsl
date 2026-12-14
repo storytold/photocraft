@@ -644,8 +644,16 @@ fn exposure(v: f32, p: vec4<f32>) -> f32 {
         if (p.z == 1.0) { return lin; }
         return sign(lin) * pow(abs(lin), 1.0 / p.z);
     }
+    if (p.x == 1.0 && p.y == 0.0 && p.z == 1.0) { return v; }
     let lin = pow(max(t_decode(v, p.w) * p.x + p.y, 0.0), 1.0 / p.z);
+    if (p.w == 2.2) { return clamp(exposure_encode(lin), 0.0, 1.0); }
     return clamp(t_encode(lin, p.w), 0.0, 1.0);
+}
+
+// compose::adjust::exposure_encode: an RGB document's 2.2 power with a linear toe near black.
+fn exposure_encode(v: f32) -> f32 {
+    if (v < 2.44e-4) { return max(v, 0.0) * 93.4; }
+    return pow(v, 1.0 / 2.2);
 }
 
 // Mirrors compose::adjust::levels_float; coefficients are master, R, G, B in LUT row 0.
@@ -1291,6 +1299,13 @@ fn pattern_sample(d: vec2<i32>) -> vec4<f32> {
     return vec4(acc.rgb / acc.a, min(acc.a, 1.0));
 }
 
+// effects::glow_jitter: the gradient position `t` moved by up to ± `amount`, from the pixel's
+// noise with the axes swapped (not Dissolve's speckle).
+fn glow_jitter(t: f32, amount: f32, d: vec2<i32>) -> f32 {
+    if (amount <= 0.0) { return t; }
+    return clamp(t + min(amount, 1.0) * (2.0 * dissolve_noise(d.yx) - 1.0), 0.0, 1.0);
+}
+
 // Effect paint colour at `d`: p2.z = 0 solid (`color`), 1 gradient (stops in `lut_tex`,
 // dithered when p3.x is set, to p3.y levels), 2 pattern (4, a glow's gradient, is resolved in `fs_fxpaint`).
 fn fx_color(d: vec2<i32>) -> vec4<f32> {
@@ -1386,11 +1401,13 @@ fn fs_fxpaint(in: VOut) -> @location(0) vec4<f32> {
         m = select(1.0, 0.0, (op.flags & F_VECTOR) != 0u);
     }
     if (i32(op.p2.z) == 4) {
-        // effects::paint_glow: the gradient at 1 - strength, opaque from strength 1 / gain (p0.x).
+        // effects::paint_glow: the gradient at 1 - strength, opaque from strength 1 / gain (p0.x),
+        // its colour moved by Jitter (p0.z), its opacity not.
         let k = min(m * op.p0.x, 1.0) * op.opacity;
         if (k <= 0.0) { return dst; }
-        let t = 1.0 - clamp(m, 0.0, 1.0);
-        return fx_composite(d, dst, vec4(lut(0, t), lut(1, t), lut(2, t), lut(3, t) * k));
+        let t0 = 1.0 - clamp(m, 0.0, 1.0);
+        let t = glow_jitter(t0, op.p0.z, d);
+        return fx_composite(d, dst, vec4(lut(0, t), lut(1, t), lut(2, t), lut(3, t0) * k));
     }
     let k = m * op.opacity;
     if (k <= 0.0) { return dst; }
@@ -1605,14 +1622,32 @@ fn fs_mblur(in: VOut) -> @location(0) vec4<f32> {
     return mout(acc);
 }
 
-// Precise glow from a distance map (`effects::glow_map`): p0 = (solid, soft). Coverage is 0.5 at
-// the edge falling to 0 at `size + 1` px centre to centre (the field is 0.5 px short of that),
-// solid within the spread / choke.
+// Precise glow from a distance map (`effects::glow_map`): p0 = (solid, soft, alpha distance scale, contour).
+// Coverage is 0.5 at the edge falling to 0 at `size + 1` px centre to centre (the field is
+// 0.5 px short of that), solid within the spread / choke. For #14955, tex_b is the shape alpha.
 @fragment
 fn fs_mglow(in: VOut) -> @location(0) vec4<f32> {
-    let d = textureLoad(tex_a, local(in.pos), 0).r + 0.5;
+    let p = local(in.pos);
+    var d = textureLoad(tex_a, p, 0).r + 0.5;
+    if (op.p0.z > 0.0 && d == 0.0) {
+        let a = textureLoad(tex_b, p, 0).r;
+        if (a > 0.0 && a < 1.0) {
+            // The 3x3 neighbourhood clamped at the map edge (`paint::glow_alpha_weight`): the
+            // adjustment fades out as the most opaque neighbour exceeds `a` by 0.125 (GLOW_ALPHA_RANGE).
+            var hi = a;
+            for (var j = -1; j <= 1; j++) {
+                for (var i = -1; i <= 1; i++) {
+                    let q = clamp(p + vec2(i, j), vec2(0), chunk.size - vec2(1));
+                    let n = textureLoad(tex_b, q, 0).r;
+                    hi = max(hi, n);
+                }
+            }
+            d = (1.0 - a) * op.p0.z * (1.0 - smoothstep(0.0, 0.125, hi - a));
+        }
+    }
     var m = 0.5 * clamp(1.0 - (d - op.p0.x) / op.p0.y, 0.0, 1.0);
     if (d <= op.p0.x) { m = 1.0; }
+    if (op.p0.w > 0.5) { m = lut(0, m); }
     return mout(m);
 }
 
