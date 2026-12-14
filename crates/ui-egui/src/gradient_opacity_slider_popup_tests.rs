@@ -127,6 +127,7 @@ fn enter_keeps_the_slider_value() {
 
     h.key_press(Key::Enter);
     h.run_steps(4);
+    assert_eq!(h.query_all_by_role(Role::Slider).count(), 0, "Enter closes the popup");
     assert_eq!(opacity(&h), dragged, "Enter keeps the dragged value");
 }
 
@@ -153,25 +154,29 @@ fn a_click_away_keeps_the_slider_value() {
     assert!((f64::from(h.state().ui.tool_options.fill_opacity) - dragged).abs() < 0.01, "and so does the stored opacity");
 }
 
-/// Enter leaves the popup open, so an edit made after it is not accepted: Escape still restores the value the popup
-/// opened with (#18643 review).
+/// Enter closes the popup and keeps its value, so an edit made after the popup opens again is a new one: Escape
+/// restores the value the popup opened with that time (#18643 review).
 #[test]
 fn escape_after_enter_and_another_drag_restores_the_value_at_open() {
     let mut h = bar();
-    let at_open = opacity(&h);
     h.get_by_role_and_label(Role::Button, "Slider").click();
     h.run();
     drag_track_to(&mut h, 0.4);
     h.key_press(Key::Enter);
     h.run_steps(4);
-    assert_eq!(h.query_all_by_role(Role::Slider).count(), 1, "the popup is still open after Enter");
+    assert_eq!(h.query_all_by_role(Role::Slider).count(), 0, "Enter closes the popup");
     let accepted = opacity(&h);
-    drag_track_to(&mut h, 0.7);
+    assert!(accepted < 100.0, "Enter kept the dragged value: {accepted}");
+
+    h.get_by_role_and_label(Role::Button, "Slider").click();
+    h.run();
+    assert_eq!(h.query_all_by_role(Role::Slider).count(), 1, "the arrow opens the slider again");
+    drag_track_to(&mut h, 0.9);
     assert_ne!(opacity(&h), accepted, "the second drag moved the value");
     h.key_press(Key::Escape);
     h.run_steps(4);
     assert_eq!(h.query_all_by_role(Role::Slider).count(), 0);
-    assert_eq!(opacity(&h), at_open, "Escape restores the value at popup open");
+    assert_eq!(opacity(&h), accepted, "Escape restores the value at popup open");
 }
 
 /// Pressing the arrow and dragging is one gesture with the slider: its release closes the popup and keeps the value.
@@ -192,4 +197,41 @@ fn a_drag_from_the_arrow_keeps_the_value_on_release() {
     h.run_steps(5);
     assert_eq!(h.query_all_by_role(Role::Slider).count(), 0, "the release closed the popup");
     assert!((opacity(&h) - dragged).abs() < 0.01, "the release keeps the dragged value: {} vs {dragged}", opacity(&h));
+}
+
+/// A close that is not Escape (a command that closes the open popups, as a key command or a modal does) keeps the
+/// slider value (#18643 review).
+#[test]
+fn a_close_by_command_keeps_the_slider_value() {
+    let mut h = bar();
+    h.get_by_role_and_label(Role::Button, "Slider").click();
+    h.run();
+    drag_track_to(&mut h, 0.4);
+    let dragged = opacity(&h);
+    assert!(dragged < 100.0, "drag moved the value: {dragged}");
+
+    craft::ui::runtime::overlay::close_popups(&h.ctx);
+    h.run_steps(4);
+    assert_eq!(h.query_all_by_role(Role::Slider).count(), 0, "the command closed the popup");
+    assert_eq!(opacity(&h), dragged, "a close by command keeps the dragged value");
+    assert!((f64::from(h.state().ui.tool_options.fill_opacity) - dragged).abs() < 0.01, "and so does the stored opacity");
+}
+
+/// A popup that closes while the Gradient bar is not drawn leaves nothing behind: an opacity set meanwhile stays when
+/// the bar is drawn again (#18643 review).
+#[test]
+fn an_opacity_set_while_the_bar_was_away_is_not_overwritten() {
+    let mut h = bar();
+    h.get_by_role_and_label(Role::Button, "Slider").click();
+    h.run();
+    drag_track_to(&mut h, 0.4);
+
+    h.state_mut().ui.tool = Tool::PaintBucket;
+    h.run_steps(4);
+    craft::ui::runtime::overlay::close_popups(&h.ctx);
+    h.run_steps(4);
+    h.state_mut().ui.tool_options.fill_opacity = 70.0;
+    h.state_mut().ui.tool = Tool::Gradient;
+    h.run_steps(4);
+    assert_eq!(h.state().ui.tool_options.fill_opacity, 70.0, "the opacity set while away stays");
 }
