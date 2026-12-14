@@ -239,7 +239,9 @@ pub fn replayable(id: &str) -> bool {
 /// `apply: false`) are not steps of the action being recorded (#23793). Saving to a path still
 /// writes a file, so that call is recorded.
 pub fn keeps_nothing(id: &str, params: &Value) -> bool {
-    id == "edit.toolbar" && params.get("apply").and_then(Value::as_bool) == Some(false) && params.get("savePreset").and_then(|save| save.get("path")).is_none()
+    id == "edit.toolbar"
+        && params.get("apply").and_then(Value::as_bool) == Some(false)
+        && params.get("savePreset").and_then(|save| save.get("path")).and_then(Value::as_str).is_none()
 }
 
 /// File › Save, Save As and Save a Copy, and File › Export › Export As, recorded by the desktop

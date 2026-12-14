@@ -269,6 +269,7 @@ fn the_dialogs_preset_previews_add_no_step_to_the_action_being_recorded() {
     s.execute("actions.record", json!({"name": "Toolbar"})).unwrap();
     s.execute("edit.toolbar", json!({"loadPreset": {"data": b64_encode(&bytes)}, "apply": false})).unwrap();
     s.execute("edit.toolbar", json!({"savePreset": true, "apply": false})).unwrap();
+    s.execute("edit.toolbar", json!({"savePreset": {"path": null}, "apply": false})).unwrap();
     s.execute("edit.toolbar", json!({"showColors": false})).unwrap();
     let dir = std::env::temp_dir().join(format!("photocraft-tbr-record-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
