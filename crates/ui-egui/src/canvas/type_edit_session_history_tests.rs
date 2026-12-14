@@ -96,8 +96,10 @@ fn spell_change(h: &mut Editor) {
     h.run();
     h.get_by_label("Change").click();
     h.run_steps(3);
-    // The last word changed: "Spell check complete." comes up, and its OK closes the dialog as Done does (#14178).
-    h.get_by_label("OK").click();
+    // The last word changed: "Spell check complete." comes up, and its OK closes the dialog as Done does (#14178). A
+    // refused change leaves the word, and Done closes it.
+    let close = if h.query_by_label("OK").is_some() { "OK" } else { "Done" };
+    h.get_by_label(close).click();
     h.run_steps(3);
     assert!(h.state().ui.type_panels.spell.is_none());
 }
