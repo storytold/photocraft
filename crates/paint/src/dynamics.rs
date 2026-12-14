@@ -284,6 +284,24 @@ impl Smoother {
         self.pos = Some(cur);
     }
 
+    /// Advance a held airbrush without letting its repeat timestamps switch
+    /// the rest of the path to timed smoothing.
+    fn hold_airbrush(&mut self, point: StrokePoint, steps: f64) -> StrokePoint {
+        let point = StrokePoint { time: 0.0, ..point };
+        self.last_input = Some(point);
+        let Some(brush) = &mut self.pos else { return point };
+        let per_step = smoothing_pull(f64::from(self.cfg.amount));
+        let fraction = 1.0 - (1.0 - per_step).powf(steps.min(MAX_CATCH_UP_STEPS));
+        if self.cfg.catch_up && !self.cfg.pulled_string {
+            *brush = pull(brush, &point, fraction);
+        } else {
+            // A parked tip can still respond to changes in pen pressure.
+            brush.pressure += (point.pressure - brush.pressure) * fraction as f32;
+            brush.pressure_present |= point.pressure_present;
+        }
+        *brush
+    }
+
     /// Is Stroke Catch-Up still pulling the brush towards a pointer that has stopped? Then the
     /// stroke needs time to keep passing (repeats of the last point) while the pointer is held.
     pub fn lagging(&self) -> bool {
@@ -1361,7 +1379,16 @@ pub struct DabGenerator {
     /// The brush the step length is read from, apart from the builder so the walker can read it
     /// while its callback has the builder.
     step_brush: std::sync::Arc<BrushSettings>,
+    stationary_airbrush: Option<StationaryAirbrush>,
     background_spacing: Option<BackgroundEraserSpacing>,
+}
+
+/// The airbrush's elapsed time while the input rests. Smoothing keeps its untimed input path.
+#[derive(Clone, Debug, Default)]
+struct StationaryAirbrush {
+    previous: Option<StrokePoint>,
+    elapsed: f64,
+    held_ms: f64,
 }
 
 /// The stroke position and tip of the last stamped Background Eraser step.
@@ -1590,7 +1617,60 @@ impl DabGenerator {
             dual: dual_on.then(|| DualBuilder::new(&brush)),
             scratch: Vec::new(),
             step_brush: std::sync::Arc::new(brush),
+            stationary_airbrush: None,
             background_spacing: None,
+        }
+    }
+
+    pub(crate) fn use_stationary_airbrush(&mut self) {
+        self.stationary_airbrush = Some(StationaryAirbrush::default());
+    }
+
+    fn smooth_point(&mut self, point: StrokePoint, pen: bool, out: &mut Vec<StrokePoint>) {
+        let Some(clock) = &mut self.stationary_airbrush else {
+            self.smooth(point, pen, out);
+            return;
+        };
+        if !(point.x.is_finite() && point.y.is_finite()) {
+            return;
+        }
+        let start = out.len();
+        if let Some(previous) = clock.previous.replace(point)
+            && (point.x, point.y) == (previous.x, previous.y)
+        {
+            let delta = point.time - previous.time;
+            let elapsed = clock.elapsed + delta;
+            if delta > 0.0 && elapsed.is_finite() {
+                clock.elapsed = elapsed;
+                // Count only complete catch-up steps during this hold. A new move starts a
+                // fresh hold without changing the airbrush clock or timing the drag.
+                let held = clock.held_ms + delta;
+                let steps = (held / CATCH_UP_STEP_MS).floor();
+                clock.held_ms = held % CATCH_UP_STEP_MS;
+                let brush = self.smoother.hold_airbrush(point, steps);
+                if let Some(curve) = &mut self.curve {
+                    // Draw the waiting arc before the first timed dab at its end.
+                    curve.finish(out);
+                    for p in &mut out[start..] {
+                        p.time = elapsed - delta;
+                    }
+                    let start = out.len();
+                    curve.push(brush, out);
+                    curve.finish(out);
+                    for p in &mut out[start..] {
+                        p.time = elapsed;
+                    }
+                } else {
+                    out.push(StrokePoint { time: elapsed, ..brush });
+                }
+                return;
+            }
+        }
+        clock.held_ms = 0.0;
+        let elapsed = clock.elapsed;
+        self.smooth(StrokePoint { time: 0.0, ..point }, pen, out);
+        for p in &mut out[start..] {
+            p.time = elapsed;
         }
     }
 
@@ -1663,6 +1743,10 @@ impl DabGenerator {
             if !pen {
                 p = resolve_no_pen(&self.builder.brush, p);
             }
+            if self.stationary_airbrush.is_some() {
+                self.smooth_point(p, pen, &mut sm);
+                continue;
+            }
             let before = sm.len();
             self.smooth(p, pen, &mut sm);
             // Smoothing that holds the brush still (a paused pointer without Stroke Catch-Up, a slack
@@ -1686,6 +1770,11 @@ impl DabGenerator {
     pub fn finish(&mut self, dabs: &mut Vec<Dab>, dual: &mut Vec<Dab>) {
         let mut sm = Vec::new();
         self.finish_smoothing(&mut sm);
+        if let Some(clock) = &self.stationary_airbrush {
+            for p in &mut sm {
+                p.time = clock.elapsed;
+            }
+        }
         self.walk(&sm, dabs, dual);
         if let Some(spacing) = &mut self.background_spacing {
             spacing.finish(&mut self.walker, &mut self.builder, dabs);

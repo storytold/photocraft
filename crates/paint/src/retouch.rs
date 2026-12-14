@@ -160,16 +160,22 @@ pub fn stroke_coverage(stroke: &Stroke) -> (Rect, Vec<f32>) {
 /// a two-point stroke spanning the accepted coordinate range fills 93,754 of them, 1.5 GB, which
 /// is why the cheap gate exists at all.
 pub fn stroke_coverage_within(stroke: &Stroke, max_pixels: u64) -> Option<(Rect, Vec<f32>)> {
-    coverage_with_renderer(stroke, max_pixels, crate::StrokeRenderer::new(&stroke.brush, None, 1.0))
+    coverage_with_renderer(stroke, max_pixels, crate::StrokeRenderer::new(&stroke.brush, None, 1.0), false)
+}
+
+/// Bounded stroke coverage with a clock that runs only while the brush is held still.
+pub fn stationary_airbrush_coverage_within(stroke: &Stroke, max_pixels: u64) -> Option<(Rect, Vec<f32>)> {
+    let renderer = crate::StrokeRenderer::new(&stroke.brush, None, 1.0).with_stationary_airbrush();
+    coverage_with_renderer(stroke, max_pixels, renderer, true)
 }
 
 /// History Brush's coverage with the same extent admission as [`stroke_coverage_within`].
 /// Live strokes use [`crate::StrokeRenderer::for_history_brush`] for the identical dab policy.
 pub fn history_brush_coverage_within(stroke: &Stroke, max_pixels: u64) -> Option<(Rect, Vec<f32>)> {
-    coverage_with_renderer(stroke, max_pixels, crate::StrokeRenderer::for_history_brush(&stroke.brush))
+    coverage_with_renderer(stroke, max_pixels, crate::StrokeRenderer::for_history_brush(&stroke.brush), false)
 }
 
-fn coverage_with_renderer(stroke: &Stroke, max_pixels: u64, mut r: crate::StrokeRenderer) -> Option<(Rect, Vec<f32>)> {
+fn coverage_with_renderer(stroke: &Stroke, max_pixels: u64, mut r: crate::StrokeRenderer, require_complete: bool) -> Option<(Rect, Vec<f32>)> {
     // Rendering is what the budget is for, so it cannot be the first thing that happens: the
     // tiles are built by `push` and held until the dense buffer is made, and a two-point stroke
     // spanning the accepted coordinate range fills 93,754 of them (1.5 GB) before the check
@@ -181,6 +187,9 @@ fn coverage_with_renderer(stroke: &Stroke, max_pixels: u64, mut r: crate::Stroke
     }
     r.push(&stroke.points);
     r.finish();
+    if require_complete && r.budget_exhausted() {
+        return None;
+    }
     let b = r.bounds();
     if u64::from(b.width()).saturating_mul(u64::from(b.height())) > max_pixels {
         return None;
@@ -820,6 +829,16 @@ mod tests {
             brush: BrushSettings { size, hardness, spacing: 0.25, pressure_size: false, ..Default::default() },
             points: points.iter().map(|&(x, y)| StrokePoint::new(x, y, 1.0)).collect(),
         }
+    }
+
+    #[test]
+    fn stationary_repeats_cannot_silently_commit_partial_coverage() {
+        let mut st = stroke(&[(10.0, 10.0), (10.0, 10.0)], 8.0, 1.0);
+        st.brush.build_up = true;
+        st.points[1].time = 2000.0;
+        let renderer = crate::StrokeRenderer::new(&st.brush, None, 1.0).with_stationary_airbrush().with_dab_area_budget(256);
+        assert!(coverage_with_renderer(&st, 4096, renderer, true).is_none());
+        assert!(stationary_airbrush_coverage_within(&st, 4096).is_some());
     }
 
     #[test]

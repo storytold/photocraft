@@ -3,8 +3,8 @@ use super::heal::history_source;
 use super::sampling::{SampleLayers, sample_layers};
 use super::{
     BlendMode, BrushSettings, Document, EngineError, LayerId, PixelFormat, Rect, Region, Result, SampleType, Session, Stroke, StrokePoint, Surface, Value,
-    alpha_index, apply_coverage, bad, coverage, damage_json, flag, has_pixel_layer, json, parse_blend, parse_brush, pattern_stamp, periodic, point,
-    reject_huge_stroke, restore_coverage, run_stroke, to_rgba,
+    alpha_index, apply_coverage, bad, coverage, damage_json, flag, has_pixel_layer, history_eraser_takes_time, json, parse_blend, parse_brush, pattern_stamp,
+    periodic, point, reject_huge_stroke, restore_coverage, run_stroke, to_rgba,
 };
 
 /// Where a clone stroke samples: `offset` / `source` params, else the active Clone Source slot,
@@ -322,6 +322,8 @@ pub struct LiveRetouch {
     brush: Box<BrushSettings>,
     /// Every point rendered so far, in order.
     points: Vec<StrokePoint>,
+    /// Whether this Erase to History stroke lays timed airbrush dabs at rest.
+    timed_history_eraser: bool,
 }
 
 impl LiveRetouch {
@@ -382,6 +384,8 @@ impl LiveRetouch {
         } else {
             photocraft_paint::StrokeRenderer::new(&stroke.brush, None, 1.0)
         };
+        let timed_history_eraser = stroke.brush.build_up && history_eraser_takes_time(s, p, cmd);
+        let renderer = if timed_history_eraser { renderer.with_stationary_airbrush() } else { renderer };
         let opacity = stroke.brush.opacity;
         let brush = Box::new(stroke.brush.clone());
         let paint = match paint {
@@ -408,6 +412,7 @@ impl LiveRetouch {
             initial_damage: Rect::EMPTY,
             brush,
             points: Vec::new(),
+            timed_history_eraser,
         };
         let first_damage = live.push(&stroke.points)?;
         live.initial_damage = if live.gradient_damage.is_some() { live.bounds().union(&first_damage) } else { live.bounds() };
@@ -418,7 +423,7 @@ impl LiveRetouch {
     /// feeding it the held point. Only the History Brush's Airbrush (`build_up`) does; the other
     /// retouching strokes lay one dab however long the press is held.
     pub fn wants_time(&self) -> bool {
-        self.cmd == "paint.historyBrush" && self.renderer.build_up_wants_time()
+        self.timed_history_eraser || (self.cmd == "paint.historyBrush" && self.renderer.build_up_wants_time())
     }
 
     /// Composite damage of the points rendered by begin, including a changed gradient frame.
@@ -450,6 +455,9 @@ impl LiveRetouch {
     /// release), and only while the brush, layer and clone source are still the ones the stroke
     /// started with: the document revision doesn't cover those.
     pub(crate) fn into_commit(mut self, s: &Session) -> Result<crate::brush_cmds::LiveCommit> {
+        if self.timed_history_eraser && self.renderer.budget_exhausted() {
+            return Err(bad(&self.cmd, "Erase to History exceeded the stroke budget. Use a smaller brush or a shorter stroke."));
+        }
         let (stroke, id) = parse_brush(s, &self.params, &self.cmd)?;
         let source_unchanged = match &self.paint {
             LivePaint::Clone { map, source, .. } if self.cmd == "paint.cloneStamp" => {
@@ -464,6 +472,7 @@ impl LiveRetouch {
             return Err(bad(&self.cmd, "the brush, layer or clone source document changed during the stroke"));
         }
         let bounds = self.bounds();
+        let timed = self.timed_history_eraser;
         let (surf, _) = crate::channel_cmds::target_surface(std::sync::Arc::make_mut(&mut self.doc), self.id, &self.params)?;
         let surface = surf.clone();
         Ok(crate::brush_cmds::LiveCommit {
@@ -472,7 +481,8 @@ impl LiveRetouch {
             base: self.base,
             params: self.params,
             seed: None,
-            points: self.points.iter().map(|q| StrokePoint { time: 0.0, ..*q }).collect(),
+            // An Erase to History stroke's command parses the times too; the others' don't.
+            points: self.points.iter().map(|q| if timed { *q } else { StrokePoint { time: 0.0, ..*q } }).collect(),
             surface,
             bounds,
         })
@@ -485,7 +495,8 @@ impl LiveRetouch {
     /// every step.
     /// Invalid coordinates reject the whole batch without changing the preview.
     /// Only the position and pressure of `pts` are used (and the time, for the History Brush's
-    /// Airbrush): the commands take no tilt.
+    /// Airbrush; an Erase to History Airbrush stroke also keeps the pressure-presence marker): the
+    /// commands take no tilt.
     pub fn push(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
         let raw_damage = self.push_inner(pts)?;
         if let Some(colors) = self.colors {
@@ -504,6 +515,7 @@ impl LiveRetouch {
         // The commands take no tilt; only the History Brush's Airbrush takes the clock, for its
         // timed dabs (`wants_time`).
         let timed = self.wants_time();
+        let marked = self.timed_history_eraser;
         let pts: Vec<_> = pts
             .iter()
             .map(|q| {
@@ -511,11 +523,17 @@ impl LiveRetouch {
                 if timed {
                     point.time = q.time;
                 }
+                if marked {
+                    point.pressure_present = q.pressure_present;
+                }
                 point
             })
             .collect();
         self.points.extend_from_slice(&pts);
         self.renderer.push(&pts);
+        if self.timed_history_eraser && self.renderer.budget_exhausted() {
+            return Err(bad(&self.cmd, "Erase to History exceeded the stroke budget. Use a smaller brush or a shorter stroke."));
+        }
         if self.wraps() {
             return self.push_periodic();
         }
@@ -532,6 +550,9 @@ impl LiveRetouch {
         let cov = self.renderer.coverage_in(r);
         dmg = dmg.union(&self.composite(r, &cov)?);
         if let Some(mut tail) = self.renderer.tail_preview() {
+            if self.timed_history_eraser && tail.budget_exhausted() {
+                return Err(bad(&self.cmd, "Erase to History exceeded the stroke budget. Use a smaller brush or a shorter stroke."));
+            }
             let r = tail.take_dirty_rect();
             let cov = tail.coverage_in(r);
             self.tail = self.composite(r, &cov)?;
