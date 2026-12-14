@@ -447,7 +447,6 @@ fn check_destination_shapes(
 }
 
 #[cfg(test)]
-<<<<<<< HEAD
 #[path = "contents_unpack_history_names_tests.rs"]
 mod contents_unpack_history_names_tests;
 
@@ -462,7 +461,7 @@ mod convert_to_layers_filters_tests;
 #[cfg(test)]
 #[path = "convert_to_layers_transforms_tests.rs"]
 mod convert_to_layers_transforms_tests;
-=======
+
+#[cfg(test)]
 #[path = "convert_to_layers_group_name_tests.rs"]
 mod convert_to_layers_group_name_tests;
->>>>>>> refs/sm/18715
