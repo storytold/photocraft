@@ -82,5 +82,10 @@ fn the_rendered_new_submenu_assigns_a_to_group_from_layers() -> Result<(), Strin
     assert_eq!(group.accesskit_node().data().access_key(), Some("A"));
     let artboard = h.query_by_label("Artboard…").ok_or("Artboard is in the same submenu")?;
     assert_ne!(artboard.accesskit_node().data().access_key(), Some("A"));
+    // The measured letters of the submenu's other rows stay.
+    for (label, letter) in [("Layer…", "L"), ("Layer from Background…", "B"), ("Group…", "G")] {
+        let row = h.query_by_label(label).ok_or_else(|| format!("{label} is in Layer > New"))?;
+        assert_eq!(row.accesskit_node().data().access_key(), Some(letter), "{label} keeps its letter");
+    }
     Ok(())
 }
