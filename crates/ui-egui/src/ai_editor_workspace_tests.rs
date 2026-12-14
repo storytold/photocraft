@@ -34,13 +34,36 @@ fn pointer(h: &mut H, point: egui::Pos2, down: bool) {
     h.event(Event::PointerButton { pos: point, button: PointerButton::Primary, pressed: down, modifiers: Modifiers::NONE });
 }
 
+fn workspace_inspect(h: &mut H) -> serde_json::Value {
+    let ctx = h.ctx.clone();
+    let (request, _rx) = crate::control::ControlRequest::new("ui.inspect", serde_json::Value::Null);
+    let crate::control::Reply::Done(reply) = crate::control::handle(h.state_mut(), &ctx, &request) else {
+        panic!("read-only workspace inspection must complete synchronously");
+    };
+    assert_eq!(reply["ok"], true);
+    reply["result"]["imageWorkspace"].clone()
+}
+
 #[test]
 fn entry_and_unedited_return_restore_chrome_and_preserve_source() {
     let mut h = harness(true);
     let source = h.state().session.active().unwrap().doc.clone();
     let history = h.state().session.active().unwrap().history.past_len();
     let panels = h.state().ui.panels.clone();
+    let before = workspace_inspect(&mut h);
+    assert_eq!(before["active"], false);
+    assert!(before["image"].is_null());
     enter(&mut h);
+    let entered = workspace_inspect(&mut h);
+    assert_eq!(entered["active"], true);
+    assert_eq!(entered["dirty"], false);
+    assert_eq!(entered["publishing"], false);
+    assert_eq!(entered["image"]["width"], 400);
+    assert_eq!(entered["image"]["height"], 300);
+    assert_eq!(entered["versionCount"], 1);
+    assert_eq!(entered["selectedVersion"], 0);
+    assert_eq!(entered["crop"], json!([0.0, 0.0, 400.0, 300.0]));
+
     assert!(h.query_by_label("Return to document").is_some());
     assert!(h.query_all_by_label_contains("Move Tool").next().is_none());
     assert!(h.query_by_label("Create a new layer").is_none());
@@ -48,6 +71,10 @@ fn entry_and_unedited_return_restore_chrome_and_preserve_source() {
     h.get_by_label("Return to document").click();
     h.run_steps(6);
     assert!(!h.state().session.image_workspace_active());
+    let returned = workspace_inspect(&mut h);
+    assert_eq!(returned["active"], false);
+    assert_eq!(returned["dirty"], false);
+    assert_eq!(returned["image"], entered["image"]);
     assert!(Arc::ptr_eq(&source, &h.state().session.active().unwrap().doc));
     assert_eq!(h.state().session.active().unwrap().history.past_len(), history);
     assert_eq!(h.state().ui.panels, panels);
