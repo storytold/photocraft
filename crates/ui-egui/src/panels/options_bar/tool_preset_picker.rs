@@ -36,6 +36,11 @@ pub(super) struct PickerProps {
 }
 
 impl PickerProps {
+    /// Whether the picker is open.
+    pub(super) fn open(&self) -> bool {
+        self.open
+    }
+
     /// The picker's inputs from `app`.
     pub(super) fn of(app: &PhotocraftApp) -> Self {
         PickerProps {

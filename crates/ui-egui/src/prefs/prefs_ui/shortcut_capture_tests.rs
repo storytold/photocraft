@@ -110,7 +110,9 @@ fn closing_keyboard_shortcuts_while_recording_restores_app_hotkeys() {
 fn toolbar_shortcut_overrides_remove_old_keys_and_skip_removed_group_members() {
     use crate::state::Tool;
     let mut h = harness();
-    h.state_mut().run("edit.keyboardShortcuts", json!({"set": {"tools.select.move": "F6", "tools.select.pencil": ""}, "allowUnknown": true})).unwrap();
+    h.state_mut()
+        .run("edit.keyboardShortcuts", json!({"set": {"tools.select.move": "F6", "tools.select.pencil": ""}, "allowUnknown": true, "checkMenuKeys": false}))
+        .unwrap();
     h.run_steps(2);
     h.state_mut().ui.tool = Tool::Zoom;
     tap(&mut h, Key::V, Modifiers::NONE);

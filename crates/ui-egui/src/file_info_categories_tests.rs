@@ -659,3 +659,64 @@ fn a_single_quoted_basic_attribute_reads_edits_and_reopens_without_leaving_the_o
     h.run_steps(3);
     assert!(h.state().framework.dialogs.is_empty());
 }
+
+#[test]
+fn populated_media_date_rejects_blur_without_writing_and_accepts_a_new_valid_date() {
+    for (category, key, label, stored) in
+        [("audioData", "releaseDate", "Release Date", "2024-05"), ("videoData", "shotDate", "Shot Date", "stored-unparsed-date")]
+    {
+        let mut h = harness(vec2(1200.0, 1200.0), false);
+        let packet = format!(
+            r#"<r:RDF xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><r:Description xmlns:dm="http://ns.adobe.com/xmp/1.0/DynamicMedia/" dm:{key}="{stored}"/></r:RDF>"#
+        );
+        h.state_mut()
+            .session
+            .edit("Original media date", |doc, _| {
+                doc.metadata.xmp = Some(packet.clone().into());
+                Ok(())
+            })
+            .unwrap();
+        let entries = h.state().session.active().unwrap().history.entries().len();
+        let type_date = |h: &mut H, date: &str| {
+            h.get_by_role_and_label(Role::TextInput, label).click();
+            h.run_steps(1);
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            h.event(egui::Event::Text(date.into()));
+            h.run_steps(2);
+            assert_eq!(h.get_by_role_and_label(Role::TextInput, label).accesskit_node().value().as_deref(), Some(date));
+            h.key_press(egui::Key::Tab);
+            h.run_steps(3);
+        };
+        let commit = |h: &mut H| {
+            h.get_by_role_and_label(Role::Button, "OK").click();
+            h.run_steps(5);
+            assert!(h.state().framework.dialogs.is_empty());
+        };
+
+        open(&mut h);
+        set(&mut h, "category", json!(category));
+        assert_eq!(dialog(&mut h)["fields"][key], stored);
+        type_date(&mut h, "2025/02/30");
+        assert_eq!(dialog(&mut h)["fields"][key], "");
+        assert_eq!(h.get_by_role_and_label(Role::TextInput, label).accesskit_node().value().as_deref(), Some(""));
+        set(&mut h, "category", json!("rawData"));
+        assert!(dialog(&mut h)["fields"]["rawData"].as_str().unwrap().contains(stored));
+        commit(&mut h);
+        let state = h.state().session.active().unwrap();
+        assert_eq!(state.doc.metadata.xmp.as_deref(), Some(packet.as_str()));
+        assert_eq!(state.history.entries().len(), entries);
+
+        open(&mut h);
+        set(&mut h, "category", json!(category));
+        type_date(&mut h, "2026-02");
+        assert_eq!(dialog(&mut h)["fields"][key], "2026-02");
+        type_date(&mut h, "2025/02/30");
+        assert_eq!(dialog(&mut h)["fields"][key], "");
+        set(&mut h, "category", json!("rawData"));
+        assert!(dialog(&mut h)["fields"]["rawData"].as_str().unwrap().contains("2026-02"));
+        commit(&mut h);
+        let info = h.state_mut().session.execute("file.fileInfo", json!({})).unwrap();
+        assert_eq!(info[key], "2026-02", "the earlier valid draft remains the accepted edit");
+        assert_eq!(h.state().session.active().unwrap().history.entries().len(), entries + 1);
+    }
+}

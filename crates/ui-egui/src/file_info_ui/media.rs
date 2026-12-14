@@ -1,4 +1,4 @@
-use craft::behavior::{Codec, NotAValue};
+use craft::behavior::{Codec, EditEvent, NotAValue};
 use craft::ui::contract::{Bind, Show as _};
 use craft::ui::dialog::FieldRefusal;
 use craft::ui::patterns::form_dialogs::{Param, ParamKind};
@@ -49,6 +49,8 @@ pub(super) const READ_ONLY: [&str; 19] = [
     "startTimecode",
 ];
 
+pub(super) const DATE_REJECTIONS: [(&str, &str); 2] = [("releaseDate", "__rejectedReleaseDate"), ("shotDate", "__rejectedShotDate")];
+
 pub(super) fn date_key(key: &str) -> bool {
     matches!(key, "releaseDate" | "shotDate")
 }
@@ -72,16 +74,25 @@ impl Codec for MediaDate {
     }
 }
 
-fn date(key: &'static str, label: impl Into<Label>) -> Param {
+fn date(key: &'static str, rejected: &'static str, label: impl Into<Label>) -> Param {
     let label = label.into();
     Param::custom(key, label.clone(), move |ui, fields, cx| {
-        let value = fields.text(key).unwrap_or_default().to_owned();
+        let value = if fields.contains(rejected) { String::new() } else { fields.text(key).unwrap_or_default().to_owned() };
         let shown = TextField::with_codec(label.clone(), Bind::given(value), MediaDate)
             .limit(40)
             .unparsed(tl!("Enter a valid date, such as 2024, 2024-05 or 2024-05-06."))
             .show(ui);
-        if let Some(value) = shown.value() {
-            fields.set(key, value.clone());
+        if shown.rejected && shown.text_lost_focus && !shown.escaped {
+            // Clear only the presented text. A failed edit must not delete the stored date or a prior valid draft.
+            fields.set(rejected, true);
+            ui.ctx().request_repaint();
+        } else {
+            for event in shown.events.iter() {
+                if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event {
+                    fields.set(key, after.clone());
+                    fields.remove(rejected);
+                }
+            }
         }
         cx.gesture(&shown.events);
         shown.response
@@ -90,6 +101,9 @@ fn date(key: &'static str, label: impl Into<Label>) -> Param {
     .on_set(|fields, key, value| {
         let date = value.as_str().and_then(normalize_media_date).ok_or_else(|| FieldRefusal::Rejects(&value).message(key))?;
         fields.set(key, date_display(&date));
+        if let Some((_, rejected)) = DATE_REJECTIONS.iter().find(|(field, _)| *field == key) {
+            fields.remove(rejected);
+        }
         Ok(())
     })
 }
@@ -111,7 +125,7 @@ pub(super) fn audio_rows(info: &Value) -> Vec<Param> {
         text("genre", tl!("Genre")),
         text("composer", tl!("Composer")),
         text("engineer", tl!("Engineer")),
-        date("releaseDate", tl!("Release Date")),
+        date(DATE_REJECTIONS[0].0, DATE_REJECTIONS[0].1, tl!("Release Date")),
         ro(info, "creationDate", tl!("Creation Date")),
         text("copyright", tl!("Copyright Notice")).multiline(3),
         ro(info, "creatorTool", tl!("Creator Tool")),
@@ -147,7 +161,7 @@ pub(super) fn video_rows(info: &Value) -> Vec<Param> {
         text("tapeName", tl!("Tape Name")),
         text("scene", tl!("Scene")),
         text("shotTake", tl!("Shot/Take")),
-        date("shotDate", tl!("Shot Date")),
+        date(DATE_REJECTIONS[1].0, DATE_REJECTIONS[1].1, tl!("Shot Date")),
         text("logComment", tl!("Log Comment")).multiline(3),
         Param::separator("video-timecode"),
         text("alternateTapeName", tl!("Alternate Tape Name")),
