@@ -1,0 +1,213 @@
+//! Private #14792 backend controls; no hosted UI or unmerged SDK dependency.
+
+use super::*;
+
+fn session(mode: &str, depth: u8) -> Session {
+    let mut session = crate::session();
+    session.execute("file.new", json!({"width": 8, "height": 8, "mode": mode, "depth": depth, "background": "transparent"})).unwrap();
+    session
+        .edit("synthetic noise", |doc, active| {
+            let format = doc.pixel_format();
+            let mut samples = Vec::new();
+            for y in 0..8 {
+                for x in 0..8 {
+                    for channel in 0..format.mode.color_channels() {
+                        samples.push(if (x + y + channel) % 2 == 0 { 0.25 } else { 0.75 });
+                    }
+                    if format.alpha {
+                        samples.push(1.0);
+                    }
+                }
+            }
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().try_write_region(Rect::new(0, 0, 8, 8), &samples).unwrap();
+            Ok(())
+        })
+        .unwrap();
+    session
+}
+
+fn surface(session: &Session) -> &Surface {
+    let state = session.active().unwrap();
+    state.doc.layer(state.active_layer.unwrap()).unwrap().surface().unwrap()
+}
+
+fn pixels(session: &Session) -> Vec<u32> {
+    surface(session).try_read_region(session.active().unwrap().doc.bounds()).unwrap().into_iter().map(f32::to_bits).collect()
+}
+
+fn resize(session: &mut Session, method: &str, side: u32, noise: Option<Value>) {
+    let mut params = json!({"width": side, "height": side, "resample": method});
+    if let Some(noise) = noise {
+        params["noise"] = noise;
+    }
+    session.execute("image.imageSize", params).unwrap();
+}
+
+#[test]
+fn zero_noise_matches_omission_for_existing_preserve_details_models_and_depths() {
+    for mode in ["rgb", "grayscale", "cmyk"] {
+        for depth in [8, 16, 32] {
+            let mut old = session(mode, depth);
+            let mut zero = session(mode, depth);
+            resize(&mut old, "preserveDetails", 16, None);
+            resize(&mut zero, "preserveDetails", 16, Some(json!(0)));
+            assert_eq!(pixels(&zero), pixels(&old), "{mode}/{depth}");
+            assert_eq!(surface(&zero).format(), surface(&old).format());
+        }
+    }
+}
+
+#[test]
+fn authored_noise_is_strict_and_atomic_even_for_an_inactive_method() {
+    for value in [Value::Null, json!(true), json!("50"), json!(-1), json!(101), json!(1.5), json!(50.0), json!({})] {
+        let mut session = session("rgb", 8);
+        let before = session.active().unwrap().doc.clone();
+        let revision = session.active().unwrap().revision;
+        let history = session.active().unwrap().history.past_len();
+        let error = session.execute("image.imageSize", json!({"width": 16, "resample": "none", "noise": value})).unwrap_err();
+        assert!(matches!(error, EngineError::BadParams { .. }), "{value}: {error}");
+        let state = session.active().unwrap();
+        assert!(std::sync::Arc::ptr_eq(&before, &state.doc));
+        assert_eq!(state.revision, revision);
+        assert_eq!(state.history.past_len(), history);
+    }
+}
+
+#[test]
+fn other_methods_shrink_and_same_size_keep_their_existing_pixels() {
+    for (method, side) in [("nearest", 16), ("bicubic", 16), ("automatic", 16), ("none", 16), ("preserveDetails", 4), ("preserveDetails", 8)] {
+        let mut old = session("rgb", 8);
+        let mut noise = session("rgb", 8);
+        resize(&mut old, method, side, None);
+        resize(&mut noise, method, side, Some(json!(100)));
+        assert_eq!(noise.active().unwrap().doc.size, old.active().unwrap().doc.size);
+        assert_eq!(pixels(&noise), pixels(&old), "{method}/{side}");
+    }
+}
+
+#[test]
+fn positive_noise_dispatches_the_original_worker_after_actual_preserve_details() {
+    for depth in [8, 16] {
+        let mut old = session("rgb", depth);
+        let mut noisy = session("rgb", depth);
+        resize(&mut old, "preserveDetails", 16, Some(json!(0)));
+        let expected =
+            photocraft_algo::resize_noise::reduce_noise(surface(&old).clone(), Rect::new(0, 0, 16, 16), 100, 64 << 20, &photocraft_raster::Interrupt::NONE)
+                .unwrap();
+        resize(&mut noisy, "preserveDetails", 16, Some(json!(100)));
+        assert_eq!(pixels(&noisy), expected.try_read_region(Rect::new(0, 0, 16, 16)).unwrap().into_iter().map(f32::to_bits).collect::<Vec<_>>());
+        assert_ne!(pixels(&noisy), pixels(&old));
+    }
+}
+
+#[test]
+fn noise_resample_is_one_history_step_and_undo_redo_preserves_exact_pixels() {
+    let mut session = session("rgb", 8);
+    let before = pixels(&session);
+    let steps = session.active().unwrap().history.past_len();
+    resize(&mut session, "preserveDetails", 16, Some(json!(50)));
+    let after = pixels(&session);
+    assert_eq!(session.active().unwrap().history.past_len(), steps + 1);
+    session.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(session.active().unwrap().doc.size, Size::new(8, 8));
+    assert_eq!(pixels(&session), before);
+    session.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(session.active().unwrap().doc.size, Size::new(16, 16));
+    assert_eq!(pixels(&session), after);
+}
+
+#[test]
+fn worker_failure_in_the_actual_edit_route_publishes_no_partial_document_or_history() {
+    let mut session = session("rgb", 8);
+    let before = session.active().unwrap().doc.clone();
+    let revision = session.active().unwrap().revision;
+    let history = session.active().unwrap().history.past_len();
+    let error = session
+        .edit("Image Size", |doc, _| resample_doc_with_noise(doc, "image.imageSize", 16, 16, Resample::PreserveDetails, true, Some((50, 0))))
+        .unwrap_err();
+    assert!(error.to_string().contains("limit is 0"), "{error}");
+    let state = session.active().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&before, &state.doc));
+    assert_eq!(state.revision, revision);
+    assert_eq!(state.history.past_len(), history);
+}
+
+#[test]
+fn noise_admission_charges_the_sequential_high_water_instead_of_a_sum_per_layer() {
+    let mut session = session("rgb", 8);
+    let initial = image_size_noise_peak(&session.active().unwrap().doc, 16, 16).unwrap();
+    assert!(initial > 0);
+    let old_need = crate::memory_gate::image_size_need(&session.active().unwrap().doc, 16, 16);
+    session
+        .edit("second layer", |doc, _| {
+            doc.layers.push(doc.layers.first().unwrap().duplicate());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(image_size_noise_peak(&session.active().unwrap().doc, 16, 16).unwrap(), initial);
+    assert!(crate::memory_gate::image_size_need(&session.active().unwrap().doc, 16, 16) > old_need);
+}
+
+#[test]
+fn twenty_four_megapixel_domain_admission_does_not_multiply_output_storage_by_nine() {
+    for depth in [8, 16, 32] {
+        let mut session = session("rgb", depth);
+        session
+            .edit("synthetic canvas bounds", |doc, _| {
+                doc.size = Size::new(3000, 2000);
+                Ok(())
+            })
+            .unwrap();
+        let doc = &session.active().unwrap().doc;
+        let peak = image_size_noise_peak(doc, 6000, 4000).unwrap();
+        let tile_storage = 384 * 256 * 256 * doc.pixel_format().bytes_per_pixel();
+        assert!(peak >= tile_storage);
+        assert!(peak < tile_storage + (2 << 20), "depth{depth}: {peak}");
+    }
+}
+
+#[test]
+fn excessive_noise_workspace_refuses_before_document_or_history_changes() {
+    let mut session = session("rgb", 8);
+    session
+        .edit("distant synthetic content", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().write_pixel(150_000, 150_000, &[1.0, 1.0, 1.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    let before = session.active().unwrap().doc.clone();
+    let history = session.active().unwrap().history.past_len();
+    let error = session.execute("image.imageSize", json!({"width": 16, "height": 16, "resample": "preserveDetails", "noise": 50})).unwrap_err();
+    assert!(error.to_string().contains("noise workspace"), "{error}");
+    assert!(std::sync::Arc::ptr_eq(&before, &session.active().unwrap().doc));
+    assert_eq!(session.active().unwrap().history.past_len(), history);
+}
+
+#[test]
+fn masks_and_alpha_channels_keep_bilinear_while_colour_noise_changes() {
+    fn masked() -> Session {
+        let mut session = session("rgb", 8);
+        session
+            .edit("mask and channel", |doc, active| {
+                let mut mask = photocraft_doc::LayerMask::hide_all();
+                mask.surface.fill_rect(Rect::new(1, 1, 5, 5), &[1.0]);
+                doc.channels.push(photocraft_doc::AlphaChannel::new("Synthetic alpha", mask.surface.clone()));
+                doc.layer_mut(active.unwrap()).unwrap().mask = Some(mask);
+                Ok(())
+            })
+            .unwrap();
+        session
+    }
+    let mut old = masked();
+    let mut noise = masked();
+    resize(&mut old, "preserveDetails", 16, None);
+    resize(&mut noise, "preserveDetails", 16, Some(json!(100)));
+    let a = &old.active().unwrap().doc;
+    let b = &noise.active().unwrap().doc;
+    assert_eq!(
+        a.layers[0].mask.as_ref().unwrap().surface.try_read_region(a.bounds()).unwrap(),
+        b.layers[0].mask.as_ref().unwrap().surface.try_read_region(b.bounds()).unwrap()
+    );
+    assert_eq!(a.channels[0].surface.try_read_region(a.bounds()).unwrap(), b.channels[0].surface.try_read_region(b.bounds()).unwrap());
+    assert_ne!(pixels(&old), pixels(&noise));
+}

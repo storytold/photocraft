@@ -2,6 +2,7 @@
 //!
 //! This is a native-channel binomial blend, not a fitted Preserve Details model.
 
+use photocraft_color::PixelFormat;
 use photocraft_geom::{Rect, TILE_SIZE, TileCoord};
 use photocraft_raster::{AllocationError, Interrupt, Surface};
 
@@ -34,6 +35,23 @@ impl From<AllocationError> for Error {
     fn from(error: AllocationError) -> Self {
         Self::Allocation(error)
     }
+}
+
+/// Checked additional workspace for a source tile count and a bound on unique output tiles.
+/// An engine can admit this before resizing, using the scaled domain's tile count for both
+/// bounds; the worker uses its actual source count and deduplicated candidate count.
+pub fn workspace_bytes(source_tiles: usize, output_tiles: usize, format: PixelFormat) -> Result<usize, AllocationError> {
+    let coordinate_bytes = source_tiles.checked_mul(9).and_then(|n| n.checked_mul(std::mem::size_of::<TileCoord>())).ok_or(AllocationError::SizeOverflow)?;
+    let tile_bytes = (TILE_SIZE as usize).checked_pow(2).and_then(|n| n.checked_mul(format.bytes_per_pixel())).ok_or(AllocationError::SizeOverflow)?;
+    let scratch_bytes = ((PATCH + 2).pow(2) + PATCH.pow(2)) as usize;
+    let scratch_bytes =
+        scratch_bytes.checked_mul(format.channels()).and_then(|n| n.checked_mul(std::mem::size_of::<f32>())).ok_or(AllocationError::SizeOverflow)?;
+    output_tiles
+        .checked_mul(tile_bytes.checked_add(TILE_METADATA).ok_or(AllocationError::SizeOverflow)?)
+        .and_then(|n| n.checked_add(source_tiles.checked_mul(TILE_METADATA)?))
+        .and_then(|n| n.checked_add(coordinate_bytes))
+        .and_then(|n| n.checked_add(scratch_bytes))
+        .ok_or(AllocationError::SizeOverflow)
 }
 
 /// Blend a fixed 3x3 binomial average into already-resampled colour pixels.
@@ -80,18 +98,7 @@ pub fn reduce_noise(source: Surface, area: Rect, amount: u8, max_extra_bytes: us
     if coordinates.is_empty() {
         return Ok(source);
     }
-    let fmt = source.format();
-    let tile_bytes = (TILE_SIZE as usize).checked_pow(2).and_then(|n| n.checked_mul(fmt.bytes_per_pixel())).ok_or(AllocationError::SizeOverflow)?;
-    let scratch_bytes = ((PATCH + 2).pow(2) + PATCH.pow(2)) as usize;
-    let scratch_bytes =
-        scratch_bytes.checked_mul(fmt.channels()).and_then(|n| n.checked_mul(std::mem::size_of::<f32>())).ok_or(AllocationError::SizeOverflow)?;
-    let required = coordinates
-        .len()
-        .checked_mul(tile_bytes.checked_add(TILE_METADATA).ok_or(AllocationError::SizeOverflow)?)
-        .and_then(|n| n.checked_add(source.tile_count().checked_mul(TILE_METADATA)?))
-        .and_then(|n| n.checked_add(coordinate_bytes))
-        .and_then(|n| n.checked_add(scratch_bytes))
-        .ok_or(AllocationError::SizeOverflow)?;
+    let required = workspace_bytes(source.tile_count(), coordinates.len(), source.format())?;
     if required > max_extra_bytes {
         return Err(Error::BudgetExceeded { required, limit: max_extra_bytes });
     }
