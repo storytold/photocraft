@@ -28,6 +28,34 @@ fn color_value(cmd: &str, p: &Value, key: &str) -> Result<Option<Color>> {
     Ok(Some(Color::rgb(c[0], c[1], c[2])))
 }
 
+/// A new channel is black outside the canvas. For a zero-default selection, only the stored
+/// tiles can contribute. Complete 8-bit tiles already have the channel's encoding.
+fn channel_from_selection(doc: &Document) -> Surface {
+    let fmt = channel_format(doc);
+    let Some(selection) = &doc.selection else { return Surface::new(fmt) };
+    let canvas = doc.bounds();
+    if selection.format() != PixelFormat::GRAY8 || selection.default_bytes() != [0] {
+        return plane_surface(&sel::mask_from_surface(Some(selection), canvas), canvas, fmt);
+    }
+    let mut channel = Surface::new(fmt);
+    let mut samples = Vec::new();
+    for (coord, tile) in selection.tiles() {
+        let tile_area = coord.rect();
+        let area = canvas.intersect(&tile_area);
+        if area.is_empty() {
+            continue;
+        }
+        if area == tile_area && fmt == PixelFormat::GRAY8 {
+            channel.put_tiles([(*coord, tile.clone())]);
+        } else {
+            selection.read_region_into(area, &mut samples);
+            channel.write_region(area, &samples);
+        }
+    }
+    channel.prune();
+    channel
+}
+
 pub(super) fn new_channel(s: &mut Session, p: &Value) -> Result<Value> {
     // No `fill`: an empty channel, nothing selected.
     let fill = p.get("fill").and_then(Value::as_str).unwrap_or("empty").to_string();
@@ -41,7 +69,7 @@ pub(super) fn new_channel(s: &mut Session, p: &Value) -> Result<Value> {
         let fmt = channel_format(doc);
         let surface = match fill.as_str() {
             "white" => plane_surface(&vec![1.0; area.width() as usize * area.height() as usize], area, fmt),
-            "selection" => plane_surface(&sel::mask_from_surface(doc.selection.as_ref(), area), area, fmt),
+            "selection" => channel_from_selection(doc),
             _ => Surface::new(fmt),
         };
         let mut ch = AlphaChannel::new(name.clone().unwrap_or_else(|| next_alpha_name(doc, "Alpha")), surface);
@@ -74,13 +102,7 @@ pub(super) fn new_spot(s: &mut Session, p: &Value) -> Result<Value> {
     let name = p.get("name").and_then(Value::as_str).map(str::to_string);
     let from_sel = p.get("fromSelection").and_then(Value::as_bool).unwrap_or(true);
     let i = s.edit("New Spot Channel", |doc, _| {
-        let area = doc.bounds();
-        let fmt = channel_format(doc);
-        let surface = if from_sel && doc.selection.is_some() {
-            plane_surface(&sel::mask_from_surface(doc.selection.as_ref(), area), area, fmt)
-        } else {
-            Surface::new(fmt)
-        };
+        let surface = if from_sel { channel_from_selection(doc) } else { Surface::new(channel_format(doc)) };
         let name = name.clone().unwrap_or_else(|| next_alpha_name(doc, "Spot Color"));
         doc.channels.push(AlphaChannel { spot: Some((color, solidity)), ..AlphaChannel::new(name, surface) });
         Ok(doc.channels.len() - 1)
@@ -374,13 +396,15 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
                     let fmt = channel_format(doc);
                     let unselected = doc.quick_mask_unselected;
                     if let Some(q) = &mut doc.quick_mask {
-                        // An untouched no-selection mask stays colourless (nothing selected)
-                        // when the colour switches between masked and selected areas.
-                        if unselected && q.indicates != o.indicates {
-                            let empty = if q.indicates == ColorIndicates::SelectedAreas { 0.0 } else { 1.0 };
-                            if uniform(&read_plane(&q.surface, area), empty) {
-                                q.surface = unselected_surface(area, fmt, o.indicates);
-                            }
+                        // A mask entered in Selected Areas starts black internally. Use a white plane
+                        // when switching to Masked Areas so an untouched mask stays colourless.
+                        // Switching to Selected Areas keeps the white selection plane, colouring the canvas.
+                        if unselected
+                            && q.indicates == ColorIndicates::SelectedAreas
+                            && o.indicates == ColorIndicates::MaskedAreas
+                            && uniform(&read_plane(&q.surface, area), 0.0)
+                        {
+                            q.surface = unselected_surface(area, fmt, o.indicates);
                         }
                         q.color = o.color;
                         q.opacity = o.opacity;
