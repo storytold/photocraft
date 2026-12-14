@@ -1412,6 +1412,7 @@ fn rgba_adjustments_change_an_opaque_default() {
     opaque_white(&mut s);
     s.execute("image.adjustments.replaceColor", json!({"color": "#ffffff", "fuzziness": 40, "lightness": -100})).unwrap();
     assert_eq!(rgba(&s, 10, 10), [0.0, 0.0, 0.0, 1.0], "white replaced by black");
+    assert_eq!(rgba(&s, -5000, 5000), [0.0, 0.0, 0.0, 1.0], "off the canvas");
 
     let mut s = session(8, "rgb");
     opaque_white(&mut s);
@@ -1419,6 +1420,40 @@ fn rgba_adjustments_change_an_opaque_default() {
     s.execute("image.adjustments.replaceColor", json!({"color": "#ffffff", "fuzziness": 40, "lightness": -100})).unwrap();
     assert_eq!(rgba(&s, 4, 4), [0.0, 0.0, 0.0, 1.0], "selected");
     assert_eq!(rgba(&s, 20, 20), [1.0, 1.0, 1.0, 1.0], "not selected");
+    assert_eq!(rgba(&s, -5000, 5000), [1.0, 1.0, 1.0, 1.0], "not selected, off the canvas");
+
+    // A selected default with a hole far off the canvas.
+    let mut s = session(8, "rgb");
+    opaque_white(&mut s);
+    s.edit("all but a distant hole", |doc, _| {
+        let mut sel = Surface::with_default(photocraft_color::PixelFormat::GRAY8, &[1.0]);
+        sel.fill_rect(Rect::new(20_000, 20_000, 20_010, 20_010), &[0.0]);
+        doc.selection = Some(sel);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("image.adjustments.replaceColor", json!({"color": "#ffffff", "fuzziness": 40, "lightness": -100})).unwrap();
+    assert_eq!(rgba(&s, -5000, 5000), [0.0, 0.0, 0.0, 1.0], "selected, off the canvas");
+    assert_eq!(rgba(&s, 20_005, 20_005), [1.0, 1.0, 1.0, 1.0], "the hole");
+}
+
+/// Match Color changes an opaque default with the statistics of the layer, not the default's own:
+/// off the canvas it reads as the same colour on it does.
+#[test]
+fn match_color_changes_an_opaque_default_as_it_does_the_canvas() {
+    let mut s = session(8, "rgb");
+    s.edit("opaque orange, a blue square", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let fmt = surf.format();
+        *surf = photocraft_raster::Surface::with_default(fmt, &photocraft_raster::from_rgba(&fmt, [0.8, 0.5, 0.2, 1.0]));
+        surf.fill_rect(Rect::new(0, 0, 16, 16), &photocraft_raster::from_rgba(&fmt, [0.1, 0.2, 0.7, 1.0]));
+        Ok(())
+    })
+    .unwrap();
+    let before = rgba(&s, 30, 20);
+    s.execute("image.adjustments.matchColor", json!({"neutralize": true})).unwrap();
+    assert_ne!(rgba(&s, 30, 20), before, "the canvas changes");
+    assert_eq!(rgba(&s, -5000, 5000), rgba(&s, 30, 20), "off the canvas");
 }
 
 /// Unselected pixels between the selected ones keep their stored values bit for bit: a CMYK black
@@ -1462,8 +1497,9 @@ fn rgba_adjustments_keep_pixels_they_do_not_change() {
     assert_eq!(surf.tiles().count(), 0, "nothing changed, nothing stored");
 }
 
-/// Content beyond the canvas (a KRA layer can hold it) widens the region to the rect around both,
-/// but the opaque default between them, off the canvas and outside the content, stays as it was.
+/// Content beyond the canvas (a KRA layer can hold it) widens the region to the rect around both.
+/// An adjustment that depends on where a pixel is (localized Replace Color) leaves the opaque
+/// default between them, off the canvas and outside the content, as it was.
 #[test]
 fn rgba_adjustments_leave_the_off_canvas_gap_alone() {
     let mut s = session(8, "rgb");
@@ -1475,7 +1511,8 @@ fn rgba_adjustments_leave_the_off_canvas_gap_alone() {
         Ok(())
     })
     .unwrap();
-    s.execute("image.adjustments.replaceColor", json!({"color": "#ffffff", "fuzziness": 40, "lightness": -100})).unwrap();
-    assert_eq!(rgba(&s, 10, 10), [0.0, 0.0, 0.0, 1.0], "the canvas");
-    assert_eq!(rgba(&s, 500, 0), [1.0, 1.0, 1.0, 1.0], "off the canvas, between it and the content");
+    let near = json!({"color": "#ffffff", "fuzziness": 40, "lightness": -100, "localized": true, "points": [[40, 10]]});
+    s.execute("image.adjustments.replaceColor", near).unwrap();
+    assert_ne!(rgba(&s, 40, 10), [1.0, 1.0, 1.0, 1.0], "the canvas");
+    assert_eq!(rgba(&s, 60, 10), [1.0, 1.0, 1.0, 1.0], "off the canvas, within range of the sample");
 }
