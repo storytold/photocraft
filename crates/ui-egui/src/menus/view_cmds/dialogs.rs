@@ -658,16 +658,15 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
         crate::dialogs::lens_batch_ui::COMMAND => plain(crate::dialogs::lens_batch_ui::rows(dir.clone())),
         "file.scripts.imageProcessor" => {
             let mut rows = vec![
-                choice(
-                    "source",
-                    tl!("Source"),
-                    opts(&[("current", tl!("Current document")), ("open", tl!("All open documents")), ("folder", tl!("Folder"))]),
-                    if doc.is_some() { "current" } else { "folder" },
-                ),
-                folder("input", tl!("Input Folder"), dir.clone()).visible_when("source", "folder"),
-                Param::new("includeSubfolders", tl!("Include All Subfolders"), ParamKind::bool(false)).visible_when("source", "folder"),
+                Param::section(tl!("1. Select the images to process")),
+                image_processor_source(!app.session.documents().is_empty()),
+                Param::new("includeSubfolders", tl!("Include All sub-folders"), ParamKind::bool(false))
+                    .enabled_when("source", "folder")
+                    .tooltip(tl!("Also process images in nested source folders")),
+                image_processor_folder(),
+                Param::section(tl!("2. Select location to save processed images")),
                 folder("output", tl!("Output Folder"), format!("{dir}/processed")),
-                Param::section(tl!("File Type")),
+                Param::section(tl!("3. File Type")),
                 // One section per format: the checkbox that enables it, then its own options and size.
                 Param::new("jpeg/enabled", tl!("Save as JPEG"), ParamKind::bool(true)),
                 Param::new("jpeg/quality", tl!("Quality"), ParamKind::number(Some(1.0), Some(12.0), 5.0, 1.0, 2)).enabled_when("jpeg/enabled", true),
@@ -695,6 +694,60 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
     }
 }
 
+/// Interactive source choices; legacy XML/recorded `current` remains a valid internal value.
+fn image_processor_source(has_open: bool) -> Param {
+    use craft::ui::choice::{Radio, RadioGroup};
+    Param::custom("source", Label::Empty, move |ui, fields, _| {
+        let current = fields.text("source").unwrap_or("folder").to_owned();
+        let group = RadioGroup::new(tl!("Image source"), Bind::given(current.clone())).show(ui, |ui, _| {
+            Stack::new().show(ui, |ui, _| {
+                Radio::new("open".to_owned()).label(tl!("Use Open Images")).enabled(has_open).show(ui);
+                Radio::new("folder".to_owned()).label(tl!("Use a folder")).show(ui);
+                if current == "current" {
+                    Text::new(tl!("Using the current document from loaded settings.")).show(ui);
+                }
+            });
+        });
+        if let Some(picked) = group.output.value() {
+            fields.set("source", FieldValue::Text(picked.clone()));
+        }
+        group.output.response.clone()
+    })
+    .full_width()
+    .opens_with("folder")
+    .on_set(|fields, key, value| {
+        let Some(source) = value.as_str().filter(|source| matches!(*source, "current" | "open" | "folder")) else {
+            return Err("source must be current, open or folder".into());
+        };
+        fields.set(key, FieldValue::Text(source.to_owned()));
+        Ok(())
+    })
+}
+
+/// A display-only folder path; the existing hosted pick lifecycle supplies its value.
+fn image_processor_folder() -> Param {
+    Param::custom("input", Label::Empty, |ui, fields, _| {
+        source_row_body(ui, |ui| {
+            if clicked(&Button::new(tl!("Select Folder…")).tooltip(tl!("Choose the folder containing source images")).show(ui)) {
+                image_processor_ui::request_source_folder(ui.ctx());
+            }
+            let shown = fields
+                .text("input")
+                .filter(|path| !path.is_empty())
+                .map_or_else(|| Label::from(tl!("No images have been selected")), |path| Label::from(path.to_owned()));
+            Text::new(shown).show(ui);
+        })
+    })
+    .full_width()
+    .opens_with("")
+    .enabled_when("source", "folder")
+    .on_set(|fields, key, value| {
+        let Value::String(path) = value else { return Err(format!("{key} must be text")) };
+        fields.set(key, FieldValue::Text(path));
+        Ok(())
+    })
+}
+
 /// The Run Action rows of the Image Processor: a checkbox, then the Actions panel's sets and actions in panel order.
 /// Both dropdowns wait for the checkbox. `nest` keeps `set` and `action` only while it is ticked.
 fn image_processor_action_rows(app: &PhotocraftApp) -> Vec<Param> {
@@ -702,7 +755,7 @@ fn image_processor_action_rows(app: &PhotocraftApp) -> Vec<Param> {
     let (names, sets) = crate::actions::action_form_choices(app);
     let actions = app.session.actions().list.actions();
     let first = actions.first();
-    let mut rows = vec![Param::section(tl!("Preferences")), Param::new("runAction", tl!("Run Action"), ParamKind::bool(false))];
+    let mut rows = vec![Param::section(tl!("4. Preferences")), Param::new("runAction", tl!("Run Action"), ParamKind::bool(false))];
     if !sets.is_empty() {
         // An action outside any set has no set to name: the empty choice sends none (`nest` drops it).
         let mut choices = named(&sets);

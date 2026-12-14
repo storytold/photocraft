@@ -59,6 +59,17 @@ pub(crate) fn waits_for_transform(app: &PhotocraftApp, source: Option<&str>) -> 
 /// The `ParamFamily::check` of the dialog: OK is refused, and the dialog stays open, while a document source waits for
 /// the open Free Transform or no file type is ticked.
 pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
+    let missing_document = match result.fields.text("source") {
+        Some("open") => app.session.documents().is_empty(),
+        Some("current") => app.session.active().is_none(),
+        _ => false,
+    };
+    if missing_document {
+        return Err(Label::from(tl!("Open a document or choose a source folder.")));
+    }
+    if result.fields.text("source") == Some("folder") && result.fields.text("input").is_none_or(str::is_empty) {
+        return Err(Label::from(tl!("Choose a source folder.")));
+    }
     if waits_for_transform(app, result.fields.text("source")) {
         return Err(Label::from(tl!("Commit or cancel the transform first")));
     }
@@ -76,6 +87,7 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
 enum SettingsAction {
     Load,
     Save,
+    SourceFolder,
 }
 
 fn settings_action_id() -> egui::Id {
@@ -119,7 +131,10 @@ pub(crate) fn take_settings_action(app: &mut PhotocraftApp, ctx: &egui::Context,
         Some(action)
     });
     let Some(action) = action else { return };
-    let result = pick_settings(app, id, action);
+    let result = match action {
+        SettingsAction::SourceFolder => pick_source_folder(app, id),
+        SettingsAction::Load | SettingsAction::Save => pick_settings(app, id, action),
+    };
     if let Err(error) = result
         && error != crate::file_dialog::CANCELLED
     {
@@ -127,10 +142,40 @@ pub(crate) fn take_settings_action(app: &mut PhotocraftApp, ctx: &egui::Context,
     }
 }
 
+/// A custom source row uses the same per-opening action drain as Load/Save.
+pub(crate) fn request_source_folder(ctx: &egui::Context) {
+    ctx.data_mut(|data| data.insert_temp(settings_action_id(), SettingsAction::SourceFolder));
+}
+
+fn pick_source_folder(app: &mut PhotocraftApp, id: DialogId) -> Result<Value, String> {
+    let Some(dialog) = app.framework.dialogs.get_by_id::<HostedParamDialog>(id) else { return Ok(Value::Null) };
+    if dialog.fields().text("source") != Some("folder") {
+        return Ok(Value::Null);
+    }
+    let generation = app.ctx().data(|data| data.get_temp::<u64>(generation_id()));
+    let mut request = PickRequest::folder("dialog").title(tl!("Pick a source folder"));
+    if let Some(path) = dialog.fields().text("input").filter(|path| !path.is_empty()) {
+        request = request.directory(path);
+    }
+    app.ask_file(request, move |app, picked| {
+        if app.ctx().data(|data| data.get_temp::<u64>(generation_id())) != generation {
+            return Ok(Value::Null);
+        }
+        if let Some(path) = picked.first_path()
+            && let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id)
+            && dialog.fields().text("source") == Some("folder")
+        {
+            dialog.set_field("input", craft::ui::patterns::form_dialogs::FieldValue::Text(path.to_string_lossy().into_owned()));
+        }
+        Ok(Value::Null)
+    })
+}
+
 fn pick_settings(app: &mut PhotocraftApp, id: DialogId, action: SettingsAction) -> Result<Value, String> {
     const PURPOSE: &str = "imageProcessorSettings";
     let generation = app.ctx().data(|data| data.get_temp::<u64>(generation_id()));
     let (request, bytes) = match action {
+        SettingsAction::SourceFolder => return Ok(Value::Null),
         SettingsAction::Load => (PickRequest::open(PURPOSE).title(tl!("Pick an XML file to load")), None),
         SettingsAction::Save => {
             let Some(dialog) = app.framework.dialogs.get_by_id::<HostedParamDialog>(id) else { return Ok(Value::Null) };
@@ -189,3 +234,7 @@ mod tests;
 #[cfg(test)]
 #[path = "image_processor_settings_tests.rs"]
 mod settings_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "../image_processor_dialog_tests.rs"]
+mod source_section_tests;
