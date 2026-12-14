@@ -612,6 +612,7 @@ fn a_linked_fifo_is_not_read() {
         interpolation: Default::default(),
         perspective: None,
         vector_preview: None,
+        svgz_as_vector: false,
     };
     doc.layers.push(Layer::new("Linked", LayerContent::Smart(smart)));
     let (tx, rx) = std::sync::mpsc::channel();
