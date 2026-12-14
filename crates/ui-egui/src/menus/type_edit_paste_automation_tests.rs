@@ -82,22 +82,27 @@ fn ui_key_ctrl_v_pastes_clipboard_text_at_the_caret() {
     assert_ne!(harness.state().ui.status, "Nothing to paste: the clipboard holds no image");
 }
 
+/// Without readable clipboard text the type-edit arm leaves Edit > Paste to the normal paste (a copied layer or image
+/// still pastes) instead of replying that a window paste is pending.
 #[test]
 fn menu_invoke_asks_the_window_when_clipboard_text_is_unavailable() {
     let mut app = PhotocraftApp::new(Session::new(), services_with_text(None));
     let ctx = app.ctx().clone();
     app.run("file.new", json!({"width": 200, "height": 100, "background": "white"})).unwrap();
+    app.run("select.all", json!({})).unwrap();
+    app.run("edit.copy", json!({})).unwrap();
     app.sync_views();
     let layer = begin_editing_world(&mut app, &ctx);
+    let layers_before = app.session.active().unwrap().doc.layers.len();
 
     let (req, _rx) = ControlRequest::new("ui.menu.invoke", json!({"id": "edit.paste"}));
     let Reply::Done(reply) = crate::control::handle(&mut app, &ctx, &req) else {
         panic!("edit.paste should reply immediately");
     };
     assert_eq!(reply["ok"], true, "{reply}");
-    assert_eq!(reply["result"], json!({"pasted": false, "pending": true}), "the reply says nothing was pasted yet: {reply}");
-    assert_eq!(layer_text(&app, layer).as_deref(), Some("World"), "no text yet: the window paste is still pending");
-    assert_ne!(app.ui.status, "Nothing to paste: the clipboard holds no image");
+    assert_ne!(reply["result"], json!({"pasted": false, "pending": true}), "the paste is not left pending: {reply}");
+    assert_eq!(layer_text(&app, layer).as_deref(), Some("World"), "no clipboard text: the type is unchanged");
+    assert_eq!(app.session.active().unwrap().doc.layers.len(), layers_before + 1, "the copied pixels paste as a layer");
 }
 
 #[test]

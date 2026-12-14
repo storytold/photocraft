@@ -1037,9 +1037,9 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             fire(ctx, CommandRef::new(EditCommands::Paste.id()), FireSource::Menu);
             Some(Ok(Value::Null))
         }
-        // While editing type without the editor's focus, Paste inserts clipboard text at the caret (#18254), not an
-        // image layer.
-        "edit.paste" if app.ui.text_edit.is_some() && params.as_object().is_none_or(|o| o.is_empty()) => Some(paste_into_type_edit(app, ctx)),
+        // While editing type without the editor's focus, Paste inserts clipboard text at the caret (#18254) when text can
+        // be read. Without readable text it is not handled here, so the normal paste still adds an image or a copied layer.
+        "edit.paste" if app.ui.text_edit.is_some() && params.as_object().is_none_or(|o| o.is_empty()) => paste_clipboard_text_into_type_edit(app, ctx),
         _ => None,
     }
 }
@@ -1061,19 +1061,8 @@ fn type_command_target(app: &PhotocraftApp) -> Option<Value> {
     Some(params)
 }
 
-/// Insert clipboard text into the open type edit (#18254). Reads text now when the craft clipboard or the OS
-/// can, and replies `{"pasted": true}`. Otherwise it asks the window (as a real Ctrl+V does), whose text
-/// arrives as a Paste event on a later frame, and replies `{"pasted": false, "pending": true}`: nothing is
-/// pasted yet. Either way the image paste path is left alone, so no "clipboard holds no image" status.
-fn paste_into_type_edit(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<Value, String> {
-    paste_clipboard_text_into_type_edit(app, ctx).unwrap_or_else(|| {
-        ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
-        Ok(json!({"pasted": false, "pending": true}))
-    })
-}
-
 /// Insert the clipboard's text at the open type edit's caret now: `None` when there is no text to read here (the
-/// caller then asks the window for it), else the paste's reply. Reads the clipboard, so call it only for a paste.
+/// caller then leaves the paste to the normal path), else the paste's reply. Reads the clipboard, so call it only for a paste.
 pub(crate) fn paste_clipboard_text_into_type_edit(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<Result<Value, String>> {
     use craft::text::ui::editor::TextEditorHost as _;
 
