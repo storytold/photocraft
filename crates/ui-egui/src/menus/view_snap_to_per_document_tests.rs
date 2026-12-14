@@ -104,3 +104,26 @@ fn a_document_an_action_creates_right_after_an_activation_takes_the_activated_ta
     assert_eq!(app.session.documents().len(), 3, "the action created a document");
     assert_eq!(checked(&app), first, "the new document starts with the activated document's targets");
 }
+
+/// Several documents opened together, with no sync between them, are background tabs until shown:
+/// each keeps the targets that were active when it opened, not later changes to the active document.
+#[test]
+fn documents_opened_together_keep_the_targets_active_when_they_opened() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    new_document(&mut app);
+    menu(&mut app, "view.snapTo.grid", json!({"on": false}));
+    let opened_with = checked(&app);
+
+    for _ in 0..2 {
+        app.session.execute("file.new", json!({"width": 48, "height": 32})).unwrap();
+    }
+    app.sync_views();
+    menu(&mut app, "view.snapTo.layers", json!({"on": false}));
+    let changed = checked(&app);
+    assert_ne!(changed, opened_with, "the active document changed a target");
+
+    activate(&mut app, 1);
+    assert_eq!(checked(&app), opened_with, "a document opened together with the active one keeps the targets it opened with");
+    activate(&mut app, 2);
+    assert_eq!(checked(&app), changed, "the active document keeps its change");
+}
