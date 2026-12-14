@@ -1897,6 +1897,7 @@ fn read_brush_densities(
     mut visit: impl FnMut(usize, f32) -> ControlFlow<()>,
     render: impl FnOnce(&Document, Rect, &mut dyn FnMut(Buffer) -> BrushBandResult) -> BrushRenderResult,
 ) -> Result<()> {
+    use crate::color_cmds::ColorExt;
     use photocraft_color::ColorMode;
 
     let cmd = "brush.defineFromSelection";
