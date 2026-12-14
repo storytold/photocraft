@@ -2,10 +2,7 @@
 use super::*;
 use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, vec2};
-use egui_kittest::{
-    Harness,
-    kittest::{NodeT, Queryable},
-};
+use egui_kittest::{Harness, kittest::Queryable};
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
@@ -60,8 +57,8 @@ fn escape(h: &mut H) {
     h.run_steps(4);
 }
 
-fn popup(h: &H) -> Rect {
-    h.query_all_by_role(Role::Dialog).next().expect("the actual Shape popover").rect()
+fn popup(h: &H) -> Result<Rect, String> {
+    h.query_all_by_role(Role::Dialog).next().map(|node| node.rect()).ok_or_else(|| "the actual Shape popover is missing".into())
 }
 
 #[test]
@@ -112,21 +109,21 @@ fn single_click_picks_without_closing_and_secondary_click_does_not_pick_at_eithe
 #[test]
 fn the_lower_right_grip_resizes_the_popup_and_the_extent_is_retained() -> Result<(), String> {
     let (mut h, _, _, _) = picker(false)?;
-    let before = popup(&h);
+    let before = popup(&h)?;
     let at = before.max - vec2(2.0, 2.0);
     button(&mut h, at, PointerButton::Primary, true);
     h.event(Event::PointerMoved(at + vec2(100.0, 80.0)));
     h.run_steps(3);
     button(&mut h, at + vec2(100.0, 80.0), PointerButton::Primary, false);
     h.run_steps(4);
-    let resized = popup(&h);
+    let resized = popup(&h)?;
     assert!(
         resized.width() > before.width() + 20.0 && resized.height() > before.height() + 20.0,
         "actual grip changes popup bounds: {before:?} -> {resized:?}"
     );
     escape(&mut h);
     open(&mut h, false);
-    assert!((popup(&h).size() - resized.size()).length() <= 1.0, "the stable size key restores the resized extent");
+    assert!((popup(&h)?.size() - resized.size()).length() <= 1.0, "the stable size key restores the resized extent");
     Ok(())
 }
 
