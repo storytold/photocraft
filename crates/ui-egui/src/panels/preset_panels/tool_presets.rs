@@ -100,10 +100,15 @@ pub fn select(app: &mut PhotocraftApp, name: &str) {
             }
         }
         if let Ok(opts) = serde_json::from_value(cur) {
+            let auto_erase_before = app.ui.tool_options.pencil_auto_erase;
             *app.ui.tool_options = opts;
             if stored.get("type_size").is_some() {
                 let size = app.ui.tool_options.type_size;
                 crate::type_tool::remember_size_choice(app, size);
+            }
+            // A preset that switches Auto Erase ends the Pencil's chain, as the options bar does.
+            if app.ui.tool_options.pencil_auto_erase != auto_erase_before {
+                app.last_pencil_auto_erase = None;
             }
             if let Some(show) = show_reference_point {
                 crate::transform_tool::set_reference_point(app, show);

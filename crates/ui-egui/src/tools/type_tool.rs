@@ -19,6 +19,7 @@ mod controls;
 mod defaults;
 mod editing;
 mod fonts;
+mod glyph_alternates;
 mod host;
 mod insertion_style;
 mod layout;
@@ -42,7 +43,9 @@ use defaults::{default_style_params, default_styles, shown_scale};
 pub use defaults::{foreground_changed, open_color_picker};
 pub(crate) use defaults::{formatting_params, target, target_text};
 pub(crate) use editing::special_mode_mask_layer;
-pub(crate) use editing::{active_edit, commit_before_selecting, end_find_match, focus_editor, name_edit_history, paste_from_menu, step_bare_caret_size};
+pub(crate) use editing::{
+    active_edit, commit_before_selecting, end_empty_mask_before, end_find_match, focus_editor, name_edit_history, paste_from_menu, step_bare_caret_size,
+};
 pub use editing::{cancel, commit, commit_with, edit_active, edit_at, end_if_left};
 #[cfg(test)]
 pub(crate) use editing::{step_char_metric, toggle_char_style, toggle_hyphenate};
@@ -60,7 +63,7 @@ pub(crate) use options_bar::styles_at;
 pub(crate) use panel::toggle_opentype;
 pub use panel::{character_panel, type_properties};
 #[cfg(test)]
-pub(crate) use pointer::{PathClick, path_target};
+pub(crate) use pointer::{PathClick, PathSource, path_target};
 pub(crate) use pointer::{TypeSnapshot, TypeState, box_shape, create_layer, create_params, drain, tool};
 pub use task_bar::show as show_task_bar;
 pub(crate) use values::doc_unit;
@@ -125,6 +128,8 @@ mod vertical_cursor_tests;
 mod canvas_tests;
 #[cfg(test)]
 mod ctrl_period_cancel_tests;
+#[cfg(test)]
+mod saved_path_tests;
 
 #[cfg(test)]
 mod font_commit_tests;
@@ -151,6 +156,8 @@ mod locked_layer_alert_tests;
 
 #[cfg(test)]
 mod ime_tests;
+#[cfg(test)]
+mod mask_empty_leak_tests;
 #[cfg(test)]
 mod mask_escape_tests;
 

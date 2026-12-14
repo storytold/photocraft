@@ -17,7 +17,7 @@ use photocraft_engine::color_cmds::ColorExt;
 use photocraft_geom::{Affine, Point};
 use serde_json::json;
 
-use super::{PathClick, layout, path_target, text_layer};
+use super::{PathClick, PathSource, layout, path_target, text_layer};
 use crate::PhotocraftApp;
 use crate::canvas::testing::{ToolEvent, tool_event, tool_event_response};
 
@@ -2326,7 +2326,7 @@ fn clicking_inside_a_shape_starts_area_type_in_one_step() {
     use photocraft_doc::text::TextShape;
     let mut app = new_app();
     let shape = ellipse_layer(&mut app);
-    assert!(matches!(path_target(&app, 400.0, 350.0), Some(PathClick::Area { shape: Some(s) }) if s == shape));
+    assert!(matches!(path_target(&app, 400.0, 350.0), Some(PathClick::Area { source: PathSource::Shape(s) }) if s == shape));
     let before = app.session.active().unwrap().history.entries().len();
     click_at(&mut app, 400.0, 350.0);
     let id = LayerId(app.ui.text_edit.as_ref().expect("editing").layer);
@@ -2430,7 +2430,7 @@ fn over_existing_type_on_a_shape_the_pointer_is_the_plain_i_beam_and_a_click_edi
     let mut h = harness(1.0, app);
     let on_text = glyph(&mut h, LayerId(text), 1, 0.5);
     let d = crate::canvas::testing::view(h.state()).expect("a canvas view").to_doc(on_text);
-    assert!(matches!(path_target(h.state(), d.x, d.y), Some(PathClick::Area { shape: Some(s) }) if s == shape), "the text sits inside the shape");
+    assert!(matches!(path_target(h.state(), d.x, d.y), Some(PathClick::Area { source: PathSource::Shape(s) }) if s == shape), "the text sits inside the shape");
     h.hover_at(on_text);
     h.run_steps(2);
     assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::Text, "a click here edits the type, so the plain I-beam");
@@ -2450,19 +2450,19 @@ fn over_existing_type_on_a_shape_the_pointer_is_the_plain_i_beam_and_a_click_edi
 fn an_unselected_work_path_is_not_an_area_target() {
     // The canvas draws a Work Path only while it is selected in Paths (or a path tool is active,
     // #6551). One left unselected, as after Ctrl-click Load as Selection, is invisible with the
-    // Type tool, so a click inside it is plain point text; its outline still takes type on a
-    // path, as before area type (#5180).
+    // Type tool, so a click inside it or on its outline is plain point text (#12704).
     let mut app = new_app();
     std::sync::Arc::make_mut(app.session.active_mut().unwrap().doc_mut()).work_path =
         Some(photocraft_doc::Path::new(vec![photocraft_doc::Subpath::polygon(&[(300.0, 300.0), (700.0, 300.0), (700.0, 500.0), (300.0, 500.0)])]));
     app.ui.selected_path = None;
     assert!(path_target(&app, 500.0, 400.0).is_none(), "inside a hidden work path");
-    assert!(matches!(path_target(&app, 500.0, 301.0), Some(PathClick::OnPath { shape: None, .. })));
+    assert!(path_target(&app, 500.0, 301.0).is_none(), "on a hidden work path's outline");
     click_at(&mut app, 500.0, 400.0);
     let id = LayerId(app.ui.text_edit.as_ref().expect("editing").layer);
     assert_eq!(text_layer(&app.session.active().unwrap().doc, id).unwrap().shape, photocraft_doc::text::TextShape::Point);
     app.ui.selected_path = Some("work".into());
-    assert!(matches!(path_target(&app, 500.0, 400.0), Some(PathClick::Area { shape: None })));
+    assert!(matches!(path_target(&app, 500.0, 400.0), Some(PathClick::Area { source: PathSource::Work })));
+    assert!(matches!(path_target(&app, 500.0, 301.0), Some(PathClick::OnPath { source: PathSource::Work, .. })));
 }
 
 /// The options bar's alignment buttons show the type layer's paragraph, as Photoshop's bar
@@ -2516,4 +2516,57 @@ fn styles_at_a_collapsed_caret_shows_the_caret_s_paragraph() {
         let (_, p) = super::styles_at(&app).unwrap();
         assert_eq!(p.align, want, "caret {caret}");
     }
+}
+
+/// Live pin of the two invariants the deleted #1091 benchmark (`temporary_type_transform_large_document_preview`)
+/// carried: a held Ctrl/Cmd corner-handle move damages only the type layer's own tiles on the canvas,
+/// and a stationary pointer reuses the already-rendered preview (same key, same Arc) instead of a
+/// fresh render. Same mechanism as the benchmark, on a small document, so CI runs it.
+#[test]
+fn temporary_type_transform_damage_stays_on_the_type_layer_and_a_still_pointer_reuses_the_render() {
+    /// The tiles `layer`'s rendered surface occupies in `d`: the only region a preview swap may damage.
+    fn layer_tiles(d: &photocraft_doc::Document, layer: LayerId) -> photocraft_geom::Rect {
+        d.layer(layer).and_then(|l| l.surface()).map(|s| s.tile_bounds()).unwrap_or(photocraft_geom::Rect::EMPTY)
+    }
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 1200, "height": 800})).unwrap();
+    let layer = LayerId(app.run("type.create", json!({"text": "Preview pin", "size": 48, "x": 100, "y": 140})).unwrap()["layer"].as_u64().unwrap());
+    begin_edit(&mut app).unwrap();
+    let frame = frame_of(&mut app).unwrap();
+    let doc = app.session.active().unwrap().doc.id;
+    let revision = app.session.active().unwrap().revision;
+    let index = app.session.active_index().unwrap();
+    // The document shown before the first move; later moves swap previews, so the previous
+    // preview is the one before it.
+    let mut previous = layer_tiles(&app.session.active().unwrap().doc, layer);
+    assert!(!previous.is_empty(), "the type layer owns tiles before the drag");
+    let a = frame.quad[2];
+    tool_event(&mut app, ToolEvent::Down { x: a[0], y: a[1], pressure: 1.0 }, type_command());
+    let mut before = 0u64;
+    for i in 1..=4 {
+        tool_event(&mut app, ToolEvent::Move { x: a[0] + f64::from(i) * 12.0, y: a[1] + f64::from(i) * 6.0, pressure: 1.0 }, type_command());
+        let (rendered, after) = crate::type_transform::display_doc(&mut app, index).unwrap();
+        let damage = crate::type_transform::damage(&app, doc, revision, before, after).unwrap();
+        let area = i64::from(damage.width()) * i64::from(damage.height());
+        let shown = layer_tiles(&rendered, layer);
+        assert!(!shown.is_empty(), "move {i}: the preview renders the type layer");
+        assert!(
+            (1..=480_000).contains(&area),
+            "move {i}: preview damage {damage:?} ({area} px) must stay in the type layer's region, at most half of the 960000 px canvas"
+        );
+        // The size bound alone would still pass a damage rect of the right size in the wrong place,
+        // so pin where it is: exactly the union of the type layer's tiles in the two documents the
+        // pointer swaps. A tile outside the text layer fails here even when the area stays small.
+        assert_eq!(
+            damage,
+            previous.union(&shown),
+            "move {i}: damage must cover the type layer's tiles in the swapped previews ({previous:?} union {shown:?}), not a region of that size elsewhere on the canvas"
+        );
+        let (reused, same) = crate::type_transform::display_doc(&mut app, index).unwrap();
+        assert_eq!(same, after, "stationary pointer reuses the rendered preview");
+        assert!(std::sync::Arc::ptr_eq(&rendered, &reused), "the still-pointer call hands back the same rendered document, no second render");
+        before = after;
+        previous = shown;
+    }
+    crate::type_transform::cancel_drag(&mut app);
 }
