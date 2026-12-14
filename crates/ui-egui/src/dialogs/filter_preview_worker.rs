@@ -294,10 +294,10 @@ mod tests {
         let (send_job, job) = std::sync::mpsc::channel();
         let (release, wait) = std::sync::mpsc::channel::<()>();
         app.filter_preview_worker
-            .start(request, ctx.clone(), move |control| {
+            .start(request, ctx.clone(), false, move |control| {
                 send_job.send(control.clone()).unwrap();
                 let _ = wait.recv_timeout(std::time::Duration::from_secs(5));
-                Computed { result: None, ms: 0.0 }
+                Computed { result: None, ms: 0.0, fast: false }
             })
             .unwrap();
         let job = job.recv_timeout(std::time::Duration::from_secs(5)).unwrap();

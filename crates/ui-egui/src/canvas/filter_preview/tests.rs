@@ -774,10 +774,10 @@ fn switching_to_the_layer_preview_releases_obsolete_worker_output() {
     let (release, wait) = mpsc::channel::<()>();
     assert!(
         app.filter_preview_worker
-            .start(key, ctx.clone(), move |control| {
+            .start(key, ctx.clone(), false, move |control| {
                 started.send(control.clone()).unwrap();
                 let _ = wait.recv_timeout(Duration::from_secs(5));
-                Computed { result: None, ms: 0.0 }
+                Computed { result: None, ms: 0.0, fast: false }
             })
             .unwrap()
     );
