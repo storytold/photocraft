@@ -161,7 +161,7 @@ pub fn warp_surface_in_canvas(
     interp: Interp,
     canvas: Rect,
 ) -> Result<Surface, photocraft_raster::AllocationError> {
-    warp(src, src_rect, h, interp, None, &Interrupt::NONE, false, Some(canvas))
+    warp(src, src_rect, h, interp, None, &Interrupt::NONE, None, Some(canvas))
 }
 
 /// [`warp_surface_in_canvas`] reporting progress per destination tile; `Ok(None)` once `ctl` is
@@ -174,7 +174,7 @@ pub fn warp_surface_in_canvas_with(
     canvas: Rect,
     ctl: &Interrupt,
 ) -> Result<Option<Surface>, photocraft_raster::AllocationError> {
-    let out = warp(src, src_rect, h, interp, None, ctl, false, Some(canvas))?;
+    let out = warp(src, src_rect, h, interp, None, ctl, None, Some(canvas))?;
     Ok((!ctl.cancelled()).then_some(out))
 }
 
