@@ -78,7 +78,8 @@ pub fn warp_interp(choice: Interp, fmt: PixelFormat) -> Interp {
 /// Places a smart object's source image (`src`, its pixels in `src_rect`) in the document:
 /// through `warp` (source space) and then the affine `t` (source → document) in one resampling
 /// pass, an exact shift for whole-pixel translations (so conversions and re-renders are
-/// lossless), bicubic otherwise.
+/// lossless), bicubic otherwise. `src_rect` is the source's canvas: where content fills it to an
+/// edge, the placed edge stays as opaque as the source's when it lands on a pixel boundary.
 pub fn place_source(
     src: &Surface,
     src_rect: Rect,
@@ -111,7 +112,7 @@ pub fn place_source_sampled(
     if near(a, 1.0) && near(b, 0.0) && near(c, 0.0) && near(d, 1.0) && near(e, e.round()) && near(f, f.round()) {
         return Ok(crate::resample::translate_surface(src, e.round() as i32, f.round() as i32));
     }
-    crate::transform::warp_surface(src, src_rect, &crate::transform::Homography([a, c, e, b, d, f, 0.0, 0.0, 1.0]), interpolation)
+    crate::transform::warp_surface_in_canvas(src, src_rect, &crate::transform::Homography([a, c, e, b, d, f, 0.0, 0.0, 1.0]), interpolation, src_rect)
 }
 
 /// [`place_source`] through a projective map `h` (source → document; Distort, Perspective): the
@@ -142,7 +143,7 @@ pub fn place_source_projective_sampled(
         let rest = |x: f64, y: f64| h.apply(x, y);
         return Ok(mesh(src, src_rect, &map, Fold::Stack(&rest), warp_interp(Interp::Bicubic, src.format()), &Interrupt::NONE));
     }
-    crate::transform::warp_surface(src, src_rect, h, interpolation)
+    crate::transform::warp_surface_in_canvas(src, src_rect, h, interpolation, src_rect)
 }
 
 /// Warps the content of `src` inside `src_rect` through the forward map `f` (source document
@@ -336,7 +337,19 @@ pub fn warp_triangles(src: &Surface, src_rect: Rect, verts: &[([f64; 2], [f64; 2
 }
 
 /// [`warp_triangles`], reporting progress per destination tile to `ctl`. A cancelled `ctl` skips
-/// the remaining tiles; the caller discards the result.
+/// the remaining tiles: `None` once it is cancelled.
+pub fn warp_triangles_with(
+    src: &Surface,
+    src_rect: Rect,
+    verts: &[([f64; 2], [f64; 2])],
+    tris: &[[usize; 3]],
+    interp: Interp,
+    ctl: &Interrupt,
+) -> Option<Surface> {
+    let out = triangles(src, src_rect, verts, tris, (interp, Outline::Antialiased), ctl, None);
+    (!ctl.cancelled()).then_some(out)
+}
+
 /// Destination tiles one triangle render may keep bookkeeping for (a 1M-tile render is 69 Gpx).
 const MAX_DST_TILES: u64 = 1 << 20;
 /// How close (source px) two triangles' source points under one pixel are when they are the
