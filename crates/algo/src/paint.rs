@@ -268,7 +268,8 @@ pub fn smooth_black_to_white_in_linear_light() -> Vec<(f32, [f32; 4])> {
 }
 
 /// Gradient tool over `area` (the selection bounds or canvas), composited by `mode` (a blend
-/// mode, or Behind, #12011).
+/// mode, or Behind, #12011). With [`FillMode::Clear`] the gradient erases: each pixel's alpha is
+/// multiplied by `1 − opacity × selection × gradient alpha` and its colour is kept (#17532).
 #[allow(clippy::too_many_arguments)]
 pub fn paint_gradient(
     s: &mut Surface,
@@ -325,7 +326,15 @@ pub fn paint_gradient(
         mode,
         |x, y| {
             let k = opacity * selection.map_or(1.0, |m| m.sample_channel(x, y, 0));
-            if dissolve && k > 0.0 { if photocraft_color::dissolve_paints(x, y, k * color(x, y)[3]) { 1.0 } else { 0.0 } } else { k }
+            if dissolve && k > 0.0 {
+                if photocraft_color::dissolve_paints(x, y, k * color(x, y)[3]) { 1.0 } else { 0.0 }
+            } else if mode == FillMode::Clear && k > 0.0 {
+                // Blending applies the gradient's alpha itself; Clear has no colour to carry it, so it
+                // goes into the strength.
+                k * color(x, y)[3].clamp(0.0, 1.0)
+            } else {
+                k
+            }
         },
         |x, y| {
             let mut c = color(x, y);
