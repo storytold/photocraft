@@ -96,7 +96,7 @@ const FLOAT_ALL_STEP: egui::Vec2 = egui::vec2(11.0, 24.0);
 /// rulers, the scroll bars and Fit on Screen's margin, so a window of the picture's size plus this shows the whole
 /// document. Read off a floating window that shows one document, else off the main window's canvas plus the two bars
 /// a document window adds, else from the theme alone.
-fn window_chrome(app: &PhotocraftApp, idx: usize) -> egui::Vec2 {
+pub(super) fn window_chrome(app: &PhotocraftApp, idx: usize) -> egui::Vec2 {
     let ctx = app.ctx();
     let (title, status, bar) = craft::ui::style::StyleCx::with_root(ctx, |cx| (cx.tokens.size.bar.title, cx.tokens.size.bar.status, cx.tokens.size.icon.md));
     let shown = |host: CanvasHost| shown_space(app, host).map(|space| space.view.rect.size());
