@@ -705,3 +705,7 @@ mod transform_flip_after_rotate_tests;
 #[cfg(test)]
 #[path = "../../transform_bar_clicks_undo_tests.rs"]
 mod transform_bar_clicks_undo_tests;
+
+#[cfg(test)]
+#[path = "../../transform_rotate180_readout_tests.rs"]
+mod transform_rotate180_readout_tests;
