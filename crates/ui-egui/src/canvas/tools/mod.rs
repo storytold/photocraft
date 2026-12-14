@@ -866,9 +866,12 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
     let reposition = app.ui.text_edit.is_none() && tools.momentary.held() == Some(MomentaryCommands::Hand);
     // The drag belongs to the canvas whose host holds its gesture: another tile (drawn first, and also its document's
     // own canvas) would read the press through its own view.
-    let mut consumed_secondary = primary
-        && ToolHost::in_gesture(&ctx, host.canvas_id())
-        && crate::gradient_ui::tool::secondary_press(app, &mut tools.gradient, &ctx, out, false, reposition);
+    let in_gesture = primary && ToolHost::in_gesture(&ctx, host.canvas_id());
+    let mut consumed_secondary = in_gesture && crate::gradient_ui::tool::secondary_press(app, &mut tools.gradient, &ctx, out, false, reposition);
+    if !in_gesture {
+        // The left button may have come up first: the press that ended the drag is over once the right one is up too.
+        crate::gradient_ui::tool::forget_released_secondary(&mut tools.gradient, &ctx);
+    }
     let mut response = with_rig(app, &ctx, host, &mut tools, primary, shown, |selected, tool_host| {
         tool_host.smart_guide_color(smart).temporary_tool(temporary).run(ui, out, selected)
     });

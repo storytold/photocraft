@@ -58,7 +58,7 @@ pub(crate) struct GradientDraw {
     /// The first qualifying line, before any Space translation: a new fill keeps it on Escape (#17522).
     first: Option<([f32; 2], [f32; 2])>,
     /// Whether the secondary button still belongs to the drag that it ended.
-    consumed_secondary: bool,
+    pub(super) consumed_secondary: bool,
 }
 
 impl GradientDraw {
@@ -120,10 +120,16 @@ pub(crate) fn secondary_press(
         }
     }
     let consumed = state.consumed_secondary;
-    if consumed && !pointer::press_state(ctx).buttons.contains(Buttons::SECONDARY) {
+    forget_released_secondary(state, ctx);
+    consumed
+}
+
+/// Lets go of a consumed secondary press once the secondary button is no longer held, whether or not a gesture runs:
+/// the left button can come up first, which ends the gesture before the right one is released.
+pub(crate) fn forget_released_secondary(state: &mut GradientDraw, ctx: &egui::Context) {
+    if state.consumed_secondary && !pointer::press_state(ctx).buttons.contains(Buttons::SECONDARY) {
         state.consumed_secondary = false;
     }
-    consumed
 }
 
 /// Discards a gesture the host ended without calling release or cancel on the tool.

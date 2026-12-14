@@ -207,6 +207,24 @@ fn holding_the_secondary_button_commits_at_its_press_before_either_release() {
 }
 
 #[test]
+fn the_left_release_before_the_right_one_leaves_the_next_right_click_its_menu() {
+    for classic in [true, false] {
+        let mut app = app(classic);
+        drag_to_b(&mut app);
+        secondary_press(&mut app, B);
+        release(&mut app, C, Modifiers::NONE);
+        secondary_release(&mut app, C);
+        assert!(!app.canvas_tools.gradient.consumed_secondary, "the consumed press is forgotten once the right button is up (classic: {classic})");
+        app.ui.canvas_tool_menu = None;
+        // A held Space lends the Hand, whose right click opens a menu.
+        WindowHost::of(app.ctx()).inject_key(ViewportId::ROOT, Key::Space, Mods::NONE, true);
+        frame(&mut app);
+        secondary_click(&mut app, A, Modifiers::NONE);
+        assert!(app.ui.canvas_tool_menu.is_some(), "the next right click opens its menu (classic: {classic})");
+    }
+}
+
+#[test]
 fn a_secondary_press_in_the_frame_of_the_primary_press_ends_the_drag_there() {
     for classic in [true, false] {
         let mut app = app(classic);
