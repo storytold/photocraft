@@ -23,7 +23,7 @@ use craft::ui::contract::{MemoProps, Tracked};
 use craft::ui::dialog::DialogHost;
 use craft::ui::fonts::UiFonts;
 use craft::ui::runtime::commands::{AppCatalog, CommandInput, CommandRef, CommandSet as _, CommandState, CommandStates, Fired, NavCommand};
-use craft::ui::runtime::env::{PointSize, RootEnv, Scale, SystemReader};
+use craft::ui::runtime::env::{AltCodeKeys, PointSize, RootEnv, Scale, SystemReader};
 use craft::ui::runtime::focus::TabReach;
 use craft::ui::runtime::frame::{FrameInput, FrameOutput};
 use craft::ui::runtime::install::WheelModifiers;
@@ -302,6 +302,9 @@ fn base_root() -> RootEnv {
     root.tab_toggles_chrome = true;
     // Tab in a dialog reaches its controls in order and wraps inside the dialog.
     root.dialog_tab = TabReach::Root;
+    // Alt+1 … Alt+0 are the Brush Smoothing shortcuts: only the keypad digits start an Alt code, so a top-row Alt+digit
+    // stays a key press that fires its command instead of being folded into a code (#11956).
+    root.alt_code_keys = AltCodeKeys::Keypad;
     // The title bar keeps the arrow, also over the menu titles on it, as an OS title bar does: the default open hand
     // shows as Windows' four-way Move cursor (#16993).
     root.values.set(craft::ui::contract::MoveBandCursor::Arrow);
