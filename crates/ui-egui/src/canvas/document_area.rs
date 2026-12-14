@@ -264,6 +264,7 @@ fn document(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect) {
         return;
     }
     let Some(active) = app.session.active_index() else { return };
+    tabs::remember_shown_tab(app);
     let Some(idx) = single_canvas_document(app) else { return };
     // The panel's document area (`CanvasPanelOutput::document`).
     app.last_canvas_rect = rect;

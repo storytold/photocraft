@@ -886,12 +886,15 @@ fn new_floating_windows_follow_their_document_proportions() {
 
     menu(&mut app, &ctx, "window.arrange.floatAllInWindows", json!({})).unwrap();
     for (group, rect) in &app.ui.document_windows.floating {
+        // Float All sizes the window's picture to the document, inside the window's chrome (#16892).
+        let idx = crate::canvas::tabs::document_index(&app, group.documents[0]).unwrap();
+        let picture = rect.size() - super::arrange::window_chrome(&app, idx);
         if group.documents == [square_id] {
             assert_eq!(group.id, square_window);
-            assert!((rect.width() - rect.height()).abs() < 1.0);
+            assert!((picture.x - picture.y).abs() < 1.0, "the square's picture {picture:?}");
         } else {
             assert_eq!(group.documents, [portrait_id]);
-            assert!((rect.width() * 2.0 - rect.height()).abs() < 1.0);
+            assert!((picture.x * 2.0 - picture.y).abs() < 1.0, "the portrait's picture {picture:?}");
         }
         assert!(area.contains_rect(*rect));
     }

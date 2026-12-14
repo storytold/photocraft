@@ -580,9 +580,11 @@ impl ActionRunner for ShellRunner<'_> {
             "tool.presets.select" => app.run_typed(id, p.clone()),
             // The same successful-command rule as `run_command`, which these steps bypass.
             _ => {
+                let journal_start = app.session.journal.len();
                 let r = app.session.execute(id, p.clone());
                 if let Ok(reply) = &r
-                    && (PhotocraftApp::command_resets_pencil_chain(id, &p) || (id == "file.scripts.browse" && PhotocraftApp::script_resets_pencil_chain(reply)))
+                    && (PhotocraftApp::command_resets_pencil_chain(id, &p)
+                        || (id == "file.scripts.browse" && app.script_resets_pencil_chain(reply, journal_start)))
                 {
                     app.last_pencil_auto_erase = None;
                 }

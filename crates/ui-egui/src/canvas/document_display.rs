@@ -205,6 +205,12 @@ pub(crate) fn checkerboard(app: &PhotocraftApp) -> Option<Checker> {
 const FIT_MARGIN_PX: f32 = 11.0;
 const FIT_MARGIN_BITMAP_PX: f32 = 10.0;
 
+/// The room Fit on Screen leaves around document `idx` on each side, in screen pixels.
+pub(crate) fn fit_margin_px(app: &PhotocraftApp, idx: usize) -> f32 {
+    let bitmap = app.session.documents().get(idx).is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Bitmap);
+    if bitmap { FIT_MARGIN_BITMAP_PX } else { FIT_MARGIN_PX }
+}
+
 /// How thick the scroll bars along the canvas's bottom and right edges are, in points; 0 when the screen mode hides
 /// them. Document chrome draws them `size.icon.md` thick, with no margin.
 pub(crate) fn scroll_bar_thickness(app: &PhotocraftApp, ui: &egui::Ui) -> f32 {
@@ -217,7 +223,7 @@ pub(crate) fn scroll_bar_thickness(app: &PhotocraftApp, ui: &egui::Ui) -> f32 {
 /// screen pixels at `pixels_per_point`.
 pub(crate) fn view_target(app: &PhotocraftApp, idx: usize, pixels_per_point: f32, bars: f32) -> ViewTarget {
     let doc = &app.session.documents()[idx].doc;
-    let margin_px = if doc.mode == photocraft_doc::ColorMode::Bitmap { FIT_MARGIN_BITMAP_PX } else { FIT_MARGIN_PX };
+    let margin_px = fit_margin_px(app, idx);
     let pixels_per_point = if pixels_per_point.is_finite() && pixels_per_point > 0.0 { pixels_per_point } else { 1.0 };
     let pages = super::artboard_ui::pages(app, idx);
     let screen_ppi = app.session.prefs().units_and_rulers.screen_resolution;
