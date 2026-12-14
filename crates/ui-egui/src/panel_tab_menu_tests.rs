@@ -31,13 +31,16 @@ fn harness() -> AppHarness {
 }
 
 fn press(h: &mut AppHarness, at: Pos2, button: PointerButton) {
+    // The pointer rests on the target for a few passes first, so the press finds it hovered.
     h.event(Event::PointerMoved(at));
-    h.run_steps(1);
+    h.run_steps(4);
     for pressed in [true, false] {
         h.event(Event::PointerButton { pos: at, button, pressed, modifiers: Modifiers::NONE });
         h.run_steps(1);
     }
-    h.run_steps(4);
+    // The dock's popup opens a few passes after the request: the group takes it in its next pass, and the menu shows
+    // in the overlay after that.
+    h.run_steps(12);
 }
 
 /// The centre of the node with `role` and `label`, outside any menu.
@@ -74,7 +77,13 @@ fn menu_rows(h: &AppHarness, marker: &str) -> Vec<Shown> {
     let popup = h
         .query_all_by_role(Role::Menu)
         .find(|menu| menu.children_recursive().any(|n| n.accesskit_node().label().as_deref() == Some(marker)))
-        .unwrap_or_else(|| panic!("a menu with {marker} is open"));
+        .unwrap_or_else(|| {
+            let open: Vec<Vec<String>> = h
+                .query_all_by_role(Role::Menu)
+                .map(|menu| menu.children_recursive().filter_map(|n| n.accesskit_node().label().map(|l| l.to_string())).collect())
+                .collect();
+            panic!("a menu with {marker} is open; the open menus show {open:?}")
+        });
     popup
         .children_recursive()
         .filter(|node| is_row(node.accesskit_node().role()))
