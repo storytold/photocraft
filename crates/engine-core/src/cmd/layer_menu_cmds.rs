@@ -1036,8 +1036,10 @@ pub fn layer_document(doc: &Document, id: LayerId) -> Result<Document> {
         photocraft_compose::composite_bounds(&layers[0], canvas).unwrap_or(canvas).intersect(&canvas)
     };
     // A layer that can't draw anything is empty whatever its bounds (a Solid Color fill with no opacity covers the
-    // canvas): said so before the size check, so Export As of several layers skips it, as it did.
-    if area.is_empty() || draws_nothing(&layers[0]) {
+    // canvas): said so before the size check, so Export As of several layers skips it, as it did. In a clipping group
+    // the clipped layers can still draw inside a base that doesn't (Blend Clipped Layers as Group off), so the group
+    // is empty only when none of its layers draws.
+    if area.is_empty() || layers.iter().all(draws_nothing) {
         return Err(other(EMPTY_LAYER));
     }
     if u64::from(area.width()) * u64::from(area.height()) > photocraft_compose::MAX_RENDER_PIXELS {

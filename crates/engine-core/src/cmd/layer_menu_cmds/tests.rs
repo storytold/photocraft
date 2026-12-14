@@ -1024,6 +1024,25 @@ fn a_fill_that_draws_nothing_on_a_canvas_over_one_render_is_empty() {
     assert!(is_empty_layer(&err), "{err}");
 }
 
+/// A clipped layer whose base has no fill opacity still draws inside the base's pixels when Blend Clipped Layers as
+/// Group is off: its export is not empty.
+#[test]
+fn a_clipped_layer_over_a_base_with_no_fill_opacity_is_exported() {
+    let mut d = Document::new("clip", photocraft_doc::Size::new(64, 64), ColorMode::Rgb, photocraft_color::SampleType::U8);
+    let fmt = d.pixel_format();
+    let mut base = Layer::raster("Base", fmt);
+    base.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 20, 20), &photocraft_raster::from_rgba(&fmt, [0.0, 0.0, 1.0, 1.0]));
+    base.fill_opacity = 0.0;
+    base.advanced.blend_clipped = false;
+    let base_id = d.insert_above(None, base);
+    let mut top = Layer::raster("Top", fmt);
+    top.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 64, 64), &photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, 1.0]));
+    top.clipped = true;
+    let top_id = d.insert_above(Some(base_id), top);
+    let one = layer_document(&d, top_id).expect("the clipped layer draws inside its base");
+    assert_eq!((one.size.width, one.size.height), (20, 20));
+}
+
 /// A converted Multichannel document's picture is in its channels and its Background row is transparent: Export As of
 /// that row still writes the printed inks across the canvas, as before the render was bounded to where layers draw.
 #[test]
