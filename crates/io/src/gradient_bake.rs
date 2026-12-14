@@ -237,7 +237,7 @@ pub fn interpolation_matches(src: &photocraft_doc::effects::GradientInterpolatio
     let opaque = |o: &[(f32, f32)]| o.iter().all(|s| s.1 >= 1.0 - 1e-4);
     src.stops.len() >= 2
         && interpolation_method(src).is_some()
-        && bake_interpolation(src) == stops
+        && same_stops(&bake_interpolation(src), stops)
         && bake_interpolation_opacity(src).map_or(opaque(opacity), |o| o == opacity || (opaque(&o) && opaque(opacity)))
         && colour_alpha_round_trips(src)
 }
@@ -269,9 +269,57 @@ fn colour_alpha_round_trips(src: &photocraft_doc::effects::GradientInterpolation
     read_back.iter().chain(&rendered).all(|(t, _)| (at(&read_back, *t) - at(&rendered, *t)).abs() < 1e-3)
 }
 
+/// Whether freshly baked (RGB) stops are `stops`, which a non-RGB document holds converted to its
+/// mode (`Color::in_mode` is deterministic, so the comparison stays exact).
+fn same_stops(baked: &[(f32, Color)], stops: &[(f32, Color)]) -> bool {
+    baked.len() == stops.len() && baked.iter().zip(stops).all(|(b, s)| b.0 == s.0 && b.1.in_mode(s.1.mode) == s.1)
+}
+
 /// Dense linear stops reproducing Photoshop's interpolation. Returns the input unchanged when it
 /// already interpolates linearly in sRGB.
 pub fn bake(stops: Vec<(f32, Color)>, midpoints: &[f32], smoothness: f32, method: Method) -> Vec<(f32, Color)> {
+    bake_alpha(stops, midpoints, smoothness, method, false, false)
+}
+
+/// The Gradient tool's explicit linear-opacity opt-in. Colours keep [`bake`]'s interpolation,
+/// while alpha interpolates between the supplied stops instead of taking the nearest stop.
+/// Importers and kept gradient records continue to use [`bake`]; this does not fit an unmeasured
+/// method-specific opacity curve. The existing fixed colour samples also carry the alpha, with
+/// no additional stop allocation or input clone.
+pub fn bake_with_linear_alpha(stops: Vec<(f32, Color)>, midpoints: &[f32], smoothness: f32, method: Method) -> Vec<(f32, Color)> {
+    let linear = can_interpolate_alpha(&stops);
+    bake_alpha(stops, midpoints, smoothness, method, linear, false)
+}
+
+/// The RGB8 Gradient tool keeps achromatic Oklab ramps exactly neutral. The retained PSD and
+/// adjustment routes use their existing bake so previously stored render stops still match.
+pub fn bake_rgb8_tool(stops: Vec<(f32, Color)>, midpoints: &[f32], smoothness: f32, method: Method) -> Vec<(f32, Color)> {
+    let linear = method != Method::Smooth && can_interpolate_alpha(&stops);
+    bake_alpha(stops, midpoints, smoothness, method, linear, true)
+}
+
+fn can_interpolate_alpha(stops: &[(f32, Color)]) -> bool {
+    // Legacy command colours can carry hostile alpha that the raster path handles later. Interpolate
+    // only real coverage here; otherwise keep that path instead of redefining its normalization.
+    stops.iter().all(|(t, c)| t.is_finite() && (0.0..=1.0).contains(&c.alpha))
+}
+
+fn linear_alpha_at(stops: &[(f32, Color)], t: f32) -> f32 {
+    let Some(first) = stops.first() else { return 1.0 };
+    if t <= first.0 {
+        return first.1.alpha;
+    }
+    for pair in stops.windows(2) {
+        let [(t0, a), (t1, b)] = pair else { continue };
+        if t <= *t1 {
+            let u = if t1 > t0 { (t - t0) / (t1 - t0) } else { 1.0 };
+            return a.alpha + (b.alpha - a.alpha) * u;
+        }
+    }
+    stops.last().map_or(1.0, |stop| stop.1.alpha)
+}
+
+fn bake_alpha(stops: Vec<(f32, Color)>, midpoints: &[f32], smoothness: f32, method: Method, linear_alpha: bool, exact_neutral: bool) -> Vec<(f32, Color)> {
     let plain_mids = midpoints.iter().all(|m| (m - 0.5).abs() < 1e-3);
     // Classic interpolates in the stops' own model: Lab stops (Lab documents) blend in L*a*b*, which the
     // compositors' sRGB interpolation can't reproduce (psd-tools 4x4_16bit_lab).
@@ -282,10 +330,37 @@ pub fn bake(stops: Vec<(f32, Color)>, midpoints: &[f32], smoothness: f32, method
     let mut s = stops;
     s.sort_by(|a, b| a.0.total_cmp(&b.0));
     let alpha = |t: f32| -> f32 {
+        if linear_alpha {
+            return linear_alpha_at(&s, t);
+        }
         // Stop colours carry no alpha in Photoshop (opacity has its own stops); keep the nearest.
         s.iter().min_by(|a, b| (a.0 - t).abs().total_cmp(&(b.0 - t).abs())).map_or(1.0, |x| x.1.alpha)
     };
-    let pts: Vec<(f32, [f32; 3])> = s.iter().map(|(t, c)| (*t, if lab { [c.c[0], c.c[1], c.c[2]] } else { into_space(method, c.to_rgb()) })).collect();
+    let neutral_ends = if exact_neutral
+        && matches!(method, Method::Smooth | Method::Perceptual)
+        && s.iter().all(|(_, c)| {
+            let [r, g, b] = c.to_rgb();
+            r == g && g == b && (0.0..=1.0).contains(&r)
+        }) {
+        let endpoint = |(t, c): &(f32, Color)| (*t, c.to_rgb());
+        s.first().zip(s.last()).map(|(first, last)| (endpoint(first), endpoint(last)))
+    } else {
+        None
+    };
+    let pts: Vec<(f32, [f32; 3])> = s
+        .iter()
+        .map(|(t, c)| {
+            // Along Oklab's neutral axis, L is the cube root of linear light and a and b are zero.
+            let point = if neutral_ends.is_some() {
+                [lin(c.to_rgb()[0]).cbrt(), 0.0, 0.0]
+            } else if lab {
+                [c.c[0], c.c[1], c.c[2]]
+            } else {
+                into_space(method, c.to_rgb())
+            };
+            (*t, point)
+        })
+        .collect();
     const N: usize = 96;
     let mut out: Vec<(f32, Color)> = (0..=N)
         .map(|k| {
@@ -294,13 +369,22 @@ pub fn bake(stops: Vec<(f32, Color)>, midpoints: &[f32], smoothness: f32, method
             if lab {
                 return (t, Color { mode: ColorMode::Lab, c: [v[0].clamp(0.0, 1.0), v[1].clamp(0.0, 1.0), v[2].clamp(0.0, 1.0), 0.0], alpha: alpha(t) });
             }
-            let rgb = out_of_space(method, v);
+            let rgb = match neutral_ends {
+                Some(((start, rgb), _)) if t <= start => rgb,
+                Some((_, (end, rgb))) if t >= end => rgb,
+                Some(_) => [if v[0] >= 1.0 { 1.0 } else { enc(v[0].powi(3)) }; 3],
+                None => out_of_space(method, v),
+            };
             (t, Color::rgba(rgb[0], rgb[1], rgb[2], alpha(t)))
         })
         .collect();
     out.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-6);
     out
 }
+
+#[cfg(test)]
+#[path = "gradient_bake_alpha_bands_tests.rs"]
+mod alpha_bands_tests;
 
 /// Exponent of Photoshop's opacity response for Perceptual and Linear gradients: the opacity
 /// stops enter the method's space as if they were sRGB grey levels (Linear: linear light;

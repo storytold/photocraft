@@ -294,6 +294,17 @@ fn commit(app: &mut PhotocraftApp, session: &Session, options: &PatternFillOptio
     app.run(cmd, params).map(|_| ())
 }
 
+/// What the canvas shows of the preview, for its version (`region_versions::canvas`): the command OK would run, while
+/// it previews. The dialog's fields change with no command and no input to the canvas.
+pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<(u64, String)> {
+    let options = app.framework.dialogs.get::<PatternFillDialog>()?.current();
+    let session = app.pattern_fill.session.as_ref()?;
+    if !context_ok(app, session) || unchanged(session, options) {
+        return None;
+    }
+    command(app, session, options).map(|(_, params)| (session.serial, params.to_string()))
+}
+
 /// The canvas preview while the dialog is open: the document as OK would leave it.
 pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Document>, u64)> {
     let options = app.framework.dialogs.get::<PatternFillDialog>()?.current().clone();

@@ -31,7 +31,9 @@ fn document(mode: &str, depth: u8) -> Session {
 #[test]
 fn gradient_uses_the_measured_half_opacity_step_only_on_deep_rgb_and_cmyk_pixels() {
     for (mode, depth, uses_step) in [("rgb", 8, false), ("rgb", 16, true), ("rgb", 32, true), ("cmyk", 8, false), ("cmyk", 16, true), ("gray", 16, false)] {
-        for blend in [BlendMode::Normal, BlendMode::Multiply, BlendMode::Screen] {
+        // RGB 32-bit refuses Screen (#17531), so it takes Lighten there.
+        let third = if (mode, depth) == ("rgb", 32) { BlendMode::Lighten } else { BlendMode::Screen };
+        for blend in [BlendMode::Normal, BlendMode::Multiply, third] {
             for (percent, coverage) in [(50.0, if uses_step { 128.0 / 255.0 } else { 0.5 }), (23.5, 0.235)] {
                 let mut s = document(mode, depth);
                 let mut wanted = active_surface(&s).clone();
@@ -80,12 +82,12 @@ fn only_explicit_classic_uses_the_half_opacity_step() {
 }
 
 #[test]
-fn the_half_opacity_pixel_step_does_not_change_layer_masks() {
-    let mut s = document("rgb", 32);
+fn the_half_opacity_pixel_step_does_not_change_deep_cmyk_layer_masks() {
+    let mut s = document("cmyk", 16);
     s.execute("layer.layerMask.revealAll", json!({})).unwrap();
     s.execute("paint.gradient", json!({"from": [2, 3], "to": [9, 3], "colors": ["#000000", "#ffffff"], "opacity": 50, "target": "mask", "dither": false}))
         .unwrap();
     let state = s.active().unwrap();
     let mask = &state.doc.layer(state.active_layer.unwrap()).unwrap().mask.as_ref().unwrap().surface;
-    assert_eq!((mask.pixel(2, 3)[0] * 255.0).round(), 128.0);
+    assert_eq!((mask.pixel(2, 3)[0] * 65535.0).round(), 32768.0);
 }

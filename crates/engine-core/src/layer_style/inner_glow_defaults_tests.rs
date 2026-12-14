@@ -75,6 +75,36 @@ fn an_inner_glow_command_without_params_makes_the_factory_effect() {
     assert_eq!(g.noise, 0.0, "noise");
 }
 
+#[test]
+fn inner_glow_rejects_a_misspelled_source_before_editing() {
+    let mut s = session();
+    let target = s.active().unwrap().active_layer.unwrap();
+    let active = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    let state = s.active().unwrap();
+    let before = state.doc.clone();
+    let history = state.history.past_len();
+    let command = "layer.layerStyle.innerGlow";
+
+    let error = s.execute(command, json!({"layer": target.0, "soruce": "center", "choke": 25})).unwrap_err();
+    assert!(error.to_string().contains("unknown parameter `soruce`"), "{error}");
+    let state = s.active().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&state.doc, &before));
+    assert_eq!(state.history.past_len(), history);
+
+    let result = s.execute(command, json!({"layer": target.0, "source": "center", "choke": 25, "enabled": false, "color": [0.0, 1.0, 0.0]})).unwrap();
+    assert_eq!(result["layer"], json!(target.0));
+    let state = s.active().unwrap();
+    let [Effect::InnerGlow(glow)] = state.doc.layer(target).unwrap().effects.items.as_slice() else { panic!("expected one Inner Glow") };
+    assert_eq!(glow.source, GlowSource::Center);
+    assert_eq!(glow.spread, 0.25);
+    assert!(!glow.common.enabled);
+    let FxPaint::Color(color) = &glow.paint else { panic!("expected an Inner Glow color") };
+    assert_eq!(color.to_rgb(), [0.0, 1.0, 0.0]);
+    assert_eq!(state.active_layer.unwrap().0, active);
+    assert!(state.doc.layer(state.active_layer.unwrap()).unwrap().effects.items.is_empty());
+    assert_eq!(state.history.past_len(), history + 1);
+}
+
 /// #14917: Reset to Default reads these factory values through `layer.layerStyle.defaultFor`
 /// until a Make Default stores other ones; the saved values keep winning (the Make Default path
 /// is not measured, so it keeps today's behaviour).

@@ -53,6 +53,15 @@ fn commit(s: &mut Session, layer: u64) {
     name_selection_commit(s);
 }
 
+/// The working layer a Type tool's click makes, as `ui-egui`'s `create_layer` makes it: past
+/// `type.create`'s refusal in these modes (#17921).
+fn tool_layer(s: &mut Session, p: Value) -> u64 {
+    s.type_tool_working_layer = true;
+    let made = s.execute("type.create", p);
+    s.type_tool_working_layer = false;
+    made.unwrap()["layer"].as_u64().unwrap()
+}
+
 fn text_layers(s: &Session) -> usize {
     s.active().unwrap().doc.walk().into_iter().filter(|(_, _, l)| matches!(l.content, LayerContent::Text(_))).count()
 }
@@ -106,7 +115,7 @@ fn committing_in_indexed_color_or_bitmap_leaves_the_glyphs_selected_and_no_layer
         let (steps, layers_before, pixels_before) = (history(&s).len(), layers(&s), pixels(&s));
 
         // The tool's session: a type layer to edit and show while typing, as measured.
-        let layer = s.execute("type.create", typed(true)).unwrap()["layer"].as_u64().unwrap();
+        let layer = tool_layer(&mut s, typed(true));
         assert_eq!(text_layers(&s), 1, "{name}: typing happens on a layer the tool can show");
 
         commit(&mut s, layer);
@@ -136,7 +145,7 @@ fn committing_in_indexed_color_or_bitmap_leaves_the_glyphs_selected_and_no_layer
 fn the_selection_is_the_glyph_shape_the_type_mask_of_the_same_text_makes() {
     for (name, make) in [("Indexed Color", indexed as fn() -> Session), ("Bitmap", bitmap as fn() -> Session)] {
         let mut s = make();
-        let layer = s.execute("type.create", typed(true)).unwrap()["layer"].as_u64().unwrap();
+        let layer = tool_layer(&mut s, typed(true));
         commit(&mut s, layer);
         let (got, got_bounds) = (coverage(&s), selection_corners(&s));
 
@@ -156,7 +165,7 @@ fn the_selection_is_the_glyph_shape_the_type_mask_of_the_same_text_makes() {
 fn an_uncoalesced_edit_between_typing_and_the_commit_splits_the_states() {
     for (name, make) in [("Indexed Color", indexed as fn() -> Session), ("Bitmap", bitmap as fn() -> Session)] {
         let mut s = make();
-        let layer = s.execute("type.create", typed(true)).unwrap()["layer"].as_u64().unwrap();
+        let layer = tool_layer(&mut s, typed(true));
         // The stand-in for that kerning press: a real edit under no coalesce key.
         s.execute("type.edit", json!({"layer": layer, "antialias": "sharp"})).unwrap();
         let before = history(&s);

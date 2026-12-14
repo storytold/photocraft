@@ -10,7 +10,7 @@
 //!
 //! Patterns are referenced by `"pattern": id | name` (document first, then library).
 
-use photocraft_color::PixelFormat;
+use photocraft_color::{ColorMode, PixelFormat};
 use photocraft_doc::{Color, Document, Fill, Layer, LayerContent, Pattern, Rect};
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
@@ -238,9 +238,71 @@ fn define(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Define a pattern with a bound on its pixel count.
 fn define_with_max_pixels(s: &mut Session, p: &Value, max_px: u64) -> Result<Value> {
-    let cmd = "edit.definePattern";
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let doc = &st.doc;
+    let r = capture_bounds(doc, p, max_px)?;
+    let (mut surf, opaque) = composite_surface(doc, r);
+    // Opaque patterns drop their alpha channel (as Photoshop does).
+    if opaque {
+        let fmt = surf.format();
+        surf = surf.convert(PixelFormat::new(fmt.mode, fmt.sample, false));
+    }
+    let name = match p.get("name").and_then(Value::as_str) {
+        Some(n) if !n.trim().is_empty() => n.to_string(),
+        _ => default_name(s),
+    };
+    let mut pat = Pattern { source_mode: Some(doc.mode), ..Pattern::new(name, surf, r.width(), r.height()) };
+    let mut table_id = false;
+    if doc.mode == ColorMode::Indexed
+        && let Some(table) = doc.color_table.clone()
+    {
+        // Retain an existing legacy ID only when it is already valid for these Indexed colors.
+        let matching_legacy = s.patterns.items.iter().any(|entry| {
+            entry.id == pat.id
+                && entry.source_mode == Some(ColorMode::Indexed)
+                && entry.source_table.as_ref().is_some_and(|source| source.colors == table.colors)
+        });
+        if matching_legacy {
+            pat.source_table = Some(table);
+        } else {
+            pat = pat.with_indexed_source(table);
+            table_id = true;
+        }
+    }
+    let id = pat.id.clone();
+    let embedded = doc.patterns.iter().find(|entry| entry.id == id);
+    let out = info(&pat, (pat.width, pat.height), embedded.is_some(), true);
+    // Painting resolves the document's pattern before the library's. Repair its source metadata
+    // as an undoable edit, keeping the embedded pixels and name as they are.
+    if embedded.is_some_and(|entry| entry.source_table.is_none())
+        && let Some(table) = &pat.source_table
+    {
+        s.edit("Define Pattern", |doc, _| {
+            for entry in doc.patterns.iter_mut().filter(|entry| entry.id == id && entry.source_table.is_none()) {
+                entry.source_mode = pat.source_mode;
+                entry.source_table = Some(table.clone());
+            }
+            Ok(())
+        })?;
+    }
+    // A .pat round trip retains the ID but drops the source metadata. A new definition
+    // can restore it through the library's normal replacement and cache invalidation path.
+    let existing = s.patterns.items.iter().find(|q| q.id == id);
+    if existing.is_none_or(|entry| table_id && entry.source_table.is_none()) {
+        s.patterns.upsert(pat);
+    }
+    Ok(json!({"pattern": id, "info": out}))
+}
+
+/// The default Define Pattern capture, with the same empty-area and size checks as the command.
+/// Dialog previews use this before rendering so an invalid capture never allocates a full tile.
+pub fn default_capture_bounds(s: &Session) -> Result<Rect> {
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    capture_bounds(doc, &Value::Null, photocraft_doc::pattern::max_paint_pixels(doc.pixel_format().sample))
+}
+
+fn capture_bounds(doc: &Document, p: &Value, max_px: u64) -> Result<Rect> {
+    let cmd = "edit.definePattern";
     let r = match p.get("rect").and_then(Value::as_array) {
         Some(a) if a.len() == 4 => {
             let v: Vec<i32> = a.iter().map(|x| x.as_f64().unwrap_or(0.0).round() as i32).collect();
@@ -261,23 +323,7 @@ fn define_with_max_pixels(s: &mut Session, p: &Value, max_px: u64) -> Result<Val
     if u64::from(r.width()) * u64::from(r.height()) > max_px {
         return Err(bad(cmd, format!("patterns in a {}-bit document are limited to {max_px} px in all", sample.bytes() * 8)));
     }
-    let (mut surf, opaque) = composite_surface(doc, r);
-    // Opaque patterns drop their alpha channel (as Photoshop does).
-    if opaque {
-        let fmt = surf.format();
-        surf = surf.convert(PixelFormat::new(fmt.mode, fmt.sample, false));
-    }
-    let name = match p.get("name").and_then(Value::as_str) {
-        Some(n) if !n.trim().is_empty() => n.to_string(),
-        _ => default_name(s),
-    };
-    let pat = Pattern { source_mode: Some(doc.mode), ..Pattern::new(name, surf, r.width(), r.height()) };
-    let id = pat.id.clone();
-    let out = info(&pat, (pat.width, pat.height), false, true);
-    if !s.patterns.items.iter().any(|q| q.id == id) {
-        s.patterns.items.push(pat);
-    }
-    Ok(json!({"pattern": id, "info": out}))
+    Ok(r)
 }
 
 fn library_index(s: &Session, cmd: &str, p: &Value) -> Result<usize> {
@@ -456,6 +502,33 @@ fn for_each_band(p: &Pattern, w: u32, h: u32, mut f: impl FnMut(&[[f32; 4]])) {
     }
 }
 
+/// A layer mask is the edit target: the active pixel layer's or group's mask is targeted, the active layer is an
+/// adjustment layer with a mask, which is what it edits, or every colour channel is hidden with no alpha channel shown, so
+/// the mask is the picture (as the desktop's target rule reads it). A shown filter mask is not the layer mask. Define
+/// Pattern and Define Brush Preset are greyed then (#18232).
+pub fn layer_mask_targeted(s: &Session) -> bool {
+    let Some(st) = s.active() else { return false };
+    let Some(layer) = st.active_layer.and_then(|id| st.doc.layer(id)).filter(|l| l.mask.is_some()) else { return false };
+    if crate::mask_view_cmds::current(st).is_some_and(|v| v.filter) {
+        return false;
+    }
+    match st.channel_view.target {
+        crate::channel_cmds::ChannelTarget::LayerMask => true,
+        crate::channel_cmds::ChannelTarget::Composite if st.doc.quick_mask.is_none() => {
+            let view = &st.channel_view;
+            let colors_off = view.visible_colors(crate::channel_cmds::color_count(&st.doc)) == 0;
+            let alpha_on = (0..st.doc.channels.len()).any(|i| view.alpha_shown(i));
+            matches!(layer.content, LayerContent::Adjustment(_)) || (colors_off && !alpha_on)
+        }
+        _ => false,
+    }
+}
+
+fn can_define(s: &Session) -> std::result::Result<(), String> {
+    has_doc(s)?;
+    if layer_mask_targeted(s) { Err("a layer mask is the target".into()) } else { Ok(()) }
+}
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec {
@@ -464,7 +537,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &["Edit"],
             shortcut: None,
             params: r##"{"name":text,"rect":[x0,y0,x1,y1]?} → {"pattern":id} (name: default the document's name numbered past the library's names; rect: default the selection bounds or else the canvas; added to the library from the visible composite)"##,
-            enabled: has_doc,
+            enabled: can_define,
             journal: true,
             run: define,
         },
@@ -556,6 +629,22 @@ mod tests {
     fn pixel(s: &Session, x: i32, y: i32) -> [f32; 4] {
         let b = photocraft_compose::render(&s.active().unwrap().doc, Rect::new(x, y, x + 1, y + 1));
         b.px[0]
+    }
+
+    #[test]
+    fn preview_bounds_keep_command_selection_clipping_and_script_rect_rules() {
+        let mut s = session(8);
+        assert_eq!(default_capture_bounds(&s).unwrap(), s.active().unwrap().doc.bounds());
+        let mut selection = Surface::new(PixelFormat::GRAY8);
+        selection.fill_rect(Rect::new(-2, 3, 7, 9), &[1.0]);
+        std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).selection = Some(selection);
+        assert_eq!(default_capture_bounds(&s).unwrap(), Rect::new(0, 3, 7, 9));
+        let result = define(&mut s, &json!({"rect": [10.2, 11.8, 15.4, 17.1]})).unwrap();
+        assert_eq!(result["info"]["width"], 5);
+        assert_eq!(result["info"]["height"], 5);
+        std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).selection = Some(Surface::new(PixelFormat::GRAY8));
+        assert!(default_capture_bounds(&s).unwrap_err().to_string().contains("the area is empty"));
+        assert!(define(&mut s, &Value::Null).unwrap_err().to_string().contains("the area is empty"));
     }
 
     #[test]
@@ -668,8 +757,15 @@ mod tests {
     fn a_pattern_too_large_to_paint_is_refused_not_allocated() {
         // width × height overflows u32: this panicked (debug) or wrapped (release).
         let mut s = session(8);
-        let huge =
-            Pattern { id: "huge".into(), name: "Huge".into(), width: 65_536, height: 65_536, source_mode: None, surface: Surface::new(PixelFormat::RGBA8) };
+        let huge = Pattern {
+            id: "huge".into(),
+            name: "Huge".into(),
+            width: 65_536,
+            height: 65_536,
+            source_mode: None,
+            source_table: None,
+            surface: Surface::new(PixelFormat::RGBA8),
+        };
         s.patterns.items.push(huge);
         let e = s.execute("brush.texturePattern", json!({"pattern": "huge"})).unwrap_err();
         assert!(e.to_string().contains("would paint nothing") && e.to_string().contains("65536 × 65536"), "{e}");
