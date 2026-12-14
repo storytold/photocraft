@@ -1114,6 +1114,31 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
             // cell contains no complete pixel, retain the existing minimum-one-pixel behavior.
             let fit_w = cell_x.filter(|(left, right)| right > left).map_or(box_w, |(left, right)| box_w.min(f64::from(right.saturating_sub(left))));
             let fit_h = cell_y.filter(|(left, right)| right > left).map_or(box_h, |(left, right)| box_h.min(f64::from(right.saturating_sub(left))));
+            let label = stem(path);
+            let caption_layout = if caption {
+                let size_pt = font_pt;
+                let baseline = y0 + box_h + caption_px * 0.75;
+                let mut text = json!({"x": x0 + box_w / 2.0, "y": baseline, "text": label, "font": font, "size": size_pt, "align": "center", "color": [0.0, 0.0, 0.0], "name": label});
+                if let Some(style) = &font_style {
+                    text["fontStyle"] = json!(style);
+                }
+                // Keep the measured baseline for ordinary captions. Accents and descenders use
+                // their actual requested face's ink bounds, not another font's nominal ascent.
+                let caption_layer = crate::type_cmds::new_text_layer(s, &text, "type.create")?;
+                let ink = {
+                    let mut engine = photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let layout = engine.layout(&caption_layer, res as f32);
+                    photocraft_text::render::ink_bounds(&layout)
+                };
+                Some((text, baseline, ink))
+            } else {
+                None
+            };
+            let ink_limit = caption_layout.as_ref().and_then(|(_, _, ink)| {
+                let [_, top, _, bottom] = (*ink)?;
+                let limit = (f64::from(r + 1) * cell_h - (bottom - top)).floor();
+                limit.is_finite().then_some(limit as i32)
+            });
             let thumb = (|| -> Result<(photocraft_doc::Surface, i32)> {
                 let bytes = read_file(path)?;
                 let src = import(&file_name(path), &bytes)?;
@@ -1126,12 +1151,24 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 let (w, h) = t.active().map(|d| (f64::from(d.doc.size.width), f64::from(d.doc.size.height))).unwrap_or((1.0, 1.0));
                 let k = fit(w, h);
-                let (tw, th) = ((w * k).round().min(fit_w.floor()).max(1.0), (h * k).round().min(fit_h.floor()).max(1.0));
+                let size =
+                    |scale: f64, max_height: f64| ((w * scale).round().min(fit_w.floor()).max(1.0), (h * scale).round().min(max_height.floor()).max(1.0));
+                let (mut tw, mut th) = size(k, fit_h);
+                let mut oy = pixel_offset(y0 + (box_h - th) / 2.0, th, cell_y);
+                if let Some(limit) = ink_limit.filter(|limit| oy.saturating_add(th as i32) > *limit) {
+                    // Use the existing placement unless the requested glyphs need more room.
+                    // Preserve the type size and fit the aspect ratio into the remaining image area.
+                    let first = pixel_offset(y0, 1.0, cell_y);
+                    let room = f64::from(limit.saturating_sub(first)).min(fit_h);
+                    if room >= 1.0 {
+                        (tw, th) = size((fit_w / w).min(room / h), room);
+                        oy = first.saturating_add(((room - th) / 2.0).floor() as i32);
+                    }
+                }
                 t.execute("image.imageSize", json!({"width": tw, "height": th, "resample": "bicubic"}))?;
                 let d = &t.active().ok_or(EngineError::NoDocument)?.doc;
                 let buf = photocraft_compose::flatten(d);
                 let ox = pixel_offset(x0 + (box_w - tw) / 2.0, tw, cell_x);
-                let oy = pixel_offset(y0 + (box_h - th) / 2.0, th, cell_y);
                 let n = fmt.channels();
                 let mut data = vec![0.0f32; buf.px.len() * n];
                 for (px, out) in buf.px.iter().zip(data.chunks_exact_mut(n)) {
@@ -1149,7 +1186,6 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
                     continue;
                 }
             };
-            let label = stem(path);
             s.edit("Contact Sheet", |doc, active| {
                 let l = Layer::new(label.clone(), LayerContent::Raster(surf));
                 *active = Some(l.id);
@@ -1157,21 +1193,7 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
                 Ok(())
             })?;
             placed += 1;
-            if caption {
-                let size_pt = font_pt;
-                let baseline = y0 + box_h + caption_px * 0.75;
-                let mut text = json!({"x": x0 + box_w / 2.0, "y": baseline, "text": label, "font": font, "size": size_pt, "align": "center", "color": [0.0, 0.0, 0.0], "name": label});
-                if let Some(style) = &font_style {
-                    text["fontStyle"] = json!(style);
-                }
-                // Keep the measured baseline for ordinary captions. Accents and descenders use
-                // their actual requested face's ink bounds, not another font's nominal ascent.
-                let caption_layer = crate::type_cmds::new_text_layer(s, &text, "type.create")?;
-                let ink = {
-                    let mut engine = photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let layout = engine.layout(&caption_layer, res as f32);
-                    photocraft_text::render::ink_bounds(&layout)
-                };
+            if let Some((mut text, baseline, ink)) = caption_layout {
                 if let Some([_, top, _, bottom]) = ink {
                     let lowest = f64::from(image_bottom) - top;
                     let highest = f64::from(r + 1) * cell_h - bottom;

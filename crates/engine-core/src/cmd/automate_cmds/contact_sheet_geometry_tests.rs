@@ -258,3 +258,17 @@ fn an_undersized_fractional_cell_keeps_the_existing_minimum_one_pixel_image() {
         assert!(d.bounds().contains_rect(&b));
     }
 }
+
+#[test]
+fn large_accented_caption_has_no_ink_in_its_thumbnail() {
+    let dir = tempfile::Builder::new().prefix("geometry-large-ink").tempdir().unwrap();
+    image(dir.path(), "Ág", 150, 150, "#808080");
+    let d = sheet(
+        dir.path(),
+        json!({"units":"pixels","width":400,"height":400,"resolution":72,
+        "columns":2,"rows":2,"autoSpacing":false,"horizontal":0,"vertical":0,"fontSize":36}),
+    );
+    let (image, ink) = (bounds(&d, "Ág", false), bounds(&d, "Ág", true));
+    assert!(!ink.is_empty() && ink.y0 >= image.y1, "caption ink {ink:?} overlaps its image {image:?}");
+    assert!(Rect::new(0, 0, 200, 200).contains_rect(&ink), "caption ink {ink:?} leaves its cell");
+}
