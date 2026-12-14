@@ -1,6 +1,7 @@
 //! #14176: with Check All Layers on, Change All and Ignore All act on the layer of the word being checked only; the
 //! same word in another layer is still flagged when the run gets there, and Ignore All is forgotten by the next run.
 
+use craft::ui::dialog::StackDialog as _;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 
