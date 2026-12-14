@@ -195,8 +195,10 @@ fn smaller_file_is_effective_png_palette_encoding_with_existing_transparency_beh
     let before = source.clone();
     let profile = photocraft_engine::color_cmds::document_profile(&source);
     for transparent in [false, true] {
-        let mut f =
-            json!({"format": "png", "scale": 100, "profile": "document", "transparency": transparent, "embedProfile": false}).as_object().unwrap().clone();
+        let mut f = json!({"format": "png", "scale": 100, "profile": "document", "transparency": transparent, "embedProfile": false, "metadata": "none"})
+            .as_object()
+            .unwrap()
+            .clone();
         let full = export_for_encoding(&source, &f, None, &profile).unwrap();
         let full = photocraft_io::export(&full, "full.png", &settings(&f).io_options()).unwrap().bytes;
         assert!(photocraft_codecs::png_palette(&full).unwrap().is_none());
@@ -214,7 +216,7 @@ fn smaller_file_is_effective_png_palette_encoding_with_existing_transparency_beh
 #[test]
 fn compact_metadata_and_color_controls_have_real_encoder_effects_and_ignore_quick_export_conversion() {
     use craft::cms::Builtin;
-    for (metadata, srgb, embed) in [(false, true, true), (true, true, true), (true, false, true), (true, false, false)] {
+    for (metadata, srgb, embed) in [(false, true, true), (true, true, true), (true, false, true), (true, false, false), (false, false, false)] {
         let mut source = document();
         source.icc_profile = Some(Builtin::DisplayP3.profile().to_bytes());
         source.metadata.xmp = Some(r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title><rdf:Alt><rdf:li xml:lang="x-default">legacy-export-fixture</rdf:li></rdf:Alt></dc:title><dc:description>private-fixture-note</dc:description></rdf:Description></rdf:RDF></x:xmpmeta>"#.into());
@@ -225,17 +227,28 @@ fn compact_metadata_and_color_controls_have_real_encoder_effects_and_ignore_quic
             h.get_by_role_and_label(Role::Dialog, "Export As").get_by_role_and_label(Role::CheckBox, "Convert to sRGB").accesskit_node().toggled(),
             Some(Toggled::True)
         );
+        allow_smaller_file(&mut h);
+        click(&mut h, Role::CheckBox, "Smaller File");
+        assert_eq!(fields(&h)["smallerFile"], true);
         click(&mut h, Role::RadioButton, if metadata { "Copyright and Contact Info" } else { "None" });
         if !srgb {
             click(&mut h, Role::CheckBox, "Convert to sRGB");
         }
-        if !embed {
+        if embed {
             click(&mut h, Role::CheckBox, "Embed Color Profile");
+        }
+        assert_eq!(fields(&h)["smallerFile"], !embed && !metadata);
+        if embed || metadata {
+            h.get_by_label("Smaller File requires Metadata: None and Embed Color Profile off.");
+            let ctx = h.ctx.clone();
+            let dialog = h.state_mut().framework.dialogs.get_mut::<legacy::HostedLegacyExportAs>().unwrap();
+            assert!(dialog.set_json_field(&ctx, "smallerFile", json!(true)).is_err());
         }
         click(&mut h, Role::Button, "Export");
         h.run_steps(8);
         let bytes = writes.borrow();
         assert_eq!(bytes.len(), 1);
+        assert_eq!(photocraft_codecs::png_palette(&bytes[0]).unwrap().is_some(), !embed && !metadata);
         let imported = photocraft_io::import("compact.png", &bytes[0]).unwrap().document;
         assert_eq!(imported.icc_profile.is_some(), embed);
         if embed {
@@ -286,10 +299,19 @@ fn changing_the_preference_does_not_change_quick_export_png_or_jpg_bytes() {
     }
 }
 
+fn allow_smaller_file(h: &mut H) {
+    click(h, Role::RadioButton, "None");
+    let embed = h.get_by_role_and_label(Role::Dialog, "Export As").get_by_role_and_label(Role::CheckBox, "Embed Color Profile");
+    if embed.accesskit_node().toggled() == Some(Toggled::True) {
+        click(h, Role::CheckBox, "Embed Color Profile");
+    }
+}
+
 #[test]
 fn the_smaller_file_checkbox_reaches_the_actual_png_encoder() {
     let (mut h, writes) = harness(document(), true);
     invoke(&mut h, COMMAND);
+    allow_smaller_file(&mut h);
     click(&mut h, Role::CheckBox, "Smaller File");
     assert_eq!(fields(&h)["smallerFile"], true);
     click(&mut h, Role::Button, "Export");
@@ -369,7 +391,7 @@ fn compact_export_preserves_the_current_artboard_union_crop() {
 
 #[test]
 fn compact_replay_keeps_optional_canvas_and_palette_settings_without_destination_state() {
-    let options = ExportOptions::default();
+    let options = ExportOptions { metadata: ExportMetadata::None, embed_profile: false, ..Default::default() };
     let mut fields = settings_from(&options, PixelSize::new(32, 20));
     let legacy = legacy::Values { options: options.clone(), canvas: Some([40, 24]), smaller_file: true };
     legacy.augment(&mut fields);
@@ -460,6 +482,7 @@ fn a_wrong_picker_extension_reports_an_error_without_writing_then_allows_retry()
     let files = Arc::new(craft::host::ScriptedFiles::held());
     let (mut h, writes) = harness_with_files(document(), true, false, files.clone());
     invoke(&mut h, COMMAND);
+    allow_smaller_file(&mut h);
     click(&mut h, Role::CheckBox, "Smaller File");
     click(&mut h, Role::Button, "Export");
     files.answer(craft::host::Picked::Paths(vec!["wrong.jpg".into()])).unwrap();
@@ -518,4 +541,65 @@ fn a_gui_format_change_invalidates_a_control_path_before_confirm_and_retry() {
     let current = h.state().session.active().unwrap();
     assert!(Arc::ptr_eq(&original, &current.doc));
     assert_eq!(current.history.past_len(), history);
+}
+
+#[test]
+fn old_smaller_file_fields_preserve_requested_png_metadata_in_preview_and_replay() {
+    let mut source = document();
+    source.icc_profile = Some(craft::cms::Builtin::DisplayP3.profile().to_bytes());
+    source.metadata.xmp = Some(r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title><rdf:Alt><rdf:li xml:lang="x-default">compact-old-step</rdf:li></rdf:Alt></dc:title></rdf:Description></rdf:RDF></x:xmpmeta>"#.into());
+    let profile = photocraft_engine::color_cmds::document_profile(&source);
+    for (embed, metadata) in [(true, "none"), (false, "copyright"), (true, "copyright"), (false, "none")] {
+        let f = json!({"format": "png", "profile": "document", "smallerFile": true, "embedProfile": embed, "metadata": metadata}).as_object().unwrap().clone();
+        let f = settings_of(&f);
+        let indexed = !embed && metadata == "none";
+        for limit in [Some(16), None] {
+            let out = export_for_encoding(&source, &f, limit, &profile).unwrap();
+            assert_eq!(out.mode == ColorMode::Indexed, indexed);
+            let bytes = photocraft_io::export(&out, "compact.png", &settings(&f).io_options()).unwrap().bytes;
+            assert_eq!(photocraft_codecs::png_palette(&bytes).unwrap().is_some(), indexed);
+            let imported = photocraft_io::import("compact.png", &bytes).unwrap().document;
+            assert_eq!(imported.icc_profile.is_some(), embed);
+            assert_eq!(imported.metadata.xmp.as_deref().is_some_and(|xmp| xmp.contains("compact-old-step")), metadata == "copyright");
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn compact_picker_remembers_folders_only_after_a_successful_write() {
+    use std::path::PathBuf;
+
+    let files = Arc::new(craft::host::ScriptedFiles::held());
+    let (mut h, writes) = harness_with_files(document(), true, false, files.clone());
+    let origin = h.state().session.active().unwrap().doc.id;
+    let old = PathBuf::from("prior-folder");
+    h.state_mut().save_dirs.insert(origin, old.clone());
+    h.state_mut().session.prefs.edit(|prefs| prefs.export.last_folder = "prior-folder".into());
+    let mut managed_write = h.state_mut().services.write.take().unwrap();
+    let mut refuse = true;
+    h.state_mut().services.write =
+        Some(Box::new(
+            move |path, bytes| {
+                if std::mem::take(&mut refuse) { Err("fixture writer refused this export".into()) } else { managed_write(path, bytes) }
+            },
+        ));
+
+    for (folder, succeeds) in [("failed-folder", false), ("successful-folder", true)] {
+        invoke(&mut h, COMMAND);
+        click(&mut h, Role::Button, "Export");
+        files.answer(craft::host::Picked::Saved { path: PathBuf::from(folder).join("compact.png"), file_type: None }).unwrap();
+        h.state_mut().poll_file_dialog();
+        assert_eq!(h.state().session.prefs().export.last_folder, "prior-folder", "accepting a path is not writing");
+        assert_eq!(h.state().save_dirs.get(&origin), Some(&old));
+        h.run_steps(6);
+        let remembered = if succeeds { folder } else { "prior-folder" };
+        assert_eq!(h.state().session.prefs().export.last_folder, remembered);
+        assert_eq!(h.state().save_dirs.get(&origin), Some(&PathBuf::from(remembered)));
+        assert_eq!(writes.borrow().len(), usize::from(succeeds));
+        assert_eq!(h.state().ui.status_error, !succeeds);
+        if !succeeds {
+            assert!(h.state().ui.status.contains("fixture writer refused this export"));
+        }
+    }
 }

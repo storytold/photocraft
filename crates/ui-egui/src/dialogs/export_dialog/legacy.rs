@@ -48,12 +48,20 @@ pub(super) struct Values {
 }
 
 impl Values {
+    fn palette_available(&self) -> bool {
+        self.options.format == "png" && !self.options.embed_profile && self.options.metadata == ExportMetadata::None
+    }
+
+    fn indexed_png(&self) -> bool {
+        self.smaller_file && self.palette_available()
+    }
+
     pub(super) fn augment(&self, fields: &mut Map<String, Value>) {
         if let Some([width, height]) = self.canvas {
             fields.insert("canvasWidth".into(), json!(width));
             fields.insert("canvasHeight".into(), json!(height));
         }
-        if self.options.format == "png" && self.smaller_file {
+        if self.indexed_png() {
             fields.insert("smallerFile".into(), json!(true));
         }
     }
@@ -66,6 +74,7 @@ impl Values {
 pub(super) struct Answer {
     values: Values,
     path: PathBuf,
+    picked_for: Option<photocraft_doc::DocId>,
 }
 
 pub(super) struct HostedLegacyExportAs {
@@ -83,6 +92,7 @@ pub(super) struct HostedLegacyExportAs {
     pick: Option<PathRequest>,
     path: Option<PathBuf>,
     path_answered: bool,
+    picked_for: Option<photocraft_doc::DocId>,
     saving: bool,
     instance: Arc<()>,
     pick_identity: Option<Arc<()>>,
@@ -111,6 +121,7 @@ impl HostedLegacyExportAs {
             pick: None,
             path: None,
             path_answered: false,
+            picked_for: None,
             saving: false,
             instance: Arc::new(()),
             pick_identity: None,
@@ -171,9 +182,12 @@ impl HostedLegacyExportAs {
     /// A retained destination must never silently select a different encoder by its extension.
     fn take_answer(&mut self) -> Option<Answer> {
         let path = self.path.take()?;
+        let picked_for = self.picked_for.take();
         self.cancel_requests();
         validate_path(&self.values.options.format, &path).ok()?;
-        Some(Answer { values: self.values.clone(), path })
+        let mut values = self.values.clone();
+        values.smaller_file = values.indexed_png();
+        Some(Answer { values, path, picked_for })
     }
 
     fn cancel_requests(&mut self) {
@@ -182,6 +196,7 @@ impl HostedLegacyExportAs {
         self.pick = None;
         self.path = None;
         self.path_answered = false;
+        self.picked_for = None;
     }
 }
 
@@ -210,7 +225,7 @@ impl StackDialog for HostedLegacyExportAs {
         let canvas = self.values.canvas_size(self.source);
         fields.insert("canvasWidth".into(), json!(canvas.width));
         fields.insert("canvasHeight".into(), json!(canvas.height));
-        fields.insert("smallerFile".into(), json!(self.values.smaller_file));
+        fields.insert("smallerFile".into(), json!(self.values.indexed_png()));
         fields.insert("path".into(), self.path.as_ref().map_or(Value::Null, |p| json!(p.to_string_lossy())));
         Some(Value::Object(fields))
     }
@@ -233,6 +248,7 @@ impl StackDialog for HostedLegacyExportAs {
                 let path = PathBuf::from(value.as_str().filter(|p| !p.is_empty()).ok_or_else(rejected)?);
                 validate_path(&self.values.options.format, &path)?;
                 self.path = Some(path);
+                self.picked_for = None;
                 return Ok(());
             }
             "canvasWidth" | "canvasHeight" => {
@@ -246,7 +262,7 @@ impl StackDialog for HostedLegacyExportAs {
                 self.values.canvas = Some([size.width, size.height]);
             }
             "smallerFile" => {
-                if self.values.options.format != "png" {
+                if !self.values.palette_available() {
                     return Err(FieldRefusal::Inactive.message(field));
                 }
                 self.values.smaller_file = value.as_bool().ok_or_else(rejected)?;
@@ -386,10 +402,18 @@ fn output_controls(ui: &mut egui::Ui, values: &mut Values, defaults: ExportForma
             }
         }
         if values.options.format == "png" {
-            Checkbox::new(Bind::bound(&mut values.smaller_file))
+            let available = values.palette_available();
+            let mut smaller = values.indexed_png();
+            Checkbox::new(Bind::bound(&mut smaller))
                 .label(tl!("Smaller File").to_string())
                 .tooltip(tl!("Use an indexed PNG with up to 256 colors.").to_string())
+                .enabled(available)
                 .show(ui);
+            if available {
+                values.smaller_file = smaller;
+            } else {
+                Text::new(tl!("Smaller File requires Metadata: None and Embed Color Profile off.").to_string()).show(ui);
+            }
         }
     });
 }
@@ -528,7 +552,12 @@ pub(super) fn drive(app: &mut PhotocraftApp, ctx: &egui::Context, open: &mut Exp
                 fields.insert("__area".into(), area_json(area));
             }
             match export_to(app, &fields, &answer.path.to_string_lossy()) {
-                Ok(_) => set_saved_value(ctx, &SAVED, Some(answer.values)),
+                Ok(_) => {
+                    if let Some(doc) = answer.picked_for {
+                        app.remember_legacy_export_path(doc, &answer.path);
+                    }
+                    set_saved_value(ctx, &SAVED, Some(answer.values));
+                }
                 Err(error) => {
                     app.ui.status = error;
                     app.ui.status_error = true;
@@ -550,9 +579,13 @@ pub(super) fn drive(app: &mut PhotocraftApp, ctx: &egui::Context, open: &mut Exp
     if let Some(request) = pick {
         let Some(pick_identity) = pick_identity else { return true };
         let suggested = request.file_name.unwrap_or_default();
+        let origin = app.session.active().map(|state| state.doc.id);
         let answer = move |app: &mut PhotocraftApp, path: String| -> Result<Value, String> {
             let Some(dialog) = app.framework.dialogs.get_mut::<HostedLegacyExportAs>() else { return Err(crate::file_dialog::CANCELLED.into()) };
             let answered = dialog.answer_path(&instance, &pick_identity, &format, PathBuf::from(path));
+            if matches!(answered, Ok(true)) {
+                dialog.picked_for = origin;
+            }
             // A stale answer must not change a newer opening's picker state.
             if !matches!(answered, Ok(false))
                 && let Some(open) = app.export_open.as_mut()
@@ -565,7 +598,7 @@ pub(super) fn drive(app: &mut PhotocraftApp, ctx: &egui::Context, open: &mut Exp
                 Err(error) => Err(error),
             }
         };
-        match app.pick_export(&suggested, answer) {
+        match app.pick_deferred_legacy_export(&suggested, answer) {
             Ok(_) => open.picking = true,
             Err(error) => {
                 if let Some(dialog) = app.framework.dialogs.get_mut::<HostedLegacyExportAs>() {

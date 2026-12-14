@@ -795,7 +795,12 @@ fn export_document(doc: &Document, f: &Map<String, Value>, max_side: Option<u32>
     if !f.get("transparency").and_then(Value::as_bool).unwrap_or(true) || fmt == "jpg" {
         session.execute("layer.flattenImage", json!({})).map_err(|e| e.to_string())?;
     }
-    if f.get("smallerFile").and_then(Value::as_bool) == Some(true) {
+    // An old compact preset or recorded step may still request the unsupported combination.
+    // Preserve its explicit metadata/profile choices, using the regular PNG writer as the UI does.
+    if f.get("smallerFile").and_then(Value::as_bool) == Some(true)
+        && f.get("embedProfile").and_then(Value::as_bool) == Some(false)
+        && s(f, "metadata") == "none"
+    {
         let current = session.active().ok_or("export failed")?;
         if u64::from(current.doc.size.width).saturating_mul(u64::from(current.doc.size.height)) > photocraft_compose::MAX_RENDER_PIXELS {
             return Err("image is too large for indexed PNG conversion; choose a smaller image size".into());

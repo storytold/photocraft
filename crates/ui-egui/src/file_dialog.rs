@@ -220,7 +220,7 @@ impl PhotocraftApp {
     /// (#1826, #1866). A caller's explicit directory is kept. The chosen folder is remembered for
     /// the document the dialog was asked for.
     pub(crate) fn pick_save(&mut self, suggested: &str, then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static) -> Result<Value, String> {
-        self.pick_save_in(suggested, false, None, then)
+        self.pick_save_in(suggested, false, false, None, then)
     }
 
     /// Save a Copy filters the picker by the copied document's mode and depth.
@@ -231,14 +231,14 @@ impl PhotocraftApp {
         depth: SampleType,
         then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
-        self.pick_save_in(suggested, false, SaveCopyFormats::for_document(mode, depth), then)
+        self.pick_save_in(suggested, false, false, SaveCopyFormats::for_document(mode, depth), then)
     }
 
     /// [`Self::pick_save`] for the export flows (Export As, Quick Export, Save for Web, ...): starts in
     /// the folder [`export_start_dir`] picks (#10192), and once `then` has exported, remembers the
     /// chosen file's folder in `export.lastFolder`; a failed or cancelled export leaves it alone.
     pub(crate) fn pick_export(&mut self, suggested: &str, then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static) -> Result<Value, String> {
-        self.pick_save_in(suggested, true, None, then)
+        self.pick_save_in(suggested, true, true, None, then)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -273,6 +273,7 @@ impl PhotocraftApp {
         &mut self,
         suggested: &str,
         export: bool,
+        remember_export: bool,
         copy: Option<SaveCopyFormats>,
         then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
@@ -307,7 +308,7 @@ impl PhotocraftApp {
                 app.save_dirs.insert(doc, dir);
             }
             let exported = then(app, path.clone())?;
-            if export {
+            if remember_export {
                 if let Some((doc, dir)) = dir {
                     app.save_dirs.insert(doc, dir);
                 }
@@ -315,6 +316,24 @@ impl PhotocraftApp {
             }
             Ok(exported)
         })
+    }
+
+    /// The compact dialog accepts a path now and writes only after its own confirmation completes.
+    pub(crate) fn pick_deferred_legacy_export(
+        &mut self,
+        suggested: &str,
+        then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        self.pick_save_in(suggested, true, false, None, then)
+    }
+
+    /// Update both folder memories only after the compact dialog writes its accepted path.
+    pub(crate) fn remember_legacy_export_path(&mut self, origin: photocraft_doc::DocId, path: &Path) {
+        let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) else { return };
+        if self.session.documents().iter().any(|state| state.doc.id == origin) {
+            self.save_dirs.insert(origin, dir.to_path_buf());
+        }
+        self.remember_export_folder(&path.to_string_lossy());
     }
 
     /// Remember the folder of an export that succeeded as where the next export dialog starts.
