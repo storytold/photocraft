@@ -60,7 +60,7 @@ fn alt_secondary_preserves_the_mask_and_history_without_opening_a_menu() {
 
 #[test]
 fn plain_shift_and_unmeasured_chords_keep_the_selection_menu() {
-    for (tool, mods) in [(Tool::RectMarquee, Modifiers::NONE), (Tool::Lasso, Modifiers::SHIFT), (Tool::RectMarquee, Modifiers::ALT | Modifiers::SHIFT)] {
+    for (tool, mods) in [(Tool::RectMarquee, Modifiers::NONE), (Tool::Lasso, Modifiers::SHIFT), (Tool::RectMarquee, Modifiers::CTRL | Modifiers::SHIFT)] {
         let mut app = app(tool, true);
         testing::secondary_click(&mut app, INSIDE, mods);
         let menu = app.ui.canvas_tool_menu.as_ref().expect("the selection menu opens");
