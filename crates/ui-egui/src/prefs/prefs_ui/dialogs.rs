@@ -60,10 +60,9 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &V
             super::shortcuts::open(app, 1);
             Some(Ok(super::shortcuts::control_reply()))
         }
-        "edit.toolbar" => {
-            crate::panels::toolbar::open_drawer(app);
-            Some(Ok(json!({})))
-        }
+        photocraft_engine::prefs::save_formats::COMMAND => dialog(Ok(crate::dialogs::save_formats_customize::open(app))),
+        // Its own dialog, Customize Toolbar (#14616), as in the reference application; the rail's "…" button opens it too.
+        "edit.toolbar" => Some(Ok(json!({"dialog": super::customize_toolbar::open(app).value().to_string()}))),
         "edit.colorSettings" => {
             // What Monitor Profile resolves to, so a fallback to sRGB is visible (#569): read the displays again now. The
             // dialog draws the line from the note's cell, which `read_now` fills before the dialog's first frame.
@@ -78,10 +77,30 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &V
         {
             Some(Ok(Value::Null))
         }
-        "edit.fade" | "edit.findAndReplaceText" | "edit.defineBrushPreset" | "edit.defineCustomShape" | "edit.autoAlignLayers" | "edit.autoBlendLayers" => {
-            if !app.session.is_enabled(id) {
+        crate::dialogs::find_replace_ui::COMMAND => Some(crate::dialogs::find_replace_ui::open(app)),
+        // A path with no area opens no dialog, as in Photoshop (#14295): an alert, or nothing for a subtract-only path.
+        "edit.defineCustomShape"
+            if app.session.is_enabled_with(id, &custom_shape_params(app))
+                && photocraft_engine::edit_menu_cmds::define_custom_shape_refusal(&app.session, crate::menus::targeted_custom_shape_path(app).as_deref())
+                    .is_some() =>
+        {
+            let refusal =
+                photocraft_engine::edit_menu_cmds::define_custom_shape_refusal(&app.session, crate::menus::targeted_custom_shape_path(app).as_deref());
+            if refusal == Some(photocraft_engine::edit_menu_cmds::ShapeRefusal::Empty) {
+                let _ = crate::dialogs::alerts::alert(app, tl!("Could not define the custom shape because the current path is empty."));
+            }
+            Some(Ok(json!({})))
+        }
+        "edit.fade" | "edit.defineBrushPreset" | "edit.defineCustomShape" | "edit.autoAlignLayers" | "edit.autoBlendLayers" => {
+            // Define Custom Shape judges and stores the path targeted in the Paths panel, as the menu item does.
+            let params = custom_shape_params(app);
+            if !app.session.is_enabled_with(id, &params) {
                 return Some(Err(photocraft_engine::commands::find(id)
                     .map_or("not available".into(), |c| format!("{} is not available right now", c.label.trim_end_matches('…')))));
+            }
+            // Auto-Blend Layers: the Blend Method radios with their pictures and the two boxes (#14207).
+            if id == crate::dialogs::auto_blend_ui::COMMAND {
+                return dialog(Ok(crate::dialogs::auto_blend_ui::open(app)));
             }
             dialog(crate::filter_dialog::open(app, id))
         }
@@ -286,6 +305,7 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
         open.state.selected = section.to_string();
         return;
     }
+    super::fields::raw_workflow_presets::forget_prompt(app.ctx());
     let doc = match SettingsDocument::new(PrefPages::of(app.session.prefs())) {
         Ok(doc) => doc,
         Err(error) => {
@@ -456,7 +476,7 @@ mod find_replace_empty_tests {
         let history = app.session.active().unwrap().history.entries();
         let status = (app.ui.status.clone(), app.ui.status_error);
         assert_eq!(crate::menus::invoke(&mut app, &ctx, command, json!({})).unwrap(), Value::Null);
-        assert!(!app.dialog_open());
+        assert!(!app.dialog_open() && crate::dialogs::find_replace_ui::inspect(&app).is_none());
         assert_eq!((app.ui.status.clone(), app.ui.status_error), status);
         assert!(Arc::ptr_eq(&before, &app.session.active().unwrap().doc));
         assert_eq!(app.session.active().unwrap().history.entries(), history);
@@ -465,15 +485,24 @@ mod find_replace_empty_tests {
         app.run("layer.setProps", json!({"locked": true})).unwrap();
         assert!(!crate::menus::is_enabled(&app, command));
         assert!(crate::menus::invoke(&mut app, &ctx, command, json!({})).is_err());
-        assert!(!app.dialog_open());
+        assert!(!app.dialog_open() && crate::dialogs::find_replace_ui::inspect(&app).is_none());
         app.run("layer.setProps", json!({"locked": false})).unwrap();
         assert!(crate::menus::is_enabled(&app, command));
         let result = crate::menus::invoke(&mut app, &ctx, command, json!({})).unwrap();
         assert!(result.get("dialog").is_some(), "{result}");
-        assert!(app.dialog_open());
+        // The modeless window (#14656) lives outside the modal dialog stack.
+        assert!(crate::dialogs::find_replace_ui::inspect(&app).is_some());
     }
 }
 
 #[cfg(test)]
 #[path = "grid_live_preview_tests.rs"]
 mod grid_live_preview_tests;
+
+/// The params Define Custom Shape runs with: the path targeted in the Paths panel, if any.
+fn custom_shape_params(app: &PhotocraftApp) -> Value {
+    match crate::menus::targeted_custom_shape_path(app) {
+        Some(path) => json!({"path": path}),
+        None => Value::Null,
+    }
+}

@@ -40,12 +40,13 @@ pub use path_ops::{
 };
 pub(crate) use path_ops::{
     active_shape_path, active_type_path, delete_key_edits_path, deselect_loaded_path, edit_path, free_transform_path, free_transform_point_anchors,
-    free_transform_point_bounds, saved_path_components_selected, targeted_vector_mask, work_path_shown,
+    free_transform_point_bounds, path_selection_moving_layer, saved_path_components_selected, targeted_vector_mask, work_path_shown,
 };
+pub(crate) use paths_panel::has_layer_row;
 pub use paths_panel::{PathEntry, PathRow, path_rows, paths_panel};
 #[cfg(test)]
 use pen::pen_path_op;
-pub(crate) use pen::{PATH_OPS, path_op_field, pen_path};
+pub(crate) use pen::{PATH_OPS, pen_path, pen_path_mode_op, set_path_op};
 pub use pen::{cancel_stale, pen_commit};
 pub use shapes::is_shape_tool;
 pub(crate) use shapes::{create_geometry, kind_of, tool_history_name};
@@ -181,6 +182,9 @@ impl PenPath {
 mod tests;
 
 #[cfg(test)]
+mod paths_symmetry_menu_tests;
+
+#[cfg(test)]
 mod path_drag_preview_tests;
 
 #[cfg(test)]
@@ -193,12 +197,21 @@ mod path_selection_tests;
 mod path_selection_readout_tests;
 
 #[cfg(test)]
+mod path_selection_drag_snap_tests;
+
+#[cfg(test)]
+mod path_selection_smart_guides_tests;
+
+#[cfg(test)]
 mod pen_draw_tests;
 #[cfg(test)]
 mod pen_path_align_arrange_tests;
 
 #[cfg(test)]
 mod pen_path_ops_tests;
+
+#[cfg(test)]
+mod pen_default_path_op_tests;
 
 #[cfg(test)]
 mod pen_indexed_shape_tests;
@@ -211,6 +224,9 @@ mod pen_rubber_band_tests;
 
 #[cfg(test)]
 mod paint_tests;
+
+#[cfg(test)]
+mod polygon_press_path_ops_tests;
 
 #[cfg(test)]
 mod triangle_box_geometry_tests;
@@ -242,6 +258,12 @@ mod test_input;
 mod line_shift_snap_tests;
 
 #[cfg(test)]
+mod shape_draw_snap_tests;
+
+#[cfg(test)]
+mod shape_draw_canvas_snap_tests;
+
+#[cfg(test)]
 mod ellipse_shift_circle_tests;
 
 #[cfg(test)]
@@ -253,7 +275,13 @@ mod rectangle_align_edges_tests;
 mod triangle_align_edges_tests;
 
 #[cfg(test)]
+mod polygon_box_drag_tests;
+
+#[cfg(test)]
 mod triangle_shift_equilateral_tests;
+
+#[cfg(test)]
+mod triangle_press_path_ops_tests;
 
 #[cfg(test)]
 mod rectangle_gear_tests;

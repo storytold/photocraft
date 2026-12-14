@@ -137,7 +137,7 @@ pub fn mask_to_surface(m: &[f32], area: Rect) -> Surface {
 }
 
 mod combine_mask;
-pub use combine_mask::combine_band;
+pub use combine_mask::{combine_band, combine_band_scaled};
 
 /// Combines `new` with `old` by `mode`. Returns `None` when nothing is selected.
 pub fn combine(old: Option<&Surface>, new: &[f32], area: Rect, mode: SelectionMode) -> Option<Surface> {
@@ -543,6 +543,12 @@ pub enum ColorDistance {
     /// changes add up. Only opaque colours were measured, so a partly transparent seed or pixel
     /// uses [`Self::LargestChannel`].
     Spread,
+    /// The largest channel difference, or twice the largest change in a halved channel pair
+    /// `⌊(R − G) / 2⌋`, `⌊(G − B) / 2⌋`, `⌊(B − R) / 2⌋`, whichever is larger. Against a
+    /// whole-number Tolerance `T` this is the reference's rule, every channel within `T` and every
+    /// halved pair within `⌊T / 2⌋` (#17739). Only opaque colours were measured, so a partly
+    /// transparent seed or pixel uses [`Self::LargestChannel`].
+    HalvedPairs,
 }
 
 impl ColorDistance {
@@ -552,9 +558,16 @@ impl ColorDistance {
 
     fn rgb_levels(self, p: [i32; 4], seed: [i32; 4]) -> i32 {
         let d = [0, 1, 2].map(|c| p[c].saturating_sub(seed[c]));
+        let largest = d.iter().fold(0, |m, v| m.max(v.saturating_abs()));
         match self {
             Self::Spread if p[3] == 255 && seed[3] == 255 => d.iter().fold(0, |m, v| m.max(*v)).saturating_sub(d.iter().fold(0, |m, v| m.min(*v))),
-            Self::LargestChannel | Self::Spread => d.iter().fold(0, |m, v| m.max(v.saturating_abs())),
+            Self::HalvedPairs if p[3] == 255 && seed[3] == 255 => {
+                // Halves round towards minus infinity, as in the reference.
+                let half = |c: [i32; 4], i: usize, j: usize| c[i].saturating_sub(c[j]).div_euclid(2);
+                let pairs = [(0, 1), (1, 2), (2, 0)].map(|(i, j)| (half(p, i, j) - half(seed, i, j)).abs());
+                largest.max(2 * pairs.into_iter().max().unwrap_or(0))
+            }
+            Self::LargestChannel | Self::Spread | Self::HalvedPairs => largest,
         }
     }
 }
@@ -637,6 +650,24 @@ pub fn wand_region_with_reference(
     region_by_rule(img, area, seed, Some(reference), tolerance, contiguous, anti_alias, within, ColorDistance::LargestChannel, MatchRule::Wand)
 }
 
+/// The Paint Bucket's match rule for callers outside this crate, over the 8-bit RGBA sample of a
+/// straight picture whose alpha is as stored. Without `stored`, the rule of a single-layer RGB/8
+/// fill over its own pixels; with the sample's alphas as a 16-bit layer stores them, the rule of a
+/// single-layer RGB/16 fill, which reads a candidate's alpha only where the seed's is an exact 8-bit
+/// step. The Paint Bucket uses it on the composite of the visible layers when it samples all layers
+/// (#17734).
+pub fn bucket_region_rgba8(
+    img: &[[u8; 4]],
+    stored: Option<&Surface>,
+    area: Rect,
+    seed: (i32, i32),
+    tolerance: f32,
+    contiguous: bool,
+    anti_alias: bool,
+) -> Option<Region> {
+    wand_region_bucket(img, area, seed, tolerance, contiguous, anti_alias, stored.map_or(BucketAlpha::Visible, BucketAlpha::Stepped16))
+}
+
 /// Which Paint Bucket inputs use the measured visible-alpha class (#17733).
 #[derive(Clone, Copy)]
 pub(crate) enum BucketAlpha<'a> {
@@ -644,8 +675,12 @@ pub(crate) enum BucketAlpha<'a> {
     Visible,
     /// RGB/16: apply the measured rule only to alpha values on the 8-bit step lattice.
     Stepped16(&'a Surface),
-    /// Unmeasured modes, depths and transparency-locked fills retain their previous alpha band.
+    /// Unmeasured modes and depths retain their previous alpha band.
     Band,
+    /// Transparency-locked fills of the RGB/8 and RGB/16 samples: the previous alpha band, since
+    /// #17733 did not measure a locked fill with a semi-transparent seed, and the measured rule
+    /// for two opaque colours (#17739), which the lock does not change.
+    Locked,
 }
 
 /// Whether a stored 16-bit alpha is an exact 8-bit step. Intermediate values were not measured
@@ -670,6 +705,10 @@ enum MatchRule<'a> {
 /// For measured RGB/8 and RGB/16 samples, a visible seed matches every nonzero-alpha pixel
 /// whose straight colour is within Tolerance. Alpha otherwise plays no part. The caller's
 /// `alpha` rule preserves the previous alpha band for inputs that were not measured.
+///
+/// Two opaque colours are measured by channel and by halved channel pair (#17739,
+/// [`ColorDistance::HalvedPairs`]) in the same RGB/8 and RGB/16 samples, locked or not; the other
+/// modes and depths keep the largest channel difference.
 pub(crate) fn wand_region_bucket(
     img: &[[u8; 4]],
     area: Rect,
@@ -679,7 +718,11 @@ pub(crate) fn wand_region_bucket(
     anti_alias: bool,
     alpha: BucketAlpha<'_>,
 ) -> Option<Region> {
-    region_by_rule(img, area, seed, None, tolerance, contiguous, anti_alias, None, ColorDistance::LargestChannel, MatchRule::Bucket(alpha))
+    let distance = match alpha {
+        BucketAlpha::Visible | BucketAlpha::Stepped16(_) | BucketAlpha::Locked => ColorDistance::HalvedPairs,
+        BucketAlpha::Band => ColorDistance::LargestChannel,
+    };
+    region_by_rule(img, area, seed, None, tolerance, contiguous, anti_alias, None, distance, MatchRule::Bucket(alpha))
 }
 
 /// [`wand_region_by`] over unclamped integer RGB levels and 8-bit alpha, as read by
@@ -755,11 +798,10 @@ fn region_levels_by_rule(
     let seed_px = px((seed.1 - area.y0) as usize * w + (seed.0 - area.x0) as usize);
     let target = reference.unwrap_or(seed_px);
     let tol = (tolerance + 1e-3).floor().max(0.0) as i32;
-    // Copying a selection can leave RGB under zero alpha. Those invisible colours must not
-    // split a transparent region into pieces, as if the copied source were still visible.
-    let stepped_seed = match rule {
-        MatchRule::Bucket(BucketAlpha::Stepped16(surface)) => alpha_on_8bit_step(surface, seed.0, seed.1),
-        _ => true,
+    // Only a visible RGB/16 seed on an exact 8-bit step can need candidate alpha reads.
+    let stepped_surface = match rule {
+        MatchRule::Bucket(BucketAlpha::Stepped16(surface)) if target[3] != 0 && alpha_on_8bit_step(surface, seed.0, seed.1) => Some(surface),
+        _ => None,
     };
     let similar = |i: usize| {
         let p = px(i);
@@ -768,23 +810,23 @@ fn region_levels_by_rule(
                 (target[3] == 0 && p[3] == 0) || (distance.rgb_levels(p, target) <= tol && p[3].saturating_sub(target[3]).saturating_abs() <= tol)
             }
             MatchRule::Bucket(alpha) => {
-                let visible_class = match alpha {
-                    BucketAlpha::Visible => true,
-                    BucketAlpha::Stepped16(surface) => stepped_seed && alpha_on_8bit_step(surface, area.x0 + (i % w) as i32, area.y0 + (i / w) as i32),
-                    BucketAlpha::Band => false,
-                };
-                if visible_class {
-                    if target[3] == 0 { p[3] == 0 } else { p[3] != 0 && distance.rgb_levels(p, target) <= tol }
+                let visible = p[3] != 0;
+                if target[3] == 0 {
+                    // Hidden colour does not split a transparent region.
+                    return !visible;
+                }
+                if matches!(alpha, BucketAlpha::Visible) {
+                    return visible && distance.rgb_levels(p, target) <= tol;
+                }
+                if (!visible && target[3] != 255) || distance.rgb_levels(p, target) > tol {
+                    return false;
+                }
+                let band = p[3].saturating_sub(target[3]).saturating_abs() <= tol || (target[3] != 255 && p[..3] == target[..3]);
+                // Read native alpha only when switching rules would change this pixel's match.
+                if band != visible && stepped_surface.is_some_and(|surface| alpha_on_8bit_step(surface, area.x0 + (i % w) as i32, area.y0 + (i / w) as i32)) {
+                    visible
                 } else {
-                    match target[3] {
-                        0 => p[3] == 0,
-                        255 => distance.rgb_levels(p, target) <= tol && p[3].saturating_sub(255).saturating_abs() <= tol,
-                        _ => {
-                            p[3] != 0
-                                && distance.rgb_levels(p, target) <= tol
-                                && (p[..3] == target[..3] || p[3].saturating_sub(target[3]).saturating_abs() <= tol)
-                        }
-                    }
+                    band
                 }
             }
         }
@@ -977,6 +1019,9 @@ fn wand_fill<const CH: usize>(px: &WandPixels, seed: (i32, i32), how: &WandMatch
         let v = px.data.get(i * CH..i * CH + CH)?;
         let d = if rgba {
             how.distance.rgb([v[0], v[1], v[2], v[3]], [target[0], target[1], target[2], target[3]])
+        } else if CH == 3 && alpha.is_none() && how.distance == ColorDistance::Spread {
+            // The Lab Magic Eraser uses the same spread for an opaque three-channel surface.
+            how.distance.rgb([v[0], v[1], v[2], 255], [target[0], target[1], target[2], 255])
         } else {
             (0..CH).filter(|&c| Some(c) != alpha).map(|c| (v[c] as i32 - target[c] as i32).abs()).max().unwrap_or(0)
         };
@@ -1795,3 +1840,7 @@ mod tests;
 #[cfg(test)]
 #[path = "selection_bucket_alpha_band_tests.rs"]
 mod bucket_alpha_band_tests;
+
+#[cfg(test)]
+#[path = "paint_bucket_colour_distance_tests.rs"]
+mod paint_bucket_colour_distance_tests;

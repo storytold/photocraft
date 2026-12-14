@@ -1,13 +1,12 @@
-use craft::behavior::EditEvent;
 use craft::behavior::geometry::OutlineDraft;
 use craft::behavior::kurbo::Rect;
+use craft::behavior::{EditEvent, IconId};
 use craft::color_ui::ui::Paint;
 use craft::draw::ui::pen::PathOptionsPopover;
 use craft::draw::ui::shape::{self as fw, Arrowheads, ArrowheadsPopover, ShapePanel, StrokeCells, VectorMode, VectorModeSelect};
 use craft::theme::Srgba;
-use craft::ui::buttons::Button;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, SideLabel, bind_tracked, clicked};
+use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, SideLabel, bind_tracked};
 use craft::ui::display::{Divider, Text};
 use craft::ui::form::Field;
 use craft::ui::layout_components::Row;
@@ -73,6 +72,25 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) -> bo
 /// The cells of the bar for `tool`.
 fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpen) {
     let target = selected_shape(&app.session);
+    // Select: which layers' shapes a press picks, first on the Path Selection bar (#13272). Direct Selection's picking
+    // does not read it, so its bar leaves it out.
+    if tool == Tool::PathSelection {
+        let choices = [craft::ui::contract::Entry::new(false, tl!("Active Layers")), craft::ui::contract::Entry::new(true, tl!("All Layers"))];
+        let picked = Field::new(tl!("Select:"))
+            .show(ui, |ui, _| {
+                craft::ui::pickers::Select::new(tl!("Select:"), Bind::given(app.ui.tool_options.path_select_all_layers), &choices)
+                    .show(ui)
+                    .events
+                    .committed()
+                    .copied()
+            })
+            .inner
+            .flatten();
+        if let Some(all) = picked {
+            app.ui.tool_options.path_select_all_layers = all;
+        }
+        Divider::vertical().show(ui);
+    }
     // Direct Selection shares the Path Selection bar (#13219).
     if matches!(tool, Tool::PathSelection | Tool::DirectSelection) && !crate::direct_select::active_paths(app).is_empty() {
         path_operations_menu(app, ui);
@@ -316,9 +334,10 @@ fn make_buttons(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let has_mask_path = has_path && !(pending && super::path_ops::targeted_vector_mask(app).is_some());
     // Make: Shape turns the path into a shape layer with the shape fill and stroke.
     let has_shape_path = pending || super::path_ops::shape_source_path(app).is_some();
-    let selection = clicked(&Button::new(label(tl!("Selection…"))).enabled(has_path).show(ui));
-    let mask = clicked(&Button::new(label(tl!("Mask"))).enabled(has_mask_path).show(ui));
-    let shape = clicked(&Button::new(label(tl!("Shape"))).enabled(has_shape_path).show(ui));
+    let compact = app.session.prefs().workspace.narrow_options_bar();
+    let selection = crate::option_cells::action(ui, label(tl!("Selection…")), IconId::new("rect_dashed"), has_path, compact).clicked();
+    let mask = crate::option_cells::action(ui, label(tl!("Mask")), IconId::new("layer_mask"), has_mask_path, compact).clicked();
+    let shape = crate::option_cells::action(ui, label(tl!("Shape")), IconId::new("vector-shape"), has_shape_path, compact).clicked();
     let made = if selection {
         crate::canvas_tool_menu::pen_dialogs::make_selection(app)
     } else if mask {
@@ -539,6 +558,7 @@ pub fn shape_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: photocra
         .show(ui);
     let fw::ShapePanelOutput { events, pick_color, screen_pick, out_of_range, .. } = output;
     let paint_gradients = [library.gradient(fw::ShapePaint::Fill), library.gradient(fw::ShapePaint::Stroke)];
+    let stop_color = library.color_requested;
     super::alignment::option(app, ui, Some(id), false, true);
 
     let mut applied = false;
@@ -583,8 +603,14 @@ pub fn shape_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: photocra
         // Only a successful Properties edit updates new-arrow defaults, and only while the box is checked.
         copy_arrow_to_tool_defaults(app, id);
     }
-    // The chip's Color Picker… opens the app's picker for that paint; it starts from the layer's paint, so the request's colour is not used.
-    if let Some((which, _request)) = pick_color {
+    if let Some((which, index)) = stop_color {
+        let which = match which {
+            fw::ShapePaint::Fill => crate::shape_fill_ui::Paint::Fill,
+            _ => crate::shape_fill_ui::Paint::Stroke,
+        };
+        let _ = crate::shape_fill_ui::open_gradient_stop(app, id, which, index);
+    } else if let Some((which, _request)) = pick_color {
+        // The chip's general picker starts from the layer's paint.
         let which = match which {
             fw::ShapePaint::Fill => crate::shape_fill_ui::Paint::Fill,
             _ => crate::shape_fill_ui::Paint::Stroke,

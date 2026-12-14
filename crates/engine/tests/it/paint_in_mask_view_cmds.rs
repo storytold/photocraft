@@ -145,10 +145,19 @@ fn load_selection_from_a_vector_mask() {
 #[test]
 fn backslash_command_toggles_the_overlay() {
     let (mut s, masked, bg) = session();
+    let before = s.active().unwrap().doc.clone();
     let steps = s.active().unwrap().history.entries().len();
     assert!(s.is_enabled(OVERLAY_ID));
+    let err = s.execute(OVERLAY_ID, json!({"layre": masked})).unwrap_err().to_string();
+    assert!(err.contains("unknown parameter `layre`"), "{err}");
+    assert_eq!(view(&s), Value::Null);
     assert_eq!(s.execute(OVERLAY_ID, json!({})).unwrap()["mode"], "overlay");
     assert_eq!(view(&s), json!({"layer": masked, "mode": "overlay"}));
+    let revision = s.active().unwrap().revision;
+    let err = s.execute(OVERLAY_ID, json!({"layer": masked, "mode": "gray", "unexpected": true})).unwrap_err().to_string();
+    assert!(err.contains("unknown parameter `unexpected`"), "{err}");
+    assert_eq!(view(&s), json!({"layer": masked, "mode": "overlay"}));
+    assert_eq!(s.active().unwrap().revision, revision, "a rejected request does not change the view");
     assert_eq!(s.execute(OVERLAY_ID, Value::Null).unwrap()["mode"], "off", "again: back to the composite");
     assert_eq!(view(&s), Value::Null);
     // From the black and white view `\` returns to the normal composite (#19800), whatever `mode`
@@ -160,6 +169,7 @@ fn backslash_command_toggles_the_overlay() {
     assert_eq!(view(&s), json!({"layer": masked, "mode": "overlay"}));
     let st = s.active().unwrap();
     assert_eq!(st.history.entries().len(), steps, "not a history step");
+    assert!(std::sync::Arc::ptr_eq(&before, &st.doc), "the document is untouched");
     assert!(!st.is_dirty());
     // No mask on the active layer, bad params, no document: errors, nothing changes.
     s.execute("layer.select", json!({"layer": bg})).unwrap();
@@ -169,6 +179,11 @@ fn backslash_command_toggles_the_overlay() {
     assert!(s.execute(OVERLAY_ID, json!({"layer": "x"})).is_err());
     assert!(s.execute(OVERLAY_ID, json!([1])).is_err());
     assert_eq!(view(&s), Value::Null);
+    let result = s.execute(OVERLAY_ID, json!({"layer": masked, "mode": ["off"]})).unwrap();
+    assert_eq!(result["mode"], "overlay", "the named layer works and the legacy mode value is ignored");
+    assert_eq!(view(&s), json!({"layer": masked, "mode": "overlay"}));
+    assert_eq!(s.active().unwrap().history.entries().len(), steps);
+    assert!(!s.active().unwrap().is_dirty());
     let mut empty = Session::new();
     assert!(!empty.is_enabled(OVERLAY_ID));
     assert!(empty.execute(OVERLAY_ID, json!({})).is_err());

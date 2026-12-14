@@ -1,22 +1,11 @@
 use egui::Modifiers;
-use photocraft_doc::LayerId;
 use photocraft_geom::Rect;
 use serde_json::json;
 
-use crate::PhotocraftApp;
 use crate::guide_cursor_tests::{harness, hover};
 use crate::state::Tool;
 
-fn paint(app: &mut PhotocraftApp, bounds: Rect) -> LayerId {
-    let layer = LayerId(app.run("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap());
-    app.session
-        .edit("Paint fixture", |doc, _| {
-            doc.layer_mut(layer).unwrap().surface_mut().unwrap().fill_rect(bounds, &[1.0, 0.0, 0.0, 1.0]);
-            Ok(())
-        })
-        .unwrap();
-    layer
-}
+use super::move_hover_auto_select_off_tests::paint;
 
 /// Red, Blue and Green (top) overlap; at (130, 130) Green is the topmost layer.
 #[test]

@@ -92,7 +92,21 @@ choice!(LogDetail { SessionsOnly = "sessionsOnly", Concise = "concise", Detailed
 choice!(Ask { Always = "always", Never = "never", Ask = "ask" } default Always);
 choice!(QuickExportFormat { Png = "png", Jpg = "jpg", Gif = "gif", Webp = "webp", Exr = "exr" } default Png);
 choice!(ExportLocation { Ask = "ask", SameFolder = "sameFolder" } default Ask);
-choice!(ExportMetadata { None = "none", Copyright = "copyright", All = "all" } default Copyright);
+choice!(
+    /// Quick Export › Metadata, as the reference application offers it (#13788): None (the
+    /// default) or Copyright and Contact Info (`copyright`). An `all` stored by earlier versions
+    /// loads as Copyright and Contact Info.
+    ExportMetadata { None = "none", Copyright = "copyright" } default None
+);
+
+/// [`ExportMetadata`] as stored: earlier versions' `all` is Copyright and Contact Info (#13788).
+fn export_metadata_compat<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<ExportMetadata, D::Error> {
+    let name = String::deserialize(d)?;
+    match name.as_str() {
+        "all" => Ok(ExportMetadata::Copyright),
+        other => ExportMetadata::parse(other).ok_or_else(|| serde::de::Error::unknown_variant(other, ExportMetadata::NAMES)),
+    }
+}
 choice!(
     /// Painting cursors: Standard (tool icon), Precise (crosshair), Normal Brush Tip (the 50%
     /// opacity contour), Full Size Brush Tip (the whole diameter).
@@ -109,13 +123,17 @@ choice!(
     TabletInput { WindowsInk = "windowsInk", WinTab = "winTab" } default WindowsInk
 );
 choice!(OtherCursor { Standard = "standard", Precise = "precise" } default Standard);
+choice!(
+    /// How thick the brush tip's outline is drawn: 1, 2, 2 (heavier on the diagonals) and 3 px at 100 % display
+    /// scale, the outer edge the same for all four.
+    BrushTipOutlineWeight { Thin = "thin", Normal = "normal", Bold = "bold", ExtraBold = "extraBold" } default Bold
+);
 choice!(CheckerSize { None = "none", Small = "small", Medium = "medium", Large = "large" } default Medium);
 choice!(CheckerColors { Light = "light", Medium = "medium", Dark = "dark", Red = "red", Orange = "orange", Green = "green", Blue = "blue", Purple = "purple", Custom = "custom" } default Light);
 choice!(GuideLineStyle { Lines = "lines", Dashed = "dashedLines" } default Lines);
 choice!(LineStyle { Lines = "lines", Dashed = "dashedLines", Dots = "dots" } default Lines);
 choice!(TextEngine { Modern = "modern", EastAsian = "eastAsian", WorldReady = "worldReady" } default WorldReady);
 choice!(FontPreview { Off = "off", Small = "small", Medium = "medium", Large = "large", ExtraLarge = "extraLarge", Huge = "huge" } default Medium);
-choice!(RawColorSpace { Srgb = "srgb", AdobeRgb = "adobeRgb", ProPhoto = "proPhoto", DisplayP3 = "displayP3" } default DisplayP3);
 choice!(RawDepth { Eight = "8", Sixteen = "16" } default Sixteen);
 choice!(RawSharpen { None = "none", Screen = "screen", Glossy = "glossy", Matte = "matte" } default None);
 choice!(RawSharpenAmount { Low = "low", Standard = "standard", High = "high" } default Standard);
@@ -356,9 +374,18 @@ pub struct Interface {
     pub favorite_themes: Vec<String>,
     /// Compact or Comfortable controls, shared with the other Craft apps like the mode and themes (#17096).
     pub density: UiDensity,
-    /// Pasteboard colour in standard screen mode (`canvasCustomColor` when "custom").
+    /// Pasteboard colour of the Standard slot ([`PasteboardSlot::Standard`]; `canvasCustomColor` when "custom").
     pub canvas_color: CanvasColor,
     pub canvas_custom_color: String,
+    /// Pasteboard colour of the Full Screen with Menus slot (`fullScreenWithMenusCanvasCustomColor` when "custom").
+    pub full_screen_with_menus_canvas_color: CanvasColor,
+    pub full_screen_with_menus_canvas_custom_color: String,
+    /// Pasteboard colour of the Full Screen slot (`fullScreenCanvasCustomColor` when "custom").
+    pub full_screen_canvas_color: CanvasColor,
+    pub full_screen_canvas_custom_color: String,
+    /// Pasteboard colour of a document with artboards, in every screen mode (`artboardsCanvasCustomColor` when "custom").
+    pub artboards_canvas_color: CanvasColor,
+    pub artboards_canvas_custom_color: String,
     /// Document border in standard screen mode.
     pub canvas_border: CanvasBorder,
     /// UI language: `auto` (follow the system) or a language code such as `en`, `ja`. The list of
@@ -400,7 +427,49 @@ pub struct Interface {
     pub notification_duration_seconds: u32,
 }
 
+/// The pasteboard colour slots of Preferences › Interface: one per screen mode, and one for documents with artboards.
+/// Each has its own colour and its own custom colour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PasteboardSlot {
+    Standard,
+    FullScreenWithMenus,
+    FullScreen,
+    Artboards,
+}
+
+impl PasteboardSlot {
+    /// The `prefs.set` path of the slot's colour choice.
+    pub fn color_key(self) -> &'static str {
+        match self {
+            Self::Standard => "interface.canvasColor",
+            Self::FullScreenWithMenus => "interface.fullScreenWithMenusCanvasColor",
+            Self::FullScreen => "interface.fullScreenCanvasColor",
+            Self::Artboards => "interface.artboardsCanvasColor",
+        }
+    }
+
+    /// The `prefs.set` path of the slot's custom colour (`#rrggbb`).
+    pub fn custom_color_key(self) -> &'static str {
+        match self {
+            Self::Standard => "interface.canvasCustomColor",
+            Self::FullScreenWithMenus => "interface.fullScreenWithMenusCanvasCustomColor",
+            Self::FullScreen => "interface.fullScreenCanvasCustomColor",
+            Self::Artboards => "interface.artboardsCanvasCustomColor",
+        }
+    }
+}
+
 impl Interface {
+    /// The colour choice of pasteboard `slot` and its custom colour.
+    pub fn pasteboard(&self, slot: PasteboardSlot) -> (CanvasColor, &str) {
+        match slot {
+            PasteboardSlot::Standard => (self.canvas_color, &self.canvas_custom_color),
+            PasteboardSlot::FullScreenWithMenus => (self.full_screen_with_menus_canvas_color, &self.full_screen_with_menus_canvas_custom_color),
+            PasteboardSlot::FullScreen => (self.full_screen_canvas_color, &self.full_screen_canvas_custom_color),
+            PasteboardSlot::Artboards => (self.artboards_canvas_color, &self.artboards_canvas_custom_color),
+        }
+    }
+
     /// The theme id of the slot the appearance mode shows; `Auto` answers the dark slot, since the
     /// system's mode is the shell's to read.
     pub fn shown_theme(&self) -> &str {
@@ -446,6 +515,12 @@ impl Default for Interface {
             density: UiDensity::Compact,
             canvas_color: CanvasColor::Default,
             canvas_custom_color: "#282828".into(),
+            full_screen_with_menus_canvas_color: CanvasColor::Default,
+            full_screen_with_menus_canvas_custom_color: "#282828".into(),
+            full_screen_canvas_color: CanvasColor::Black,
+            full_screen_canvas_custom_color: "#282828".into(),
+            artboards_canvas_color: CanvasColor::Default,
+            artboards_canvas_custom_color: "#282828".into(),
             show_canvas_dots: true,
             show_home_recent_files: true,
             canvas_border: CanvasBorder::DropShadow,
@@ -508,6 +583,8 @@ pub struct Tools {
     pub use_shift_key_for_tool_switch: bool,
     pub zoom_clicked_point_to_center: bool,
     pub enable_flick_panning: bool,
+    /// Left and right arrows rotate the brush tip while a painting tool is active.
+    pub arrow_keys_rotate_brush_tip: bool,
     pub vary_round_brush_hardness_on_hud: bool,
     pub disable_brush_opacity_on_hud: bool,
     /// Round snapped vector and transform coordinates to whole pixels.
@@ -551,6 +628,7 @@ impl Default for Tools {
             use_shift_key_for_tool_switch: true,
             zoom_clicked_point_to_center: false,
             enable_flick_panning: true,
+            arrow_keys_rotate_brush_tip: true,
             vary_round_brush_hardness_on_hud: true,
             disable_brush_opacity_on_hud: false,
             snap_vector_tools_and_transforms_to_pixel_grid: true,
@@ -579,25 +657,40 @@ mod cmds;
 mod customize;
 mod files;
 #[cfg(test)]
+mod guides_grid_defaults_tests;
+#[cfg(test)]
+mod legacy_channel_tests;
+#[cfg(test)]
+mod legacy_undo_tests;
+#[cfg(test)]
+mod menus_color_list_tests;
+#[cfg(test)]
 mod menus_hideable_tests;
+pub mod save_formats;
 mod saved;
 mod shortcuts;
 mod store;
+mod toolbar_presets;
 mod validate;
 
 pub use cmds::{RESET_WARNING_DIALOGS, WARNING_DIALOG_KEYS, WARNING_DIALOG_RESTORED, specs};
+pub use customize::MENU_COLORS;
 #[cfg(test)]
 pub(crate) use files::write_files_atomically;
 pub use saved::{LEGACY_PREFS_FILE, SavedPrefs, SavedPrefsExt, parse_legacy_prefs, parse_legacy_slots, parse_prefs_json, reset_value};
 #[cfg(not(target_arch = "wasm32"))]
-pub use saved::{read_saved, store_options};
+pub use saved::{read_saved, settle_loaded, store_options};
 pub use shortcuts::{
-    ALTERNATE_SHORTCUTS, BindKind, MAX_ALTERNATES, MIXER_BRUSH_COMMANDS, PLAY_SHORTCUT_PREFIX, ShortcutSet, TEMPORARY_TOOLS, alternate_keys, bindable_items,
-    conflicts, default_alternates, is_action_key, normalize_shortcut, reserved_shortcut,
+    ALTERNATE_SHORTCUTS, BindKind, INVALID_MENU_KEY, LEGACY_UNDO_SHORTCUTS, LOAD_SLOTS, LegacyChannelLayout, MAX_ALTERNATES, MIXER_BRUSH_COMMANDS,
+    PLAY_SHORTCUT_PREFIX, ShortcutSet, TARGET_SLOTS, TEMPORARY_TOOLS, alternate_keys, bindable_items, conflicts, default_alternates, is_action_key,
+    is_default_key, is_menu_command, legacy_channel_key, legacy_channel_layout, legacy_channel_shortcuts, legacy_channel_slot, menu_key_allowed,
+    normalize_shortcut, replaced_by_legacy_channel_keys, reserved_shortcut, undo_key,
 };
 use store::read_lenient;
 pub use store::{InvalidPref, PREFS_VERSION, PrefsStore, read_section};
-pub use validate::{HIDDEN_UNTIL_IMPLEMENTED, LINUX_ONLY, SECTIONS, choices, gpu_adapter_matches, gridline_range, is_color, is_hidden, parse_hex, range};
+pub use validate::{
+    HIDDEN_UNTIL_IMPLEMENTED, LINUX_ONLY, SECTIONS, choices, gpu_adapter_matches, gridline_range, is_color, is_hidden, normalize_global_light, parse_hex, range,
+};
 #[path = "prefs/theme_ids.rs"]
 pub mod theme_ids;
 use validate::{check_value, get_path, keyed, set_path};
@@ -661,6 +754,9 @@ pub struct FileHandling {
     /// A folder whose `.cube`, `.3dl` and `.look` files Color Lookup lists under its built-in
     /// looks (native only, #6558). Empty lists none.
     pub lut_folder: String,
+    /// The folder of the script last picked through File › Scripts › Browse…, where its next
+    /// picker starts (#13848). Empty until the first pick; ignored while the folder is gone.
+    pub scripts_folder: String,
 }
 
 /// The autosave choice nearest to `minutes`, the larger one on a tie: 1-4 read as 5, 45 as 60 and
@@ -707,6 +803,7 @@ impl Default for FileHandling {
             recent_file_count: 20,
             recent_files: Vec::new(),
             lut_folder: String::new(),
+            scripts_folder: String::new(),
         }
     }
 }
@@ -715,13 +812,19 @@ impl Default for FileHandling {
 #[serde(default, rename_all = "camelCase")]
 pub struct Export {
     pub quick_export_format: QuickExportFormat,
+    /// PNG › Transparency: on, Quick Export keeps transparent pixels (RGBA); off, it writes an
+    /// opaque RGB PNG matted on white (#13784).
+    pub png_transparency: bool,
     pub quick_export_location: ExportLocation,
     pub jpeg_quality: u32,
     /// Keep the existing lossless Quick Export default until the user opts into lossy WebP.
     pub webp_lossless: bool,
     pub webp_quality: u32,
+    #[serde(deserialize_with = "export_metadata_compat")]
     pub metadata: ExportMetadata,
     pub convert_to_srgb: bool,
+    /// PNG › Smaller File (8-bit): Quick Export writes a palette PNG (#13785). Off by default.
+    pub png_smaller_file: bool,
     /// The folder the last successful export through a save dialog went to (Export As, Quick
     /// Export, Save for Web, ...). The next export dialog starts there; empty until the first
     /// export, and ignored while the folder no longer exists (#10192).
@@ -732,12 +835,14 @@ impl Default for Export {
     fn default() -> Self {
         Self {
             quick_export_format: QuickExportFormat::Png,
+            png_transparency: true,
             quick_export_location: ExportLocation::Ask,
             jpeg_quality: 85,
             webp_lossless: true,
             webp_quality: 85,
-            metadata: ExportMetadata::Copyright,
+            metadata: ExportMetadata::None,
             convert_to_srgb: true,
+            png_smaller_file: false,
             last_folder: String::new(),
         }
     }
@@ -745,6 +850,10 @@ impl Default for Export {
 
 /// [`Performance::memory_usage_mb`]'s default.
 pub const DEFAULT_MEMORY_USAGE_MB: u32 = 8192;
+
+/// [`Performance::memory_usage_percent`]'s default, in percent of the machine's memory: also the
+/// share History is capped at when the percent is unset.
+pub const DEFAULT_MEMORY_USAGE_PERCENT: u8 = 70;
 
 /// The most Memory Usage the web build honours, in MB: a wasm module's linear memory tops out at
 /// 4 GiB, so a larger allowance (the desktop default is 8 GiB) would never trim anything. The
@@ -849,9 +958,28 @@ impl Performance {
     }
 
     /// Pixel memory a document and its History may hold (Memory Usage), in bytes: beyond it
-    /// the oldest history states are dropped.
+    /// the oldest history states are dropped. Never more than the Memory Usage percent
+    /// ([`Performance::memory_usage_percent`], [`DEFAULT_MEMORY_USAGE_PERCENT`] when unset) of
+    /// this machine's memory when it is known ([`crate::memory::physical_memory`]): the 8 GB
+    /// default would otherwise let History fill an 8 GB machine. When the machine's memory is
+    /// unknown or reported as 0, the stored preference is used unchanged.
     pub fn history_budget_bytes(&self) -> usize {
-        (self.effective_memory_usage_mb() as usize).saturating_mul(1 << 20)
+        self.history_budget_for(crate::memory::physical_memory())
+    }
+
+    /// [`Self::history_budget_bytes`] on a machine with `ram` bytes: the smaller of the
+    /// preference and `ram / 100 * percent` (integer division, so it rounds down; the percent
+    /// clamped to 1-95, as [`photocraft_raster::memory::budgets`] does for the process ceiling). `None` and `Some(0)`
+    /// mean unknown and give the preference. Saturates at `usize::MAX` on 32-bit targets.
+    pub fn history_budget_for(&self, ram: Option<u64>) -> usize {
+        let pref = (self.effective_memory_usage_mb() as usize).saturating_mul(1 << 20);
+        match ram.filter(|&r| r > 0) {
+            Some(ram) => {
+                let percent = u64::from(self.memory_usage_percent.unwrap_or(DEFAULT_MEMORY_USAGE_PERCENT).clamp(1, 95));
+                pref.min(usize::try_from(ram / 100 * percent).unwrap_or(usize::MAX))
+            }
+            None => pref,
+        }
     }
 
     /// The byte limit History enforces now: none (only History States) while the scratch disk
@@ -885,7 +1013,7 @@ impl Default for Performance {
     fn default() -> Self {
         Self {
             memory_usage_mb: DEFAULT_MEMORY_USAGE_MB,
-            memory_usage_percent: Some(70),
+            memory_usage_percent: Some(DEFAULT_MEMORY_USAGE_PERCENT),
             history_states: 50,
             cache_levels: 4,
             cache_tile_size: 8192,
@@ -931,21 +1059,32 @@ impl Default for ScratchDisks {
 #[serde(default, rename_all = "camelCase")]
 pub struct Cursors {
     pub painting: PaintingCursor,
+    /// Brush Tip Outline.
+    pub brush_tip_outline: BrushTipOutlineWeight,
     pub show_crosshair_in_brush_tip: bool,
     pub show_only_crosshair_while_painting: bool,
+    pub no_cursor_while_painting: bool,
     pub other: OtherCursor,
     /// Brush preview (HUD) colour.
     pub brush_preview_color: String,
+    /// The line from a smoothed stroke's lagging end to the pointer, while it lags.
+    pub show_brush_leash_while_smoothing: bool,
+    /// That line's colour.
+    pub brush_leash_color: String,
 }
 
 impl Default for Cursors {
     fn default() -> Self {
         Self {
             painting: PaintingCursor::NormalTip,
+            brush_tip_outline: BrushTipOutlineWeight::Bold,
             show_crosshair_in_brush_tip: false,
             show_only_crosshair_while_painting: false,
+            no_cursor_while_painting: false,
             other: OtherCursor::Standard,
             brush_preview_color: "#ff0000".into(),
+            show_brush_leash_while_smoothing: false,
+            brush_leash_color: "#ff4aff".into(),
         }
     }
 }
@@ -1099,13 +1238,13 @@ impl Default for GuidesGridAndSlices {
             show_inactive_artboard_guides: false,
             inactive_artboard_guide_color: "#4a84ff".into(),
             inactive_artboard_guide_style: GuideLineStyle::Dashed,
-            smart_guide_color: "#ff00ff".into(),
-            grid_color: "#8c8c8c".into(),
+            smart_guide_color: "#ff4aff".into(),
+            grid_color: "#828282".into(),
             grid_style: LineStyle::Lines,
-            gridline_every: 1.0,
-            grid_unit: Unit::Inches,
+            gridline_every: 2.0,
+            grid_unit: Unit::Centimeters,
             subdivisions: 4,
-            slice_color: "#38b5ff".into(),
+            slice_color: "#4a84ff".into(),
             show_slice_numbers: true,
         }
     }
@@ -1155,6 +1294,9 @@ pub struct TypePrefs {
     /// Favourite font families, starred in the font menu (`type.font.favorite`), in the order
     /// they were added.
     pub favorite_fonts: Vec<String>,
+    /// Selecting one character of a type layer with the mouse while editing shows a flyout of its glyph alternates
+    /// (#17395). Off by default, as in the reference application.
+    pub enable_glyph_alternates: bool,
 }
 
 impl Default for TypePrefs {
@@ -1169,6 +1311,7 @@ impl Default for TypePrefs {
             fill_new_type_layers_with_placeholder: true,
             recent_fonts: 10,
             favorite_fonts: Vec::new(),
+            enable_glyph_alternates: false,
         }
     }
 }
@@ -1200,6 +1343,13 @@ impl Default for EnhancedControls {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RawDefaults {
+    /// The workflow preset last chosen or saved, by name; empty is Custom. The window shows it only while the
+    /// workflow settings still equal that preset's (#17777).
+    #[serde(default)]
+    pub workflow_preset: String,
+    /// The saved workflow presets, in the order they were made.
+    #[serde(default)]
+    pub workflow_presets: Vec<RawWorkflowPreset>,
     pub color_space: RawColorSpace,
     pub bit_depth: RawDepth,
     /// The pixels per inch a developed raw opens at: a whole number within [`Self::RESOLUTION`].
@@ -1260,15 +1410,78 @@ fn raw_resolution<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result
     Ok(saved.round().clamp(f64::from(lo), f64::from(hi)) as u32)
 }
 
+/// A RAW output space. Saved built-in names retain their original spelling. An installed
+/// choice carries its profile path and can survive a profile being temporarily unavailable.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum RawColorSpace {
+    Srgb,
+    AdobeRgb,
+    ProPhoto,
+    #[default]
+    DisplayP3,
+    Rec2020,
+    Lab,
+    Installed(String),
+}
+
 impl RawColorSpace {
-    /// The built-in profile `edit.convertToProfile` knows this space as.
-    pub fn profile_id(self) -> &'static str {
+    pub const NAMES: &'static [&'static str] = &["adobeRgb", "displayP3", "proPhoto", "rec2020", "srgb", "lab"];
+
+    const INSTALLED_PREFIX: &str = "installed:";
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "srgb" => Self::Srgb,
+            "adobeRgb" => Self::AdobeRgb,
+            "proPhoto" => Self::ProPhoto,
+            "displayP3" => Self::DisplayP3,
+            "rec2020" => Self::Rec2020,
+            "lab" => Self::Lab,
+            path => Self::Installed(path.strip_prefix(Self::INSTALLED_PREFIX).filter(|p| !p.is_empty())?.to_owned()),
+        })
+    }
+
+    pub fn name(&self) -> std::borrow::Cow<'_, str> {
         match self {
-            RawColorSpace::Srgb => "srgb",
-            RawColorSpace::AdobeRgb => "adobe-rgb-compat",
-            RawColorSpace::ProPhoto => "prophoto-compat",
-            RawColorSpace::DisplayP3 => "display-p3",
+            Self::Srgb => "srgb".into(),
+            Self::AdobeRgb => "adobeRgb".into(),
+            Self::ProPhoto => "proPhoto".into(),
+            Self::DisplayP3 => "displayP3".into(),
+            Self::Rec2020 => "rec2020".into(),
+            Self::Lab => "lab".into(),
+            Self::Installed(path) => format!("{}{path}", Self::INSTALLED_PREFIX).into(),
         }
+    }
+
+    /// The profile specifier understood by `edit.convertToProfile`.
+    pub fn profile_id(&self) -> &str {
+        match self {
+            Self::Srgb => "srgb",
+            Self::AdobeRgb => "adobe-rgb-compat",
+            Self::ProPhoto => "prophoto-compat",
+            Self::DisplayP3 => "display-p3",
+            Self::Rec2020 => "rec2020",
+            Self::Lab => "lab-d50",
+            Self::Installed(path) => path,
+        }
+    }
+
+    /// The same eligible installed RGB destinations as Convert to Profile.
+    pub fn installed_rgb() -> Vec<crate::installed_profiles::InstalledProfile> {
+        crate::installed_profiles::installed().into_iter().filter(|p| p.color_space == craft_cms::ColorSpace::Rgb && p.is_destination()).collect()
+    }
+}
+
+impl Serialize for RawColorSpace {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.name())
+    }
+}
+
+impl<'de> Deserialize<'de> for RawColorSpace {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        Self::parse(&name).ok_or_else(|| serde::de::Error::custom("unknown RAW color space"))
     }
 }
 
@@ -1310,6 +1523,38 @@ impl Default for RawDefaults {
             demosaic: RawDemosaic::Ahd,
             write_xmp_sidecars: true,
             ignore_xmp_sidecars: false,
+            workflow_preset: String::new(),
+            workflow_presets: Vec::new(),
+        }
+    }
+}
+
+/// A named RAW Defaults workflow preset: the space, depth, resolution, sharpening and Smart Object settings a raw
+/// opens with (#17777). A saved preset missing one of them takes that setting's default.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RawWorkflowPreset {
+    pub name: String,
+    pub color_space: RawColorSpace,
+    pub bit_depth: RawDepth,
+    #[serde(deserialize_with = "raw_resolution")]
+    pub resolution: u32,
+    pub sharpen_for: RawSharpen,
+    pub sharpen_amount: RawSharpenAmount,
+    pub open_as_smart_object: bool,
+}
+
+impl Default for RawWorkflowPreset {
+    fn default() -> Self {
+        let d = RawDefaults::default();
+        Self {
+            name: String::new(),
+            color_space: d.color_space,
+            bit_depth: d.bit_depth,
+            resolution: d.resolution,
+            sharpen_for: d.sharpen_for,
+            sharpen_amount: d.sharpen_amount,
+            open_as_smart_object: d.open_as_smart_object,
         }
     }
 }
@@ -1484,7 +1729,7 @@ impl Default for ToolbarCustomization {
 pub const DEFAULT_TOOLBAR: &[&[&str]] = &[
     &["Move", "Artboard"],
     &["RectMarquee", "EllipseMarquee", "SingleRowMarquee", "SingleColumnMarquee"],
-    &["Lasso", "PolygonLasso", "MagneticLasso"],
+    &["SelectionBrush", "Lasso", "PolygonLasso", "MagneticLasso"],
     &["ObjectSelection", "QuickSelection", "MagicWand"],
     &["Crop", "PerspectiveCrop", "Slice", "SliceSelect"],
     &["Frame"],
@@ -1588,9 +1833,29 @@ impl ToolbarCustomization {
     }
 }
 
+/// The Count tool's values for the next new count group (#11767): the colour, Marker Size and
+/// Label Size of the last group edit, kept across documents and restarts, as in Photoshop. Reset
+/// Tool and Reset All Tools leave them alone. Before any edit: #97FBFD, 2, 8.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CountGroupDefaults {
+    /// 8-bit RGB.
+    pub color: [u8; 3],
+    pub marker_size: u32,
+    pub label_size: u32,
+}
+
+impl Default for CountGroupDefaults {
+    fn default() -> Self {
+        Self { color: [0x97, 0xFB, 0xFD], marker_size: 2, label_size: 8 }
+    }
+}
+
 /// Layer Mask Display Options (double-click the layer mask's row in the Channels panel, or Mask
 /// Options… on its Layers thumbnail): the colour and opacity of the layer mask rubylith (`\`,
-/// ⇧⌥-click the thumbnail). As in Photoshop, one setting for every mask, kept across restarts.
+/// ⇧⌥-click the thumbnail), as last confirmed in any document. Each document keeps its own
+/// (`DocState::mask_overlay`); a new document, or a file without them, starts with these. Kept
+/// across restarts.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LayerMaskOverlay {
@@ -1616,6 +1881,17 @@ impl LayerMaskOverlay {
     /// The opacity as a fraction (0..1); 50 % if the stored value isn't a number.
     pub fn alpha(&self) -> f32 {
         if self.opacity.is_finite() { self.opacity.clamp(0.0, 100.0) / 100.0 } else { 0.5 }
+    }
+
+    /// As a document's display options.
+    pub fn overlay(&self) -> photocraft_doc::MaskOverlay {
+        let [r, g, b] = self.rgb();
+        photocraft_doc::MaskOverlay { color: photocraft_doc::Color::rgb(r, g, b), opacity: self.alpha() }
+    }
+
+    /// The preference holding a document's display options (whole percent, as the dialog shows them).
+    pub fn of(o: photocraft_doc::MaskOverlay) -> Self {
+        Self { color: crate::adjust_params::hex(o.color.to_rgb()), opacity: (o.opacity.clamp(0.0, 1.0) * 100.0).round() }
     }
 }
 
@@ -1700,8 +1976,24 @@ pub struct Preferences {
     pub shortcut_sets: BTreeMap<String, ShortcutSet>,
     /// The saved set in use ("" for the defaults).
     pub shortcut_set: String,
+    /// Edit › Keyboard Shortcuts › Use Legacy Undo Shortcuts (#14319). Read when the
+    /// preferences load at launch, where it picks the undo keys of the run
+    /// ([`Preferences::legacy_undo_keys`]); a change takes effect at the next start.
+    pub use_legacy_undo_shortcuts: bool,
+    /// The undo keys this run uses: [`Preferences::use_legacy_undo_shortcuts`] as it was at
+    /// launch ([`PrefsStore::launch`]). Not saved, and no later edit changes it.
+    #[serde(skip)]
+    pub legacy_undo_keys: bool,
+    /// Edit › Keyboard Shortcuts › Use Legacy Channel Shortcuts (#14325, #18436): in RGB, CMYK, Lab and Grayscale
+    /// documents ⌘` and ⌘1…⌘9 target the channels, ⌥ with them loads them ([`legacy_channel_shortcuts`]). Takes
+    /// effect at once.
+    pub use_legacy_channel_shortcuts: bool,
     pub menus: MenuCustomization,
     pub toolbar: ToolbarCustomization,
+    /// Edit > Customize Save Dialog File Formats, in the user's order in each list.
+    pub save_formats: save_formats::SaveFormats,
+    /// The Count tool's next new group (#11767).
+    pub count_group: CountGroupDefaults,
     /// Edit › Check Spelling: words added to the dictionary ("Add").
     pub user_dictionary: Vec<String>,
     /// Saved layouts by name from before the framework's workspace set: read once, when the
@@ -1725,6 +2017,9 @@ pub struct Preferences {
     /// The Color panel's options (what it shows, its ramp, Web colors, which chip it edits),
     /// kept across restarts as Photoshop keeps them. JSON owned by the shell.
     pub color_panel: Value,
+    /// The Actions panel's set folders by name: `true` collapsed, `false` opened. Kept across restarts,
+    /// one key per set so saves of two running instances merge set by set.
+    pub collapsed_action_sets: BTreeMap<String, bool>,
     /// The last choices of dialogs that remember them across restarts, by command id (Edit ›
     /// Fill…: `"edit.fill"` → its params). JSON owned by the shell.
     pub dialogs: BTreeMap<String, Value>,
@@ -1772,6 +2067,17 @@ pub struct Preferences {
     pub script_events: ScriptEvents,
     /// Layer Mask Display Options: the layer mask rubylith's colour and opacity.
     pub layer_mask_overlay: LayerMaskOverlay,
+    /// Layer › Layer Style › Global Light… default for new documents.
+    #[serde(default, deserialize_with = "global_light")]
+    pub global_light: photocraft_doc::GlobalLight,
+}
+
+fn global_light<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<photocraft_doc::GlobalLight, D::Error> {
+    let saved = photocraft_doc::GlobalLight::deserialize(d)?;
+    if !saved.angle.is_finite() || !saved.altitude.is_finite() {
+        return Err(serde::de::Error::custom("global light must be finite numbers"));
+    }
+    Ok(normalize_global_light(saved))
 }
 
 impl Preferences {
@@ -1793,8 +2099,13 @@ impl Preferences {
     /// The preferences command validates grid spacing after applying the whole batch.
     fn set_inner(&mut self, path: &str, value: Value, defer_gridline_range: bool) -> std::result::Result<(), String> {
         // `set_path` skips empty segments, so `.alternateShortcuts.x` would reach the typed state
-        // below the per-path validators above; refuse such paths instead.
-        if path.split('.').any(str::is_empty) {
+        // below the per-path validators above; refuse such paths instead. A folder suffix is one
+        // literal map key, including its dots, but must not be empty.
+        let invalid_path = match path.strip_prefix("collapsedActionSets.") {
+            Some(name) => name.is_empty(),
+            None => path.split('.').any(str::is_empty),
+        };
+        if invalid_path {
             return Err(format!("invalid preference path `{path}`"));
         }
         if path == "alternateShortcuts" {
@@ -1850,6 +2161,10 @@ impl Preferences {
         {
             validate::check_gridline_range(&next.guides_grid_and_slices)?;
         }
+        // Checked on the decoded result, so setting the list, `rawDefaults` or the whole store is covered alike.
+        if next.raw_defaults.workflow_presets != self.raw_defaults.workflow_presets {
+            validate::check_workflow_presets(&next.raw_defaults.workflow_presets)?;
+        }
         *self = next;
         Ok(())
     }
@@ -1877,6 +2192,10 @@ impl Preferences {
             }
             Some(("menus.colors", id)) => {
                 self.menus.colors.remove(id);
+                return Ok(());
+            }
+            Some(("collapsedActionSets", id)) => {
+                self.collapsed_action_sets.remove(id);
                 return Ok(());
             }
             _ => {}
@@ -1909,7 +2228,7 @@ impl Preferences {
         match self.shortcuts.get(id) {
             Some(s) if s.is_empty() => None,
             Some(s) => Some(s.as_str()),
-            None => default,
+            None => shortcuts::undo_key(id, default, self.legacy_undo_keys),
         }
     }
 
@@ -1995,10 +2314,7 @@ impl Session {
     pub fn apply_prefs(&mut self) {
         self.scratch_runtime.get_or_insert_with(crate::scratch::Runtime::default);
         let scratch = crate::scratch::Settings::of(self.prefs());
-        if self.scratch_applied.as_ref() != Some(&scratch) {
-            crate::scratch::configure(&scratch);
-            self.scratch_applied = Some(scratch);
-        }
+        crate::scratch::configure(&scratch);
         self.scratch_epoch = photocraft_raster::spill::epoch();
         let n = self.prefs().performance.history_states.max(1) as usize;
         let bytes = self.prefs().performance.history_cap_bytes();

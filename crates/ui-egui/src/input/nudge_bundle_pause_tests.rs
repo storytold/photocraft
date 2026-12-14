@@ -3,26 +3,9 @@
 
 use egui_kittest::Harness;
 use photocraft_geom::Rect;
-use serde_json::json;
 
 use crate::PhotocraftApp;
-use crate::state::Tool;
-
-fn harness() -> Harness<'static, Box<PhotocraftApp>> {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_max_steps(64).build_eframe(|cc| {
-        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
-        app.run("file.new", json!({"width": 200, "height": 200})).unwrap();
-        app.run("layer.new.layer", json!({})).unwrap();
-        app.run("select.rect", json!({"x": 40, "y": 40, "width": 20, "height": 20})).unwrap();
-        app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
-        app.run("select.deselect", json!({})).unwrap();
-        app.ui.tool = Tool::Move;
-        app
-    });
-    h.run_steps(6);
-    h
-}
+use crate::nudge_bundle_tests::harness;
 
 fn bounds(h: &Harness<'_, Box<PhotocraftApp>>) -> Rect {
     let st = h.state().session.active().unwrap();
