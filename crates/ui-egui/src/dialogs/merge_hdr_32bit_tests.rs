@@ -502,27 +502,18 @@ fn rapid_mode_switches_discard_canceled_work_and_clear_readiness_for_a_new_gener
     use egui::accesskit::Role;
     use std::sync::mpsc::{Receiver, TryRecvError};
 
-    fn pointer_click(h: &mut Harness<'static, Box<PhotocraftApp>>, pos: egui::Pos2) {
-        // As in the existing greyed-mode picker trials: render the press and release separately.
-        h.event(egui::Event::PointerMoved(pos));
-        for pressed in [true, false] {
-            h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
-            h.run_steps(3);
-        }
-    }
-    fn pick(h: &mut Harness<'static, Box<PhotocraftApp>>, option: &str) {
-        let pos = h.get_by_role_and_label(Role::ComboBox, "Mode").rect().center();
-        pointer_click(h, pos);
-        // Assert the actual Mode popup exists, then choose only from its own options.
-        let popup = h.get_by_role_and_label(Role::ListBox, "Mode");
-        let pos = popup
-            .children_recursive()
-            .find(|node| node.accesskit_node().role() == Role::ListBoxOption && node.accesskit_node().label().as_deref() == Some(option))
-            .expect("the Mode popup contains the requested depth")
-            .rect()
-            .center();
-        pointer_click(h, pos);
+    fn pick(h: &mut Harness<'static, Box<PhotocraftApp>>, id: craft::ui::dialog::DialogId, key: egui::Key, option: &str, depth: &str) {
+        // The closed Select commits an arrow-key pick; no popup or programmatic field update is involved.
+        assert!(h.query_by_role_and_label(Role::ListBox, "Mode").is_none());
+        h.get_by_role_and_label(Role::ComboBox, "Mode").focus();
+        h.run_steps(3);
+        assert!(h.get_by_role_and_label(Role::ComboBox, "Mode").is_focused());
+        h.key_press(key);
+        h.run_steps(3);
+        assert!(h.get_by_role_and_label(Role::ComboBox, "Mode").is_focused());
         assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Mode").accesskit_node().value().as_deref(), Some(option));
+        assert_eq!(values(h.state(), id).text("mode"), Some(depth));
+        assert!(h.query_by_role_and_label(Role::ListBox, "Mode").is_none());
     }
     fn started(h: &mut Harness<'static, Box<PhotocraftApp>>, receiver: &Receiver<photocraft_engine::jobs::JobCtx>) -> photocraft_engine::jobs::JobCtx {
         let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -544,9 +535,9 @@ fn rapid_mode_switches_discard_canceled_work_and_clear_readiness_for_a_new_gener
     let first_job = started(&mut h, &first);
     assert_eq!(values(h.state(), id).bool("__previewReady"), Some(false));
     assert_eq!(values(h.state(), id).int("__previewAttempts"), Some(1));
-    pick(&mut h, "16 Bit");
+    pick(&mut h, id, egui::Key::ArrowDown, "16 Bit", "16");
     assert!(first_job.cancelled(), "leaving32-bit cancels its owned preparation");
-    pick(&mut h, "32 Bit");
+    pick(&mut h, id, egui::Key::ArrowUp, "32 Bit", "32");
     assert_eq!(values(h.state(), id).bool("__previewReady"), Some(false));
     assert_eq!(values(h.state(), id).int("__previewAttempts"), Some(1), "the canceled computation still occupies the slot");
     let (release_second, second) = hdr::hold_next_preview(&h.ctx);
@@ -560,12 +551,16 @@ fn rapid_mode_switches_discard_canceled_work_and_clear_readiness_for_a_new_gener
     assert_eq!(values(h.state(), id).bool("__previewReady"), Some(true));
 
     // A previously ready cache must also clear while changed source settings prepare their next generation.
-    pick(&mut h, "16 Bit");
-    let pos = h.get_by_role_and_label(Role::CheckBox, "Remove Ghosts").rect().center();
-    pointer_click(&mut h, pos);
+    pick(&mut h, id, egui::Key::ArrowDown, "16 Bit", "16");
+    h.get_by_role_and_label(Role::CheckBox, "Remove Ghosts").focus();
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(Role::CheckBox, "Remove Ghosts").is_focused());
+    h.key_press(egui::Key::Space);
+    h.run_steps(3);
+    assert_eq!(h.get_by_role_and_label(Role::CheckBox, "Remove Ghosts").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
     assert_eq!(values(h.state(), id).bool("removeGhosts"), Some(true));
     let (release_third, third) = hdr::hold_next_preview(&h.ctx);
-    pick(&mut h, "32 Bit");
+    pick(&mut h, id, egui::Key::ArrowUp, "32 Bit", "32");
     let third_job = started(&mut h, &third);
     assert!(!third_job.cancelled());
     assert_eq!(values(h.state(), id).bool("__previewReady"), Some(false));
