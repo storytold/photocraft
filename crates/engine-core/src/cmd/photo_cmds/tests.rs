@@ -129,7 +129,7 @@ fn photomerge_cylindrical_with_fill() {
     assert_eq!(r["placed"].as_array().unwrap().len(), 3, "{r}");
     let d = &s.active().unwrap().doc;
     let top = d.layers.last().unwrap();
-    assert_eq!(top.name, "Content-Aware Fill");
+    assert_eq!(top.name, "c0 (merged)");
     // The fill layer is opaque everywhere (the bow-tie corners are filled).
     let b = d.bounds();
     assert!(top.surface().unwrap().rgba(1, 1)[3] > 0.99 && top.surface().unwrap().rgba(b.x1 - 2, b.y1 - 2)[3] > 0.99);
@@ -450,20 +450,29 @@ fn photomerge_succeeds_with_a_large_enough_memory_budget() {
 #[test]
 fn photomerge_memory_budget_precedence_and_defaults() {
     // The param wins over the environment and the machine.
-    assert_eq!(budget_from(Some(123), Some("64"), Some(64 << 30)), 123);
+    assert_eq!(budget_from(Some(123), Some("64"), Some(64 << 30), || Some(0)), 123);
     // Then the environment variable (MiB).
-    assert_eq!(budget_from(None, Some(" 64 "), Some(64 << 30)), 64 << 20);
+    assert_eq!(budget_from(None, Some(" 64 "), Some(64 << 30), || Some(0)), 64 << 20);
     // An unparsable variable falls through to the machine.
-    assert_eq!(budget_from(None, Some("lots"), Some(8 << 30)), 4 << 30);
+    assert_eq!(budget_from(None, Some("lots"), Some(8 << 30), || None), 4 << 30);
     // Half of RAM with no upper ceiling.
-    assert_eq!(budget_from(None, None, Some(64 << 30)), 32 << 30);
+    assert_eq!(budget_from(None, None, Some(64 << 30), || None), 32 << 30);
     // At least 1 GiB, and 4 GiB of RAM assumed when unknown.
-    assert_eq!(budget_from(None, None, Some(1 << 30)), 1 << 30);
-    assert_eq!(budget_from(None, None, None), 2 << 30);
+    assert_eq!(budget_from(None, None, Some(1 << 30), || None), 1 << 30);
+    assert_eq!(budget_from(None, None, None, || None), 2 << 30);
     // Huge values saturate instead of panicking or truncating.
-    assert_eq!(budget_from(Some(u64::MAX), None, None), usize::try_from(u64::MAX).unwrap_or(usize::MAX));
-    let _ = budget_from(None, Some("18446744073709551615"), None);
-    let _ = budget_from(None, None, Some(u64::MAX));
+    assert_eq!(budget_from(Some(u64::MAX), None, None, || None), usize::try_from(u64::MAX).unwrap_or(usize::MAX));
+    let _ = budget_from(None, Some("18446744073709551615"), None, || None);
+    let _ = budget_from(None, None, Some(u64::MAX), || None);
+}
+
+#[test]
+fn photomerge_default_budget_respects_available_container_memory() {
+    let host_ram = Some(125 << 30);
+    assert_eq!(budget_from(None, None, host_ram, || Some(6 << 30)), 5632 << 20);
+    assert_eq!(budget_from(None, Some("invalid"), host_ram, || Some(768 << 20)), 256 << 20);
+    assert_eq!(budget_from(None, None, host_ram, || Some(0)), 0);
+    assert_eq!(budget_from(None, None, Some(8 << 30), || Some(7 << 30)), 4 << 30);
 }
 
 #[test]

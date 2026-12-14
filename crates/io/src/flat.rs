@@ -61,6 +61,30 @@ fn decode_limits(opts: &crate::ImportOptions) -> codecs::Limits {
     limits
 }
 
+/// [`decode_limits`] for a TIFF page decoded whole (extra samples, Photoshop layers): the sides
+/// a banded TIFF opens (up to 300,000 px, past 2^30 pixels: large print files, #9336), still
+/// within the same byte budget.
+fn whole_tiff_limits(opts: &crate::ImportOptions) -> codecs::Limits {
+    codecs::Limits { max_alloc: decode_limits(opts).max_alloc, ..codecs::Limits::banded() }
+}
+
+/// Refuses, from its tags and before anything is decoded, a flat TIFF page with extra samples
+/// that past the default limits would not fit in `available` bytes (see
+/// [`crate::memory::available`]). [`whole_tiff_limits`] bound only each buffer of its whole-image
+/// decode, and Linux overcommits: a decode the machine can't hold is allocated, and writing it has
+/// the process killed. So the decoded image, its extra-sample planes and the document's tiles are
+/// checked first, as [`tiff_to_document`] checks a page it streams. Sizes the default limits
+/// admit open as they did (see [`needs_memory_check`]).
+fn check_whole_tiff_fits(bands: &codecs::TiffBands<'_>, available: Option<u64>) -> Result<(), IoError> {
+    let (w, h) = bands.dimensions();
+    let (layout, sample) = (bands.layout(), bands.sample_type());
+    if !needs_memory_check(w, h, layout, sample) {
+        return Ok(());
+    }
+    let needed = flattened_import_bytes(w, h, layout, sample, bands.extra_samples(), bands.decode_scratch_bytes());
+    crate::memory::check_fits(w, h, needed, available)
+}
+
 pub fn import_flat(name: &str, bytes: &[u8]) -> Result<ImportResult, IoError> {
     import_flat_with_options(name, bytes, &crate::ImportOptions::default(), &photocraft_raster::Interrupt::NONE)
 }
@@ -655,6 +679,7 @@ pub fn import_tiff_page_with_options(
     }
     // Extra samples (alpha and spot channels) are only available from a whole-image decode.
     if bands.extra_samples() > 0 {
+        check_whole_tiff_fits(&bands, crate::memory::available())?;
         drop(bands);
         return import_tiff_with_extras(name, bytes, page, opts, ctl);
     }
@@ -689,7 +714,7 @@ fn import_tiff_layered(
     before_composite_decode();
     // The orientation is applied after the layer check: rotating the composite but not the
     // layers would misalign them, so a layered TIFF keeps its stored orientation.
-    let keep = codecs::DecodeOptions { keep_orientation: true, limits: decode_limits(opts) };
+    let keep = codecs::DecodeOptions { keep_orientation: true, limits: whole_tiff_limits(opts) };
     let (mut img, orientation) = match page {
         None => (codecs::decode_with(bytes, &keep)?, codecs::tiff_orientation(bytes)),
         Some(p) => (codecs::decode_tiff_page(bytes, p, &keep)?, codecs::tiff_page_orientation(bytes, p)),
@@ -757,7 +782,7 @@ fn import_tiff_with_extras(
     ctl: &photocraft_raster::Interrupt,
 ) -> Result<ImportResult, IoError> {
     ctl.check().map_err(|_| IoError::Cancelled)?;
-    let keep = codecs::DecodeOptions { keep_orientation: true, limits: decode_limits(opts) };
+    let keep = codecs::DecodeOptions { keep_orientation: true, limits: whole_tiff_limits(opts) };
     let (img, orientation) = match page {
         None => (codecs::decode_with(bytes, &keep)?, codecs::tiff_orientation(bytes)),
         Some(p) => (codecs::decode_tiff_page(bytes, p, &keep)?, codecs::tiff_page_orientation(bytes, p)),
@@ -2026,9 +2051,92 @@ pub fn export_flat_with_renderer(
 /// one id per placed document (#647), and the free-form descriptions, which can hold the same
 /// sensitive text.
 fn strip_xmp(meta: &mut codecs::Metadata, opts: &ExportOptions) {
-    if opts.xmp == XmpEmbed::None {
-        meta.xmp = None;
-        meta.text.clear();
+    match opts.xmp {
+        XmpEmbed::All => {}
+        XmpEmbed::None => {
+            meta.xmp = None;
+            meta.text.clear();
+        }
+        XmpEmbed::Contact => {
+            meta.xmp = meta.xmp.as_deref().and_then(contact_xmp);
+            meta.text.clear();
+        }
+    }
+}
+
+const XMP_RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+const XMP_DC: &str = "http://purl.org/dc/elements/1.1/";
+const XMP_RIGHTS: &str = "http://ns.adobe.com/xap/1.0/rights/";
+const XMP_MM: &str = "http://ns.adobe.com/xap/1.0/mm/";
+
+/// What Copyright and Contact Info keeps of a packet, as measured in the reference application.
+const CONTACT_PROPS: [&str; 6] = ["dc:title", "dc:creator", "dc:rights", "xmpRights:WebStatement", "xmpMM:DocumentID", "xmpMM:InstanceID"];
+
+/// The packet [`XmpEmbed::Contact`] writes for the document's `xmp`: [`CONTACT_PROPS`], from
+/// elements or `rdf:Description` attributes, whatever prefixes the packet binds them to, plus an
+/// empty `xmpRights:UsageTerms`. `None` when the packet can't be read or holds none of them.
+fn contact_xmp(xmp: &str) -> Option<String> {
+    let canon = craft_xml::Canonical::new(&[("rdf", XMP_RDF), ("dc", XMP_DC), ("xmpRights", XMP_RIGHTS), ("xmpMM", XMP_MM)]);
+    let root = craft_xml::Options::canonical(&canon).parse(xmp.trim_start_matches('\u{feff}').as_bytes()).ok()?;
+    // The document's own descriptions: a standalone `rdf:Description`, or the ones directly under the
+    // packet's `rdf:RDF`. Never a description nested in another property (an ancestor's, say), whose
+    // title or id is not the document's.
+    let descriptions: Vec<&craft_xml::El> = if root.is("rdf:Description") {
+        vec![&root]
+    } else {
+        let rdf = if root.is("rdf:RDF") { Some(&root) } else { root.find("rdf:RDF") };
+        rdf.map(|r| r.children("rdf:Description").collect()).unwrap_or_default()
+    };
+    let mut body = String::new();
+    for prop in CONTACT_PROPS {
+        let el = descriptions
+            .iter()
+            .find_map(|d| d.child(prop).map(|e| contact_value(prop, e)).or_else(|| d.attr(prop).map(|v| craft_xml::El::new(prop).with_text(v))));
+        if let Some(el) = el {
+            body.push_str("   ");
+            el.write_xml(&mut body);
+            body.push('\n');
+        }
+    }
+    if body.is_empty() {
+        return None;
+    }
+    body.push_str("   <xmpRights:UsageTerms><rdf:Alt><rdf:li xml:lang=\"x-default\"/></rdf:Alt></xmpRights:UsageTerms>\n");
+    Some(format!(
+        "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n <rdf:RDF xmlns:rdf=\"{XMP_RDF}\">\n  <rdf:Description rdf:about=\"\" xmlns:dc=\"{XMP_DC}\" xmlns:xmpRights=\"{XMP_RIGHTS}\" xmlns:xmpMM=\"{XMP_MM}\">\n{body}  </rdf:Description>\n </rdf:RDF>\n</x:xmpmeta>\n<?xpacket end=\"w\"?>"
+    ))
+}
+
+/// The allowed property `prop` rebuilt from its value alone: its text, or its `rdf:Alt` / `rdf:Seq` /
+/// `rdf:Bag` of `rdf:li` texts with their `xml:lang`. A qualified value (`rdf:value` beside other
+/// elements) keeps only the value; qualifiers and any other attribute or child are left out.
+fn contact_value(prop: &str, el: &craft_xml::El) -> craft_xml::El {
+    use craft_xml::El;
+    // A qualified value is written either as `rdf:parseType="Resource"` or as a nested
+    // `rdf:Description` holding the `rdf:value` and its qualifiers; the value is read the same.
+    let inner = |e: &'_ El| -> El { e.child("rdf:Description").cloned().unwrap_or_else(|| e.clone()) };
+    let value_of = |e: &El| -> String {
+        let e = inner(e);
+        e.child("rdf:value").map_or_else(|| e.text().trim().to_string(), |v| v.text().trim().to_string())
+    };
+    let with_lang = |mut out: El, from: &El| {
+        if let Some(l) = from.attr("xml:lang") {
+            out.set_attr("xml:lang", l);
+        }
+        out
+    };
+    let el_inner = inner(el);
+    let holder = el_inner.child("rdf:value").cloned().unwrap_or_else(|| el_inner.clone());
+    let out = with_lang(El::new(prop), el);
+    match holder.elements().find(|c| c.is("rdf:Alt") || c.is("rdf:Seq") || c.is("rdf:Bag")) {
+        Some(array) => {
+            let mut a = El::new(array.name.clone());
+            for li in array.children("rdf:li") {
+                a.push(with_lang(El::new("rdf:li"), li).with_text(value_of(li)));
+            }
+            out.with_child(a)
+        }
+        None => out.with_text(value_of(el)),
     }
 }
 
@@ -2318,6 +2426,17 @@ fn tga_image(doc: &Document, img: Image, bits: Option<TgaBits>, preserve_alpha: 
             map_bands(&img, ChannelLayout::Rgba, img.sample_type(), |vals| vals.as_chunks::<3>().0.iter().flat_map(|&[r, g, b]| [r, g, b, 1.0]).collect())
         }
     }
+}
+
+/// The compressions DDS Options, `ddsCompression` and `--dds-compression` take: uncompressed and
+/// BC1 to BC3. The texture codec also writes BC4 and BC5, which saves don't offer.
+pub const DDS_COMPRESSIONS: [codecs::DdsCompression; 4] =
+    [codecs::DdsCompression::None, codecs::DdsCompression::Bc1, codecs::DdsCompression::Bc2, codecs::DdsCompression::Bc3];
+
+/// The compression `name` stands for (as [`codecs::DdsCompression::from_name`] reads it) when it
+/// is one of [`DDS_COMPRESSIONS`], else `None`.
+pub fn dds_compression(name: &str) -> Option<codecs::DdsCompression> {
+    codecs::DdsCompression::from_name(name).filter(|c| DDS_COMPRESSIONS.contains(c))
 }
 
 /// The image an RGB BMP of `bits` per pixel holds: 24 composites a transparent image over white,
@@ -2656,6 +2775,16 @@ fn export_mode_specific(doc: &Document, format: Format, opts: &ExportOptions, ct
             if opts.encode.embed_metadata && opts.xmp == XmpEmbed::All && !doc.metadata.text.is_empty() {
                 warnings.push("text metadata is not supported by the palette PNG exporter; it will be dropped".into());
             }
+            // The palette encoder writes no XMP packet: say so rather than drop the whole packet, or
+            // Copyright and Contact Info's part of it (#13729), without a word.
+            let xmp_kept = match opts.xmp {
+                XmpEmbed::None => false,
+                XmpEmbed::All => doc.metadata.xmp.is_some(),
+                XmpEmbed::Contact => doc.metadata.xmp.as_deref().and_then(contact_xmp).is_some(),
+            };
+            if opts.encode.embed_metadata && xmp_kept {
+                warnings.push("XMP metadata is not supported by the palette PNG exporter; it will be dropped".into());
+            }
             Ok(Some(ExportResult { bytes, warnings }))
         }
         ColorMode::Duotone => {
@@ -2814,6 +2943,47 @@ mod tiff_banded_tests {
             assert!(rounds.iter().all(|r| r.len() <= workers));
         }
         assert_eq!(conversion_rounds(5000, 3, 1 << 20).len(), 1, "a group under the budget is one round");
+    }
+
+    /// #9336: a TIFF decoded whole (extra samples, Photoshop layers) opens the sides a banded one
+    /// does, past 2^30 pixels, within the same byte budget; other formats keep the default cap.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn whole_tiff_decodes_take_gigapixel_prints() {
+        use photocraft_codecs::{ChannelLayout, SampleType};
+        let opts = crate::ImportOptions::default();
+        let whole = super::whole_tiff_limits(&opts);
+        assert!(whole.check(64_000, 41_244, ChannelLayout::Rgb, SampleType::U8).is_ok(), "2.64 GP RGB 8-bit, 7.9 GB");
+        assert!(whole.check(64_000, 41_244, ChannelLayout::Rgba, SampleType::U16).is_err(), "past the byte budget");
+        assert!(super::decode_limits(&opts).check(64_000, 41_244, ChannelLayout::Rgb, SampleType::U8).is_err(), "default cap");
+        let capped = crate::ImportOptions { flat_max_pixel_bytes: 1 << 20, ..Default::default() };
+        assert!(super::whole_tiff_limits(&capped).check(1024, 1025, ChannelLayout::Gray, SampleType::U8).is_err(), "the import's own cap");
+    }
+
+    /// An RGB8 TIFF of `w` × `h` with one unspecified extra sample: a page decoded whole.
+    fn extra_sample_tiff(w: u32, h: u32) -> Vec<u8> {
+        let n = w as usize * h as usize;
+        let mut img = Image::from_raw(w, h, ChannelLayout::Rgb, CSample::U8, vec![90; n * 3]).unwrap();
+        img.meta.extra_samples = vec![codecs::ExtraSample { kind: 0, data: vec![200; n] }];
+        codecs::encode(&img, Format::Tiff, &codecs::EncodeOptions::default()).unwrap()
+    }
+
+    /// #9336 review: a TIFF with extra samples that only the whole-TIFF limits open is checked
+    /// against free memory from its tags, before the decode; one the default limits open is not.
+    #[test]
+    fn a_whole_tiff_past_the_default_limits_is_checked_against_free_memory() {
+        // One pixel wider than the default limits' side (2^18), well inside the banded 300,000.
+        let wide = extra_sample_tiff((1 << 18) + 1, 1);
+        let bands = codecs::TiffBands::open(&wide, None, &codecs::Limits::banded()).unwrap();
+        assert_eq!(bands.extra_samples(), 1, "the page is decoded whole");
+        let e = check_whole_tiff_fits(&bands, Some(0)).unwrap_err().to_string();
+        assert!(e.contains("not enough memory to open this 262145 × 1 px image"), "{e}");
+        assert!(check_whole_tiff_fits(&bands, Some(u64::MAX)).is_ok());
+        assert!(check_whole_tiff_fits(&bands, None).is_ok(), "unknown free memory is not a refusal");
+
+        let small = extra_sample_tiff(64, 64);
+        let bands = codecs::TiffBands::open(&small, None, &codecs::Limits::banded()).unwrap();
+        assert!(check_whole_tiff_fits(&bands, Some(0)).is_ok(), "a size the default limits open opens as before");
     }
 }
 

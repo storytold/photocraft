@@ -39,6 +39,9 @@ fn toolbar_swatches_show_gray_on_a_mask_or_alpha_without_changing_swatch_colors(
     app.run("layer.new.layer", json!({"name": "Top"}))?;
     app.run("layer.layerMask.revealAll", json!({}))?;
     app.run("channel.new", json!({"name": "Alpha 1"}))?;
+    app.run("channel.target", json!({"channel": "composite"}))?;
+    app.run("tools.setColors", json!({"foreground": "#0000ff", "background": "#ffff00"}))?;
+    let pixels = [Color32::from_rgb(0, 0, 255), Color32::from_rgb(255, 255, 0)];
     let rgb = [Color32::from_rgb(220, 30, 30), Color32::from_rgb(0, 200, 0)];
     let gray = [Color32::from_gray(87), Color32::from_gray(117)];
     for target in [json!("mask"), json!({"alpha": 0})] {
@@ -49,6 +52,6 @@ fn toolbar_swatches_show_gray_on_a_mask_or_alpha_without_changing_swatch_colors(
         assert_eq!([app.session.tools.foreground, app.session.tools.background], stored);
     }
     app.run("channel.target", json!({"channel": "composite"}))?;
-    check_swatches(&app, rgb, gray);
+    check_swatches(&app, pixels, gray);
     Ok(())
 }

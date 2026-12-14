@@ -222,16 +222,16 @@ fn frame_commands_reject_invalid_geometry_and_locks_without_history_changes() {
     let id = s.execute("layer.new.frame", json!({"x":10,"y":10,"width":20,"height":20})).unwrap()["layer"].as_u64().unwrap();
     let before = s.active().unwrap().doc.clone();
     let history = s.active().unwrap().history.entries();
-    for p in [
-        json!({"layer":id,"transform":[0,0,0,0,1,1]}),
-        json!({"layer":id,"transform":[1e200,0,0,1,0,0]}),
-        json!({"layer":id,"stroke":{"width":1e8}}),
-        json!({"layer":id,"transform":"bad"}),
-    ] {
+    for p in [json!({"layer":id,"transform":[0,0,0,0,1,1]}), json!({"layer":id,"transform":[1e200,0,0,1,0,0]}), json!({"layer":id,"transform":"bad"})] {
         assert!(s.execute("layer.frame.set", p).is_err());
         assert_eq!(s.active().unwrap().doc.layer(LayerId(id)).unwrap(), before.layer(LayerId(id)).unwrap());
         assert_eq!(s.active().unwrap().history.entries(), history);
     }
+    // A stroke width past the range is no longer refused: it clamps to the top end with a warning (#19676).
+    let wide = s.execute("layer.frame.set", json!({"layer":id,"stroke":{"width":1e8}})).unwrap();
+    let width = s.active().unwrap().doc.layer(LayerId(id)).unwrap().frame.as_ref().unwrap().stroke.as_ref().map(|st| f64::from(st.width));
+    assert_eq!(width, Some(*super::FRAME_STROKE_WIDTH.end()));
+    assert!(wide["warning"].is_string(), "{wide}");
     s.execute("layer.setProps", json!({"layer":id,"locks":{"position":true}})).unwrap();
     assert!(s.execute("layer.frame.set", json!({"layer":id,"transform":[30,0,0,30,10,10]})).is_err());
     assert!(s.execute("layer.frame.fit", json!({"layer":id})).is_err());
@@ -556,6 +556,38 @@ fn fitting_content_moves_a_linked_vector_mask_with_the_image() {
     assert!(s.undo());
     let vm = s.active().unwrap().doc.layer(child).unwrap().vector_mask.clone().unwrap();
     assert_eq!(vm.path, outline);
+}
+
+#[test]
+fn fitting_content_uses_the_stored_sampler_when_a_smart_filter_cannot_render() {
+    let red = [1., 0., 0., 1.];
+    let blue = [0., 0., 1., 1.];
+    let (s, _, child) = fitted(|l| {
+        let LayerContent::Smart(sm) = &mut l.content else { panic!("smart") };
+        sm.interpolation = Some(photocraft_geom::Interpolation::Nearest);
+        sm.smart_filters.push(photocraft_doc::SmartFilter {
+            command: photocraft_io::smart_map::UNSUPPORTED_FILTER.into(),
+            params: json!({"name": "Unsupported test filter"}),
+            blend: photocraft_color::BlendMode::Normal,
+            opacity: 1.0,
+            visible: true,
+        });
+        let cache = sm.cache.as_mut().unwrap();
+        let b = cache.content_bounds();
+        let right_half = Rect::new((b.x0 + b.x1) / 2, b.y0, b.x1, b.y1);
+        cache.fill_rect(right_half, &photocraft_raster::from_rgba(&cache.format(), blue));
+    });
+
+    let st = s.active().unwrap();
+    let LayerContent::Smart(sm) = &st.doc.layer(child).unwrap().content else { panic!("smart") };
+    assert_eq!(sm.interpolation, Some(photocraft_geom::Interpolation::Nearest));
+    assert!(crate::smart_cmds::source_box(&st.doc, sm).is_some(), "the source is still available");
+    let cache = sm.cache.as_ref().unwrap();
+    let b = cache.content_bounds();
+    let center_y = (b.y0 + b.y1) / 2;
+    let row: Vec<_> = (b.x0 + 2..b.x1 - 2).map(|x| cache.rgba(x, center_y)).collect();
+    assert!(row.contains(&red) && row.contains(&blue), "both halves of the cached image survive");
+    assert!(row.iter().all(|px| *px == red || *px == blue), "the cached edge stays sharp: {row:?}");
 }
 
 #[test]

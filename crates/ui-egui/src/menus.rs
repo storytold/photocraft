@@ -5,7 +5,7 @@ use std::sync::Arc;
 use craft::keymap::CommandRef;
 use craft::menu::{Gate, ModalRules, PendingRule};
 use craft::ui::contract::MemoProps;
-use craft::ui::runtime::commands::CommandGate;
+use craft::ui::runtime::commands::{CommandGate, CommandSet as _, EditCommands};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -15,7 +15,7 @@ pub mod enable_rules;
 pub(crate) mod facts;
 #[cfg(test)]
 mod fade_label_tests;
-mod invoke;
+pub(crate) mod invoke;
 mod items;
 pub mod native_menu;
 pub mod parity;
@@ -27,14 +27,15 @@ pub mod workspace_ui;
 pub(crate) use bar::help_entries;
 pub use bar::menu_bar;
 pub use invoke::invoke;
-pub(crate) use invoke::{invoke_unguarded, panel_alias};
+pub(crate) use invoke::{invoke_typed, invoke_unguarded, panel_alias};
+pub(crate) use items::holdings;
 pub use items::{MenuModel, base_rows, is_live, menu_rows, model, row};
 #[cfg(test)]
 pub(crate) use items::{fresh_bar, model_id};
 #[cfg(test)]
 use state::translated_menu_label;
 pub use state::{fade_label, is_enabled};
-pub(crate) use state::{retain_transform_modes, reveal_label};
+pub(crate) use state::{retain_transform_modes, reveal_label, targeted_custom_shape_path};
 
 /// What may run from the menus now: the gate (a dialog, the shortcut recorder) and the per-command
 /// rules (a full-window workspace, a pending crop). Both bars, the runtime's command gate and
@@ -59,16 +60,20 @@ pub(crate) fn menu_gate(app: &PhotocraftApp) -> (Gate, ModalRules) {
 /// The runtime's gate over commands. Only PhotoCraft's catalogue commands are gated here: framework
 /// command sets and dialog-scoped commands pass, and the runtime's own modal rule decides them. The shell's
 /// screen-mode commands are judged as their View › Screen Mode rows, and the rows' own rules
-/// ([`refused`]) apply to them: their keys and menu items are one command.
+/// ([`refused`]) apply to them: their keys and menu items are one command. The framework's edit commands
+/// carry PhotoCraft's ids (`edit.cut`), so while a dialog is open they pass too: the runtime gives them to the
+/// focused text field, whose own selection and clipboard enable them, or refuses them (#18268).
 pub(crate) fn command_gate(app: &PhotocraftApp) -> CommandGate {
     let (gate, rules) = menu_gate(app);
     // The refusals follow the rows' rules, so they are derived from the facts the menu model is built from.
     let refused = craft::ui::runtime::derived::derived(app.ctx(), egui::Id::unique("photocraft-refused-commands"), &facts::MenuFacts::of(app), || refused(app));
     let fill_history = crate::caf_ui::owns_history_shortcuts(app) && !crate::prefs_ui::recording(app);
     let perspective = crate::perspective_crop_ui::menu_document(app).is_some();
-    CommandGate::new(GateProps { gate, rules, refused, fill_history, perspective }, |props, command| {
+    let dialog = app.dialog_open();
+    CommandGate::new(GateProps { gate, rules, refused, fill_history, perspective, dialog }, |props, command| {
         // The workspace declares these same IDs. Let the runtime route them to its history while the app menu stays blocked.
         (props.fill_history && matches!(command.id.as_str(), "edit.undo" | "edit.redo"))
+            || (props.dialog && EditCommands::ALL.iter().any(|edit| edit.id() == command.id.as_str()))
             || gated(&props.gate, &props.rules, &props.refused, props.perspective, command)
     })
 }
@@ -81,6 +86,8 @@ struct GateProps {
     refused: Arc<Vec<CommandRef>>,
     fill_history: bool,
     perspective: bool,
+    /// A dialog is open: the framework's edit commands are the focused text field's or refused by the runtime.
+    dialog: bool,
 }
 
 /// [`command_gate`]'s test for one command, for callers that hold no gate.
@@ -140,6 +147,12 @@ mod appearance_menu_trials;
 mod open_recent_position_tests;
 
 #[cfg(test)]
+mod layer_style_check_marks_tests;
+
+#[cfg(test)]
+mod quick_mask_check_tests;
+
+#[cfg(test)]
 mod export_submenu_separator_tests;
 
 #[cfg(test)]
@@ -149,6 +162,13 @@ mod arrange_menu_order_tests;
 mod view_show_guides_master_tests;
 
 #[cfg(test)]
+#[cfg(test)]
+mod view_show_mesh_edit_pins_tests;
+
+#[cfg(test)]
+mod type_point_overflow_prompt_tests;
+
+#[cfg(test)]
 mod arrange_menu_icons_tests;
 
 #[cfg(test)]
@@ -156,6 +176,9 @@ mod bar_cursor_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod zoom_out_at_minimum_tests;
+
+#[cfg(test)]
+mod wia_no_device_tests;
 
 #[cfg(test)]
 mod open_recent_tests {
@@ -257,6 +280,21 @@ mod quick_export_label_tests {
             let layer = row(&rows, "layer.quickExportAsPng").unwrap();
             assert_eq!(layer.label, "Quick Export as PNG", "layer export always creates PNG");
         }
+    }
+
+    /// CodeRabbit on #15076: the web's Quick Export never writes a palette PNG (it exports through the Export
+    /// As path with PNG settings), so its label stays PNG with Smaller File on; desktop names the format.
+    /// (The browser flag is passed in, as this is not a wasm build.)
+    #[test]
+    fn the_web_label_stays_png_and_desktop_names_the_format() {
+        use photocraft_engine::prefs::QuickExportFormat as F;
+        let name = items::quick_export_format_name;
+        for (format, smaller) in [(F::Png, true), (F::Png, false), (F::Jpg, true), (F::Jpg, false)] {
+            assert_eq!(name(true, format, smaller), "PNG", "{format:?} {smaller}");
+        }
+        assert_eq!(name(false, F::Png, true), "PNG-8");
+        assert_eq!(name(false, F::Jpg, true), "JPG", "Smaller File is a PNG option");
+        assert_eq!([name(false, F::Gif, false), name(false, F::Webp, false), name(false, F::Exr, false)], ["GIF", "WebP", "EXR"]);
     }
 }
 
@@ -360,3 +398,6 @@ mod window_document_numbers_tests;
 
 #[cfg(test)]
 mod perspective_crop_menu_states_tests;
+
+#[cfg(test)]
+mod view_snap_per_document_tests;

@@ -129,14 +129,7 @@ fn batch_folder_inputs(p: &Value, cmd: &str, output: &str, include_non_images: b
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn list_files_tree(dir: &str, skip: &str, cmd: &str, include_non_images: bool) -> Result<Vec<BatchInput>> {
     let skip = (!skip.is_empty()).then(|| Path::new(skip));
-    // Other tree consumers retain their existing text-path behavior.
-    Ok(list_file_paths_tree(Path::new(dir), skip, cmd, include_non_images)?
-        .into_iter()
-        .map(|(path, rel)| BatchInput {
-            path: path.to_string_lossy().into_owned(),
-            rel_dir: rel.iter().map(|part| part.to_string_lossy()).collect::<Vec<_>>().join("/"),
-        })
-        .collect())
+    list_file_paths_tree(Path::new(dir), skip, cmd, include_non_images)?.into_iter().map(|(path, rel)| batch_path(path, rel, cmd)).collect()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -217,7 +210,20 @@ pub(crate) fn list_files_tree(dir: &str, _skip: &str, _cmd: &str, _include_non_i
     Err(EngineError::Other(format!("cannot list {dir}: no file system on the web")))
 }
 
-/// Image-only tree traversal shared by callers that handle errors per input.
+/// Image-only tree traversal for callers that report a bad file per image (Contact Sheet, Droplet):
+/// a name that is not valid UTF-8 becomes a lossy path that fails on its own, not the whole listing.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn list_images_tree(dir: &str, skip: &str, cmd: &str) -> Result<Vec<BatchInput>> {
+    let skip = (!skip.is_empty()).then(|| Path::new(skip));
+    Ok(list_file_paths_tree(Path::new(dir), skip, cmd, false)?
+        .into_iter()
+        .map(|(path, rel)| BatchInput {
+            path: path.to_string_lossy().into_owned(),
+            rel_dir: rel.iter().map(|part| part.to_string_lossy()).collect::<Vec<_>>().join("/"),
+        })
+        .collect())
+}
+#[cfg(target_arch = "wasm32")]
 pub fn list_images_tree(dir: &str, skip: &str, cmd: &str) -> Result<Vec<BatchInput>> {
     list_files_tree(dir, skip, cmd, false)
 }
@@ -276,8 +282,9 @@ pub(super) fn process_tree(
 /// PhotoCraft opens but can't write, camera raws above all (#5799: a folder of ARWs failed on
 /// every file), GIMP files (`gz` is the last extension of `.xcf.gz`), Photoshop templates and the
 /// codec formats without a writer in this build. Those are saved as PSD, the format Photoshop's
-/// Save As offers for a raw. An input whose file name has no extension (a dot in a folder name
-/// doesn't count) is saved as PNG.
+/// Save As offers for a raw. Formats the codecs read that are missing from `photocraft_formats`,
+/// the registry export looks writers up in (JPEG 2000), are saved as PSD too.
+/// An input whose file name has no extension (a dot in a folder name doesn't count) is saved as PNG.
 /// The format Batch's "Save in the same format" writes for `path`: its own, or PSD for a file
 /// PhotoCraft only opens.
 pub fn same_format(path: &str) -> String {
@@ -286,7 +293,10 @@ pub fn same_format(path: &str) -> String {
         "tx",
     ];
     let ext = extension(path).unwrap_or_else(|| "png".into());
-    let no_writer = photocraft_formats::from_extension(&ext).is_some_and(|f| f.capabilities().write != photocraft_formats::Availability::Available);
+    let no_writer = match photocraft_formats::from_extension(&ext) {
+        Some(f) => f.capabilities().write != photocraft_formats::Availability::Available,
+        None => photocraft_codecs::from_extension(&ext).is_some_and(|f| f.caps().read),
+    };
     if photocraft_io::raw::EXTENSIONS.contains(&ext.as_str()) || IMPORT_ONLY.contains(&ext.as_str()) || no_writer { "psd".into() } else { ext }
 }
 
@@ -308,6 +318,17 @@ fn same_format_takes_the_file_names_extension() {
     }) {
         for ext in f.extensions() {
             assert_eq!(same_format(&format!("/in/a.{ext}")), "psd", "{f:?} .{ext}");
+        }
+    }
+    // A folder batch opens every format the codecs read; those export has no registry entry for,
+    // such as JPEG 2000, are saved as PSD. JPEG-LS has a registry entry that writes.
+    assert_eq!(same_format("/in/scan.jls"), "jls");
+    assert_eq!(same_format("/in/scan.jp2"), "psd");
+    for f in photocraft_codecs::Format::ALL.into_iter().filter(|f| f.caps().read) {
+        for ext in f.extensions() {
+            if photocraft_formats::from_extension(ext).is_none() {
+                assert_eq!(same_format(&format!("/in/a.{ext}")), "psd", "{f:?} .{ext}");
+            }
         }
     }
     assert_eq!(same_format("/in/a.pam"), "pam");
@@ -492,6 +513,10 @@ fn process_one(
                 return Err(EngineError::Cancelled.into());
             }
         }
+        // The file keeps the Layer Mask Display Options the document shows, also inherited ones.
+        if let Some(index) = scratch.active_index() {
+            scratch.own_mask_overlay(index);
+        }
         let d = scratch.active().ok_or(EngineError::NoDocument)?;
         if options.unique {
             let (bytes, warnings) = encode(&d.doc, out, save)?;
@@ -596,12 +621,24 @@ impl BatchPolicy {
 
 /// Photoshop-compatible Batch log encoding, shared by the desktop command and CLI.
 pub fn encode_batch_error_log<'a>(errors: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<u8> {
-    let mut body = String::from("Start Batch\r\n\r\n");
+    encode_error_log("Batch", errors)
+}
+
+/// The same encoding with `Droplet` frame lines, for a droplet that logs errors (#13713): only the
+/// two frame lines differ, the entry layout stays the one #13665 measured for Batch.
+pub fn encode_droplet_error_log<'a>(errors: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<u8> {
+    encode_error_log("Droplet", errors)
+}
+
+/// One error log: `frame` names the run on the first and last line, and each entry is a `File:` and
+/// an `Error:` line. UTF-16 big-endian with BOM `FE FF` and CRLF (#13665).
+fn encode_error_log<'a>(frame: &str, errors: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<u8> {
+    let mut body = format!("Start {frame}\r\n\r\n");
     for (input, reason) in errors {
         let input = native_separators(input);
         body.push_str(&format!("File: \"{input}\"\r\nError: {reason}\r\n\r\n"));
     }
-    body.push_str("End Batch\r\n");
+    body.push_str(&format!("End {frame}\r\n"));
     let mut bytes = vec![0xfe, 0xff];
     for word in body.encode_utf16() {
         bytes.extend_from_slice(&word.to_be_bytes());
@@ -614,10 +651,20 @@ fn native_separators(path: &str) -> String {
     if cfg!(windows) { path.replace('/', "\\") } else { path.to_string() }
 }
 
+/// The `(file, error)` pairs of a run's `errors` values, as an error log writes them.
+pub fn error_log_entries(errors: &[Value]) -> Vec<(String, String)> {
+    errors
+        .iter()
+        .map(|error| {
+            let file = error.get("file").or_else(|| error.get("document")).and_then(Value::as_str).unwrap_or("?");
+            let reason = error.get("error").and_then(Value::as_str).unwrap_or("?");
+            (file.to_string(), reason.to_string())
+        })
+        .collect()
+}
+
 fn write_error_log(path: &str, errors: &[Value]) -> Result<()> {
-    let bytes = encode_batch_error_log(errors.iter().map(|error| {
-        (error.get("file").or_else(|| error.get("document")).and_then(Value::as_str).unwrap_or("?"), error.get("error").and_then(Value::as_str).unwrap_or("?"))
-    }));
+    let bytes = encode_batch_error_log(error_log_entries(errors).iter().map(|(file, error)| (file.as_str(), error.as_str())));
     super::paths::write_file(path, &bytes).map_err(|error| EngineError::Other(format!("error log: {error}")))
 }
 
@@ -637,14 +684,20 @@ fn batch_outcome(files: Vec<String>, errors: Vec<Value>, stopped: Option<(String
     result
 }
 
+/// How Batch refuses an error log that would replace a file the run reads or writes (#13665). A
+droplet writes its own log, so it names the same rule there (#13713).
+pub(crate) const ERROR_LOG_CONFLICT: &str = "\"errorLog\" must not replace an input or batch output";
+
 fn validate_error_log(
     policy: &BatchPolicy,
     inputs: impl IntoIterator<Item = impl AsRef<Path>>,
     outputs: impl IntoIterator<Item = impl AsRef<Path>>,
 ) -> Result<()> {
     let Some(log) = &policy.error_log else { return Ok(()) };
-    if inputs.into_iter().any(|path| super::paths::same_destination(log, path)) || outputs.into_iter().any(|path| super::paths::same_destination(log, path)) {
-        return Err(EngineError::BadParams { cmd: "file.automate.batch".into(), msg: "\"errorLog\" must not replace an input or batch output".into() });
+    if inputs.into_iter().any(|path| super::paths::same_destination(log, path))
+        || outputs.into_iter().any(|path| super::paths::same_destination(log, path))
+    {
+        return Err(EngineError::BadParams { cmd: "file.automate.batch".into(), msg: ERROR_LOG_CONFLICT.into() });
     }
     Ok(())
 }
@@ -807,6 +860,13 @@ fn process_batch_outputs_with(
             Err(error) => {
                 errors.push(error.value("file", path));
                 if policy.stop_on_error {
+                    // Stop For Errors first asks the desktop over the same pause the Esc
+                    // question uses (#13667): Continue leaves the error recorded and processes
+                    // the next input. Stop, and a run no desktop can answer, end here with
+                    // today's partial result.
+                    if ctx.batch_pause_for_error(path, &error.error.to_string()) == Some(true) {
+                        continue;
+                    }
                     stopped = Some(path.clone());
                     break;
                 }
@@ -893,6 +953,7 @@ pub(crate) fn check_batch_depth(s: &Session, cmd: &str) -> Result<()> {
 
 pub(crate) fn batch_action(list: &[crate::actions_cmds::Action], p: &Value) -> Result<usize> {
     const CMD: &str = "file.automate.batch";
+    crate::actions_cmds::refuse_deleted(p, "action", CMD)?;
     if let Some(set) = p.get("set").filter(|v| !v.is_null()) {
         let set = set.as_str().ok_or_else(|| EngineError::BadParams { cmd: CMD.into(), msg: "set must be a string".into() })?;
         let name =
@@ -990,7 +1051,11 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         let index = batch_action(s.actions().playable().actions(), p)?;
         let (_, action, _) = crate::actions_cmds::playback_plan(s, &json!({"action": index}))?;
         called_name = Some(action.name.clone());
-        action.enabled_steps().map(|(_, step)| (step.command.clone(), step.params.clone())).collect()
+        let mut steps: Vec<_> = action.enabled_steps().map(|(_, step)| (step.command.clone(), step.params.clone())).collect();
+        if p.get("calledActions").is_some_and(|value| !value.is_null()) {
+            crate::actions_cmds::restore_embedded_indices(&mut steps);
+        }
+        steps
     };
     let action_name = s
         .action_history
@@ -1157,19 +1222,20 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
     };
     #[cfg(not(target_arch = "wasm32"))]
     validate_written_outputs(&outputs, &|index| inputs.get(index).is_none_or(counts), unrepresentable.iter().map(|(_, path)| path.as_path()))?;
-    // Every native source is protected, but a refused input has no result path.
+    // Keep Main's error-log rule for readable inputs and planned output paths.
+    // Refused native paths remain physical inputs for the error-log alias guard below and have no text output name.
     let sources = outputs.iter().map(|(path, _)| Path::new(path)).chain(unrepresentable.iter().map(|(_, path)| path.as_path()));
-    let written = outputs.iter().zip(&inputs).filter(|(_, input)| counts(input)).map(|((_, path), _)| path);
-    validate_error_log(&policy, sources, written)?;
+    let planned_outputs: Vec<String> = outputs.iter().zip(&inputs).filter(|(_, input)| counts(input)).map(|((_, path), _)| path.clone()).collect();
+    validate_error_log(&policy, sources, planned_outputs.iter().map(|path| Path::new(path)))?;
 
-    let mut planned = Vec::with_capacity(outputs.len() + unrepresentable.len());
+    let mut execution_plan = Vec::with_capacity(outputs.len() + unrepresentable.len());
     let mut ready = outputs.into_iter().map(Ok);
     for (index, path) in unrepresentable {
-        let preceding = index - planned.len();
-        planned.extend(ready.by_ref().take(preceding));
-        planned.push(Err(path));
+        let preceding = index - execution_plan.len();
+        execution_plan.extend(ready.by_ref().take(preceding));
+        execution_plan.push(Err(path));
     }
-    planned.extend(ready);
+    execution_plan.extend(ready);
     let was_playing = nested;
     #[cfg(test)]
     let history_observer = s.batch_history_observer;
@@ -1361,10 +1427,14 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
             };
             let mut result = process_batch_outputs_with(
                 BatchRun { raw_ppi, format: &format, save, policy: &policy, input: Some(&input), check_duplicates },
-                planned,
+                execution_plan,
                 ctx,
                 &run,
             )?;
+            // Preserve Main's plannedOutputs string array; native refusals remain ordered in execution_plan.
+            if !planned_outputs.is_empty() {
+                result["plannedOutputs"] = json!(planned_outputs);
+            }
             let notices = notices.into_inner();
             if !notices.is_empty() {
                 result["notices"] = json!(notices);
@@ -1523,6 +1593,10 @@ fn batch_open_documents(
     if let Some(error) = log_failure {
         result["errorLogError"] = json!(error);
     }
+    // The same plan the log guard above was checked against, as a folder-source run reports it.
+    if let Some(paths) = &planned {
+        result["plannedOutputs"] = json!(paths);
+    }
     result["documents"] = json!(originals.len());
     mark_script_limit(s, &mut result);
     Ok(result)
@@ -1530,7 +1604,7 @@ fn batch_open_documents(
 
 /// A Batch run from a script charges each step it executes to the script's total, as nested
 /// playback does (`consume_playback_step`); the Batch itself is only one script step.
-fn charge_script_step(s: &mut Session) -> Result<()> {
+pub(super) fn charge_script_step(s: &mut Session) -> Result<()> {
     if s.recording.script_depth == 0 {
         return Ok(());
     }

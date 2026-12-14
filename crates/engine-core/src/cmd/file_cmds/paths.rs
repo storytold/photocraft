@@ -55,6 +55,12 @@ pub fn list_images(dir: &str) -> Result<Vec<String>> {
     list_files(dir, false)
 }
 
+/// Whether `path` names a file the batch commands open as an image: [`list_images`]'s rule, for
+/// a dialog that picks files one by one (Load Files into Stack's Browse…, #14005).
+pub fn is_openable_image(path: &str) -> bool {
+    openable_name(path)
+}
+
 /// Sorted regular files, optionally retaining unsupported names for per-file Batch errors.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn list_files(dir: &str, include_non_images: bool) -> Result<Vec<String>> {
@@ -335,7 +341,7 @@ pub fn join(dir: &str, name: &str) -> String {
 /// before its first dot, so the file or folder is usable on Windows, wherever it was written.
 pub fn sanitize(name: &str) -> String {
     let s: String = name.chars().map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_' | ' ' | '.') { c } else { '_' }).collect();
-    let s = s.trim().trim_matches('.').to_string();
+    let s = s.trim_matches(|c: char| c == '.' || c.is_whitespace()).to_string();
     if s.is_empty() { "layer".into() } else { portable_device_name(s) }
 }
 

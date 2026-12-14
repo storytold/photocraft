@@ -1545,3 +1545,34 @@ fn generations_follow_mutations_and_remain_shared_by_unmodified_clones() {
     assert_eq!(old_copy.generation(), before_tile);
     assert_ne!(original.read_region(region), old_copy.read_region(region));
 }
+
+#[test]
+fn a_fresh_solid_selection_proof_survives_clone_and_invalidates_on_mutation() {
+    let r = Rect::new(-8, 3, 300, 280);
+    let mut surface = Surface::new(PixelFormat::GRAY8);
+    surface.fill_rect(r, &[1.0]);
+    assert_eq!(surface.known_solid_selection(), Some(r));
+    let saved = surface.clone();
+    assert_eq!(saved.known_solid_selection(), Some(r));
+    surface.write_pixel(5, 5, &[0.0]);
+    assert_eq!(surface.known_solid_selection(), None, "a hole invalidates the proof");
+    assert_eq!(saved.known_solid_selection(), Some(r), "the unchanged snapshot keeps its proof");
+    surface = saved;
+    assert_eq!(surface.known_solid_selection(), Some(r), "restoring the snapshot restores the proof");
+    surface.fill_rect(Rect::new(0, 0, 1, 1), &[1.0]);
+    assert_eq!(surface.known_solid_selection(), None, "another fill is not assumed to preserve shape");
+}
+
+#[test]
+fn a_solid_selection_proof_is_not_inferred_for_other_surfaces() {
+    for (format, default, fill) in
+        [(PixelFormat::GRAY8, 0.0, 0.5), (PixelFormat::GRAY8, 1.0, 1.0), (PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false), 0.0, 1.0)]
+    {
+        let mut surface = Surface::with_default(format, &[default]);
+        surface.fill_rect(Rect::new(0, 0, 8, 8), &[fill]);
+        assert_eq!(surface.known_solid_selection(), None);
+    }
+    let mut surface = Surface::new(PixelFormat::GRAY8);
+    surface.fill_rect(Rect::EMPTY, &[1.0]);
+    assert_eq!(surface.known_solid_selection(), None);
+}

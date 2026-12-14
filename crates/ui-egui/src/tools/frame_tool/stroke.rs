@@ -1,8 +1,9 @@
 //! The frame's stroke cells: the check box, colour well, width and alignment shared by the options bar and the
-//! Properties section, and the stroke's JSON for the engine.
+//! Properties section, the frame task bar's swatch, width and alignment, and the stroke's JSON for the engine.
 
+use crate::PhotocraftApp;
 use craft::behavior::EditEvents;
-use craft::color_ui::ui::{ColorPopover, PickedColor};
+use craft::color_ui::ui::{ColorPopover, PaintChip, PickedColor};
 use craft::theme::Srgba;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
@@ -12,6 +13,7 @@ use craft::ui::runtime::env::UnitKind;
 use craft::ui::text::NumberField;
 use egui::Ui;
 use photocraft_doc::{Color, Fill, ShapeStroke, StrokeAlign};
+use photocraft_engine::presets::PresetsExt as _;
 use serde_json::{Value, json};
 
 /// A pass in which a stroke cell changed the value.
@@ -94,4 +96,63 @@ pub(super) fn cells(ui: &mut Ui, value: &mut Option<ShapeStroke>, key: &str) -> 
         change = Some(c);
     }
     change
+}
+
+/// The frame stroke a task-bar pass landed on, and its change.
+pub(super) struct BarEdit {
+    /// The frame's new stroke; `None` removes it.
+    pub stroke: Option<ShapeStroke>,
+    pub change: Change,
+}
+
+/// The frame task bar's stroke cells (#19676), the options bar's own: the stroke swatch (No Color for no stroke)
+/// with the recent colours and the swatches, the width (0 to 288 px, decimals kept, a typed value outside clamped
+/// with an alert) and the alignment, for the selected frame's `stroke`. Without a stroke the width and alignment
+/// show the options bar's defaults, greyed; `locked` greys the width, as in the reference. `key` prefixes each
+/// gesture's history key. Returns the stroke the pass landed on.
+pub(super) fn bar_cells(app: &mut PhotocraftApp, ui: &mut Ui, stroke: Option<&ShapeStroke>, locked: bool, key: &str) -> Option<BarEdit> {
+    let style = stroke.cloned().unwrap_or_else(super::default_stroke_style);
+    let mut edit = None;
+    let bg = app.session.tools.background;
+    let recent: Vec<Srgba> =
+        crate::paint_picker::recent_colors(&app.session).into_iter().map(|c| crate::shape_paint_ui::srgba([c[0], c[1], c[2], 1.0])).collect();
+    let shown = crate::shape_paint_ui::paint_of(stroke.map(|s| &s.paint));
+    let picked = PaintChip::new(tl!("Stroke Color"), Bind::given(shown), crate::shape_paint_ui::srgba(bg))
+        .tooltip(tl!("Set Frame stroke type"))
+        .recent(&recent)
+        .swatches(&app.session.presets().swatches, Bind::bound(&mut app.ui.paint_folders))
+        .show(ui)
+        .edit
+        .events;
+    if let Some((paint, change)) = land(&format!("{key}:paint"), &picked)
+        && let Some(next) = super::stroke_after_swatch(&style, &paint)
+    {
+        edit = Some(BarEdit { stroke: next, change });
+    }
+
+    let mut width = style.width;
+    let out = crate::option_cells::number(tl!("Set Frame stroke width"), Bind::bound(&mut width), super::STROKE_WIDTH)
+        .unit("px")
+        .enabled(stroke.is_some() && !locked)
+        .show(ui);
+    if let Some(alert) = out.out_of_range {
+        crate::option_cells::range_alert(app, ui, &alert);
+    }
+    if let (Some(s), Some((w, change))) = (landed(&edit, stroke), land(&format!("{key}:width"), &out.events)) {
+        edit = Some(BarEdit { stroke: Some(ShapeStroke { width: w, ..s }), change });
+    }
+
+    let aligns =
+        [Entry::new(StrokeAlign::Inside, tl!("Inside")), Entry::new(StrokeAlign::Center, tl!("Center")), Entry::new(StrokeAlign::Outside, tl!("Outside"))];
+    let align = Select::new(tl!("Set align type for stroke"), Bind::given(style.align), &aligns).enabled(stroke.is_some()).show(ui).events;
+    if let (Some(s), Some((a, change))) = (landed(&edit, stroke), land(&format!("{key}:align"), &align)) {
+        edit = Some(BarEdit { stroke: Some(ShapeStroke { align: a, ..s }), change });
+    }
+    edit
+}
+
+/// The stroke an earlier cell of the same pass landed on, else the frame's: a later cell builds on it, so a width and
+/// an alignment landing in one pass both keep, and a swatch's No Color (`None`) stays removed.
+fn landed(edit: &Option<BarEdit>, stroke: Option<&ShapeStroke>) -> Option<ShapeStroke> {
+    edit.as_ref().map_or_else(|| stroke.cloned(), |e| e.stroke.clone())
 }

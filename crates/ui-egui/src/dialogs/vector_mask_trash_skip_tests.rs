@@ -56,7 +56,7 @@ fn steps(h: &H) -> usize {
 
 /// What a mask thumbnail dropped on the Trash runs (`MaskKind::Vector` for the vector mask).
 fn drop_on_trash(h: &mut H, kind: MaskKind) -> Value {
-    let (command, params) = drop_action(layer_id(h.state(), "Masked").0, kind);
+    let (command, params) = drop_action(layer_id(h.state(), "Masked").0, kind, false);
     let reply = h.state_mut().run(&command, params).unwrap();
     h.run_steps(3);
     reply

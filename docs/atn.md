@@ -91,6 +91,7 @@ row; the action still adds only one Undo entry.
 | `CrtD` | (no string ID) | Create Droplet (destination Folder with Override Action "Save As"; other forms stay kept steps) | `file.automate.createDroplet` |
 | (string ID only) | shapeBlur | Shape Blur (custom shape by installed ID) | `filter.blur.shapeBlur` |
 | (string ID only) | cafWorkspace | Content-Aware Fill | `edit.contentAwareFill` |
+| (string ID only) | perspectiveCrop | Perspective Crop | `image.perspectiveCrop` |
 | (string ID only) | perspectiveWarpTransform | Perspective Warp (indexed layout and warp planes) | `edit.perspectiveWarp` |
 | `Cntc` | contract | Contract | `select.modify.contract` |
 | `CnvM` | convertMode | Convert Mode | `image.mode.rgb`, `image.mode.grayscale`, `image.mode.cmyk`, `image.mode.lab`, `image.mode.multichannel`, `image.mode.bits8`, `image.mode.bits16`, `image.mode.bits32`, `image.mode.bitmap` |
@@ -391,6 +392,30 @@ scale, resets it to the default, leaves a value to the current scale or has a
 fractional pixel length refuses export. Place Scale Marker (a script step) stays a
 kept step.
 
+### Perspective Crop recordings
+
+`perspectiveCrop` loads as `image.perspectiveCrop` and uses the existing crop
+size checks and layer and document mode restrictions. The `T   ` quadrilateral
+contains the recorded optical centre `Cntr` and ordered `quadCorner0` through
+`quadCorner3`. Pixel and percent unit doubles, and plain doubles, are used as
+pixel coordinates.
+Relative point coordinates (`#Rlt`) are converted at the input document's
+resolution when the action plays.
+
+Optional `Wdth` and `Hght` describe the output in pixels. Zero omits a side,
+negative values use one pixel, and fractional sizes round to whole pixels.
+Relative sizes require an explicit output resolution `Rslt`; percent sizes
+and relative sizes without that resolution remain kept Photoshop steps.
+Zero resolution leaves the input resolution unchanged and recorded values
+above 32,768 ppi use 32,768 ppi. PhotoCraft's direct command retains its
+ordinary validation.
+
+Loaded crops save their original descriptors. Newly recorded PhotoCraft
+crops save the actual pre-crop centre (or explicit centre), the quad and only
+the optional sizes and resolution supplied when recording. Native steps
+without a recorded centre or with non-bicubic interpolation are skipped on
+export.
+
 ### Perspective Warp recordings
 
 `perspectiveWarpTransform` maps Layout and Warp to one `edit.perspectiveWarp`
@@ -527,6 +552,13 @@ The Vibrance event and adjustment-opacity handling incorporate [@bommerts' contr
   Explicit pixel dimensions take precedence over `percent`; a side without an explicit size
   keeps its percentage. Strict export refuses an invalid supplied percentage even when explicit
   dimensions would override it. Crop and resolution-only resizing retain their existing behavior.
+- Image Size preserves `keepPrintSize` for a resolution-only step, which its default resampler
+  implies: the descriptor has no flag for it, so Save writes the interpolation the command runs with
+  (`Intr` bicubic) beside `Rslt`, and the step reads back with resampling on instead of changing the
+  resolution alone (#11515). A resolution-only step that does not ask for keep-print-size is refused
+  when it names a resampler other than `none` (#7245); with pixel units and `resample` left out it
+  saves and reads back as `resample: "none"`, which does the same thing, and an explicit
+  `resample: "none"` still saves as `Rslt` alone (#7189).
 - Convert to Profile preserves `Dthr`, `Fltt` and `rasterizePlaced`, defaulting to false.
   `sdwM` is written as the reference application records it (-1); other values and malformed
   flags remain kept steps. Absolute intent writes `AClr`, with `AbsC` still accepted on import.
@@ -941,6 +973,29 @@ Measured with three comps (CompA, CompB, CompC) that each show a different layer
 
 Delete (`Dlt `) by index uses the same 1-based numbering. PhotoCraft's `applyComp` import reads only the
 name form today; the index, ID and ordinal forms load as kept steps.
+
+### Actions
+
+A Play Action (`Ply `) step names its target as a reference: `Actn` by child name, and the
+reference application also records `ASet` by action-set name (as a named Batch step's `Usng` does,
+see the Batch table). Load Actions keeps a cross-set qualifier as
+`actions.play {"action": child, "set": set}`, and playback resolves a qualified call inside that
+set only, by the exact name: a set holding no action of that name is an error, never the action of
+that name in another set and never an action whose name merely looks like a rename (a set holding
+only a genuine `Child 2` has no `Child`; #11523). Action names are unique in the list, so a load
+renames a child whose name another set already uses (`Child 2` for a second `Child`); it records
+the rename for the session and binds the qualified calls it can,
+those in the files loaded later and those already in the library, to the loaded name; a call
+loaded in a later session than the rename, or after the set was edited, finds no `Child` and is
+reported. A call of the loaded file's own set stays unqualified,
+following this load's renames of the child (#6806); an unqualified call (the Actions panel, a
+recorded call, an older file) still resolves by name; a `set` that is not a name, or an empty one,
+is refused rather than ignored, because falling back to the name is how a call lands in the wrong
+set. A qualified call whose set the session has not loaded is reported in `actions.load`'s
+`warnings` and fails at playback naming the set it could not find — the warning says which of the
+two is missing when the set is loaded but holds no such child. Renaming an action follows only the
+calls that reach it: a call qualified with another set that names it reaches nothing and keeps the
+name.
 
 ## Newer events (string ID only)
 
