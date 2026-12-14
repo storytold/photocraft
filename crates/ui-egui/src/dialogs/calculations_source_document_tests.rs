@@ -134,14 +134,17 @@ fn cross_document_preview_and_ok_compute_the_same_plane_as_the_command() {
     let shown = preview(&mut app);
     assert_ne!(shown, before, "changing the source changes the canvas preview");
 
+    // Move the selected external source while the form still owns its original choices.
+    assert_eq!(app.session.move_document(3, 0), Some(0));
+    assert_eq!(preview(&mut app), shown, "reordering tabs keeps both source instances");
     crate::dialogs::confirm(&mut app, &ctx, id).expect("OK accepts both source specifications");
     let via_dialog = app.session.active().unwrap().doc.channels.last().unwrap().surface.read_region(app.session.active().unwrap().doc.bounds());
     run(
         &mut app,
         CALC,
         json!({
-            "source1": {"document": 1, "layer": gray, "channel": "Gray", "invert": false},
-            "source2": {"document": 3, "layer": s1, "channel": "Green", "invert": true},
+            "source1": {"document": 2, "layer": gray, "channel": "Gray", "invert": false},
+            "source2": {"document": 0, "layer": s1, "channel": "Green", "invert": true},
             "blending": "multiply",
             "result": "newChannel",
         }),
@@ -179,7 +182,79 @@ fn accessible_source_dropdowns_expose_the_options_and_accept_keyboard_selection(
 
     assert_eq!(combo(&h, "Source 1"), "gray");
     assert_eq!(combo(&h, "Source 1 Layer"), "Background");
-    assert_eq!(combo(&h, "Source 1 Channel"), "Gray");
+    let channel = h.query_all_by_role_and_label(Role::ComboBox, "Channel").next().expect("Source 1 Channel");
+    assert_eq!(channel.value().as_deref(), Some("Gray"));
     assert_eq!(combo(&h, "Source 2"), "target");
     assert!(h.get_by_role_and_label(Role::ComboBox, "Source 1").is_focused());
+}
+
+#[test]
+fn replacing_a_source_with_the_same_document_id_refuses_preview_and_ok() {
+    let mut app = documents();
+    let id = open(&mut app);
+    set(&mut app, id, "source1Document", json!("3")).unwrap();
+    let target = app.session.active_tracked().unwrap().source();
+    let before = app.session.active().unwrap().doc.channels.len();
+    let original = app.session.documents()[3].doc.id;
+    let old_instance = app.session.documents()[3].source();
+    let closed = app.session.close(3).unwrap();
+    let replacement = app.session.add_document((*closed.doc).clone(), None);
+    assert_eq!(app.session.documents()[replacement].doc.id, original);
+    assert_ne!(app.session.documents()[replacement].source(), old_instance);
+    let target_index = app.session.documents().iter().position(|doc| doc.source() == target).unwrap();
+    assert!(app.session.set_active(target_index));
+
+    let ctx = app.ctx().clone();
+    assert!(crate::canvas::ensure_filter_preview(&mut app, target_index, &ctx).is_none());
+    assert!(crate::dialogs::confirm(&mut app, &ctx, id).is_err());
+    assert_eq!(app.session.active().unwrap().doc.channels.len(), before);
+}
+
+#[test]
+fn nested_active_layer_is_selectable_and_the_default_for_source_two() {
+    let mut app = documents();
+    run(&mut app, "layer.new.layer", json!({"name": "Nested source"}));
+    let inner = app.session.active().unwrap().active_layer.unwrap();
+    run(&mut app, "layer.new.groupFromLayers", json!({"layer": inner.0}));
+    run(&mut app, "layer.select", json!({"name": "Nested source"}));
+    let (params, initial) = channel_form(&app, CALC).unwrap();
+    assert_eq!(initial.text("source1Layer"), Some("merged"));
+    assert_eq!(initial.text("source2Layer"), Some(inner.0.to_string().as_str()));
+    assert!(labels(&params, "source1Layer").contains(&"Nested source"));
+    assert!(labels(&params, "source2Layer").contains(&"Nested source"));
+}
+
+#[test]
+fn switching_source_two_from_merged_uses_the_new_documents_active_layer() {
+    let mut app = documents();
+    let id = open(&mut app);
+    set(&mut app, id, "source2Layer", json!("merged")).unwrap();
+    let before = fields(&app, id);
+    let new_layer = app.session.documents()[3].active_layer.unwrap();
+    set(&mut app, id, "source2Document", json!("3")).unwrap();
+    let after = fields(&app, id);
+    assert_eq!(after["source2Layer"], new_layer.0.to_string());
+    for key in ["source1Document", "source1Layer", "source1Channel"] {
+        assert_eq!(after[key], before[key], "{key} is unaffected");
+    }
+}
+
+#[test]
+fn source_channels_match_the_readable_planes_of_the_selected_layer() {
+    let mut app = documents();
+    run(&mut app, "layer.select", json!({"name": "Masked"}));
+    let masked = app.session.active().unwrap().active_layer.unwrap().0;
+    let (rows, _) = channel_form(&app, CALC).unwrap();
+    assert!(!labels(&rows, "source1Channel").contains(&"Layer Mask"), "Merged does not inherit the active layer mask");
+    assert!(labels(&rows, "source2Channel").contains(&"Red"));
+    assert!(labels(&rows, "source2Channel").contains(&"Layer Mask"));
+
+    run(&mut app, "layer.newAdjustmentLayer.brightnessContrast", json!({}));
+    let adjustment = app.session.active().unwrap().active_layer.unwrap().0;
+    let id = open(&mut app);
+    set(&mut app, id, "source2Layer", json!(adjustment.to_string())).unwrap();
+    assert!(set(&mut app, id, "source2Channel", json!("Red")).is_err(), "adjustments have no native colour plane");
+    set(&mut app, id, "source2Channel", json!("transparency")).unwrap();
+    set(&mut app, id, "source2Layer", json!(masked.to_string())).unwrap();
+    set(&mut app, id, "source2Channel", json!("mask")).unwrap();
 }

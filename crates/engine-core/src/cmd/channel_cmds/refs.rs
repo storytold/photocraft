@@ -92,6 +92,11 @@ pub(super) fn alpha_index(doc: &Document, p: &Value, key: &str, cmd: &str) -> Re
 // ---------------------------------------------------------------------------------------------
 // Sources (Load Selection, Apply Image, Calculations)
 
+/// Whether a layer has native colour pixels, including a shape the source reader can rasterize.
+pub fn has_native_source_pixels(layer: &photocraft_doc::Layer) -> bool {
+    layer.surface().is_some() || matches!(&layer.content, LayerContent::Shape(_))
+}
+
 /// Native pixel values of a layer or of the merged image over the canvas.
 pub(super) fn native_pixels(doc: &Document, layer: Option<LayerId>) -> Result<(Vec<f32>, usize)> {
     let r = doc.bounds();
@@ -107,7 +112,9 @@ pub(super) fn native_pixels(doc: &Document, layer: Option<LayerId>) -> Result<(V
             let s = match l.surface() {
                 Some(s) => s,
                 None => {
-                    if let LayerContent::Shape(shape) = &l.content {
+                    if has_native_source_pixels(l)
+                        && let LayerContent::Shape(shape) = &l.content
+                    {
                         return Ok((photocraft_vector::render_shape(shape, fmt, r).read_region(r), n));
                     }
                     return Err(EngineError::Other(format!("layer \"{}\" has no pixels", l.name)));

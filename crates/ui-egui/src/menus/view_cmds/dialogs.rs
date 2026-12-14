@@ -25,7 +25,7 @@ mod artboard_name_options;
 pub(crate) use artboard_name_options::strip as strip_artboard_name_options;
 #[path = "calculations_sources.rs"]
 mod calculations_sources;
-pub(crate) use calculations_sources::nest as nest_calculations_sources;
+pub(crate) use calculations_sources::{nest as nest_calculations_sources, resolve as resolve_calculations_sources};
 
 // ---------- dialogs and pickers in front of engine commands ----------
 
@@ -93,6 +93,7 @@ fn open_form_label(app: &mut PhotocraftApp, id: &str, title: Label, params: Vec<
     let image_processor = id == image_processor_ui::COMMAND;
     let calculations = id == crate::dialogs::calculations_ui::COMMAND;
     let sources = calculations.then(|| calculations_sources::Sources::new(app)).flatten();
+    let fixed = sources.as_ref().map_or_else(|| fixed.clone(), |sources| sources.capture(fixed.clone()));
     if image_processor {
         image_processor_ui::settings_opened(app.ctx());
     }

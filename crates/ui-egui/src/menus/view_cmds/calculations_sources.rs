@@ -14,9 +14,12 @@ pub(super) struct Sources {
 
 struct SourceDocument {
     index: usize,
+    instance: u64,
     doc: Arc<Document>,
     active_layer: Option<LayerId>,
 }
+
+const PREVIOUS_DOCUMENT: [&str; 2] = ["__calculationsSource1PreviousDocument", "__calculationsSource2PreviousDocument"];
 
 const SOURCE_KEYS: [[&str; 4]; 2] =
     [["source1Document", "source1Layer", "source1Channel", "source1Invert"], ["source2Document", "source2Layer", "source2Channel", "source2Invert"]];
@@ -32,41 +35,56 @@ impl Sources {
             .iter()
             .filter_map(|id| states.iter().enumerate().find(|(_, state)| state.doc.id == *id))
             .filter(|(_, state)| state.doc.size == target_doc.size && state.doc.depth == target_doc.depth)
-            .map(|(index, state)| SourceDocument { index, doc: Arc::clone(&state.doc), active_layer: state.active_layer })
+            .map(|(index, state)| SourceDocument { index, instance: state.source(), doc: Arc::clone(&state.doc), active_layer: state.active_layer })
             .collect();
         Some(Self { documents, target })
+    }
+
+    pub(super) fn capture(&self, fixed: Value) -> Value {
+        let mut fixed = fixed.as_object().cloned().unwrap_or_default();
+        let instances: Map<String, Value> = self.documents.iter().map(|doc| (doc.index.to_string(), json!(doc.instance))).collect();
+        let target = self.documents.iter().find(|doc| doc.index == self.target).map(|doc| doc.instance);
+        fixed.insert("calculationsSources".into(), json!({"target": target, "instances": instances}));
+        Value::Object(fixed)
     }
 
     pub(super) fn with_rows(&self, params: &[Param], fields: &mut DialogFields) -> Vec<Param> {
         let documents: Vec<_> = self.documents.iter().map(|source| (source.index.to_string(), Label::from(source.doc.name.clone()))).collect();
         let target = self.target.to_string();
-        let labels = [
-            [tl!("Source 1"), tl!("Source 1 Layer"), tl!("Source 1 Channel"), tl!("Invert Source 1")],
-            [tl!("Source 2"), tl!("Source 2 Layer"), tl!("Source 2 Channel"), tl!("Invert Source 2")],
-        ];
+        let labels =
+            [[tl!("Source 1"), tl!("Source 1 Layer"), tl!("Channel"), tl!("Invert")], [tl!("Source 2"), tl!("Source 2 Layer"), tl!("Channel"), tl!("Invert")]];
         let mut rows = Vec::new();
         for (source, ([document_key, layer_key, channel_key, invert_key], [document_label, layer_label, channel_label, invert_label])) in
             SOURCE_KEYS.into_iter().zip(labels).enumerate()
         {
             let selected = fields.text(document_key).unwrap_or(&target).parse::<usize>().ok();
             let Some(document) = self.documents.iter().find(|doc| Some(doc.index) == selected) else { continue };
-            fields.set(document_key, FieldValue::Text(document.index.to_string()));
+            let selected = document.index.to_string();
+            let previous_key = PREVIOUS_DOCUMENT[source];
+            if fields.text(previous_key).is_some_and(|previous| previous != selected.as_str()) {
+                fields.remove(layer_key);
+                fields.remove(channel_key);
+            }
+            fields.set(previous_key, FieldValue::Text(selected.clone()));
+            fields.set(document_key, FieldValue::Text(selected));
             rows.push(choice(document_key, document_label, documents.clone(), &target).not_remembered());
 
-            let mut layers: Vec<_> = document
-                .doc
-                .layers
-                .iter()
+            let all = document.doc.walk();
+            let merged = !matches!(all.as_slice(), [(_, _, layer)] if !matches!(&layer.content, LayerContent::Group(_)));
+            let mut layers: Vec<_> = all
+                .into_iter()
                 .rev()
+                .map(|(_, _, layer)| layer)
                 .filter(|layer| !matches!(&layer.content, LayerContent::Group(_)))
                 .map(|layer| (layer.id.0.to_string(), Label::from(layer.name.clone()), Some(layer)))
                 .collect();
-            let merged = layers.len() != 1;
             if merged {
                 layers.insert(0, ("merged".to_owned(), Label::from(tl!("Merged")), None));
             }
             let active = if source == 1 { document.active_layer } else { None };
-            let default_layer = layers.iter().find(|(_, _, layer)| layer.is_some_and(|layer| Some(layer.id) == active)).unwrap_or(&layers[0]);
+            let Some(default_layer) = layers.iter().find(|(_, _, layer)| layer.is_some_and(|layer| Some(layer.id) == active)).or_else(|| layers.first()) else {
+                continue;
+            };
             let chosen_layer = fields.text(layer_key).and_then(|id| layers.iter().find(|(layer_id, _, _)| layer_id == id)).unwrap_or(default_layer);
             fields.set(layer_key, FieldValue::Text(chosen_layer.0.clone()));
             let layer_options = layers.iter().map(|(id, label, _)| (id.clone(), label.clone())).collect();
@@ -89,12 +107,13 @@ impl Sources {
 }
 
 fn source_channels(doc: &Document, layer: Option<&Layer>, active_layer: Option<LayerId>) -> (Vec<(String, Label)>, String) {
-    use photocraft_engine::channel_cmds::{color_names, composite_name};
+    use photocraft_engine::channel_cmds::{color_names, composite_name, has_native_source_pixels};
 
     let mode = doc.pixel_format().mode;
     let alphas = apply_image_alpha_options(doc);
-    let (mut options, default) = if let Some(list) = calculations_channels(mode, layer, doc.background().is_some(), &[]) {
-        list
+    let (mut options, mut default) = if let Some((mut options, default)) = calculations_channels(mode, layer, doc.background().is_some(), &[]) {
+        options.extend(alphas);
+        (options, default)
     } else {
         // Modes and merged sources outside the measured cases keep the shared list.
         let composite = composite_name(mode).to_owned();
@@ -104,21 +123,35 @@ fn source_channels(doc: &Document, layer: Option<&Layer>, active_layer: Option<L
         }
         let mut options = channels(&ids);
         options.extend(alphas);
-        let layer = layer.or_else(|| active_layer.and_then(|id| doc.layer(id)));
-        if layer.is_some() {
+        // Keep the fallback's existing Transparency availability. With Merged the engine
+        // reads composite transparency, not the active layer's pixels.
+        if layer.is_some() || active_layer.is_some_and(|id| doc.layer(id).is_some()) {
             options.extend(channels(&["transparency".into()]));
         }
         if layer.is_some_and(|layer| layer.mask.is_some()) {
             options.extend(channels(&["mask".into()]));
         }
         options.extend(channels(&["selection".into()]));
-        return (options, composite);
+        (options, composite)
     };
-    options.extend(alphas);
+    // Don't advertise colour reads on a layer with no native pixels. Its own mask
+    // and Transparency are separate planes, and document alpha channels remain readable.
+    if matches!(doc.mode, photocraft_doc::ColorMode::Rgb | photocraft_doc::ColorMode::Grayscale) && layer.is_some_and(|layer| !has_native_source_pixels(layer))
+    {
+        let composite = composite_name(mode);
+        let colors = color_names(mode);
+        options.retain(|(id, _)| id != composite && !colors.contains(&id.as_str()));
+        if let Some((id, _)) = options.first() {
+            default.clone_from(id);
+        }
+    }
     (options, default)
 }
 
 pub(super) fn forget_pickers(fields: &mut DialogFields) {
+    for key in PREVIOUS_DOCUMENT {
+        fields.remove(key);
+    }
     for [document, layer, _, _] in SOURCE_KEYS {
         fields.remove(document);
         fields.remove(layer);
@@ -127,6 +160,9 @@ pub(super) fn forget_pickers(fields: &mut DialogFields) {
 
 /// Turn picker IDs into the existing engine selectors for both preview and OK.
 pub(crate) fn nest(fields: &mut Map<String, Value>) {
+    for key in PREVIOUS_DOCUMENT {
+        fields.remove(key);
+    }
     for (key, [document, layer, channel, invert]) in ["source1", "source2"].into_iter().zip(SOURCE_KEYS) {
         let Some(index) = fields.remove(document).and_then(|value| value.as_str()?.parse::<usize>().ok()) else { continue };
         let layer =
@@ -135,4 +171,24 @@ pub(crate) fn nest(fields: &mut Map<String, Value>) {
         let invert = fields.remove(invert).and_then(|value| value.as_bool()).unwrap_or(false);
         fields.insert(key.to_owned(), json!({"document": index, "layer": layer, "channel": channel, "invert": invert}));
     }
+}
+
+/// Resolve the menu's opening-time picker indexes by open instance, not the current tab order.
+pub(crate) fn resolve(app: &PhotocraftApp, captured: &Value, params: &mut Value) -> Result<(), String> {
+    let Some(capture) = captured.get("calculationsSources") else { return Ok(()) };
+    let invalid = || tl!("A Calculations source or the target changed. Return to the original document or reopen the dialog.").to_owned();
+    let target = app.session.active_tracked().ok_or_else(invalid)?;
+    if capture["target"].as_u64() != Some(target.source()) {
+        return Err(invalid());
+    }
+    for key in ["source1", "source2"] {
+        let picked = params[key]["document"].as_u64().ok_or_else(invalid)?;
+        let instance = capture["instances"][picked.to_string().as_str()].as_u64().ok_or_else(invalid)?;
+        let (index, document) = app.session.documents().iter().enumerate().find(|(_, doc)| doc.source() == instance).ok_or_else(invalid)?;
+        if document.doc.size != target.doc.size || document.doc.depth != target.doc.depth {
+            return Err(invalid());
+        }
+        params[key]["document"] = json!(index);
+    }
+    Ok(())
 }

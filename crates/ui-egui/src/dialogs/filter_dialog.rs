@@ -1436,7 +1436,10 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
     let fields = fields_map(&result.fields);
     crate::dialogs::define_name::check(app, &result.key, &fields)?;
     validate_match_color_destination(app, &result.key, &destination, &fields).map_err(Label::from)?;
-    let params = command_params(&result.key, &result.fields);
+    let mut params = command_params(&result.key, &result.fields);
+    if result.key == super::calculations_ui::COMMAND {
+        crate::view_cmds::dialogs::resolve_calculations_sources(app, &destination, &mut params).map_err(Label::from)?;
+    }
     validate_lens_blur_document(app, &result.key, &destination, params.get("depthMap").and_then(Value::as_str)).map_err(Label::from)?;
     validate_match_color_source_layer(app, &result.key, &fields).map_err(Label::from)
 }
@@ -1823,6 +1826,13 @@ pub(super) fn finish(
     token: Option<u64>,
 ) -> Result<Value, String> {
     let mut params = params;
+    if command == super::calculations_ui::COMMAND
+        && let Err(error) = crate::view_cmds::dialogs::resolve_calculations_sources(app, captured, &mut params)
+    {
+        app.filter_preview = None;
+        abandon(app, token);
+        return Err(error);
+    }
     if let Err(error) = crate::view_cmds::dialogs::add_selected_comp(app, command, &mut params) {
         app.filter_preview = None;
         abandon(app, token);

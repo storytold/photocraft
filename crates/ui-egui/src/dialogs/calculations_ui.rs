@@ -92,13 +92,15 @@ pub(crate) fn rows(channels: Vec<(String, Label)>, channel_default: &str, blendi
 /// computes the same result channel, and that run's one-layer grayscale document is exactly the
 /// grey picture the reference shows - nothing else of the dialog's answer is previewed, which keeps
 /// the New Document and Selection results at their measured behaviour.
-pub(crate) fn preview_request(app: &PhotocraftApp, fields: &Map<String, Value>) -> (String, Value) {
+pub(crate) fn preview_request(app: &PhotocraftApp, fields: &Map<String, Value>) -> Option<(String, Value)> {
     let mut params = crate::filter_dialog::params_of(fields);
     if let Some(object) = params.as_object_mut() {
         crate::menus::view_cmds::dialogs::nest_calculations_sources(object);
         object.insert("result".to_owned(), json!("newDocument"));
     }
-    (COMMAND.to_owned(), app.with_mask_target(COMMAND, params))
+    let captured = crate::dialogs::params::captured(app, COMMAND);
+    crate::menus::view_cmds::dialogs::resolve_calculations_sources(app, &captured, &mut params).ok()?;
+    Some((COMMAND.to_owned(), app.with_mask_target(COMMAND, params)))
 }
 
 /// Alt+P toggles the open Calculations form's Preview check box; whether it did. The pinned
