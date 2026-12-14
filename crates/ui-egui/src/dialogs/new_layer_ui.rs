@@ -295,3 +295,7 @@ mod tests {
 #[cfg(test)]
 #[path = "new_layer_opacity_slider_tests.rs"]
 mod new_layer_opacity_slider_tests;
+
+#[cfg(test)]
+#[path = "new_layer_opacity_field_tests.rs"]
+mod new_layer_opacity_field_tests;
