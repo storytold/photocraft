@@ -33,15 +33,33 @@ pub struct ChannelView {
     /// Visible alpha channels (missing entries are hidden).
     pub alpha_visible: Vec<bool>,
     pub quick_mask_hidden: bool,
+    /// Every ink of a Multichannel document is targeted together, as every colour channel is while
+    /// the composite is targeted in RGB (#19850). `target` is then the first ink, and pixel commands
+    /// run on each ink plate in turn (`ink_fan_out`). Targeting a row clears it.
+    pub all_inks: bool,
     /// The ink channel targeted when a Multichannel document entered Quick Mask, targeted
     /// again on exit (#19853).
     #[serde(skip)]
     pub before_quick_mask: Option<ChannelTarget>,
+    /// `all_inks` as it was when Quick Mask was entered, so leaving it gives every ink back (#19850).
+    #[serde(skip)]
+    pub all_inks_before_quick_mask: bool,
     /// ⌥-click view of the active layer's mask (#196); see [`crate::mask_view_cmds`].
     pub layer_mask: Option<crate::mask_view_cmds::LayerMaskView>,
 }
 
 impl ChannelView {
+    /// The refusal for a command that reads one channel from the Channels target while every ink
+    /// of a Multichannel document is targeted (#19850): the target is then all of the inks, and
+    /// the command has no defined result for them, so it names no channel rather than picking the
+    /// first ink. Naming a channel in the call still works.
+    pub(crate) fn refuse_all_inks(&self, cmd: &str) -> Result<(), super::EngineError> {
+        if self.all_inks {
+            return Err(super::EngineError::BadParams { cmd: cmd.into(), msg: "every ink is targeted; target one channel (or name it) first".into() });
+        }
+        Ok(())
+    }
+
     /// Regular alpha channels share the layer-mask swatches; spot channels keep the pixel pair.
     pub fn targets_alpha_swatches(&self, doc: &Document) -> bool {
         matches!(self.target, ChannelTarget::Alpha(i) if doc.channels.get(i).is_some_and(|channel| channel.spot.is_none()))
@@ -97,11 +115,19 @@ pub(crate) fn fix_view(st: &mut DocState) {
     let active = st.active_layer.and_then(|id| st.doc.layer(id));
     let missing_layer_mask = active.is_none_or(|l| l.mask.is_none());
     let missing_vector_mask = active.is_none_or(|l| l.vector_mask.is_none());
+    let multichannel = st.doc.mode == ColorMode::Multichannel;
+    let st_inks: Vec<bool> = st.doc.channels.iter().map(|c| c.spot.is_some()).collect();
     {
         let v = &mut st.channel_view;
         v.alpha_visible.truncate(n);
+        if v.all_inks && !(multichannel && matches!(v.target, ChannelTarget::Alpha(i) if st_inks.get(i).copied().unwrap_or(false))) {
+            v.all_inks = false;
+        }
         v.color_hidden.truncate(colors);
         v.selected_colors.retain(|k| *k < colors);
+        if !quick || v.before_quick_mask.is_none() {
+            v.all_inks_before_quick_mask = false;
+        }
         if !quick {
             v.before_quick_mask = None;
         }
