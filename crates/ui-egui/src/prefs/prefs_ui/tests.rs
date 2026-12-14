@@ -2192,3 +2192,11 @@ fn collapsed_action_set_folders_survive_a_restart() {
     tick(&mut again, &ctx);
     assert_eq!(again.ui.actions.panel.settings.collapsed_sets, ["Portrait"]);
 }
+
+// The page's own tests, in a file of their own; this module is compiled only for tests.
+#[path = "guides_grid_page_layout_tests.rs"]
+mod guides_grid_page_layout_tests;
+
+// Preferences › Tools hover texts (#19008); this module is test-only already, so the file needs no gate of its own.
+#[path = "tools_tooltips_tests.rs"]
+mod tools_tooltips_tests;

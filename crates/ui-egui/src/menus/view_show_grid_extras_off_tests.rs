@@ -1,5 +1,5 @@
 use egui::{Color32, Pos2, Rect, Shape, vec2};
-use photocraft_engine::prefs::LineStyle;
+use photocraft_engine::prefs::{GuideLineStyle, LineStyle};
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -32,7 +32,7 @@ fn toggling_grid_draws_it_without_restoring_hidden_extras() {
         g.grid_color = "#39af42".into();
         g.guide_color = "#bc254d".into();
         g.grid_style = LineStyle::Lines;
-        g.guide_style = LineStyle::Lines;
+        g.guide_style = GuideLineStyle::Lines;
     });
     app.ui.extras.rulers = false;
     app.ui.extras.grid = false;
