@@ -107,7 +107,17 @@ fn arrange_opens_floating_windows_at_half_the_document_area_on_scaled_displays()
     let window = app_window();
     for scale in [1.0, 1.25, 2.0] {
         for (command, count) in [("floatInWindow", 1), ("floatAllInWindows", 2)] {
-            let (mut app, ctx) = desktop(count, Some(window), scale);
+            // A window opens at its image's size, one image pixel per device pixel. Make each image half the
+            // document area in device pixels, as measured on an app with the same number of documents.
+            let measured = desktop(count, Some(window), scale).0.document_arrange_area.expect("the document area is laid out");
+            let image = (measured.size() * scale * 0.5).floor();
+            let (mut app, ctx) = desktop(0, Some(window), scale);
+            for number in 1..=count {
+                let params = json!({ "width": image.x as u32, "height": image.y as u32, "name": format!("doc {number}") });
+                app.run("file.new", params).expect("open test document");
+            }
+            app.sync_views();
+            pass(&mut app, &ctx, Some(window), scale);
             let area = app.document_arrange_area.expect("the document area is laid out");
             let opened = native_windows();
             arranged(&mut app, &ctx, command, json!({})).expect("Arrange opens the floating windows");
