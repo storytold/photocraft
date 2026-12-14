@@ -10,7 +10,7 @@ use crate::{BufferAlloc, InfallibleBufferAlloc};
 /// Build every effect map for `layer` from its alpha `shape` over `rect`.
 pub fn build_maps(layer: &Layer, shape: Vec<f32>, rect: Rect, light: &GlobalLight, tex: &TextureCtx) -> FxMaps {
     let prepared = PreparedPatterns::new(tex.patterns, PREPARED_PATTERN_BYTES);
-    build_maps_prepared(layer, shape, rect, light, tex, &prepared)
+    build_maps_prepared(layer, shape, rect, light, tex, &prepared, None)
 }
 
 /// How many region-sized arrays [`build_maps_prepared`] builds for `layer` (what
@@ -36,6 +36,9 @@ pub(crate) fn map_count(layer: &Layer) -> usize {
     1 + per + stroke + vector_outline
 }
 
+/// [`build_maps`] with prepared patterns. `stroke_canvas` is the frame of every gradient stroke
+/// when it doesn't follow the effect shape's bounds (a plain group's: the canvas, see
+/// `fx_cache::group_stroke_canvas`).
 pub(crate) fn build_maps_prepared(
     layer: &Layer,
     shape: Vec<f32>,
@@ -43,6 +46,7 @@ pub(crate) fn build_maps_prepared(
     light: &GlobalLight,
     tex: &TextureCtx,
     patterns: &PreparedPatterns<'_>,
+    stroke_canvas: Option<Rect>,
 ) -> FxMaps {
     let (w, h) = (rect.width() as usize, rect.height() as usize);
     let shape = Map { w, h, v: shape };
@@ -135,7 +139,8 @@ pub(crate) fn build_maps_prepared(
         {
             let out_w = stroke_widths(st).1;
             if !frames.iter().any(|f| f.0 == out_w.to_bits()) {
-                frames.push((out_w.to_bits(), stroke_frame(gradient_shape.as_ref().map_or(Rect::EMPTY, |s| s.bounds), out_w, rect)));
+                let frame = stroke_canvas.unwrap_or_else(|| stroke_frame(gradient_shape.as_ref().map_or(Rect::EMPTY, |s| s.bounds), out_w, rect));
+                frames.push((out_w.to_bits(), frame));
             }
         }
     }
@@ -898,7 +903,8 @@ pub fn stroke_widths(st: &photocraft_doc::StrokeFx) -> (f32, f32) {
 /// effect shape (over `rect`) grown by the stroke's outside width less one pixel. Photoshop
 /// spans the gradient over the stroke's extent, not the layer's: a 4 px outside stroke around a
 /// 22 px square runs its 90° gradient over 28 px (psd-tools stroke-effects), a 3 px one around
-/// 36 px of type over 40 px (psd-tools effect-stroke-gradient).
+/// 36 px of type over 40 px (psd-tools effect-stroke-gradient). A plain group's gradient stroke
+/// spans the canvas instead (`stroke_canvas` in [`build_maps_prepared`], #24131).
 fn stroke_frame(bounds: Rect, out_w: f32, rect: Rect) -> Rect {
     if bounds.is_empty() {
         return rect;

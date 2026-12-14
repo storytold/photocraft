@@ -777,3 +777,70 @@ fn inverted_shape_masked_short_of_the_border_strokes_the_mask_edge() {
         ],
     );
 }
+
+/// #24131: the issue's 40 × 200 document with a white rectangle at y 170..190 under a 5 px Inside
+/// gradient stroke (Linear 90°, Align with Layer on, black to (151, 36, 34)) on `holder`.
+fn tall_stroke_doc(holder: impl FnOnce(Layer, Effect) -> Layer) -> Document {
+    let mut d = doc(40, 200);
+    let mut rect = Layer::raster("rect", PixelFormat::RGBA8);
+    rect.surface_mut().unwrap().fill_rect(Rect::new(5, 170, 35, 190), &[1.0, 1.0, 1.0, 1.0]);
+    let g = Gradient {
+        stops: vec![(0.0, Color::BLACK), (1.0, Color::rgb(151.0 / 255.0, 36.0 / 255.0, 34.0 / 255.0))],
+        angle: 90.0,
+        align: true,
+        ..Gradient::default()
+    };
+    d.layers.push(holder(rect, stroke(5.0, StrokePosition::Inside, FxPaint::Gradient(g))));
+    d
+}
+
+/// Red at `(x, y)` of the 90° black-to-red stroke gradient laid out in `frame`.
+fn tall_stroke_red(frame: Rect, x: i32, y: i32) -> f32 {
+    let (a, s, o) = crate::fill_layout::gradient_layout(GradientStyle::Linear, 90.0, 1.0, (0.0, 0.0), frame);
+    effects::gradient_t(GradientStyle::Linear, a, s, false, o, frame, x as f32 + 0.5, y as f32 + 0.5) * 151.0 / 255.0
+}
+
+#[test]
+fn gradient_stroke_on_a_group_spans_the_canvas() {
+    // The reference application lays a plain group's gradient stroke over the document canvas, not
+    // over its children's bounds: the stroke's top edge near the canvas bottom is nearly black.
+    let d = tall_stroke_doc(|rect, st| {
+        let mut g = Layer::group("group", vec![rect]);
+        g.effects.items = vec![st];
+        g
+    });
+    let (canvas, children) = (Rect::new(0, 0, 40, 200), Rect::new(5, 170, 35, 190));
+    for y in [170, 174, 185, 189] {
+        let p = px(&d, 20, y);
+        assert!((p[0] - tall_stroke_red(canvas, 20, y)).abs() <= E, "row {y}: {p:?}");
+    }
+    let p = px(&d, 20, 170);
+    assert!(p[0] < 0.2 && (tall_stroke_red(children, 20, 170) - p[0]).abs() > 0.3, "the children's frame would be red: {p:?}");
+}
+
+#[test]
+fn gradient_stroke_on_a_pixel_layer_or_an_artboard_keeps_its_own_frame() {
+    // The same stroke on the rectangle's pixel layer spans the rectangle, as before.
+    let d = tall_stroke_doc(|mut rect, st| {
+        rect.effects.items = vec![st];
+        rect
+    });
+    let children = Rect::new(5, 170, 35, 190);
+    for y in [170, 189] {
+        let p = px(&d, 20, y);
+        assert!((p[0] - tall_stroke_red(children, 20, y)).abs() <= E, "pixel layer row {y}: {p:?}");
+    }
+    // An artboard keeps today's frame (the issue measures plain groups only).
+    let d = tall_stroke_doc(|rect, st| {
+        let mut g = Layer::group("board", vec![rect]);
+        if let LayerContent::Group(grp) = &mut g.content {
+            grp.artboard = Some(photocraft_doc::Artboard::new(Rect::new(0, 100, 40, 200)));
+        }
+        g.effects.items = vec![st];
+        g
+    });
+    let Effect::Stroke(st) = &d.layers[1].effects.items[0] else { panic!("the artboard holds the stroke") };
+    assert_eq!(crate::stroke_frame(&d, &d.layers[1], st), Some(children), "artboard frame");
+    let p = px(&d, 20, 170);
+    assert!((p[0] - tall_stroke_red(children, 20, 170)).abs() <= E, "artboard: {p:?}");
+}
