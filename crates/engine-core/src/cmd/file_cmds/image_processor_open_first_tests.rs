@@ -4,15 +4,17 @@ use photocraft_raw::testgen::{DngSpec, mosaic, scene};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-fn raw(path: &Path) {
+type Fallible<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+fn raw(path: &Path) -> std::io::Result<()> {
     let (w, h) = (24, 16);
     let pixels = scene(w, h);
-    fs::write(path, DngSpec::cfa(w, h, mosaic(&pixels, w, [0, 1, 1, 2], 0, 65535)).build()).unwrap();
+    fs::write(path, DngSpec::cfa(w, h, mosaic(&pixels, w, [0, 1, 1, 2], 0, 65535)).build())
 }
-fn session() -> Session {
+fn session() -> Result<Session> {
     let mut s = crate::session();
-    s.execute("edit.colorSettings", json!({"askOnMismatch":false,"askOnMissing":false})).unwrap();
-    s
+    s.execute("edit.colorSettings", json!({"askOnMismatch":false,"askOnMissing":false}))?;
+    Ok(s)
 }
 fn params(input: &[PathBuf], out: &Path) -> Value {
     json!({"input":input,"output":out,"format":"png"})
@@ -27,19 +29,20 @@ fn chosen(s: &Session, first: &Path) -> Value {
     defaults.resolution = 301;
     json!({"firstPath":first,"settings":settings,"defaults":defaults})
 }
-fn files(reply: &Value) -> Vec<Vec<u8>> {
-    reply["files"].as_array().unwrap().iter().map(|file| fs::read(file.as_str().unwrap()).unwrap()).collect()
+fn files(reply: &Value) -> Fallible<Vec<Vec<u8>>> {
+    let paths: Vec<PathBuf> = serde_json::from_value(reply["files"].clone())?;
+    Ok(paths.into_iter().map(fs::read).collect::<std::io::Result<Vec<_>>>()?)
 }
 
-fn pixels(path: &str) -> Vec<[f32; 4]> {
-    let doc = photocraft_io::import(path, &fs::read(path).unwrap()).unwrap().document;
-    photocraft_compose::render(&doc, photocraft_geom::Rect::new(0, 0, doc.size.width as i32, doc.size.height as i32)).px.clone()
+fn pixels(path: &str) -> Fallible<Vec<[f32; 4]>> {
+    let doc = photocraft_io::import(path, &fs::read(path)?)?.document;
+    Ok(photocraft_compose::render(&doc, photocraft_geom::Rect::new(0, 0, doc.size.width as i32, doc.size.height as i32)).px.clone())
 }
 
 #[test]
 fn option_is_strictly_boolean_before_any_file_reads_or_writes() {
     let root = tempfile::tempdir().unwrap();
-    let mut s = session();
+    let mut s = session().unwrap();
     for wrong in [Value::Null, json!(1), json!("true"), json!([]), json!({})] {
         let result = s.execute(IMAGE_PROCESSOR, json!({"input":["missing.dng"],"output":root.path().join("out"),"openFirstImage":wrong}));
         assert!(matches!(result,Err(EngineError::BadParams{ref msg,..}) if msg.contains("openFirstImage")), "{result:?}");
@@ -51,8 +54,8 @@ fn option_is_strictly_boolean_before_any_file_reads_or_writes() {
 fn first_raw_requests_settings_before_any_mutation_in_both_output_modes() {
     let root = tempfile::tempdir().unwrap();
     let first = root.path().join("a.dng");
-    raw(&first);
-    let mut s = session();
+    raw(&first).unwrap();
+    let mut s = session().unwrap();
     let before = serde_json::to_value(s.prefs()).unwrap();
     for multi in [false, true] {
         let out = root.path().join(if multi { "multi" } else { "single" });
@@ -76,14 +79,14 @@ fn first_raw_requests_settings_before_any_mutation_in_both_output_modes() {
 fn omitted_and_false_keep_silent_raw_processing_identical() {
     let root = tempfile::tempdir().unwrap();
     let first = root.path().join("a.dng");
-    raw(&first);
-    let mut s = session();
+    raw(&first).unwrap();
+    let mut s = session().unwrap();
     let baseline = s.execute(IMAGE_PROCESSOR, params(std::slice::from_ref(&first), &root.path().join("baseline"))).unwrap();
     let mut p = params(&[first], &root.path().join("off"));
     p["openFirstImage"] = json!(false);
     let off = s.execute(IMAGE_PROCESSOR, p).unwrap();
     assert_eq!(baseline["errors"], json!([]));
-    assert_eq!(files(&baseline), files(&off));
+    assert_eq!(files(&baseline).unwrap(), files(&off).unwrap());
     assert!(s.documents().is_empty());
 }
 
@@ -92,9 +95,9 @@ fn selected_settings_reach_every_raw_without_changing_defaults_or_a_later_run() 
     let root = tempfile::tempdir().unwrap();
     let a = root.path().join("a.dng");
     let b = root.path().join("b.dng");
-    raw(&a);
-    raw(&b);
-    let mut s = session();
+    raw(&a).unwrap();
+    raw(&b).unwrap();
+    let mut s = session().unwrap();
     let before = serde_json::to_value(s.prefs()).unwrap();
     let baseline = s.execute(IMAGE_PROCESSOR, params(&[a.clone(), b.clone()], &root.path().join("baseline"))).unwrap();
     let mut p = params(&[a.clone(), b.clone()], &root.path().join("chosen"));
@@ -102,10 +105,10 @@ fn selected_settings_reach_every_raw_without_changing_defaults_or_a_later_run() 
     p["rawSettings"] = chosen(&s, &a);
     let selected = s.execute(IMAGE_PROCESSOR, p).unwrap();
     assert_eq!(selected["errors"], json!([]), "{selected}");
-    let output = files(&selected);
+    let output = files(&selected).unwrap();
     assert_eq!(output.len(), 2);
-    assert_eq!(pixels(selected["files"][0].as_str().unwrap()), pixels(selected["files"][1].as_str().unwrap()));
-    assert_ne!(pixels(selected["files"][0].as_str().unwrap()), pixels(baseline["files"][0].as_str().unwrap()));
+    assert_eq!(pixels(selected["files"][0].as_str().unwrap()).unwrap(), pixels(selected["files"][1].as_str().unwrap()).unwrap());
+    assert_ne!(pixels(selected["files"][0].as_str().unwrap()).unwrap(), pixels(baseline["files"][0].as_str().unwrap()).unwrap());
     for file in selected["files"].as_array().unwrap() {
         let path = file.as_str().unwrap();
         let doc = photocraft_io::import(path, &fs::read(path).unwrap()).unwrap().document;
@@ -114,7 +117,7 @@ fn selected_settings_reach_every_raw_without_changing_defaults_or_a_later_run() 
     }
     assert_eq!(serde_json::to_value(s.prefs()).unwrap(), before);
     let later = s.execute(IMAGE_PROCESSOR, params(&[a, b], &root.path().join("later"))).unwrap();
-    assert_eq!(files(&later), files(&baseline));
+    assert_eq!(files(&later).unwrap(), files(&baseline).unwrap());
     assert!(s.batch_raw_open.is_none());
 }
 
@@ -124,21 +127,21 @@ fn non_raw_first_has_no_dialog_and_same_outputs_even_with_later_raw() {
     let ppm = root.path().join("first.ppm");
     fs::write(&ppm, b"P6\n2 1\n255\n\xff\0\0\0\xff\0").unwrap();
     let dng = root.path().join("second.dng");
-    raw(&dng);
-    let mut s = session();
+    raw(&dng).unwrap();
+    let mut s = session().unwrap();
     let off = s.execute(IMAGE_PROCESSOR, params(&[ppm.clone(), dng.clone()], &root.path().join("off"))).unwrap();
     let mut p = params(&[ppm, dng], &root.path().join("on"));
     p["openFirstImage"] = json!(true);
     let on = s.execute(IMAGE_PROCESSOR, p).unwrap();
     assert!(on.get("pending").is_none());
     assert_eq!(on["errors"], json!([]));
-    assert_eq!(files(&off), files(&on));
+    assert_eq!(files(&off).unwrap(), files(&on).unwrap());
 }
 
 #[test]
 fn document_sources_ignore_the_option_and_preserve_open_work() {
     let root = tempfile::tempdir().unwrap();
-    let mut s = session();
+    let mut s = session().unwrap();
     s.execute("file.new", json!({"width":8,"height":6,"background":"#806040"})).unwrap();
     let id = s.active().unwrap().doc.id;
     let history = s.active().unwrap().history.past_len();
@@ -160,9 +163,9 @@ fn changed_first_input_or_invalid_settings_write_nothing() {
     let root = tempfile::tempdir().unwrap();
     let a = root.path().join("a.dng");
     let b = root.path().join("b.dng");
-    raw(&a);
-    raw(&b);
-    let mut s = session();
+    raw(&a).unwrap();
+    raw(&b).unwrap();
+    let mut s = session().unwrap();
     let out = root.path().join("out");
     let mut p = params(std::slice::from_ref(&b), &out);
     p["openFirstImage"] = json!(true);
@@ -179,9 +182,9 @@ fn selected_settings_are_used_for_every_enabled_output_format() {
     let root = tempfile::tempdir().unwrap();
     let a = root.path().join("a.dng");
     let b = root.path().join("b.dng");
-    raw(&a);
-    raw(&b);
-    let mut s = session();
+    raw(&a).unwrap();
+    raw(&b).unwrap();
+    let mut s = session().unwrap();
     let reply = s
         .execute(
             IMAGE_PROCESSOR,
@@ -191,8 +194,8 @@ fn selected_settings_are_used_for_every_enabled_output_format() {
     assert_eq!(reply["errors"], json!([]), "{reply}");
     let paths = reply["files"].as_array().unwrap();
     assert_eq!(paths.len(), 4);
-    for pair in paths.chunks_exact(2) {
-        assert_eq!(pixels(pair[0].as_str().unwrap()), pixels(pair[1].as_str().unwrap()));
+    for pair in paths.as_chunks::<2>().0 {
+        assert_eq!(pixels(pair[0].as_str().unwrap()).unwrap(), pixels(pair[1].as_str().unwrap()).unwrap());
     }
     assert!(s.documents().is_empty());
     assert!(s.batch_raw_open.is_none());
@@ -202,8 +205,8 @@ fn selected_settings_are_used_for_every_enabled_output_format() {
 fn unavailable_profile_exports_with_fallback_notice_in_both_output_modes() {
     let root = tempfile::tempdir().unwrap();
     let first = root.path().join("first.dng");
-    raw(&first);
-    let mut s = session();
+    raw(&first).unwrap();
+    let mut s = session().unwrap();
     let before = serde_json::to_value(s.prefs()).unwrap();
     for multi in [false, true] {
         let mut p = params(std::slice::from_ref(&first), &root.path().join(if multi { "multi" } else { "single" }));
@@ -229,7 +232,7 @@ fn unavailable_profile_exports_with_fallback_notice_in_both_output_modes() {
         p["rawSettings"]["defaults"] = serde_json::to_value(defaults).unwrap();
         p["output"] = json!(root.path().join(if multi { "factory-multi" } else { "factory-single" }));
         let factory = s.execute(IMAGE_PROCESSOR, p).unwrap();
-        assert_eq!(pixels(result["files"][0].as_str().unwrap()), pixels(factory["files"][0].as_str().unwrap()));
+        assert_eq!(pixels(result["files"][0].as_str().unwrap()).unwrap(), pixels(factory["files"][0].as_str().unwrap()).unwrap());
     }
     assert!(s.documents().is_empty());
     assert_eq!(serde_json::to_value(s.prefs()).unwrap(), before);
@@ -240,14 +243,14 @@ fn captured_crop_reaches_each_raw_instead_of_reading_each_sidecar() {
     let root = tempfile::tempdir().unwrap();
     let first = root.path().join("a.dng");
     let second = root.path().join("b.dng");
-    raw(&first);
-    raw(&second);
+    raw(&first).unwrap();
+    raw(&second).unwrap();
     let sidecar = photocraft_io::camera_raw_xmp::save_with_crop(
         &Default::default(),
         Some(photocraft_io::camera_raw_xmp::Crop { top: 0.0, left: 0.0, bottom: 1.0, right: 0.25 }),
     );
     fs::write(second.with_extension("xmp"), &sidecar).unwrap();
-    let mut s = session();
+    let mut s = session().unwrap();
     let mut p = params(&[first.clone(), second.clone()], &root.path().join("cropped"));
     p["openFirstImage"] = json!(true);
     p["rawSettings"] = chosen(&s, &first);
@@ -260,7 +263,7 @@ fn captured_crop_reaches_each_raw_instead_of_reading_each_sidecar() {
         let doc = photocraft_io::import(path, &fs::read(path).unwrap()).unwrap().document;
         assert_eq!((doc.size.width, doc.size.height), (12, 8));
     }
-    assert_eq!(pixels(result["files"][0].as_str().unwrap()), pixels(result["files"][1].as_str().unwrap()));
+    assert_eq!(pixels(result["files"][0].as_str().unwrap()).unwrap(), pixels(result["files"][1].as_str().unwrap()).unwrap());
     assert_eq!(fs::read_to_string(second.with_extension("xmp")).unwrap(), sidecar);
     p["rawSettings"]["crop"] = Value::Null;
     p["output"] = json!(root.path().join("uncropped"));
@@ -275,7 +278,7 @@ fn captured_crop_reaches_each_raw_instead_of_reading_each_sidecar() {
 #[test]
 fn invalid_explicit_crops_are_rejected_before_io() {
     let root = tempfile::tempdir().unwrap();
-    let mut s = session();
+    let mut s = session().unwrap();
     for crop in [
         json!({"top":0.5,"left":0.0,"bottom":0.5,"right":1.0}),
         json!({"top":-0.1,"left":0.0,"bottom":1.0,"right":1.0}),
@@ -298,8 +301,8 @@ fn action_playback_stops_at_a_raw_request_but_accepts_explicit_settings() {
     use crate::actions_cmds::{Action, ActionStep, ActionsExt};
     let root = tempfile::tempdir().unwrap();
     let first = root.path().join("first.dng");
-    raw(&first);
-    let mut s = session();
+    raw(&first).unwrap();
+    let mut s = session().unwrap();
     s.execute("file.new", json!({"width":4,"height":4})).unwrap();
     let mut request = params(std::slice::from_ref(&first), &root.path().join("request"));
     request["openFirstImage"] = json!(true);
@@ -331,8 +334,8 @@ fn processor_run_action_also_stops_at_a_nested_raw_request() {
     use crate::actions_cmds::{Action, ActionStep, ActionsExt};
     let root = tempfile::tempdir().unwrap();
     let first = root.path().join("first.dng");
-    raw(&first);
-    let mut s = session();
+    raw(&first).unwrap();
+    let mut s = session().unwrap();
     s.execute("file.new", json!({"width":4,"height":4})).unwrap();
     let original = s.active().unwrap().doc.clone();
     let mut request = params(std::slice::from_ref(&first), &root.path().join("inner"));
@@ -352,7 +355,7 @@ fn processor_run_action_also_stops_at_a_nested_raw_request() {
 #[test]
 fn preview_ownership_is_session_local_and_liveness_checked_after_close() {
     let root = tempfile::tempdir().unwrap();
-    let mut s = session();
+    let mut s = session().unwrap();
     s.execute("file.new", json!({"width":4,"height":4})).unwrap();
     let owned = s.active().unwrap().doc.id;
     s.hold_image_processor_raw_preview(owned);
@@ -362,7 +365,7 @@ fn preview_ownership_is_session_local_and_liveness_checked_after_close() {
     assert!(matches!(reply,Err(EngineError::Other(ref error)) if error.contains("Finish the current RAW dialog")), "{reply:?}");
     assert!(!blocked.exists());
     assert_eq!(s.active().unwrap().doc.as_ref(), before.as_ref());
-    let mut other = session();
+    let mut other = session().unwrap();
     other.execute("file.new", json!({"width":4,"height":4})).unwrap();
     let reply = other.execute(IMAGE_PROCESSOR, json!({"source":"current","output":root.path().join("other-session"),"format":"png"})).unwrap();
     assert_eq!(reply["files"].as_array().unwrap().len(), 1);

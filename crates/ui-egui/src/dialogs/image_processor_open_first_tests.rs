@@ -14,43 +14,45 @@ use std::{
     path::{Path, PathBuf},
 };
 
-fn raw(path: &Path) {
+type Fallible<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+fn raw(path: &Path) -> std::io::Result<()> {
     let (w, h) = (24, 16);
-    fs::write(path, DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 65535)).build()).unwrap();
+    fs::write(path, DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 65535)).build())
 }
-fn app() -> Box<PhotocraftApp> {
+fn app() -> Fallible<Box<PhotocraftApp>> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-    app.run("file.new", json!({"name":"keep this","width":12,"height":8,"background":"#608040"})).unwrap();
-    app.run("prefs.set", json!({"values":{"rawDefaults.openInCameraRaw":false,"rawDefaults.writeXmpSidecars":false}})).unwrap();
-    app
+    app.run("file.new", json!({"name":"keep this","width":12,"height":8,"background":"#608040"}))?;
+    app.run("prefs.set", json!({"values":{"rawDefaults.openInCameraRaw":false,"rawDefaults.writeXmpSidecars":false}}))?;
+    Ok(app)
 }
 fn params(input: &[PathBuf], output: &Path) -> Value {
     json!({"input":input,"output":output,"format":"png","openFirstImage":true})
 }
-fn ui(app: &mut PhotocraftApp, request: Value) -> Value {
+fn ui(app: &mut PhotocraftApp, request: Value) -> Fallible<Value> {
     let ctx = app.ctx().clone();
-    let immediate = camera_raw_ui::menu(app, &ctx, "filter.cameraRaw", &json!({"ui":request})).unwrap().unwrap();
+    let immediate = camera_raw_ui::menu(app, &ctx, "filter.cameraRaw", &json!({"ui":request})).ok_or("RAW control request was not handled")??;
     if app.raw.is_none() {
-        return immediate;
+        return Ok(immediate);
     }
     for _ in 0..100 {
         crate::canvas::testing::frame(app);
         if let Some(reply) = app.raw_reply.take() {
-            return reply.unwrap();
+            return Ok(reply?);
         }
         craft::ui::runtime::pending::finish_jobs(app.ctx(), std::time::Duration::from_secs(30));
     }
-    panic!("RAW finish request did not complete")
+    Err("RAW finish request did not complete".into())
 }
 
-fn pixels(path: &str) -> Vec<[f32; 4]> {
-    let doc = photocraft_io::import(path, &fs::read(path).unwrap()).unwrap().document;
-    photocraft_compose::render(&doc, photocraft_geom::Rect::new(0, 0, doc.size.width as i32, doc.size.height as i32)).px.clone()
+fn pixels(path: &str) -> Fallible<Vec<[f32; 4]>> {
+    let doc = photocraft_io::import(path, &fs::read(path)?)?.document;
+    Ok(photocraft_compose::render(&doc, photocraft_geom::Rect::new(0, 0, doc.size.width as i32, doc.size.height as i32)).px.clone())
 }
 
 #[test]
 fn checkbox_defaults_off_and_only_folder_source_enables_it() {
-    let mut app = app();
+    let mut app = app().unwrap();
     let ctx = app.ctx().clone();
     crate::menus::invoke(&mut app, &ctx, COMMAND, json!({})).unwrap();
     let id = app.framework.dialogs.stack().top().unwrap();
@@ -77,9 +79,9 @@ fn raw_open_uses_chosen_settings_for_both_files_and_removes_only_its_preview() {
     let root = tempfile::tempdir().unwrap();
     let a = root.path().join("a.dng");
     let b = root.path().join("b.dng");
-    raw(&a);
-    raw(&b);
-    let mut app = app();
+    raw(&a).unwrap();
+    raw(&b).unwrap();
+    let mut app = app().unwrap();
     let original = app.session.active().unwrap().doc.clone();
     let history = app.session.active().unwrap().history.past_len();
     let defaults = serde_json::to_value(&app.session.prefs().raw_defaults).unwrap();
@@ -87,11 +89,11 @@ fn raw_open_uses_chosen_settings_for_both_files_and_removes_only_its_preview() {
     assert_eq!(reply["pending"], true);
     assert!(app.raw.is_some(), "the explicit option opens RAW even with its normal-open preference off");
     assert_eq!(app.session.documents().len(), 2);
-    let finished = ui(&mut app, json!({"set":{"exposure":1.25},"waitPreview":true,"commit":true}));
+    let finished = ui(&mut app, json!({"set":{"exposure":1.25},"waitPreview":true,"commit":true})).unwrap();
     assert_eq!(finished["errors"], json!([]), "{finished}");
     let files = finished["files"].as_array().unwrap();
     assert_eq!(files.len(), 2);
-    assert_eq!(pixels(files[0].as_str().unwrap()), pixels(files[1].as_str().unwrap()));
+    assert_eq!(pixels(files[0].as_str().unwrap()).unwrap(), pixels(files[1].as_str().unwrap()).unwrap());
     assert!(app.raw.is_none());
     assert!(app.raw_shelf.is_empty());
     assert_eq!(app.session.documents().len(), 1);
@@ -101,10 +103,10 @@ fn raw_open_uses_chosen_settings_for_both_files_and_removes_only_its_preview() {
     let later = app.run(COMMAND, params(&[a, b], &root.path().join("later"))).unwrap();
     assert_eq!(later["pending"], true);
     assert_eq!(camera_raw_ui::describe(&app)["params"]["exposure"], 0.0, "the previous run's settings did not leak");
-    let later = ui(&mut app, json!({"commit":true}));
+    let later = ui(&mut app, json!({"commit":true})).unwrap();
     assert_ne!(
-        pixels(files[0].as_str().unwrap()),
-        pixels(later["files"][0].as_str().unwrap()),
+        pixels(files[0].as_str().unwrap()).unwrap(),
+        pixels(later["files"][0].as_str().unwrap()).unwrap(),
         "the actual chosen exposure changes pixels at identical workflow settings"
     );
 }
@@ -113,12 +115,12 @@ fn raw_open_uses_chosen_settings_for_both_files_and_removes_only_its_preview() {
 fn cancel_removes_preview_writes_nothing_and_a_later_run_has_no_continuation() {
     let root = tempfile::tempdir().unwrap();
     let a = root.path().join("a.dng");
-    raw(&a);
+    raw(&a).unwrap();
     let out = root.path().join("cancelled");
-    let mut app = app();
+    let mut app = app().unwrap();
     let original = app.session.active().unwrap().doc.id;
     app.run(COMMAND, params(std::slice::from_ref(&a), &out)).unwrap();
-    let reply = ui(&mut app, json!({"cancel":true}));
+    let reply = ui(&mut app, json!({"cancel":true})).unwrap();
     assert_eq!(reply["cancelled"], true);
     assert!(!out.exists());
     assert!(app.raw.is_none());
@@ -136,12 +138,12 @@ fn changed_folder_first_input_fails_before_outputs_without_leaking_preview() {
     let root = tempfile::tempdir().unwrap();
     let input = root.path().join("input");
     fs::create_dir(&input).unwrap();
-    raw(&input.join("b.dng"));
+    raw(&input.join("b.dng")).unwrap();
     let out = root.path().join("out");
-    let mut app = app();
+    let mut app = app().unwrap();
     app.run(COMMAND, json!({"input":input,"output":out,"format":"png","openFirstImage":true})).unwrap();
-    raw(&input.join("a.dng"));
-    let reply = ui(&mut app, json!({"commit":true}));
+    raw(&input.join("a.dng")).unwrap();
+    let reply = ui(&mut app, json!({"commit":true})).unwrap();
     assert_eq!(reply["failed"], true, "{reply}");
     assert!(reply["error"].as_str().unwrap().contains("first"));
     assert!(!out.exists());
@@ -153,11 +155,11 @@ fn changed_folder_first_input_fails_before_outputs_without_leaking_preview() {
 
 #[test]
 fn ordinary_raw_filter_cancel_keeps_the_existing_document() {
-    let mut app = app();
+    let mut app = app().unwrap();
     let id = app.session.active().unwrap().doc.id;
     let ctx = app.ctx().clone();
     camera_raw_ui::menu(&mut app, &ctx, "filter.cameraRaw", &json!({})).unwrap().unwrap();
-    assert_eq!(ui(&mut app, json!({"cancel":true}))["cancelled"], true);
+    assert_eq!(ui(&mut app, json!({"cancel":true})).unwrap()["cancelled"], true);
     assert_eq!(app.session.documents().len(), 1);
     assert_eq!(app.session.active().unwrap().doc.id, id);
 }
@@ -179,7 +181,7 @@ fn xml_open_mapping_roundtrips_on_off_and_preserves_absent_false() {
 #[test]
 fn open_document_sources_never_start_a_raw_prompt_even_with_the_option_on() {
     let root = tempfile::tempdir().unwrap();
-    let mut app = app();
+    let mut app = app().unwrap();
     let id = app.session.active().unwrap().doc.id;
     let history = app.session.active().unwrap().history.past_len();
     for source in ["current", "open"] {
@@ -197,13 +199,13 @@ fn open_document_sources_never_start_a_raw_prompt_even_with_the_option_on() {
 fn gated_first_preview_does_not_read_implicit_sidecars_and_keeps_source_identity() {
     let root = tempfile::tempdir().unwrap();
     let a = root.path().join("a.dng");
-    raw(&a);
+    raw(&a).unwrap();
     let mut from_sidecar = photocraft_algo::camera_raw::CameraRaw::default();
     from_sidecar.exposure = 2.0;
     let sidecar = photocraft_io::camera_raw_xmp::save(&from_sidecar);
     fs::write(a.with_extension("xmp"), &sidecar).unwrap();
     for gated in [false, true] {
-        let mut app = app();
+        let mut app = app().unwrap();
         app.automation_input = gated;
         let before = serde_json::to_value(&app.session.prefs().raw_defaults).unwrap();
         app.run(COMMAND, params(std::slice::from_ref(&a), &root.path().join(if gated { "gated" } else { "interactive" }))).unwrap();
@@ -211,7 +213,7 @@ fn gated_first_preview_does_not_read_implicit_sidecars_and_keeps_source_identity
         assert_eq!(app.raw.as_ref().unwrap().raw_open.as_ref().unwrap().path.as_deref(), a.to_str(), "source path stays available to the existing workspace");
         assert_eq!(shown["params"]["exposure"], if gated { 0.0 } else { 2.0 }, "gated={gated}");
         assert_eq!(serde_json::to_value(&app.session.prefs().raw_defaults).unwrap(), before);
-        assert_eq!(ui(&mut app, json!({"cancel":true}))["cancelled"], true);
+        assert_eq!(ui(&mut app, json!({"cancel":true})).unwrap()["cancelled"], true);
         assert_eq!(app.session.documents().len(), 1);
     }
     assert_eq!(fs::read_to_string(a.with_extension("xmp")).unwrap(), sidecar);
@@ -221,8 +223,8 @@ fn gated_first_preview_does_not_read_implicit_sidecars_and_keeps_source_identity
 fn another_run_cannot_export_the_temporary_first_preview_before_confirmation() {
     let root = tempfile::tempdir().unwrap();
     let a = root.path().join("a.dng");
-    raw(&a);
-    let mut app = app();
+    raw(&a).unwrap();
+    let mut app = app().unwrap();
     app.run(COMMAND, params(&[a], &root.path().join("first"))).unwrap();
     let owned = app.raw.as_ref().unwrap().raw_open.as_ref().unwrap().document;
     let other = root.path().join("other");
@@ -230,7 +232,7 @@ fn another_run_cannot_export_the_temporary_first_preview_before_confirmation() {
     assert!(reply.is_err(), "a second run reached export, including the temporary preview: {reply:?}");
     assert!(!other.exists());
     assert_eq!(app.raw.as_ref().unwrap().raw_open.as_ref().unwrap().document, owned);
-    assert_eq!(ui(&mut app, json!({"cancel":true}))["cancelled"], true);
+    assert_eq!(ui(&mut app, json!({"cancel":true})).unwrap()["cancelled"], true);
     assert_eq!(app.session.documents().len(), 1);
     let fresh = app.run(COMMAND, json!({"source":"open","output":root.path().join("fresh"),"format":"png"})).unwrap();
     assert_eq!(fresh["files"].as_array().unwrap().len(), 1, "the guard does not leak after cancel");
@@ -241,8 +243,8 @@ fn first_raw_supported_crop_is_captured_before_preview_cleanup() {
     let root = tempfile::tempdir().unwrap();
     let a = root.path().join("a.dng");
     let b = root.path().join("b.dng");
-    raw(&a);
-    raw(&b);
+    raw(&a).unwrap();
+    raw(&b).unwrap();
     let crop = photocraft_io::camera_raw_xmp::Crop { top: 0.25, left: 0.25, bottom: 0.75, right: 0.75 };
     let first_xmp = photocraft_io::camera_raw_xmp::save_with_crop(&Default::default(), Some(crop));
     let second_xmp = photocraft_io::camera_raw_xmp::save_with_crop(
@@ -251,10 +253,10 @@ fn first_raw_supported_crop_is_captured_before_preview_cleanup() {
     );
     fs::write(a.with_extension("xmp"), &first_xmp).unwrap();
     fs::write(b.with_extension("xmp"), &second_xmp).unwrap();
-    let mut app = app();
+    let mut app = app().unwrap();
     app.run(COMMAND, params(&[a.clone(), b.clone()], &root.path().join("cropped"))).unwrap();
     assert_eq!(app.raw.as_ref().unwrap().raw_open.as_ref().unwrap().crop, Some(crop));
-    let result = ui(&mut app, json!({"commit":true}));
+    let result = ui(&mut app, json!({"commit":true})).unwrap();
     assert_eq!(result["errors"], json!([]), "{result}");
     assert_eq!(result["files"].as_array().unwrap().len(), 2);
     for path in result["files"].as_array().unwrap() {
@@ -262,33 +264,34 @@ fn first_raw_supported_crop_is_captured_before_preview_cleanup() {
         let doc = photocraft_io::import(path, &fs::read(path).unwrap()).unwrap().document;
         assert_eq!((doc.size.width, doc.size.height), (12, 8));
     }
-    assert_eq!(pixels(result["files"][0].as_str().unwrap()), pixels(result["files"][1].as_str().unwrap()));
+    assert_eq!(pixels(result["files"][0].as_str().unwrap()).unwrap(), pixels(result["files"][1].as_str().unwrap()).unwrap());
     assert!(app.raw.is_none());
     assert_eq!(app.session.documents().len(), 1);
     assert_eq!(fs::read_to_string(a.with_extension("xmp")).unwrap(), first_xmp);
     assert_eq!(fs::read_to_string(b.with_extension("xmp")).unwrap(), second_xmp);
 }
 
-fn processor_action(app: &mut PhotocraftApp, name: &str, request: Value) {
+fn processor_action(app: &mut PhotocraftApp, name: &str, request: Value) -> Fallible<()> {
     use photocraft_engine::actions_cmds::{Action, ActionStep, ActionsExt};
     app.session
         .actions_mut()
         .list
         .push(Action::new(name, vec![ActionStep::new(COMMAND, request), ActionStep::new("layer.new.layer", json!({"name":"After RAW"}))]))
-        .unwrap();
+        .map_err(|error| format!("{error:?}"))?;
+    Ok(())
 }
 
 #[test]
 fn action_step_cannot_export_an_owned_unconfirmed_preview() {
     let root = tempfile::tempdir().unwrap();
     let first = root.path().join("first.dng");
-    raw(&first);
-    let mut app = app();
+    raw(&first).unwrap();
+    let mut app = app().unwrap();
     app.run(COMMAND, params(&[first], &root.path().join("first"))).unwrap();
     let owned = app.raw.as_ref().unwrap().raw_open.as_ref().unwrap().document;
     let before = app.session.active().unwrap().doc.clone();
     let out = root.path().join("other");
-    processor_action(&mut app, "Export open", json!({"source":"open","output":out,"format":"png"}));
+    processor_action(&mut app, "Export open", json!({"source":"open","output":out,"format":"png"})).unwrap();
     let result = crate::actions::play(&mut app, &json!({"action":"Export open"})).unwrap();
     assert_eq!(result["failed"]["step"], 0, "{result}");
     assert!(result["failed"]["error"].as_str().unwrap().contains("Finish the current RAW dialog"));
@@ -301,10 +304,10 @@ fn action_step_cannot_export_an_owned_unconfirmed_preview() {
 fn action_step_reports_unsupported_raw_request_and_does_not_run_later_steps() {
     let root = tempfile::tempdir().unwrap();
     let first = root.path().join("first.dng");
-    raw(&first);
-    let mut app = app();
+    raw(&first).unwrap();
+    let mut app = app().unwrap();
     let out = root.path().join("request");
-    processor_action(&mut app, "Needs RAW", params(&[first], &out));
+    processor_action(&mut app, "Needs RAW", params(&[first], &out)).unwrap();
     let result = crate::actions::play(&mut app, &json!({"action":"Needs RAW"})).unwrap();
     assert_eq!(result["failed"]["step"], 0, "{result}");
     assert!(result["failed"]["error"].as_str().unwrap().contains("explicit RAW settings"));
@@ -313,11 +316,11 @@ fn action_step_reports_unsupported_raw_request_and_does_not_run_later_steps() {
     assert_eq!(app.session.documents().len(), 1);
     assert!(!app.session.active().unwrap().doc.layers.iter().any(|layer| layer.name == "After RAW"));
 
-    let mut ordinary = self::app();
+    let mut ordinary = self::app().unwrap();
     let out = root.path().join("silent");
     let mut request = params(&[root.path().join("first.dng")], &out);
     request["openFirstImage"] = json!(false);
-    processor_action(&mut ordinary, "Silent RAW", request);
+    processor_action(&mut ordinary, "Silent RAW", request).unwrap();
     let result = crate::actions::play(&mut ordinary, &json!({"action":"Silent RAW"})).unwrap();
     assert!(result.get("failed").is_none(), "{result}");
     assert_eq!(fs::read_dir(out).unwrap().count(), 1);
@@ -330,8 +333,8 @@ fn script_inside_action_cannot_export_pending_preview_and_cleanup_restores_scrip
     use photocraft_engine::actions_cmds::{Action, ActionStep, ActionsExt};
     let root = tempfile::tempdir().unwrap();
     let first = root.path().join("first.dng");
-    raw(&first);
-    let mut app = app();
+    raw(&first).unwrap();
+    let mut app = app().unwrap();
     app.run(COMMAND, params(&[first], &root.path().join("first"))).unwrap();
     let owned = app.raw.as_ref().unwrap().raw_open.as_ref().unwrap().document;
     let before = app.session.active().unwrap().doc.clone();
@@ -367,8 +370,8 @@ fn script_inside_action_cannot_export_pending_preview_and_cleanup_restores_scrip
 fn closing_owned_preview_cannot_leave_a_stale_guard_on_unrelated_documents() {
     let root = tempfile::tempdir().unwrap();
     let first = root.path().join("first.dng");
-    raw(&first);
-    let mut app = app();
+    raw(&first).unwrap();
+    let mut app = app().unwrap();
     app.run(COMMAND, params(&[first], &root.path().join("first"))).unwrap();
     let owned = app.raw.as_ref().unwrap().raw_open.as_ref().unwrap().document;
     let index = app.session.documents().iter().position(|state| state.doc.id == owned).unwrap();

@@ -453,7 +453,7 @@ fn run_processor_action(scratch: &mut Session, action: Option<&ProcessorAction>,
 }
 
 enum ProcessorInputs<'a> {
-    Folder(Vec<BatchInput>, Option<first_raw::Settings>),
+    Folder(Vec<BatchInput>, Option<&'a first_raw::Settings>),
     Documents(Vec<&'a crate::DocState>),
 }
 
@@ -476,7 +476,7 @@ fn image_processor_formats(s: &Session, p: &Value, source: &str, output: &str, r
             if let Some(request) = first_raw::request(&raw, &inputs)? {
                 return Ok(request);
             }
-            ProcessorInputs::Folder(inputs, raw.selected)
+            ProcessorInputs::Folder(inputs, raw.selected.as_ref())
         }
         "current" => ProcessorInputs::Documents(vec![s.active().ok_or(EngineError::NoDocument)?]),
         _ if s.documents().is_empty() => return Err(EngineError::NoDocument),
@@ -521,7 +521,7 @@ fn run_processor_formats_with(
         };
         let mut result = match inputs {
             ProcessorInputs::Folder(inputs, raw) => {
-                process_image_processor_folder(FolderSource { session: s, raw: raw.as_ref() }, inputs, output, format.extension, format.save, &opened, &process)
+                process_image_processor_folder(FolderSource { session: s, raw: *raw }, inputs, output, format.extension, format.save, &opened, &process)
             }
             ProcessorInputs::Documents(documents) => process_document_copies(s, documents, output, format.extension, format.save, &process),
         };
