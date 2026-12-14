@@ -43,8 +43,6 @@ pub(crate) struct TypeState {
     pub(super) press_alt: bool,
     /// A Shift-only press can place new point text above the selection.
     press_shift: bool,
-    /// Only the new paragraph drag reads the snap-suspend modifiers from its press.
-    press_snap_mods: Mods,
     /// The press of this pass ended an open session (the editor commits on a background press): it starts no new
     /// text, as in Photoshop. Set by the canvas controls before the tool runs, taken by the press, cleared by `drain`.
     pub(super) began_with_session: bool,
@@ -84,7 +82,6 @@ pub(crate) fn drain(state: &mut TypeState, in_gesture: bool) {
         state.shift_after_commit = false;
         state.shift_after_commit_moved = false;
         state.press_shift = false;
-        state.press_snap_mods = Mods::NONE;
     }
 }
 
@@ -239,9 +236,10 @@ struct BoxDrag {
     lines: Vec<SnapLine>,
 }
 
-/// The raw motion decides if there is a box. Snap only its moving corner, using the modifiers
-/// held at press. The preview keeps the raw press point. A snapped axis saves both corners
-/// exactly. Round an unsnapped axis unless that would collapse its span to zero.
+/// The raw motion decides if there is a box. Snap only its moving corner, using the live
+/// modifiers (Control suspends snapping while held). The preview keeps the raw press point. A
+/// snapped axis saves both corners exactly. Round an unsnapped axis unless that would collapse its
+/// span to zero.
 fn box_drag(app: &PhotocraftApp, start: kurbo::Point, end: kurbo::Point, alt: bool, mods: Mods, snap: Option<&Snap>, point_zoom: f64) -> Option<BoxDrag> {
     if !makes_box(point_zoom, [start.x, start.y], [end.x, end.y]) {
         return None;
@@ -478,7 +476,7 @@ impl TypeTool<'_> {
         let end = space.view.to_doc(cx.pointer?.pos);
         // Shift drags after committing text keep the ordinary outline.
         let snap = self.snap.as_ref().filter(|_| !self.state.shift_after_commit);
-        self.scope.with_app(|app| box_drag(app, start, end, self.state.press_alt, self.state.press_snap_mods, snap, space.view.zoom))
+        self.scope.with_app(|app| box_drag(app, start, end, self.state.press_alt, cx.mods, snap, space.view.zoom))
     }
 }
 
@@ -501,7 +499,6 @@ impl CanvasTool for TypeTool<'_> {
         self.state.press = (action == ToolAction::Claimed).then_some(at);
         self.state.press_alt = action == ToolAction::Claimed && pointer.mods.alt;
         self.state.press_shift = action == ToolAction::Claimed && pointer.mods.shift && !pointer.mods.alt && !pointer.mods.cmd && !pointer.mods.ctrl;
-        self.state.press_snap_mods = if action == ToolAction::Claimed { pointer.mods } else { Mods::NONE };
         action
     }
 
@@ -549,7 +546,6 @@ impl CanvasTool for TypeTool<'_> {
         let after_commit = std::mem::take(&mut self.state.shift_after_commit);
         let dragged = std::mem::take(&mut self.state.shift_after_commit_moved);
         let shift = std::mem::take(&mut self.state.press_shift);
-        let mods = std::mem::take(&mut self.state.press_snap_mods);
         let Some(space) = cx.space() else { return };
         let end = space.view.to_doc(pointer.pos);
         let ctx = self.scope.ctx().clone();
@@ -559,7 +555,7 @@ impl CanvasTool for TypeTool<'_> {
             if after_commit && (dragged || moved(space.view.zoom, [start.x, start.y], [end.x, end.y])) {
                 return;
             }
-            let bounds = box_drag(app, start, end, alt, mods, self.snap.as_ref(), space.view.zoom).map(|drag| drag.params);
+            let bounds = box_drag(app, start, end, alt, pointer.mods, self.snap.as_ref(), space.view.zoom).map(|drag| drag.params);
             create_text(app, [start.x, start.y], [end.x, end.y], bounds, alt, shift);
             // The new session's editor takes the keyboard from the pass it opens, as an edit of existing text does.
             if app.ui.text_edit.is_some() {
@@ -572,7 +568,6 @@ impl CanvasTool for TypeTool<'_> {
         self.state.press = None;
         self.state.press_alt = false;
         self.state.press_shift = false;
-        self.state.press_snap_mods = Mods::NONE;
         self.state.began_with_session = false;
         self.state.shift_after_commit = false;
         self.state.shift_after_commit_moved = false;
