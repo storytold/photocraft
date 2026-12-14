@@ -1767,6 +1767,58 @@ fn distant_group_effect_pages_reuse_same_window_within_a_band() {
 }
 
 #[test]
+fn off_canvas_child_source_keeps_gradient_frame_for_translated_parent_shadow() {
+    fn document(canvas_width: u32) -> (Document, StrokeFx) {
+        let mut d = doc_white(canvas_width, 100);
+        let mut child = solid_layer("off-canvas source", Rect::new(1_300, 20, 1_320, 40), [1.0, 0.0, 0.0, 1.0]);
+        child.effects.items = vec![Effect::DropShadow(shadow(600.0, 0.0))];
+
+        let st = StrokeFx {
+            common: FxCommon::new(photocraft_color::BlendMode::Normal, 1.0),
+            size: 4.0,
+            position: StrokePosition::Outside,
+            paint: FxPaint::Gradient(Gradient {
+                stops: vec![(0.0, Color::rgb(1.0, 0.0, 0.0)), (1.0, Color::rgb(0.0, 0.0, 1.0))],
+                style: photocraft_doc::GradientStyle::Linear,
+                ..Gradient::default()
+            }),
+            overprint: false,
+        };
+        let mut group = Layer::group("styled parent", vec![child]);
+        group.effects.items = vec![Effect::Stroke(st.clone()), Effect::DropShadow(shadow(600.0, 0.0))];
+        d.layers.push(group);
+        (d, st)
+    }
+
+    fn sampled_stroke_frame(d: &Document, group: &Layer, st: &StrokeFx) -> Rect {
+        let windows = [Rect::new(680, 0, 740, 60), Rect::new(1_280, 0, 1_340, 60)];
+        assert!(windows[0].intersect(&windows[1]).is_empty(), "sample windows remain disjoint across the distant gap");
+        let mut shape = Rect::EMPTY;
+        for window in windows {
+            let samples = layer_shape(d, group, window);
+            let bounds = effects::stroke_shape_bounds(&samples, window);
+            assert!(!bounds.is_empty(), "each source/shadow window contains group alpha: {window:?}");
+            shape = if shape.is_empty() { bounds } else { shape.union(&bounds) };
+        }
+        effects::stroke_frame_from_bounds(shape, effects::stroke_widths(st).1, Rect::EMPTY)
+    }
+
+    // On-canvas control: both sampled contributors are visible to the ordinary full-region scan.
+    let (on_canvas, st) = document(1_400);
+    let group = &on_canvas.layers[1];
+    assert_eq!(stroke_frame(&on_canvas, group, &st), Some(sampled_stroke_frame(&on_canvas, group, &st)));
+
+    // The same source and child shadow are now split by the canvas edge. The parent shadow
+    // translates their combined shape back into view at x=100..120.
+    let (off_canvas, st) = document(800);
+    let group = &off_canvas.layers[1];
+    let expected = sampled_stroke_frame(&off_canvas, group, &st);
+    assert!(expected.x1 > off_canvas.bounds().x1, "the off-canvas raster still sets the gradient extent: {expected:?}");
+    assert_eq!(stroke_frame(&off_canvas, group, &st), Some(expected));
+    assert!(close4(px(&off_canvas, 110, 30), [0.0, 0.0, 0.0, 1.0]), "the translated parent shadow remains visible");
+}
+
+#[test]
 fn group_shadow_includes_a_childs_displaced_shadow() {
     let mut d = doc_white(800, 120);
     let mut sq = solid_layer("source", Rect::new(30, 20, 110, 100), [1.0, 0.0, 0.0, 1.0]);
