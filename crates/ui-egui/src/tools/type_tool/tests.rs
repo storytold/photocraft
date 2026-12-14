@@ -341,6 +341,87 @@ fn a_first_commit_rename_refused_by_a_lock_reaches_the_status_bar() {
     assert!(app.ui.status.contains("locked"), "with the engine's own message: {}", app.ui.status);
 }
 
+/// The layer's name in the active document.
+fn name_of(app: &PhotocraftApp, id: LayerId) -> String {
+    app.session.active().unwrap().doc.layer(id).unwrap().name.clone()
+}
+
+/// A character toggle is a history state of its own, so the first commit's rename is one too.
+/// Undoing back to the provisional "Layer N" must not strand the layer there: its text names it
+/// again at the next edit (#12047).
+#[test]
+fn undoing_the_first_commits_rename_leaves_a_name_that_follows_the_text() {
+    let mut app = app();
+    click(&mut app, 50.0, 100.0, Modifiers::NONE);
+    let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
+    insert(&mut app, "Hi");
+    let ed = app.ui.text_edit.as_mut().unwrap();
+    (ed.anchor, ed.caret) = (0, 2);
+    toggle_char_style(&mut app, CharToggle::FauxBold);
+    commit(&mut app);
+    assert_eq!(name_of(&app, id), "Hi");
+    app.run("edit.undo", json!({})).unwrap();
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(name_of(&app, id), "Layer 1", "the states before the commit still hold the provisional name");
+    app.run("type.edit", json!({"layer": id.0, "text": "Bye"})).unwrap();
+    assert_eq!(name_of(&app, id), "Bye", "the name follows the text again");
+}
+
+/// Cancel after a character toggle keeps the typed layer (its latest state is not the session's
+/// own), and that layer is named from its text, not left as the provisional "Layer N" (#12047).
+#[test]
+fn cancel_after_a_character_toggle_names_the_kept_layer_from_its_text() {
+    let mut app = app();
+    click(&mut app, 50.0, 100.0, Modifiers::NONE);
+    let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
+    insert(&mut app, "Hi");
+    let ed = app.ui.text_edit.as_mut().unwrap();
+    (ed.anchor, ed.caret) = (0, 2);
+    toggle_char_style(&mut app, CharToggle::FauxBold);
+    cancel(&mut app);
+    assert_eq!(name_of(&app, id), "Hi");
+    app.run("type.edit", json!({"layer": id.0, "text": "Bye"})).unwrap();
+    assert_eq!(name_of(&app, id), "Bye", "and it follows its text from then on");
+}
+
+/// Saving while the new text is still being edited commits it first, so the file holds the layer
+/// under its text's name, not the provisional "Layer N" (#12047).
+#[test]
+fn saving_while_editing_a_new_type_layer_writes_its_text_name() {
+    let mut app = app();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let log = seen.clone();
+    app.services.export = Some(Box::new(move |doc, _, _| {
+        *log.lock().unwrap() = doc.walk().iter().map(|(_, _, l)| l.name.clone()).collect();
+        Ok((vec![1], Vec::new()))
+    }));
+    app.services.write = Some(Box::new(|_, _| Ok(())));
+    click(&mut app, 50.0, 100.0, Modifiers::NONE);
+    insert(&mut app, "Hi");
+    app.save_as(Some("saved.psd".into())).unwrap();
+    assert!(app.ui.text_edit.is_none(), "the save ended the edit");
+    let names = seen.lock().unwrap().clone();
+    assert!(names.iter().any(|n| n == "Hi"), "the file holds the layer named after its text: {names:?}");
+    assert!(!names.iter().any(|n| n == "Layer 1"), "and not under the provisional name: {names:?}");
+}
+
+/// Duplicate Layer on a new layer still being edited commits the edit first, so the copy is named
+/// after the text ("Hi copy") and follows it (#12047).
+#[test]
+fn duplicating_a_new_type_layer_while_editing_names_the_copy_from_its_text() {
+    let mut app = app();
+    click(&mut app, 50.0, 100.0, Modifiers::NONE);
+    let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
+    insert(&mut app, "Hi");
+    app.run("layer.duplicate", json!({})).unwrap();
+    assert_eq!(name_of(&app, id), "Hi");
+    let copy = app.session.active().unwrap().active_layer.unwrap();
+    assert_ne!(copy, id, "the copy is the active layer");
+    assert_eq!(name_of(&app, copy), "Hi copy");
+    app.run("type.edit", json!({"layer": copy.0, "text": "Bye"})).unwrap();
+    assert_eq!(name_of(&app, copy), "Bye", "the copy's name follows its text");
+}
+
 /// Dragging the text frame's corner in a full app frame resizes the paragraph box in one history
 /// step, and the edit session survives it.
 #[test]

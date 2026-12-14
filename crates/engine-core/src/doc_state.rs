@@ -129,6 +129,11 @@ pub struct DocState {
     /// `provisionalName`): text edits leave it alone, even when the text happens to read the same,
     /// until a `type.edit` with `name` (the first commit) replaces it (#12047). Kept for the session only.
     pub(crate) provisional_names: std::collections::HashSet<LayerId>,
+    /// The provisional "Layer N" name each such layer was given, kept after the first commit has
+    /// named it: Undo can bring the name back (the commit's rename can be a state of its own), and
+    /// a layer that reads it again follows its text at the next edit like an automatic name
+    /// (#12047). Kept for the session only.
+    pub(crate) provisional_given: std::collections::HashMap<LayerId, String>,
     /// The id the Background had when Layer > New > Layer from Background turned it into a layer with a new id
     /// (#12621). The next Layer > New > Background from Layer gives the new Background that id, so a History Brush
     /// source from before both steps finds the Background again (#17804). Kept for the session only.
@@ -250,6 +255,7 @@ impl DocState {
             open_snapshot: Some(0),
             typed_names: Default::default(),
             provisional_names: Default::default(),
+            provisional_given: Default::default(),
             former_background: None,
             layer_from_background: None,
             pixel_revision: 0,

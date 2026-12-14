@@ -317,6 +317,16 @@ fn commit_ending(app: &mut PhotocraftApp, by_user: bool) {
     }
 }
 
+/// Ends the open edit of the active document before a command that reads or copies its layer
+/// (Save, Save As, Duplicate Layer) runs, so the layer has the name its text gives it (#12047) and
+/// the command sees the committed text. An edit in another document stays open.
+pub(crate) fn commit_before_reading(app: &mut PhotocraftApp) {
+    let Some(ed) = app.ui.text_edit.as_ref() else { return };
+    if edit_home(app, ed).is_some_and(|home| Some(home) == app.session.active_index()) {
+        commit_ending(app, false);
+    }
+}
+
 /// Index of the document an edit belongs to; `None` once it is closed.
 pub(super) fn edit_home(app: &PhotocraftApp, ed: &TextEdit) -> Option<usize> {
     match ed.document {
@@ -638,6 +648,14 @@ fn undo_session(app: &mut PhotocraftApp, ed: &TextEdit) {
     let coalesced = app.session.active().is_some_and(|s| s.coalesce.as_deref() == Some(ed.session.as_str()));
     if coalesced {
         let _ = app.run("edit.undo", json!({}));
+    } else if ed.created
+        && let Some(text) = current_text(app, LayerId(ed.layer))
+    {
+        // #12047: a later step of its own (a character toggle) keeps the typed layer, as it
+        // always did; the session ends here, so that layer takes the name of its text like at
+        // the first commit and does not stay under its provisional "Layer N" for good.
+        let name = photocraft_engine::type_cmds::layer_name(&text);
+        let _ = app.run("type.edit", json!({"layer": ed.layer, "name": name, "coalesce": ed.session}));
     }
 }
 
