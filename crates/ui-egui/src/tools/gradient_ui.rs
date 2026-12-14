@@ -102,7 +102,13 @@ pub(crate) fn show_picker(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
     let Some(at) = app.ui.gradient_picker else { return };
     let mut open = true;
     if app.ui.tool == Tool::Gradient {
-        crate::panels::preset_browser::gradient_picker_at(app, ui, egui::pos2(at[0], at[1]), &mut open, &crate::panels::preset_browser::GradientPickerFor::Tool);
+        crate::panels::preset_browser::gradient_picker_at(
+            app,
+            ui,
+            egui::pos2(at[0], at[1]),
+            &mut open,
+            &crate::panels::preset_browser::GradientPickerFor::Tool,
+        );
     }
     if app.ui.tool != Tool::Gradient || !open {
         app.ui.gradient_picker = None;
