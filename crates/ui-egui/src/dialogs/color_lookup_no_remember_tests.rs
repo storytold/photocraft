@@ -4,8 +4,8 @@
 //! (`crate::dialogs::params::open_param` remembers under `memory_scope`). Color Lookup's LUT rows
 //! are exempt: the picker is a `Param::custom` row and its keys (`lut`, `file`, `data`, `fileName`)
 //! are never kept, so an OK with a built-in look or a LUT file leaves the next opening at "no LUT",
-//! as the reference application does. Dither and Interpolation are remembered like any schema
-//! dialog's rows. A recorded or scripted step still opens on its own values
+//! as the reference application does. Dither is remembered like any schema dialog's row; the hidden
+//! Interpolation row is not (#24079). A recorded or scripted step still opens on its own values
 //! (`panels/actions/runner.rs`, pinned by its own tests).
 
 use craft::ui::dialog::DialogId;
@@ -89,8 +89,8 @@ fn cancel(app: &mut PhotocraftApp, id: DialogId) {
 }
 
 /// The measured case: OK with a built-in look, and the next opening shows no LUT again instead of
-/// that look. Dither and Interpolation are not the LUT and keep the remembering behaviour: they
-/// come back as they were OK'd.
+/// that look. Dither is not the LUT and keeps the remembering behaviour: it comes back as it was
+/// OK'd. Interpolation has no row to show or reset it, so it opens at its default again (#24079).
 #[test]
 fn color_lookup_ok_with_a_builtin_look_reopens_with_no_lut() {
     let mut app = app_with_doc();
@@ -104,7 +104,7 @@ fn color_lookup_ok_with_a_builtin_look_reopens_with_no_lut() {
     let id = open(&mut app, COLOR_LOOKUP).unwrap();
     assert_no_lut(&app, id, "after OK with the built-in look warm");
     assert_eq!(field_json(&app, id, "dither"), json!(false), "Dither keeps its remembered value");
-    assert_eq!(field_json(&app, id, "interpolation"), json!("trilinear"), "Interpolation keeps its remembered value");
+    assert_eq!(field_json(&app, id, "interpolation"), json!("tetrahedral"), "the hidden Interpolation opens at its default");
     assert!(!app.session.prefs().dialogs.contains_key(COLOR_LOOKUP), "the LUT memory no longer lives in the preferences");
 }
 

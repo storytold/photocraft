@@ -419,18 +419,23 @@ fn set_lut_field(fields: &mut DialogFields, key: &str, value: Value) -> Result<(
 ///
 /// The picker is a `Param::custom` row and the spec's `lut` choice row is dropped, so none of those keys is ever
 /// remembered: an OK with a built-in look or a LUT file leaves the next opening at "no LUT", as the reference
-/// application does (#14422). The rows that are remembered, Dither and Interpolation, come back as OK'd.
+/// application does (#14422). Dither, the one remembered row, comes back as OK'd.
 ///
 /// The dialog shows the 3D LUT File row, Dither and Preview, as the reference application's does (#14420):
 /// Interpolation, Data, Data Encoding, File Name and Lut Format are rows that are never shown, so their values, a
-/// recorded step's and a script's included, still reach the command. Interpolation is remembered between openings
-/// although its row is hidden, as it was before. A script's value for Interpolation, Data Encoding or Lut Format
-/// must be one of the choices the command takes, as it was when those rows were shown.
+/// recorded step's and a script's included, still reach the command. None of them is remembered between openings,
+/// so a value set once does not stay applied with no row to show it (#24079). A script's value for Interpolation,
+/// Data Encoding or Lut Format must be one of the choices the command takes, as it was when those rows were shown.
 fn color_lookup(app: &PhotocraftApp, params: &mut Vec<Param>) {
     let at = params.iter().position(|p| p.key == "lut").unwrap_or(params.len());
     params.retain(|p| !matches!(p.key.as_str(), "lut" | "file"));
     for p in params.iter_mut().filter(|p| matches!(p.key.as_str(), "interpolation" | "data" | "dataEncoding" | "fileName" | "lutFormat")) {
         p.shown = false;
+    }
+    // A hidden row has no control to show or reset its value, so Interpolation is not remembered either: each
+    // opening starts at the command's default (#24079).
+    if let Some(p) = params.iter_mut().find(|p| p.key == "interpolation") {
+        *p = p.clone().not_remembered();
     }
     let folder = Some(app.session.prefs().file_handling.lut_folder.clone()).filter(|f| !f.is_empty()).map(PathBuf::from);
     // PLAN: `craft::cms` needs the umbrella's `cms` feature in crates/ui-egui/Cargo.toml (as `panels/adjust_ui.rs`).
