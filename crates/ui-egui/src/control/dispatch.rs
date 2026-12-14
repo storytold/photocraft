@@ -1635,6 +1635,9 @@ fn app_open(app: &mut PhotocraftApp, path: &str, approved: bool) -> Reply {
         if !crate::preset_files_ui::is_preset_file(&name) {
             let recent = automation_location(app, path);
             app.opened_from_listed(path, recent.as_deref());
+            // The file the tab writes back to, by where it is: a root-relative request path names a
+            // file in the working directory to File › Save and to the comparison of files (#21863).
+            let save_path = save_path.map(|request| app.services.automation_write_location.as_ref().and_then(|locate| locate(&request)).unwrap_or(request));
             if let Some(state) = app.session.active_mut()
                 && state.path.is_some()
             {

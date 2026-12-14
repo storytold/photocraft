@@ -1249,6 +1249,32 @@ fn an_automation_open_without_a_location_is_not_listed_in_open_recent() {
     assert!(app.ui.recent_files.is_empty(), "{:?}", app.ui.recent_files);
 }
 
+/// #21863: a tab an automation open binds to a file below the write root records where the file is,
+/// not the root-relative request path, which File › Save would resolve against the working directory
+/// and a later automation save would compare against that directory's file.
+#[test]
+fn an_automation_open_below_the_write_root_records_the_file_by_its_location() {
+    use photocraft_color::{ColorMode, SampleType};
+    use photocraft_doc::Document;
+    use photocraft_geom::Size;
+
+    let services = crate::Services {
+        import: Some(Box::new(|name: &str, _b: &[u8], _opts: &photocraft_io::ImportOptions| {
+            Ok((Document::new(name, Size::new(4, 4), ColorMode::Rgb, SampleType::U8), Vec::new()))
+        })),
+        automation_read: Some(Box::new(|path: &str| {
+            Ok(crate::AutomationReadResult { name: path.to_string(), bytes: b"x".to_vec(), save_path: Some(path.to_string()) })
+        })),
+        automation_write_location: Some(Box::new(|path: &str| Some(format!("/write-root/{path}")))),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    let ctx = app.ctx().clone();
+    let r = call(&mut app, &ctx, "app.open", json!({"path": "t.psd"}));
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(app.session.active().unwrap().path.as_deref(), Some("/write-root/t.psd"));
+}
+
 #[test]
 fn automation_open_and_save_use_the_roots_and_reply_with_warnings() {
     use photocraft_color::{ColorMode, SampleType};
