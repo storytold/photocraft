@@ -135,10 +135,6 @@ fn spanish_resolves_and_pluralises() {
     assert_eq!(forms, [1, 0, 1]);
 }
 
-
-
-
-
 #[test]
 fn hungarian_resolves_and_keeps_the_singular_after_counts() {
     let hu = Lang::from_code("hu").expect("hu registered");
@@ -197,8 +193,6 @@ fn ukrainian_plural_rule_handles_teens_and_compound_counts() {
     let forms: Vec<usize> = counts.into_iter().map(uk.0.plural).collect();
     assert_eq!(forms, [2, 0, 1, 1, 2, 2, 2, 2, 2, 0, 1, 1, 2, 2, 0, 2, 2, 2, 0, 1, 2]);
 }
-
-
 
 #[test]
 fn serbian_resolves_locales_and_preferences() {
