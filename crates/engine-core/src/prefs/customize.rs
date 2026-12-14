@@ -7,8 +7,8 @@ use craft::keymap::{ForeignSet, ImportOptions, NoneDefined, Platform, Scope};
 use super::cmds::bad;
 use super::files::{file_target, read_text_file, rename_path, writable, write_files_atomically};
 use super::shortcuts::{
-    BindKind, INVALID_MENU_KEY, alternate_keys, bindable, bindable_items, conflicts, default_alternates, is_default_key, is_menu_command, is_tool,
-    menu_key_allowed, normalize_shortcut, reserved_shortcut,
+    BindKind, INVALID_MENU_KEY, INVALID_TOOL_KEY, alternate_keys, bindable, bindable_items, conflicts, default_alternates, is_default_key, is_menu_command,
+    is_tool, menu_key_allowed, normalize_shortcut, reserved_shortcut, tool_key_allowed,
 };
 use super::{MenuCustomization, Preferences, Result, Session, Value, json};
 use crate::keymap_defs;
@@ -256,6 +256,7 @@ pub(super) fn keyboard_shortcuts(s: &mut Session, p: &Value) -> Result<Value> {
 /// command: `set`, `alternates`, and the `shortcuts` / `alternateShortcuts` of each set in `sets`. Keys read from a
 /// `.kys` file keep today's handling (not measured), and so does `checkMenuKeys: false`, which the Keyboard Shortcuts
 /// dialog's OK sends: the dialog checks each key as it is typed, and its imported sets keep today's handling too.
+/// A tool given a key other than a letter A-Z (alone or with Shift) is refused the same way (#14308).
 fn refuse_menu_keys(p: &Value, cmd: &str) -> Result<()> {
     if !p.get("checkMenuKeys").and_then(Value::as_bool).unwrap_or(true) {
         return Ok(());
@@ -284,6 +285,10 @@ fn refuse_menu_keys(p: &Value, cmd: &str) -> Result<()> {
         if is_menu_command(id) && !menu_key_allowed(key) && !is_default_key(id, key) {
             let shown = normalize_shortcut(key).unwrap_or_else(|| key.to_owned());
             return Err(bad(cmd, INVALID_MENU_KEY.replace("{key}", &shown)));
+        }
+        if is_tool(id) && !tool_key_allowed(key) {
+            let shown = normalize_shortcut(key).unwrap_or_else(|| key.to_owned());
+            return Err(bad(cmd, INVALID_TOOL_KEY.replace("{key}", &shown)));
         }
     }
     Ok(())

@@ -308,6 +308,21 @@ pub fn reserved_shortcut(sc: &str) -> bool {
 /// key pressed. Two spaces after the first sentence, as measured.
 pub const INVALID_MENU_KEY: &str = "{key} is an invalid shortcut.  Menu commands must include Ctrl and/or an F-key in their shortcuts.";
 
+/// The reference application's refusal of a tool's key that is not a letter A-Z (#14308), `{key}` the key pressed.
+/// Two spaces after the first sentence, as measured.
+pub const INVALID_TOOL_KEY: &str = "{key} is an invalid shortcut.  You can only use A-Z for tool shortcuts.";
+
+/// Whether `sc` (our notation) may be a tool's key: a letter A-Z, alone or with Shift (#14308). Ctrl, Cmd and Alt,
+/// F-keys, digits and punctuation are refused. Text that is no key at all is left to the other checks.
+pub fn tool_key_allowed(sc: &str) -> bool {
+    if let Ok(c) = craft::keymap::Chord::parse(sc) {
+        return c.key.is_letter() && !c.mods.cmd && !c.mods.ctrl && !c.mods.alt;
+    }
+    let Some(n) = normalize_shortcut(sc) else { return true };
+    let key = n.strip_prefix("Shift+").unwrap_or(&n);
+    key.len() == 1 && key.bytes().all(|b| b.is_ascii_uppercase())
+}
+
 /// Whether `sc` (our notation) may be a menu command's key: it holds Ctrl (`Cmd`, or the Mac's own `Ctrl`) or its key
 /// is an F-key, with or without modifiers (#14307). Text that is no key at all is left to the other checks.
 pub fn menu_key_allowed(sc: &str) -> bool {
