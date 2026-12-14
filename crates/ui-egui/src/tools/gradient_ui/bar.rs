@@ -118,6 +118,11 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 && st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|layer| super::fill_of(layer).is_none())
         });
     let blends = mode_entries(app);
+    let methods: Vec<Entry<String>> =
+        [("perceptual", "Perceptual"), ("linear", "Linear"), ("classic", "Classic"), ("smooth", "Smooth"), ("stripes", "Stripes")]
+            .iter()
+            .map(|(id, label)| Entry::new((*id).to_owned(), tl!(label).to_owned()))
+            .collect();
     let open_editor;
     let presets;
     {
@@ -202,6 +207,20 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         if let Some(on) = Checkbox::new(Bind::given(app.ui.tool_options.gradient_dither)).label(tl!("Dither").to_owned()).show(ui).value().copied() {
             app.ui.tool_options.gradient_dither = on;
         }
+        // Classic gradient only (the effective mode: a fill layer is live): Transparency, between Dither and Method
+        // (#12009).
+        if classic
+            && let Some(on) =
+                Checkbox::new(Bind::given(app.ui.tool_options.gradient_transparency)).label(tl!("Transparency").to_owned()).show(ui).value().copied()
+        {
+            app.ui.tool_options.gradient_transparency = on;
+        }
+        // Method: the interpolation, in both modes, Smooth by default (#12004).
+        let mut method = app.ui.tool_options.gradient_method.clone();
+        labelled(ui, tl!("Method:"), |ui| {
+            Select::new(tl!("Method:").to_owned(), Bind::bound(&mut method), &methods).show(ui);
+        });
+        app.ui.tool_options.gradient_method = method;
     }
     if open_editor {
         let _ = panel_docking::show_panel(app, "gradientEditor", None);

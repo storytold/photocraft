@@ -315,6 +315,10 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
             gradients::apply_opacity(cs, &gradients::transparency_param(p, "paint.gradient")?.unwrap_or_default())
         }
     };
+    // Transparency off (`useTransparency: false`, the options bar's checkbox, #12009): the gradient's
+    // opacity stops are ignored and every colour is opaque. A non-bool value keeps the default, on.
+    let use_transparency = b(p, "useTransparency", true);
+    let stops: Vec<(f32, [f32; 4])> = if use_transparency { stops } else { stops.into_iter().map(|(t, c)| (t, [c[0], c[1], c[2], 1.0])).collect() };
     // Photoshop's interpolation (`method`, with `smoothness` 0..=100, default 100) baked into dense
     // stops, as for Gradient Overlay: Photoshop 27.11's Classic black → white is 0.037 at t = 1/16
     // where straight stops give 0.0625.
@@ -363,7 +367,8 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
                 && s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Rgb && st.doc.depth == photocraft_color::SampleType::U8);
             let neutral_linear =
                 rgb8_pixels && shape == GradientShape::Linear && stops.iter().all(|(_, [r, g, b, _])| r == g && g == b && (0.0..=1.0).contains(r));
-            let split_opacity = m == photocraft_io::GradientMethod::Smooth && smoothness >= 1.0;
+            // With transparency off there is no opacity curve to bake apart.
+            let split_opacity = use_transparency && m == photocraft_io::GradientMethod::Smooth && smoothness >= 1.0;
             let source = if neutral_linear || split_opacity { gradients::tool_fill_stops(s, p)? } else { None };
             let colors = source.as_ref().map_or(&[][..], |(colors, _)| colors.as_slice());
             let ends = colors.first().zip(colors.last());
@@ -847,7 +852,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Gradient",
             menu: &[],
             shortcut: None,
-            params: r##"{"from":[x,y],"to":[x,y],"style":"linear|radial|angle|reflected|diamond"="linear","colors":["#rrggbb",…]? (evenly spaced),"gradient":preset name?,"stops":[[t,"#rrggbb"|"foreground"|"background"],…]?,"transparency":[[t,0..100],…]? (default: the current gradient, see gradient.presets.select),"method":"classic|perceptual|linear|smooth"? (Photoshop's interpolation; omitted: straight stops; in an 8-bit RGB document a gray Smooth or Perceptual ramp of this tool stays neutral, live Gradient Fill layers keep their own bake),"smoothness":0..100=100,"reverse":bool=false,"dither":bool=true,"opacity":1..100=100,"mode":"normal|multiply|…|behind (paints only transparency)|clear (erases by the gradient's strength)"="normal","layer":id? (default: the active layer; a layer name also works),"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target,"classic":bool? (the Gradient tool's mode: false = Gradient mode, whose refusals on a hidden or Lock All layer's mask use that mode's texts; true or omitted = the generic refusals)}"##,
+            params: r##"{"from":[x,y],"to":[x,y],"style":"linear|radial|angle|reflected|diamond"="linear","colors":["#rrggbb",…]? (evenly spaced),"gradient":preset name?,"stops":[[t,"#rrggbb"|"foreground"|"background"],…]?,"transparency":[[t,0..100],…]? (default: the current gradient, see gradient.presets.select),"method":"classic|perceptual|linear|smooth|stripes"? (Photoshop's interpolation; stripes: each stop's colour up to the next; omitted: straight stops; in an 8-bit RGB document a gray Smooth or Perceptual ramp of this tool stays neutral, live Gradient Fill layers keep their own bake),"smoothness":0..100=100,"useTransparency":bool=true (false: the opacity stops are ignored, every colour opaque),"reverse":bool=false,"dither":bool=true,"opacity":1..100=100,"mode":"normal|multiply|…|behind (paints only transparency)|clear (erases by the gradient's strength)"="normal","layer":id? (default: the active layer; a layer name also works),"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target,"classic":bool? (the Gradient tool's mode: false = Gradient mode, whose refusals on a hidden or Lock All layer's mask use that mode's texts; true or omitted = the generic refusals)}"##,
             enabled: crate::cmd::has_paintable,
             run: gradient,
             journal: true,
@@ -861,6 +866,10 @@ mod tests;
 #[cfg(test)]
 #[path = "paint_bucket_indexed_threshold_tests.rs"]
 mod paint_bucket_indexed_threshold_tests;
+
+#[cfg(test)]
+#[path = "gradient_transparency_toggle_tests.rs"]
+mod gradient_transparency_toggle_tests;
 
 #[cfg(test)]
 #[path = "gradient_32bit_modes_tests.rs"]

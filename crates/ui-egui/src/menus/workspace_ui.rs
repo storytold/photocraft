@@ -2,7 +2,7 @@
 //! Save Pixel Aspect Ratio, Delete Pixel Aspect Ratio, Show Extras Options and 32-bit Preview Options.
 //!
 //! The set lives at `app.workspaces` and is written to `Preferences::workspace_set` by [`store`] after every change
-//! of it; what a workspace captures beside its layout (shortcuts, menus, toolbar) is in
+//! of it; what a workspace captures beside its layout (shortcuts, menus, toolbar) and its options bar's place are in
 //! `Preferences::workspace_extras` by workspace id. [`ShellUi`] is the serialisable shell state of `UiState`.
 
 use craft::behavior::dock::{NamedWorkspace, WorkspaceChrome, WorkspaceError, WorkspaceKeeps, WorkspaceSet};
@@ -14,6 +14,7 @@ use craft::ui::patterns::dock::{HostedDeleteWorkspace, HostedNewWorkspace, NewWo
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
 use craft::ui::runtime::commands::CommandState;
 use craft::ui::runtime::env::Label;
+use craft::ui::shell::OptionsBarPlace;
 use craft::ui::value_drag::SliderScale;
 use photocraft_engine::color_cmds::ColorExt;
 use photocraft_engine::prefs::Preferences;
@@ -48,6 +49,10 @@ pub struct Workspaces {
     /// Built-in and saved workspaces, the current one, the lock.
     #[plain_data(assume = "craft-behavior workspace data: plain values and strings")]
     pub set: WorkspaceSet<String>,
+    /// Where the current workspace's options bar sits: docked under the menu bar or floating over the document area.
+    /// Each workspace keeps its own in `Preferences::workspace_extras` under [`OPTIONS_BAR`].
+    #[plain_data(assume = "craft-ui shell data: two flags and an optional point")]
+    pub options_place: OptionsBarPlace,
 }
 
 /// The built-in workspaces as (id, English name), in menu order (the catalog's Window › Workspace rows).
@@ -63,13 +68,21 @@ const BUILTIN: [(&str, &str); 6] = [
 /// The preference keys a workspace can capture beside its layout.
 const EXTRAS: [&str; 3] = ["shortcuts", "menus", "toolbar"];
 
+/// The key of a workspace's extras that holds its options bar's place. Every workspace keeps it, whatever it captures.
+const OPTIONS_BAR: &str = "optionsBar";
+
+/// The commands that float the options bar at a place and dock it under the menu bar again.
+const FLOAT_OPTIONS_BAR: &str = "window.optionsBar.float";
+const DOCK_OPTIONS_BAR: &str = "window.optionsBar.dock";
+
 /// The dialog keys of the shell's parameter dialogs: the ids of the commands they answer.
 const CUSTOM_PAR: &str = "view.pixelAspectRatio.custom";
 const DELETE_PAR: &str = "view.pixelAspectRatio.delete";
 const PREVIEW32: &str = "view.thirtyTwoBitPreviewOptions";
 const EXTRAS_OPTIONS: &str = "view.show.showExtrasOptions";
 
-const IDS: [&str; 6] = ["window.panel.modifierKeys", "window.workspace.select", CUSTOM_PAR, DELETE_PAR, EXTRAS_OPTIONS, PREVIEW32];
+const IDS: [&str; 8] =
+    ["window.panel.modifierKeys", "window.workspace.select", CUSTOM_PAR, DELETE_PAR, EXTRAS_OPTIONS, PREVIEW32, FLOAT_OPTIONS_BAR, DOCK_OPTIONS_BAR];
 
 /// The menu id of a saved pixel aspect ratio is this prefix and its name.
 const SAVED_PAR: &str = "view.pixelAspectRatio.saved.";
@@ -109,6 +122,8 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
         // Square is never deleted, so Delete… has something to do while any other entry is listed.
         DELETE_PAR => app.session.active().is_some() && pixel_aspect_entries(app).iter().any(|entry| entry.key != SQUARE),
         i if saved_par_name(i).is_some() => saved_par_name(i).is_some_and(|name| app.ui.shell.custom_pars.iter().any(|c| c.name == name)),
+        // Lock Workspace keeps a docked options bar docked; a floating one still moves.
+        FLOAT_OPTIONS_BAR => !app.workspaces.set.locked || app.workspaces.options_place.floating,
         i if handles(i) => true,
         _ => return None,
     })
@@ -137,7 +152,8 @@ pub fn load(app: &mut PhotocraftApp) {
     let prefs = app.session.prefs();
     let mut set = WorkspaceSet::new(builtin_workspaces());
     if prefs.workspace_set.is_null() && prefs.workspaces.is_empty() && !prefs.workspace_locked && prefs.panel_layout.get("workspace").is_none() {
-        *app.workspaces = Workspaces { set };
+        let options_place = options_place_of(prefs, &set.current);
+        *app.workspaces = Workspaces { set, options_place };
         return;
     }
     let prefs = prefs.clone();
@@ -150,16 +166,89 @@ pub fn load(app: &mut PhotocraftApp) {
             if set.find(&stored.current).is_some() {
                 set.current = stored.current;
             }
-            *app.workspaces = Workspaces { set };
+            let options_place = options_place_of(&prefs, &set.current);
+            *app.workspaces = Workspaces { set, options_place };
         }
         None => {
             let moved = migrate(app, &prefs, &mut set);
-            *app.workspaces = Workspaces { set };
+            let options_place = options_place_of(app.session.prefs(), &set.current);
+            *app.workspaces = Workspaces { set, options_place };
             if moved {
                 store(app);
             }
         }
     }
+}
+
+/// The options bar's place workspace `id` keeps; docked at the top when it keeps none or one that does not read.
+fn options_place_of(prefs: &Preferences, id: &str) -> OptionsBarPlace {
+    let stored = prefs.workspace_extras.get(id).and_then(|extras| extras.get(OPTIONS_BAR)).cloned();
+    let place = stored.and_then(|value| serde_json::from_value::<OptionsBarPlace>(value).ok()).unwrap_or_default();
+    // Only the top edge docks the bar; a non-finite corner counts as none.
+    let at = place.at.filter(|at| at.iter().all(|coordinate| coordinate.is_finite()));
+    OptionsBarPlace::new(false, place.floating, at)
+}
+
+/// Writes `place` as the current workspace's options bar place, live and in its extras, and returns it. The one writer
+/// of the place: a grip drop, the two commands and Reset Workspace end here. Lock Workspace refuses pulling a docked
+/// bar out; a floating bar still moves and docks under the lock. Only the top edge docks the bar, and a non-finite
+/// corner is dropped.
+pub(crate) fn set_options_place(app: &mut PhotocraftApp, place: OptionsBarPlace) -> Result<OptionsBarPlace, String> {
+    let held = app.workspaces.options_place;
+    if app.workspaces.set.locked && place.floating && !held.floating {
+        return Err(tl!("The options bar cannot be undocked while the workspace is locked.").to_owned());
+    }
+    let at = place.at.filter(|at| at.iter().all(|coordinate| coordinate.is_finite()));
+    let place = OptionsBarPlace::new(false, place.floating, at);
+    if place != held {
+        app.workspaces.options_place = place;
+    }
+    let current = app.workspaces.set.current.clone();
+    let value = serde_json::to_value(place).unwrap_or_default();
+    let stored = app.session.prefs().workspace_extras.get(&current).and_then(|extras| extras.get(OPTIONS_BAR));
+    if stored != Some(&value) {
+        app.session.prefs.edit(|p| {
+            let extras = p.workspace_extras.entry(current).or_insert_with(|| Value::Object(Map::new()));
+            if !extras.is_object() {
+                *extras = Value::Object(Map::new());
+            }
+            if let Some(extras) = extras.as_object_mut() {
+                extras.insert(OPTIONS_BAR.to_owned(), value);
+            }
+        });
+    }
+    Ok(place)
+}
+
+/// The options bar's place as `ui.inspect` and the commands report it: docked or floating, and the floating bar's
+/// top-left corner relative to the document area (null while it was never moved).
+pub(crate) fn options_place_json(place: OptionsBarPlace) -> Value {
+    json!({"floating": place.floating, "at": place.at})
+}
+
+/// `window.optionsBar.float {x?, y?}`: floats the options bar with its top-left corner at `x`, `y` in the document area,
+/// or where it last floated when they are not given.
+fn float_options_bar(app: &mut PhotocraftApp, params: &Value) -> Result<Value, String> {
+    let coordinate = |key: &str| -> Result<Option<f32>, String> {
+        match params.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(value) => value.as_f64().map(|v| v as f32).filter(|v| v.is_finite()).map(Some).ok_or_else(|| format!("`{key}` must be a finite number")),
+        }
+    };
+    let at = match (coordinate("x")?, coordinate("y")?) {
+        (Some(x), Some(y)) => Some([x, y]),
+        (None, None) => app.workspaces.options_place.at,
+        _ => return Err("pass both `x` and `y`, or neither".to_owned()),
+    };
+    let place = set_options_place(app, OptionsBarPlace::new(false, true, at))?;
+    Ok(options_place_json(place))
+}
+
+/// `window.optionsBar.dock`: docks the options bar under the menu bar; the floating corner is kept for the next float.
+fn dock_options_bar(app: &mut PhotocraftApp) -> Result<Value, String> {
+    let held = app.workspaces.options_place;
+    let place = set_options_place(app, OptionsBarPlace::new(false, false, held.at))?;
+    Ok(options_place_json(place))
 }
 
 /// The one-time move of the earlier format into `set`; true when something moved.
@@ -249,6 +338,11 @@ pub fn select(app: &mut PhotocraftApp, id: &str) -> Result<(), String> {
         let _ = std::sync::Arc::make_mut(&mut app.ui.docking).apply(action, locked, |panel: &String| crate::panels::registry::permissions(panel));
     }
     restore_extras(app, id);
+    // Each workspace has its own options bar place, whatever it captures.
+    let options_place = options_place_of(app.session.prefs(), id);
+    if app.workspaces.options_place != options_place {
+        app.workspaces.options_place = options_place;
+    }
     crate::dock::persist(app);
     store(app);
     Ok(())
@@ -268,7 +362,12 @@ pub fn save(app: &mut PhotocraftApp, name: &str) -> Result<String, String> {
 fn save_keeping(app: &mut PhotocraftApp, name: &str, keeps: WorkspaceKeeps) -> Result<String, String> {
     let live = craft::behavior::dock::Workspace::clone(&app.ui.docking);
     let id = app.workspaces.set.save(name, live, WorkspaceChrome::default(), keeps).map_err(refused)?;
-    let extras = captured(app.session.prefs(), keeps);
+    let mut extras = captured(app.session.prefs(), keeps);
+    // The new workspace takes the live options bar place with the live layout.
+    let options_place = app.workspaces.options_place;
+    if options_place != OptionsBarPlace::default() {
+        extras.insert(OPTIONS_BAR.to_owned(), serde_json::to_value(options_place).unwrap_or_default());
+    }
     app.session.prefs.edit(|p| {
         if extras.is_empty() {
             p.workspace_extras.remove(&id);
@@ -324,6 +423,11 @@ pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, command: WorkspaceComm
         // The options bar is host chrome rather than a dock panel, so the workspace reset does not
         // restore it with the saved docking layout.
         app.ui.panels.options_bar = true;
+        // Reset docks a floating options bar under the menu bar again.
+        let held = app.workspaces.options_place;
+        if held.floating {
+            set_options_place(app, OptionsBarPlace::new(false, false, held.at))?;
+        }
         crate::dock::persist(app);
     }
     store(app);
@@ -538,6 +642,8 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
                 Ok(json!({"workspace": name}))
             })
         }
+        FLOAT_OPTIONS_BAR => float_options_bar(app, params),
+        DOCK_OPTIONS_BAR => dock_options_bar(app),
         CUSTOM_PAR if no_params(params) => open_custom_par(app),
         CUSTOM_PAR => custom_par(app, params),
         // Greyed with no document, as the rest of the submenu; the list it edits is every document's.
