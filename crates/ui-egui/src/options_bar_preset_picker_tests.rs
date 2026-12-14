@@ -271,3 +271,65 @@ fn the_control_channel_applies_a_row_by_its_accessible_name() {
     assert_ne!(gradient_style(&h), before, "the preset applied");
     assert!(picker(&h).is_some(), "the picker stays open");
 }
+
+/// The node named `label` inside the picker.
+fn in_picker<'a>(h: &'a H, label: &str) -> egui_kittest::Node<'a> {
+    let popover = picker(h).expect("the picker is open");
+    h.query_all_by_label(label).find(|n| popover.contains_rect(n.rect())).unwrap_or_else(|| panic!("{label} inside the picker"))
+}
+
+/// The tooltip a hover over `at` shows on the node named `label`: its access description, none when empty.
+fn tooltip(h: &mut H, at: Pos2, label: &str, highest: bool) -> Option<String> {
+    h.hover_at(at);
+    h.run_steps(30);
+    let nodes = h.query_all_by_label(label);
+    let node = if highest { nodes.min_by(|a, b| a.rect().top().total_cmp(&b.rect().top())) } else { nodes.into_iter().find(|n| n.rect().contains(at)) };
+    node.and_then(|n| n.accesskit_node().description()).filter(|d| !d.is_empty())
+}
+
+#[test]
+fn the_gear_and_new_buttons_stand_right_of_the_list_and_only_new_has_a_tooltip() {
+    let mut h = opened(Tool::Gradient);
+    let popover = picker(&h).expect("the picker is open");
+    let gear = in_picker(&h, "Tool Preset Options").rect();
+    let new = in_picker(&h, "Create new tool preset").rect();
+    let list = row(&h, "Radial Gradient").expect("a row");
+    assert!(gear.left() >= list.right() && new.left() >= list.right(), "the buttons stand right of the list: {gear:?} {new:?} vs {list:?}");
+    assert!(gear.bottom() <= new.top(), "the gear sits above New: {gear:?} vs {new:?}");
+    assert!(popover.contains_rect(gear) && popover.contains_rect(new), "both inside the picker");
+
+    assert_eq!(tooltip(&mut h, gear.center(), "Tool Preset Options", false), None, "the gear has no tooltip");
+    assert_eq!(tooltip(&mut h, new.center(), "Create new tool preset", false).as_deref(), Some("Create new tool preset"));
+    let icon = tool_icon(&h, Tool::Gradient);
+    assert_eq!(tooltip(&mut h, icon.center(), Tool::Gradient.label(), true), None, "the picker button has no tooltip");
+}
+
+#[test]
+fn new_opens_the_panels_new_tool_preset_dialog_with_its_default_name() {
+    use crate::panels::preset_panels::new_tool_preset;
+    use craft::ui::dialog::StackDialog as _;
+    use craft::ui::patterns::form_dialogs::HostedParamDialog;
+    let name = |h: &H| {
+        let dialogs = &h.state().framework.dialogs;
+        let id = dialogs
+            .stack()
+            .ids()
+            .find(|id| dialogs.get_by_id::<HostedParamDialog>(*id).is_some_and(|d| d.key().is_some_and(new_tool_preset::owns)))
+            .expect("the New Tool Preset dialog is open");
+        crate::new_layer_ui::testing::fields(h.state(), id).text("name").map(str::to_owned).expect("its name")
+    };
+    let mut h = opened(Tool::RectMarquee);
+    let before = h.state().session.presets().tool_presets.len();
+    let at = in_picker(&h, "Create new tool preset").rect().center();
+    click(&mut h, at);
+    let from_picker = name(&h);
+    assert_eq!(h.state().session.presets().tool_presets.len(), before, "New asks for a name first and adds nothing yet");
+
+    // The Tool Presets panel menu's New Tool Preset… on the same app state.
+    let mut panel = harness(Tool::RectMarquee);
+    let ctx = panel.ctx.clone();
+    let _ = crate::panels::preset_browser::tool_presets_run(panel.state_mut(), &ctx, &crate::panels::preset_browser::ToolPresetsCommand::New.into());
+    panel.run_steps(4);
+    assert_eq!(from_picker, name(&panel), "the same dialog and default name as the panel's New");
+    assert!(from_picker.starts_with(Tool::RectMarquee.label()), "named after the tool: {from_picker}");
+}

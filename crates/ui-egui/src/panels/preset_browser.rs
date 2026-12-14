@@ -1215,6 +1215,29 @@ pub(crate) fn tool_presets_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
     rows
 }
 
+/// The Tool Presets panel menu's rows as menu entries, with the panel menu's titles and enabled and checked rules and
+/// no shortcuts: the options bar's tool preset picker shows them in its gear menu (#16797). The dock's Close rows are
+/// not among them.
+pub(crate) fn tool_presets_menu_entries(app: &PhotocraftApp) -> Vec<Entry<ToolPresetsCommand>> {
+    let states = ToolPresetsMenuFacts::of(app).states();
+    tool_presets_rows(app)
+        .into_iter()
+        .filter_map(|row| match row {
+            PanelRow::Command(command) => {
+                let value = ToolPresetsCommand::from_ref(&command)?;
+                let state = states.iter().find(|(listed, _)| *listed == command).map(|(_, state)| state.clone()).unwrap_or_default();
+                let entry = Entry::new(value, tool_presets_title(value).to_owned()).enabled(state.is_enabled());
+                Some(match state.is_checked() {
+                    Some(on) => entry.checked(on),
+                    None => entry,
+                })
+            }
+            PanelRow::Separator => Some(Entry::separator()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// What the Tool Presets menu's states read: whether a listed preset is selected, Current Tool Only and the list style.
 #[derive(MemoProps)]
 struct ToolPresetsMenuFacts {

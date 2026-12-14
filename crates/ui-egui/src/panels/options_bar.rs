@@ -367,7 +367,7 @@ fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                     app.ui.status = e;
                 }
             }
-            LeadEvent::Picker(event) => tool_preset_picker::apply(app, event),
+            LeadEvent::Picker(event) => tool_preset_picker::apply(app, ui.ctx(), event),
         }
     }
 }
