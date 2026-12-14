@@ -83,7 +83,7 @@ impl Sources {
             rows.push(choice(channel_key, channel_label, channel_options, &default_channel).not_remembered());
             rows.push(Param::new(invert_key, invert_label, ParamKind::bool(false)).not_remembered());
         }
-        rows.extend(params.iter().skip_while(|param| param.key.starts_with("source")).cloned());
+        rows.extend(params.iter().skip_while(|param| param.key != "blending").cloned());
         rows
     }
 }

@@ -11,9 +11,11 @@ use craft::theme_store::{SelectionChange, SuiteView};
 use craft::ui::buttons::Button;
 use craft::ui::choice::{Checkbox, Radio, RadioGroup, Swatch};
 use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _};
-use craft::ui::display::{Picture, PictureSize, Text};
+use craft::ui::display::{Picture, PictureSize, Shade, Text};
 use craft::ui::form::Field;
 use craft::ui::layout_components::{Row, Stack};
+#[cfg(not(target_arch = "wasm32"))]
+use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::patterns::preferences::PathSetting;
 use craft::ui::pickers::Select;
 use craft::ui::primitives::painted_image;
@@ -58,6 +60,9 @@ const GRID_SUBDIVISIONS: &str = "guidesGridAndSlices.subdivisions";
 /// The page agents' settings live on, drawn whole by [`craft::automation::ui::agents::AgentsPage`].
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) const AGENTS_PAGE: &str = "integrations";
+/// Let Agents Connect on the Agents page: without the suite's `AI-MCP` flag, the person's consent to agents.
+#[cfg(not(target_arch = "wasm32"))]
+const CONNECT_AGENTS: &str = "integrations.connectAgents";
 /// The scratch disk entry that names the system's temporary folder rather than a path.
 const SYSTEM_TEMP: &str = "(system temp)";
 
@@ -76,6 +81,9 @@ pub(super) struct PrefsCustom {
     /// The agent link's state, for the Agents page.
     #[cfg(not(target_arch = "wasm32"))]
     agent_status: craft::automation::agents::AgentLinkStatus,
+    /// This build has an agent link; without one (nightly builds) Let Agents Connect would do nothing.
+    #[cfg(not(target_arch = "wasm32"))]
+    has_agent_link: bool,
     /// The suite's `AI-MCP` flag: the Agents page points to the ArtCraft Launcher's switch.
     #[cfg(not(target_arch = "wasm32"))]
     mcp_flag: bool,
@@ -101,6 +109,8 @@ impl PrefsCustom {
             installed_ram: crate::gpu_canvas::physical_memory().filter(|n| *n > 0),
             #[cfg(not(target_arch = "wasm32"))]
             agent_status: app.services.agent_link.as_ref().map(|link| link.status().clone()).unwrap_or_default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            has_agent_link: app.services.agent_link.is_some(),
             #[cfg(not(target_arch = "wasm32"))]
             mcp_flag: app.services.agent_switch.as_ref().is_some_and(|switch| switch.mcp_flag()),
         }
@@ -133,6 +143,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             RAW_COLOR_SPACE => raw_color_space_row(ui, draft),
             RAW_SHARPEN_FOR => raw_sharpen_for_row(ui, draft),
             RAW_SHARPEN_AMOUNT => raw_sharpen_amount_row(ui, draft),
+            "type.setDefaultFontSizeAutomatically" => auto_type_size_row(ui, draft),
             super::fields::raw_workflow_presets::WORKFLOW_PRESET => super::fields::raw_workflow_presets::row(ui, draft),
             GRIDLINE_EVERY => gridline_every_row(ui, draft),
             GRID_UNIT => grid_unit_row(ui, draft, self.lang),
@@ -148,6 +159,11 @@ impl CustomSettings<PrefPages> for PrefsCustom {
         }
         #[cfg(not(target_arch = "wasm32"))]
         if page == AGENTS_PAGE {
+            // With the flag the ArtCraft Launcher's switch decides, and the page says so. A build with no agent link
+            // (nightly) can't accept agents, so it has no box to tick.
+            if !self.mcp_flag && self.has_agent_link {
+                connect_agents_row(ui, draft, &self.agent_status);
+            }
             craft::automation::ui::agents::AgentsPage::new(AGENTS_PAGE, draft, &self.agent_status).mcp_flag(self.mcp_flag).show(ui);
         }
         false
@@ -155,6 +171,50 @@ impl CustomSettings<PrefPages> for PrefsCustom {
 
     fn nested_open(&self) -> bool {
         self.picker_open
+    }
+}
+
+/// Let Agents Connect, over the Agents page's own rows: without the suite's `AI-MCP` flag nothing else lets agents in
+/// (Allow Agent Control can only refuse them). Off by default; OK or Apply starts or stops the agent link at once.
+#[cfg(not(target_arch = "wasm32"))]
+fn connect_agents_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, status: &craft::automation::agents::AgentLinkStatus) {
+    let on: bool = draft.get(CONNECT_AGENTS).unwrap_or(false);
+    let mut next = on;
+    Field::new(tl!("Let Agents Connect")).id_salt("connect-agents").layout(craft::ui::contract::FieldLayout::After).show(ui, |ui, _| {
+        Checkbox::new(Bind::bound(&mut next)).show(ui);
+    });
+    if next != on {
+        draft.set(CONNECT_AGENTS, &next);
+    }
+    help(ui, tl!("AI apps such as Claude can open, edit and save documents in this window. Only programs on this computer can connect."));
+    // The page draws its own status line only with the flag, so say here why the link is not up (Allow Agent Control
+    // off, a busy Control Port, an unwritable token file) or where it listens. Nothing while the box is unticked, or
+    // ticked but not applied yet. With the launch options (`--control`) the box does not decide, ticked or not.
+    if next || status.launch_flags {
+        let env = Env::of(ui);
+        let words = env.words::<craft::automation::ui::agents::AgentsWords>();
+        let app = env.view().host().map_or("", |host| host.app().name);
+        if status.launch_flags {
+            Text::new(words.managed.clone()).shade(Shade::Muted).show(ui);
+        } else if let Some(problem) = &status.problem {
+            Notice::new(Tone::Bad, Label::from(words.problem(problem, app))).layout(NoticeLayout::Inline).show(ui);
+        } else if let Some(port) = status.port {
+            Text::new(words.listening.fill(&[("port", &port.to_string())])).show(ui);
+        }
+    }
+}
+
+/// A draft-only Type preference with its localized hover explanation.
+fn auto_type_size_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let key = "type.setDefaultFontSizeAutomatically";
+    let mut on = draft.get(key).unwrap_or(true);
+    let was = on;
+    Checkbox::new(Bind::bound(&mut on))
+        .label(tl!("Set default font size automatically"))
+        .tooltip(tl!("Calculate and set the default font size based on document resolution and zoom factor"))
+        .show(ui);
+    if on != was {
+        draft.set(key, &on);
     }
 }
 
@@ -748,6 +808,45 @@ const CURSOR_COLOR: &str = "cursors.brushPreviewColor";
 const CURSOR_LEASH: &str = "cursors.showBrushLeashWhileSmoothing";
 const CURSOR_LEASH_COLOR: &str = "cursors.brushLeashColor";
 
+/// The labels and help text [`cursors_rows`] draws. Cursors is a custom page, so the framework builds no rows for it
+/// and Search finds it only through these words (and its title). Keep them in step with the rows; they are looked up
+/// by their English text, as `tl!` does, so a translated query finds the page too.
+pub(super) const CURSORS_SEARCH_WORDS: &[Word] = &[
+    Word::plain("Painting Cursors"),
+    Word::plain("Painting Cursor"),
+    Word::plain("Standard"),
+    Word::plain("Precise"),
+    Word::plain("Normal Brush Tip"),
+    Word::plain("Full Size Brush Tip"),
+    Word::plain("Painting tools show their tool icon as the pointer."),
+    Word::plain("Painting tools show a crosshair as the pointer."),
+    Word::plain("The brush outline marks where the brush paints at half strength."),
+    Word::plain("The brush outline marks the whole area the brush covers."),
+    Word::plain("Brush Tip Outline"),
+    Word::plain("Thin"),
+    Word::plain("Normal"),
+    Word::plain("Bold"),
+    Word::plain("Extra Bold"),
+    Word::plain("How thick the brush outline is drawn on the canvas."),
+    Word::plain("Show Crosshair in Brush Tip"),
+    Word::plain("Draws a crosshair at the center of the brush outline."),
+    Word::plain("Show Only Crosshair While Painting"),
+    Word::plain("Shows just a crosshair during a stroke, which keeps large brushes responsive."),
+    Word::plain("No Cursor While Painting"),
+    Word::plain("Hides the cursor during a stroke, which keeps large brushes responsive."),
+    Word::plain("Show Brush Leash While Smoothing"),
+    Word::plain("While smoothing makes the stroke trail behind the pointer, a line joins the stroke to the pointer."),
+    Word::plain("Brush Leash Color"),
+    Word::plain("The color of the line that joins a smoothed stroke to the pointer."),
+    Word::plain("Other Cursors"),
+    Word::plain("Other Cursor"),
+    Word::plain("Other tools show their tool icon as the pointer."),
+    Word::plain("Other tools show a crosshair as the pointer."),
+    Word::plain("Brush Preview"),
+    Word::plain("Brush Preview Color"),
+    Word::plain("The color of the preview shown while you edit a brush."),
+];
+
 /// Draws only settings already implemented by the engine. Disabled/forced checks are presentation,
 /// never writes to the stored crosshair preference when Standard or Precise is selected.
 fn cursors_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Option<ColorRequest>>) {
@@ -887,16 +986,17 @@ fn brush_tip_outline_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     }
 }
 
-// These previews read only the radio choice and (for rings) the stored centre-mark choice.
+// These previews read the radio choice and (for rings) the draft centre mark and outline weight.
 // Painting-time cursor suppression and leash settings do not describe a preset preview.
 fn painting_preview(draft: &SettingsDraft) -> PaintedCursor {
     let painting: String = draft.get(CURSOR_PAINTING).unwrap_or_else(|| "normalTip".into());
     let centre: bool = draft.get(CURSOR_CROSSHAIR).unwrap_or(false);
+    let weight = crate::brush_cursor::outline_weight(draft.get::<BrushTipOutlineWeight>(CURSOR_OUTLINE).unwrap_or_default());
     match painting.as_str() {
         "standard" => PaintedCursor::tool(crate::icons::tool_icon(crate::state::Tool::Brush), egui::vec2(12.0, 12.0), None),
         "precise" => PaintedCursor::PreciseCrosshair,
-        "fullSizeTip" => PaintedCursor::circle(10.0).marked(centre, None),
-        _ => PaintedCursor::circle(5.0).marked(centre, None),
+        "fullSizeTip" => PaintedCursor::circle(10.0).marked(centre, None).weighted(weight),
+        _ => PaintedCursor::circle(5.0).marked(centre, None).weighted(weight),
     }
 }
 
@@ -977,6 +1077,10 @@ mod cursors_preview_tests;
 #[cfg(test)]
 #[path = "cursors_page_layout_tests.rs"]
 mod cursors_page_layout_tests;
+
+#[cfg(test)]
+#[path = "cursors_search_tests.rs"]
+mod cursors_search_tests;
 
 #[cfg(test)]
 mod raw_resolution_alert_tests;
