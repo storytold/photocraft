@@ -571,14 +571,10 @@ pub(crate) fn on_job_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs:
             }
             app.ui.status = match files.as_slice() {
                 [one] => {
+                    // The size the way Image Size and Canvas Size write one: the locale's decimal mark and unit names (#19302).
+                    let size = craft::ui::runtime::env::Env::of_root(app.ctx()).units().file_size(one.get("bytes").and_then(Value::as_u64).unwrap_or(0));
                     let template = "Exported {path} ({size})";
-                    crate::i18n::fmt(
-                        tl!(template),
-                        &[
-                            ("path", one.get("path").and_then(Value::as_str).unwrap_or_default()),
-                            ("size", &crate::sizing::human_bytes(one.get("bytes").and_then(Value::as_u64).unwrap_or(0) as f64)),
-                        ],
-                    )
+                    crate::i18n::fmt(tl!(template), &[("path", one.get("path").and_then(Value::as_str).unwrap_or_default()), ("size", &size)])
                 }
                 many => {
                     let template = "Exported {n} files";
