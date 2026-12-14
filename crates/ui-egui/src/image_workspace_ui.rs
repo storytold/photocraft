@@ -5,10 +5,10 @@ use craft::behavior::kurbo::Rect as Rect64;
 use craft::behavior::{PixelSize, ZoomScheme};
 use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::canvas::{CropOverlay, PixelRect, RasterSource, ViewCommands};
-use craft::ui::choice::Select;
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
 use craft::ui::dialog::{FullWindowCanvas, FullWindowView};
 use craft::ui::layout_components::{Row, Stack};
+use craft::ui::pickers::Select;
 use craft::ui::primitives::Revision;
 use craft::ui::runtime::commands::{CommandSet as _, CommandState, Commands as _};
 use craft::ui::text::NumberField;
@@ -411,7 +411,7 @@ fn canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, doc: &photocraft_doc::Docu
     #[cfg(test)]
     {
         let corners = next.corners().map(|point| state.view.view().to_screen(point));
-        ui.ctx().data_mut(|data| data.insert_temp(egui::Id::new("image-workspace-painted-corners"), corners));
+        ui.ctx().data_mut(|data| data.insert_temp(egui::Id::unique("image-workspace-painted-corners"), corners));
     }
     if apply {
         let [x, y, width, height] = state.crop;
@@ -425,7 +425,7 @@ fn version_strip(app: &mut PhotocraftApp, ui: &mut egui::Ui, versions: &[std::sy
         let _ = Row::new().show(ui, |ui, _| {
             for (index, version) in versions.iter().enumerate() {
                 ui.vertical(|ui| {
-                    let id = ui.id().with(("workspace-version-preview", index));
+                    let id = ui.scope_id().with(("workspace-version-preview", index));
                     let display = match app.session.color().canvas_display(version) {
                         Ok(display) => display,
                         Err(error) => {

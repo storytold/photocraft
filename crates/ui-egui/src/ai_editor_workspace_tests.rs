@@ -28,7 +28,7 @@ fn enter(h: &mut H) {
     assert!(h.state().session.image_workspace_active());
 }
 fn corners(h: &H) -> [egui::Pos2; 4] {
-    h.ctx.data(|data| data.get_temp(egui::Id::new("image-workspace-painted-corners"))).expect("actual crop overlay corners")
+    h.ctx.data(|data| data.get_temp(egui::Id::unique("image-workspace-painted-corners"))).expect("actual crop overlay corners")
 }
 fn pointer(h: &mut H, point: egui::Pos2, down: bool) {
     h.event(Event::PointerButton { pos: point, button: PointerButton::Primary, pressed: down, modifiers: Modifiers::NONE });

@@ -187,7 +187,7 @@ fn unmeasured_mask_alpha_and_non_rgb_targets_keep_the_original_background() {
     for target in [json!("mask"), json!({"channel":0})] {
         let p = json!({"erase":true,"target":target});
         let brush = BrushSettings { erase: true, ..BrushSettings::default() };
-        let (_, actual, _) = stroke_target(&s, &p, brush).unwrap();
+        let (_, actual, _) = stroke_target(&s, &p, brush, false).unwrap();
         assert_eq!(actual.color, crate::color_cmds::swatch_in_doc(&s, s.tools.background), "float mask/channel targets retain their existing conversion");
     }
     for mode in ["cmyk", "lab"] {
@@ -196,7 +196,7 @@ fn unmeasured_mask_alpha_and_non_rgb_targets_keep_the_original_background() {
         s.tools.background = [0.0, 200.0 / 255.0, 0.0, 1.0];
         let p = json!({"erase":true,"target":{"color":0}});
         let brush = BrushSettings { erase: true, ..BrushSettings::default() };
-        let (_, actual, _) = stroke_target(&s, &p, brush).unwrap();
+        let (_, actual, _) = stroke_target(&s, &p, brush, false).unwrap();
         assert_eq!(actual.color, crate::color_cmds::swatch_in_doc(&s, s.tools.background), "{mode}: unchanged conversion");
     }
 }
