@@ -27,7 +27,8 @@ fn harness() -> (H, Sender<ControlRequest>, LayerId, LayerId) {
     let background = app.session.active().unwrap().active_layer.unwrap();
     let layer = LayerId(app.run("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap());
     app.run("tools.setColors", json!({"foreground": "#0000ff"})).unwrap();
-    app.run("tools.setBrush", json!({"brush": {"size": 20, "hardness": 1.0}})).unwrap();
+    // No Smoothing: these tests read where the stroke painted, and a smoothed stroke ends behind the pointer.
+    app.run("tools.setBrush", json!({"brush": {"size": 20, "hardness": 1.0, "smoothing": {"enabled": false}}})).unwrap();
     app.ui.tool = Tool::Brush;
     app.sync_views();
     let (tx, rx) = channel();
