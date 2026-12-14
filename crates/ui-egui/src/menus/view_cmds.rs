@@ -27,6 +27,9 @@ pub use dispatch::{checked, handles, invoke, is_enabled, leave_full_screen_witho
 pub(crate) use options::{DocumentShow, PerDocShow};
 pub use options::{persist, pixel_aspect_ratio, restore};
 
+/// Overlay commands still available to Properties, custom shortcuts and automation.
+pub(crate) const OVERLAY_COMMANDS_WITHOUT_MENU_ROWS: &[(&str, &str)] = &[("view.show.pixelGrid", "Pixel Grid"), ("view.show.brushPreview", "Brush Preview")];
+
 /// View › Show flags (Photoshop defaults).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, craft::ui::contract::MemoProps)]
 #[serde(default)]
@@ -251,3 +254,7 @@ mod actual_size_tests;
 #[cfg(test)]
 #[path = "view_show_artboard_names_tests.rs"]
 mod view_show_artboard_names_tests;
+
+#[cfg(test)]
+#[path = "view_show_submenu_entries_tests.rs"]
+mod view_show_submenu_entries_tests;

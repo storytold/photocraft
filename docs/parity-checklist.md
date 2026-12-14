@@ -110,8 +110,6 @@ Live counts the desktop app's own panels, workspaces, tools and view handlers. H
 * Show › Smart Guides (`view.show.smartGuides`): headless: unknown
 * Show › Slices (`view.show.slices`): headless: unknown
 * Show › Notes (`view.show.notes`): headless: unknown
-* Show › Pixel Grid (`view.show.pixelGrid`): headless: unknown
-* Show › Brush Preview (`view.show.brushPreview`): headless: unknown
 * Show › Mesh (`view.show.mesh`): headless: unknown
 * Show › Edit Pins (`view.show.editPins`): headless: unknown
 * Show › All (`view.show.all`): headless: unknown

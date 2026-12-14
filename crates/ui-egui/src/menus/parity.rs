@@ -207,7 +207,12 @@ mod tests {
     fn parity_does_not_regress() {
         let p = compute();
         assert!(p.total > 500, "catalog shrank: {}", p.total);
-        assert!(p.live >= FLOOR, "menu parity regressed: {} live < floor {FLOOR}", p.live);
+        // These two controls left the menu to match the reference (#18526). Keep
+        // counting their live commands against the historical floor.
+        let off_menu =
+            crate::view_cmds::OVERLAY_COMMANDS_WITHOUT_MENU_ROWS.iter().filter(|(id, _)| is_live(id) && !CATALOG.iter().any(|entry| entry.3 == *id)).count();
+        let live = p.live + off_menu;
+        assert!(live >= FLOOR, "menu parity regressed: {live} live < floor {FLOOR}");
     }
 
     #[test]
