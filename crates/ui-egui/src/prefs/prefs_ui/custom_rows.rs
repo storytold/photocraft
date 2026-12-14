@@ -534,9 +534,10 @@ fn hover_line_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<
         }
         if let Some([r, g, b]) = rgb {
             let swatch = Swatch::new(tl!("Line Color"), craft::theme::Srgba::from(craft::theme::Rgba::rgb(r, g, b))).picker(HOVER_LINE).show(ui);
-            let request = swatch.pick_color.or_else(|| {
-                (choice == Some(None)).then(|| ColorRequest::new(HOVER_LINE, craft::theme::Srgba::from(craft::theme::Rgba::rgb(0x4a, 0x84, 0xff))))
-            });
+            // Custom… opens the picker at the current Line Color, as the swatch does.
+            let request = swatch
+                .pick_color
+                .or_else(|| (choice == Some(None)).then(|| ColorRequest::new(HOVER_LINE, craft::theme::Srgba::from(craft::theme::Rgba::rgb(r, g, b)))));
             if let Some(request) = request {
                 *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request);
             }
@@ -577,6 +578,7 @@ fn hover_width_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, lang: crate::i1
         .presets(&presets)
         .codec(NumberCodec::new(units.reader(None), 2))
         .unit(tl!("px"))
+        .cancel_rejected_submit()
         .show(ui);
     if let Some(next) = shown.edit.events.landed().cloned().flatten() {
         draft.set(HOVER_WIDTH, &next.clamp(lo, hi));
@@ -591,8 +593,10 @@ fn hover_width_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, lang: crate::i1
         // alert does: the pass that leaves the field reports the end, not the pass that typed.
         let id = shown.edit.response.id.with("hover_width_invalid_entry");
         let was_unparsed = ui.data(|data| data.get_temp::<bool>(id)).unwrap_or(false);
-        ui.data_mut(|data| data.insert_temp(id, shown.edit.unparsed));
-        if (was_unparsed && shown.edit.text_lost_focus) || (shown.edit.unparsed && shown.edit.submitted) {
+        // A refused Enter has said so already: the focus loss its cancel brings says nothing more.
+        ui.data_mut(|data| data.insert_temp(id, shown.edit.unparsed && !shown.rejected));
+        // Enter on such text is refused (`rejected`): the field cancels the edit and shows the stored value again.
+        if (was_unparsed && shown.edit.text_lost_focus) || (shown.edit.unparsed && shown.edit.submitted) || shown.rejected {
             let (low, high) = ends();
             let message = crate::i18n::fmt(
                 tl!("Invalid numeric entry. A number between {low} and {high} is required. Restored last valid value."),

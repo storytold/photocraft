@@ -173,6 +173,19 @@ fn typing_text_that_is_no_width_alerts_and_keeps_the_last_value() {
     assert_eq!(h.state().session.prefs().guides_grid_and_slices.hover_line_width, 1.0, "the last valid value stays");
 }
 
+/// Enter on text that is no number alerts at once, as leaving the field does, and keeps the last value.
+#[test]
+fn entering_text_that_is_no_width_alerts_and_keeps_the_last_value() {
+    let mut h = hover_window();
+    type_number_then(&mut h, "width", "abc", egui::Key::Enter);
+    let shown = alerts(&h);
+    assert_eq!(shown.len(), 1, "Enter on text that is no number alerts: {shown:?}");
+    assert!(shown[0].starts_with("Invalid numeric entry."), "{shown:?}");
+    dismiss_alert(&mut h);
+    apply_window(h.state_mut()).unwrap();
+    assert_eq!(h.state().session.prefs().guides_grid_and_slices.hover_line_width, 1.0, "the last valid value stays");
+}
+
 /// The command path behaves like the field: the closest end, not a refusal.
 #[test]
 fn prefs_set_holds_the_width_to_the_range_instead_of_refusing_it() {
@@ -349,12 +362,17 @@ fn field<'a>(h: &'a H, label: &str) -> Option<egui_kittest::Node<'a>> {
 
 /// Types `text` over the width field's value, then leaves it with Tab.
 fn type_number(h: &mut H, label: &str, text: &str) {
+    type_number_then(h, label, text, egui::Key::Tab);
+}
+
+/// Types `text` over the width field's value, then presses `key`.
+fn type_number_then(h: &mut H, label: &str, text: &str, key: egui::Key) {
     field(h, label).unwrap_or_else(|| panic!("missing number field {label}")).click();
     h.run_steps(1);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.event(egui::Event::Text(text.into()));
     h.run_steps(1);
-    h.key_press(egui::Key::Tab);
+    h.key_press(key);
     h.run_steps(4);
 }
 
