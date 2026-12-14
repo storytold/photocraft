@@ -309,12 +309,10 @@ pub fn paint_gradient(
             GradientDither::RampOnly { start, end } => t > start && t < end,
         };
         if dither_here {
-    let dither = dither && !smooth_16;
-    let color = |x: i32, y: i32| {
-        // Sampled one pixel up and left of the pixel centre, where the reference application samples (#12018).
-        let t = tool_gradient_t(shape, from, to, x as f32 - 0.5, y as f32 - 0.5);
-        let mut c = sample_stops(stops, if reverse { 1.0 - t } else { t });
-        if dither {
+            // One quantisation step of monochromatic noise breaks 8-bit banding without speckle.
+            let n = (photocraft_color::dither_noise(x, y) - 0.5) / 255.0;
+            for ch in c.iter_mut().take(3) {
+                *ch = (*ch + n).clamp(0.0, 1.0);
             }
         }
         c
@@ -359,17 +357,6 @@ pub fn paint_gradient(
         None,
         fmt.mode == photocraft_color::ColorMode::Cmyk,
     );
-            }
-        }
-        c
-    };
-    let coverage = |x: i32, y: i32| {
-        let k = opacity * selection.map_or(1.0, |m| m.sample_channel(x, y, 0));
-        // Blending applies the gradient's alpha itself; Clear has no colour to carry it, so it
-        // goes into the strength.
-        if mode == FillMode::Clear && k > 0.0 { k * color(x, y)[3].clamp(0.0, 1.0) } else { k }
-    };
-    composite_area(s, area, mode, coverage, color, lock_transparency, None, None);
 }
 
 fn rgb(c: [f32; 4]) -> [f32; 3] {
