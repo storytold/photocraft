@@ -1,5 +1,5 @@
-//! #5473 in the app: a focused value field takes the wheel over the canvas, which neither pans
-//! nor zooms with it.
+//! #5473 in the app: while a value field is focused, the plain wheel over the canvas neither pans
+//! nor zooms it (since #19747 it does not step an options bar field there either).
 
 use egui::accesskit::Role;
 use egui::vec2;
@@ -46,16 +46,20 @@ fn view(h: &Harness<'_, Box<PhotocraftApp>>) -> (f32, [f32; 2]) {
     (v.zoom, v.center)
 }
 
+/// Since #19747 an options bar field takes the wheel only once clicked into (the unfocused case is in
+/// `options_bar_field_wheel_focus_tests`).
 #[test]
-fn the_wheel_over_a_field_steps_it_without_a_click() {
+fn the_wheel_over_a_clicked_field_steps_it() {
     let mut h = harness();
     let before = view(&h);
+    field(&h, "10 %").click();
+    h.run();
     let at = field(&h, "10 %").rect().center();
     wheel(&mut h, at, 1.0, egui::Modifiers::NONE);
     assert!(h.query_all_by_role(Role::SpinButton).any(|n| n.value().as_deref() == Some("11 %")), "Smoothing stepped from 10 to 11");
     wheel(&mut h, at, 1.0, egui::Modifiers::SHIFT);
     assert!(h.query_all_by_role(Role::SpinButton).any(|n| n.value().as_deref() == Some("21 %")), "Shift: ten a notch");
-    assert!(!field(&h, "21 %").is_focused(), "hovering doesn't put the cursor in the field");
+    assert!(field(&h, "21 %").is_focused(), "the field keeps the focus");
     assert_eq!(view(&h), before, "the canvas didn't move");
 }
 

@@ -68,7 +68,15 @@ mod native {
                         #[cfg(target_os = "linux")]
                         if portal {
                             match super::portal::open(&owned, &stopped) {
-                                Ok(()) => watch(owned, initial, None, stopped, send, (POLL_INTERVAL, SAVE_SETTLE), converter.as_deref().map(|e| (e, &source))),
+                                Ok(()) => watch(
+                                    owned,
+                                    initial,
+                                    None,
+                                    stopped,
+                                    send,
+                                    WatchTiming::new(POLL_INTERVAL, SAVE_SETTLE),
+                                    converter.as_deref().map(|e| (e, &source)),
+                                ),
                                 Err(error) => {
                                     let _ = send.try_send(Err(error));
                                 }
@@ -77,9 +85,15 @@ mod native {
                         }
                         if let Some(executable) = executable.as_ref() {
                             match executable.launch(&owned.file) {
-                                Ok(child) => {
-                                    watch(owned, initial, Some(child), stopped, send, (POLL_INTERVAL, SAVE_SETTLE), converter.as_deref().map(|e| (e, &source)))
-                                }
+                                Ok(child) => watch(
+                                    owned,
+                                    initial,
+                                    Some(child),
+                                    stopped,
+                                    send,
+                                    WatchTiming::new(POLL_INTERVAL, SAVE_SETTLE),
+                                    converter.as_deref().map(|e| (e, &source)),
+                                ),
                                 Err(error) => {
                                     let _ = send.try_send(Err(format!("Could not open the vector editor: {error}")));
                                 }
@@ -710,7 +724,7 @@ mod native {
         let (send, updates) = mpsc::sync_channel(2);
         thread::Builder::new()
             .name("photocraft-svg-editor".into())
-            .spawn(move || watch(owned, initial, child, stopped, send, (interval, settle), None))
+            .spawn(move || watch(owned, initial, child, stopped, send, WatchTiming::new(interval, settle), None))
             .map_err(|e| format!("Cannot watch SVG editor saves: {e}"))?;
         Ok(Session { stop, updates, finished: false })
     }
@@ -723,14 +737,48 @@ mod native {
         initial: Vec<u8>,
         editor: PathBuf,
         source: photocraft_ui_egui::ExternalVectorSource,
-    ) -> Result<Session, String> {
+    ) -> Result<(Session, Receiver<()>), String> {
         let (stop, stopped) = mpsc::channel();
         let (send, updates) = mpsc::sync_channel(2);
+        let (first_read, observed) = mpsc::channel();
+        let mut timing = WatchTiming::new(Duration::from_millis(30), Duration::from_millis(100));
+        timing.first_read = Some(first_read);
         thread::Builder::new()
             .name("native-vector-test-watcher".into())
-            .spawn(move || watch(owned, initial, None, stopped, send, (Duration::from_millis(30), Duration::from_millis(100)), Some((&editor, &source))))
+            .spawn(move || watch(owned, initial, None, stopped, send, timing, Some((&editor, &source))))
             .map_err(|e| e.to_string())?;
-        Ok(Session { stop, updates, finished: false })
+        Ok((Session { stop, updates, finished: false }, observed))
+    }
+
+    struct WatchTiming {
+        interval: Duration,
+        settle: Duration,
+        #[cfg(test)]
+        first_read: Option<Sender<()>>,
+    }
+
+    impl WatchTiming {
+        fn new(interval: Duration, settle: Duration) -> Self {
+            Self {
+                interval,
+                settle,
+                #[cfg(test)]
+                first_read: None,
+            }
+        }
+    }
+
+    /// Acknowledge the first settled read after its update has been suppressed or delivered.
+    #[cfg(test)]
+    struct FirstReadReceipt(Option<Sender<()>>);
+
+    #[cfg(test)]
+    impl Drop for FirstReadReceipt {
+        fn drop(&mut self) {
+            if let Some(signal) = self.0.take() {
+                let _ = signal.send(());
+            }
+        }
     }
 
     #[derive(Debug, PartialEq, Eq)]
@@ -777,10 +825,15 @@ mod native {
         mut child: Option<Child>,
         stopped: Receiver<()>,
         send: SyncSender<Result<ExternalVectorSave, String>>,
-        timing: (Duration, Duration),
+        timing: WatchTiming,
         converter: Option<(&Path, &photocraft_ui_egui::ExternalVectorSource)>,
     ) {
-        let (interval, settle) = timing;
+        let WatchTiming {
+            interval,
+            settle,
+            #[cfg(test)]
+            mut first_read,
+        } = timing;
         // The editor may save before the watcher starts. First settled read must compare bytes.
         let mut last_stamp: Option<Stamp> = None;
         let mut pending: Option<(Stamp, Instant)> = None;
@@ -811,6 +864,8 @@ mod native {
             };
             match candidate {
                 Ok(bytes) => {
+                    #[cfg(test)]
+                    let _receipt = FirstReadReceipt(first_read.take());
                     if bytes == last_bytes || failed_source.is_some_and(|hash| hash == *blake3::hash(&bytes).as_bytes()) {
                         last_stamp = pending.as_ref().map(|(stamp, _)| stamp.clone());
                         continue;
@@ -897,6 +952,22 @@ mod native {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn first_settled_read_reports_after_handling_its_update() {
+            let initial = b"<svg/>";
+            let edited = b"<svg><g/></svg>";
+            for expected in [None, Some(edited.as_slice())] {
+                let bytes = expected.unwrap_or(initial);
+                let owned = OwnedSvg::create(bytes).unwrap();
+                // An SVG already supplies its own preview. This test doesn't launch any program.
+                let source = photocraft_ui_egui::ExternalVectorSource { bytes: std::sync::Arc::new(initial.to_vec()), extension: "svg".into(), size: None };
+                let editor = owned.root.join("unused-for-svg-tests");
+                let (mut watcher, settled) = start_native_test(owned, initial.to_vec(), editor, source).unwrap();
+                settled.recv_timeout(Duration::from_secs(10)).expect("the watcher handles its first settled read");
+                assert_eq!(watcher.poll_vector().map(|save| save.unwrap().bytes), expected.map(<[u8]>::to_vec));
+            }
+        }
 
         /// Only VectorCraft gets a regenerated AI working copy: Illustrator, another program or a
         /// bundle opened through LaunchServices gets the original.
