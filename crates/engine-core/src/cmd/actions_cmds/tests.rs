@@ -542,6 +542,48 @@ fn recording_document_activation_uses_opening_order_offset() {
     assert_eq!(s.actions().list.actions()[0].steps, [ActionStep::new("document.activate", json!({"offset": -1}))]);
 }
 
+#[test]
+fn record_rejects_an_unknown_action_key_without_starting_a_new_recording() {
+    let mut s = crate::session();
+    let initial = s.execute("actions.record", json!({"name": "Retouch", "set": "Studio"})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    let before = s.execute("actions.list", json!({})).unwrap();
+
+    let error = s.execute("actions.record", json!({"aciton": "Retouch"})).unwrap_err();
+    assert!(error.to_string().contains("unknown parameter `aciton`"));
+    assert!(s.recording.target.is_none());
+    assert_eq!(s.execute("actions.list", json!({})).unwrap(), before);
+
+    for selector in [json!("Retouch"), initial["index"].clone()] {
+        let recording = s.execute("actions.record", json!({"action": selector})).unwrap();
+        assert_eq!(recording, initial);
+        s.execute("actions.stop", json!({})).unwrap();
+    }
+    assert_eq!(s.execute("actions.list", json!({})).unwrap(), before);
+}
+
+#[test]
+fn record_rejects_creation_options_when_appending_to_an_action() {
+    let mut s = crate::session();
+    let initial = s.execute("actions.record", json!({"name": "Retouch", "set": "Studio"})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    let before = s.execute("actions.list", json!({})).unwrap();
+    let take = s.recording.take;
+
+    for params in [json!({"action": "Retouch", "name": "Unexpected"}), json!({"action": initial["index"], "set": "Other"})] {
+        let error = s.execute("actions.record", params).unwrap_err();
+        assert!(error.to_string().contains("only allowed when creating a new action"), "{error}");
+        assert!(s.recording.target.is_none());
+        assert_eq!(s.recording.take, take);
+        assert_eq!(s.execute("actions.list", json!({})).unwrap(), before);
+    }
+
+    let recording = s.execute("actions.record", json!({"action": initial["index"], "name": null, "set": null})).unwrap();
+    assert_eq!(recording, initial);
+    s.execute("actions.stop", json!({})).unwrap();
+    assert_eq!(s.execute("actions.list", json!({})).unwrap(), before);
+}
+
 /// #10769 "Playing on another document": recording is not tied to an open document. It starts
 /// with none open, and the commands that create and edit a document land in the action.
 #[test]
@@ -1121,6 +1163,56 @@ fn a_step_automation_runs_into_the_users_recording_keeps_its_gate() {
     let caller = &s.actions().list.actions()[2];
     assert_eq!(caller.steps.first().map(|st| st.command.as_str()), Some("actions.play"), "{:?}", caller.steps);
     assert!(caller.automation, "a call the client played marks the recorded action");
+}
+
+#[test]
+fn action_play_rejects_unknown_keys_before_running_steps() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let steps = ["First", "Second"].map(|name| ActionStep::new("layer.new.layer", json!({"name": name}))).to_vec();
+    s.actions_mut().list.push(Action::new("Add layers", steps)).unwrap();
+    let names = |s: &Session| s.active().unwrap().doc.layers.iter().map(|layer| layer.name.clone()).collect::<Vec<_>>();
+    let before = names(&s);
+    let history = s.active().unwrap().history.past_len();
+
+    let err = s.execute("actions.play", json!({"action": "Add layers", "form": 1})).unwrap_err();
+    assert!(err.to_string().contains("unknown parameter `form`"), "{err}");
+    assert_eq!(names(&s), before);
+    assert_eq!(s.active().unwrap().history.past_len(), history);
+
+    let result = s.execute("actions.play", json!({"action": 0, "from": 1, "set": "Imported"})).unwrap();
+    assert_eq!(result, json!({"action": "Add layers", "ran": 1}));
+    let mut expected = before;
+    expected.push("Second".into());
+    assert_eq!(names(&s), expected);
+    assert_eq!(s.active().unwrap().history.past_len(), history + 1);
+}
+
+#[test]
+fn saved_action_play_step_ignores_note_but_not_parameter_typos() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let child = Action::new("Child", vec![ActionStep::new("layer.new.layer", json!({"name": "Added"}))]);
+    let saved = json!({"action": "Child", "note": "Keep this in the saved step"});
+    let caller = Action::new("Saved call", vec![ActionStep::new("actions.play", saved.clone())]);
+    let mut typo = saved.clone();
+    typo["form"] = json!(1);
+    let bad_caller = Action::new("Bad call", vec![ActionStep::new("actions.play", typo)]);
+    for action in [child, caller, bad_caller] {
+        s.actions_mut().list.push(action).unwrap();
+    }
+    let layer_count = s.active().unwrap().doc.layers.len();
+
+    let error = s.execute("actions.play", saved.clone()).unwrap_err().to_string();
+    assert!(error.contains("unknown parameter `note`"), "{error}");
+    let failed = s.execute("actions.play", json!({"action": "Bad call"})).unwrap();
+    assert!(failed["failed"]["error"].as_str().unwrap().contains("unknown parameter `form`"), "{failed}");
+    assert_eq!(s.active().unwrap().doc.layers.len(), layer_count);
+
+    let played = s.execute("actions.play", json!({"action": "Saved call"})).unwrap();
+    assert_eq!(played, json!({"action": "Saved call", "ran": 1}));
+    assert_eq!(s.active().unwrap().doc.layers.len(), layer_count + 1);
+    assert_eq!(s.actions().list.actions()[1].steps[0].params, saved);
 }
 
 #[test]

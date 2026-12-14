@@ -10,7 +10,7 @@ use photocraft_engine::jobs::{JobEvent, JobOutcome};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
-use super::preview::{Base, compute_base, custom_has_nothing_to_sample, plan_params};
+use super::preview::{Base, Proxy, compute_base, custom_has_nothing_to_sample, plan_params};
 use super::{CMD, CUSTOM_HINT, CafApp, Hosted, PROXY_SIDE, PhotocraftApp, REMEMBERED};
 use crate::dialogs::shared_picture::SharedPicture;
 
@@ -31,7 +31,7 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     // The workspace reads its remembered settings itself; the plan is made for what it opens with.
     let open = FillOpen::new([canvas.width(), canvas.height()], name, FillLimits::new(MAX_CAF_EDITS, MAX_CAF_POINTS));
     let mut workspace = craft::imaging::ui::fill::ContentAwareFillWorkspace::new(open).remember(REMEMBERED);
-    let base = compute_base(&doc, layer, &workspace.command())?;
+    let base = compute_base(&doc, layer, &workspace.command(), &Proxy { pw, ph, k, canvas }, workspace.settings().sample_all_layers)?;
     workspace.set_brush(photocraft_algo::content_aware::default_brush_size(bounds(&base)));
 
     let picture_size = PixelSize::new(canvas.width(), canvas.height());
@@ -45,7 +45,7 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
         k,
         pw,
         ph,
-        base: Base { window: Rect::EMPTY, rect: Rect::EMPTY, hole: Vec::new(), base: Vec::new() },
+        base: Base { window: Rect::EMPTY, rect: Rect::EMPTY, hole: Vec::new(), base: Vec::new(), eligible_px: Vec::new() },
         base_px: vec![false; pw * ph],
         hole_px: vec![false; pw * ph],
         mask: vec![false; pw * ph],
@@ -96,7 +96,9 @@ pub(crate) fn describe(app: &PhotocraftApp) -> Option<Value> {
     let c = app.caf.as_ref()?;
     let host = app.framework.dialogs.get_by_id::<Hosted>(c.id)?;
     let workspace = host.workspace();
-    let sampled = c.mask.iter().zip(&c.hole_px).filter(|(m, h)| **m && !**h).count();
+    // A sampled proxy pixel is in the sampling area, outside the fill area, and opaque in the image:
+    // transparent samples are left out here as the engine leaves them out of the fill.
+    let sampled = c.mask.iter().zip(&c.hole_px).zip(&c.base.eligible_px).filter(|((m, h), e)| **m && !**h && **e).count();
     let w = c.base.window;
     let mut d = json!({
         "layer": c.layer.0,
@@ -229,6 +231,10 @@ pub(crate) const CUSTOM_SAMPLING_PREF: &str = "contentAwareFill.customSampling";
 /// The alert choosing Custom sampling shows, as in Photoshop (#14249).
 pub(crate) const CUSTOM_SAMPLING_ALERT: &str = "Use the Sampling Brush Tool to add to the sampling area in order to fill the selected region.";
 
+#[cfg(test)]
+#[path = "overlay_controls_tests.rs"]
+mod overlay_controls_tests;
+
 /// Acts on what the workspace reported since the last call: the host's answer to OK, the events of its passes and
 /// the colour the picker child returned. Every pass may call it: what it drains is gone for the next call, so a
 /// second pass in one frame finds nothing to apply twice.
@@ -309,7 +315,8 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         c.error = Some(e);
     }
 
-    for request in picks {
+    for mut request in picks {
+        request.title = None;
         crate::color_picker_ui::open_for_request(app, id, request);
     }
     if let Some((key, color)) = crate::color_picker_ui::answer_for(app, id)
@@ -378,7 +385,7 @@ fn reconcile(app: &mut PhotocraftApp, id: DialogId, replan: bool, rebased: bool,
         c.known = session;
         return;
     }
-    match compute_base(&c.doc, c.layer, &command) {
+    match compute_base(&c.doc, c.layer, &command, &Proxy { pw: c.pw, ph: c.ph, k: c.k, canvas: c.canvas }, c.sample_all) {
         Ok(base) => {
             c.set_base(base, &session.strokes);
             if rebased || session != c.known {

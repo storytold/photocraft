@@ -1,9 +1,12 @@
+use photocraft_paint::StrokeRenderer;
+
 use super::clone::{apply_clone_coverage, blend_param, clamp_samples, clone_mapping, clone_result, clone_sample};
 use super::periodic;
 use super::sampling::{SampleLayers, composite_region, sample_all_layers, sample_layers};
 use super::{
     BlendMode, CompleteParams, Document, EngineError, LayerId, MAX_STROKE_PIXELS, PixelFormat, Rect, Region, Result, Session, Stroke, Surface, Value,
-    apply_coverage, bad, coverage, damage_json, flag, inpaint, json, parse_brush, poisson, reject_huge_stroke, restore_coverage, run_stroke, string,
+    apply_coverage, bad, coverage, damage_json, flag, history_eraser_takes_time, inpaint, json, parse_brush, poisson, reject_huge_stroke, restore_coverage,
+    run_stroke, string,
 };
 
 /// Grow a stroke's coverage map by `m` pixels of zero coverage (a Dirichlet boundary for the solve).
@@ -296,6 +299,41 @@ fn history_source_indexed(s: &Session, id: Option<LayerId>, p: &Value, cmd: &str
     }
 }
 
+/// `src` in format `fmt` over `r`: the surface itself when the formats match, else only the tiles
+/// `r` touches converted (a small stroke on a large image converts a few tiles, not the whole
+/// source; it reads within `r` exactly as a full conversion would, #11594).
+pub(super) fn source_in_format(src: Surface, fmt: PixelFormat, r: Rect) -> Surface {
+    if src.format() == fmt { src } else { convert_source(&src, fmt, r) }
+}
+
+/// `src` converted to `fmt` over `r` (the tiles `r` touches).
+pub(super) fn convert_source(src: &Surface, fmt: PixelFormat, r: Rect) -> Surface {
+    #[cfg(test)]
+    if FULL_CONVERSION.with(std::cell::Cell::get) {
+        return src.convert(fmt);
+    }
+    let out = src.convert_region(fmt, r);
+    #[cfg(test)]
+    CONVERTED_TILES.with(|c| c.set(c.get() + out.tile_count()));
+    out
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests set this to convert history sources whole, as before #11594: the oracle the
+    /// region-limited conversion must match bit for bit.
+    pub(super) static FULL_CONVERSION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The tiles the region-limited conversion has produced on this thread: tests bound a
+    /// command's conversion work with it.
+    pub(super) static CONVERTED_TILES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Erase to History uses the Pencil Eraser's format-dependent tip in Pencil mode.
+pub(super) fn history_eraser_renderer(stroke: &Stroke, p: &Value, format: PixelFormat) -> StrokeRenderer {
+    let tip_format = (flag(p, "pencil", false) && !flag(p, "block", false)).then_some(format);
+    StrokeRenderer::for_coverage(&stroke.brush, tip_format, 1.0)
+}
+
 /// The History Brush has the same restricted blend modes as Fill in Indexed and Bitmap documents.
 pub fn history_brush_greyed_modes(mode: photocraft_color::ColorMode) -> &'static [BlendMode] {
     use photocraft_color::{ColorMode, SampleType};
@@ -365,6 +403,7 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
     // thin stroke across a large canvas would still ask for the whole box. Refuse it from the
     // points and brush size, before the source surface is cloned or anything is rendered (#4961).
     reject_huge_stroke(CMD, &stroke)?;
+    let timed = stroke.brush.build_up && history_eraser_takes_time(s, p, CMD);
     let erase = flag(p, "eraseToHistory", false);
     let behind = !erase && history_behind(p);
     // #17837: in Indexed Color and Bitmap documents, History Brush works as Threshold: a hard
@@ -405,10 +444,12 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
             *surf = l.surface;
             return Ok(l.bounds);
         }
-        let fmt = surf.format();
-        let src = if src_surface.format() == fmt { src_surface } else { src_surface.convert(fmt) };
-        let (bounds, cov) = if erase {
-            coverage(CMD, &stroke)?
+        let (bounds, cov) = if timed {
+            photocraft_paint::retouch::stationary_airbrush_coverage_within(&stroke, MAX_STROKE_PIXELS)
+                .ok_or_else(|| bad(CMD, format!("stroke too large (at most {MAX_STROKE_PIXELS} px)")))?
+        } else if erase {
+            photocraft_paint::retouch::coverage_with_renderer(&stroke, MAX_STROKE_PIXELS, history_eraser_renderer(&stroke, p, surf.format()))
+                .ok_or_else(|| bad(CMD, format!("stroke too large (at most {MAX_STROKE_PIXELS} px)")))?
         } else if let Some(ts) = &threshold_stroke {
             photocraft_paint::retouch::history_brush_coverage_within(ts, MAX_STROKE_PIXELS)
                 .ok_or_else(|| bad(CMD, format!("stroke too large (at most {MAX_STROKE_PIXELS} px)")))?
@@ -416,7 +457,7 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
             photocraft_paint::retouch::history_brush_coverage_within(&stroke, MAX_STROKE_PIXELS)
                 .ok_or_else(|| bad(CMD, format!("stroke too large (at most {MAX_STROKE_PIXELS} px)")))?
         };
-        let paint = Region::read(&src, bounds);
+        let paint = Region::read(&source_in_format(src_surface, surf.format(), bounds), bounds);
         if threshold {
             let mut before = surf.clone();
             let mix =
