@@ -157,6 +157,9 @@ fn cmyk_roles(app: &PhotocraftApp) -> CmykRoles {
     if app.session.tools.mask_swatches_active() { [roles[1], roles[0]] } else { roles }
 }
 
+const SWATCH_KEYS: [[&str; 2]; 2] = [["foreground", "background"], ["maskForeground", "maskBackground"]];
+const CMYK_PROFILES: [craft::cms::Builtin; 2] = [craft::cms::Builtin::CoatedCmyk, craft::cms::Builtin::CoatedFogra39];
+
 fn persist_colors(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let now = colors(app);
     let roles = cmyk_roles(app);
@@ -166,7 +169,18 @@ fn persist_colors(app: &mut PhotocraftApp, ctx: &egui::Context) {
     app.prefs_rt.tool_colors = Some(now);
     app.prefs_rt.tool_cmyk_picks = app.session.tools.cmyk_picks.clone();
     app.prefs_rt.tool_cmyk_roles = Some(roles);
-    let saved = color_value(now, &app.prefs_rt.tool_cmyk_picks, roles);
+    let mut saved = color_value(now, &app.prefs_rt.tool_cmyk_picks, roles);
+    // Keep stable built-in names only. Never copy arbitrary document ICC data into preferences.
+    for (keys, pair) in SWATCH_KEYS.into_iter().zip(roles) {
+        for (key, association) in keys.into_iter().zip(pair) {
+            let Some((rgb, inks)) = association else { continue };
+            if let Some((_, _, converter)) = app.tool_ink_converters.iter().rev().find(|(r, i, _)| *r == rgb && crate::color_picker_ui::same_inks(*i, inks))
+                && let Some(profile) = CMYK_PROFILES.into_iter().find(|p| converter.profile().same_bytes(p.profile()))
+            {
+                saved["cmykProfiles"][key] = json!(profile.id());
+            }
+        }
+    }
     #[cfg(not(target_arch = "wasm32"))]
     let saved = {
         let mut saved = saved;
@@ -309,6 +323,17 @@ pub(crate) fn restore_colors(app: &mut PhotocraftApp) {
     }
 
     app.session.tools.cmyk_roles = if app.session.tools.mask_swatches_active() { [roles[1], roles[0]] } else { roles };
+    for (keys, pair) in SWATCH_KEYS.into_iter().zip(roles) {
+        for (key, association) in keys.into_iter().zip(pair) {
+            let Some((rgb, inks)) = association else { continue };
+            if let Some(id) = saved.get("cmykProfiles").and_then(|profiles| profiles.get(key)).and_then(Value::as_str)
+                && let Some(profile) = CMYK_PROFILES.into_iter().find(|p| p.id() == id)
+                && let Ok(converter) = craft::cms::convert::CmykConverter::new(std::sync::Arc::new(profile.profile().clone()))
+            {
+                crate::color_picker_ui::remember_converter(app, rgb, inks, converter);
+            }
+        }
+    }
     app.prefs_rt.tool_cmyk_picks = app.session.tools.cmyk_picks.clone();
     app.prefs_rt.tool_cmyk_roles = Some(roles);
     app.prefs_rt.tool_colors = Some(pairs);

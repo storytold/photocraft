@@ -45,6 +45,25 @@ pub(super) fn deselect_finished_work_path(app: &mut PhotocraftApp) {
     }
 }
 
+/// Whether ↩ with the Freeform Pen now follows a stroke into the Work Path. The stroke was committed
+/// on release, so there is no draft to finish: as in Photoshop, ↩ deselects the Work Path and the
+/// next stroke replaces it instead of joining it (#12833). Once per stroke: in any other case (not
+/// measured) ↩ changes nothing here: the Work Path selected in the Paths panel or after Undo or
+/// Redo, a saved path or a layer's path, or a ⌥-click trace still being drawn, which keeps its own ↩.
+pub(super) fn freeform_enter_armed(app: &PhotocraftApp) -> bool {
+    let ready = app.ui.freeform_enter_ready;
+    let after_stroke = app.session.active().is_some_and(|st| ready == Some((st.doc.id, st.revision)) && st.doc.work_path.is_some());
+    after_stroke && app.ui.tool == Tool::FreeformPen && app.ui.pen.is_none() && app.ui.selected_path.as_deref() == Some("work")
+}
+
+/// ↩ the Freeform Pen took while [`freeform_enter_armed`]: deselects the Work Path.
+pub(super) fn freeform_enter(app: &mut PhotocraftApp) {
+    if freeform_enter_armed(app) {
+        app.ui.freeform_enter_ready = None;
+        deselect_finished_work_path(app);
+    }
+}
+
 /// Finish the draft as [`pen_commit`] does. On failure the draft stays as it was, marked
 /// `commit_failed`, and the error is shown and returned.
 pub(super) fn try_pen_commit(app: &mut PhotocraftApp, closed: bool) -> Result<(), String> {
@@ -929,10 +948,18 @@ pub(super) fn freeform_finish_continued(app: &mut PhotocraftApp, points: &[[f64;
         pen = joined;
     }
     pen.owner = Some(owner);
-    if let Err(e) = commit_path_named(app, &pen, closed, true) {
-        app.ui.pen = Some(PenPath { commit_failed: true, freeform_origin: true, ..pen });
-        app.ui.status = e;
-        app.ui.status_error = true;
+    // A targeted vector mask takes the stroke whatever path is selected, so it is not a stroke into the Work Path.
+    let into_work_path = pen.owner.as_ref().is_some_and(|o| !o.vector_mask && matches!(&o.target, super::PenTarget::Path { name, .. } if name == "work"));
+    match commit_path_named(app, &pen, closed, true) {
+        // Only a stroke into the Work Path arms ↩: a saved path or a new shape layer does not.
+        Ok(()) => {
+            app.ui.freeform_enter_ready = app.session.active().filter(|_| into_work_path).map(|st| (st.doc.id, st.revision));
+        }
+        Err(e) => {
+            app.ui.pen = Some(PenPath { commit_failed: true, freeform_origin: true, ..pen });
+            app.ui.status = e;
+            app.ui.status_error = true;
+        }
     }
 }
 
@@ -1022,8 +1049,10 @@ fn as_owner<R>(app: &mut PhotocraftApp, owner: &PenOwner, f: impl FnOnce(&mut Ph
         _ => None,
     };
     app.session.set_active_layer(owner.layer);
+    let inks = app.session.tools.cmyk_roles[0];
     let foreground = std::mem::replace(&mut app.session.tools.foreground, owner.foreground);
     let background = std::mem::replace(&mut app.session.tools.background, owner.background);
+    set_role_inks(app, owner.inks);
     let channel = app.session.active().map(|st| st.channel_view.target);
     if let Some(st) = app.session.active_mut() {
         st.channel_view.target = if matches!(owner.target, super::PenTarget::VectorMask(_)) {
@@ -1038,9 +1067,20 @@ fn as_owner<R>(app: &mut PhotocraftApp, owner: &PenOwner, f: impl FnOnce(&mut Ph
     }
     app.session.tools.foreground = foreground;
     app.session.tools.background = background;
+    app.session.tools.cmyk_roles[0] = inks;
     *app.ui.tool_options = options;
     app.ui.vector_mask_target = vector_mask;
     result
+}
+
+fn set_role_inks(app: &mut PhotocraftApp, inks: [Option<[f32; 4]>; 2]) {
+    for (role, inks) in inks.into_iter().enumerate() {
+        if let Some(inks) = inks {
+            app.session.tools.remember_role_cmyk(role, inks);
+        } else {
+            app.session.tools.clear_role_cmyk(role);
+        }
+    }
 }
 
 /// Make Shape on a Pen draft (#10934), as one History step: a draft begun in Shape mode is
@@ -1093,3 +1133,7 @@ mod shape_open_path_fill_tests;
 #[cfg(test)]
 #[path = "pen_history_steps_tests.rs"]
 mod pen_history_steps_tests;
+
+#[cfg(test)]
+#[path = "freeform_enter_deselects_tests.rs"]
+mod freeform_enter_deselects_tests;

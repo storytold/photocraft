@@ -325,7 +325,7 @@ impl Stream {
         }
     }
 
-    /// Window `view` is about to show `wanted` (call before [`Self::update`] in its frame).
+    /// Canvas `view` (its id's value) is about to show `wanted` (call before [`Self::update`] in its frame).
     pub fn view(&mut self, view: u64, wanted: &[PageId]) {
         self.views.insert(view, (self.clock + 1, wanted.to_vec()));
     }
@@ -616,8 +616,10 @@ fn render(
 }
 
 /// Draw document `idx` from viewport pages when its texture set doesn't fit the GPU canvas
-/// budget: true when the view should paint [`stream_key`] with the GPU canvas.
-pub(super) fn show(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, view: &CanvasView, zoom: f32, live: LiveProposal<'_>) -> bool {
+/// budget: true when the view should paint [`stream_key`] with the GPU canvas. `canvas` names the canvas that draws it
+/// (its id's value): each canvas's wanted pages are kept apart, so two canvases of one document in one viewport (two
+/// panes of its views) do not cancel each other's pages.
+pub(super) fn show(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, canvas: u64, view: &CanvasView, zoom: f32, live: LiveProposal<'_>) -> bool {
     let Some(gpu) = app.gpu.clone() else { return false };
     if app.ui.view.pattern_preview || gpu.fault().is_some() {
         return false;
@@ -692,7 +694,7 @@ pub(super) fn show(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, vie
     app.navigator_gpu.remove(&id);
     crate::render_path::note(app, id.0, crate::render_path::Path::Gpu { full: true });
     let stream = app.streams.entry(id).or_default();
-    stream.view(ctx.viewport_id().0.value(), &wanted);
+    stream.view(canvas, &wanted);
     let tx = stream.tx.clone();
     stream.update(&wanted, faithful, |page, epoch, exact, cancel, region| {
         spawn(ctx, tx.clone(), doc.clone(), display.clone(), (page, epoch, exact, region), cancel)
