@@ -220,3 +220,39 @@ fn a_copy_without_pixel_bounds_goes_into_a_board_near_the_coordinate_limit() {
     let photocraft_doc::LayerContent::Text(t) = &ab(&s).layer(id).unwrap().content else { panic!("a type copy") };
     assert_eq!(t.transform.m[4], 30.0 + f64::from(rect.x0), "offset by the board's origin");
 }
+
+/// Duplicate Layer with Artboard = Canvas (`centerOutside`, no `artboard`) while ab's active layer is on AB Two: the
+/// same as picking AB Two. Top (175,125) keeps its place relative to AB Two's origin (475,225, spec 4.3) above the
+/// active layer; Low (10,270), wholly off AB Two that way, is centred in AB Two.
+#[test]
+fn canvas_with_the_active_layer_on_a_board_copies_into_that_board() {
+    let (mut s, [top, _, low]) = session();
+    let inside = ab(&s).walk().into_iter().find(|(_, _, l)| l.name == "Inside").map(|(_, _, l)| l.id).unwrap();
+    let (two, rect) = board(&s, "AB Two");
+    let id = copy(&mut s, top, json!({"centerOutside": true, "activate": false}));
+    assert_eq!(ab(&s).artboard_of(id), Some(two), "the copy is inside the active layer's board");
+    let to = bounds(&s, id);
+    assert_eq!((to.x0, to.y0), (475, 225), "offset by the board's origin");
+    let children: Vec<LayerId> = ab(&s).layer(two).unwrap().children().unwrap().iter().map(|l| l.id).collect();
+    let at = |id: LayerId| children.iter().position(|c| *c == id).unwrap();
+    assert_eq!(at(id), at(inside) + 1, "directly above the active layer: {children:?}");
+    let id = copy(&mut s, low, json!({"centerOutside": true}));
+    let to = bounds(&s, id);
+    assert_eq!(ab(&s).artboard_of(id), Some(two));
+    let gap = |a: i32, b: i32| (a - b).abs();
+    assert!(rect.contains_rect(&to) && gap(to.x0 - rect.x0, rect.x1 - to.x1) <= 1 && gap(to.y0 - rect.y0, rect.y1 - to.y1) <= 1, "centred: {to:?} in {rect:?}");
+}
+
+/// The neighbours keep today's placement: a plain copy (a drag, no `centerOutside`) keeps its canvas coordinates, and
+/// with the artboard itself active (not measured) the copy is not moved by the board's origin.
+#[test]
+fn canvas_without_an_active_layer_on_a_board_keeps_the_canvas_place() {
+    let (mut s, [top, _, _]) = session();
+    let id = copy(&mut s, top, json!({}));
+    assert_eq!((bounds(&s, id).x0, bounds(&s, id).y0), (175, 125), "a drag keeps the canvas coordinates");
+    let (two, _) = board(&s, "AB Two");
+    s.set_active(1);
+    s.execute("layer.select", json!({"layer": two.0})).unwrap();
+    let id = copy(&mut s, top, json!({"centerOutside": true}));
+    assert_eq!((bounds(&s, id).x0, bounds(&s, id).y0), (175, 125), "the board itself active: canvas coordinates");
+}

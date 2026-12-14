@@ -373,6 +373,8 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let (from, to) = (&s.documents()[src], &s.documents()[dest]);
     let (sdoc, ddoc) = (from.doc.clone(), to.doc.clone());
+    let dest_active = to.active_layer;
+    let flag = |key: &str| p.get(key).and_then(Value::as_bool).unwrap_or(false);
     let floating = crate::float_cmds::floating(from).cloned();
     let ids: Vec<LayerId> = match p.get("layers") {
         None => from.selected_layers().to_vec(),
@@ -402,7 +404,16 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(EngineError::Other(format!("layers can't be copied with a {:?} {role} document", doc.mode)));
         }
     }
-    let board = destination_artboard(&ddoc, p)?;
+    let board = match destination_artboard(&ddoc, p)? {
+        // Duplicate Layer's Artboard = Canvas (`centerOutside`, no `artboard`) with the destination's active layer inside
+        // an artboard: the same as picking that artboard (#14613). An artboard itself active, a copied artboard, or a
+        // plain copy (a drag) keep today's placement.
+        None if p.get("artboard").is_none() && flag("centerOutside") && !ids.iter().any(|id| sdoc.layer(*id).is_some_and(|l| l.artboard().is_some())) => dest_active
+            .filter(|a| ddoc.layer(*a).is_some_and(|l| l.artboard().is_none()))
+            .and_then(|a| ddoc.artboard_of(a))
+            .and_then(|b| ddoc.layer(b).and_then(Layer::artboard).map(|ab| (b, ab.rect))),
+        board => board,
+    };
     // The copies, bottom to top, in a scratch document of the source's colour so they convert
     // the way a whole document does.
     let mut copies = Document::new("", sdoc.size, sdoc.mode, sdoc.depth);
@@ -454,7 +465,6 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     // What a centred or dropped copy is centred on, and what `centerOutside` and a copy into an artboard fall back to
     // when no copy has pixel bounds (a fill or adjustment layer stays in place); the default offset placement doesn't
     // measure.
-    let flag = |key: &str| p.get(key).and_then(Value::as_bool).unwrap_or(false);
     let content = if flag("center") || flag("centerOutside") || p.get("at").is_some() || board.is_some() {
         let bounds = copies.layers.iter().filter_map(shown_bounds).fold(Rect::EMPTY, |a, b| a.union(&b));
         if bounds.is_empty() { sdoc.bounds() } else { bounds }
@@ -713,7 +723,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Copy Layers to Document",
         menu: &[],
         shortcut: None,
-        params: r##"{"document":index (destination),"layers":[id,…]?=the source's selected layers,"source":index?=active,"selectionOnly":bool=false (copy selected pixels from one raster layer),"center":bool=false (centre on the destination's canvas),"centerOutside":bool=false (centre only copies that would land wholly off the destination's canvas),"at":[x,y]? (centre the copies on this point),"offset":[dx,dy]?=[0,0] (from their place in the source),"name":str? (one layer: the copy's name),"activate":bool=true (false: the active document stays active),"artboard":str? (an artboard of the destination, by name: the copies go inside it at their source position offset by its origin, centred in it when that puts them wholly off it)}"##,
+        params: r##"{"document":index (destination),"layers":[id,…]?=the source's selected layers,"source":index?=active,"selectionOnly":bool=false (copy selected pixels from one raster layer),"center":bool=false (centre on the destination's canvas),"centerOutside":bool=false (centre only copies that would land wholly off the destination's canvas; without `artboard`, a destination whose active layer is inside an artboard takes the copies into that artboard as `artboard` does),"at":[x,y]? (centre the copies on this point),"offset":[dx,dy]?=[0,0] (from their place in the source),"name":str? (one layer: the copy's name),"activate":bool=true (false: the active document stays active),"artboard":str? (an artboard of the destination, by name: the copies go inside it at their source position offset by its origin, centred in it when that puts them wholly off it)}"##,
         enabled,
         run: copy_to_document,
         journal: true,
