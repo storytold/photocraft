@@ -170,6 +170,32 @@ fn recorded_step_without_a_size_opens_on_the_layers_size() {
     }
 }
 
+/// #19453: the Width the step editor filled in itself is sent only once changed; the Height the step
+/// recorded is always sent.
+#[test]
+fn recorded_step_editor_sends_a_filled_in_size_only_when_changed() {
+    let (mut h, _, layer) = dialog(true);
+    h.get_by_role_and_label(Role::Button, "Cancel").click();
+    h.run_steps(4);
+    let step = json!({"layer": layer.0, "name": "Text", "height": 40});
+    let id = crate::panels::actions::open_recorded_editor(h.state_mut(), COMMAND, &step).unwrap();
+    h.run_steps(4);
+    let answer = |h: &H| {
+        let mut params = crate::filter_dialog::command_params(COMMAND, fields(h.state(), id));
+        crate::menus::drop_unchanged_frame_size(COMMAND, &crate::dialogs::params::captured(h.state(), COMMAND), &mut params);
+        params
+    };
+    let unchanged = answer(&h);
+    assert!(unchanged.get("width").is_none(), "{unchanged}");
+    assert_eq!(unchanged["height"].as_f64(), Some(40.0), "{unchanged}");
+    // The field takes whole numbers only.
+    let width = fields(h.state(), id).number("width").unwrap() as i64 + 10;
+    set(h.state_mut(), id, "width", json!(width)).unwrap();
+    h.run_steps(2);
+    let changed = answer(&h);
+    assert_eq!(changed["width"].as_f64(), Some(width as f64), "{changed}");
+}
+
 #[test]
 fn empty_name_ok_uses_the_layer_name_and_one_undo_step() {
     for text in [false, true] {
