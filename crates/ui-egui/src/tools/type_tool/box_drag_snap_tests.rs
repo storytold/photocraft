@@ -91,6 +91,43 @@ fn assert_preview(app: &mut PhotocraftApp, [x0, y0]: [f64; 2], [x1, y1]: [f64; 2
 }
 
 #[test]
+fn paragraph_drag_keeps_its_document_anchor_through_autoscroll() {
+    use crate::app::framework::BuildApp;
+
+    let mut app = app(Tool::Type);
+    app.ui.extras.snap = false;
+    app.ui.views[0].zoom = 8.0;
+    app.ui.views[0].center = [200.0, 150.0];
+    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(640.0, 480.0)).with_step_dt(1.0 / 60.0).build_app(
+        |ui, app: &mut PhotocraftApp| {
+            egui::CentralPanel::default().show(ui, |ui| testing::document_area(app, ui));
+        },
+        app,
+    );
+    h.run_steps(4);
+    let view = testing::view(h.state()).unwrap();
+    let anchor = Point::new(190.0, 140.0);
+    let start = view.to_screen(anchor);
+    let edge = view.rect.max + egui::vec2(25.0, 25.0);
+    h.hover_at(start);
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: start, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    h.hover_at(edge);
+    h.run_steps(5);
+    let end = view.rect.center() + egui::vec2(120.0, 80.0);
+    h.hover_at(end);
+    h.run_steps(2);
+    let scrolled = testing::view(h.state()).unwrap();
+    assert_ne!(scrolled.center, view.center, "the edge drag must pan the camera");
+    assert!(draws_box(h.output(), scrolled.to_screen(anchor), end));
+    h.event(Event::PointerButton { pos: end, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    let span = scrolled.to_doc(end) - anchor;
+    assert_eq!(box_geometry(h.state()), [anchor.x, anchor.y, span.x.round(), span.y.round()]);
+}
+
+#[test]
 fn fractional_press_keeps_its_anchor_and_the_released_edge_matches_the_guides() {
     let mut app = app(Tool::Type);
     guide(&mut app, "vertical", 26.0);

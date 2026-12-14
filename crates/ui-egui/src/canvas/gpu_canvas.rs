@@ -17,7 +17,7 @@
 //! its pixel grid draws over them.
 //!
 //! GPU resources live in the renderer's `callback_resources` type map; the per-frame callback only
-//! carries plain view parameters, so it is `Send + Sync` on every target (including wasm).
+//! carries view parameters and an optional CPU-side sampling destination, never a device or texture handle.
 //!
 //! The document pixels still come from the CPU compositor (`photocraft-compose`) for now; the wgpu
 //! compositor (M5) will render straight into these tiles.
@@ -57,6 +57,7 @@ pub use budget::{
 #[cfg(test)]
 use budget::{NVIDIA_VENDOR, bounded_output, drm_video_memory, parse_nvidia_smi};
 use callback::CanvasCallback;
+pub(super) use callback::Capture;
 pub(crate) use callback::GpuSampling;
 #[cfg(test)]
 pub(crate) use callback::sampled_doc_rect;
@@ -213,6 +214,7 @@ fn tile_side(preferred: Option<u32>, max: u32) -> u32 {
 
 impl GpuCanvas {
     /// Capture this resident texture set's grids without copying its pages each frame.
+    #[cfg(test)]
     pub(crate) fn sampling(&self, key: u64, size: [u32; 2], physical_scale: f32, factor: u32, growth: [f32; 2]) -> GpuSampling {
         let renderer = self.rs.renderer.read();
         let grids = renderer
@@ -1257,7 +1259,11 @@ impl GpuCanvas {
 
     /// Add the paint callback drawing `params` into `rect` (clipped by the painter's clip rect).
     pub fn paint(painter: &egui::Painter, rect: egui::Rect, params: ViewParams) {
-        painter.add(egui_wgpu::Callback::new_paint_callback(rect, CanvasCallback { rect, params }));
+        Self::paint_with_capture(painter, rect, params, None);
+    }
+
+    pub(super) fn paint_with_capture(painter: &egui::Painter, rect: egui::Rect, params: ViewParams, capture: Option<Capture>) {
+        painter.add(egui_wgpu::Callback::new_paint_callback(rect, CanvasCallback { rect, params, capture }));
     }
 }
 

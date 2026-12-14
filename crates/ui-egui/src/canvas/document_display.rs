@@ -204,6 +204,22 @@ struct PaintedPicture {
     sampling: PictureSampling,
 }
 
+/// Keep the last completed picture until the renderer replaces both camera and grids.
+type PictureSlot = std::sync::Arc<std::sync::Mutex<Option<PaintedPicture>>>;
+
+pub(super) struct PictureTarget {
+    slot: PictureSlot,
+    document: photocraft_doc::DocId,
+    view: CanvasView,
+}
+
+impl PictureTarget {
+    pub(super) fn publish(&self, sampling: PictureSampling) {
+        let mut picture = self.slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        *picture = Some(PaintedPicture { document: self.document, view: self.view, sampling });
+    }
+}
+
 /// A pointer's position, hit tolerance scale and texture footprint must come from one picture.
 pub(crate) struct CanvasPick {
     pub at: Point,
@@ -222,7 +238,9 @@ impl CanvasHost {
 
 fn painted_picture(app: &PhotocraftApp, host: CanvasHost) -> Option<PaintedPicture> {
     let document = app.session.documents().get(host.idx)?.doc.id;
-    app.ctx().data(|data| data.get_temp::<PaintedPicture>(host.canvas_id().with("sampling"))).filter(|picture| picture.document == document)
+    let slot = app.ctx().data(|data| data.get_temp::<PictureSlot>(host.canvas_id().with("sampling")))?;
+    let picture = slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    picture.as_ref().filter(|picture| picture.document == document).cloned()
 }
 
 #[cfg(test)]
@@ -246,16 +264,16 @@ fn picture_visible(app: &PhotocraftApp, host: CanvasHost) -> bool {
     }
 }
 
-/// Publish the camera and source grids together only after their picture has been painted.
-fn publish_picture(app: &PhotocraftApp, ctx: &egui::Context, host: CanvasHost, picture: PaintedPicture) {
+/// Reserve the destination without publishing an unpainted view.
+pub(super) fn picture_target(app: &PhotocraftApp, ctx: &egui::Context, host: CanvasHost, view: CanvasView) -> PictureTarget {
     // One slot per host, not per historical document. Closed/reindexed hosts cannot retain old opacity masks/pages.
     let registry = egui::Id::unique("pc-picture-sampling-hosts");
-    ctx.data_mut(|data| {
+    let slot = ctx.data_mut(|data| {
         let mut hosts = std::mem::take(data.get_temp_mut_or_default::<Vec<CanvasHost>>(registry));
         hosts.retain(|old| {
             let exists = picture_visible(app, *old);
             if !exists {
-                data.remove::<PaintedPicture>(old.canvas_id().with("sampling"));
+                data.remove::<PictureSlot>(old.canvas_id().with("sampling"));
             }
             exists
         });
@@ -263,8 +281,9 @@ fn publish_picture(app: &PhotocraftApp, ctx: &egui::Context, host: CanvasHost, p
             hosts.push(host);
         }
         *data.get_temp_mut_or_default::<Vec<CanvasHost>>(registry) = hosts;
-        data.insert_temp(host.canvas_id().with("sampling"), picture);
+        data.get_temp_mut_or_default::<PictureSlot>(host.canvas_id().with("sampling")).clone()
     });
+    PictureTarget { slot, document: app.session.documents()[host.idx].doc.id, view }
 }
 
 /// A reduced texel averages its whole factor-sized cell, counted from the texture region's own origin.
@@ -693,13 +712,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         let bounds = gpu.as_ref().map(GpuPicture::bounds).or_else(|| composite.as_ref().map(|c| c.bounds())).unwrap_or_else(|| doc.bounds());
         let mapping = (bounds != doc.bounds()).then(|| placement(bounds));
         let frame = Frame { checker: checker.as_ref(), edge, mapping, pattern, region, region_fill };
+        let capture = !craft::ui::runtime::measure::active(ctx) && !ui.is_sizing_pass();
         if let Some(picture) = &gpu {
-            frame.apply(RasterDisplay::painted(label.clone(), size, picture.clone().into_paint())).picture().show_at(ui, body.rect);
-            // A nested measurement can prepare resources, but must not replace the picture a press saw.
-            if !craft::ui::runtime::measure::active(ctx) && !ui.is_sizing_pass() {
-                let sampling = PictureSampling::Gpu(picture.sampling(app, (space.view.zoom * f64::from(ppp)) as f32));
-                publish_picture(app, ctx, host, PaintedPicture { document: doc.id, view: space.view, sampling });
-            }
+            let target = capture.then(|| picture_target(app, ctx, host, space.view));
+            frame.apply(RasterDisplay::painted(label.clone(), size, picture.clone().into_paint(target))).picture().show_at(ui, body.rect);
         } else if let Some(composite) = &composite {
             let started = crate::gpu_canvas::now_ms();
             let bounds = region.map_or(PixelRect::of_size(size), |region| region.union(&PixelRect::of_size(size)));
@@ -707,9 +723,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             let factor = craft::ui::primitives::texture_factor(bounds.size(), side);
             let out = frame.apply(RasterDisplay::new(label.clone(), composite as &dyn RasterSource)).picture().show_at(ui, body.rect);
             cpu_read = out.read.map(|read| (read, crate::gpu_canvas::now_ms() - started));
-            if !craft::ui::runtime::measure::active(ctx) && !ui.is_sizing_pass() {
+            if capture {
                 let sampling = CpuSampling::new(bounds, factor, out.detail, &space.view, ppp, mapping.is_some());
-                publish_picture(app, ctx, host, PaintedPicture { document: doc.id, view: space.view, sampling: PictureSampling::Cpu(sampling) });
+                picture_target(app, ctx, host, space.view).publish(PictureSampling::Cpu(sampling));
             }
         }
         if let Some(overlay) = &overlay {

@@ -36,7 +36,7 @@ pub(crate) fn box_shape(app: &PhotocraftApp, id: LayerId) -> Option<(f32, f32, f
 /// The Type family's state between passes, kept in `CanvasTools::type_tool`.
 #[derive(Debug, Default)]
 pub(crate) struct TypeState {
-    /// A click uses the painted point; movement compares both screen positions in one live view.
+    /// Clicks use the painted point. Box geometry stays anchored to the live press through autoscroll.
     press: Option<TypePress>,
     /// Whether ⌥ was held at the press of the running gesture. Set with `press`, taken by its release: an Alt+drag
     /// opens the Paragraph Text Size dialog instead of making the box (#12044), the modifier read at the press.
@@ -72,6 +72,7 @@ pub(crate) struct TypeState {
 struct TypePress {
     host: CanvasHost,
     screen: egui::Pos2,
+    anchor: kurbo::Point,
     point: kurbo::Point,
     zoom: f64,
 }
@@ -79,22 +80,25 @@ struct TypePress {
 struct Gesture {
     start: kurbo::Point,
     end: kurbo::Point,
+    motion: kurbo::Vec2,
     min: f64,
 }
 
 impl TypePress {
     fn gesture(self, view: &CanvasView, pos: egui::Pos2) -> Gesture {
-        Gesture { start: view.to_doc(self.screen), end: view.to_doc(pos), min: 4.0 / view.zoom.max(0.01) }
+        let end = view.to_doc(pos);
+        // Measure only pointer motion in the current axes. A camera change alone is not a drag.
+        Gesture { start: self.anchor, end, motion: end - view.to_doc(self.screen), min: 4.0 / view.zoom.max(0.01) }
     }
 }
 
 impl Gesture {
     fn makes_box(&self) -> bool {
-        (self.end.x - self.start.x).abs() >= self.min && (self.end.y - self.start.y).abs() >= self.min
+        self.motion.x.abs() >= self.min && self.motion.y.abs() >= self.min && self.end.x != self.start.x && self.end.y != self.start.y
     }
 
     fn moved(&self) -> bool {
-        (self.end.x - self.start.x).abs() >= self.min || (self.end.y - self.start.y).abs() >= self.min
+        self.motion.x.abs() >= self.min || self.motion.y.abs() >= self.min
     }
 }
 
@@ -577,9 +581,10 @@ impl CanvasTool for TypeTool<'_> {
         }
         let ctx = self.scope.ctx().clone();
         let (action, press) = self.scope.with_app(|app| {
-            let pick = self.host.pick(app, pointer.pos, space.view.to_doc(pointer.pos), space.view.zoom);
+            let anchor = space.view.to_doc(pointer.pos);
+            let pick = self.host.pick(app, pointer.pos, anchor, space.view.zoom);
             let action = press_at(app, &ctx, &pick, pointer.mods);
-            (action, TypePress { host: self.host, screen: pointer.pos, point: pick.at, zoom: pick.zoom })
+            (action, TypePress { host: self.host, screen: pointer.pos, anchor, point: pick.at, zoom: pick.zoom })
         });
         self.state.shift_after_commit = shift_new && action == ToolAction::Claimed;
         self.state.shift_after_commit_moved = false;

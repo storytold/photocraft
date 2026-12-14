@@ -7,7 +7,7 @@ use craft::behavior::CanvasView;
 use craft::ui::canvas::AppPaint;
 
 use super::display::{LiveProposal, hdr_preview, sync_display_lut};
-use super::document_display::CanvasHost;
+use super::document_display::{CanvasHost, PictureTarget};
 use super::filter_preview::{ensure_adjust_proxy, ensure_filter_preview, ensure_proxy_preview, filter_preview_display_doc};
 use super::textures::{ensure_gpu, preview_bounds, redraw_focus};
 use super::{Document, PhotocraftApp, viewport_pages};
@@ -127,14 +127,6 @@ pub(crate) fn gpu_picture(app: &mut PhotocraftApp, req: &GpuRequest<'_>) -> Opti
 }
 
 impl GpuPicture {
-    /// Capture the source grids of this picture, including resident page reductions and the
-    /// reduced preview's shifted origin. The scale is device pixels per document pixel.
-    pub(crate) fn sampling(&self, app: &PhotocraftApp, physical_scale: f32) -> GpuSampling {
-        app.gpu
-            .as_ref()
-            .map_or_else(|| GpuSampling::empty(physical_scale), |gpu| gpu.sampling(self.params.doc, self.params.doc_size, physical_scale, self.k, self.growth))
-    }
-
     /// Where the picture lies in the document, in document pixels: a reduced or size-changing preview's own area, else
     /// the document's bounds.
     pub(crate) fn bounds(&self) -> DRect {
@@ -161,12 +153,14 @@ impl GpuPicture {
     /// The picture as the app's paint of a framework `RasterDisplay`, which calls it once for the document and once
     /// for each View › Pattern Preview copy, with the view shifted to the copy. Each call is its own draw, keyed by
     /// its place in the pass, so the copies reuse the same few uniform buffers as the view pans.
-    pub(crate) fn into_paint<'a>(self) -> AppPaint<'a, CanvasView> {
+    pub(super) fn into_paint<'a>(self, mut target: Option<PictureTarget>) -> AppPaint<'a, CanvasView> {
         let mut n = 0u64;
         AppPaint::new(move |cx, view: CanvasView| {
             let key = if n == 0 { self.params.view_key } else { egui::Id::unique((self.params.view_key, "copy", n)).value() };
             n += 1;
-            crate::gpu_canvas::GpuCanvas::paint(&cx.painter, view.rect, ViewParams { view_key: key, ..self.params(&view) });
+            // Pattern copies share the grids but must not replace the original camera.
+            let capture = target.take().map(|target| crate::gpu_canvas::Capture { target, factor: self.k, growth: self.growth });
+            crate::gpu_canvas::GpuCanvas::paint_with_capture(&cx.painter, view.rect, ViewParams { view_key: key, ..self.params(&view) }, capture);
         })
     }
 }

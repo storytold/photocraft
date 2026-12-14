@@ -7,6 +7,13 @@ use super::{CallbackResources, CallbackTrait, ScreenDescriptor, VIEW_FLOATS, VIE
 pub(super) struct CanvasCallback {
     pub(super) rect: egui::Rect,
     pub(super) params: ViewParams,
+    pub(super) capture: Option<Capture>,
+}
+
+pub(in crate::canvas) struct Capture {
+    pub(in crate::canvas) target: crate::canvas::document_display::PictureTarget,
+    pub(in crate::canvas) factor: u32,
+    pub(in crate::canvas) growth: [f32; 2],
 }
 
 /// Sampling mode: 0 trilinear, 1 bilinear, 2 anti-aliased nearest.
@@ -138,10 +145,6 @@ pub(crate) struct GpuSampling {
 }
 
 impl GpuSampling {
-    pub(crate) fn empty(scale: f32) -> Self {
-        Self { grids: Default::default(), scale, factor: 1, growth: [0.0; 2] }
-    }
-
     pub(crate) fn any_region(&self, x: f64, y: f64, mut test: impl FnMut(photocraft_geom::Rect) -> bool) -> bool {
         if !valid_sample(x, y, self.scale) || self.factor == 0 {
             return false;
@@ -394,6 +397,12 @@ impl CallbackTrait for CanvasCallback {
             }
             pass.set_bind_group(1, &t.bind_group, &[0]);
             pass.draw(0..6, 0..1);
+        }
+        // Another view can change the shared pages between scheduling and drawing.
+        // Capture the same resources as the draw, not the set at enqueue time.
+        if let Some(capture) = &self.capture {
+            let sampling = GpuSampling { grids: doc.sampling.clone(), scale, factor: capture.factor, growth: capture.growth };
+            capture.target.publish(crate::canvas::document_display::PictureSampling::Gpu(sampling));
         }
     }
 }

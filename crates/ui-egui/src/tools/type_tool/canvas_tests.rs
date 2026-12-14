@@ -470,10 +470,7 @@ fn gpu_canvas_harness(ppp: f32) -> Option<Harness<'static, Box<PhotocraftApp>>> 
         egui_kittest::wgpu::create_render_state(crate::gpu_canvas::wgpu_setup(), eframe::egui_wgpu::RendererOptions::PREDICTABLE)
     }) {
         Ok(state) => state,
-        Err(_) => {
-            eprintln!("skipping: no GPU adapter");
-            return None;
-        }
+        Err(_) => return None,
     };
     Some(
         Harness::builder()
@@ -793,9 +790,12 @@ fn cpu_type_click_uses_the_shown_texture_not_gpu_mips() {
                     1
                 };
                 assert_eq!((cpu.width(), cpu.height()), (expected_side, expected_side), "base/detail texture support");
-                // Exact sharp GPU support can now equal the CPU support. The consumer contract is that ink just
-                // outside the CPU texture's actual support never intercepts its visible lower glyph.
-                let (ix, iy) = (cpu.x1, q.y.floor() as i32);
+                // Locate the rightmost source cell from the upload grid, independently of the picker's rectangle.
+                let origin = detail.map_or(bounds.x0, |plan| plan.region.x0);
+                let cell = factor as i32;
+                let left = origin + (x - origin).div_euclid(cell) * cell;
+                let right = if expected_side == 1 || q.x < f64::from(left) + f64::from(cell) / 2.0 { left + cell } else { left + 2 * cell };
+                let (ix, iy) = (right, y);
                 let mut cache = Surface::new(format);
                 cache.fill_rect(Rect::new(ix, iy, ix + 1, iy + 1), &[1.0, 0.0, 0.0, 1.0]);
                 // Transparent RGB padding brackets the visible lower glyph, outside the upper editable layout.
@@ -823,6 +823,40 @@ fn cpu_type_click_uses_the_shown_texture_not_gpu_mips() {
                 }
             }
         }
+    }
+}
+
+/// At 25%, the 3200-pixel document fits the 1024 cap with four-pixel cells. A sample
+/// just to the right of x=800 blends [796,800) and [800,804), never column 804.
+#[test]
+fn reduced_cpu_click_straddles_the_expected_source_cells() {
+    use photocraft_color::PixelFormat;
+    use photocraft_geom::Rect;
+    use photocraft_raster::Surface;
+
+    for (column, hits_upper) in [(795, false), (796, true), (803, true), (804, false)] {
+        let mut app = new_app();
+        std::sync::Arc::make_mut(app.session.active_mut().unwrap().doc_mut()).size.width = 3200;
+        let mut layers = Vec::new();
+        for (name, area) in [("lower", Rect::new(790, 440, 810, 460)), ("upper", Rect::new(column, 440, column + 1, 460))] {
+            // Neither layout reaches the sample. Only the imported caches can win.
+            let id = LayerId(app.run("type.create", json!({"text":name,"size":24,"x":100,"y":100})).unwrap()["layer"].as_u64().unwrap());
+            let mut cache = Surface::new(PixelFormat::RGBA8);
+            cache.fill_rect(area, &[1.0, 0.0, 0.0, 1.0]);
+            let state = app.session.active_mut().unwrap();
+            let doc = std::sync::Arc::make_mut(state.doc_mut());
+            let LayerContent::Text(t) = &mut doc.layer_mut(id).unwrap().content else { panic!("text") };
+            t.cache = Some(cache);
+            state.revision += 1;
+            layers.push(id.0);
+        }
+        let mut h = harness(1.0, app);
+        h.set_size(vec2(360.0, 240.0));
+        h.input_mut().max_texture_side = Some(1024);
+        set_view(&mut h, 0.25, [800.0, 450.0]);
+        let p = canvas_at(h.state(), 800.75, 450.75);
+        click(&mut h, p);
+        assert_eq!(h.state().ui.text_edit.as_ref().map(|ed| ed.layer), Some(layers[usize::from(hits_upper)]), "column {column}");
     }
 }
 
@@ -1016,9 +1050,14 @@ fn second_view_owns_type_presses_caret_path_preview_and_move_double_click() {
         let host = CanvasHost { idx: 0, window: Some(window), view: key.view };
         let mut h = Harness::builder().with_context(app.ctx().clone()).with_step_dt(1.0 / 60.0).with_size(rect.size()).build_app(
             move |ui, app: &mut PhotocraftApp| {
-                if let Some(view) = app.ui.extra_views.get(key).cloned() {
-                    let (shown, _) = crate::canvas::canvas_view(app, ui, host, rect, view, false);
-                    app.ui.extra_views.insert(key, shown);
+                if let Some(mut view) = app.ui.extra_views.get(key).cloned() {
+                    use crate::canvas::document_display::{CanvasPass, show};
+                    let ctx = ui.ctx().clone();
+                    let doc = app.session.documents()[0].doc.clone();
+                    let pass = CanvasPass { ctx: &ctx, host, doc: &doc, output: None, rect, ppp: ctx.pixels_per_point(), flip: false, aspect: 1.0 };
+                    let shown = show(app, ui, &mut view, &pass);
+                    app.canvas_tools.last_response = Some(shown.response);
+                    app.ui.extra_views.insert(key, view);
                 } else {
                     crate::canvas::canvas_view(app, ui, CanvasHost::main(0), rect, app.ui.views[0].clone(), true);
                 }
@@ -1044,7 +1083,8 @@ fn second_view_owns_type_presses_caret_path_preview_and_move_double_click() {
         } else {
             h.hover_at(view.to_screen(kurbo::Point::new(400.0, 250.0)));
             h.run_steps(2);
-            assert_ne!(h.output().platform_output.cursor_icon, egui::CursorIcon::Text, "area type inside the second view's ellipse");
+            let cursor = h.state().canvas_tools.last_response.as_ref().and_then(|response| response.cursor.clone());
+            assert_eq!(cursor, Some(craft::behavior::Cursor::from(craft::behavior::PaintedCursor::type_on(false))));
             click(&mut h, glyph(1));
         }
         assert_eq!(h.state().ui.text_edit.as_ref().map(|e| e.layer), Some(id.0), "{tool:?}");
@@ -1079,7 +1119,8 @@ fn imported_cache_presses_preserve_editor_and_move_reach_ownership() {
         let text_y = f64::from(line.baseline - line.ascent * 0.35);
         let empty = aff.apply(Point::new(f64::from(l.clusters[0].x + l.clusters[0].advance * 0.2), text_y));
         let target = if in_reach {
-            aff.apply(Point::new(f64::from(bounds[2]) + 15.0, f64::from(bounds[1] + bounds[3]) / 2.0))
+            // The pending edit below adds another M. Stay in the move reach beyond its new right edge.
+            aff.apply(Point::new(f64::from(bounds[2] + l.clusters[0].advance) + 15.0, f64::from(bounds[1] + bounds[3]) / 2.0))
         } else {
             aff.apply(Point::new(f64::from(l.clusters[2].x + l.clusters[2].advance * 0.5), text_y))
         };
@@ -1104,9 +1145,9 @@ fn imported_cache_presses_preserve_editor_and_move_reach_ownership() {
         click(&mut h, empty);
         assert_eq!(h.state().ui.text_edit.as_ref().map(|ed| ed.layer), Some(lower.0), "empty imported padding does not commit the caret");
         let target = canvas_at(h.state(), target.x, target.y);
+        type_text(h.state_mut(), "M");
+        assert_eq!(text(h.state(), lower).text, "MMMMM");
         if escape {
-            type_text(h.state_mut(), "M");
-            assert_ne!(text(h.state(), lower).text, "MMMM");
             h.hover_at(target);
             h.run_steps(1);
             // A press ends the input pass. Escape must precede it to reach the editor in the same pass.
@@ -1119,6 +1160,7 @@ fn imported_cache_presses_preserve_editor_and_move_reach_ownership() {
             assert_eq!(text(h.state(), lower).text, "MMMM", "Escape rolls back despite the simultaneous imported ink press");
         } else {
             click(&mut h, target);
+            assert_eq!(text(h.state(), lower).text, "MMMMM", "the imported ink press commits the pending edit");
         }
         assert!(h.state().ui.text_edit.is_none(), "imported ink ends the edit rather than taking the caret or move reach; reach {in_reach}");
         assert_affine(text(h.state(), lower).transform, before);
@@ -1132,20 +1174,23 @@ fn imported_cache_presses_preserve_editor_and_move_reach_ownership() {
 #[test]
 fn gpu_type_click_picks_filtered_imported_ink() {
     let _gpu = photocraft_testkit::gpu_lock();
+    let mut started = false;
     for ppp in [1.0, 2.0] {
         for zoom in [0.125, 0.25, 0.375, 0.5, 0.75, 1.5] {
-            let Some(mut h) = gpu_canvas_harness(ppp) else { return };
+            let Some(mut h) = gpu_canvas_harness(ppp) else {
+                assert!(!started, "GPU setup failed after the matrix started: zoom {zoom}, scale {ppp}");
+                eprintln!("skipping: no GPU adapter");
+                return;
+            };
+            started = true;
             let app = h.state_mut();
             app.run("file.new", json!({"width": 1600, "height": 900})).unwrap();
             app.sync_views();
             app.ui.extras.rulers = false;
             app.ui.tool = crate::state::Tool::Type;
+            const LOWER: &str = "MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM";
             let lower = LayerId(
-                app.run(
-                    "type.create",
-                    json!({"text": "MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM", "font": "Inter", "size": 96, "color": "#0000e0", "box": [600, 250, 850, 500]}),
-                )
-                .unwrap()["layer"]
+                app.run("type.create", json!({"text": LOWER, "font": "Inter", "size": 96, "color": "#0000e0", "box": [600, 250, 850, 500]})).unwrap()["layer"]
                     .as_u64()
                     .unwrap(),
             );
@@ -1208,6 +1253,9 @@ fn gpu_type_click_picks_filtered_imported_ink() {
             click(&mut h, empty);
             assert_eq!(h.state().ui.text_edit.as_ref().map(|ed| ed.layer), Some(lower.0), "zoom {zoom}, scale {ppp}: empty upper padding clicks through");
             capture_type_pick(&mut h, &format!("gpu-padding-lower-{zoom}-{ppp}x"));
+            type_text(h.state_mut(), "M");
+            let pending = format!("{LOWER}M");
+            assert_eq!(text(h.state(), lower).text, pending);
             let edited_view = crate::canvas::testing::view(h.state()).expect("the edited canvas view");
             let edited_doc = edited_view.to_doc(p);
             let pick = crate::canvas::CanvasHost::primary(h.state(), 0).pick(h.state(), p, edited_doc, edited_view.zoom);
@@ -1241,10 +1289,11 @@ fn gpu_type_click_picks_filtered_imported_ink() {
                 h.state().ui.type_transform.is_some(),
                 h.state().ui.type_box_overflow,
             );
+            assert_eq!(text(h.state(), lower).text, pending, "the filtered ink press commits the pending edit");
             click(&mut h, p);
             assert_eq!(h.state().ui.text_edit.as_ref().map(|ed| ed.layer), Some(id.0), "zoom {zoom}, scale {ppp}: click visible imported ink");
             assert_eq!(h.state().session.active().unwrap().active_layer, Some(id));
-            assert_eq!(text(h.state(), lower).text, "MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM");
+            assert_eq!(text(h.state(), lower).text, pending);
             capture_type_pick(&mut h, &format!("gpu-filtered-upper-{zoom}-{ppp}x"));
         }
     }

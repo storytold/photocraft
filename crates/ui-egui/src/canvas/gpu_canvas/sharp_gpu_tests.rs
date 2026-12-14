@@ -332,3 +332,57 @@ fn resident_pages_and_sharp_footprints_match_rendered_ink() {
         }
     }
 }
+
+#[test]
+fn deferred_draw_picks_the_pages_resident_at_paint_time() {
+    use crate::app::framework::BuildApp;
+    use crate::canvas::document_display::{CanvasHost, picture_target};
+    use craft::behavior::{CanvasView, kurbo::Point};
+
+    let _gpu = photocraft_testkit::gpu_lock();
+    let Ok(rs) = std::panic::catch_unwind(|| egui_kittest::wgpu::create_render_state(wgpu_setup(), Default::default())) else {
+        eprintln!("skipping deferred page readback: no GPU adapter");
+        return;
+    };
+    let gpu = GpuCanvas::new(&rs);
+    let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", serde_json::json!({"width":128,"height":16})).unwrap();
+    app.sync_views();
+    let host = CanvasHost::main(0);
+    let key = app.session.documents()[0].doc.id.0;
+    let size = [128, 16];
+    let core = Rect::from_xywh(96, 0, 32, 16);
+    let coarse = Buffer::filled(Rect::from_xywh(12, 0, 4, 2), [1.0, 0.0, 0.0, 1.0]);
+    assert!(gpu.upload_page(PageUpload { key, page: 1, size, depth: SampleType::U8, factor: 8, core, buf: &coarse }));
+    let mut h = egui_kittest::Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(egui::vec2(128.0, 80.0))
+        .with_pixels_per_point(1.0)
+        .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
+        .build_app(
+            move |ui, app: &mut crate::PhotocraftApp| {
+                let rect = ui.ctx().content_rect();
+                let camera = CanvasView::new(rect, Point::new(64.0, 8.0), 1.0);
+                let target = picture_target(app, ui.ctx(), host, camera);
+                let capture = Capture { target, factor: 1, growth: [0.0; 2] };
+                GpuCanvas::paint_with_capture(ui.painter(), rect, view(key, size, 1.0), Some(capture));
+            },
+            app,
+        );
+    let screen = egui::pos2(101.5, 40.5);
+    let hit = |app: &crate::PhotocraftApp| {
+        let pick = host.pick(app, screen, Point::ORIGIN, 2.0);
+        assert_eq!(pick.at, Point::new(101.5, 8.5));
+        pick.sampling.any_region(pick.at.x, pick.at.y, |area| area.contains(97, 8))
+    };
+    h.run_steps(2);
+    assert_eq!(h.render().unwrap().get_pixel(101, 40).0, [255, 0, 0, 255]);
+    assert!(hit(h.state()));
+    h.run_steps(1);
+    // A second view finishes an opaque fine page after the first queued its callback.
+    let fine = Buffer::filled(core, [0.0, 0.0, 1.0, 1.0]);
+    assert!(gpu.upload_page(PageUpload { key, page: 2, size, depth: SampleType::U8, factor: 1, core, buf: &fine }));
+    assert!(hit(h.state()), "an upload alone must not change the painted picture");
+    assert_eq!(h.render().unwrap().get_pixel(101, 40).0, [0, 0, 255, 255]);
+    assert!(!hit(h.state()), "the opaque page drawn by the callback hides the coarse ink");
+}
