@@ -113,7 +113,24 @@ pub fn adjust_surface(s: &mut Surface, adj: &Adjustment, selection: Option<&Surf
     if over && !transparent {
         return Err(TOO_SPARSE.into());
     }
-    let taken = if over { stored.into_iter().flat_map(|c| s.take_tiles(c.rect())).collect() } else { s.take_tiles(r) };
+    let mut taken = if over { stored.into_iter().flat_map(|c| s.take_tiles(c.rect())).collect() } else { s.take_tiles(r) };
+    // Curves depend only on the stored pixel. With no selection, a complete tile shared by
+    // several coordinates can be adjusted once and shared again, as it was before the edit.
+    let mut copies = Vec::new();
+    if selection.is_none() && matches!(adj, Adjustment::Curves { .. }) {
+        let mut first = std::collections::HashMap::new();
+        taken.retain(|(coord, tile)| {
+            if !r.contains_rect(&coord.rect()) {
+                return true;
+            }
+            let source = *first.entry(std::sync::Arc::as_ptr(tile)).or_insert(*coord);
+            if source == *coord {
+                return true;
+            }
+            copies.push((*coord, source));
+            false
+        });
+    }
     let done: Vec<_> = taken
         .into_par_iter()
         .flat_map_iter(|(tc, tile)| {
@@ -128,6 +145,11 @@ pub fn adjust_surface(s: &mut Surface, adj: &Adjustment, selection: Option<&Surf
         })
         .collect();
     s.put_tiles(done);
+    for (coord, source) in copies {
+        if let Some(tile) = s.tile(source).cloned() {
+            s.put_tiles([(coord, tile)]);
+        }
+    }
     Ok(())
 }
 

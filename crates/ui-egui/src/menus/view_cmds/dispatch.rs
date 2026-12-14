@@ -1,4 +1,5 @@
 use craft::ui::shell::ScreenMode;
+use photocraft_doc::{ColorMode, SampleType};
 use photocraft_engine::artboard_cmds::SHOW_NAMES_COMMAND;
 use photocraft_engine::prefs::FontPreview;
 
@@ -93,10 +94,36 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
     is_enabled_with_engine(app, id, || app.session.is_enabled(id))
 }
 
+/// View items the reference application greys with no document open: Rulers, Flip Horizontal, Pattern Preview, Extras
+/// and Pixel Aspect Ratio with its submenu (#19551). Show, Snap, Snap To and Guides keep their no-document state.
+pub fn needs_document(id: &str) -> bool {
+    matches!(
+        id,
+        "view.rulers" | "view.extras" | "view.flipHorizontal" | "view.patternPreview" | "view.pixelAspectRatioCorrection" | "view.pixelAspectRatio.custom"
+    ) || id.strip_prefix("view.pixelAspectRatio.").is_some_and(|k| PIXEL_ASPECTS.contains(&k))
+}
+
 /// Keep picker enablement testable with the engine's native filesystem check disabled.
 pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabled: impl FnOnce() -> bool) -> Option<bool> {
     if !handles(id) && !wraps(id) {
         return None;
+    }
+    if let Some(target) = id.strip_prefix("view.snapTo.")
+        && target != "none"
+    {
+        let Some(active) = app.session.active() else { return Some(false) };
+        if active.doc.mode != ColorMode::Rgb || active.doc.depth != SampleType::U8 || active.doc.has_artboards() {
+            return Some(true);
+        }
+        let view = &app.ui.view;
+        let snap = &view.snap_to;
+        return Some(match target {
+            "guides" => view.extras,
+            "grid" => view.extras && app.ui.extras.grid,
+            "slices" => view.extras && view.show.slices,
+            "all" => !(snap.guides && snap.grid && snap.layers && snap.slices && snap.document_bounds),
+            _ => true,
+        });
     }
     let doc = app.session.active().is_some();
     Some(match id {

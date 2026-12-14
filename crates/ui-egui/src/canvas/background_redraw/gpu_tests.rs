@@ -38,13 +38,15 @@ fn gpu_app() -> Option<Gpu> {
     Some(Gpu { harness, observer })
 }
 
-/// A document the wgpu compositor leaves to the CPU (knockout on its top layer, which also has
-/// Blend If).
+/// A document the wgpu compositor leaves to the CPU: its top layer has a Stroke and a Stroke Emboss
+/// effect, and also Blend If.
 fn cpu_only_document(app: &mut PhotocraftApp, w: u32, h: u32) -> DocId {
     app.run("file.new", json!({"width": w, "height": h, "background": "#336699"})).expect("new");
     app.run("layer.new.layer", json!({})).expect("layer");
     app.run("edit.fill", json!({"color": "#cc8844"})).expect("fill");
-    app.run("layer.layerStyle.blendingOptions", json!({"opacity": 60, "knockout": "shallow", "blendIf": {"channel": "gray", "underlying": [0, 10, 245, 255]}}))
+    app.run("layer.layerStyle.stroke", json!({"size": 2, "color": "#ff0000", "position": "inside"})).expect("stroke");
+    app.run("layer.layerStyle.bevelEmboss", json!({"style": "stroke", "size": 6, "depth": 200})).expect("stroke emboss");
+    app.run("layer.layerStyle.blendingOptions", json!({"opacity": 60, "blendIf": {"channel": "gray", "underlying": [0, 10, 245, 255]}}))
         .expect("blending options");
     app.session.active().expect("document").doc.id
 }
@@ -153,7 +155,7 @@ fn a_full_cpu_refresh_draws_in_the_background_with_the_synchronous_pixels() {
     settle(&mut g);
     let app = g.harness.state();
     assert_eq!(app.perf.last_refresh, "background");
-    assert!(app.perf.gpu_fallback.as_deref().is_some_and(|f| f.contains("Advanced Blending")), "{:?}", app.perf.gpu_fallback);
+    assert!(app.perf.gpu_fallback.as_deref().is_some_and(|f| f.contains("Stroke Emboss")), "{:?}", app.perf.gpu_fallback);
     assert_matches_synchronous(&mut g, doc);
 }
 
@@ -239,6 +241,33 @@ fn showing_a_hidden_layer_again_reuses_the_redraw_from_before_it_was_hidden() {
     assert_matches_synchronous(&mut g, doc);
 }
 
+/// #6533: over the wgpu compositor, an edit at the top of the stack redraws from the CPU
+/// compositor's prefix cache, which the redraw before it filled, with the synchronous pixels.
+#[test]
+fn an_edit_at_the_top_of_the_stack_redraws_from_the_cached_composite_below_it() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let Some(mut g) = small_gpu_app() else { return };
+    let doc = cpu_only_document(g.harness.state_mut(), SMALL_W, SMALL_H);
+    g.harness.state_mut().run("layer.newAdjustmentLayer.levels", json!({"gamma": 1.2})).expect("levels");
+    let levels = g.harness.state().session.active().and_then(|st| st.active_layer).expect("layer");
+    settle(&mut g);
+    assert_matches_synchronous(&mut g, doc);
+    let hits = |g: &Gpu| g.harness.state().gpu.as_ref().expect("gpu canvas").cpu_prefix().hits();
+    let before = hits(&g);
+    for gamma in [0.8, 1.4] {
+        g.harness.state_mut().run("layer.setAdjustment", json!({"layer": levels.0, "gamma": gamma})).expect("settings");
+        g.harness.step();
+        assert!(g.harness.state().redraws.contains_key(&doc), "a redraw: {}", g.harness.state().perf.last_refresh);
+        settle(&mut g);
+        assert_matches_synchronous(&mut g, doc);
+    }
+    // Each redraw's blocks are whole render tiles, every one resumed from its composite below the
+    // levels layer.
+    let tiles = u64::from(SMALL_W.div_ceil(256) * SMALL_H.div_ceil(256));
+    let served = hits(&g) - before;
+    assert!(served >= 2 * tiles, "{served} tiles came from the cache");
+}
+
 /// Memory Usage lowered while a redraw runs: the finished composite is kept within what it leaves
 /// now, not what it left when the redraw began.
 #[test]
@@ -253,6 +282,26 @@ fn a_redraw_finishing_after_memory_usage_drops_keeps_nothing_over_it() {
     drop(held);
     settle(&mut g);
     assert!(g.harness.state().kept.entries.is_empty(), "a composite was kept over the current cap");
+}
+
+/// #10126: the CPU compositor's prefix cache stays within what Memory Usage leaves, as kept
+/// composites do, rather than a fixed amount for the document's life.
+#[test]
+fn the_prefix_cache_holds_nothing_when_memory_usage_leaves_nothing() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let Some(mut g) = small_gpu_app() else { return };
+    let doc = cpu_only_document(g.harness.state_mut(), SMALL_W, SMALL_H);
+    g.harness.state_mut().run("layer.newAdjustmentLayer.levels", json!({"gamma": 1.2})).expect("levels");
+    settle(&mut g);
+    let bytes = |g: &Gpu| g.harness.state().gpu.as_ref().expect("gpu canvas").cpu_prefix().bytes();
+    assert!(bytes(&g) > 0, "the redraw filled the cache");
+    // Less than the document's memory_bytes: nothing is left beside its pixels and History.
+    g.harness.state_mut().session.edit_prefs(|p| p.performance.memory_usage_mb = 1);
+    let levels = g.harness.state().session.active().and_then(|st| st.active_layer).expect("layer");
+    g.harness.state_mut().run("layer.setAdjustment", json!({"layer": levels.0, "gamma": 0.8})).expect("settings");
+    settle(&mut g);
+    assert_matches_synchronous(&mut g, doc);
+    assert_eq!(bytes(&g), 0, "composites cached over Memory Usage");
 }
 
 /// Color Settings › "Blend Text Colors Using Gamma" isn't part of the document, but type layers
@@ -498,7 +547,7 @@ fn on_gpu_canvas(g: &Gpu) -> bool {
 }
 
 #[test]
-fn advanced_blending_fallback_is_shown_in_the_status_bar() {
+fn gpu_fallback_reason_is_shown_in_the_status_bar() {
     use egui_kittest::kittest::Queryable;
     let _gpu = photocraft_testkit::gpu_lock();
     let Some(mut g) = gpu_app() else { return };
@@ -510,7 +559,7 @@ fn advanced_blending_fallback_is_shown_in_the_status_bar() {
     // PLAN: assumes the status bar's CPU Rendering message exposes its tooltip text to kittest after a hover (panels-w19).
     g.harness.get_by_label("CPU Rendering").hover();
     g.harness.run_steps(40);
-    assert!(g.harness.query_by_label_contains("Advanced Blending").is_some(), "the tooltip names the cause");
+    assert!(g.harness.query_by_label_contains("Stroke Emboss").is_some(), "the tooltip names the cause");
 }
 
 #[test]
@@ -742,4 +791,124 @@ fn a_flipped_view_records_why_it_draws_on_the_cpu() {
     g.harness.state_mut().ui.view.flip_horizontal = false;
     g.harness.run_steps(3);
     assert!(on_gpu_canvas(&g), "back on the GPU");
+}
+
+/// [`cpu_only_document`] at [`SMALL_W`] × [`SMALL_H`], its view at `zoom` over the whole document
+/// instead of fitted.
+fn zoomed_out_document(g: &mut Gpu, zoom: f32) -> DocId {
+    let app = g.harness.state_mut();
+    let doc = cpu_only_document(app, SMALL_W, SMALL_H);
+    app.sync_views();
+    let idx = app.session.active_index().expect("document");
+    let view = &mut app.ui.views[idx];
+    (view.zoom, view.center) = (zoom, [SMALL_W as f32 / 2.0, SMALL_H as f32 / 2.0]);
+    view.pending.clear();
+    doc
+}
+
+/// Frames until `doc`'s reduced first picture has landed; its mip level.
+fn land_reduced_picture(g: &mut Gpu, doc: DocId) -> u32 {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let r = g.harness.state().redraws.get(&doc).expect("the redraw runs");
+        if let Some((level, _, _)) = &r.shown {
+            return *level;
+        }
+        assert!(r.preview.is_some(), "the redraw has a reduced first picture");
+        assert!(std::time::Instant::now() < deadline, "the reduced picture didn't land");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        g.harness.step();
+    }
+}
+
+#[test]
+fn a_zoomed_out_redraw_shows_a_reduced_picture_before_its_blocks() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let Some(mut g) = small_gpu_app() else { return };
+    // 4×3 blocks shown at 20%: level 2.
+    let doc = zoomed_out_document(&mut g, 0.2);
+    // The worker draws the reduced picture, then is held before its first batch of blocks.
+    let held = start_held_redraw(&mut g, doc);
+    let level = land_reduced_picture(&mut g, doc);
+    assert_eq!(level, 2);
+    let r = g.harness.state().redraws.get(&doc).expect("the redraw runs");
+    assert_eq!(r.left, r.blocks.len(), "the reduced picture came before every block");
+    let (_, size, early) = g.observer.read_level(doc.0, level).expect("level");
+    assert_eq!(size, [SMALL_W >> level, SMALL_H >> level]);
+    drop(held);
+    settle(&mut g);
+    let (_, _, done) = g.observer.read_level(doc.0, level).expect("level");
+    // Inside the layer's edge effects the document is flat colour, so there the reduced picture
+    // is already the finished level (the texture starts out transparent). The stroke and bevel
+    // along the canvas edge are drawn at the reduced scale and may differ there.
+    assert!(done.iter().all(|t| t[3] > 0.99), "the finished level is opaque");
+    let (w, h) = (size[0] as usize, size[1] as usize);
+    let inside = |i: usize| (4..w - 4).contains(&(i % w)) && (4..h - 4).contains(&(i / w));
+    let differ = early.iter().zip(&done).enumerate().filter(|&(i, (a, b))| inside(i) && a.iter().zip(*b).any(|(x, y)| (x - y).abs() > 2.0 / 255.0)).count();
+    assert_eq!(differ, 0, "{differ} texels of the reduced picture differ from the finished level");
+    assert_eq!(g.harness.state().perf.last_refresh, "background");
+    assert_matches_synchronous(&mut g, doc);
+}
+
+#[test]
+fn a_finished_block_leaves_the_reduced_picture_of_its_pending_neighbours_alone() {
+    pending_blocks_keep_the_reduced_picture(false);
+}
+
+#[test]
+fn a_redraw_continued_on_the_same_state_keeps_putting_its_reduced_picture_back() {
+    // Started again on the same document (#5561 review): the landed picture went with the old
+    // redraw, so finished blocks' mip rebuilds left seams in their pending neighbours.
+    pending_blocks_keep_the_reduced_picture(true);
+}
+
+/// Each block landing after the reduced picture leaves the picture whole under every pending
+/// block; with `continued`, the redraw is first started again on the same state once it is in.
+/// The test hands the blocks over itself, one a frame, so every frame has finished and pending
+/// blocks however fast the machine composites them.
+fn pending_blocks_keep_the_reduced_picture(continued: bool) {
+    let _gpu = photocraft_testkit::gpu_lock();
+    let Some(mut g) = small_gpu_app() else { return };
+    // Flat colour: the reduced picture is opaque everywhere, and the texture starts transparent.
+    let doc = zoomed_out_document(&mut g, 0.2);
+    let held = start_held_redraw(&mut g, doc);
+    let level = land_reduced_picture(&mut g, doc);
+    let k = 1 << level;
+    let ctx = g.harness.ctx.clone();
+    let app = g.harness.state_mut();
+    let d = app.session.active().expect("document").doc.clone();
+    let (display, _) = crate::canvas::canvas_display(app, &d, None);
+    if continued {
+        // The app's own canvas: its block side is the one the running redraw was cut with.
+        let gpu = app.gpu.clone().expect("the app's GPU canvas");
+        start(app, &ctx, &gpu, d.clone(), display.clone(), d.bounds(), 1.0, d.bounds(), None, 0.0);
+        assert!(app.redraws.get(&doc).is_some_and(|r| r.shown.is_some()), "the continued redraw keeps the landed picture");
+    }
+    // The held worker stops; the blocks come from here instead.
+    let r = app.redraws.get_mut(&doc).expect("the redraw runs");
+    r.stop.store(true, Ordering::Relaxed);
+    let (tx, rx) = std::sync::mpsc::channel();
+    r.rx = rx;
+    let (format, blocks) = (r.format, r.blocks.clone());
+    assert!(r.pending.iter().all(|p| *p), "no block landed before the reduced picture");
+    drop(held);
+    for (i, b) in blocks.iter().enumerate() {
+        let texels = crate::gpu_canvas::display_texels(format, display.as_deref(), &photocraft_compose::render(&d, *b));
+        tx.send(Piece::Block { block: i, texels }).expect("the redraw takes blocks");
+        g.harness.step();
+        let r = g.harness.state().redraws.get(&doc).expect("the redraw runs until its channel closes");
+        assert_eq!(r.left, blocks.len() - i - 1, "block {i} landed");
+        // Every pending block's part of the level is still the opaque reduced picture, edges included.
+        let (_, size, texels) = g.observer.read_level(doc.0, level).expect("level");
+        for p in r.blocks.iter().zip(&r.pending).filter(|(_, p)| **p).map(|(b, _)| reduce(*b, k)) {
+            let clear = (p.y0..p.y1)
+                .flat_map(|y| (p.x0..p.x1).map(move |x| (x, y)))
+                .filter(|&(x, y)| texels[y as usize * size[0] as usize + x as usize][3] < 0.99)
+                .count();
+            assert_eq!(clear, 0, "after block {i}: {clear} texels of pending block {p:?} (level {level}) lost the reduced picture");
+        }
+    }
+    drop(tx);
+    settle(&mut g);
+    assert_matches_synchronous(&mut g, doc);
 }
