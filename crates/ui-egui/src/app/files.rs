@@ -191,7 +191,13 @@ impl PhotocraftApp {
         self.open_automation_bytes_typed(name, bytes, approved, dds).map_err(|error| error.to_string())
     }
 
-    pub(crate) fn open_automation_bytes_typed(&mut self, name: &str, bytes: &[u8], approved: bool, dds: Option<photocraft_io::DdsImport>) -> photocraft_engine::Result<Vec<String>> {
+    pub(crate) fn open_automation_bytes_typed(
+        &mut self,
+        name: &str,
+        bytes: &[u8],
+        approved: bool,
+        dds: Option<photocraft_io::DdsImport>,
+    ) -> photocraft_engine::Result<Vec<String>> {
         let events_enabled = self.session.prefs().script_events.enabled;
         if events_enabled {
             self.session.edit_prefs(|prefs| prefs.script_events.enabled = false);
@@ -208,7 +214,13 @@ impl PhotocraftApp {
 
     /// The document half of [`open_automation_bytes`](Self::open_automation_bytes): no script
     /// events and no Color Settings policy (which may read user-configured profile paths).
-    fn import_automation_document(&mut self, name: &str, bytes: &[u8], approved: bool, dds: Option<photocraft_io::DdsImport>) -> photocraft_engine::Result<Vec<String>> {
+    fn import_automation_document(
+        &mut self,
+        name: &str,
+        bytes: &[u8],
+        approved: bool,
+        dds: Option<photocraft_io::DdsImport>,
+    ) -> photocraft_engine::Result<Vec<String>> {
         use photocraft_engine::EngineError;
 
         self.sync_document_snap();
