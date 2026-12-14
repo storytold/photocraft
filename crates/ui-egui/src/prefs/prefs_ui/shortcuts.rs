@@ -1512,7 +1512,7 @@ fn menus_line(ui: &mut egui::Ui, line: &MenusLine<'_>, name: &str, draft: &mut M
     let icon = ui.spacing().icon_width;
     if line.row.is_none() {
         // The open state is the tree's, not the draft's: a search shows its menus open without opening them for later.
-        let shown = Disclosure::new(Bind::given(line.open)).label(name.to_owned()).show(ui);
+        let shown = Disclosure::new(Bind::given(line.open)).label(name.to_owned()).id_salt("open").show(ui);
         if let Some(&open) = shown.events.value() {
             if open {
                 tree.expanded.insert(line.key.clone());
@@ -1524,7 +1524,7 @@ fn menus_line(ui: &mut egui::Ui, line: &MenusLine<'_>, name: &str, draft: &mut M
         ui.add_space(icon);
     }
     let selected = tree.selected.as_deref() == Some(id);
-    if Button::new(name.to_owned()).variant(Variant::GHOST).selected(selected).show(ui).clicked() {
+    if Button::new(name.to_owned()).variant(Variant::GHOST).selected(selected).id_salt("name").show(ui).clicked() {
         tree.selected = Some(line.key.clone());
     }
     // Top-level menus have no Visibility or Color cell.
@@ -1540,6 +1540,7 @@ fn menus_line(ui: &mut egui::Ui, line: &MenusLine<'_>, name: &str, draft: &mut M
             .on_icon(IconSpec::svg(IconId::new("eye")))
             .icon_only()
             .enabled(!line.in_hidden)
+            .id_salt("visibility")
             .show(ui);
         match shown.events.value() {
             Some(&true) => {
