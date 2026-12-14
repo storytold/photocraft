@@ -461,8 +461,16 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(err("source and destination do not match"));
         }
         let mut dest = Region::read(surf, outer);
-        let src_reg = Region::read(&src, outer);
-        if dest.ch != src_reg.ch || dest.width() != src_reg.width() || dest.height() != src_reg.height() {
+        // A stroke's colour is averaged from the source's pixels on the canvas only: a stroke
+        // that starts beyond its edge takes the colour of the canvas pixels near it, and one with
+        // none near it paints nothing (#18336, not measured).
+        let src_rect = outer.intersect(&canvas);
+        if src_rect.is_empty() {
+            nothing_written = true;
+            return Err(err("the stroke changed no pixel"));
+        }
+        let src_reg = Region::read(&src, src_rect);
+        if dest.ch != src_reg.ch {
             return Err(err("source and destination do not match"));
         }
         let sel_mask = selection_mask(sel, outer);
