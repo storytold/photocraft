@@ -313,7 +313,7 @@ fn group_stroke_canvas(layer: &Layer, cx: &Ctx) -> Option<Rect> {
     let LayerContent::Group(group) = &layer.content else { return None };
     let gradient =
         layer.effects.items.iter().any(|e| matches!(e, photocraft_doc::Effect::Stroke(st) if matches!(st.paint, photocraft_doc::FxPaint::Gradient(_))));
-    if !gradient || group.artboard.is_some() || cx.doc.is_some_and(|d| d.artboard_of(layer.id).is_some()) {
+    if !gradient || group.artboard.is_some() || cx.doc.is_some_and(|d| d.in_artboard(layer.id)) {
         return None;
     }
     Some(cx.canvas)

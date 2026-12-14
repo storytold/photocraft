@@ -310,6 +310,8 @@ pub(super) fn merge_layers(s: &mut Session) -> Result<Value> {
         if solo.layers.is_empty() {
             return Err(EngineError::Other("the selected layers are all hidden".into()));
         }
+        let kept: Vec<_> = solo.layers.iter().map(|l| l.id).collect();
+        solo.mark_from_artboard(doc, kept);
 
         if is_background {
             let base = doc.layer(lowest_id).ok_or(EngineError::NoLayer(lowest_id))?.clone();
