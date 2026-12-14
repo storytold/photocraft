@@ -129,3 +129,75 @@ fn model_depth_caption_off_and_flatten_routes_keep_their_existing_roles() {
         }
     }
 }
+
+#[test]
+fn measured_paragraph_captions_ignore_saved_indents_without_changing_type_defaults_or_point_fallback() {
+    fn seeded(dir: &str, dpi: f64, pt: f64, indents: [f32; 3]) -> Document {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width":100,"height":100})).unwrap();
+        s.execute(
+            "type.create",
+            json!({"text":"saved style","font":"Inter","fontStyle":"Bold Italic","size":12,
+            "tracking":40,"startIndent":indents[0],"endIndent":indents[1],"firstLineIndent":indents[2]}),
+        )
+        .unwrap();
+        s.execute("type.saveDefaultTypeStyles", json!({})).unwrap();
+        let saved = s.type_defaults.clone();
+        let source = s.active().unwrap().doc.clone();
+        let size = if dpi == 72.0 { 400 } else { 800 };
+        let result = s
+            .execute(
+                "file.automate.contactSheetII",
+                json!({"input":dir,"units":"pixels","width":size,"height":size,
+            "resolution":dpi,"columns":2,"rows":2,"autoSpacing":false,"horizontal":10,"vertical":10,
+            "flatten":false,"font":"Inter","fontSize":pt}),
+            )
+            .unwrap();
+        assert_eq!(result["errors"], json!([]));
+        let doc = s.documents()[result["documents"][0].as_u64().unwrap() as usize].doc.as_ref().clone();
+        assert_eq!(s.type_defaults, saved, "the caption must not rewrite saved styles");
+        assert!(std::sync::Arc::ptr_eq(&source, &s.documents()[0].doc), "the original type document remains untouched");
+        let next = s.execute("type.create", json!({"text":"ordinary text"})).unwrap();
+        let layer = s.active().unwrap().doc.layer(photocraft_doc::LayerId(next["layer"].as_u64().unwrap())).unwrap();
+        let LayerContent::Text(next) = &layer.content else { panic!("ordinary editable text") };
+        let para = next.paragraph_runs()[0].style.clone();
+        assert_eq!([para.start_indent_pt, para.end_indent_pt, para.first_line_indent_pt], indents, "ordinary new text still uses the saved indents");
+        assert_eq!(next.char_runs()[0].style.font_style, "Bold Italic");
+        doc
+    }
+    let dir = folder("caption-saved-indents", &["a.png", "z a very long filename that cannot fit on one caption line in the requested face.png"]);
+    for dpi in [72.0, 300.0] {
+        let reference = seeded(&dir, dpi, 12.0, [0.0; 3]);
+        for indents in [[20.0, 0.0, 0.0], [55.0, 45.0, 15.0]] {
+            let d = seeded(&dir, dpi, 12.0, indents);
+            let found = captions(&d);
+            assert_eq!(found.len(), 2);
+            let (_, t) = found[0];
+            assert!(matches!(t.shape, TextShape::Box { .. }), "saved indents must not turn the short measured caption into point text");
+            let para = t.paragraph_runs()[0].style.clone();
+            assert_eq!([para.start_indent_pt, para.end_indent_pt, para.first_line_indent_pt], [0.0; 3]);
+            assert_eq!((t.shape.clone(), t.transform), (captions(&reference)[0].1.shape.clone(), captions(&reference)[0].1.transform));
+            let raster_bounds = |doc: &Document| doc.layers.iter().find(|l| l.name == "a.png").unwrap().surface().unwrap().content_bounds();
+            assert_eq!(raster_bounds(&d), raster_bounds(&reference), "actual caption ink stays in the same centered position");
+            let reference_style = captions(&reference)[0].1.char_runs()[0].style.clone();
+            assert!(reference_style.italic, "the saved italic face stays requested");
+            assert!(
+                t.char_runs().iter().all(|r| r.style.font_style == reference_style.font_style
+                    && r.style.weight == reference_style.weight
+                    && r.style.italic == reference_style.italic
+                    && r.style.tracking == 40.0),
+                "indents do not change the actual saved face or tracking (family resolution may normalize the face label)"
+            );
+            let (_, long) = found[1];
+            assert_eq!(long.shape, TextShape::Point);
+            let para = long.paragraph_runs()[0].style.clone();
+            assert_eq!([para.start_indent_pt, para.end_indent_pt, para.first_line_indent_pt], indents, "long point fallback retains defaults");
+            let nondefault = seeded(&dir, dpi, 20.0, indents);
+            for (_, t) in captions(&nondefault) {
+                assert_eq!(t.shape, TextShape::Point);
+                let para = t.paragraph_runs()[0].style.clone();
+                assert_eq!([para.start_indent_pt, para.end_indent_pt, para.first_line_indent_pt], indents);
+            }
+        }
+    }
+}
