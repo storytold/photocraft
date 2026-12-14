@@ -58,7 +58,7 @@ fn scripting_defaults_and_shape_additions_keep_their_labels() {
     let layer = &response["layer"];
     assert_eq!(session.active().unwrap().history.undo_label(), Some("New Shape Layer"));
     session.execute("shape.create", json!({"kind": "ellipse", "rect": [30, 30, 40, 40], "addTo": layer, "historyName": LABEL})).unwrap();
-    assert_eq!(session.active().unwrap().history.undo_label(), Some("Add Shape"));
+    assert_eq!(session.active().unwrap().history.undo_label(), Some(LABEL));
 
     let ellipse = photocraft_vector::shapes::live_path(&LiveShape::Ellipse { rect: [15.0, 20.0, 45.0, 35.0] });
     session.execute("path.set", json!({"name": "work", "path": super::path_json(&ellipse)})).unwrap();
