@@ -782,7 +782,7 @@ fn process_batch_outputs_with(
         let path = match planned {
             Ok((path, _)) => path,
             Err(native) => {
-                display_path = format!("{native:?}");
+                display_path = native.to_string_lossy().into_owned();
                 &display_path
             }
         };
@@ -807,7 +807,7 @@ fn process_batch_outputs_with(
                     f,
                 ),
             ),
-            Err(_) => (None, Err(EngineError::Other(format!("batch input path must be valid UTF-8: {path}")).into())),
+            Err(native) => (None, Err(EngineError::Other(format!("batch input path must be valid UTF-8: {native:?}")).into())),
         };
         let written_out = out.filter(|_| result.is_ok());
         if let Some(out) = written_out {
@@ -881,7 +881,7 @@ fn process_batch_outputs_with(
     let mut skipped = interrupted;
     skipped.extend(outputs.iter().skip(done).map(|input| match input {
         Ok((path, _)) => path.clone(),
-        Err(path) => format!("{path:?}"),
+        Err(path) => path.to_string_lossy().into_owned(),
     }));
     let mut result = batch_outcome(files, errors, stopped.map(|at| (at, skipped.clone())), policy.error_log.as_deref().filter(|_| log_failure.is_none()));
     if !skipped.is_empty() {

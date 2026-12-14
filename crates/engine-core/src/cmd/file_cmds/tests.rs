@@ -3932,7 +3932,7 @@ fn recursive_engine_batch_reports_an_unrepresentable_input_per_file() {
     assert!(std::path::Path::new(&last).is_file());
     let errors = result["errors"].as_array().unwrap();
     assert_eq!(errors.len(), 1, "{result}");
-    assert_eq!(errors[0]["file"], format!("{bad:?}"));
+    assert_eq!(errors[0]["file"], bad.to_string_lossy().as_ref());
     assert_eq!(errors[0]["error"], format!("batch input path must be valid UTF-8: {bad:?}"));
 }
 
