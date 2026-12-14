@@ -437,3 +437,55 @@ fn a_readable_replacement_named_like_a_vector_still_replaces() {
     assert!(same_corners(&corners(&doc, &smart_of(&doc, id)), &FRAME), "and it is fitted like any other");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A Photoshop PSD places a vector (`.ai`/`.eps`/`.pdf`) smart object using `SoLd`'s `Sz` in
+/// points (72 dpi), so `parse_smart` builds `transform` over `[0..Sz]`. PhotoCraft now decodes
+/// `.ai`/`.eps` at 300 dpi, so `source_box` is ~4.17× larger than `Sz`; Replace Contents must fit
+/// against the `SoLd` frame (`placed_frame`) that `transform` maps onto the canvas, not the
+/// higher-DPI decoded source box (#11529).
+#[test]
+fn a_psd_placed_vector_fits_its_sold_frame_even_when_source_decodes_at_higher_dpi() {
+    let dir = temp_dir("sold-vector");
+    let ai = b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 72 36\n%%EndComments\n1 0 0 setrgbcolor\n0 0 72 36 rectfill\nshowpage\n%%EOF\n";
+    let target_frame = [[10.0, 20.0], [210.0, 20.0], [210.0, 120.0], [10.0, 120.0]];
+    let sold_transform = Affine { m: [200.0 / 72.0, 0.0, 0.0, 100.0 / 36.0, 10.0, 20.0] };
+    let spec = photocraft_io::smart_map::PlacedSpec {
+        idnt: "vec-ai-uuid",
+        placed: "vec-ai-placed",
+        transform: sold_transform,
+        perspective: None,
+        size: (72.0, 36.0),
+        dpi: 72.0,
+        warp: None,
+        filter_fx: None,
+    };
+    let mut warnings = Vec::new();
+    let sold = photocraft_io::smart_map::sold_bytes(None, &spec, &mut warnings);
+    let parsed = photocraft_io::smart_map::parse_sold(&sold).expect("valid SoLd");
+
+    let mut s = session(8);
+    let mut sm = SmartObject::new(SmartSource::Embedded { file_name: "Topper.ai".into(), bytes: Arc::new(ai.to_vec()) }, parsed.transform, None);
+    sm.psd_raw = Some(Arc::new(sold));
+    let layer = Layer::new("Topper", LayerContent::Smart(sm));
+    let id = layer.id;
+    s.edit("psd vector smart object", |doc, active| {
+        doc.layers.push(layer);
+        *active = Some(id);
+        Ok(())
+    })
+    .unwrap();
+
+    let r = replace(&mut s, &dir, id, "topper.png", 400, 200);
+    assert_eq!(r["warnings"], json!([]), "{r}");
+    let doc = s.active().unwrap().doc.clone();
+    let got = corners(&doc, &smart_of(&doc, id));
+    assert!(near(&got, &target_frame, 1e-6), "PNG must fit the SoLd placed frame, not 300-dpi source_box: got {got:?}");
+
+    // Once `psd_raw` is detached, a subsequent replacement still keeps that same frame.
+    let r2 = replace(&mut s, &dir, id, "topper2.png", 100, 50);
+    assert_eq!(r2["warnings"], json!([]), "{r2}");
+    let doc = s.active().unwrap().doc.clone();
+    let got2 = corners(&doc, &smart_of(&doc, id));
+    assert!(near(&got2, &target_frame, 1e-6), "second replacement keeps the same frame: got {got2:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

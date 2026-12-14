@@ -105,15 +105,18 @@ pub(super) fn convert_to_embedded(s: &mut Session, p: &Value) -> Result<Value> {
 const SHAPE_SLACK: f64 = 1e-3;
 
 /// The contents' box in source pixels: what the placement maps into the document, so the frame
-/// the art stands in. Contents PhotoCraft can't decode itself (a native AI, PDF or EPS vector
-/// with no display preview, #11529) keep the frame their PSD placed layer recorded.
+/// the art stands in. When a PSD placed layer (`SoLd`) is still attached, its `Sz` is the box
+/// `transform` and `perspective` were built over (`parse_smart`), even when the source decodes at
+/// a different resolution (e.g. a 72 dpi `.ai`/`.eps`/`.pdf` decoded at 300 dpi, #11529), or
+/// cannot be decoded at all. Once the source changes, `detach_psd` drops `psd_raw` and the box is
+/// read from `source_box`.
 ///
 /// This is also why the frame needs no extra state on the object: [`fit_map`] maps each
 /// replacement's box exactly onto the box the previous contents filled, so the frame stays the
 /// placement of the current source box — a fixed point of Replace Contents, and as durable across
 /// `.pcraft` and PSD saves as the transform and source it is read from.
 fn contents_frame(doc: &Document, sm: &SmartObject) -> Option<[f64; 4]> {
-    source_box(doc, sm).or_else(|| placed_frame(sm))
+    placed_frame(sm).or_else(|| source_box(doc, sm))
 }
 
 /// The source-pixel frame a PSD placed layer records for its embedded file.
@@ -195,7 +198,7 @@ fn fit_replaced_contents(doc: &mut Document, id: LayerId, frame: Option<[f64; 4]
     let name = doc.layer(id).map(|l| l.name.clone()).unwrap_or_default();
     let kept =
         format!("layer \"{name}\": the frame of the replaced contents could not be measured, so its transform was kept: the new contents may not fit it");
-    let (Some(old), Some(new)) = (frame, contents_frame(doc, smart(doc, id)?)) else { return Ok(vec![kept]) };
+    let (Some(old), Some(new)) = (frame, source_box(doc, smart(doc, id)?)) else { return Ok(vec![kept]) };
     let [x0, y0, x1, y1] = old;
     let [u0, v0, u1, v1] = new;
     let Some(m) = fit_map(old, new) else { return Ok(vec![kept]) };
