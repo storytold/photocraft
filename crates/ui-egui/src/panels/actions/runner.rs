@@ -577,6 +577,13 @@ impl ActionRunner for ShellRunner<'_> {
             // The same successful-command rule as `run_command`, which these steps bypass.
             _ => {
                 let r = app.session.execute(id, p.clone());
+                // These engine steps bypass app.run's notice boundary. Report only here:
+                // dialog-confirmed steps already pass through the normal app command route.
+                if id == crate::dialogs::image_processor_ui::COMMAND
+                    && let Ok(reply) = &r
+                {
+                    crate::dialogs::image_processor_ui::first_raw::report_notices(app, reply);
+                }
                 if let Ok(reply) = &r
                     && (PhotocraftApp::command_resets_pencil_chain(id, &p) || (id == "file.scripts.browse" && PhotocraftApp::script_resets_pencil_chain(reply)))
                 {

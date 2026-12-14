@@ -482,10 +482,14 @@ fn successful_first_raw_profile_fallback_reaches_visible_warning_and_reply() {
     let shown = crate::notices::shown(&app, app.ctx());
     for warning in warnings {
         let warning = warning.as_str().unwrap();
-        assert!(
-            shown.iter().any(|(_, lines, tone)| *tone == crate::notices::Tone::Neutral
-                && lines.iter().any(|line| line.contains(warning) && line.contains(first.to_str().unwrap()))),
-            "{shown:?}"
+        assert_eq!(
+            shown
+                .iter()
+                .filter(|(_, lines, tone)| *tone == crate::notices::Tone::Neutral
+                    && lines.iter().any(|line| line.contains(warning) && line.contains(first.to_str().unwrap())))
+                .count(),
+            1,
+            "each direct completion warning is posted once: {shown:?}"
         );
     }
     assert!(app.raw.is_none());
@@ -506,4 +510,39 @@ fn successful_processor_without_fallback_does_not_post_warning() {
     assert_eq!(reply["files"].as_array().unwrap().len(), 1);
     assert!(reply["notices"].as_array().is_none_or(Vec::is_empty), "{reply}");
     assert_eq!(app.ui.notices, before);
+}
+
+#[test]
+fn actions_panel_play_reports_raw_profile_fallback_once_and_quiet_success_stays_quiet() {
+    use craft::automation::ui::actions::ActionsEvent;
+    use photocraft_engine::actions_cmds::ActionsExt;
+    for fallback in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("first.dng");
+        raw(&first).unwrap();
+        let mut app = app().unwrap();
+        let mut defaults = app.session.prefs().raw_defaults.clone();
+        defaults.apply_auto_tone = false;
+        defaults.color_space = if fallback {
+            photocraft_engine::prefs::RawColorSpace::Installed(root.path().join("missing.icc").to_string_lossy().into_owned())
+        } else {
+            photocraft_engine::prefs::RawColorSpace::DisplayP3
+        };
+        let mut request = params(std::slice::from_ref(&first), &root.path().join("played"));
+        request["rawSettings"] = json!({"firstPath":first,"settings":photocraft_algo::camera_raw::CameraRaw::default(),"defaults":defaults});
+        processor_action(&mut app, "Develop with explicit RAW settings", request).unwrap();
+        let index = app.session.actions().list.actions().iter().position(|action| action.name == "Develop with explicit RAW settings").unwrap();
+        // The actual panel's Play event uses ShellRunner, not the engine's headless actions.play.
+        crate::actions::apply_actions_events(&mut app, vec![ActionsEvent::play(index, 0)]);
+        assert_eq!(fs::read_dir(root.path().join("played")).unwrap().count(), 1);
+        assert!(app.session.active().unwrap().doc.layers.iter().any(|layer| layer.name == "After RAW"), "warnings must not stop the following action step");
+        assert!(app.raw.is_none(), "explicit settings must not open an interactive RAW dialog");
+        let shown = crate::notices::shown(&app, app.ctx());
+        let matching: Vec<_> = shown
+            .iter()
+            .filter(|(_, lines, tone)| *tone == crate::notices::Tone::Neutral && lines.iter().any(|line| line.contains(first.to_str().unwrap())))
+            .collect();
+        assert_eq!(matching.len(), usize::from(fallback), "fallback={fallback}: {shown:?}");
+        assert_eq!(app.session.documents().len(), 1);
+    }
 }
