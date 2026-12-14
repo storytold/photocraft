@@ -158,7 +158,19 @@ fn begin_with_params(app: &mut PhotocraftApp, ctx: &egui::Context, params: serde
     let target = params["target"].clone();
     let st = app.session.active().ok_or("no document")?;
     let (doc, document_path) = (st.doc.clone(), st.path.clone());
-    let lone = photocraft_engine::channel_transform::source_bounds(&doc, st.active_layer, &params).map_err(|e| e.to_string())?;
+    // A linked reveal-all fill mask has no bounds of its own. Let the layer
+    // check below retain the fill's existing empty-layer behaviour.
+    let empty_fill_mask = target == "mask"
+        && doc.selection.is_none()
+        && st.active_layer.and_then(|id| doc.layer(id)).is_some_and(|layer| {
+            matches!(layer.content, LayerContent::Fill(_))
+                && layer
+                    .mask
+                    .as_ref()
+                    .is_some_and(|mask| mask.linked && mask.surface.content_bounds().is_empty() && mask.surface.default_pixel().first() == Some(&1.0))
+        });
+    let lone =
+        if empty_fill_mask { None } else { photocraft_engine::channel_transform::source_bounds(&doc, st.active_layer, &params).map_err(|e| e.to_string())? };
     if let Some(bounds) = lone {
         if !photocraft_engine::channel_transform::visible(&app.session, &params).map_err(|e| e.to_string())? {
             return Err(photocraft_engine::channel_transform::HIDDEN.into());

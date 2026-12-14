@@ -119,7 +119,9 @@ fn framed(app: &PhotocraftApp, pressed: bool) -> Option<kurbo::Rect> {
     }
     if crate::move_ui::color_target(app).is_some() || matches!(layers.as_slice(), [layer] if matches!(layer.content, photocraft_doc::LayerContent::Smart(_))) {
         let params = crate::transform_tool::resolved_params(app, &serde_json::Value::Null).ok()?;
-        if params["target"] != "pixels" {
+        // Quick Mask has its own frame. Keep the underlying layer frame so
+        // the overlay can compare it against the actual placed corners.
+        if !matches!(params["target"].as_str(), Some("pixels" | "quickMask")) {
             let b = photocraft_engine::channel_transform::source_bounds(&st.doc, st.active_layer, &params).ok()??;
             return Some(kurbo::Rect::new(f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1)));
         }
@@ -168,7 +170,7 @@ fn placed_controls(app: &mut PhotocraftApp) -> Option<([f64; 4], [[f64; 2]; 4])>
         let [layer] = layers.as_slice() else { return None };
         if !matches!(layer.content, photocraft_doc::LayerContent::Smart(_))
             || photocraft_engine::float_cmds::floating(st).is_some()
-            || crate::transform_tool::resolved_params(app, &serde_json::Value::Null).ok()?["target"] != "pixels"
+            || !matches!(crate::transform_tool::resolved_params(app, &serde_json::Value::Null).ok()?["target"].as_str(), Some("pixels" | "quickMask"))
         {
             return None;
         }
