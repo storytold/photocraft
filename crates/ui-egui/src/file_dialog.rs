@@ -340,29 +340,92 @@ impl PhotocraftApp {
         extensions: &[&str],
         then: impl FnOnce(&mut Self, String, Vec<u8>) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
-        self.pick_file_bytes_titled(extensions, None, None, then)
+        let initial_dir = last_used_dir(&self.ui.recent_files);
+        self.pick_file_bytes_titled(extensions, initial_dir, None, None, None, then)
     }
 
-    /// [`Self::pick_file_bytes_filtered`] with the picker's `title` and the filter's name (#13846).
-    /// `None` keeps the system's own title and "Supported Files".
+    /// [`Self::pick_file_bytes_filtered`] for a file that is never larger than `max` bytes (a preset): a larger one fails
+    /// with "<file name>: <why>" before its contents are read. `then` gets the chosen file or why it couldn't be read, so
+    /// a dialog can show either the same way; a cancelled picker doesn't call it.
+    pub(crate) fn pick_file_bytes_limited(
+        &mut self,
+        extensions: &[&str],
+        max: u64,
+        then: impl FnOnce(&mut Self, Result<(String, Vec<u8>), String>) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        let mut request = open_filters(PickRequest::new(PickKind::Open, "file"), extensions);
+        if let Some(dir) = last_used_dir(&self.ui.recent_files) {
+            request = request.directory(dir);
+        }
+        let read = move |picked| -> Result<(String, Vec<u8>), String> {
+            let (name, bytes) = match picked {
+                Picked::Paths(paths) => {
+                    let path = path_string(paths.first().ok_or(CANCELLED)?);
+                    let bytes = photocraft_format::read_file_limited(Path::new(&path), max).map_err(|e| format!("{}: {e}", display_name(&path)))?;
+                    (path, bytes)
+                }
+                picked => read_picked(picked)?,
+            };
+            if bytes.len() as u64 > max {
+                return Err(format!("{}: the file is larger than {max} bytes", display_name(&name)));
+            }
+            Ok((name, bytes))
+        };
+        self.ask_file(request, move |app, picked| match read(picked) {
+            Err(error) if error == CANCELLED => Err(error),
+            file => then(app, file),
+        })
+    }
+
+    /// [`Self::pick_file_bytes_filtered`] starting in `initial_dir`, with the picker's `title` and the
+    /// filter's name (#13846). `None` keeps the system's own title and "Supported Files". `picked`, when
+    /// given, is told the chosen path before the file is read, so a file that then cannot be read still
+    /// counts as where the user went (a cancelled picker never reaches it).
     pub(crate) fn pick_file_bytes_titled(
         &mut self,
         extensions: &[&str],
+        initial_dir: Option<String>,
         title: Option<&str>,
         filter_name: Option<&str>,
+        picked: Option<fn(&mut Self, &str)>,
         then: impl FnOnce(&mut Self, String, Vec<u8>) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
         let mut request = open_filters_named(PickRequest::new(PickKind::Open, "file"), extensions, filter_name.unwrap_or("Supported Files"));
         if let Some(title) = title {
             request = request.title(title);
         }
-        if let Some(dir) = last_used_dir(&self.ui.recent_files) {
+        if let Some(dir) = initial_dir {
             request = request.directory(dir);
         }
-        self.ask_file(request, move |app, picked| {
-            let (name, bytes) = read_picked(picked)?;
+        self.ask_file(request, move |app, answer| {
+            if let (Some(picked), Picked::Paths(paths)) = (picked, &answer)
+                && let Some(first) = paths.first()
+            {
+                picked(app, &path_string(first));
+            }
+            let (name, bytes) = read_picked(answer)?;
             then(app, name, bytes)
         })
+    }
+
+    /// Where File › Scripts › Browse… starts (#13848): the folder of the script picked last, while
+    /// it exists, else where the other pickers start (the most recent document's folder, or none).
+    pub(crate) fn scripts_start_dir(&self) -> Option<String> {
+        let remembered = &self.session.prefs().file_handling.scripts_folder;
+        if !remembered.is_empty() && folder_exists(Path::new(remembered)) {
+            return Some(remembered.clone());
+        }
+        last_used_dir(&self.ui.recent_files)
+    }
+
+    /// Remember the folder of a script picked through Browse… (#13848), kept in the preferences.
+    /// The web answers a file name, which has no folder, and leaves it alone.
+    pub(crate) fn remember_scripts_folder(&mut self, path: &str) {
+        let Some(dir) = Path::new(path).parent().filter(|p| !p.as_os_str().is_empty()) else { return };
+        let dir = dir.to_string_lossy().into_owned();
+        if self.session.prefs().file_handling.scripts_folder != dir {
+            self.session.prefs.edit(|p| p.file_handling.scripts_folder = dir);
+        }
     }
 
     /// [`Self::pick_file_bytes`] letting the user choose several files (File › Place Embedded,
@@ -694,3 +757,7 @@ mod place_title_tests;
 #[cfg(test)]
 #[path = "file_dialog/scripts_browse_title_tests.rs"]
 mod scripts_browse_title_tests;
+
+#[cfg(test)]
+#[path = "file_dialog/scripts_browse_folder_tests.rs"]
+mod scripts_browse_folder_tests;
