@@ -167,8 +167,13 @@ fn expand_components(parts: &[Value], name: &str, serial: u32, index: usize, ext
 }
 
 fn portable_name(name: String, unix: bool) -> String {
-    let name = name.replace(':', "-");
-    if unix { name.replace(' ', "-") } else { name }
+    // #13661 measured compatibility on Windows only. Other hosts retain existing filename admission.
+    if cfg!(windows) {
+        let name = name.replace(':', "-");
+        if unix { name.replace(' ', "-") } else { name }
+    } else {
+        name
+    }
 }
 
 /// Pure first-file naming example, without filesystem admission or output planning. Zero is

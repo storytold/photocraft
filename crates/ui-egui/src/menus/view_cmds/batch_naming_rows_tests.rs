@@ -226,12 +226,21 @@ fn batch_naming_rows_compatibility_normalizes_only_supported_characters_and_keep
     set(&mut h, id, "namingComponents", json!([{"text":"a a:b;c="}]));
     h.get_by_role_and_label(Role::CheckBox, "Unix").click();
     h.run_steps(3);
-    h.get_by_label("Example: a-a-b;c=");
+    let expected = if cfg!(windows) { "a-a-b;c=" } else { "a a:b;c=" };
+    h.get_by_label(&format!("Example: {expected}"));
     capture(&mut h, "03-unix-example");
     let p = params(&h, id);
     let input = photocraft_engine::file_cmds::BatchInput { path: "source.png".into(), rel_dir: String::new() };
     let names = photocraft_engine::file_cmds::plan_batch_names(&[input], "output", "same", &p).unwrap().unwrap();
-    assert_eq!(std::path::Path::new(&names[0]).file_name().unwrap().to_string_lossy(), "a-a-b;c=");
+    assert_eq!(std::path::Path::new(&names[0]).file_name().unwrap().to_string_lossy(), expected);
+    // Unmeasured hosts keep the old flags' rejection semantics, rather than adopting Windows substitutions.
+    for flag in ["windows", "macintosh"] {
+        let mut flagged = p.clone();
+        flagged["compatibility"][flag] = json!(true);
+        assert_eq!(photocraft_engine::file_cmds::preview_batch_name("MyFile.gif", &flagged).unwrap(), expected);
+        let input = photocraft_engine::file_cmds::BatchInput { path: "source.png".into(), rel_dir: String::new() };
+        assert_eq!(photocraft_engine::file_cmds::plan_batch_names(&[input], "output", "same", &flagged).is_ok(), cfg!(windows));
+    }
     for text in ["../escape", "C:\\outside", "bad\u{0}name"] {
         let mut bad = p.clone();
         bad["namingComponents"] = json!([{"text":text}]);
