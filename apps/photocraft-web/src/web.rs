@@ -135,6 +135,7 @@ pub fn start() {
                         app,
                         inbox,
                         place_inbox,
+                        dropped: Vec::new(),
                         unsaved,
                         served,
                         database,
@@ -416,6 +417,9 @@ struct WebShell {
     inbox: Inbox,
     /// Dropped files to place on the active document's canvas.
     place_inbox: PlaceInbox,
+    /// The frame's dropped files, taken in `raw_input_hook` before the pass begins, so the framework's window drop
+    /// target never sees them and opens or places them a second time (#24251); `logic` handles them.
+    dropped: Vec<egui::DroppedFileHandle>,
     /// Read by the `beforeunload` listener ([`guard_unload`]).
     unsaved: Arc<AtomicBool>,
     served: Served,
@@ -508,13 +512,16 @@ impl eframe::App for WebShell {
         // A tap reaches eframe as Pointer Events and Touch Events: keep one press per tap, or the
         // twin press closes the menu the first one opened (#2095).
         photocraft_ui_egui::touch_twins::drop_twins(ctx, raw_input);
+        // The shell opens or places the frame's dropped files itself (`logic`). The framework reads them when the pass
+        // begins, so they leave the input before it does.
+        self.dropped.append(&mut raw_input.dropped_files);
         // The clipboard key mapping (`Event::PasteImage`), legacy pinch, pen-hold and titlebar
         // normalization live in the app hook and must run here too.
         eframe::App::raw_input_hook(&mut self.app, ctx, raw_input);
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        let dropped = ctx.input_mut(|i| std::mem::take(&mut i.raw.dropped_files));
+        let dropped = std::mem::take(&mut self.dropped);
         if !dropped.is_empty() {
             let names: Vec<String> =
                 dropped.iter().map(|f| f.path().file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "dropped".into())).collect();
