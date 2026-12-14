@@ -98,6 +98,20 @@ fn generation_id() -> egui::Id {
     egui::Id::unique("pc-image-processor-settings-generation")
 }
 
+fn source_availability_id() -> egui::Id {
+    egui::Id::unique("pc-image-processor-open-documents")
+}
+
+/// Feed live host state before the hosted rows draw. This is view state, never a command/XML field:
+/// automation may open the first or close the last document without dismissing the form.
+pub(crate) fn feed_source_availability(app: &PhotocraftApp, ctx: &egui::Context) {
+    ctx.data_mut(|data| data.insert_temp(source_availability_id(), !app.session.documents().is_empty()));
+}
+
+pub(crate) fn has_open_documents(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp::<bool>(source_availability_id()).unwrap_or(false))
+}
+
 pub(crate) fn settings_footer(dialog: ParamDialog<'_>) -> ParamDialog<'_> {
     dialog.ok_label(Label::from(tl!("Run"))).shaped(|dialog| {
         dialog.footer(|ui, _| {

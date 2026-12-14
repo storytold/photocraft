@@ -63,11 +63,10 @@ fn the_first_form_uses_a_folder_and_four_numbered_native_sections() -> Result<()
     assert!(checked(&h, "Use a folder"));
     assert!(!checked(&h, "Use Open Images"));
     assert!(h.query_all_by_role(Role::ComboBox).all(|n| n.accesskit_node().label().as_deref() != Some("Source")));
-    for label in
-        ["1. Select the images to process", "2. Select location to save processed images", "3. File Type", "4. Preferences", "No images have been selected"]
-    {
-        assert!(h.query_by_label(label).is_some(), "the rendered form includes {label}");
+    for label in ["1. Select the images to process", "2. Select location to save processed images", "3. File Type", "4. Preferences"] {
+        assert!(h.query_by_role_and_label(Role::Heading, label).is_some(), "the rendered form includes heading {label}");
     }
+    assert!(h.query_by_role_and_label(Role::Label, "No images have been selected").is_some());
     Ok(())
 }
 
@@ -168,5 +167,28 @@ fn confirming_without_a_source_folder_keeps_the_form_and_document() -> Result<()
     assert_eq!(fields(&h, id)?, &before);
     assert!(Arc::ptr_eq(&h.state().session.active().ok_or("missing document")?.doc, &doc));
     assert!(files.requests().is_empty());
+    Ok(())
+}
+
+#[test]
+fn open_source_availability_tracks_documents_without_remapping_the_chosen_source() -> Result<(), String> {
+    let (mut h, id, _) = harness(false)?;
+    assert!(disabled(&h, Role::RadioButton, "Use Open Images"));
+    h.state_mut().run("file.new", json!({"width": 40, "height": 20}))?;
+    h.run_steps(4);
+    assert_eq!(h.state().framework.dialogs.stack().top(), Some(id));
+    assert!(!disabled(&h, Role::RadioButton, "Use Open Images"));
+    assert_eq!(fields(&h, id)?.text("source"), Some("folder"));
+    click(&mut h, Role::RadioButton, "Use Open Images");
+    assert_eq!(fields(&h, id)?.text("source"), Some("open"));
+    h.state_mut().run("file.close", json!({}))?;
+    h.run_steps(4);
+    assert!(h.state().session.documents().is_empty());
+    assert_eq!(h.state().framework.dialogs.stack().top(), Some(id));
+    assert!(disabled(&h, Role::RadioButton, "Use Open Images"));
+    assert_eq!(fields(&h, id)?.text("source"), Some("open"), "a disappearing mode is never silently remapped");
+    let ctx = h.ctx.clone();
+    assert!(crate::dialogs::confirm(h.state_mut(), &ctx, id).is_err());
+    assert!(h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).is_some());
     Ok(())
 }

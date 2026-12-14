@@ -659,7 +659,7 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
         "file.scripts.imageProcessor" => {
             let mut rows = vec![
                 Param::section(tl!("1. Select the images to process")),
-                image_processor_source(!app.session.documents().is_empty()),
+                image_processor_source(),
                 Param::new("includeSubfolders", tl!("Include All sub-folders"), ParamKind::bool(false))
                     .enabled_when("source", "folder")
                     .tooltip(tl!("Also process images in nested source folders")),
@@ -695,10 +695,11 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
 }
 
 /// Interactive source choices; legacy XML/recorded `current` remains a valid internal value.
-fn image_processor_source(has_open: bool) -> Param {
+fn image_processor_source() -> Param {
     use craft::ui::choice::{Radio, RadioGroup};
     Param::custom("source", Label::Empty, move |ui, fields, _| {
         let current = fields.text("source").unwrap_or("folder").to_owned();
+        let has_open = image_processor_ui::has_open_documents(ui.ctx());
         let group = RadioGroup::new(tl!("Image source"), Bind::given(current.clone())).show(ui, |ui, _| {
             Stack::new().show(ui, |ui, _| {
                 Radio::new("open".to_owned()).label(tl!("Use Open Images")).enabled(has_open).show(ui);
