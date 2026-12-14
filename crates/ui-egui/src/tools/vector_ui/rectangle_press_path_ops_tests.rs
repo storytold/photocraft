@@ -76,7 +76,19 @@ fn operation(press: Modifiers, op: PathOp, from: [f64; 2], to: [f64; 2], expecte
     let initial = active(&app).1.path;
     let envelope = testing::view(&app).unwrap();
     let screen_points = [testing::to_screen(&app, from), testing::to_screen(&app, to)];
+    let bar = crate::shape_task_bar::shown_rect(&app, app.ctx()).expect("the normal selected-shape task bar stays present");
+    let bar = egui::Rect::from_min_max(egui::pos2(bar[0], bar[1]), egui::pos2(bar[2], bar[3]));
+    assert!(
+        screen_points.iter().all(|point| envelope.rect.contains(*point) && !bar.contains(*point)),
+        "canvas gesture must avoid the real task bar: {screen_points:?}, {bar:?}"
+    );
     drag(&mut app, from, to, press, press);
+    let commands = app.session.journal.get(journal_start..).unwrap();
+    assert_eq!(
+        commands.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+        ["shape.create"],
+        "the actual gesture must create a component, not edit a task-bar field: {commands:?}"
+    );
     assert_eq!(counts(&app), (layers, history + 1));
     let (name, shape) = active(&app);
     assert_eq!(name, "Rectangle 1");
@@ -100,8 +112,9 @@ fn operation(press: Modifiers, op: PathOp, from: [f64; 2], to: [f64; 2], expecte
 
 #[test]
 fn shift_press_combines_rectangle_into_active_shape_in_one_step() {
-    let app = operation(Modifiers::SHIFT, PathOp::Combine, [450.0, 450.0], [550.0, 550.0], [450.0, 450.0, 550.0, 550.0]);
-    assert_eq!(alpha(&app, 500, 500), 1.0);
+    // A disjoint square above the original shape: the original lower drag crossed its floating stroke control.
+    let app = operation(Modifiers::SHIFT, PathOp::Combine, [450.0, 100.0], [550.0, 200.0], [450.0, 100.0, 550.0, 200.0]);
+    assert_eq!(alpha(&app, 500, 150), 1.0);
     assert_eq!(alpha(&app, 575, 375), 1.0);
 }
 
