@@ -603,6 +603,28 @@ fn outside_stroke_fills_the_edge_pixels_beneath_an_unfilled_line() {
     assert!(light.is_empty(), "the backdrop shows between the line and its stroke at {:?}", &light[..light.len().min(6)]);
 }
 
+/// A feathered vector mask on an unfilled line fades the line out in a soft ramp: that ramp is no
+/// edge, so an outside stroke leaves the line's faded inside alone.
+#[test]
+fn outside_stroke_does_not_tint_the_feathered_mask_ramp_of_an_unfilled_line() {
+    let mut d = doc(80, 50);
+    let red = ShapeStroke { width: 10.0, paint: Fill::Solid(Color::rgb(1.0, 0.0, 0.0)), align: StrokeAlign::Center, ..ShapeStroke::default() };
+    let path = Path::new(vec![Subpath::polyline(&[(0.0, 25.0), (80.0, 25.0)])]);
+    let mut sh = ShapeLayer { path, fill: None, stroke: Some(red), live: None, cache: None, psd_raw: None, ..ShapeLayer::default() };
+    sh.cache = Some(photocraft_vector::render_shape(&sh, PixelFormat::RGBA8, Rect::new(0, 0, 80, 50)));
+    let mut layer = Layer::new("line", LayerContent::Shape(sh));
+    let reveal = Path::new(vec![Subpath::polygon(&[(0.0, 0.0), (40.0, 0.0), (40.0, 50.0), (0.0, 50.0)])]);
+    let mut mask = photocraft_doc::vector::VectorMask::new(reveal);
+    mask.feather = 6.0;
+    layer.vector_mask = Some(mask);
+    layer.effects.items = vec![stroke(3.0, StrokePosition::Outside, blue())];
+    d.layers.push(layer);
+    for x in 30..52 {
+        let p = px(&d, x, 25);
+        assert!(p[2] - p[1] < 0.02, "the stroke tints the line's faded inside at x={x}: {p:?}");
+    }
+}
+
 /// #9048: an inverted shape fills on past the canvas, so its canvas border is no edge. With
 /// Fill 0 % and an Outside stroke inside a group with an Outer Bevel, Photoshop strokes and bevels
 /// only the hole; the canvas edges stay as the backdrop (black).

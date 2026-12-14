@@ -18,9 +18,11 @@ pub fn build_maps(layer: &Layer, shape: Vec<f32>, rect: Rect, light: &GlobalLigh
 /// next to the builder so the effect cache's estimate (#8330) follows it.
 /// Whether an outside stroke fills beneath the edge pixels of `layer`'s estimated outline: an
 /// unfilled shape with a hard edge. On a feathered or less dense one the estimate would take every
-/// pixel of the soft ramp for an edge.
+/// pixel of the soft ramp for an edge; so would it on one under an enabled layer or vector mask,
+/// whose feather, density or soft painting makes a ramp in the effect shape too.
 pub fn estimates_edge(layer: &Layer) -> bool {
-    matches!(&layer.content, photocraft_doc::LayerContent::Shape(sh) if sh.fill.is_none() && !sh.has_soft_mask())
+    let masked = layer.mask.as_ref().is_some_and(|m| m.enabled) || layer.vector_mask.as_ref().is_some_and(|v| v.enabled);
+    !masked && matches!(&layer.content, photocraft_doc::LayerContent::Shape(sh) if sh.fill.is_none() && !sh.has_soft_mask())
 }
 
 pub(crate) fn map_count(layer: &Layer) -> usize {
