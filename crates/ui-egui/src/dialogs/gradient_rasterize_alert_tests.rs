@@ -1,5 +1,4 @@
 use craft::ui::dialog::{HostedAlert, StackDialog as _};
-use serde_json::json;
 
 use super::*;
 use super::tests::{active_content, app_with as base_app, click, past, prompt};
