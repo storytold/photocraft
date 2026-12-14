@@ -118,10 +118,11 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 && st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|layer| super::fill_of(layer).is_none())
         });
     let blends = mode_entries(app);
-    let methods: Vec<Entry<String>> = [("perceptual", "Perceptual"), ("linear", "Linear"), ("classic", "Classic"), ("smooth", "Smooth"), ("stripes", "Stripes")]
-        .iter()
-        .map(|(id, label)| Entry::new((*id).to_owned(), tl!(label).to_owned()))
-        .collect();
+    let methods: Vec<Entry<String>> =
+        [("perceptual", "Perceptual"), ("linear", "Linear"), ("classic", "Classic"), ("smooth", "Smooth"), ("stripes", "Stripes")]
+            .iter()
+            .map(|(id, label)| Entry::new((*id).to_owned(), tl!(label).to_owned()))
+            .collect();
     let open_editor;
     let presets;
     {
@@ -209,11 +210,8 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         // Classic gradient only (the effective mode: a fill layer is live): Transparency, between Dither and Method
         // (#12009).
         if classic
-            && let Some(on) = Checkbox::new(Bind::given(app.ui.tool_options.gradient_transparency))
-                .label(tl!("Transparency").to_owned())
-                .show(ui)
-                .value()
-                .copied()
+            && let Some(on) =
+                Checkbox::new(Bind::given(app.ui.tool_options.gradient_transparency)).label(tl!("Transparency").to_owned()).show(ui).value().copied()
         {
             app.ui.tool_options.gradient_transparency = on;
         }

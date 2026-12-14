@@ -55,7 +55,10 @@ fn classic_mode_still_honours_the_checkbox() {
 }
 
 fn shows_transparency(app: Box<PhotocraftApp>) -> bool {
-    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1800.0, 400.0)).build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::panels::options_bar(app, ui), app);
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(vec2(1800.0, 400.0))
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::panels::options_bar(app, ui), app);
     h.run_steps(4);
     h.query_all_by_label("Transparency").next().is_some()
 }

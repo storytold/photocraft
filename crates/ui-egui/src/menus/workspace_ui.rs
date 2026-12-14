@@ -81,16 +81,8 @@ const DELETE_PAR: &str = "view.pixelAspectRatio.delete";
 const PREVIEW32: &str = "view.thirtyTwoBitPreviewOptions";
 const EXTRAS_OPTIONS: &str = "view.show.showExtrasOptions";
 
-const IDS: [&str; 8] = [
-    "window.panel.modifierKeys",
-    "window.workspace.select",
-    CUSTOM_PAR,
-    DELETE_PAR,
-    EXTRAS_OPTIONS,
-    PREVIEW32,
-    FLOAT_OPTIONS_BAR,
-    DOCK_OPTIONS_BAR,
-];
+const IDS: [&str; 8] =
+    ["window.panel.modifierKeys", "window.workspace.select", CUSTOM_PAR, DELETE_PAR, EXTRAS_OPTIONS, PREVIEW32, FLOAT_OPTIONS_BAR, DOCK_OPTIONS_BAR];
 
 /// The menu id of a saved pixel aspect ratio is this prefix and its name.
 const SAVED_PAR: &str = "view.pixelAspectRatio.saved.";
