@@ -129,7 +129,7 @@ fn photomerge_cylindrical_with_fill() {
     assert_eq!(r["placed"].as_array().unwrap().len(), 3, "{r}");
     let d = &s.active().unwrap().doc;
     let top = d.layers.last().unwrap();
-    assert_eq!(top.name, "Content-Aware Fill");
+    assert_eq!(top.name, "c0 (merged)");
     // The fill layer is opaque everywhere (the bow-tie corners are filled).
     let b = d.bounds();
     assert!(top.surface().unwrap().rgba(1, 1)[3] > 0.99 && top.surface().unwrap().rgba(b.x1 - 2, b.y1 - 2)[3] > 0.99);
