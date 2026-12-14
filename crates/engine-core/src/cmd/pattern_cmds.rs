@@ -367,12 +367,8 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
         (None, None) => return Err(bad(cmd, "missing `path` (.pat file) or `data`")),
     };
     let pats = photocraft_io::pattern_map::read_pat(&bytes).map_err(EngineError::Other)?;
-    let mut ids = Vec::new();
-    for pat in pats {
-        ids.push(pat.id.clone());
-        s.patterns.stored.remove(&pat.id);
-        s.patterns.upsert(pat);
-    }
+    let ids: Vec<String> = pats.iter().map(|pat| pat.id.clone()).collect();
+    s.patterns.upsert_all(pats);
     Ok(json!({"imported": ids, "count": ids.len()}))
 }
 
