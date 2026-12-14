@@ -121,10 +121,21 @@ pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas
 
 /// The Type Mask tools while typing: Quick Mask's colour over the document with the glyphs clear, as Photoshop shows
 /// the selection-to-be. The glyphs are the hidden working layer's pixels.
-pub(crate) fn mask_tint(app: &PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, id: LayerId) {
+fn mask_tint(app: &PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, id: LayerId) {
     let Some(st) = app.session.active() else { return };
-    let surface = text_layer(&st.doc, id).and_then(|t| t.cache.as_ref());
-    let mask = GlyphMask { surface, revision: st.revision, size: [st.doc.size.width, st.doc.size.height] };
+    tint(app, ui, canvas, &st.doc, st.revision, id);
+}
+
+/// [`mask_tint`] over the glyphs of `doc`, a display document under the display key `key`: ordinary Type in the modes
+/// that show it the mask way, whose transform, font and box previews build a document of their own.
+pub(crate) fn mask_tint_of(app: &PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, doc: &photocraft_doc::Document, key: u64, id: LayerId) {
+    let Some(st) = app.session.active() else { return };
+    tint(app, ui, canvas, doc, egui::Id::unique((st.revision, key)).value(), id);
+}
+
+fn tint(app: &PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, doc: &photocraft_doc::Document, revision: u64, id: LayerId) {
+    let surface = text_layer(doc, id).and_then(|t| t.cache.as_ref());
+    let mask = GlyphMask { surface, revision, size: [doc.size.width, doc.size.height] };
     let options = app.session.quick_mask_options;
     let rgb = options.color.to_rgb();
     let look = QuickMaskLook { color: Srgba::rgb(rgb[0], rgb[1], rgb[2]), opacity: options.opacity, indicates: ColorIndicates::MaskedAreas };
@@ -228,6 +239,7 @@ fn editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &craft::behavior::Ca
     if let Some(ed) = app.ui.text_edit.as_mut() {
         (ed.anchor, ed.caret) = (selection.anchor, selection.caret);
     }
+    super::glyph_alternates::after_editor(app, ui, view, id, &out.response);
     // A caret move that edits no text (arrows, Home/End, a click) drops the pending font, even when the caret comes
     // back to where the font was chosen. Typing keeps it (`insertion_style::replace` moves it with the caret).
     if out.selection_changed && !out.changed {

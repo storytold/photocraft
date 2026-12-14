@@ -88,6 +88,8 @@ pub struct PresetState {
     /// The pattern the Patterns panel selected (Fill, Pattern fill layers default to it).
     pub pattern: Option<String>,
     pub tool_presets: Vec<tools::ToolPreset>,
+    /// Tool Presets › Sort by Tool is on: the list is in tool order, and new presets go to their sorted place.
+    pub tool_presets_sorted: bool,
     /// File › New: named snapshots, separate from the name of the document being created.
     pub documents: Vec<crate::document_preset_cmds::DocumentPreset>,
     /// File › New › Recent: the settings of documents recently created there, newest first.
@@ -122,6 +124,7 @@ impl Default for PresetState {
             pattern_groups: patterns::builtin_groups(),
             pattern: None,
             tool_presets: tools::builtin(),
+            tool_presets_sorted: false,
             documents: Vec::new(),
             recent_documents: Vec::new(),
             export_presets: Vec::new(),
@@ -154,6 +157,8 @@ struct Persisted {
     // Read entry by entry (`tools::load`): a bad entry must not discard the rest.
     #[serde(default)]
     tool_presets: Option<Value>,
+    #[serde(default)]
+    tool_presets_sorted: Option<bool>,
     // Read this set independently: a bad entry must not discard the other preset kinds.
     #[serde(default)]
     documents: Option<Value>,
@@ -235,6 +240,7 @@ impl PresetState {
             pattern_groups: keep(&self.pattern_groups, builtin.map(|b| &b.pattern_groups)),
             pattern: self.pattern.clone(),
             tool_presets: keep(&self.tool_presets, builtin.map(|b| &b.tool_presets)).map(|t| json!(t)),
+            tool_presets_sorted: Some(self.tool_presets_sorted),
             documents: Some(json!(self.documents)),
             recent_documents: Some(json!(self.recent_documents)),
             export_presets: Some(json!(self.export_presets)),
@@ -289,6 +295,12 @@ impl PresetsExt for Session {
         // A settings file without paper presets (one written before they existed) has none.
         st.paper_presets = Vec::new();
         self.load_presets_json(v);
+        // A file with no presets at all (not an object) skips the loader's own sort: the built-in
+        // set comes back sorted while the session's sort is on.
+        let st = &mut **self.presets_mut();
+        if st.tool_presets_sorted {
+            tools::sort(&mut st.tool_presets);
+        }
     }
     fn load_presets_json(&mut self, v: Value) {
         let Value::Object(mut m) = v else { return };
@@ -303,6 +315,7 @@ impl PresetsExt for Session {
             pattern_groups: take(&mut m, "pattern_groups"),
             pattern: take(&mut m, "pattern"),
             tool_presets: take(&mut m, "tool_presets"),
+            tool_presets_sorted: take(&mut m, "tool_presets_sorted"),
             documents: take(&mut m, "documents"),
             recent_documents: take(&mut m, "recent_documents"),
             export_presets: take(&mut m, "export_presets"),
@@ -331,32 +344,7 @@ impl PresetsExt for Session {
         let saved_current = st.gradient.clone();
         if let Some(g) = p.gradients {
             st.gradients = g;
-            // Older imports could contain duplicate names, which alias panel selections.
-            // Reserve all original names so a duplicate cannot steal a later preset's name.
-            // Lookup is case-sensitive: Foo and FOO are already independently addressable.
-            let mut reserved: std::collections::HashSet<String> =
-                st.gradients.iter().flat_map(|group| group.items.iter().map(|item| item.name.clone())).collect();
-            let mut seen = std::collections::HashSet::new();
-            let mut next = std::collections::HashMap::<String, usize>::new();
-            for group in &mut st.gradients {
-                for item in &mut group.items {
-                    if seen.insert(item.name.clone()) {
-                        continue;
-                    }
-                    let suffix = next.entry(item.name.clone()).or_insert(2);
-                    loop {
-                        let candidate = format!("{} {}", item.name, suffix);
-                        *suffix = suffix.saturating_add(1);
-                        if reserved.insert(candidate.clone()) {
-                            if *item == saved_current {
-                                st.gradient.name = candidate.clone();
-                            }
-                            item.name = candidate;
-                            break;
-                        }
-                    }
-                }
-            }
+            rename_duplicate_gradients(st, &saved_current);
         }
         if let Some(g) = p.styles {
             st.styles = g;
@@ -372,6 +360,13 @@ impl PresetsExt for Session {
         }
         if let Some(t) = p.tool_presets {
             st.tool_presets = tools::load(t);
+        }
+        if let Some(sorted) = p.tool_presets_sorted {
+            st.tool_presets_sorted = sorted;
+        }
+        // A sorted list the file left out (the built-in set, in its own order) comes back sorted.
+        if st.tool_presets_sorted {
+            tools::sort(&mut st.tool_presets);
         }
         if let Some(d) = p.documents {
             st.documents = crate::document_preset_cmds::load(d);
@@ -551,12 +546,23 @@ pub(crate) fn edit_groups<T: Named>(groups: &mut Vec<Group<T>>, action: &str, p:
         "move" => {
             let name = req_str(p, "preset", cmd)?;
             let to = req_str(p, "to", cmd)?;
-            let (gi, ii) = find(groups, name, group).ok_or_else(|| bad(cmd, format!("no preset \"{name}\"")))?;
+            let source_position = p.get("position").filter(|value| !value.is_null());
+            let (gi, ii) = if let Some(position) = source_position {
+                let group = req_str(p, "group", cmd)?;
+                let gi = groups.iter().position(|g| g.name == group).ok_or_else(|| bad(cmd, format!("no group \"{group}\"")))?;
+                let ii = position.as_u64().and_then(|i| usize::try_from(i).ok()).ok_or_else(|| bad(cmd, "position must be a nonnegative integer"))?;
+                if !groups[gi].items.get(ii).is_some_and(|item| item.name() == name) {
+                    return Err(bad(cmd, format!("no preset \"{name}\" at position {ii} in group \"{group}\"")));
+                }
+                (gi, ii)
+            } else {
+                find(groups, name, group).ok_or_else(|| bad(cmd, format!("no preset \"{name}\"")))?
+            };
             let item = groups[gi].items.remove(ii);
             let ti = group_index(groups, Some(to));
             let at = p.get("index").and_then(Value::as_u64).map_or(groups[ti].items.len(), |i| (i as usize).min(groups[ti].items.len()));
             groups[ti].items.insert(at, item);
-            Ok(json!({"group": to}))
+            if source_position.is_some() { Ok(json!({"group": to, "position": at})) } else { Ok(json!({"group": to})) }
         }
         "newGroup" => {
             let base = str_param(p, "name").unwrap_or("Group");
@@ -586,7 +592,7 @@ pub(crate) fn edit_groups<T: Named>(groups: &mut Vec<Group<T>>, action: &str, p:
 }
 
 /// Params doc for the generic group commands.
-pub(crate) const GROUP_EDIT_PARAMS: &str = r##"{"action":"rename|delete|move|newGroup|renameGroup|deleteGroup","preset":name|[names] (rename/delete/move),"group":name? (narrows the lookup; the group for renameGroup/deleteGroup),"name":str (rename: new name; newGroup/renameGroup: group name),"to":group (move),"index":n? (move)}"##;
+pub(crate) const GROUP_EDIT_PARAMS: &str = r##"{"action":"rename|delete|move|newGroup|renameGroup|deleteGroup","preset":name|[names] (rename/delete/move),"group":name? (narrows the lookup; the group for renameGroup/deleteGroup),"name":str (rename: new name; newGroup/renameGroup: group name),"to":group (move),"position":n? (move source, zero-based, requires group and matching preset),"index":n? (move destination, zero-based after removing the source)}"##;
 
 /// Every preset-panel command.
 pub fn specs() -> Vec<CommandSpec> {
@@ -610,4 +616,34 @@ pub(crate) fn call(s: &mut Session, id: &str, p: Value) -> Result<Value> {
         gate(id, &p)?;
     }
     (spec.run)(s, &p)
+}
+
+/// Older imports could hold gradients with duplicate names, which alias panel selections: every later duplicate takes
+/// a numbered name. `saved_current` is the selected gradient as saved, which follows its renamed copy.
+fn rename_duplicate_gradients(st: &mut PresetState, saved_current: &gradients::GradientPreset) {
+    // Reserve all original names so a duplicate cannot steal a later preset's name.
+    // Lookup is case-sensitive: Foo and FOO are already independently addressable.
+    let mut reserved: std::collections::HashSet<String> =
+        st.gradients.iter().flat_map(|group| group.items.iter().map(|item| item.name.clone())).collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut next = std::collections::HashMap::<String, usize>::new();
+    for group in &mut st.gradients {
+        for item in &mut group.items {
+            if seen.insert(item.name.clone()) {
+                continue;
+            }
+            let suffix = next.entry(item.name.clone()).or_insert(2);
+            loop {
+                let candidate = format!("{} {}", item.name, suffix);
+                *suffix = suffix.saturating_add(1);
+                if reserved.insert(candidate.clone()) {
+                    if *item == *saved_current {
+                        st.gradient.name = candidate.clone();
+                    }
+                    item.name = candidate;
+                    break;
+                }
+            }
+        }
+    }
 }
