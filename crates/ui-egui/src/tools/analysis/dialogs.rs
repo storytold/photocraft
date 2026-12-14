@@ -2,6 +2,7 @@
 //! host, answered through the `ParamFamily` row of `dialogs.rs`.
 
 use craft::behavior::IconId;
+use craft::ui::buttons::Button;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, CanvasGesture, Props as _, Sampler as _, Scroll, Show as _, ShowContainer as _};
 use craft::ui::dialog::{DialogId, dialog_id};
@@ -229,6 +230,30 @@ fn options(pairs: &[(&str, &str)]) -> Vec<(String, Label)> {
     pairs.iter().map(|(key, name)| ((*key).to_owned(), Label::from((*name).to_owned()))).collect()
 }
 
+fn data_point_bulk_buttons() -> Param {
+    Param::custom("bulkDataPoints", tl!("Data Point Selection"), |ui, fields, _| {
+        // Each data point is a boolean dialog field. Keep bulk edits in the draft until OK.
+        let has = |on| fields.iter().any(|(key, _)| fields.bool(key) == Some(on));
+        let mut target = None;
+        let row = craft::ui::layout_components::Row::new().show(ui, |ui, _| {
+            if Button::new(Label::from(tl!("Select All"))).enabled(has(false)).show(ui).clicked() {
+                target = Some(true);
+            }
+            if Button::new(Label::from(tl!("Deselect All"))).enabled(has(true)).show(ui).clicked() {
+                target = Some(false);
+            }
+        });
+        if let Some(on) = target {
+            let changed: Vec<_> = fields.iter().filter(|(key, _)| fields.bool(key) == Some(!on)).map(|(key, _)| key.to_owned()).collect();
+            for key in changed {
+                fields.set(key, on);
+            }
+        }
+        row.output
+    })
+    .full_width()
+}
+
 /// The dialog of `kind` over `fields`.
 fn form(kind: Kind, fields: &mut DialogFields, scale_canvas: Option<egui::Id>) -> ParamDialog<'_> {
     let key = kind.command();
@@ -296,7 +321,7 @@ fn form(kind: Kind, fields: &mut DialogFields, scale_canvas: Option<egui::Id>) -
             })
             .full_width();
             let has_points = analysis_cmds::COLUMNS.iter().any(|(key, _)| fields.bool(key) == Some(true));
-            ParamDialog::command(key, tl!("Select Data Points"), vec![row]).ok_enabled(has_points)
+            ParamDialog::command(key, tl!("Select Data Points"), vec![row, data_point_bulk_buttons()]).ok_enabled(has_points)
         }
         Kind::ScaleMarker => {
             let rows = vec![
@@ -321,6 +346,10 @@ fn form(kind: Kind, fields: &mut DialogFields, scale_canvas: Option<egui::Id>) -
 #[cfg(test)]
 #[path = "data_points_labels_tests.rs"]
 mod data_points_labels_tests;
+
+#[cfg(test)]
+#[path = "data_points_select_all_tests.rs"]
+mod data_points_select_all_tests;
 
 #[cfg(test)]
 #[path = "scale_readout_tests.rs"]
