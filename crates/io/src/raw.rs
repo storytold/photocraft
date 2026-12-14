@@ -188,7 +188,8 @@ fn import_raw_tuned_inner(name: &str, bytes: &[u8], tuning: &RawTuning, decode: 
         .filter(|(_, v)| *v != 0.0)
         .map(|(k, v)| format!(", {k} {v:+.0}"))
         .collect::<String>();
-    let summary = format!("developed in RAW Develop (exposure {:+.2} EV{tone}, {wb}, {} demosaic{cropped})", tuning.exposure, tuning.demosaic.id());
+    let matching = if tuning.camera_matching { format!(", {CAMERA_MATCH_REQUESTED}") } else { String::new() };
+    let summary = format!("{TUNED_DEVELOPED_NOTE} (exposure {:+.2} EV{tone}, {wb}, {} demosaic{cropped}{matching})", tuning.exposure, tuning.demosaic.id());
     Ok((developed_document(name, bytes, format, dev, &summary)?, wb_applied))
 }
 
@@ -555,12 +556,14 @@ fn preview_document(name: &str, raw: &[u8], mut img: Image, note: String) -> Res
 /// a preview fallback): what the open-time Camera Raw dialog looks for.
 pub const DEVELOPED_NOTE: &str = "developed with default settings";
 
+// Unlike DEVELOPED_NOTE, a tuned develop must not trigger the default-open workflow.
+const TUNED_DEVELOPED_NOTE: &str = "developed in RAW Develop";
 const CAMERA_MATCH_REQUESTED: &str = "camera matching requested";
 pub const CAMERA_MATCH_UNAVAILABLE: &str = "Camera matching is unavailable for this raw. Used factory rendering.";
 
 /// Whether the decode requested camera matching, retained across background opens and re-develops.
 pub fn developed_camera_matching(warnings: &[String]) -> bool {
-    warnings.iter().any(|line| line.contains(DEVELOPED_NOTE) && line.contains(CAMERA_MATCH_REQUESTED))
+    warnings.iter().any(|line| (line.contains(DEVELOPED_NOTE) || line.contains(TUNED_DEVELOPED_NOTE)) && line.contains(CAMERA_MATCH_REQUESTED))
 }
 
 /// The demosaic method a default open developed with, read back from its [`DEVELOPED_NOTE`]

@@ -526,7 +526,7 @@ fn camera_rendering(cam: &[[f32; 3]], w: usize, h: usize) -> Vec<u8> {
 
 #[test]
 fn camera_matching_replaces_calibrated_color_and_survives_redevelopment() {
-    use photocraft_io::raw::{CameraMatching, CameraModel, RawTuning, import_raw_tuned};
+    use photocraft_io::raw::{CameraMatching, CameraModel, DEVELOPED_NOTE, RawTuning, developed_camera_matching, import_raw_tuned};
 
     let (w, h) = (480, 320);
     let camera = patches(w, h);
@@ -552,6 +552,10 @@ fn camera_matching_replaces_calibrated_color_and_survives_redevelopment() {
     let pixels = |r: &photocraft_io::ImportResult| photocraft_io::document_to_image(&r.document, &mut Vec::new()).unwrap().data().to_vec();
     assert_ne!(pixels(&factory), pixels(&matched), "camera rendering changes the sensor develop");
     assert_eq!(pixels(&matched), pixels(&redeveloped), "re-developing retains the camera rendering");
+    assert!(!developed_camera_matching(&factory.warnings));
+    assert!(developed_camera_matching(&matched.warnings), "initial open retains the requested look");
+    assert!(developed_camera_matching(&redeveloped.warnings), "tuned open retains the requested look for further redevelops");
+    assert!(!redeveloped.warnings.iter().any(|warning| warning.contains(DEVELOPED_NOTE)), "tuned open is not a default open");
 }
 
 fn jpeg(img: Image) -> Vec<u8> {
