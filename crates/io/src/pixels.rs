@@ -3,6 +3,10 @@
 
 use photocraft_color::SampleType;
 
+/// Below this amount of decoded pixel data, starting and joining workers can dominate
+/// the channel conversion, especially when other jobs are using the cores.
+pub(super) const INLINE_PIXEL_BYTES: usize = 2 << 20;
+
 /// PSD depth (bits) for a sample type.
 pub fn psd_depth(s: SampleType) -> u16 {
     match s {
@@ -82,11 +86,10 @@ fn interleave_into(planes: &[Option<&[u8]>], fill: &[Vec<u8>], n: usize, s: Samp
     let bps = s.bytes();
     let ch = planes.len();
     let row = ch * bps;
-    let bs = bands(n);
-    let step = bs.first().map_or(n, ExactSizeIterator::len) * row;
-    par_map(bs.into_iter().zip(out.chunks_mut(step)).collect(), |(band, part)| {
+    let pixels_per_band = if out.len() <= INLINE_PIXEL_BYTES { n } else { band_size(n) };
+    par_map(out.chunks_mut(pixels_per_band * row).enumerate().collect(), |(band, part)| {
         for (c, plane) in planes.iter().enumerate() {
-            let src = plane.and_then(|p| p.get(band.start * bps..)).unwrap_or_default();
+            let src = plane.and_then(|p| p.get(band * pixels_per_band * bps..)).unwrap_or_default();
             let inv = src.len() >= bps && invert.get(c).copied().unwrap_or(false);
             let fill = fill.get(c).map(Vec::as_slice).unwrap_or_default();
             match s {
@@ -265,9 +268,13 @@ pub fn par_map<T: Send, R: Send>(items: Vec<T>, f: impl Fn(T) -> R + Sync) -> Ve
 
 /// `0..n` split into about one band per core.
 pub fn bands(n: usize) -> Vec<std::ops::Range<usize>> {
-    let k = if cfg!(target_arch = "wasm32") { 1 } else { std::thread::available_parallelism().map_or(1, |v| v.get()).clamp(1, 32) };
-    let step = n.div_ceil(k).max(1);
+    let step = band_size(n);
     (0..n).step_by(step).map(|a| a..(a + step).min(n)).collect()
+}
+
+fn band_size(n: usize) -> usize {
+    let k = if cfg!(target_arch = "wasm32") { 1 } else { std::thread::available_parallelism().map_or(1, |v| v.get()).clamp(1, 32) };
+    n.div_ceil(k).max(1)
 }
 
 #[cfg(test)]
@@ -333,9 +340,9 @@ mod tests {
             planes
         }
         // Odd pixel counts cross band boundaries; a missing plane exercises the fill path.
-        for n in [0usize, 1, 7, 64, 1000] {
-            for s in [SampleType::U8, SampleType::U16, SampleType::F32] {
-                let bps = s.bytes();
+        for s in [SampleType::U8, SampleType::U16, SampleType::F32] {
+            let bps = s.bytes();
+            for n in [0usize, 1, 7, 64, 1000, INLINE_PIXEL_BYTES / (4 * bps) + 1] {
                 let planes: Vec<Vec<u8>> = (0..4).map(|c| (0..n * bps).map(|i| (i * 13 + c * 5) as u8).collect()).collect();
                 let mut refs: Vec<Option<&[u8]>> = planes.iter().map(|p| Some(&p[..])).collect();
                 refs[2] = None;

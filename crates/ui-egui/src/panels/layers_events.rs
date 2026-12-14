@@ -5,11 +5,11 @@
 use craft::behavior::{EditEvent, Mixed, SelectionChange};
 use craft::keymap::Mods;
 use craft::layers::ui::panel::{
-    ActivateOn, LayerColumn, LayerDrop, LayerMove, LayerPosition, LayerSelect, LayerToggle, LayersEvent, LayersFooterAction, LayersFooterButton,
+    ActivateOn, LayerColumn, LayerDrop, LayerMove, LayerPosition, LayerSelect, LayerToggle, LayersEvent, LayersFooterAction, LayersFooterButton, MenuTarget,
 };
 use craft::layers::ui::rows::LayerPropertyEdit;
 use craft::layers::ui::tree::{LayerPart, LayerRowKey, LockKind, SubRowGroup};
-use photocraft_doc::{Layer, LayerContent, LayerId};
+use photocraft_doc::{Fill, Layer, LayerContent, LayerId, VideoSource};
 use serde_json::{Value, json};
 
 use super::layers_tree::{self, PhotoLayers};
@@ -139,6 +139,8 @@ fn toggle_actions(doc: &photocraft_doc::Document, toggle: LayerToggle<LayerId>, 
     }
 }
 
+const LOAD_BLANK_VIDEO_SELECTION: &str = "ui.loadBlankVideoSelection";
+
 /// The commands a click on a layer's thumbnail makes.
 fn thumb_click_actions(doc: &photocraft_doc::Document, id: LayerId, part: LayerPart, mods: Mods, actions: &mut Vec<Action>) {
     let Some(l) = doc.layer(id) else { return };
@@ -162,7 +164,10 @@ fn thumb_click_actions(doc: &photocraft_doc::Document, id: LayerId, part: LayerP
             _ => None,
         };
         if let Some(p) = params {
-            actions.push(("select.loadSelection".into(), p));
+            let blank_video =
+                part == LayerPart::Pixels && !mods.shift && !mods.alt && l.video.as_ref().is_some_and(|video| matches!(video.source, VideoSource::Blank));
+            let action = if blank_video { LOAD_BLANK_VIDEO_SELECTION } else { "select.loadSelection" };
+            actions.push((action.into(), p));
         }
         return;
     }
@@ -338,7 +343,7 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
             }
         }
         LayersEvent::Footer(action) => footer(app, picked, action, actions),
-        LayersEvent::FooterDrop { button, rows, .. } => {
+        LayersEvent::FooterDrop { button, rows, mods, .. } => {
             let layers: Vec<LayerId> = rows.iter().filter_map(|r| if let LayerRowKey::Layer(id) = r { Some(*id) } else { None }).collect();
             let layer_params = || if layers.len() == 1 && !selection.contains(&layers[0]) { json!({"layer": layers[0].0}) } else { json!({}) };
             match button {
@@ -358,14 +363,14 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
                             LayerRowKey::Filters(id, r) => actions.push(crate::smart_ui::trash_action((id.0, r.and_then(|r| filter_index(id, r))))),
                             LayerRowKey::Mask(id, part) => {
                                 if let Some(kind) = mask_kind(*part) {
-                                    actions.push(crate::mask_trash_prompt::drop_action(id.0, kind));
+                                    actions.push(crate::mask_trash_prompt::drop_action(id.0, kind, mods.alt));
                                 }
                             }
                             _ => {}
                         }
                     }
                 }
-                LayersFooterButton::NewLayer if !layers.is_empty() => actions.push(("layer.duplicate".into(), layer_params())),
+                LayersFooterButton::NewLayer if !layers.is_empty() => new_layer_drop(&layers, selection, mods.alt, actions),
                 LayersFooterButton::NewGroup if !layers.is_empty() => actions.push(("layer.groupLayers".into(), layer_params())),
                 _ => {}
             }
@@ -374,9 +379,28 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
             let line = crate::clip_line_ui::ClipLine { upper, release };
             actions.extend(line.commands(&doc, &format!("clip-line:{}", ctx.cumulative_pass_nr())));
         }
-        LayersEvent::Menu { target, command, .. } => menu_pick(app, ctx, &target.row, &command, actions),
+        LayersEvent::Menu { target, command, .. } => menu_pick(app, ctx, &target, &command, actions),
         _ => {}
     }
+}
+
+/// Rows dropped on New Layer duplicate at once; with ⌥ they ask with the Duplicate Layer dialog, as Layer ›
+/// Duplicate Layer… does (#14614). A row outside the selection goes alone: with ⌥ it is selected first, so the dialog
+/// is for it, except outside a multi-selection, which is not measured and still duplicates at once.
+fn new_layer_drop(layers: &[LayerId], selection: &[LayerId], alt: bool, actions: &mut Vec<Action>) {
+    let alone = match layers {
+        [id] if !selection.contains(id) => Some(*id),
+        _ => None,
+    };
+    if !alt || (alone.is_some() && selection.len() > 1) {
+        let params = alone.map_or_else(|| json!({}), |id| json!({"layer": id.0}));
+        actions.push(("layer.duplicate".into(), params));
+        return;
+    }
+    if let Some(id) = alone {
+        actions.push(("layer.select".into(), json!({"layer": id.0})));
+    }
+    actions.push(("layer.duplicate".into(), Value::Null));
 }
 
 /// A click that selected `l` alone: the thumbnail it landed on becomes the target, as the old
@@ -393,6 +417,8 @@ fn target_on_click(app: &mut PhotocraftApp, l: &Layer, was_active: bool, part: O
         crate::frame_tool::select(app, l.id, target);
         return;
     }
+    // A Solid Color name targets the fill like its content thumbnail. A shape keeps its row behavior.
+    let part = part.or_else(|| (matches!(l.content, LayerContent::Fill(Fill::Solid(_))) && l.vector_mask.is_none()).then_some(LayerPart::Pixels));
     match part {
         // A second click on the targeted vector mask un-targets it: the pixels take the target and
         // Paths drops the mask's path (#16783). The layer mask stays targeted instead.
@@ -413,14 +439,14 @@ fn target_on_click(app: &mut PhotocraftApp, l: &Layer, was_active: bool, part: O
         }
         Some(LayerPart::FilterMask) => actions.push(("ui.filterMaskTarget".into(), json!(l.id.0))),
         Some(_) => {
-            // Clicking the layer thumbnail leaves mask view (#196).
+            // Clicking the layer content leaves mask view (#196).
             if let Some(v) = app.session.active().and_then(photocraft_engine::mask_view_cmds::current).filter(|v| v.layer == l.id) {
                 let mask = if v.filter { "filter" } else { "layer" };
                 actions.push((photocraft_engine::mask_view_cmds::ID.into(), json!({"layer": l.id.0, "mode": "off", "mask": mask})));
             }
             actions.push(("ui.maskTarget".into(), json!(false)));
         }
-        // Selecting an adjustment or fill row targets its mask; another row starts on its pixels.
+        // Other fill and adjustment rows keep selecting their mask.
         None if matches!(l.content, LayerContent::Adjustment(_) | LayerContent::Fill(_)) && l.mask.is_some() => {
             actions.push(("ui.maskTarget".into(), json!(true)))
         }
@@ -646,11 +672,40 @@ fn footer(app: &mut PhotocraftApp, picked: Option<crate::smart_ui::FilterDrag>, 
 }
 
 /// A pick in a row menu.
-fn menu_pick(app: &mut PhotocraftApp, ctx: &egui::Context, row: &Option<LayerRowKey<LayerId>>, command: &str, actions: &mut Vec<Action>) {
-    let layer = row.as_ref().map(|r| *r.layer());
+fn menu_pick(app: &mut PhotocraftApp, ctx: &egui::Context, target: &MenuTarget<LayerId>, command: &str, actions: &mut Vec<Action>) {
+    let layer = target.row.as_ref().map(|r| *r.layer());
+    // Lock Layers… in a layer or multi-selection menu opens the Lock Layers dialog, as the panel menu's entry does;
+    // only a lone group's Lock Group locks at once. Cmd+/ and the Layer menu keep the direct command.
+    if command == "layer.lockLayers" {
+        let lone_group =
+            !target.on_selection && app.session.active().and_then(|st| layer.and_then(|id| st.doc.layer(id))).is_some_and(crate::layer_menu_ui::plain_group);
+        if !lone_group {
+            crate::layers_panel_ui::open_lock_layers(app);
+            return;
+        }
+    }
     if command == layers_tree::RENAME {
+        // On a multi-selection one rename names every selected layer, as Layer › Rename Layer does (#11828).
+        if target.on_selection && crate::dialogs::rename_layers_ui::open(app).is_some() {
+            return;
+        }
         if let Some(id) = layer {
             app.layers_rename = Some(id);
+        }
+        return;
+    }
+    if command == layers_tree::COLLAPSE_ALL {
+        actions.push(("layer.setExpanded".into(), json!({"all": true, "expanded": false})));
+        return;
+    }
+    if command == layers_tree::LAYER_CLEANUP {
+        return;
+    }
+    // The arrow menu's entries (#17358): view changes, no history step. Without `expanded` the engine
+    // reads the state as the menu did: this group toggles, the others open when one of them is closed.
+    if command == layers_tree::GROUP_THIS || command == layers_tree::GROUP_OTHERS {
+        if let Some(id) = layer {
+            actions.push(("layer.setExpanded".into(), json!({"layer": id.0, "others": command == layers_tree::GROUP_OTHERS})));
         }
         return;
     }
@@ -669,6 +724,22 @@ fn menu_pick(app: &mut PhotocraftApp, ctx: &egui::Context, row: &Option<LayerRow
         return;
     }
     let Some(id) = layer else { return };
+    // The effects menu's Blending Options… and effect entries open Layer Style on the clicked layer, selecting it first
+    // when another layer is active, as a double-click on its effect row does.
+    if matches!(target.row, Some(LayerRowKey::Effects(..))) || target.on_effects_badge {
+        let page =
+            command.strip_prefix("layer.layerStyle.").filter(|k| *k == crate::layer_style::BLENDING || crate::layer_style::KINDS.iter().any(|(c, _)| c == k));
+        if let Some(page) = page {
+            crate::layer_style::open_for_layer(app, id, Some(page));
+            return;
+        }
+    }
+    // Disable (Enable) Layer Effects: the Effects row's eye on the clicked layer, one history step (#18488).
+    if command == layers_tree::EFFECTS_TOGGLE {
+        let Some(on) = app.session.active().and_then(|st| st.doc.layer(id)).map(|l| l.effects.enabled) else { return };
+        actions.push(("layer.setEffectsVisible".into(), json!({"layer": id.0, "visible": !on})));
+        return;
+    }
     // A vector mask thumbnail's entry acts on the clicked layer; the toggle says its direction so the
     // history step is named Enable or Disable Vector Mask (#16781).
     if let Some(command) = command.strip_prefix(layers_tree::VECTOR_MASK) {
@@ -739,6 +810,12 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
         if id == "layer.select" && app.ui.text_edit.is_some() {
             crate::type_tool::commit_before_selecting(app, &select_param_ids(&p));
         }
+        if id == LOAD_BLANK_VIDEO_SELECTION {
+            if app.run("select.loadSelection", p).is_ok_and(|result| result["selected"] == false) {
+                let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), "layer.blankVideo.noPixelsSelected");
+            }
+            continue;
+        }
         if id == "ui.maskTarget" {
             app.end_filter_mask_view();
             app.ui.mask_target = p.as_bool().unwrap_or(false);
@@ -746,6 +823,13 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
             app.ui.filter_mask_target = None;
             if app.ui.mask_target {
                 app.target_mask_over_colour_rows();
+            } else if let Some(st) = app.session.active_mut()
+                && st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::LayerMask
+            {
+                // A mask the engine targeted (Remove Background, an adjustment layer's mask before a
+                // click on its icon) is the channel target too; the sync below would target it again
+                // from there (#22233, #18822).
+                st.channel_view.target = photocraft_engine::channel_cmds::ChannelTarget::Composite;
             }
             app.sync_mask_targets();
             continue;
@@ -794,12 +878,23 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
             }
             continue;
         }
-        if let Some(key) = p.get("coalesce").and_then(Value::as_str).and_then(|pending| crate::history_keys::layer_field(&app.session, pending)) {
+        let field = p
+            .get("coalesce")
+            .and_then(Value::as_str)
+            .and_then(|pending| crate::history_keys::layer_field(&app.session, pending, app.ui.layer_field_commit.as_ref()));
+        if let Some(key) = &field {
             p["coalesce"] = json!(key);
         }
-        let _ = app.run(&id, p);
+        let ran = app.run(&id, p).is_ok();
+        if let Some(key) = field {
+            app.ui.layer_field_commit = ran.then(|| app.session.active().map(|st| (key, st.revision))).flatten();
+        }
     }
 }
+
+#[cfg(test)]
+#[path = "layer_alt_drag_duplicate_tests.rs"]
+mod layer_alt_drag_duplicate_tests;
 
 #[cfg(test)]
 #[path = "layers_vector_mask_click_tests.rs"]
@@ -820,3 +915,11 @@ mod layers_frame_content_click_tests;
 #[cfg(test)]
 #[path = "layers_lock_board_tool_tests.rs"]
 mod layers_lock_board_tool_tests;
+
+#[cfg(test)]
+#[path = "../layers_blank_video_ctrl_click_tests.rs"]
+mod layers_blank_video_ctrl_click_tests;
+
+#[cfg(test)]
+#[path = "layers_fill_row_target_tests.rs"]
+mod layers_fill_row_target_tests;

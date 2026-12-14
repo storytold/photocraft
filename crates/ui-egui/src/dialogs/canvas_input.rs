@@ -34,6 +34,8 @@ use crate::state::Tool;
 pub(crate) enum DialogPick {
     /// A Levels or Curves point picker, or the Properties panel's armed one.
     TonePicker(TonePicker),
+    /// The Vibrance Properties' White balance eyedropper (#18838).
+    WhiteBalance,
     /// A ⌘-click on the image with Curves open adds a point.
     CurvesPoint,
     /// The Color Picker's eyedropper.
@@ -63,7 +65,9 @@ const PIPETTE_HOTSPOT: egui::Vec2 = egui::vec2(2.0, 22.0);
 pub(crate) fn armed(app: &PhotocraftApp) -> Option<DialogPick> {
     let dialogs = &app.framework.dialogs;
     let Some(top) = dialogs.stack().top() else {
-        return super::layer_picker::armed(app).map(|(_, picker)| DialogPick::TonePicker(picker));
+        return super::layer_picker::armed(app)
+            .map(|(_, picker)| DialogPick::TonePicker(picker))
+            .or_else(|| super::layer_picker::white_balance_armed(app).map(|_| DialogPick::WhiteBalance));
     };
     if let Some(open) = super::adjust_dialog::open_value(app).filter(|open| open.id == top) {
         let dialog = super::adjust_dialog::hosted(app, top)?;
@@ -321,8 +325,17 @@ pub(crate) fn pick_color(app: &mut PhotocraftApp, at: [f64; 2]) -> bool {
     let Some(color) = native.map(|(rgb, _)| Srgba::from_rgb_array(rgb)).or_else(|| fallback(app)) else {
         return true;
     };
+    let sampled_profile = if toolbar && native.is_some() { crate::color_picker_ui::document_converter(app) } else { None };
     let Some(picker) = app.framework.dialogs.get_mut_by_id::<ColorPickerDialog>(id) else { return false };
     if let Some((_, inks)) = native {
+        if let Some(profile) = sampled_profile
+            && app.tool_picker_converters.get(&id).is_none_or(|old| !old.profile().same_bytes(profile.profile()))
+        {
+            // The dialog exposes its converter as a builder. Keep the opening colour, requests and live state.
+            let dialog = std::mem::replace(picker, ColorPickerDialog::foreground(color));
+            *picker = dialog.cmyk(&profile);
+            app.tool_picker_converters.insert(id, profile);
+        }
         picker.set_color(craft::color_ui::ui::PickedColor::cmyk(color, inks.map(|v| v * 100.0)));
     } else {
         picker.requests().answer_eyedropper(key, color);
@@ -433,7 +446,7 @@ fn held(app: &PhotocraftApp) -> Mods {
 pub(crate) fn cursor(app: &PhotocraftApp, pick: DialogPick) -> Cursor {
     let pipette = |badge| Cursor::Painted(PaintedCursor::tool(IconId::new("eyedropper"), PIPETTE_HOTSPOT, badge));
     match pick {
-        DialogPick::TonePicker(_) | DialogPick::Color | DialogPick::ParamDropper => pipette(None),
+        DialogPick::TonePicker(_) | DialogPick::WhiteBalance | DialogPick::Color | DialogPick::ParamDropper => pipette(None),
         DialogPick::ColorRange => {
             let badge = app.framework.dialogs.get::<HostedColorRange>().and_then(|dialog| dialog.tool().with_mods(held(app)).badge());
             pipette(badge)

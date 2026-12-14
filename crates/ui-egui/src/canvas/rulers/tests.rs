@@ -223,6 +223,8 @@ fn command_drag_over_a_guide_moves_the_guide_with_any_tool() {
         let mut h = canvas_harness([80, 60], tool);
         let app = h.state_mut();
         app.ui.extras.lock_guides = locked;
+        // ⌘ over another tool takes Auto-Select as set (#9619): off, the ⌘-drag moves the selected layer.
+        app.ui.tool_options.move_auto_select = false;
         let layer = app.session.active().unwrap().active_layer.unwrap();
         app.session
             .edit("paint", |doc, _| {
@@ -258,4 +260,35 @@ fn command_drag_over_a_guide_moves_the_guide_with_any_tool() {
             assert_eq!(h.state().session.active().unwrap().history.undo_label(), Some("Drag Guide"), "{tool:?}");
         }
     }
+}
+
+/// A unit picked in the rulers' menu is the one they measure in: the menu opened again has it checked, since it checks
+/// the unit the top ruler counts in (#22160). The canvas was never given the Units & Rulers unit, so the rulers kept
+/// counting pixels whatever was picked; only the preference changed.
+#[test]
+fn a_unit_picked_in_the_rulers_menu_is_the_one_they_measure_in() {
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
+    let mut h = canvas_harness([300, 200], Tool::Move);
+    let at = ruler_at(&h, true, 150.0, 20.0);
+    let open_menu = |h: &mut AppHarness| {
+        h.hover_at(at);
+        h.run_steps(1);
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed: true, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed: false, modifiers: Modifiers::NONE });
+        h.run_steps(3);
+    };
+    let checked = |h: &AppHarness| -> Vec<String> {
+        h.query_all_by(|n| n.toggled() == Some(egui::accesskit::Toggled::True))
+            .filter_map(|n| n.accesskit_node().label())
+            .filter(|l| ["Pixels", "Inches", "Centimeters", "Millimeters", "Points", "Picas", "Percent"].contains(&l.as_str()))
+            .collect()
+    };
+    open_menu(&mut h);
+    assert_eq!(checked(&h), ["Pixels"], "a new document's rulers count pixels");
+    h.get_by_label("Inches").click();
+    h.run_steps(3);
+    assert_eq!(h.state().session.prefs().units_and_rulers.rulers, photocraft_engine::prefs::Unit::Inches, "the pick is the preference");
+    open_menu(&mut h);
+    assert_eq!(checked(&h), ["Inches"], "the rulers count inches");
 }
