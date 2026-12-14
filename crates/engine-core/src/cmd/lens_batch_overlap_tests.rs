@@ -21,8 +21,9 @@ fn fixture() -> Res<(tempfile::TempDir, String, String, String)> {
     Ok((dir, a, psd, results.to_string_lossy().into_owned()))
 }
 
+/// The file names in `dir`, sorted (none when it cannot be read).
 fn listing(dir: &std::path::Path) -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    let mut names: Vec<String> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     names.sort();
     names
 }
