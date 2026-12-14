@@ -304,12 +304,26 @@ fn distant_child_effect_keeps_parent_source_bounds_off_canvas() {
     let group = Layer::group("parent", vec![child]);
 
     assert!(effects::distant_shadow_in_children(&group));
-    let region = local_map_region(&group, canvas, effects::local_margin(&group));
-    assert!(effect_source_bounds(&group, canvas).x0 < canvas.x0);
-    assert_eq!(region.x0, canvas.x0, "ordinary cached maps keep their canvas clip");
-    let requested = requested_map_region(&group, canvas, Rect::new(-20, 20, -10, 30), effects::local_margin(&group));
-    assert!(requested.x0 < canvas.x0, "the translated request can include its off-canvas source");
-    assert!(requested.width() < effect_source_bounds(&group, canvas).width(), "the exception is request-bounded");
+    let margin = effects::local_margin(&group);
+    let source = effect_source_bounds(&group, canvas).inflate(margin);
+    let region = local_map_region(&group, canvas, margin);
+    assert!(source.x0 < canvas.x0, "the child shadow makes the parent source bounds span off-canvas");
+    let canvas_halo = canvas.inflate(margin);
+    assert!(
+        region.x0 >= canvas_halo.x0 && region.y0 >= canvas_halo.y0 && region.x1 <= canvas_halo.x1 && region.y1 <= canvas_halo.y1,
+        "the full map keeps only its configured canvas halo: {region:?} outside {canvas_halo:?}"
+    );
+    assert!(region.width() < source.width(), "the full map remains clipped from the distant source bounds");
+
+    let request = Rect::new(-20, 20, -10, 30);
+    let requested = requested_map_region(&group, canvas, request, margin);
+    let request_halo = request.inflate(margin.saturating_mul(2));
+    assert!(requested.x0 < canvas.x0, "the translated request can reach beyond the canvas");
+    assert!(
+        requested.x0 >= request_halo.x0 && requested.y0 >= request_halo.y0 && requested.x1 <= request_halo.x1 && requested.y1 <= request_halo.y1,
+        "the off-canvas map remains bounded by the requested window: {requested:?} outside {request_halo:?}"
+    );
+    assert!(requested.width() < source.width(), "the exception is request-bounded");
 }
 
 /// Gradient strokes use the group's actual alpha bounds, even when its effect maps are paged
