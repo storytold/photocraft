@@ -507,7 +507,18 @@ pub(crate) fn before_command(s: &mut Session, id: &str) -> Result<Option<Value>>
 /// Then [`before_command`]: the piece drops before any other command, and Undo puts it back.
 pub(crate) fn before_dispatch(s: &mut Session, id: &str, spec: &CommandSpec, params: &Value) -> Result<Option<Value>> {
     if drops_for(s, id) {
-        s.admit(id, spec, params)?;
+        let run_params = s.admit(id, spec, params)?;
+        // A drop only changes the floating piece's layer and the selection. Check an explicitly
+        // named different pixel layer before the drop can add History. The normal command still
+        // checks its destination after the drop, especially if the float lands on that layer.
+        if id == crate::adjust_cmds::COLOR_BALANCE_ID
+            && crate::channel_cmds::target_of(&run_params) == crate::channel_cmds::Target::Pixels
+            && run_params.get("layer").is_some_and(|layer| !layer.is_null())
+            && let Ok(layer) = crate::commands::layer_param(s, &run_params)
+            && s.active().and_then(floating).is_some_and(|piece| piece.layer != layer)
+        {
+            crate::adjust_cmds::color_balance_refusal(s, &run_params)?;
+        }
     }
     before_command(s, id)
 }

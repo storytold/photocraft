@@ -283,3 +283,57 @@ fn erased_color_bytes_are_empty_without_publishing_an_edit() {
     assert_eq!(steps(&s), history);
     assert!(std::sync::Arc::ptr_eq(&before, &s.active().unwrap().doc), "no document mutation");
 }
+
+fn floating_color_balance_fixture() -> (Session, photocraft_doc::LayerId, photocraft_doc::LayerId) {
+    let mut s = session();
+    let paint = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.new.layer", json!({"name": "Empty destination"})).unwrap();
+    let empty = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.select", json!({"layer": paint.0})).unwrap();
+    s.execute("select.rect", json!({"x": 1, "y": 1, "width": 3, "height": 3})).unwrap();
+    s.execute("select.float", json!({"dx": 8, "dy": 2})).unwrap();
+    (s, paint, empty)
+}
+
+#[test]
+fn color_balance_refusal_on_a_different_empty_layer_keeps_the_piece_floating() {
+    let (mut s, paint, empty) = floating_color_balance_fixture();
+    let before = s.active().unwrap();
+    let doc = before.doc.clone();
+    let revision = before.revision;
+    let history = before.history.past_len();
+    let parts = crate::float_cmds::floating(before).unwrap().parts.clone();
+    let mut p = params();
+    p["layer"] = json!(empty.0);
+
+    assert_eq!(s.execute(CB, p).unwrap_err().to_string(), COLOR_BALANCE_EMPTY);
+
+    let after = s.active().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&doc, &after.doc));
+    assert_eq!(after.history.past_len(), history);
+    assert_eq!(after.revision, revision);
+    assert_eq!(after.active_layer, Some(paint));
+    let piece = crate::float_cmds::floating(after).unwrap();
+    assert_eq!((piece.layer, piece.offset), (paint, (8, 2)));
+    assert!(std::sync::Arc::ptr_eq(&parts, &piece.parts));
+    assert_eq!(s.execute("select.drop", json!({})).unwrap()["dropped"], json!(true));
+    assert_eq!(steps(&s), history + 1);
+}
+
+#[test]
+fn color_balance_on_the_floating_layer_still_adjusts_the_landed_pixels() {
+    let (mut s, paint, _) = floating_color_balance_fixture();
+    let history = steps(&s);
+    let origin = s.active().unwrap().doc.layer(paint).unwrap().surface().unwrap().rgba(2, 2);
+    let mut p = params();
+    p["layer"] = json!(paint.0);
+    s.execute(CB, p).unwrap();
+    let after = s.active().unwrap();
+    assert!(crate::float_cmds::floating(after).is_none());
+    assert_eq!(after.history.past_len(), history + 2);
+    let surface = after.doc.layer(paint).unwrap().surface().unwrap();
+    assert_eq!(surface.rgba(2, 2)[3], 0.0, "the cut origin stays clear");
+    let landed = surface.rgba(10, 4);
+    assert_eq!(landed[3], origin[3]);
+    assert_ne!(landed, origin, "the adjustment reached the moved selection");
+}
