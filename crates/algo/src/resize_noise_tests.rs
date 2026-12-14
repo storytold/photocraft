@@ -142,3 +142,22 @@ fn extreme_valid_coordinates_keep_the_fixed_halo_bounded() {
         assert!(output.tile_count() <= 9);
     }
 }
+
+#[test]
+fn dense_overlapping_neighbours_fit_a_budget_that_refuses_sparse_output_tiles() {
+    let format = PixelFormat::RGBA8;
+    let budget = 2 * 1024 * 1024;
+    let mut dense = Surface::with_default(format, &[0.5, 0.5, 0.5, 1.0]);
+    for (x, y) in [(128, 128), (384, 128), (128, 384), (384, 384)] {
+        dense.write_pixel(x, y, &[0.75, 0.75, 0.75, 1.0]);
+    }
+    // Four unique output tiles fit. Charging all 36 planned coordinates as output
+    // storage would reject this ordinary dense case at the same depth and budget.
+    let output = reduce_noise(dense, Rect::new(0, 0, 512, 512), 50, budget, &Interrupt::NONE).unwrap();
+    assert_eq!(output.tile_count(), 4);
+    let mut sparse = Surface::with_default(format, &[0.5, 0.5, 0.5, 1.0]);
+    for (x, y) in [(-1024, -1024), (1024, -1024), (-1024, 1024), (1024, 1024)] {
+        sparse.write_pixel(x, y, &[0.75, 0.75, 0.75, 1.0]);
+    }
+    assert!(matches!(reduce_noise(sparse, Rect::new(-2048, -2048, 2048, 2048), 50, budget, &Interrupt::NONE), Err(Error::BudgetExceeded { .. })));
+}

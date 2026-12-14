@@ -45,8 +45,8 @@ impl From<AllocationError> for Error {
 ///
 /// Only stored tiles and their immediate neighbours are visited, never the bounding box
 /// between distant tiles. Scratch is at most one 66x66 input and one 64x64 output patch.
-/// `max_extra_bytes` admits worst-case output tiles, coordinate storage, scratch and
-/// conservative metadata before the existing Surface COW clone is made. The underlying
+/// `max_extra_bytes` first protects coordinate storage, then admits unique candidate
+/// output tiles, scratch and conservative metadata before the Surface COW clone. The underlying
 /// raster API's map/Arc metadata allocations remain infallible; pixel buffers are fallible.
 /// Callers must use this inside their existing transactional edit/memory admission.
 pub fn reduce_noise(source: Surface, area: Rect, amount: u8, max_extra_bytes: usize, interrupt: &Interrupt<'_>) -> Result<Surface, Error> {
@@ -61,12 +61,32 @@ pub fn reduce_noise(source: Surface, area: Rect, amount: u8, max_extra_bytes: us
     }
     let capacity = source.tile_count().checked_mul(9).ok_or(AllocationError::SizeOverflow)?;
     let coordinate_bytes = capacity.checked_mul(std::mem::size_of::<TileCoord>()).ok_or(AllocationError::SizeOverflow)?;
+    // Protect the plan itself before reserving it. Neighbouring dense tiles overlap:
+    // the upper bound for this scratch is not the number of output tile allocations.
+    if coordinate_bytes > max_extra_bytes {
+        return Err(Error::BudgetExceeded { required: coordinate_bytes, limit: max_extra_bytes });
+    }
+    let mut coordinates = Vec::new();
+    coordinates.try_reserve_exact(capacity).map_err(|_| AllocationError::NotEnoughMemory { bytes: coordinate_bytes })?;
+    for (coordinate, _) in source.tiles() {
+        if interrupt.cancelled() {
+            return Err(Error::Cancelled);
+        }
+        // A one-pixel kernel can affect an adjacent missing tile, but no further tile.
+        coordinates.extend(coordinate.rect().inflate(1).intersect(&area).tiles());
+    }
+    coordinates.sort_unstable();
+    coordinates.dedup();
+    if coordinates.is_empty() {
+        return Ok(source);
+    }
     let fmt = source.format();
     let tile_bytes = (TILE_SIZE as usize).checked_pow(2).and_then(|n| n.checked_mul(fmt.bytes_per_pixel())).ok_or(AllocationError::SizeOverflow)?;
     let scratch_bytes = ((PATCH + 2).pow(2) + PATCH.pow(2)) as usize;
     let scratch_bytes =
         scratch_bytes.checked_mul(fmt.channels()).and_then(|n| n.checked_mul(std::mem::size_of::<f32>())).ok_or(AllocationError::SizeOverflow)?;
-    let required = capacity
+    let required = coordinates
+        .len()
         .checked_mul(tile_bytes.checked_add(TILE_METADATA).ok_or(AllocationError::SizeOverflow)?)
         .and_then(|n| n.checked_add(source.tile_count().checked_mul(TILE_METADATA)?))
         .and_then(|n| n.checked_add(coordinate_bytes))
@@ -75,14 +95,6 @@ pub fn reduce_noise(source: Surface, area: Rect, amount: u8, max_extra_bytes: us
     if required > max_extra_bytes {
         return Err(Error::BudgetExceeded { required, limit: max_extra_bytes });
     }
-    let mut coordinates = Vec::new();
-    coordinates.try_reserve_exact(capacity).map_err(|_| AllocationError::NotEnoughMemory { bytes: coordinate_bytes })?;
-    for (coordinate, _) in source.tiles() {
-        // A one-pixel kernel can affect an adjacent missing tile, but no further tile.
-        coordinates.extend(coordinate.rect().inflate(1).intersect(&area).tiles());
-    }
-    coordinates.sort_unstable();
-    coordinates.dedup();
     let mut output = source.clone();
     for coordinate in coordinates {
         let region = coordinate.rect().intersect(&area);
