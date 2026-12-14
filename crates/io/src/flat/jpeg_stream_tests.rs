@@ -313,8 +313,10 @@ fn the_tiles_are_admitted_against_free_memory_first() {
 
 /// A frame past the decoder's default pixel cap streams only after free-memory admission: with
 /// free memory unknown the cap holds and refuses it for its size, before its scan is read; with
-/// free memory known the cap is raised and the scan's own check is what refuses it.
+/// free memory known the cap is raised and the scan's own check is what refuses it. Only 64-bit
+/// targets raise the cap, so only they can tell the two apart.
 #[test]
+#[cfg(target_pointer_width = "64")]
 fn a_frame_past_the_default_cap_needs_known_free_memory() {
     let mut bytes = Jpeg::new(64, 64, ColorType::Luma).bytes();
     let sof = bytes.windows(2).position(|w| w == [0xFF, 0xC0]).unwrap();
