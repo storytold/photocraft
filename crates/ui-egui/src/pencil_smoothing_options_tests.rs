@@ -55,7 +55,7 @@ fn it_opens_the_four_options_in_order_with_the_reset_values() {
     crate::menus::invoke(h.state_mut(), &ctx, "tool.reset", json!({})).unwrap();
     h.run_steps(2);
     open_gear(&mut h);
-    assert!(h.query_by_label("Smoothing options").is_some(), "the popup's title");
+    assert!(h.query_all_by_label("Smoothing options").count() >= 2, "the popup's title");
     let ys: Vec<f64> = OPTIONS.iter().map(|o| h.get_by_label(o).accesskit_node().bounding_box().unwrap().y0).collect();
     assert!(ys.windows(2).all(|w| w[0] < w[1]), "in the reference order: {ys:?}");
     let s = h.state().session.tools.brush.smoothing.clone();
