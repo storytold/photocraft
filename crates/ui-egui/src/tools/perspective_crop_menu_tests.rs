@@ -7,7 +7,7 @@ use craft::ui::runtime::env::UnitKind;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::control::{ControlRequest, Outcome, handle};
+use crate::control::{ControlRequest, Reply, handle};
 
 const QUAD: [[f64; 2]; 4] = [[20.0, 20.0], [180.0, 20.0], [180.0, 130.0], [20.0, 130.0]];
 
@@ -30,7 +30,7 @@ fn open_pcrop(app: &mut PhotocraftApp, tool: Tool) -> bool {
 }
 
 /// A 200 × 150 document with the Perspective Crop tool.
-fn app() -> (PhotocraftApp, egui::Context) {
+fn app() -> (Box<PhotocraftApp>, egui::Context) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 200, "height": 150})).unwrap();
     app.sync_views();
@@ -41,7 +41,7 @@ fn app() -> (PhotocraftApp, egui::Context) {
 fn call(app: &mut PhotocraftApp, ctx: &egui::Context, method: &str, params: Value) -> Value {
     let (req, _rx) = ControlRequest::new(method, params);
     match handle(app, ctx, &req) {
-        Outcome::Done(v) => v,
+        Reply::Done(v) => v,
         _ => panic!("{method}: expected an immediate reply"),
     }
 }
@@ -77,7 +77,7 @@ fn crop_commits_as_enter_does() {
     // The same quad committed with Enter's `commit` and with the menu's Crop.
     let (mut by_enter, _) = app();
     set_quad(&mut by_enter);
-    crate::perspective_crop_ui::commit(&mut by_enter);
+    crate::perspective_crop_ui::apply(&mut by_enter);
     let (mut app, ctx) = app();
     set_quad(&mut app);
     let steps = app.session.active().unwrap().history.past_len();
@@ -187,7 +187,7 @@ fn crop_is_authorized_as_the_perspective_crop_command() {
         if let Ok(mut log) = log.lock() {
             log.push((id.to_string(), params.clone()));
         }
-        if id == "image.perspectiveCrop" { Err("perspective crops are denied".into()) } else { Ok(()) }
+        if id == "image.perspectiveCrop" { Err(photocraft_engine::EngineError::Other("perspective crops are denied".into())) } else { Ok(()) }
     }));
     right_click(&mut app, &ctx, 100.0, 70.0);
     let r = call(&mut app, &ctx, "ui.context.choose", json!({"id": PCROP_COMMIT}));
