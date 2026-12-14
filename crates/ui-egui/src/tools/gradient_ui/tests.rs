@@ -62,6 +62,9 @@ fn classic_drag_preserves_preset_transparency_at_all_depths() {
             app.ui.tool_options.gradient_classic = true;
             app.ui.tool_options.gradient_reverse = reverse;
             app.ui.tool_options.gradient_dither = false;
+            // Classic's straight transparency ramp: Smooth, the default since #12004, follows the
+            // reference's own measured curve (#12010).
+            app.ui.tool_options.gradient_method = "classic".into();
             app.ui.tool_options.fill_opacity = 50.0;
             app.session.tools.foreground = [1.0, 0.0, 0.0, 1.0];
             app.run("gradient.presets.select", json!({"preset": "Foreground to Transparent", "applyToLayer": false})).unwrap();
@@ -93,6 +96,31 @@ fn classic_drag_preserves_preset_transparency_at_all_depths() {
 /// The Classic blend mode and opacity apply to classic drags only: a live drag makes a Normal,
 /// full-opacity fill layer whatever Classic holds, and a classic drag adds no layer and blends
 /// its pixels per mode.
+
+#[test]
+fn sidebar_transparent_preset_reaches_classic_canvas_over_existing_art() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    let mut app = app_with_gradient("linear");
+    app.run("paint.gradient", json!({"from": [0, 0], "to": [199, 0], "colors": ["#ff0000", "#ff0000"]})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.ui.tool_options.gradient_classic = true;
+    app.ui.tool_options.gradient_dither = false;
+    // Classic's straight ramp (Smooth, the default since #12004, has its own measured curve).
+    app.ui.tool_options.gradient_method = "classic".into();
+    let mut h = Harness::builder().with_size(vec2(420.0, 600.0)).build_ui_state(|ui, app| crate::preset_panels::gradients_panel(app, ui), app);
+    h.get_by_label("Foreground to Transparent").click();
+    h.run();
+    assert_eq!(h.state().session.presets.gradient.name, "Foreground to Transparent");
+    drag(h.state_mut(), [20.0, 60.0], [180.0, 60.0]);
+    let st = h.state().session.active().unwrap();
+    assert_eq!(st.doc.layers.len(), 2);
+    let surface = st.doc.layers[1].surface().unwrap();
+    assert!(surface.pixel(0, 60)[3] > 0.99);
+    assert!((surface.pixel(100, 60)[3] - 0.5).abs() < 0.01);
+    assert!(surface.pixel(199, 60)[3] < 0.01, "transparent end reveals existing art");
+    assert_eq!(st.doc.layers[0].surface().unwrap().pixel(100, 60), vec![1.0, 0.0, 0.0, 1.0], "existing art is unchanged");
+}
+
 #[test]
 fn gradient_blend_mode_reaches_classic_drags_not_the_live_fill_layer() {
     use photocraft_color::BlendMode;
