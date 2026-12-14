@@ -109,13 +109,16 @@ fn a_pick_in_the_popover_sets_the_tools_shape() {
     use egui_kittest::kittest::Queryable;
     let mut h = custom_shape();
     let current = h.state().ui.presets_ui.shape().to_string();
-    let other = photocraft_engine::presets::shapes::all_groups(&h.state().session)
+    let (group, other) = photocraft_engine::presets::shapes::all_groups(&h.state().session)
         .iter()
-        .flat_map(|g| g.items.iter().map(|s| s.name.clone()))
-        .find(|n| *n != current)
+        .flat_map(|g| g.items.iter().map(move |s| (g.name.clone(), s.name.clone())))
+        .find(|(_, name)| *name != current)
         .expect("another shape");
     let p = screen_of(h.state(), [150.0, 100.0]);
     right_click(&mut h, p, Modifiers::NONE);
+    // Shape folders start closed; expand the actual folder before choosing its thumbnail.
+    h.get_by_role_and_label(egui::accesskit::Role::Button, &group).click();
+    h.run_steps(3);
     h.query_all_by_label(&other).next().unwrap_or_else(|| panic!("{other} is listed")).click();
     h.run_steps(3);
     assert_eq!(h.state().ui.presets_ui.shape(), other, "the picked shape is the tool's");

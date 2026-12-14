@@ -43,6 +43,13 @@ fn click(h: &mut H, label: &str, button_kind: PointerButton) {
     h.run_steps(3);
 }
 
+fn click_group(h: &mut H, label: &str) {
+    let at = h.get_by_role_and_label(Role::Button, label).rect().center();
+    button(h, at, PointerButton::Primary, true);
+    button(h, at, PointerButton::Primary, false);
+    h.run_steps(3);
+}
+
 fn open(h: &mut H, canvas: bool) {
     if canvas {
         open_shape_popover(h.state(), [200.0, 160.0]);
@@ -65,12 +72,12 @@ fn popup(h: &H) -> Result<Rect, String> {
 fn groups_start_closed_and_expansion_survives_escape_and_reopen() -> Result<(), String> {
     let (mut h, group, first, _) = picker(false)?;
     assert!(h.query_all_by_label(first.as_str()).next().is_none(), "first open hides the folder's thumbnails");
-    click(&mut h, &group, PointerButton::Primary);
+    click_group(&mut h, &group);
     assert!(h.query_all_by_label(first.as_str()).next().is_some());
     escape(&mut h);
     open(&mut h, false);
     assert!(h.query_all_by_label(first.as_str()).next().is_some(), "the same folder stays expanded");
-    click(&mut h, &group, PointerButton::Primary);
+    click_group(&mut h, &group);
     escape(&mut h);
     open(&mut h, false);
     assert!(h.query_all_by_label(first.as_str()).next().is_none(), "a collapsed folder stays collapsed");
@@ -82,7 +89,7 @@ fn single_click_picks_without_closing_and_secondary_click_does_not_pick_at_eithe
     for canvas in [false, true] {
         let (mut h, group, first, second) = picker(canvas)?;
         let history = h.state().session.active().ok_or("missing document")?.history.entries().len();
-        click(&mut h, &group, PointerButton::Primary);
+        click_group(&mut h, &group);
         click(&mut h, &first, PointerButton::Primary);
         assert_eq!(h.state().ui.presets_ui.shape(), first);
         assert!(h.query_all_by_label(second.as_str()).next().is_some(), "the actual picker stays open after selecting");
@@ -156,7 +163,7 @@ fn the_default_shape_popup_places_five_thumbnails_on_each_row() -> Result<(), St
         .take(6)
         .map(|shape| shape.name)
         .collect();
-    click(&mut h, &group, PointerButton::Primary);
+    click_group(&mut h, &group);
     let boxes: Vec<_> = names.iter().map(|name| h.get_by_label(name.as_str()).rect()).collect();
     assert_eq!(boxes.len(), 6);
     for pair in boxes[..5].windows(2) {
