@@ -358,8 +358,9 @@ fn the_no_source_alert_after_a_grabbed_alt_click_names_the_remedy() {
         click(&mut h, 60.0, 50.0, Modifiers::NONE);
         let shown = alerts(&h);
         assert_eq!(shown.len(), 1, "grabbed={grabbed} brush={brush_alt_click}: one alert: {shown:?}");
-        // macOS doesn't move windows with Option-drag: no hint there.
-        let hint = grabbed && !brush_alt_click && !cfg!(target_os = "macos");
+        // Windows and macOS take no ⌥-click for a window move, so no grab is seen there and no hint
+        // shows (#10904).
+        let hint = grabbed && !brush_alt_click && !cfg!(any(windows, target_os = "macos"));
         assert_eq!(shown[0].contains(crate::alt_grab::message()), hint, "grabbed={grabbed} brush={brush_alt_click}: {shown:?}");
     }
 }
