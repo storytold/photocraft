@@ -1,4 +1,4 @@
-//! Synthetic input around the app's passes: input queued for one active document is withdrawn
+//! Synthetic input around the app's passes: a click queued for one active document is withdrawn
 //! when another document becomes active between passes, not on an edit nor on a switch the
 //! injected step makes itself, and a hidden window keeps painting while input or a capture waits.
 //! The queue itself is the window host's (craft-automation's `synthetic` trials).
@@ -10,20 +10,22 @@ use egui::{Context, RawInput};
 use photocraft_engine::Session;
 use serde_json::json;
 
-fn app_with_doc() -> PhotocraftApp {
+fn app_with_doc() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(Session::new(), Services::default());
     app.run("file.new", json!({"width": 32, "height": 32})).expect("a document");
     app
 }
 
-/// Sends `ui.key V` through a control channel and runs it: the reply waits on the queued input.
-fn queue_key(app: &mut PhotocraftApp, ctx: &Context) -> std::sync::mpsc::Receiver<serde_json::Value> {
+/// Sends a `ui.click` at a screen point through a control channel and runs it: the reply waits on the queued input.
+/// A point means another place once the document changed, so a switch withdraws it; a key would stay and go to the
+/// focus current when it runs (craft-automation's `synthetic` trials).
+fn queue_click(app: &mut PhotocraftApp, ctx: &Context) -> std::sync::mpsc::Receiver<serde_json::Value> {
     let (transport, rx) = std::sync::mpsc::channel();
     app.control = Some(craft::automation::ControlChannel::new(rx));
-    let (req, reply) = crate::ControlRequest::new("ui.key", json!({"key": "V"}));
+    let (req, reply) = crate::ControlRequest::new("ui.click", json!({"x": 30, "y": 20}));
     transport.send(req).expect("the channel is open");
     app.drain_control(ctx);
-    assert!(!WindowHost::of(ctx).injected_idle(), "the key is queued");
+    assert!(!WindowHost::of(ctx).injected_idle(), "the click is queued");
     reply
 }
 
@@ -37,14 +39,14 @@ fn host_input(viewport: egui::ViewportId) -> RawInput {
     raw
 }
 
-/// A switch of the active document before the queued input ran withdraws it and fails the
-/// waiting reply; an edit in the same document (a new revision, the same activation) does not.
+/// A switch of the active document before a queued click at a point ran withdraws it and fails
+/// the waiting reply; an edit in the same document (a new revision, the same activation) does not.
 #[test]
 fn queued_input_is_withdrawn_only_when_the_active_document_changes() {
     for (command, params, withdrawn) in [("file.new", json!({"width": 16, "height": 16}), true), ("layer.new.layer", json!({"name": "queued"}), false)] {
         let mut app = app_with_doc();
         let ctx = app.ctx().clone();
-        let reply = queue_key(&mut app, &ctx);
+        let reply = queue_click(&mut app, &ctx);
         app.run(command, params).expect(command);
         app.withdraw_stale_input(&ctx);
         if withdrawn {
@@ -98,7 +100,7 @@ fn a_logic_tick_requests_a_hidden_paint_for_waiting_captures_and_queued_input() 
 
     let ctx = app.ctx().clone();
     let mut app = app_with_doc();
-    let _reply = queue_key(&mut app, &ctx);
+    let _reply = queue_click(&mut app, &ctx);
     let out = ctx.run_logic(&host_input(egui::ViewportId::ROOT), |ctx| app.logic(ctx, &mut frame));
     assert!(paints(&out), "queued synthetic input keeps the hidden window painting");
 }
@@ -108,7 +110,7 @@ fn a_logic_tick_requests_a_hidden_paint_for_waiting_captures_and_queued_input() 
 pub(crate) fn app_harness(
     services: Services,
     documents: usize,
-) -> (egui_kittest::Harness<'static, PhotocraftApp>, std::sync::mpsc::Sender<crate::ControlRequest>) {
+) -> (egui_kittest::Harness<'static, Box<PhotocraftApp>>, std::sync::mpsc::Sender<crate::ControlRequest>) {
     let (transport, requests) = std::sync::mpsc::channel();
     let requests = std::cell::Cell::new(Some(requests));
     let services = std::cell::Cell::new(Some(services));
@@ -127,7 +129,7 @@ pub(crate) fn app_harness(
 
 /// Sends `method` over the harness's control channel and runs passes until it is answered.
 pub(crate) fn answered(
-    h: &mut egui_kittest::Harness<'static, PhotocraftApp>,
+    h: &mut egui_kittest::Harness<'static, Box<PhotocraftApp>>,
     transport: &std::sync::mpsc::Sender<crate::ControlRequest>,
     method: &str,
     params: serde_json::Value,

@@ -17,12 +17,12 @@ use clap::parser::ValueSource;
 use clap::{ArgAction, ArgGroup, ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use photocraft_automation::args::{AutomationArgs, ControlArgs, blank_env_is_unset, conflict, control_port, name_env_vars};
 use photocraft_codecs::{JpegFormat, TiffCompression};
-use photocraft_io::{DdsCompression, DpxBits, TgaBits, XmpEmbed};
+use photocraft_io::{DdsCompression, DpxBits, TgaBits};
 use serde_json::Value;
 
 /// photocraft-cli: headless PhotoCraft
 #[derive(Parser)]
-#[command(name = "photocraft-cli", version = photocraft_engine::build_info::long_version_static(), arg_required_else_help = true)]
+#[command(name = "photocraft-cli", version = photocraft_engine::build_info::long_version_static(), propagate_version = true, arg_required_else_help = true)]
 pub(crate) struct Cli {
     #[command(subcommand)]
     pub(crate) command: Command,
@@ -93,12 +93,11 @@ pub(crate) struct ExportArgs {
     /// real image
     #[arg(long)]
     pub(crate) no_maximize_compatibility: bool,
-    /// The document metadata a flat export embeds: all (the default) keeps the document's XMP
-    /// packet and free-form text where the format holds them, as Save As does; none leaves them
-    /// out, as Export As's Metadata: None. Nothing else changes: the ICC profile, EXIF and
-    /// resolution are written as they are without it. PSD, PSB and .pcraft always keep the XMP
-    #[arg(long, value_name = "none|all", value_parser = metadata)]
-    pub(crate) metadata: Option<XmpEmbed>,
+    /// Flat export metadata: all (default) keeps XMP, text and EXIF; none omits XMP and text;
+    /// scrub also omits EXIF and any resolution stored in EXIF. ICC profiles follow the usual rules.
+    /// Scrub requires a flat raster output; PSD, PSB and .pcraft otherwise keep their XMP.
+    #[arg(long, value_name = "all|none|scrub", value_parser = metadata)]
+    pub(crate) metadata: Option<ExportMetadata>,
 }
 
 /// Convert between formats (.pcraft, .psd, .png, .jpg, .tif, .webp, .exr, …)
@@ -152,11 +151,11 @@ pub(crate) struct InfoArgs {
 
 /// Open a file (or start a new document), run engine commands in order, save the result
 ///
-/// Prints each command's JSON result. Give exactly one of <FILE> or --new, and at least one --cmd
-/// or --out. An --out that is the <FILE> is refused, as the result would replace the original;
-/// --in-place allows it.
+/// Prints each command's JSON result. Give <FILE> or --new, and at least one --cmd or --out.
+/// Photomerge and Merge to HDR Pro can start the command list with their own input paths.
+/// An --out that is an input file is refused unless --in-place is given.
 #[derive(Args)]
-#[command(group(ArgGroup::new("source").args(["file", "new"]).required(true)))]
+#[command(group(ArgGroup::new("source").args(["file", "new"])))]
 #[command(group(ArgGroup::new("work").args(["cmd", "out"]).required(true).multiple(true)))]
 pub(crate) struct RunArgs {
     /// The document to open
@@ -167,13 +166,13 @@ pub(crate) struct RunArgs {
     /// An engine command to run; repeat for several, run in order
     #[arg(long, value_name = "ID", action = ArgAction::Append)]
     pub(crate) cmd: Vec<String>,
-    /// JSON parameters for the --cmd before it (default {})
+    /// JSON parameters for the preceding --cmd, once per command (default {})
     #[arg(long, value_name = "JSON", action = ArgAction::Append, value_parser = json)]
     pub(crate) params: Vec<Value>,
     /// Save the result to this file
     #[arg(long, value_name = "FILE")]
     pub(crate) out: Option<PathBuf>,
-    /// Allow an --out that is the <FILE>, replacing the original
+    /// Allow --out to replace an input file
     #[arg(long)]
     pub(crate) in_place: bool,
     /// Explicitly approve high-memory PSD/PSB imports within the hard memory budget
@@ -192,6 +191,14 @@ pub(crate) struct RunArgs {
 pub(crate) enum Step {
     Cmd(String),
     Params(Value),
+}
+
+#[derive(Debug, thiserror::Error)]
+enum RunOptionError {
+    #[error("--params must follow a --cmd")]
+    ParamsBeforeCommand,
+    #[error("--params can be used only once per --cmd")]
+    RepeatedParams,
 }
 
 /// Apply an action list to every image in a directory
@@ -250,19 +257,22 @@ pub(crate) struct BatchArgs {
 pub(crate) struct DropletArgs {
     /// The droplet to run
     #[arg(value_name = "FILE.pcdroplet")]
-    pub(crate) file: String,
+    pub(crate) file: PathBuf,
     /// Images and folders to run it on
     #[arg(value_name = "FILE-OR-DIR", required = true)]
-    pub(crate) inputs: Vec<String>,
-    /// The folder to write the results to
+    pub(crate) inputs: Vec<PathBuf>,
+    /// Override the output folder. Omit for Save and Close droplets.
     #[arg(long, value_name = "DIR")]
-    pub(crate) out: Option<String>,
+    pub(crate) out: Option<PathBuf>,
 }
 
-/// List the engine command registry
+/// List engine commands or show the parameters for one command ID
 #[derive(Args)]
 pub(crate) struct CommandsArgs {
-    /// Print the entries as JSON
+    /// Exact command ID to describe
+    #[arg(value_name = "ID", conflicts_with = "filter")]
+    pub(crate) id: Option<String>,
+    /// Print the list or the selected command as JSON
     #[arg(long)]
     pub(crate) json: bool,
     /// Only the commands matching this text
@@ -308,6 +318,7 @@ pub(crate) struct McpArgs {
 /// Each request is a JSON line {"id", "method", "params"}. Methods: engine.execute,
 /// jobs.list/cancel, engine.commands,
 /// doc.open/new/place/save/exportLayers/exportDataSets/importDataSets/inspect/render/select/close,
+/// doc.replaceSmartObject,
 /// session.list, batch, methods (docs/control-protocol.md#headless-server). The token flags require
 /// --port (or PHOTOCRAFT_CONTROL_PORT); stdio needs no control token.
 #[derive(Args)]
@@ -339,7 +350,7 @@ enum ValueError {
     TiffCompression,
     #[error("expected baseline, optimized or progressive")]
     JpegFormat,
-    #[error("expected none or all")]
+    #[error("expected all, none or scrub")]
     Metadata,
     #[error("expected on or off")]
     OnOff,
@@ -401,7 +412,7 @@ fn dpx_bits(s: &str) -> Result<DpxBits, ValueError> {
 }
 
 fn dds_compression(s: &str) -> Result<DdsCompression, ValueError> {
-    DdsCompression::from_name(s).ok_or(ValueError::DdsCompression)
+    photocraft_io::dds_compression(s).ok_or(ValueError::DdsCompression)
 }
 
 fn tiff_compression(s: &str) -> Result<TiffCompression, ValueError> {
@@ -435,10 +446,18 @@ fn jpeg_format(s: &str) -> Result<JpegFormat, ValueError> {
     JpegFormat::parse(s).ok_or(ValueError::JpegFormat)
 }
 
-fn metadata(s: &str) -> Result<XmpEmbed, ValueError> {
+#[derive(Clone, Copy)]
+pub(crate) enum ExportMetadata {
+    All,
+    None,
+    Scrub,
+}
+
+fn metadata(s: &str) -> Result<ExportMetadata, ValueError> {
     match s {
-        "none" => Ok(XmpEmbed::None),
-        "all" => Ok(XmpEmbed::All),
+        "all" => Ok(ExportMetadata::All),
+        "none" => Ok(ExportMetadata::None),
+        "scrub" => Ok(ExportMetadata::Scrub),
         _ => Err(ValueError::Metadata),
     }
 }
@@ -478,7 +497,7 @@ fn json(s: &str) -> Result<Value, serde_json::Error> {
 
 /// `--cmd` and `--params` values back in command-line order: clap keeps each flag's values apart,
 /// their indices say how they interleave.
-fn steps(m: &ArgMatches) -> Vec<Step> {
+fn steps(m: &ArgMatches, sub: &mut clap::Command) -> Result<Vec<Step>, clap::Error> {
     let mut steps: Vec<(usize, Step)> = Vec::new();
     if let (Some(at), Ok(Some(ids))) = (m.indices_of("cmd"), m.try_get_many::<String>("cmd")) {
         steps.extend(at.zip(ids).map(|(i, id)| (i, Step::Cmd(id.clone()))));
@@ -487,7 +506,13 @@ fn steps(m: &ArgMatches) -> Vec<Step> {
         steps.extend(at.zip(params).map(|(i, p)| (i, Step::Params(p.clone()))));
     }
     steps.sort_by_key(|s| s.0);
-    steps.into_iter().map(|(_, s)| s).collect()
+    if matches!(steps.first(), Some((_, Step::Params(_)))) {
+        return Err(sub.error(ErrorKind::MissingRequiredArgument, RunOptionError::ParamsBeforeCommand));
+    }
+    if steps.windows(2).any(|pair| matches!(pair, [(_, Step::Params(_)), (_, Step::Params(_))])) {
+        return Err(sub.error(ErrorKind::ArgumentConflict, RunOptionError::RepeatedParams));
+    }
+    Ok(steps.into_iter().map(|(_, step)| step).collect())
 }
 
 /// Parse the arguments (without the binary name). clap reads them as `OsString`s: a path need not
@@ -513,8 +538,8 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Cli, clap::Error> {
     let mut cli = Cli::from_arg_matches(&matches)?;
     let from_env = |m: &ArgMatches, id: &str| m.value_source(id) == Some(ValueSource::EnvVariable);
     match (&mut cli.command, matches.subcommand()) {
-        (Command::Run(r), Some((_, m))) => {
-            r.steps = steps(m);
+        (Command::Run(r), Some((name, m))) => {
+            r.steps = if let Some(sub) = cmd.find_subcommand_mut(name) { steps(m, sub)? } else { steps(m, &mut cmd)? };
             check_gpu_env(&mut cmd, m)?;
         }
         (Command::Mcp(a), Some((name, m))) => {
@@ -583,8 +608,23 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Cli, clap::Error> {
         }
         _ => {}
     }
+    if let Command::Run(run) = &cli.command
+        && run.file.is_none()
+        && run.new.is_none()
+        && !matches!(run.steps.first(), Some(Step::Cmd(id)) if is_photo_merge(id))
+    {
+        return Err(cmd.error(ErrorKind::MissingRequiredArgument, RunSourceRequired));
+    }
     Ok(cli)
 }
+
+pub(crate) fn is_photo_merge(id: &str) -> bool {
+    matches!(id, "file.automate.photomerge" | "file.automate.mergeToHdrPro")
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("give <FILE> or --new, or start with Photomerge or Merge to HDR Pro and supply its input paths")]
+struct RunSourceRequired;
 
 fn check_gpu_env(cmd: &mut clap::Command, m: &ArgMatches) -> Result<(), clap::Error> {
     if m.value_source("gpu") == Some(ValueSource::CommandLine) || m.value_source("no_gpu") == Some(ValueSource::CommandLine) {

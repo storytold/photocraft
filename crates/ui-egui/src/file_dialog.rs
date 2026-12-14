@@ -10,13 +10,17 @@
 //! on macOS, ran AppKit's modal loop inside winit's event handler, which aborts the app when
 //! another event arrives (#673).
 //!
-//! One dialog at a time: asking while one is open is refused.
+//! One dialog at a time: asking while one is open is refused. On Linux, the user can move the
+//! pending request into PhotoCraft if the system dialog is out of sight.
 
 use std::path::{Path, PathBuf};
 
 #[cfg(not(target_arch = "wasm32"))]
 use craft::host::PickId;
 use craft::host::{PickKind, PickRequest, Picked};
+#[cfg(not(target_arch = "wasm32"))]
+use craft::ui::dialog::{DialogId, DialogResult, PromptChoice, StandardPrompt};
+use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::DocId;
 use serde_json::{Value, json};
 
@@ -24,7 +28,7 @@ use crate::PhotocraftApp;
 use crate::file_open::{display_name, path_text};
 
 mod filters;
-use filters::{open_filters, save_request};
+use filters::{SaveCopyFormats, open_filters, open_filters_named, save_request};
 
 /// What a file or folder dialog asks the user for, on the web build, which keeps its own dialog
 /// path until the framework's web `Files` replaces it (FW-264).
@@ -90,6 +94,10 @@ pub(crate) struct Pending {
     /// The service's ticket for the pick.
     #[cfg(not(target_arch = "wasm32"))]
     id: PickId,
+    #[cfg(not(target_arch = "wasm32"))]
+    request: PickRequest,
+    #[cfg(not(target_arch = "wasm32"))]
+    recovery: Option<DialogId>,
     /// The web dialog's answer.
     #[cfg(target_arch = "wasm32")]
     answer: std::sync::mpsc::Receiver<Option<FileDialogAnswer>>,
@@ -98,7 +106,7 @@ pub(crate) struct Pending {
 
 /// The error of a cancelled dialog: not reported, since backing out is the user's choice.
 pub(crate) const CANCELLED: &str = "cancelled";
-const UNEXPECTED: &str = "the file dialog gave an unexpected answer";
+pub(crate) const UNEXPECTED: &str = "the file dialog gave an unexpected answer";
 
 /// The text of a chosen path. [`PhotocraftApp::ask_file`] has refused a path that is not valid
 /// Unicode by the time an action sees it.
@@ -112,7 +120,8 @@ fn path_string(path: &Path) -> String {
 fn path_strings(picked: &Picked) -> Vec<String> {
     match picked {
         Picked::Paths(paths) => paths.iter().map(|p| path_string(p)).collect(),
-        Picked::Contents(_) | Picked::Cancelled | Picked::Unavailable(_) => Vec::new(),
+        Picked::Saved { path, .. } => vec![path_string(path)],
+        Picked::Contents(_) | Picked::Cancelled | Picked::Unavailable(_) | Picked::Failed(_) | Picked::Downloaded(_) => Vec::new(),
     }
 }
 
@@ -124,11 +133,15 @@ impl PhotocraftApp {
 
     /// Show a file dialog; `then` continues with the user's choice on a later frame (see the
     /// module docs). Returns at once with `{"fileDialog": "open" | "folder" | "save"}`; `Err` while
-    /// one is open. `then` gets [`Picked::Paths`] (every path valid Unicode) or
+    /// one is open. `then` gets [`Picked::Paths`] or [`Picked::Saved`] (every path valid Unicode) or
     /// [`Picked::Contents`]; Cancel ends the action with [`CANCELLED`] and an unavailable dialog
     /// with its reason, neither reaching `then`.
     pub(crate) fn ask_file(&mut self, request: PickRequest, then: impl FnOnce(&mut Self, Picked) -> Result<Value, String> + 'static) -> Result<Value, String> {
         if self.file_dialog.is_some() {
+            #[cfg(not(target_arch = "wasm32"))]
+            if cfg!(target_os = "linux") && self.services.file_panels.is_some() {
+                self.offer_file_dialog_recovery();
+            }
             return Err("a file dialog is already open".into());
         }
         let kind = match request.kind {
@@ -138,14 +151,18 @@ impl PhotocraftApp {
         };
         let saving = request.kind == PickKind::Save;
         let then: Then = Box::new(move |app, picked| match picked {
-            Picked::Cancelled => Err(CANCELLED.into()),
-            Picked::Unavailable(why) => Err(why),
+            Picked::Cancelled | Picked::Downloaded(_) => Err(CANCELLED.into()),
+            Picked::Unavailable(why) | Picked::Failed(why) => Err(why),
             Picked::Paths(paths) => {
                 // A lossy copy of a name that isn't valid Unicode would name another file (#6601).
                 for path in &paths {
                     path_text(path, saving)?;
                 }
                 then(app, Picked::Paths(paths))
+            }
+            Picked::Saved { path, file_type } => {
+                path_text(&path, saving)?;
+                then(app, Picked::Saved { path, file_type })
             }
             picked @ Picked::Contents(_) => then(app, picked),
         });
@@ -157,8 +174,8 @@ impl PhotocraftApp {
     #[cfg(not(target_arch = "wasm32"))]
     fn start_pick(&mut self, request: PickRequest, then: Then) -> Result<Pending, String> {
         // PLAN: hub-w1's `Framework` has no accessor for the host's `Files`; `Framework::files(&self) -> &dyn Files` (the host's) is assumed.
-        let id = self.framework.files().pick(request);
-        Ok(Pending { id, then })
+        let id = self.framework.files().pick(request.clone());
+        Ok(Pending { id, request, recovery: None, then })
     }
 
     /// Shows the web dialog of [`Services::file_dialog`](crate::Services::file_dialog) for
@@ -177,6 +194,40 @@ impl PhotocraftApp {
     fn take_picked(&mut self) -> Option<Picked> {
         let id = self.file_dialog.as_ref()?.id;
         self.framework.files().take_answer(id)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn offer_file_dialog_recovery(&mut self) {
+        let Some(pending) = self.file_dialog.as_mut() else { return };
+        let dialogs = &mut self.framework.dialogs;
+        if pending.recovery.is_some() || pending.request.fallback || dialogs.is_open::<craft::dialogs::ui::FileChooser>() {
+            return;
+        }
+        let prompt = StandardPrompt::custom(tl!(
+            "If you can't see the system file picker, you can continue in PhotoCraft. Its file picker shows only folders PhotoCraft already has access to."
+        ))
+        .title(tl!("File Picker"))
+        .button(PromptChoice::Proceed, tl!("Use PhotoCraft File Picker"))
+        .button(PromptChoice::Cancel, tl!("Keep Waiting"))
+        .instance(("file-dialog-recovery", pending.id.0));
+        pending.recovery = dialogs.open_unless_open(prompt).ok();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn poll_file_dialog_recovery(&mut self) {
+        let Some(pending) = self.file_dialog.as_mut() else { return };
+        let Some(dialog) = pending.recovery else { return };
+        let Some(answer) = self.framework.dialogs.take_by_id::<StandardPrompt>(dialog) else { return };
+        pending.recovery = None;
+        if let DialogResult::Ok(answer) = answer
+            && answer.choice == PromptChoice::Proceed
+        {
+            // The old picker may still be on screen. Its answer must not run the original action.
+            let files = self.framework.files();
+            files.forget(pending.id);
+            pending.request.fallback = true;
+            pending.id = files.pick(pending.request.clone());
+        }
     }
 
     /// The answer of the web dialog in progress, once it has come.
@@ -214,20 +265,71 @@ impl PhotocraftApp {
     /// (#1826, #1866). A caller's explicit directory is kept. The chosen folder is remembered for
     /// the document the dialog was asked for.
     pub(crate) fn pick_save(&mut self, suggested: &str, then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static) -> Result<Value, String> {
-        self.pick_save_in(suggested, false, then)
+        self.pick_save_with_title(suggested, None, then)
+    }
+
+    /// A save picker with a command label on macOS, where the panel has no title bar.
+    pub(crate) fn pick_save_with_title(
+        &mut self,
+        suggested: &str,
+        title: Option<String>,
+        then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        self.pick_save_in(suggested, false, None, title, then)
+    }
+
+    /// Save a Copy filters the picker by the copied document's mode and depth.
+    pub(crate) fn pick_save_copy(
+        &mut self,
+        suggested: &str,
+        mode: ColorMode,
+        depth: SampleType,
+        then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        self.pick_save_in(suggested, false, SaveCopyFormats::for_document(mode, depth), Some(tl!("Save a Copy").to_string()), then)
     }
 
     /// [`Self::pick_save`] for the export flows (Export As, Quick Export, Save for Web, ...): starts in
     /// the folder [`export_start_dir`] picks (#10192), and once `then` has exported, remembers the
     /// chosen file's folder in `export.lastFolder`; a failed or cancelled export leaves it alone.
     pub(crate) fn pick_export(&mut self, suggested: &str, then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static) -> Result<Value, String> {
-        self.pick_save_in(suggested, true, then)
+        self.pick_save_in(suggested, true, None, None, then)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn pick_export_folder(&mut self, then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static) -> Result<Value, String> {
+        let doc = self.session.active();
+        let document_dir = doc.and_then(|st| {
+            self.save_dirs
+                .get(&st.doc.id)
+                .filter(|dir| folder_exists(dir))
+                .cloned()
+                .or_else(|| st.path.as_deref().and_then(|p| Path::new(p).parent()).map(Path::to_path_buf))
+        });
+        let doc = doc.map(|st| st.doc.id);
+        let mut request = PickRequest::folder("export");
+        if let Some(dir) = export_start_dir(Some(&self.session.prefs().export.last_folder), document_dir, folder_exists) {
+            request = request.directory(dir);
+        }
+        self.ask_file(request, move |app, picked| {
+            let path = path_strings(&picked).into_iter().next().ok_or(UNEXPECTED)?;
+            let exported = then(app, path.clone())?;
+            if let Some(doc) = doc
+                && app.session.documents().iter().any(|st| st.doc.id == doc)
+            {
+                app.save_dirs.insert(doc, PathBuf::from(&path));
+            }
+            app.session.prefs.edit(|prefs| prefs.export.last_folder = path);
+            Ok(exported)
+        })
     }
 
     fn pick_save_in(
         &mut self,
         suggested: &str,
         export: bool,
+        copy: Option<SaveCopyFormats>,
+        title: Option<String>,
         then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
         let mut suggested = PathBuf::from(suggested);
@@ -246,9 +348,19 @@ impl PhotocraftApp {
                 suggested = dir.join(suggested);
             }
         }
-        let request = save_request(if export { "export" } else { "document" }, &suggested.to_string_lossy());
+        let mut request = save_request(if export { "export" } else { "document" }, &suggested.to_string_lossy(), copy);
+        if let Some(title) = title
+            && cfg!(not(target_arch = "wasm32"))
+            && craft::ui::runtime::windows::os_of(self.ctx()) == craft::host::target::Os::Mac
+        {
+            request = request.title(title);
+        }
         self.ask_file(request, move |app, picked| {
             let Some(path) = path_strings(&picked).into_iter().next() else { return Err(UNEXPECTED.into()) };
+            // Some pickers accept a typed extension outside their filter list.
+            if copy.is_some_and(|formats| !formats.allows_path(Path::new(&path))) {
+                return Err(tl!("Choose a file type that supports this document's colour mode and bit depth.").to_string());
+            }
             // The web answers a download name, which has no folder to remember.
             let dir = doc.zip(Path::new(&path).parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf));
             // An export's folder only once it has exported: a failed one doesn't move where
@@ -290,7 +402,119 @@ impl PhotocraftApp {
         extensions: &[&str],
         then: impl FnOnce(&mut Self, String, Vec<u8>) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
-        let mut request = open_filters(PickRequest::open("file"), extensions);
+        let initial_dir = last_used_dir(&self.ui.recent_files);
+        self.pick_file_bytes_titled(extensions, initial_dir, None, None, None, then)
+    }
+
+    /// [`Self::pick_file_bytes_filtered`] for a file that is never larger than `max` bytes (a preset): a larger one fails
+    /// with "<file name>: <why>" before its contents are read. `then` gets the chosen file or why it couldn't be read, so
+    /// a dialog can show either the same way; a cancelled picker doesn't call it.
+    pub(crate) fn pick_file_bytes_limited(
+        &mut self,
+        extensions: &[&str],
+        max: u64,
+        then: impl FnOnce(&mut Self, Result<(String, Vec<u8>), String>) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        let mut request = open_filters(PickRequest::new(PickKind::Open, "file"), extensions);
+        if let Some(dir) = last_used_dir(&self.ui.recent_files) {
+            request = request.directory(dir);
+        }
+        let read = move |picked| -> Result<(String, Vec<u8>), String> {
+            let (name, bytes) = match picked {
+                Picked::Paths(paths) => {
+                    let path = path_string(paths.first().ok_or(CANCELLED)?);
+                    let bytes = photocraft_format::read_file_limited(Path::new(&path), max).map_err(|e| format!("{}: {e}", display_name(&path)))?;
+                    (path, bytes)
+                }
+                picked => read_picked(picked)?,
+            };
+            if bytes.len() as u64 > max {
+                return Err(format!("{}: the file is larger than {max} bytes", display_name(&name)));
+            }
+            Ok((name, bytes))
+        };
+        self.ask_file(request, move |app, picked| match read(picked) {
+            Err(error) if error == CANCELLED => Err(error),
+            file => then(app, file),
+        })
+    }
+
+    /// [`Self::pick_file_bytes_filtered`] starting in `initial_dir`, with the picker's `title` and the
+    /// filter's name (#13846). `None` keeps the system's own title and "Supported Files". `picked`, when
+    /// given, is told the chosen path before the file is read, so a file that then cannot be read still
+    /// counts as where the user went (a cancelled picker never reaches it).
+    pub(crate) fn pick_file_bytes_titled(
+        &mut self,
+        extensions: &[&str],
+        initial_dir: Option<String>,
+        title: Option<&str>,
+        filter_name: Option<&str>,
+        picked: Option<fn(&mut Self, &str)>,
+        then: impl FnOnce(&mut Self, String, Vec<u8>) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        let mut request = open_filters_named(PickRequest::new(PickKind::Open, "file"), extensions, filter_name.unwrap_or("Supported Files"));
+        if let Some(title) = title {
+            request = request.title(title);
+        }
+        if let Some(dir) = initial_dir {
+            request = request.directory(dir);
+        }
+        self.ask_file(request, move |app, answer| {
+            if let (Some(picked), Picked::Paths(paths)) = (picked, &answer)
+                && let Some(first) = paths.first()
+            {
+                picked(app, &path_string(first));
+            }
+            let (name, bytes) = read_picked(answer)?;
+            then(app, name, bytes)
+        })
+    }
+
+    /// Where File › Scripts › Browse… starts (#13848): the folder of the script picked last, while
+    /// it exists, else where the other pickers start (the most recent document's folder, or none).
+    pub(crate) fn scripts_start_dir(&self) -> Option<String> {
+        let remembered = &self.session.prefs().file_handling.scripts_folder;
+        if !remembered.is_empty() && folder_exists(Path::new(remembered)) {
+            return Some(remembered.clone());
+        }
+        last_used_dir(&self.ui.recent_files)
+    }
+
+    /// Remember the folder of a script picked through Browse… (#13848), kept in the preferences.
+    /// The web answers a file name, which has no folder, and leaves it alone.
+    pub(crate) fn remember_scripts_folder(&mut self, path: &str) {
+        let Some(dir) = Path::new(path).parent().filter(|p| !p.as_os_str().is_empty()) else { return };
+        let dir = dir.to_string_lossy().into_owned();
+        if self.session.prefs().file_handling.scripts_folder != dir {
+            self.session.prefs.edit(|p| p.file_handling.scripts_folder = dir);
+        }
+    }
+
+    /// [`Self::pick_file_bytes`] letting the user choose several files (File › Place Embedded,
+    /// optionally titled as in #14110 instead of the system's default title): `then` gets every
+    /// chosen file, in the order the dialog returns them. A desktop file is handed over by path and
+    /// read only when [`PickedFile::read`] is called, so files waiting their turn hold no contents;
+    /// the web hands over each file's contents.
+    pub(crate) fn pick_files_bytes(
+        &mut self,
+        title: Option<String>,
+        then: impl FnOnce(&mut Self, Vec<PickedFile>) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        let request = self.open_file_request(PickKind::OpenMany, title, &[]);
+        self.ask_file(request, move |app, picked| {
+            let files = picked_files(picked)?;
+            then(app, files)
+        })
+    }
+
+    /// Same asynchronous picker, offering the named file `types` in order; the first is the
+    /// type the picker starts on.
+    pub(crate) fn pick_file_bytes_typed(
+        &mut self,
+        types: &[(&str, &[&str])],
+        then: impl FnOnce(&mut Self, String, Vec<u8>) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        let mut request = types.iter().fold(PickRequest::open("file"), |req, (name, exts)| req.filter(*name, exts));
         if let Some(dir) = last_used_dir(&self.ui.recent_files) {
             request = request.directory(dir);
         }
@@ -298,6 +522,17 @@ impl PhotocraftApp {
             let (name, bytes) = read_picked(picked)?;
             then(app, name, bytes)
         })
+    }
+
+    fn open_file_request(&self, kind: PickKind, title: Option<String>, extensions: &[&str]) -> PickRequest {
+        let mut request = open_filters(PickRequest::new(kind, "file"), extensions);
+        if let Some(title) = title {
+            request = request.title(title);
+        }
+        if let Some(dir) = last_used_dir(&self.ui.recent_files) {
+            request = request.directory(dir);
+        }
+        request
     }
 
     /// File › Open: opens every chosen file in the order the dialog returns them, reporting each
@@ -311,7 +546,29 @@ impl PhotocraftApp {
                     app.open_paths_in_order(&path_strings(&picked));
                 }
                 Picked::Contents(files) => app.open_contents(files),
-                Picked::Cancelled | Picked::Unavailable(_) => return Err(UNEXPECTED.into()),
+                Picked::Saved { .. } | Picked::Cancelled | Picked::Unavailable(_) | Picked::Failed(_) | Picked::Downloaded(_) => return Err(UNEXPECTED.into()),
+            }
+            Ok(Value::Null)
+        })
+    }
+
+    /// File › Open As: one file only, as the reference application's dialog allows (#14047). An
+    /// answer with several paths or several contents (names typed into the dialog's field) opens
+    /// only the first one.
+    pub fn open_as_dialog_file(&mut self) -> Result<Value, String> {
+        let request = open_filters(PickRequest::open("document"), &[]);
+        let request = match last_used_dir(&self.ui.recent_files) {
+            Some(dir) => request.directory(dir),
+            None => request,
+        };
+        self.ask_file(request, |app, picked| {
+            match picked {
+                Picked::Paths(paths) => {
+                    let first: Vec<String> = paths.iter().take(1).map(|p| path_string(p)).collect();
+                    app.open_paths_in_order(&first);
+                }
+                Picked::Contents(files) => app.open_contents(files.into_iter().take(1).collect()),
+                Picked::Saved { .. } | Picked::Cancelled | Picked::Unavailable(_) | Picked::Failed(_) | Picked::Downloaded(_) => return Err(UNEXPECTED.into()),
             }
             Ok(Value::Null)
         })
@@ -332,7 +589,7 @@ impl PhotocraftApp {
             for (seq, path) in paths.iter().enumerate() {
                 let order = crate::jobs_ui::OpenOrder { batch, seq };
                 if let Err(e) = crate::jobs_ui::start_open_as_smart_object(app, path, Some(order)) {
-                    app.open_failed(&crate::file_open::display_name(path), &e);
+                    app.open_failed(path, &e);
                 }
             }
             crate::jobs_ui::end_batch(app);
@@ -406,7 +663,11 @@ impl PhotocraftApp {
     /// always add the suggested extension to a bare name (the format follows the extension).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn pump_files(&mut self, parent: &eframe::Frame) {
-        let policy = craft::dialogs::service::ExtensionPolicy { lowercase: self.session.prefs().file_handling.lowercase_extension, add_suggested: true };
+        let policy = craft::dialogs::service::ExtensionPolicy {
+            lowercase: self.session.prefs().file_handling.lowercase_extension,
+            add_suggested: true,
+            picked_type: true,
+        };
         // PLAN: `Services::file_panels: Option<craft::dialogs::FilePanels>` is dialogs-w59's field.
         let Some(panels) = self.services.file_panels.as_mut() else { return };
         panels.set_extension_policy(policy);
@@ -416,15 +677,25 @@ impl PhotocraftApp {
     /// Called every frame: continues the action that asked once the file service has the answer.
     /// Its errors go to the status bar.
     pub fn poll_file_dialog(&mut self) {
-        let Some(picked) = self.take_picked() else { return };
-        let _ = self.finish_file_dialog(picked);
+        if let Some(picked) = self.take_picked() {
+            let _ = self.finish_file_dialog(picked);
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.poll_file_dialog_recovery();
     }
 
     /// Ends the file dialog in progress: its action continues with `picked`, and its errors go to
     /// the status bar. Returns the action's result.
     fn finish_file_dialog(&mut self, picked: Picked) -> Result<Value, String> {
-        let Some(Pending { then, .. }) = self.file_dialog.take() else { return Err(CANCELLED.into()) };
-        let r = then(self, picked);
+        let Some(pending) = self.file_dialog.take() else { return Err(CANCELLED.into()) };
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(dialog) = pending.recovery {
+            let ctx = self.ctx().clone();
+            self.framework.dialogs.cancel_by_id(&ctx, dialog);
+            let _ = self.framework.dialogs.take_by_id::<StandardPrompt>(dialog);
+        }
+        let r = (pending.then)(self, picked);
         if let Err(e) = &r
             && e != CANCELLED
         {
@@ -441,8 +712,11 @@ fn web_request(request: &PickRequest) -> FileDialogRequest {
     let initial_dir = request.directory.as_ref().map(|d| path_string(d));
     match request.kind {
         PickKind::Open | PickKind::OpenMany => {
-            // A request with several types is File › Open's; one type is a command's own list.
-            let extensions = (request.filters.len() == 1).then(|| request.filters[0].extensions.clone());
+            // File › Open's types (All Formats first) leave the dialog open to every file; a
+            // command's own types narrow it to all of their extensions (Color Table's ACT, ACO
+            // and PAL).
+            let file_open = request.filters.first().is_some_and(|f| f.extensions.iter().map(String::as_str).eq(filters::OPEN_EXTS.iter().copied()));
+            let extensions = (!file_open && !request.filters.is_empty()).then(|| request.filters.iter().flat_map(|f| f.extensions.iter().cloned()).collect());
             FileDialogRequest::Open { multiple: request.kind == PickKind::OpenMany, initial_dir, extensions }
         }
         PickKind::Folder => FileDialogRequest::Folder { initial_dir },
@@ -460,7 +734,8 @@ fn web_picked(answer: Option<FileDialogAnswer>) -> Picked {
     match answer {
         None => Picked::Cancelled,
         Some(FileDialogAnswer::Paths(paths)) => Picked::Paths(paths.into_iter().map(PathBuf::from).collect()),
-        Some(FileDialogAnswer::SaveTo(path) | FileDialogAnswer::FolderTo(path)) => Picked::Paths(vec![PathBuf::from(path)]),
+        Some(FileDialogAnswer::SaveTo(path)) => Picked::Saved { path: PathBuf::from(path), file_type: None },
+        Some(FileDialogAnswer::FolderTo(path)) => Picked::Paths(vec![PathBuf::from(path)]),
         Some(FileDialogAnswer::Contents(name, bytes)) => Picked::Contents(vec![(name, bytes)]),
         Some(FileDialogAnswer::ContentsMany(files)) => Picked::Contents(files),
         Some(FileDialogAnswer::Unavailable(why)) => Picked::Unavailable(why),
@@ -495,15 +770,66 @@ pub(crate) fn last_used_dir(recent: &[String]) -> Option<String> {
 fn read_picked(picked: Picked) -> Result<(String, Vec<u8>), String> {
     match picked {
         Picked::Contents(files) => files.into_iter().next().ok_or_else(|| CANCELLED.into()),
-        Picked::Paths(paths) => {
-            let path = path_string(paths.first().ok_or(CANCELLED)?);
-            let bytes = photocraft_format::read_file(Path::new(&path)).map_err(|e| format!("{}: {e}", display_name(&path)))?;
-            Ok((path, bytes))
-        }
-        Picked::Cancelled | Picked::Unavailable(_) => Err(UNEXPECTED.into()),
+        Picked::Paths(paths) => read_path(path_string(paths.first().ok_or(CANCELLED)?)),
+        Picked::Saved { .. } | Picked::Cancelled | Picked::Unavailable(_) | Picked::Failed(_) | Picked::Downloaded(_) => Err(UNEXPECTED.into()),
     }
+}
+
+/// The file at `path` with its contents; one that can't be read fails with "<file name>: <why>".
+fn read_path(path: String) -> Result<(String, Vec<u8>), String> {
+    let bytes = photocraft_format::read_file(Path::new(&path)).map_err(|e| format!("{}: {e}", display_name(&path)))?;
+    Ok((path, bytes))
+}
+
+/// One file chosen in the several-file picker ([`PhotocraftApp::pick_files_bytes`]).
+#[derive(Debug)]
+pub(crate) enum PickedFile {
+    /// A file on disk (desktop), by its full path: read when its turn comes.
+    Path(String),
+    /// A file's name and contents (the web, where the page gets contents rather than paths).
+    Contents(String, Vec<u8>),
+}
+
+impl PickedFile {
+    /// Its name (the full path on the desktop) and contents, reading a desktop file now; one that
+    /// can't be read fails with "<file name>: <why>", as in [`PhotocraftApp::pick_file_bytes`].
+    pub(crate) fn read(self) -> Result<(String, Vec<u8>), String> {
+        match self {
+            Self::Path(path) => read_path(path),
+            Self::Contents(name, bytes) => Ok((name, bytes)),
+        }
+    }
+}
+
+/// The files chosen in a several-file picker, in the order the dialog returns them (none: Cancel).
+fn picked_files(picked: Picked) -> Result<Vec<PickedFile>, String> {
+    let files: Vec<PickedFile> = match picked {
+        Picked::Paths(paths) => paths.iter().map(|p| PickedFile::Path(path_string(p))).collect(),
+        Picked::Contents(files) => files.into_iter().map(|(name, bytes)| PickedFile::Contents(name, bytes)).collect(),
+        Picked::Saved { .. } | Picked::Cancelled | Picked::Unavailable(_) | Picked::Failed(_) | Picked::Downloaded(_) => return Err(UNEXPECTED.into()),
+    };
+    if files.is_empty() {
+        return Err(CANCELLED.into());
+    }
+    Ok(files)
 }
 
 #[cfg(test)]
 #[path = "file_dialog/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "file_dialog/open_as_single_file_tests.rs"]
+mod open_as_single_file_tests;
+
+#[cfg(test)]
+#[path = "file_dialog/place_title_tests.rs"]
+mod place_title_tests;
+
+#[cfg(test)]
+#[path = "file_dialog/scripts_browse_title_tests.rs"]
+mod scripts_browse_title_tests;
+
+#[cfg(test)]
+#[path = "file_dialog/scripts_browse_folder_tests.rs"]
+mod scripts_browse_folder_tests;

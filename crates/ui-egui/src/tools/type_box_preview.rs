@@ -375,7 +375,7 @@ pub(crate) fn wake(app: &mut PhotocraftApp, ctx: &egui::Context) {
         p.ctx = Some(ctx.clone());
     }
     if p.running.is_some() {
-        ctx.request_repaint_after(std::time::Duration::from_millis(POLL_MS));
+        craft::ui::runtime::frame::request_repaint_after(ctx, std::time::Duration::from_millis(POLL_MS).as_secs_f64());
     }
 }
 
@@ -449,12 +449,12 @@ mod tests {
     use photocraft_doc::text::TextShape;
 
     /// An app with one paragraph text layer in a box, open for editing.
-    fn app_with_box() -> (PhotocraftApp, LayerId) {
+    fn app_with_box() -> (Box<PhotocraftApp>, LayerId) {
         app_with_box_and(crate::Services::default())
     }
 
     /// [`app_with_box`] with the given shell services.
-    fn app_with_box_and(services: crate::Services) -> (PhotocraftApp, LayerId) {
+    fn app_with_box_and(services: crate::Services) -> (Box<PhotocraftApp>, LayerId) {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
         app.run("file.new", json!({"width": 1600, "height": 900})).unwrap();
         app.sync_views();
@@ -893,7 +893,7 @@ mod tests {
         let ctx = app.ctx().clone();
         let frame = |app: &PhotocraftApp| {
             let st = app.session.active().unwrap();
-            let b = photocraft_engine::transform_cmds::transform_frame(&st.doc, st.doc.layer(id).unwrap());
+            let b = photocraft_engine::transform_cmds::transform_frame_of(&st.doc, &[id]);
             [b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64]
         };
         let before = frame(&app);

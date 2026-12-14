@@ -49,7 +49,7 @@ fn actual_callback(output: &egui::FullOutput) -> Option<egui::ScreenshotCallback
 type ScreenshotWrites = std::rc::Rc<std::cell::RefCell<Vec<(String, Vec<u8>)>>>;
 
 struct ActualCallbackFixture {
-    app: crate::PhotocraftApp,
+    app: Box<crate::PhotocraftApp>,
     ctx: Context,
     writes: ScreenshotWrites,
     reply: std::sync::mpsc::Receiver<serde_json::Value>,
@@ -125,6 +125,37 @@ fn completed_callback_revalidates_next_raw_input_before_actual_app_writes() {
 fn verify_unchanged_capture(fixture: &mut ActualCallbackFixture) {
     actual_capture_frame(&mut fixture.app, &fixture.ctx, vec2(600.0, 400.0), 1.0, false);
     assert_successful_capture(fixture, vec2(600.0, 400.0), 1.0, false);
+}
+
+#[test]
+fn a_completed_screenshot_preserves_the_writer_refusal_code() {
+    let mut fixture = actual_callback_fixture();
+    fixture.app.services.automation_write = Some(Box::new(|path, bytes| {
+        assert_eq!(path, "fixture/current.png");
+        assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        Err(photocraft_engine::EngineError::Automation {
+            code: photocraft_engine::error::AutomationErrorCode::PathNotAuthorized,
+            message: "screenshot write denied".into(),
+        })
+    }));
+    actual_capture_frame(&mut fixture.app, &fixture.ctx, vec2(600.0, 400.0), 1.0, false);
+    assert_eq!(fixture.reply.try_recv().unwrap(), json!({"ok": false, "error": "screenshot write denied", "errorCode": "path_not_authorized"}));
+    assert!(fixture.writes.borrow().is_empty());
+    assert_eq!(captures(&fixture.app).pending(), 0);
+    assert_eq!(captures(&fixture.app).reserved_bytes(), 0);
+}
+
+#[test]
+fn a_completed_screenshot_without_write_authority_reports_a_path_refusal() {
+    let mut fixture = actual_callback_fixture();
+    fixture.app.services.automation_write = None;
+    actual_capture_frame(&mut fixture.app, &fixture.ctx, vec2(600.0, 400.0), 1.0, false);
+    assert_eq!(
+        fixture.reply.try_recv().unwrap(),
+        json!({"ok": false, "error": "automation write authority is not configured", "errorCode": "path_not_authorized"})
+    );
+    assert!(fixture.writes.borrow().is_empty());
+    assert_eq!(captures(&fixture.app).reserved_bytes(), 0);
 }
 
 fn verify_changed_capture(fixture: &mut ActualCallbackFixture, size: egui::Vec2, scale: f32, minimized: bool) {
