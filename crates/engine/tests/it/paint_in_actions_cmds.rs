@@ -11,6 +11,28 @@ fn pixel(s: &Session, layer: usize, x: i32, y: i32) -> Vec<f32> {
     s.active().unwrap().doc.layers[layer].surface().unwrap().pixel(x, y)
 }
 
+/// Deferred preset selection leaves the following brush update runnable in the full engine.
+#[test]
+fn deferred_tool_preset_action_runs_followup_brush_step() {
+    let mut s = Session::new();
+    let preset = s.execute("tool.presets.new", json!({"name": "Action Eraser", "tool": "eraser", "options": {"brush": {"size": 73.0}}})).unwrap();
+    s.actions_mut()
+        .list
+        .push(Action::new(
+            "Select Eraser",
+            vec![
+                ActionStep::new("tool.presets.select", json!({"preset": preset["name"], "deferBrush": true})),
+                ActionStep::new("tools.setBrush", json!({"brush": {"size": 73.0}})),
+            ],
+        ))
+        .unwrap();
+
+    let played = s.execute("actions.play", json!({"action": "Select Eraser"})).unwrap();
+
+    assert_eq!(played["ran"], 2);
+    assert_eq!(s.tools.brush.size, 73.0);
+}
+
 /// CopyCat's shape: Edit Contents, change the contents, Save. The Save step has no file to
 /// write: it updates the smart object, headless too.
 #[test]

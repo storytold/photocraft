@@ -506,29 +506,6 @@ fn deferred_tool_preset_brush_base_is_not_recorded_in_actions() {
 }
 
 #[test]
-fn headless_action_keeps_deferred_selection_and_followup_brush_step_semantics() {
-    use crate::actions_cmds::{Action, ActionStep, ActionsExt};
-
-    let mut s = crate::session();
-    let preset = s.execute("tool.presets.new", json!({"name": "Action Eraser", "tool": "eraser", "options": {"brush": {"size": 73.0}}})).unwrap();
-    s.actions_mut()
-        .list
-        .push(Action::new(
-            "Select Eraser",
-            vec![
-                ActionStep::new("tool.presets.select", json!({"preset": preset["name"], "deferBrush": true})),
-                ActionStep::new("tools.setBrush", json!({"brush": {"size": 73.0}})),
-            ],
-        ))
-        .unwrap();
-
-    let played = s.execute("actions.play", json!({"action": "Select Eraser"})).unwrap();
-
-    assert_eq!(played["ran"], 2);
-    assert_eq!(s.tools.brush.size, 73.0);
-}
-
-#[test]
 fn deferred_tool_preset_preflight_keeps_a_loaded_destination_tip_typed() {
     use std::sync::Arc;
 
