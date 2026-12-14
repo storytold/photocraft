@@ -62,3 +62,10 @@ fn indexed_opaque_background_keeps_ordinary_menus() {
     assert!(matches!(&rows[0], PanelRow::Command(command) if command.id == "layer.new.layerFromBackground"));
     assert!(rows.iter().any(|row| matches!(row, PanelRow::Command(command) if command.id == "layer.flattenImage")));
 }
+
+#[test]
+fn a_group_never_gets_the_short_menu() {
+    use photocraft_color::ColorMode;
+    assert!(super::short_background_menu(ColorMode::Indexed, false, false, false));
+    assert!(!super::short_background_menu(ColorMode::Indexed, false, false, true));
+}
