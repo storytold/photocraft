@@ -85,6 +85,9 @@ fn color(p: &Value, k: &str, d: [f32; 3]) -> Color {
     let c = color_of(p, k).map_or(d, |c| c.to_rgb());
     Color::rgb(c[0], c[1], c[2])
 }
+/// A gradient's Smoothness (0..=100) when the params leave it out, as in Photoshop.
+pub const DEFAULT_SMOOTHNESS: f32 = 100.0;
+
 /// The stops of a two-colour gradient, baked with Photoshop's interpolation when `method` names
 /// one (`classic`, `perceptual`, `linear`, `smooth`; `smoothness` 0..=100, default 100 as in
 /// Photoshop): the compositors interpolate stops linearly, so the curve becomes dense stops, as on
@@ -93,7 +96,7 @@ fn color(p: &Value, k: &str, d: [f32; 3]) -> Color {
 fn gradient_stops(p: &Value, from: Color, to: Color) -> Vec<(f32, Color)> {
     let stops = vec![(0.0, from), (1.0, to)];
     match p.get("method").and_then(Value::as_str).and_then(photocraft_io::GradientMethod::from_name) {
-        Some(m) => photocraft_io::bake_gradient(stops, &[0.5], (f(p, "smoothness", 100.0) / 100.0).clamp(0.0, 1.0), m),
+        Some(m) => photocraft_io::bake_gradient(stops, &[0.5], (f(p, "smoothness", DEFAULT_SMOOTHNESS) / 100.0).clamp(0.0, 1.0), m),
         None => stops,
     }
 }
@@ -124,7 +127,7 @@ pub fn check_gradient_params(p: &Value, cmd: &str) -> Result<()> {
 }
 
 /// Most stops a gradient parameter may carry.
-const MAX_STOPS: usize = 256;
+pub const MAX_STOPS: usize = 256;
 
 /// Explicit colour stops (#5177): `"stops": [[position 0..1, "#rrggbb" | [r, g, b]], …]`, at
 /// least 2 and at most [`MAX_STOPS`], returned sorted by position. `None` without the key.
@@ -175,7 +178,8 @@ fn opacity_stops_param(p: &Value, cmd: &str) -> Result<Option<Vec<(f32, f32)>>> 
 pub fn effect_defaults(kind: &str) -> Value {
     match kind {
         "dropShadow" => {
-            json!({"blend": "Multiply", "color": "#000000", "opacity": 75, "angle": 120, "useGlobalLight": true, "distance": 5, "spread": 0, "size": 5, "contour": "Linear", "antiAlias": false, "noise": 0, "knocksOut": true})
+            // The reference application's 35 %, Distance 3, Size 7 (#14878).
+            json!({"blend": "Multiply", "color": "#000000", "opacity": 35, "angle": 120, "useGlobalLight": true, "distance": 3, "spread": 0, "size": 7, "contour": "Linear", "antiAlias": false, "noise": 0, "knocksOut": true})
         }
         "innerShadow" => {
             json!({"blend": "Multiply", "color": "#000000", "opacity": 75, "angle": 120, "useGlobalLight": true, "distance": 5, "choke": 0, "size": 5, "contour": "Linear", "antiAlias": false, "noise": 0})
@@ -588,14 +592,16 @@ fn blank_gradient_overlay() -> Effect {
 
 /// An effect of `kind` with its factory settings (before params are applied).
 fn fresh_effect(kind: &str) -> Option<Effect> {
+    // A Drop Shadow starts at the reference application's 35 %, Distance 3, Size 7 (#14878); the
+    // Inner Shadow keeps 75 %, 5, 5.
     let shadow = |inner: bool| Shadow {
-        common: FxCommon::new(BlendMode::Multiply, 0.75),
+        common: FxCommon::new(BlendMode::Multiply, if inner { 0.75 } else { 0.35 }),
         color: Color::BLACK,
         angle: 120.0,
         use_global_light: true,
-        distance: 5.0,
+        distance: if inner { 5.0 } else { 3.0 },
         spread: 0.0,
-        size: 5.0,
+        size: if inner { 5.0 } else { 7.0 },
         contour: Contour::Linear,
         anti_alias: false,
         noise: 0.0,
@@ -761,19 +767,20 @@ fn overlay_common(c: &mut FxCommon, p: &Value) {
     }
 }
 
-/// The Inner Shadow page's typed ranges (#14940): Distance 0..30000 px, Size 0..250 px and an
-/// Angle of -360..360. `layer.layerStyle.innerShadow` follows them, as the epic's measured
-/// clamping table says; the Drop Shadow page's own ranges are #14893.
-const INNER_DISTANCE_RANGE: (f32, f32) = (0.0, 30_000.0);
-const INNER_SIZE_RANGE: (f32, f32) = (0.0, 250.0);
-const INNER_ANGLE_RANGE: (f32, f32) = (-360.0, 360.0);
+/// The typed ranges of the Inner Shadow page (#14940) and the Drop Shadow page (#14893), the same
+/// on both: Distance 0..30000 px, Size 0..250 px and an Angle of -360..360.
+/// `layer.layerStyle.innerShadow` and `layer.layerStyle.dropShadow` follow them, as the epics'
+/// measured clamping tables say.
+const SHADOW_DISTANCE_RANGE: (f32, f32) = (0.0, 30_000.0);
+const SHADOW_SIZE_RANGE: (f32, f32) = (0.0, 250.0);
+const SHADOW_ANGLE_RANGE: (f32, f32) = (-360.0, 360.0);
 
-/// The angle Photoshop stores for an Inner Shadow typed past half a turn: 200 becomes -160 and
-/// -200 becomes 160 (#14940). An angle already inside -180..180 is kept exactly, so in-range
+/// The angle Photoshop stores for a shadow typed past half a turn: 200 becomes -160 and -200
+/// becomes 160 (#14940, #14893). An angle already inside -180..180 is kept exactly, so in-range
 /// params, imported PSD values and the shared light angle stay as they were (a plain
 /// `rem_euclid` would move a stored 180 to -180).
-fn inner_shadow_angle(a: f32) -> f32 {
-    let a = a.clamp(INNER_ANGLE_RANGE.0, INNER_ANGLE_RANGE.1);
+fn shadow_angle(a: f32) -> f32 {
+    let a = a.clamp(SHADOW_ANGLE_RANGE.0, SHADOW_ANGLE_RANGE.1);
     if (-180.0..=180.0).contains(&a) { a } else { (a + 180.0).rem_euclid(360.0) - 180.0 }
 }
 
@@ -781,19 +788,19 @@ fn overlay_shadow(s: &mut Shadow, p: &Value, inner: bool) {
     overlay_common(&mut s.common, p);
     overlay_color(p, "color", &mut s.color);
     if let Some(x) = f_of(p, "angle") {
-        s.angle = if inner { inner_shadow_angle(x) } else { x };
+        s.angle = shadow_angle(x);
     }
     if let Some(x) = b_of(p, "useGlobalLight") {
         s.use_global_light = x;
     }
     if let Some(x) = f_of(p, "distance") {
-        s.distance = if inner { x.clamp(INNER_DISTANCE_RANGE.0, INNER_DISTANCE_RANGE.1) } else { x };
+        s.distance = x.clamp(SHADOW_DISTANCE_RANGE.0, SHADOW_DISTANCE_RANGE.1);
     }
     if let Some(x) = f_of(p, if inner { "choke" } else { "spread" }) {
         s.spread = (x / 100.0).clamp(0.0, 1.0);
     }
     if let Some(x) = f_of(p, "size") {
-        s.size = if inner { x.clamp(INNER_SIZE_RANGE.0, INNER_SIZE_RANGE.1) } else { x };
+        s.size = x.clamp(SHADOW_SIZE_RANGE.0, SHADOW_SIZE_RANGE.1);
     }
     overlay_contour(p, "contour", &mut s.contour);
     overlay_bool(p, "antiAlias", &mut s.anti_alias);
@@ -1176,7 +1183,12 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
         // The list's master switch (`layer.setEffectsVisible`, the Layers panel's "Effects" eye)
         // survives the edit: the dialog models per-effect state, not the switch (#3648). A layer
         // with no effects yet still has the default `enabled: true`, so its style shows.
-        l.effects.items = list.into_iter().map(|e| e.in_mode(mode)).collect();
+        let mut items: Vec<Effect> = list.into_iter().map(|e| e.in_mode(mode)).collect();
+        // The dialog's draft carries existing effects in storage order and appends new ones; the
+        // stack is stored in Photoshop's canonical kind order whatever the draft held (drop shadow
+        // last), which also puts an older file's list back in order on the first style edit.
+        photocraft_doc::sort_effects_canonical(&mut items);
+        l.effects.items = items;
         Ok(())
     })?;
     Ok(json!({ "layer": id.0, "effects": count }))
@@ -1215,6 +1227,9 @@ fn set_effect(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
                 l.effects.items.push(fx);
             }
         }
+        // Whatever order they were added in, the stack sits in Photoshop's canonical kind order
+        // (drop shadow last); same-kind instances keep their relative order.
+        photocraft_doc::sort_effects_canonical(&mut l.effects.items);
         Ok(())
     })?;
     Ok(json!({ "layer": id.0 }))
@@ -1278,7 +1293,7 @@ pub fn specs() -> Vec<CommandSpec> {
         style_cmd!(
             "dropShadow",
             "Drop Shadow…",
-            r##"{"enabled":bool,"color":"#rrggbb","opacity":0..100=75,"blend":str="multiply","angle":deg=120,"useGlobalLight":bool,"distance":px=5,"spread":0..100,"size":px=5,"contour":"Linear|Cone|Cone - Inverted|Cove - Deep|Cove - Shallow|Gaussian|Half Round|Ring|Ring - Double|Rolling Slope - Descending|Rounded Steps|Sawtooth 1"|{"name":str,"points":[[in 0..1,out 0..1],…],"corners":[bool,…]}="Linear","antiAlias":bool,"noise":0..100,"knocksOut":bool,"add":bool,"layer":id}"##
+            r##"{"enabled":bool,"color":"#rrggbb","opacity":0..100=35,"blend":str="multiply","angle":-360..360=120 (clamped, then wrapped into -180..180: 200 -> -160, 400 -> 0),"useGlobalLight":bool,"distance":0..30000=3,"spread":0..100,"size":0..250=7,"contour":"Linear|Cone|Cone - Inverted|Cove - Deep|Cove - Shallow|Gaussian|Half Round|Ring|Ring - Double|Rolling Slope - Descending|Rounded Steps|Sawtooth 1"|{"name":str,"points":[[in 0..1,out 0..1],…],"corners":[bool,…]}="Linear","antiAlias":bool,"noise":0..100,"knocksOut":bool,"add":bool,"layer":id}"##
         ),
         style_cmd!(
             "innerShadow",
@@ -1418,6 +1433,9 @@ mod outer_glow_defaults_tests;
 mod outer_glow_jitter_tests;
 
 #[cfg(test)]
+mod drop_shadow_ranges_tests;
+
+#[cfg(test)]
 mod inner_glow_defaults_tests;
 
 #[cfg(test)]
@@ -1427,6 +1445,9 @@ mod tests;
 
 #[cfg(test)]
 mod stroke_max_ten_tests;
+
+#[cfg(test)]
+mod drop_shadow_defaults_tests;
 
 fn exact_stops(p: &Value) -> Option<Vec<(f32, Color)>> {
     p.get("stops")?
