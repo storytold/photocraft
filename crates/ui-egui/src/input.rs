@@ -16,3 +16,5 @@ pub mod window_keys;
 mod magic_eraser_digit_keys_tests;
 #[cfg(test)]
 mod toggle_preview_mode_tests;
+#[cfg(test)]
+mod mixer_digit_keys_tests;
