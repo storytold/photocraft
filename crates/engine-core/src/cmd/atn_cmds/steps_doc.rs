@@ -244,15 +244,20 @@ pub(super) fn export_to(_: &str, p: &Value) -> Option<Descriptor> {
     Some(desc("null").with("Usng", D::Descriptor(u)).with("In  ", path_value(path)))
 }
 
-/// Import layer-retaining conversions; keep unsupported destructive choices verbatim.
+/// Import layer-retaining conversions and Grayscale's Flatten; keep other destructive choices verbatim.
 pub(super) fn convert_mode_from(d: &Descriptor) -> Mapped {
     let layer_options = d.get("Fltt").is_some() || d.get("Rstr").is_some();
+    // Flatten on is checked once the mode is known: only Grayscale's command takes `flatten`.
+    let flatten = matches!(d.get("Fltt"), Some(D::Boolean(true)));
     for key in ["Fltt", "Rstr"] {
-        if !matches!(d.get(key), None | Some(D::Boolean(false))) {
+        if !(matches!(d.get(key), None | Some(D::Boolean(false))) || (key == "Fltt" && flatten)) {
             return Mapped::Unsupported { harmless: false };
         }
     }
     if let Some(depth) = get_num(d, "Dpth") {
+        if flatten {
+            return Mapped::Unsupported { harmless: false };
+        }
         return match depth as i64 {
             8 => none("image.mode.bits8"),
             16 => none("image.mode.bits16"),
@@ -282,6 +287,8 @@ pub(super) fn convert_mode_from(d: &Descriptor) -> Mapped {
         return Mapped::Unsupported { harmless: false };
     }
     match lookup(MODES, &mode) {
+        Some("grayscale") if flatten => step("image.mode.grayscale", json!({"flatten": true})),
+        Some(_) if flatten => Mapped::Unsupported { harmless: false },
         Some(m) => none(&format!("image.mode.{m}")),
         None => Mapped::Unsupported { harmless: false },
     }
@@ -313,7 +320,8 @@ fn bitmap_to(p: &Value) -> Option<Descriptor> {
     Some(desc("null").with("T   ", D::Descriptor(desc("BtmM").with("Mthd", enm("Mthd", method)))))
 }
 
-/// Write mode classes and the native CMS conversion's explicit layer-retaining policy.
+/// Write mode classes and the native CMS conversion's layer policy: Flatten for a flattening
+/// Grayscale step, layers kept otherwise.
 pub(super) fn convert_mode_to(id: &str, p: &Value) -> Option<Descriptor> {
     Some(match id {
         "image.mode.bits8" => desc("null").with("Dpth", long(8.0)),
@@ -324,7 +332,8 @@ pub(super) fn convert_mode_to(id: &str, p: &Value) -> Option<Descriptor> {
             let mode = id.strip_prefix("image.mode.")?;
             let mut d = desc("null").with("T   ", D::Class(class(lookup_back(MODES, mode)?)));
             if mode != "multichannel" {
-                d = d.with("Fltt", D::Boolean(false)).with("Rstr", D::Boolean(false));
+                let flatten = mode == "grayscale" && p.get("flatten").and_then(Value::as_bool).unwrap_or(false);
+                d = d.with("Fltt", D::Boolean(flatten)).with("Rstr", D::Boolean(false));
             }
             d
         }
@@ -545,14 +554,10 @@ pub(super) fn image_size_to(_: &str, p: &Value) -> Option<Descriptor> {
     if p.get("percent").is_some_and(|value| !value.is_null() && value.as_f64().is_none_or(|pc| !pc.is_finite() || pc <= 0.0)) {
         return None;
     }
+    // A resolution and nothing else: the one size change the descriptor cannot state on its own.
+    let only_resolution = jnum(p, "resolution").is_some() && jnum(p, "width").is_none() && jnum(p, "height").is_none() && jnum(p, "percent").is_none();
     // Resolution only with Resample on imports as keep-print-size; a command without it cannot be told apart.
-    if jnum(p, "resolution").is_some()
-        && jnum(p, "width").is_none()
-        && jnum(p, "height").is_none()
-        && jnum(p, "percent").is_none()
-        && jstr(p, "resample").is_some_and(|r| r != "none")
-        && jbool(p, "keepPrintSize") != Some(true)
-    {
+    if only_resolution && jstr(p, "resample").is_some_and(|r| r != "none") && jbool(p, "keepPrintSize") != Some(true) {
         return None;
     }
     let mut d = desc("null");
@@ -609,8 +614,11 @@ pub(super) fn image_size_to(_: &str, p: &Value) -> Option<Descriptor> {
     if let Some(r) = jnum(p, "resolution") {
         d = d.with("Rslt", D::UnitFloat { unit: *b"#Rsl", value: r });
     }
-    // Point sizes need an interpolation entry; omission uses the native bicubic default.
-    let resample = jstr(p, "resample").or_else(|| (unit == PT).then_some("bicubic"));
+    // Point sizes need an interpolation entry, and so does a resolution change that keeps the print
+    // size: the descriptor has no keep-print-size flag, so a step carrying only `Rslt` reads back as
+    // Resample off and silently loses the resize (#11515). Bicubic is the command's own default.
+    let keep_print_size = only_resolution && jbool(p, "keepPrintSize") == Some(true);
+    let resample = jstr(p, "resample").or_else(|| (unit == PT || keep_print_size).then_some("bicubic"));
     if let Some(i) = resample.filter(|r| *r != "none") {
         d = d.with("Intr", enm("Intp", lookup_back(INTERPOLATION, i)?));
     }

@@ -11,7 +11,7 @@ use photocraft_color::{BlendMode, Color, ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{
     Adjustment, ClippingPath, Effect, Fill, GlobalLight, Guides, LabelColor, LiveShape, Locks, Path, ShapeStroke, SmartFilter, VectorMask, text,
 };
-use photocraft_geom::{Affine, Size};
+use photocraft_geom::{Affine, Interpolation, Size};
 use serde::{Deserialize, Serialize};
 
 pub use craft_pcraft_format::{FORMAT_VERSION, Hash, TileRef};
@@ -26,6 +26,9 @@ pub type Manifest = craft_pcraft_format::Manifest<DocM>;
 pub struct DocM {
     pub id: u64,
     pub name: String,
+    /// Recovery metadata committed with this snapshot in an updated editor's private profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) committed_recovery: Option<serde_json::Value>,
     pub size: Size,
     pub resolution_dpi: f32,
     pub mode: ColorMode,
@@ -286,6 +289,8 @@ pub enum ContentM {
         color: Color,
         transform: Affine,
         cache: Option<SurfaceM>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cache_from_file: Option<bool>,
         psd_raw: Option<Hash>,
         #[serde(default)]
         runs: Vec<text::TextRun>,
@@ -336,6 +341,8 @@ pub enum ContentM {
         source: SmartSourceM,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         vector_preview: Option<VectorPreviewM>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        svgz_as_vector: bool,
         transform: Affine,
         smart_filters: Vec<SmartFilter>,
         cache: Option<SurfaceM>,
@@ -348,6 +355,8 @@ pub enum ContentM {
         warp: Option<photocraft_geom::warp::Warp>,
         #[serde(default)]
         stack_mode: Option<photocraft_doc::StackMode>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        interpolation: Option<Interpolation>,
         /// Distort / Perspective placement (row-major 3×3); absent for affine placements.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         perspective: Option<[f64; 9]>,
@@ -363,6 +372,10 @@ pub struct VectorPreviewM {
 
 fn full_density() -> f32 {
     1.0
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 fn yes() -> bool {

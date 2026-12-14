@@ -118,3 +118,34 @@ fn escape_puts_back_the_value_from_before_the_slider_opened() {
     assert!(set > opened_with, "the track click raised Opacity: {set}");
     assert_eq!(after, opened_with, "Escape restores the Opacity from before the slider opened");
 }
+
+/// A drag along the open slider's track follows the pointer all the way: from near the start to near the end, the
+/// brush's Opacity rises step by step and ends high, and the slider is still open.
+#[test]
+fn a_drag_along_the_track_follows_the_pointer_to_the_end() {
+    let mut h = bar(Tool::Brush);
+    h.state_mut().session.tools.brush.opacity = 0.1;
+    h.run_steps(3);
+    let at = chevron(&h, "Opacity").expect("Opacity has the slider ▾");
+    click(&mut h, at.center());
+    let track = slider(&h).expect("the ▾ opened the slider");
+    let y = track.center().y;
+    let from = Pos2::new(track.left() + track.width() * 0.1, y);
+    h.hover_at(from);
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.run_steps(1);
+    let mut seen = Vec::new();
+    for step in 1..=16 {
+        let x = track.left() + track.width() * (0.1 + 0.85 * step as f32 / 16.0);
+        h.hover_at(Pos2::new(x, y));
+        h.run_steps(1);
+        seen.push(h.state().session.tools.brush.opacity);
+    }
+    let to = Pos2::new(track.left() + track.width() * 0.95, y);
+    h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.run_steps(3);
+    let after = h.state().session.tools.brush.opacity;
+    assert!(after > 0.8, "the drag carried Opacity near the track's end: {after}, seen on the way {seen:?}");
+    assert!(slider(&h).is_some(), "the slider stays open after the drag");
+}
