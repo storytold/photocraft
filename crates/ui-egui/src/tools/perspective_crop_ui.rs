@@ -105,7 +105,8 @@ pub(crate) fn playback_token(app: &PhotocraftApp) -> Option<u64> {
 /// Ends a played step's session that is gone without ↵ or Esc (another document came to the front, another tool was
 /// chosen): the action stops there, as Esc stops it.
 fn end_orphaned_playback(app: &mut PhotocraftApp, state: &mut PerspectiveCrop) {
-    if state.playback.is_some() && (app.ui.tool != Tool::PerspectiveCrop || !state.tool.pending())
+    if state.playback.is_some()
+        && (app.ui.tool != Tool::PerspectiveCrop || !state.tool.pending())
         && let Some(session) = state.playback.take()
     {
         crate::actions::stopped(app, session.token);
