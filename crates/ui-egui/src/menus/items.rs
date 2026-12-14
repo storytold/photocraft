@@ -438,7 +438,7 @@ fn legacy_undo_block(app: &PhotocraftApp, rows: &mut Vec<Row>) {
 }
 
 /// [`base_rows`] as the menus show them: Layer › New's two Background entries narrowed to the one that applies, then
-/// Edit › Menus applied (hidden rows dropped and the chosen colours set).
+/// Edit › Menus applied (hidden rows and the rows of hidden submenus dropped, and the chosen colours set).
 pub fn menu_rows(app: &PhotocraftApp) -> Vec<Row> {
     let mut rows = base_rows(app);
     // Layer › New lists Layer from Background… while the document has a Background (or none is open) and Background
@@ -446,15 +446,32 @@ pub fn menu_rows(app: &PhotocraftApp) -> Vec<Row> {
     let background = app.session.active().is_none_or(|st| st.doc.background().is_some());
     let other = if background { "layer.new.backgroundFromLayer" } else { "layer.new.layerFromBackground" };
     rows.retain(|r| r.command.id != other);
-    let prefs = app.session.prefs();
-    let hidden = prefs.menus.hidden.iter().filter(|id| photocraft_engine::prefs::MenuCustomization::hideable(id)).cloned();
-    let colors = if prefs.interface.show_menu_colors {
-        prefs.menus.colors.iter().filter_map(|(id, name)| menu_tint(name).map(|c| (id.clone(), c.into()))).collect::<Vec<_>>()
-    } else {
-        Vec::new()
-    };
-    Customization::new(hidden, colors).apply(&mut rows);
+    menu_customization(app).apply(&mut rows);
     rows
+}
+
+/// Edit › Menus as the menus apply it: the hidden items and submenus (submenu ids, "Edit > Paste Special", #14338)
+/// that can be hidden, and the colours while Show Menu Colors is on. A submenu's colour is for its own row
+/// ([`Customization::tint_submenus`]).
+pub(crate) fn menu_customization(app: &PhotocraftApp) -> Customization {
+    use photocraft_engine::prefs::MenuCustomization;
+    let prefs = app.session.prefs();
+    let path = |id: &String| MenuCustomization::submenu_path(id).map(|p| p.into_iter().map(str::to_owned).collect::<Vec<_>>());
+    let hideable = prefs.menus.hidden.iter().filter(|id| MenuCustomization::hideable(id));
+    let hidden = hideable.clone().filter(|id| path(id).is_none()).cloned();
+    let hidden_submenus = hideable.filter_map(path);
+    let mut colors = Vec::new();
+    let mut submenu_colors = Vec::new();
+    if prefs.interface.show_menu_colors {
+        for (id, name) in &prefs.menus.colors {
+            let Some(tint) = menu_tint(name) else { continue };
+            match path(id) {
+                Some(path) => submenu_colors.push((path, tint.into())),
+                None => colors.push((id.clone(), tint.into())),
+            }
+        }
+    }
+    Customization::new(hidden, colors).with_submenus(hidden_submenus, submenu_colors)
 }
 
 /// Background tint of an Edit › Menus colour name.
@@ -592,6 +609,8 @@ fn build(app: &PhotocraftApp) -> Built {
         }
     }
     let mut bar = from_items(&TOP_MENUS, &rows);
+    // A coloured submenu's own row, while the titles are still the English ones its id names.
+    menu_customization(app).tint_submenus(&mut bar);
     set_scale_submenu_availability(&mut bar);
     bar.tag_item(&CommandRef::new("help.about"), ItemRole::About);
     bar.tag_item(&CommandRef::new("file.exit"), ItemRole::Quit);
