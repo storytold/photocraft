@@ -158,6 +158,20 @@ fn other_save_dialogs_keep_every_type() {
     assert_eq!(types(&files).len(), SAVE_FILTERS.len());
 }
 
+/// File › Save on the document's own OpenRaster file that can't hold what the document has now
+/// (an adjustment layer) reaches the dialog through Save As, but still keeps every type.
+#[test]
+fn file_save_of_an_openraster_file_that_cannot_hold_the_document_keeps_every_type() {
+    let (mut app, files) = layered_app();
+    app.run("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    app.session.active_mut().unwrap().path = Some("/a/pic.ora".into());
+    let default = ask(&mut app, &files, "file.save");
+    assert_eq!(default.0.len(), SAVE_FILTERS.len());
+    assert_eq!(default.1, "pic.psd");
+    customize(&mut app, &["psd", "psb"]);
+    assert_eq!(ask(&mut app, &files, "file.save"), default, "the custom list doesn't apply to File › Save");
+}
+
 /// [`app`] with the measured layered document: 64x48 RGB 8-bit, a Background and one pixel layer.
 fn layered_app() -> (Box<PhotocraftApp>, Arc<ScriptedFiles>) {
     let files = Arc::new(ScriptedFiles::held());
