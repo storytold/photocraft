@@ -188,6 +188,47 @@ fn mixer_alt_click_samples_the_tip_through_zoomed_rotated_canvas_input() {
     }
 }
 
+/// Alt-click loads an adjustment layer's mask while ordinary Mixer Brush content strokes stay refused.
+#[test]
+fn mixer_alt_click_on_adjustment_content_loads_its_mask() {
+    for sample_all_layers in [false, true] {
+        let mut app = two_colours();
+        app.run("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+        app.run("channel.target.composite", json!({})).unwrap();
+        app.run("tools.setBrush", json!({"brush":{"mixer":{"sampleAllLayers":sample_all_layers}}})).unwrap();
+        let mut h = harness(app);
+        h.state_mut().ui.tool = Tool::MixerBrush;
+        assert_eq!(crate::canvas::paint_target(h.state()), json!("pixels"), "ordinary content stroke remains refused");
+        let before = h.state().session.active().unwrap().doc.clone();
+        let steps = h.state().session.active().unwrap().history.past_len();
+
+        click(&mut h, 50.0, 50.0, Modifiers::ALT);
+
+        let st = h.state().session.active().unwrap();
+        let load = h.state().session.tools.mixer.spatial.as_ref().expect("Alt-click loads the selected mask");
+        assert!(load.iter().any(|c| c[0] > 0.99 && c[1] > 0.99 && c[2] > 0.99 && c[3] > 0.99), "white mask sample: {load:?}");
+        assert!(*before == *st.doc, "Alt-click loads paint without editing the document");
+        assert_eq!(st.history.past_len(), steps + 1, "one Mixer Brush load state");
+    }
+}
+
+/// Solid Colors Only keeps the existing point sampler's Sample All Layers behavior.
+#[test]
+fn mixer_solid_color_alt_load_keeps_sample_all_layers_behavior() {
+    for (sample_all_layers, expected) in [(false, None), (true, Some([0.0, 1.0, 1.0, 1.0]))] {
+        let mut app = two_colours();
+        app.run("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+        app.run("channel.target.composite", json!({})).unwrap();
+        app.run("tools.setBrush", json!({"brush":{"mixer":{"solidColorsOnly":true,"sampleAllLayers":sample_all_layers}}})).unwrap();
+        let mut h = harness(app);
+        h.state_mut().ui.tool = Tool::MixerBrush;
+
+        click(&mut h, 50.0, 50.0, Modifiers::ALT);
+
+        assert_eq!(h.state().session.tools.mixer.reservoir, expected, "Sample All Layers={sample_all_layers}");
+    }
+}
+
 /// Native pointer release commits the shown mixer result before restoring a spring-loaded tool.
 #[test]
 fn mixer_raw_drag_commits_live_pixels_before_a_spring_tool_returns() {
