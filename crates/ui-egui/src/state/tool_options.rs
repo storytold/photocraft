@@ -1038,22 +1038,30 @@ impl ToolOptions {
             return;
         }
         let mut next = now;
-        if (now.color, now.width) != (last.color, last.width) {
-            // The gear moved to a colour no entry names since the link last saw it: the page cannot name it, so it
-            // takes the gear's colour instead of pushing a name onto it (#18995 data loss).
-            if now.gear_color != last.gear_color && PathOptionsColor::of(now.gear_color) == PathOptionsColor::Custom {
+        // Colour and width each take their own direction, so a width edit on one side and a colour edit on the other
+        // in the same frame both survive.
+        let gear_named = PathOptionsColor::of(now.gear_color);
+        if now.color != last.color {
+            if now.gear_color != last.gear_color && gear_named == PathOptionsColor::Custom {
+                // The gear moved to a colour no entry names since the link last saw it: the page cannot name it, so
+                // it takes the gear's colour instead of pushing a name onto it (#18995 data loss).
                 next.color = PathOptionsColor::Custom;
-            } else if PathOptionsColor::of(now.gear_color) != now.color && now.color != PathOptionsColor::Custom {
+            } else if now.color == PathOptionsColor::Custom {
+                // `custom` names the gear's own colour; with none to name, the page shows what the gear draws.
+                next.color = gear_named;
+            } else if gear_named != now.color {
                 next.gear_color = now.color.rgb();
             }
-            if width_of(now.gear_thickness) as f32 != now.width as f32 {
+        } else if now.gear_color != last.gear_color {
+            next.color = gear_named;
+        }
+        let differs = width_of(now.gear_thickness) as f32 != now.width as f32;
+        if now.width != last.width {
+            if differs {
                 next.gear_thickness = thickness_of(now.width);
             }
-        } else {
-            next.color = PathOptionsColor::of(now.gear_color);
-            if width_of(now.gear_thickness) as f32 != now.width as f32 {
-                next.width = width_of(now.gear_thickness);
-            }
+        } else if now.gear_thickness != last.gear_thickness && differs {
+            next.width = width_of(now.gear_thickness);
         }
         if (next.gear_color, next.gear_thickness) != (now.gear_color, now.gear_thickness) {
             let options = &mut app.ui.tool_options.path_options;

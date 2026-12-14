@@ -230,6 +230,28 @@ fn a_prefs_colour_change_does_not_replace_a_gear_colour_the_page_cannot_name() {
 }
 
 #[test]
+fn a_page_width_change_keeps_a_gear_colour_change_of_the_same_frame() {
+    let mut h = window();
+    // The gear turns Green while prefs.set changes only the page's width, before one sync sees either.
+    h.state_mut().ui.tool_options.path_options.color = PathOptionsColor::Green.rgb();
+    h.state_mut().run("prefs.set", json!({"values": {"guidesGridAndSlices.pathOptionsWidth": 3}})).unwrap();
+    h.run_steps(6);
+    let gear = h.state().ui.tool_options.path_options;
+    assert_eq!((gear.color, gear.thickness), (PathOptionsColor::Green.rgb(), Some(3.0)), "both edits survive");
+    assert_eq!(h.state().session.prefs().guides_grid_and_slices.path_options_color, PathOptionsColor::Green);
+}
+
+#[test]
+fn custom_without_a_gear_colour_shows_what_the_gear_draws() {
+    let mut h = window();
+    h.state_mut().run("prefs.set", json!({"values": {"guidesGridAndSlices.pathOptionsColor": "custom"}})).unwrap();
+    h.run_steps(6);
+    assert_eq!(h.state().ui.tool_options.path_options.color, None);
+    assert_eq!(h.state().session.prefs().guides_grid_and_slices.path_options_color, PathOptionsColor::Default, "no custom colour to name");
+    assert_eq!(shown(&h, PATH), "Default");
+}
+
+#[test]
 fn prefs_set_takes_the_three_keys_and_refuses_what_the_page_cannot_hold() {
     let mut session = photocraft_engine::Session::new();
     let values = json!({"values": {
