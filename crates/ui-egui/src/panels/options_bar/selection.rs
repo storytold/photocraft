@@ -120,6 +120,7 @@ fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let (decimal, group) = env.format().separators();
     let units = env.units();
     let mut reader = Reader::new()
+        .leading_plus_absolute(true)
         .decimal(decimal)
         .unit("px", 1.0)
         .unit("pixels", 1.0)
