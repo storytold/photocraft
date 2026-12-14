@@ -21,6 +21,10 @@ const CMD: &str = "type.createSelection";
 /// What an allocation failure names: the buffers are no longer bounded by the canvas.
 const PURPOSE: &str = "the Type Mask selection";
 
+/// The history state of a committed Type Mask, as the reference names it (#12071). The tools'
+/// working layer is relabelled to it as soon as it is made, so typing never lists New Type Layer.
+pub const TYPE_MASK_LABEL: &str = "Type Mask Tool";
+
 fn bad(msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: CMD.into(), msg: msg.into() }
 }
@@ -200,7 +204,7 @@ fn create_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let bytes = (text_area.width() as usize).checked_mul(text_area.height() as usize).and_then(|n| n.checked_mul(per_pixel));
     let bytes = bytes.ok_or_else(|| crate::allocation::error(PURPOSE, "requested size overflowed"))?;
     drop(crate::allocation::capacity::<u8>(bytes, PURPOSE)?);
-    let label = if fill { crate::type_cmds::NEW_TYPE_LAYER_LABEL } else { "Type Mask" };
+    let label = if fill { crate::type_cmds::NEW_TYPE_LAYER_LABEL } else { TYPE_MASK_LABEL };
     let selected = s.edit(label, |doc, active| {
         if let Some((id, pixels)) = paint {
             fill_glyphs(doc, id, text_area, pixels)?;
@@ -247,6 +251,10 @@ pub fn specs() -> Vec<CommandSpec> {
         run: create_selection,
     }]
 }
+
+#[cfg(test)]
+#[path = "type_mask_history_name_tests.rs"]
+mod history_name_tests;
 
 #[cfg(test)]
 #[path = "type_mask_off_canvas_tests.rs"]
