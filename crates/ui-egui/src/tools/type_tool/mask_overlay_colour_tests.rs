@@ -51,9 +51,10 @@ mod gpu_tests {
     fn rendered(app: Box<PhotocraftApp>) -> Option<(impl Fn(Pos2) -> [u8; 3], impl Fn(f32, f32) -> Pos2)> {
         let canvas = Rect::from_min_size(pos2(0.0, 0.0), vec2(SIZE[0] as f32 + 40.0, SIZE[1] as f32 + 40.0));
         let ctx = app.ctx().clone();
-        let builder = std::panic::catch_unwind(|| {
+        // `wgpu()` creates the render state and panics when no adapter is found.
+        let builder = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             Harness::<Box<PhotocraftApp>>::builder().with_context(ctx).with_size(canvas.size()).with_pixels_per_point(1.0).with_max_steps(64).wgpu()
-        });
+        }));
         let Ok(builder) = builder else {
             eprintln!("skipping the Type Mask tint readback: no graphics adapter");
             return None;
