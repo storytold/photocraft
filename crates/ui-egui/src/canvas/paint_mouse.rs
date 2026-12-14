@@ -59,16 +59,10 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
         // in Normal mode: each tool's Mode starts at Normal, so a Multiply Brush doesn't make the
         // first Pattern Stamp stroke multiply (or give Healing a mode its menu doesn't have).
         // The Pattern Stamp also starts at full opacity and flow (#12616): those fields are its own.
-        // History Brush starts with its own tip while retaining the current stroke settings (#12847).
-        None if tool == Tool::HistoryBrush => BrushSettings {
-            opacity: current.opacity,
-            flow: current.flow,
-            pressure_size: current.pressure_size,
-            pressure_opacity: current.pressure_opacity,
-            build_up: current.build_up,
-            build_up_rate: current.build_up_rate,
-            ..fresh_brush(tool, &current)
-        },
+        // History Brush keeps opacity and flow, but starts with its own tip and bar controls (#12847, #12848).
+        None if tool == Tool::HistoryBrush => {
+            BrushSettings { opacity: current.opacity, flow: current.flow, build_up_rate: current.build_up_rate, ..fresh_brush(tool, &current) }
+        }
         // The Brush, the Background Eraser, the Healing Brush, the Burn, Dodge and Sponge tools, the Clone
         // Stamp, the Smudge tool, the Adjustment Brush and the Art History Brush start with their own measured tips
         // instead, as the whole brush Reset Tool gives them (#11911, #12099, #12671, #12684,
@@ -110,11 +104,7 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
             let size = if tool == Tool::Remove { REMOVE_TOOL_SIZE } else { current.size };
             // Blur's and Sharpen's (#12947) Pressure for Size is its own bar control, off at first use whatever the outgoing brush has
             // (CodeRabbit on #16117).
-            let pressure_size = if matches!(tool, Tool::Blur | Tool::Sharpen | Tool::HistoryBrush) { false } else { current.pressure_size };
-            // The History Brush's Angle, Airbrush and pressure toggles are its own bar controls, so they start
-            // at 0° and off too, whatever the outgoing brush has (#12848).
-            let (pressure_opacity, build_up, angle) =
-                if tool == Tool::HistoryBrush { (false, false, 0.0) } else { (current.pressure_opacity, current.build_up, current.angle) };
+            let pressure_size = if matches!(tool, Tool::Blur | Tool::Sharpen) { false } else { current.pressure_size };
             // The Brush preset's pressure-controlled size is the Brush's own (#17626): a tool first picked
             // after a Brush whose preset dynamics are untouched gets the generic ones, as before the preset.
             let shape_dynamics = if outgoing_tool == Tool::Brush && current.shape_dynamics == brush_preset_dynamics() {
@@ -132,20 +122,11 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
                 flow,
                 size,
                 pressure_size,
-                pressure_opacity,
-                build_up,
-                angle,
                 shape_dynamics,
                 ..current
             };
-            // Color Replacement's size follows pen pressure from its first use, as after Reset Tool (#17785),
-            // and so does the History Brush's (#17824).
-            if matches!(tool, Tool::ColorReplacement | Tool::HistoryBrush) {
-                // Switching the History Brush's dynamics on must not bring back the jitter the outgoing
-                // brush keeps while its dynamics are off: start from Reset Tool's dynamics instead.
-                if tool == Tool::HistoryBrush && !b.shape_dynamics.enabled {
-                    b.shape_dynamics = BrushSettings::default().shape_dynamics;
-                }
+            // Color Replacement's size follows pen pressure from first use (#17785).
+            if tool == Tool::ColorReplacement {
                 crate::bg_eraser_popup::set_size_control(&mut b, crate::bg_eraser_popup::PEN_PRESSURE);
             }
             // The Spot Healing Brush starts with the measured tip (#12560); the rest of its brush

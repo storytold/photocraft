@@ -59,11 +59,12 @@ fn assert_history_tip(app: &mut PhotocraftApp) {
     assert_eq!(*brush.tip, photocraft_engine::paint::brush::TipShape::Round);
 }
 
-fn assert_history_reset(app: &mut PhotocraftApp) {
+fn assert_history_reset(app: &mut PhotocraftApp, keep_pressure: bool) {
     assert_history_tip(app);
     let brush = &app.session.tools.brush;
     assert_eq!((brush.opacity, brush.flow), (1.0, 1.0));
-    assert!(!brush.pressure_size && !brush.pressure_opacity && !brush.build_up);
+    assert_eq!((brush.pressure_size, brush.pressure_opacity), (keep_pressure, keep_pressure));
+    assert!(!brush.build_up);
     assert_eq!(brush.build_up_rate, BrushSettings::default().build_up_rate);
 }
 
@@ -78,7 +79,7 @@ fn reset_tool_restores_the_history_brush_tip_and_options() {
     app.session.tools.brush.background = colors.1;
     app.session.tools.brush.seed = 42;
     invoke(&mut app, "tool.reset", json!({}));
-    assert_history_reset(&mut app);
+    assert_history_reset(&mut app, true);
     let b = &app.session.tools.brush;
     assert_eq!((b.color, b.background, b.seed), (colors.0, colors.1, 42));
 }
@@ -108,7 +109,7 @@ fn the_options_bar_draws_21_on_the_brush_chip_without_a_smoothing_field() {
     assert!(!text.iter().any(|t| t.contains("Smoothing")), "{text:?}");
 }
 
-/// First use gets its own tip and retains opacity, flow, pressure and airbrush settings.
+/// First use gets its own tip and retains opacity and flow with the bar toggles off.
 #[test]
 fn first_pick_uses_its_own_tip_instead_of_the_outgoing_brush() {
     let mut app = app();
@@ -118,7 +119,7 @@ fn first_pick_uses_its_own_tip_instead_of_the_outgoing_brush() {
     assert_history_tip(&mut app);
     let brush = &app.session.tools.brush;
     assert_eq!((brush.opacity, brush.flow), (0.3, 0.4));
-    assert!(brush.pressure_size && brush.pressure_opacity && brush.build_up);
+    assert!(!brush.pressure_size && !brush.pressure_opacity && !brush.build_up);
     assert_eq!(brush.build_up_rate, 17.0);
     pick(&mut app, Tool::Pencil);
     assert_eq!(app.session.tools.brush.size, 57.0);
@@ -151,7 +152,7 @@ fn saved_history_brush_is_preserved_until_explicitly_reset() {
     pick(&mut restored, Tool::HistoryBrush);
     assert_eq!(*restored.session.tools.brush, custom);
     invoke(&mut restored, "tool.reset", json!({}));
-    assert_history_reset(&mut restored);
+    assert_history_reset(&mut restored, true);
 }
 
 /// Reset All Tools restores the History Brush whether it is active or selected after the reset.
@@ -166,6 +167,6 @@ fn reset_all_restores_the_history_brush_active_or_picked_later() {
         }
         invoke(&mut app, "tool.resetAll", json!({"confirmed": true}));
         pick(&mut app, Tool::HistoryBrush);
-        assert_history_reset(&mut app);
+        assert_history_reset(&mut app, false);
     }
 }
