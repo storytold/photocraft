@@ -308,7 +308,7 @@ fn convert_for_filter(app: &mut PhotocraftApp, ctx: &egui::Context, smart: bool,
 }
 
 #[cfg(test)]
-#[path = "../gradient_rasterize_alert_tests.rs"]
+#[path = "gradient_rasterize_alert_tests.rs"]
 mod gradient_rasterize_alert_tests;
 #[cfg(test)]
 mod tests;
