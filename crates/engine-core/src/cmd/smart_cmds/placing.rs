@@ -387,7 +387,9 @@ pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
         let l = doc.layer(top).ok_or(EngineError::NoLayer(top))?;
         // A comp that saved a higher opacity than the layer has now could not be restored once
         // the opacity lives inside the contents, so such a layer keeps it on the smart object.
-        let fold = ids.len() == 1 && !comp_saves_higher_opacity(doc, top, l.opacity);
+        // Dissolve was not measured and its coverage is not the same twice over (inside the
+        // contents and again on the smart object): it keeps the presentation on the smart object.
+        let fold = ids.len() == 1 && l.blend != BlendMode::Dissolve && !comp_saves_higher_opacity(doc, top, l.opacity);
         let source_opacity = if fold { l.opacity } else { 1.0 };
         let so = if fold {
             layer_to_smart_folding_presentation(doc, l)?

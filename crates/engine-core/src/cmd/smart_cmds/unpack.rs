@@ -203,14 +203,26 @@ fn foldable(so: &Layer, c: &Layer) -> bool {
         && so.excluded_channels == 0
         && !c.clipped
         // Normal/PassThrough fold under the smart layer's blend; matching blend (#18463 keeps the
-        // source blend on the contents) folds the same way since assigning `so.blend` is a no-op,
-        // unless `c` has effects: inside the smart object they land on transparency, folded they
-        // would blend with the layers beneath under their own modes.
-        && (matches!(c.blend, BlendMode::Normal | BlendMode::PassThrough)
-            || (c.blend == so.blend && (!c.effects.enabled || c.effects.items.is_empty())))
+        // source blend on the contents) folds the same way since assigning `so.blend` is a no-op.
+        && (matches!(c.blend, BlendMode::Normal | BlendMode::PassThrough) || folds_matching_blend(so, c))
         && c.blend_if.is_default()
         && c.excluded_channels == 0
         && c.advanced.knockout == Knockout::None
+}
+
+/// A contents layer `c` whose blend matches smart layer `so`'s folds only where one blend of the
+/// two is the same as both: not with effects (inside the smart object they land on transparency,
+/// folded they would blend with the layers beneath under their own modes), not below 100 % fill
+/// (a special fill blend then mixes inside the contents only), not with either layer's advanced
+/// blending (the folded layer keeps `c`'s, so `so`'s knockout or clipped-layer blending would be
+/// lost), and not for Dissolve, whose two coverage tests are not one at the product opacity.
+fn folds_matching_blend(so: &Layer, c: &Layer) -> bool {
+    c.blend == so.blend
+        && c.blend != BlendMode::Dissolve
+        && (!c.effects.enabled || c.effects.items.is_empty())
+        && c.fill_opacity >= 1.0
+        && c.advanced.is_default()
+        && so.advanced.is_default()
 }
 
 /// What replaces smart layer `so`: its one unpacked layer with `so`'s properties folded in, or a

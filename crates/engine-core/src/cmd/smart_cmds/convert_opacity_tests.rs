@@ -218,3 +218,44 @@ fn a_comp_can_show_a_layer_converted_at_zero_opacity() {
     let so = convert_one(&mut s);
     assert!((effective_saved_opacity(&s, so) - 0.8).abs() < 1e-5, "the saved 80 % is reachable");
 }
+
+/// Dissolve was not measured, and its coverage test is not the same once inside the contents and
+/// again on the smart object: a Dissolve layer keeps its opacity on the smart object, as before.
+#[test]
+fn a_dissolve_layer_keeps_its_opacity_on_the_smart_object() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 64, "height": 48})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    paint_active(&mut s, [0.8, 0.2, 0.1, 1.0]);
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.setProps", json!({"layer": id, "opacity": 0.1, "blend": "dissolve"})).unwrap();
+
+    let so = convert_one(&mut s);
+    let layer = s.active().unwrap().doc.layer(so).unwrap();
+    assert!((layer.opacity - 0.1).abs() < 1e-6, "the smart object keeps the Dissolve layer's opacity: {}", layer.opacity);
+    assert_eq!(layer.blend, BlendMode::Dissolve);
+    let inner = inner_doc(&s, so);
+    assert!(inner.layers[0].opacity > layer.opacity, "the contents are not dissolved a second time");
+}
+
+/// A contents layer whose blend matches the smart object's folds back into one layer on Convert
+/// to Layers only where that changes nothing: below 100 % fill a special fill blend mixes inside
+/// the contents only, so the result stays a group.
+#[test]
+fn convert_to_layers_keeps_a_matching_blend_below_full_fill_in_a_group() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 64, "height": 48})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    paint_active(&mut s, [0.8, 0.8, 0.8, 1.0]);
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.setProps", json!({"layer": id, "blend": "colordodge"})).unwrap();
+    s.edit("fill", |doc, _| {
+        doc.layer_mut(id).unwrap().fill_opacity = 0.5;
+        Ok(())
+    })
+    .unwrap();
+    let so = convert_one(&mut s);
+    assert_eq!(inner_doc(&s, so).layers[0].blend, BlendMode::ColorDodge, "the contents keep the blend (#18463)");
+    let out = s.execute("layer.smartObjects.convertToLayers", json!({"layer": so.0})).unwrap();
+    assert_eq!(out["group"], true, "the matching blend at 50 % fill can't fold: {out}");
+}
