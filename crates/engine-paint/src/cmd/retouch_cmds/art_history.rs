@@ -641,7 +641,9 @@ mod tests {
         s.execute("edit.fill", json!({"color": "#0000ff"})).unwrap();
         s.execute("select.rect", json!({"x": 0, "y": 0, "width": 4, "height": 4})).unwrap();
         let steps = s.active().unwrap().history.past_len();
-        let r = stroke(&mut s, json!({"state": 1})).unwrap();
+        // One dab far from the selection: a burst of generated strokes reaches across this small
+        // document (#18336).
+        let r = stroke(&mut s, json!({"state": 1, "points": [[40, 16]], "area": 0, "style": "dab"})).unwrap();
         assert!(r["damage"].is_null(), "{r}");
         assert_eq!(s.active().unwrap().history.past_len(), steps);
         assert!(rgba(&s, 24, 16)[2] > 0.9, "still blue");
