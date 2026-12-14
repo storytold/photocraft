@@ -18,6 +18,9 @@ use craft::ui::contract::CommandSet;
 use craft::ui::menu::PanelRow;
 use craft::ui::runtime::commands::{CommandRef, CommandState};
 use photocraft_engine::BrushSettings;
+// The test modules in this directory (and `tests.rs`) reach `paint` through `use super::*`.
+#[cfg(test)]
+use photocraft_engine::paint;
 use serde_json::{Map, Value, json};
 
 use crate::PhotocraftApp;
