@@ -7,6 +7,16 @@ use photocraft_geom::{Rect, TILE_SIZE, TileCoord};
 use photocraft_raster::{AllocationError, Interrupt, Surface};
 
 const PATCH: i32 = 64;
+// A fixed admission cap, independent of CPU count: never retain image-sized results.
+#[cfg(not(target_arch = "wasm32"))]
+const BATCH: usize = 4;
+#[cfg(target_arch = "wasm32")]
+const BATCH: usize = 1;
+
+struct PatchResult {
+    patch: Rect,
+    result: Result<Option<Vec<f32>>, Error>,
+}
 // Conservative allowance for the existing Surface BTreeMap and Arc bookkeeping.
 const TILE_METADATA: usize = 256;
 
@@ -46,7 +56,14 @@ pub fn workspace_bytes(source_tiles: usize, output_tiles: usize, format: PixelFo
     let scratch_bytes = ((PATCH + 2).pow(2) + PATCH.pow(2)) as usize;
     let scratch_bytes =
         scratch_bytes.checked_mul(format.channels()).and_then(|n| n.checked_mul(std::mem::size_of::<f32>())).ok_or(AllocationError::SizeOverflow)?;
-    let scratch_bytes = scratch_bytes.checked_add(std::mem::size_of::<[Option<(&[f32], f64)>; 9]>()).ok_or(AllocationError::SizeOverflow)?;
+    // Every admitted worker may retain both read and result buffers at once. Also
+    // charge its neighbour/Vec stack and all fixed result records before cloning.
+    let scratch_bytes = scratch_bytes
+        .checked_add(std::mem::size_of::<[Option<(&[f32], f64)>; 9]>())
+        .and_then(|n| n.checked_add(2 * std::mem::size_of::<Vec<f32>>()))
+        .and_then(|n| n.checked_mul(BATCH))
+        .and_then(|n| n.checked_add(std::mem::size_of::<[PatchResult; BATCH]>()))
+        .ok_or(AllocationError::SizeOverflow)?;
     output_tiles
         .checked_mul(tile_bytes.checked_add(TILE_METADATA).ok_or(AllocationError::SizeOverflow)?)
         .and_then(|n| n.checked_add(source_tiles.checked_mul(TILE_METADATA)?))
@@ -63,7 +80,7 @@ pub fn workspace_bytes(source_tiles: usize, output_tiles: usize, format: PixelFo
 /// no profile conversion or float-range clamp is introduced. Edges repeat within `area`.
 ///
 /// Only stored tiles and their immediate neighbours are visited, never the bounding box
-/// between distant tiles. Scratch is at most one 66x66 input and one 64x64 output patch.
+/// between distant tiles. Scratch is at most four 66x66 inputs and four 64x64 output patches (one on wasm).
 /// `max_extra_bytes` first protects coordinate storage, then admits unique candidate
 /// output tiles, scratch and conservative metadata before the Surface COW clone. The underlying
 /// raster API's map/Arc metadata allocations remain infallible; pixel buffers are fallible.
@@ -104,6 +121,8 @@ pub fn reduce_noise(source: Surface, area: Rect, amount: u8, max_extra_bytes: us
         return Err(Error::BudgetExceeded { required, limit: max_extra_bytes });
     }
     let mut output = source.clone();
+    let mut batch: [PatchResult; BATCH] = std::array::from_fn(|_| PatchResult { patch: Rect::new(0, 0, 0, 0), result: Ok(None) });
+    let mut count = 0;
     for coordinate in coordinates {
         let region = coordinate.rect().intersect(&area);
         let mut y = region.y0;
@@ -119,17 +138,61 @@ pub fn reduce_noise(source: Surface, area: Rect, amount: u8, max_extra_bytes: us
                 // Missing tiles are constant. Only a patch whose halo reaches stored
                 // pixels can differ, even when two stored tiles are very far apart.
                 if patch.inflate(1).intersect(&area).tiles().any(|tile| source.tile(tile).is_some()) {
-                    smooth_patch(&source, &mut output, patch, area, f64::from(amount) / 100.0)?;
+                    let slot = batch.get_mut(count).ok_or(AllocationError::SizeOverflow)?;
+                    slot.patch = patch;
+                    count += 1;
+                    if count == BATCH {
+                        run_batch(&source, &mut output, &mut batch, area, f64::from(amount) / 100.0, interrupt)?;
+                        count = 0;
+                    }
                 }
                 x = x1;
             }
             y = y1;
         }
     }
+    if count > 0 {
+        let pending = batch.get_mut(..count).ok_or(AllocationError::SizeOverflow)?;
+        run_batch(&source, &mut output, pending, area, f64::from(amount) / 100.0, interrupt)?;
+    }
     Ok(output)
 }
 
-fn smooth_patch(source: &Surface, output: &mut Surface, patch: Rect, area: Rect, mix: f64) -> Result<(), AllocationError> {
+fn run_batch(source: &Surface, output: &mut Surface, batch: &mut [PatchResult], area: Rect, mix: f64, interrupt: &Interrupt<'_>) -> Result<(), Error> {
+    if interrupt.cancelled() {
+        return Err(Error::Cancelled);
+    }
+    crate::par::chunks_mut(batch, 1, true, |_, chunk| {
+        if let Some(slot) = chunk.first_mut() {
+            slot.result = compute_patch(source, slot.patch, area, mix, interrupt);
+        }
+    });
+    if interrupt.cancelled() {
+        return Err(Error::Cancelled);
+    }
+    // Reject the entire batch before publishing anything if any worker failed.
+    for slot in batch.iter_mut() {
+        if slot.result.is_err() {
+            return std::mem::replace(&mut slot.result, Ok(None)).map(|_| ());
+        }
+    }
+    // Only this thread mutates the COW tile map. Preserve serial patch order and
+    // quantization; all workers read the same immutable pre-smoothing source.
+    for slot in batch {
+        if interrupt.cancelled() {
+            return Err(Error::Cancelled);
+        }
+        if let Some(samples) = std::mem::replace(&mut slot.result, Ok(None))? {
+            output.try_write_region(slot.patch, &samples)?;
+        }
+    }
+    Ok(())
+}
+
+fn compute_patch(source: &Surface, patch: Rect, area: Rect, mix: f64, interrupt: &Interrupt<'_>) -> Result<Option<Vec<f32>>, Error> {
+    if interrupt.cancelled() {
+        return Err(Error::Cancelled);
+    }
     let read = patch.inflate(1).intersect(&area);
     let samples = source.try_read_region(read)?;
     let channels = source.channels();
@@ -147,6 +210,9 @@ fn smooth_patch(source: &Surface, output: &mut Surface, patch: Rect, area: Rect,
         samples.get(start..start.checked_add(channels).ok_or(AllocationError::SizeOverflow)?).ok_or(AllocationError::SizeOverflow)
     };
     for y in patch.y0..patch.y1 {
+        if interrupt.cancelled() {
+            return Err(Error::Cancelled);
+        }
         for x in patch.x0..patch.x1 {
             let centre = pixel(x, y)?;
             let centre_alpha = alpha.and_then(|a| centre.get(a)).copied().unwrap_or(1.0);
@@ -195,9 +261,13 @@ fn smooth_patch(source: &Surface, output: &mut Surface, patch: Rect, area: Rect,
             }
         }
     }
-    if changed { output.try_write_region(patch, &result) } else { Ok(()) }
+    Ok(changed.then_some(result))
 }
 
 #[cfg(test)]
 #[path = "resize_noise_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "resize_noise_serial_reference.rs"]
+mod serial_reference;

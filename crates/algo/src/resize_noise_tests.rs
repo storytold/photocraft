@@ -182,3 +182,65 @@ fn reused_neighbours_preserve_nonfinite_centres_and_exclude_values_per_channel()
     // still contribute. The right neighbour has no coverage, excluding every channel.
     assert_eq!(centre, [(4.0f64 / 3.0) as f32, (24.0f64 / 7.0) as f32, (36.0f64 / 7.0) as f32, 1.0]);
 }
+
+#[test]
+fn bounded_parallel_batches_match_the_frozen_serial_pixels_across_native_depths() {
+    // Cross both patch and tile boundaries, with more patches than one native batch.
+    let area = Rect::new(-4, 240, 132, 338);
+    for format in formats().flat_map(|format| [format, PixelFormat { alpha: false, ..format }]) {
+        let mut source = noise(format, area);
+        let mut samples = source.try_read_region(area).unwrap();
+        for (i, pixel) in samples.chunks_exact_mut(format.channels()).enumerate() {
+            if format.alpha {
+                *pixel.last_mut().unwrap() = if i % 7 == 0 { 0.0 } else { (i % 5) as f32 / 4.0 };
+            }
+            if format.sample == SampleType::F32 && i % 19 == 0 {
+                pixel[0] = f32::from_bits(0x7fc0_1234);
+            }
+        }
+        source.try_write_region(area, &samples).unwrap();
+        source.write_pixel(100_000, -100_000, &vec![0.25; format.channels()]);
+        let original = bits(&source, area);
+        let generation = source.generation();
+        for amount in [1, 50, 100] {
+            let serial = serial_reference::reduce_noise(source.clone(), area, amount, BUDGET, &Interrupt::NONE).unwrap();
+            let parallel = reduce_noise(source.clone(), area, amount, BUDGET, &Interrupt::NONE).unwrap();
+            assert_eq!(bits(&parallel, area), bits(&serial, area), "{format:?}, amount {amount}");
+            assert_eq!(parallel.tile_count(), serial.tile_count());
+            assert_eq!(parallel.default_pixel(), serial.default_pixel());
+            assert_eq!(bits(&parallel, Rect::new(100_000, -100_000, 100_001, -99_999)), bits(&serial, Rect::new(100_000, -100_000, 100_001, -99_999)));
+        }
+        assert_eq!(source.generation(), generation);
+        assert_eq!(bits(&source, area), original, "COW source: {format:?}");
+    }
+}
+
+#[test]
+fn concurrent_scratch_is_admitted_before_the_cow_clone() {
+    let area = Rect::new(0, 0, 128, 128);
+    let source = noise(PixelFormat::RGBA8, area);
+    let original = bits(&source, area);
+    let serial_need = serial_reference::workspace_bytes(1, 1, source.format()).unwrap();
+    let required = workspace_bytes(1, 1, source.format()).unwrap();
+    assert!(required > serial_need, "worker scratch and fixed records must be charged");
+    assert!(
+        matches!(reduce_noise(source.clone(), area, 100, required - 1, &Interrupt::NONE), Err(Error::BudgetExceeded { required: actual, .. }) if actual == required)
+    );
+    assert_eq!(bits(&source, area), original);
+    let output = reduce_noise(source, area, 100, required, &Interrupt::NONE).unwrap();
+    assert_eq!(output.format(), PixelFormat::RGBA8);
+}
+
+#[test]
+fn cancellation_inside_a_batch_leaves_the_original_surface_unchanged() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let area = Rect::new(0, 0, 256, 256);
+    let source = noise(PixelFormat::RGBA32F, area);
+    let original = bits(&source, area);
+    let checks = AtomicUsize::new(0);
+    let cancel = || checks.fetch_add(1, Ordering::Relaxed) >= 32;
+    let interrupt = Interrupt::new(&cancel, &|_| {});
+    assert!(matches!(reduce_noise(source.clone(), area, 100, BUDGET, &interrupt), Err(Error::Cancelled)));
+    assert!(checks.load(Ordering::Relaxed) > 32);
+    assert_eq!(bits(&source, area), original);
+}
