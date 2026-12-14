@@ -369,3 +369,39 @@ fn a_large_unfaithful_calculations_request_drops_the_previous_overlay() {
     reduced_preview(&mut app, id, 1, 1, &background);
     assert!(shown_plane(&mut app).0 > 1, "returning to a supported source restores the preview");
 }
+
+#[test]
+fn native_shape_transparency_previews_the_far_edge_only_at_a_faithful_scale() {
+    let mut app = proxy_fixture(64);
+    app.session.set_active(0);
+    let raster = run(&mut app, "layer.new.layer", json!({"name": "Raster control"}))["layer"].as_u64().unwrap();
+    let shape = run(&mut app, "shape.create", json!({"kind": "rect", "rect": [46, 44, 10, 10], "fill": "#ff0000"}));
+    let shape = photocraft_doc::LayerId(shape["layer"].as_u64().unwrap());
+    let white = app.session.documents()[1].doc.layers[0].id.0.to_string();
+    app.session.set_active(1);
+    let id = open(&mut app);
+    reduced_preview(&mut app, id, 2, 1, &white);
+    set(&mut app, id, "blending", json!("multiply")).unwrap();
+
+    for layer in [raster, shape.0] {
+        reduced_preview(&mut app, id, 1, 0, &layer.to_string());
+        set(&mut app, id, "source1Channel", json!("transparency")).unwrap();
+        assert!(shown_plane(&mut app).0 > 1, "raster and cached shapes can reduce");
+    }
+    app.session.set_active(0);
+    app.session
+        .edit("Drop shape cache", |doc, _| {
+            let photocraft_doc::LayerContent::Shape(shape) = &mut doc.layer_mut(shape).unwrap().content else {
+                return Err(photocraft_engine::EngineError::Other("fixture did not create a shape".into()));
+            };
+            assert!(shape.cache.take().is_some());
+            Ok(())
+        })
+        .unwrap();
+    app.session.set_active(1);
+
+    let (k, shown) = shown_plane(&mut app);
+    assert_eq!(k, 1);
+    assert!(shown[49 * 64 + 51] > shown[10 * 64 + 10], "native alpha stays at the shape's far-edge coordinates");
+    assert_plane_matches_ok(&mut app, id, shown);
+}

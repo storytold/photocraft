@@ -413,6 +413,7 @@ impl ResolvedSource {
                 }
             }
             ChanRef::Transparency if self.merged_transparency => merged(),
+            ChanRef::Transparency => self.layer.or(self.active).and_then(|id| doc.layer(id)).is_none_or(|layer| !uncached_shape(layer)),
             ChanRef::VectorMask => {
                 self.layer.or(self.active).and_then(|id| doc.layer(id)).and_then(|layer| layer.vector_mask.as_ref()).is_none_or(|mask| mask.path.is_empty())
             }
