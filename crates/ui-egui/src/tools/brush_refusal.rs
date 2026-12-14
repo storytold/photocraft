@@ -28,6 +28,13 @@ pub const REMOVE_LOCKED: &str = "Can't use the tool because the layer is locked.
 pub const INDEXED: &str = "Could not use the {tool} because it does not work with Indexed Color images (convert image to RGB Color mode to edit).";
 pub const BITMAP: &str = "Could not use the {tool} because it does not work with Bitmap images (convert image to Grayscale mode to edit).";
 
+/// The kind of canvas press being checked for refusal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PressContext {
+    Stroke,
+    MixerAltLoad,
+}
+
 /// The tool's name in the colour-mode alerts, for the tools whose wording was measured: the Dodge,
 /// Burn, Sponge, Blur, Sharpen and Smudge tools. Kept apart from [`tool_name`]: the layer alerts
 /// aren't wired for all of them yet (#12685).
@@ -80,7 +87,7 @@ pub fn tool_name(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
 /// transparent pixels is no refusal, and a group's targeted mask paints. A tool with a
 /// [`mode_tool_name`] gets its colour-mode alert first, in an Indexed Color or Bitmap document; the
 /// Pattern Stamp only the engine's, for any pattern in an Indexed Color document.
-pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
+pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool, context: PressContext) -> Option<String> {
     // The Pattern Stamp's colour-mode alert depends on its pattern too (#12887).
     if tool == Tool::PatternStamp {
         use photocraft_engine::retouch_cmds::{PATTERN_STAMP_INDEXED_REFUSAL, pattern_stamp_press_refusal};
@@ -255,7 +262,8 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
         Tool::MixerBrush => app.session.active().is_some_and(crate::app::mixer_refuses_adjustment_content),
         _ => false,
     };
-    if !hidden && measured && adjustment_content_targeted(app) {
+    let mixer_alt_load = tool == Tool::MixerBrush && context == PressContext::MixerAltLoad;
+    if !hidden && measured && adjustment_content_targeted(app) && !mixer_alt_load {
         return Some(crate::i18n::fmt(tl!(CONTENT), &[("tool", name)]));
     }
     let template = if hidden { HIDDEN } else { layer_refusal(app, tool)? };

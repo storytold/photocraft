@@ -304,12 +304,12 @@ fn hidden_target(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
 /// The press-time refusals: a hidden target layer, and for the tools with an alert in `brush_refusal` a locked layer or
 /// a group's pixels. Those tools say why in an alert; the other tools say a hidden target in the status bar. True when
 /// the press is refused.
-fn press_refused(app: &mut PhotocraftApp, tool: Tool) -> bool {
+fn press_refused(app: &mut PhotocraftApp, tool: Tool, context: crate::brush_refusal::PressContext) -> bool {
     if crate::eraser_ui::background_eraser_blocked(app, tool) {
         return true;
     }
     let hidden = hidden_target(app, tool);
-    if let Some(message) = crate::brush_refusal::alert(app, tool, hidden.is_some()) {
+    if let Some(message) = crate::brush_refusal::alert(app, tool, hidden.is_some(), context) {
         let _ = crate::dialogs::alerts::alert(app, message);
         return true;
     }
@@ -541,6 +541,11 @@ impl Preflight<'_, '_> {
         let tool = self.tool;
         let pressure = pointer.sample.pressure;
         let mods = pointer.mods;
+        let context = if pointer.button == PointerButton::Primary && super::cursor_policy::alt_loads_mixer(tool, mods) && !mods.cmd {
+            crate::brush_refusal::PressContext::MixerAltLoad
+        } else {
+            crate::brush_refusal::PressContext::Stroke
+        };
         self.scope.with_app(|app| {
             // The Adjustment Brush paints a new layer's mask whatever the active layer is (hidden, locked, a group or
             // type): only Indexed Color refuses it (#12519).
@@ -554,7 +559,7 @@ impl Preflight<'_, '_> {
             // The Spot Healing Brush's Alt-click heals nothing whatever the target is, so its alert comes before the
             // target-painting refusals (#12563).
             crate::retouch_ui::spot_healing_alt_click(app, tool, mods)
-                || (!picks && press_refused(app, tool))
+                || (!picks && press_refused(app, tool, context))
                 || crate::rasterize_prompt::intercept(app, tool, at[0], at[1], pressure)
                 || refuse_group(app, tool)
                 || crate::retouch_ui::clone_stamp_without_source(app, tool)
