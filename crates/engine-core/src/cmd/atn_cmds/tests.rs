@@ -6797,10 +6797,19 @@ fn gradient_fill_steps_export_and_import_back() {
             "gradient.fill.set",
             json!({"stops": [[0, "#ff0000"], [1, "#0000ff"]], "transparency": [[0, 100], [1, 100]], "midpoints": [], "method": "classic", "smoothness": 100}),
         ),
-        ("gradient.fill.set", json!({"style": "linear", "stops": [[0, "#ff0000"], [1, "#0000ff"]], "transparency": [[0, 100], [1, 100]], "midpoints": [], "method": "classic"})),
-        ("gradient.fill.set", json!({"stops": [[0, "#ff0000"], [1, "#0000ff"]], "transparency": [[0, 100], [1, 100]], "midpoints": [], "method": "classic", "smoothness": 0})),
+        (
+            "gradient.fill.set",
+            json!({"style": "linear", "stops": [[0, "#ff0000"], [1, "#0000ff"]], "transparency": [[0, 100], [1, 100]], "midpoints": [], "method": "classic"}),
+        ),
+        (
+            "gradient.fill.set",
+            json!({"stops": [[0, "#ff0000"], [1, "#0000ff"]], "transparency": [[0, 100], [1, 100]], "midpoints": [], "method": "classic", "smoothness": 0}),
+        ),
         ("layer.newFillLayer.gradient", json!({"from": "#ff0000", "to": "#0000ff", "smoothness": 0})),
-        ("gradient.fill.set", json!({"style": "radial", "stops": [[0, "#ff0000"], [1, "#0000ff"]], "transparency": [[0, 100], [1, 100]], "midpoints": [], "smoothness": 100})),
+        (
+            "gradient.fill.set",
+            json!({"style": "radial", "stops": [[0, "#ff0000"], [1, "#0000ff"]], "transparency": [[0, 100], [1, 100]], "midpoints": [], "smoothness": 100}),
+        ),
         ("layer.newFillLayer.gradient", json!({"from": "#ff0000", "to": "#0000ff", "method": "perceptual", "smoothness": 100})),
         ("gradient.fill.set", json!({"stops": [[0, "foreground"], [1, "#0000ff"]], "transparency": [[0, 100], [1, 100]], "midpoints": [0.5]})),
         ("gradient.fill.set", json!({"from": [0, 0], "stops": [[0, "#ff0000"], [1, "#0000ff"]], "transparency": [[0, 100], [1, 100]], "midpoints": [0.5]})),
