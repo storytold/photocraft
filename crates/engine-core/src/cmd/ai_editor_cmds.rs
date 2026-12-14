@@ -26,6 +26,13 @@ pub(crate) struct Editor {
     published: Option<Arc<Document>>,
     versions: Vec<Arc<Document>>,
     selected_version: usize,
+    identity: Arc<()>,
+    pending: Option<Publication>,
+}
+
+struct Publication {
+    token: Arc<()>,
+    job: Option<crate::jobs::JobId>,
 }
 
 impl Editor {
@@ -62,6 +69,10 @@ impl Session {
     }
     pub fn image_workspace_active(&self) -> bool {
         self.image_workspace.as_ref().is_some_and(|editor| editor.active)
+    }
+    /// Only the exact still-running publication blocks retry or local editing.
+    pub fn image_workspace_publishing(&self) -> bool {
+        self.image_workspace.as_ref().and_then(|editor| editor.pending.as_ref()).and_then(|pending| pending.job).is_some_and(|id| self.job(id).is_some())
     }
     pub fn image_workspace_dirty(&self) -> bool {
         self.image_workspace.as_ref().is_some_and(Editor::dirty)
@@ -136,6 +147,8 @@ fn enter(s: &mut Session) -> Result<Value> {
         working: Box::new(working),
         versions: Vec::new(),
         selected_version: 0,
+        identity: Arc::new(()),
+        pending: None,
     };
     editor.remember();
     s.image_workspace = Some(editor);
@@ -152,28 +165,72 @@ pub(crate) fn document_closing(s: &mut Session, id: DocId) {
 }
 
 fn leave(s: &mut Session) -> Result<Value> {
-    if !s.image_workspace_active() {
+    if s.image_workspace_publishing() {
+        return Err(EngineError::Other("The workspace result is still being applied.".into()));
+    }
+    let Some(editor) = s.image_workspace.as_ref().filter(|editor| editor.active) else {
+        return Ok(json!({"active":false,"changed":false}));
+    };
+    let result = editor.document().cloned();
+    let changed = result.is_some() && (editor.dirty() || s.documents().is_empty());
+    if !changed {
+        if let Some(editor) = &mut s.image_workspace {
+            editor.active = false;
+        }
         return Ok(json!({"active":false,"changed":false}));
     }
-    let Some(mut editor) = s.image_workspace.take() else { return Ok(json!({"active":false,"changed":false})) };
-    let result = publish(s, &editor);
-    match result {
-        Ok((changed, placement)) => {
-            editor.published = editor.document().cloned();
-            editor.active = false;
-            s.image_workspace = Some(editor);
+    let Some(result) = result else { return Ok(info(s)) };
+    let destination =
+        editor.source.as_ref().filter(|source| !source.closed).and_then(|source| s.documents().iter().position(|state| state.doc.id == source.id));
+    let identity = Arc::clone(&editor.identity);
+    let token = Arc::new(());
+    if let Some(editor) = &mut s.image_workspace {
+        editor.pending = Some(Publication { token: Arc::clone(&token), job: None });
+    }
+    let placed = publish(s, result, destination, identity, Arc::clone(&token));
+    match placed {
+        Ok(placement) => {
+            if let Some(id) = placement.get("job").and_then(Value::as_u64)
+                && let Some(pending) = s.image_workspace.as_mut().and_then(|editor| editor.pending.as_mut())
+                && Arc::ptr_eq(&pending.token, &token)
+            {
+                pending.job = Some(crate::jobs::JobId(id));
+            }
             let warnings = placement.get("warnings").cloned().unwrap_or_else(|| json!([]));
-            Ok(json!({"active":false,"changed":changed,"placement":placement,"warnings":warnings}))
+            Ok(json!({"active":s.image_workspace_active(),"changed":true,"placement":placement,"warnings":warnings}))
         }
         Err(error) => {
-            // A decode/format/resource failure leaves the local result available to retry/export.
-            s.image_workspace = Some(editor);
+            if let Some(editor) = &mut s.image_workspace
+                && editor.pending.as_ref().is_some_and(|pending| Arc::ptr_eq(&pending.token, &token))
+            {
+                editor.pending = None;
+            }
             Err(error)
         }
     }
 }
 
+/// Called only after the canonical placement has actually applied successfully. A cancelled
+/// older job cannot retire a different workspace, even if its source document ID is reused.
+fn published(s: &mut Session, identity: &Arc<()>, token: &Arc<()>, result: Arc<Document>) {
+    if let Some(editor) = &mut s.image_workspace
+        && Arc::ptr_eq(&editor.identity, identity)
+        && editor.pending.as_ref().is_some_and(|pending| Arc::ptr_eq(&pending.token, token))
+    {
+        editor.active = !editor.document().is_some_and(|current| Arc::ptr_eq(current, &result));
+        editor.published = Some(result);
+        editor.pending = None;
+    }
+}
+
 fn discard(s: &mut Session) -> Result<Value> {
+    let pending = s.image_workspace.as_ref().and_then(|editor| editor.pending.as_ref()).and_then(|pending| pending.job);
+    if let Some(id) = pending.filter(|id| s.job(*id).is_some())
+        && !s.cancel_job(id)
+    {
+        return Err(EngineError::Other("Wait for the workspace result to finish applying.".into()));
+    }
+
     let Some(mut editor) = s.image_workspace.take() else { return Ok(json!({"active":false,"changed":false})) };
     let mut working = Session::new();
     working.authorize = s.authorize;
@@ -184,6 +241,7 @@ fn discard(s: &mut Session) -> Result<Value> {
     if let Some(published) = editor.published.as_ref() {
         working.add_document((**published).clone(), None);
     }
+    editor.pending = None;
     editor.working = Box::new(working);
     editor.published = editor.document().cloned();
     editor.versions.clear();
@@ -193,50 +251,55 @@ fn discard(s: &mut Session) -> Result<Value> {
     Ok(json!({"active":false,"changed":false}))
 }
 
-fn publish(s: &mut Session, editor: &Editor) -> Result<(bool, Value)> {
-    let Some(result) = editor.document() else { return Ok((false, Value::Null)) };
-    if !editor.dirty() && !s.documents().is_empty() {
-        return Ok((false, Value::Null));
-    }
-    let mut placement = Value::Null;
-    let destination =
-        editor.source.as_ref().filter(|source| !source.closed).and_then(|source| s.documents().iter().position(|state| state.doc.id == source.id));
+fn publish(s: &mut Session, result: Arc<Document>, destination: Option<usize>, identity: Arc<()>, token: Arc<()>) -> Result<Value> {
     if let Some(destination) = destination {
-        // Encode before changing the active document. Source depth/mode/profile remain in the
-        // working image; the native bundle preserves all supported sample depths; Place owns destination conversion.
+        // Encode before switching documents. The native bundle retains mode/depth/profile;
+        // canonical Place owns destination conversion, target validation and one History step.
         let name = format!("image-edit-output-{}.pcraft", chrono::Utc::now().timestamp_millis());
         let output =
-            photocraft_io::export(result, "pcraft", &photocraft_io::ExportOptions::default()).map_err(|error| EngineError::Other(error.to_string()))?;
+            photocraft_io::export(&result, "pcraft", &photocraft_io::ExportOptions::default()).map_err(|error| EngineError::Other(error.to_string()))?;
         let previous = s.active().map(|state| state.doc.id);
         s.set_active(destination);
-        let placed = crate::file_cmds::place_bytes(
-            s,
-            &name,
-            output.bytes,
-            None,
-            &json!({
-                "fit":false,"smartObject":true,"frame":false,"centerOnSelection":false,
-            }),
-        );
-        placement = match placed {
-            Ok(reply) => reply,
-            Err(error) => {
-                if let Some(index) = previous.and_then(|id| s.documents().iter().position(|state| state.doc.id == id)) {
-                    s.set_active(index);
-                }
-                return Err(error);
-            }
-        };
+        let placed = (|| {
+            let input = crate::file_cmds::PlaceInput::new(
+                s,
+                &name,
+                output.bytes,
+                None,
+                &json!({"fit":false,"smartObject":true,"frame":false,"centerOnSelection":false}),
+            )?;
+            crate::jobs::run_stepped(
+                s,
+                crate::file_cmds::PLACE_EMBEDDED,
+                true,
+                crate::file_cmds::PlaceSteps::new(input, s.cooperative_jobs()),
+                move |session, prepared| {
+                    if !session.image_workspace.as_ref().is_some_and(|editor| {
+                        Arc::ptr_eq(&editor.identity, &identity) && editor.pending.as_ref().is_some_and(|pending| Arc::ptr_eq(&pending.token, &token))
+                    }) {
+                        return Err(EngineError::Other("The workspace result no longer belongs to this editor.".into()));
+                    }
+                    let reply = crate::file_cmds::apply_place(session, prepared)?;
+                    published(session, &identity, &token, result);
+                    Ok(reply)
+                },
+            )
+        })();
+        if placed.is_err()
+            && let Some(index) = previous.and_then(|id| s.documents().iter().position(|state| state.doc.id == id))
+        {
+            s.set_active(index);
+        }
+        placed
     } else {
-        // A closed source never aliases a reopened document, and a session without a source
-        // creates a new tab rather than replacing whichever unrelated document is active.
-        let mut doc = (**result).clone();
+        let mut doc = (*result).clone();
         doc.id = DocId::fresh();
         doc.name = "Untitled".into();
         doc.resolution_dpi = 72.0;
         s.add_document(doc, None);
+        published(s, &identity, &token, result);
+        Ok(Value::Null)
     }
-    Ok((true, placement))
 }
 
 fn edit(s: &mut Session, id: &str, params: Value) -> Result<Value> {
@@ -269,6 +332,9 @@ fn redo_available(s: &Session) -> std::result::Result<(), String> {
 }
 
 fn available(s: &Session) -> std::result::Result<(), String> {
+    if s.image_workspace_publishing() {
+        return Err("The workspace result is still being applied.".into());
+    }
     s.image_workspace.as_ref().filter(|editor| editor.active).and_then(Editor::document).map(|_| ()).ok_or_else(|| "No image in the image workspace.".into())
 }
 
@@ -336,14 +402,29 @@ pub fn specs() -> Vec<CommandSpec> {
             empty_params(p)?;
             discard(s)
         }),
-        cmd!("workspace.image.info", "Image Workspace State", [], None, "{}", super::always, |s, p| {
-            empty_params(p)?;
-            Ok(info(s))
-        }),
+        CommandSpec {
+            id: "workspace.image.info",
+            label: "Image Workspace State",
+            menu: &[],
+            shortcut: None,
+            params: "{}",
+            enabled: super::always,
+            run: |s, p| {
+                empty_params(p)?;
+                Ok(info(s))
+            },
+            journal: false,
+        },
         cmd!("workspace.image.crop", "Crop Workspace Image", [], None, r#"{"x":px,"y":px,"width":px,"height":px,"angle":degrees=0}"#, available, |s, p| {
-            let mut params = p.clone();
-            if let Some(fields) = params.as_object_mut() {
-                fields.insert("deleteCroppedPixels".into(), Value::Bool(true));
+            let fields = p.as_object().ok_or_else(|| EngineError::Other("Crop options must be an object.".into()))?;
+            let mut params = json!({"deleteCroppedPixels":true});
+            for key in ["x", "y", "width", "height", "angle"] {
+                if let Some(value) = fields.get(key) {
+                    if !value.is_number() {
+                        return Err(EngineError::Other(format!("{key} must be a number.")));
+                    }
+                    params[key] = value.clone();
+                }
             }
             edit(s, "image.crop", params)
         }),
@@ -390,8 +471,15 @@ pub fn specs() -> Vec<CommandSpec> {
             if let Some(authorize) = s.authorize {
                 authorize("file.saveACopy", &params)?;
             }
-            let editor = s.image_workspace.as_mut().ok_or_else(|| EngineError::Other("No image in the image workspace.".into()))?;
-            editor.working.execute("file.saveACopy", params)
+            let doc = s.image_workspace_document().cloned().ok_or_else(|| EngineError::Other("No image in the image workspace.".into()))?;
+            // Save a Copy materializes inherited mask-overlay metadata. Perform that write in
+            // an export-only session so Download cannot dirty or replace the local snapshot.
+            let mut export = Session::new();
+            export.authorize = s.authorize;
+            export.edit_prefs(|prefs| *prefs = s.prefs().clone());
+            export.color_mut().settings = s.color().settings.clone();
+            export.add_document((*doc).clone(), None);
+            export.execute("file.saveACopy", params)
         }),
         cmd!("workspace.image.undo", "Undo Workspace Edit", [], None, "{}", undo_available, |s, p| {
             empty_params(p)?;

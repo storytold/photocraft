@@ -173,6 +173,10 @@ fn explicit_png_download_preserves_native_working_image_and_source() {
     s.execute(ENTER, json!({})).unwrap();
     s.execute("workspace.image.rotate", json!({})).unwrap();
     let local = s.image_workspace_document().unwrap().clone();
+    let revision = s.image_workspace_revision();
+    let history = s.image_workspace.as_ref().unwrap().working.active().unwrap().history.past_len();
+    let dirty = s.image_workspace_dirty();
+    let pixels = photocraft_compose::render(&local, local.bounds()).px.clone();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("result.png");
     s.execute("workspace.image.download", json!({"path":path})).unwrap();
@@ -180,6 +184,153 @@ fn explicit_png_download_preserves_native_working_image_and_source() {
     assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
     let result = photocraft_io::import("result.png", &bytes).unwrap().document;
     assert_eq!((result.size.width, result.size.height), (8, 12));
+    assert_eq!(s.image_workspace_revision(), revision);
+    assert_eq!(s.image_workspace_dirty(), dirty);
+    assert_eq!(s.image_workspace.as_ref().unwrap().working.active().unwrap().history.past_len(), history);
+    assert_eq!(photocraft_compose::render(s.image_workspace_document().unwrap(), local.bounds()).px, pixels);
+    assert_eq!(s.image_workspace_document().unwrap().depth, local.depth);
+    assert_eq!(s.image_workspace_document().unwrap().layers.len(), local.layers.len());
     assert!(Arc::ptr_eq(&local, s.image_workspace_document().unwrap()));
     assert!(Arc::ptr_eq(&before, &s.active().unwrap().doc));
+}
+
+fn queued(s: &mut Session) -> crate::jobs::JobId {
+    s.set_cooperative_jobs(true);
+    s.set_job_step_budget(std::time::Duration::ZERO);
+    match s.start(LEAVE, json!({})).unwrap() {
+        crate::jobs::Started::Job(id) => id,
+        other => panic!("expected actual queued placement: {other:?}"),
+    }
+}
+fn finish(s: &mut Session, id: crate::jobs::JobId) -> crate::jobs::JobEvent {
+    s.set_job_step_budget(std::time::Duration::from_millis(50));
+    for _ in 0..1000 {
+        if let Some(event) = s.poll_jobs().into_iter().find(|event| event.id == id) {
+            return event;
+        }
+    }
+    panic!("queued placement did not finish");
+}
+
+#[test]
+fn actual_queued_apply_keeps_draft_until_success_and_rejects_duplicate_apply() {
+    let mut s = source(16);
+    let before = s.active().unwrap().doc.clone();
+    let steps = s.active().unwrap().history.past_len();
+    s.execute(ENTER, json!({})).unwrap();
+    s.execute("workspace.image.rotate", json!({})).unwrap();
+    let local = s.image_workspace_document().unwrap().clone();
+    let id = queued(&mut s);
+    assert!(s.image_workspace_active() && s.image_workspace_dirty() && s.image_workspace_publishing());
+    assert!(Arc::ptr_eq(&before, &s.active().unwrap().doc));
+    assert!(s.start(LEAVE, json!({})).is_err());
+    assert!(!s.is_enabled("workspace.image.rotate"));
+    assert!(matches!(finish(&mut s, id).outcome, crate::jobs::JobOutcome::Done(_)));
+    assert!(!s.image_workspace_active() && !s.image_workspace_dirty() && !s.image_workspace_publishing());
+    assert!(Arc::ptr_eq(&local, s.image_workspace_document().unwrap()));
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
+}
+
+#[test]
+fn actual_cancelled_job_keeps_result_for_retry_and_discard_cancels_only_its_job() {
+    let mut s = source(8);
+    let before = s.active().unwrap().doc.clone();
+    s.execute(ENTER, json!({})).unwrap();
+    s.execute("workspace.image.rotate", json!({})).unwrap();
+    let id = queued(&mut s);
+    assert!(s.cancel_job(id));
+    assert!(s.image_workspace_active() && s.image_workspace_dirty());
+    assert!(Arc::ptr_eq(&before, &s.active().unwrap().doc));
+    let retry = queued(&mut s);
+    assert!(matches!(finish(&mut s, retry).outcome, crate::jobs::JobOutcome::Done(_)));
+    s.execute(ENTER, json!({})).unwrap();
+    s.execute("workspace.image.rotate", json!({})).unwrap();
+    let id = queued(&mut s);
+    s.execute("workspace.image.discard", json!({})).unwrap();
+    assert!(s.job(id).is_none());
+    let published = s.active().unwrap().doc.clone();
+    s.execute("file.new", json!({"width":5,"height":7})).unwrap();
+    s.execute(ENTER, json!({})).unwrap();
+    for _ in 0..5 {
+        s.poll_jobs();
+    }
+    assert!(s.image_workspace_active());
+    assert_eq!(s.image_workspace_document().unwrap().size.width, 5);
+    assert!(Arc::ptr_eq(&published, &s.documents()[0].doc));
+}
+
+#[test]
+fn queued_result_cannot_apply_to_closed_and_reopened_source_identity() {
+    let mut s = source(8);
+    let saved = s.active().unwrap().doc.clone();
+    s.execute(ENTER, json!({})).unwrap();
+    s.execute("workspace.image.rotate", json!({})).unwrap();
+    let id = queued(&mut s);
+    s.close(0).unwrap();
+    s.add_document((*saved).clone(), None);
+    let reopened = s.active().unwrap().doc.clone();
+    s.poll_jobs();
+    assert!(s.job(id).is_none());
+    assert!(Arc::ptr_eq(&reopened, &s.active().unwrap().doc));
+    assert!(s.image_workspace_active() && s.image_workspace_dirty());
+    s.execute(LEAVE, json!({})).unwrap();
+    assert_eq!(s.documents().len(), 2);
+    assert!(Arc::ptr_eq(&reopened, &s.documents()[0].doc));
+}
+
+#[test]
+fn actual_failed_apply_retains_draft_and_retries_after_target_changes() {
+    let mut s = source(8);
+    s.execute(ENTER, json!({})).unwrap();
+    s.execute("workspace.image.rotate", json!({})).unwrap();
+    let id = queued(&mut s);
+    // A trusted internal writer can change the target while a worker owns its old snapshot.
+    s.edit("Concurrent internal edit", |doc, _| {
+        doc.name = "Newer source".into();
+        Ok(())
+    })
+    .unwrap();
+    let changed = s.active().unwrap().doc.clone();
+    assert!(!matches!(finish(&mut s, id).outcome, crate::jobs::JobOutcome::Done(_)));
+    assert!(Arc::ptr_eq(&changed, &s.active().unwrap().doc));
+    assert!(s.image_workspace_active() && s.image_workspace_dirty());
+    let retry = queued(&mut s);
+    assert!(matches!(finish(&mut s, retry).outcome, crate::jobs::JobOutcome::Done(_)));
+    assert_eq!(s.active().unwrap().doc.name, "Newer source");
+}
+
+#[test]
+fn layered_capture_is_the_real_composite_and_same_source_reentry_keeps_it() {
+    let mut s = source(8);
+    s.edit("Authored translucent overlay", |doc, active| {
+        let mut layer =
+            photocraft_doc::Layer::new("Overlay", photocraft_doc::LayerContent::Fill(photocraft_doc::Fill::Solid(photocraft_color::Color::rgb(0.1, 0.7, 0.3))));
+        layer.opacity = 0.5;
+        *active = Some(layer.id);
+        doc.layers.push(layer);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x":2,"y":1,"width":5,"height":4})).unwrap();
+    let source = s.active().unwrap().doc.clone();
+    let expected = photocraft_compose::render(&source, source.bounds()).to_rgba8();
+    let history = s.active().unwrap().history.past_len();
+    s.execute(ENTER, json!({})).unwrap();
+    let captured = s.image_workspace_document().unwrap().clone();
+    assert_eq!(captured.layers.len(), 1);
+    assert!(captured.selection.is_none());
+    assert_eq!(photocraft_compose::render(&captured, captured.bounds()).to_rgba8(), expected);
+    assert!(Arc::ptr_eq(&source, &s.active().unwrap().doc));
+    assert_eq!(s.active().unwrap().history.past_len(), history);
+    s.execute(LEAVE, json!({})).unwrap();
+    s.edit("Hide source overlay", |doc, _| {
+        doc.layers.last_mut().unwrap().visible = false;
+        Ok(())
+    })
+    .unwrap();
+    let hidden = s.active().unwrap().doc.clone();
+    s.execute(ENTER, json!({})).unwrap();
+    assert!(Arc::ptr_eq(&captured, s.image_workspace_document().unwrap()));
+    assert!(Arc::ptr_eq(&hidden, &s.active().unwrap().doc));
+    assert_eq!(s.image_workspace_versions().len(), 1);
 }

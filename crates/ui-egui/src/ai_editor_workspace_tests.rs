@@ -299,3 +299,66 @@ fn download_uses_only_png_and_the_snapshot_chosen_before_the_picker() {
     assert_eq!(h.state().session.image_workspace_document().unwrap().size.width, 400);
     assert!(Arc::ptr_eq(&source, &h.state().session.active().unwrap().doc));
 }
+
+#[test]
+fn actual_background_return_waits_for_job_application_and_cancel_keeps_draft() {
+    let mut h = harness(true);
+    enter(&mut h);
+    h.get_by_label("Turn right").click();
+    h.run_steps(4);
+    h.state_mut().background_jobs = true;
+    h.state_mut().session.set_cooperative_jobs(true);
+    let before = h.state().session.active().unwrap().doc.clone();
+    let history = h.state().session.active().unwrap().history.past_len();
+    let ctx = h.ctx.clone();
+    let reply = crate::menus::invoke(h.state_mut(), &ctx, "workspace.image.leave", json!({})).unwrap();
+    let job = photocraft_engine::jobs::JobId(reply["job"].as_u64().expect("actual queued job"));
+    assert!(h.state().session.image_workspace_publishing());
+    assert!(h.state().session.image_workspace_active() && h.state().session.image_workspace_dirty());
+    assert!(Arc::ptr_eq(&before, &h.state().session.active().unwrap().doc));
+    assert!(h.state_mut().session.cancel_job(job));
+    h.run_steps(3);
+    assert!(h.state().session.image_workspace_active() && h.state().session.image_workspace_dirty());
+    crate::menus::invoke(h.state_mut(), &ctx, "workspace.image.leave", json!({})).unwrap();
+    for _ in 0..100 {
+        h.run_steps(1);
+        if !h.state().session.image_workspace_publishing() {
+            break;
+        }
+    }
+    assert!(!h.state().session.image_workspace_active());
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), history + 1);
+}
+
+#[test]
+fn actual_background_close_save_waits_for_apply_before_source_save_question() {
+    let mut h = harness(true);
+    enter(&mut h);
+    h.get_by_label("Turn right").click();
+    h.run_steps(4);
+    h.state_mut().background_jobs = true;
+    h.state_mut().session.set_cooperative_jobs(true);
+    let before = h.state().session.active().unwrap().doc.clone();
+    let history = h.state().session.active().unwrap().history.past_len();
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "file.closeAll", json!({})).unwrap();
+    h.run_steps(3);
+    let id = h.state().framework.dialogs.open_dialogs().last().unwrap().id;
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "choice", json!("save")).unwrap();
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    assert!(Arc::ptr_eq(&before, &h.state().session.active().unwrap().doc));
+    assert_eq!(h.state().session.documents().len(), 1);
+    for _ in 0..100 {
+        h.run_steps(1);
+        if h.state().discard.is_some() {
+            break;
+        }
+    }
+    assert!(!h.state().session.image_workspace_active());
+    assert_eq!(h.state().session.documents().len(), 1);
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), history + 1);
+    assert!(h.state().discard.is_some(), "normal source-save decision follows successful placement");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().session.documents().len(), 1);
+}

@@ -38,6 +38,8 @@ pub struct State {
     #[serde(skip)]
     pending_close: Option<(String, serde_json::Value)>,
     #[serde(skip)]
+    close_applying: bool,
+    #[serde(skip)]
     command_root: Option<egui::Id>,
 }
 impl Default for State {
@@ -55,6 +57,7 @@ impl Default for State {
             image_key: None,
             view: FullWindowView::new(),
             pending_close: None,
+            close_applying: false,
             command_root: None,
         }
     }
@@ -186,7 +189,7 @@ fn show_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 
 fn header(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let _ = Row::new().show(ui, |ui, _| {
-        if Button::new(tl!("Return to document")).show(ui).clicked() {
+        if Button::new(tl!("Return to document")).enabled(!app.session.image_workspace_publishing()).show(ui).clicked() {
             run(app, "workspace.image.leave", json!({}));
         }
         ui.heading(tl!("Image workspace"));
@@ -198,7 +201,10 @@ fn header(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 }
             }
         });
-        if Button::new(tl!("Edit new")).show(ui).clicked() && run(app, "workspace.image.leave", json!({})) {
+        if Button::new(tl!("Edit new")).enabled(!app.session.image_workspace_publishing()).show(ui).clicked()
+            && run(app, "workspace.image.leave", json!({}))
+            && !app.session.image_workspace_active()
+        {
             app.ui.chrome.reveal_home(app.session.documents().len());
         }
     });
@@ -341,7 +347,7 @@ fn canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, doc: &photocraft_doc::Docu
             return;
         }
     };
-    let source = Picture { doc, display };
+    let source = Picture { doc, display, key };
     let checker = crate::canvas::document_display::checkerboard(app);
     let state = &mut app.ui.image_workspace;
     let [x, y, w, h] = state.crop;
@@ -473,6 +479,25 @@ pub(crate) fn take_close(app: &mut PhotocraftApp, ctx: &egui::Context) -> bool {
     if app.ui.image_workspace.pending_close.is_none() {
         return false;
     }
+    if app.file_dialog_open() || app.save_options_open() || app.saving() {
+        return true;
+    }
+    if app.ui.image_workspace.close_applying {
+        if app.session.image_workspace_publishing() {
+            return true;
+        }
+        app.ui.image_workspace.close_applying = false;
+        let pending = app.ui.image_workspace.pending_close.take();
+        // Failure/cancellation leaves the isolated image active and recoverable. The existing
+        // jobs UI reports the actual result; never close its source on a queued acknowledgement.
+        if !app.session.image_workspace_active()
+            && let Some((id, params)) = pending
+            && let Err(error) = crate::menus::invoke(app, ctx, &id, params)
+        {
+            crate::notices::error(app, error);
+        }
+        return true;
+    }
     let Some(result) = app.framework.dialogs.take::<HostedUnsavedChangesDialog>() else {
         return true;
     };
@@ -487,10 +512,15 @@ pub(crate) fn take_close(app: &mut PhotocraftApp, ctx: &egui::Context) -> bool {
         },
         _ => return true,
     };
-    if run(app, command, json!({}))
-        && let Err(error) = crate::menus::invoke(app, ctx, &id, params)
-    {
-        crate::notices::error(app, error);
+    if run(app, command, json!({})) {
+        if app.session.image_workspace_publishing() {
+            app.ui.image_workspace.pending_close = Some((id, params));
+            app.ui.image_workspace.close_applying = true;
+        } else if !app.session.image_workspace_active()
+            && let Err(error) = crate::menus::invoke(app, ctx, &id, params)
+        {
+            crate::notices::error(app, error);
+        }
     }
     true
 }
@@ -580,6 +610,7 @@ fn apply_zoom(view: &mut FullWindowView, command: ViewCommands, ppp: f32) {
 /// while the canonical composite keeps all underlying modes and sample depths.
 struct Picture<'a> {
     doc: &'a photocraft_doc::Document,
+    key: (u64, u64, usize),
     display: std::sync::Arc<photocraft_engine::display_color::CanvasDisplay>,
 }
 impl RasterSource for Picture<'_> {
@@ -587,7 +618,7 @@ impl RasterSource for Picture<'_> {
         PixelSize::new(self.doc.size.width, self.doc.size.height)
     }
     fn revision(&self) -> Revision {
-        Revision::of(&(self.doc as *const _ as usize, self.display.key))
+        Revision::of(&(self.key, self.display.key, photocraft_raster::spill::read_error_generation()))
     }
     fn damage(&self, _: Revision) -> Option<PixelRect> {
         None
