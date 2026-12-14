@@ -378,6 +378,15 @@ pub(crate) mod params {
     fn answer_held(app: &mut PhotocraftApp) {
         for id in hosted(app) {
             let Some(result) = dialog_mut(app, id).and_then(HostedParamDialog::take_ok) else { continue };
+            // The Enter that commits a Scale past its range belongs to the range alert, not to OK (#14995).
+            if result.key == crate::filter_dialog::SCALE_EFFECTS
+                && let Some(dialog) = dialog_mut(app, id)
+                && let Some(alert) = dialog.take_range_alert()
+            {
+                dialog.withdraw_ok();
+                let _ = alerts::show(app, alert);
+                continue;
+            }
             let answer = check_frame_document(app, &result.key).and_then(|()| {
                 if crate::actions::is_editor(app, id) {
                     // An editor of Record Again or of a paused menu step: its answer is judged as the step requires, with the
