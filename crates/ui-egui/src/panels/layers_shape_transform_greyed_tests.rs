@@ -94,16 +94,26 @@ fn an_untouched_live_shape_box_disables_only_the_header_and_preserves_values() {
 }
 
 #[test]
-fn disabled_header_clicks_open_nothing_take_no_focus_and_change_nothing() {
+fn disabled_header_clicks_open_nothing_and_change_nothing() {
     let mut h = fixture("shape");
     open(&mut h);
     let (before, count, filter) = (layer(&h), history(&h), h.state().ui.layer_filter.clone());
+    header(&h, true);
+    let mode = h.get_by_role_and_label(Role::ComboBox, "Blend Mode").accesskit_node().value().map(|value| value.to_string());
+    assert!(mode.is_some(), "the selected blend mode is exposed by the actual control");
     for &(role, name) in HEADER {
         let panel = h.get_by_role_and_label(Role::TabPanel, "Layers");
         let at = panel.get_by_role_and_label(role, name).rect().center();
         click(&mut h, at, Modifiers::NONE);
         let panel = h.get_by_role_and_label(Role::TabPanel, "Layers");
-        assert!(!panel.get_by_role_and_label(role, name).is_focused(), "disabled {name} takes no focus");
+        // Craft keeps disabled controls with an explanatory tooltip focusable. Focus is not
+        // activation: the control must remain disabled, keep its value and open nothing.
+        assert!(panel.get_by_role_and_label(role, name).accesskit_node().is_disabled(), "{name} stays disabled after the click");
+        assert_eq!(
+            panel.get_by_role_and_label(Role::ComboBox, "Blend Mode").accesskit_node().value().map(|value| value.to_string()),
+            mode,
+            "{name} changes no selected blend mode"
+        );
         assert!(h.query_by_role(Role::ListBox).is_none(), "{name} opens no picker");
         assert!(h.query_by_role(Role::Menu).is_none(), "{name} opens no menu");
         assert_eq!(layer(&h), before, "{name} changes no layer properties");
