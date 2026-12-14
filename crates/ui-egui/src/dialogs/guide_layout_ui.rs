@@ -267,8 +267,7 @@ fn apply(app: &mut PhotocraftApp, doc: photocraft_doc::DocId, result: &GuideLayo
     app.run(COMMAND, params(&result.options, &units))?;
     // The preview shows even when guides were hidden. Keep a committed layout visible too.
     app.ui.view.extras = true;
-    app.ui.view.show.canvas_guides = true;
-    app.ui.extras.guides = true;
+    app.set_show_canvas_guides(true);
     // Colour is the existing global guide display preference, not document data.
     let [r, g, b, _] = result.color.0;
     let hex = format!("#{r:02x}{g:02x}{b:02x}");
