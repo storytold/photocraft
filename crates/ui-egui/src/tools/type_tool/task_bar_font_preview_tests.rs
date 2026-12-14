@@ -13,9 +13,17 @@ use crate::state::Tool;
 
 /// A new text layer being edited with all its text selected (the preview shows on the selection), the task bar under it.
 fn editing() -> Harness<'static, Box<PhotocraftApp>> {
+    editing_in(None)
+}
+
+/// [`editing`], the text set in `family` when given.
+fn editing_in(family: Option<&str>) -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
     app.ui.tool = Tool::Type;
+    if let Some(family) = family {
+        app.ui.tool_options.type_font = family.into();
+    }
     app.ui.panels.context_task_bar = true;
     let mut h = app_harness(app);
     let pos = h.state().last_canvas_rect.center();
@@ -92,14 +100,12 @@ fn a_family_clicked_in_the_task_bar_list_applies_to_the_text() {
 
 #[test]
 fn a_style_row_clicked_in_an_expanded_family_applies_its_style() {
-    let mut h = editing();
-    let before = layer_font(&h);
-    // A family other than the layer's with a style besides its first, which a family-only pick would never choose.
-    let (family, style) = super::super::fonts::families()
-        .iter()
-        .filter(|f| **f != before)
-        .find_map(|f| super::super::fonts::styles(f).get(1).map(|s| (f.clone(), s.clone())))
-        .expect("a family with two styles");
+    // Bundled fonts only (test runs scan no installed fonts): text in JetBrains Mono Regular, then an Inter style other
+    // than Regular, which a family-only pick would keep.
+    let mut h = editing_in(Some("JetBrains Mono"));
+    assert_eq!(layer_font(&h), "JetBrains Mono", "the text starts in JetBrains Mono");
+    let family = "Inter".to_string();
+    let style = super::super::fonts::styles(&family).into_iter().find(|s| s != "Regular").expect("Inter has a bundled style besides Regular");
 
     bar_font(&h).click();
     h.run_steps(2);
