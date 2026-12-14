@@ -62,6 +62,12 @@ The built-in ICC profiles and the generated LUT looks come from `craft-cms`
 (its `ATTRIBUTION.md`), the others are produced by code at runtime (`src/builtin.rs`,
 `src/lutfile.rs`). All are dedicated to the public domain (CC0-1.0).
 
+## Optional examples
+
+| Path | Title | Author | Source | License |
+|---|---|---|---|---|
+| `examples/styles/Craft Essentials.asl` | Craft Essentials layer styles | PhotoCraft contributors | Original combinations of Color Overlay, Stroke and Drop Shadow, exported with PhotoCraft 0.24.6 | MIT OR Apache-2.0 |
+
 ## Documentation and README
 
 | Path | Title | Author | Source | License |
