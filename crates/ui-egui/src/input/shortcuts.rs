@@ -8,25 +8,60 @@ use serde_json::json;
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
+#[cfg(test)]
+#[path = "shortcut_modifier_order_tests.rs"]
+mod shortcut_modifier_order_tests;
+
 /// Parse `Cmd+Shift+N` style strings. `Cmd` maps to ⌘ on macOS and Ctrl elsewhere.
 pub fn parse(s: &str) -> Option<KeyboardShortcut> {
     Chord::parse(s).ok().map(|c| c.to_egui_shortcut())
 }
 
 /// Human-readable form for menus, tooltips and inline hints (`Cmd+Shift+N` → `⌘⇧N` on
-/// macOS, `Ctrl+Shift+N` elsewhere). Works for lone keys too: `pretty("Alt")` is `⌥`/`Alt`,
+/// macOS, `Shift+Ctrl+N` elsewhere). Works for lone keys too: `pretty("Alt")` is `⌥`/`Alt`,
 /// `pretty("Enter")` is `↩`/`Enter`.
 pub fn pretty(s: &str) -> String {
     match Chord::parse(s) {
-        Ok(chord) => chord.display(Platform::current()),
+        Ok(chord) => {
+            let display = chord.display(Platform::current());
+            if cfg!(target_os = "macos") {
+                return display;
+            }
+            let mut parts = display.split('+').collect::<Vec<_>>();
+            sort_modifiers(&mut parts);
+            parts.join("+")
+        }
         Err(_) => lone_key(s),
     }
+}
+
+/// The rank of a modifier in the displayed order outside macOS (Alt, Shift, Ctrl), `None` for a key.
+fn modifier_rank(part: &str) -> Option<u8> {
+    match part {
+        "Alt" => Some(0),
+        "Shift" => Some(1),
+        "Cmd" | "Ctrl" => Some(2),
+        _ => None,
+    }
+}
+
+/// Puts the modifiers of `parts` in the displayed order: all but the last part, which is the key,
+/// or every part when the last is a modifier too (a modifier-only hint like `Shift+Alt`).
+fn sort_modifiers(parts: &mut [&str]) {
+    let Some(last) = parts.last() else { return };
+    let modifier_count = if modifier_rank(last).is_some() { parts.len() } else { parts.len() - 1 };
+    parts[..modifier_count].sort_by_key(|part| modifier_rank(part).unwrap_or(u8::MAX));
 }
 
 /// A key text that is no chord (`Alt`, `Enter` as the options bar writes them), in the platform's symbols.
 fn lone_key(s: &str) -> String {
     let mac = cfg!(target_os = "macos");
-    s.split('+')
+    let mut parts = s.split('+').collect::<Vec<_>>();
+    if !mac {
+        sort_modifiers(&mut parts);
+    }
+    parts
+        .into_iter()
         .map(|p| match (p, mac) {
             ("Cmd", true) => "⌘".to_string(),
             ("Cmd", false) => "Ctrl".to_string(),
@@ -386,13 +421,11 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context) {
         }
         return;
     }
-    // Add (#12728) and Delete Anchor Point (#12773): Esc first hides the anchors of the saved path
-    // targeted in the Paths panel, then deselects that path, so clicks edit nothing. The first Esc
-    // leaves the path targeted whether or not an anchor was selected (#13072), and clears only
-    // anchors selected on that path, never another path's. The overlay keeps no Esc under these two
-    // tools, so it reaches this step.
+    // Add (#12728), Delete (#12773) and Convert Point (#12745): Esc first hides the targeted saved
+    // path's anchors while keeping it selected, then deselects the path. The first Esc clears
+    // the selection only on that path (#13072).
     if !esc_taken
-        && matches!(app.ui.tool, Tool::AddAnchorPoint | Tool::DeleteAnchorPoint)
+        && matches!(app.ui.tool, Tool::AddAnchorPoint | Tool::DeleteAnchorPoint | Tool::ConvertPoint)
         && let Some((index, _)) = crate::vector_ui::selected_saved_path_index(app)
     {
         let ds = &app.ui.direct_selection;
