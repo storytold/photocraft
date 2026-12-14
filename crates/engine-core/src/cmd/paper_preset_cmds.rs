@@ -32,8 +32,11 @@ impl PaperPreset {
     }
 }
 
-/// Whether two preset names are the same preset: equal under Unicode case folding, so every case form of a letter
-/// matches (`Étiquette` and `étiquette`, `ΟΣ` and `ος`). Accents still count: `é` is not `e`.
+/// Whether two preset names are the same preset, so the Paper menu never lists two entries that read alike: equal as
+/// craft-i18n's search folding makes them with accents kept (`Folder::key`). That is lower case plus its own mappings,
+/// not the full Unicode case folding table: `Étiquette` and `étiquette`, `ΟΣ` and `ος`, `İnvoice` and `Invoice`,
+/// full-width `Ａ4` and `A4`, `١` and `1`, and names that differ only by an invisible character such as a zero-width
+/// joiner all match. Accents still count: `é` is not `e`.
 fn same_name(a: &str, b: &str) -> bool {
     let folder = craft_i18n::Folder::new("und").keep_accents();
     folder.key(a) == folder.key(b)
@@ -257,6 +260,7 @@ mod tests {
         s.execute("file.print.paperPresets.save", json!({"name": "ΟΣ", "width": 300, "height": 400})).unwrap();
         assert!(s.execute("file.print.paperPresets.get", json!({"name": "ος"})).is_ok());
         assert!(s.execute("file.print.paperPresets.get", json!({"name": "Etiquette"})).is_err(), "accents still count");
+        assert!(s.execute("file.print.paperPresets.get", json!({"name": "ｔｈｒｅｅ"})).is_ok(), "full-width letters read as the same name");
     }
 
     #[test]

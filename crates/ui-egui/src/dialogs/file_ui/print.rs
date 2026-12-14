@@ -30,6 +30,10 @@ const PRESET_PREFIX: &str = "preset:";
 /// The dialog's own row with the name Save Paper Preset saves under; it is not a `file.print` parameter.
 const PRESET_NAME: &str = "paperPresetName";
 
+/// The saved presets' sizes, `{name: [width, height]}` in points, kept in the dialog's own fields so choosing a preset
+/// (by hand or by a script's `ui.dialog.set`) sets the size rows at once. It is not a `file.print` parameter.
+const PRESET_SIZES: &str = "paperPresetSizes";
+
 /// The buttons that save the custom paper as a preset (under Preset Name, shown for Custom) and delete the chosen saved
 /// preset (under Paper, shown for a saved preset), and the rows that hold them.
 const SAVE_PRESET: &str = "savePaperPreset";
@@ -192,6 +196,7 @@ pub fn open_print(app: &mut PhotocraftApp) -> DialogId {
         fields.set("colorHandling", FieldValue::Text("photocraftManages".into()));
     }
     write_settings(&mut fields, &state.settings);
+    sync_preset_size(&mut fields, &presets);
     let sections = sections(&fields, document_profile(app), cmyk, &presets);
     // Properties… opens the printer driver's own settings where craft-print can show them (Windows, #21486).
     let driver = if craft_print::HAS_DRIVER_SETTINGS_DIALOG { DriverControls::Properties } else { DriverControls::None };
@@ -211,6 +216,7 @@ pub fn open_print(app: &mut PhotocraftApp) -> DialogId {
             listing.insert("paper".into(), print_params(fields)["paper"].clone());
         }
         listing.remove(PRESET_NAME);
+        listing.remove(PRESET_SIZES);
     }))
 }
 
@@ -249,13 +255,37 @@ fn same_size(a: (f64, f64), b: (f64, f64)) -> bool {
     (a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01
 }
 
-/// Keeps the size rows on the chosen preset's size. A preset that is no longer saved leaves its size as Custom.
+/// Keeps the dialog's copy of the saved presets' sizes (`PRESET_SIZES`) current, and the size rows on the chosen
+/// preset's size.
 fn sync_preset_size(fields: &mut DialogFields, presets: &[PaperPreset]) {
+    let sizes: Map<String, Value> = presets.iter().map(|p| (p.name.clone(), json!([p.width, p.height]))).collect();
+    fields.set(PRESET_SIZES, FieldValue::Json(Value::Object(sizes)));
+    choose_preset_size(fields);
+}
+
+/// After a command (the dialog's own buttons, a script, an action or an agent) the open Print dialog follows the saved
+/// presets at once: its Paper menu lists a new preset and its copy of the sizes has a changed one, so a preset chosen
+/// before the next frame is accepted and gets its current size.
+pub(crate) fn paper_presets_changed(app: &mut PhotocraftApp) {
+    if app.framework.dialogs.get::<HostedPrint>().is_none() {
+        return;
+    }
+    let ctx = app.ctx().clone();
+    refresh_paper_rows(app, &ctx);
+}
+
+/// The Paper row's change rule: a chosen preset sets the size rows to its size before anything reads them, a listing
+/// or Delete Paper Preset included. A preset that is no longer saved leaves its size as Custom.
+fn choose_preset_size(fields: &mut DialogFields) {
     let Some(name) = fields.text("paper").and_then(|key| key.strip_prefix(PRESET_PREFIX)).map(str::to_owned) else { return };
-    match presets.iter().find(|p| p.name == name) {
-        Some(preset) => {
-            fields.set("paperWidth", FieldValue::Number(preset.width));
-            fields.set("paperHeight", FieldValue::Number(preset.height));
+    let size = match fields.get(PRESET_SIZES) {
+        Some(FieldValue::Json(Value::Object(sizes))) => sizes.get(&name).and_then(|size| Some((size.get(0)?.as_f64()?, size.get(1)?.as_f64()?))),
+        _ => None,
+    };
+    match size {
+        Some((width, height)) => {
+            fields.set("paperWidth", FieldValue::Number(width));
+            fields.set("paperHeight", FieldValue::Number(height));
         }
         None => fields.set("paper", FieldValue::Text("custom".into())),
     }
@@ -402,7 +432,8 @@ fn sections(fields: &DialogFields, document_profile: Option<Label>, cmyk: bool, 
     papers.extend(presets.iter().map(|p| (preset_key(p), Label::from(p.name.clone()))));
     let custom_at = papers.len();
     papers.push(("custom".into(), tl!("Custom").into()));
-    let mut paper = Param::new("paper", tl!("Paper"), ParamKind::choice(papers, Some("letter".into()))).separated_at(custom_at);
+    let mut paper =
+        Param::new("paper", tl!("Paper"), ParamKind::choice(papers, Some("letter".into()))).separated_at(custom_at).on_change(choose_preset_size);
     if !presets.is_empty() {
         paper = paper.separated_at(built_in);
     }
@@ -1028,7 +1059,7 @@ fn sync_print_size(fields: &mut DialogFields, doc: &photocraft_doc::Document, sh
 pub(super) fn print_params(f: &DialogFields) -> Value {
     let mut p = Map::new();
     for (k, v) in f.iter() {
-        if matches!(k, "paperWidth" | "paperHeight" | PRESET_NAME) || PRINT_SIZE_KEYS.contains(&k) {
+        if matches!(k, "paperWidth" | "paperHeight" | PRESET_NAME | PRESET_SIZES) || PRINT_SIZE_KEYS.contains(&k) {
             continue;
         }
         if let Ok(v) = serde_json::to_value(v) {

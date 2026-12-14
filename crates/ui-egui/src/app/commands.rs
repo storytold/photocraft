@@ -54,6 +54,9 @@ impl PhotocraftApp {
         if result.is_ok() {
             crate::filter_dialog::remember_runs(self, journal_from);
         }
+        // Any command can save or delete a paper preset on its way, even one that fails at a later step: a script or
+        // an action runs its own steps.
+        crate::file_ui::print::paper_presets_changed(self);
         if let (Some(documents), Ok(reply)) = (hint, &result) {
             crate::smart_objects_edit_contents_hint::after(self, documents, reply);
         }

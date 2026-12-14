@@ -1,7 +1,7 @@
 //! #3820: edit custom paper through the real Print dialog, preview it, and print safely to PDF.
 //! The dialog host is crate-private, so these are unit tests of the app.
 use craft::print::ui::HostedPrint;
-use craft::ui::dialog::DialogId;
+use craft::ui::dialog::{DialogId, StackDialog as _};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue};
 use egui::{Event, Key, Modifiers, PointerButton, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
@@ -340,4 +340,40 @@ fn custom_paper_saved_as_a_preset_is_listed_chosen_and_deleted() {
     assert!(h.query_by_role_and_label(egui::accesskit::Role::SpinButton, "Paper Width").is_some());
     let params = super::print_params(h.state().framework.dialogs.get_by_id::<HostedPrint>(id).unwrap().fields());
     assert_eq!(params["paper"], json!([522.0, 666.0]));
+}
+
+/// A script that chooses one saved preset after another (`ui.dialog.set`) reads the second preset's size at once, with
+/// no frame between, even when that preset was saved again while the dialog was open, and deleting it then keeps that
+/// size as Custom, not the first preset's.
+#[test]
+fn a_scripted_preset_choice_sets_its_size_before_the_next_frame() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    *app.session.printer_source_mut() = Some(std::sync::Arc::new(|| {
+        vec![craft::print::Printer { name: "Test native printer".into(), default: true, two_sided: None, description: String::new() }]
+    }));
+    app.run("file.new", json!({"width": 120, "height": 80, "name": "Scripted presets"})).unwrap();
+    app.run("file.print.paperPresets.save", json!({"name": "Small", "width": 400, "height": 600})).unwrap();
+    app.run("file.print.paperPresets.save", json!({"name": "Large", "width": 500, "height": 700})).unwrap();
+    let id = photocraft_engine::print_cmds::with_spooler(|| open_print(&mut app));
+    set_fields(&mut app, id, json!({"dryRun": true}));
+    let ctx = app.ctx().clone();
+    let listed_paper = |app: &PhotocraftApp| app.framework.dialogs.get_by_id::<HostedPrint>(id).and_then(|d| d.json_fields()).map(|f| f["paper"].clone());
+
+    // A preset saved again while the dialog is open (a script or an agent) has its new size at once.
+    app.run("file.print.paperPresets.save", json!({"name": "Large", "width": 500, "height": 720})).unwrap();
+    // A preset saved while the dialog is open can be chosen at once.
+    app.run("file.print.paperPresets.save", json!({"name": "Medium", "width": 450, "height": 650})).unwrap();
+    app.framework.dialogs.set_json_field(&ctx, id, "paper", json!("preset:Medium")).unwrap();
+    assert_eq!(listed_paper(&app), Some(json!([450.0, 650.0])));
+    app.framework.dialogs.set_json_field(&ctx, id, "paper", json!("preset:Small")).unwrap();
+    app.framework.dialogs.set_json_field(&ctx, id, "paper", json!("preset:Large")).unwrap();
+    assert_eq!(listed_paper(&app), Some(json!([500.0, 720.0])), "the listing has the chosen preset's size, not the one before");
+
+    // Delete Paper Preset pressed before the next frame: the frame runs the press first.
+    app.framework.dialogs.get_mut_by_id::<HostedPrint>(id).unwrap().requests_mut().request_action("deletePaperPreset".to_string());
+    ctx.run_ui(Default::default(), |ui| crate::dialogs::run(&mut app, ui)).textures_delta.clear();
+    assert!(app.session.presets().paper_presets.iter().all(|p| p.name != "Large"), "the chosen preset is deleted");
+    let fields = print_fields(&mut app, id);
+    assert_eq!(fields.text("paper"), Some("custom"));
+    assert_eq!((fields.number("paperWidth"), fields.number("paperHeight")), (Some(500.0), Some(720.0)), "the deleted preset's size stays");
 }
