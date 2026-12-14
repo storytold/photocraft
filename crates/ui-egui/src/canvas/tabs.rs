@@ -374,14 +374,28 @@ pub(super) fn docked_document_indices(app: &PhotocraftApp) -> Vec<usize> {
     app.session.documents().iter().enumerate().filter(|(_, st)| !crate::view_cmds::document_is_floating(app, st.doc.id)).map(|(i, _)| i).collect()
 }
 
-/// The document the main window's single canvas shows: the active one, or the first docked one while the active
-/// document floats.
+/// The document the main window's single canvas shows: the active one, or while the active document floats the docked
+/// one the strip showed last (its group's `shown`: Float in Window leaves the last tab there, #16892), else the first
+/// docked one.
 pub(crate) fn main_canvas_document(app: &PhotocraftApp) -> Option<usize> {
     let active = app.session.active()?;
     if !crate::view_cmds::document_is_floating(app, active.doc.id) {
         return app.session.active_index();
     }
-    docked_document_indices(app).into_iter().next()
+    let docked = docked_document_indices(app);
+    let shown = app.ui.document_windows.docked.first().and_then(|group| group.shown).and_then(|id| document_index(app, id));
+    shown.filter(|idx| docked.contains(idx)).or_else(|| docked.first().copied())
+}
+
+/// The strip's group keeps the docked document the strip shows, so it stays on that tab once the active document
+/// floats ([`main_canvas_document`]).
+pub(super) fn remember_shown_tab(app: &mut PhotocraftApp) {
+    let Some(active) = app.session.active().map(|st| st.doc.id) else { return };
+    if let Some(group) = app.ui.document_windows.docked.iter_mut().find(|group| group.documents.contains(&active))
+        && group.shown != Some(active)
+    {
+        group.shown = Some(active);
+    }
 }
 
 /// Convert a final tab index in the visible (docked-only) strip to the document list index,
