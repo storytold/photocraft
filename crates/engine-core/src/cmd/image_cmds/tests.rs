@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "canvas_size_background_crop_tests.rs"]
+mod canvas_size_background_crop_tests;
+
 #[test]
 fn crop_rejects_rectangles_that_would_wrap() {
     let mut s = session();
