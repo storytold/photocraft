@@ -1,0 +1,171 @@
+//! Original synthetic UI fixtures for #13466; no external images or proprietary assets.
+use super::*;
+use egui::accesskit::Role;
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, vec2};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
+
+type H = Harness<'static, Box<PhotocraftApp>>;
+
+fn picker(canvas: bool) -> Result<(H, String, String, String), String> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 64, "height": 48}))?;
+    app.ui.tool = Tool::CustomShape;
+    let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
+    let group = groups.iter().find(|group| group.items.len() >= 6).ok_or("fixture needs six shapes in one group")?;
+    let names = (group.name.clone(), group.items[0].name.clone(), group.items[1].name.clone());
+    crate::theme::install_fonts(app.ctx());
+    crate::theme::apply(app.ctx(), &crate::theme::AppTheme::pro());
+    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1200.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+        move |ui, app: &mut Box<PhotocraftApp>| {
+            if canvas {
+                show_shape_popover(ui, app);
+            } else {
+                shape_picker(app, ui);
+            }
+        },
+        app,
+    );
+    h.run_steps(4);
+    open(&mut h, canvas);
+    Ok((h, names.0, names.1, names.2))
+}
+
+fn button(h: &mut H, at: Pos2, button: PointerButton, down: bool) {
+    h.event(Event::PointerMoved(at));
+    h.event(Event::PointerButton { pos: at, button, pressed: down, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+}
+
+fn click(h: &mut H, label: &str, button_kind: PointerButton) {
+    let at = h.get_by_label(label).rect().center();
+    button(h, at, button_kind, true);
+    button(h, at, button_kind, false);
+    h.run_steps(3);
+}
+
+fn open(h: &mut H, canvas: bool) {
+    if canvas {
+        open_shape_popover(h.state(), [200.0, 160.0]);
+        h.run_steps(4);
+    } else {
+        click(h, "Shape", PointerButton::Primary);
+    }
+}
+
+fn escape(h: &mut H) {
+    h.key_press(Key::Escape);
+    h.run_steps(4);
+}
+
+fn popup(h: &H) -> Rect {
+    h.query_all_by_role(Role::Dialog).next().expect("the actual Shape popover").rect()
+}
+
+#[test]
+fn groups_start_closed_and_expansion_survives_escape_and_reopen() -> Result<(), String> {
+    let (mut h, group, first, _) = picker(false)?;
+    assert!(h.query_all_by_label(first.as_str()).next().is_none(), "first open hides the folder's thumbnails");
+    click(&mut h, &group, PointerButton::Primary);
+    assert!(h.query_all_by_label(first.as_str()).next().is_some());
+    escape(&mut h);
+    open(&mut h, false);
+    assert!(h.query_all_by_label(first.as_str()).next().is_some(), "the same folder stays expanded");
+    click(&mut h, &group, PointerButton::Primary);
+    escape(&mut h);
+    open(&mut h, false);
+    assert!(h.query_all_by_label(first.as_str()).next().is_none(), "a collapsed folder stays collapsed");
+    Ok(())
+}
+
+#[test]
+fn single_click_picks_without_closing_and_secondary_click_does_not_pick_at_either_entrypoint() -> Result<(), String> {
+    for canvas in [false, true] {
+        let (mut h, group, first, second) = picker(canvas)?;
+        let history = h.state().session.active().ok_or("missing document")?.history.entries().len();
+        click(&mut h, &group, PointerButton::Primary);
+        click(&mut h, &first, PointerButton::Primary);
+        assert_eq!(h.state().ui.presets_ui.shape(), first);
+        assert!(h.query_all_by_label(second.as_str()).next().is_some(), "the actual picker stays open after selecting");
+        escape(&mut h);
+        assert!(h.query_all_by_role(Role::Dialog).next().is_none());
+        assert_eq!(h.state().ui.presets_ui.shape(), first, "Escape retains the chosen shape");
+        open(&mut h, canvas);
+        assert!(h.query_all_by_label(second.as_str()).next().is_some(), "the folder remains open at this entrypoint");
+        click(&mut h, &second, PointerButton::Secondary);
+        assert_eq!(h.state().ui.presets_ui.shape(), first, "right-click does not select another shape");
+        // A context menu, if supplied by the shared picker, must not turn Escape into a shape choice.
+        // An outside click dismisses the picker and any nested menu without assuming a menu's key policy.
+        button(&mut h, Pos2::new(1190.0, 890.0), PointerButton::Primary, true);
+        button(&mut h, Pos2::new(1190.0, 890.0), PointerButton::Primary, false);
+        h.run_steps(4);
+        assert_eq!(h.state().session.active().ok_or("missing document")?.history.entries().len(), history);
+        if canvas {
+            assert!(shape_popover_at(h.state()).is_none());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_lower_right_grip_resizes_the_popup_and_the_extent_is_retained() -> Result<(), String> {
+    let (mut h, _, _, _) = picker(false)?;
+    let before = popup(&h);
+    let at = before.max - vec2(2.0, 2.0);
+    button(&mut h, at, PointerButton::Primary, true);
+    h.event(Event::PointerMoved(at + vec2(100.0, 80.0)));
+    h.run_steps(3);
+    button(&mut h, at + vec2(100.0, 80.0), PointerButton::Primary, false);
+    h.run_steps(4);
+    let resized = popup(&h);
+    assert!(
+        resized.width() > before.width() + 20.0 && resized.height() > before.height() + 20.0,
+        "actual grip changes popup bounds: {before:?} -> {resized:?}"
+    );
+    escape(&mut h);
+    open(&mut h, false);
+    assert!((popup(&h).size() - resized.size()).length() <= 1.0, "the stable size key restores the resized extent");
+    Ok(())
+}
+
+#[test]
+fn shape_group_keys_round_trip_without_changing_other_picker_toggles() {
+    let mut presets = PresetUi::default();
+    let mut state = PresetState::new();
+    state.toggled.insert(format!("{SHAPE_GROUP}Synthetic group"));
+    state.filter = "synthetic".into();
+    keep_picker_state(&mut presets, SHAPE_PICKER, state);
+    assert!(presets.browsers[SHAPE_PICKER].toggled.contains(&PresetKey::Group("Synthetic group".into())));
+    let restored = picker_state(&presets, SHAPE_PICKER);
+    assert!(restored.toggled.contains(&format!("{SHAPE_GROUP}Synthetic group")));
+    assert_eq!(restored.filter, "synthetic");
+    let unrelated = presets.browsers.entry("gradientPicker".into()).or_default();
+    unrelated.toggled.insert(PresetKey::Group("Unrelated".into()));
+    keep_picker_state(&mut presets, "gradientPicker", PresetState::new());
+    assert!(presets.browsers["gradientPicker"].toggled.contains(&PresetKey::Group("Unrelated".into())));
+}
+
+#[test]
+fn the_default_shape_popup_places_five_thumbnails_on_each_row() -> Result<(), String> {
+    let (mut h, group, _, _) = picker(false)?;
+    let names: Vec<_> = photocraft_engine::presets::shapes::all_groups(&h.state().session)
+        .into_iter()
+        .find(|g| g.name == group)
+        .ok_or("missing fixture group")?
+        .items
+        .into_iter()
+        .take(6)
+        .map(|shape| shape.name)
+        .collect();
+    click(&mut h, &group, PointerButton::Primary);
+    let boxes: Vec<_> = names.iter().map(|name| h.get_by_label(name.as_str()).rect()).collect();
+    assert_eq!(boxes.len(), 6);
+    for pair in boxes[..5].windows(2) {
+        assert!((pair[0].center().y - pair[1].center().y).abs() <= 1.0, "the first five actual thumbnails share a row: {boxes:?}");
+        assert!(pair[1].center().x > pair[0].center().x);
+    }
+    assert!(boxes[5].center().y > boxes[0].center().y + 1.0, "the sixth actual thumbnail starts the next row: {boxes:?}");
+    Ok(())
+}

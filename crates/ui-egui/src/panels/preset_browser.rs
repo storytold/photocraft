@@ -825,17 +825,30 @@ fn picker_state(presets: &PresetUi, id: &str) -> PresetState<String> {
         state.view = saved.view;
         state.zoom = saved.zoom;
         state.filter = saved.filter.clone();
+        if id == SHAPE_PICKER {
+            state.toggled = saved
+                .toggled
+                .iter()
+                .filter_map(|key| match key {
+                    PresetKey::Group(name) => Some(format!("{SHAPE_GROUP}{name}")),
+                    PresetKey::Item(_) => None,
+                })
+                .collect();
+        }
     }
     state
 }
 
 /// Keeps the view state of a picker's popover in `browsers[id]`.
-// PLAN: `browsers` holds `PresetState<PresetKey>`; a picker keys its rows by `String`, so its view, zoom and filter are copied.
+// Other pickers retain their existing view-only policy; Shape folders map their stable prefixed keys explicitly.
 fn keep_picker_state(presets: &mut PresetUi, id: &str, state: PresetState<String>) {
     let saved = presets.browsers.entry(id.to_string()).or_default();
     saved.view = state.view;
     saved.zoom = state.zoom;
     saved.filter = state.filter;
+    if id == SHAPE_PICKER {
+        saved.toggled = state.toggled.into_iter().filter_map(|key| key.strip_prefix(SHAPE_GROUP).map(|name| PresetKey::Group(name.to_owned()))).collect();
+    }
 }
 
 /// Options-bar shape picker for the Custom Shape tool.
@@ -854,7 +867,11 @@ fn show_shape_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: Option<Pos2
     let before = value.clone();
     let mut state = picker_state(&app.ui.presets_ui, SHAPE_PICKER);
     let mut open = true;
-    let picker = PresetPicker::new(tl!("Shape"), Bind::bound(&mut value), &source, Bind::bound(&mut state)).columns(7);
+    let picker = PresetPicker::new(tl!("Shape"), Bind::bound(&mut value), &source, Bind::bound(&mut state))
+        .columns(5)
+        .default_open(DefaultOpen::None)
+        .keep_open()
+        .resizable(craft::ui::runtime::memory::SaveKey::new("photocraft.shapePicker.size"));
     // The picked value comes back through `value`.
     let shown = match at {
         Some(at) => picker.open_at(at, Bind::bound(&mut open)).show(ui).open,
@@ -885,7 +902,7 @@ pub(crate) fn shape_popover_at(app: &PhotocraftApp) -> Option<[f32; 2]> {
     app.ctx().data(|d| d.get_temp(shape_popover_id()))
 }
 
-/// The canvas Shape picker while it is open; it closes on an outside press, Escape, a pick, or another tool.
+/// The canvas Shape picker while it is open; it closes on an outside press, Escape, activation, or another tool.
 pub(crate) fn show_shape_popover(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
     let Some(at) = shape_popover_at(app) else { return };
     let still = app.ui.tool == crate::state::Tool::CustomShape && show_shape_picker(app, ui, Some(pos2(at[0], at[1])));
@@ -1496,3 +1513,7 @@ mod gradients_panel_thumbnail_tests;
 #[cfg(test)]
 #[path = "gradients_panel_double_click_tests.rs"]
 mod gradients_panel_double_click_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "preset_browser/custom_shape_picker_tests.rs"]
+mod custom_shape_picker_tests;
