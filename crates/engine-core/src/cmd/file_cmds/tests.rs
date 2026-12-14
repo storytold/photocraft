@@ -1594,6 +1594,46 @@ fn batch_open_source_refuses_a_result_that_replaces_another_open_file() {
 }
 
 #[test]
+fn batch_open_source_rechecks_live_document_paths_after_stop_for_errors_pause() {
+    let dir = tmp("batch-open-live-path-conflict");
+    let output = join(&dir, "out");
+    std::fs::create_dir_all(&output).unwrap();
+    let planned_b = join(&output, "B.png");
+    let sentinel = b"keep the other document's completed Save As";
+    let mut session = crate::session();
+    session.execute("file.new", json!({"name": "A", "width": 8, "height": 6})).unwrap();
+    session.execute("file.new", json!({"name": "B", "width": 8, "height": 6})).unwrap();
+    session.execute("file.new", json!({"name": "C", "width": 8, "height": 6})).unwrap();
+    assert!(session.set_active(1));
+    let b_layer = session.execute("layer.new.layer", json!({"name": "Batch target"})).unwrap()["layer"].as_u64().unwrap();
+    assert!(session.set_active(0));
+    session.set_batch_failure_questions(true);
+
+    let started = session
+        .execute(
+            "file.automate.batch",
+            json!({
+                "source": "open", "output": output, "format": "png", "stopOnError": true,
+                "steps": [["layer.select", {"layer": b_layer}]]
+            }),
+        )
+        .unwrap();
+    assert_eq!(started["pending"], true, "A lacks B's layer, so the run pauses before B");
+    assert!(matches!(session.opened_batch_question(), Some(crate::jobs::BatchQuestion::Failure { input, .. }) if input == "A"));
+
+    std::fs::write(&planned_b, sentinel).unwrap();
+    assert!(session.set_active(2));
+    session.active_mut().unwrap().path = Some(planned_b.clone());
+
+    let resumed = session.answer_opened_batch(true).unwrap().unwrap();
+    assert_eq!(resumed["pending"], true, "B is refused at its live write boundary");
+    assert!(
+        matches!(session.opened_batch_question(), Some(crate::jobs::BatchQuestion::Failure { message, .. }) if message.contains("replace another open document"))
+    );
+    assert_eq!(std::fs::read(&planned_b).unwrap(), sentinel, "the other document's completed output is preserved");
+}
+
+#[test]
 fn batch_open_source_save_step_leaves_an_unwritten_document_changed() {
     let mut session = crate::session();
     session.execute("file.new", json!({"name": "First", "width": 8, "height": 6})).unwrap();
