@@ -4386,3 +4386,53 @@ fn missing_microsoft_and_generic_families_use_installed_substitutes() {
     assert_ne!(width(&courier), width(&inter));
     assert_eq!(courier.styles[0].font_family, "Courier New", "the style keeps the requested family");
 }
+
+/// The off-thread `fc-match` cache (Linux only: the lookup is Fontconfig's).
+#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+mod fontconfig_cache {
+    use crate::fontconfig::{Cache, DEFAULT};
+    use std::sync::{Arc, Mutex, PoisonError, mpsc};
+    use std::time::Duration;
+
+    /// Holds `fake` back, to show that an answer is asked for without waiting for it.
+    static GATE: Mutex<()> = Mutex::new(());
+
+    fn fake(name: &str) -> Option<String> {
+        let _open = GATE.lock().unwrap_or_else(PoisonError::into_inner);
+        match name {
+            DEFAULT => Some("Sans".into()),
+            "Foo" => Some("Bar".into()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_background_answer_does_not_hold_the_asker_and_shows_after_apply() {
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let mut cache = Cache::new(fake);
+        cache.go_background_with(Arc::new(move || {
+            let _ = tx.lock().unwrap_or_else(PoisonError::into_inner).send(());
+        }));
+        let closed = GATE.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(cache.answer("Foo"), None, "returns while the lookup is held back");
+        assert_eq!(cache.answer("Foo"), None);
+        drop(closed);
+        rx.recv_timeout(Duration::from_secs(30)).expect("the answer wakes the app");
+        assert_eq!(cache.ready(), ["Foo"]);
+        assert_eq!(cache.answer("Foo"), None, "layouts see it once applied, not before");
+        cache.apply();
+        assert_eq!(cache.answer("Foo").as_deref(), Some("Bar"));
+        assert_eq!(cache.answer(DEFAULT).as_deref(), Some("Sans"));
+        assert!(cache.ready().is_empty());
+    }
+
+    #[test]
+    fn without_a_background_the_lookup_runs_in_line_once() {
+        let mut cache = Cache::new(fake);
+        assert_eq!(cache.answer("Foo").as_deref(), Some("Bar"));
+        let closed = GATE.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(cache.answer("Foo").as_deref(), Some("Bar"), "the second time is from the cache");
+        drop(closed);
+    }
+}

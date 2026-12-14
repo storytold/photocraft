@@ -16,6 +16,8 @@ static WAKE: OnceLock<egui::Context> = OnceLock::new();
 static STARTED: OnceLock<()> = OnceLock::new();
 /// The catalog generation [`tick`] last compared the shared engine's fonts with.
 static CHECKED: AtomicU64 = AtomicU64::new(u64::MAX);
+/// The count of Fontconfig answers [`tick`] last looked at.
+static ANSWERS: AtomicU64 = AtomicU64::new(0);
 /// Layers whose document was busy with a background job when their font arrived.
 static PENDING: Mutex<Vec<TypeLayerRef>> = Mutex::new(Vec::new());
 
@@ -23,6 +25,12 @@ static PENDING: Mutex<Vec<TypeLayerRef>> = Mutex::new(Vec::new());
 /// [`on_input`] do nothing, so tests and the web build keep a catalog nothing polls.
 pub(crate) fn start() {
     if STARTED.set(()).is_ok() {
+        // Layout never waits for `fc-match`: its answers come on a worker thread and wake a frame.
+        photocraft_text::fonts::watch_fontconfig(|| {
+            if let Some(ctx) = WAKE.get() {
+                ctx.request_repaint();
+            }
+        });
         photocraft_text::fonts::start_catalog(|| {
             if let Some(ctx) = WAKE.get() {
                 ctx.request_repaint();
@@ -67,10 +75,29 @@ fn follow_catalog(app: &mut PhotocraftApp) {
             engine.lock().unwrap_or_else(PoisonError::into_inner).fonts.apply_installed(update);
         }
     }
+    follow_fontconfig(app, &mut layers);
     if !layers.is_empty() {
         let busy = app.session.refresh_type_layers(&layers);
         PENDING.lock().unwrap_or_else(PoisonError::into_inner).extend(busy);
     }
+}
+
+/// Fontconfig answers that arrived since the last frame: the type layers naming those families
+/// are redrawn with the family Fontconfig maps them to, which layouts used the bundled fallback
+/// for until then.
+fn follow_fontconfig(app: &PhotocraftApp, layers: &mut Vec<TypeLayerRef>) {
+    let answers = photocraft_text::fonts::fontconfig_answers();
+    if answers == ANSWERS.swap(answers, Ordering::Relaxed) {
+        return;
+    }
+    let Some(engine) = photocraft_text::try_shared() else { return };
+    let names = engine.lock().unwrap_or_else(PoisonError::into_inner).fonts.fontconfig_answers_ready();
+    // Picked before the answers show, as with a font that arrives: whether a layer shows our own
+    // layout compares its pixels with what the engine draws without them.
+    if !names.is_empty() {
+        super::served_fonts::pick_named(&app.session, &names, layers);
+    }
+    engine.lock().unwrap_or_else(PoisonError::into_inner).fonts.apply_fontconfig_answers();
 }
 
 #[cfg(test)]

@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 
-use craft_font_catalog::{Catalog, FontEnv, Limits, Os, Source};
+use craft_font_catalog::{Catalog, FontEnv, Limits, Os, Source, metric_family_candidates};
 use craft_font_manager::axes::{FontAxis, NamedInstance, read_axes, read_named_instances};
 use parley::FontContext;
 use parley::fontique::{Blob, Collection, CollectionOptions, FontInfoOverride, FontStyle, FontWeight, FontWidth, GenericFamily, SourceCache};
@@ -123,28 +123,36 @@ pub const SYMBOL_FAMILIES: &[&str] = &["Segoe UI Symbol", "Apple Symbols", "Noto
 /// the locale's forms instead of Arial Unicode's.
 const FALLBACK_LAST: &[&str] = &["Arial Unicode MS", "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji"];
 
-/// Installed substitutes for a missing family, tried in order (#6741): the metric-compatible
-/// Microsoft/Apple core font replacements (same advance widths, so line breaks match), and faces
-/// of the right class for the CSS generic families.
-const FAMILY_SUBSTITUTES: &[(&str, &[&str])] = &[
-    ("Calibri", &["Carlito"]),
-    ("Cambria", &["Caladea"]),
+/// Installed substitutes for a missing family beyond what craft-libs lists, tried in order
+/// (#6741) after [`metric_family_candidates`]: more metric-compatible faces (Arimo, Tinos, Cousine,
+/// Gelasio, and the Apple names Helvetica, Times and Courier), and faces of the right class for the
+/// CSS generic families. The Microsoft core fonts' own replacements (Calibri to Carlito, Arial to
+/// Liberation Sans…) come from craft-libs.
+const EXTRA_SUBSTITUTES: &[(&str, &[&str])] = &[
     ("Georgia", &["Gelasio"]),
-    ("Arial", &["Liberation Sans", "Arimo"]),
+    ("Arial", &["Arimo"]),
     ("Helvetica", &["Liberation Sans", "Arimo", "Arial"]),
-    ("Times New Roman", &["Liberation Serif", "Tinos"]),
+    ("Times New Roman", &["Tinos"]),
     ("Times", &["Liberation Serif", "Tinos", "Times New Roman"]),
-    ("Courier New", &["Liberation Mono", "Cousine"]),
+    ("Courier New", &["Cousine"]),
     ("Courier", &["Liberation Mono", "Cousine", "Courier New"]),
     ("serif", &["Liberation Serif", "Tinos", "Noto Serif", "DejaVu Serif", "Times New Roman", "Times", "Georgia"]),
     ("sans-serif", &[DEFAULT_FAMILY]),
     ("monospace", &["Liberation Mono", "Cousine", "Noto Sans Mono", "DejaVu Sans Mono", "Courier New", "Menlo", "Consolas", MONO_FAMILY]),
 ];
 
+/// The built-in substitute families for `name`, in order: craft-libs' metric-compatible candidates,
+/// then [`EXTRA_SUBSTITUTES`].
+fn substitute_candidates(name: &str) -> impl Iterator<Item = &'static str> {
+    let name = name.trim();
+    let extra = EXTRA_SUBSTITUTES.iter().find(|(f, _)| f.eq_ignore_ascii_case(name)).map_or(&[][..], |(_, subs)| *subs);
+    metric_family_candidates(name).iter().chain(extra).copied()
+}
+
 /// The installed family that draws `name` when it isn't installed (#6741), or `None` when `name`
 /// is installed or nothing fits.
 ///
-/// A built-in substitute of [`FAMILY_SUBSTITUTES`] that `has_family` reports wins. When none of a
+/// A built-in substitute ([`substitute_candidates`]) that `has_family` reports wins. When none of a
 /// listed name's substitutes is installed, or the name isn't listed, `fontconfig` is asked for the
 /// family the system maps the name to. Fontconfig answers every unknown name with its default
 /// sans, so only an answer that differs from the one for `sans-serif` counts as a real alias, and
@@ -153,10 +161,8 @@ fn pick_substitute(name: &str, has_family: &mut dyn FnMut(&str) -> bool, fontcon
     if name.is_empty() || has_family(name) {
         return None;
     }
-    if let Some((_, subs)) = FAMILY_SUBSTITUTES.iter().find(|(f, _)| f.eq_ignore_ascii_case(name.trim()))
-        && let Some(sub) = subs.iter().find(|s| has_family(s))
-    {
-        return Some((*sub).to_string());
+    if let Some(sub) = substitute_candidates(name).find(|s| has_family(s)) {
+        return Some(sub.to_string());
     }
     fontconfig_alias(name, fontconfig).filter(|matched| has_family(matched))
 }
@@ -170,10 +176,10 @@ fn fontconfig_alias(name: &str, fontconfig: &mut dyn FnMut(&str) -> Option<Strin
     (matched != default).then_some(matched)
 }
 
-/// The built-in substitute families of [`FAMILY_SUBSTITUTES`] for `name`: the installed faces that
-/// would draw it once one of them arrives (empty when the table doesn't list `name`).
-pub fn builtin_substitutes(name: &str) -> &'static [&'static str] {
-    FAMILY_SUBSTITUTES.iter().find(|(f, _)| f.eq_ignore_ascii_case(name.trim())).map_or(&[], |(_, subs)| subs)
+/// The built-in substitute families for `name`: the installed faces that would draw it once one
+/// of them arrives (empty when nothing lists `name`).
+pub fn builtin_substitutes(name: &str) -> Vec<&'static str> {
+    substitute_candidates(name).collect()
 }
 
 /// Every fallback family candidate, CJK ordered for `order` (see [`crate::cjk::script_order`]),
@@ -279,7 +285,7 @@ pub struct FontDb {
     catalog_seen: u64,
     /// `fc-match` answers by family name ([`Self::substitute_family`]).
     #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
-    fc_match_cache: HashMap<String, Option<String>>,
+    fc_match: crate::fontconfig::Cache,
 }
 
 /// Installed fonts the [`catalog`] lists that a [`FontDb`] hasn't registered yet
@@ -321,7 +327,7 @@ impl FontDb {
             #[cfg(not(target_arch = "wasm32"))]
             catalog_seen: 0,
             #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
-            fc_match_cache: HashMap::new(),
+            fc_match: crate::fontconfig::Cache::new(fontconfig_match_family),
         };
         for (_, bytes) in BUNDLED {
             db.register_static_font(bytes.as_slice());
@@ -482,7 +488,7 @@ impl FontDb {
         self.traits_cache.clear();
         // Fontconfig may now map a name to a font that has just been installed.
         #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
-        self.fc_match_cache.clear();
+        self.fc_match.clear();
         self.refresh_generics();
         GENERATION.fetch_add(1, Ordering::Relaxed);
         if self.shared {
@@ -658,21 +664,43 @@ impl FontDb {
     /// Liberation Serif, `monospace` to a mono face…), else, with the system fonts loaded on
     /// Linux, the family Fontconfig maps the name to. `None` when `name` is installed or nothing
     /// fits; the text then falls back to [`DEFAULT_FAMILY`]. Documents keep the requested name.
+    ///
+    /// In the shared engine of an app that called [`watch_fontconfig`], Fontconfig is asked on a
+    /// worker thread: until it answers the result is `None`, and the answer shows once
+    /// [`Self::apply_fontconfig_answers`] runs. Any other database asks in line.
     pub fn substitute_family(&mut self, name: &str) -> Option<String> {
+        #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+        if self.shared {
+            self.fc_match.go_background();
+        }
         let collection = &mut self.fcx.collection;
         let mut has_family = |n: &str| collection.family_id(n).is_some();
         #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
-        let (system_loaded, cache) = (self.system_loaded, &mut self.fc_match_cache);
+        let (system_loaded, cache) = (self.system_loaded, &mut self.fc_match);
         #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
-        let mut fontconfig = |n: &str| {
-            if !system_loaded {
-                return None;
-            }
-            cache.entry(n.to_string()).or_insert_with(|| fontconfig_match_family(n)).clone()
-        };
+        let mut fontconfig = |n: &str| if system_loaded { cache.answer(n) } else { None };
         #[cfg(not(all(target_os = "linux", not(target_arch = "wasm32"))))]
         let mut fontconfig = |_: &str| None;
         pick_substitute(name, &mut has_family, &mut fontconfig)
+    }
+
+    /// The families whose Fontconfig answer arrived on the worker thread without showing in layouts
+    /// yet ([`Self::apply_fontconfig_answers`]): the text that names one of them can be redrawn.
+    pub fn fontconfig_answers_ready(&self) -> Vec<String> {
+        #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+        {
+            self.fc_match.ready()
+        }
+        #[cfg(not(all(target_os = "linux", not(target_arch = "wasm32"))))]
+        {
+            Vec::new()
+        }
+    }
+
+    /// Shows layouts the Fontconfig answers that arrived ([`Self::fontconfig_answers_ready`]).
+    pub fn apply_fontconfig_answers(&mut self) {
+        #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+        self.fc_match.apply();
     }
 
     /// The family Fontconfig maps the missing family `name` to, for a family that may be installed
@@ -1169,6 +1197,28 @@ pub fn start_catalog(wake: impl Fn() + Send + Sync + 'static) {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn catalog_activated() {
     craft_font_catalog::app::on_activated();
+}
+
+/// Has the shared engine ask Fontconfig on a worker thread ([`FontDb::substitute_family`]), and
+/// runs `wake` there whenever an answer arrives, for the app to redraw the text that asked
+/// ([`FontDb::fontconfig_answers_ready`]). Does nothing off Linux. Only the first call counts.
+pub fn watch_fontconfig(wake: impl Fn() + Send + Sync + 'static) {
+    #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+    crate::fontconfig::watch(wake);
+    #[cfg(not(all(target_os = "linux", not(target_arch = "wasm32"))))]
+    let _ = wake;
+}
+
+/// Changes whenever a Fontconfig answer arrived on the worker thread ([`watch_fontconfig`]).
+pub fn fontconfig_answers() -> u64 {
+    #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+    {
+        crate::fontconfig::answers()
+    }
+    #[cfg(not(all(target_os = "linux", not(target_arch = "wasm32"))))]
+    {
+        0
+    }
 }
 
 /// Fontconfig's best family for a family name (its alias rules, e.g. Calibri to Carlito), if

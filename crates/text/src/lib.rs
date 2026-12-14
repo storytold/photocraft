@@ -28,6 +28,8 @@ mod embolden;
 // The EngineData syntax of type layers is PSD format code: it lives in craft-psd.
 pub use craft_psd::engine_data;
 pub mod font_class;
+#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+mod fontconfig;
 pub mod fonts;
 pub mod glyphs;
 pub mod layout;

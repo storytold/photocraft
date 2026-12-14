@@ -116,6 +116,18 @@ pub(super) fn pick(session: &photocraft_engine::Session, families: &[String], la
             })
             .clone()
     };
+    pick_where(session, layers, &mut |t| redraws_for(t, families, &mut alias));
+}
+
+/// Adds to `layers` the type layers to redraw once Fontconfig answered for the family `names`
+/// (as [`pick`] does when fonts arrive): those with a run set in one of them.
+pub(super) fn pick_named(session: &photocraft_engine::Session, names: &[String], layers: &mut Vec<TypeLayerRef>) {
+    pick_where(session, layers, &mut |t| t.char_runs().iter().any(|r| names.contains(&r.style.font_family)));
+}
+
+/// [`pick`]'s walk: the layers `redraw` accepts that show our own layout, in every open document
+/// and its first History snapshot.
+fn pick_where(session: &photocraft_engine::Session, layers: &mut Vec<TypeLayerRef>, redraw: &mut dyn FnMut(&TextLayer) -> bool) {
     for st in session.documents() {
         let first = st.snapshots().iter().find(|s| s.id == 0).map(|s| &s.doc);
         // While it still is the open document, a layer picked there is picked in the snapshot too
@@ -126,7 +138,7 @@ pub(super) fn pick(session: &photocraft_engine::Session, families: &[String], la
         for (doc, first_snapshot) in std::iter::once((&st.doc, false)).chain(first.map(|d| (d, true))) {
             for (_, _, l) in doc.walk() {
                 if let LayerContent::Text(t) = &l.content
-                    && redraws_for(t, families, &mut alias)
+                    && redraw(t)
                     && crate::type_tool::shows_own_layout(doc, t)
                 {
                     let also = (shared && !first_snapshot).then_some(true);
