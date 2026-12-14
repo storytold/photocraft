@@ -87,7 +87,8 @@ fn the_keyboard_shortcuts_dialog_lists_one_convert_entry() {
     let rows = crate::shortcut_dispatch::command_rows(&a);
     assert_eq!(rows.iter().filter(|def| convert(&def.command.id)).count(), 3, "all three stay in the runtime catalog");
     let areas = crate::prefs_ui::shortcuts::shortcuts_for();
-    let listed: Vec<&str> = rows.iter().filter(|def| areas.iter().any(|area| (area.rows)(def))).map(|def| def.command.id.as_str()).filter(|id| convert(id)).collect();
+    let listed: Vec<&str> =
+        rows.iter().filter(|def| areas.iter().any(|area| (area.rows)(def))).map(|def| def.command.id.as_str()).filter(|id| convert(id)).collect();
     assert_eq!(listed, ["type.convertTextShape"]);
 }
 
