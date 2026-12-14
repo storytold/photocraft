@@ -6,7 +6,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_engine::prefs::Unit;
 use serde_json::json;
 
-use super::{info_panel, readings};
+use super::{FirstColorReadout, first_color_readout, info_panel, readings};
 use crate::PhotocraftApp;
 
 #[test]
@@ -55,5 +55,40 @@ fn choosing_an_info_ruler_unit_updates_coordinates_and_canvas_rulers_without_his
         assert_eq!(ruler.kind, crate::prefs::unit_kind(Unit::Inches));
         assert!((ruler.units.per_doc - 1.0 / 72.0).abs() < 1e-12);
     }
+    let color = readings(app, &[]).color;
+    assert_eq!(first_color_readout(app, color), Some(FirstColorReadout::Rgb([255, 255, 255])), "the regular Info color remains RGB");
+
+    let app = h.state_mut();
+    app.run("select.editInQuickMaskMode", json!({"on": true}))?;
+    app.hover_doc = Some([72.5, 144.5]);
+    h.step();
+    assert_eq!(h.query_all_by_role(Role::ComboBox).count(), 1, "Quick Mask keeps the coordinates menu available");
+    let app = h.state_mut();
+    let color = readings(app, &[]).color;
+    assert_eq!(first_color_readout(app, color), Some(FirstColorReadout::K(255)), "Quick Mask keeps its K readout");
+    let quick_mask_history = app.session.active().ok_or("missing Quick Mask document")?.history.past_len();
+
+    h.get_by_label("Ruler Units").click();
+    h.step();
+    let menu_labels: Vec<_> = h.query_all_by_role(Role::MenuItemRadio).filter_map(|row| row.accesskit_node().label()).collect();
+    assert_eq!(menu_labels, ["Pixels", "Inches", "Centimetres", "Millimetres", "Points", "Picas", "Percent"]);
+    h.get_by_label("Millimetres").click();
+    h.step();
+
+    let app = h.state_mut();
+    assert_eq!(app.session.prefs().units_and_rulers.rulers, Unit::Millimeters);
+    assert_eq!(app.session.active().ok_or("missing Quick Mask document")?.history.past_len(), quick_mask_history);
+    assert_eq!(
+        readings(app, &[]).position.map(|position| position.map(|label| label.as_str().to_owned())),
+        Some(["25.4".to_owned(), "50.8".to_owned()]),
+        "Quick Mask coordinates follow the selected ruler unit",
+    );
+    let (horizontal, vertical) = crate::canvas::rulers::texts(app, 0).ok_or("missing canvas rulers")?;
+    for ruler in [horizontal, vertical] {
+        assert_eq!(ruler.kind, crate::prefs::unit_kind(Unit::Millimeters));
+        assert!((ruler.units.per_doc - 25.4 / 72.0).abs() < 1e-12);
+    }
+    let color = readings(app, &[]).color;
+    assert_eq!(first_color_readout(app, color), Some(FirstColorReadout::K(255)), "the unit change leaves Quick Mask color intact");
     Ok(())
 }
