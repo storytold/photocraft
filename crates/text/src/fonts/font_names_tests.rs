@@ -85,7 +85,7 @@ fn numeric_styles_shape_different_outlines_and_keep_psd_identity() {
     let b = engine.layout(&layer("30"), 72.0);
     assert_ne!(a.lines[0].x1, b.lines[0].x1);
     let original = layer("30");
-    let bytes = crate::psd::build_tysh(&original, 72.0, None);
+    let bytes = crate::psd::build_tysh(&original, 72.0, None).unwrap();
     let reopened = crate::psd::text_layer_from_tysh(&bytes, 72.0).unwrap();
     assert_eq!(reopened.char_runs()[0].style.postscript_name.as_deref(), Some("UnrelatedPS30"));
     let c = engine.layout(&reopened, 72.0);
@@ -131,22 +131,6 @@ fn collection_isolation_preserves_requested_face() {
     let isolated = isolated_face(blob, 1).unwrap();
     let font = skrifa::FontRef::from_index(isolated.as_ref(), 0).unwrap();
     assert_eq!(font.localized_strings(StringId::POSTSCRIPT_NAME).english_or_first().unwrap().to_string(), "Collection30");
-}
-
-#[test]
-#[ignore = "requires locally installed Yoon 500 fonts; no font files are distributed"]
-fn installed_yoon_numeric_faces() {
-    let mut db = FontDb::with_system_fonts();
-    for family in ["Yoon YoonGothic500", "Yoon YoonMyungjo500"] {
-        let faces = db.faces(family);
-        for name in ["20", "30", "40", "50"] {
-            let face = faces.iter().find(|f| f.style == name).expect("installed numeric face");
-            let mut style =
-                CharStyle { font_family: family.into(), font_style: name.into(), postscript_name: face.postscript_name.clone(), ..Default::default() };
-            db.select_named_face(&mut style);
-            assert_eq!(db.faces(&style.font_family)[0].postscript_name, face.postscript_name);
-        }
-    }
 }
 
 /// A copy of `source` whose name table spells the family in English and in Japanese.
