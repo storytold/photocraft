@@ -137,6 +137,32 @@ fn edit_contents_resolves_links_against_the_embedded_file() {
     assert!(bare.execute("layer.smartObjects.editContents", json!({"layer": nested.0})).is_err());
 }
 
+/// Replace Contents ends the origin while the replacement is in place, and Undo of it brings the
+/// original embedded contents, and so their origin, back (#12239).
+#[test]
+fn undoing_replace_contents_restores_the_embedded_origin() {
+    let d = dir("embedded-origin-undo");
+    png(&d.join("red.png"), |_| [255, 0, 0]);
+    let (mut inner, id) = document(&d, &d.join("red.png"));
+    relink(&mut inner, id, "red.png");
+    let inner_file = d.join("inner.pcraft");
+    inner.execute("file.saveACopy", json!({"path": inner_file.to_string_lossy()})).unwrap();
+
+    let other = dir("embedded-origin-undo-parent");
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+    s.active_mut().unwrap().path = Some(other.join("outer.pcraft").to_string_lossy().into_owned());
+    s.execute("file.placeEmbedded", json!({"path": inner_file.to_string_lossy(), "smartObject": true})).unwrap();
+    s.execute("layer.smartObjects.replaceContents", json!({"path": d.join("red.png").to_string_lossy()})).unwrap();
+    s.execute("layer.smartObjects.editContents", json!({})).unwrap();
+    assert!(s.active().unwrap().link_base.is_none(), "the replacement did not come from inner.pcraft");
+    s.execute("file.close", json!({"save": "discard"})).unwrap();
+
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("layer.smartObjects.editContents", json!({})).unwrap();
+    assert!(s.active().unwrap().link_base.is_some(), "the original contents are back, with their origin");
+}
+
 /// New Smart Object via Copy gives the copy independent contents from the same file: its Edit
 /// Contents resolves the relative links there as the original's does (#12239).
 #[test]

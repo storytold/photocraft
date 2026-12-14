@@ -432,8 +432,8 @@ pub(super) fn via_copy(s: &mut Session, p: &Value) -> Result<Value> {
             // Independent contents: resolve to embedded bytes and drop the shared PSD uuid.
             let original = sm.contents_id;
             sm.contents_id = SmartContentsId::fresh();
-            contents = Some((original, sm.contents_id));
             if let Some((file_name, bytes)) = source_bytes(&doc.metadata, &sm.source) {
+                contents = Some((original, sm.contents_id, bytes.clone()));
                 sm.source = SmartSource::Embedded { file_name, bytes };
             }
         } else {
@@ -445,10 +445,11 @@ pub(super) fn via_copy(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(json!({"layer": new_id.0}))
     })?;
     // The copy's contents came from the same file: Edit Contents resolves their relative links there too (#12239).
-    if let (Some((original, fresh)), Some(parent)) = (contents, s.active().map(|d| d.doc.id))
-        && let Some(origin) = s.smart_origins.iter().find(|(doc, c, _)| (*doc, *c) == (parent, original)).map(|(_, _, o)| o.clone())
+    if let (Some((original, fresh, bytes)), Some(parent)) = (contents, s.active().map(|d| d.doc.id))
+        && let Some(origin) =
+            s.smart_origins.iter().find(|(doc, c, _, b)| (*doc, *c) == (parent, original) && Arc::ptr_eq(b, &bytes)).map(|(_, _, o, _)| o.clone())
     {
-        s.smart_origins.push((parent, fresh, origin));
+        s.smart_origins.push((parent, fresh, origin, bytes));
     }
     Ok(result)
 }

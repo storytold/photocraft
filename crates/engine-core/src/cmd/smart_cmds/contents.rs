@@ -58,8 +58,6 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
     // An old editor must not overwrite newly replaced/relinked contents on close. Keep its
     // document open, but the next Edit Contents opens the replacement source.
     s.smart_links.retain(|l| l.parent != parent || l.contents_id != contents_id);
-    // The contents no longer come from the file they were placed from.
-    s.smart_origins.retain(|(doc, c, _)| (*doc, *c) != (parent, contents_id));
     // Every instance changed, not only `layer`: list them, so a caller doesn't repeat the
     // command once per copy (#4075).
     Ok(json!({"layer": id.0, "instances": changed.iter().map(|l| l.0).collect::<Vec<_>>(), "warnings": warnings}))
@@ -329,7 +327,10 @@ pub(super) fn edit_contents(s: &mut Session, p: &Value) -> Result<Value> {
     let index = s.add_document(child, None);
     // The contents have no Save path, but their relative links still resolve against the file
     // they were embedded from (#12239).
-    let origin = s.smart_origins.iter().find(|(doc, c, _)| (*doc, *c) == (parent, contents_id)).map(|(_, _, o)| o.clone());
+    // Only while the object still holds the embedded bytes the origin was recorded for: after
+    // Replace Contents, Relink or Convert to Linked the contents no longer come from that file,
+    // and Undo of that step puts the same bytes back.
+    let origin = s.smart_origins.iter().find(|(doc, c, _, b)| (*doc, *c) == (parent, contents_id) && Arc::ptr_eq(b, &bytes)).map(|(_, _, o, _)| o.clone());
     if let (Some(origin), Some(st)) = (origin, s.docs.get_mut(index)) {
         st.link_base = Some(origin);
     }
@@ -372,6 +373,10 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<bool> {
     s.active = prev;
     s.note_active_change();
     r?;
+    // The saved contents are still the file's contents, edited: the origin follows them.
+    for entry in s.smart_origins.iter_mut().filter(|(doc, c, _, _)| (*doc, *c) == (link.parent, link.contents_id)) {
+        entry.3 = bytes.clone();
+    }
     if let Some(st) = s.docs.get_mut(index) {
         st.saved_revision = st.revision;
     }
