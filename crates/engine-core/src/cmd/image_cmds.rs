@@ -368,7 +368,14 @@ fn image_size(s: &mut Session, p: &Value) -> Result<Value> {
     if !matches!(resample, Method::None) && (nw, nh) != (ow, oh) {
         // Before the sampler map or the document change: a resize that doesn't fit would trap on the web (#10024).
         let need = crate::memory_gate::image_size_need(&d.doc, nw, nh);
-        let need = need.checked_add(noise.map_or(0, |(_, peak)| peak as u64)).ok_or_else(|| bad("image.imageSize", "the resize workspace is too large"))?;
+        // An unknown embedded-source estimate deliberately uses MAX: native admission
+        // permits its cached fallback, while wasm refuses it. Preserve that sentinel;
+        // overflow of an otherwise finite estimate must still refuse before mutation.
+        let need = if need == u64::MAX {
+            need
+        } else {
+            need.checked_add(noise.map_or(0, |(_, peak)| peak as u64)).ok_or_else(|| bad("image.imageSize", "the resize workspace is too large"))?
+        };
         crate::memory_gate::ensure(&format!("resize the image to {nw} x {nh} px"), need)?;
         // Color Sampler points scale with the pixels (same map `transform_geometry` applies).
         let (sx, sy) = (f64::from(nw) / f64::from(ow.max(1)), f64::from(nh) / f64::from(oh.max(1)));

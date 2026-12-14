@@ -46,6 +46,7 @@ pub fn workspace_bytes(source_tiles: usize, output_tiles: usize, format: PixelFo
     let scratch_bytes = ((PATCH + 2).pow(2) + PATCH.pow(2)) as usize;
     let scratch_bytes =
         scratch_bytes.checked_mul(format.channels()).and_then(|n| n.checked_mul(std::mem::size_of::<f32>())).ok_or(AllocationError::SizeOverflow)?;
+    let scratch_bytes = scratch_bytes.checked_add(std::mem::size_of::<[Option<(&[f32], f64)>; 9]>()).ok_or(AllocationError::SizeOverflow)?;
     output_tiles
         .checked_mul(tile_bytes.checked_add(TILE_METADATA).ok_or(AllocationError::SizeOverflow)?)
         .and_then(|n| n.checked_add(source_tiles.checked_mul(TILE_METADATA)?))
@@ -149,23 +150,43 @@ fn smooth_patch(source: &Surface, output: &mut Surface, patch: Rect, area: Rect,
         for x in patch.x0..patch.x1 {
             let centre = pixel(x, y)?;
             let centre_alpha = alpha.and_then(|a| centre.get(a)).copied().unwrap_or(1.0);
+            if centre_alpha <= 0.0 || !centre_alpha.is_finite() || !centre.iter().take(colours).any(|value| value.is_finite()) {
+                result.extend_from_slice(centre);
+                continue;
+            }
+            // Reuse the checked pixel slice and coverage across native colour channels.
+            // Keep the original row-major accumulation order and channel-specific exclusion
+            // of non-finite values: one invalid colour must not discard its other channels.
+            let mut neighbours = [None; 9];
+            for (slot, (dx, dy, kernel)) in neighbours.iter_mut().zip([
+                (-1, -1, 1.0),
+                (0, -1, 2.0),
+                (1, -1, 1.0),
+                (-1, 0, 2.0),
+                (0, 0, 4.0),
+                (1, 0, 2.0),
+                (-1, 1, 1.0),
+                (0, 1, 2.0),
+                (1, 1, 1.0),
+            ]) {
+                let neighbour = pixel(x.saturating_add(dx), y.saturating_add(dy))?;
+                let coverage = alpha.and_then(|a| neighbour.get(a)).copied().unwrap_or(1.0);
+                if coverage > 0.0 && coverage.is_finite() {
+                    *slot = Some((neighbour, kernel * f64::from(coverage)));
+                }
+            }
             for (channel, &original) in centre.iter().enumerate() {
-                if Some(channel) == alpha || centre_alpha <= 0.0 || !centre_alpha.is_finite() || !original.is_finite() {
+                if Some(channel) == alpha || !original.is_finite() {
                     result.push(original);
                     continue;
                 }
                 let mut weighted = 0.0f64;
                 let mut weight = 0.0f64;
-                for (dy, wy) in [(-1, 1.0), (0, 2.0), (1, 1.0)] {
-                    for (dx, wx) in [(-1, 1.0), (0, 2.0), (1, 1.0)] {
-                        let neighbour = pixel(x.saturating_add(dx), y.saturating_add(dy))?;
-                        let coverage = alpha.and_then(|a| neighbour.get(a)).copied().unwrap_or(1.0);
-                        let value = neighbour.get(channel).copied().ok_or(AllocationError::SizeOverflow)?;
-                        if coverage > 0.0 && coverage.is_finite() && value.is_finite() {
-                            let w = wx * wy * f64::from(coverage);
-                            weighted += f64::from(value) * w;
-                            weight += w;
-                        }
+                for &(neighbour, w) in neighbours.iter().flatten() {
+                    let value = neighbour.get(channel).copied().ok_or(AllocationError::SizeOverflow)?;
+                    if value.is_finite() {
+                        weighted += f64::from(value) * w;
+                        weight += w;
                     }
                 }
                 let value = if weight > 0.0 { (f64::from(original) * (1.0 - mix) + weighted / weight * mix) as f32 } else { original };

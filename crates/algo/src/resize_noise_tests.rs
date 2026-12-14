@@ -161,3 +161,24 @@ fn dense_overlapping_neighbours_fit_a_budget_that_refuses_sparse_output_tiles() 
     }
     assert!(matches!(reduce_noise(sparse, Rect::new(-2048, -2048, 2048, 2048), 50, budget, &Interrupt::NONE), Err(Error::BudgetExceeded { .. })));
 }
+
+#[test]
+fn reused_neighbours_preserve_nonfinite_centres_and_exclude_values_per_channel() {
+    let mut source = Surface::with_default(PixelFormat::RGBA32F, &[2.0, 4.0, 6.0, 1.0]);
+    let nan = f32::from_bits(0x7fc0_1234);
+    source.write_pixel(0, 0, &[nan, f32::INFINITY, f32::NEG_INFINITY, 1.0]);
+    source.write_pixel(7, 7, &[8.0, 9.0, 10.0, f32::INFINITY]);
+    source.write_pixel(6, 0, &[nan, 2.0, 3.0, 0.0]);
+    source.write_pixel(2, 2, &[0.0, 0.0, 0.0, 1.0]);
+    source.write_pixel(1, 2, &[nan, 8.0, 12.0, 1.0]);
+    source.write_pixel(3, 2, &[8.0, f32::INFINITY, 12.0, 0.0]);
+    let preserved: Vec<_> = [(0, 0), (7, 7), (6, 0)].into_iter().map(|(x, y)| bits(&source, Rect::new(x, y, x + 1, y + 1))).collect();
+    let output = reduce_noise(source, Rect::new(0, 0, 8, 8), 100, BUDGET, &Interrupt::NONE).unwrap();
+    for ((x, y), expected) in [(0, 0), (7, 7), (6, 0)].into_iter().zip(preserved) {
+        assert_eq!(bits(&output, Rect::new(x, y, x + 1, y + 1)), expected);
+    }
+    let centre = output.try_read_region(Rect::new(2, 2, 3, 3)).unwrap();
+    // The left neighbour's invalid red excludes only its red weight. Its green/blue
+    // still contribute. The right neighbour has no coverage, excluding every channel.
+    assert_eq!(centre, [(4.0f64 / 3.0) as f32, (24.0f64 / 7.0) as f32, (36.0f64 / 7.0) as f32, 1.0]);
+}

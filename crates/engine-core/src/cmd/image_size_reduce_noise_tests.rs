@@ -211,3 +211,50 @@ fn masks_and_alpha_channels_keep_bilinear_while_colour_noise_changes() {
     assert_eq!(a.channels[0].surface.try_read_region(a.bounds()).unwrap(), b.channels[0].surface.try_read_region(b.bounds()).unwrap());
     assert_ne!(pixels(&old), pixels(&noise));
 }
+
+#[test]
+#[cfg(all(not(target_arch = "wasm32"), target_pointer_width = "64"))]
+fn smart_cache_fallback_smoothing_failure_rolls_back_the_real_edit_and_then_can_commit() {
+    let mut session = session("rgb", 8);
+    session
+        .edit("unrenderable embedded source with retained pixels", |doc, active| {
+            let layer = doc.layer_mut(active.unwrap()).unwrap();
+            let cache = layer.surface().unwrap().clone();
+            layer.content = LayerContent::Smart(photocraft_doc::SmartObject::new(
+                photocraft_doc::SmartSource::Embedded { file_name: "synthetic-invalid.png".into(), bytes: std::sync::Arc::new(b"not a PNG".to_vec()) },
+                photocraft_geom::Affine::IDENTITY,
+                Some(cache),
+            ));
+            Ok(())
+        })
+        .unwrap();
+    let before = session.active().unwrap().doc.clone();
+    let history = session.active().unwrap().history.past_len();
+    let revision = session.active().unwrap().revision;
+    // Prove the real fallback prerequisites, rather than relying on a filename or a mock.
+    let mut probe = (*before).clone();
+    assert_eq!(probe.layers.len(), 1);
+    assert!(probe.layers[0].fill_cache.is_none());
+    let taken = crate::smart_cmds::take_caches(&mut probe.layers);
+    assert_eq!(taken.len(), 1);
+    crate::canvas_geom::refresh(&mut probe, crate::canvas_geom::Refresh::All);
+    assert!(probe.layers[0].surface().is_none(), "invalid embedded bytes cannot rebuild the smart cache");
+    let error = session
+        .edit("Image Size", |doc, _| resample_doc_with_noise(doc, "image.imageSize", 16, 16, Resample::PreserveDetails, true, Some((50, 0))))
+        .unwrap_err();
+    assert!(error.to_string().contains("limit is 0"), "failure must come from smoothing: {error}");
+    let state = session.active().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&before, &state.doc));
+    assert_eq!(state.history.past_len(), history);
+    assert_eq!(state.revision, revision);
+    assert_eq!(crate::memory_gate::image_size_need(&before, 16, 16), u64::MAX, "the existing unknown-source admission sentinel");
+    let base = resize_surface_in_canvas(surface(&session), 2.0, 2.0, Resample::PreserveDetails, Rect::new(0, 0, 8, 8));
+    let expected = photocraft_algo::resize_noise::reduce_noise(base, Rect::new(0, 0, 16, 16), 50, 64 << 20, &photocraft_raster::Interrupt::NONE).unwrap();
+    // On native the existing sentinel admits cached fallback; the worker's own checked
+    // budget still applies. The normal command must preserve that policy.
+    session.execute("image.imageSize", json!({"width": 16, "height": 16, "resample": "preserveDetails", "noise": 50})).unwrap();
+    assert_eq!(pixels(&session), expected.try_read_region(Rect::new(0, 0, 16, 16)).unwrap().into_iter().map(f32::to_bits).collect::<Vec<_>>());
+    assert_eq!(session.active().unwrap().history.past_len(), history + 1);
+    session.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(*session.active().unwrap().doc, *before);
+}
