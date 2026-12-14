@@ -57,7 +57,8 @@ pub fn selected(app: &PhotocraftApp) -> Option<(bool, usize)> {
 
 /// Guides take clicks only while they're shown and unlocked.
 pub(crate) fn interactive(app: &PhotocraftApp) -> bool {
-    app.ui.extras.guides && app.ui.view.shows(app.ui.view.show.canvas_guides) && !app.ui.extras.lock_guides
+    let show = app.active_show();
+    show.guides && app.ui.view.shows(show.canvas_guides) && !app.ui.extras.lock_guides
 }
 
 /// Select guide `index` of the active document.

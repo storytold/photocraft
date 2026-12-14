@@ -437,7 +437,8 @@ fn measure_now(app: &mut PhotocraftApp, ui: &egui::Ui, width: f32) -> f32 {
     let slots = app.toolbar_slots.get(&app.session.prefs);
     let extras = app.toolbar_slots.extras(&app.session.prefs);
     let remembered = app.toolbar_slots.remembered(last_used(&slots, &extras, &app.ui.group_tools));
-    let current = app.ui.tool;
+    // While Fill is open the Eyedropper shows as current (`canvas_input::shown_tool`); the selected tool stays.
+    let current = crate::dialogs::canvas_input::shown_tool(app);
     let opens = FLYOUTS_OPEN;
     let (show_more, ..) = shown(app);
     rail(&slots, &extras, &current, &remembered, opens, show_more).measure_rail(ui, width, |ui, at| footer(app, ui, at, true)).y
@@ -463,7 +464,8 @@ pub fn toolbar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let slots = app.toolbar_slots.get(&app.session.prefs);
     let extras = app.toolbar_slots.extras(&app.session.prefs);
     let remembered = app.toolbar_slots.remembered(last_used(&slots, &extras, &app.ui.group_tools));
-    let current = app.ui.tool;
+    // While Fill is open the Eyedropper shows as current (`canvas_input::shown_tool`); the selected tool stays.
+    let current = crate::dialogs::canvas_input::shown_tool(app);
     let opens = FLYOUTS_OPEN;
     let (show_more, ..) = shown(app);
     let out = rail(&slots, &extras, &current, &remembered, opens, show_more).show_rail(ui, |ui, at| footer(app, ui, at, false));

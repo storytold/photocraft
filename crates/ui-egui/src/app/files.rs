@@ -191,6 +191,7 @@ impl PhotocraftApp {
         use photocraft_engine::EngineError;
 
         self.sync_document_snap();
+        self.sync_document_show();
         let mut opts = photocraft_engine::jobs::import_options(self.session.prefs());
         opts.psd_high_memory_approved = approved;
         let (mut doc, warnings) = if let Some(import) = self.services.automation_import {

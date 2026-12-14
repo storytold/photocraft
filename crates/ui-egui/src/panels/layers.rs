@@ -90,7 +90,8 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // so it is drawn greyed and takes no pick of the active layer until the bar's Apply or Reset
     // all strokes answers them (#12545). `panel`'s version in `region_versions` holds this state,
     // or the memoized body would replay the other look.
-    let waiting = crate::retouch_ui::bar::strokes_wait(app);
+    // A Type Mask keeps the original row selected, but takes no Layers-panel interaction.
+    let waiting = crate::retouch_ui::bar::strokes_wait(app) || crate::type_tool::mask_editing(app);
     // The scope only stands while strokes wait: a child scope renames the rows' widget ids, and a press that commits a
     // pending crop (#17660) lands on rows whose ids the pass before it (the crop's own rows) did not have to match.
     let out = if waiting { with_env(ui, |set| set.enabled = Some(false), |ui| panel.show(ui)) } else { panel.show(ui) };
