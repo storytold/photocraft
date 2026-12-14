@@ -141,3 +141,19 @@ fn precise_inner_glow_is_smooth_through_gradually_varying_alpha() {
     assert!(row.iter().all(|&v| v > 0.0), "gaps in the glow: {row:?}");
     assert!(row.windows(2).all(|w| w[1] >= w[0] - 1.0 / 255.0), "alpha stripes in the glow: {row:?}");
 }
+
+#[test]
+fn precise_inner_glow_joins_the_opaque_core_without_a_seam() {
+    for band in [false, true] {
+        let mut shape = super::Map::new(64, 24, 1.0);
+        for row in shape.v.chunks_exact_mut(shape.w) {
+            for (x, alpha) in row[..40].iter_mut().enumerate() {
+                *alpha = if band { 0.9 } else { x as f32 / 40.0 };
+            }
+        }
+        let map = super::glow_map(&shape, &glow(GlowTechnique::Precise), true, (0, 0));
+        let core = 12 * shape.w + 40;
+        let jump = (map.v[core] - map.v[core - 1]).abs();
+        assert!(jump < shape.v[core] - shape.v[core - 1], "glow amplifies the alpha step: {jump}");
+    }
+}

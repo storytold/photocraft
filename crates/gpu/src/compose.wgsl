@@ -1521,7 +1521,8 @@ fn partial_alpha_patch(p: vec2<i32>, a: f32) -> f32 {
         }
     }
     if (covered < 4.0) { return 0.0; }
-    return 1.0 - clamp((high - low - op.p1.z) / (op.p1.w - op.p1.z), 0.0, 1.0);
+    let variation = (high - low - op.p1.z) / (op.p1.w - op.p1.z);
+    return (1.0 - clamp(variation, 0.0, 1.0)) * (1.0 - smoothstep(0.5, 1.0, a));
 }
 
 // Last step of a coverage map: p0 = (|A - B| (satin), 1 - v (1: before the contour, 2: after it,

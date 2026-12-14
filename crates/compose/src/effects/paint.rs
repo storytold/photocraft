@@ -544,7 +544,7 @@ pub const PRECISE_INNER_GLOW_PATCH_SLACK: f32 = 2.0 / 255.0;
 pub const PRECISE_INNER_GLOW_PATCH_LIMIT: f32 = 0.25;
 
 /// How much a translucent pixel follows the uniform-patch value rather than the edge ramp:
-/// 1 for a uniform nonempty neighbourhood, falling linearly to 0 as the non-zero neighbours'
+/// 1 for a uniform neighbourhood up to half opacity, falling linearly to 0 as the non-zero neighbours'
 /// alpha range grows, so smoothly varying alpha gives a smooth glow.
 /// Transparent neighbours are allowed (including at a hard corner), but an isolated partial
 /// pixel (fewer than four non-zero pixels in its neighbourhood) uses the edge ramp.
@@ -565,7 +565,11 @@ fn translucent_patch(shape: &Map, x: usize, y: usize, alpha: f32) -> f32 {
     if covered < 4 {
         return 0.0;
     }
-    1.0 - ((high - low - PRECISE_INNER_GLOW_PATCH_SLACK) / (PRECISE_INNER_GLOW_PATCH_LIMIT - PRECISE_INNER_GLOW_PATCH_SLACK)).clamp(0.0, 1.0)
+    let variation = (high - low - PRECISE_INNER_GLOW_PATCH_SLACK) / (PRECISE_INNER_GLOW_PATCH_LIMIT - PRECISE_INNER_GLOW_PATCH_SLACK);
+    // Keep the measured quarter- and half-opacity plateaus. Ease back to the
+    // distance ramp at full opacity so a soft edge joins its core continuously.
+    let t = (2.0 * alpha - 1.0).clamp(0.0, 1.0);
+    (1.0 - variation.clamp(0.0, 1.0)) * (1.0 - t * t * (3.0 - 2.0 * t))
 }
 
 fn precise_inner_glow_map(shape: &Map, g: &Glow) -> Map {
