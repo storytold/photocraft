@@ -163,7 +163,47 @@ fn smart_object_cylinder_is_stored_in_source_space() {
     s.execute("layer.smartObjects.warp", json!({"style": "cylinder", "values": CYL, "rect": [10, 10, 60, 40]})).unwrap();
     let w = stored(&s);
     assert_eq!(w.style, WarpStyle::Custom);
-    assert_eq!(w.mesh.as_ref().map(|m| (m.nx(), m.ny())), Some((13, 13)));
+    // At least the 4x4 patches of the fit: a rotated layer that the fit doesn't follow closely
+    // takes more.
+    let n = w.mesh.as_ref().map(|m| (m.nx(), m.ny()));
+    assert!(matches!(n, Some((x, y)) if x == y && x >= 13), "{n:?}");
+}
+
+/// The fit that keeps a rotated smart object's placement follows the document warp inside the
+/// contents also on a layer of real size, where the warp's seams cross the fit's patches at an
+/// angle (a cylinder's fold, the knots of a custom mesh): it takes more patches then.
+#[test]
+fn placed_warp_follows_the_document_warp_on_a_large_rotated_layer() {
+    for degrees in [30.0f64, 90.0, 200.0] {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let place = Homography([cos, -sin, 700.0 - 500.0 * (cos - sin), sin, cos, 700.0 - 500.0 * (sin + cos), 0.0, 0.0, 1.0]);
+        let inv = place.inverse().unwrap();
+        let corners = [[0.0, 0.0], [1000.0, 0.0], [1000.0, 1000.0], [0.0, 1000.0]].map(|p| hom_apply(&place, p));
+        let b = corners.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]);
+        let sc = [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]].map(|p| hom_apply(&inv, p));
+        let sb = sc.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]);
+        let cylinder = Warp::cylinder(&[b[0], b[3], b[2], b[1], 0.3, 0.3, 0.5], b).unwrap();
+        // A custom mesh of 3x3 patches with an inner point dragged by 5% of the layer.
+        let mut mesh = BezierMesh::identity(b, 3, 3);
+        let size = (b[2] - b[0]).min(b[3] - b[1]);
+        let knot = 3 * mesh.nx() + 3;
+        mesh.points[knot][0] += 0.05 * size;
+        mesh.points[knot][1] -= 0.05 * size;
+        for w in [cylinder, Warp::custom(mesh, b)] {
+            let stored = placed_warp(&w, &place, &inv, sb).unwrap();
+            let mut worst = 0.0f64;
+            for j in 1..20 {
+                for i in 1..20 {
+                    let p = hom_apply(&place, [i as f64 * 50.0, j as f64 * 50.0]);
+                    let want = w.map(p[0], p[1]);
+                    let at = stored.map(i as f64 * 50.0, j as f64 * 50.0);
+                    let got = hom_apply(&place, [at.0, at.1]);
+                    worst = worst.max((want.0 - got[0]).hypot(want.1 - got[1]));
+                }
+            }
+            assert!(worst < 1.0, "{degrees} degrees, {:?}: off by {worst} px", w.style);
+        }
+    }
 }
 
 /// Warp mode shows a stored cylinder as a cylinder in document space (its handles edit the

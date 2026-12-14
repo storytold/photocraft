@@ -401,15 +401,112 @@ fn placed_warp(w: &Warp, place: &Homography, inv: &Homography, sb: [f64; 4]) -> 
     if !(bw > 0.0 && bh > 0.0) {
         return None;
     }
+    let at = |u: f64, v: f64| hom_apply(place, [sb[0] + u * (sb[2] - sb[0]), sb[1] + v * (sb[3] - sb[1])]);
     let f = |u: f64, v: f64| {
-        let p = hom_apply(place, [sb[0] + u * (sb[2] - sb[0]), sb[1] + v * (sb[3] - sb[1])]);
+        let p = at(u, v);
         hom_apply(inv, eval_extended(&m, (p[0] - b[0]) / bw, (p[1] - b[1]) / bh))
     };
-    // At least as many patches as the warp's own mesh.
-    let n = m.us.len().max(m.vs.len()).saturating_sub(1).clamp(4, 64);
-    let knots: Vec<f64> = (0..=n).map(|i| i as f64 / n as f64).collect();
-    let mesh = BezierMesh::fit(&f, knots.clone(), knots);
-    mesh.is_valid().then(|| Warp::custom(mesh, sb))
+    // The worst distance, in document pixels, between where the fitted `mesh` and the document
+    // warp put the points that land inside the warp box (the contents).
+    let error = |mesh: &BezierMesh| {
+        let k = (4 * (mesh.us.len().max(mesh.vs.len()) - 1) + 1).clamp(33, 129);
+        let mut worst = 0.0f64;
+        for j in 0..k {
+            for i in 0..k {
+                let (u, v) = (i as f64 / (k - 1) as f64, j as f64 / (k - 1) as f64);
+                let p = at(u, v);
+                let (s, t) = ((p[0] - b[0]) / bw, (p[1] - b[1]) / bh);
+                if !(0.0..=1.0).contains(&s) || !(0.0..=1.0).contains(&t) {
+                    continue;
+                }
+                let (want, got) = (eval_extended(&m, s, t), hom_apply(place, mesh.eval(u, v)));
+                let d = (want[0] - got[0]).hypot(want[1] - got[1]);
+                worst = worst.max(if d.is_nan() { f64::INFINITY } else { d });
+            }
+        }
+        worst
+    };
+    // The knots on the warp's own seams first, where the placement keeps the axes (then the fit
+    // is exact); then uniform patches, from as many as the warp's own mesh (at least 4) up to 64,
+    // until the fit is within `PLACED_FIT_TOLERANCE`. The best fit is kept if none gets there.
+    let mut candidates: Vec<(Vec<f64>, Vec<f64>)> = seam_knots(&m, inv, b, sb).into_iter().collect();
+    let mut n = m.us.len().max(m.vs.len()).saturating_sub(1).clamp(4, 64);
+    loop {
+        let knots: Vec<f64> = (0..=n).map(|i| i as f64 / n as f64).collect();
+        candidates.push((knots.clone(), knots));
+        if n >= 64 {
+            break;
+        }
+        n = (n * 2).min(64);
+    }
+    let mut best: Option<(f64, BezierMesh)> = None;
+    for (us, vs) in candidates {
+        let mesh = BezierMesh::fit(&f, us, vs);
+        if !mesh.is_valid() {
+            continue;
+        }
+        let e = error(&mesh);
+        if e <= PLACED_FIT_TOLERANCE {
+            best = Some((e, mesh));
+            break;
+        }
+        if best.as_ref().is_none_or(|(be, _)| e < *be) {
+            best = Some((e, mesh));
+        }
+    }
+    best.map(|(_, mesh)| Warp::custom(mesh, sb))
+}
+
+/// How far, in document pixels, [`placed_warp`]'s fit may stray from the document warp inside the
+/// contents before it takes more patches.
+const PLACED_FIT_TOLERANCE: f64 = 0.25;
+
+/// The knots, over the source box `sb`, that put the patch seams of the warp mesh `m` (over the
+/// document box `b`) on the fit's patch edges, for a placement `inv` (its inverse) that keeps the
+/// axes: scales, flips and moves, or turns by a multiple of 90 degrees. The warp then is bicubic
+/// on each patch, and the fit exact. `None` for any other placement.
+fn seam_knots(m: &BezierMesh, inv: &Homography, b: [f64; 4], sb: [f64; 4]) -> Option<(Vec<f64>, Vec<f64>)> {
+    let h = inv.0;
+    let (sw, sh) = (sb[2] - sb[0], sb[3] - sb[1]);
+    let small = |a: f64, c: f64, d: f64| a.abs() <= 1e-9 * (c.abs() + d.abs());
+    if !(sw > 0.0 && sh > 0.0) || h[8] == 0.0 || h[6] != 0.0 || h[7] != 0.0 {
+        return None;
+    }
+    let straight = small(h[1], h[0], h[4]) && small(h[3], h[0], h[4]);
+    let swapped = small(h[0], h[1], h[3]) && small(h[4], h[1], h[3]);
+    // A seam of the warp at normalised `s` across / `t` down, as the source coordinate it lands on.
+    let seam_x = |s: f64, axis: usize| hom_apply(inv, [b[0] + s * (b[2] - b[0]), b[1]])[axis];
+    let seam_y = |t: f64, axis: usize| hom_apply(inv, [b[0], b[1] + t * (b[3] - b[1])])[axis];
+    let (us, vs): (Vec<f64>, Vec<f64>) = if straight {
+        (m.us.iter().map(|&s| (seam_x(s, 0) - sb[0]) / sw).collect(), m.vs.iter().map(|&t| (seam_y(t, 1) - sb[1]) / sh).collect())
+    } else if swapped {
+        (m.vs.iter().map(|&t| (seam_y(t, 0) - sb[0]) / sw).collect(), m.us.iter().map(|&s| (seam_x(s, 1) - sb[1]) / sh).collect())
+    } else {
+        return None;
+    };
+    Some((tidy_knots(us)?, tidy_knots(vs)?))
+}
+
+/// `k` sorted, without repeats, its ends at exactly 0 and 1 (`None` when they aren't about there,
+/// or there are more than a mesh takes).
+fn tidy_knots(mut k: Vec<f64>) -> Option<Vec<f64>> {
+    if k.iter().any(|v| !v.is_finite()) {
+        return None;
+    }
+    k.sort_by(f64::total_cmp);
+    let mut out: Vec<f64> = Vec::with_capacity(k.len());
+    for v in k {
+        if out.last().is_none_or(|&l| v - l > 1e-9) {
+            out.push(v);
+        }
+    }
+    let (first, last) = (*out.first()?, *out.last()?);
+    if out.len() < 2 || first.abs() > 1e-6 || (last - 1.0).abs() > 1e-6 {
+        return None;
+    }
+    *out.first_mut()? = 0.0;
+    *out.last_mut()? = 1.0;
+    (out.len() <= 65 && out.windows(2).all(|w| w[1] > w[0])).then_some(out)
 }
 
 /// `m` at normalised `(s, t)` as [`BezierMesh::eval`], but past `0..=1` the edge patch's
