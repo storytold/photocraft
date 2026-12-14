@@ -149,14 +149,16 @@ pub(crate) fn document_area_laid_out(app: &mut PhotocraftApp, area: egui::Rect) 
         return;
     }
     let step = space(app).step;
-    place_windows(app, egui::Vec2::splat(step), |id| pending.contains(&id));
+    place_windows(app, egui::Vec2::splat(step), false, |id| pending.contains(&id));
 }
 
 /// Delay first placement until the real document area is known. Float All uses the same
 /// cascade, but moves every window in the order chosen by the shared arrangement. `step` is the cascade's offset
-/// right and down.
-fn place_windows(app: &mut PhotocraftApp, step: egui::Vec2, place: impl Fn(u64) -> bool) {
+/// right and down. A window takes its document's chrome on top of the picture (`with_chrome`) only for Float All, a
+/// newly opened one keeps the picture's own size.
+fn place_windows(app: &mut PhotocraftApp, step: egui::Vec2, with_chrome: bool, place: impl Fn(u64) -> bool) {
     let space = space(app);
+    let pixels_per_point = app.ctx().pixels_per_point();
     let sizes: Vec<Option<egui::Vec2>> = app
         .ui
         .document_windows
@@ -164,7 +166,11 @@ fn place_windows(app: &mut PhotocraftApp, step: egui::Vec2, place: impl Fn(u64) 
         .iter()
         .map(|(group, _)| {
             let doc = group.shown.and_then(|id| crate::canvas::tabs::document_index(app, id));
-            place(group.id).then(|| doc.map_or(space.size, |doc| float_size(app, doc, space.area.size())))
+            place(group.id).then(|| match doc {
+                Some(doc) if with_chrome => float_size(app, doc, space.area.size()),
+                Some(doc) => initial_size(app.session.documents()[doc].doc.size, space.area.size(), pixels_per_point),
+                None => space.size,
+            })
         })
         .collect();
     let mut previous = None;
@@ -215,7 +221,7 @@ pub(super) fn arrange(app: &mut PhotocraftApp, k: &str, p: &Value) -> Result<Val
     }
     let arranged = run_arrange(&mut app.ui.document_windows, command, &space);
     if matches!(command, ArrangeCommands::FloatAllInWindows) {
-        place_windows(app, FLOAT_ALL_STEP, |_| true);
+        place_windows(app, FLOAT_ALL_STEP, true, |_| true);
     }
     if matches!(command, ArrangeCommands::FloatInWindow) {
         show_last_tab(app);
@@ -239,6 +245,7 @@ pub(super) fn arrange(app: &mut PhotocraftApp, k: &str, p: &Value) -> Result<Val
 fn consolidate_all_to_tabs(app: &mut PhotocraftApp) {
     let active = app.session.active().map(|st| st.doc.id);
     let in_pane_order = joins_in_pane_order(&app.ui.document_windows, active);
+    eprintln!("DBG active {active:?} pane {in_pane_order} floating {:?} b2f {:?} docked {:?}", app.ui.document_windows.floating.iter().map(|(g,_)|(g.id,g.documents.clone())).collect::<Vec<_>>(), crate::canvas::document_windows::floating_back_to_front(app), app.ui.document_windows.docked.iter().map(|g|g.documents.clone()).collect::<Vec<_>>());
     if in_pane_order {
         strip_in_session_order(app);
         let back_to_front = crate::canvas::document_windows::floating_back_to_front(app);
