@@ -18,7 +18,7 @@ use craft::ui::menu::Menu;
 use craft::ui::runtime::commands::{CommandState, Commands as _};
 use craft::ui::runtime::env::{Env, Label, UnitKind, WheelScope, with_env};
 use craft::ui::shell::BarGrip;
-use craft::ui::text::{NumberField, RangeAlert};
+use craft::ui::text::{NumberField, NumberKeys, RangeAlert};
 use photocraft_paint::BrushSettings;
 
 use super::{PhotocraftApp, Tool, Value, icons, json};
@@ -144,7 +144,8 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     });
     // The bar's dropdowns take the wheel without a click; its number fields only once clicked into, and then over the
     // bar's body (not its leading or trailing group, which lie outside the scope's area) but not over the canvas
-    // (#19747).
+    // (#19747). Its number fields take the bar's keys (#16808): Escape puts back the value the field had when it took
+    // the focus and leaves the field, and Enter commits and leaves it.
     let answers = ending.as_ref().is_some_and(|ending| ending.enabled);
     let shown = bar.show(ui, |ui, cx| {
         if ending.is_some() {
@@ -153,7 +154,11 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             cx.publish(BarCommands::Commit, CommandState::new().enabled(answers));
             cx.publish(BarCommands::Cancel, CommandState::new().enabled(answers));
         }
-        with_env(ui, |set| set.wheel = Some(WheelScope::Bar), |ui| body(app, ui))
+        let env = |set: &mut craft::ui::runtime::env::Overrides| {
+            set.wheel = Some(WheelScope::Bar);
+            set.values.set(NumberKeys::Bar);
+        };
+        with_env(ui, env, |ui| body(app, ui))
     });
     if share_clicked && let Err(e) = crate::menus::invoke(app, ui.ctx(), "file.export.shareJpg", json!({})) {
         app.ui.status = e;
@@ -600,6 +605,10 @@ mod options_bar_search_button_tests;
 #[cfg(test)]
 #[path = "../options_bar_workspace_switcher_tests.rs"]
 mod options_bar_workspace_switcher_tests;
+
+#[cfg(test)]
+#[path = "../options_bar_field_escape_tests.rs"]
+mod options_bar_field_escape_tests;
 
 #[cfg(test)]
 #[path = "options_bar/history_brush_indexed_mode_menu_tests.rs"]

@@ -80,6 +80,9 @@ pub enum TaskBarContext {
     AdjustmentBrush { doc: u64 },
     /// A targeted layer mask's bar for that layer (#16753).
     Mask { doc: u64, layer: u64 },
+    /// The selection's bar for one selection, by its bounds on the canvas `[x0, y0, x1, y1]`: a changed selection is
+    /// a new context (#16752).
+    Selection { doc: u64, bounds: [i32; 4] },
 }
 
 /// The contextual task bar's context bookkeeping (#16758), kept out of saved state.

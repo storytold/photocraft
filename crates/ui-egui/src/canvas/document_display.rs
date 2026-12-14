@@ -51,6 +51,10 @@ mod opening_zoom_ladder_tests;
 #[path = "hand_scroll_all_windows_tests.rs"]
 mod hand_scroll_all_windows_tests;
 
+#[cfg(test)]
+#[path = "pattern_preview_tile_bounds_tests.rs"]
+mod pattern_preview_tile_bounds_tests;
+
 impl View {
     /// This view as the framework's canvas view of `rect` at `ppp` device pixels per point, mirrored by View › Flip
     /// Horizontal and stretched by View › Pixel Aspect Ratio Correction.
@@ -539,6 +543,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
                 craft::ui::canvas_controls::PixelGrid::new(label.clone(), source).show_at(ui, body.rect);
             }
         }
+        // Pattern Preview's tile bounds mark the document itself among its copies.
+        if app.ui.view.shows_tile_bounds(doc.id) {
+            space.paint_picture(ctx, tile_bounds_shapes(&space.view, ppp, doc.size.width, doc.size.height));
+        }
     });
     // The refresh the CPU display made is the app's to record: the display reports what it read.
     if let Some((read, ms)) = cpu_read.filter(|(read, _)| !read.is_empty()) {
@@ -578,6 +586,52 @@ fn pasteboards(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, idx: usiz
     let Some(st) = app.session.documents().get(idx) else { return };
     let uncovered = app.doc_queries.uncovered(&app.session, st, revision, || super::artboard_ui::uncovered(&shown));
     Pasteboard::new(label, &pages).border(border).uncovered(&uncovered).show_at(ui, rect);
+}
+
+/// The colour of Pattern Preview's tile bounds: our own light blue, apart from Layer Edges' blue.
+const TILE_BOUNDS_COLOR: Color32 = Color32::from_rgb(64, 160, 255);
+
+/// Pattern Preview's tile bounds around a `width` x `height` document: a solid ring one device pixel wide whose left and
+/// top lines lie on the document's first column and row and whose right and bottom lines lie on the first pixel past
+/// it, at any zoom. Only the document itself is outlined, not its copies.
+fn tile_bounds_shapes(view: &CanvasView, ppp: f32, width: u32, height: u32) -> Vec<egui::Shape> {
+    let mut path = craft::behavior::kurbo::BezPath::new();
+    let (w, h) = (f64::from(width), f64::from(height));
+    path.move_to((0.0, 0.0));
+    path.line_to((w, 0.0));
+    path.line_to((w, h));
+    path.line_to((0.0, h));
+    path.close_path();
+    let Some((points, _)) = path_runs(view, &path).into_iter().next() else { return Vec::new() };
+    let Ok(mut corners): Result<[Pos2; 4], _> = points.try_into() else { return Vec::new() };
+    let pixel = ppp.recip();
+    if view.rotation == 0.0 {
+        let snapped = corners.map(|corner| egui::pos2((corner.x * ppp).round() * pixel, (corner.y * ppp).round() * pixel));
+        // A document narrower than a device pixel on screen keeps its own edges rather than rounding to nothing.
+        if snapped[1] != snapped[0] && snapped[3] != snapped[0] {
+            corners = snapped;
+        }
+    }
+    let [a, b, c, d] = corners;
+    let (along_x, along_y) = (b - a, d - a);
+    if along_x.length() == 0.0 || along_y.length() == 0.0 {
+        return Vec::new();
+    }
+    // One device pixel along the document's own x and y, whatever the view's flip.
+    let x = along_x * (pixel / along_x.length());
+    let y = along_y * (pixel / along_y.length());
+    let outer = [a, b + x, c + x + y, d + y];
+    let inner = [a + x + y, b + y, c, d + x];
+    let mut mesh = egui::Mesh::default();
+    for point in outer.into_iter().chain(inner) {
+        mesh.colored_vertex(point, TILE_BOUNDS_COLOR);
+    }
+    for i in 0..4 {
+        let next = (i + 1) % 4;
+        mesh.add_triangle(i, next, i + 4);
+        mesh.add_triangle(next, next + 4, i + 4);
+    }
+    vec![egui::Shape::mesh(mesh)]
 }
 
 /// Paint one device pixel inside each layer rectangle. A filled mesh keeps the line solid
@@ -766,6 +820,7 @@ fn canvas_controls(
             drawn |= crate::tools::mask_task_bar::show(app, ui, bar_area);
         }
         drawn |= crate::frame_tool::task_bar::show(ui, app, bar_area);
+        drawn |= crate::tools::selection_task_bar::show(app, ui, bar_area);
         // The image bar is the fallback: a pass where another bar drew (one that ended in it, say) shows none.
         if !drawn {
             crate::tools::place_action_bar::draw(app, ui, bar_area);

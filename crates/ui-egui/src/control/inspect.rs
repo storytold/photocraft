@@ -112,7 +112,8 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
         crate::state::TaskBarContext::Image { .. } => image,
         crate::state::TaskBarContext::AdjustmentBrush { .. } => crate::tools::adjustment_brush::task_bar_eligible(app),
         crate::state::TaskBarContext::Mask { .. } => crate::tools::mask_task_bar::eligible(app),
-        _ => crop || text || image,
+        crate::state::TaskBarContext::Selection { .. } => crate::tools::selection_task_bar::eligible(app),
+        _ => crop || text || image || crate::tools::selection_task_bar::eligible(app),
     };
     let task_bar_rect = app
         .ui

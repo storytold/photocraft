@@ -14,7 +14,7 @@ use photocraft_engine::fill_cmds::REMEMBERED_COLOR;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
-use crate::dialogs::blend_options::{blending_params, blending_rows, forced_preserve_transparency, opening_fields, remember_blending};
+use crate::dialogs::blend_options::{blending_params, blending_rows, forced_preserve_transparency, opening_fields, remember_blending, with_painting_modes};
 use crate::dialogs::params::{captured, open_param};
 
 /// The command of the dialog, which is also its dialog key.
@@ -94,6 +94,19 @@ fn quick_mask_greyed_keys() -> impl Iterator<Item = String> {
     QUICK_MASK_GREYED_MODES.iter().map(|m| m.key().to_string()).chain(["behind".to_string(), "clear".to_string()])
 }
 
+/// Whether Fill's `target` (as `edit.fill` takes it) has transparency for Behind and Clear: not the Background
+/// layer, a mask, a channel, or an Indexed Color or Bitmap document.
+fn has_transparency(app: &PhotocraftApp, target: &Value) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    if photocraft_engine::fill_cmds::normal_is_threshold(st.doc.mode) {
+        return false;
+    }
+    if st.active_layer.is_some_and(|id| st.doc.is_background(id)) && target.as_str() == Some("pixels") {
+        return false;
+    }
+    photocraft_engine::channel_cmds::read_target_surface(&st.doc, st.active_layer, &json!({ "target": target })).is_ok_and(|s| s.format().alpha)
+}
+
 /// The dialog's rows, with the Preserve Transparency the target forces.
 fn rows(app: &PhotocraftApp, first_pattern: Option<String>, preserve: Option<bool>) -> Vec<Param> {
     let quick_mask = quick_mask(app);
@@ -135,6 +148,10 @@ fn rows(app: &PhotocraftApp, first_pattern: Option<String>, preserve: Option<boo
         Param::new("colorAdaptation", tl!("Color Adaptation"), ParamKind::bool(true)).visible_when("contents", "contentAware"),
     ];
     rows.extend(blending_rows(app, preserve, true));
+    let transparency = has_transparency(app, &fill_target(app));
+    for row in rows.iter_mut().filter(|row| row.key == "mode") {
+        *row = with_painting_modes(row.clone(), transparency);
+    }
     if quick_mask {
         // The modes the document greys stay greyed; the channel adds its own (#17488).
         for row in rows.iter_mut().filter(|row| row.key == "mode") {

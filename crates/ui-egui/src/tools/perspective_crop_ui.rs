@@ -418,16 +418,9 @@ fn document(app: &PhotocraftApp) -> Option<CropDocument> {
     Some(CropDocument::new(CropDocKey::new(st.doc.id.0), size, f64::from(st.doc.resolution_dpi)))
 }
 
-/// ↵: crops to the pending quad. W and H come from the options fields (inches at the typed resolution; an empty side
-/// takes the perspective size), each at least 1 px. An invalid quad stays for fixing, with the engine's reason.
-pub fn apply(app: &mut PhotocraftApp) {
-    let Some(corners) = quad(app) else { return };
-    // A quad the crop can't use (its sides cross, or it has no area) gets the reference application's alert instead of
-    // the engine's reason in the status bar (#11970); the quad stays for fixing.
-    if !photocraft_algo::transform::convex_quad_any_winding(&corners) {
-        open_invalid_alert(app);
-        return;
-    }
+/// The `image.perspectiveCrop` params of the quad `corners`: the corners, and the options bar's W, H and resolution.
+/// Enter, the options bar's Commit and the canvas menu's Crop make the same call.
+pub(crate) fn crop_params(app: &PhotocraftApp, corners: [[f64; 2]; 4]) -> Value {
     let mut params = json!({"corners": corners});
     if let Some(document) = document(app) {
         let target = app.ui.tool_options.perspective_crop.target(&document, &crate::crop_ui::units(app));
@@ -442,6 +435,20 @@ pub fn apply(app: &mut PhotocraftApp) {
             params["resolution"] = json!(resolution);
         }
     }
+    params
+}
+
+/// ↵: crops to the pending quad. W and H come from the options fields (inches at the typed resolution; an empty side
+/// takes the perspective size), each at least 1 px. An invalid quad stays for fixing, with the engine's reason.
+pub fn apply(app: &mut PhotocraftApp) {
+    let Some(corners) = quad(app) else { return };
+    // A quad the crop can't use (its sides cross, or it has no area) gets the reference application's alert instead of
+    // the engine's reason in the status bar (#11970); the quad stays for fixing.
+    if !photocraft_algo::transform::convex_quad_any_winding(&corners) {
+        open_invalid_alert(app);
+        return;
+    }
+    let params = crop_params(app, corners);
     match app.run("image.perspectiveCrop", params) {
         Ok(_) => cancel(app),
         Err(err) => {
