@@ -331,7 +331,7 @@ fn confirming_hdr_drains_the_preview_before_starting_the_final_command() {
     let id = open(&mut app);
     let ctx = app.ctx().clone();
     let (started, observed) = sync_channel(1);
-    hdr::start_test_preview(&ctx, id, move |job| {
+    let preview = hdr::start_test_preview(&ctx, id, move |job| {
         let _resources = PreviewResources;
         started.send(()).unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -341,6 +341,7 @@ fn confirming_hdr_drains_the_preview_before_starting_the_final_command() {
         }
         Err("test preview canceled".into())
     });
+    assert!(preview.is_ok(), "could not start the held HDR preview: {preview:?}");
     observed.recv_timeout(Duration::from_secs(5)).unwrap();
     assert!(!PREVIEW_EXITED.load(Ordering::Acquire), "the preview is live at confirmation");
     app.session.authorize = Some(verify_final_start);

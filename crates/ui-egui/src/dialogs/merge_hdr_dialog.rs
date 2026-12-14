@@ -350,10 +350,10 @@ pub(super) fn start_test_preview(
     ctx: &egui::Context,
     dialog: DialogId,
     compute: impl FnOnce(&photocraft_engine::jobs::JobCtx) -> Result<photocraft_engine::photo_cmds::HdrPreview, String> + Send + 'static,
-) {
-    let feeds = ctx.data(|data| data.get_temp::<Feeds>(feed_key())).expect("the HDR dialog owns the preview worker");
+) -> Result<(), String> {
+    let feeds = ctx.data(|data| data.get_temp::<Feeds>(feed_key())).ok_or("the HDR dialog does not own a preview worker")?;
     let request = preview_worker::Request { dialog, params: Value::Null, documents: Vec::new() };
     let mut worker = feeds.worker.lock().unwrap_or_else(PoisonError::into_inner);
     worker.want(Some(request.clone()));
-    assert!(worker.start(request, ctx.clone(), compute).unwrap());
+    worker.start(request, ctx.clone(), compute)?.then_some(()).ok_or_else(|| "the HDR preview worker did not start".into())
 }
