@@ -123,13 +123,11 @@ fn escape_still_keeps_anchors_and_the_saved_path_targeted() {
     assert_eq!(steps(&app), n);
 }
 
-#[test]
-fn enter_commits_an_active_points_transform_instead_of_deselecting_the_path() {
+fn ready_points_transform() -> Box<PhotocraftApp> {
     let mut app = app("Outline");
     select_anchor(&mut app, PathRef::Saved(0));
     testing::click(&mut app, [110.0, 40.0], Modifiers::SHIFT);
     assert_eq!(app.ui.direct_selection.anchors.len(), 2);
-    let (before, n) = (path(&app), steps(&app));
     let ctx = app.ctx().clone();
     crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
     let [x0, y0, x1, y1] = app.ui.transform.as_ref().unwrap().rect_array();
@@ -137,10 +135,33 @@ fn enter_commits_an_active_points_transform_instead_of_deselecting_the_path() {
     app.ui.transform.as_mut().unwrap().edit_box(|b| *b = b.moved((0.0, 5.0).into()));
     // The native key route reads the claims from the preceding canvas pass, including this newly opened session.
     testing::shown(&mut app);
+    assert_eq!(app.ui.direct_selection.anchors.len(), 2, "both anchors remain selected before confirming the transform");
+    app
+}
+
+#[test]
+fn enter_commits_an_active_points_transform_instead_of_deselecting_the_path() {
+    let mut direct = ready_points_transform();
+    let (before, n) = (path(&direct), steps(&direct));
+    // The existing command route owns the post-transform anchor lifetime: path.transform replaces the revision,
+    // and stale Direct Selection owners are cleared. Do not substitute Path Selection's component lifetime here.
+    crate::transform_tool::commit(&mut direct);
+    assert!(direct.ui.transform.is_none());
+    assert_ne!(path(&direct), before);
+    assert_eq!(steps(&direct), n + 1);
+    assert_eq!(direct.ui.selected_path.as_deref(), Some("Outline"));
+
+    let mut app = ready_points_transform();
+    let (before, n) = (path(&app), steps(&app));
     testing::key(&mut app, Key::Enter, Modifiers::NONE);
     assert!(app.ui.transform.is_none(), "native Enter commits the active points transform: {}", app.ui.status);
     assert_ne!(path(&app), before);
     assert_eq!(steps(&app), n + 1);
     assert_eq!(app.ui.selected_path.as_deref(), Some("Outline"));
-    assert!(!app.ui.direct_selection.anchors.is_empty());
+    assert_eq!(path(&app), path(&direct), "native Enter commits the same selected points as the existing direct confirmation");
+    let components = |app: &PhotocraftApp| {
+        let selected = &app.ui.direct_selection;
+        (selected.target, selected.anchors.clone(), selected.segment, selected.shown.clone())
+    };
+    assert_eq!(components(&app), components(&direct), "native Enter retains the existing command route's selection semantics");
 }
