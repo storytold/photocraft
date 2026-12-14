@@ -32,8 +32,8 @@ use crate::panels::preset_panels::{current_tool_only, remember_current_tool_only
 /// empty room below its rows to click (#19788).
 const ROWS: u16 = 6;
 
-/// The list takes the room left of the gear and New buttons, which take their own width.
-const COLUMNS: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::Content];
+/// The list, then the gear and New buttons; each takes its own width, so the picker stays as wide as its list.
+const COLUMNS: [ColumnWidth; 2] = [ColumnWidth::Content, ColumnWidth::Content];
 
 /// What the picker shows: whether it is open, the presets it lists and the Tool Presets panel's settings.
 #[derive(Clone, Debug, PartialEq, MemoProps)]

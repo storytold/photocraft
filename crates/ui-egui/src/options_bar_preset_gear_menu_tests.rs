@@ -73,12 +73,15 @@ fn open_gear(h: &mut H) {
     click(h, gear.center());
 }
 
-/// The open menu's rows, top to bottom: (label, enabled, checked, shortcut).
+/// The open gear menu's rows, top to bottom: (label, enabled, checked, shortcut). The menu bar's items stand above the
+/// picker.
 fn rows(h: &H) -> Vec<(String, bool, Option<bool>, Option<String>)> {
+    let below = picker(h).expect("the picker is open").top();
     let mut nodes: Vec<_> = h
         .query_all_by_role(Role::MenuItem)
         .chain(h.query_all_by_role(Role::MenuItemRadio))
         .chain(h.query_all_by_role(Role::MenuItemCheckBox))
+        .filter(|n| n.rect().top() >= below)
         .map(|n| {
             let node = n.accesskit_node();
             let checked = node.toggled().map(|t| t == egui::accesskit::Toggled::True);
@@ -128,6 +131,7 @@ fn a_selected_row_enables_rename_and_delete() {
     assert!(enabled("Rename Tool Preset…") && enabled("Delete Tool Preset"), "{rows:?}");
     pick(&mut h, "Rename Tool Preset…");
     h.run_steps(4);
+    crate::dialogs::testing::show(h.state_mut());
     let dialog = h.state().framework.dialogs.get::<craft::ui::patterns::form_dialogs::HostedParamDialog>().expect("Rename opens a dialog");
     assert_eq!(dialog.key(), Some("toolPresets.name"), "the panel menu's Tool Preset Name dialog");
 }

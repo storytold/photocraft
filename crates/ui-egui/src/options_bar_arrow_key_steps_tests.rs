@@ -121,12 +121,15 @@ fn alt_arrows_step_a_whole_number_field_like_the_plain_arrows() {
         let mut h = bar(tool);
         set(&mut h, label, "50");
         press(&mut h, Modifiers::ALT, Key::ArrowUp);
-        let up = shown(&h, label);
-        press(&mut h, Modifiers::ALT, Key::ArrowDown);
-        press(&mut h, Modifiers::ALT, Key::ArrowDown);
-        seen.push((tool, up, shown(&h, label)));
+        seen.push((tool, shown(&h, label)));
     }
-    assert!(seen.iter().all(|(_, up, down)| *up == 51.0 && *down == 49.0), "50, Alt+Up gives 51, then Alt+Down twice 49: {seen:?}");
+    // Alt+Up is also a popup slider's close key: the Brush's and Selection Brush's Opacity have one.
+    assert!(seen.iter().all(|(_, up)| *up == 51.0), "50, Alt+Up gives 51: {seen:?}");
+    // Alt+Down on a field without a popup slider (it opens the slider where there is one).
+    let mut h = bar(Tool::CloneStamp);
+    set(&mut h, "Opacity", "50");
+    press(&mut h, Modifiers::ALT, Key::ArrowDown);
+    assert_eq!(shown(&h, "Opacity"), 49.0, "Clone Stamp 50, Alt+Down");
 }
 
 #[test]
@@ -151,7 +154,7 @@ fn ctrl_arrows_and_the_page_keys_change_nothing() {
 #[test]
 fn feather_steps_a_tenth_and_shift_a_pixel_from_the_value_as_it_is() {
     let mut h = bar(Tool::RectMarquee);
-    let feather = |h: &Bar| f64::from((h.state().ui.tool_options.feather * 10.0).round() / 10.0);
+    let feather = |h: &Bar| (f64::from(h.state().ui.tool_options.feather) * 10.0).round() / 10.0;
     // Whole numbers only: a typed decimal mark depends on the region.
     set(&mut h, "Feather", "10");
     assert_eq!(feather(&h), 10.0, "typed 10");
