@@ -38,6 +38,7 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "image.mode.grayscale.discard",
     "type.convertToPointText.overflow",
     "batch.overrideOpenMessage",
+    "layer.smartObjects.convertToLayers.retainTransforms",
 ];
 /// A restored warning starts with its checkbox checked the first time the dialog is shown.
 pub const WARNING_DIALOG_RESTORED: &str = "checkByDefault";

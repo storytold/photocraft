@@ -31,6 +31,9 @@ impl PhotocraftApp {
         if let Some(result) = crate::delete_group_alert::intercept(self, id, &params) {
             return result.map_err(EngineError::Other);
         }
+        if let Some(result) = crate::dialogs::convert_layers_prompt::intercept(self, id, &params) {
+            return result;
+        }
         if let Some(result) = delete_layer_prompt::intercept(self, id, &params) {
             return result.map_err(EngineError::Other);
         }

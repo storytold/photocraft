@@ -6,6 +6,10 @@
 //! reference application's Yes does (#18469): then the one unpacked layer takes the filtered
 //! pixels, as Rasterize makes them, so the composite stays the same. Contents of several layers
 //! drop the filters even then, as the reference does.
+//!
+//! On a scaled, rotated, skewed or distorted smart object the desktop app first asks whether to
+//! retain the transforms (#18468); `retainTransforms: false` unpacks the contents at their own
+//! size, unrotated, centred where the object sits. Without the parameter the transform is kept.
 
 use crate::color_cmds::ColorExt;
 use std::sync::Arc;
@@ -77,13 +81,54 @@ fn embed_nested(meta: &Metadata, l: &mut Layer) {
     }
 }
 
+fn warped(sm: &SmartObject) -> bool {
+    sm.warp.as_ref().is_some_and(|w| !w.is_identity())
+}
+
+/// Whether the placement does more than move the contents: scaled, rotated, skewed, Distort or
+/// Perspective.
+fn transformed(sm: &SmartObject) -> bool {
+    let [a, b, c, d, ..] = sm.transform.m;
+    sm.perspective.is_some() || [a - 1.0, b, c, d - 1.0].iter().any(|v| v.abs() >= 1e-9)
+}
+
+/// Whether Convert to Layers on `layer` asks to retain the transforms: a smart object that is
+/// scaled, rotated, skewed or distorted. One that is only moved converts without asking; a warped
+/// one, or one whose contents can't be read (a missing linked file), is refused before any question.
+pub fn asks_to_retain_transforms(doc: &Document, layer: &Layer) -> bool {
+    matches!(&layer.content, LayerContent::Smart(sm)
+        if !warped(sm) && transformed(sm) && super::source_bytes(&doc.metadata, &sm.source).is_some())
+}
+
 /// Moves unpacked layers from source pixels to where the smart object placed them: an exact
 /// shift for whole-pixel moves, else its transform (type, shapes and nested smart objects stay
 /// live; Distort and Perspective need them rasterized, as Free Transform does). Pixels repeat the
-/// contents' `canvas` edge when shrunk, as the smart object's own render does (#16932).
-fn place(s: &Session, doc: &Document, sm: &SmartObject, layers: &mut [Layer], canvas: Rect) -> Result<()> {
-    if sm.warp.as_ref().is_some_and(|w| !w.is_identity()) {
+/// contents' `canvas` edge when shrunk, as the smart object's own render does (#16932). Without
+/// `retain`, a transformed object's contents keep their own size and only move, by whole pixels, so
+/// the centre of their `canvas` lands on the average of the placement's four corners, as Reset
+/// Transform centres it.
+fn place(s: &Session, doc: &Document, sm: &SmartObject, layers: &mut [Layer], canvas: Rect, retain: bool) -> Result<()> {
+    if warped(sm) {
         return Err(other("a warped smart object can't be converted to layers; rasterize it instead (Layer › Smart Objects › Rasterize)"));
+    }
+    if !retain && transformed(sm) {
+        // The canvas of the contents just loaded, not a fresh read of the source: a linked file
+        // replaced meanwhile can't centre these layers by another file's size.
+        let [x0, y0, x1, y1] = [f64::from(canvas.x0), f64::from(canvas.y0), f64::from(canvas.x1), f64::from(canvas.y1)];
+        let h = placement(sm);
+        let (mut sx, mut sy) = (0.0, 0.0);
+        for (u, v) in [(x0, y0), (x1, y0), (x1, y1), (x0, y1)] {
+            let (px, py) = h.apply(u, v);
+            sx += px;
+            sy += py;
+        }
+        let (dx, dy) = ((sx / 4.0 - (x0 + x1) / 2.0).round(), (sy / 4.0 - (y0 + y1) / 2.0).round());
+        if !dx.is_finite() || !dy.is_finite() {
+            return Err(other("the smart object's placement is not a usable transform"));
+        }
+        // Saturating casts: a placement that far out moves the layers off any canvas either way.
+        layers.iter_mut().for_each(|l| shift_layer(l, dx as i32, dy as i32));
+        return Ok(());
     }
     let [a, b, c, d, e, f] = sm.transform.m;
     let whole = |v: f64| (v - v.round()).abs() < 1e-9;
@@ -251,6 +296,10 @@ fn retain_filters(p: &Value) -> Result<bool> {
 pub(super) fn convert_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let explicit = p.get("layer").is_some_and(|v| !v.is_null());
     let retain = retain_filters(p)?;
+    let retain_transforms = match p.get("retainTransforms") {
+        None | Some(Value::Null) => true,
+        Some(v) => v.as_bool().ok_or_else(|| bad("layer.smartObjects.convertToLayers", "`retainTransforms` must be true or false"))?,
+    };
     let (intent, bpc) = (s.color().settings.intent(), s.color().settings.bpc);
     let ids = if explicit {
         vec![layer_param(s, p)?]
@@ -299,7 +348,7 @@ pub(super) fn convert_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
                         patterns.push(pattern);
                     }
                 }
-                place(s, doc, sm, &mut layers, canvas)?;
+                place(s, doc, sm, &mut layers, canvas, retain_transforms)?;
                 discarded += sm.smart_filters.len();
                 remap_link_groups(&mut layers, &mut used_groups)?;
                 unpacked(so, layers)
@@ -369,3 +418,7 @@ mod convert_to_layers_multi_tests;
 #[cfg(test)]
 #[path = "convert_to_layers_filters_tests.rs"]
 mod convert_to_layers_filters_tests;
+
+#[cfg(test)]
+#[path = "convert_to_layers_transforms_tests.rs"]
+mod convert_to_layers_transforms_tests;

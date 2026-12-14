@@ -391,6 +391,7 @@ use source::svg_source_image_in;
 pub use source::vector_scale;
 pub use source::{SourceImage, purge_source_cache, source_bytes, source_cache_bytes, source_decode_count, source_image, svg_source_image};
 pub(crate) use source::{restore_unrendered, take_caches};
+pub use unpack::asks_to_retain_transforms;
 
 const SO: &[&str] = &["Layer", "Smart Objects"];
 const SF: &[&str] = &["Layer", "Smart Filter"];
@@ -488,7 +489,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.smartObjects.convertToLayers",
             "Convert to Layers",
             SO,
-            r##"{"layer":id?, "retainFilters":bool?} (default: the active layer when it is a smart object, else the top-most selected one; contents unpacked at the placement: one layer, or a group named after the smart object; smart filters are discarded unless retainFilters is true, which bakes them into the pixels of contents that are one layer; several layers drop them anyway)"##,
+            r##"{"layer":id?, "retainFilters":bool?, "retainTransforms":bool?} (default: the active layer when it is a smart object, else the top-most selected one; contents unpacked at the placement: one layer, or a group named after the smart object; smart filters are discarded unless retainFilters is true, which bakes them into the pixels of contents that are one layer; several layers drop them anyway. retainTransforms false, on a scaled, rotated, skewed or distorted smart object, unpacks the contents at their own size, unrotated, centred where the object sits; default true keeps the transform)"##,
             any_selected_smart,
             |s, p| unpack::convert_to_layers(s, &selected_target(s, p, is_smart))
         ),
