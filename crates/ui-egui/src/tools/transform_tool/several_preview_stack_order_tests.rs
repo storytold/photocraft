@@ -92,9 +92,25 @@ fn straight(c: [f32; 4]) -> [u8; 4] {
 /// the document under the box, then the moving pixels (the stack composite when the box makes
 /// one, else the moving texture through the box), then the covering layers.
 fn preview_at(app: &PhotocraftApp, zoom: f32, x: i32, y: i32) -> [u8; 4] {
+    preview_points(app, zoom, &[(x, y)])[0]
+}
+
+/// [`preview_at`] for each of `points`, from one composite.
+fn preview_points(app: &PhotocraftApp, zoom: f32, points: &[(i32, i32)]) -> Vec<[u8; 4]> {
+    let composite = styled_composite(app, zoom);
+    points.iter().map(|&(x, y)| painted(app, composite.as_ref(), x, y)).collect()
+}
+
+/// One point of [`preview_points`].
+fn painted(
+    app: &PhotocraftApp,
+    composite: Option<&(egui::ColorImage, craft::imaging::ui::transform_preview::StylePlan)>,
+    x: i32,
+    y: i32,
+) -> [u8; 4] {
     let (t, pv) = (app.ui.transform.as_ref().unwrap(), app.transform_preview.as_ref().unwrap());
     let mut c = rendered(&pv.doc, x, y);
-    let moving = match styled_composite(app, zoom) {
+    let moving = match composite {
         Some((image, plan)) => {
             let (wx, wy) = ((f64::from(x) + 0.5) * plan.scale, (f64::from(y) + 0.5) * plan.scale);
             let (wx, wy) = (wx.floor() as i32 - plan.shown.x0, wy.floor() as i32 - plan.shown.y0);
@@ -160,7 +176,7 @@ fn a_moved_box_previews_what_the_commit_draws() {
     let steps = app.session.active().unwrap().history.past_len();
     open_box(&mut app);
     move_box(&mut app, -100.0, 100.0);
-    let shown: Vec<_> = SAMPLES.iter().map(|([x, y], _)| preview_at(&app, 1.0, *x, *y)).collect();
+    let shown = preview_points(&app, 1.0, &SAMPLES.map(|([x, y], _)| (x, y)));
     for (([x, y], colour), p) in SAMPLES.iter().zip(&shown) {
         assert_eq!(rgb(*p), *colour, "preview at {x},{y}");
     }
@@ -199,7 +215,7 @@ fn a_turned_box_keeps_the_stack_order() {
     open_box(&mut app);
     turn_box(&mut app);
     let points: Vec<(i32, i32)> = (0..1000).step_by(10).flat_map(|x| (0..700).step_by(10).map(move |y| (x, y))).collect();
-    let shown: Vec<_> = points.iter().map(|(x, y)| preview_at(&app, 1.0, *x, *y)).collect();
+    let shown = preview_points(&app, 1.0, &points);
     commit(&mut app);
     let st = app.session.active().unwrap();
     let uniform = |x: i32, y: i32| {
@@ -250,7 +266,7 @@ fn a_half_opaque_layer_between_shows_once_on_a_transparent_document() {
         .unwrap();
     open_box(&mut app);
     move_box(&mut app, -100.0, 100.0);
-    let shown = [(375, 270), (375, 400), (600, 560)].map(|(x, y)| preview_at(&app, 1.0, x, y));
+    let shown = preview_points(&app, 1.0, &[(375, 270), (375, 400), (600, 560)]);
     commit(&mut app);
     for ((x, y), p) in [(375, 270), (375, 400), (600, 560)].into_iter().zip(shown) {
         let committed = document_at(&app, x, y);
