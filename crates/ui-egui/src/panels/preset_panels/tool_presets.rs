@@ -300,10 +300,14 @@ mod tests {
         let tile = photocraft_engine::paint::GrayTile::from_fn(2, 2, |x, y| if x == y { 1.0 } else { 0.0 });
         let preview = Arc::new(tile.preview(2));
         let stored = |key: &str, full| photocraft_engine::paint::StoredTile { key: key.into(), width: 2, height: 2, preview: Arc::clone(&preview), full };
-        let mut missing_brush = photocraft_engine::BrushSettings::default();
-        missing_brush.tip = photocraft_engine::paint::TipShape::Stored(stored("missing-active-brush-tip", None)).into();
-        let mut eraser_brush = photocraft_engine::BrushSettings::default();
-        eraser_brush.tip = photocraft_engine::paint::TipShape::Stored(stored("removed-library-eraser-tip", Some(Arc::new(tile.clone())))).into();
+        let missing_brush = photocraft_engine::BrushSettings {
+            tip: photocraft_engine::paint::TipShape::Stored(stored("missing-active-brush-tip", None)).into(),
+            ..Default::default()
+        };
+        let eraser_brush = photocraft_engine::BrushSettings {
+            tip: photocraft_engine::paint::TipShape::Stored(stored("removed-library-eraser-tip", Some(Arc::new(tile.clone())))).into(),
+            ..Default::default()
+        };
         app.ui.tool = Tool::Brush;
         app.ui.brush_tool = Tool::Brush;
         *app.session.tools.brush = missing_brush.clone();

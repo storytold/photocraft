@@ -537,15 +537,17 @@ fn deferred_tool_preset_preflight_keeps_a_loaded_destination_tip_typed() {
         .execute("tool.presets.new", json!({"name": "Partial Eraser", "tool": "eraser", "options": {"brush": {"size": 73.0}, "foreground": [0.2, 0.4, 0.6]}}))
         .unwrap();
     let tile = photocraft_paint::GrayTile::from_fn(2, 2, |x, y| if x == y { 1.0 } else { 0.0 });
-    let mut destination = photocraft_paint::BrushSettings::default();
-    destination.tip = photocraft_paint::TipShape::Stored(photocraft_paint::StoredTile {
-        key: "removed-library-tip".into(),
-        width: 2,
-        height: 2,
-        preview: Arc::new(tile.preview(2)),
-        full: Some(Arc::new(tile)),
-    })
-    .into();
+    let destination = photocraft_paint::BrushSettings {
+        tip: photocraft_paint::TipShape::Stored(photocraft_paint::StoredTile {
+            key: "removed-library-tip".into(),
+            width: 2,
+            height: 2,
+            preview: Arc::new(tile.preview(2)),
+            full: Some(Arc::new(tile)),
+        })
+        .into(),
+        ..Default::default()
+    };
     let before = (*s.tools.brush).clone();
     let color = s.tools.foreground;
 
