@@ -432,6 +432,7 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
         }
         if current_text(app, LayerId(ed.layer)).is_some() {
             undo_session(app, &ed);
+            remove_mask_layer_left(app, &ed);
         }
         return;
     }
@@ -610,10 +611,15 @@ pub fn cancel(app: &mut PhotocraftApp) {
         app.ui.tool = tool;
     }
     undo_session(app, &ed);
-    // An edit to the layer kept active (Properties) ends the mask's history run, so the undo above
-    // skips it: remove the hidden working layer alone and keep that edit. Only in the mask's own
-    // document: an opened file can reuse the layer's id.
-    let home = edit_home(app, &ed).is_some_and(|h| Some(h) == app.session.active_index());
+    remove_mask_layer_left(app, &ed);
+}
+
+/// An edit to the layer kept active (Properties) ends a Type Mask's history run, so undoing the
+/// session skips it: remove the hidden working layer alone and keep that edit. Only in the mask's own
+/// document: an opened file can reuse the layer's id. Cancel and a commit that made no selection both
+/// end this way.
+fn remove_mask_layer_left(app: &mut PhotocraftApp, ed: &TextEdit) {
+    let home = edit_home(app, ed).is_some_and(|h| Some(h) == app.session.active_index());
     if ed.mask && home && app.session.active().is_some_and(|st| st.doc.layer(LayerId(ed.layer)).is_some()) {
         let _ = app.run("layer.delete", json!({"layer": ed.layer}));
     }
