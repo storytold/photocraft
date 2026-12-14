@@ -58,6 +58,7 @@ use paint::dissolves;
 pub use paint::{
     GradientMapping, aa_shift, anti_aliased_contour, bevel_contour_lut, glow_gradient_gain, glow_lut, glow_paint_lut, gradient_t, gradient_units, hash_noise,
     measured_glow_jitter, overlay_gradient_t, precise_outer_glow_alpha_distance_scale, ranged_lut, sample_gradient, satin_aa_shift, satin_lut, spread_split,
+    supersample_glow,
 };
 #[cfg(test)]
 use paint::{glow_map, lut_at, noise, offset, shadow_map};

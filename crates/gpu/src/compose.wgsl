@@ -1678,15 +1678,35 @@ fn fs_mglow(in: VOut) -> @location(0) vec4<f32> {
     return mout(m);
 }
 
+// Softer Gaussian Outer Glow (#15302). Match effects::paint::antialias_glow on the CPU.
+fn glow_contour(p: vec2<i32>, a: f32) -> f32 {
+    let b = mtap(p + vec2<i32>(1, 0), 0.0, 0.0);
+    let c = mtap(p + vec2<i32>(0, 1), 0.0, 0.0);
+    let d = mtap(p + vec2<i32>(1, 1), 0.0, 0.0);
+    if (a == b && a == c && a == d) { return lut(0, a); }
+    var sum = 0.0;
+    for (var y = 0; y < 2; y++) {
+        let t = (1.0 / 3.0 - 0.25) + f32(y) * 0.5;
+        let left = a + (c - a) * t;
+        let right = b + (d - b) * t;
+        for (var x = 0; x < 2; x++) {
+            let u = (1.0 / 3.0 - 0.25) + f32(x) * 0.5;
+            sum += lut(0, left + (right - left) * u);
+        }
+    }
+    return sum * 0.25;
+}
+
 // Last step of a coverage map: p0 = (|A - B| (satin), 1 - v (1: before the contour, 2: after it,
-// as a centre-source inner glow), contour (LUT row 0), × shape (`layer_tex`)).
+// as a centre-source inner glow), contour (1: LUT row 0, 2: supersampled), × shape (`layer_tex`)).
 @fragment
 fn fs_mfinish(in: VOut) -> @location(0) vec4<f32> {
     let p = local(in.pos);
     var v = textureLoad(tex_a, p, 0).r;
     if (op.p0.x > 0.5) { v = abs(v - textureLoad(tex_b, p, 0).r); }
     if (op.p0.y > 0.5 && op.p0.y < 1.5) { v = 1.0 - v; }
-    if (op.p0.z > 0.5) { v = lut(0, v); }
+    if (op.p0.z > 1.5) { v = glow_contour(p, v); }
+    else if (op.p0.z > 0.5) { v = lut(0, v); }
     if (op.p0.y > 1.5) { v = 1.0 - v; }
     if (op.p0.w > 0.5) { v = v * textureLoad(layer_tex, p, 0).r; }
     return mout(v);

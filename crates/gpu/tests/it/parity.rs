@@ -4643,14 +4643,8 @@ fn outer_glow_ramps(px: &[[f32; 4]]) -> [Vec<f32>; 4] {
     [line((200, 74), (0, -1)), line((99, 150), (-1, 0)), line((200, 225), (0, 1)), line((300, 150), (1, 0))]
 }
 
-/// Done when (#14951): the GPU map program honours the Anti-aliased checkbox like the CPU. The
-/// whole document (400 x 300 also runs the paged 256 px compositor, where the sub-pixel shift has
-/// to inflate the map windows) matches the CPU reference within one 8-bit step, and the GPU's four
-/// edge ramps land on the issue's measured profile within its 3 levels - except for the eight
-/// samples the outlier list below names (the four pixels #15302 still lists as missing the bar,
-/// plus their mirrored edges), each with the wider bar the compose-side test accepts for the same
-/// pixels. The Anti-aliased-off render does not reach these ramps at all, at either the top or the
-/// bottom edge.
+/// #15302: check all four ramps within three levels, including the steepest samples.
+/// The 400 x 300 canvas also exercises the paged compositor.
 #[test]
 fn anti_aliased_outer_glow_matches_the_cpu_ramps() {
     let Some(mut g) = gpu() else { return };
@@ -4662,18 +4656,9 @@ fn anti_aliased_outer_glow_matches_the_cpu_ramps() {
     let gpu_off = render_to_vec(&mut g.comp, &g.device, &g.queue, &off, off.bounds()).expect("gpu render, Anti-aliased off");
     let tl: &[f32] = &[2.0, 17.0, 51.0, 108.0, 175.0, 223.0, 245.0, 252.0, 254.0, 255.0];
     let br: &[f32] = &[11.0, 37.0, 86.0, 153.0, 210.0, 240.0, 251.0, 254.0, 255.0];
-    // Accepted outliers (#15302): measured at this head the GPU sits 3.1 (top / left, 2 px out:
-    // 47.7 against 51), 3.2 (top / left, 4 px out: 171.8 against 175), 4.1 (bottom / right, 2 px
-    // out: 81.9 against 86) and 4.5 levels (bottom / right, 3 px out: 148.5 against 153) off - the
-    // same four pixels #15302 lists, with the CPU within 0.1 level of the GPU at each. The worst
-    // compliant sample here is 2.8 off. #15302 owns closing these four; every other sample keeps
-    // the issue's 3 levels.
-    let outliers: [(&str, usize, f32); 8] =
-        [("top", 2, 5.0), ("top", 4, 5.0), ("left", 2, 5.0), ("left", 4, 5.0), ("bottom", 2, 5.0), ("bottom", 3, 5.0), ("right", 2, 5.0), ("right", 3, 5.0)];
     for ((side, got), want) in ["top", "left", "bottom", "right"].iter().zip(outer_glow_ramps(&gpu_on)).zip([tl, tl, br, br]) {
         for (d, (got, want)) in got.iter().zip(want).enumerate() {
-            let bar = outliers.iter().find(|(o, o_d, _)| *o == *side && *o_d == d).map_or(3.0f32, |(_, _, bar)| *bar);
-            assert!((got - want).abs() <= bar, "GPU {side} edge, {d} px out: {got:.1} vs measured {want} (within {bar})");
+            assert!((got - want).abs() <= 3.0, "GPU {side} edge, {d} px out: {got:.1} vs measured {want} (within 3)");
         }
     }
     let ramps_on = outer_glow_ramps(&gpu_on);
@@ -4698,15 +4683,8 @@ fn anti_aliased_outer_glow_matches_the_cpu_ramps() {
     }
 }
 
-/// Review finding (#14951): with Spread above 0 the CPU dilates the sub-pixel offset map and
-/// recomputes its chamfer distance on it (`effects::blur::dilate`), while `B::spread_blur` hands
-/// `dilate` the whole-pixel `StrokeOutside` field of the unshifted shape (at Distance 0 there is no
-/// field shift at all), so the two compositors part by the third of a pixel the offset adds. The
-/// Size 1 and Size 2 / Spread 50 % rows are the other neighbours the review names: there the blur
-/// has width 1, the identity, so the offset would be the whole map. #14951 measured Spread 0 with a
-/// wider blur, so the offset is gated off at all of them and this check pins the two compositors
-/// stay equal - while Spread 4 % and fractional Sizes just above 1, which keep the offset, still
-/// have to agree.
+/// #15302: require the same one-step CPU/GPU tolerance with dilation, an identity blur,
+/// and on the other side of both boundaries where the contour is supersampled.
 #[test]
 fn anti_aliased_outer_glow_gated_neighbours_match_the_cpu() {
     let Some(mut g) = gpu() else { return };
@@ -4715,7 +4693,7 @@ fn anti_aliased_outer_glow_gated_neighbours_match_the_cpu() {
         (10.0, 0.05, "Size 10 Spread 5 %"),
         (2.0, 0.5, "Size 2 Spread 50 %"),
         (1.0, 0.0, "Size 1"),
-        (2.0, 0.0, "Size 2 Spread 0 (offset on: both compositors shift the map the same way)"),
+        (2.0, 0.0, "Size 2 Spread 0 (supersampled)"),
         (10.0, 0.04, "Size 10 Spread 4 % (dilates nothing, offset on)"),
         // Fractional Sizes just above 1 (Image Size scales effects without rounding): the blur is
         // barely wider than the identity, so the offset carries most of the map on both sides.

@@ -247,9 +247,10 @@ impl B {
     }
     /// A glow's last step: its contour over the Range, then (centre-source inner glows) the
     /// inverse, then × the shape when inner.
-    fn finish_glow(&mut self, a: In, lut: Option<Vec<f32>>, inner: bool, center: bool) {
-        let mut s =
-            stage(Kernel::MFinish, Some(a), None, [0.0, if center { 2.0 } else { 0.0 }, f32::from(u8::from(lut.is_some())), f32::from(u8::from(inner))], 0);
+    fn finish_glow(&mut self, a: In, lut: Option<Vec<f32>>, inner: bool, center: bool, supersample: bool) {
+        // A subpixel sample needs the next row and column of the blurred map, including across tiles.
+        let contour = if supersample { 2.0 } else { f32::from(u8::from(lut.is_some())) };
+        let mut s = stage(Kernel::MFinish, Some(a), None, [0.0, if center { 2.0 } else { 0.0 }, contour, f32::from(u8::from(inner))], i32::from(supersample));
         s.lut = lut.map(Arc::new);
         if inner {
             s.s = Some(In::Shape);
