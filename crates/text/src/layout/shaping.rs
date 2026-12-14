@@ -11,8 +11,8 @@ use photocraft_doc::text::{CharStyle, ParagraphStyle, TextAlign, TextDirection};
 use super::area::{LineMetrics, MAX_AREA_PASSES, area_metrics, break_area};
 use super::paragraphs::{TabWidth, strip_break, tab_widths};
 use super::style::{
-    PALT, SYNTHETIC_SMALL_CAPS_SCALE, SmallCapsMode, drawn_style, effective_horizontal_scale, feature_list, hangul_runs, probe_smcp, proportional_metrics,
-    small_caps_mode, style_props,
+    PALT, SYNTHETIC_SMALL_CAPS_SCALE, SmallCapsMode, drawn_style, effective_horizontal_scale, feature_list, hangul_runs, is_opening, probe_smcp,
+    proportional_metrics, small_caps_mode, style_props,
 };
 use super::vertical::vertical_class;
 use super::{Env, FORCED_LINE_BREAK, Flow, LRM, RLM, RunBrush, Slot, VClass};
@@ -231,6 +231,19 @@ impl VerticalPiece<'_> {
     }
 }
 
+/// Line breaks before an ideographic space (U+3000), see [`ideographic_space_break`].
+static IDEOGRAPHIC_SPACE_BREAKS: &parley::LineBreakOverrideFn = &(ideographic_space_break as fn(parley::LineBreakContext) -> Option<bool>);
+
+/// An ideographic space is set as a full-width character, not as a word space: a line may end
+/// before it, so at a wrap it starts the next line or column and the character before it stays
+/// where it was, as the reference application sets it (#11111). Unicode's rules forbid that break
+/// (LB21), which carried the character before the spaces along with them. A line still never ends
+/// on an opening bracket or on our direction mark.
+fn ideographic_space_break(cx: parley::LineBreakContext) -> Option<bool> {
+    let keeps = is_opening(cx.before) || cx.before.is_control() || matches!(cx.before, '\u{200E}' | '\u{200F}');
+    (cx.after == '\u{3000}' && !keeps).then_some(true)
+}
+
 /// What line placement needs of one paragraph: its text, styles, indents and the extents its lines
 /// break at.
 pub(super) struct Para<'a> {
@@ -394,6 +407,7 @@ impl<'a> Para<'a> {
         if env.is_box {
             b.push_default(StyleProperty::OverflowWrap(parley::style::OverflowWrap::BreakWord));
         }
+        b.set_line_break_override(Some(IDEOGRAPHIC_SPACE_BREAKS));
         for ri in self.si0..self.si_end {
             self.push_run_piece(&mut b, ri);
         }
