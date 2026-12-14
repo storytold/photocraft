@@ -377,12 +377,13 @@ fn the_largest_canvas_extends_the_background_without_reading_it_whole() {
 
 /// A Background whose tiles still cover the largest canvas after it was made small again (its
 /// pixels outside the canvas are kept, as after a crop that keeps them) is blended tile by tile
-/// when the canvas grows back, not read as one box, and shows its own pixels there again.
+/// when the canvas grows back, not read as one box, and shows its own pixels there again. Reveal
+/// All's crop keeps them: a Canvas Size shrink cuts the Background (#14538).
 #[test]
 fn a_background_shrunk_and_grown_back_to_the_largest_canvas_is_blended_tile_by_tile() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 300000, "height": 300000, "resolution": 72})).unwrap();
-    s.execute("image.canvasSize", json!({"width": 10, "height": 10, "anchor": "topLeft"})).unwrap();
+    crop_keeping_background(&mut s, &json!({"x": 0, "y": 0, "width": 10, "height": 10, "deleteCroppedPixels": false})).unwrap();
     s.execute("image.canvasSize", json!({"width": 300000, "height": 300000, "anchor": "topLeft", "extensionColor": "#00ff00"})).unwrap();
     let d = doc(&s);
     let bg = d.layers[0].surface().unwrap();
@@ -405,7 +406,8 @@ fn a_background_with_an_opaque_default_keeps_it_where_it_holds_no_tile() {
     bg.write_region(Rect::new(0, 0, 1, 1), &red);
     bg.write_region(Rect::new(1000, 1000, 1001, 1001), &red);
     *crate::pixels_mut(&mut target.layers[0]).unwrap() = bg;
-    s.execute("image.canvasSize", json!({"width": 10, "height": 10, "anchor": "topLeft"})).unwrap();
+    // Reveal All's crop keeps the tiles past the canvas; a Canvas Size shrink cuts them (#14538).
+    crop_keeping_background(&mut s, &json!({"x": 0, "y": 0, "width": 10, "height": 10, "deleteCroppedPixels": false})).unwrap();
     s.execute("image.canvasSize", json!({"width": 1024, "height": 1024, "anchor": "topLeft", "extensionColor": "#00ff00"})).unwrap();
     let d = doc(&s);
     let bg = d.layers[0].surface().unwrap();
