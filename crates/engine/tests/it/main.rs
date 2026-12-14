@@ -210,6 +210,7 @@ mod rendering_preferences;
 mod ruler_origin_history;
 mod save_keeps_encoding;
 mod selection_layer_commands;
+mod shape_pattern_paint;
 mod shortcut_sets;
 mod shortcuts_headless;
 mod smart_clipboard_sources;
