@@ -951,3 +951,33 @@ fn tip_grid_pick_keeps_the_working_size_for_a_preset_saved_without_its_size() {
         assert!((b.size - want).abs() < 1e-6, "Capture Brush Size {captures_size}: size {} instead of {want}", b.size);
     }
 }
+
+/// A tip-grid pick the engine rejects (its stored tip cannot load) leaves the working preset current, so Update is not
+/// offered for a preset whose brush never arrived; the reason reaches the status line.
+#[test]
+fn a_rejected_tip_grid_pick_keeps_the_working_preset_current() {
+    let mut h = harness("brushSettings", 0);
+    {
+        let s = &mut h.state_mut().session;
+        let mut working = kit("Working", "", &[]);
+        working.brush.size = 30.0;
+        let mut lost = kit("Lost tip", "", &[]);
+        lost.brush.size = 40.0;
+        let preview = GrayTile::from_fn(9, 9, |x, y| ((x + y) % 2) as f32);
+        // A stored tip whose full bitmap is not loaded, with no preset store to load it from.
+        lost.brush.tip = TipShape::Stored(paint::StoredTile { key: "lost".into(), width: 9, height: 9, preview: preview.into(), full: None }).into();
+        let presets = std::sync::Arc::make_mut(&mut *s.tools.presets);
+        presets.clear();
+        presets.push(working.clone());
+        presets.push(lost);
+        *s.tools.brush = working.brush;
+        s.tools.current_preset = Some("Working".into());
+    }
+    h.run_steps(3);
+    h.get_all_by_label("Lost tip, 40 px").next().expect("the stored tip in the grid").click();
+    h.run_steps(4);
+    let app = h.state();
+    assert_eq!(app.session.tools.current_preset.as_deref(), Some("Working"), "status: {}", app.ui.status);
+    assert!(matches!(*app.session.tools.brush.tip, TipShape::Round), "the rejected tip was not taken");
+    assert!(app.ui.status.contains("not available"), "the reason is shown: {}", app.ui.status);
+}
