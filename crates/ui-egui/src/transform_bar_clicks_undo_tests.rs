@@ -13,38 +13,26 @@ use crate::state::Tool;
 
 type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
-/// A 500 x 400 document with a red 300 x 200 block at 100,100 on its own layer, the options bar above the canvas
-/// at 100 %, Free Transform open on the block.
+/// The whole app window on a 500 x 400 document with a red 300 x 200 block at 100,100 on its own layer, Free
+/// Transform open on the block.
 fn open_box() -> AppHarness {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    for (command, params) in [
-        ("file.new", json!({"width": 500, "height": 400, "background": "white"})),
-        ("layer.new.layer", json!({})),
-        ("select.rect", json!({"x": 100, "y": 100, "width": 300, "height": 200})),
-        ("edit.fill", json!({"contents": "color", "color": "#ff0000"})),
-        ("select.deselect", json!({})),
-    ] {
-        app.run(command, params).unwrap();
-    }
-    app.sync_views();
-    app.ui.extras.rulers = false;
-    app.ui.extras.snap = false;
-    app.ui.tool = Tool::Move;
-    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(2400.0, 900.0)).build_ui_state(
-        |ui, app: &mut Box<PhotocraftApp>| {
-            egui::CentralPanel::default().show(ui, |ui| {
-                ui.horizontal(|ui| crate::panels::options_bar(app, ui));
-                crate::canvas::testing::document_area(app, ui);
-            });
-        },
-        app,
-    );
-    h.run_steps(4);
-    let view = &mut h.state_mut().ui.views[0];
-    view.zoom = 1.0;
-    view.center = [250.0, 200.0];
-    view.clear_pending();
-    h.run_steps(2);
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_pixels_per_point(1.0).with_step_dt(1.0 / 60.0).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        for (command, params) in [
+            ("file.new", json!({"width": 500, "height": 400, "background": "white"})),
+            ("layer.new.layer", json!({})),
+            ("select.rect", json!({"x": 100, "y": 100, "width": 300, "height": 200})),
+            ("edit.fill", json!({"contents": "color", "color": "#ff0000"})),
+            ("select.deselect", json!({})),
+        ] {
+            app.run(command, params).unwrap();
+        }
+        app.ui.extras.snap = false;
+        app.ui.tool = Tool::Move;
+        app
+    });
+    h.run_steps(5);
     menu(&mut h, "edit.freeTransform");
     h
 }
