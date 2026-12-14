@@ -88,9 +88,7 @@ fn the_list_has_the_five_methods_in_order() {
     h.run_steps(3);
     let ys: Vec<f32> = ["Perceptual", "Linear", "Classic", "Smooth", "Stripes"]
         .iter()
-        .map(|l| {
-            h.query_all_by_label(l).map(|n| n.rect().center().y).fold(f32::MIN, f32::max)
-        })
+        .map(|l| h.query_all_by_label(l).map(|n| n.rect().center().y).fold(f32::MIN, f32::max))
         .collect();
     assert!(ys.windows(2).all(|w| w[0] < w[1]), "in the reference order: {ys:?}");
 }

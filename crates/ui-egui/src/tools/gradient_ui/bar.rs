@@ -203,8 +203,9 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             app.ui.tool_options.gradient_dither = on;
         }
         // Method: the interpolation, in both modes (#12004).
-        let methods = [("perceptual", tl!("Perceptual")), ("linear", tl!("Linear")), ("classic", tl!("Classic")), ("smooth", tl!("Smooth")), ("stripes", tl!("Stripes"))]
-            .map(|(id, label)| Entry::new(id.to_owned(), label.to_owned()));
+        let methods =
+            [("perceptual", tl!("Perceptual")), ("linear", tl!("Linear")), ("classic", tl!("Classic")), ("smooth", tl!("Smooth")), ("stripes", tl!("Stripes"))]
+                .map(|(id, label)| Entry::new(id.to_owned(), label.to_owned()));
         let mut method = app.ui.tool_options.gradient_method.clone();
         labelled(ui, tl!("Method:"), |ui| {
             Select::new(tl!("Method:").to_owned(), Bind::bound(&mut method), &methods).show(ui);
