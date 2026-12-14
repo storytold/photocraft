@@ -26,7 +26,6 @@ macro_rules! tl {
 }
 mod brush_mode_menu;
 pub mod canvas;
-pub mod image_workspace_ui;
 mod channel_titles;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod control;
@@ -39,6 +38,7 @@ pub mod file_open;
 pub mod frame_stages;
 pub mod gpu_memo;
 pub mod gpu_status;
+pub mod image_workspace_ui;
 #[cfg(windows)]
 pub mod update_file_claims;
 #[cfg(all(test, not(target_arch = "wasm32")))]
