@@ -34,7 +34,8 @@ impl RoundDab {
         {
             return None;
         }
-        let profile = TipProfile::new(rm, ctx.brush.hardness);
+        // The same profile choice as the computed round path: a soft Eraser under Airbrush takes the measured falloff on 8-bit targets (#17663).
+        let profile = if ctx.brush.erase && ctx.brush.build_up && ctx.u8_target { TipProfile::eraser_build_up(rm, ctx.brush.hardness) } else { TipProfile::new(rm, ctx.brush.hardness) };
         Some(Self { rect, tip: RoundTip::new(dab, rect, profile, false, rm, (dab.center.x as f32, dab.center.y as f32)), opacity: dab.opacity })
     }
 

@@ -189,7 +189,7 @@ fn measurement_log_uses_the_lower_middle_gray_sample_for_an_even_selection() {
     s.execute("file.new", json!({"width": 4, "height": 1, "mode": "grayscale", "depth": 8, "background": "white"})).unwrap();
     let background = s.active().unwrap().doc.background().unwrap().id;
     s.edit("Pixels", |doc, _| {
-        doc.layer_mut(background).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 2, 1), &[0.0, 0.0, 0.0, 1.0]);
+        doc.layer_mut(background).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 2, 1), &[0.0, 1.0]);
         Ok(())
     })
     .unwrap();
@@ -901,16 +901,16 @@ fn transparent_pixels_bin_as_white_in_mixed_grayscale_selection() {
     assert_eq!(zero["area"].as_f64(), Some(16.0));
     assert!((zero["grayMean"].as_f64().unwrap() - 191.5).abs() < 1e-3, "{zero}");
     assert!((zero["integratedDensity"].as_f64().unwrap() - 3064.0).abs() < 1e-2, "{zero}");
-    assert_eq!(zero["histogram"][0].as_u64(), Some(0));
-    assert_eq!(zero["histogram"][128].as_u64(), Some(8));
-    assert_eq!(zero["histogram"][255].as_u64(), Some(8));
+    assert_eq!(zero["histogram"][0][0].as_u64(), Some(0));
+    assert_eq!(zero["histogram"][0][128].as_u64(), Some(8));
+    assert_eq!(zero["histogram"][0][255].as_u64(), Some(8));
 
     // Right half alpha = 1/255: all 16 samples stay in bin 128 (mean 128, density 2048).
     let one = measure(1);
     assert_eq!(one["area"].as_f64(), Some(16.0));
     assert!((one["grayMean"].as_f64().unwrap() - 128.0).abs() < 1e-3, "{one}");
     assert!((one["integratedDensity"].as_f64().unwrap() - 2048.0).abs() < 1e-2, "{one}");
-    assert_eq!(one["histogram"][128].as_u64(), Some(16));
+    assert_eq!(one["histogram"][0][128].as_u64(), Some(16));
 }
 
 #[test]

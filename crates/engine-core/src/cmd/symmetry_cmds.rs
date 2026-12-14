@@ -912,6 +912,14 @@ pub(crate) fn symmetry_before_path_delete(s: &Session, path: &str) -> Option<(u6
     Some((st.history.row_id(st.history.past_len())?, symmetry))
 }
 
+/// Before deleting the active layer's vector mask: the history state it starts from and the
+/// symmetry in force, when that symmetry is taken from the layer's own path (source `"layer"`).
+pub(crate) fn symmetry_before_layer_path_delete(s: &Session) -> Option<(u64, PaintingSymmetry)> {
+    let st = s.active()?;
+    let symmetry = st.symmetry.clone().filter(|sym| sym.path_source() == Some("layer"))?;
+    Some((st.history.row_id(st.history.past_len())?, symmetry))
+}
+
 /// After Delete Path removed the path `before` was taken from: symmetry is off, and undoing that
 /// step puts the one it was back.
 pub(crate) fn path_deleted(s: &mut Session, before: Option<(u64, PaintingSymmetry)>) {

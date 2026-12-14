@@ -12,11 +12,11 @@ fn halo_and_spread_survive_extreme_params() {
 
 #[test]
 fn halo_and_spread_add_every_term_for_moderate_params() {
-    // radius 5 -> guided-filter radius 5, so the edge term is max(5, 2 * 5) = 10; smooth 50 and
-    // feather 4 give sigmas 2 and 2, so 3 * sigma = 6 each.
+    // radius 5 -> guided-filter radius 5, so the edge term is max(5, 2 * 5) = 10; smooth 50 gives
+    // sigma 2 (3 * sigma = 6) and feather 4 gives sigma 4.07 on the measured table (ceil of 12.21 = 13).
     let p = RefineParams { radius: 5.0, smooth: 50.0, feather: 4.0, ..RefineParams::default() };
-    assert_eq!(p.halo(), 10 + 6 + 6 + 2);
-    assert_eq!(p.spread(), 5 + 6 + 6 + 1);
+    assert_eq!(p.halo(), 10 + 6 + 13 + 2);
+    assert_eq!(p.spread(), 5 + 6 + 13 + 1);
 }
 
 #[test]
@@ -25,10 +25,10 @@ fn feather_nan_adds_nothing_and_feather_is_capped() {
     let p = RefineParams { radius: 5.0, smooth: 50.0, feather: f32::NAN, ..RefineParams::default() };
     assert_eq!(p.halo(), 10 + 6 + 2);
     assert_eq!(p.spread(), 5 + 6 + 1);
-    // Feather is capped at 1000 px (sigma 500, so 3 * sigma = 1500) at and above the cap.
+    // Feather is capped at 1000 px (sigma 4.07 + 996 / 2 = 502.07, so ceil of 3 * sigma = 1507) at and above the cap.
     for feather in [1000.0, 2000.0] {
         let p = RefineParams { radius: 5.0, smooth: 50.0, feather, ..RefineParams::default() };
-        assert_eq!(p.halo(), 10 + 6 + 1500 + 2);
-        assert_eq!(p.spread(), 5 + 6 + 1500 + 1);
+        assert_eq!(p.halo(), 10 + 6 + 1507 + 2);
+        assert_eq!(p.spread(), 5 + 6 + 1507 + 1);
     }
 }

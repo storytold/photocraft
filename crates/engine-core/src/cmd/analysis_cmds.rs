@@ -617,6 +617,16 @@ fn measure_features_impl(mask: &[bool], gray: Option<&[f32]>, levels: Option<&[V
                     let Some(&f) = c.iter().find(|v| **v != u32::MAX) else {
                         continue;
                     };
+                    // Two features meeting at a corner of this cell: each is measured as if the
+                    // other were absent, so squares touching at a corner have the same perimeter.
+                    let diagonal = |a: usize, b: usize| c[a] != u32::MAX && c[b] != u32::MAX && c[a] != c[b];
+                    if diagonal(0, 2) || diagonal(1, 3) {
+                        for (i, &own) in c.iter().enumerate().filter(|(_, v)| **v != u32::MAX) {
+                            let (s, m) = (surroundings[own as usize], 1u8 << i);
+                            acc[own as usize] += if square_corner(x, y, m, s) { 1.0 } else { HALF_DIAG };
+                        }
+                        continue;
+                    }
                     let s = surroundings[f as usize];
                     let m = cell(x, y, s);
                     let len = match m.count_ones() {
