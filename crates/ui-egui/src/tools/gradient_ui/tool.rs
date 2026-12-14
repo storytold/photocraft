@@ -11,6 +11,7 @@ use craft::ui::primitives::{DataWidth, Draw, PaintShape};
 use craft::ui::style::DataColor;
 use egui::{Color32, Pos2};
 use photocraft_doc::LayerId;
+use photocraft_engine::presets::PresetsExt;
 use serde_json::json;
 
 use super::{active_gradient, cmds, create_params, dist, live_mode};
@@ -133,7 +134,7 @@ fn snapped(from: [f32; 2], to: [f32; 2], shift: bool) -> [f32; 2] {
 /// measured, so there the drag sends none and keeps today's straight stops (#12004).
 fn drag_method(app: &PhotocraftApp) -> serde_json::Value {
     let o = &app.ui.tool_options;
-    let transparent = app.session.presets.gradient.opacity.iter().any(|(_, a)| *a < 1.0 - 1e-6);
+    let transparent = app.session.presets().gradient.opacity.iter().any(|(_, a)| *a < 1.0 - 1e-6);
     if transparent && o.gradient_method != "smooth" { serde_json::Value::Null } else { json!(o.gradient_method) }
 }
 

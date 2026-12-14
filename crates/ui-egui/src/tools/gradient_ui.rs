@@ -36,7 +36,7 @@ mod canvas_stop_picker_title_tests;
 #[cfg(test)]
 mod editor_tests;
 #[cfg(test)]
-#[path = "../gradient_method_dropdown_tests.rs"]
+#[path = "gradient_method_dropdown_tests.rs"]
 mod gradient_method_dropdown_tests;
 #[cfg(test)]
 mod live_overlay_tests;
