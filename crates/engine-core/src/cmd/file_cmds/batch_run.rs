@@ -1676,7 +1676,14 @@ impl OpenedBatch {
         {
             s.set_active(position);
         }
-        let log_failure = error_log_failure(self.policy.error_log.as_deref(), &self.errors);
+        let log_failure = validate_error_log(
+            &self.policy,
+            self.originals.iter().map(|(_, _, path)| path.clone()).chain(s.documents().iter().filter_map(|state| state.path.clone())),
+            self.planned.iter().flat_map(|paths| paths.iter().cloned()),
+        )
+        .err()
+        .map(|error| error.to_string())
+        .or_else(|| error_log_failure(self.policy.error_log.as_deref(), &self.errors));
         let skipped = self.originals.iter().skip(self.done).map(|(_, name, _)| name.clone()).collect();
         let mut result =
             batch_outcome(self.files, self.errors, stopped.map(|at| (at, skipped)), self.policy.error_log.as_deref().filter(|_| log_failure.is_none()));
