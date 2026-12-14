@@ -6,6 +6,9 @@
 //! exactly and scaled ones stay seamless. Below 100 % each document pixel averages an
 //! `n × n` grid of bilinear taps over its footprint in the tile (see [`pixel_taps`]), so a
 //! minified tile is box-filtered instead of aliased; at 100 % and above it is a single tap.
+//! Below 1 / [`MAX_TAPS`] the taps sit more than a tile pixel apart, so they read a copy of the
+//! tile box-blurred over that spacing (see [`Tile::minified`]): every tile pixel under the
+//! footprint still counts, and fine lines average out instead of beating into moiré (#11304).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -386,6 +389,10 @@ pub struct Tile {
     w: usize,
     h: usize,
     texels: Texels,
+    /// Box-blurred copies for placements below 1 / [`MAX_TAPS`], built on first use: entry `i`
+    /// is blurred over `2^(i + 1)` tile pixels per axis (see [`Tile::minified`]). `None` inside
+    /// when the copy is over [`MAX_PREFILTER_BYTES`] or cannot be allocated.
+    minified: [OnceLock<Option<Arc<Tile>>>; PREFILTER_LEVELS],
 }
 
 impl Tile {
@@ -423,7 +430,53 @@ impl Tile {
                 Texels::Premultiplied(px)
             }
         };
-        Some(Tile { w, h, texels })
+        Some(Tile::with_texels(w, h, texels))
+    }
+
+    fn with_texels(w: usize, h: usize, texels: Texels) -> Tile {
+        Tile { w, h, texels, minified: std::array::from_fn(|_| OnceLock::new()) }
+    }
+
+    /// The copy of this tile that a placement with inverse scale `inv_scale` samples: below
+    /// 1 / [`MAX_TAPS`] the [`MAX_TAPS`] taps per axis sit `inv_scale / MAX_TAPS` tile pixels
+    /// apart, so they read the tile box-blurred over at least that spacing (a power of two,
+    /// `k`), and together they cover the pixel's whole footprint. `None` at 1 / [`MAX_TAPS`] and
+    /// above, and when the copy is too large to hold: the taps then read the tile itself.
+    fn minified(&self, inv_scale: f64) -> Option<Arc<Tile>> {
+        let spacing = inv_scale / MAX_TAPS as f64;
+        if !spacing.is_finite() || spacing <= 1.0 {
+            return None;
+        }
+        // k = 2^(level + 1) ≥ spacing.
+        let level = (spacing.log2().ceil() as usize).saturating_sub(1).min(PREFILTER_LEVELS - 1);
+        self.minified[level].get_or_init(|| self.box_blurred(2usize << level).map(Arc::new)).clone()
+    }
+
+    /// This tile box-blurred over `k` tile pixels per axis, wrapping: each texel is the mean of
+    /// the `k × k` square centred on it (premultiplied), so the copy tiles as seamlessly as the
+    /// tile. `None` above [`MAX_PREFILTER_BYTES`] or when it cannot be allocated.
+    fn box_blurred(&self, k: usize) -> Option<Tile> {
+        let (w, h) = (self.w, self.h);
+        let len = w.checked_mul(h)?;
+        if w == 0 || h == 0 || len.checked_mul(std::mem::size_of::<[f32; 4]>())? > MAX_PREFILTER_BYTES {
+            return None;
+        }
+        let mut rows: Vec<[f32; 4]> = Vec::new();
+        rows.try_reserve_exact(len).ok()?;
+        let mut line: Vec<[f32; 4]> = Vec::new();
+        line.try_reserve_exact(w.max(h)).ok()?;
+        for y in 0..h {
+            line.clear();
+            line.extend((0..w).map(|x| self.at(x as i64, y as i64)));
+            box_line(&line, k, |_, q| rows.push(q));
+        }
+        let mut out = vec_filled(len)?;
+        for x in 0..w {
+            line.clear();
+            line.extend((0..h).map(|y| rows[y * w + x]));
+            box_line(&line, k, |y, q| out[y * w + x] = q);
+        }
+        Some(Tile::with_texels(w, h, Texels::Premultiplied(out)))
     }
 
     #[inline]
@@ -461,11 +514,13 @@ impl Tile {
             let (u, v) = place.map(x, y);
             return self.sample(u, v);
         }
+        let minified = self.minified(place.inv_scale);
+        let tile = minified.as_deref().unwrap_or(self);
         let mut acc = [0.0f32; 4];
         for j in 0..n {
             for i in 0..n {
                 let (u, v) = place.map(x + tap_offset(i, n), y + tap_offset(j, n));
-                let q = self.sample_premul(u, v);
+                let q = tile.sample_premul(u, v);
                 for c in 0..4 {
                     acc[c] += q[c];
                 }
@@ -501,8 +556,72 @@ impl Tile {
     }
 }
 
-/// Most taps per axis of the minification filter (the WGSL mirror uses the same cap).
-const MAX_TAPS: usize = 8;
+/// Most taps per axis of the minification filter (the WGSL mirror uses the same cap). Below
+/// 1 / `MAX_TAPS` the taps read a box-blurred copy of the tile ([`Tile::minified`]), which the
+/// GPU compositor does not hold: it leaves such placements to the CPU ([`needs_prefilter`]).
+pub const MAX_TAPS: usize = 8;
+
+/// Box-blurred copies a tile may hold: blur widths 2, 4, ... 2^`PREFILTER_LEVELS` tile pixels,
+/// which covers the smallest placement scale ([`MIN_PLACEMENT_SCALE`]).
+const PREFILTER_LEVELS: usize = 18;
+const _: () = assert!(((1u64 << PREFILTER_LEVELS) as f64) * MAX_TAPS as f64 * MIN_PLACEMENT_SCALE >= 1.0);
+
+/// Largest box-blurred copy of a tile ([`Tile::minified`]), in bytes: a larger pattern shown below
+/// 1 / [`MAX_TAPS`] keeps sampling the tile itself with [`MAX_TAPS`] taps.
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_PREFILTER_BYTES: usize = 256 << 20;
+/// See the desktop value above.
+#[cfg(target_arch = "wasm32")]
+const MAX_PREFILTER_BYTES: usize = 64 << 20;
+
+/// Whether a pattern drawn at `scale` (a fraction, as [`Placement::anchored`] takes it) is
+/// sampled from a box-blurred copy of its tile ([`Tile::minified`]): below 1 / [`MAX_TAPS`].
+pub fn needs_prefilter(scale: f32) -> bool {
+    Placement::anchored((0.0, 0.0), false, (0.0, 0.0), scale, 0.0).inv_scale > MAX_TAPS as f64
+}
+
+/// `len` transparent texels, or `None` when they cannot be allocated.
+fn vec_filled(len: usize) -> Option<Vec<[f32; 4]>> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(len).ok()?;
+    v.resize(len, [0.0; 4]);
+    Some(v)
+}
+
+/// The box blur of the periodic `line` over `k` samples (`k` even), centred on each sample: the
+/// `k + 1` samples from `i - k / 2` to `i + k / 2`, the two ends weighted ½, over `k`. Hands each
+/// result to `put` in order.
+fn box_line(line: &[[f32; 4]], k: usize, mut put: impl FnMut(usize, [f32; 4])) {
+    let n = line.len();
+    if n == 0 {
+        return;
+    }
+    // Prefix sums in f64, so a long line does not drift.
+    let mut prefix = Vec::with_capacity(n + 1);
+    let mut acc = [0.0f64; 4];
+    prefix.push(acc);
+    for q in line {
+        for c in 0..4 {
+            acc[c] += f64::from(q[c]);
+        }
+        prefix.push(acc);
+    }
+    let total = acc;
+    // Sum of samples a..b (b exclusive) of the infinitely repeated line.
+    let upto = |i: i64| -> [f64; 4] {
+        let (laps, rest) = (i.div_euclid(n as i64), i.rem_euclid(n as i64) as usize);
+        let p = prefix[rest];
+        std::array::from_fn(|c| laps as f64 * total[c] + p[c])
+    };
+    let r = (k / 2) as i64;
+    let at = |i: i64| line[i.rem_euclid(n as i64) as usize];
+    for i in 0..n as i64 {
+        let (lo, hi) = (upto(i - r), upto(i + r + 1));
+        let (a, b) = (at(i - r), at(i + r));
+        let q = std::array::from_fn(|c| ((hi[c] - lo[c] - 0.5 * (f64::from(a[c]) + f64::from(b[c]))) / k as f64) as f32);
+        put(i as usize, q);
+    }
+}
 
 /// The smallest pattern scale a placement draws at (a fraction): keeps tile coordinates finite.
 pub const MIN_PLACEMENT_SCALE: f64 = 1e-6;
@@ -877,6 +996,33 @@ mod tests {
         let one = Placement::new(Rect::EMPTY, false, (0.0, 0.0), 1.0, 0.0);
         let row = render(&t, &one, Rect::new(0, 0, 2, 1));
         assert_eq!((row[0][0], row[1][0]), (0.0, 1.0));
+    }
+
+    /// #11304: fine diagonal lines shown below 1 / MAX_TAPS. Each pixel's footprint covers
+    /// several whole periods of the lines, so every pixel is their mean (3 of 4 tile pixels
+    /// light); eight taps a row spaced further apart than a tile pixel used to land on the lines
+    /// in some pixels and between them in others, a moiré wave over the whole overlay.
+    #[test]
+    fn patterns_below_the_tap_cap_average_their_whole_footprint() {
+        let mut s = Surface::new(PixelFormat::RGBA8);
+        s.fill_rect(Rect::new(0, 0, 16, 16), &[1.0, 1.0, 1.0, 1.0]);
+        for y in 0..16 {
+            for x in 0..16 {
+                if (x + y) % 4 == 0 {
+                    s.fill_rect(Rect::new(x, y, x + 1, y + 1), &[0.0, 0.0, 0.0, 1.0]);
+                }
+            }
+        }
+        let t = Tile::new(&Pattern::new("diagonals", s, 16, 16)).unwrap();
+        for scale in [0.045, 0.011] {
+            for angle in [0.0, 15.0, 45.0] {
+                let place = Placement::new(Rect::EMPTY, false, (0.3, 0.7), scale, angle);
+                let px = render(&t, &place, Rect::new(0, 0, 64, 64));
+                let worst = px.iter().map(|p| (p[0] - 0.75).abs()).fold(0.0f32, f32::max);
+                assert!(worst < 0.05, "{scale} at {angle} degrees strays {worst} from the lines' mean");
+                assert!(px.iter().all(|p| p[3] == 1.0), "an opaque pattern stays opaque");
+            }
+        }
     }
 
     /// Review of #9256: a preview at 4 % work scale draws a stored 2 % pattern at 0.08 %, which
