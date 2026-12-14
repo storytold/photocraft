@@ -160,6 +160,12 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     for key in [artboard_guides::ACTIVE_COLOR, artboard_guides::INACTIVE_COLOR, artboard_guides::ACTIVE_STYLE, artboard_guides::INACTIVE_STYLE] {
         tweak(&mut rules, key, |r| r.hidden());
     }
+    // Path and Controls (#18995): the colour lists with their separators, the width combo and the preview are drawn
+    // by `path_control_color_rows`; the width is drawn in the colour's row.
+    use super::custom_rows::path_control_color_rows as path_rows;
+    tweak(&mut rules, path_rows::PATH_COLOR, |r| r.group("Path").custom_rows());
+    tweak(&mut rules, path_rows::PATH_WIDTH, |r| r.hidden());
+    tweak(&mut rules, path_rows::CONTROL_COLOR, |r| r.group("Controls").custom_rows());
 
     // Drawn elsewhere or not at all: the theme and size keys follow the Appearance row, the pasteboard menu sets the
     // canvas colours of the other screen modes and of artboards, View › Rulers sets showRulers, and the Graphics block
@@ -347,6 +353,8 @@ fn label_override(key: &str) -> Option<&'static str> {
         "openAsSmartObject" => "Open as Smart Object",
         "writeXmpSidecars" => "Sidecars",
         "workflowPreset" => "Preset",
+        "pathOptionsColor" => "Path Options",
+        "controlColor" => "Control Color",
         _ => return None,
     })
 }
