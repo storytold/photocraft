@@ -328,7 +328,7 @@ fn alt_scroll_zooms_while_a_temporary_tool_is_held() {
 }
 
 /// Type tool (#206): Alt+←/→ at a collapsed caret kerns the pair before it by 20/1000 em (100
-/// with ⌘/Ctrl), one history step per press.
+/// with ⌘/Ctrl); the presses share the typing session's one history step (#17904).
 #[test]
 fn type_tool_alt_arrows_kern_the_pair() {
     use photocraft_doc::text::Kerning;
@@ -350,6 +350,7 @@ fn type_tool_alt_arrows_kern_the_pair() {
     let metric = photocraft_text::shared().lock().unwrap().pair_kerning(&text(&h), 72.0, 0).unwrap().round();
     edit_type(&mut h, id, 1, 1);
     let s0 = steps(&h);
+    let start = kern(&h);
     h.key_press_modifiers(Modifiers::ALT, Key::ArrowRight);
     h.run_steps(2);
     assert_eq!(kern(&h).0, Kerning::Off);
@@ -360,7 +361,7 @@ fn type_tool_alt_arrows_kern_the_pair() {
     h.key_press_modifiers(Modifiers::ALT, Key::ArrowLeft);
     h.run_steps(2);
     assert_eq!(kern(&h).1, metric + 100.0);
-    assert_eq!(steps(&h), s0 + 3, "one history step per press");
+    assert_eq!(steps(&h), s0 + 1, "the presses share the session's one history step");
     // The caret didn't move; at the text end there's no pair to kern.
     assert_eq!(h.state().ui.text_edit.as_ref().map(|e| (e.caret, e.anchor)), Some((1, 1)));
     let end = text(&h).text.chars().count();
@@ -369,11 +370,11 @@ fn type_tool_alt_arrows_kern_the_pair() {
     h.key_press_modifiers(Modifiers::ALT, Key::ArrowRight);
     h.run_steps(2);
     assert_eq!(kern(&h), before);
-    assert_eq!(steps(&h), s0 + 3);
-    // Undo walks back one press at a time.
+    assert_eq!(steps(&h), s0 + 1);
+    // Undo takes the session's presses back together, as it does its typing.
     assert!(h.state_mut().session.undo());
     h.run_steps(1);
-    assert_eq!(kern(&h).1, metric + 120.0);
+    assert_eq!(kern(&h), start);
 }
 
 /// Starts a type editing session on `layer` with `anchor..caret` selected, as a click on the text
@@ -512,15 +513,16 @@ fn global_cmd_shift_keys_still_work_outside_type_editing() {
     let cmd_shift = Modifiers::COMMAND | Modifiers::SHIFT;
     h.key_press_modifiers(cmd_shift, Key::I);
     h.run_steps(2);
-    assert_eq!(history(&h).last().map(String::as_str), Some("Inverse"));
+    assert_eq!(history(&h).last().map(String::as_str), Some("Select Inverse"));
     h.key_press_modifiers(cmd_shift, Key::K);
     h.run_steps(3);
     assert!(h.state().dialog_open(), "Color Settings opens");
     assert!(!char_style(&h, id, 0).faux_italic && char_style(&h, id, 0).caps == photocraft_doc::text::Caps::Normal);
 }
 
-/// ⌥↑/↓ leading (2 pt, 10 with ⌘), ⇧⌥↑/↓ baseline shift and ⌥←/→ tracking over a selection
-/// (20, 100 with ⌘): one step per press, from each character's own value, the selection kept.
+/// ⌥↑/↓ leading (1 pt, 5 with ⌘), ⇧⌥↑/↓ baseline shift and ⌥←/→ tracking over a selection
+/// (20, 100 with ⌘): the presses share the typing session's one history step (#17904), each from
+/// the character's own value, the selection kept.
 #[test]
 fn type_tool_format_keys_step_leading_baseline_and_tracking() {
     let mut h = harness();
@@ -531,22 +533,22 @@ fn type_tool_format_keys_step_leading_baseline_and_tracking() {
         h.key_press_modifiers(m, k);
         h.run_steps(2);
     };
-    // Auto leading is 120% of 10 pt: ⌥↓ makes it 14.
+    // Auto leading is 120% of 10 pt: ⌥↓ makes it 13.
     press(&mut h, Modifiers::ALT, Key::ArrowDown);
-    assert_eq!(char_style(&h, id, 0).leading_pt, Some(14.0));
+    assert_eq!(char_style(&h, id, 0).leading_pt, Some(13.0));
     press(&mut h, Modifiers::ALT, Key::ArrowUp);
     assert_eq!(char_style(&h, id, 4).leading_pt, Some(12.0));
     press(&mut h, Modifiers::ALT | Modifiers::COMMAND, Key::ArrowDown);
-    assert_eq!(char_style(&h, id, 0).leading_pt, Some(22.0));
+    assert_eq!(char_style(&h, id, 0).leading_pt, Some(17.0));
     press(&mut h, Modifiers::ALT | Modifiers::SHIFT, Key::ArrowUp);
-    assert_eq!(char_style(&h, id, 0).baseline_shift_pt, 2.0);
+    assert_eq!(char_style(&h, id, 0).baseline_shift_pt, 1.0);
     press(&mut h, Modifiers::ALT | Modifiers::SHIFT | Modifiers::COMMAND, Key::ArrowDown);
-    assert_eq!(char_style(&h, id, 0).baseline_shift_pt, -8.0);
+    assert_eq!(char_style(&h, id, 0).baseline_shift_pt, -4.0);
     press(&mut h, Modifiers::ALT, Key::ArrowRight);
     assert_eq!(char_style(&h, id, 0).tracking, 20.0);
     press(&mut h, Modifiers::ALT | Modifiers::COMMAND, Key::ArrowLeft);
     assert_eq!(char_style(&h, id, 4).tracking, -80.0);
-    assert_eq!(history(&h).len(), before + 7, "one history step per press");
+    assert_eq!(history(&h).len(), before + 1, "the presses share the session's one history step");
     assert_eq!(h.state().ui.text_edit.as_ref().map(|e| (e.anchor, e.caret)), Some((0, 5)), "the selection stays");
     let rest = char_style(&h, id, 7);
     assert_eq!((rest.leading_pt, rest.baseline_shift_pt, rest.tracking), (None, 0.0, 0.0));
@@ -634,7 +636,8 @@ fn move_alt_copy_cursor_follows_the_latched_duplication_drag() {
     h.run_steps(2);
     h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
     h.run_steps(2);
-    assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::Copy, "releasing Alt does not undo an active copy");
+    // The drag itself shows the hollow arrowhead of a drag of the active layer, ⌥ or not (#18160).
+    assert_eq!(requested(&h), Some(craft::behavior::Cursor::Painted(craft::behavior::PaintedCursor::arrow(true))), "the drag's arrowhead");
     h.event(egui::Event::PointerButton { pos: end, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
     h.run_steps(2);
     assert_eq!(requested(&h), move_cursor, "back to the Move cursor");
@@ -680,7 +683,9 @@ fn escape_resets_rotation_before_idle_deselection_for_paint_tools() {
         assert_eq!(h.state().session.active().unwrap().history.entries().len(), history, "view reset is not an edit");
         h.key_press(Key::Escape);
         h.run_steps(2);
-        assert!(h.state().session.active().unwrap().doc.selection.is_none(), "second Esc deselects normally");
+        // The Brush keeps the selection on an idle Esc (#17609); the Pencil deselects.
+        let kept = h.state().session.active().unwrap().doc.selection.is_some();
+        assert_eq!(kept, tool == crate::state::Tool::Brush, "{tool:?}: second Esc");
     }
 }
 

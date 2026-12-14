@@ -25,7 +25,7 @@ use crate::PhotocraftApp;
 use crate::file_open::{display_name, path_text};
 
 mod filters;
-use filters::{SaveCopyFormats, open_filters, save_request};
+use filters::{SaveCopyFormats, open_filters, open_filters_named, save_request};
 
 /// What a file or folder dialog asks the user for, on the web build, which keeps its own dialog
 /// path until the framework's web `Files` replaces it (FW-264).
@@ -241,6 +241,34 @@ impl PhotocraftApp {
         self.pick_save_in(suggested, true, None, then)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn pick_export_folder(&mut self, then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static) -> Result<Value, String> {
+        let doc = self.session.active();
+        let document_dir = doc.and_then(|st| {
+            self.save_dirs
+                .get(&st.doc.id)
+                .filter(|dir| folder_exists(dir))
+                .cloned()
+                .or_else(|| st.path.as_deref().and_then(|p| Path::new(p).parent()).map(Path::to_path_buf))
+        });
+        let doc = doc.map(|st| st.doc.id);
+        let mut request = PickRequest::folder("export");
+        if let Some(dir) = export_start_dir(Some(&self.session.prefs().export.last_folder), document_dir, folder_exists) {
+            request = request.directory(dir);
+        }
+        self.ask_file(request, move |app, picked| {
+            let path = path_strings(&picked).into_iter().next().ok_or(UNEXPECTED)?;
+            let exported = then(app, path.clone())?;
+            if let Some(doc) = doc
+                && app.session.documents().iter().any(|st| st.doc.id == doc)
+            {
+                app.save_dirs.insert(doc, PathBuf::from(&path));
+            }
+            app.session.prefs.edit(|prefs| prefs.export.last_folder = path);
+            Ok(exported)
+        })
+    }
+
     fn pick_save_in(
         &mut self,
         suggested: &str,
@@ -312,11 +340,92 @@ impl PhotocraftApp {
         extensions: &[&str],
         then: impl FnOnce(&mut Self, String, Vec<u8>) -> Result<Value, String> + 'static,
     ) -> Result<Value, String> {
-        let request = self.open_file_request(PickKind::Open, None, extensions);
-        self.ask_file(request, move |app, picked| {
-            let (name, bytes) = read_picked(picked)?;
+        let initial_dir = last_used_dir(&self.ui.recent_files);
+        self.pick_file_bytes_titled(extensions, initial_dir, None, None, None, then)
+    }
+
+    /// [`Self::pick_file_bytes_filtered`] for a file that is never larger than `max` bytes (a preset): a larger one fails
+    /// with "<file name>: <why>" before its contents are read. `then` gets the chosen file or why it couldn't be read, so
+    /// a dialog can show either the same way; a cancelled picker doesn't call it.
+    pub(crate) fn pick_file_bytes_limited(
+        &mut self,
+        extensions: &[&str],
+        max: u64,
+        then: impl FnOnce(&mut Self, Result<(String, Vec<u8>), String>) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        let mut request = open_filters(PickRequest::new(PickKind::Open, "file"), extensions);
+        if let Some(dir) = last_used_dir(&self.ui.recent_files) {
+            request = request.directory(dir);
+        }
+        let read = move |picked| -> Result<(String, Vec<u8>), String> {
+            let (name, bytes) = match picked {
+                Picked::Paths(paths) => {
+                    let path = path_string(paths.first().ok_or(CANCELLED)?);
+                    let bytes = photocraft_format::read_file_limited(Path::new(&path), max).map_err(|e| format!("{}: {e}", display_name(&path)))?;
+                    (path, bytes)
+                }
+                picked => read_picked(picked)?,
+            };
+            if bytes.len() as u64 > max {
+                return Err(format!("{}: the file is larger than {max} bytes", display_name(&name)));
+            }
+            Ok((name, bytes))
+        };
+        self.ask_file(request, move |app, picked| match read(picked) {
+            Err(error) if error == CANCELLED => Err(error),
+            file => then(app, file),
+        })
+    }
+
+    /// [`Self::pick_file_bytes_filtered`] starting in `initial_dir`, with the picker's `title` and the
+    /// filter's name (#13846). `None` keeps the system's own title and "Supported Files". `picked`, when
+    /// given, is told the chosen path before the file is read, so a file that then cannot be read still
+    /// counts as where the user went (a cancelled picker never reaches it).
+    pub(crate) fn pick_file_bytes_titled(
+        &mut self,
+        extensions: &[&str],
+        initial_dir: Option<String>,
+        title: Option<&str>,
+        filter_name: Option<&str>,
+        picked: Option<fn(&mut Self, &str)>,
+        then: impl FnOnce(&mut Self, String, Vec<u8>) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        let mut request = open_filters_named(PickRequest::new(PickKind::Open, "file"), extensions, filter_name.unwrap_or("Supported Files"));
+        if let Some(title) = title {
+            request = request.title(title);
+        }
+        if let Some(dir) = initial_dir {
+            request = request.directory(dir);
+        }
+        self.ask_file(request, move |app, answer| {
+            if let (Some(picked), Picked::Paths(paths)) = (picked, &answer)
+                && let Some(first) = paths.first()
+            {
+                picked(app, &path_string(first));
+            }
+            let (name, bytes) = read_picked(answer)?;
             then(app, name, bytes)
         })
+    }
+
+    /// Where File › Scripts › Browse… starts (#13848): the folder of the script picked last, while
+    /// it exists, else where the other pickers start (the most recent document's folder, or none).
+    pub(crate) fn scripts_start_dir(&self) -> Option<String> {
+        let remembered = &self.session.prefs().file_handling.scripts_folder;
+        if !remembered.is_empty() && folder_exists(Path::new(remembered)) {
+            return Some(remembered.clone());
+        }
+        last_used_dir(&self.ui.recent_files)
+    }
+
+    /// Remember the folder of a script picked through Browse… (#13848), kept in the preferences.
+    /// The web answers a file name, which has no folder, and leaves it alone.
+    pub(crate) fn remember_scripts_folder(&mut self, path: &str) {
+        let Some(dir) = Path::new(path).parent().filter(|p| !p.as_os_str().is_empty()) else { return };
+        let dir = dir.to_string_lossy().into_owned();
+        if self.session.prefs().file_handling.scripts_folder != dir {
+            self.session.prefs.edit(|p| p.file_handling.scripts_folder = dir);
+        }
     }
 
     /// [`Self::pick_file_bytes`] letting the user choose several files (File › Place Embedded,
@@ -333,6 +442,23 @@ impl PhotocraftApp {
         self.ask_file(request, move |app, picked| {
             let files = picked_files(picked)?;
             then(app, files)
+        })
+    }
+
+    /// Same asynchronous picker, offering the named file `types` in order; the first is the
+    /// type the picker starts on.
+    pub(crate) fn pick_file_bytes_typed(
+        &mut self,
+        types: &[(&str, &[&str])],
+        then: impl FnOnce(&mut Self, String, Vec<u8>) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        let mut request = types.iter().fold(PickRequest::open("file"), |req, (name, exts)| req.filter(*name, exts));
+        if let Some(dir) = last_used_dir(&self.ui.recent_files) {
+            request = request.directory(dir);
+        }
+        self.ask_file(request, move |app, picked| {
+            let (name, bytes) = read_picked(picked)?;
+            then(app, name, bytes)
         })
     }
 
@@ -364,6 +490,28 @@ impl PhotocraftApp {
         })
     }
 
+    /// File › Open As: one file only, as the reference application's dialog allows (#14047). An
+    /// answer with several paths or several contents (names typed into the dialog's field) opens
+    /// only the first one.
+    pub fn open_as_dialog_file(&mut self) -> Result<Value, String> {
+        let request = open_filters(PickRequest::open("document"), &[]);
+        let request = match last_used_dir(&self.ui.recent_files) {
+            Some(dir) => request.directory(dir),
+            None => request,
+        };
+        self.ask_file(request, |app, picked| {
+            match picked {
+                Picked::Paths(paths) => {
+                    let first: Vec<String> = paths.iter().take(1).map(|p| path_string(p)).collect();
+                    app.open_paths_in_order(&first);
+                }
+                Picked::Contents(files) => app.open_contents(files.into_iter().take(1).collect()),
+                Picked::Saved { .. } | Picked::Cancelled | Picked::Unavailable(_) | Picked::Failed(_) | Picked::Downloaded(_) => return Err(UNEXPECTED.into()),
+            }
+            Ok(Value::Null)
+        })
+    }
+
     /// File › Open as Smart Object…: the File › Open dialog (same filters, several files); each
     /// chosen file opens as its own document holding one embedded smart object, in name order,
     /// reporting each failure as File › Open does.
@@ -379,7 +527,7 @@ impl PhotocraftApp {
             for (seq, path) in paths.iter().enumerate() {
                 let order = crate::jobs_ui::OpenOrder { batch, seq };
                 if let Err(e) = crate::jobs_ui::start_open_as_smart_object(app, path, Some(order)) {
-                    app.open_failed(&crate::file_open::display_name(path), &e);
+                    app.open_failed(path, &e);
                 }
             }
             crate::jobs_ui::end_batch(app);
@@ -492,8 +640,11 @@ fn web_request(request: &PickRequest) -> FileDialogRequest {
     let initial_dir = request.directory.as_ref().map(|d| path_string(d));
     match request.kind {
         PickKind::Open | PickKind::OpenMany => {
-            // A request with several types is File › Open's; one type is a command's own list.
-            let extensions = (request.filters.len() == 1).then(|| request.filters[0].extensions.clone());
+            // File › Open's types (All Formats first) leave the dialog open to every file; a
+            // command's own types narrow it to all of their extensions (Color Table's ACT, ACO
+            // and PAL).
+            let file_open = request.filters.first().is_some_and(|f| f.extensions.iter().map(String::as_str).eq(filters::OPEN_EXTS.iter().copied()));
+            let extensions = (!file_open && !request.filters.is_empty()).then(|| request.filters.iter().flat_map(|f| f.extensions.iter().cloned()).collect());
             FileDialogRequest::Open { multiple: request.kind == PickKind::OpenMany, initial_dir, extensions }
         }
         PickKind::Folder => FileDialogRequest::Folder { initial_dir },
@@ -596,5 +747,17 @@ fn picked_files(picked: Picked) -> Result<Vec<PickedFile>, String> {
 mod tests;
 
 #[cfg(test)]
+#[path = "file_dialog/open_as_single_file_tests.rs"]
+mod open_as_single_file_tests;
+
+#[cfg(test)]
 #[path = "file_dialog/place_title_tests.rs"]
 mod place_title_tests;
+
+#[cfg(test)]
+#[path = "file_dialog/scripts_browse_title_tests.rs"]
+mod scripts_browse_title_tests;
+
+#[cfg(test)]
+#[path = "file_dialog/scripts_browse_folder_tests.rs"]
+mod scripts_browse_folder_tests;

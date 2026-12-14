@@ -10,10 +10,11 @@ use std::sync::Arc;
 
 use photocraft_color::{Color, ColorMode, PixelFormat};
 use photocraft_doc::text::{
-    AntiAlias, Caps, CharStyle, FontBaseline, FontFeature, FontVariation, Kerning, Orientation, ParagraphRun, ParagraphStyle, TextAlign, TextDirection,
+    AntiAlias, Caps, CharStyle, Digits, FontBaseline, FontFeature, FontVariation, Kerning, Orientation, ParagraphRun, ParagraphStyle, TextAlign, TextDirection,
     TextRun, TextShape,
 };
 use photocraft_doc::{Affine, Document, Layer, LayerContent, LayerId, TextLayer};
+use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
@@ -141,6 +142,11 @@ pub fn check_size_tracking(p: &Value) -> std::result::Result<(), String> {
     {
         return Err("baseline must be \"normal\", \"superscript\" or \"subscript\"".into());
     }
+    if let Some(v) = p.get("digits").filter(|v| !v.is_null())
+        && v.as_str().and_then(digits_of).is_none()
+    {
+        return Err(format!("digits must be one of {DIGIT_NAMES}"));
+    }
     for key in ["horizontalScale", "verticalScale"] {
         if let Some(v) = p.get(key) {
             match v.as_f64() {
@@ -152,16 +158,22 @@ pub fn check_size_tracking(p: &Value) -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// Whether `p` asks for nothing but a vertical scale of 0 %, which the reference application
+/// ignores: every value and the history stay as they were (#17962).
+fn only_zero_vertical_scale(p: &Value) -> bool {
+    let Some(params) = p.as_object() else { return false };
+    params.get("verticalScale").and_then(Value::as_f64) == Some(0.0)
+        && params.keys().all(|key| matches!(key.as_str(), "layer" | "layers" | "range" | "coalesce" | "metricsAsShown" | "verticalScale"))
+}
+
 /// The PostScript name of the installed face of `family` at exactly `weight`/`italic`. A PSD names
 /// a type layer by PostScript name, and Photoshop treats a name no font has as missing (#3556).
 /// Only an exact face is named: layout picks a named face before weight and italic, so naming a
 /// nearby face would override the requested weight (a variable font's axis, a weight between two
 /// faces) or italic. Without an exact face the style keeps no name and layout matches as before.
-fn installed_postscript(family: &str, weight: u16, italic: bool) -> Option<String> {
+fn installed_postscript(family: &str, weight: u16, italic: bool, requested_style: Option<&str>) -> Option<String> {
     let mut shared = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
-    let faces = shared.fonts.faces(family);
-    let face = faces.iter().find(|f| f.italic == italic && f.weight.round() as u16 == weight)?;
-    face.postscript_name.clone()
+    shared.fonts.postscript_at_weight(family, weight, italic, requested_style)
 }
 
 /// Photoshop's leading range in points.
@@ -184,6 +196,13 @@ pub fn check_steps(p: &Value) -> std::result::Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Starting value in stored points for a relative leading step.
+pub fn leading_step_base(style: &CharStyle, auto_leading: f32) -> f32 {
+    let auto = if auto_leading.is_finite() && auto_leading > 0.0 { auto_leading } else { ParagraphStyle::default().auto_leading };
+    let base = style.leading_pt.unwrap_or(auto * style.size_pt);
+    if base.is_finite() { base } else { 0.0 }
 }
 
 /// Relative character steps (Photoshop's ⌥↑/↓ leading, ⇧⌥↑/↓ baseline shift and ⌥←/→ tracking
@@ -221,10 +240,7 @@ fn step_char_metrics(t: &mut TextLayer, a: usize, b: usize, p: &Value) -> bool {
     for (pa, pb, auto) in pieces {
         style_range(t, pa, pb, &|st| {
             if let Some(by) = leading_by {
-                let auto = if auto.is_finite() && auto > 0.0 { auto } else { default_auto };
-                let base = st.leading_pt.unwrap_or(auto * st.size_pt);
-                let base = if base.is_finite() { base } else { 0.0 };
-                st.leading_pt = Some((base + by).clamp(LEADING_MIN_PT, LEADING_MAX_PT));
+                st.leading_pt = Some((leading_step_base(st, auto) + by).clamp(LEADING_MIN_PT, LEADING_MAX_PT));
             }
             if let Some(by) = shift_by {
                 let base = if st.baseline_shift_pt.is_finite() { st.baseline_shift_pt } else { 0.0 };
@@ -251,7 +267,9 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
     let mut any = false;
     let mut hit = |b: bool| any |= b;
     let font_key = ["font", "family", "fontStyle", "weight", "italic"].iter().any(|k| p.get(k).is_some());
-    if let Some(v) = p.get("font").or_else(|| p.get("family")).and_then(Value::as_str) {
+    let family = p.get("font").or_else(|| p.get("family")).and_then(Value::as_str);
+    let font_style = p.get("fontStyle").and_then(Value::as_str);
+    if let Some(v) = family {
         s.font_family = v.to_string();
         s.postscript_name = None;
         // Photoshop accepts either a family name or a face's PostScript name in the font field.
@@ -269,7 +287,7 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
         }
         hit(true);
     }
-    if let Some(v) = p.get("fontStyle").and_then(Value::as_str) {
+    if let Some(v) = font_style {
         s.font_style = v.to_string();
         s.postscript_name = None;
         // The style sets the weight, so a weight slider value set earlier stops overriding it
@@ -310,10 +328,36 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
     }
     // A font named by family (or a style that matched no face) has no PostScript name yet: fill in
     // the installed face's real name, so the PSD does not invent "<Family>-Regular" (#3556).
-    if font_key && s.postscript_name.is_none() {
-        s.postscript_name = installed_postscript(&s.font_family, s.weight, s.italic);
+    if family.is_some() && font_style.is_none() {
+        if s.postscript_name.is_some() {
+            s.font_style.clear();
+        } else {
+            let mut text = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+            // Choose the new family's default face. Keep the old label only when it describes
+            // that face, or states the requested weight and slant when there is no exact face.
+            let face = text.fonts.face_at_weight(&s.font_family, s.weight, s.italic, None);
+            keep_family_face(s, face);
+        }
+    } else if font_key && s.postscript_name.is_none() {
+        let requested_style = (!s.font_style.is_empty()).then_some(s.font_style.as_str());
+        s.postscript_name = installed_postscript(&s.font_family, s.weight, s.italic, requested_style);
     }
     any
+}
+
+fn keep_family_face(s: &mut CharStyle, face: Option<photocraft_text::fonts::FaceInfo>) {
+    if let Some(face) = face {
+        if face.postscript_name.is_none() {
+            // Without a PostScript name the actual subfamily is needed to distinguish
+            // different faces with the same weight and slant.
+            s.font_style = face.style;
+        } else if !s.font_style.eq_ignore_ascii_case(&face.style) {
+            s.font_style.clear();
+        }
+        s.postscript_name = face.postscript_name;
+    } else if !s.font_style.is_empty() && !s.font_style.eq_ignore_ascii_case(&photocraft_text::fonts::fallback_style(f32::from(s.weight), s.italic)) {
+        s.font_style.clear();
+    }
 }
 
 fn apply_char_values(s: &mut CharStyle, p: &Value) -> bool {
@@ -346,9 +390,20 @@ fn apply_char_values(s: &mut CharStyle, p: &Value) -> bool {
         }
         _ => {}
     }
-    for (k, f) in [("baselineShift", &mut s.baseline_shift_pt), ("horizontalScale", &mut s.horizontal_scale), ("verticalScale", &mut s.vertical_scale)] {
-        if let Some(v) = f32p(p, k) {
-            *f = if k == "baselineShift" { v } else { (v / 100.0).max(0.01) };
+    if let Some(v) = f32p(p, "baselineShift") {
+        s.baseline_shift_pt = v;
+        hit(true);
+    }
+    if let Some(v) = f32p(p, "horizontalScale") {
+        // A 0 % horizontal scale is kept: the glyphs vanish and the layer stays editable. A value
+        // between 0 and 1 % is 1 %, as the reference application shows.
+        s.horizontal_scale = if v > 0.0 { (v / 100.0).max(0.01) } else { 0.0 };
+        hit(true);
+    }
+    if let Some(v) = f32p(p, "verticalScale") {
+        // A 0 % vertical scale is ignored: the value stays as it was, with no state (#17962).
+        if v > 0.0 {
+            s.vertical_scale = (v / 100.0).max(0.01);
             hit(true);
         }
     }
@@ -433,7 +488,33 @@ fn apply_char_features(s: &mut CharStyle, p: &Value) -> bool {
         s.language = v.as_str().map(str::to_string);
         hit(true);
     }
+    // An unknown value keeps the style (the commands reject it in `check_size_tracking`).
+    if let Some(d) = p.get("digits").and_then(Value::as_str).and_then(digits_of) {
+        s.digits = d;
+        hit(true);
+    }
     any
+}
+
+const DIGIT_NAMES: &str = "asTyped, western, contextual, devanagari, bengali, gurmukhi, gujarati, odia, tamil, telugu, kannada, malayalam";
+
+/// The digit style named `v` (the `digits` key of the type commands).
+fn digits_of(v: &str) -> Option<Digits> {
+    Some(match v {
+        "asTyped" => Digits::AsTyped,
+        "western" => Digits::Western,
+        "contextual" => Digits::Contextual,
+        "devanagari" => Digits::Devanagari,
+        "bengali" => Digits::Bengali,
+        "gurmukhi" => Digits::Gurmukhi,
+        "gujarati" => Digits::Gujarati,
+        "odia" => Digits::Odia,
+        "tamil" => Digits::Tamil,
+        "telugu" => Digits::Telugu,
+        "kannada" => Digits::Kannada,
+        "malayalam" => Digits::Malayalam,
+        _ => return None,
+    })
 }
 
 /// Applies paragraph-style keys from JSON. Returns true if any key was present.
@@ -650,8 +731,22 @@ pub fn refresh(doc: &Document, t: &mut TextLayer) {
 /// document to pass it, once per keystroke and pointer move while typing (#7092).
 pub fn refresh_at(dpi: f32, format: PixelFormat, t: &mut TextLayer) {
     let mut eng = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
-    let (layout, r) = eng.render(t, dpi, format);
-    t.cache = Some(r.surface);
+    let (layout, rendered) = eng.render(t, dpi, format);
+    store_render(t, dpi, layout, rendered);
+}
+
+/// Refreshes a transform's fallback text without replacing its cache on a rendering error.
+pub(crate) fn refresh_checked(doc: &Document, t: &mut TextLayer) -> std::result::Result<(), Rect> {
+    let dpi = doc.resolution_dpi;
+    let mut eng = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+    let (layout, rendered) = eng.render_checked(t, dpi, doc.pixel_format())?;
+    store_render(t, dpi, layout, rendered);
+    Ok(())
+}
+
+fn store_render(t: &mut TextLayer, dpi: f32, layout: photocraft_text::TextLayout, rendered: photocraft_text::Rendered) {
+    t.cache = Some(rendered.surface);
+    t.cache_from_file = Some(false);
     t.psd_raw = photocraft_text::psd::build_tysh(t, dpi, layout.bounds()).map(Arc::new);
 }
 
@@ -669,6 +764,19 @@ pub fn apply_box(t: &mut TextLayer, b: [f64; 4]) {
     let lin = t.transform.m;
     t.shape = TextShape::Box { x: 0.0, y: 0.0, width: size(w), height: size(h) };
     t.transform = Affine { m: [lin[0], lin[1], lin[2], lin[3], x, y] };
+}
+
+/// [`refresh`] without the re-render: the pixels stay as they are, and so does a saved type
+/// record, which the transform already moved (`transform_cmds::apply_transform`) and which keeps
+/// its boxes, measured with the real font. Only a layer without one gets a record, built from `t`.
+pub(crate) fn refresh_record(doc: &Document, t: &mut TextLayer) {
+    if t.psd_raw.is_some() {
+        return;
+    }
+    let dpi = doc.resolution_dpi;
+    let mut eng = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+    let bounds = eng.layout(t, dpi).bounds();
+    t.psd_raw = photocraft_text::psd::build_tysh(t, dpi, bounds).map(Arc::new);
 }
 
 /// Refuses to change a type layer under Lock All (its own or an enclosing group's), with
@@ -796,9 +904,7 @@ fn shown_style_params<'a>(t: &TextLayer, p: &'a Value) -> Result<std::borrow::Co
     if p.get("metricsAsShown").and_then(Value::as_bool) != Some(true) {
         return Ok(std::borrow::Cow::Borrowed(p));
     }
-    let m = t.transform.m;
-    let scale = (m[0] * m[3] - m[1] * m[2]).abs().sqrt() as f32;
-    let scale = if scale.is_finite() && scale > 1e-3 { f64::from(scale) } else { 1.0 };
+    let scale = f64::from(t.shown_scale());
     let mut params = p.clone();
     for key in ["size", "leading", "leadingBy"] {
         if let Some(value) = p.get(key).and_then(Value::as_f64) {
@@ -953,6 +1059,24 @@ pub fn new_text_layer(s: &Session, p: &Value, cmd: &str) -> Result<TextLayer> {
     Ok(t)
 }
 
+/// Whether `type.create` can run: a document is open, and its colour mode keeps type layers
+/// (#17921). The reference application makes no type layer in Indexed Color, Bitmap and
+/// Multichannel documents by any route it was measured with, so the command (and its menu entry,
+/// action steps and MCP calls) is refused there with the mode's name, as Layer › New's other
+/// entries are ([`crate::edit_cmds::layer_new_mode_enabled`]). Duotone was not measured and keeps
+/// today's behaviour.
+///
+/// The Type tools are the exception: they edit and show their text on a working layer in these
+/// modes too, and their commit decides what it becomes ([`commits_as_selection`]). They set
+/// [`Session::type_tool_working_layer`] while their gesture makes that layer, which nothing a
+/// command, action or automation request sends can do.
+fn type_create_enabled(s: &Session) -> std::result::Result<(), String> {
+    if s.type_tool_working_layer {
+        return has_doc(s);
+    }
+    crate::edit_cmds::layer_new_mode_enabled(s)
+}
+
 /// The name of the history state a new horizontal type layer makes: what `type.create` records
 /// (vertical text is "New Vertical Type Layer", #12058), and what the
 /// Type tool's commit keeps in the modes [`commits_as_selection`] names (#12041).
@@ -973,19 +1097,25 @@ pub const NEW_TYPE_LAYER_LABEL: &str = "New Type Layer";
 ///   both into the selection, as they do today: there the user asked for one.
 ///
 /// The check belongs to the Type tool's commit (the Type Mask tools' `type.createSelection` with
-/// `removeLayer`, which it already runs for `ed.mask`) and *not* to the `type.create` command, even
-/// though a colour-mode check there is what looks simplest:
-/// - `type.create` is the primitive the tools build the layer they edit and show on canvas with
-///   (`pointer_up` in `ui-egui`), and Preferences > Type > "Fill new type layers with placeholder
-///   text" (on by default) already gives that first call non-empty text. Branching there would make
-///   the click produce a selection and no layer, so there would be nothing to type into - while the
-///   reference application still lets you click and type in these modes and shows the text while
-///   editing. Only its commit differs.
-/// - `type.create` is also what automation, actions and a script's new text layer go through, and
-///   the measured difference is the tool's.
+/// `removeLayer`, which it already runs for `ed.mask`): the tools make the layer they edit and show
+/// on canvas when the click lands (`pointer_up` in `ui-egui`), and the reference application still
+/// lets you click and type in these modes and shows the text while editing; only its commit
+/// differs. `type.create` itself is refused in these modes (#17921); the tools make their working
+/// layer past that refusal with [`Session::type_tool_working_layer`].
 pub fn commits_as_selection(mode: ColorMode, t: &TextLayer) -> bool {
     let measured = matches!(t.shape, TextShape::Point) && t.orientation == Orientation::Horizontal;
     measured && matches!(mode, ColorMode::Indexed | ColorMode::Bitmap)
+}
+
+/// Whether committing the Type-tool text on working layer `layer` leaves no type layer in a
+/// Multichannel document (#17919): the glyphs are printed as 100 % ink, anti-aliased, into every
+/// active ink channel and their outline is selected. Only the measured case qualifies: horizontal
+/// point text in an 8-bit document whose channels [`crate::multichannel_cmds::active_inks`] can
+/// name. Paragraph and vertical text, 16-bit documents and other targets keep their type layer.
+/// The Type tool then runs `type.createSelection` with `removeLayer` and `fillInks`.
+pub fn commits_as_ink_fill(st: &crate::DocState, layer: LayerId) -> bool {
+    let Some(LayerContent::Text(t)) = st.doc.layer(layer).map(|l| &l.content) else { return false };
+    matches!(t.shape, TextShape::Point) && t.orientation == Orientation::Horizontal && crate::multichannel_cmds::active_inks(st, Some(layer)).is_some()
 }
 
 /// Name the step the Type tool's commit made in such a document (#12041). The commit runs the Type
@@ -1004,7 +1134,7 @@ pub fn name_selection_commit(s: &mut Session) {
     }
 }
 
-const CHAR_PARAMS: &str = r##""font":str,"fontStyle":str,"weight":100..900,"italic":bool,"size":0.1..=1296 pt,"color":"#rrggbb"|[r,g,b,a],"tracking":-1000..=10000 (1/1000 em),"leading":pt|"auto","baselineShift":pt,"horizontalScale":%,"verticalScale":%,"underline":bool,"strikethrough":bool,"fauxBold":bool,"fauxItalic":bool,"kerning":1/1000em (manual, after each character)|"metrics"|"optical"|"off","caps":"normal|small|all","baseline":"normal|superscript|subscript","ligatures":bool,"discretionaryLigatures":bool,"features":{"ss01":1},"variations":{"wght":650},"language":str"##;
+const CHAR_PARAMS: &str = r##""font":str,"fontStyle":str,"weight":100..900,"italic":bool,"size":0.1..=1296 pt,"color":"#rrggbb"|[r,g,b,a],"tracking":-1000..=10000 (1/1000 em),"leading":pt|"auto","baselineShift":pt,"horizontalScale":%,"verticalScale":%,"underline":bool,"strikethrough":bool,"fauxBold":bool,"fauxItalic":bool,"kerning":1/1000em (manual, after each character)|"metrics"|"optical"|"off","caps":"normal|small|all","baseline":"normal|superscript|subscript","ligatures":bool,"discretionaryLigatures":bool,"features":{"ss01":1},"variations":{"wght":650},"language":str,"digits":"asTyped|western|contextual|devanagari|bengali|gurmukhi|gujarati|odia|tamil|telugu|kannada|malayalam""##;
 
 /// The Type commands: create and edit type layers, set styles, fill paths, and the queries about them.
 pub fn specs() -> Vec<CommandSpec> {
@@ -1014,8 +1144,8 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "New Type Layer",
             menu: &["Layer", "New"],
             shortcut: None,
-            params: r##"{"x":px,"y":px (baseline anchor of point text),"text":str,"box":[x,y,w,h]? (paragraph text),"name":str?,"align":"left|center|right|justify…"?,"orientation":"horizontal|vertical"="horizontal", …character keys: "font","size":pt=12,"color",…}"##,
-            enabled: has_doc,
+            params: r##"{"x":px,"y":px (baseline anchor of point text),"text":str,"box":[x,y,w,h]? (paragraph text),"name":str?,"align":"left|center|right|justify…"?,"orientation":"horizontal|vertical"="horizontal","aboveSelected":bool? (point text above several selected ungrouped layers), …character keys: "font","size":pt=12,"color",…}"##,
+            enabled: type_create_enabled,
             journal: true,
             run: |s, p| {
                 let mut t = new_text_layer(s, p, "type.create")?;
@@ -1023,17 +1153,26 @@ pub fn specs() -> Vec<CommandSpec> {
                 let name = given.clone().unwrap_or_else(|| layer_name(&t.text));
                 // The reference application names new vertical text after its tool (#12058).
                 let label = if t.orientation == Orientation::Vertical { "New Vertical Type Layer" } else { NEW_TYPE_LAYER_LABEL };
+                let top = if p.get("aboveSelected").and_then(Value::as_bool) == Some(true) && matches!(&t.shape, TextShape::Point) {
+                    s.active().and_then(|st| crate::layer_place::topmost_ungrouped_selection(&st.doc, st.selected_layers()))
+                } else {
+                    None
+                };
                 let id = s.edit(label, |doc, active| {
                     refresh(doc, &mut t);
-                    let id = crate::layer_place::insert_new(doc, *active, Layer::new(name, LayerContent::Text(t)), crate::layer_place::Place::AutoEditable);
+                    let anchor = top.or(*active);
+                    let id = crate::layer_place::insert_new(doc, anchor, Layer::new(name, LayerContent::Text(t)), crate::layer_place::Place::AutoEditable);
                     *active = Some(id);
                     Ok(id)
                 })?;
                 if let Some(given) = given {
                     note_typed_name(s, id, &given);
                 }
-                let bounds = s.active().and_then(|d| d.doc.layer(id)).and_then(|l| l.surface()).map(|c| c.content_bounds());
-                let mut out = json!({ "layer": id.0, "bounds": bounds.map(|r| [r.x0, r.y0, r.x1, r.y1]) });
+                let bounds = s.active().and_then(|d| d.doc.layer(id)).and_then(|l| l.surface()).map(|c| {
+                    let r = c.content_bounds();
+                    [r.x0, r.y0, r.x1, r.y1]
+                });
+                let mut out = json!({ "layer": id.0, "bounds": bounds, "boundsLTRB": bounds });
                 if let Some(LayerContent::Text(t)) = s.active().and_then(|d| d.doc.layer(id)).map(|l| &l.content) {
                     let warnings = crate::type_extra_cmds::missing_font_warnings_for_layer(t);
                     if !warnings.is_empty() {
@@ -1182,6 +1321,16 @@ pub fn specs() -> Vec<CommandSpec> {
             run: |s, p| {
                 check_kerning(p).map_err(|m| bad("type.setStyle", m))?;
                 check_steps(p).map_err(|m| bad("type.setStyle", m))?;
+                if only_zero_vertical_scale(p) {
+                    // A vertical scale of 0 % is ignored: nothing changes, so there is no state.
+                    let ids = format_targets(s, p)?;
+                    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+                    for id in &ids {
+                        check_text_unlocked(doc, *id)?;
+                    }
+                    let id = ids.first().ok_or_else(|| EngineError::Other("select a type layer".into()))?;
+                    return info(s, &json!({ "layer": id.0 }));
+                }
                 let ids = with_text_targets(s, p, "Set Type Style", |t, (a, b)| {
                     let props = shown_style_params(t, p)?;
                     check_size_tracking(&props).map_err(|m| bad("type.setStyle", m))?;
@@ -1261,10 +1410,10 @@ pub fn specs() -> Vec<CommandSpec> {
                 }
             },
         },
-        size_key("type.increaseSize", "Increase Type Size", "Cmd+Shift+.", |s, p| step_size(s, p, true, 2.0)),
-        size_key("type.decreaseSize", "Decrease Type Size", "Cmd+Shift+,", |s, p| step_size(s, p, false, 2.0)),
-        size_key("type.increaseSizeMore", "Increase Type Size by 10", "Cmd+Alt+Shift+.", |s, p| step_size(s, p, true, 10.0)),
-        size_key("type.decreaseSizeMore", "Decrease Type Size by 10", "Cmd+Alt+Shift+,", |s, p| step_size(s, p, false, 10.0)),
+        size_key("type.increaseSize", "Increase Type Size", "Cmd+Shift+.", |s, p| step_size(s, p, true, SizeStep::One)),
+        size_key("type.decreaseSize", "Decrease Type Size", "Cmd+Shift+,", |s, p| step_size(s, p, false, SizeStep::One)),
+        size_key("type.increaseSizeMore", "Increase Type Size by 5", "Cmd+Alt+Shift+.", |s, p| step_size(s, p, true, SizeStep::Five)),
+        size_key("type.decreaseSizeMore", "Decrease Type Size by 5", "Cmd+Alt+Shift+,", |s, p| step_size(s, p, false, SizeStep::Five)),
     ]
 }
 
@@ -1290,23 +1439,55 @@ fn size_key(id: &'static str, label: &'static str, shortcut: &'static str, run: 
     }
 }
 
+/// The default step of a size key: ⇧⌘> / ⇧⌘< alone, or with ⌥.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SizeStep {
+    One,
+    Five,
+}
+
+/// The smallest size the keys' own steps reach, as in the reference (the size field goes lower).
+const SIZE_KEY_MIN_PT: f32 = 1.0;
+
 /// Grows or shrinks every character in the range by `by` points as the layer appears, so mixed
 /// sizes keep their differences and a scaled layer steps in the points its size field shows.
-fn step_size(s: &mut Session, p: &Value, up: bool, default_by: f32) -> Result<Value> {
+/// Without `by` the keys step as the reference's: 1 pt stops at 1 and 1296 pt, and a 5 pt step
+/// that would pass them leaves that size as it is. An explicit `by`, and a size already below
+/// 1 pt, clamp to the whole type size range.
+fn step_size(s: &mut Session, p: &Value, up: bool, step: SizeStep) -> Result<Value> {
     let id = layer_id(s, p)?;
-    let by = f32p(p, "by").filter(|v| v.is_finite()).unwrap_or(default_by).abs().min(TYPE_SIZE_MAX_PT as f32);
+    let explicit = f32p(p, "by").filter(|v| v.is_finite());
+    let default_by = match step {
+        SizeStep::One => 1.0,
+        SizeStep::Five => 5.0,
+    };
+    let by = explicit.unwrap_or(default_by).abs().min(TYPE_SIZE_MAX_PT as f32);
+    let (min, max) = (TYPE_SIZE_MIN_PT as f32, TYPE_SIZE_MAX_PT as f32);
     with_text_layer(s, p, "Change Type Size", |t, _, _| {
-        let m = t.transform.m;
-        let scale = (m[0] * m[3] - m[1] * m[2]).abs().sqrt() as f32;
-        let scale = if scale.is_finite() && scale > 1e-3 { scale } else { 1.0 };
-        let delta = if up { by } else { -by } / scale;
+        let k = t.shown_scale();
+        let signed = if up { by } else { -by };
         let (a, b) = range_param(&t.text, p);
-        style_range(t, a, b, &|st| st.size_pt = (st.size_pt + delta).clamp(TYPE_SIZE_MIN_PT as f32, TYPE_SIZE_MAX_PT as f32));
+        style_range(t, a, b, &|st| {
+            // The keys' own limits apply to the size the field shows (stored size times the
+            // layer's scale), so a scaled layer stops at a shown 1 and 1296 pt.
+            let shown = st.size_pt * k;
+            let next = shown + signed;
+            st.size_pt = if explicit.is_some() || shown < SIZE_KEY_MIN_PT {
+                (st.size_pt + signed / k).clamp(min, max)
+            } else if step == SizeStep::Five && !(SIZE_KEY_MIN_PT..=max).contains(&next) {
+                st.size_pt
+            } else {
+                (next.clamp(SIZE_KEY_MIN_PT, max) / k).clamp(min, max)
+            };
+        });
         Ok(())
     })?;
     info(s, &json!({ "layer": id.0 }))
 }
 
+#[cfg(test)]
+#[path = "type_scale_zero_tests.rs"]
+mod scale_zero_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

@@ -80,6 +80,9 @@ pub struct PsdExportOptions {
     /// pixel bytes (layers and composite) reach this and spilling is on (`None`: never). The
     /// save then holds the file model's structure, not a second copy of its pixels (#5333).
     pub stage_on_scratch_from: Option<u64>,
+    /// Write the document's ICC profile (resource 1039). Off leaves it out of the file only: the
+    /// document's colours are still read through it (a CMYK document's layers and merged image).
+    pub embed_icc: bool,
 }
 
 impl Default for PsdExportOptions {
@@ -93,6 +96,7 @@ impl Default for PsdExportOptions {
             document_path: None,
             read_linked_files: true,
             stage_on_scratch_from: None,
+            embed_icc: true,
         }
     }
 }
@@ -721,6 +725,14 @@ impl Ex<'_> {
         };
         let same_source = template.as_ref().filter(|t| t.idnt == src.uuid);
         let unchanged = same_source.zip(sm.psd_raw.as_ref()).is_some_and(|(t, data)| self.placed_unchanged(t, data, sm, &stack));
+        // PSD does not record the sampler. An explicit choice (including Bicubic) supersedes
+        // the imported cache when we can resample the source. Missing links still need that cache and mask.
+        let resample_source = if unchanged && !stack.filters.is_empty() && sm.interpolation.is_some() && sm.stack_mode.is_none() {
+            self.source_composite(&src.uuid)
+        } else {
+            None
+        };
+        let reuse_cache = unchanged && resample_source.is_none();
         let placed = match same_source {
             Some(t) if t.placed.is_empty() && unchanged && self.smart.unplaced_owners.get(&sm.contents_id) == Some(&l.id) => String::new(),
             Some(t) if self.smart.placed_owners.get(&t.placed) == Some(&l.id) && self.smart.placed_used.insert(t.placed.clone()) => t.placed.clone(),
@@ -738,7 +750,7 @@ impl Ex<'_> {
         };
         if let (Some(t), Some(data)) = (same_source, sm.psd_raw.as_ref())
             && t.placed == placed
-            && unchanged
+            && reuse_cache
         {
             let keys: &[&[u8; 4]] = if raw.iter().any(|(k, _)| k == b"SoLd") { &[b"SoLd"] } else { &[b"SoLE", b"SoLd"] };
             match keys.iter().find_map(|k| raw.iter().position(|(rk, _)| rk == *k)) {
@@ -759,7 +771,15 @@ impl Ex<'_> {
         let size = same_source.and_then(|t| crate::smart_map::stored_size(&t.descriptor)).unwrap_or(src.size);
         let size = if size.0 > 0.0 && size.1 > 0.0 { size } else { size_from_layer(sm) };
         let mut warnings = Vec::new();
-        let fx = (!stack.filters.is_empty()).then(|| filter_fx(&stack, &l.name, &mut warnings));
+        // Rebuilding the sampled pixels does not edit an unchanged filter stack. Keep its
+        // imported descriptor, including parameters the typed filter does not represent.
+        let fx = (!stack.filters.is_empty()).then(|| {
+            same_source
+                .filter(|t| t.stack.as_ref() == Some(&stack))
+                .and_then(|t| blocks::get_desc(&t.descriptor, "filterFX"))
+                .cloned()
+                .unwrap_or_else(|| filter_fx(&stack, &l.name, &mut warnings))
+        });
         let spec = PlacedSpec {
             idnt: &src.uuid,
             placed: &placed,
@@ -779,30 +799,47 @@ impl Ex<'_> {
         upsert(raw, &key, sold, None);
         if !stack.filters.is_empty() {
             let bounds = sm.cache.as_ref().map_or(self.canvas, |c| c.content_bounds().union(&self.canvas));
-            let item = match (sm.stack_mode, self.source_composite(&src.uuid)) {
-                (None, Some((img, img_bounds))) => {
-                    let unfiltered = match &sm.perspective {
-                        Some(p) => {
-                            photocraft_algo::warp::place_source_projective(&img, img_bounds, &photocraft_algo::transform::Homography(*p), sm.warp.as_ref())
-                        }
-                        None => photocraft_algo::warp::place_source(&img, img_bounds, &sm.transform, sm.warp.as_ref()),
-                    };
-                    match unfiltered {
-                        Ok(unfiltered) => {
-                            let item = crate::smart_map::feid_item(&placed, &unfiltered, sm.filter_mask.as_ref(), bounds, self.fmt);
-                            if item.is_some() && masked(sm) {
-                                let u = if unfiltered.format() == self.fmt { unfiltered } else { unfiltered.convert(self.fmt) };
-                                self.smart.unfiltered.insert(l.id, u);
+            // Shared placements receive distinct IDs, but an unchanged cache needs no source
+            // pixels to be decoded or rendered again (the linked source may be missing).
+            let preserved = same_source.filter(|_| reuse_cache).and_then(|t| self.smart.old_fx.iter().find(|i| i.id == t.placed)).cloned();
+            let item = if let Some(mut item) = preserved {
+                item.id = placed.clone();
+                if masked(sm)
+                    && let Some(u) = crate::smart_map::unfiltered_from_item(&item, self.fmt)
+                {
+                    self.smart.unfiltered.insert(l.id, u);
+                }
+                Some(item)
+            } else {
+                match (sm.stack_mode, resample_source.or_else(|| self.source_composite(&src.uuid))) {
+                    (None, Some((img, img_bounds))) => {
+                        let unfiltered = match &sm.perspective {
+                            Some(p) => photocraft_algo::warp::place_source_projective_sampled(
+                                &img,
+                                img_bounds,
+                                &photocraft_algo::transform::Homography(*p),
+                                sm.warp.as_ref(),
+                                sm.sampling(),
+                            ),
+                            None => photocraft_algo::warp::place_source_sampled(&img, img_bounds, &sm.transform, sm.warp.as_ref(), sm.sampling()),
+                        };
+                        match unfiltered {
+                            Ok(unfiltered) => {
+                                let item = crate::smart_map::feid_item(&placed, &unfiltered, sm.filter_mask.as_ref(), bounds, self.fmt);
+                                if item.is_some() && masked(sm) {
+                                    let u = if unfiltered.format() == self.fmt { unfiltered } else { unfiltered.convert(self.fmt) };
+                                    self.smart.unfiltered.insert(l.id, u);
+                                }
+                                item
                             }
-                            item
-                        }
-                        Err(e) => {
-                            warnings.push(format!("smart filter mask was not re-rendered for PSD export ({e})"));
-                            None
+                            Err(e) => {
+                                warnings.push(format!("smart filter mask was not re-rendered for PSD export ({e})"));
+                                None
+                            }
                         }
                     }
+                    _ => None,
                 }
-                _ => None,
             };
             match item {
                 Some(i) => self.smart.new_fx.push(i),
@@ -848,18 +885,24 @@ impl Ex<'_> {
     /// Whether an imported placed layer still says what the smart object is: transform, warp,
     /// filter stack and filter mask as stored.
     fn placed_unchanged(&self, t: &crate::smart_map::Placed, data: &[u8], sm: &photocraft_doc::SmartObject, stack: &crate::smart_map::FilterStack) -> bool {
-        if t.transform != sm.transform || blocks::parse_placed_warp(b"SoLd", data) != sm.warp || t.stack.clone().unwrap_or_default() != *stack {
+        if t.transform != sm.transform
+            || blocks::parse_smart_perspective(b"SoLd", data) != sm.perspective
+            || blocks::parse_placed_warp(b"SoLd", data) != sm.warp
+            || t.stack.clone().unwrap_or_default() != *stack
+        {
             return false;
         }
         if stack.filters.is_empty() {
             return true;
         }
         let old = self.smart.old_fx.iter().find(|i| i.id == t.placed);
-        let mask = old.map(|i| crate::smart_map::mask_from_item(i, self.mask_fmt.sample, stack));
-        match mask {
-            Some(Ok(m)) => m == sm.filter_mask,
-            Some(Err(_)) => false,
-            None => sm.filter_mask.is_none(),
+        // A missing mask skips mask decoding, but the cached colour planes still have a depth.
+        if old.is_some_and(|item| item.depth != u32::from(crate::pixels::psd_depth(self.fmt.sample))) {
+            return false;
+        }
+        match crate::smart_map::mask_from_item_preserving_switches(old, self.mask_fmt.sample, stack) {
+            Ok(mask) => mask == sm.filter_mask,
+            Err(_) => false,
         }
     }
 

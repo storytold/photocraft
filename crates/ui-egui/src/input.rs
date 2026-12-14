@@ -3,6 +3,7 @@ pub(super) mod blend_keys;
 pub mod hold_keys;
 pub mod nudge_bundle;
 pub(super) mod opacity_keys;
+pub mod pen_barrel;
 pub mod shortcut_dispatch;
 pub mod shortcuts;
 pub mod spring_tools;
@@ -16,3 +17,6 @@ mod magic_eraser_digit_keys_tests;
 
 #[cfg(test)]
 mod mixer_digit_keys_tests;
+
+#[cfg(test)]
+mod toggle_preview_mode_tests;
