@@ -642,6 +642,34 @@ fn an_inner_shadow_lit_by_the_global_light_still_takes_the_shown_angle() {
     assert_eq!(f64::from(after.angle), 45.0, "the field showed the light's 45, so OK stores 45");
 }
 
+/// The Jitter slider shows whole percents. An untouched OK keeps an imported fractional Jitter;
+/// a moved slider still applies.
+#[test]
+fn unedited_outer_glow_keeps_imported_fractional_jitter() {
+    for typed in [None, Some(70.0)] {
+        let mut s = session();
+        s.execute("layer.layerStyle.outerGlow", json!({})).unwrap();
+        s.edit("imported jitter", |doc, active| {
+            let Effect::OuterGlow(g) = &mut doc.layer_mut(active.unwrap()).unwrap().effects.items[0] else { panic!("outer glow") };
+            g.jitter = 0.404;
+            Ok(())
+        })
+        .unwrap();
+        let id = s.active().unwrap().active_layer.unwrap();
+        let mut d = LayerStyleDraft::new(drafted(&s));
+        let glow = d.style.instances(EffectKind::OuterGlow).next().unwrap();
+        if let Some(jitter) = typed {
+            d.set_param(glow, "jitter", StyleValue::Number(jitter));
+        }
+        apply(&d.style, id, None, |cmd, p| s.execute(cmd, p).map_err(|e| e.to_string())).unwrap();
+        let Effect::OuterGlow(after) = &layer_effects(&s)[0] else { panic!("outer glow") };
+        match typed {
+            None => assert_eq!(after.jitter, 0.404, "an untouched slider keeps the imported jitter"),
+            Some(_) => assert!(after.jitter > 0.5, "a moved slider applies: {}", after.jitter),
+        }
+    }
+}
+
 fn overlay_color(doc: &photocraft_doc::Document, layer: photocraft_doc::LayerId) -> photocraft_color::Color {
     match &doc.layer(layer).unwrap().effects.items[0] {
         Effect::ColorOverlay { color, .. } => *color,
@@ -815,9 +843,12 @@ fn the_glow_page_rows_group_noise_under_opacity() {
             .fields
             .iter()
             .map(|f| f.key.to_string())
+            // The framework's page now has header rows for its blocks (craft-libs); the order of the rows is what is pinned.
+            .filter(|key| !matches!(key.as_str(), "structure" | "elements" | "quality"))
             .collect::<Vec<_>>()
     };
-    assert_eq!(row_keys("outerGlow"), ["blend", "opacity", "noise", "color", "technique", "spread", "size", "contour", "range"]);
+    // #14949: Jitter closes the Quality block, below Range.
+    assert_eq!(row_keys("outerGlow"), ["blend", "opacity", "noise", "color", "technique", "spread", "size", "contour", "range", "jitter"]);
     assert_eq!(row_keys("innerGlow"), ["blend", "opacity", "noise", "color", "technique", "source", "choke", "size", "contour", "range"]);
     assert_eq!(
         row_keys("dropShadow"),
@@ -908,4 +939,27 @@ fn the_preview_swatch_follows_a_scratch_read_error_transition() {
     crate::scratch_reads::tests::simulate_read_error_transition();
     assert_eq!(draft(&app, id).render_hash(), key.1, "the draft is unchanged");
     assert_ne!(swatch_key(draft(&app, id)), key, "the swatch draws again");
+}
+
+#[test]
+fn layer_style_checkbox_drag_clears_then_checks_without_touching_the_next_effect() {
+    use crate::dialogs::tests::{checkbox_centers, fast_checkbox_drag};
+
+    let mut app = app_with_layer(32);
+    let id = open(&mut app, None).unwrap();
+    let kinds = [EffectKind::BevelEmboss, EffectKind::Stroke, EffectKind::InnerShadow, EffectKind::InnerGlow];
+    edit(&mut app, id, |d| {
+        for kind in kinds {
+            d.add_instance(kind, &defaults(kind));
+        }
+    });
+    let mut h = harness(app);
+    let [bevel, stroke, shadow] = checkbox_centers(&h, ["Bevel & Emboss", "Stroke", "Inner Shadow"]);
+    let states = |app: &PhotocraftApp| kinds.map(|kind| draft(app, id).style.effect(first_of(app, id, kind)).unwrap().on);
+
+    assert_eq!(states(h.state()), [true; 4]);
+    fast_checkbox_drag(&mut h, [bevel, stroke, shadow]);
+    assert_eq!(states(h.state()), [false, false, false, true]);
+    fast_checkbox_drag(&mut h, [shadow, stroke, bevel]);
+    assert_eq!(states(h.state()), [true; 4]);
 }

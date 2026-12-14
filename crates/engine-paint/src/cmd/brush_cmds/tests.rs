@@ -1883,6 +1883,32 @@ fn invalid_object_pressure_presence_rejects_the_whole_stroke_without_document_ch
 }
 
 #[test]
+fn light_pressure_brush_clear_matches_across_committed_and_live_symmetry() {
+    let mut s = session(128, 64);
+    s.execute("edit.fill", json!({"color": "#000000"})).unwrap();
+    s.execute("paint.setSymmetry", json!({"mode": "vertical", "center": [64, 32]})).unwrap();
+
+    let mut params = json!({
+        "points": [[24.5, 12.5, 0.01]], "size": 13, "mode": "clear", "smoothing": 0.0,
+        "brush": {"hardness": 1.0, "pressureSize": true}, "seed": 7
+    });
+    let mut live = LiveStroke::begin(&s, &params).unwrap();
+    live.push(&[StrokePoint::new(24.5, 52.5, 0.01)]).unwrap();
+    params["points"] = json!([[24.5, 12.5, 0.01], [24.5, 52.5, 0.01]]);
+    s.execute("paint.stroke", params).unwrap();
+
+    let committed = surface(&s);
+    let preview = live.doc.layer(s.active().unwrap().active_layer.unwrap()).unwrap().surface().unwrap();
+    let original = committed.rgba(24, 32)[3];
+    assert!(original < 0.75, "the original Clear stroke must reduce alpha at light pressure");
+    let mirrored = committed.rgba(103, 32)[3];
+    let alpha_step = 1.0 / 255.0 + f32::EPSILON;
+    assert!((mirrored - original).abs() <= alpha_step, "the mirrored Clear stroke left alpha {mirrored}, painted side {original}");
+    assert_eq!(committed.rgba(64, 32)[3], 1.0);
+    assert!(same_pixels(&committed, preview, Rect::new(0, 0, 128, 64)), "the standalone commit must match the live preview");
+}
+
+#[test]
 fn sampled_even_tip_symmetry_preserves_mirrored_geometry_in_live_and_committed_strokes() {
     for depth in [8, 16] {
         for mode in ["vertical", "horizontal", "dual"] {
@@ -1944,4 +1970,24 @@ fn enlarged_odd_tip_fringe_stays_clipped_while_shifted_even_tip_survives_live_an
             assert!(actual.rgba(128, 128)[3] > 0.9);
         }
     }
+}
+
+#[test]
+fn color_replacement_and_background_eraser_keep_the_corners_of_a_fast_stroke() {
+    // Neither has Smoothing in the reference application: a fast zigzag keeps its corners even
+    // while the brush has Smoothing ticked at 0 %, which rounds them for the Brush (#2138).
+    let zigzag = json!([[10, 40], [30, 10], [50, 40], [70, 10], [90, 40]]);
+    let paint = |cmd: &str, smoothing: bool| {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 100, "height": 50, "background": "#33993f"})).unwrap();
+        s.execute("tools.setColors", json!({"foreground": "#ff0000"})).unwrap();
+        s.execute("tools.setBrush", json!({"brush": {"smoothing": {"enabled": smoothing, "amount": 0.0}}})).unwrap();
+        s.execute(cmd, json!({"points": zigzag, "size": 4, "hardness": 1.0, "spacing": 0.1})).unwrap();
+        surface(&s)
+    };
+    let all = Rect::new(0, 0, 100, 50);
+    for cmd in ["paint.colorReplacement", "paint.backgroundEraser"] {
+        assert!(same_pixels(&paint(cmd, true), &paint(cmd, false), all), "{cmd}: Smoothing at 0 % changed the stroke");
+    }
+    assert!(!same_pixels(&paint("paint.stroke", true), &paint("paint.stroke", false), all), "the Brush rounds the corners");
 }
