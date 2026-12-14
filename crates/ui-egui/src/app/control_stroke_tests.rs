@@ -154,6 +154,21 @@ fn a_layer_change_during_a_held_stroke_is_refused_and_the_stroke_keeps_its_layer
     assert_eq!(px, [1.0, 1.0, 1.0, 1.0], "the Background is untouched");
 }
 
+/// A press of the person's that shares its frame with an injected step still begins the person's stroke.
+#[test]
+fn a_press_sharing_its_frame_with_injected_input_begins_the_persons_stroke() {
+    let (mut h, tx, _, background) = harness();
+    let (a, _) = ends(&h);
+    h.event(egui::Event::PointerMoved(a));
+    h.run_steps(1);
+    let _typed = send(&mut h, &tx, "ui.type", json!({"text": "q"}));
+    assert!(!craft::ui::runtime::windows::WindowHost::of(&h.ctx).injected_idle(), "the step waits for the press's frame");
+    button(&mut h, a, true);
+    assert!(crate::canvas::paint_tool::stroking(h.state()).is_some(), "the stroke is held");
+    let reply = send(&mut h, &tx, "engine.execute", json!({"command": "layer.select", "params": {"layer": background.0}}));
+    assert!(refused(&reply).contains("stroke"));
+}
+
 /// #17593: `ui.pointer` (and the other synthetic pointer methods) are refused while the person holds the stroke: the
 /// injected points neither join nor end it.
 #[test]

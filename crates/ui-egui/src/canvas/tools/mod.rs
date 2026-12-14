@@ -174,8 +174,9 @@ impl CanvasTools {
         self.paint.stroke.is_some() && self.stroke_origin.is_some_and(|(_, origin)| origin == StrokeOrigin::Person)
     }
 
-    /// Records who began the painting stroke, at the pass that runs its press: a pass whose input carries injected
-    /// input acts for automation. A stroke that began at another point is a new one.
+    /// Records who began the painting stroke, at the pass that runs its press: a press in the platform's own input is
+    /// the person's, also when an injected step shares the pass ([`PersonPress`]); otherwise a pass whose input carries
+    /// injected input acts for automation. A stroke that began at another point is a new one.
     fn note_stroke_origin(&mut self, ctx: &egui::Context) {
         let Some(start) = self.paint.stroke.as_ref().map(|stroke| stroke.start) else {
             self.stroke_origin = None;
@@ -184,8 +185,30 @@ impl CanvasTools {
         if self.stroke_origin.is_some_and(|(at, _)| at == start) {
             return;
         }
-        let injected = craft::ui::runtime::windows::WindowHost::of(ctx).injected_pass();
+        // The runtime holds an injected step's events back from a frame with a real press, but still counts the step as
+        // that pass's: the press there is the person's.
+        let person = ctx.data(|data| data.get_temp::<bool>(person_press_key(ctx.viewport_id()))).unwrap_or(false);
+        let injected = !person && craft::ui::runtime::windows::WindowHost::of(ctx).injected_pass();
         self.stroke_origin = Some((start, if injected { StrokeOrigin::Automation } else { StrokeOrigin::Person }));
+    }
+}
+
+/// Notes, for each viewport's pass, whether the platform's own input carries a pointer press. It must be added ahead of
+/// the runtime's plugin (`app::framework::install`), whose input hook appends the injected steps.
+pub(crate) struct PersonPress;
+
+fn person_press_key(viewport: egui::ViewportId) -> egui::Id {
+    egui::Id::unique(("person press", viewport))
+}
+
+impl egui::Plugin for PersonPress {
+    fn debug_name(&self) -> &'static str {
+        "photocraft.person_press"
+    }
+
+    fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        let pressed = input.events.iter().any(|event| matches!(event, egui::Event::PointerButton { pressed: true, .. }));
+        ctx.data_mut(|data| data.insert_temp(person_press_key(input.viewport_id), pressed));
     }
 }
 

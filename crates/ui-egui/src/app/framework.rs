@@ -91,6 +91,8 @@ pub(crate) fn install(ctx: &egui::Context, fonts: &UiFonts<'_>, frame: Option<De
     spec = spec.pen(pen.source());
     // The icons the interface draws are registered before the runtime reads its first frame.
     crate::icons::register();
+    // Ahead of the runtime, to read each pass's input before it appends injected steps.
+    ctx.add_plugin(crate::canvas::tools::PersonPress);
     match embed::install(ctx, spec, fonts) {
         Ok(_) => {
             pen.keep_on(ctx);
