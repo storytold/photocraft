@@ -24,6 +24,7 @@ macro_rules! cmd {
 
 pub mod actions_cmds;
 pub mod actions_edit_cmds;
+pub mod ai_editor_cmds;
 pub mod adjust_cmds;
 mod adjust_params;
 #[cfg(test)]

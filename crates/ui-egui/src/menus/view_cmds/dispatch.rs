@@ -75,7 +75,8 @@ pub fn handles(id: &str) -> bool {
     if let Some(k) = id.strip_prefix("window.arrange.") {
         return arrange_command(k).is_some();
     }
-    PANEL_IDS.contains(&id)
+    id == "window.toggle.imageWorkspaceSwitch"
+        || PANEL_IDS.contains(&id)
         || is_context_task_bar(id)
         || is_options_bar(id)
         || matches!(
@@ -165,6 +166,12 @@ pub fn leave_full_screen_without_document(app: &mut PhotocraftApp) {
 }
 
 pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
+    if app.session.image_workspace_active() && matches!(id, "window.panel.options" | "window.panel.tools") {
+        return Some(false);
+    }
+    if id == "window.toggle.imageWorkspaceSwitch" {
+        return Some(app.session.image_workspace_active() || app.ui.image_workspace.switch_visible);
+    }
     if id == SHOW_NAMES_COMMAND {
         return Some(!app.session.prefs().artboard_names_hidden);
     }
@@ -320,6 +327,18 @@ pub(super) fn no_params(p: &Value) -> bool {
 /// Run a View/Window/Type shell command, or front an engine command with its dialog. `None` when
 /// `id` isn't ours.
 pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    if id == "window.toggle.imageWorkspaceSwitch" {
+        if !app.session.image_workspace_active() {
+            app.ui.image_workspace.switch_visible = match params.get("show").or_else(|| params.get("on")) {
+                None | Some(Value::Null) => !app.ui.image_workspace.switch_visible,
+                Some(value) => match value.as_bool() {
+                    Some(value) => value,
+                    None => return Some(Err("show must be a boolean".into())),
+                },
+            };
+        }
+        return Some(Ok(json!(app.session.image_workspace_active() || app.ui.image_workspace.switch_visible)));
+    }
     if id == "view.actualSize" {
         return Some(super::actual_size::invoke(app, ctx, params));
     }

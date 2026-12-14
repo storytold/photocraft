@@ -96,6 +96,9 @@ impl Session {
     /// engine crates' `admit` hooks (the Magic Eraser's colour-mode alert). The run params (the Channels panel's target filled in) when it
     /// may run.
     pub(crate) fn admit(&mut self, id: &str, spec: &commands::CommandSpec, params: &Value) -> Result<Value> {
+        if let Some(why) = crate::ai_editor_cmds::refusal(self, id) {
+            return Err(EngineError::Disabled(id.into(), why.into()));
+        }
         let run_params = channel_cmds::inject_target(self, id, commands::inject_kind(id, params.clone()));
         if let Some(why) = color_channels::refusal(self, id, &run_params) {
             return Err(EngineError::Disabled(id.into(), why));
@@ -160,6 +163,9 @@ impl Session {
 
     /// The command's own precondition for a call with `params` (their target filled in).
     fn precondition(&self, spec: &commands::CommandSpec, params: &Value) -> std::result::Result<(), String> {
+        if let Some(why) = crate::ai_editor_cmds::refusal(self, spec.id) {
+            return Err(why.into());
+        }
         if let Some(why) = color_channels::refusal(self, spec.id, params) {
             return Err(why);
         }

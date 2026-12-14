@@ -26,6 +26,7 @@ macro_rules! tl {
 }
 mod brush_mode_menu;
 pub mod canvas;
+pub mod image_workspace_ui;
 mod channel_titles;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod control;
@@ -995,6 +996,8 @@ mod type_missing_font_brackets_tests;
 #[cfg(test)]
 mod input_tests;
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod ai_editor_workspace_tests;
 #[cfg(test)]
 mod home_chrome_tests;
 

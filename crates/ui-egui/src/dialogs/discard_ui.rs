@@ -78,6 +78,9 @@ fn discarded(app: &PhotocraftApp, id: &str, params: &Value) -> (Option<DocId>, V
 
 /// Park `id` behind a prompt if it would discard unsaved work. Returns whether it did.
 pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
+    if crate::image_workspace_ui::intercept_close(app, id, params) {
+        return true;
+    }
     // A pending Perspective Crop quad asks "Crop the image before closing?" before the unsaved-changes question (#18074).
     if crate::perspective_crop_ui::ask_before_close(app, id, params) {
         return true;
@@ -139,7 +142,7 @@ impl PhotocraftApp {
     /// Whether closing now would lose work: a document has unsaved changes and closing wasn't
     /// confirmed. The web build has the browser ask before leaving the page while this holds (#1380).
     pub fn has_unsaved_work(&self) -> bool {
-        !self.allow_close && self.session.documents().iter().any(|d| d.is_dirty())
+        !self.allow_close && (self.session.image_workspace_dirty() || self.session.documents().iter().any(|d| d.is_dirty()))
     }
 }
 
@@ -295,6 +298,9 @@ fn couldnt_save(e: String) -> String {
 /// A pass applies only the result stored for it: the host hands each result out once, so a second
 /// pass in one frame finds none. Each pass answers at most one document by Apply to All.
 pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    if crate::image_workspace_ui::take_close(app, ctx) {
+        return;
+    }
     // Save can ask for a path and then TIFF or Targa Options, and then write in the background.
     // Wait for all three; cancellation or a failed save brings us back. The question is closed
     // meanwhile: the answer that started the save closed it.

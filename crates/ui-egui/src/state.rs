@@ -241,6 +241,8 @@ impl Default for DocumentSnap {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UiState {
+    #[serde(default)]
+    pub image_workspace: crate::image_workspace_ui::State,
     pub tool: Tool,
     /// Session-only Import Data Set settings and the current opening.
     #[serde(skip)]
@@ -610,6 +612,7 @@ impl Default for UiState {
     /// Creates the default UI state with default tools and empty drag state.
     fn default() -> Self {
         Self {
+            image_workspace: Default::default(),
             tool: Tool::Move,
             import_data_set_dialog: Default::default(),
             group_tools: Vec::new(),
