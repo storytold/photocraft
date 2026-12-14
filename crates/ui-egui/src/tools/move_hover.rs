@@ -10,8 +10,9 @@
 //! the outline shows ([`cycled_layer`]).
 
 use craft::behavior::kurbo;
-use craft::ui::canvas_controls::{HoverOutline, HoverShape};
+use craft::ui::canvas_controls::{HoverOutline, HoverRectLine, HoverShape};
 use craft::ui::contract::Show as _;
+use craft::ui::style::DataColor;
 use photocraft_doc::{DocId, Document, Layer, LayerContent, LayerId};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
@@ -252,6 +253,14 @@ pub(crate) fn active_outline(app: &mut PhotocraftApp, at: Option<[f64; 2]>, comm
     target(app, at, command, pressed)
 }
 
+/// The RGB of Hover layer bounds › Line Color. The saved value is refused at load unless it is
+/// `#rrggbb`, so this fallback only covers a value that bypassed `prefs::set` and the loader; the
+/// `[0x4a, 0x84, 0xff]` mirror of `prefs::HOVER_LINE_DEFAULT` is the whole protection there.
+pub(crate) fn hover_line_rgb(app: &PhotocraftApp) -> [u8; 3] {
+    let saved = &app.session.prefs().guides_grid_and_slices.hover_line_color;
+    photocraft_engine::prefs::parse_hex(saved).unwrap_or([0x4a, 0x84, 0xff])
+}
+
 /// Shows the highlight over the active document's canvas `canvas`; `pointer` is the screen hover
 /// position. The Layers panel reads `canvas_hover_layer`, so a change of it asks for a repaint.
 pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, pointer: Option<egui::Pos2>) {
@@ -264,8 +273,32 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rec
         ui.ctx().request_repaint();
     }
     let shape = outline.map(|b| HoverShape::Rect(kurbo::Rect::new(f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1))));
-    HoverOutline::new(tl!("Layer rollover"), shape).show_at(ui, canvas);
+    rollover(shape, hover_line_rgb(app)).show_at(ui, canvas);
 }
+
+/// The rollover outline of `shape` in Line Color `rgb`: one pixel wide on the layer's first and last
+/// pixel row and column (#18994), whatever the stored width.
+pub(crate) fn rollover(shape: Option<HoverShape>, [r, g, b]: [u8; 3]) -> HoverOutline {
+    HoverOutline::new(tl!("Layer rollover"), shape).color(DataColor::new(egui::Color32::from_rgb(r, g, b))).rect_line(HoverRectLine::EdgePixels)
+}
+
+/// The share of Panel Color in the hovered Layers row's fill. The reference's Yellow (#FFFF4A) row
+/// reads (148, 148, 76) over its dark panel grey: 40 % of the colour over the row, on all three
+/// channels at once.
+const PANEL_TINT_SHARE: f32 = 0.4;
+
+/// Hover layer bounds › Panel Color as the tint of the hovered Layers row, from the row and from the
+/// canvas rollover: the colour at [`PANEL_TINT_SHARE`] over the row. The saved value is refused at
+/// load unless it is `#rrggbb`; the Light Blue fallback mirrors `prefs::HOVER_LINE_DEFAULT`.
+pub(crate) fn hover_panel_tint(app: &PhotocraftApp) -> egui::Color32 {
+    let saved = &app.session.prefs().guides_grid_and_slices.hover_panel_color;
+    let [r, g, b] = photocraft_engine::prefs::parse_hex(saved).unwrap_or([0x4a, 0x84, 0xff]);
+    egui::Color32::from_rgba_unmultiplied(r, g, b, (PANEL_TINT_SHARE * 255.0).round() as u8)
+}
+
+#[cfg(test)]
+#[path = "move_hover/hover_bounds_prefs_tests.rs"]
+mod hover_bounds_prefs_tests;
 
 #[cfg(test)]
 #[path = "../move_hover_auto_select_off_tests.rs"]

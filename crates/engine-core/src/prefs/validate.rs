@@ -57,6 +57,10 @@ pub const LINUX_ONLY: &[&str] = &["performance.linuxDisplayServer", "performance
 pub(super) const GRIDLINE_EVERY: &str = "guidesGridAndSlices.gridlineEvery";
 pub(super) const GRID_UNIT: &str = "guidesGridAndSlices.gridUnit";
 
+/// Hover layer bounds › width: the px range the reference's field takes.
+pub const HOVER_WIDTH_RANGE: (f64, f64) = (0.5, 3.0);
+pub(super) const HOVER_WIDTH: &str = "guidesGridAndSlices.hoverLineWidth";
+
 /// Gridline Every bounds depend on the grid unit, independently of the ruler unit.
 pub fn gridline_range(unit: Unit) -> (f64, f64) {
     match unit {
@@ -172,6 +176,10 @@ pub fn range(path: &str) -> Option<(f64, f64)> {
         "actions.pauseSeconds" => (1.0, 60.0),
         "fileHandling.recentFileCount" => (0.0, 100.0),
         "tools.nudgeBundlePauseMs" => (100.0, 10_000.0),
+        "tools.springLoadedTimingMs" => {
+            let (lo, hi) = super::Tools::SPRING_LOADED_TIMING_MS.into_inner();
+            (f64::from(lo), f64::from(hi))
+        }
         "fileHandling.rasterizeSvgGroupsDeeperThan" => (0.0, photocraft_doc::MAX_GROUP_DEPTH as f64),
         "interface.notificationDurationSeconds" => (1.0, 120.0),
         "export.jpegQuality" | "export.webpQuality" => (1.0, 100.0),
@@ -187,6 +195,7 @@ pub fn range(path: &str) -> Option<(f64, f64)> {
         "unitsAndRulers.printResolution" | "unitsAndRulers.screenResolution" => (1.0, 10_000.0),
         "rawDefaults.resolution" => (f64::from(*super::RawDefaults::RESOLUTION.start()), f64::from(*super::RawDefaults::RESOLUTION.end())),
         "guidesGridAndSlices.subdivisions" => (1.0, 100.0),
+        "guidesGridAndSlices.hoverLineWidth" => HOVER_WIDTH_RANGE,
         // The path tools' gear Thickness range (`PathOptionsSettings::THICKNESS_RANGE`, which this crate cannot reach);
         // the reference's own range is not measured.
         "guidesGridAndSlices.pathOptionsWidth" => (0.5, 8.0),
@@ -216,6 +225,8 @@ pub fn is_color(path: &str) -> bool {
             | "smartGuideColor"
             | "gridColor"
             | "sliceColor"
+            | "hoverLineColor"
+            | "hoverPanelColor"
             | "canvasCustomColor"
             | "fullScreenWithMenusCanvasCustomColor"
             | "fullScreenCanvasCustomColor"
@@ -287,6 +298,12 @@ pub(super) fn set_path(root: &mut Value, path: &str, value: Value) -> std::resul
 
 /// Validate one value for `path` before it is stored (choices, ranges, colours).
 pub(super) fn check_value(path: &str, v: &Value) -> std::result::Result<(), String> {
+    if path == "tools"
+        && let Some(timing) = v.get("springLoadedTimingMs")
+    {
+        // Use the edit rules before deserialization can normalize the timing as saved data.
+        check_value("tools.springLoadedTimingMs", timing)?;
+    }
     if matches!(path, "interface.darkTheme" | "interface.lightTheme") && v.as_str().and_then(super::theme_ids::parse).is_none() {
         return Err(format!("`{path}` must be a theme id"));
     }
@@ -342,7 +359,7 @@ pub(super) fn check_value(path: &str, v: &Value) -> std::result::Result<(), Stri
             return Err(format!("`{path}` must be within {lo}..{hi} (got {x})"));
         }
         // Loading rounds a saved fraction, so a fraction has to be refused here (#17773).
-        if path == "rawDefaults.resolution" && x.fract() != 0.0 {
+        if matches!(path, "rawDefaults.resolution" | "tools.springLoadedTimingMs") && x.fract() != 0.0 {
             return Err(format!("`{path}` must be a whole number (got {x})"));
         }
     }

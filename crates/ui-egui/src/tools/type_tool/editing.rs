@@ -430,8 +430,11 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
             app.ui.status = e;
             app.ui.status_error = true;
         }
+        // No selection was made: take the session back as Cancel does, which also removes the
+        // hidden working layer when an edit of the layer kept active (Properties) ended its
+        // history run and the undo stopped short of it.
         if current_text(app, LayerId(ed.layer)).is_some() {
-            undo_session(app, &ed);
+            cancel_mask(app, &ed);
         }
         return;
     }
