@@ -1639,6 +1639,14 @@ fn change_depth_with(doc: &mut Document, depth: SampleType, working: &craft_cms:
             }
             DepthTone::EncodeCurve(curve) => {
                 for_each_surface(&mut doc.layers, false, &mut |surf, _| surf.map_color(|v| curve.eval_inverse(v.max(0.0)).clamp(0.0, 1.0)));
+                // Fill, text, shape and effect colours stay in the document's encoded gray (the
+                // default transfer's Dot Gain 20%) and are read through the working gray after
+                // the retag, so they convert like the pixels.
+                if let Ok(ct) =
+                    craft_cms::Transform::new(craft_cms::Builtin::DotGain20Compat.profile(), working, craft_cms::Intent::RelativeColorimetric, false)
+                {
+                    crate::color_cmds::convert_model_colors(doc, doc_mode, doc_mode, &ct);
+                }
             }
             DepthTone::Transform(t) => {
                 for_each_surface(&mut doc.layers, false, &mut |surf, _| {

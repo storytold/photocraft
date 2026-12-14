@@ -1113,6 +1113,34 @@ fn encoded_name_drops_either_linear_suffix() {
 }
 
 #[test]
+fn narrowing_linear_gray_converts_model_colours_with_the_pixels() {
+    // #16585: a Dot Gain 20% document narrowed to a Gray Gamma 2.2 working gray re-encodes its
+    // pixels; an uncached solid fill with the same value must follow them.
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 2, "height": 2, "mode": "grayscale", "background": "white"})).unwrap();
+    s.edit("setup", |doc, _| {
+        doc.icc_profile = Some(craft_cms::Builtin::DotGain20Compat.profile().to_bytes());
+        doc.layers[0].surface_mut().unwrap().fill_rect(Rect::new(0, 0, 2, 2), &[128.0 / 255.0, 1.0]);
+        let fill = Layer::new("Fill", LayerContent::Fill(photocraft_doc::Fill::Solid(photocraft_color::Color::gray(128.0 / 255.0))));
+        let mut layers = doc.layers.to_vec();
+        layers.push(fill);
+        doc.layers = layers.into();
+        Ok(())
+    })
+    .unwrap();
+    let mut settings = crate::color_cmds::ColorExt::color(&s).settings.clone();
+    settings.working_gray = craft_cms::Builtin::GrayGamma22.id().into();
+    crate::color_cmds::ColorExt::color_mut(&mut s).settings = settings;
+    s.execute("image.mode.bits32", json!({})).unwrap();
+    s.execute("image.mode.bits8", json!({})).unwrap();
+    let d = doc(&s);
+    let raster = d.layers[0].surface().unwrap().pixel(0, 0)[0];
+    let LayerContent::Fill(photocraft_doc::Fill::Solid(c)) = &d.layers[1].content else { panic!("fill layer") };
+    assert!(raster * 255.0 > 140.0, "the raster is re-encoded: {raster}");
+    assert!((c.c[0] - raster).abs() <= 3.0 / 255.0, "fill {:?} vs raster {raster}", c.c);
+}
+
+#[test]
 fn narrowing_linear_gray_tags_the_working_gray_and_keeps_the_value() {
     for working in [craft_cms::Builtin::DotGain20Compat, craft_cms::Builtin::GrayGamma22] {
         let mut s = crate::session();
