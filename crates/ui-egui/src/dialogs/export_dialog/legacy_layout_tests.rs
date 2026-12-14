@@ -477,3 +477,45 @@ fn a_wrong_picker_extension_reports_an_error_without_writing_then_allows_retry()
     assert_eq!(bytes.len(), 1);
     assert!(photocraft_codecs::png_palette(&bytes[0]).unwrap().is_some());
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_gui_format_change_invalidates_a_control_path_before_confirm_and_retry() {
+    let files = Arc::new(craft::host::ScriptedFiles::held());
+    let (mut h, writes) = harness_with_files(document(), true, false, files.clone());
+    invoke(&mut h, COMMAND);
+    let original = h.state().session.active().unwrap().doc.clone();
+    let history = h.state().session.active().unwrap().history.past_len();
+    let call = |h: &mut H, method: &str, params: Value| {
+        let ctx = h.ctx.clone();
+        let (request, _reply) = crate::control::ControlRequest::new(method, params);
+        let crate::control::Reply::Done(reply) = crate::control::handle(h.state_mut(), &ctx, &request) else { panic!("an immediate control reply") };
+        assert_eq!(reply["ok"], true, "{method}: {reply}");
+    };
+    call(&mut h, "ui.dialog.set", json!({"dialog":"top","field":"path","value":"stale.png"}));
+    assert_eq!(fields(&h)["path"], "stale.png");
+    click(&mut h, Role::ComboBox, "Format");
+    h.get_by_role_and_label(Role::ListBoxOption, "JPG").click();
+    h.run_steps(4);
+    assert_eq!(fields(&h)["format"], "jpg");
+    call(&mut h, "ui.dialog.confirm", json!({"dialog":"top","wait":false}));
+    h.run_steps(3);
+    assert!(writes.borrow().is_empty(), "confirm must not write PNG through the stale path after selecting JPG");
+    assert!(h.state().file_dialog_open(), "the selected JPG format needs its own destination");
+    assert_eq!(fields(&h)["path"], Value::Null);
+    files.answer(craft::host::Picked::Paths(vec!["wrong.png".into()])).unwrap();
+    h.state_mut().poll_file_dialog();
+    h.run_steps(3);
+    assert!(writes.borrow().is_empty(), "the new pick still validates its extension");
+    assert!(h.state().ui.status_error && h.state().ui.status.contains("extension"));
+    click(&mut h, Role::Button, "Export");
+    files.answer(craft::host::Picked::Paths(vec!["selected.JPEG".into()])).unwrap();
+    h.state_mut().poll_file_dialog();
+    h.run_steps(5);
+    let bytes = writes.borrow();
+    assert_eq!(bytes.len(), 1, "only the valid selected destination writes");
+    assert_eq!(bytes[0].get(..2), Some([0xff, 0xd8].as_slice()), "the selected format reaches the JPEG encoder");
+    let current = h.state().session.active().unwrap();
+    assert!(Arc::ptr_eq(&original, &current.doc));
+    assert_eq!(current.history.past_len(), history);
+}

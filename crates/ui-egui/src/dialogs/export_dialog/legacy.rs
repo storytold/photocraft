@@ -167,6 +167,15 @@ impl HostedLegacyExportAs {
         Ok(true)
     }
 
+    /// Both automation confirmation and a completed picker must use the current encoder.
+    /// A retained destination must never silently select a different encoder by its extension.
+    fn take_answer(&mut self) -> Option<Answer> {
+        let path = self.path.take()?;
+        self.cancel_requests();
+        validate_path(&self.values.options.format, &path).ok()?;
+        Some(Answer { values: self.values.clone(), path })
+    }
+
     fn cancel_requests(&mut self) {
         self.saving = false;
         self.pick_identity = None;
@@ -189,8 +198,8 @@ impl StackDialog for HostedLegacyExportAs {
     }
 
     fn confirm(&mut self, _: &egui::Context) -> Option<Answer> {
-        if let Some(path) = self.path.take() {
-            return Some(Answer { values: self.values.clone(), path });
+        if let Some(answer) = self.take_answer() {
+            return Some(answer);
         }
         self.request_save();
         None
@@ -246,8 +255,7 @@ impl StackDialog for HostedLegacyExportAs {
                 let format = value.as_str().filter(|s| FORMATS.iter().any(|(key, _)| key == s)).ok_or_else(rejected)?;
                 if self.values.options.format != format {
                     self.values.options.format = format.to_owned();
-                    self.path = None;
-                    self.path_answered = false;
+                    self.cancel_requests();
                     if format == "jpg" {
                         self.values.options.quality = self.defaults.jpeg_quality;
                     }
@@ -269,11 +277,11 @@ impl StackDialog for HostedLegacyExportAs {
 
     fn show(&mut self, ui: &mut egui::Ui, _: &DialogStack) -> Option<DialogResult<Answer>> {
         let measuring = craft::ui::runtime::measure::active(ui.ctx());
-        if !measuring
-            && self.path_answered
-            && let Some(path) = self.path.take()
-        {
-            return Some(DialogResult::Ok(Answer { values: self.values.clone(), path }));
+        if !measuring && self.path_answered {
+            if let Some(answer) = self.take_answer() {
+                return Some(DialogResult::Ok(answer));
+            }
+            self.request_save();
         }
         let before = self.values.clone();
         let source = self.source;
@@ -305,6 +313,9 @@ impl StackDialog for HostedLegacyExportAs {
                 true
             });
         if !measuring && before != self.values {
+            if before.options.format != self.values.options.format {
+                self.cancel_requests();
+            }
             self.revision = self.revision.saturating_add(1);
             self.wanted = true;
         }
@@ -596,6 +607,22 @@ mod picker_tests {
             ExportOptions::default(),
             ExportFormatDefaults::default(),
         )
+    }
+
+    #[test]
+    fn final_confirmation_rechecks_the_current_format_without_losing_valid_direct_paths() {
+        let ctx = egui::Context::default();
+        let mut a = dialog();
+        a.path = Some("stale.png".into());
+        a.values.options.format = "jpg".into();
+        assert!(a.confirm(&ctx).is_none(), "a stale extension cannot become an export answer");
+        assert!(a.path.is_none() && a.saving && a.pick.is_some(), "confirmation asks for a fresh destination");
+        a.cancel_requests();
+        a.path = Some("valid.JPEG".into());
+        let answer = a.confirm(&ctx).expect("a matching direct destination remains confirmable");
+        assert_eq!(answer.values.options.format, "jpg");
+        assert_eq!(answer.path, Path::new("valid.JPEG"));
+        assert!(!a.path_answered && !a.saving && a.pick.is_none());
     }
 
     #[test]
