@@ -111,12 +111,12 @@ fn enter_without_selected_anchors_keeps_the_saved_path_targeted() {
 }
 
 #[test]
-fn escape_still_clears_anchors_and_keeps_the_saved_path_targeted() {
+fn escape_still_keeps_anchors_and_the_saved_path_targeted() {
     let mut app = app("Outline");
     select_anchor(&mut app, PathRef::Saved(0));
-    let (before, n) = (path(&app), steps(&app));
+    let (selection, before, n) = (app.ui.direct_selection.clone(), path(&app), steps(&app));
     testing::key(&mut app, Key::Escape, Modifiers::NONE);
-    assert!(app.ui.direct_selection.anchors.is_empty());
+    assert_eq!(app.ui.direct_selection, selection, "the pinned Direct Selection overlay leaves idle Escape to the window");
     assert_eq!(app.ui.selected_path.as_deref(), Some("Outline"));
     assert!(active_paths(&app).iter().any(|(target, _)| *target == PathRef::Saved(0)));
     assert_eq!(path(&app), before);
@@ -130,10 +130,15 @@ fn enter_commits_an_active_points_transform_instead_of_deselecting_the_path() {
     testing::click(&mut app, [110.0, 40.0], Modifiers::SHIFT);
     assert_eq!(app.ui.direct_selection.anchors.len(), 2);
     let (before, n) = (path(&app), steps(&app));
-    crate::menus::invoke(&mut app, &egui::Context::default(), "edit.freeTransform", json!({})).unwrap();
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
+    let [x0, y0, x1, y1] = app.ui.transform.as_ref().unwrap().rect_array();
+    assert!(x1 > x0 && y1 > y0, "the diagonal anchor selection gives the transform a nondegenerate box");
     app.ui.transform.as_mut().unwrap().edit_box(|b| *b = b.moved((0.0, 5.0).into()));
+    // The native key route reads the claims from the preceding canvas pass, including this newly opened session.
+    testing::shown(&mut app);
     testing::key(&mut app, Key::Enter, Modifiers::NONE);
-    assert!(app.ui.transform.is_none());
+    assert!(app.ui.transform.is_none(), "native Enter commits the active points transform: {}", app.ui.status);
     assert_ne!(path(&app), before);
     assert_eq!(steps(&app), n + 1);
     assert_eq!(app.ui.selected_path.as_deref(), Some("Outline"));
