@@ -1761,12 +1761,6 @@ pub(super) fn finish(
         if cmd == super::fade_modes::COMMAND {
             remember_fade_opacity(ctx, &result.fields);
         }
-        // This conversion is already committed. A failed action tail must not lose its successful settings.
-        if cmd == super::conditional_mode_change_dialog::COMMAND
-            && let Ok(reply) = &outcome
-        {
-            super::conditional_mode_change_dialog::remember(app, &command_params(command, &result.fields), reply);
-        }
         // A step dialog of a playing action: the action continues after it.
         if let Some(token) = token {
             crate::actions::resume(app, token)?;
