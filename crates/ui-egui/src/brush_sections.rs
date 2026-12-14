@@ -86,6 +86,10 @@ fn control_row(ui: &mut egui::Ui, id: &str, d: &mut Dynamic, angle: bool) {
     let open_id = curve_open_id(id);
     let mut open: bool = ui.data(|m| m.get_temp(open_id)).unwrap_or(false);
     ui.horizontal(|ui| {
+        // Added before the right-to-left block so it sits at the row's left and takes focus first.
+        if takes_curve(d.control, angle) && crate::icons::button(ui, "spline", 22.0, open || !d.curve.is_linear(), tl!("Response curve")).clicked() {
+            open = !open;
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let response = if d.control == Control::Fade {
                 let mut steps = d.fade_steps as f32;
@@ -103,9 +107,6 @@ fn control_row(ui: &mut egui::Ui, id: &str, d: &mut Dynamic, angle: bool) {
             let n = if angle || matches!(d.control, Control::InitialDirection | Control::Direction) { 8 } else { 6 };
             widgets::dropdown(ui, id, &mut d.control, &CONTROLS[..n], 130.0);
             dim(ui, tl!("Control:"));
-            if takes_curve(d.control, angle) && crate::icons::button(ui, "spline", 22.0, open || !d.curve.is_linear(), tl!("Response curve")).clicked() {
-                open = !open;
-            }
         });
     });
     if open && takes_curve(d.control, angle) {
