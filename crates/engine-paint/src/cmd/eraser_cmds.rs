@@ -167,8 +167,11 @@ fn magic_eraser(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let (mode, depth) = s.active().map(|d| (d.doc.mode, d.doc.depth)).ok_or(EngineError::NoDocument)?;
     let cmyk8 = !sample_all && mode == ColorMode::Cmyk && depth == SampleType::U8;
-    // The reference's Spread distance is measured for 8-bit RGB (#11995), 8-bit CMYK (#18066) and 32-bit RGB (#18065).
-    let distance = if (mode == ColorMode::Rgb && matches!(depth, SampleType::U8 | SampleType::F32)) || cmyk8 {
+    // The reference's halved-pair rule is measured for 8- and 16-bit RGB, both compared as 8-bit levels (#18064); its
+    // Spread distance for 8-bit CMYK (#18066) and 32-bit RGB (#18065).
+    let distance = if mode == ColorMode::Rgb && matches!(depth, SampleType::U8 | SampleType::U16) {
+        sel::ColorDistance::HalvedPairs
+    } else if (mode == ColorMode::Rgb && depth == SampleType::F32) || cmyk8 {
         sel::ColorDistance::Spread
     } else {
         sel::ColorDistance::LargestChannel
@@ -512,6 +515,8 @@ mod magic_eraser_contiguous_selection_bounds_tests;
 mod magic_eraser_float_levels_tests;
 #[cfg(test)]
 mod magic_eraser_lab_levels_tests;
+#[cfg(test)]
+mod magic_eraser_halved_rule_tests;
 #[cfg(test)]
 mod magic_eraser_mode_refusal_tests;
 #[cfg(test)]
