@@ -408,10 +408,12 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
         // Duplicate Layer's Artboard = Canvas (`centerOutside`, no `artboard`) with the destination's active layer inside
         // an artboard: the same as picking that artboard (#14613). An artboard itself active, a copied artboard, or a
         // plain copy (a drag) keep today's placement.
-        None if p.get("artboard").is_none() && flag("centerOutside") && !ids.iter().any(|id| sdoc.layer(*id).is_some_and(|l| l.artboard().is_some())) => dest_active
-            .filter(|a| ddoc.layer(*a).is_some_and(|l| l.artboard().is_none()))
-            .and_then(|a| ddoc.artboard_of(a))
-            .and_then(|b| ddoc.layer(b).and_then(Layer::artboard).map(|ab| (b, ab.rect))),
+        None if p.get("artboard").is_none() && flag("centerOutside") && !ids.iter().any(|id| sdoc.layer(*id).is_some_and(|l| l.artboard().is_some())) => {
+            dest_active
+                .filter(|a| ddoc.layer(*a).is_some_and(|l| l.artboard().is_none()))
+                .and_then(|a| ddoc.artboard_of(a))
+                .and_then(|b| ddoc.layer(b).and_then(Layer::artboard).map(|ab| (b, ab.rect)))
+        }
         board => board,
     };
     // The copies, bottom to top, in a scratch document of the source's colour so they convert
