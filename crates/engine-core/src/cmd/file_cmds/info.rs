@@ -441,14 +441,16 @@ fn rdf_end_tag(x: &str) -> Option<(usize, usize)> {
 fn rdf_end_scan(x: &str) -> Option<(usize, usize, bool)> {
     let b = x.as_bytes();
     let is_ws = |c: u8| matches!(c, b' ' | b'\t' | b'\r' | b'\n');
-    // One entry per open element: the `(prefix, binds the RDF namespace)` pairs its start tag
-    // declares; the default namespace is the empty prefix.
-    let mut scopes: Vec<Vec<(String, bool)>> = Vec::new();
+    // One entry per open element: the prefixes its start tag declares; the default namespace is
+    // the empty prefix.
+    let mut scopes: Vec<Vec<String>> = Vec::new();
+    // Per prefix, whether each open element declaring it binds the RDF namespace, outermost first.
     // The innermost open element that declares the prefix decides (Namespaces in XML 1.0,
-    // section 6): search the scopes from the innermost outwards, never the flattened list backwards.
-    let resolves_to_rdf = |scopes: &[Vec<(String, bool)>], name: &str| {
+    // section 6), and looking it up does not grow with the nesting depth.
+    let mut bindings: std::collections::HashMap<String, Vec<bool>> = std::collections::HashMap::new();
+    let resolves_to_rdf = |bindings: &std::collections::HashMap<String, Vec<bool>>, name: &str| {
         let (prefix, local) = name.split_once(':').unwrap_or(("", name));
-        local == "RDF" && scopes.iter().rev().flat_map(|scope| scope.iter().rev()).find(|(p, _)| p == prefix).is_some_and(|(_, rdf)| *rdf)
+        local == "RDF" && bindings.get(prefix).and_then(|b| b.last()).is_some_and(|rdf| *rdf)
     };
     let mut found: Option<(usize, usize, bool)> = None;
     let mut i = 0usize;
@@ -483,10 +485,17 @@ fn rdf_end_scan(x: &str) -> Option<(usize, usize, bool)> {
             let tail = x[name_end..].trim_start_matches([' ', '\t', '\r', '\n']);
             if tail.starts_with('>') {
                 let end = x.len() - tail.len() + 1;
-                if resolves_to_rdf(&scopes, &x[name_start..name_end]) {
-                    found = Some((i, end, resolves_to_rdf(&scopes, "rdf:RDF")));
+                if resolves_to_rdf(&bindings, &x[name_start..name_end]) {
+                    found = Some((i, end, resolves_to_rdf(&bindings, "rdf:RDF")));
                 }
-                scopes.pop();
+                for prefix in scopes.pop().unwrap_or_default() {
+                    if let Some(b) = bindings.get_mut(&prefix) {
+                        b.pop();
+                        if b.is_empty() {
+                            bindings.remove(&prefix);
+                        }
+                    }
+                }
                 i = end;
             } else {
                 i = name_end.max(i + 2);
@@ -540,7 +549,10 @@ fn rdf_end_scan(x: &str) -> Option<(usize, usize, bool)> {
             break;
         }
         if !self_closed {
-            scopes.push(decls);
+            for (prefix, rdf) in &decls {
+                bindings.entry(prefix.clone()).or_default().push(*rdf);
+            }
+            scopes.push(decls.into_iter().map(|(prefix, _)| prefix).collect());
         }
         i = j;
     }
@@ -624,6 +636,46 @@ fn decode_char_refs(s: &str) -> Option<String> {
     Some(out)
 }
 
+/// The packet [`write_file_info`] starts from when the document has none it can edit.
+const EMPTY_PACKET: &str = "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n </rdf:RDF>\n</x:xmpmeta>\n<?xpacket end=\"w\"?>";
+
+/// File Info's Raw Data preview: the packet OK would leave on the document for the dialog's
+/// `info` ([`write_file_info`]), so the empty starting packet for a document without one (#21953).
+/// A stored packet without an RDF element (malformed) is shown as it is while no field is edited,
+/// although OK then replaces it with the empty starting packet. An edit shows the packet OK writes
+/// for it.
+pub fn file_info_preview(xmp: Option<&str>, info: &Value) -> String {
+    match xmp {
+        Some(stored) if rdf_end_tag(stored).is_none() && !stored.trim().is_empty() && !edits_file_info(&read_file_info(xmp), info) => stored.to_string(),
+        _ => write_file_info(xmp, info),
+    }
+}
+
+/// Whether `info` changes any File Info field of `cur` ([`read_file_info`]), as [`write_file_info`]
+/// sees a change: a field differs from its stored value. The dialog submits all fields, including
+/// unchanged ones, and its keywords as one `; `-separated text, which counts as unchanged when it
+/// is the stored keywords joined as the dialog shows them or lists the same keywords.
+fn edits_file_info(cur: &Value, info: &Value) -> bool {
+    let unchanged_keywords = |v: &Value, stored: &Value| {
+        let joined = stored.as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; "));
+        (v.as_str().is_some() && v.as_str() == joined.as_deref()) || field_values("Bag", v) == field_values("Bag", stored)
+    };
+    cur.as_object().is_some_and(|fields| {
+        fields.iter().any(|(key, value)| info.get(key).is_some_and(|v| if key == "keywords" { !unchanged_keywords(v, value) } else { v != value }))
+    })
+}
+
+/// The values [`write_file_info`] writes for a field of `kind` (`Alt`, `Seq`, `Bag` or plain) given
+/// as `v`: a list, or a text (split at `;` and `,` for a list kind). Empty values are left out.
+fn field_values(kind: &str, v: &Value) -> Vec<String> {
+    match v {
+        Value::Array(a) => a.iter().filter_map(|v| v.as_str()).map(str::to_string).filter(|v| !v.is_empty()).collect(),
+        Value::String(s) if kind == "Bag" || kind == "Seq" => s.split([';', ',']).map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).collect(),
+        Value::String(s) if !s.is_empty() => vec![s.clone()],
+        _ => Vec::new(),
+    }
+}
+
 /// Rewrites only changed File Info fields of an XMP packet (creating one when there is none),
 /// keeping the other properties verbatim. Edited properties move into their own
 /// `rdf:Description` (several descriptions per packet are valid XMP). A packet whose RDF element
@@ -633,9 +685,7 @@ pub fn write_file_info(xmp: Option<&str>, info: &Value) -> String {
     let cur = read_file_info(xmp);
     // The dialog submits all fields, including unchanged language alternatives.
     let changed = |key: &str| info.get(key).is_some_and(|v| cur.get(key) != Some(v));
-    let mut x = xmp.filter(|s| rdf_end_tag(s).is_some()).map(str::to_string).unwrap_or_else(|| {
-        "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n </rdf:RDF>\n</x:xmpmeta>\n<?xpacket end=\"w\"?>".to_string()
-    });
+    let mut x = xmp.filter(|s| rdf_end_tag(s).is_some()).map_or_else(|| EMPTY_PACKET.to_string(), str::to_string);
     for (key, prop, _) in INFO_FIELDS.into_iter().chain([("copyrightStatus", "xmpRights:Marked", ""), ("copyrightUrl", "xmpRights:WebStatement", "")]) {
         if !changed(key) {
             continue;
@@ -653,12 +703,7 @@ pub fn write_file_info(xmp: Option<&str>, info: &Value) -> String {
     let get = |k: &str| info.get(k).filter(|_| changed(k)).cloned().unwrap_or(Value::Null);
     let mut body = String::new();
     for (key, prop, kind) in INFO_FIELDS {
-        let vals: Vec<String> = match get(key) {
-            Value::Array(a) => a.iter().filter_map(|v| v.as_str()).map(str::to_string).filter(|v| !v.is_empty()).collect(),
-            Value::String(s) if kind == "Bag" || kind == "Seq" => s.split([';', ',']).map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).collect(),
-            Value::String(s) if !s.is_empty() => vec![s],
-            _ => Vec::new(),
-        };
+        let vals = field_values(kind, &get(key));
         if vals.is_empty() {
             continue;
         }

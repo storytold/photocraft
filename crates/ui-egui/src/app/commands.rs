@@ -94,6 +94,11 @@ impl PhotocraftApp {
         {
             notices::io_result_warnings(self, reply, tl!("Gradient Map"));
         }
+        if id == "layer.smartObjects.embedAllLinked"
+            && let Ok(reply) = &result
+        {
+            notices::io_result_warnings(self, reply, tl!("Embed All Linked"));
+        }
         if id == "file.automate.batch"
             && let Ok(reply) = &result
         {
@@ -173,6 +178,10 @@ impl PhotocraftApp {
         // An empty Type Mask ends before another command records its step, so its hidden working
         // layer doesn't stay behind (#12089).
         crate::type_tool::end_empty_mask_before(self, id, &params);
+        // A copy of a layer still being edited would keep its provisional "Layer N" name (#12047).
+        if id == "layer.duplicate" {
+            crate::type_tool::commit_before_reading(self);
+        }
         // A new layer while Free Transform is open applies the transform first, as Photoshop does
         // (#5667): History reads the transform (or Place Embedded), then New Layer. Only for a
         // command that can run; a transform refused or still being applied keeps the box open and
@@ -187,7 +196,7 @@ impl PhotocraftApp {
                 // needs its answer now, and a click in another tab wasn't meant for this one.
                 let committing_here = self.transform_preview.as_ref().is_some_and(|pv| self.session.active().is_some_and(|st| st.doc.id == pv.doc.id));
                 let click = !self.automation_input && self.session.authorize.is_none() && self.run_depth == 1;
-                if !click || !committing_here || self.after_transform_commit.is_some() {
+                if !click || !committing_here || self.after_transform_commit.is_some() || crate::discard_ui::waiting_for_transform(self) {
                     return Err(EngineError::Other(tl!("Free Transform is still being applied; try again when it has finished.").into()));
                 }
                 self.after_transform_commit = Some((id.to_string(), params));
@@ -216,6 +225,10 @@ impl PhotocraftApp {
             return r.map_err(EngineError::Other);
         }
         if let Some(r) = crate::crop_ui::intercept(self, id) {
+            return r.map_err(EngineError::Other);
+        }
+        // An open type edit takes back its own last change first (#16374).
+        if let Some(r) = crate::type_tool::edit_steps::intercept(self, id) {
             return r.map_err(EngineError::Other);
         }
         if id == "edit.undo" && actions::library::edit_undo_label(self).is_some() {
@@ -596,6 +609,9 @@ impl PhotocraftApp {
         // Object Selection's analysis put aside by an Adjustment Brush hover goes with its document (#17619).
         crate::object_finder::drop_stale_kept(self);
         let ids: Vec<DocId> = self.session.documents().iter().map(|d| d.doc.id).collect();
+        // Tracked sources identify open instances even when close/reopen preserves the document ID.
+        let documents = self.session.documents();
+        self.ui.type_size_overrides.retain(|source, _| documents.iter().any(|document| document.source() == *source));
         crate::menus::retain_transform_modes(self);
         // Where the document of view `i` is now. Views not tracked yet keep their index.
         let now = |i: usize| match self.view_docs.get(i) {
