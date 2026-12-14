@@ -140,7 +140,7 @@ impl PhotocraftApp {
             liquify: None,
             gallery: None,
             vanishing: None,
-            canvas_size_percent: None,
+            canvas_size_record: Default::default(),
             layer_style_target: None,
             select_mask_target: None,
             guide_layout_doc: None,

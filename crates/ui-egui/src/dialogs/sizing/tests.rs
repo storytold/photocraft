@@ -329,3 +329,75 @@ fn canvas_size_keeps_the_typed_row_when_both_readouts_round_to_the_same_percent(
         assert_eq!(doc_size(&other), photocraft_doc::Size::new(expected.0, expected.1));
     }
 }
+
+/// Runs `params` through a reopened, recorded and unchanged Canvas Size dialog on a `side` x `side` canvas: the
+/// recorded step and the canvas it left.
+fn confirm_reopened_canvas_step(side: u32, params: &Value) -> (Value, photocraft_doc::Size) {
+    let mut app = app_with(side, side, 72);
+    app.run("actions.record", json!({"name":"Resize"})).unwrap();
+    let id = open_with(&mut app, CANVAS_COMMAND, params).unwrap();
+    confirm_by_id(&mut app, id);
+    app.run("actions.stop", json!({})).unwrap();
+    let action = app.session.actions().list.action(0).unwrap();
+    let step = action.steps.iter().find(|step| step.command == CANVAS_COMMAND).unwrap();
+    (step.params.clone(), doc_size(&app))
+}
+
+#[test]
+fn canvas_size_ok_on_a_reopened_step_keeps_the_step() {
+    for (step, expected) in [
+        (json!({"units":"percent", "relative":true, "width":50, "height":50, "anchor":"top", "extensionColor":"white"}), (60, 60)),
+        (json!({"units":"percent", "relative":true, "width":0, "height":-25, "anchor":"left", "extensionColor":"#336699"}), (40, 30)),
+        (json!({"units":"percent", "relative":false, "width":100, "height":200, "anchor":"top", "extensionColor":"gray"}), (40, 80)),
+        (json!({"relative":true, "width":10, "height":-4, "anchor":"bottomRight", "extensionColor":"foreground"}), (50, 36)),
+    ] {
+        let (recorded, size) = confirm_reopened_canvas_step(40, &step);
+        assert_eq!(size, photocraft_doc::Size::new(expected.0, expected.1), "{step}");
+        for (key, value) in step.as_object().unwrap() {
+            match value.as_f64() {
+                Some(number) => assert_eq!(recorded[key].as_f64(), Some(number), "{step}: {key} in {recorded}"),
+                None => assert_eq!(&recorded[key], value, "{step}: {key} in {recorded}"),
+            }
+        }
+    }
+}
+
+/// A percentage that rounds to the opening size is dropped by Reset (Alt + Cancel), which counts as no typing.
+#[test]
+fn canvas_size_reset_drops_a_percentage_that_changed_no_pixels() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    // Unseeded, and reopened on a step: Reset returns to the values the dialog opened with.
+    for (params, opened) in [(json!({"units":"percent"}), 100.0), (json!({"units":"percent", "width":101, "height":100}), 101.0)] {
+        let mut h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).with_max_steps(8).build_eframe(|cc| {
+            PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+            let mut s = photocraft_engine::Session::new();
+            s.execute("file.new", json!({"width": 20, "height": 20, "resolution": 72})).unwrap();
+            PhotocraftApp::with_context(cc.egui_ctx.clone(), s, crate::Services::default())
+        });
+        h.run_steps(4);
+        h.state_mut().run("actions.record", json!({"name":"Resize"})).unwrap();
+        let id = open_with(h.state_mut(), CANVAS_COMMAND, &params).unwrap();
+        h.run_steps(6);
+        set(h.state_mut(), id, "width", json!(102));
+        h.run_steps(4);
+        let alt = egui::Modifiers::ALT;
+        h.event(egui::Event::ModifiersChanged(alt));
+        h.run_steps(2);
+        let pos = h.get_by_label("Reset").rect().center();
+        h.event(egui::Event::PointerMoved(pos));
+        h.run_steps(1);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: alt });
+            h.run_steps(1);
+        }
+        h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+        h.run_steps(4);
+        confirm_by_id(h.state_mut(), id);
+        h.state_mut().run("actions.stop", json!({})).unwrap();
+        let action = h.state().session.actions().list.action(0).unwrap();
+        let step = action.steps.iter().find(|step| step.command == CANVAS_COMMAND).unwrap();
+        assert_eq!(step.params["width"].as_f64(), Some(opened), "{params}");
+    }
+}

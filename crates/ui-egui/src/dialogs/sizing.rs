@@ -106,6 +106,43 @@ fn extension_param(extension: &CanvasExtension) -> Value {
     }
 }
 
+/// The extension an `extensionColor` parameter names, as `image.canvasSize` reads it.
+fn extension_from_param(name: &str) -> Option<CanvasExtension> {
+    Some(match name {
+        "foreground" => CanvasExtension::Foreground,
+        "background" => CanvasExtension::Background,
+        "white" => CanvasExtension::White,
+        "black" => CanvasExtension::Black,
+        "gray" => CanvasExtension::Gray,
+        "transparent" => CanvasExtension::Transparent,
+        hex if hex.starts_with('#') => {
+            let h = hex.trim_start_matches('#');
+            let c = |i: usize| h.get(i..i + 2).and_then(|x| u8::from_str_radix(x, 16).ok()).map_or(0.0, |v| f32::from(v) / 255.0);
+            CanvasExtension::Other([c(0), c(2), c(4)])
+        }
+        _ => return None,
+    })
+}
+
+/// What Canvas Size records beyond the form's result, read while its fields are still available.
+#[derive(Default)]
+pub(crate) struct CanvasRecord {
+    /// The percentages to record; `None` while the fields don't show percentages.
+    percent: Option<CanvasPercent>,
+    /// The values the dialog opened with, which Reset puts back, and their percentages.
+    opening: Option<(CanvasSizeValues, Option<CanvasPercent>)>,
+    /// The canvas a relative step reopened on: its answer stays relative while Relative stays on.
+    relative_step: Option<PixelSize>,
+    /// The reopened step names Gray, which keeps that name while Gray stays chosen.
+    gray_step: bool,
+}
+
+#[derive(Clone, Copy)]
+struct CanvasPercent {
+    relative: bool,
+    sides: [f64; 2],
+}
+
 /// Whether `command` is Image Size or Canvas Size.
 pub fn is_sizing(command: &str) -> bool {
     matches!(command, IMAGE_COMMAND | CANVAS_COMMAND)
@@ -179,12 +216,22 @@ pub(crate) fn open_with(app: &mut PhotocraftApp, command: &str, params: &Value) 
     } else {
         let values =
             CanvasSizeValues::new(size).pixels_per_inch(dpi).points_per_inch(points).unit(unit).has_background(d.background().is_some()).column_size(columns);
-        app.canvas_size_percent = None;
+        // Relative comes before the sizes, so seeded sizes are read as changes.
+        let relative = params.get("relative").and_then(Value::as_bool).unwrap_or(false);
+        let anchor = params.get("anchor").and_then(Value::as_str).and_then(|key| Anchor9::ALL.into_iter().find(|anchor| anchor_key(*anchor) == key));
+        let color = params.get("extensionColor").and_then(Value::as_str);
+        let extension =
+            if d.background().is_some() { color.and_then(extension_from_param).unwrap_or(CanvasExtension::Background) } else { CanvasExtension::Transparent };
+        let values = values.relative(relative).anchor(anchor.unwrap_or(Anchor9::Centre)).extension(extension);
+        app.canvas_size_record = CanvasRecord { relative_step: relative.then_some(size), gray_step: color == Some("gray"), ..CanvasRecord::default() };
         app.framework
             .dialogs
             .open(HostedCanvasSize::new(values, move |values: Bind<'_, CanvasSizeValues>| CanvasSize::new(values).bytes_per_pixel(bytes_per_pixel)).held_ok())
     };
     seed(app, id, command == IMAGE_COMMAND, params);
+    if let Some(dialog) = app.framework.dialogs.get_by_id::<HostedCanvasSize>(id) {
+        app.canvas_size_record.opening = Some((dialog.values().clone(), app.canvas_size_record.percent));
+    }
     Some(id)
 }
 
@@ -211,45 +258,58 @@ fn seed(app: &mut PhotocraftApp, id: DialogId, image: bool, params: &Value) {
 /// still explains that readout, including a zero or negative input clamped to 1 px.
 pub(crate) fn remember_canvas_fields(app: &mut PhotocraftApp, id: DialogId, edited: Option<&str>) {
     let Some(dialog) = app.framework.dialogs.get_by_id::<HostedCanvasSize>(id) else { return };
-    app.canvas_size_percent = dialog.json_fields().and_then(|fields| {
+    // Reset puts the opening values back without typing, so their percentages apply again.
+    let previous = match &app.canvas_size_record.opening {
+        Some((values, percent)) if values == dialog.values() => *percent,
+        _ => app.canvas_size_record.percent,
+    };
+    app.canvas_size_record.percent = dialog.json_fields().and_then(|fields| {
         for name in ["widthUnit", "unit"] {
             if serde_json::from_value::<UnitKind>(fields[name].clone()).ok()? != UnitKind::Percent {
                 return None;
             }
         }
-        if fields["relative"].as_bool()? {
-            return None;
-        }
+        let relative = fields["relative"].as_bool()?;
         let size = app.session.active()?.doc.size;
         let shown = [fields["width"].as_f64()?, fields["height"].as_f64()?];
         let axis = |name: &str, index: usize, extent: u32| {
             let extent = f64::from(extent);
-            let value = shown[index];
-            if let Some(previous) = app.canvas_size_percent
-                && value != previous[index]
-            {
-                let pixels = (previous[index] * extent / 100.0).round().clamp(1.0, f64::from(photocraft_format::MAX_CANVAS_SIDE));
-                if value == pixels / extent * 100.0 {
-                    // Both readouts can change together. The form remembers which row was
-                    // typed last. Reapplying that input to a copy leaves its values identical,
-                    // whereas editing the rounded row changes the form's typed row.
-                    let typed_here = edited.map_or_else(
-                        || {
-                            let mut copy = HostedCanvasSize::new(dialog.values().clone(), |values: Bind<'_, CanvasSizeValues>| CanvasSize::new(values));
-                            copy.set_json_field(app.ctx(), name, fields[name].clone()).is_ok() && copy.values() == dialog.values()
-                        },
-                        |field| field == name,
-                    );
-                    if !typed_here {
-                        return previous[index];
+            let mut value = shown[index];
+            if let Some(previous) = previous {
+                // Ticking or clearing Relative keeps the input, read as a change or as a size.
+                let kept = previous.sides[index]
+                    + match (previous.relative, relative) {
+                        (false, true) => -100.0,
+                        (true, false) => 100.0,
+                        _ => 0.0,
+                    };
+                if value != kept {
+                    let typed = kept * extent / 100.0;
+                    let pixels = if relative { extent + typed } else { typed };
+                    let pixels = pixels.round().clamp(1.0, f64::from(photocraft_format::MAX_CANVAS_SIDE));
+                    let readout = if relative { (pixels - extent) / extent * 100.0 } else { pixels / extent * 100.0 };
+                    if value == readout {
+                        // Both readouts can change together. The form remembers which row was
+                        // typed last. Reapplying that input to a copy leaves its values identical,
+                        // whereas editing the rounded row changes the form's typed row.
+                        let typed_here = edited.map_or_else(
+                            || {
+                                let mut copy = HostedCanvasSize::new(dialog.values().clone(), |values: Bind<'_, CanvasSizeValues>| CanvasSize::new(values));
+                                copy.set_json_field(app.ctx(), name, fields[name].clone()).is_ok() && copy.values() == dialog.values()
+                            },
+                            |field| field == name,
+                        );
+                        if !typed_here {
+                            value = kept;
+                        }
                     }
                 }
             }
-            // The command requires positive percentages. This produces one pixel even
+            // An absolute percentage must be positive. This produces one pixel even
             // at the maximum supported size and clamps to one on every smaller canvas.
-            if value > 0.0 { value } else { 100.0 / f64::from(photocraft_format::MAX_CANVAS_SIDE) }
+            if relative || value > 0.0 { value } else { 100.0 / f64::from(photocraft_format::MAX_CANVAS_SIDE) }
         };
-        Some([axis("width", 0, size.width), axis("height", 1, size.height)])
+        Some(CanvasPercent { relative, sides: [axis("width", 0, size.width), axis("height", 1, size.height)] })
     });
 }
 
@@ -265,7 +325,7 @@ fn answer_held(app: &mut PhotocraftApp) {
     }
     let id = dialog_id(HostedCanvasSize::KEY);
     if let Some(result) = app.framework.dialogs.get_mut_by_id::<HostedCanvasSize>(id).and_then(HostedCanvasSize::take_ok) {
-        let answer = crate::actions::check_editor(app, id, CANVAS_COMMAND, &canvas_params(&result, app.canvas_size_percent));
+        let answer = crate::actions::check_editor(app, id, CANVAS_COMMAND, &canvas_params(&result, &app.canvas_size_record));
         if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedCanvasSize>(id) {
             dialog.answer_ok(answer.map_err(Label::from));
         }
@@ -286,10 +346,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     }
     if let Some(result) = app.framework.dialogs.take::<HostedCanvasSize>() {
         let params = match result {
-            DialogResult::Ok(r) => Some(canvas_params(&r, app.canvas_size_percent)),
+            DialogResult::Ok(r) => Some(canvas_params(&r, &app.canvas_size_record)),
             _ => None,
         };
-        app.canvas_size_percent = None;
+        app.canvas_size_record = CanvasRecord::default();
         finish(app, dialog_id(HostedCanvasSize::KEY), CANVAS_COMMAND, params);
     }
 }
@@ -308,19 +368,26 @@ fn image_params(app: &PhotocraftApp, r: &ImageSizeResult) -> Value {
     })
 }
 
-/// The `image.canvasSize` parameters of a result: the size is absolute.
-fn canvas_params(r: &CanvasSizeResult, percent: Option<[f64; 2]>) -> Value {
+/// The `image.canvasSize` parameters of a result. The size is absolute, except for percentages
+/// and for a reopened relative step.
+fn canvas_params(r: &CanvasSizeResult, record: &CanvasRecord) -> Value {
+    let extension = if record.gray_step && r.extension == CanvasExtension::Gray { json!("gray") } else { extension_param(&r.extension) };
     let mut params = json!({
         "width": r.size.width,
         "height": r.size.height,
         "relative": false,
         "anchor": anchor_key(r.anchor),
-        "extensionColor": extension_param(&r.extension),
+        "extensionColor": extension,
     });
-    if let Some([width, height]) = percent {
+    if let Some(CanvasPercent { relative, sides: [width, height] }) = record.percent {
         params["units"] = json!("percent");
+        params["relative"] = json!(relative);
         params["width"] = json!(width);
         params["height"] = json!(height);
+    } else if let Some(from) = record.relative_step.filter(|_| r.relative) {
+        params["relative"] = json!(true);
+        params["width"] = json!(i64::from(r.size.width) - i64::from(from.width));
+        params["height"] = json!(i64::from(r.size.height) - i64::from(from.height));
     }
     params
 }
