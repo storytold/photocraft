@@ -29,6 +29,53 @@ fn named_face_metadata_replaces_old_postscript_identity() {
     assert_eq!(style.postscript_name.as_deref(), Some("ExplicitFace"));
 }
 
+#[test]
+fn a_family_choice_discards_stale_labels_and_preserves_compatible_styles() {
+    let mut style = CharStyle { font_family: "Old Family".into(), font_style: "Outline".into(), weight: 400, italic: false, ..Default::default() };
+    apply_char_props(&mut style, &json!({"weight": 400, "italic": false}));
+    assert_eq!(style.font_style, "Outline");
+    assert!(style.postscript_name.is_none());
+
+    apply_char_props(&mut style, &json!({"font": "Inter"}));
+    assert_eq!(style.font_family, "Inter");
+    assert!(style.font_style.is_empty());
+    assert_eq!(style.postscript_name.as_deref(), Some("Inter-Regular"));
+
+    apply_char_props(&mut style, &json!({"family": "Inter", "fontStyle": "SemiBold"}));
+    assert_eq!(style.font_style, "SemiBold");
+    assert_eq!(style.postscript_name.as_deref(), Some("Inter-SemiBold"));
+
+    apply_char_props(&mut style, &json!({"family": "Inter"}));
+    assert_eq!(style.font_style, "SemiBold", "the new family's chosen face has the same label");
+    assert_eq!(style.postscript_name.as_deref(), Some("Inter-SemiBold"));
+
+    apply_char_props(&mut style, &json!({"fontStyle": "Bold Italic"}));
+    apply_char_props(&mut style, &json!({"font": "Uninstalled Font for Family Change"}));
+    assert_eq!((style.weight, style.italic), (700, true));
+    assert_eq!(style.font_style, "Bold Italic", "keep the requested weight and slant label without an exact face");
+    assert!(style.postscript_name.is_none());
+}
+
+#[test]
+fn the_default_family_face_keeps_its_subfamily_without_a_postscript_name() {
+    let mut style = CharStyle { font_family: "New Family".into(), font_style: "Old Outline".into(), weight: 400, ..Default::default() };
+    let face = photocraft_text::fonts::FaceInfo {
+        family: "New Family".into(),
+        style: "Regular".into(),
+        postscript_name: None,
+        weight: 400.0,
+        italic: false,
+        axes: Vec::new(),
+        font_axes: Vec::new(),
+        instances: Vec::new(),
+    };
+
+    keep_family_face(&mut style, Some(face));
+
+    assert_eq!(style.font_style, "Regular");
+    assert!(style.postscript_name.is_none());
+}
+
 /// #3556: a font named by family stores the installed face's PostScript name, so PSD export
 /// names a real font instead of inventing "<Family>-Regular" that Photoshop calls missing.
 #[test]
@@ -396,20 +443,20 @@ fn size_keys_step_each_run_and_respect_layer_scale() {
     s.execute("type.setStyle", json!({"layer": id, "range": [6, 11], "size": 20})).unwrap();
     s.execute("type.increaseSize", json!({})).unwrap();
     let sizes = |s: &Session| text_layer(s, id).char_runs().iter().map(|r| r.style.size_pt).collect::<Vec<_>>();
-    assert_eq!(sizes(&s), vec![14.0, 22.0], "every run grows by 2 pt");
+    assert_eq!(sizes(&s), vec![13.0, 21.0], "every run grows by 1 pt");
     s.execute("type.decreaseSizeMore", json!({"range": [0, 5]})).unwrap();
-    assert_eq!(sizes(&s)[0], 4.0, "only the range, by 10 pt");
-    for _ in 0..2 {
+    assert_eq!(sizes(&s)[0], 8.0, "only the range, by 5 pt");
+    for _ in 0..7 {
         s.execute("type.decreaseSize", json!({"range": [0, 5]})).unwrap();
     }
-    assert_eq!(sizes(&s)[0], TYPE_SIZE_MIN_PT as f32, "never below the smallest size");
+    assert_eq!(sizes(&s)[0], SIZE_KEY_MIN_PT, "the keys stop at their smallest size");
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(sizes(&s)[0], 2.0, "one undo step per press");
 
     let scaled = s.execute("type.create", json!({"x": 0, "y": 80, "text": "Big", "size": 12})).unwrap()["layer"].as_u64().unwrap();
     s.execute("type.edit", json!({"layer": scaled, "transform": [2.0, 0.0, 0.0, 2.0, 0.0, 80.0]})).unwrap();
     s.execute("type.increaseSize", json!({"layer": scaled})).unwrap();
-    assert_eq!(text_layer(&s, scaled).char_runs()[0].style.size_pt, 13.0, "a 200% layer shows 24 pt and steps to 26 pt");
+    assert_eq!(text_layer(&s, scaled).char_runs()[0].style.size_pt, 12.5, "a 200% layer shows 24 pt and steps to 25 pt");
 }
 
 #[test]
