@@ -86,6 +86,11 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
             .show(ui, |ui, body| {
                 let picked = Stack::new()
                     .show(ui, |ui, _| {
+                        if props.presets.is_empty() {
+                            // The browser draws a notice instead of the list when nothing is listed, and the notice
+                            // ignores `min_rows`: keep the six-row room below it to click.
+                            ui.set_min_height(f32::from(ROWS) * ui.spacing().interact_size.y);
+                        }
                         let mut browser = PresetBrowser::new(tl!("Tool Presets").to_owned(), Bind::bound(&mut state), &source)
                             .view_lock(PresetView::List)
                             .row_menu(PresetRowMenu::Off)
