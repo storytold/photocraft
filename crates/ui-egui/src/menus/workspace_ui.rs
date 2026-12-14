@@ -430,10 +430,20 @@ fn open_form(app: &mut PhotocraftApp, key: &'static str, title: &'static str, fi
     // PLAN: assumed dialogs-w2 `params::open_param(app, key, fields, captured: Value, build) -> DialogId`. A held OK
     // with a name check for Save Pixel Aspect Ratio needs a `ParamFamily::check` row (dialogs-w19); `custom_par`
     // refuses an empty name and the status line shows it.
-    let id = crate::dialogs::params::open_param(app, key, fields, Value::Null, move |fields| {
-        ParamDialog::new(key, tl!(title), params.clone()).values(Bind::bound(fields)).layout(ParamLayout::Stacked)
-    });
+    let build = form_builder(key, title, params);
+    // Show Extras Options opens on the active document's own Show flags (#18534): remembered values from
+    // another document would load over them, and OK would apply them here.
+    let id = if key == EXTRAS_OPTIONS {
+        crate::dialogs::params::open_param_unsaved(app, key, fields, Value::Null, build)
+    } else {
+        crate::dialogs::params::open_param(app, key, fields, Value::Null, build)
+    };
     Ok(json!({"dialog": id.value().to_string()}))
+}
+
+/// The stacked form [`open_form`] shows for `key`.
+fn form_builder(key: &'static str, title: &'static str, params: Vec<Param>) -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static {
+    move |fields| ParamDialog::new(key, tl!(title), params.clone()).values(Bind::bound(fields)).layout(ParamLayout::Stacked)
 }
 
 fn open_custom_par(app: &mut PhotocraftApp) -> Result<Value, String> {
