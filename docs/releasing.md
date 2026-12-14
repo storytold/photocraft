@@ -65,6 +65,11 @@ changes are required: publishing a newer stable GitHub Release makes it discover
    Quote numbers with the baseline's machine and load average.
 6. **Publish** the draft in the GitHub UI. Publishing creates the `v0.2.0` tag. Versions with a
    pre-release suffix (`-rc.1`) are marked as pre-releases.
+   Publishing also starts the Release workflow's `flatpak-oci` job, which pushes the Flatpak OCI
+   images the build staged to `ghcr.io/storytold/photocraft` (`<version>-<arch>` and, for a stable
+   version, `stable-<arch>`). The build itself pushes no registry tag, so nothing reaches Flatpak
+   users while the release is a draft. If that job fails, rerun it, or run the workflow by hand on
+   `release` with `flatpak-oci-tag` set to the tag (`v0.2.0`).
 
 Pushing to `release` again before you publish rebuilds the same draft and replaces its assets.
 After the draft is published, the workflow refuses to touch that version again, so bump it first.
@@ -152,9 +157,11 @@ in `ci.yml`. Build option: `docs/development.md` › Fonts.
   is signed first, then the bundle. There's no `--deep` on the final signature. The
   entitlements (`entitlements.plist`) are deliberately empty.
 - **Notarization:** the app is zipped and sent with `xcrun notarytool submit --wait`, then the
-  ticket is stapled to the app. The app goes on a DMG (`hdiutil`, with an `Applications` link
-  to drag onto). The DMG is signed, notarized and stapled too. The script checks the results
-  with `codesign --verify --strict`, `stapler validate` and `spctl -a -vvv`.
+  ticket is stapled to the app. The app goes on a DMG (`hdiutil create`, with an `Applications`
+  link to drag onto). The DMG is signed, notarized and stapled too. The script checks the results
+  with `codesign --verify --strict`, `stapler validate` and `spctl -a -vvv`, and mounts the signed
+  DMG to check the app in it, and a copy installed from it, with `codesign --verify --strict --deep`
+  (an image made with `makehybrid` failed that, #3034; `packaging/macos/dmg-test.sh` tests it).
   Its Finder window (background, icon size and positions) comes from
   [`packaging/macos/dmg/`](../packaging/macos/dmg/README.md), and its volume is named `PhotoCraft`
   without the version, which the window's background needs; the DMG file name keeps the version.
@@ -172,7 +179,8 @@ in `ci.yml`. Build option: `docs/development.md` › Fonts.
   architectures, the hardened runtime flag, a `Developer ID Application` authority from
   `APPLE_TEAM_ID`, a timestamp, and `spctl --assess --type install` reporting
   `source=Notarized Developer ID` (the same online lookup Gatekeeper does). For the DMG it runs
-  `codesign --verify`, `stapler validate` and `spctl --type open`. The release workflow runs it
+  `codesign --verify`, `stapler validate` and `spctl --type open`, and checks the app in it, and a
+  copy installed from it, with `codesign --verify --strict --deep`. The release workflow runs it
   as its own step after packaging. With signing secrets it fails the job on any miss; without
   them it only checks signature integrity and warns, like `package.sh`. Run it locally after a
   build: `packaging/macos/verify.sh --arch aarch64`.

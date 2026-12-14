@@ -32,6 +32,34 @@ pub(crate) fn clear_other_tool_selection(app: &mut PhotocraftApp) {
     }
 }
 
+/// The tool presets the Tool Presets panel and the options bar's tool preset picker list, as (name, tool name): with
+/// Current Tool Only on, the current tool's alone.
+pub(crate) fn listed(app: &PhotocraftApp) -> Vec<(String, String)> {
+    let only = super::current_tool_only(app);
+    let current = app.ui.tool;
+    app.session
+        .presets()
+        .tool_presets
+        .iter()
+        .filter(|preset| !only || Tool::from_name(&preset.tool) == Some(current))
+        .map(|preset| (preset.name.clone(), preset.tool.clone()))
+        .collect()
+}
+
+/// What `ui.inspect` reports of the options bar's tool preset picker (#16796): whether it is open, Current Tool Only and
+/// the presets it lists. A row is applied with `ui.click` on its accessible name.
+pub(crate) fn inspect_picker(app: &PhotocraftApp) -> Value {
+    let presets: Vec<Value> = listed(app).into_iter().map(|(name, tool)| json!({"name": name, "tool": tool})).collect();
+    json!({"open": app.ui.tool_preset_picker, "currentToolOnly": super::current_tool_only(app), "presets": presets})
+}
+
+/// A pick of the preset `name` in the options bar's tool preset picker: it becomes the selected tool preset
+/// and [`select`] applies it.
+pub(crate) fn pick(app: &mut PhotocraftApp, name: &str) {
+    app.ui.presets_ui.selected.insert("toolPresets".into(), name.to_owned());
+    select(app, name);
+}
+
 /// Apply a tool preset: the engine sets the brush/colour, the shell switches tool and options.
 pub fn select(app: &mut PhotocraftApp, name: &str) {
     // PLAN: assumes `ToolOptions::crop` is `Clone + PartialEq` (tools-w45).
@@ -72,7 +100,16 @@ pub fn select(app: &mut PhotocraftApp, name: &str) {
             }
         }
         if let Ok(opts) = serde_json::from_value(cur) {
+            let auto_erase_before = app.ui.tool_options.pencil_auto_erase;
             *app.ui.tool_options = opts;
+            // A preset that switches Auto Erase ends the Pencil's chain, as the options bar does.
+            if app.ui.tool_options.pencil_auto_erase != auto_erase_before {
+                app.last_pencil_auto_erase = None;
+            }
+            if stored.get("type_size").is_some() {
+                let size = app.ui.tool_options.type_size;
+                crate::type_tool::remember_size_choice(app, size);
+            }
             if let Some(show) = show_reference_point {
                 crate::transform_tool::set_reference_point(app, show);
             }
@@ -97,6 +134,11 @@ pub(crate) fn new_params(app: &PhotocraftApp, tool: Tool) -> Value {
         .filter(|k| !NOT_IN_PRESETS.contains(k))
         .filter_map(|k| Some(((*k).to_string(), all.get(*k)?.clone())))
         .collect();
+    if tool == Tool::Type
+        && let Some(size) = crate::type_tool::new_type_size(app)
+    {
+        own.insert("type_size".into(), json!(size));
+    }
     if let Some(transform) = own.get_mut("transform").and_then(Value::as_object_mut) {
         transform.insert("showReferencePoint".into(), json!(app.session.prefs().tools.show_reference_point));
     }
@@ -209,5 +251,28 @@ mod tests {
         select(&mut app, &name);
         assert!(app.ui.tool_options.sample_all.blur);
         assert!(app.ui.tool_options.sample_all.magic_wand, "the Magic Wand's Sample All Layers is not Blur's");
+    }
+}
+
+#[cfg(test)]
+mod automatic_type_size_tests {
+    use super::*;
+
+    #[test]
+    fn saving_the_shown_type_default_keeps_it_when_the_preset_is_selected() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width": 800, "height": 600})).unwrap();
+        app.sync_views();
+        app.ui.tool = Tool::Type;
+        app.ui.views[0].zoom = 0.5;
+        app.ui.tool_options.type_size = 77.0;
+        let params = new_params(&app, Tool::Type);
+        assert_eq!(params["options"]["toolOptions"]["type_size"], 100.0);
+        let made = app.run("tool.presets.new", params).unwrap();
+        let name = made["name"].as_str().unwrap();
+        app.ui.views[0].zoom = 2.0;
+        select(&mut app, name);
+        assert_eq!(crate::type_tool::new_type_size(&app), Some(100.0));
+        assert_eq!(app.ui.tool_options.type_size, 100.0);
     }
 }

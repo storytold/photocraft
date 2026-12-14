@@ -34,6 +34,8 @@ pub mod analysis_cmds;
 #[cfg(test)]
 mod arrange_history_names_tests;
 pub mod artboard_cmds;
+#[cfg(test)]
+mod assign_profile_32bit_linear_tests;
 pub mod atn_cmds;
 pub mod automate_cmds;
 pub mod background_cmds;
@@ -44,6 +46,8 @@ pub mod channel_cmds;
 #[cfg(test)]
 mod channel_mixer_refusals_tests;
 pub mod color_cmds;
+#[cfg(test)]
+mod color_lookup_refusals_tests;
 pub mod color_to_alpha_cmds;
 pub mod contour_lib_cmds;
 #[cfg(test)]
@@ -71,14 +75,20 @@ pub mod fx_view_cmds;
 pub mod fx_visibility_cmds;
 pub mod gallery_cmds;
 pub mod gradient_fill_cmds;
+#[cfg(test)]
+mod gradient_fill_convert_empty_tests;
 pub mod group_view_cmds;
 #[cfg(test)]
 mod history_brush_default_source_tests;
+#[cfg(test)]
+mod history_brush_future_source_tests;
 pub mod history_cmds;
 pub mod history_menu_cmds;
 pub mod history_options_cmds;
 pub mod history_select_cmds;
 pub mod history_source_cmds;
+#[cfg(test)]
+mod hue_saturation_enabled_tests;
 pub mod image_cmds;
 pub mod layer_copy_cmds;
 #[cfg(test)]
@@ -91,6 +101,8 @@ mod layer_duplicate_new_document_name_tests;
 mod layer_from_background_name_tests;
 pub mod layer_label_cmds;
 pub mod layer_list_cmds;
+#[cfg(test)]
+mod layer_mask_overlay_per_document_tests;
 pub mod layer_mask_props_cmds;
 pub mod layer_menu_cmds;
 #[cfg(test)]
@@ -127,6 +139,8 @@ mod remove_background_mask_target_tests;
 pub mod render_cmds;
 #[cfg(test)]
 mod rotate_canvas_bitmap_tests;
+#[cfg(test)]
+mod vibrance_use_legacy_tests;
 
 #[cfg(test)]
 mod rotate_canvas_guides_tests;
@@ -155,13 +169,18 @@ mod transform_preset_history_name_tests;
 pub mod type_cmds;
 #[cfg(test)]
 mod type_create_special_modes_refused_tests;
+pub mod type_edit_steps;
 pub mod type_extra_cmds;
 #[cfg(test)]
 mod type_indexed_mode_tests;
+#[cfg(test)]
+mod type_size_step_tests;
 pub mod type_spell_cmds;
 pub mod variables_cmds;
 mod vector_clipboard;
 pub mod vector_cmds;
+#[cfg(test)]
+mod vibrance_white_balance_tests;
 pub mod video_cmds;
 pub mod vp_cmds;
 pub mod warp_cmds;
@@ -186,7 +205,7 @@ pub use layer_params::selection_mask;
 pub(crate) use layer_params::{NEW_LAYER_PATH, layer_listing, layer_panel_option, mask_new_layer};
 pub(crate) use layer_references::{recorded_drop, recorded_layer};
 pub use ops::translate_layer;
-use ops::{arrange, merge_group, move_mask, set_mask, set_mask_and_deselect};
+use ops::{arrange, merge_down, merge_group, move_mask, set_mask, set_mask_and_deselect};
 pub(crate) use ops::{layer_copy, translate_layer_wrapped};
 pub use params::cmyk_param;
 pub use params::color_param;
