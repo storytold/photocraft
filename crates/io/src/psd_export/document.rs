@@ -220,17 +220,9 @@ fn export_supported_document(
             previous.clone().unwrap_or_default()
         })
     });
-    // The symmetry paths' `pths` block, written afresh over the opened file's (it lists the saved
-    // paths as they are now and marks the active symmetry).
-    let saved_paths = doc.paths.len().min(crate::vector_map::SAVED_PATHS.count());
-    let mut pths = crate::path_symmetry_map::export(&doc.metadata.psd_global_blocks, doc.paths.get(..saved_paths).unwrap_or_default());
+    // The symmetry paths' `pths` block is written afresh over the opened file's.
+    let preserved = crate::path_symmetry_map::with_block(doc, preserved);
     for (sig, key, data) in preserved {
-        if key == crate::path_symmetry_map::PTHS {
-            if let Some(fresh) = pths.take() {
-                global_blocks.push(global_block(sig, key, &fresh));
-            }
-            continue;
-        }
         // With no type layers left the opened file's `Txt2` describes text that is gone (fonts and
         // layout caches, often most of the file): Photoshop drops it, and so does the save (#9563).
         if key == *b"Txt2" && (txt2.is_some() || text_layers.is_empty()) {
@@ -249,9 +241,6 @@ fn export_supported_document(
             continue;
         }
         global_blocks.push(block);
-    }
-    if let Some(fresh) = pths {
-        global_blocks.push(global_block(*b"8BIM", crate::path_symmetry_map::PTHS, &fresh));
     }
     if let Some(txt2) = txt2 {
         let mut tb = TaggedBlock::new(*b"Txt2", txt2.clone());

@@ -13,10 +13,12 @@
 //! document's paths over that kept copy, so keys this reader doesn't model stay as they were.
 
 use craft_psd::descriptor::{Descriptor, Id, UnicodeString, Value, VersionedDescriptor};
-use photocraft_doc::{NamedPath, Path, PathSymmetry, PsdGlobalBlock};
+use std::sync::Arc;
+
+use photocraft_doc::{Document, NamedPath, Path, PathSymmetry, PsdGlobalBlock};
 
 /// The global block's key.
-pub(crate) const PTHS: [u8; 4] = *b"pths";
+const PTHS: [u8; 4] = *b"pths";
 
 const LIST: &str = "pathList";
 const NAME: &str = "pathUnicodeName";
@@ -198,4 +200,24 @@ pub(crate) fn export(blocks: &[PsdGlobalBlock], paths: &[NamedPath]) -> Option<V
         None => remove(&mut d, SELECTED),
     }
     Some(VersionedDescriptor::new(d).to_bytes())
+}
+
+/// The global blocks to write, `blocks` (the ones kept from the opened file and the generated
+/// ones) with the `pths` block written afresh for `doc`'s saved paths: in the opened block's
+/// place, else at the end; none when [`export`] gives none.
+pub(crate) fn with_block(doc: &Document, blocks: Vec<PsdGlobalBlock>) -> Vec<PsdGlobalBlock> {
+    let saved_paths = doc.paths.len().min(crate::vector_map::SAVED_PATHS.count());
+    let mut fresh = export(&doc.metadata.psd_global_blocks, doc.paths.get(..saved_paths).unwrap_or_default());
+    let mut out = Vec::with_capacity(blocks.len() + 1);
+    for (sig, key, data) in blocks {
+        if key != PTHS {
+            out.push((sig, key, data));
+        } else if let Some(data) = fresh.take() {
+            out.push((sig, key, Arc::new(data)));
+        }
+    }
+    if let Some(data) = fresh {
+        out.push((*b"8BIM", PTHS, Arc::new(data)));
+    }
+    out
 }
