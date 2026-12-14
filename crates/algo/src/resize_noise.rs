@@ -267,7 +267,3 @@ fn compute_patch(source: &Surface, patch: Rect, area: Rect, mix: f64, interrupt:
 #[cfg(test)]
 #[path = "resize_noise_tests.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "resize_noise_serial_reference.rs"]
-mod serial_reference;

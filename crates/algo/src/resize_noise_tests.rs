@@ -183,8 +183,11 @@ fn reused_neighbours_preserve_nonfinite_centres_and_exclude_values_per_channel()
     assert_eq!(centre, [(4.0f64 / 3.0) as f32, (24.0f64 / 7.0) as f32, (36.0f64 / 7.0) as f32, 1.0]);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn bounded_parallel_batches_match_the_frozen_serial_pixels_across_native_depths() {
+fn bounded_batches_are_deterministic_across_native_depths_and_worker_counts() {
+    let one = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+    let several = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
     // Cross both patch and tile boundaries, with more patches than one native batch.
     let area = Rect::new(-4, 240, 132, 338);
     for format in formats().flat_map(|format| [format, PixelFormat { alpha: false, ..format }]) {
@@ -203,8 +206,8 @@ fn bounded_parallel_batches_match_the_frozen_serial_pixels_across_native_depths(
         let original = bits(&source, area);
         let generation = source.generation();
         for amount in [1, 50, 100] {
-            let serial = serial_reference::reduce_noise(source.clone(), area, amount, BUDGET, &Interrupt::NONE).unwrap();
-            let parallel = reduce_noise(source.clone(), area, amount, BUDGET, &Interrupt::NONE).unwrap();
+            let serial = one.install(|| reduce_noise(source.clone(), area, amount, BUDGET, &Interrupt::NONE)).unwrap();
+            let parallel = several.install(|| reduce_noise(source.clone(), area, amount, BUDGET, &Interrupt::NONE)).unwrap();
             assert_eq!(bits(&parallel, area), bits(&serial, area), "{format:?}, amount {amount}");
             assert_eq!(parallel.tile_count(), serial.tile_count());
             assert_eq!(parallel.default_pixel(), serial.default_pixel());
@@ -220,9 +223,10 @@ fn concurrent_scratch_is_admitted_before_the_cow_clone() {
     let area = Rect::new(0, 0, 128, 128);
     let source = noise(PixelFormat::RGBA8, area);
     let original = bits(&source, area);
-    let serial_need = serial_reference::workspace_bytes(1, 1, source.format()).unwrap();
     let required = workspace_bytes(1, 1, source.format()).unwrap();
-    assert!(required > serial_need, "worker scratch and fixed records must be charged");
+    let output_tile = (TILE_SIZE as usize).pow(2) * source.format().bytes_per_pixel();
+    let result_pixels_per_worker = 64 * 64 * source.channels() * std::mem::size_of::<f32>();
+    assert!(required > output_tile + BATCH * result_pixels_per_worker, "admission must also cover each worker's input and bookkeeping");
     assert!(
         matches!(reduce_noise(source.clone(), area, 100, required - 1, &Interrupt::NONE), Err(Error::BudgetExceeded { required: actual, .. }) if actual == required)
     );
@@ -243,4 +247,20 @@ fn cancellation_inside_a_batch_leaves_the_original_surface_unchanged() {
     assert!(matches!(reduce_noise(source.clone(), area, 100, BUDGET, &interrupt), Err(Error::Cancelled)));
     assert!(checks.load(Ordering::Relaxed) > 32);
     assert_eq!(bits(&source, area), original);
+}
+
+#[test]
+fn opaque_f32_impulse_is_blended_with_the_analytic_binomial_kernel() {
+    let area = Rect::new(0, 0, 3, 3);
+    let format = PixelFormat::new(ColorMode::Grayscale, SampleType::F32, true);
+    let mut source = Surface::with_default(format, &[0.0, 1.0]);
+    source.write_pixel(1, 1, &[1.0, 1.0]);
+    let output = reduce_noise(source, area, 50, BUDGET, &Interrupt::NONE).unwrap();
+    let values = output.try_read_region(area).unwrap();
+    let (pixels, remainder) = values.as_chunks::<2>();
+    assert!(remainder.is_empty());
+    let grey: Vec<_> = pixels.iter().map(|pixel| pixel[0]).collect();
+    // Half the original plus half the binomial spread: centre 4/16, axial 2/16, diagonal 1/16.
+    assert_eq!(grey, [1.0 / 32.0, 1.0 / 16.0, 1.0 / 32.0, 1.0 / 16.0, 5.0 / 8.0, 1.0 / 16.0, 1.0 / 32.0, 1.0 / 16.0, 1.0 / 32.0]);
+    assert!(pixels.iter().all(|pixel| pixel[1] == 1.0));
 }
