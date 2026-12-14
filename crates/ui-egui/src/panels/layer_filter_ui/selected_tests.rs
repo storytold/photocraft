@@ -74,7 +74,7 @@ fn pick_type(h: &mut H, label: &str) {
 /// The check mark the menu shows on Select › Isolate Layers.
 fn checked(h: &H) -> Option<bool> {
     let rows = crate::menus::menu_rows(h.state());
-    crate::menus::items::row(&rows, "select.isolateLayers").expect("the Select menu's Isolate Layers row").kind.checked()
+    crate::menus::row(&rows, "select.isolateLayers").expect("the Select menu's Isolate Layers row").kind.checked()
 }
 
 fn isolated(h: &H) -> Vec<LayerId> {
