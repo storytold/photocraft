@@ -210,16 +210,18 @@ pub fn line_preview_start(app: &crate::PhotocraftApp, tool: Tool, shift: bool) -
 /// ended to the pointer (`pointer`, document units) shows the line a click will paint, with the
 /// brush footprint at the pointer (shown here only when the painting cursor doesn't already show
 /// the tip). Nothing shows without a start (see [`line_preview_start`]) or with a non-finite one.
-pub(crate) fn show_line_preview(ui: &mut egui::Ui, app: &crate::PhotocraftApp, pointer: Point, tool: Tool, shift: bool) {
+pub(crate) fn show_line_preview(ui: &mut egui::Ui, app: &crate::PhotocraftApp, rect: egui::Rect, pointer: Point, tool: Tool, shift: bool) {
     let Some(from) = line_preview_start(app, tool, shift) else { return };
     if !(from[0].is_finite() && from[1].is_finite()) {
         return;
     }
-    StraightLinePreview::new(tl!("Line preview"), Point::new(from[0], from[1]), pointer).show(ui);
+    // At the canvas body's rect, like the other canvas controls brush_feedback shows: a plain
+    // `show` here has no canvas space in its env and the line's paint draws nothing (#24030).
+    StraightLinePreview::new(tl!("Line preview"), Point::new(from[0], from[1]), pointer).show_at(ui, rect);
     if preview_shows_footprint(app.session.prefs().cursors.painting, app.caps_lock) {
         let half = f64::from(app.session.tools.brush.size) / 2.0;
         let cell = Rect::new(pointer.x - half, pointer.y - half, pointer.x + half, pointer.y + half);
-        TipCell::new(cell, true).show(ui);
+        TipCell::new(cell, true).show_at(ui, rect);
     }
 }
 
@@ -537,6 +539,62 @@ mod tests {
         // Another document has no line start.
         app.run("file.new", json!({"width": 60, "height": 60})).unwrap();
         assert_eq!(line_preview_start(&app, Tool::Brush, true), None);
+    }
+
+    /// #24030: the Shift-click line preview is painted on the canvas, not only computed. A
+    /// `StraightLinePreview` shown in flow has no canvas space in its env, so its paint finds no view
+    /// and draws nothing; the preview must be shown at the canvas body's rect like the other brush
+    /// feedback controls.
+    #[test]
+    fn shift_line_preview_paints_a_line_on_the_canvas() {
+        use egui::epaint::Shape;
+        use egui_kittest::Harness;
+
+        fn flatten(shape: &Shape, out: &mut Vec<Shape>) {
+            match shape {
+                Shape::Vec(v) => v.iter().for_each(|s| flatten(s, out)),
+                Shape::PaintChunk(shapes) => shapes.iter().for_each(|clipped| flatten(&clipped.shape, out)),
+                s => out.push(s.clone()),
+            }
+        }
+
+        /// The two-point lines painted this frame whose ends sit at `from` and `to` on screen.
+        fn lines_from_to(h: &Harness<'_, Box<PhotocraftApp>>, from: egui::Pos2, to: egui::Pos2) -> usize {
+            let near = |a: egui::Pos2, b: egui::Pos2| a.distance(b) < 2.0;
+            let mut all = Vec::new();
+            for clipped in &h.output().shapes {
+                flatten(&clipped.shape, &mut all);
+            }
+            all.iter()
+                .filter(|shape| {
+                    matches!(shape, Shape::Path(p) if !p.closed && p.points.len() == 2
+                        && ((near(p.points[0], from) && near(p.points[1], to))
+                            || (near(p.points[0], to) && near(p.points[1], from))))
+                })
+                .count()
+        }
+
+        let mut app = app();
+        app.ui.tool = Tool::Brush;
+        let none = egui::Modifiers::NONE;
+        tool_event(&mut app, ToolEvent::Down { x: 10.0, y: 10.0, pressure: 1.0 }, none);
+        tool_event(&mut app, ToolEvent::Up { x: 30.0, y: 20.0 }, none);
+        app.sync_views();
+        let mut h = Harness::builder().with_size(egui::vec2(900.0, 700.0)).with_context(app.ctx().clone()).build_ui_state(
+            |ui, app: &mut Box<PhotocraftApp>| {
+                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| crate::canvas::testing::document_area(app, ui));
+            },
+            app,
+        );
+        h.run_steps(6);
+        let from = crate::canvas::testing::to_screen(h.state(), [30.0, 20.0]);
+        let to = crate::canvas::testing::to_screen(h.state(), [80.0, 20.0]);
+        assert_eq!(lines_from_to(&h, from, to), 0, "no line before Shift is held");
+        h.event(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+        h.event(egui::Event::PointerMoved(to));
+        h.run_steps(4);
+        assert_eq!(line_preview_start(h.state(), Tool::Brush, true), Some([30.0, 20.0]), "the preview has a start to draw from");
+        assert!(lines_from_to(&h, from, to) > 0, "the Shift-click preview line is painted from the last stroke's end to the pointer");
     }
 }
 
