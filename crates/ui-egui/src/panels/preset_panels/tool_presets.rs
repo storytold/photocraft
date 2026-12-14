@@ -114,10 +114,13 @@ fn select_with_params(app: &mut PhotocraftApp, name: &str, params: Value, defer_
     }
     // Older/imported presets can carry a tool name the shell no longer recognizes. They still
     // apply their brush to the current tool, as the engine command did before brush deferral.
-    if !defer_brush_to_next_step && let Some(b) = r["options"].get("brush").filter(|b| b.is_object()) {
-        app.run_typed("tools.setBrush", json!({"brush": b}))?;
+    if let Some(b) = r["options"].get("brush").filter(|b| b.is_object()) {
+        if !defer_brush_to_next_step {
+            app.run_typed("tools.setBrush", json!({"brush": b}))?;
+        }
         // This is a stored tool-preset brush, not a pick from the brush library. In
-        // particular, do not leave the current tool's previous brush preset current.
+        // particular, do not leave the selected tool's previous brush preset current. Clear it
+        // before a deferred Action step can pause between tool selection and its brush patch.
         app.session.tools.current_preset = None;
         app.session.tools.current_preset_occurrence = 0;
         app.session.tools.pending_preset_entry = None;
@@ -328,6 +331,10 @@ mod tests {
         app.ui.tool = Tool::Brush;
         app.ui.brush_tool = Tool::Brush;
         *app.session.tools.brush = missing_brush;
+        // Selecting the Eraser normally restores its brush-library marker alongside its
+        // remembered brush; the stored tool preset must clear this marker even while deferring
+        // the recorded brush patch to the next Action step.
+        app.session.tools.tool_presets.push((format!("{:?}", Tool::Eraser), "Chalk".into()));
         let journal_start = app.session.journal.len();
         let played = app.run("actions.play", json!({"action": "Select Partial Eraser"})).unwrap();
 
