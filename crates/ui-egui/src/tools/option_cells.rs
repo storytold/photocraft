@@ -6,14 +6,14 @@ use std::sync::Arc;
 
 use craft::behavior::{DocKey, EditEvent, EditEvents, IconId, Mixed, NumberCodec};
 use craft::ui::buttons::{Button, ButtonOutput, IconButton};
-use craft::ui::contract::{Bind, FieldLayout, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
+use craft::ui::contract::{Bind, FieldLayout, GlyphLabel, LabelKind, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
 use craft::ui::dialog::Alert;
 use craft::ui::display::{Elide, Shade, Text};
 use craft::ui::form::Field;
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::{Env, Label};
 use craft::ui::runtime::focus::{self, FocusTarget};
-use craft::ui::text::{NumberField, RangeAlert};
+use craft::ui::text::{NumberField, RangeAlert, TextWords};
 
 use crate::PhotocraftApp;
 
@@ -127,7 +127,10 @@ impl<'a> NumberCell<'a> {
         let Self { caption, mut value, range, unit, whole, alert_fractions, popup_slider, tooltip, enabled, icon, take_focus } = self;
         let mut side = SideLabel::new().scrub(true);
         if let Some(icon) = icon {
-            side = side.icon(icon).layout(FieldLayout::Inside);
+            // An inside label draws a glyph and nothing else: `SideLabel::icon` decorates a text
+            // leaf, which `FieldLayout::Inside` never shows, so the field would reserve no slot and
+            // paint nothing (#18226).
+            side = side.kind(LabelKind::Glyph(GlyphLabel::icon(icon))).layout(FieldLayout::Inside);
         }
         let mut out = NumberCellOutput { events: EditEvents::default(), out_of_range: None, rounded: false, focused: false };
         Field::new(caption.clone()).enabled(enabled).side(side).sizing(Sizing::Content).show(ui, |ui, _| {
@@ -186,6 +189,18 @@ pub(crate) struct NumberCellOutput {
 /// is open per message (the helper's rule).
 pub(crate) fn range_alert(app: &mut PhotocraftApp, ui: &egui::Ui, alert: &RangeAlert) {
     let _ = crate::dialogs::alerts::show(app, Alert::range(tl!("PhotoCraft"), alert, &Env::of(ui)));
+}
+
+/// Opens the range alert for a field whose committed text held no number: the reference keeps the
+/// value but still states the range, as it does for a number it had to clamp. `range` is the
+/// field's range and `unit` its painted unit.
+pub(crate) fn blank_range_alert(app: &mut PhotocraftApp, ui: &egui::Ui, range: RangeInclusive<f64>, unit: &str) {
+    let env = Env::of(ui);
+    let words = env.words::<TextWords>();
+    let units = env.units();
+    let end = |number: f64| words.range_end.fill(&[("n", units.number(number, 0..=0).as_str()), ("unit", unit)]);
+    let message = words.range_integer.fill(&[("low", end(*range.start()).as_str()), ("high", end(*range.end()).as_str())]);
+    crate::dialogs::alerts::alert(app, message.as_str());
 }
 
 /// A faint one-line hint after a bar's members.

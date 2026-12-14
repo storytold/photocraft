@@ -432,3 +432,85 @@ fn ui_set_toolbar_columns_sets_the_toolbar_columns_steps() {
         assert_eq!(saved(&app), before, "{bad}");
     }
 }
+
+/// The highest opaque fill at a point, including retained paint chunks from the app shell.
+fn fill_at(shapes: &[egui::epaint::ClippedShape], pos: egui::Pos2) -> Option<egui::Color32> {
+    fn fill(shape: &egui::Shape, pos: egui::Pos2) -> Option<egui::Color32> {
+        match shape {
+            egui::Shape::Rect(rect) if rect.fill.a() == 255 && rect.rect.contains(pos) => Some(rect.fill),
+            egui::Shape::Vec(shapes) => shapes.iter().rev().find_map(|shape| fill(shape, pos)),
+            egui::Shape::PaintChunk(shapes) => fill_at(shapes, pos),
+            _ => None,
+        }
+    }
+    shapes.iter().rev().filter(|shape| shape.clip_rect.contains(pos)).find_map(|shape| fill(&shape.shape, pos))
+}
+
+#[test]
+fn the_app_shell_paints_the_dock_gutter_in_the_dock_colour() {
+    use crate::theme::{AppTheme, Tokens};
+    use egui_kittest::Harness;
+
+    for theme in [AppTheme::pro_light(), AppTheme::studio(), AppTheme::pro_medium()] {
+        let mut h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).with_max_steps(64).build_eframe(move |cc| {
+            PhotocraftApp::setup_context(&cc.egui_ctx, theme.clone());
+            let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+            app.save_theme(&theme).unwrap();
+            app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+            app
+        });
+        h.run_steps(5);
+        let canvas = h.state().last_canvas_rect;
+        let column = probe::dock_columns(&h.ctx)
+            .into_iter()
+            .filter(|rect| rect.left() > canvas.right() && rect.y_range().contains(canvas.center().y))
+            .min_by(|a, b| a.left().total_cmp(&b.left()))
+            .expect("an end dock to the right of the canvas");
+        let at = egui::pos2((canvas.right() + column.left()) / 2.0, canvas.center().y);
+        assert_eq!(fill_at(&h.output().shapes, at), Some(Tokens::get(&h.ctx).dock), "the dock gutter at {at:?} is backed by the shell");
+    }
+}
+
+#[test]
+fn the_short_actions_panel_menu_opens_the_atn_picker() {
+    use std::sync::Arc;
+
+    use crate::app::framework::BuildApp;
+    use craft::behavior::dock::{Group, Workspace};
+    use craft::host::{PickKind, ScriptedFiles};
+    use egui::accesskit::Role;
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    let files = Arc::new(ScriptedFiles::held());
+    let services = crate::Services { files: Some(files.clone()), ..Default::default() };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    let dock = Node::dock(DockEdge::End, vec![Column::new(vec![Group::new(vec!["actions".to_owned()], 0)])]);
+    app.ui.docking = Arc::new(Workspace::new(Layout::new(Some(dock), Vec::new())));
+    let mut h = Harness::builder().with_size(egui::vec2(600.0, 240.0)).build_app(|ui, app| show(app, ui, false), app);
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Panel Menu").click();
+    h.run_steps(4);
+    let top = h.get_by_label("New Action…").rect().center();
+    h.hover_at(top);
+    for _ in 0..12 {
+        if let Some(row) = h.query_by_label("Load Actions…").filter(|row| row.rect().height() > 0.0 && h.ctx.content_rect().contains(row.rect().center())) {
+            row.click();
+            h.run_steps(4);
+            let requests = files.requests();
+            assert!(
+                matches!(requests.as_slice(), [request] if request.kind == PickKind::OpenMany && request.filters.len() == 1 && request.filters[0].extensions == ["atn"]),
+                "{requests:?}"
+            );
+            return;
+        }
+        h.event(egui::Event::MouseWheel {
+            source: egui::MouseWheelSource::Unknown,
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -60.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+        });
+        h.run_steps(3);
+    }
+    panic!("Load Actions is outside the short window after scrolling");
+}
