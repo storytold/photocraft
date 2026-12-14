@@ -870,6 +870,8 @@ mod paint_bucket_pattern_picker_tests;
 #[cfg(test)]
 mod panel_layers_missing_font_badge_tests;
 #[cfg(test)]
+mod panel_tab_menu_tests;
+#[cfg(test)]
 mod patch_click_deselects_tests;
 #[cfg(test)]
 mod patch_rasterize_prompt_tests;
