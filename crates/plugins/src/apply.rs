@@ -201,17 +201,21 @@ impl Plugin {
                 let si = ((row + ov) * (bw + 2 * ov) + col + ov) * n;
                 let di = (row * bw + col) * n;
                 let k = if c.selection.is_some() { sel.get(col).copied().unwrap_or(0.0) } else { 1.0 };
-                for ch in 0..n {
-                    let o = orig_full.get(si + ch).copied().unwrap_or(0.0);
-                    let mut v = data.get(si + ch).copied().unwrap_or(o);
+                let (Some(o), Some(v), Some(d)) = (orig_full.get(si..si + n), data.get_mut(si..si + n), out.get_mut(di..di + n)) else { continue };
+                for (ch, (v, o)) in v.iter_mut().zip(o).enumerate() {
                     if !v.is_finite() {
-                        v = o;
+                        *v = *o;
                     }
                     if int_depth || (c.fmt.alpha && ch == n - 1) {
-                        v = v.clamp(0.0, 1.0);
+                        *v = v.clamp(0.0, 1.0);
                     }
-                    if let Some(d) = out.get_mut(di + ch) {
-                        // As a built-in edit mixes through the selection (#9483).
+                }
+                // As a built-in edit writes back through the selection (#9483): a pixel the
+                // selection leaves out or the plug-in left as it was keeps its samples exactly.
+                if photocraft_raster::keeps_stored(k, o, &*v) {
+                    d.copy_from_slice(o);
+                } else {
+                    for ((d, o), v) in d.iter_mut().zip(o).zip(v.iter()) {
                         *d = o * (1.0 - k) + v * k;
                     }
                 }

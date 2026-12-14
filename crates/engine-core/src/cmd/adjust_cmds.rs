@@ -376,11 +376,42 @@ pub fn update_adjustment(existing: &Adjustment, p: &Value) -> Option<Result<Adju
 
 // ---------- destructive helpers ----------
 
-/// Runs `f` on the target surface's content as straight RGBA (`w × h` = content bounds), blending
-/// the result through the selection. Refused before reading when the dense buffers over the
-/// content bounds (which span the gaps between distant tiles) would pass the working budget.
-fn process_surface(surf: &mut Surface, selection: Option<&Surface>, f: &mut dyn FnMut(&mut Vec<[f32; 4]>, Rect)) -> Result<()> {
-    let r = surf.content_bounds();
+/// Whether a straight-RGBA edit changes a pixel by where it is.
+#[derive(Clone, Copy, PartialEq)]
+enum Reach {
+    /// It does (Shadows/Highlights, localized clusters): no single default pixel holds the result.
+    Spatial,
+    /// After its first run, over the layer's region, it changes a pixel the same way anywhere.
+    Anywhere,
+}
+
+/// `f` on `surf`'s pixels over `r` as straight RGBA, blended through the selection: the stored
+/// values it read, and the encoded result. Unselected pixels keep their stored values exactly
+/// (no trip through RGB).
+fn edit_region(surf: &Surface, r: Rect, selection: Option<&Surface>, f: &mut dyn FnMut(&mut Vec<[f32; 4]>, Rect)) -> (Vec<f32>, Vec<f32>) {
+    let fmt = surf.format();
+    let raw = surf.read_region(r);
+    let mut px: Vec<[f32; 4]> = raw.chunks_exact(fmt.channels()).map(|q| to_rgba(&fmt, q)).collect();
+    let orig = px.clone();
+    f(&mut px, r);
+    let out = crate::pixels::mix_through_selection(&fmt, r, &orig, &px, selection, Some(&raw));
+    (raw, out)
+}
+
+/// Runs `f` on the target surface's content as straight RGBA (`w × h` = content bounds, with
+/// `extent` too), blending the result through the selection. Refused before reading when the
+/// dense buffers over the content bounds (which span the gaps between distant tiles) would pass
+/// the working budget. A non-empty `extent` says the default pixel is opaque: an edit that
+/// reaches [`Reach::Anywhere`] then changes the default too, through the selection's default.
+fn process_surface(surf: &mut Surface, selection: Option<&Surface>, extent: Rect, reach: Reach, f: &mut dyn FnMut(&mut Vec<[f32; 4]>, Rect)) -> Result<()> {
+    let content = surf.content_bounds();
+    let r = if extent.is_empty() {
+        content
+    } else if content.is_empty() {
+        extent
+    } else {
+        content.union(&extent)
+    };
     if r.is_empty() {
         return Ok(());
     }
@@ -388,22 +419,49 @@ fn process_surface(surf: &mut Surface, selection: Option<&Surface>, f: &mut dyn 
     let n = fmt.channels();
     // The native read and the blended output (`n` f32 each), and the edited and original RGBA.
     crate::allocation::check_dense(r, (n as u64).saturating_mul(8).saturating_add(32), "this adjustment")?;
-    let raw = surf.read_region(r);
-    let mut px: Vec<[f32; 4]> = raw.chunks_exact(n).map(|q| to_rgba(&fmt, q)).collect();
-    let orig = px.clone();
-    f(&mut px, r);
-    surf.write_region(r, &crate::pixels::mix_through_selection(&fmt, r, &orig, &px, selection));
+    let (raw, mut out) = edit_region(surf, r, selection, f);
+    let default_selected = selection.is_none_or(|sel| sel.default_pixel().first().is_some_and(|v| *v > 0.0));
+    if reach == Reach::Anywhere && !extent.is_empty() && default_selected {
+        let blank = Surface::with_default(fmt, &surf.default_pixel());
+        let sel_default = selection.map(|sel| Surface::with_default(sel.format(), &sel.default_pixel()));
+        let (_, default) = edit_region(&blank, Rect::from_xywh(0, 0, 1, 1), sel_default.as_ref(), f);
+        let mut edited = Surface::with_default(fmt, &default);
+        // The selection can store holes beyond the region (off the canvas). Tile by tile, as
+        // the rect out to them may be huge; the region, written after, wins where they overlap.
+        for (coord, _) in selection.into_iter().flat_map(Surface::tiles) {
+            let t = coord.rect();
+            if !r.contains_rect(&t) {
+                edited.write_region(t, &edit_region(surf, t, selection, f).1);
+            }
+        }
+        edited.write_region(r, &out);
+        *surf = edited;
+        return Ok(());
+    }
+    // The rect around the content and `extent` can span pixels in neither (content off the
+    // canvas): they keep their stored values.
+    if !extent.is_empty() && !content.is_empty() {
+        let w = r.width() as usize;
+        let inside = |b: &Rect, x: i32, y: i32| x >= b.x0 && x < b.x1 && y >= b.y0 && y < b.y1;
+        for (i, (o, q)) in out.chunks_exact_mut(n).zip(raw.chunks_exact(n)).enumerate() {
+            let (x, y) = (r.x0 + (i % w) as i32, r.y0 + (i / w) as i32);
+            if !inside(&content, x, y) && !inside(&extent, x, y) {
+                o.copy_from_slice(q);
+            }
+        }
+    }
+    surf.write_region(r, &out);
     Ok(())
 }
 
 /// One history step running `f` on the active pixel layer (or targeted channel or layer mask).
-fn rgba_edit(s: &mut Session, label: &str, p: &Value, mut f: impl FnMut(&mut Vec<[f32; 4]>, Rect)) -> Result<Value> {
+fn rgba_edit(s: &mut Session, label: &str, p: &Value, reach: Reach, mut f: impl FnMut(&mut Vec<[f32; 4]>, Rect)) -> Result<Value> {
     let id = if p.get("layer").is_some() { Some(crate::commands::layer_param(s, p)?) } else { crate::commands::layer_param(s, p).ok() };
     if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
         return s.edit(label, |doc, _| {
             let sel = doc.selection.clone();
             if let Some(surf) = crate::channel_cmds::channel_surface_for_filter(doc, id, p)? {
-                process_surface(surf, sel.as_ref(), &mut f)?;
+                process_surface(surf, sel.as_ref(), Rect::EMPTY, reach, &mut f)?;
                 surf.prune();
             }
             Ok(Value::Null)
@@ -412,10 +470,30 @@ fn rgba_edit(s: &mut Session, label: &str, p: &Value, mut f: impl FnMut(&mut Vec
     let id = id.ok_or_else(|| EngineError::Other("no active layer".into()))?;
     s.edit(label, |doc, _| {
         let sel = doc.selection.clone();
+        let canvas = doc.bounds();
         let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
-        process_surface(surf, sel.as_ref(), &mut f)?;
+        let extent = opaque_extent(surf, sel.as_ref(), canvas);
+        process_surface(surf, sel.as_ref(), extent, reach, &mut f)?;
+        // The canvas's default pixels the edit left as they were stay untiled.
+        if !extent.is_empty() {
+            surf.prune();
+        }
         Ok(Value::Null)
     })
+}
+
+/// Where a pixel layer's untouched pixels are an opaque colour (an imported Background, a KRA
+/// layer), they are pixels too: the canvas, or the part of it the selection stores when it leaves
+/// the rest unselected, as `pixels::adjust_surface` reaches them. Empty for a transparent default.
+fn opaque_extent(surf: &Surface, selection: Option<&Surface>, canvas: Rect) -> Rect {
+    let fmt = surf.format();
+    if !fmt.alpha || surf.default_pixel().last().is_none_or(|a| *a <= 0.0) {
+        return Rect::EMPTY;
+    }
+    match selection {
+        Some(sel) if sel.default_pixel().first().is_none_or(|v| *v <= 0.0) => sel.content_bounds().intersect(&canvas),
+        _ => canvas,
+    }
 }
 
 fn has_pixels(s: &Session) -> std::result::Result<(), String> {
@@ -765,7 +843,7 @@ pub(crate) fn adjust_as_filter(kind: &str, p: &Value, surf: &Surface, histogram_
     let mut out = surf.clone();
     if kind == "replaceColor" {
         let Ok((c, fuzz, h, sat, l)) = replace_color_params("image.adjustments.replaceColor", p, [0.0, 0.0, 0.0, 1.0]) else { return Ok(None) };
-        process_surface(&mut out, None, &mut |px, _| {
+        process_surface(&mut out, None, Rect::EMPTY, Reach::Anywhere, &mut |px, _| {
             tone::replace_color(px, [c[0], c[1], c[2]], fuzz, h, sat, l);
         })?;
     } else if kind == "desaturate" {
@@ -774,7 +852,7 @@ pub(crate) fn adjust_as_filter(kind: &str, p: &Value, surf: &Surface, histogram_
             return Ok(None);
         }
     } else if kind == "equalize" {
-        process_surface(&mut out, None, &mut |px, area| {
+        process_surface(&mut out, None, Rect::EMPTY, Reach::Spatial, &mut |px, area| {
             let width = area.width() as usize;
             let cover =
                 (0..px.len()).map(|i| histogram_mask.map_or(1.0, |m| m.value(area.x0 + (i % width) as i32, area.y0 + (i / width) as i32))).collect::<Vec<_>>();
@@ -782,7 +860,7 @@ pub(crate) fn adjust_as_filter(kind: &str, p: &Value, surf: &Surface, histogram_
         })?;
     } else if kind == "shadowsHighlights" {
         let sh = shadows_highlights_params(p);
-        process_surface(&mut out, None, &mut |px, r| tone::shadows_highlights(px, r.width() as usize, r.height() as usize, &sh))?;
+        process_surface(&mut out, None, Rect::EMPTY, Reach::Spatial, &mut |px, r| tone::shadows_highlights(px, r.width() as usize, r.height() as usize, &sh))?;
     } else {
         let mode = surf.format().mode;
         let Ok(adj) = crate::adjust_params::from_params(kind, p, None, mode).map(crate::adjust_params::image_adjustment) else { return Ok(None) };
@@ -799,7 +877,7 @@ fn shadows_highlights(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(Value::Null);
     }
     let sh = shadows_highlights_params(p);
-    rgba_edit(s, "Shadows/Highlights", p, |px, r| tone::shadows_highlights(px, r.width() as usize, r.height() as usize, &sh))
+    rgba_edit(s, "Shadows/Highlights", p, Reach::Spatial, |px, r| tone::shadows_highlights(px, r.width() as usize, r.height() as usize, &sh))
 }
 
 fn shadows_highlights_params(p: &Value) -> ShadowsHighlights {
@@ -893,7 +971,8 @@ fn replace_color(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         let samples = crate::selection_cmds::ColorRangeSamples::new(s, &q).map_err(|e| bad(CMD, e.to_string()))?;
-        return rgba_edit(s, "Replace Color", p, |px, r| {
+        let reach = if localized_requested { Reach::Spatial } else { Reach::Anywhere };
+        return rgba_edit(s, "Replace Color", p, reach, |px, r| {
             let mask = samples.coverage(px, r.width() as usize, 1.0, [r.x0 as f32, r.y0 as f32]);
             tone::replace_color_masked(px, &mask, h, sat, l);
         });
@@ -907,7 +986,8 @@ fn replace_color(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         None
     };
-    rgba_edit(s, "Replace Color", p, |px, r| match localized {
+    let reach = if localized.is_some() { Reach::Spatial } else { Reach::Anywhere };
+    rgba_edit(s, "Replace Color", p, reach, |px, r| match localized {
         Some(radius) => {
             let samples: Vec<_> = points
                 .iter()
@@ -978,9 +1058,14 @@ fn match_color(s: &mut Session, p: &Value) -> Result<Value> {
     // Target statistics: the layer itself, restricted to the selection when asked.
     let target_sel = p.get("useSelectionInTarget").and_then(Value::as_bool).unwrap_or(false);
     let sel = s.active().and_then(|d| d.doc.selection.clone());
-    rgba_edit(s, "Match Color", p, |px, r| {
-        let mask: Option<Vec<f32>> = sel.as_ref().filter(|_| target_sel).map(|sel| photocraft_algo::selection::mask_from_surface(Some(sel), r));
-        let Some(target) = tone::lab_stats(px, mask.as_deref()) else {
+    // Taken by the first run, over the layer; the default pixel's run reuses them.
+    let mut stats = None;
+    rgba_edit(s, "Match Color", p, Reach::Anywhere, |px, r| {
+        let target = *stats.get_or_insert_with(|| {
+            let mask: Option<Vec<f32>> = sel.as_ref().filter(|_| target_sel).map(|sel| photocraft_algo::selection::mask_from_surface(Some(sel), r));
+            tone::lab_stats(px, mask.as_deref())
+        });
+        let Some(target) = target else {
             return;
         };
         tone::match_color(px, &target, source.as_ref(), &o);

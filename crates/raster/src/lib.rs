@@ -1811,6 +1811,16 @@ pub fn from_rgba_into(format: &PixelFormat, rgba: [f32; 4], out: &mut [f32]) -> 
     }
 }
 
+/// Whether a destructive edit that turned the pixel `orig` into `edited`, written back through a
+/// selection of coverage `k`, keeps the pixel's stored samples exactly: where the selection leaves
+/// it out, or where the edit left it as it was. Mixing `orig·(1−k) + edited·k` there could move it
+/// by a rounding step (or, through RGB, change a colour RGB can't hold). Built-in adjustments and
+/// plug-in filters decide by this one rule, so they write the same pixels.
+#[inline]
+pub fn keeps_stored<T: PartialEq + ?Sized>(k: f32, orig: &T, edited: &T) -> bool {
+    k <= 0.0 || orig == edited
+}
+
 /// A simple owned RGBA8 image, used for display and thumbnails.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rgba8Image {
