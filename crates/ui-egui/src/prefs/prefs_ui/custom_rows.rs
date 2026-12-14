@@ -120,6 +120,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             MEMORY_PERCENT => memory_percent_row(ui, draft),
             MEMORY_MB => self.memory_mb_row(ui, draft),
             RENDERING_MODE => rendering_mode_row(ui, draft),
+            super::fields::EXPORT_LOCATION => export_location_row(ui, draft),
             RAW_XMP_SIDECARS => raw_xmp_sidecars_row(ui, draft),
             GPU_BACKEND => self.gpu_rows(ui, draft),
             SCRATCH_DISKS => scratch_disks_row(ui, draft),
@@ -194,6 +195,20 @@ fn choose(ui: &mut egui::Ui, label: &str, salt: &'static str, current: String, o
         picked = Select::new(label.to_string(), Bind::given(current.clone()), &entries).id_salt(salt).show(ui).value().cloned();
     });
     picked
+}
+
+/// Export › Quick Export Location as the reference application's two radio buttons (#13783). The stored values stay
+/// `ask` and `sameFolder`.
+fn export_location_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let mut v: String = draft.get(super::fields::EXPORT_LOCATION).unwrap_or_else(|| "ask".to_string());
+    let before = v.clone();
+    ui.vertical(|ui| {
+        ui.radio_value(&mut v, "ask".to_string(), tl!("Ask where to export each time"));
+        ui.radio_value(&mut v, "sameFolder".to_string(), tl!("Export files to an assets folder next to the current document"));
+    });
+    if v != before {
+        draft.set(super::fields::EXPORT_LOCATION, &v);
+    }
 }
 
 /// The reference offers embedded DNG XMP, sidecars, or ignoring sidecars. Embedded DNG writing

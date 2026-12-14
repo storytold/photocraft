@@ -7,7 +7,7 @@ use craft::behavior::kurbo::Size;
 use craft::host::target::WindowState;
 use craft::ui::canvas::ToolHost;
 use craft::ui::contract::{Show as _, ShowContainer as _, SizeLimits};
-use craft::ui::runtime::windows::{WindowAction, WindowHost};
+use craft::ui::runtime::windows::{WindowAction, WindowHost, WindowLevel};
 use craft::ui::shell::{DocumentWindow, ScreenMode, Title, TitleBar, Wrapped};
 use craft::ui::tabs::{DocumentTab, DocumentTabs};
 use craft::window::policy::Frame;
@@ -20,8 +20,18 @@ use super::tabs::DocTab;
 use crate::PhotocraftApp;
 use crate::state::View;
 
-/// The smallest a document window gets: the Zoom Resizes Windows wrap never shrinks it below this.
+/// The smallest size that leaves room for the document window's controls.
 const MIN_SIZE: Vec2 = vec2(240.0, 160.0);
+
+/// The document's size at 100% in screen points, scaled uniformly to fit the available window area or to make room
+/// for the controls. Extreme aspect ratios may need extra room on their shorter side to meet the window minimum.
+pub(crate) fn initial_size(size: photocraft_geom::Size, available: Vec2, pixels_per_point: f32) -> Vec2 {
+    let image = vec2(size.width.max(1) as f32, size.height.max(1) as f32) / pixels_per_point;
+    let available = available.max(MIN_SIZE);
+    let minimum_scale = (MIN_SIZE.x / image.x).max(MIN_SIZE.y / image.y);
+    let maximum_scale = (available.x / image.x).min(available.y / image.y);
+    (image * 1.0_f32.max(minimum_scale).min(maximum_scale)).ceil().clamp(MIN_SIZE, available)
+}
 
 /// A Standard-mode return keeps its document while the OS reopens the two floating windows.
 #[derive(Clone, Copy)]
@@ -546,7 +556,12 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let mut clicked = false;
         let mut sampling_press = false;
         let mut sampling_viewport = egui::ViewportId::ROOT;
-        let inner = DocumentWindow::new(title).first_placed(rect).overlay(|o| o.size_limits(SizeLimits::at_least(MIN_SIZE))).show(ui, |ui, cx| {
+        // A palette stays in front of the main window while the app is active, so a click on the toolbar or a panel
+        // no longer sends the document behind it (#10893); it drops below a dialog the main window opens, staying
+        // shown, as a filter dialog previews its result on the document, and behind other apps' windows while the app
+        // is inactive.
+        let window = DocumentWindow::new(title).first_placed(rect).level(WindowLevel::Palette);
+        let inner = window.overlay(|o| o.size_limits(SizeLimits::at_least(MIN_SIZE))).show(ui, |ui, cx| {
             clicked |= ui.rect_contains_pointer(ui.max_rect()) && ui.input(|i| i.pointer.any_pressed());
             // Ctrl+Alt++ / Ctrl+Alt+- invert Resize Windows to Fit for this zoom only; the preference stays (#18196).
             // The zoom eases in over a few passes, so the press is kept until the pass that lands it. The key is
@@ -812,7 +827,7 @@ fn window_tabs(app: &PhotocraftApp, id: u64) -> Option<(Vec<DocumentTab<DocTab>>
             let i = super::tabs::document_index(app, d)?;
             let st = docs.get(i)?;
             let zoom = app.ui.views.get(i).map_or(100.0, |v| v.zoom * 100.0);
-            Some(DocumentTab::new(DocTab::Doc(d), super::tabs::tab_title_at(app, i, zoom)).modified(st.is_dirty()))
+            Some(DocumentTab::new(DocTab::Doc(d), super::tabs::tab_title_at(app, i, zoom)).modified(st.is_dirty()).spaced_mark(true))
         })
         .collect();
     let selected = DocTab::Doc(group.shown.or_else(|| group.documents.first().copied())?);
