@@ -569,8 +569,8 @@ pub fn blend_rgb_within(mode: BlendMode, cb: [f32; 3], cs: [f32; 3], top: f32) -
     }
 }
 
-/// [`blend_rgb`] on 8-bit pixels: Darker Color and Lighter Color compare whole-level
-/// luminosities of the 8-bit pixels and keep the base when the two are equal (#17533). The other
+/// [`blend_rgb`] on 8-bit pixels: Darker Color and Lighter Color compare luminosities rounded to
+/// a whole level ([`level_lum`]) and keep the base when the two are equal (#17533). The other
 /// modes are [`blend_rgb`]. 16- and 32-bit documents were not measured and keep [`blend_rgb`].
 pub fn blend_rgb_8bit(mode: BlendMode, cb: [f32; 3], cs: [f32; 3]) -> [f32; 3] {
     match mode {
@@ -592,11 +592,20 @@ pub fn blend_rgb_8bit(mode: BlendMode, cb: [f32; 3], cs: [f32; 3]) -> [f32; 3] {
     }
 }
 
-/// [`lum`] of the 8-bit pixel nearest `c`, as a whole level 0..=255; a half level rounds down.
-/// Integer arithmetic, so a half is exact.
+/// [`lum`] of `c` rounded to a whole 8-bit level 0..=255; a half level rounds down.
+///
+/// The luminosity is rounded once, not each channel first. On a whole-level pixel the two agree.
+/// Between layers the backdrop is a blend of partly transparent pixels with fractional channels, and
+/// rounding each of those adds up to half a level per channel: on psd-tools `lighter-color.psd` it
+/// turned a backdrop of 75.3 into a tie at 76 and kept it where Photoshop takes the source (#24420).
+/// `LEVEL_SLACK` keeps a whole-level pixel's exact half (`x` ending in 50) rounding down despite
+/// the f32 noise in `v · 255`.
 fn level_lum(c: [f32; 3]) -> u32 {
-    let [r, g, b] = c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u32);
-    (30 * r + 59 * g + 11 * b + 49) / 100
+    const LEVEL_SLACK: f64 = 0.05;
+    let [r, g, b] = c.map(|v| f64::from(v.clamp(0.0, 1.0)) * 255.0);
+    // 100 × luminosity in levels.
+    let x = 30.0 * r + 59.0 * g + 11.0 * b;
+    ((x + 50.0 - LEVEL_SLACK) / 100.0).floor() as u32
 }
 
 /// [`blend_rgb`] for 32-bit float documents: separable modes use [`blend_channel_hdr`], and the
