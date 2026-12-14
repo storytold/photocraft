@@ -72,7 +72,7 @@ fn authorize(app: &PhotocraftApp) -> Result<(), String> {
         gate(RAW_SAVE_IMAGES, &params).map_err(|e| e.to_string())?;
     }
     match app.services.automation_command.as_ref() {
-        Some(judge) => judge(RAW_SAVE_IMAGES, &params),
+        Some(judge) => judge(RAW_SAVE_IMAGES, &params).map_err(|error| error.to_string()),
         None if gate.is_some() => Ok(()),
         None => Err(format!("automation command `{RAW_SAVE_IMAGES}` is refused: no automation policy is available to judge it")),
     }

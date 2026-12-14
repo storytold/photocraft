@@ -238,7 +238,7 @@ pub(crate) fn delete_key_deletes_work_path(app: &PhotocraftApp) -> bool {
 /// Curvature Pen or Path Selection is [`delete_key_deletes_work_path`]. With Path Selection on a
 /// shape layer, a saved path or a vector mask, the selected components go
 /// (`path.deleteComponents`), or with none selected the targeted saved path (#13269); the layer
-/// stays. Direct Selection's shape layer path isn't measured: the key keeps deleting the layer.
+/// stays. Direct Selection on a shape layer with nothing selected deletes the layer (#13291).
 pub(crate) fn delete_key_edits_path(app: &PhotocraftApp) -> Option<(&'static str, Value)> {
     if delete_key_deletes_work_path(app) {
         return Some(("path.delete", json!({"name": "work"})));
@@ -288,8 +288,9 @@ pub(crate) fn delete_key_edits_path(app: &PhotocraftApp) -> Option<(&'static str
     match target_path(app)?.0 {
         PathRef::Work => Some(("path.delete", json!({"name": "work"}))),
         PathRef::Saved(i) => Some(("path.delete", json!({"name": st.doc.paths.get(i)?.name}))),
-        // As the Paths panel's trash does with a vector mask's row.
-        PathRef::Layer(id) if targeted_vector_mask_id(app) == Some(id) => Some(("layer.vectorMask.delete", json!({"layer": id}))),
+        // One "Delete Path" step; the Paths panel's trash keeps `layer.vectorMask.delete` (#13291).
+        PathRef::Layer(id) if targeted_vector_mask_id(app) == Some(id) => Some(("path.delete", json!({"name": "layer", "layer": id}))),
+        // A shape layer's own path: measured (#13291), the key deletes the whole shape layer ("Delete Layer"), so fall through to the layer delete.
         _ => None,
     }
 }
@@ -676,21 +677,45 @@ fn outline_snap(
 
 /// `line`, a smart guide of the snap of the moved outline `path`, reaching from the far end of its target to where
 /// `path` meets the line, as in the reference application: an ellipse's edge line ends at its anchor on that edge,
-/// not at the corner of its bounds. A line over the whole canvas (guides, the canvas centre and edges) stays.
+/// not at the corner of its bounds. Full-canvas guides and guides already joining two centres keep their spans.
 fn meeting_line(
     targets: &craft::behavior::geometry::SnapTargets,
     path: &Path,
     line: craft::behavior::geometry::SnapLine,
 ) -> craft::behavior::geometry::SnapLine {
-    use craft::behavior::geometry::SnapKinds;
-    let Some(touch) = line.span.and(meets(path, line.along, line.position)) else { return line };
+    use craft::behavior::geometry::{SnapKind, SnapKinds};
+    let Some(((from, to), touch)) = line.span.zip(meets(path, line.along, line.position)) else { return line };
     // The target the snap drew the line for: the first of its kind on that line, as `snap_rect_of` takes it.
     let Some((lo, hi)) = targets.nearest_within(line.along, line.position, Some(touch), 1e-9, SnapKinds::only(line.kind)).and_then(|t| t.span) else {
         return line;
     };
+    // A centre-to-centre guide supplied by the snapper stops within the target's span.
+    // An edge snapped to the same kind of target still spans both outlines.
+    if line.kind == SnapKind::LayerCenter && (from > lo || to < hi) {
+        return rounded_centre_line(path, line, (from, to), (lo, hi));
+    }
     let mut ended = line;
     ended.span = Some((lo.min(touch.0), hi.max(touch.1)));
     ended
+}
+
+/// A centre-to-centre `line` whose moving end is the centre of `path`, the outline at the whole-pixel offset the release
+/// commits, not the snapper's unrounded centre. The target's end stays: it is the end of `span` nearer the middle of
+/// the target's extent `target`. A whole-pixel drag keeps the span it had.
+fn rounded_centre_line(
+    path: &Path,
+    mut line: craft::behavior::geometry::SnapLine,
+    span: (f64, f64),
+    target: (f64, f64),
+) -> craft::behavior::geometry::SnapLine {
+    use craft::behavior::geometry::{across_axis, coordinate_across};
+    let Some(b) = outline_bounds(path) else { return line };
+    let centre = EditPoint::new((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0);
+    let moving = coordinate_across(across_axis(line.along), centre);
+    let middle = (target.0 + target.1) / 2.0;
+    let fixed = if (span.0 - middle).abs() <= (span.1 - middle).abs() { span.0 } else { span.1 };
+    line.span = Some((fixed.min(moving), fixed.max(moving)));
+    line
 }
 
 /// Where the outline of `path` meets the line at `position` that runs `along` an axis, as the extent along that line:
