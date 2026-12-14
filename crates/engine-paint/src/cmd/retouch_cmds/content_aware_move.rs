@@ -543,30 +543,35 @@ pub(super) fn read(doc: &mut Document, t: Target, p: &Value, rect: Rect) -> Resu
 /// should show there). With the transparency lock, alpha is kept and transparent pixels stay as
 /// they are. Returns the written rectangle. Shared with the Remove Tool.
 pub(super) fn replace(doc: &mut Document, t: Target, p: &Value, out: &Region, mask: &[bool]) -> Result<Rect> {
+    replace_weighted(doc, t, p, out, mask.iter().map(|&m| f32::from(m)))
+}
+
+/// Remove can replace a fraction of a pixel at a soft selection edge. Move and Patch
+/// already blended their results and pass only zero or one.
+pub(super) fn replace_weighted(doc: &mut Document, t: Target, p: &Value, out: &Region, weights: impl ExactSizeIterator<Item = f32>) -> Result<Rect> {
     let (surf, lock) = crate::channel_cmds::target_surface(doc, t.id, p)?;
     let fmt = surf.format();
     let a = alpha_index(&fmt);
     let rect = out.rect;
     let mut px = surf.read_region(rect);
     let n = out.ch;
-    if px.len() != out.data.len() || mask.len() * n != px.len() {
+    if n != fmt.channels() || px.len() != out.data.len() || weights.len() * n != px.len() {
         return Err(EngineError::Other("internal error: fill buffers disagree in size".into()));
     }
-    for ((dst, src), m) in px.chunks_exact_mut(n).zip(out.data.chunks_exact(n)).zip(mask) {
-        if !*m {
+    let locked_alpha = a.filter(|_| lock);
+    let channels = locked_alpha.unwrap_or(n);
+    for ((dst, src), weight) in px.chunks_exact_mut(n).zip(out.data.chunks_exact(n)).zip(weights) {
+        if weight <= 0.0 || locked_alpha.is_some_and(|ai| dst[ai] <= 0.0) {
             continue;
         }
-        match a.filter(|_| lock) {
-            Some(ai) => {
-                if dst.get(ai).is_some_and(|v| *v > 0.0) {
-                    for (c, (d, s)) in dst.iter_mut().zip(src).enumerate() {
-                        if c != ai {
-                            *d = *s;
-                        }
-                    }
-                }
+        if weight == 1.0 {
+            dst[..channels].copy_from_slice(&src[..channels]);
+        } else if let Some(ai) = a.filter(|_| !lock) {
+            photocraft_paint::retouch::mix_premultiplied(dst, src, ai, weight);
+        } else {
+            for (d, s) in dst.iter_mut().zip(src).take(channels) {
+                *d = *d * (1.0 - weight) + *s * weight;
             }
-            None => dst.copy_from_slice(src),
         }
     }
     surf.write_region(rect, &px);
