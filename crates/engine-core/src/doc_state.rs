@@ -133,6 +133,10 @@ pub struct DocState {
     /// [`Self::former_background`]: the Art History Brush (not measured) still finds that layer
     /// under its old id in a source from before the step, as before #12621. Kept for the session only.
     pub(crate) layer_from_background: Option<LayerId>,
+    /// Type layers that still carry the Type tool's provisional "Layer N" name (`type.create`'s
+    /// `provisionalName`): text edits leave it alone, even when the text happens to read the same,
+    /// until a `type.edit` with `name` (the first commit) replaces it (#12047). Kept for the session only.
+    pub(crate) provisional_names: std::collections::HashSet<LayerId>,
     /// The count of steps whose damage was not empty: pixel thumbnails (the Channels panel's composite and colour
     /// rows) change only when it moves, so a selection-only or view-only step keeps them. Written only by
     /// `Session::dispatch` and the job apply path.
@@ -247,6 +251,7 @@ impl DocState {
             typed_names: Default::default(),
             former_background: None,
             layer_from_background: None,
+            provisional_names: Default::default(),
             pixel_revision: 0,
         }
     }
