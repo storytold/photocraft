@@ -11,6 +11,17 @@ pub(crate) fn adjustment_layer_active(st: &photocraft_engine::DocState) -> bool 
     st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Adjustment(_)))
 }
 
+/// The Mixer Brush refuses an adjustment layer's content instead of painting the mask it falls back to (#17750):
+/// measured on an Invert adjustment layer with a mask. Other adjustment kinds, and a layer with no mask, keep their
+/// behaviour (not measured).
+pub(crate) fn mixer_refuses_adjustment_content(st: &photocraft_engine::DocState) -> bool {
+    st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(mixer_refuses_layer)
+}
+
+fn mixer_refuses_layer(l: &photocraft_doc::Layer) -> bool {
+    l.mask.is_some() && matches!(l.content, photocraft_doc::LayerContent::Adjustment(photocraft_doc::Adjustment::Invert))
+}
+
 impl PhotocraftApp {
     /// The visible Quick Mask's document-space frame, using the live channel rather than the
     /// selection that was transferred into it on entry.
@@ -40,13 +51,20 @@ impl PhotocraftApp {
         }
         // A filter mask is painted, filled and filtered in place; it doesn't float or move, and
         // Edit › Transform, Apply Image and the dialog filters act on the smart object.
+        // The Mixer Brush on measured adjustment content takes the mask only when it is targeted, not by a fallback.
+        // The layer the command addresses (a script's `layer` param, else the active one), and not with a vector mask targeted.
+        let mixer_content = id == "paint.mixerBrush"
+            && !self.vector_mask_targeted()
+            && self.session.active().is_some_and(|st| {
+                photocraft_engine::cmd::layer_param(&self.session, &params).ok().and_then(|l| st.doc.layer(l)).is_some_and(mixer_refuses_layer)
+            });
         let target = if self.filter_mask_targeted() && photocraft_engine::channel_cmds::follows_filter_mask(id) {
             "filterMask"
         } else if self.vector_mask_targeted() && photocraft_engine::channel_cmds::follows_vector_mask_target(id) {
             // The Layers panel targets a vector mask: the Rotate/Flip presets turn its path
             // alone, whether it is linked or not (#12283).
             "vectorMask"
-        } else if self.layer_mask_targeted_with_adjustment_fallback(id != "paint.backgroundEraser") {
+        } else if self.layer_mask_targeted_with_fallbacks(id != "paint.backgroundEraser" && !mixer_content, !mixer_content) {
             "mask"
         } else {
             return params;
@@ -90,10 +108,12 @@ impl PhotocraftApp {
     /// is an adjustment layer (no pixels of its own), or every colour channel is off and that mask
     /// is the picture. An alpha channel or Quick Mask wins, as the engine routes those itself.
     pub fn layer_mask_targeted(&self) -> bool {
-        self.layer_mask_targeted_with_adjustment_fallback(true)
+        self.layer_mask_targeted_with_fallbacks(true, true)
     }
 
-    fn layer_mask_targeted_with_adjustment_fallback(&self, adjustment_fallback: bool) -> bool {
+    /// `adjustment_fallback`: an adjustment layer's mask counts as targeted; `colors_off_fallback`: so does the mask
+    /// when every colour channel is off.
+    fn layer_mask_targeted_with_fallbacks(&self, adjustment_fallback: bool, colors_off_fallback: bool) -> bool {
         let Some(st) = self.session.active() else { return false };
         if photocraft_engine::mask_view_cmds::current(st).is_some_and(|v| v.filter) {
             return false;
@@ -114,7 +134,7 @@ impl PhotocraftApp {
         }
         let colors_off = st.channel_view.visible_colors(photocraft_engine::channel_cmds::color_count(&st.doc)) == 0;
         let alpha_on = (0..st.doc.channels.len()).any(|i| st.channel_view.alpha_shown(i));
-        colors_off && !alpha_on
+        colors_off_fallback && colors_off && !alpha_on
     }
 
     /// Targeting the pixels, the layer mask or the vector mask ends a shown filter mask (⌥-click

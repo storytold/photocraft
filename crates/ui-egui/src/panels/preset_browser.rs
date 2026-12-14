@@ -267,6 +267,9 @@ fn canvas_zone(app: &PhotocraftApp) -> DropZone {
 /// The browser footer's own controls.
 type Footer<'a> = Box<dyn Fn(&mut egui::Ui) + 'a>;
 
+/// A panel's own rows of a row's right-click menu, after the standard ones.
+type RowItems<'a> = Box<dyn Fn(&PresetKey) -> Vec<Entry<String>> + 'a>;
+
 /// How one panel's browser differs from the common one.
 #[derive(Default)]
 struct Look<'a> {
@@ -284,6 +287,10 @@ struct Look<'a> {
     flat: bool,
     /// How the list view shows its rows, when the panel sets it instead of the thumbnail size slider.
     list_style: Option<PresetListStyle>,
+    /// The panel's own rows of a row's right-click menu, after Rename and Delete; they report `PresetEvent::Menu`.
+    row_items: Option<RowItems<'a>>,
+    /// A number that changes whenever `row_items` would answer differently.
+    host_version: Option<u64>,
 }
 
 /// Shows `panel`'s browser over the presets of `source`, and returns its events with the keys of the rows it showed,
@@ -328,6 +335,12 @@ fn show(
     }
     if !look.flat {
         browser = browser.reorder(PresetReorder::items_and_groups());
+    }
+    if let Some(items) = look.row_items {
+        browser = browser.row_items(move |key: &PresetKey| items(key));
+    }
+    if let Some(version) = look.host_version {
+        browser = browser.host_version(version);
     }
     let out = browser.browser_id(browser_id(panel)).default_open(DefaultOpen::First).thumb_range(THUMB_RANGE).drop_zone(zone).footer(footer).show(ui);
     presets.browsers.insert(panel.id.to_string(), state);
@@ -1021,6 +1034,22 @@ pub fn finish_custom_shape(app: &mut PhotocraftApp, rect: [f64; 4], keep: bool, 
 #[path = "tool_presets_panel_menu_tests.rs"]
 mod tool_presets_panel_menu_tests;
 
+/// The command value of the Tool Presets row menu's Convert to Brush Preset.
+const CONVERT_TO_BRUSH_PRESET: &str = "convertToBrushPreset";
+
+/// The Tool Presets panel's own rows of a preset's right-click menu: Convert to Brush Preset, greyed for a preset of
+/// another tool than the Brush. `presets` are the listed presets as (name, tool name).
+fn tool_preset_row_items(presets: &[(String, String)], key: &PresetKey) -> Vec<Entry<String>> {
+    let PresetKey::Item(name) = key else { return Vec::new() };
+    let Some((_, tool)) = presets.iter().find(|(preset, _)| preset == name) else { return Vec::new() };
+    let entry = Entry::new(CONVERT_TO_BRUSH_PRESET.to_owned(), tl!("Convert to Brush Preset").to_owned());
+    if photocraft_engine::presets::tools::converts_to_brush_preset(tool) {
+        vec![entry]
+    } else {
+        vec![entry.enabled(false).disabled_reason(tl!("Only presets of the brush tools convert to brush presets.").to_owned())]
+    }
+}
+
 /// Window › Tool Presets: a click applies the preset's tool and options. Current Tool Only lists the current tool's
 /// presets.
 pub fn tool_presets_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
@@ -1036,12 +1065,16 @@ pub fn tool_presets_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     };
     let zone = canvas_zone(app);
     let list_style = tool_presets_rows_style(tool_presets_list_style(app), &Env::of(ui));
+    let mut version = DefaultHasher::new();
+    presets.hash(&mut version);
     let look = Look {
         list: true,
         flat: true,
         empty: Some(if only { tl!("No tool presets are defined for the current tool.") } else { tl!("No tool presets.") }),
         leading: Some(Box::new(leading)),
         list_style: Some(list_style),
+        row_items: Some(Box::new(|key: &PresetKey| tool_preset_row_items(&presets, key))),
+        host_version: Some(version.finish()),
         ..Look::default()
     };
     let (events, keys) = show(&mut app.ui.presets_ui, zone, ui, TOOL_PRESETS, &source, look);
@@ -1497,6 +1530,12 @@ fn panel_act(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEvent<Preset
     if panel.id == TOOL_PRESETS.id && matches!(event, PresetEvent::Footer(PresetFooterEvent::New)) {
         return Some(Act::NewToolPreset);
     }
+    if panel.id == TOOL_PRESETS.id
+        && let PresetEvent::Menu { target: PresetKey::Item(key), command, .. } = event
+        && command == CONVERT_TO_BRUSH_PRESET
+    {
+        return Some(Act::Run("tool.presets.convert".into(), json!({"preset": key})));
+    }
     let (key, add, at) = match event {
         PresetEvent::Select { key: PresetKey::Item(key), mods, .. } | PresetEvent::Activate { key: PresetKey::Item(key), mods, .. } => (key, mods.shift, None),
         PresetEvent::DropAt { key: PresetKey::Item(key), at, .. } => (key, false, Some(*at)),
@@ -1573,8 +1612,15 @@ fn moved_key(item_key: &str, dest: &str) -> String {
 
 /// What a command's reply changes in the panel: the selection follows a rename (of the preset, its subgroup or its
 /// folder) and a move to the preset's new folder, a delete clears it, a new group and a new preset open their
-/// rename.
+/// rename, and a tool preset converted to a brush preset opens the Brushes panel.
 fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event: &PresetEvent<PresetKey>, reply: &Value, rows: &[PresetKey]) {
+    if panel.id == TOOL_PRESETS.id
+        && let PresetEvent::Menu { command, .. } = event
+        && command == CONVERT_TO_BRUSH_PRESET
+    {
+        let _ = crate::panels::panel_docking::show_panel(app, "brushes", Some(true));
+        return;
+    }
     let ui = &mut app.ui.presets_ui;
     match event {
         PresetEvent::Rename { key: PresetKey::Item(key), text, .. } if ui.selected.get(panel.id) == Some(key) => {

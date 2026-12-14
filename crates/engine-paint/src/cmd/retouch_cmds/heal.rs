@@ -3,7 +3,8 @@ use super::periodic;
 use super::sampling::{SampleLayers, composite_region, sample_all_layers, sample_layers};
 use super::{
     BlendMode, CompleteParams, Document, EngineError, LayerId, MAX_STROKE_PIXELS, PixelFormat, Rect, Region, Result, Session, Stroke, Surface, Value,
-    apply_coverage, bad, coverage, damage_json, flag, inpaint, json, parse_brush, poisson, reject_huge_stroke, restore_coverage, run_stroke, string,
+    apply_coverage, bad, coverage, damage_json, flag, history_eraser_takes_time, inpaint, json, parse_brush, poisson, reject_huge_stroke, restore_coverage,
+    run_stroke, string,
 };
 
 /// Grow a stroke's coverage map by `m` pixels of zero coverage (a Dirichlet boundary for the solve).
@@ -365,6 +366,7 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
     // thin stroke across a large canvas would still ask for the whole box. Refuse it from the
     // points and brush size, before the source surface is cloned or anything is rendered (#4961).
     reject_huge_stroke(CMD, &stroke)?;
+    let timed = stroke.brush.build_up && history_eraser_takes_time(s, p, CMD);
     let erase = flag(p, "eraseToHistory", false);
     let behind = !erase && history_behind(p);
     // #17837: in Indexed Color and Bitmap documents, History Brush works as Threshold: a hard
@@ -407,7 +409,10 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let fmt = surf.format();
         let src = if src_surface.format() == fmt { src_surface } else { src_surface.convert(fmt) };
-        let (bounds, cov) = if erase {
+        let (bounds, cov) = if timed {
+            photocraft_paint::retouch::stationary_airbrush_coverage_within(&stroke, MAX_STROKE_PIXELS)
+                .ok_or_else(|| bad(CMD, "Erase to History exceeded the stroke budget. Use a smaller brush or a shorter stroke."))?
+        } else if erase {
             coverage(CMD, &stroke)?
         } else if let Some(ts) = &threshold_stroke {
             photocraft_paint::retouch::history_brush_coverage_within(ts, MAX_STROKE_PIXELS)

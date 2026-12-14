@@ -725,9 +725,10 @@ macro_rules! selection_menu {
     };
 }
 
-/// Photoshop's selection-tool context menu with an active selection, in its order. Its Generative
-/// Fill row has no PhotoCraft command and is left out. Rows stay visible and normally follow
-/// their menu-bar twins, with additional mode restrictions for the marquee and lasso menus.
+/// The selection menu the selection tools without a measured table of their own (Magic Wand,
+/// Quick Selection, Content-Aware Move outside its selection) show with an active selection. Its
+/// Generative Fill row has no PhotoCraft command and is left out. Rows stay visible and follow
+/// their menu-bar twins.
 pub const SELECTION_MENU: &[Row] = selection_menu![
     Some(("Distort", "edit.transform.distort")),
     Some(("Perspective", "edit.transform.perspective")),
@@ -863,9 +864,10 @@ fn patch_mode(command: &str) -> Option<&'static str> {
 }
 
 /// The selection menu as measured in the reference application with the Red Eye tool (#12577),
-/// the Object Selection tool (#12866), the Quick Selection tool (#12935) and the Horizontal Type
-/// tool away from text (#12042): no Distort or Perspective, and Delete and Fill Selection after
-/// the fills.
+/// the Object Selection tool (#12866), the Quick Selection tool (#12935), the Horizontal Type
+/// tool away from text (#12042) and the marquee and lasso tools (#19566), which add mode
+/// restrictions in Indexed and Bitmap (#19572): no Distort or Perspective, and Delete and Fill
+/// Selection after the fills.
 pub const MEASURED_SELECTION_MENU: &[Row] = selection_menu![
     None,
     Some(("Fill…", "edit.fill")),
@@ -1461,9 +1463,28 @@ pub fn is_view_tool(tool: Tool) -> bool {
     matches!(tool, Tool::Zoom | Tool::Hand)
 }
 
-/// The selection tools' rows, with or without an active selection.
-pub fn selection_rows(has_selection: bool) -> &'static [Row] {
-    if has_selection { SELECTION_MENU } else { NO_SELECTION_MENU }
+/// The selection tools' rows, with or without an active selection. With one, the marquee and
+/// lasso tools (and the Patch tool outside its selection, which opens the Lasso's menu) show the
+/// measured table: no Distort or Perspective, Delete and Fill Selection after the fills (#19566).
+pub fn selection_rows(tool: Tool, has_selection: bool) -> &'static [Row] {
+    if !has_selection {
+        return NO_SELECTION_MENU;
+    }
+    if matches!(
+        tool,
+        Tool::RectMarquee
+            | Tool::EllipseMarquee
+            | Tool::SingleRowMarquee
+            | Tool::SingleColumnMarquee
+            | Tool::Lasso
+            | Tool::PolygonLasso
+            | Tool::MagneticLasso
+            | Tool::Patch
+    ) {
+        MEASURED_SELECTION_MENU
+    } else {
+        SELECTION_MENU
+    }
 }
 
 /// The rows of an open menu. The crop, layer and brush-mode menus build theirs per menu: empty here.
@@ -1512,7 +1533,7 @@ pub fn rows(menu: &CanvasToolMenu) -> &'static [Row] {
             } else if inside_selection(menu) {
                 if menu.tool == Tool::Patch { PATCH_INSIDE_SELECTION_MENU } else { CAM_INSIDE_SELECTION_MENU }
             } else {
-                selection_rows(menu.has_selection)
+                selection_rows(menu.tool, menu.has_selection)
             }
         }
     }
@@ -1804,8 +1825,7 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
         MenuKind::Layers { .. } | MenuKind::BrushMode { .. } => return true,
         MenuKind::Tool => {}
     }
-    // #19572: these selection-menu rows stay visible in Indexed and Bitmap documents.
-    if menu.has_selection
+    let selection_menu = menu.has_selection
         && matches!(
             menu.tool,
             Tool::RectMarquee
@@ -1816,25 +1836,37 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
                 | Tool::PolygonLasso
                 | Tool::MagneticLasso
         )
-        && app.session.active().is_some_and(|st| {
-            st.doc.selection.is_some()
-                && match st.doc.mode {
-                    ColorMode::Indexed | ColorMode::Bitmap => {
-                        matches!(
-                            command,
-                            "select.selectAndMask"
-                                | "layer.new.layerViaCopy"
-                                | "layer.new.layerViaCut"
-                                | "layer.new.layer"
-                                | "edit.contentAwareFill"
-                                | "filter.lastFilter"
-                        ) || (st.doc.mode == ColorMode::Bitmap && command == "edit.freeTransform")
-                    }
-                    _ => false,
-                }
+        && app.session.active().is_some_and(|st| st.doc.selection.is_some());
+    // #19572: these selection-menu rows stay visible in Indexed and Bitmap documents.
+    if selection_menu
+        && app.session.active().is_some_and(|st| match st.doc.mode {
+            ColorMode::Indexed | ColorMode::Bitmap => {
+                matches!(
+                    command,
+                    "select.selectAndMask"
+                        | "layer.new.layerViaCopy"
+                        | "layer.new.layerViaCut"
+                        | "layer.new.layer"
+                        | "edit.contentAwareFill"
+                        | "filter.lastFilter"
+                ) || (st.doc.mode == ColorMode::Bitmap && command == "edit.freeTransform")
+            }
+            _ => false,
         })
     {
         return false;
+    }
+    // #19571: the selection menu greys rows by the active layer's state; Last Filter follows the
+    // rule of the filter it repeats, which is what it runs.
+    if selection_menu {
+        if command == "filter.lastFilter"
+            && let Some((filter, _)) = photocraft_engine::filters::last_filter(&app.session)
+        {
+            return crate::menus::is_enabled(app, &filter) && !crate::enable_rules::selection_menu_layer_blocks(app, &filter);
+        }
+        if crate::enable_rules::selection_menu_layer_blocks(app, command) {
+            return false;
+        }
     }
     if is_eyedropper(menu) {
         return eyedropper_size(command).is_some() || (matches!(command, EYEDROPPER_COPY_HTML | EYEDROPPER_COPY_HEX) && menu.color.is_some());
@@ -1950,6 +1982,10 @@ fn open_at_from(app: &mut PhotocraftApp, tool: Tool, mods: Mods, at: Pos2, doc: 
         }
         Some(ContextPopup::BrushPicker) => {
             crate::brush_picker::open(app, [at.x, at.y]);
+            true
+        }
+        Some(ContextPopup::GradientPicker) => {
+            crate::gradient_ui::open_picker(app, [at.x, at.y]);
             true
         }
         None => false,
@@ -2535,6 +2571,7 @@ pub(crate) fn run(
     }
     crate::brush_picker::show_at(ui, app);
     crate::panels::preset_browser::show_shape_popover(ui, app);
+    crate::gradient_ui::show_picker(ui, app);
 }
 
 #[cfg(test)]
@@ -2549,6 +2586,9 @@ mod canvas_selection_menu_locked_and_adjustment_tests;
 #[path = "canvas_selection_menu_mode_greying_tests.rs"]
 mod canvas_selection_menu_mode_greying_tests;
 
+#[cfg(test)]
+#[path = "canvas_selection_menu_order_tests.rs"]
+mod canvas_selection_menu_order_tests;
 #[cfg(test)]
 #[path = "type_edit_menu_rows_tests.rs"]
 mod type_edit_menu_rows_tests;
