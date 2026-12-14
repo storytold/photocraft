@@ -309,9 +309,6 @@ pub(crate) fn journal_params(_: &Session, id: &str, params: &mut Value) {
         && let Some(object) = params.as_object_mut()
     {
         object.remove("brushBase");
-        // Tool switching and brush deferral are desktop coordination details. An Action replays
-        // the stable preset choice against the active session brush, as older recordings do.
-        object.remove("deferBrush");
     }
 }
 
