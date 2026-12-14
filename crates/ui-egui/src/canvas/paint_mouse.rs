@@ -482,6 +482,8 @@ pub(crate) enum ContextPopup {
     Menu(MenuKind),
     /// The Brush Preset picker.
     BrushPicker,
+    /// The gradient preset picker of the Gradient tool (#12013).
+    GradientPicker,
 }
 
 fn type_background_click_id(app: &PhotocraftApp) -> Option<(egui::Id, egui::Id)> {
@@ -605,6 +607,10 @@ pub(crate) fn context_popup(app: &mut PhotocraftApp, tool: Tool, mods: Mods, doc
     // A waiting Remove stroke takes no right-click: nothing opens over its tint (#12551).
     if right_click_picker(tool) && !crate::retouch_ui::remove_pending_live(app) {
         return Some(ContextPopup::BrushPicker);
+    }
+    // The Gradient tool opens its preset picker over a pixel layer, in both modes (#12013).
+    if tool == Tool::Gradient && crate::gradient_ui::right_click_picks_preset(app) {
+        return Some(ContextPopup::GradientPicker);
     }
     if menu::editing_text(app, tool) {
         if source == ContextSource::Pointer && mods == Mods::NONE && take_type_background_release(app, doc) {

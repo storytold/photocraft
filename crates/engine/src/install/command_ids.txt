@@ -928,6 +928,7 @@ tool.presets.edit
 tool.presets.reset
 tool.presets.sortByTool
 tool.presets.convertAll
+tool.presets.convert
 cloneSource.list
 cloneSource.select
 cloneSource.set
