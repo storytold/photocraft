@@ -32,7 +32,7 @@ impl PhotocraftApp {
             return result.map_err(EngineError::Other);
         }
         if let Some(result) = crate::dialogs::convert_layers_prompt::intercept(self, id, &params) {
-            return result;
+            return result.map_err(EngineError::Other);
         }
         if let Some(result) = delete_layer_prompt::intercept(self, id, &params) {
             return result.map_err(EngineError::Other);
