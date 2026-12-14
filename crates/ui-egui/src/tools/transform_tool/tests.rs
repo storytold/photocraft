@@ -572,16 +572,16 @@ fn save_for_web_is_off_under_a_pending_transform() {
 fn share_is_refused_under_a_pending_transform() {
     let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
     let ctx = app.ctx().clone();
-    assert!(crate::transform_tool::intercept(&mut app, "file.export.shareJpg").is_none(), "not refused with no box");
+    assert!(crate::transform_tool::intercept(&mut app, "file.export.shareJpg", &json!({})).is_none(), "not refused with no box");
     crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
-    assert!(matches!(crate::transform_tool::intercept(&mut app, "file.export.shareJpg"), Some(Err(_))), "refused under the box");
+    assert!(matches!(crate::transform_tool::intercept(&mut app, "file.export.shareJpg", &json!({})), Some(Err(_))), "refused under the box");
     assert!(crate::menus::invoke(&mut app, &ctx, "file.export.shareJpg", json!({})).is_err(), "Share doesn't run");
     let path = std::env::temp_dir().join(format!("pc-share-{}.jpg", std::process::id())).to_string_lossy().into_owned();
     let r = app.run("file.export.share", json!({"path": path}));
     assert!(r.is_err() && !std::path::Path::new(&path).exists(), "nor does the engine command write");
     assert!(app.ui.transform.is_some(), "the box stays open");
     cancel(&mut app);
-    assert!(crate::transform_tool::intercept(&mut app, "file.export.shareJpg").is_none(), "not refused after the box closes");
+    assert!(crate::transform_tool::intercept(&mut app, "file.export.shareJpg", &json!({})).is_none(), "not refused after the box closes");
 }
 
 /// Layer › Copy CSS reads the committed document, so, as Save for Web (#6737), it is off while a
@@ -2282,11 +2282,11 @@ fn warp_mode_drags_a_cylinders_handles_and_commits_it_as_a_cylinder() {
     assert_eq!(&moved[4..], &before[4..], "the shape is unchanged");
     settle(&mut app);
     // Undo and Redo step through the drags inside the session.
-    let _ = intercept(&mut app, "edit.undo");
+    let _ = intercept(&mut app, "edit.undo", &json!({}));
     assert_eq!(cylinder_of(&app), before, "undo takes back the move");
-    let _ = intercept(&mut app, "edit.undo");
+    let _ = intercept(&mut app, "edit.undo", &json!({}));
     assert!((cylinder_of(&app)[6] - v0[6]).abs() < 1e-9, "undo takes back the wrap: {:?}", cylinder_of(&app));
-    let _ = intercept(&mut app, "edit.redo");
+    let _ = intercept(&mut app, "edit.redo", &json!({}));
     assert!((cylinder_of(&app)[6] - wrapped[6]).abs() < 1e-9, "redo: {:?}", cylinder_of(&app));
     let v = cylinder_of(&app);
     let steps = app.session.active().unwrap().history.past_len();
@@ -2357,10 +2357,10 @@ fn leaving_warp_mode_restores_the_stored_warps_render() {
     enter_warp(&mut app, &ctx);
     settle(&mut app);
     assert_eq!((texels(&app), rect(&app)), ([24, 24], [8.0, 8.0, 32.0, 32.0]), "and back again, without a re-render");
-    let _ = intercept(&mut app, "edit.undo");
+    let _ = intercept(&mut app, "edit.undo", &json!({}));
     assert!(open(&app).session.warp().is_none());
     assert_eq!((texels(&app), rect(&app)), (warped, box0), "undo into Free Transform");
-    let _ = intercept(&mut app, "edit.redo");
+    let _ = intercept(&mut app, "edit.redo", &json!({}));
     assert_eq!((texels(&app), rect(&app)), ([24, 24], [8.0, 8.0, 32.0, 32.0]), "redo into Warp");
     leave_warp(&mut app);
     assert_eq!((texels(&app), rect(&app)), (warped, box0), "leaving after a redo");
@@ -2615,15 +2615,15 @@ fn entering_warp_keeps_a_smart_object_box_edits_to_undo() {
         let (got, want) = (session_warp(&app).warp.map(at.x, at.y), map.apply(at));
         assert!((got.0 - want.x).abs() < 1e-6 && (got.1 - want.y).abs() < 1e-6, "the mesh follows the scaled box: {got:?} vs {want:?}");
     }
-    let _ = intercept(&mut app, "edit.undo");
+    let _ = intercept(&mut app, "edit.undo", &json!({}));
     let t = open(&app);
     assert!(t.session.warp().is_none(), "Undo left Warp");
     assert_eq!((rect_of(t), quad_of(t)), (source, scaled), "the scaled box over the object");
-    let _ = intercept(&mut app, "edit.undo");
+    let _ = intercept(&mut app, "edit.undo", &json!({}));
     assert_eq!(quad_of(open(&app)), opened, "the scale is taken back");
     assert!(open(&app).untouched());
-    let _ = intercept(&mut app, "edit.redo");
-    let _ = intercept(&mut app, "edit.redo");
+    let _ = intercept(&mut app, "edit.redo", &json!({}));
+    let _ = intercept(&mut app, "edit.redo", &json!({}));
     assert!(open(&app).session.warp().is_some(), "Redo reaches Warp again");
     leave_warp(&mut app);
     let t = open(&app);
@@ -2649,6 +2649,57 @@ fn a_perspective_smart_object_box_pivots_on_its_mapped_centre() {
     assert!((pivot.x - average).abs() > 1.0, "the placement is in perspective, so the corners' average is elsewhere");
 }
 
+/// A paragraph's box frames the session, but the preview keeps the letters that draw outside it
+/// (descenders below the last line), and Warp reads the texels over the frame again.
+#[test]
+fn a_paragraphs_preview_keeps_letters_outside_its_text_box() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 600, "height": 400})).unwrap();
+    app.sync_views();
+    app.run("type.create", json!({"text": "gjpqy", "size": 60, "x": 100, "y": 150, "box": [100, 100, 500, 60]})).unwrap();
+    let ctx = app.ctx().clone();
+    begin(&mut app, &ctx).unwrap();
+    let frame = rect_of(open(&app));
+    let pv = app.transform_preview.as_ref().unwrap();
+    let texture = pv.texture_rect.expect("the letters reach past the box");
+    let covers =
+        f64::from(texture.x0) <= frame[0] && f64::from(texture.y0) <= frame[1] && f64::from(texture.x1) >= frame[2] && f64::from(texture.y1) >= frame[3];
+    assert!(covers, "the texture covers the box and what hangs outside it: {texture:?} vs {frame:?}");
+    let t = open(&app);
+    let quad = super::draw::texture_quad(t, pv);
+    let (top, bottom) = (quad.iter().map(|p| p.y).fold(f64::MAX, f64::min), quad.iter().map(|p| p.y).fold(f64::MIN, f64::max));
+    assert!(top < frame[1] || bottom > frame[3], "the texture is drawn past the frame: {quad:?}");
+    enter_warp(&mut app, &ctx);
+    let pv = app.transform_preview.as_ref().unwrap();
+    assert!(pv.texture_rect.is_none(), "Warp stretches the texels over the frame, so they are read over it");
+    // The committed Warp Text bends the laid-out lines, not the box: the preview's mesh does too.
+    let bounds = open(&app).session.warp().expect("Warp mode").warp.bounds;
+    assert!(bounds != frame, "the warp is over the lines, not the box: {bounds:?} vs {frame:?}");
+    leave_warp(&mut app);
+    let pv = app.transform_preview.as_ref().unwrap();
+    assert_eq!(pv.texture_rect, Some(texture), "back in the box, the letters outside it are shown again");
+}
+
+/// An emptied paragraph keeps its text box but has nothing Free Transform can move: the Move
+/// tool shows no controls for it, as `begin` refuses it.
+#[test]
+fn an_emptied_paragraph_shows_no_transform_controls() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 600, "height": 400})).unwrap();
+    app.sync_views();
+    let id = app.run("type.create", json!({"text": "gjpqy", "size": 60, "x": 100, "y": 150, "box": [100, 100, 500, 60]})).unwrap()["layer"].as_u64().unwrap();
+    app.ui.tool = crate::state::Tool::Move;
+    app.ui.tool_options.move_show_transform = true;
+    assert!(crate::canvas::transform_controls_frame(&app).is_some(), "the paragraph shows its box");
+    app.run("type.edit", json!({"layer": id, "text": ""})).unwrap();
+    let ctx = app.ctx().clone();
+    assert!(begin(&mut app, &ctx).is_err(), "Free Transform refuses the emptied paragraph");
+    assert!(crate::canvas::transform_controls_frame(&app).is_none(), "so the Move tool shows no controls for it");
+}
+
 #[cfg(test)]
 #[path = "warp_type_defaults_tests.rs"]
 mod warp_type_defaults_tests;
+
+#[path = "../../free_transform_smart_filter_preview_tests.rs"]
+mod free_transform_smart_filter_preview_tests;

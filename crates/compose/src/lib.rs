@@ -64,7 +64,9 @@ use content::empty_in;
 use content::render_content;
 #[cfg(test)]
 use content::render_fill;
-pub use content::{RENDER_TILE, channel_weights, fill_frame, layer_shape, render_fill_content, render_fill_content_in, stroke_frame, surface_to_buffer};
+pub use content::{
+    RENDER_TILE, channel_weights, fill_frame, gradient_stroke_layout, layer_shape, render_fill_content, render_fill_content_in, stroke_frame, surface_to_buffer,
+};
 use ctx::{Ctx, prepare_effects};
 #[cfg(test)]
 use ctx::{PREPARE_DEPTH, effect_layers, prepare_tones};
@@ -249,3 +251,6 @@ mod adjust_vibrance_modern_tests;
 
 #[cfg(test)]
 mod advanced_tests;
+
+#[cfg(test)]
+mod exposure_dark_toe_tests;

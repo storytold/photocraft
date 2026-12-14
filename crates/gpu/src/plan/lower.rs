@@ -10,8 +10,8 @@ pub(super) enum Paint<'a> {
     Gradient(&'a Gradient, bool),
     /// A Gradient Overlay's gradient (`effects::paint_gradient_overlay`), dithered when the flag is set.
     OverlayGradient(&'a Gradient, bool),
-    /// A glow's gradient with its opacity gain (`effects::paint_glow`).
-    GlowGradient(&'a Gradient, f32),
+    /// A glow's gradient with its opacity gain and Jitter (`effects::paint_glow`).
+    GlowGradient(&'a Gradient, f32, f32),
     Pattern(&'a Pattern, Placement),
 }
 
