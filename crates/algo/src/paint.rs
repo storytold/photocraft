@@ -194,9 +194,13 @@ fn composite_area(
                 }
                 let o = match mode {
                     // 8-bit RGB pixels compare Darker / Lighter Color by whole levels (#17533).
+                    // The source is the 8-bit colour the fill writes, so a gradient's fractional
+                    // colour is rounded to bytes first, as a layer's stored pixel is (#24444 review).
                     FillMode::Blend(m @ (BlendMode::DarkerColor | BlendMode::LighterColor)) if eight_bit_rgb => {
                         let composite = if lock_transparency { blend::composite_atop_8bit } else { blend::composite_8bit };
-                        composite(m, d, color(x, y), k)
+                        let s = color(x, y);
+                        let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() / 255.0;
+                        composite(m, d, [byte(s[0]), byte(s[1]), byte(s[2]), s[3]], k)
                     }
                     FillMode::Blend(m) => blend_pixel(m, d, color(x, y), k, lock_transparency),
                     // Locked transparency keeps the alpha, so Clear leaves the pixel as it is.

@@ -270,13 +270,17 @@ fn set_sat(c: vec3<f32>, s: f32) -> vec3<f32> {
 }
 
 // What Darker Color and Lighter Color compare: `lum`, or on 8-bit documents
-// photocraft_color::blend::level_lum (the luminosity rounded once to a whole level, a half rounding
-// down; the channels are not rounded first, #24420). The 0.05 slack keeps a whole-level pixel's
-// exact half rounding down despite f32 noise, as on the CPU.
+// photocraft_color::blend::level_lum, with the same arithmetic: a channel within 0.15 level of a
+// whole level counts as that level (half-float accumulation stays exact on whole-level pixels),
+// then the luminosity is rounded once to a whole level, a half rounding down (#24420). Integers,
+// as float division is not exact.
 fn color_lum(c: vec3<f32>) -> f32 {
     if ((op.flags & F_EIGHT_BIT) == 0u) { return lum(c); }
-    let x = dot(clamp(c, vec3(0.0), vec3(1.0)) * 255.0, vec3(30.0, 59.0, 11.0));
-    return floor((x + 49.95) / 100.0);
+    let s = clamp(c, vec3(0.0), vec3(1.0)) * 255.0;
+    let whole = floor(s + 0.5);
+    let snapped = select(s, whole, abs(s - whole) <= vec3(0.15));
+    let sixteenths = u32(floor(dot(snapped, vec3(30.0, 59.0, 11.0)) * 16.0 + 0.5));
+    return f32((sixteenths + 799u) / 1600u);
 }
 
 fn blend_rgb(mode: i32, cb: vec3<f32>, cs: vec3<f32>) -> vec3<f32> {

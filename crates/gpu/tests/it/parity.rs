@@ -722,6 +722,32 @@ fn darker_lighter_color_whole_levels_match_cpu() {
     }
 }
 
+/// Half-float accumulation reads a whole-level backdrop back up to one half-float step (0.125
+/// level) off its level, in either direction depending on the GPU (#24444 review). Both bases sit
+/// next to a half level, so an error either way changes the level and the pick against grey 110:
+/// (153, 105, 15) is exactly 109.5, which rounds down to 109; (154, 104, 18) is 109.54, which rounds
+/// up to 110.
+#[test]
+fn darker_lighter_color_near_half_levels_match_cpu_on_half_float() {
+    let Some(g) = gpu() else { return };
+    let mut half = half_float_compositor(&g);
+    let px = |c: [u8; 3]| [f32::from(c[0]) / 255.0, f32::from(c[1]) / 255.0, f32::from(c[2]) / 255.0, 1.0];
+    for (mode, base_colour) in [BlendMode::DarkerColor, BlendMode::LighterColor].into_iter().flat_map(|m| [(m, [153, 105, 15]), (m, [154, 104, 18])]) {
+        let mut d = Document::new("half level", Size::new(2, 2), ColorMode::Rgb, SampleType::U8);
+        let mut base = Layer::raster("base", d.pixel_format());
+        base.surface_mut().unwrap().fill_rect(d.bounds(), &px(base_colour));
+        let mut top = Layer::raster("top", d.pixel_format());
+        top.surface_mut().unwrap().fill_rect(d.bounds(), &px([110, 110, 110]));
+        top.blend = mode;
+        // A masked layer is not batched with the one below (batch_runs), so it reads its backdrop
+        // from the half-float accumulator rather than in-register from the base's pixels.
+        top.mask = Some(LayerMask::reveal_all());
+        d.layers.push(base);
+        d.layers.push(top);
+        check_with(&g, &mut half, &d, 3.0 / 255.0, &format!("{mode:?} over {base_colour:?} on half-float"));
+    }
+}
+
 /// Photoshop's special eight apply Fill inside the blend (psblend::composite_fill): the GPU's
 /// blend pass takes Fill separately and must match the CPU at low and middle Fill, with Opacity,
 /// over transparency and over an opaque backdrop.

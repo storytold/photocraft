@@ -595,18 +595,32 @@ pub fn blend_rgb_8bit(mode: BlendMode, cb: [f32; 3], cs: [f32; 3]) -> [f32; 3] {
 /// [`lum`] of `c` rounded to a whole 8-bit level 0..=255; a half level rounds down.
 ///
 /// The luminosity is rounded once, not each channel first. On a whole-level pixel the two agree.
-/// Between layers the backdrop is a blend of partly transparent pixels with fractional channels, and
-/// rounding each of those adds up to half a level per channel: on psd-tools `lighter-color.psd` it
-/// turned a backdrop of 75.3 into a tie at 76 and kept it where Photoshop takes the source (#24420).
-/// `LEVEL_SLACK` keeps a whole-level pixel's exact half (`x` ending in 50) rounding down despite
-/// the f32 noise in `v · 255`.
+/// Between layers the backdrop is a blend of partly transparent pixels with fractional channels.
+/// Rounding each channel first turned a backdrop of 75.3 into a tie at 76 on psd-tools
+/// `lighter-color.psd`, and kept the base where Photoshop takes the source (#24420). Truncating
+/// each channel instead misses both such pixels of `darker-color.psd`; rounding once matches both
+/// files.
+///
+/// A channel within [`LEVEL_SNAP`] of a whole level counts as that level first. That way a
+/// whole-level pixel read back from half-float accumulation (up to one half-float step, 0.125
+/// level) keeps its exact level, and its exact half still rounds down. The GPU's `color_lum` uses
+/// the same arithmetic.
 fn level_lum(c: [f32; 3]) -> u32 {
-    const LEVEL_SLACK: f64 = 0.05;
-    let [r, g, b] = c.map(|v| f64::from(v.clamp(0.0, 1.0)) * 255.0);
-    // 100 × luminosity in levels.
-    let x = 30.0 * r + 59.0 * g + 11.0 * b;
-    ((x + 50.0 - LEVEL_SLACK) / 100.0).floor() as u32
+    let [r, g, b] = c.map(|v| {
+        let s = f64::from(v.clamp(0.0, 1.0)) * 255.0;
+        let whole = s.round();
+        if (s - whole).abs() <= LEVEL_SNAP { whole } else { s }
+    });
+    // 100 × luminosity in levels, in sixteenths: whole-level pixels give an exact integer.
+    let sixteenths = ((30.0 * r + 59.0 * g + 11.0 * b) * 16.0 + 0.5).floor() as u32;
+    // Rounded to a whole level, a half rounding down.
+    (sixteenths + 50 * 16 - 1) / (100 * 16)
 }
+
+/// How near a whole level (in levels) a channel must be for [`level_lum`] to count it as that
+/// level: above half-float accumulation's error (one step below 1.0 is 0.125 level), well below the
+/// half level that rounding decides.
+const LEVEL_SNAP: f64 = 0.15;
 
 /// [`blend_rgb`] for 32-bit float documents: separable modes use [`blend_channel_hdr`], and the
 /// non-separable ones keep values above 1 ([`blend_rgb_within`] at `f32::MAX`).
