@@ -209,15 +209,16 @@ impl HistorySource {
 /// Record the palette indices of an Indexed layer after a History Brush stroke from a repainted
 /// source (#22247). A pixel the stroke set to the source's colour takes the source's index; any
 /// other keeps its index while that was known, else takes the current table's nearest entry, as
-/// Color Table itself would. `threshold`: the coverage of a Threshold stroke, which says a pixel
-/// was painted even when its colour did not change.
+/// Color Table itself would. `coverage`: the stroke's coverage, its opacity and the least
+/// coverage times opacity that paints a pixel, which says a pixel was painted even when its colour
+/// did not change.
 fn record_painted_indices(
     pre: &Document,
     doc: &mut Document,
     id: LayerId,
     source: &Surface,
     source_indices: &Surface,
-    threshold: Option<(Rect, Vec<f32>, f32)>,
+    coverage: Option<(Rect, Vec<f32>, f32, f32)>,
     damage: Rect,
 ) {
     let (Some(before), Some(after), Some(table)) = (pre.layer(id).and_then(|l| l.surface()), doc.layer(id).and_then(|l| l.surface()), &doc.color_table) else {
@@ -254,12 +255,12 @@ fn record_painted_indices(
         .enumerate()
         .map(|(i, ((old, new), from))| {
             let (x, y) = (r.x0 + (i % width) as i32, r.y0 + (i / width) as i32);
-            let covered = threshold.as_ref().is_some_and(|(bounds, cov, opacity)| {
+            let covered = coverage.as_ref().is_some_and(|(bounds, cov, opacity, least)| {
                 let inside = x >= bounds.x0 && x < bounds.x1 && y >= bounds.y0 && y < bounds.y1;
                 inside
                     && cov
                         .get((y - bounds.y0) as usize * bounds.width() as usize + (x - bounds.x0) as usize)
-                        .is_some_and(|c| c * opacity * selected.as_ref().and_then(|s| s.get(i)).copied().unwrap_or(1.0) >= 0.5)
+                        .is_some_and(|c| c * opacity * selected.as_ref().and_then(|s| s.get(i)).copied().unwrap_or(1.0) >= *least)
             });
             let in_damage = x >= damage.x0 && x < damage.x1 && y >= damage.y0 && y < damage.y1;
             let color = rgb8(new);
@@ -557,11 +558,12 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let dmg = run_stroke_then(s, label, id, p, paint_stroke, |pre, doc, damage| {
         if let (Some(id), Some((source, indices))) = (id, &repainted) {
-            // A Threshold stroke paints where its coverage says, changed colour or not.
-            let threshold = threshold_stroke.as_ref().and_then(|ts| {
-                photocraft_paint::retouch::history_brush_coverage_within(ts, MAX_STROKE_PIXELS).map(|(bounds, cov)| (bounds, cov, ts.brush.opacity))
-            });
-            record_painted_indices(pre, doc, id, source, indices, threshold, damage);
+            // A stroke paints where its coverage says, changed colour or not: from half for a
+            // Threshold stroke, anywhere above nothing for a blended or Dissolve one.
+            let least = if threshold { 0.5 } else { f32::MIN_POSITIVE };
+            let coverage = photocraft_paint::retouch::history_brush_coverage_within(painted, MAX_STROKE_PIXELS)
+                .map(|(bounds, cov)| (bounds, cov, painted.brush.opacity, least));
+            record_painted_indices(pre, doc, id, source, indices, coverage, damage);
         }
     })?;
     let mut r = json!({ "damage": damage_json(dmg) });
