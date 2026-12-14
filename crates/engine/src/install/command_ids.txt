@@ -227,6 +227,7 @@ layer.fill.pattern.set
 type.create
 type.edit
 type.setStyle
+type.pasteTextAttributes
 type.rasterize
 type.info
 type.fonts

@@ -1389,6 +1389,21 @@ pub fn specs() -> Vec<CommandSpec> {
             },
         },
         CommandSpec {
+            id: "type.pasteTextAttributes",
+            label: "Paste Text Attributes",
+            menu: &[],
+            shortcut: None,
+            params: Box::leak(
+                format!(
+                    r##"{{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (single layer; default all),"fromLayer":id? (copy character attributes from another type layer),"fromRange":[startChar,endChar]? (character range on fromLayer; default first char),"style":object? (character attributes object),"metricsAsShown":bool=false, {CHAR_PARAMS}}}"##
+                )
+                .into_boxed_str(),
+            ),
+            enabled: has_doc,
+            journal: true,
+            run: paste_text_attributes,
+        },
+        CommandSpec {
             id: "type.rasterize",
             label: "Rasterize Type",
             menu: &["Layer", "Rasterize"],
@@ -1520,11 +1535,130 @@ fn step_size(s: &mut Session, p: &Value, up: bool, step: SizeStep) -> Result<Val
     info(s, &json!({ "layer": id.0 }))
 }
 
+/// Applies copied character attributes to the target type layer's selected range without changing
+/// any characters (#19578). With no attributes (plain clipboard text) or an explicit empty range
+/// (bare caret), the target keeps its existing attributes and records no edit.
+fn paste_text_attributes(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "type.pasteTextAttributes";
+    let ids = format_targets(s, p)?;
+    let first = *ids.first().ok_or_else(|| EngineError::Other("select a type layer".into()))?;
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    for id in &ids {
+        check_text_unlocked(doc, *id)?;
+    }
+
+    // Explicit empty range [i, i] (bare caret): keep today's behaviour without editing.
+    let explicit_empty = p.get("range").and_then(Value::as_array).is_some_and(|r| {
+        r.len() == 2
+            && match (r[0].as_u64(), r[1].as_u64()) {
+                (Some(a), Some(b)) => a == b,
+                _ => false,
+            }
+    });
+    if explicit_empty {
+        return info(s, &json!({ "layer": first.0 }));
+    }
+
+    // Source 1: another type layer's character style at fromRange[0] (default char 0).
+    let copied_style = if let Some(src_id) = p.get("fromLayer").and_then(Value::as_u64) {
+        let src_layer = doc.layer(LayerId(src_id)).ok_or(EngineError::NoLayer(LayerId(src_id)))?;
+        let LayerContent::Text(src) = &src_layer.content else {
+            return Err(bad(CMD, format!("fromLayer {src_id} is not a type layer")));
+        };
+        let char_idx = p.get("fromRange").and_then(Value::as_array).and_then(|r| r.first()).and_then(Value::as_u64).unwrap_or(0) as usize;
+        let byte_idx = byte_at(&src.text, char_idx);
+        let runs = src.char_runs();
+        let mut at = 0usize;
+        let mut found = None;
+        for r in &runs {
+            let end = at.saturating_add(r.len);
+            if byte_idx < end {
+                found = Some(r.style.clone());
+                break;
+            }
+            at = end;
+        }
+        Some(found.or_else(|| runs.into_iter().next().map(|r| r.style)).unwrap_or_default())
+    } else {
+        None
+    };
+
+    if let Some(source) = copied_style {
+        let ids = with_text_targets(s, p, "Paste Text Attributes", |t, (a, b)| {
+            if a < b {
+                style_range(t, a, b, &|st| *st = source.clone());
+            }
+            Ok(())
+        })?;
+        let id = ids.first().ok_or_else(|| EngineError::Other("select a type layer".into()))?;
+        return info(s, &json!({ "layer": id.0 }));
+    }
+
+    // Source 2: explicit `style` object or top-level character props.
+    let style_props = match p.get("style") {
+        Some(v) if v.is_object() => v,
+        Some(_) => return Err(bad(CMD, "`style` must be an object")),
+        None => p,
+    };
+    let metrics_as_shown = p.get("metricsAsShown").and_then(Value::as_bool) == Some(true);
+    check_kerning(style_props).map_err(|m| bad(CMD, m))?;
+    if metrics_as_shown {
+        let mut merged = style_props.clone();
+        if let Some(obj) = merged.as_object_mut() {
+            obj.insert("metricsAsShown".into(), json!(true));
+        }
+        for id in &ids {
+            if let Some(LayerContent::Text(t)) = doc.layer(*id).map(|l| &l.content) {
+                let props = shown_style_params(t, &merged)?;
+                check_size_tracking(&props).map_err(|m| bad(CMD, m))?;
+            }
+        }
+    } else {
+        check_size_tracking(style_props).map_err(|m| bad(CMD, m))?;
+    }
+    let mut probe = CharStyle::default();
+    if !apply_char_props(&mut probe, style_props) {
+        // Clipboard text carried no character attributes: keep the selection's attributes.
+        return info(s, &json!({ "layer": first.0 }));
+    }
+    let clear_features = style_props.get("features").and_then(Value::as_object).is_some();
+    let clear_variations = style_props.get("variations").and_then(Value::as_object).is_some();
+    let ids = with_text_targets(s, p, "Paste Text Attributes", |t, (a, b)| {
+        let props = if metrics_as_shown {
+            let mut merged = style_props.clone();
+            if let Some(obj) = merged.as_object_mut() {
+                obj.insert("metricsAsShown".into(), json!(true));
+            }
+            shown_style_params(t, &merged)?.into_owned()
+        } else {
+            style_props.clone()
+        };
+        check_size_tracking(&props).map_err(|m| bad(CMD, m))?;
+        if a < b {
+            style_range(t, a, b, &|st| {
+                if clear_features {
+                    st.features.clear();
+                }
+                if clear_variations {
+                    st.variations.clear();
+                }
+                apply_char_props(st, &props);
+            });
+        }
+        Ok(())
+    })?;
+    let id = ids.first().ok_or_else(|| EngineError::Other("select a type layer".into()))?;
+    info(s, &json!({ "layer": id.0 }))
+}
+
 #[cfg(test)]
 #[path = "type_scale_zero_tests.rs"]
 mod scale_zero_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+#[path = "type_paste_text_attributes_tests.rs"]
+mod type_paste_text_attributes_tests;
 #[cfg(test)]
 #[path = "type_vertical_history_name_tests.rs"]
 mod vertical_history_name_tests;
