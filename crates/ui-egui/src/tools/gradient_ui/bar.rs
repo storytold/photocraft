@@ -308,6 +308,10 @@ mod gradient_mask_target_greyed_modes_tests;
 mod greyed_mode_reset_tests;
 
 #[cfg(test)]
+#[path = "mode_by_document_tests.rs"]
+mod mode_by_document_tests;
+
+#[cfg(test)]
 #[path = "../gradient_bar_mask_target_tests.rs"]
 mod gradient_bar_mask_target_tests;
 
