@@ -197,9 +197,11 @@ pub fn premerges_layer(layer: &Layer) -> bool {
 
 /// A premerged layer in one of the special eight modes below 100 % Fill: Fill is part of its blend
 /// (`psblend::composite_fill`), as without layer effects, not coverage (#23394). Its pixels then
-/// merge at full fill. Shared by the CPU path and the GPU planner.
+/// merge at full fill. At Fill 0 the body is invisible and stays out of the blend, so the backdrop keeps its
+/// highlights where Color Burn, Color Dodge, Linear Light and Hard Mix would clip it. Shared by the CPU path and
+/// the GPU planner.
 pub fn fill_in_blend(layer: &Layer) -> bool {
-    premerges_layer(layer) && layer.fill_opacity < 1.0 && psblend::fill_is_special(layer.blend)
+    premerges_layer(layer) && layer.fill_opacity > 0.0 && layer.fill_opacity < 1.0 && psblend::fill_is_special(layer.blend)
 }
 
 /// Coverage of `st`'s band around `shape` (row-major over the same region): its inside part as
