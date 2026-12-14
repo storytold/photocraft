@@ -4249,6 +4249,38 @@ fn lab_flatten_keeps_the_stored_values_of_shape_and_fill_layers() {
     }
 }
 
+// Type edges on the stored values mix in the text blending gamma, as the RGB compositor mixes
+// them: half-covered black type over white is lighter than the plain half of Lightness, and
+// matches the RGB compositor's result for neutral colours (the setting is the default one; no
+// test here changes it).
+#[test]
+fn lab_type_edges_mix_in_the_text_gamma() {
+    assert!(psblend::text_gamma() > 1.0);
+    let mut doc = lab_stack([1.0, 0.5, 0.5], SampleType::U8, vec![]);
+    let fmt = doc.pixel_format();
+    let mut text = Layer::new("type", LayerContent::Text(photocraft_doc::TextLayer::default()));
+    let mut cache = Surface::new(fmt);
+    cache.fill_rect(Rect::new(0, 0, 4, 4), &[0.0, 0.5, 0.5, 0.5][..fmt.channels()]);
+    if let LayerContent::Text(t) = &mut text.content {
+        t.cache = Some(cache);
+    }
+    doc.layers.push(text);
+    assert!(native_lab::LabStack::new(&doc).is_some());
+    let lightness = flatten_to_surface(&doc, fmt, None).pixel(1, 1)[0];
+    let mut shape_doc = doc.clone();
+    shape_doc.layers.pop();
+    let mut plain = Layer::new("shape", LayerContent::Shape(photocraft_doc::vector::ShapeLayer::default()));
+    let mut cache = Surface::new(fmt);
+    cache.fill_rect(Rect::new(0, 0, 4, 4), &[0.0, 0.5, 0.5, 0.5][..fmt.channels()]);
+    if let LayerContent::Shape(s) = &mut plain.content {
+        s.cache = Some(cache);
+    }
+    shape_doc.layers.push(plain);
+    let linear = flatten_to_surface(&shape_doc, fmt, None).pixel(1, 1)[0];
+    assert!((linear - 0.5).abs() < 0.01, "plain mix: {linear}");
+    assert!(lightness > linear + 0.05, "type edge {lightness} against the plain mix {linear}");
+}
+
 // Anything the stored values can't carry exactly keeps the RGB compositor.
 #[test]
 fn lab_stacks_with_other_layers_keep_the_rgb_compositor() {
