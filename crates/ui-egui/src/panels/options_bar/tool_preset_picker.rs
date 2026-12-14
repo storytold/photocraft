@@ -36,6 +36,11 @@ pub(super) struct PickerProps {
 }
 
 impl PickerProps {
+    /// Whether the picker is open.
+    pub(super) fn open(&self) -> bool {
+        self.open
+    }
+
     /// The picker's inputs from `app`.
     pub(super) fn of(app: &PhotocraftApp) -> Self {
         PickerProps {
@@ -68,7 +73,7 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
     }
     if open && !props.open {
         // The props list no presets while the picker is closed: report the opening and draw it once they are listed.
-        ui.ctx().request_repaint();
+        craft::ui::runtime::frame::request_repaint(ui.ctx());
     } else if open {
         let mut only = props.only;
         let source = PresetSource::new(props.presets.as_slice(), PresetFns::new(tool_preset_rows));

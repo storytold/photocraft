@@ -22,7 +22,7 @@ mod targets;
 pub(crate) mod thumbs;
 mod view;
 
-pub(crate) use targets::adjustment_layer_active;
+pub(crate) use targets::{adjustment_layer_active, mixer_refuses_adjustment_content};
 pub(crate) use thumbs::{layer_thumb_area, layer_thumb_frame, thumb_aspect_of};
 
 impl PhotocraftApp {
@@ -94,6 +94,7 @@ impl PhotocraftApp {
             data_set_preview: Default::default(),
             held_erase: false,
             standard_maximized: false,
+            last_pencil_auto_erase: None,
             last_stroke_end: None,
             pencil_auto_erase_chain: None,
             brush_resize: Default::default(),
@@ -135,6 +136,8 @@ impl PhotocraftApp {
             dialog_dropper_tool: None,
             layer_style_child: None,
             color_targets: HashMap::new(),
+            tool_picker_converters: HashMap::new(),
+            tool_ink_converters: Vec::new(),
             color_answers: Vec::new(),
             system_picks: Default::default(),
             screen_pick: Default::default(),
@@ -142,7 +145,9 @@ impl PhotocraftApp {
             liquify: None,
             gallery: None,
             vanishing: None,
+            vanishing_committing: Vec::new(),
             layer_style_target: None,
+            layer_style_loaded: Vec::new(),
             select_mask_target: None,
             guide_layout_doc: None,
             export_open: None,
@@ -161,6 +166,7 @@ impl PhotocraftApp {
             input_queued_for: None,
             automation_input: false,
             programmatic_playback: false,
+            control_invoked: false,
             run_depth: 0,
             paused_playbacks: Default::default(),
             type_layout: None,
@@ -339,9 +345,16 @@ impl eframe::App for PhotocraftApp {
         native_menu::poll(self, ctx);
         // Arrows on Layers panel rows a click focused move the layers, as on the canvas.
         crate::panels::layers_arrows_to_tool(self, ctx, raw_input);
-        shortcuts::clipboard_keys(ctx, ctx.text_edit_focused() || self.ui.text_edit.is_some(), raw_input);
+        let typing = ctx.text_edit_focused() || self.ui.text_edit.is_some();
+        shortcuts::clipboard_keys(ctx, typing, raw_input, &mut shortcuts::services_text_reader(&mut self.services));
         #[cfg(not(target_arch = "wasm32"))]
         self.withdraw_stale_input(ctx);
+        // The pen's barrel button is the right button (Windows Ink drops it; pen_barrel.rs).
+        if let Some(read) = self.services.pen_barrel.as_mut() {
+            let input = read();
+            let modifiers = crate::pen_barrel::batch_modifiers(raw_input, ctx.input(|i| i.modifiers));
+            self.stylus.barrel.apply(input, &mut raw_input.events, modifiers);
+        }
         // A pen held still is no touch screen's press-and-hold right click (stylus.rs).
         let pen_down = self.stylus.pen_contacts.observe(&raw_input.events);
         stylus::pen_hold_is_no_right_click(ctx, pen_down);

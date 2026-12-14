@@ -313,7 +313,7 @@ pub(crate) fn transform_doc_marks(doc: &mut Document, a: &Affine) {
 /// Runs `f` (Image Size, Canvas Size, Image Rotation) and puts the count points back where they
 /// were: they keep their document coordinates, also where they end up off the canvas, as in the
 /// reference application (#11762). Other marks follow the map as `f` applies it.
-pub(crate) fn keeping_count_points<R>(doc: &mut Document, f: impl FnOnce(&mut Document) -> R) -> R {
+pub fn keeping_count_points<R>(doc: &mut Document, f: impl FnOnce(&mut Document) -> R) -> R {
     let saved: Vec<Vec<[f64; 2]>> = doc.measurement.count_groups.iter().map(|g| g.points.clone()).collect();
     let r = f(doc);
     for (g, points) in doc.measurement.count_groups.iter_mut().zip(saved) {
@@ -374,23 +374,23 @@ fn transform_geometry_with_artboards(doc: &mut Document, a: &Affine, artboard_re
 
 /// What to re-render after the geometry moved.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Refresh {
+pub enum Refresh {
     /// Shapes only (their pixels are clipped to the canvas, which may have grown).
     Shapes,
     /// Type, shapes and smart objects (after a resampling map: Image Size, Image Rotation ›
     /// Arbitrary). Smart objects whose source is unavailable keep their (already mapped) cache;
-    /// so does type set in a font that isn't installed ([`keeps_own_pixels`]), which the caller
-    /// maps with the pixels instead of re-rendering it in a substitute face (#8860).
+    /// so does imported type set in a font that isn't installed ([`keeps_own_pixels`]), which
+    /// the caller maps instead of re-rendering it in a substitute face (#8860).
     All,
 }
 
-/// Type whose rendering [`Refresh::All`] keeps: it has pixels (a PSD's, say) and uses a font
-/// that isn't installed, so a re-render would draw a substitute face.
+/// Keep file pixels when the original font is unavailable. Older native files with no cache
+/// origin retain their pixels too, since a redraw could replace the original glyphs.
 pub(crate) fn keeps_own_pixels(t: &TextLayer) -> bool {
-    t.cache.is_some() && !crate::type_extra_cmds::missing_fonts_in_layer(t).is_empty()
+    t.cache.is_some() && t.cache_from_file != Some(false) && !crate::type_extra_cmds::missing_fonts_in_layer(t).is_empty()
 }
 
-pub(crate) fn refresh(doc: &mut Document, what: Refresh) {
+pub fn refresh(doc: &mut Document, what: Refresh) {
     fn rec(snapshot: &Document, layers: &mut [Layer], what: Refresh) {
         for l in layers {
             match &mut l.content {
