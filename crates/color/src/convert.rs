@@ -193,13 +193,18 @@ pub fn mat3_mul(m: &[[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
 
 /// CIE L*a*b* (D50) → encoded sRGB (Bradford-adapted to D65).
 pub fn lab_to_srgb(lab: [f32; 3]) -> [f32; 3] {
+    lab_to_linear_srgb(lab).map(|lin| linear_to_srgb(lin.clamp(0.0, 1.0)))
+}
+
+/// CIE L*a*b* (D50) → linear sRGB, unclipped: values above 1 and below 0 stay (32-bit documents).
+pub fn lab_to_linear_srgb(lab: [f32; 3]) -> [f32; 3] {
     let [l, a, b] = lab;
     let fy = (l + 16.0) / 116.0;
     let fx = fy + a / 500.0;
     let fz = fy - b / 200.0;
     let finv = |t: f32| if t > 6.0 / 29.0 { t * t * t } else { 3.0 * (6.0f32 / 29.0).powi(2) * (t - 4.0 / 29.0) };
     let xyz = [finv(fx) * D50[0], finv(fy) * D50[1], finv(fz) * D50[2]];
-    mat3_mul(&XYZ_D50_TO_SRGB, xyz).map(|lin| linear_to_srgb(lin.clamp(0.0, 1.0)))
+    mat3_mul(&XYZ_D50_TO_SRGB, xyz)
 }
 
 /// Encoded sRGB → CIE L*a*b* (D50).
@@ -223,7 +228,9 @@ pub fn rgb_to_hsb_sextant(rgb: [f32; 3]) -> [f32; 3] {
     let h = if d <= 0.0 {
         0.0
     } else if mx == rgb[0] {
-        ((rgb[1] - rgb[2]) / d).rem_euclid(6.0)
+        let h = ((rgb[1] - rgb[2]) / d).rem_euclid(6.0);
+        // A tiny negative quotient rounds up to exactly 6.0, which is hue 0.
+        if h >= 6.0 { 0.0 } else { h }
     } else if mx == rgb[1] {
         (rgb[2] - rgb[0]) / d + 2.0
     } else {
@@ -261,6 +268,12 @@ pub fn rgb_to_hsb(rgb: [f32; 3]) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hsb_hue_stays_below_360_for_reds_leaning_to_blue() {
+        let h = rgb_to_hsb([1.0, 0.0, 1e-9])[0];
+        assert!((0.0..360.0).contains(&h), "hue {h}");
+    }
 
     #[test]
     fn srgb_roundtrip() {
