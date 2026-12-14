@@ -65,7 +65,10 @@ fn covering<S>(runs: impl Iterator<Item = (usize, S)>, a: usize, b: usize) -> Ve
 /// of the selected type layers, else the tool defaults. Neither list is empty.
 fn target_styles(app: &PhotocraftApp) -> (Vec<CharStyle>, Vec<ParagraphStyle>) {
     runs_at_target(app).unwrap_or_else(|| {
-        let (c, p) = default_styles(app);
+        let (mut c, p) = default_styles(app);
+        if let Some(size) = super::options_bar::new_type_size(app) {
+            c.size_pt = size;
+        }
         (vec![c], vec![p])
     })
 }
@@ -517,7 +520,11 @@ fn bar_step(change: &TypeBarChange) -> Option<Step> {
 }
 
 /// The tool defaults a style change also sets, so new type follows the last choice.
+/// A size change also overrides automatic sizing for this open document, even when editing a layer.
 fn remember_defaults(app: &mut PhotocraftApp, props: &serde_json::Value) {
+    if let Some(size) = props.get("size").and_then(serde_json::Value::as_f64) {
+        super::options_bar::remember_size_choice(app, size as f32);
+    }
     let o = &mut app.ui.tool_options;
     if let Some(v) = props.get("font").and_then(serde_json::Value::as_str) {
         o.type_font = v.into();
@@ -583,9 +590,12 @@ fn run(app: &mut PhotocraftApp, pending: Vec<Pending>) {
 
 /// Applies the Character controls' events in order, one history step per gesture.
 pub(crate) fn apply_character_events(app: &mut PhotocraftApp, events: &[EditEvent<CharacterChange>]) {
+    super::options_bar::begin_size_gestures(app, events);
     let mut pending = Vec::new();
-    collect(&mut pending, events, character_step);
+    let accepted: Vec<_> = events.iter().filter(|event| super::options_bar::gesture_matches_document(app, event)).cloned().collect();
+    collect(&mut pending, &accepted, character_step);
     run(app, pending);
+    super::options_bar::finish_size_gestures(app, events);
 }
 
 /// Applies the Paragraph controls' events in order, one history step per gesture.
@@ -597,9 +607,12 @@ pub(crate) fn apply_paragraph_events(app: &mut PhotocraftApp, events: &[EditEven
 
 /// Applies the type bar's and the Type Options section's events in order, one history step per gesture.
 pub(crate) fn apply_bar_events(app: &mut PhotocraftApp, events: &[EditEvent<TypeBarChange>]) {
+    super::options_bar::begin_size_gestures(app, events);
     let mut pending = Vec::new();
-    collect(&mut pending, events, bar_step);
+    let accepted: Vec<_> = events.iter().filter(|event| super::options_bar::gesture_matches_document(app, event)).cloned().collect();
+    collect(&mut pending, &accepted, bar_step);
     run(app, pending);
+    super::options_bar::finish_size_gestures(app, events);
 }
 
 /// One Character change; callers with several events of a pass use [`apply_character_events`].
