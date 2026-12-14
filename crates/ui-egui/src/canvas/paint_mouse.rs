@@ -543,6 +543,10 @@ pub(crate) fn context_popup(app: &mut PhotocraftApp, tool: Tool, mods: Mods, doc
     if crate::puppet_ui::menu_open(app) {
         return None;
     }
+    // Over the warp grid the transform menu in its Warp form opens instead (#12493).
+    if crate::transform_tool::warp_grid_menu(app) {
+        return None;
+    }
     if crate::brush_mode_menu::opens_on(app, tool, mods, Some(doc)) {
         // A Shift+right-click over a live Gradient fill leaves its canvas controls in place (#17507).
         if tool == Tool::Gradient
