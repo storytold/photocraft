@@ -753,10 +753,11 @@ fn retain_gradient_plateaus(baked: &mut gradients::Stops, ends: [Option<(f32, ph
     }
 }
 
-/// The History step `p` makes: a drag into a layer mask names the mask (#17519); every other
-/// target keeps the command's own name.
+/// The History step `p` makes: a classic drag names its target, pixels or layer mask (#12014); every
+/// other target (a channel, Quick Mask; not measured) keeps the command's own name.
 pub(crate) fn step_name(p: &Value) -> &'static str {
     match crate::channel_cmds::target_of(p) {
+        crate::channel_cmds::Target::Pixels => GRADIENT_PIXELS_STEP,
         crate::channel_cmds::Target::Mask => GRADIENT_MASK_STEP,
         _ => GRADIENT_STEP,
     }
@@ -764,8 +765,10 @@ pub(crate) fn step_name(p: &Value) -> &'static str {
 
 /// The Gradient tool's step on a layer's own pixels.
 pub(crate) const GRADIENT_STEP: &str = "Gradient";
-/// The Gradient tool's step on a layer mask (#17519).
-pub(crate) const GRADIENT_MASK_STEP: &str = "Draw gradient on mask";
+/// The Classic gradient's step on a layer's own pixels (#12014).
+pub(crate) const GRADIENT_PIXELS_STEP: &str = "Draw classic gradient";
+/// The Classic gradient's step on a layer mask (#17519, #12014).
+pub(crate) const GRADIENT_MASK_STEP: &str = "Draw classic gradient on mask";
 
 /// Smooth's colour and opacity stops baked apart, then joined. Both bakes sample the same
 /// positions, so the alpha is multiplied in at each one: [`gradients::apply_opacity`] would cut

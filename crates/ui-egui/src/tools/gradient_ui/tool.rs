@@ -149,7 +149,7 @@ fn commit(app: &mut PhotocraftApp, from: [f32; 2], to: [f32; 2], redraw: Option<
         }
         let status = (app.ui.status.clone(), app.ui.status_error);
         let result = match redraw {
-            Some(id) => app.run(cmds::SET, json!({"layer": id.0, "from": from, "to": to})),
+            Some(id) => app.run(cmds::SET, json!({"layer": id.0, "from": from, "to": to, "gesture": cmds::Gesture::Redraw.param()})),
             None => {
                 let mut p = create_params(app, from, to);
                 p["respectTargetLocks"] = json!(true);
