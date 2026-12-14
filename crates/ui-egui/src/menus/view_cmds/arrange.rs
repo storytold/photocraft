@@ -328,7 +328,13 @@ fn float_in_window(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> 
     // A document that opens in its own window (the Open documents as tabs preference off) keeps the picture's size.
     let opening = p.get("opening").and_then(Value::as_bool).unwrap_or(false);
     let size = kept.map_or_else(
-        || if opening { initial_size(app.session.documents()[idx].doc.size, space.area.size(), app.ctx().pixels_per_point()) } else { float_size(app, idx, space.area.size()) },
+        || {
+            if opening {
+                initial_size(app.session.documents()[idx].doc.size, space.area.size(), app.ctx().pixels_per_point())
+            } else {
+                float_size(app, idx, space.area.size())
+            }
+        },
         |rect| rect.size(),
     );
     let min = match (position, kept) {
