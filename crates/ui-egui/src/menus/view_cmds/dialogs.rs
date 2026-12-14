@@ -761,14 +761,16 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
 fn image_processor_action_rows(app: &PhotocraftApp) -> Vec<Param> {
     use photocraft_engine::actions_cmds::ActionsExt;
     let actions = app.session.actions().list.actions();
-    // Every action's name once, in list order, and the sets the panel lists (the actions outside any set are `No Set`).
-    let mut names: Vec<String> = Vec::new();
+    // Each action name once and each set that holds an action once, in list order.
+    let (mut names, mut sets): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
     for action in actions {
         if !names.contains(&action.name) {
             names.push(action.name.clone());
         }
+        if let Some(set) = action.set.as_ref().filter(|set| !sets.contains(*set)) {
+            sets.push(set.clone());
+        }
     }
-    let sets: Vec<String> = crate::actions::action_form_choices(app).into_iter().map(|choice| choice.id).filter(|id| !id.is_empty()).collect();
     let first = actions.first();
     let mut rows = vec![Param::section(tl!("Preferences")), Param::new("runAction", tl!("Run Action"), ParamKind::bool(false))];
     if !sets.is_empty() {
