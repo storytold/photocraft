@@ -7,9 +7,9 @@ use super::run;
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
-/// Options a tool preset neither stores nor applies, though Reset Tool resets them: the
-/// Gradient / Classic gradient mode sits outside the reference application's tool presets (#17494).
-const NOT_IN_PRESETS: &[&str] = &["gradient_classic"];
+/// Options a tool preset neither stores nor applies: Gradient / Classic sits outside tool presets (#17494),
+/// and internal stroke-group memory belongs to preferences, not to any individual tool preset.
+const NOT_IN_PRESETS: &[&str] = &["gradient_classic", "shape_stroke_memory"];
 
 /// Resize Windows to Fit lives in Preferences › Zoom Resizes Windows, not in [`crate::state::ToolOptions`].
 /// A Zoom preset still stores and restores it under this key (#18192).
@@ -102,6 +102,10 @@ pub fn select(app: &mut PhotocraftApp, name: &str) {
         if let Ok(opts) = serde_json::from_value(cur) {
             let auto_erase_before = app.ui.tool_options.pencil_auto_erase;
             *app.ui.tool_options = opts;
+            if ["stroke_width", "shape_stroke_color", "shape_stroke_cmyk", "shape_stroke", "shape_stroke_gradient"].iter().any(|key| stored.get(*key).is_some())
+            {
+                app.ui.tool_options.shape_stroke_edited();
+            }
             // A preset that switches Auto Erase ends the Pencil's chain, as the options bar does.
             if app.ui.tool_options.pencil_auto_erase != auto_erase_before {
                 app.last_pencil_auto_erase = None;

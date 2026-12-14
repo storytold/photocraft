@@ -604,6 +604,7 @@ impl ToolSet {
             crate::paint_mouse::sync_tool_brush(app);
         }
         if let Some(stroke) = &self.shape_stroke {
+            app.ui.tool_options.shape_stroke_edited();
             if let Some(stroke) = stroke {
                 app.ui.tool_options.stroke_width = stroke.width;
                 app.ui.tool_options.shape_stroke = crate::shape_stroke_ui::StrokeOptions::from(stroke);
@@ -777,7 +778,10 @@ fn shape_stroke_param(app: &PhotocraftApp, p: &Value) -> std::result::Result<Opt
             return Err(format!("unknown shapeStroke field `{key}`"));
         }
     }
-    let o = &app.ui.tool_options;
+    // Parse against the destination group's options without mutating either group before validation succeeds.
+    let mut destination = (*app.ui.tool_options).clone();
+    destination.sync_shape_stroke(tool_param(p)?.unwrap_or(app.ui.tool));
+    let o = &destination;
     let base = o.shape_stroke.stroke(o.stroke_width, photocraft_doc::Fill::Solid(photocraft_doc::Color::BLACK));
     Ok(Some(photocraft_engine::vector_cmds::parse_stroke(v, Some(base), photocraft_doc::Color::BLACK)?))
 }

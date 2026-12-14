@@ -56,12 +56,13 @@ impl Stroke {
 pub(crate) struct StrokeMemory {
     pair_active: bool,
     fresh_pair: bool,
+    other_explicit: bool,
     inactive: Stroke,
 }
 
 impl Default for StrokeMemory {
     fn default() -> Self {
-        Self { pair_active: false, fresh_pair: true, inactive: Stroke::ellipse() }
+        Self { pair_active: false, fresh_pair: true, other_explicit: false, inactive: Stroke::ellipse() }
     }
 }
 
@@ -70,6 +71,15 @@ fn pair(tool: Tool) -> bool {
 }
 
 impl ToolOptions {
+    /// Record an edit even when its value equals the old factory default (notably No Color).
+    pub(crate) fn shape_stroke_edited(&mut self) {
+        if let Some(memory) = &mut self.shape_stroke_memory
+            && !memory.pair_active
+        {
+            memory.other_explicit = true;
+        }
+    }
+
     pub(crate) fn needs_shape_stroke_sync(&self, tool: Tool) -> bool {
         self.shape_stroke_memory.as_ref().is_some_and(|memory| memory.pair_active != pair(tool))
     }
@@ -89,7 +99,7 @@ impl ToolOptions {
             if next_pair && memory.fresh_pair {
                 memory.fresh_pair = false;
                 // A custom stroke supplied before the first tool selection is intentional, not an untouched default.
-                if live != Stroke::default() {
+                if memory.other_explicit || live != Stroke::default() {
                     memory.inactive = live.clone();
                 }
             }
@@ -104,7 +114,7 @@ impl ToolOptions {
     /// Preserve that legacy stroke for the unmeasured tools before the reset changes any live fields.
     pub(crate) fn prepare_shape_stroke_reset(&mut self, tool: Tool) {
         if pair(tool) && self.shape_stroke_memory.is_none() {
-            self.shape_stroke_memory = Some(StrokeMemory { pair_active: true, fresh_pair: false, inactive: Stroke::of(self) });
+            self.shape_stroke_memory = Some(StrokeMemory { pair_active: true, fresh_pair: false, other_explicit: false, inactive: Stroke::of(self) });
         } else {
             self.sync_shape_stroke(tool);
         }
@@ -113,6 +123,8 @@ impl ToolOptions {
     pub(crate) fn finish_shape_stroke_reset(&mut self, tool: Tool) {
         if pair(tool) {
             Stroke::ellipse().apply(self);
+        } else if let Some(memory) = &mut self.shape_stroke_memory {
+            memory.other_explicit = false;
         }
     }
 }

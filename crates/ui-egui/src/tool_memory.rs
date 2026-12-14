@@ -452,6 +452,7 @@ pub fn restore(app: &mut PhotocraftApp) {
     app.prefs_rt.group_tools = Some(app.ui.group_tools.clone());
     let mut saved = app.session.prefs().tool_options.clone();
     if !saved.is_null() {
+        upgrade_saved_stroke(&mut saved);
         upgrade(&mut saved);
         if let Some(saved) = saved.as_object_mut() {
             forget_reference_point(saved);
@@ -481,14 +482,8 @@ pub fn restore(app: &mut PhotocraftApp) {
     restore_brushes(app);
 }
 
-/// Moves the options an older build saved under their old keys into the sections that replaced
-/// them, in an object of tool options: the saved `toolOptions` at launch (`restore`) and a tool
-/// preset's (`select_tool_preset`). Each old key is read once and removed. A key the new section
-/// already holds wins, and only the keys that were read are written, so a preset that stored
-/// `crop_ratio` alone merges into `crop.ratio` without resetting the other crop fields. A value
-/// that does not read is dropped and the field keeps its default, as `restore` treats any bad
-/// field.
-pub(crate) fn upgrade(value: &mut Value) {
+/// Only whole preference records migrate the old shared stroke; a preset edits one tool's current group.
+fn upgrade_saved_stroke(value: &mut Value) {
     let Value::Object(o) = value else { return };
     // Old readable stroke fields (zero included) describe a shared style, not a request for the new pair defaults.
     if !o.contains_key("shape_stroke_memory")
@@ -498,6 +493,17 @@ pub(crate) fn upgrade(value: &mut Value) {
     {
         o.insert("shape_stroke_memory".into(), Value::Null);
     }
+}
+
+/// Moves the options an older build saved under their old keys into the sections that replaced
+/// them, in an object of tool options: the saved `toolOptions` at launch (`restore`) and a tool
+/// preset's (`select_tool_preset`). Each old key is read once and removed. A key the new section
+/// already holds wins, and only the keys that were read are written, so a preset that stored
+/// `crop_ratio` alone merges into `crop.ratio` without resetting the other crop fields. A value
+/// that does not read is dropped and the field keeps its default, as `restore` treats any bad
+/// field.
+pub(crate) fn upgrade(value: &mut Value) {
+    let Value::Object(o) = value else { return };
     upgrade_crop(o);
     upgrade_eyedropper(o);
     upgrade_magnetic(o);
