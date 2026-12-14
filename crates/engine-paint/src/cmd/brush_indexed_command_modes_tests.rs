@@ -24,6 +24,18 @@ fn indexed_blue_with_red() -> Session {
     s
 }
 
+/// New Layer is not available in Indexed Color (#17370), so the test adds the empty layer above the Background
+/// directly, as New Layer would, and makes it active.
+fn add_empty_layer(s: &mut Session) {
+    s.edit("Layer 1", |doc, active| {
+        let layer = photocraft_doc::Layer::raster("Layer 1", doc.pixel_format());
+        *active = Some(layer.id);
+        doc.layers.push(layer);
+        Ok(())
+    })
+    .unwrap();
+}
+
 fn bitmap_black() -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 40, "height": 20, "mode": "bitmap", "depth": 1, "background": "black"})).unwrap();
@@ -68,7 +80,7 @@ fn indexed_clear_still_clears() {
     s.execute("image.mode.indexedColor", json!({"palette": "exact", "dither": "none", "transparency": true})).unwrap();
     // Promoting the Background is refused in Indexed (and conversion flattens), so Clear gets a new
     // layer above it, filled blue, and can write transparency there.
-    s.execute("layer.new.layer", json!({})).unwrap();
+    add_empty_layer(&mut s);
     s.execute("edit.fill", json!({"color": "#0000ff"})).unwrap();
     let before = rgba(&s, 20, 10);
     assert!(before[2] > 0.9, "setup is blue: {before:?}");
@@ -187,7 +199,7 @@ fn dissolve_with_behind_keeps_its_opacity() {
     s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
     s.execute("select.deselect", json!({})).unwrap();
     s.execute("image.mode.indexedColor", json!({"palette": "exact", "dither": "none", "transparency": false})).unwrap();
-    s.execute("layer.new.layer", json!({})).unwrap();
+    add_empty_layer(&mut s);
     s.execute(
         "paint.stroke",
         json!({"points": [[4, 10], [36, 10]], "size": 8, "color": "#ff0000", "opacity": 0.4, "brush": {"mode": "Dissolve", "behind": true, "hardness": 1.0, "smoothing": {"amount": 0.0}}}),

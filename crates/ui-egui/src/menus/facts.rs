@@ -99,7 +99,7 @@ struct PrefFacts<'a> {
     hidden: &'a Vec<String>,
     colors: &'a std::collections::BTreeMap<String, String>,
     show_menu_colors: bool,
-    quick_export: &'static str,
+    quick_export: (&'static str, &'static str),
     font_preview: &'static str,
     generator: bool,
     appearance: &'static str,
@@ -131,6 +131,8 @@ struct UiRuleFacts<'a> {
     zoom_out_at_minimum: bool,
     /// Save, Paste and Place Embedded ask which services this platform has: export, the clipboard image and files.
     services: (bool, bool, bool),
+    /// Help's manual update check needs an updater for this launch.
+    updates_available: bool,
     /// The locked workspace greys the panel commands that move, float or close panels.
     workspaces_locked: bool,
     /// Window › Arrange: the docked and floating document windows.
@@ -179,7 +181,7 @@ impl<'a> MenuFacts<'a> {
                 hidden: &prefs.menus.hidden,
                 colors: &prefs.menus.colors,
                 show_menu_colors: prefs.interface.show_menu_colors,
-                quick_export: prefs.export.quick_export_format.name(),
+                quick_export: (prefs.export.quick_export_format.name(), prefs.export.quick_export_location.name()),
                 font_preview: prefs.type_.font_preview.name(),
                 generator: prefs.plug_ins.generator_enabled,
                 appearance: prefs.interface.appearance_mode.name(),
@@ -277,6 +279,7 @@ impl<'a> RuleFacts<'a> {
                 selected_guide: crate::guide_select::selected(app).is_some(),
                 zoom_out_at_minimum: super::state::zoom_out_at_minimum(app),
                 services: (app.services.export.is_some(), app.services.clipboard_get_image.is_some(), app.services.files.is_some()),
+                updates_available: app.updates_rt.available(),
                 workspaces_locked: app.workspaces.set.locked,
                 document_windows: (ui.document_windows.docked.len(), ui.document_windows.floating.len()),
                 batch_action: crate::actions::selected_action(app).is_some(),
