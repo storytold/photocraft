@@ -86,6 +86,33 @@ fn shift_at_press_combines_a_proportional_component() {
 }
 
 #[test]
+fn shift_uses_the_selected_single_contour_among_duplicate_names() {
+    use crate::panels::preset_browser::{shape_keys, shape_ref};
+    use photocraft_engine::presets::shapes::{CUSTOM_GROUP, all_groups};
+
+    let mut app = app();
+    let triangle = Subpath::polygon(&[(0.0, 0.0), (40.0, 0.0), (20.0, 30.0)]);
+    let other = Subpath::polygon(&[(60.0, 0.0), (80.0, 0.0), (60.0, 20.0)]);
+    for paths in [vec![triangle.clone(), other], vec![triangle]] {
+        let path = photocraft_engine::vector_cmds::path_json(&Path::new(paths));
+        app.run("path.set", json!({"name": "work", "path": path})).unwrap();
+        app.run("edit.defineCustomShape", json!({"name": "Twin contour"})).unwrap();
+    }
+    let groups = all_groups(&app.session);
+    let gi = groups.iter().position(|group| group.name == CUSTOM_GROUP).unwrap();
+    let keys = &shape_keys(&groups)[gi];
+    let [compound, selected] = keys.as_slice() else { panic!("two same-named custom shapes") };
+    assert_ne!(compound, selected);
+    assert_eq!(shape_ref(selected, true), json!({"preset": "Twin contour", "group": CUSTOM_GROUP, "position": 1}));
+    app.ui.presets_ui.custom_shape = selected.clone();
+
+    let (target, layers, history) = (active(&app), count(&app), past(&app));
+    drag(&mut app, [450.0, 450.0], [550.0, 550.0], Modifiers::SHIFT, Modifiers::NONE);
+    joined(&app, target, layers, history, PathOp::Combine);
+    assert_eq!(shape(&app).path.subpaths.last().unwrap().knots.len(), 3, "the chosen triangle joined, not its compound twin");
+}
+
+#[test]
 fn adding_a_component_does_not_submit_the_next_new_layers_stroke() {
     let mut app = app();
     let (target, layers, history) = (active(&app), count(&app), past(&app));

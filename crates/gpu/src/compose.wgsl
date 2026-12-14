@@ -566,9 +566,26 @@ fn lut3(n: i32, r: i32, g: i32, b: i32) -> vec3<f32> {
     return vec3(lut_at(i), lut_at(i + 1), lut_at(i + 2));
 }
 
+// The 4x4 Bayer matrix (rows 0 8 2 10 / 12 4 14 6 / 3 11 1 9 / 15 7 13 5), built from the bits of x ^ y and y
+// rather than read from an array: GLSL ES on Mali refuses an array with no precision (#23355).
 fn bayer4(p: vec2<i32>) -> f32 {
-    var m = array<f32, 16>(0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
-    return (m[(p.y & 3) * 4 + (p.x & 3)] + 0.5) / 16.0 - 0.5;
+    let x = p.x & 3;
+    let y = p.y & 3;
+    let d = x ^ y;
+    let m = ((d & 1) << 3) | ((y & 1) << 2) | (((d >> 1) & 1) << 1) | ((y >> 1) & 1);
+    return (f32(m) + 0.5) / 16.0 - 0.5;
+}
+
+// Component `i` (0..15) of the four vectors `a`, `b`, `c`, `d` read in order: an array index without an array
+// (#23355).
+fn pick16(a: vec4<f32>, b: vec4<f32>, c: vec4<f32>, d: vec4<f32>, i: u32) -> f32 {
+    let k = i % 4u;
+    switch (i / 4u) {
+        case 0u: { return a[k]; }
+        case 1u: { return b[k]; }
+        case 2u: { return c[k]; }
+        default: { return d[k]; }
+    }
 }
 
 // compose::adjust::lut3d_sample
@@ -608,13 +625,15 @@ fn color_lookup(c: vec3<f32>, n: i32, tetra: bool) -> vec3<f32> {
 // One Selective Color range: its CMYK percentages (LUT row 0, 4 per range) weighted by `w`.
 fn selective_row(r: i32, w: f32, c: vec3<f32>, relative: bool) -> vec3<f32> {
     let k = lut_at(r * 4 + 3) / 100.0;
-    var d = vec3(lut_at(r * 4), lut_at(r * 4 + 1), lut_at(r * 4 + 2)) / 100.0 + k;
+    let a = vec3(lut_at(r * 4), lut_at(r * 4 + 1), lut_at(r * 4 + 2)) / 100.0;
+    // Black compounds with the ink (a + k + a·k); relative scales by the ink present (1 − c).
+    var d = a + k + a * k;
     if (relative) {
         d = d * (1.0 - c);
-    } else {
-        // Absolute: scaled by the room the ink has (adding: 2 × (1 − ink), removing: 2 × ink, capped at 1).
-        d = d * select(min(2.0 * (1.0 - c), vec3(1.0)), min(2.0 * c, vec3(1.0)), d > vec3(0.0));
     }
+    // Clamped to what the ink can take: −ink … 1 − ink, i.e. c − 1 … c, with 0 always inside
+    // so out-of-range (32-bit) samples are not moved by zero sliders.
+    d = min(max(d, min(c - 1.0, vec3(0.0))), max(c, vec3(0.0)));
     return select(vec3(0.0), d * w, w > 0.0);
 }
 
@@ -644,8 +663,16 @@ fn exposure(v: f32, p: vec4<f32>) -> f32 {
         if (p.z == 1.0) { return lin; }
         return sign(lin) * pow(abs(lin), 1.0 / p.z);
     }
+    if (p.x == 1.0 && p.y == 0.0 && p.z == 1.0) { return v; }
     let lin = pow(max(t_decode(v, p.w) * p.x + p.y, 0.0), 1.0 / p.z);
+    if (p.w == 2.2) { return clamp(exposure_encode(lin), 0.0, 1.0); }
     return clamp(t_encode(lin, p.w), 0.0, 1.0);
+}
+
+// compose::adjust::exposure_encode: an RGB document's 2.2 power with a linear toe near black.
+fn exposure_encode(v: f32) -> f32 {
+    if (v < 2.44e-4) { return max(v, 0.0) * 93.4; }
+    return pow(v, 1.0 / 2.2);
 }
 
 // Mirrors compose::adjust::levels_float; coefficients are master, R, G, B in LUT row 0.
@@ -798,7 +825,7 @@ fn adjust(c: vec3<f32>) -> vec3<f32> {
         }
         case 12: {                                                             // Black & White
             // compose::adjust::black_white_gray: grey + secondary + primary parts, weighted.
-            var w = array<f32, 6>(p0.x, p0.y, p0.z, p0.w, p1.x, p1.y);
+            // The six weights are p0.xyzw, p1.xy.
             let mx = max(c.r, max(c.g, c.b));
             let mn = min(c.r, min(c.g, c.b));
             let mid = c.r + c.g + c.b - mx - mn;
@@ -807,7 +834,7 @@ fn adjust(c: vec3<f32>) -> vec3<f32> {
             var secondary = 5;
             if (c.b <= c.r && c.b <= c.g) { secondary = 1; } else if (c.r <= c.g) { secondary = 3; }
             // 32-bit: superwhites stay, up to Photoshop's 16
-            let g = clamp(mn + (mid - mn) * w[secondary] / 100.0 + (mx - mid) * w[primary] / 100.0, 0.0, select(1.0, 16.0, hdr));
+            let g = clamp(mn + (mid - mn) * pick16(p0, p1, p1, p1, u32(secondary)) / 100.0 + (mx - mid) * pick16(p0, p1, p1, p1, u32(primary)) / 100.0, 0.0, select(1.0, 16.0, hdr));
             if (p1.z > 0.5) {
                 if (hdr) { return set_lum(p2.rgb, g, F32_MAX); }                // 32-bit: nothing clips at 1
                 return clamp(set_lum(p2.rgb, g, 1.0), vec3(0.0), vec3(1.0));   // Color blend of the tint
@@ -843,8 +870,13 @@ fn gradient_t(d: vec2<i32>) -> f32 {
     let a = radians(op.p0.x);
     let s = sin(a);
     let c = cos(a);
-    let dx = f32(d.x) + 0.5 - cx;
-    let dy = f32(d.y) + 0.5 - cy;
+    // p0.w: style, + 8 for a Gradient Overlay (effects::overlay_gradient_t), whose Radial, Angle
+    // and Diamond sample the pixel's top-left corner and whose Diamond is a pixel shorter.
+    let overlay = i32(op.p0.w) >= 8;
+    let style = i32(op.p0.w) % 8;
+    let corner_px = select(0.0, 0.5, overlay && (style == 1 || style == 2 || style == 4));
+    let dx = f32(d.x) + 0.5 - corner_px - cx;
+    let dy = f32(d.y) + 0.5 - corner_px - cy;
     let along = dx * c - dy * s;
     let across = dx * s + dy * c;
     let len = max(sqrt((c * w) * (c * w) + (s * h) * (s * h)), 1.0) * max(op.p0.y, 1e-3);
@@ -853,11 +885,13 @@ fn gradient_t(d: vec2<i32>) -> f32 {
     // Linear / Reflected sample the pixel's top-left corner (effects::gradient_t).
     let corner = 0.5 * (c - s);
     var t: f32;
-    switch i32(op.p0.w) {
+    switch style {
         case 1: { t = sqrt(dx * dx + dy * dy) / (len / 2.0); }                  // Radial
-        case 2: { t = rem_euclid((a - atan2(-dy, dx)) / 6.28318530718, 1.0); }   // Angle
+        // Angle; the centre pixel (an overlay's, or any on an odd-sized frame) samples (0, 0)
+        // exactly, where Rust's atan2 is 0 and Metal's is not.
+        case 2: { t = rem_euclid((a - select(atan2(-dy, dx), 0.0, dx == 0.0 && dy == 0.0)) / 6.28318530718, 1.0); }
         case 3: { t = abs((along - corner) / (chord / 2.0)); }                  // Reflected
-        case 4: { t = (abs(along) + abs(across)) / (len / 2.0); }               // Diamond
+        case 4: { t = (abs(along) + abs(across)) / select(len / 2.0, max(len / 2.0 - 1.0, 0.5), overlay); } // Diamond
         default: { t = (along - corner) / chord + 0.5; }                        // Linear
     }
     t = clamp(t, 0.0, 1.0);
@@ -1179,10 +1213,9 @@ fn bi_ramp(lo: f32, hi: f32, x: f32) -> f32 {
 // How much of value `v` (0..255) shows through range `e` (0 = Gray, then the channels) on side
 // `s` (0 = this layer, 1 = underlying). The ranges are packed by `plan::blend_if_params`.
 fn bi_weight(e: u32, s: u32, v: f32) -> f32 {
-    var f = array<vec4<f32>, 4>(op.p0, op.p1, op.p2, op.p3);
     let i = (e * 2u + s) * 2u;
-    let black = f[i / 4u][i % 4u];
-    let white = f[(i + 1u) / 4u][(i + 1u) % 4u];
+    let black = pick16(op.p0, op.p1, op.p2, op.p3, i);
+    let white = pick16(op.p0, op.p1, op.p2, op.p3, i + 1u);
     let b_lo = floor(black / 256.0);
     let b_hi = black - b_lo * 256.0;
     let w_lo = floor(white / 256.0);
@@ -1256,13 +1289,14 @@ fn pattern_tap(u0: f32, v0: f32) -> vec4<f32> {
     let ix = i32(x0);
     let iy = i32(y0);
     var acc = vec4(0.0);
-    let wy = array<f32, 2>(1.0 - fy, fy);
-    let wx = array<f32, 2>(1.0 - fx, fx);
+    // The weights of row j and column i, as selects rather than two-element arrays (#23355).
     for (var j = 0; j < 2; j++) {
-        if (wy[j] == 0.0) { continue; }
+        let wy = select(1.0 - fy, fy, j == 1);
+        if (wy == 0.0) { continue; }
         for (var i = 0; i < 2; i++) {
-            if (wx[i] == 0.0) { continue; }
-            acc += textureLoad(pat_tex, vec2(wrap(ix + i, tw), wrap(iy + j, th)), 0) * (wx[i] * wy[j]);
+            let wx = select(1.0 - fx, fx, i == 1);
+            if (wx == 0.0) { continue; }
+            acc += textureLoad(pat_tex, vec2(wrap(ix + i, tw), wrap(iy + j, th)), 0) * (wx * wy);
         }
     }
     return acc;
@@ -1394,8 +1428,9 @@ fn fs_fxpaint(in: VOut) -> @location(0) vec4<f32> {
     }
     if (i32(op.p2.z) == 4) {
         // effects::paint_glow: the gradient at 1 - strength, opaque from strength 1 / gain (p0.x),
-        // its colour moved by Jitter (p0.z), its opacity not.
-        let k = min(m * op.p0.x, 1.0) * op.opacity;
+        // its colour moved by Jitter (p0.z), its opacity not; or over the whole shape when p0.y is
+        // set (an inner glow).
+        let k = select(min(m * op.p0.x, 1.0), select(0.0, 1.0, inside_shape), op.p0.y > 0.5) * op.opacity;
         if (k <= 0.0) { return dst; }
         let t0 = 1.0 - clamp(m, 0.0, 1.0);
         let t = glow_jitter(t0, op.p0.z, d);
