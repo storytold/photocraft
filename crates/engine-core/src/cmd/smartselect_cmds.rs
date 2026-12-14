@@ -404,6 +404,47 @@ pub fn find_object(doc: &Document, layer: Option<LayerId>, all_layers: bool, x: 
     with_doc_sampler(doc, layer, all_layers, |smp, doc| grabcut::object_at(smp, doc.bounds(), x, y, grabcut::OBJECT_AT_WORK_PX))
 }
 
+/// The Adjustment Brush's "Choose an object" (#17619, #20044): the object at document point
+/// `(x, y)` on the composite (visible layers only, whatever layer is active), by
+/// [`grabcut::choose_object_at`]: an object inside another counts as part of it, a textured area
+/// is one object and a flat composite is one object covering the canvas. Pure, for the hover's
+/// worker thread and the click alike; Object Selection keeps [`find_object`]. A 32-bit RGB or
+/// Grayscale document's linear samples are read through the sRGB curve first, so its objects are
+/// the ones the same picture gives at 8 and 16 bits; other modes' composites are already encoded.
+pub fn find_choose_object(doc: &Document, x: f32, y: f32) -> Option<Region> {
+    with_doc_sampler(doc, None, true, |smp, doc| {
+        use photocraft_color::{ColorMode, SampleType};
+        let encoded = ToneEncoded(smp);
+        let linear = doc.depth == SampleType::F32 && matches!(doc.mode, ColorMode::Rgb | ColorMode::Grayscale);
+        let smp: &dyn Sampler = if linear { &encoded } else { smp };
+        grabcut::choose_object_at(smp, doc.bounds(), x, y, grabcut::OBJECT_AT_WORK_PX)
+    })
+}
+
+/// Linear-light samples (a 32-bit composite) through the sRGB curve, alpha as it is.
+struct ToneEncoded<'a>(&'a dyn Sampler);
+
+impl Sampler for ToneEncoded<'_> {
+    fn rgba(&self, r: Rect) -> Vec<[f32; 4]> {
+        let mut px = self.0.rgba(r);
+        for p in &mut px {
+            for c in &mut p[..3] {
+                *c = photocraft_color::convert::linear_to_srgb(c.max(0.0));
+            }
+        }
+        px
+    }
+}
+
+/// Whether "Choose an object" can start at `(x, y)`: the composite there is opaque enough. Its
+/// hover checks a remembered object with it, as [`ObjectFinderCache::lookup`] does for Object
+/// Selection, so it tints only where a click would find something.
+pub fn choose_object_can_seed(doc: &Document, x: f32, y: f32) -> bool {
+    x.is_finite()
+        && y.is_finite()
+        && with_doc_sampler(doc, None, true, |smp, doc| grabcut::can_seed_object(smp, doc.bounds(), x.floor() as i32, y.floor() as i32))
+}
+
 /// Seeds per side of the grid [`find_all_objects`] looks objects up from.
 pub const ALL_OBJECTS_GRID: i32 = 12;
 
@@ -664,12 +705,77 @@ const SOFT_EDGE_ACROSS: [f64; 4] = [30.0 / 256.0, 6.0 / 256.0, 118.0 / 256.0, 10
 const SOFT_EDGE_DOWN: [f64; 4] = [29.0 / 256.0, 11.0 / 256.0, 99.0 / 256.0, 117.0 / 256.0];
 /// Hard Edge off: the filtered coverage that maps to 0 and the one that maps to 1 (#12855).
 const SOFT_EDGE_RAMP: (f64, f64) = (0.10, 0.55);
+/// A wider transition for sloped edges (#13538). Drop traces below a quarter of an 8-bit
+/// coverage step before taking the square root, so distant taps don't light up clear pixels.
+const SLOPED_EDGE_RAMP: (f64, f64) = (1.0 / 1024.0, 0.70);
+
+/// Keep the straight ramp when the filter's sample footprint contains only a straight edge.
+/// Otherwise look for a one-pixel step of the same boundary across adjacent lines.
+/// A line with multiple transitions can straddle a hole or a narrow strip, so it
+/// cannot establish that a boundary continued into the next line.
+fn has_sloped_edge(at: &impl Fn(i32, i32) -> f64, x: i32, y: i32) -> bool {
+    const OFFSETS: [i32; 7] = [-3, -2, -1, 0, 1, 2, 3];
+    const TAPS: [usize; 4] = [1, 2, 3, 4];
+    let rows = OFFSETS.map(|dy| OFFSETS.map(|dx| at(x.saturating_add(dx), y.saturating_add(dy)) >= 0.5));
+    let columns = std::array::from_fn(|column| rows.map(|row| row[column]));
+    let straight = |lines: &[[bool; OFFSETS.len()]; OFFSETS.len()]| {
+        let first = TAPS.map(|column| lines[TAPS[0]][column]);
+        first.iter().any(|&covered| covered != first[0]) && TAPS[1..].iter().all(|&row| TAPS.map(|column| lines[row][column]) == first)
+    };
+    if straight(&rows) || straight(&columns) {
+        return false;
+    }
+    let has_step = |lines: [[bool; OFFSETS.len()]; OFFSETS.len()]| {
+        let mut previous: Option<(usize, bool)> = None;
+        for line in lines {
+            let first = line[0];
+            let edge = line.iter().position(|covered| *covered != first).filter(|&i| line[i..].iter().all(|covered| *covered != first));
+            if let Some(i) = edge
+                && previous.is_some_and(|(prior, side)| side == first && prior.abs_diff(i) == 1)
+            {
+                return true;
+            }
+            previous = edge.map(|i| (i, first));
+        }
+        false
+    };
+    has_step(rows) || has_step(columns)
+}
+
+/// How far along a boundary [`sloped_edge_weight`] looks for the steps of a shallow slope.
+const SLOPE_REACH: i32 = 16;
+
+/// How much of the wider ramp the pixel at `x`, `y` takes, 0..=1. A pixel next to a one-pixel
+/// step takes all of it. On a shallow slope the steps are further apart than the window of
+/// [`has_sloped_edge`], so a pixel between two steps takes a share that falls with its distance
+/// to the nearest sloped neighbourhood along the boundary, as long as the boundary steps on both
+/// sides of it. A straight edge that merely ends at a slope has a step on one side only, and
+/// stays at 0.
+fn sloped_edge_weight(at: &impl Fn(i32, i32) -> f64, x: i32, y: i32) -> f64 {
+    if has_sloped_edge(at, x, y) {
+        return 1.0;
+    }
+    let nearest = |dx: i32, dy: i32| (1..=SLOPE_REACH).find(|k| has_sloped_edge(at, x.saturating_add(k * dx), y.saturating_add(k * dy)));
+    // The boundary runs along a row when the pixel's column crosses it, and along a column when
+    // its row does; a step seen across the boundary says nothing about its run.
+    let crosses = |dx: i32, dy: i32| {
+        let first = at(x.saturating_add(-3 * dx), y.saturating_add(-3 * dy)) >= 0.5;
+        (-2..=3).any(|k| (at(x.saturating_add(k * dx), y.saturating_add(k * dy)) >= 0.5) != first)
+    };
+    [(1, 0), (0, 1)]
+        .into_iter()
+        .filter(|&(dx, dy)| crosses(dy, dx))
+        .filter_map(|(dx, dy)| Some(nearest(dx, dy)?.min(nearest(-dx, -dy)?)))
+        .min()
+        .map_or(0.0, |d| f64::from(SLOPE_REACH + 1 - d) / f64::from(SLOPE_REACH))
+}
 
 /// Object Selection with Hard Edge off (#12855): `region` with the reference application's
 /// softer rim. A four-tap filter runs across ([`SOFT_EDGE_ACROSS`]) and then down
-/// ([`SOFT_EDGE_DOWN`]), and a ramp maps [`SOFT_EDGE_RAMP`] to 0..1. On the reference
-/// application's test rectangle that softens both sides by one pixel, as it measures: the outer
-/// pixel on the left drops to about 176 and on the top to about 197, the old rim pixel on the
+/// ([`SOFT_EDGE_DOWN`]), and a ramp maps the filtered coverage to 0..1. The wider ramp
+/// retains intermediate coverage on sloped boundaries that the straight-edge ramp clips.
+/// On the reference rectangle, the straight-edge ramp softens both sides by one pixel.
+/// The outer pixel on the left drops to about 176 and on the top to about 197, the old rim pixel on the
 /// right and bottom becomes fully selected, a new rim pixel of about 65 follows it, and then a
 /// line of value 1, which sets the right and bottom bounds. The result can reach one pixel
 /// further out on the left and top and two on the right and bottom. Pixels past `canvas` repeat
@@ -694,6 +800,7 @@ fn soften_edge(region: &Region, canvas: Rect) -> Region {
     };
     let (w, h) = (bbox.width() as usize, bbox.height() as usize);
     let (lo, hi) = SOFT_EDGE_RAMP;
+    let (sloped_lo, sloped_hi) = SLOPED_EDGE_RAMP;
     // The vertical pass reads two rows above and one below, so the horizontal pass keeps four
     // rows, not the whole box: a large found object costs its 8-bit mask, not eight bytes a pixel
     // more.
@@ -709,8 +816,17 @@ fn soften_edge(region: &Region, canvas: Rect) -> Region {
     let mut mask = Vec::with_capacity(w * h);
     for y in bbox.y0..bbox.y1 {
         across(y.saturating_add(1), &mut rows[3]);
-        let filtered = (0..w).map(|i| SOFT_EDGE_DOWN.iter().zip(&rows).map(|(k, row)| k * row[i]).sum::<f64>());
-        mask.extend(filtered.map(|v| (((v - lo) / (hi - lo)).clamp(0.0, 1.0) * 255.0).round() as u8));
+        mask.extend((bbox.x0..).take(w).enumerate().map(|(i, x)| {
+            let v = SOFT_EDGE_DOWN.iter().zip(&rows).map(|(k, row)| k * row[i]).sum::<f64>();
+            let straight = ((v - lo) / (hi - lo)).clamp(0.0, 1.0);
+            let coverage = if v > sloped_lo && v < sloped_hi {
+                let sloped = ((v - sloped_lo) / (sloped_hi - sloped_lo)).sqrt();
+                straight + sloped_edge_weight(&at, x, y) * (sloped - straight)
+            } else {
+                straight
+            };
+            (coverage * 255.0).round() as u8
+        }));
         rows.rotate_left(1);
     }
     trimmed(Region { bbox, mask }, w)
@@ -1320,7 +1436,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "select.object",
             "Object Selection",
             [],
-            r##"{"rect":[x,y,w,h] | "point":[x,y],"mode":"replace|add|subtract|intersect"="replace","sampleAllLayers":bool=false,"hardEdge":bool=true,"recordEmptyArea":bool=false} (point: the Object Finder's object under the point, as hovering previews it; hardEdge off: a softer rim, up to one pixel further out on the left and top and two on the right and bottom; recordEmptyArea: a rect where the sampled layer has no pixels answers changed: false and records an "Object Selection" History step that leaves the selection as it is instead of the error, as the tool's drag does)"##,
+            r##"{"rect":[x,y,w,h]? (takes precedence),"point":[x,y]? (supply a point or a rect),"mode":"replace|add|subtract|intersect"="replace","sampleAllLayers":bool=false,"hardEdge":bool=true,"recordEmptyArea":bool=false} (point: the Object Finder's object under the point, as hovering previews it; hardEdge off: a softer rim, up to one pixel further out on the left and top and two on the right and bottom; recordEmptyArea: a rect where the sampled layer has no pixels answers changed: false and records an "Object Selection" History step that leaves the selection as it is instead of the error, as the tool's drag does)"##,
             has_doc,
             object_selection
         ),
@@ -1357,6 +1473,8 @@ mod object_hard_edge_tests;
 mod object_transparent_layer_tests;
 #[cfg(test)]
 mod object_uniform_target_tests;
+#[cfg(test)]
+mod refine_edge_workspace_selection_tests;
 #[cfg(test)]
 mod tests;
 

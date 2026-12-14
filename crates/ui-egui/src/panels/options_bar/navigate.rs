@@ -73,7 +73,12 @@ fn view_members(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             write_view(app, index, &view, !shown.view.is_empty());
         } else {
             let shown = NavigateBar::rotate_view(Bind::bound(&mut view)).show(ui);
-            write_view(app, index, &view, !shown.view.is_empty());
+            if !shown.view.is_empty()
+                && let Some(stored) = app.ui.views.get_mut(index)
+            {
+                // The bar only turns the view and already bounds the angle; normalizing would fold -180 to +180.
+                stored.rotation = view.rotation as f32;
+            }
         }
     }
     if options != before {

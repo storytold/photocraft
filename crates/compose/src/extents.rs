@@ -207,7 +207,51 @@ pub fn paint_bounds(layer: &Layer) -> Option<Rect> {
 /// The frame a layer's effects are laid out in: [`paint_bounds`] for a shape, else the layer's
 /// bounds ([`layer_bounds`]). A Gradient Overlay spans it, linked patterns tile from its corner.
 pub fn effects_frame(layer: &Layer, canvas: Rect) -> Rect {
+    if reveal_all_group_mask(layer) {
+        return canvas;
+    }
     paint_bounds(layer).unwrap_or_else(|| layer_bounds(layer, canvas))
+}
+
+/// A group whose layer mask reveals everything and holds no pixels (Photoshop stores it with an
+/// empty rectangle and a white default): Photoshop lays the group's effects out over the whole
+/// document then: a Gradient Overlay on such a group spans the canvas, not its children's
+/// bounds (measured in Photoshop 2026 on a group over a wide band of children).
+fn reveal_all_group_mask(layer: &Layer) -> bool {
+    matches!(layer.content, LayerContent::Group(_))
+        && layer.mask.as_ref().is_some_and(|m| m.enabled && m.surface.tile_count() == 0 && m.surface.default_pixel().first().is_some_and(|v| *v >= 0.999))
+}
+
+/// The box a Gradient Overlay aligned with the layer spans, given the layer's [`effects_frame`]
+/// `frame`. For an 8-bit pixel layer with an enabled Gradient Overlay it is the bounds of the
+/// pixels at least half opaque (alpha 128 of 255), so faint pixels don't stretch the gradient,
+/// as in the reference application (#14910). Everything else keeps `frame`: other layer kinds,
+/// 16 and 32 bit (not measured), a layer with no half-opaque pixel at all, and a layer with no
+/// enabled overlay aligned with it. Only an overlay with Align with Layer on uses this box
+/// ([`gradient_overlay_box`]); one with it off keeps `frame` (not measured).
+pub fn gradient_overlay_frame_in(layer: &Layer, frame: Rect) -> Rect {
+    let LayerContent::Raster(s) = &layer.content else { return frame };
+    if layer.frame.is_some()
+        || advanced::shapeless(layer)
+        || !layer.effects.items.iter().any(|e| e.enabled() && matches!(e, photocraft_doc::Effect::GradientOverlay { gradient, .. } if gradient.align))
+    {
+        return frame;
+    }
+    bounds::half_opaque_bounds(s).filter(|b| !b.is_empty()).unwrap_or(frame)
+}
+
+/// The box one Gradient Overlay spans, given the layer's frames `(frame, aligned)` from
+/// [`effects_frames`]: `aligned` with Align with Layer on, else `frame` as before.
+pub fn gradient_overlay_box(gradient: &photocraft_doc::Gradient, (frame, aligned): (Rect, Rect)) -> Rect {
+    if gradient.align { aligned } else { frame }
+}
+
+/// The frames a layer's effects are laid out in: its [`effects_frame`] (patterns, strokes,
+/// glows) and its Gradient Overlay box ([`gradient_overlay_frame_in`]). Effects that span them
+/// are laid out again when either moves.
+pub fn effects_frames(layer: &Layer, canvas: Rect) -> (Rect, Rect) {
+    let frame = effects_frame(layer, canvas);
+    (frame, gradient_overlay_frame_in(layer, frame))
 }
 
 /// The pixels a change from `a` to `b` repaints beyond those it changed: where a layer whose
@@ -227,7 +271,7 @@ pub fn relayout_damage(a: &Document, b: &Document) -> Rect {
             continue;
         }
         let Some(x) = a.layer(y.id) else { continue };
-        if effects_frame(x, a.bounds()) == effects_frame(y, b.bounds()) {
+        if effects_frames(x, a.bounds()) == effects_frames(y, b.bounds()) {
             continue;
         }
         add(change_bounds(x, a.bounds()).unwrap_or_else(|| a.bounds()));

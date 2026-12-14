@@ -218,3 +218,51 @@ fn releasing_a_held_bucket_key_commits_the_shown_background_mode_without_a_drag(
         }
     }
 }
+
+// #20043: a tool letter that stands ends the Adjustment Brush's "Choose an object", as a toolbar
+// switch does; a held letter that springs back to the brush keeps it.
+
+#[test]
+fn a_tapped_letter_away_from_the_adjustment_brush_turns_choose_an_object_off() {
+    let mut h = harness(Tool::AdjustmentBrush);
+    h.state_mut().ui.tool_options.adjustment_brush_choose_object = true;
+    down(&mut h, Key::E);
+    up(&mut h, Key::E);
+    assert_eq!(h.state().ui.tool, Tool::Eraser, "the tap switched for good");
+    assert!(!h.state().ui.tool_options.adjustment_brush_choose_object, "a standing switch away ends the button");
+}
+
+#[test]
+fn a_shift_letter_away_from_the_adjustment_brush_turns_choose_an_object_off() {
+    let mut h = harness(Tool::AdjustmentBrush);
+    h.state_mut().ui.tool_options.adjustment_brush_choose_object = true;
+    key_event(&mut h, Key::E, true, false, Modifiers::SHIFT);
+    key_event(&mut h, Key::E, false, false, Modifiers::SHIFT);
+    assert_ne!(h.state().ui.tool, Tool::AdjustmentBrush, "the shifted letter switched for good");
+    assert!(!h.state().ui.tool_options.adjustment_brush_choose_object, "and ended the button");
+}
+
+#[test]
+fn a_held_letter_that_springs_back_keeps_choose_an_object_on() {
+    let mut h = harness(Tool::AdjustmentBrush);
+    h.state_mut().ui.tool_options.adjustment_brush_choose_object = true;
+    down(&mut h, Key::E);
+    wait(&mut h, SPRING_HOLD_SECS + 0.1);
+    up(&mut h, Key::E);
+    assert_eq!(h.state().ui.tool, Tool::AdjustmentBrush, "the hold gave the brush back");
+    assert!(h.state().ui.tool_options.adjustment_brush_choose_object, "a temporary switch is no tool change");
+}
+
+#[test]
+fn choosing_the_held_letters_tool_turns_choose_an_object_off() {
+    let mut h = harness(Tool::AdjustmentBrush);
+    h.state_mut().ui.tool_options.adjustment_brush_choose_object = true;
+    down(&mut h, Key::E);
+    wait(&mut h, SPRING_HOLD_SECS + 0.1);
+    let held = h.state().ui.tool;
+    assert_ne!(held, Tool::AdjustmentBrush, "the hold stands in another tool");
+    crate::tool_memory::select(h.state_mut(), held);
+    up(&mut h, Key::E);
+    assert_eq!(h.state().ui.tool, held, "the explicit choice stands");
+    assert!(!h.state().ui.tool_options.adjustment_brush_choose_object, "so Choose an object ends");
+}

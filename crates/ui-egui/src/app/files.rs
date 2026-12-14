@@ -167,12 +167,16 @@ impl PhotocraftApp {
 
     /// [`Self::open_automation_bytes`] with the caller's high-memory approval for the imported bytes.
     pub fn open_automation_bytes_with_approval(&mut self, name: &str, bytes: &[u8], approved: bool) -> Result<Vec<String>, String> {
+        self.open_automation_bytes_typed(name, bytes, approved).map_err(|error| error.to_string())
+    }
+
+    pub(crate) fn open_automation_bytes_typed(&mut self, name: &str, bytes: &[u8], approved: bool) -> photocraft_engine::Result<Vec<String>> {
         let events_enabled = self.session.prefs().script_events.enabled;
         if events_enabled {
             self.session.edit_prefs(|prefs| prefs.script_events.enabled = false);
         }
         let result = match preset_files_ui::open(self, name, bytes) {
-            Some(r) => r.map(|()| Vec::new()),
+            Some(r) => r.map(|()| Vec::new()).map_err(photocraft_engine::EngineError::Other),
             None => self.import_automation_document(name, bytes, approved),
         };
         if events_enabled {
@@ -183,12 +187,18 @@ impl PhotocraftApp {
 
     /// The document half of [`open_automation_bytes`](Self::open_automation_bytes): no script
     /// events and no Color Settings policy (which may read user-configured profile paths).
-    fn import_automation_document(&mut self, name: &str, bytes: &[u8], approved: bool) -> Result<Vec<String>, String> {
+    fn import_automation_document(&mut self, name: &str, bytes: &[u8], approved: bool) -> photocraft_engine::Result<Vec<String>> {
+        use photocraft_engine::EngineError;
+
         self.sync_document_snap();
-        let import = self.services.import.as_ref().ok_or("no importer configured")?;
         let mut opts = photocraft_engine::jobs::import_options(self.session.prefs());
         opts.psd_high_memory_approved = approved;
-        let (mut doc, warnings) = import(name, bytes, &opts)?;
+        let (mut doc, warnings) = if let Some(import) = self.services.automation_import {
+            import(name, bytes, &opts)?
+        } else {
+            let import = self.services.import.as_ref().ok_or_else(|| EngineError::Other("no importer configured".into()))?;
+            import(name, bytes, &opts).map_err(EngineError::Other)?
+        };
         photocraft_engine::file_cmds::raw_defaults(&self.session, &warnings, &mut doc);
         // The caller records the path it read from.
         self.session.add_document(doc, None);
@@ -213,13 +223,16 @@ impl PhotocraftApp {
     /// `file.save` and `file.saveAs` with `tgaBits` (no Targa Options), `ddsCompression` or
     /// `ddsMipmaps` (no DDS Options), or `quality` or `jpegFormat` (no JPEG Options).
     pub fn save_as_with(&mut self, path: Option<String>, choices: FormatChoices) -> Result<Value, String> {
-        self.save_dialog_flow(path, choices, false)
+        self.save_dialog_flow(path, choices, false, false)
     }
 
     /// [`Self::save_as_with`]. `plain_save` marks File › Save that had to ask for a file name
     /// (a flat file): confirming the document's own file is recorded as a `file.save` step,
     /// which writes whichever file the action is played on, not as a Save As to a fixed path.
-    pub(crate) fn save_dialog_flow(&mut self, path: Option<String>, choices: FormatChoices, plain_save: bool) -> Result<Value, String> {
+    /// `from_save` marks any dialog File › Save opened, including a layered file that can't hold
+    /// the document (`plain_save` false there): it keeps every type, not Edit › Customize Save
+    /// Dialog File Formats' list.
+    pub(crate) fn save_dialog_flow(&mut self, path: Option<String>, choices: FormatChoices, plain_save: bool, from_save: bool) -> Result<Value, String> {
         if self.smart_svg.modal_open() {
             return Err("Answer Edit SVG Contents before starting a save".into());
         }
@@ -267,7 +280,8 @@ impl PhotocraftApp {
             }
         };
         let doc = st.doc.id;
-        self.pick_save(&suggested, move |app, path| {
+        let title = (!plain_save).then(|| tl!("Save As").to_string());
+        self.pick_save_as(&suggested, !(plain_save || from_save), title, move |app, path| {
             app.with_document(doc, |app| {
                 let own = app.session.active().and_then(|st| st.path.clone());
                 // Confirming the document's own file: ask first if another app changed it (#6596).
@@ -820,12 +834,28 @@ impl PhotocraftApp {
     /// with an alpha channel or transparency, else 24; a DDS texture's: uncompressed without
     /// mipmaps; a JPEG's: the file's own quality, Baseline). Automation saves never prompt.
     pub fn save_automation_with(&mut self, path: Option<String>, choices: FormatChoices) -> Result<Value, String> {
+        self.save_automation_typed(path, choices, None).map_err(|error| error.to_string())
+    }
+
+    pub(crate) fn save_automation_typed(
+        &mut self,
+        path: Option<String>,
+        choices: FormatChoices,
+        quality_percent: Option<u8>,
+    ) -> photocraft_engine::Result<Value> {
+        use photocraft_engine::EngineError;
+        use photocraft_engine::error::AutomationErrorCode;
+
+        let no_document = || EngineError::Automation { code: AutomationErrorCode::NoDocument, message: "no document".into() };
         let target = {
-            let state = self.session.active().ok_or("no document")?;
+            let state = self.session.active().ok_or_else(no_document)?;
             // As File › Save: without `path` only a layered file is written back (#416).
-            path.or_else(|| state.path.clone().filter(|p| photocraft_engine::file_cmds::holds_at(&state.doc, p))).ok_or(
-                "pass `path`: a save without one writes back only to the document's own PSD, PSB, .pcraft or OpenRaster file, and to OpenRaster only when it holds everything (adjustment layers, styles and masks don't fit)",
-            )?
+            path.or_else(|| state.path.clone().filter(|p| photocraft_engine::file_cmds::holds_at(&state.doc, p))).ok_or_else(|| {
+                EngineError::Automation {
+                    code: AutomationErrorCode::InvalidParameters,
+                    message: "pass `path`: a save without one writes back only to the document's own PSD, PSB, .pcraft or OpenRaster file, and to OpenRaster only when it holds everything (adjustment layers, styles and masks don't fit)".into(),
+                }
+            })?
         };
         let reply = |path: &str, warnings: &[String]| json!({"path": path, "warnings": warnings});
         // The document's file is where the write lands, not the request path: File › Save writes the
@@ -834,22 +864,30 @@ impl PhotocraftApp {
         let location = self.services.automation_write_location.as_ref().and_then(|locate| locate(&target));
         // Only the target is granted: a linked smart object's stored path is document data, so
         // PSD export writes that layer as pixels instead of embedding the file.
-        let settings = ExportSettings { read_linked_files: false, ..choices.apply(self.save_settings()) };
+        let mut settings = ExportSettings { read_linked_files: false, ..choices.apply(self.save_settings()) };
+        if let Some(quality) = quality_percent {
+            settings.jpeg_quality = Some(quality);
+            settings.webp_quality = Some(quality);
+            settings.webp_lossless = false;
+        }
         // #2017: the File › Save worker path, so the encode doesn't block the frame loop.
         if self.background_jobs
             && let Some(save) = self.services.automation_save.clone()
         {
-            return match jobs_ui::start_save(self, target.clone(), location, settings, false, save, true)? {
+            return match jobs_ui::start_automation_save(self, target.clone(), location, settings, save)? {
                 Some((path, warnings)) => Ok(reply(&path, &warnings)),
                 None => Ok(json!({"path": target, "job": self.jobs.last_started, "pending": true, "warnings": []})),
             };
         }
-        let state = self.session.active().ok_or("no document")?;
-        ensure_memory_to_save(&state.doc, &target)?;
+        let state = self.session.active().ok_or_else(no_document)?;
+        ensure_memory_to_save(&state.doc, &target).map_err(|message| EngineError::Automation { code: AutomationErrorCode::BudgetExceeded, message })?;
         let (doc, revision) = (state.doc.id, state.revision);
-        let export = self.services.export.as_ref().ok_or("no exporter configured")?;
-        let (bytes, warnings) = export(&state.doc, &target, &settings)?;
-        let write = self.services.automation_write.as_mut().ok_or("automation write authority is not configured")?;
+        let export = self.services.export.as_ref().ok_or_else(|| EngineError::Other("no exporter configured".into()))?;
+        let (bytes, warnings) = export(&state.doc, &target, &settings).map_err(EngineError::Other)?;
+        let write = self.services.automation_write.as_mut().ok_or_else(|| EngineError::Automation {
+            code: AutomationErrorCode::PathNotAuthorized,
+            message: "automation write authority is not configured".into(),
+        })?;
         write(&target, &bytes)?;
         self.saved_automation(doc, revision, location.as_deref().unwrap_or(&target), &warnings, false);
         Ok(reply(&target, &warnings))
@@ -1093,7 +1131,12 @@ mod tests {
         let services = crate::Services {
             export: Some(Box::new(|_: &photocraft_doc::Document, _: &str, _: &ExportSettings| Ok((b"saved".to_vec(), Vec::new())))),
             automation_write: Some(Box::new(|_: &str, _: &[u8]| Ok(()))),
-            automation_save: Some(hold(release.clone())),
+            automation_save: Some({
+                let save = hold(release.clone());
+                Arc::new(move |doc: &photocraft_doc::Document, path: &str, settings: &ExportSettings, ctl: &jobs_ui::SaveCtl| {
+                    save(doc, path, settings, ctl).map_err(photocraft_engine::EngineError::Other)
+                }) as crate::AutomationSaveFn
+            }),
             save_file: Some(hold(release.clone())),
             automation_write_location: Some(Box::new(|path: &str| Some(format!("/write-root/{path}")))),
             ..Default::default()
