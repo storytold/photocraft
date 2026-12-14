@@ -22,7 +22,9 @@ pub(crate) fn mixer_refuses_adjustment_content(st: &photocraft_engine::DocState)
 
 impl PhotocraftApp {
     /// The visible Quick Mask's document-space frame, using the live channel rather than the
-    /// selection that was transferred into it on entry.
+    /// selection that was transferred into it on entry. Entered without a selection, the channel
+    /// reads empty in Selected Areas mode until it is painted, and the frame is then the canvas;
+    /// once painted, it is the channel's content in either mode (#23809).
     pub(crate) fn quick_mask_transform_bounds(&self) -> Option<photocraft_geom::Rect> {
         use photocraft_engine::channel_cmds::ChannelTarget;
         let st = self.session.active()?;
@@ -30,7 +32,9 @@ impl PhotocraftApp {
             return None;
         }
         let mask = st.doc.quick_mask.as_ref()?;
-        let bounds = if st.doc.quick_mask_unselected { st.doc.bounds() } else { photocraft_compose::bounds::content_bounds(&mask.surface) };
+        let content = photocraft_compose::bounds::content_bounds(&mask.surface);
+        let unselected_start = st.doc.quick_mask_unselected && mask.indicates == photocraft_doc::ColorIndicates::SelectedAreas && content.is_empty();
+        let bounds = if unselected_start { st.doc.bounds() } else { content };
         (!bounds.is_empty()).then_some(bounds)
     }
 
@@ -246,6 +250,14 @@ impl PhotocraftApp {
         }
         if untarget_mask && let Some(st) = self.session.active_mut() {
             st.channel_view.target = photocraft_engine::channel_cmds::ChannelTarget::Composite;
+        }
+        // Tell the engine when the adjustment layer's own icon, not its mask, is the thumbnail
+        // target: Define Brush Preset and Define Pattern read it (#18822). Written only on change.
+        let icon = self.session.active().and_then(|st| st.active_layer.filter(|_| !self.ui.mask_target && adjustment_layer_active(st)));
+        if self.session.active().is_some_and(|st| st.channel_view.adjustment_icon != icon)
+            && let Some(st) = self.session.active_mut()
+        {
+            st.channel_view.adjustment_icon = icon;
         }
         if self.ui.filter_mask_target.is_some() && !self.filter_mask_targeted() {
             self.ui.filter_mask_target = None;
