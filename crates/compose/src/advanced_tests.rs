@@ -221,6 +221,17 @@ fn blend_clipped_layers_individually() {
         d.layers[1].opacity = 0.5;
         // Base at 50 %: (.75, .5, .5); the multiply then mixes in at 50 %: (.375, .25, .5).
         check(&d, 2, 2, [0.375, 0.25, 0.5, 1.0], "half-opacity base");
+
+        let mut opaque = solid(&d, "opaque base", full(&d), RED);
+        opaque.blend = BlendMode::Screen;
+        opaque.advanced.blend_clipped = false;
+        d.layers[1] = opaque;
+        let mut top = solid(&d, "top clip", full(&d), GREEN);
+        top.clipped = true;
+        top.blend = BlendMode::Screen;
+        d.layers.push(top);
+        // The opaque base lets both clipped layers act on the result of the prior layer.
+        check(&d, 9, 2, [0.0, 1.0, 0.5, 1.0], "opaque base with two clipped layers");
     }
 }
 
@@ -718,6 +729,58 @@ fn transparency_shapes_off_ignores_masks_and_reaches_groups() {
         d.layers.push(g);
         check(&d, 2, 4, px([105, 123, 137], 1.0), "group, alpha 30 %");
         check(&d, 9, 4, px([148, 151, 150], 1.0), "group, alpha 70 %");
+    }
+}
+
+/// A Frame's stroke lies outside the frame's vector mask, so the mask doesn't cover it. In one of
+/// the special eight with Transparency Shapes Layer off the stroke still draws as it does with the
+/// option on, and the frame's content still blends its alpha as Fill (#15600).
+#[test]
+fn transparency_shapes_off_keeps_a_frames_stroke() {
+    use photocraft_doc::vector::{Path, ShapeStroke, StrokeAlign, Subpath, VectorMask};
+    let base_px = [90.0 / 255.0, 110.0 / 255.0, 130.0 / 255.0, 1.0];
+    let photo_px = [200.0 / 255.0, 150.0 / 255.0, 80.0 / 255.0];
+    for depth in DEPTHS {
+        for mode in [BlendMode::ColorDodge, BlendMode::LinearDodge, BlendMode::Difference] {
+            let make = |tsl: bool, photo: bool| {
+                let mut d = doc(depth, false);
+                let base = solid(&d, "base", full(&d), base_px);
+                let content = if photo { vec![solid(&d, "photo", full(&d), [photo_px[0], photo_px[1], photo_px[2], 0.3])] } else { vec![] };
+                // The frame is x 4..8, y 2..6; its 2 px outside stroke covers x 2..4 left of it.
+                let mut frame = Layer::group("Frame 1", content);
+                frame.vector_mask = Some(VectorMask::new(Path::new(vec![Subpath::polygon(&[(4.0, 2.0), (8.0, 2.0), (8.0, 6.0), (4.0, 6.0)])])));
+                if let LayerContent::Group(g) = &mut frame.content {
+                    g.frame_stroke =
+                        Some(ShapeStroke { width: 2.0, align: StrokeAlign::Outside, paint: Fill::Solid(Color::rgb(0.0, 0.0, 1.0)), ..Default::default() });
+                }
+                frame.blend = mode;
+                frame.advanced.transparency_shapes = tsl;
+                d.layers.extend([base, frame]);
+                d
+            };
+            let at = |d: &Document, x: i32, y: i32| render(d, Rect::from_xywh(x, y, 1, 1)).px[0];
+            for photo in [false, true] {
+                let (off, on) = (make(false, photo), make(true, photo));
+                let what = format!("{mode:?} ({depth:?}), {}", if photo { "a photo inside" } else { "empty" });
+                assert!(!close(at(&on, 3, 4), base_px), "{what}: the stroke draws with the option on: {:?}", at(&on, 3, 4));
+                check(&off, 3, 4, at(&on, 3, 4), &format!("{what}: the stroke outside the frame's mask"));
+                assert!(close(at(&off, 0, 4), base_px), "{what}: nothing past the stroke: {:?}", at(&off, 0, 4));
+            }
+            // Alpha as Fill: the photo opaque over the base at a Fill of 30 % reads the same pixel.
+            let mut filled = doc(depth, false);
+            let mut opaque = solid(&filled, "photo", full(&filled), [photo_px[0], photo_px[1], photo_px[2], 1.0]);
+            opaque.blend = mode;
+            opaque.fill_opacity = 0.3;
+            let base = solid(&filled, "base", full(&filled), base_px);
+            filled.layers.extend([base, opaque]);
+            let want = at(&filled, 6, 4);
+            let (off, on) = (make(false, true), make(true, true));
+            // A 32-bit document's Linear Dodge doesn't clip at 1 (psblend::HDR), so Fill and alpha agree there.
+            if !(depth == SampleType::F32 && mode == BlendMode::LinearDodge) {
+                assert!(!close(want, at(&on, 6, 4)), "{mode:?} ({depth:?}): Fill 30 % differs from the option on: {want:?}");
+            }
+            check(&off, 6, 4, want, &format!("{mode:?} ({depth:?}): the content's alpha is Fill with the option off"));
+        }
     }
 }
 

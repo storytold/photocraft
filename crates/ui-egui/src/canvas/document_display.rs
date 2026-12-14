@@ -9,7 +9,8 @@ use craft::behavior::{CanvasView, PixelSize};
 use craft::imaging::ui::SelectionOverlay;
 use craft::ui::canvas::{
     Canvas, CanvasOutput, CanvasScrollbars, CanvasSpace, CoveredEdges, Extent, NavigationOptions, PageBorder, PageFrame, Pasteboard, PasteboardColor,
-    PixelRect, RasterDisplay, RasterSource, RotateView, ToolHost, ToolHostResponse, ViewTarget, WheelScheme, canvas_space, easing_view, ruler_guide, tool_pass,
+    PixelRect, RasterDisplay, RasterSource, RotateView, ScrollBounds, ToolHost, ToolHostResponse, ViewTarget, WheelScheme, canvas_space, easing_view,
+    ruler_guide, tool_pass,
 };
 use craft::ui::canvas_controls::{GuidesOutput, path_runs};
 use craft::ui::contract::{Bind, Props, Show, ShowContainer};
@@ -24,6 +25,12 @@ use super::{Document, PhotocraftApp, View, tools};
 use photocraft_doc::LayerId;
 use photocraft_geom::Rect as DRect;
 
+#[cfg(test)]
+#[path = "checkerboard_screen_pixels_tests.rs"]
+mod checkerboard_screen_pixels_tests;
+#[cfg(test)]
+#[path = "image_scroll_bounds_tests.rs"]
+mod image_scroll_bounds_tests;
 #[cfg(test)]
 #[path = "layer_edges_drawing_tests.rs"]
 mod layer_edges_drawing_tests;
@@ -210,7 +217,9 @@ pub(crate) fn view_target(app: &PhotocraftApp, idx: usize, pixels_per_point: f32
     let pages = super::artboard_ui::pages(app, idx);
     let screen_ppi = app.session.prefs().units_and_rulers.screen_resolution;
     // Print Size uses whole screen ppi. Keep sub-1 values from older settings usable.
+    // Image navigation and its scrollbars share the pasteboard limits with Overscroll off.
     let mut target = ViewTarget::new(Size::new(f64::from(doc.size.width), f64::from(doc.size.height)))
+        .scroll(ScrollBounds::Image)
         .ppi(f64::from(doc.resolution_dpi))
         .screen_ppi(if screen_ppi >= 1.0 { screen_ppi.floor() } else { screen_ppi })
         .fit_margin(f64::from(margin_px / pixels_per_point))
@@ -269,10 +278,11 @@ enum Prepared {
     Cpu(CompositePrep),
 }
 
-/// The pasteboard colour: Preferences › Interface's, else black in Full Screen Mode (the backdrop there) and the
-/// theme's canvas otherwise.
-fn pasteboard_color(app: &PhotocraftApp) -> PasteboardColor {
-    match crate::prefs_ui::pasteboard_color(app) {
+/// The pasteboard colour of document `idx`: its slot's in Preferences › Interface (the screen mode's, or Artboards for a
+/// document with artboards), else black in Full Screen Mode (the backdrop there) and the theme's canvas otherwise.
+fn pasteboard_color(app: &PhotocraftApp, idx: usize) -> PasteboardColor {
+    let slot = crate::prefs_ui::pasteboard_slot(app, app.session.documents().get(idx).map(|st| &*st.doc));
+    match crate::prefs_ui::slot_color(app, slot) {
         Some(color) => PasteboardColor::Custom(DataColor::new(color)),
         None if app.ui.view.hides_chrome() => PasteboardColor::Black,
         None => PasteboardColor::Default,
@@ -294,8 +304,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     let from = view.zoom_from.map_or(given, |(zoom, center)| View { zoom, center, ..view.clone() }.canvas_view(rect, ppp, pass.flip, pass.aspect));
     let ease = (view.zoom_animating && !measuring)
         .then(|| (from, view.zoom_anchor.map(|(doc, screen)| (Point::new(doc[0], doc[1]), Pos2::new(screen[0], screen[1])))));
+    let jumped = view.zoom_jumping && !measuring;
     if !measuring {
         view.zoom_animating = false;
+        view.zoom_jumping = false;
         view.zoom_anchor = None;
         view.zoom_from = None;
     }
@@ -324,13 +336,17 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     let label = super::tabs::tab_title_at(app, idx, view.zoom * 100.0);
     let navigation = navigation(app);
     let follows_pointer = view_follows_pointer(app, idx);
-    let checker = checkerboard(app);
+    // The document grid uses device pixels, just like 100% zoom. Checker paints in this viewport's points.
+    let checker = checkerboard(app).map(|mut checker| {
+        checker.size = checker.size.map(|size| size / ppp);
+        checker
+    });
     let snap = super::snap_ui::snap(app, idx);
     let target = view_target(app, idx, ppp, scroll_bar_thickness(app, ui));
     let state = &app.session.documents()[idx];
     let (fit_doc, active, selected) = (std::sync::Arc::clone(&state.doc), state.active_layer, state.selected_layers.clone());
     let fit_layers = move || Some(layer_bounds(&fit_doc, active, &selected));
-    let pasteboard = pasteboard_color(app);
+    let pasteboard = pasteboard_color(app, idx);
     let primary = host.is_primary(app);
     // Where the tool takes a press over the canvas controls this pass, asked before the canvas shows.
     let regions = tools::claimed_regions(app, ctx, host);
@@ -355,6 +371,11 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         .tool_regions(regions);
     if let Some((from, anchor)) = ease {
         canvas = canvas.ease_from(from, anchor);
+    } else if jumped {
+        canvas = canvas.jumped();
+    }
+    if let Some((x, y)) = super::rulers::texts(app, idx) {
+        canvas = canvas.rulers(x, y);
     }
     let mut guides = None;
     let mut turned = None;
@@ -440,7 +461,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         // The picture is prepared after the controls, so a gradient's live proposal shows in the pass that made it.
         let picture = gpu_ok
             .then(|| {
-                let (xf, target) = (&drawn, &given);
+                let (xf, target) = (if jumped { &space.view } else { &drawn }, &given);
                 // PLAN: `live` is the field canvas-widgets-w32 adds to `GpuRequest` (cw.P19); its name follows w32's decision.
                 gpu_picture(app, &GpuRequest { ctx, idx, doc, output, view: xf, target, zoom: view.zoom, render_zoom: view.zoom, live: live.as_ref() })
             })
@@ -686,7 +707,7 @@ fn canvas_controls(
     reported.transform_snapped = session.snapped;
     reported.transform_picture = session.picture;
     crate::cam_transform::show(app, ui, rect);
-    super::transform_controls::show(app, ui, rect, session_box_shown);
+    super::transform_controls::show(app, ui, rect, host.idx, session_box_shown);
     crate::transform_tool::show_held_notice(app, ui.ctx());
     crate::move_box::show(app, ui, rect);
     crate::move_hover::show(app, ui, rect, pointer);
@@ -695,7 +716,7 @@ fn canvas_controls(
     crate::frame_tool::show(app, ui, rect);
     crate::shape_controls::show(app, ui);
     let live = crate::gradient_ui::live_overlay::show(app, ui, rect);
-    crate::slice_ui::canvas_controls(ui, app, rect);
+    crate::slice_ui::canvas_controls(ui, app, rect, host.idx);
     crate::symmetry_ui::canvas_controls(ui, app, rect);
     if primary && app.session.active_index() == Some(host.idx) {
         crate::perspective_crop_ui::body(app, ui, rect);
@@ -719,6 +740,7 @@ fn canvas_controls(
         let size = app.session.documents()[host.idx].doc.size;
         let bounds = Rect64::from_origin_size(Point::ZERO, Size::new(f64::from(size.width), f64::from(size.height)));
         CanvasScrollbars::new("Scroll bars", Bind::bound(&mut shown), bounds)
+            .scroll_bounds(ScrollBounds::Image)
             .overscroll(app.session.prefs().tools.overscroll)
             .covered(CoveredEdges::new(0.0, 0.0, thickness, thickness))
             .document_chrome()

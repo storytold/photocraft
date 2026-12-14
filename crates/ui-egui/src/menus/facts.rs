@@ -73,8 +73,12 @@ struct Documents<'a> {
 struct SessionFacts {
     clipboard: Revision,
     style_clipboard: Revision,
-    /// The path fill and stroke clipboards: Paste Shape Fill and Stroke.
-    path_clipboards: (bool, bool),
+    /// The path fill and stroke clipboards and the shape attributes one: Paste Shape Fill and Stroke, Paste Shape
+    /// Attributes.
+    path_clipboards: (bool, bool, bool),
+    /// The copied path components, and whether they are newer than the pixel clipboard: Edit › Purge › Clipboard
+    /// enables on them, and Edit › Paste when they were copied last.
+    path_components: (bool, bool),
     presets: Revision,
     no_patterns: bool,
     type_defaults: bool,
@@ -133,6 +137,8 @@ struct UiRuleFacts<'a> {
     document_windows: (usize, usize),
     /// File › Automate › Batch: an action is selected in the Actions panel.
     batch_action: bool,
+    /// Edit › Copy: path components are selected, so it copies them.
+    components_selected: bool,
 }
 
 /// The shell's state the rows show beside the rules: ticks, labels and the lists they name.
@@ -233,7 +239,8 @@ impl<'a> RuleFacts<'a> {
             session: SessionFacts {
                 clipboard: s.clipboard.revision(),
                 style_clipboard: s.style_clipboard.revision(),
-                path_clipboards: (s.path_fill_clipboard.is_some(), s.path_stroke_clipboard.is_some()),
+                path_clipboards: (s.path_fill_clipboard.is_some(), s.path_stroke_clipboard.is_some(), s.shape_attributes_clipboard.is_some()),
+                path_components: (s.path_clipboard.is_some(), photocraft_engine::path_edit_cmds::components_copied_last(s)),
                 presets: s.presets().revision(),
                 no_patterns: s.patterns.items.is_empty(),
                 type_defaults: s.type_defaults.is_some(),
@@ -273,6 +280,7 @@ impl<'a> RuleFacts<'a> {
                 workspaces_locked: app.workspaces.set.locked,
                 document_windows: (ui.document_windows.docked.len(), ui.document_windows.floating.len()),
                 batch_action: crate::actions::selected_action(app).is_some(),
+                components_selected: crate::path_components::copies(app),
             },
         }
     }
