@@ -1054,6 +1054,12 @@ impl PausedPlaybacks {
         self.last
     }
 
+    /// Whether no playback waits at a dialog, a session or a paced step.
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.paused.is_empty()
+    }
+
     /// Consume the continuation `token` names; an expired token identifies no playback.
     fn take(&mut self, token: u64) -> Option<PausedPlayback> {
         self.paused.remove(&token)

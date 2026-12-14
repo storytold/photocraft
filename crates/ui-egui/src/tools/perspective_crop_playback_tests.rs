@@ -71,7 +71,7 @@ fn after_layers(h: &App) -> usize {
 }
 
 fn waiting(h: &App) -> bool {
-    !h.state().paused_playbacks.paused.is_empty()
+    !h.state().paused_playbacks.is_empty()
 }
 
 /// Play stops at the step with the session open on the stored quad and W × H, nothing cropped and nothing after it run;
