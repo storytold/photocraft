@@ -29,7 +29,7 @@ fn ok(h: &mut Harness<'_, Box<PhotocraftApp>>) {
 }
 
 /// A hand moves to the control before it presses it (see `menu_set_tests::show_all`).
-fn press(h: &mut Harness<'_, Box<PhotocraftApp>>, find: impl Fn(&Harness<'_, Box<PhotocraftApp>>) -> Node<'_>) {
+fn press(h: &mut Harness<'static, Box<PhotocraftApp>>, find: impl for<'a> Fn(&'a Harness<'static, Box<PhotocraftApp>>) -> Node<'a>) {
     find(h).hover();
     h.run_steps(1);
     find(h).click();
@@ -37,26 +37,26 @@ fn press(h: &mut Harness<'_, Box<PhotocraftApp>>, find: impl Fn(&Harness<'_, Box
 }
 
 /// The disclosure of the menu row `label`: the button that reports an expanded state.
-fn disclosure<'h>(h: &'h Harness<'_, Box<PhotocraftApp>>, label: &str) -> Option<Node<'h>> {
+fn disclosure<'h>(h: &'h Harness<'_, Box<PhotocraftApp>>, label: &'static str) -> Option<Node<'h>> {
     h.query_all_by_label(label).find(|n| n.accesskit_node().data().is_expanded().is_some())
 }
 
 /// The name of the tree row `label`: the button without an expanded state.
-fn name<'h>(h: &'h Harness<'_, Box<PhotocraftApp>>, label: &str) -> Option<Node<'h>> {
+fn name<'h>(h: &'h Harness<'_, Box<PhotocraftApp>>, label: &'static str) -> Option<Node<'h>> {
     h.query_all_by_label(label).find(|n| n.accesskit_node().role() == Role::Button && n.accesskit_node().data().is_expanded().is_none())
 }
 
-fn expanded(h: &Harness<'_, Box<PhotocraftApp>>, label: &str) -> Option<bool> {
+fn expanded(h: &Harness<'_, Box<PhotocraftApp>>, label: &'static str) -> Option<bool> {
     disclosure(h, label).and_then(|n| n.accesskit_node().data().is_expanded())
 }
 
-fn open_node(h: &mut Harness<'_, Box<PhotocraftApp>>, label: &str) {
+fn open_node(h: &mut Harness<'static, Box<PhotocraftApp>>, label: &'static str) {
     press(h, |h| disclosure(h, label).unwrap_or_else(|| panic!("no disclosure for {label}")));
     assert_eq!(expanded(h, label), Some(true), "{label} opened");
 }
 
 /// The control `label` with `role` on the same line as the tree row `row`.
-fn in_row<'h>(h: &'h Harness<'_, Box<PhotocraftApp>>, row: &str, role: Role, label: &str) -> Node<'h> {
+fn in_row<'h>(h: &'h Harness<'_, Box<PhotocraftApp>>, row: &'static str, role: Role, label: &'static str) -> Node<'h> {
     let line = name(h, row).unwrap_or_else(|| panic!("no row {row}")).rect();
     h.query_all_by_label(label)
         .filter(|n| n.accesskit_node().role() == role)
@@ -94,7 +94,7 @@ fn the_tree_starts_collapsed_and_shows_submenus_as_indented_rows() {
     assert_eq!(expanded(&h, "Paste Special>"), Some(false));
     let _ = in_row(&h, "Paste Special>", Role::ComboBox, "Color");
     open_node(&mut h, "Paste Special>");
-    let left = |label: &str| name(&h, label).unwrap_or_else(|| panic!("{label}")).rect().left();
+    let left = |label: &'static str| name(&h, label).unwrap_or_else(|| panic!("{label}")).rect().left();
     assert!(left("Edit") < left("Paste Special>") && left("Paste Special>") < left("Paste Into"), "each depth is indented further");
     assert!((left("Paste Special>") - left("Fade…")).abs() < 0.5, "a submenu row sits at its menu's items");
 }

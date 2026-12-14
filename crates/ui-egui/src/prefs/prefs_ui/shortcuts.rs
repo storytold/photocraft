@@ -27,7 +27,6 @@ use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
 use craft::ui::controls::disclosure::Disclosure;
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
-use craft::ui::display::Text;
 use craft::ui::layout_components::Row as LayoutRow;
 use craft::ui::pickers::Select;
 use craft::ui::primitives::IconSpec;
@@ -1496,7 +1495,9 @@ fn menus_body(ui: &mut egui::Ui, rows: &[Row], draft: &mut MenusDraft, search: &
                 ui,
                 |set| set.id_salt = Some(egui::Id::unique(id)),
                 |ui| {
-                    LayoutRow::new().show(ui, |ui, _| menus_line(ui, line, &name, draft, tree, &colors));
+                    // A row of a tree drawn as plain rows: one indent step per depth.
+                    let depth = u8::try_from(line.depth).unwrap_or(u8::MAX);
+                    LayoutRow::new().indent(depth).show(ui, |ui, _| menus_line(ui, line, &name, draft, tree, &colors));
                 },
             );
         }
@@ -1509,7 +1510,6 @@ fn menus_body(ui: &mut egui::Ui, rows: &[Row], draft: &mut MenusDraft, search: &
 fn menus_line(ui: &mut egui::Ui, line: &MenusLine<'_>, name: &str, draft: &mut MenusDraft, tree: &mut MenusTree, colors: &[Entry<&'static str>]) {
     let id = line.key.as_str();
     let icon = ui.spacing().icon_width;
-    ui.add_space(ui.spacing().indent * line.depth as f32);
     if line.row.is_none() {
         // The open state is the tree's, not the draft's: a search shows its menus open without opening them for later.
         let shown = Disclosure::new(Bind::given(line.open)).label(name.to_owned()).show(ui);
