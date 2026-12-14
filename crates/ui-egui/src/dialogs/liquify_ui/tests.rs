@@ -182,6 +182,23 @@ fn a_zoomed_read_covers_only_the_asked_region_and_a_stroke_reports_its_damage() 
     assert!(damage.x1 - damage.x0 < 120 && damage.y1 - damage.y0 < 80, "the stroke damages part of the picture, not all of it");
 }
 
+#[test]
+fn reopening_liquify_on_another_layer_requires_a_full_read() {
+    let mut app = app_with_layer();
+    open_ws(&mut app).unwrap();
+    let first_open = eng(&app).revision;
+    sweep(&mut app, 40.0);
+    let after_stroke = eng(&app).revision;
+    ctl(&mut app, json!({"commit": true})).unwrap();
+
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("paint.stroke", json!({"points": [[10, 10], [30, 20]], "size": 6, "color": "#ff0000"})).unwrap();
+    open_ws(&mut app).unwrap();
+    let next = eng(&app);
+    assert_ne!(next.revision, first_open, "a cached untouched tile belongs to the previous layer");
+    assert!(next.damage(after_stroke).is_none(), "the previous layer's last frame cannot be updated incrementally");
+}
+
 /// #7609: what each Show Backdrop › Use shows, and that a remembered Use opens on All Layers.
 #[test]
 fn backdrop_use_and_mode() {
