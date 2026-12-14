@@ -28,7 +28,17 @@ pub(crate) fn quick_mask_row_tint(st: &photocraft_engine::DocState) -> Option<cr
     Some(craft::ui::style::DataColor::new(egui::Color32::from_rgba_unmultiplied(r, g, b, alpha)))
 }
 
+/// The Layers panel. Its Opacity and Fill fields take the options bar's keys: Enter commits and Escape puts back the
+/// value, and both leave the field, so the next single-key shortcut reaches the app (#19861). Tab still moves between
+/// the two fields.
 pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    let keys = |set: &mut craft::ui::runtime::env::Overrides| {
+        set.values.set(craft::ui::text::NumberKeys::Bar);
+    };
+    with_env(ui, keys, |ui| layers_body(app, ui));
+}
+
+fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     use craft::layers::ui::panel::LayersPanel;
     use craft::layers::ui::thumbs::LayerThumb;
     use craft::ui::contract::Bind;

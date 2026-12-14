@@ -88,7 +88,15 @@ const QUICK_MASK_GREYED_MODES: [BlendMode; 6] =
 /// The target Fill edits: a layer mask or channel the panels target, else the paint target.
 fn fill_target(app: &PhotocraftApp) -> Value {
     let target = app.with_mask_target(COMMAND, json!({}));
-    target.get("target").cloned().unwrap_or_else(|| crate::canvas::paint_target(app))
+    if let Some(target) = target.get("target") {
+        return target.clone();
+    }
+    // Every ink of a Multichannel document targeted (#19850): Fill writes every ink through the layer pixels' path, as
+    // `edit.fill` reads that target, not the first ink alone that the canvas paints first.
+    if app.session.active().is_some_and(|st| st.channel_view.all_inks && st.doc.mode == photocraft_doc::ColorMode::Multichannel) {
+        return json!("pixels");
+    }
+    crate::canvas::paint_target(app)
 }
 
 /// Whether Fill opens on the Quick Mask channel.
