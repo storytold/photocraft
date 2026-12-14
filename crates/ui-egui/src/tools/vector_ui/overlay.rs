@@ -169,7 +169,7 @@ pub(crate) fn show_paths(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::R
     let mods = craft::ui::runtime::pointer::mods(ui.ctx());
     let (tool, shown) = plan(app, doc, mods);
     if shown.is_empty() {
-        crate::direct_select::edits::not_shown(app);
+        crate::direct_select::edits::not_shown(app, doc);
         return None;
     }
     let anchors = shown.first().map_or(AnchorsShown::Hidden, |(_, _, a)| *a);
