@@ -213,3 +213,39 @@ fn stationary_reveal_all_does_not_strand_a_group_off_canvas() {
     let result = copy(&mut s, &[group], true);
     assert_eq!(result["offset"], json!([-170, -110]));
 }
+
+#[test]
+fn stationary_vector_reveal_all_allows_centring_groups_and_masked_fills() {
+    for grouped in [true, false] {
+        let (mut s, ids) = docs(&[("Off canvas", 250, 150, 40, 20)]);
+        let target = if grouped {
+            LayerId(s.execute("layer.groupLayers", json!({"layer":ids[0].0})).unwrap()["layer"].as_u64().unwrap())
+        } else {
+            masked_fill(&mut s, 250, 150)
+        };
+        s.execute("layer.vectorMask.revealAll", json!({"layer":target.0})).unwrap();
+        s.edit("Unlink Reveal All", |doc, _| {
+            doc.layer_mut(target).unwrap().vector_mask.as_mut().unwrap().linked = false;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(copy(&mut s, &[target], true)["offset"], json!([-170, -110]));
+    }
+}
+
+#[test]
+fn stationary_pixel_mask_only_blocks_centring_when_it_can_clip_the_destination() {
+    for (x, y, offset) in [(255, 155, [-170, -110]), (90, 50, [0, 0])] {
+        let (mut s, ids) = docs(&[("Off canvas", 250, 150, 40, 20)]);
+        let group = LayerId(s.execute("layer.groupLayers", json!({"layer":ids[0].0})).unwrap()["layer"].as_u64().unwrap());
+        s.edit("Stationary hole", |doc, _| {
+            let mut mask = photocraft_doc::LayerMask::reveal_all();
+            mask.linked = false;
+            mask.surface.write_pixel(x, y, &[0.0]);
+            doc.layer_mut(group).unwrap().mask = Some(mask);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(copy(&mut s, &[group], true)["offset"], json!(offset));
+    }
+}
