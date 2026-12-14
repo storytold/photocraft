@@ -1,8 +1,8 @@
 //! Incremental Mixer Brush transaction. Source pixels are composed before each dab;
 //! only the selected target changes. Dropping the transaction cancels it.
 use super::{
-    EngineError, LiveCommit, MixerSettings, Rect, Result, Session, Stroke, StrokePoint, Surface, Value, bad, check_coords, color, damage_json, doc_cmyk_space,
-    flag, has_paintable, json, layer_id, num, parse_points, pct, resolve_brush,
+    EngineError, LiveCommit, MIN_MIXER_FRACTION, MixerSettings, Rect, Result, Session, Stroke, StrokePoint, Surface, Value, bad, check_coords, color,
+    damage_json, doc_cmyk_space, flag, has_paintable, json, layer_id, num, parse_points, pct, resolve_brush,
 };
 use photocraft_color::{PixelFormat, SampleType};
 use photocraft_doc::{Document, LayerContent, LayerId};
@@ -173,9 +173,10 @@ impl LiveMixer {
         let bm = &brush.mixer;
         let settings = MixerSettings {
             wet: pct(p, "wet", bm.wet * 100.0),
-            load: pct(p, "load", bm.load * 100.0),
+            // Load and Flow hold 1 to 100 %, as the options bar does (#11951); Wet and Mix take 0.
+            load: pct(p, "load", bm.load * 100.0).max(MIN_MIXER_FRACTION),
             mix: pct(p, "mix", bm.mix * 100.0),
-            flow: pct(p, "flow", bm.flow * 100.0),
+            flow: pct(p, "flow", bm.flow * 100.0).max(MIN_MIXER_FRACTION),
             sample_all_layers: flag(p, "sampleAllLayers", bm.sample_all_layers) && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels,
             clean_after_stroke: flag(p, "cleanAfterStroke", bm.clean_after_stroke),
             load_after_stroke: flag(p, "loadAfterStroke", bm.load_after_stroke),

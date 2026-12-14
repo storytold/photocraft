@@ -522,6 +522,8 @@ mod eraser_soft_build_up_falloff_tests;
 mod mixer_click_empty_layer_tests;
 #[cfg(test)]
 mod mixer_load_supply_tests;
+#[cfg(test)]
+mod mixer_wet_mix_tests;
 
 #[cfg(test)]
 mod smoothing_catch_up_default_tests;
