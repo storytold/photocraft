@@ -440,19 +440,7 @@ impl PresetsExt for Session {
         if let Some(id) = p.pattern {
             st.pattern = Some(id);
         }
-        if let Some(t) = p.tool_presets {
-            st.tool_presets = tools::load(t);
-        }
-        if let Some(sorted) = p.tool_presets_sorted {
-            st.tool_presets_sorted = sorted;
-        }
-        if let Some(sets) = p.tool_preset_sets {
-            st.tool_preset_sets = tools::load_saved_sets(sets);
-        }
-        // A sorted list the file left out (the built-in set, in its own order) comes back sorted.
-        if st.tool_presets_sorted {
-            tools::sort(&mut st.tool_presets);
-        }
+        tools::restore(st, p.tool_presets, p.tool_presets_sorted, p.tool_preset_sets);
         if let Some(d) = p.documents {
             st.documents = crate::document_preset_cmds::load(d);
         }

@@ -343,13 +343,26 @@ pub fn saved_sets(s: &Session) -> Vec<(String, String)> {
     sets
 }
 
-/// The saved sets a preferences file lists, without blank paths and at most the newest [`MAX_SAVED_SETS`], so a
-/// hand-edited file can't make the list unbounded.
-pub(crate) fn load_saved_sets(mut sets: Vec<String>) -> Vec<String> {
-    sets.retain(|path| !path.trim().is_empty());
-    let over = sets.len().saturating_sub(MAX_SAVED_SETS);
-    sets.drain(..over);
-    sets
+/// Restores what a preferences file holds of the Tool Presets panel: the presets (entry by entry, see [`load`]), Sort
+/// by Tool and the saved sets (without blank paths and at most the newest [`MAX_SAVED_SETS`], so a hand-edited file
+/// can't make the list unbounded). What the file leaves out stays. A sorted list the file left out (the built-in set,
+/// in its own order) comes back sorted.
+pub(crate) fn restore(st: &mut super::PresetState, presets: Option<Value>, sorted: Option<bool>, sets: Option<Vec<String>>) {
+    if let Some(presets) = presets {
+        st.tool_presets = load(presets);
+    }
+    if let Some(sorted) = sorted {
+        st.tool_presets_sorted = sorted;
+    }
+    if let Some(mut sets) = sets {
+        sets.retain(|path| !path.trim().is_empty());
+        let over = sets.len().saturating_sub(MAX_SAVED_SETS);
+        sets.drain(..over);
+        st.tool_preset_sets = sets;
+    }
+    if st.tool_presets_sorted {
+        sort(&mut st.tool_presets);
+    }
 }
 
 /// Lists `path` among the saved sets (once, as the newest), forgetting the oldest past [`MAX_SAVED_SETS`].
