@@ -1101,8 +1101,8 @@ fn opened_file_name(name: &str) -> Option<&str> {
     if name.eq_ignore_ascii_case("pcraft") {
         return None;
     }
-    let file = name.rsplit(['/', '\\']).next().unwrap_or(name);
-    (!file.is_empty()).then_some(file)
+    // The platform's own separators: on Unix a backslash is part of a file name.
+    std::path::Path::new(name).file_name()?.to_str().filter(|file| !file.is_empty())
 }
 
 /// Exports `doc` to the format named by `name_or_ext` (a file name, path or
