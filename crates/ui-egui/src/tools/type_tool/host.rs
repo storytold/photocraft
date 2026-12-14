@@ -134,6 +134,13 @@ fn next_word_start(text: &str, offset: usize) -> Option<usize> {
     Some(offset + suffix.chars().count() + 1)
 }
 
+/// Whether this line contains a complete nonempty paragraph, including in clipped or wrapped text.
+fn whole_paragraph_line(text: &str, range: &Range<usize>) -> bool {
+    !range.is_empty()
+        && (range.start == 0 || matches!(text.as_bytes().get(range.start - 1), Some(b'\r' | b'\n')))
+        && matches!(text.as_bytes().get(range.end), None | Some(b'\r' | b'\n'))
+}
+
 impl TabKeys for LayerHost<'_> {
     fn tab(&mut self, _: TextSelection, _: bool) -> Option<TextSelection> {
         // Use the editor's default text actions: Tab inserts a character and Shift+Tab does nothing.
@@ -142,6 +149,15 @@ impl TabKeys for LayerHost<'_> {
 }
 
 impl TextEditorHost for LayerHost<'_> {
+    fn plain_page_keys_move_caret(&self) -> bool {
+        // Only point type was measured; paragraph text keeps the shared editor's paging.
+        self.app
+            .session
+            .active()
+            .and_then(|st| text_layer(&st.doc, self.layer))
+            .is_none_or(|text| !matches!(text.shape, photocraft_doc::text::TextShape::Point))
+    }
+
     fn tab_keys(&mut self) -> Option<&mut dyn TabKeys> {
         Some(self)
     }
@@ -324,10 +340,16 @@ impl TextEditorHost for LayerHost<'_> {
     }
 
     fn caret_stop(&mut self, offset: usize, stop: CaretStop, forward: bool) -> Option<usize> {
-        if !forward || stop != CaretStop::Word || self.vertical() || self.app.ctx().os() == egui::os::OperatingSystem::Mac {
-            return None;
+        match stop {
+            CaretStop::Paragraph => {
+                // The shared editor's paragraph hook does not say whether the key extends the selection, so read Shift
+                // from the frame's input: Ctrl+Shift+Up/Down keep their line selection.
+                let extend = self.app.ctx().input(|i| i.modifiers.shift);
+                self.paragraph_stop(offset, forward, extend)
+            }
+            CaretStop::Word if forward && !self.vertical() && self.app.ctx().os() != egui::os::OperatingSystem::Mac => next_word_start(self.text(), offset),
+            _ => None,
         }
-        next_word_start(self.text(), offset)
     }
 
     fn style_key(&mut self, key: StyleKey, selection: TextSelection) -> bool {
@@ -355,6 +377,36 @@ impl TextEditorHost for LayerHost<'_> {
     }
 }
 
+impl LayerHost<'_> {
+    /// Ctrl+Up to the current paragraph's start and Ctrl+Down to the next one's, on the measured horizontal Type path
+    /// off the Mac. `None` keeps the shared line move: with Shift, in wrapped paragraphs and at unmeasured endpoints.
+    fn paragraph_stop(&mut self, offset: usize, forward: bool, extend: bool) -> Option<usize> {
+        if extend || self.vertical() || self.app.ctx().os() == egui::os::OperatingSystem::Mac {
+            return None;
+        }
+        let (layout, _, text) = layout(self.app, self.layer)?;
+        let byte = byte_of(&text, offset);
+        let index = photocraft_text::line_index(&layout, byte);
+        let current = layout.lines.get(index)?;
+        if byte < current.range.start || byte > current.range.end || !whole_paragraph_line(&text, &current.range) {
+            return None;
+        }
+        let target = if forward {
+            let next = layout.lines.get(index + 1)?;
+            if next.paragraph != current.paragraph + 1 || !whole_paragraph_line(&text, &next.range) {
+                return None;
+            }
+            next.range.start
+        } else {
+            if byte == current.range.start {
+                return None;
+            }
+            current.range.start
+        };
+        Some(chars_before(&text, target))
+    }
+}
+
 /// Typed `s` over the session's selection, as the editor's typing does: the caret ends after the new text.
 #[cfg(test)]
 pub(crate) fn type_text(app: &mut PhotocraftApp, s: &str) {
@@ -373,3 +425,11 @@ mod leading_baseline_step_tests;
 #[cfg(all(test, not(target_os = "macos")))]
 #[path = "ctrl_right_word_tests.rs"]
 mod ctrl_right_word_tests;
+
+#[cfg(test)]
+#[path = "page_keys_caret_tests.rs"]
+mod page_keys_caret_tests;
+
+#[cfg(all(test, not(target_os = "macos")))]
+#[path = "ctrl_up_down_paragraph_tests.rs"]
+mod ctrl_up_down_paragraph_tests;

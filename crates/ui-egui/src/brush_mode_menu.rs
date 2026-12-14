@@ -163,7 +163,8 @@ pub(crate) fn allowed_on_layer_mask(item: Item) -> bool {
 
 /// Is a row available? A Brush on a layer mask loses the modes that need colour or transparency. Behind and Clear
 /// need transparency: greyed on the Background layer. The Brush's and Pencil's modes also follow the document
-/// ([`painting_enabled`]).
+/// ([`painting_enabled`]). The Classic gradient also greys Behind on Lock All, locked transparent/image pixels, and a
+/// solid colour fill (#18633).
 pub(crate) fn enabled(app: &PhotocraftApp, item: Item) -> bool {
     if app.ui.tool == Tool::HistoryBrush
         && let Some(st) = app.session.active()
@@ -177,9 +178,20 @@ pub(crate) fn enabled(app: &PhotocraftApp, item: Item) -> bool {
     if !allowed_on_layer_mask(item) && limits_layer_mask_modes(app, app.ui.tool) {
         return false;
     }
+    // The Classic gradient's Indexed Color list keeps only Threshold (Normal) and Dissolve (#17537): the blend keys skip the rest.
+    // Gradient mode keeps its keys.
+    if app.ui.tool == Tool::Gradient
+        && app.ui.tool_options.gradient_classic
+        && let Item::Blend(mode) = item
+        && !matches!(mode, BlendMode::Normal | BlendMode::Dissolve)
+        && app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Indexed)
+    {
+        return false;
+    }
     let painting = matches!(app.ui.tool, Tool::Brush | Tool::Pencil);
     match item {
         Item::Separator => false,
+        Item::Behind if app.ui.tool == Tool::Gradient => gradient_behind_enabled(app),
         Item::Behind | Item::Clear | Item::Blend(_) if painting => painting_enabled(app, item),
         Item::Behind | Item::Clear => !on_background(app),
         _ => true,
@@ -206,13 +218,35 @@ fn gradient_context_layer(app: &PhotocraftApp, tool: Tool) -> Option<(&Document,
     Some((doc, doc.layer(st.active_layer?)?))
 }
 
+/// Whether the Classic gradient's Behind mode can paint into the active layer's transparent areas.
+pub(crate) fn gradient_behind_enabled(app: &PhotocraftApp) -> bool {
+    let Some(st) = app.session.active() else {
+        return true;
+    };
+    let Some(id) = st.active_layer else {
+        return true;
+    };
+    let Some(l) = st.doc.layer(id) else {
+        return true;
+    };
+    if crate::doc_props_ui::is_background(&st.doc, l) {
+        return false;
+    }
+    // A lock on an enclosing group counts too, as in the canvas menu's rule (`context_enabled`).
+    let locks = st.doc.effective_locks(id);
+    if locks.all || locks.transparency || locks.pixels {
+        return false;
+    }
+    !matches!(l.content, photocraft_doc::LayerContent::Fill(photocraft_doc::Fill::Solid(_)))
+}
+
 fn context_enabled(app: &PhotocraftApp, item: Item) -> bool {
     if app.ui.tool != Tool::Gradient || item != Item::Behind {
         return enabled(app, item);
     }
     let Some((doc, layer)) = gradient_context_layer(app, app.ui.tool) else { return false };
     let locks = doc.effective_locks(layer.id);
-    !locks.all && !locks.transparency && !doc.is_background(layer.id) && !matches!(layer.content, LayerContent::Fill(Fill::Solid(_)))
+    !locks.all && !locks.transparency && !locks.pixels && !doc.is_background(layer.id) && !matches!(layer.content, LayerContent::Fill(Fill::Solid(_)))
 }
 
 fn on_background(app: &PhotocraftApp) -> bool {
@@ -248,6 +282,12 @@ pub(crate) fn painting_enabled(app: &PhotocraftApp, item: Item) -> bool {
         Item::Behind | Item::Clear => None,
         _ => return true,
     };
+    if blend.is_none()
+        && app.ui.tool == Tool::Pencil
+        && (app.layer_mask_targeted() || st.active_layer.is_some_and(|id| st.doc.effective_locks(id).transparency))
+    {
+        return false;
+    }
     match (mode, blend) {
         (ColorMode::Indexed, b) => matches!(b, Some(BlendMode::Normal | BlendMode::Dissolve)),
         (ColorMode::Bitmap, b) => matches!(b, Some(BlendMode::Normal | BlendMode::Dissolve | BlendMode::Darken | BlendMode::Lighten)),
@@ -256,6 +296,12 @@ pub(crate) fn painting_enabled(app: &PhotocraftApp, item: Item) -> bool {
         (_, None) => !on_background(app),
         _ => true,
     }
+}
+
+/// Whether a selected Pencil Behind or Clear mode reads Normal on this target.
+/// Quick Mask and alpha channels change the displayed value without changing their existing menu entries.
+pub(crate) fn pencil_shows_normal(app: &PhotocraftApp) -> bool {
+    !painting_enabled(app, Item::Behind) || app.session.active().is_some_and(|st| st.doc.quick_mask.is_some()) || crate::panels::color::alpha_target(app)
 }
 
 /// [`painting_enabled`] for an options-bar Mode choice: `(mode, behind)`, `(None, false)` Clear.
@@ -300,6 +346,16 @@ fn shown_label(app: &PhotocraftApp, item: Item) -> Option<&'static str> {
 
 /// The checked row: `tool`'s current mode, as its options bar shows it.
 pub(crate) fn current(app: &PhotocraftApp, tool: Tool) -> Option<Item> {
+    let item = stored(app, tool)?;
+    if tool == Tool::Pencil && matches!(item, Item::Behind | Item::Clear) && pencil_shows_normal(app) {
+        Some(Item::Blend(BlendMode::Normal))
+    } else {
+        Some(item)
+    }
+}
+
+/// The chosen mode even if this target displays a different value.
+pub(crate) fn stored(app: &PhotocraftApp, tool: Tool) -> Option<Item> {
     let o = &app.ui.tool_options;
     let brush = &app.session.tools.brush;
     let painting = |clear: bool| {
