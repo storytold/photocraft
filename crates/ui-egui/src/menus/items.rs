@@ -388,12 +388,14 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     {
         row.label = label.into();
     }
+    legacy_undo_block(app, &mut rows);
     for row in &mut rows {
         decorate(row);
     }
     rows
 }
 
+<<<<<<< HEAD
 /// View › Pixel Aspect Ratio lists the user's list: the factory entries they deleted go, and the saved ratios follow
 /// the rest after a separator, as `Name (factor)`.
 fn pixel_aspect_rows(app: &PhotocraftApp, rows: &mut Vec<Row>) {
@@ -416,6 +418,24 @@ fn pixel_aspect_rows(app: &PhotocraftApp, rows: &mut Vec<Row>) {
     }
     let Some(last) = rows.iter().rposition(|r| r.path == path) else { return };
     rows.splice(last + 1..last + 1, std::iter::once(Row::separator(&path)).chain(saved));
+=======
+/// A run started with Use Legacy Undo Shortcuts (#18435): Edit's top block is the ⌘Z entry, named for what it
+/// undoes or redoes, then Step Forward and Step Backward, with no separate Undo and Redo.
+fn legacy_undo_block(app: &PhotocraftApp, rows: &mut Vec<Row>) {
+    if !app.session.prefs().legacy_undo_keys {
+        return;
+    }
+    rows.retain(|row| !matches!(row.command.id.as_str(), "edit.undo" | "edit.redo"));
+    let Some(at) = rows.iter().position(|row| row.command.id == "edit.toggleLastState") else { return };
+    rows[at].label = photocraft_engine::edit_cmds::legacy_toggle_label(&app.session);
+    for (k, (id, label)) in [("history.stepForward", "Step Forward"), ("history.stepBackward", "Step Backward")].into_iter().enumerate() {
+        let mut row = Row::new(&["Edit"], id, label).enabled(is_enabled(app, id));
+        if let Some(chord) = shortcut_of(app, id, None) {
+            row = row.shortcut(chord);
+        }
+        rows.insert(at + 1 + k, with_state(app, id, row));
+    }
+>>>>>>> refs/sm/23363
 }
 
 /// [`base_rows`] as the menus show them: Layer › New's two Background entries narrowed to the one that applies, then

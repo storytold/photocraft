@@ -1,5 +1,9 @@
 use super::*;
 
+// Use Legacy Undo Shortcuts' one-step toggle and state changes (#18435).
+#[path = "../legacy_undo_state_change_tests.rs"]
+mod legacy_undo_state_change_tests;
+
 fn session() -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 100, "height": 100})).unwrap();
