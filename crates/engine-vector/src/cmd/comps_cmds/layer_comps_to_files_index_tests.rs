@@ -57,3 +57,14 @@ fn off_with_two_comps_of_one_name_is_an_error_and_writes_nothing() {
     assert_eq!(export(&mut s, &dir, json!({})).unwrap().len(), 2);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Canonically equivalent names (a Hangul syllable and its jamo) are one file on APFS and HFS+, so they clash too.
+#[test]
+fn off_with_canonically_equivalent_names_is_an_error_and_writes_nothing() {
+    let dir = folder("nfc");
+    let mut s = session(&["\u{AC00}", "\u{1100}\u{1161}"]);
+    let err = export(&mut s, &dir, json!({"index": false})).unwrap_err().to_string();
+    assert!(err.contains("more than one layer comp"), "{err}");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -33,6 +33,7 @@ chrono = { workspace = true }
 base64 = "0.22"
 blake3 = { version = "1.8", default-features = false, features = ["pure"] }
 flate2 = { workspace = true }
+unicode-normalization = "0.1"
 
 # Core's allocation failpoints, which the notes import and Type Mask tests arm.
 [dev-dependencies]

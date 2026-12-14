@@ -286,6 +286,23 @@ fn export_quality() -> Param {
     Param::new("quality", tl!("Quality"), ParamKind::optional_number(0.0, 12.0, None, 10.0, 0)).enabled_when("format", "jpg")
 }
 
+/// The quality the last run of Layers to Files chose (#13976). The dialog remembers its other rows itself, but a row
+/// with a Custom check box is not among the values it keeps, so the quality is kept in the preferences.
+fn kept_layers_quality(app: &PhotocraftApp) -> Option<f64> {
+    app.session.prefs().dialogs.get(LAYERS_TO_FILES).and_then(|kept| kept.get("quality")).and_then(Value::as_f64).filter(|q| (0.0..=12.0).contains(q))
+}
+
+pub(crate) const LAYERS_TO_FILES: &str = "file.export.layersToFiles";
+
+/// After a successful run of Layers to Files: keeps the quality it ran with, or that it ran without one, for the next
+/// open (#13976). Cancel and a failed run never get here.
+pub(crate) fn keep_layers_quality(app: &mut PhotocraftApp, fields: &DialogFields) {
+    let kept = fields.number("quality").map_or_else(|| json!({}), |quality| json!({"quality": quality}));
+    app.session.prefs.edit(|p| {
+        p.dialogs.insert(LAYERS_TO_FILES.into(), kept);
+    });
+}
+
 pub(crate) const LAYER_COMPS_TO_FILES: &str = "file.export.layerCompsToFiles";
 
 /// The JPEG quality the last successful run of Layer Comps to Files chose, `None` for the Custom box off (#13954). The
@@ -476,7 +493,13 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
             let (_, _, name) = doc?;
             // An unsaved document starts with an empty Destination, as the reference does (#13969).
             let dir = if app.session.active().is_some_and(|d| d.path.is_some()) { dir } else { String::new() };
-            plain(vec![
+            // The remembered quality seeds the opening fields once. As the row's default it would come back after the
+            // Custom box is cleared, which removes the key and lets the next pass fill the default again.
+            let mut opening = DialogFields::new();
+            if let Some(quality) = kept_layers_quality(app) {
+                opening.set("quality", FieldValue::Number(quality));
+            }
+            let rows = vec![
                 folder("dir", tl!("Destination"), dir),
                 Param::new("prefix", tl!("File Name Prefix"), ParamKind::text(stem(&name))),
                 Param::new("visibleOnly", tl!("Visible Layers Only"), ParamKind::bool(true)),
@@ -488,7 +511,8 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
                 // The reference application's help line under the rows (#13971).
                 Param::read_only_text("help", Label::Empty, Label::from(tl!("Please specify the format and location for saving each layer as a file.")))
                     .full_width(),
-            ])
+            ];
+            Some((rows, opening))
         }
         LAYER_COMPS_TO_FILES => {
             let (_, _, name) = doc?;

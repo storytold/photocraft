@@ -1907,6 +1907,9 @@ pub(super) fn finish(
             crate::canvas::strokes::set_eraser_mode(app, "brush");
         }
         result.remember(ctx);
+        if cmd == "file.export.layersToFiles" {
+            crate::view_cmds::dialogs::keep_layers_quality(app, &result.fields);
+        }
         if cmd == super::fade_modes::COMMAND {
             remember_fade_opacity(ctx, &result.fields);
         }
