@@ -1402,8 +1402,9 @@ fn fs_fxpaint(in: VOut) -> @location(0) vec4<f32> {
     }
     if (i32(op.p2.z) == 4) {
         // effects::paint_glow: the gradient at 1 - strength, opaque from strength 1 / gain (p0.x),
-        // its colour moved by Jitter (p0.z), its opacity not.
-        let k = min(m * op.p0.x, 1.0) * op.opacity;
+        // or over the whole shape when p0.y is set (an inner glow); its colour moved by Jitter
+        // (p0.z), its opacity not.
+        let k = select(min(m * op.p0.x, 1.0), select(0.0, 1.0, inside_shape), op.p0.y > 0.5) * op.opacity;
         if (k <= 0.0) { return dst; }
         let t0 = 1.0 - clamp(m, 0.0, 1.0);
         let t = glow_jitter(t0, op.p0.z, d);

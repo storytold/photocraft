@@ -1452,7 +1452,7 @@ impl<'a> Planner<'a> {
         }
         for &(i, e) in &rev {
             if let Effect::OuterGlow(g) = e {
-                let paint = self.glow_paint(g, photocraft_compose::effects::measured_glow_jitter(g), anchor);
+                let paint = self.glow_paint(g, photocraft_compose::effects::measured_glow_jitter(g), anchor, false);
                 // Match CPU exterior knockout: a see-through fill must not reveal the
                 // glow through its own shape. The shader applies m × (1 − alpha × k).
                 let see_through = 1.0 - layer.fill_opacity.clamp(0.0, 1.0);
@@ -1551,7 +1551,7 @@ impl<'a> Planner<'a> {
         }
         for &(i, e) in &rev {
             if let Effect::InnerGlow(g) = e {
-                let paint = self.glow_paint(g, 0.0, anchor);
+                let paint = self.glow_paint(g, 0.0, anchor, true);
                 l = self.paint(l, content, Cov::Map(map(i, 0), 0.0), &paint, g.common.blend, g.common.opacity, F_REL, clip, sb);
             }
         }
@@ -1854,10 +1854,11 @@ impl<'a> Planner<'a> {
         }
     }
 
-    /// A glow's paint; `jitter` is Outer Glow's Jitter (0 for Inner Glow, as `effects::paint_glow`).
-    fn glow_paint(&self, g: &'a Glow, jitter: f32, anchor: (f64, f64)) -> Paint<'a> {
+    /// A glow's paint; `jitter` is Outer Glow's Jitter (0 for Inner Glow, as `effects::paint_glow`),
+    /// and `inner` colours the whole shape.
+    fn glow_paint(&self, g: &'a Glow, jitter: f32, anchor: (f64, f64), inner: bool) -> Paint<'a> {
         match &g.paint {
-            FxPaint::Gradient(gradient) => Paint::GlowGradient(gradient, photocraft_compose::effects::glow_gradient_gain(g.range), jitter),
+            FxPaint::Gradient(gradient) => Paint::GlowGradient(gradient, photocraft_compose::effects::glow_gradient_gain(g.range), jitter, inner),
             p => self.fx_paint(p, anchor),
         }
     }
@@ -1906,10 +1907,11 @@ impl<'a> Planner<'a> {
                 p.params[3][1] = photocraft_compose::adjustment_quantum(self.cx.depth).unwrap_or(0.0);
                 p.lut = Some(gradient_rows(g));
             }
-            Paint::GlowGradient(g, gain, jitter) => {
-                // effects::paint_glow: the gradient at 1 - strength, opaque from 1 / gain, moved by
-                // Jitter.
+            Paint::GlowGradient(g, gain, jitter, whole_shape) => {
+                // effects::paint_glow: the gradient at 1 - strength, opaque from 1 / gain, or
+                // over the whole shape (p0.y = 1) for an inner glow; moved by Jitter (p0.z).
                 p.params[0][0] = *gain;
+                p.params[0][1] = if *whole_shape { 1.0 } else { 0.0 };
                 p.params[0][2] = if jitter.is_finite() { jitter.clamp(0.0, 1.0) } else { 0.0 };
                 p.params[2][2] = 4.0;
                 p.lut = Some(gradient_rows(g));

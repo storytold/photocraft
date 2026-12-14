@@ -511,7 +511,7 @@ impl<'a> EffectPass<'a> {
                 // The glow is behind the shape, not painted across its interior when Fill is 0 %.
                 // Preserve the existing anti-aliased edge when the fill is fully opaque.
                 knock_out_exterior(&mut m, shape, self.layer.fill_opacity);
-                paint_glow(work, &m, g, self.sb, self.anchor, self.big, self.patterns);
+                paint_glow(work, &m, g, self.sb, self.anchor, self.big, self.patterns, None);
             }
         }
     }
@@ -572,7 +572,7 @@ impl<'a> EffectPass<'a> {
             if let Effect::InnerGlow(g) = e {
                 // Inner Glow's Jitter is not measured yet: it keeps painting without scatter.
                 let unjittered = Glow { jitter: 0.0, ..g.clone() };
-                paint_glow(lay, &relative_to_shape(self.fx(i, 0), shape), &unjittered, sb, anchor, big, patterns);
+                paint_glow(lay, &relative_to_shape(self.fx(i, 0), shape), &unjittered, sb, anchor, big, patterns, Some(&full));
             }
         }
         if self.interior_group() {

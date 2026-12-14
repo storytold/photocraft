@@ -914,22 +914,40 @@ pub fn glow_gradient_gain(range: f32) -> f32 {
 
 /// A glow's paint over its map `m`. A gradient runs along the glow rather than across the
 /// canvas: Photoshop colours the glow where its (ranged, contoured) strength is `v` with the
-/// gradient at `1 - v`, so the first stop hugs the edge, and the glow is opaque from `v = range²`
+/// gradient at `1 - v`, so the first stop hugs the edge. An outer glow is opaque from `v = range²`
 /// on (photoshop corpus outer-glow-gradient.psd: 1.4/255 mean, against bands across the canvas;
-/// psd-tools layer_params.psd). Glows have no gradient angle, style or Reverse.
+/// psd-tools layer_params.psd). An inner glow passes `whole_shape` (the shape's coverage): the
+/// glow does not fade the gradient, which colours the whole layer with its own opacity (#14923,
+/// measured: black to white Source Edge ends on the right stop at the centre). Glows have no
+/// gradient angle, style or Reverse.
 ///
 /// The glow's `jitter` (`0..=1`, Outer Glow's Jitter, in its measured case only:
 /// [`measured_glow_jitter`]; Inner Glow's callers zero it until it is measured) moves each
 /// pixel's gradient colour position by up to ± `jitter` ([`glow_jitter`]);
 /// the gradient's opacity stays at the unmoved position, so the coverage stays the same and a
 /// solid colour and the area beyond the glow's reach do not change (#14949).
-pub(super) fn paint_glow(dst: &mut Buffer, m: &Map, g: &Glow, shape_bounds: Rect, anchor: (f64, f64), big: Rect, patterns: &PreparedPatterns<'_>) {
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_glow(
+    dst: &mut Buffer,
+    m: &Map,
+    g: &Glow,
+    shape_bounds: Rect,
+    anchor: (f64, f64),
+    big: Rect,
+    patterns: &PreparedPatterns<'_>,
+    whole_shape: Option<&Map>,
+) {
     let FxPaint::Gradient(gradient) = &g.paint else {
         return paint_fx(dst, m, &g.paint, shape_bounds, anchor, big, g.common.blend, g.common.opacity, patterns);
     };
     let prepared = PreparedGradient::new(gradient);
-    let gain = glow_gradient_gain(g.range);
-    let strength = Map { w: m.w, h: m.h, v: m.v.iter().map(|v| (v * gain).min(1.0)).collect() };
+    let strength = match whole_shape {
+        Some(cover) => cover.clone(),
+        None => {
+            let gain = glow_gradient_gain(g.range);
+            Map { w: m.w, h: m.h, v: m.v.iter().map(|v| (v * gain).min(1.0)).collect() }
+        }
+    };
     let jitter = measured_glow_jitter(g);
     let w = m.w.max(1);
     paint(
