@@ -24,7 +24,7 @@ use std::hash::Hash;
 
 use crate::PhotocraftApp;
 use crate::dialogs::{channel_options_ui, params};
-use crate::shape_fill_ui::ShapeTarget;
+use crate::shape_fill_ui::{GradientStopTarget, ShapeTarget};
 
 /// What a picker's OK sets.
 #[derive(Clone, Debug)]
@@ -37,6 +37,8 @@ pub(crate) enum PickTarget {
     Command { command: String, params: Value, document: Option<DocId> },
     /// A shape layer's fill or stroke, or the next shape's colours.
     Shape(ShapeTarget),
+    /// A single colour stop in a shape layer's gradient fill or stroke.
+    ShapeGradientStop(GradientStopTarget),
     /// The colour of a Solid Color fill layer.
     SolidFill { document: DocId, layer: LayerId },
     /// A Solid Color fill layer created on OK.
@@ -87,6 +89,7 @@ impl PickTarget {
             PickTarget::Background => "background".into(),
             PickTarget::Command { .. } => "command".into(),
             PickTarget::Shape(_) => "shape".into(),
+            PickTarget::ShapeGradientStop(_) => "shapeGradientStop".into(),
             PickTarget::SolidFill { .. } => "solidFill".into(),
             PickTarget::NewSolidFill { .. } => "newSolidFill".into(),
             PickTarget::Request { key, .. } | PickTarget::Window { key, .. } => key.clone(),
@@ -110,6 +113,7 @@ enum Identity<'a> {
     Window(PickWindow, &'a str),
     Command(&'a str, Option<u64>),
     Shape(bool, Option<u64>),
+    ShapeGradientStop(u64, u64, bool, usize),
     SolidFill(u64, u64),
     NewSolidFill(u64),
     ToneTarget(TonePicker),
@@ -130,6 +134,7 @@ impl PickTarget {
             PickTarget::Window { window, key } => Identity::Window(*window, key),
             PickTarget::Command { command, document, .. } => Identity::Command(command, document.map(|d| d.0)),
             PickTarget::Shape(t) => Identity::Shape(t.which == crate::shape_fill_ui::Paint::Stroke, t.layer.map(|l| l.0)),
+            PickTarget::ShapeGradientStop(t) => Identity::ShapeGradientStop(t.document.0, t.layer.0, t.which == crate::shape_fill_ui::Paint::Stroke, t.index),
             PickTarget::SolidFill { document, layer } => Identity::SolidFill(document.0, layer.0),
             PickTarget::NewSolidFill { document } => Identity::NewSolidFill(document.0),
             PickTarget::ToneTarget(picker) => Identity::ToneTarget(*picker),
@@ -501,6 +506,7 @@ fn commit(app: &mut PhotocraftApp, _id: DialogId, target: PickTarget, picked: &P
             Ok(r)
         }
         PickTarget::Shape(t) => crate::shape_fill_ui::confirm(app, t, picked),
+        PickTarget::ShapeGradientStop(t) => crate::shape_fill_ui::confirm_gradient_stop(app, t, picked),
         PickTarget::SolidFill { document, layer } => crate::solid_fill_ui::confirm(app, *document, *layer, picked),
         PickTarget::NewSolidFill { document } => crate::solid_fill_ui::confirm_new(app, *document, picked),
         PickTarget::Request { parent, key } => {
@@ -536,13 +542,27 @@ fn commit(app: &mut PhotocraftApp, _id: DialogId, target: PickTarget, picked: &P
             crate::frame_tool::confirm_stroke_color(app, picked.color);
             Ok(json!({ "color": color }))
         }
-        // The Note tool's colour for new notes (#2144).
+        // The Note tool's colour (#2144): with a note selected it recolours that note, one "Note Color" step; with none it
+        // is the default for new notes (#11790).
         PickTarget::NoteColor => {
-            app.ui.analysis.note_color = picked.color.to_rgb_array();
+            let rgb = picked.color.to_rgb_array();
+            if let Some(i) = crate::analysis::selected_note(app) {
+                // OK on the colour the bar shows leaves the note's own (possibly finer) colour alone.
+                if hex(app.ui.analysis.note_color) == hex(rgb) {
+                    return Ok(json!({ "color": color }));
+                }
+                app.run("notes.set", json!({"index": i, "color": hex(rgb)}))?;
+            } else {
+                app.ui.analysis.note_default_color = rgb;
+            }
+            app.ui.analysis.note_color = rgb;
             Ok(json!({ "color": color }))
         }
-        // The pasteboard menu's Select Custom Color…: the custom colour, and use it.
-        PickTarget::Pasteboard => app.run("prefs.set", json!({"values": {"interface.canvasColor": "custom", "interface.canvasCustomColor": color}})),
+        // The pasteboard menu's Select Custom Color…: the custom colour of the current slot, and use it there.
+        PickTarget::Pasteboard => {
+            let slot = crate::prefs_ui::active_pasteboard_slot(app);
+            app.run("prefs.set", json!({"values": {slot.color_key(): "custom", slot.custom_color_key(): color}}))
+        }
         // A Levels or Curves eyedropper's target colour (#10091).
         PickTarget::ToneTarget(picker) => crate::layer_picker::confirm_target(app, *picker, &color),
         // Remove tool › Overlay options: the colour of its overlay over the brushed area (#12549).
