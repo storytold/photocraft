@@ -135,6 +135,8 @@ mod saved_path_tests;
 #[cfg(test)]
 mod font_commit_tests;
 #[cfg(test)]
+mod font_field_escape_tests;
+#[cfg(test)]
 mod font_picker_tests;
 #[cfg(test)]
 mod panels_toggle_tests;
