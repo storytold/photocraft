@@ -4,7 +4,7 @@
 
 use craft::automation::actions::{ActionPlayer, ActionRunner, ActionStep, PlaybackBudget, PlaybackRefusal, PlaybackReport, StepOutcome};
 use craft::ui::dialog::DialogId;
-use craft::ui::patterns::form_dialogs::{HostedCanvasSize, HostedImageSize, HostedParamDialog};
+use craft::ui::patterns::form_dialogs::{FieldValue, HostedCanvasSize, HostedImageSize, HostedParamDialog};
 use photocraft_engine::actions_cmds::ActionsExt;
 use photocraft_engine::error::AutomationErrorCode;
 use photocraft_engine::{EngineError, Result as EngineResult};
@@ -82,6 +82,7 @@ pub(crate) fn token_of(app: &PhotocraftApp, dialog: DialogId) -> Option<u64> {
 /// Replay edits synchronously, with view steps handled by the shell in the same order.
 /// Engine steps keep the headless action semantics (no dialogs or background jobs).
 pub(crate) fn play(app: &mut PhotocraftApp, params: &Value) -> photocraft_engine::Result<Value> {
+    actions_cmds::check_playback_params(params)?;
     // A new Play ends a Step by Step or Pause For playback that is waiting for its next step (none
     // waits while a playback runs its steps, so a Play Action step never ends its own).
     playback::stop(app);
@@ -201,6 +202,13 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
     if !crate::sizing::is_sizing(id) {
         fill_editor(app, dialog, &values);
     }
+    // A saved center belongs to the action even when the current method hides its row.
+    if id == crate::filter_dialog::rows::RADIAL_BLUR
+        && let Some(center) = values.as_object().and_then(crate::filter_dialog::radial_center_percent)
+        && let Some(form) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(dialog)
+    {
+        form.set_field("center", FieldValue::Point(center));
+    }
     Ok(dialog)
 }
 
@@ -244,6 +252,7 @@ fn play_owned(
     inner: &[(String, usize)],
     budget: &mut PlaybackBudget,
 ) -> photocraft_engine::Result<Value> {
+    actions_cmds::check_playback_params(params)?;
     // An action automation wrote plays under automation's gate even when the user starts it (its
     // key, the panel, Button Mode); nested calls, a paused step's dialog and the steps' own
     // commands see that gate too.
@@ -519,7 +528,8 @@ impl ActionRunner for ShellRunner<'_> {
         // next step when it is confirmed (`resume`). Agents play headlessly.
         if show_dialog
             && interactive
-            && (crate::filter_dialog::has_dialog(id)
+            && (id == "image.duplicate"
+                || crate::filter_dialog::has_dialog(id)
                 || crate::adjust_dialog::has_dialog(id)
                 || (id == crate::equalize_ui::COMMAND && crate::equalize_ui::asks(self.app)))
         {
