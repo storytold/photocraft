@@ -176,7 +176,7 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     let fit_unfiltered_pixels =
         entry != Entry::Frame && !frame_only && matches!(&layer.content, LayerContent::Smart(smart) if has_rendered_smart_filters(smart));
     // With a selection the box is the selection's (#5297).
-    let ink = photocraft_engine::transform_cmds::transform_frame(&doc, layer);
+    let ink = photocraft_engine::transform_cmds::content_frame(&doc, layer);
     if ink.is_empty() && !fit_unfiltered_pixels {
         // A Solid Color or Pattern fill layer has no pixels of its own, so with nothing selected
         // its box comes from the mask: none for a reveal-all mask, which the reference answers

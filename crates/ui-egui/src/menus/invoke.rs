@@ -158,7 +158,7 @@ fn frame_convert_dialog(app: &mut PhotocraftApp, id: &str) -> EngineResult<Value
     use craft::ui::runtime::env::{Env, Label};
     let st = app.session.active().ok_or_else(|| no_document("no document"))?;
     let layer = st.active_layer.and_then(|id| st.doc.layer(id)).ok_or_else(|| EngineError::Other("select a shape or type layer".into()))?;
-    let b = photocraft_engine::transform_cmds::transform_frame(&st.doc, layer);
+    let b = photocraft_engine::transform_cmds::content_frame(&st.doc, layer);
     let (w, h) = (f64::from(b.width().max(1)), f64::from(b.height().max(1)));
     let ppi = f64::from(st.doc.resolution_dpi);
     let ppi = if ppi.is_finite() && ppi > 0.0 { ppi } else { 72.0 };

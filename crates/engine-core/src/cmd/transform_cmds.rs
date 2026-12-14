@@ -68,9 +68,74 @@ pub fn transform_bounds(doc: &Document, layer: &Layer) -> Rect {
 /// With a selection that limits the transform it is the selection's own bounds, as in Photoshop:
 /// the box and the marching ants are one rectangle, however little of the selection the layer
 /// fills. Empty, like [`transform_bounds`], when the selection holds none of the layer.
+/// A single point type layer frames its text box instead ([`point_type_frame`], #20036).
 pub fn transform_frame(doc: &Document, layer: &Layer) -> Rect {
+    point_type_frame(doc, layer).unwrap_or_else(|| content_frame(doc, layer))
+}
+
+/// [`transform_frame`] from the layer's content, which a point type layer's text box is not: the
+/// frame of each of several layers, and what the frame commands size from (#20036).
+pub fn content_frame(doc: &Document, layer: &Layer) -> Rect {
     let b = transform_bounds(doc, layer);
     if moves_whole(layer) { b } else { framed_by_selection(doc, b) }
+}
+
+/// The text box Free Transform frames on a lone point type layer, as in Photoshop (#20036): from
+/// the origin's x to the end of the advance width and from the line's top to its bottom, through
+/// the layer's matrix. A matrix that keeps the box axis-aligned counts: a scale or mirror, and the
+/// half and quarter turns the flip and rotate presets leave, so repeating a preset turns about
+/// the same box. `None` (the content's frame) for what was not measured: several lines, vertical,
+/// warped, rotated or skewed type, and a layer with a frame.
+fn point_type_frame(doc: &Document, layer: &Layer) -> Option<Rect> {
+    let [x0, y0, x1, y1] = point_type_box(doc, layer)?;
+    let r = [x0.floor(), y0.floor(), x1.ceil(), y1.ceil()];
+    if !r.iter().all(|v| v.is_finite() && v.abs() < f64::from(i32::MAX / 2)) {
+        return None;
+    }
+    let r = Rect::new(r[0] as i32, r[1] as i32, r[2] as i32, r[3] as i32);
+    (!r.is_empty()).then_some(r)
+}
+
+/// [`point_type_frame`] before it is rounded out to whole pixels: `[x0, y0, x1, y1]`.
+fn point_type_box(doc: &Document, layer: &Layer) -> Option<[f64; 4]> {
+    let LayerContent::Text(t) = &layer.content else { return None };
+    let [a, b, c, d, e, f] = t.transform.m;
+    let upright = b == 0.0 && c == 0.0 && a != 0.0 && d != 0.0;
+    let quarter_turn = a == 0.0 && d == 0.0 && b != 0.0 && c != 0.0;
+    let plain = matches!(t.shape, photocraft_doc::text::TextShape::Point)
+        && t.orientation == photocraft_doc::text::Orientation::Horizontal
+        && t.warp.is_none()
+        && layer.frame.is_none()
+        && (upright || quarter_turn);
+    if !plain || t.text.is_empty() {
+        return None;
+    }
+    let layout = photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner).layout(t, doc.resolution_dpi);
+    if layout.vertical || layout.lines.len() != 1 {
+        return None;
+    }
+    let [x0, y0, x1, y1] = layout.bounds()?.map(f64::from);
+    // Two opposite corners fix the box: the matrix keeps its sides on the axes.
+    let map = |x: f64, y: f64| (a * x + c * y + e, b * x + d * y + f);
+    let ((px, py), (qx, qy)) = (map(x0, y0), map(x1, y1));
+    Some([px.min(qx), py.min(qy), px.max(qx), py.max(qy)])
+}
+
+/// The centre of the text box of a lone point type layer ([`point_type_frame`]), not rounded to
+/// pixels: a turn about it leaves it where it is, so a preset repeated on the layer turns about
+/// the same point each time, which the rounded frame's centre (it moves with the rounding) doesn't.
+pub fn lone_point_type_centre(doc: &Document, ids: &[LayerId]) -> Option<(f64, f64)> {
+    let [id] = ids else { return None };
+    let [x0, y0, x1, y1] = point_type_box(doc, doc.layer(*id)?)?;
+    Some(((x0 + x1) / 2.0, (y0 + y1) / 2.0))
+}
+
+/// The text box ([`point_type_frame`]) when `ids` is a lone point type layer.
+fn lone_point_type_frame(doc: &Document, ids: &[LayerId]) -> Option<Rect> {
+    match ids {
+        [id] => point_type_frame(doc, doc.layer(*id)?),
+        _ => None,
+    }
 }
 
 /// `bounds` (what a selection left of a transform's content), or the selection's own bounds.
@@ -414,18 +479,26 @@ fn paragraph_frame(layer: &Layer) -> Option<Rect> {
     ))
 }
 
-/// The box Free Transform opens on the layers `ids` together: their frames joined. Empty when
-/// none of them has anything to move.
+/// The box Free Transform opens on the layers `ids` together: their frames ([`transform_frame`])
+/// joined, as Show Transform Controls draws it; a lone point type layer's text box (#20036).
+/// Empty when none of them has anything to move.
 pub fn transform_frame_of(doc: &Document, ids: &[LayerId]) -> Rect {
+    if let Some(b) = lone_point_type_frame(doc, ids) {
+        return b;
+    }
     ids.iter()
         .filter_map(|id| doc.layer(*id))
-        .map(|l| paragraph_frame(l).unwrap_or_else(|| transform_frame(doc, l)))
+        .map(|l| paragraph_frame(l).unwrap_or_else(|| content_frame(doc, l)))
         .filter(|b| !b.is_empty())
         .fold(Rect::EMPTY, |a, b| a.union(&b))
 }
 
-/// The source bounds of a transform command on the layers `ids` together.
+/// The source bounds of a transform command on the layers `ids` together; a lone point type
+/// layer's text box (#20036).
 pub fn transform_bounds_of(doc: &Document, ids: &[LayerId]) -> Rect {
+    if let Some(b) = lone_point_type_frame(doc, ids) {
+        return b;
+    }
     ids.iter()
         .filter_map(|id| doc.layer(*id))
         .map(|l| paragraph_frame(l).unwrap_or_else(|| transform_bounds(doc, l)))
@@ -1253,6 +1326,10 @@ mod reconciliation_tests;
 #[cfg(test)]
 #[path = "transform_cmds/transform_float_bilinear_tests.rs"]
 mod transform_float_bilinear_tests;
+
+#[cfg(test)]
+#[path = "transform_point_type_frame_tests.rs"]
+mod transform_point_type_frame_tests;
 
 #[cfg(test)]
 #[path = "transform_paragraph_type_frame_tests.rs"]
