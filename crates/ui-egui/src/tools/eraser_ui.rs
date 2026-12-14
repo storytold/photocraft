@@ -104,11 +104,12 @@ pub fn click(app: &mut PhotocraftApp, tool: Tool, x: f64, y: f64) -> bool {
 }
 
 /// Finishes a Background Eraser stroke. Returns false for other tools.
-pub fn finish_stroke(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]], line: bool, mouse_shift_click: bool) -> bool {
+/// `mouse`: the stroke came from a mouse ([`mouse_stroke`]).
+pub fn finish_stroke(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]], line: bool, mouse_shift_click: bool, mouse: bool) -> bool {
     if tool != Tool::BackgroundEraser {
         return false;
     }
-    let mut p = background_eraser_params(app, points);
+    let mut p = background_eraser_params(app, points, line, mouse);
     crate::canvas::unsmoothed_line(&mut p, line);
     if mouse_shift_click {
         p["mouseShiftClick"] = json!(true);
@@ -119,11 +120,12 @@ pub fn finish_stroke(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]], l
 }
 
 /// `paint.backgroundEraser` params for a stroke along `points`: shared by the live preview and
-/// the commit, with the jitter seed from the first point (`retouch_ui::stroke_seed`).
-pub(crate) fn background_eraser_params(app: &PhotocraftApp, points: &[[f64; 3]]) -> Value {
+/// the commit, with the jitter seed from the first point (`retouch_ui::stroke_seed`). `line`: the
+/// first point is a confirmed ⇧-click's anchor, inserted ahead of the drag's recorded samples.
+pub(crate) fn background_eraser_params(app: &PhotocraftApp, points: &[[f64; 3]], line: bool, mouse: bool) -> Value {
     let o = &app.ui.tool_options;
     json!({
-        "points": points,
+        "points": background_eraser_points(app, points, line, mouse),
         "sampling": o.bg_sampling,
         "limits": o.bg_limits,
         "tolerance": stored_tolerance(o.bg_tolerance),
@@ -131,6 +133,34 @@ pub(crate) fn background_eraser_params(app: &PhotocraftApp, points: &[[f64; 3]])
         "protectForegroundColor": o.bg_protect_fg,
         "seed": crate::retouch_ui::stroke_seed(points),
     })
+}
+
+/// The stroke's points, each with its pressure's source, so a mouse point (no pressure) stays
+/// distinct from a pen at full pressure: Brush Pose gives the mouse its pressure, and Tolerance:
+/// Pen Pressure follows it (#18057). A ⇧-click anchor keeps its recorded numeric pressure; the
+/// samples after it match the stylus records of this drag, which do not include the anchor.
+fn background_eraser_points(app: &PhotocraftApp, points: &[[f64; 3]], line: bool, mouse: bool) -> Value {
+    let (anchor, drawn) = match points.split_first() {
+        Some((anchor, drawn)) if line => (Some(anchor), drawn),
+        _ => (None, points),
+    };
+    let drawn = drawn.iter().enumerate().map(|(i, p)| json!(background_eraser_sample(&app.stylus, i, p, mouse)));
+    Value::Array(anchor.map(|a| json!(a)).into_iter().chain(drawn).collect())
+}
+
+/// Drag sample `i` at `p` as the Background Eraser's preview and commit both get it. The canvas
+/// gives a mouse pointer a full-pressure reading, so a mouse stroke drops the pressure's presence
+/// here: Brush Pose then supplies the mouse's pressure, as for a point without pen data.
+pub(crate) fn background_eraser_sample(stylus: &crate::stylus::Stylus, i: usize, p: &[f64; 3], mouse: bool) -> photocraft_engine::paint::StrokePoint {
+    let mut sp = stylus.stroke_point(i, p);
+    sp.pressure_present &= !mouse;
+    sp
+}
+
+/// Whether a Background Eraser stroke comes from a mouse: neither a pen pointer nor a pen
+/// reading from the tablet feed (which a pen gives where the pointer itself reads as a mouse).
+pub(crate) fn mouse_stroke(stylus: &crate::stylus::Stylus, pen: bool) -> bool {
+    !pen && stylus.feed.get().is_none()
 }
 
 /// The tool a drag with `tool` runs as: the History Brush for an Eraser that erases to history. ⌥
@@ -409,3 +439,7 @@ mod tests {
 #[cfg(test)]
 #[path = "eraser_block_mode_keys_tests.rs"]
 mod eraser_block_mode_keys_tests;
+
+#[cfg(test)]
+#[path = "bg_eraser_tolerance_pose_tests.rs"]
+mod bg_eraser_tolerance_pose_tests;

@@ -927,6 +927,8 @@ tool.presets.new
 tool.presets.select
 tool.presets.edit
 tool.presets.reset
+tool.presets.load
+tool.presets.save
 tool.presets.sortByTool
 tool.presets.convertAll
 tool.presets.convert
