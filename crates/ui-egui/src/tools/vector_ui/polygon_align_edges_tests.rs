@@ -95,8 +95,7 @@ fn a_path_mode_outline_snaps_with_the_checkbox_off() {
     let doc = &app.session.active().unwrap().doc;
     assert_eq!(doc.layers.len(), 1, "no shape layer in Path mode");
     let (x0, y0, x1, y1) = doc.work_path.as_ref().unwrap().control_bounds().unwrap();
-    // The pentagon fills the snapped box [10, 11, 30, 20] (#13298): its top vertex on the box's
-    // whole-pixel top edge, its widest vertices and its base on the other edges.
+    // The pentagon fills the snapped box [10, 11, 30, 20] (#13298): its outline spans x 10 to 40 and y 11 to 31.
     assert_near([x0, y0, x1, y1], [10.0, 11.0, 40.0, 31.0], "work path");
 }
 

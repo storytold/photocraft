@@ -139,9 +139,14 @@ fn alt_pressed_after_the_drag_started_still_draws_from_the_centre() {
     let st = app.session.active().unwrap();
     let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
     let LayerContent::Shape(shape) = &layer.content else { panic!("a shape layer") };
-    // The polygon fills its box (#13298), so the outline's bounds are centred on the press.
-    let (x0, y0, x1, y1) = shape.path.control_bounds().unwrap();
-    let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    // The polygon fills the dragged box (#16066), so the centre of the box is the middle of the anchors' extent; the
+    // mean of a pentagon's anchors is not.
+    let knots = &shape.path.subpaths[0].knots;
+    let mid = |f: fn(&photocraft_doc::vector::Knot) -> f64| {
+        let (lo, hi) = knots.iter().map(f).fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
+        (lo + hi) / 2.0
+    };
+    let (cx, cy) = (mid(|k| k.anchor.x), mid(|k| k.anchor.y));
     assert!((cx - 400.0).abs() < 1e-6 && (cy - 300.0).abs() < 1e-6, "centred on the press: ({cx}, {cy})");
 }
 

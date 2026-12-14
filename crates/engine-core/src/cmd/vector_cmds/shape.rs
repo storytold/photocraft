@@ -744,6 +744,42 @@ fn edit_history_name(s: &Session, id: LayerId, p: &Value) -> &'static str {
     }
 }
 
+/// Replaces one colour in the editable ramp without round-tripping the shape's paint.
+fn edit_gradient_stop(sh: &mut ShapeLayer, p: &Value, cmd: &str) -> Result<()> {
+    let fill = match p.get("paint").and_then(Value::as_str) {
+        Some("fill") => sh.fill.as_mut(),
+        Some("stroke") => sh.stroke.as_mut().map(|stroke| &mut stroke.paint),
+        _ => return Err(bad(cmd, "`gradientStop.paint` must be fill or stroke")),
+    };
+    let Some(Fill::Gradient { stops, interpolation, .. }) = fill else {
+        return Err(bad(cmd, "the requested paint is not a gradient"));
+    };
+    let index = p.get("index").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok()).ok_or_else(|| bad(cmd, "invalid gradient stop index"))?;
+    let [r, g, b] = nums::<3>(p, "color")
+        .filter(|rgb| rgb.iter().all(|c| (0.0..=1.0).contains(c)))
+        .ok_or_else(|| bad(cmd, "`gradientStop.color` must contain three channels in 0..=1"))?
+        .map(|c| c as f32);
+    let editable = match interpolation.as_mut() {
+        Some(source) => &mut source.stops,
+        None => &mut *stops,
+    };
+    // The Properties editor shows the stops in stable location order. Keep their storage order.
+    let mut order: Vec<_> = (0..editable.len()).collect();
+    order.sort_by(|&a, &b| editable[a].0.total_cmp(&editable[b].0));
+    let index = *order.get(index).ok_or_else(|| bad(cmd, "no such gradient stop"))?;
+    let original = &mut editable[index].1;
+    if [r, g, b] == original.to_rgb() {
+        return Ok(());
+    }
+    let mode = original.mode;
+    let converted = Color::rgba(r, g, b, original.alpha).in_mode(mode);
+    *original = Color { mode, ..converted };
+    if let Some(source) = interpolation {
+        *stops = photocraft_io::gradient_bake::bake_interpolation(source);
+    }
+    Ok(())
+}
+
 pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "shape.edit";
     if p.get("historyName").is_some_and(|v| !v.is_null() && v.as_str() != Some("Edit Shape")) {
@@ -822,6 +858,9 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(v) = p.get("stroke") {
             sh.stroke = parse_stroke(v, sh.stroke.clone(), fgc).map_err(|e| bad(CMD, e))?;
         }
+        if let Some(v) = p.get("gradientStop") {
+            edit_gradient_stop(sh, v, CMD)?;
+        }
         if let Some(enabled) = aligned_param(CMD, p)? {
             sh.use_aligned_rendering = enabled;
         }
@@ -831,6 +870,15 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
         vector::flatten::validate_shape(&sh.path, sh.stroke.as_ref()).map_err(|e| bad(CMD, e))?;
         Ok(())
     })?;
+    // A coalesced run that began with an unchanged value recorded "Edit Shape"; its first real change
+    // names the step, as the same change would have from the start (#18375 review).
+    if label != "Edit Shape"
+        && p.get("coalesce").is_some_and(|k| !k.is_null())
+        && let Some(st) = s.active_mut()
+        && st.history.undo_label() == Some("Edit Shape")
+    {
+        st.history.set_current_label(label);
+    }
     shape_info(s, id)
 }
 
@@ -1019,12 +1067,12 @@ mod triangle_layer_name_tests;
 mod triangle_box_geometry_tests;
 
 #[cfg(test)]
-#[path = "polygon_fills_box_edit_tests.rs"]
-mod polygon_fills_box_edit_tests;
-
-#[cfg(test)]
 #[path = "combine_shapes_locked_layers_tests.rs"]
 mod combine_shapes_locked_layers_tests;
+
+#[cfg(test)]
+#[path = "polygon_fills_box_edit_tests.rs"]
+mod polygon_fills_box_edit_tests;
 
 #[cfg(test)]
 mod arrow_affine_regression_tests {
