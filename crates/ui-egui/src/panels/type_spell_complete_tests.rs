@@ -56,7 +56,7 @@ fn the_end_shows_the_alert_and_its_ok_closes_both_keeping_the_changes() {
     assert!(dialog_open(&h) && !complete_shown(&h));
     click(&mut h, "Change");
     assert!(complete_shown(&h), "the last word handled");
-    assert!(h.query_by_label("Spell check complete.").is_some());
+    assert!(h.query_all_by_label("Spell check complete.").next().is_some());
     assert!(h.query_by_label("Don't show again").is_none(), "not needed by this item");
     click(&mut h, "OK");
     assert!(!dialog_open(&h), "OK also closes the dialog");
