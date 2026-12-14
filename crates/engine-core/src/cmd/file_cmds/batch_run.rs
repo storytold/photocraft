@@ -1169,11 +1169,16 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                 {
                     return Err(EngineError::Other(format!("Save and Close needs Save As for this source format: {out}")).into());
                 }
-                // Check the actual result, including a saved snapshot after Close, before either write path.
-                let validate_result = |scratch: &Session, doc: &Document| -> Result<()> {
+                // An Override Open action that ran no Open step did not process this input.
+                let check_opened = |scratch: &Session| -> Result<()> {
                     if scratch.batch_open.as_ref().is_some_and(|binding| binding.sources.is_empty()) {
                         return Err(EngineError::Other("Override Open requires an executed Open step for this input".into()));
                     }
+                    Ok(())
+                };
+                // Check the actual result, including a saved snapshot after Close, before either write path.
+                let validate_result = |scratch: &Session, doc: &Document| -> Result<()> {
+                    check_opened(scratch)?;
                     if !save_and_close {
                         return Ok(());
                     }
@@ -1270,17 +1275,18 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                             Ok(true)
                         }
                         _ => {
-                            validate_result(scratch, &scratch.active().ok_or(EngineError::NoDocument)?.doc)?;
+                            // Override Save As is on and the action holds no Save step: the
+                            // action played and any open document closes unwritten with the scratch
+                            // session, so nothing reaches the output (#23111). No document need
+                            // still be open, as the action may end with Close. `true` keeps
+                            // process_one from writing the document; the run's skip_write flag
+                            // keeps the result from listing an output nobody wrote.
                             if override_saves_nothing {
-                                // Override Save As is on and the action holds no Save step: the
-                                // action played and the document closes unwritten with the scratch
-                                // session, so nothing reaches the output (#23111). `true` keeps
-                                // process_one from writing the document; the run's skip_write flag
-                                // keeps the result from listing an output nobody wrote.
-                                Ok(true)
+                                check_opened(scratch)?;
                             } else {
-                                Ok(false)
+                                validate_result(scratch, &scratch.active().ok_or(EngineError::NoDocument)?.doc)?;
                             }
+                            Ok(override_saves_nothing)
                         }
                     }
                 })();

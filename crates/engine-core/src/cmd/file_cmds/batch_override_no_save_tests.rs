@@ -83,6 +83,23 @@ fn override_without_a_save_step_plays_the_action_and_writes_nothing() {
     assert_eq!(batch_log(&log), "Start Batch\r\n\r\nEnd Batch\r\n", "{result}");
 }
 
+/// An action that ends with Close leaves nothing open, which is no failure in a run that
+/// writes nothing.
+#[test]
+fn override_without_a_save_step_accepts_an_action_that_closes_the_document() {
+    let dir = tmp("closes-nothing");
+    let first = png(&dir, "first.png", 24, 24, "#ff0000");
+    let second = png(&dir, "second.png", 24, 24, "#00ff00");
+    let output = join(&dir, "out");
+    let mut s = crate::session();
+    let result = s
+        .execute("file.automate.batch", json!({"steps": [["view.newGuide", {"orientation": "horizontal", "position": 10}], ["file.close", {"save": "discard"}]], "input": [first, second], "output": output, "overrideSaveAs": true}))
+        .unwrap();
+    assert_eq!(result["files"], json!([]), "{result}");
+    assert_eq!(result["errors"], json!([]), "{result}");
+    assert_eq!(output_count(&output), 0, "the output folder stays empty: {result}");
+}
+
 /// B2 (control): the same run with Override off still saves every file into the destination
 /// folder, as today.
 #[test]
