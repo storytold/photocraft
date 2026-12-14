@@ -11,7 +11,7 @@ use super::{
     CameraRaw, FrameworkDemosaic, PhotocraftApp, ProxyBase, ProxyJob, RawOpen, Rect, Value, from_framework, hosted, image, json, to_framework,
     workspace_demosaic,
 };
-use craft::imaging::ui::raw_develop::RawFilmItem;
+use craft::imaging::ui::raw_develop::{RawFilmItem, RawFilmMeta, RawLabel};
 use photocraft_engine::color_cmds::ColorExt;
 
 /// Long side of a filmstrip thumbnail, in pixels.
@@ -99,6 +99,60 @@ fn shrink(px: &[[f32; 4]], w: usize, h: usize) -> (Vec<[f32; 4]>, usize, usize) 
     (acc.iter().map(|a| if a[4] > 0.0 { [a[0] / a[4], a[1] / a[4], a[2] / a[4], a[3] / a[4]] } else { [0.0; 4] }).collect(), tw, th)
 }
 
+/// The filmstrip tile of `raw`: its name, its sidecar's rating and label, its deletion mark, and
+/// what its EXIF and its size tell the dialog's sort and filter (left out where the file has none).
+pub(super) fn film_item(app: &PhotocraftApp, raw: &RawOpen) -> RawFilmItem {
+    let mut item = RawFilmItem::new(raw.name.clone());
+    item.rating = raw.marks.rating.min(5);
+    item.label = raw.marks.label.as_deref().and_then(RawLabel::from_xmp);
+    item.delete = raw.trash;
+    let Some(doc) = super::open::document_index(app, raw.document).and_then(|i| app.session.documents().get(i)).map(|st| &st.doc) else {
+        return item;
+    };
+    let exif = doc.metadata.exif.as_deref().map(|e| photocraft_algo::exif::read(e)).unwrap_or_default();
+    let positive = |v: Option<f64>| v.filter(|v| v.is_finite() && *v > 0.0);
+    let text = |v: Option<String>| v.map(|v| v.trim().chars().take(200).collect::<String>()).filter(|v| !v.is_empty());
+    let camera = [exif.make.clone(), exif.model.clone()].into_iter().flatten().collect::<Vec<_>>().join(" ");
+    let area = doc.bounds();
+    let mut meta = RawFilmMeta::default();
+    // EXIF writes `2024:02:17 12:40:19`; the dialog sorts ISO 8601 text and filters by its day.
+    meta.captured = exif
+        .date_taken
+        .as_deref()
+        .and_then(|d| chrono::NaiveDateTime::parse_from_str(d.trim(), "%Y:%m:%d %H:%M:%S").ok())
+        .map(|d| d.format("%Y-%m-%dT%H:%M:%S").to_string());
+    meta.camera = text(Some(camera));
+    meta.lens = text(exif.lens.clone());
+    meta.aperture = positive(exif.f_number);
+    meta.focal_length = positive(exif.focal_length);
+    meta.shutter = positive(exif.exposure_time);
+    meta.iso = positive(exif.iso);
+    meta.pixels = (area.width() > 0 && area.height() > 0).then(|| [area.width(), area.height()]);
+    item.meta = meta;
+    item
+}
+
+/// Copies the dialog's ratings, labels and deletion marks onto the raws they belong to: each
+/// tile is a raw of the shelf, in order, and a shown raw that isn't on the shelf is the tile after
+/// them. Open and Done write what this copied.
+pub(super) fn sync_marks(app: &mut PhotocraftApp) {
+    let Some(items) = hosted(app).map(|shown| shown.workspace().items().to_vec()) else { return };
+    let mark = |raw: &mut RawOpen, item: &RawFilmItem| {
+        raw.marks = photocraft_io::camera_raw_xmp::Marks { rating: item.rating.min(5), label: item.label.map(|label| label.xmp_name().to_owned()) };
+        raw.trash = item.delete;
+    };
+    for (held, item) in app.raw_shelf.iter_mut().zip(&items) {
+        mark(&mut held.raw, item);
+    }
+    let shelf = &app.raw_shelf;
+    if let Some(shown) = app.raw.as_mut().and_then(|s| s.raw_open.as_mut()) {
+        let index = shelf.iter().position(|h| h.raw.document == shown.document).unwrap_or(shelf.len());
+        if let Some(item) = items.get(index) {
+            mark(shown, item);
+        }
+    }
+}
+
 /// Hands each held raw's thumbnail to the workspace's tile, with whether the raw is edited.
 pub(super) fn sync_pictures(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let current = app.raw.as_ref().and_then(|s| s.raw_open.as_ref()).map(|r| r.document);
@@ -165,6 +219,7 @@ pub(super) fn keep(app: &mut PhotocraftApp, settings: &CameraRaw, demosaic: phot
     let Some(held) = app.raw_shelf.iter_mut().find(|h| h.raw.document == document) else { return };
     held.kept = Some((settings.clone(), original));
     held.raw.demosaic = demosaic;
+    held.raw.initial_auto = raw.initial_auto.clone();
     if !thumbnail {
         return;
     }
@@ -184,12 +239,12 @@ pub(super) fn take_item(app: &mut PhotocraftApp, index: usize, settings: CameraR
     let Some(held) = app.raw_shelf.get(index) else { return };
     // A raw no edit reached yet starts from its sidecar: the crop that comes with it stays the raw's, as Open and
     // Done read the raw's kept settings from now on and no longer load the sidecar.
-    let (original, crop) = match &held.kept {
-        Some((_, original)) => (original.clone(), held.raw.crop),
+    let (original, crop, initial_auto) = match &held.kept {
+        Some((_, original)) => (original.clone(), held.raw.crop, held.raw.initial_auto.clone()),
         None => {
             let mut raw = held.raw.clone();
             let original = first_settings(app, &mut raw).1.unwrap_or_default();
-            (original, raw.crop)
+            (original, raw.crop, raw.initial_auto)
         }
     };
     let document = held.raw.document;
@@ -197,6 +252,7 @@ pub(super) fn take_item(app: &mut PhotocraftApp, index: usize, settings: CameraR
     let Some(held) = app.raw_shelf.get_mut(index) else { return };
     held.kept = Some((settings, original));
     held.raw.crop = crop;
+    held.raw.initial_auto = initial_auto;
     if let Some(demosaic) = demosaic {
         held.raw.demosaic = from_framework(demosaic);
     }
@@ -263,14 +319,18 @@ fn synced_thumb(app: &PhotocraftApp, document: photocraft_doc::DocId, base: &Thu
     thumb_image(app, document, &developed, *w, *h)
 }
 
-/// The filmstrip tile of `held` for the workspace, with the settings and demosaic it opens with,
-/// so an edit made with it selected starts from them.
-pub(super) fn film_item(app: &PhotocraftApp, held: &HeldRaw) -> RawFilmItem {
-    let settings = match &held.kept {
-        Some((settings, _)) => settings.clone(),
-        None => first_settings(app, &mut held.raw.clone()).0,
+/// `item`, the filmstrip tile of `held`, with the settings and demosaic it opens with, so an edit
+/// made with it selected starts from them, and the defaults Reset to Default gives it.
+pub(super) fn with_settings(app: &PhotocraftApp, held: &HeldRaw, item: RawFilmItem) -> RawFilmItem {
+    let (settings, defaults) = match &held.kept {
+        Some((settings, _)) => (settings.clone(), default_settings(app, &held.raw)),
+        None => match first_settings(app, &mut held.raw.clone()) {
+            // Without a sidecar the first settings are the defaults: no second Auto.
+            (settings, None) => (settings.clone(), settings),
+            (settings, Some(_)) => (settings, default_settings(app, &held.raw)),
+        },
     };
-    RawFilmItem::new(held.raw.name.clone()).settings(settings).demosaic(to_framework(held.raw.demosaic))
+    item.settings(settings).defaults(defaults).demosaic(to_framework(held.raw.demosaic))
 }
 
 /// The settings Open develops a never-shown filmstrip raw with, and what they started from:
@@ -280,17 +340,29 @@ pub(super) fn first_settings(app: &PhotocraftApp, raw: &mut RawOpen) -> (CameraR
         raw.crop = report.crop;
         return (loaded.clone(), Some(loaded));
     }
+    let auto = default_auto_settings(app, raw);
+    raw.initial_auto = auto.clone().map(std::sync::Arc::new);
+    (auto.unwrap_or_default(), None)
+}
+
+/// The settings Reset to Default gives `raw`: the Camera Raw Defaults' Auto when that is on, else
+/// the defaults. Its sidecar is not read.
+pub(super) fn default_settings(app: &PhotocraftApp, raw: &RawOpen) -> CameraRaw {
+    default_auto_settings(app, raw).unwrap_or_default()
+}
+
+fn default_auto_settings(app: &PhotocraftApp, raw: &RawOpen) -> Option<CameraRaw> {
+    if !app.session.prefs().raw_defaults.apply_auto_tone {
+        return None;
+    }
+    let st = app.session.documents().get(super::open::document_index(app, raw.document)?)?;
+    let surf = st.doc.layers.iter().find_map(|l| l.surface())?;
+    let (area, w, h) = super::convert::preview_area(st.doc.bounds(), surf).ok()?;
+    let (proxy, ..) = super::convert::box_proxy(surf, area, w, h);
     let mut p = CameraRaw::default();
     // From the proxy the dialog would use, so showing a raw doesn't change what Auto gives it.
-    if app.session.prefs().raw_defaults.apply_auto_tone
-        && let Some(st) = super::open::document_index(app, raw.document).and_then(|i| app.session.documents().get(i))
-        && let Some(surf) = st.doc.layers.iter().find_map(|l| l.surface())
-        && let Ok((area, w, h)) = super::convert::preview_area(st.doc.bounds(), surf)
-    {
-        let (proxy, ..) = super::convert::box_proxy(surf, area, w, h);
-        photocraft_algo::camera_raw::auto_tone(&proxy, &mut p);
-    }
-    (p, None)
+    photocraft_algo::camera_raw::auto_tone(&proxy, &mut p);
+    Some(p)
 }
 
 /// Open with raws in the filmstrip: the shown one as the dialog has it, then every other selected
@@ -315,6 +387,8 @@ pub(super) fn open_all(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpe
     let first = commit_open_raw(app, params, raw, Some(original));
     if let Ok(v) = &first {
         return_on_failure(app, v, original);
+        // Only a shown raw that opened gives Apply Previous Settings its settings.
+        super::open::remember_on_success(app, params, v);
         app.raw_shelf.retain(|h| h.raw.document != raw.document);
     }
     if others.is_empty() {
@@ -388,24 +462,44 @@ fn close_raws(app: &mut PhotocraftApp, ids: &[photocraft_doc::DocId]) {
     app.sync_views();
 }
 
-/// Done: saves each raw's settings to its sidecar, as Camera Raw's Done does, and opens none of
-/// them (they close again). `settings` are the shown raw's.
-pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw) -> Value {
-    use super::sidecar::Stored;
-    let Some(raw) = app.raw.as_ref().and_then(|s| s.raw_open.clone()) else { return Value::Null };
-    let mut raws = vec![(raw.clone(), settings.clone())];
-    for held in app.raw_shelf.iter().filter(|h| h.raw.document != raw.document) {
+/// Done: saves settings and marks to sidecars and moves explicitly marked raws to the trash.
+pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen, original: &CameraRaw) -> Value {
+    use super::sidecar::{Stored, store_sidecar};
+    let others = app.raw_shelf.iter().filter(|held| held.raw.document != raw.document);
+    let shown_edited = has_done_edits(raw, Some((settings, original)));
+    let held_edited = |held: &HeldRaw| has_done_edits(&held.raw, held.kept.as_ref().map(|(current, original)| (current, original)));
+    let ignore = app.session.prefs().raw_defaults.ignore_xmp_sidecars;
+    if ignore && (shown_edited || others.clone().any(held_edited)) {
+        app.ui.status = tl!("RAW Defaults is set to ignore sidecars. Choose Open to apply your edits.").to_string();
+        app.ui.status_error = true;
+        return json!({"done": false, "saved": []});
+    }
+    let mut raws = vec![(raw.clone(), settings.clone(), shown_edited)];
+    for held in others {
         let mut held_raw = held.raw.clone();
         let p = match &held.kept {
             Some((p, _)) => p.clone(),
             None => first_settings(app, &mut held_raw).0,
         };
-        raws.push((held_raw, p));
+        raws.push((held_raw, p, held_edited(held)));
     }
-    let stored: Vec<Stored> = raws.iter().map(|(raw, p)| super::sidecar::store_sidecar(app, raw, p)).collect();
+    // A raw marked for deletion keeps no sidecar unless the trash operation fails.
+    let mut skipped_edits = false;
+    let stored: Vec<Stored> = if ignore {
+        Vec::new()
+    } else {
+        raws.iter()
+            .filter(|(raw, _, _)| !raw.trash)
+            .map(|(raw, p, edited)| {
+                let result = store_sidecar(app, raw, p);
+                skipped_edits |= *edited && result == Stored::Skipped;
+                result
+            })
+            .collect()
+    };
     let saved: Vec<&String> = stored.iter().filter_map(|s| if let Stored::Written(name) = s { Some(name) } else { None }).collect();
-    // A failed write (already in a notice) keeps the dialog and every raw open, so no edit is lost.
-    if stored.contains(&Stored::Failed) {
+    // Keep the whole filmstrip if a write failed or an edited raw could not write a sidecar.
+    if skipped_edits || stored.contains(&Stored::Failed) {
         app.ui.status = tl!("Some settings could not be saved; the raws stay open").to_string();
         app.ui.status_error = true;
         return json!({"done": false, "saved": saved});
@@ -418,13 +512,64 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw) -> Value {
         tl!("No settings saved: these raws can't keep a sidecar here").to_string()
     };
     app.ui.status_error = saved.is_empty() && stored.contains(&Stored::Skipped);
-    let saved = json!(saved);
+    let mut saved: Vec<String> = saved.into_iter().cloned().collect();
     app.raw_shelf.clear();
-    for (raw, _) in &raws {
+    let marked: Vec<RawOpen> = raws.iter().filter(|(raw, _, _)| raw.trash).map(|(raw, _, _)| raw.clone()).collect();
+    let (trashed, kept) = trash_marked(app, &marked);
+    // A raw that stays where it is keeps its settings and marks in its sidecar, so its edits outlive the dialog. When
+    // even that write fails (in a notice), its document stays open.
+    let mut stay_open = Vec::new();
+    for (raw, p, _) in raws.iter().filter(|(raw, _, _)| kept.iter().any(|k| k.document == raw.document)) {
+        let raw = RawOpen { trash: false, ..raw.clone() };
+        match super::sidecar::store_sidecar(app, &raw, p) {
+            Stored::Written(name) => saved.push(name),
+            Stored::Failed => stay_open.push(raw.document),
+            Stored::Defaults | Stored::Skipped => {}
+        }
+    }
+    for (raw, _, _) in raws.iter().filter(|(raw, _, _)| !stay_open.contains(&raw.document)) {
         if let Some(index) = super::open::document_index(app, raw.document) {
             app.session.close(index);
         }
     }
     app.sync_views();
-    json!({"done": true, "saved": saved})
+    if !trashed.is_empty() {
+        let moved = crate::i18n::fmt(tl!("Moved {files} to the trash"), &[("files", &trashed.join(", "))]);
+        app.ui.status = if stored.is_empty() { moved } else { format!("{}; {moved}", app.ui.status) };
+    }
+    let not_trashed: Vec<&String> = kept.iter().map(|raw| &raw.name).collect();
+    json!({"done": true, "saved": saved, "trashed": trashed, "notTrashed": not_trashed})
+}
+
+/// Moves the files of `raws`, marked for deletion, to the system's trash, where the user can put
+/// them back. Never for an automation request (it has no authority over the user's files), and
+/// never deleted for good: a raw without a file, a system without a trash or a move that fails
+/// keeps the file, in a notice. The names moved, and the raws kept.
+fn trash_marked(app: &mut PhotocraftApp, raws: &[RawOpen]) -> (Vec<String>, Vec<RawOpen>) {
+    let (mut moved, mut kept) = (Vec::new(), Vec::new());
+    for raw in raws {
+        if app.automation_input || app.session.authorize.is_some() {
+            log::info!("{}: not moved to the trash for an automation request", raw.name);
+            kept.push(raw.clone());
+            continue;
+        }
+        let result = match (raw.path.as_deref(), app.services.trash.as_mut()) {
+            (Some(path), Some(trash)) => trash(path),
+            (None, _) => Err(tl!("it was not opened from a file").to_string()),
+            (_, None) => Err(tl!("this system has no trash").to_string()),
+        };
+        match result {
+            Ok(()) => moved.push(raw.name.clone()),
+            Err(error) => {
+                let message = crate::i18n::fmt(tl!("Kept {name}: it could not be moved to the trash ({error})"), &[("name", &raw.name), ("error", &error)]);
+                crate::notices::error(app, message);
+                kept.push(raw.clone());
+            }
+        }
+    }
+    (moved, kept)
+}
+
+fn has_done_edits(raw: &RawOpen, settings: Option<(&CameraRaw, &CameraRaw)>) -> bool {
+    settings.is_some_and(|(current, original)| current != raw.initial_auto.as_deref().unwrap_or(original)) || raw.demosaic != raw.developed_with
 }

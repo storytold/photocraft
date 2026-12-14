@@ -74,6 +74,13 @@ fn stack_image_classified(file_name: &str, bytes: &[u8], fmt: PixelFormat, mode:
 
 // ---------- rendering ----------
 
+/// Carry the owning document's path and authorization into a UI preview that may read a linked source.
+pub fn with_source_context<T>(document: Option<&str>, authorize: Option<fn(&str, &Value) -> Result<()>>, render: impl FnOnce() -> T) -> T {
+    let _authorization = crate::jobs::render_authorization_scope(authorize);
+    let _document = crate::doc_path::scope(document.map(std::path::Path::new));
+    render()
+}
+
 /// Mix a filter's result with its input, without stacking the same pixel coverage twice.
 pub(super) fn blend_surfaces(base: &Surface, top: &Surface, mode: BlendMode, opacity: f32) -> Surface {
     if opacity <= 0.0 {
@@ -253,13 +260,13 @@ fn place_with_svg(
                 let [h0, h1, h2, h3, h4, h5, h6, h7, h8] = *p;
                 let h = Homography([h0 / k, h1 / k, h2, h3 / k, h4 / k, h5, h6 / k, h7 / k, h8]);
                 crate::transform_cmds::check_budget(img.bounds, &h, "smart object", fmt)?;
-                photocraft_algo::warp::place_source_projective(&img.surface, img.bounds, &h, None)?
+                photocraft_algo::warp::place_source_projective_sampled(&img.surface, img.bounds, &h, None, sm.sampling())?
             }
             None => {
                 let [a, b, c, d, e, f] = sm.transform.m;
                 let t = Affine { m: [a / k, b / k, c / k, d / k, e, f] };
                 crate::transform_cmds::check_budget(img.bounds, &affine_homography(&t), "smart object", fmt)?;
-                photocraft_algo::warp::place_source(&img.surface, img.bounds, &t, None)?
+                photocraft_algo::warp::place_source_sampled(&img.surface, img.bounds, &t, None, sm.sampling())?
             }
         });
     }
@@ -275,8 +282,8 @@ fn place_with_svg(
     crate::transform_cmds::check_budget(img.bounds, &h, "smart object", fmt)?;
     // Through the warp (source space) and the transform in one pass; whole-pixel moves are exact.
     Ok(match &sm.perspective {
-        Some(_) => photocraft_algo::warp::place_source_projective(&img.surface, img.bounds, &h, sm.warp.as_ref())?,
-        None => photocraft_algo::warp::place_source(&img.surface, img.bounds, &sm.transform, sm.warp.as_ref())?,
+        Some(_) => photocraft_algo::warp::place_source_projective_sampled(&img.surface, img.bounds, &h, sm.warp.as_ref(), sm.sampling())?,
+        None => photocraft_algo::warp::place_source_sampled(&img.surface, img.bounds, &sm.transform, sm.warp.as_ref(), sm.sampling())?,
     })
 }
 

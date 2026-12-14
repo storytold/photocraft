@@ -280,6 +280,11 @@ pub(crate) fn resolve_neutral(s: &Sensor, opts: &DevelopOptions, sc: &Scale, war
     })
 }
 
+/// The note for colour from [`crate::spectral`]'s matrices.
+pub(crate) fn spectral_note(c: &crate::spectral::Camera) -> String {
+    format!("colour from the measured camera matrices of the {} {}", c.make, c.model)
+}
+
 /// Develops sensor data.
 pub fn develop_sensor(s: &Sensor, opts: &DevelopOptions) -> Result<Developed> {
     develop(s, opts, true)
@@ -342,12 +347,18 @@ fn develop(s: &Sensor, opts: &DevelopOptions, allow_fused: bool) -> Result<Devel
             l.to_xyz
         }
         (None, Some(m)) => m,
-        (None, None) => {
-            if s.format != RawFormat::Dng && !mono {
-                warnings.push("no colour calibration for this camera; camera colours are treated as sRGB primaries".into());
+        (None, None) => match crate::spectral::for_sensor(s).and_then(|c| crate::spectral::color_info(c).balanced_to_xyz_d50(neutral).map(|m| (c, m))) {
+            Some((c, m)) => {
+                warnings.push(spectral_note(c));
+                m
             }
-            color::srgb_to_xyz_d50()
-        }
+            None => {
+                if s.format != RawFormat::Dng && !mono {
+                    warnings.push("no colour calibration for this camera; camera colours are treated as sRGB primaries".into());
+                }
+                color::srgb_to_xyz_d50()
+            }
+        },
     };
     let gain = 2f64.powf(s.baseline_exposure + opts.exposure.clamp(-10.0, 10.0));
     let out_m = color::scale(&color::mul(&color::xyz_d50_to_prophoto(), &to_xyz), gain);
@@ -1336,7 +1347,7 @@ mod tests {
         s.data = (0..w * h).map(|i| if disc(i % w, i / w) { 4000 } else { 1000 }).collect();
         let tint = [[1.0, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 1.0]];
         let to_xyz = color::mul(&color::invert(&color::xyz_d50_to_prophoto()).unwrap(), &tint);
-        let look = CameraLook { to_xyz, tone: None, delta_e: 1.0, delta_e_fallback: 2.0 };
+        let look = CameraLook { to_xyz, tone: None, delta_e: 1.0, delta_e_fallback: 2.0, tone_only: false };
         let opts = DevelopOptions { white_balance: WhiteBalance::Multipliers([2.0, 1.0, 2.0]), exposure: -2.0, camera_look: Some(look), ..Default::default() };
         for method in [Demosaic::Ahd, Demosaic::Bilinear] {
             for fused in [true, false] {

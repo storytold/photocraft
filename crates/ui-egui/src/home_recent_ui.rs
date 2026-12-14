@@ -474,7 +474,7 @@ fn open_recent_gate(app: &PhotocraftApp, path: &str) -> Result<(), String> {
     }
     // The Home list is File › Open Recent's first entries, so the card's index there is its id.
     let i = app.ui.recent_files.iter().position(|p| p == path).ok_or_else(|| "no such recent file".to_string())?;
-    authorize(&format!("file.openRecent.{i}"), &serde_json::json!({}))
+    authorize(&format!("file.openRecent.{i}"), &serde_json::json!({})).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
