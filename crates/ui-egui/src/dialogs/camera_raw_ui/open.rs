@@ -46,6 +46,8 @@ pub struct RawOpen {
     pub marks: photocraft_io::camera_raw_xmp::Marks,
     /// Marked for deletion in the dialog: Done moves the file to the system's trash.
     pub trash: bool,
+    /// Whether the starting settings came from an automatically loaded sidecar.
+    pub(super) original_from_sidecar: bool,
 }
 
 /// Should an interactive open of `name` show the open-time Camera Raw dialog? `warnings` are
@@ -97,6 +99,7 @@ pub fn queue_open_dialog(
         marks: report.marks,
         trash: false,
         initial_auto: None,
+        original_from_sidecar: false,
     };
     let held = super::filmstrip::HeldRaw::new(app, raw);
     app.raw_shelf.push(held);
@@ -118,6 +121,7 @@ pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut ra
         raw.crop = None;
         raw.marks = Default::default();
     }
+    let kept = kept.map(|kept| super::filmstrip::resume_settings(app, &mut raw, kept)).transpose()?;
     let index = document_index(app, raw.document).ok_or("the raw document was closed")?;
     app.session.set_active(index);
     let (layer, surf, _) = crate::distort_ui::active_pixels(app)?;
@@ -130,6 +134,7 @@ pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut ra
     let (params, auto_tone) = if let Some((loaded, report, file)) = raw.path.as_deref().and_then(|path| read_configured_sidecar(app, path)) {
         raw.crop = report.crop;
         raw.marks = report.marks.clone();
+        raw.original_from_sidecar = true;
         app.ui.status = if report.ignored.is_empty() {
             crate::i18n::fmt(tl!("Settings from {name}"), &[("name", &file)])
         } else {
@@ -471,10 +476,12 @@ pub fn opened_without_dialog(
         initial_auto: None,
         marks: Default::default(),
         trash: false,
+        original_from_sidecar: false,
     };
     let sidecar = path.and_then(|path| read_configured_sidecar(app, path)).map(|(loaded, report, _)| {
         raw.crop = report.crop;
         raw.marks = report.marks;
+        raw.original_from_sidecar = true;
         loaded
     });
     let (mut params, auto_tone) = sidecar.as_ref().map_or_else(|| opening_adjustments(app, document), |settings| (settings.clone(), false));
