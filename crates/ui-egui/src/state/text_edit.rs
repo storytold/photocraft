@@ -26,6 +26,9 @@ pub struct TypeInsertionStyle {
     pub caret: usize,
     /// The style at the caret with pending choices applied.
     pub style: photocraft_doc::text::CharStyle,
+    /// Show the stored run at the caret after fallback typing, while keeping the requested typing font.
+    #[serde(default)]
+    pub show_run_font: bool,
     /// Whether typing should set the size instead of inheriting it from the text.
     #[serde(default)]
     pub size_explicit: bool,

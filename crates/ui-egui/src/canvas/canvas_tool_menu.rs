@@ -220,6 +220,7 @@ macro_rules! type_edit_menu {
             Some(("Cut", "edit.cut")),
             Some(("Copy", "edit.copy")),
             Some(("Paste", "edit.paste")),
+            Some(("Paste Text Attributes", PASTE_TEXT_ATTRIBUTES)),
             Some(("Clear", EDIT_CLEAR)),
             None,
             Some(("Check Spelling…", "edit.checkSpelling")),
@@ -254,6 +255,10 @@ pub const TYPE_EDIT_MENU_OTHER: &[Row] =
 
 /// The type edit menu's Clear row: deletes the selected characters of the running edit (#19575).
 pub const EDIT_CLEAR: &str = "edit.clear";
+
+/// The type edit menu's Paste Text Attributes row: applies copied character attributes to the
+/// selected characters without changing the text (#19578).
+pub const PASTE_TEXT_ATTRIBUTES: &str = "type.pasteTextAttributes";
 
 /// The right-click menu while a Type Mask tool edits its mask text (#12084): the type edit rows
 /// without the type layer rows a mask has no layer for (Rasterize Type, Create Work Path, Convert
@@ -1825,6 +1830,11 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
                 SPELLING_NONE => false,
                 c if is_spelling(menu, c) => app.ui.text_edit.is_some(),
                 FAUX_BOLD | FAUX_ITALIC => app.ui.text_edit.is_some(),
+                // #19578: Paste Text Attributes is enabled when the clipboard holds text, also with
+                // only a caret; greyed with an empty clipboard.
+                PASTE_TEXT_ATTRIBUTES if listed(menu, PASTE_TEXT_ATTRIBUTES) => {
+                    app.ui.text_edit.is_some() && app.ui.styled_text_clipboard.as_ref().is_some_and(|c| !c.text.is_empty())
+                }
                 // #19575: Clear deletes the selected characters; with only a caret it greys.
                 EDIT_CLEAR if listed(menu, EDIT_CLEAR) => crate::type_tool::selected_range(app).is_some(),
                 c if indexed_antialias_row(app, c) => false,
@@ -2313,7 +2323,7 @@ fn choose_spelling(app: &mut PhotocraftApp, menu: &CanvasToolMenu, command: &str
 
 /// A type row. The live edit uses its own history key and accepts clipboard text in the Type editor.
 fn choose_type(app: &mut PhotocraftApp, ctx: &Context, command: &str, editing: bool) -> Result<(), String> {
-    let format_edit = editing && (matches!(command, FAUX_BOLD | FAUX_ITALIC) || command.starts_with("type.antiAlias."));
+    let format_edit = editing && (matches!(command, FAUX_BOLD | FAUX_ITALIC | PASTE_TEXT_ATTRIBUTES) || command.starts_with("type.antiAlias."));
     if (format_edit || (editing && command == "edit.paste")) && crate::type_tool::active_edit(app).is_none() {
         return Err(tl!("No active type edit").into());
     }
@@ -2332,6 +2342,21 @@ fn choose_type(app: &mut PhotocraftApp, ctx: &Context, command: &str, editing: b
             if !crate::type_tool::paste_from_menu(ctx) {
                 return Err(tl!("The Type editor could not paste").into());
             }
+        }
+        // #19578: apply copied character attributes to the selection without changing characters;
+        // the edit stays live and coalesces into the edit session's history state.
+        PASTE_TEXT_ATTRIBUTES if editing => {
+            let mut p = crate::type_tool::formatting_params(app).ok_or("No type to format")?;
+            if let Some([start, end]) = crate::type_tool::selected_range(app) {
+                p["range"] = json!([start, end]);
+                if let Some((_, style)) = app.ui.styled_text_clipboard.as_ref().and_then(|c| c.runs.first()) {
+                    p["style"] = pasted_char_style_json(style);
+                }
+            } else {
+                let caret = app.ui.text_edit.as_ref().map_or(0, |e| e.caret);
+                p["range"] = json!([caret, caret]);
+            }
+            app.run(PASTE_TEXT_ATTRIBUTES, p)?;
         }
         // #19575: Clear deletes the selected characters as the Delete key does; the edit stays live.
         EDIT_CLEAR if app.ui.text_edit.is_some() => clear_selected_text(app)?,
@@ -2355,6 +2380,81 @@ fn clear_selected_text(app: &mut PhotocraftApp) -> Result<(), String> {
     use craft::text::ui::editor::{EditKind, TextEditorHost};
     let cleared = crate::type_tool::LayerHost::new(app, layer).replace(start..end, "", EditKind::Deleted).is_some();
     if cleared { Ok(()) } else { Err(app.ui.status.clone()) }
+}
+
+/// Serializes a copied `CharStyle` for `type.pasteTextAttributes`, dropping imported metrics
+/// outside the command's accepted bounds so the rest of the style still applies.
+fn pasted_char_style_json(style: &photocraft_doc::text::CharStyle) -> serde_json::Value {
+    use photocraft_doc::text::{Caps, Digits, FontBaseline, Kerning};
+    let rgb = style.color.to_rgb();
+    let mut obj = json!({
+        "font": style.font_family,
+        "weight": style.weight,
+        "italic": style.italic,
+        "size": style.size_pt,
+        "color": [rgb[0], rgb[1], rgb[2], style.color.alpha],
+        "tracking": style.tracking,
+        "baselineShift": style.baseline_shift_pt,
+        "horizontalScale": style.horizontal_scale * 100.0,
+        "verticalScale": style.vertical_scale * 100.0,
+        "underline": style.underline,
+        "strikethrough": style.strikethrough,
+        "fauxBold": style.faux_bold,
+        "fauxItalic": style.faux_italic,
+        "ligatures": style.ligatures,
+        "discretionaryLigatures": style.discretionary_ligatures,
+        "features": style.features.iter().map(|f| (f.tag.clone(), json!(f.value))).collect::<serde_json::Map<_, _>>(),
+        "variations": style.variations.iter().map(|v| (v.axis.clone(), json!(v.value))).collect::<serde_json::Map<_, _>>(),
+        "language": style.language.as_ref().map_or(serde_json::Value::Null, |lang| json!(lang)),
+        "digits": match style.digits {
+            Digits::AsTyped => "asTyped",
+            Digits::Western => "western",
+            Digits::Contextual => "contextual",
+            Digits::Devanagari => "devanagari",
+            Digits::Bengali => "bengali",
+            Digits::Gurmukhi => "gurmukhi",
+            Digits::Gujarati => "gujarati",
+            Digits::Odia => "odia",
+            Digits::Tamil => "tamil",
+            Digits::Telugu => "telugu",
+            Digits::Kannada => "kannada",
+            Digits::Malayalam => "malayalam",
+        },
+    });
+    if !style.font_style.is_empty() {
+        obj["fontStyle"] = json!(style.font_style);
+    }
+    if let Some(face) = &style.postscript_name {
+        obj["postscriptName"] = json!(face);
+    }
+    obj["leading"] = match style.leading_pt {
+        Some(pt) => json!(pt),
+        None => json!("auto"),
+    };
+    obj["kerning"] = match style.kerning {
+        Kerning::Optical => json!("optical"),
+        Kerning::Off => json!(style.kern),
+        Kerning::Metrics => json!("metrics"),
+    };
+    obj["caps"] = json!(match style.caps {
+        Caps::AllCaps => "all",
+        Caps::SmallCaps => "small",
+        Caps::Normal => "normal",
+    });
+    obj["baseline"] = json!(match style.baseline {
+        FontBaseline::Superscript => "superscript",
+        FontBaseline::Subscript => "subscript",
+        FontBaseline::Normal => "normal",
+    });
+    for key in ["size", "tracking", "leading", "baselineShift", "horizontalScale", "verticalScale", "kerning"] {
+        let Some(value) = obj.get(key).cloned() else { continue };
+        let probe = json!({ key: value });
+        let refused = photocraft_engine::type_cmds::check_size_tracking(&probe).is_err() || photocraft_engine::type_cmds::check_kerning(&probe).is_err();
+        if refused && let Some(map) = obj.as_object_mut() {
+            map.remove(key);
+        }
+    }
+    obj
 }
 
 /// Whether the open menu lists a row running `command`.
@@ -2727,3 +2827,73 @@ mod eyedropper_copy_hex_32bit_tests;
 #[cfg(test)]
 #[path = "../tools/perspective_crop_menu_tests.rs"]
 mod perspective_crop_menu_tests;
+
+#[cfg(test)]
+mod type_edit_menu_paste_attributes_tests {
+    use photocraft_doc::{LayerContent, LayerId};
+    use serde_json::json;
+
+    use super::tests::open_here;
+    use super::{PASTE_TEXT_ATTRIBUTES, Tool, available, choose, rows};
+    use crate::PhotocraftApp;
+    use crate::state::StyledTextClipboard;
+
+    #[test]
+    fn paste_text_attributes_row_order_enabling_and_live_edit() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 240, "height": 120})).unwrap();
+        app.ui.tool = Tool::Type;
+        let layer = app.run("type.create", json!({"text": "wrold", "size": 20, "x": 10, "y": 50, "fauxBold": false})).unwrap()["layer"].as_u64().unwrap();
+        let regular_style = match &app.session.active().unwrap().doc.layer(LayerId(layer)).unwrap().content {
+            LayerContent::Text(t) => t.char_runs()[0].style.clone(),
+            _ => panic!("expected type layer"),
+        };
+
+        // Make it Faux Bold, then begin live editing.
+        app.run("type.setStyle", json!({"layer": layer, "fauxBold": true})).unwrap();
+        let ctx = app.ctx().clone();
+        crate::menus::invoke(&mut app, &ctx, "type.editText", json!({})).unwrap();
+        assert!(open_here(&mut app, Tool::Type, [150.0, 100.0]));
+        let menu = app.ui.canvas_tool_menu.clone().expect("edit menu opened");
+
+        // Listed directly after Paste and before Clear.
+        let ids: Vec<&str> = rows(&menu).iter().flatten().map(|(_, id)| *id).collect();
+        let paste_pos = ids.iter().position(|id| *id == "edit.paste").unwrap();
+        assert_eq!(ids.get(paste_pos + 1), Some(&PASTE_TEXT_ATTRIBUTES));
+
+        // Greyed with an empty clipboard.
+        assert!(!available(&app, &menu, PASTE_TEXT_ATTRIBUTES));
+
+        // Enabled with text on the clipboard even when only a bare caret is active.
+        if let Some(ed) = app.ui.text_edit.as_mut() {
+            ed.anchor = 2;
+            ed.caret = 2;
+        }
+        app.ui.styled_text_clipboard = Some(StyledTextClipboard { text: "wrold".into(), runs: vec![(5, regular_style)] });
+        assert!(available(&app, &menu, PASTE_TEXT_ATTRIBUTES));
+
+        // Select All and choose Paste Text Attributes: Faux Bold clears, characters stay, edit stays live.
+        if let Some(ed) = app.ui.text_edit.as_mut() {
+            ed.anchor = 0;
+            ed.caret = 5;
+        }
+        choose(&mut app, &ctx, PASTE_TEXT_ATTRIBUTES);
+        assert!(app.ui.text_edit.is_some(), "edit stays live");
+        let LayerContent::Text(t) = &app.session.active().unwrap().doc.layer(LayerId(layer)).unwrap().content else {
+            panic!("expected type layer");
+        };
+        assert_eq!(t.text, "wrold");
+        assert!(!t.char_runs()[0].style.faux_bold, "Faux Bold removed by pasted regular attributes");
+
+        // Plain clipboard text with no runs keeps the selection's attributes.
+        app.run("type.setStyle", json!({"layer": layer, "fauxBold": true})).unwrap();
+        app.ui.styled_text_clipboard = Some(StyledTextClipboard { text: "plain".into(), runs: Vec::new() });
+        assert!(open_here(&mut app, Tool::Type, [150.0, 100.0]));
+        choose(&mut app, &ctx, PASTE_TEXT_ATTRIBUTES);
+        assert!(app.ui.canvas_tool_menu.is_none(), "reopened menu handled Paste Text Attributes");
+        let LayerContent::Text(t) = &app.session.active().unwrap().doc.layer(LayerId(layer)).unwrap().content else {
+            panic!("expected type layer");
+        };
+        assert!(t.char_runs()[0].style.faux_bold, "plain text without attributes leaves selection untouched");
+    }
+}

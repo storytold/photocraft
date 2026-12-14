@@ -13,8 +13,9 @@ use craft_font_catalog::{Catalog, FontEnv, Limits, Os, Source};
 use craft_font_manager::axes::{FontAxis, NamedInstance, read_axes, read_named_instances};
 use parley::FontContext;
 use parley::fontique::{Blob, Collection, CollectionOptions, FontInfoOverride, FontStyle, FontWeight, FontWidth, GenericFamily, SourceCache};
+use photocraft_doc::text::Caps;
 use skrifa::raw::{FileRef, TableProvider, types::Tag};
-use skrifa::{MetadataProvider, string::StringId};
+use skrifa::{MetadataProvider, charmap::MapVariant, string::StringId};
 
 /// Family used when a style names no family or an unknown one.
 pub const DEFAULT_FAMILY: &str = "Inter";
@@ -238,6 +239,34 @@ pub struct InstalledUpdate {
     /// The families text lays out differently with once the update is applied: those of the new
     /// faces (legacy names too, as PSD files give them) and those removed.
     pub families: Vec<String>,
+}
+
+/// Check the glyphs for a cluster after the same offset-preserving casing that layout applies.
+fn covers_grapheme(grapheme: &str, uppercase: bool, nominal: impl Fn(char) -> bool, variant: impl Fn(char, char) -> Option<MapVariant>) -> bool {
+    let covered = |ch, selector: Option<char>| {
+        let Some(selector) = selector else { return nominal(ch) };
+        match variant(ch, selector) {
+            Some(MapVariant::UseDefault) => nominal(ch),
+            Some(MapVariant::Variant(glyph)) => glyph.to_u32() != 0,
+            None => nominal(ch) && nominal(selector),
+        }
+    };
+    let mut chars = grapheme.chars().peekable();
+    while let Some(ch) = chars.next() {
+        let selector = chars.next_if(|&next| matches!(next, '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}'));
+        let mapped = uppercase.then(|| ch.to_uppercase()).filter(|upper| upper.clone().map(char::len_utf8).sum::<usize>() == ch.len_utf8());
+        let supported = if let Some(upper) = mapped {
+            // After an expansion the selector follows the last character, just as in layout.
+            let count = upper.clone().count();
+            upper.enumerate().all(|(i, ch)| covered(ch, selector.filter(|_| i + 1 == count)))
+        } else {
+            covered(ch, selector)
+        };
+        if !supported {
+            return false;
+        }
+    }
+    true
 }
 
 impl Default for FontDb {
@@ -548,6 +577,36 @@ impl FontDb {
         self.missing_glyph_protection
     }
 
+    /// The installed fallback family for a typed grapheme missing from the selected face.
+    /// A face that is unavailable may still be loading, so do not persist a substitute for it.
+    pub fn typing_fallback(&mut self, style: &photocraft_doc::text::CharStyle, grapheme: &str) -> Option<String> {
+        if !self.missing_glyph_protection || grapheme.is_empty() || grapheme.chars().any(char::is_control) {
+            return None;
+        }
+        let mut selected = style.clone();
+        if selected.font_family.is_empty() {
+            selected.font_family = DEFAULT_FAMILY.to_owned();
+        }
+        self.select_named_face(&mut selected);
+        if self.face_covers(&selected.font_family, selected.weight, selected.italic, selected.caps, grapheme)? {
+            return None;
+        }
+        let families: Vec<_> = self.fallback_stack().map(str::to_owned).collect();
+        families.into_iter().find(|family| self.face_covers(family, style.weight, style.italic, style.caps, grapheme) == Some(true))
+    }
+
+    /// Check the face that CSS weight and slant select, rather than guessing from the family name.
+    fn face_covers(&mut self, family: &str, weight: u16, italic: bool, caps: Caps, grapheme: &str) -> Option<bool> {
+        let family = self.fcx.collection.family_by_name(family)?;
+        let slant = if italic { FontStyle::Italic } else { FontStyle::Normal };
+        let face = family.match_font(FontWidth::default(), slant, FontWeight::new(weight.clamp(1, 1000) as f32), true)?;
+        let data = face.load(Some(&mut self.fcx.source_cache))?;
+        let font = skrifa::FontRef::from_index(data.as_ref(), face.index()).ok()?;
+        let uppercase = caps == Caps::AllCaps || (caps == Caps::SmallCaps && !Self::has_gsub_feature(&font, Tag::new(b"smcp")));
+        let cmap = font.charmap();
+        Some(covers_grapheme(grapheme, uppercase, |ch| cmap.map(ch).is_some_and(|id| id.to_u32() != 0), |ch, selector| cmap.map_variant(ch, selector)))
+    }
+
     /// All family names, sorted.
     pub fn families(&mut self) -> Vec<String> {
         // Private system faces (a leading '.', e.g. macOS ".SF NS") are hidden, as in Photoshop.
@@ -611,6 +670,10 @@ impl FontDb {
         let Ok(font) = skrifa::FontRef::from_index(blob.as_ref(), font.index()) else {
             return false;
         };
+        Self::has_gsub_feature(&font, feature)
+    }
+
+    fn has_gsub_feature(font: &skrifa::FontRef<'_>, feature: Tag) -> bool {
         font.gsub()
             .ok()
             .and_then(|gsub| gsub.feature_list().ok())
@@ -1181,6 +1244,28 @@ mod tests {
         assert!(db.has_family(family));
         assert!(db.installed_update_in(&catalog).is_none(), "applied");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn coverage_pairs_variation_selectors_with_the_rendered_character() {
+        use skrifa::charmap::MapVariant;
+        use skrifa::raw::types::GlyphId;
+
+        let nominal = |ch| matches!(ch, 'B' | 'S');
+        let variant = |ch, selector| match (ch, selector) {
+            ('\u{2764}', '\u{fe0f}') | ('S', '\u{fe0f}') => Some(MapVariant::Variant(GlyphId::new(2))),
+            ('B', '\u{fe0e}') | ('X', '\u{fe0e}') => Some(MapVariant::UseDefault),
+            ('\u{4e00}', '\u{e0100}') => Some(MapVariant::Variant(GlyphId::new(3))),
+            _ => None,
+        };
+        // Neither the base nor the selector needs a nominal glyph when the font maps the sequence.
+        assert!(super::covers_grapheme("\u{2764}\u{fe0f}", false, nominal, variant));
+        assert!(super::covers_grapheme("\u{4e00}\u{e0100}", false, nominal, variant));
+        assert!(!super::covers_grapheme("\u{2764}", false, nominal, variant));
+        assert!(!super::covers_grapheme("B\u{fe0f}", false, nominal, variant));
+        assert!(super::covers_grapheme("b\u{fe0e}", true, nominal, variant));
+        assert!(super::covers_grapheme("\u{df}\u{fe0f}", true, nominal, variant));
+        assert!(!super::covers_grapheme("X\u{fe0e}", false, nominal, variant));
     }
 
     #[test]
