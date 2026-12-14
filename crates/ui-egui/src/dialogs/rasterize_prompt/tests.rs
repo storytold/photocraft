@@ -413,15 +413,17 @@ fn last_filter_on_a_type_layer_needs_a_filter_to_repeat() {
 /// prompt (Flame, Tree, Picture Frame already run on a type layer: they render on a new layer).
 #[test]
 fn every_filter_live_on_pixels_asks_on_a_type_layer() {
-    let ids: Vec<&str> = crate::menu_catalog::CATALOG.iter().filter(|e| e.3.starts_with("filter.")).map(|e| e.3).collect();
+    // Read command availability on the pristine type layer before turning it into the pixel control.
     let mut pixels = app_with(Kind::Type);
+    let ids: Vec<&str> =
+        crate::menu_catalog::CATALOG.iter().map(|entry| entry.3).filter(|id| id.starts_with("filter.") && !pixels.session.is_enabled(id)).collect();
     pixels.run("layer.rasterize.type", json!({})).unwrap();
     let mut asked = 0;
     for id in ids {
-        let mut app = app_with(Kind::Type);
-        if !crate::menus::is_enabled(&pixels, id) || app.session.is_enabled(id) {
+        if !crate::menus::is_enabled(&pixels, id) {
             continue;
         }
+        let mut app = app_with(Kind::Type);
         assert!(crate::menus::is_enabled(&app, id), "{id}");
         menu(&mut app, id).unwrap();
         let d = prompt(&app).unwrap_or_else(|| panic!("{id}: no prompt"));
@@ -431,4 +433,41 @@ fn every_filter_live_on_pixels_asks_on_a_type_layer() {
         asked += 1;
     }
     assert!(asked > 40, "{asked} filters");
+}
+
+/// CodeRabbit on #10469: with a type layer's mask targeted in the Layers panel, filters edit the
+/// mask, so none asks to rasterize the text. Gaussian Blur opens on the mask; Liquify and Camera
+/// Raw, whose dialogs preview the layer's pixels, stay greyed. Targeting the type layer itself
+/// brings the prompt back.
+#[test]
+fn a_type_layers_targeted_mask_never_asks_to_rasterize() {
+    use photocraft_engine::{distort_cmds::LIQUIFY, lens_cmds::RAW};
+    let mut app = app_with(Kind::Type);
+    let ctx = app.ctx().clone();
+    app.run("select.rect", json!({"x": 10, "y": 10, "width": 40, "height": 40})).unwrap();
+    app.run("layer.layerMask.revealSelection", json!({})).unwrap();
+    app.ui.mask_target = true;
+    app.sync_mask_targets();
+    assert!(app.layer_mask_targeted());
+    for id in [LIQUIFY, RAW, BLUR] {
+        assert!(filter_needs(&app, id).is_none(), "{id}: no rasterize prompt on the mask");
+    }
+    for id in [LIQUIFY, RAW] {
+        assert!(!crate::menus::is_enabled(&app, id), "{id}: greyed on a type layer's mask");
+        let _ = menu(&mut app, id);
+        assert!(prompt(&app).is_none(), "{id}: no prompt from the menu either");
+    }
+    assert!(crate::menus::is_enabled(&app, BLUR));
+    menu(&mut app, BLUR).unwrap();
+    let blur = filter_dialog(&app, BLUR);
+    assert!(prompt(&app).is_none() && blur.is_some(), "Gaussian Blur opens on the mask");
+    assert_eq!(active_content(&app), "Type");
+    // The type layer's own pixels: the prompt is offered again.
+    assert!(blur.is_some_and(|id| app.framework.dialogs.cancel_by_id(&ctx, id)));
+    app.ui.mask_target = false;
+    app.sync_mask_targets();
+    for id in [LIQUIFY, RAW, BLUR] {
+        assert!(filter_needs(&app, id).is_some(), "{id}: the type layer asks to rasterize");
+        assert!(crate::menus::is_enabled(&app, id), "{id}: live on the type layer");
+    }
 }

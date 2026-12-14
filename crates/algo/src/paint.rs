@@ -1,6 +1,7 @@
 //! Paint helpers: bucket fill and the gradient tool.
 
 use photocraft_color::blend::{self, BlendMode};
+use photocraft_color::convert::srgb_to_linear;
 use photocraft_geom::Rect;
 use photocraft_raster::{Surface, from_rgba_into};
 use serde::{Deserialize, Serialize};
@@ -15,6 +16,24 @@ pub enum FillMode {
     /// lays it: opaque pixels keep what they have, transparent ones take the fill as in Normal
     /// (#12531). Locked transparency leaves the layer as it is.
     Behind,
+}
+
+/// Dithering for the painted gradient's source colors.
+#[derive(Clone, Copy, PartialEq)]
+pub enum GradientDither {
+    Off,
+    On,
+    /// Dither between the original colour stops and keep the clamped areas exact.
+    RampOnly {
+        start: f32,
+        end: f32,
+    },
+}
+
+impl From<bool> for GradientDither {
+    fn from(enabled: bool) -> Self {
+        if enabled { Self::On } else { Self::Off }
+    }
 }
 
 /// Gradient tool shape.
@@ -67,6 +86,28 @@ pub fn sample_stops(stops: &[(f32, [f32; 4])], t: f32) -> [f32; 4] {
     }
 }
 
+thread_local! {
+    /// Whether the surface painted on this thread belongs to an RGB document ([`in_document_mode`]).
+    /// Indexed and Multichannel documents keep their layers in RGB surfaces, but only an RGB
+    /// document's 8-bit pixels compare Darker / Lighter Color by whole levels, as the document
+    /// render does (#17533). Unset, an RGB surface counts as an RGB document.
+    static RGB_DOCUMENT: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// Runs `f` painting into a document of colour mode `mode` (`None`: no document, an RGB surface
+/// counts as RGB), then restores the previous setting (also on unwind).
+pub fn in_document_mode<R>(mode: Option<photocraft_color::ColorMode>, f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            RGB_DOCUMENT.with(|d| d.set(self.0));
+        }
+    }
+    let rgb = mode.is_none_or(|m| m == photocraft_color::ColorMode::Rgb);
+    let _restore = Restore(RGB_DOCUMENT.with(|d| d.replace(rgb)));
+    f()
+}
+
 /// Composites `color(i)` over `area` of the surface with per-pixel coverage. Where the coverage is
 /// zero, `rim(x, y)` (when given) is the strength of a bucket's transparent-seed fringe there: the
 /// pixel takes the fill at coverage `rim × (1 − α)`, its own transparency (#11354 review; see
@@ -95,6 +136,9 @@ fn composite_area(
         photocraft_color::SampleType::U16 => Some(65535.0),
         _ => None,
     };
+    // Read here, on the calling thread: the tiles below may run on other threads.
+    let eight_bit_rgb =
+        fmt.sample == photocraft_color::SampleType::U8 && fmt.mode == photocraft_color::ColorMode::Rgb && RGB_DOCUMENT.with(std::cell::Cell::get);
     let tiles: Vec<Rect> = area.tiles().map(|tc| tc.rect().intersect(&area)).filter(|r| !r.is_empty()).collect();
     let src: &Surface = s;
     let work = |r: &Rect| -> Option<(Rect, Vec<f32>)> {
@@ -149,6 +193,11 @@ fn composite_area(
                     continue;
                 }
                 let o = match mode {
+                    // 8-bit RGB pixels compare Darker / Lighter Color by whole levels (#17533).
+                    FillMode::Blend(m @ (BlendMode::DarkerColor | BlendMode::LighterColor)) if eight_bit_rgb => {
+                        let composite = if lock_transparency { blend::composite_atop_8bit } else { blend::composite_8bit };
+                        composite(m, d, color(x, y), k)
+                    }
                     FillMode::Blend(m) => blend_pixel(m, d, color(x, y), k, lock_transparency),
                     // Locked transparency keeps the alpha, so Clear leaves the pixel as it is.
                     FillMode::Clear if lock_transparency => d,
@@ -199,8 +248,28 @@ fn behind(d: [f32; 4], src: [f32; 4], k: f32) -> [f32; 4] {
     [mix(0), mix(1), mix(2), alpha]
 }
 
+/// A ramp baked for an 8-bit document as a 32-bit one holds it: each colour in linear light, the
+/// alpha as it is (#17541). A 32-bit document stores linear light, so the ramp an 8-bit document
+/// shows encoded is the same stops with the sRGB transfer function taken out.
+pub fn in_linear_light(stops: &[(f32, [f32; 4])]) -> Vec<(f32, [f32; 4])> {
+    stops.iter().map(|(t, c)| (*t, [srgb_to_linear(c[0]), srgb_to_linear(c[1]), srgb_to_linear(c[2]), c[3]])).collect()
+}
+
+/// The reference application's Smooth black → white ramp in a 32-bit document: linear light at
+/// every tenth of the way, dither off (#17541). It is the 8-bit Smooth ramp in linear light, read
+/// where the 8-bit code steps near white are too coarse to tell: the baked 8-bit ramp converted
+/// gives 0.772 at 0.9 where the reference holds 0.781.
+pub const SMOOTH_BLACK_TO_WHITE_IN_LINEAR_LIGHT: [f32; 11] = [0.0, 0.0, 0.006, 0.023, 0.062, 0.125, 0.221, 0.363, 0.554, 0.781, 1.0];
+
+/// [`SMOOTH_BLACK_TO_WHITE_IN_LINEAR_LIGHT`] as opaque stops from 0 to 1, straight between the
+/// measured tenths.
+pub fn smooth_black_to_white_in_linear_light() -> Vec<(f32, [f32; 4])> {
+    SMOOTH_BLACK_TO_WHITE_IN_LINEAR_LIGHT.iter().enumerate().map(|(i, v)| (i as f32 / 10.0, [*v, *v, *v, 1.0])).collect()
+}
+
 /// Gradient tool over `area` (the selection bounds or canvas), composited by `mode` (a blend
-/// mode, or Behind, #12011).
+/// mode, or Behind, #12011). With [`FillMode::Clear`] the gradient erases: each pixel's alpha is
+/// multiplied by `1 − opacity × selection × gradient alpha` and its colour is kept (#17532).
 #[allow(clippy::too_many_arguments)]
 pub fn paint_gradient(
     s: &mut Surface,
@@ -212,7 +281,7 @@ pub fn paint_gradient(
     reverse: bool,
     opacity: f32,
     mode: FillMode,
-    dither: bool,
+    dither: impl Into<GradientDither>,
     selection: Option<&Surface>,
     lock_transparency: bool,
 ) {
@@ -222,28 +291,55 @@ pub fn paint_gradient(
     let fmt = s.format();
     let smooth_16 =
         fmt.sample == photocraft_color::SampleType::U16 && matches!(fmt.mode, photocraft_color::ColorMode::Rgb | photocraft_color::ColorMode::Grayscale);
-    let dither = dither && !smooth_16;
+    let dither = if smooth_16 { GradientDither::Off } else { dither.into() };
     let hard_mix_rgb8 = mode == FillMode::Blend(BlendMode::HardMix)
         && fmt.mode == photocraft_color::ColorMode::Rgb
         && fmt.sample == photocraft_color::SampleType::U8
-        && !dither;
+        && dither == GradientDither::Off;
     // 32-bit RGB keeps the blend's values outside 0..1 (#18661).
     let float_rgb = fmt.sample == photocraft_color::SampleType::F32 && fmt.mode == photocraft_color::ColorMode::Rgb;
+    let color = |x: i32, y: i32| {
+        // Sampled one pixel up and left of the pixel centre, where the reference application samples (#12018).
+        let t = tool_gradient_t(shape, from, to, x as f32 - 0.5, y as f32 - 0.5);
+        let t = if reverse { 1.0 - t } else { t };
+        let mut c = sample_stops(stops, t);
+        let dither_here = match dither {
+            GradientDither::Off => false,
+            GradientDither::On => true,
+            GradientDither::RampOnly { start, end } => t > start && t < end,
+        };
+        if dither_here {
+            // One quantisation step of monochromatic noise breaks 8-bit banding without speckle.
+            let n = (photocraft_color::dither_noise(x, y) - 0.5) / 255.0;
+            for ch in c.iter_mut().take(3) {
+                *ch = (*ch + n).clamp(0.0, 1.0);
+            }
+        }
+        c
+    };
+    // Dissolve (#17526, #18665): a pixel is painted whole or not at all, by the fixed canvas map
+    // Edit > Fill shares, with opacity times the gradient's alpha as the strength.
+    let dissolve = mode == FillMode::Blend(BlendMode::Dissolve);
+    let clear = mode == FillMode::Clear;
     composite_area(
         s,
         area,
         mode,
-        |x, y| opacity * selection.map_or(1.0, |m| m.sample_channel(x, y, 0)),
         |x, y| {
-            // Sampled one pixel up and left of the pixel centre, where the reference application samples (#12018).
-            let t = tool_gradient_t(shape, from, to, x as f32 - 0.5, y as f32 - 0.5);
-            let mut c = sample_stops(stops, if reverse { 1.0 - t } else { t });
-            if dither {
-                // One quantisation step of monochromatic noise breaks 8-bit banding without speckle.
-                let n = (photocraft_color::dither_noise(x, y) - 0.5) / 255.0;
-                for ch in c.iter_mut().take(3) {
-                    *ch = (*ch + n).clamp(0.0, 1.0);
-                }
+            let k = opacity * selection.map_or(1.0, |m| m.sample_channel(x, y, 0));
+            if dissolve && k > 0.0 {
+                if photocraft_color::dissolve_paints(x, y, k * color(x, y)[3]) { 1.0 } else { 0.0 }
+            } else if clear && k > 0.0 {
+                // Clear has no colour to carry the gradient's alpha, so it goes into the strength.
+                k * color(x, y)[3].clamp(0.0, 1.0)
+            } else {
+                k
+            }
+        },
+        |x, y| {
+            let mut c = color(x, y);
+            if dissolve {
+                c[3] = 1.0;
             }
             c
         },
@@ -269,7 +365,8 @@ fn rgb(c: [f32; 4]) -> [f32; 3] {
 
 /// The 32-bit RGB gradient's blend (#18661): the plain formulas on the stored floats, nothing clamped. Divide by a source of
 /// exactly 0 gives `b × 2^39` (a base of 0 stays 0); Hue, Saturation, Color and Luminosity are SetLum / SetSat without
-/// ClipColor. `None` for the modes that weren't measured, which keep [`blend::composite`].
+/// ClipColor. Results are bounded to `±f32::MAX`, so repeated draws cannot reach `inf`. `None` for the modes that weren't
+/// measured, which keep [`blend::composite`].
 fn blend_unclamped(mode: BlendMode, cb: [f32; 3], cs: [f32; 3]) -> Option<[f32; 3]> {
     fn lum(c: [f32; 3]) -> f32 {
         0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]
@@ -293,7 +390,7 @@ fn blend_unclamped(mode: BlendMode, cb: [f32; 3], cs: [f32; 3]) -> Option<[f32; 
         out
     }
     let each = |f: fn(f32, f32) -> f32| Some(std::array::from_fn(|i| f(cb[i], cs[i])));
-    match mode {
+    let out = match mode {
         BlendMode::Darken => each(f32::min),
         BlendMode::Lighten => each(f32::max),
         BlendMode::Multiply => each(|b, s| b * s),
@@ -314,7 +411,10 @@ fn blend_unclamped(mode: BlendMode, cb: [f32; 3], cs: [f32; 3]) -> Option<[f32; 
         BlendMode::Color => Some(set_lum(cs, lum(cb))),
         BlendMode::Luminosity => Some(set_lum(cb, lum(cs))),
         _ => None,
-    }
+    };
+    // Like the HDR helpers in `photocraft_color::blend`, keep the result finite: an `inf` stored in a pixel turns into
+    // NaN as soon as a later gradient composites over it (`0 × inf`).
+    out.map(|c| c.map(|v| v.clamp(-f32::MAX, f32::MAX)))
 }
 
 /// [`blend::composite`] (or [`blend::composite_atop`] when `locked`) with the blend result `b` already worked out.
@@ -542,6 +642,10 @@ mod paint_gradient_sample_tests;
 mod gradient_hard_mix_tie_tests;
 
 #[cfg(test)]
+#[path = "paint_darker_lighter_document_mode_tests.rs"]
+mod paint_darker_lighter_document_mode_tests;
+
+#[cfg(test)]
 #[path = "gradient_hard_mix_rounded_source_tests.rs"]
 mod gradient_hard_mix_rounded_source_tests;
 
@@ -549,6 +653,10 @@ mod gradient_hard_mix_rounded_source_tests;
 #[cfg(test)]
 #[path = "gradient_cmyk_ink_blend_tests.rs"]
 mod gradient_cmyk_ink_blend_tests;
+
+#[cfg(test)]
+#[path = "gradient_32bit_linear_tests.rs"]
+mod gradient_32bit_linear_tests;
 
 #[cfg(test)]
 #[path = "gradient_32bit_unclamped_tests.rs"]

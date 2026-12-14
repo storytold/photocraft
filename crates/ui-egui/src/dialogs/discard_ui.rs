@@ -9,6 +9,7 @@ use craft::quit::{CloseAnswer, CloseScope};
 use craft::ui::dialog::{DialogResult, HostedUnsavedChangesDialog, UnsavedAnswer, UnsavedChangesDialog};
 use craft::ui::shell::embed::CloseDecision;
 use photocraft_doc::DocId;
+use photocraft_engine::jobs::JobId;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -34,6 +35,7 @@ pub struct Prompt {
     auto_answered: Option<DocId>,
     /// `auto` came from a control client (`saveAll`): its Saves are judged as automation.
     auto_control: bool,
+    transform_save: Option<JobId>,
 }
 
 fn index_of(app: &PhotocraftApp, id: DocId) -> Option<usize> {
@@ -66,17 +68,47 @@ fn reach(id: &str) -> Option<Reach> {
 fn discarded(app: &PhotocraftApp, id: &str, params: &Value) -> (Option<DocId>, Vec<DocId>) {
     let docs = app.session.documents();
     let target = params.get("document").and_then(Value::as_u64).map(|i| i as usize).or(app.session.active_index());
-    let affected: Vec<usize> = match reach(id) {
-        Some(Reach::Target) => target.into_iter().collect(),
-        Some(Reach::AllButTarget) => (0..docs.len()).filter(|&i| Some(i) != target).collect(),
-        Some(Reach::All) => (0..docs.len()).collect(),
-        None => Vec::new(),
-    };
-    let dirty = affected.into_iter().filter_map(|i| docs.get(i)).filter(|d| d.is_dirty()).map(|d| d.doc.id).collect();
+    let transform = crate::transform_tool::unsaved_transform(app);
+    let mut dirty: Vec<_> =
+        affected(app, id, target).into_iter().filter_map(|i| docs.get(i)).filter(|d| d.is_dirty() || Some(d.doc.id) == transform).map(|d| d.doc.id).collect();
+    dirty.sort_by_key(|id| Some(*id) != transform);
     (target.and_then(|i| docs.get(i)).map(|d| d.doc.id), dirty)
 }
 
-/// Park `id` behind a prompt if it would discard unsaved work. Returns whether it did.
+/// The tab indices the command closes, relative to its target tab.
+fn affected(app: &PhotocraftApp, id: &str, target: Option<usize>) -> Vec<usize> {
+    let count = app.session.documents().len();
+    match reach(id) {
+        Some(Reach::Target) => target.into_iter().collect(),
+        Some(Reach::AllButTarget) => (0..count).filter(|&i| Some(i) != target).collect(),
+        Some(Reach::All) => (0..count).collect(),
+        None => Vec::new(),
+    }
+}
+
+/// Close All / Close Others over clean documents, some of which are being saved. Closing a tab
+/// cancels its jobs, so each saving tab is held until its save succeeds (a failed or canceled
+/// save leaves it open) and the other tabs close now. False when no affected tab is saving.
+fn close_clean_when_saved(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
+    let target = params.get("document").and_then(Value::as_u64).map(|i| i as usize).or(app.session.active_index());
+    let ids: Vec<DocId> = affected(app, id, target).into_iter().filter_map(|i| app.session.documents().get(i)).map(|d| d.doc.id).collect();
+    let saving: Vec<DocId> = ids.iter().copied().filter(|&doc| crate::jobs_ui::close_when_saved(app, doc)).collect();
+    if saving.is_empty() {
+        return false;
+    }
+    let ctx = app.ctx().clone();
+    for doc in ids.into_iter().filter(|doc| !saving.contains(doc)) {
+        // Each close shifts the tabs after it: look the tab up again.
+        let Some(i) = index_of(app, doc) else { continue };
+        if let Err(e) = crate::menus::invoke_unguarded(app, &ctx, "file.close", json!({"document": i})) {
+            app.ui.status = e;
+            app.ui.status_error = true;
+        }
+    }
+    true
+}
+
+/// Park `id` behind a prompt if it would discard unsaved work, or hold the Close of a clean document (alone, or in Close All / Close Others) until its running save succeeds (see [`crate::jobs_ui::close_when_saved`]). Returns whether it did.
 pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
     // A pending Perspective Crop quad asks "Crop the image before closing?" before the unsaved-changes question (#18074).
     if crate::perspective_crop_ui::ask_before_close(app, id, params) {
@@ -84,7 +116,12 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
     }
     let (target, docs) = discarded(app, id, params);
     if docs.is_empty() {
-        return false;
+        // Closing a tab cancels its jobs. Even a clean document can have a save in progress.
+        return match id {
+            "file.close" => params.get("save").is_none_or(Value::is_null) && target.is_some_and(|doc| crate::jobs_ui::close_when_saved(app, doc)),
+            "file.closeAll" | "file.closeOthers" => close_clean_when_saved(app, id, params),
+            _ => false,
+        };
     }
     // Once the window's GPU device is lost nothing can be drawn (`gpu_status::check_window`), so
     // the prompt would never show. While saving for recovery keeps failing, quitting (the close
@@ -104,6 +141,7 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> bool {
         auto: None,
         auto_answered: None,
         auto_control: false,
+        transform_save: None,
     };
     match &app.discard {
         None => ask(app, prompt),
@@ -139,7 +177,7 @@ impl PhotocraftApp {
     /// Whether closing now would lose work: a document has unsaved changes and closing wasn't
     /// confirmed. The web build has the browser ask before leaving the page while this holds (#1380).
     pub fn has_unsaved_work(&self) -> bool {
-        !self.allow_close && self.session.documents().iter().any(|d| d.is_dirty())
+        !self.allow_close && (self.session.documents().iter().any(|d| d.is_dirty()) || crate::transform_tool::unsaved_transform(self).is_some())
     }
 }
 
@@ -239,9 +277,15 @@ fn invoke_after_prompt(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
 
 /// Saves `doc`; true once it is saved. A document without a file to write back to asks where in
 /// the save dialog: the prompt then hides until it is answered, and moves on only if it saved.
-fn save(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId) -> bool {
-    let Some(i) = index_of(app, doc) else { return false };
+fn save(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId, from_control: bool) -> Result<bool, String> {
+    let Some(i) = index_of(app, doc) else { return Ok(false) };
     app.session.set_active(i);
+    if let Some(job) = crate::transform_tool::commit_for_save(app, from_control)? {
+        if let Some(prompt) = app.discard.as_mut() {
+            prompt.transform_save = Some(job);
+        }
+        return Ok(false);
+    }
     let saved = crate::menus::invoke_unguarded(app, ctx, "file.save", json!({}));
     if saved.is_ok() && app.file_dialog_open() {
         let ctx = ctx.clone();
@@ -250,22 +294,31 @@ fn save(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId) -> bool {
             saved_document(app, &ctx, doc);
             Ok(saved)
         });
-        return false;
+        return Ok(false);
     }
     match saved {
         // A Save Document script may have edited the document after it was written: still dirty.
         // A write the platform can't confirm (a web download) leaves it dirty too, and counts.
-        Ok(_) => {
-            !app.save_options_open()
-                && !app.saving()
-                && index_of(app, doc).is_some_and(|i| app.services.write_unconfirmed || !app.session.documents()[i].is_dirty())
-        }
-        // Backing out of the file dialog is the user's choice, not an error.
-        Err(e) if e == crate::file_dialog::CANCELLED => false,
-        Err(e) => {
-            app.ui.status = couldnt_save(e);
-            app.ui.status_error = true;
-            false
+        Ok(_) => Ok(!app.save_options_open()
+            && !app.saving()
+            && index_of(app, doc).is_some_and(|i| app.services.write_unconfirmed || !app.session.documents()[i].is_dirty())),
+        Err(e) if e == crate::file_dialog::CANCELLED => Ok(false),
+        Err(e) => Err(couldnt_save(e)),
+    }
+}
+
+pub(crate) fn waiting_for_transform(app: &PhotocraftApp) -> bool {
+    app.discard.as_ref().is_some_and(|prompt| prompt.transform_save.is_some())
+}
+
+pub(crate) fn transform_finished(app: &mut PhotocraftApp, ctx: &egui::Context, job: JobId, landed: bool) {
+    let Some(prompt) = app.discard.as_mut().filter(|prompt| prompt.transform_save == Some(job)) else { return };
+    prompt.transform_save = None;
+    if landed && let Some(&doc) = prompt.docs.first() {
+        match save(app, ctx, doc, false) {
+            Ok(true) => advance(app, ctx),
+            Ok(false) => {}
+            Err(error) => crate::notices::error(app, error),
         }
     }
 }
@@ -280,6 +333,19 @@ pub(crate) fn saved_document(app: &mut PhotocraftApp, ctx: &egui::Context, doc: 
         && index_of(app, doc).is_some_and(|i| app.services.write_unconfirmed || !app.session.documents()[i].is_dirty())
     {
         advance(app, ctx);
+    }
+}
+
+/// Resume a Close requested while a clean document was saving. A save hook may have since edited
+/// the document, closed it, or shifted its tab, so resolve its id and check for unsaved work again.
+pub(crate) fn close_saved_document(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId) {
+    let Some(i) = index_of(app, doc) else { return };
+    let params = json!({"document": i});
+    if !intercept(app, "file.close", &params)
+        && let Err(e) = crate::menus::invoke_unguarded(app, ctx, "file.close", params)
+    {
+        app.ui.status = e;
+        app.ui.status_error = true;
     }
 }
 
@@ -298,7 +364,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // Save can ask for a path and then TIFF or Targa Options, and then write in the background.
     // Wait for all three; cancellation or a failed save brings us back. The question is closed
     // meanwhile: the answer that started the save closed it.
-    if app.file_dialog_open() || app.save_options_open() || app.saving() {
+    if app.file_dialog_open() || app.save_options_open() || app.saving() || waiting_for_transform(app) {
         return;
     }
     close_stale_question(app, ctx);
@@ -321,7 +387,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
             }
             // A refused Save leaves this document first: the next frame asks about it normally.
             if let Err(e) = apply(app, ctx, doc, answer, from_control) {
-                app.ui.status = e;
+                app.ui.status = e.to_string();
                 app.ui.status_error = true;
             }
             ctx.request_repaint();
@@ -354,7 +420,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
             apply_to_rest(app, doc, answer, from_control);
         }
         if let Err(e) = apply(app, ctx, doc, answer, from_control) {
-            app.ui.status = e;
+            app.ui.status = e.to_string();
             app.ui.status_error = true;
         }
         return;
@@ -411,13 +477,13 @@ fn apply_to_rest(app: &mut PhotocraftApp, doc: DocId, answer: Answer, from_contr
 /// Acts on the answer about `doc`, the document the prompt is asking about. `from_control` says
 /// a control client gave it (`ui.dialog.confirm`). Save is refused when automation may not run
 /// File › Save (see [`authorize_save`]); the prompt stays up.
-fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId, answer: Answer, from_control: bool) -> Result<(), String> {
+fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId, answer: Answer, from_control: bool) -> photocraft_engine::Result<()> {
     match answer {
         Answer::Cancel => app.discard = None,
         Answer::Discard => advance(app, ctx),
         Answer::Save => {
             authorize_save(app, from_control)?;
-            if save(app, ctx, doc) {
+            if save(app, ctx, doc, from_control).map_err(photocraft_engine::EngineError::Other)? {
                 advance(app, ctx);
             }
         }
@@ -433,19 +499,19 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId, answer: Answe
 /// services' policy) and the command callback both judge it, and with neither available the
 /// Save is refused rather than run unjudged. A control client's `ui.dialog.confirm` calls it with
 /// `from_control` before it confirms a Save, so a refusal leaves the question open.
-pub(crate) fn authorize_save(app: &PhotocraftApp, from_control: bool) -> Result<(), String> {
+pub(crate) fn authorize_save(app: &PhotocraftApp, from_control: bool) -> photocraft_engine::Result<()> {
     if !(from_control || app.automation_input || app.session.authorize.is_some()) {
         return Ok(());
     }
     let params = json!({});
     let gate = app.session.authorize.or(app.services.automation_authorize);
     if let Some(gate) = gate {
-        gate("file.save", &params).map_err(|e| e.to_string())?;
+        gate("file.save", &params)?;
     }
     match app.services.automation_command.as_ref() {
         Some(authorize) => authorize("file.save", &params),
         None if gate.is_some() => Ok(()),
-        None => Err("automation command `file.save` is refused: no automation policy is available to judge it".into()),
+        None => Err(photocraft_engine::EngineError::Other("automation command `file.save` is refused: no automation policy is available to judge it".into())),
     }
 }
 
