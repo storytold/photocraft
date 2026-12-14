@@ -2079,6 +2079,10 @@ mod tool_presets_highlight_tests;
 mod tool_presets_new_dialog_tests;
 
 #[cfg(test)]
+#[path = "preset_panels/tool_presets_prompt_yes_tests.rs"]
+mod tool_presets_prompt_yes_tests;
+
+#[cfg(test)]
 #[path = "preset_panels/tool_preset_sets_tests.rs"]
 mod tool_preset_sets_tests;
 
