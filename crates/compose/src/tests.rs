@@ -1779,6 +1779,19 @@ fn group_shadow_includes_a_childs_displaced_shadow() {
 }
 
 #[test]
+fn distant_parent_shadow_samples_a_short_child_shadow_past_the_canvas() {
+    let mut d = doc_white(100, 100);
+    let mut child = solid_layer("child", Rect::new(700, 30, 720, 50), [1.0, 0.0, 0.0, 1.0]);
+    child.effects.items = vec![Effect::DropShadow(shadow(20.0, 180.0))];
+    let mut parent = Layer::group("parent", vec![child]);
+    parent.effects.items = vec![Effect::DropShadow(shadow(700.0, 0.0))];
+    d.layers.push(parent);
+
+    assert!(close4(px(&d, 30, 40), [0.0, 0.0, 0.0, 1.0]), "the parent samples the child shadow at x=730, beyond the canvas");
+    assert!(close4(px(&d, 50, 40), [1.0; 4]), "the translated child shadow has a bounded footprint");
+}
+
+#[test]
 fn group_effects_reach_past_children_effects() {
     // A child's outside stroke reaches further than its group's drop shadow: the group's shadow
     // follows the stroke, not the child's pixels alone (#3274).

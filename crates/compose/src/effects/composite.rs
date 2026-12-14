@@ -17,11 +17,45 @@ pub fn build_maps(layer: &Layer, shape: Vec<f32>, rect: Rect, light: &GlobalLigh
         if let Effect::DropShadow(s) = e
             && distant_drop_shadow(s)
         {
-            let map = shadow_map(&maps.shape, s, light, false, (rect.x0, rect.y0));
+            let map = shadow_map(&maps.shape, &super::bounded_distant_shadow(s), light, false, (rect.x0, rect.y0));
             maps.distant_shadows.push((i, rect, map));
         }
     }
     maps
+}
+
+#[cfg(test)]
+#[test]
+fn distant_shadow_preview_uses_the_bounded_filter() {
+    let shadow = photocraft_doc::Shadow {
+        common: photocraft_doc::FxCommon::new(photocraft_color::BlendMode::Normal, 1.0),
+        color: photocraft_color::Color::BLACK,
+        angle: 0.0,
+        use_global_light: false,
+        distance: 600.0,
+        spread: 1.5,
+        size: 700.0,
+        contour: photocraft_doc::Contour::Linear,
+        anti_alias: false,
+        noise: 0.0,
+        knocks_out: true,
+    };
+    let mut layer = Layer::raster("shadow", photocraft_color::PixelFormat::RGBA8);
+    layer.effects.items = vec![Effect::DropShadow(shadow.clone())];
+    let rect = Rect::new(0, 0, 1_200, 5);
+    let light = GlobalLight::default();
+    let tex = TextureCtx { rect, patterns: &[], anchor: (0.0, 0.0) };
+    let mut shape = vec![0.0; rect.width() as usize * rect.height() as usize];
+    shape[2 * rect.width() as usize + 900] = 1.0;
+    let maps = build_maps(&layer, shape, rect, &light, &tex);
+    let (_, window, preview) = &maps.distant_shadows[0];
+    let bounded = super::bounded_distant_shadow(&shadow);
+    let expected = shadow_map(&maps.shape, &bounded, &light, false, (window.x0, window.y0));
+    let unbounded = shadow_map(&maps.shape, &shadow, &light, false, (window.x0, window.y0));
+    assert!(unbounded.v.iter().any(|&alpha| alpha > 0.0));
+    assert!(expected.v.iter().any(|&alpha| alpha > 0.0));
+    assert_ne!(unbounded.v, expected.v, "the fixture distinguishes the unbounded preview filter");
+    assert_eq!(preview.v, expected.v);
 }
 
 /// How many region-sized arrays [`build_maps_prepared`] builds for `layer` (what

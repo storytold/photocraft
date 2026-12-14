@@ -57,7 +57,7 @@ pub(crate) struct Ctx<'a> {
     /// Bounded group pages shared while rendering the current band.
     pub(crate) paged_fx: std::sync::Mutex<super::fx_cache::PagedFxMaps>,
     /// Gradient stroke shape/whole-region bounds for groups with displaced child shadows.
-    pub(crate) paged_stroke_bounds: std::sync::Mutex<std::collections::HashMap<u64, (Rect, Rect)>>,
+    pub(crate) paged_stroke_bounds: std::sync::Mutex<std::collections::HashMap<(u64, u64), (Rect, Rect)>>,
     /// The whole-region effect maps of this render's layers wouldn't fit in the effect cache
     /// together ([`fx_over_budget`]), so local ones are clipped to the render rect (#8330).
     pub(crate) fx_over_budget: bool,

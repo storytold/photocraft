@@ -240,8 +240,16 @@ pub(crate) fn effect_region(layer: &Layer, rect: Rect, cx: &Ctx) -> (Rect, bool)
     let m = effects::local_margin(layer);
     let region = local_map_region(layer, cx.canvas, m);
     if effects::distant_shadow_in_children(layer) {
-        let part = region.intersect(&rect.inflate(m.saturating_mul(2)));
-        return (part, part != region);
+        let part = requested_map_region(layer, cx.canvas, rect, m);
+        let source = effect_source_bounds(layer, cx.canvas).inflate(m);
+        return (part, part != source);
+    }
+    // A distant parent shadow can ask a child for a translated source window beyond the canvas.
+    // Build only the bounded local map window that request needs; do not unclip the whole layer.
+    if !cx.canvas.contains_rect(&rect) && effects::maps_are_local(layer) {
+        let part = requested_map_region(layer, cx.canvas, rect, m);
+        let source = effect_source_bounds(layer, cx.canvas).inflate(m);
+        return (part, part != source);
     }
     let clip = *cx.fx_clip.lock().unwrap_or_else(|e| e.into_inner());
     match clip {
@@ -257,6 +265,53 @@ fn local_map_region(layer: &Layer, canvas: Rect, margin: i32) -> Rect {
     effect_source_bounds(layer, canvas).inflate(margin).intersect(&canvas.inflate(margin))
 }
 
+fn requested_map_region(layer: &Layer, canvas: Rect, rect: Rect, margin: i32) -> Rect {
+    effect_source_bounds(layer, canvas).inflate(margin).intersect(&rect.inflate(margin.saturating_mul(2)))
+}
+
+fn layer_scratch_is_healthy(layer: &Layer) -> bool {
+    if !photocraft_raster::spill::any_failed() {
+        return true;
+    }
+    let mut healthy = true;
+    layer_identity(layer, &mut std::collections::hash_map::DefaultHasher::new(), &mut |tile| {
+        healthy &= tile.scratch_health().is_ok();
+    });
+    healthy
+}
+
+#[cfg(test)]
+#[test]
+fn distant_child_effect_keeps_parent_source_bounds_off_canvas() {
+    use photocraft_doc::{Effect, FxCommon, Shadow};
+
+    let canvas = Rect::new(0, 0, 100, 100);
+    let mut child = Layer::raster("child", photocraft_color::PixelFormat::RGBA8);
+    child.surface_mut().unwrap().fill_rect(Rect::new(5, 20, 25, 40), &[1.0, 0.0, 0.0, 1.0]);
+    child.effects.items = vec![Effect::DropShadow(Shadow {
+        common: FxCommon::new(photocraft_color::BlendMode::Normal, 1.0),
+        color: photocraft_color::Color::BLACK,
+        angle: 0.0,
+        use_global_light: false,
+        distance: 600.0,
+        spread: 0.0,
+        size: 0.0,
+        contour: photocraft_doc::Contour::Linear,
+        anti_alias: false,
+        noise: 0.0,
+        knocks_out: true,
+    })];
+    let group = Layer::group("parent", vec![child]);
+
+    assert!(effects::distant_shadow_in_children(&group));
+    let region = local_map_region(&group, canvas, effects::local_margin(&group));
+    assert!(effect_source_bounds(&group, canvas).x0 < canvas.x0);
+    assert_eq!(region.x0, canvas.x0, "ordinary cached maps keep their canvas clip");
+    let requested = requested_map_region(&group, canvas, Rect::new(-20, 20, -10, 30), effects::local_margin(&group));
+    assert!(requested.x0 < canvas.x0, "the translated request can include its off-canvas source");
+    assert!(requested.width() < effect_source_bounds(&group, canvas).width(), "the exception is request-bounded");
+}
+
 /// Gradient strokes use the group's actual alpha bounds, even when its effect maps are paged
 /// because a child casts a distant shadow. Read that alpha in tiles so the frame spans the whole
 /// group without needing a map that spans the gap.
@@ -265,8 +320,11 @@ pub(crate) fn distant_group_stroke_bounds<A: BufferAlloc>(layer: &Layer, cx: &Ct
     if !layer.effects.items.iter().any(|e| e.enabled() && matches!(e, Effect::Stroke(s) if matches!(s.paint, FxPaint::Gradient(_)))) {
         return Ok(None);
     }
-    let key = cx.layer_keys.identity(layer, cx);
-    if let Some(bounds) = cx.paged_stroke_bounds.lock().unwrap_or_else(|e| e.into_inner()).get(&key).copied() {
+    let generation = photocraft_raster::spill::read_error_generation();
+    let key = (cx.layer_keys.identity(layer, cx), generation);
+    if layer_scratch_is_healthy(layer)
+        && let Some(bounds) = cx.paged_stroke_bounds.lock().unwrap_or_else(|e| e.into_inner()).get(&key).copied()
+    {
         return Ok(Some(bounds));
     }
     let region = local_map_region(layer, cx.canvas, effects::local_margin(layer));
@@ -277,7 +335,9 @@ pub(crate) fn distant_group_stroke_bounds<A: BufferAlloc>(layer: &Layer, cx: &Ct
         shape = shape.union(&effects::stroke_shape_bounds(&samples, rect));
     }
     let bounds = (shape, region);
-    cx.paged_stroke_bounds.lock().unwrap_or_else(|e| e.into_inner()).insert(key, bounds);
+    if layer_scratch_is_healthy(layer) && photocraft_raster::spill::check_since(generation).is_ok() {
+        cx.paged_stroke_bounds.lock().unwrap_or_else(|e| e.into_inner()).insert(key, bounds);
+    }
     Ok(Some(bounds))
 }
 
