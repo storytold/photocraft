@@ -1,6 +1,6 @@
 //! Single Row / Single Column Marquee drags through the real canvas (#11392): a drag that starts
-//! inside the selection moves it, as the other marquees' does; one that starts outside, a click
-//! inside, and a ⇧ / ⌥ press still select the line under the release.
+//! inside the selection moves it, as the other marquees' does; an outside press or a ⇧ / ⌥ press
+//! still selects the line under the release. A plain New click on a selected line deselects (#18174).
 
 use egui::Modifiers;
 use photocraft_geom::Rect;
@@ -11,7 +11,7 @@ use crate::canvas::{ToolEvent, tool_event};
 use crate::state::Tool;
 
 /// An 800 × 600 document with snapping off, so the drags land where they are sent.
-fn app() -> PhotocraftApp {
+fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 800, "height": 600})).unwrap();
     app.ui.extras.snap = false;
@@ -120,32 +120,36 @@ fn drag_from_outside_selects_the_line_at_the_release() {
 }
 
 #[test]
-fn click_inside_selects_the_line_under_the_pointer() {
+fn click_inside_deselects_with_one_history_state() {
     let mut app = app();
     two_rows(&mut app);
+    let before = steps(&app);
     click(&mut app, Tool::SingleRowMarquee, [300.0, 250.5], Modifiers::NONE);
-    assert_eq!(bounds(&app), Rect::new(0, 250, 800, 251), "row 250 alone, not deselected");
-    assert_eq!(step(&app).as_deref(), Some("Single Row Marquee"));
+    assert_eq!(bounds(&app), Rect::EMPTY, "clicking selected row 250 deselects");
+    assert_eq!(step(&app).as_deref(), Some("Deselect"));
+    assert_eq!(steps(&app), before + 1);
 
     two_columns(&mut app);
+    let before = steps(&app);
     click(&mut app, Tool::SingleColumnMarquee, [200.5, 150.0], Modifiers::NONE);
-    assert_eq!(bounds(&app), Rect::new(200, 0, 201, 600), "column 200 alone, not deselected");
-    assert_eq!(step(&app).as_deref(), Some("Single Column Marquee"));
+    assert_eq!(bounds(&app), Rect::EMPTY, "clicking selected column 200 deselects");
+    assert_eq!(step(&app).as_deref(), Some("Deselect"));
+    assert_eq!(steps(&app), before + 1);
 }
 
 /// With snapping on, a click inside is still a click when the selection's edge is within reach of
 /// the canvas edge: the snapped release moved both rows up 3 px ("Transform Selection") instead,
 /// and the Rectangular Marquee's selection with them instead of deselecting.
 #[test]
-fn click_inside_with_snapping_on_selects_the_line() {
+fn click_inside_with_snapping_on_deselects_without_moving() {
     let mut app = app();
     click(&mut app, Tool::SingleRowMarquee, [300.0, 250.5], Modifiers::NONE);
     click(&mut app, Tool::SingleRowMarquee, [200.0, 3.5], Modifiers::SHIFT);
     assert_eq!(bounds(&app), Rect::new(0, 3, 800, 251));
     app.ui.extras.snap = true;
     click(&mut app, Tool::SingleRowMarquee, [300.0, 250.5], Modifiers::NONE);
-    assert_eq!(bounds(&app), Rect::new(0, 250, 800, 251));
-    assert_eq!(step(&app).as_deref(), Some("Single Row Marquee"));
+    assert_eq!(bounds(&app), Rect::EMPTY, "deselected, not moved onto the canvas edge");
+    assert_eq!(step(&app).as_deref(), Some("Deselect"));
 
     app.run("select.rect", json!({"x": 3, "y": 3, "width": 100, "height": 50})).unwrap();
     click(&mut app, Tool::RectMarquee, [50.5, 30.5], Modifiers::NONE);
@@ -239,45 +243,12 @@ fn a_jittered_click_inside_with_snapping_on_is_still_a_click() {
     click(&mut app, Tool::SingleRowMarquee, [200.0, 3.5], Modifiers::SHIFT);
     app.ui.extras.snap = true;
     jittered_click(&mut app, Tool::SingleRowMarquee, [300.0, 250.5]);
-    assert_eq!(bounds(&app), Rect::new(0, 250, 800, 251), "row 250 alone, not both rows moved up 3 px");
-    assert_eq!(step(&app).as_deref(), Some("Single Row Marquee"));
+    assert_eq!(bounds(&app), Rect::EMPTY, "deselected, not both rows moved up 3 px");
+    assert_eq!(step(&app).as_deref(), Some("Deselect"));
 
     app.run("select.rect", json!({"x": 3, "y": 3, "width": 100, "height": 50})).unwrap();
     jittered_click(&mut app, Tool::RectMarquee, [50.5, 30.5]);
     assert!(app.session.active().unwrap().doc.selection.is_none(), "deselected, not moved onto the edge");
-}
-
-/// With snapping on, a click inside the selection snaps the line onto a guide 2 px away, as a
-/// click outside it does; the press began as a move, which kept it on the pointer.
-#[test]
-fn click_inside_snaps_the_line_to_a_guide() {
-    let mut app = app();
-    app.run("view.newGuide", json!({"orientation": "horizontal", "position": 252})).unwrap();
-    app.run("view.newGuide", json!({"orientation": "vertical", "position": 302})).unwrap();
-    // The selections are made unsnapped; only the click under test snaps.
-    let snapped_click = |app: &mut PhotocraftApp, tool: Tool, p: [f64; 2]| {
-        app.ui.extras.snap = true;
-        click(app, tool, p, Modifiers::NONE);
-        app.ui.extras.snap = false;
-    };
-
-    snapped_click(&mut app, Tool::SingleRowMarquee, [600.0, 250.5]);
-    assert_eq!(bounds(&app), Rect::new(0, 252, 800, 253), "outside the selection: snapped to the guide");
-
-    two_rows(&mut app);
-    snapped_click(&mut app, Tool::SingleRowMarquee, [600.0, 250.5]);
-    assert_eq!(bounds(&app), Rect::new(0, 252, 800, 253), "inside: snapped to the guide too");
-    assert_eq!(step(&app).as_deref(), Some("Single Row Marquee"));
-
-    two_columns(&mut app);
-    snapped_click(&mut app, Tool::SingleColumnMarquee, [300.5, 500.0]);
-    assert_eq!(bounds(&app), Rect::new(302, 0, 303, 600), "a column inside snaps to the guide");
-    assert_eq!(step(&app).as_deref(), Some("Single Column Marquee"));
-
-    // No guide within reach: the line under the pointer, not the selection's own edge.
-    two_rows(&mut app);
-    snapped_click(&mut app, Tool::SingleRowMarquee, [600.0, 150.5]);
-    assert_eq!(bounds(&app), Rect::new(0, 150, 800, 151));
 }
 
 #[test]
@@ -303,6 +274,8 @@ fn ctrl_release_inside_does_not_snap_the_line_to_a_guide() {
     let mut app = app();
     app.run("view.newGuide", json!({"orientation": "horizontal", "position": 252})).unwrap();
     two_rows(&mut app);
+    // Control suspends snapping on a Mac; off macOS the host reads Ctrl as the command key.
+    crate::canvas::testing::on_a_mac(&app);
     app.ui.extras.snap = true;
     app.ui.tool = Tool::SingleRowMarquee;
     tool_event(&mut app, ToolEvent::Down { x: 600.0, y: 250.5, pressure: 1.0 }, Modifiers::NONE);
@@ -372,5 +345,6 @@ fn a_snapped_back_move_tool_drag_keeps_the_piece_floating() {
     tool_event(&mut app, ToolEvent::Move { x: p[0], y: p[1] + 2.0, pressure: 1.0 }, Modifiers::NONE);
     tool_event(&mut app, ToolEvent::Up { x: p[0], y: p[1] }, Modifiers::NONE);
     assert!(floats(&app), "the piece still floats");
-    assert!(app.move_preview.is_none(), "no preview left from the drag");
+    // The canvas's next pass makes an empty preview shell for the floating piece; the drag's own shown picture is gone.
+    assert!(!crate::move_ui::showing(&app), "no preview left from the drag");
 }
