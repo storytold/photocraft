@@ -174,13 +174,12 @@ fn entry(named: &NamedPath, base: Option<&Descriptor>) -> Descriptor {
 }
 
 /// The `pths` block for the saved paths the file gets (`paths`, in resource order), over the
-/// opened file's block (`blocks`). `None` when no block is to be written: the document has no
-/// saved paths, or the opened file had no block and no path is a symmetry path (a file without
-/// symmetry is written as before).
+/// opened file's block (`blocks`). `None` leaves the blocks as they are (an opened block is written
+/// back verbatim): the document has no saved paths, or no path is a symmetry path and the opened
+/// file had no block this reader understands. A file without symmetry is written as before.
 pub(crate) fn export(blocks: &[PsdGlobalBlock], paths: &[NamedPath]) -> Option<Vec<u8>> {
     let base = kept(blocks);
-    let had_block = blocks.iter().any(|(_, key, _)| *key == PTHS);
-    if paths.is_empty() || (!had_block && paths.iter().all(|p| p.symmetry.is_none())) {
+    if paths.is_empty() || (base.is_none() && paths.iter().all(|p| p.symmetry.is_none())) {
         return None;
     }
     let mut d = base.clone().unwrap_or_else(|| fresh("pathsDataClass"));
@@ -204,10 +203,11 @@ pub(crate) fn export(blocks: &[PsdGlobalBlock], paths: &[NamedPath]) -> Option<V
 
 /// The global blocks to write, `blocks` (the ones kept from the opened file and the generated
 /// ones) with the `pths` block written afresh for `doc`'s saved paths: in the opened block's
-/// place, else at the end; none when [`export`] gives none.
+/// place, else at the end; unchanged when [`export`] gives none.
 pub(crate) fn with_block(doc: &Document, blocks: Vec<PsdGlobalBlock>) -> Vec<PsdGlobalBlock> {
     let saved_paths = doc.paths.len().min(crate::vector_map::SAVED_PATHS.count());
-    let mut fresh = export(&doc.metadata.psd_global_blocks, doc.paths.get(..saved_paths).unwrap_or_default());
+    let Some(data) = export(&doc.metadata.psd_global_blocks, doc.paths.get(..saved_paths).unwrap_or_default()) else { return blocks };
+    let mut fresh = Some(data);
     let mut out = Vec::with_capacity(blocks.len() + 1);
     for (sig, key, data) in blocks {
         if key != PTHS {
