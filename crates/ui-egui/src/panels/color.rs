@@ -12,10 +12,12 @@ use super::PhotocraftApp;
 /// The Color tab: the panel in the view its panel menu picked (#6000).
 pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let colors = [srgba(app.session.tools.foreground), srgba(app.session.tools.background)];
+    let inks = std::array::from_fn(|role| app.session.tools.picked_role_cmyk(role));
     let alpha = alpha_target(app);
     let mut sent = Vec::new();
     let props = ColorProps {
         colors,
+        inks,
         dynamic: app.session.prefs().interface.dynamic_color_sliders,
         state: app.ui.color_panel.shown(alpha),
         out: Outbox::new(&mut sent),
@@ -43,6 +45,7 @@ pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 #[derive(MemoProps)]
 struct ColorProps<'a> {
     colors: [Srgba; 2],
+    inks: [Option<[f32; 4]>; 2],
     dynamic: bool,
     state: ColorPanelState,
     out: Outbox<'a, ColorEvent>,
@@ -63,7 +66,12 @@ enum ColorEvent {
 /// The Color tab's view.
 fn color_view(props: &mut ColorProps<'_>, ui: &mut egui::Ui) {
     let before = props.state;
-    let out = ColorPanel::new(Bind::bound(&mut props.state), props.colors).dynamic_tracks(props.dynamic).show(ui);
+    let role = usize::from(before.background);
+    let mut panel = ColorPanel::new(Bind::bound(&mut props.state), props.colors).dynamic_tracks(props.dynamic);
+    if let Some(inks) = props.inks[role] {
+        panel = panel.edited(Some(PickedColor::in_model(props.colors[role], crate::color_picker_ui::inks_model(inks))));
+    }
+    let out = panel.show(ui);
     if props.state != before {
         props.out.send(ColorEvent::State(props.state));
     }
@@ -110,7 +118,8 @@ fn set_color(app: &mut PhotocraftApp, target: PanelTarget, event: &EditEvent<Pic
 /// What the Color tab shows of the app besides the preferences and the colours: whether an alpha channel is targeted
 /// and the panel's settings in that view, which its panel menu and the control channel change without running it.
 pub(crate) fn panel_key(app: &PhotocraftApp) -> u128 {
-    MemoKey::of(&app.ui.color_panel.shown(alpha_target(app)))
+    let inks: [Option<[f32; 4]>; 2] = std::array::from_fn(|role| app.session.tools.picked_role_cmyk(role));
+    MemoKey::of(&(app.ui.color_panel.shown(alpha_target(app)), inks))
 }
 
 /// Whether an alpha channel is the editing target: the panel then shows one K slider (#17645). A spot channel, a
