@@ -561,6 +561,10 @@ impl PhotocraftApp {
 
     /// Reconciles canvas view state with open documents in the session.
     pub fn sync_views(&mut self) {
+        // Direct and temporary tool changes must expose the same stroke in the bar, inspection and canvas paint.
+        if self.ui.tool_options.needs_shape_stroke_sync(self.ui.tool) {
+            self.ui.tool_options.sync_shape_stroke(self.ui.tool);
+        }
         self.sync_document_snap();
         // The Layers panel filter belongs to the active document (#10877).
         crate::layer_filter_ui::per_document::follow_document(self);

@@ -210,8 +210,12 @@ fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut Ba
         let out = StrokeCells::new(&look, ppi).corners(true).stroke_open(Bind::bound(&mut app.ui.shape_stroke_open)).show(ui);
         for event in &out.events {
             match event.value() {
-                Some(fw::ShapeChange::StrokeWidth(w)) => app.ui.tool_options.stroke_width = *w as f32,
+                Some(fw::ShapeChange::StrokeWidth(w)) => {
+                    app.ui.tool_options.stroke_width = *w as f32;
+                    app.ui.tool_options.shape_stroke_edited();
+                }
                 Some(fw::ShapeChange::StrokeStyle { style, width, .. }) => {
+                    app.ui.tool_options.shape_stroke_edited();
                     app.ui.tool_options.shape_stroke = crate::shape_stroke_ui::StrokeOptions::from_style(style);
                     if let Some(w) = width {
                         app.ui.tool_options.stroke_width = *w as f32;

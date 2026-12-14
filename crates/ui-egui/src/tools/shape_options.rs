@@ -441,6 +441,7 @@ pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool
                 edit = Some(json!({"fill": if *on { o.shape_fill_gradient.as_ref().map_or_else(|| json!(fg), paint_param) } else { Value::Null }}));
             }
             ShapeChange::StrokeWidth(w) => {
+                app.ui.tool_options.shape_stroke_edited();
                 let w = *w as f32;
                 app.ui.tool_options.stroke_width = w;
                 // A 0 px "change" (an arrow step clamped at the minimum) must not add a stroke.
@@ -453,6 +454,7 @@ pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool
                 }
             }
             ShapeChange::StrokeStyle { style, width: enabled, .. } => {
+                app.ui.tool_options.shape_stroke_edited();
                 let options = StrokeOptions::from_style(style);
                 let mut p = options.params();
                 if let Some(w) = enabled {
@@ -646,6 +648,7 @@ pub(crate) fn set_tool_paint_with_inks(app: &mut PhotocraftApp, stroke: bool, ch
     }
     if stroke {
         app.ui.tool_options.stroke_width = if change == PaintChange::None { 0.0 } else { enabled_stroke_width(app.ui.tool_options.stroke_width) };
+        app.ui.tool_options.shape_stroke_edited();
     } else {
         app.ui.tool_options.shape_fill = change != PaintChange::None;
     }
