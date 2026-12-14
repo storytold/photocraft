@@ -148,10 +148,12 @@ fn rgb_grayscale_lab_and_cmyk16_keep_todays_behaviour() {
     s16.execute("paint.magicEraser", json!({"x": 0, "y": 0, "tolerance": 33, "contiguous": false, "antiAlias": false})).unwrap();
     assert_eq!(erased_flags(&s16, cmyk.len()), [true, true, true, false], "profiled CMYK 16-bit");
 
-    let lab = [[128, 128, 128], [128, 150, 128], [128, 164, 128]];
+    // Lab is no longer on today's rendered-RGB route: #18067 compares its stored levels with the
+    // Spread distance (`magic_eraser_lab_levels_tests`). The opposite changes of 12 are 12 away by
+    // the largest channel but 24 apart by Spread, so tolerance 20 separates the two metrics.
+    let lab = [[128, 128, 128], [128, 138, 118], [128, 140, 116]];
     let mut s = patch_doc(ColorMode::Lab, SampleType::U8, &lab);
-    assert_largest_channel_witness(&s, 43);
-    s.execute("paint.magicEraser", json!({"x": 0, "y": 0, "tolerance": 43, "contiguous": false, "antiAlias": false})).unwrap();
+    s.execute("paint.magicEraser", json!({"x": 0, "y": 0, "tolerance": 20, "contiguous": false, "antiAlias": false})).unwrap();
     assert_eq!(erased_flags(&s, lab.len()), [true, true, false], "Lab");
 
     let mut gray = patch_doc(ColorMode::Grayscale, SampleType::U8, &[[128], [134], [151]]);
