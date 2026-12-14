@@ -239,6 +239,41 @@ fn a_second_tap_after_a_pause_pastes_again() {
     assert_eq!(tap + frame(12.0, vec![]), 1, "releasing the modifier keeps the tap");
 }
 
+/// #21320: a system that repeats slower than ten times a second, or a frame that takes longer than
+/// that, still makes one hold: the first repeats may run, but a steady slow rhythm does not go on
+/// pasting, and one long frame does not add a paste.
+#[test]
+fn a_slow_or_stalled_hold_does_not_paste_on_every_repeat() {
+    let ctx = egui::Context::default();
+    let frame = |time: f64, events: Vec<egui::Event>| {
+        let mut r = egui::RawInput { events, time: Some(time), ..Default::default() };
+        clipboard_keys(&ctx, false, &mut r);
+        r.events.iter().filter(|e| matches!(e, egui::Event::Key { key: Key::V, pressed: true, .. })).count()
+    };
+    let paste = || vec![egui::Event::Paste("x".into())];
+    // A slow hold: 0.3 s between repeats, frames in between, after an initial delay.
+    frame(0.0, vec![egui::Event::ModifiersChanged(Modifiers::COMMAND)]);
+    let mut pastes = frame(0.0, paste());
+    let mut time = 0.5;
+    for _ in 0..30 {
+        for step in 0..30 {
+            pastes += frame(time + f64::from(step) * 0.01, if step == 0 { paste() } else { vec![] });
+        }
+        time += 0.3;
+    }
+    pastes += frame(time + 1.0, vec![]);
+    assert!(pastes <= 3, "a slow hold's repeats stop pasting: {pastes}");
+    // A normal hold whose frame after the first repeat takes longer than the repeat gap.
+    frame(20.0, vec![egui::Event::ModifiersChanged(Modifiers::NONE)]);
+    frame(20.0, vec![egui::Event::ModifiersChanged(Modifiers::COMMAND)]);
+    let mut pastes = frame(20.0, paste());
+    pastes += frame(20.5, paste());
+    // The next frame took 0.2 s and holds the second repeat and the one after it.
+    pastes += frame(20.7, paste()) + frame(20.73, paste());
+    pastes += frame(22.0, vec![]);
+    assert_eq!(pastes, 1, "one long frame adds no paste");
+}
+
 /// #21320: a key typed in a text field is a real key event like any other: it ends the hold the
 /// last fire ran for, so a paste outside the field afterwards is a fresh press, not a repeat.
 #[test]

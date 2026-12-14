@@ -137,6 +137,10 @@ fn label_text_selected(ctx: &egui::Context) -> bool {
 /// (systems repeat every 30–40 ms by default); taps by hand are further apart.
 const CLIPBOARD_REPEAT_GAP: f64 = 0.1;
 
+/// A system set to repeat slower than [`CLIPBOARD_REPEAT_GAP`] repeats at a steady pace all the
+/// same: two gaps this close, in seconds, after the hold's first repeat are a hold's, not a hand's.
+const CLIPBOARD_RHYTHM_TOLERANCE: f64 = 0.05;
+
 /// The clipboard key of the last clipboard event, until a key event ends its hold (#21320).
 #[derive(Clone, Copy)]
 struct ClipboardHold {
@@ -145,6 +149,38 @@ struct ClipboardHold {
     at: f64,
     /// The modifiers of an event that still has to run, unless a repeat follows it.
     waiting: Option<Modifiers>,
+    /// How many events of this key since the first came late, one after the other.
+    lates: u8,
+    /// The gap before the last late event.
+    gap: f64,
+    /// The pace of a slow hold, once two late gaps in a row matched.
+    period: Option<f64>,
+}
+
+impl ClipboardHold {
+    /// The hold after an event of `key` at `now`, and whether that event is late: too long after
+    /// the last of its key to be sure it is a repeat, so it waits. `before_call` is the time of the
+    /// call before this frame's.
+    fn follow(same: Option<Self>, key: Key, held: Modifiers, now: f64, before_call: Option<f64>) -> (Self, bool) {
+        let fresh = Self { key, at: now, waiting: None, lates: 0, gap: 0.0, period: None };
+        let Some(h) = same else { return (fresh, false) };
+        let gap = now - h.at;
+        // Quick enough to be a repeat, or in the frame right after an event that was waiting
+        // (a repaint was due at once), which a long frame time cannot tell from a quick one.
+        if (0.0..CLIPBOARD_REPEAT_GAP).contains(&gap) || (h.waiting.is_some() && before_call == Some(h.at)) {
+            return (fresh, false);
+        }
+        // A slow hold's pace: the gap matches the one before it (the hold's first gap is its
+        // initial delay, no pace), or follows within one and a half of the pace found.
+        let slow = match h.period {
+            Some(p) => gap < p * 1.5,
+            None => h.lates >= 2 && (gap - h.gap).abs() <= CLIPBOARD_RHYTHM_TOLERANCE,
+        };
+        if slow {
+            return (Self { gap, period: Some(gap), ..fresh }, false);
+        }
+        (Self { waiting: Some(held), lates: h.lates.saturating_add(1), gap, ..fresh }, true)
+    }
 }
 
 /// ⌘C, as egui-winit's `Event::Copy` or as a key press (the web, the Mac menu's key equivalent),
@@ -191,6 +227,13 @@ fn plain_copy(e: &egui::Event, mods: Modifiers) -> bool {
 /// an auto-repeat by rhythm. A hold's first repeat comes after the system's initial delay, which a
 /// tap can match, but the next one follows within [`CLIPBOARD_REPEAT_GAP`]. So a later event of the
 /// same key waits that long: it runs if nothing follows it, and is a repeat if something does.
+///
+/// Two more cases are told apart. A frame that took longer than that gap holds the repeats that
+/// came during it, so an event in the frame right after a waiting one is a repeat whatever the
+/// frame time says. And a system that repeats slower than that gap still repeats steadily: after a hold's
+/// first repeat, a gap that matches the one before it is a repeat, and so is each one after it that
+/// follows within one and a half such gaps. The hold's first repeats still run, since a tap can look
+/// the same; only a steady rhythm is dropped.
 pub fn clipboard_keys(ctx: &egui::Context, typing: bool, raw: &mut egui::RawInput) {
     let text_selected = label_text_selected(ctx);
     let press = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
@@ -216,6 +259,10 @@ pub fn clipboard_keys(ctx: &egui::Context, typing: bool, raw: &mut egui::RawInpu
     // A [`ClipboardHold`].
     let last_clipboard = egui::Id::unique("pc-last-clipboard-key");
     let now = raw.time.unwrap_or_else(|| ctx.input(|i| i.time));
+    // The time of the call before this one: no call between it and an event means one frame.
+    let last_call = egui::Id::unique("pc-clipboard-last-call");
+    let before_call = ctx.data(|d| d.get_temp::<f64>(last_call));
+    ctx.data_mut(|d| d.insert_temp(last_call, now));
     if typing {
         // A key or modifier event inside the text field ends the hold, as it does outside: the
         // field's own typing must not leave it stale (#21320). An event still waiting was for the
@@ -298,15 +345,14 @@ pub fn clipboard_keys(ctx: &egui::Context, typing: bool, raw: &mut egui::RawInpu
             // One run per hold (#21320); see the function's comment for the waiting.
             let last = ctx.data(|d| d.get_temp::<ClipboardHold>(last_clipboard));
             let same = last.filter(|h| h.key == key);
-            // Too long after the last event of this key to be sure it is a repeat.
-            let late = same.is_some_and(|h| !(0.0..CLIPBOARD_REPEAT_GAP).contains(&(now - h.at)));
+            let (next, late) = ClipboardHold::follow(same, key, held, now, before_call);
             // An event still waiting that no repeat followed: another key's, or this key's last.
             if let Some(ClipboardHold { key: before, waiting: Some(mods_then), .. }) = last
                 && (before != key || late)
             {
                 run(&mut out, before, mods_then);
             }
-            ctx.data_mut(|d| d.insert_temp(last_clipboard, ClipboardHold { key, at: now, waiting: late.then_some(held) }));
+            ctx.data_mut(|d| d.insert_temp(last_clipboard, next));
             if same.is_none() {
                 if key == Key::V {
                     saw_v_press();
