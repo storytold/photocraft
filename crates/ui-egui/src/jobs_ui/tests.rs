@@ -473,6 +473,9 @@ fn save_in_background_off_blocks_the_app_until_the_file_is_written() {
     let st = h.state().session.active().unwrap();
     assert_eq!(st.path.as_deref(), Some("/tmp/photocraft-test/fg.psd"));
     assert!(!st.is_dirty());
+    // Give the two key events the same input time: this is a tap, even in the slow job harness.
+    let tap_time = h.ctx.input(|i| i.time) + 1.0 / 60.0;
+    h.input_mut().time = Some(tap_time);
     h.key_press(egui::Key::B);
     for _ in 0..2 {
         h.step();
