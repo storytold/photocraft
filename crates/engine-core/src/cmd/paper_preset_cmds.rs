@@ -32,6 +32,11 @@ impl PaperPreset {
     }
 }
 
+/// Whether two preset names are the same preset: equal ignoring case, for any script (`Étiquette` and `étiquette`).
+fn same_name(a: &str, b: &str) -> bool {
+    a.chars().flat_map(char::to_lowercase).eq(b.chars().flat_map(char::to_lowercase))
+}
+
 fn checked_name(name: &str) -> std::result::Result<String, String> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > crate::brush_preset_cmds::MAX_NAME {
@@ -64,7 +69,7 @@ pub(crate) fn load(value: Value) -> Vec<PaperPreset> {
     for entry in entries.iter().take(MAX_PRESETS) {
         let Ok(preset) = serde_json::from_value::<PaperPreset>(entry.clone()) else { continue };
         let Ok(preset) = checked(&preset) else { continue };
-        if presets.iter().any(|p| p.name.eq_ignore_ascii_case(&preset.name)) {
+        if presets.iter().any(|p| same_name(&p.name, &preset.name)) {
             continue;
         }
         presets.push(preset);
@@ -73,7 +78,7 @@ pub(crate) fn load(value: Value) -> Vec<PaperPreset> {
 }
 
 fn index_of(s: &Session, name: &str, cmd: &str) -> Result<usize> {
-    s.presets().paper_presets.iter().position(|pr| pr.name.eq_ignore_ascii_case(name.trim())).ok_or_else(|| bad(cmd, "No such paper preset"))
+    s.presets().paper_presets.iter().position(|pr| same_name(&pr.name, name.trim())).ok_or_else(|| bad(cmd, "No such paper preset"))
 }
 
 fn side(p: &Value, key: &str, cmd: &str) -> Result<f64> {
@@ -85,11 +90,11 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "file.print.paperPresets.save";
     let name = checked_name(req_str(p, "name", CMD)?).map_err(|e| bad(CMD, e))?;
     let (width, height) = (side(p, "width", CMD)?, side(p, "height", CMD)?);
-    if s.presets().paper_presets.len() >= MAX_PRESETS && s.presets().paper_presets.iter().all(|pr| !pr.name.eq_ignore_ascii_case(&name)) {
+    if s.presets().paper_presets.len() >= MAX_PRESETS && s.presets().paper_presets.iter().all(|pr| !same_name(&pr.name, &name)) {
         return Err(bad(CMD, format!("At most {MAX_PRESETS} paper presets can be saved")));
     }
     let preset = PaperPreset { name: name.clone(), width, height };
-    if let Some(existing) = s.presets_mut().paper_presets.iter_mut().find(|pr| pr.name.eq_ignore_ascii_case(&name)) {
+    if let Some(existing) = s.presets_mut().paper_presets.iter_mut().find(|pr| same_name(&pr.name, &name)) {
         *existing = preset.clone();
     } else {
         s.presets_mut().paper_presets.push(preset.clone());
@@ -119,7 +124,7 @@ fn rename(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "file.print.paperPresets.rename";
     let index = index_of(s, req_str(p, "name", CMD)?, CMD)?;
     let new_name = checked_name(req_str(p, "newName", CMD)?).map_err(|e| bad(CMD, e))?;
-    if s.presets().paper_presets.iter().enumerate().any(|(at, pr)| at != index && pr.name.eq_ignore_ascii_case(&new_name)) {
+    if s.presets().paper_presets.iter().enumerate().any(|(at, pr)| at != index && same_name(&pr.name, &new_name)) {
         return Err(bad(CMD, "Another paper preset has that name"));
     }
     s.presets_mut().paper_presets[index].name = new_name;
@@ -239,6 +244,13 @@ mod tests {
         assert_eq!(names(&s), ["one", "second", "three"], "a refused rename changes nothing");
         s.execute("file.print.paperPresets.rename", json!({"name": "second", "newName": "Second"})).unwrap();
         assert_eq!(names(&s), ["one", "Second", "three"], "a change of case of its own name is allowed");
+
+        // Case is ignored beyond ASCII too: another spelling finds, replaces and blocks the same preset.
+        s.execute("file.print.paperPresets.save", json!({"name": "Étiquette", "width": 300, "height": 400})).unwrap();
+        assert!(s.execute("file.print.paperPresets.get", json!({"name": "étiquette"})).is_ok());
+        s.execute("file.print.paperPresets.save", json!({"name": "ÉTIQUETTE", "width": 320, "height": 400})).unwrap();
+        assert_eq!(names(&s), ["one", "Second", "three", "ÉTIQUETTE"], "saving another spelling replaces the preset");
+        assert!(s.execute("file.print.paperPresets.rename", json!({"name": "one", "newName": "étiquette"})).is_err());
     }
 
     #[test]
