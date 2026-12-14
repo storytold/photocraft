@@ -58,11 +58,18 @@ fn type_layers_offer_free_transform_but_not_distort_or_perspective() {
 fn free_transform_with_a_selection_frames_and_moves_the_whole_type_layer() {
     let mut app = app();
     let whole = type_bounds(&app);
+    // A point type layer's frame is its text box (#20036), which holds the whole ink.
+    let text_box = {
+        let st = app.session.active().unwrap();
+        photocraft_engine::transform_cmds::transform_frame(&st.doc, st.doc.layer(st.active_layer.unwrap()).unwrap())
+    };
+    assert!(text_box.contains_rect(&whole), "{text_box:?} holds {whole:?}");
     select_left_half(&mut app);
     let ctx = app.ctx().clone();
     crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
     let r = app.ui.transform.as_ref().unwrap().session.rect();
-    assert_eq!([r.x0, r.y0, r.x1, r.y1], [whole.x0 as f64, whole.y0 as f64, whole.x1 as f64, whole.y1 as f64], "the box frames the whole text");
+    let b = text_box;
+    assert_eq!([r.x0, r.y0, r.x1, r.y1], [b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64], "the box frames the whole text");
     // The preview moves the whole layer (it is hidden under the box), not half of its pixels.
     let pv = app.transform_preview.as_ref().unwrap();
     let id = app.session.active().unwrap().active_layer.unwrap();
@@ -107,4 +114,68 @@ fn distort_and_perspective_corner_drags_scale_editable_type() {
         let st = app.session.active().unwrap();
         assert!(matches!(st.doc.layer(st.active_layer.unwrap()).unwrap().content, photocraft_doc::LayerContent::Text(_)), "still editable type");
     }
+}
+
+/// Point type is framed by its text box (#20036), but ink raised past it by baseline shift stays
+/// in the moving preview while the box is open instead of vanishing with the hidden layer.
+#[test]
+fn free_transform_previews_point_type_ink_past_its_text_box() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 240, "height": 160})).unwrap();
+    app.sync_views();
+    app.run("type.create", json!({"x": 20, "y": 110, "text": "Hello", "size": 36, "baselineShift": 30})).unwrap();
+    let ink = type_bounds(&app);
+    let text_box = {
+        let st = app.session.active().unwrap();
+        photocraft_engine::transform_cmds::transform_frame(&st.doc, st.doc.layer(st.active_layer.unwrap()).unwrap())
+    };
+    assert!(ink.y0 < text_box.y0, "the raised ink reaches above the text box: {ink:?} vs {text_box:?}");
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
+    let r = app.ui.transform.as_ref().unwrap().session.rect();
+    assert_eq!(r.y0, f64::from(text_box.y0), "the box frames the text box");
+    let above_box = (ink.y0..text_box.y0).flat_map(|y| (ink.x0..ink.x1).map(move |x| [x, y]));
+    let shown = above_box.filter(|p| crate::transform_tool::moving_texel(&app, *p).0.is_some_and(|c| c.a() > 0)).count();
+    assert!(shown > 0, "ink above the text box is in the moving preview");
+    let (_, quad) = crate::transform_tool::moving_texel(&app, [ink.x0, ink.y0]);
+    assert!(quad.iter().any(|p| p[1] < r.y0), "the preview's texture reaches past the box: {quad:?}");
+}
+
+/// #6069: a group holding type moves that type, so Distort and Perspective are greyed on it as on
+/// the type itself, and a ⌘-drag of its box's corner scales instead of distorting. Enter then
+/// commits, and the type stays editable, instead of the engine refusing the distorted box.
+#[test]
+fn a_group_holding_type_is_not_distorted() {
+    use crate::canvas::{ToolEvent, tool_event};
+    let mut app = app();
+    let text = app.session.active().unwrap().active_layer.unwrap();
+    let before = type_bounds(&app);
+    app.run("layer.groupLayers", json!({})).unwrap();
+    let st = app.session.active().unwrap();
+    assert!(st.doc.layer(st.active_layer.unwrap()).unwrap().is_group(), "the group is active");
+    assert!(crate::menus::is_enabled(&app, "edit.freeTransform"));
+    for id in ["edit.transform.distort", "edit.transform.perspective"] {
+        assert!(!crate::menus::is_enabled(&app, id), "{id} is greyed on a group holding type");
+    }
+    let ctx = crate::canvas::testing::ctx(&app);
+    crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
+    assert!(!crate::menus::is_enabled(&app, "edit.transform.distort"), "greyed in the open box too");
+    let quad = |app: &PhotocraftApp| app.ui.transform.as_ref().unwrap().session.quad().map(|p| [p.x, p.y]);
+    let q0 = quad(&app);
+    let [x, y] = q0[1];
+    let cmd = egui::Modifiers::COMMAND;
+    tool_event(&mut app, ToolEvent::Down { x, y, pressure: 1.0 }, cmd);
+    tool_event(&mut app, ToolEvent::Move { x: x + 15.0, y: y - 10.0, pressure: 1.0 }, cmd);
+    tool_event(&mut app, ToolEvent::Up { x: x + 15.0, y: y - 10.0 }, cmd);
+    let q = quad(&app);
+    assert_ne!(q, q0, "the drag scaled the box");
+    let skew = (0..2).map(|k| (q[0][k] + q[2][k] - q[1][k] - q[3][k]).abs()).fold(0.0, f64::max);
+    assert!(skew < 1e-6, "the box stays a parallelogram: {q:?}");
+    crate::transform_tool::commit(&mut app);
+    assert_eq!(app.ui.status, "", "the commit goes through");
+    assert!(app.ui.transform.is_none(), "the box closed");
+    let st = app.session.active().unwrap();
+    let after = st.doc.layer(text).unwrap();
+    assert!(matches!(after.content, photocraft_doc::LayerContent::Text(_)), "still editable type");
+    assert_ne!(after.surface().unwrap().content_bounds(), before, "the type scaled with the group");
 }
