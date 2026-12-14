@@ -20,33 +20,20 @@ use crate::{EngineError, Result};
 /// crate lists its own commands and hands the list to the install ([`crate::registry::Install::incomplete`]).
 pub(crate) const INCOMPLETE: &[&str] = &[
     "actions.photoshopStep",
-    "actions.play",
-    "actions.record",
-    "brush.presets.move",
-    "brush.presets.moveGroup",
     "file.automate.batch",
     "file.automate.createDroplet",
     "file.export.renderVideo",
-    "file.import.videoFramesToLayers",
     "file.printOneCopy",
-    "file.printers",
     "file.scripts.browse",
-    "image.adjustments.colorLookup",
     "image.adjustments.curves",
-    "image.adjustments.levels",
-    "layer.groupLayers",
     "layer.layerStyle.innerShadow",
     "layer.layerStyle.stroke",
     "layer.new.artboard",
-    "layer.select",
     "layer.videoLayers.newVideoLayerFromFile",
-    "layer.videoLayers.replaceFootage",
     "path.stroke",
     "path.transform",
     "plugin.run",
-    "prefs.reset",
     "prefs.set",
-    "select.object",
     "shape.create",
     "shape.edit",
     "type.edit",
@@ -93,6 +80,8 @@ fn implied(id: &str, key: &str) -> bool {
         || (id == "select.modify.border" && key == "applyAtCanvasBounds")
         // Older Replace Color dialogs could put these UI-only values in Actions and saved filters.
         || (id == "image.adjustments.replaceColor" && matches!(key, "sampleTool" | "resultPicked"))
+        // Older Color Lookup dialogs could put these UI-only values in Actions and saved filters.
+        || (id == "image.adjustments.colorLookup" && matches!(key, "lutCube" | "lutSize" | "lutPicked" | "lutError"))
         || key.starts_with('_')
 }
 

@@ -5,8 +5,8 @@
 //! for pruning or tile sharing. Reserving before any worker starts makes scheduling irrelevant.
 
 use craft_psd::{
-    PsdFile,
-    layer::{CHANNEL_REAL_USER_MASK, CHANNEL_USER_MASK, Rect},
+    Compression, PsdFile,
+    layer::{CHANNEL_REAL_USER_MASK, CHANNEL_TRANSPARENCY, CHANNEL_USER_MASK, ChannelData, Rect},
 };
 use photocraft_geom::TILE_SIZE;
 
@@ -127,6 +127,37 @@ fn mul(a: u64, b: u64) -> Result<u64, IoError> {
     a.checked_mul(b).ok_or_else(overflow)
 }
 
+/// Bytes decoding `channel` holds beyond a band: a ZIP stream can't be entered part way, so it is
+/// inflated whole, with its encoded bytes read in first when they are still in the source. Raw and
+/// RLE channels are read a band of rows at a time.
+fn whole_plane_bytes(channel: Option<&ChannelData>, plane: u64) -> u64 {
+    match channel {
+        Some(c) if is_zip(c) => plane.saturating_add(c.stored.as_ref().map_or(0, |s| s.len)),
+        _ => 0,
+    }
+}
+
+/// Encoded bytes a band of `rows` rows reads in for `channel` when they are still in the source:
+/// the decoder copies the band's span out of the source before decoding it. In memory the band is
+/// borrowed. An RLE row's byte count is a `u16` in a PSD and a `u32` in a PSB, so padded rows can
+/// make the span far larger than the decoded band; the channel's own length bounds it. A channel of
+/// an unknown method is read in whole before the decoder refuses it.
+fn band_input_bytes(channel: Option<&ChannelData>, rows: u64, row_bytes: u64, psb: bool) -> u64 {
+    let Some((c, stored)) = channel.and_then(|c| Some((c, c.stored.as_ref()?))) else {
+        return 0;
+    };
+    match c.compression {
+        Some(Compression::Raw) => rows.saturating_mul(row_bytes).min(stored.len),
+        Some(Compression::Rle) => rows.saturating_mul(if psb { u64::from(u32::MAX) } else { u64::from(u16::MAX) }).min(stored.len),
+        Some(Compression::Unknown(_)) => stored.len,
+        _ => 0,
+    }
+}
+
+fn is_zip(channel: &ChannelData) -> bool {
+    matches!(channel.compression, Some(Compression::Zip | Compression::ZipPrediction))
+}
+
 impl ImportBudget {
     fn retain(&mut self, bytes: u64) -> Result<(), IoError> {
         self.retained = self.retained.checked_add(bytes).ok_or_else(overflow)?;
@@ -164,14 +195,15 @@ impl ImportBudget {
 
 /// Computes the conservative preflight pixel memory and workspace estimate for `file`.
 ///
-/// No decoding here: even a compact ZIP stream must be refused before inflation. The sum
-/// deliberately counts full decoded planes for every compression method, plus their row
-/// buffers, interleave output and float conversion workspace.
+/// No decoding here: even a compact ZIP stream must be refused before inflation. Layers and masks
+/// are decoded into their tiles a band of rows at a time, so their workspace is one band's
+/// buffers plus the whole planes of any ZIP channels. The merged image is still decoded whole.
 pub fn estimate(file: &PsdFile) -> Result<PsdMemoryEstimate, IoError> {
     let mut budget = ImportBudget::default();
     let h = &file.header;
     h.validate()?;
     let sample = u64::from(h.depth.div_ceil(8));
+    let psb = h.version.is_psb();
     let cc = match h.color_mode {
         // Unknown modes use the RGB fallback, including its alpha channel.
         craft_psd::ColorMode::Unknown(_) => 3,
@@ -183,9 +215,24 @@ pub fn estimate(file: &PsdFile) -> Result<PsdMemoryEstimate, IoError> {
                 let (w, hh) = rec.rect.size()?;
                 let pixels = mul(w as u64, hh as u64)?;
                 budget.surface(rec.rect, cc + 1, sample)?;
-                // Whole ZIP planes + band planes + interleave + temporary float pixels.
-                // Counting a full layer for each band buffer also covers a single very wide row.
-                let workspace = mul(pixels, mul(cc + 1, sample * 3 + 4)?)?.checked_add(inflate_scratch(mul(pixels, sample)?, cc + 1)?).ok_or_else(overflow)?;
+                // One band's planes + interleave + temporary float pixels, as the importer's
+                // `band_rows` cuts them, even for a single very wide row.
+                let row_bytes = usize::try_from(mul(w as u64, mul(cc + 1, sample)?)?).unwrap_or(usize::MAX);
+                let band_rows = (super::psd_import::band_height(row_bytes) as u64).min(hh as u64);
+                let band = mul(mul(w as u64, band_rows)?, mul(cc + 1, sample * 3 + 4)?)?;
+                // The ZIP channels' planes are inflated side by side and live until the layer ends.
+                let plane = mul(pixels, sample)?;
+                let ids = || (0..cc as i16).chain([CHANNEL_TRANSPARENCY]);
+                // Only ZIP channels inflate, so only they need the inflate scratch.
+                let zip = ids().filter(|&id| rec.channel(id).is_some_and(is_zip)).count() as u64;
+                let scratch = if zip == 0 { 0 } else { inflate_scratch(plane, zip)? };
+                // Every channel's band is decoded at once, each with its encoded input.
+                let workspace = ids().try_fold(band.checked_add(scratch).ok_or_else(overflow)?, |sum, id| {
+                    let channel = rec.channel(id);
+                    sum.checked_add(whole_plane_bytes(channel, plane))
+                        .and_then(|sum| sum.checked_add(band_input_bytes(channel, band_rows, w as u64 * sample, psb)))
+                        .ok_or_else(overflow)
+                })?;
                 // RLE row indexes live beside decoded planes.
                 budget.scratch(workspace.checked_add(mul(hh as u64 + 1, (cc + 1) * 8)?).ok_or_else(overflow)?);
             }
@@ -198,7 +245,19 @@ pub fn estimate(file: &PsdFile) -> Result<PsdMemoryEstimate, IoError> {
                     budget.surface(rect, 1, sample)?;
                     // The layer's ZIP decoders have been dropped before record_mask runs.
                     let pixels = mul(w as u64, hh as u64)?;
-                    budget.scratch(mul(pixels, sample * 3 + 4)?.checked_add(inflate_scratch(mul(pixels, sample)?, 1)?).ok_or_else(overflow)?);
+                    let band_rows = (hh as u64).min(TILE_SIZE as u64);
+                    let band = mul(mul(w as u64, band_rows)?, sample * 3 + 4)?
+                        .checked_add(band_input_bytes(rec.channel(id), band_rows, w as u64 * sample, psb))
+                        .ok_or_else(overflow)?;
+                    let plane = mul(pixels, sample)?;
+                    // A ZIP mask is inflated whole, with the inflate scratch beside it; an RLE one
+                    // keeps its row index (the layer's RLE row indexes are charged likewise).
+                    let extra = match rec.channel(id) {
+                        Some(c) if is_zip(c) => inflate_scratch(plane, 1)?,
+                        Some(c) if c.compression == Some(Compression::Rle) => mul(hh as u64 + 1, 8)?,
+                        _ => 0,
+                    };
+                    budget.scratch(band.checked_add(whole_plane_bytes(rec.channel(id), plane)).and_then(|b| b.checked_add(extra)).ok_or_else(overflow)?);
                 }
             }
         }

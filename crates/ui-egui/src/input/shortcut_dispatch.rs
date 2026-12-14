@@ -504,15 +504,20 @@ pub(crate) fn overrides(app: &PhotocraftApp, rows: &[CommandDef]) -> Overrides {
         // A command whose own key the user cleared has no Ctrl+Alt variant either.
         let cleared = main.is_none();
         keys.retain(|key| !held_by_action(&taken, key));
-        // Ctrl+Alt with Zoom In / Zoom Out inverts Resize Windows to Fit for that one zoom (#18196).
-        let extras: &[&str] = match *id {
+        // Ctrl+Alt with Zoom In / Zoom Out inverts Resize Windows to Fit for that one zoom (#18196). Each variant goes
+        // with the key it varies, and gives way to a command the user gave that chord (#21635): neither shows in
+        // Keyboard Shortcuts, so the editor could not warn of the clash.
+        let extras: &[(&str, &str)] = match *id {
             _ if cleared => &[],
-            "view.zoomIn" => &["Cmd+Alt+=", "Cmd+Alt++"],
-            "view.zoomOut" => &["Cmd+Alt+-"],
+            "view.zoomIn" => &[("Cmd+Alt+=", "Cmd+="), ("Cmd+Alt++", "Cmd++")],
+            "view.zoomOut" => &[("Cmd+Alt+-", "Cmd+-")],
             _ => &[],
         };
-        for key in extras {
-            if !keys.iter().any(|bound| bound == key) && !held_by_action(&taken, key) {
+        let others = if extras.is_empty() { Vec::new() } else { user_chords_except(prefs, id) };
+        let bound_chords: Vec<Chord> = keys.iter().filter_map(|key| Chord::parse(key).ok()).collect();
+        for (key, base) in extras {
+            let has_base = held_by_action(&bound_chords, base);
+            if has_base && !keys.iter().any(|bound| bound == key) && !held_by_action(&taken, key) && !held_by_action(&others, key) {
                 keys.push((*key).into());
             }
         }
@@ -632,6 +637,13 @@ pub(crate) fn legacy_undo_defaults(rows: &mut [CommandDef], legacy: bool) {
 }
 
 /// Whether `key` is one of the chords the actions hold.
+/// The chords the user bound in Keyboard Shortcuts (main and alternate keys) to any command but `id`.
+fn user_chords_except(prefs: &photocraft_engine::prefs::Preferences, id: &str) -> Vec<Chord> {
+    let main = prefs.shortcuts.iter().filter(|(other, _)| other.as_str() != id).map(|(_, key)| key.as_str());
+    let alternates = prefs.alternate_shortcuts.iter().filter(|(other, _)| other.as_str() != id).flat_map(|(_, keys)| keys.iter().map(String::as_str));
+    main.chain(alternates).filter(|key| !key.is_empty()).filter_map(|key| Chord::parse(key).ok()).collect()
+}
+
 fn held_by_action(taken: &[Chord], key: &str) -> bool {
     Chord::parse(key).is_ok_and(|chord| taken.contains(&chord))
 }
@@ -942,13 +954,14 @@ pub(crate) fn tap_tool_letter(app: &mut PhotocraftApp, letter: char, shift: bool
         (!crate::tool_shortcuts::uses_default(app, *tool) && main.as_deref() == Some(key.as_str()))
             || app.session.prefs().alternates(&id, main.as_deref()).contains(&key)
     });
-    let group = Tool::ALL.into_iter().filter(|tool| tool.key() == letter && crate::tool_shortcuts::uses_default(app, *tool)).count();
+    // The letter's group as `pick_tool` reads it: its default tools, or the tools the user gave it together (#23820).
+    let group = Tool::ALL.into_iter().filter(|tool| crate::tool_shortcuts::letter(app, *tool) == Some(letter)).count();
     let (command, cycle) = match own {
-        Some(tool) if !shift => (CommandRef::new(crate::tool_shortcuts::id(tool)), false),
+        Some(tool) if !shift && crate::tool_shortcuts::letter(app, tool) != Some(letter) => (CommandRef::new(crate::tool_shortcuts::id(tool)), false),
         _ if group == 0 => return,
         _ if shift => (CommandRef::new(next_in_group_id(letter)), false),
         _ => {
-            let Some(tool) = Tool::ALL.into_iter().find(|tool| tool.key() == letter && crate::tool_shortcuts::uses_default(app, *tool)) else { return };
+            let Some(tool) = crate::tool_shortcuts::first_with_letter(app, letter) else { return };
             (CommandRef::new(crate::tool_shortcuts::id(tool)), group > 1)
         }
     };

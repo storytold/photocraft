@@ -311,24 +311,52 @@ fn claim_single_instance(
     }
 }
 
+/// The notice for Linux display server = X11 when there is no X server to open on (#17998): its
+/// title and lines, translated, with `flatpak_override` (the command that gives a Flatpak X11) when
+/// this is a Flatpak.
+#[cfg(any(target_os = "linux", test))]
+fn x11_unavailable_notice(flatpak_override: Option<&str>) -> (&'static str, Vec<String>) {
+    use photocraft_ui_egui::i18n;
+    let why = i18n::t(
+        "Preferences › Performance › Linux display server is set to X11, but this session has no X server (DISPLAY is not set), so PhotoCraft opened on Wayland.",
+    );
+    let fix = match flatpak_override {
+        Some(command) => i18n::fmt(
+            i18n::t("A Flatpak gets an X server only without its Wayland socket. To open PhotoCraft on X11 from the next launch on, run: `{command}`"),
+            &[("command", command)],
+        ),
+        None => i18n::t("Install or enable Xwayland, or set the preference back to Auto.").to_owned(),
+    };
+    (i18n::t("X11 isn't available"), vec![why.to_owned(), fix])
+}
+
 /// The display server to open the window on: the session's own (native Wayland with a pen too,
 /// see `tablet.rs`), or Xwayland by preference. Exits with the package to install when its
-/// libraries are missing.
+/// libraries are missing. The second value is set when Linux display server = X11 couldn't take
+/// effect for want of an X server (#17998): the Flatpak command that fixes it, if this is a Flatpak.
 #[cfg(target_os = "linux")]
-fn linux_display_session(display_server: photocraft_engine::prefs::LinuxDisplayServer) -> linux_libs::DisplaySession {
+fn linux_display_session(display_server: photocraft_engine::prefs::LinuxDisplayServer) -> (linux_libs::DisplaySession, Option<Option<String>>) {
     let session = linux_libs::session_from_env(|name| std::env::var(name).ok());
     // Preferences › Performance › Linux display server = X11: Xwayland on a Wayland session too,
     // where native file drops work (winit 0.30 has none on Wayland, #386). Only when Xwayland can
     // run the window ($DISPLAY set, X11 libraries installed); otherwise the session's own.
-    let session = if session == linux_libs::DisplaySession::Wayland
-        && display_server == photocraft_engine::prefs::LinuxDisplayServer::X11
-        && std::env::var_os("DISPLAY").is_some_and(|d| !d.is_empty())
-        && linux_libs::available(linux_libs::DisplaySession::X11)
-    {
-        eprintln!("photocraft: opening the window through Xwayland (Preferences › Performance › Linux display server)");
-        linux_libs::DisplaySession::X11
-    } else {
-        session
+    let choice = linux_libs::x11_choice(
+        display_server == photocraft_engine::prefs::LinuxDisplayServer::X11,
+        session,
+        |name| std::env::var(name).ok(),
+        || linux_libs::available(linux_libs::DisplaySession::X11),
+    );
+    let (session, no_x_server) = match choice {
+        linux_libs::X11Choice::Xwayland => {
+            eprintln!("photocraft: opening the window through Xwayland (Preferences › Performance › Linux display server)");
+            (linux_libs::DisplaySession::X11, None)
+        }
+        linux_libs::X11Choice::NoXServer { flatpak_override } => {
+            let hint = flatpak_override.as_deref().map(|command| format!("; to use X11 in this Flatpak, run `{command}`")).unwrap_or_default();
+            log::warn!("Preferences › Performance › Linux display server is X11, but DISPLAY is not set: opening on Wayland{hint}");
+            (session, Some(flatpak_override))
+        }
+        linux_libs::X11Choice::Session => (session, None),
     };
     // winit and wgpu dlopen the windowing and GPU libraries, and some of those crates panic when
     // one is missing (issue #201). Name the package to install and exit instead.
@@ -336,7 +364,7 @@ fn linux_display_session(display_server: photocraft_engine::prefs::LinuxDisplayS
         eprint!("{message}");
         std::process::exit(1);
     }
-    session
+    (session, no_x_server)
 }
 
 /// The control server: its listener, token and workspace.
@@ -439,6 +467,23 @@ fn write_start_marker(sentinel: &gpu_startup::SharedSentinel, plan: &gpu_startup
     }
 }
 
+/// Counts every heap byte the process allocates, whoever allocates it, for the memory budget
+/// (`photocraft_raster::memory::set_heap_counter`): buffers outside the tile store then push
+/// image tiles to the scratch disk as they are allocated, not two seconds later. No limit is set
+/// here; the budget decides.
+///
+/// It wraps the allocator each platform already uses. On Windows that is mimalloc instead of the
+/// system heap: the UI builds and frees many small values every frame, and the system heap's alloc
+/// and free took about 14 % of the UI thread (#15493). Linux keeps glibc, which `malloc_tuning`
+/// tunes to give closed documents' memory back (#8743); macOS keeps its system allocator.
+#[cfg(all(not(target_arch = "wasm32"), windows))]
+#[global_allocator]
+static ALLOCATOR: cap::Cap<mimalloc::MiMalloc> = cap::Cap::new(mimalloc::MiMalloc, usize::MAX);
+
+#[cfg(all(not(target_arch = "wasm32"), not(windows)))]
+#[global_allocator]
+static ALLOCATOR: cap::Cap<std::alloc::System> = cap::Cap::new(std::alloc::System, usize::MAX);
+
 fn initialize_nightly_process_identity() -> Result<(), process_identity::IdentityError> {
     process_identity::initialize(build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1, os_window::id_for(os_window::LaunchIdentity::NightlyV1))
 }
@@ -508,14 +553,9 @@ fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
     Some(launch_profile::app_args(early))
 }
 
-/// The allocator on Windows: mimalloc instead of the system heap. The UI builds and frees many small values every
-/// frame, and the system heap's alloc and free took about 14 % of the UI thread (#15493). Linux keeps glibc, which
-/// `malloc_tuning` tunes to give closed documents' memory back (#8743); macOS keeps its system allocator.
-#[cfg(windows)]
-#[global_allocator]
-static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
-
 fn main() -> eframe::Result {
+    #[cfg(not(target_arch = "wasm32"))]
+    photocraft_raster::memory::set_heap_counter(|| ALLOCATOR.allocated() as u64);
     let Some(arguments) = prepare_launch() else { return Ok(()) };
 
     // Before anything starts a thread: may re-execute this process with glibc tuned to return
@@ -592,7 +632,13 @@ fn main() -> eframe::Result {
     // The primary's one-time work that doesn't need the window runs while the window and the
     // graphics device are created (#20818): opening the settings store (a second read of the
     // file), the brush tips, interface fonts and catalogs. The window's callback takes the store.
-    let settings = std::thread::Builder::new().name("settings-store".into()).spawn(services::settings_store).ok();
+    let settings = match std::thread::Builder::new().name("settings-store".into()).spawn(services::settings_store) {
+        Ok(handle) => Some(handle),
+        Err(e) => {
+            log::warn!("could not start the settings-store thread: {e}");
+            None
+        }
+    };
     photocraft_ui_egui::warm::startup(&prefs.interface.language);
 
     // Bind and authenticate the authorized control listener before display/GPU initialization.
@@ -606,7 +652,7 @@ fn main() -> eframe::Result {
     #[cfg(target_os = "linux")]
     let native_session = linux_libs::session_from_env(|name| std::env::var(name).ok());
     #[cfg(target_os = "linux")]
-    let session = linux_display_session(prefs.performance.linux_display_server);
+    let (session, x11_unavailable) = linux_display_session(prefs.performance.linux_display_server);
 
     // Finder / Dock / Open With deliver files as Apple events, not arguments; catch the one that
     // launched us as well as later ones. Lives until the event loop returns.
@@ -689,6 +735,11 @@ fn main() -> eframe::Result {
     let started_note = plan.reason.clone();
     let app_created = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let created_in_callback = app_created.clone();
+    // Set once the window has presented its first frames (`on_started`): an error before that is
+    // a failed start even when the app had been created (a compositor that disconnects while
+    // the first frames are drawn), and one after it is a window lost mid-session.
+    let window_shown = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let shown_in_hook = window_shown.clone();
     let started_sentinel = sentinel.clone();
     // After primary IPC claim, before entering the window loop. Stable and secondaries do not
     // own a Nightly record. No document names, paths or diagnostic payload is collected.
@@ -836,6 +887,7 @@ fn main() -> eframe::Result {
             // recovery-dialog choice may persist it (#3483).
             let remember = gpu_startup::backend_to_remember(&plan);
             app.on_started(move |app| {
+                shown_in_hook.store(true, std::sync::atomic::Ordering::Relaxed);
                 if let Some(s) = started_sentinel.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
                     s.finish();
                 }
@@ -940,6 +992,13 @@ fn main() -> eframe::Result {
             if let Some(w) = &app_dirs::current().warning {
                 photocraft_ui_egui::notices::post(&mut app, "Portable mode is off", vec![w.clone()], craft::theme::variant::Tone::Neutral, None);
             }
+            // Linux display server = X11 with no X server to open on, as in a Flatpak on Wayland
+            // (#17998): say why the window is on Wayland all the same, and how to get X11.
+            #[cfg(target_os = "linux")]
+            if let Some(flatpak_override) = x11_unavailable {
+                let (title, lines) = x11_unavailable_notice(flatpak_override.as_deref());
+                photocraft_ui_egui::notices::post(&mut app, title, lines, craft::theme::variant::Tone::Neutral, None);
+            }
             // A preference's automation folder that couldn't be opened, or a token file it couldn't
             // write: a Dock launch has no console.
             if let Some(ControlNotice { title, lines }) = control_warning {
@@ -1000,9 +1059,12 @@ fn main() -> eframe::Result {
     // file to attach (#7643). A terminal or automation launch can read standard error or the
     // exit status instead, so it keeps the silent exit.
     if let Err(error) = &result {
-        log::error!("PhotoCraft could not start: {error}");
+        // An error after the window has shown is a lost window (on Wayland, the compositor
+        // dropping a client that stopped answering), not a failed start.
+        let started = window_shown.load(std::sync::atomic::Ordering::Relaxed);
+        log::error!("{}: {error}", startup_report::log_headline(started));
         if startup_report::needs_dialog(control_port.is_some()) {
-            startup_report::show(&error.to_string(), &started_renderer, started_note.as_deref(), logger.and_then(logging::AppLogger::path).as_deref());
+            startup_report::show(&error.to_string(), &started_renderer, started_note.as_deref(), logger.and_then(logging::AppLogger::path).as_deref(), started);
         }
     }
     result
@@ -1024,6 +1086,21 @@ pub(crate) fn no_child_spawns() -> std::sync::RwLockWriteGuard<'static, ()> {
 #[cfg(test)]
 mod tests {
     use photocraft_engine::prefs::SavedPrefsExt;
+
+    /// Linux display server = X11 without an X server (#17998): the notice says why the window is
+    /// on Wayland, and gives a Flatpak the `flatpak override` command.
+    #[test]
+    fn the_x11_unavailable_notice_names_the_flatpak_override() {
+        let command = "flatpak override --user --nosocket=wayland --socket=x11 ai.storyteller.photocraft";
+        let (title, lines) = super::x11_unavailable_notice(Some(command));
+        assert_eq!(title, "X11 isn't available");
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("DISPLAY is not set") && lines[0].contains("opened on Wayland"), "{lines:?}");
+        assert!(lines[1].ends_with(&format!("`{command}`")), "{lines:?}");
+        let (_, lines) = super::x11_unavailable_notice(None);
+        assert!(!lines.iter().any(|line| line.contains("flatpak")), "{lines:?}");
+        assert!(lines[1].contains("back to Auto"), "{lines:?}");
+    }
 
     /// Schema-probe `ui.ron` shapes *reconstructed* from the documented 0.14/0.15/0.37 layouts,
     /// not recorded machine saves: 0.14 and 0.15 both store the flat window entry, which the
