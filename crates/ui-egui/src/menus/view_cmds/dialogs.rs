@@ -258,12 +258,7 @@ fn folder(key: &str, label: &'static str, default: impl Into<String>) -> Param {
 /// The JPEG quality of the exports to files: sent only for a JPEG with the Custom check box on, so an untouched
 /// export writes what the command writes with no quality (a quality would also make a WebP lossy).
 fn export_quality() -> Param {
-    export_quality_from(None)
-}
-
-/// [`export_quality`] opening with `kept`, the quality a run of the dialog chose (None: the Custom box off).
-fn export_quality_from(kept: Option<f64>) -> Param {
-    Param::new("quality", tl!("Quality"), ParamKind::optional_number(0.0, 12.0, kept, 10.0, 0)).enabled_when("format", "jpg")
+    Param::new("quality", tl!("Quality"), ParamKind::optional_number(0.0, 12.0, None, 10.0, 0)).enabled_when("format", "jpg")
 }
 
 /// The quality the last run of Layers to Files chose (#13976). The dialog remembers its other rows itself, but a row
@@ -467,19 +462,26 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
             let (_, _, name) = doc?;
             // An unsaved document starts with an empty Destination, as the reference does (#13969).
             let dir = if app.session.active().is_some_and(|d| d.path.is_some()) { dir } else { String::new() };
-            plain(vec![
+            // The remembered quality seeds the opening fields once. As the row's default it would come back after the
+            // Custom box is cleared, which removes the key and lets the next pass fill the default again.
+            let mut opening = DialogFields::new();
+            if let Some(quality) = kept_layers_quality(app) {
+                opening.set("quality", FieldValue::Number(quality));
+            }
+            let rows = vec![
                 folder("dir", tl!("Destination"), dir),
                 Param::new("prefix", tl!("File Name Prefix"), ParamKind::text(stem(&name))),
                 Param::new("visibleOnly", tl!("Visible Layers Only"), ParamKind::bool(true)),
                 choice("format", tl!("File Type"), export_formats(), "png"),
-                export_quality_from(kept_layers_quality(app)),
+                export_quality(),
                 // Shown for every file type (#13973).
                 Param::new("iccProfile", tl!("Include ICC Profile"), ParamKind::bool(true)),
                 Param::new("trim", tl!("Trim Layers"), ParamKind::bool(false)),
                 // The reference application's help line under the rows (#13971).
                 Param::read_only_text("help", Label::Empty, Label::from(tl!("Please specify the format and location for saving each layer as a file.")))
                     .full_width(),
-            ])
+            ];
+            Some((rows, opening))
         }
         LAYER_COMPS_TO_FILES => {
             let (_, _, name) = doc?;
