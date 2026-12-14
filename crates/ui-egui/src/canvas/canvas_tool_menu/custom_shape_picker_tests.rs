@@ -106,7 +106,7 @@ fn the_line_tool_keeps_its_menu() {
 
 #[test]
 fn a_pick_in_the_popover_sets_the_tools_shape() {
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
     let mut h = custom_shape();
     let current = h.state().ui.presets_ui.shape().to_string();
     let (group, other) = photocraft_engine::presets::shapes::all_groups(&h.state().session)
@@ -116,8 +116,16 @@ fn a_pick_in_the_popover_sets_the_tools_shape() {
         .expect("another shape");
     let p = screen_of(h.state(), [150.0, 100.0]);
     right_click(&mut h, p, Modifiers::NONE);
-    // Shape folders start closed; expand the actual folder before choosing its thumbnail.
-    h.get_by_role_and_label(egui::accesskit::Role::Button, &group).click();
+    // This is thumbnail-selection setup, so use the grid's explicit Expand action on its actual header.
+    let headers: Vec<_> = h.query_all_by_label(&group).filter(|node| node.accesskit_node().data().is_expanded().is_some()).collect();
+    assert_eq!(headers.len(), 1, "one actual expandable folder");
+    let (target_node, target_tree) = headers[0].accesskit_node().locate();
+    h.event(egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+        action: egui::accesskit::Action::Expand,
+        target_node,
+        target_tree,
+        data: None,
+    }));
     h.run_steps(3);
     h.query_all_by_label(&other).next().unwrap_or_else(|| panic!("{other} is listed")).click();
     h.run_steps(3);

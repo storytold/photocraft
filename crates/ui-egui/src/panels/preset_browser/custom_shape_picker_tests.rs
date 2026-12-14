@@ -2,7 +2,10 @@
 use super::*;
 use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, vec2};
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
@@ -44,7 +47,22 @@ fn click(h: &mut H, label: &str, button_kind: PointerButton) {
 }
 
 fn click_group(h: &mut H, label: &str) {
-    let at = h.get_by_role_and_label(Role::Button, label).rect().center();
+    use craft::ui::contract::{Component as _, Meta as _};
+    use craft::ui::list::ListRow;
+    use craft::ui::style::StyleCx;
+    // TileGrid exposes the expandable header, not its node(false) disclosure face. Its real TOGGLE part
+    // occupies ListRow::disclosure_at; a click at the header centre selects rather than expands it.
+    let headers: Vec<_> = h
+        .query_all_by_label(label)
+        .filter(|node| matches!(node.accesskit_node().role(), Role::Heading | Role::ListBoxOption) && node.accesskit_node().data().is_expanded().is_some())
+        .collect();
+    assert_eq!(headers.len(), 1, "one actual expandable header named {label}");
+    let rect = headers[0].rect();
+    let at = StyleCx::with_root(&h.ctx, |cx| {
+        let row = ListRow::new(label.to_owned()).heading().group(false).disclosure_by_host();
+        let style = ListRow::style(cx, row.style_key());
+        row.disclosure_at(&style, rect, false, &|_| 0.0).unwrap_or_else(|| panic!("the folder has a disclosure column")).center()
+    });
     button(h, at, PointerButton::Primary, true);
     button(h, at, PointerButton::Primary, false);
     h.run_steps(3);
