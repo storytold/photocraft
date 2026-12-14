@@ -62,7 +62,15 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let Some(tree) = &*model else { return };
     let thumbs = Thumbnails::<LayerThumb<LayerId>>::in_context(&ctx, "photocraft-layer-thumbs", ThumbnailOptions::new());
     let source = PhotoThumbs::new(app, &st.doc);
-    let mut panel = LayersPanel::new(tree).settings(settings).thumbnails(&thumbs, &source).filter(Bind::bound(&mut filter)).document(st.doc.id);
+    let header_enabled = !shape_transform_open(app);
+    let mut panel = LayersPanel::new(tree)
+        .settings(settings)
+        .thumbnails(&thumbs, &source)
+        .filter(Bind::bound(&mut filter))
+        .document(st.doc.id)
+        .blend_controls_enabled(header_enabled)
+        .filter_controls_enabled(header_enabled)
+        .lock_buttons_enabled(header_enabled);
     if !holds_menu {
         panel = panel.row_menu(|target| layers_tree::row_menu_rows(app, tree, target));
     }
@@ -120,6 +128,22 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         None => app.reorder_preview = None,
     }
     super::layers_events::apply_layers_events(app, &ctx, out.events);
+}
+
+/// A layer Free Transform on a live shape holds only the header controls (#17889), from the moment the box opens.
+/// The preview identifies its document: another active document must not inherit the disabled header.
+/// Selection outlines, masks/channels and path transforms keep their existing panel behavior.
+pub(super) fn shape_transform_open(app: &PhotocraftApp) -> bool {
+    let (Some(transform), Some(preview), Some(st)) = (&app.ui.transform, &app.transform_preview, app.session.active()) else { return false };
+    preview.session == transform.id
+        && preview.doc.id == st.doc.id
+        && !transform.selection
+        && transform.target.is_none()
+        && transform.path.is_none()
+        && st
+            .doc
+            .layer(photocraft_doc::LayerId(transform.layer))
+            .is_some_and(|layer| matches!(&layer.content, photocraft_doc::LayerContent::Shape(shape) if shape.live.is_some()))
 }
 
 /// Arrow keys held after a press on the Layers panel, until a pass of the panel has taken the press.
@@ -303,3 +327,7 @@ mod no_document_tests;
 #[cfg(test)]
 #[path = "layers_chain_icon_tests.rs"]
 mod chain_icon_tests;
+
+#[cfg(test)]
+#[path = "layers_shape_transform_greyed_tests.rs"]
+mod shape_transform_greyed_tests;

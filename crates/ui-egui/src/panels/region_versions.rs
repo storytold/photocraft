@@ -208,7 +208,12 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
             let fonts = crate::type_tool::families_key();
             // The panel is shut while Remove strokes wait, a state that runs no command (#12545).
             let shut = crate::retouch_ui::bar::strokes_wait(app);
-            version(app, (app.canvas_hover_layer, fonts, app.session.active_tracked().map(|st| st.revision().count), requests, crop, monitor, shut))
+            // An untouched shape transform opens/closes without a document edit; its header controls still change (#17889).
+            let shape_transform = super::layers::shape_transform_open(app);
+            version(
+                app,
+                (app.canvas_hover_layer, fonts, app.session.active_tracked().map(|st| st.revision().count), requests, crop, monitor, shut, shape_transform),
+            )
         }
         "info" => {
             let crop = crate::crop_ui::info_size(app).map(|size| size.map(f64::to_bits));
