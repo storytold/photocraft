@@ -43,23 +43,30 @@ pub(crate) fn rows(app: &PhotocraftApp) -> Vec<Param> {
     let (from, to) =
         saved.map_or_else(|| (json!(["rgb"]), "grayscale".to_owned()), |s| (s["from"].clone(), s["to"].as_str().unwrap_or("grayscale").to_owned()));
     let targets = TARGETS.iter().map(|(id, label)| ((*id).to_owned(), Label::from(tl!(label)))).collect();
+    source_target_rows(from, ParamKind::choice(targets, Some(to)))
+}
+
+fn source_target_rows(from: Value, target: ParamKind) -> Vec<Param> {
     vec![
         Param::section(tl!("Source Mode")),
         Param::custom("from", Label::Empty, sources_row).opens_with(FieldValue::Json(from)).full_width(),
         Param::section(tl!("Target Mode")),
-        Param::new("to", tl!("Mode"), ParamKind::choice(targets, Some(to))).not_remembered(),
+        Param::new("to", tl!("Mode"), target).not_remembered(),
     ]
 }
 
 /// A recorded step owns its source set; omission means every source, independently of menu memory.
 /// Keep explicit values verbatim, as the engine accepts legacy source forms and decides whether they match.
-pub(crate) fn open_recorded(app: &mut PhotocraftApp, values: &Value) -> craft::ui::dialog::DialogId {
-    let params = rows(app);
+pub(crate) fn open_recorded(app: &mut PhotocraftApp, values: &Value) -> Result<craft::ui::dialog::DialogId, String> {
+    // Keep the old schema editor's target choices/default and validation, independent of menu memory.
+    let spec = photocraft_engine::commands::find(COMMAND).ok_or_else(|| "Conditional Mode Change has no command".to_owned())?;
+    let target = Param::parse_list(spec.params).into_iter().find(|p| p.key == "to").ok_or_else(|| "Conditional Mode Change has no target field".to_owned())?;
+    let params = source_target_rows(json!("any"), target.kind);
     let mut fields = DialogFields::new();
     fields.set("from", FieldValue::Json(values.get("from").cloned().unwrap_or_else(|| json!("any"))));
-    crate::dialogs::params::open_param(app, COMMAND, fields, Value::Null, move |fields| {
+    Ok(crate::dialogs::params::open_param(app, COMMAND, fields, Value::Null, move |fields| {
         ParamDialog::command(COMMAND, tl!("Conditional Mode Change"), params.clone()).values(Bind::bound(fields))
-    })
+    }))
 }
 
 /// The `ParamFamily::run` of the dialog: OK runs the command and, when it converted the document, keeps its sources and

@@ -300,3 +300,19 @@ fn valid_saved_source_aliases_and_mixed_modes_are_retained() {
         assert_eq!(field(&h, id, "to"), json!("lab"));
     }
 }
+
+#[test]
+fn a_recorded_target_uses_schema_defaults_instead_of_conflicting_menu_memory() {
+    for (params, expected) in [(json!({}), "rgb"), (json!({"to":"not-a-mode"}), "rgb"), (json!({"to":"cmyk"}), "cmyk")] {
+        let mut app = app_on(photocraft_engine::Session::new(), "lab");
+        app.session.prefs.edit(|p| p.dialogs.insert(COMMAND.into(), json!({"from":["lab"],"to":"grayscale"})));
+        // Record Again's precheck admits these shapes; the engine requires a target only on execution.
+        assert!(app.session.precheck(COMMAND, &params).is_ok());
+        let id = crate::actions::open_recorded_editor(&mut app, COMMAND, &params).unwrap();
+        let mut h = crate::warp_text_dialog_tests::harness(app);
+        assert_eq!(field(&h, id, "from"), json!("any"));
+        assert_eq!(field(&h, id, "to"), json!(expected));
+        ok(&mut h, id);
+        assert_eq!(mode(&h), if expected == "cmyk" { ColorMode::Cmyk } else { ColorMode::Rgb });
+    }
+}
