@@ -332,6 +332,11 @@ pub struct Session {
     /// Each open document's linked smart objects' files that were not there when last looked at
     /// ([`LinkWatchExt::missing_links`](crate::link_watch::LinkWatchExt::missing_links)). Written only when the set changes, so its revision says when the list did.
     link_missing: craft_tracked::Tracked<std::collections::HashSet<(u64, String)>>,
+    /// Each open document's linked files whose stamp the document recorded differs from the one
+    /// last seen, as of the last look or open: only its revision is read, so the Layers panel
+    /// rebuilds when a look alone changes which layers are out of date
+    /// ([`LinkWatchExt::out_of_date_links`](crate::link_watch::LinkWatchExt::out_of_date_links)).
+    link_out_of_date: craft_tracked::Tracked<std::collections::HashSet<(u64, String)>>,
     /// A finished live stroke offered to the `paint.stroke` / `paint.pencil` that commits it
     /// (`photocraft_engine_paint::brush_cmds::LiveStrokeExt` and `retouch_cmds::LiveRetouchExt` offer it).
     pub live_commit: Option<state::LiveCommit>,
@@ -379,6 +384,8 @@ mod group_modes_gray_lab16_tests;
 mod locked_group_child_message_tests;
 #[cfg(test)]
 mod new_layer_name_counter_tests;
+#[cfg(test)]
+mod quick_mask_exit_all_white_tests;
 #[cfg(test)]
 mod quick_mask_history_name_tests;
 

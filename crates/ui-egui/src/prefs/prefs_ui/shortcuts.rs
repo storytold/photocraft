@@ -21,13 +21,15 @@ use craft::menu::shortcuts::{
     Area, CellEdit, ConflictMode, DialogState, DialogTab, Format, Options, Outcome, ShortcutWords, ShortcutsDialog, UndoButtons, kys_error_text,
 };
 use craft::theme::Srgba;
-use craft::ui::buttons::IconButton;
+use craft::theme::Variant;
+use craft::ui::buttons::{IconButton, ToggleButton};
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
+use craft::ui::controls::disclosure::Disclosure;
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
-use craft::ui::display::Text;
 use craft::ui::layout_components::Row as LayoutRow;
 use craft::ui::pickers::Select;
+use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::{Env, with_env};
 use craft::ui::runtime::windows;
 use craft::ui::text::TextField;
@@ -149,6 +151,8 @@ pub(crate) struct ShortcutsSession {
     pub(crate) menus: MenusDraft,
     /// The Menus tab's search text and Match Case (#14339); not saved.
     pub(crate) menus_search: MenusSearch,
+    /// The Menus tab's open nodes and selected row (#14338): OK keeps them for the next opening.
+    pub(crate) menus_tree: MenusTree,
     /// The text of a set to review on the next pass, taken by that pass alone: a second pass of
     /// the same frame finds nothing to review.
     pub(crate) pending_import: Option<String>,
@@ -484,6 +488,8 @@ pub fn open(app: &mut PhotocraftApp, tab: u64) {
         keymap: draft_keymap(app),
         menus: MenusDraft::of_prefs(prefs),
         menus_search: MenusSearch::default(),
+        // The tree as the last OK left it; a Cancel left it collapsed (#14338).
+        menus_tree: app.prefs_rt.menus_tree.clone(),
         pending_import: None,
         remembered: ImportAnswers::default(),
         legacy_channel: prefs.use_legacy_channel_shortcuts,
@@ -545,7 +551,12 @@ pub(crate) fn inspect(app: &PhotocraftApp) -> Option<Value> {
 /// Cancel for a control client, as the dialog's Cancel: the session goes and nothing it edited is saved. False with
 /// the dialog closed.
 pub(crate) fn cancel(app: &mut PhotocraftApp) -> bool {
-    app.prefs_rt.shortcuts.take().is_some()
+    let open = app.prefs_rt.shortcuts.take().is_some();
+    if open {
+        // As the dialog's Cancel: the next opening shows the tree collapsed (#14338).
+        app.prefs_rt.menus_tree = MenusTree::default();
+    }
+    open
 }
 
 /// Whether the dialog is recording a chord: the key goes to the recorder and runs nothing, and the
@@ -572,8 +583,10 @@ fn options() -> Options {
         o.title = Some(tl!("Keyboard Shortcuts and Menus").to_string());
         o.areas = shortcuts_for();
         // The Shortcuts For dropdown offers PhotoCraft's four categories and nothing else, and opens
-        // on the first of them.
+        // on the first of them. A category without rows yet stays in it, and the list says so (#14315).
         o.own_areas = true;
+        o.keep_empty_areas = true;
+        o.area_label = Some(tl!("Shortcuts For:").to_string());
         o.conflicts = ConflictMode::Ask;
         o.import_formats = vec![kys];
         o.export_formats = vec![kys];
@@ -582,12 +595,42 @@ fn options() -> Options {
         o.undo = UndoButtons::Toggle;
         o.cell_edit = CellEdit::Pending;
         o.pending_note = Some(Box::new(|_, binding| action_key_note(binding)));
-        o.accept = Some(Box::new(menu_command_key));
+        o.accept = Some(Box::new(command_key));
+        o.stored_key = Some(Box::new(tool_stored_key));
         o.instructions = Some(
             tl!("To change a shortcut: choose the set to change, or make a copy with New Set. Click the command's shortcut, press the keys, then press Accept or Enter. OK saves the set.")
                 .to_string(),
         );
     })
+}
+
+/// The dialog's rule for a key typed into a row: a tool takes only a letter A-Z ([`tool_key`]), a menu command needs
+/// Ctrl or an F-key ([`menu_command_key`]).
+fn command_key(def: &CommandDef, binding: &Binding) -> Result<(), String> {
+    tool_key(def, binding)?;
+    menu_command_key(def, binding)
+}
+
+/// A tool refuses any key but a letter A-Z, alone or with Shift, with the reference application's message, and keeps
+/// its key (#14308): Ctrl, Cmd, Alt, F-keys, digits and punctuation. Held tools and the other rows filed under Tools
+/// (D, X, the bracket keys) are not tools and keep today's handling.
+pub(super) fn tool_key(def: &CommandDef, binding: &Binding) -> Result<(), String> {
+    let chord = binding.trigger.chord;
+    if !matches!(def.kind, CommandKind::Tool { .. }) || (chord.key.is_letter() && !chord.mods.cmd && !chord.mods.ctrl && !chord.mods.alt) {
+        return Ok(());
+    }
+    let key = binding.trigger.display(Platform::current());
+    Err(crate::i18n::fmt(tl!("{key} is an invalid shortcut.  You can only use A-Z for tool shortcuts."), &[("key", &key)]))
+}
+
+/// A tool stores Shift with a letter as the letter alone, as the reference application does (#14308); every other
+/// chord, and every chord of a row that is not a tool, is stored as pressed.
+pub(super) fn tool_stored_key(def: &CommandDef, mut binding: Binding) -> Binding {
+    let chord = &mut binding.trigger.chord;
+    if matches!(def.kind, CommandKind::Tool { .. }) && chord.key.is_letter() && chord.mods.shift && !chord.mods.cmd && !chord.mods.ctrl && !chord.mods.alt {
+        chord.mods.shift = false;
+    }
+    binding
 }
 
 /// A menu command refuses a key with neither Ctrl (Cmd on macOS) nor an F-key, with the reference application's
@@ -636,17 +679,21 @@ fn pass(app: &mut PhotocraftApp, ui: &mut egui::Ui, press_ok: bool) {
     let rows = crate::menus::base_rows(app);
     let options = options();
     let builtins = builtins();
-    let ShortcutsSession { id: _, state, profiles, keymap, menus, menus_search, pending_import, remembered, legacy_channel, pending_area } = &mut session;
+    let ShortcutsSession { id: _, state, profiles, keymap, menus, menus_search, menus_tree, pending_import, remembered, legacy_channel, pending_area } =
+        &mut session;
     if let Some(key) = pending_area.take() {
         let _ = dialog(keymap, profiles, &builtins, &options).set_json_field(ui, state, "area", &json!(key));
     }
+    let mut dropped_tool_keys = Vec::new();
     if let Some(text) = pending_import.take() {
-        review(ui, state, dialog(keymap, profiles, &builtins, &options), &text, remembered);
+        // The tool rows are read from the draft as it stands before the review.
+        let draft = keymap.clone();
+        dropped_tool_keys = review(ui, state, &draft, dialog(keymap, profiles, &builtins, &options), &text, remembered);
     }
     if press_ok {
         dialog(keymap, profiles, &builtins, &options).ok(ui, state);
     }
-    let mut tabs = [menus_tab(&rows, menus, menus_search)];
+    let mut tabs = [menus_tab(&rows, menus, menus_search, menus_tree)];
     let was_legacy = app.session.prefs().use_legacy_undo_shortcuts;
     let mut legacy = was_legacy;
     let output = dialog(keymap, profiles, &builtins, &options)
@@ -660,6 +707,8 @@ fn pass(app: &mut PhotocraftApp, ui: &mut egui::Ui, press_ok: bool) {
     if legacy != was_legacy {
         set_legacy_undo(app, legacy);
     }
+    say_dropped_tool_keys(app, &dropped_tool_keys);
+    let pressed_ok = matches!(output.outcome, Some(Outcome::Ok));
     match output.outcome {
         Some(Outcome::Ok) => {
             // The failure line names the write that failed: shortcuts and menus are separate
@@ -673,6 +722,8 @@ fn pass(app: &mut PhotocraftApp, ui: &mut egui::Ui, press_ok: bool) {
                 .err()
                 .map(|e| (tl!("The keyboard shortcuts were not saved: {error}"), e));
             let menus_failure = save_menus(app, menus).err().map(|e| (tl!("The menus were not saved: {error}"), e));
+            // The tree's open nodes and selected row are there again on the next opening (#14338).
+            app.prefs_rt.menus_tree = menus_tree.clone();
             if let Some((subject, e)) = keys_failure.or(menus_failure) {
                 app.ui.status = crate::i18n::fmt(subject, &[("error", &e)]);
                 app.ui.status_error = true;
@@ -727,6 +778,9 @@ fn pass(app: &mut PhotocraftApp, ui: &mut egui::Ui, press_ok: bool) {
     }
     if state.is_open() {
         app.prefs_rt.shortcuts = Some(session);
+    } else if !pressed_ok {
+        // Cancel and Escape: the next opening shows the tree collapsed again, as measured (#14338).
+        app.prefs_rt.menus_tree = MenusTree::default();
     }
 }
 
@@ -775,17 +829,35 @@ fn set_legacy_undo(app: &mut PhotocraftApp, on: bool) {
 
 /// Opens the review of the set `text` holds (a `.kys` file, or craft-keymap JSON), or shows why it
 /// cannot be read.
-fn review(ui: &egui::Ui, state: &mut DialogState, dialog: ShortcutsDialog<'_>, text: &str, remembered: &ImportAnswers) {
+/// Returns the tool keys of a `.kys` set it left out, as `<item>: <key>`: a tool takes only a letter A-Z (#14308).
+fn review(ui: &egui::Ui, state: &mut DialogState, draft: &Keymap, dialog: ShortcutsDialog<'_>, text: &str, remembered: &ImportAnswers) -> Vec<String> {
     if text.trim_start().starts_with(['{', '[']) {
         if let Err(e) = dialog.import_json(ui, state, text) {
             state.show_error(e.to_string());
         }
-        return;
+        return Vec::new();
     }
     match kys::read(text) {
-        Ok(set) => dialog.review_import(ui, state, set, import_options(remembered)),
-        Err(e) => state.show_error(kys_error_text(&e, &Env::of(ui).words::<ShortcutWords>())),
+        Ok(mut set) => {
+            let options = import_options(remembered);
+            let dropped = photocraft_engine::prefs::drop_invalid_tool_keys(&mut set, draft, &options);
+            dialog.review_import(ui, state, set, options);
+            dropped
+        }
+        Err(e) => {
+            state.show_error(kys_error_text(&e, &Env::of(ui).words::<ShortcutWords>()));
+            Vec::new()
+        }
     }
+}
+
+/// The status line for the tool keys an imported set gave that were left out (#14308).
+pub(crate) fn say_dropped_tool_keys(app: &mut PhotocraftApp, dropped: &[String]) {
+    if dropped.is_empty() {
+        return;
+    }
+    app.ui.status = crate::i18n::fmt(tl!("These tool shortcuts were ignored, because tools can only use A-Z: {keys}"), &[("keys", &dropped.join(", "))]);
+    app.ui.status_error = true;
 }
 
 /// Import…: ask for the file; the text is reviewed on the pass after it arrives.
@@ -1253,14 +1325,146 @@ fn set_entries(draft: &MenusDraft) -> Vec<Entry<String>> {
     entries
 }
 
-/// The Menus tab: a search row, then a row per menu item with a Visible check and a colour.
-fn menus_tab<'a>(rows: &'a [Row], draft: &'a mut MenusDraft, search: &'a mut MenusSearch) -> DialogTab<'a> {
-    DialogTab::new("menus", tl!("Menus").to_string(), move |ui| menus_body(ui, rows, &mut *draft, &mut *search))
+/// The Menus tab: a search row, then the menus as a tree (#14338) with a Visibility button and a colour on each item
+/// and submenu row.
+fn menus_tab<'a>(rows: &'a [Row], draft: &'a mut MenusDraft, search: &'a mut MenusSearch, tree: &'a mut MenusTree) -> DialogTab<'a> {
+    DialogTab::new("menus", tl!("Menus").to_string(), move |ui| menus_body(ui, rows, &mut *draft, &mut *search, &mut *tree))
 }
+
+/// The Menus tab's tree state beside the draft (#14338): which top-level menus and submenus are open and which row is
+/// selected. OK keeps it for the next opening of the dialog, Cancel starts that opening collapsed again, as measured.
+/// Neither is a change to the menus.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct MenusTree {
+    /// The open nodes: a top-level menu by its title ("Edit"), a submenu by its id ("Edit > Paste Special").
+    pub(crate) expanded: BTreeSet<String>,
+    /// The selected row: a node's key as in `expanded`, or an item's command id.
+    pub(crate) selected: Option<String>,
+}
+
+/// A node of the Menus tab's tree: an item, or a top-level menu or submenu with the nodes under it, in menu order.
+pub(crate) enum MenusNode<'r> {
+    Item(&'r Row),
+    Menu { path: Vec<String>, children: Vec<MenusNode<'r>> },
+}
+
+impl MenusNode<'_> {
+    /// Whether `search` lists the node: an item it finds, a menu with such an item under it.
+    fn found(&self, search: &MenusSearch) -> bool {
+        match self {
+            MenusNode::Item(row) => search.finds(row),
+            MenusNode::Menu { children, .. } => children.iter().any(|child| child.found(search)),
+        }
+    }
+}
+
+/// The menus `rows` make, top-level menus in the menu bar's order, each level in the order its first row comes, as the
+/// menu bar builds them (`from_items`). Separators are no rows here, and a submenu with no item goes.
+pub(crate) fn menus_tree(rows: &[Row]) -> Vec<MenusNode<'_>> {
+    fn level<'r>(rows: &[&'r Row], path: &[String]) -> Vec<MenusNode<'r>> {
+        let depth = path.len();
+        let mut groups: Vec<(String, Vec<&'r Row>)> = Vec::new();
+        // Each slot is an item of this level or the index of a submenu's group, in the order they first come.
+        let mut order: Vec<Result<&'r Row, usize>> = Vec::new();
+        for row in rows {
+            if row.path.len() == depth {
+                if row.label != "---" {
+                    order.push(Ok(row));
+                }
+            } else if let Some(name) = row.path.get(depth) {
+                match groups.iter().position(|(n, _)| n == name) {
+                    Some(at) => groups[at].1.push(row),
+                    None => {
+                        order.push(Err(groups.len()));
+                        groups.push((name.clone(), vec![row]));
+                    }
+                }
+            }
+        }
+        let mut out = Vec::with_capacity(order.len());
+        for slot in order {
+            match slot {
+                Ok(row) => out.push(MenusNode::Item(row)),
+                Err(at) => {
+                    let (name, members) = &groups[at];
+                    let mut sub = path.to_vec();
+                    sub.push(name.clone());
+                    let children = level(members, &sub);
+                    if !children.is_empty() {
+                        out.push(MenusNode::Menu { path: sub, children });
+                    }
+                }
+            }
+        }
+        out
+    }
+    crate::menus::TOP_MENUS
+        .iter()
+        .map(|top| {
+            let path = vec![(*top).to_owned()];
+            let members: Vec<&Row> = rows.iter().filter(|row| row.path.first().is_some_and(|t| t == top)).collect();
+            let children = level(&members, &path);
+            MenusNode::Menu { path, children }
+        })
+        .collect()
+}
+
+/// One listed row of the tree.
+pub(crate) struct MenusLine<'r> {
+    /// The node's key ([`MenusTree`]): a menu's title or submenu id, or an item's command id.
+    pub(crate) key: String,
+    /// 0 for a top-level menu.
+    pub(crate) depth: usize,
+    /// The item's row; `None` for a menu or submenu.
+    pub(crate) row: Option<&'r Row>,
+    /// The English title of a menu or submenu.
+    pub(crate) title: Option<String>,
+    /// Shown open: expanded, or holding a search hit.
+    pub(crate) open: bool,
+    /// Inside a hidden submenu: the row's Visibility and Color controls are greyed and do nothing (#14338).
+    pub(crate) in_hidden: bool,
+}
+
+/// The rows the tree lists: every top-level menu, and under an open one its items and submenus. While the search has
+/// words, only the hits and the menus above them, all open, as measured.
+pub(crate) fn menus_lines<'r>(nodes: &[MenusNode<'r>], hidden: &BTreeSet<String>, tree: &MenusTree, search: &MenusSearch) -> Vec<MenusLine<'r>> {
+    struct Walk<'a> {
+        hidden: &'a BTreeSet<String>,
+        tree: &'a MenusTree,
+        search: &'a MenusSearch,
+        searching: bool,
+    }
+    fn walk<'r>(nodes: &[MenusNode<'r>], depth: usize, in_hidden: bool, cx: &Walk<'_>, out: &mut Vec<MenusLine<'r>>) {
+        for node in nodes {
+            if cx.searching && !node.found(cx.search) {
+                continue;
+            }
+            match node {
+                MenusNode::Item(row) => out.push(MenusLine { key: row.command.id.clone(), depth, row: Some(row), title: None, open: false, in_hidden }),
+                MenusNode::Menu { path, children } => {
+                    let key = MenuCustomization::submenu_id(path);
+                    let open = cx.searching || cx.tree.expanded.contains(&key);
+                    let hides = depth > 0 && MenuCustomization::hideable(&key) && cx.hidden.contains(&key);
+                    out.push(MenusLine { key, depth, row: None, title: path.last().cloned(), open, in_hidden });
+                    if open {
+                        walk(children, depth + 1, in_hidden || hides, cx, out);
+                    }
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let cx = Walk { hidden, tree, search, searching: search.text.split_whitespace().next().is_some() };
+    walk(nodes, 0, false, &cx, &mut out);
+    out
+}
+
+/// The tooltip of the colour control of a row inside a hidden submenu, as measured (#14338).
+pub(crate) const COLOR_BLOCKED: &str = "Submenu items are hidden so a color cannot be assigned";
 
 /// The Menus tab's body; true when the draft changed. `rows` are the menu items before the
 /// customization, so a hidden item is listed here to be shown again.
-fn menus_body(ui: &mut egui::Ui, rows: &[Row], draft: &mut MenusDraft, search: &mut MenusSearch) -> bool {
+fn menus_body(ui: &mut egui::Ui, rows: &[Row], draft: &mut MenusDraft, search: &mut MenusSearch, tree: &mut MenusTree) -> bool {
     let before = draft.clone();
     set_row(ui, draft);
     LayoutRow::new().show(ui, |ui, _| {
@@ -1273,50 +1477,111 @@ fn menus_body(ui: &mut egui::Ui, rows: &[Row], draft: &mut MenusDraft, search: &
     if ui.button(tl!("Show All Menu Items")).clicked() {
         draft.hidden.clear();
     }
-    let items: Vec<&Row> = rows.iter().filter(|row| row.label != "---" && search.finds(row)).collect();
+    let nodes = menus_tree(rows);
+    let lines = menus_lines(&nodes, &draft.hidden, tree, search);
     let colors = menu_color_entries();
     let height = ui.spacing().interact_size.y;
+    let lang = crate::i18n::current();
     // PLAN: the framework `Table` draws a value in each cell and cannot hold a Checkbox or a Select, so the rows are laid out by hand.
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, height, items.len(), |ui, range| {
-        for row in &items[range] {
-            let id = row.command.id.as_str();
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, height, lines.len(), |ui, range| {
+        for line in &lines[range] {
+            let id = line.key.as_str();
+            let name = match (line.row, line.title.as_deref()) {
+                (Some(row), _) => crate::i18n::tr_id(lang, row.command.id.as_str(), &row.label).to_string(),
+                (None, Some(title)) if line.depth > 0 => format!("{}>", crate::i18n::tr(lang, title)),
+                (None, title) => crate::i18n::tr(lang, title.unwrap_or_default()).to_string(),
+            };
             with_env(
                 ui,
                 |set| set.id_salt = Some(egui::Id::unique(id)),
                 |ui| {
-                    LayoutRow::new().show(ui, |ui, _| {
-                        Text::new(format!("{} › {}", row.path.join(" › "), row.label)).show(ui);
-                        // Items that can't be hidden (File › Close, Save…, Edit › Menus…) have no visibility
-                        // control at all, as in the reference application (#5096, #14335).
-                        if MenuCustomization::hideable(id) {
-                            let visible = !draft.hidden.contains(id);
-                            let shown = Checkbox::new(Bind::given(visible)).label(tl!("Visible").to_string()).show(ui);
-                            match shown.events.value() {
-                                Some(&true) => {
-                                    draft.hidden.remove(id);
-                                }
-                                Some(&false) => {
-                                    draft.hidden.insert(id.to_owned());
-                                }
-                                None => {}
-                            }
-                        }
-                        let current = draft.colors.get(id).map_or("none", String::as_str).to_owned();
-                        let current = MENU_COLORS.iter().copied().find(|c| *c == current).unwrap_or("none");
-                        let picked = Select::new(tl!("Color").to_string(), Bind::given(current), &colors).show(ui);
-                        if let Some(&color) = picked.events.value() {
-                            if color == "none" {
-                                draft.colors.remove(id);
-                            } else {
-                                draft.colors.insert(id.to_owned(), color.to_owned());
-                            }
-                        }
-                    });
+                    // A row of a tree drawn as plain rows: one indent step per depth.
+                    let depth = u8::try_from(line.depth).unwrap_or(u8::MAX);
+                    LayoutRow::new().indent(depth).show(ui, |ui, _| menus_line(ui, line, &name, draft, tree, &colors));
                 },
             );
         }
     });
     *draft != before
+}
+
+/// One row of the tree: the indent, the disclosure of a menu, the name, then (below the top level) the Visibility
+/// button and the Color list.
+fn menus_line(ui: &mut egui::Ui, line: &MenusLine<'_>, name: &str, draft: &mut MenusDraft, tree: &mut MenusTree, colors: &[Entry<&'static str>]) {
+    let id = line.key.as_str();
+    // An empty cell where a row has no disclosure or no Visibility button: the glyph's side and the row's gap after it,
+    // so the names of a level line up.
+    let icon = {
+        let env = Env::of(ui);
+        let tokens = env.tokens.tokens();
+        tokens.size.icon.md + tokens.space.gap.row
+    };
+    if line.row.is_none() {
+        // The open state is the tree's, not the draft's: a search shows its menus open without opening them for later.
+        let shown = Disclosure::new(Bind::given(line.open)).label(name.to_owned()).id_salt("open").show(ui);
+        if let Some(&open) = shown.events.value() {
+            if open {
+                tree.expanded.insert(line.key.clone());
+            } else {
+                tree.expanded.remove(&line.key);
+            }
+        }
+    } else {
+        ui.add_space(icon);
+    }
+    let selected = tree.selected.as_deref() == Some(id);
+    // The name is the row's selection: a press selects it (again), and it shows pressed while selected.
+    let picked = ToggleButton::new(name.to_owned(), Bind::given(selected)).variant(Variant::GHOST).id_salt("name").show(ui);
+    if picked.events.value().is_some() {
+        tree.selected = Some(line.key.clone());
+    }
+    // Top-level menus have no Visibility or Color cell.
+    if line.depth == 0 {
+        return;
+    }
+    let hidden = draft.hidden.contains(id);
+    // Items that can't be hidden (File › Close, Save…, Edit › Menus…) have no visibility control at all, as in the
+    // reference application (#5096, #14335).
+    if MenuCustomization::hideable(id) {
+        // Inside a hidden submenu the button is greyed and does nothing; the row's own state stays.
+        let shown = ToggleButton::new(tl!("Visibility").to_string(), Bind::given(!hidden))
+            .on_icon(IconSpec::svg(IconId::new("eye")))
+            .icon_only()
+            .enabled(!line.in_hidden)
+            .id_salt("visibility")
+            .show(ui);
+        match shown.events.value() {
+            Some(&true) => {
+                draft.hidden.remove(id);
+            }
+            Some(&false) => {
+                draft.hidden.insert(id.to_owned());
+            }
+            None => {}
+        }
+    } else {
+        ui.add_space(icon);
+    }
+    let current = draft.colors.get(id).map_or("none", String::as_str).to_owned();
+    let current = MENU_COLORS.iter().copied().find(|c| *c == current).unwrap_or("none");
+    ui.scope(|ui| {
+        // A hidden row keeps its colour, shown greyed.
+        if hidden {
+            ui.multiply_opacity(0.5);
+        }
+        let mut select = Select::new(tl!("Color").to_string(), Bind::given(current), colors).enabled(!line.in_hidden);
+        if line.in_hidden {
+            select = select.tooltip(tl!(COLOR_BLOCKED).to_string()).description(tl!(COLOR_BLOCKED).to_string());
+        }
+        let picked = select.show(ui);
+        if let Some(&color) = picked.events.value() {
+            if color == "none" {
+                draft.colors.remove(id);
+            } else {
+                draft.colors.insert(id.to_owned(), color.to_owned());
+            }
+        }
+    });
 }
 
 /// The Menus tab's Color list (#14336), as the reference application has it: None, a separator,

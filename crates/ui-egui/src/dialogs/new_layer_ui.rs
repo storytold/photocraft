@@ -48,6 +48,13 @@ pub(crate) fn layer_opacity_param() -> Param {
     Param::new("opacity", tl!("Opacity:"), ParamKind::range(0.0, 100.0, 100.0, SliderScale::Linear)).decimals(0).unit(UnitKind::Percent).popup_slider()
 }
 
+/// New Layer's Opacity field reads typed text as the field does by default (the region's decimal mark, "50%"), and a
+/// cleared field as 0 %, as the reference application does (#17372).
+fn new_layer_opacity_param(ctx: &egui::Context) -> Param {
+    let reader = craft::ui::runtime::env::Env::of_root(ctx).units().reader(Some(UnitKind::Percent));
+    layer_opacity_param().codec(craft::behavior::NumberCodec::new(reader, 0).empty_as(0.0))
+}
+
 pub(crate) fn layer_mode_param(doc: &Document) -> Param {
     super::blend_options::blend_param("mode", tl!("Mode:"), false, BlendMode::Normal)
         .disabled_options(photocraft_engine::new_layer::greyed_modes(doc).iter().map(|mode| mode.key()))
@@ -75,23 +82,34 @@ pub(crate) fn open_from_footer(app: &mut PhotocraftApp, request: &Value) -> Resu
     open_with_origin(app, request.clone())
 }
 
+/// The character of "Use previous layer to create clipping mask" its access key P underlines: the first "p" of
+/// "clipping", as in the reference application (#18168).
+const CLIPPING_P: usize = 32;
+
 fn open_with_origin(app: &mut PhotocraftApp, origin: Value) -> Result<DialogId, String> {
     let doc = &app.session.active().ok_or("no document open")?.doc;
     let name = doc.next_layer_suggestion();
     let mode_row = layer_mode_param(doc);
+    let opacity_row = new_layer_opacity_param(app.ctx());
     Ok(params::open_param(app, COMMAND, DialogFields::new(), origin, move |fields: &mut DialogFields| {
         let neutral_modes: Vec<String> =
             BlendMode::LAYER_MODES.into_iter().filter(|m| neutral_color(*m).is_some()).map(|mode| mode.key().to_string()).collect();
         // The rows of the reference application: Name and Color, the clipping check box, Mode and Opacity, then the
-        // neutral fill and its swatch; OK and Cancel stand in a column on the right.
+        // neutral fill and its swatch; OK and Cancel stand in a column on the right. Each row has the reference
+        // application's Alt+letter access key (#18168); Name and the neutral fill share N, and a press reaches the
+        // next enabled one after the focused row.
         let rows = vec![
             // Layer names are not limited to the single-line field's default 1024 characters.
-            Param::new("name", tl!("Name:"), ParamKind::text(name.clone())).max_chars(usize::MAX).beside_next(),
-            color_param(),
-            Param::new("clipToPrevious", tl!("Use previous layer to create clipping mask"), ParamKind::bool(false)),
-            mode_row.clone(),
-            layer_opacity_param(),
-            Param::new("fillNeutral", tl!("Fill with neutral color"), ParamKind::bool(false)).enabled_when_in("mode", neutral_modes).beside_next(),
+            Param::new("name", tl!("Name:"), ParamKind::text(name.clone())).max_chars(usize::MAX).beside_next().access_key('N'),
+            color_param().access_key('C'),
+            // The underline sits on the first "p" of "clipping", not on the "p" of "previous".
+            Param::new("clipToPrevious", tl!("Use previous layer to create clipping mask"), ParamKind::bool(false)).access_key_at('P', CLIPPING_P),
+            mode_row.clone().access_key('M'),
+            opacity_row.clone().access_key('O'),
+            Param::new("fillNeutral", tl!("Fill with neutral color"), ParamKind::bool(false))
+                .enabled_when_in("mode", neutral_modes)
+                .beside_next()
+                .access_key('N'),
             neutral_swatch(),
         ];
         ParamDialog::command(COMMAND, tl!("New Layer"), rows).values(Bind::bound(fields)).shaped(|dialog| dialog.button_place(ButtonPlace::Side))
@@ -122,7 +140,8 @@ fn flag(f: &DialogFields, k: &str) -> bool {
 /// The `layer.new.layer` params the dialog stands for (opacity is a percentage in the dialog).
 pub fn params(f: &DialogFields) -> Value {
     let mode = mode(f);
-    let opacity = f.number("opacity").filter(|o| o.is_finite()).unwrap_or(100.0).clamp(0.0, 100.0) / 100.0;
+    // Whole percents (#17372): a value set with a fraction, as automation can, is rounded as a typed one is.
+    let opacity = f.number("opacity").filter(|o| o.is_finite()).unwrap_or(100.0).round().clamp(0.0, 100.0) / 100.0;
     let mut p = json!({
         "clipToPrevious": flag(f, "clipToPrevious"),
         "color": f.text("color").and_then(LabelColor::from_id).unwrap_or_default().id(),
@@ -197,6 +216,10 @@ mod new_layer_layout_tests;
 #[cfg(test)]
 #[path = "new_layer_greyed_modes_tests.rs"]
 mod new_layer_greyed_modes_tests;
+
+#[cfg(test)]
+#[path = "new_layer_access_keys_tests.rs"]
+mod new_layer_access_keys_tests;
 
 #[cfg(test)]
 mod tests {
@@ -295,3 +318,7 @@ mod tests {
 #[cfg(test)]
 #[path = "new_layer_opacity_slider_tests.rs"]
 mod new_layer_opacity_slider_tests;
+
+#[cfg(test)]
+#[path = "new_layer_opacity_field_tests.rs"]
+mod new_layer_opacity_field_tests;

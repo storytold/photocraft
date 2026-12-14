@@ -589,6 +589,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     crate::tools::perspective_crop_ui::switch_answer,
     crate::tools::perspective_crop_ui::invalid_answer,
     live_shape_prompt::answer,
+    full_screen_notice::answer,
     video_transform_prompt::answer,
     crate::menus::invoke::answer_point_overflow,
     move_background_prompt::answer,
@@ -602,9 +603,11 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     preset_group_prompt::answer,
     crate::panels::preset_browser::answer_tool_preset_delete,
     crate::panels::preset_panels::new_tool_preset::answer,
+    crate::panels::preset_panels::tool_preset_sets::answer,
     crate::prefs_ui::shortcuts::answer,
     crate::panels::preset_browser::answer_tool_preset_name_alert,
     open_prompt::answer_prompt,
+    crate::type_panels_ui::spelling::answer,
     alerts::answer,
     crate::view_cmds::dialogs::data_sets_answer,
     contact_sheet_ui::answer,
@@ -1035,6 +1038,7 @@ pub(super) mod filter_preview_ui;
 pub(super) mod filter_preview_worker;
 pub(crate) mod find_replace_ui;
 pub(crate) mod format_prompts;
+pub(crate) mod full_screen_notice;
 pub mod gallery_ui;
 pub(crate) mod grayscale_mode_prompt;
 #[cfg(test)]

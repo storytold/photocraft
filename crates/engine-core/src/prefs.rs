@@ -766,11 +766,12 @@ pub use saved::{LEGACY_PREFS_FILE, SavedPrefs, SavedPrefsExt, parse_legacy_prefs
 #[cfg(not(target_arch = "wasm32"))]
 pub use saved::{read_saved, settle_loaded, store_options};
 pub use shortcuts::{
-    ALTERNATE_SHORTCUTS, BindKind, INVALID_MENU_KEY, LEGACY_UNDO_SHORTCUTS, LOAD_SLOTS, LegacyChannelLayout, MAX_ALTERNATES, MIXER_BRUSH_COMMANDS,
-    PLAY_SHORTCUT_PREFIX, ShortcutSet, TARGET_SLOTS, TEMPORARY_TOOLS, alternate_keys, bindable_items, conflicts, default_alternates, is_action_key,
-    is_default_key, is_menu_command, legacy_channel_key, legacy_channel_layout, legacy_channel_shortcuts, legacy_channel_slot, menu_key_allowed,
-    normalize_shortcut, replaced_by_legacy_channel_keys, reserved_shortcut, undo_key,
+    ALTERNATE_SHORTCUTS, BindKind, INVALID_MENU_KEY, INVALID_TOOL_KEY, LEGACY_UNDO_SHORTCUTS, LOAD_SLOTS, LegacyChannelLayout, MAX_ALTERNATES,
+    MIXER_BRUSH_COMMANDS, PLAY_SHORTCUT_PREFIX, ShortcutSet, TARGET_SLOTS, TEMPORARY_TOOLS, alternate_keys, bindable_items, conflicts, default_alternates,
+    is_action_key, is_default_key, is_menu_command, legacy_channel_key, legacy_channel_layout, legacy_channel_shortcuts, legacy_channel_slot, menu_key_allowed,
+    normalize_shortcut, replaced_by_legacy_channel_keys, reserved_shortcut, tool_key_allowed, undo_key,
 };
+pub use shortcuts::{drop_invalid_tool_keys, tool_binding_allowed, tool_key_stored};
 use store::read_lenient;
 pub use store::{InvalidPref, PREFS_VERSION, PrefsStore, read_section};
 pub use validate::{
@@ -1799,22 +1800,46 @@ impl Default for HistoryOptions {
     }
 }
 
-/// Edit › Menus: hidden items and item colours, by command id.
+/// Edit › Menus: hidden items and item colours, by command id, and hidden or coloured submenus,
+/// by submenu id ([`MenuCustomization::submenu_id`], "Edit > Paste Special", #14338).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct MenuCustomization {
+    /// Command ids and submenu ids. A hidden submenu leaves the menus with everything in it; the
+    /// items inside keep their own entries here.
     pub hidden: Vec<String>,
-    /// Command id → colour name (red, orange, yellow, green, blue, violet, gray).
+    /// Command id or submenu id → colour name ([`MENU_COLORS`]). A submenu's colour is its own
+    /// row's, not the colour of the items inside it.
     pub colors: BTreeMap<String, String>,
 }
+
+/// What joins the titles of a submenu id: "Edit > Paste Special". No command id holds it.
+pub const SUBMENU_SEPARATOR: &str = " > ";
 
 impl MenuCustomization {
     /// False for the items Edit › Menus can't hide, as measured in the reference application
     /// (#14335): File › Clear Recent File List, Close, Save, Save As…, Save a Copy… and Exit, and
     /// Edit › Menus… (the way back into this dialog). Edit › Keyboard Shortcuts…, the Preferences
     /// pages and the Help items can be hidden; any item can still be coloured.
+    ///
+    /// A submenu is hideable unless it holds one of those items: File › Open Recent, whose Clear
+    /// Recent File List would go with it. The reference application's answer there was not
+    /// measured, so the item stays reachable, as before submenus could be hidden (#14338).
     pub fn hideable(id: &str) -> bool {
-        !matches!(id, "file.clearRecent" | "file.close" | "file.save" | "file.saveAs" | "file.saveACopy" | "file.exit" | "edit.menus")
+        !matches!(id, "file.clearRecent" | "file.close" | "file.save" | "file.saveAs" | "file.saveACopy" | "file.exit" | "edit.menus" | "File > Open Recent")
+    }
+
+    /// The id of the submenu at `path`, its English titles from the top-level menu on:
+    /// `["Edit", "Paste Special"]` is "Edit > Paste Special".
+    pub fn submenu_id<S: AsRef<str>>(path: &[S]) -> String {
+        path.iter().map(AsRef::as_ref).collect::<Vec<_>>().join(SUBMENU_SEPARATOR)
+    }
+
+    /// The path of the submenu `id` names: two or more titles, none of them empty. `None` for a
+    /// command id.
+    pub fn submenu_path(id: &str) -> Option<Vec<&str>> {
+        let path: Vec<&str> = id.split(SUBMENU_SEPARATOR).collect();
+        (path.len() > 1 && path.iter().all(|title| !title.trim().is_empty() && title.trim() == *title)).then_some(path)
     }
 
     /// Whether the menus leave `id` out. Items that can't be hidden stay shown even when an

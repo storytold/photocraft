@@ -684,6 +684,8 @@ pub(crate) const COMMAND_SOURCES: &[CommandSource] = &[
     CommandSource { name: "canvasColor", states: no_states, run: crate::canvas_tool_menu::run_canvas_color },
     // The options bar's engine-command buttons: their commands run through `shortcuts::handle`.
     CommandSource { name: "selection", states: crate::panels::options_bar::selection::source_states, run: |_, _, _| false },
+    // The dock's tab menu: its Auto-Show Hidden Panels row's check (#11405); the row runs `prefs.set`.
+    CommandSource { name: "dockTab", states: crate::panels::panel_docking::source_states, run: |_, _, _| false },
 ];
 
 /// Every source by its name, with its states: the command sources, then the panels, each under its panel id. A later

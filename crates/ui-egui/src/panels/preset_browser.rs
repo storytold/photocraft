@@ -35,7 +35,8 @@ use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::Arc;
 
 use super::preset_panels::{
-    PresetUi, ToolPresetsListStyle, current_tool_only, remember_current_tool_only, remember_tool_presets_list_style, run, tool_presets, tool_presets_list_style,
+    PresetUi, ToolPresetsListStyle, current_tool_only, remember_current_tool_only, remember_tool_presets_list_style, run, tool_preset_sets, tool_presets,
+    tool_presets_list_style,
 };
 use crate::PhotocraftApp;
 use crate::state::Tool;
@@ -291,6 +292,8 @@ struct Look<'a> {
     row_items: Option<RowItems<'a>>,
     /// A number that changes whenever `row_items` would answer differently.
     host_version: Option<u64>,
+    /// A right-click that hits no row opens no row menu, also while a preset is selected.
+    row_menu_needs_row: bool,
 }
 
 /// Shows `panel`'s browser over the presets of `source`, and returns its events with the keys of the rows it showed,
@@ -341,6 +344,9 @@ fn show(
     }
     if let Some(version) = look.host_version {
         browser = browser.host_version(version);
+    }
+    if look.row_menu_needs_row {
+        browser = browser.row_menu_needs_row(true);
     }
     let out = browser.browser_id(browser_id(panel)).default_open(DefaultOpen::First).thumb_range(THUMB_RANGE).drop_zone(zone).footer(footer).show(ui);
     presets.browsers.insert(panel.id.to_string(), state);
@@ -1034,6 +1040,10 @@ pub fn finish_custom_shape(app: &mut PhotocraftApp, rect: [f64; 4], keep: bool, 
 #[path = "tool_presets_panel_menu_tests.rs"]
 mod tool_presets_panel_menu_tests;
 
+#[cfg(test)]
+#[path = "tool_presets_empty_area_right_click_tests.rs"]
+mod tool_presets_empty_area_right_click_tests;
+
 /// The command value of the Tool Presets row menu's Convert to Brush Preset.
 const CONVERT_TO_BRUSH_PRESET: &str = "convertToBrushPreset";
 
@@ -1075,6 +1085,8 @@ pub fn tool_presets_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         list_style: Some(list_style),
         row_items: Some(Box::new(|key: &PresetKey| tool_preset_row_items(&presets, key))),
         host_version: Some(version.finish()),
+        // A right-click below the rows opens nothing, as in the reference application (#19815).
+        row_menu_needs_row: true,
         ..Look::default()
     };
     let (events, keys) = show(&mut app.ui.presets_ui, zone, ui, TOOL_PRESETS, &source, look);
@@ -1149,7 +1161,7 @@ fn tool_presets_rows_style(style: ToolPresetsListStyle, env: &Env) -> PresetList
 }
 
 /// The Tool Presets panel's own menu rows; the dock adds Close and the group rows after them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft::ui::contract::CommandSet)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft::ui::contract::CommandSet, MemoProps)]
 #[command(prefix = "toolPresetsPanel", scope = "app")]
 pub(crate) enum ToolPresetsCommand {
     /// Store the current tool's options as a new preset, as the footer's New button does.
@@ -1185,6 +1197,27 @@ pub(crate) enum ToolPresetsCommand {
     /// Open the Preset Manager.
     #[command(label = "Preset Manager…")]
     PresetManager,
+    /// Ask to replace the list with the default presets, or append them (#17820).
+    #[command(label = "Reset Tool Presets…")]
+    ResetPresets,
+    /// Append the tool presets of a chosen file.
+    #[command(label = "Load Tool Presets…")]
+    LoadPresets,
+    /// Save every tool preset to a file, which the menu then lists.
+    #[command(label = "Save Tool Presets…")]
+    SavePresets,
+    /// Ask to save the list, then put a chosen file's tool presets in its place.
+    #[command(label = "Replace Tool Presets…")]
+    ReplacePresets,
+    /// Ask to replace the list with the bundled print-size set, or append it.
+    #[command(label = "Print Size Presets")]
+    PrintSizeSet,
+    /// Ask to replace the list with the bundled type set, or append it.
+    #[command(label = "Type Size Presets")]
+    TypeSet,
+    /// Ask to replace the list with a saved set, or append it; its row carries the set's `path`.
+    #[command(label = "Saved Tool Preset Set")]
+    SavedSet,
 }
 
 /// The selected tool preset when the panel lists it: Rename and Delete act on it alone, so a preset that Current Tool
@@ -1194,16 +1227,19 @@ fn visible_tool_preset(app: &PhotocraftApp) -> Option<String> {
     tool_presets::listed(app).iter().any(|(name, _)| name == selected).then(|| selected.clone())
 }
 
-/// The Tool Presets panel menu's rows, in the reference application's order.
-pub(crate) fn tool_presets_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
+/// The Tool Presets panel menu's rows, in the reference application's order; the saved sets come last, by name, each
+/// under its file name.
+pub(crate) fn tool_presets_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
     use ToolPresetsCommand as C;
-    let groups: [&[ToolPresetsCommand]; 6] = [
+    let groups: [&[ToolPresetsCommand]; 8] = [
         &[C::New],
         &[C::Rename, C::Delete],
         &[C::ShowAll, C::ShowCurrent],
         &[C::TextOnly, C::SmallList, C::LargeList],
         &[C::ResetTool, C::ResetAllTools],
         &[C::PresetManager],
+        &[C::ResetPresets, C::LoadPresets, C::SavePresets, C::ReplacePresets],
+        &[C::PrintSizeSet, C::TypeSet],
     ];
     let mut rows = Vec::new();
     for (at, group) in groups.iter().enumerate() {
@@ -1212,7 +1248,43 @@ pub(crate) fn tool_presets_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
         }
         rows.extend(group.iter().map(|&command| PanelRow::Command(CommandRef::from(command))));
     }
+    let saved = photocraft_engine::presets::tools::saved_sets(&app.session);
+    if !saved.is_empty() {
+        rows.push(PanelRow::Separator);
+    }
+    for (name, path) in saved {
+        let mut command = CommandRef::from(C::SavedSet);
+        command.params = json!({"path": path});
+        rows.push(PanelRow::Labelled(name.into(), command));
+    }
     rows
+}
+
+/// The Tool Presets panel menu's rows as menu entries, with the panel menu's titles and enabled and checked rules and
+/// no shortcuts: the options bar's tool preset picker shows them in its gear menu (#16797). The dock's Close rows and
+/// the saved sets, which a picker entry cannot name, are not among them.
+pub(crate) fn tool_presets_menu_entries(app: &PhotocraftApp) -> Vec<Entry<ToolPresetsCommand>> {
+    let states = ToolPresetsMenuFacts::of(app).states();
+    let mut rows = tool_presets_rows(app);
+    rows.retain(|row| !matches!(row, PanelRow::Labelled(..)));
+    while matches!(rows.last(), Some(PanelRow::Separator)) {
+        rows.pop();
+    }
+    rows.into_iter()
+        .filter_map(|row| match row {
+            PanelRow::Command(command) => {
+                let value = ToolPresetsCommand::from_ref(&command)?;
+                let state = states.iter().find(|(listed, _)| *listed == command).map(|(_, state)| state.clone()).unwrap_or_default();
+                let entry = Entry::new(value, tool_presets_title(value).to_owned()).enabled(state.is_enabled());
+                Some(match state.is_checked() {
+                    Some(on) => entry.checked(on),
+                    None => entry,
+                })
+            }
+            PanelRow::Separator => Some(Entry::separator()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// What the Tool Presets menu's states read: whether a listed preset is selected, Current Tool Only and the list style.
@@ -1223,6 +1295,8 @@ struct ToolPresetsMenuFacts {
     style: ToolPresetsListStyle,
     /// The interface language: the states carry translated titles.
     lang: String,
+    /// The saved sets' paths: each has its own row.
+    saved_sets: Vec<String>,
 }
 
 impl ToolPresetsMenuFacts {
@@ -1232,6 +1306,7 @@ impl ToolPresetsMenuFacts {
             current_tool_only: current_tool_only(app),
             style: tool_presets_list_style(app),
             lang: crate::i18n::current().code().to_owned(),
+            saved_sets: app.session.presets().tool_preset_sets.clone(),
         }
     }
 
@@ -1260,7 +1335,7 @@ pub(crate) fn tool_presets_source_states(app: &PhotocraftApp, name: &'static str
     crate::app::framework::derived_states(app, name, &facts, || {
         let mut states = facts.states();
         for command in tool_presets_rows(app).into_iter().filter_map(|row| match row {
-            PanelRow::Command(command) => Some(command),
+            PanelRow::Command(command) | PanelRow::Labelled(_, command) => Some(command),
             _ => None,
         }) {
             if !states.iter().any(|(listed, _)| *listed == command) {
@@ -1270,7 +1345,8 @@ pub(crate) fn tool_presets_source_states(app: &PhotocraftApp, name: &'static str
         states
             .into_iter()
             .map(|(command, state)| {
-                let title = ToolPresetsCommand::from_ref(&command).map(tool_presets_title);
+                // A saved set's row is titled by its file name.
+                let title = ToolPresetsCommand::from_ref(&command).filter(|c| *c != ToolPresetsCommand::SavedSet).map(tool_presets_title);
                 (
                     command,
                     match title {
@@ -1298,6 +1374,13 @@ fn tool_presets_title(command: ToolPresetsCommand) -> &'static str {
         C::ResetTool => tl!("Reset Tool"),
         C::ResetAllTools => tl!("Reset All Tools"),
         C::PresetManager => tl!("Preset Manager…"),
+        C::ResetPresets => tl!("Reset Tool Presets…"),
+        C::LoadPresets => tl!("Load Tool Presets…"),
+        C::SavePresets => tl!("Save Tool Presets…"),
+        C::ReplacePresets => tl!("Replace Tool Presets…"),
+        C::PrintSizeSet => tool_preset_sets::bundled_label(photocraft_engine::presets::tools::PRINT_SIZE_SET),
+        C::TypeSet => tool_preset_sets::bundled_label(photocraft_engine::presets::tools::TYPE_SET),
+        C::SavedSet => tl!("Saved Tool Preset Set"),
     }
 }
 
@@ -1332,6 +1415,18 @@ pub(crate) fn tool_presets_run(app: &mut PhotocraftApp, ctx: &egui::Context, cmd
         ToolPresetsCommand::ResetAllTools => menu_command(app, crate::tools::tool_reset::RESET_ALL),
         // PLAN: the Preset Manager has no Tools type yet; it opens on its first type until one exists.
         ToolPresetsCommand::PresetManager => menu_command(app, "edit.presets.presetManager"),
+        ToolPresetsCommand::ResetPresets => tool_preset_sets::ask_replace(app, tool_preset_sets::Source::Defaults),
+        ToolPresetsCommand::LoadPresets => tool_preset_sets::load(app, "append"),
+        ToolPresetsCommand::SavePresets => tool_preset_sets::save(app, None),
+        ToolPresetsCommand::ReplacePresets => tool_preset_sets::ask_save(app, tool_preset_sets::Then::LoadInstead),
+        ToolPresetsCommand::PrintSizeSet => {
+            tool_preset_sets::ask_replace(app, tool_preset_sets::Source::Bundled(photocraft_engine::presets::tools::PRINT_SIZE_SET));
+        }
+        ToolPresetsCommand::TypeSet => tool_preset_sets::ask_replace(app, tool_preset_sets::Source::Bundled(photocraft_engine::presets::tools::TYPE_SET)),
+        ToolPresetsCommand::SavedSet => match cmd.params.get("path").and_then(Value::as_str) {
+            Some(path) => tool_preset_sets::ask_replace(app, tool_preset_sets::Source::Saved(path.to_owned())),
+            None => crate::dialogs::alerts::report_error(app, tl!("Choose a saved tool preset set from the Tool Presets panel menu.")),
+        },
     }
     ctx.request_repaint();
     true
@@ -1974,6 +2069,10 @@ mod tool_presets_highlight_tests;
 #[cfg(test)]
 #[path = "preset_panels/tool_presets_new_dialog_tests.rs"]
 mod tool_presets_new_dialog_tests;
+
+#[cfg(test)]
+#[path = "preset_panels/tool_preset_sets_tests.rs"]
+mod tool_preset_sets_tests;
 
 #[cfg(test)]
 #[path = "gradients_panel_thumbnail_tests.rs"]

@@ -104,7 +104,6 @@ use filter_preview::filter_preview_display_doc;
 pub(crate) use filter_preview::filter_preview_factor;
 pub(crate) use navigator::NavigatorCache;
 pub use navigator::{NAVIGATOR_SIDE, navigator_gpu_view, navigator_texture, navigator_waits_for_gpu};
-#[cfg(test)]
 pub(crate) use raster_source::CompositePrep;
 pub(crate) use raster_source::SourceLogs;
 pub(crate) use sampling::composite_color;
@@ -315,6 +314,9 @@ mod art_history_shift_click_tests;
 
 #[cfg(test)]
 mod brush_leash_pref_tests;
+
+#[cfg(test)]
+mod warp_context_menu_tests;
 
 #[cfg(test)]
 mod rotation_preview_isolation_tests {

@@ -419,6 +419,7 @@ pub(crate) fn insert_fill_layer(
     let fill = Fill::Pattern { name: pat.name.clone(), scale, id: pat.id.clone(), angle, link, phase };
     let mut l = Layer::new(doc.next_layer_name("Pattern Fill"), LayerContent::Fill(fill));
     crate::commands::mask_new_layer(doc, &mut l, p, "layer.newFillLayer.pattern", default_mask)?;
+    origin_phase(doc, &mut l);
     // Like Photoshop, an empty pixel layer selected becomes the fill layer instead of getting one
     // above it; it keeps its place, opacity and blending, and a name the user gave it.
     if let Some(id) = *active
@@ -436,6 +437,62 @@ pub(crate) fn insert_fill_layer(
     let id = crate::layer_place::insert_new(doc, *active, l, crate::layer_place::Place::Auto);
     *active = Some(id);
     Ok(id)
+}
+
+/// Where the compositor anchors a Pattern Fill of `l` with Link with Layer `link`: the top-left of
+/// the layer's frame ([`photocraft_compose::fill_frame`]), which a layer mask made from a selection
+/// moves to the selection's corner (#19912). A stored phase is relative to it; the `phase` of
+/// `layer.newFillLayer.pattern` and `layer.fill.pattern.set`, and the Pattern Fill dialog, are
+/// relative to the document origin, so Snap to Origin puts the tiles there. A vector mask from a
+/// path keeps its anchor, as before, and an unlinked pattern is already anchored at the origin.
+pub fn phase_anchor(doc: &Document, l: &Layer, link: bool) -> (i32, i32) {
+    if !link || l.vector_mask.is_some() {
+        return (0, 0);
+    }
+    let frame = photocraft_compose::fill_frame(l, doc.bounds());
+    if frame.is_empty() { (0, 0) } else { (frame.x0, frame.y0) }
+}
+
+/// `phase` moved by `by` (an anchor, negated with `sign` -1 to store a document phase).
+pub(crate) fn shift_phase(phase: (f32, f32), by: (i32, i32), sign: i32) -> (f32, f32) {
+    let shift = |v: f32, d: i32| (f64::from(v) + f64::from(sign) * f64::from(d)) as f32;
+    (shift(phase.0, by.0), shift(phase.1, by.1))
+}
+
+/// The anchor ([`phase_anchor`]) of layer `id` when it is a Pattern Fill layer.
+pub(crate) fn fill_anchor(doc: &Document, id: photocraft_doc::LayerId) -> Option<(i32, i32)> {
+    let l = doc.layer(id)?;
+    let LayerContent::Fill(Fill::Pattern { link, .. }) = &l.content else { return None };
+    Some(phase_anchor(doc, l, *link))
+}
+
+/// After an edit that changed the frame of layer `id` without moving it (its layer mask deleted,
+/// replaced, disabled or enabled), re-anchors a Pattern Fill's stored phase from `before` (its
+/// [`fill_anchor`] before the edit) to the new anchor, so the tiles stay where they are (#19912).
+pub(crate) fn keep_tiles_in_place(doc: &mut Document, id: photocraft_doc::LayerId, before: Option<(i32, i32)>) {
+    let (Some(before), Some(after)) = (before, fill_anchor(doc, id)) else { return };
+    if before == after {
+        return;
+    }
+    if let Some(LayerContent::Fill(Fill::Pattern { phase, .. })) = doc.layer_mut(id).map(|l| &mut l.content) {
+        *phase = reanchored(*phase, before, after);
+    }
+}
+
+/// A stored `phase` relative to anchor `from`, re-stored relative to anchor `to` (same tiles).
+pub(crate) fn reanchored(phase: (f32, f32), from: (i32, i32), to: (i32, i32)) -> (f32, f32) {
+    let shift = |v: f32, f: i32, t: i32| (f64::from(v) + f64::from(f) - f64::from(t)) as f32;
+    (shift(phase.0, from.0, to.0), shift(phase.1, from.1, to.1))
+}
+
+/// Stores the document phase of a new Pattern Fill layer `l` relative to its anchor, so its tiles
+/// start at the document origin plus that phase and the layer still carries its pattern when it moves.
+fn origin_phase(doc: &Document, l: &mut Layer) {
+    let LayerContent::Fill(Fill::Pattern { link, .. }) = &l.content else { return };
+    let anchor = phase_anchor(doc, l, *link);
+    if let LayerContent::Fill(Fill::Pattern { phase, .. }) = &mut l.content {
+        *phase = shift_phase(*phase, anchor, -1);
+    }
 }
 
 /// A name new layers get ("Layer 3"), so not one the user chose.

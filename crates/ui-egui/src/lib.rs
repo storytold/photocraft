@@ -870,6 +870,8 @@ mod paint_bucket_pattern_picker_tests;
 #[cfg(test)]
 mod panel_layers_missing_font_badge_tests;
 #[cfg(test)]
+mod panel_tab_menu_tests;
+#[cfg(test)]
 mod patch_click_deselects_tests;
 #[cfg(test)]
 mod patch_rasterize_prompt_tests;
@@ -1228,6 +1230,8 @@ mod options_bar_lead_centred_tests;
 mod options_bar_mode_wheel_tests;
 
 #[cfg(test)]
+mod options_bar_preset_gear_menu_tests;
+#[cfg(test)]
 mod options_bar_preset_picker_row_tooltip_tests;
 #[cfg(test)]
 mod options_bar_preset_picker_tests;
@@ -1239,9 +1243,15 @@ mod type_options_style_wheel_tests;
 mod gradient_behind_mode_bar_tests;
 
 #[cfg(test)]
+mod options_bar_arrow_key_steps_tests;
+#[cfg(test)]
+mod options_bar_field_drag_tests;
+#[cfg(test)]
 mod options_bar_percent_arrow_repeat_tests;
 #[cfg(test)]
 mod options_bar_percent_slider_popup_tests;
+#[cfg(test)]
+mod options_bar_unit_menu_tests;
 
 #[cfg(test)]
 mod options_bar_typed_plus_sign_tests;

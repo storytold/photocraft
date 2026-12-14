@@ -169,8 +169,13 @@ impl<'a> NumberCell<'a> {
         }
         let mut out = NumberCellOutput { events: EditEvents::default(), out_of_range: None, rounded: false, focused: false };
         Field::new(caption.clone()).enabled(enabled).side(side).sizing(Sizing::Content).show(ui, |ui, _| {
-            let mut field =
-                NumberField::named(caption.clone(), value.reborrowed()).range(range.clone()).leading_plus_absolute(leading_plus_absolute).scrub_by_label();
+            let mut field = NumberField::named(caption.clone(), value.reborrowed())
+                .range(range.clone())
+                .leading_plus_absolute(leading_plus_absolute)
+                // An options bar's field: only the label or icon scrubs, a drag on the field selects (#16814).
+                .label_scrub_only()
+                // An options bar's arrow keys: a step from the value as it is, Shift ten, no Alt, Ctrl or Page steps (#16807).
+                .bar_steps();
             if whole {
                 let codec = NumberCodec::new(Env::of(ui).units().reader(unit_kind), 0);
                 field = field.step(1.0).codec(codec);

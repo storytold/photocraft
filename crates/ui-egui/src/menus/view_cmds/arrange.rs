@@ -1,7 +1,7 @@
 use craft::behavior::canvas::ZoomScheme;
 use craft::behavior::kurbo::{Point, Rect as DocRect, Size};
 use craft::behavior::placement::{cascade, cascade_rects};
-use craft::ui::canvas::{CanvasScrollbars, CanvasSpace, ToolHost};
+use craft::ui::canvas::{CanvasScrollbars, CanvasSpace, ToolHost, ViewRequest};
 use craft::ui::docking::{ArrangeCommands, ArrangeSpace, Arranged, arrange as run_arrange};
 use photocraft_doc::DocId;
 
@@ -87,6 +87,57 @@ pub(super) fn space(app: &PhotocraftApp) -> ArrangeSpace<DocId> {
     ArrangeSpace::new(area, area.size() * 0.5, step, app.session.active().map(|st| st.doc.id))
 }
 
+/// Float All in Windows' cascade: each window about 11 points right of and 24 points below the one before, as the
+/// reference application measures it (#16892). A new document that opens in a floating window keeps the theme's
+/// square step (`size.window.cascade`).
+const FLOAT_ALL_STEP: egui::Vec2 = egui::vec2(11.0, 24.0);
+
+/// The room a floating document window takes round its document's picture, in points: its title and status bars, the
+/// rulers, the scroll bars and Fit on Screen's margin, so a window of the picture's size plus this shows the whole
+/// document. Read off a floating window that shows one document, else off the main window's canvas plus the two bars
+/// a document window adds, else from the theme alone.
+pub(super) fn window_chrome(app: &PhotocraftApp, idx: usize) -> egui::Vec2 {
+    let ctx = app.ctx();
+    let (title, status, bar) = craft::ui::style::StyleCx::with_root(ctx, |cx| (cx.tokens.size.bar.title, cx.tokens.size.bar.status, cx.tokens.size.icon.md));
+    let shown = |host: CanvasHost| shown_space(app, host).map(|space| space.view.rect.size());
+    let measured = |room: egui::Vec2, view: egui::Vec2| Some(room - view).filter(|chrome| chrome.x >= 0.0 && chrome.y >= 0.0);
+    let floating = app.ui.document_windows.floating.iter().filter(|(group, _)| group.documents.len() == 1).find_map(|(group, rect)| {
+        let doc = crate::canvas::tabs::document_index(app, group.documents[0])?;
+        measured(rect.size(), shown(CanvasHost { idx: doc, window: Some(group.id) })?)
+    });
+    let docked = || {
+        let doc = crate::canvas::tabs::main_canvas_document(app).filter(|_| app.ui.document_windows.arrangement.is_none())?;
+        measured(app.last_canvas_rect.size(), shown(CanvasHost::main(doc))?).map(|canvas| canvas + egui::vec2(0.0, title + status))
+    };
+    let frame = floating.or_else(docked).unwrap_or(egui::vec2(0.0, title + status));
+    let bars = if app.ui.view.hides_chrome() { 0.0 } else { bar };
+    let margin = 2.0 * crate::canvas::document_display::fit_margin_px(app, idx) / ctx.pixels_per_point();
+    frame + egui::Vec2::splat(bars + margin)
+}
+
+/// The size Float in Window and Float All in Windows give document `idx`'s window: the document at its view's zoom
+/// (100 % for a view not placed yet) with the window's chrome round it, no larger than `area`, the document area.
+fn float_size(app: &PhotocraftApp, idx: usize, area: egui::Vec2) -> egui::Vec2 {
+    let Some(st) = app.session.documents().get(idx) else { return area };
+    let placed = |view: &&View| !view.pending.iter().any(|request| matches!(request, ViewRequest::Open | ViewRequest::Place(_)));
+    let zoom = app.ui.views.get(idx).filter(placed).map(|view| view.zoom).filter(|zoom| zoom.is_finite() && *zoom > 0.0).unwrap_or(1.0);
+    let chrome = window_chrome(app, idx);
+    // `initial_size` takes the picture at one document pixel per `pixels_per_point / zoom` points.
+    let picture = initial_size(st.doc.size, (area - chrome).max(egui::Vec2::ZERO), app.ctx().pixels_per_point() / zoom);
+    (picture + chrome).min(area.max(picture))
+}
+
+/// The tab strip of the main window shows its last tab after Float in Window took the active document out of it, as
+/// the reference application does (#16892).
+fn show_last_tab(app: &mut PhotocraftApp) {
+    let last = app.session.documents().iter().map(|st| st.doc.id).rfind(|doc| !document_is_floating(app, *doc));
+    if let Some(last) = last
+        && let Some(group) = app.ui.document_windows.docked.iter_mut().find(|group| group.documents.contains(&last))
+    {
+        group.shown = Some(last);
+    }
+}
+
 /// Use the actual document area for Arrange and place early floating windows before their viewports open.
 pub(crate) fn document_area_laid_out(app: &mut PhotocraftApp, area: egui::Rect) {
     if !area.is_positive() {
@@ -97,23 +148,43 @@ pub(crate) fn document_area_laid_out(app: &mut PhotocraftApp, area: egui::Rect) 
     if pending.is_empty() {
         return;
     }
-    place_windows(app, |id| pending.contains(&id));
+    let step = space(app).step;
+    place_windows(app, egui::Vec2::splat(step), false, |id| pending.contains(&id));
 }
 
 /// Delay first placement until the real document area is known. Float All uses the same
-/// cascade, but moves every window in the order chosen by the shared arrangement.
-fn place_windows(app: &mut PhotocraftApp, place: impl Fn(u64) -> bool) {
+/// cascade, but moves every window in the order chosen by the shared arrangement. `step` is the cascade's offset
+/// right and down. A window takes its document's chrome on top of the picture (`with_chrome`) only for Float All, a
+/// newly opened one keeps the picture's own size.
+fn place_windows(app: &mut PhotocraftApp, step: egui::Vec2, with_chrome: bool, place: impl Fn(u64) -> bool) {
     let space = space(app);
     let pixels_per_point = app.ctx().pixels_per_point();
-    let documents = app.session.documents();
+    let sizes: Vec<Option<egui::Vec2>> = app
+        .ui
+        .document_windows
+        .floating
+        .iter()
+        .map(|(group, _)| {
+            let doc = group.shown.and_then(|id| crate::canvas::tabs::document_index(app, id));
+            place(group.id).then(|| match doc {
+                Some(doc) if with_chrome => float_size(app, doc, space.area.size()),
+                Some(doc) => initial_size(app.session.documents()[doc].doc.size, space.area.size(), pixels_per_point),
+                None => space.size,
+            })
+        })
+        .collect();
     let mut previous = None;
-    for (group, rect) in &mut app.ui.document_windows.floating {
-        if place(group.id) {
-            let size = documents
-                .iter()
-                .find(|st| Some(st.doc.id) == group.shown)
-                .map_or(space.size, |st| initial_size(st.doc.size, space.area.size(), pixels_per_point));
-            *rect = previous.map_or_else(|| egui::Rect::from_min_size(space.area.min, size), |prior| cascade(prior, size, space.area, space.step));
+    for ((_, rect), size) in app.ui.document_windows.floating.iter_mut().zip(sizes) {
+        if let Some(size) = size {
+            *rect = previous.map_or_else(
+                || egui::Rect::from_min_size(space.area.min, size),
+                |prior: egui::Rect| {
+                    // The framework's cascade takes one step for both axes: each axis takes its own.
+                    let across = cascade(prior, size, space.area, step.x).min.x;
+                    let down = cascade(prior, size, space.area, step.y).min.y;
+                    egui::Rect::from_min_size(egui::pos2(across, down), size)
+                },
+            );
         }
         previous = Some(*rect);
     }
@@ -139,11 +210,21 @@ pub(super) fn arrange(app: &mut PhotocraftApp, k: &str, p: &Value) -> Result<Val
         if matches!(command, ArrangeCommands::FloatInWindow) && app.ui.document_windows.floating.iter().any(|(group, _)| group.documents == [st.doc.id]) {
             return Ok(json!({"arrange": k}));
         }
-        space.size = initial_size(st.doc.size, space.area.size(), pixels_per_point);
+        space.size = match command {
+            ArrangeCommands::FloatInWindow => app.session.active_index().map_or(space.size, |idx| float_size(app, idx, space.area.size())),
+            _ => initial_size(st.doc.size, space.area.size(), pixels_per_point),
+        };
+    }
+    // The n-up, Tile All and Tile layouts cut the tab strip in the order it shows (#16884, #16887).
+    if command.arrangement().group_count(0).is_some() && app.ui.document_windows.floating.is_empty() {
+        strip_in_session_order(app);
     }
     let arranged = run_arrange(&mut app.ui.document_windows, command, &space);
     if matches!(command, ArrangeCommands::FloatAllInWindows) {
-        place_windows(app, |_| true);
+        place_windows(app, FLOAT_ALL_STEP, true, |_| true);
+    }
+    if matches!(command, ArrangeCommands::FloatInWindow) {
+        show_last_tab(app);
     }
     crate::canvas::document_area::apply_arranged(app, arranged);
     if matches!(command, ArrangeCommands::NewWindowForDocument) {
@@ -165,12 +246,7 @@ fn consolidate_all_to_tabs(app: &mut PhotocraftApp) {
     let active = app.session.active().map(|st| st.doc.id);
     let in_pane_order = joins_in_pane_order(&app.ui.document_windows, active);
     if in_pane_order {
-        // One docked pane is the main tab strip, which shows the session's order; a tab drag moves only the
-        // session's documents, so the pane takes that order first.
-        let session: Vec<DocId> = app.session.documents().iter().map(|st| st.doc.id).collect();
-        if let [lone] = app.ui.document_windows.docked.as_mut_slice() {
-            lone.documents.sort_by_key(|id| session.iter().position(|doc| doc == id));
-        }
+        strip_in_session_order(app);
         let back_to_front = crate::canvas::document_windows::floating_back_to_front(app);
         app.ui.document_windows.floating.sort_by_key(|(group, _)| back_to_front.iter().position(|window| *window == group.id));
     }
@@ -192,6 +268,15 @@ fn consolidate_all_to_tabs(app: &mut PhotocraftApp) {
     }
     if moved {
         app.sync_views();
+    }
+}
+
+/// One docked pane is the main tab strip, which shows the session's order; a tab drag moves only the session's
+/// documents, so the pane takes that order before a layout reads it.
+fn strip_in_session_order(app: &mut PhotocraftApp) {
+    let session: Vec<DocId> = app.session.documents().iter().map(|st| st.doc.id).collect();
+    if let [lone] = app.ui.document_windows.docked.as_mut_slice() {
+        lone.documents.sort_by_key(|id| session.iter().position(|doc| doc == id));
     }
 }
 
@@ -232,8 +317,7 @@ fn float_in_window(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> 
             .and_then(|id| crate::canvas::tabs::document_index(app, id))
             .ok_or("document must be the id of an open document")?,
     };
-    let doc = &app.session.documents()[idx].doc;
-    let (id, dimensions) = (doc.id, doc.size);
+    let id = app.session.documents()[idx].doc.id;
     let position = match p.get("position") {
         None | Some(Value::Null) => None,
         Some(v) => Some(screen_position(v, app).ok_or("position must be [x, y] in points")?),
@@ -241,7 +325,18 @@ fn float_in_window(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> 
     let space = space(app);
     // A document alone in a floating window keeps the window where it is.
     let kept = app.ui.document_windows.floating.iter().find(|(group, _)| group.documents == [id]).map(|(_, rect)| *rect);
-    let size = kept.map_or_else(|| initial_size(dimensions, space.area.size(), app.ctx().pixels_per_point()), |rect| rect.size());
+    // A document that opens in its own window (the Open documents as tabs preference off) keeps the picture's size.
+    let opening = p.get("opening").and_then(Value::as_bool).unwrap_or(false);
+    let size = kept.map_or_else(
+        || {
+            if opening {
+                initial_size(app.session.documents()[idx].doc.size, space.area.size(), app.ctx().pixels_per_point())
+            } else {
+                float_size(app, idx, space.area.size())
+            }
+        },
+        |rect| rect.size(),
+    );
     let min = match (position, kept) {
         (Some([x, y]), _) => egui::pos2(x, y),
         (None, Some(rect)) => rect.min,
@@ -249,9 +344,14 @@ fn float_in_window(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> 
     };
     let window = app.ui.document_windows.float(&id, egui::Rect::from_min_size(min, size)).ok_or("the document is in no window")?;
     if position.is_some() {
+        // A tab dragged off the strip leaves the strip on its first tab, as before.
+        app.ui.document_windows.docked.iter_mut().for_each(|group| group.shown = None);
         app.pending_float_placement.retain(|id| *id != window);
     } else if kept.is_none() && app.document_arrange_area.is_none() {
         app.pending_float_placement.push(window);
+    }
+    if position.is_none() && !opening {
+        show_last_tab(app);
     }
     app.session.set_active(idx);
     Ok(json!({"window": window}))
@@ -404,3 +504,7 @@ pub(crate) fn document_is_floating(app: &PhotocraftApp, doc: DocId) -> bool {
 #[cfg(test)]
 #[path = "../arrange_match_location_fraction_tests.rs"]
 mod arrange_match_location_fraction_tests;
+
+#[cfg(test)]
+#[path = "arrange_float_size_tests.rs"]
+mod arrange_float_size_tests;

@@ -694,6 +694,8 @@ fn refresh_in(doc: &mut Document, id: LayerId, ctx: &JobCtx) -> Result<bool> {
     let ok = refresh_layer_in(doc, &mut l, ctx)?;
     if ok && let Some(dst) = doc.layer_mut(id) {
         dst.content = l.content;
+        // The layer shows the file as it is now: no longer out of date once saved and opened again (#18180).
+        crate::link_watch::record_read(doc, id);
     }
     Ok(ok)
 }

@@ -58,10 +58,12 @@ pub(crate) fn play_targets(app: &mut PhotocraftApp, targets: &[usize], from: usi
     Ok(last)
 }
 
-/// The dialog a paused playback waits at: a step dialog by id, Check Spelling, or Step by Step and
-/// Pause For's wait before the next step.
+/// The dialog a paused playback waits at: a step dialog by id, Check Spelling, a Perspective Crop
+/// session, or Step by Step and Pause For's wait before the next step.
 fn waiting_dialog(paused: &Value) -> Option<&Value> {
-    paused.get("dialog").filter(|d| d.is_u64() || matches!(d.as_str(), Some(crate::type_panels_ui::SPELLING | playback::PLAYBACK_TIMER)))
+    paused.get("dialog").filter(|d| {
+        d.is_u64() || matches!(d.as_str(), Some(crate::type_panels_ui::SPELLING | crate::perspective_crop_ui::PLAYBACK_SESSION | playback::PLAYBACK_TIMER))
+    })
 }
 
 /// The token of the paused playback waiting at `dialog` (see [`waiting_dialog`]).
@@ -69,6 +71,7 @@ fn paused_token(app: &PhotocraftApp, dialog: &Value) -> Option<u64> {
     match dialog.as_u64() {
         Some(id) => app.paused_playbacks.paused.iter().find(|(_, p)| p.dialog.is_some_and(|d| d.value() == id)).map(|(token, _)| *token),
         None if dialog.as_str() == Some(playback::PLAYBACK_TIMER) => playback::waiting(app),
+        None if dialog.as_str() == Some(crate::perspective_crop_ui::PLAYBACK_SESSION) => crate::perspective_crop_ui::playback_token(app),
         None => app.ui.type_panels.spell.as_ref().and_then(|d| d.resume),
     }
 }
@@ -528,6 +531,24 @@ impl ActionRunner for ShellRunner<'_> {
                 Err(error) => StepOutcome::Failed(error),
             };
         }
+        // A Perspective Crop step opens the tool's session on its stored quad and fields; ↵ crops and
+        // continues the action, Esc stops it (#18090). Agents play the stored settings.
+        if show_dialog
+            && interactive
+            && id == "image.perspectiveCrop"
+            && let Some(stored) = crate::perspective_crop_ui::playback_params(self.app, &p)
+        {
+            if crate::perspective_crop_ui::playback_token(self.app).is_some() {
+                return StepOutcome::Failed("Perspective Crop is already open for another action".into());
+            }
+            let token = self.app.paused_playbacks.pause(action.name.clone(), i + 1, self.app.session.authorize);
+            let doc = self.app.session.active().map(|d| d.doc.id);
+            if let Some(entry) = self.app.paused_playbacks.paused.get_mut(&token) {
+                entry.doc = doc;
+            }
+            crate::perspective_crop_ui::open_playback(self.app, token, &stored);
+            return self.pause(json!({"step": i, "id": id, "dialog": crate::perspective_crop_ui::PLAYBACK_SESSION}));
+        }
         // Check Spelling's dialog opens with Check All Layers as recorded; Done continues the action.
         // While the dialog is open (for another action or by hand), this step fails and the open
         // one keeps its place and ignored words.
@@ -581,9 +602,11 @@ impl ActionRunner for ShellRunner<'_> {
             "tool.presets.select" => app.run_typed(id, p.clone()),
             // The same successful-command rule as `run_command`, which these steps bypass.
             _ => {
+                let journal_start = app.session.journal.len();
                 let r = app.session.execute(id, p.clone());
                 if let Ok(reply) = &r
-                    && (PhotocraftApp::command_resets_pencil_chain(id, &p) || (id == "file.scripts.browse" && PhotocraftApp::script_resets_pencil_chain(reply)))
+                    && (PhotocraftApp::command_resets_pencil_chain(id, &p)
+                        || (id == "file.scripts.browse" && app.script_resets_pencil_chain(reply, journal_start)))
                 {
                     app.last_pencil_auto_erase = None;
                 }
@@ -1032,6 +1055,12 @@ impl PausedPlaybacks {
         self.last
     }
 
+    /// Whether no playback waits at a dialog, a session or a paced step.
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.paused.is_empty()
+    }
+
     /// Consume the continuation `token` names; an expired token identifies no playback.
     fn take(&mut self, token: u64) -> Option<PausedPlayback> {
         self.paused.remove(&token)
@@ -1104,6 +1133,12 @@ pub(crate) fn run_step_dialog(app: &mut PhotocraftApp, dialog: DialogId, command
         Some(token) => run_paused_command(app, token, command, params),
         None => app.run(command, params),
     }
+}
+
+/// [`run_step_dialog`] for a playback that waits at no dialog of its own: the Perspective Crop
+/// session's commit (#18090).
+pub(crate) fn run_paused(app: &mut PhotocraftApp, token: u64, command: &str, params: Value) -> Result<Value, String> {
+    run_paused_command(app, token, command, params)
 }
 
 /// [`run_step_dialog`] for the playback `token` names, which Check Spelling holds itself.

@@ -107,6 +107,8 @@ struct LayersFacts<'a> {
     working_text: Option<u64>,
     /// The missing linked files of the open documents (the Smart Object filter).
     missing: craft::ui::contract::Revision,
+    /// The out-of-date linked files a look or an open found (the Smart Object filter, #18180).
+    out_of_date: craft::ui::contract::Revision,
     /// The shared text engine's fonts, `None` while the installed-font scan runs (the missing-font warnings).
     fonts: Option<u64>,
     foreign_drag: bool,
@@ -151,6 +153,7 @@ pub(crate) fn model(
         hovered: app.canvas_hover_layer,
         working_text: working_text(app),
         missing: app.session.missing_links_revision(),
+        out_of_date: app.session.out_of_date_links_revision(),
         fonts,
         foreign_drag,
         picked,
@@ -220,6 +223,8 @@ pub(crate) struct PhotoLayers {
     empty: Option<Arc<HashSet<LayerId>>>,
     /// The missing linked files of the active document.
     missing: HashSet<String>,
+    /// The active document's linked files that changed since its layers last read them (#18180).
+    out_of_date: HashSet<String>,
     /// The files embedded in an opened PSD: PSD import keeps
     /// their uuids as `Linked` paths ([`photocraft_io::linked::embedded_uuids`]).
     psd_embedded: HashSet<String>,
@@ -246,6 +251,7 @@ impl PhotoLayers {
         // Read both whatever the filter is: the model outlives a switch from Kind to Smart Object, and
         // would otherwise hide the PSD-embedded and missing rows (and clear their selection) until a rebuild.
         let missing = app.session.missing_links();
+        let out_of_date = app.session.out_of_date_links();
         let psd_embedded = photocraft_io::linked::embedded_uuids(&st.doc.metadata);
         let missing_fonts = photocraft_engine::type_extra_cmds::try_layers_with_missing_fonts(&st.doc).unwrap_or_default().into_iter().collect();
         let ui = &app.ui;
@@ -271,6 +277,7 @@ impl PhotoLayers {
             working_text: working_text(app),
             empty,
             missing,
+            out_of_date,
             psd_embedded,
             missing_fonts,
             foreign_drag,
@@ -470,7 +477,9 @@ impl LayerTree for PhotoLayers {
                 LayerContent::Smart(sm) => filter.smart.iter().any(|k| match (k, &sm.source) {
                     (SmartKind::Embedded, photocraft_doc::SmartSource::Linked { path }) => self.psd_embedded.contains(path),
                     (_, photocraft_doc::SmartSource::Linked { path }) if self.psd_embedded.contains(path) => false,
-                    (SmartKind::Linked, photocraft_doc::SmartSource::Linked { path }) => !self.missing.contains(path),
+                    // A missing file lists only as missing; an out-of-date one only as out of date (#18180).
+                    (SmartKind::Linked, photocraft_doc::SmartSource::Linked { path }) => !self.missing.contains(path) && !self.out_of_date.contains(path),
+                    (SmartKind::OutOfDate, photocraft_doc::SmartSource::Linked { path }) => !self.missing.contains(path) && self.out_of_date.contains(path),
                     (SmartKind::Missing, photocraft_doc::SmartSource::Linked { path }) => self.missing.contains(path),
                     (SmartKind::Embedded, photocraft_doc::SmartSource::Embedded { .. }) => true,
                     _ => false,

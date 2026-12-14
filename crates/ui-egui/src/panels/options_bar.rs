@@ -21,6 +21,8 @@ use craft::ui::shell::BarGrip;
 use craft::ui::text::{NumberField, NumberKeys, RangeAlert};
 use photocraft_paint::BrushSettings;
 
+use photocraft_doc::BlendMode;
+
 use super::{PhotocraftApp, Tool, Value, icons, json};
 use crate::retouch_ui::bar::history::{BrushToggle, brush_angle, brush_toggle};
 use paint::PaintMode;
@@ -319,6 +321,54 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     navigate::members(app, ui, tool);
 }
 
+/// The modes the Art History Brush's Mode list greys in an 8-bit Grayscale document, where a stroke
+/// stored with one of them paints exactly like Normal (#18329, measured).
+const ART_HISTORY_GRAYSCALE_AS_NORMAL: [BlendMode; 4] = [BlendMode::Hue, BlendMode::Saturation, BlendMode::Color, BlendMode::Luminosity];
+
+/// The modes the Art History Brush's Mode list greys in a Lab document (#18329, measured).
+const ART_HISTORY_LAB_GREYED: [BlendMode; 2] = [BlendMode::Darken, BlendMode::Lighten];
+
+/// The rows the Art History Brush's Mode list greys for the active document, or `None` when the bar
+/// has no Mode list at all. Only the measured documents have one (#18329): RGB, Grayscale, CMYK and
+/// Lab at 8 bits. Indexed and Bitmap documents and the other depths keep today's bar, which has no
+/// Mode list; the tool refuses their strokes before a mode could paint.
+fn art_history_greyed(app: &PhotocraftApp) -> Option<&'static [BlendMode]> {
+    use photocraft_doc::{ColorMode, SampleType};
+    let st = app.session.active()?;
+    if st.doc.depth != SampleType::U8 {
+        return None;
+    }
+    match st.doc.mode {
+        ColorMode::Rgb | ColorMode::Cmyk => Some(&[]),
+        ColorMode::Grayscale => Some(&ART_HISTORY_GRAYSCALE_AS_NORMAL),
+        ColorMode::Lab => Some(&ART_HISTORY_LAB_GREYED),
+        _ => None,
+    }
+}
+
+/// The Art History Brush's Mode list: the rows the other retouch tools list, with the measured
+/// colour-mode rule applied here, at this tool's own caller, so no other tool's list changes.
+fn art_history_entries(app: &PhotocraftApp) -> Vec<Entry<PaintMode>> {
+    let Some(greyed) = art_history_greyed(app) else { return Vec::new() };
+    fill::mode_entries(Tool::ArtHistoryBrush, false, false)
+        .into_iter()
+        .map(|entry| match entry.value() {
+            Some(PaintMode::Blend(blend)) if greyed.contains(blend) => entry.enabled(false),
+            _ => entry,
+        })
+        .collect()
+}
+
+/// The mode the Art History Brush's Mode list shows: while a row the list greys is stored, the bar
+/// reads Normal, the mode the stroke actually paints with (#18329, measured). The stored mode stays
+/// as it is.
+fn art_history_shown_mode(app: &PhotocraftApp, mode: BlendMode) -> BlendMode {
+    match art_history_greyed(app) {
+        Some(greyed) if greyed.contains(&mode) => BlendMode::Normal,
+        _ => mode,
+    }
+}
+
 /// Every input of the bar's lead: the Home button's state and the active tool.
 #[derive(MemoProps)]
 struct LeadProps<'a> {
@@ -367,7 +417,7 @@ fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                     app.ui.status = e;
                 }
             }
-            LeadEvent::Picker(event) => tool_preset_picker::apply(app, event),
+            LeadEvent::Picker(event) => tool_preset_picker::apply(app, ui.ctx(), event),
         }
     }
 }
@@ -380,7 +430,8 @@ fn lead_view(props: &mut LeadProps<'_>, ui: &mut egui::Ui) {
         if home.events.value().is_some() {
             props.out.send(LeadEvent::Home);
         }
-        let tool = BarTool::new(icons::tool_icon(props.tool), tl!(props.tool.label()).to_owned()).enabled(!props.warping).show(ui);
+        let tool =
+            BarTool::new(icons::tool_icon(props.tool), tl!(props.tool.label()).to_owned()).enabled(!props.warping).preset_picker(props.picker.open()).show(ui);
         // Photoshop: right-click the tool icon for Reset Tool / Reset All Tools.
         let rows = [Entry::new(Reset::Tool, tl!("Reset Tool").to_owned()), Entry::new(Reset::All, tl!("Reset All Tools").to_owned())];
         if let Some(reset) = Menu::context(tl!("Tool").to_owned(), &tool.response).pick(ui, &rows).picked {
@@ -393,7 +444,7 @@ fn lead_view(props: &mut LeadProps<'_>, ui: &mut egui::Ui) {
 }
 
 /// The Mode, Opacity and Flow of the stamp tools, Healing and Art History: the tool's own brush's, kept per tool like its
-/// size. Art History has no Mode (the engine paints Normal) and no Flow.
+/// size. Art History has no Flow; its Mode list greys rows by the document's colour mode ([`art_history_entries`], #18329).
 fn stamp_members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
     let brush = (*app.session.tools.brush).clone();
     let doc_mode = app.session.active().map(|st| st.doc.mode);
@@ -401,6 +452,8 @@ fn stamp_members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
         // Behind is greyed on the Background (#12849).
         let behind = crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind);
         fill::history_brush_mode_entries(doc_mode).into_iter().map(|e| if e.value() == Some(&PaintMode::Behind) { e.enabled(behind) } else { e }).collect()
+    } else if tool == Tool::ArtHistoryBrush {
+        art_history_entries(app)
     } else {
         let threshold = doc_mode == Some(photocraft_doc::ColorMode::Indexed) && matches!(tool, Tool::CloneStamp | Tool::PatternStamp);
         fill::mode_entries(tool, crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind), threshold)
@@ -410,6 +463,8 @@ fn stamp_members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
             PaintMode::HealingReplace
         } else if matches!(tool, Tool::PatternStamp | Tool::CloneStamp | Tool::HistoryBrush) && brush.behind {
             PaintMode::Behind
+        } else if tool == Tool::ArtHistoryBrush {
+            PaintMode::Blend(art_history_shown_mode(app, brush.mode))
         } else {
             PaintMode::Blend(crate::blend_keys::brush_tool_mode(tool, brush.mode))
         };
@@ -534,7 +589,7 @@ pub(super) fn number_field(ui: &mut egui::Ui, label: &str, value: f32, range: Ra
 /// [`number_field`] with `tip` as the field's tooltip when there is one.
 fn number_field_with_tip(ui: &mut egui::Ui, label: &str, value: f32, range: RangeInclusive<f64>, unit: &'static str, tip: Option<&str>) -> EditEvents<f32> {
     let events = labelled(ui, label, |ui| {
-        let field = NumberField::new(label.to_owned(), Bind::given(Some(f64::from(value)))).range(range.clone()).scrub_by_label();
+        let field = NumberField::new(label.to_owned(), Bind::given(Some(f64::from(value)))).range(range.clone()).label_scrub_only().bar_steps();
         let field = if unit.is_empty() { field } else { field.unit(unit) };
         let field = match tip {
             Some(tip) => field.tooltip(tip.to_owned()),
@@ -558,7 +613,8 @@ fn whole_percent_field(ui: &mut egui::Ui, label: &str, fraction: f32, tip: &str,
         let codec = NumberCodec::new(Env::of(ui).units().reader(None), 0);
         let field = NumberField::new(label.to_owned(), Bind::given(Some(percent)))
             .range(1.0..=100.0)
-            .scrub_by_label()
+            .label_scrub_only()
+            .bar_steps()
             .step(1.0)
             .commit_decimals(0)
             .codec(codec)

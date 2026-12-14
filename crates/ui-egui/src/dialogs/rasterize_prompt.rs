@@ -112,6 +112,12 @@ pub fn intercept(app: &mut PhotocraftApp, tool: Tool, x: f64, y: f64, pressure: 
         return false;
     }
     let Some((kind, layer)) = needed(app) else { return false };
+    if tool == Tool::Gradient
+        && let Some(message) = gradient_refusal(kind)
+    {
+        alerts::alert(app, tl!(message).to_owned());
+        return true;
+    }
     match (tool, kind) {
         // The reference's Remove tool ignores a type layer: no prompt and no stroke (#12553).
         (Tool::Remove, Kind::Type) => return true,
@@ -120,6 +126,16 @@ pub fn intercept(app: &mut PhotocraftApp, tool: Tool, x: f64, y: f64, pressure: 
     }
     open(app, kind, layer, tool, [x, y, f64::from(pressure)]);
     true
+}
+
+/// The Classic gradient doesn't offer to rasterize a type layer or a Smart Object: the reference
+/// application says why it can't paint and changes nothing (#12016). Other kinds still ask.
+pub fn gradient_refusal(kind: Kind) -> Option<&'static str> {
+    match kind {
+        Kind::Type => Some("Could not use the gradient tool because the pixels in a type layer cannot be edited without first rasterizing the layer."),
+        Kind::SmartObject => Some("Could not use the gradient tool because the smart object is not directly editable."),
+        Kind::Shape | Kind::Fill => None,
+    }
 }
 
 /// The document a prompt is opened for, as the id of the active document. The tag carries numbers,
@@ -292,6 +308,9 @@ fn convert_for_filter(app: &mut PhotocraftApp, ctx: &egui::Context, smart: bool,
 }
 
 #[cfg(test)]
+#[path = "gradient_rasterize_alert_tests.rs"]
+mod gradient_rasterize_alert_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
@@ -305,6 +324,10 @@ mod rasterize_prompt_fill_text_tests;
 #[cfg(test)]
 #[path = "../rasterize_prompt_history_name_tests.rs"]
 mod rasterize_prompt_history_name_tests;
+
+#[cfg(test)]
+#[path = "../fill_layer_mask_rasterize_prompt_tests.rs"]
+mod fill_layer_mask_rasterize_prompt_tests;
 
 #[cfg(test)]
 #[path = "../tools/remove_type_layer_tests.rs"]

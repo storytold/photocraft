@@ -18,6 +18,8 @@ use craft::ui::docking::{
 use craft::ui::menu::PanelRow;
 use craft::ui::patterns::dock::{DockArea, DockAreaOutput};
 use craft::ui::primitives::IconSpec;
+use craft::ui::runtime::commands::{CommandRef, CommandState};
+use craft::ui::runtime::env::Label;
 use craft::ui::shell::ScreenMode;
 use serde_json::{Map, Value, json};
 
@@ -370,6 +372,48 @@ impl DockPanels<String> for Panels<'_> {
     fn panel_rows(&mut self, panel: &String) -> Vec<PanelRow> {
         registry::entry(panel).map(|entry| (entry.rows)(self.app)).unwrap_or_default()
     }
+
+    /// A docked tab's menu and a docked icon's menu end with Auto-Show Hidden Panels and Interface Options…, after the
+    /// dock's Collapse to Icons (Expand Panels) and Auto-Collapse Iconic Panels rows (#11405).
+    fn tab_rows(&mut self, _panel: &String) -> Vec<PanelRow> {
+        tab_rows(self.app)
+    }
+}
+
+/// The preference Auto-Show Hidden Panels sets, as Preferences › Workspace shows it.
+const AUTO_SHOW_HIDDEN_PANELS: &str = "workspace.autoShowHiddenPanels";
+
+/// The preference Auto-Collapse Iconic Panels sets, as Preferences › Workspace shows it.
+const AUTO_COLLAPSE_ICON_PANELS: &str = "workspace.autoCollapseIconPanels";
+
+/// The command the tab menu's Interface Options… row runs: Preferences open at Interface.
+pub(crate) const INTERFACE_OPTIONS: &str = "edit.preferences.interface";
+
+/// The `prefs.set` that turns Auto-Show Hidden Panels over from its value now: the tab menu's row runs it, and its
+/// state checks the row while the preference is on.
+fn auto_show_toggle(app: &PhotocraftApp) -> CommandRef {
+    let on = app.session.prefs().workspace.auto_show_hidden_panels;
+    CommandRef::with_params("prefs.set", json!({"path": AUTO_SHOW_HIDDEN_PANELS, "value": !on}))
+}
+
+/// The host's rows of a docked tab's and a docked icon's menu: Auto-Show Hidden Panels, checked from the preference,
+/// and Interface Options…, which opens Preferences › Interface.
+pub(crate) fn tab_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
+    vec![
+        PanelRow::Labelled(Label::from(tl!("Auto-Show Hidden Panels").to_string()), auto_show_toggle(app)),
+        PanelRow::Labelled(Label::from(tl!("Interface Options…").to_string()), CommandRef::new(INTERFACE_OPTIONS)),
+    ]
+}
+
+/// The state of the tab menu's Auto-Show Hidden Panels row: checked while the preference is on.
+fn tab_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandState)> {
+    vec![(auto_show_toggle(app), CommandState::new().checked(app.session.prefs().workspace.auto_show_hidden_panels))]
+}
+
+/// [`tab_states`], derived from the preference it reads, for the dock's command source. The source runs nothing: the
+/// row's `prefs.set` runs as an engine command.
+pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<crate::app::framework::SourceStates> {
+    crate::app::framework::derived_states(app, name, &app.session.prefs().workspace.auto_show_hidden_panels, || tab_states(app))
 }
 
 /// Draws panel `id`'s body in `ui`, the group's body room. Each body fills that room and scrolls itself.
@@ -406,7 +450,14 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
             if matches!(layout.root.as_ref().and_then(|root| node_at(root, path)),
                 Some(Node::Dock { side: DockEdge::Start, columns, .. }) if columns.len() == 2));
     // A dock revealed at a window edge covers the canvas instead of taking room from it (#19876).
-    let config = DockConfig::default().group_order_items(true).native_windows(cfg!(not(target_arch = "wasm32"))).overlay_edge_reveals(true);
+    // A docked tab's right click opens its short tab menu (#11405); the panel menu button keeps the panel's own menu,
+    // which starts with Tab Group, the tabs of the panel's group (#19814).
+    let config = DockConfig::default()
+        .group_order_items(true)
+        .tab_context_menu(true)
+        .tab_group_item(true)
+        .native_windows(cfg!(not(target_arch = "wasm32")))
+        .overlay_edge_reveals(true);
     let output: DockAreaOutput<String> = {
         let mut panels = Panels { app: &mut *app };
         let mut area = DockArea::new(tl!("Panels").to_string(), Bind::given(workspace), &*specs, &mut panels, config);
@@ -455,8 +506,13 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
     }
     for event in events {
         match event {
+            // The same preference as Preferences › Workspace, set through `prefs.set` as that page sets it.
             DockEvent::ToggleAutoCollapse => {
-                app.session.prefs.edit(|prefs| prefs.workspace.auto_collapse_icon_panels = !prefs.workspace.auto_collapse_icon_panels);
+                let value = !app.session.prefs().workspace.auto_collapse_icon_panels;
+                if let Err(error) = app.run("prefs.set", json!({"path": AUTO_COLLAPSE_ICON_PANELS, "value": value})) {
+                    app.ui.status = error;
+                    app.ui.status_error = true;
+                }
             }
             DockEvent::FlyoutChanged { panel } => app.ui.flyout = panel,
             _ => {}
@@ -1215,3 +1271,7 @@ mod dock_collapsed_column_names_tests;
 #[cfg(test)]
 #[path = "dock_shift_tab_left_column_tests.rs"]
 mod dock_shift_tab_left_column_tests;
+
+#[cfg(test)]
+#[path = "panel_menu_tab_group_tests.rs"]
+mod panel_menu_tab_group_tests;
