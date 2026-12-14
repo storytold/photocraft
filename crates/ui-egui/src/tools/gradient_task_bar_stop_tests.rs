@@ -45,6 +45,15 @@ fn harness() -> (AppHarness, LayerId) {
     (h, id)
 }
 
+/// Selects `selection` on `layer` as a click on the canvas or in Properties does, and lets the next frames show it: the
+/// shared selection is no app state, so a pointer move makes the frame run again.
+fn select(h: &mut AppHarness, layer: LayerId, selection: Option<StopRef>) {
+    set_shared_selection(layer, selection);
+    h.ctx.request_repaint();
+    h.event(egui::Event::PointerMoved(egui::pos2(5.0, 5.0)));
+    h.run_steps(3);
+}
+
 fn history(h: &AppHarness) -> usize {
     h.state().session.active().unwrap().history.past_len()
 }
@@ -53,10 +62,11 @@ fn undo_label(h: &AppHarness) -> Option<String> {
     h.state().session.active().unwrap().history.undo_label().map(str::to_string)
 }
 
-/// The fill's colour stops and opacity stops.
+/// The fill's colour stops and opacity stops, as the user edits them (a new fill keeps a smoothed ramp baked from them).
 fn stops(h: &AppHarness, id: LayerId) -> (Vec<(f32, [f32; 3])>, Vec<(f32, f32)>) {
-    match &h.state().session.active().unwrap().doc.layer(id).unwrap().content {
-        LayerContent::Fill(Fill::Gradient { stops, opacity_stops, .. }) => (stops.iter().map(|(t, c)| (*t, c.to_rgb())).collect(), opacity_stops.clone()),
+    let LayerContent::Fill(fill) = &h.state().session.active().unwrap().doc.layer(id).unwrap().content else { panic!("not a fill layer") };
+    match photocraft_engine::gradient_fill_cmds::source_view(fill) {
+        Fill::Gradient { stops, opacity_stops, .. } => (stops.iter().map(|(t, c)| (t.to_owned(), c.to_rgb())).collect(), opacity_stops),
         other => panic!("not a gradient fill: {other:?}"),
     }
 }
@@ -109,8 +119,7 @@ fn the_circle_shows_the_selected_colour_stop_and_hides_without_one() {
     let (mut h, id) = harness();
     assert!(h.query_by_label("Stop color").is_none(), "no stop selected: no circle");
 
-    set_shared_selection(id, Some(StopRef::Color(1)));
-    h.run_steps(3);
+    select(&mut h, id, Some(StopRef::Color(1)));
     let circle = h.get_by_label("Stop color");
     let value = circle.accesskit_node().value().unwrap_or_default().to_ascii_lowercase();
     assert!(value.contains("0000ff"), "the end stop's blue: {value:?}");
@@ -118,16 +127,14 @@ fn the_circle_shows_the_selected_colour_stop_and_hides_without_one() {
     assert!(left(&h, "Gradient style") < x && x < left(&h, "Reverse"), "between the style and Reverse");
 
     // A midpoint is not a stop.
-    set_shared_selection(id, Some(StopRef::Midpoint(StopRow::Color, 0)));
-    h.run_steps(3);
+    select(&mut h, id, Some(StopRef::Midpoint(StopRow::Color, 0)));
     assert!(h.query_by_label("Stop color").is_none(), "a midpoint selected: no circle");
 }
 
 #[test]
 fn the_circle_opens_the_color_picker_and_ok_changes_only_that_stop_in_one_named_step() {
     let (mut h, id) = harness();
-    set_shared_selection(id, Some(StopRef::Color(1)));
-    h.run_steps(3);
+    select(&mut h, id, Some(StopRef::Color(1)));
     let before = stops(&h, id);
 
     // Cancel changes nothing.
@@ -154,8 +161,7 @@ fn the_circle_opens_the_color_picker_and_ok_changes_only_that_stop_in_one_named_
 #[test]
 fn the_toggle_switches_to_opacity_stops_without_a_step_and_stays_on_across_tools_and_layers() {
     let (mut h, id) = harness();
-    set_shared_selection(id, Some(StopRef::Color(1)));
-    h.run_steps(3);
+    select(&mut h, id, Some(StopRef::Color(1)));
     let before = history(&h);
     click_at(&mut h, "Opacity stops");
     assert!(h.state().ui.gradient_opacity_stops, "the toggle is on");
@@ -198,8 +204,7 @@ fn with_opacity_stops_on_a_click_on_the_canvas_line_adds_an_opacity_stop() {
 fn the_opacity_slider_sets_the_stop_in_one_named_step_per_drag_in_255ths_and_clamps_at_zero() {
     let (mut h, id) = harness();
     h.state_mut().ui.gradient_opacity_stops = true;
-    set_shared_selection(id, Some(StopRef::Opacity(1)));
-    h.run_steps(3);
+    select(&mut h, id, Some(StopRef::Opacity(1)));
     click_at(&mut h, "Stop opacity");
     let track = slider_rect(&h);
     let before = history(&h);
