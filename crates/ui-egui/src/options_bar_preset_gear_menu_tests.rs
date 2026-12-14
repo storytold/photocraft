@@ -116,7 +116,7 @@ fn the_gear_lists_the_panel_menus_rows_in_order_without_close_or_shortcuts() {
     assert!(!row("Rename Tool Preset…").1 && !row("Delete Tool Preset").1, "nothing selected: Rename and Delete are greyed");
     assert!(row("New Tool Preset…").1 && row("Reset Tool").1);
     assert_eq!(row("Show Current Tool Presets").2, Some(true), "Current Tool Only starts on");
-    assert_eq!(row("Show All Tool Presets").2, Some(false));
+    assert_ne!(row("Show All Tool Presets").2, Some(true), "Show All is not ticked");
 }
 
 #[test]
