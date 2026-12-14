@@ -189,11 +189,20 @@ impl Session {
         self.image_processor_raw_preview = Some(document);
     }
 
-    /// Release only this continuation's preview, without clearing a newer run's ownership.
-    pub fn release_image_processor_raw_preview(&mut self, document: photocraft_doc::DocId) {
+    /// A persisted document id alone is not ownership: closing the preview releases it,
+    /// even when a saved copy with the same id is opened later.
+    pub fn owns_image_processor_raw_preview(&self, document: photocraft_doc::DocId) -> bool {
+        self.image_processor_raw_preview == Some(document) && self.documents().iter().any(|state| state.doc.id == document)
+    }
+
+    /// Take only this continuation's live ownership before destructive UI cleanup.
+    /// Always clear its marker, including when `close` already removed the document.
+    pub fn release_image_processor_raw_preview(&mut self, document: photocraft_doc::DocId) -> bool {
+        let owned = self.owns_image_processor_raw_preview(document);
         if self.image_processor_raw_preview == Some(document) {
             self.image_processor_raw_preview = None;
         }
+        owned
     }
 }
 

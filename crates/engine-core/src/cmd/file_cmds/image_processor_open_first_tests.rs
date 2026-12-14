@@ -359,6 +359,7 @@ fn preview_ownership_is_session_local_and_liveness_checked_after_close() {
     s.execute("file.new", json!({"width":4,"height":4})).unwrap();
     let owned = s.active().unwrap().doc.id;
     s.hold_image_processor_raw_preview(owned);
+    assert!(s.owns_image_processor_raw_preview(owned));
     let before = s.active().unwrap().doc.clone();
     let blocked = root.path().join("blocked");
     let reply = s.execute(IMAGE_PROCESSOR, json!({"source":"open","output":blocked,"format":"png"}));
@@ -372,9 +373,17 @@ fn preview_ownership_is_session_local_and_liveness_checked_after_close() {
     s.execute("file.new", json!({"width":6,"height":5})).unwrap();
     s.close(0).unwrap();
     assert!(s.image_processor_raw_preview.is_none(), "the ordinary close path releases the owned identity");
+    assert!(!s.owns_image_processor_raw_preview(owned));
+    assert!(!s.release_image_processor_raw_preview(owned), "closed ownership cannot authorize cleanup");
     // Even a stale host notification naming a now-closed document cannot block a later run.
     s.hold_image_processor_raw_preview(owned);
     let reply = s.execute(IMAGE_PROCESSOR, json!({"source":"open","output":root.path().join("after-close"),"format":"png"})).unwrap();
     assert_eq!(reply["files"].as_array().unwrap().len(), 1);
-    s.release_image_processor_raw_preview(owned);
+    assert!(!s.release_image_processor_raw_preview(owned));
+    let live = s.active().unwrap().doc.id;
+    s.hold_image_processor_raw_preview(live);
+    assert!(!s.release_image_processor_raw_preview(owned), "a stale release must not clear another preview");
+    assert!(s.owns_image_processor_raw_preview(live));
+    assert!(s.release_image_processor_raw_preview(live));
+    assert!(!s.release_image_processor_raw_preview(live), "ownership can only be taken once");
 }

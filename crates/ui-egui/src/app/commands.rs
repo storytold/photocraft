@@ -94,6 +94,11 @@ impl PhotocraftApp {
         {
             notices::io_result_warnings(self, reply, tl!("Gradient Map"));
         }
+        if id == crate::dialogs::image_processor_ui::COMMAND
+            && let Ok(reply) = &result
+        {
+            crate::dialogs::image_processor_ui::first_raw::report_notices(self, reply);
+        }
         if id == "file.automate.batch"
             && let Ok(reply) = &result
         {

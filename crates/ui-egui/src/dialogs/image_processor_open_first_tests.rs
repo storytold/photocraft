@@ -383,3 +383,124 @@ fn closing_owned_preview_cannot_leave_a_stale_guard_on_unrelated_documents() {
     assert!(app.raw.is_none());
     assert_eq!(app.session.documents().len(), 1);
 }
+
+#[test]
+fn saved_preview_id_reopened_and_edited_survives_cancel_and_confirm() {
+    for confirm in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("first.dng");
+        raw(&first).unwrap();
+        let output = root.path().join("must-not-export");
+        let mut app = app().unwrap();
+        app.run(COMMAND, params(&[first], &output)).unwrap();
+        let owned = app.session.active().unwrap().doc.id;
+        let copy = root.path().join("preview.pcraft");
+        app.session.execute("file.saveACopy", json!({"path":copy})).unwrap();
+        app.session.close(app.session.active_index().unwrap()).unwrap();
+        assert!(!app.session.owns_image_processor_raw_preview(owned));
+        app.session.execute("file.openAs", json!({"path":copy})).unwrap();
+        assert_eq!(app.session.active().unwrap().doc.id, owned, "native copies retain their persisted identity");
+        app.session.execute("layer.new.layer", json!({"name":"Unsaved reopened work"})).unwrap();
+        let edited = app.session.active().unwrap().doc.clone();
+        let history = app.session.active().unwrap().history.past_len();
+        assert!(!crate::dialogs::image_processor_ui::first_raw::has_pending(&app));
+        let reply = ui(&mut app, if confirm { json!({"commit":true}) } else { json!({"cancel":true}) }).unwrap();
+        assert_eq!(reply[if confirm { "failed" } else { "cancelled" }], true, "{reply}");
+        assert!(!output.exists());
+        assert_eq!(app.session.documents().len(), 2);
+        assert_eq!(app.session.active().unwrap().doc.as_ref(), edited.as_ref());
+        assert_eq!(app.session.active().unwrap().history.past_len(), history);
+        assert!(app.raw.is_none());
+        assert!(camera_raw_ui::hosted(&app).is_none());
+    }
+}
+
+#[test]
+fn closing_preview_then_starting_another_raw_replaces_only_owned_workspace() {
+    let root = tempfile::tempdir().unwrap();
+    let first = root.path().join("first.dng");
+    let second = root.path().join("second.dng");
+    raw(&first).unwrap();
+    raw(&second).unwrap();
+    let mut app = app().unwrap();
+    app.run(COMMAND, params(&[first], &root.path().join("first"))).unwrap();
+    let previous_source = app.raw.as_ref().unwrap().source.clone();
+    app.session.close(app.session.active_index().unwrap()).unwrap();
+    let reply = app.run(COMMAND, params(&[second], &root.path().join("second"))).unwrap();
+    assert_eq!(reply["pending"], true, "{reply}");
+    assert!(!std::sync::Arc::ptr_eq(&previous_source, &app.raw.as_ref().unwrap().source));
+    assert!(camera_raw_ui::hosted(&app).is_some());
+    assert!(crate::dialogs::image_processor_ui::first_raw::has_pending(&app));
+    let reply = ui(&mut app, json!({"cancel":true})).unwrap();
+    assert_eq!(reply["cancelled"], true);
+    assert!(camera_raw_ui::hosted(&app).is_none());
+    assert!(app.raw.is_none());
+    assert_eq!(app.session.documents().len(), 1);
+    assert!(!root.path().join("first").exists());
+    assert!(!root.path().join("second").exists());
+}
+
+#[test]
+fn stale_continuation_does_not_dismiss_a_different_raw_workspace() {
+    let root = tempfile::tempdir().unwrap();
+    let first = root.path().join("first.dng");
+    raw(&first).unwrap();
+    let mut app = app().unwrap();
+    app.run(COMMAND, params(&[first], &root.path().join("first"))).unwrap();
+    app.session.close(app.session.active_index().unwrap()).unwrap();
+    let ctx = app.ctx().clone();
+    camera_raw_ui::dismiss(&mut app, &ctx);
+    camera_raw_ui::open(&mut app, &ctx).unwrap();
+    let source = app.raw.as_ref().unwrap().source.clone();
+    let document = app.session.active().unwrap().doc.clone();
+    crate::dialogs::image_processor_ui::first_raw::cancel(&mut app);
+    assert!(std::sync::Arc::ptr_eq(&source, &app.raw.as_ref().unwrap().source));
+    assert!(camera_raw_ui::hosted(&app).is_some());
+    assert_eq!(app.session.active().unwrap().doc.as_ref(), document.as_ref());
+    ui(&mut app, json!({"cancel":true})).unwrap();
+    assert_eq!(app.session.documents().len(), 1);
+}
+
+#[test]
+fn successful_first_raw_profile_fallback_reaches_visible_warning_and_reply() {
+    let root = tempfile::tempdir().unwrap();
+    let first = root.path().join("first.dng");
+    raw(&first).unwrap();
+    let mut app = app().unwrap();
+    let color_space = photocraft_engine::prefs::RawColorSpace::Installed(root.path().join("missing.icc").to_string_lossy().into_owned());
+    app.run("prefs.set", json!({"path":"rawDefaults.colorSpace","value":color_space.name()})).unwrap();
+    app.run(COMMAND, params(std::slice::from_ref(&first), &root.path().join("output"))).unwrap();
+    app.ui.notices.clear();
+    let reply = ui(&mut app, json!({"commit":true})).unwrap();
+    assert_eq!(reply["errors"], json!([]), "{reply}");
+    assert_eq!(reply["files"].as_array().unwrap().len(), 1);
+    let warnings = reply["notices"][0]["warnings"].as_array().unwrap();
+    assert!(!warnings.is_empty());
+    let shown = crate::notices::shown(&app, app.ctx());
+    for warning in warnings {
+        let warning = warning.as_str().unwrap();
+        assert!(
+            shown.iter().any(|(_, lines, tone)| *tone == crate::notices::Tone::Neutral
+                && lines.iter().any(|line| line.contains(warning) && line.contains(first.to_str().unwrap()))),
+            "{shown:?}"
+        );
+    }
+    assert!(app.raw.is_none());
+    assert_eq!(app.session.documents().len(), 1);
+}
+
+#[test]
+fn successful_processor_without_fallback_does_not_post_warning() {
+    let root = tempfile::tempdir().unwrap();
+    let first = root.path().join("first.dng");
+    raw(&first).unwrap();
+    let mut app = app().unwrap();
+    let mut request = params(&[first], &root.path().join("output"));
+    request["openFirstImage"] = json!(false);
+    let before = app.ui.notices.clone();
+    let reply = app.run(COMMAND, request).unwrap();
+    assert_eq!(reply["errors"], json!([]), "{reply}");
+    assert_eq!(reply["files"].as_array().unwrap().len(), 1);
+    assert!(reply["notices"].as_array().is_none_or(Vec::is_empty), "{reply}");
+    assert_eq!(app.ui.notices, before);
+}
