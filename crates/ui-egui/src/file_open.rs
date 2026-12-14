@@ -533,16 +533,31 @@ impl PhotocraftApp {
     }
 
     /// Which of the files called `names`, dropped onto the window just now, are placed on the
-    /// active document's canvas rather than opened, for a shell that reads dropped files itself
+    /// canvas under the pointer rather than opened, for a shell that reads dropped files itself
     /// (the browser reads them asynchronously, so the web shell can't hand them to
     /// [`open_dropped`](Self::open_dropped)). It delivers those through
     /// [`Services::place_inbox`](crate::Services::place_inbox) and the rest through
     /// [`Services::inbox`](crate::Services::inbox). The pointer comes from
     /// [`cursor_pos`](Self::cursor_pos). As with a desktop canvas drop, a Free
-    /// Transform still open is applied first (#4833).
+    /// Transform still open is applied first (#4833). A canvas drop activates the document that
+    /// canvas shows, so the active document is the one the files are placed in.
     pub fn dropped_on_canvas(&mut self, ctx: &egui::Context, names: &[String]) -> Vec<bool> {
         let at = self.cursor_pos(ctx);
-        let to = self.drop_to(ctx, at);
+        let mut to = self.drop_to(ctx, at);
+        // The files go to the document the canvas shows there, which the drop activates, as on the desktop
+        // (`canvas::window_drop::open`): on a pane of an n-up or Tile arrangement that pane's document; on the single
+        // canvas while the active document floats, the docked document it shows (#24251).
+        if matches!(to, DropTo::Canvas { .. })
+            && let Some(p) = at
+            && let Some(shown) = match crate::canvas::arranged_cells(self, self.last_canvas_rect) {
+                Some(cells) => cells.into_iter().find(|(_, cell)| cell.contains(p)).map(|(pane, _)| pane),
+                None => crate::canvas::tabs::main_canvas_document(self),
+            }
+            && self.session.active_index() != Some(shown)
+        {
+            self.session.set_active(shown);
+            to = self.drop_to(ctx, at);
+        }
         let canvas = matches!(to, DropTo::Canvas { .. });
         let places: Vec<bool> = names.iter().map(|n| canvas && to.route(n) == DropRoute::Place).collect();
         if places.contains(&true) && self.ui.transform.is_some() && !self.place_refused() {
@@ -916,6 +931,8 @@ mod dialog_order_tests;
 mod place_multiple_files_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod web_drop_pane_tests;
 
 #[cfg(test)]
 mod unreadable_alert_tests;
