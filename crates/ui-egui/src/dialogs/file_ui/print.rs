@@ -569,12 +569,12 @@ fn fields_set_position(f: &mut DialogFields, left: f64, top: f64) {
 
 /// The document's flattened picture at the preview size, mirrored for Emulsion Down (the sheet
 /// draws the picture unmirrored in the box). The texture lives in the context's memory under the
-/// document's id and revision, and the scratch read-error generation (`crate::scratch_reads`).
-fn picture(ctx: &egui::Context, doc: &photocraft_doc::Document, revision: u64, mirror: bool) -> egui::load::SizedTexture {
-    let key = egui::Id::unique(("print-thumb", doc.id.0, revision, mirror, crate::scratch_reads::generation()));
+/// document's id and revision, grayscale mode, and the scratch read-error generation (`crate::scratch_reads`).
+fn picture(ctx: &egui::Context, doc: &photocraft_doc::Document, revision: u64, mirror: bool, grayscale: bool) -> egui::load::SizedTexture {
+    let key = egui::Id::unique(("print-thumb", doc.id.0, revision, mirror, grayscale, crate::scratch_reads::generation()));
     let tex: Option<std::sync::Arc<egui::TextureHandle>> = ctx.data(|d| d.get_temp(key));
     let tex = tex.unwrap_or_else(|| {
-        let th = photocraft_compose::thumbnail(doc, 400);
+        let th = photocraft_engine::print_cmds::preview_thumbnail(doc, grayscale, 400);
         let (w, h) = (th.width as usize, th.height as usize);
         let mut pixels = th.pixels.clone();
         if mirror {
@@ -619,7 +619,8 @@ fn build_sheet(ctx: &egui::Context, doc: &photocraft_doc::Document, revision: u6
     marks.registration = l.marks.registration;
     marks.description = fields.bool("description").unwrap_or(false);
     marks.labels = fields.bool("labels").unwrap_or(false);
-    Some(PrintSheet::new(egui::vec2(pw as f32, ph as f32), image, picture(ctx, doc, revision, l.emulsion_down), readout.into()).marks(marks))
+    let grayscale = fields.bool("grayscale").unwrap_or(false);
+    Some(PrintSheet::new(egui::vec2(pw as f32, ph as f32), image, picture(ctx, doc, revision, l.emulsion_down, grayscale), readout.into()).marks(marks))
 }
 
 /// Serves the open Print dialog and files its answer; called once per frame by `file_ui::take`.
@@ -988,9 +989,11 @@ mod scratch_tests {
         use photocraft_doc::{ColorMode, Document, SampleType};
         let ctx = egui::Context::default();
         let doc = Document::new("Print", photocraft_geom::Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
-        let first = super::picture(&ctx, &doc, 3, false).id;
-        assert_eq!(super::picture(&ctx, &doc, 3, false).id, first, "the same revision keeps its picture");
+        let first = super::picture(&ctx, &doc, 3, false, false).id;
+        assert_eq!(super::picture(&ctx, &doc, 3, false, false).id, first, "the same revision keeps its picture");
         crate::scratch_reads::tests::simulate_read_error_transition();
-        assert_ne!(super::picture(&ctx, &doc, 3, false).id, first, "the picture draws again after the transition");
+        let after_scratch = super::picture(&ctx, &doc, 3, false, false).id;
+        assert_ne!(after_scratch, first, "the picture draws again after the transition");
+        assert_ne!(super::picture(&ctx, &doc, 3, false, true).id, after_scratch, "grayscale gets its own texture");
     }
 }

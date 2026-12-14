@@ -578,6 +578,9 @@ fn system_dialog_receives_pdf_and_reports_confirmation_or_cancel() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    if !in_child("cmd::print_cmds::tests::system_dialog_receives_pdf_and_reports_confirmation_or_cancel", &[]) {
+        return;
+    }
     let calls = Arc::new(AtomicUsize::new(0));
     let seen = Arc::clone(&calls);
     let mut dev_mode = vec![0; 228];
@@ -598,8 +601,12 @@ fn system_dialog_receives_pdf_and_reports_confirmation_or_cancel() {
         seen.fetch_add(1, Ordering::Relaxed);
         Ok(SystemPrintOutcome::Printed)
     }));
-    let printed =
-        s.execute("file.print", json!({"systemDialog": true, "copies": 2, "scale": 50, "printerSettings": driver_settings, "grayscale": true})).unwrap();
+    let printed = s
+        .execute(
+            "file.print",
+            json!({"systemDialog": true, "printer": "Fixture Printer", "copies": 2, "scale": 50, "printerSettings": driver_settings, "grayscale": true}),
+        )
+        .unwrap();
     assert_eq!(printed["sent"], true);
     assert_eq!(printed["spooler"], "system-dialog");
     assert!(printed["copies"].is_null(), "the system dialog's final choice is unknown");
@@ -637,6 +644,9 @@ fn unavailable_system_dialog_falls_back_to_the_normal_spooler() {
 fn active_system_dialog_failure_does_not_fallback_or_submit() {
     use std::sync::Arc;
 
+    if !in_child("cmd::print_cmds::tests::active_system_dialog_failure_does_not_fallback_or_submit", &[]) {
+        return;
+    }
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
     let mut s = session("rgb", 8);
     *s.print_spooler_mut() = Some(recording_spooler(true, &seen));

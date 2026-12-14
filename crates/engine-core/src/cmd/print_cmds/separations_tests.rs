@@ -32,6 +32,7 @@ fn separations_write_cyan_magenta_yellow_and_black_in_order() {
         image: PrintImage { width: 2, height: 1, channels: 4, data: samples.clone(), icc: None },
         rect: (4.0, 5.0, 2.0, 1.0),
         marks: Marks::default(),
+        rotate_image: false,
         description: None,
         label: None,
         emulsion_down: false,

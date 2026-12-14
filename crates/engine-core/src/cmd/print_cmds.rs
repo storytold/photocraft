@@ -1529,10 +1529,6 @@ fn render_and_spool(
     options.retain(|(key, _)| key != "orientation-requested");
     options.push(("orientation-requested".into(), if p.get("orientation").and_then(Value::as_str) == Some("landscape") { "4" } else { "3" }.into()));
     let selected_printer = p.get("printer").and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string);
-    let driver_settings = match driver_settings {
-        Some(settings) => Some(craft_print::DriverSettings::new(printer_name(p)?, settings)),
-        None => None,
-    };
     let grayscale = p.get("grayscale").and_then(Value::as_bool).unwrap_or(false);
     let job = craft_print::Job {
         duplex,
@@ -1546,10 +1542,8 @@ fn render_and_spool(
         // PhotoCraft already placed and scaled the image on its physical sheet. Scaling again
         // in the driver would change the preview, print resolution and crop-mark positions.
         scaling: craft_print::Scaling::Exact,
-        grayscale,
-        grey_pages: grayscale,
         options,
-        driver_settings,
+        windows_route: Default::default(),
     };
     let command = if send && !system_dialog { json!(craft_print::command_preview(&job).map_err(other)?) } else { Value::Null };
     let pdf_path = match output {
