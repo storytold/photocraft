@@ -91,6 +91,7 @@ row; the action still adds only one Undo entry.
 | `CrtD` | (no string ID) | Create Droplet (destination Folder with Override Action "Save As"; other forms stay kept steps) | `file.automate.createDroplet` |
 | (string ID only) | shapeBlur | Shape Blur (custom shape by installed ID) | `filter.blur.shapeBlur` |
 | (string ID only) | cafWorkspace | Content-Aware Fill | `edit.contentAwareFill` |
+| (string ID only) | perspectiveCrop | Perspective Crop | `image.perspectiveCrop` |
 | (string ID only) | perspectiveWarpTransform | Perspective Warp (indexed layout and warp planes) | `edit.perspectiveWarp` |
 | `Cntc` | contract | Contract | `select.modify.contract` |
 | `CnvM` | convertMode | Convert Mode | `image.mode.rgb`, `image.mode.grayscale`, `image.mode.cmyk`, `image.mode.lab`, `image.mode.multichannel`, `image.mode.bits8`, `image.mode.bits16`, `image.mode.bits32`, `image.mode.bitmap` |
@@ -286,8 +287,9 @@ writes `null`, `From` and `Nm  ` (only for a name that isn't blank) without them
 native step without a layer of its own frames the selected layers and writes
 `From` = the target layer, a form the recordings don't show. Another `From`, a
 repeated or extra key, or a value of another type stays a kept step; a native step
-with a layer by id, or with the group options the command passes on (colour, mode,
-opacity), refuses export.
+with a layer by id, with a width or height of its own (the dialog sends them only when
+they differ from the layers' bounds), or with the group options the command passes on
+(colour, mode, opacity), refuses export.
 
 Link Layers plays as the toggle the reference application performs (played twice on the same
 layers it links, then unlinks them; see the measurements below). Unlink is explicit and
@@ -391,6 +393,30 @@ scale, resets it to the default, leaves a value to the current scale or has a
 fractional pixel length refuses export. Place Scale Marker (a script step) stays a
 kept step.
 
+### Perspective Crop recordings
+
+`perspectiveCrop` loads as `image.perspectiveCrop` and uses the existing crop
+size checks and layer and document mode restrictions. The `T   ` quadrilateral
+contains the recorded optical centre `Cntr` and ordered `quadCorner0` through
+`quadCorner3`. Pixel and percent unit doubles, and plain doubles, are used as
+pixel coordinates.
+Relative point coordinates (`#Rlt`) are converted at the input document's
+resolution when the action plays.
+
+Optional `Wdth` and `Hght` describe the output in pixels. Zero omits a side,
+negative values use one pixel, and fractional sizes round to whole pixels.
+Relative sizes require an explicit output resolution `Rslt`; percent sizes
+and relative sizes without that resolution remain kept Photoshop steps.
+Zero resolution leaves the input resolution unchanged and recorded values
+above 32,768 ppi use 32,768 ppi. PhotoCraft's direct command retains its
+ordinary validation.
+
+Loaded crops save their original descriptors. Newly recorded PhotoCraft
+crops save the actual pre-crop centre (or explicit centre), the quad and only
+the optional sizes and resolution supplied when recording. Native steps
+without a recorded centre or with non-bicubic interpolation are skipped on
+export.
+
 ### Perspective Warp recordings
 
 `perspectiveWarpTransform` maps Layout and Warp to one `edit.perspectiveWarp`
@@ -411,35 +437,42 @@ stored descriptor no longer describes it.
 
 ### Content-Aware Fill recordings
 
-`cafWorkspace` maps Rectangular / Default color adaptation / None rotation with New Layer or
-Current Layer output to `edit.contentAwareFill`, retaining all seven keys and the three booleans:
-Sample All Layers, Scale and Mirror. The selection comes from the preceding selection step.
-New Layer is in the measured reference; Current Layer and the enumeration type IDs are explicit
-in [Stephen Marsh's published Action Manager example](https://community.adobe.com/questions-712/expand-and-content-aware-fill-functions-are-not-working-via-javascript-1172085).
+`cafWorkspace` maps every value the reference workspace shows to `edit.contentAwareFill`,
+retaining all seven keys and the three booleans: Sample All Layers, Scale and Mirror. The
+selection comes from the preceding selection step. The values were measured by playing each
+step with dialogs on (#14254); the enumeration type IDs are explicit in
+[Stephen Marsh's published Action Manager example](https://community.adobe.com/questions-712/expand-and-content-aware-fill-functions-are-not-working-via-javascript-1172085).
 
-| Recorded key, in order | Supported value | Native parameter |
+| Recorded key, in order | Supported values | Native parameter |
 |---|---|---|
-| `cafSamplingRegion` | `cafSamplingRegionRectangular` | `sampling: "rectangular"` |
+| `cafSamplingRegion` | `cafSamplingRegionAuto`, `…Rectangular`, `…Custom` | `sampling: "auto"`, `"rectangular"`, `"custom"` |
 | `cafSampleAllLayers` | boolean | `sampleAllLayers` |
-| `cafColorAdaptationLevel` | `cafColorAdaptationDefault` | `colorAdaptation: "default"` |
-| `cafRotationAmount` | `cafRotationAmountNone` | `rotationAdaptation: "none"` |
+| `cafColorAdaptationLevel` | `cafColorAdaptationNone`, `…Default`, `…High`, `…VeryHigh` | `colorAdaptation: "none"`, `"default"`, `"high"`, `"veryHigh"` |
+| `cafRotationAmount` | `cafRotationAmountNone`, `…Low`, `…Medium`, `…High`, `…Full` | `rotationAdaptation: "none"`, `"low"`, `"medium"`, `"high"`, `"full"` |
 | `cafScale` | boolean | `scale` |
 | `cafMirror` | boolean | `mirror` |
-| `cafOutput` | `cafOutputToNewLayer`, `cafOutputToCurrentLayer` | `output: "new"`, `"current"` |
+| `cafOutput` | `cafOutputToCurrentLayer`, `…NewLayer`, `…DuplicateLayer` | `output: "current"`, `"new"`, `"duplicate"` |
+
+An empty descriptor (no keys) plays with the settings the fill workspace remembers
+(`prefs.dialogs["edit.contentAwareFill.workspace"]`), New Layer before any are remembered; it
+imports as `{"_atnCafRemembered": true}`, which `playback_params` resolves, and saves back
+empty. Playing a step never changes what is remembered. When the remembered sampling is Custom,
+the step stops with a message instead of filling: the workspace doesn't remember the painted
+Custom area (Custom reopens empty), and the step must not sample another area instead.
 
 Descriptor types, source identity and key order survive save while its native settings are
 unchanged. Editing a supported setting exports the new values in canonical form instead of
 restoring stale source values; malformed preservation data still refuses export.
-Native export writes the seven keys explicitly; the known native boolean, color
-adaptation, rotation and Current Layer output defaults are supported when sampling is explicitly
-Rectangular. A native call using the Auto sampling default cannot yet be exported.
+Native export writes the seven keys explicitly, including the command's own defaults (Auto
+sampling, Current Layer output). A native step without `sampleAllLayers` refuses export: on an
+empty layer the command then samples the visible composite, which neither recorded value says.
 
-The reference's ellipses do not establish additional enum forms. Auto/Custom sampling,
-other adaptation levels, Duplicate Layer output, absent keys, unknown settings and
-malformed or repeated fields remain complete kept steps. Native layer targets, sampling/fill
-edits and nondefault seeds also refuse export rather than lose their settings. Playback uses
-the existing native fill and its selection, authorization, job and Undo/Redo behavior. The
-remaining CAF forms and the other recorded tools in #10710 are still separate work.
+Steps that carry only some of the seven keys (not measured), unknown settings and malformed
+or repeated fields remain complete kept steps. Native layer targets, sampling/fill edits and
+nondefault seeds also refuse export rather than lose their settings. Playback uses the existing
+native fill and its selection, authorization, job and Undo/Redo behavior; Custom sampling
+without a painted sampling area fails the step with the command's error. The other recorded
+tools in #10710 are still separate work.
 
 ### Layer Style menu recordings
 
@@ -486,6 +519,9 @@ This is another implemented subset of #10723, not support for its remaining even
 - Close without `Svng` preserves the unanswered save choice. Headless playback refuses to discard a
   changed document. Native `file.close` still defaults to discard; `save: "ask"` opts into this policy.
 - Photo Filter converts recorded Lab colours through `craft-cms`.
+- Black & White exports store coefficients as signed 32-bit integers. Strict export refuses
+  fractional coefficients; `skipUnsupported:true` reports the omitted step. Native commands
+  retain fractional coefficients.
 - Direct Vibrance and Gradient Map save as the string events `vibrance` and `gradientMapEvent`.
   Stroke Outside uses `StrL.Otsd`, group Pass Through uses `BlnM.passThrough`, Canvas Size extension
   colours use `FrgC` and `Clr `, and Absolute Colorimetric intent uses `Inte.AClr`.
@@ -514,7 +550,16 @@ The Vibrance event and adjustment-opacity handling incorporate [@bommerts' contr
 
 - Image Size preserves `scaleStyles`. Native calls default to true; an absent ATN flag means
   false (the reference application plays both alike), so Save writes the key only when it is true.
-  Crop and resolution-only resizing retain their existing behavior.
+  Explicit pixel dimensions take precedence over `percent`; a side without an explicit size
+  keeps its percentage. Strict export refuses an invalid supplied percentage even when explicit
+  dimensions would override it. Crop and resolution-only resizing retain their existing behavior.
+- Image Size preserves `keepPrintSize` for a resolution-only step, which its default resampler
+  implies: the descriptor has no flag for it, so Save writes the interpolation the command runs with
+  (`Intr` bicubic) beside `Rslt`, and the step reads back with resampling on instead of changing the
+  resolution alone (#11515). A resolution-only step that does not ask for keep-print-size is refused
+  when it names a resampler other than `none` (#7245); with pixel units and `resample` left out it
+  saves and reads back as `resample: "none"`, which does the same thing, and an explicit
+  `resample: "none"` still saves as `Rslt` alone (#7189).
 - Convert to Profile preserves `Dthr`, `Fltt` and `rasterizePlaced`, defaulting to false.
   `sdwM` is written as the reference application records it (-1); other values and malformed
   flags remain kept steps. Absolute intent writes `AClr`, with `AbsC` still accepted on import.
@@ -889,7 +934,7 @@ children. Example stack, bottom to top: Background, L1, L2, *group end*, Gchild,
 | By name (`name`) | The layer with that name (the first match). | (supported) |
 | Target (`Ordn.Trgt`) | The active layer. | (supported) |
 | By index (`indx`) | Position in the stack above. With a Background, the Background is 0 and L1 is 1. Without one, the bottom layer is 1, and 0 fails. The group end is a position but cannot be selected: the step leaves the selection unchanged. A number past the top fails. | with Background: 0 Background, 1 L1, 2 L2, 3 (group end: no change), 4 Gchild, 5 G, 6 L3, 7 fails |
-| By id (`Idnt`) | The layer id of the document the step was recorded in (`LyrI`, never reused in that document). In another document it names an unrelated layer or none. | id 3 = L2 with a Background, L1 without |
+| By id (`Idnt`) | The layer id of the document the step was recorded in (`LyrI`, never reused in that document). In another document it names an unrelated layer or none. | id 3 = L2 with a Background, L1 without (supported for `select`: `{"psdId": n}`, the layer whose PSD file gave it that id; an id no layer has fails) |
 | By offset (`rele`) | Not supported for layers: every offset fails. | -3..3 all fail |
 | `Ordn.Frwr` / `Ordn.Bckw` | The next layer up / down in the stack, entering groups (group ends are skipped). | from L2: Frwr Gchild, Bckw L1 |
 | `Ordn.Frnt` / `Ordn.Back` | The top layer / the bottom layer (the Background when there is one). | L3 / Background |
@@ -929,6 +974,29 @@ Measured with three comps (CompA, CompB, CompC) that each show a different layer
 
 Delete (`Dlt `) by index uses the same 1-based numbering. PhotoCraft's `applyComp` import reads only the
 name form today; the index, ID and ordinal forms load as kept steps.
+
+### Actions
+
+A Play Action (`Ply `) step names its target as a reference: `Actn` by child name, and the
+reference application also records `ASet` by action-set name (as a named Batch step's `Usng` does,
+see the Batch table). Load Actions keeps a cross-set qualifier as
+`actions.play {"action": child, "set": set}`, and playback resolves a qualified call inside that
+set only, by the exact name: a set holding no action of that name is an error, never the action of
+that name in another set and never an action whose name merely looks like a rename (a set holding
+only a genuine `Child 2` has no `Child`; #11523). Action names are unique in the list, so a load
+renames a child whose name another set already uses (`Child 2` for a second `Child`); it records
+the rename for the session and binds the qualified calls it can,
+those in the files loaded later and those already in the library, to the loaded name; a call
+loaded in a later session than the rename, or after the set was edited, finds no `Child` and is
+reported. A call of the loaded file's own set stays unqualified,
+following this load's renames of the child (#6806); an unqualified call (the Actions panel, a
+recorded call, an older file) still resolves by name; a `set` that is not a name, or an empty one,
+is refused rather than ignored, because falling back to the name is how a call lands in the wrong
+set. A qualified call whose set the session has not loaded is reported in `actions.load`'s
+`warnings` and fails at playback naming the set it could not find — the warning says which of the
+two is missing when the set is loaded but holds no such child. Renaming an action follows only the
+calls that reach it: a call qualified with another set that names it reaches nothing and keeps the
+name.
 
 ## Newer events (string ID only)
 
@@ -1874,6 +1942,7 @@ All four commands exist in PhotoCraft; only the `.atn` mapping is missing. Light
 - Event: `Clds` / `clouds`
 - PhotoCraft command: `filter.render.clouds`
 - Uses the current foreground and background colours; the step itself carries no colours.
+- Draws new clouds on every run, as Photoshop does: the step is saved and loaded with seed 0, which picks a fresh seed each time it plays (#11338).
 
 No parameters: the step carries an empty descriptor.
 

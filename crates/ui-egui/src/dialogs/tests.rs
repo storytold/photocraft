@@ -29,8 +29,10 @@ fn filter_dialog_with_preview(background: bool) -> (Box<PhotocraftApp>, DialogId
         params: serde_json::json!({"radius": 4.0}),
         k: 1,
         tool_colors: (app.session.tools.foreground, app.session.tools.background),
+        scratch: crate::scratch_reads::generation(),
     };
-    app.filter_preview = Some(crate::filter_dialog::FilterPreview { key, result: result.map(std::sync::Arc::new), committing: false });
+    app.filter_preview =
+        Some(crate::filter_dialog::FilterPreview { key, result: result.map(std::sync::Arc::new), pane_composite: None, fast: false, committing: false });
     (app, id)
 }
 
@@ -79,10 +81,17 @@ fn file_info_keeps_multiline_metadata_on_confirm_and_reopen() {
     }
     confirm(&mut app, &ctx, id).unwrap();
     crate::menus::invoke(&mut app, &ctx, "file.fileInfo", json!({})).unwrap();
-    let id = app.framework.dialogs.stack().top().expect("File Info reopens");
-    let dialog = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("a parameter dialog");
+    assert!(app.framework.dialogs.stack().top().is_some(), "File Info reopens");
+    let (request, _rx) = crate::control::ControlRequest::new("ui.inspect", json!({}));
+    let report = match crate::control::handle(&mut app, &ctx, &request) {
+        crate::control::Reply::Done(report) => report,
+        _ => panic!("File Info inspection completes immediately"),
+    };
+    assert_eq!(report["ok"], true);
+    let dialogs = report["result"]["dialogs"].as_array().expect("reported dialogs");
+    let dialog = dialogs.iter().find(|dialog| dialog["key"] == "file.fileInfo").expect("File Info reports its fields");
     for key in ["description", "copyright"] {
-        assert_eq!(dialog.fields().get(key), Some(&FieldValue::Text("First line\nSecond line".into())), "{key} comes back with its line break");
+        assert_eq!(dialog["fields"][key], json!("First line\nSecond line"), "{key} comes back with its line break");
     }
 }
 
@@ -147,14 +156,37 @@ fn the_one_time_move_stores_owned_dialog_values_once_and_leaves_engine_read_keys
     assert_eq!(table("photocraft.edit.fill").unwrap().get("mode"), Some(&toml::Value::String(photocraft_color::BlendMode::ColorBurn.key().to_string())));
     let mut left: Vec<&str> = prefs.dialogs.keys().map(String::as_str).collect();
     left.sort_unstable();
-    let mut kept = vec!["file.print", "ui.layersPanelOptions", "file.export.saveForWebLegacy", live_shape_prompt::PREF];
+    // The Content-Aware Fill entry an empty recorded step reads is given to every profile, empty here (#14254).
+    let mut kept =
+        vec!["file.print", "ui.layersPanelOptions", "file.export.saveForWebLegacy", live_shape_prompt::PREF, photocraft_engine::atn_cmds::CAF_WORKSPACE_PREFS];
     kept.sort_unstable();
     assert_eq!(left, kept, "only the kept entries stay in the preferences");
+    assert_eq!(prefs.dialogs.get(photocraft_engine::atn_cmds::CAF_WORKSPACE_PREFS), Some(&json!({})));
 
     // A second run finds nothing to move: a value changed since is not overwritten.
     Remembered::<toml::Table>::new("photocraft.filter.gaussianBlur").store(&host, &toml::Table::new());
     move_memories(&mut prefs, &host);
     assert_eq!(table("photocraft.filter.gaussianBlur"), Some(toml::Table::new()));
+}
+
+/// The Content-Aware Fill settings an empty recorded step reads stay in the preferences; the workspace's own memory
+/// gets them only while it has none (#14254).
+#[test]
+fn the_move_keeps_the_content_aware_fill_settings_and_never_replaces_the_workspaces() {
+    let host = Host::builder(AppInfo { id: "photocraft", name: "PhotoCraft", version: "0" }).settings(Arc::new(MemorySections::default())).build();
+    let key = photocraft_engine::atn_cmds::CAF_WORKSPACE_PREFS;
+    let workspace = Remembered::<toml::Table>::new(params::memory_scope(key));
+    let output = |table: Option<toml::Table>| table.and_then(|t| t.get("output").cloned());
+    let mut prefs = photocraft_engine::prefs::Preferences::default();
+    prefs.dialogs.insert(key.into(), json!({"output": "current"}));
+    move_memories(&mut prefs, &host);
+    assert_eq!(prefs.dialogs.get(key), Some(&json!({"output": "current"})), "the engine's copy stays");
+    assert_eq!(output(workspace.recall(&host)), Some(toml::Value::String("current".into())), "an empty workspace memory gets it");
+
+    prefs.dialogs.insert(key.into(), json!({"output": "new"}));
+    move_memories(&mut prefs, &host);
+    assert_eq!(output(workspace.recall(&host)), Some(toml::Value::String("current".into())), "the workspace's own memory wins");
+    assert_eq!(prefs.dialogs.get(key), Some(&json!({"output": "new"})));
 }
 
 struct MarkA;
@@ -214,4 +246,31 @@ fn a_prompt_answer_reaches_its_own_entry_once_and_a_host_cancel_reaches_none() {
     assert!(app.framework.dialogs.confirm_by_id(&ctx, third));
     take_prompts_from(&mut app, &ctx, rows);
     assert_eq!(hits().last(), Some(&("b", PromptChoice::Cancel)));
+}
+
+/// Deliver motion and release together, as can happen between rendered frames.
+pub(super) fn fast_checkbox_drag(h: &mut egui_kittest::Harness<'_, Box<PhotocraftApp>>, [start, middle, end]: [egui::Pos2; 3]) {
+    use egui::{Event, Modifiers, PointerButton};
+    h.event(Event::PointerMoved(start));
+    h.event(Event::PointerButton { pos: start, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    // Queued harness events each get their own frame; raw input keeps these three together.
+    h.input_mut().events.extend([
+        Event::PointerMoved(middle),
+        Event::PointerMoved(end),
+        Event::PointerButton { pos: end, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+    ]);
+    h.step();
+}
+
+pub(super) fn checkbox_centers(h: &egui_kittest::Harness<'_, Box<PhotocraftApp>>, labels: [&str; 3]) -> [egui::Pos2; 3] {
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    labels.map(|label| {
+        h.query_all_by_role(egui::accesskit::Role::CheckBox)
+            .find(|node| node.accesskit_node().label().as_deref() == Some(label))
+            .unwrap_or_else(|| panic!("missing checkbox {label}"))
+            .rect()
+            .center()
+    })
 }

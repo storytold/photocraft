@@ -1,5 +1,6 @@
 //! The browser shell: web `Services`, drag-and-drop, and the eframe web runner.
 
+use photocraft_engine::actions_cmds::ActionsExt;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -14,6 +15,7 @@ use photocraft_ui_egui::{FileDialogAnswer, FileDialogRequest, PhotocraftApp, Ser
 use wasm_bindgen::JsCast as _;
 
 use crate::preset_bridge::{ActionRecovery, SaveWarning};
+use crate::web_keys::{FindBindings, active_find_bindings};
 
 type Inbox = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
 type PlaceInbox = photocraft_ui_egui::PlaceInbox;
@@ -21,9 +23,9 @@ type PlaceInbox = photocraft_ui_egui::PlaceInbox;
 /// Everything File › Open reads: PhotoCraft, Photoshop, OpenRaster, Krita and Affinity documents, flat images, and
 /// Photoshop brushes (.abr), gradients (.grd), layer styles (.asl) and swatches (.aco, .act, .ase), which go to the preset libraries.
 const OPEN_EXTS: &[&str] = &[
-    "pcraft", "pdn", "ora", "xcf", "xcfgz", "gz", "kra", "krz", "psd", "psb", "psdt", "png", "jpg", "jpeg", "tif", "tiff", "webp", "gif", "bmp", "tga", "ico",
-    "qoi", "exr", "hdr", "pbm", "pgm", "ppm", "pam", "pfm", "dds", "fits", "fit", "fts", "dpx", "cin", "dcm", "dicom", "dc3", "iff", "lbm", "ilbm", "heic",
-    "heif", "hif", "dng", "cr2", "cr3", "nef", "nrw", "arw", "pef", "orf", "rw2", "raf", "abr", "grd", "asl", "svg", "svgz", "aco", "act", "ase", "af",
+    "pcraft", "pdn", "ora", "xcf", "xcfgz", "gz", "kra", "krz", "psd", "psb", "psdt", "png", "jpg", "jpeg", "tif", "tiff", "tx", "webp", "gif", "bmp", "tga",
+    "ico", "qoi", "exr", "hdr", "pbm", "pgm", "ppm", "pam", "pfm", "dds", "fits", "fit", "fts", "dpx", "cin", "dcm", "dicom", "dc3", "iff", "lbm", "ilbm",
+    "heic", "heif", "hif", "dng", "cr2", "cr3", "nef", "nrw", "arw", "pef", "orf", "rw2", "raf", "abr", "grd", "asl", "svg", "svgz", "aco", "act", "ase", "af",
     "afdesign", "afphoto", "afpub",
 ];
 const SVG_EXTS: &[&str] = &["svg", "svgz"];
@@ -82,6 +84,8 @@ pub fn start() {
                 (None, bridge, Vec::new())
             }
         };
+        let find_bindings = Rc::new(Cell::new(FindBindings::default()));
+        options = listen_for_search(&canvas, find_bindings.clone(), options);
         let pen_target = canvas.clone();
         let runner = eframe::WebRunner::new();
         // After the runner's own panic handler, so the message is kept and the runner's handler
@@ -100,13 +104,14 @@ pub fn start() {
                     let served: Served = Arc::default();
                     load_font_manifest(served.clone(), cc.egui_ctx.clone());
                     let (session, warnings) = crate::preset_bridge::session(presets.clone());
-                    let actions_revision = session.actions.list.revision();
+                    let actions_revision = session.actions().list.revision();
                     preset_warnings.extend(warnings);
                     let drag = listen_drag(&pen_target);
                     let mut services = services(inbox.clone(), place_inbox.clone(), drag_pos_service(pen_target.clone(), drag));
-                    let mut initial = Some(load_initial_preferences(&presets, database.is_some() && !session.actions.list.actions().is_empty()));
+                    let mut initial = Some(load_initial_preferences(&presets, database.is_some() && !session.actions().list.actions().is_empty()));
                     services.load_prefs = Some(Box::new(move || initial.take().unwrap_or_else(stored_preferences)));
                     let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), session, services);
+                    find_bindings.set(active_find_bindings(&app));
                     if !preset_warnings.is_empty() {
                         photocraft_ui_egui::notices::post(
                             &mut app,
@@ -137,6 +142,7 @@ pub fn start() {
                         ui_language: "",
                         actions_revision,
                         prefs_revision: None,
+                        find_bindings,
                     }))
                 }),
             )
@@ -148,6 +154,43 @@ pub fn start() {
             }
         }
     });
+}
+
+/// Pair the canvas keydown with the logical key eframe resolves synchronously.
+fn listen_for_search(canvas: &web_sys::HtmlCanvasElement, bindings: Rc<Cell<FindBindings>>, options: eframe::WebOptions) -> eframe::WebOptions {
+    use wasm_bindgen::closure::Closure;
+    let keydown = Rc::new(Cell::new(None));
+    let cb = Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new({
+        let keydown = keydown.clone();
+        move |event: web_sys::KeyboardEvent| {
+            if !STOPPED.load(Ordering::Relaxed) {
+                keydown.set(Some(event));
+            }
+        }
+    });
+    // Capture runs before eframe's canvas keydown listener, which uses the bubble phase.
+    if canvas.add_event_listener_with_callback_and_bool("keydown", cb.as_ref().unchecked_ref(), true).is_err() {
+        return options;
+    }
+    cb.forget();
+
+    let canvas: web_sys::EventTarget = canvas.clone().into();
+    let stop_propagation = options.should_stop_propagation;
+    let should_stop_propagation = Box::new(move |resolved: &egui::Event| {
+        // current_target is cleared when a dispatch ends, including keydowns eframe ignores.
+        if let Some(event) = keydown.take()
+            && event.target().as_ref() == Some(&canvas)
+            && event.current_target().as_ref() == Some(&canvas)
+        {
+            let modifiers =
+                egui::Modifiers { alt: event.alt_key(), ctrl: event.ctrl_key(), shift: event.shift_key(), mac_cmd: event.meta_key(), command: false };
+            if bindings.get().matches(resolved, &event.key(), &event.code(), modifiers, event.is_composing()) {
+                event.prevent_default();
+            }
+        }
+        stop_propagation(resolved)
+    });
+    eframe::WebOptions { should_stop_propagation, ..options }
 }
 
 /// Pen pressure, tilt, twist and the eraser button from Pointer Events (eframe forwards none of them for pens) into
@@ -303,7 +346,13 @@ fn query() -> String {
 fn load_font_manifest(served: Served, ctx: egui::Context) {
     wasm_bindgen_futures::spawn_local(async move {
         // Most hosts serve no fonts: a missing manifest is the normal case, not an error.
-        let Ok(bytes) = fetch_bytes(FONTS_MANIFEST, None).await else { return };
+        let bytes = match fetch_bytes(FONTS_MANIFEST, None).await {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                log::debug!("{FONTS_MANIFEST}: not loaded: {e}");
+                return;
+            }
+        };
         let text = String::from_utf8_lossy(&bytes);
         // A host that answers unknown paths with its HTML page (single-page app fallback).
         if text.trim_start().starts_with('<') {
@@ -374,6 +423,7 @@ struct WebShell {
     presets: crate::preset_bridge::Bridge,
     actions_revision: u64,
     prefs_revision: Option<u64>,
+    find_bindings: Rc<Cell<FindBindings>>,
     /// The interface language whose served script font was last asked for.
     ui_language: &'static str,
 }
@@ -381,17 +431,22 @@ struct WebShell {
 impl WebShell {
     fn save_presets(&mut self, ctx: &egui::Context) {
         let session = &self.app.session;
-        if self.actions_revision != session.actions.list.revision() {
+        if self.actions_revision != session.actions().list.revision() {
             // The engine can reject an oversized definition before calling the backend.
             // Never stage that edit's keys with the last successfully queued definitions.
-            self.presets.verify_action_definitions(&session.actions);
-            self.actions_revision = session.actions.list.revision();
+            self.presets.verify_action_definitions(session.actions());
+            self.actions_revision = session.actions().list.revision();
         }
         let prefs_revision = session.prefs.rev();
-        if self.prefs_revision != Some(prefs_revision) {
+        let find_bindings = if self.prefs_revision != Some(prefs_revision) {
             self.presets.stage_action_keys(crate::preset_bridge::ActionKeys::from_preferences(session.prefs()));
             self.prefs_revision = Some(prefs_revision);
-        }
+            active_find_bindings(&self.app)
+        } else {
+            // A dialog can change command availability without editing preferences.
+            self.find_bindings.get().with_current_availability(&self.app)
+        };
+        self.find_bindings.set(find_bindings);
         if let Some(db) = self.database.clone()
             && let Some(batch) = self.presets.begin()
         {
@@ -632,7 +687,10 @@ fn load_initial_preferences(presets: &crate::preset_bridge::Bridge, legacy_defin
                 prefs[section] = json!({});
             }
         }
-        keys.overlay(&mut prefs).ok()?;
+        if let Err(e) = keys.overlay(&mut prefs) {
+            log::warn!("could not apply action keys to stored preferences: {e}");
+            return None;
+        }
         Some(prefs.to_string())
     } else {
         presets.load_action_keys(0, ActionKeys::from_legacy(&prefs));

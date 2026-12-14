@@ -2,7 +2,7 @@
 //! its actions against the engine.
 
 use craft::text::ui::spelling::{CheckSpellingDialog, SpellingAction, SpellingItem};
-use photocraft_doc::LayerId;
+use photocraft_doc::{DocId, LayerId};
 use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
@@ -24,6 +24,9 @@ pub struct SpellDialog {
     /// Single-layer checks remain bound to their opening layer across relists and toggles.
     #[serde(skip)]
     pub layer: Option<LayerId>,
+    /// The live Type edit when the dialog opened, if it was opened from one.
+    #[serde(skip)]
+    type_edit: Option<(DocId, String)>,
     /// The token of the action playback that opened the dialog at a Check Spelling step: Done
     /// continues it ([`crate::actions::resume`]).
     #[serde(skip)]
@@ -74,7 +77,13 @@ fn to_items(app: &PhotocraftApp, raw: &[Value]) -> Vec<SpellingItem> {
             let end = i["end"].as_u64().unwrap_or(0) as usize;
             let suggestions = i["suggestions"].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_owned)).collect();
             let range = byte_range(&text_of(app, layer), start..end);
-            SpellingItem::new(layer, range, i["word"].as_str().unwrap_or(""), suggestions)
+            let item = SpellingItem::new(layer, range, i["word"].as_str().unwrap_or(""), suggestions);
+            if let Some(language) = i["languageName"].as_str() {
+                let name = crate::i18n::t(language);
+                item.language_label(crate::i18n::fmt(tl!("Language: {name}"), &[("name", name)]))
+            } else {
+                item
+            }
         })
         .collect()
 }
@@ -102,7 +111,8 @@ pub fn open_spelling(app: &mut PhotocraftApp, all_layers: bool) -> Result<Value,
     }
     app.session.execute("edit.checkSpelling", params).map_err(|e| e.to_string())?;
     let raw = list(app, all_layers, layer, &[]);
-    app.ui.type_panels.spell = Some(SpellDialog { all_layers, layer, resume });
+    let type_edit = crate::type_tool::active_edit(app).zip(app.session.active()).map(|(ed, st)| (st.doc.id, ed.session.clone()));
+    app.ui.type_panels.spell = Some(SpellDialog { all_layers, layer, type_edit, resume });
     let items = to_items(app, &raw);
     // Opening over an open dialog replaces it and leaves the replaced one's Cancel as a result; that Cancel is not
     // the new dialog's, so it is dropped.
@@ -125,7 +135,7 @@ pub(crate) fn close_spelling(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     let Some(d) = app.ui.type_panels.spell.take() else { return };
     let mut recording_error = None;
-    if app.session.actions.recording.is_some() && run(app, "edit.checkSpelling", json!({ "allLayers": d.all_layers })).is_none() {
+    if app.session.recording.target.is_some() && run(app, "edit.checkSpelling", json!({ "allLayers": d.all_layers })).is_none() {
         recording_error = Some(app.ui.status.clone());
     }
     if let Some(token) = d.resume {
@@ -147,9 +157,24 @@ fn report(app: &mut PhotocraftApp, result: Result<Value, String>) {
 
 /// Replaces the one listed occurrence.
 fn change(app: &mut PhotocraftApp, item: &SpellingItem, to: &str) {
+    let opened_edit = app.ui.type_panels.spell.as_ref().filter(|dialog| dialog.resume.is_none()).and_then(|dialog| dialog.type_edit.as_ref());
+    let active_document = app.session.active().map(|st| st.doc.id);
+    if opened_edit.is_some_and(|(document, _)| Some(*document) != active_document) {
+        report(app, Err(tl!("The active document changed while Check Spelling was open").into()));
+        return;
+    }
     let chars = char_range(&text_of(app, item.object), item.range.clone());
-    let p = json!({ "action": "change", "layer": item.object, "start": chars.start, "end": chars.end, "word": item.word, "replace": to });
+    let mut p = json!({ "action": "change", "layer": item.object, "start": chars.start, "end": chars.end, "word": item.word, "replace": to });
+    // Check All Layers can correct another layer. The live edit's history restores the whole document.
+    let session = opened_edit.and_then(|(_, session)| crate::type_tool::active_edit(app).filter(|ed| &ed.session == session).map(|ed| ed.session.as_str()));
+    if let Some(session) = session {
+        p["coalesce"] = json!(session);
+    }
+    let join_edit = session.is_some();
     let result = crate::actions::spelling_change(app, p);
+    if join_edit && result.is_ok() {
+        crate::type_tool::name_edit_history(app);
+    }
     report(app, result);
 }
 
@@ -200,6 +225,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 mod tests {
     use craft::ui::dialog::StackDialog as _;
     use photocraft_engine::actions_cmds::ActionStep;
+    use photocraft_engine::actions_cmds::ActionsExt;
 
     use super::*;
 
@@ -218,6 +244,32 @@ mod tests {
     fn layer_text(app: &PhotocraftApp, id: LayerId) -> String {
         let photocraft_doc::LayerContent::Text(text) = &app.session.active().unwrap().doc.layer(id).unwrap().content else { panic!("not text") };
         text.text.clone()
+    }
+
+    #[test]
+    fn opening_and_relisting_german_spelling_preserves_suggestions() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 300, "height": 120, "background": "white"})).unwrap();
+        app.run("type.create", json!({"x": 10, "y": 40, "text": "Hallo Welt", "language": "de"})).unwrap();
+        let correct = app.session.active().unwrap().active_layer.unwrap();
+        app.run("type.create", json!({"x": 10, "y": 80, "text": "Hallo zxqv Weltt", "language": "de"})).unwrap();
+        let with_typos = app.session.active().unwrap().active_layer.unwrap();
+
+        app.session.select_layer(correct).unwrap();
+        assert_eq!(open_spelling(&mut app, false).unwrap()["misspellings"], json!([]));
+        assert!(relist(&mut app).is_empty());
+
+        app.session.select_layer(with_typos).unwrap();
+        let opened = open_spelling(&mut app, false).unwrap();
+        let misspellings = opened["misspellings"].as_array().unwrap();
+        assert_eq!(misspellings.iter().map(|row| row["word"].as_str().unwrap()).collect::<Vec<_>>(), ["zxqv", "Weltt"]);
+        assert!(misspellings.iter().all(|row| row["language"] == "de" && row["layer"] == with_typos.0));
+        assert_eq!(misspellings[1]["suggestions"][0], "Welt");
+        let original_items = items(&app);
+        for _ in 0..2 {
+            assert_eq!(relist(&mut app), original_items);
+            assert_eq!(open_spelling(&mut app, false).unwrap(), opened);
+        }
     }
 
     #[test]
@@ -293,7 +345,7 @@ mod tests {
         app.run("actions.stop", json!({})).unwrap();
         assert!(app.ui.type_panels.spell.is_none());
         assert!(!app.framework.dialogs.is_open::<CheckSpellingDialog>());
-        let action = app.session.actions.list.action(0).unwrap();
+        let action = app.session.actions().list.action(0).unwrap();
         assert_eq!(action.steps, vec![ActionStep::new("edit.checkSpelling", json!({"allLayers": false}))]);
         assert_eq!(action.dialogs.iter().copied().collect::<Vec<_>>(), [0]);
     }
@@ -302,3 +354,7 @@ mod tests {
 #[cfg(test)]
 #[path = "../type_spell_order_ui_tests.rs"]
 mod spell_order_ui_tests;
+
+#[cfg(test)]
+#[path = "../type_spell_keys_tests.rs"]
+mod spell_keys_tests;

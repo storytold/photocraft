@@ -9,6 +9,7 @@ use egui_kittest::{
 };
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{AlphaChannel, DocId, Document, Layer, LayerContent, LayerMask};
+use photocraft_engine::actions_cmds::ActionsExt;
 use photocraft_engine::{Session, actions_cmds::Action, channel_cmds::ChannelTarget};
 use photocraft_geom::Size;
 use photocraft_raster::Surface;
@@ -121,11 +122,11 @@ fn bench() -> Harness<'static, Box<PhotocraftApp>> {
     canvas_harness(fixture(ColorMode::Rgb, SampleType::U8, ChannelTarget::Composite))
 }
 
-/// The next case of a test on the bench `h`: the active document of `from` (a fixture's session) opens as a new
+/// Load the next case into `h`: the active document of `from` (a fixture's session) opens as a new
 /// document in place of what `h` shows, with its active layer and channel target, and `filter_mask` is the Layers
 /// panel's filter mask target. What an earlier case left goes first: the open documents, the actions, the Layers
 /// panel's mask targets and the tone dialogs' last-used settings.
-fn next_case(h: &mut Harness<'static, Box<PhotocraftApp>>, from: &Session, filter_mask: Option<u64>) {
+fn load_case(h: &mut Harness<'static, Box<PhotocraftApp>>, from: &Session, filter_mask: Option<u64>) {
     for kind in ["levels", "curves"] {
         set_saved_value(&h.ctx, &adjust_dialog::last_key(kind), None::<Value>);
     }
@@ -139,11 +140,16 @@ fn next_case(h: &mut Harness<'static, Box<PhotocraftApp>>, from: &Session, filte
     app.session.add_document(doc, None);
     app.session.select_layer(st.active_layer.unwrap()).unwrap();
     app.session.active_mut().unwrap().channel_view = st.channel_view.clone();
-    app.session.actions = from.actions.clone();
+    *app.session.actions_mut() = from.actions().clone();
     app.ui.mask_target = false;
     app.ui.vector_mask_target = false;
     app.ui.filter_mask_target = filter_mask;
     app.sync_views();
+}
+
+/// Load a fresh case for a canvas picker and expose its image beside the dialog.
+fn next_case(h: &mut Harness<'static, Box<PhotocraftApp>>, from: &Session, filter_mask: Option<u64>) {
+    load_case(h, from, filter_mask);
     h.run_steps(3);
     show_left_of_dialog(h);
 }
@@ -286,12 +292,12 @@ fn add_action(app: &mut PhotocraftApp, name: &str, command: impl Into<String>, p
     if dialog {
         action.dialogs.insert(0);
     }
-    app.session.actions.list.push(action).unwrap();
+    app.session.actions_mut().list.push(action).unwrap();
 }
 
 /// The parameters the first step of the first action is recorded with.
 fn recorded_params(h: &Harness<'static, Box<PhotocraftApp>>) -> Value {
-    h.state().session.actions.list.to_file().actions[0].steps[0].params.clone()
+    h.state().session.actions().list.to_file().actions[0].steps[0].params.clone()
 }
 
 /// Plays `action` on `h`, which pauses at its dialog.
@@ -320,10 +326,12 @@ fn remembered(h: &Harness<'static, Box<PhotocraftApp>>, command: &str) -> Value 
 /// Real Levels gamma edits affect the named scalar target and agree with preview, commit and undo.
 #[test]
 fn levels_gray_target_controls_change_the_target_in_every_mode_and_depth() {
+    let mut h = harness(app_of(Session::new()));
     for mode in GRAY_TARGET_MODES {
         for depth in DEPTHS {
             for target in TARGETS {
-                let mut h = open(fixture(mode, depth, target), "levels");
+                load_case(&mut h, &fixture_session(mode, depth, target), None);
+                open_here(&mut h, "levels");
                 let name = match target {
                     ChannelTarget::Alpha(_) => "Saved sky",
                     ChannelTarget::LayerMask => "Named layer Mask",

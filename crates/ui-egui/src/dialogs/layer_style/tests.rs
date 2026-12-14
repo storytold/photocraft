@@ -2,6 +2,7 @@ use egui::vec2;
 use egui_kittest::{Harness, kittest::Queryable};
 use photocraft_doc::effects::{BevelTechnique, FxPaint, GlowSource};
 use photocraft_doc::{BlendMode, BlendRange, Effect, Knockout, StrokeFx};
+use photocraft_engine::presets::PresetsExt;
 use serde_json::{Value, json};
 
 use super::*;
@@ -26,7 +27,9 @@ pub(super) fn kind(key: &str) -> EffectKind {
 
 /// The factory parameters of a kind, which the draft's `add_instance` starts from.
 pub(super) fn defaults(kind: EffectKind) -> StyleParams {
-    EffectSpec::photoshop(kind).defaults
+    // The page's factory values as `specs` seeds them: the engine's over the framework spec's (#14878 moved the
+    // Drop Shadow's engine values away from the spec's).
+    style_params(kind, &super::defaults(kind.key()), None).over(&EffectSpec::photoshop(kind).defaults)
 }
 
 /// An app with a `size` square document and one empty layer.
@@ -138,6 +141,19 @@ pub(super) fn harness(app: Box<PhotocraftApp>) -> Harness<'static, Box<Photocraf
     );
     h.run_steps(4);
     h
+}
+
+/// The dialog's list order is the order the engine stores effects in (drop shadow last): the
+/// Layers panel's rows, the dialog and `CANONICAL_KINDS` cannot drift apart.
+#[test]
+fn the_kind_list_is_the_canonical_storage_order() {
+    assert_eq!(KINDS.iter().map(|(key, _)| *key).collect::<Vec<_>>(), KIND_KEYS);
+    assert_eq!(KIND_KEYS, photocraft_doc::CANONICAL_KINDS);
+    // …and the labels match the effects' own labels.
+    for (i, (_, label)) in KINDS.iter().enumerate() {
+        let fx = photocraft_engine::layer_style::effect_from_params(KIND_KEYS[i], &Value::Null).expect("a default effect");
+        assert_eq!(fx.label(), *label, "{}", KIND_KEYS[i]);
+    }
 }
 
 /// With the dialog's layer gone, a drag on the image has nothing to move, so the Hand tool pans as usual:
@@ -334,6 +350,43 @@ fn gradient_strokes_survive_the_dialog() {
 }
 
 #[test]
+fn the_preview_cache_follows_the_document_and_layer() {
+    let mut app = app_with_layer(16);
+    let revision = app.session.active().unwrap().revision;
+    let first_dialog = open(&mut app, Some("colorOverlay")).unwrap();
+    let style_hash = draft(&app, first_dialog).style.render_hash();
+    let (first, first_key) = display_doc(&mut app, 0).unwrap();
+    assert_eq!(first.size.width, 16);
+    let (reused, _) = display_doc(&mut app, 0).unwrap();
+    assert!(Arc::ptr_eq(&first, &reused), "an unchanged target reuses its preview");
+
+    app.run("file.new", json!({"width": 24, "height": 24})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    assert_eq!(app.session.active().unwrap().revision, revision);
+    let second_dialog = open(&mut app, Some("colorOverlay")).unwrap();
+    assert_eq!(draft(&app, second_dialog).style.render_hash(), style_hash);
+    let (second, second_key) = display_doc(&mut app, 1).unwrap();
+    assert_ne!(second_key, first_key);
+    assert_ne!(second.id, first.id);
+    assert_eq!(second.size.width, 24);
+
+    let lower = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let upper = app.session.active().unwrap().active_layer.unwrap();
+    let upper_dialog = open(&mut app, Some("colorOverlay")).unwrap();
+    let style_hash = draft(&app, upper_dialog).style.render_hash();
+    let (shown_upper, upper_key) = display_doc(&mut app, 1).unwrap();
+    assert_eq!(shown_upper.layer(upper).unwrap().effects.items.len(), 1);
+
+    let lower_dialog = open_for_layer(&mut app, lower, Some("colorOverlay")).unwrap();
+    assert_eq!(draft(&app, lower_dialog).style.render_hash(), style_hash);
+    let (shown_lower, lower_key) = display_doc(&mut app, 1).unwrap();
+    assert_ne!(lower_key, upper_key);
+    assert!(shown_lower.layer(upper).unwrap().effects.items.is_empty());
+    assert_eq!(shown_lower.layer(lower).unwrap().effects.items.len(), 1);
+}
+
+#[test]
 fn preview_applies_the_style_without_touching_the_document() {
     let mut app = app_with_layer(32);
     let layer = app.session.active().unwrap().active_layer.unwrap();
@@ -479,21 +532,15 @@ fn unchanged_global_light_angle_is_not_applied() {
     let mut d = LayerStyleDraft::new(drafted(&s));
     let bevel = d.add_instance(EffectKind::BevelEmboss, &defaults(EffectKind::BevelEmboss));
     assert!(d.style.effect(bevel).is_some());
-    let mut commands = Vec::new();
     // The dialog opened with the angle the draft still holds.
-    apply(&d.style, id, Some(f64::from(d.style.global_light)), |cmd, _| {
-        commands.push(cmd.to_string());
-        Ok(Value::Null)
-    })
-    .unwrap();
-    assert!(!commands.iter().any(|cmd| cmd == "layer.layerStyle.globalLight"), "{commands:?}");
-    commands.clear();
-    apply(&d.style, id, Some(47.5), |cmd, _| {
-        commands.push(cmd.to_string());
-        Ok(Value::Null)
-    })
-    .unwrap();
-    assert!(commands.iter().any(|cmd| cmd == "layer.layerStyle.globalLight"), "a changed angle is applied: {commands:?}");
+    for (opening, expected) in [(f64::from(d.style.global_light), false), (47.5, true)] {
+        apply(&d.style, id, Some(opening), |cmd, params| {
+            assert_eq!(cmd, "layer.layerStyle.replace");
+            assert_eq!(params.get("globalLight").is_some(), expected);
+            Ok(Value::Null)
+        })
+        .unwrap();
+    }
 
     let mut app = app_with_layer(32);
     let light = app.session.active().unwrap().doc.global_light.angle;
@@ -503,6 +550,20 @@ fn unchanged_global_light_angle_is_not_applied() {
     });
     ok(&mut app, dialog);
     assert_eq!(app.session.active().unwrap().doc.global_light.angle, light);
+}
+
+/// #13413: a Stroke Emboss bevel drafts as a Style the page's menu offers, so the dropdown names it, and an
+/// unchanged OK keeps it Stroke Emboss.
+#[test]
+fn stroke_emboss_bevel_is_a_style_menu_choice() {
+    let (s, style) = row(&[("layer.layerStyle.bevelEmboss", json!({"style": "stroke"}))]);
+    let bevel = style.instances(EffectKind::BevelEmboss).next().unwrap();
+    assert_eq!(text(&style, bevel, "style").as_deref(), Some("stroke"));
+    let spec = EffectSpec::photoshop(EffectKind::BevelEmboss);
+    let Some(FieldKind::Choice(choices)) = spec.field("style").map(|f| &f.kind) else { panic!("Style is a choice") };
+    assert!(choices.iter().any(|c| c.value == "stroke"), "the Style menu offers Stroke Emboss");
+    let Effect::BevelEmboss(b) = &layer_effects(&s)[0] else { panic!("bevel") };
+    assert_eq!(b.style, photocraft_doc::effects::BevelStyle::StrokeEmboss);
 }
 
 #[test]
@@ -596,6 +657,34 @@ fn an_inner_shadow_lit_by_the_global_light_still_takes_the_shown_angle() {
     assert_eq!(f64::from(after.angle), 45.0, "the field showed the light's 45, so OK stores 45");
 }
 
+/// The Jitter slider shows whole percents. An untouched OK keeps an imported fractional Jitter;
+/// a moved slider still applies.
+#[test]
+fn unedited_outer_glow_keeps_imported_fractional_jitter() {
+    for typed in [None, Some(70.0)] {
+        let mut s = session();
+        s.execute("layer.layerStyle.outerGlow", json!({})).unwrap();
+        s.edit("imported jitter", |doc, active| {
+            let Effect::OuterGlow(g) = &mut doc.layer_mut(active.unwrap()).unwrap().effects.items[0] else { panic!("outer glow") };
+            g.jitter = 0.404;
+            Ok(())
+        })
+        .unwrap();
+        let id = s.active().unwrap().active_layer.unwrap();
+        let mut d = LayerStyleDraft::new(drafted(&s));
+        let glow = d.style.instances(EffectKind::OuterGlow).next().unwrap();
+        if let Some(jitter) = typed {
+            d.set_param(glow, "jitter", StyleValue::Number(jitter));
+        }
+        apply(&d.style, id, None, |cmd, p| s.execute(cmd, p).map_err(|e| e.to_string())).unwrap();
+        let Effect::OuterGlow(after) = &layer_effects(&s)[0] else { panic!("outer glow") };
+        match typed {
+            None => assert_eq!(after.jitter, 0.404, "an untouched slider keeps the imported jitter"),
+            Some(_) => assert!(after.jitter > 0.5, "a moved slider applies: {}", after.jitter),
+        }
+    }
+}
+
 fn overlay_color(doc: &photocraft_doc::Document, layer: photocraft_doc::LayerId) -> photocraft_color::Color {
     match &doc.layer(layer).unwrap().effects.items[0] {
         Effect::ColorOverlay { color, .. } => *color,
@@ -668,6 +757,20 @@ fn issue_steps_disable_stroke_add_overlay_untick_preview() {
     assert!(blue[2] > 0.9 && blue[1] < 0.1, "after OK only the overlay renders: {blue:?}");
 }
 
+/// A Stroke Emboss bevel (#13413) shows by name in the Bevel & Emboss page's Style menu, not as a blank.
+#[test]
+fn a_stroke_emboss_bevel_shows_its_style() {
+    let mut app = app_with_layer(16);
+    app.run("layer.layerStyle.bevelEmboss", json!({"style": "stroke"})).unwrap();
+    let id = open(&mut app, Some(EffectKind::BevelEmboss.key())).unwrap();
+    let bevel = first_of(&app, id, EffectKind::BevelEmboss);
+    assert_eq!(text(&draft(&app, id).style, bevel, "style").as_deref(), Some("stroke"));
+    let mut h = harness(app);
+    h.run_steps(3);
+    let style = h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Style");
+    assert_eq!(style.value().as_deref(), Some("Stroke Emboss"));
+}
+
 /// New Style… saves the enabled instances and the pending opacity; a preset row applies it to the draft only.
 #[test]
 fn new_style_saves_pending_state_and_a_swatch_apply_restores_it() {
@@ -681,7 +784,7 @@ fn new_style_saves_pending_state_and_a_swatch_apply_restores_it() {
     h.run_steps(3);
     // The preset is saved at once under the default name "Style".
     assert_eq!(h.state().framework.dialogs.stack().top(), Some(id), "New Style… opens no other dialog");
-    let preset = h.state().session.presets.styles.iter().flat_map(|g| g.items.iter()).find(|st| st.name == "Style").expect("the preset is created");
+    let preset = h.state().session.presets().styles.iter().flat_map(|g| g.items.iter()).find(|st| st.name == "Style").expect("the preset is created");
     assert_eq!(preset.effects.len(), 1, "only the enabled instance is saved");
     assert_eq!(preset.opacity, Some(0.4), "the pending opacity is saved");
 
@@ -717,13 +820,36 @@ fn style_click_does_not_mutate_document_until_confirm() {
     assert_eq!(layer_effects(&h.state().session).len(), 1);
 }
 
+/// #14977: a Satin the dialog creates starts at the measured factory values. The page's rows and
+/// their default table now live in the UI framework, whose Satin defaults are still 19 / 11 / 14;
+/// `specs` lays the app's engine defaults OVER that table, so the instance the page adds starts at
+/// the engine's 90 / 50 / 80.
+#[test]
+fn a_new_satin_in_the_dialog_starts_at_the_factory_values() {
+    let mut app = app_with_layer(32);
+    let id = open(&mut app, Some(EffectKind::Satin.key())).unwrap();
+    let satin = first_of(&app, id, EffectKind::Satin);
+    let style = &draft(&app, id).style;
+    assert_eq!(
+        (num(style, satin, "angle"), num(style, satin, "distance"), num(style, satin, "size")),
+        (Some(90.0), Some(50.0), Some(80.0)),
+        "the new Satin page starts at the measured values"
+    );
+    assert_eq!(text(style, satin, "blend").as_deref(), Some("Multiply"), "blend mode");
+    assert_eq!(num(style, satin, "opacity"), Some(50.0), "opacity");
+    assert_eq!(param(style, satin, "invert"), Some(StyleValue::Bool(true)), "invert");
+    assert_eq!(param(style, satin, "antiAlias"), Some(StyleValue::Bool(true)), "anti-aliased");
+    cancel(&mut app, id);
+    assert!(layer_effects(&app.session).is_empty(), "Cancel added no effect");
+}
+
 /// #14944: the Outer Glow page is grouped Photoshop-style - Noise right under Opacity, the rows of
 /// the Structure, Elements and Quality blocks. The hosted page draws `specs()` rows in order, so
 /// the page order is pinned here; the group TITLES belong to the framework's page (craft-libs has
-/// no header row on an effect page yet) and the other pages keep the framework's order (#14917 is
-/// the Inner Glow's own ticket).
+/// no header row on an effect page yet). #14917 groups the Inner Glow page the same way; the
+/// other pages keep the framework's order.
 #[test]
-fn the_outer_glow_page_rows_group_noise_under_opacity() {
+fn the_glow_page_rows_group_noise_under_opacity() {
     let row_keys = |want: &str| {
         specs(&blend_keys(), &Map::new(), 120.0)
             .into_iter()
@@ -732,14 +858,13 @@ fn the_outer_glow_page_rows_group_noise_under_opacity() {
             .fields
             .iter()
             .map(|f| f.key.to_string())
+            // The framework's page now has header rows for its blocks (craft-libs); the order of the rows is what is pinned.
+            .filter(|key| !matches!(key.as_str(), "structure" | "elements" | "quality"))
             .collect::<Vec<_>>()
     };
-    assert_eq!(row_keys("outerGlow"), ["blend", "opacity", "noise", "color", "technique", "spread", "size", "contour", "range"]);
-    assert_eq!(
-        row_keys("innerGlow"),
-        ["blend", "opacity", "color", "technique", "source", "choke", "size", "contour", "range", "noise"],
-        "the Inner Glow page stays as it is"
-    );
+    // #14949: Jitter closes the Quality block, below Range.
+    assert_eq!(row_keys("outerGlow"), ["blend", "opacity", "noise", "color", "technique", "spread", "size", "contour", "range", "jitter"]);
+    assert_eq!(row_keys("innerGlow"), ["blend", "opacity", "noise", "color", "technique", "source", "choke", "size", "contour", "range"]);
     assert_eq!(
         row_keys("dropShadow"),
         ["blend", "color", "opacity", "angle", "useGlobalLight", "distance", "spread", "size", "contour", "noise", "knocksOut"],
@@ -772,6 +897,33 @@ fn a_new_outer_glow_opens_at_the_factory_values_and_ok_keeps_them() {
     assert_eq!(hex(c), "#ffffff", "OK stored the colour");
 }
 
+/// #14917: a new Inner Glow opens at the reference application's factory values, and OK stores
+/// exactly those.
+#[test]
+fn a_new_inner_glow_opens_at_the_factory_values_and_ok_keeps_them() {
+    let mut app = app_with_layer(32);
+    let id = open(&mut app, Some(EffectKind::InnerGlow.key())).unwrap();
+    let glow = first_of(&app, id, EffectKind::InnerGlow);
+    let style = &draft(&app, id).style;
+    assert_eq!(
+        (text(style, glow, "blend").as_deref(), text(style, glow, "technique").as_deref(), text(style, glow, "source").as_deref()),
+        (Some("Screen"), Some("softer"), Some("edge"))
+    );
+    assert_eq!(
+        (num(style, glow, "opacity"), num(style, glow, "noise"), num(style, glow, "choke"), num(style, glow, "size"), num(style, glow, "range")),
+        (Some(35.0), Some(0.0), Some(0.0), Some(7.0), Some(50.0)),
+        "the page's own seed"
+    );
+    assert_eq!(style.effect(glow).and_then(|e| e.params.bool("antiAlias")), Some(false));
+    let Some(StyleValue::Color(c)) = param(style, glow, "color") else { panic!("the colour row loads as a colour") };
+    assert_eq!(color_picker_ui::hex(c.to_rgb_array()), "#ffffff", "the page's own colour");
+    ok(&mut app, id);
+    let Effect::InnerGlow(g) = &layer_effects(&app.session)[0] else { panic!("{:?}", layer_effects(&app.session)) };
+    assert!((g.common.opacity * 100.0 - 35.0).abs() < 1e-4 && (g.size - 7.0).abs() < 1e-4, "OK stored {g:?}");
+    let FxPaint::Color(c) = &g.paint else { panic!("{:?}", g.paint) };
+    assert_eq!(hex(c), "#ffffff", "OK stored the colour");
+}
+
 /// #14944: the factory values never reach an Outer Glow the layer already carries: the page shows
 /// its own values and OK keeps them, as it does for a glow read from a PSD or `.pcraft`.
 #[test]
@@ -789,4 +941,40 @@ fn an_existing_outer_glow_is_edited_with_its_own_values() {
     assert!((g.common.opacity * 100.0 - 75.0).abs() < 1e-4 && (g.size - 5.0).abs() < 1e-4, "OK kept {g:?}");
     let FxPaint::Color(c) = &g.paint else { panic!("{:?}", g.paint) };
     assert_eq!(hex(c), "#ffffbe", "OK kept the colour");
+}
+
+/// The preview swatch draws over the patterns' pixels: a tile that fails to read and recovers keeps the draft's render
+/// hash, and the swatch still keys a new picture, so it does not keep the zeros it read during the error.
+#[test]
+fn the_preview_swatch_follows_a_scratch_read_error_transition() {
+    let mut app = app_with_layer(32);
+    let id = open(&mut app, Some(EffectKind::PatternOverlay.key())).unwrap();
+    let key = swatch_key(draft(&app, id));
+    assert_eq!(swatch_key(draft(&app, id)), key, "nothing changed: the same picture");
+    crate::scratch_reads::tests::simulate_read_error_transition();
+    assert_eq!(draft(&app, id).render_hash(), key.1, "the draft is unchanged");
+    assert_ne!(swatch_key(draft(&app, id)), key, "the swatch draws again");
+}
+
+#[test]
+fn layer_style_checkbox_drag_clears_then_checks_without_touching_the_next_effect() {
+    use crate::dialogs::tests::{checkbox_centers, fast_checkbox_drag};
+
+    let mut app = app_with_layer(32);
+    let id = open(&mut app, None).unwrap();
+    let kinds = [EffectKind::BevelEmboss, EffectKind::Stroke, EffectKind::InnerShadow, EffectKind::InnerGlow];
+    edit(&mut app, id, |d| {
+        for kind in kinds {
+            d.add_instance(kind, &defaults(kind));
+        }
+    });
+    let mut h = harness(app);
+    let [bevel, stroke, shadow] = checkbox_centers(&h, ["Bevel & Emboss", "Stroke", "Inner Shadow"]);
+    let states = |app: &PhotocraftApp| kinds.map(|kind| draft(app, id).style.effect(first_of(app, id, kind)).unwrap().on);
+
+    assert_eq!(states(h.state()), [true; 4]);
+    fast_checkbox_drag(&mut h, [bevel, stroke, shadow]);
+    assert_eq!(states(h.state()), [false, false, false, true]);
+    fast_checkbox_drag(&mut h, [shadow, stroke, bevel]);
+    assert_eq!(states(h.state()), [true; 4]);
 }

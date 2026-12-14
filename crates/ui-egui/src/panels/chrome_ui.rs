@@ -22,6 +22,16 @@ pub struct ChromeState {
     /// Home screen shown over the open documents (Options bar › Home); holds the document count
     /// when it was opened, so opening or creating a document leaves it.
     pub home: Option<usize>,
+    /// Escape can reveal the empty workspace without changing the startup preference. A new document clears it.
+    #[serde(skip)]
+    empty_home_dismissed: bool,
+    /// Auto-show decides when to enter Home, not whether an already visible Home stays up.
+    /// This is transient: a new session still follows its saved startup preference.
+    #[serde(skip)]
+    empty_auto_home_visible: bool,
+    /// The documents generation the last [`Self::shows_home`] saw.
+    #[serde(skip)]
+    documents_seen: Option<u64>,
     /// How the Home screen lists recent files: thumbnail cards or a text list.
     #[serde(default)]
     pub home_recent_view: RecentView,
@@ -37,17 +47,46 @@ impl ChromeState {
     /// `home` stores the document count when Home was opened so File › New / Open can leave it.
     /// Closing a tab that returns to that count must not bring Home back (#3981): once the
     /// document set has changed, the overlay is gone until the user opens Home again.
-    pub fn shows_home(&mut self, documents: usize, auto_show: bool) -> bool {
+    ///
+    /// `generation` is `Session::documents_generation`: when it moved since the last call with no document open now,
+    /// a document opened and closed in between (#19983), and that counts as a new document too.
+    pub fn shows_home(&mut self, documents: usize, generation: u64, auto_show: bool) -> bool {
+        let opened = documents > 0 || self.documents_seen.is_some_and(|seen| seen != generation);
+        self.documents_seen = Some(generation);
+        if opened {
+            self.empty_home_dismissed = false;
+        }
         if self.home.is_some_and(|n| n != documents) {
             self.home = None;
         }
-        (documents == 0 && auto_show) || self.home == Some(documents)
+        self.empty_auto_home_visible = documents == 0 && !self.empty_home_dismissed && (auto_show || (self.empty_auto_home_visible && !opened));
+        self.empty_auto_home_visible || self.home == Some(documents)
+    }
+
+    /// Shows Home explicitly, including over an empty workspace with auto-show disabled.
+    pub fn reveal_home(&mut self, documents: usize) {
+        self.empty_home_dismissed = false;
+        self.home = Some(documents);
+    }
+
+    /// Leaves Home for the document or the empty workspace, without changing saved preferences.
+    pub fn dismiss_home(&mut self, documents: usize) {
+        self.home = None;
+        self.empty_home_dismissed = documents == 0;
     }
 }
 
 impl Default for ChromeState {
     fn default() -> Self {
-        Self { status_info: "dimensions".into(), home: None, home_recent_view: RecentView::default(), home_recent_sort: RecentSort::default() }
+        Self {
+            status_info: "dimensions".into(),
+            home: None,
+            empty_home_dismissed: false,
+            empty_auto_home_visible: false,
+            documents_seen: None,
+            home_recent_view: RecentView::default(),
+            home_recent_sort: RecentSort::default(),
+        }
     }
 }
 
@@ -84,7 +123,13 @@ pub(crate) fn set_status_item(chrome: &mut ChromeState, item: StatusItem) {
 /// What the status bar readout knows about the active document. Items without a value here show a dash.
 /// The document's values are computed once per document revision and language.
 pub(crate) fn status_values(app: &PhotocraftApp) -> StatusValues {
-    let Some(st) = app.session.active() else { return StatusValues::default() };
+    app.session.active_index().map_or_else(StatusValues::default, |doc| status_values_of(app, doc))
+}
+
+/// [`status_values`] for document `doc`, whichever is active: a floating document window's status bar reads its own
+/// document (#16415).
+pub(crate) fn status_values_of(app: &PhotocraftApp, doc: usize) -> StatusValues {
+    let Some(st) = app.session.documents().get(doc) else { return StatusValues::default() };
     let mut values = app.doc_queries.status(&app.session, st, || {
         let doc: &Document = &st.doc;
         let mut values = StatusValues::default();
@@ -319,22 +364,41 @@ mod tests {
     #[test]
     fn the_home_screen_leaves_when_the_document_count_changes_and_not_when_a_tab_closes_back() {
         let mut c = ChromeState::default();
-        assert!(c.shows_home(0, true));
-        assert!(!c.shows_home(2, true));
+        assert!(c.shows_home(0, 0, true));
+        assert!(!c.shows_home(2, 0, true));
         c.home = Some(2);
-        assert!(c.shows_home(2, true));
-        assert!(!c.shows_home(3, true));
+        assert!(c.shows_home(2, 0, true));
+        assert!(!c.shows_home(3, 0, true));
         assert!(c.home.is_none(), "leaving Home by opening a document dismisses it");
         c.home = Some(1);
-        assert!(!c.shows_home(2, true));
-        assert!(!c.shows_home(1, true), "closing back to the stored count must not re-open Home");
+        assert!(!c.shows_home(2, 0, true));
+        assert!(!c.shows_home(1, 0, true), "closing back to the stored count must not re-open Home");
         assert!(c.home.is_none());
         // Auto-show off: no Home by itself, the Home button still opens it, and opening a document leaves it.
         let mut off = ChromeState::default();
-        assert!(!off.shows_home(0, false));
+        assert!(!off.shows_home(0, 0, false));
         off.home = Some(0);
-        assert!(off.shows_home(0, false));
-        assert!(!off.shows_home(1, false));
+        assert!(off.shows_home(0, 0, false));
+        assert!(!off.shows_home(1, 0, false));
+    }
+
+    #[test]
+    fn closing_a_tab_does_not_return_to_home() {
+        use crate::PhotocraftApp;
+        use photocraft_engine::Session;
+        use serde_json::json;
+
+        let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 8, "height": 8, "name": "Keep"})).unwrap();
+        let n = app.session.documents().len();
+        app.ui.chrome.home = Some(n);
+        assert!(app.ui.chrome.shows_home(n, app.session.documents_generation(), true));
+        app.run("file.new", json!({"width": 8, "height": 8, "name": "Other"})).unwrap();
+        assert!(!app.ui.chrome.shows_home(app.session.documents().len(), app.session.documents_generation(), true));
+        app.run("file.close", json!({"document": 1})).unwrap();
+        assert_eq!(app.session.documents().len(), 1);
+        assert!(!app.ui.chrome.shows_home(1, app.session.documents_generation(), true), "Home must stay dismissed after closing the extra tab");
+        assert_eq!(app.session.documents()[0].doc.name, "Keep");
     }
 
     #[test]
@@ -366,3 +430,11 @@ mod tests {
         assert_eq!(marquee_end("fixedRatio", w, h, false, [0.0, 0.0], [50.0, 20.0]), [50.0, 50.0]);
     }
 }
+
+#[cfg(test)]
+#[path = "../home_auto_show_pref_tests.rs"]
+mod home_auto_show_pref_tests;
+
+#[cfg(test)]
+#[path = "../home_latch_between_frames_tests.rs"]
+mod home_latch_between_frames_tests;
