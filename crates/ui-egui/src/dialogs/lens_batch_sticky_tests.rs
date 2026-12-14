@@ -286,7 +286,7 @@ fn a_non_menu_generic_form_does_not_read_or_replace_the_menu_settings() {
     let command = photocraft_engine::commands::find(COMMAND).unwrap();
     let format = command.params.split_once("\"format\":").unwrap().1.split(',').next().unwrap();
     let spec = format!("{{\"format\":{format}}}");
-    let fixed = json!({"input": [dir.path().join("a.png")], "output": dir.path().join("generic")}).as_object().unwrap().clone();
+    let fixed = json!({"input": [dir.path().join("a.png")], "output": dir.path().join("generic"), "matchBestProfile": true}).as_object().unwrap().clone();
     let id = crate::filter_dialog::open_with_spec(h.state_mut(), COMMAND, command.label, &spec, fixed);
     h.run_steps(4);
     // A real menu invocation must keep the generic opening and its fixed input/output owner.

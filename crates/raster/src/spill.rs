@@ -208,8 +208,23 @@ impl Drop for Cell {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Tests only: the byte count the next reload on this thread asks the allocator for instead
+    /// of the tile's length, to make that allocation fail.
+    static RELOAD_ALLOC_LEN: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// Decode a tile read back from the scratch file. A buffer that can't be allocated is an error
+/// (the tile is then unreadable, like a failed read), never an abort.
 fn unpack(packed: &[u8], len: usize) -> Result<Vec<u8>, String> {
-    let mut bytes = crate::scratch::take_exact(len, 0u8);
+    #[cfg(test)]
+    let alloc = RELOAD_ALLOC_LEN.with(|c| c.take()).unwrap_or(len);
+    #[cfg(not(test))]
+    let alloc = len;
+    let Some(mut bytes) = crate::scratch::try_take_exact(alloc, 0u8) else {
+        return Err(format!("not enough memory to read back a {len}-byte tile"));
+    };
     match lz4_flex::block::decompress_into(packed, &mut bytes) {
         Ok(n) if n == len => Ok(bytes),
         Ok(n) => {
@@ -1409,8 +1424,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// Held by tests that make a tile unreadable: the process-wide failure count they assert on
+    /// must not see another such test's tile.
+    static READ_FAILURES: Mutex<()> = Mutex::new(());
+
     #[test]
     fn failed_read_retains_backing_and_blocks_commit_until_repaired() {
+        let _serial = READ_FAILURES.lock().unwrap_or_else(PoisonError::into_inner);
         let dir = std::env::temp_dir().join(format!("photocraft-read-failure-{}", std::process::id()));
         let file = Arc::new(ScratchFile::create(&dir).unwrap());
         let mut tile = crate::Tile { cell: Cell::new(vec![73; 1024]) };
@@ -1448,6 +1468,116 @@ mod tests {
         drop((snapshot, tile, file));
         assert!(check_integrity().is_ok());
         assert!(check_since(dropped_generation).is_err(), "dropping the failed tile must also reject its placeholder result");
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    // #22716: the reload got its buffer from the infallible `scratch::take_exact`, so an
+    // allocation that failed there aborted the process.
+    #[test]
+    fn a_reload_that_cannot_allocate_is_an_unreadable_tile_not_an_abort() {
+        let _serial = READ_FAILURES.lock().unwrap_or_else(PoisonError::into_inner);
+        let dir = std::env::temp_dir().join(format!("photocraft-reload-alloc-{}", std::process::id()));
+        let file = Arc::new(ScratchFile::create(&dir).unwrap());
+        let tile = crate::Tile { cell: Cell::new(vec![42; 1024]) };
+        assert_eq!(tile.cell.evict(&file).unwrap(), 1024);
+
+        // No allocator can hand out isize::MAX bytes.
+        RELOAD_ALLOC_LEN.with(|c| c.set(Some(isize::MAX as usize)));
+        let Err(error) = tile.try_bytes() else { panic!("a reload with no memory must fail") };
+        assert!(error.contains("not enough memory"), "{error}");
+        assert!(tile.cell.data.read().unwrap().is_none(), "no pixels were loaded");
+        assert!(tile.cell.slot.lock().unwrap().is_some(), "the disk copy is kept");
+        assert!(tile.scratch_health().is_err());
+        assert!(check_integrity().is_err(), "editing and saving are blocked");
+
+        // With memory available again the same tile reads back and is healthy.
+        assert_eq!(&*tile.try_bytes().unwrap(), &[42; 1024]);
+        assert!(tile.scratch_health().is_ok());
+        assert!(check_integrity().is_ok());
+        drop((tile, file));
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    // #22716 review: when the reload fails to allocate, `try_bytes` returned the error only after
+    // `bytes()` had built a zeroed placeholder of the tile's full length, an allocation that can
+    // fail (and abort) just like the reload's. Here the length is past `isize::MAX`, so the
+    // placeholder's `vec!` panics with a capacity overflow where real memory pressure would abort.
+    #[test]
+    fn try_bytes_reports_a_failed_reload_without_building_a_placeholder() {
+        let _serial = READ_FAILURES.lock().unwrap_or_else(PoisonError::into_inner);
+        let dir = std::env::temp_dir().join(format!("photocraft-reload-placeholder-{}", std::process::id()));
+        let file = Arc::new(ScratchFile::create(&dir).unwrap());
+        let extent = file.write(&lz4_flex::block::compress(&[42; 1024])).unwrap();
+        // A spilled tile too long for any buffer, built by hand: `Cell::new` would need its bytes.
+        let cell = Cell {
+            data: RwLock::new(None),
+            len: isize::MAX as usize + 1,
+            error: Mutex::new(None),
+            slot: Mutex::new(Some((file.clone(), extent))),
+            referenced: AtomicBool::new(true),
+        };
+        M.live.fetch_add(1, Ordering::Relaxed);
+        let tile = crate::Tile { cell: Arc::new(cell) };
+
+        let Err(error) = tile.try_bytes() else { panic!("a reload with no memory must fail") };
+        assert!(error.contains("not enough memory"), "{error}");
+        assert!(tile.scratch_health().is_err());
+        drop((tile, file));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // #22716 follow-up: `bytes()` and `bytes_mut()` built their placeholder for an unreadable tile
+    // with an infallible `vec![0; len]`, an allocation that can abort under the same memory
+    // pressure that failed the reload. Here the length is past `isize::MAX`, so that `vec!`
+    // panics with a capacity overflow where real memory pressure would abort.
+    #[test]
+    fn placeholders_of_an_unreadable_tile_never_abort_on_allocation() {
+        let _serial = READ_FAILURES.lock().unwrap_or_else(PoisonError::into_inner);
+        let dir = std::env::temp_dir().join(format!("photocraft-placeholder-alloc-{}", std::process::id()));
+        let file = Arc::new(ScratchFile::create(&dir).unwrap());
+        let extent = file.write(&lz4_flex::block::compress(&[42; 1024])).unwrap();
+        let cell = Cell {
+            data: RwLock::new(None),
+            len: isize::MAX as usize + 1,
+            error: Mutex::new(None),
+            slot: Mutex::new(Some((file.clone(), extent))),
+            referenced: AtomicBool::new(true),
+        };
+        M.live.fetch_add(1, Ordering::Relaxed);
+        let mut tile = crate::Tile { cell: Arc::new(cell) };
+
+        assert!(tile.bytes().is_empty(), "no placeholder fits: the read sees no bytes");
+        assert!(tile.bytes_mut().is_empty(), "no placeholder fits: the write sees no bytes");
+        assert!(tile.scratch_health().is_err(), "the tile still reports it is unreadable");
+        drop((tile, file));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // A tile whose reload failed for lack of memory reads as zeros from a shared buffer, with no
+    // allocation of its own, and a write goes to a placeholder of the tile's length.
+    #[test]
+    fn an_unreadable_tile_reads_zeros_without_allocating() {
+        let _serial = READ_FAILURES.lock().unwrap_or_else(PoisonError::into_inner);
+        let dir = std::env::temp_dir().join(format!("photocraft-placeholder-zeros-{}", std::process::id()));
+        let file = Arc::new(ScratchFile::create(&dir).unwrap());
+        let mut tile = crate::Tile { cell: Cell::new(vec![42; 1024]) };
+        assert_eq!(tile.cell.evict(&file).unwrap(), 1024);
+
+        RELOAD_ALLOC_LEN.with(|c| c.set(Some(isize::MAX as usize)));
+        {
+            let bytes = tile.bytes();
+            assert_eq!(&*bytes, &[0; 1024][..]);
+            assert!(crate::placeholder_is_shared(&bytes), "the zeros are the shared buffer, not a new allocation");
+        }
+        assert!(tile.scratch_health().is_err());
+        RELOAD_ALLOC_LEN.with(|c| c.set(Some(isize::MAX as usize)));
+        {
+            let mut bytes = tile.bytes_mut();
+            assert_eq!(bytes.len(), 1024);
+            bytes.fill(7);
+        }
+        assert_eq!(&*tile.try_bytes().unwrap(), &[42; 1024], "with memory back the real pixels read again");
+        drop((tile, file));
         let _ = std::fs::remove_dir(&dir);
     }
 }
