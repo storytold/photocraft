@@ -348,6 +348,20 @@ fn ruler_protractor_and_record() {
 }
 
 #[test]
+fn an_invalid_imported_scale_has_no_log_factor() {
+    let mut s = session(100, 100, 8);
+    s.execute("image.analysis.rulerTool", json!({"start": [10, 50], "end": [40, 10]})).unwrap();
+    // An imported document can bypass setMeasurementScale's validation.
+    for (pixels, units) in [(20.0, 0.0), (0.0, 5.0), (-20.0, 5.0), (20.0, -5.0), (-20.0, -5.0), (1e-200, 1e200)] {
+        let scale = &mut Arc::make_mut(s.active_mut().unwrap().doc_mut()).measurement.scale;
+        scale.pixel_length = pixels;
+        scale.logical_length = units;
+        let r = s.execute("image.analysis.recordMeasurements", json!({})).unwrap();
+        assert_eq!(r["rows"][0]["values"].get("scaleFactor"), Some(&Value::Null));
+    }
+}
+
+#[test]
 fn record_single_ruler_count_respects_selected_data_points() {
     let mut s = session(100, 100, 8);
     s.execute("image.analysis.rulerTool", json!({"start": [32, 64], "end": [62, 24]})).unwrap();
