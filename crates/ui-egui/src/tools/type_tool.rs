@@ -1,7 +1,7 @@
 //! Type tool: click to add point text, drag to add paragraph text, edit inline with a caret.
 //!
 //! Every edit is an engine `type.*` command carrying the session's `coalesce` key, so a whole
-//! typing session is one "Edit Type" history step and automation sees exactly what the user does.
+//! typing session is one "Edit Type Layer" history step and automation sees exactly what the user does.
 //! Offsets in [`TextEdit`] are character indices (the engine's unit); the layout works in bytes.
 
 use std::sync::{Arc, PoisonError};
