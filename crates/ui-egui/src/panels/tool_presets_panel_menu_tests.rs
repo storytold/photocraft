@@ -127,3 +127,31 @@ fn convert_all_from_the_menu_uses_sorted_presets_and_reveals_brushes_only_on_ok(
     assert_eq!(app.session.active().unwrap().history.past_len(), history);
     assert!(is_front(&app, "brushes"));
 }
+
+#[test]
+fn enabling_sort_clears_only_tool_preset_selection_and_disabling_preserves_selection_and_order() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.session.presets_mut().tool_presets = vec![
+        ToolPreset { name: "A Brush".into(), tool: "brush".into(), options: json!({}) },
+        ToolPreset { name: "Z Crop".into(), tool: "crop".into(), options: json!({}) },
+    ];
+    app.ui.presets_ui.selected.insert(TOOL_PRESETS.id.into(), "Z Crop".into());
+    app.ui.presets_ui.selected.insert("patterns".into(), "keep this panel".into());
+    let ctx = app.ctx().clone();
+    let sort = CommandRef::from(ToolPresetsMenu::SortByTool);
+
+    assert!(crate::panels::registry::run_fired(&mut app, &ctx, &sort));
+    assert!(app.session.presets().tool_presets_sorted);
+    assert!(!app.ui.presets_ui.selected.contains_key(TOOL_PRESETS.id));
+    assert_eq!(app.ui.presets_ui.selected.get("patterns").map(String::as_str), Some("keep this panel"));
+    let sorted_order: Vec<_> = app.session.presets().tool_presets.iter().map(|p| p.name.clone()).collect();
+    assert_eq!(sorted_order, ["Z Crop", "A Brush"]);
+
+    app.ui.presets_ui.selected.insert(TOOL_PRESETS.id.into(), "A Brush".into());
+    assert!(crate::panels::registry::run_fired(&mut app, &ctx, &sort));
+    assert!(!app.session.presets().tool_presets_sorted);
+    assert_eq!(app.ui.presets_ui.selected.get(TOOL_PRESETS.id).map(String::as_str), Some("A Brush"));
+    assert_eq!(app.ui.presets_ui.selected.get("patterns").map(String::as_str), Some("keep this panel"));
+    let order_after_off: Vec<_> = app.session.presets().tool_presets.iter().map(|p| p.name.clone()).collect();
+    assert_eq!(order_after_off, sorted_order);
+}

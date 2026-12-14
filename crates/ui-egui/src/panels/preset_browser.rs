@@ -1004,7 +1004,10 @@ pub(crate) fn tool_presets_run(app: &mut PhotocraftApp, ctx: &egui::Context, com
         }
         ToolPresetsMenu::ShowAll | ToolPresetsMenu::ShowCurrent => remember_current_tool_only(app, command == ToolPresetsMenu::ShowCurrent),
         ToolPresetsMenu::SortByTool => {
-            let _ = run(app, "tool.presets.sortByTool", json!({}));
+            let was_sorted = app.session.presets().tool_presets_sorted;
+            if run(app, "tool.presets.sortByTool", json!({})).is_some() && !was_sorted {
+                app.ui.presets_ui.selected.remove(TOOL_PRESETS.id);
+            }
         }
         ToolPresetsMenu::ConvertAll => ask_convert_all_tool_presets(app),
         ToolPresetsMenu::ResetTool | ToolPresetsMenu::ResetAll | ToolPresetsMenu::Manager => {
