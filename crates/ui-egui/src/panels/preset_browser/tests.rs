@@ -121,6 +121,12 @@ fn after_a_subgroup_rename_the_selection_follows() {
     app2.ui.presets_ui.selected.insert(panel.id.into(), "Spectrum".into());
     after(&mut app2, &ctx, panel, &PresetEvent::rename(group(&subgroup), "Shiny Metals"), &json!({}), &[]);
     assert_eq!(app2.ui.presets_ui.selected.get(panel.id).map(String::as_str), Some("Spectrum"));
+
+    // A top-level preset named like the renamed group is a preset, not the folder: it keeps its key.
+    let mut app3 = app();
+    app3.ui.presets_ui.selected.insert(panel.id.into(), "Foreground to Background".into());
+    after(&mut app3, &ctx, panel, &PresetEvent::rename(group("Foreground to Background"), "Black, White"), &json!({}), &[]);
+    assert_eq!(app3.ui.presets_ui.selected.get(panel.id).map(String::as_str), Some("Foreground to Background"));
 }
 
 fn app() -> Box<PhotocraftApp> {
