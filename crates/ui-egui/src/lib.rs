@@ -1245,6 +1245,10 @@ mod gradient_behind_mode_bar_tests;
 #[cfg(test)]
 mod options_bar_arrow_key_steps_tests;
 #[cfg(test)]
+mod options_bar_field_drag_tests;
+#[cfg(test)]
+mod options_bar_unit_menu_tests;
+#[cfg(test)]
 mod options_bar_percent_arrow_repeat_tests;
 #[cfg(test)]
 mod options_bar_percent_slider_popup_tests;

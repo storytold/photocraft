@@ -361,7 +361,8 @@ fn healing_brush_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<
                 .step(1.0)
                 .codec(NumberCodec::new(Env::of(ui).units().reader(None), 0))
                 .unit("°")
-                .scrub_by_label()
+                // Only the icon scrubs; a drag on the field selects its text (#16814).
+                .label_scrub_only()
                 .tooltip(tl!("Set the brush angle"))
                 .show(ui)
         })

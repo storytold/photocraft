@@ -183,7 +183,8 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                     .range(1.0..=100.0)
                     .commit_decimals(0)
                     .unit("%")
-                    .scrub_by_label()
+                    // Only the label scrubs; a drag on the field selects its text (#16814).
+                    .label_scrub_only()
                     .popup_slider(1.0..=100.0)
                     // The open slider is one edit: Escape puts back the value from before it opened, also while a
                     // track drag is held; Enter, a press outside and a drag's release keep the value (#18643).
