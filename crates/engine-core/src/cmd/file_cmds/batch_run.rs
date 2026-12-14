@@ -272,6 +272,115 @@ pub(super) fn process_tree(
     process_outputs(s, outputs, save, unique, f)
 }
 
+/// Destination layout used only by Image Processor; the other batch exporters keep their existing path rules.
+#[derive(Clone, Copy)]
+pub(super) enum ImageProcessorOutput<'a> {
+    Legacy(&'a str),
+    Folder { path: &'a str, keep_structure: bool },
+    SameLocation { source_root: Option<&'a str> },
+}
+
+impl<'a> ImageProcessorOutput<'a> {
+    /// An explicit output tree isn't a source tree, even if it's under the source.
+    pub(super) fn directory(self) -> &'a str {
+        match self {
+            Self::Legacy(path) | Self::Folder { path, .. } => path,
+            Self::SameLocation { .. } => "",
+        }
+    }
+
+    /// The reserved output folders in a recursive Save in Same Location walk aren't fresh inputs.
+    pub(super) fn keeps_input(self, input: &BatchInput) -> bool {
+        !matches!(self, Self::SameLocation { .. })
+            || !input.rel_dir.split('/').any(|part| ["JPEG", "PSD", "TIFF"].iter().any(|name| name.eq_ignore_ascii_case(part)))
+    }
+}
+
+/// Plan the new Image Processor paths without changing Batch or the legacy Image Processor layout.
+pub(super) fn process_image_processor_outputs(
+    s: &Session,
+    inputs: &[BatchInput],
+    output: ImageProcessorOutput<'_>,
+    format: &str,
+    save: SaveOpts,
+    f: &dyn Fn(&mut Session, &str) -> Result<bool>,
+) -> Result<Value> {
+    if let ImageProcessorOutput::Legacy(path) = output {
+        return Ok(process_tree(s, inputs, path, format, save, TreeNaming::Unique, f));
+    }
+    let (folder, ext) = match format.trim_start_matches('.').to_ascii_lowercase().as_str() {
+        "jpg" | "jpeg" => ("JPEG", "jpg"),
+        "psd" => ("PSD", "psd"),
+        "tif" | "tiff" => ("TIFF", "tif"),
+        _ => return Err(processor_path_error("explicit destinations support JPEG, PSD and TIFF")),
+    };
+    let outputs = inputs.iter().map(|input| Ok((input.path.as_str(), image_processor_output_path(input, output, folder, ext)?))).collect::<Result<Vec<_>>>()?;
+    Ok(process_outputs(s, outputs, save, true, f))
+}
+
+fn processor_path_error(msg: impl Into<String>) -> EngineError {
+    EngineError::BadParams { cmd: "file.scripts.imageProcessor".into(), msg: msg.into() }
+}
+
+fn image_processor_output_path(input: &BatchInput, output: ImageProcessorOutput<'_>, folder: &str, ext: &str) -> Result<String> {
+    let source = Path::new(&input.path);
+    let (root, subfolder) = match output {
+        ImageProcessorOutput::SameLocation { source_root } => {
+            let parent = source.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+            if let Some(root) = source_root {
+                let relative = parent.strip_prefix(root).map_err(|_| processor_path_error("source folder is outside the selected input folder"))?;
+                check_processor_directory(Path::new(root), relative)?;
+            }
+            (parent, Path::new(folder))
+        }
+        ImageProcessorOutput::Folder { path, keep_structure } => (Path::new(path), Path::new(if keep_structure { input.rel_dir.as_str() } else { folder })),
+        ImageProcessorOutput::Legacy(_) => return Err(processor_path_error("legacy outputs use the batch output planner")),
+    };
+    check_processor_directory(root, subfolder)?;
+    let stem = source.file_stem().and_then(|name| name.to_str()).ok_or_else(|| processor_path_error("source must have a UTF-8 name"))?;
+    let name = format!("{stem}.{ext}");
+    if cfg!(windows) && (name.contains(':') || super::paths::is_windows_device_name(&name)) {
+        return Err(processor_path_error("the output name is not a regular filename"));
+    }
+    root.join(subfolder).join(name).into_os_string().into_string().map_err(|_| processor_path_error("output must have a UTF-8 path"))
+}
+
+/// Verify derived directories, not the caller's explicitly selected root. Existing links must
+/// resolve within that root; missing children can be created later by the normal output writer.
+#[cfg(not(target_arch = "wasm32"))]
+fn check_processor_directory(root: &Path, relative: &Path) -> Result<()> {
+    use std::{io::ErrorKind, path::Component};
+    if relative.components().any(|part| !matches!(part, Component::Normal(_))) {
+        return Err(processor_path_error("output subfolder must be relative to the selected folder"));
+    }
+    let resolve_error = |err| EngineError::Other(format!("{}: {err}", root.display()));
+    let base = match std::fs::canonicalize(root) {
+        Ok(path) => path,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(resolve_error(err)),
+    };
+    let mut child = base.clone();
+    for part in relative.components() {
+        child.push(part.as_os_str());
+        match std::fs::symlink_metadata(&child) {
+            Ok(_) => {
+                let directory = std::fs::canonicalize(&child).map_err(resolve_error)?;
+                if !directory.starts_with(&base) || !directory.is_dir() {
+                    return Err(processor_path_error(format!("{} is not a directory inside the selected folder", child.display())));
+                }
+            }
+            Err(err) if err.kind() == ErrorKind::NotFound => break,
+            Err(err) => return Err(resolve_error(err)),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn check_processor_directory(_root: &Path, _relative: &Path) -> Result<()> {
+    Err(EngineError::Other("Image Processor destination folders require a native file system".into()))
+}
+
 /// The extension a batch output takes with Format "Same": the input's own, except for formats
 /// PhotoCraft opens but can't write, camera raws above all (#5799: a folder of ARWs failed on
 /// every file), GIMP files (`gz` is the last extension of `.xcf.gz`), Photoshop templates and the
