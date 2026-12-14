@@ -478,6 +478,43 @@ fn direct_selection_after_the_pen_drags_the_last_anchors_handle() {
     assert!(selection.anchors[0].knot != 2, "the clicked anchor, not the last one: {selection:?}");
 }
 
+/// An anchor dragged with Direct Selection on the path being drawn stays the selected one: Delete takes that anchor, not
+/// the last one, and the path and the draft agree as one step of its own that ⌘Z takes back alone.
+#[test]
+fn direct_selection_keeps_the_dragged_anchor_selected_and_delete_is_its_own_step() {
+    let mut app = self::app();
+    let before = steps(&app).len();
+    triangle(&mut app);
+    app.ui.group_tools = vec![Tool::DirectSelection];
+    key(&mut app, Key::A);
+    assert_eq!(app.ui.tool, Tool::DirectSelection);
+    drag(&mut app, TRIANGLE[0], [30.0, 60.0], Modifiers::NONE);
+    assert_eq!(subpaths(work(&app).as_ref().unwrap()), [(false, vec![[30.0, 60.0], [120.0, 20.0], [120.0, 120.0]])]);
+    key(&mut app, Key::Delete);
+    assert_eq!(added(&app, before), ["New Work Path", "New Anchor Point", "New Anchor Point", "Drag Anchor Point", "Delete Anchor Point"]);
+    assert_eq!(subpaths(work(&app).as_ref().unwrap()), [(false, vec![[120.0, 20.0], [120.0, 120.0]])], "the dragged anchor went, not the last");
+    assert_eq!(draft_len(&app), Some(2), "the draft and the path agree");
+    cmd_z(&mut app);
+    assert_eq!(subpaths(work(&app).as_ref().unwrap()), [(false, vec![[30.0, 60.0], [120.0, 20.0], [120.0, 120.0]])], "⌘Z takes back the deletion alone");
+    assert_eq!(draft_len(&app), Some(3));
+}
+
+/// ⌘ with an arrow key moves the anchor a ⌘-drag picked, as its own step, and ⌘Z takes back that nudge.
+#[test]
+fn a_cmd_picked_anchor_stays_selected_and_its_arrow_nudge_is_its_own_step() {
+    let mut app = self::app();
+    triangle(&mut app);
+    drag(&mut app, TRIANGLE[0], [30.0, 60.0], Modifiers::COMMAND);
+    let before = steps(&app).len();
+    testing::key(&mut app, Key::ArrowDown, Modifiers::COMMAND);
+    assert_eq!(added(&app, before), ["Drag Anchor Point"], "the nudge is a step of its own");
+    assert_eq!(subpaths(work(&app).as_ref().unwrap()), [(false, vec![[30.0, 61.0], [120.0, 20.0], [120.0, 120.0]])], "the picked anchor moved, not the last");
+    assert_eq!(app.ui.pen.as_ref().map(|p| p.draft.knots[0].anchor.y), Some(61.0), "in the draft too");
+    cmd_z(&mut app);
+    assert_eq!(subpaths(work(&app).as_ref().unwrap()), [(false, vec![[30.0, 60.0], [120.0, 20.0], [120.0, 120.0]])], "⌘Z takes back the nudge");
+    assert!(app.ui.pen.is_some(), "and the path is still being drawn");
+}
+
 #[test]
 fn backspace_removes_the_last_anchor_as_one_step_and_cmd_z_puts_it_back() {
     let mut app = self::app();

@@ -393,11 +393,18 @@ fn starts_live_shape(app: &PhotocraftApp, pen: &PenPath) -> bool {
 
 /// Run `id` on the live draft's layer with the draft set aside: after every command `PhotocraftApp::run` reconciles
 /// the Pen draft with the document (`sync_views`), and would cancel one whose document just changed as stale. The
-/// draft comes back as it was; callers rebind it.
+/// draft comes back as it was; callers rebind it. The anchors picked on the draft stay picked across the write: it is
+/// the live path's own, not an edit of the document that ends their selection.
 fn run_beside_draft(app: &mut PhotocraftApp, id: &str, params: Value) -> Result<Value, String> {
     let pen = app.ui.pen.take();
+    let ds = &app.ui.direct_selection;
+    let picked = (ds.target == Some(crate::direct_select::PathRef::Pen) && crate::direct_select::still_valid(app, ds))
+        .then(|| std::mem::take(&mut app.ui.direct_selection));
     let r = app.run(id, params);
     app.ui.pen = pen;
+    if let Some(picked) = picked {
+        crate::direct_select::keep_after_command(app, picked);
+    }
     r
 }
 
