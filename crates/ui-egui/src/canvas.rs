@@ -253,6 +253,9 @@ pub fn canvas_view(
 mod pattern_drag_tests;
 
 #[cfg(test)]
+mod tab_profile_mismatch_mark_tests;
+
+#[cfg(test)]
 mod tabs_tests;
 
 #[cfg(test)]
@@ -270,6 +273,9 @@ mod doc_window_dialog_tests;
 
 #[cfg(test)]
 mod document_window_title_tests;
+
+#[cfg(test)]
+mod document_window_level_tests;
 
 #[cfg(test)]
 mod arrange_window_origin_tests;
