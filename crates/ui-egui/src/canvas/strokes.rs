@@ -990,6 +990,7 @@ pub(crate) fn paint_target_for_document(app: &PhotocraftApp, st: &photocraft_eng
         && !(app.ui.tool == crate::state::Tool::MixerBrush
             && crate::app::mixer_refuses_adjustment_content(st)
             && !app.ui.mask_target
+            && !app.vector_mask_targeted()
             && st.channel_view.target != ChannelTarget::LayerMask
             && photocraft_engine::mask_view_cmds::current(st).is_none());
     let mask = app.ui.mask_target || viewing || adjustment_mask;
