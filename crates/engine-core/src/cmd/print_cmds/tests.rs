@@ -998,7 +998,7 @@ fn uncached_listings_do_not_wait(cache_other: bool) {
 /// Spooling tests run in a child process: `disable_printing` is process-wide and a test above
 /// sets it, and CI sets `PHOTOCRAFT_NO_PRINT` for the whole shell. True in the child, which runs
 /// the test body; the parent starts the child and checks that it passed.
-fn in_child(test: &str, envs: &[(&str, &str)]) -> bool {
+pub(super) fn in_child(test: &str, envs: &[(&str, &str)]) -> bool {
     const CHILD: &str = "PHOTOCRAFT_TEST_PRINT_CHILD";
     if std::env::var_os(CHILD).is_some() {
         return true;

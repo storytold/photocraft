@@ -323,3 +323,146 @@ fn changing_only_global_paper_with_fit_on_keeps_saved_manual_scale_and_document_
     assert_eq!(s.active().unwrap().doc.print_settings.unwrap().scale, 50.0);
     assert!(!s.active().unwrap().doc.print_settings.unwrap().scale_to_fit);
 }
+
+#[test]
+fn successful_default_print_cannot_inherit_a_later_documents_one_copy_layout() {
+    let mut s = session();
+    *s.printer_source_mut() = Some(Arc::new(Vec::new));
+    let temp = tempfile::tempdir().unwrap();
+    let before = s.active().unwrap().doc.clone();
+    let revision = s.active().unwrap().revision;
+    let history = s.active().unwrap().history.entries();
+    let first = s.execute("file.print", json!({"output":temp.path().join("first.pdf"),"dryRun":true})).unwrap();
+    assert_eq!(first["sent"], false);
+    assert_eq!(s.active().unwrap().doc.print_settings, Some(PrintSettings::default()));
+    assert!(!Arc::ptr_eq(&before, &s.active().unwrap().doc), "successful Print materializes otherwise implicit defaults");
+    assert!(!s.active().unwrap().is_dirty());
+    assert_eq!(s.active().unwrap().revision, revision);
+    assert_eq!(s.active().unwrap().history.entries(), history);
+    document(&mut s, "Second");
+    s.execute("file.print", json!({"center":false,"left":1.0,"scale":75.0,"output":temp.path().join("second.pdf"),"dryRun":true})).unwrap();
+    s.set_active(0);
+    let repeated = s.execute("file.printOneCopy", json!({"output":temp.path().join("repeat.pdf"),"dryRun":true})).unwrap();
+    assert_eq!(repeated["scale"], 100.0);
+    assert_eq!(repeated["imageRect"], first["imageRect"]);
+    assert_eq!(s.documents()[1].doc.print_settings.unwrap().scale, 75.0);
+    assert!(!s.active().unwrap().is_dirty());
+    assert_eq!(s.active().unwrap().revision, revision);
+    assert_eq!(s.active().unwrap().history.entries(), history);
+}
+
+#[test]
+fn successful_default_print_provenance_survives_native_and_psd_reopening() {
+    let mut source = session();
+    source.execute("file.print", json!({"dryRun":true})).unwrap();
+    let doc = &source.active().unwrap().doc;
+    assert_eq!(doc.print_settings, Some(PrintSettings::default()));
+    let native = photocraft_format::load_from_bytes(&photocraft_format::save_to_bytes(doc, &photocraft_format::SaveOptions::default()).unwrap()).unwrap();
+    let bytes = photocraft_io::document_to_psd(doc).unwrap().to_bytes().unwrap();
+    let (psd, _) = photocraft_io::psd_to_document(&craft_psd::PsdFile::from_bytes(&bytes).unwrap());
+    for doc in [native, psd] {
+        let mut reopened = crate::session();
+        *reopened.printer_source_mut() = Some(Arc::new(Vec::new));
+        reopened.file_menu.last_print = Some(json!({"center":false,"scale":75.0,"left":1.0}));
+        reopened.add_document(doc, None);
+        assert_eq!(reopened.active().unwrap().doc.print_settings, Some(PrintSettings::default()));
+        let repeated = reopened.execute("file.printOneCopy", json!({"dryRun":true})).unwrap();
+        assert_eq!(repeated["scale"], 100.0);
+        assert!(!reopened.active().unwrap().is_dirty());
+    }
+}
+
+#[test]
+fn failed_validation_output_and_synthetic_spooler_cannot_establish_print_provenance() {
+    if !super::tests::in_child("cmd::print_cmds::per_document_tests::failed_validation_output_and_synthetic_spooler_cannot_establish_print_provenance", &[]) {
+        return;
+    }
+    let mut s = session();
+    let temp = tempfile::tempdir().unwrap();
+    // Atomic writes create missing folders. An actual file as the parent must refuse output.
+    let blocked_parent = temp.path().join("blocked-parent");
+    std::fs::write(&blocked_parent, b"not a directory").unwrap();
+    let before = s.active().unwrap().doc.clone();
+    let revision = s.active().unwrap().revision;
+    let preferences = s.prefs().dialogs.clone();
+    for params in [json!({"paper":"invalid","dryRun":true}), json!({"output":blocked_parent.join("page.pdf"),"dryRun":true})] {
+        assert!(s.execute("file.print", params).is_err());
+        assert_eq!(s.active().unwrap().doc.print_settings, None);
+    }
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = calls.clone();
+    *s.print_spooler_mut() = Some(Spooler {
+        name: "fixture",
+        preferred: true,
+        run: Arc::new(move |_| {
+            seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Err("fixture print refusal".into())
+        }),
+    });
+    let error = s.execute("file.print", json!({})).unwrap_err();
+    assert!(error.to_string().contains("fixture print refusal"));
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1, "only our synthetic backend is reached");
+    assert!(Arc::ptr_eq(&before, &s.active().unwrap().doc));
+    assert_eq!(s.active().unwrap().doc.print_settings, None);
+    assert_eq!(s.active().unwrap().revision, revision);
+    assert_eq!(s.prefs().dialogs, preferences);
+    assert!(!s.active().unwrap().is_dirty());
+}
+
+#[test]
+fn confirmed_async_default_print_materializes_only_its_captured_source() {
+    if !super::tests::in_child("cmd::print_cmds::per_document_tests::confirmed_async_default_print_materializes_only_its_captured_source", &[]) {
+        return;
+    }
+    let mut s = session();
+    let source = s.active().unwrap().doc.id;
+    let revision = s.active().unwrap().revision;
+    *s.print_spooler_mut() = Some(Spooler { name: "fixture", preferred: true, run: Arc::new(|_| Ok("fixture queue".into())) });
+    let crate::jobs::Started::Job(job) = s.start("file.print", json!({})).unwrap() else { panic!("a sending Print uses its existing job route") };
+    document(&mut s, "Second");
+    let other = s.active().unwrap().doc.clone();
+    let result = s.wait_job(job).unwrap();
+    assert_eq!(result["sent"], true);
+    let printed = s.documents().iter().find(|state| state.doc.id == source).unwrap();
+    assert_eq!(printed.doc.print_settings, Some(PrintSettings::default()));
+    assert_eq!(printed.revision, revision);
+    assert!(!printed.is_dirty());
+    assert!(Arc::ptr_eq(&other, &s.active().unwrap().doc));
+    assert_eq!(s.active().unwrap().doc.print_settings, None);
+}
+
+#[test]
+fn default_print_provenance_survives_action_undo_redo_and_named_snapshot_restore() {
+    let mut s = session();
+    s.prefs.edit(|prefs| prefs.actions.create_single_history_state = true);
+    let snapshot = s.execute("history.newSnapshot", json!({})).unwrap()["snapshot"].clone();
+    let count = s.active().unwrap().history.entries().len();
+    crate::action_history::begin(&mut s, "Image and default Print");
+    s.execute("layer.new.layer", json!({"name":"Image edit"})).unwrap();
+    let revision = s.active().unwrap().revision;
+    s.execute("file.print", json!({"dryRun":true})).unwrap();
+    assert_eq!(s.active().unwrap().revision, revision, "Print adds no effective-change revision at defaults");
+    crate::action_history::finish(&mut s);
+    assert_eq!(s.active().unwrap().history.entries().len(), count + 1);
+    for redo in [false, true] {
+        assert!(if redo { s.redo() } else { s.undo() });
+        assert_eq!(s.active().unwrap().doc.print_settings, Some(PrintSettings::default()));
+    }
+    s.execute("history.selectSnapshot", json!({"snapshot":snapshot})).unwrap();
+    assert_eq!(s.active().unwrap().doc.print_settings, Some(PrintSettings::default()));
+}
+
+#[test]
+fn default_print_provenance_does_not_keep_an_otherwise_noop_action_dirty() {
+    let mut s = session();
+    s.prefs.edit(|prefs| prefs.actions.create_single_history_state = true);
+    let count = s.active().unwrap().history.entries().len();
+    crate::action_history::begin(&mut s, "No image change and default Print");
+    // Exercise the existing consolidation rule for a recorded edit that leaves the image equal.
+    s.edit("No image change", |_, _| Ok(())).unwrap();
+    s.execute("file.print", json!({"dryRun":true})).unwrap();
+    crate::action_history::finish(&mut s);
+    assert!(!s.active().unwrap().is_dirty(), "durable default provenance is not an effective Print setting change");
+    assert_eq!(s.active().unwrap().history.entries().len(), count);
+    assert_eq!(s.active().unwrap().doc.print_settings, Some(PrintSettings::default()));
+}

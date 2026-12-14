@@ -86,14 +86,28 @@ pub(super) fn seed(s: &crate::Session) -> serde_json::Value {
 }
 
 pub(super) fn remember(s: &mut crate::Session, document: Option<photocraft_doc::DocId>, p: &serde_json::Value) -> crate::Result<()> {
+    remember_with_provenance(s, document, p, false)
+}
+
+/// A successfully completed Print establishes durable document ownership even at defaults.
+/// Done without a change stays untouched, including its legacy never-printed One Copy behavior.
+pub(super) fn printed(s: &mut crate::Session, document: photocraft_doc::DocId, p: &serde_json::Value) -> crate::Result<()> {
+    remember_with_provenance(s, Some(document), p, true)
+}
+
+fn remember_with_provenance(s: &mut crate::Session, document: Option<photocraft_doc::DocId>, p: &serde_json::Value, printed: bool) -> crate::Result<()> {
     let settings = settings(p)?;
     // Validation precedes both mutations, and a closed asynchronous print source must never
     // write into the tab that happens to be active when the printer finishes.
-    if let Some(st) = document.and_then(|id| s.docs.iter_mut().find(|st| st.doc.id == id))
-        && st.doc.print_settings.unwrap_or_default() != settings
-    {
-        Arc::make_mut(st.doc_mut()).print_settings = Some(settings);
-        st.bump_view_revision(false);
+    if let Some(st) = document.and_then(|id| s.docs.iter_mut().find(|st| st.doc.id == id)) {
+        if st.doc.print_settings.unwrap_or_default() != settings {
+            Arc::make_mut(st.doc_mut()).print_settings = Some(settings);
+            st.bump_view_revision(false);
+        } else if printed && st.doc.print_settings.is_none() {
+            // This changes provenance, not effective placement. Preserve cleanliness, revision,
+            // damage and History, but save the explicit defaults on the next normal file save.
+            Arc::make_mut(st.doc_mut()).print_settings = Some(settings);
+        }
     }
     let mut remembered = p.clone();
     if let Some(fields) = remembered.as_object_mut() {

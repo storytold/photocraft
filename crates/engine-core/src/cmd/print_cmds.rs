@@ -1077,7 +1077,7 @@ fn do_print(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
                 render_and_spool(&doc, &worker_params, &command, spooler.as_ref(), label_text)
             },
             move |s, result| {
-                per_document::remember(s, Some(doc_id), &params)?;
+                per_document::printed(s, doc_id, &params)?;
                 // A user can switch tabs while printing. Hooks belong to the source document;
                 // a closed source has no document left to modify, as for background saves.
                 let viewed = s.active().map(|st| st.doc.id);
@@ -1093,7 +1093,7 @@ fn do_print(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
         );
     }
     let result = render_and_spool(&doc, p, cmd, spooler.as_ref(), label_text)?;
-    remember_print(s, p)?;
+    per_document::printed(s, doc_id, p)?;
     crate::automate_cmds::fire_event(s, "print");
     Ok(result)
 }

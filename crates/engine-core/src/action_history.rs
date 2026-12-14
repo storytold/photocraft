@@ -159,7 +159,7 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
         // its own, which Undo takes back: the action keeps one too. A symmetry set as a tool
         // setting made no state, and the action makes none for it.
         let symmetry_step = group.symmetry_steps.contains(&before.id) && st.symmetry != before.symmetry;
-        let print_changed = st.doc.print_settings != before.doc.print_settings;
+        let print_changed = st.doc.print_settings.unwrap_or_default() != before.doc.print_settings.unwrap_or_default();
         let mut before_doc = before.doc.clone();
         crate::print_cmds::carry_print_settings(&st.doc, &mut before_doc);
         if st.doc.as_ref() == before_doc.as_ref() && !symmetry_step {

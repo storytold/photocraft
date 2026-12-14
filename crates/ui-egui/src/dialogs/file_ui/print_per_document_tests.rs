@@ -46,6 +46,7 @@ fn unchanged_done_stays_clean_and_cancel_keeps_layout_and_unit_preference() {
     h.run_steps(3);
     set_fields(h.state_mut(), id, json!({"scale": 75.0, "units": "pt"}));
     click(&mut h, "Cancel");
+    assert_eq!(h.state().session.active().unwrap().doc.print_settings, None, "Cancel cannot establish successful-print provenance");
     assert!(Arc::ptr_eq(&original, &h.state().session.active().unwrap().doc));
     assert_eq!(h.state().session.prefs().dialogs.get(PRINT_UNIT_PREF), unit.as_ref());
 }
