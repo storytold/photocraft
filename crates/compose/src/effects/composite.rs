@@ -154,7 +154,6 @@ pub(crate) fn build_maps_prepared(
     }
     FxMaps {
         rect,
-        arrays: std::sync::Arc::new(FxArrays { shape, per, bevel_paint, din, dout, dout_exact, vdout, vdout_exact, outline, frames }),
         distant_shadows: Vec::new(),
         arrays: std::sync::Arc::new(FxArrays { shape, per, bevel_paint, din, dout, dout_exact, vdout, vdout_exact, outline, frames, gradient_shape }),
     }
