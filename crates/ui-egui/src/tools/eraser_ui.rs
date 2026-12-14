@@ -20,6 +20,9 @@ use crate::PhotocraftApp;
 use crate::state::Tool;
 
 const HISTORY_CANVAS_MISMATCH: &str = "Erase to History is unavailable because the canvas and history source have different sizes.";
+/// Alt with Erase to History on a layer its source state lacks (#17692): the same text as the missing mask layer's
+/// release alert (`canvas::strokes`).
+const HISTORY_MISSING_LAYER: &str = "Cannot erase to history because the source history state has no matching layer.";
 
 fn report(app: &mut PhotocraftApp, r: Result<Value, String>) {
     if let Err(e) = r {
@@ -65,6 +68,7 @@ fn alert_text(message: &str) -> &str {
             tl!("Could not use the magic eraser because it does not work with Bitmap images (convert image to Grayscale mode to edit).")
         }
         HISTORY_CANVAS_MISMATCH => tl!("Erase to History is unavailable because the canvas and history source have different sizes."),
+        HISTORY_MISSING_LAYER => tl!("Cannot erase to history because the source history state has no matching layer."),
         other => tl!(other),
     }
 }
@@ -167,9 +171,12 @@ pub(crate) fn mouse_stroke(stylus: &crate::stylus::Stylus, pen: bool) -> bool {
 /// at the press reverses the option for that stroke, as in Photoshop.
 pub fn drag_tool(app: &mut PhotocraftApp, tool: Tool, alt: bool, connecting_line: bool) -> Option<Tool> {
     // A first Shift press has no line to preserve. Only a connection to an earlier point keeps the old route.
-    if tool == Tool::Eraser && !connecting_line && !history_available(app) {
+    if tool == Tool::Eraser
+        && !connecting_line
+        && let Some(why) = history_unavailable(app)
+    {
         if alt {
-            refuse(app, HISTORY_CANVAS_MISMATCH);
+            refuse(app, why);
             return None;
         }
         return Some(Tool::Eraser);
@@ -180,8 +187,28 @@ pub fn drag_tool(app: &mut PhotocraftApp, tool: Tool, alt: bool, connecting_line
 /// The measured Erase to History availability on layer pixels without a selection. This does
 /// not alter the saved flag, so Undo, a same-size rotation or a DPI-only change restores it.
 pub(crate) fn history_available(app: &PhotocraftApp) -> bool {
-    let Some(st) = app.session.active() else { return true };
-    st.doc.selection.is_some() || crate::canvas::paint_target(app).as_str() != Some("pixels") || !photocraft_engine::history_source::canvas_size_mismatch(st)
+    history_unavailable(app).is_none()
+}
+
+/// Whether the unavailable checkbox keeps its stored check mark: greyed on a layer its source lacks (#17692), hidden
+/// for a source of another canvas size (#17691), as measured.
+pub(crate) fn history_keeps_check(app: &PhotocraftApp) -> bool {
+    history_unavailable(app) == Some(HISTORY_MISSING_LAYER)
+}
+
+/// Why Erase to History is unavailable, as the alert ⌥ gets: the source has another canvas size, or it holds two or
+/// more layers but not the active one (#17692). A selection or a mask or channel target was not measured and keeps
+/// the command's own refusals.
+fn history_unavailable(app: &PhotocraftApp) -> Option<&'static str> {
+    use photocraft_engine::history_source::{canvas_size_mismatch, eraser_source_lacks_layer};
+    let st = app.session.active()?;
+    if st.doc.selection.is_some() || crate::canvas::paint_target(app).as_str() != Some("pixels") {
+        return None;
+    }
+    if canvas_size_mismatch(st) {
+        return Some(HISTORY_CANVAS_MISMATCH);
+    }
+    st.active_layer.is_some_and(|id| eraser_source_lacks_layer(st, id)).then_some(HISTORY_MISSING_LAYER)
 }
 
 /// Whether `tool` is the Eraser in Pencil mode: it erases hard, aliased pixels through
