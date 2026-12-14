@@ -156,6 +156,57 @@ fn a_failed_run_does_not_replace_the_last_successful_settings() {
     assert_changed(&h, next);
 }
 
+fn file_errors_keep_the_last_successful_settings(partial: bool) {
+    let (mut h, id) = opened();
+    let first = source();
+    inputs(&mut h, id, first.path(), &first.path().join("first"));
+    changed(&mut h, id);
+    crate::dialogs::testing::confirm(h.state_mut(), id).unwrap();
+    assert!(first.path().join("first/a.tiff").exists());
+    let kept = h.state().ui.lens_batch_kept.clone();
+
+    let bad = tempfile::tempdir().unwrap();
+    std::fs::write(bad.path().join("a.png"), b"not an image").unwrap();
+    if partial {
+        std::fs::copy(first.path().join("a.png"), bad.path().join("b.png")).unwrap();
+    }
+    let id = reopen(&mut h);
+    inputs(&mut h, id, bad.path(), &bad.path().join("out"));
+    if value(&h, id, "input").is_array() && partial {
+        set(&mut h, id, "input", json!([bad.path().join("a.png"), bad.path().join("b.png")]));
+    }
+    set(&mut h, id, "format", json!("png"));
+    set(&mut h, id, "edge", json!("black"));
+    crate::dialogs::testing::confirm(h.state_mut(), id).unwrap();
+    assert!(h.state().ui.status_error, "the actual file failure remains reported");
+    assert!(h.state().ui.status.contains("a.png"), "the failed source remains in the error message");
+    assert!(!bad.path().join("out/a.png").exists());
+    assert_eq!(bad.path().join("out/b.png").exists(), partial, "successful outputs are preserved");
+    assert_eq!(h.state().ui.lens_batch_kept, kept);
+    let id = reopen(&mut h);
+    assert_changed(&h, id);
+
+    // A later fully successful confirmation must still replace the retained settings.
+    inputs(&mut h, id, first.path(), &first.path().join("reset"));
+    set(&mut h, id, "format", json!("png"));
+    set(&mut h, id, "edge", json!("black"));
+    crate::dialogs::testing::confirm(h.state_mut(), id).unwrap();
+    assert!(first.path().join("reset/a.png").exists());
+    let id = reopen(&mut h);
+    assert_eq!(value(&h, id, "format"), json!("png"));
+    assert_eq!(value(&h, id, "edge"), json!("black"));
+}
+
+#[test]
+fn all_invalid_input_files_do_not_replace_successful_menu_settings() {
+    file_errors_keep_the_last_successful_settings(false);
+}
+
+#[test]
+fn partially_successful_batches_keep_outputs_and_previous_menu_settings() {
+    file_errors_keep_the_last_successful_settings(true);
+}
+
 fn profile_round_trip(contents: bool) {
     let files = Arc::new(ScriptedFiles::held());
     let mut h = harness(PhotocraftApp::new(photocraft_engine::Session::new(), Services { files: Some(files.clone()), ..Default::default() }));

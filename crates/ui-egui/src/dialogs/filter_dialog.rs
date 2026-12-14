@@ -1726,7 +1726,8 @@ pub(super) fn finish(
     {
         crate::view_cmds::dialogs::apply_image_confirmed(app, doc, &result.fields);
     }
-    if outcome.is_ok() && cmd == super::lens_batch_ui::COMMAND {
+    // Folder batches return Ok with per-file errors too; only a fully successful run replaces menu settings.
+    if cmd == super::lens_batch_ui::COMMAND && outcome.as_ref().is_ok_and(|r| r.get("errors").and_then(Value::as_array).is_some_and(Vec::is_empty)) {
         crate::view_cmds::dialogs::lens_batch_confirmed(app, &result.fields);
     }
     // A filter that runs as a background job keeps its preview on screen until the job
