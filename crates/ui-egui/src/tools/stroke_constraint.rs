@@ -203,8 +203,7 @@ pub fn line_preview_start(app: &crate::PhotocraftApp, tool: Tool, shift: bool) -
     if !shift || !connects(tool) || crate::canvas::tools::in_gesture(app) {
         return None;
     }
-    let active = app.session.active()?.doc.id;
-    app.last_stroke_end.filter(|(doc, _)| *doc == active).map(|(_, p)| [p[0], p[1]])
+    crate::canvas::strokes::previous_stroke_end(app, tool).map(|p| [p[0], p[1]])
 }
 
 /// Photoshop's rubber band: while ⇧ is held after a stroke, a thin line from where that stroke
@@ -459,7 +458,10 @@ mod tests {
             tool_event(&mut app, ToolEvent::Down { x: 10.0, y: 60.0, pressure: 1.0 }, none);
             tool_event(&mut app, ToolEvent::Move { x: 100.0, y: 60.0, pressure: 1.0 }, none);
             tool_event(&mut app, ToolEvent::Up { x: 100.0, y: 60.0 }, none);
-            assert_eq!(px(&app, 100, 60), gray, "{tool:?}: a smoothed drag lags");
+            // The Background Eraser has no Smoothing (#2138): its drag doesn't lag.
+            if tool != Tool::BackgroundEraser {
+                assert_eq!(px(&app, 100, 60), gray, "{tool:?}: a smoothed drag lags");
+            }
             let shift = egui::Modifiers::SHIFT;
             tool_event(&mut app, ToolEvent::Down { x: 100.0, y: 110.0, pressure: 1.0 }, shift);
             tool_event(&mut app, ToolEvent::Up { x: 100.0, y: 110.0 }, shift);

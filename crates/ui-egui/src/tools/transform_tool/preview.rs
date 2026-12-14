@@ -20,9 +20,23 @@ pub(crate) struct Prepared {
     area: Option<photocraft_geom::Rect>,
     opacity: f32,
     styled: bool,
+    clip: Option<super::clip::ClipPreview>,
+    /// [`super::OpenPreview::texture_rect`]: the area `pixels` cover when it is more than the frame.
+    texture_rect: Option<photocraft_geom::Rect>,
+    texture_frame: Option<craft::behavior::kurbo::Rect>,
+    source_authorize: Option<crate::services::AutomationAuthorizeFn>,
 }
 
 impl Prepared {
+    pub(super) fn with_authorization(mut self, authorize: Option<crate::services::AutomationAuthorizeFn>) -> Self {
+        self.source_authorize = authorize;
+        self
+    }
+
+    pub(super) fn several_frame(&self) -> Option<photocraft_geom::Rect> {
+        self.several.as_ref().map(|s| s.frame)
+    }
+
     pub(super) fn install(self, app: &mut PhotocraftApp, session: u64, revision: u64, selected: Option<Vec<LayerId>>) {
         app.transform_area = self.area.map(|area| super::OpenArea { doc: self.doc.id, key: super::preview_key(session), revision, area });
         let textures = PreviewTextures::new(&mut app.texture_serials, format!("transform-{session}"), self.pixels);
@@ -36,9 +50,20 @@ impl Prepared {
             None => OpenPreview::new(session, self.doc, textures, app.ui.tool),
         };
         preview.opacity = self.opacity;
+        preview.source_authorize = self.source_authorize;
+        if let Some(frame) = self.texture_frame {
+            if let Some(placed) = app.ui.transform.as_mut().and_then(|t| t.placed.as_mut()) {
+                placed.frame = frame;
+            } else {
+                super::begin::frame_empty_box(app, frame);
+                preview.texture_frame = Some(frame);
+            }
+        }
         preview.above = self.above;
         preview.several = self.several;
         preview.styled = self.styled.then(|| StyledPreview::new(format!("transform-{session}-styled")));
+        preview.clip = self.clip;
+        preview.texture_rect = self.texture_rect;
         preview.follow = selected.map(|ids| Follow { revision, hidden: self.hidden, selected: Some(ids) });
         app.transform_preview = Some(preview);
     }
@@ -125,20 +150,22 @@ pub(super) fn open_preview(
     let revision = app.session.active().ok_or("no document")?.revision;
     let selected = if transform.target.is_none() || crate::frame_tool::frame_transform(&transform) { selected_now(app) } else { None };
     let session = transform.id;
-    if entry == Entry::Command {
-        prepare(&|| false)?.install(app, session, revision, selected);
-    } else {
-        let pending = PendingPreview::new(app, ctx, revision, prepare);
-        let textures = PreviewTextures::new(
-            &mut app.texture_serials,
-            format!("transform-{session}-pending"),
-            PreviewPixels::new(egui::ColorImage::new([1, 1], vec![Color32::TRANSPARENT]), [1.0, 1.0]),
-        );
-        let mut preview = OpenPreview::new(session, doc, textures, app.ui.tool);
-        preview.preparation = Preparation::Pending(pending);
-        preview.follow = selected.map(|ids| Follow { revision, hidden: Vec::new(), selected: Some(ids) });
-        app.transform_preview = Some(preview);
+    if entry != Entry::Controls {
+        let prepared = prepare(&|| false)?;
+        app.ui.transform = Some(transform);
+        prepared.install(app, session, revision, selected);
+        return Ok(());
     }
+    let pending = PendingPreview::new(app, ctx, revision, prepare);
+    let textures = PreviewTextures::new(
+        &mut app.texture_serials,
+        format!("transform-{session}-pending"),
+        PreviewPixels::new(egui::ColorImage::new([1, 1], vec![Color32::TRANSPARENT]), [1.0, 1.0]),
+    );
+    let mut preview = OpenPreview::new(session, doc, textures, app.ui.tool);
+    preview.preparation = Preparation::Pending(pending);
+    preview.follow = selected.map(|ids| Follow { revision, hidden: Vec::new(), selected: Some(ids) });
+    app.transform_preview = Some(preview);
     app.ui.transform = Some(transform);
     Ok(())
 }
@@ -171,15 +198,22 @@ fn check_cancel(canceled: &dyn Fn() -> bool) -> Result<(), String> {
     if canceled() { Err("Free Transform preview canceled".into()) } else { Ok(()) }
 }
 
+pub(super) enum LayerPreview {
+    Frame,
+    Cached,
+    Unfiltered,
+}
+
 pub(super) fn prepare_layer(
     doc: &Arc<Document>,
     id: LayerId,
     b: photocraft_geom::Rect,
     max_side: usize,
-    frame_only: bool,
+    mode: LayerPreview,
     plan: AbovePlan,
     canceled: &dyn Fn() -> bool,
 ) -> Result<Prepared, String> {
+    let frame_only = matches!(mode, LayerPreview::Frame);
     let layer = doc.layer(id).ok_or("no layer")?;
     // Preview document: the moving pixels removed (layer hidden, or the selection lifted out).
     let mut pd = (**doc).clone();
@@ -195,11 +229,19 @@ pub(super) fn prepare_layer(
         l.visible = false;
     }
     plan.hide_in(&mut pd.layers);
+    // A layer moving whole in a clipping group previews with the group (#6700); the layers
+    // clipped to a moving base are drawn over the box with it.
+    let clip = (lifted.is_none() && !frame_only).then(|| super::clip::ClipPreview::of(doc, id, b, max_side));
+    check_cancel(canceled)?;
+    if let Some(c) = &clip {
+        c.hide_in(&mut pd);
+    }
     // What the preview document changes: the moving layer and the covering layers it leaves
     // out, so the canvas redraws only there (`transform_tool::damage`), not the whole document.
     let canvas = doc.bounds();
     let area = std::iter::once(id)
         .chain(plan.ids.iter().copied())
+        .chain(clip.iter().flat_map(|c| c.drawn()))
         .map(|l| doc.layer(l).map_or(Some(canvas), |l| photocraft_compose::change_bounds(l, canvas)))
         .try_fold(photocraft_geom::Rect::EMPTY, |r, b| {
             let b = b?;
@@ -212,12 +254,23 @@ pub(super) fn prepare_layer(
             })
         });
     let whole = lifted.is_none();
-    let styled = whole && photocraft_compose::effects::has_effects(layer);
+    let styled = whole && (photocraft_compose::effects::has_effects(layer) || clip.as_ref().is_some_and(super::clip::ClipPreview::grouped));
     check_cancel(canceled)?;
     let above = plan.image(max_side);
     check_cancel(canceled)?;
-    let (image, uv) = preview_image(doc, id, lifted.as_ref(), b, max_side, styled);
+    // A paragraph's frame is its text box, but its letters can draw outside it (descenders,
+    // accents): the image covers both, and the frame's transform carries that area (`texture_quad`).
+    let texture = if matches!(layer.content, LayerContent::Text(_)) { b.union(&photocraft_engine::transform_cmds::transform_frame(doc, layer)) } else { b };
+    let ((image, uv), bounds) = moving_preview_image(doc, id, lifted.as_ref(), texture, max_side, styled, matches!(mode, LayerPreview::Unfiltered));
+    if bounds.is_empty() {
+        return Err("Could not transform: the layer is empty".into());
+    }
+    // Only an unfiltered smart object's source moves the texture off `texture`.
+    let texture_frame =
+        (bounds != texture).then(|| craft::behavior::kurbo::Rect::new(f64::from(bounds.x0), f64::from(bounds.y0), f64::from(bounds.x1), f64::from(bounds.y1)));
     Ok(Prepared {
+        texture_frame,
+        source_authorize: None,
         doc: if frame_only { doc.clone() } else { Arc::new(pd) },
         pixels: PreviewPixels::new(image, uv),
         above: (!frame_only).then(|| Above::from_plan(max_side, plan, above)),
@@ -226,6 +279,8 @@ pub(super) fn prepare_layer(
         styled: styled && !frame_only,
         opacity: layer.opacity * layer.fill_opacity,
         several: None,
+        clip,
+        texture_rect: (texture != b).then_some(texture),
     })
 }
 
@@ -269,8 +324,27 @@ pub(super) fn prepare_several(
     // Opacity, fill, masks and styles are in the composite already.
     let mut several = Several { name: format!("transform-{session}"), max_side, moving: Several::shown(doc, &ids, &lifted), lifted, ids, frame: b, rect: b };
     check_cancel(canceled)?;
+    if b.is_empty() {
+        several.frame = Several::unfiltered_bounds(&several.moving, &several.ids);
+        if several.frame.is_empty() {
+            return Err("Could not transform: the layers are empty".into());
+        }
+    }
     let pixels = several.pixels();
-    Ok(Prepared { doc: Arc::new(under), pixels, above: Some(above), hidden, area: None, styled: false, opacity: 1.0, several: Some(several) })
+    Ok(Prepared {
+        texture_frame: None,
+        source_authorize: None,
+        doc: Arc::new(under),
+        pixels,
+        above: Some(above),
+        hidden,
+        area: None,
+        styled: false,
+        opacity: 1.0,
+        several: Some(several),
+        clip: None,
+        texture_rect: None,
+    })
 }
 
 pub(super) fn prepare_lone(
@@ -301,6 +375,8 @@ pub(super) fn prepare_lone(
         *s = rest;
     }
     Ok(Prepared {
+        texture_frame: None,
+        source_authorize: None,
         doc: Arc::new(pd),
         pixels: read_surface(&lifted, b, max_side),
         above: None,
@@ -309,6 +385,8 @@ pub(super) fn prepare_lone(
         styled: false,
         opacity: 0.6,
         several: None,
+        clip: None,
+        texture_rect: None,
     })
 }
 
@@ -431,6 +509,26 @@ pub(crate) fn read_mask(surface: &photocraft_raster::Surface, b: photocraft_geom
     PreviewMask::new(values, density)
 }
 
+pub(super) fn has_rendered_smart_filters(smart: &photocraft_doc::SmartObject) -> bool {
+    smart.filters_enabled && smart.smart_filters.iter().any(|filter| filter.visible)
+}
+
+/// Replace the smart-filter result only in the temporary layer drawn by Free Transform.
+pub(super) fn use_unfiltered_smart_pixels(doc: &Document, layer: &mut photocraft_doc::Layer) -> Option<photocraft_geom::Rect> {
+    let LayerContent::Smart(smart) = &mut layer.content else { return None };
+    if !has_rendered_smart_filters(smart) {
+        return None;
+    }
+    // A missing linked source can still have a usable cached image. Keep that cache if there
+    // are no source pixels to preview, without changing the live document or its filter stack.
+    let surface = photocraft_engine::smart_cmds::render_below_filter(doc, smart, 0).ok()??;
+    let bounds = surface.content_bounds();
+    smart.cache = Some(surface);
+    smart.filters_enabled = false;
+    smart.filter_mask = None;
+    Some(bounds)
+}
+
 /// Texels of the moving pixels over `b`: full resolution unless the long side exceeds the GPU's
 /// `max_side` (#91: this used to be capped at 2048 px, so big layers previewed blurry), plus the
 /// uv extent covering `b`. `bare` leaves the layer's own style, opacity and fill out of a
@@ -443,6 +541,19 @@ pub(super) fn preview_image(
     max_side: usize,
     bare: bool,
 ) -> (egui::ColorImage, [f32; 2]) {
+    moving_preview_image(doc, id, lifted, b, max_side, bare, false).0
+}
+
+/// A placed object can keep its transform box while its preview texture covers a different area.
+pub(super) fn moving_preview_image(
+    doc: &Document,
+    id: LayerId,
+    lifted: Option<&photocraft_raster::Surface>,
+    mut b: photocraft_geom::Rect,
+    max_side: usize,
+    bare: bool,
+    fit_unfiltered_pixels: bool,
+) -> ((egui::ColorImage, [f32; 2]), photocraft_geom::Rect) {
     let layer = doc.layer(id);
     // Groups and type/fill layers preview from a flattened render of just that layer.
     let rendered;
@@ -460,10 +571,15 @@ pub(super) fn preview_image(
                     l.clipped = false;
                 }
             }
-            if let Some(l) = solo.layer_mut(id).filter(|_| bare) {
-                l.effects.enabled = false;
-                l.opacity = 1.0;
-                l.fill_opacity = 1.0;
+            if let Some(l) = solo.layer_mut(id) {
+                if fit_unfiltered_pixels && let Some(bounds) = use_unfiltered_smart_pixels(doc, l).filter(|bounds| !bounds.is_empty()) {
+                    b = bounds;
+                }
+                if bare {
+                    l.effects.enabled = false;
+                    l.opacity = 1.0;
+                    l.fill_opacity = 1.0;
+                }
             }
             let buf = photocraft_compose::render(&solo, b);
             let mut s = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
@@ -473,7 +589,7 @@ pub(super) fn preview_image(
             Some(&rendered)
         }
     };
-    let Some(surf) = surf else { return (egui::ColorImage::new([1, 1], vec![Color32::TRANSPARENT]), [1.0, 1.0]) };
+    let Some(surf) = surf else { return ((egui::ColorImage::new([1, 1], vec![Color32::TRANSPARENT]), [1.0, 1.0]), b) };
     let pixels = read_surface(surf, b, max_side);
     // A flattened render already has the masks applied; linked masks move with the pixels of a
     // raster layer, so its moving texels carry them (#205).
@@ -482,7 +598,174 @@ pub(super) fn preview_image(
         Some(mask) => pixels.masked(&mask),
         None => pixels,
     };
-    (pixels.image, pixels.base_uv)
+    // The styled preview draws the style over the bare pixels, so the adjustments can't go under it.
+    let image = if bare { pixels.image } else { adjusted(doc, id, b, pixels.image) };
+    ((image, pixels.base_uv), b)
+}
+
+/// `image` (texels of `b`) with the adjustment layers over layer `id` applied, as the canvas
+/// applies them to the layer (#11486): the moving pixels are drawn over the document under the
+/// box, so the adjustments that stay in it would not reach them. Each adjustment's mask is read
+/// where the texels were, before the box moved them. Documents other than RGB are left as they are.
+fn adjusted(doc: &Document, id: LayerId, b: photocraft_geom::Rect, image: egui::ColorImage) -> egui::ColorImage {
+    let mut adjustments = Vec::new();
+    adjustments_over(&doc.layers, id, doc.mode, &mut adjustments);
+    let [tw, th] = image.size;
+    if adjustments.is_empty() || doc.mode != photocraft_color::ColorMode::Rgb || tw == 0 || th == 0 {
+        return image;
+    }
+    let k = (b.width() as usize).div_ceil(tw).max((b.height() as usize).div_ceil(th)).max(1);
+    let texels = photocraft_geom::Rect::new(0, 0, tw as i32, th as i32);
+    let mut flat = photocraft_doc::Document::new("", photocraft_geom::Size { width: tw as u32, height: th as u32 }, doc.mode, doc.depth);
+    flat.icc_profile = doc.icc_profile.clone();
+    let mut moving = photocraft_doc::Layer::raster("", photocraft_color::PixelFormat::RGBA8);
+    if let Some(s) = moving.surface_mut() {
+        let px: Vec<f32> = image.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied().map(|v| f32::from(v) / 255.0)).collect();
+        s.write_region(texels, &px);
+    }
+    flat.layers.push(moving);
+    let canvas = doc.bounds();
+    for mut a in adjustments {
+        at_texels(&mut a, canvas, b, k, [tw, th]);
+        flat.layers.push(a);
+    }
+    let rgba = photocraft_compose::render(&flat, texels).to_rgba8();
+    let px: Vec<Color32> = rgba.pixels.as_chunks::<4>().0.iter().map(|p| Color32::from_rgba_unmultiplied(p[0], p[1], p[2], p[3])).collect();
+    if px.len() != tw * th {
+        return image;
+    }
+    egui::ColorImage::new([tw, th], px)
+}
+
+/// Layer `l` (an adjustment, or a Pass Through group of them) and its children unclipped, with
+/// their masks read at texel scale ([`texel_mask`]); an artboard's board becomes part of its mask.
+fn at_texels(l: &mut photocraft_doc::Layer, canvas: photocraft_geom::Rect, b: photocraft_geom::Rect, k: usize, texels: [usize; 2]) {
+    l.mask = texel_mask(l, canvas, b, k, texels);
+    l.vector_mask = None;
+    l.clipped = false;
+    if let LayerContent::Group(g) = &mut l.content
+        && let Some(board) = g.artboard.take().map(|ab| ab.rect)
+    {
+        let mask = l.mask.get_or_insert_with(photocraft_doc::LayerMask::reveal_all);
+        let [tw, th] = texels;
+        let r = photocraft_geom::Rect::new(0, 0, tw as i32, th as i32);
+        let mut values = mask.surface.read_region(r);
+        for (i, v) in values.iter_mut().enumerate() {
+            let (x, y) = texel_centre(b, k, i % tw, i / tw);
+            if !board.contains(x, y) {
+                *v = 0.0;
+            }
+        }
+        mask.surface.write_region(r, &values);
+    }
+    for c in l.children_mut().into_iter().flatten() {
+        at_texels(c, canvas, b, k, texels);
+    }
+}
+
+/// Layer `l`'s enabled masks (density and feather applied) at texel scale: one value
+/// per texel of `b`, read at the centre of the source pixels the texel averages (those inside `b`).
+/// `None` without a mask.
+fn texel_mask(
+    l: &photocraft_doc::Layer,
+    canvas: photocraft_geom::Rect,
+    b: photocraft_geom::Rect,
+    k: usize,
+    [tw, th]: [usize; 2],
+) -> Option<photocraft_doc::LayerMask> {
+    let combined = photocraft_compose::masks::combined_mask(l, canvas);
+    let pixel = l.mask.as_ref().filter(|m| m.enabled);
+    let (surface, density) = match (&combined, pixel) {
+        (Some(s), _) => (s, 1.0),
+        (None, Some(m)) => (&m.surface, m.density),
+        (None, None) => return None,
+    };
+    let mut values = Vec::with_capacity(tw * th);
+    for ty in 0..th {
+        for tx in 0..tw {
+            let (x, y) = texel_centre(b, k, tx, ty);
+            values.push(1.0 - density * (1.0 - surface.sample_channel(x, y, 0)));
+        }
+    }
+    let mut mask = photocraft_doc::LayerMask::reveal_all();
+    mask.surface.write_region(photocraft_geom::Rect::new(0, 0, tw as i32, th as i32), &values);
+    Some(mask)
+}
+
+/// The canvas pixel at the centre of the source pixels texel `(tx, ty)` of `b` averages (those
+/// inside `b`) at reduction `k`.
+fn texel_centre(b: photocraft_geom::Rect, k: usize, tx: usize, ty: usize) -> (i32, i32) {
+    let centre = |t: usize, side: usize| (t * k + ((t + 1) * k).min(side).max(t * k + 1) - 1) / 2;
+    (b.x0 + centre(tx, b.width() as usize) as i32, b.y0 + centre(ty, b.height() as usize) as i32)
+}
+
+/// The visible adjustment layers over layer `id` in `layers` (bottom to top) that adjust it: the
+/// ones clipped to it or to a group holding it, the unclipped ones over it in its stack and in every
+/// stack holding it, and those in Pass Through groups there (kept in their groups, for the groups'
+/// opacity and masks). Adjustments clipped to another layer adjust only that one.
+fn adjustments_over(layers: &[photocraft_doc::Layer], id: LayerId, mode: photocraft_color::ColorMode, out: &mut Vec<photocraft_doc::Layer>) {
+    let Some(at) = layers.iter().position(|l| contains(l, id)) else { return };
+    if let Some(LayerContent::Group(g)) = layers.get(at).filter(|l| l.id != id).map(|l| &l.content) {
+        adjustments_over(&g.children, id, mode, out);
+    }
+    // The layers clipped to the one holding `id` adjust it too.
+    let mut clipped_to_it = true;
+    for (i, l) in layers.iter().enumerate().skip(at + 1) {
+        clipped_to_it &= l.clipped;
+        if !l.visible || (l.clipped && !clipped_to_it) {
+            continue;
+        }
+        match &l.content {
+            LayerContent::Adjustment(_) => out.push(l.clone()),
+            LayerContent::Group(_) if !l.clipped => out.extend(pass_through(layers, i, mode)),
+            _ => {}
+        }
+    }
+}
+
+/// Group `layers[i]` holding only the adjustments it applies to what is under it, with its opacity
+/// and masks. `None` when it holds none, or when the compositor renders it isolated: not Pass
+/// Through, below full fill, with effects or Blend If, a frame, or holding an adjustment while a
+/// visible layer is clipped to it (`photocraft_compose::composite`).
+fn pass_through(layers: &[photocraft_doc::Layer], i: usize, mode: photocraft_color::ColorMode) -> Option<photocraft_doc::Layer> {
+    let l = layers.get(i)?;
+    let LayerContent::Group(g) = &l.content else { return None };
+    let clipped_over = layers.get(i + 1..).unwrap_or_default().iter().take_while(|c| c.clipped).any(|c| c.visible);
+    let holds_adjustment = g.children.iter().any(|c| c.visible && matches!(c.content, LayerContent::Adjustment(_)));
+    if l.frame.is_some()
+        || l.blend != photocraft_color::BlendMode::PassThrough
+        || l.fill_opacity < 1.0
+        || photocraft_compose::effects::has_effects(l)
+        || (clipped_over && holds_adjustment)
+        || photocraft_compose::blend_if_active(l, mode)
+    {
+        return None;
+    }
+    let children: Vec<_> = g
+        .children
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.visible && !c.clipped)
+        .filter_map(|(j, c)| match &c.content {
+            LayerContent::Adjustment(_) => Some(c.clone()),
+            LayerContent::Group(_) => pass_through(&g.children, j, mode),
+            _ => None,
+        })
+        .collect();
+    if children.is_empty() {
+        return None;
+    }
+    let mut group = photocraft_doc::Layer::group(l.name.clone(), children);
+    group.opacity = l.opacity;
+    group.excluded_channels = l.excluded_channels;
+    // An artboard confines its adjustments to the board ([`at_texels`] folds it into the mask);
+    // its background is a covering layer, not part of the adjustment.
+    if let (LayerContent::Group(new), Some(ab)) = (&mut group.content, &g.artboard) {
+        new.artboard = Some(photocraft_doc::Artboard { background: photocraft_doc::ArtboardBackground::Transparent, ..ab.clone() });
+    }
+    group.mask.clone_from(&l.mask);
+    group.vector_mask.clone_from(&l.vector_mask);
+    Some(group)
 }
 
 /// The layer's masks as the moving texels carry them: the enabled masks when all of them are linked
