@@ -100,7 +100,7 @@ fn update_modified_content_reads_the_file_and_the_layer_leaves_out_of_date() {
     assert!(f.s.out_of_date_links().is_empty(), "the layer reads the file as it is now");
     assert!(is(centre(&f.s), BLUE), "{:?}", centre(&f.s));
     // Saved and opened again, the layer is current: the document recorded the file it read.
-    f.s.execute("file.saveACopy", json!({"path": f.saved.to_string_lossy()})).unwrap();
+    f.s.execute("file.saveACopy", json!({"path": f.saved.to_string_lossy(), "overwrite": true})).unwrap();
     f.s.close(0);
     reopen(&mut f);
     assert!(f.s.out_of_date_links().is_empty());
