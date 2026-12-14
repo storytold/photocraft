@@ -156,29 +156,35 @@ fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f
 /// is open (#18645). Clicking inside the section's fields keeps Enter in the panel without putting
 /// a caret in them; clicking anywhere else, moving keyboard focus outside those fields, closing
 /// the panel or ending the transform returns Enter to the transform box.
-pub(crate) fn sync_transform_panel_focus(app: &mut PhotocraftApp, ctx: &egui::Context, home: bool) {
-    if home || app.ui.transform.is_none() || !crate::panel_docking::is_front(app, "properties") {
+///
+/// It runs in the pass of every viewport that can be pressed (the main window, each panel body, each floating
+/// document window): the fields' rect is in the coordinates of the viewport that shows them, so only a press of that
+/// viewport can land in it, and a press of any other viewport ends the hold.
+pub(crate) fn sync_transform_panel_focus(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    if app.home_screen_up() || app.ui.transform.is_none() || !crate::panel_docking::is_front(app, "properties") {
         app.properties_transform_rect = None;
         app.properties_transform_holds_enter = false;
         return;
     }
-    let Some(rect) = app.properties_transform_rect else {
+    let Some((viewport, rect)) = app.properties_transform_rect else {
         app.properties_transform_holds_enter = false;
         return;
     };
+    let here = ctx.viewport_id() == viewport;
     let hit = rect.expand(1.0);
     if !app.dialog_open()
         && !ctx.any_popup_open()
         && let Some(press) = craft::ui::runtime::pointer::press_state(ctx).press.filter(|p| p.button == craft::behavior::PointerButton::Primary)
     {
-        let inside = hit.contains(press.origin);
+        let inside = here && hit.contains(press.origin);
         app.properties_transform_holds_enter = inside;
         if inside && let Some(id) = ctx.memory(|m| m.focused()) {
             ctx.memory_mut(|m| m.surrender_focus(id));
         }
         return;
     }
-    if app.properties_transform_holds_enter
+    if here
+        && app.properties_transform_holds_enter
         && let Some(id) = ctx.memory(|m| m.focused())
         && !ctx.read_response(id).is_some_and(|r| rect.contains(r.rect.center()))
     {
@@ -274,7 +280,7 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) {
     });
     if boxed {
         if !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx()) {
-            app.properties_transform_rect = body;
+            app.properties_transform_rect = body.map(|body| (ui.ctx().viewport_id(), body));
             if body.is_none() {
                 app.properties_transform_holds_enter = false;
             }

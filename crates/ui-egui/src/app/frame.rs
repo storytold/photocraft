@@ -251,7 +251,7 @@ impl PhotocraftApp {
             }
         }
         // Track whether a Properties › Transform field click holds Enter during an open transform (#18645).
-        panels::layer_props_ui::sync_transform_panel_focus(self, &ctx, home);
+        panels::layer_props_ui::sync_transform_panel_focus(self, &ctx);
         // The body is the dock layout whose canvas panel draws the document area, or Home.
         AppShell::new(WindowKey::main())
             .window_title(window_title)

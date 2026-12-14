@@ -34,6 +34,8 @@ struct PanelBody<'a> {
 
 /// Panel `id`'s body, replaying while [`panel`]'s version holds.
 pub(crate) fn show_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: &str) {
+    // A press in a floating panel's own window is seen in that window's pass only (#18645).
+    super::layer_props_ui::sync_transform_panel_focus(app, ui.ctx());
     let version = panel(app, id);
     let body = PanelBody { id, version, app };
     let _ = MemoView::new(("photocraft.panel", id), body, |body: &mut PanelBody<'_>, ui: &mut egui::Ui| {
