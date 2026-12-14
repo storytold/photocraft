@@ -398,92 +398,96 @@ fn colliding_sources(input: &std::path::Path) -> [std::path::PathBuf; 2] {
 fn batch_naming_rows_untouched_native_collisions_keep_the_later_result_but_explicit_structured_requests_refuse() {
     for source in ["folder", "open"] {
         for mode in ["native", "row", "compatibility", "set", "recorded", "scripted"] {
-            let dir = tempfile::tempdir().unwrap();
-            let input = dir.path().join("in");
-            let paths = colliding_sources(&input);
-            let output = dir.path().join("out");
-            let mut h = harness();
-            if source == "open" {
-                h.state_mut().session.execute("file.close", json!({"save":"discard"})).unwrap();
-                for path in &paths {
-                    h.state_mut().run("file.openAs", json!({"path":path})).unwrap();
-                }
-                assert_eq!(h.state().session.documents().len(), 2);
+            assert_colliding_batch_result(source, mode);
+        }
+    }
+}
+
+fn assert_colliding_batch_result(source: &str, mode: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in");
+    let paths = colliding_sources(&input);
+    let output = dir.path().join("out");
+    let mut h = harness();
+    if source == "open" {
+        h.state_mut().session.execute("file.close", json!({"save":"discard"})).unwrap();
+        for path in &paths {
+            h.state_mut().run("file.openAs", json!({"path":path})).unwrap();
+        }
+        assert_eq!(h.state().session.documents().len(), 2);
+    }
+    let before = (source == "open").then(|| h.state().session.documents()[1].history.past_len());
+    let mut original = json!({"action":"Invert","source":source,"destination":"folder","output":output,"format":"jpg"});
+    if source == "folder" {
+        original["input"] = json!(input);
+        original["includeSubfolders"] = json!(true);
+    }
+    let p = if mode == "scripted" {
+        original["namingComponents"] = json!([{"component":"name"},{"component":"extension"}]);
+        original["flatOutput"] = json!(true);
+        original
+    } else if mode == "recorded" {
+        original["namingComponents"] = json!([{"component":"name"},{"component":"extension"}]);
+        original["flatOutput"] = json!(true);
+        let id = crate::actions::open_recorded_editor(h.state_mut(), BATCH, &original).unwrap();
+        h.run_steps(4);
+        params(&h, id)
+    } else {
+        let id = open(&mut h);
+        set(&mut h, id, "source", json!(source));
+        if source == "folder" {
+            set(&mut h, id, "input", json!(input));
+            set(&mut h, id, "includeSubfolders", json!(true));
+        }
+        set(&mut h, id, "output", json!(output));
+        set(&mut h, id, "format", json!("jpg"));
+        if mode == "row" {
+            h.get_by_role_and_label(Role::ComboBox, "File Naming rule 1").focus();
+            h.run_steps(3);
+            for _ in 0..2 {
+                h.key_press(egui::Key::ArrowDown);
+                h.run_steps(3);
             }
-            let before = (source == "open").then(|| h.state().session.documents()[1].history.past_len());
-            let mut original = json!({"action":"Invert","source":source,"destination":"folder","output":output,"format":"jpg"});
-            if source == "folder" {
-                original["input"] = json!(input);
-                original["includeSubfolders"] = json!(true);
-            }
-            let p = if mode == "scripted" {
-                original["namingComponents"] = json!([{"component":"name"},{"component":"extension"}]);
-                original["flatOutput"] = json!(true);
-                original
-            } else if mode == "recorded" {
-                original["namingComponents"] = json!([{"component":"name"},{"component":"extension"}]);
-                original["flatOutput"] = json!(true);
-                let id = crate::actions::open_recorded_editor(h.state_mut(), BATCH, &original).unwrap();
-                h.run_steps(4);
-                params(&h, id)
-            } else {
-                let id = open(&mut h);
-                set(&mut h, id, "source", json!(source));
-                if source == "folder" {
-                    set(&mut h, id, "input", json!(input));
-                    set(&mut h, id, "includeSubfolders", json!(true));
-                }
-                set(&mut h, id, "output", json!(output));
-                set(&mut h, id, "format", json!("jpg"));
-                if mode == "row" {
-                    h.get_by_role_and_label(Role::ComboBox, "File Naming rule 1").focus();
-                    h.run_steps(3);
-                    for _ in 0..2 {
-                        h.key_press(egui::Key::ArrowDown);
-                        h.run_steps(3);
-                    }
-                    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "File Naming rule 1").accesskit_node().value().as_deref(), Some("DOCUMENT NAME"));
-                } else if mode == "compatibility" {
-                    h.get_by_role_and_label(Role::CheckBox, "Unix").focus();
-                    h.run_steps(3);
-                    h.key_press(egui::Key::Space);
-                    h.run_steps(3);
-                    assert_eq!(field_value(&h, id, "compatibility")["unix"], true);
-                } else if mode == "set" {
-                    set(&mut h, id, "namingComponents", json!([{"component":"name"},{"component":"extension"}]));
-                }
-                h.get_by_label(if mode == "row" { "Example: MYFILE.gif" } else { "Example: MyFile.gif" });
-                params(&h, id)
-            };
-            let native = mode == "native";
-            assert_eq!(p.get("namingComponents").is_none(), native, "{source} {mode}: only the untouched native default is implicit");
-            assert_eq!(p["format"], "jpg", "the chosen output format is kept");
-            let result = h.state_mut().session.execute(BATCH, p).unwrap();
-            let files = result["files"].as_array().unwrap();
-            let errors = result["errors"].as_array().unwrap();
-            assert_eq!((files.len(), errors.len()), if native { (2, 0) } else { (1, 1) }, "{source} {mode}: {result}");
-            if native {
-                assert_eq!(files[0], files[1], "both native inputs target the same flat output");
-            } else {
-                assert!(errors[0]["error"].as_str().unwrap().contains("not written"), "{result}");
-            }
-            let path = output.join(if mode == "row" { "A.jpg" } else { "a.jpg" });
-            assert_eq!(std::path::Path::new(files[0].as_str().unwrap()), path);
-            let saved = photocraft_io::import("output.jpg", &std::fs::read(path).unwrap()).unwrap().document;
-            let pixel = photocraft_compose::render(&saved, photocraft_geom::Rect::new(0, 0, 1, 1)).px[0];
-            if native {
-                assert!(pixel[0] > 0.9 && pixel[1] > 0.9 && pixel[2] < 0.1, "the later blue source was inverted to yellow: {pixel:?}");
-            } else {
-                assert!(pixel[0] < 0.1 && pixel[1] > 0.9 && pixel[2] > 0.9, "the first red source's cyan result remains: {pixel:?}");
-            }
-            if let Some(before) = before {
-                let after = h.state().session.documents()[1].history.past_len();
-                if native {
-                    assert!(after > before, "native Opened Files applies the second action");
-                } else {
-                    assert_eq!(after, before, "structured Opened Files refuses before editing the second source");
-                }
-            }
+            assert_eq!(h.get_by_role_and_label(Role::ComboBox, "File Naming rule 1").accesskit_node().value().as_deref(), Some("DOCUMENT NAME"));
+        } else if mode == "compatibility" {
+            h.get_by_role_and_label(Role::CheckBox, "Unix").focus();
+            h.run_steps(3);
+            h.key_press(egui::Key::Space);
+            h.run_steps(3);
+            assert_eq!(field_value(&h, id, "compatibility")["unix"], true);
+        } else if mode == "set" {
+            set(&mut h, id, "namingComponents", json!([{"component":"name"},{"component":"extension"}]));
+        }
+        h.get_by_label(if mode == "row" { "Example: MYFILE.gif" } else { "Example: MyFile.gif" });
+        params(&h, id)
+    };
+    let native = mode == "native";
+    assert_eq!(p.get("namingComponents").is_none(), native, "{source} {mode}: only the untouched native default is implicit");
+    assert_eq!(p["format"], "jpg", "the chosen output format is kept");
+    let result = h.state_mut().session.execute(BATCH, p).unwrap();
+    let files = result["files"].as_array().unwrap();
+    let errors = result["errors"].as_array().unwrap();
+    assert_eq!((files.len(), errors.len()), if native { (2, 0) } else { (1, 1) }, "{source} {mode}: {result}");
+    if native {
+        assert_eq!(files[0], files[1], "both native inputs target the same flat output");
+    } else {
+        assert!(errors[0]["error"].as_str().unwrap().contains("not written"), "{result}");
+    }
+    let path = output.join(if mode == "row" { "A.jpg" } else { "a.jpg" });
+    assert_eq!(std::path::Path::new(files[0].as_str().unwrap()), path);
+    let saved = photocraft_io::import("output.jpg", &std::fs::read(path).unwrap()).unwrap().document;
+    let pixel = photocraft_compose::render(&saved, photocraft_geom::Rect::new(0, 0, 1, 1)).px[0];
+    if native {
+        assert!(pixel[0] > 0.9 && pixel[1] > 0.9 && pixel[2] < 0.1, "the later blue source was inverted to yellow: {pixel:?}");
+    } else {
+        assert!(pixel[0] < 0.1 && pixel[1] > 0.9 && pixel[2] > 0.9, "the first red source's cyan result remains: {pixel:?}");
+    }
+    if let Some(before) = before {
+        let after = h.state().session.documents()[1].history.past_len();
+        if native {
+            assert!(after > before, "native Opened Files applies the second action");
+        } else {
+            assert_eq!(after, before, "structured Opened Files refuses before editing the second source");
         }
     }
 }
