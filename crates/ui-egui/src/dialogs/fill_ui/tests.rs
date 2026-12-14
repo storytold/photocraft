@@ -68,7 +68,7 @@ fn mode_opacity_and_preserve_transparency() {
 /// Behind paints only where the layer is transparent (#14646).
 #[test]
 fn behind_and_clear_follow_dissolve_and_grey_without_transparency() {
-    let mode_row = |app: &PhotocraftApp| rows(app, None, None).into_iter().find(|p| p.key == "mode").unwrap();
+    let mode_row = |app: &PhotocraftApp| rows(app, None, None, false).into_iter().find(|p| p.key == "mode").unwrap();
     let mut app = app();
     let ParamKind::Blend { modes, .. } = &mode_row(&app).kind else { panic!("Mode is a blend row") };
     let keys: Vec<&str> = modes.iter().map(|(entry, _)| entry.key.as_str()).collect();
@@ -340,7 +340,7 @@ fn reset_fill_restores_the_original_native_inks_for_the_same_rgb() {
     use std::{cell::RefCell, rc::Rc};
     let original = [0., 0., 0., 1.];
     let reset = defaults([0.; 3], None, Some(original), None);
-    let rows = rows(&app(), None, None);
+    let rows = rows(&app(), None, None, false);
     let fields = Rc::new(RefCell::new(reset.clone()));
     let shown = fields.clone();
     let mut fixture = Fixture::new(move |ui| {
