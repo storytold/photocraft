@@ -8,7 +8,7 @@ use crate::Session;
 
 /// An 80 × 60 document with a painted pixel layer, the active one.
 fn session() -> Session {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 80, "height": 60, "background": "white"})).unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
     s.execute("select.rect", json!({"x": 10, "y": 10, "width": 50, "height": 30})).unwrap();
@@ -54,12 +54,12 @@ fn a_warp_on_pixels_a_selection_or_type_stays_warp() {
     let mut s = session();
     assert_eq!(step(&mut s, "edit.transform.warp", json!({"style": "arc", "bend": 30})), "Warp", "pixel layer");
 
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 80, "height": 60, "background": "white"})).unwrap();
     s.execute("select.rect", json!({"x": 10, "y": 10, "width": 50, "height": 30})).unwrap();
     assert_eq!(step(&mut s, "edit.transform.warp", json!({"style": "arc", "bend": 30})), "Warp", "Background with a selection");
 
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 200, "height": 100, "background": "white"})).unwrap();
     s.execute("type.create", json!({"x": 20, "y": 60, "text": "Warp", "size": 30})).unwrap();
     assert_eq!(step(&mut s, "edit.transform.warp", json!({"style": "arc", "bend": 30})), "Warp", "type layer");
