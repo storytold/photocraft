@@ -223,10 +223,10 @@ fn reveal_all_group_mask(layer: &Layer) -> bool {
 }
 
 /// The box a Gradient Overlay aligned with the layer spans, given the layer's [`effects_frame`]
-/// `frame`. For an 8-bit pixel layer with an enabled Gradient Overlay it is the bounds of the
-/// pixels at least half opaque (alpha 128 of 255), so faint pixels don't stretch the gradient,
-/// as in the reference application (#14910). Everything else keeps `frame`: other layer kinds,
-/// 16 and 32 bit (not measured), a layer with no half-opaque pixel at all, and a layer with no
+/// `frame`. For an 8- or 16-bit pixel layer with an enabled Gradient Overlay it is the bounds of
+/// the pixels at least half opaque (alpha 128 of 255, 32768 of 65535), so faint pixels don't
+/// stretch the gradient, as in the reference application (#14910, #16805). Everything else keeps
+/// `frame`: other layer kinds, 32 bit (not measured), a layer with no half-opaque pixel at all, and a layer with no
 /// enabled overlay aligned with it. Only an overlay with Align with Layer on uses this box
 /// ([`gradient_overlay_box`]); one with it off keeps `frame` (not measured).
 pub fn gradient_overlay_frame_in(layer: &Layer, frame: Rect) -> Rect {
