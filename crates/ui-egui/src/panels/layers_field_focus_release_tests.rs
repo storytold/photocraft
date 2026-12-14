@@ -32,12 +32,9 @@ fn press(h: &mut H, key: Key, mods: Modifiers) {
     h.run_steps(4);
 }
 
-/// Q as the keyboard sends it: the key and its text.
+/// A press of Q, the Quick Mask key.
 fn press_q(h: &mut H) {
-    h.event(egui::Event::Key { key: Key::Q, physical_key: Some(Key::Q), pressed: true, repeat: false, modifiers: Modifiers::NONE });
-    h.event(egui::Event::Text("q".into()));
-    h.event(egui::Event::Key { key: Key::Q, physical_key: Some(Key::Q), pressed: false, repeat: false, modifiers: Modifiers::NONE });
-    h.run_steps(4);
+    crate::input::shortcut_dispatch::tests::tap(h, Key::Q, Modifiers::NONE);
 }
 
 /// Clicks the field named `name` and types `text` over its whole value.
