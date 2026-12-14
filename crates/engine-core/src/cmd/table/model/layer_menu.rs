@@ -214,7 +214,7 @@ fn deletion_and_selection() -> Vec<CommandSpec> {
             "Layer Properties",
             [],
             None,
-            r##"{"layer":id?,"layers":[id,…]? (the same change to each, one step: the Layers panel's controls with several layers selected),"name":str? (one layer only),"visible":bool?,"opacity":0..1?,"fill":0..1?,"blend":"Multiply|…"?,"clipped":bool?,"locked":bool?,"locks":{"transparency","pixels","position","artboard","all":bool}?,"channels":[bool,…]? (Advanced Blending: which colour channels blend, R G B / C M Y K / L a b)}"##,
+            r##"{"layer":id?,"layers":[id,…]? (the same change to each, one step: the Layers panel's controls with several layers selected; with neither, the selection, or the active layer when nothing is selected, for scripts and imported .atn steps too),"name":str? (one layer only: the given layer, else the active one, never the selection),"visible":bool?,"opacity":0..1?,"fill":0..1?,"blend":"Multiply|…"?,"clipped":bool?,"locked":bool?,"locks":{"transparency","pixels","position","artboard","all":bool}?,"channels":[bool,…]? (Advanced Blending: which colour channels blend, R G B / C M Y K / L a b)}"##,
             has_layer,
             set_props
         ),
@@ -520,9 +520,11 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Several layers at once (the Layers panel with several selected, as in Photoshop),
 /// else the given or active one.
+/// The given layers, else the given one, else the selection. A rename only ever means one layer.
 fn prop_targets(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
     match p.get("layers") {
-        None | Some(Value::Null) => Ok(vec![layer_param(s, p)?]),
+        None | Some(Value::Null) if p.get("name").is_some() => Ok(vec![layer_param(s, p)?]),
+        None | Some(Value::Null) => crate::layer_multi_cmds::targets(s, p),
         Some(Value::Array(a)) if !a.is_empty() && a.len() <= 10_000 => {
             let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
             let mut ids = Vec::with_capacity(a.len());
