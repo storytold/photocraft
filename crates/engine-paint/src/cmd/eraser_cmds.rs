@@ -524,9 +524,9 @@ mod magic_eraser_contiguous_selection_bounds_tests;
 #[cfg(test)]
 mod magic_eraser_float_levels_tests;
 #[cfg(test)]
-mod magic_eraser_lab_levels_tests;
-#[cfg(test)]
 mod magic_eraser_halved_rule_tests;
+#[cfg(test)]
+mod magic_eraser_lab_levels_tests;
 #[cfg(test)]
 mod magic_eraser_mode_refusal_tests;
 #[cfg(test)]
