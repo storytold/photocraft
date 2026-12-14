@@ -1377,4 +1377,27 @@ mod midpoint_tests {
             assert_eq!(edited.opacity_midpoints.as_slice(), if keep_opacity { imported.opacity_midpoints.as_slice() } else { &[] });
         }
     }
+
+    #[test]
+    fn editor_set_keeps_hidden_opaque_opacity_stops_and_midpoints() {
+        let mut session = crate::session();
+        let mut imported = imported_gradient();
+        imported.opacity.iter_mut().for_each(|stop| stop.1 = 1.0);
+        session.presets_mut().gradient = imported.clone();
+
+        session
+            .execute(
+                STOP,
+                json!({
+                    "action": "set",
+                    "stops": [[0.0, "#112233"], [0.5, "#445566"], [1.0, "#778899"]],
+                    "transparency": [[0.0, 100], [0.5, 100], [1.0, 100]]
+                }),
+            )
+            .unwrap();
+
+        let edited = &session.presets().gradient;
+        assert_eq!(edited.opacity, imported.opacity);
+        assert_eq!(edited.opacity_midpoints, imported.opacity_midpoints);
+    }
 }

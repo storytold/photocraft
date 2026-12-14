@@ -208,7 +208,7 @@ pub(crate) fn value_params(before: &GradientFill, after: &GradientFill) -> Value
 }
 
 /// The `gradient.presets.stop {action: "set"}` params of `stops`: a stop tagged foreground or background stays live.
-pub(crate) fn preset_params(stops: &GradientStops) -> Value {
+pub(crate) fn preset_params(stops: &GradientStops, preset: &GradientPreset) -> Value {
     let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     let color: Vec<Value> = stops
         .color
@@ -219,7 +219,13 @@ pub(crate) fn preset_params(stops: &GradientStops) -> Value {
             _ => json!([s.location, format!("#{:02x}{:02x}{:02x}", q(s.color.r), q(s.color.g), q(s.color.b))]),
         })
         .collect();
-    let transparency: Vec<Value> = stops.opacity.iter().map(|s| json!([s.location, s.opacity * 100.0])).collect();
+    // The editor intentionally hides fully opaque opacity stops. Keep those imported stops in
+    // the commit payload so a colour-only edit does not discard their midpoint metadata.
+    let transparency: Vec<Value> = if stops.opacity.is_empty() && !preset.opacity.is_empty() && is_opaque(&preset.opacity) {
+        preset.opacity.iter().map(|(location, opacity)| json!([location, opacity * 100.0])).collect()
+    } else {
+        stops.opacity.iter().map(|s| json!([s.location, s.opacity * 100.0])).collect()
+    };
     json!({"action": "set", "stops": color, "transparency": transparency})
 }
 
@@ -295,8 +301,33 @@ mod tests {
         let preset = GradientPreset::foreground_to_background();
         let stops = of_preset(&preset, [1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]);
         assert_eq!(stops.color[0].color, Srgba::rgb(1.0, 0.0, 0.0));
-        let p = preset_params(&stops);
+        let p = preset_params(&stops, &preset);
         assert_eq!(p["stops"], json!([[0.0, "foreground"], [1.0, "background"]]));
+    }
+
+    #[test]
+    fn preset_editor_keeps_hidden_opaque_stops_and_respects_opacity_edits() {
+        let mut opaque = GradientPreset::new("Imported", &["#aa0000", "#0000cc"]);
+        opaque.opacity = vec![(0.0, 1.0), (0.5, 1.0), (1.0, 1.0)];
+        opaque.opacity_midpoints = vec![0.375, 0.625, 0.5];
+
+        let hidden = of_preset(&opaque, [0.0; 4], [1.0; 4]);
+        assert!(hidden.opacity.is_empty(), "fully opaque stops are hidden by the editor");
+        let color_only = preset_params(&hidden, &opaque);
+        assert_eq!(color_only["transparency"], json!([[0.0, 100.0], [0.5, 100.0], [1.0, 100.0]]));
+
+        let mut added = hidden.clone();
+        added.opacity = vec![OpacityStop::new(0.0, 1.0), OpacityStop::new(0.5, 0.5), OpacityStop::new(1.0, 1.0)];
+        let add_opacity = preset_params(&added, &opaque);
+        assert_eq!(add_opacity["transparency"], json!([[0.0, 100.0], [0.5, 50.0], [1.0, 100.0]]));
+
+        let mut visible = opaque.clone();
+        visible.opacity[1].1 = 0.5;
+        let mut cleared = of_preset(&visible, [0.0; 4], [1.0; 4]);
+        assert!(!cleared.opacity.is_empty(), "nonopaque stops are visible");
+        cleared.opacity.clear();
+        let clear_opacity = preset_params(&cleared, &visible);
+        assert_eq!(clear_opacity["transparency"], json!([]), "an explicit clear stays empty");
     }
 
     /// A gradient fill as PSD import leaves a Photoshop gradient with Smoothness 100: three stops kept, rendered as
