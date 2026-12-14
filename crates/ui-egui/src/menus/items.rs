@@ -136,6 +136,16 @@ fn find<'a>(rows: &'a mut [Row], id: &str) -> Option<&'a mut Row> {
     rows.iter_mut().find(|r| r.command.id == id)
 }
 
+/// Edit › Free Transform reads Free Transform Path while it would transform a Work Path or saved path (#19685). Any
+/// anchor Direct Selection has selected, even one that spans no area and so still transforms the whole path today, is
+/// the Free Transform Points case (#13209, #19684), and the paths of shape layers and vector masks keep the plain
+/// label: the reference wasn't measured there.
+pub(super) fn free_transform_reads_path(app: &PhotocraftApp) -> bool {
+    let ds = &app.ui.direct_selection;
+    let anchors_selected = app.ui.tool == crate::state::Tool::DirectSelection && !ds.anchors.is_empty() && crate::direct_select::still_valid(app, ds);
+    !anchors_selected && crate::vector_ui::free_transform_path(app).is_some_and(|(params, _)| params["name"] != "layer" && params.get("anchors").is_none())
+}
+
 /// A live row shows the chord the runtime's keymap runs its command for (`commands::chord`: overrides included, a
 /// key another command wins left out); a catalogue row shows its text.
 fn shortcut_of(app: &PhotocraftApp, id: &str, catalogue: Option<&str>) -> Option<Chord> {
@@ -197,7 +207,9 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
             // Keyboard Shortcuts also belongs to Edit; only its duplicate Workspace row is disabled.
             let workspace_shortcuts = perspective_crop && id == "edit.keyboardShortcuts" && path == ["Window", "Workspace"];
             let mut row = Row::new(path, id, label).enabled(!workspace_shortcuts && is_live(id) && is_enabled(app, id));
-            if let Some(chord) = shortcut_of(app, id, sc) {
+            // Window › Workspace › Keyboard Shortcuts & Menus… shows no key; Edit's row keeps it (#14332).
+            let keyless = path == ["Window", "Workspace"] && id == "edit.keyboardShortcuts";
+            if !keyless && let Some(chord) = shortcut_of(app, id, sc) {
                 row = row.shortcut(chord);
             }
             with_state(app, id, row)
@@ -259,22 +271,17 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     if let Some(item) = find(&mut rows, "edit.fade") {
         item.label = photocraft_engine::edit_menu_cmds::fade_menu_label(&app.session);
     }
+    if free_transform_reads_path(app)
+        && let Some(item) = find(&mut rows, "edit.freeTransform")
+    {
+        item.label = "Free Transform Path".into();
+    }
     // The File quick-export command uses the format selected in Export Preferences.
     // On the web it intentionally downloads PNG until the quick-export service supports
     // the other formats; the Layer quick-export command also always produces PNG.
     if let Some(item) = find(&mut rows, "file.export.quickExportAsPng") {
-        use photocraft_engine::prefs::QuickExportFormat;
-        let format = if cfg!(target_arch = "wasm32") {
-            "PNG"
-        } else {
-            match app.session.prefs().export.quick_export_format {
-                QuickExportFormat::Png => "PNG",
-                QuickExportFormat::Jpg => "JPG",
-                QuickExportFormat::Gif => "GIF",
-                QuickExportFormat::Webp => "WebP",
-                QuickExportFormat::Exr => "EXR",
-            }
-        };
+        let prefs = app.session.prefs();
+        let format = quick_export_format_name(cfg!(target_arch = "wasm32"), prefs.export.quick_export_format, prefs.export.png_smaller_file);
         item.label = format!("Quick Export as {format}");
     }
     // Smart Objects › Reveal in Finder names this platform's file manager (UI-217-19).
@@ -483,6 +490,28 @@ fn set_scale_submenu_availability(bar: &mut MenuBar) {
     }
 }
 
+/// What decides which commands each menu holds beyond the preferences (Edit › Menus' hidden rows, the favourite
+/// themes) and the active document: the state on which [`base_rows`] and [`menu_rows`] add, drop or swap a row. The
+/// menu bar registers every title's commands for the command palette's callout (`commands::holds`) in each pass, open
+/// or closed, so the title bar's version holds this while no menu is open, in place of the model's whole input
+/// ([`MenuFacts`]), which moves with every layer click and command. A rule there that adds, drops or swaps a row on
+/// other state joins this key; a label or an enabled state does not (a closed menu shows neither).
+pub(crate) fn holdings(app: &PhotocraftApp) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    // The Window menu's document rows target tab positions.
+    app.session.documents_generation().hash(&mut hasher);
+    app.ui.recent_files.len().hash(&mut hasher);
+    for workspace in &app.workspaces.set.saved {
+        workspace.id.hash(&mut hasher);
+    }
+    photocraft_plugins::registry::revision().hash(&mut hasher);
+    // Layer › New's Background entry and Layer › Create / Release Clipping Mask.
+    app.session.active().is_none_or(|st| st.doc.background().is_some()).hash(&mut hasher);
+    crate::shortcut_dispatch::clip_key_releases(app).hash(&mut hasher);
+    hasher.finish()
+}
+
 fn build(app: &PhotocraftApp) -> Built {
     let lang = crate::i18n::current();
     let mut rows = menu_rows(app);
@@ -511,6 +540,17 @@ fn build(app: &PhotocraftApp) -> Built {
     {
         bar.tag_menu(title, role);
     }
+    if app.session.active().is_none()
+        && let Some(view) = bar.menus.iter_mut().find(|menu| menu.role == MenuRole::View)
+    {
+        for child in &mut view.children {
+            if let Node::Submenu { label, enabled, .. } = child
+                && label == "Snap To"
+            {
+                *enabled = false;
+            }
+        }
+    }
     bar.tag_submenu(MenuRole::Edit, "Preferences", ItemRole::Settings);
     // The labels of the two menus come from the language the rest of the model uses.
     let i18n = crate::i18n::framework_i18n();
@@ -535,6 +575,10 @@ fn build(app: &PhotocraftApp) -> Built {
 #[path = "background_entry_swap_tests.rs"]
 mod background_entry_swap_tests;
 
+#[cfg(test)]
+#[path = "view_snap_to_enabled_tests.rs"]
+mod view_snap_to_enabled_tests;
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "layer_align_selection_label_tests.rs"]
 mod layer_align_selection_label_tests;
@@ -542,3 +586,19 @@ mod layer_align_selection_label_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "quick_mask_shortcut_text_tests.rs"]
 mod quick_mask_shortcut_text_tests;
+
+/// The format Quick Export's menu item names. The web downloads a PNG whatever the format preference is
+/// and, through the Export As path it takes, never a palette PNG, so its label is always PNG; desktop
+/// names the chosen format, PNG-8 for a PNG with Smaller File on (#13785).
+pub(crate) fn quick_export_format_name(browser: bool, format: photocraft_engine::prefs::QuickExportFormat, smaller_file: bool) -> &'static str {
+    use photocraft_engine::prefs::QuickExportFormat;
+    match format {
+        _ if browser => "PNG",
+        QuickExportFormat::Png if smaller_file => "PNG-8",
+        QuickExportFormat::Png => "PNG",
+        QuickExportFormat::Jpg => "JPG",
+        QuickExportFormat::Gif => "GIF",
+        QuickExportFormat::Webp => "WebP",
+        QuickExportFormat::Exr => "EXR",
+    }
+}

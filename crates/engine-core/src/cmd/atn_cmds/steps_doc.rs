@@ -29,9 +29,10 @@ pub(super) fn place_to(id: &str, p: &Value) -> Option<Descriptor> {
     Some(d.with("Lnkd", D::Boolean(id == "file.placeLinked")).with("Antl", D::Boolean(true)))
 }
 
-/// `open`: File › Open of a recorded path.
+/// `open`: File › Open of a recorded path. Photoshop CS6 gives the descriptor the event's class
+/// (`Opn `) and a localised name (#17196); neither carries a setting.
 pub(super) fn open_from(d: &Descriptor) -> Mapped {
-    if d.items.len() != 1 || !d.class_id.is("null") || !d.name.to_string_lossy().is_empty() {
+    if d.items.len() != 1 || !(d.class_id.is("null") || d.class_id.is("Opn ")) {
         return Mapped::Unsupported { harmless: false };
     }
     match d.get("null").and_then(path_text) {
@@ -132,9 +133,12 @@ pub(super) fn conditional_to(_: &str, p: &Value) -> Option<Descriptor> {
     for key in ["then", "else"] {
         if let Some(name) = jstr(p, key) {
             let mut items = vec![ReferenceItem::Name { class: class("Actn"), name: UnicodeString::new_nul(name) }];
-            let scope = if key == "then" { "thenSet" } else { "elseSet" };
-            if let Some(set) = jstr(p, scope).or_else(|| jstr(p, "set")) {
-                items.push(ReferenceItem::Name { class: class("ASet"), name: UnicodeString::new_nul(set) });
+            if let Some(scope) = crate::actions_edit_cmds::conditional_scope(p, key) {
+                items.push(match scope {
+                    Value::String(set) => ReferenceItem::Name { class: class("ASet"), name: UnicodeString::new_nul(set) },
+                    Value::Number(index) => ReferenceItem::Index { class: class("ASet"), index: u32::try_from(index.as_u64()?).ok()? },
+                    _ => return None,
+                });
             }
             d = d.with(key, D::Reference(items));
         }
@@ -541,14 +545,10 @@ pub(super) fn image_size_to(_: &str, p: &Value) -> Option<Descriptor> {
     if p.get("percent").is_some_and(|value| !value.is_null() && value.as_f64().is_none_or(|pc| !pc.is_finite() || pc <= 0.0)) {
         return None;
     }
+    // A resolution and nothing else: the one size change the descriptor cannot state on its own.
+    let only_resolution = jnum(p, "resolution").is_some() && jnum(p, "width").is_none() && jnum(p, "height").is_none() && jnum(p, "percent").is_none();
     // Resolution only with Resample on imports as keep-print-size; a command without it cannot be told apart.
-    if jnum(p, "resolution").is_some()
-        && jnum(p, "width").is_none()
-        && jnum(p, "height").is_none()
-        && jnum(p, "percent").is_none()
-        && jstr(p, "resample").is_some_and(|r| r != "none")
-        && jbool(p, "keepPrintSize") != Some(true)
-    {
+    if only_resolution && jstr(p, "resample").is_some_and(|r| r != "none") && jbool(p, "keepPrintSize") != Some(true) {
         return None;
     }
     let mut d = desc("null");
@@ -605,8 +605,11 @@ pub(super) fn image_size_to(_: &str, p: &Value) -> Option<Descriptor> {
     if let Some(r) = jnum(p, "resolution") {
         d = d.with("Rslt", D::UnitFloat { unit: *b"#Rsl", value: r });
     }
-    // Point sizes need an interpolation entry; omission uses the native bicubic default.
-    let resample = jstr(p, "resample").or_else(|| (unit == PT).then_some("bicubic"));
+    // Point sizes need an interpolation entry, and so does a resolution change that keeps the print
+    // size: the descriptor has no keep-print-size flag, so a step carrying only `Rslt` reads back as
+    // Resample off and silently loses the resize (#11515). Bicubic is the command's own default.
+    let keep_print_size = only_resolution && jbool(p, "keepPrintSize") == Some(true);
+    let resample = jstr(p, "resample").or_else(|| (unit == PT || keep_print_size).then_some("bicubic"));
     if let Some(i) = resample.filter(|r| *r != "none") {
         d = d.with("Intr", enm("Intp", lookup_back(INTERPOLATION, i)?));
     }

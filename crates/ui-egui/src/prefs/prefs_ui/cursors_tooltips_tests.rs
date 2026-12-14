@@ -9,7 +9,7 @@ use crate::PhotocraftApp;
 type H = Harness<'static, Box<PhotocraftApp>>;
 
 /// The page's controls: the group they sit in, their role (`None`: the only node with that label) and their label.
-const CONTROLS: [(&str, Option<Role>, &str); 10] = [
+const CONTROLS: [(&str, Option<Role>, &str); 11] = [
     ("Painting Cursors", Some(Role::RadioButton), "Standard"),
     ("Painting Cursors", Some(Role::RadioButton), "Precise"),
     ("Painting Cursors", Some(Role::RadioButton), "Normal Brush Tip"),
@@ -20,6 +20,7 @@ const CONTROLS: [(&str, Option<Role>, &str); 10] = [
     ("Other Cursors", Some(Role::RadioButton), "Standard"),
     ("Other Cursors", Some(Role::RadioButton), "Precise"),
     ("Brush Preview", None, "Brush Preview Color"),
+    ("Painting Cursors", Some(Role::ComboBox), "Brush Tip Outline"),
 ];
 
 fn harness(show_tooltips: bool) -> H {
@@ -39,6 +40,14 @@ fn tips(h: &H) -> Vec<String> {
     h.query_all_by_role(Role::Tooltip).filter_map(|node| node.accesskit_node().label()).filter(|label| !label.is_empty()).collect()
 }
 
+/// Advance the input clock while keeping the pointer stationary.
+fn advance_clock(h: &mut H, seconds: f64) {
+    let now = h.ctx.input(|input| input.time);
+    h.input_mut().time = Some(now + seconds);
+    h.step();
+    h.input_mut().time = None;
+}
+
 /// Rests the pointer on the control long enough for the tooltip delay; returns its description and the tips shown.
 fn hover(h: &mut H, (group, role, label): (&str, Option<Role>, &str)) -> (Option<String>, Vec<String>) {
     let (center, description) = {
@@ -50,9 +59,14 @@ fn hover(h: &mut H, (group, role, label): (&str, Option<Role>, &str)) -> (Option
         (node.rect().center(), node.accesskit_node().description())
     };
     h.hover_at(egui::pos2(5.0, 995.0));
-    h.run_steps(10);
+    h.step();
+    // Let the previous tooltip's grace period expire before testing the next control.
+    advance_clock(h, 0.25);
+    assert!(tips(h).is_empty(), "{label}: no tooltip away from the controls");
     h.hover_at(center);
-    h.run_steps(45);
+    h.step();
+    advance_clock(h, 0.75);
+    h.step();
     (description, tips(h))
 }
 

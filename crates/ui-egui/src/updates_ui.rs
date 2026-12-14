@@ -18,15 +18,15 @@ pub(crate) struct Runtime {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn stable_updater<T>(identity: crate::os_window::LaunchIdentity, make: impl FnOnce() -> T) -> Option<T> {
-    crate::os_window::stable_services_for(identity).then(make)
+fn stable_updater<T>(identity: Option<crate::os_window::LaunchIdentity>, make: impl FnOnce() -> T) -> Option<T> {
+    identity.is_some_and(crate::os_window::stable_services_for).then(make)
 }
 
 impl Default for Runtime {
     fn default() -> Self {
         Self {
             #[cfg(not(target_arch = "wasm32"))]
-            updater: stable_updater(crate::os_window::identity(), || {
+            updater: stable_updater(crate::os_window::selected_identity(), || {
                 craft::update::updater::Updater::new(&crate::UPDATE_APP, photocraft_engine::build_info::VERSION)
             }),
             #[cfg(not(target_arch = "wasm32"))]
@@ -40,7 +40,9 @@ impl Default for Runtime {
 /// Help ▸ Check for Updates: starts a check whose outcome the result window shows.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn check(app: &mut PhotocraftApp, _ctx: &egui::Context, _params: Value) -> Result<Value, String> {
-    let updater = app.updates_rt.updater.as_mut().ok_or("Nightly updates are managed by ArtCraft Launcher")?;
+    let updater = app.updates_rt.updater.as_mut().ok_or_else(|| {
+        if crate::os_window::stable_services_allowed() { "Update checks are not available here" } else { "Nightly updates are managed by ArtCraft Launcher" }
+    })?;
     updater.check_now();
     app.ui.updates_open = true;
     Ok(serde_json::json!({"status": "checking"}))
@@ -151,6 +153,14 @@ pub(crate) fn status_message(_app: &PhotocraftApp) -> Option<String> {
 /// Offers `version` as an available release, as a check at start would, for the snapshot example.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn preview_release(app: &mut PhotocraftApp, version: &str, url: &str) {
+    if app.updates_rt.updater.is_none() {
+        // The snapshot harness can offer a synthetic release without enabling live checks.
+        app.updates_rt.updater = stable_updater(Some(crate::os_window::identity()), || {
+            let mut updater = craft::update::updater::Updater::new(&crate::UPDATE_APP, photocraft_engine::build_info::VERSION);
+            updater.set_checks_enabled(false);
+            updater
+        });
+    }
     let Some(updater) = app.updates_rt.updater.as_mut() else { return };
     updater.offer(craft::update::Release {
         tag: format!("v{version}"),
@@ -172,6 +182,16 @@ mod tests {
 
     fn app() -> Box<PhotocraftApp> {
         PhotocraftApp::new(Session::new(), Services::default())
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_ui_harness_has_no_updater_even_with_automatic_checks_on() {
+        let mut app = app();
+        assert!(app.session.prefs().general.automatically_check_updates);
+        assert!(app.updates_rt.updater.is_none(), "a harness must not construct the desktop updater");
+        tick(&mut app);
+        assert!(!app.ui.updates_open);
     }
 
     #[test]
@@ -227,14 +247,14 @@ mod profile_tests {
     #[test]
     fn a_nightly_never_even_constructs_the_stable_updater() {
         let calls = std::cell::Cell::new(0);
-        let nightly = stable_updater(LaunchIdentity::NightlyV1, || {
+        let nightly = stable_updater(Some(LaunchIdentity::NightlyV1), || {
             calls.set(calls.get() + 1);
             42
         });
         assert_eq!(nightly, None);
         assert_eq!(calls.get(), 0, "Updater::new reads stable installed-version state");
         assert_eq!(
-            stable_updater(LaunchIdentity::Stable, || {
+            stable_updater(Some(LaunchIdentity::Stable), || {
                 calls.set(calls.get() + 1);
                 42
             }),
