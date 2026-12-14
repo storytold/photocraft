@@ -107,7 +107,8 @@ pub(crate) fn edit_key(app: &PhotocraftApp) -> (Option<(End, bool)>, bool) {
 ///
 /// Each pass applies the commit or cancel its own bar took; a second pass of a frame applies none of the first pass's.
 pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    let tool = app.ui.tool;
+    // While Fill is open the bar is the Eyedropper's (`canvas_input::shown_tool`); the selected tool stays.
+    let tool = crate::dialogs::canvas_input::shown_tool(app);
     let ending = ending(app, tool);
     // The bar's right end stays for every tool. It reads only copies of the app's state: the body holds the app.
     let searching = app.ui.palette.open;
@@ -252,7 +253,8 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if crate::distort_ui::options_bar(app, ui) {
         return;
     }
-    let tool = app.ui.tool;
+    // While Fill is open the bar is the Eyedropper's (`canvas_input::shown_tool`); the selected tool stays.
+    let tool = crate::dialogs::canvas_input::shown_tool(app);
     // The Edit Toolbar pseudo-tool has no options: its icon in the lead, then a note saying so (#17833).
     if tool == Tool::EditToolbar {
         crate::option_cells::hint(ui, tl!("This tool has no options."));
@@ -295,8 +297,8 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         _ => {}
     }
     let _ = paint::members(app, ui, tool) || selection::members(app, ui, tool);
-    fill::members(app, ui);
-    navigate::members(app, ui);
+    fill::members(app, ui, tool);
+    navigate::members(app, ui, tool);
 }
 
 /// Every input of the bar's lead: the Home button's state and the active tool.
@@ -332,7 +334,8 @@ fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         home_on: on,
         // Escape can reveal an empty workspace even while auto-show remains on.
         home_enabled: documents > 0 || !on,
-        tool: app.ui.tool,
+        // While Fill is open the Eyedropper shows as current (`canvas_input::shown_tool`).
+        tool: crate::dialogs::canvas_input::shown_tool(app),
         warping: app.ui.transform.as_ref().is_some_and(|t| t.session.warp().is_some()),
         picker: tool_preset_picker::PickerProps::of(app),
         out: Outbox::new(&mut sent),
