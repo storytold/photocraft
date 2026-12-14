@@ -1177,10 +1177,13 @@ pub(crate) fn tool_presets_source_states(app: &PhotocraftApp, name: &'static str
             .into_iter()
             .map(|(command, state)| {
                 let title = ToolPresetsCommand::from_ref(&command).map(tool_presets_title);
-                (command, match title {
-                    Some(title) => state.title(title),
-                    None => state,
-                })
+                (
+                    command,
+                    match title {
+                        Some(title) => state.title(title),
+                        None => state,
+                    },
+                )
             })
             .collect()
     })
