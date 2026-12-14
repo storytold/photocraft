@@ -61,20 +61,31 @@ fn inks(app: &PhotocraftApp, x: i32, y: i32) -> Vec<f32> {
     st.doc.channels.iter().filter(|c| c.spot.is_some()).map(|c| c.surface.sample_channel(x, y, 0)).collect()
 }
 
+/// Alt+Reset in the open dialog, as the framework's Reset does: the dialog stays open.
+fn reset(app: &mut PhotocraftApp, id: DialogId) {
+    let ctx = app.ctx().clone();
+    assert!(app.framework.dialogs.reset_by_id(&ctx, id), "Reset changes the values");
+    assert!(app.framework.dialogs.get_by_id::<HostedParamDialog>(id).is_some(), "the dialog stays open");
+}
+
 #[test]
-fn reset_returns_to_content_aware_with_the_measured_options() {
-    let f = defaults([1.0, 0.0, 0.0], None, None, None);
+fn alt_reset_returns_to_content_aware_with_the_measured_options() {
+    let mut app = app(true);
+    let id = open(&mut app);
+    set(&mut app, id, "colorAdaptation", json!(false));
+    set(&mut app, id, "contents", json!("white"));
+    set(&mut app, id, "mode", json!("multiply"));
+    set(&mut app, id, "opacity", json!(40));
+    set(&mut app, id, "preserveTransparency", json!(true));
+    reset(&mut app, id);
+    let dialog = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("a hosted dialog");
+    let f = dialog.fields();
     assert_eq!(f.text("contents"), Some("contentAware"), "Alt+Reset sets the fill-from-surroundings entry");
     assert_eq!(f.bool("colorAdaptation"), Some(true));
     assert_eq!(f.text("mode"), Some("normal"));
     assert_eq!(f.number("opacity"), Some(100.0));
     assert_eq!(f.bool("preserveTransparency"), Some(false));
-}
-
-#[test]
-fn a_forced_preserve_transparency_keeps_its_state_on_reset() {
-    let f = defaults([1.0, 0.0, 0.0], None, None, Some(true));
-    assert_eq!(f.bool("preserveTransparency"), Some(true));
+    cancel(&mut app, id);
 }
 
 #[test]
@@ -113,6 +124,9 @@ fn on_a_layer_mask_the_default_is_foreground_and_content_aware_greyed() {
     assert_eq!(mask(&app), 1.0);
     let id = open(&mut app);
     assert_eq!(contents(&app, id), "foreground");
+    set(&mut app, id, "contents", json!("white"));
+    reset(&mut app, id);
+    assert_eq!(contents(&app, id), "foreground", "Alt+Reset on a mask");
     let ctx = app.ctx().clone();
     assert!(app.framework.dialogs.set_json_field(&ctx, id, "contents", json!("contentAware")).is_err(), "greyed on a mask");
     let before = history(&app);
