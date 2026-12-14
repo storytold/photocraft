@@ -303,6 +303,9 @@ fn input<'a>(app: &PhotocraftApp) -> PerspectiveInput<'a> {
     input.document = app.session.active().map(|st| CropDocKey::new(st.doc.id.0));
     input.show_grid = app.ui.tool_options.perspective_crop_grid;
     input.shield = Some(&CropShield::PERSPECTIVE);
+    // A box drag's start snaps to the artboards' edges too (#18087): while this tool draws, they are the only layer
+    // edges the canvas snap offers (`snap_ui::boards_only`).
+    input.start_snaps_to_layer_edges = true;
     input
 }
 
