@@ -461,7 +461,7 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
                             let mut lines = losses;
                             lines.push(tl!("Choose a format that keeps it, such as Photoshop (PSD), or save a copy.").to_string());
                             crate::notices::post(app, title, lines, craft::theme::variant::Tone::Neutral, None);
-                            app.save_as_with(None, choices)
+                            app.save_dialog_flow(None, choices, false, true)
                         }
                         // Its own flat file, while it still keeps the whole document (one plain
                         // layer it can store): written back, as Photoshop's Save does (#5733),
@@ -477,7 +477,7 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
                         }
                         // Any other flat file asks for its name; confirming its own file records a
                         // plain Save that writes the file an action is played on (#3531).
-                        _ => app.save_dialog_flow(None, choices, true),
+                        _ => app.save_dialog_flow(None, choices, true, true),
                     }
                 }
             }
