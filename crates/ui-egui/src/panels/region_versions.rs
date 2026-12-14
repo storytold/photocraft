@@ -102,6 +102,8 @@ fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
     // a command).
     let set = &app.workspaces.set;
     let right_end = (app.ui.palette.open, &set.current, set.saved.iter().map(|w| (&w.id, &w.name)).collect::<Vec<_>>());
+    // The grip at its left end: Lock Workspace disables it on a docked bar, and floating the bar enables it again.
+    let right_end = (right_end, super::options_bar::grip_enabled(app));
     version(app, (bar_view(app), sessions, shown, brush(app), colours(app), gesture, paths, right_end, app.session.prefs().workspace.narrow_options_bar()))
 }
 
@@ -228,7 +230,12 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
             // whether a text edit is open (#17908). Only the Type tool's hint shows the edit, so the key is
             // Type-tool scoped: a text edit opened by another tool (Vertical Type, a Type Mask session, the Move
             // tool's double-click, the paragraph dialog) leaves the Info body alone.
-            let hints = (super::info::zoom_hint_inputs(app), app.ui.tool == Tool::Type && app.ui.text_edit.is_some(), super::info::tool_color_picker_open(app));
+            let hints = (
+                super::info::zoom_hint_inputs(app),
+                app.ui.tool == Tool::Type && app.ui.text_edit.is_some(),
+                super::info::tool_color_picker_open(app),
+                super::info::rotate_view_hint_blocked_by_canvas_tool(app),
+            );
             version(app, (pointer, sample, crop, gradient, app.ui.analysis.hide_color_samplers, hints))
         }
         "cloneSource" => version(app, app.ui.presets_ui.clone_cursor.map(|(document, at)| (document, at.map(f64::to_bits)))),
@@ -245,6 +252,8 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                 app.session.active_job().is_some(),
                 // Its Transform fields only read while a transform box is open (#17887).
                 app.ui.transform.is_some(),
+                // A type layer's changed Free Transform box greys the Transform fields and shows its bounds (#20037).
+                crate::layer_props_ui::changed_type_box_key(app),
             ),
         ),
         // Brush Settings' Transfer section follows the tool, and its Texture section picks from the library's patterns.
