@@ -115,8 +115,7 @@ fn overlay_colour(app: &PhotocraftApp, ui: &egui::Ui) -> [f32; 3] {
 }
 
 /// The gear button of Remove's options bar and its "Overlay options" popup (#12549): a Color well that
-/// opens the Color Picker and an Opacity field with a slider arrow. Neither value is set until the
-/// person sets one, which keeps the overlay the tool draws today.
+/// opens the Color Picker and an Opacity field with a slider arrow. A fresh start shows #EC5AAA at 50 % (#17078).
 fn overlay_gear(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> Option<RangeAlert> {
     Row::new()
         .show(ui, |ui, cx| {
@@ -218,7 +217,7 @@ pub(super) fn patch(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeA
     crate::panels::options_bar::selection::operation_segments(app, ui, true);
     Divider::vertical().show(ui);
     let kinds = [Entry::new(false, tl!("Normal")), Entry::new(true, tl!("Content-Aware"))];
-    choose(ui, tl!("Patch"), bind_tracked!(app.ui.tool_options => patch_content_aware), &kinds, true, Some(tl!("Choose how the Patch tool fills a selection")));
+    choose(ui, tl!("Patch"), bind_tracked!(app.ui.tool_options => patch_content_aware), &kinds, true, Some(tl!("Choose a patch mode")));
     let alert = if app.ui.tool_options.patch_content_aware {
         let (structure, color, sample_all) = bind_tracked!(app.ui.tool_options => patch_structure, patch_color, sample_all.patch);
         let structure = number(tl!("Structure"), structure, 1.0..=7.0)

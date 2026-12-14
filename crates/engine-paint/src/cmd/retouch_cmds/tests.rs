@@ -882,6 +882,57 @@ fn every_retouch_stroke_refuses_a_box_it_cannot_render() {
     assert!(err.contains("stroke too large"), "paint.remove: {err}");
 }
 
+/// #8666: the sequential-dab strokes (Dodge, Burn, Sponge, Blur, Sharpen, Smudge), the Mixer Brush,
+/// Color Replacement and the Background Eraser all copy the target densely over the stroke's
+/// bounds, and a drag far off the canvas made that copy large enough to abort the process. Each
+/// refuses the oversized stroke without touching the pixels or the history, and an ordinary
+/// stroke still runs, at every depth.
+#[test]
+fn every_dab_stroke_refuses_a_box_it_cannot_copy() {
+    let huge = json!([[0, 0], [900_000, 900_000]]);
+    let ok = json!([[2, 2], [30, 16]]);
+    let cases: [(&str, Value); 10] = [
+        ("paint.dodge", json!({"size": 8})),
+        ("paint.burn", json!({"size": 8})),
+        ("paint.sponge", json!({"size": 8})),
+        ("paint.blur", json!({"size": 8})),
+        ("paint.sharpen", json!({"size": 8})),
+        ("paint.smudge", json!({"size": 8})),
+        ("paint.mixerBrush", json!({"size": 8})),
+        ("paint.mixerBrush", json!({"size": 8, "sampleAllLayers": true})),
+        ("paint.colorReplacement", json!({"size": 8})),
+        ("paint.backgroundEraser", json!({"size": 8})),
+    ];
+    for depth in DEPTHS {
+        for (cmd, base) in &cases {
+            // Color Replacement and the Background Eraser refuse a 32 bit per channel image outright (see `color_replacement_modes_tests`).
+            if depth == 32 && matches!(*cmd, "paint.colorReplacement" | "paint.backgroundEraser") {
+                continue;
+            }
+            let mut s = session(40, 20, depth, "rgb");
+            s.execute("paint.stroke", json!({"points": [[0, 10], [40, 10]], "size": 12, "hardness": 1.0, "color": "#ff0000"})).unwrap();
+            let before = rgba(&s, 20, 10);
+            let steps = s.active().unwrap().history.past_len();
+            let with = |points: &Value| {
+                let mut v = base.clone();
+                if let Some(o) = v.as_object_mut() {
+                    o.insert("points".into(), points.clone());
+                }
+                v
+            };
+            let err = s.execute(cmd, with(&huge)).unwrap_err().to_string();
+            assert!(err.contains("stroke too large"), "{cmd} at {depth}: {err}");
+            assert_eq!(rgba(&s, 20, 10), before, "{cmd} at {depth}: a refused stroke leaves the pixels alone");
+            assert_eq!(s.active().unwrap().history.past_len(), steps, "{cmd} at {depth}: and records no history step");
+
+            let pixels = layer_pixels(&s);
+            s.execute(cmd, with(&ok)).unwrap_or_else(|e| panic!("{cmd} at {depth}: an ordinary stroke must work: {e}"));
+            assert_ne!(layer_pixels(&s), pixels, "{cmd} at {depth}: and changes pixels");
+            assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "{cmd} at {depth}: and records one step");
+        }
+    }
+}
+
 /// The review on #6110: the estimate from the input points is not the bound. Brush dynamics place
 /// dabs beyond those points, so the budget is applied to the extent the renderer actually produced,
 /// before the dense buffer is allocated. An injected budget makes that observable without asking
@@ -907,6 +958,27 @@ fn the_budget_is_applied_to_the_rendered_extent_not_the_input_points() {
     let err = super::coverage_within("t", &stroke, rendered - 1).unwrap_err().to_string();
     assert!(err.contains("stroke too large"), "{err}");
     assert!(super::coverage_within("t", &stroke, rendered).is_ok(), "the rendered extent itself fits");
+}
+
+/// The review on #9644: a stroke whose input points fit can still render, with scattering and the
+/// neighbourhood halo, into more pixels than the dense working copy may hold. The rendered extent
+/// plus halo is what `reject_huge_extent` measures, before `apply_dab_stroke` reads anything.
+#[test]
+fn the_dab_copy_budget_counts_the_rendered_extent_and_the_halo() {
+    use photocraft_paint::{BrushSettings, Stroke, StrokePoint};
+    let mut brush = BrushSettings { size: 24.0, hardness: 1.0, ..Default::default() };
+    brush.scattering.enabled = true;
+    brush.scattering.scatter.jitter = 6.0;
+    let stroke = Stroke { brush, points: vec![StrokePoint::new(10.0, 10.0, 1.0), StrokePoint::new(40.0, 10.0, 1.0)] };
+
+    let bare = photocraft_paint::retouch::dab_stroke_area(&stroke, 0);
+    let haloed = photocraft_paint::retouch::dab_stroke_area(&stroke, 8);
+    assert!(haloed > bare, "the halo is part of what gets copied: {haloed} vs {bare}");
+
+    assert!(super::reject_huge_extent("t", &stroke, 8, haloed).is_ok(), "exactly the copied area fits");
+    let err = super::reject_huge_extent("t", &stroke, 8, haloed - 1).unwrap_err().to_string();
+    assert!(err.contains("stroke too large"), "{err}");
+    assert!(super::reject_huge_extent("t", &stroke, 0, haloed - 1).is_ok(), "without the halo the same budget still fits");
 }
 
 #[test]
@@ -2376,7 +2448,7 @@ fn live_dab_batches_match_the_accumulating_renderer() {
     // 8 bits (integers, and the measured Smudge mode only 8-bit RGB gets in `dab.rs`) and 32 bits (floats): 16 bits
     // differs from 8 only in the raster's shared encode, which the live and the reference renderer both use (#15652).
     for depth in [8, 32] {
-        let mut s = session(200, 90, depth, "rgb");
+        let mut s = session(100, 45, depth, "rgb");
         s.execute("layer.new.layer", json!({})).unwrap();
         paint_layer(&mut s, |x, y| {
             let mut c = texture(x, y);
@@ -2385,6 +2457,9 @@ fn live_dab_batches_match_the_accumulating_renderer() {
         });
         let id = s.active().unwrap().active_layer.unwrap();
         let pre = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap().clone();
+
+        // A fixed region containing all dabs plus their read neighbourhoods.
+        let orig = Region::read(&pre, Rect::new(-64, -64, 192, 128));
         for case in ["soft", "hard", "sampled", "dynamics", "smoothing", "smoothing_catch_up"] {
             *s.tools.brush = BrushSettings::default();
             match case {
@@ -2398,7 +2473,7 @@ fn live_dab_batches_match_the_accumulating_renderer() {
                     b.shape_dynamics.angle.jitter = 0.7;
                     b.shape_dynamics.size.jitter = 0.3;
                     b.dual_brush.enabled = true;
-                    b.dual_brush.size = 12.0;
+                    b.dual_brush.size = 6.0;
                     b.wet_edges = true;
                     b.noise = true;
                     b.texture.enabled = true;
@@ -2413,23 +2488,22 @@ fn live_dab_batches_match_the_accumulating_renderer() {
                 _ => {}
             }
             let points = [
-                StrokePoint::new(-5.0, 30.0, 0.3),
-                StrokePoint::new(70.0, 40.0, 1.0),
-                StrokePoint::new(150.0, 55.0, 0.6),
-                StrokePoint::new(60.0, 35.0, 0.8),
-                StrokePoint::new(61.0, 35.5, 0.2),
+                StrokePoint::new(-2.5, 15.0, 0.3),
+                StrokePoint::new(35.0, 20.0, 1.0),
+                StrokePoint::new(75.0, 27.5, 0.6),
+                StrokePoint::new(30.0, 17.5, 0.8),
+                StrokePoint::new(30.5, 17.75, 0.2),
             ];
             for (cmd, extra) in dab_cases() {
-                let mut p = dab_opts(&[[-5.0, 30.0]], if case == "hard" { 100 } else { 0 }, &extra);
-                p["points"] = json!([[-5.0, 30.0, 0.3]]);
+                let mut p = dab_opts(&[[-2.5, 15.0]], if case == "hard" { 100 } else { 0 }, &extra);
+                p["points"] = json!([[-2.5, 15.0, 0.3]]);
+                p["size"] = json!(20);
                 p["opacity"] = json!(57);
                 p["flow"] = json!(63);
                 let (stroke, _) = parse_brush(&s, &p, cmd).unwrap();
                 let (tool, _) = DabTool::parse(&s, cmd, &p, &stroke).unwrap();
                 let mut effect = tool.effect(pre.format(), stroke.brush.spacing, false);
                 let mut reference = StrokeRenderer::new(&stroke.brush, None, 1.0).record_dabs();
-                // A fixed region containing all dabs plus their read neighbourhoods.
-                let orig = Region::read(&pre, Rect::new(-128, -128, 384, 256));
                 let mut work = orig.clone();
                 let mut shown = pre.clone();
                 let mut done = 0;
@@ -3054,6 +3128,45 @@ fn periodic_clone_interior_matches_ordinary_brush_masks_and_transparency() {
             let error = a.iter().zip(&b).map(|(a, b)| (a - b).abs()).fold(0.0_f32, f32::max);
             assert!(error <= tolerance, "depth={depth}, brush={brush}, max native-channel error={error}");
         }
+    }
+}
+
+/// #8666: a live stroke can start small and then grow past the budget with a pushed point. The push
+/// is refused with nothing changed (preview, bounds), and the stroke carries on afterwards.
+#[test]
+fn live_dab_push_refuses_a_stroke_that_grows_too_large() {
+    for (cmd, extra) in dab_cases() {
+        let mut s = session(64, 48, 8, "rgb");
+        paint_layer(&mut s, texture);
+        let mut live = LiveDab::begin(&s, cmd, &dab_opts(&[[10.0, 10.0]], 50, &extra)).unwrap();
+        let (shown, bounds) = (live.doc.clone(), live.bounds());
+        let before = shown.layer(s.active().unwrap().active_layer.unwrap()).unwrap().surface().unwrap().clone();
+        let err = live.push(&[StrokePoint::new(900_000.0, 900_000.0, 1.0)]).unwrap_err().to_string();
+        assert!(err.contains("stroke too large"), "{cmd}: {err}");
+        assert!(std::sync::Arc::ptr_eq(&live.doc, &shown), "{cmd}: a refused push leaves the preview alone");
+        assert_eq!(live.bounds(), bounds, "{cmd}: and the bounds");
+        let id = s.active().unwrap().active_layer.unwrap();
+        assert_eq!(live.doc.layer(id).unwrap().surface().unwrap().read_region(shown.bounds()), before.read_region(shown.bounds()), "{cmd}: and the pixels");
+        live.push(&[StrokePoint::new(30.0, 20.0, 1.0)]).unwrap_or_else(|e| panic!("{cmd}: the stroke must carry on: {e}"));
+    }
+}
+
+/// #8666: the live Clone Stamp, Healing Brush, History Brush and Pattern Stamp strokes are refused
+/// when a pushed point grows them past the budget, with the preview and bounds untouched.
+#[test]
+fn live_retouch_push_refuses_a_stroke_that_grows_too_large() {
+    for cmd in ["paint.cloneStamp", "paint.healingBrush", "paint.historyBrush", "paint.patternStamp"] {
+        let mut s = session(64, 48, 8, "rgb");
+        paint_layer(&mut s, texture);
+        let p = json!({"points": [[10, 10]], "source": [4, 8], "size": 8, "hardness": 50, "pattern": "Checkerboard", "aligned": true});
+        let mut live = LiveRetouch::begin(&s, cmd, &p).unwrap();
+        let (shown, bounds) = (live.doc.clone(), live.bounds());
+        let err = live.push(&[StrokePoint::new(900_000.0, 900_000.0, 1.0)]).unwrap_err().to_string();
+        assert!(err.contains("stroke too large"), "{cmd}: {err}");
+        assert!(std::sync::Arc::ptr_eq(&live.doc, &shown), "{cmd}: a refused push leaves the preview alone");
+        assert_eq!(live.bounds(), bounds, "{cmd}");
+        assert_eq!(live.points().len(), 1, "{cmd}: and the recorded points");
+        live.push(&[StrokePoint::new(30.0, 20.0, 1.0)]).unwrap_or_else(|e| panic!("{cmd}: the stroke must carry on: {e}"));
     }
 }
 
@@ -3753,6 +3866,144 @@ fn stroke_brush_takes_the_smoothing_param() {
     assert_eq!(stroke_brush(&base, &json!({"smoothing": 25})).smoothing.amount, 0.25);
     assert_eq!(stroke_brush(&base, &json!({"smoothing": 1e9})).smoothing.amount, 1.0);
     assert_eq!(stroke_brush(&base, &json!({"smoothing": -5})).smoothing.amount, 0.0);
+}
+
+/// #11594: the History Brush with its source in another format (bit depth or colour model)
+/// converts only the tiles the stroke reads. The layer it paints must match, bit for bit, what
+/// converting the whole source first paints (the previous behaviour, `with_full_conversion`),
+/// for strokes inside the canvas, across a tile seam, on the canvas edge and partly or wholly
+/// off it.
+fn history_after_mode_change(src_depth: u64, change: &str) -> Session {
+    // 600×300: 3×2 tiles of distinct texture, so a stroke reads only some of them.
+    let mut s = session(600, 300, src_depth, "rgb");
+    paint_layer(&mut s, texture);
+    s.execute(change, json!({})).unwrap();
+    // Then a flat colour over it, so a stroke has the converted texture to bring back: a stroke
+    // that painted nothing would otherwise still match the oracle.
+    paint_layer(&mut s, |_, _| [0.15, 0.2, 0.7, 1.0]);
+    s
+}
+
+/// `f`'s result and the tiles the region-limited conversion produced while it ran.
+fn converted_tiles<T>(f: impl FnOnce() -> T) -> (T, usize) {
+    super::heal::CONVERTED_TILES.with(|c| c.set(0));
+    let r = f();
+    (r, super::heal::CONVERTED_TILES.with(std::cell::Cell::get))
+}
+
+/// Run `f` with history sources converted whole, as before #11594 (the oracle).
+fn with_full_conversion<T>(f: impl FnOnce() -> T) -> T {
+    super::heal::FULL_CONVERSION.with(|c| c.set(true));
+    let r = f();
+    super::heal::FULL_CONVERSION.with(|c| c.set(false));
+    r
+}
+
+fn active_pixels(s: &Session) -> Vec<f32> {
+    let st = s.active().unwrap();
+    st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().read_region(st.doc.bounds().inflate(40))
+}
+
+fn first_difference(a: &[f32], b: &[f32]) -> Option<usize> {
+    assert_eq!(a.len(), b.len());
+    a.iter().zip(b).position(|(x, y)| x.to_bits() != y.to_bits())
+}
+
+/// Each stroke with the most source tiles (of the canvas's 3 × 2) it may convert: those its box
+/// touches.
+const HISTORY_STROKES: [(&[[f64; 2]], usize); 5] = [
+    (&[[100.0, 100.0], [130.0, 110.0]], 1),                // inside one tile
+    (&[[240.0, 250.0], [270.0, 262.0]], 4),                // across a tile seam
+    (&[[0.0, 0.0], [0.0, 40.0]], 1),                       // on the canvas edge
+    (&[[-12.0, 150.0], [20.0, 150.0], [590.0, 299.0]], 6), // partly off the canvas
+    (&[[-200.0, -200.0], [-150.0, -190.0]], 0),            // wholly off it
+];
+
+#[test]
+fn history_brush_converts_only_the_stroke_region_and_paints_as_a_full_conversion() {
+    // Colour-model changes the History Brush still paints across (a depth change alone and RGB to
+    // Grayscale are refused, #12842): an RGB source painted onto the CMYK or Lab layer.
+    let cases = [(8u64, "image.mode.cmyk"), (16, "image.mode.cmyk"), (8, "image.mode.lab"), (16, "image.mode.lab")];
+    for (src, change) in &cases {
+        let flat = active_pixels(&history_after_mode_change(*src, change));
+        for (pts, most_tiles) in HISTORY_STROKES {
+            let p = json!({"points": pts, "size": 17, "hardness": 60, "opacity": 80, "state": 1});
+            let mut s = history_after_mode_change(*src, change);
+            let run = |s: &mut Session| {
+                s.execute("paint.historyBrush", p.clone()).unwrap();
+                active_pixels(s)
+            };
+            let want = with_full_conversion(|| run(&mut history_after_mode_change(*src, change)));
+            let (got, tiles) = converted_tiles(|| run(&mut s));
+            assert!(first_difference(&got, &want).is_none(), "{src}-bit source, {change}, stroke {pts:?}: differs from a full conversion");
+            assert!(tiles <= most_tiles, "{src}-bit source, {change}, stroke {pts:?}: converted {tiles} tiles, at most {most_tiles}");
+            // On the canvas the stroke brings the texture back over the flat colour; off it, nothing.
+            assert_eq!(first_difference(&got, &flat).is_some(), most_tiles > 0, "{src}-bit source, {change}, stroke {pts:?}: restored nothing");
+        }
+        // No points: an error, not a panic, and nothing painted.
+        let mut s = history_after_mode_change(*src, change);
+        let before = active_pixels(&s);
+        assert!(s.execute("paint.historyBrush", json!({"points": [], "size": 17, "state": 1})).is_err());
+        assert!(first_difference(&active_pixels(&s), &before).is_none());
+    }
+}
+
+/// The same, drawn live: the source converts tile by tile as the stroke grows, the commit takes
+/// the live pixels, and they match a full conversion bit for bit.
+#[test]
+fn a_live_history_stroke_from_another_format_converts_as_it_grows() {
+    let all = [[60.0, 60.0], [200.0, 80.0], [300.0, 200.0], [520.0, 260.0], [590.0, 290.0]];
+    let pts = |v: &[[f64; 2]]| v.iter().map(|q| StrokePoint::new(q[0], q[1], 1.0)).collect::<Vec<_>>();
+    for (src, change) in [(8u64, "image.mode.cmyk"), (16, "image.mode.lab"), (8, "image.mode.lab")] {
+        let params = |v: &[[f64; 2]]| json!({"points": v, "size": 15, "hardness": 40, "opacity": 70, "state": 1});
+        let run = || {
+            let mut s = history_after_mode_change(src, change);
+            let mut live = LiveRetouch::begin(&s, "paint.historyBrush", &params(&all[..1])).unwrap();
+            live.push(&pts(&all[1..3])).unwrap();
+            live.push(&pts(&all[3..])).unwrap();
+            s.offer_live_retouch(live).unwrap();
+            let r = s.execute("paint.historyBrush", params(&all)).unwrap();
+            s.clear_live_stroke();
+            assert_eq!(r["fromLive"], true, "{src}-bit, {change}");
+            active_pixels(&s)
+        };
+        let want = with_full_conversion(run);
+        let got = run();
+        assert!(first_difference(&got, &want).is_none(), "{src}-bit source, {change}: live stroke differs from a full conversion");
+        let flat = active_pixels(&history_after_mode_change(src, change));
+        assert!(first_difference(&got, &flat).is_some(), "{src}-bit source, {change}: the live stroke restored nothing");
+        // And the committed live stroke is what the command paints without one.
+        let mut fresh = history_after_mode_change(src, change);
+        fresh.execute("paint.historyBrush", params(&all)).unwrap();
+        assert!(first_difference(&got, &active_pixels(&fresh)).is_none(), "{src}-bit source, {change}: live commit differs from a fresh stroke");
+    }
+}
+
+/// The Art History Brush reads its source the same way: only the tiles its dabs read are
+/// converted, and it paints what converting the whole source paints, bit for bit.
+#[test]
+fn art_history_brush_from_another_format_paints_as_a_full_conversion() {
+    // A colour-mode change is refused (#12826), and so is any document but an 8-bit one (#12637):
+    // only a 16- or 32-bit source painted into a document converted to 8 bits converts.
+    let cases: Vec<(u64, String)> = DEPTHS.into_iter().filter(|d| *d != 8).map(|src| (src, "image.mode.bits8".to_string())).collect();
+    for (src, change) in &cases {
+        let flat = active_pixels(&history_after_mode_change(*src, change));
+        for pts in [&[[100.0, 100.0], [280.0, 140.0]][..], &[[-6.0, 290.0], [30.0, 299.0]][..]] {
+            let p = json!({"points": pts, "size": 12, "area": 30, "tolerance": 0, "state": 1});
+            let run = || {
+                let mut s = history_after_mode_change(*src, change);
+                let r = s.execute("paint.artHistoryBrush", p.clone()).unwrap();
+                (r, active_pixels(&s))
+            };
+            let (want_r, want) = with_full_conversion(run);
+            let ((got_r, got), tiles) = converted_tiles(run);
+            assert_eq!(got_r, want_r, "{src}-bit source, {change}, {pts:?}");
+            assert!(first_difference(&got, &want).is_none(), "{src}-bit source, {change}, {pts:?}: differs from a full conversion");
+            assert!(first_difference(&got, &flat).is_some(), "{src}-bit source, {change}, {pts:?}: restored nothing");
+            assert!(tiles > 0, "{src}-bit source, {change}, {pts:?}: converted no tiles");
+            assert!(tiles < 6, "{src}-bit source, {change}, {pts:?}: converted {tiles} tiles, the whole source");
+        }
+    }
 }
 
 #[test]

@@ -227,7 +227,7 @@ fn rows(rows: Vec<Param>, shown: SharedPreview) -> Vec<Param> {
                             craft::ui::display::Text::new(error.clone()).show(ui);
                         }
                         None => {
-                            craft::ui::display::Text::new(tl!("Preparing the white point preview…")).show(ui);
+                            craft::ui::display::Text::new(tl!("Preparing the white point previewΓÇª")).show(ui);
                         }
                     }
                 })
@@ -257,6 +257,7 @@ pub(crate) fn open(app: &mut PhotocraftApp, rows_in: Vec<Param>, fields: DialogF
     let shared = SharedPreview::default();
     let rows = rows(rows_in, Arc::clone(&shared));
     let id = super::params::open_param(app, COMMAND, fields, fixed, move |fields: &mut DialogFields| {
+        crate::view_cmds::dialogs::derive_hdr_gamma(fields);
         let mode = fields.text("mode").unwrap_or("32").to_owned();
         if fields.text("__previousMode").is_some_and(|before| before != mode) && mode == "32" {
             fields.set("__preset32", "custom");
@@ -266,7 +267,7 @@ pub(crate) fn open(app: &mut PhotocraftApp, rows_in: Vec<Param>, fields: DialogF
         let mut reset = DialogFields::new();
         reset.set(TONING, true);
         reset.set(WHITE_POINT, 1.0);
-        ParamDialog::command(COMMAND, title.clone(), rows.clone()).values(Bind::bound(fields)).reset_to(reset).ok_label(Label::from(if tone {
+        ParamDialog::command(COMMAND, title.clone(), crate::view_cmds::dialogs::rows_for_fields(COMMAND, &rows, fields)).values(Bind::bound(fields)).reset_to(reset).ok_label(Label::from(if tone {
             tl!("Tone in RAW Develop")
         } else {
             tl!("OK")
