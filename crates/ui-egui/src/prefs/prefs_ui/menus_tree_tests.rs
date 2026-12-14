@@ -3,7 +3,7 @@
 //! everything in it, its items' own states kept and their controls greyed) or coloured (only its own row in the live
 //! menus). OK keeps the open nodes and the selected row for the next opening, Cancel collapses the tree again.
 
-use egui::accesskit::Role;
+use egui::accesskit::{Role, Toggled};
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, Node};
 use photocraft_engine::prefs::MenuCustomization;
@@ -97,7 +97,13 @@ fn the_tree_starts_collapsed_and_shows_submenus_as_indented_rows() {
     open_node(&mut h, "Paste Special>");
     let left = |label: &'static str| name(&h, label).unwrap_or_else(|| panic!("{label}")).rect().left();
     assert!(left("Edit") < left("Paste Special>") && left("Paste Special>") < left("Paste Into"), "each depth is indented further");
-    assert!((left("Paste Special>") - left("Fade…")).abs() < 0.5, "a submenu row sits at its menu's items");
+    assert!(
+        (left("Paste Special>") - left("Fade…")).abs() < 0.5,
+        "a submenu row's name lines up with its menu's items: {} and {}, Edit's disclosure {:?}",
+        left("Paste Special>"),
+        left("Fade…"),
+        disclosure(&h, "Edit").map(|n| n.rect())
+    );
 }
 
 #[test]
@@ -188,7 +194,7 @@ fn ok_keeps_the_open_nodes_and_the_selected_row_and_cancel_collapses_them() {
     open_menus(&mut h);
     open_node(&mut h, "Edit");
     press(&mut h, |h| name(h, "Paste Special>").expect("Paste Special row"));
-    let selected = |h: &Harness<'_, Box<PhotocraftApp>>| name(h, "Paste Special>").and_then(|n| n.accesskit_node().is_selected());
+    let selected = |h: &Harness<'_, Box<PhotocraftApp>>| name(h, "Paste Special>").and_then(|n| n.accesskit_node().toggled()).map(|t| t == Toggled::True);
     assert_eq!(selected(&h), Some(true), "a click selects the row");
     ok(&mut h);
     open_menus(&mut h);

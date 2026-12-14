@@ -22,7 +22,7 @@ use craft::menu::shortcuts::{
 };
 use craft::theme::Srgba;
 use craft::theme::Variant;
-use craft::ui::buttons::{Button, IconButton, ToggleButton};
+use craft::ui::buttons::{IconButton, ToggleButton};
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
 use craft::ui::controls::disclosure::Disclosure;
@@ -1524,7 +1524,9 @@ fn menus_line(ui: &mut egui::Ui, line: &MenusLine<'_>, name: &str, draft: &mut M
         ui.add_space(icon);
     }
     let selected = tree.selected.as_deref() == Some(id);
-    if Button::new(name.to_owned()).variant(Variant::GHOST).selected(selected).id_salt("name").show(ui).clicked() {
+    // The name is the row's selection: a press selects it (again), and it shows pressed while selected.
+    let picked = ToggleButton::new(name.to_owned(), Bind::given(selected)).variant(Variant::GHOST).id_salt("name").show(ui);
+    if picked.events.value().is_some() {
         tree.selected = Some(line.key.clone());
     }
     // Top-level menus have no Visibility or Color cell.
