@@ -56,16 +56,32 @@ pub(crate) fn inspect_picker(app: &PhotocraftApp) -> Value {
 /// A pick of the preset `name` in the options bar's tool preset picker: it becomes the selected tool preset
 /// and [`select`] applies it.
 pub(crate) fn pick(app: &mut PhotocraftApp, name: &str) {
-    app.ui.presets_ui.selected.insert("toolPresets".into(), name.to_owned());
-    select(app, name);
+    if select(app, name) {
+        app.ui.presets_ui.selected.insert("toolPresets".into(), name.to_owned());
+    }
 }
 
 /// Apply a tool preset: the shell switches tools when recognized, applies any stored brush, and applies its options; the engine applies its colour.
-pub fn select(app: &mut PhotocraftApp, name: &str) {
+pub fn select(app: &mut PhotocraftApp, name: &str) -> bool {
     // PLAN: assumes `ToolOptions::crop` is `Clone + PartialEq` (tools-w45).
     let crop_before = app.ui.tool_options.crop.clone();
+    // The engine must validate the brush against the same per-tool baseline that sync_tool_brush
+    // will install, before it commits the preset's foreground color.
+    let brush_base = app
+        .session
+        .presets()
+        .tool_presets
+        .iter()
+        .find(|preset| preset.name == name && preset.options.get("brush").is_some_and(Value::is_object))
+        .and_then(|preset| Tool::from_name(&preset.tool))
+        .map(|tool| crate::paint_mouse::tool_preset_brush_base(app, tool))
+        .and_then(|brush| serde_json::to_value(brush).ok());
+    let mut params = json!({"preset": name, "deferBrush": true});
+    if let Some(brush) = brush_base {
+        params["brushBase"] = brush;
+    }
     // Keep the current tool's brush intact until the shell has switched to the preset's tool.
-    let Some(r) = run(app, "tool.presets.select", json!({"preset": name, "deferBrush": true})) else { return };
+    let Some(r) = run(app, "tool.presets.select", params) else { return false };
     if let Some(tool) = r["tool"].as_str().and_then(Tool::from_name) {
         crate::tool_memory::select(app, tool);
         // Each tool keeps its own brush (#218), so switch it in before the preset's brush lands
@@ -129,6 +145,7 @@ pub fn select(app: &mut PhotocraftApp, name: &str) {
         // PLAN: `crop_ui::refit(app, editing: bool)` per tl.P1 (tools-w45) does not exist at the base.
         crate::crop_ui::refit(app, false);
     }
+    true
 }
 
 /// The `tool.presets.new` params for the + button: `tool`'s own options only, so choosing the
@@ -276,6 +293,87 @@ mod tests {
         assert_eq!(*app.session.tools.brush, before_brush);
         assert_eq!(app.session.tools.foreground, before_foreground);
         assert_eq!(app.session.tools.current_preset.as_deref(), Some("Chalk"));
+        assert!(app.ui.status_error);
+    }
+
+    /// A missing stored tip is rejected before selecting the preset's tool or color.
+    #[test]
+    fn missing_deferred_brush_tip_keeps_the_current_selection_unchanged() {
+        let mut app = app();
+        app.ui.tool = Tool::Brush;
+        let before_brush = (*app.session.tools.brush).clone();
+        let before_foreground = app.session.tools.foreground;
+        let before_options = (*app.ui.tool_options).clone();
+        app.ui.presets_ui.selected.insert("toolPresets".into(), "Existing".into());
+        let preview = photocraft_engine::paint::GrayTile::from_fn(1, 1, |_, _| 1.0);
+        let stored_brush = photocraft_engine::BrushSettings {
+            tip: photocraft_engine::paint::TipShape::Stored(photocraft_engine::paint::StoredTile {
+                key: "missing-tip".into(),
+                width: 1,
+                height: 1,
+                preview: std::sync::Arc::new(preview),
+                full: None,
+            }),
+            ..Default::default()
+        };
+        app.run(
+            "tool.presets.new",
+            json!({
+                "name": "Missing Tip Eraser",
+                "tool": "eraser",
+                "options": {"brush": stored_brush, "foreground": [0.2, 0.8, 0.3]}
+            }),
+        )
+        .unwrap();
+
+        pick(&mut app, "Missing Tip Eraser");
+
+        assert_eq!(app.ui.tool, Tool::Brush);
+        assert_eq!(*app.session.tools.brush, before_brush);
+        assert_eq!(app.session.tools.foreground, before_foreground);
+        assert_eq!(*app.ui.tool_options, before_options);
+        assert_eq!(app.ui.presets_ui.selected.get("toolPresets").map(String::as_str), Some("Existing"));
+        assert!(app.ui.status_error);
+    }
+
+    /// An older partial brush patch inherits from the selected tool's brush, not the outgoing brush.
+    #[test]
+    fn partial_deferred_brush_checks_the_destination_tool_baseline() {
+        let mut app = app();
+        app.ui.tool = Tool::Brush;
+        app.ui.brush_tool = Tool::Brush;
+        let outgoing = (*app.session.tools.brush).clone();
+        let before_foreground = app.session.tools.foreground;
+        let before_options = (*app.ui.tool_options).clone();
+        let preview = photocraft_engine::paint::GrayTile::from_fn(1, 1, |_, _| 1.0);
+        let destination = photocraft_engine::BrushSettings {
+            tip: photocraft_engine::paint::TipShape::Stored(photocraft_engine::paint::StoredTile {
+                key: "missing-destination-tip".into(),
+                width: 1,
+                height: 1,
+                preview: std::sync::Arc::new(preview),
+                full: None,
+            }),
+            ..Default::default()
+        };
+        app.ui.tool_brushes.push((Tool::Eraser, destination.clone()));
+        app.run(
+            "tool.presets.new",
+            json!({
+                "name": "Partial Missing Tip Eraser",
+                "tool": "eraser",
+                "options": {"brush": {"size": 73.0}, "foreground": [0.2, 0.8, 0.3]}
+            }),
+        )
+        .unwrap();
+
+        pick(&mut app, "Partial Missing Tip Eraser");
+
+        assert_eq!(app.ui.tool, Tool::Brush);
+        assert_eq!(*app.session.tools.brush, outgoing);
+        assert_eq!(app.session.tools.foreground, before_foreground);
+        assert_eq!(*app.ui.tool_options, before_options);
+        assert_eq!(app.ui.tool_brushes.iter().find(|(tool, _)| *tool == Tool::Eraser).map(|(_, brush)| brush), Some(&destination));
         assert!(app.ui.status_error);
     }
 

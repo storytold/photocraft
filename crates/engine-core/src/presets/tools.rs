@@ -271,8 +271,17 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
     if defer_brush && let Some(patch) = t.options.get("brush").filter(|b| b.is_object()) {
         // Defer mutation until the shell has selected the target tool, but keep the usual
         // reject-before-foreground behavior for malformed stored brush data.
-        let brush = brush_over(&s.tools.brush, patch).map_err(|e| bad(CMD, format!("tool preset \"{}\": {e}", t.name)))?;
+        let base = match p.get("brushBase") {
+            Some(value) => {
+                serde_json::from_value::<photocraft_paint::BrushSettings>(value.clone()).map_err(|e| bad(CMD, format!("invalid destination brush: {e}")))?
+            }
+            None => (*s.tools.brush).clone(),
+        };
+        let mut brush = brush_over(&base, patch).map_err(|e| bad(CMD, format!("tool preset \"{}\": {e}", t.name)))?;
         crate::brush_defs::validate_brush(&brush, CMD).map_err(|e| naming(e, &t.name))?;
+        // Match `tools.setBrush`'s preparation boundary before the preset commits its color.
+        // The store caches loaded tiles, so the shell's later application reuses this load.
+        s.load_brush_tips(&mut brush).map_err(|e| bad(CMD, format!("tool preset \"{}\": {e}", t.name)))?;
     }
     if let Some(b) = t.options.get("brush").filter(|b| b.is_object()).filter(|_| !defer_brush) {
         super::call(s, "tools.setBrush", json!({"brush": b}))?;
@@ -289,6 +298,15 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
     }
     s.tools.foreground = foreground;
     Ok(json!({"name": t.name, "tool": t.tool, "options": t.options}))
+}
+
+/// `brushBase` is a transient desktop preflight input, not part of the recorded preset choice.
+pub(crate) fn journal_params(_: &Session, id: &str, params: &mut Value) {
+    if id == "tool.presets.select"
+        && let Some(object) = params.as_object_mut()
+    {
+        object.remove("brushBase");
+    }
 }
 
 fn edit(s: &mut Session, p: &Value) -> Result<Value> {
@@ -534,7 +552,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Select Tool Preset",
             menu: &[],
             shortcut: None,
-            params: r##"{"preset":name,"deferBrush":bool=false} → {name,tool,options} ("foreground" applies immediately; "deferBrush":true returns the brush without applying it so the shell can switch tools first)"##,
+            params: r##"{"preset":name,"deferBrush":bool=false,"brushBase":BrushSettings?} → {name,tool,options} ("foreground" applies immediately; deferred brush validation uses the shell's destination brush when supplied, before applying foreground)"##,
             enabled: always,
             run: select,
             journal: true,

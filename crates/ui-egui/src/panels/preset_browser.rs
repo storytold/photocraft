@@ -1250,7 +1250,11 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
         | PresetEvent::Activate { key: PresetKey::Item(key), .. }
         | PresetEvent::DropAt { key: PresetKey::Item(key), .. } = &event
         {
-            app.ui.presets_ui.selected.insert(panel.id.into(), key.clone());
+            // A tool preset can fail while preparing a stored brush. Commit its row selection
+            // only after the same command has committed the preset to the app.
+            if panel.id != TOOL_PRESETS.id {
+                app.ui.presets_ui.selected.insert(panel.id.into(), key.clone());
+            }
             // The Custom Shape tool draws the shape the panel last used.
             if panel.id == SHAPES.id {
                 app.ui.presets_ui.custom_shape = key.clone();
@@ -1259,7 +1263,11 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
         match act {
             Act::MoveFolder { from, before } => app.ui.presets_ui.move_group(panel.id, names, &from, before.as_deref()),
             Act::CustomShapeTool => crate::tool_memory::select(app, Tool::CustomShape),
-            Act::ToolPreset(name) => tool_presets::select(app, &name),
+            Act::ToolPreset(name) => {
+                if tool_presets::select(app, &name) {
+                    app.ui.presets_ui.selected.insert(panel.id.into(), name);
+                }
+            }
             Act::ConfirmToolPresetDelete(name) => ask_to_delete_tool_preset(app, &name),
             Act::Rename(name) => PresetBrowser::request_rename(ctx, browser_id(panel), &PresetKey::Item(name)),
             Act::NewToolPreset => {

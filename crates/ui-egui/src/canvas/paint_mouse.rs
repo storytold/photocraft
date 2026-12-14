@@ -47,14 +47,36 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
         brush_pressure_defaults(&mut outgoing);
     }
     save_brush(app, outgoing_tool, outgoing);
-    *app.session.tools.brush = match app.ui.tool_brushes.iter().find(|(t, _)| *t == tool) {
-        Some((_, b)) => {
-            // A brush remembered from the previous run holds its stored tips as references:
-            // load their full bitmaps (a missing one keeps painting with its preview).
-            let mut b = session_fields(&current, b);
-            let _ = app.session.load_brush_tips(&mut b);
-            b
-        }
+    let (mut incoming, remembered) = incoming_tool_brush(app, tool, &current, outgoing_tool);
+    if remembered {
+        // A brush remembered from the previous run holds its stored tips as references; load
+        // them when the tool becomes active (a missing one keeps painting with its preview).
+        let _ = app.session.load_brush_tips(&mut incoming);
+    }
+    *app.session.tools.brush = incoming;
+    // The picked preset belongs to the outgoing tool's brush: keep it with that tool, and take the
+    // incoming tool's own (none for a brush not picked from a preset), so Update Brush can't
+    // overwrite one tool's preset with another tool's brush. The engine keeps the set-aside
+    // presets, so renaming or deleting a preset updates them too.
+    let (outgoing, incoming) = (format!("{:?}", app.ui.brush_tool), format!("{tool:?}"));
+    let tools = &mut app.session.tools;
+    tools.tool_presets.retain(|(t, _)| *t != outgoing);
+    if let Some(name) = tools.current_preset.take() {
+        tools.tool_presets.push((outgoing, name));
+    }
+    tools.current_preset = tools.tool_presets.iter().position(|(t, _)| *t == incoming).map(|i| tools.tool_presets.remove(i).1);
+    // The set-aside presets are names: the incoming one is that name's first entry, as for the
+    // other name-based picks, not the outgoing tool's duplicate or its entry still loading.
+    tools.current_preset_occurrence = 0;
+    tools.pending_preset_entry = None;
+    app.session.tools.brush_changed();
+    app.ui.brush_tool = tool;
+}
+
+/// The target tool's brush before its preset patch, shared with deferred preset validation.
+fn incoming_tool_brush(app: &PhotocraftApp, tool: Tool, current: &BrushSettings, outgoing_tool: Tool) -> (BrushSettings, bool) {
+    match app.ui.tool_brushes.iter().find(|(t, _)| *t == tool) {
+        Some((_, b)) => (session_fields(current, b), true),
         // A tool seen for the first time takes what the brush has, at Photoshop's smoothing, but
         // in Normal mode: each tool's Mode starts at Normal, so a Multiply Brush doesn't make the
         // first Pattern Stamp stroke multiply (or give Healing a mode its menu doesn't have).
@@ -80,16 +102,16 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
                 | Tool::SelectionBrush
         ) =>
         {
-            fresh_brush(tool, &current)
+            (fresh_brush(tool, current), false)
         }
         // The Pencil starts with its own 1 px hard round (#12200) regardless of the Brush, keeping
         // the outgoing opacity.
-        None if tool == Tool::Pencil => BrushSettings { opacity: current.opacity, ..fresh_brush(tool, &current) },
+        None if tool == Tool::Pencil => (BrushSettings { opacity: current.opacity, ..fresh_brush(tool, current) }, false),
         // The Eraser starts with its Reset Tool tip and no smoothing (#11936), keeping the outgoing
         // opacity and flow as before (a first use's are not measured).
-        None if tool == Tool::Eraser => BrushSettings { opacity: current.opacity, flow: current.flow, ..fresh_brush(tool, &current) },
+        None if tool == Tool::Eraser => (BrushSettings { opacity: current.opacity, flow: current.flow, ..fresh_brush(tool, current) }, false),
         // Quick Selection starts with its own measured tip (#12928) at 30 px (#12929).
-        None if tool == Tool::QuickSelection => first_quick_selection_brush(&current),
+        None if tool == Tool::QuickSelection => (first_quick_selection_brush(current), false),
         None => {
             let fresh = BrushSettings::default();
             let (opacity, flow) = match tool {
@@ -126,7 +148,7 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
                 build_up,
                 angle,
                 shape_dynamics,
-                ..current
+                ..current.clone()
             };
             // Color Replacement's size follows pen pressure from its first use, as after Reset Tool (#17785),
             // and so does the History Brush's (#17824).
@@ -138,26 +160,18 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
                 }
                 crate::bg_eraser_popup::set_size_control(&mut b, crate::bg_eraser_popup::PEN_PRESSURE);
             }
-            b
+            (b, false)
         }
-    };
-    // The picked preset belongs to the outgoing tool's brush: keep it with that tool, and take the
-    // incoming tool's own (none for a brush not picked from a preset), so Update Brush can't
-    // overwrite one tool's preset with another tool's brush. The engine keeps the set-aside
-    // presets, so renaming or deleting a preset updates them too.
-    let (outgoing, incoming) = (format!("{:?}", app.ui.brush_tool), format!("{tool:?}"));
-    let tools = &mut app.session.tools;
-    tools.tool_presets.retain(|(t, _)| *t != outgoing);
-    if let Some(name) = tools.current_preset.take() {
-        tools.tool_presets.push((outgoing, name));
     }
-    tools.current_preset = tools.tool_presets.iter().position(|(t, _)| *t == incoming).map(|i| tools.tool_presets.remove(i).1);
-    // The set-aside presets are names: the incoming one is that name's first entry, as for the
-    // other name-based picks, not the outgoing tool's duplicate or its entry still loading.
-    tools.current_preset_occurrence = 0;
-    tools.pending_preset_entry = None;
-    app.session.tools.brush_changed();
-    app.ui.brush_tool = tool;
+}
+
+/// The exact brush baseline a selected tool preset will use, without mutating the current tool.
+pub(crate) fn tool_preset_brush_base(app: &PhotocraftApp, tool: Tool) -> BrushSettings {
+    let mut current = (*app.session.tools.brush).clone();
+    if tool == Tool::Brush && new_brush_pending(app) {
+        brush_pressure_defaults(&mut current);
+    }
+    if !has_brush_picker(tool) || app.ui.brush_tool == tool { current } else { incoming_tool_brush(app, tool, &current, app.ui.brush_tool).0 }
 }
 
 /// A genuinely new Brush already owns the live brush, so the normal tool-swap path would

@@ -487,6 +487,24 @@ fn tool_presets_keep_finite_hdr_colors_and_leave_absent_colors_unchanged() {
     }
 }
 
+#[test]
+fn deferred_tool_preset_brush_base_is_not_recorded_in_actions() {
+    use crate::actions_cmds::ActionsExt;
+
+    let mut s = crate::session();
+    let preset = s.execute("tool.presets.new", json!({"name": "Recorded Brush", "tool": "brush", "options": {"brush": {"size": 73.0}}})).unwrap();
+    s.execute("actions.record", json!({"name": "Select Brush"})).unwrap();
+    let brush_base = serde_json::to_value(photocraft_paint::BrushSettings::default()).unwrap();
+    s.execute("tool.presets.select", json!({"preset": preset["name"], "deferBrush": true, "brushBase": brush_base})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+
+    let step = &s.actions().list.actions()[0].steps[0];
+    assert_eq!(step.command, "tool.presets.select");
+    assert_eq!(step.params["deferBrush"], true);
+    assert!(step.params.get("brushBase").is_none(), "transient destination brush leaked into the action: {}", step.params);
+    assert!(s.journal.last().is_some_and(|(id, params)| id == "tool.presets.select" && params.get("brushBase").is_none()));
+}
+
 /// Crop presets are `crop` tool presets: saved, listed, persisted and deleted like the others.
 #[test]
 fn crop_presets_are_tool_presets_that_persist() {
