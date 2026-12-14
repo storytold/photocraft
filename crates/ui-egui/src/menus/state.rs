@@ -44,6 +44,9 @@ pub(super) fn undo_menu_label(app: &PhotocraftApp) -> Option<&'static str> {
 }
 
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
+    if crate::image_workspace_ui::refusal(app, id).is_some() {
+        return false;
+    }
     if crate::perspective_crop_ui::blocks_menu(app, id) {
         return false;
     }

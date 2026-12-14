@@ -38,7 +38,9 @@ pub struct State {
     #[serde(skip)]
     pending_close: Option<(String, serde_json::Value)>,
     #[serde(skip)]
-    close_applying: bool,
+    close_applying: Option<photocraft_engine::ai_editor_cmds::PublicationReceipt>,
+    #[serde(skip)]
+    pending_home: Option<photocraft_engine::ai_editor_cmds::PublicationReceipt>,
     #[serde(skip)]
     command_root: Option<egui::Id>,
 }
@@ -57,7 +59,8 @@ impl Default for State {
             image_key: None,
             view: FullWindowView::new(),
             pending_close: None,
-            close_applying: false,
+            close_applying: None,
+            pending_home: None,
             command_root: None,
         }
     }
@@ -201,11 +204,12 @@ fn header(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 }
             }
         });
-        if Button::new(tl!("Edit new")).enabled(!app.session.image_workspace_publishing()).show(ui).clicked()
-            && run(app, "workspace.image.leave", json!({}))
-            && !app.session.image_workspace_active()
-        {
-            app.ui.chrome.reveal_home(app.session.documents().len());
+        if Button::new(tl!("Edit new")).enabled(!app.session.image_workspace_publishing()).show(ui).clicked() && run(app, "workspace.image.leave", json!({})) {
+            if app.session.image_workspace_publishing() {
+                app.ui.image_workspace.pending_home = app.session.image_workspace_publication_receipt();
+            } else if !app.session.image_workspace_active() {
+                app.ui.chrome.reveal_home(app.session.documents().len());
+            }
         }
     });
 }
@@ -476,21 +480,30 @@ pub(crate) fn intercept_close(app: &mut PhotocraftApp, id: &str, params: &serde_
 pub(crate) fn take_close(app: &mut PhotocraftApp, ctx: &egui::Context) -> bool {
     use craft::quit::CloseAnswer;
     use craft::ui::dialog::{DialogResult, HostedUnsavedChangesDialog};
+    if app.ui.image_workspace.pending_home.is_some()
+        && !app.session.image_workspace_publishing()
+        && let Some(receipt) = app.ui.image_workspace.pending_home.take()
+        && app.session.image_workspace_publication_succeeded(&receipt)
+        && !app.session.image_workspace_active()
+    {
+        app.ui.chrome.reveal_home(app.session.documents().len());
+    }
     if app.ui.image_workspace.pending_close.is_none() {
         return false;
     }
     if app.file_dialog_open() || app.save_options_open() || app.saving() {
         return true;
     }
-    if app.ui.image_workspace.close_applying {
+    if app.ui.image_workspace.close_applying.is_some() {
         if app.session.image_workspace_publishing() {
             return true;
         }
-        app.ui.image_workspace.close_applying = false;
+        let receipt = app.ui.image_workspace.close_applying.take();
         let pending = app.ui.image_workspace.pending_close.take();
         // Failure/cancellation leaves the isolated image active and recoverable. The existing
         // jobs UI reports the actual result; never close its source on a queued acknowledgement.
-        if !app.session.image_workspace_active()
+        if receipt.as_ref().is_some_and(|receipt| app.session.image_workspace_publication_succeeded(receipt))
+            && !app.session.image_workspace_active()
             && let Some((id, params)) = pending
             && let Err(error) = crate::menus::invoke(app, ctx, &id, params)
         {
@@ -515,7 +528,7 @@ pub(crate) fn take_close(app: &mut PhotocraftApp, ctx: &egui::Context) -> bool {
     if run(app, command, json!({})) {
         if app.session.image_workspace_publishing() {
             app.ui.image_workspace.pending_close = Some((id, params));
-            app.ui.image_workspace.close_applying = true;
+            app.ui.image_workspace.close_applying = app.session.image_workspace_publication_receipt();
         } else if !app.session.image_workspace_active()
             && let Err(error) = crate::menus::invoke(app, ctx, &id, params)
         {

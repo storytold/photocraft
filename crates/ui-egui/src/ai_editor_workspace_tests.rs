@@ -250,6 +250,7 @@ fn disabled_document_dialogs_and_commands_do_not_open_or_change_the_source() {
     let source = h.state().session.active().unwrap().doc.clone();
     let ctx = h.ctx.clone();
     for id in ["layer.new.layer", "select.all", "image.adjustments.invert", "file.save"] {
+        assert!(!crate::menus::is_enabled(h.state(), id), "{id} must be visibly disabled");
         assert!(crate::menus::invoke(h.state_mut(), &ctx, id, json!({})).is_err(), "{id}");
         assert!(h.state().framework.dialogs.open_dialogs().is_empty(), "{id} opened a forbidden dialog");
         assert!(Arc::ptr_eq(&source, &h.state().session.active().unwrap().doc));
@@ -361,4 +362,90 @@ fn actual_background_close_save_waits_for_apply_before_source_save_question() {
     h.key_press(Key::Escape);
     h.run_steps(3);
     assert_eq!(h.state().session.documents().len(), 1);
+}
+
+fn queued_edit_new(h: &mut H) -> photocraft_engine::ai_editor_cmds::PublicationReceipt {
+    h.state_mut().background_jobs = true;
+    h.state_mut().session.set_cooperative_jobs(true);
+    h.state_mut().session.set_job_step_budget(std::time::Duration::ZERO);
+    h.get_by_label("Edit new").click();
+    h.run_steps(2);
+    assert!(h.state().session.image_workspace_publishing(), "real button must have queued placement before Home");
+    assert!(h.state().ui.chrome.home.is_none());
+    h.state().session.image_workspace_publication_receipt().unwrap()
+}
+
+#[test]
+fn actual_edit_new_reveals_home_only_after_its_queued_apply_succeeds() {
+    let mut h = harness(true);
+    enter(&mut h);
+    h.get_by_label("Turn right").click();
+    h.run_steps(4);
+    let steps = h.state().session.active().unwrap().history.past_len();
+    let receipt = queued_edit_new(&mut h);
+    h.state_mut().session.set_job_step_budget(std::time::Duration::from_millis(50));
+    for _ in 0..100 {
+        h.run_steps(1);
+        if !h.state().session.image_workspace_publishing() {
+            break;
+        }
+    }
+    assert!(h.state().session.image_workspace_publication_succeeded(&receipt));
+    assert!(!h.state().session.image_workspace_active());
+    assert!(h.state().ui.chrome.home.is_some());
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), steps + 1);
+}
+
+#[test]
+fn actual_edit_new_discard_cannot_masquerade_as_its_successful_publication() {
+    let mut h = harness(true);
+    enter(&mut h);
+    h.get_by_label("Turn right").click();
+    h.run_steps(4);
+    let before = h.state().session.active().unwrap().doc.clone();
+    let receipt = queued_edit_new(&mut h);
+    h.state_mut().session.execute("workspace.image.discard", json!({})).unwrap();
+    h.run_steps(4);
+    assert!(!h.state().session.image_workspace_publication_succeeded(&receipt));
+    assert!(h.state().ui.chrome.home.is_none(), "discard is not the queued Edit new success");
+    assert!(Arc::ptr_eq(&before, &h.state().session.active().unwrap().doc));
+}
+
+#[test]
+fn cancelled_or_discarded_queued_close_apply_cannot_close_its_source() {
+    for discard in [false, true] {
+        let mut h = harness(true);
+        enter(&mut h);
+        h.get_by_label("Turn right").click();
+        h.run_steps(4);
+        h.state_mut().background_jobs = true;
+        h.state_mut().session.set_cooperative_jobs(true);
+        h.state_mut().session.set_job_step_budget(std::time::Duration::ZERO);
+        let before = h.state().session.active().unwrap().doc.clone();
+        let steps = h.state().session.active().unwrap().history.past_len();
+        let ctx = h.ctx.clone();
+        crate::menus::invoke(h.state_mut(), &ctx, "file.closeAll", json!({})).unwrap();
+        h.run_steps(3);
+        let dialog = h.state().framework.dialogs.open_dialogs().last().unwrap().id;
+        h.state_mut().framework.dialogs.set_json_field(&ctx, dialog, "choice", json!("save")).unwrap();
+        crate::dialogs::confirm(h.state_mut(), &ctx, dialog).unwrap();
+        // Consume this actual dialog result once, without a frame that could apply the job.
+        assert!(crate::image_workspace_ui::take_close(h.state_mut(), &ctx));
+        assert!(h.state().session.image_workspace_publishing());
+        let receipt = h.state().session.image_workspace_publication_receipt().unwrap();
+        if discard {
+            h.state_mut().session.execute("workspace.image.discard", json!({})).unwrap();
+        } else {
+            let id = h.state().session.jobs().iter().find(|job| job.command == "workspace.image.leave").unwrap().id;
+            assert!(h.state_mut().session.cancel_job(id));
+        }
+        h.run_steps(4);
+        assert!(!h.state().session.image_workspace_publication_succeeded(&receipt));
+        assert_eq!(h.state().session.documents().len(), 1);
+        assert!(Arc::ptr_eq(&before, &h.state().session.active().unwrap().doc));
+        assert_eq!(h.state().session.active().unwrap().history.past_len(), steps);
+        assert!(h.state().discard.is_none(), "no ordinary close/save may start after cancelled or discarded placement");
+        assert!(!h.state().allow_close);
+        assert_eq!(h.state().session.image_workspace_active(), !discard);
+    }
 }

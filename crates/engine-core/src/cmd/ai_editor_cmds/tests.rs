@@ -221,12 +221,15 @@ fn actual_queued_apply_keeps_draft_until_success_and_rejects_duplicate_apply() {
     s.execute("workspace.image.rotate", json!({})).unwrap();
     let local = s.image_workspace_document().unwrap().clone();
     let id = queued(&mut s);
+    let receipt = s.image_workspace_publication_receipt().unwrap();
+    assert!(!s.image_workspace_publication_succeeded(&receipt));
     assert!(s.image_workspace_active() && s.image_workspace_dirty() && s.image_workspace_publishing());
     assert!(Arc::ptr_eq(&before, &s.active().unwrap().doc));
     assert!(s.start(LEAVE, json!({})).is_err());
     assert!(!s.is_enabled("workspace.image.rotate"));
     assert!(matches!(finish(&mut s, id).outcome, crate::jobs::JobOutcome::Done(_)));
     assert!(!s.image_workspace_active() && !s.image_workspace_dirty() && !s.image_workspace_publishing());
+    assert!(s.image_workspace_publication_succeeded(&receipt));
     assert!(Arc::ptr_eq(&local, s.image_workspace_document().unwrap()));
     assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
 }
@@ -246,8 +249,10 @@ fn actual_cancelled_job_keeps_result_for_retry_and_discard_cancels_only_its_job(
     s.execute(ENTER, json!({})).unwrap();
     s.execute("workspace.image.rotate", json!({})).unwrap();
     let id = queued(&mut s);
+    let discarded_receipt = s.image_workspace_publication_receipt().unwrap();
     s.execute("workspace.image.discard", json!({})).unwrap();
     assert!(s.job(id).is_none());
+    assert!(!s.image_workspace_publication_succeeded(&discarded_receipt));
     let published = s.active().unwrap().doc.clone();
     s.execute("file.new", json!({"width":5,"height":7})).unwrap();
     s.execute(ENTER, json!({})).unwrap();

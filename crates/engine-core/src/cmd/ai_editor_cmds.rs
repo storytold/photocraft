@@ -28,7 +28,19 @@ pub(crate) struct Editor {
     selected_version: usize,
     identity: Arc<()>,
     pending: Option<Publication>,
+    applied: Option<Arc<()>>,
 }
+
+/// Opaque identity of one publication attempt. Holding a receipt prevents identity reuse;
+/// equality compares ownership, not the unit value stored behind its allocation.
+#[derive(Clone, Debug)]
+pub struct PublicationReceipt(Arc<()>);
+impl PartialEq for PublicationReceipt {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for PublicationReceipt {}
 
 struct Publication {
     token: Arc<()>,
@@ -73,6 +85,13 @@ impl Session {
     /// Only the exact still-running publication blocks retry or local editing.
     pub fn image_workspace_publishing(&self) -> bool {
         self.image_workspace.as_ref().and_then(|editor| editor.pending.as_ref()).and_then(|pending| pending.job).is_some_and(|id| self.job(id).is_some())
+    }
+    pub fn image_workspace_publication_receipt(&self) -> Option<PublicationReceipt> {
+        self.image_workspace.as_ref().and_then(|editor| editor.pending.as_ref()).map(|pending| PublicationReceipt(Arc::clone(&pending.token)))
+    }
+    /// Only this exact attempt in the current editor can authorize a deferred UI continuation.
+    pub fn image_workspace_publication_succeeded(&self, receipt: &PublicationReceipt) -> bool {
+        self.image_workspace.as_ref().and_then(|editor| editor.applied.as_ref()).is_some_and(|token| Arc::ptr_eq(token, &receipt.0))
     }
     pub fn image_workspace_dirty(&self) -> bool {
         self.image_workspace.as_ref().is_some_and(Editor::dirty)
@@ -149,6 +168,7 @@ fn enter(s: &mut Session) -> Result<Value> {
         selected_version: 0,
         identity: Arc::new(()),
         pending: None,
+        applied: None,
     };
     editor.remember();
     s.image_workspace = Some(editor);
@@ -219,6 +239,7 @@ fn published(s: &mut Session, identity: &Arc<()>, token: &Arc<()>, result: Arc<D
     {
         editor.active = !editor.document().is_some_and(|current| Arc::ptr_eq(current, &result));
         editor.published = Some(result);
+        editor.applied = Some(Arc::clone(token));
         editor.pending = None;
     }
 }
@@ -242,6 +263,7 @@ fn discard(s: &mut Session) -> Result<Value> {
         working.add_document((**published).clone(), None);
     }
     editor.pending = None;
+    editor.applied = None;
     editor.working = Box::new(working);
     editor.published = editor.document().cloned();
     editor.versions.clear();
