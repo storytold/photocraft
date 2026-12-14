@@ -3,7 +3,10 @@
 use craft::keymap::Mods;
 use craft::ui::dialog::DialogId;
 use egui::accesskit::Role;
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use photocraft_doc::vector::{Knot, Path, PathOp, Subpath};
 use serde_json::json;
 
@@ -68,9 +71,34 @@ fn both_entry_points_open_shape_name_with_one_focused_fixed_name_field() {
             let mut h = harness(defined).unwrap();
             open(&mut h, pen).unwrap();
             let dialog = h.get_by_role_and_label(Role::Dialog, "Shape Name");
-            assert_eq!(dialog.query_all_by_role(Role::TextInput).count(), 1, "only Name is editable");
-            assert_eq!(dialog.query_all_by_role(Role::ComboBox).count(), 0, "no path selector");
+            let inputs: Vec<_> = dialog.query_all_by_role(Role::TextInput).collect();
+            let metadata: Vec<_> = inputs
+                .iter()
+                .map(|node| {
+                    let ax = node.accesskit_node();
+                    format!(
+                        "id={:?} parent={:?} label={:?} hidden={} focused={} value={:?} bounds={:?}",
+                        ax.id(),
+                        ax.parent().map(|parent| parent.id()),
+                        ax.label(),
+                        ax.is_hidden(),
+                        node.is_focused(),
+                        node.value(),
+                        ax.bounding_box()
+                    )
+                })
+                .collect();
+            // Craft folds egui's inner editor into the named field owner and hides that
+            // implementation node. Count visible controls, retaining diagnostics for both.
+            assert_eq!(
+                inputs.iter().filter(|node| !node.accesskit_node().is_hidden()).count(),
+                1,
+                "only Name is visibly editable; pen={pen}, defined={defined}, inputs={metadata:?}"
+            );
+            assert_eq!(dialog.query_all_by_role(Role::ComboBox).filter(|node| !node.accesskit_node().is_hidden()).count(), 0, "no visible path selector");
+            assert!(dialog.query_all_by_role_and_label(Role::TextInput, "Path").all(|node| node.accesskit_node().is_hidden()), "no visible Path field");
             let field = dialog.get_by_role_and_label(Role::TextInput, "Name");
+            assert!(!field.accesskit_node().is_hidden(), "the named field is the visible owner; inputs={metadata:?}");
             assert!(field.is_focused(), "pen={pen}, defined={defined}");
             assert_eq!(field.value().as_deref(), Some("Shape 1"));
             assert_eq!(h.state().session.edit_state.custom_shapes.len(), defined);
