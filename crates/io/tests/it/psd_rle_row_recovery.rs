@@ -75,3 +75,13 @@ fn a_row_with_no_data_still_empties_the_layer() {
     assert!(red_rows(&imp.document).is_empty(), "an empty row is not padded into a layer");
     assert!(imp.warnings.iter().any(|w| w.contains("\"art\"") && w.contains("could not be decoded")), "{:?}", imp.warnings);
 }
+
+#[test]
+fn a_row_of_only_no_op_packets_still_empties_the_layer() {
+    let value = 200u8;
+    // Row 2 holds one PackBits no-op (128): data, but no samples.
+    let bytes = psd_with_red_rows(|r| if r == 2 { vec![128] } else { packbits::encode_vec(&[value; W]) });
+    let imp = import("x.psd", &bytes).expect("import");
+    assert!(red_rows(&imp.document).is_empty(), "a row with no samples is not padded into a layer");
+    assert!(imp.warnings.iter().any(|w| w.contains("\"art\"") && w.contains("could not be decoded")), "{:?}", imp.warnings);
+}

@@ -323,8 +323,9 @@ impl Ctx<'_> {
                         ));
                         recovered[i] = Some(plane);
                     }
-                    // Running out of memory while recovering is reported as such, not as damage.
-                    Some(Err(re @ craft_psd::PsdError::OutOfMemory(_))) => {
+                    // Running out of memory or failing to read while recovering is reported as
+                    // such, not as damage.
+                    Some(Err(re @ (craft_psd::PsdError::OutOfMemory(_) | craft_psd::PsdError::Read(_)))) => {
                         self.channel_failed(name, id, &re);
                         return Surface::new(self.fmt);
                     }
@@ -933,7 +934,7 @@ const LAYER_INFO_KEYS: [&[u8; 4]; 50] = [
 /// A layer channel's RLE plane decoded row by row for recovery (#24132): a row the strict PackBits
 /// decoder refuses (a complete packet that runs past the row's end, or a row that ends short) is
 /// decoded by craft-psd's recovery decoder, which clips the packet or pads the row. Returns the
-/// plane and the rows recovered. A packet cut short, a row with no data, or data that isn't there, is still an error.
+/// plane and the rows recovered. A packet cut short, a row with no samples, or data that isn't there, is still an error.
 fn recover_rle_plane(ch: &craft_psd::ChannelData, w: usize, h: usize, depth: u16, version: craft_psd::Version) -> craft_psd::Result<(Vec<u8>, Vec<usize>)> {
     use craft_psd::PsdError;
     use craft_psd::compression::packbits;
@@ -956,8 +957,9 @@ fn recover_rle_plane(ch: &craft_psd::ChannelData, w: usize, h: usize, depth: u16
         let end = at.checked_add(n).filter(|&end| end <= data.len()).ok_or(PsdError::UnexpectedEof { offset: at, needed: n })?;
         let src = &data[at..end];
         at = end;
-        // A row with no data at all was cut, not overflowed: it stays an error.
-        if src.is_empty() && row_bytes > 0 {
+        // A row with no samples at all (no data, or only no-op packets) was cut, not
+        // overflowed: it stays an error.
+        if packbits_samples(src) == 0 && row_bytes > 0 {
             return Err(PsdError::UnexpectedEof { offset: at, needed: 1 });
         }
         let start = plane.len();
@@ -969,6 +971,30 @@ fn recover_rle_plane(ch: &craft_psd::ChannelData, w: usize, h: usize, depth: u16
         }
     }
     Ok((plane, recovered))
+}
+
+/// How many samples the PackBits packets of `src` hold, before any clipping to the row; a
+/// packet cut short counts what it holds.
+fn packbits_samples(src: &[u8]) -> usize {
+    let (mut at, mut n) = (0usize, 0usize);
+    while let Some(&h) = src.get(at) {
+        at += 1;
+        match h {
+            0..=127 => {
+                let len = usize::from(h) + 1;
+                n = n.saturating_add(len.min(src.len() - at));
+                at = at.saturating_add(len);
+            }
+            128 => {}
+            _ => {
+                if at < src.len() {
+                    n = n.saturating_add(257 - usize::from(h));
+                }
+                at += 1;
+            }
+        }
+    }
+    n
 }
 
 /// The key of an adjustment layer whose type no mapper knows (#6575), e.g. Photoshop 4's
