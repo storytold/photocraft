@@ -65,7 +65,7 @@ fn automation_moves_the_centre_and_ok_sends_both_coordinates() {
     }
     // PLAN: assumed `ui.inspect` lists the open dialog's values, including the `center` row.
     let inspected = control(&mut h, "ui.inspect", json!({}));
-    assert_eq!(find(&inspected, "center"), Some(&json!([0.12, 0.87])), "both fields moved the one centre row: {inspected}");
+    assert_eq!(find(&inspected, "center"), Some(&json!([0.12, 0.87])), "the dialog retains the normalized field values: {inspected}");
     assert_eq!(revision(&h), before, "editing the centre is only a preview until confirmed");
 
     control(&mut h, "ui.dialog.confirm", json!({"dialog": id}));

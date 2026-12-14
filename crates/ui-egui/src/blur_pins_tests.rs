@@ -203,6 +203,24 @@ fn each_kind_writes_the_engines_pin_payload() {
     assert_eq!(pins_of(&fields, BlurKind::Field, bounds).pins, vec![BlurPin::new(0.1, 0.2, 7.0)]);
 }
 
+#[test]
+fn numeric_blur_fields_update_the_selected_pin_payload() {
+    let bounds = [0.0, 0.0, 400.0, 300.0];
+    let mut fields = DialogFields::new();
+    write_pins(&BlurPins::new(BlurKind::Iris, bounds, BlurPin::new(0.5, 0.5, 15.0)), |k, v| fields.set(k, v));
+    fields.set("selected", FieldValue::Int(0));
+    fields.set("blur", FieldValue::Number(80.0));
+    fields.set("centerX", FieldValue::Number(0.2));
+    fields.set("centerY", FieldValue::Number(0.8));
+    fields.set("radiusX", FieldValue::Number(0.1));
+    fields.set("radiusY", FieldValue::Number(0.2));
+
+    let pin = pins_of(&fields, BlurKind::Iris, bounds).pins[0];
+    assert_eq!((pin.x, pin.y, pin.amount), (0.2, 0.8, 80.0));
+    let shape = pin.iris.unwrap();
+    assert_eq!((shape.radius_x, shape.radius_y), (0.1, 0.2));
+}
+
 /// A smart object over the (100,50)-(300,150) block of a 400x300 document, left as the active layer.
 fn make_object(app: &mut PhotocraftApp) {
     app.run("layer.new.layer", json!({})).unwrap();

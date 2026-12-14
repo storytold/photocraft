@@ -1244,10 +1244,12 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
     if command == "filter.blur.radialBlur"
         && let Some([x, y]) = fields.point("center")
     {
-        // PLAN: assumed the centre Point (dialogs-w25) is in the engine's fractions of the image.
+        // The point editor normally stores fractions, but older/control clients and
+        // the percent-form default can provide 0..100 values. Accept both forms.
+        let fraction = |value: f64| if value.abs() > 1.0 { value / 100.0 } else { value };
         map.remove("center");
-        map.insert("centerX".into(), json!(x));
-        map.insert("centerY".into(), json!(y));
+        map.insert("centerX".into(), json!(fraction(x)));
+        map.insert("centerY".into(), json!(fraction(y)));
     }
     if command == crate::dialogs::contact_sheet_ui::COMMAND {
         crate::dialogs::contact_sheet_ui::command_params(&mut map);

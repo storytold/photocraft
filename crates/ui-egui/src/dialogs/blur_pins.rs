@@ -213,6 +213,34 @@ pub(crate) fn pins_of(fields: &DialogFields, kind: BlurKind, bounds: [f64; 4]) -
         if kind == BlurKind::TiltShift { vec![start_of(fields, kind)] } else { json_pins(fields).iter().take(MAX_PINS).map(|v| pin_of(kind, v)).collect() };
     // Tilt-Shift has one band. Its position fields can already have defaults when the dialog opens.
     pins.selected = if kind == BlurKind::TiltShift { Some(0) } else { fields.int("selected").and_then(|i| usize::try_from(i).ok()) };
+    // The schema also exposes the selected pin's values as ordinary dialog fields.
+    // Keep those fields authoritative for edits made in the numeric rows; the pin
+    // list is the command representation, but it is not updated by a normal field
+    // editor until we mirror the values back into the selected pin.
+    if kind != BlurKind::TiltShift
+        && let Some(index) = pins.selected
+        && let Some(pin) = pins.pins.get_mut(index)
+    {
+        if let Some(value) = fields.number("blur").filter(|v| v.is_finite()) {
+            pin.amount = value;
+        }
+        if let Some(value) = fields.number("centerX").filter(|v| v.is_finite()) {
+            pin.x = value;
+        }
+        if let Some(value) = fields.number("centerY").filter(|v| v.is_finite()) {
+            pin.y = value;
+        }
+        if let Some(mut shape) = pin.iris {
+            shape.radius_x = fields.number("radiusX").filter(|v| v.is_finite()).unwrap_or(shape.radius_x);
+            shape.radius_y = fields.number("radiusY").filter(|v| v.is_finite()).unwrap_or(shape.radius_y);
+            shape.angle = fields.number("angle").filter(|v| v.is_finite()).unwrap_or(shape.angle);
+            if kind == BlurKind::Iris {
+                shape.roundness = fields.number("roundness").filter(|v| v.is_finite()).unwrap_or(shape.roundness);
+                shape.feather = fields.number("feather").filter(|v| v.is_finite()).unwrap_or(shape.feather);
+            }
+            pin.iris = Some(shape);
+        }
+    }
     pins.clean();
     pins
 }
