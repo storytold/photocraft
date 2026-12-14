@@ -12,6 +12,9 @@ use crate::GPU_LOCK;
 
 fn test_gpu() -> Option<(NativeContext, Compositor, std::sync::MutexGuard<'static, ()>)> {
     let lock = GPU_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    // `NativeContext::request` makes and drops an instance of its own; the kept one keeps the
+    // Vulkan loader from being torn down when it goes.
+    let _kept = crate::instance();
     let ctx = match NativeContext::request(&NativeContextOptions::default()) {
         Ok(c) => c,
         Err(e) => {
@@ -312,4 +315,13 @@ fn bounded_readback_notices_device_fault() {
     });
 
     assert!(matches!(res, Err(ReadbackError::DeviceLost(_))));
+}
+
+#[test]
+fn one_piece_readback_refuses_a_canvas_it_cannot_hold() {
+    let Some((ctx, mut comp, _lock)) = test_gpu() else { return };
+    // 20000 x 20000 px = 6.4 GB of RGBA32F; refused before any buffer is made.
+    let doc = Document::with_background("huge", Size::new(20_000, 20_000), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    let e = render_to_vec(&mut comp, ctx.device(), ctx.queue(), &doc, doc.bounds()).unwrap_err();
+    assert!(e.0.contains("render_bands") && e.0.contains("CPU compositor"), "{}", e.0);
 }

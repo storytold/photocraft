@@ -1,16 +1,17 @@
 //! A stroked shape layer split into its fill and its vector stroke (rasterised over the canvas),
-//! for shapes with clipped layers: Photoshop draws the stroke above the clipped layers. Cached
-//! per shape state, so tiles (and the GPU's textures) reuse one rasterisation.
+//! so layer Fill can scale the interior and the stroke can draw above clipped layers. Cached by
+//! shape, format and colour profile so tiles and GPU textures can reuse the rasterisation.
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
-use photocraft_color::{PixelFormat, SampleType};
+use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::vector::ShapeLayer;
 use photocraft_doc::{Layer, LayerContent};
 use photocraft_geom::{Rect, TileCoord};
 use photocraft_raster::Surface;
+use photocraft_vector::{CompiledShape, DEFAULT_TOLERANCE};
 
 /// (fill, stroke), last use, and the shape's pixels the stroke was fitted to (kept alive so
 /// their tile addresses, part of the key, can't be reused).
@@ -88,13 +89,76 @@ pub fn purge_cache() -> usize {
 /// (Photoshop's rendering, `sh.cache`) reach past our fill, the part the fill doesn't explain is
 /// stroke: the stroke follows Photoshop's coverage (psd-tools double-stroke-effects).
 pub fn split(sh: &ShapeLayer, canvas: Rect, depth: SampleType) -> Option<(Surface, Surface)> {
+    split_in_format(sh, canvas, PixelFormat::RGBA8.with_sample(depth))
+}
+
+type CmykShapeSlot = Arc<OnceLock<CompiledSplit>>;
+
+/// Prepared native CMYK shapes shared by the tiles and bands of one document render.
+#[derive(Default)]
+pub(crate) struct RenderCmykShapes(Mutex<HashMap<usize, CmykShapeSlot>>);
+
+impl RenderCmykShapes {
+    /// Only document layers reach this path. Their addresses are stable throughout the render.
+    pub(crate) fn split(&self, sh: &ShapeLayer, canvas: Rect, rect: Rect, depth: SampleType) -> (Surface, Surface) {
+        let slot = self.0.lock().unwrap_or_else(|e| e.into_inner()).entry(std::ptr::from_ref(sh) as usize).or_default().clone();
+        let compiled = slot.get_or_init(|| CompiledSplit::new(sh, canvas));
+        let fmt = PixelFormat::CMYKA8.with_sample(depth);
+        let clip = rect.intersect(&canvas);
+        let mut parts = compiled.render(fmt, clip);
+        // Keep the full canvas as the gradient and feather frame, but only read this tile
+        // from the layer's cache. No full-canvas split is needed even for oversized shapes.
+        if !clip.is_empty()
+            && let Some(cache) = fitting_cache(sh, fmt)
+        {
+            fit_stroke_rect(&mut parts.0, &mut parts.1, cache, clip, depth == SampleType::F32, compiled.cached_pattern);
+        }
+        parts
+    }
+}
+
+struct CompiledSplit {
+    fill: CompiledShape,
+    stroke: CompiledShape,
+    cached_pattern: bool,
+}
+
+impl CompiledSplit {
+    fn new(sh: &ShapeLayer, canvas: Rect) -> Self {
+        // Fit the whole shape (the stroke's outer edge) to pixels once, never each part
+        // to its own bounds. Compiling also builds any feather plane before tiling.
+        let aligned = photocraft_vector::align_edges::aligned_shape(sh, DEFAULT_TOLERANCE);
+        // `None` also means the whole shape is already aligned: neither part may realign alone.
+        let base = aligned.as_ref().unwrap_or(sh);
+        let fill = ShapeLayer { stroke: None, cache: None, use_aligned_rendering: false, ..base.clone() };
+        let stroke = ShapeLayer { fill: None, cache: None, use_aligned_rendering: false, ..base.clone() };
+        Self {
+            fill: CompiledShape::new(&fill, DEFAULT_TOLERANCE, canvas),
+            stroke: CompiledShape::new(&stroke, DEFAULT_TOLERANCE, canvas),
+            cached_pattern: matches!(&sh.fill, Some(photocraft_doc::Fill::Pattern { .. })),
+        }
+    }
+
+    fn render(&self, fmt: PixelFormat, clip: Rect) -> (Surface, Surface) {
+        (self.fill.render(fmt, clip), self.stroke.render(fmt, clip))
+    }
+}
+
+fn fitting_cache(sh: &ShapeLayer, fmt: PixelFormat) -> Option<&Surface> {
+    sh.cache.as_ref().filter(|cache| fmt.mode != ColorMode::Cmyk || (cache.format().mode == fmt.mode && cache.format().alpha))
+}
+
+fn split_in_format(sh: &ShapeLayer, canvas: Rect, fmt: PixelFormat) -> Option<(Surface, Surface)> {
     let generation = photocraft_raster::spill::read_error_generation();
     sh.stroke.as_ref()?;
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (canvas.x0, canvas.y0, canvas.x1, canvas.y1).hash(&mut h);
-    depth.hash(&mut h);
+    fmt.hash(&mut h);
+    photocraft_color::convert::active_cmyk_space().map(|space| space.id).hash(&mut h);
     format!("{:?}{:?}{:?}{:?}", sh.path, sh.fill, sh.stroke, sh.live).hash(&mut h);
     (sh.density.to_bits(), sh.feather.to_bits()).hash(&mut h);
+    // Align Edges moves both parts at render time without touching the path.
+    sh.use_aligned_rendering.hash(&mut h);
     if let Some(c) = &sh.cache {
         format!("{:?}{:?}", c.format(), c.default_pixel()).hash(&mut h);
         for (k, t) in c.tiles() {
@@ -105,12 +169,10 @@ pub fn split(sh: &ShapeLayer, canvas: Rect, depth: SampleType) -> Option<(Surfac
     if let Some(parts) = get(cache(), key) {
         return Some(parts);
     }
-    let fmt = PixelFormat::RGBA8.with_sample(depth);
-    let fill_only = ShapeLayer { stroke: None, cache: None, ..sh.clone() };
-    let stroke_only = ShapeLayer { fill: None, cache: None, ..sh.clone() };
-    let mut parts = (photocraft_vector::render_shape(&fill_only, fmt, canvas), photocraft_vector::render_shape(&stroke_only, fmt, canvas));
-    if let Some(cache) = &sh.cache {
-        fit_stroke(&parts.0, &mut parts.1, cache, canvas);
+    let compiled = CompiledSplit::new(sh, canvas);
+    let mut parts = compiled.render(fmt, canvas);
+    if let Some(cache) = fitting_cache(sh, fmt) {
+        fit_stroke(&mut parts, cache, canvas, compiled.cached_pattern);
     }
     if photocraft_raster::spill::check_since(generation).is_err() || sh.cache.as_ref().is_some_and(|c| c.scratch_health().is_err()) {
         return Some(parts);
@@ -146,7 +208,8 @@ pub fn frame_stroke(layer: &Layer, canvas: Rect, depth: SampleType) -> Option<Su
 /// than ours (shapes snapped to whole pixels with a stroke thinner than a pixel): the fitted
 /// stroke is then mostly the file's fill, and an edge drawn in the stroke's full colour is far
 /// too dark.
-fn fit_stroke(fill: &Surface, stroke: &mut Surface, cache: &Surface, canvas: Rect) {
+fn fit_stroke(parts: &mut (Surface, Surface), cache: &Surface, canvas: Rect, cached_pattern: bool) {
+    let (fill, stroke) = parts;
     // Where either has pixels (the stroke may reach past the shape's pixels, and vice versa).
     let (cb, sb) = (crate::bounds::content_bounds(cache), crate::bounds::content_bounds(stroke));
     let r = if cb.is_empty() {
@@ -175,49 +238,95 @@ fn fit_stroke(fill: &Surface, stroke: &mut Surface, cache: &Surface, canvas: Rec
         for c in coords {
             let r = c.rect().intersect(&whole);
             if !r.is_empty() {
-                fit_stroke_rect(fill, stroke, cache, r, float);
+                fit_stroke_rect(fill, stroke, cache, r, float, cached_pattern);
             }
         }
     } else {
         for t in whole.tiles() {
             let r = t.rect().intersect(&whole);
             if !r.is_empty() {
-                fit_stroke_rect(fill, stroke, cache, r, float);
+                fit_stroke_rect(fill, stroke, cache, r, float, cached_pattern);
             }
         }
     }
 }
 
 /// [`fit_stroke`] over one rectangle.
-fn fit_stroke_rect(fill: &Surface, stroke: &mut Surface, cache: &Surface, r: Rect, float: bool) {
+fn fit_stroke_rect(fill: &mut Surface, stroke: &mut Surface, cache: &Surface, r: Rect, float: bool, cached_pattern: bool) {
+    if stroke.format().mode == ColorMode::Cmyk {
+        let (mut f, mut s, mut c) = (Vec::new(), Vec::new(), Vec::new());
+        fill.read_region_into(r, &mut f);
+        stroke.read_region_into(r, &mut s);
+        cache.read_region_into(r, &mut c);
+        fit_samples(f.as_chunks_mut::<5>().0, s.as_chunks_mut::<5>().0, c.as_chunks::<5>().0, float, cached_pattern);
+        if cached_pattern {
+            fill.write_region(r, &f);
+        }
+        stroke.write_region(r, &s);
+        return;
+    }
     let n = r.width() as usize * r.height() as usize;
     let (mut f, mut s, mut c) = (vec![[0.0f32; 4]; n], vec![[0.0f32; 4]; n], vec![[0.0f32; 4]; n]);
     fill.read_rgba_into(r, &mut f);
     stroke.read_rgba_into(r, &mut s);
     cache.read_rgba_into(r, &mut c);
-    let mut out = Vec::with_capacity(n * 4);
-    for ((fp, sp), cp) in f.iter().zip(&s).zip(&c) {
-        let mut p = *sp;
-        if fp[3] < 1.0 - 1e-3 {
-            let a = ((cp[3] - fp[3]) / (1.0 - fp[3])).clamp(0.0, 1.0);
-            p = if sp[3] <= 0.0 {
-                [cp[0], cp[1], cp[2], a]
-            } else if a > 1e-3 {
-                // Normal over the fill: a·p + f·(1 - a)·fill = pixels (premultiplied).
-                let k = fp[3] * (1.0 - a);
-                let un = |i: usize| {
-                    let v = (cp[3] * cp[i] - k * fp[i]) / a;
-                    // Float RGB retains HDR values; integer samples use the normalized range.
-                    if float { v } else { v.clamp(0.0, 1.0) }
-                };
-                [un(0), un(1), un(2), a]
-            } else {
-                [sp[0], sp[1], sp[2], a]
-            };
-        }
-        out.extend_from_slice(&p);
+    fit_samples(&mut f, &mut s, &c, float, cached_pattern);
+    if cached_pattern {
+        fill.write_region(r, f.as_flattened());
     }
-    stroke.write_region(r, &out);
+    stroke.write_region(r, s.as_flattened());
+}
+
+fn fit_samples<const N: usize>(fill: &mut [[f32; N]], stroke: &mut [[f32; N]], cache: &[[f32; N]], float: bool, cached_pattern: bool) {
+    for ((fp, sp), cp) in fill.iter_mut().zip(stroke).zip(cache) {
+        if cached_pattern {
+            *fp = recover_pattern_fill(sp, *cp, float);
+        } else {
+            *sp = fit_sample(*fp, *sp, *cp, float);
+        }
+    }
+}
+
+/// A shape's pattern is only available in its combined pixel cache. Outside the vector stroke
+/// the cache is the fill. Where they overlap, use the vector stroke's estimated coverage and
+/// undo source-over to recover the visible pattern beneath it.
+fn recover_pattern_fill<const N: usize>(stroke: &mut [f32; N], cache: [f32; N], hdr: bool) -> [f32; N] {
+    let alpha = N - 1;
+    let sa = stroke[alpha];
+    if sa <= 0.0 {
+        return cache;
+    }
+    let under = cache[alpha] - sa;
+    if under <= 0.0 {
+        *stroke = cache;
+        return [0.0; N];
+    }
+    let mut fill = cache;
+    for i in 0..alpha {
+        let value = (cache[alpha] * cache[i] - sa * stroke[i]) / under;
+        fill[i] = if hdr { value } else { value.clamp(0.0, 1.0) };
+    }
+    fill[alpha] = under / (1.0 - sa);
+    fill
+}
+
+/// Recover the stroke channels and coverage from a cached source-over pixel.
+fn fit_sample<const N: usize>(fill: [f32; N], mut stroke: [f32; N], cache: [f32; N], hdr: bool) -> [f32; N] {
+    let alpha = N - 1;
+    if fill[alpha] < 1.0 - 1e-3 {
+        let a = ((cache[alpha] - fill[alpha]) / (1.0 - fill[alpha])).clamp(0.0, 1.0);
+        if stroke[alpha] <= 0.0 {
+            stroke = cache;
+        } else if a > 1e-3 {
+            let k = fill[alpha] * (1.0 - a);
+            for i in 0..alpha {
+                let value = (cache[alpha] * cache[i] - k * fill[i]) / a;
+                stroke[i] = if hdr { value } else { value.clamp(0.0, 1.0) };
+            }
+        }
+        stroke[alpha] = a;
+    }
+    stroke
 }
 
 #[cfg(test)]
@@ -364,5 +473,49 @@ mod tests {
         }
         // Other tests share the cache, so only what this test can rely on: a purge frees bytes.
         assert!(purge_cache() > 0, "something to purge");
+    }
+
+    /// Align Edges: the fill and stroke parts (used under layer effects) both take the whole
+    /// shape's transform. A 1 px stroke on 10..30 has its outer edge at 9.5..30.5, so the whole
+    /// shape moves by +0.5: the fill must move too, though its own bounds are already whole.
+    #[test]
+    fn align_edges_split_parts_share_the_whole_shape_transform() {
+        let canvas = Rect::new(0, 0, 48, 48);
+        let sh = ShapeLayer {
+            path: photocraft_vector::shapes::rect(10.0, 10.0, 20.0, 20.0),
+            fill: Some(Fill::Solid(Color::BLACK)),
+            stroke: Some(ShapeStroke { width: 1.0, ..Default::default() }),
+            use_aligned_rendering: true,
+            ..Default::default()
+        };
+        let (fill, stroke) = split(&sh, canvas, SampleType::U8).unwrap();
+        let alpha = |s: &Surface, x| photocraft_raster::to_rgba(&s.format(), &s.pixel(x, 20))[3];
+        // Stroke on columns 10 and 30 (its outer edge 10..31), the fill 10.5..30.5 inside it.
+        assert_eq!([alpha(&stroke, 9), alpha(&stroke, 10), alpha(&stroke, 11), alpha(&stroke, 30), alpha(&stroke, 31)], [0.0, 1.0, 0.0, 1.0, 0.0]);
+        assert!((alpha(&fill, 10) - 0.5).abs() < 0.01 && (alpha(&fill, 30) - 0.5).abs() < 0.01, "the fill moved with the stroke");
+        // Off: both parts at their stored place.
+        let (fill, _) = split(&ShapeLayer { use_aligned_rendering: false, ..sh.clone() }, canvas, SampleType::U8).unwrap();
+        assert_eq!([alpha(&fill, 9), alpha(&fill, 10), alpha(&fill, 29), alpha(&fill, 30)], [0.0, 1.0, 1.0, 0.0]);
+    }
+
+    /// Align Edges on a shape whose stroke already ends on whole pixels (a 1 px stroke around
+    /// 10.5..30.5 reaches 10..31): nothing moves, so the fill must not snap to its own bounds.
+    #[test]
+    fn align_edges_leaves_both_parts_in_place_when_the_whole_shape_is_already_aligned() {
+        let canvas = Rect::new(0, 0, 48, 48);
+        let sh = ShapeLayer {
+            path: photocraft_vector::shapes::rect(10.5, 10.5, 20.0, 20.0),
+            fill: Some(Fill::Solid(Color::BLACK)),
+            stroke: Some(ShapeStroke { width: 1.0, ..Default::default() }),
+            use_aligned_rendering: true,
+            ..Default::default()
+        };
+        let alpha = |s: &Surface, x| photocraft_raster::to_rgba(&s.format(), &s.pixel(x, 20))[3];
+        let aligned = split(&sh, canvas, SampleType::U8).unwrap();
+        let stored = split(&ShapeLayer { use_aligned_rendering: false, ..sh.clone() }, canvas, SampleType::U8).unwrap();
+        for x in [9, 10, 11, 29, 30, 31] {
+            assert!((alpha(&aligned.0, x) - alpha(&stored.0, x)).abs() < 0.01, "fill moved at column {x}");
+            assert!((alpha(&aligned.1, x) - alpha(&stored.1, x)).abs() < 0.01, "stroke moved at column {x}");
+        }
     }
 }
