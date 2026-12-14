@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::convert::Infallible;
 
-use photocraft_algo::resample::{Resample, crop_surface, largest_resize_rect, resize_surface_in_canvas, scaled_rect, translate_surface};
+use photocraft_algo::resample::{Resample, crop_surface, largest_resize_rect, resize_output_bounds, resize_surface_in_canvas, scaled_rect, translate_surface};
 use photocraft_color::{BlendMode, ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{Adjustment, Document, Effect, Effects, FxPaint, Layer, LayerContent, LayerId, Size};
 use photocraft_geom::Rect;
@@ -24,45 +24,64 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
 /// and (if `masks`) masks.
 pub(crate) fn for_each_surface(layers: &mut [Layer], masks: bool, f: &mut dyn FnMut(&mut Surface, bool)) {
     for l in layers {
-        if masks && let Some(m) = &mut l.mask {
-            f(&mut m.surface, true);
+        for_each_layer_surface(l, masks, f);
+        if let Some(children) = l.children_mut() {
+            for_each_surface(children, masks, f);
         }
-        if let Some(fc) = &mut l.fill_cache {
-            f(&mut fc.surface, false);
+    }
+}
+
+// Visit only this node, so Image Size can choose its noise policy once per layer without
+// changing the traversal or sampling policy of existing callers.
+fn for_each_layer_surface(l: &mut Layer, masks: bool, f: &mut dyn FnMut(&mut Surface, bool)) {
+    if masks && let Some(m) = &mut l.mask {
+        f(&mut m.surface, true);
+    }
+    if let Some(fc) = &mut l.fill_cache {
+        f(&mut fc.surface, false);
+    }
+    // The displayed content is only a copy of the frame at the playhead; the other frames
+    // would keep the old geometry and depth and come back stale when scrubbing (#4956).
+    if let Some(v) = &mut l.video {
+        for frame in v.frames.iter_mut().chain(v.original_frames.iter_mut().flatten()) {
+            f(frame, false);
         }
-        // The displayed content is only a copy of the frame at the playhead; the other frames
-        // would keep the old geometry and depth and come back stale when scrubbing (#4956).
-        if let Some(v) = &mut l.video {
-            for frame in v.frames.iter_mut().chain(v.original_frames.iter_mut().flatten()) {
-                f(frame, false);
+    }
+    match &mut l.content {
+        LayerContent::Raster(s) => f(s, false),
+        LayerContent::Text(t) => {
+            if let Some(c) = &mut t.cache {
+                f(c, false)
             }
         }
-        match &mut l.content {
-            LayerContent::Raster(s) => f(s, false),
-            LayerContent::Text(t) => {
-                if let Some(c) = &mut t.cache {
-                    f(c, false)
-                }
+        LayerContent::Shape(sh) => {
+            if let Some(c) = &mut sh.cache {
+                f(c, false)
             }
-            LayerContent::Shape(sh) => {
-                if let Some(c) = &mut sh.cache {
-                    f(c, false)
-                }
-            }
-            LayerContent::Smart(sm) => {
-                if let Some(c) = &mut sm.cache {
-                    f(c, false)
-                }
-                // Selection-derived smart-filter masks live in document coordinates. Every
-                // canvas resize/translation must carry them with the smart object's cache;
-                // otherwise toggling a filter recomputes its coverage at stale positions (#3077).
-                if masks && let Some(mask) = &mut sm.filter_mask {
-                    f(&mut mask.surface, true);
-                }
-            }
-            LayerContent::Group(g) => for_each_surface(&mut g.children, masks, f),
-            _ => {}
         }
+        LayerContent::Smart(sm) => {
+            if let Some(c) = &mut sm.cache {
+                f(c, false)
+            }
+            // Selection-derived smart-filter masks live in document coordinates. Every
+            // canvas resize/translation must carry them with the smart object's cache;
+            // otherwise toggling a filter recomputes its coverage at stale positions (#3077).
+            if masks && let Some(mask) = &mut sm.filter_mask {
+                f(&mut mask.surface, true);
+            }
+        }
+        _ => {}
+    }
+}
+
+// Refresh::All redraws shapes and generated text after resizing. Only imported text
+// whose original face is unavailable keeps its mapped pixels. Smart caches are taken
+// before traversal and receive noise only in restore_unrendered when fallback is used.
+fn keeps_resized_noise_pixels(layer: &Layer) -> bool {
+    match &layer.content {
+        LayerContent::Shape(_) => false,
+        LayerContent::Text(text) => crate::canvas_geom::keeps_own_pixels(text),
+        _ => true,
     }
 }
 
@@ -457,14 +476,21 @@ fn resample_doc_with_noise(doc: &mut Document, cmd: &str, nw: u32, nh: u32, filt
     let taken = crate::smart_cmds::take_caches(&mut doc.layers);
     if noise.is_some() {
         let mut failure = None;
-        for_each_surface(&mut doc.layers, true, &mut |surf, is_mask| {
-            if failure.is_some() {
-                return;
-            }
-            match resize_image_surface(surf, sx, sy, if is_mask { Resample::Bilinear } else { filter }, canvas, if is_mask { None } else { noise }) {
-                Ok(resized) => *surf = resized,
-                Err(error) => failure = Some(error),
-            }
+        for_each_layer(&mut doc.layers, &mut |layer| {
+            let content_noise = keeps_resized_noise_pixels(layer);
+            let content = layer.surface().map(std::ptr::from_ref);
+            for_each_layer_surface(layer, true, &mut |surf, is_mask| {
+                if failure.is_some() {
+                    return;
+                }
+                // Fill caches and video frames retain their existing policy; only this
+                // layer's generated content cache will be replaced by Refresh::All.
+                let noise = if is_mask || (!content_noise && content == Some(std::ptr::from_ref(surf))) { None } else { noise };
+                match resize_image_surface(surf, sx, sy, if is_mask { Resample::Bilinear } else { filter }, canvas, noise) {
+                    Ok(resized) => *surf = resized,
+                    Err(error) => failure = Some(error),
+                }
+            });
         });
         if let Some(error) = failure {
             return Err(error);
@@ -517,9 +543,25 @@ fn resize_image_surface(source: &Surface, sx: f64, sy: f64, filter: Resample, ca
     }
 }
 
+// Bound the actual resampler's stored support, not the empty span between it and
+// the canvas. The sparse worker plans neighbours of complete stored tiles, so align
+// before adding its one-pixel halo and clipping to the unchanged smoothing domain.
+fn noise_surface_tiles(surface: &Surface, sx: f64, sy: f64, canvas: Rect) -> Result<(usize, usize)> {
+    let support = resize_output_bounds(surface, sx, sy, Resample::PreserveDetails);
+    if support.is_empty() {
+        return Ok((0, 0));
+    }
+    let first = photocraft_geom::TileCoord::containing(support.x0, support.y0).rect();
+    let last = photocraft_geom::TileCoord::containing(support.x1.saturating_sub(1), support.y1.saturating_sub(1)).rect();
+    let domain = scaled_rect(surface.content_bounds().union(&canvas), sx, sy);
+    let candidates = first.union(&last).inflate(1).intersect(&domain);
+    let count = |rect: Rect| usize::try_from(rect.tile_count()).map_err(|_| bad("image.imageSize", "the noise workspace is too large"));
+    Ok((count(support)?, count(candidates)?))
+}
+
 /// Sequential colour-surface smoothing needs one extra output at a time, not one per layer.
 /// Bound that high-water before changing sampler/document state, in addition to the existing
-/// resize admission. The scaled domain bounds both stored input and unique output tile counts.
+/// resize admission. Actual resampler support bounds stored input and halo candidates.
 fn image_size_noise_peak(doc: &Document, nw: u32, nh: u32) -> Result<usize> {
     let sx = f64::from(nw) / f64::from(doc.size.width.max(1));
     let sy = f64::from(nh) / f64::from(doc.size.height.max(1));
@@ -528,10 +570,12 @@ fn image_size_noise_peak(doc: &Document, nw: u32, nh: u32) -> Result<usize> {
         if surface.tile_count() == 0 {
             return Ok(());
         }
-        let area = scaled_rect(surface.content_bounds().union(&doc.bounds()), sx, sy);
-        let tiles = usize::try_from(area.tile_count()).map_err(|_| bad("image.imageSize", "the noise workspace is too large"))?;
-        let bytes =
-            photocraft_algo::resize_noise::workspace_bytes(tiles, tiles, surface.format()).map_err(|error| bad("image.imageSize", error.to_string()))?;
+        let (source_tiles, output_tiles) = noise_surface_tiles(surface, sx, sy, doc.bounds())?;
+        if source_tiles == 0 {
+            return Ok(());
+        }
+        let bytes = photocraft_algo::resize_noise::workspace_bytes(source_tiles, output_tiles, surface.format())
+            .map_err(|error| bad("image.imageSize", error.to_string()))?;
         if bytes as u64 > MAX_RESAMPLE_BYTES {
             return Err(bad("image.imageSize", "the noise workspace is too large; choose a smaller size"));
         }
@@ -539,7 +583,9 @@ fn image_size_noise_peak(doc: &Document, nw: u32, nh: u32) -> Result<usize> {
         Ok(())
     };
     for (_, _, layer) in doc.walk() {
-        if let Some(surface) = layer.surface() {
+        if keeps_resized_noise_pixels(layer)
+            && let Some(surface) = layer.surface()
+        {
             visit(surface)?;
         }
         if let Some(cache) = &layer.fill_cache {

@@ -153,8 +153,11 @@ fn twenty_four_megapixel_domain_admission_does_not_multiply_output_storage_by_ni
     for depth in [8, 16, 32] {
         let mut session = session("rgb", depth);
         session
-            .edit("synthetic canvas bounds", |doc, _| {
+            .edit("synthetic canvas and actual resampler support", |doc, active| {
                 doc.size = Size::new(3000, 2000);
+                // The worker now budgets actual resampler support, not canvas space.
+                // Two stored corners give this estimator fixture a real full-span output.
+                doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().write_pixel(2999, 1999, &[0.75, 0.75, 0.75, 1.0]);
                 Ok(())
             })
             .unwrap();
@@ -257,4 +260,131 @@ fn smart_cache_fallback_smoothing_failure_rolls_back_the_real_edit_and_then_can_
     assert_eq!(session.active().unwrap().history.past_len(), history + 1);
     session.execute("edit.undo", json!({})).unwrap();
     assert_eq!(*session.active().unwrap().doc, *before);
+}
+
+#[test]
+fn one_distant_pixel_does_not_charge_the_empty_span_back_to_the_canvas() {
+    let mut session = session("rgb", 8);
+    session
+        .edit("one off-canvas pixel", |doc, active| {
+            let mut far = Surface::new(doc.pixel_format());
+            far.write_pixel(150_000, 150_000, &[0.75, 0.25, 0.5, 1.0]);
+            *doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap() = far;
+            Ok(())
+        })
+        .unwrap();
+    let peak = image_size_noise_peak(&session.active().unwrap().doc, 16, 16).unwrap();
+    assert!(peak > 0 && peak < 8 << 20, "only actual output and halo tiles: {peak}");
+    let before = surface(&session).clone();
+    let resized = resize_surface_in_canvas(&before, 2.0, 2.0, Resample::PreserveDetails, Rect::new(0, 0, 8, 8));
+    let domain = scaled_rect(before.content_bounds().union(&Rect::new(0, 0, 8, 8)), 2.0, 2.0);
+    let expected = photocraft_algo::resize_noise::reduce_noise(resized, domain, 50, peak, &photocraft_raster::Interrupt::NONE).unwrap();
+    resize(&mut session, "preserveDetails", 16, Some(json!(50)));
+    assert_eq!(*surface(&session), expected);
+    assert!(surface(&session).tile(photocraft_geom::TileCoord::new(0, 0)).is_none());
+}
+
+#[test]
+fn generated_shape_and_text_caches_require_no_noise_workspace_before_refresh() {
+    for shape in [true, false] {
+        let mut session = session("rgb", 8);
+        session
+            .edit("cached generated content", |doc, active| {
+                let layer = doc.layer_mut(active.unwrap()).unwrap();
+                let cache = layer.surface().unwrap().clone();
+                layer.content = if shape {
+                    LayerContent::Shape(photocraft_doc::ShapeLayer {
+                        path: photocraft_vector::shapes::rect(1.0, 1.0, 4.0, 4.0),
+                        fill: Some(photocraft_doc::Fill::Solid(photocraft_color::Color::BLACK)),
+                        cache: Some(cache),
+                        ..Default::default()
+                    })
+                } else {
+                    let text = photocraft_doc::TextLayer {
+                        text: "Hi".into(),
+                        font_family: "".into(),
+                        cache: Some(cache),
+                        cache_from_file: Some(true),
+                        ..Default::default()
+                    };
+                    assert!(!crate::canvas_geom::keeps_own_pixels(&text), "the default face is regenerated");
+                    LayerContent::Text(text)
+                };
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(image_size_noise_peak(&session.active().unwrap().doc, 16, 16).unwrap(), 0);
+        let mut legacy = (*session.active().unwrap().doc).clone();
+        resample_doc_with_noise(&mut legacy, "image.imageSize", 16, 16, Resample::PreserveDetails, true, None).unwrap();
+        // A worker budget of zero proves neither discarded content cache is smoothed.
+        session.edit("Image Size", |doc, _| resample_doc_with_noise(doc, "image.imageSize", 16, 16, Resample::PreserveDetails, true, Some((100, 0)))).unwrap();
+        assert_eq!(*session.active().unwrap().doc, legacy, "shape={shape}");
+    }
+}
+
+#[test]
+fn imported_own_pixel_text_keeps_smoothing_and_its_transactional_budget() {
+    let mut session = session("rgb", 8);
+    session
+        .edit("imported unavailable face", |doc, active| {
+            let layer = doc.layer_mut(active.unwrap()).unwrap();
+            let text = photocraft_doc::TextLayer {
+                text: "Hi".into(),
+                font_family: "No Such Font Reduce Noise 14792".into(),
+                cache: Some(layer.surface().unwrap().clone()),
+                cache_from_file: Some(true),
+                ..Default::default()
+            };
+            assert!(crate::canvas_geom::keeps_own_pixels(&text));
+            layer.content = LayerContent::Text(text);
+            Ok(())
+        })
+        .unwrap();
+    let before = session.active().unwrap().doc.clone();
+    let history = session.active().unwrap().history.past_len();
+    let error = session
+        .edit("Image Size", |doc, _| resample_doc_with_noise(doc, "image.imageSize", 16, 16, Resample::PreserveDetails, true, Some((100, 0))))
+        .unwrap_err();
+    assert!(error.to_string().contains("limit is 0"));
+    assert!(std::sync::Arc::ptr_eq(&before, &session.active().unwrap().doc));
+    assert_eq!(session.active().unwrap().history.past_len(), history);
+    let peak = image_size_noise_peak(&before, 16, 16).unwrap();
+    assert!(peak > 0);
+    let base = resize_surface_in_canvas(surface(&session), 2.0, 2.0, Resample::PreserveDetails, before.bounds());
+    let expected = photocraft_algo::resize_noise::reduce_noise(base, Rect::new(0, 0, 16, 16), 100, peak, &photocraft_raster::Interrupt::NONE).unwrap();
+    resize(&mut session, "preserveDetails", 16, Some(json!(100)));
+    assert_eq!(*surface(&session), expected);
+}
+
+#[test]
+fn output_support_and_tile_halo_cover_actual_resamples_across_rounding_and_edges() {
+    use photocraft_geom::TileCoord;
+    let cases = [
+        (Rect::new(-3, -5, 4, 3), 1.3, 0.7, Resample::PreserveDetails),
+        (Rect::new(253, 255, 260, 263), 0.7, 1.3, Resample::PreserveDetails),
+        (Rect::new(-259, -257, -252, -249), 2.0, 2.0, Resample::PreserveDetails),
+        (Rect::new(-3, 253, 4, 261), 1.3, 0.7, Resample::Bicubic),
+        (Rect::new(253, -5, 260, 3), 0.7, 1.3, Resample::BicubicAutomatic),
+        (Rect::new(i32::MIN, 1, i32::MIN + 4, 5), 1.0, 1.1, Resample::PreserveDetails),
+        (Rect::new(i32::MAX - 8, 1, i32::MAX - 4, 5), 1.0, 1.1, Resample::PreserveDetails),
+    ];
+    for format in [PixelFormat::RGBA8, PixelFormat::RGBA16, PixelFormat::RGBA32F] {
+        for (area, sx, sy, filter) in cases {
+            let mut source = Surface::new(format);
+            source.fill_rect(area, &[0.75, 0.25, 0.5, 1.0]);
+            let canvas = Rect::new(0, 0, 8, 8);
+            let bound = resize_output_bounds(&source, sx, sy, filter);
+            let actual = resize_surface_in_canvas(&source, sx, sy, filter, canvas);
+            assert!(bound.contains_rect(&actual.content_bounds()), "{format:?}/{filter:?}/{area:?}: {bound:?} vs {:?}", actual.content_bounds());
+            assert!(actual.tiles().all(|(tile, _)| !tile.rect().intersect(&bound).is_empty()));
+            if filter == Resample::PreserveDetails {
+                let (inputs, outputs) = noise_surface_tiles(&source, sx, sy, canvas).unwrap();
+                assert!(inputs >= actual.tile_count());
+                let domain = scaled_rect(source.content_bounds().union(&canvas), sx, sy);
+                let candidates: std::collections::BTreeSet<TileCoord> =
+                    actual.tiles().flat_map(|(tile, _)| tile.rect().inflate(1).intersect(&domain).tiles()).collect();
+                assert!(outputs >= candidates.len(), "{format:?}/{area:?}: {outputs} < {}", candidates.len());
+            }
+        }
+    }
 }
