@@ -42,3 +42,11 @@ fn quick_mask_menu_omits_the_hint_while_q_still_toggles_after_a_shortcut_reset()
     let row = quick_mask_menu_row(h.state_mut()).expect("Quick Mask stays in the Select menu");
     assert!(row["shortcut"].is_null(), "the Select menu does not show a Quick Mask shortcut: {row}");
 }
+
+#[test]
+fn quick_mask_command_has_no_generic_menu_icon() {
+    let app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    let rows = crate::input::shortcut_dispatch::command_rows(&app);
+    let row = rows.iter().find(|row| row.command.id == QUICK_MASK).expect("Quick Mask stays in the command catalog");
+    assert!(row.icon.is_none(), "Quick Mask must not reserve an icon column in the Select menu");
+}
