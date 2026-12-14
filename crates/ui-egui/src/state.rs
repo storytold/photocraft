@@ -362,6 +362,10 @@ pub struct UiState {
     /// its screen position (points).
     #[serde(default)]
     pub brush_picker: Option<[f32; 2]>,
+    /// The gradient preset picker a right-click on the canvas opens with the Gradient tool (#12013): its screen
+    /// position (points) while it is open. Not restored at launch.
+    #[serde(skip)]
+    pub gradient_picker: Option<[f32; 2]>,
     /// The Brush Preset picker's list: search, collapsed groups, view, size and the parts shown.
     #[serde(skip)]
     pub(crate) brush_picker_state: Tracked<BrushPickerState<BrushKey>>,
@@ -655,6 +659,7 @@ impl Default for UiState {
             brush_picker: None,
             brush_picker_state: Tracked::default(),
             tool_preset_picker: false,
+            gradient_picker: None,
             color_hud: None,
             canvas_tool_menu: None,
             selected_guide: None,

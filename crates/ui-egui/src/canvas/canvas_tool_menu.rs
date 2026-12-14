@@ -1984,6 +1984,10 @@ fn open_at_from(app: &mut PhotocraftApp, tool: Tool, mods: Mods, at: Pos2, doc: 
             crate::brush_picker::open(app, [at.x, at.y]);
             true
         }
+        Some(ContextPopup::GradientPicker) => {
+            crate::gradient_ui::open_picker(app, [at.x, at.y]);
+            true
+        }
         None => false,
     }
 }
@@ -2567,6 +2571,7 @@ pub(crate) fn run(
     }
     crate::brush_picker::show_at(ui, app);
     crate::panels::preset_browser::show_shape_popover(ui, app);
+    crate::gradient_ui::show_picker(ui, app);
 }
 
 #[cfg(test)]
