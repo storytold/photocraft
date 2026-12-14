@@ -323,6 +323,11 @@ impl Ctx<'_> {
                         ));
                         recovered[i] = Some(plane);
                     }
+                    // Running out of memory while recovering is reported as such, not as damage.
+                    Some(Err(re @ craft_psd::PsdError::OutOfMemory(_))) => {
+                        self.channel_failed(name, id, &re);
+                        return Surface::new(self.fmt);
+                    }
                     _ => {
                         self.channel_failed(name, id, e);
                         return Surface::new(self.fmt);
@@ -928,7 +933,7 @@ const LAYER_INFO_KEYS: [&[u8; 4]; 50] = [
 /// A layer channel's RLE plane decoded row by row for recovery (#24132): a row the strict PackBits
 /// decoder refuses (a complete packet that runs past the row's end, or a row that ends short) is
 /// decoded by craft-psd's recovery decoder, which clips the packet or pads the row. Returns the
-/// plane and the rows recovered. A packet cut short, or data that isn't there, is still an error.
+/// plane and the rows recovered. A packet cut short, a row with no data, or data that isn't there, is still an error.
 fn recover_rle_plane(ch: &craft_psd::ChannelData, w: usize, h: usize, depth: u16, version: craft_psd::Version) -> craft_psd::Result<(Vec<u8>, Vec<usize>)> {
     use craft_psd::PsdError;
     use craft_psd::compression::packbits;
@@ -951,6 +956,10 @@ fn recover_rle_plane(ch: &craft_psd::ChannelData, w: usize, h: usize, depth: u16
         let end = at.checked_add(n).filter(|&end| end <= data.len()).ok_or(PsdError::UnexpectedEof { offset: at, needed: n })?;
         let src = &data[at..end];
         at = end;
+        // A row with no data at all was cut, not overflowed: it stays an error.
+        if src.is_empty() && row_bytes > 0 {
+            return Err(PsdError::UnexpectedEof { offset: at, needed: 1 });
+        }
         let start = plane.len();
         plane.resize(start + row_bytes, 0);
         if packbits::decode_to_slice(src, &mut plane[start..]).is_err() {
