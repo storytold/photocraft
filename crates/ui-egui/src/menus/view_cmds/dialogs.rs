@@ -101,9 +101,11 @@ fn open_form_label(app: &mut PhotocraftApp, id: &str, title: Label, params: Vec<
             image_processor_ui::settings_footer(dialog)
         } else if calculations {
             dialog.previews(true)
-        } else if matches!(key.as_str(), "file.export.artboardsToPdf" | "file.export.layerCompsToFiles" | "file.export.layersToFiles") {
-            // Run, the default button, as in the reference application (#13951 for Layer Comps to Files, #13971 for
-            // Layers to Files).
+        } else if key == "file.export.layersToFiles" {
+            // Run (default) and Cancel at the top right, beside Destination and File Name Prefix (#13971, #15884).
+            dialog.ok_label(Label::from(tl!("Run"))).shaped(|dialog| dialog.button_place(ButtonPlace::Side))
+        } else if matches!(key.as_str(), "file.export.artboardsToPdf" | "file.export.layerCompsToFiles") {
+            // Run, the default button, as in the reference application (#13951 for Layer Comps to Files).
             dialog.ok_label(Label::from(tl!("Run")))
         } else if key == "file.automate.fitImage" {
             // OK and Cancel stacked right of the Constrain Within group, as in the reference application (#13851).
@@ -449,11 +451,14 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
                 folder("dir", tl!("Destination"), dir),
                 Param::new("prefix", tl!("File Name Prefix"), ParamKind::text(stem(&name))),
                 Param::new("visibleOnly", tl!("Visible Layers Only"), ParamKind::bool(true)),
+                // File Type dropdown and its options sit inside a framed File Type group box (#15884).
+                Param::framed(tl!("File Type")),
                 choice("format", tl!("File Type"), export_formats(), "png"),
                 export_quality(),
                 // Shown for every file type (#13973).
                 Param::new("iccProfile", tl!("Include ICC Profile"), ParamKind::bool(true)),
                 Param::new("trim", tl!("Trim Layers"), ParamKind::bool(false)),
+                Param::section_end("__fileTypeEnd"),
                 // The reference application's help line under the rows (#13971).
                 Param::read_only_text("help", Label::Empty, Label::from(tl!("Please specify the format and location for saving each layer as a file.")))
                     .full_width(),
