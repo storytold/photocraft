@@ -809,6 +809,7 @@ fn canvas_controls(
     if let Some(shown) = crate::vector_ui::overlay::show_paths(app, ui, rect, doc) {
         let frame = craft::ui::runtime::pointer::frame(ui.ctx());
         let pointer = crate::direct_select::edits::PassPointer::of(&frame, &space.view);
+        crate::direct_select::edits::select_pressed_pen_endpoint(app, &shown, &frame, &space.view);
         crate::direct_select::edits::apply(app, &shown.output, &shown.refs, app.ui.tool, frame.mods, pointer);
     }
     crate::type_tool::canvas_controls(app, ui, rect);

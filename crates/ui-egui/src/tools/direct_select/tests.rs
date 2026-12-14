@@ -549,3 +549,29 @@ fn pen_can_drag_a_new_handle_after_bending_a_segment() {
     drag(&mut app, [170.0, 130.0], [170.0, 155.0], Modifiers::COMMAND);
     assert_eq!(app.ui.pen.as_ref().expect("still drawing").triples()[2][2], [170.0, 155.0]);
 }
+
+#[test]
+fn pen_command_click_on_the_last_anchor_selects_it_for_a_following_shift_gesture() {
+    for mode in [VectorMode::Path, VectorMode::Shape] {
+        let draw = |mode| {
+            let mut app = app(Tool::Pen);
+            app.ui.tool_options.vector_mode = mode;
+            drag(&mut app, [30.0, 30.0], [50.0, 30.0], Modifiers::NONE);
+            drag(&mut app, [100.0, 80.0], [130.0, 80.0], Modifiers::NONE);
+            click(&mut app, [100.0, 80.0], Modifiers::COMMAND);
+            app
+        };
+        let mut app = draw(mode);
+        assert_eq!(app.ui.direct_selection.anchors, vec![[0, 1]], "{mode:?}");
+        drag(&mut app, [30.0, 30.0], [30.0, 60.0], Modifiers::COMMAND | Modifiers::SHIFT);
+        let knots = app.ui.pen.as_ref().expect("still drawing").triples();
+        assert_eq!(knots[0][0], [30.0, 60.0], "{mode:?}");
+        assert_eq!(knots[1][0], [100.0, 110.0], "{mode:?}");
+
+        let mut app = draw(mode);
+        drag(&mut app, [130.0, 80.0], [130.0, 105.0], Modifiers::COMMAND | Modifiers::SHIFT);
+        let knots = app.ui.pen.as_ref().expect("still drawing").triples();
+        assert_eq!(knots.len(), 2, "{mode:?}");
+        assert_ne!(knots[1][2], [130.0, 80.0], "{mode:?}: Shift turns the handle");
+    }
+}

@@ -17,6 +17,9 @@ pub(crate) struct BezierShown {
     pub output: BezierOutput,
     /// The `PathRef` of each `EditPath` shown, in order.
     pub refs: Vec<PathRef>,
+    /// The Pen draft's endpoint selection the pass showed in place of an explicit one: it makes the endpoint's handles
+    /// hittable, but is no selection of the user's (#24011).
+    pub implicit: Option<PathSelection>,
 }
 
 /// Does `tool` draw the anchor squares of the paths it can edit? Path Selection does, and so do
@@ -174,20 +177,13 @@ pub(crate) fn show_paths(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::R
     }
     let anchors = shown.first().map_or(AnchorsShown::Hidden, |(_, _, a)| *a);
     let (refs, paths): (Vec<PathRef>, Vec<EditPath>) = shown.into_iter().map(|(r, p, _)| (r, p)).unzip();
-    let selection = if app.ui.tool == Tool::Pen
-        && tool == BezierTool::Direct
-        && !mods.shift
-        && let Some(handles) = crate::direct_select::pen_handle_selection(app)
-    {
-        handles
-    } else {
-        overlay_selection(app, tool)
-    };
+    let implicit = if app.ui.tool == Tool::Pen && tool == BezierTool::Direct && !mods.shift { crate::direct_select::pen_handle_selection(app) } else { None };
+    let selection = implicit.clone().unwrap_or_else(|| overlay_selection(app, tool));
     // Given, not bound: the paths come from the document each pass and only an edit's end (`Commit`, `Set`) changes
     // the document, so a drag's own updates are no outside change that cancels it.
     let output =
         BezierOverlay::new("Paths", Bind::given(paths), &selection).tool(tool).anchors(anchors).path_options(&app.ui.tool_options.path_options).show_at(ui, at);
-    Some(BezierShown { output, refs })
+    Some(BezierShown { output, refs, implicit })
 }
 
 /// What [`show_paths`] would show in the canvas of `doc` with no modifier held, without a pass.
