@@ -418,10 +418,16 @@ async fn bridge_doc_export_forwards_exact_quality_and_tiff_layers() {
     let client = connect(PhotocraftMcp::bridge(&addr, CONTROL_TOKEN).unwrap()).await;
     for (tool, path, quality) in [("doc_export", "out.jpg", 38), ("doc_save", "out.webp", 73)] {
         let r = json_of(&call(&client, tool, json!({"path": path, "quality": quality})).await);
-        assert_eq!(r["saved"], json!({"path": path, "qualityPercent": quality}));
+        // `doc_export` is an export, not a document save (#16838).
+        let want = if tool == "doc_export" {
+            json!({"path": path, "qualityPercent": quality, "documentSave": false})
+        } else {
+            json!({"path": path, "qualityPercent": quality})
+        };
+        assert_eq!(r["saved"], want);
     }
     let saved = json_of(&call(&client, "doc_export", json!({"path": "out.tif", "tiffLayers": true})).await);
-    assert_eq!(saved["saved"], json!({"path": "out.tif", "tiffLayers": true}));
+    assert_eq!(saved["saved"], json!({"path": "out.tif", "tiffLayers": true, "documentSave": false}));
     let refused = call(&client, "doc_export", json!({"path": "out.jpg", "quality": 101})).await;
     assert_eq!(refused.is_error, Some(true));
     client.cancel().await.unwrap();
