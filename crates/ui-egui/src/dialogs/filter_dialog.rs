@@ -2259,6 +2259,6 @@ mod multi_channel_dialog_tests {
 #[path = "../define_custom_shape_thumbnail_tests.rs"]
 mod define_custom_shape_thumbnail_tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "../define_custom_shape_dialog_tests.rs"]
 mod define_custom_shape_dialog_tests;
