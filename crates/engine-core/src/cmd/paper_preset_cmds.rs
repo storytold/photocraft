@@ -37,7 +37,7 @@ impl PaperPreset {
 /// not the full Unicode case folding table: `Étiquette` and `étiquette`, `ΟΣ` and `ος`, `İnvoice` and `Invoice`,
 /// full-width `Ａ4` and `A4`, `١` and `1`, and names that differ only by an invisible character such as a zero-width
 /// joiner all match. Accents still count: `é` is not `e`.
-fn same_name(a: &str, b: &str) -> bool {
+pub fn same_name(a: &str, b: &str) -> bool {
     let folder = craft_i18n::Folder::new("und").keep_accents();
     folder.key(a) == folder.key(b)
 }
@@ -48,8 +48,9 @@ fn checked_name(name: &str) -> std::result::Result<String, String> {
         return Err("Preset names must contain 1–255 characters after trimming".into());
     }
     // A built-in paper (its key, an alias or the label the Paper menu shows) and the dialog's Custom entry keep their
-    // own names, so the Paper menu never lists two papers under one name.
-    if crate::print_cmds::is_built_in_paper_name(name) || name.eq_ignore_ascii_case("custom") {
+    // own names, so the Paper menu never lists two papers under one name. Names that read alike count, as in
+    // [`same_name`]: full-width `Ａ4` is `A4`.
+    if crate::print_cmds::is_built_in_paper_name(name) || same_name(name, "custom") {
         return Err(format!("`{name}` is the name of a built-in paper"));
     }
     Ok(name.into())
@@ -270,9 +271,13 @@ mod tests {
         assert!(save(&mut s, json!({"name": "  ", "width": 300, "height": 400})).is_err());
         assert!(save(&mut s, json!({"name": "a4", "width": 300, "height": 400})).is_err(), "a built-in paper's name");
         assert!(save(&mut s, json!({"name": "はがき", "width": 300, "height": 400})).is_err(), "a built-in paper's alias");
+        assert!(save(&mut s, json!({"name": "はか\u{3099}き", "width": 300, "height": 400})).is_err(), "the alias decomposed");
         assert!(save(&mut s, json!({"name": "4 × 6 in", "width": 300, "height": 400})).is_err(), "a built-in paper's menu label");
         assert!(save(&mut s, json!({"name": "JIS B5 (182 × 257 mm)", "width": 300, "height": 400})).is_err(), "a built-in paper's menu label");
         assert!(save(&mut s, json!({"name": "Custom", "width": 300, "height": 400})).is_err());
+        assert!(save(&mut s, json!({"name": "Ａ4", "width": 300, "height": 400})).is_err(), "a built-in paper's name in full-width letters");
+        assert!(save(&mut s, json!({"name": "ＣＵＳＴＯＭ", "width": 300, "height": 400})).is_err());
+        assert!(save(&mut s, json!({"name": "4 × 6 İn", "width": 300, "height": 400})).is_err(), "a menu label that reads alike");
         assert!(save(&mut s, json!({"name": "x", "width": 36, "height": 400})).is_err(), "smaller than file.print prints");
         assert!(save(&mut s, json!({"name": "x", "width": 300, "height": 20_000})).is_err());
         assert!(save(&mut s, json!({"name": "x", "width": "300", "height": 400})).is_err());
@@ -287,6 +292,7 @@ mod tests {
             {"name": "OK", "width": 310.0, "height": 400.0},
             {"name": "tiny", "width": 1.0, "height": 400.0},
             {"name": "letter", "width": 300.0, "height": 400.0},
+            {"name": "Ｌｅｔｔｅｒ", "width": 300.0, "height": 400.0},
             "not an object"
         ]));
         assert_eq!(loaded, [PaperPreset { name: "ok".into(), width: 300.0, height: 400.0 }]);

@@ -11,7 +11,7 @@ use craft::ui::runtime::windows::WindowHost;
 use craft_print::ui::{
     Destination, DriverControls, Duplex, HostedPrint, PrintAnswer, PrintFinish, PrintLayout, PrintMarks, PrintSection, PrintSheet, Printer, Settings, State,
 };
-use photocraft_engine::paper_preset_cmds::PaperPreset;
+use photocraft_engine::paper_preset_cmds::{self, PaperPreset};
 use photocraft_engine::presets::PresetsExt;
 use serde_json::{Map, Value, json};
 
@@ -256,10 +256,18 @@ fn same_size(a: (f64, f64), b: (f64, f64)) -> bool {
 }
 
 /// Keeps the dialog's copy of the saved presets' sizes (`PRESET_SIZES`) current, and the size rows on the chosen
-/// preset's size.
+/// preset's size. A chosen preset saved again under a spelling that reads alike (`Small` as `small`) is the same
+/// preset under its new spelling, so it stays chosen.
 fn sync_preset_size(fields: &mut DialogFields, presets: &[PaperPreset]) {
     let sizes: Map<String, Value> = presets.iter().map(|p| (p.name.clone(), json!([p.width, p.height]))).collect();
     fields.set(PRESET_SIZES, FieldValue::Json(Value::Object(sizes)));
+    let chosen = fields.text("paper").and_then(|key| key.strip_prefix(PRESET_PREFIX)).map(str::to_owned);
+    if let Some(chosen) = chosen
+        && presets.iter().all(|p| p.name != chosen)
+        && let Some(respelled) = presets.iter().find(|p| paper_preset_cmds::same_name(&p.name, &chosen))
+    {
+        fields.set("paper", FieldValue::Text(format!("{PRESET_PREFIX}{}", respelled.name)));
+    }
     choose_preset_size(fields);
 }
 

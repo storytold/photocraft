@@ -369,6 +369,12 @@ fn a_scripted_preset_choice_sets_its_size_before_the_next_frame() {
     app.framework.dialogs.set_json_field(&ctx, id, "paper", json!("preset:Large")).unwrap();
     assert_eq!(listed_paper(&app), Some(json!([500.0, 720.0])), "the listing has the chosen preset's size, not the one before");
 
+    // The chosen preset saved again under a spelling that reads alike stays chosen, at its new size.
+    app.run("file.print.paperPresets.save", json!({"name": "LARGE", "width": 510, "height": 730})).unwrap();
+    assert_eq!(print_fields(&mut app, id).text("paper"), Some("preset:LARGE"));
+    assert_eq!(listed_paper(&app), Some(json!([510.0, 730.0])));
+    app.run("file.print.paperPresets.save", json!({"name": "Large", "width": 500, "height": 720})).unwrap();
+
     // Delete Paper Preset pressed before the next frame: the frame runs the press first.
     app.framework.dialogs.get_mut_by_id::<HostedPrint>(id).unwrap().requests_mut().request_action("deletePaperPreset".to_string());
     ctx.run_ui(Default::default(), |ui| crate::dialogs::run(&mut app, ui)).textures_delta.clear();

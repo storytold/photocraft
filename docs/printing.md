@@ -39,11 +39,13 @@ that size, it reopens as the first of them in the Paper menu, which may not be t
 
 Agents and scripts manage the presets with `file.print.paperPresets.list`, `.get`, `.save`
 (`{"name", "width", "height"}` in portrait points, each side more than 36 and at most 14400),
-`.rename` and `.delete`. A preset may not take a built-in paper's name, alias or Paper menu label
-(such as `4 × 6 in`), or `Custom`. Names are compared the way the app's search folds text, with
-accents counting, so saving a name that reads like a saved one replaces it: case is ignored
-(`Étiquette` is `étiquette`, `ΟΣ` is `ος`, `İnvoice` is `Invoice`), as are full-width forms, the
-script of digits and invisible characters, but `é` is not `e`.
+`.rename` and `.delete`. Names are compared the way the app's search folds text, with accents
+counting, so saving a name that reads like a saved one replaces it: case is ignored (`Étiquette`
+is `étiquette`, `ΟΣ` is `ος`, `İnvoice` is `Invoice`), as are full-width forms, the script of
+digits and invisible characters, but `é` is not `e`. A preset may not take a name that reads like
+a built-in paper's name, alias or Paper menu label (such as `4 × 6 in` or full-width `Ａ4`), or
+like `Custom`. When a script saves the preset chosen in an open Print dialog under a new spelling,
+the dialog keeps it chosen at its new size.
 
 ## Positioning the preview
 

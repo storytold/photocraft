@@ -573,11 +573,14 @@ pub fn paper_label(name: &str) -> Option<&'static str> {
     })
 }
 
-/// Whether `name` names a built-in paper: its key, an alias, or the label the Paper menu shows for it, ignoring case,
-/// spaces and punctuation as [`paper_size`] does.
+/// Whether `name` reads as a built-in paper: its key, an alias, or the label the Paper menu shows for it, ignoring
+/// case, spaces and punctuation as [`paper_size`] does, and folded as paper preset names are compared
+/// ([`crate::paper_preset_cmds::same_name`]), so full-width `Ａ4` and a decomposed `はがき` are built-in names too.
 pub fn is_built_in_paper_name(name: &str) -> bool {
-    let n = normalize_paper(name);
-    paper_size(name).is_some() || (!n.is_empty() && PAPERS.iter().filter_map(|p| paper_label(p.0)).any(|label| normalize_paper(label) == n))
+    let reading = |n: &str| normalize_paper(&craft_i18n::Folder::new("und").keep_accents().key(n));
+    let n = reading(name);
+    let known = PAPERS.iter().map(|p| p.0).chain(PAPER_ALIASES.iter().map(|a| a.0)).chain(PAPERS.iter().filter_map(|p| paper_label(p.0)));
+    paper_size(name).is_some() || (!n.is_empty() && known.into_iter().any(|known| reading(known) == n))
 }
 
 /// Japanese customary names and other spellings for the papers in [`PAPERS`], matched after
