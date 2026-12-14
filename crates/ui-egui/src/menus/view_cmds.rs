@@ -89,6 +89,10 @@ impl Default for SnapTo {
     }
 }
 
+/// View › Show › Pattern Preview Tile Bounds: a check item per document, live only while Pattern Preview is on, and not
+/// one of the Show flags Show Extras Options lists.
+pub(crate) const TILE_BOUNDS: &str = "view.show.patternPreviewTileBounds";
+
 /// View-, window- and type-preference state of the shell.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft::ui::contract::MemoProps)]
 #[serde(default)]
@@ -117,6 +121,10 @@ pub struct ViewOptions {
     pub pixel_aspect: String,
     pub pixel_aspect_correction: bool,
     pub pattern_preview: bool,
+    /// The documents whose View › Show › Pattern Preview Tile Bounds is unchecked; every other document shows it
+    /// while Pattern Preview is on. Turning Pattern Preview on checks it for every document again (#18315).
+    #[memo_props(hash = "plain model ids")]
+    pub tile_bounds_hidden: Vec<photocraft_doc::DocId>,
     pub pixel_art_preview: bool,
     /// Type › Language Options: "defaultFeatures" | "eastAsianFeatures" | "middleEasternFeatures",
     /// and the Middle Eastern & South Asian composer.
@@ -148,6 +156,7 @@ impl Default for ViewOptions {
             // Photoshop shows non-square pixels corrected until the user turns it off.
             pixel_aspect_correction: true,
             pattern_preview: false,
+            tile_bounds_hidden: Vec::new(),
             pixel_art_preview: false,
 
             language_features: "defaultFeatures".into(),
@@ -170,6 +179,11 @@ impl ViewOptions {
     /// Is an overlay with this Show flag visible (Extras on and the flag on)?
     pub fn shows(&self, flag: bool) -> bool {
         self.extras && flag
+    }
+    /// Whether document `doc` outlines its original tile among the Pattern Preview copies: Pattern Preview on, View ›
+    /// Show › Pattern Preview Tile Bounds checked for it, and Extras on.
+    pub fn shows_tile_bounds(&self, doc: photocraft_doc::DocId) -> bool {
+        self.pattern_preview && self.shows(!self.tile_bounds_hidden.contains(&doc))
     }
     /// Whether the screen mode shows the body only.
     pub fn hides_chrome(&self) -> bool {

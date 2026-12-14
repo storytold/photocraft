@@ -722,6 +722,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["View", "Show"], "Smart Guides", None, "view.show.smartGuides"),
     (&["View", "Show"], "Slices", None, "view.show.slices"),
     (&["View", "Show"], "Notes", None, "view.show.notes"),
+    (&["View", "Show"], "Pattern Preview Tile Bounds", None, "view.show.patternPreviewTileBounds"),
     (&["View", "Show"], "---", None, "---"),
     (&["View", "Show"], "Mesh", None, "view.show.mesh"),
     (&["View", "Show"], "Edit Pins", None, "view.show.editPins"),
