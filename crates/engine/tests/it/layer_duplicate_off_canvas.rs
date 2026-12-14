@@ -170,6 +170,29 @@ fn masked_fill(s: &mut Session, x: i32, y: i32) -> LayerId {
 }
 
 #[test]
+fn linked_group_masks_centre_only_the_visible_part_of_a_fill() {
+    for vector in [false, true] {
+        let (mut s, _) = docs(&[]);
+        s.execute("select.rect", json!({"x":210, "y":110, "width":180, "height":180})).unwrap();
+        let fill = s.execute("layer.newFillLayer.solidColor", json!({"color":"#3366cc"})).unwrap()["layer"].as_u64().unwrap();
+        let group = LayerId(s.execute("layer.groupLayers", json!({"layer":fill})).unwrap()["layer"].as_u64().unwrap());
+        if vector {
+            let path = json!({"subpaths":[{"closed":true, "knots":[[350,250],[390,250],[390,290],[350,290]]}]});
+            s.execute("layer.vectorMask.add", json!({"layer":group.0,"path":path})).unwrap();
+        } else {
+            s.edit("Mask group", |doc, _| {
+                let mut mask = photocraft_doc::LayerMask::hide_all();
+                mask.surface.fill_rect(Rect::new(350, 250, 390, 290), &[1.0]);
+                doc.layer_mut(group).unwrap().mask = Some(mask);
+                Ok(())
+            })
+            .unwrap();
+        }
+        assert_eq!(copy(&mut s, &[group], true)["offset"], json!([100 - 370, 50 - 270]));
+    }
+}
+
+#[test]
 fn stationary_masks_prevent_recentring_into_a_hole_or_out_of_a_group() {
     for grouped in [true, false] {
         let (mut s, _) = docs(&[]);

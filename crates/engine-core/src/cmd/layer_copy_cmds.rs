@@ -403,26 +403,21 @@ fn copy_placement_bounds(layer: &Layer, canvas: Rect, dest: Rect, sample: Sample
     {
         return Some(canvas);
     }
-    match &layer.content {
-        LayerContent::Fill(_) | LayerContent::Adjustment(_) => {
-            let pixel = layer.mask.as_ref().filter(|m| m.enabled && m.density >= 1.0 && m.surface.default_pixel().first().is_some_and(|v| *v <= 0.0));
-            let vector = layer
-                .vector_mask
-                .as_ref()
-                .filter(|m| m.enabled && m.density >= 1.0 && !m.path.inverted)
-                .and_then(|m| m.path.control_bounds().map(|bounds| (m, bounds)));
-            let pixel = pixel.map(|m| feather(photocraft_compose::bounds::content_bounds(&m.surface), m.feather));
-            let vector =
-                vector.map(|(m, (x0, y0, x1, y1))| feather(Rect::new(x0.floor() as i32, y0.floor() as i32, x1.ceil() as i32, y1.ceil() as i32), m.feather));
-            match (pixel, vector) {
-                (Some(p), Some(v)) => Some(p.intersect(&v)),
-                (p, v) => p.or(v),
-            }
-        }
-        LayerContent::Group(g) => Some(g.children.iter().filter_map(|l| copy_placement_bounds(l, canvas, dest, sample)).fold(Rect::EMPTY, |a, b| a.union(&b))),
-        _ => crate::damage::align_bounds(layer, canvas, sample),
-    }
-    .filter(|r| !r.is_empty())
+    let content = match &layer.content {
+        LayerContent::Fill(_) | LayerContent::Adjustment(_) => None,
+        LayerContent::Group(g) => g.children.iter().filter_map(|l| copy_placement_bounds(l, canvas, dest, sample)).reduce(|a, b| a.union(&b)),
+        _ => return crate::damage::align_bounds(layer, canvas, sample).filter(|r| !r.is_empty()),
+    };
+    // A linked mask moves with the group and clips the union of its children.
+    let pixel = layer.mask.as_ref().filter(|m| m.enabled && m.linked && m.density >= 1.0 && m.surface.default_pixel().first().is_some_and(|v| *v <= 0.0));
+    let vector = layer
+        .vector_mask
+        .as_ref()
+        .filter(|m| m.enabled && m.linked && m.density >= 1.0 && !m.path.inverted)
+        .and_then(|m| m.path.control_bounds().map(|bounds| (m, bounds)));
+    let pixel = pixel.map(|m| feather(photocraft_compose::bounds::content_bounds(&m.surface), m.feather));
+    let vector = vector.map(|(m, (x0, y0, x1, y1))| feather(Rect::new(x0.floor() as i32, y0.floor() as i32, x1.ceil() as i32, y1.ceil() as i32), m.feather));
+    [content, pixel, vector].into_iter().flatten().reduce(|a, b| a.intersect(&b)).filter(|r| !r.is_empty())
 }
 
 /// `layer.copyToDocument`.
