@@ -694,9 +694,7 @@ fn validate_error_log(
     outputs: impl IntoIterator<Item = impl AsRef<Path>>,
 ) -> Result<()> {
     let Some(log) = &policy.error_log else { return Ok(()) };
-    if inputs.into_iter().any(|path| super::paths::same_destination(log, path))
-        || outputs.into_iter().any(|path| super::paths::same_destination(log, path))
-    {
+    if inputs.into_iter().any(|path| super::paths::same_destination(log, path)) || outputs.into_iter().any(|path| super::paths::same_destination(log, path)) {
         return Err(EngineError::BadParams { cmd: "file.automate.batch".into(), msg: ERROR_LOG_CONFLICT.into() });
     }
     Ok(())
