@@ -110,6 +110,22 @@ fn selection_clips_the_paint_but_never_the_probe_and_disabled_auto_erase_looks_n
     assert_eq!(pixel(&app, 100, 90), BLACK);
 }
 
+/// #17552: a stored Clear or Behind that a transparency-locked layer refuses paints as Normal, and its
+/// ⇧-click segment keeps the first click's Auto Erase choice as a Normal stroke does.
+#[test]
+fn a_refused_clear_or_behind_chains_its_auto_erase_choice_like_normal() {
+    for behind in [false, true] {
+        let mut app = scene(true);
+        app.run("layer.setProps", json!({"locks": {"transparency": true}})).unwrap();
+        app.ui.tool_options.pencil_clear = !behind;
+        app.session.tools.brush.behind = behind;
+        gesture(&mut app, [170.0, 65.0], None, Modifiers::NONE);
+        gesture(&mut app, [240.0, 65.0], None, Modifiers::SHIFT);
+        assert_eq!(pixel(&app, 170, 65), GREEN, "behind {behind}: the click starts on black");
+        assert_eq!(pixel(&app, 205, 65), GREEN, "behind {behind}: the segment keeps the click's choice");
+    }
+}
+
 fn test_click(app: &mut PhotocraftApp, x: f64, y: f64, mods: Modifiers) {
     tool_event(app, ToolEvent::Down { x, y, pressure: 1.0 }, mods);
     tool_event(app, ToolEvent::Up { x, y }, mods);
