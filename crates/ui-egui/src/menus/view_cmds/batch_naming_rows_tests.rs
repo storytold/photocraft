@@ -475,13 +475,7 @@ fn assert_colliding_batch_result(source: &str, mode: &str) {
     }
     let path = output.join(if mode == "row" { "A.jpg" } else { "a.jpg" });
     assert_eq!(std::path::Path::new(files[0].as_str().unwrap()), path);
-    let saved = photocraft_io::import("output.jpg", &std::fs::read(path).unwrap()).unwrap().document;
-    let pixel = photocraft_compose::render(&saved, photocraft_geom::Rect::new(0, 0, 1, 1)).px[0];
-    if native {
-        assert!(pixel[0] > 0.9 && pixel[1] > 0.9 && pixel[2] < 0.1, "the later blue source was inverted to yellow: {pixel:?}");
-    } else {
-        assert!(pixel[0] < 0.1 && pixel[1] > 0.9 && pixel[2] > 0.9, "the first red source's cyan result remains: {pixel:?}");
-    }
+    assert_saved_batch_color(&path, native);
     if let Some(before) = before {
         let after = h.state().session.documents()[1].history.past_len();
         if native {
@@ -489,5 +483,15 @@ fn assert_colliding_batch_result(source: &str, mode: &str) {
         } else {
             assert_eq!(after, before, "structured Opened Files refuses before editing the second source");
         }
+    }
+}
+
+fn assert_saved_batch_color(path: &std::path::Path, native: bool) {
+    let saved = photocraft_io::import("output.jpg", &std::fs::read(path).unwrap()).unwrap().document;
+    let pixel = photocraft_compose::render(&saved, photocraft_geom::Rect::new(0, 0, 1, 1)).px[0];
+    if native {
+        assert!(pixel[0] > 0.9 && pixel[1] > 0.9 && pixel[2] < 0.1, "the later blue source was inverted to yellow: {pixel:?}");
+    } else {
+        assert!(pixel[0] < 0.1 && pixel[1] > 0.9 && pixel[2] > 0.9, "the first red source's cyan result remains: {pixel:?}");
     }
 }
