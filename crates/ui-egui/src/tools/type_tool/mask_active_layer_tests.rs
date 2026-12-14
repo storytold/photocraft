@@ -198,6 +198,23 @@ fn cancel_after_editing_the_kept_layer_removes_the_working_layer_and_keeps_the_e
     }
 }
 
+/// Typing after that edit puts mask steps above it again; Cancel still keeps the edit and removes
+/// only the working layer.
+#[test]
+fn cancel_after_typing_past_an_edit_of_the_kept_layer_keeps_the_edit() {
+    for tool in MASKS {
+        let (mut app, id) = masking(tool);
+        app.run("layer.setProps", json!({"layer": id.0, "opacity": 0.5})).unwrap();
+        super::host::type_text(&mut app, "MORE");
+        super::end_if_left(&mut app);
+        assert!(app.ui.text_edit.as_ref().is_some_and(|ed| ed.mask), "{tool:?}: the mask is still edited");
+        super::cancel(&mut app);
+        assert_eq!(layers(&app), (Some(id), vec![id], 2), "{tool:?}: Pix active, no working layer left behind");
+        let opacity = app.session.active().unwrap().doc.layer(id).unwrap().opacity;
+        assert!((opacity - 0.5).abs() < 1e-6, "{tool:?}: the Properties edit stays: {opacity}");
+    }
+}
+
 #[test]
 fn cancel_in_another_document_leaves_its_layer_with_the_same_id() {
     for tool in MASKS {

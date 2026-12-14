@@ -656,19 +656,36 @@ fn cancel_mask(app: &mut PhotocraftApp, ed: &TextEdit) {
 
 /// Undo the session's history step, if it is still the latest. A Type Mask session can own more
 /// than one: its ⇧⌘ character toggles are steps of their own ([`session_step_key`]) after the
-/// "New Type Layer" step that made the working layer (#12089). All of them go, back to the newest
-/// state without that layer; the states before the session don't have it, so they stay.
+/// "New Type Layer" step that made the working layer (#12089). They go newest first, back to the
+/// newest state without that layer; the states before the session don't have it, so they stay. A
+/// step that left the working layer as it was is another command's (a Properties edit of the layer
+/// that stayed active): the undo stops there, so Cancel keeps that edit, and [`cancel_mask`]
+/// deletes the working layer instead.
 fn undo_session(app: &mut PhotocraftApp, ed: &TextEdit) {
     if ed.mask {
         if !session_recorded(app, ed) {
             return;
         }
         let layer = LayerId(ed.layer);
-        let with_layer = app.session.active().map_or(0, |st| {
+        let steps = app.session.active().map_or(0, |st| {
             let h = &st.history;
-            (0..h.past_len()).rev().take_while(|&i| h.state(i).is_some_and(|d| text_layer(&d, layer).is_some())).count()
+            let doc_at = |i: usize| if i == h.past_len() { Some(st.doc.clone()) } else { h.state(i) };
+            let mut steps = 0;
+            for after in (1..=h.past_len()).rev() {
+                let (Some(after_doc), Some(before_doc)) = (doc_at(after), doc_at(after - 1)) else { break };
+                if text_layer(&before_doc, layer).is_none() {
+                    // The step that made the working layer: the session's first.
+                    steps += 1;
+                    break;
+                }
+                if before_doc.layer(layer) == after_doc.layer(layer) {
+                    break;
+                }
+                steps += 1;
+            }
+            steps
         });
-        for _ in 0..=with_layer {
+        for _ in 0..steps {
             if app.run("edit.undo", json!({})).is_err() {
                 break;
             }
