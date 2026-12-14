@@ -202,6 +202,58 @@ fn the_rule_follows_the_document_after_a_mode_change() {
     assert_eq!(greyed(&open_list_at(&mut h)), ["Hue", "Saturation", "Color", "Luminosity"], "the same bar greys after the document turns Grayscale");
 }
 
+/// A canvas stroke with `mode` picked in the bar, in an 8-bit document of `colour`: the active layer
+/// is filled blue over a red history source. Returns the layer's row through the stroke, before and
+/// after, and the open alerts.
+fn bar_stroke(colour: &str, mode: BlendMode) -> (Vec<[f32; 4]>, Vec<[f32; 4]>, Vec<String>) {
+    use crate::tools::brush_refusal::brush_refusal_alert_tests::{alerts, stroke};
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 64, "height": 64, "mode": colour, "depth": 8})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("edit.fill", json!({"color": "#dc1e1e"})).unwrap();
+    app.run("edit.fill", json!({"color": "#1e1edc"})).unwrap();
+    app.run("history.setSource", json!({"state": 2})).unwrap();
+    app.ui.tool = Tool::ArtHistoryBrush;
+    crate::paint_mouse::sync_tool_brush(&mut app);
+    app.run("tools.setBrush", json!({"brush": {"mode": mode}})).unwrap();
+    app.sync_views();
+    let row = |app: &PhotocraftApp| {
+        let st = app.session.active().unwrap();
+        let surface = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+        (0..64).map(|x| surface.rgba(x, 32)).collect::<Vec<_>>()
+    };
+    let before = row(&app);
+    stroke(&mut app);
+    let after = row(&app);
+    (before, after, alerts(&app))
+}
+
+fn distance(a: &[[f32; 4]], b: &[[f32; 4]]) -> f32 {
+    a.iter().zip(b).map(|(p, q)| p.iter().zip(q).map(|(x, y)| (x - y).abs()).sum::<f32>()).sum()
+}
+
+/// The mode picked in the bar reaches the stroke: in a Lab document Hue paints on the document's
+/// own channels (#18330), so it leaves other pixels than a Normal stroke from the same source.
+#[test]
+fn a_canvas_stroke_paints_with_the_mode_the_bar_holds() {
+    let (before, normal, alerts) = bar_stroke("lab", BlendMode::Normal);
+    assert!(alerts.is_empty(), "{alerts:?}");
+    assert!(distance(&before, &normal) > 0.1, "the Normal stroke paints");
+    let (_, hue, alerts) = bar_stroke("lab", BlendMode::Hue);
+    assert!(alerts.is_empty(), "{alerts:?}");
+    assert!(distance(&normal, &hue) > 0.1, "a Hue stroke differs from a Normal one");
+}
+
+/// In Grayscale the greyed modes paint as Normal from the canvas too.
+#[test]
+fn a_grayscale_canvas_stroke_with_a_greyed_mode_paints_as_normal() {
+    let (before, normal, _) = bar_stroke("grayscale", BlendMode::Normal);
+    assert!(distance(&before, &normal) > 0.1, "the Normal stroke paints");
+    let (_, luminosity, alerts) = bar_stroke("grayscale", BlendMode::Luminosity);
+    assert!(alerts.is_empty(), "{alerts:?}");
+    assert_eq!(luminosity, normal, "Luminosity in Grayscale paints as Normal");
+}
+
 /// The ⇧⌥ mode letters keep their distance from this tool: whether they skip the greyed rows is not
 /// measured, so the stored mode stays as it is today. Another tool's letters still set its mode.
 #[test]
