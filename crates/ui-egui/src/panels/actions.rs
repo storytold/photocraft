@@ -33,10 +33,12 @@ pub(crate) mod runner;
 #[cfg(test)]
 pub(crate) use runner::play_targets;
 pub(crate) use runner::{
-    Gate, PausedPlaybacks, abandoned, authorize_owned, authorize_panel_preview, check_editor, is_editor, journal_view, open_recorded_editor, play, report_play,
-    resume, resume_spelling, run_step_dialog, spelling_change, stopped, suspended_guard, token_of,
+    Gate, PausedPlaybacks, abandoned, authorize_owned, authorize_panel_preview, check_editor, fail_crop_doc_changed, is_editor, journal_view,
+    open_recorded_editor, play, report_play, resume, resume_spelling, run_crop_step, run_step_dialog, spelling_change, stopped, suspended_guard, token_of,
 };
 
+#[cfg(test)]
+mod crop_playback_tests;
 #[cfg(test)]
 mod drag_drop_tests;
 #[cfg(test)]
