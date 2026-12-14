@@ -2587,11 +2587,11 @@ mod canvas_selection_menu_locked_and_adjustment_tests;
 mod canvas_selection_menu_mode_greying_tests;
 
 #[cfg(test)]
-#[path = "type_edit_menu_rows_tests.rs"]
-mod type_edit_menu_rows_tests;
-#[cfg(test)]
 #[path = "canvas_selection_menu_order_tests.rs"]
 mod canvas_selection_menu_order_tests;
+#[cfg(test)]
+#[path = "type_edit_menu_rows_tests.rs"]
+mod type_edit_menu_rows_tests;
 
 #[cfg(test)]
 mod patch_menu_tests;
