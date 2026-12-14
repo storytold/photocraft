@@ -22,6 +22,8 @@ pub mod parity;
 pub mod plugin_ui;
 mod state;
 #[cfg(test)]
+mod type_convert_editing_greyed_tests;
+#[cfg(test)]
 mod type_menu_convert_slot_tests;
 pub mod view_cmds;
 pub mod workspace_ui;
