@@ -433,11 +433,19 @@ fn csv_records(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// Minimal CSV field splitter with double-quote support.
+/// Minimal CSV field splitter with double-quote support. An unquoted field loses the spaces around
+/// it, so a header `Title , Badge` names the variables `Title` and `Badge` (#13930); a quoted one
+/// loses the spaces outside its quotes and keeps those inside.
 fn split_csv(line: &str, delim: u8) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut in_q = false;
+    let mut quoted = false;
+    let mut held = 0usize;
+    let field = |cur: &mut String, quoted: bool| {
+        let text = std::mem::take(cur);
+        if quoted { text } else { text.trim_matches(' ').to_string() }
+    };
     let delim = char::from(delim);
     let mut chars = line.chars().peekable();
     while let Some(c) = chars.next() {
@@ -453,14 +461,34 @@ fn split_csv(line: &str, delim: u8) -> Vec<String> {
                 cur.push(c);
             }
         } else if c == '"' {
+            if !quoted && cur.chars().all(|ch| ch == ' ') {
+                // Spaces before the opening quote are not part of the value.
+                cur.clear();
+            }
+            cur.extend(std::iter::repeat_n(' ', held));
+            held = 0;
             in_q = true;
+            quoted = true;
         } else if c == delim {
-            out.push(std::mem::take(&mut cur));
+            // The separator first: with a space as the delimiter, a space after a closing quote
+            // still ends the field.
+            out.push(field(&mut cur, quoted));
+            quoted = false;
+            held = 0;
+        } else if quoted && c == ' ' {
+            // Spaces after a closing quote are held: kept if more text follows, dropped at the
+            // separator or the end of the line.
+            held = held.saturating_add(1);
+        } else if c == ' ' && cur.is_empty() {
+            // Spaces in front of a field are not part of it, whether it is quoted, plain or
+            // partly quoted.
         } else {
+            cur.extend(std::iter::repeat_n(' ', held));
+            held = 0;
             cur.push(c);
         }
     }
-    out.push(cur);
+    out.push(field(&mut cur, quoted));
     out
 }
 
@@ -830,6 +858,10 @@ mod import_history_tests;
 mod import_visibility_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "variables_cmds/import_trim_tests.rs"]
+mod import_trim_tests;
 
 #[cfg(test)]
 mod import_enabled_tests;

@@ -18,7 +18,14 @@ fn dabs(brush: &BrushSettings) -> Vec<Dab> {
     let mut out = Vec::new();
     for step in 0..64_u16 {
         builder.build(
-            &StepInput { point: StrokePoint::new(f64::from(step) * 80.0, 40.0, 1.0), direction: 0.0, initial_direction: 0.0, step: u64::from(step), path: 0.0 },
+            &StepInput {
+                point: StrokePoint::new(f64::from(step) * 80.0, 40.0, 1.0),
+                direction: 0.0,
+                initial_direction: 0.0,
+                step: u64::from(step),
+                path: 0.0,
+                timed: false,
+            },
             &mut out,
         );
     }
@@ -71,6 +78,7 @@ fn roundness_fade_keeps_its_existing_jitter_and_terminal_range() {
                 initial_direction: 0.0,
                 step: u64::from(step),
                 path: 0.0,
+                timed: false,
             };
             let control = dynamic_value(&brush.shape_dynamics.roundness, &input);
             let old = (brush.roundness * control * (1.0 - jitter * rand01(brush.seed, dab.index, stream::ROUNDNESS))).clamp(0.01, 1.0);
