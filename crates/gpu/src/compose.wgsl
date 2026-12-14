@@ -280,6 +280,16 @@ fn color_lum(c: vec3<f32>) -> f32 {
     return f32((sixteenths + 799u) / 1600u);
 }
 
+// color_lum of a source: on 8-bit documents, of the 8-bit pixel nearest it, as
+// photocraft_color::blend::blend_rgb_8bit (only the backdrop keeps its fractions).
+fn source_lum(c: vec3<f32>) -> f32 {
+    if ((op.flags & F_EIGHT_BIT) == 0u) { return lum(c); }
+    // floor plus the fraction's own test, like the CPU's round(): adding 0.5 first rounds a
+    // value just below a half level up in f32.
+    let s = clamp(c, vec3(0.0), vec3(1.0)) * 255.0;
+    return color_lum((floor(s) + select(vec3(0.0), vec3(1.0), fract(s) >= vec3(0.5))) / 255.0);
+}
+
 fn blend_rgb(mode: i32, cb: vec3<f32>, cs: vec3<f32>) -> vec3<f32> {
     // blend_rgb_within: 32-bit documents keep values above 1 (f32::MAX).
     let top = select(1.0, F32_MAX, (op.flags & F_HDR) != 0u);
@@ -288,8 +298,8 @@ fn blend_rgb(mode: i32, cb: vec3<f32>, cs: vec3<f32>) -> vec3<f32> {
         case 25: { return set_lum(set_sat(cb, sat(cs)), lum(cb), top); } // Saturation
         case 26: { return set_lum(cs, lum(cb), top); }                  // Color
         case 27: { return set_lum(cb, lum(cs), top); }                  // Luminosity
-        case 7: { return select(cb, cs, color_lum(cs) < color_lum(cb)); }  // DarkerColor
-        case 12: { return select(cb, cs, color_lum(cs) > color_lum(cb)); } // LighterColor
+        case 7: { return select(cb, cs, source_lum(cs) < color_lum(cb)); }  // DarkerColor
+        case 12: { return select(cb, cs, source_lum(cs) > color_lum(cb)); } // LighterColor
         default: {
             return vec3(blend_channel(mode, cb.r, cs.r), blend_channel(mode, cb.g, cs.g), blend_channel(mode, cb.b, cs.b));
         }

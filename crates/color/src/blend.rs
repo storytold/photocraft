@@ -570,19 +570,22 @@ pub fn blend_rgb_within(mode: BlendMode, cb: [f32; 3], cs: [f32; 3], top: f32) -
 }
 
 /// [`blend_rgb`] on 8-bit pixels: Darker Color and Lighter Color compare luminosities rounded to
-/// a whole level ([`level_lum`]) and keep the base when the two are equal (#17533). The other
-/// modes are [`blend_rgb`]. 16- and 32-bit documents were not measured and keep [`blend_rgb`].
+/// a whole level ([`level_lum`]) and keep the base when the two are equal (#17533). The source
+/// compares as the 8-bit pixel it would be stored as, so a gradient's fractional colour picks the
+/// same pixel from the Gradient tool, a fill layer or an overlay; only the backdrop keeps its
+/// fractions (#24420). The other modes are [`blend_rgb`]. 16- and 32-bit documents were not
+/// measured and keep [`blend_rgb`].
 pub fn blend_rgb_8bit(mode: BlendMode, cb: [f32; 3], cs: [f32; 3]) -> [f32; 3] {
     match mode {
         BlendMode::DarkerColor => {
-            if level_lum(cs) < level_lum(cb) {
+            if level_lum(nearest_bytes(cs)) < level_lum(cb) {
                 cs
             } else {
                 cb
             }
         }
         BlendMode::LighterColor => {
-            if level_lum(cs) > level_lum(cb) {
+            if level_lum(nearest_bytes(cs)) > level_lum(cb) {
                 cs
             } else {
                 cb
@@ -590,6 +593,11 @@ pub fn blend_rgb_8bit(mode: BlendMode, cb: [f32; 3], cs: [f32; 3]) -> [f32; 3] {
         }
         m => blend_rgb(m, cb, cs),
     }
+}
+
+/// The 8-bit pixel nearest `c`.
+fn nearest_bytes(c: [f32; 3]) -> [f32; 3] {
+    c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() / 255.0)
 }
 
 /// [`lum`] of `c` rounded to a whole 8-bit level 0..=255; a half level rounds down.
