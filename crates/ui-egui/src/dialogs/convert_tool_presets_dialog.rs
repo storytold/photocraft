@@ -38,7 +38,7 @@ pub(crate) fn owns(key: &str) -> bool {
 
 /// Where the box's state of the last OK is kept while the app runs.
 fn remove_memory() -> egui::Id {
-    egui::Id::new("pc-convert-tool-presets-remove")
+    egui::Id::unique("pc-convert-tool-presets-remove")
 }
 
 /// The box's state the next opening starts with: off until an OK confirmed it on.
