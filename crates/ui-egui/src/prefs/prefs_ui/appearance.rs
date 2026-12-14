@@ -3,6 +3,7 @@ use crate::theme::AppTheme;
 use craft::menu::{ThemeChoice, ThemeMenu, ThemeRow};
 use craft::theme::{Mode, ThemeId};
 use craft::ui::runtime::env::system_appearance;
+use photocraft_engine::prefs::PasteboardSlot;
 
 /// The GPU canvas's gamut warning colours from Preferences › Transparency & Gamut.
 pub fn canvas_style(app: &PhotocraftApp) -> crate::gpu_canvas::CanvasStyle {
@@ -12,18 +13,44 @@ pub fn canvas_style(app: &PhotocraftApp) -> crate::gpu_canvas::CanvasStyle {
     crate::gpu_canvas::CanvasStyle { gamut_color: f(g), gamut_opacity: t.gamut_warning_opacity as f32 / 100.0 }
 }
 
-/// Pasteboard colour from Preferences › Interface (`None` = the theme's default canvas).
-pub fn pasteboard_color(app: &PhotocraftApp) -> Option<Color32> {
+/// The pasteboard colour slot a document draws and the pasteboard menu writes: Artboards for a document with at least
+/// one artboard, whatever the tool, else the slot of the screen mode. Focus and Immersive show the body only, like Full
+/// Screen, and share its slot.
+pub fn pasteboard_slot(app: &PhotocraftApp, doc: Option<&photocraft_doc::Document>) -> PasteboardSlot {
+    use craft::ui::shell::ScreenMode;
+    if doc.is_some_and(photocraft_doc::Document::has_artboards) {
+        return PasteboardSlot::Artboards;
+    }
+    match app.ui.view.screen_mode {
+        ScreenMode::Standard => PasteboardSlot::Standard,
+        ScreenMode::FullScreenWithMenuBar => PasteboardSlot::FullScreenWithMenus,
+        mode if mode.body_only() => PasteboardSlot::FullScreen,
+        _ => PasteboardSlot::Standard,
+    }
+}
+
+/// The pasteboard slot of the active document.
+pub fn active_pasteboard_slot(app: &PhotocraftApp) -> PasteboardSlot {
+    pasteboard_slot(app, app.session.active().map(|st| &*st.doc))
+}
+
+/// The colour pasteboard `slot` holds in Preferences › Interface (`None` = the theme's default canvas).
+pub fn slot_color(app: &PhotocraftApp, slot: PasteboardSlot) -> Option<Color32> {
     use prefs::CanvasColor;
-    let i = &app.session.prefs().interface;
-    Some(match i.canvas_color {
+    let (color, custom) = app.session.prefs().interface.pasteboard(slot);
+    Some(match color {
         CanvasColor::Default => return None,
         CanvasColor::Black => Color32::BLACK,
         CanvasColor::DarkGray => Color32::from_gray(40),
         CanvasColor::MediumGray => Color32::from_gray(83),
         CanvasColor::LightGray => Color32::from_gray(184),
-        CanvasColor::Custom => prefs::parse_hex(&i.canvas_custom_color).map_or(Color32::GRAY, |c| Color32::from_rgb(c[0], c[1], c[2])),
+        CanvasColor::Custom => prefs::parse_hex(custom).map_or(Color32::GRAY, |c| Color32::from_rgb(c[0], c[1], c[2])),
     })
+}
+
+/// Pasteboard colour of the active document's slot (`None` = the theme's default canvas).
+pub fn pasteboard_color(app: &PhotocraftApp) -> Option<Color32> {
+    slot_color(app, active_pasteboard_slot(app))
 }
 
 /// The suite theme and mode the preferences show: the slot of the appearance mode, which `Auto`
