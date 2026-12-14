@@ -67,6 +67,25 @@ impl DisplayOrder<String> for Categories {
 
 impl ItemSource<String> for Categories {}
 
+/// Asset tag editing and packet mappings are unmeasured; keep the specified empty row read-only.
+struct AssetTags;
+
+impl DisplayOrder<usize> for AssetTags {
+    fn len(&self) -> usize {
+        1
+    }
+
+    fn key(&self, _: usize) -> usize {
+        0
+    }
+
+    fn text(&self, at: usize) -> Option<Cow<'_, str>> {
+        (at == 0).then_some(Cow::Borrowed("—"))
+    }
+}
+
+impl ItemSource<usize> for AssetTags {}
+
 /// The Basic page schema, shared with its title/label contract tests.
 pub(crate) fn basic_rows() -> Vec<Param> {
     vec![
@@ -294,6 +313,13 @@ impl StackDialog for FileInfoDialog {
                             }
                             "cameraData" => {
                                 ParamRows::new(tl!("Camera Data"), &self.camera_params, Bind::bound(&mut self.camera_fields)).read_only(true).show(ui);
+                            }
+                            "assetTags" => {
+                                List::<usize>::new(tl!("Asset Tags")).fill().header(false).select(SelectMode::None).read_only(true).show_items(
+                                    ui,
+                                    &AssetTags,
+                                    &mut |_, _| ListRow::new(tl!("—")),
+                                );
                             }
                             "history" => {
                                 // design: allow[literal-size/points](File Info History's measured scrolling field height)
