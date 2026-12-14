@@ -164,10 +164,26 @@ fn layer_ignored(p: &Value, layer: LayerId) -> Vec<String> {
         .collect()
 }
 
+/// The character range `range` of a check of one `layer` (#14186): `[start, end]` within the text, or `None` without
+/// one. Opened while editing type, Check Spelling checks from the caret to the end of the text, or the selection.
+fn char_range(st: &crate::DocState, p: &Value) -> Result<Option<std::ops::Range<usize>>> {
+    let cmd = "edit.checkSpelling";
+    let Some(range) = p.get("range") else { return Ok(None) };
+    let bounds = range.as_array().filter(|a| a.len() == 2).and_then(|a| Some((a[0].as_u64()? as usize, a[1].as_u64()? as usize)));
+    let (start, end) = bounds.ok_or_else(|| bad(cmd, "`range` must be [start, end] in characters"))?;
+    let Some(layer) = p.get("layer").and_then(Value::as_u64).map(LayerId) else { return Err(bad(cmd, "`range` needs the type layer id as `layer`")) };
+    let len = text(&st.doc, layer).ok_or_else(|| bad(cmd, "`layer` is not a type layer"))?.chars().count();
+    if start > end || end > len {
+        return Err(bad(cmd, format!("`range` [{start}, {end}] is outside the layer's {len} characters")));
+    }
+    Ok(Some(start..end))
+}
+
 fn list(s: &Session, p: &Value) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let ok = accepted(s, p);
     let max = p.get("suggestions").and_then(Value::as_u64).unwrap_or(5) as usize;
+    let within = char_range(st, p)?;
     let mut out = Vec::new();
     let mut skipped = Vec::new();
     for (id, skip) in scope_layers(s, p)? {
@@ -195,6 +211,10 @@ fn list(s: &Session, p: &Value) -> Result<Value> {
         }
         let chars = char_offsets(t, &offsets);
         for (i, m) in found.iter().enumerate() {
+            // A word that only partly lies in the range was not measured; it keeps being listed, as before (#14186).
+            if within.as_ref().is_some_and(|r| chars[i * 2 + 1] <= r.start || chars[i * 2] >= r.end) {
+                continue;
+            }
             out.push(json!({
                 "layer": id.0, "start": chars[i * 2], "end": chars[i * 2 + 1],
                 "word": m.misspelling.word, "suggestions": m.suggestions,
@@ -385,7 +405,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Check Spelling…",
             menu: &["Edit"],
             shortcut: None,
-            params: r#"{"action":"list|change|changeAll|addToDictionary|removeFromDictionary|suggest"="list","allLayers":bool=true (false: the selected type layers),"layers":[id]? (with allLayers false: these layers instead of the selected ones),"layer":id|name? (check one layer),"from":id|null? (all layers: start at this type layer, go up and wrap; default: the active layer; null, or a `from` that is not a type layer: top to bottom),"ignore":[word|{"word","layer"}]? (Ignore All for this check: a word in every layer, or in that layer only),"suggestions":n=5; change: "layer"? (default: the active layer),"start","end" (chars),"word"? (verified),"replace"; changeAll: "word","replace"; addToDictionary/removeFromDictionary/suggest: "word"; suggest: "language":BCP-47? (default en-US; unsupported languages are not flagged)} → list: {"misspellings":[{"layer","start","end","word","suggestions","language","languageName"}],"count","skipped"?:[{"layer","reason":"hidden|locked","at"}] (only when the scope has them: type layers passed unchecked; "at": the misspellings listed before the run reaches it)} (an action records only a call without "action", as {"allLayers"} with its dialog on)"#,
+            params: r#"{"action":"list|change|changeAll|addToDictionary|removeFromDictionary|suggest"="list","allLayers":bool=true (false: the selected type layers),"layers":[id]? (with allLayers false: these layers instead of the selected ones),"layer":id|name? (check one layer),"range":[start,end]? (with a layer id: only the words in these characters, as when opened while editing type: from the caret to the end, or the selection),"from":id|null? (all layers: start at this type layer, go up and wrap; default: the active layer; null, or a `from` that is not a type layer: top to bottom),"ignore":[word|{"word","layer"}]? (Ignore All for this check: a word in every layer, or in that layer only),"suggestions":n=5; change: "layer"? (default: the active layer),"start","end" (chars),"word"? (verified),"replace"; changeAll: "word","replace"; addToDictionary/removeFromDictionary/suggest: "word"; suggest: "language":BCP-47? (default en-US; unsupported languages are not flagged)} → list: {"misspellings":[{"layer","start","end","word","suggestions","language","languageName"}],"count","skipped"?:[{"layer","reason":"hidden|locked","at"}] (only when the scope has them: type layers passed unchecked; "at": the misspellings listed before the run reaches it)} (an action records only a call without "action", as {"allLayers"} with its dialog on)"#,
             // Any open document, also one without type layers, where it lists nothing.
             enabled: crate::commands::has_doc,
             journal: true,

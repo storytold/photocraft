@@ -96,7 +96,9 @@ fn a_run_with_ignore_ignore_all_and_add_adds_no_state() {
     let (app, _, _) = two_layers("Teh brwon brwon xjqvzkwp");
     let mut h = open(app);
     let before = rows(h.state());
-    let revision = h.state().session.active().unwrap().revision;
+    // The highlight moves the active layer through the checked layers (#14188), which moves the revision on: compare
+    // the layers themselves.
+    let layers = h.state().session.active().unwrap().doc.layers.clone();
     press(&mut h, "Ignore");
     press(&mut h, "Ignore All");
     press(&mut h, "Add");
@@ -104,7 +106,7 @@ fn a_run_with_ignore_ignore_all_and_add_adds_no_state() {
     let app = h.state();
     assert!(app.ui.type_panels.spell.is_none());
     assert_eq!(rows(app), before);
-    assert_eq!(app.session.active().unwrap().revision, revision, "the document did not change");
+    assert!(app.session.active().unwrap().doc.layers == layers, "the document did not change");
 }
 
 #[test]
