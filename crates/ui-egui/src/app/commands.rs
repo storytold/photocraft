@@ -12,7 +12,23 @@ impl PhotocraftApp {
     }
 
     pub(crate) fn run_typed(&mut self, id: &str, params: Value) -> EngineResult<Value> {
-        let params = if id == "select.findLayers" { crate::layer_filter_ui::find::params_for_run(self, params) } else { params };
+        let mut params = if id == "select.findLayers" { crate::layer_filter_ui::find::params_for_run(self, params) } else { params };
+        // Type Mask deliberately keeps the original layer active. Its default text query
+        // still describes the live editor, without selecting the hidden working layer.
+        // Explicit layer selectors, stale edits and another document retain engine targeting.
+        if id == "type.info"
+            && (params.is_null() || params.is_object())
+            && params.get("layer").is_none_or(Value::is_null)
+            && let Some(edit) = crate::type_tool::active_edit(self).filter(|edit| edit.mask)
+        {
+            let layer = edit.layer;
+            if params.is_null() {
+                params = json!({});
+            }
+            if let Some(fields) = params.as_object_mut() {
+                fields.insert("layer".into(), json!(layer));
+            }
+        }
         let library_change = matches!(id, "actions.clearAll" | "actions.reset" | "actions.replace" | "actions.undoLibrary");
         if library_change && let Err(error) = actions::library::idle(self, id) {
             self.ui.status = error.clone();

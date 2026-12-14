@@ -957,7 +957,7 @@ pub fn layer_name(text: &str) -> String {
 }
 
 fn info(s: &Session, p: &Value) -> Result<Value> {
-    let id = layer_id(s, p)?;
+    let id = crate::commands::explicit_layer(s, p)?.or_else(|| s.type_info_default_layer()).map_or_else(|| layer_id(s, p), Ok)?;
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let l = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
     let LayerContent::Text(t) = &l.content else {

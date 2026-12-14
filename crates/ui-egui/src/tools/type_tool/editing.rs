@@ -313,6 +313,7 @@ fn commit_ending(app: &mut PhotocraftApp, by_user: bool) {
             crate::type_transform::reset(app);
             app.ui.text_edit = None;
             app.ui.text_edit_return_tool = None;
+            app.ui.type_mask_layer_changes = None;
         }
     }
 }
@@ -409,6 +410,7 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
         projects_glyphs = false;
     }
     let Some(ed) = app.ui.text_edit.take() else { return };
+    app.ui.type_mask_layer_changes = None;
     if let Some(tool) = app.ui.text_edit_return_tool.take()
         && app.ui.tool.is_type()
     {
@@ -493,7 +495,23 @@ fn user_ends_the_edit(app: &PhotocraftApp) -> bool {
 /// switch and passes `by_user` false, which is what keeps the unchanged edit from recording there
 /// (#12050 review c4502824764).
 fn worked_on_layer(app: &PhotocraftApp, ed: &TextEdit) -> bool {
-    app.session.active().is_some_and(|st| st.active_layer == Some(LayerId(ed.layer)))
+    app.session.active().is_some_and(|st| st.active_layer == Some(LayerId(ed.layer))) || mask_kept_layer(app, ed)
+}
+
+/// A mask's worker is deliberately inactive; only its unchanged original document/layer choice
+/// keeps that session open. A later selection, even one that returns to the original layer, ends it.
+fn mask_kept_layer(app: &PhotocraftApp, ed: &TextEdit) -> bool {
+    ed.mask
+        && edit_home(app, ed) == app.session.active_index()
+        && app.session.active().is_some_and(|st| text_layer(&st.doc, LayerId(ed.layer)).is_some())
+        && app.ui.type_mask_layer_changes == Some(app.session.active_layer_changes())
+}
+
+/// Only the document holding the live mask disables its Layers panel.
+pub(crate) fn mask_editing(app: &PhotocraftApp) -> bool {
+    app.ui.text_edit.as_ref().is_some_and(|ed| {
+        ed.mask && edit_home(app, ed) == app.session.active_index() && app.session.active().is_some_and(|st| text_layer(&st.doc, LayerId(ed.layer)).is_some())
+    })
 }
 
 /// Commit the edit once its layer is no longer the one worked on (#6483): another layer became
@@ -507,7 +525,7 @@ pub fn end_if_left(app: &mut PhotocraftApp) {
         return commit(app);
     }
     let Some(st) = app.session.active() else { return };
-    if st.active_layer == Some(layer) {
+    if st.active_layer == Some(layer) || mask_kept_layer(app, ed) {
         return;
     }
     // The selection just made stands: ending an empty Type Mask undoes its session, and undo
@@ -603,7 +621,37 @@ pub fn cancel(app: &mut PhotocraftApp) {
     {
         app.ui.tool = tool;
     }
-    undo_session(app, &ed);
+    app.ui.type_mask_layer_changes = None;
+    if ed.mask {
+        cancel_mask(app, &ed);
+    } else {
+        undo_session(app, &ed);
+    }
+}
+
+/// Remove only this mask's hidden worker in its owning document. An unrelated retained-layer
+/// edit may have ended its coalesced history run, so undo alone cannot always remove it.
+fn cancel_mask(app: &mut PhotocraftApp, ed: &TextEdit) {
+    let current = app.session.active_index();
+    let Some(home) = edit_home(app, ed) else { return };
+    if Some(home) != current {
+        app.session.set_active(home);
+    }
+    let chosen = app.session.active().map(|st| (st.active_layer, st.selected_layers.clone(), st.layer_anchor));
+    undo_session(app, ed);
+    let worker = LayerId(ed.layer);
+    if ed.created && app.session.active().is_some_and(|st| st.doc.layer(worker).is_some_and(|layer| !layer.visible && text_layer(&st.doc, worker).is_some())) {
+        let _ = app.run("layer.delete", json!({"layer": ed.layer}));
+    }
+    // Undo must not replace a layer selection made after the mask began.
+    if let Some((active, selected, anchor)) = chosen
+        && active != Some(worker)
+    {
+        let _ = app.session.restore_layer_selection(active, &selected, anchor);
+    }
+    if let Some(current) = current.filter(|current| *current != home) {
+        app.session.set_active(current);
+    }
 }
 
 /// Undo the session's history step, if it is still the latest. A Type Mask session can own more

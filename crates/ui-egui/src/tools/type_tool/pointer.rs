@@ -393,6 +393,7 @@ pub(crate) fn create_layer(app: &mut PhotocraftApp, mut p: serde_json::Value, ta
     let n = p.get("text").and_then(serde_json::Value::as_str).unwrap_or("").chars().count();
     let key = session_key(app);
     p["coalesce"] = json!(key);
+    let before = app.session.active().filter(|_| mask).map(|st| (st.active_layer, st.selected_layers.clone(), st.layer_anchor));
     // #17921: `type.create` is refused in Indexed Color, Bitmap and Multichannel documents, but the
     // tools still edit and show their text on this working layer there; the commit decides what it
     // becomes. Only this call makes it past the refusal.
@@ -422,6 +423,10 @@ pub(crate) fn create_layer(app: &mut PhotocraftApp, mut p: serde_json::Value, ta
     // instead, and committing turns it into the selection.
     if mask {
         let _ = app.run("layer.setProps", json!({"layer": id, "visible": false, "coalesce": key}));
+        if let Some((active, selected, anchor)) = &before {
+            let _ = app.session.restore_layer_selection(*active, selected, *anchor);
+        }
+        app.ui.type_mask_layer_changes = Some(app.session.active_layer_changes());
     }
     // Like Photoshop: the placeholder is selected, so typing replaces it.
     app.ui.text_edit = Some(TextEdit { layer: id, document: active_doc_id(app), caret: n, anchor: 0, session: key, created: true, mask });

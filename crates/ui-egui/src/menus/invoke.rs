@@ -978,36 +978,22 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             app.run(id, params.clone())
         })()),
         "type.pasteLoremIpsum" if app.ui.text_edit.is_none() && params.as_object().is_none_or(|object| object.is_empty()) => Some(Ok(Value::Null)),
-        "type.increaseSize" | "type.decreaseSize" | "type.increaseSizeMore" | "type.decreaseSizeMore"
-            if params.as_object().is_none_or(|object| object.is_empty()) =>
-        {
-            Some((|| {
-                if crate::type_tool::step_bare_caret_size(app, id) {
-                    return Ok(Value::Null);
+        command if steps_type_size(command) && params.as_object().is_none_or(|object| object.is_empty()) => Some((|| {
+            if crate::type_tool::step_bare_caret_size(app, id) {
+                return Ok(Value::Null);
+            }
+            let target = type_command_target(app).ok_or("the active layer is not a type layer")?;
+            app.run(id, target)
+        })()),
+        command if formats_type(command) && ["layer", "layers", "range"].iter().all(|key| params.get(key).is_none()) => Some((|| {
+            let Some(mut target) = crate::type_tool::formatting_params(app) else { return app.run(id, params.clone()) };
+            if let Some(properties) = params.as_object() {
+                for (key, value) in properties {
+                    target[key] = value.clone();
                 }
-                let target = type_command_target(app).ok_or("the active layer is not a type layer")?;
-                app.run(id, target)
-            })())
-        }
-        command
-            if (command.starts_with("type.antiAlias.")
-                || command.starts_with("type.orientation.")
-                || command.starts_with("type.openType.")
-                || matches!(command, "type.warpText" | "type.loadDefaultTypeStyles"))
-                && params.get("layer").is_none()
-                && params.get("layers").is_none()
-                && params.get("range").is_none() =>
-        {
-            Some((|| {
-                let Some(mut target) = crate::type_tool::formatting_params(app) else { return app.run(id, params.clone()) };
-                if let Some(properties) = params.as_object() {
-                    for (key, value) in properties {
-                        target[key] = value.clone();
-                    }
-                }
-                app.run(id, target)
-            })())
-        }
+            }
+            app.run(id, target)
+        })()),
         "type.editText" => Some((|| {
             crate::type_tool::edit_active(app, ctx)?;
             if let Some(focus) = ctx.memory(|memory| memory.focused()) {
@@ -1039,6 +1025,19 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
         }
         _ => None,
     }
+}
+
+/// Commands already dispatched to the edited text or selected Type layers, rather than the
+/// active layer. The enabled check must use that same target while a mask keeps a pixel layer active.
+pub(super) fn formats_type(id: &str) -> bool {
+    id.starts_with("type.antiAlias.")
+        || id.starts_with("type.orientation.")
+        || id.starts_with("type.openType.")
+        || matches!(id, "type.warpText" | "type.loadDefaultTypeStyles")
+}
+
+pub(super) fn steps_type_size(id: &str) -> bool {
+    matches!(id, "type.increaseSize" | "type.decreaseSize" | "type.increaseSizeMore" | "type.decreaseSizeMore")
 }
 
 /// Whether keyboard focus is on a framework text editor (the type editor is the one open while `text_edit` is set).

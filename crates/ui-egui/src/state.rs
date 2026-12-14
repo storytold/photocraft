@@ -295,6 +295,10 @@ pub struct UiState {
     /// Tool to restore when an inline type edit session commits or cancels (e.g. Move tool, #1132).
     #[serde(skip)]
     pub text_edit_return_tool: Option<Tool>,
+    /// The layer-change marker after a Type Mask gave the original layer selection back.
+    /// A later explicit layer choice must still end the edit (#12078).
+    #[serde(skip)]
+    pub type_mask_layer_changes: Option<u64>,
     /// Ctrl/Cmd Type-tool gesture; never saved or restored.
     #[serde(skip)]
     pub type_transform: Option<TypeTransform>,
@@ -633,6 +637,7 @@ impl Default for UiState {
             type_size_overrides: HashMap::new(),
             type_size_default_choice: None,
             text_edit_return_tool: None,
+            type_mask_layer_changes: None,
             type_transform: None,
             type_transform_pivot: None,
             layer_field_commit: None,
