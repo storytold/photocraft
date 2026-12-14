@@ -169,8 +169,7 @@ impl<'a> NumberCell<'a> {
         }
         let mut out = NumberCellOutput { events: EditEvents::default(), out_of_range: None, rounded: false, focused: false };
         Field::new(caption.clone()).enabled(enabled).side(side).sizing(Sizing::Content).show(ui, |ui, _| {
-            let mut field =
-                NumberField::named(caption.clone(), value.reborrowed())
+            let mut field = NumberField::named(caption.clone(), value.reborrowed())
                 .range(range.clone())
                 .leading_plus_absolute(leading_plus_absolute)
                 .scrub_by_label()
