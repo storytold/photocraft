@@ -1,6 +1,8 @@
 //! #17820: the Tool Presets panel menu's preset sets. Reset and the bundled and saved sets ask OK / Cancel / Append and
 //! then whether to save first; Save Tool Presets… writes every preset and lists the file by name; Load appends; Replace
 //! asks to save and then loads in place of the list; a broken file is refused in an alert and changes nothing.
+// The scripted file service and real files are the desktop's.
+#![cfg(not(target_arch = "wasm32"))]
 
 use craft::host::{Picked, ScriptedFiles};
 use craft::ui::runtime::commands::CommandRef;

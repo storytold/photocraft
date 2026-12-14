@@ -2059,7 +2059,7 @@ mod tool_presets_highlight_tests;
 #[path = "preset_panels/tool_presets_new_dialog_tests.rs"]
 mod tool_presets_new_dialog_tests;
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 #[path = "preset_panels/tool_preset_sets_tests.rs"]
 mod tool_preset_sets_tests;
 
