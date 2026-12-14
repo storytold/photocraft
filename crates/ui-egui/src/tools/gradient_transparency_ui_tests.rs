@@ -10,16 +10,17 @@ use serde_json::json;
 use crate::PhotocraftApp;
 use crate::canvas::ToolEvent;
 use crate::state::Tool;
-use crate::theme::ThemeKind;
 
 /// An 800 × 600 document with the Gradient tool, a white foreground and Foreground to Transparent.
-fn app() -> PhotocraftApp {
+fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 800, "height": 600})).unwrap();
     app.run("tools.setColors", json!({"foreground": "#ffffff"})).unwrap();
     app.run("gradient.presets.select", json!({"preset": "Foreground to Transparent"})).unwrap();
     app.sync_views();
     app.ui.tool = Tool::Gradient;
+    crate::theme::install_fonts(app.ctx());
+    crate::theme::apply(app.ctx(), &crate::theme::AppTheme::pro());
     app
 }
 
@@ -53,9 +54,8 @@ fn classic_mode_still_honours_the_checkbox() {
     assert!((channel_after_drag(true, true, 175) - 0.874).abs() < 0.03, "on: fades");
 }
 
-fn shows_transparency(app: PhotocraftApp) -> bool {
-    let mut h = Harness::builder().with_size(vec2(1800.0, 400.0)).build_ui_state(|ui, app| crate::panels::options_bar(app, ui), app);
-    PhotocraftApp::setup_context(&h.ctx, ThemeKind::ProMedium);
+fn shows_transparency(app: Box<PhotocraftApp>) -> bool {
+    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1800.0, 400.0)).build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::panels::options_bar(app, ui), app);
     h.run_steps(4);
     h.query_all_by_label("Transparency").next().is_some()
 }
