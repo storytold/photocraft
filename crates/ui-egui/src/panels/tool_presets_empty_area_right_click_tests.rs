@@ -56,8 +56,17 @@ fn click(h: &mut H, at: Pos2, button: PointerButton) {
     h.run_steps(3);
 }
 
-fn menu_rows(h: &H) -> usize {
-    h.query_all_by_role(Role::MenuItem).count()
+/// The labels of the rows of the open popup menus (the menu bar's titles are not in a popup).
+fn menu_rows(h: &H) -> Vec<String> {
+    let is_row = |role: Role| matches!(role, Role::MenuItem | Role::MenuItemCheckBox | Role::MenuItemRadio);
+    h.query_all_by_role(Role::Menu)
+        .flat_map(|menu| {
+            menu.children_recursive()
+                .filter(|node| is_row(node.accesskit_node().role()))
+                .map(|node| node.accesskit_node().label().unwrap_or_default().to_string())
+                .collect::<Vec<_>>()
+        })
+        .collect()
 }
 
 fn selected(h: &H) -> Option<String> {
@@ -69,9 +78,9 @@ fn a_right_click_below_the_rows_opens_no_menu_with_or_without_a_selection() -> R
     for selection in [None, Some(LAST)] {
         let mut h = open_panel(selection)?;
         let at = below_the_rows(&h);
-        assert_eq!(menu_rows(&h), 0, "no menu before the click ({selection:?})");
+        assert_eq!(menu_rows(&h), Vec::<String>::new(), "no menu before the click ({selection:?})");
         click(&mut h, at, PointerButton::Secondary);
-        assert_eq!(menu_rows(&h), 0, "a right-click below the rows opens no menu ({selection:?})");
+        assert_eq!(menu_rows(&h), Vec::<String>::new(), "a right-click below the rows opens no menu ({selection:?})");
         assert_eq!(selected(&h).as_deref(), selection, "the selection stays ({selection:?})");
     }
     Ok(())
@@ -82,8 +91,8 @@ fn a_right_click_on_a_row_still_opens_its_menu() -> Result<(), String> {
     let mut h = open_panel(Some(LAST))?;
     let at = row(&h, FIRST).center();
     click(&mut h, at, PointerButton::Secondary);
-    assert!(menu_rows(&h) > 0, "a right-click on a row opens its menu");
-    assert!(h.query_by_label_contains("Rename").is_some(), "the row menu offers Rename");
+    let rows = menu_rows(&h);
+    assert!(rows.iter().any(|row| row.starts_with("Rename")), "a right-click on a row opens its menu with Rename: {rows:?}");
     Ok(())
 }
 
@@ -93,6 +102,6 @@ fn a_left_click_below_the_rows_keeps_the_selection() -> Result<(), String> {
     let at = below_the_rows(&h);
     click(&mut h, at, PointerButton::Primary);
     assert_eq!(selected(&h).as_deref(), Some(LAST), "a left click on the empty area does not deselect");
-    assert_eq!(menu_rows(&h), 0, "and opens no menu");
+    assert_eq!(menu_rows(&h), Vec::<String>::new(), "and opens no menu");
     Ok(())
 }
