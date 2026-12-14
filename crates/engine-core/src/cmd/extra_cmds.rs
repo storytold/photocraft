@@ -820,10 +820,14 @@ fn toggle_mask(s: &mut Session, p: &Value, key: &str) -> Result<Value> {
         (_, None) => "Link/Unlink Layer Mask",
     };
     let v = s.edit(label, |doc, _| {
+        // Disabling or enabling the mask of a Pattern Fill leaves its tiles where they are (#19912).
+        let anchor = crate::pattern_cmds::fill_anchor(doc, id);
         let m = doc.layer_mut(id).and_then(|l| l.mask.as_mut()).ok_or(EngineError::Other("the layer has no layer mask".into()))?;
         let slot = if key == "enabled" { &mut m.enabled } else { &mut m.linked };
         *slot = p.get(key).and_then(Value::as_bool).unwrap_or(!*slot);
-        Ok(*slot)
+        let v = *slot;
+        crate::pattern_cmds::keep_tiles_in_place(doc, id, anchor);
+        Ok(v)
     })?;
     Ok(json!({ key: v }))
 }
