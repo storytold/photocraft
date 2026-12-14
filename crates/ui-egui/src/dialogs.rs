@@ -169,7 +169,7 @@ pub(crate) mod params {
             cancel: Some(filter_dialog::cancel),
             ..ParamFamily::new(|key| key == contact_sheet_ui::COMMAND, contact_sheet_ui::run)
         },
-        ParamFamily { cancel: Some(filter_dialog::cancel), ..ParamFamily::new(file_forms::owns, file_forms::run) },
+        ParamFamily { check: Some(file_forms::check), cancel: Some(filter_dialog::cancel), ..ParamFamily::new(file_forms::owns, file_forms::run) },
         ParamFamily { listing: Some(stack_dialog::listing), ..ParamFamily::new(stack_dialog::owns, stack_dialog::run) },
         ParamFamily { footer: Some(super::hdr_sources_dialog::footer), ..ParamFamily::new(super::hdr_sources_dialog::owns, super::hdr_sources_dialog::run) },
         ParamFamily::new(super::hdr_manual_ev::owns, super::hdr_manual_ev::run),
@@ -199,11 +199,18 @@ pub(crate) mod params {
             cancel: Some(filter_dialog::cancel),
             ..ParamFamily::new(|key| key == crate::view_cmds::dialogs::DATA_SETS, crate::view_cmds::dialogs::data_sets_run)
         },
-        // Layer Comps to Files holds OK until its destination is judged, so a refusal leaves the dialog open (#13953).
+        // Layer Comps to Files holds OK until its destination is judged, so a refusal leaves the dialog open (#13953);
+        // Layers to Files the same (#13969).
         ParamFamily {
             check: Some(crate::view_cmds::dialogs::comps_destination_check),
             cancel: Some(filter_dialog::cancel),
-            ..ParamFamily::new(|key| key == "file.export.layerCompsToFiles", filter_dialog::run)
+            ..ParamFamily::new(|key| matches!(key, "file.export.layerCompsToFiles" | "file.export.layersToFiles"), filter_dialog::run)
+        },
+        // Artboards to PDF keeps its dialog open on a destination that does not exist (#13657).
+        ParamFamily {
+            check: Some(crate::view_cmds::dialogs::artboards_pdf_destination_check),
+            cancel: Some(filter_dialog::cancel),
+            ..ParamFamily::new(|key| key == "file.export.artboardsToPdf", filter_dialog::run)
         },
         ParamFamily { cancel: Some(filter_dialog::cancel), ..ParamFamily::new(crate::view_cmds::dialogs::is_form, filter_dialog::run) },
         crate::prefs_ui::PRESETS_FAMILY,
@@ -414,7 +421,7 @@ pub(crate) mod params {
         for id in hosted(app) {
             let key = key_of(app, id);
             let Some(dialog) = dialog_mut(app, id) else { continue };
-            let (colour, path, dropper, listing, footer, range) = (
+            let (colour, path, dropper, listing, footer, mut range) = (
                 dialog.take_color_request(),
                 dialog.pick_path(),
                 dialog.take_eyedropper(),
@@ -422,6 +429,19 @@ pub(crate) mod params {
                 dialog.take_action(),
                 dialog.take_range_alert(),
             );
+            // Contact Sheet II words its range alerts as the reference does (#13691), from the rows edited in the pass.
+            if key.as_deref() == Some(contact_sheet_ui::COMMAND) {
+                let edited = dialog.take_edited();
+                if range.is_some()
+                    && let Some(message) = contact_sheet_ui::range_message(ctx, dialog.fields(), &edited)
+                {
+                    range = Some(craft::ui::dialog::Alert::new(tl!("Contact Sheet II"), message));
+                }
+                // The caption size row's own alerts (#13690).
+                if let Some(message) = contact_sheet_ui::take_font_size_alert(ctx) {
+                    range = Some(craft::ui::dialog::Alert::new(tl!("Contact Sheet II"), message));
+                }
+            }
             if let Some(alert) = range {
                 let _ = alerts::show(app, alert);
             }
@@ -564,8 +584,12 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     disk_change_prompt::answer,
     rasterize_prompt::answer,
     crate::tools::perspective_crop_ui::answer,
+    crate::tools::perspective_crop_ui::switch_answer,
+    crate::tools::perspective_crop_ui::invalid_answer,
     live_shape_prompt::answer,
     video_transform_prompt::answer,
+    crate::menus::invoke::answer_point_overflow,
+    move_background_prompt::answer,
     replace_layer_mask_prompt::answer,
     replace_vector_mask_prompt::answer,
     assign_profile_layers_alert::answer,
@@ -649,6 +673,8 @@ pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
     crate::variables_ui::take,
     convert_profile_adjustment_alert::take_host_closes,
     crate::actions::dialogs::take_stops,
+    // Not a finished dialog's result: what the open Batch form's Source check boxes changed this pass.
+    crate::view_cmds::dialogs::batch_source_take,
 ];
 
 /// Runs the answers of every dialog that finished: parameter dialogs, prompts, then each family's own results. It runs
@@ -703,12 +729,12 @@ pub fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId) -> Re
         && let Some(authorize) = app.services.automation_command.as_ref()
         && let Some((command, params)) = crate::control::dialogs::hosted_command(app, id)
     {
-        authorize(&command, &params)?;
+        authorize(&command, &params).map_err(|error| error.to_string())?;
     }
     // Synthetic input answering Save on the unsaved-changes prompt is judged as `file.save`, as a control answer is.
     #[cfg(not(target_arch = "wasm32"))]
     if app.automation_input && crate::control::dialogs::is_save_answer(app, id) {
-        crate::discard_ui::authorize_save(app, false)?;
+        crate::discard_ui::authorize_save(app, false).map_err(|error| error.to_string())?;
     }
     if !app.framework.dialogs.confirm_by_id(ctx, id) {
         if app.framework.dialogs.held_state(id) != Some(HeldOk::Waiting) {
@@ -962,6 +988,8 @@ pub(crate) mod contact_sheet_ui;
 pub mod count_group_name_ui;
 pub mod credits;
 pub mod dds_options_ui;
+#[cfg(test)]
+mod define_brush_name_dialog_tests;
 mod define_name;
 mod define_pattern_dialog;
 #[cfg(test)]
@@ -973,6 +1001,8 @@ pub mod delete_layer_prompt;
 pub mod discard_ui;
 pub mod disk_change_prompt;
 pub mod distort_ui;
+#[cfg(test)]
+mod droplet_ok_validation_tests;
 #[cfg(test)]
 mod duplicate_layer_layout_tests;
 #[cfg(test)]
@@ -1012,6 +1042,7 @@ pub mod live_shape_prompt;
 pub mod mask_trash_prompt;
 pub mod merge_channels_ui;
 pub(crate) mod mode_change_vibrance;
+pub(crate) mod move_background_prompt;
 pub mod new_doc_ui;
 pub mod new_group_ui;
 pub mod new_guide_ui;

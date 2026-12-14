@@ -157,8 +157,23 @@ fn add_abr_presets(s: &mut Session, p: &Value, group: String, imp: photocraft_io
     // A file whose name matches a group already in the library becomes a new group beside it, as
     // in Photoshop, unless `replace` asks to drop that group's own presets first: the group name
     // is only the file name, and the library is outside document history (#10640).
+    // The brush to select is ready before the library changes: a tip that fails to load leaves the
+    // library as it was, so a retry can't add the group twice.
+    let picked = match imp.presets.first() {
+        Some(pr) if p.get("select").and_then(Value::as_bool).unwrap_or(false) => {
+            let mut b = pr.brush.clone().picked_over(&s.tools.brush);
+            // Opacity takes 1-100 %, as `tools.setBrush` floors it: a preset saved at 0 % would show
+            // 1 % but paint nothing (#11812).
+            b.opacity = b.opacity.max(0.01);
+            s.load_brush_tips(&mut b).map_err(|e| bad("brush.presets.importAbr", e))?;
+            Some(b)
+        }
+        _ => None,
+    };
     let group = if p.get("replace").and_then(Value::as_bool).unwrap_or(false) {
         std::sync::Arc::make_mut(&mut *s.tools.presets).retain(|x| x.builtin || x.group != group);
+        // Before the new names arrive: a reference to a replaced preset mustn't land on its namesake.
+        s.tools.forget_missing_presets();
         group
     } else {
         // One pass over the library, not one per numbered candidate.
@@ -174,16 +189,15 @@ fn add_abr_presets(s: &mut Session, p: &Value, group: String, imp: photocraft_io
         std::sync::Arc::make_mut(&mut *s.tools.presets).push(preset);
     }
     s.brush_presets_changed();
-    if p.get("select").and_then(Value::as_bool).unwrap_or(false)
+    if let Some(b) = picked
         && let Some(first) = names.first()
-        && let Some(pr) = photocraft_paint::presets::find(&s.tools.presets, first)
     {
-        let mut b = pr.brush.clone().picked_over(&s.tools.brush);
-        // Opacity takes 1-100 %, as `tools.setBrush` floors it: a preset saved at 0 % would show
-        // 1 % but paint nothing (#11812).
-        b.opacity = b.opacity.max(0.01);
-        s.load_brush_tips(&mut b).map_err(|e| bad("brush.presets.importAbr", e))?;
         *s.tools.brush = b;
+        // The picked preset is current, like Define Brush Preset's (an unnamed Update targets it).
+        // Its name was made unique above, so it is the first entry of that name.
+        s.tools.current_preset = Some(first.clone());
+        s.tools.current_preset_occurrence = 0;
+        s.tools.pending_preset_entry = None;
         s.tools.brush_changed();
     }
     // Distinct folder paths the file brought (its Photoshop folders, nested inside `group`).
@@ -277,6 +291,8 @@ fn import_image(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("select").and_then(Value::as_bool).unwrap_or(true) {
         *s.tools.brush = brush;
         s.tools.current_preset = Some(name.clone());
+        s.tools.current_preset_occurrence = 0;
+        s.tools.pending_preset_entry = None;
         s.tools.brush_changed();
     }
     Ok(json!({ "name": name, "width": tw, "height": th }))
