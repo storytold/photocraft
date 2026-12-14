@@ -102,6 +102,11 @@ fn western_and_legacy_tags_resolve() {
     assert_eq!(lang_from_tag("ja-JP"), Some(lang("ja")));
     assert_eq!(lang_from_tag("cs_CZ.UTF-8"), Some(lang("cs")));
     assert_eq!(lang_from_tag("cs-CZ"), Some(lang("cs")));
+    let sk = lang("sk");
+    assert_eq!(lang_from_tag("sk-SK"), Some(sk));
+    assert_eq!(lang_from_tag("sk_SK.UTF-8"), Some(sk));
+    assert_eq!(sk.name(), "Slovenčina");
+    assert_eq!(tr(sk, "Save"), "Uložiť");
     for (tag, code) in [
         ("fr_FR", "fr"),
         ("de_DE", "de"),
