@@ -221,7 +221,7 @@ fn smart_cache_fallback_smoothing_failure_rolls_back_the_real_edit_and_then_can_
             let layer = doc.layer_mut(active.unwrap()).unwrap();
             let cache = layer.surface().unwrap().clone();
             layer.content = LayerContent::Smart(photocraft_doc::SmartObject::new(
-                photocraft_doc::SmartSource::Embedded { file_name: "synthetic-invalid.png".into(), bytes: std::sync::Arc::new(b"not a PNG".to_vec()) },
+                photocraft_doc::SmartSource::Embedded { file_name: "synthetic-invalid.psd".into(), bytes: std::sync::Arc::new(b"8BPS".to_vec()) },
                 photocraft_geom::Affine::IDENTITY,
                 Some(cache),
             ));
