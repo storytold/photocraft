@@ -129,15 +129,16 @@ Ranked; each item links to its gap entry. Pick from the top unless an issue is a
 
 The 0.7 / 0.8 / 0.9 rows that stood here before are no longer upcoming milestones: their
 versions shipped (v0.7.0, v0.8.2, v0.9.0, see Releases above). What those plans promised
-beyond what those releases carried stays below as unversioned work, and two scope items
-did ship since: detachable floating panels (UI.5, top of this page) and the Color panel
-spectrum field (v0.9.0 release notes).
+beyond what those releases carried stays below as unversioned work, and three scope items
+did ship since: detachable floating panels (UI.5, top of this page), the Color panel
+spectrum field (v0.9.0 release notes) and the right-click menu during Free Transform
+(TOOL-214-5 in the [scorecard](scorecard.md)).
 
 | Next work | Scope | Estimate |
 |---|---|---:|
-| "files you can trust" (planned as 0.7) | Current focus 1 plus JPEG Options, AVIF read, Photoshop PDF read | 200–320 h |
+| "files you can trust" (planned as 0.7) | Current focus 1 plus JPEG Options' Matte and progressive Scans, AVIF read, editable text and vector layers in the app's Photoshop PDF read | 200–320 h |
 | "fast enough" (planned as 0.8) | Current focus 2; GPU tiling past the texture limit (#49); complex layout documents | 200–350 h |
-| "feels like Photoshop" (planned as 0.9) | Current focus 4 and 5; transform context menu | 300–500 h |
+| "feels like Photoshop" (planned as 0.9) | Current focus 4 and 5 | 300–500 h |
 | Beta | All of the above, type depth, Select and Mask / Content-Aware Fill workspaces, Hindi/Arabic/Vietnamese + RTL, bug backlog under 100 | 1,100–1,800 h total |
 | Later, needs owner decisions | AI backend (#41), plug-in hosting (.8BF / UXP), scripting compatibility | 550–1,050 h |
 
