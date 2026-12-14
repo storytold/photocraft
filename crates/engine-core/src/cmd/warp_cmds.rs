@@ -289,10 +289,16 @@ fn warp_layer(
         LayerContent::Shape(sh) => crate::vector_cmds::map_shape(sh, None, Some(w))?,
         LayerContent::Smart(sm) => {
             // Store in source space: undo the placement (affine, or Distort / Perspective) around the warp.
-            let inv = crate::smart_cmds::placement(sm).inverse().ok_or_else(|| EngineError::Other("the smart object's transform is degenerate".into()))?;
+            let place = crate::smart_cmds::placement(sm);
+            let inv = place.inverse().ok_or_else(|| EngineError::Other("the smart object's transform is degenerate".into()))?;
             let corners =
                 [[w.bounds[0], w.bounds[1]], [w.bounds[2], w.bounds[1]], [w.bounds[2], w.bounds[3]], [w.bounds[0], w.bounds[3]]].map(|p| hom_apply(&inv, p));
             let sb = corners.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]);
+            // Whether the warp box maps onto the axis-aligned box `sb` corner for corner: then
+            // `sb` is the box the warp is stored over. A rotated, flipped or distorted placement isn't.
+            let tol = 1e-6 * (1.0 + sb.iter().fold(0.0f64, |a, v| a.max(v.abs())));
+            let box_corners = [[sb[0], sb[1]], [sb[2], sb[1]], [sb[2], sb[3]], [sb[0], sb[3]]];
+            let upright = corners.iter().zip(box_corners).all(|(c, e)| (c[0] - e[0]).abs() <= tol && (c[1] - e[1]).abs() <= tol);
             let src_warp = match w.style {
                 WarpStyle::None => None,
                 WarpStyle::Custom => {
@@ -300,9 +306,11 @@ fn warp_layer(
                     // A `mesh` parameter's knots span the contents, not the warp box's image (#4113).
                     match frames.and_then(|f| f.get(&l.id)).and_then(|&c| content_frame_warp(&mesh, c, sb)) {
                         Some(cw) => Some(cw),
+                        None if !upright => Some(placed_warp(w, &place, &inv, sb).unwrap_or_else(|| Warp::custom(mesh, sb))),
                         None => Some(Warp::custom(mesh, sb)),
                     }
                 }
+                WarpStyle::Cylinder if !upright => placed_warp(w, &place, &inv, sb).or_else(|| cylinder_in_source(w, &inv, sb)),
                 WarpStyle::Cylinder => cylinder_in_source(w, &inv, sb),
                 _ => Some(Warp { bounds: sb, mesh: None, ..w.clone() }),
             };
@@ -442,6 +450,194 @@ fn content_frame_warp(mesh: &BezierMesh, c: [f64; 4], b: [f64; 4]) -> Option<War
     let rows = pad(&rows, top, bottom)?;
     let m = BezierMesh { us, vs, points: rows.into_iter().flatten().collect() };
     m.is_valid().then(|| Warp::custom(m, t))
+}
+
+/// The stored warp of a smart object whose placement `place` (inverse `inv`) is rotated or
+/// distorted: a mesh over the source box `sb` that sends each source point where the document
+/// warp `w` sends the point it is placed at, expressed back in source space. Storing the mesh over
+/// the bounding box of the skewed warp box instead would cancel the placement (#10325).
+fn placed_warp(w: &Warp, place: &Homography, inv: &Homography, sb: [f64; 4]) -> Option<Warp> {
+    let (m, b) = (w.to_mesh(1, 1), w.bounds);
+    let (bw, bh) = (b[2] - b[0], b[3] - b[1]);
+    if !(bw > 0.0 && bh > 0.0) {
+        return None;
+    }
+    let at = |u: f64, v: f64| hom_apply(place, [sb[0] + u * (sb[2] - sb[0]), sb[1] + v * (sb[3] - sb[1])]);
+    let f = |u: f64, v: f64| {
+        let p = at(u, v);
+        hom_apply(inv, eval_extended(&m, (p[0] - b[0]) / bw, (p[1] - b[1]) / bh))
+    };
+    // The distance, in document pixels, between where the fitted `mesh` and the document warp put
+    // the points that land inside the warp box (the contents): the worst of it, and the worst in
+    // each patch column and patch row.
+    let error = |mesh: &BezierMesh| {
+        let k = (4 * (mesh.us.len().max(mesh.vs.len()) - 1) + 1).clamp(65, 257);
+        let cell = |knots: &[f64], x: f64| knots[1..knots.len() - 1].partition_point(|&q| q < x);
+        let (mut worst, mut cols, mut rows) = (0.0f64, vec![0.0f64; mesh.us.len() - 1], vec![0.0f64; mesh.vs.len() - 1]);
+        for j in 0..k {
+            for i in 0..k {
+                let (u, v) = (i as f64 / (k - 1) as f64, j as f64 / (k - 1) as f64);
+                let p = at(u, v);
+                let (s, t) = ((p[0] - b[0]) / bw, (p[1] - b[1]) / bh);
+                if !(0.0..=1.0).contains(&s) || !(0.0..=1.0).contains(&t) {
+                    continue;
+                }
+                let (want, got) = (eval_extended(&m, s, t), hom_apply(place, mesh.eval(u, v)));
+                let d = (want[0] - got[0]).hypot(want[1] - got[1]);
+                let d = if d.is_nan() { f64::INFINITY } else { d };
+                worst = worst.max(d);
+                let (ci, ri) = (cell(&mesh.us, u), cell(&mesh.vs, v));
+                cols[ci] = cols[ci].max(d);
+                rows[ri] = rows[ri].max(d);
+            }
+        }
+        (worst, cols, rows)
+    };
+    let mut best: Option<(f64, BezierMesh)> = None;
+    fn consider(best: &mut Option<(f64, BezierMesh)>, mesh: BezierMesh, e: f64) {
+        if best.as_ref().is_none_or(|(be, _)| e < *be) {
+            *best = Some((e, mesh));
+        }
+    }
+    // The knots on the warp's own seams first, where the placement keeps the axes (then the fit
+    // is exact).
+    if let Some((us, vs)) = seam_knots(&m, inv, b, sb) {
+        let mesh = BezierMesh::fit(&f, us, vs);
+        if mesh.is_valid() {
+            let e = error(&mesh).0;
+            consider(&mut best, mesh, e);
+        }
+    }
+    // Then patches, from as many as the warp's own mesh (at least 4) up to 64, until the fit is
+    // within `PLACED_FIT_TOLERANCE`; the best fit is kept if none gets there. A seam of the
+    // warp that crosses the patches at an angle (a rotated placement) puts the error in the
+    // patches it crosses, so the knots go where the error is, as well as spread evenly.
+    let n0 = m.us.len().max(m.vs.len()).saturating_sub(1).clamp(4, 64);
+    let mut n = n0;
+    while best.as_ref().is_none_or(|(e, _)| *e > PLACED_FIT_TOLERANCE) {
+        let knots: Vec<f64> = (0..=n).map(|i| i as f64 / n as f64).collect();
+        let mesh = BezierMesh::fit(&f, knots.clone(), knots);
+        if mesh.is_valid() {
+            let e = error(&mesh).0;
+            consider(&mut best, mesh, e);
+        }
+        if n >= 64 {
+            break;
+        }
+        n = (n * 2).min(64);
+    }
+    if best.as_ref().is_none_or(|(e, _)| *e > PLACED_FIT_TOLERANCE) {
+        let knots: Vec<f64> = (0..=n0).map(|i| i as f64 / n0 as f64).collect();
+        let (mut us, mut vs) = (knots.clone(), knots);
+        // Each round splits the patch columns and rows with the most error; at most 32 rounds.
+        for _ in 0..32 {
+            let mesh = BezierMesh::fit(&f, us.clone(), vs.clone());
+            if !mesh.is_valid() {
+                break;
+            }
+            let (e, cols, rows) = error(&mesh);
+            consider(&mut best, mesh, e);
+            if e <= PLACED_FIT_TOLERANCE {
+                break;
+            }
+            let grown = split_worst(&mut us, &cols) | split_worst(&mut vs, &rows);
+            if !grown {
+                break;
+            }
+        }
+    }
+    best.map(|(_, mesh)| Warp::custom(mesh, sb))
+}
+
+/// Splits in the middle the cells of `knots` whose error in `errs` is within half of the worst
+/// (the worst first), while there is room for 64 cells. Whether any was split.
+fn split_worst(knots: &mut Vec<f64>, errs: &[f64]) -> bool {
+    let worst = errs.iter().copied().fold(0.0f64, f64::max);
+    let mut order: Vec<usize> = (0..errs.len()).filter(|&i| errs[i] > 0.5 * worst && errs[i] > PLACED_FIT_TOLERANCE).collect();
+    order.sort_by(|&a, &b| errs[b].total_cmp(&errs[a]));
+    order.truncate(64usize.saturating_sub(errs.len()));
+    order.sort_unstable_by(|a, b| b.cmp(a));
+    for &i in &order {
+        let mid = 0.5 * (knots[i] + knots[i + 1]);
+        knots.insert(i + 1, mid);
+    }
+    !order.is_empty()
+}
+
+/// How far, in document pixels, [`placed_warp`]'s fit may stray from the document warp inside the
+/// contents before it takes more patches.
+const PLACED_FIT_TOLERANCE: f64 = 0.25;
+
+/// The knots, over the source box `sb`, that put the patch seams of the warp mesh `m` (over the
+/// document box `b`) on the fit's patch edges, for a placement `inv` (its inverse) that keeps the
+/// axes: scales, flips and moves, or turns by a multiple of 90 degrees. The warp then is bicubic
+/// on each patch, and the fit exact. `None` for any other placement.
+fn seam_knots(m: &BezierMesh, inv: &Homography, b: [f64; 4], sb: [f64; 4]) -> Option<(Vec<f64>, Vec<f64>)> {
+    let h = inv.0;
+    let (sw, sh) = (sb[2] - sb[0], sb[3] - sb[1]);
+    let small = |a: f64, c: f64, d: f64| a.abs() <= 1e-9 * (c.abs() + d.abs());
+    if !(sw > 0.0 && sh > 0.0) || h[8] == 0.0 || h[6] != 0.0 || h[7] != 0.0 {
+        return None;
+    }
+    let straight = small(h[1], h[0], h[4]) && small(h[3], h[0], h[4]);
+    let swapped = small(h[0], h[1], h[3]) && small(h[4], h[1], h[3]);
+    // A seam of the warp at normalised `s` across / `t` down, as the source coordinate it lands on.
+    let seam_x = |s: f64, axis: usize| hom_apply(inv, [b[0] + s * (b[2] - b[0]), b[1]])[axis];
+    let seam_y = |t: f64, axis: usize| hom_apply(inv, [b[0], b[1] + t * (b[3] - b[1])])[axis];
+    let (us, vs): (Vec<f64>, Vec<f64>) = if straight {
+        (m.us.iter().map(|&s| (seam_x(s, 0) - sb[0]) / sw).collect(), m.vs.iter().map(|&t| (seam_y(t, 1) - sb[1]) / sh).collect())
+    } else if swapped {
+        (m.vs.iter().map(|&t| (seam_y(t, 0) - sb[0]) / sw).collect(), m.us.iter().map(|&s| (seam_x(s, 1) - sb[1]) / sh).collect())
+    } else {
+        return None;
+    };
+    Some((tidy_knots(us)?, tidy_knots(vs)?))
+}
+
+/// `k` sorted, without repeats, its ends at exactly 0 and 1 (`None` when they aren't about there,
+/// or there are more than a mesh takes).
+fn tidy_knots(mut k: Vec<f64>) -> Option<Vec<f64>> {
+    if k.iter().any(|v| !v.is_finite()) {
+        return None;
+    }
+    k.sort_by(f64::total_cmp);
+    let mut out: Vec<f64> = Vec::with_capacity(k.len());
+    for v in k {
+        if out.last().is_none_or(|&l| v - l > 1e-9) {
+            out.push(v);
+        }
+    }
+    let (first, last) = (*out.first()?, *out.last()?);
+    if out.len() < 2 || first.abs() > 1e-6 || (last - 1.0).abs() > 1e-6 {
+        return None;
+    }
+    *out.first_mut()? = 0.0;
+    *out.last_mut()? = 1.0;
+    (out.len() <= 65 && out.windows(2).all(|w| w[1] > w[0])).then_some(out)
+}
+
+/// `m` at normalised `(s, t)` as [`BezierMesh::eval`], but past `0..=1` the edge patch's
+/// polynomial goes on instead of clamping: [`placed_warp`]'s patches straddle the warp box's edge,
+/// and a clamped map has a kink there that the fit would spread into the contents.
+fn eval_extended(m: &BezierMesh, s: f64, t: f64) -> [f64; 2] {
+    let local = |k: &[f64], s: f64| -> Option<(usize, f64)> {
+        let last = k.len().checked_sub(2)?;
+        let i = k.get(1..=last)?.partition_point(|&x| x < s);
+        let (k0, k1) = (*k.get(i)?, *k.get(i + 1)?);
+        if k1 > k0 { Some((i, (s - k0) / (k1 - k0))) } else { None }
+    };
+    let (Some((pi, a)), Some((pj, b))) = (local(&m.us, s), local(&m.vs, t)) else { return m.eval(s, t) };
+    let bern = |a: f64| [(1.0 - a).powi(3), 3.0 * a * (1.0 - a).powi(2), 3.0 * a * a * (1.0 - a), a.powi(3)];
+    let (ba, bb) = (bern(a), bern(b));
+    let mut out = [0.0; 2];
+    for (j, wb) in bb.iter().enumerate() {
+        for (i, wa) in ba.iter().enumerate() {
+            let p = m.point(3 * pi + i, 3 * pj + j);
+            out[0] += wa * wb * p[0];
+            out[1] += wa * wb * p[1];
+        }
+    }
+    out
 }
 
 /// Largest warp frame side: far above any real layer, far below what would exhaust memory.
