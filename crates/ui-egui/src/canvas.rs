@@ -67,6 +67,7 @@ pub mod snap_ui;
 pub(crate) mod start_screen;
 pub(crate) mod strokes;
 pub(crate) use strokes::ClonePreviewCache;
+pub(crate) use raster_source::CompositePrep;
 pub(crate) mod tabs;
 #[cfg(test)]
 pub(crate) mod testing;
