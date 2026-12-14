@@ -572,8 +572,10 @@ fn options() -> Options {
         o.title = Some(tl!("Keyboard Shortcuts and Menus").to_string());
         o.areas = shortcuts_for();
         // The Shortcuts For dropdown offers PhotoCraft's four categories and nothing else, and opens
-        // on the first of them.
+        // on the first of them. A category without rows yet stays in it, and the list says so (#14315).
         o.own_areas = true;
+        o.keep_empty_areas = true;
+        o.area_label = Some(tl!("Shortcuts For:").to_string());
         o.conflicts = ConflictMode::Ask;
         o.import_formats = vec![kys];
         o.export_formats = vec![kys];
