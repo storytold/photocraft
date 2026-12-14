@@ -684,8 +684,8 @@ fn batch_outcome(files: Vec<String>, errors: Vec<Value>, stopped: Option<(String
     result
 }
 
-/// How Batch refuses an error log that would replace a file the run reads or writes (#13665). A
-droplet writes its own log, so it names the same rule there (#13713).
+/// How Batch refuses an error log that would replace a file the run reads or writes (#13665).
+/// A droplet writes its own log, so it names the same rule there (#13713).
 pub(crate) const ERROR_LOG_CONFLICT: &str = "\"errorLog\" must not replace an input or batch output";
 
 fn validate_error_log(
