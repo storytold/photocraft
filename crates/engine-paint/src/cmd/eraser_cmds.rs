@@ -218,7 +218,15 @@ fn magic_eraser(s: &mut Session, p: &Value) -> Result<Value> {
             let img = if cmyk8 { sel::cmyk8_naive_rgba_image(surf, area) } else { sel::rgba8_image(surf, area) };
             (area, img)
         };
-        sel::wand_region_by(&img, area, (x, y), tolerance, contiguous, anti_alias, None, distance)
+        let rgb8 = mode == ColorMode::Rgb && depth == SampleType::U8;
+        let mut region = sel::wand_region_by(&img, area, (x, y), tolerance, contiguous, anti_alias && !rgb8, None, distance);
+        if anti_alias
+            && rgb8
+            && let Some(ref mut region) = region
+        {
+            photocraft_algo::erase::apply_anti_alias_fringe(&img, area, (x, y), tolerance, region);
+        }
+        region
     };
     let Some(region) = region else { return Ok(damage(s, Rect::EMPTY, false)) };
     let bg = s.tools.background;
@@ -507,6 +515,8 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+#[cfg(test)]
+mod magic_eraser_anti_alias_tests;
 #[cfg(test)]
 mod magic_eraser_cmyk_levels_tests;
 #[cfg(test)]
