@@ -140,10 +140,14 @@ fn shift_and_a_letter_is_stored_as_the_letter_for_a_tool() {
     let mut h = harness();
     crate::prefs_ui::open_shortcuts(h.state_mut(), 0);
     h.run_steps(2);
+    // A letter no command holds yet, so no conflict question stands between the press and the stored key.
+    let keymap = draft_keymap(h.state());
+    let held = |letter: &str| keymap.catalog().iter().any(|def| keymap.bindings(&def.command).contains(&Binding::parse(letter).unwrap()));
+    let letter = ('A'..='Z').map(String::from).find(|l| !held(l)).expect("a free letter");
     replace_move(&mut h);
-    tap(&mut h, Key::K, Modifiers::SHIFT);
+    tap(&mut h, Key::from_name(&letter).expect("a letter key"), Modifiers::SHIFT);
     tap(&mut h, Key::Enter, Modifiers::NONE);
-    assert_eq!(move_keys(h.state()), [Binding::parse("K").unwrap()], "Shift+K is stored as K");
+    assert_eq!(move_keys(h.state()), [Binding::parse(&letter).unwrap()], "Shift+{letter} is stored as {letter}");
     // A held tool is not a tool row: it keeps the chord as pressed.
     let keymap = draft_keymap(h.state());
     let hand = keymap.bindable(&CommandRef::new("tools.temporary.hand")).expect("the held Hand row");
