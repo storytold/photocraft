@@ -396,7 +396,8 @@ fn saved_preview_id_reopened_and_edited_survives_cancel_and_confirm() {
         let owned = app.session.active().unwrap().doc.id;
         let copy = root.path().join("preview.pcraft");
         app.session.execute("file.saveACopy", json!({"path":copy})).unwrap();
-        app.session.close(app.session.active_index().unwrap()).unwrap();
+        let index = app.session.active_index().unwrap();
+        app.session.close(index).unwrap();
         assert!(!app.session.owns_image_processor_raw_preview(owned));
         app.session.execute("file.openAs", json!({"path":copy})).unwrap();
         assert_eq!(app.session.active().unwrap().doc.id, owned, "native copies retain their persisted identity");
@@ -425,7 +426,8 @@ fn closing_preview_then_starting_another_raw_replaces_only_owned_workspace() {
     let mut app = app().unwrap();
     app.run(COMMAND, params(&[first], &root.path().join("first"))).unwrap();
     let previous_source = app.raw.as_ref().unwrap().source.clone();
-    app.session.close(app.session.active_index().unwrap()).unwrap();
+    let index = app.session.active_index().unwrap();
+    app.session.close(index).unwrap();
     let reply = app.run(COMMAND, params(&[second], &root.path().join("second"))).unwrap();
     assert_eq!(reply["pending"], true, "{reply}");
     assert!(!std::sync::Arc::ptr_eq(&previous_source, &app.raw.as_ref().unwrap().source));
@@ -447,7 +449,8 @@ fn stale_continuation_does_not_dismiss_a_different_raw_workspace() {
     raw(&first).unwrap();
     let mut app = app().unwrap();
     app.run(COMMAND, params(&[first], &root.path().join("first"))).unwrap();
-    app.session.close(app.session.active_index().unwrap()).unwrap();
+    let index = app.session.active_index().unwrap();
+    app.session.close(index).unwrap();
     let ctx = app.ctx().clone();
     camera_raw_ui::dismiss(&mut app, &ctx);
     camera_raw_ui::open(&mut app, &ctx).unwrap();
