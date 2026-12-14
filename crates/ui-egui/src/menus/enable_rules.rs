@@ -238,6 +238,14 @@ pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value)
     })
 }
 
+/// Whether the Type tool's editing session is in the active document. A session records the
+/// document it was opened in (none: the active one), so an edit left open in one document does not
+/// grey commands in another.
+fn editing_here(app: &crate::PhotocraftApp) -> bool {
+    let active = app.session.active().map(|st| st.doc.id.0);
+    app.ui.text_edit.as_ref().is_some_and(|edit| edit.document.is_none_or(|d| Some(d) == active))
+}
+
 pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     if id == "edit.freeTransform" && free_transform_targets_one_artboard(app) {
         return true;
@@ -246,6 +254,13 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     let active = st.active_layer.and_then(|a| st.doc.layer(a));
     // A filter on locked pixels would open and then refuse its OK, so it is greyed instead.
     if id.starts_with("filter.") && active.is_some_and(|l| locked_layer_blocks(id, l, &crate::canvas::paint_target(app))) {
+        return true;
+    }
+    // Both convert commands remake the layer's text shape, which an open editing session holds the
+    // caret and the selected range in: Photoshop greys them while the Type tool is editing and
+    // enables them again by layer kind once the edit is committed or cancelled (#18339). The other
+    // Type menu entries stay enabled while editing, as they do there.
+    if matches!(id, "type.convertToParagraphText" | "type.convertToPointText") && editing_here(app) {
         return true;
     }
     if several_layers_block(&st.doc, st.selected_layers(), id) {
