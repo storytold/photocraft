@@ -165,7 +165,7 @@ fn reconstructed_flat_edge_keeps_opacity_selection_and_one_undoable_write() {
 
 #[test]
 fn sparse_dabs_joined_only_by_dilation_keep_the_legacy_healing_pipeline() {
-    for (spacing, sparse) in [(200, true), (25, false)] {
+    for (spacing, sparse) in [(250, true), (25, false)] {
         let mut s = fixture(128, 128, 8, |x, y| {
             if (62..66).contains(&x) && (20..100).contains(&y) {
                 RED
@@ -176,11 +176,12 @@ fn sparse_dabs_joined_only_by_dilation_keep_the_legacy_healing_pipeline() {
             }
         })
         .unwrap();
-        // Command spacing is percent of diameter: 200 means the normalized brush spacing2,
-        // i.e.8px between size4 dabs; spacing2 here would instead mean2 percent.
+        // The size4 anti-aliased tip covers8 rows, beyond its nominal diameter.
+        // Command spacing250% gives10px between dabs: raw support has a2-row gap,
+        // while the2px synthesis dilation joins it. Spacing is a percent, not a fraction.
         let params = json!({"points":[[64,30],[64,90]],"size":4,"hardness":100,"spacing":spacing,"type":"contentAware"});
         let (stroke, _) = super::parse_brush(&s, &params, "paint.spotHealing").unwrap();
-        assert_eq!(stroke.brush.spacing, if sparse { 2.0 } else { 0.25 });
+        assert_eq!(stroke.brush.spacing, if sparse { 2.5 } else { 0.25 });
         let (bounds, cov) = super::coverage("paint.spotHealing", &stroke).unwrap();
         let state = s.active().unwrap();
         let original = state.doc.layer(state.active_layer.unwrap()).unwrap().surface().unwrap().clone();
