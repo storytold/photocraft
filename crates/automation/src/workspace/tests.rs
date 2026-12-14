@@ -549,8 +549,12 @@ fn symlink_escape_is_rejected() {
     let (inside, outside, workspace) = roots("symlink");
     std::fs::write(outside.join("secret.txt"), b"outside").unwrap();
     symlink(&outside, inside.join("link")).unwrap();
-    assert!(workspace.read("link/secret.txt").is_err());
-    assert!(workspace.write("link/new.txt", b"blocked").is_err());
+    let read = workspace.read("link/secret.txt").unwrap_err();
+    let write = workspace.write("link/new.txt", b"blocked").unwrap_err();
+    for error in [read, write] {
+        assert_eq!(error.code(), crate::AutomationErrorCode::PathNotAuthorized, "{error}");
+        assert!(error.to_string().starts_with("I/O: automation"), "{error}");
+    }
     assert!(!outside.join("new.txt").exists());
 }
 
@@ -923,6 +927,12 @@ fn filesystem_command_paths_and_profiles_fail_closed() {
     for key in ["importKys", "exportKys", "summarize"] {
         assert!(ks(serde_json::json!({ key: {"path": "/outside/set.kys"} })).is_err(), "{key}");
     }
+    // Toolbar presets the same way.
+    let tb = |p: serde_json::Value| authorize_engine_command("edit.toolbar", &p);
+    assert!(tb(serde_json::json!({"savePreset": true, "loadPreset": {"data": ""}})).is_ok());
+    for key in ["loadPreset", "savePreset"] {
+        assert!(tb(serde_json::json!({ key: {"path": "/outside/my.tbr"} })).is_err(), "{key}");
+    }
     assert!(authorize_engine_command("filter.distort.displace", &serde_json::json!({"mapPath": "outside.png"})).is_err());
     assert!(authorize_engine_command("layer.setAdjustment", &serde_json::json!({"file": "outside.cube"})).is_err());
     assert!(authorize_engine_command("prefs.set", &serde_json::json!({"path": "colorSettings.workingRgb", "value": "outside.icc"})).is_err());
@@ -1260,11 +1270,15 @@ fn documents_filesystem_path_params(id: &str, params: &str) -> bool {
             | "path.deleteAnchor"
             | "path.deleteSegment"
             | "path.deleteComponents"
+            | "path.copyComponents"
+            | "path.pasteComponents"
             | "path.mergeShapeComponents"
             | "path.setOperation"
             | "path.clippingPath.set"
             | "path.rename"
             | "path.stroke"
+            // `"subpaths":[int]` indexes components of the document path (#13289).
+            | "path.fill"
             | "path.toShape"
             | "type.attachToPath"
             | "type.setPathPlacement"

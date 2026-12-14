@@ -98,7 +98,10 @@ fn quick_mask_greyed_keys() -> impl Iterator<Item = String> {
 fn rows(app: &PhotocraftApp, first_pattern: Option<String>, preserve: Option<bool>) -> Vec<Param> {
     let quick_mask = quick_mask(app);
     let contents = CONTENTS.iter().map(|(k, l)| (k.to_string(), Label::from(tl!(l)))).collect();
-    let mut contents = Param::new("contents", tl!("Contents:"), ParamKind::choice(contents, Some(opening_contents(app).into())));
+    // Three groups, as in the reference: the colours, then Content-Aware, Pattern and History, then Black, 50% Gray and
+    // White, each below a separator (#14643). The indexes are positions in `CONTENTS`.
+    let mut contents =
+        Param::new("contents", tl!("Contents:"), ParamKind::choice(contents, Some(opening_contents(app).into()))).separated_at(3).separated_at(6);
     // Content-Aware fills a selection from around it: without one it is listed greyed, as in the reference (#17462).
     // History is greyed whenever `edit.fill` would refuse its source, by the engine's own check (#17464). On the Quick
     // Mask channel the fill from surroundings and History are greyed too (#17488). Indexed Color and Bitmap documents
@@ -362,11 +365,15 @@ mod fill_quick_mask_greyed_tests;
 #[cfg(test)]
 mod fill_threshold_mode_tests;
 #[cfg(test)]
+mod list_separators_tests;
+#[cfg(test)]
 mod no_selection_fallback_tests;
 #[cfg(test)]
 mod opacity_alert_tests;
 #[cfg(test)]
 mod opacity_fraction_tests;
+#[cfg(test)]
+mod opacity_separator_tests;
 #[cfg(test)]
 mod preserve_transparency_state_tests;
 #[cfg(test)]

@@ -639,6 +639,23 @@ fn exhausted_document_ids_and_maximal_text_runs_roundtrip() {
 }
 
 #[test]
+fn text_pixel_origin_survives_native_save_and_legacy_absence() {
+    let mut doc = Document::new("type caches", photocraft_doc::Size::new(2, 1), ColorMode::Rgb, SampleType::U8);
+    let mut pixels = photocraft_raster::Surface::new(doc.pixel_format());
+    pixels.write_pixel(0, 0, &[0.4, 0.1, 0.6, 1.0]);
+    for origin in [Some(true), Some(false), None] {
+        let t = TextLayer { text: "X".into(), cache: Some(pixels.clone()), cache_from_file: origin, ..Default::default() };
+        doc.layers.push(Layer::new("Type", LayerContent::Text(t)));
+    }
+
+    let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+    let zip = zip::ZipReader::new(&bytes).unwrap();
+    let manifest: serde_json::Value = serde_json::from_slice(&zip.read(zip.find("manifest.json").unwrap(), 1 << 20).unwrap()).unwrap();
+    assert!(manifest["document"]["layers"][2]["content"].get("cache_from_file").is_none());
+    assert_eq!(load_from_bytes(&bytes).unwrap(), doc);
+}
+
+#[test]
 fn text_run_baseline_roundtrips() {
     use photocraft_doc::text::FontBaseline;
     let mut doc = Document::new("scripts", photocraft_doc::Size::new(2, 1), ColorMode::Rgb, SampleType::U8);
@@ -959,12 +976,17 @@ fn save_is_deterministic() {
 fn save_load_save_gives_the_same_bytes() {
     let mut preview = Rgba8Image::new(4, 3);
     preview.pixels.iter_mut().enumerate().for_each(|(i, p)| *p = i as u8);
-    for opts in [SaveOptions::default(), SaveOptions { thumbnail: Some(preview.clone()), composite: Some(preview.clone()), ..Default::default() }] {
-        for mode in MODES {
-            for depth in SampleType::ALL {
-                let first = save_to_bytes(&rich_doc(mode, depth), &opts).unwrap();
-                let again = save_to_bytes(&load_from_bytes(&first).unwrap(), &opts).unwrap();
-                assert!(first == again, "{mode:?} {depth:?}: the second save differs");
+    let options = [
+        ("without previews", SaveOptions::default()),
+        ("with previews", SaveOptions { thumbnail: Some(preview.clone()), composite: Some(preview), ..Default::default() }),
+    ];
+    for mode in MODES {
+        for depth in SampleType::ALL {
+            let doc = rich_doc(mode, depth);
+            for (case, opts) in &options {
+                let first = save_to_bytes(&doc, opts).unwrap();
+                let again = save_to_bytes(&load_from_bytes(&first).unwrap(), opts).unwrap();
+                assert!(first == again, "{mode:?} {depth:?} {case}: the second save differs");
             }
         }
     }
