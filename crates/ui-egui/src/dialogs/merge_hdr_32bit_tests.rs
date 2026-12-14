@@ -370,8 +370,13 @@ fn preview_preparation_honors_the_existing_automation_read_policy() {
     let services = crate::Services { automation_authorize: Some(policy), ..Default::default() };
     let mut app = PhotocraftApp::new(sources(), services);
     app.automation_input = true;
+    // This fixture opens directly, outside app.run, which normally installs the live gate.
+    app.session.authorize = Some(policy);
     let id = open(&mut app);
-    for _ in 0..3 {
+    super::testing::show(&mut app);
+    assert_eq!(CHECKS.load(std::sync::atomic::Ordering::Relaxed), 1, "the first preview attempt consults the live gate");
+    assert_eq!(values(&app, id).int("__previewAttempts"), Some(1));
+    for _ in 0..2 {
         super::testing::show(&mut app);
     }
     assert_eq!(CHECKS.load(std::sync::atomic::Ordering::Relaxed), 1);
