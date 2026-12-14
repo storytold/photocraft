@@ -300,18 +300,52 @@ impl Ctx<'_> {
         let mut invert = vec![self.cmyk; self.cc];
         invert.push(false);
         let mut surf = Surface::new(self.fmt);
+        // A channel whose RLE rows the strict decoder refused, decoded whole by the recovery decoder (#24132).
+        let mut recovered: Vec<Option<Vec<u8>>> = vec![None; ids.len()];
+        let row_bytes = |depth: u16| if depth == 1 { w.div_ceil(8) } else { w * usize::from(depth / 8) };
         for (b0, b1) in band_rows(r.top, h, w * (self.cc + 1) * s.bytes()) {
-            let planes: Vec<Option<craft_psd::Result<Vec<u8>>>> =
-                crate::pixels::par_map(decoders.iter().collect(), |d| d.as_ref().and_then(|d| d.as_ref().ok()).map(|d| d.rows(b0, b1)));
-            let mut refs: Vec<Option<&[u8]>> = Vec::with_capacity(planes.len());
-            for (&id, p) in ids.iter().zip(&planes) {
-                match p {
-                    Some(Err(e)) => {
+            let planes: Vec<Option<craft_psd::Result<Vec<u8>>>> = crate::pixels::par_map(decoders.iter().zip(&recovered).collect(), |(d, done)| {
+                if done.is_some() {
+                    return None;
+                }
+                d.as_ref().and_then(|d| d.as_ref().ok()).map(|d| d.rows(b0, b1))
+            });
+            for (i, (&id, p)) in ids.iter().zip(&planes).enumerate() {
+                let Some(Err(e)) = p else { continue };
+                let plane =
+                    rec.channel(id).filter(|ch| ch.compression == Some(craft_psd::Compression::Rle)).map(|ch| recover_rle_plane(ch, w, h, depth, version));
+                match plane {
+                    Some(Ok((plane, rows))) if !rows.is_empty() => {
+                        self.warn_unreadable_data(format!(
+                            "layer \"{name}\": channel {id} has {} row{} whose PackBits data doesn't fit the row ({e}); clipped to the row, the rest of the layer is as saved",
+                            rows.len(),
+                            if rows.len() == 1 { "" } else { "s" }
+                        ));
+                        recovered[i] = Some(plane);
+                    }
+                    _ => {
                         self.channel_failed(name, id, e);
                         return Surface::new(self.fmt);
                     }
-                    Some(Ok(p)) => refs.push(Some(p)),
-                    None => refs.push(None),
+                }
+            }
+            let (from, to) = (b0 * row_bytes(depth), b1 * row_bytes(depth));
+            let mut refs: Vec<Option<&[u8]>> = Vec::with_capacity(planes.len());
+            for ((&id, p), done) in ids.iter().zip(&planes).zip(&recovered) {
+                match (p, done) {
+                    (_, Some(plane)) => match plane.get(from..to) {
+                        Some(rows) => refs.push(Some(rows)),
+                        None => {
+                            self.warn_unreadable_data(format!("layer \"{name}\": channel {id} could not be decoded (short plane); treated as empty"));
+                            return Surface::new(self.fmt);
+                        }
+                    },
+                    (Some(Err(e)), None) => {
+                        self.channel_failed(name, id, e);
+                        return Surface::new(self.fmt);
+                    }
+                    (Some(Ok(p)), None) => refs.push(Some(p)),
+                    (None, None) => refs.push(None),
                 }
             }
             let mut bytes = match try_interleave(&refs, &fill, w * (b1 - b0), s, &invert) {
@@ -890,6 +924,43 @@ const LAYER_INFO_KEYS: [&[u8; 4]; 50] = [
     b"lfx2", b"lfxs", b"lmfx", b"lrFX", b"lyvr", b"sn2P", b"cust", b"CgEd", b"vmsk", b"vsms", b"vogk", b"vowv", b"vstk", b"vscg", b"artb", b"artd", b"abdd",
     b"FMsk", b"PxSc", b"PxSD", b"cinf", b"ffxi", b"shpa", b"anFX", b"SoCo", b"GdFl", b"PtFl", b"TySh", b"tySh", b"SoLd", b"SoLE", b"PlLd", b"plLd",
 ];
+
+/// A layer channel's RLE plane decoded row by row for recovery (#24132): a row the strict PackBits
+/// decoder refuses (a complete packet that runs past the row's end, or a row that ends short) is
+/// decoded by craft-psd's recovery decoder, which clips the packet or pads the row. Returns the
+/// plane and the rows recovered. A packet cut short, or data that isn't there, is still an error.
+fn recover_rle_plane(ch: &craft_psd::ChannelData, w: usize, h: usize, depth: u16, version: craft_psd::Version) -> craft_psd::Result<(Vec<u8>, Vec<usize>)> {
+    use craft_psd::PsdError;
+    use craft_psd::compression::packbits;
+    let row_bytes = if depth == 1 { w.div_ceil(8) } else { w * usize::from(depth / 8) };
+    let data = ch.encoded()?;
+    let size = if version.is_psb() { 4 } else { 2 };
+    let table_len = h.checked_mul(size).ok_or(PsdError::LimitExceeded("RLE row table size overflows"))?;
+    let table = data.get(..table_len).ok_or(PsdError::UnexpectedEof { offset: data.len(), needed: table_len.saturating_sub(data.len()) })?;
+    let plane_len = row_bytes.checked_mul(h).ok_or(PsdError::LimitExceeded("plane size overflows"))?;
+    let mut plane = Vec::new();
+    plane.try_reserve_exact(plane_len).map_err(|_| PsdError::OutOfMemory("not enough memory to recover the channel"))?;
+    let mut recovered = Vec::new();
+    let mut at = table_len;
+    for (row, count) in table.chunks_exact(size).enumerate() {
+        let n = match *count {
+            [a, b] => usize::from(u16::from_be_bytes([a, b])),
+            [a, b, c, d] => usize::try_from(u32::from_be_bytes([a, b, c, d])).unwrap_or(usize::MAX),
+            _ => 0,
+        };
+        let end = at.checked_add(n).filter(|&end| end <= data.len()).ok_or(PsdError::UnexpectedEof { offset: at, needed: n })?;
+        let src = &data[at..end];
+        at = end;
+        let start = plane.len();
+        plane.resize(start + row_bytes, 0);
+        if packbits::decode_to_slice(src, &mut plane[start..]).is_err() {
+            plane.truncate(start);
+            packbits::decode_padded_into(src, row_bytes, row_bytes, &mut plane)?;
+            recovered.push(row);
+        }
+    }
+    Ok((plane, recovered))
+}
 
 /// The key of an adjustment layer whose type no mapper knows (#6575), e.g. Photoshop 4's
 /// `hue ` or a type newer than PhotoCraft. Photoshop writes every adjustment layer without
