@@ -16,8 +16,8 @@ use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, explicit_layer, layer_param};
 use crate::type_cmds::{
-    apply_char_props, check_text_unlocked, format_targets, has_format_target, is_auto_named, layer_name, refresh_at, replace_text, style_paragraphs,
-    style_range, typed_name, with_text_targets,
+    apply_char_props, check_text_unlocked, format_targets, has_format_target, is_auto_named, is_restored_provisional, layer_name, refresh_at, replace_text,
+    style_paragraphs, style_range, typed_name, with_text_targets,
 };
 use crate::{EngineError, Result, Session};
 
@@ -89,10 +89,11 @@ pub fn with_text<R>(s: &mut Session, p: &Value, label: &str, f: impl FnOnce(&mut
     let typed = typed_name(s, id);
     // The Type tool's provisional "Layer N" stays until the commit names the layer (#12047).
     let provisional = s.active().is_some_and(|d| d.provisional_names.contains(&id));
+    let given = s.active().and_then(|d| d.provisional_given.get(&id)).cloned();
     s.edit(label, |doc, _| {
         let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-        let auto_named = !provisional && is_auto_named(l, typed.as_deref());
+        let auto_named = !provisional && (is_auto_named(l, typed.as_deref()) || is_restored_provisional(l, given.as_deref(), typed.as_deref()));
         let LayerContent::Text(t) = &mut l.content else {
             return Err(EngineError::Other(format!("layer {} is {} {} layer, not a type layer", id.0, l.content.article(), l.content.kind_name())));
         };
