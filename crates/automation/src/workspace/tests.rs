@@ -1038,6 +1038,9 @@ fn automation_rejects_ambient_path_commands_and_preferences() {
         "fileHandling.lutFolder",
         "fileHandling",
         "scratchDisks.disks",
+        "dialogs",
+        "dialogs.view.proofSetup",
+        ".dialogs",
         "integrations",
         "integrations.readRoot",
         "integrations.writeRoot",
@@ -1049,6 +1052,14 @@ fn automation_rejects_ambient_path_commands_and_preferences() {
     }
     assert!(
         authorize_engine_command("prefs.set", &serde_json::json!({"values": {"interface.language": "fr", "historyLog.filePath": "/outside/log"}})).is_err()
+    );
+    assert!(
+        authorize_engine_command(
+            "prefs.set",
+            &serde_json::json!({"values": {"interface.language": "fr", "dialogs.view.proofSetup": {"profile": "/outside/x.icc"}}})
+        )
+        .is_err(),
+        "a batch may not save a proof setup path either"
     );
     assert!(authorize_engine_command("prefs.set", &serde_json::json!({"path": "interface.language", "value": "fr"})).is_ok());
     assert!(authorize_engine_command("prefs.set", &serde_json::json!({"path": "fileHandling.autosave", "value": false})).is_ok());

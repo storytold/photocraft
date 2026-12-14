@@ -860,9 +860,10 @@ fn preference_uses_ambient_filesystem(path: &str) -> bool {
     let Some(section) = segments.next() else { return true };
     // File Handling's LUT folder (#6558) is listed from disk; the rest of that section is not.
     // Integrations' automation roots are what this policy grants (applied at once): an agent must
-    // not widen its own file access.
+    // not widen its own file access. The remembered dialog values include the saved Proof Setup
+    // (`view.proofSetup`), whose ICC profile path the engine reads when preferences are applied.
     let key = segments.next();
-    matches!(section, "colorSettings" | "scriptEvents" | "historyLog" | "plugIns" | "scratchDisks")
+    matches!(section, "colorSettings" | "scriptEvents" | "historyLog" | "plugIns" | "scratchDisks" | "dialogs")
         || (section == "fileHandling" && key.is_none_or(|key| key == "lutFolder"))
         || (section == "integrations" && key.is_none_or(|key| matches!(key, "readRoot" | "writeRoot")))
 }
