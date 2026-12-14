@@ -181,7 +181,7 @@ pub fn effect_defaults(kind: &str) -> Value {
             json!({"blend": "Multiply", "color": "#000000", "opacity": 75, "angle": 120, "useGlobalLight": true, "distance": 5, "choke": 0, "size": 5, "contour": "Linear", "antiAlias": false, "noise": 0})
         }
         "outerGlow" => {
-            json!({"blend": "Screen", "opacity": 35, "color": "#ffffff", "technique": "softer", "spread": 0, "size": 7, "range": 50, "contour": "Linear", "antiAlias": false, "noise": 0})
+            json!({"blend": "Screen", "opacity": 35, "color": "#ffffff", "technique": "softer", "spread": 0, "size": 7, "range": 50, "jitter": 0, "contour": "Linear", "antiAlias": false, "noise": 0})
         }
         "innerGlow" => {
             json!({"blend": "Screen", "opacity": 35, "color": "#ffffff", "technique": "softer", "source": "edge", "choke": 0, "size": 7, "range": 50, "contour": "Linear", "antiAlias": false, "noise": 0})
@@ -824,6 +824,10 @@ fn overlay_glow(g: &mut Glow, p: &Value, inner: bool) {
     if let Some(x) = f_of(p, "range") {
         g.range = (x / 100.0).clamp(0.01, 1.0);
     }
+    // Jitter is Outer Glow's (#14949); Inner Glow's is not measured yet (#14925).
+    if !inner && let Some(x) = f_of(p, "jitter") {
+        g.jitter = (x / 100.0).clamp(0.0, 1.0);
+    }
     if let Some(x) = f_of(p, "noise") {
         g.noise = (x / 100.0).clamp(0.0, 1.0);
     }
@@ -1283,7 +1287,7 @@ pub fn specs() -> Vec<CommandSpec> {
         style_cmd!(
             "dropShadow",
             "Drop Shadow…",
-            r##"{"color":"#rrggbb","opacity":0..100=75,"blend":str="multiply","angle":deg=120,"useGlobalLight":bool,"distance":px=5,"spread":0..100,"size":px=5,"contour":"Linear|Cone|Cone - Inverted|Cove - Deep|Cove - Shallow|Gaussian|Half Round|Ring|Ring - Double|Rolling Slope - Descending|Rounded Steps|Sawtooth 1"|{"name":str,"points":[[in 0..1,out 0..1],…],"corners":[bool,…]}="Linear","antiAlias":bool,"noise":0..100,"knocksOut":bool,"add":bool,"layer":id}"##
+            r##"{"enabled":bool,"color":"#rrggbb","opacity":0..100=75,"blend":str="multiply","angle":deg=120,"useGlobalLight":bool,"distance":px=5,"spread":0..100,"size":px=5,"contour":"Linear|Cone|Cone - Inverted|Cove - Deep|Cove - Shallow|Gaussian|Half Round|Ring|Ring - Double|Rolling Slope - Descending|Rounded Steps|Sawtooth 1"|{"name":str,"points":[[in 0..1,out 0..1],…],"corners":[bool,…]}="Linear","antiAlias":bool,"noise":0..100,"knocksOut":bool,"add":bool,"layer":id}"##
         ),
         style_cmd!(
             "innerShadow",
@@ -1293,38 +1297,42 @@ pub fn specs() -> Vec<CommandSpec> {
         style_cmd!(
             "outerGlow",
             "Outer Glow…",
-            r##"{"color":"#rrggbb","opacity":0..100=75,"blend":str="screen","technique":"softer|precise","spread":0..100,"size":px,"range":1..100=50,"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
+            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"color":"#rrggbb"|[r,g,b]|color?,"opacity":0..100=35,"blend":str="screen","technique":"softer|precise","spread":0..100,"size":px,"range":1..100=50,"jitter":0..100=0 (moves a gradient glow's colour per pixel; no effect on a solid colour),"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
         ),
         style_cmd!(
             "innerGlow",
             "Inner Glow…",
-            r##"{"color":"#rrggbb","opacity":0..100=35,"blend":str="screen","technique":"softer|precise","source":"edge|center","choke":0..100,"size":px,"range":1..100=50,"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
+            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"color":"#rrggbb"|[r,g,b]|color?,"opacity":0..100=35,"blend":str="screen","technique":"softer|precise","source":"edge|center","choke":0..100,"size":px,"range":1..100=50,"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
         ),
         style_cmd!(
             "stroke",
             "Stroke…",
             r##"{"size":px=1,"position":"inside|outside|center","color":"#rrggbb","from":"#rrggbb","to":"#rrggbb","method":"classic|perceptual|linear|smooth"?,"smoothness":0..100=100,"style":str,"angle":deg,"opacity":0..100,"blend":str,"overprint":bool,"add":bool}"##
         ),
-        style_cmd!("colorOverlay", "Color Overlay…", r##"{"color":"#rrggbb","opacity":0..100=100,"blend":str,"add":bool}"##),
+        style_cmd!(
+            "colorOverlay",
+            "Color Overlay…",
+            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"color":"#rrggbb"|[r,g,b]|color?,"opacity":0..100=100,"blend":str,"add":bool}"##
+        ),
         style_cmd!(
             "gradientOverlay",
             "Gradient Overlay…",
-            r##"{"from":"#rrggbb","to":"#rrggbb","stops":[[0..1,"#rrggbb"],.]? (2..256 source stops),"opacityStops":[[0..1,0..100],.]?,"method":"classic|perceptual|linear|smooth"? (Photoshop's interpolation; omitted on new effects: straight stops; edits retain the recorded method),"smoothness":0..100=100,"style":"linear|radial|angle|reflected|diamond","angle":deg=90,"scale":10..150=100,"reverse":bool,"opacity":0..100,"blend":str,"add":bool}"##
+            r##"{"from":"#rrggbb","to":"#rrggbb","stops":[[0..1,"#rrggbb"],.]? (2..256 source stops),"opacityStops":[[0..1,0..100],.]?,"method":"classic|perceptual|linear|smooth|custom"? (Photoshop's interpolation; omitted on new effects: straight stops; edits retain the recorded method; custom uses straight stops),"smoothness":0..100=100,"style":"linear|radial|angle|reflected|diamond","angle":deg=90,"scale":10..150=100,"offset":[x,y]? (fractions of the layer bounds; [0,0] is centered),"reverse":bool,"dither":bool,"opacity":0..100,"blend":str,"add":bool,"enabled":bool=true,"layer":id|name|{"name":str}|{"background":true}|{"index":index}|{"ordinal":str}?}"##
         ),
         style_cmd!(
             "patternOverlay",
             "Pattern Overlay…",
-            r##"{"pattern":id|name?=first library pattern,"opacity":0..100=100,"blend":str,"scale":1..1000=100,"angle":deg=0,"link":bool=true,"phaseX":px,"phaseY":px,"add":bool}"##
+            r##"{"pattern":id|name?=first library pattern,"opacity":0..100=100,"blend":str,"scale":1..1000=100,"angle":deg=0,"link":bool=true,"phaseX":px,"phaseY":px,"add":bool,"enabled":bool=true,"layer":id|name}"##
         ),
         style_cmd!(
             "bevelEmboss",
             "Bevel & Emboss…",
-            r##"{"style":"inner|outer|emboss|pillow|stroke","technique":"smooth|chiselHard|chiselSoft","contour":bool,"contourName":name|curve,"contourRange":1..100=50,"contourAntiAlias":bool,"glossContour":name|curve,"glossAntiAlias":bool,"texture":pattern id|name?,"textureScale":1..1000=100,"textureDepth":-1000..1000=100,"textureInvert":bool,"textureLink":bool=true,"depth":1..1000=100,"direction":"up|down","size":px=5,"soften":px,"angle":deg,"altitude":deg,"add":bool}"##
+            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"style":"inner|outer|emboss|pillow|stroke","technique":"smooth|chiselHard|chiselSoft","contour":bool,"contourName":name|curve,"contourRange":1..100=50,"contourAntiAlias":bool,"glossContour":name|curve,"glossAntiAlias":bool,"highlightBlend":str,"highlightColor":"#rrggbb"|[r,g,b]|color?,"highlightOpacity":0..100,"shadowBlend":str,"shadowColor":"#rrggbb"|[r,g,b]|color?,"shadowOpacity":0..100,"texture":pattern id|name?,"textureScale":1..1000=100,"textureDepth":-1000..1000=100,"textureInvert":bool,"textureLink":bool=true,"depth":1..1000=100,"direction":"up|down","size":px=5,"soften":px,"angle":deg,"altitude":deg,"useGlobalLight":bool=true,"add":bool}"##
         ),
         style_cmd!(
             "satin",
             "Satin…",
-            r##"{"color":"#rrggbb","opacity":0..100=50,"blend":str,"angle":deg,"distance":px,"size":px,"contour":name|curve,"antiAlias":bool=true,"invert":bool,"add":bool}"##
+            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"color":"#rrggbb","opacity":0..100=50,"blend":str,"angle":deg,"distance":px,"size":px,"contour":name|curve,"antiAlias":bool=true,"invert":bool,"add":bool}"##
         ),
         CommandSpec {
             id: "layer.layerStyle.replace",
@@ -1415,6 +1423,8 @@ mod satin_ranges_tests;
 
 #[cfg(test)]
 mod outer_glow_defaults_tests;
+#[cfg(test)]
+mod outer_glow_jitter_tests;
 
 #[cfg(test)]
 mod inner_glow_defaults_tests;

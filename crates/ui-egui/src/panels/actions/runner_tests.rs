@@ -520,14 +520,14 @@ fn view_menu_commands_record_append_and_replay_after_resize() {
     assert_eq!(app.ui.views[idx].pending.last(), Some(&ViewRequest::Command(ViewCommands::FitOnScreen)));
     // The commands asked, as the canvas runs them on a 100 x 100 canvas: the fit leaves its margin around the resized
     // document.
-    let target = crate::canvas::view_target(&app, idx);
+    let target = crate::canvas::view_target(&app, idx, 1.0, 0.0);
     let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 100.0));
     let mut camera = app.ui.views[idx].canvas_view(rect, 1.0, false, 1.0);
     for request in &app.ui.views[idx].pending {
-        request.command().apply(&mut camera, &target, None, 1.0, &craft::behavior::canvas::ZoomScheme::PHOTOSHOP);
+        request.apply(&mut camera, &target, None, 1.0, &craft::behavior::canvas::ZoomScheme::PHOTOSHOP);
     }
     app.ui.views[idx].set_from(&camera, 1.0);
-    assert_eq!(app.ui.views[idx].zoom, 0.75);
+    assert_eq!(app.ui.views[idx].zoom, 0.975);
     assert_eq!(app.ui.views[idx].center, [40.0, 30.0]);
 }
 
@@ -1701,7 +1701,12 @@ fn paused_spelling_checks_the_live_gate_before_resuming_history() {
             }
             _ => {
                 app.automation_input = true;
-                app.services.automation_command = Some(Box::new(|id, _| if id == "edit.checkSpelling" { Err("live spelling gate".into()) } else { Ok(()) }));
+                app.services.automation_command =
+                    Some(Box::new(
+                        |id, _| {
+                            if id == "edit.checkSpelling" { Err(photocraft_engine::EngineError::Other("live spelling gate".into())) } else { Ok(()) }
+                        },
+                    ));
             }
         }
         assert!(spelling_change(&mut app, json!({"action":"changeAll","word":"Teh","replace":"The"})).is_err());
@@ -2083,6 +2088,33 @@ fn a_paused_playback_keeps_its_automation_gate_when_the_dialog_is_confirmed() {
     assert!(app.ui.status.contains("select.all denied"), "{}", app.ui.status);
 }
 
+#[test]
+fn a_nested_action_keeps_the_typed_path_refusal_in_headless_and_shell_reports() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    add_action(&mut app, new_action("Child", vec![("file.open".into(), json!({"path": "blocked.png"}))]));
+    add_action(&mut app, new_action("Parent", vec![("actions.play".into(), json!({"action": "Child"}))]));
+    app.session.authorize = Some(|id, _| {
+        if id == "file.open" {
+            Err(photocraft_engine::EngineError::Automation {
+                code: photocraft_engine::error::AutomationErrorCode::PathNotAuthorized,
+                message: "open denied".into(),
+            })
+        } else {
+            Ok(())
+        }
+    });
+    let params = json!({"action": "Parent"});
+    let headless = app.session.execute("actions.play", params.clone()).unwrap();
+    app.programmatic_playback = true;
+    let shell = play(&mut app, &params).unwrap();
+    assert_eq!(shell, headless);
+    assert_eq!(shell["ran"], 0);
+    assert_eq!(shell["failed"]["errorCode"], "path_not_authorized");
+    let child = &shell["failed"]["result"]["failed"];
+    assert_eq!(child, &json!({"step": 0, "id": "file.open", "error": "open denied", "errorCode": "path_not_authorized"}));
+    assert!(app.session.documents().is_empty());
+}
+
 /// A shortcut-played action that fails on Global Light keeps its "Step N (id) failed" status line (the played
 /// action's status is not translated a second time on the shortcut path).
 #[test]
@@ -2301,4 +2333,46 @@ fn bucket_close_qualification_follows_actual_action_steps_including_nested_actio
             }
         }
     }
+}
+
+/// A document with one filled layer, and an Artboard from Layers step recorded with a custom background
+/// and its settings dialog on.
+fn app_with_custom_artboard_step() -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 100, "height": 80})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 10, "y": 5, "width": 20, "height": 30})).unwrap();
+    app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    let recorded = json!({"name": "Board", "width": 20, "height": 30, "background": "custom", "color": "#00ff00"});
+    let mut action = new_action("Board", vec![("layer.new.artboardFromLayers".into(), recorded)]);
+    action.dialogs.insert(0);
+    add_action(&mut app, action);
+    app
+}
+
+/// The background of the only artboard of the active document.
+fn only_artboard_background(app: &PhotocraftApp) -> Option<[f32; 4]> {
+    let boards = app.session.active().unwrap().doc.artboards();
+    assert_eq!(boards.len(), 1);
+    boards[0].2.background.rgba()
+}
+
+/// New Artboard from Layers hides Background and Color, so a recorded step's values travel with the editor: playing the
+/// step with its dialog on and Record Again both keep a custom background.
+#[test]
+fn a_recorded_artboard_from_layers_step_keeps_its_background_through_its_editor() {
+    let green = Some([0.0, 1.0, 0.0, 1.0]);
+    let mut app = app_with_custom_artboard_step();
+    let paused = play(&mut app, &json!({"action": "Board"})).unwrap();
+    let dialog = paused["paused"]["dialog"].as_u64().unwrap();
+    answer_ok(&mut app, dialog).unwrap();
+    assert_eq!(only_artboard_background(&app), green, "playing the step keeps its custom background");
+
+    let mut app = app_with_custom_artboard_step();
+    let result = record_again::open(&mut app, 0, 0).unwrap();
+    answer_ok(&mut app, result["dialog"].as_u64().unwrap()).unwrap();
+    let stored = &app.session.actions().list.actions()[0].steps[0].params;
+    assert_eq!((stored["background"].as_str(), stored["color"].as_str()), (Some("custom"), Some("#00ff00")), "Record Again keeps the stored step's values");
+    assert_eq!(only_artboard_background(&app), green, "Record Again makes the custom artboard");
 }

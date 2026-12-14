@@ -17,6 +17,32 @@ pub fn options(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
 }
 
+/// The Info panel's hint for the Eyedropper with `mods` held (#17728): `on_sampler` when the pointer is on a colour
+/// sampler, `dragging_sampler` while a Shift drag moves one. Ctrl is the temporary Move tool's (#17729).
+pub(crate) fn info_hint(mods: craft::keymap::Mods, on_sampler: bool, dragging_sampler: bool) -> &'static str {
+    let mac = cfg!(target_os = "macos");
+    match (mods.shift, mods.alt) {
+        (true, false) if on_sampler || dragging_sampler => {
+            if mac {
+                tl!("Drag to move the color sampler; Option deletes it.")
+            } else {
+                tl!("Drag to move the color sampler; Alt deletes it.")
+            }
+        }
+        (true, true) if on_sampler => tl!("Click to delete the color sampler."),
+        (true, _) => tl!("Click to place a new color sampler."),
+        (false, true) => tl!("Click to choose a new background color."),
+        (false, false) if mac => tl!("Click to choose a new foreground color; Shift, Option and Command add options."),
+        (false, false) => tl!("Click to choose a new foreground color; Shift, Alt and Ctrl add options."),
+    }
+}
+
+/// The Info panel's hint while Ctrl is over a colour sampler or carries one (#11749): the press moves the sampler, not
+/// the layer.
+pub(crate) fn sampler_carry_hint() -> &'static str {
+    tl!("Drag to move the color sampler.")
+}
+
 #[cfg(test)]
 mod tests {
     use craft::color_ui::ui::SampleSize;

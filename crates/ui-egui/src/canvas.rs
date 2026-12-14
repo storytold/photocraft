@@ -90,8 +90,8 @@ use display::texture_key;
 pub(crate) use display::{canvas_display, display_doc, display_image};
 pub(crate) use document_area::arranged_cells;
 pub use document_area::document_area;
-pub(crate) use document_display::view_target;
 pub use document_display::{CanvasHost, active_view};
+pub(crate) use document_display::{scroll_bar_thickness, view_target};
 pub use document_windows::extra_windows;
 #[cfg(test)]
 pub(crate) use filter_preview::committed_filter_preview;
@@ -147,7 +147,12 @@ pub fn fmt_zoom(pct: f32) -> String {
 }
 
 pub fn mode_label(doc: &Document) -> &'static str {
-    match doc.mode {
+    mode_name(doc.mode)
+}
+
+/// The short name of a colour mode, as the title bar shows it.
+pub fn mode_name(mode: photocraft_doc::ColorMode) -> &'static str {
+    match mode {
         photocraft_doc::ColorMode::Rgb => "RGB",
         photocraft_doc::ColorMode::Grayscale => "Gray",
         photocraft_doc::ColorMode::Cmyk => "CMYK",
@@ -247,6 +252,9 @@ pub fn canvas_view(
 mod pattern_drag_tests;
 
 #[cfg(test)]
+mod tab_profile_mismatch_mark_tests;
+
+#[cfg(test)]
 mod tabs_tests;
 
 #[cfg(test)]
@@ -266,6 +274,9 @@ mod doc_window_dialog_tests;
 mod document_window_title_tests;
 
 #[cfg(test)]
+mod document_window_level_tests;
+
+#[cfg(test)]
 mod arrange_window_origin_tests;
 
 #[cfg(test)]
@@ -276,6 +287,9 @@ mod tests;
 
 #[cfg(test)]
 mod transform_controls_tests;
+
+#[cfg(test)]
+mod type_edit_session_history_tests;
 
 #[cfg(test)]
 mod layer_edges_tests;

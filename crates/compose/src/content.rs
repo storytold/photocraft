@@ -1,6 +1,6 @@
 use super::composite::{adjustment_quantum, blend_into};
 use super::ctx::Ctx;
-use super::extents::{effect_shape, effect_source_bounds, mask_vals, recycle_mask, shapeless_stroke_bounds, transparent_outside};
+use super::extents::{effect_shape, effects_reach, mask_vals, recycle_mask};
 use super::fx_cache::effect_maps;
 use super::{
     BlendMode, Buffer, BufferAlloc, Document, Fill, InfallibleBufferAlloc, Layer, LayerContent, Pattern, Rect, Surface, bounds, effects, gradient_fill,
@@ -100,6 +100,45 @@ pub fn stroke_frame(doc: &Document, layer: &Layer, st: &photocraft_doc::StrokeFx
     let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(doc);
     let cx = Ctx::for_doc(doc, &patterns);
     effect_maps(layer, doc.bounds(), &cx).stroke_frame(st)
+}
+
+/// Exact live Gradient Stroke geometry and coverage from the compositor's existing maps.
+/// Gradient strokes are non-local maps: effect_region uses the same full source region for
+/// this lookup, CPU partial rendering and GPU planning. The global map key is unchanged.
+pub fn gradient_stroke_layout(doc: &Document, layer: &Layer) -> Option<effects::GradientStrokeLayout> {
+    if !layer.effects.enabled || !layer.effects.items.iter().any(|e| {
+        matches!(e, photocraft_doc::Effect::Stroke(st) if st.common.enabled && st.common.opacity > 0.0 && matches!(st.paint, photocraft_doc::FxPaint::Gradient(_)))
+    }) {
+        return None;
+    }
+    let source = crate::advanced::effects_source(layer);
+    let strokes: Vec<_> = source
+        .effects
+        .items
+        .iter()
+        .filter_map(|e| match e {
+            photocraft_doc::Effect::Stroke(st) if st.common.enabled && st.common.opacity > 0.0 && matches!(st.paint, photocraft_doc::FxPaint::Gradient(_)) => {
+                Some(st)
+            }
+            _ => None,
+        })
+        .collect();
+    if strokes.is_empty() {
+        return None;
+    }
+    let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(doc);
+    let cx = Ctx::for_doc(doc, &patterns);
+    let cmyk = crate::cmyk_space(doc);
+    let maps = photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
+        crate::render::in_blend_space(
+            doc.mode == photocraft_color::ColorMode::Lab,
+            doc.depth == photocraft_color::SampleType::F32,
+            crate::render::eight_bit_rgb(doc),
+            || effect_maps(&source, doc.bounds(), &cx),
+        )
+    });
+    let frames = strokes.iter().map(|st| maps.stroke_frame(st)).collect::<Option<Vec<_>>>()?;
+    Some(effects::GradientStrokeLayout { shape: maps.gradient_shape()?.clone(), frames })
 }
 
 pub fn surface_to_buffer(s: &Surface, rect: Rect) -> Buffer {
@@ -216,12 +255,8 @@ pub(crate) fn render_fill(f: &Fill, rect: Rect, canvas: Rect, patterns: &pattern
 /// vanish with it.
 pub(crate) fn empty_in(layer: &Layer, rect: Rect) -> bool {
     if effects::has_effects(layer) {
-        // Effects reach at most `margin` beyond the layer's pixels (when it is transparent
-        // outside them; a group's from its children with their effects): render tiles away from a
-        // small text layer skip it entirely.
-        let canvas = Rect::new(i32::MIN / 4, i32::MIN / 4, i32::MAX / 4, i32::MAX / 4);
-        let bounds = shapeless_stroke_bounds(layer).unwrap_or_else(|| effect_source_bounds(layer, canvas));
-        return transparent_outside(layer) && bounds.inflate(effects::margin(layer)).intersect(&rect).is_empty();
+        // Render tiles away from a small text layer and its effects skip it entirely.
+        return effects_reach(layer).is_some_and(|r| r.intersect(&rect).is_empty());
     }
     match &layer.content {
         LayerContent::Raster(_) | LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Smart(_) => match layer.surface() {
