@@ -228,7 +228,12 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
             // whether a text edit is open (#17908). Only the Type tool's hint shows the edit, so the key is
             // Type-tool scoped: a text edit opened by another tool (Vertical Type, a Type Mask session, the Move
             // tool's double-click, the paragraph dialog) leaves the Info body alone.
-            let hints = (super::info::zoom_hint_inputs(app), app.ui.tool == Tool::Type && app.ui.text_edit.is_some(), super::info::tool_color_picker_open(app));
+            let hints = (
+                super::info::zoom_hint_inputs(app),
+                app.ui.tool == Tool::Type && app.ui.text_edit.is_some(),
+                super::info::tool_color_picker_open(app),
+                super::info::rotate_view_hint_blocked_by_canvas_tool(app),
+            );
             version(app, (pointer, sample, crop, gradient, app.ui.analysis.hide_color_samplers, hints))
         }
         "cloneSource" => version(app, app.ui.presets_ui.clone_cursor.map(|(document, at)| (document, at.map(f64::to_bits)))),
