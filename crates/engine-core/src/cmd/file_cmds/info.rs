@@ -16,6 +16,28 @@ fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
+/// A new document's initial packet. Opening files and later File Info edits never call this.
+pub fn starting_xmp(doc: &photocraft_doc::Document) -> String {
+    let now = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S%:z").to_string();
+    let tool = xml_escape(&format!("PhotoCraft {}", env!("CARGO_PKG_VERSION")));
+    let mut properties = format!(
+        "<xmp:CreatorTool>{tool}</xmp:CreatorTool><xmp:CreateDate>{now}</xmp:CreateDate>\
+         <xmp:ModifyDate>{now}</xmp:ModifyDate><xmp:MetadataDate>{now}</xmp:MetadataDate>\
+         <dc:format>image/vnd.adobe.photoshop</dc:format>"
+    );
+    // Other modes and an untagged document are unmeasured; do not invent values or tag it.
+    if doc.mode == photocraft_color::ColorMode::Rgb {
+        properties.push_str("<photoshop:ColorMode>3</photoshop:ColorMode>");
+    }
+    if doc.icc_profile.is_some() {
+        let profile = xml_escape(&crate::color_cmds::document_profile(doc).description);
+        properties.push_str(&format!("<photoshop:ICCProfile>{profile}</photoshop:ICCProfile>"));
+    }
+    format!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="{RDF_NS}"><rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/">{properties}</rdf:Description></rdf:RDF></x:xmpmeta>"#
+    )
+}
+
 fn xml_unescape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
@@ -58,8 +80,30 @@ fn xml_unescape(s: &str) -> String {
 /// The element `<tag …>…</tag>` (first occurrence) as (start, end, inner).
 pub(super) fn find_element<'a>(xmp: &'a str, tag: &str) -> Option<(usize, usize, &'a str)> {
     let open = format!("<{tag}");
-    let mut from = 0;
-    while let Some(i) = xmp[from..].find(&open).map(|i| i + from) {
+    let mut from = xmp.find(&open)?;
+    // A History CDATA section can quote exact Basic XML tags. Neither end of a
+    // matched property may come from that character data.
+    let mut cdata = Vec::new();
+    if xmp.contains("<![CDATA[") {
+        let mut events = craft_xml::Options::default().events(xmp.as_bytes());
+        while let Ok(Some(event)) = events.next() {
+            if matches!(event, craft_xml::Event::CData(_)) {
+                cdata.push(events.span());
+            }
+        }
+    }
+    let mut cdata = cdata.into_iter().peekable();
+    let mut find_markup = |mut from: usize, token: &str| loop {
+        let at = xmp[from..].find(token)? + from;
+        while cdata.peek().is_some_and(|span| span.end <= at) {
+            cdata.next();
+        }
+        match cdata.peek() {
+            Some(span) if span.contains(&at) => from = span.end,
+            _ => return Some(at),
+        }
+    };
+    while let Some(i) = find_markup(from, &open) {
         let after = xmp[i + open.len()..].chars().next();
         if matches!(after, Some('>' | ' ' | '/' | '\n' | '\r' | '\t')) {
             let gt = xmp[i..].find('>')? + i;
@@ -67,7 +111,7 @@ pub(super) fn find_element<'a>(xmp: &'a str, tag: &str) -> Option<(usize, usize,
                 return Some((i, gt + 1, ""));
             }
             let close = format!("</{tag}>");
-            let c = xmp[gt..].find(&close)? + gt;
+            let c = find_markup(gt, &close)?;
             return Some((i, c + close.len(), &xmp[gt + 1..c]));
         }
         from = i + open.len();
@@ -191,6 +235,29 @@ pub fn read_file_info(xmp: Option<&str>) -> Value {
         .or_else(|| find_attr(x, "xmpRights:WebStatement").map(|(_, _, v)| xml_unescape(v)));
     m.insert("copyrightUrl".into(), json!(url.unwrap_or_default()));
     Value::Object(m)
+}
+
+/// The document's Photoshop History text, as an RDF property of the document.
+fn file_history(xmp: Option<&str>) -> String {
+    const HISTORY: &str = "photoshop:History";
+    let Some(xmp) = xmp.filter(|xmp| xmp.contains("History")) else { return String::new() };
+    let canonical = craft_xml::Canonical::new(&[("rdf", RDF_NS), ("photoshop", "http://ns.adobe.com/photoshop/1.0/"), ("x", "adobe:ns:meta/")]);
+    let Ok(root) = craft_xml::Options::canonical(&canonical).parse(xmp.trim_start_matches('\u{feff}').as_bytes()) else { return String::new() };
+    let rdf = match root.name.as_str() {
+        "rdf:RDF" => Some(&root),
+        "x:xmpmeta" | "x:xapmeta" => root.child("rdf:RDF"),
+        _ => None,
+    };
+    rdf.into_iter()
+        .flat_map(|rdf| rdf.children("rdf:Description"))
+        .find_map(|description| {
+            description
+                .child(HISTORY)
+                .filter(|element| element.elements().next().is_none())
+                .map(craft_xml::El::text)
+                .or_else(|| description.attr(HISTORY).map(std::borrow::Cow::Borrowed))
+        })
+        .map_or_else(String::new, std::borrow::Cow::into_owned)
 }
 
 /// File Info's read-only Camera Data, as (result key, English label) in display order.
@@ -643,6 +710,7 @@ pub(super) fn file_info(s: &mut Session, p: &Value) -> Result<Value> {
     let mut info = read_file_info(d.doc.metadata.xmp.as_deref());
     if let Value::Object(m) = &mut info {
         m.insert("camera".into(), camera_data(d.doc.metadata.exif.as_deref().map(Vec::as_slice), d.doc.metadata.xmp.as_deref()));
+        m.insert("history".into(), json!(file_history(d.doc.metadata.xmp.as_deref())));
     }
     Ok(info)
 }

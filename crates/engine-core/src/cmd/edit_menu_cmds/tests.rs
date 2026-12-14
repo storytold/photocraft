@@ -261,7 +261,7 @@ fn delete_and_fill_selection_removes_the_object_in_one_step() {
         assert!(r["filled"].as_u64().unwrap() > 100);
         let v = px(&s, 30, 20);
         assert!(!(v[0] > 0.9 && v[1] < 0.1), "depth {depth}: red left: {v:?}");
-        assert_eq!(s.active().unwrap().history.undo_label(), Some("Delete and Fill Selection"));
+        assert_eq!(s.active().unwrap().history.undo_label(), Some("Delete and fill Selection"));
         s.undo();
         assert_eq!(px(&s, 30, 20)[1], 0.0, "undo restores the blob");
     }
@@ -270,7 +270,7 @@ fn delete_and_fill_selection_removes_the_object_in_one_step() {
     let mut s = blob_session(8);
     assert!(s.execute("edit.deleteAndFillSelection", json!({"output": 7, "sampling": [1]})).unwrap_err().to_string().contains("unknown parameter"));
     assert!(s.execute("edit.deleteAndFillSelection", json!({})).is_ok());
-    s.execute("select.deselect", json!({})).unwrap();
+    assert!(s.active().unwrap().doc.selection.is_none());
     assert!(!s.is_enabled("edit.deleteAndFillSelection"));
     assert!(s.execute("edit.deleteAndFillSelection", json!({})).is_err());
 }

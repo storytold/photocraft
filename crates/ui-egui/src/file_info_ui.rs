@@ -17,7 +17,9 @@ use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::patterns::form_dialogs::{DialogFields, FormDialog, Param, ParamKind, ParamRows, set_param_field};
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::memory::{saved_value, set_saved_value};
+use craft::ui::text::SelectableText;
 use photocraft_doc::DocId;
+use photocraft_engine::EngineError;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -165,9 +167,11 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
         camera: info["camera"].clone(),
         camera_params,
         camera_fields,
+        history: info["history"].as_str().unwrap_or_default().to_owned(),
         category,
         reset_scroll: true,
         held: HeldAnswer::new(),
+        control_refusal: None,
     }))
 }
 
@@ -179,9 +183,11 @@ struct FileInfoDialog {
     camera: Value,
     camera_params: Vec<Param>,
     camera_fields: DialogFields,
+    history: String,
     category: &'static str,
     reset_scroll: bool,
     held: HeldAnswer<Answer>,
+    control_refusal: Option<EngineError>,
 }
 
 #[derive(Clone)]
@@ -193,6 +199,7 @@ struct Answer {
 impl FileInfoDialog {
     fn file_ok(&mut self, programmatic: bool) {
         if !self.held.is_waiting() && !self.held.is_accepted() {
+            self.control_refusal = None;
             self.held.file(Answer { fields: self.fields.clone(), programmatic });
         }
     }
@@ -288,6 +295,14 @@ impl StackDialog for FileInfoDialog {
                             "cameraData" => {
                                 ParamRows::new(tl!("Camera Data"), &self.camera_params, Bind::bound(&mut self.camera_fields)).read_only(true).show(ui);
                             }
+                            "history" => {
+                                // design: allow[literal-size/points](File Info History's measured scrolling field height)
+                                Stack::new().fill_width().room_height(60.0).show(ui, |ui, _| {
+                                    Stack::new().fill().scroll(Scroll::vertical()).label(tl!("History")).show(ui, |ui, _| {
+                                        SelectableText::new(tl!("History"), &self.history).multiline().field_inset().show(ui);
+                                    });
+                                });
+                            }
                             _ => {}
                         });
                     });
@@ -318,6 +333,7 @@ impl StackDialog for FileInfoDialog {
         let Value::Object(mut fields) = serde_json::to_value(&self.fields).ok()? else { return None };
         fields.insert("category".into(), json!(self.category));
         fields.insert("camera".into(), self.camera.clone());
+        fields.insert("history".into(), json!(self.history));
         fields.insert("document".into(), json!(self.document.0));
         Some(Value::Object(fields))
     }
@@ -336,7 +352,7 @@ impl StackDialog for FileInfoDialog {
                 self.reset_scroll = true;
                 set_saved_value(ctx, &LAST_CATEGORY, category.key.to_owned());
             }
-        } else if field == "camera" || field == "document" || field.starts_with("camera/") {
+        } else if matches!(field, "camera" | "document" | "history") || field.starts_with("camera/") {
             return Err(FieldRefusal::ReadOnly.message(field));
         } else {
             if self.category != "basic" {
@@ -371,26 +387,36 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     });
     if let Some((id, serial, document, answer)) = pending {
         let params = command_params(&answer.fields);
-        let result = app.with_document(document, |app| {
-            // ui.dialog.confirm judges command dialogs even without an injected input pass. The
-            // generic control adapter recognizes HostedParamDialog; this app-owned family keeps
-            // that same gate here while OK is still held. Injected input is already gated by run.
-            if answer.programmatic
-                && !app.automation_input
-                && let Some(authorize) = app.services.automation_command.as_ref()
-            {
-                authorize(COMMAND, &params)?;
-            }
-            app.run(COMMAND, params)
-        });
+        let result = app
+            .with_document(document, |app| {
+                // Programmatic OK judges this app-owned dialog while it is held. Injected input
+                // already goes through the command gate in run_typed.
+                if answer.programmatic
+                    && !app.automation_input
+                    && let Some(authorize) = app.services.automation_command.as_ref()
+                    && let Err(error) = authorize(COMMAND, &params)
+                {
+                    return Ok(Err(error));
+                }
+                Ok(app.run_typed(COMMAND, params))
+            })
+            .unwrap_or_else(|error| Err(EngineError::Other(error)));
         // A command may open/replace a dialog through a script event. Its answer belongs only
         // to this opening, never a replacement with the same family/id.
         if app.framework.dialogs.open_serial(id) == Some(serial)
             && let Some(dialog) = app.framework.dialogs.get_mut_by_id::<FileInfoDialog>(id)
         {
-            dialog.held.answer(result.map(|_| ()).map_err(Label::from));
+            dialog.held.answer(result.as_ref().map(|_| ()).map_err(|error| Label::from(error.to_string())));
+            if answer.programmatic {
+                dialog.control_refusal = result.err();
+            }
         }
     }
     // The result is only a completion notification: the command already succeeded while held.
     while app.framework.dialogs.take::<FileInfoDialog>().is_some() {}
+}
+
+/// The matching control reply consumes the error behind this dialog's displayed refusal.
+pub(crate) fn take_control_refusal(app: &mut PhotocraftApp, id: DialogId) -> Option<EngineError> {
+    app.framework.dialogs.get_mut_by_id::<FileInfoDialog>(id)?.control_refusal.take()
 }

@@ -57,7 +57,7 @@ pub(super) fn tabs(app: &PhotocraftApp, ui: &mut egui::Ui) -> DocumentTabsOutput
         .filter_map(|i| {
             let st = docs.get(i)?;
             let zoom = app.ui.views.get(i).map_or(100.0, |v| v.zoom * 100.0);
-            Some(DocumentTab::new(DocTab::Doc(st.doc.id), tab_title_at(app, i, zoom)).modified(st.is_dirty()))
+            Some(DocumentTab::new(DocTab::Doc(st.doc.id), tab_title_at(app, i, zoom)).modified(st.is_dirty()).spaced_mark(true))
         })
         .collect();
     tabs.extend(
@@ -88,7 +88,7 @@ pub(super) fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, out: DocumentT
     for event in out.events {
         match event {
             DocumentTabsEvent::Selected(tab) | DocumentTabsEvent::Picked(tab) | DocumentTabsEvent::Activated(tab) => show_tab(app, tab),
-            DocumentTabsEvent::CloseRequested(DocTab::Doc(id)) => close_document(app, ctx, id),
+            DocumentTabsEvent::CloseRequested(DocTab::Doc(id)) => close_tab(app, ctx, id),
             DocumentTabsEvent::CloseRequested(DocTab::Opening(job)) => {
                 let _ = crate::jobs_ui::cancel(app, job);
             }
@@ -120,7 +120,18 @@ pub(super) fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, out: DocumentT
     menu
 }
 
-/// The guarded close shared by the tab strip and a tiled document's title.
+/// The close affordance shared by the tab strip and a tiled document's title.
+pub(super) fn close_tab(app: &mut PhotocraftApp, ctx: &egui::Context, id: DocId) {
+    if app.ui.tool == crate::Tool::PerspectiveCrop
+        && app.session.active().is_some_and(|document| document.doc.id == id)
+        && crate::perspective_crop_ui::quad(app).is_some()
+    {
+        return;
+    }
+    close_document(app, ctx, id);
+}
+
+/// Closes an open document, showing its unsaved-changes prompt when needed.
 pub(super) fn close_document(app: &mut PhotocraftApp, ctx: &egui::Context, id: DocId) {
     if let Some(index) = document_index(app, id) {
         let _ = crate::menus::invoke(app, ctx, "file.close", json!({"document": index}));
@@ -238,8 +249,12 @@ pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
     // colour names ("Red", "Cyan", "Lightness") or the alpha channel's own name. Two colour
     // channels together, and the Background active, are not measured: they keep the mode's name.
     let alone = |k: usize| st.channel_view.selected_colors.iter().all(|&c| c == k);
+    // A Multichannel document is its inks on a Background: the composite target means every ink
+    // is active, and the tab names the first one, "(Cyan/8)" (#19854).
+    let multichannel = st.doc.mode == photocraft_doc::ColorMode::Multichannel;
     let channel = match st.channel_view.target {
-        _ if active_layer.is_none() => None,
+        ChannelTarget::Composite if multichannel => st.doc.channels.iter().find(|c| c.spot.is_some()).map(|c| c.name.clone()),
+        _ if active_layer.is_none() && !multichannel => None,
         ChannelTarget::Alpha(k) => st.doc.channels.get(k).map(|c| c.name.clone()),
         ChannelTarget::Color(k) if alone(k) => channel_cmds::color_names(st.doc.mode).get(k).map(|name| (*name).to_string()),
         _ => None,
@@ -253,24 +268,63 @@ pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
     } else {
         mode_label(&st.doc).to_string()
     };
-    let layer = active_layer.map(|l| format!("{}, ", l.name)).unwrap_or_default();
+    // A pending crop in default mode names the Crop Preview layer at depth 8 whatever the document's depth, as
+    // Photoshop does (#17662). Measured on RGB and Lab documents with the composite targeted; the other modes and
+    // targets keep the active layer.
+    let crop_preview = app.session.active_index() == Some(i)
+        && crate::crop_ui::previews_layer(app)
+        && !mask
+        && !quick_mask
+        && st.channel_view.target == ChannelTarget::Composite
+        && matches!(st.doc.mode, photocraft_doc::ColorMode::Rgb | photocraft_doc::ColorMode::Lab);
+    let layer = if crop_preview { format!("{}, ", tl!("Crop Preview")) } else { active_layer.map(|l| format!("{}, ", l.name)).unwrap_or_default() };
+    let bits = if crop_preview { 8 } else { st.doc.depth.bits() };
     // An Indexed or Bitmap document names only its mode, with no bit depth: "(Index)",
-    // "(Bitmap)" (#17607). A mask target and every other mode keep "RGB/8" and so on.
-    let mode = match (mask || quick_mask, st.doc.mode) {
-        (false, photocraft_doc::ColorMode::Indexed) => "Index".to_string(),
-        (false, photocraft_doc::ColorMode::Bitmap) => "Bitmap".to_string(),
-        _ => format!("{model}/{}", st.doc.depth.bits()),
+    // "(Bitmap)" (#17607). Indexed Quick Mask also omits the bit depth (#19009).
+    let mode = match (mask, quick_mask, st.doc.mode) {
+        (_, true, photocraft_doc::ColorMode::Indexed) => model,
+        (false, false, photocraft_doc::ColorMode::Indexed) => "Index".to_string(),
+        (false, false, photocraft_doc::ColorMode::Bitmap) => "Bitmap".to_string(),
+        _ => format!("{model}/{bits}"),
     };
+    // "RGB/8*" while the document's profile isn't the working space (#14240); the Assign Profile preview counts.
+    let mark = if !quick_mask && !mask && profile_mismatch(app, st) { "*" } else { "" };
     // A save in progress: "name @ 100% (Layer 1, RGB/16) - Saving 45%", as Photoshop does (#3389).
     let saving = crate::jobs_ui::save_progress(app, st.doc.id).map(|s| format!(" - {s}")).unwrap_or_default();
-    format!("{} @ {}% ({layer}{mode}){saving}", titled_name(app, st), fmt_zoom(zoom))
+    let preview = if app.session.active_index() == Some(i) && crate::filter_dialog::convert_profile_previewing(app) {
+        format!("/{}", tl!("Preview"))
+    } else {
+        String::new()
+    };
+    format!("{} @ {}% ({layer}{mode}{mark}{preview}){saving}", titled_name(app, st), fmt_zoom(zoom))
+}
+
+/// Whether the tab marks `st`'s profile as other than the working space: a tagged 8- or 16-bit RGB document whose
+/// profile, or the one the Assign Profile dialog previews on it, differs in colour from the working RGB. Untagged,
+/// 32-bit, CMYK, Gray and other documents keep the tab as it was (not measured, #14240).
+fn profile_mismatch(app: &PhotocraftApp, st: &photocraft_engine::DocState) -> bool {
+    use photocraft_color::{ColorMode, SampleType};
+    use photocraft_engine::color_cmds::ColorExt;
+    if st.doc.mode != ColorMode::Rgb || st.doc.depth == SampleType::F32 {
+        return false;
+    }
+    let previewed = app.filter_preview.as_ref().filter(|p| p.key.doc == st.doc.id && p.key.command == "edit.assignProfile").and_then(|p| p.result.as_ref());
+    let tag = match previewed {
+        Some(proxy) => proxy.icc_profile.as_ref(),
+        None => st.doc.icc_profile.as_ref(),
+    };
+    tag.is_some_and(|tag| app.session.color().differs_from_working(st.doc.mode, tag))
 }
 
 /// The document's name as its tab and window title show it: "© name" when File Info marks it
 /// Copyrighted, as Photoshop does (#13821).
 pub(crate) fn titled_name(app: &PhotocraftApp, st: &photocraft_engine::DocState) -> String {
-    let copyrighted = app.doc_queries.copyrighted(&app.session, st);
-    format!("{}{}", if copyrighted { "\u{a9} " } else { "" }, st.doc.name)
+    format!("{}{}", copyright_prefix(app, st), st.doc.name)
+}
+
+/// "© " when File Info marks the document Copyrighted, otherwise nothing.
+pub(crate) fn copyright_prefix(app: &PhotocraftApp, st: &photocraft_engine::DocState) -> &'static str {
+    if app.doc_queries.copyrighted(&app.session, st) { "\u{a9} " } else { "" }
 }
 
 /// The documents with a tab in the main window, in document order: every one not floating in its own window.
@@ -280,7 +334,7 @@ pub(super) fn docked_document_indices(app: &PhotocraftApp) -> Vec<usize> {
 
 /// The document the main window's single canvas shows: the active one, or the first docked one while the active
 /// document floats.
-pub(super) fn main_canvas_document(app: &PhotocraftApp) -> Option<usize> {
+pub(crate) fn main_canvas_document(app: &PhotocraftApp) -> Option<usize> {
     let active = app.session.active()?;
     if !crate::view_cmds::document_is_floating(app, active.doc.id) {
         return app.session.active_index();
@@ -304,9 +358,33 @@ pub(super) fn move_target_after_filter(visible: &[usize], from: usize, to: usize
 mod file_info_copyright_title_tests;
 
 #[cfg(test)]
+#[path = "crop_preview_title_tests.rs"]
+mod crop_preview_title_tests;
+
+#[cfg(test)]
+#[path = "../quick_mask_indexed_tab_title_tests.rs"]
+mod quick_mask_indexed_tab_title_tests;
+
+#[cfg(test)]
 #[path = "tab_indexed_bitmap_label_tests.rs"]
 mod tab_indexed_bitmap_label_tests;
 
 #[cfg(test)]
+#[path = "tabs_perspective_crop_close_tests.rs"]
+mod tabs_perspective_crop_close_tests;
+
+#[cfg(test)]
 #[path = "../tab_title_channel_target_tests.rs"]
 mod tab_title_channel_target_tests;
+
+#[cfg(test)]
+#[path = "convert_profile_preview_title_tests.rs"]
+mod convert_profile_preview_title_tests;
+
+#[cfg(test)]
+#[path = "tab_title_multichannel_tests.rs"]
+mod tab_title_multichannel_tests;
+
+#[cfg(test)]
+#[path = "tab_unsaved_mark_spacing_tests.rs"]
+mod tab_unsaved_mark_spacing_tests;
