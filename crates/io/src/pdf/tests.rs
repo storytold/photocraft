@@ -861,11 +861,17 @@ fn an_all_empty_artboard_names_document_has_no_page_labels_tree() {
 #[test]
 fn overlapping_artboards_export_only_their_own_pixels() {
     let fmt = PixelFormat::new(ColorMode::Rgb, SampleType::F32, true);
-    let mut d = Document::new("overlap.pdf", Size { width: 2, height: 2 }, ColorMode::Rgb, SampleType::F32);
+    // A nonzero origin and a partial final band exercise per-page readback coordinates and row order.
+    let height = TILE_SIZE + 3;
+    let rect = Rect::new(3, 5, 5, 5 + height);
+    let last_row = Rect::new(rect.x0, rect.y1 - 1, rect.x1, rect.y1);
+    let mut d = Document::new("overlap.pdf", Size { width: rect.x1 as u32, height: rect.y1 as u32 }, ColorMode::Rgb, SampleType::F32);
     d.resolution_dpi = 72.0;
-    for (name, color) in [("Red", [1.0, 0.0, 0.0, 1.0]), ("Blue", [0.0, 0.0, 1.0, 1.0])] {
-        let layer = Layer::new("Pixels", LayerContent::Raster(solid(fmt, 0, 0, 2, 2, &color)));
-        let group = Group { children: vec![layer], expanded: true, artboard: Some(Artboard::new(Rect::new(0, 0, 2, 2))), frame_stroke: None };
+    for (name, color, tail) in [("Red", [1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0]), ("Blue", [0.0, 0.0, 1.0, 1.0], [1.0, 1.0, 0.0, 1.0])] {
+        let mut surface = solid(fmt, rect.x0, rect.y0, rect.x1, rect.y1, &color);
+        surface.fill_rect(last_row, &tail);
+        let layer = Layer::new("Pixels", LayerContent::Raster(surface));
+        let group = Group { children: vec![layer], expanded: true, artboard: Some(Artboard::new(rect)), frame_stroke: None };
         d.layers.push(Layer::new(name, LayerContent::Group(group)));
     }
     let pdf = export(&d, true, &Interrupt::NONE).unwrap().bytes;
@@ -873,8 +879,13 @@ fn overlapping_artboards_export_only_their_own_pixels() {
     let pages = parsed.get_pages();
     let images = pages.values().map(|id| page_image(&parsed, *id)).collect::<Vec<_>>();
     assert_eq!(images.len(), 2);
-    assert_eq!(images[0], [255u8, 0, 0].repeat(4), "the bottom board's page is red, not blue over red");
-    assert_eq!(images[1], [0u8, 0, 255].repeat(4), "the top board's page is blue");
+    let expected = |color: [u8; 3], tail: [u8; 3]| {
+        let mut pixels = color.repeat((2 * (height - 1)) as usize);
+        pixels.extend_from_slice(&tail.repeat(2));
+        pixels
+    };
+    assert_eq!(images[0], expected([255, 0, 0], [0, 255, 0]), "the bottom board has only its own rows");
+    assert_eq!(images[1], expected([0, 0, 255], [255, 255, 0]), "the top board has only its own rows");
 }
 
 /// A large, mostly empty canvas must not be charged as if its whole area were rendered.

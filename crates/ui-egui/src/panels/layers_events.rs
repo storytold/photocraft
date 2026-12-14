@@ -9,7 +9,7 @@ use craft::layers::ui::panel::{
 };
 use craft::layers::ui::rows::LayerPropertyEdit;
 use craft::layers::ui::tree::{LayerPart, LayerRowKey, LockKind, SubRowGroup};
-use photocraft_doc::{Layer, LayerContent, LayerId, VideoSource};
+use photocraft_doc::{Fill, Layer, LayerContent, LayerId, VideoSource};
 use serde_json::{Value, json};
 
 use super::layers_tree::{self, PhotoLayers};
@@ -370,7 +370,7 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
                         }
                     }
                 }
-                LayersFooterButton::NewLayer if !layers.is_empty() => actions.push(("layer.duplicate".into(), layer_params())),
+                LayersFooterButton::NewLayer if !layers.is_empty() => new_layer_drop(&layers, selection, mods.alt, actions),
                 LayersFooterButton::NewGroup if !layers.is_empty() => actions.push(("layer.groupLayers".into(), layer_params())),
                 _ => {}
             }
@@ -382,6 +382,25 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
         LayersEvent::Menu { target, command, .. } => menu_pick(app, ctx, &target, &command, actions),
         _ => {}
     }
+}
+
+/// Rows dropped on New Layer duplicate at once; with ⌥ they ask with the Duplicate Layer dialog, as Layer ›
+/// Duplicate Layer… does (#14614). A row outside the selection goes alone: with ⌥ it is selected first, so the dialog
+/// is for it, except outside a multi-selection, which is not measured and still duplicates at once.
+fn new_layer_drop(layers: &[LayerId], selection: &[LayerId], alt: bool, actions: &mut Vec<Action>) {
+    let alone = match layers {
+        [id] if !selection.contains(id) => Some(*id),
+        _ => None,
+    };
+    if !alt || (alone.is_some() && selection.len() > 1) {
+        let params = alone.map_or_else(|| json!({}), |id| json!({"layer": id.0}));
+        actions.push(("layer.duplicate".into(), params));
+        return;
+    }
+    if let Some(id) = alone {
+        actions.push(("layer.select".into(), json!({"layer": id.0})));
+    }
+    actions.push(("layer.duplicate".into(), Value::Null));
 }
 
 /// A click that selected `l` alone: the thumbnail it landed on becomes the target, as the old
@@ -398,6 +417,8 @@ fn target_on_click(app: &mut PhotocraftApp, l: &Layer, was_active: bool, part: O
         crate::frame_tool::select(app, l.id, target);
         return;
     }
+    // A Solid Color name targets the fill like its content thumbnail. A shape keeps its row behavior.
+    let part = part.or_else(|| (matches!(l.content, LayerContent::Fill(Fill::Solid(_))) && l.vector_mask.is_none()).then_some(LayerPart::Pixels));
     match part {
         // A second click on the targeted vector mask un-targets it: the pixels take the target and
         // Paths drops the mask's path (#16783). The layer mask stays targeted instead.
@@ -418,14 +439,14 @@ fn target_on_click(app: &mut PhotocraftApp, l: &Layer, was_active: bool, part: O
         }
         Some(LayerPart::FilterMask) => actions.push(("ui.filterMaskTarget".into(), json!(l.id.0))),
         Some(_) => {
-            // Clicking the layer thumbnail leaves mask view (#196).
+            // Clicking the layer content leaves mask view (#196).
             if let Some(v) = app.session.active().and_then(photocraft_engine::mask_view_cmds::current).filter(|v| v.layer == l.id) {
                 let mask = if v.filter { "filter" } else { "layer" };
                 actions.push((photocraft_engine::mask_view_cmds::ID.into(), json!({"layer": l.id.0, "mode": "off", "mask": mask})));
             }
             actions.push(("ui.maskTarget".into(), json!(false)));
         }
-        // Selecting an adjustment or fill row targets its mask; another row starts on its pixels.
+        // Other fill and adjustment rows keep selecting their mask.
         None if matches!(l.content, LayerContent::Adjustment(_) | LayerContent::Fill(_)) && l.mask.is_some() => {
             actions.push(("ui.maskTarget".into(), json!(true)))
         }
@@ -664,6 +685,10 @@ fn menu_pick(app: &mut PhotocraftApp, ctx: &egui::Context, target: &MenuTarget<L
         }
     }
     if command == layers_tree::RENAME {
+        // On a multi-selection one rename names every selected layer, as Layer › Rename Layer does (#11828).
+        if target.on_selection && crate::dialogs::rename_layers_ui::open(app).is_some() {
+            return;
+        }
         if let Some(id) = layer {
             app.layers_rename = Some(id);
         }
@@ -798,6 +823,13 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
             app.ui.filter_mask_target = None;
             if app.ui.mask_target {
                 app.target_mask_over_colour_rows();
+            } else if let Some(st) = app.session.active_mut()
+                && st.channel_view.target == photocraft_engine::channel_cmds::ChannelTarget::LayerMask
+            {
+                // A mask the engine targeted (Remove Background, an adjustment layer's mask before a
+                // click on its icon) is the channel target too; the sync below would target it again
+                // from there (#22233, #18822).
+                st.channel_view.target = photocraft_engine::channel_cmds::ChannelTarget::Composite;
             }
             app.sync_mask_targets();
             continue;
@@ -861,6 +893,10 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
 }
 
 #[cfg(test)]
+#[path = "layer_alt_drag_duplicate_tests.rs"]
+mod layer_alt_drag_duplicate_tests;
+
+#[cfg(test)]
 #[path = "layers_vector_mask_click_tests.rs"]
 mod layers_vector_mask_click_tests;
 
@@ -883,3 +919,7 @@ mod layers_lock_board_tool_tests;
 #[cfg(test)]
 #[path = "../layers_blank_video_ctrl_click_tests.rs"]
 mod layers_blank_video_ctrl_click_tests;
+
+#[cfg(test)]
+#[path = "layers_fill_row_target_tests.rs"]
+mod layers_fill_row_target_tests;

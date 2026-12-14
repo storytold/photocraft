@@ -29,7 +29,10 @@ use crate::{EngineError, Result, Session};
 mod convert_profile_fogra39_tests;
 #[cfg(test)]
 mod convert_profile_same_tests;
+pub mod gradient_projection;
 mod profile_dither;
+#[cfg(test)]
+mod working_profile_file_tests;
 
 // ------------------------------------------------------------------ state
 
@@ -421,6 +424,20 @@ pub struct ColorState {
     pub hdr: HashMap<DocId, crate::proof_sim::HdrPreview>,
 }
 
+/// When a profile file was last written and how long it is: enough to tell that the file behind a working-space
+/// setting was replaced, without reading it every frame.
+type FileStamp = (std::time::SystemTime, u64);
+
+/// The [`FileStamp`] of `spec` when it names an ICC file (as `resolve_profile` reads it) that exists.
+fn file_stamp(spec: &str) -> Option<FileStamp> {
+    let lower = spec.to_ascii_lowercase();
+    if !(lower.ends_with(".icc") || lower.ends_with(".icm") || spec.contains('/') || spec.contains('\\')) {
+        return None;
+    }
+    let m = std::fs::metadata(spec).ok()?;
+    Some((m.modified().ok()?, m.len()))
+}
+
 impl ColorState {
     /// The working profile of a mode from Color Settings (the built-in default when the
     /// setting does not resolve or cannot be both an RGB source and editing destination).
@@ -537,6 +554,36 @@ impl ColorState {
         }
         let report = self.apply_open_policy(doc, space);
         if exif_srgb { merge(report, json!({"exif": true})) } else { report }
+    }
+
+    /// Whether the profile `tag` of a `mode` document differs in colour from that mode's working space, as the open
+    /// policy compares them (by colour, not bytes); for the document tab's mark (#14240). `false` for a tag of another
+    /// colour space. The answer is kept per tag and working setting: the tab asks every frame, and the comparison
+    /// samples the whole gamut.
+    pub fn differs_from_working(&self, mode: ColorMode, tag: &Arc<Vec<u8>>) -> bool {
+        type Cache = Mutex<Vec<(Weak<Vec<u8>>, ColorMode, Option<String>, Option<FileStamp>, Intent, bool)>>;
+        static CACHE: std::sync::OnceLock<Cache> = std::sync::OnceLock::new();
+        let cache = CACHE.get_or_init(Default::default);
+        let space = mode_space(mode);
+        let spec = self.settings.working_spec(space).map(str::to_owned);
+        // A working space named by an ICC file resolves to whatever that file holds now: replacing or restoring the
+        // file changes the answer although the setting's text doesn't (CodeRabbit on #16082).
+        let stamp = spec.as_deref().and_then(file_stamp);
+        // `working()` only accepts a profile that converts both ways under the current rendering intent, so the intent
+        // is part of the answer too (CodeRabbit on #16082).
+        let intent = self.settings.intent();
+        {
+            let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+            c.retain(|(w, ..)| w.strong_count() > 0);
+            if let Some((.., differs)) =
+                c.iter().find(|(w, m, s, f, i, _)| w.as_ptr() == Arc::as_ptr(tag) && *m == mode && *s == spec && *f == stamp && *i == intent)
+            {
+                return *differs;
+            }
+        }
+        let differs = profile_from_bytes(tag).is_ok_and(|p| p.color_space == space && !p.same_colors(&self.working(mode)));
+        cache.lock().unwrap_or_else(|e| e.into_inner()).push((Arc::downgrade(tag), mode, spec, stamp, intent, differs));
+        differs
     }
 
     /// [`ColorState::open_policy`] once the document's profile is known.
@@ -1100,22 +1147,7 @@ pub fn convert_surface(s: &Surface, from: ColorMode, to: PixelFormat, t: &Transf
 
 /// Converts a colour value that is in `from` (the document's old mode) to the new mode.
 fn convert_color(c: &mut Color, from: ColorMode, to: ColorMode, t: &Transform) {
-    if c.mode != from {
-        return;
-    }
-    let n = from.color_channels();
-    let mut o = [0.0f32; 16];
-    // A transform that does not take this colour's channels leaves the colour as it is.
-    if t.eval(&c.c[..n], &mut o).is_err() {
-        return;
-    }
-    let m = to.color_channels();
-    let mut nc = [0.0f32; 4];
-    for (d, v) in nc.iter_mut().zip(&o[..m.min(4)]) {
-        *d = v.clamp(0.0, 1.0);
-    }
-    c.mode = to;
-    c.c = nc;
+    photocraft_color::convert::convert_color_with_transform(c, from, to, t);
 }
 
 fn convert_fill(f: &mut Fill, from: ColorMode, cc: &mut dyn FnMut(&mut Color)) {
@@ -1147,15 +1179,26 @@ fn convert_gradient(
         return;
     };
     let baked = photocraft_io::gradient_bake::interpolation_matches(source, stops, opacity);
-    if baked && stops.iter().any(|s| s.1.mode == from) {
-        source.stops.iter_mut().filter(|s| s.1.mode != from).for_each(|s| s.1 = s.1.in_mode(from));
-    }
-    source.stops.iter_mut().for_each(|s| cc(&mut s.1));
+    convert_gradient_source(source, baked, stops.iter().any(|s| s.1.mode == from), from, cc);
     if baked {
         *stops = photocraft_io::gradient_bake::bake_interpolation(source);
     } else {
         stops.iter_mut().for_each(|s| cc(&mut s.1));
     }
+}
+
+/// The retained-source conversion order shared by Mode and bounded native brush projection.
+fn convert_gradient_source(
+    source: &mut photocraft_doc::effects::GradientInterpolation,
+    baked: bool,
+    rendered_in_from: bool,
+    from: ColorMode,
+    cc: &mut dyn FnMut(&mut Color),
+) {
+    if baked && rendered_in_from {
+        source.stops.iter_mut().filter(|s| s.1.mode != from).for_each(|s| s.1 = s.1.in_mode(from));
+    }
+    source.stops.iter_mut().for_each(|s| cc(&mut s.1));
 }
 
 /// Applies `cc` to every colour value of `l` (fill, text, shape and effect colours), recursing
@@ -1361,6 +1404,11 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
         return crate::multichannel_cmds::convert_from(s, mode, p);
     }
     if doc.mode == mode && p.get("profile").is_none() {
+        // An already Grayscale document still flattens when the step asks for it; without
+        // Flatten the same-mode step stays a no-op (#23494).
+        if mode == ColorMode::Grayscale && crate::image_cmds::mode_change_flatten(p, "image.mode.grayscale")? {
+            s.edit("Mode Change", |doc, active| flatten_for_conversion(doc, active, "image.mode.grayscale"))?;
+        }
         return Ok(Value::Null);
     }
     let preserve_indexed_rgb = p.get("profile").and_then(Value::as_str).is_none()
@@ -1397,13 +1445,13 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
             Ok(())
         })?;
     } else {
+        // Grayscale flattens first when asked, as the menu's Flatten answer does for a layered document (#23482).
+        let flatten = mode == ColorMode::Grayscale && crate::image_cmds::mode_change_flatten(p, "image.mode.grayscale")?;
         s.edit("Mode Change", |doc, active| {
-            if matches!(mode, ColorMode::Grayscale | ColorMode::Cmyk | ColorMode::Lab) && crate::image_cmds::has_rgb8_vibrance(doc) {
-                if mode == ColorMode::Grayscale && crate::image_cmds::mode_change_flatten(p, "image.mode.grayscale")? {
-                    flatten_for_conversion(doc, active, "image.mode.grayscale")?;
-                } else {
-                    crate::image_cmds::discard_mode_vibrance(doc, active);
-                }
+            if flatten {
+                flatten_for_conversion(doc, active, "image.mode.grayscale")?;
+            } else if matches!(mode, ColorMode::Grayscale | ColorMode::Cmyk | ColorMode::Lab) && crate::image_cmds::has_rgb8_vibrance(doc) {
+                crate::image_cmds::discard_mode_vibrance(doc, active);
             }
             convert_document_from(doc, &untagged, &dst, intent, bpc)
         })?;
@@ -1642,7 +1690,48 @@ pub(crate) fn flatten_for_conversion(doc: &mut Document, active: &mut Option<pho
     Ok(())
 }
 
-/// Optionally freeze placed pixels or flatten the source, then convert in one atomic edit.
+/// Whether the measured RGB8-to-Gray conversion needs the UI's adjustment-layer question.
+/// Resolve the actual destination, including working spaces and installed profiles.
+pub fn convert_profile_needs_adjustment_warning(s: &Session, p: &Value) -> Result<bool> {
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    if doc.mode != ColorMode::Rgb || doc.depth != SampleType::U8 || profile_option(p, "flatten")? {
+        return Ok(false);
+    }
+    let spec = p
+        .get("profile")
+        .and_then(Value::as_str)
+        .ok_or_else(|| EngineError::BadParams { cmd: "edit.convertToProfile".into(), msg: "missing `profile`".into() })?;
+    let dst = s.color().resolve(spec, Some(doc), None)?;
+    Ok(dst.color_space == ColorSpace::Gray && !profile_discarded_adjustments(doc)?.is_empty())
+}
+
+/// Iterate groups without adding a recursive traversal of input documents.
+fn profile_discarded_adjustments(doc: &Document) -> Result<Vec<photocraft_doc::LayerId>> {
+    let mut pending = crate::allocation::capacity(doc.layers.len(), "finding profile adjustment layers")?;
+    pending.extend(doc.layers.iter());
+    let mut ids = Vec::new();
+    while let Some(layer) = pending.pop() {
+        if matches!(
+            layer.content,
+            LayerContent::Adjustment(
+                photocraft_doc::Adjustment::HueSaturation { .. }
+                    | photocraft_doc::Adjustment::ColorBalance { .. }
+                    | photocraft_doc::Adjustment::Vibrance { .. }
+                    | photocraft_doc::Adjustment::BlackWhite { .. }
+            )
+        ) {
+            ids.try_reserve(1).map_err(|_| EngineError::Other("not enough memory to find profile adjustment layers".into()))?;
+            ids.push(layer.id);
+        }
+        if let Some(children) = layer.children() {
+            pending.try_reserve(children.len()).map_err(|_| EngineError::Other("not enough memory to find profile adjustment layers".into()))?;
+            pending.extend(children);
+        }
+    }
+    Ok(ids)
+}
+
+/// Optionally discard measured adjustment layers, freeze placed pixels or flatten, in one edit.
 fn convert_to_profile(s: &mut Session, p: &Value) -> Result<Value> {
     let spec = p
         .get("profile")
@@ -1659,6 +1748,12 @@ fn convert_to_profile(s: &mut Session, p: &Value) -> Result<Value> {
     let flatten = profile_option(p, "flatten")?;
     let rasterize = profile_option(p, "rasterizePlaced")?;
     let dither = profile_option(p, "dither")?;
+    let discard_adjustments = match p.get("adjustmentLayers") {
+        None => false,
+        Some(Value::String(choice)) if choice == "keep" => false,
+        Some(Value::String(choice)) if choice == "discard" => true,
+        _ => return Err(EngineError::BadParams { cmd: "edit.convertToProfile".into(), msg: "`adjustmentLayers` must be `keep` or `discard`".into() }),
+    };
     // A document tagged with a profile of the same colours as the destination needs no colour
     // conversion (compared by colour, not bytes). Without Flatten or Rasterize it stays as it is,
     // with no history state, as in the reference application (#14261); with either, that still
@@ -1676,12 +1771,38 @@ fn convert_to_profile(s: &mut Session, p: &Value) -> Result<Value> {
     if same && !flatten && !rasterize {
         return Ok(json!({ "profile": dst.description, "mode": format!("{:?}", doc.mode), "intent": intent.id(), "bpc": bpc, "converted": false }));
     }
+    // Only this measured path opts in to removing the measured color adjustments (#19228).
+    // Other adjustment kinds, source/destination modes and depths retain existing behavior,
+    // even with `discard`.
+    let discard_measured_adjustments = discard_adjustments && doc.mode == ColorMode::Rgb && doc.depth == SampleType::U8 && dst.color_space == ColorSpace::Gray;
     s.edit("Convert to Profile", |doc, active| {
         if flatten {
             // Flatten consumes the displayed image; discarded hidden objects need no source read.
             flatten_for_conversion(doc, active, "edit.convertToProfile")?;
-        } else if rasterize {
-            prepare_profile_smart_layers(doc, true)?;
+        } else {
+            if discard_measured_adjustments {
+                let ids = profile_discarded_adjustments(doc)?;
+                if !ids.is_empty() {
+                    let clips = crate::clip_group::Before::read(doc, &ids);
+                    for id in ids {
+                        doc.remove(id).ok_or(EngineError::NoLayer(id))?;
+                    }
+                    crate::clip_group::settle(doc, &[], &clips, false);
+                    if doc.layers.is_empty() {
+                        // Discard still converts an adjustment-only document; keep its required layer
+                        // as transparent pixels, in this same edit, rather than cancelling conversion.
+                        let layer = Layer::raster("Layer 1", doc.pixel_format());
+                        *active = Some(layer.id);
+                        doc.layers.push(layer);
+                    }
+                }
+                if active.is_some_and(|id| doc.layer(id).is_none()) {
+                    *active = doc.layers.last().map(|layer| layer.id);
+                }
+            }
+            if rasterize {
+                prepare_profile_smart_layers(doc, true)?;
+            }
         }
         if same {
             // The colours stay, but the destination is the profile asked for: an embedded one of
@@ -1952,7 +2073,11 @@ impl ColorExt for Session {
     }
     fn open_document(&mut self, mut doc: Document, path: Option<String>) -> (usize, Value) {
         let report = self.color().open_policy(&mut doc, self.prefs().file_handling.ignore_exif_profile_tag);
-        (self.add_document(doc, path), report)
+        let i = self.add_document(doc, path);
+        if let Some(st) = self.active_mut() {
+            crate::fx_view_cmds::collapse_all(st);
+        }
+        (i, report)
     }
 }
 
@@ -1981,7 +2106,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "edit.convertToProfile",
             "Convert to Profile…",
             ["Edit"],
-            r##"{"profile":"srgb|display-p3|adobe-rgb-compat|prophoto-compat|linear-srgb|rec2020|gray-gamma-2.2|sgray|lab-d50|coated-cmyk|working" (or a path to an .icc file),"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"dither":bool=false (deterministic color quantization for 8-bit profile changes),"flatten":bool=false (flatten in the source profile before conversion),"rasterizePlaced":bool=false (freeze displayed Smart Object pixels; flatten takes precedence)}"##,
+            r##"{"profile":"srgb|display-p3|adobe-rgb-compat|prophoto-compat|linear-srgb|rec2020|gray-gamma-2.2|sgray|lab-d50|coated-cmyk|working" (or a path to an .icc file),"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"dither":bool=false (deterministic color quantization for 8-bit profile changes),"flatten":bool=false (flatten in the source profile before conversion),"rasterizePlaced":bool=false (freeze displayed Smart Object pixels; flatten takes precedence),"adjustmentLayers":"keep|discard"="keep" (discard Hue/Saturation, Color Balance, Vibrance and Black & White layers for RGB8-to-Gray; flatten takes precedence)}"##,
             convert_profile_enabled,
             convert_to_profile,
             true
@@ -2585,3 +2710,6 @@ mod convert_gradient_tests;
 
 #[cfg(test)]
 mod convert_profile_bitmap_tests;
+
+#[cfg(test)]
+mod convert_profile_adjustment_tests;

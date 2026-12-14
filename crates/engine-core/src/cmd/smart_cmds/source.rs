@@ -1,6 +1,6 @@
 use std::sync::PoisonError;
 
-use photocraft_geom::TILE_SIZE;
+use photocraft_geom::{Interpolation, TILE_SIZE};
 
 use super::{
     Arc, ColorMode, Document, Layer, LayerContent, LayerId, Metadata, Mutex, PixelFormat, Rect, Result, SampleType, Session, SmartObject, SmartSource, Surface,
@@ -184,13 +184,13 @@ pub(crate) fn take_caches(layers: &mut [Layer]) -> Vec<(LayerId, Surface)> {
 pub(crate) fn restore_unrendered<E>(
     doc: &mut Document,
     taken: Vec<(LayerId, Surface)>,
-    mut fallback: impl FnMut(&Surface) -> std::result::Result<Surface, E>,
+    mut fallback: impl FnMut(&Surface, Interpolation) -> std::result::Result<Surface, E>,
 ) -> std::result::Result<(), E> {
     for (id, cache) in taken {
         if let Some(LayerContent::Smart(sm)) = doc.layer_mut(id).map(|l| &mut l.content)
             && sm.cache.is_none()
         {
-            sm.cache = Some(fallback(&cache)?);
+            sm.cache = Some(fallback(&cache, sm.sampling())?);
         }
     }
     Ok(())
@@ -225,8 +225,13 @@ pub(super) fn flattened_source(src: &Document, fmt: PixelFormat) -> Result<Surfa
         return Err(other(format!("the smart object's {}×{} contents are too large to render", b.width(), b.height())));
     }
     // The banded compositor composites CMYK in inks and Lab in L, a and b: not the same pixels as
-    // the RGBA buffer, so those modes keep the buffer path.
+    // the RGBA buffer, so a mode change keeps the buffer path. A CMYK (or Lab) source going into
+    // the same mode composites natively, as Photoshop composites it: through the RGBA buffer its
+    // inks come back through the plain RGB → CMYK formula and lose black.
     let native = |m| matches!(m, ColorMode::Cmyk | ColorMode::Lab);
+    if native(src.mode) && src.mode == fmt.mode {
+        return convert_source(src, fmt, |f| composite_in_blocks(src, f));
+    }
     if native(src.mode) || native(fmt.mode) {
         return source_surface_from_buffer(src, &photocraft_compose::flatten(src), fmt);
     }
