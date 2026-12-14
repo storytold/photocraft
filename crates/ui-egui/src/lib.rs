@@ -1230,6 +1230,8 @@ mod options_bar_lead_centred_tests;
 mod options_bar_mode_wheel_tests;
 
 #[cfg(test)]
+mod options_bar_preset_gear_menu_tests;
+#[cfg(test)]
 mod options_bar_preset_picker_row_tooltip_tests;
 #[cfg(test)]
 mod options_bar_preset_picker_tests;
@@ -1240,6 +1242,8 @@ mod type_options_style_wheel_tests;
 #[cfg(test)]
 mod gradient_behind_mode_bar_tests;
 
+#[cfg(test)]
+mod options_bar_arrow_key_steps_tests;
 #[cfg(test)]
 mod options_bar_percent_arrow_repeat_tests;
 #[cfg(test)]

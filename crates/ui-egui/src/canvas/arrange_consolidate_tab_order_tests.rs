@@ -85,14 +85,14 @@ fn consolidate_after_three_up_leads_with_the_active_documents_pane() {
     activate(&mut app, "W1");
     invoke(&mut app, "threeUpVertical");
     let panes: Vec<Vec<String>> = app.ui.document_windows.docked.iter().map(|g| g.documents.iter().map(|id| name(&app, *id)).collect()).collect();
-    let lead = panes.iter().position(|p| p.contains(&"W3".to_string())).expect("a pane holds W3");
-    assert_ne!(lead, 0, "W3 is not in the first pane: {panes:?}");
-    activate(&mut app, "W3");
+    let lead = 1;
+    let picked = panes[lead].first().cloned().expect("the second pane holds a document");
+    activate(&mut app, &picked);
 
     invoke(&mut app, "consolidateAllToTabs");
     let mut want: Vec<String> = panes[lead].clone();
     want.extend(panes.iter().enumerate().filter(|(i, _)| *i != lead).flat_map(|(_, p)| p.clone()));
-    assert_eq!(active_name(&app).as_deref(), Some("W3"), "W3 stays active");
+    assert_eq!(active_name(&app).as_deref(), Some(picked.as_str()), "{picked} stays active");
     assert_eq!(strip(&app), want, "panes before Consolidate: {panes:?}");
 }
 

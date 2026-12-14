@@ -344,6 +344,14 @@ mod save_a_copy_name_tests;
 mod arrange_enabled_tests;
 
 #[cfg(test)]
+#[path = "view_cmds/arrange_n_up_placement_tests.rs"]
+mod arrange_n_up_placement_tests;
+
+#[cfg(test)]
+#[path = "view_cmds/arrange_tile_order_tests.rs"]
+mod arrange_tile_order_tests;
+
+#[cfg(test)]
 #[path = "view_cmds/batch_source_options_tests.rs"]
 mod batch_source_options_tests;
 
