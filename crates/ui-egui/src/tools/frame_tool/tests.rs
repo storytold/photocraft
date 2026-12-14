@@ -301,6 +301,76 @@ fn cancelling_a_frame_content_drag_clears_its_auto_commit() {
     assert!(!app.ui.frame_tool.auto_transform);
 }
 
+fn filtered_frame_content_drag() -> (egui_kittest::Harness<'static, Box<PhotocraftApp>>, Pos2) {
+    use crate::dialogs::alerts::{AlertOnce, prompt_tagged};
+
+    let mut app = app();
+    let child = add_photo(&mut app, 200, 200);
+    drag(&mut app, [20., 30.], [120., 110.]);
+    let frame = selected(&app).unwrap().id;
+    select(&mut app, frame, Target::Content);
+    app.run("filter.blur.gaussianBlur", json!({"radius": 2.0})).unwrap();
+    let st = app.session.active().unwrap();
+    assert_eq!(st.active_layer, Some(child));
+    assert!(photocraft_engine::transform_cmds::smart_filtered_among(&st.doc, &[child]));
+    let mut h = harness(app);
+    let (from, to) = (screen_at(&h, 70., 75.), screen_at(&h, 95., 90.));
+    let modifiers = egui::Modifiers::NONE;
+    h.event(egui::Event::PointerMoved(from));
+    h.step();
+    h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers });
+    h.step();
+    h.event(egui::Event::PointerMoved(to));
+    h.step();
+    assert!(h.state().ui.transform.is_some() && h.state().ui.frame_tool.auto_transform);
+    assert!(h.state().held_notice.is_some(), "the notice waits for the release commit");
+    assert!(prompt_tagged::<AlertOnce>(h.state()).is_none(), "no notice interrupts the press");
+    (h, to)
+}
+
+#[test]
+fn filtered_frame_content_drag_commits_without_a_late_notice() {
+    use crate::dialogs::alerts::{AlertOnce, prompt_tagged};
+
+    let (mut h, to) = filtered_frame_content_drag();
+    let before = h.state().session.active().unwrap().history.past_len();
+    let mask = selected(h.state()).unwrap().frame.clone();
+    h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.run_steps(3);
+    let app = h.state();
+    assert!(app.ui.transform.is_none() && !app.ui.frame_tool.auto_transform);
+    assert_eq!(app.session.active().unwrap().history.past_len(), before + 1, "the release commits exactly once");
+    assert_eq!(selected(app).unwrap().frame, mask, "the Frame mask remains in place");
+    assert!(app.held_notice.is_none());
+    assert!(prompt_tagged::<AlertOnce>(app).is_none(), "there is no notice for a transform that already committed");
+}
+
+#[test]
+fn refused_frame_content_commit_shows_the_deferred_notice() {
+    use crate::dialogs::alerts::{AlertOnce, prompt_tagged};
+    use craft::behavior::geometry::BoxState;
+    use craft::behavior::{EditEvent, GestureId, Mixed};
+    use craft::draw::ui::transform::TransformEdit;
+
+    let (mut h, to) = filtered_frame_content_drag();
+    let app = h.state_mut();
+    let steps = app.session.active().unwrap().history.past_len();
+    let transform = app.ui.transform.as_mut().unwrap();
+    let before = *transform.session.state();
+    let collapsed = BoxState::new([before.pivot; 4], before.pivot);
+    transform.edit_box(|state| *state = collapsed);
+    let release = TransformEdit::Box(EditEvent::commit(GestureId::new(1), Mixed::Same(before), collapsed));
+    assert!(crate::transform_tool::auto_commit(app, &[release]));
+    assert!(app.ui.transform.is_some() && !app.ui.frame_tool.auto_transform, "the refused box stays open");
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps);
+    assert!(app.held_notice.is_some());
+
+    h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.run_steps(3);
+    assert!(h.state().ui.transform.is_some());
+    assert!(prompt_tagged::<AlertOnce>(h.state()).is_some(), "the open box still needs an explicit commit");
+}
+
 #[test]
 fn filled_frame_closing_border_selects_frame() {
     let mut app = app();

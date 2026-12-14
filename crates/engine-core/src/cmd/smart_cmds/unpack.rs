@@ -2,7 +2,10 @@
 //! at its placement, as Photoshop does. Several layers land in a group named after the smart
 //! object, which carries its opacity, blend mode, masks and style; a single layer replaces the
 //! smart object directly when those fold into it without changing the look. Smart filters are
-//! discarded (the result reports how many).
+//! discarded (the result reports how many) unless `retainFilters` asks to keep them, as the
+//! reference application's Yes does (#18469): then the one unpacked layer takes the filtered
+//! pixels, as Rasterize makes them, so the composite stays the same. Contents of several layers
+//! drop the filters even then, as the reference does.
 
 use crate::color_cmds::ColorExt;
 use std::sync::Arc;
@@ -11,19 +14,25 @@ use craft_cms::Intent;
 use photocraft_algo::transform::Interp;
 use photocraft_color::BlendMode;
 use photocraft_doc::{Document, Group, Knockout, Layer, LayerContent, LayerId, Metadata, Pattern, SmartObject, SmartSource};
+use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
-use super::{authorize_source, authorized_source_bytes, decode_source, detach_psd, other, placement, shift_layer, smart};
+use super::{authorize_source, authorized_source_bytes, bad, decode_source, detach_psd, other, placement, shift_layer, smart};
 use crate::commands::layer_param;
 use crate::{EngineError, Result, Session};
 
-/// The smart object's contents as layers in `doc`'s colour model, profile and depth, still in
-/// source pixel coordinates, with the contents' patterns that `doc` lacks (pattern fills and
-/// effects reference them by id). A Background becomes a normal layer (it can't sit above others).
-fn contents(s: &Session, doc: &Document, sm: &SmartObject, intent: Intent, bpc: bool) -> Result<(Vec<Layer>, Vec<Pattern>)> {
+/// The smart object's contents as they were saved, before any colour or depth conversion.
+fn source(s: &Session, doc: &Document, sm: &SmartObject) -> Result<Document> {
     let (name, bytes) = authorized_source_bytes(s, "layer.smartObjects.convertToLayers", &doc.metadata, &sm.source)?
         .ok_or_else(|| other("the smart object's contents are unavailable (missing linked file?)"))?;
-    let mut src = decode_source(&name, &bytes)?;
+    decode_source(&name, &bytes)
+}
+
+/// The decoded contents `src` as layers in `doc`'s colour model, profile and depth, still in
+/// source pixel coordinates, with the contents' patterns that `doc` lacks (pattern fills and
+/// effects reference them by id), and the contents' canvas. A Background becomes a normal layer
+/// (it can't sit above others).
+fn contents(s: &Session, doc: &Document, mut src: Document, intent: Intent, bpc: bool) -> Result<(Vec<Layer>, Vec<Pattern>, Rect)> {
     let mode = doc.pixel_format().mode;
     if src.pixel_format().mode != mode || src.icc_profile != doc.icc_profile {
         // An untagged document is taken in its working space (#14224): the contents are re-encoded
@@ -47,7 +56,7 @@ fn contents(s: &Session, doc: &Document, sm: &SmartObject, intent: Intent, bpc: 
         embed_nested(&src.metadata, l);
     }
     let patterns = std::mem::take(&mut src.patterns).into_iter().filter(|p| !doc.patterns.iter().any(|d| d.id == p.id)).collect();
-    Ok((layers, patterns))
+    Ok((layers, patterns, src.bounds()))
 }
 
 /// Nested PSD placed layers find their files in the contents' own global blocks, which stay
@@ -70,8 +79,9 @@ fn embed_nested(meta: &Metadata, l: &mut Layer) {
 
 /// Moves unpacked layers from source pixels to where the smart object placed them: an exact
 /// shift for whole-pixel moves, else its transform (type, shapes and nested smart objects stay
-/// live; Distort and Perspective need them rasterized, as Free Transform does).
-fn place(s: &Session, doc: &Document, sm: &SmartObject, layers: &mut [Layer]) -> Result<()> {
+/// live; Distort and Perspective need them rasterized, as Free Transform does). Pixels repeat the
+/// contents' `canvas` edge when shrunk, as the smart object's own render does (#16932).
+fn place(s: &Session, doc: &Document, sm: &SmartObject, layers: &mut [Layer], canvas: Rect) -> Result<()> {
     if sm.warp.as_ref().is_some_and(|w| !w.is_identity()) {
         return Err(other("a warped smart object can't be converted to layers; rasterize it instead (Layer › Smart Objects › Rasterize)"));
     }
@@ -102,7 +112,7 @@ fn place(s: &Session, doc: &Document, sm: &SmartObject, layers: &mut [Layer]) ->
         check_destination_shapes(layers, transform, doc.size, doc.pixel_format().bytes_per_pixel()).map_err(other)?;
     }
     for l in layers {
-        released(l, |l| crate::transform_cmds::transform_layer(None, photocraft_doc::Locks::default(), l, &h, affine, Interp::Bicubic))?;
+        released(l, |l| crate::transform_cmds::transform_layer_in_canvas(l, &h, affine, Interp::Bicubic, canvas))?;
         crate::transform_cmds::refresh_text(doc, l);
     }
     Ok(())
@@ -180,26 +190,138 @@ fn unpacked(so: &Layer, mut layers: Vec<Layer>) -> Layer {
     g
 }
 
+/// Gives the links among `layers` (one smart object's contents) groups no layer in `used` has, keeping the layers
+/// of one group together, and adds them to `used`. The contents number their groups as their own document did, so
+/// kept as they are they would join the document's links, or another copy's.
+fn remap_link_groups(layers: &mut [Layer], used: &mut std::collections::HashSet<u64>) -> Result<()> {
+    let mut remapped = std::collections::HashMap::<u64, u64>::new();
+    let mut exhausted = false;
+    crate::image_cmds::for_each_layer(layers, &mut |l| {
+        let Some(group) = l.link_group else { return };
+        let next = remapped.get(&group).copied().or_else(|| {
+            let free = (1..=u64::MAX).find(|g| !used.contains(g))?;
+            used.insert(free);
+            remapped.insert(group, free);
+            Some(free)
+        });
+        exhausted |= next.is_none();
+        l.link_group = next;
+    });
+    if exhausted { Err(other("no free linked-layer group id")) } else { Ok(()) }
+}
+
+/// Smart layer `so` as one pixel layer with its smart filters baked in: its rendered (filtered)
+/// pixels in place of the smart object, its own properties kept, as Rasterize makes it. `None`
+/// when a filter this build can't run leaves no rendered pixels to bake.
+fn baked(doc: &Document, so: &Layer) -> Result<Option<Layer>> {
+    let mut l = so.clone();
+    if matches!(&l.content, LayerContent::Smart(sm) if sm.cache.is_none()) {
+        super::refresh_layer(doc, &mut l)?;
+    }
+    let LayerContent::Smart(sm) = &mut l.content else { return Err(other("the layer is not a smart object")) };
+    let Some(surface) = sm.cache.take() else { return Ok(None) };
+    let fmt = doc.pixel_format();
+    l.content = LayerContent::Raster(if surface.format() == fmt { surface } else { surface.convert(fmt) });
+    l.id = LayerId::fresh();
+    l.psd_id = None;
+    detach_psd(&mut l);
+    Ok(Some(l))
+}
+
+/// How many of `sm`'s smart filters the render cache does not apply (hidden ones, or all of
+/// them when the smart filters are switched off), so baking drops them.
+fn unrendered_filters(sm: &SmartObject) -> usize {
+    sm.smart_filters.iter().filter(|f| !(sm.filters_enabled && f.visible)).count()
+}
+
+/// `retainFilters`: absent or null is false; anything but a boolean is refused.
+fn retain_filters(p: &Value) -> Result<bool> {
+    match p.get("retainFilters") {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(bad("layer.smartObjects.convertToLayers", "`retainFilters` must be true or false")),
+    }
+}
+
 pub(super) fn convert_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
-    let id = layer_param(s, p)?;
+    let explicit = p.get("layer").is_some_and(|v| !v.is_null());
+    let retain = retain_filters(p)?;
     let (intent, bpc) = (s.color().settings.intent(), s.color().settings.bpc);
+    let ids = if explicit {
+        vec![layer_param(s, p)?]
+    } else {
+        let st = s.active().ok_or(EngineError::NoDocument)?;
+        let selected = st.selected_layers();
+        let smart_ids: Vec<LayerId> = st
+            .doc
+            .walk()
+            .into_iter()
+            .filter(|(_, _, l)| selected.contains(&l.id) && matches!(l.content, LayerContent::Smart(_)))
+            .map(|(_, _, l)| l.id)
+            .collect();
+        if smart_ids.is_empty() { vec![layer_param(s, p)?] } else { smart_ids }
+    };
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let doc = &st.doc;
-    let so = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-    let sm = smart(doc, id)?;
-    let (mut layers, patterns) = contents(s, doc, sm, intent, bpc)?;
-    place(s, doc, sm, &mut layers)?;
-    let discarded = sm.smart_filters.len();
-    let out = unpacked(so, layers);
-    let (new_id, group) = (out.id, out.is_group());
+    let mut unpacked_layers = Vec::with_capacity(ids.len());
+    let mut discarded = 0usize;
+    // Copies of one smart object bring the same patterns: add each once.
+    let mut patterns = Vec::<Pattern>::new();
+    // Contents keep their stored layer ids, and copies of one smart object hold the same contents: an unpacked
+    // layer whose id the document or an earlier result already uses gets a new one.
+    let mut used: std::collections::HashSet<LayerId> = doc.walk().into_iter().map(|(_, _, l)| l.id).collect();
+    // Link groups are numbered per document too: each converted object's links get groups of their own.
+    let mut used_groups: std::collections::HashSet<u64> = doc.walk().into_iter().filter_map(|(_, _, l)| l.link_group).collect();
+    for &id in &ids {
+        let so = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+        let sm = smart(doc, id)?;
+        let src = source(s, doc, sm)?;
+        // Keeping the filters needs one layer of contents (filters that act on the whole smart object
+        // can't be baked into several), as the reference drops them otherwise; only the layer count
+        // is needed, so the contents are not converted. A group as the only top-level layer holds
+        // several layers, so it unpacks too. Filters the build can't render drop too.
+        let one_layer = matches!(src.layers.as_slice(), [only] if !only.is_group());
+        let kept = if retain && !sm.smart_filters.is_empty() && one_layer { baked(doc, so)? } else { None };
+        let mut out = match kept {
+            Some(out) => {
+                discarded += unrendered_filters(sm);
+                out
+            }
+            None => {
+                let (mut layers, brought, canvas) = contents(s, doc, src, intent, bpc)?;
+                for pattern in brought {
+                    if !patterns.iter().any(|p| p.id == pattern.id) {
+                        patterns.push(pattern);
+                    }
+                }
+                place(s, doc, sm, &mut layers, canvas)?;
+                discarded += sm.smart_filters.len();
+                remap_link_groups(&mut layers, &mut used_groups)?;
+                unpacked(so, layers)
+            }
+        };
+        crate::image_cmds::for_each_layer(std::slice::from_mut(&mut out), &mut |l| {
+            while !used.insert(l.id) {
+                l.id = LayerId::fresh();
+            }
+        });
+        unpacked_layers.push((id, out));
+    }
+    let Some((_, last)) = unpacked_layers.last() else {
+        return Err(other("no smart object selected"));
+    };
+    let (last_id, last_group) = (last.id, last.is_group());
+    let converted: Vec<u64> = unpacked_layers.iter().map(|(_, out)| out.id.0).collect();
     s.edit("Convert Smart Object to Layers", |doc, active| {
-        let path = doc.path_of(id).ok_or(EngineError::NoLayer(id))?;
-        *doc.layer_at_mut(&path).ok_or(EngineError::NoLayer(id))? = out;
+        for (id, out) in unpacked_layers {
+            let path = doc.path_of(id).ok_or(EngineError::NoLayer(id))?;
+            *doc.layer_at_mut(&path).ok_or(EngineError::NoLayer(id))? = out;
+        }
         doc.patterns.extend(patterns);
-        *active = Some(new_id);
+        *active = Some(last_id);
         Ok(())
     })?;
-    Ok(json!({"layer": new_id.0, "group": group, "discardedSmartFilters": discarded}))
+    Ok(json!({"layer": last_id.0, "layers": converted, "group": last_group, "discardedSmartFilters": discarded}))
 }
 
 /// Preflight transformed SVG shape caches before an operation refreshes their raster caches:
@@ -234,3 +356,11 @@ fn check_destination_shapes(
 #[cfg(test)]
 #[path = "contents_unpack_history_names_tests.rs"]
 mod contents_unpack_history_names_tests;
+
+#[cfg(test)]
+#[path = "convert_to_layers_multi_tests.rs"]
+mod convert_to_layers_multi_tests;
+
+#[cfg(test)]
+#[path = "convert_to_layers_filters_tests.rs"]
+mod convert_to_layers_filters_tests;

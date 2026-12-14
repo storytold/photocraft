@@ -121,6 +121,7 @@ fn synthetic(w: u32, h: u32) -> Document {
             lightness: 0.0,
             colorize: false,
             ranges: photocraft_doc::adjust::HueRange::defaults(),
+            inactive: None,
         }),
     );
     adj.opacity = 0.9;
@@ -164,15 +165,13 @@ fn cpu_time(doc: &Document, region: Rect) -> f64 {
 
 /// `--compare a.psd b.psd …`: GPU vs CPU max difference (premultiplied, /255) per file.
 fn compare(files: &[String]) {
-    let Some(mut g) = gpu() else { return };
+    let Some(mut g) = gpu() else {
+        eprintln!("GPU initialization failed; no file was compared");
+        return;
+    };
     let mut worst_all = 0.0f32;
-    for p in files {
-        let Ok(bytes) = std::fs::read(p) else { continue };
-        let Ok(r) = photocraft_io::import(p, &bytes) else {
-            println!("{p}: import failed");
-            continue;
-        };
-        let doc = r.document;
+    let mut compared = 0usize;
+    for (p, doc) in comparison_documents(files, MAX_BENCH_PIXELS) {
         let fx = doc.walk().iter().filter(|(_, _, l)| photocraft_compose::effects::has_effects(l)).count();
         let cpu = photocraft_compose::flatten(&doc);
         match photocraft_gpu::render_to_vec(&mut g.comp, &g.device, &g.queue, &doc, doc.bounds()) {
@@ -189,6 +188,7 @@ fn compare(files: &[String]) {
                 }
                 let w = doc.size.width as usize;
                 worst_all = worst_all.max(worst.0);
+                compared += 1;
                 println!("{:<70} {fx:>2} fx layers  max diff {:6.2}/255 at ({},{})", p, worst.0 * 255.0, worst.1 % w, worst.1 / w);
                 if std::env::var_os("FX_DUMP").is_some() && worst.0 > 1.0 / 255.0 {
                     println!("    cpu {:?} gpu {:?}", cpu.px[worst.1], out[worst.1]);
@@ -210,7 +210,48 @@ fn compare(files: &[String]) {
             Err(e) => println!("{p:<70} {fx:>2} fx layers  CPU fallback: {e}"),
         }
     }
-    println!("worst over all files: {:.2}/255", worst_all * 255.0);
+    if compared == 0 {
+        println!("no file was compared");
+    } else {
+        println!("worst over all {compared} compared files: {:.2}/255", worst_all * 255.0);
+    }
+}
+
+/// A sparse input can declare many more pixels than it stores. Use the GPU readback cap
+/// and the platform allocation limit, including for CPU-only runs.
+const MAX_BENCH_PIXELS: u64 = {
+    let readback = photocraft_gpu::readback::MAX_VEC_READBACK_PIXELS;
+    let platform = isize::MAX as u64 / std::mem::size_of::<[f32; 4]>() as u64;
+    if readback < platform { readback } else { platform }
+};
+
+fn check_canvas(width: u32, height: u32, max_pixels: u64) -> Result<(), String> {
+    if u64::from(width) * u64::from(height) > max_pixels {
+        return Err(format!("canvas {width}x{height} is over {max_pixels} pixels"));
+    }
+    Ok(())
+}
+
+fn read_benchmark_document(path: &str, max_pixels: u64) -> Result<Document, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("read failed: {e}"))?;
+    let doc = photocraft_io::import(path, &bytes).map_err(|e| format!("import failed: {e}"))?.document;
+    check_canvas(doc.size.width, doc.size.height, max_pixels)?;
+    Ok(doc)
+}
+
+fn comparison_documents(files: &[String], max_pixels: u64) -> impl Iterator<Item = (&str, Document)> {
+    files.iter().filter_map(move |path| match read_benchmark_document(path, max_pixels) {
+        Ok(doc) => Some((path.as_str(), doc)),
+        Err(error) => {
+            println!("{path}: {error}, skipped");
+            None
+        }
+    })
+}
+
+fn refuse_canvas(error: String) -> ! {
+    eprintln!("{error}");
+    std::process::exit(1);
 }
 
 fn main() {
@@ -221,10 +262,16 @@ fn main() {
     }
     let no_cpu = args.iter().any(|a| a == "--no-cpu");
     let mut doc = if let Some(p) = arg(&args, "--psd") {
-        let bytes = std::fs::read(&p).expect("read --psd");
-        photocraft_io::import(&p, &bytes).expect("import").document
+        match read_benchmark_document(&p, MAX_BENCH_PIXELS) {
+            Ok(doc) => doc,
+            Err(error) => refuse_canvas(error),
+        }
     } else {
         let (w, h) = arg(&args, "--size").and_then(|s| s.split_once('x').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))).unwrap_or((7360, 4912));
+        // Checked before `synthetic` fills a background that size.
+        if let Err(error) = check_canvas(w, h, MAX_BENCH_PIXELS) {
+            refuse_canvas(error);
+        }
         synthetic(w, h)
     };
     let full = doc.bounds();
@@ -373,5 +420,37 @@ fn main() {
             eprintln!("{e}");
             std::process::exit(1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn psd(dir: &std::path::Path, name: &str, width: u32, height: u32) -> String {
+        let doc = Document::with_background(name, Size::new(width, height), ColorMode::Rgb, SampleType::U8, Color::BLACK);
+        let path = dir.join(name);
+        let path = path.to_str().unwrap();
+        let output = photocraft_io::export(&doc, path, &Default::default()).unwrap();
+        std::fs::write(path, output.bytes).unwrap();
+        path.to_owned()
+    }
+
+    #[test]
+    fn psd_input_refuses_a_canvas_over_the_render_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = psd(dir.path(), "large.psd", 9, 8);
+        let Err(error) = read_benchmark_document(&path, 64) else {
+            panic!("oversized PSD passed the benchmark guard");
+        };
+        assert!(error.contains("canvas 9x8 is over 64 pixels"), "{error}");
+    }
+
+    #[test]
+    fn comparison_skips_oversized_psd_and_keeps_later_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = [psd(dir.path(), "large.psd", 9, 8), psd(dir.path(), "fits.psd", 8, 8)];
+        let found: Vec<_> = comparison_documents(&files, 64).map(|(path, doc)| (path, doc.size)).collect();
+        assert_eq!(found, [(files[1].as_str(), Size::new(8, 8))]);
     }
 }
