@@ -300,7 +300,7 @@ fn onion_peel_picks_exactly_what_the_plain_scan_picks() {
             .filter(|&(x, y)| window_count(&near, w, h, x - r, y - r, x + r + 1, y + r + 1) == 0)
             .collect();
         let (mut fast, mut plain) = (img.clone(), img.clone());
-        onion_peel(w, h, ch, r, &mut fast, &px, hole_bounds(w, h, &px).unwrap(), &sources, &none).unwrap();
+        onion_peel(w, h, ch, r, &mut fast, &px, hole_bounds(w, h, &px).unwrap(), &sources, false, &none).unwrap();
         onion_peel_plain(w, h, ch, r, &mut plain, &px, &sources);
         assert!(fast.iter().zip(&plain).all(|(a, b)| a.to_bits() == b.to_bits()));
         assert_ne!(fast, img);
@@ -321,7 +321,7 @@ fn onion_peel_takes_the_plain_scans_sources() {
         let valid = valid_sources(w, h, 3, &px, &none).unwrap();
         let sources = Sources::new(&valid, w).all(&valid, w);
         let (mut a, mut b) = (img.clone(), img.clone());
-        onion_peel(w, h, ch, 3, &mut a, &px, hole_bounds(w, h, &px).unwrap(), &sources, &none).unwrap();
+        onion_peel(w, h, ch, 3, &mut a, &px, hole_bounds(w, h, &px).unwrap(), &sources, false, &none).unwrap();
         onion_peel_plain(w, h, ch, 3, &mut b, &px, &sources);
         assert_eq!(bits(&a), bits(&b), "{w}×{h}×{ch}");
     }

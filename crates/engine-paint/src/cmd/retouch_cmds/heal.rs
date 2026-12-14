@@ -591,16 +591,19 @@ fn spot_heal_surface(surf: &mut Surface, pre: &Document, stroke: &Stroke, kind: 
     // membrane corrects (otherwise the Dirichlet data would be all zero and the blend a no-op).
     let domain = dilate(w, h, &hole, 2);
     let heal_mask = dilate(w, h, &hole, 1);
-    let content_aware =
-        |img: &[f32]| inpaint::complete(w, h, ch, img, &domain, &CompleteParams::default()).unwrap_or_else(|| poisson::membrane_fill(w, h, ch, img, &domain));
+    let content_aware = |img: &[f32], spatial_ties| {
+        let params = CompleteParams { spatial_ties, ..Default::default() };
+        inpaint::complete(w, h, ch, img, &domain, &params).unwrap_or_else(|| poisson::membrane_fill(w, h, ch, img, &domain))
+    };
+    // Only Content-Aware opts into spatial ties; Proximity Match keeps its existing fallback.
     let filled = match kind {
-        SpotType::ContentAware => content_aware(&img.data),
+        SpotType::ContentAware => content_aware(&img.data, true),
         SpotType::CreateTexture => inpaint::synthesize(w, h, ch, &img.data, &domain, (size / 4.0).clamp(6.0, 32.0) as usize, 0x5eed),
         SpotType::ProximityMatch => {
             let ring = (size / 8.0).clamp(3.0, 16.0) as usize;
             match inpaint::best_offset(w, h, ch, &img.data, &domain, ring, margin) {
-                Some((dx, dy)) => proximity_source_patch(&img.data, w, h, ch, &domain, dx, dy).unwrap_or_else(|| content_aware(&img.data)),
-                None => content_aware(&img.data),
+                Some((dx, dy)) => proximity_source_patch(&img.data, w, h, ch, &domain, dx, dy).unwrap_or_else(|| content_aware(&img.data, false)),
+                None => content_aware(&img.data, false),
             }
         }
     };
@@ -681,3 +684,7 @@ mod history_brush_airbrush_hold_tests;
 #[cfg(test)]
 #[path = "history_brush_behind_tests.rs"]
 mod history_brush_behind_tests;
+
+#[cfg(test)]
+#[path = "spot_healing_edge_tests.rs"]
+mod spot_healing_edge_tests;
