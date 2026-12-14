@@ -4450,24 +4450,28 @@ fn batch_save_and_close_refuses_g4_when_dropping_tiff_layers() {
     let dir = tmp("batch-save-close-g4-layers");
     let mut s = crate::session();
 
-    // 1. Bitmap TIFF where an action adds a layer (so `would_write_layers` is true):
+    // 1. Bitmap TIFF with extra layer data (`would_write_layers` is true):
     // without the G4 layer-loss guard, Save and Close would silently flatten and overwrite the file.
     let mut bmp = Session::new();
     bmp.execute("file.new", json!({"width": 16, "height": 8, "mode": "grayscale", "background": "white"})).unwrap();
     bmp.execute("image.mode.bitmap", json!({"method": "threshold"})).unwrap();
     let bmp_path = join(&dir, "bitmap.tif");
     save_doc(doc(&bmp), &bmp_path, super::save::SaveOpts::default()).unwrap();
-    let before_bmp = std::fs::read(&bmp_path).unwrap();
 
-    let result = s
-        .execute(
-            "file.automate.batch",
-            json!({"input": [bmp_path], "destination": "saveAndClose", "tiffCompression": "g4", "steps": [["layer.new.layer", {}]]}),
-        )
-        .unwrap();
+    let mut layered_bmp = doc(&bmp).clone();
+    layered_bmp.layers.push(photocraft_doc::Layer::new(
+        "Overlay",
+        photocraft_doc::LayerContent::Raster(photocraft_raster::Surface::new(photocraft_color::PixelFormat::GRAY8)),
+    ));
+    let layered_bmp_path = join(&dir, "bitmap_layered.tif");
+    save_doc(&layered_bmp, &layered_bmp_path, super::save::SaveOpts { tiff_layers: true, ..Default::default() }).unwrap();
+    let before_layered_bmp = std::fs::read(&layered_bmp_path).unwrap();
+
+    let result =
+        s.execute("file.automate.batch", json!({"input": [layered_bmp_path], "destination": "saveAndClose", "tiffCompression": "g4", "steps": []})).unwrap();
     assert!(result["files"].as_array().unwrap().is_empty(), "{result}");
     assert!(result["errors"][0]["error"].as_str().unwrap().contains("TIFF layer data"), "{result}");
-    assert_eq!(std::fs::read(&bmp_path).unwrap(), before_bmp);
+    assert_eq!(std::fs::read(&layered_bmp_path).unwrap(), before_layered_bmp);
 
     // 2. Layered TIFF: Save and Close with G4 fails before writing with the layer-data error.
     let layered_path = join(&dir, "layered.tif");
