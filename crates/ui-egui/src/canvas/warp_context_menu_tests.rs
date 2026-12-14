@@ -1,7 +1,7 @@
 //! #12493: a right-click over the warp grid opens the transform menu in its Warp form, not the Move tool's layer
 //! picker: the measured entries in their order and groups, greyed as measured with no warp point picked (plus Toggle
 //! Guides, which has no command yet, and the rotations and flips, which the session takes only outside Warp), Remove
-//! Warp Split enabled with a point on a split line picked, and a box mode picked there leaving Warp for that mode.
+//! Warp Split enabled with a point on a split line picked, and a box mode picked there running as Edit › Transform's.
 
 use craft::behavior::geometry::TransformMode;
 use egui::accesskit::Role;
@@ -155,12 +155,13 @@ fn remove_warp_split_is_enabled_with_a_split_line_point_picked() {
 }
 
 #[test]
-fn scale_picked_in_the_warp_menu_leaves_warp_for_the_box() {
+fn scale_picked_in_the_warp_menu_runs_edit_transform_scale() {
     let mut h = warping();
+    let before = h.state().ui.transform.as_ref().and_then(|t| t.session.warp()).map(|w| w.warp.clone());
     open_menu(&mut h);
     menu_row(&h, "Scale").expect("Scale in the Warp menu").click();
     h.run_steps(4);
     let t = h.state().ui.transform.as_ref().expect("the transform stays open");
-    assert!(t.session.warp().is_none(), "Scale leaves Warp mode");
-    assert_eq!(t.session.current_mode(), TransformMode::Scale, "the box is in Scale mode");
+    assert_eq!(t.session.current_mode(), TransformMode::Scale, "the session is in Scale mode");
+    assert_eq!(t.session.warp().map(|w| w.warp.clone()), before, "the warp is kept, as Edit › Transform › Scale keeps it");
 }

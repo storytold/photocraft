@@ -359,6 +359,13 @@ fn show_warp(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, w: &Sessi
     }
 }
 
+/// Whether the canvas shows the warp grid, whose right-click opens [`warp_menu`] in place of the tool's own menu
+/// (#12493): Warp is open and not committing, not a cylinder (its own editor) and not over type (no grid, #12499).
+pub(crate) fn warp_grid_menu(app: &PhotocraftApp) -> bool {
+    let (Some(t), Some(pv)) = (&app.ui.transform, &app.transform_preview) else { return false };
+    pv.committing.is_none() && t.session.warp().is_some_and(|w| w.warp.style != WarpStyle::Cylinder && !w.on_type)
+}
+
 /// Warp's right-click menu, as the reference lists it in Warp (#12493): the session's menu (Free Transform / the box
 /// modes / Warp, the three Split Warp rows, Remove Warp Split / Convert Warp Anchor Point / Toggle Guides / Rotate
 /// Object / the rotations / the flips) with Content-Aware Scale and Puppet Warp as their own group before Rotate
@@ -394,8 +401,8 @@ pub(super) fn warp_menu(app: &PhotocraftApp, t: &FreeTransform, words: &Transfor
     entries
 }
 
-/// The Edit › Transform command a pick in [`warp_menu`] runs: a box mode leaves Warp for that mode with the warp held
-/// under the box, as the Edit menu's does. Warp (already open) and the greyed rows run nothing.
+/// The Edit › Transform command a pick in [`warp_menu`] runs, as the Edit menu runs it: a box mode sets the session's
+/// mode, the Split Warp rows cut the grid. Warp (already open) and the greyed rows run nothing.
 fn warp_menu_command(choice: &TransformChoice) -> Option<&'static str> {
     match choice {
         TransformChoice::Mode(mode) => [
