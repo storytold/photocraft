@@ -1,6 +1,6 @@
 # Where PhotoCraft falls short of Photoshop
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-11-10 · **Change:** minor (G10: JPEG Options shows the size the file will have; FILE-215-19 stays partial (Matte, Scans)) · **Target:** Adobe Photoshop 2026)
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-11-10 · **Change:** minor (G10: JPEG Options shows the size the file will have; FILE-215-19 stays partial (Matte, Scans)) · **Target:** Adobe Photoshop 2026
 
 Every known shortfall against Photoshop 2026 (27.11.0), one entry each, ranked by user impact
 on the way to beta. This is the work list agents pick from: take the highest-ranked entry that
@@ -40,6 +40,7 @@ what an agent can't finish alone.
 ## Feature gaps
 
 ### G1. PSD fidelity and Photoshop acceptance
+- **Done 2026-11-06 (#11529):** Layer > Smart Objects > Replace Contents fills the frame each instance already had — its position, rotation and size kept — as Photoshop does: a PNG replacing `.ai` vector contents no longer renders eight times too large on the old transform. The frame is the placement of the contents' source box, so a *chain* of replacements keeps filling the same frame (it neither creeps smaller nor grows), and it survives `.pcraft` and PSD saves with the transform it is read from. A warp of the contents follows the fit into their new source space, so warped art still spans its warped frame (a stretched fit stores a preset as its exact mesh, a cylinder keeps its `warpCylinder` values). A frame that can't be measured keeps the transform, and contents of another shape are stretched to fill the frame — both reported in `warnings` instead of an empty list. An AI, PDF or EPS replacement file is refused with a message naming `layer.smartObjects.updateVectorSource` rather than `codec: unrecognized image format`; standalone AI, PDF and EPS contents remain unimportable (G10).
 - **Done 2026-10-23 (#8940):** Filter Gallery Halftone Pattern preserves size, contrast and dot/circle/line through PSD/PSB import/export, with the reference application's descriptor keys (`HlSz`, `Cntr`, `ScrT`). Malformed descriptors stay verbatim. Other unsupported gallery effects remain opaque on import or produce an export warning.
 - **Average (2026-10-23):** the existing `Avrg` PSD mapping now has an executable smart-filter path. [Focused tests](average-filter.md#smart-filters) cover the command and re-rendering after discarding cached pixels; the local Photoshop RGB8 oracle is opt-in and does not change corpus floors. Broader filter parity remains open.
 - **Missing:** PSDs we write are not always accepted by Photoshop, and Photoshop-authored files
@@ -62,6 +63,7 @@ what an agent can't finish alone.
   uses Transform Warp's Cylinder re-rendered flat after Replace Contents (#4112, fixed 2026-10-14;
   vertical cylinders and ones with perspective are still unread; Warp mode edits the cylinder
   since 2026-10-27, G5).
+   A vector smart object replaced with a PNG kept the old transform and rendered about 8× too large with an empty `warnings` list (#11529, fixed 2026-11-06: the new contents fill the frame, the warp follows them into their new source space, and a kept transform is reported).
 - **Impact:** PSD is the format professionals exchange. Beta requires it to be reliable.
 - **Estimate:** 150–250 h. **Human:** opening exports in Photoshop on the owner's Mac (or a
   scripted check there) is the only real oracle.
@@ -129,7 +131,7 @@ what an agent can't finish alone.
 - **Done 2026-10-31 (#10606):** all twelve Stylize/Pixelate ATN events (Group D) load, play and save with measured defaults, documented clamping and strict export checks. The [event reference](atn.md) now lists 128 supported and 89 unmapped events. Other Actions/scripting gaps remain; no overall readiness percentage or estimate changed.
 - **2026-10-21 evidence (#8304):** Save Actions expands compound layer-property edits into
   separate Photoshop Set events, with rename last so named layer references remain valid.
-  Exported descriptors and native playback at RGB 8/16/32-bit have [regression coverage](../crates/engine/src/atn_cmds/layer_props_tests.rs);
+  Exported descriptors and native playback at RGB 8/16/32-bit have [regression coverage](../crates/engine/src/cmd/atn_cmds/layer_props_tests.rs);
   independent Photoshop replay of the fix is still pending. No readiness percentage or estimate changed.
 - **Done 2026-10-17 (#7101):** `.atn` Apply Layer Comp steps with a named `compsClass`
   reference import as `layerComp.apply` and export to the same Photoshop event. Names resolve
@@ -259,8 +261,15 @@ what an agent can't finish alone.
 - **Impact:** each is a place where a Photoshop user hits something different from what they
   expect; together they are why ready-for-real-work is ~45% while breadth is ~76%.
 - **Estimate:** 250–400 h (many overlap with other gaps; count each fix once).
+- **Done 2026-11-07 (#7107):** The Content-Aware Scale shortcut explains how to
+  select pixels on the Background or convert it to a regular layer. It gives pending crop
+  and transform steps first, waits for a transform in progress, and preserves engine lock and
+  layer-kind reasons. Evidence in `input/shortcut_dispatch/tests.rs::content_aware_scale_*`.
 
 ### G4. Brush feel
+- **Progress (2026-10-24, stale entries corrected):** an image file can be imported as a brush
+  tip (TOOL-213-12, #3279), and each brush dynamic has its own pressure curve (TOOL-213-11,
+  #3294). The other brush-feel gaps remain open.
 - **Progress (2026-10-25):** Shift-selected colour sets now constrain raster drawing,
   erasers, tone adjustments and supported filters at native depths. Live previews,
   transparency and unselected encoded components are protected. Move/transform on
@@ -312,16 +321,19 @@ what an agent can't finish alone.
   interpolation and smoothing problems (#2138), edge falloff (#2149), pixelated cursor vs
   Photoshop (#1433), brush rotation not driven by pen rotation (#1301); no live preview for the
   Mixer Brush yet (TOOL-213-7, in PR #3627; the other brush tools draw live, Spot Healing and Remove
-  compute on release as in Photoshop); no image file as a brush tip (TOOL-213-12); per-control pressure
-  curves (TOOL-213-11); 4 of Photoshop's symmetry modes.
+  compute on release as in Photoshop); 4 of Photoshop's symmetry modes.
 - **Detail:** [`brush-parity.md`](brush-parity.md).
 - **Estimate:** 100–180 h. **Human:** checking feel on real tablets.
 
 ### G5. Transform, handles and modifiers
-- **Missing:** the full interpolation list; blend mode/opacity edits during
-  a transform (#1384); path-point nudge; autoscroll at the edge while selecting (#2231);
-  wheel and pinch behaviour (#2485, #2463, #1989);
-  toolbar press-and-hold flyouts (#2301).
+- **Progress (2026-10-24, stale entries corrected):** a toolbar button held or dragged off opens
+  its tool flyout (#2324; issue #2301 is still open), and Direct Selection's arrow keys nudge
+  the selected anchor points (#4486; a selected segment is not nudged yet). The other transform
+  and modifier gaps remain open.
+- **Missing:** Direct Selection arrow nudge of a selected path segment; the full
+  interpolation list; blend mode/opacity edits during a transform (#1384);
+  autoscroll at the edge while selecting (#2231);
+  wheel and pinch behaviour (#2485, #2463, #1989).
 - **Done since the re-measure (2026-10-10 to 12):** right-click menu during Free Transform
   (TOOL-214-5); commit/cancel buttons in the options bar (#2442); transform keeps the layer's
   place in the stack (#2439, #2480); Hand tool no longer interrupts a transform (#2302, #2327);
@@ -415,7 +427,7 @@ what an agent can't finish alone.
 - **Missing:** JPEG Options' Matte and progressive Scans (FILE-215-19 partial), TIFF Options' JPEG compression, Pixel Order and Byte Order (the rest landed 2026-11-02, #8827), Photoshop PDF read and its vector/text/multi-page
   write (FILE-215-10, #2541; a single flattened page now saves via Save As / Save a Copy / CLI,
   2026-10-11, #3401), AVIF read (#463) and default-build AVIF write, JPEG XL, JPEG 2000 (#1047),
-  DICOM, EPS/DCS, Pixar, WBMP, MPO/JPS, PICT, Scitex CT, Photoshop
+  DICOM, Photoshop EPS write and DCS (generic EPS and AI read since #11631), Pixar, WBMP, MPO/JPS, PICT, Scitex CT, Photoshop
   Raw; spot plates beyond PSD, TIFF and PDF: the spot ink preview's ink order at overlaps and its
   look at solidity 0.5 and 1 against reference files (FILE-215-17); .atn,
   .shc, .csh presets (.asl landed 2026-10-20) (FILE-215-15); C2PA (#1050).
@@ -444,8 +456,9 @@ what an agent can't finish alone.
 ## Hardware gaps
 
 ### G12. Pen tablets and display hardware
-- **Missing:** tilt and rotation on Windows (pressure only, via WM_POINTER; no WinTab); native
-  Wayland tablet-v2 (#79; the pen does not click on GNOME 50, #2622, KDE #2297); HDR/EDR output
+- **Missing:** tilt and rotation on Windows (pressure only, via WM_POINTER; no WinTab); the native
+  Wayland pen (tablet-v2, #79) in floating document windows, and its hardware checks on GNOME
+  (#2622) and of tilt, rotation, eraser end and barrel buttons; HDR/EDR output
   (Photoshop has "Precise Color Management for HDR Display"); monitor profile detection off
   macOS and live profile changes; Touch Bar (macOS Intel only, low value); 3D mice.
 - **Detail:** [`hardware-parity.md`](hardware-parity.md).
@@ -494,9 +507,11 @@ what an agent can't finish alone.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-11 | minor | G10: generic EPS and AI read and serve as smart-object contents, rasterized through the PDF reader (#11631); no estimate changed |
 | 2026-11-08 | minor | G9: Units & Rulers › Column Size takes effect as the Columns width unit of Image Size and Canvas Size (#6214); preferences that do nothing 10 → 8 of 199 |
 | 2026-10-27 | minor | G5: Warp mode edits Photoshop's Cylinder warp (#4112): the Warp menu lists it after the presets, five handles set its silhouettes, edges, ellipse depths and wrap as in the reference (Bend, H and V stay greyed), and a smart object's stored cylinder opens in Warp mode as a cylinder and commits back as one; no estimate changed |
 | 2026-11-07 | minor | G14: Hasselblad 3FR/FFF, the X2D II 100C's uncompressed CFA, decodes; compressed 3FR still opens as the embedded preview |
+| 2026-11-06 | minor | G1: Replace Contents fills the frame each instance had and keeps filling it, for a chain of replacements and for the frame read back from a .pcraft or PSD save, carries the contents' warp into their new source space, and reports a frame it couldn't measure or a shape it had to stretch (#11529); an AI, PDF or EPS replacement file is refused with a message naming `layer.smartObjects.updateVectorSource`; no estimate changed |
 | 2026-11-06 | minor | G12: eraser end of flipped pens on Windows (Windows Ink on) selects the Eraser (#2285); no estimate changed |
 | 2026-10-29 | minor | G17: web build memory handling (#10024): up-front memory checks for Place, Image Size, smart-object re-render and Save; a low-memory warning; a stopped message when the module traps; PSD save reserves its whole output; no estimate changed |
 | 2026-11-10 | minor | Image Processor: current-document and all-open-document sources process in-memory copies, preserving originals and history; folder input remains available; percentages and estimates unchanged |
@@ -527,6 +542,7 @@ what an agent can't finish alone.
 | 2026-10-26 | minor | G15: classical Select › Sky can seed substantial high-confidence components beneath an obstructed top band; learned segmentation remains open; percentages and estimates unchanged |
 | 2026-10-25 | minor | G9: the count of preferences that do nothing is the scorecard's again, 12 of 178 (it still said 24 of 171, from 2026-10-15); no estimate changed |
 | 2026-10-25 | minor | G6: Art History Brush landed as partial (TOOL-213-20, #1610), so no toolbar tool is missing; no percentage or estimate changed |
+| 2026-10-24 | minor | Stale entries corrected against main: G4 image brush tips (TOOL-213-12, #3279) and per-control pressure curves (TOOL-213-11, #3294) are done; G5 tool flyouts on press-and-hold or click-drag (#2324) are done, and Direct Selection nudge of anchors (#4486) is done while segment nudge stays listed; estimates unchanged |
 | 2026-10-23 | minor | G4: hard-round built-in presets use 5% spacing (#8842), guarded by large-stroke outline and pressure-opacity pixel regressions at 8/16/32-bit; percentages and estimates unchanged |
 | 2026-10-23 | minor | G10: PSD stores and reads spot channels as Photoshop does (ink 0 = solid) with their identifiers (1053); PSDs from PhotoCraft 0.1.0–0.16.0 keep their ink (#7415 split, part 4); FILE-215-17 stays partial; estimate unchanged |
 | 2026-10-23 | minor | G10: TIFF alpha and spot channels written and read as extra samples with Photoshop's channel resources, PSD output unchanged (#7415); FILE-215-7 leaves the list, FILE-215-17 narrows to RGB/CMYK spot preview and PDF Separation |
@@ -628,3 +644,4 @@ what an agent can't finish alone.
 | 2026-10-11 | minor | G14 Sony metadata/crop progress recorded without closing camera colour or tone gaps |
 | 2026-10-10 | minor | Checked against the alpha gate (no alpha blockers); #2374 marked closed |
 | 2026-10-10 | major | First version, from the full re-measure against Photoshop 2026 27.11.0 and the open issues |
+| 2026-11-07 | minor | G3: Content-Aware Scale shortcut gives ordered recovery steps (#7107) |

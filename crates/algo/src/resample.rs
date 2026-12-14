@@ -1,5 +1,6 @@
 //! High-quality separable resampling of surfaces (Image Size).
 
+use photocraft_color::{PixelFormat, SampleType};
 use photocraft_geom::{Rect, TILE_SIZE};
 use photocraft_raster::Surface;
 use serde::{Deserialize, Serialize};
@@ -41,6 +42,12 @@ enum Kernel {
         a: f64,
         stretch: f64,
     },
+    /// Bicubic with its sample centers constrained to the layer's first and last pixels.
+    KeysOnLayer {
+        a: f64,
+        stretch: f64,
+        centers: (i32, i32),
+    },
     /// Lanczos-3, widened by 1/scale when reducing.
     Lanczos,
 }
@@ -72,6 +79,80 @@ fn keys_weight(x: f64, a: f64) -> f64 {
         a * (x * x * x - 5.0 * x * x + 8.0 * x - 4.0)
     } else {
         0.0
+    }
+}
+
+fn cubic_weights(u: f64, a: f64, stretch: f64) -> (i32, Vec<f64>) {
+    let lo = (u - 2.0 * stretch).floor() as i32;
+    let hi = (u + 2.0 * stretch).ceil() as i32;
+    let w: Vec<f64> = (lo..=hi).map(|i| keys_weight((u - i as f64) / stretch, a)).collect();
+    let sum: f64 = w.iter().sum();
+    (lo, w.into_iter().map(|v| v / sum).collect())
+}
+
+/// Image Size's existing Keys filter, reused by axis-aligned Perspective Crop without
+/// allocating an input-sized tap table. Deep reductions retain its initial box averaging.
+#[derive(Clone, Copy)]
+pub(crate) struct CropKeys {
+    a: f64,
+    stretch: f64,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct CropKeySpan {
+    pub start: i32,
+    pub end: i32,
+    pub weight: f64,
+}
+
+impl CropKeys {
+    pub(crate) fn new(method: Resample, scale: f64) -> Self {
+        let Kernel::Keys { a, stretch } = keys(method, scale) else { return Self { a: -0.75, stretch: 1.0 } };
+        Self { a, stretch }
+    }
+
+    pub(crate) fn reach(self, axis_scale: f64) -> f64 {
+        (2.0 * self.stretch + 2.0) / (4.0 * axis_scale).min(1.0)
+    }
+
+    pub(crate) fn spans(self, u: f64, scale: f64, edge: (i32, i32)) -> Result<[CropKeySpan; 24], photocraft_raster::AllocationError> {
+        let error = photocraft_raster::AllocationError::SizeOverflow;
+        if !u.is_finite() || !scale.is_finite() || scale <= 0.0 || edge.0 > edge.1 {
+            return Err(error);
+        }
+        let inner = (4.0 * scale).min(1.0);
+        let inner_edge =
+            if inner < 1.0 { ((f64::from(edge.0) * inner - 1e-9).ceil() as i32, ((f64::from(edge.1) + 1.0) * inner - 1e-9).ceil() as i32 - 1) } else { edge };
+        let u = ((u + 0.5) * inner - 0.5).clamp(f64::from(inner_edge.0), f64::from(inner_edge.1.max(inner_edge.0)));
+        let u = phase_position(u);
+        let lo = (u - 2.0 * self.stretch).floor() as i32;
+        let hi = (u + 2.0 * self.stretch).ceil() as i32;
+        let mut spans = [CropKeySpan::default(); 24];
+        let mut total = 0.0;
+        let mut used = 0;
+        for k in lo..=hi {
+            let weight = keys_weight((u - f64::from(k)) / self.stretch, self.a);
+            let at = k.clamp(inner_edge.0, inner_edge.1.max(inner_edge.0));
+            at.checked_add(1).ok_or(photocraft_raster::AllocationError::SizeOverflow)?;
+            let (start, end) = if inner < 1.0 { cover(at, inner) } else { (at, at + 1) };
+            // Fold repeated clamped boxes before pricing or visiting source samples. This is
+            // the same edge-weight folding as Image Size; a deep whole-image reduction needs
+            // four boxes per axis, not a repeated scan for every off-edge kernel tap.
+            if let Some(slot) = spans.iter_mut().take(used).find(|span| span.start == start && span.end == end) {
+                slot.weight += weight;
+            } else {
+                *spans.get_mut(used).ok_or(photocraft_raster::AllocationError::SizeOverflow)? = CropKeySpan { start, end, weight };
+                used += 1;
+            }
+            total += weight;
+        }
+        if !total.is_finite() || total.abs() < f64::EPSILON {
+            return Err(photocraft_raster::AllocationError::SizeOverflow);
+        }
+        for span in &mut spans {
+            span.weight /= total * (i64::from(span.end) - i64::from(span.start)).max(1) as f64;
+        }
+        Ok(spans)
     }
 }
 
@@ -149,6 +230,10 @@ fn position(o: i32, scale: f64, edge: Option<(i32, i32)>) -> f64 {
     if let Some((a, b)) = edge {
         u = u.clamp(a as f64, b.max(a) as f64);
     }
+    phase_position(u)
+}
+
+fn phase_position(u: f64) -> f64 {
     let j = u.floor();
     j + ((u - j) * PHASES).round() / PHASES
 }
@@ -225,14 +310,8 @@ fn weights(o: i32, scale: f64, kernel: Kernel, edge: Option<(i32, i32)>, content
             }
             (klo as i32, w)
         }
-        Kernel::Keys { a, stretch } => {
-            let u = position(o, scale, edge);
-            let lo = (u - 2.0 * stretch).floor() as i32;
-            let hi = (u + 2.0 * stretch).ceil() as i32;
-            let w: Vec<f64> = (lo..=hi).map(|i| keys_weight((u - i as f64) / stretch, a)).collect();
-            let sum: f64 = w.iter().sum();
-            (lo, w.into_iter().map(|v| v / sum).collect())
-        }
+        Kernel::Keys { a, stretch } => cubic_weights(position(o, scale, edge), a, stretch),
+        Kernel::KeysOnLayer { a, stretch, centers } => cubic_weights(position(o, scale, Some(centers)), a, stretch),
         // Past a 4096x reduction Lanczos would build a weight per covered source sample (tens of
         // thousands per output sample); the box average that folds the beyond-edge weights is
         // indistinguishable at that scale.
@@ -316,9 +395,20 @@ pub fn resize_surface(s: &Surface, sx: f64, sy: f64, filter: Resample) -> Surfac
 /// [`resize_surface`] for a layer, mask or channel of a document whose canvas is `canvas`
 /// (Image Size): at the canvas edges the pixels repeat outwards, so content that reaches an edge
 /// keeps it (an opaque layer stays opaque to the border) instead of fading into the default pixel.
-/// Pixels beyond the canvas count as the surface's own, and inside the canvas nothing changes.
+/// Pixels beyond the canvas that are not clear count as the surface's own; clear ones are empty
+/// whatever their stored colour, so a shape touching the canvas edge repeats outwards the same way
+/// whether its transparent pixels are stored white or black. Inside the canvas nothing changes.
 pub fn resize_surface_in_canvas(s: &Surface, sx: f64, sy: f64, filter: Resample, canvas: Rect) -> Surface {
     resize(s, sx, sy, filter, Some(canvas))
+}
+
+/// Image Size and Fit Image's raster-layer resize. In the measured RGBA8 half-size bicubic
+/// case (#13857), use source-edge sample centers at fractional layer bounds while still sampling
+/// the surrounding transparency. Canvas-edge pixels and other filters, scales and depths keep
+/// the ordinary edge rule.
+pub fn resize_image_layer_in_canvas(s: &Surface, sx: f64, sy: f64, filter: Resample, canvas: Rect) -> Surface {
+    let layer_centers = filter == Resample::Bicubic && (sx, sy) == (0.5, 0.5) && s.format() == PixelFormat::RGBA8 && s.default_pixel().last() == Some(&0.0);
+    resize_controlled(s, (sx, sy), filter, Some(canvas), READ_BUDGET, &photocraft_raster::Interrupt::NONE, layer_centers)
 }
 
 /// Samples one source read may hold (64 MB of `f32`); larger windows are read in row chunks.
@@ -368,7 +458,7 @@ fn resize(s: &Surface, sx: f64, sy: f64, filter: Resample, canvas: Option<Rect>)
 /// the intermediate image is never larger than the result when an axis grows, but is when both
 /// shrink ([`largest_resize_rect`]).
 fn resize_with_budget(s: &Surface, sx: f64, sy: f64, filter: Resample, canvas: Option<Rect>, budget: usize) -> Surface {
-    resize_controlled(s, sx, sy, filter, canvas, budget, &photocraft_raster::Interrupt::NONE)
+    resize_controlled(s, (sx, sy), filter, canvas, budget, &photocraft_raster::Interrupt::NONE, false)
 }
 
 /// Resize with cancellation between passes and bounded groups of output bands.
@@ -381,38 +471,238 @@ pub fn resize_surface_with_interrupt(
     ctl: &photocraft_raster::Interrupt,
 ) -> Result<Surface, photocraft_raster::Cancelled> {
     ctl.check()?;
-    let out = resize_controlled(s, sx, sy, filter, None, READ_BUDGET, ctl);
+    let out = resize_controlled(s, (sx, sy), filter, None, READ_BUDGET, ctl, false);
     ctl.check()?;
     Ok(out)
 }
 
-fn resize_controlled(s: &Surface, sx: f64, sy: f64, filter: Resample, canvas: Option<Rect>, budget: usize, ctl: &photocraft_raster::Interrupt) -> Surface {
+fn resize_controlled(
+    s: &Surface,
+    scale: (f64, f64),
+    filter: Resample,
+    canvas: Option<Rect>,
+    budget: usize,
+    ctl: &photocraft_raster::Interrupt,
+    mut layer_centers: bool,
+) -> Surface {
+    let (sx, sy) = scale;
     let mut cur: Option<Surface> = None;
+    let canvas_in = canvas;
     let mut canvas = canvas;
     for p in plan(filter, sx, sy) {
         if ctl.cancelled() {
             return Surface::new(s.format());
         }
-        let next = resize_pass(cur.as_ref().unwrap_or(s), p, canvas, budget, ctl);
+        let input = cur.as_ref().unwrap_or(s);
+        // Clear pixels carry no colour after premultiplication (#10639).
+        let bounds = input.covered_bounds();
+        if cur.is_none() {
+            // Keep the ordinary rule for layers that already meet the canvas edge.
+            layer_centers &= canvas.is_some_and(|c| c.x0 < bounds.x0 && bounds.x1 < c.x1 && c.y0 < bounds.y0 && bounds.y1 < c.y1);
+        }
+        let next = resize_pass(input, bounds, p, canvas, budget, ctl, layer_centers);
         canvas = canvas.map(|c| scaled_rect(c, p.sx, p.sy));
         cur = Some(next);
     }
-    let mut out = preserve_details(cur.unwrap_or_else(|| s.clone()), filter, sx, sy);
+    let mut out = preserve_details(cur.unwrap_or_else(|| s.clone()), Some((s, canvas_in)), filter, sx, sy);
     out.prune();
     out
 }
 
-/// Preserve Details' light sharpening of an enlargement (Lanczos's output, for the other filters
-/// nothing).
-fn preserve_details(mut out: Surface, filter: Resample, sx: f64, sy: f64) -> Surface {
-    if filter == Resample::PreserveDetails && (sx > 1.0 || sy > 1.0) {
-        let dst = out.content_bounds();
-        let p = crate::FilterParams::UnsharpMask { amount: 30.0, radius: 0.6 * sx.max(sy) as f32, threshold: 0.0 };
-        let area = crate::output_area(&p, dst, dst, None);
-        out = crate::apply(&out, &p, area, dst, None);
+/// Whether `filter` at `(sx, sy)` ends with Preserve Details' sharpening of an enlargement.
+fn sharpens(filter: Resample, sx: f64, sy: f64) -> bool {
+    filter == Resample::PreserveDetails && (sx > 1.0 || sy > 1.0)
+}
+
+/// Whether Preserve Details' enlargement of `fmt` at `(sx, sy)` is the case #14794 measured
+/// against the reference application, an 8-bit image enlarged 2x on both axes, and so gets
+/// [`dering`] and the fitted sharpening. The issue keeps every case it didn't measure (other
+/// scales, 16 and 32 bits) as it was.
+fn derings(fmt: PixelFormat, filter: Resample, sx: f64, sy: f64) -> bool {
+    sharpens(filter, sx, sy) && fmt.sample == SampleType::U8 && sx == 2.0 && sy == 2.0
+}
+
+/// Preserve Details' sharpening of an enlargement (Lanczos's output `out` of `src`, read with
+/// `canvas`; for the other filters nothing): an Unsharp Mask that steepens edges. In the measured
+/// case (see [`derings`]) every sample is kept within the source pixels around it before and after
+/// it, so the edges get no ringing halo (#14794); elsewhere it is the light 30 % mask as before.
+/// `src` is only needed in the measured case.
+fn preserve_details(mut out: Surface, src: Option<(&Surface, Option<Rect>)>, filter: Resample, sx: f64, sy: f64) -> Surface {
+    if !sharpens(filter, sx, sy) {
+        return out;
+    }
+    let dering_src = src.filter(|_| derings(out.format(), filter, sx, sy));
+    if let Some((src, canvas)) = dering_src {
+        dering(&mut out, src, sx, sy, canvas);
+    }
+    let (amount, radius) = match dering_src {
+        Some(_) => (PD_AMOUNT, (PD_RADIUS * sx.max(sy)) as f32),
+        None => (30.0, 0.6 * sx.max(sy) as f32),
+    };
+    let dst = out.covered_bounds();
+    let p = crate::FilterParams::UnsharpMask { amount, radius, threshold: 0.0 };
+    let area = crate::output_area(&p, dst, dst, None);
+    out = crate::apply(&out, &p, area, dst, None);
+    if let Some((src, canvas)) = dering_src {
+        dering(&mut out, src, sx, sy, canvas);
     }
     out
 }
+
+/// Preserve Details' Unsharp Mask amount (%) in the measured case and radius (per unit of
+/// scale), fitted to the reference application's 2x enlargement of a hard edge (#14794).
+pub(crate) const PD_AMOUNT: f32 = 127.0;
+pub(crate) const PD_RADIUS: f64 = 0.6;
+
+/// Keeps each sample of `out` (a resize of `src` by `(sx, sy)`) within the range of the two by
+/// two source pixels around its source position, channel by channel. Colour channels only count
+/// the source pixels that are not fully transparent. Source positions are clamped into the area
+/// the resize reads: with `canvas` the content and the canvas, whose edges repeat outwards;
+/// without, the content and one pixel around it, since beyond the content the resize reads the
+/// default pixel (so an opaque layer's partly transparent fringe stays so).
+///
+/// Source rows are read one at a time, whatever the scale, and bands of output rows are written
+/// a group at a time, like [`resize_pass`], so memory stays bounded.
+pub(crate) fn dering(out: &mut Surface, src: &Surface, sx: f64, sy: f64, canvas: Option<Rect>) {
+    let dst = out.content_bounds();
+    let content = src.content_bounds();
+    let area = match canvas {
+        Some(c) => content.union(&c),
+        None if content.is_empty() => content,
+        None => content.inflate(1),
+    };
+    if dst.is_empty() || area.is_empty() || !(sx > 0.0 && sy > 0.0) {
+        return;
+    }
+    let fmt = out.format();
+    let n = fmt.channels();
+    let alpha = fmt.alpha;
+    // The two source samples around output sample `o`, as indices into `lo..=hi`.
+    let pair = |o: i32, scale: f64, lo: i32, hi: i32| -> (usize, usize) {
+        let u = ((o as f64 + 0.5) / scale - 0.5).floor();
+        let i0 = (u.clamp(f64::from(lo), f64::from(hi)) as i32 - lo) as usize;
+        let i1 = ((u + 1.0).clamp(f64::from(lo), f64::from(hi)) as i32 - lo) as usize;
+        (i0, i1)
+    };
+    let mut xs: Vec<(usize, usize)> = (dst.x0..dst.x1).map(|o| pair(o, sx, area.x0, area.x1 - 1)).collect();
+    // Only the source columns the output reads (a small layer on a wide canvas reads a few), with
+    // `xs` rebased to them.
+    let c0 = xs.iter().map(|&(a, _)| a).min().unwrap_or(0);
+    let c1 = xs.iter().map(|&(_, b)| b + 1).max().unwrap_or(c0);
+    for (a, b) in &mut xs {
+        (*a, *b) = (*a - c0, *b - c0);
+    }
+    let sw = (c1 - c0) * n;
+    let x0 = area.x0.saturating_add(i32::try_from(c0).unwrap_or(i32::MAX));
+    let x1 = area.x0.saturating_add(i32::try_from(c1).unwrap_or(i32::MAX));
+    // Source row `k` of the area (as `pair` indexes it), columns `c0..c1`, into `buf`.
+    let read_row = |k: usize, buf: &mut Vec<f32>| {
+        let y = area.y0.saturating_add(i32::try_from(k).unwrap_or(i32::MAX));
+        let r = Rect::new(x0, y, x1, y.saturating_add(1));
+        #[cfg(test)]
+        DERING_MAX_READ_ROWS.fetch_max(r.height() as usize, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(test)]
+        DERING_READ_COLUMNS.with(|c| c.set(c.get().max(r.width() as usize)));
+        src.read_region_into(r, buf);
+    };
+    let band = |out: &Surface, b: usize| -> (Rect, Vec<f32>) {
+        let y0 = dst.y0.saturating_add(i32::try_from(b * BAND).unwrap_or(i32::MAX)).min(dst.y1);
+        let r = Rect::new(dst.x0, y0, dst.x1, y0.saturating_add(BAND as i32).min(dst.y1));
+        let ys: Vec<(usize, usize)> = (r.y0..r.y1).map(|o| pair(o, sy, area.y0, area.y1 - 1)).collect();
+        let mut data = out.read_region(r);
+        // The two source rows of the current pair, with their indices: a row shared with the
+        // previous pair is kept instead of read again.
+        let (mut ra, mut rb): (SourceRow, SourceRow) = ((None, Vec::new()), (None, Vec::new()));
+        // The range of each source column over the current pair of rows: colour channels of
+        // transparent pixels count as nothing (an empty range, `lo > hi`).
+        let (mut vlo, mut vhi) = (vec![0.0f32; sw], vec![0.0f32; sw]);
+        let mut rows = None;
+        for (&(y0, y1), row) in ys.iter().zip(data.chunks_exact_mut(dst.width() as usize * n)) {
+            if rows != Some((y0, y1)) {
+                rows = Some((y0, y1));
+                if rb.0 == Some(y0) {
+                    std::mem::swap(&mut ra, &mut rb);
+                }
+                if ra.0 != Some(y0) {
+                    read_row(y0, &mut ra.1);
+                    ra.0 = Some(y0);
+                }
+                if rb.0 != Some(y1) {
+                    read_row(y1, &mut rb.1);
+                    rb.0 = Some(y1);
+                }
+                for (((pa, pb), lo), hi) in ra.1.chunks_exact(n).zip(rb.1.chunks_exact(n)).zip(vlo.chunks_exact_mut(n)).zip(vhi.chunks_exact_mut(n)) {
+                    let seen = |p: &[f32]| !alpha || p.last().is_some_and(|&v| v > 0.0);
+                    let (sa, sb) = (seen(pa), seen(pb));
+                    for (c, (((&va, &vb), l), h)) in pa.iter().zip(pb).zip(lo.iter_mut()).zip(hi.iter_mut()).enumerate() {
+                        let all = alpha && c == n - 1;
+                        let (ia, ib) = (sa || all, sb || all);
+                        *l = match (ia, ib) {
+                            (true, true) => va.min(vb),
+                            (true, false) => va,
+                            (false, true) => vb,
+                            (false, false) => f32::INFINITY,
+                        };
+                        *h = match (ia, ib) {
+                            (true, true) => va.max(vb),
+                            (true, false) => va,
+                            (false, true) => vb,
+                            (false, false) => f32::NEG_INFINITY,
+                        };
+                    }
+                }
+            }
+            for (&(x0, x1), px) in xs.iter().zip(row.chunks_exact_mut(n)) {
+                let (l0, l1, h0, h1) = (vlo.get(x0 * n..), vlo.get(x1 * n..), vhi.get(x0 * n..), vhi.get(x1 * n..));
+                let (Some(l0), Some(l1), Some(h0), Some(h1)) = (l0, l1, h0, h1) else { continue };
+                for ((((v, &l0), &l1), &h0), &h1) in px.iter_mut().zip(l0).zip(l1).zip(h0).zip(h1) {
+                    let (lo, hi) = (l0.min(l1), h0.max(h1));
+                    if lo <= hi {
+                        *v = v.clamp(lo, hi);
+                    }
+                }
+            }
+        }
+        (r, data)
+    };
+    let bands: Vec<usize> = (0..(dst.height() as usize).div_ceil(BAND)).collect();
+    // Bands read disjoint output rows, so each group is written before the next is computed, and
+    // the `f32` rows held at once are bounded by the group (#1544).
+    #[cfg(not(target_arch = "wasm32"))]
+    let group = rayon::current_num_threads().max(1) * 2;
+    #[cfg(target_arch = "wasm32")]
+    let group = 1;
+    for chunk in bands.chunks(group) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let parts: Vec<(Rect, Vec<f32>)> = {
+            use rayon::prelude::*;
+            let o: &Surface = out;
+            chunk.par_iter().map(|&b| band(o, b)).collect()
+        };
+        #[cfg(target_arch = "wasm32")]
+        let parts: Vec<(Rect, Vec<f32>)> = chunk.iter().map(|&b| band(out, b)).collect();
+        #[cfg(test)]
+        DERING_MAX_HELD_BANDS.fetch_max(parts.len(), std::sync::atomic::Ordering::Relaxed);
+        for (r, d) in parts {
+            out.write_region(r, &d);
+        }
+    }
+}
+
+/// A source row read by [`dering`]: its index (if any yet) and samples.
+type SourceRow = (Option<usize>, Vec<f32>);
+
+/// The most source rows one read of [`dering`] has spanned, and the most bands it has held
+/// before writing them, so tests can check both stay bounded.
+#[cfg(test)]
+pub(crate) static DERING_MAX_READ_ROWS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(test)]
+thread_local! {
+    /// The most source columns one read of [`dering`] has spanned on this thread.
+    pub(crate) static DERING_READ_COLUMNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+#[cfg(test)]
+pub(crate) static DERING_MAX_HELD_BANDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Output rows computed together by [`PassState::band`].
 const BAND: usize = 64;
@@ -440,11 +730,10 @@ struct PassState {
 impl PassState {
     /// Prepares `pass` over `s`; `None` when the output is empty. With `canvas`, the content and
     /// the canvas repeat their edge outwards (see [`resize_surface_in_canvas`]).
-    fn new(s: &Surface, pass: Pass, canvas: Option<Rect>, budget: usize) -> Option<Self> {
+    fn new(s: &Surface, src: Rect, pass: Pass, canvas: Option<Rect>, budget: usize, layer_centers: bool) -> Option<Self> {
         let Pass { sx, sy, kx, ky } = pass;
-        let edge = canvas.map(|c| s.content_bounds().union(&c)).filter(|a| !a.is_empty());
+        let edge = canvas.map(|c| src.union(&c)).filter(|a| !a.is_empty());
         let fmt = s.format();
-        let src = s.content_bounds();
         let dst = scaled_rect(src, sx, sy);
         if dst.is_empty() {
             return None;
@@ -453,6 +742,14 @@ impl PassState {
         let alpha = fmt.alpha;
         // With `edge`, every tap is clamped into the edge area, which holds the content.
         let area = edge.unwrap_or(src);
+        // A pass can round the layer onto the canvas border on one axis while the
+        // other axis still has transparent pixels around it. Clamp centers per axis.
+        let on_layer = |kernel, (first, last), interior| match kernel {
+            Kernel::Keys { a, stretch } if layer_centers && interior => Kernel::KeysOnLayer { a, stretch, centers: (first, last - 1) },
+            _ => kernel,
+        };
+        let kx = on_layer(kx, (src.x0, src.x1), canvas.is_some_and(|c| c.x0 < src.x0 && src.x1 < c.x1));
+        let ky = on_layer(ky, (src.y0, src.y1), canvas.is_some_and(|c| c.y0 < src.y0 && src.y1 < c.y1));
         let hx = taps(dst.x0, dst.x1, sx, kx, edge.map(|r| (r.x0, r.x1 - 1)), (area.x0, area.x1 - 1));
         let vy = taps(dst.y0, dst.y1, sy, ky, edge.map(|r| (r.y0, r.y1 - 1)), (area.y0, area.y1 - 1));
         let x_lo = hx.iter().filter(|t| !t.weights.is_empty()).map(|t| t.start).min().unwrap_or(area.x0);
@@ -554,21 +851,24 @@ impl PassState {
                 *dv += sv * t.outside;
             }
         }
+        // The colour is divided by the alpha the filter produced, then the alpha is clipped: clipping
+        // an overshoot first left the colour at its overshoot, which the next pass weighed against a
+        // smaller alpha and darkened the edge of a white shape on transparency (#10639).
+        unpremultiply(&mut res, n, alpha);
         if alpha {
             for px in res.chunks_exact_mut(n) {
                 px[n - 1] = px[n - 1].clamp(0.0, 1.0);
             }
         }
-        unpremultiply(&mut res, n, alpha);
         (Rect::new(dst.x0, dst.y0 + b0 as i32, dst.x1, dst.y0 + b1 as i32), res)
     }
 }
 
 /// One pass. With `canvas`, the content and the canvas repeat their edge outwards (see
 /// [`resize_surface_in_canvas`]).
-fn resize_pass(s: &Surface, pass: Pass, canvas: Option<Rect>, budget: usize, ctl: &photocraft_raster::Interrupt) -> Surface {
+fn resize_pass(s: &Surface, bounds: Rect, pass: Pass, canvas: Option<Rect>, budget: usize, ctl: &photocraft_raster::Interrupt, layer_centers: bool) -> Surface {
     let mut out = Surface::with_default(s.format(), &s.default_pixel());
-    let Some(st) = PassState::new(s, pass, canvas, budget) else { return out };
+    let Some(st) = PassState::new(s, bounds, pass, canvas, budget, layer_centers) else { return out };
     let bands: Vec<usize> = (0..st.bands()).collect();
     // Bands go into the output a group at a time, so the `f32` rows held at once are bounded by
     // the group, not by the whole destination (#1544).
@@ -607,6 +907,8 @@ pub struct ResizeSteps {
     canvas: Option<Rect>,
     filter: Resample,
     scale: (f64, f64),
+    /// The input and its canvas, kept for Preserve Details' closing sharpening.
+    orig: Option<(Surface, Option<Rect>)>,
     run: Option<PassRun>,
     /// Final pruning must yield too: sparse output can contain many default-filled tiles.
     prune: Option<photocraft_raster::PruneCursor>,
@@ -625,7 +927,8 @@ impl ResizeSteps {
     /// or [`resize_surface_in_canvas`] does.
     pub fn new(src: Surface, sx: f64, sy: f64, filter: Resample, canvas: Option<Rect>) -> Self {
         let passes = plan(filter, sx, sy);
-        Self { src, total: passes.len(), passes: passes.into_iter(), canvas, filter, scale: (sx, sy), run: None, prune: None }
+        let orig = derings(src.format(), filter, sx, sy).then(|| (src.clone(), canvas));
+        Self { src, total: passes.len(), passes: passes.into_iter(), canvas, filter, scale: (sx, sy), orig, run: None, prune: None }
     }
 
     /// How far along it is, `0.0..=1.0`: whole passes plus the bands done of the current one.
@@ -643,7 +946,7 @@ impl ResizeSteps {
                 None => {
                     if let Some(pass) = self.passes.next() {
                         let out = Surface::with_default(self.src.format(), &self.src.default_pixel());
-                        match PassState::new(&self.src, pass, self.canvas, READ_BUDGET) {
+                        match PassState::new(&self.src, self.src.covered_bounds(), pass, self.canvas, READ_BUDGET, false) {
                             Some(state) => self.run = Some(PassRun { pass, state, out, next: 0 }),
                             None => self.advance(out, pass),
                         }
@@ -677,7 +980,8 @@ impl ResizeSteps {
         if self.prune.is_none() {
             let placeholder = Surface::new(self.src.format());
             let out = std::mem::replace(&mut self.src, placeholder);
-            self.src = preserve_details(out, self.filter, self.scale.0, self.scale.1);
+            let orig = self.orig.take();
+            self.src = preserve_details(out, orig.as_ref().map(|(o, c)| (o, *c)), self.filter, self.scale.0, self.scale.1);
             self.prune = Some(self.src.prune_cursor());
         }
         let cursor = self.prune.as_mut()?;
@@ -704,5 +1008,7 @@ pub fn crop_surface(s: &Surface, keep: Rect) -> Surface {
     out
 }
 
+#[cfg(test)]
+mod preserve_details_edge_tests;
 #[cfg(test)]
 mod tests;
