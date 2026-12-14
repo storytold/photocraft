@@ -136,11 +136,15 @@ impl ActionsExt for Session {
 /// entry (Last Filter), a smart filter and the step's dialog never see it.
 pub fn playback_params(s: &Session, id: &str, p: &Value) -> Result<Value> {
     let mut p = p.clone();
-    if id == "actions.play"
-        && let Some(params) = p.as_object_mut()
-    {
-        // Legacy Batch and droplet steps can store a note alongside the action selector.
-        params.remove("note");
+    if id == "actions.play" {
+        // Deletion markers belong to saved calls. Honor the refusal here, then keep the internal
+        // marker out of actions.play's strict public parameter schema.
+        refuse_deleted(&p, "action", id)?;
+        if let Some(params) = p.as_object_mut() {
+            params.remove(&deleted_key("action"));
+            // Legacy Batch and droplet steps can store a note alongside the action selector.
+            params.remove("note");
+        }
     }
     forget_attached_indices(id, &mut p);
     if id == "image.adjustments.gradientMap" {
