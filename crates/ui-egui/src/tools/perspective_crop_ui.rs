@@ -381,7 +381,34 @@ pub fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
         apply(app);
     } else if out.discard {
         cancel(app);
+    } else if let Some(at) = ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary).then(|| i.pointer.interact_pos()).flatten())
+        && commits_at(app, at)
+    {
+        apply(app);
     }
+}
+
+/// Reach, in points, of a corner handle: a double-click this close to one is the handle's, not the quad's (#11806).
+const HANDLE_REACH: f32 = 8.0;
+
+/// Whether a double-click at screen point `at` commits the pending quad (#11806): inside it (wound either way, as a
+/// quad flipped on one axis is), off its corner handles. A double-click on a handle or outside does nothing.
+fn commits_at(app: &PhotocraftApp, at: egui::Pos2) -> bool {
+    let (Some(view), Some(quad)) = (crate::canvas::document_display::active_view(app), quad(app)) else { return false };
+    if !view.rect.contains(at) {
+        return false;
+    }
+    let screen = quad.map(|[x, y]| view.to_screen(craft::behavior::kurbo::Point::new(x, y)));
+    if screen.iter().any(|c| c.distance(at) <= HANDLE_REACH) {
+        return false;
+    }
+    let sides: Vec<f32> = (0..4)
+        .map(|i| {
+            let (a, b) = (screen[i], screen[(i + 1) % 4]);
+            (b.x - a.x) * (at.y - a.y) - (b.y - a.y) * (at.x - a.x)
+        })
+        .collect();
+    sides.iter().all(|c| *c >= 0.0) || sides.iter().all(|c| *c <= 0.0)
 }
 
 /// The active document as the options fields and the crop size see it.
@@ -586,6 +613,8 @@ mod tests {
             let mut app = PhotocraftApp::new(s, crate::Services::default());
             app.sync_views();
             app.ui.tool = Tool::PerspectiveCrop;
+            // A selected type layer's contextual task bar would sit over the presses below.
+            app.ui.panels.context_task_bar = false;
             let st = app.session.active().unwrap();
             let (size, layer_kinds, steps) = (st.doc.size, kinds(&st.doc), st.history.past_len());
             // The first press-and-drag: one alert with the reference's text (message and an OK
@@ -723,3 +752,7 @@ mod tests {
         assert_eq!(app.canvas_tools.perspective.tool.placing(), 0, "the clicks are dropped too");
     }
 }
+
+#[cfg(test)]
+#[path = "perspective_crop_double_click_tests.rs"]
+mod perspective_crop_double_click_tests;
