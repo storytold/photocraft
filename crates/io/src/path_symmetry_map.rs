@@ -44,7 +44,7 @@ fn list(d: &Descriptor) -> &[Value] {
     }
 }
 
-fn object<'a>(v: &'a Value) -> Option<&'a Descriptor> {
+fn object(v: &Value) -> Option<&Descriptor> {
     match v {
         Value::Descriptor(d) | Value::GlobalObject(d) => Some(d),
         _ => None,
