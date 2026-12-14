@@ -171,6 +171,7 @@ impl Compositor {
             fail_allocs: 0,
             acc_format,
             cmyk: 0,
+            native_lab: false,
             health: None,
             timer: None,
         }
@@ -318,7 +319,7 @@ impl Compositor {
                 for (layer, role, s) in sources.into_iter().flatten() {
                     if seen.insert((layer, role, cell)) {
                         let a = s.tile_bounds().intersect(&grid).intersect(&cr);
-                        total += a.width() as u64 * a.height() as u64 * TexKind::for_surface(role, s.format()).bytes_per_pixel() as u64;
+                        total += a.width() as u64 * a.height() as u64 * TexKind::for_plan(plan.native_lab, role, s.format()).bytes_per_pixel() as u64;
                     }
                 }
             }
@@ -374,6 +375,10 @@ impl Compositor {
     /// refuse.
     pub(crate) fn check_accumulation(&self, p: &Plan<'_>) -> Result<(), Unsupported> {
         let divides = |pass: &plan::Pass<'_>| pass.flags & plan::F_SHAPELESS != 0 && plan::fill_divides(pass.mode);
+        // Half floats can't hold stored 16-bit L, a and b.
+        if p.native_lab && self.acc_format != wgpu::TextureFormat::Rgba32Float {
+            return Err(Unsupported("Native Lab compositing on half-float accumulation (composited on the CPU)".into()));
+        }
         if self.acc_format == wgpu::TextureFormat::Rgba16Float && p.passes.iter().any(divides) {
             return Err(Unsupported(
                 "Transparency Shapes Layer off with Color Burn, Color Dodge, Vivid Light or Hard Mix on half-float accumulation (composited on the CPU)".into(),

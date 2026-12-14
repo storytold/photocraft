@@ -64,8 +64,25 @@ fn lab_channel_adjustments_defer_to_the_cpu_in_lab_documents() {
     let hue = |colorize| Adjustment::HueSaturation { hue: 30.0, saturation: 10.0, lightness: 0.0, colorize, ranges: ranges.clone(), inactive: None };
     assert!(!adjustment_on_gpu(&hue(false), ColorMode::Cmyk) && adjustment_on_gpu(&hue(true), ColorMode::Cmyk));
     assert!(adjustment_on_gpu(&hue(false), ColorMode::Rgb));
+    // Lab Levels and Curves run through the kernel's CIELAB round trip; CMYK ink ones stay on the CPU.
+    let tone = |space| Adjustment::Levels { master: Default::default(), per_channel: Default::default(), space, black: Default::default() };
+    assert!(adjustment_on_gpu(&tone(ToneSpace::Lab), ColorMode::Lab));
+    assert!(!adjustment_on_gpu(&tone(ToneSpace::Cmyk), ColorMode::Cmyk));
     // Screen-colour adjustments stay on the GPU in Lab documents.
     assert!(adjustment_on_gpu(&Adjustment::Exposure { exposure: 1.0, offset: 0.0, gamma: 1.0 }, ColorMode::Lab));
+}
+
+/// A plain Lab stack with an adjustment is composited on the stored values, as on the CPU; one
+/// with a layer that isn't Normal goes through screen colour.
+#[test]
+fn plain_lab_stacks_with_adjustments_composite_stored_values() {
+    let mut doc = Document::new("Lab", photocraft_geom::Size::new(3, 2), ColorMode::Lab, photocraft_color::SampleType::U16);
+    let curves = Adjustment::Curves { master: Vec::new(), per_channel: Default::default(), space: ToneSpace::Lab, black: Vec::new(), pencil: false };
+    doc.layers.push(Layer::raster("bg", doc.pixel_format()));
+    doc.layers.push(Layer::new("curves", LayerContent::Adjustment(curves)));
+    assert!(plan(&doc).unwrap().native_lab);
+    doc.layers[0].blend = photocraft_color::BlendMode::Overlay;
+    assert!(!plan(&doc).unwrap().native_lab);
 }
 
 #[test]

@@ -442,6 +442,21 @@ pub(super) fn ensure_proxy_preview(app: &mut PhotocraftApp, idx: usize, zoom: f3
         if let Some(lm) = p.layer_mut(layer) {
             lm.content = LayerContent::Adjustment(preview);
         }
+        // The wgpu compositor draws the reduced copy when it can: a Lab curve is a pixel shader
+        // there, a CPU composite of every layer here (~600 ms of 5 MP).
+        let gpu_doc = crate::adjust_preview::gpu_copy(p.clone(), photocraft_doc::DocId(key));
+        if let Some(gpu) = app.gpu.clone()
+            && gpu.supports(&gpu_doc)
+        {
+            let (display, _) = canvas_display(app, &doc, None);
+            let r = gpu.refresh(key, &gpu_doc, None, display.as_deref());
+            // Over the canvas budget or on a lost device there is no texture: take the CPU path.
+            if r.kind != crate::gpu_canvas::REFRESH_OVER_BUDGET && r.kind != "lost" {
+                app.perf.record(if r.kind.starts_with("gpu") { "gpu-proxy" } else { "proxy" }, r.px, r.composite_ms, r.upload_ms);
+                app.proxy_uploaded = Some((doc_id, hash));
+                return Some((k, key, [proxy.size.width, proxy.size.height]));
+            }
+        }
         let t0 = crate::gpu_canvas::now_ms();
         let buf = photocraft_compose::flatten(&p);
         let t1 = crate::gpu_canvas::now_ms();

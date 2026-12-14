@@ -302,6 +302,8 @@ pub struct DocCtx<'a> {
     pub mode: photocraft_color::ColorMode,
     /// Sample depth (adjustment results are rounded to it).
     pub depth: photocraft_color::SampleType,
+    /// Layers are uploaded and composited as stored L, a, b (`photocraft_compose::native_lab`).
+    pub native_lab: bool,
     /// The document (effect geometry the CPU computes, e.g. gradient stroke frames).
     pub doc: &'a Document,
 }
@@ -315,6 +317,7 @@ impl<'a> DocCtx<'a> {
             patterns: &doc.patterns,
             mode: doc.mode,
             depth: doc.depth,
+            native_lab: false,
             doc,
         }
     }
