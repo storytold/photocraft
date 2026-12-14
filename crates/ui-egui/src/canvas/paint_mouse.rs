@@ -584,6 +584,10 @@ pub(crate) fn context_popup(app: &mut PhotocraftApp, tool: Tool, mods: Mods, doc
     if menu::pasteboard_at(app, tool, doc) {
         return Some(ContextPopup::Menu(MenuKind::Pasteboard));
     }
+    // A pending Perspective Crop quad: Crop / Cancel (#11805).
+    if tool == Tool::PerspectiveCrop && crate::perspective_crop_ui::quad(app).is_some() {
+        return Some(ContextPopup::Menu(MenuKind::PerspectiveCrop));
+    }
     // #19567: Alt alone over the image does not open the marquee or lasso selection menu.
     if source == ContextSource::Pointer
         && mods == Mods::ALT
