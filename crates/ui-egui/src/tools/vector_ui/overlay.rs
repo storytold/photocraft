@@ -140,11 +140,7 @@ fn overlay_selection(app: &PhotocraftApp, tool: BezierTool) -> PathSelection {
     if app.ui.tool != Tool::ConvertPoint || tool != BezierTool::Convert {
         return selection;
     }
-    let Some(index) = app.ui.direct_selection.escape_hidden else { return selection };
-    let Some(path) = app.session.active().and_then(|state| state.doc.paths.get(index)) else { return selection };
-    if app.ui.selected_path.as_deref() != Some(path.name.as_str()) {
-        return selection;
-    }
+    let Some(index) = crate::direct_select::escape_hidden_path(app) else { return selection };
 
     let saved = PathRef::Saved(index).key();
     // A fresh anchor selection takes precedence. A different path's segment uses the same
