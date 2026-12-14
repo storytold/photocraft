@@ -566,6 +566,11 @@ fn rgb32_mask_smooth_bake(stops: Vec<(f32, [f32; 4])>) -> Vec<(f32, [f32; 4])> {
 /// Applies `scale` to how far `g` has gone from the grey stop before `t` to the one after it, so
 /// the stops' own levels (and a flat ramp) stay where they are; black→white is `g^scale` itself.
 fn retune_between_stops(greys: &[(f32, f32)], t: f32, g: f32, scale: f32) -> f32 {
+    // The bake holds the first level up to the first stop and the last from the last stop on,
+    // also when coincident stops start or end the ramp (`gradient_bake::eval`).
+    if greys.first().is_some_and(|(at, _)| t <= *at) || greys.last().is_some_and(|(at, _)| t >= *at) {
+        return g.clamp(0.0, 1.0);
+    }
     let after = greys.iter().position(|(at, _)| *at > t);
     let (from, to) = match after {
         Some(0) | None => return g.clamp(0.0, 1.0),
@@ -660,6 +665,10 @@ fn gray32_mask_eased_stops(s: &Session, p: &Value, fg: [f32; 4], y_table: &[f32;
         let first = ys.first().copied().unwrap_or((0.0, 0.0));
         if ys.len() < 2 || u <= first.0 {
             return first.1;
+        }
+        // At or past the last stop the last colour holds, also when coincident stops end the ramp.
+        if let Some(&(_, y_last)) = ys.last().filter(|(t_last, _)| u >= *t_last) {
+            return y_last;
         }
         for w in ys.windows(2) {
             let ((t0, a), (t1, b)) = (w[0], w[1]);
