@@ -119,12 +119,14 @@ fn a_hidden_interpolation_is_not_remembered_between_openings() {
     let id = open(&mut app, COLOR_LOOKUP).unwrap();
     let first = field_json(&app, id, "interpolation");
     set(&mut app, id, "interpolation", json!("trilinear"));
+    let invocation = command_params(COLOR_LOOKUP, &fields_of(&app, id));
+    assert_eq!(invocation["interpolation"], json!("trilinear"), "the explicit value reaches its own invocation");
     ok(&mut app, id);
     let again = open(&mut app, COLOR_LOOKUP).unwrap();
-    let fields = fields_of(&app, again);
     assert_ne!(first, json!("trilinear"), "the test needs a value that is not the default");
     assert_eq!(field_json(&app, again, "interpolation"), json!("tetrahedral"), "the next opening uses the schema default");
-    assert_eq!(command_params(COLOR_LOOKUP, &fields)["interpolation"], json!("trilinear"), "the completed invocation kept its explicit choice");
+    let fresh = command_params(COLOR_LOOKUP, &fields_of(&app, again));
+    assert_eq!(fresh["interpolation"], json!("tetrahedral"), "the fresh dialog sends its default");
 }
 
 /// A value outside a hidden row's choices is refused when it is set, as the choice rows refused it before they were
