@@ -723,6 +723,33 @@ fn panorama_counts_all_retained_feather_halos_before_rendering() {
 }
 
 #[test]
+fn panorama_preserves_feather_at_the_canvas_edge() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width":512,"height":256,"background":"transparent"})).unwrap();
+    let left = s.active().unwrap().active_layer.unwrap();
+    let path = json!({"subpaths":[{"closed":true,"knots":[[0,0],[200,0],[200,256],[0,256]]}]});
+    s.execute("layer.vectorMask.add", json!({"layer":left.0,"path":path})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let right = s.active().unwrap().active_layer.unwrap();
+    s.edit("Paint", |doc, _| {
+        let layer = doc.layer_mut(left).unwrap();
+        layer.vector_mask.as_mut().unwrap().feather = 10.0;
+        layer.surface_mut().unwrap().fill_rect(Rect::new(-10, 0, 200, 256), &[1.; 4]);
+        doc.layer_mut(right).unwrap().surface_mut().unwrap().fill_rect(Rect::new(100, 0, 512, 256), &[1.; 4]);
+        Ok(())
+    })
+    .unwrap();
+    select(&mut s, &[left, right]);
+    let sample = |s: &Session| photocraft_compose::render(&s.active().unwrap().doc, Rect::new(0, 128, 1, 129)).px[0][3];
+    assert_eq!(sample(&s), 1.0);
+    let result = s.execute("edit.autoBlendLayers", json!({})).unwrap();
+    assert_eq!(sample(&s), 1.0);
+    let merged = LayerId(result["blended"].as_u64().unwrap());
+    let outside = s.active().unwrap().doc.layer(merged).unwrap().surface().unwrap().pixel(-1, 128)[3];
+    assert!(outside > 0.0 && outside < 1.0, "Reveal All keeps the feather outside the canvas: {outside}");
+}
+
+#[test]
 fn panorama_keeps_the_feather_tail_crossing_a_raster_edge() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width":512,"height":256,"background":"transparent"})).unwrap();

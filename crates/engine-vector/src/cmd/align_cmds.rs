@@ -578,8 +578,14 @@ fn blend_bytes_per_pixel(layers: u64, channels: u64, fuse: bool) -> u64 {
 /// Auto-Blend's buffers, for allocation errors.
 const BLEND_BUFFERS: &str = "Auto-Blend Layers";
 
+struct PanoramaMaskRegion {
+    bounds: Rect,
+    working: Rect,
+    canvas_patch: Rect,
+}
+
 /// The seam replaces the pixel mask. Only the retained vector mask affects coverage.
-fn panorama_mask_region(layer: &Layer, area: Rect, canvas: Rect) -> Result<Option<(Rect, Rect)>> {
+fn panorama_mask_region(layer: &Layer, area: Rect, canvas: Rect) -> Result<Option<PanoramaMaskRegion>> {
     use photocraft_vector::feather::{feather_sigma, path_area};
     let Some(mask) = layer.vector_mask.as_ref().filter(|mask| mask.enabled) else { return Ok(None) };
     let bounds = layer.surface().ok_or(EngineError::NoLayer(layer.id))?.content_bounds().intersect(&area);
@@ -591,13 +597,30 @@ fn panorama_mask_region(layer: &Layer, area: Rect, canvas: Rect) -> Result<Optio
     if !working.is_empty() && !photocraft_compose::masks::can_build_mask(working) {
         return Err(EngineError::Other("Auto-Blend cannot render this vector mask at full coverage. Blend a smaller area.".into()));
     }
-    Ok(Some((bounds, working)))
+    // A feather spanning the canvas edge needs two boundary conditions. Reveal All
+    // needs the extended mask, but the compositor repeats edge samples on canvas.
+    let canvas_patch = if sigma > 0.0 && !canvas.contains_rect(&working) { working.intersect(&canvas) } else { Rect::EMPTY };
+    Ok(Some(PanoramaMaskRegion { bounds, working, canvas_patch }))
 }
 
 fn panorama_mask(layer: &Layer, area: Rect, canvas: Rect) -> Result<Option<Surface>> {
-    let Some((bounds, _)) = panorama_mask_region(layer, area, canvas)? else { return Ok(None) };
+    use photocraft_compose::masks::combined_mask;
+    let Some(region) = panorama_mask_region(layer, area, canvas)? else { return Ok(None) };
     let vector_only = Layer { mask: None, ..layer.clone() };
-    Ok(photocraft_compose::masks::combined_mask(&vector_only, bounds))
+    let mut mask = combined_mask(&vector_only, region.bounds);
+    let patch = region.canvas_patch;
+    if !patch.is_empty()
+        && let Some(full) = &mut mask
+        && let Some(clipped) = combined_mask(&vector_only, patch)
+    {
+        let mut pixels = Vec::new();
+        for tile in patch.tiles() {
+            let block = tile.rect().intersect(&patch);
+            clipped.read_region_into(block, &mut pixels);
+            full.write_region(block, &pixels);
+        }
+    }
+    Ok(mask)
 }
 
 /// Auto-Blend Layers. The blend and Fill Transparent Areas are separate History states, but the
@@ -690,12 +713,17 @@ fn auto_blend_steps(s: &mut Session, p: &Value) -> Result<Value> {
     // non-constant tiles, including the halo outside the dense blend area.
     let mut bytes = px_of(&area).saturating_mul(per_px);
     if vector_masks > 0 {
+        use photocraft_compose::masks::mask_storage_bytes;
+        let mut patch_bytes = 0;
         for id in &ids {
             let layer = doc.layer(*id).ok_or(EngineError::NoLayer(*id))?;
-            if let Some((_, working)) = panorama_mask_region(layer, area, canvas)? {
-                bytes = bytes.saturating_add(photocraft_compose::masks::mask_storage_bytes(working).saturating_sub(px_of(&area).saturating_mul(4)));
+            if let Some(region) = panorama_mask_region(layer, area, canvas)? {
+                bytes = bytes.saturating_add(mask_storage_bytes(region.working).saturating_sub(px_of(&area).saturating_mul(4)));
+                // Only one layer's clipped mask is needed at a time.
+                patch_bytes = patch_bytes.max(mask_storage_bytes(region.canvas_patch));
             }
         }
+        bytes = bytes.saturating_add(patch_bytes);
     }
     if bytes > MAX_BLEND_BYTES {
         return Err(EngineError::Other(format!(
