@@ -86,3 +86,26 @@ fn include_color_needs_include_tool_settings() {
     // Capture Brush Size starts off (#19843) and stays as it is.
     assert_eq!(p.captures, photocraft_paint::PresetCaptures { size: false, tool_settings: false, color: false });
 }
+
+/// A refused confirm (a supplied brush `brush.presets.save` would reject) keeps the form with the name and the boxes,
+/// saves nothing and still holds the supplied brush; the dialog is not discarded before validation returns.
+#[test]
+fn rejected_confirm_keeps_the_draft() {
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    let mut brush = (*h.state().session.tools.brush).clone();
+    brush.size = photocraft_paint::MAX_BRUSH_SIZE + 1.0;
+    let id = open(h.state_mut(), Some(&brush));
+    h.run_steps(3);
+    set(h.state_mut(), id, "name", json!("Oversized")).unwrap();
+    set(h.state_mut(), id, "captureSize", json!(true)).unwrap();
+    h.run_steps(2);
+    let before = h.state().session.tools.presets.len();
+    assert!(crate::dialogs::confirm(h.state_mut(), &ctx, id).is_err(), "an out-of-range size is refused");
+    h.run_steps(3);
+    assert_eq!(dialog(h.state()), Some(id), "the form stays open");
+    let f = fields(h.state(), id);
+    assert_eq!((f.text("name"), f.bool("captureSize")), (Some("Oversized"), Some(true)));
+    assert_eq!(h.state().session.tools.presets.len(), before, "nothing was saved");
+    assert!(params::captured(h.state(), KEY)["brush"].is_object(), "the supplied brush is kept");
+}

@@ -125,6 +125,24 @@ fn problem(names: &[String], typed: &str) -> Option<&'static str> {
     }
 }
 
+/// The brush a confirm would save: the supplied brush (the Brush Settings panel's copy) merged onto the tool's brush.
+fn pending_brush(app: &PhotocraftApp) -> Result<BrushSettings, String> {
+    match params::captured(app, KEY).get("brush").filter(|v| v.is_object()) {
+        Some(patch) => photocraft_engine::brush_cmds::merge_brush(&app.session.tools.brush, patch, "brush.presets.save").map_err(|e| e.to_string()),
+        None => Ok((*app.session.tools.brush).clone()),
+    }
+}
+
+/// Refuses an OK that `brush.presets.save` would refuse, so the dialog stays open with the reason and keeps the name,
+/// the boxes and the supplied brush for a correction. The form closes only once the preset can be saved.
+pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
+    if let Some(why) = problem(&preset_names(app), name(&result.fields)) {
+        return Err(Label::from(why));
+    }
+    let brush = pending_brush(app).map_err(Label::from)?;
+    photocraft_engine::brush_defs::validate_brush(&brush, "brush.presets.save").map_err(|e| Label::from(e.to_string()))
+}
+
 /// OK: save the preset with the boxes as chosen. It becomes the current brush, as in Photoshop.
 pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
     let f = &result.fields;
