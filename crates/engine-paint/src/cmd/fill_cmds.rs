@@ -1,8 +1,8 @@
 //! Edit › Fill… (`edit.fill`): Photoshop's Fill dialog as one command.
 //!
 //! Contents: Foreground / Background / Color / Content-Aware / Pattern / History / Black /
-//! 50% Gray / White, blended with `mode` at `opacity`, optionally preserving the target's
-//! transparency. The selection (or the whole canvas) is filled, as one history step ("Fill").
+//! 50% Gray / White, blended with `mode` (a blend mode, or the painting modes Behind and Clear) at `opacity`,
+//! optionally preserving the target's transparency. The selection (or the whole canvas) is filled, as one history step ("Fill").
 //! In an Indexed Color document the layer pixels stay inside the colour table: the fill colour
 //! snaps to its nearest entry and opacity is a threshold at 50 % (Dissolve keeps its odds).
 //! Every parameter is validated: a bad one is an error, never a panic.
@@ -20,7 +20,7 @@ use crate::color_cmds::swatch_in_doc;
 use crate::commands::{cmyk_param, color_param, layer_param, parse_blend};
 use crate::content_sampling::{content_aware, content_aware_options};
 pub use crate::pixel_fill::greyed_modes;
-use crate::pixel_fill::{Blend, Source, blend_into, check_mode_available, keep_in_color_table, snap_black_white};
+use crate::pixel_fill::{AlphaPaint, Blend, Source, alpha_paint_into, blend_into, check_mode_available, keep_in_color_table, snap_black_white};
 use crate::{EngineError, Result, Session};
 
 const CMD: &str = "edit.fill";
@@ -66,12 +66,17 @@ fn contents(p: &Value) -> Result<&str> {
     }
 }
 
-/// The `mode` param. `threshold` names Normal in a document whose list shows it so ([`normal_is_threshold`]).
-fn mode(p: &Value, doc: Option<ColorMode>) -> Result<BlendMode> {
+/// The `mode` param: a blend mode, or one of the two painting modes that are not layer modes (as on the Brush,
+/// #3439). `threshold` names Normal in a document whose list shows it so ([`normal_is_threshold`]).
+fn mode(p: &Value, doc: Option<ColorMode>) -> Result<(BlendMode, Option<AlphaPaint>)> {
     match p.get("mode") {
-        None | Some(Value::Null) => Ok(BlendMode::Normal),
-        Some(Value::String(m)) if m.eq_ignore_ascii_case("threshold") && doc.is_some_and(normal_is_threshold) => Ok(BlendMode::Normal),
-        Some(Value::String(m)) => parse_blend(m).filter(|m| *m != BlendMode::PassThrough).ok_or_else(|| bad(format!("unknown blend mode `{m}`"))),
+        None | Some(Value::Null) => Ok((BlendMode::Normal, None)),
+        Some(Value::String(m)) if m.eq_ignore_ascii_case("behind") => Ok((BlendMode::Normal, Some(AlphaPaint::Behind))),
+        Some(Value::String(m)) if m.eq_ignore_ascii_case("clear") => Ok((BlendMode::Normal, Some(AlphaPaint::Clear))),
+        Some(Value::String(m)) if m.eq_ignore_ascii_case("threshold") && doc.is_some_and(normal_is_threshold) => Ok((BlendMode::Normal, None)),
+        Some(Value::String(m)) => {
+            parse_blend(m).filter(|m| *m != BlendMode::PassThrough).map(|m| (m, None)).ok_or_else(|| bad(format!("unknown blend mode `{m}`")))
+        }
         Some(v) => Err(bad(format!("`mode` must be a blend mode name, not {v}"))),
     }
 }
@@ -114,7 +119,7 @@ pub fn enabled(s: &Session) -> std::result::Result<(), String> {
 /// Edit › Fill.
 pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
     let contents = contents(p)?;
-    let mode = mode(p, s.active().map(|st| st.doc.mode))?;
+    let (mode, alpha_paint) = mode(p, s.active().map(|st| st.doc.mode))?;
     let opacity = opacity(p, mode)?;
     let preserve = flag(p, "preserveTransparency", false)?;
     let channel = crate::channel_cmds::is_channel_target(p);
@@ -134,6 +139,18 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
     let id = if channel || inks { None } else { Some(layer_param(s, p)?) };
     let st = s.active().ok_or(EngineError::NoDocument)?;
     check_mode_available(CMD, &st.doc, mode)?;
+    // Behind and Clear need transparency to work on: not the Background layer, a mask, a channel, an Indexed Color
+    // or Bitmap document or the ink channels of a Multichannel one.
+    if alpha_paint.is_some()
+        && (inks
+            || normal_is_threshold(st.doc.mode)
+            || id.is_some_and(|l| st.doc.is_background(l))
+            || !crate::channel_cmds::read_target_surface(&st.doc, id, p)?.format().alpha)
+    {
+        return Err(bad(
+            "Behind and Clear need a target with transparency; the Background layer, a layer mask, a channel and Indexed Color and Bitmap documents have none",
+        ));
+    }
     if greyed_contents(st.doc.mode).contains(&contents) {
         let label = match contents {
             "contentAware" => "Content-Aware",
@@ -324,6 +341,13 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
                 let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
                 let mask_target = crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels;
                 let pre = table.as_ref().map(|_| surf.clone());
+                if let Some(paint) = alpha_paint {
+                    // With the alpha kept there is nothing for them to change (as on the Brush).
+                    if !(preserve || lock) {
+                        alpha_paint_into(surf, area, &source, sel.as_ref(), paint, opacity)?;
+                    }
+                    return Ok(());
+                }
                 blend_into(surf, area, &source, sel.as_ref(), Blend { mode, opacity, keep_alpha: preserve || lock, restore, threshold, mask_target })?;
                 if bitmap {
                     snap_black_white(surf, area, sel.as_ref())?;
@@ -568,6 +592,9 @@ fn color_source(s: &Session, c: [f32; 4], role: usize) -> Source<'static> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod behind_clear_tests;
 
 #[cfg(test)]
 mod partial_opacity_tests;
