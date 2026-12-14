@@ -270,6 +270,9 @@ pub fn toolbar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // While Fill is open the Eyedropper shows as current (`canvas_input::shown_tool`); the selected tool stays.
     let current = crate::dialogs::canvas_input::shown_tool(app);
     let (opens, editing) = (FLYOUTS_OPEN, app.ui.toolbar_drawer);
+    // The rail takes its current tool as the last one used in its group. A shown tool that isn't the selected one is no
+    // choice of the user's, so what the rail reports as last used is dropped then.
+    let shows_selected = current == app.ui.tool;
     let out = rail(&slots, &current, &remembered, opens, editing).show_rail(ui, |ui, at| footer(app, ui, at));
 
     if let Some(tool) = out.select {
@@ -286,7 +289,7 @@ pub fn toolbar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
         _ => {}
     }
-    if let Some(next) = &out.last_used {
+    if shows_selected && let Some(next) = &out.last_used {
         for slot in slots.iter() {
             if let Some(tool) = next.get(slot.id)
                 && remembered.get(slot.id) != Some(tool)
