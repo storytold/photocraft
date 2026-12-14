@@ -1,9 +1,9 @@
 //! Tool Presets: choosing a preset applies its tool and options; the + button stores the current tool's own options.
 
 use photocraft_engine::presets::PresetsExt;
+use photocraft_engine::{EngineError, Result as EngineResult};
 use serde_json::{Value, json};
 
-use super::run;
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
@@ -63,6 +63,28 @@ pub(crate) fn pick(app: &mut PhotocraftApp, name: &str) {
 
 /// Apply a tool preset: the shell switches tools when recognized, applies any stored brush, and applies its options; the engine applies its colour.
 pub fn select(app: &mut PhotocraftApp, name: &str) -> bool {
+    match select_with_result(app, name) {
+        Ok(_) => true,
+        Err(error) => {
+            app.ui.status = error.to_string();
+            app.ui.status_error = true;
+            false
+        }
+    }
+}
+
+/// Tool-preset selection for a desktop Action step: retain the engine's typed failure and let the
+/// shell perform the same tool-memory switch as an ordinary picker selection.
+pub(crate) fn select_for_action(app: &mut PhotocraftApp, params: Value) -> EngineResult<Value> {
+    let name = params.get("preset").and_then(Value::as_str).unwrap_or_default().to_owned();
+    select_with_params(app, &name, params)
+}
+
+fn select_with_result(app: &mut PhotocraftApp, name: &str) -> EngineResult<Value> {
+    select_with_params(app, name, json!({"preset": name, "deferBrush": true}))
+}
+
+fn select_with_params(app: &mut PhotocraftApp, name: &str, params: Value) -> EngineResult<Value> {
     // PLAN: assumes `ToolOptions::crop` is `Clone + PartialEq` (tools-w45).
     let crop_before = app.ui.tool_options.crop.clone();
     // The engine must validate the brush against the same per-tool baseline that sync_tool_brush
@@ -75,18 +97,15 @@ pub fn select(app: &mut PhotocraftApp, name: &str) -> bool {
         .find(|preset| preset.name == name && preset.options.get("brush").is_some_and(Value::is_object))
         .and_then(|preset| Tool::from_name(&preset.tool))
         .map(|tool| crate::paint_mouse::tool_preset_brush_base(app, tool));
-    let params = json!({"preset": name, "deferBrush": true});
     // Keep the current tool's brush intact until the shell has switched to the preset's tool.
     if let Some(base) = brush_base
         && !app.session.stage_tool_preset_brush_base(name, base)
     {
-        app.ui.status = "A deferred tool preset is already being validated".into();
-        app.ui.status_error = true;
-        return false;
+        return Err(EngineError::Other("A deferred tool preset is already being validated".into()));
     }
-    let result = run(app, "tool.presets.select", params);
+    let result = app.run_typed("tool.presets.select", params);
     app.session.clear_staged_tool_preset_brush_base(name);
-    let Some(r) = result else { return false };
+    let r = result?;
     if let Some(tool) = r["tool"].as_str().and_then(Tool::from_name) {
         crate::tool_memory::select(app, tool);
         // Each tool keeps its own brush (#218), so switch it in before the preset's brush lands
@@ -95,9 +114,8 @@ pub fn select(app: &mut PhotocraftApp, name: &str) -> bool {
     }
     // Older/imported presets can carry a tool name the shell no longer recognizes. They still
     // apply their brush to the current tool, as the engine command did before brush deferral.
-    if let Some(b) = r["options"].get("brush").filter(|b| b.is_object())
-        && run(app, "tools.setBrush", json!({"brush": b})).is_some()
-    {
+    if let Some(b) = r["options"].get("brush").filter(|b| b.is_object()) {
+        app.run_typed("tools.setBrush", json!({"brush": b}))?;
         // This is a stored tool-preset brush, not a pick from the brush library. In
         // particular, do not leave the current tool's previous brush preset current.
         app.session.tools.current_preset = None;
@@ -150,7 +168,7 @@ pub fn select(app: &mut PhotocraftApp, name: &str) -> bool {
         // PLAN: `crop_ui::refit(app, editing: bool)` per tl.P1 (tools-w45) does not exist at the base.
         crate::crop_ui::refit(app, false);
     }
-    true
+    Ok(r)
 }
 
 /// The `tool.presets.new` params for the + button: `tool`'s own options only, so choosing the
@@ -185,6 +203,7 @@ mod gradient_preset_classic_mode_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use photocraft_engine::actions_cmds::ActionsExt;
     use photocraft_engine::presets::PresetsExt;
 
     fn app() -> Box<PhotocraftApp> {
@@ -271,6 +290,48 @@ mod tests {
         app.run("tool.presets.select", json!({"preset": "Deferred Brush"})).unwrap();
         assert_eq!(app.session.tools.brush.size, 73.0);
         assert_eq!(app.session.tools.current_preset, None);
+    }
+
+    #[test]
+    fn desktop_action_replays_deferred_tool_preset_on_the_recalled_destination_brush() {
+        use std::sync::Arc;
+
+        let mut app = app();
+        let tile = photocraft_engine::paint::GrayTile::from_fn(2, 2, |x, y| if x == y { 1.0 } else { 0.0 });
+        let preview = Arc::new(tile.preview(2));
+        let stored = |key: &str, full| photocraft_engine::paint::StoredTile { key: key.into(), width: 2, height: 2, preview: Arc::clone(&preview), full };
+        let mut missing_brush = photocraft_engine::BrushSettings::default();
+        missing_brush.tip = photocraft_engine::paint::TipShape::Stored(stored("missing-active-brush-tip", None)).into();
+        let mut eraser_brush = photocraft_engine::BrushSettings::default();
+        eraser_brush.tip = photocraft_engine::paint::TipShape::Stored(stored("removed-library-eraser-tip", Some(Arc::new(tile.clone())))).into();
+        app.ui.tool = Tool::Brush;
+        app.ui.brush_tool = Tool::Brush;
+        *app.session.tools.brush = missing_brush.clone();
+        app.ui.tool_brushes.push((Tool::Eraser, eraser_brush.clone()));
+        app.run("tool.presets.new", json!({"name": "Partial Eraser", "tool": "eraser", "options": {"brush": {"size": 73.0}}})).unwrap();
+
+        app.run("actions.record", json!({"name": "Select Partial Eraser"})).unwrap();
+        assert!(select(&mut app, "Partial Eraser"));
+        app.run("actions.stop", json!({})).unwrap();
+        let action = app.session.actions().list.actions().iter().find(|action| action.name == "Select Partial Eraser").unwrap();
+        assert_eq!(action.steps.len(), 2, "the headless action retains its engine brush step");
+        assert_eq!(action.steps[0].command, "tool.presets.select");
+        assert_eq!(action.steps[0].params["deferBrush"], true);
+        assert_eq!(action.steps[1].command, "tools.setBrush");
+
+        // The user's active Brush is missing its required stored tile; the Eraser's recalled one
+        // remains loaded in per-tool UI memory and is the only valid destination baseline.
+        app.ui.tool = Tool::Brush;
+        app.ui.brush_tool = Tool::Brush;
+        *app.session.tools.brush = missing_brush;
+        let journal_start = app.session.journal.len();
+        let played = app.run("actions.play", json!({"action": "Select Partial Eraser"})).unwrap();
+
+        assert!(played.get("failed").is_none(), "{played}");
+        assert_eq!(app.session.journal[journal_start..].iter().filter(|(id, _)| id == "tools.setBrush").count(), 1);
+        assert_eq!(app.ui.tool, Tool::Eraser);
+        assert_eq!(app.session.tools.brush.size, 73.0);
+        assert!(matches!(&*app.session.tools.brush.tip, photocraft_engine::paint::TipShape::Stored(tile) if tile.full.is_some()));
     }
 
     /// Invalid deferred brush data is refused before the command changes foreground or the shell switches tools.

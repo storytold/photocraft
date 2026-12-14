@@ -7,6 +7,7 @@ use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{HostedCanvasSize, HostedImageSize, HostedParamDialog};
 use photocraft_engine::actions_cmds::ActionsExt;
 use photocraft_engine::error::AutomationErrorCode;
+use photocraft_engine::presets::PresetsExt;
 use photocraft_engine::{EngineError, Result as EngineResult};
 use serde_json::{Value, json};
 use web_time::Duration;
@@ -552,6 +553,9 @@ impl ActionRunner for ShellRunner<'_> {
         }
         let app = &mut *self.app;
         let target = app.session.active().map(|d| d.doc.id);
+        if id == "tools.setBrush" && duplicate_tool_preset_brush_step(app, action, i, &p) {
+            return self.after_call(action, i, id, Ok(Value::Null), target);
+        }
         let result = match id {
             "actions.play" => play_owned(app, &p, None, &[], budget),
             "actions.conditional" => conditional(app, &p, budget),
@@ -574,6 +578,9 @@ impl ActionRunner for ShellRunner<'_> {
             }
             // An explicit vector paste needs the original OS source, not just an old pixel copy.
             "edit.paste" if p.get("as").is_some() => app.run_typed(id, p.clone()),
+            // A desktop tool-preset step owns the shell's tool switch and typed destination brush.
+            // The engine and headless Action runner keep their existing session-only semantics.
+            "tool.presets.select" if p.get("deferBrush") == Some(&Value::Bool(true)) => crate::preset_panels::tool_presets::select_for_action(app, p.clone()),
             // The same successful-command rule as `run_command`, which these steps bypass.
             _ => {
                 let r = app.session.execute(id, p.clone());
@@ -593,6 +600,25 @@ impl ActionRunner for ShellRunner<'_> {
         // A called action that paused for a dialog continues here after it once confirmed.
         self.after_call(action, i, id, result, target)
     }
+}
+
+/// The live shell records the follow-on `tools.setBrush` command after a deferred tool-preset
+/// selection. The desktop Action selection helper already applied that same patch after syncing
+/// the destination tool, so skip the redundant record when replaying either old or new Actions.
+fn duplicate_tool_preset_brush_step(app: &PhotocraftApp, action: &Action, index: usize, params: &Value) -> bool {
+    let Some(brush) = params.get("brush").filter(|value| value.is_object()) else { return false };
+    let Some((_, previous)) = action.enabled_steps().take_while(|(step_index, _)| *step_index < index).last() else { return false };
+    if previous.command != "tool.presets.select" || previous.params.get("deferBrush") != Some(&Value::Bool(true)) {
+        return false;
+    }
+    let Some(name) = previous.params.get("preset").and_then(Value::as_str) else { return false };
+    app.session
+        .presets()
+        .tool_presets
+        .iter()
+        .find(|preset| preset.name == name)
+        .and_then(|preset| preset.options.get("brush"))
+        .is_some_and(|patch| patch == brush)
 }
 
 /// Why the player refused a playback the engine's plan let through.
