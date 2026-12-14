@@ -545,6 +545,10 @@ mod pencil_angle_field_tests;
 mod mixer_bar_fields_tests;
 
 #[cfg(test)]
+#[path = "../../mixer_bar_brush_controls_tests.rs"]
+mod mixer_bar_brush_controls_tests;
+
+#[cfg(test)]
 mod apply_values_tests {
     use super::{apply_values, paint_values};
     use crate::PhotocraftApp;
