@@ -5,16 +5,8 @@
 
 use super::*;
 
-const STYLES: [Style; 8] = [
-    Style::TightShort,
-    Style::TightMedium,
-    Style::TightLong,
-    Style::LooseMedium,
-    Style::LooseLong,
-    Style::Dab,
-    Style::TightCurl,
-    Style::LooseCurl,
-];
+const STYLES: [Style; 8] =
+    [Style::TightShort, Style::TightMedium, Style::TightLong, Style::LooseMedium, Style::LooseLong, Style::Dab, Style::TightCurl, Style::LooseCurl];
 
 fn flat(_: f32, _: f32) -> Option<f32> {
     Some(0.5)

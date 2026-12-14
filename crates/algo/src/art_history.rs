@@ -539,15 +539,8 @@ pub fn generate_strokes(
     // The burst's heading: the side every stroke of the click runs to along the level lines.
     let heading_angle = std::f32::consts::PI * signed01(seed, 0, 7);
     let heading = [heading_angle.cos(), heading_angle.sin()];
-    let mut tracer = Tracer {
-        light: &light,
-        size,
-        style,
-        seed,
-        scales,
-        turn_sign: if signed01(seed, 0, 8) < 0.0 { -1.0 } else { 1.0 },
-        out: Generated::default(),
-    };
+    let mut tracer =
+        Tracer { light: &light, size, style, seed, scales, turn_sign: if signed01(seed, 0, 8) < 0.0 { -1.0 } else { 1.0 }, out: Generated::default() };
     let n = burst_count(size, area);
     let r = area.max(0.0) / 2.0;
     const GOLDEN: f32 = 2.399_963_2;
@@ -857,7 +850,13 @@ fn tile_grid(w: usize, h: usize, origin: (i32, i32), tile: i32) -> Vec<(i32, i32
 
 /// Stamps `dab` into `rect` of the destination: a copy of the source turned by the dab's angle, or
 /// `solid` (one pixel of the destination's channels) where it is given.
-fn stamp_dab_on_rect(p: &mut StampParams<'_>, dab: &Dab, rect: (i32, i32, i32, i32), blend: Option<NativeBlend>, solid: Option<&[f32]>) -> Result<u32, StampError> {
+fn stamp_dab_on_rect(
+    p: &mut StampParams<'_>,
+    dab: &Dab,
+    rect: (i32, i32, i32, i32),
+    blend: Option<NativeBlend>,
+    solid: Option<&[f32]>,
+) -> Result<u32, StampError> {
     let (x0, y0, x1, y1) = rect;
     if x1 <= x0 || y1 <= y0 {
         return Ok(0);
