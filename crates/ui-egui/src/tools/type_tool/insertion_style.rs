@@ -122,7 +122,12 @@ pub(super) fn rebase(app: &mut PhotocraftApp, mut kept: TypeInsertionStyle, prop
     let Some((mut style, _)) = styles_at(app) else { return };
     let Some(st) = app.session.active() else { return };
     let chosen = &kept.style;
-    keep_requested_font(&mut style, chosen);
+    // A font the change itself sets replaces the requested one the caret was holding.
+    if props.get("font").is_some() || props.get("fontStyle").is_some() {
+        kept.show_run_font = false;
+    } else {
+        keep_requested_font(&mut style, chosen);
+    }
     if props.get("size").is_some() {
         kept.size_explicit = false;
     } else if kept.size_explicit {
