@@ -674,7 +674,7 @@ pub(super) fn path_to_shape(s: &mut Session, p: &Value) -> Result<Value> {
             let d = s.active().ok_or(EngineError::NoDocument)?;
             (d.doc.work_path.clone().ok_or_else(|| bad(CMD, "there is no Work Path"))?, true)
         }
-        None => (super::resolve_path(s, name)?, false),
+        None => (super::resolve_path_for(s, p)?, false),
     };
     if !path.subpaths.iter().any(|sp| sp.knots.len() >= 2) {
         return Err(bad(CMD, "the path has no segment to make a shape from"));
@@ -1030,6 +1030,26 @@ fn merge_shape_layers(s: &mut Session, ids: &[LayerId], op: Option<PathOp>, labe
     })?;
     crate::layer_multi_cmds::reselect(s, vec![keep], Some(keep));
     shape_info(s, keep)
+}
+
+/// Why Combine Shapes › `id` may not run on the layer selection: with no `layer`/`subpath` it takes two or more
+/// selected shape layers and nothing else, the state the menu enables it in (#18450). Checked at admission, so a
+/// refused call drops no floating selection and adds no History step.
+pub(crate) fn combine_selection_refusal(s: &Session, id: &str, p: &Value) -> Option<&'static str> {
+    let combines = matches!(
+        id,
+        "layer.combineShapes.unite"
+            | "layer.combineShapes.subtractFrontShape"
+            | "layer.combineShapes.intersectShapeAreas"
+            | "layer.combineShapes.excludeOverlappingShapes"
+    );
+    if !combines || p.get("layer").is_some() || p.get("subpath").is_some() {
+        return None;
+    }
+    let d = s.active()?;
+    let sel = d.selected_layers();
+    let shapes = sel.len() > 1 && sel.iter().all(|id| d.doc.layer(*id).is_some_and(|l| matches!(l.content, LayerContent::Shape(_))));
+    (!shapes).then_some("Combine Shapes needs two or more shape layers and nothing else selected")
 }
 
 /// Layer › Combine Shapes › Unite / Subtract Front Shape / Intersect / Exclude: merges the

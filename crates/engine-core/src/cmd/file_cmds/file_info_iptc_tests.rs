@@ -127,3 +127,48 @@ fn file_info_iptc_expands_empty_rdf_without_losing_the_surrounding_packet() {
     assert_eq!(read_file_info(Some(&updated))["contactCity"], "Harbor");
     assert!(roxmltree::Document::parse(&updated).is_ok());
 }
+
+#[test]
+fn file_info_iptc_creator_reply_is_a_noop_but_arrays_keep_item_boundaries() {
+    let mut session = crate::session();
+    session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    session.execute("file.fileInfo", json!({"author": ["Smith, John"]})).unwrap();
+    let active = session.active().unwrap();
+    let before = active.doc.metadata.xmp.clone();
+    let history = active.history.entries().len();
+    let reply = session.execute("file.fileInfo", json!({})).unwrap();
+    assert_eq!(reply["author"], "Smith, John");
+    session.execute("file.fileInfo", json!({"author": reply["author"]})).unwrap();
+    let active = session.active().unwrap();
+    assert_eq!(active.doc.metadata.xmp, before);
+    assert_eq!(active.history.entries().len(), history);
+
+    for names in [vec!["Studio A; Studio B"], vec!["Studio A", "Studio B"], vec!["Studio A; Studio B"]] {
+        let reply = session.execute("file.fileInfo", json!({"author": names})).unwrap();
+        assert_eq!(reply["author"], "Studio A; Studio B");
+        let packet = session.active().unwrap().doc.metadata.xmp.as_deref().unwrap();
+        let xml = roxmltree::Document::parse(packet).unwrap();
+        let creator = xml.descendants().find(|n| n.has_tag_name(("http://purl.org/dc/elements/1.1/", "creator"))).unwrap();
+        let rdf = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+        let seq = creator.children().find(|n| n.has_tag_name((rdf, "Seq"))).unwrap();
+        let actual: Vec<_> = seq.children().filter(|n| n.has_tag_name((rdf, "li"))).filter_map(|n| n.text()).collect();
+        assert_eq!(actual, names);
+    }
+}
+
+#[test]
+fn file_info_iptc_namespace_read_ignores_basic_properties_in_comments() {
+    let valid = r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:d="http://purl.org/dc/elements/1.1/">
+      <rdf:Description>
+        <!-- <dc:title>Ghost</dc:title><dc:creator>Ghost creator</dc:creator><dc:subject>Ghost keyword</dc:subject> -->
+      </rdf:Description>
+    </rdf:RDF>"#;
+    let fields = read_file_info(Some(valid));
+    assert_eq!(fields["title"], "");
+    assert_eq!(fields["author"], "");
+    assert_eq!(fields["keywords"], json!([]));
+    let present = valid.replace("</rdf:Description>", "<d:title>Real alias</d:title></rdf:Description>");
+    assert_eq!(read_file_info(Some(&present))["title"], "Real alias");
+    let unbound = "<rdf:RDF><rdf:Description><dc:title>Legacy title</dc:title></rdf:Description></rdf:RDF>";
+    assert_eq!(read_file_info(Some(unbound))["title"], "Legacy title");
+}

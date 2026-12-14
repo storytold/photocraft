@@ -122,3 +122,46 @@ fn grayscale_uses_its_stored_channel_with_either_working_gray() {
         }
     }
 }
+
+#[test]
+fn a_chromatic_artboard_background_in_a_gray_document_uses_legacy_gray_conversion() {
+    use photocraft_color::{Color, ColorMode};
+    use photocraft_doc::{Artboard, ArtboardBackground, Layer, LayerContent};
+
+    for command in COMMANDS {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 8, "height": 8, "mode": "gray", "depth": 32, "background": "white"})).unwrap();
+        s.edit("Red artboard", |doc, _| {
+            let mut layer = Layer::group("Red", Vec::new());
+            let LayerContent::Group(group) = &mut layer.content else { panic!("expected an artboard group") };
+            let mut artboard = Artboard::new(doc.bounds());
+            artboard.background = ArtboardBackground::Custom(Color::rgb(1.0, 0.0, 0.0));
+            group.artboard = Some(artboard);
+            doc.layers.push(layer);
+            Ok(())
+        })
+        .unwrap();
+        let doc = &s.active().unwrap().doc;
+        let composite = photocraft_compose::render(doc, doc.bounds());
+        assert_eq!(composite.px[0], [1.0, 0.0, 0.0, 1.0]);
+        let source = crate::color_cmds::working_profile(ColorMode::Rgb);
+        let options = craft_cms::TransformOptions { intent: craft_cms::Intent::RelativeColorimetric, bpc: true, ..Default::default() };
+        let transform = craft_cms::cached(&source, Builtin::SGray.profile(), options).unwrap();
+        let mut converted = [0.0; 16];
+        transform.eval(&[1.0, 0.0, 0.0], &mut converted).unwrap();
+        let actual = define(&mut s, command);
+        assert!((actual - converted[0] * 255.0).abs() <= 1.0, "{command}: {actual}, expected {}", converted[0] * 255.0);
+    }
+}
+
+#[test]
+fn native_band_budget_counts_backdrop_projected_pixels_samples_and_coverage() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 512, "height": 256, "mode": "cmyk", "background": "white"})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    let tile = 256 * 256;
+    // Density (4) and the live tile backdrop (16), projected RGBA (16), CMYK+A (20), coverage (4).
+    assert_eq!(brush_capture_working_bytes(doc, Rect::new(0, 0, 256, 256), true), tile * 60);
+    // With two tiles, the compositor also retains a separate output band (16).
+    assert_eq!(brush_capture_working_bytes(doc, Rect::new(0, 0, 512, 256), true), 2 * tile * 76);
+}

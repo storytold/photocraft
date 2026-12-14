@@ -174,8 +174,8 @@ fn node_value(kind: Kind, node: Node<'_, '_>) -> Value {
         Bag | Seq => node
             .children()
             .find(|n| n.has_tag_name((RDF_NS, "Seq")) || n.has_tag_name((RDF_NS, "Bag")))
-            .map(|list| list_value(kind, list_items(list).map(node_text).collect()))
-            .unwrap_or_else(|| list_value(kind, input_list(&json!(node_text(node))))),
+            .map(|list| json!(list_items(list).map(node_text).collect::<Vec<_>>()))
+            .unwrap_or_else(|| json!(input_list(&json!(node_text(node))))),
         Alt => {
             let value = alternate(node).and_then(|alt| list_items(alt).find(|&n| default_language(n)).or_else(|| list_items(alt).next()));
             json!(node_text(value.unwrap_or(node)))
@@ -183,10 +183,6 @@ fn node_value(kind: Kind, node: Node<'_, '_>) -> Value {
         ContactList => json!(input_list(&json!(node_text(node)))),
         _ => json!(node_text(node)),
     }
-}
-
-fn list_value(kind: Kind, values: Vec<String>) -> Value {
-    if kind == Seq { json!(values.join("; ")) } else { json!(values) }
 }
 
 fn present_field<'a, 'x: 'a>(field: Field, mut owners: impl Iterator<Item = Node<'a, 'x>>) -> Option<Value> {
@@ -197,21 +193,25 @@ fn present_field<'a, 'x: 'a>(field: Field, mut owners: impl Iterator<Item = Node
             .children()
             .find(|n| n.has_tag_name(name))
             .map(|n| node_value(kind, n))
-            .or_else(|| owner.attribute(name).map(|raw| if kind.is_list() { list_value(kind, input_list(&json!(raw))) } else { json!(raw) }))
+            .or_else(|| owner.attribute(name).map(|raw| if kind.is_list() { json!(input_list(&json!(raw))) } else { json!(raw) }))
     })
 }
 
 fn field_value<'a, 'x: 'a>(field: Field, owners: impl Iterator<Item = Node<'a, 'x>>) -> Value {
-    present_field(field, owners).unwrap_or_else(|| if field.3.is_list() { list_value(field.3, Vec::new()) } else { json!("") })
+    present_field(field, owners).unwrap_or_else(|| if field.3.is_list() { json!([]) } else { json!("") })
+}
+
+fn display_seq(value: &Value) -> String {
+    value.as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join("; ")
 }
 
 pub(super) fn read(packet: &str, out: &mut Map<String, Value>) {
     let doc = parse(packet);
     if let Some(doc) = &doc {
         for field in basic_fields() {
-            if let Some(value) = present_field(field, descriptions(doc)) {
-                out.insert(field.0.into(), value);
-            }
+            let value = field_value(field, descriptions(doc));
+            let value = if field.3 == Seq { json!(display_seq(&value)) } else { value };
+            out.insert(field.0.into(), value);
         }
     }
     for &field in IMAGE_FIELDS {
@@ -293,8 +293,14 @@ fn edit_alternate(packet: &str, node: Node<'_, '_>, value: &Value, edits: &mut V
 
 fn update_field<'a, 'x: 'a>(packet: &str, field: Field, value: &Value, owners: impl Iterator<Item = Node<'a, 'x>> + Clone, edits: &mut Vec<Edit>) -> String {
     let (_, prefix, local, kind) = field;
-    let normalized = if kind.is_list() { list_value(kind, input_list(value)) } else { value.clone() };
-    if field_value(field, owners.clone()) == normalized {
+    let stored = field_value(field, owners.clone());
+    // A reply's joined creator text is ambiguous. An exact text round-trip is a
+    // no-op, but an explicit array still compares and writes individual RDF items.
+    if kind == Seq && value.as_str().is_some_and(|text| text == display_seq(&stored)) {
+        return String::new();
+    }
+    let normalized = if kind.is_list() { json!(input_list(value)) } else { value.clone() };
+    if stored == normalized {
         return String::new();
     }
     let name = (namespace(prefix), local);
