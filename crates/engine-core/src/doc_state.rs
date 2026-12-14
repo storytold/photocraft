@@ -1,5 +1,25 @@
 use super::{Arc, Document, History, LayerId, LayerTarget, channel_cmds, float_cmds, history_cmds, symmetry_cmds};
 
+/// The ⌥-click solo state: the layer shown alone and every layer's visibility before.
+pub type ShowOnly = (LayerId, Vec<(LayerId, bool)>);
+
+/// A history step that renamed the layer the saved solo state names (`extra_cmds::retarget_show_only_in_step`).
+#[derive(Debug, Clone, craft_ui_macros::PlainData)]
+pub(crate) struct SoloStep {
+    /// The ids of the history states the step started from and made.
+    pub start: u64,
+    pub end: u64,
+    /// The saved solo state before the step and the one it left.
+    pub before: Option<ShowOnly>,
+    pub after: Option<ShowOnly>,
+    /// The id the step renamed, and the one it gave.
+    pub from: LayerId,
+    pub to: LayerId,
+    /// Whether the layer was visible before the step (under `from`) and right after it (under `to`), so undo and redo
+    /// can tell a later, unrecorded visibility change from the step's own.
+    pub shown: (Option<bool>, Option<bool>),
+}
+
 /// Per-document editing state. Plain data: the session holds each in a `Tracked`, whose revision moves with every
 /// write, view state included.
 #[derive(Clone, Debug, craft_ui_macros::PlainData)]
@@ -57,7 +77,11 @@ pub struct DocState {
     pub fx_collapsed: Vec<LayerId>,
     /// ⌥-click on a layer's eye (`layer.showOnly`): the layer shown alone and every layer's
     /// visibility before, so the next ⌥-click restores it (view state, not history).
-    pub show_only: Option<(LayerId, Vec<(LayerId, bool)>)>,
+    pub show_only: Option<ShowOnly>,
+    /// The saved solo state undo and redo bring back across a conversion that renames the layer it names
+    /// (`extra_cmds::retarget_show_only_in_step`): the ids of the history states the step started from and made, the
+    /// state before it and the one it left, and the layer id it renamed. View state, not history.
+    pub(crate) undo_show_only: Vec<SoloStep>,
     /// A floating selection (`select.float`): the cut piece and where it floats, until dropped
     /// (view state: the document is unchanged until `select.drop`).
     pub floating: Option<float_cmds::Floating>,
@@ -101,6 +125,14 @@ pub struct DocState {
     /// type layer keeps such a name although it looks like a copy's ("Title copy 2"), while a
     /// name Duplicate Layer made still follows the text (#9023). Kept for the session only.
     pub(crate) typed_names: std::collections::HashMap<LayerId, String>,
+    /// The id the Background had when Layer > New > Layer from Background turned it into a layer with a new id
+    /// (#12621). The next Layer > New > Background from Layer gives the new Background that id, so a History Brush
+    /// source from before both steps finds the Background again (#17804). Kept for the session only.
+    pub(crate) former_background: Option<LayerId>,
+    /// The new id Layer > New > Layer from Background gave the layer whose old id is
+    /// [`Self::former_background`]: the Art History Brush (not measured) still finds that layer
+    /// under its old id in a source from before the step, as before #12621. Kept for the session only.
+    pub(crate) layer_from_background: Option<LayerId>,
     /// The count of steps whose damage was not empty: pixel thumbnails (the Channels panel's composite and colour
     /// rows) change only when it moves, so a selection-only or view-only step keeps them. Written only by
     /// `Session::dispatch` and the job apply path.
@@ -135,6 +167,12 @@ impl std::ops::Deref for DocState {
 }
 
 impl DocState {
+    /// The id layer `id` had as the Background, when Layer > New > Layer from Background gave it its
+    /// id (#12621) and no layer holds the old id now.
+    pub fn id_before_layer_from_background(&self, id: LayerId) -> Option<LayerId> {
+        self.former_background.filter(|old| self.layer_from_background == Some(id) && self.doc.layer(*old).is_none())
+    }
+
     /// Trim the history to its budget, counting the tiles only History panel snapshots hold
     /// against it too (#4530). Returns how many states were dropped.
     pub fn trim_history(&mut self) -> usize {
@@ -192,6 +230,7 @@ impl DocState {
             symmetry_hidden: false,
             fx_collapsed: Vec::new(),
             show_only: None,
+            undo_show_only: Vec::new(),
             floating: None,
             color_samplers: Vec::new(),
             mask_overlay,
@@ -206,6 +245,8 @@ impl DocState {
             // `add_document` clears it when Automatically Create First Snapshot is off.
             open_snapshot: Some(0),
             typed_names: Default::default(),
+            former_background: None,
+            layer_from_background: None,
             pixel_revision: 0,
         }
     }
@@ -411,6 +452,16 @@ pub struct ToolState {
     /// preset stays "the current brush" so `brush.presets.update` can overwrite it); cleared when
     /// the brush is reset or the preset is gone.
     pub current_preset: Option<String>,
+    /// The presets the other tools' brushes were picked from, by tool (the shell's name for it):
+    /// a tool switch puts `current_preset` aside here and takes the incoming tool's back (#9014).
+    /// Renames and deletes keep them in step with the library like `current_preset`
+    /// ([`Self::rename_preset_refs`], [`Self::forget_missing_presets`]).
+    pub tool_presets: Vec<(String, String)>,
+    /// Which case-insensitive name match was picked. Name-based commands pick the first.
+    pub current_preset_occurrence: usize,
+    /// The remembered group (None for a factory brush) and occurrence within it,
+    /// waiting for the asynchronously loaded library.
+    pub pending_preset_entry: Option<(Option<String>, usize)>,
     /// Bumped whenever `brush` or `current_preset` changes ([`ToolState::brush_changed`]). The
     /// last-brush persistence watches it instead of comparing the brush itself, so an unchanged
     /// brush costs a counter compare per frame, not a clone and serialise.
@@ -554,6 +605,31 @@ impl ToolState {
         self.brush_rev = self.brush_rev.wrapping_add(1);
     }
 
+    /// Preset `old` is now called `new`: the current brush and the other tools' brushes picked
+    /// from it follow the new name.
+    pub fn rename_preset_refs(&mut self, old: &str, new: &str) {
+        for (_, name) in self.tool_presets.iter_mut().filter(|(_, n)| n.eq_ignore_ascii_case(old)) {
+            *name = new.to_string();
+        }
+        if self.current_preset.as_ref().is_some_and(|c| c.eq_ignore_ascii_case(old)) {
+            self.current_preset = Some(new.to_string());
+            self.brush_changed();
+        }
+    }
+
+    /// After presets were deleted: a brush picked from one no longer comes from a preset, so a
+    /// later preset of the same name is not taken for it.
+    pub fn forget_missing_presets(&mut self) {
+        let presets = &self.presets;
+        let exists = |n: &str| presets.iter().any(|p| p.name.eq_ignore_ascii_case(n));
+        self.tool_presets.retain(|(_, n)| exists(n));
+        if self.current_preset.as_deref().is_some_and(|c| !exists(c)) {
+            self.current_preset = None;
+            // The remembered brush names the preset it was picked from: the name went away.
+            self.brush_changed();
+        }
+    }
+
     /// Whether the current target uses the shared mask and regular-alpha swatches.
     pub fn mask_swatches_active(&self) -> bool {
         self.mask_targeted || self.alpha_swatches
@@ -627,6 +703,9 @@ impl Default for ToolState {
             mixer: Default::default(),
             brush_gesture: None,
             current_preset: None,
+            tool_presets: Vec::new(),
+            current_preset_occurrence: 0,
+            pending_preset_entry: None,
             brush_rev: 0,
             brush_saved_rev: 0,
             mask_targeted: false,
