@@ -101,6 +101,12 @@ pub struct FadeSource {
     pub before: Option<u64>,
     pub target: FadeTarget,
     pub label: String,
+    /// History id of the faded step's own state: Fade is available again when an Undo of its Fade
+    /// makes it current (#13804).
+    pub op_state: Option<u64>,
+    /// The Fade applied to this step: its history id and the document revision right after it.
+    /// Fading again right after it replaces it (#13804).
+    pub faded: Option<(u64, u64)>,
 }
 
 /// What the faded command changed, and so what Fade blends back.
@@ -127,12 +133,15 @@ pub struct CustomShape {
 /// search query it belongs to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FindCursor {
+    /// The document the match was found in: open documents can share layer ids (#19199).
+    pub doc: DocId,
     pub layer: LayerId,
     pub start: usize,
     pub end: usize,
     pub find: String,
     pub case_sensitive: bool,
     pub whole_word: bool,
+    pub ignore_accents: bool,
     pub forward: bool,
     pub all_layers: bool,
 }
@@ -156,7 +165,8 @@ pub struct EditState {
     pub custom_shapes: Vec<CustomShape>,
     /// Find and Replace Text position and the query it belongs to.
     pub find_cursor: Option<FindCursor>,
-    /// First layer visited in the current Find Next round (so wrapping stops before it).
+    /// First layer visited in the current Find Next round (so wrapping stops before it). It
+    /// belongs to `find_cursor`'s document and is dropped with the cursor.
     pub find_start: Option<LayerId>,
     /// Multi-selection a Find Next narrowed to its match layer, put back when the search ends.
     pub find_selection: Option<FindSelection>,

@@ -121,9 +121,16 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut RetouchTools, _response
         // deselect events do not arise here.
         let tool = app.ui.tool;
         // A click, or an outline of fewer than three points, reaches the app as the lasso's deselect: it selects no
-        // pixel, which the Content-Aware Move tool answers with its alert.
-        if matches!(event, SelectEvent::Deselect) && tool == Tool::ContentAwareMove {
-            retouch_ui::content_aware_move_no_pixels(app, &[]);
+        // pixel, which the Content-Aware Move tool answers with its alert. The Patch tool deselects, as the Lasso
+        // does (#21822).
+        if matches!(event, SelectEvent::Deselect) {
+            match tool {
+                Tool::ContentAwareMove => {
+                    retouch_ui::content_aware_move_no_pixels(app, &[]);
+                }
+                Tool::Patch => super::selection::deselect(app),
+                _ => {}
+            }
             continue;
         }
         let SelectEvent::Commit { shape, operation, .. } = event else { continue };

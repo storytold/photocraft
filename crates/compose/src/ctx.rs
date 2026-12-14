@@ -1,5 +1,5 @@
 use super::content::empty_in;
-use super::fx_cache::{effect_maps_with, fx_over_budget, layer_identity};
+use super::fx_cache::{effect_maps_with, fx_over_budget, layer_identity, texture_identity};
 use super::{Buffer, BufferAlloc, Document, InfallibleBufferAlloc, Layer, LayerContent, Rect, adjust, advanced, effects, pattern};
 
 type VectorMaskSlot = std::sync::Arc<std::sync::OnceLock<photocraft_vector::CompiledVectorMask>>;
@@ -47,6 +47,7 @@ pub(crate) struct Ctx<'a> {
     /// At most 1 MiB of tone tables, initialized once and shared by this render's tiles and bands.
     pub(crate) tone_luts: Vec<(&'a photocraft_doc::Adjustment, std::sync::OnceLock<[Vec<f32>; 4]>)>,
     pub(crate) vector_masks: RenderVectorMasks,
+    pub(crate) cmyk_shapes: super::shape_split::RenderCmykShapes,
     /// Effect maps used by this render, by cache key: built before the parallel tiles (see
     /// [`prepare_effects`]) and held for the whole render (or band, for maps clipped to it: the
     /// `bool`), so eviction can't force a rebuild.
@@ -65,9 +66,9 @@ pub(crate) struct Ctx<'a> {
     pub(crate) curve_levels: bool,
 }
 
-/// Memo of [`layer_identity`] for the layers of the document being rendered. The identity depends
-/// on the layer alone, not on the tile, so it is computed once per layer per render instead of
-/// once per tile. Only layers that sit in the document tree are memoised by address: the document
+/// Memo of effect-map input identities for this render. A layer and its resolved bevel textures
+/// are unchanged across tiles, so hash them once per layer per render. Only layers that sit in
+/// the document tree are memoised by address: the document
 /// is borrowed for the whole render, so no other object can live at such an address. Temporary
 /// copies (`advanced::effects_source`) are never in the tree and always take the full path.
 #[derive(Default)]
@@ -81,25 +82,26 @@ pub(crate) struct LayerKeys {
 }
 
 impl LayerKeys {
-    pub(crate) fn identity(&self, layer: &Layer, doc: Option<&Document>) -> u64 {
+    pub(crate) fn identity(&self, layer: &Layer, cx: &Ctx) -> u64 {
         let addr = std::ptr::from_ref(layer) as usize;
-        let in_doc = doc.is_some_and(|d| self.in_doc.get_or_init(|| doc_layer_addresses(d)).contains(&addr));
+        let in_doc = cx.doc.is_some_and(|d| self.in_doc.get_or_init(|| doc_layer_addresses(d)).contains(&addr));
         if in_doc {
             let mut ids = self.ids.lock().unwrap_or_else(|e| e.into_inner());
-            // Computing an identity only hashes immutable layer data; it does not run Rayon
-            // work or re-enter this memo. Keep the miss and insertion atomic across callers.
-            *ids.entry(addr).or_insert_with(|| self.compute(layer))
+            // The identity hashes immutable layer data and resolved bevel-texture inputs.
+            // It neither starts Rayon work nor re-enters this memo. Keep the miss and insertion atomic.
+            *ids.entry(addr).or_insert_with(|| self.compute(layer, cx))
         } else {
-            self.compute(layer)
+            self.compute(layer, cx)
         }
     }
 
-    fn compute(&self, layer: &Layer) -> u64 {
+    fn compute(&self, layer: &Layer, cx: &Ctx) -> u64 {
         use std::hash::Hasher;
         #[cfg(test)]
         self.built.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut h = std::collections::hash_map::DefaultHasher::new();
         layer_identity(layer, &mut h, &mut |_| {});
+        texture_identity(layer, cx, &mut h, &mut |_| {});
         h.finish()
     }
 }
@@ -128,6 +130,7 @@ impl<'a> Ctx<'a> {
             mode: doc.mode,
             depth: doc.depth,
             vector_masks: RenderVectorMasks::default(),
+            cmyk_shapes: Default::default(),
             fx_maps: Default::default(),
             fx_clip: Default::default(),
             fx_over_budget: fx_over_budget(&doc.layers, doc.bounds()),

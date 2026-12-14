@@ -19,6 +19,7 @@ use craft::ui::runtime::env::Label;
 use craft::ui::runtime::memory::{saved_value, set_saved_value};
 use craft::ui::text::SelectableText;
 use photocraft_doc::DocId;
+use photocraft_engine::EngineError;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -170,6 +171,7 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
         category,
         reset_scroll: true,
         held: HeldAnswer::new(),
+        control_refusal: None,
     }))
 }
 
@@ -185,6 +187,7 @@ struct FileInfoDialog {
     category: &'static str,
     reset_scroll: bool,
     held: HeldAnswer<Answer>,
+    control_refusal: Option<EngineError>,
 }
 
 #[derive(Clone)]
@@ -196,6 +199,7 @@ struct Answer {
 impl FileInfoDialog {
     fn file_ok(&mut self, programmatic: bool) {
         if !self.held.is_waiting() && !self.held.is_accepted() {
+            self.control_refusal = None;
             self.held.file(Answer { fields: self.fields.clone(), programmatic });
         }
     }
@@ -383,26 +387,36 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     });
     if let Some((id, serial, document, answer)) = pending {
         let params = command_params(&answer.fields);
-        let result = app.with_document(document, |app| {
-            // ui.dialog.confirm judges command dialogs even without an injected input pass. The
-            // generic control adapter recognizes HostedParamDialog; this app-owned family keeps
-            // that same gate here while OK is still held. Injected input is already gated by run.
-            if answer.programmatic
-                && !app.automation_input
-                && let Some(authorize) = app.services.automation_command.as_ref()
-            {
-                authorize(COMMAND, &params)?;
-            }
-            app.run(COMMAND, params)
-        });
+        let result = app
+            .with_document(document, |app| {
+                // Programmatic OK judges this app-owned dialog while it is held. Injected input
+                // already goes through the command gate in run_typed.
+                if answer.programmatic
+                    && !app.automation_input
+                    && let Some(authorize) = app.services.automation_command.as_ref()
+                    && let Err(error) = authorize(COMMAND, &params)
+                {
+                    return Ok(Err(error));
+                }
+                Ok(app.run_typed(COMMAND, params))
+            })
+            .unwrap_or_else(|error| Err(EngineError::Other(error)));
         // A command may open/replace a dialog through a script event. Its answer belongs only
         // to this opening, never a replacement with the same family/id.
         if app.framework.dialogs.open_serial(id) == Some(serial)
             && let Some(dialog) = app.framework.dialogs.get_mut_by_id::<FileInfoDialog>(id)
         {
-            dialog.held.answer(result.map(|_| ()).map_err(Label::from));
+            dialog.held.answer(result.as_ref().map(|_| ()).map_err(|error| Label::from(error.to_string())));
+            if answer.programmatic {
+                dialog.control_refusal = result.err();
+            }
         }
     }
     // The result is only a completion notification: the command already succeeded while held.
     while app.framework.dialogs.take::<FileInfoDialog>().is_some() {}
+}
+
+/// The matching control reply consumes the error behind this dialog's displayed refusal.
+pub(crate) fn take_control_refusal(app: &mut PhotocraftApp, id: DialogId) -> Option<EngineError> {
+    app.framework.dialogs.get_mut_by_id::<FileInfoDialog>(id)?.control_refusal.take()
 }

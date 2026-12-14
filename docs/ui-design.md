@@ -96,9 +96,10 @@ by itself yet; those rows are items of #20806.
 - **Dialogs:** labels in one right-aligned column (`LabelColumn` with a `Field` per row), the dialog pad
   around the body, the footer from `FooterBar` at the bottom right, or a button column on the right where the
   reference application has one; Preview sits under the buttons.
-- **A PR that changes a panel or dialog** shows in its description before and after screenshots and what the
-  accessibility tree of the changed part says (each control's role and name, and that the names start with
-  the visible labels), as a short list or the relevant part of the tree.
+- **A PR that changes a panel or dialog** includes before and after screenshots in its description, alongside a
+  short list or an excerpt from the accessibility tree. Show each changed control's role and name and how the
+  name follows the visible-label rule above. If the short-label exception applies, show the visible word in the
+  accessible name and identify the other control that already uses that word as its name.
 
 ## Adding icons
 

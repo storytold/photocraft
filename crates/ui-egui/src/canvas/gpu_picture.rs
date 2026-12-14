@@ -104,7 +104,9 @@ pub(crate) fn gpu_picture(app: &mut PhotocraftApp, req: &GpuRequest<'_>) -> Opti
         let display = sync_display_lut(app, doc, key, output);
         return Some(plain(base(key, doc_size, view_key, display, hdr_preview(app, doc)), Shows::Pages));
     }
-    if ensure_gpu(app, ctx, idx, redraw_focus(req.target, req.view), req.live) {
+    // The redraw's first reduced picture is sized for the larger zoom of the view on screen and its target.
+    let scale = (req.target.zoom.max(req.view.zoom) * f64::from(ctx.pixels_per_point())) as f32;
+    if ensure_gpu(app, ctx, idx, redraw_focus(req.target, req.view), req.live, scale) {
         app.perf.gpu = true;
         let view_key = egui::Id::unique(("pc-canvas", ctx.viewport_id(), idx)).value();
         let display = sync_display_lut(app, doc, doc.id.0, output);
