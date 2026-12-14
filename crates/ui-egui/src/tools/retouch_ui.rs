@@ -319,6 +319,8 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
                 "area": o.art_history_area,
                 "tolerance": o.art_history_tolerance,
                 "opacity": app.session.tools.brush.opacity * 100.0,
+                // The bar's Mode list (#18329): the engine paints it or refuses it with a message.
+                "mode": app.session.tools.brush.mode.label(),
                 "pressureOpacity": app.session.tools.brush.pressure_opacity,
                 // The bar's override, or the preset's Size control on Pen Pressure (#18333).
                 "pressureSize": app.session.tools.brush.pressure_size
