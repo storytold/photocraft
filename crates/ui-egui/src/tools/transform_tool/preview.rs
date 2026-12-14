@@ -803,11 +803,7 @@ pub(super) fn stays_between(doc: &Document, ids: &[LayerId]) -> bool {
     }
     let (Some(low), Some(high)) = (paths.first(), paths.last()) else { return false };
     doc.walk().into_iter().any(|(path, _, l)| {
-        &path > low
-            && &path < high
-            && !matches!(l.content, LayerContent::Group(_))
-            && !paths.iter().any(|p| path.starts_with(p))
-            && doc.shown_at(&path)
+        &path > low && &path < high && !matches!(l.content, LayerContent::Group(_)) && !paths.iter().any(|p| path.starts_with(p)) && doc.shown_at(&path)
     })
 }
 

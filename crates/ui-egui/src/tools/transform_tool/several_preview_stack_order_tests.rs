@@ -102,12 +102,7 @@ fn preview_points(app: &PhotocraftApp, zoom: f32, points: &[(i32, i32)]) -> Vec<
 }
 
 /// One point of [`preview_points`].
-fn painted(
-    app: &PhotocraftApp,
-    composite: Option<&(egui::ColorImage, craft::imaging::ui::transform_preview::StylePlan)>,
-    x: i32,
-    y: i32,
-) -> [u8; 4] {
+fn painted(app: &PhotocraftApp, composite: Option<&(egui::ColorImage, craft::imaging::ui::transform_preview::StylePlan)>, x: i32, y: i32) -> [u8; 4] {
     let (t, pv) = (app.ui.transform.as_ref().unwrap(), app.transform_preview.as_ref().unwrap());
     let mut c = rendered(&pv.doc, x, y);
     let moving = match composite {
@@ -150,14 +145,8 @@ fn rgb(c: [u8; 4]) -> [u8; 3] {
 
 /// The issue's sample points after a move by (-100, +100), with the colour each shows after the
 /// commit with M in Normal mode.
-const SAMPLES: [([i32; 2], [u8; 3]); 6] = [
-    ([375, 400], GREEN),
-    ([375, 575], RED),
-    ([375, 270], GREEN),
-    ([450, 400], BLUE),
-    ([200, 400], RED),
-    ([600, 560], WHITE),
-];
+const SAMPLES: [([i32; 2], [u8; 3]); 6] =
+    [([375, 400], GREEN), ([375, 575], RED), ([375, 270], GREEN), ([450, 400], BLUE), ([200, 400], RED), ([600, 560], WHITE)];
 
 #[test]
 fn a_layer_between_shows_over_the_lower_moving_layer_when_the_box_opens() {
