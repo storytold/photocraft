@@ -48,6 +48,13 @@ pub(crate) fn layer_opacity_param() -> Param {
     Param::new("opacity", tl!("Opacity:"), ParamKind::range(0.0, 100.0, 100.0, SliderScale::Linear)).decimals(0).unit(UnitKind::Percent).popup_slider()
 }
 
+/// New Layer's Opacity field reads typed text as the field does by default (the region's decimal mark, "50%"), and a
+/// cleared field as 0 %, as the reference application does (#17372).
+fn new_layer_opacity_param(ctx: &egui::Context) -> Param {
+    let reader = craft::ui::runtime::env::Env::of_root(ctx).units().reader(Some(UnitKind::Percent));
+    layer_opacity_param().codec(craft::behavior::NumberCodec::new(reader, 0).empty_as(0.0))
+}
+
 pub(crate) fn layer_mode_param(doc: &Document) -> Param {
     super::blend_options::blend_param("mode", tl!("Mode:"), false, BlendMode::Normal)
         .disabled_options(photocraft_engine::new_layer::greyed_modes(doc).iter().map(|mode| mode.key()))
@@ -79,6 +86,7 @@ fn open_with_origin(app: &mut PhotocraftApp, origin: Value) -> Result<DialogId, 
     let doc = &app.session.active().ok_or("no document open")?.doc;
     let name = doc.next_layer_suggestion();
     let mode_row = layer_mode_param(doc);
+    let opacity_row = new_layer_opacity_param(app.ctx());
     Ok(params::open_param(app, COMMAND, DialogFields::new(), origin, move |fields: &mut DialogFields| {
         let neutral_modes: Vec<String> =
             BlendMode::LAYER_MODES.into_iter().filter(|m| neutral_color(*m).is_some()).map(|mode| mode.key().to_string()).collect();
@@ -90,7 +98,7 @@ fn open_with_origin(app: &mut PhotocraftApp, origin: Value) -> Result<DialogId, 
             color_param(),
             Param::new("clipToPrevious", tl!("Use previous layer to create clipping mask"), ParamKind::bool(false)),
             mode_row.clone(),
-            layer_opacity_param(),
+            opacity_row.clone(),
             Param::new("fillNeutral", tl!("Fill with neutral color"), ParamKind::bool(false)).enabled_when_in("mode", neutral_modes).beside_next(),
             neutral_swatch(),
         ];
@@ -122,7 +130,8 @@ fn flag(f: &DialogFields, k: &str) -> bool {
 /// The `layer.new.layer` params the dialog stands for (opacity is a percentage in the dialog).
 pub fn params(f: &DialogFields) -> Value {
     let mode = mode(f);
-    let opacity = f.number("opacity").filter(|o| o.is_finite()).unwrap_or(100.0).clamp(0.0, 100.0) / 100.0;
+    // Whole percents (#17372): a value set with a fraction, as automation can, is rounded as a typed one is.
+    let opacity = f.number("opacity").filter(|o| o.is_finite()).unwrap_or(100.0).round().clamp(0.0, 100.0) / 100.0;
     let mut p = json!({
         "clipToPrevious": flag(f, "clipToPrevious"),
         "color": f.text("color").and_then(LabelColor::from_id).unwrap_or_default().id(),
@@ -295,3 +304,7 @@ mod tests {
 #[cfg(test)]
 #[path = "new_layer_opacity_slider_tests.rs"]
 mod new_layer_opacity_slider_tests;
+
+#[cfg(test)]
+#[path = "new_layer_opacity_field_tests.rs"]
+mod new_layer_opacity_field_tests;
