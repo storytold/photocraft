@@ -710,8 +710,8 @@ pub struct PhotocraftApp {
     pub(crate) finished_pens: Vec<vector_ui::FinishedPen>,
     /// Type tool layout cache: ((doc, revision, layer), layout).
     pub(crate) type_layout: Option<((u64, u64, u64), std::sync::Arc<photocraft_text::TextLayout>)>,
-    /// The Type edit session that already recorded a history state, with the id of that state.
-    pub(crate) recorded_type_edit: Option<(String, u64)>,
+    /// The current Type session and its history rows. Other commands can separate two Type steps.
+    pub(crate) recorded_type_edit: Option<(String, Vec<u64>)>,
     /// The path a Type tool click on a path would place its text on, shown before the click
     /// (`type_path_placement`).
     pub(crate) type_path_preview: Option<type_path_placement::Preview>,

@@ -260,6 +260,29 @@ fn typing_again_after_discarding_the_first_step_remembers_the_new_step() {
     assert_eq!(history(&app), renamed);
 }
 
+#[test]
+fn commit_recognizes_either_surviving_type_row() {
+    for undo_second in [false, true] {
+        let (mut app, id) = app();
+        app.run("prefs.set", json!({"path":"performance.historyStates","value":3})).unwrap();
+        click_into(&mut app, id);
+        super::host::type_text(&mut app, "A");
+        app.run("layer.renameLayer", json!({"layer":id.0,"name":"R1"})).unwrap();
+        super::host::type_text(&mut app, "B");
+        if undo_second {
+            app.run("edit.undo", json!({})).unwrap();
+        }
+        app.run("layer.renameLayer", json!({"layer":id.0,"name":"R2"})).unwrap();
+        if !undo_second {
+            app.run("layer.renameLayer", json!({"layer":id.0,"name":"R3"})).unwrap();
+        }
+        let rows = |app: &PhotocraftApp| app.session.active().unwrap().history.row_ids().collect::<Vec<_>>();
+        let before = rows(&app);
+        crate::type_tool::commit(&mut app);
+        assert_eq!(rows(&app), before, "undo second row: {undo_second}");
+    }
+}
+
 /// The ⇧⌘ style keys are one step per press for the same reason; the commit must not add an empty
 /// state after them either.
 #[test]

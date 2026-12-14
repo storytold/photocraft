@@ -31,7 +31,7 @@ pub(super) fn begin_edit(app: &mut PhotocraftApp, ctx: &egui::Context, id: Layer
         app.run("type.edit", json!({"layer": id.0, "coalesce": key}))?;
         // The editor is installed after this command re-renders the imported text.
         if latest_step_matches(app, key) {
-            app.recorded_type_edit = current_row_id(app).map(|row| (key.to_owned(), row));
+            app.recorded_type_edit = current_row_id(app).map(|row| (key.to_owned(), vec![row]));
         }
     }
     focus_editor(ctx);
@@ -423,8 +423,12 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
         projects_glyphs = false;
     }
     let Some(ed) = app.ui.text_edit.take() else { return };
-    let remembered = app.recorded_type_edit.take();
-    let recorded = recorded_state_held(app, &ed.session, remembered.as_ref()) || latest_step_matches(app, &ed.session);
+    // An undone step still counts while it is available to redo.
+    let recorded = app
+        .recorded_type_edit
+        .take()
+        .is_some_and(|(key, rows)| key == ed.session && app.session.active().is_some_and(|st| rows.iter().any(|&id| st.history.row_of(id).is_some())))
+        || latest_step_matches(app, &ed.session);
     if let Some(tool) = app.ui.text_edit_return_tool.take()
         && app.ui.tool.is_type()
     {
@@ -514,10 +518,23 @@ pub(crate) fn remember_history_step(app: &mut PhotocraftApp) {
         && !ed.created
         && ed.document.is_none_or(|doc| active_doc_id(app) == Some(doc))
         && latest_step_matches(app, &ed.session)
-        && !recorded_state_held(app, &ed.session, app.recorded_type_edit.as_ref())
-        && let Some(row) = current_row_id(app)
+        && let Some(st) = app.session.active()
+        && let Some(row) = st.history.row_id(st.history.past_len())
     {
-        app.recorded_type_edit = Some((ed.session.clone(), row));
+        let Some((_, rows)) = app.recorded_type_edit.as_mut().filter(|(key, _)| *key == ed.session) else {
+            app.recorded_type_edit = Some((ed.session.clone(), vec![row]));
+            return;
+        };
+        // Coalesced keystrokes share a row. Undo can discard the newest step
+        // while the history limit can evict the oldest, so remember both.
+        if rows.last() == Some(&row) {
+            return;
+        }
+        if rows.len() > st.history.max_states {
+            let kept: std::collections::HashSet<_> = st.history.kept_ids().collect();
+            rows.retain(|id| kept.contains(id));
+        }
+        rows.push(row);
     }
 }
 
@@ -525,12 +542,6 @@ pub(crate) fn remember_history_step(app: &mut PhotocraftApp) {
 fn current_row_id(app: &PhotocraftApp) -> Option<u64> {
     let history = &app.session.active()?.history;
     history.row_id(history.past_len())
-}
-
-/// Does the active document's history still hold the state this session recorded? An undone state
-/// stays held as a redo row until a later command discards it.
-fn recorded_state_held(app: &PhotocraftApp, session: &str, recorded: Option<&(String, u64)>) -> bool {
-    recorded.is_some_and(|(key, row)| key == session && app.session.active().is_some_and(|st| st.history.row_of(*row).is_some()))
 }
 
 fn latest_step_matches(app: &PhotocraftApp, session: &str) -> bool {
