@@ -1,4 +1,4 @@
-use super::{FlatEdgeInput, flat_edge_fill};
+use super::{FlatEdgeInput, flat_edge_fill, flat_edge_mask_supported};
 use photocraft_geom::Rect;
 use photocraft_raster::Interrupt;
 
