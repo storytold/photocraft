@@ -4,10 +4,17 @@ use super::{BTreeMap, Map, PhotocraftApp, RichText, Tokens, Value, default_short
 /// Every shortcut-bearing command (engine registry plus shell commands): (id, label, menu path,
 /// default shortcut), menu items first in Photoshop order.
 pub fn shortcut_items(app: &PhotocraftApp) -> Vec<(String, String, Vec<String>, Option<String>)> {
+    dialog_items(app, false)
+}
+
+/// The list behind both tabs of the dialog. The recent-file slots (`file.openRecent.N`) are
+/// positions, not commands: they are left out of the shortcut list, but the Menus tab keeps them
+/// (`with_recent`) so a slot hidden earlier can be shown again.
+fn dialog_items(app: &PhotocraftApp, with_recent: bool) -> Vec<(String, String, Vec<String>, Option<String>)> {
     let mut out: Vec<(String, String, Vec<String>, Option<String>)> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for it in crate::menus::menu_items(app) {
-        if it.label == "---" || it.id.starts_with("file.openRecent.") || !seen.insert(it.id.clone()) {
+        if it.label == "---" || (!with_recent && it.id.starts_with("file.openRecent.")) || !seen.insert(it.id.clone()) {
             continue;
         }
         let default = default_shortcut(&it.id).or(it.shortcut.clone().filter(|_| !app.session.prefs().shortcuts.contains_key(&it.id)));
@@ -211,7 +218,7 @@ pub(super) fn shortcuts_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, f: &mut
     let mut capture = f.get("capture").and_then(Value::as_bool).unwrap_or(false);
     let mut message = f.get("message").and_then(Value::as_str).unwrap_or("").to_string();
     let mut message_warning = f.get("messageWarning").and_then(Value::as_bool).unwrap_or(false);
-    let items = shortcut_items(app);
+    let items = dialog_items(app, tab == 1);
     // The Set row, then the search (the Menus tab searches too).
     if tab == 0 {
         set_row(app, ui, f, &mut overrides, &mut alt_overrides, &items, &mut message, &mut message_warning);
