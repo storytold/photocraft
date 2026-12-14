@@ -22,9 +22,12 @@ fn sel_at(s: &Session, x: i32, y: i32) -> f32 {
 /// Writes `v` into the whole Quick Mask channel, as Edit › Fill at 100 % does (`edit.fill`
 /// lives in another engine crate).
 fn fill_quick_mask(s: &mut Session, v: f32) {
-    let st = s.active_mut().unwrap();
-    let area = st.doc.bounds();
-    st.doc.quick_mask.as_mut().expect("in Quick Mask").surface.fill_rect(area, &[v]);
+    s.edit("Fill", |doc, _| {
+        let area = doc.bounds();
+        doc.quick_mask.as_mut().expect("in Quick Mask").surface.fill_rect(area, &[v]);
+        Ok(())
+    })
+    .unwrap();
 }
 
 fn quick_mask(s: &mut Session, on: bool) -> Value {
