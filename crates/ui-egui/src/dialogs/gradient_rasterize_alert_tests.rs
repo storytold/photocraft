@@ -1,7 +1,7 @@
 use craft::ui::dialog::{HostedAlert, StackDialog as _};
 
-use super::*;
 use super::tests::{active_content, app_with as base_app, click, past, prompt};
+use super::*;
 
 fn app_with(kind: Kind) -> Box<PhotocraftApp> {
     let mut app = base_app(kind);
