@@ -1043,6 +1043,43 @@ fn a_clipped_layer_over_a_base_with_no_fill_opacity_is_exported() {
     assert_eq!((one.size.width, one.size.height), (20, 20));
 }
 
+/// A shape at zero Fill still draws its vector stroke: Export As writes the stroke, not "the layer is empty".
+#[test]
+fn a_shapes_stroke_at_zero_fill_is_exported() {
+    use photocraft_doc::vector::{Path, ShapeLayer, ShapeStroke, StrokeAlign, Subpath};
+    let mut d = Document::new("shape", photocraft_doc::Size::new(40, 40), ColorMode::Rgb, photocraft_color::SampleType::U8);
+    let mut sh = ShapeLayer {
+        path: Path::new(vec![Subpath::polygon(&[(10.0, 10.0), (30.0, 10.0), (30.0, 30.0), (10.0, 30.0)])]),
+        fill: Some(photocraft_doc::Fill::Solid(photocraft_color::Color::rgb(1.0, 0.0, 0.0))),
+        stroke: Some(ShapeStroke {
+            width: 4.0,
+            align: StrokeAlign::Inside,
+            paint: photocraft_doc::Fill::Solid(photocraft_color::Color::BLACK),
+            ..ShapeStroke::default()
+        }),
+        ..ShapeLayer::default()
+    };
+    sh.cache = Some(photocraft_vector::render_shape(&sh, d.pixel_format(), Rect::new(0, 0, 40, 40)));
+    let mut layer = Layer::new("Outline", LayerContent::Shape(sh));
+    layer.fill_opacity = 0.0;
+    let id = d.insert_above(None, layer);
+    let one = layer_document(&d, id).expect("the stroke is drawn");
+    assert_eq!((one.size.width, one.size.height), (20, 20));
+}
+
+/// A Multichannel document's inks are printed whatever its layers draw: its Background row at no opacity still
+/// exports them.
+#[test]
+fn a_multichannel_background_at_no_opacity_exports_its_inks() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 16, "height": 12, "mode": "cmyk", "depth": 8, "background": "white"})).unwrap();
+    s.execute("image.mode.multichannel", json!({})).unwrap();
+    let mut d = doc(&s).clone();
+    d.layers[0].opacity = 0.0;
+    let one = layer_document(&d, d.layers[0].id).expect("the inks are exported");
+    assert_eq!((one.size.width, one.size.height), (16, 12));
+}
+
 /// A converted Multichannel document's picture is in its channels and its Background row is transparent: Export As of
 /// that row still writes the printed inks across the canvas, as before the render was bounded to where layers draw.
 #[test]

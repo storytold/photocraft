@@ -1016,9 +1016,19 @@ pub fn is_empty_layer(e: &EngineError) -> bool {
 }
 
 /// Whether `l` draws nothing at all: no opacity, or, without effects, no fill opacity or a fill of a colour with none.
+/// Fill opacity counts only where it fades everything the layer draws: a shape's vector stroke and a frame's stroke stay
+/// at zero Fill, and a group's Fill doesn't fade its layers.
 fn draws_nothing(l: &Layer) -> bool {
     let no_effects = !l.effects.enabled || l.effects.items.is_empty();
-    l.opacity <= 0.0 || (no_effects && (l.fill_opacity <= 0.0 || matches!(&l.content, LayerContent::Fill(photocraft_doc::Fill::Solid(c)) if c.alpha <= 0.0)))
+    let fill_is_all = l.frame.is_none()
+        && match &l.content {
+            LayerContent::Raster(_) | LayerContent::Fill(_) | LayerContent::Smart(_) => true,
+            LayerContent::Shape(s) => s.stroke.is_none(),
+            _ => false,
+        };
+    l.opacity <= 0.0
+        || (no_effects
+            && ((fill_is_all && l.fill_opacity <= 0.0) || matches!(&l.content, LayerContent::Fill(photocraft_doc::Fill::Solid(c)) if c.alpha <= 0.0)))
 }
 
 pub fn layer_document(doc: &Document, id: LayerId) -> Result<Document> {
@@ -1039,7 +1049,8 @@ pub fn layer_document(doc: &Document, id: LayerId) -> Result<Document> {
     // canvas): said so before the size check, so Export As of several layers skips it, as it did. In a clipping group
     // the clipped layers can still draw inside a base that doesn't (Blend Clipped Layers as Group off), so the group
     // is empty only when none of its layers draws.
-    if area.is_empty() || layers.iter().all(draws_nothing) {
+    // A Multichannel document's channels are printed whatever its layers draw.
+    if area.is_empty() || (doc.mode != ColorMode::Multichannel && layers.iter().all(draws_nothing)) {
         return Err(other(EMPTY_LAYER));
     }
     if u64::from(area.width()) * u64::from(area.height()) > photocraft_compose::MAX_RENDER_PIXELS {
