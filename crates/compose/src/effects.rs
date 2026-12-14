@@ -57,7 +57,7 @@ use distance::{
 use paint::dissolves;
 pub use paint::{
     GradientMapping, aa_shift, anti_aliased_contour, bevel_contour_lut, glow_gradient_gain, glow_lut, glow_paint_lut, gradient_t, gradient_units, hash_noise,
-    measured_glow_jitter, precise_outer_glow_alpha_distance_scale, ranged_lut, sample_gradient, satin_aa_shift, satin_lut, spread_split,
+    measured_glow_jitter, overlay_gradient_t, precise_outer_glow_alpha_distance_scale, ranged_lut, sample_gradient, satin_aa_shift, satin_lut, spread_split,
 };
 #[cfg(test)]
 use paint::{glow_map, lut_at, noise, offset, shadow_map};
@@ -407,6 +407,8 @@ mod inner_shadow_anti_alias_tests;
 #[cfg(test)]
 mod inner_shadow_size_one_tests;
 #[cfg(test)]
+mod outer_glow_anti_alias_tests;
+#[cfg(test)]
 mod outer_glow_precise_alpha_tests;
 
 #[cfg(test)]
@@ -439,10 +441,20 @@ mod satin_size_one_tests;
 mod inner_glow_size_one_tests;
 
 #[cfg(test)]
+mod gradient_overlay_centre_tests;
+
+#[cfg(test)]
+mod gradient_overlay_alpha_box_tests;
+
+#[cfg(test)]
 mod gradient_overlay_dither_tests;
 #[cfg(test)]
 mod inner_glow_noise_tests;
+
 #[cfg(test)]
 mod stroke_partial_alpha_tests;
 #[cfg(test)]
 mod stroke_shape_burst_tests;
+
+#[cfg(test)]
+mod inner_glow_gradient_render_tests;
