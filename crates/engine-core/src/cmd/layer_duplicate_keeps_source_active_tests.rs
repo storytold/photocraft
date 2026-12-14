@@ -167,12 +167,15 @@ fn a_failed_destination_edit_after_find_restores_the_visible_source_selection() 
     let (mut s, _, _) = finding_in_source();
     // Normal placement already avoids exceeding the depth limit. An overdeep imported document
     // exercises the actual edit rejection after the temporary switch, without a test-only failpoint.
-    let mut group = photocraft_doc::Layer::group("Inner", vec![]);
+    // Empty groups do not occupy another depth level; a real leaf makes this one over the cap.
+    let leaf = photocraft_doc::Layer::raster("Leaf", s.documents()[1].doc.pixel_format());
+    let mut group = photocraft_doc::Layer::group("Inner", vec![leaf]);
     for _ in 0..photocraft_doc::MAX_GROUP_DEPTH {
         group = photocraft_doc::Layer::group("Outer", vec![group]);
     }
     let destination = s.documents()[1].doc.id;
     std::sync::Arc::make_mut(s.document_mut(destination).unwrap().doc_mut()).layers.push(group);
+    assert_eq!(s.documents()[1].doc.max_group_depth(), photocraft_doc::MAX_GROUP_DEPTH + 1, "the destination must actually exceed the occupied-depth limit");
     let source = state(&s, 0);
     let target = state(&s, 1);
     let target_doc = s.documents()[1].doc.clone();
