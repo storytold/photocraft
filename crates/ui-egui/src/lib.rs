@@ -1008,7 +1008,8 @@ mod type_missing_font_brackets_tests;
 #[cfg(test)]
 mod input_tests;
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 mod ai_editor_workspace_tests;
 #[cfg(test)]
 mod home_chrome_tests;
