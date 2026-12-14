@@ -60,7 +60,7 @@ fn boxed(smart: bool) -> H {
             }
             egui::CentralPanel::default().show(ui, |ui| crate::canvas::testing::document_area(app, ui));
         },
-        Box::new(app),
+        app,
     );
     PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::default());
     h.run_steps(4);
