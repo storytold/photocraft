@@ -60,18 +60,28 @@ pub(crate) fn pick(app: &mut PhotocraftApp, name: &str) {
     select(app, name);
 }
 
-/// Apply a tool preset: the engine sets the brush/colour, the shell switches tool and options.
+/// Apply a tool preset: the shell switches tools when recognized, applies any stored brush, and applies its options; the engine applies its colour.
 pub fn select(app: &mut PhotocraftApp, name: &str) {
     // PLAN: assumes `ToolOptions::crop` is `Clone + PartialEq` (tools-w45).
     let crop_before = app.ui.tool_options.crop.clone();
-    let Some(r) = run(app, "tool.presets.select", json!({"preset": name})) else { return };
+    // Keep the current tool's brush intact until the shell has switched to the preset's tool.
+    let Some(r) = run(app, "tool.presets.select", json!({"preset": name, "deferBrush": true})) else { return };
     if let Some(tool) = r["tool"].as_str().and_then(Tool::from_name) {
         crate::tool_memory::select(app, tool);
         // Each tool keeps its own brush (#218), so switch it in before the preset's brush lands
-        // on it, and re-apply the brush the command just set for the old tool.
+        // on it. The engine deferred the brush so it cannot overwrite the outgoing tool's memory.
         crate::paint_mouse::sync_tool_brush(app);
-        if let Some(b) = r["options"].get("brush").filter(|b| b.is_object()) {
-            let _ = app.run("tools.setBrush", json!({"brush": b}));
+    }
+    // Older/imported presets can carry a tool name the shell no longer recognizes. They still
+    // apply their brush to the current tool, as the engine command did before brush deferral.
+    if let Some(b) = r["options"].get("brush").filter(|b| b.is_object()) {
+        if run(app, "tools.setBrush", json!({"brush": b})).is_some() {
+            // This is a stored tool-preset brush, not a pick from the brush library. In
+            // particular, do not leave the current tool's previous brush preset current.
+            app.session.tools.current_preset = None;
+            app.session.tools.current_preset_occurrence = 0;
+            app.session.tools.pending_preset_entry = None;
+            app.session.tools.brush_changed();
         }
     }
     if let Some(stored) = r["options"].get("toolOptions").filter(|o| o.is_object()) {
@@ -175,6 +185,135 @@ mod tests {
         assert_eq!(Tool::CloneStamp.id(), "cloneStamp");
         assert_eq!(Tool::PatternStamp.id(), "patternStamp");
         assert_eq!(Tool::from_name(Tool::CustomShape.id()), Some(Tool::CustomShape));
+    }
+
+    /// A tool preset's brush is a stored snapshot, not a brush-library pick that Update Brush may overwrite.
+    #[test]
+    fn applying_a_same_tool_brush_preset_clears_the_brush_library_identity() {
+        let mut app = app();
+        app.ui.tool = Tool::Brush;
+        crate::paint_mouse::sync_tool_brush(&mut app);
+        app.run("tools.setBrush", json!({"preset": "Chalk"})).unwrap();
+        assert_eq!(app.session.tools.current_preset.as_deref(), Some("Chalk"));
+
+        let brush = serde_json::to_value(&*app.session.tools.brush).unwrap();
+        app.run("tool.presets.new", json!({"name": "Stored Brush", "tool": "brush", "options": {"brush": brush}})).unwrap();
+        select(&mut app, "Stored Brush");
+        assert_eq!(app.session.tools.current_preset, None);
+
+        // A deliberate brush-library pick still establishes its identity for Update Brush.
+        app.run("tools.setBrush", json!({"preset": "Chalk"})).unwrap();
+        assert_eq!(app.session.tools.current_preset.as_deref(), Some("Chalk"));
+    }
+
+    /// Presets imported with a retired tool name still apply their stored brush to the current tool.
+    #[test]
+    fn applying_a_brush_preset_with_an_unknown_tool_keeps_the_brush_fallback() {
+        let mut app = app();
+        app.ui.tool = Tool::Brush;
+        crate::paint_mouse::sync_tool_brush(&mut app);
+        app.run("tools.setBrush", json!({"preset": "Chalk"})).unwrap();
+        assert_eq!(app.session.tools.current_preset.as_deref(), Some("Chalk"));
+        assert_eq!(Tool::from_name("retiredBrushTool"), None);
+
+        app.run("tool.presets.new", json!({"name": "Imported Brush", "tool": "retiredBrushTool", "options": {"brush": {"size": 73.0}}})).unwrap();
+        select(&mut app, "Imported Brush");
+
+        assert_eq!(app.ui.tool, Tool::Brush);
+        assert_eq!(app.session.tools.brush.size, 73.0);
+        assert_eq!(app.session.tools.current_preset, None);
+    }
+
+    /// `deferBrush` delays only the brush; the regular command path still applies it immediately.
+    #[test]
+    fn engine_tool_preset_selection_only_defers_the_brush_when_requested() {
+        let mut app = app();
+        app.run("tools.setBrush", json!({"preset": "Chalk"})).unwrap();
+        let before_brush = (*app.session.tools.brush).clone();
+        let before_color = app.session.tools.foreground;
+        app.run(
+            "tool.presets.new",
+            json!({
+                "name": "Deferred Brush",
+                "tool": "brush",
+                "options": {"brush": {"size": 73.0}, "foreground": [0.2, 0.8, 0.3]}
+            }),
+        )
+        .unwrap();
+
+        app.run("tool.presets.select", json!({"preset": "Deferred Brush", "deferBrush": true})).unwrap();
+        assert_eq!(*app.session.tools.brush, before_brush);
+        assert_ne!(app.session.tools.foreground, before_color, "foreground still applies immediately");
+        assert_eq!(app.session.tools.current_preset.as_deref(), Some("Chalk"));
+
+        app.run("tool.presets.select", json!({"preset": "Deferred Brush"})).unwrap();
+        assert_eq!(app.session.tools.brush.size, 73.0);
+        assert_eq!(app.session.tools.current_preset, None);
+    }
+
+    /// Invalid deferred brush data is refused before the command changes foreground or the shell switches tools.
+    #[test]
+    fn invalid_deferred_brush_keeps_the_current_tool_and_foreground() {
+        let mut app = app();
+        app.ui.tool = Tool::Brush;
+        crate::paint_mouse::sync_tool_brush(&mut app);
+        app.run("tools.setBrush", json!({"preset": "Chalk"})).unwrap();
+        let before_brush = (*app.session.tools.brush).clone();
+        let before_foreground = app.session.tools.foreground;
+        app.run(
+            "tool.presets.new",
+            json!({
+                "name": "Invalid Deferred Eraser",
+                "tool": "eraser",
+                "options": {"brush": {"size": 5001.0}, "foreground": [0.2, 0.8, 0.3]}
+            }),
+        )
+        .unwrap();
+
+        select(&mut app, "Invalid Deferred Eraser");
+
+        assert_eq!(app.ui.tool, Tool::Brush);
+        assert_eq!(*app.session.tools.brush, before_brush);
+        assert_eq!(app.session.tools.foreground, before_foreground);
+        assert_eq!(app.session.tools.current_preset.as_deref(), Some("Chalk"));
+        assert!(app.ui.status_error);
+    }
+
+    /// A cross-tool brush preset must not be saved over the outgoing tool's remembered brush or
+    /// leave the incoming tool marked as its unrelated brush-library preset.
+    #[test]
+    fn applying_a_cross_tool_brush_preset_preserves_each_tools_brush_recall() {
+        let mut app = app();
+        app.ui.tool = Tool::Brush;
+        crate::paint_mouse::sync_tool_brush(&mut app);
+        app.run("tools.setBrush", json!({"preset": "Chalk"})).unwrap();
+        app.run("tools.setBrush", json!({"brush": {"size": 22.0}})).unwrap();
+        let brush = serde_json::to_value(&*app.session.tools.brush).unwrap();
+
+        crate::tool_memory::select(&mut app, Tool::Eraser);
+        crate::paint_mouse::sync_tool_brush(&mut app);
+        app.run("tools.setBrush", json!({"preset": "Chalk"})).unwrap();
+        crate::tool_memory::select(&mut app, Tool::Brush);
+        crate::paint_mouse::sync_tool_brush(&mut app);
+        assert_eq!(app.session.tools.current_preset.as_deref(), Some("Chalk"));
+
+        let stored_brush = serde_json::to_value(&*app.session.tools.brush).unwrap();
+        app.run("tool.presets.new", json!({"name": "Stored Eraser", "tool": "eraser", "options": {"brush": {"size": 73.0}}})).unwrap();
+        select(&mut app, "Stored Eraser");
+        assert_eq!(app.ui.tool, Tool::Eraser);
+        assert_eq!(app.session.tools.brush.size, 73.0);
+        assert_eq!(app.session.tools.current_preset, None);
+
+        crate::tool_memory::select(&mut app, Tool::Brush);
+        crate::paint_mouse::sync_tool_brush(&mut app);
+        assert_eq!(serde_json::to_value(&*app.session.tools.brush).unwrap(), brush);
+        assert_eq!(app.session.tools.current_preset.as_deref(), Some("Chalk"));
+
+        crate::tool_memory::select(&mut app, Tool::Eraser);
+        crate::paint_mouse::sync_tool_brush(&mut app);
+        assert_eq!(app.session.tools.brush.size, 73.0);
+        assert_eq!(app.session.tools.current_preset, None);
+        assert_eq!(stored_brush["size"], json!(22.0));
     }
 
     /// A crop preset picked in Tool Presets fits the frame to its ratio at once, as the options

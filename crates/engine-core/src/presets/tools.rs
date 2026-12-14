@@ -246,6 +246,11 @@ fn is_stored_color(value: &Value) -> bool {
 fn select(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "tool.presets.select";
     let name = req_str(p, "preset", CMD)?;
+    let defer_brush = match p.get("deferBrush") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(on)) => *on,
+        Some(_) => return Err(bad(CMD, "`deferBrush` must be true or false")),
+    };
     let t = s
         .presets()
         .tool_presets
@@ -263,8 +268,20 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
             crate::commands::color_param(CMD, &t.options, "foreground", s.tools.foreground)?
         }
     };
-    if let Some(b) = t.options.get("brush").filter(|b| b.is_object()) {
+    if defer_brush && let Some(patch) = t.options.get("brush").filter(|b| b.is_object()) {
+        // Defer mutation until the shell has selected the target tool, but keep the usual
+        // reject-before-foreground behavior for malformed stored brush data.
+        let brush = brush_over(&s.tools.brush, patch).map_err(|e| bad(CMD, format!("tool preset \"{}\": {e}", t.name)))?;
+        crate::brush_defs::validate_brush(&brush, CMD).map_err(|e| naming(e, &t.name))?;
+    }
+    if let Some(b) = t.options.get("brush").filter(|b| b.is_object()).filter(|_| !defer_brush) {
         super::call(s, "tools.setBrush", json!({"brush": b}))?;
+        // A tool preset stores brush settings, not a brush-library selection. Keep Update Brush
+        // from treating the previous library preset as the source of this stored brush.
+        s.tools.current_preset = None;
+        s.tools.current_preset_occurrence = 0;
+        s.tools.pending_preset_entry = None;
+        s.tools.brush_changed();
     }
     if t.options.get("foreground").is_some() {
         // The preset's colour is a new pick: the model a former foreground was picked in goes with it.
@@ -517,7 +534,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Select Tool Preset",
             menu: &[],
             shortcut: None,
-            params: r##"{"preset":name} → {name,tool,options} (applies "brush" and "foreground"; the shell switches tool and options)"##,
+            params: r##"{"preset":name,"deferBrush":bool=false} → {name,tool,options} ("foreground" applies immediately; "deferBrush":true returns the brush without applying it so the shell can switch tools first)"##,
             enabled: always,
             run: select,
             journal: true,
