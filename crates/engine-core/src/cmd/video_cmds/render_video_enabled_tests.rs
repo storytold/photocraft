@@ -22,7 +22,9 @@ fn assert_greyed(s: &mut Session, what: &str) {
     assert!(!s.is_enabled(RENDER_VIDEO), "{what}: the menu entry is greyed");
     let listed = crate::commands::find(RENDER_VIDEO).map(|c| (c.enabled)(s));
     assert!(matches!(listed, Some(Err(_))), "{what}: the command list reports it disabled");
-    let dir = std::env::temp_dir().join("photocraft-render-video-enabled-unused");
+    // A fresh parent the test owns, so a leftover from another run or process can't fail the check below.
+    let parent = tempfile::tempdir().unwrap();
+    let dir = parent.path().join("unused");
     let why = s.execute(RENDER_VIDEO, json!({"dir": dir.to_string_lossy()})).unwrap_err().to_string();
     assert!(why.ends_with(crate::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY), "{what}: refused with the reason: {why}");
     assert!(!dir.exists(), "{what}: nothing is written");
