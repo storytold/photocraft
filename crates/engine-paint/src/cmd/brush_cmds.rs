@@ -465,6 +465,12 @@ fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
     use photocraft_color::{ColorMode, SampleType, convert::rgb_to_gray};
 
     let mut brush = pencil_shape(with_blend_mode(resolve_brush(s, p, "paint.pencil")?, p), p)?;
+    // Brush Settings shows Transfer as on for the Pencil while Pressure for Opacity is on (#20502), so its
+    // jitters and other controls apply with the stored check off too (#23682). The Eraser's Pencil mode and
+    // the Brush keep the stored check, which their panel shows.
+    if brush.pressure_opacity && !brush.erase {
+        brush.transfer.enabled = true;
+    }
     let block = flag(p, "block", false);
     if block {
         brush.smoothing.enabled = false;
