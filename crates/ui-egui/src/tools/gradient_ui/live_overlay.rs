@@ -90,15 +90,16 @@ pub(crate) fn opacity_grey(opacity: f32) -> Srgba {
 }
 
 /// `value` as the line shows it while opacity stops are edited: its opacity stops (the two opaque ends an opaque
-/// gradient stands for) as the colour stops, each in its [`opacity_grey`].
+/// gradient stands for) as the colour stops, each in its [`opacity_grey`]. Untagged: the sampler reads tags 1 and 2 as
+/// the foreground and background colours, which would give a stop added on the line their opacity.
 fn opacity_view(value: &LineGradient) -> LineGradient {
-    let color = value.stops.opacity_stops().iter().map(|s| ColorStop::new(s.location, opacity_grey(s.opacity)).with_tag(s.tag)).collect();
+    let color = value.stops.opacity_stops().iter().map(|s| ColorStop::new(s.location, opacity_grey(s.opacity))).collect();
     LineGradient::new(value.line, GradientStops::new(color))
 }
 
 /// The gradient an edit of [`opacity_view`] stands for: `value`'s colour stops, the line and opacity stops of `shown`.
 fn from_opacity_view(value: &LineGradient, shown: &LineGradient) -> LineGradient {
-    let opacity = shown.stops.color.iter().map(|s| OpacityStop::new(s.location, 1.0 - s.color.r.clamp(0.0, 1.0)).with_tag(s.tag)).collect();
+    let opacity = shown.stops.color.iter().map(|s| OpacityStop::new(s.location, 1.0 - s.color.r.clamp(0.0, 1.0))).collect();
     LineGradient::new(shown.line, GradientStops::with_opacity(value.stops.color.clone(), opacity))
 }
 

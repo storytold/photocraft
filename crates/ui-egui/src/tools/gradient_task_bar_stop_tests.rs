@@ -189,6 +189,7 @@ fn with_opacity_stops_on_a_click_on_the_canvas_line_adds_an_opacity_stop() {
     press_and_release(&mut h, at);
     let (colors, opacities) = stops(&h, id);
     assert_eq!((colors.len(), opacities.len()), (2, 3), "an opacity stop is added, no colour stop: {colors:?} {opacities:?}");
+    assert!((opacities[1].1 - 1.0).abs() < 1e-3, "it takes the opacity there, opaque between opaque ends: {opacities:?}");
     assert_eq!(shared_selection(id), Some(StopRef::Opacity(1)), "the new opacity stop is selected");
     assert!(h.query_by_label("Stop opacity").is_some(), "the circle shows it");
 }
