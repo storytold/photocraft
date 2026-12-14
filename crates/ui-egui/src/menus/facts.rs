@@ -73,8 +73,12 @@ struct Documents<'a> {
 struct SessionFacts {
     clipboard: Revision,
     style_clipboard: Revision,
-    /// The path fill and stroke clipboards: Paste Shape Fill and Stroke.
-    path_clipboards: (bool, bool),
+    /// The path fill and stroke clipboards and the shape attributes one: Paste Shape Fill and Stroke, Paste Shape
+    /// Attributes.
+    path_clipboards: (bool, bool, bool),
+    /// The copied path components, and whether they are newer than the pixel clipboard: Edit › Purge › Clipboard
+    /// enables on them, and Edit › Paste when they were copied last.
+    path_components: (bool, bool),
     presets: Revision,
     no_patterns: bool,
     type_defaults: bool,
@@ -95,7 +99,7 @@ struct PrefFacts<'a> {
     hidden: &'a Vec<String>,
     colors: &'a std::collections::BTreeMap<String, String>,
     show_menu_colors: bool,
-    quick_export: &'static str,
+    quick_export: (&'static str, &'static str),
     font_preview: &'static str,
     generator: bool,
     appearance: &'static str,
@@ -127,12 +131,16 @@ struct UiRuleFacts<'a> {
     zoom_out_at_minimum: bool,
     /// Save, Paste and Place Embedded ask which services this platform has: export, the clipboard image and files.
     services: (bool, bool, bool),
+    /// Help's manual update check needs an updater for this launch.
+    updates_available: bool,
     /// The locked workspace greys the panel commands that move, float or close panels.
     workspaces_locked: bool,
     /// Window › Arrange: the docked and floating document windows.
     document_windows: (usize, usize),
     /// File › Automate › Batch: an action is selected in the Actions panel.
     batch_action: bool,
+    /// Edit › Copy: path components are selected, so it copies them.
+    components_selected: bool,
 }
 
 /// The shell's state the rows show beside the rules: ticks, labels and the lists they name.
@@ -173,7 +181,7 @@ impl<'a> MenuFacts<'a> {
                 hidden: &prefs.menus.hidden,
                 colors: &prefs.menus.colors,
                 show_menu_colors: prefs.interface.show_menu_colors,
-                quick_export: prefs.export.quick_export_format.name(),
+                quick_export: (prefs.export.quick_export_format.name(), prefs.export.quick_export_location.name()),
                 font_preview: prefs.type_.font_preview.name(),
                 generator: prefs.plug_ins.generator_enabled,
                 appearance: prefs.interface.appearance_mode.name(),
@@ -233,7 +241,8 @@ impl<'a> RuleFacts<'a> {
             session: SessionFacts {
                 clipboard: s.clipboard.revision(),
                 style_clipboard: s.style_clipboard.revision(),
-                path_clipboards: (s.path_fill_clipboard.is_some(), s.path_stroke_clipboard.is_some()),
+                path_clipboards: (s.path_fill_clipboard.is_some(), s.path_stroke_clipboard.is_some(), s.shape_attributes_clipboard.is_some()),
+                path_components: (s.path_clipboard.is_some(), photocraft_engine::path_edit_cmds::components_copied_last(s)),
                 presets: s.presets().revision(),
                 no_patterns: s.patterns.items.is_empty(),
                 type_defaults: s.type_defaults.is_some(),
@@ -270,9 +279,11 @@ impl<'a> RuleFacts<'a> {
                 selected_guide: crate::guide_select::selected(app).is_some(),
                 zoom_out_at_minimum: super::state::zoom_out_at_minimum(app),
                 services: (app.services.export.is_some(), app.services.clipboard_get_image.is_some(), app.services.files.is_some()),
+                updates_available: app.updates_rt.available(),
                 workspaces_locked: app.workspaces.set.locked,
                 document_windows: (ui.document_windows.docked.len(), ui.document_windows.floating.len()),
                 batch_action: crate::actions::selected_action(app).is_some(),
+                components_selected: crate::path_components::copies(app),
             },
         }
     }

@@ -698,12 +698,14 @@ fn export_preferences_drive_quick_export() {
     let r = s.execute("file.export.exportPreferences", json!({"quickExportFormat": "jpg", "jpegQuality": 40, "quickExportLocation": "sameFolder"})).unwrap();
     assert_eq!(r["values"]["quickExportFormat"], "jpg");
     assert!(s.execute("file.export.exportPreferences", json!({"quickExportFormat": "bmp"})).is_err());
-    // Unsaved document: a path is needed.
-    assert!(s.execute("file.export.quickExport", json!({})).is_err());
+    // The assets folder location (#13794): an unsaved document goes into `<Documents>-assets`
+    // (a scratch Documents folder in the engine's tests), a saved one into `<name>-assets`.
+    let r = s.execute("file.export.quickExport", json!({})).unwrap();
+    assert!(r["path"].as_str().unwrap().contains("Documents-assets"), "{r}");
     s.active_mut().unwrap().path = Some(format!("{dir}/web.psd"));
     let r = s.execute("file.export.quickExport", json!({})).unwrap();
-    assert_eq!(r["path"], json!(format!("{dir}/web.jpg")));
-    assert_eq!(decode(&format!("{dir}/web.jpg")).dimensions(), (64, 48));
+    assert_eq!(std::path::Path::new(r["path"].as_str().unwrap()), std::path::Path::new(&format!("{dir}/web-assets/web.jpg")));
+    assert_eq!(decode(&format!("{dir}/web-assets/web.jpg")).dimensions(), (64, 48));
     s.execute("file.export.exportPreferences", json!({"quickExportFormat": "gif"})).unwrap();
     let r = s.execute("file.export.quickExport", json!({"path": format!("{dir}/x.gif")})).unwrap();
     assert_eq!(r["format"], "gif");
@@ -711,9 +713,9 @@ fn export_preferences_drive_quick_export() {
     s.execute("prefs.reset", json!({"path": "export"})).unwrap();
 }
 
-/// #6599: with Location = Same Folder, a document opened from `photo.png` would be exported over
-/// `photo.png` itself. Without a `path` that is refused and the file is left alone; named
-/// explicitly (the save dialog's answer) it is written.
+/// #6599: a document opened from `photo.png` is never exported over `photo.png` without being
+/// asked. Since #13794 the location writes into `photo-assets/`, so the file is left alone and
+/// the export goes there; named explicitly (the save dialog's answer) the file itself is written.
 #[test]
 fn quick_export_never_replaces_the_documents_own_file_unasked() {
     let dir = tmp("quick_own_file");
@@ -722,21 +724,13 @@ fn quick_export_never_replaces_the_documents_own_file_unasked() {
     let own = format!("{dir}/photo.png");
     std::fs::write(&own, b"original").unwrap();
     s.active_mut().unwrap().path = Some(own.clone());
-    assert_eq!(quick_export_target(&s), Some(own.clone()));
-    assert!(quick_export_target_is_own_file(&s));
-    let e = s.execute("file.export.quickExport", json!({})).unwrap_err().to_string();
-    assert!(e.contains("own file"), "{e}");
+    assert_eq!(quick_export_target(&s).as_deref().map(std::path::Path::new), Some(std::path::Path::new(&format!("{dir}/photo-assets/photo.png"))));
+    assert!(!quick_export_target_is_own_file(&s));
+    let r = s.execute("file.export.quickExport", json!({})).unwrap();
+    assert_eq!(std::path::Path::new(r["path"].as_str().unwrap()), std::path::Path::new(&format!("{dir}/photo-assets/photo.png")));
     assert_eq!(std::fs::read(&own).unwrap(), b"original", "the source is untouched");
     s.execute("file.export.quickExport", json!({"path": own})).unwrap();
     assert_eq!(decode(&own).dimensions(), (64, 48));
-    // Another format, or a PSD's earlier export beside it, is still written without asking.
-    s.execute("file.export.exportPreferences", json!({"quickExportFormat": "jpg"})).unwrap();
-    assert!(!quick_export_target_is_own_file(&s));
-    assert_eq!(s.execute("file.export.quickExport", json!({})).unwrap()["path"], json!(format!("{dir}/photo.jpg")));
-    s.execute("file.export.exportPreferences", json!({"quickExportFormat": "png"})).unwrap();
-    s.active_mut().unwrap().path = Some(format!("{dir}/photo.psd"));
-    assert!(!quick_export_target_is_own_file(&s));
-    assert_eq!(s.execute("file.export.quickExport", json!({})).unwrap()["path"], json!(own));
     s.execute("prefs.reset", json!({"path": "export"})).unwrap();
 }
 
@@ -1473,8 +1467,10 @@ fn quick_export_all_writes_the_photos_exif() {
         let r = s.execute("file.export.quickExport", json!({"path": path})).unwrap();
         (std::fs::read(&path).unwrap(), r)
     };
+    // Quick Export has no All any more (#13788): an earlier `all` is Copyright and Contact Info,
+    // which writes no EXIF. Save for Web keeps its All (`web_exif_that_does_not_fit…`).
     let (all, r) = export(&mut s, "all");
-    assert_eq!(photocraft_algo::exif::read(&exif_app1(&all).expect("EXIF")).make.as_deref(), Some("TestMake"));
+    assert_eq!(exif_app1(&all), None);
     assert_eq!(r["warnings"], json!([]));
     assert_eq!(exif_app1(&export(&mut s, "copyright").0), None);
     assert_eq!(exif_app1(&export(&mut s, "none").0), None);
@@ -1492,9 +1488,10 @@ fn web_exif_that_does_not_fit_is_reported_and_bad_exif_is_harmless() {
     let r = s.execute("file.export.saveForWebLegacy", json!({"format": "jpeg", "metadata": "all", "path": path})).unwrap();
     assert_eq!(exif_app1(&std::fs::read(&path).unwrap()), None);
     assert!(r["warnings"][0].as_str().is_some_and(|w| w.contains("EXIF (70000 bytes)")), "{r}");
+    // Quick Export writes no EXIF since #13788 (an earlier `all` is Copyright and Contact Info).
     s.execute("file.export.exportPreferences", json!({"quickExportFormat": "jpg", "metadata": "all"})).unwrap();
     let r = s.execute("file.export.quickExport", json!({"path": format!("{dir}/quick.jpg")})).unwrap();
-    assert!(r["warnings"][0].as_str().is_some_and(|w| w.contains("EXIF")), "{r}");
+    assert_eq!(r["warnings"], json!([]), "{r}");
     s.execute("prefs.reset", json!({"path": "export"})).unwrap();
 
     for cut in [3, 9, 40, 100] {
@@ -1519,8 +1516,8 @@ fn quick_export_exr_preserves_linear_hdr_and_alpha() {
         s.execute("file.export.exportPreferences", json!({"quickExportFormat": "exr", "quickExportLocation": "sameFolder", "convertToSrgb": convert})).unwrap();
         let result = s.execute("file.export.quickExport", json!({})).unwrap();
         assert_eq!(result["format"], "exr");
-        let path = format!("{dir}/source.exr");
-        assert_eq!(result["path"], path);
+        let path = format!("{dir}/source-assets/source.exr");
+        assert_eq!(std::path::Path::new(result["path"].as_str().unwrap()), std::path::Path::new(&path));
         assert_eq!(result["bytes"].as_u64(), Some(std::fs::metadata(&path).unwrap().len()));
         let decoded = decode(&path);
         assert_eq!(decoded.sample_type(), SampleType::F32);
@@ -1530,11 +1527,14 @@ fn quick_export_exr_preserves_linear_hdr_and_alpha() {
         }
         assert_eq!(actual.len(), samples.len());
     }
-    // The format preference must never silently overwrite the source EXR.
+    // The format preference must never silently overwrite the source EXR: the export goes into
+    // its assets folder (#13794).
     let own = format!("{dir}/source.exr");
+    std::fs::copy(format!("{dir}/source-assets/source.exr"), &own).unwrap();
     s.active_mut().unwrap().path = Some(own.clone());
     let before = std::fs::read(&own).unwrap();
-    assert!(s.execute("file.export.quickExport", json!({})).is_err());
+    let r = s.execute("file.export.quickExport", json!({})).unwrap();
+    assert_eq!(std::path::Path::new(r["path"].as_str().unwrap()), std::path::Path::new(&format!("{dir}/source-assets/source.exr")));
     assert_eq!(std::fs::read(&own).unwrap(), before);
     s.execute("file.export.quickExport", json!({"path": format!("{dir}/explicit.exr")})).unwrap();
     assert_eq!(decode(&format!("{dir}/explicit.exr")).dimensions(), (2, 1));

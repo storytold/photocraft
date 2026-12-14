@@ -415,13 +415,48 @@ fn shapes_place_as_shape_layers() {
 }
 
 #[test]
+fn moving_a_shape_by_position_moves_the_named_row_only() {
+    use crate::presets::{Group, shapes::ShapePreset};
+
+    let mut s = session(8);
+    let shape = |name: &str, id: &str| ShapePreset { name: name.into(), path: Default::default(), id: Some(id.into()) };
+    s.presets_mut().shapes = vec![
+        Group::new("Source", vec![shape("Heart", "first"), shape("Box", "other"), shape("Heart", "second")]),
+        Group::new("Destination", vec![shape("Heart", "third")]),
+    ];
+    let before = s.presets().shapes.clone();
+    for bad in [
+        json!({"action": "move", "preset": "Heart", "position": 2, "to": "Destination"}),
+        json!({"action": "move", "preset": "Heart", "group": "Source", "position": 1, "to": "Destination"}),
+        json!({"action": "move", "preset": "Heart", "group": "Source", "position": 9, "to": "Destination"}),
+        json!({"action": "move", "preset": "Heart", "group": "Source", "position": 2.5, "to": "Destination"}),
+    ] {
+        assert!(s.execute("shape.presets.edit", bad).is_err());
+        assert_eq!(s.presets().shapes, before, "an invalid source does not mutate either group");
+    }
+
+    let reorder = json!({"action": "move", "preset": "Heart", "group": "Source", "position": 2, "to": "Source", "index": 1});
+    assert_eq!(s.execute("shape.presets.edit", reorder).unwrap(), json!({"group": "Source", "position": 1}));
+    assert_eq!(s.presets().shapes[0].items.iter().map(|shape| shape.id.as_deref().unwrap()).collect::<Vec<_>>(), ["first", "second", "other"]);
+
+    let move_to = json!({"action": "move", "preset": "Heart", "group": "Source", "position": 1, "to": "Destination"});
+    assert_eq!(s.execute("shape.presets.edit", move_to).unwrap(), json!({"group": "Destination", "position": 1}));
+    assert_eq!(s.presets().shapes[0].items[0].id.as_deref(), Some("first"));
+    assert_eq!(s.presets().shapes[1].items[0].id.as_deref(), Some("third"));
+    assert_eq!(s.presets().shapes[1].items[1].id.as_deref(), Some("second"));
+
+    let old_move = json!({"action": "move", "preset": "Heart", "group": "Destination", "to": "Source"});
+    assert_eq!(s.execute("shape.presets.edit", old_move).unwrap(), json!({"group": "Source"}));
+    assert_eq!(s.presets().shapes[0].items.last().unwrap().id.as_deref(), Some("third"));
+}
+
+#[test]
 fn custom_shapes_join_the_shapes_panel() {
     let mut s = session(8);
     s.execute("shape.create", json!({"kind": "star", "rect": [0, 0, 30, 30]})).unwrap();
     s.execute("edit.defineCustomShape", json!({"name": "My Star"})).unwrap();
     let v = s.execute("shape.presets.list", json!({})).unwrap();
-    let last = v["groups"].as_array().unwrap().last().unwrap().clone();
-    assert_eq!(last["name"], super::shapes::CUSTOM_GROUP);
+    assert_eq!(v["shapes"][0]["name"], "My Star", "a defined shape sits at the top level (#14296)");
     s.execute("shape.presets.place", json!({"preset": "My Star"})).unwrap();
     s.execute("shape.presets.edit", json!({"action": "rename", "preset": "My Star", "name": "Star 2"})).unwrap();
     s.execute("shape.presets.edit", json!({"action": "delete", "preset": "Star 2"})).unwrap();
@@ -618,39 +653,31 @@ fn shape_fill(s: &Session, id: LayerId) -> Option<Fill> {
     }
 }
 
-/// #5568: clicking a gradient with a shape layer selected fills the shape with it in one undo
-/// step; a gradient fill keeps its angle, style, scale and reverse.
+/// #17722 (was #5568): clicking a gradient with a shape layer selected leaves the shape alone;
+/// only the Gradient tool's gradient changes.
 #[test]
-fn gradient_preset_click_fills_the_selected_shape_layer() {
+fn gradient_preset_click_leaves_the_selected_shape_layer_alone() {
     let mut s = session(8);
     let id = LayerId(s.execute("shape.create", json!({"rect": [8, 8, 40, 30], "fill": "#336699"})).unwrap()["layer"].as_u64().unwrap());
-    let before = shape_fill(&s, id);
-    let r = s.execute("gradient.presets.select", json!({"preset": "Red_01"})).unwrap();
-    assert_eq!(r["layer"], json!(id.0));
-    let Some(Fill::Gradient { stops, angle, style, .. }) = shape_fill(&s, id) else { panic!("not a gradient") };
-    // Red_01 starts at #7f0000; a new gradient fill is linear at 90°.
-    assert_eq!(stops[0].1.to_rgba8(), [0x7f, 0, 0, 0xff]);
-    assert_eq!((angle, style), (90.0, photocraft_doc::GradientStyle::Linear));
-    s.execute("edit.undo", json!({})).unwrap();
+    let (before, past) = (shape_fill(&s, id), s.active().unwrap().history.past_len());
+    s.execute("gradient.presets.select", json!({"preset": "Red_01"})).unwrap();
     assert_eq!(shape_fill(&s, id), before);
-
-    s.execute("shape.edit", json!({"layer": id.0, "fill": {"gradient": {"angle": 30, "style": "radial", "scale": 80, "reverse": true}}})).unwrap();
-    s.execute("gradient.presets.select", json!({"preset": "Green_01"})).unwrap();
-    let Some(Fill::Gradient { angle, style, scale, reverse, .. }) = shape_fill(&s, id) else { panic!("not a gradient") };
-    assert_eq!((angle, style, scale, reverse), (30.0, photocraft_doc::GradientStyle::Radial, 0.8, true));
+    assert_eq!(s.active().unwrap().history.past_len(), past);
+    assert_eq!(s.presets().gradient.name, "Red_01");
 }
 
-/// A locked shape refuses the click before anything changes, the Gradient tool's gradient included.
+/// #17722: a fully locked layer takes nothing from the click, and the click is not an error; the
+/// Gradient tool's gradient is still set.
 #[test]
-fn gradient_preset_click_on_a_locked_shape_changes_nothing() {
+fn gradient_preset_click_on_a_locked_shape_changes_nothing_in_the_document() {
     let mut s = session(8);
     let id = LayerId(s.execute("shape.create", json!({"rect": [8, 8, 40, 30], "fill": "#336699"})).unwrap()["layer"].as_u64().unwrap());
-    let (before, gradient) = (shape_fill(&s, id), s.presets().gradient.name.clone());
     s.execute("layer.lockLayers", json!({"all": true})).unwrap();
-    let err = s.execute("gradient.presets.select", json!({"preset": "Red_01"})).unwrap_err().to_string();
-    assert!(err.contains("locked"), "{err}");
+    let (before, past) = (shape_fill(&s, id), s.active().unwrap().history.past_len());
+    s.execute("gradient.presets.select", json!({"preset": "Red_01"})).unwrap();
     assert_eq!(shape_fill(&s, id), before);
-    assert_eq!(s.presets().gradient.name, gradient);
+    assert_eq!(s.active().unwrap().history.past_len(), past);
+    assert_eq!(s.presets().gradient.name, "Red_01");
 }
 
 #[test]
@@ -911,4 +938,18 @@ fn settling_at_launch_keeps_another_instances_library_change() {
     after.set_saved_prefs(open().get().clone());
     assert!(after.presets().shapes.is_empty(), "b's shapes survive a's save");
     assert_ne!(after.prefs().general.beep_when_done, crate::session().prefs().general.beep_when_done, "and so does a's preference");
+}
+
+/// An applied style preset sits in Photoshop's canonical list order whatever order the preset
+/// stored its effects in (drop shadow last).
+#[test]
+fn an_applied_style_preset_lands_in_canonical_order() {
+    let mut s = session(8);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    // Saved shadow-first, overlay-last: the reverse of the canonical list.
+    s.execute("style.presets.new", json!({"name": "Shuffled", "effects": [["dropShadow", {}], ["colorOverlay", {"color": "#ff8000"}]]})).unwrap();
+    s.execute("style.presets.apply", json!({"preset": "Shuffled"})).unwrap();
+    let d = s.active().unwrap();
+    let l = d.doc.layer(d.active_layer.unwrap()).unwrap();
+    assert_eq!(l.effects.items.iter().map(photocraft_doc::Effect::label).collect::<Vec<_>>(), ["Color Overlay", "Drop Shadow"]);
 }
