@@ -204,7 +204,7 @@ fn hold_due(app: &PhotocraftApp, tool: Tool, now_ms: f64) -> bool {
 }
 
 fn repeat_held_point(app: &mut PhotocraftApp, stroke: &mut PaintStroke, now_ms: f64) {
-    if hold_due(app, now_ms) {
+    if hold_due(app, stroke.tool, now_ms) {
         let at = stroke.points.last().map_or(stroke.start, |p| [p[0], p[1]]);
         app.stylus.repeat_point(now_ms);
         stroke.points.push([at[0], at[1], f64::from(app.stylus.pressure())]);
