@@ -1224,7 +1224,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
     // Refused native paths remain physical inputs for the error-log alias guard below and have no text output name.
     let sources = outputs.iter().map(|(path, _)| Path::new(path)).chain(unrepresentable.iter().map(|(_, path)| path.as_path()));
     let planned_outputs: Vec<String> = outputs.iter().zip(&inputs).filter(|(_, input)| counts(input)).map(|((_, path), _)| path.clone()).collect();
-    validate_error_log(&policy, sources, planned_outputs.iter().map(|path| Path::new(path)))?;
+    validate_error_log(&policy, sources, planned_outputs.iter().map(Path::new))?;
 
     let mut execution_plan = Vec::with_capacity(outputs.len() + unrepresentable.len());
     let mut ready = outputs.into_iter().map(Ok);
