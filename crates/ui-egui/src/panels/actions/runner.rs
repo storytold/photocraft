@@ -553,9 +553,6 @@ impl ActionRunner for ShellRunner<'_> {
         }
         let app = &mut *self.app;
         let target = app.session.active().map(|d| d.doc.id);
-        if id == "tools.setBrush" && duplicate_tool_preset_brush_step(app, action, i, &p) {
-            return self.after_call(action, i, id, Ok(Value::Null), target);
-        }
         let result = match id {
             "actions.play" => play_owned(app, &p, None, &[], budget),
             "actions.conditional" => conditional(app, &p, budget),
@@ -580,7 +577,10 @@ impl ActionRunner for ShellRunner<'_> {
             "edit.paste" if p.get("as").is_some() => app.run_typed(id, p.clone()),
             // A desktop tool-preset step owns the shell's tool switch and typed destination brush.
             // The engine and headless Action runner keep their existing session-only semantics.
-            "tool.presets.select" if p.get("deferBrush") == Some(&Value::Bool(true)) => crate::preset_panels::tool_presets::select_for_action(app, p.clone()),
+            "tool.presets.select" if p.get("deferBrush") == Some(&Value::Bool(true)) => {
+                let defer_brush = matching_next_tool_preset_brush_step(app, action, i, &p);
+                crate::preset_panels::tool_presets::select_for_action(app, p.clone(), defer_brush)
+            }
             // The same successful-command rule as `run_command`, which these steps bypass.
             _ => {
                 let r = app.session.execute(id, p.clone());
@@ -602,16 +602,16 @@ impl ActionRunner for ShellRunner<'_> {
     }
 }
 
-/// The live shell records the follow-on `tools.setBrush` command after a deferred tool-preset
-/// selection. The desktop Action selection helper already applied that same patch after syncing
-/// the destination tool, so skip the redundant record when replaying either old or new Actions.
-fn duplicate_tool_preset_brush_step(app: &PhotocraftApp, action: &Action, index: usize, params: &Value) -> bool {
-    let Some(brush) = params.get("brush").filter(|value| value.is_object()) else { return false };
-    let Some((_, previous)) = action.enabled_steps().take_while(|(step_index, _)| *step_index < index).last() else { return false };
-    if previous.command != "tool.presets.select" || previous.params.get("deferBrush") != Some(&Value::Bool(true)) {
+/// The live shell records `tools.setBrush` after selecting a tool preset. When that exact brush
+/// command is the next enabled step in this playback, leave the patch to it so it still runs when
+/// the user plays from that step or edits the destination brush during a Step by Step pause.
+fn matching_next_tool_preset_brush_step(app: &PhotocraftApp, action: &Action, index: usize, params: &Value) -> bool {
+    let Some((_, next)) = action.enabled_steps().find(|(step_index, _)| *step_index > index) else { return false };
+    if next.command != "tools.setBrush" {
         return false;
     }
-    let Some(name) = previous.params.get("preset").and_then(Value::as_str) else { return false };
+    let Some(brush) = next.params.get("brush").filter(|value| value.is_object()) else { return false };
+    let Some(name) = params.get("preset").and_then(Value::as_str) else { return false };
     app.session
         .presets()
         .tool_presets

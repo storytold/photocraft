@@ -75,16 +75,16 @@ pub fn select(app: &mut PhotocraftApp, name: &str) -> bool {
 
 /// Tool-preset selection for a desktop Action step: retain the engine's typed failure and let the
 /// shell perform the same tool-memory switch as an ordinary picker selection.
-pub(crate) fn select_for_action(app: &mut PhotocraftApp, params: Value) -> EngineResult<Value> {
+pub(crate) fn select_for_action(app: &mut PhotocraftApp, params: Value, defer_brush_to_next_step: bool) -> EngineResult<Value> {
     let name = params.get("preset").and_then(Value::as_str).unwrap_or_default().to_owned();
-    select_with_params(app, &name, params)
+    select_with_params(app, &name, params, defer_brush_to_next_step)
 }
 
 fn select_with_result(app: &mut PhotocraftApp, name: &str) -> EngineResult<Value> {
-    select_with_params(app, name, json!({"preset": name, "deferBrush": true}))
+    select_with_params(app, name, json!({"preset": name, "deferBrush": true}), false)
 }
 
-fn select_with_params(app: &mut PhotocraftApp, name: &str, params: Value) -> EngineResult<Value> {
+fn select_with_params(app: &mut PhotocraftApp, name: &str, params: Value, defer_brush_to_next_step: bool) -> EngineResult<Value> {
     // PLAN: assumes `ToolOptions::crop` is `Clone + PartialEq` (tools-w45).
     let crop_before = app.ui.tool_options.crop.clone();
     // The engine must validate the brush against the same per-tool baseline that sync_tool_brush
@@ -114,7 +114,7 @@ fn select_with_params(app: &mut PhotocraftApp, name: &str, params: Value) -> Eng
     }
     // Older/imported presets can carry a tool name the shell no longer recognizes. They still
     // apply their brush to the current tool, as the engine command did before brush deferral.
-    if let Some(b) = r["options"].get("brush").filter(|b| b.is_object()) {
+    if !defer_brush_to_next_step && let Some(b) = r["options"].get("brush").filter(|b| b.is_object()) {
         app.run_typed("tools.setBrush", json!({"brush": b}))?;
         // This is a stored tool-preset brush, not a pick from the brush library. In
         // particular, do not leave the current tool's previous brush preset current.
@@ -203,7 +203,7 @@ mod gradient_preset_classic_mode_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use photocraft_engine::actions_cmds::ActionsExt;
+    use photocraft_engine::actions_cmds::{Action, ActionStep, ActionsExt};
     use photocraft_engine::presets::PresetsExt;
 
     fn app() -> Box<PhotocraftApp> {
@@ -332,6 +332,31 @@ mod tests {
         assert_eq!(app.ui.tool, Tool::Eraser);
         assert_eq!(app.session.tools.brush.size, 73.0);
         assert!(matches!(&*app.session.tools.brush.tip, photocraft_engine::paint::TipShape::Stored(tile) if tile.full.is_some()));
+    }
+
+    #[test]
+    fn playing_from_the_recorded_brush_step_still_applies_it() {
+        let mut app = app();
+        app.run("tool.presets.new", json!({"name": "Partial Brush", "tool": "brush", "options": {"brush": {"size": 73.0}}})).unwrap();
+        app.session
+            .actions_mut()
+            .list
+            .push(Action::new(
+                "Preset then brush",
+                vec![
+                    ActionStep::new("tool.presets.select", json!({"preset": "Partial Brush", "deferBrush": true})),
+                    ActionStep::new("tools.setBrush", json!({"brush": {"size": 73.0}})),
+                ],
+            ))
+            .unwrap();
+        app.run("tools.setBrush", json!({"brush": {"size": 12.0}})).unwrap();
+
+        let journal_start = app.session.journal.len();
+        let played = app.run("actions.play", json!({"action": "Preset then brush", "from": 1})).unwrap();
+
+        assert!(played.get("failed").is_none(), "{played}");
+        assert_eq!(app.session.tools.brush.size, 73.0);
+        assert_eq!(app.session.journal[journal_start..].iter().filter(|(id, _)| id == "tools.setBrush").count(), 1);
     }
 
     /// Invalid deferred brush data is refused before the command changes foreground or the shell switches tools.

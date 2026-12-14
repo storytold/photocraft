@@ -2089,6 +2089,40 @@ fn a_paused_playback_keeps_its_automation_gate_when_the_dialog_is_confirmed() {
 }
 
 #[test]
+fn deferred_tool_preset_leaves_its_next_brush_step_live_after_a_step_by_step_edit() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    app.run("actions.setPlayback", json!({"performance": "step", "seconds": 1, "singleState": true})).unwrap();
+    app.run("tool.presets.new", json!({"name": "Partial Brush", "tool": "brush", "options": {"brush": {"size": 73.0}}})).unwrap();
+    app.run("tools.setBrush", json!({"brush": {"size": 12.0}})).unwrap();
+    add_action(
+        &mut app,
+        new_action(
+            "Preset then brush",
+            vec![
+                ("tool.presets.select".into(), json!({"preset": "Partial Brush", "deferBrush": true})),
+                ("tools.setBrush".into(), json!({"brush": {"size": 73.0}})),
+            ],
+        ),
+    );
+
+    let first = play(&mut app, &json!({"action": "Preset then brush"})).unwrap();
+    assert_eq!(first["ran"], 1, "the selected preset is shown before the brush step: {first}");
+    assert!(first.get("failed").is_none(), "{first}");
+    assert_eq!(app.session.tools.brush.size, 12.0, "the shell selection deferred its synthetic brush application");
+
+    app.run("tools.setBrush", json!({"brush": {"size": 41.0}})).unwrap();
+    app.paused_playbacks.timer.as_mut().expect("Step by Step waits before the brush step").due = web_time::Instant::now();
+    let ctx = app.ctx().clone();
+    ctx.run_ui(Default::default(), |ui| playback::tick(&mut app, ui.ctx())).drop_without_applying_deltas();
+
+    assert_eq!(app.session.tools.brush.size, 73.0, "the recorded brush command still runs after the user edits between steps");
+    assert!(app.session.tools.current_preset.is_none(), "the explicit stored-brush patch clears brush-library identity");
+    assert!(app.paused_playbacks.timer.is_none());
+    assert_eq!(app.session.recording.playing, 0);
+}
+
+#[test]
 fn a_nested_action_keeps_the_typed_path_refusal_in_headless_and_shell_reports() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     add_action(&mut app, new_action("Child", vec![("file.open".into(), json!({"path": "blocked.png"}))]));
