@@ -7,6 +7,7 @@
 use craft_psd::descriptor::{Descriptor, ObjectArray, Value, VersionedDescriptor};
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_geom::Rect;
+use photocraft_algo::transform::Interp;
 use photocraft_io::blocks::{parse_placed_size, parse_placed_warp, parse_smart};
 use photocraft_raster::Surface;
 
@@ -120,7 +121,7 @@ fn demo_rotated_sold_before_after_pngs() {
     }
 
     for (tag, placed) in [("before", None), ("after", Some((8.0, 8.0)))] {
-        let out = photocraft_algo::warp::place_source(&src, Rect::new(0, 0, 16, 16), &transform, None, placed).unwrap();
+        let out = photocraft_algo::warp::place_source_sampled(&src, Rect::new(0, 0, 16, 16), &transform, None, placed, Interp::Bicubic).unwrap();
         let mut canvas = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
         canvas.fill_rect(Rect::new(0, 0, 64, 64), &[0.16, 0.16, 0.18, 1.0]);
         let b = out.tile_bounds();
@@ -166,7 +167,7 @@ fn demo_warped_sold_after_png() {
     }
     let r = Rect::new(0, 0, 16, 16);
 
-    for (tag, out) in [("warp-after", photocraft_algo::warp::place_source(&src, r, &transform, Some(&warp), Some((8.0, 8.0))).unwrap())] {
+    for (tag, out) in [("warp-after", photocraft_algo::warp::place_source_sampled(&src, r, &transform, Some(&warp), Some((8.0, 8.0)), Interp::Bicubic).unwrap())] {
         let mut canvas = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
         canvas.fill_rect(Rect::new(0, 0, 64, 64), &[0.16, 0.16, 0.18, 1.0]);
         let b = out.tile_bounds();
@@ -195,7 +196,7 @@ fn a_sold_sz_smaller_than_the_source_scales_the_contents_down() {
     assert!(parse_placed_warp(b"SoLd", &data).is_none());
     let (_, transform) = parse_smart(b"SoLd", &data);
     let src = red(16);
-    let out = photocraft_algo::warp::place_source(&src, Rect::new(0, 0, 16, 16), &transform, None, Some((8.0, 8.0))).unwrap();
+    let out = photocraft_algo::warp::place_source_sampled(&src, Rect::new(0, 0, 16, 16), &transform, None, Some((8.0, 8.0)), Interp::Bicubic).unwrap();
     about(out.content_bounds(), 10, 10, 18, 18);
 }
 
@@ -209,7 +210,7 @@ fn a_rotated_sold_scales_the_contents_into_the_rotated_frame() {
     let data = sold((8.0, 8.0), corners, warp_none([0.0, 0.0, 8.0, 8.0]));
     let (_, transform) = parse_smart(b"SoLd", &data);
     let src = red(16);
-    let out = photocraft_algo::warp::place_source(&src, Rect::new(0, 0, 16, 16), &transform, None, Some((8.0, 8.0))).unwrap();
+    let out = photocraft_algo::warp::place_source_sampled(&src, Rect::new(0, 0, 16, 16), &transform, None, Some((8.0, 8.0)), Interp::Bicubic).unwrap();
     // The rotated 8 × 8 frame's doc-space box (6,10)-(17,21), within resampling bleed; the
     // unscaled render the bug produced would span roughly (2,10)-(24,32).
     let b = out.content_bounds();
@@ -257,7 +258,7 @@ fn a_custom_envelope_4x2_meshes_and_frames_on_its_control_box() {
     // The full render lands where Photoshop put the layer: (−138, 3)–(584, 218).
     let mut src = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
     src.fill_rect(Rect::new(0, 0, 800, 600), &[1.0, 0.0, 0.0, 1.0]);
-    let out = photocraft_algo::warp::place_source_projective(&src, Rect::new(0, 0, 800, 600), &h, Some(&warp), Some((800.0, 600.0))).unwrap();
+    let out = photocraft_algo::warp::place_source_projective_sampled(&src, Rect::new(0, 0, 800, 600), &h, Some(&warp), Some((800.0, 600.0)), Interp::Bicubic).unwrap();
     let b = out.content_bounds();
     assert!((b.x0 + 138).abs() <= 2 && (b.y0 - 3).abs() <= 2 && (b.x1 - 584).abs() <= 2 && (b.y1 - 218).abs() <= 2, "{b:?}");
 }
@@ -280,8 +281,22 @@ fn a_custom_warp_in_placed_units_stays_warped_at_the_frame() {
     let warp = parse_placed_warp(b"SoLd", &data).expect("a custom warp");
     let (_, transform) = parse_smart(b"SoLd", &data);
     let src = red(16);
-    let out = photocraft_algo::warp::place_source(&src, Rect::new(0, 0, 16, 16), &transform, Some(&warp), Some((8.0, 8.0))).unwrap();
+    let out = photocraft_algo::warp::place_source_sampled(&src, Rect::new(0, 0, 16, 16), &transform, Some(&warp), Some((8.0, 8.0)), Interp::Bicubic).unwrap();
     about(out.content_bounds(), 10, 10, 18, 14);
+}
+
+/// Equivalent placements from different source sizes: the same `SoLd` (`Sz` 8 × 8 into the
+/// (10, 10)-(18, 18) frame) renders a 16 px source and a 32 px source to the same output —
+/// `Sz` is the space the placement works in, so the source's own pixel count is rescaled away.
+#[test]
+fn equivalent_placements_from_different_source_sizes_render_the_same() {
+    let corners = [10.0, 10.0, 18.0, 10.0, 18.0, 18.0, 10.0, 18.0];
+    let data = sold((8.0, 8.0), corners, warp_none([0.0, 0.0, 8.0, 8.0]));
+    let (_, transform) = parse_smart(b"SoLd", &data);
+    let small = photocraft_algo::warp::place_source_sampled(&red(16), Rect::new(0, 0, 16, 16), &transform, None, Some((8.0, 8.0)), Interp::Bicubic).unwrap();
+    let large = photocraft_algo::warp::place_source_sampled(&red(32), Rect::new(0, 0, 32, 32), &transform, None, Some((8.0, 8.0)), Interp::Bicubic).unwrap();
+    assert_eq!(small.content_bounds(), large.content_bounds());
+    about(small.content_bounds(), 10, 10, 18, 18);
 }
 
 /// `Sz` in another resolution's units — a placed box of 8 pt at 72 ppi against a 300 ppi
@@ -293,7 +308,7 @@ fn a_sold_sz_in_points_scales_the_source_at_300_ppi() {
     let (_, transform) = parse_smart(b"SoLd", &data);
     // 8 pt ≙ 33.3 px at 300 ppi: the source scales down to the placed box.
     let src = red(33);
-    let out = photocraft_algo::warp::place_source(&src, Rect::new(0, 0, 33, 33), &transform, None, Some((8.0, 8.0))).unwrap();
+    let out = photocraft_algo::warp::place_source_sampled(&src, Rect::new(0, 0, 33, 33), &transform, None, Some((8.0, 8.0)), Interp::Bicubic).unwrap();
     about(out.content_bounds(), 10, 10, 18, 18);
 }
 
@@ -319,9 +334,9 @@ fn a_bad_or_missing_sz_is_rejected_not_divided_by() {
     let src = red(16);
     let r = Rect::new(0, 0, 16, 16);
     let t = photocraft_geom::Affine::translate(10.0, 10.0);
-    let expect = photocraft_algo::warp::place_source(&src, r, &t, None, None).unwrap().content_bounds();
+    let expect = photocraft_algo::warp::place_source_sampled(&src, r, &t, None, None, Interp::Bicubic).unwrap().content_bounds();
     for sz in [(0.0, 0.0), (-8.0, 8.0), (f64::NAN, 8.0)] {
-        let out = photocraft_algo::warp::place_source(&src, r, &t, None, Some(sz)).unwrap();
+        let out = photocraft_algo::warp::place_source_sampled(&src, r, &t, None, Some(sz), Interp::Bicubic).unwrap();
         assert_eq!(out.content_bounds(), expect, "{sz:?}");
     }
 }

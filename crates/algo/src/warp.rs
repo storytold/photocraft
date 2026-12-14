@@ -1339,7 +1339,7 @@ mod tests {
             src.write_region(r, &px);
             let warp = Warp::preset(WarpStyle::Arc, 15.0, [0.0, 0.0, f64::from(w), f64::from(h)]);
             let t = photocraft_geom::Affine { m: [0.2, 0.0, 0.0, 0.2, 7.0, 5.0] };
-            let out = place_source(&src, r, &t, Some(&warp), None).unwrap();
+            let out = place_source(&src, r, &t, Some(&warp)).unwrap();
             let b = out.content_bounds();
             let o = out.read_region(b);
             let opaque: Vec<f32> = o.as_chunks::<4>().0.iter().filter(|p| p[3] >= 0.999).map(|p| p[0]).collect();
@@ -1361,7 +1361,7 @@ mod tests {
         let r = Rect::new(0, 0, 8, 8);
         // The transform maps the 4 × 4 placed box to (8, 8)-(16, 16).
         let t = photocraft_geom::Affine { m: [2.0, 0.0, 0.0, 2.0, 8.0, 8.0] };
-        let out = place_source(&src, r, &t, None, Some((4.0, 4.0))).unwrap();
+        let out = place_source_sampled(&src, r, &t, None, Some((4.0, 4.0)), Interp::Bicubic).unwrap();
         let b = out.content_bounds();
         assert!((b.x0 - 8).abs() <= 1 && (b.x1 - 16).abs() <= 1 && (b.y0 - 8).abs() <= 1 && (b.y1 - 16).abs() <= 1, "{b:?}");
     }
@@ -1381,7 +1381,7 @@ mod tests {
         }
         let w = Warp::custom(mesh, [0.0, 0.0, 8.0, 8.0]);
         let t = photocraft_geom::Affine::translate(10.0, 10.0);
-        let out = place_source(&src, r, &t, Some(&w), None).unwrap();
+        let out = place_source(&src, r, &t, Some(&w)).unwrap();
         let b = out.content_bounds();
         // The folded mesh fills y 10..14 (box 0..8 folded to 0..4, shifted by 10): the warp is
         // applied over the whole source, not fed the source's 16 px against the box's 8.

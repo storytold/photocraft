@@ -254,17 +254,20 @@ fn place_with_svg(
         // `placed_size` is in the transform's units; the rasterised source and the transforms
         // here are in `k` of those, so scale the placed box to match (#10207).
         let placed_size = sm.placed_size.map(|(w, h)| (w * k, h * k));
+        // As below, the budget check measures the same placement the render applies: the `Sz`
+        // stretch composed before the transform.
+        let s = photocraft_algo::warp::placed_stretch(img.bounds, placed_size);
         return Ok(match &sm.perspective {
             Some(p) => {
                 let [h0, h1, h2, h3, h4, h5, h6, h7, h8] = *p;
                 let h = Homography([h0 / k, h1 / k, h2, h3 / k, h4 / k, h5, h6 / k, h7 / k, h8]);
-                crate::transform_cmds::check_budget(img.bounds, &h, "smart object", fmt)?;
+                crate::transform_cmds::check_budget(img.bounds, &h.mul(&affine_homography(&s)), "smart object", fmt)?;
                 photocraft_algo::warp::place_source_projective_sampled(&img.surface, img.bounds, &h, None, placed_size, sm.sampling())?
             }
             None => {
                 let [a, b, c, d, e, f] = sm.transform.m;
                 let t = Affine { m: [a / k, b / k, c / k, d / k, e, f] };
-                crate::transform_cmds::check_budget(img.bounds, &affine_homography(&t), "smart object", fmt)?;
+                crate::transform_cmds::check_budget(img.bounds, &affine_homography(&t.mul(&s)), "smart object", fmt)?;
                 photocraft_algo::warp::place_source_sampled(&img.surface, img.bounds, &t, None, placed_size, sm.sampling())?
             }
         });
