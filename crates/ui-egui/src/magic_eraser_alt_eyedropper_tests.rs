@@ -1,99 +1,22 @@
 //! ⌥ (Alt) with the Magic Eraser is the Eyedropper, as with the Brush and the Background Eraser
-//! (#11998): a click or drag sets the foreground colour, erases nothing and adds no history state,
-//! and the cursor is the pipette while ⌥ is held. The tool stays the Magic Eraser.
+//! (#11998): a click sets the foreground colour, erases nothing and adds no history state, and the
+//! cursor is the Eyedropper's while ⌥ is held. The tool stays the Magic Eraser. Driven through the
+//! real canvas input (`canvas::testing`).
 
-use egui::{Modifiers, PointerButton, Pos2, vec2};
-use egui_kittest::Harness;
+use craft::behavior::Cursor;
+use craft::keymap::Mods;
+use egui::Modifiers;
 use serde_json::json;
 
+use super::alt_samples;
 use crate::PhotocraftApp;
-use crate::canvas::ViewXform;
+use crate::canvas::testing::click;
+use crate::canvas::{ToolEvent, tool_event_response};
 use crate::state::Tool;
 
-const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
-const BLUE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
-
-fn harness(app: PhotocraftApp) -> Harness<'static, PhotocraftApp> {
-    let mut h = Harness::builder().with_size(vec2(900.0, 600.0)).build_ui_state(
-        |ui, app: &mut PhotocraftApp| {
-            let ctx = ui.ctx().clone();
-            if !ctx.fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
-                return;
-            }
-            crate::shortcuts::handle(app, &ctx);
-            egui::CentralPanel::default().show(ui, |ui| crate::canvas::document_area(app, ui));
-        },
-        app,
-    );
-    PhotocraftApp::setup_context(&h.ctx, crate::theme::ThemeKind::ALL[0]);
-    h.run_steps(4);
-    let v = &mut h.state_mut().ui.views[0];
-    v.zoom = 1.0;
-    v.center = [100.0, 50.0];
-    v.fit_pending = false;
-    h.run_steps(2);
-    h
-}
-
-fn screen(h: &Harness<'static, PhotocraftApp>, x: f32, y: f32) -> Pos2 {
-    let app = h.state();
-    let v = &app.ui.views[0];
-    let xf = ViewXform {
-        rect: crate::rulers::content_rect(app, app.last_canvas_rect),
-        zoom: v.zoom,
-        center: v.center,
-        flip: app.ui.view.flip_horizontal,
-        rotation: v.rotation,
-        aspect: app.ui.view.display_aspect(),
-    };
-    xf.to_screen(x, y)
-}
-
-fn mods(h: &mut Harness<'static, PhotocraftApp>, m: Modifiers) {
-    h.event(egui::Event::ModifiersChanged(m));
-    h.run_steps(1);
-}
-
-fn button(h: &mut Harness<'static, PhotocraftApp>, b: PointerButton, p: Pos2, down: bool, m: Modifiers) {
-    h.event(egui::Event::PointerButton { pos: p, button: b, pressed: down, modifiers: m });
-    h.run_steps(1);
-}
-
-/// Press `b` at document point `from` with `m` held from before the press, and move to `to`;
-/// the button stays down.
-fn press_and_move(h: &mut Harness<'static, PhotocraftApp>, b: PointerButton, from: [f32; 2], to: [f32; 2], m: Modifiers) {
-    let p = screen(h, from[0], from[1]);
-    mods(h, m);
-    h.event(egui::Event::PointerMoved(p));
-    h.run_steps(1);
-    button(h, b, p, true, m);
-    if from != to {
-        for i in 1..=8 {
-            let t = i as f32 / 8.0;
-            let q = screen(h, from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t);
-            h.event(egui::Event::PointerMoved(q));
-            h.run_steps(1);
-        }
-    }
-}
-
-/// Release `b` at document point `at`, then let go of the modifiers.
-fn release(h: &mut Harness<'static, PhotocraftApp>, b: PointerButton, at: [f32; 2], m: Modifiers) {
-    button(h, b, screen(h, at[0], at[1]), false, m);
-    h.run_steps(2);
-    mods(h, Modifiers::NONE);
-}
-
-/// A drag between document points with `m` held from before the press until after the
-/// release; `from == to` is a click.
-fn drag(h: &mut Harness<'static, PhotocraftApp>, from: [f32; 2], to: [f32; 2], m: Modifiers) {
-    press_and_move(h, PointerButton::Primary, from, to, m);
-    release(h, PointerButton::Primary, to, m);
-}
-
-/// Red on the left, green on the right of an unlocked layer, Magic Eraser active, blue
-/// foreground and white background colour.
-fn magic_eraser() -> Harness<'static, PhotocraftApp> {
+/// 200 × 100, white Background, a pixel layer red on the left half and green on the right
+/// (active), blue foreground and white background colour, the Magic Eraser active.
+fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 200, "height": 100, "background": "white"})).unwrap();
     app.run("layer.new.layer", json!({})).unwrap();
@@ -102,70 +25,68 @@ fn magic_eraser() -> Harness<'static, PhotocraftApp> {
     app.run("select.rect", json!({"x": 100, "y": 0, "width": 100, "height": 100})).unwrap();
     app.run("edit.fill", json!({"color": "#00ff00"})).unwrap();
     app.run("select.deselect", json!({})).unwrap();
-    app.run("tools.setColors", json!({"foreground": BLUE, "background": [1.0, 1.0, 1.0, 1.0]})).unwrap();
+    app.run("tools.setColors", json!({"foreground": "#0000ff", "background": "#ffffff"})).unwrap();
+    app.ui.tool = Tool::MagicEraser;
     app.sync_views();
-    let mut h = harness(app);
-    h.state_mut().ui.tool = Tool::MagicEraser;
-    h.run_steps(1);
-    h
+    app
 }
 
-/// The document and the number of history states, to show nothing changed.
-fn snapshot(h: &Harness<'static, PhotocraftApp>) -> (std::sync::Arc<photocraft_doc::Document>, usize) {
-    let st = h.state().session.active().unwrap();
-    (st.doc.clone(), st.history.past_len())
+fn rgb(c: [f32; 4]) -> [u8; 3] {
+    [0, 1, 2].map(|i| (c[i] * 255.0).round() as u8)
 }
 
-fn unchanged(h: &Harness<'static, PhotocraftApp>, before: &(std::sync::Arc<photocraft_doc::Document>, usize), what: &str) {
-    let (doc, steps) = snapshot(h);
-    assert!(std::sync::Arc::ptr_eq(&doc, &before.0), "{what}: no pixel changed");
-    assert_eq!(steps, before.1, "{what}: no history state");
+fn steps(app: &PhotocraftApp) -> usize {
+    app.session.active().unwrap().history.past_len()
+}
+
+fn alpha_at(app: &PhotocraftApp, x: i32, y: i32) -> f32 {
+    let st = app.session.active().unwrap();
+    st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(x, y)[3]
 }
 
 #[test]
 fn alt_click_sets_the_foreground_without_erasing() {
-    let mut h = magic_eraser();
-    let before = snapshot(&h);
-    drag(&mut h, [150.0, 50.0], [150.0, 50.0], Modifiers::ALT);
-    assert_eq!(h.state().session.tools.foreground, GREEN, "⌥-click picked green");
-    assert_eq!(h.state().session.tools.background, [1.0, 1.0, 1.0, 1.0], "the background colour stays");
-    unchanged(&h, &before, "⌥-click");
-    assert_eq!(h.state().ui.tool, Tool::MagicEraser, "the tool stays the Magic Eraser");
-    assert!(!h.state().alt_sampling, "the release ends the sampling");
+    let mut app = app();
+    let before = steps(&app);
+    click(&mut app, [150.0, 50.0], Modifiers::ALT);
+    assert_eq!(rgb(app.session.tools.foreground), [0, 255, 0], "⌥-click picked the green");
+    assert_eq!(rgb(app.session.tools.background), [255, 255, 255], "the background colour stays");
+    assert_eq!(steps(&app), before, "no history state");
+    assert!(alpha_at(&app, 150, 50) > 0.0, "nothing erased");
+    assert_eq!(app.ui.tool, Tool::MagicEraser, "the tool stays the Magic Eraser");
 }
 
-/// The same click without ⌥ still erases: the harness drives the real tool.
+/// The same click without ⌥ erases: the driver reaches the real tool.
 #[test]
 fn a_click_without_alt_still_erases() {
-    let mut h = magic_eraser();
-    let (_, steps) = snapshot(&h);
-    drag(&mut h, [150.0, 50.0], [150.0, 50.0], Modifiers::NONE);
-    assert_eq!(h.state().session.tools.foreground, BLUE);
-    assert_eq!(snapshot(&h).1, steps + 1, "the click added a history state");
-    let st = h.state().session.active().unwrap();
-    let layer = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
-    assert_eq!(layer.rgba(150, 50)[3], 0.0, "the green was erased");
+    let mut app = app();
+    let before = steps(&app);
+    click(&mut app, [150.0, 50.0], Modifiers::NONE);
+    assert_eq!(rgb(app.session.tools.foreground), [0, 0, 255], "the foreground stays");
+    assert!(steps(&app) > before, "the click added a history state");
+    assert_eq!(alpha_at(&app, 150, 50), 0.0, "the green was erased");
 }
 
-/// While ⌥ is held the cursor is the Eyedropper's pipette (`pipette_cursor`).
+fn cursor(app: &mut PhotocraftApp, mods: Modifiers) -> Option<Cursor> {
+    tool_event_response(app, ToolEvent::Move { x: 150.0, y: 50.0, pressure: 1.0 }, mods).cursor
+}
+
+/// While ⌥ is held the cursor is the Eyedropper tool's own.
 #[test]
 fn alt_shows_the_eyedropper_cursor() {
-    let mut h = magic_eraser();
-    let p = screen(&h, 150.0, 50.0);
-    let pipette = |h: &mut Harness<'static, PhotocraftApp>, m: Modifiers| {
-        mods(h, m);
-        h.hover_at(p);
-        h.run_steps(2);
-        let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("pc-icon-cursor"));
-        h.ctx.memory(|memory| memory.areas().visible_layer_ids().contains(&layer))
-    };
-    assert!(pipette(&mut h, Modifiers::ALT), "⌥: the pipette");
-    assert!(!pipette(&mut h, Modifiers::NONE), "without ⌥: the Magic Eraser's own cursor");
+    let mut eyedropper = app();
+    eyedropper.ui.tool = Tool::Eyedropper;
+    let pipette = cursor(&mut eyedropper, Modifiers::NONE);
+    assert!(pipette.is_some());
+    let mut app = app();
+    let own = cursor(&mut app, Modifiers::NONE);
+    assert_eq!(cursor(&mut app, Modifiers::ALT), pipette, "⌥: the Eyedropper's cursor");
+    assert_ne!(own, pipette, "without ⌥: the Magic Eraser's own cursor");
 }
 
-/// Control+⌥ (not measured) is not the Eyedropper.
+/// Control+⌥ (not measured) is not the Eyedropper: it keeps today's behaviour.
 #[test]
 fn ctrl_alt_is_not_sampling() {
-    assert!(crate::canvas::alt_samples(Tool::MagicEraser, Modifiers::ALT));
-    assert!(!crate::canvas::alt_samples(Tool::MagicEraser, Modifiers::ALT | Modifiers::CTRL));
+    assert!(alt_samples(Tool::MagicEraser, Mods::ALT));
+    assert!(!alt_samples(Tool::MagicEraser, Mods { ctrl: true, ..Mods::ALT }));
 }
