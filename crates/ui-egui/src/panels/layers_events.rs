@@ -41,6 +41,21 @@ fn move_is_current(app: &PhotocraftApp) -> bool {
     app.ui.tool == crate::state::Tool::Move && crate::tool_memory::selected(app) == crate::state::Tool::Move
 }
 
+/// A plain click on a layer's own row: no key, right-click or filter bar select, no modifier, no sub-row and no mask
+/// thumbnail.
+fn plain_row_click(select: &LayerSelect<LayerId>) -> bool {
+    select.click && select.row.is_none() && select.mods == Mods::default() && matches!(select.part, None | Some(LayerPart::Pixels))
+}
+
+/// A plain click on an artboard's row with the Move tool makes the Artboard tool current, as in the reference
+/// application (#19671); any other select, row or tool, and `layer.select` over automation, keep the tool. The switch
+/// runs once the select landed.
+fn artboard_tool_on_row_click(app: &PhotocraftApp, l: &Layer, plain_click: bool, actions: &mut Vec<Action>) {
+    if plain_click && l.artboard().is_some() && move_is_current(app) {
+        actions.push((ARTBOARD_TOOL_AFTER_ROW_CLICK.into(), json!({"layer": l.id.0})));
+    }
+}
+
 fn mask_kind(part: LayerPart) -> Option<MaskKind> {
     match part {
         LayerPart::LayerMask => Some(MaskKind::Pixel),
@@ -246,17 +261,12 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
                 target_on_click(app, frame, active == Some(frame.id), select.part, actions);
                 return;
             }
+            let plain_click = plain_row_click(&select);
             selection_actions(select.change, selection, actions);
             let Some(id) = single else { return };
             let Some(l) = layer(&id) else { return };
             target_on_click(app, l, active == Some(id), select.part, actions);
-            // A plain click on an artboard's own row with the Move tool makes the Artboard tool current, as in the
-            // reference application (#19671). A key, a right-click, the filter bar, a modified click, a sub-row or a
-            // mask thumbnail, and `layer.select` over automation keep the tool. The switch runs once the select landed.
-            let board_row = select.click && select.row.is_none() && select.mods == Mods::default();
-            if board_row && matches!(select.part, None | Some(LayerPart::Pixels)) && l.artboard().is_some() && move_is_current(app) {
-                actions.push((ARTBOARD_TOOL_AFTER_ROW_CLICK.into(), json!({"layer": id.0})));
-            }
+            artboard_tool_on_row_click(app, l, plain_click, actions);
         }
         LayersEvent::Toggle(toggle) => toggle_actions(&doc, toggle, actions),
         LayersEvent::ShowOnly(row) | LayersEvent::UndoShowOnly(row) => {
