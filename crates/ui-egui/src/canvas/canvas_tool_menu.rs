@@ -1807,9 +1807,7 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
         // Not after a switch to another tool that the menu hasn't seen yet (`close_stale` closes it on the next
         // frame): a queued `ui.context.choose` neither crops nor clears the quad.
         MenuKind::PerspectiveCrop => {
-            return app.ui.tool == Tool::PerspectiveCrop
-                && crate::perspective_crop_ui::quad(app).is_some()
-                && matches!(command, PCROP_COMMIT | PCROP_CANCEL);
+            return app.ui.tool == Tool::PerspectiveCrop && crate::perspective_crop_ui::quad(app).is_some() && matches!(command, PCROP_COMMIT | PCROP_CANCEL);
         }
         MenuKind::Crop { .. } => return crop_enabled(app, menu, command),
         MenuKind::Guide => {

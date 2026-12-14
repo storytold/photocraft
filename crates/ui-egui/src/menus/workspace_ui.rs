@@ -84,17 +84,8 @@ const EXTRAS_OPTIONS: &str = "view.show.showExtrasOptions";
 /// View › Pixel Aspect Ratio › Reset Pixel Aspect Ratios…: a prompt, not a parameter dialog.
 const RESET_PAR: &str = "view.pixelAspectRatio.reset";
 
-const IDS: [&str; 9] = [
-    "window.panel.modifierKeys",
-    "window.workspace.select",
-    CUSTOM_PAR,
-    DELETE_PAR,
-    RESET_PAR,
-    EXTRAS_OPTIONS,
-    PREVIEW32,
-    FLOAT_OPTIONS_BAR,
-    DOCK_OPTIONS_BAR,
-];
+const IDS: [&str; 9] =
+    ["window.panel.modifierKeys", "window.workspace.select", CUSTOM_PAR, DELETE_PAR, RESET_PAR, EXTRAS_OPTIONS, PREVIEW32, FLOAT_OPTIONS_BAR, DOCK_OPTIONS_BAR];
 
 /// The menu id of a saved pixel aspect ratio is this prefix and its name.
 const SAVED_PAR: &str = "view.pixelAspectRatio.saved.";
