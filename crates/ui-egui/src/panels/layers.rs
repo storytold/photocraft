@@ -63,11 +63,14 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let thumbs = Thumbnails::<LayerThumb<LayerId>>::in_context(&ctx, "photocraft-layer-thumbs", ThumbnailOptions::new());
     let source = PhotoThumbs::new(app, &st.doc);
     let header_enabled = !shape_transform_open(app);
+    // Hover layer bounds › Panel Color tints the hovered row, from the row and from the canvas rollover (#18994).
+    let tint = craft::ui::style::DataColor::new(crate::move_hover::hover_panel_tint(app));
     let mut panel = LayersPanel::new(tree)
         .settings(settings)
         .thumbnails(&thumbs, &source)
         .filter(Bind::bound(&mut filter))
         .document(st.doc.id)
+        .hover_tint(tint)
         .blend_controls_enabled(header_enabled)
         .filter_controls_enabled(header_enabled)
         .lock_buttons_enabled(header_enabled);

@@ -132,6 +132,46 @@ choice!(CheckerSize { None = "none", Small = "small", Medium = "medium", Large =
 choice!(CheckerColors { Light = "light", Medium = "medium", Dark = "dark", Red = "red", Orange = "orange", Green = "green", Blue = "blue", Purple = "purple", Custom = "custom" } default Light);
 choice!(GuideLineStyle { Lines = "lines", Dashed = "dashedLines" } default Lines);
 choice!(LineStyle { Lines = "lines", Dashed = "dashedLines", Dots = "dots" } default Lines);
+choice!(
+    /// Guides, Grid & Slices › Path Options: the colour the path tools draw paths in, the same setting as the path
+    /// tools' gear (`Default` is the theme's overlay line). `Custom` is kept last and is never listed or settable: it
+    /// stands for a colour the gear picked that no named entry has, which the gear keeps.
+    PathOptionsColor { Default = "default", LightBlue = "lightBlue", LightRed = "lightRed", Green = "green", MediumBlue = "mediumBlue", Yellow = "yellow", Magenta = "magenta", Cyan = "cyan", LightGray = "lightGray", Black = "black", Custom = "custom" } default Default
+);
+choice!(
+    /// Guides, Grid & Slices › Control Color. Stored and settable only: controls keep the theme's look.
+    ControlColor { Classic = "classic", Default = "default", Green = "green", Chartreuse = "chartreuse", Yellow = "yellow", Orange = "orange", Red = "red", Magenta = "magenta", Purple = "purple", Indigo = "indigo", Fuchsia = "fuchsia", Seafoam = "seafoam", White = "white", Black = "black" } default Default
+);
+
+impl PathOptionsColor {
+    /// The choices `prefs.set` takes and the dropdown lists: every name but `custom`.
+    pub fn listed() -> &'static [&'static str] {
+        Self::NAMES.split_last().map_or(&[], |(_, listed)| listed)
+    }
+
+    /// The sRGB bytes of a named colour (our own values, the artboard guide palette's); `None` for `Default` (the
+    /// theme's line) and `Custom` (the gear's own colour).
+    pub fn rgb(self) -> Option<[u8; 3]> {
+        Some(match self {
+            Self::Default | Self::Custom => return None,
+            Self::LightBlue => [0x4a, 0x84, 0xff],
+            Self::LightRed => [0xff, 0x4a, 0x4a],
+            Self::Green => [0x4a, 0xff, 0x4a],
+            Self::MediumBlue => [0x4a, 0x4a, 0xff],
+            Self::Yellow => [0xff, 0xff, 0x4a],
+            Self::Magenta => [0xff, 0x4a, 0xff],
+            Self::Cyan => [0x4a, 0xff, 0xff],
+            Self::LightGray => [0xe6, 0xe6, 0xe6],
+            Self::Black => [0, 0, 0],
+        })
+    }
+
+    /// The entry of the path tools' colour: `Default` for none, the named entry with these bytes, else `Custom`.
+    pub fn of(color: Option<[u8; 3]>) -> Self {
+        let Some(rgb) = color else { return Self::Default };
+        Self::NAMES.iter().filter_map(|name| Self::parse(name)).find(|named| named.rgb() == Some(rgb)).unwrap_or(Self::Custom)
+    }
+}
 choice!(TextEngine { Modern = "modern", EastAsian = "eastAsian", WorldReady = "worldReady" } default WorldReady);
 choice!(FontPreview { Off = "off", Small = "small", Medium = "medium", Large = "large", ExtraLarge = "extraLarge", Huge = "huge" } default Medium);
 choice!(RawDepth { Eight = "8", Sixteen = "16" } default Sixteen);
@@ -599,6 +639,11 @@ pub struct Tools {
     pub show_tooltips: bool,
     /// Tool keys cycle a tool group only with ⇧ held (Photoshop's "Use Shift Key for Tool Switch", on by default there too).
     pub use_shift_key_for_tool_switch: bool,
+    /// Holding a tool shortcut can switch tools temporarily.
+    pub spring_loaded_tool_shortcuts: bool,
+    /// Minimum hold time for a temporary switch without canvas input, in milliseconds.
+    #[serde(deserialize_with = "spring_loaded_timing_ms")]
+    pub spring_loaded_timing_ms: u32,
     pub zoom_clicked_point_to_center: bool,
     pub enable_flick_panning: bool,
     /// Left and right arrows rotate the brush tip while a painting tool is active.
@@ -616,6 +661,9 @@ pub struct Tools {
     pub show_highlight_on_rollover: bool,
     pub overscroll: bool,
     pub double_click_layer_mask_launches_select_and_mask: bool,
+    /// Whether the user has answered the first-use question for pixel masks.
+    #[serde(default)]
+    pub layer_mask_double_click_answered: bool,
     /// What the right mouse button does on the canvas with the Brush and other painting tools.
     pub right_click_with_painting_tools: RightClickPaint,
     /// Pen tablets: pressure, tilt and rotation reach the brush (off: a pen paints like a mouse).
@@ -644,6 +692,8 @@ impl Default for Tools {
         Self {
             show_tooltips: true,
             use_shift_key_for_tool_switch: true,
+            spring_loaded_tool_shortcuts: true,
+            spring_loaded_timing_ms: *Self::SPRING_LOADED_TIMING_MS.start(),
             zoom_clicked_point_to_center: false,
             enable_flick_panning: true,
             arrow_keys_rotate_brush_tip: true,
@@ -655,6 +705,7 @@ impl Default for Tools {
             show_highlight_on_rollover: true,
             overscroll: true,
             double_click_layer_mask_launches_select_and_mask: true,
+            layer_mask_double_click_answered: false,
             right_click_with_painting_tools: RightClickPaint::BrushPicker,
             use_tablet_pressure: true,
             erase_with_brush_tip_on_stylus_eraser: false,
@@ -664,6 +715,22 @@ impl Default for Tools {
             nudge_bundle_pause_ms: 5000,
         }
     }
+}
+
+impl Tools {
+    /// Timing Sensitivity in Preferences › Tools.
+    pub const SPRING_LOADED_TIMING_MS: std::ops::RangeInclusive<u32> = 200..=2000;
+}
+
+// A hand-edited settings file can hold an out-of-range value. Load it at the nearest valid
+// millisecond so an unrelated Preferences edit can still be applied.
+fn spring_loaded_timing_ms<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<u32, D::Error> {
+    let saved = f64::deserialize(d)?;
+    if saved.is_nan() {
+        return Err(serde::de::Error::custom("the hold time is not a number"));
+    }
+    let (lo, hi) = Tools::SPRING_LOADED_TIMING_MS.into_inner();
+    Ok(saved.round().clamp(f64::from(lo), f64::from(hi)) as u32)
 }
 
 /// Preferences › Tools › Pressure Curve, ready to evaluate: the same monotone cubic every brush
@@ -707,7 +774,8 @@ pub use shortcuts::{
 use store::read_lenient;
 pub use store::{InvalidPref, PREFS_VERSION, PrefsStore, read_section};
 pub use validate::{
-    HIDDEN_UNTIL_IMPLEMENTED, LINUX_ONLY, SECTIONS, choices, gpu_adapter_matches, gridline_range, is_color, is_hidden, normalize_global_light, parse_hex, range,
+    HIDDEN_UNTIL_IMPLEMENTED, HOVER_WIDTH_RANGE, LINUX_ONLY, SECTIONS, choices, gpu_adapter_matches, gridline_range, is_color, is_hidden,
+    normalize_global_light, parse_hex, range,
 };
 #[path = "prefs/theme_ids.rs"]
 pub mod theme_ids;
@@ -769,6 +837,9 @@ pub struct FileHandling {
     pub recent_file_count: u32,
     /// Most recently opened files, newest first (File › Open Recent).
     pub recent_files: Vec<String>,
+    /// When each file of `recent_files` was last opened or saved, by path, in seconds since the Unix epoch: the Home
+    /// screen's Recent column. A path listed before these times were kept has none.
+    pub recent_opened: BTreeMap<String, i64>,
     /// A folder whose `.cube`, `.3dl` and `.look` files Color Lookup lists under its built-in
     /// looks (native only, #6558). Empty lists none.
     pub lut_folder: String,
@@ -820,6 +891,7 @@ impl Default for FileHandling {
             rasterize_svg_groups_deeper_than: photocraft_doc::MAX_GROUP_DEPTH as u32,
             recent_file_count: 20,
             recent_files: Vec::new(),
+            recent_opened: BTreeMap::new(),
             lut_folder: String::new(),
             scripts_folder: String::new(),
         }
@@ -1221,7 +1293,8 @@ impl UnitsAndRulers {
 #[serde(default, rename_all = "camelCase")]
 pub struct GuidesGridAndSlices {
     pub guide_color: String,
-    pub guide_style: LineStyle,
+    #[serde(deserialize_with = "guide_style")]
+    pub guide_style: GuideLineStyle,
     #[serde(deserialize_with = "artboard_guide_color")]
     pub artboard_guide_color: String,
     pub artboard_guide_style: GuideLineStyle,
@@ -1238,6 +1311,28 @@ pub struct GuidesGridAndSlices {
     pub subdivisions: u32,
     pub slice_color: String,
     pub show_slice_numbers: bool,
+    /// Path › Path Options: the path tools' path colour, linked to their gear's Color.
+    pub path_options_color: PathOptionsColor,
+    /// Path › width in pixels, linked to the gear's Thickness; 1 is the gear's own default line.
+    pub path_options_width: f64,
+    /// Controls › Control Color.
+    pub control_color: ControlColor,
+    /// Hover layer bounds › Line Color: the colour of the Move tool's rollover outline.
+    #[serde(deserialize_with = "artboard_guide_color")]
+    pub hover_line_color: String,
+    /// Hover layer bounds › width: the stored width of that outline, in px (0.5-3).
+    #[serde(deserialize_with = "hover_line_width")]
+    pub hover_line_width: f64,
+    /// Hover layer bounds › Panel Color: the tint of the hovered row in the Layers panel.
+    #[serde(deserialize_with = "artboard_guide_color")]
+    pub hover_panel_color: String,
+}
+
+/// Hover layer bounds › width from a settings file: held to [`HOVER_WIDTH_RANGE`], so a hand-edited
+/// 99 never reaches the field. A value that is no number at all falls back to the default.
+fn hover_line_width<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<f64, D::Error> {
+    let value = f64::deserialize(deserializer)?;
+    Ok(if value.is_finite() { value.clamp(HOVER_WIDTH_RANGE.0, HOVER_WIDTH_RANGE.1) } else { HOVER_WIDTH_DEFAULT })
 }
 
 fn artboard_guide_color<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<String, D::Error> {
@@ -1246,11 +1341,19 @@ fn artboard_guide_color<'de, D: serde::Deserializer<'de>>(deserializer: D) -> st
     Ok(value)
 }
 
+/// A saved canvas guide style. Guides once offered Dots, which they no longer do: a saved `dots` loads as Lines.
+fn guide_style<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<GuideLineStyle, D::Error> {
+    Ok(match LineStyle::deserialize(deserializer)? {
+        LineStyle::Lines | LineStyle::Dots => GuideLineStyle::Lines,
+        LineStyle::Dashed => GuideLineStyle::Dashed,
+    })
+}
+
 impl Default for GuidesGridAndSlices {
     fn default() -> Self {
         Self {
             guide_color: "#4affff".into(),
-            guide_style: LineStyle::Lines,
+            guide_style: GuideLineStyle::Lines,
             artboard_guide_color: "#4a84ff".into(),
             artboard_guide_style: GuideLineStyle::Lines,
             show_inactive_artboard_guides: false,
@@ -1264,9 +1367,20 @@ impl Default for GuidesGridAndSlices {
             subdivisions: 4,
             slice_color: "#4a84ff".into(),
             show_slice_numbers: true,
+            hover_line_color: HOVER_LINE_DEFAULT.into(),
+            hover_line_width: HOVER_WIDTH_DEFAULT,
+            hover_panel_color: HOVER_LINE_DEFAULT.into(),
+            path_options_color: PathOptionsColor::Default,
+            path_options_width: 1.0,
+            control_color: ControlColor::Default,
         }
     }
 }
+
+/// Hover layer bounds › Line Color and Panel Color: the reference's Light Blue.
+pub const HOVER_LINE_DEFAULT: &str = "#4a84ff";
+/// Hover layer bounds › width: the reference's default, in px.
+pub const HOVER_WIDTH_DEFAULT: f64 = 1.0;
 
 impl GuidesGridAndSlices {
     /// Major gridline spacing in document pixels.
@@ -2011,6 +2125,14 @@ pub struct Preferences {
     /// effect at once.
     pub use_legacy_channel_shortcuts: bool,
     pub menus: MenuCustomization,
+    /// Edit › Menus › Set: saved menu sets by name (`crate::menu_sets`), each a saved copy of the
+    /// customization above. A settings file from before menu sets loads with none saved, which is
+    /// the built-in set.
+    #[serde(default)]
+    pub menu_sets: BTreeMap<String, crate::menu_sets::MenuSet>,
+    /// The menu set in use ("" for the built-in set).
+    #[serde(default)]
+    pub menu_set: String,
     pub toolbar: ToolbarCustomization,
     /// Edit > Customize Save Dialog File Formats, in the user's order in each list.
     pub save_formats: save_formats::SaveFormats,
@@ -2196,6 +2318,14 @@ impl Preferences {
         }
         // The pre-id single-theme preference inside the section object, applied after the rest of it.
         let mut value = value;
+        // Hover layer bounds › width behaves like the reference's field: a number outside 0.5-3 is
+        // held to the closest end instead of refused, and the row says so. Text that is no number
+        // still fails, which is how the field restores the last valid value.
+        if path == validate::HOVER_WIDTH
+            && let Some(typed) = value.as_f64().filter(|t| t.is_finite())
+        {
+            value = serde_json::json!(typed.clamp(validate::HOVER_WIDTH_RANGE.0, validate::HOVER_WIDTH_RANGE.1));
+        }
         let legacy_theme = if path == "interface" { value.as_object_mut().and_then(|interface| interface.remove("theme")) } else { None }
             .filter(|theme| self.interface.section_theme_changes(theme));
         check_value(path, &value)?;

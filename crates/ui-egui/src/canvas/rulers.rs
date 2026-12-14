@@ -12,7 +12,7 @@ use craft::ui::runtime::env::UnitKind;
 use craft::ui::style::DataColor;
 use egui::Color32;
 use photocraft_color::{ColorMode, SampleType};
-use photocraft_engine::prefs::{GuidesGridAndSlices, LineStyle, Unit};
+use photocraft_engine::prefs::{GuideLineStyle, GuidesGridAndSlices, LineStyle, Unit};
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -69,6 +69,14 @@ fn grid_inks(line: GridLine, rgb: [u8; 3]) -> (Option<Color32>, Option<Color32>)
         GridLine::SolidWithPixelDashes => (Some(Color32::from_gray(195)), Some(Color32::from_gray(86))),
         GridLine::PixelDashes => (Some(Color32::from_gray(195)), None),
         _ => (None, None),
+    }
+}
+
+/// The framework's line for a guide style, which has no dots.
+fn guide_style_line(style: GuideLineStyle) -> GuideLine {
+    match style {
+        GuideLineStyle::Lines => GuideLine::Solid,
+        GuideLineStyle::Dashed => GuideLine::Dashed,
     }
 }
 
@@ -194,7 +202,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     if !visible && !previewing && ruler.is_none() {
         return None;
     }
-    let shown = guides_of(&list, color, guide_line(g.guide_style), app.ui.extras.lock_guides);
+    let shown = guides_of(&list, color, guide_style_line(g.guide_style), app.ui.extras.lock_guides);
     // The selected guide, found by its position in the list shown; none while New Guide edits a guide.
     let selected = edit_preview.is_none().then(|| guide_select::selected(app)).flatten().and_then(|(vertical, index)| {
         let positions = if vertical { &doc.guides.vertical } else { &doc.guides.horizontal };
