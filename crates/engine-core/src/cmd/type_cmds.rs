@@ -517,7 +517,6 @@ fn digits_of(v: &str) -> Option<Digits> {
     })
 }
 
-/// Applies paragraph-style keys from JSON. Returns true if any key was present.
 /// The History name of a `type.setStyle` call, as in the reference (#12048): only character keys
 /// are Set Character Style, only paragraph keys Set Paragraph Style; a mix was not measured.
 fn style_label(p: &Value) -> &'static str {
@@ -533,6 +532,7 @@ fn style_label(p: &Value) -> &'static str {
     }
 }
 
+/// Applies paragraph-style keys from JSON. Returns true if any key was present.
 pub fn apply_para_props(s: &mut ParagraphStyle, p: &Value) -> bool {
     let mut any = false;
     if let Some(v) = p.get("align").and_then(Value::as_str) {
@@ -1371,7 +1371,6 @@ pub fn specs() -> Vec<CommandSpec> {
             run: |s, p| {
                 check_kerning(p).map_err(|m| bad("type.setStyle", m))?;
                 check_steps(p).map_err(|m| bad("type.setStyle", m))?;
-<<<<<<< HEAD:crates/engine-core/src/cmd/type_cmds.rs
                 if only_zero_vertical_scale(p) {
                     // A vertical scale of 0 % is ignored: nothing changes, so there is no state.
                     let ids = format_targets(s, p)?;
@@ -1382,10 +1381,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     let id = ids.first().ok_or_else(|| EngineError::Other("select a type layer".into()))?;
                     return info(s, &json!({ "layer": id.0 }));
                 }
-                let ids = with_text_targets(s, p, "Set Type Style", |t, (a, b)| {
-=======
                 let ids = with_text_targets(s, p, style_label(p), |t, (a, b)| {
->>>>>>> refs/sm/12436:crates/engine/src/cmd/type_cmds.rs
                     let props = shown_style_params(t, p)?;
                     check_size_tracking(&props).map_err(|m| bad("type.setStyle", m))?;
                     let mut probe = CharStyle::default();

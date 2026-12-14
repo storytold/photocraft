@@ -182,8 +182,6 @@ fn only_the_measured_horizontal_point_text_converts_in_these_modes() {
         assert!(!commits_as_selection(mode, &vertical), "{mode:?}: vertical text keeps its type layer");
     }
 }
-<<<<<<< HEAD:crates/engine-core/src/cmd/type_indexed_mode_tests.rs
-=======
 
 /// An edit that does not carry the session's `coalesce` key ends its coalesce group - in the tool
 /// that is the deliberately per-press Alt+arrow kerning step. The commit then makes a state of its
@@ -217,4 +215,3 @@ fn an_uncoalesced_edit_between_typing_and_the_commit_splits_the_states() {
         assert_eq!(text_layers(&s), 0, "{name}: and the third one takes the typing session");
     }
 }
->>>>>>> refs/sm/12436:crates/engine/src/cmd/type_indexed_mode_tests.rs
