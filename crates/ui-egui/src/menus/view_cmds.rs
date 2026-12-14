@@ -344,6 +344,10 @@ mod save_a_copy_name_tests;
 mod arrange_enabled_tests;
 
 #[cfg(test)]
+#[path = "view_cmds/arrange_match_rotation_enabled_tests.rs"]
+mod arrange_match_rotation_enabled_tests;
+
+#[cfg(test)]
 #[path = "view_cmds/arrange_n_up_placement_tests.rs"]
 mod arrange_n_up_placement_tests;
 
