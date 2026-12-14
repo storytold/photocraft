@@ -680,6 +680,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["View"], "---", None, "---"),
     (&["View", "Pixel Aspect Ratio"], "Custom Pixel Aspect Ratio…", None, "view.pixelAspectRatio.custom"),
     (&["View", "Pixel Aspect Ratio"], "Delete Pixel Aspect Ratio…", None, "view.pixelAspectRatio.delete"),
+    (&["View", "Pixel Aspect Ratio"], "Reset Pixel Aspect Ratios…", None, "view.pixelAspectRatio.reset"),
     (&["View", "Pixel Aspect Ratio"], "---", None, "---"),
     (&["View", "Pixel Aspect Ratio"], "Square", None, "view.pixelAspectRatio.square"),
     (&["View", "Pixel Aspect Ratio"], "D1/DV NTSC (0.91)", None, "view.pixelAspectRatio.d1DvNtsc"),

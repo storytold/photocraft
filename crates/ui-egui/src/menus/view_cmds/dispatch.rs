@@ -101,6 +101,7 @@ pub fn needs_document(id: &str) -> bool {
     matches!(
         id,
         "view.rulers" | "view.extras" | "view.flipHorizontal" | "view.patternPreview" | "view.pixelAspectRatioCorrection" | "view.pixelAspectRatio.custom"
+            | "view.pixelAspectRatio.reset"
     ) || id.strip_prefix("view.pixelAspectRatio.").is_some_and(|k| super::is_factory_pixel_aspect(k) || k.starts_with("saved."))
 }
 
