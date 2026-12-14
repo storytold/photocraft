@@ -478,6 +478,35 @@ fn convert_all(s: &mut Session, _: &Value) -> Result<Value> {
     Ok(json!({"group": group, "converted": names, "count": names.len()}))
 }
 
+/// Whether a preset of `tool` converts to a brush preset: the tools Convert All takes (#19841, #17817).
+pub fn converts_to_brush_preset(tool: &str) -> bool {
+    CONVERTIBLE.contains(&norm(tool).as_str())
+}
+
+/// Convert to Brush Preset: one named tool preset of a brush tool becomes a brush preset of the same name (numbered
+/// when the name is taken) at the end of the brush presets, like Convert All makes them. The tool preset, the current
+/// brush and the foreground stay as they were.
+fn convert(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "tool.presets.convert";
+    let name = req_str(p, "preset", CMD)?;
+    let t = s
+        .presets()
+        .tool_presets
+        .iter()
+        .find(|t| t.name == name)
+        .cloned()
+        .ok_or_else(|| bad(CMD, format!("no tool preset \"{name}\" (see tool.presets.list)")))?;
+    if !converts_to_brush_preset(&t.tool) {
+        return Err(bad(CMD, format!("\"{name}\" is a preset of the {} tool: only brush tool presets convert to brush presets", t.tool)));
+    }
+    let taken: std::collections::HashSet<String> = s.tools.presets.iter().map(|p| p.name.to_lowercase()).collect();
+    let preset_name = fitting_name(&t.name, |n| taken.contains(&n.to_lowercase()));
+    let made = converted(s, &t, preset_name.clone(), "", CMD)?;
+    std::sync::Arc::make_mut(&mut *s.tools.presets).push(made);
+    s.brush_presets_changed();
+    Ok(json!({"name": preset_name, "preset": t.name, "count": s.tools.presets.len()}))
+}
+
 fn reset(s: &mut Session, _: &Value) -> Result<Value> {
     let st = &mut **s.presets_mut();
     st.tool_presets = builtin();
@@ -576,6 +605,16 @@ pub fn specs() -> Vec<CommandSpec> {
             params: r##"{} → {group,converted:[names],count} (one brush preset per Brush, Pencil, Eraser, Mixer Brush, Clone Stamp, History Brush, Blur and Dodge tool preset, in list order, into a new group "Converted Tool Presets", then "… 2", "… 3"; a taken brush preset name gets " 2", " 3"…; the tool presets stay)"##,
             enabled: any_convertible,
             run: convert_all,
+            journal: true,
+        },
+        CommandSpec {
+            id: "tool.presets.convert",
+            label: "Convert to Brush Preset",
+            menu: &[],
+            shortcut: None,
+            params: r##"{"preset":name (a tool preset of a brush tool)} → {name (the new brush preset, last in the list; a taken name gets " 2", " 3"…),preset,count} (the tool preset stays)"##,
+            enabled: always,
+            run: convert,
             journal: true,
         },
     ]
