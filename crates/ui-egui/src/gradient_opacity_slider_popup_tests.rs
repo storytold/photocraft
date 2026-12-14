@@ -153,10 +153,9 @@ fn a_click_away_keeps_the_slider_value() {
     assert!((f64::from(h.state().ui.tool_options.fill_opacity) - dragged).abs() < 0.01, "and so does the stored opacity");
 }
 
-/// Enter leaves the popup open, so an edit made after it is not accepted: Escape still restores the value the popup
-/// opened with (#18643 review).
+/// Enter closes the popup and keeps the slider value, so the next popup restores to that value on Escape (#18643).
 #[test]
-fn escape_after_enter_and_another_drag_restores_the_value_at_open() {
+fn escape_after_enter_restores_the_value_entered_not_an_older_one() {
     let mut h = bar();
     let at_open = opacity(&h);
     h.get_by_role_and_label(Role::Button, "Slider").click();
@@ -164,14 +163,44 @@ fn escape_after_enter_and_another_drag_restores_the_value_at_open() {
     drag_track_to(&mut h, 0.4);
     h.key_press(Key::Enter);
     h.run_steps(4);
-    assert_eq!(h.query_all_by_role(Role::Slider).count(), 1, "the popup is still open after Enter");
+    assert_eq!(h.query_all_by_role(Role::Slider).count(), 0, "Enter closes the popup");
     let accepted = opacity(&h);
+    assert_ne!(accepted, at_open, "and keeps the dragged value");
+
+    h.get_by_role_and_label(Role::Button, "Slider").click();
+    h.run();
     drag_track_to(&mut h, 0.7);
     assert_ne!(opacity(&h), accepted, "the second drag moved the value");
     h.key_press(Key::Escape);
     h.run_steps(4);
     assert_eq!(h.query_all_by_role(Role::Slider).count(), 0);
+    assert_eq!(opacity(&h), accepted, "Escape restores the value this popup opened with");
+}
+
+/// Escape pressed while a drag on the track is still held closes the popup and restores the value from before it
+/// opened, not only the value from before that drag (#18643 review).
+#[test]
+fn escape_during_a_held_track_drag_restores_the_value_at_open() {
+    let mut h = bar();
+    let at_open = opacity(&h);
+    h.get_by_role_and_label(Role::Button, "Slider").click();
+    h.run();
+    drag_track_to(&mut h, 0.4);
+    assert_ne!(opacity(&h), at_open, "the first drag moved the value");
+
+    let (start, end) = (on_track(&h, 0.4), on_track(&h, 0.2));
+    h.hover_at(start);
+    h.drag_at(start);
+    h.run_steps(2);
+    h.hover_at(end);
+    h.run_steps(2);
+    h.key_press(Key::Escape);
+    h.run_steps(4);
+    h.drop_at(end);
+    h.run_steps(4);
+    assert_eq!(h.query_all_by_role(Role::Slider).count(), 0, "Escape closed the popup");
     assert_eq!(opacity(&h), at_open, "Escape restores the value at popup open");
+    assert_eq!(f64::from(h.state().ui.tool_options.fill_opacity), at_open, "and so does the stored opacity");
 }
 
 /// Pressing the arrow and dragging is one gesture with the slider: its release closes the popup and keeps the value.
