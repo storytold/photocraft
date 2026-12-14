@@ -1282,7 +1282,7 @@ fn batch_naming_row() -> Param {
                 .map_err(|error| error.to_string())?;
         }
         let original = batch_naming_value(fields, BATCH_NAMING_ORIGINAL);
-        if original.get(key) != Some(value) {
+        if original.get(key) != Some(&value) {
             fields.set(BATCH_NAMING_EDITED, true);
         }
         fields.set(key, FieldValue::Json(value.clone()));

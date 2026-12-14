@@ -127,7 +127,7 @@ fn batch_naming_rows_typing_makes_a_literal_and_none_clears_the_rule_label() {
     );
     h.get_by_role_and_label(Role::TextInput, "File Naming text 1").click();
     h.key_press(egui::Key::End);
-    h.type_text("Z");
+    h.event(egui::Event::Text("Z".into()));
     h.run_steps(3);
     assert_eq!(h.get_by_role_and_label(Role::ComboBox, "File Naming rule 1").accesskit_node().value().as_deref(), Some("None"));
     h.get_by_label("Example: Document NameZ.gif");
@@ -151,7 +151,7 @@ fn batch_naming_rows_escape_restores_the_original_component_and_parent_cancel_di
     let id = open(&mut h);
     h.get_by_role_and_label(Role::TextInput, "File Naming text 1").click();
     h.key_press(egui::Key::End);
-    h.type_text("Z");
+    h.event(egui::Event::Text("Z".into()));
     h.run_steps(2);
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
@@ -177,7 +177,7 @@ fn batch_naming_rows_preview_and_command_use_serial_extension_and_literal_in_the
     let id = open(&mut h);
     pick(&mut h, 1, "3 Digit Serial Number");
     h.get_by_role_and_label(Role::TextInput, "File Naming text 3").click();
-    h.type_text("_x");
+    h.event(egui::Event::Text("_x".into()));
     h.key_press(egui::Key::Tab);
     h.run_steps(3);
     set(&mut h, id, "startingSerial", json!(5));
