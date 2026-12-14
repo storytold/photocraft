@@ -1055,7 +1055,8 @@ pub(crate) fn open_define_brush_preset(app: &mut PhotocraftApp) -> Result<Dialog
         .is_some_and(|st| matches!(st.doc.mode, ColorMode::Rgb | ColorMode::Grayscale) && matches!(st.doc.depth, SampleType::U8 | SampleType::U16))
         && photocraft_engine::brush_cmds::brush_source_is_empty(&app.session).is_ok_and(|empty| empty)
     {
-        return Ok(crate::dialogs::alerts::alert(app, tl!("The selected area is empty.")));
+        // The same message as the refusal after naming (#14281).
+        return Ok(crate::dialogs::alerts::alert(app, tl!(photocraft_engine::brush_cmds::EMPTY_BRUSH_AREA)));
     }
     open(app, "edit.defineBrushPreset")
 }
