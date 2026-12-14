@@ -101,3 +101,62 @@ fn an_unmarked_raw_is_never_moved_and_open_keeps_the_marks_in_its_sidecar() {
     assert_eq!(marks_of(&bytes).rating, 2, "the sidecar Open writes keeps the rating");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn open_keeps_a_rating_given_without_changing_any_setting() {
+    let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("open-rating-only", None);
+    let ctx = app.ctx().clone();
+    open_dialog_at(&mut app, &ctx, &dng, &raw_path);
+    // Only a rating, no slider moved: Open still writes it beside the raw.
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"rating": 2}}})).unwrap().unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    let bytes = written.lock().unwrap().last().map(|(_, b)| b.clone()).expect("Open writes the sidecar for a new rating");
+    assert_eq!(marks_of(&bytes).rating, 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// PhotoCraft's sidecar text for contrast `contrast`, rating `rating` and label `label`.
+fn own_sidecar(contrast: f32, rating: u8, label: Option<&str>) -> String {
+    let mut settings = CameraRaw::default();
+    settings.contrast = contrast;
+    photocraft_io::camera_raw_xmp::save_sidecar(&settings, None, &photocraft_io::camera_raw_xmp::Marks { rating, label: label.map(str::to_owned) })
+}
+
+#[test]
+fn open_without_changes_keeps_a_label_the_dialog_has_no_colour_for() {
+    let text = own_sidecar(10.0, 2, Some("custom"));
+    let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("open-custom-label", Some(&text));
+    let ctx = app.ctx().clone();
+    open_dialog_at(&mut app, &ctx, &dng, &raw_path);
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    assert!(written.lock().unwrap().is_empty(), "nothing changed: the sidecar and its label stay as they are");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn open_without_changes_keeps_a_sidecar_saved_meanwhile() {
+    let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("open-saved-meanwhile", Some(&own_sidecar(10.0, 2, None)));
+    let ctx = app.ctx().clone();
+    open_dialog_at(&mut app, &ctx, &dng, &raw_path);
+    // Another PhotoCraft saves newer settings and marks while this dialog shows.
+    std::fs::write(sidecar_path(&raw_path), own_sidecar(20.0, 4, None)).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    assert!(written.lock().unwrap().is_empty(), "nothing changed in this dialog: the newer sidecar is not overwritten");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn open_without_changes_keeps_a_sidecar_saved_before_a_queued_raw_is_shown() {
+    let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("open-saved-while-queued", Some(&own_sidecar(10.0, 2, None)));
+    let ctx = app.ctx().clone();
+    app.open_bytes("IMG_0100.cr2", &dng).unwrap();
+    let raw = take_queued(&mut app).unwrap();
+    // Queued with the sidecar's rating 2: its filmstrip tile shows that.
+    super::super::open::queue_open_dialog(&mut app, raw.document, &raw.name, Some(&raw_path), raw.bytes.as_ref(), &[]).unwrap();
+    // Another PhotoCraft saves rating 4 before the raw is shown.
+    std::fs::write(sidecar_path(&raw_path), own_sidecar(10.0, 4, None)).unwrap();
+    super::super::filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    assert!(written.lock().unwrap().is_empty(), "nothing changed in this dialog: the newer sidecar is not overwritten");
+    let _ = std::fs::remove_dir_all(&dir);
+}
