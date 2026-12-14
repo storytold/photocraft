@@ -79,6 +79,8 @@ fn refuse_edits(app: &mut PhotocraftApp) {
 
 #[test]
 fn pen_owner_keeps_cmyk_inks_when_tool_colors_change() {
+    use crate::shape_paint_ui::PaintChange;
+    use crate::tools::shape_options::set_tool_paint_with_inks;
     use photocraft_color::{Color, ColorMode};
 
     let mut app = app();
@@ -89,12 +91,15 @@ fn pen_owner_keeps_cmyk_inks_when_tool_colors_change() {
     let black = [0.0, 0.0, 0.0, 1.0];
     let rgb = [0.2, 0.3, 0.4, 1.0];
     app.run("tools.setColors", json!({"foreground": rgb, "background": rgb, "foregroundCmyk": cyan, "backgroundCmyk": magenta})).unwrap();
-    app.ui.tool_options.shape_fill = true;
+    set_tool_paint_with_inks(&mut app, false, PaintChange::Color(rgb), Some(cyan)).unwrap();
+    set_tool_paint_with_inks(&mut app, true, PaintChange::Color(rgb), Some(magenta)).unwrap();
     app.ui.tool_options.stroke_width = 4.0;
     let owner = capture_pen_owner(&app).unwrap();
 
     // A swatch can acquire different native inks while retaining the same displayed RGB.
     app.run("tools.setColors", json!({"foreground": rgb, "background": rgb, "foregroundCmyk": yellow, "backgroundCmyk": black})).unwrap();
+    set_tool_paint_with_inks(&mut app, false, PaintChange::Color(rgb), Some(yellow)).unwrap();
+    set_tool_paint_with_inks(&mut app, true, PaintChange::Color(rgb), Some(black)).unwrap();
     let mut different_inks = owner.clone();
     different_inks.inks = [Some(yellow), Some(black)];
     assert_ne!(owner, different_inks, "equal paint targets can carry different native inks");
@@ -102,6 +107,8 @@ fn pen_owner_keeps_cmyk_inks_when_tool_colors_change() {
     let color = |c| json!(Color { mode: ColorMode::Cmyk, c, alpha: 1.0 });
     assert_eq!(fill, color(cyan));
     assert_eq!(stroke["color"], color(magenta));
+    assert_eq!(fill_param(&app), color(yellow));
+    assert_eq!(stroke_param(&app)["color"], color(black));
     assert_eq!(app.session.tools.picked_role_cmyk(0), Some(yellow));
     assert_eq!(app.session.tools.picked_role_cmyk(1), Some(black));
 
