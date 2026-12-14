@@ -413,9 +413,10 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) ->
                 let result = app.run("brush.mixer.clean", json!({}));
                 report(app, result);
             }
-            // Eraser, Pencil and Brush alert when a typed value is outside the range.
+            // Every paint bar alerts when a typed value is outside the range; the Mixer Brush's Wet, Load,
+            // Mix, Flow, Smoothing and Angle as measured (#11948, #11951).
             PaintEvent::OutOfRange(range) => {
-                if matches!(tool, Tool::Eraser | Tool::Pencil | Tool::Brush) {
+                if matches!(tool, Tool::Eraser | Tool::Pencil | Tool::Brush | Tool::MixerBrush) {
                     open_range_alert(app, ui, &range);
                 }
             }
@@ -538,6 +539,10 @@ mod brush_options_bar_angle_alerts_tests;
 #[cfg(test)]
 #[path = "../../pencil_angle_field_tests.rs"]
 mod pencil_angle_field_tests;
+
+#[cfg(test)]
+#[path = "../../mixer_bar_fields_tests.rs"]
+mod mixer_bar_fields_tests;
 
 #[cfg(test)]
 mod apply_values_tests {

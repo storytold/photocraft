@@ -1379,6 +1379,9 @@ fn pct(p: &Value, k: &str, d: f32) -> f32 {
     num(p, k).unwrap_or(d).clamp(0.0, 100.0) / 100.0
 }
 
+/// The lowest Load and Flow of the Mixer Brush: 1 %, as the reference application's options bar holds them (#11951).
+const MIN_MIXER_FRACTION: f32 = 0.01;
+
 pub(in crate::cmd) mod live_damage;
 pub mod mixer_live;
 fn mixer_brush(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1958,6 +1961,19 @@ pub(crate) fn set_brush(s: &mut Session, p: &Value) -> Result<Value> {
     // The on-canvas HUD opacity drag is allowed to reach 0 % (#17618).
     if brings_opacity && !allow_zero_opacity {
         b.opacity = b.opacity.max(0.01);
+    }
+    // The Mixer Brush's Load and Flow take 1-100 % too (#11951): a call that brings either keeps at least 1 %, and a
+    // value stored before stays as it was until a call sets it.
+    let brings_mixer = |k: &str| {
+        p.get("preset").is_some()
+            || p.get("mixer").and_then(|m| m.get(k)).is_some()
+            || p.get("brush").and_then(|i| i.get("mixer")).and_then(|m| m.get(k)).is_some()
+    };
+    if brings_mixer("load") {
+        b.mixer.load = b.mixer.load.max(MIN_MIXER_FRACTION);
+    }
+    if brings_mixer("flow") {
+        b.mixer.flow = b.mixer.flow.max(MIN_MIXER_FRACTION);
     }
     // Loading a stored tip can fail. Finish preparing the brush before changing its identity or
     // foreground colour, so a failed pick leaves the entire current brush state intact.
