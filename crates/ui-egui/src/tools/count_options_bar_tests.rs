@@ -5,7 +5,6 @@
 use egui::vec2;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use photocraft_engine::prefs::SavedPrefsExt;
 use serde_json::json;
 
 use crate::PhotocraftApp;
