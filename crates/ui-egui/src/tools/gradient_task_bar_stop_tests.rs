@@ -63,7 +63,10 @@ fn undo_label(h: &AppHarness) -> Option<String> {
 }
 
 /// The fill's colour stops and opacity stops, as the user edits them (a new fill keeps a smoothed ramp baked from them).
-fn stops(h: &AppHarness, id: LayerId) -> (Vec<(f32, [f32; 3])>, Vec<(f32, f32)>) {
+/// Colour stops (location, sRGB) and opacity stops (location, opacity).
+type Stops = (Vec<(f32, [f32; 3])>, Vec<(f32, f32)>);
+
+fn stops(h: &AppHarness, id: LayerId) -> Stops {
     let LayerContent::Fill(fill) = &h.state().session.active().unwrap().doc.layer(id).unwrap().content else { panic!("not a fill layer") };
     match photocraft_engine::gradient_fill_cmds::source_view(fill) {
         Fill::Gradient { stops, opacity_stops, .. } => (stops.iter().map(|(t, c)| (t.to_owned(), c.to_rgb())).collect(), opacity_stops),
