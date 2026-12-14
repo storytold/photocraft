@@ -37,7 +37,17 @@ fn analysis_menu_groups_are_measured_and_scale_is_greyed_without_a_document() {
         .collect();
     assert_eq!(
         entries,
-        ["Set Measurement Scale", "Select Data Points", "Record Measurements", "---", "Ruler Tool", "Count Tool", "---", "Place Scale Marker…"]
+        [
+            "Set Measurement Scale",
+            "Select Data Points",
+            "Record Measurements",
+            "---",
+            "Ruler Tool",
+            "Count Tool",
+            "---",
+            "Place Scale Marker…",
+            "Measurement Scale Presets"
+        ]
     );
 
     let (scale, enabled) = submenu(analysis, "Set Measurement Scale");
