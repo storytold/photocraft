@@ -833,7 +833,18 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
             // An edit command the focused Find and Replace Text field did not take stays with it (#18268).
             let field_owns = matches!(bridged, Bridged::Edit(_)) && crate::dialogs::find_replace_ui::field_focused(app);
             if matches!(bridged, Bridged::Chrome(_) | Bridged::Edit(_) | Bridged::Stack(_)) && f.phase == FirePhase::Press && !field_owns {
-                dispatch(app, ctx, id);
+                let home_paste = id == "edit.paste"
+                    && f.source == FireSource::Key
+                    && app.session.active().is_none()
+                    && app.services.clipboard_get_image.is_some()
+                    && !app.automation_input
+                    && !ctx.data(|d| d.get_temp::<bool>(dry_run_id()).unwrap_or(false))
+                    && !text_input_owns_focus(ctx);
+                if home_paste {
+                    paste_home_clipboard_image(app, ctx);
+                } else {
+                    dispatch(app, ctx, id);
+                }
             }
             continue;
         }
@@ -1097,6 +1108,31 @@ pub fn dispatch(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str) {
     dispatch_as(app, ctx, &CommandRef::new(id), false);
 }
 
+/// A keyboard Paste on Home opens a document only when a valid image is actually on the OS clipboard.
+fn paste_home_clipboard_image(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let result = (|| -> Result<(), String> {
+        // This result distinguishes a valid unchanged image from an old signature retained after a failed read.
+        if !app.import_os_clipboard_with_presence()? {
+            return Ok(());
+        }
+        app.clip_read_for_paste = true;
+        app.run_typed("file.newFromClipboard", json!({})).map(|_| ()).map_err(|error| error.to_string())
+    })();
+    let outcome = match result {
+        Ok(()) => Outcome::Ran,
+        Err(error) => {
+            app.ui.status = crate::app::refusal_status(&error);
+            app.ui.status_error = true;
+            Outcome::Failed(error)
+        }
+    };
+    record(ctx, "edit.paste", outcome);
+}
+
+/// Whether a focused text control owns Paste, so the shortcut does not open a document over its input.
+fn text_input_owns_focus(ctx: &egui::Context) -> bool {
+    craft::ui::runtime::focus::focused_rec(ctx).is_some_and(|rec| rec.stop.text && !rec.stop.host)
+}
 /// [`dispatch`] of a fired command, its parameters included (an Appearance or Language row's choice); with `last`, an
 /// adjustment dialog opens at its last confirmed settings and New Layer makes the layer without its dialog.
 fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef, last: bool) {

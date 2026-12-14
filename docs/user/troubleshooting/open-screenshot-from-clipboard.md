@@ -1,22 +1,18 @@
 ---
 title: Open a screenshot from the clipboard
-description: Open a clipboard screenshot as a new PhotoCraft document when Ctrl+V does nothing on the home screen.
+description: Open a clipboard screenshot as a new PhotoCraft document from the home screen or File menu.
 order: 27
-verified: 0.24.2
 ---
 
 ## Fix
 
 1. Capture a screenshot and copy it to the clipboard.
-2. In PhotoCraft, choose **File › New from Clipboard**. The screenshot opens as a new document.
+2. With no document open, press **Ctrl+V** (or **Cmd+V** on macOS) to open the image as a new document. You can also choose **File › New from Clipboard**.
+3. With a document open, **Ctrl/Cmd+V** pastes into that document as usual.
 
 ## Symptoms
 
-You capture a screenshot on Windows, then press **Ctrl+V** on the PhotoCraft home screen. No document opens.
-
-## Why this happens
-
-**Edit › Paste** needs an open document. Use it when you want to put the screenshot into a document you are already editing.
+You can open clipboard images as a new document from the home screen or paste them into an open document. Text-only or empty clipboards do not create a document.
 
 ## Still stuck?
 
