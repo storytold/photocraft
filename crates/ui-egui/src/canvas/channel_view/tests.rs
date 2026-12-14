@@ -803,7 +803,8 @@ fn rgb_hidden_multiple_spots_print_visible_inks_over_white() {
 #[test]
 fn multichannel_eyes_choose_which_spot_inks_print() {
     let doc = underbase_spot_doc(ColorMode::Multichannel);
-    let mut v = ChannelView { alpha_visible: vec![true, true, true], ..Default::default() };
+    // The inks are the picture when the colour channels are hidden (an ink row targeted).
+    let mut v = ChannelView { color_hidden: vec![true; 3], alpha_visible: vec![true, true, true], ..Default::default() };
     assert!(prints_inks(&doc, &v));
     let all_three = render(&doc, &v, doc.bounds(), 1, Look::default(), None).expect("all three eyes on");
     let want_all = expected_overprint(&doc, |i| i < 3);
@@ -822,20 +823,39 @@ fn multichannel_eyes_choose_which_spot_inks_print() {
     assert_eq!(shirt_and_blue, expected_overprint(&doc, |i| i == 0 || i == 2));
     assert_eq!(shirt_and_blue[1], Color32::WHITE, "Red disappears when its eye is off");
 
-    // Turning off Shirt and Red leaves only Blue. With the colour channels still visible, the
-    // composite stays the base and Blue tints over it, so a new spot channel never blacks out the
-    // canvas.
+    // Turning off Shirt and Red leaves only Blue. With the colour channels hidden, a lone spot is
+    // the picture: opaque grayscale.
     v.set_alpha_visible(0, false);
     assert!(!prints_inks(&doc, &v));
-    let only_blue = render(&doc, &v, doc.bounds(), 1, Look::default(), None).expect("only Blue eye on");
-    assert_eq!(only_blue[0], Color32::TRANSPARENT, "uninked pixels leave the composite showing");
-    assert_eq!(only_blue[1], Color32::TRANSPARENT, "Red stays out of the picture");
-    assert_ne!(only_blue[3], Color32::TRANSPARENT, "Blue tints over the composite");
-
-    // With the colour channels hidden, a lone spot is the picture: opaque grayscale.
-    v.color_hidden = vec![true; 3];
     let solo = render(&doc, &v, doc.bounds(), 1, Look::default(), None).expect("solo Blue");
     assert_eq!(solo[1].a(), 255, "opaque so the composite underneath cannot show Red");
     assert_eq!(solo[1], solo[0], "Red pixel has no Blue ink, so it matches uninked pixel 0");
     assert_ne!(solo[3], solo[0], "Blue pixel shows Blue channel data");
+
+    // With the colour channels visible, the composite stays the base and Blue tints over it, so a
+    // new spot channel never blacks out the canvas.
+    v.color_hidden = Vec::new();
+    let only_blue = render(&doc, &v, doc.bounds(), 1, Look::default(), None).expect("only Blue eye on");
+    assert_eq!(only_blue[0], Color32::TRANSPARENT, "uninked pixels leave the composite showing");
+    assert_eq!(only_blue[1], Color32::TRANSPARENT, "Red stays out of the picture");
+    assert_ne!(only_blue[3], Color32::TRANSPARENT, "Blue tints over the composite");
+}
+
+/// In a Multichannel document with the colour channels visible, several spot eyes (or one with a
+/// Quick Mask) tint over the composite instead of blanking the canvas to white paper.
+#[test]
+fn multichannel_spot_eyes_with_visible_colors_keep_the_composite() {
+    let mut doc = underbase_spot_doc(ColorMode::Multichannel);
+    let v = ChannelView { alpha_visible: vec![false, true, true], ..Default::default() };
+    assert!(!prints_inks(&doc, &v));
+    let two = render(&doc, &v, doc.bounds(), 1, Look::default(), None).expect("two spot eyes on");
+    assert_eq!(two[0], Color32::TRANSPARENT, "uninked pixels leave the composite showing");
+    assert!(two.iter().any(|p| *p != Color32::TRANSPARENT), "the inks tint");
+
+    let v = ChannelView { alpha_visible: vec![false, true, false], ..Default::default() };
+    let gray = Surface::new(photocraft_color::PixelFormat::new(ColorMode::Grayscale, photocraft_color::SampleType::U8, false));
+    doc.quick_mask = Some(AlphaChannel::new("Quick Mask", gray));
+    assert!(!prints_inks(&doc, &v));
+    let with_quick = render(&doc, &v, doc.bounds(), 1, Look::default(), None).expect("one spot eye and Quick Mask");
+    assert!(with_quick.iter().any(|p| p.a() < 255), "the composite shows through");
 }

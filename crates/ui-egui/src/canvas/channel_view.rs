@@ -261,10 +261,10 @@ fn is_spot_ink(doc: &Document, i: usize) -> bool {
 }
 
 /// Whether `v` shows visible spot channels as inks over white paper (all colour channels hidden,
-/// or a Multichannel document) rather than a single spot shown alone in grayscale.
+/// so the inks are the picture) rather than a single spot shown alone in grayscale. With colour
+/// channels visible the composite stays the base, in Multichannel documents too.
 fn shows_spot_picture(doc: &Document, v: &ChannelView) -> bool {
-    let multichannel = doc.mode == ColorMode::Multichannel;
-    if !multichannel && v.visible_colors(color_count(doc)) > 0 {
+    if v.visible_colors(color_count(doc)) > 0 {
         return false;
     }
     let mut spots = 0usize;
@@ -400,8 +400,8 @@ fn render_with_source(
         return None;
     }
     // Premultiplied RGBA accumulator. When spot channels are the picture (all colour channels
-    // hidden, or a Multichannel document), print the visible inks over white paper; otherwise a
-    // lone channel with no colour channel left shows in grayscale.
+    // hidden), print the visible inks over white paper; otherwise a lone channel with no colour
+    // channel left shows in grayscale.
     let mut solo_quick = false;
     let mut solo_mask = false;
     let mut out: Vec<[f32; 4]> = if spot_base {
