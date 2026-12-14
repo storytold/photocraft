@@ -33,6 +33,23 @@ fn deferred_tool_preset_action_runs_followup_brush_step() {
     assert_eq!(s.tools.brush.size, 73.0);
 }
 
+/// Headless replay of a deferred tool-preset pick has no shell to take the brush over: the engine
+/// applies it and drops the library selection, even when the recorded brush step is gone.
+#[test]
+fn headless_deferred_tool_preset_applies_its_brush_and_clears_the_library_selection() {
+    let mut s = Session::new();
+    s.execute("tools.setBrush", json!({"preset": "Chalk"})).unwrap();
+    assert_eq!(s.tools.current_preset.as_deref(), Some("Chalk"));
+    let preset = s.execute("tool.presets.new", json!({"name": "Action Brush", "tool": "brush", "options": {"brush": {"size": 73.0}}})).unwrap();
+
+    s.execute("tool.presets.select", json!({"preset": preset["name"], "deferBrush": true})).unwrap();
+
+    assert_eq!(s.tools.brush.size, 73.0);
+    assert_eq!(s.tools.current_preset, None);
+    assert_eq!(s.tools.current_preset_occurrence, 0);
+    assert!(s.tools.pending_preset_entry.is_none());
+}
+
 /// CopyCat's shape: Edit Contents, change the contents, Save. The Save step has no file to
 /// write: it updates the smart object, headless too.
 #[test]

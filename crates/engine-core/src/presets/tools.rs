@@ -268,25 +268,32 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
             crate::commands::color_param(CMD, &t.options, "foreground", s.tools.foreground)?
         }
     };
+    // The brush is applied here unless the desktop shell takes it over: it hands over its
+    // destination brush (staged or as `brushBase`) and applies the brush itself after switching
+    // tools. Headless replay (CLI, MCP) has no shell, so it applies the brush now.
+    let mut apply_brush = true;
     if defer_brush && let Some(patch) = t.options.get("brush").filter(|b| b.is_object()) {
-        // Defer mutation until the shell has selected the target tool, but keep the usual
-        // reject-before-foreground behavior for malformed stored brush data.
-        let base = match s.take_tool_preset_brush_base(name) {
-            Some(base) => base,
-            None => match p.get("brushBase") {
-                Some(value) => {
-                    serde_json::from_value::<photocraft_paint::BrushSettings>(value.clone()).map_err(|e| bad(CMD, format!("invalid destination brush: {e}")))?
-                }
-                None => (*s.tools.brush).clone(),
-            },
-        };
-        let mut brush = brush_over(&base, patch).map_err(|e| bad(CMD, format!("tool preset \"{}\": {e}", t.name)))?;
-        crate::brush_defs::validate_brush(&brush, CMD).map_err(|e| naming(e, &t.name))?;
-        // Match `tools.setBrush`'s preparation boundary before the preset commits its color.
-        // The store caches loaded tiles, so the shell's later application reuses this load.
-        s.load_brush_tips(&mut brush).map_err(|e| bad(CMD, format!("tool preset \"{}\": {e}", t.name)))?;
+        let staged = s.take_tool_preset_brush_base(name);
+        if staged.is_some() || p.get("brushBase").is_some() {
+            apply_brush = false;
+            // Defer mutation until the shell has selected the target tool, but keep the usual
+            // reject-before-foreground behavior for malformed stored brush data.
+            let base = match staged {
+                Some(base) => base,
+                None => match p.get("brushBase") {
+                    Some(value) => serde_json::from_value::<photocraft_paint::BrushSettings>(value.clone())
+                        .map_err(|e| bad(CMD, format!("invalid destination brush: {e}")))?,
+                    None => (*s.tools.brush).clone(),
+                },
+            };
+            let mut brush = brush_over(&base, patch).map_err(|e| bad(CMD, format!("tool preset \"{}\": {e}", t.name)))?;
+            crate::brush_defs::validate_brush(&brush, CMD).map_err(|e| naming(e, &t.name))?;
+            // Match `tools.setBrush`'s preparation boundary before the preset commits its color.
+            // The store caches loaded tiles, so the shell's later application reuses this load.
+            s.load_brush_tips(&mut brush).map_err(|e| bad(CMD, format!("tool preset \"{}\": {e}", t.name)))?;
+        }
     }
-    if let Some(b) = t.options.get("brush").filter(|b| b.is_object()).filter(|_| !defer_brush) {
+    if let Some(b) = t.options.get("brush").filter(|b| b.is_object()).filter(|_| apply_brush) {
         super::call(s, "tools.setBrush", json!({"brush": b}))?;
         // A tool preset stores brush settings, not a brush-library selection. Keep Update Brush
         // from treating the previous library preset as the source of this stored brush.

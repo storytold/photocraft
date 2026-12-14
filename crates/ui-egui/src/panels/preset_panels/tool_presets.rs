@@ -268,7 +268,8 @@ mod tests {
         assert_eq!(app.session.tools.current_preset, None);
     }
 
-    /// `deferBrush` delays only the brush; the regular command path still applies it immediately.
+    /// `deferBrush` delays only the brush while the shell takes it over (it hands over its
+    /// destination brush); the regular command path still applies it immediately.
     #[test]
     fn engine_tool_preset_selection_only_defers_the_brush_when_requested() {
         let mut app = app();
@@ -285,6 +286,7 @@ mod tests {
         )
         .unwrap();
 
+        assert!(app.session.stage_tool_preset_brush_base("Deferred Brush", before_brush.clone()));
         app.run("tool.presets.select", json!({"preset": "Deferred Brush", "deferBrush": true})).unwrap();
         assert_eq!(*app.session.tools.brush, before_brush);
         assert_ne!(app.session.tools.foreground, before_color, "foreground still applies immediately");
