@@ -940,7 +940,7 @@ pub(super) fn inactive_eyedropper_owns(app: &PhotocraftApp, host: CanvasHost) ->
 /// first, so a fed stroke shows in the pass's picture), and a pan or a Zoom click follows into the other windows when
 /// Scroll All Windows or Zoom All Windows asks.
 pub(crate) fn after_run(app: &mut PhotocraftApp, tools: &mut CanvasTools, host: CanvasHost, response: &ToolHostResponse) {
-    super::paint_tool::drain(app, &mut tools.paint, response);
+    super::paint_tool::drain(app, &mut tools.paint, host.is_primary(app));
     selection::drain(app, &mut tools.selection, response);
     super::eyedropper_tool::drain(app, &mut tools.eyedropper, response);
     crate::vector_ui::host::drain(app, &mut tools.vector, response);
