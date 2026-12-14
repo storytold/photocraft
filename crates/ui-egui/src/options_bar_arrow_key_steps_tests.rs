@@ -2,7 +2,7 @@
 //! Shift+Up and Shift+Down ten, without first going to a multiple of ten (53 goes to 63); Alt+Up and Alt+Down step
 //! like the plain arrows, so a whole-number field never gets a fraction from a key; Ctrl+Up, Ctrl+Down, Page Up and
 //! Page Down change nothing. The range still clamps. The fields opt in with `NumberField::bar_steps` (and the paint
-//! bar's percent fields with `PaintBar::bar_fields`).
+//! bar's percent fields with `PaintBar::bar_steps`).
 
 use egui::accesskit::Role;
 use egui::{Key, Modifiers, Pos2, vec2};
