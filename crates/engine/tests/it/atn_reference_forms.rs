@@ -78,6 +78,9 @@ fn scene(background: bool) -> Session {
         s.execute("layer.new.layer", json!({"name":name})).unwrap();
     }
     s.execute("layer.groupLayers", json!({"name":"G"})).unwrap();
+    // Group Layers opens a one-layer group; the measured stack keeps it collapsed.
+    let g = layer(&s, "G");
+    s.execute("layer.setExpanded", json!({"layer":g,"expanded":false})).unwrap();
     s.execute("layer.new.layer", json!({"name":"L3"})).unwrap();
     assert_eq!(s.active().unwrap().doc.background().is_some(), background);
     s
@@ -102,6 +105,8 @@ fn fixture() -> (Session, u64, u64, u64) {
     let l2 = s.execute("layer.new.layer", json!({"name": "L2"})).unwrap()["layer"].as_u64().unwrap();
     let child = s.execute("layer.new.layer", json!({"name": "Gchild"})).unwrap()["layer"].as_u64().unwrap();
     let group = s.execute("layer.groupLayers", json!({"name": "G"})).unwrap()["layer"].as_u64().unwrap();
+    // Group Layers opens a one-layer group; close it so Gchild is hidden and L3 lands above it.
+    s.execute("layer.setExpanded", json!({"layer": group, "expanded": false})).unwrap();
     s.execute("layer.new.layer", json!({"name": "L3"})).unwrap();
     (s, l2, child, group)
 }
@@ -263,6 +268,9 @@ fn nested_empty_group_boundaries_reparent_at_the_correct_level() {
         s.execute("file.new", json!({"width":4,"height":4,"background":"white"})).unwrap();
         s.execute("layer.new.group", json!({"name":"Inner"})).unwrap();
         s.execute("layer.groupLayers", json!({"name":"Outer"})).unwrap();
+        // Group Layers opens a one-layer group; close it so Top lands at the root.
+        let outer_id = layer(&s, "Outer");
+        s.execute("layer.setExpanded", json!({"layer":outer_id,"expanded":false})).unwrap();
         s.execute("layer.new.layer", json!({"name":"Top"})).unwrap();
         let outer = photocraft_doc::LayerId(layer(&s, "Outer"));
         let inner = photocraft_doc::LayerId(layer(&s, "Inner"));
@@ -390,7 +398,6 @@ fn invalid_comp_indexes_and_unsupported_references_preserve_state() {
         Some(&D::Reference(vec![index("compsClass", u32::MAX)]))
     );
     for (event, reference) in [
-        (AtnEvent::Code(*b"slct"), ReferenceItem::Identifier { class: class("Lyr "), id: 2 }),
         (AtnEvent::Code(*b"slct"), ReferenceItem::Offset { class: class("Lyr "), offset: 1 }),
         (AtnEvent::name("applyComp"), ReferenceItem::Offset { class: class("compsClass"), offset: 0 }),
         (AtnEvent::name("applyComp"), ReferenceItem::Enumerated { class: class("compsClass"), type_id: Id::new("wrong"), value: Id::new("Trgt") }),
@@ -522,4 +529,56 @@ fn forward_ordinal_precondition_checks_the_resolved_layer() {
     let before = s.active().unwrap().doc.layer(b).cloned();
     s.execute("edit.clear", json!({"layer":{"ordinal":"Frwr"}})).unwrap();
     assert_ne!(s.active().unwrap().doc.layer(b).cloned(), before);
+}
+
+/// A Select by layer id names the layer by the id its PSD file gave it, not by the engine's own
+/// layer id; an id no layer has fails and keeps the selection (#12804).
+#[test]
+fn layer_id_selects_the_layer_with_that_psd_id() {
+    let mut s = scene(true);
+    // Ids as a PSD file assigns them, unrelated to the engine's ids.
+    for (name, psd_id) in [("L1", 501), ("L2", 502), ("L3", 503)] {
+        let id = photocraft_doc::LayerId(layer(&s, name));
+        std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).layer_mut(id).unwrap().psd_id = Some(psd_id);
+    }
+    let pick = json!({"layer":layer(&s,"L3")});
+    s.execute("layer.select", pick).unwrap();
+    let reference = ReferenceItem::Identifier { class: class("Lyr "), id: 501 };
+    let action = select(reference.clone());
+    roundtrip(&action, &reference, None);
+    replay(&mut s, &action);
+    assert_eq!(selection(&s)["ids"], json!([layer(&s, "L1")]));
+
+    let added = Descriptor::new("null")
+        .with("null", D::Reference(vec![ReferenceItem::Identifier { class: class("Lyr "), id: 502 }]))
+        .with("selectionModifier", D::Enumerated { type_id: Id::new("selectionModifierType"), value: Id::new("addToSelection") });
+    replay(&mut s, &imported(AtnEvent::name("select"), added));
+    let mut ids = selection(&s)["ids"].as_array().unwrap().clone();
+    ids.sort_by_key(|id| id.as_u64());
+    let mut expected = vec![json!(layer(&s, "L1")), json!(layer(&s, "L2"))];
+    expected.sort_by_key(|id| id.as_u64());
+    assert_eq!(ids, expected);
+
+    let missing = select(ReferenceItem::Identifier { class: class("Lyr "), id: 999 });
+    let before = selection(&s);
+    assert!(s.execute(&missing.steps[0].command, missing.steps[0].params.clone()).is_err());
+    assert_eq!(selection(&s), before);
+}
+
+/// Only Select reads an id back as a PSD layer id, so only a Select by `psdId` saves as an id: an
+/// engine layer id, or a `psdId` on a Move (which reads ids as engine ids), would play back on
+/// another layer. Those steps are skipped on save instead (#12804).
+#[test]
+fn only_a_select_by_psd_id_saves_as_a_layer_id() {
+    let step = |command: &str, params: Value| Action::new("Select", vec![ActionStep::new(command, params)]);
+    for action in [
+        step("layer.select", json!({"layer":7})),
+        step("layer.translate", json!({"layer":{"psdId":501},"dx":1,"dy":0})),
+        step("layer.arrange.bringToFront", json!({"layer":{"psdId":501}})),
+    ] {
+        let (_, skipped) = atn_cmds::export("References", &[&action], &[], true).unwrap();
+        assert!(!skipped.is_empty(), "{:?}", action.steps);
+    }
+    let reference = ReferenceItem::Identifier { class: class("Lyr "), id: 501 };
+    roundtrip(&step("layer.select", json!({"layer":{"psdId":501}})), &reference, None);
 }

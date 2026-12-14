@@ -3,7 +3,9 @@
 //! The snap targets and the snapping itself are the framework's (`SnapTargets`); this module
 //! gives the app the layer bounds they are built from.
 
+use photocraft_doc::text::{Orientation, TextShape};
 use photocraft_doc::{Document, LayerContent, LayerId};
+use photocraft_geom::Point;
 
 /// Bounds of a layer for snapping: what Free Transform would show (`None` for empty layers,
 /// groups and maskless adjustment layers).
@@ -24,6 +26,32 @@ pub fn target_rect_of(doc: &Document, l: &photocraft_doc::Layer) -> Option<[f64;
         return to_rect(a.rect);
     }
     snappable(l).then(|| crate::transform_cmds::whole_layer_bounds(doc, l)).and_then(to_rect)
+}
+
+/// Unrounded glyph bounds and the first baseline origin of upright horizontal point type.
+pub struct PointTypeGuides {
+    pub glyphs: [f64; 4],
+    pub origin: [f64; 2],
+}
+
+/// Read axis-aligned point text from the shared layout without waiting for its initial font scan.
+pub fn point_type_guides(doc: &Document, layer: &photocraft_doc::Layer) -> Option<PointTypeGuides> {
+    let LayerContent::Text(text) = &layer.content else { return None };
+    let [a, b, c, d, _, _] = text.transform.m;
+    if text.shape != TextShape::Point || text.orientation != Orientation::Horizontal || text.warp.is_some() || b != 0.0 || c != 0.0 || a == 0.0 || d == 0.0 {
+        return None;
+    }
+    let engine = photocraft_text::try_shared()?;
+    let mut layout = engine.lock().unwrap_or_else(std::sync::PoisonError::into_inner).layout(text, doc.resolution_dpi);
+    let baseline = f64::from(layout.lines.first()?.baseline);
+    layout.decorations.clear();
+    let [x0, y0, x1, y1] = photocraft_text::render::ink_bounds(&layout)?;
+    let first = text.transform.apply(Point::new(x0, y0));
+    let last = text.transform.apply(Point::new(x1, y1));
+    let origin = text.transform.apply(Point::new(0.0, baseline));
+    let glyphs = [first.x.min(last.x), first.y.min(last.y), first.x.max(last.x), first.y.max(last.y)];
+    let origin = [origin.x, origin.y];
+    (glyphs.into_iter().chain(origin).all(f64::is_finite) && glyphs[0] < glyphs[2] && glyphs[1] < glyphs[3]).then_some(PointTypeGuides { glyphs, origin })
 }
 
 fn snappable(l: &photocraft_doc::Layer) -> bool {

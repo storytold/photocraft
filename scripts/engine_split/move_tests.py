@@ -33,7 +33,7 @@ doesn't run the crate's commands.
 import os, re, sys, collections
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from rust_source import mask, block_end, test_regions, CFG_TEST, MOD_DECL, module_file, git_show, inline_mods
+from rust_source import mask, block_end, test_regions, CFG_TEST, MOD_DECL, module_file, git_show, inline_mods, repo_path
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 SRC = ROOT + "/crates/engine-core/src"
@@ -384,7 +384,7 @@ def _traits():
                     src = mask(open(os.path.join(dp, f)).read())
                 except Exception:
                     continue
-                for t in re.finditer(r"\btrait\s+([A-Za-z0-9_]+)[^{;]*\{", src):
+                for t in re.finditer(r"\btrait\s+([A-Za-z0-9_]++)[^{;]*+\{", src):
                     out[t.group(1)] |= set(re.findall(r"\bfn\s+([A-Za-z0-9_]+)", src[t.end() : block_end(src, t.start())]))
     return out
 
@@ -422,20 +422,69 @@ def prune_tree(t, used, parent=""):
     return (seg, None, nk)
 
 
+_USE_START = re.compile(r"#\[|pub|use")
+
+
+def _use_at(text, p):
+    """The `use` item that begins exactly at `p` (attributes, then an optional `pub` or
+    `pub(..)`, then `use`), as (start, attributes, `pub(..) use `, body); None if there is none."""
+    i = p
+    while text.startswith("#[", i):
+        close = text.find("]", i + 2)
+        if close < 0:
+            return None
+        i = close + 1
+        while i < len(text) and text[i].isspace():
+            i += 1
+    head = i
+    if text.startswith("pub", i):
+        i += 3
+        if text.startswith("(", i):
+            close = text.find(")", i + 1)
+            if close >= 0:
+                i = close + 1
+        gap = i
+        while i < len(text) and text[i].isspace():
+            i += 1
+        if i == gap:
+            return None
+    if not text.startswith("use", i):
+        return None
+    i += 3
+    gap = i
+    while i < len(text) and text[i].isspace():
+        i += 1
+    end = text.find(";", i)
+    if i == gap or end < 0:
+        return None
+    return p, text[p:head], text[head:i], text[i:end]
+
+
+def find_use(text):
+    """The first `use` item: (start, attributes, `pub(..) use `, body), or None. Each place a
+    `#[`, `pub` or `use` begins is tried once, by hand, so attribute text is skipped whole and no
+    pattern has to backtrack."""
+    for m in _USE_START.finditer(text):
+        found = _use_at(text, m.start())
+        if found:
+            return found
+    return None
+
+
 def prune_use(text, used):
-    m = re.search(r"((?:#\[[^\]]*\]\s*)*)((?:pub(?:\([^)]*\))?\s+)?use\s+)([^;]*);", text, re.S)
-    if not m:
+    found = find_use(text)
+    if not found:
         return text
-    body = m.group(3).strip()
-    if "cfg(" in m.group(1):
+    start, attrs, head, body = found
+    if "cfg(" in attrs:
         return text
-    tree, _ = parse_use_tree(body + ";")
+    tree, _ = parse_use_tree(body.strip() + ";")
     p = prune_tree(tree, used)
     if not p:
         return ""
     # keep leading comments of the original text
-    lead = text[: m.start()]
-    return lead + m.group(1) + m.group(2) + print_use_tree(p) + ";"
+    lead = text[:start]
+    return lead + attrs + head + print_use_tree(p) + ";"
 
 
 # ---- main -------------------------------------------------------------------------------------
@@ -462,7 +511,7 @@ def parent_info(pf):
             continue
         if it.kind == "use":
             t = gs[it.hdr:it.end]
-            tree, _ = parse_use_tree(re.match(r"(?:pub(?:\([^)]*\))?\s+)?use\s+([^;]*);", t, re.S).group(1).strip() + ";")
+            tree, _ = parse_use_tree(re.match(r"(?:pub(?:\([^)]*+\))?+\s++)?+use\s++([^;]*+);", t, re.S).group(1).strip() + ";")
             names = []
 
             def leaves(tr):
@@ -504,7 +553,7 @@ def resolve_super_use(t, node, ctx, used):
     if parent_unit(node):
         return ""
     visible, private = parent_info(parent_file(node))
-    m = re.search(r"((?:pub(?:\([^)]*\))?\s+)?use\s+)([^;]*);", t, re.S)
+    m = re.search(r"((?:pub(?:\([^)]*+\))?+\s++)?+use\s++)([^;]*+);", t, re.S)
     tree, _ = parse_use_tree(m.group(2).strip() + ";")
     parent = ctx["parent"]
     leaves = []
@@ -554,8 +603,12 @@ def parent_path(unit):
     return "photocraft_engine::" + "::".join(p) + "::"
 
 
+def read_list(path):
+    return sys.stdin.read() if path == "-" else repo_path(path).read_text(encoding="utf-8")
+
+
 def move(tsv):
-    names = [l.split("\t")[0] for l in open(tsv).read().splitlines() if l.strip() and not l.startswith("#")]
+    names = [l.split("\t")[0] for l in read_list(tsv).splitlines() if l.strip() and not l.startswith("#")]
     units, tests = build_units()
     UNITS[:] = units
     found, missing = {}, []
@@ -677,7 +730,7 @@ def top_names(text):
     out = set()
     for it in parse(text, mask(text), 0, len(text)):
         if it.kind == "use":
-            m = re.search(r"\buse\s+([^;]*);", text[it.hdr : it.end], re.S)
+            m = re.search(r"\buse\s++([^;]*+);", text[it.hdr : it.end], re.S)
             if m:
                 tree, _ = parse_use_tree(m.group(1).strip() + ";")
                 out |= use_leaves(tree)
@@ -747,7 +800,7 @@ def parent_uses(u, body):
     items = parse(gs, gm, 0, len(gs))
     local = {it.name for it in items if it.kind == "mod" and it.name}
     have = set()
-    for mm in re.finditer(r"\buse\s+([^;]*);", body):
+    for mm in re.finditer(r"\buse\s++([^;]*+);", body):
         for w in re.findall(r"[A-Za-z_]\w*(?!\w|\s*::)", re.sub(r"[A-Za-z_]\w*\s+as\s+", "", mm.group(1))):
             have.add(w)
     for mm in re.finditer(r"\b(?:fn|struct|enum|const|static|type|trait)\s+([A-Za-z_]\w*)", body):
@@ -760,7 +813,7 @@ def parent_uses(u, body):
         if it.kind != "use" or ("cfg(" in it.attrs and not it.cfg_test) or "pub" in gs[it.hdr:it.hdr + 4]:
             continue
         t = gs[it.hdr:it.end]
-        mm = re.match(r"use\s+([^;]*);", t, re.S)
+        mm = re.match(r"use\s++([^;]*+);", t, re.S)
         first = re.match(r"[A-Za-z_]\w*", mm.group(1).strip())
         if not first or first.group(0) in local or first.group(0) in ("self", "super"):
             continue
@@ -1006,7 +1059,7 @@ def crate_ids(crate):
             found = set(re.findall(r'(?:\b\w+!\(\s*|\bid:\s*)"([a-z][A-Za-z0-9_]*\.[A-Za-z0-9_.]+)"', src))
             consts = dict(re.findall(r'\bconst\s+([A-Z_][A-Z0-9_]*)\s*:\s*&(?:\'static\s+)?str\s*=\s*"([^"]*)"', src))
             suffixes = re.findall(r'concat!\(\s*\$\w+\s*,\s*"(\.[^"]*)"\s*\)', src)
-            for f in re.finditer(r"\bfn\s+\w*specs\w*\s*\(", m):
+            for f in re.finditer(r"\bfn\s++(?:(?!specs)\w)*+specs\w*+\s*+\(", m):
                 a, b = m.find("{", f.end()), block_end(m, f.start())
                 strings = string_literals(src, m, a, b) + [consts[w] for w in re.findall(r"\b[A-Z_][A-Z0-9_]*\b", m[a:b]) if w in consts]
                 found |= set(strings) | {x + sfx for x in strings for sfx in suffixes}
@@ -1090,7 +1143,7 @@ def list_tests(crate, previous, old_ref):
     mod_re = re.compile(r"(?<![A-Za-z0-9_])(?:crate::|super::)*(?:cmd::)?(" + "|".join(sorted(crate_modules(crate))) + r")::")
     prev = set()
     if previous:
-        prev = {l.split("\t")[0].split("::")[-1] + "\t" + l.split("\t")[1] for l in open(previous).read().splitlines() if l.strip() and not l.startswith("#")}
+        prev = {l.split("\t")[0].split("::")[-1] + "\t" + l.split("\t")[1] for l in read_list(previous).splitlines() if l.strip() and not l.startswith("#")}
     old = {}
     _, tests = build_units()
     rows, kept, scan_only, prev_only = [], 0, 0, []
@@ -1207,13 +1260,15 @@ def main():
     sub = ap.add_subparsers(dest="mode", required=True)
     p = sub.add_parser("list")
     p.add_argument("crate")
-    p.add_argument("--previous")
+    p.add_argument("--previous", help="checkout-local TSV or - to read stdin")
     p.add_argument("--old-ref", help="the commit the previous run's list was made on; tests and helpers unchanged since keep its verdict")
     p = sub.add_parser("move")
     p.add_argument("crate")
-    p.add_argument("tsv")
+    p.add_argument("tsv", help="checkout-local TSV or - to read stdin")
     p.add_argument("--dry", action="store_true")
     a = ap.parse_args()
+    if re.fullmatch(r"[a-z0-9][a-z0-9-]*", a.crate) is None:
+        ap.error("invalid engine crate name")
     CRATE[0] = a.crate
     if a.mode == "list":
         if a.previous and not a.old_ref:

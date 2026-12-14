@@ -45,6 +45,25 @@ pub(super) fn deselect_finished_work_path(app: &mut PhotocraftApp) {
     }
 }
 
+/// Whether ↩ with the Freeform Pen now follows a stroke into the Work Path. The stroke was committed
+/// on release, so there is no draft to finish: as in Photoshop, ↩ deselects the Work Path and the
+/// next stroke replaces it instead of joining it (#12833). Once per stroke: in any other case (not
+/// measured) ↩ changes nothing here: the Work Path selected in the Paths panel or after Undo or
+/// Redo, a saved path or a layer's path, or a ⌥-click trace still being drawn, which keeps its own ↩.
+pub(super) fn freeform_enter_armed(app: &PhotocraftApp) -> bool {
+    let ready = app.ui.freeform_enter_ready;
+    let after_stroke = app.session.active().is_some_and(|st| ready == Some((st.doc.id, st.revision)) && st.doc.work_path.is_some());
+    after_stroke && app.ui.tool == Tool::FreeformPen && app.ui.pen.is_none() && app.ui.selected_path.as_deref() == Some("work")
+}
+
+/// ↩ the Freeform Pen took while [`freeform_enter_armed`]: deselects the Work Path.
+pub(super) fn freeform_enter(app: &mut PhotocraftApp) {
+    if freeform_enter_armed(app) {
+        app.ui.freeform_enter_ready = None;
+        deselect_finished_work_path(app);
+    }
+}
+
 /// Finish the draft as [`pen_commit`] does. On failure the draft stays as it was, marked
 /// `commit_failed`, and the error is shown and returned.
 pub(super) fn try_pen_commit(app: &mut PhotocraftApp, closed: bool) -> Result<(), String> {
@@ -577,7 +596,9 @@ fn rebuild_live_draft(app: &mut PhotocraftApp) -> Option<EditSubpath> {
 /// Is `pen` a fresh Pen draft that draws straight into the Work Path: one anchor, drawn with the Pen (not the Curvature
 /// Pen) in Path mode with a Path Operation that joins, nothing carried on, no vector mask targeted, and the Work Path
 /// as the destination its finish would pick? A selected saved path and the other operations were not measured and keep
-/// today's draft-until-the-finish route.
+/// today's draft-until-the-finish route. Which operations join this way follows #12890's measured configuration, the Pen
+/// in Path mode after Reset Tool: Combine while that was the default (#7648) and Exclude now that the default is
+/// Exclude Overlapping Shapes (#12905).
 fn starts_live_path(app: &PhotocraftApp, pen: &PenPath) -> bool {
     pen.draft.knots.len() == 1
         && pen.resumes.is_none()
@@ -587,7 +608,7 @@ fn starts_live_path(app: &PhotocraftApp, pen: &PenPath) -> bool {
         && !pen.commit_failed
         && app.ui.tool == Tool::Pen
         && app.ui.tool_options.vector_mode == VectorMode::Path
-        && pen_path_op(&app.ui.tool_options) == Some("combine")
+        && matches!(pen_path_op(&app.ui.tool_options), Some("combine" | "exclude"))
         && targeted_vector_mask(app).is_none()
         && draft_target(app, pen).as_deref().is_none_or(|n| n == "work")
 }
@@ -616,7 +637,7 @@ pub(super) fn start_live_path(app: &mut PhotocraftApp) {
     let index = if append { app.session.active().map_or(0, |st| st.doc.work_path.as_ref().map_or(0, |p| p.subpaths.len())) } else { 0 };
     let mut params = json!({"name": "work", "path": path_json(&pen_path(pen)), "historyName": if append { "New Path Component" } else { "New Work Path" }});
     if append {
-        params["op"] = json!("combine");
+        params["op"] = json!(pen_path_op(&app.ui.tool_options).unwrap_or("combine"));
     }
     if let Err(e) = run_beside_draft(app, "path.set", params) {
         app.ui.status = e;
@@ -638,7 +659,9 @@ pub(super) fn start_live_path(app: &mut PhotocraftApp) {
 
 /// Is `pen` a draft carried on from the end point of an open subpath of the Work Path, drawn live like a fresh one
 /// (#12890)? The press that picked it up is the step "Pick-up Path". The Curvature Pen and Freeform Pen, a saved path,
-/// a vector mask and the other Path Operations were not measured and keep today's route. A Work Path that a finish hid
+/// a vector mask and the remaining Path Operations were not measured and keep today's route (the Path-mode
+/// default Combine and now Exclude both join this way, as #12890 measured after Reset Tool, see
+/// [`starts_live_path`]). A Work Path that a finish hid
 /// (#12892) is not drawn, so nothing can be carried on from it: `resume_target` refuses it the same way, and minting
 /// from it here would put a live path back beside a hidden one.
 fn carries_on_live_path(app: &PhotocraftApp, pen: &PenPath) -> bool {
@@ -648,7 +671,7 @@ fn carries_on_live_path(app: &PhotocraftApp, pen: &PenPath) -> bool {
         && !pen.commit_failed
         && app.ui.tool == Tool::Pen
         && app.ui.tool_options.vector_mode == VectorMode::Path
-        && pen_path_op(&app.ui.tool_options) == Some("combine")
+        && matches!(pen_path_op(&app.ui.tool_options), Some("combine" | "exclude"))
         && targeted_vector_mask(app).is_none()
         && work_path_shown(app)
         && pen.resumes.as_ref().is_some_and(|r| r.layer.is_none() && r.path == "work")
@@ -763,13 +786,28 @@ pub(crate) const PATH_OPS: [(&str, &str, &str); 5] = [
 ];
 
 /// The operation (`path.set` / `shape.create` `op`) a new Pen path is added with; None for a new
-/// shape layer (New Layer, in Shape mode). Path mode has no New Layer: there it combines.
+/// shape layer (New Layer, in Shape mode). Path mode has no New Layer: it takes the Path-mode
+/// operation ([`pen_path_mode_op`]), which defaults to Exclude Overlapping Shapes (#12905) where
+/// this application combined.
 pub(crate) fn pen_path_op(o: &ToolOptions) -> Option<&'static str> {
+    if o.vector_mode != VectorMode::Shape {
+        return Some(pen_path_mode_op(o));
+    }
     let op = PATH_OPS.iter().map(|(v, ..)| *v).find(|v| *v == o.pen_path_op).unwrap_or("newLayer");
-    match op {
-        "newLayer" if o.vector_mode == VectorMode::Shape => None,
-        "newLayer" => Some("combine"),
-        op => Some(op),
+    (op != "newLayer").then_some(op)
+}
+
+/// The Path-mode operation the Pen, the Freeform Pen, the Curvature Pen, Path Selection and Direct
+/// Selection share (#12905): the pick made for Path mode, or `pen_path_op` while none has been made
+/// yet, which is how a settings file from an older build - it had one value for both modes - keeps
+/// the operation it saved. Path mode has no New Layer: an unset value, a saved "newLayer" and an
+/// unknown one all read as Exclude Overlapping Shapes, the reference application's default after
+/// Reset Tool.
+pub(crate) fn pen_path_mode_op(o: &ToolOptions) -> &'static str {
+    let saved = o.pen_path_mode_op.as_deref().unwrap_or(&o.pen_path_op);
+    match PATH_OPS.iter().map(|(v, ..)| *v).find(|v| *v == saved) {
+        Some(op) if op != "newLayer" => op,
+        _ => "exclude",
     }
 }
 
@@ -798,14 +836,37 @@ pub(super) fn tool_in_shape_mode(app: &PhotocraftApp) -> bool {
     }
 }
 
-/// The active tool's resolved operation (see `pen_path_op` and `shape_path_op`).
+/// The active tool's resolved operation (see `pen_path_op`, `pen_path_mode_op` and `shape_path_op`).
+/// Path Selection and Direct Selection make no shape layer, so they read the Path-mode value even
+/// while the Pens happen to be in Shape mode (#12905).
 pub(super) fn tool_path_op(app: &PhotocraftApp) -> Option<&'static str> {
-    if super::shapes::is_shape_tool(app.ui.tool) { shape_path_op(&app.ui.tool_options) } else { pen_path_op(&app.ui.tool_options) }
+    let o = &app.ui.tool_options;
+    if super::shapes::is_shape_tool(app.ui.tool) {
+        shape_path_op(o)
+    } else if tool_in_shape_mode(app) {
+        pen_path_op(o)
+    } else {
+        Some(pen_path_mode_op(o))
+    }
 }
 
-/// The Path Operations setting the active tool keeps: the Shape tools' own, else the Pens'.
-pub(crate) fn path_op_field(app: &mut PhotocraftApp) -> &mut String {
-    if super::shapes::is_shape_tool(app.ui.tool) { &mut app.ui.tool_options.shape_path_op } else { &mut app.ui.tool_options.pen_path_op }
+/// Store a Path Operations pick (the options-bar menu, the `+`/`-` keys or the control channel) for
+/// the active tool: the Shape tools' own value, the Pens' value for the mode they are in, and for
+/// Path Selection and Direct Selection the Path-mode value they share with the Pens (#12905). The
+/// first Shape-mode pick carries over what Path mode had, so the single value an older settings file
+/// wrote does not keep tying the two modes together after one of them is picked again.
+pub(crate) fn set_path_op(app: &mut PhotocraftApp, op: &str) {
+    if super::shapes::is_shape_tool(app.ui.tool) {
+        app.ui.tool_options.shape_path_op = op.into();
+        return;
+    }
+    if tool_in_shape_mode(app) {
+        let carried = pen_path_mode_op(&app.ui.tool_options);
+        app.ui.tool_options.pen_path_mode_op = Some(carried.to_string());
+        app.ui.tool_options.pen_path_op = op.into();
+    } else {
+        app.ui.tool_options.pen_path_mode_op = Some(op.into());
+    }
 }
 
 /// What the Path Operations menu's Merge Shape Components merges, as a command, its params and
@@ -817,7 +878,12 @@ pub(super) fn merge_target(app: &PhotocraftApp) -> Option<(&'static str, Value, 
     if matches!(app.ui.tool, Tool::PathSelection | Tool::DirectSelection) {
         let anchored = crate::path_components::selected(app).filter(|_| app.ui.tool == Tool::DirectSelection).map(|(r, p, _)| (r, p));
         let (r, p) = anchored.or_else(|| crate::direct_select::active_paths(app).into_iter().next())?;
-        return Some(("path.mergeShapeComponents", r.params(app), p.components().len()));
+        let mut params = r.params(app);
+        // Path Selection's merge is the reference's "Combine Path Components" step (#13290).
+        if app.ui.tool == Tool::PathSelection {
+            params["stepName"] = json!("Combine Path Components");
+        }
+        return Some(("path.mergeShapeComponents", params, p.components().len()));
     }
     let st = app.session.active()?;
     if tool_in_shape_mode(app) {
@@ -882,10 +948,18 @@ pub(super) fn freeform_finish_continued(app: &mut PhotocraftApp, points: &[[f64;
         pen = joined;
     }
     pen.owner = Some(owner);
-    if let Err(e) = commit_path_named(app, &pen, closed, true) {
-        app.ui.pen = Some(PenPath { commit_failed: true, freeform_origin: true, ..pen });
-        app.ui.status = e;
-        app.ui.status_error = true;
+    // A targeted vector mask takes the stroke whatever path is selected, so it is not a stroke into the Work Path.
+    let into_work_path = pen.owner.as_ref().is_some_and(|o| !o.vector_mask && matches!(&o.target, super::PenTarget::Path { name, .. } if name == "work"));
+    match commit_path_named(app, &pen, closed, true) {
+        // Only a stroke into the Work Path arms ↩: a saved path or a new shape layer does not.
+        Ok(()) => {
+            app.ui.freeform_enter_ready = app.session.active().filter(|_| into_work_path).map(|st| (st.doc.id, st.revision));
+        }
+        Err(e) => {
+            app.ui.pen = Some(PenPath { commit_failed: true, freeform_origin: true, ..pen });
+            app.ui.status = e;
+            app.ui.status_error = true;
+        }
     }
 }
 
@@ -968,15 +1042,17 @@ fn commit_path_named(app: &mut PhotocraftApp, pen: &PenPath, closed: bool, freef
 /// the draft's `owner` captured when drawing began, then put the current ones back (the Paths
 /// panel selection stays as `f` left it).
 fn as_owner<R>(app: &mut PhotocraftApp, owner: &PenOwner, f: impl FnOnce(&mut PhotocraftApp) -> R) -> R {
-    let options = std::mem::replace(&mut app.ui.tool_options, owner.options.clone());
+    let options = std::mem::replace(&mut *app.ui.tool_options, owner.options.clone());
     let vector_mask = std::mem::replace(&mut app.ui.vector_mask_target, owner.vector_mask);
     app.ui.selected_path = match &owner.target {
         super::PenTarget::Path { name, append } => append.then(|| name.clone()),
         _ => None,
     };
     app.session.set_active_layer(owner.layer);
+    let inks = app.session.tools.cmyk_roles[0];
     let foreground = std::mem::replace(&mut app.session.tools.foreground, owner.foreground);
     let background = std::mem::replace(&mut app.session.tools.background, owner.background);
+    set_role_inks(app, owner.inks);
     let channel = app.session.active().map(|st| st.channel_view.target);
     if let Some(st) = app.session.active_mut() {
         st.channel_view.target = if matches!(owner.target, super::PenTarget::VectorMask(_)) {
@@ -991,9 +1067,20 @@ fn as_owner<R>(app: &mut PhotocraftApp, owner: &PenOwner, f: impl FnOnce(&mut Ph
     }
     app.session.tools.foreground = foreground;
     app.session.tools.background = background;
-    app.ui.tool_options = options;
+    app.session.tools.cmyk_roles[0] = inks;
+    *app.ui.tool_options = options;
     app.ui.vector_mask_target = vector_mask;
     result
+}
+
+fn set_role_inks(app: &mut PhotocraftApp, inks: [Option<[f32; 4]>; 2]) {
+    for (role, inks) in inks.into_iter().enumerate() {
+        if let Some(inks) = inks {
+            app.session.tools.remember_role_cmyk(role, inks);
+        } else {
+            app.session.tools.clear_role_cmyk(role);
+        }
+    }
 }
 
 /// Make Shape on a Pen draft (#10934), as one History step: a draft begun in Shape mode is
@@ -1046,3 +1133,7 @@ mod shape_open_path_fill_tests;
 #[cfg(test)]
 #[path = "pen_history_steps_tests.rs"]
 mod pen_history_steps_tests;
+
+#[cfg(test)]
+#[path = "freeform_enter_deselects_tests.rs"]
+mod freeform_enter_deselects_tests;

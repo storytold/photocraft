@@ -97,7 +97,7 @@ impl<'a> LayerStyleSource<'a> {
 }
 
 /// The document's `revision` mixed with what the preview shows beyond the document's pixels.
-fn revision_of(revision: u64, layer: &Layer) -> u64 {
+pub(crate) fn revision_of(revision: u64, layer: &Layer) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     (revision, layer.id.0, layer.opacity.to_bits(), layer.fill_opacity.to_bits(), layer.blend).hash(&mut hasher);
@@ -131,7 +131,7 @@ fn rect(r: PixelRect) -> Rect {
 /// Composite the resampled `content` with `work`'s style and blend mode over `plan.shown`.
 /// `preview` supplies the layers below the moving layer; `doc` gives global light and patterns.
 /// `None` when `content` does not fill its rectangle.
-fn compose(
+pub(crate) fn compose(
     preview: &Document,
     doc: &Document,
     work: &Layer,
@@ -152,6 +152,7 @@ fn compose(
     // The maps hold what every pixel needs of its surroundings, so the style is laid over the
     // content band by band, in parallel, as the compositor does tile by tile.
     let shown = rect(plan.shown);
+    let quantum = photocraft_compose::adjustment_quantum(doc.depth);
     let width = shown.width() as usize;
     let stationary = (!matches!(work.blend, BlendMode::Normal | BlendMode::PassThrough) && reaches_backdrop(doc, work.id))
         .then(|| scaled_backdrop_with_cache(preview, shown, plan.scale, backdrop_cache, preview_revision));
@@ -161,7 +162,7 @@ fn compose(
         let band = Rect::new(shown.x0, y0, shown.x1, y0.saturating_add((px.len() / width.max(1)) as i32));
         let backdrop = stationary.as_ref().map(|source| crop(source, band));
         let mut over = backdrop.clone().unwrap_or_else(|| Buffer::transparent(band));
-        effects::composite_with_effects(work, &crop(&content, band), &mut over, &maps, bounds, &doc.patterns);
+        effects::composite_with_effects(work, &crop(&content, band), &mut over, &maps, bounds, &doc.patterns, quantum);
         if let Some(backdrop) = backdrop.as_ref() {
             for (result, backdrop) in over.px.iter_mut().zip(&backdrop.px) {
                 *result = overlay_without_backdrop(*result, *backdrop);
@@ -362,7 +363,7 @@ fn bands<T: Send>(out: &mut [T], len: usize, band: impl Fn(usize, &mut [T]) + Sy
 }
 
 /// `buf` as premultiplied texels.
-fn image(buf: &Buffer) -> ColorImage {
+pub(crate) fn image(buf: &Buffer) -> ColorImage {
     let (w, h) = (buf.rect.width() as usize, buf.rect.height() as usize);
     let mut px = vec![Color32::TRANSPARENT; w * h];
     bands(&mut px, w, |y, row| {
@@ -624,7 +625,15 @@ mod tests {
         let anchor = (f64::from(bounds.x0), f64::from(bounds.y0));
         let maps = effects::build_maps(&work, shape, content_rect, &doc.global_light, &TextureCtx { rect: content_rect, patterns: &doc.patterns, anchor });
         let mut whole = Buffer::transparent(shown);
-        effects::composite_with_effects(&work, &crop(&content, shown), &mut whole, &maps, bounds, &doc.patterns);
+        effects::composite_with_effects(
+            &work,
+            &crop(&content, shown),
+            &mut whole,
+            &maps,
+            bounds,
+            &doc.patterns,
+            photocraft_compose::adjustment_quantum(doc.depth),
+        );
         assert!(banded.pixels == image(&whole).pixels, "banded and whole composites differ");
         assert!(banded.pixels.iter().any(|p| is(*p, RED)) && banded.pixels.iter().any(|p| is(*p, GREEN)) && banded.pixels.iter().any(|p| is(*p, FILL)));
     }

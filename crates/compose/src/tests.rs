@@ -1137,14 +1137,28 @@ fn hue_saturation_roundtrips_and_desaturates() {
     }
     let mut buf = Buffer::filled(Rect::new(0, 0, 1, 1), [0.8, 0.3, 0.1, 1.0]);
     adjust::apply(
-        &Adjustment::HueSaturation { hue: 0.0, saturation: -100.0, lightness: 0.0, colorize: false, ranges: photocraft_doc::adjust::HueRange::defaults() },
+        &Adjustment::HueSaturation {
+            hue: 0.0,
+            saturation: -100.0,
+            lightness: 0.0,
+            colorize: false,
+            ranges: photocraft_doc::adjust::HueRange::defaults(),
+            inactive: None,
+        },
         &mut buf,
     );
     let p = buf.px[0];
     assert!((p[0] - p[1]).abs() < 1e-5 && (p[1] - p[2]).abs() < 1e-5);
     let mut buf = Buffer::filled(Rect::new(0, 0, 1, 1), [1.0, 0.0, 0.0, 1.0]);
     adjust::apply(
-        &Adjustment::HueSaturation { hue: 120.0, saturation: 0.0, lightness: 0.0, colorize: false, ranges: photocraft_doc::adjust::HueRange::defaults() },
+        &Adjustment::HueSaturation {
+            hue: 120.0,
+            saturation: 0.0,
+            lightness: 0.0,
+            colorize: false,
+            ranges: photocraft_doc::adjust::HueRange::defaults(),
+            inactive: None,
+        },
         &mut buf,
     );
     assert!(close4(buf.px[0], [0.0, 1.0, 0.0, 1.0]));
@@ -1386,7 +1400,7 @@ fn only_cmyk_stacks_with_ink_adjustments_render_on_their_inks() {
 fn cmyk_hue_saturation_and_color_balance_keep_the_black_ink() {
     use photocraft_color::convert::cmyk_to_rgb;
     let ranges = photocraft_doc::adjust::HueRange::defaults();
-    let hue = Adjustment::HueSaturation { hue: 40.0, saturation: 25.0, lightness: -10.0, colorize: false, ranges: ranges.clone() };
+    let hue = Adjustment::HueSaturation { hue: 40.0, saturation: 25.0, lightness: -10.0, colorize: false, ranges: ranges.clone(), inactive: None };
     let balance =
         Adjustment::ColorBalance { shadows: [20.0, -10.0, 0.0], midtones: [-15.0, 10.0, 30.0], highlights: [0.0, 0.0, -20.0], preserve_luminosity: true };
     for adj in [hue, balance] {
@@ -1407,7 +1421,7 @@ fn cmyk_hue_saturation_and_color_balance_keep_the_black_ink() {
         assert!((0..3).all(|i| (got[i] - want[i]).abs() < 1e-3), "{}: {got:?} vs {want:?}", adj.label());
     }
     // Colorize separates its colour again (black included), so it stays on the screen colour.
-    let colorize = Adjustment::HueSaturation { hue: -160.0, saturation: 40.0, lightness: 5.0, colorize: true, ranges };
+    let colorize = Adjustment::HueSaturation { hue: -160.0, saturation: 40.0, lightness: 5.0, colorize: true, ranges, inactive: None };
     assert!(!adjust::cmy_adjustment(&colorize) && !adjust::cmyk_channel_adjustment(&colorize));
 }
 
@@ -1724,6 +1738,26 @@ fn frame_stroke_bounds_hold_its_mitered_corners() {
     }
 }
 
+/// A group whose layer mask reveals everything and holds no pixels lays its effects out over the
+/// document, as Photoshop does; without a mask (or with a hide-all or disabled one) its effects
+/// keep its children's bounds, and a pixel layer keeps its own bounds whatever its mask.
+#[test]
+fn a_reveal_all_group_mask_lays_effects_out_over_the_document() {
+    let canvas = Rect::new(0, 0, 40, 40);
+    let child = solid_layer("sq", Rect::new(10, 10, 30, 30), [1.0, 0.0, 0.0, 1.0]);
+    let mut grp = Layer::group("g", vec![child.clone()]);
+    assert_eq!(effects_frame(&grp, canvas), Rect::new(10, 10, 30, 30));
+    grp.mask = Some(LayerMask::reveal_all());
+    assert_eq!(effects_frame(&grp, canvas), canvas);
+    grp.mask = Some(LayerMask { enabled: false, ..LayerMask::reveal_all() });
+    assert_eq!(effects_frame(&grp, canvas), Rect::new(10, 10, 30, 30));
+    grp.mask = Some(LayerMask::hide_all());
+    assert_eq!(effects_frame(&grp, canvas), Rect::new(10, 10, 30, 30));
+    let mut pixels = child;
+    pixels.mask = Some(LayerMask::reveal_all());
+    assert_eq!(effects_frame(&pixels, canvas), Rect::new(10, 10, 30, 30));
+}
+
 #[test]
 fn an_empty_frames_effects_follow_its_stroke() {
     // No children: the frame's drop shadow is shaped by its stroke alone.
@@ -1752,6 +1786,22 @@ fn drop_shadow_uses_global_light_and_knockout() {
         s.knocks_out = false;
     }
     assert!(close4(px(&d, 20, 28), [0.0, 0.0, 0.0, 1.0]));
+}
+
+/// Layer Knocks Out Drop Shadow below 100 % fill: Photoshop keeps the shadow out from under the
+/// whole shape, not in proportion to the see-through fill, so the inside of a 50 % fill layer is
+/// exactly as bright as with no shadow. At 100 % fill the layer covers it anyway.
+#[test]
+fn partial_fill_knocks_the_drop_shadow_out_wholly() {
+    let mut d = fx_doc(vec![Effect::DropShadow(shadow(5.0, 90.0))]);
+    d.layers[1].fill_opacity = 0.5;
+    let mut bare = d.clone();
+    bare.layers[1].effects.items.clear();
+    assert!(close4(px(&bare, 20, 28), [1.0, 0.5, 0.5, 1.0]), "{:?}", px(&bare, 20, 28));
+    assert!(close4(px(&d, 20, 28), px(&bare, 20, 28)), "no shadow under the layer: {:?}", px(&d, 20, 28));
+    assert!(close4(px(&d, 20, 32), [0.0, 0.0, 0.0, 1.0]), "the shadow outside the shape: {:?}", px(&d, 20, 32));
+    d.layers[1].fill_opacity = 1.0;
+    assert!(close4(px(&d, 20, 28), [1.0, 0.0, 0.0, 1.0]), "{:?}", px(&d, 20, 28));
 }
 
 #[test]
@@ -3552,7 +3602,7 @@ fn shape_layer_gradients_match_fill_layers() {
         if unsorted {
             stops.reverse();
         }
-        Fill::Gradient { stops, angle: 30.0, scale: 1.7, style, reverse: false, opacity_stops, midpoints, offset, dither, align }
+        Fill::Gradient { stops, angle: 30.0, scale: 1.7, style, reverse: false, opacity_stops, midpoints, offset, dither, align, interpolation: None }
     };
     let styles = [GradientStyle::Linear, GradientStyle::Radial, GradientStyle::Angle, GradientStyle::Reflected, GradientStyle::Diamond];
     // (name, midpoints, opacity stops, centre offset, dither, unsorted stops) per case.
@@ -3918,7 +3968,7 @@ fn rendering_restores_the_lab_mix_flag_it_found() {
 /// Vibrance of an 8-bit sRGB colour (0–255 in and out).
 fn vibrance_255(c: [f32; 3], vibrance: f32, saturation: f32) -> [f32; 3] {
     let mut buf = Buffer::filled(Rect::new(0, 0, 1, 1), [c[0] / 255.0, c[1] / 255.0, c[2] / 255.0, 1.0]);
-    adjust::apply(&Adjustment::Vibrance { vibrance, saturation }, &mut buf);
+    adjust::apply(&Adjustment::Vibrance { vibrance, saturation, temperature: 0.0, tint: 0.0, use_legacy: true }, &mut buf);
     let p = buf.px[0];
     [p[0] * 255.0, p[1] * 255.0, p[2] * 255.0]
 }
@@ -3989,8 +4039,10 @@ fn clipped_brightness_and_desaturation_whiten_a_lighter_color_logo() {
     let mut logo = solid_layer("logo", Rect::new(0, 0, 1, 1), yellow);
     logo.blend = BlendMode::LighterColor;
     d.layers.push(logo);
-    for adj in [Adjustment::BrightnessContrast { brightness: 150.0, contrast: 0.0, legacy: false }, Adjustment::Vibrance { vibrance: 0.0, saturation: -100.0 }]
-    {
+    for adj in [
+        Adjustment::BrightnessContrast { brightness: 150.0, contrast: 0.0, legacy: false },
+        Adjustment::Vibrance { vibrance: 0.0, saturation: -100.0, temperature: 0.0, tint: 0.0, use_legacy: true },
+    ] {
         let mut l = Layer::new("adj", LayerContent::Adjustment(adj));
         l.clipped = true;
         d.layers.push(l);
@@ -4220,8 +4272,8 @@ fn lab_flatten_keeps_the_stored_values() {
 fn lab_stacks_with_other_layers_keep_the_rgb_compositor() {
     let lab = [0.6, 0.5, 0.5];
     assert!(native_lab::LabStack::new(&lab_stack(lab, SampleType::U8, vec![Adjustment::Invert])).is_some_and(|s| s.adjusts()));
-    let hue = Adjustment::HueSaturation { hue: 30.0, saturation: 0.0, lightness: 0.0, colorize: false, ranges: photocraft_doc::adjust::HueRange::defaults() };
-    assert!(native_lab::LabStack::new(&lab_stack(lab, SampleType::U8, vec![hue])).is_none());
+    let balance = Adjustment::ColorBalance { shadows: [0.0; 3], midtones: [20.0, 0.0, 0.0], highlights: [0.0; 3], preserve_luminosity: true };
+    assert!(native_lab::LabStack::new(&lab_stack(lab, SampleType::U8, vec![balance])).is_none());
     let mut multiply = lab_stack(lab, SampleType::U8, vec![Adjustment::Invert]);
     if let Some(l) = multiply.layers.last_mut() {
         l.blend = photocraft_color::blend::BlendMode::Multiply;
@@ -4486,6 +4538,78 @@ fn one_colour_areas_reduce_like_composited_ones() {
     }
 }
 
+/// Stored but disabled masks and effects have the same reduction eligibility as absent ones.
+fn reduction_decoration(layer: &mut Layer, kind: usize, enabled: bool) {
+    match kind {
+        0 | 1 => {
+            let mut mask = LayerMask::reveal_all();
+            mask.enabled = enabled;
+            mask.feather = if kind == 0 { 0.0 } else { 3.0 };
+            // Every tile has different values; a disabled mask must not enter uniformity scans.
+            for y in 0..512 {
+                mask.surface.fill_rect(Rect::new(0, y, 768, y + 1), &[if y % 2 == 0 { 0.0 } else { 1.0 }]);
+            }
+            layer.mask = Some(mask);
+        }
+        2 => {
+            use photocraft_doc::vector::{Path, Subpath, VectorMask};
+            let mut mask = VectorMask::new(Path::new(vec![Subpath::polygon(&[(200.0, 100.0), (500.0, 100.0), (500.0, 400.0)])]));
+            mask.enabled = enabled;
+            layer.vector_mask = Some(mask);
+        }
+        _ => {
+            let mut effect = stroke(2.0, StrokePosition::Outside);
+            effect.set_enabled(enabled);
+            layer.effects.items.push(effect);
+        }
+    }
+}
+
+/// Checks disabled-decoration reduction and damage pixels against the regular compositor.
+#[test]
+fn disabled_decorations_keep_sparse_reduction_and_damage_pixels() {
+    for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
+        let mut base = Document::with_background("sparse", Size::new(768, 512), ColorMode::Rgb, depth, Color::WHITE);
+        let mut paint = Layer::raster("paint", PixelFormat::RGBA8.with_sample(depth));
+        paint.surface_mut().unwrap().fill_rect(Rect::new(260, 120, 276, 136), &[1.0, 0.0, 0.0, 1.0]);
+        base.layers.push(paint);
+        let mut absent_stats = ReducedStats::default();
+        let absent = render_reduced_with(&base, base.bounds(), 51, 37, None, 256, true, &mut absent_stats);
+        assert!(absent_stats.uniform);
+        assert!(absent_stats.composited < base.size.area() / 2);
+        for kind in 0..4 {
+            let mut decorated = base.clone();
+            reduction_decoration(&mut decorated.layers[1], kind, false);
+            let mut stats = ReducedStats::default();
+            let all = render_reduced_with(&decorated, decorated.bounds(), 51, 37, None, 256, true, &mut stats);
+            assert!(stats.uniform, "{depth:?}, decoration {kind}: {stats:?}");
+            assert_eq!(stats.composited, absent_stats.composited, "disabled data must not add source-resolution work");
+            assert_eq!(all.px, absent.px, "{depth:?}, decoration {kind}");
+            let reference = render_reduced_with(&decorated, decorated.bounds(), 51, 37, None, 256, false, &mut ReducedStats::default());
+            assert_eq!(all.to_rgba8().pixels, reference.to_rgba8().pixels, "production quantization: {depth:?}, decoration {kind}");
+            assert_eq!(all.rect, reference.rect);
+            assert_eq!(all.px.len(), reference.px.len());
+            assert!(
+                all.px.iter().zip(&reference.px).all(|(a, b)| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-4)),
+                "float shortcut vs per-pixel: {depth:?}, decoration {kind}"
+            );
+            let damage = Rect::new(250, 110, 288, 144);
+            let part = render_reduced_with(&decorated, decorated.bounds(), 51, 37, Some(damage), 256, true, &mut ReducedStats::default());
+            for y in part.rect.y0..part.rect.y1 {
+                for x in part.rect.x0..part.rect.x1 {
+                    assert_eq!(part.get(x, y), all.get(x, y), "partial reduction: {depth:?}, decoration {kind}");
+                }
+            }
+            // Re-enabled nonlocal decorations still disqualify the shortcut.
+            if kind != 0 {
+                let mut active = base.clone();
+                reduction_decoration(&mut active.layers[1], kind, true);
+                assert!(uniform::UniformAreas::new(&active).is_none(), "active decoration {kind}");
+            }
+        }
+    }
+}
+
 #[test]
 fn layers_that_read_other_pixels_are_composited_pixel_by_pixel() {
     let base = sparse_doc(300, 300);
@@ -4641,21 +4765,22 @@ fn concurrent_effect_identity_misses_compute_once() {
     // Make the existing pure identity hash long enough to expose overlapping misses.
     doc.layers[1].effects.items = vec![Effect::DropShadow(shadow(4.0, 120.0)); 512];
     let layer = &doc.layers[1];
-    let keys = LayerKeys::default();
+    let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(&doc);
+    let cx = Ctx::for_doc(&doc, &patterns);
     let start = std::sync::Barrier::new(8);
     std::thread::scope(|scope| {
         let handles: Vec<_> = (0..8)
             .map(|_| {
                 scope.spawn(|| {
                     start.wait();
-                    keys.identity(layer, Some(&doc))
+                    cx.layer_keys.identity(layer, &cx)
                 })
             })
             .collect();
         let ids: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
         assert!(ids.iter().all(|id| *id == ids[0]));
     });
-    assert_eq!(keys.built.load(std::sync::atomic::Ordering::Relaxed), 1, "concurrent cache misses must compute one memoized identity");
+    assert_eq!(cx.layer_keys.built.load(std::sync::atomic::Ordering::Relaxed), 1, "concurrent cache misses must compute one memoized identity");
 }
 
 #[test]
@@ -4699,7 +4824,7 @@ fn reused_render_matches_previous_allocating_stack() {
             doc.layers.push(layer);
         }
         let mut previous = Buffer::transparent(rect);
-        in_blend_space(false, depth == SampleType::F32, || {
+        in_blend_space(false, depth == SampleType::F32, depth == SampleType::U8, || {
             for layer in &doc.layers {
                 if let LayerContent::Adjustment(adj) = &layer.content {
                     let mut adjusted = previous.clone();
@@ -4980,3 +5105,5 @@ fn align_edges_toggle_rerenders_a_shape_under_a_layer_effect() {
     assert!(!close4(at(&on, 10), at(&on, 11)), "stroke, then fill");
     assert!(!close4(at(&off, 9), [1.0; 4]), "unaligned the stroke covers half of column 9");
 }
+
+mod fx_move;

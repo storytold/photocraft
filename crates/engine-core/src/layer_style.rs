@@ -28,6 +28,31 @@ pub fn gradient_style(s: &str) -> GradientStyle {
     }
 }
 
+/// A gradient stroke's style name: the five of [`gradient_style`] plus `shapeburst`, which runs the
+/// gradient across the stroke's width. `None` for any other name, which the stroke commands
+/// refuse ([`check_stroke_style`]) instead of drawing Linear.
+fn stroke_gradient_style(s: &str) -> Option<GradientStyle> {
+    match s.to_ascii_lowercase().as_str() {
+        "linear" => Some(GradientStyle::Linear),
+        "radial" => Some(GradientStyle::Radial),
+        "angle" => Some(GradientStyle::Angle),
+        "reflected" => Some(GradientStyle::Reflected),
+        "diamond" => Some(GradientStyle::Diamond),
+        "shapeburst" => Some(GradientStyle::ShapeBurst),
+        _ => None,
+    }
+}
+
+/// `Err` when a stroke's `style` is not a gradient style name.
+fn check_stroke_style(p: &Value, cmd: &str) -> Result<()> {
+    match p.get("style").and_then(Value::as_str) {
+        Some(name) if stroke_gradient_style(name).is_none() => {
+            Err(bad(cmd, format!("unknown stroke gradient style {name:?} (linear, radial, angle, reflected, diamond or shapeburst)")))
+        }
+        _ => Ok(()),
+    }
+}
+
 fn f(p: &Value, k: &str, d: f32) -> f32 {
     p.get(k).and_then(Value::as_f64).map_or(d, |v| v as f32)
 }
@@ -60,6 +85,9 @@ fn color(p: &Value, k: &str, d: [f32; 3]) -> Color {
     let c = color_of(p, k).map_or(d, |c| c.to_rgb());
     Color::rgb(c[0], c[1], c[2])
 }
+/// A gradient's Smoothness (0..=100) when the params leave it out, as in Photoshop.
+pub const DEFAULT_SMOOTHNESS: f32 = 100.0;
+
 /// The stops of a two-colour gradient, baked with Photoshop's interpolation when `method` names
 /// one (`classic`, `perceptual`, `linear`, `smooth`; `smoothness` 0..=100, default 100 as in
 /// Photoshop): the compositors interpolate stops linearly, so the curve becomes dense stops, as on
@@ -68,7 +96,7 @@ fn color(p: &Value, k: &str, d: [f32; 3]) -> Color {
 fn gradient_stops(p: &Value, from: Color, to: Color) -> Vec<(f32, Color)> {
     let stops = vec![(0.0, from), (1.0, to)];
     match p.get("method").and_then(Value::as_str).and_then(photocraft_io::GradientMethod::from_name) {
-        Some(m) => photocraft_io::bake_gradient(stops, &[0.5], (f(p, "smoothness", 100.0) / 100.0).clamp(0.0, 1.0), m),
+        Some(m) => photocraft_io::bake_gradient(stops, &[0.5], (f(p, "smoothness", DEFAULT_SMOOTHNESS) / 100.0).clamp(0.0, 1.0), m),
         None => stops,
     }
 }
@@ -99,7 +127,7 @@ pub fn check_gradient_params(p: &Value, cmd: &str) -> Result<()> {
 }
 
 /// Most stops a gradient parameter may carry.
-const MAX_STOPS: usize = 256;
+pub const MAX_STOPS: usize = 256;
 
 /// Explicit colour stops (#5177): `"stops": [[position 0..1, "#rrggbb" | [r, g, b]], …]`, at
 /// least 2 and at most [`MAX_STOPS`], returned sorted by position. `None` without the key.
@@ -150,16 +178,17 @@ fn opacity_stops_param(p: &Value, cmd: &str) -> Result<Option<Vec<(f32, f32)>>> 
 pub fn effect_defaults(kind: &str) -> Value {
     match kind {
         "dropShadow" => {
-            json!({"blend": "Multiply", "color": "#000000", "opacity": 75, "angle": 120, "useGlobalLight": true, "distance": 5, "spread": 0, "size": 5, "contour": "Linear", "antiAlias": false, "noise": 0, "knocksOut": true})
+            // The reference application's 35 %, Distance 3, Size 7 (#14878).
+            json!({"blend": "Multiply", "color": "#000000", "opacity": 35, "angle": 120, "useGlobalLight": true, "distance": 3, "spread": 0, "size": 7, "contour": "Linear", "antiAlias": false, "noise": 0, "knocksOut": true})
         }
         "innerShadow" => {
             json!({"blend": "Multiply", "color": "#000000", "opacity": 75, "angle": 120, "useGlobalLight": true, "distance": 5, "choke": 0, "size": 5, "contour": "Linear", "antiAlias": false, "noise": 0})
         }
         "outerGlow" => {
-            json!({"blend": "Screen", "opacity": 35, "color": "#ffffff", "technique": "softer", "spread": 0, "size": 7, "range": 50, "contour": "Linear", "antiAlias": false, "noise": 0})
+            json!({"blend": "Screen", "opacity": 35, "color": "#ffffff", "technique": "softer", "spread": 0, "size": 7, "range": 50, "jitter": 0, "contour": "Linear", "antiAlias": false, "noise": 0})
         }
         "innerGlow" => {
-            json!({"blend": "Screen", "opacity": 75, "color": "#ffffbe", "technique": "softer", "source": "edge", "choke": 0, "size": 5, "range": 50, "contour": "Linear", "antiAlias": false, "noise": 0})
+            json!({"blend": "Screen", "opacity": 35, "color": "#ffffff", "technique": "softer", "source": "edge", "choke": 0, "size": 7, "range": 50, "contour": "Linear", "antiAlias": false, "noise": 0})
         }
         "stroke" => json!({"size": 1, "position": "inside", "blend": "Normal", "opacity": 100, "overprint": false, "color": "#000000"}),
         "colorOverlay" => json!({"blend": "Normal", "color": "#ff0000", "opacity": 100}),
@@ -563,28 +592,28 @@ fn blank_gradient_overlay() -> Effect {
 
 /// An effect of `kind` with its factory settings (before params are applied).
 fn fresh_effect(kind: &str) -> Option<Effect> {
+    // A Drop Shadow starts at the reference application's 35 %, Distance 3, Size 7 (#14878); the
+    // Inner Shadow keeps 75 %, 5, 5.
     let shadow = |inner: bool| Shadow {
-        common: FxCommon::new(BlendMode::Multiply, 0.75),
+        common: FxCommon::new(BlendMode::Multiply, if inner { 0.75 } else { 0.35 }),
         color: Color::BLACK,
         angle: 120.0,
         use_global_light: true,
-        distance: 5.0,
+        distance: if inner { 5.0 } else { 3.0 },
         spread: 0.0,
-        size: 5.0,
+        size: if inner { 5.0 } else { 7.0 },
         contour: Contour::Linear,
         anti_alias: false,
         noise: 0.0,
         knocks_out: !inner,
     };
-    // The two glows share their shape, but not their factory values: the Outer Glow starts at
-    // the reference application's white 35 % Size 7 (#14944), the Inner Glow at today's values
-    // until #14917 measures its own.
-    let glow = |inner: bool| Glow {
-        common: FxCommon::new(BlendMode::Screen, if inner { 0.75 } else { 0.35 }),
-        paint: FxPaint::Color(if inner { Color::rgb(1.0, 1.0, 190.0 / 255.0) } else { Color::WHITE }),
+    // Both glows start at the reference application's white 35 % Size 7 (#14944, #14917).
+    let glow = || Glow {
+        common: FxCommon::new(BlendMode::Screen, 0.35),
+        paint: FxPaint::Color(Color::WHITE),
         technique: GlowTechnique::Softer,
         spread: 0.0,
-        size: if inner { 5.0 } else { 7.0 },
+        size: 7.0,
         contour: Contour::Linear,
         anti_alias: false,
         range: 0.5,
@@ -595,8 +624,8 @@ fn fresh_effect(kind: &str) -> Option<Effect> {
     Some(match kind {
         "dropShadow" => Effect::DropShadow(shadow(false)),
         "innerShadow" => Effect::InnerShadow(shadow(true)),
-        "outerGlow" => Effect::OuterGlow(glow(false)),
-        "innerGlow" => Effect::InnerGlow(glow(true)),
+        "outerGlow" => Effect::OuterGlow(glow()),
+        "innerGlow" => Effect::InnerGlow(glow()),
         "stroke" => Effect::Stroke(StrokeFx {
             common: FxCommon::new(BlendMode::Normal, 1.0),
             size: 1.0,
@@ -801,6 +830,10 @@ fn overlay_glow(g: &mut Glow, p: &Value, inner: bool) {
     if let Some(x) = f_of(p, "range") {
         g.range = (x / 100.0).clamp(0.01, 1.0);
     }
+    // Jitter is Outer Glow's (#14949); Inner Glow's is not measured yet (#14925).
+    if !inner && let Some(x) = f_of(p, "jitter") {
+        g.jitter = (x / 100.0).clamp(0.0, 1.0);
+    }
     if let Some(x) = f_of(p, "noise") {
         g.noise = (x / 100.0).clamp(0.0, 1.0);
     }
@@ -822,10 +855,15 @@ fn overlay_stroke(s: &mut StrokeFx, p: &Value) {
         };
     }
     overlay_bool(p, "overprint", &mut s.overprint);
+    let style = p.get("style").and_then(Value::as_str).and_then(stroke_gradient_style);
     if p.get("from").is_some() || p.get("stops").is_some() {
-        s.paint = FxPaint::Gradient(gradient(p));
+        let mut g = gradient(p);
+        g.style = style.unwrap_or(g.style);
+        s.paint = FxPaint::Gradient(g);
     } else if let Some(c) = color_of(p, "color") {
         s.paint = FxPaint::Color(c);
+    } else if let (FxPaint::Gradient(g), Some(style)) = (&mut s.paint, style) {
+        g.style = style;
     }
 }
 
@@ -870,6 +908,19 @@ fn overlay_satin(s: &mut Satin, p: &Value) {
     }
     overlay_contour(p, "contour", &mut s.contour);
     overlay_bool(p, "antiAlias", &mut s.anti_alias);
+}
+
+/// Edit commands use the page's ranges. Preset construction keeps the stored values.
+fn clamp_satin_edit(fx: &mut Effect, opening: Option<[f32; 3]>) {
+    let Effect::Satin(satin) = fx else { return };
+    let [angle, distance, size] = opening.map_or([None; 3], |values| values.map(Some));
+    for (value, before, lo, hi) in [(&mut satin.angle, angle, -360.0, 360.0), (&mut satin.distance, distance, 1.0, 250.0), (&mut satin.size, size, 0.0, 250.0)]
+    {
+        // A dialog can send its displayed value back unchanged alongside a PSD snapshot.
+        if before != Some(*value) {
+            *value = value.clamp(lo, hi);
+        }
+    }
 }
 
 fn overlay_bevel(bv: &mut Bevel, p: &Value) {
@@ -1012,6 +1063,13 @@ pub fn kind_of(e: &Effect) -> &'static str {
 fn same_kind(a: &Effect, b: &Effect) -> bool {
     std::mem::discriminant(a) == std::mem::discriminant(b)
 }
+
+/// Kinds a layer can hold several of, as the Layer Style dialog's "+" adds them (PSD keeps them
+/// in a `…Multi` list). The other kinds have one instance per layer.
+pub(crate) fn allows_several(e: &Effect) -> bool {
+    matches!(e, Effect::Stroke(_) | Effect::DropShadow(_) | Effect::InnerShadow(_) | Effect::ColorOverlay { .. } | Effect::GradientOverlay { .. })
+}
+
 /// Upper bound on the effects one `layer.layerStyle.replace` call accepts, so an
 /// automation mistake can't ask for an unbounded document change.
 const MAX_EFFECTS: usize = 256;
@@ -1054,19 +1112,30 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
                     {
                         o.remove("stops");
                     }
-                    if opacity_stops_param(&params, CMD).ok().flatten().as_ref() == Some(&gradient.opacity_stops)
+                    let opacity = interpolation.as_ref().filter(|s| !s.opacity_stops.is_empty()).map_or(&gradient.opacity_stops, |s| &s.opacity_stops);
+                    if opacity_stops_param(&params, CMD).ok().flatten().as_ref() == Some(opacity)
                         && let Some(o) = params.as_object_mut()
                     {
                         o.remove("opacityStops");
                     }
                 }
                 check_gradient_params(&params, CMD)?;
+                if kind == "stroke" {
+                    check_stroke_style(&params, CMD)?;
+                }
+                let opening = if let Effect::Satin(satin) = &fx { Some([satin.angle, satin.distance, satin.size]) } else { None };
                 overlay_effect(&mut fx, &params);
+                clamp_satin_edit(&mut fx, opening);
                 fx
             }
             None => {
                 check_gradient_params(&params, CMD)?;
-                effect_from_params(kind, &params).ok_or_else(|| bad(CMD, format!("unknown effect {kind}")))?
+                if kind == "stroke" {
+                    check_stroke_style(&params, CMD)?;
+                }
+                let mut fx = effect_from_params(kind, &params).ok_or_else(|| bad(CMD, format!("unknown effect {kind}")))?;
+                clamp_satin_edit(&mut fx, None);
+                fx
             }
         };
         let (fx, pat) = crate::pattern_cmds::resolve_effect(s, fx)?;
@@ -1113,7 +1182,12 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
         // The list's master switch (`layer.setEffectsVisible`, the Layers panel's "Effects" eye)
         // survives the edit: the dialog models per-effect state, not the switch (#3648). A layer
         // with no effects yet still has the default `enabled: true`, so its style shows.
-        l.effects.items = list.into_iter().map(|e| e.in_mode(mode)).collect();
+        let mut items: Vec<Effect> = list.into_iter().map(|e| e.in_mode(mode)).collect();
+        // The dialog's draft carries existing effects in storage order and appends new ones; the
+        // stack is stored in Photoshop's canonical kind order whatever the draft held (drop shadow
+        // last), which also puts an older file's list back in order on the first style edit.
+        photocraft_doc::sort_effects_canonical(&mut items);
+        l.effects.items = items;
         Ok(())
     })?;
     Ok(json!({ "layer": id.0, "effects": count }))
@@ -1122,7 +1196,11 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
 fn set_effect(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
     crate::commands::check_f32_values(&format!("layer.layerStyle.{kind}"), p)?;
     check_gradient_params(p, &format!("layer.layerStyle.{kind}"))?;
-    let fx = effect_from_params(kind, p).ok_or_else(|| EngineError::Other(format!("unknown effect {kind}")))?;
+    if kind == "stroke" {
+        check_stroke_style(p, &format!("layer.layerStyle.{kind}"))?;
+    }
+    let mut fx = effect_from_params(kind, p).ok_or_else(|| EngineError::Other(format!("unknown effect {kind}")))?;
+    clamp_satin_edit(&mut fx, None);
     let (fx, pattern) = crate::pattern_cmds::resolve_effect(s, fx)?;
     let label = format!("Layer Style: {}", fx.label());
     let add = b(p, "add", false);
@@ -1148,6 +1226,9 @@ fn set_effect(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
                 l.effects.items.push(fx);
             }
         }
+        // Whatever order they were added in, the stack sits in Photoshop's canonical kind order
+        // (drop shadow last); same-kind instances keep their relative order.
+        photocraft_doc::sort_effects_canonical(&mut l.effects.items);
         Ok(())
     })?;
     Ok(json!({ "layer": id.0 }))
@@ -1211,7 +1292,7 @@ pub fn specs() -> Vec<CommandSpec> {
         style_cmd!(
             "dropShadow",
             "Drop Shadow…",
-            r##"{"color":"#rrggbb","opacity":0..100=75,"blend":str="multiply","angle":deg=120,"useGlobalLight":bool,"distance":px=5,"spread":0..100,"size":px=5,"contour":"Linear|Cone|Cone - Inverted|Cove - Deep|Cove - Shallow|Gaussian|Half Round|Ring|Ring - Double|Rolling Slope - Descending|Rounded Steps|Sawtooth 1"|{"name":str,"points":[[in 0..1,out 0..1],…],"corners":[bool,…]}="Linear","antiAlias":bool,"noise":0..100,"knocksOut":bool,"add":bool,"layer":id}"##
+            r##"{"enabled":bool,"color":"#rrggbb","opacity":0..100=35,"blend":str="multiply","angle":deg=120,"useGlobalLight":bool,"distance":px=3,"spread":0..100,"size":px=7,"contour":"Linear|Cone|Cone - Inverted|Cove - Deep|Cove - Shallow|Gaussian|Half Round|Ring|Ring - Double|Rolling Slope - Descending|Rounded Steps|Sawtooth 1"|{"name":str,"points":[[in 0..1,out 0..1],…],"corners":[bool,…]}="Linear","antiAlias":bool,"noise":0..100,"knocksOut":bool,"add":bool,"layer":id}"##
         ),
         style_cmd!(
             "innerShadow",
@@ -1221,38 +1302,42 @@ pub fn specs() -> Vec<CommandSpec> {
         style_cmd!(
             "outerGlow",
             "Outer Glow…",
-            r##"{"color":"#rrggbb","opacity":0..100=75,"blend":str="screen","technique":"softer|precise","spread":0..100,"size":px,"range":1..100=50,"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
+            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"color":"#rrggbb"|[r,g,b]|color?,"opacity":0..100=35,"blend":str="screen","technique":"softer|precise","spread":0..100,"size":px,"range":1..100=50,"jitter":0..100=0 (moves a gradient glow's colour per pixel; no effect on a solid colour),"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
         ),
         style_cmd!(
             "innerGlow",
             "Inner Glow…",
-            r##"{"color":"#rrggbb","opacity":0..100=75,"blend":str="screen","technique":"softer|precise","source":"edge|center","choke":0..100,"size":px,"range":1..100=50,"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
+            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"color":"#rrggbb"|[r,g,b]|color?,"opacity":0..100=35,"blend":str="screen","technique":"softer|precise","source":"edge|center","choke":0..100,"size":px,"range":1..100=50,"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
         ),
         style_cmd!(
             "stroke",
             "Stroke…",
             r##"{"size":px=1,"position":"inside|outside|center","color":"#rrggbb","from":"#rrggbb","to":"#rrggbb","method":"classic|perceptual|linear|smooth"?,"smoothness":0..100=100,"style":str,"angle":deg,"opacity":0..100,"blend":str,"overprint":bool,"add":bool}"##
         ),
-        style_cmd!("colorOverlay", "Color Overlay…", r##"{"color":"#rrggbb","opacity":0..100=100,"blend":str,"add":bool}"##),
+        style_cmd!(
+            "colorOverlay",
+            "Color Overlay…",
+            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"color":"#rrggbb"|[r,g,b]|color?,"opacity":0..100=100,"blend":str,"add":bool}"##
+        ),
         style_cmd!(
             "gradientOverlay",
             "Gradient Overlay…",
-            r##"{"from":"#rrggbb","to":"#rrggbb","stops":[[0..1,"#rrggbb"],.]? (2..256 source stops),"opacityStops":[[0..1,0..100],.]?,"method":"classic|perceptual|linear|smooth"? (Photoshop's interpolation; omitted on new effects: straight stops; edits retain the recorded method),"smoothness":0..100=100,"style":"linear|radial|angle|reflected|diamond","angle":deg=90,"scale":10..150=100,"reverse":bool,"opacity":0..100,"blend":str,"add":bool}"##
+            r##"{"from":"#rrggbb","to":"#rrggbb","stops":[[0..1,"#rrggbb"],.]? (2..256 source stops),"opacityStops":[[0..1,0..100],.]?,"method":"classic|perceptual|linear|smooth|custom"? (Photoshop's interpolation; omitted on new effects: straight stops; edits retain the recorded method; custom uses straight stops),"smoothness":0..100=100,"style":"linear|radial|angle|reflected|diamond","angle":deg=90,"scale":10..150=100,"offset":[x,y]? (fractions of the layer bounds; [0,0] is centered),"reverse":bool,"dither":bool,"opacity":0..100,"blend":str,"add":bool,"enabled":bool=true,"layer":id|name|{"name":str}|{"background":true}|{"index":index}|{"ordinal":str}?}"##
         ),
         style_cmd!(
             "patternOverlay",
             "Pattern Overlay…",
-            r##"{"pattern":id|name?=first library pattern,"opacity":0..100=100,"blend":str,"scale":1..1000=100,"angle":deg=0,"link":bool=true,"phaseX":px,"phaseY":px,"add":bool}"##
+            r##"{"pattern":id|name?=first library pattern,"opacity":0..100=100,"blend":str,"scale":1..1000=100,"angle":deg=0,"link":bool=true,"phaseX":px,"phaseY":px,"add":bool,"enabled":bool=true,"layer":id|name}"##
         ),
         style_cmd!(
             "bevelEmboss",
             "Bevel & Emboss…",
-            r##"{"style":"inner|outer|emboss|pillow|stroke","technique":"smooth|chiselHard|chiselSoft","contour":bool,"contourName":name|curve,"contourRange":1..100=50,"contourAntiAlias":bool,"glossContour":name|curve,"glossAntiAlias":bool,"texture":pattern id|name?,"textureScale":1..1000=100,"textureDepth":-1000..1000=100,"textureInvert":bool,"textureLink":bool=true,"depth":1..1000=100,"direction":"up|down","size":px=5,"soften":px,"angle":deg,"altitude":deg,"add":bool}"##
+            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"style":"inner|outer|emboss|pillow|stroke","technique":"smooth|chiselHard|chiselSoft","contour":bool,"contourName":name|curve,"contourRange":1..100=50,"contourAntiAlias":bool,"glossContour":name|curve,"glossAntiAlias":bool,"highlightBlend":str,"highlightColor":"#rrggbb"|[r,g,b]|color?,"highlightOpacity":0..100,"shadowBlend":str,"shadowColor":"#rrggbb"|[r,g,b]|color?,"shadowOpacity":0..100,"texture":pattern id|name?,"textureScale":1..1000=100,"textureDepth":-1000..1000=100,"textureInvert":bool,"textureLink":bool=true,"depth":1..1000=100,"direction":"up|down","size":px=5,"soften":px,"angle":deg,"altitude":deg,"useGlobalLight":bool=true,"add":bool}"##
         ),
         style_cmd!(
             "satin",
             "Satin…",
-            r##"{"color":"#rrggbb","opacity":0..100=50,"blend":str,"angle":deg,"distance":px,"size":px,"contour":name|curve,"antiAlias":bool=true,"invert":bool,"add":bool}"##
+            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"color":"#rrggbb","opacity":0..100=50,"blend":str,"angle":deg,"distance":px,"size":px,"contour":name|curve,"antiAlias":bool=true,"invert":bool,"add":bool}"##
         ),
         CommandSpec {
             id: "layer.layerStyle.replace",
@@ -1338,9 +1423,16 @@ fn delete_effect(s: &mut Session, p: &Value, effect: &Value) -> Result<Value> {
 mod gradient_overlay_defaults_tests;
 #[cfg(test)]
 mod satin_defaults_tests;
+#[cfg(test)]
+mod satin_ranges_tests;
 
 #[cfg(test)]
 mod outer_glow_defaults_tests;
+#[cfg(test)]
+mod outer_glow_jitter_tests;
+
+#[cfg(test)]
+mod inner_glow_defaults_tests;
 
 #[cfg(test)]
 mod inner_shadow_ranges_tests;
@@ -1349,6 +1441,9 @@ mod tests;
 
 #[cfg(test)]
 mod stroke_max_ten_tests;
+
+#[cfg(test)]
+mod drop_shadow_defaults_tests;
 
 fn exact_stops(p: &Value) -> Option<Vec<(f32, Color)>> {
     p.get("stops")?
