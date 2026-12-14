@@ -9,7 +9,9 @@ fn quick_png_keeps_resolution_with_each_metadata_choice() {
     assert_eq!(dpi, 300.0);
     s.execute("file.fileInfo", json!({"copyright": "Example copyright", "description": "Private notes"})).unwrap();
 
-    for (choice, copyright, description) in [("none", false, false), ("copyright", true, false), ("all", true, true)] {
+    // Quick Export's Metadata is None or Copyright and Contact Info (#13788): the description is never
+    // written, and an earlier "all" loads as Copyright and Contact Info.
+    for (choice, copyright, description) in [("none", false, false), ("copyright", true, false), ("all", true, false)] {
         s.execute("file.export.exportPreferences", json!({"quickExportFormat": "png", "metadata": choice})).unwrap();
         let path = dir.path().join(format!("{choice}.png"));
         s.execute("file.export.quickExport", json!({"path": path.to_str().unwrap()})).unwrap();

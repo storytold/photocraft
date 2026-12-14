@@ -23,6 +23,43 @@ fn active_bounds(s: &Session) -> Rect {
     st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds()
 }
 
+#[test]
+fn arbitrary_rotation_uses_the_stored_sampler_when_a_smart_filter_cannot_render() {
+    let red = [1., 0., 0., 1.];
+    let blue = [0., 0., 1., 1.];
+    let mut s = session();
+    let layer = s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let id = LayerId(layer["layer"].as_u64().unwrap());
+    s.edit("set up a cached Smart Object", |doc, _| {
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(id).unwrap().content else { panic!("smart") };
+        sm.interpolation = Some(Interp::Nearest);
+        sm.smart_filters.push(photocraft_doc::SmartFilter {
+            command: photocraft_io::smart_map::UNSUPPORTED_FILTER.into(),
+            params: json!({"name": "Unsupported test filter"}),
+            blend: photocraft_color::BlendMode::Normal,
+            opacity: 1.0,
+            visible: true,
+        });
+        let cache = sm.cache.as_mut().unwrap();
+        let b = cache.content_bounds();
+        let right_half = Rect::new((b.x0 + b.x1) / 2, b.y0, b.x1, b.y1);
+        cache.fill_rect(right_half, &photocraft_raster::from_rgba(&cache.format(), blue));
+        Ok(())
+    })
+    .unwrap();
+
+    s.execute("image.rotation.arbitrary", json!({"angle": 17, "interpolation": "bicubic"})).unwrap();
+    let st = s.active().unwrap();
+    let LayerContent::Smart(sm) = &st.doc.layer(id).unwrap().content else { panic!("smart") };
+    assert_eq!(sm.sampling(), Interp::Nearest);
+    assert!(crate::smart_cmds::source_box(&st.doc, sm).is_some(), "the source is still available");
+    let cache = sm.cache.as_ref().unwrap();
+    let b = cache.content_bounds();
+    let visible: Vec<_> = (b.y0..b.y1).flat_map(|y| (b.x0..b.x1).map(move |x| cache.rgba(x, y))).filter(|px| px[3] > 0.).collect();
+    assert!(visible.contains(&red) && visible.contains(&blue), "both cached colors survive the turn");
+    assert!(visible.iter().all(|px| *px == red || *px == blue), "the rotation must not blend cached pixels");
+}
+
 // ---- Memory budget (#3773, #7807). Tests run with a 20 MB budget (2²⁰ px of 32-bit CMYK with
 // alpha), so nothing here comes near the real one. ----
 
@@ -146,6 +183,7 @@ fn a_missing_font_type_layer_past_the_pixel_budget_is_refused_and_changes_nothin
         let mut c = Surface::new(t.cache.as_ref().unwrap().format());
         c.fill_rect(Rect::new(10, 2, 11, 10), &[1.0, 0.0, 0.0, 1.0]);
         t.cache = Some(c);
+        t.cache_from_file = Some(true);
         Ok(())
     })
     .unwrap();
@@ -350,6 +388,7 @@ fn a_missing_font_type_record_keeps_its_descriptors_through_a_transform() {
         let dpi = doc.resolution_dpi;
         let LayerContent::Text(t) = &mut doc.layer_mut(id).unwrap().content else { panic!() };
         t.psd_raw = photocraft_text::psd::build_tysh(t, dpi, Some([-3.0, -61.0, 517.0, 19.0])).map(std::sync::Arc::new);
+        t.cache_from_file = Some(true);
         Ok(())
     })
     .unwrap();
@@ -376,6 +415,7 @@ fn a_cancelled_transform_stops_the_missing_font_pixel_warp() {
         let mut c = Surface::new(t.cache.as_ref().unwrap().format());
         c.fill_rect(Rect::new(20, 30, 40, 40), &[1.0, 0.0, 0.0, 1.0]);
         t.cache = Some(c);
+        t.cache_from_file = Some(true);
         Ok(())
     })
     .unwrap();
@@ -401,6 +441,7 @@ fn a_type_layer_with_a_missing_font_transforms_its_pixels() {
         let mut c = Surface::new(t.cache.as_ref().unwrap().format());
         c.fill_rect(Rect::new(20, 30, 40, 40), &[1.0, 0.0, 0.0, 1.0]);
         t.cache = Some(c);
+        t.cache_from_file = Some(true);
         Ok(())
     })
     .unwrap();
@@ -413,6 +454,147 @@ fn a_type_layer_with_a_missing_font_transforms_its_pixels() {
     assert!(c.pixel(55, 40)[0] > 0.99);
     let saved = photocraft_text::psd::parse_tysh(t.psd_raw.as_ref().unwrap()).unwrap().transform;
     assert!((saved.m[4] - 35.0).abs() < 1e-9 && (saved.m[5] - 55.0).abs() < 1e-9, "the saved TySh follows: {saved:?}");
+}
+
+/// PhotoCraft's own fallback render is redrawn at the transformed size, including after a
+/// native save and reopen. Resampling the old pixels would keep the old glyph rasterization.
+#[test]
+fn native_fallback_text_redraws_at_its_transformed_size() {
+    let mut s = session();
+    let r = s.execute("type.create", json!({"x": 8, "y": 24, "text": "SALE", "size": 12, "font": "NoSuchFamily22433"})).unwrap();
+    let id = LayerId(r["layer"].as_u64().unwrap());
+    let doc = &s.active().unwrap().doc;
+    let bytes = photocraft_format::save_to_bytes(doc, &photocraft_format::SaveOptions::default()).unwrap();
+    let reopened = photocraft_format::load_from_bytes(&bytes).unwrap();
+    let LayerContent::Text(t) = &reopened.layer(id).unwrap().content else { panic!("still type after reopening") };
+    let old = t.cache.clone().unwrap();
+    assert!(!old.content_bounds().is_empty(), "the original fallback rendered");
+    let h = Homography([2.25, 0.0, 0.5, 0.0, 2.25, 0.25, 0.0, 0.0, 1.0]);
+    let stretched = warp_surface(&old, old.content_bounds(), &h, Interp::Bilinear).unwrap();
+    s.add_document(reopened, None);
+    let st = s.active().unwrap();
+    let (before, revision, steps) = (st.doc.clone(), st.revision, st.history.past_len());
+    let err = s.execute("edit.transform", json!({"layer": id.0, "matrix": [1e9, 0, 0, 1e9, 0, 0]})).unwrap_err().to_string();
+    assert!(err.starts_with("too large to transform: the transformed layer"), "{err}");
+    let st = s.active().unwrap();
+    assert!(st.doc == before, "the oversized redraw leaves the original text and pixels in place");
+    assert_eq!((st.revision, st.history.past_len()), (revision, steps));
+
+    s.execute("edit.transform", json!({"layer": id.0, "matrix": [2.25, 0, 0, 2.25, 0.5, 0.25]})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    let LayerContent::Text(t) = &doc.layer(id).unwrap().content else { panic!("still type after transforming") };
+    let mut rerendered = t.clone();
+    crate::type_cmds::refresh(doc, &mut rerendered);
+    assert_ne!(rerendered.cache.as_ref(), Some(&stretched), "fixture distinguishes a redraw from stretching the old pixels");
+    assert_eq!(t.cache, rerendered.cache);
+}
+
+#[test]
+fn a_fallback_text_redraw_past_the_renderer_limit_does_not_change_the_document() {
+    let mut s = session();
+    let r = s.execute("type.create", json!({"x": 8, "y": 24, "text": "SALE", "size": 30, "font": "NoSuchFamily22433"})).unwrap();
+    let id = LayerId(r["layer"].as_u64().unwrap());
+    let mut scales = [0.0; 2];
+    s.edit("use a smaller fallback cache", |doc, _| {
+        let LayerContent::Text(t) = &mut doc.layer_mut(id).unwrap().content else { panic!("still type") };
+        let cached = t.cache.as_mut().unwrap();
+        let bounds = cached.content_bounds();
+        assert_eq!(t.cache_from_file, Some(false));
+        // Retain a small cache whose warp fits the command budget, while the actual laid-out
+        // text's proposed redraw exceeds the renderer's 256 Mi pixel cap.
+        scales = [20_000.0 / f64::from(bounds.width()), 20_000.0 / f64::from(bounds.height())];
+        let mut small = Surface::new(cached.format());
+        small.fill_rect(Rect::new(0, 0, 1, 1), &[0.0, 0.0, 0.0, 1.0]);
+        *cached = small;
+        Ok(())
+    })
+    .unwrap();
+    let st = s.active().unwrap();
+    let (before, revision, steps) = (st.doc.clone(), st.revision, st.history.past_len());
+    let err = s.execute("edit.transform", json!({"layer": id.0, "matrix": [scales[0], 0, 0, scales[1], 0, 0]})).unwrap_err().to_string();
+    assert!(err.contains("beyond the text rendering limit") && err.contains("the document was not changed"), "{err}");
+    let st = s.active().unwrap();
+    assert!(st.doc == before);
+    assert_eq!((st.revision, st.history.past_len()), (revision, steps));
+}
+
+/// A small native cache whose stored model still has its original text bounds.
+fn fallback_text_smart_object(s: &mut Session, from_file: bool) -> (LayerId, Surface, [f64; 2]) {
+    let r = s.execute("type.create", json!({"x": 8, "y": 24, "text": "SALE", "size": 30, "font": "NoSuchFamily22433"})).unwrap();
+    let id = LayerId(r["layer"].as_u64().unwrap());
+    let scales = s
+        .edit("use a smaller fallback cache", |doc, _| {
+            let LayerContent::Text(t) = &mut doc.layer_mut(id).unwrap().content else { panic!("still type") };
+            let cached = t.cache.as_mut().unwrap();
+            let bounds = cached.content_bounds();
+            assert_eq!(t.cache_from_file, Some(false));
+            let scales = [20_000.0 / f64::from(bounds.width()), 20_000.0 / f64::from(bounds.height())];
+            let mut small = Surface::new(cached.format());
+            small.fill_rect(Rect::new(0, 0, 1, 1), &[1.0, 0.0, 0.0, 1.0]);
+            *cached = small;
+            t.cache_from_file = Some(from_file);
+            Ok(scales)
+        })
+        .unwrap();
+    let r = s.execute("layer.smartObjects.convertToSmartObject", json!({"layer": id.0})).unwrap();
+    let smart_id = LayerId(r["layer"].as_u64().unwrap());
+    let LayerContent::Smart(sm) = &s.active().unwrap().doc.layer(smart_id).unwrap().content else { panic!("a smart object") };
+    let photocraft_doc::SmartSource::Embedded { bytes, .. } = &sm.source else { panic!("native embedded source") };
+    let source = photocraft_format::load_from_bytes(bytes).unwrap();
+    let LayerContent::Text(t) = &source.layers[0].content else { panic!("the embedded text layer") };
+    let cache = t.cache.clone().unwrap();
+    assert_eq!(t.cache_from_file, Some(from_file));
+    assert_eq!(cache.content_bounds(), Rect::new(0, 0, 1, 1));
+    (smart_id, cache, scales)
+}
+
+fn place_fallback_text_smart_object(s: &mut Session, id: LayerId, h: Homography) {
+    // Set placement without rendering the enclosing Smart Object first.
+    s.edit("place fallback smart object", |doc, _| {
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(id).unwrap().content else { panic!("a smart object") };
+        crate::smart_cmds::set_placement(sm, h);
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn converting_smart_object_layers_refuses_an_oversized_fallback_redraw() {
+    let mut s = session();
+    let (id, _, [sx, sy]) = fallback_text_smart_object(&mut s, false);
+    place_fallback_text_smart_object(&mut s, id, Homography([sx, 0.0, 0.0, 0.0, sy, 0.0, 0.0, 0.0, 1.0]));
+    let st = s.active().unwrap();
+    let (before, revision, steps) = (st.doc.clone(), st.revision, st.history.past_len());
+    let err = s.execute("layer.smartObjects.convertToLayers", json!({"layer": id.0})).unwrap_err().to_string();
+    assert!(err.contains("beyond the text rendering limit") && err.contains("the document was not changed"), "{err}");
+    let st = s.active().unwrap();
+    assert!(st.doc == before);
+    assert_eq!((st.revision, st.history.past_len()), (revision, steps));
+}
+
+#[test]
+fn converting_smart_object_layers_redraws_local_type_and_keeps_file_pixels() {
+    let h = Homography([2.25, 0.0, 0.5, 0.0, 2.25, 0.25, 0.0, 0.0, 1.0]);
+    for from_file in [false, true] {
+        let mut s = session();
+        let (id, original, _) = fallback_text_smart_object(&mut s, from_file);
+        place_fallback_text_smart_object(&mut s, id, h);
+        let r = s.execute("layer.smartObjects.convertToLayers", json!({"layer": id.0})).unwrap();
+        let doc = &s.active().unwrap().doc;
+        let id = LayerId(r["layer"].as_u64().unwrap());
+        let LayerContent::Text(t) = &doc.layer(id).unwrap().content else { panic!("the restored text layer") };
+        let warped = warp_surface(&original, original.content_bounds(), &h, Interp::Bicubic).unwrap();
+        assert_eq!(t.cache_from_file, Some(from_file));
+        if from_file {
+            assert_eq!(t.cache.as_ref(), Some(&warped));
+        } else {
+            let mut rendered = t.clone();
+            crate::type_cmds::refresh(doc, &mut rendered);
+            assert!(!rendered.cache.as_ref().unwrap().content_bounds().is_empty());
+            assert_ne!(rendered.cache.as_ref(), Some(&warped));
+            assert_eq!(t.cache, rendered.cache);
+        }
+    }
 }
 
 /// A `Txt2` block whose one text object, `text`, is drawn in a frame anchored at `point` with
@@ -453,6 +635,7 @@ fn a_missing_font_type_layer_with_a_txt2_frame_reopens_on_its_transformed_pixels
         let mut c = Surface::new(t.cache.as_ref().unwrap().format());
         c.fill_rect(Rect::new(20, 30, 40, 40), &[1.0, 0.0, 0.0, 1.0]);
         t.cache = Some(c);
+        t.cache_from_file = Some(true);
         let txt2 = txt2_with_point_frame("Hi", [1000.0, 2100.0], [1.0, 0.0, 0.0, 1.0, 100.0, -50.0]);
         doc.metadata.psd_global_blocks.push((*b"8BIM", *b"Txt2", std::sync::Arc::new(txt2)));
         Ok(())
@@ -780,12 +963,18 @@ fn a_selection_does_not_narrow_a_type_layers_frame() {
     s.execute("file.new", json!({"width": 200, "height": 120})).unwrap();
     s.execute("type.create", json!({"x": 20, "y": 60, "text": "Hello", "size": 36})).unwrap();
     let whole = active_bounds(&s);
+    // A point type layer's frame is its text box (#20036).
+    let text_box = {
+        let st = s.active().unwrap();
+        transform_frame(&st.doc, st.doc.layer(st.active_layer.unwrap()).unwrap())
+    };
     s.execute("select.rect", json!({"x": whole.x0, "y": whole.y0, "width": whole.width() / 2, "height": whole.height()})).unwrap();
     let st = s.active().unwrap();
     let l = st.doc.layer(st.active_layer.unwrap()).unwrap();
     assert_eq!(transform_bounds(&st.doc, l), whole, "the frame is the whole type layer");
     // Corners of the frame moved 10 px right: a pure translation of the whole text.
-    let q = [[whole.x0 + 10, whole.y0], [whole.x1 + 10, whole.y0], [whole.x1 + 10, whole.y1], [whole.x0 + 10, whole.y1]];
+    let b = text_box;
+    let q = [[b.x0 + 10, b.y0], [b.x1 + 10, b.y0], [b.x1 + 10, b.y1], [b.x0 + 10, b.y1]];
     s.execute("edit.transform", json!({"quad": q})).unwrap();
     let moved = active_bounds(&s);
     assert!(moved.x0.abs_diff(whole.x0 + 10) <= 1 && moved.width().abs_diff(whole.width()) <= 1, "{whole:?} -> {moved:?}");
@@ -822,8 +1011,10 @@ fn the_frame_is_the_selections_own_bounds() {
     s.execute("file.new", json!({"width": 200, "height": 120})).unwrap();
     s.execute("type.create", json!({"x": 20, "y": 60, "text": "Hello", "size": 36})).unwrap();
     let whole = active_bounds(&s);
+    // A point type layer's frame is its text box (#20036).
+    let text_box = frame(&s).0;
     s.execute("select.rect", json!({"x": whole.x0, "y": whole.y0, "width": whole.width() / 2, "height": whole.height()})).unwrap();
-    assert_eq!(frame(&s), (whole, whole), "type moves whole");
+    assert_eq!(frame(&s), (text_box, whole), "type moves whole");
 }
 
 #[test]

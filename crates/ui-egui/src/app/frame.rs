@@ -42,13 +42,15 @@ impl PhotocraftApp {
 
 impl PhotocraftApp {
     /// Whether the Home screen is what the canvas area shows this frame. Files opening in the
-    /// background (#210) have tabs before they have documents, so they win over Home. The frame
-    /// draws no tool strip, options bar, status bar or docks under Home, and the canvas area
-    /// draws Home itself; both ask here so they cannot disagree.
+    /// background (#210) have tabs before they have documents, so they win over Home, and so does
+    /// a file waiting on its open prompt (high memory, damage, colour profile): the workspace the
+    /// open switched to stays up under the prompt rather than flashing back to Home between the
+    /// read and the open. The frame draws no tool strip, options bar, status bar or docks under
+    /// Home, and the canvas area draws Home itself; both ask here so they cannot disagree.
     pub(crate) fn home_screen_up(&mut self) -> bool {
-        let opening = !self.jobs.opens.is_empty();
+        let opening = !self.jobs.opens.is_empty() || crate::open_prompt::waiting(self);
         let n = self.session.documents().len();
-        !opening && self.ui.chrome.shows_home(n, self.session.prefs().general.auto_show_home_screen)
+        !opening && self.ui.chrome.shows_home(n, self.session.documents_generation(), self.session.prefs().general.auto_show_home_screen)
     }
 
     /// Shared logic body. A wrapping host owns the final reset tail after its own work.
@@ -164,7 +166,6 @@ impl PhotocraftApp {
         self.note_capture_pass(&ctx);
         // A pass whose input carries an injected step acts for the automation client.
         self.automation_input = WindowHost::of(&ctx).injected_pass();
-        self.hover_layer = None;
         i18n::set_current(i18n::Lang::from_pref(&self.session.prefs().interface.language));
         let t0 = gpu_canvas::now_ms();
         self.perf.stage.ui_start(t0, frame.info().cpu_usage);
@@ -283,6 +284,13 @@ impl PhotocraftApp {
         if home || !crate::panel_docking::is_front(self, "properties") {
             self.properties_hidden = self.properties_hidden.saturating_add(2);
         }
+        if home || !crate::blend_preview::layers_shown(self) {
+            crate::blend_preview::clear(self);
+        }
+        // The Layers panel's rollover is set by its own run and kept by its replays; it ends when the panel can't show it.
+        if home || self.session.active().is_none() || !crate::blend_preview::layers_shown(self) {
+            self.hover_layer = None;
+        }
         // Over the window: the background job and update dialogs before the host runs, then every
         // hosted dialog, then the other OS windows' contents.
         jobs_ui::dialog(self, ui);
@@ -291,6 +299,7 @@ impl PhotocraftApp {
         prefs_ui::show_shortcuts(self, ui);
         crate::dialogs::run(self, ui);
         canvas::extra_windows(self, ui);
+        crate::layer_transfer::finish(self, &ctx);
         screen_picker::show(self, ui);
         smart_svg_ui::poll(self, &ctx);
         // Esc and the view keys read the window's intents last, once every UI above had its chance at Esc.
