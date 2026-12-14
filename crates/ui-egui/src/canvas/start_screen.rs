@@ -105,7 +105,7 @@ pub(crate) fn toggle_home(app: &mut PhotocraftApp) {
         return;
     }
     let auto = app.session.prefs().general.auto_show_home_screen;
-    let up = app.ui.chrome.shows_home(documents, auto);
+    let up = app.ui.chrome.shows_home(documents, app.session.documents_generation(), auto);
     app.ui.chrome.home = if up { None } else { Some(documents) };
 }
 

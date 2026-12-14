@@ -19,6 +19,34 @@ fn fields_of(app: &PhotocraftApp, id: DialogId) -> DialogFields {
     app.framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("open dialog").fields().clone()
 }
 
+#[test]
+fn recorded_radial_blur_dialogs_keep_the_saved_center() {
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+    let command = rows::RADIAL_BLUR;
+    let recorded = json!({"method": "zoom", "centerX": 0.125});
+    let saved = recorded.as_object().unwrap();
+
+    let smart = open_smart_edit(&mut app, command, saved, Value::Null).unwrap();
+    let smart_params = command_params(command, &fields_of(&app, smart));
+    assert_eq!(smart_params["centerX"], recorded["centerX"]);
+    assert_eq!(smart_params["centerY"], 0.5);
+
+    cancel(&mut app, smart);
+    let action = crate::panels::actions::open_recorded_editor(&mut app, command, &recorded).unwrap();
+    let action_params = command_params(command, &fields_of(&app, action));
+    assert_eq!(action_params["centerX"], recorded["centerX"]);
+    assert_eq!(action_params["centerY"], 0.5);
+
+    cancel(&mut app, action);
+    let spin = json!({"method": "spin", "centerX": 0.25, "centerY": 0.875});
+    let action = crate::panels::actions::open_recorded_editor(&mut app, command, &spin).unwrap();
+    let action_params = command_params(command, &fields_of(&app, action));
+    assert_eq!(action_params["method"], spin["method"]);
+    assert_eq!(action_params["centerX"], spin["centerX"]);
+    assert_eq!(action_params["centerY"], spin["centerY"]);
+}
+
 /// The dialog's values as the command's JSON params.
 fn params_json(fields: &DialogFields) -> Value {
     serde_json::to_value(fields).expect("fields serialize")
@@ -611,6 +639,43 @@ fn new_filters_have_dialogs_or_run_directly() {
             assert!(p.key.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_'), "{}: junk parameter {:?}", c.id, p.key);
         }
     }
+}
+
+#[test]
+fn unsharp_mask_keeps_the_typed_fractional_radius_through_apply() {
+    use egui::accesskit::Role;
+    use egui::{Event, Key, Modifiers};
+    use egui_kittest::kittest::NodeT;
+
+    let mut app = new_app();
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+    let command = "filter.sharpen.unsharpMask";
+    let id = open(&mut app, command).unwrap();
+    let mut h = harness(app, egui::vec2(1000.0, 760.0));
+    h.run_steps(4);
+    h.query_all_by_role(Role::SpinButton)
+        .find(|node| node.accesskit_node().label().as_deref().is_some_and(|label| label.trim_end_matches(':') == "Radius"))
+        .expect("the Radius field")
+        .click();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.event(Event::Text("1.5".into()));
+    h.run_steps(2);
+    h.key_press(Key::Tab);
+    h.run_steps(4);
+    assert_eq!(command_params(command, &fields_of(h.state(), id))["radius"], json!(1.5), "the preview receives the typed radius");
+    let shown = h
+        .query_all_by_role(Role::SpinButton)
+        .find(|node| node.accesskit_node().label().as_deref().is_some_and(|label| label.trim_end_matches(':') == "Radius"))
+        .expect("the Radius field")
+        .accesskit_node()
+        .value()
+        .unwrap_or_default();
+    assert!(matches!(shown.trim(), "1.5 px" | "1,5 px"), "Radius shows the typed tenths with the pixel unit: {shown:?}");
+    assert!(ok(h.state_mut(), id), "OK applies the filter");
+    let (_, applied) = h.state().session.journal.iter().rev().find(|(name, _)| name == command).expect("the applied filter command");
+    assert_eq!(applied["radius"], json!(1.5), "the applied command keeps the fraction");
 }
 
 #[test]
@@ -1660,12 +1725,19 @@ fn mismatch(image: &str, e: &PreviewError) -> Option<String> {
     off.then(|| format!("{e:?}"))
 }
 
+/// Whether the dialog of `command` shows a live preview at its values `params` ([`previews`] and
+/// not [`draws_new_clouds`]).
+fn previews_at(command: &str, params: &Value) -> bool {
+    previews(command) && !draws_new_clouds(command, || params.clone())
+}
+
 /// #2063, every previewed command: the live preview at the factor [`preview_factor`] picks
 /// for a 1/4 proxy shows what OK applies: the same features at the same size, on smooth,
 /// sharp and noisy images, at the defaults and at small and large pixel sizes.
 #[test]
 fn every_preview_shows_what_ok_applies() {
-    let cases: Vec<_> = previewed_cases().into_iter().filter(|(id, _, p)| preview_factor(id, p, 4) > 1 && !APPROXIMATE_AT_PROXY.contains(id)).collect();
+    let cases: Vec<_> =
+        previewed_cases().into_iter().filter(|(id, _, p)| previews_at(id, p) && preview_factor(id, p, 4) > 1 && !APPROXIMATE_AT_PROXY.contains(id)).collect();
     // One thread per test image: about 270 filter runs at 256 x 256.
     let bad: Vec<String> = std::thread::scope(|scope| {
         let runs: Vec<_> = test_images(256)
@@ -1687,6 +1759,96 @@ fn every_preview_shows_what_ok_applies() {
         runs.into_iter().flat_map(|r| r.join().unwrap()).collect()
     });
     assert!(bad.is_empty(), "previews that differ from the result:\n{}", bad.join("\n"));
+}
+
+/// #11338: Clouds and Difference Clouds with seed 0 draw new clouds on every run, so their dialog
+/// shows no preview while the seed is 0 (it could not show the clouds OK draws), and OK keeps seed
+/// 0 so Last Filter and a recorded step draw new clouds again. A chosen seed previews as before.
+#[test]
+fn clouds_dialog_previews_only_a_chosen_seed() {
+    let previewing = |app: &PhotocraftApp, id: DialogId| app.framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("open dialog").is_previewing();
+    for command in ["filter.render.clouds", "filter.render.differenceClouds"] {
+        let mut app = new_app();
+        app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+        let id = open(&mut app, command).unwrap();
+        passes(&mut app, 2);
+        assert_eq!(field_json(&app, id, "seed").as_f64(), Some(0.0), "{command}");
+        assert!(!previewing(&app, id), "{command}: seed 0 shows no preview");
+        set(&mut app, id, "seed", json!(7));
+        passes(&mut app, 2);
+        assert!(previewing(&app, id), "{command}: a chosen seed previews");
+        set(&mut app, id, "seed", json!(0));
+        passes(&mut app, 2);
+        assert!(!previewing(&app, id), "{command}: back to seed 0");
+        assert!(ok(&mut app, id), "{command}");
+        let (ran, p) = app.session.journal.last().cloned().unwrap();
+        assert_eq!((ran.as_str(), p["seed"].as_f64()), (command, Some(0.0)), "{command}: OK keeps seed 0");
+    }
+    // Other seeded filters treat seed 0 as a seed and keep their preview.
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+    let id = open(&mut app, "filter.render.fibers").unwrap();
+    passes(&mut app, 2);
+    assert!(previewing(&app, id), "Fibers previews at seed 0");
+}
+
+/// Editing a Clouds smart filter recorded with seed 0 (or none) keeps its preview: OK stores seed 0
+/// as it is and the object re-renders the same fixed clouds, which the preview shows.
+#[test]
+fn editing_a_clouds_smart_filter_at_seed_0_keeps_its_preview() {
+    for command in ["filter.render.clouds", "filter.render.differenceClouds"] {
+        let mut app = new_app();
+        app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("edit.fill", json!({"contents": "black"})).unwrap();
+        app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        app.run(command, json!({})).unwrap();
+        let layer = app.session.active().unwrap().active_layer.unwrap();
+        let target = crate::smart_filter_dialog::target(&app, layer, 0).unwrap();
+        let id = open_smart_edit(&mut app, command, &Map::new(), target).unwrap();
+        passes(&mut app, 2);
+        assert_eq!(field_json(&app, id, "seed").as_f64(), Some(0.0), "{command}");
+        let dialog = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("open dialog");
+        assert!(dialog.is_previewing(), "{command}: a smart filter edit at seed 0 previews");
+    }
+}
+
+/// #11338 review: a seed-7 Clouds preview, then seed 0 (no preview), then OK on desktop: the stored
+/// seed-7 preview must not stand in for the background job, which draws new clouds. A chosen seed and
+/// a smart-filter edit at seed 0 still keep their preview until the job lands.
+#[test]
+fn ok_at_clouds_seed_0_drops_the_earlier_seed_preview() {
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+    let id = open(&mut app, "filter.render.clouds").unwrap();
+    passes(&mut app, 2);
+    let st = app.session.active().unwrap();
+    let key = FilterPreviewKey {
+        doc: st.doc.id,
+        revision: st.revision,
+        sources: Vec::new(),
+        dialog: id,
+        open: app.framework.dialogs.open_serial(id).unwrap_or(0),
+        active: st.active_layer,
+        target: st.channel_view.target,
+        command: "filter.render.clouds".into(),
+        params: json!({"seed": 7}),
+        k: 1,
+        tool_colors: (app.session.tools.foreground, app.session.tools.background),
+        scratch: crate::scratch_reads::generation(),
+    };
+    let cases = [
+        ("filter.render.clouds", json!({"seed": 0}), false),
+        ("filter.render.clouds", json!({}), false),
+        ("filter.render.differenceClouds", json!({"seed": 0}), false),
+        ("filter.render.clouds", json!({"seed": 7}), true),
+        ("layer.smartFilter.setParams", json!({"layer": 1, "index": 0, "params": {"seed": 0}, "replace": false}), true),
+    ];
+    for (cmd, params, kept) in cases {
+        app.filter_preview = Some(FilterPreview { key: key.clone(), result: None, pane_composite: None, fast: false, committing: false });
+        settle_preview(&mut app, cmd, &params, true);
+        assert_eq!(app.filter_preview.as_ref().map(|p| p.committing), kept.then_some(true), "{cmd} {params}");
+    }
 }
 
 /// The table behind [`every_preview_shows_what_ok_applies`]: every previewed command at a
