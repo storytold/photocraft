@@ -39,7 +39,7 @@ fn panel_items_are_enabled_and_checked_while_their_panel_shows() {
         for panel in PANELS {
             let it = item(&mut a, panel);
             assert_eq!(it["enabled"], true, "{panel}, document {doc}: {it}");
-            assert_eq!(it["checked"], crate::panel_docking::is_checked(&a, panel), "{panel}, document {doc}: {it}");
+            assert_eq!(it["checked"], crate::panel_docking::window_menu_checked(&a, panel), "{panel}, document {doc}: {it}");
         }
     }
 }

@@ -294,5 +294,11 @@ pub fn preview(app: &PhotocraftApp, doc: &Document) -> Option<(Guides, Color32)>
     Some((guides, Color32::from_rgb(r, g, b)))
 }
 
+/// What the canvas shows of the dialog's preview, for its version (`region_versions::canvas`): its guides and colour.
+pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<String> {
+    let doc = &app.session.active()?.doc;
+    preview(app, doc).map(|(guides, color)| format!("{guides:?}{color:?}"))
+}
+
 #[cfg(test)]
 mod tests;

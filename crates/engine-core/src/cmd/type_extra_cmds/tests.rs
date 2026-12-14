@@ -162,7 +162,9 @@ fn paragraph_to_point_hardens_soft_wraps() {
     assert_eq!(r["inserted"], soft - 1);
     let t = text(&s, id);
     assert_eq!(t.text.matches('\n').count(), soft - 1);
-    assert_eq!(t.text.replace('\n', ""), "one two three four five six");
+    // Soft wraps at spaces replace those spaces (#18340), so length stays and spaces return.
+    assert_eq!(t.text.len(), "one two three four five six".len());
+    assert_eq!(t.text.replace('\n', " "), "one two three four five six");
     let st = s.active().unwrap();
     assert_eq!(layout(&st.doc, text(&s, id)).lines.len(), soft);
 }
@@ -411,6 +413,33 @@ fn stylistic_sets_toggle_independently_and_keep_other_features() {
     let st = text(&s, id).char_runs()[0].style.clone();
     assert!(st.ligatures, "liga untouched");
     assert_eq!((st.size_pt, st.font_family.clone(), st.color), (before.size_pt, before.font_family, before.color));
+}
+
+#[test]
+fn toggling_a_feature_keeps_a_characters_imported_alternate() {
+    let mut s = session(8);
+    let id = text_layer(&mut s, "ab");
+    // As a PSD imports `b` with its own alternate 3 and the run's flag off.
+    let salt = |value| FontFeature { tag: "salt".into(), value };
+    s.edit("Alternate", |doc, _| {
+        if let Some(LayerContent::Text(t)) = doc.layer_mut(id).map(|l| &mut l.content) {
+            let style = t.char_runs()[0].style.clone();
+            let mut alt = style.clone();
+            alt.features = vec![salt(0), salt(3)];
+            t.runs = vec![photocraft_doc::text::TextRun { len: 1, style }, photocraft_doc::text::TextRun { len: 1, style: alt }];
+            t.sync_summary();
+        }
+        Ok(())
+    })
+    .unwrap();
+    let feats = |s: &Session| text(s, id).char_runs()[1].style.features.clone();
+    s.execute("type.openType.stylisticAlternates", json!({"on": true})).unwrap();
+    assert_eq!(feats(&s), [salt(1), salt(3)]);
+    assert!(on_at(&s, id, 0, "salt") && on_at(&s, id, 1, "salt"));
+    s.execute("type.openType.stylisticAlternates", json!({"on": false})).unwrap();
+    assert_eq!(feats(&s), [salt(0), salt(3)]);
+    assert!(!on_at(&s, id, 0, "salt") && !on_at(&s, id, 1, "salt"));
+    assert!(text(&s, id).char_runs()[0].style.features.is_empty(), "a plain run's flag is removed");
 }
 
 #[test]
