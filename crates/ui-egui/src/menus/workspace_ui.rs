@@ -146,13 +146,10 @@ fn migrate(app: &mut PhotocraftApp, prefs: &Preferences, set: &mut WorkspaceSet<
     }
     let mut extras = std::collections::BTreeMap::new();
     for (name, entry) in &prefs.workspaces {
-        // The old entry's layout loads through the dock's own one-time move, into the live workspace and out again.
-        let live = app.ui.docking.clone();
-        panel_docking::load(app, entry);
-        let layout = std::mem::replace(&mut app.ui.docking, live);
+        let (layout, _) = panel_docking::loaded(entry);
         let has = |key: &str| entry.get(key).is_some();
         let keeps = WorkspaceKeeps::new(has("shortcuts"), has("menus"), has("toolbar"));
-        let Ok(id) = set.save(name, std::sync::Arc::unwrap_or_clone(layout), WorkspaceChrome::default(), keeps) else { continue };
+        let Ok(id) = set.save(name, layout, WorkspaceChrome::default(), keeps) else { continue };
         let captured: Map<String, Value> = EXTRAS.iter().filter_map(|key| entry.get(*key).map(|value| ((*key).to_owned(), value.clone()))).collect();
         if !captured.is_empty() {
             extras.insert(id, Value::Object(captured));
@@ -216,9 +213,13 @@ fn restore_extras(app: &mut PhotocraftApp, id: &str) {
 /// layout is remembered. The host's chrome flags (menu bar, rail) stay as the host has them. A built-in workspace
 /// takes the toolbar's current width in tool columns over (#13045); a saved one keeps its own.
 pub fn select(app: &mut PhotocraftApp, id: &str) -> Result<(), String> {
+    let switched = app.workspaces.set.current != id;
     let toolbar_steps = toolbar_steps(&app.ui.docking);
     let locked = app.workspaces.set.locked;
     app.workspaces.set.select(id, std::sync::Arc::make_mut(&mut app.ui.docking)).map_err(refused)?;
+    if switched {
+        crate::dock::finish_recovery(app);
+    }
     if let Some(steps) = toolbar_steps.filter(|_| app.workspaces.set.builtin.iter().any(|w| w.id == id)) {
         let action = craft::behavior::dock::Action::set_column_steps(crate::panels::registry::TOOLBAR.to_owned(), steps);
         // A workspace whose toolbar is closed or not in a column keeps its own toolbar.
@@ -281,7 +282,14 @@ fn delete_id(app: &mut PhotocraftApp, id: &str) -> Result<(), String> {
 
 /// Runs a workspace command. New and Delete without a name open their hosted dialog and return its id.
 pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, command: WorkspaceCommands) -> Result<Value, String> {
-    let ask = run_workspace(&mut app.workspaces.set, std::sync::Arc::make_mut(&mut app.ui.docking), command);
+    let ask = if command == WorkspaceCommands::Reset {
+        app.workspaces.set.reset(std::sync::Arc::make_mut(&mut app.ui.docking)).map_err(refused)?;
+        crate::dock::finish_recovery(app);
+        crate::dock::persist(app);
+        None
+    } else {
+        run_workspace(&mut app.workspaces.set, std::sync::Arc::make_mut(&mut app.ui.docking), command)
+    };
     match ask {
         Some(WorkspaceAsk::Name) => {
             let dialog = HostedNewWorkspace::new(&app.workspaces.set).offered(WorkspaceKeeps::new(true, true, true));
