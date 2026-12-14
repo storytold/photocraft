@@ -15,8 +15,8 @@ use std::sync::Arc;
 use craft::color_ui::gradient::GradientStops;
 use craft::color_ui::ui::ColorPickerDialog;
 use craft::imaging::layer_style::{
-    BlendIf, BlendIfRange, Blending, EffectField, EffectId, EffectInstance, EffectKind, EffectSpec, FieldKind, Knockout, LayerStyle, LayerStyleDraft,
-    LayerStylePage, StyleParams, StyleValue,
+    BlendIf, BlendIfRange, Blending, EffectField, EffectId, EffectInstance, EffectKind, EffectSpec, FieldKind, FieldUnit, Knockout, LayerStyle,
+    LayerStyleDraft, LayerStylePage, StyleParams, StyleValue,
 };
 use craft::imaging::ui::layer_style::{ContourEditorDialog, HostedLayerStyle, LayerStyleAsk};
 use craft::theme::Srgba;
@@ -60,6 +60,8 @@ mod gradient_overlay_dither_tests;
 #[cfg(test)]
 mod outer_glow_last_values_tests;
 #[cfg(test)]
+mod panel_live_tests;
+#[cfg(test)]
 mod pattern_overlay_link_toggle_tests;
 #[cfg(test)]
 mod pattern_overlay_picker_tests;
@@ -67,6 +69,8 @@ mod pattern_overlay_picker_tests;
 mod picker_canvas_sample_tests;
 #[cfg(test)]
 mod satin_canvas_drag_tests;
+#[cfg(test)]
+mod satin_ranges_tests;
 
 /// The Styles preset gallery page id.
 pub const STYLES_PAGE: &str = "styles";
@@ -181,6 +185,9 @@ fn values_of(e: &Effect, light: f32) -> Value {
             set(&mut v, if matches!(e, Effect::OuterGlow(_)) { "spread" } else { "choke" }, json!((g.spread * 100.0).round()));
             set(&mut v, "size", json!(g.size));
             set(&mut v, "range", json!((g.range * 100.0).round()));
+            if matches!(e, Effect::OuterGlow(_)) {
+                set(&mut v, "jitter", json!((g.jitter * 100.0).round()));
+            }
             set(&mut v, "contour", photocraft_engine::layer_style::contour_param(&g.contour));
             set(&mut v, "antiAlias", json!(g.anti_alias));
             set(&mut v, "noise", json!((g.noise * 100.0).round()));
@@ -657,6 +664,22 @@ fn specs(keys: &HashMap<String, String>, user: &Map<String, Value>, light: f32) 
                     spec.fields.insert(after + 1, field);
                 }
             }
+            if kind == EffectKind::OuterGlow {
+                // #14949: Jitter closes the Quality group, below Range, 0..100 %.
+                let jitter = EffectField {
+                    key: "jitter".into(),
+                    label: tl!("Jitter").to_string().into(),
+                    kind: FieldKind::Slider { min: 0.0, max: 100.0, unit: FieldUnit::Percent },
+                };
+                let after = spec.fields.iter().position(|f| f.key == "range").map_or(spec.fields.len(), |i| i + 1);
+                spec.fields.insert(after, jitter);
+            }
+            if kind == EffectKind::Satin {
+                // #14987: the reference application's Satin Distance runs 1..250 px; a typed 0 becomes 1.
+                if let Some(FieldKind::Slider { min, .. }) = spec.fields.iter_mut().find(|f| f.key == "distance").map(|f| &mut f.kind) {
+                    *min = 1.0;
+                }
+            }
             if kind == EffectKind::GradientOverlay {
                 // #14901: the reference application's Dither check sits by Blend Mode; the hosted
                 // page draws one row per field, so it is the row right after it.
@@ -911,6 +934,16 @@ fn effect_entry(fx: Option<&Value>, kind: &str, mut params: Value, initial_light
                 // the light angle is written as before.
                 if shown.get("useGlobalLight") == Some(&Value::Bool(false)) && edits.get("angle") == shown.get("angle") {
                     edits.remove("angle");
+                }
+            }
+            if kind == "outerGlow"
+                && let Ok(original) = serde_json::from_value::<Effect>(fx.clone())
+                && let Some(edits) = params.as_object_mut()
+            {
+                // The slider shows whole percents; an untouched one must not round an imported Jitter.
+                let shown = values_of(&original, initial_light_angle.unwrap_or(120.0) as f32);
+                if edits.get("jitter") == shown.get("jitter") {
+                    edits.remove("jitter");
                 }
             }
             if kind == "gradientOverlay"
@@ -1276,6 +1309,12 @@ fn preview_source(app: &PhotocraftApp, idx: usize) -> Option<(LayerStyle, LayerI
     Some((style, layer, key))
 }
 
+/// What the canvas shows of the dialog's preview, for its version (`region_versions::canvas`): the draft's key while it
+/// previews on the active document. Edits in the dialog change the draft with no command and no input to the canvas.
+pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<u64> {
+    preview_source(app, app.session.active_index()?).map(|(_, _, key)| key)
+}
+
 /// The active document with `style` applied, run on a scratch session (no history).
 fn build_preview(app: &PhotocraftApp, style: &LayerStyle, layer: LayerId) -> Result<Document, String> {
     let st = app.session.active().ok_or("no active document")?;
@@ -1293,6 +1332,21 @@ fn build_preview(app: &PhotocraftApp, style: &LayerStyle, layer: LayerId) -> Res
 pub(crate) fn preview_document(app: &PhotocraftApp) -> Option<(Arc<Document>, u64)> {
     let (style, layer, key) = preview_source(app, app.session.active_index()?)?;
     build_preview(app, &style, layer).ok().map(|doc| (Arc::new(doc), key))
+}
+
+/// The open dialog's live preview of document `doc`, as the canvas shows it while Preview is on, for the Layers panel's
+/// Opacity, Fill and blending badge (#14861). `None` with Preview off, while comparing, on another document, or before
+/// the canvas built the preview for the dialog's current values.
+pub(crate) fn live_document(app: &PhotocraftApp, doc: photocraft_doc::DocId) -> Option<Arc<Document>> {
+    let idx = app.session.active_index()?;
+    if app.session.active()?.doc.id != doc {
+        return None;
+    }
+    let (_, _, key) = preview_source(app, idx)?;
+    match &app.style_preview {
+        Some((built, Ok(shown))) if *built == key => Some(Arc::clone(shown)),
+        _ => None,
+    }
 }
 
 /// The Layer Style step of `canvas::display_doc`: the preview for document `idx`, built once per

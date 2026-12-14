@@ -172,7 +172,15 @@ pub fn specs() -> Vec<CommandSpec> {
             has_layer,
             lock_layers
         ),
-        spec!("layer.renameLayer", "Rename Layer", &["Layer"], None, r##"{"layer":id?,"name":str}"##, has_layer, rename_layer),
+        spec!(
+            "layer.renameLayer",
+            "Rename Layer",
+            &["Layer"],
+            None,
+            r##"{"layer":id?,"layers":[id]?,"name":str,"number":bool=false,"start":0..999999999=1,"digits":1..9=3} (layers: rename each listed layer; number: append a space and a zero-padded count in list order)"##,
+            has_layer,
+            rename_layer
+        ),
     ]
 }
 

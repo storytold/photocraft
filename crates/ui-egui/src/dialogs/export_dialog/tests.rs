@@ -134,7 +134,7 @@ fn export_as_opens_with_the_settings_used_last() {
     chosen.quality = 3;
     chosen.size = DialogSize::Scale(37.0);
     chosen.transparency = false;
-    chosen.metadata = ExportMetadata::All;
+    chosen.metadata = ExportMetadata::Copyright;
     chosen.bits = 24;
     export_with(&mut h, id, &chosen);
     assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
@@ -144,7 +144,7 @@ fn export_as_opens_with_the_settings_used_last() {
     assert_eq!(again.quality, 3);
     assert_eq!(again.size, DialogSize::Scale(37.0));
     assert!(!again.transparency);
-    assert_eq!(again.metadata, ExportMetadata::All);
+    assert_eq!(again.metadata, ExportMetadata::Copyright);
     assert_eq!(again.bits, 24);
 }
 
@@ -164,7 +164,7 @@ fn a_replayed_export_needs_a_path_and_a_known_format() {
     // A setting of the wrong type or out of the dialog's range is an error, not its default.
     for (key, v) in [
         ("scale", json!("50")),
-        ("scale", json!(5000)),
+        ("scale", json!(9000)),
         ("quality", json!(0)),
         ("transparency", json!("yes")),
         ("metadata", json!("some")),
@@ -257,14 +257,14 @@ fn a_remembered_pixel_size_keeps_this_images_proportions() {
     assert_eq!(*sizes.borrow(), [(20, 15)]);
 }
 
-/// A remembered linked width this image can't take within the Scale field's 1..=1000 %
-/// (2000 px on a 100 px image) opens at 100 %.
+/// A remembered linked width this image can't take within the Scale field's 1..=7500 % (#13738)
+/// (20000 px on a 100 px image) opens at 100 %.
 // PLAN: production fell back to the remembered percent; `ExportOptions::fitted` falls back to 100 % (phase 6 compares).
 #[test]
 fn a_remembered_pixel_size_out_of_scale_falls_back_to_the_percent() {
     let mut h = harness(export_app(100, 100));
     remember_options(&h, |o| {
-        o.size = DialogSize::pixels(2000, 1500);
+        o.size = DialogSize::pixels(20_000, 15_000);
         o.lock_aspect = true;
     });
     let options = reopen(&mut h, open);
@@ -316,7 +316,8 @@ fn remembering_keeps_only_the_dialog_settings() {
     options.quality = 4;
     options.size = DialogSize::pixels(600, 400);
     options.lock_aspect = false;
-    options.metadata = ExportMetadata::Exif;
+    // #13729: Metadata is None or Copyright and Contact Info.
+    options.metadata = ExportMetadata::Copyright;
     options.profile = ExportProfile::Srgb;
     options.embed_profile = false;
     options.bits = 32;
@@ -1086,7 +1087,8 @@ fn profile_and_metadata_follow_the_existing_exporter() {
     f.insert("metadata".into(), json!("all"));
     f.insert("embedProfile".into(), json!(true));
     let all = settings(&f);
-    assert!(all.xmp_all && all.embed_metadata && all.embed_icc);
+    // The earlier All loads as Copyright and Contact Info (#13729).
+    assert!(!all.xmp_all && all.xmp_contact && all.embed_metadata && all.embed_icc);
 
     let mut doc = Document::with_background(
         "x",
@@ -1113,7 +1115,7 @@ fn profile_and_metadata_follow_the_existing_exporter() {
     f.insert("embedProfile".into(), json!(true));
     let kept = photocraft_io::export(&converted, "out.jpg", &settings(&f).io_options()).unwrap().bytes;
     assert!(kept.windows(b"ICC_PROFILE".len()).any(|w| w == b"ICC_PROFILE"));
-    assert!(kept.windows(b"secret".len()).any(|w| w == b"secret"));
+    assert!(!kept.windows(b"secret".len()).any(|w| w == b"secret"), "no copyright or contact field to keep");
     assert_eq!(doc, before);
 }
 

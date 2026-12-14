@@ -1339,6 +1339,30 @@ fn median_in_a_smart_filter_stack_keeps_the_existing_proxy_plan() {
     assert_eq!(crate::canvas::filter_preview::direct_filter_preview_factor(&app, &st.doc, "filter.noise.median", &direct), 4);
 }
 
+#[test]
+fn warp_text_style_choice_keeps_its_label_and_the_layers_preset() {
+    use egui::accesskit::Role;
+
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 400, "height": 200})).unwrap();
+    app.run("type.create", json!({"text": "Warp", "x": 20, "y": 120, "size": 60})).unwrap();
+    app.run("type.warpText", json!({"style": "flag", "bend": -30, "orientation": "vertical"})).unwrap();
+    let mut h = harness(app, egui::vec2(900.0, 800.0));
+    let id = open(h.state_mut(), "type.warpText").unwrap();
+    h.run_steps(3);
+
+    let style = h.get_by_role_and_label(Role::ComboBox, "Style");
+    assert_eq!(style.value().as_deref(), Some("Flag"));
+    assert_eq!(field_json(h.state(), id, "style"), json!("flag"));
+    style.click();
+    h.run_steps(2);
+    h.get_by_label("Arc").click();
+    h.run_steps(3);
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Style").value().as_deref(), Some("Arc"));
+    assert_eq!(field_json(h.state(), id, "style"), json!("arc"));
+    assert_eq!(field_json(h.state(), id, "orientation"), json!("vertical"));
+}
+
 /// #218: Warp Text renders the type again from the layer model, which a reduced proxy doesn't
 /// scale: the preview showed the text k times too large. It is the full-size result, reduced.
 #[test]
@@ -2134,3 +2158,25 @@ fn lens_blur_refuses_a_depth_channel_after_the_document_changed() {
 
 #[path = "lens_correction_defaults_tests.rs"]
 mod lens_correction_defaults_tests;
+
+#[test]
+fn trim_checkbox_drag_clears_then_checks_without_touching_the_fourth_side() {
+    use crate::dialogs::tests::{checkbox_centers, fast_checkbox_drag};
+
+    let mut app = new_app();
+    app.run("file.new", serde_json::json!({"width": 32, "height": 32})).unwrap();
+    let id = open(&mut app, "image.trim").unwrap();
+    let mut h = harness(app, egui::vec2(1500.0, 1000.0));
+    h.run_steps(4);
+    let [top, bottom, left] = checkbox_centers(&h, ["Top", "Bottom", "Left"]);
+    let states = |app: &PhotocraftApp| {
+        let fields = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields();
+        ["top", "bottom", "left", "right"].map(|key| fields.bool(key).unwrap())
+    };
+
+    assert_eq!(states(h.state()), [true; 4]);
+    fast_checkbox_drag(&mut h, [top, bottom, left]);
+    assert_eq!(states(h.state()), [false, false, false, true]);
+    fast_checkbox_drag(&mut h, [left, bottom, top]);
+    assert_eq!(states(h.state()), [true; 4]);
+}

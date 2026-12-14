@@ -199,6 +199,33 @@ fn held_patterns(app: &mut PhotocraftApp) -> HeldPatterns {
     patterns
 }
 
+/// What preset panel `panel` (Gradients, Patterns, Styles, Shapes or Tool Presets) shows of the app besides the
+/// preferences and the colours: the presets, the library's patterns that Patterns and Styles draw, the custom shapes,
+/// the tool whose presets Tool Presets lists, and the panel's own selection, folder order and browser state, which the
+/// options bar's pickers, the panel menu and the control channel change without running the panel.
+pub(crate) fn panel_key(app: &PhotocraftApp, panel: &str) -> u64 {
+    let presets = &app.ui.presets_ui;
+    let own = (presets.selected.get(panel), presets.group_order.get(panel), presets.browsers.get(panel).map(super::region_versions::serialized));
+    let mut hasher = DefaultHasher::new();
+    (app.session.presets().revision(), own).hash(&mut hasher);
+    match panel {
+        "patterns" => (patterns_stamp(&app.session.patterns), app.services.preset_store.is_some()).hash(&mut hasher),
+        "styles" => patterns_stamp(&app.session.patterns).hash(&mut hasher),
+        "shapes" => photocraft_engine::presets::shapes::custom_shapes(&app.session).iter().for_each(|shape| shape_key(shape).hash(&mut hasher)),
+        "toolPresets" => app.ui.tool.hash(&mut hasher),
+        _ => {}
+    }
+    hasher.finish()
+}
+
+/// What the pattern picker shows: the library's patterns and the picker's view state.
+pub(crate) fn pattern_picker_key(app: &PhotocraftApp) -> u64 {
+    let state = app.ui.presets_ui.browsers.get(PATTERN_PICKER).map(super::region_versions::serialized);
+    let mut hasher = DefaultHasher::new();
+    (patterns_stamp(&app.session.patterns), state).hash(&mut hasher);
+    hasher.finish()
+}
+
 /// The swatch of `key` among `swatches`.
 fn swatch_of<'a>(swatches: &'a [Swatch], key: &str) -> Option<&'a Swatch> {
     swatches.iter().find(|swatch| swatch.key == key)
@@ -772,10 +799,10 @@ pub fn shapes_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     apply(app, ui.ctx(), SHAPES, &names, &keys, events);
 }
 
+/// The tool's own fill as an RGBA array, alpha included, as the Shape tool sends it (`vector_ui`, #6695).
 fn shape_fill(app: &PhotocraftApp) -> Value {
-    let f = app.session.tools.foreground;
-    let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    if app.ui.tool_options.shape_fill { json!(format!("#{:02x}{:02x}{:02x}", q(f[0]), q(f[1]), q(f[2]))) } else { Value::Null }
+    let o = &app.ui.tool_options;
+    if o.shape_fill { json!(o.shape_fill_color) } else { Value::Null }
 }
 
 /// The `shape.presets.place` params of `key`: at its default place, or in a square centred on the document point under
@@ -813,15 +840,57 @@ fn keep_picker_state(presets: &mut PresetUi, id: &str, state: PresetState<String
 
 /// Options-bar shape picker for the Custom Shape tool.
 pub fn shape_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    const ID: &str = "shapePicker";
+    show_shape_picker(app, ui, None);
+}
+
+/// The Shape picker's saved view state, shared by the options bar's field and the canvas popover.
+const SHAPE_PICKER: &str = "shapePicker";
+
+/// The Shape picker: the options bar's field, or with `at` the popover a right-click on the canvas opens there with no
+/// field (#13463). A pick sets the Custom Shape tool's shape. Returns whether the popover is still open.
+fn show_shape_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: Option<Pos2>) -> bool {
     let source = PresetSource::new(shape_picker_data(&app.session), PresetFns::new(shape_rows));
     let mut value = Some(app.ui.presets_ui.shape().to_string());
     let before = value.clone();
-    let mut state = picker_state(&app.ui.presets_ui, ID);
-    let _ = PresetPicker::new(tl!("Shape"), Bind::bound(&mut value), &source, Bind::bound(&mut state)).columns(7).show(ui); // the picked value comes back through `value`
-    keep_picker_state(&mut app.ui.presets_ui, ID, state);
+    let mut state = picker_state(&app.ui.presets_ui, SHAPE_PICKER);
+    let mut open = true;
+    let picker = PresetPicker::new(tl!("Shape"), Bind::bound(&mut value), &source, Bind::bound(&mut state)).columns(7);
+    // The picked value comes back through `value`.
+    let shown = match at {
+        Some(at) => picker.open_at(at, Bind::bound(&mut open)).show(ui).open,
+        None => {
+            let _ = picker.show(ui);
+            true
+        }
+    };
+    keep_picker_state(&mut app.ui.presets_ui, SHAPE_PICKER, state);
     if let Some(picked) = value.filter(|picked| before.as_ref() != Some(picked) && !picked.starts_with(SHAPE_GROUP)) {
         app.ui.presets_ui.custom_shape = picked;
+    }
+    open && shown
+}
+
+/// Where the canvas Shape picker is open, in screen points: kept for the session in the context's memory.
+fn shape_popover_id() -> egui::Id {
+    egui::Id::unique("photocraft.customShape.canvasPicker")
+}
+
+/// Opens the Shape picker at screen point `at`, as a right-click on the canvas with the Custom Shape tool does (#13463).
+pub(crate) fn open_shape_popover(app: &PhotocraftApp, at: [f32; 2]) {
+    app.ctx().data_mut(|d| d.insert_temp(shape_popover_id(), at));
+}
+
+/// Where the canvas Shape picker is open; `None` while it is closed.
+pub(crate) fn shape_popover_at(app: &PhotocraftApp) -> Option<[f32; 2]> {
+    app.ctx().data(|d| d.get_temp(shape_popover_id()))
+}
+
+/// The canvas Shape picker while it is open; it closes on an outside press, Escape, a pick, or another tool.
+pub(crate) fn show_shape_popover(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
+    let Some(at) = shape_popover_at(app) else { return };
+    let still = app.ui.tool == crate::state::Tool::CustomShape && show_shape_picker(app, ui, Some(pos2(at[0], at[1])));
+    if !still {
+        app.ctx().data_mut(|d| d.remove_temp::<[f32; 2]>(shape_popover_id()));
     }
 }
 
@@ -1077,6 +1146,8 @@ pub(crate) enum Act {
     ConfirmToolPresetDelete(String),
     /// Open the rename of the preset of this name.
     Rename(String),
+    /// The Tool Presets New button: the name dialog, after the Brush tool's brush preset question.
+    NewToolPreset,
 }
 
 /// The command `panel` runs for `event`, `None` for the events the browser keeps (open state) or that change nothing.
@@ -1137,7 +1208,7 @@ pub(crate) fn act(panel: PresetPanel, event: &PresetEvent<PresetKey>, rows: &[Pr
 /// apply.
 fn panel_act(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEvent<PresetKey>) -> Option<Act> {
     if panel.id == TOOL_PRESETS.id && matches!(event, PresetEvent::Footer(PresetFooterEvent::New)) {
-        return Some(Act::Run(format!("{}.new", panel.prefix), tool_presets::new_params(app, app.ui.tool)));
+        return Some(Act::NewToolPreset);
     }
     let (key, add, at) = match event {
         PresetEvent::Select { key: PresetKey::Item(key), mods, .. } | PresetEvent::Activate { key: PresetKey::Item(key), mods, .. } => (key, mods.shift, None),
@@ -1151,7 +1222,14 @@ fn panel_act(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEvent<Preset
         "gradients" if select => Act::Run("gradient.presets.select".into(), json!({"preset": key})),
         // A double click's first click has selected the gradient; the second opens its rename (#17724).
         "gradients" if at.is_none() => Act::Rename(key.clone()),
-        "gradients" => Act::Run("gradient.presets.apply".into(), json!({"preset": key})),
+        "gradients" => {
+            let point = crate::canvas::document_display::doc_point_at(app, at?)?;
+            let (x, y) = (point.x.floor() as i32, point.y.floor() as i32);
+            if !app.session.active()?.doc.bounds().contains(x, y) {
+                return None;
+            }
+            Act::Run("gradient.presets.apply".into(), json!({"preset": key, "at": [x, y]}))
+        }
         "shapes" if select => Act::CustomShapeTool,
         "shapes" => Act::Run("shape.presets.place".into(), shape_place(app, key, at)),
         "toolPresets" if at.is_some() => return None,
@@ -1184,6 +1262,9 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
             Act::ToolPreset(name) => tool_presets::select(app, &name),
             Act::ConfirmToolPresetDelete(name) => ask_to_delete_tool_preset(app, &name),
             Act::Rename(name) => PresetBrowser::request_rename(ctx, browser_id(panel), &PresetKey::Item(name)),
+            Act::NewToolPreset => {
+                let _ = super::preset_panels::new_tool_preset::ask(app);
+            }
             Act::Run(command, params) => {
                 let Some(reply) = run(app, &command, params) else { continue };
                 after(app, ctx, panel, &event, &reply);
@@ -1241,15 +1322,27 @@ fn swatch_rows(swatches: &[Swatch], _: &Env) -> Vec<PresetRow<String>> {
         .collect()
 }
 
+/// The pattern picker's key in `PresetUi::browsers`, where its view and zoom are kept.
+const PATTERN_PICKER: &str = "patternPicker";
+
 /// Photoshop's pattern picker: a swatch of the library pattern `selected` (an id) that opens the library's swatches,
 /// each named in its tooltip. Returns the id of a newly picked pattern.
 pub(crate) fn pattern_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui, selected: &str) -> Option<String> {
-    const ID: &str = "patternPicker";
+    pattern_picker_with_tip(app, ui, selected, None)
+}
+
+/// [`pattern_picker`] with `tip` as the swatch's tooltip when there is one.
+pub(crate) fn pattern_picker_with_tip(app: &mut PhotocraftApp, ui: &mut egui::Ui, selected: &str, tip: Option<String>) -> Option<String> {
+    const ID: &str = PATTERN_PICKER;
     let source = pattern_source(pattern_swatches(app));
     let mut value = Some(selected.to_string()).filter(|id| app.session.patterns.items.iter().any(|pattern| &pattern.id == id));
     let before = value.clone();
     let mut state = picker_state(&app.ui.presets_ui, ID);
-    let _ = PresetPicker::new(tl!("Patterns"), Bind::bound(&mut value), &source, Bind::bound(&mut state)).show(ui);
+    let picker = PresetPicker::new(tl!("Patterns"), Bind::bound(&mut value), &source, Bind::bound(&mut state));
+    let _ = match tip {
+        Some(tip) => picker.tooltip(tip).show(ui),
+        None => picker.show(ui),
+    };
     keep_picker_state(&mut app.ui.presets_ui, ID, state);
     value.filter(|picked| before.as_ref() != Some(picked))
 }
@@ -1391,6 +1484,10 @@ mod tool_presets_row_icon_tests;
 #[cfg(test)]
 #[path = "preset_panels/tool_presets_highlight_tests.rs"]
 mod tool_presets_highlight_tests;
+
+#[cfg(test)]
+#[path = "preset_panels/tool_presets_new_dialog_tests.rs"]
+mod tool_presets_new_dialog_tests;
 
 #[cfg(test)]
 #[path = "gradients_panel_thumbnail_tests.rs"]
