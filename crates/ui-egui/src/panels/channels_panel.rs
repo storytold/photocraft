@@ -262,7 +262,10 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let events = {
         let Some(st) = app.session.active() else { return };
         let source = ChannelThumbs::new(app, st);
-        let mut panel = ChannelsPanel::new(&rows).thumbnails(&thumbnails, &source);
+        // A Multichannel document's inks are its image, not extra spot plates: their names are upright, like alpha
+        // channel names (#19850). Spot channels of other modes stay italic.
+        let upright_inks = st.doc.mode == photocraft_doc::ColorMode::Multichannel;
+        let mut panel = ChannelsPanel::new(&rows).thumbnails(&thumbnails, &source).upright_spot_labels(upright_inks);
         if let Some(labels) = shortcut_labels(app, &rows) {
             panel = panel.shortcut_labels(labels);
         }
