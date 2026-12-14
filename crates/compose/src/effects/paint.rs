@@ -747,14 +747,45 @@ fn glow_alpha_weight(shape: &Map, x: usize, y: usize, alpha: f32) -> f32 {
     1.0 - t * t * (3.0 - 2.0 * t)
 }
 
+/// The Soft Inner Glow checkbox filters the Gaussian-contoured falloff. Precise and other
+/// contours keep their existing behavior. Shared with the GPU program; no size/choke gate.
+pub fn inner_glow_pixel_area(g: &Glow) -> bool {
+    g.anti_alias && g.technique == GlowTechnique::Softer && anti_aliased_contour(&g.contour)
+}
+
+/// Integrate the bilinearly reconstructed contour over a unit pixel centred on each sample.
+/// The 1D areas of the three linear basis functions are [1/8, 3/4, 1/8]; their tensor product
+/// scales the centre, cardinal and diagonal taps by 36, 6 and 1 out of 64, respectively.
+/// Like the GPU's finishing pass, replicate at the map boundary.
+fn integrate_glow_pixels(m: &Map) -> Map {
+    let mut out = Map::new(m.w, m.h, 0.0);
+    par_units(
+        out.v.len(),
+        &mut out.v,
+        m.w,
+        &mut [] as &mut [()],
+        0,
+        || (),
+        |_, y, row, _| {
+            let tap = |x: usize, y: usize| m.v[y * m.w + x];
+            let (top, bottom) = (y.saturating_sub(1), (y + 1).min(m.h - 1));
+            for (x, pixel) in row.iter_mut().enumerate() {
+                let (left, right) = (x.saturating_sub(1), (x + 1).min(m.w - 1));
+                let cardinal = tap(x, top) + tap(left, y) + tap(right, y) + tap(x, bottom);
+                let diagonal = tap(left, top) + tap(right, top) + tap(left, bottom) + tap(right, bottom);
+                *pixel = (36.0 * tap(x, y) + 6.0 * cardinal + diagonal) * (1.0 / 64.0);
+            }
+        },
+    );
+    out
+}
+
 pub(super) fn glow_map(shape: &Map, g: &Glow, inner: bool, origin: (i32, i32)) -> Map {
     // An inner glow is built from the edge inwards; a centre-source glow is its inverse, taken
     // after the contour and Range (Photoshop 27.11, measured: the centre glow is exactly
     // 1 − the edge glow, for both techniques).
     // #14951: an Anti-aliased Outer Glow builds its map from that shape off-centre (`aa_shift`).
-    // The Precise technique and the Inner Glow (#14927) were not measured and keep today's map, and
-    // so does every Size or Spread `aa_shift` excludes; `aa_shift` is only ever negative, so a map
-    // that keeps `aa` at 0 skips the resample.
+    // Inner Glow AA instead integrates its contoured falloff, without moving its shape.
     let aa = if inner || g.technique == GlowTechnique::Precise { 0.0 } else { aa_shift(g.anti_alias, &g.contour, g.size, g.spread) };
     let soft_source = || {
         let src = if inner { shape.clone().map(|a| 1.0 - a) } else { shape.clone() };
@@ -833,6 +864,9 @@ pub(super) fn glow_map(shape: &Map, g: &Glow, inner: bool, origin: (i32, i32)) -
         }
     };
     m = apply_lut(m, glow_paint_lut(g, inner));
+    if inner && inner_glow_pixel_area(g) {
+        m = integrate_glow_pixels(&m);
+    }
     if inner && g.source == GlowSource::Center {
         m = m.map(|v| 1.0 - v);
     }

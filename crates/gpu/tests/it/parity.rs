@@ -4723,3 +4723,52 @@ fn anti_aliased_outer_glow_gated_neighbours_match_the_cpu() {
         check(&mut g, &outer_glow_doc(size, spread, true), &format!("#14951 outer glow, {what}, Anti-aliased"));
     }
 }
+
+/// Original slanted trapezoid crossing the simulated 256 px page boundary. Both settings must
+/// execute the GPU map, and toggling the checkbox must not reuse stale unfiltered coverage.
+#[test]
+fn inner_glow_pixel_area_matches_the_cpu_with_choke_and_across_pages() {
+    use photocraft_doc::{Contour, Effect, FxCommon, FxPaint, Glow, GlowSource, GlowTechnique};
+    let Some(mut g) = gpu() else { return };
+    let mut d = Document::new("Slanted glow parity", Size::new(280, 20), ColorMode::Rgb, SampleType::U8);
+    let mut layer = Layer::raster("Trapezoid", d.pixel_format());
+    let r = Rect::new(240, 2, 274, 18);
+    let mut rgba = Vec::new();
+    for y in r.y0..r.y1 {
+        for x in r.x0..r.x1 {
+            let n = (0..8)
+                .filter(|j| {
+                    let v = 8 * (y - r.y0) + j;
+                    24 * (x - r.x0) >= v + 48 && 16 * (x - r.x0) + v <= 500
+                })
+                .count();
+            rgba.extend([0.8, 0.4, 0.2, n as f32 / 8.0]);
+        }
+    }
+    layer.surface_mut().unwrap().write_region(r, &rgba);
+    layer.effects.items.push(Effect::InnerGlow(Glow {
+        common: FxCommon::new(BlendMode::Normal, 1.0),
+        paint: FxPaint::Color(Color::BLACK),
+        technique: GlowTechnique::Softer,
+        spread: 1.0 / 3.0,
+        size: 6.0,
+        contour: Contour::Custom {
+            // Deliberately synthetic contour samples. Only the preset identifier is real.
+            name: "Gaussian".into(),
+            points: vec![CurvePoint { input: 0.0, output: 0.0 }, CurvePoint { input: 0.5, output: 0.25 }, CurvePoint { input: 1.0, output: 1.0 }],
+            corners: vec![false, true, false],
+        },
+        anti_alias: false,
+        range: 0.75,
+        jitter: 0.0,
+        noise: 0.0,
+        source: GlowSource::Edge,
+    }));
+    d.layers.push(layer);
+    let off = check_full(&mut g, &d, "unchecked Gaussian Inner Glow");
+    let Effect::InnerGlow(settings) = &mut d.layers[0].effects.items[0] else { panic!("fixture needs Inner Glow") };
+    settings.anti_alias = true;
+    let on = check_full(&mut g, &d, "checked Gaussian Inner Glow (whole/paged)");
+    assert!(on.whole_stats.fx_programs > 0 && on.paged_stats.fx_programs > 0, "the test must render the GPU maps");
+    assert!(worst_diff(&off.whole, &on.whole).0 > TOL, "checking AA must change the oblique falloff");
+}
