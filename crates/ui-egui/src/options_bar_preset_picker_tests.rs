@@ -273,7 +273,7 @@ fn the_control_channel_applies_a_row_by_its_accessible_name() {
 }
 
 /// The node named `label` inside the picker.
-fn in_picker<'a>(h: &'a H, label: &str) -> egui_kittest::Node<'a> {
+fn in_picker<'a>(h: &'a H, label: &'a str) -> egui_kittest::Node<'a> {
     let popover = picker(h).expect("the picker is open");
     h.query_all_by_label(label).find(|n| popover.contains_rect(n.rect())).unwrap_or_else(|| panic!("{label} inside the picker"))
 }
@@ -309,6 +309,7 @@ fn new_opens_the_panels_new_tool_preset_dialog_with_its_default_name() {
     use crate::panels::preset_panels::new_tool_preset;
     use craft::ui::dialog::StackDialog as _;
     use craft::ui::patterns::form_dialogs::HostedParamDialog;
+    use photocraft_engine::presets::PresetsExt as _;
     let name = |h: &H| {
         let dialogs = &h.state().framework.dialogs;
         let id = dialogs

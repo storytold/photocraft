@@ -8,6 +8,8 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
+use craft::ui::dialog::StackDialog as _;
+
 use crate::PhotocraftApp;
 use crate::input::shortcut_dispatch::tests::app_harness;
 use crate::state::Tool;
@@ -80,7 +82,7 @@ fn rows(h: &H) -> Vec<(String, bool, Option<bool>, Option<String>)> {
         .map(|n| {
             let node = n.accesskit_node();
             let checked = node.toggled().map(|t| t == egui::accesskit::Toggled::True);
-            (n.rect().top(), (node.label().unwrap_or_default(), !node.is_disabled(), checked, node.keyboard_shortcut().map(str::to_owned)))
+            (n.rect().top(), (node.label().unwrap_or_default(), !node.is_disabled(), checked, node.data().keyboard_shortcut().map(str::to_owned)))
         })
         .collect();
     nodes.sort_by(|a, b| a.0.total_cmp(&b.0));
