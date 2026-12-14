@@ -128,6 +128,15 @@ fn snapped(from: [f32; 2], to: [f32; 2], shift: bool) -> [f32; 2] {
     [c[0] as f32, c[1] as f32]
 }
 
+/// The `method` a gradient drag sends. Only a gradient with no transparency, or Smooth (whose opacity
+/// curve was measured), is baked by a method: Photoshop's transparency under the other methods was not
+/// measured, so there the drag sends none and keeps today's straight stops (#12004).
+fn drag_method(app: &PhotocraftApp) -> serde_json::Value {
+    let o = &app.ui.tool_options;
+    let transparent = app.session.presets.gradient.opacity.iter().any(|(_, a)| *a < 1.0 - 1e-6);
+    if transparent && o.gradient_method != "smooth" { serde_json::Value::Null } else { json!(o.gradient_method) }
+}
+
 /// Runs the drag `from`→`to` as the active mode does: the live Gradient Fill layer, or the classic paint.
 fn commit(app: &mut PhotocraftApp, from: [f32; 2], to: [f32; 2], redraw: Option<LayerId>) {
     let target = crate::canvas::paint_target(app);
@@ -160,7 +169,7 @@ fn commit(app: &mut PhotocraftApp, from: [f32; 2], to: [f32; 2], redraw: Option<
     let mode = if o.gradient_behind && target == json!("pixels") { "behind" } else { o.gradient_blend_mode.label() };
     let params = json!({
         "from": from, "to": to, "style": o.gradient_style, "reverse": o.gradient_reverse, "dither": o.gradient_dither,
-        "opacity": o.fill_opacity, "mode": mode, "target": target, "classic": o.gradient_classic,
+        "opacity": o.fill_opacity, "mode": mode, "target": target, "classic": o.gradient_classic, "method": drag_method(app),
     });
     let status = (app.ui.status.clone(), app.ui.status_error);
     let result = app.run("paint.gradient", params);
