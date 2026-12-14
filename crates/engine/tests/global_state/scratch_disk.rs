@@ -15,6 +15,7 @@ fn scratch_pixels_history_and_failed_save_are_transactional() {
     let mut session = Session::new();
     session.edit_prefs(|p| {
         p.scratch_disks.disks = vec![photocraft_engine::prefs::ScratchDisk { path: dir.to_string_lossy().into(), enabled: true }];
+        p.performance.memory_usage_auto = false;
         p.performance.memory_usage_mb = 1;
     });
     assert!(spill::enabled());

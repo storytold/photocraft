@@ -15,6 +15,7 @@ fn paused_scratch_disk_restores_the_history_limit() {
     let mut session = Session::new();
     session.edit_prefs(|p| {
         p.scratch_disks.disks = vec![photocraft_engine::prefs::ScratchDisk { path: dir.to_string_lossy().into(), enabled: true }];
+        p.performance.memory_usage_auto = false;
         p.performance.memory_usage_mb = 64;
     });
     assert!(spill::enabled());

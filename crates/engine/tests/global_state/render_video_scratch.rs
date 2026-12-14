@@ -33,6 +33,7 @@ fn render_video_refuses_unreadable_scratch_tiles() {
     let mut session = Session::new();
     session.edit_prefs(|p| {
         p.scratch_disks.disks = vec![photocraft_engine::prefs::ScratchDisk { path: scratch.to_string_lossy().into(), enabled: true }];
+        p.performance.memory_usage_auto = false;
         p.performance.memory_usage_mb = 1;
     });
     assert!(spill::enabled());

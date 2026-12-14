@@ -810,6 +810,12 @@ pub struct Performance {
     /// Percent of physical RAM for the complete process; None preserves the legacy MB limit.
     #[serde(default)]
     pub memory_usage_percent: Option<u8>,
+    /// Auto: the process may use whatever the system has free (95 % of it, less the system's own
+    /// safety margin), not the percentage or MB above, which then only bound each document and its
+    /// History. Off: the percentage (or the MB, with none) caps the whole process. A new install
+    /// starts on; a file saved before this setting existed loads off, so its limits stay caps.
+    #[serde(default)]
+    pub memory_usage_auto: bool,
     /// Undo steps kept per document (History panel states).
     pub history_states: u32,
     /// Cache Levels, 1–8: the highest cache level the Histogram panel counts a large document at
@@ -922,6 +928,7 @@ impl Default for Performance {
         Self {
             memory_usage_mb: DEFAULT_MEMORY_USAGE_MB,
             memory_usage_percent: Some(DEFAULT_MEMORY_USAGE_PERCENT),
+            memory_usage_auto: true,
             history_states: 50,
             cache_levels: 4,
             cache_tile_size: 8192,

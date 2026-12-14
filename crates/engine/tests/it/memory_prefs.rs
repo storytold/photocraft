@@ -6,6 +6,8 @@ fn old_preferences_keep_their_absolute_limit() {
     let p: Performance = serde_json::from_value(json!({"memoryUsageMb": 2048})).unwrap();
     assert_eq!(p.memory_usage_percent, None);
     assert_eq!(p.memory_usage_mb, 2048);
+    assert!(!p.memory_usage_auto, "a file saved before Auto keeps its limits as caps");
+    assert!(Performance::default().memory_usage_auto);
     assert_eq!(Performance::default().memory_usage_percent, Some(70));
 }
 

@@ -234,11 +234,12 @@ pub fn make_room(bytes: u64) -> Result<(), String> {
         if bytes > free.saturating_add(tiles) {
             return refused(&b, reserved, "the memory limit, after moving every image tile to the scratch disk");
         }
-        if !crate::spill::enabled() {
-            return refused(&b, reserved, "no scratch disk to move image tiles to");
-        }
+        // Paused first: pausing sets the active budget to 0, so `enabled` is false then too.
         if crate::spill::paused() {
             return refused(&b, reserved, "the scratch disk is full or failing");
+        }
+        if !crate::spill::enabled() {
+            return refused(&b, reserved, "no scratch disk to move image tiles to");
         }
         admission.set(tiles.saturating_sub(bytes - free).max(1));
         crate::spill::maintain_budget();

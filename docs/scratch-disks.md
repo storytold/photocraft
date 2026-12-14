@@ -6,9 +6,11 @@ snapshots keep their copy-on-write tiles, including disk-backed tiles, until His
 retires them. Web builds retain their explicit memory limit (capped like Memory Usage) and do not use a
 filesystem.
 
-New preferences use **70% of physical RAM** as the process ceiling. This is configurable from
-1–95%; older preferences without `performance.memoryUsagePercent` retain their absolute
-`performance.memoryUsageMb` limit. Other applications, non-tile process memory and bounded
+New preferences use **Automatic Memory Usage** (`performance.memoryUsageAuto`): the process
+ceiling is 95% of physical RAM, bounded by what the system has free less its own safety
+margin. Turning it off makes the percentage a cap, configurable from 1–95%; older
+preferences (which have no `performance.memoryUsageAuto`) load with it off, and those without
+`performance.memoryUsagePercent` retain their absolute `performance.memoryUsageMb` limit. Other applications, non-tile process memory and bounded
 working buffers reduce the live tile allowance. The separate `performance.gpuMemoryMb`
 setting limits graphics resources. Memory virtual address-space usage is diagnostic data,
 not a measurement of committed memory or a substitute for scratch storage.
