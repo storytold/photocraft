@@ -383,9 +383,15 @@ pub(crate) fn translate_copies(copies: &mut Document, destination: &Document, dx
     }
 }
 
+enum CopyPlacement {
+    /// Moving an ancestor would separate its mask from a stationary descendant.
+    Stationary,
+    Bounds(Rect),
+}
+
 /// Bounds that can move with a cross-document copy. Fill and adjustment layers have no stored
 /// pixels, but a linked mask that hides everything outside its bounds gives them a place.
-fn copy_placement_bounds(layer: &Layer, canvas: Rect, dest: Rect, sample: SampleType) -> Option<Rect> {
+fn copy_placement(layer: &Layer, canvas: Rect, dest: Rect, sample: SampleType) -> Option<CopyPlacement> {
     let feather = |bounds, radius| {
         let sigma = photocraft_vector::feather::feather_sigma(radius);
         if sigma > 0.0 { photocraft_vector::feather::grow(bounds, sigma) } else { bounds }
@@ -401,12 +407,21 @@ fn copy_placement_bounds(layer: &Layer, canvas: Rect, dest: Rect, sample: Sample
                 && (m.surface.default_pixel().first() != Some(&1.0) || !feather(m.surface.content_bounds(), m.feather).intersect(&dest).is_empty())
         }) || layer.vector_mask.as_ref().is_some_and(|m| m.enabled && !m.linked && m.density > 0.0 && (m.path.inverted || !m.path.is_empty())))
     {
-        return Some(canvas);
+        return Some(CopyPlacement::Stationary);
     }
     let content = match &layer.content {
         LayerContent::Fill(_) | LayerContent::Adjustment(_) => None,
-        LayerContent::Group(g) => g.children.iter().filter_map(|l| copy_placement_bounds(l, canvas, dest, sample)).reduce(|a, b| a.union(&b)),
-        _ => return crate::damage::align_bounds(layer, canvas, sample).filter(|r| !r.is_empty()),
+        LayerContent::Group(g) => {
+            let mut bounds = Rect::EMPTY;
+            for child in g.children.iter().filter_map(|l| copy_placement(l, canvas, dest, sample)) {
+                match child {
+                    CopyPlacement::Stationary => return Some(CopyPlacement::Stationary),
+                    CopyPlacement::Bounds(rect) => bounds = bounds.union(&rect),
+                }
+            }
+            (!bounds.is_empty()).then_some(bounds)
+        }
+        _ => return crate::damage::align_bounds(layer, canvas, sample).filter(|r| !r.is_empty()).map(CopyPlacement::Bounds),
     };
     // A linked mask moves with the group and clips the union of its children.
     let pixel = layer.mask.as_ref().filter(|m| m.enabled && m.linked && m.density >= 1.0 && m.surface.default_pixel().first().is_some_and(|v| *v <= 0.0));
@@ -417,7 +432,7 @@ fn copy_placement_bounds(layer: &Layer, canvas: Rect, dest: Rect, sample: Sample
         .and_then(|m| m.path.control_bounds().map(|bounds| (m, bounds)));
     let pixel = pixel.map(|m| feather(photocraft_compose::bounds::content_bounds(&m.surface), m.feather));
     let vector = vector.map(|(m, (x0, y0, x1, y1))| feather(Rect::new(x0.floor() as i32, y0.floor() as i32, x1.ceil() as i32, y1.ceil() as i32), m.feather));
-    [content, pixel, vector].into_iter().flatten().reduce(|a, b| a.intersect(&b)).filter(|r| !r.is_empty())
+    [content, pixel, vector].into_iter().flatten().reduce(|a, b| a.intersect(&b)).filter(|r| !r.is_empty()).map(CopyPlacement::Bounds)
 }
 
 /// `layer.copyToDocument`.
@@ -530,7 +545,15 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     let center_outside = p.get("centerOutside").and_then(Value::as_bool).unwrap_or(false);
     let (placed, outside) = if center_outside {
         let sample = sdoc.pixel_format().sample;
-        let each: Vec<Rect> = copies.layers.iter().filter_map(|l| copy_placement_bounds(l, sdoc.bounds(), ddoc.bounds(), sample)).collect();
+        let each: Vec<Rect> = copies
+            .layers
+            .iter()
+            .filter_map(|l| copy_placement(l, sdoc.bounds(), ddoc.bounds(), sample))
+            .map(|placement| match placement {
+                CopyPlacement::Stationary => sdoc.bounds(),
+                CopyPlacement::Bounds(bounds) => bounds,
+            })
+            .collect();
         let joint = each.iter().fold(Rect::EMPTY, |a, b| a.union(b));
         let placed = if joint.is_empty() { content } else { joint };
         let dest = ddoc.bounds();

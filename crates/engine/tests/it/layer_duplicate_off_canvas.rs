@@ -193,6 +193,34 @@ fn linked_group_masks_centre_only_the_visible_part_of_a_fill() {
 }
 
 #[test]
+fn linked_group_masks_respect_a_stationary_descendant() {
+    for vector in [false, true] {
+        let (mut s, _) = docs(&[]);
+        let fill = masked_fill(&mut s, 250, 150);
+        s.edit("Unlink", |doc, _| {
+            doc.layer_mut(fill).unwrap().mask.as_mut().unwrap().linked = false;
+            Ok(())
+        })
+        .unwrap();
+        let inner = s.execute("layer.groupLayers", json!({"layer":fill.0})).unwrap()["layer"].as_u64().unwrap();
+        let group = LayerId(s.execute("layer.groupLayers", json!({"layer":inner})).unwrap()["layer"].as_u64().unwrap());
+        if vector {
+            let path = json!({"subpaths":[{"closed":true,"knots":[[250,150],[290,150],[290,170],[250,170]]}]});
+            s.execute("layer.vectorMask.add", json!({"layer":group.0,"path":path})).unwrap();
+        } else {
+            s.edit("Mask group", |doc, _| {
+                let mut mask = photocraft_doc::LayerMask::hide_all();
+                mask.surface.fill_rect(Rect::new(250, 150, 290, 170), &[1.0]);
+                doc.layer_mut(group).unwrap().mask = Some(mask);
+                Ok(())
+            })
+            .unwrap();
+        }
+        assert_eq!(copy(&mut s, &[group], true)["offset"], json!([0, 0]));
+    }
+}
+
+#[test]
 fn stationary_masks_prevent_recentring_into_a_hole_or_out_of_a_group() {
     for grouped in [true, false] {
         let (mut s, _) = docs(&[]);
