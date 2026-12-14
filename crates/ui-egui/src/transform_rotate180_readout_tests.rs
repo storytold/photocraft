@@ -60,7 +60,8 @@ fn click(h: &mut AppHarness, label: &str) {
 
 /// The number the options bar's field `label` shows.
 fn shown(h: &AppHarness, label: &str) -> f64 {
-    let node = h.query_all_by_label(label).find(|n| !matches!(n.accesskit_node().role(), Role::Label | Role::Button)).unwrap_or_else(|| panic!("the {label} field"));
+    let node =
+        h.query_all_by_label(label).find(|n| !matches!(n.accesskit_node().role(), Role::Label | Role::Button)).unwrap_or_else(|| panic!("the {label} field"));
     let node = node.accesskit_node();
     if let Some(value) = node.numeric_value() {
         return value;
