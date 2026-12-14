@@ -68,29 +68,44 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
 /// path; other spellings of the same file are not measured and stay as they are.
 pub(super) fn convert_to_embedded(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
+    convert_to_embedded_layers(s, &[id])
+}
+
+/// Embed Linked for several linked smart objects in one history step (with several layers
+/// selected, #18459), each with every layer that links to its file (#18182). Every file is read
+/// first, so one that can't be read refuses the whole step. The output's `layer` is `ids[0]`.
+pub(super) fn convert_to_embedded_layers(s: &mut Session, ids: &[LayerId]) -> Result<Value> {
+    let first = *ids.first().ok_or_else(|| other("no smart object to embed"))?;
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-    let src = &smart(doc, id)?.source;
-    let path = match src {
-        SmartSource::Linked { path } => path.clone(),
-        SmartSource::Embedded { .. } => return Err(other("the smart object is not linked")),
-    };
-    let (file_name, bytes) = source_bytes(&doc.metadata, src).ok_or_else(|| other("the linked file can't be read"))?;
-    let new = SmartSource::Embedded { file_name, bytes };
-    let changed: Vec<LayerId> = doc
+    let mut sources: Vec<(String, SmartSource)> = Vec::with_capacity(ids.len());
+    for &id in ids {
+        let src = &smart(doc, id)?.source;
+        let path = match src {
+            SmartSource::Linked { path } => path.clone(),
+            SmartSource::Embedded { .. } => return Err(other("the smart object is not linked")),
+        };
+        if sources.iter().any(|(known, _)| known == &path) {
+            continue;
+        }
+        let (file_name, bytes) = source_bytes(&doc.metadata, src).ok_or_else(|| other("the linked file can't be read"))?;
+        sources.push((path, SmartSource::Embedded { file_name, bytes }));
+    }
+    let changed: Vec<(LayerId, SmartSource)> = doc
         .walk()
         .into_iter()
         .filter_map(|(_, _, l)| match &l.content {
             LayerContent::Smart(sm) => match &sm.source {
-                SmartSource::Linked { path: linked } if linked == &path => Some(l.id),
+                SmartSource::Linked { path: linked } => sources.iter().find(|(path, _)| path == linked).map(|(_, new)| (l.id, new.clone())),
                 _ => None,
             },
             _ => None,
         })
         .collect();
-    let contents: Vec<SmartContentsId> = changed.iter().map(|layer| smart(doc, *layer).map(|sm| sm.contents_id)).collect::<Result<_>>()?;
+    let contents: Vec<SmartContentsId> = changed.iter().map(|(layer, _)| smart(doc, *layer).map(|sm| sm.contents_id)).collect::<Result<_>>()?;
     let (parent, warnings) = s.edit("Convert to Embedded", |doc, _| {
         let mut warnings = std::collections::BTreeSet::new();
-        for &instance in &changed {
+        for (instance, new) in &changed {
+            let instance = *instance;
             smart_mut(doc, instance)?.source = new.clone();
             warnings
                 .extend(unapplied_filters(smart(doc, instance)?).into_iter().map(|n| format!("the {n} smart filter is not supported, so it was not applied")));
@@ -99,7 +114,7 @@ pub(super) fn convert_to_embedded(s: &mut Session, p: &Value) -> Result<Value> {
         Ok((doc.id, warnings))
     })?;
     s.smart_links.retain(|l| l.parent != parent || !contents.contains(&l.contents_id));
-    Ok(json!({"layer": id.0, "instances": changed.iter().map(|l| l.0).collect::<Vec<_>>(), "warnings": warnings}))
+    Ok(json!({"layer": first.0, "instances": changed.iter().map(|(l, _)| l.0).collect::<Vec<_>>(), "warnings": warnings}))
 }
 
 /// How much a replacement's shape may differ from the frame's before the stretch is reported:

@@ -12,7 +12,7 @@ use craft::ui::runtime::env::UnitKind;
 use craft::ui::style::DataColor;
 use egui::Color32;
 use photocraft_color::{ColorMode, SampleType};
-use photocraft_engine::prefs::{GuidesGridAndSlices, LineStyle, Unit};
+use photocraft_engine::prefs::{GuideLineStyle, GuidesGridAndSlices, LineStyle, Unit};
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -69,6 +69,14 @@ fn grid_inks(line: GridLine, rgb: [u8; 3]) -> (Option<Color32>, Option<Color32>)
         GridLine::SolidWithPixelDashes => (Some(Color32::from_gray(195)), Some(Color32::from_gray(86))),
         GridLine::PixelDashes => (Some(Color32::from_gray(195)), None),
         _ => (None, None),
+    }
+}
+
+/// The framework's line for a guide style, which has no dots.
+fn guide_style_line(style: GuideLineStyle) -> GuideLine {
+    match style {
+        GuideLineStyle::Lines => GuideLine::Solid,
+        GuideLineStyle::Dashed => GuideLine::Dashed,
     }
 }
 
@@ -152,7 +160,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     let zero = Point::new(doc.ruler_origin[0], doc.ruler_origin[1]);
     let page = DocRect::new(0.0, 0.0, w, h);
 
-    if app.ui.extras.grid {
+    let show = app.document_show(Some(doc.id));
+    if show.grid {
         let preview = crate::prefs_ui::overlay_preview(app);
         let grid = preview.as_ref().unwrap_or(&g);
         let major = grid_major_px(grid, f64::from(doc.resolution_dpi.max(1.0)), [w, h], ppi);
@@ -188,12 +197,12 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     };
     // Canvas guides follow View › Show › Canvas Guides (and Extras). Guides masters that flag (#18533), and the
     // same gate decides whether guides take clicks and snap.
-    let visible = app.ui.extras.guides && app.ui.view.shows(app.ui.view.show.canvas_guides);
+    let visible = show.guides && app.ui.view.shows(show.canvas_guides);
     // A guide dragged out of a ruler is placed with the guides hidden, and placing it shows them.
     if !visible && !previewing && ruler.is_none() {
         return None;
     }
-    let shown = guides_of(&list, color, guide_line(g.guide_style), app.ui.extras.lock_guides);
+    let shown = guides_of(&list, color, guide_style_line(g.guide_style), app.ui.extras.lock_guides);
     // The selected guide, found by its position in the list shown; none while New Guide edits a guide.
     let selected = edit_preview.is_none().then(|| guide_select::selected(app)).flatten().and_then(|(vertical, index)| {
         let positions = if vertical { &doc.guides.vertical } else { &doc.guides.horizontal };
@@ -281,8 +290,7 @@ fn run_guides(app: &mut PhotocraftApp, ctx: &egui::Context, shown: &[Guide], out
             status = status.and(app.run("view.newGuide", params).map(drop));
             // A guide placed out of a ruler shows the guides.
             app.ui.view.extras = true;
-            app.ui.view.show.canvas_guides = true;
-            app.ui.extras.guides = true;
+            app.set_show_canvas_guides(true);
         }
         if let Err(e) = status {
             app.ui.status = e;

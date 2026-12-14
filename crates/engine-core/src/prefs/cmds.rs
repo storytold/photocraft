@@ -39,6 +39,7 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "type.convertToPointText.overflow",
     "batch.overrideOpenMessage",
     "edit.menus.switchSet",
+    "layer.smartObjects.convertToLayers.retainTransforms",
 ];
 /// A restored warning starts with its checkbox checked the first time the dialog is shown.
 pub const WARNING_DIALOG_RESTORED: &str = "checkByDefault";
@@ -422,6 +423,7 @@ pub fn specs() -> Vec<CommandSpec> {
         section!("edit.preferences.general", "General…", Some("Cmd+K")),
         section!("edit.preferences.interface", "Interface…"),
         section!("edit.preferences.workspace", "Workspace…"),
+        section!("edit.preferences.notifications", "Notifications…"),
         section!("edit.preferences.tools", "Tools…"),
         section!("edit.preferences.historyLog", "History Log…"),
         section!("edit.preferences.fileHandling", "File Handling…"),

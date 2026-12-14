@@ -274,7 +274,15 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, com
         align_and_distribute(app, ui);
     }
     match &layer.content {
-        LayerContent::Text(_) => crate::type_tool::type_properties(app, ui),
+        LayerContent::Text(_) => {
+            // While a Type Mask is edited, Properties shows the layer that stayed active (#12078), so its
+            // Character and Paragraph rows read and edit that layer, not the mask's hidden working layer.
+            let mask = app.ui.text_edit.take_if(|ed| ed.mask && ed.layer != layer.id.0);
+            crate::type_tool::type_properties(app, ui);
+            if app.ui.text_edit.is_none() {
+                app.ui.text_edit = mask;
+            }
+        }
         LayerContent::Shape(_) => {
             crate::vector_ui::shape_properties(app, ui, layer.id);
             crate::mask_props_ui::shape_properties(app, ui, layer);

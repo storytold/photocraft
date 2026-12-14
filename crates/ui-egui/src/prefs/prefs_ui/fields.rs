@@ -17,6 +17,7 @@ pub(super) struct PrefPages {
     general: GeneralPage,
     interface: prefs::Interface,
     workspace: prefs::Workspace,
+    notifications: NotificationsPage,
     tools: prefs::Tools,
     history_log: prefs::HistoryLog,
     file_handling: prefs::FileHandling,
@@ -44,9 +45,33 @@ struct GeneralPage {
     reset_warning_dialogs: bool,
 }
 
+/// The Notifications page (#17388), in its order: the intro line, the System alerts info row, and the
+/// one Tooltips switch. The two text values are placeholders the window draws as its own rows and
+/// never writes back; only `showTooltips` is a preference, and it carries the merged value of the two
+/// older "Show tooltips" keys, which the page no longer shows.
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+struct NotificationsPage {
+    intro: String,
+    system_alerts: String,
+    show_tooltips: bool,
+}
+
+impl Default for NotificationsPage {
+    fn default() -> Self {
+        Self { intro: String::new(), system_alerts: String::new(), show_tooltips: true }
+    }
+}
+
 pub(super) const RESET_WARNING_DIALOGS_ROW: &str = "general.resetWarningDialogs";
 pub(super) const EXPORT_LOCATION: &str = "export.quickExportLocation";
 pub(super) const RECENT_FONTS: &str = "type.recentFonts";
+/// The one Tooltips switch, on the Notifications page (#17388).
+pub(super) const NOTIFICATIONS_TOOLTIPS: &str = "notifications.showTooltips";
+/// The page's line about the alerts the app always shows; no setting behind it.
+pub(super) const NOTIFICATIONS_SYSTEM_ALERTS: &str = "notifications.systemAlerts";
+/// The page's intro line; no setting behind it.
+pub(super) const NOTIFICATIONS_INTRO: &str = "notifications.intro";
 
 #[path = "raw_workflow_presets.rs"]
 pub(super) mod raw_workflow_presets;
@@ -58,6 +83,7 @@ impl PrefPages {
             general: GeneralPage { settings: prefs.general.clone(), ..Default::default() },
             interface: prefs.interface.clone(),
             workspace: prefs.workspace.clone(),
+            notifications: NotificationsPage { show_tooltips: prefs.tooltips_on(), ..Default::default() },
             tools: prefs.tools.clone(),
             history_log: prefs.history_log.clone(),
             file_handling: prefs.file_handling.clone(),
@@ -82,7 +108,9 @@ impl PrefPages {
         let mut values = Map::new();
         let mut resets = Vec::new();
         for (key, value) in edits {
-            if key == RESET_WARNING_DIALOGS_ROW {
+            // The General button and the two Notifications lines live only in the window's draft; the engine has no
+            // setting behind them, so they must not reach `prefs.set` / `prefs.reset` (#17388).
+            if matches!(key.as_str(), RESET_WARNING_DIALOGS_ROW | NOTIFICATIONS_INTRO | NOTIFICATIONS_SYSTEM_ALERTS) {
                 continue;
             }
             match value {
@@ -151,15 +179,28 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         }
     }
 
-    // The artboard controls share two rows, with the inactive row gated by the checkbox in between.
-    use super::custom_rows::artboard_guides;
-    for key in ["guidesGridAndSlices.guideColor", "guidesGridAndSlices.guideStyle"] {
-        tweak(&mut rules, key, |r| r.group("Guides"));
-    }
-    tweak(&mut rules, artboard_guides::SHOW_INACTIVE, |r| r.group("Guides").custom_rows());
-    for key in [artboard_guides::ACTIVE_COLOR, artboard_guides::INACTIVE_COLOR, artboard_guides::ACTIVE_STYLE, artboard_guides::INACTIVE_STYLE] {
+    // Guides, Grid and Slices, in the order of `prefs::GuidesGridAndSlices`'s fields. Each colour row draws its named
+    // colours, its style select and its swatch; the artboard controls share two rows, with the inactive row gated by
+    // the checkbox in between.
+    use super::custom_rows::artboard_guides as guides;
+    tweak(&mut rules, guides::GUIDE_COLOR, |r| r.label("Canvas").group("Guides").custom_rows());
+    tweak(&mut rules, guides::SHOW_INACTIVE, |r| r.group("Guides").custom_rows());
+    tweak(&mut rules, guides::SMART_GUIDE_COLOR, |r| r.label("Smart Guides").group("Guides").custom_rows());
+    tweak(&mut rules, guides::GRID_COLOR, |r| r.label("Color").group("Grid").custom_rows());
+    tweak(&mut rules, "guidesGridAndSlices.gridlineEvery", |r| r.label("Gridline Every").group("Grid"));
+    tweak(&mut rules, "guidesGridAndSlices.gridUnit", |r| r.group("Grid"));
+    tweak(&mut rules, "guidesGridAndSlices.subdivisions", |r| r.label("Subdivisions").group("Grid"));
+    tweak(&mut rules, guides::SLICE_COLOR, |r| r.label("Line Color").group("Slices").custom_rows());
+    tweak(&mut rules, "guidesGridAndSlices.showSliceNumbers", |r| r.label("Show Slice Numbers").group("Slices"));
+    for key in [guides::GUIDE_STYLE, guides::ACTIVE_COLOR, guides::INACTIVE_COLOR, guides::ACTIVE_STYLE, guides::INACTIVE_STYLE, guides::GRID_STYLE] {
         tweak(&mut rules, key, |r| r.hidden());
     }
+    // Path and Controls (#18995): the colour lists with their separators, the width combo and the preview are drawn
+    // by `path_control_color_rows`; the width is drawn in the colour's row.
+    use super::custom_rows::path_control_color_rows as path_rows;
+    tweak(&mut rules, path_rows::PATH_COLOR, |r| r.group("Path").custom_rows());
+    tweak(&mut rules, path_rows::PATH_WIDTH, |r| r.hidden());
+    tweak(&mut rules, path_rows::CONTROL_COLOR, |r| r.group("Controls").custom_rows());
 
     // Drawn elsewhere or not at all: the theme and size keys follow the Appearance row, the pasteboard menu sets the
     // canvas colours of the other screen modes and of artboards, View › Rulers sets showRulers, and the Graphics block
@@ -180,6 +221,10 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         "performance.useGpu",
         "performance.gpuAdapter",
         "rawDefaults.ignoreXmpSidecars",
+        // #17388: Tooltips is one row on the Notifications page; these two settings stay in the file for
+        // the shell's readers and for files written before the move.
+        "interface.showTooltips",
+        "tools.showTooltips",
     ] {
         tweak(&mut rules, path, |r| r.hidden());
     }
@@ -201,6 +246,11 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     tweak(&mut rules, "type.enableGlyphAlternates", |r| {
         r.label("Enable Type layer glyph alternates").help("Determines whether to show Type layer glyph alternates flyout")
     });
+    // The window shows a rule's help as the control's hover text (`setting.<path>.help`), hidden while tooltips are
+    // off. The rows the app draws itself (Tablet Input, Pressure Curve) put their tips on their own controls.
+    for (key, text) in TOOLS_HELP {
+        tweak(&mut rules, &format!("tools.{key}"), |r| r.help(text));
+    }
     // WinTab is a Windows-only opt-in, drawn with its note; the row labels itself.
     if cfg!(target_os = "windows") {
         tweak(&mut rules, "tools.tabletInput", |r| r.custom_rows());
@@ -252,6 +302,11 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     tweak(&mut rules, raw_workflow_presets::WORKFLOW_PRESETS, |r| r.hidden().keep_on_reset());
     // The favourite fonts are the user's library, not a Type setting.
     tweak(&mut rules, "type.favoriteFonts", |r| r.keep_on_reset());
+    // #17388: the two older Tooltips keys belong to the Notifications page's one switch, so Reset Section on
+    // Interface or Tools must not carry them back to on (their write would turn Tooltips on again).
+    for path in ["interface.showTooltips", "tools.showTooltips"] {
+        tweak(&mut rules, path, |r| r.keep_on_reset());
+    }
 
     // JPEG, PNG and WebP have independent settings; unrelated format controls stay out of view.
     tweak(&mut rules, "export.pngSmallerFile", |r| r.shown_when("export.quickExportFormat", "png"));
@@ -280,10 +335,42 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     tweak(&mut rules, "export.lastFolder", |r| r.hidden());
     // The pause that bundles arrow-key nudges means nothing with Bundle Arrow-Key Nudges off.
     tweak(&mut rules, "tools.nudgeBundlePauseMs", |r| r.shown_when("tools.bundleNudges", "true"));
+    tweak(&mut rules, "tools.layerMaskDoubleClickAnswered", |r| r.hidden());
 
     tweak(&mut rules, RESET_WARNING_DIALOGS_ROW, |r| r.label("Reset All Warning Dialogs").custom_rows());
+    // Preferences › Notifications (#17388): the page's one switch, and the two lines that stand beside it.
+    // The intro and the System alerts row have no setting behind them, so the window draws their label and
+    // description and no control; quiet mode and its children come with their own items.
+    tweak(&mut rules, NOTIFICATIONS_INTRO, |r| r.label("Set your notification preferences.").group("Notifications").custom_rows());
+    tweak(&mut rules, NOTIFICATIONS_SYSTEM_ALERTS, |r| {
+        r.label("System alerts (always active)")
+            .help("Error messages, legal consent requests and other messages the app needs.")
+            .group("Notifications")
+            .custom()
+    });
+    tweak(&mut rules, NOTIFICATIONS_TOOLTIPS, |r| r.label("Tooltips").help("Text-only tool labels on hover.").group("Notifications"));
     rules.into_values().collect()
 }
+
+/// The English hover text of the Tools rows the window draws, by key.
+const TOOLS_HELP: [(&str, &str); 16] = [
+    ("showTooltips", "Shows a short explanation when the pointer rests on a control."),
+    ("useShiftKeyForToolSwitch", "Pressing a tool's shortcut again moves to the next tool of its group only while Shift is held."),
+    ("zoomClickedPointToCenter", "A click with the Zoom tool also moves the clicked point to the middle of the view."),
+    ("enableFlickPanning", "A quick throw with the Hand tool keeps the document gliding after you let go."),
+    ("varyRoundBrushHardnessOnHud", "Dragging up or down while resizing a round brush on the canvas changes its hardness; off, it changes opacity."),
+    ("disableBrushOpacityOnHud", "Dragging up or down while resizing a brush on the canvas leaves its opacity as it is."),
+    ("snapVectorToolsAndTransformsToPixelGrid", "Points placed by vector tools and transforms land on whole pixels."),
+    ("showTransformationValues", "Shows the size and angle beside the pointer while you draw, resize or turn a marquee or crop frame."),
+    ("showReferencePoint", "Shows the point a transform turns and scales around."),
+    ("showHighlightOnRollover", "With the Move tool's Auto-Select on, outlines the layer a click would pick."),
+    ("overscroll", "Lets the document scroll past the edges of the window."),
+    ("doubleClickLayerMaskLaunchesSelectAndMask", "Double-clicking a layer mask thumbnail opens Select and Mask; off, it opens the mask's Properties."),
+    ("rightClickWithPaintingTools", "Whether a right-click on the canvas opens the brush picker or erases with the Brush and Eraser."),
+    ("useTabletPressure", "A pen's pressure, tilt and rotation shape the stroke; off, a pen paints like a mouse."),
+    ("bundleNudges", "Arrow-key nudges made in quick succession become one History step."),
+    ("nudgeBundlePauseMs", "The longest pause between two nudges that still joins them into one History step."),
+];
 
 /// The Interface group of `key`: Appearance (the mode, its themes and the canvas), Presentation (language, font size,
 /// scale) and Options for the rest, as in Photoshop. Groups show in the order of their first row, so
@@ -357,6 +444,8 @@ fn label_override(key: &str) -> Option<&'static str> {
         "hoverLineColor" => "Line Color",
         "hoverLineWidth" => "width",
         "hoverPanelColor" => "Panel Color",
+        "pathOptionsColor" => "Path Options",
+        "controlColor" => "Control Color",
         _ => return None,
     })
 }
@@ -376,6 +465,7 @@ pub(super) fn choice_label(v: &str) -> String {
         "copyright" => "Copyright and Contact Info".into(),
         "cm" => "Centimeters".into(),
         "mm" => "Millimeters".into(),
+        "dashedLines" => "Dashed Lines".into(),
         "75" | "80" | "85" | "90" | "95" | "100" | "105" | "110" | "115" | "120" | "125" | "150" | "175" | "200" | "250" | "300" => format!("{v}%"),
         "8" => "8 Bits/Channel".into(),
         "16" => "16 Bits/Channel".into(),

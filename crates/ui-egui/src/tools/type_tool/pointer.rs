@@ -148,7 +148,7 @@ fn arc_length_to(sub: &photocraft_doc::Subpath, seg: usize, t: f64) -> f64 {
 /// View › Show › Target Path (or Extras) hides paths.
 pub(crate) fn path_target(app: &PhotocraftApp, x: f64, y: f64) -> Option<PathClick> {
     use photocraft_vector::edit::{Hit, hit};
-    if !app.ui.view.shows(app.ui.view.show.target_path) {
+    if !app.ui.view.shows(app.active_show().target_path) {
         return None;
     }
     let shape_path = crate::vector_ui::active_shape_path(app);
@@ -420,8 +420,7 @@ pub(crate) fn create_layer(app: &mut PhotocraftApp, mut p: serde_json::Value, ta
         let _ = app.run("type.edit", json!({"layer": id, "antialias": o.type_aa, "coalesce": key}));
     }
     // A Type Mask's text is a hidden working layer: the canvas shows the mask overlay
-    // instead, and committing turns it into the selection. The layer active before the click
-    // stays active, as in the reference application (#12078).
+    // instead, and committing turns it into the selection.
     if mask {
         let _ = app.run("layer.setProps", json!({"layer": id, "visible": false, "coalesce": key}));
         if let Some((active, selected, anchor)) = &before {

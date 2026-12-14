@@ -380,3 +380,6 @@ mod preserve_transparency_state_tests;
 mod scripted_color_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod eyedropper_tests;

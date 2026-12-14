@@ -169,7 +169,7 @@ fn warp_and_the_type_menu_work_on_the_mask_over_a_pixel_layer() {
     for tool in MASKS {
         let (mut app, _) = masking(tool);
         let working = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
-        for id in ["type.warpText", "type.antiAlias.sharp", "type.orientation.vertical"] {
+        for id in ["type.warpText", "type.antiAlias.sharp", "type.orientation.vertical", "type.increaseSize", "type.decreaseSizeMore"] {
             assert!(crate::menus::is_enabled(&app, id), "{tool:?}: {id}");
         }
         let dialog = crate::filter_dialog::open(&mut app, "type.warpText").expect("Warp Text opens");
@@ -191,6 +191,23 @@ fn cancel_after_editing_the_kept_layer_removes_the_working_layer_and_keeps_the_e
         let (mut app, id) = masking(tool);
         // Properties edits the layer that stayed active, which ends the mask's history run.
         app.run("layer.setProps", json!({"layer": id.0, "opacity": 0.5})).unwrap();
+        super::cancel(&mut app);
+        assert_eq!(layers(&app), (Some(id), vec![id], 2), "{tool:?}: Pix active, no working layer left behind");
+        let opacity = app.session.active().unwrap().doc.layer(id).unwrap().opacity;
+        assert!((opacity - 0.5).abs() < 1e-6, "{tool:?}: the Properties edit stays: {opacity}");
+    }
+}
+
+/// Typing after that edit puts mask steps above it again; Cancel still keeps the edit and removes
+/// only the working layer.
+#[test]
+fn cancel_after_typing_past_an_edit_of_the_kept_layer_keeps_the_edit() {
+    for tool in MASKS {
+        let (mut app, id) = masking(tool);
+        app.run("layer.setProps", json!({"layer": id.0, "opacity": 0.5})).unwrap();
+        super::host::type_text(&mut app, "MORE");
+        super::end_if_left(&mut app);
+        assert!(app.ui.text_edit.as_ref().is_some_and(|ed| ed.mask), "{tool:?}: the mask is still edited");
         super::cancel(&mut app);
         assert_eq!(layers(&app), (Some(id), vec![id], 2), "{tool:?}: Pix active, no working layer left behind");
         let opacity = app.session.active().unwrap().doc.layer(id).unwrap().opacity;
@@ -225,5 +242,131 @@ fn cancel_in_another_document_leaves_its_layer_with_the_same_id() {
         app.session.add_document(copy, None);
         super::cancel(&mut app);
         assert!(app.session.active().unwrap().doc.layer(working).is_some(), "{tool:?}: the other document keeps its layer");
+    }
+}
+
+#[test]
+fn mask_start_and_finish_preserve_a_multiple_layer_selection_and_anchor() {
+    for tool in MASKS {
+        for commit in [true, false] {
+            let (mut app, pix) = pix(tool);
+            let background = background(&app);
+            let selected = [background, pix];
+            app.session.restore_layer_selection(Some(pix), &selected, Some(background)).unwrap();
+            click(&mut app, 100.0, 200.0, Modifiers::NONE);
+            super::host::type_text(&mut app, "MASK");
+            super::end_if_left(&mut app);
+            assert_eq!(layers(&app).0, Some(pix));
+            assert_eq!(layers(&app).1, selected);
+            assert_eq!(app.session.active().unwrap().layer_anchor, Some(background));
+            if commit {
+                super::commit(&mut app)
+            } else {
+                super::cancel(&mut app)
+            }
+            assert_eq!(layers(&app), (Some(pix), selected.to_vec(), 2));
+            assert_eq!(app.session.active().unwrap().layer_anchor, Some(background));
+        }
+    }
+}
+
+#[test]
+fn cancel_keeps_a_later_layer_choice_and_removes_only_the_worker() {
+    for tool in MASKS {
+        let (mut app, _) = masking(tool);
+        let background = background(&app);
+        let worker = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
+        app.run("layer.select", json!({"layer": background.0})).unwrap();
+        super::cancel(&mut app);
+        assert_eq!(layers(&app), (Some(background), vec![background], 2));
+        assert!(app.session.active().unwrap().doc.layer(worker).is_none());
+    }
+}
+
+#[test]
+fn layers_memo_key_tracks_mask_editing_without_a_document_mutation() {
+    for tool in MASKS {
+        let (mut app, _) = masking(tool);
+        let revision = app.session.active().unwrap().revision;
+        let commands = app.commands_run;
+        let disabled = crate::panels::region_versions::panel(&app, "layers");
+        let edit = app.ui.text_edit.take();
+        let enabled = crate::panels::region_versions::panel(&app, "layers");
+        assert_ne!(disabled, enabled, "ending the mask invalidates the disabled panel replay");
+        app.ui.text_edit = edit;
+        assert_eq!(crate::panels::region_versions::panel(&app, "layers"), disabled);
+        assert_eq!(app.session.active().unwrap().revision, revision);
+        assert_eq!(app.commands_run, commands);
+    }
+}
+
+#[test]
+fn default_info_queries_the_live_mask_without_selecting_or_editing_its_worker() {
+    for tool in MASKS {
+        let (mut app, original) = masking(tool);
+        let worker = app.ui.text_edit.as_ref().unwrap().layer;
+        let document = app.session.active().unwrap().doc.clone();
+        let revision = app.session.active().unwrap().revision;
+        let history = app.session.active().unwrap().history.entries();
+        for params in [json!({}), json!(null), json!({"layer": null})] {
+            let reply = app.run("type.info", params).unwrap();
+            assert_eq!(reply["layer"], worker, "{tool:?}: default query names the editor");
+            assert_eq!(reply["text"], "MASK");
+            assert_eq!(app.session.active().unwrap().active_layer, Some(original));
+            assert!(std::sync::Arc::ptr_eq(&document, &app.session.active().unwrap().doc));
+            assert_eq!(app.session.active().unwrap().revision, revision);
+            assert_eq!(app.session.active().unwrap().history.entries(), history);
+            assert!(app.ui.text_edit.as_ref().is_some_and(|edit| edit.mask));
+        }
+    }
+}
+
+#[test]
+fn info_preserves_explicit_layer_selectors_during_a_mask_edit() {
+    for tool in MASKS {
+        let (mut app, original) = masking(tool);
+        let worker = app.ui.text_edit.as_ref().unwrap().layer;
+        let explicit = app.run("type.info", json!({"layer": worker})).unwrap();
+        assert_eq!(explicit["layer"], worker);
+        assert_eq!(explicit["text"], "MASK");
+        for layer in [json!(original.0), json!("Pix"), json!({"name": "Pix"})] {
+            let error = app.run("type.info", json!({"layer": layer})).unwrap_err();
+            assert!(error.contains("not a type layer"), "{tool:?}: {error}");
+            assert_eq!(app.session.active().unwrap().active_layer, Some(original));
+            assert_eq!(app.ui.text_edit.as_ref().unwrap().layer, worker);
+        }
+        assert!(app.run("type.info", json!({"layer": true})).is_err(), "bad explicit selectors are not silently replaced");
+    }
+}
+
+#[test]
+fn default_info_cannot_redirect_to_a_mask_in_another_document() {
+    for tool in MASKS {
+        let (mut app, _) = masking(tool);
+        let worker = app.ui.text_edit.as_ref().unwrap().layer;
+        let other = photocraft_doc::Document::with_background(
+            "Other",
+            photocraft_geom::Size::new(10, 10),
+            photocraft_doc::ColorMode::Rgb,
+            photocraft_doc::SampleType::U8,
+            photocraft_doc::Color::rgb(1.0, 1.0, 1.0),
+        );
+        app.session.add_document(other, None);
+        let other = app.session.active().unwrap().doc.clone();
+        assert!(app.run("type.info", json!({})).unwrap_err().contains("not a type layer"));
+        assert!(std::sync::Arc::ptr_eq(&other, &app.session.active().unwrap().doc));
+        assert_eq!(app.ui.text_edit.as_ref().unwrap().layer, worker);
+    }
+}
+
+#[test]
+fn default_info_does_not_revive_a_mask_after_the_layer_choice_changed() {
+    for tool in MASKS {
+        let (mut app, original) = masking(tool);
+        let background = background(&app);
+        app.session.select_layer(background).unwrap();
+        app.session.select_layer(original).unwrap();
+        assert!(app.run("type.info", json!({})).unwrap_err().contains("not a type layer"));
+        assert_eq!(app.session.active().unwrap().active_layer, Some(original));
     }
 }

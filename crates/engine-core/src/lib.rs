@@ -81,6 +81,7 @@ pub mod error;
 mod install;
 pub mod registry;
 mod session;
+mod type_info_context;
 
 pub use actions_record::ActionRecording;
 pub use cmd as commands;
@@ -246,6 +247,8 @@ pub struct Session {
     /// the tools still edit and show their text on that working layer there, and their commit
     /// decides what it becomes. No command, action, script or automation request sets it.
     pub type_tool_working_layer: bool,
+    /// Lazily allocated query-only scope for a live Type Mask's synchronous script reads.
+    type_info_context: Option<type_info_context::State>,
     /// The outer action's original document/history states, independent of command transactions.
     action_history: Option<action_history::ActionHistory>,
     /// Weak leases expire when every copy of a suspended continuation is abandoned.

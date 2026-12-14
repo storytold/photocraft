@@ -19,6 +19,7 @@ pub mod eyedropper_ui;
 pub mod frame_tool;
 pub mod gradient_ui;
 pub mod magnetic_lasso_ui;
+pub mod mask_task_bar;
 pub mod move_box;
 pub mod move_distance;
 pub mod move_hover;
@@ -57,7 +58,10 @@ pub(super) mod type_transform;
 pub mod vector_ui;
 
 #[cfg(test)]
+mod art_history_angle_degree_sign_tests;
+#[cfg(test)]
 mod art_history_angle_scrub_icon_tests;
+
 #[cfg(test)]
 mod art_history_fields_tests;
 

@@ -30,10 +30,6 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let holds_menu = crate::crop_ui::commit_on_panel_press(app, ui);
     // Thumbnail Contents is the clip preference alone, so the panel reads it each pass.
     app.ui.layers_settings.options.thumbnail_contents = crate::layers_panel_ui::thumbnail_contents(app);
-    // The reference application greys the panel while a Type Mask is edited (#12078).
-    if app.ui.text_edit.as_ref().is_some_and(|ed| ed.mask) {
-        ui.disable();
-    }
     let Some(st) = app.session.active_tracked() else {
         layers_tree::no_model(app);
         static TREE: LazyLock<Tracked<EmptyLayers>> = LazyLock::new(|| Tracked::new(EmptyLayers));
@@ -97,7 +93,8 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // so it is drawn greyed and takes no pick of the active layer until the bar's Apply or Reset
     // all strokes answers them (#12545). `panel`'s version in `region_versions` holds this state,
     // or the memoized body would replay the other look.
-    let waiting = crate::retouch_ui::bar::strokes_wait(app);
+    // A Type Mask keeps the original row selected, but takes no Layers-panel interaction.
+    let waiting = crate::retouch_ui::bar::strokes_wait(app) || crate::type_tool::mask_editing(app);
     // The scope only stands while strokes wait: a child scope renames the rows' widget ids, and a press that commits a
     // pending crop (#17660) lands on rows whose ids the pass before it (the crop's own rows) did not have to match.
     let out = if waiting { with_env(ui, |set| set.enabled = Some(false), |ui| panel.show(ui)) } else { panel.show(ui) };

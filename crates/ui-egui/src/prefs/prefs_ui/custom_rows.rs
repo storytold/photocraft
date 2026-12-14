@@ -11,11 +11,12 @@ use craft::theme_store::{SelectionChange, SuiteView};
 use craft::ui::buttons::Button;
 use craft::ui::choice::{Checkbox, Radio, RadioGroup, Swatch};
 use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _};
-use craft::ui::display::{Picture, PictureSize, Text};
+use craft::ui::display::{Icon, Picture, PictureSize, Text};
 use craft::ui::form::Field;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::patterns::preferences::PathSetting;
 use craft::ui::pickers::Select;
+use craft::ui::primitives::IconSpec;
 use craft::ui::primitives::painted_image;
 use craft::ui::runtime::cursor::CursorBitmap;
 use craft::ui::runtime::env::{Env, Label, Word, system_appearance};
@@ -27,12 +28,14 @@ use serde_json::{Value, json};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
-use super::fields::{PrefPages, RECENT_FONTS, RESET_WARNING_DIALOGS_ROW, choice_label};
+use super::fields::{NOTIFICATIONS_INTRO, NOTIFICATIONS_SYSTEM_ALERTS, PrefPages, RECENT_FONTS, RESET_WARNING_DIALOGS_ROW, choice_label};
 use super::{PhotocraftApp, prefs};
 use craft::ui::patterns::preferences::{CustomSettings, PreferencesWords, SettingsDraft};
 use photocraft_engine::prefs::{BrushTipOutlineWeight, RawSharpen, RawSharpenAmount};
 
 pub(super) mod artboard_guides;
+#[path = "path_control_color_rows.rs"]
+pub(super) mod path_control_color_rows;
 
 const MEMORY_PERCENT: &str = "performance.memoryUsagePercent";
 const MEMORY_MB: &str = "performance.memoryUsageMb";
@@ -76,6 +79,8 @@ pub(super) struct PrefsCustom {
     gpu_info: Vec<String>,
     adapters: Vec<String>,
     installed_ram: Option<u64>,
+    /// The path tools' gear colour, which Path Options shows when no entry has it.
+    path_color: Option<[u8; 3]>,
     /// The agent link's state, for the Agents page.
     #[cfg(not(target_arch = "wasm32"))]
     agent_status: craft::automation::agents::AgentLinkStatus,
@@ -102,6 +107,7 @@ impl PrefsCustom {
             gpu_info,
             adapters: app.perf.gpu_info.adapters.clone(),
             installed_ram: crate::gpu_canvas::physical_memory().filter(|n| *n > 0),
+            path_color: app.ui.tool_options.path_options.color,
             #[cfg(not(target_arch = "wasm32"))]
             agent_status: app.services.agent_link.as_ref().map(|link| link.status().clone()).unwrap_or_default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -120,6 +126,9 @@ impl CustomSettings<PrefPages> for PrefsCustom {
                 }
             }
             artboard_guides::SHOW_INACTIVE => artboard_guides::rows(ui, draft, &self.pending_color),
+            artboard_guides::GUIDE_COLOR | artboard_guides::SMART_GUIDE_COLOR | artboard_guides::GRID_COLOR | artboard_guides::SLICE_COLOR => {
+                artboard_guides::color_rows(ui, key, draft, &self.pending_color)
+            }
             MEMORY_PERCENT => memory_percent_row(ui, draft),
             MEMORY_MB => self.memory_mb_row(ui, draft),
             RENDERING_MODE => rendering_mode_row(ui, draft),
@@ -130,6 +139,16 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             "fileHandling.recentFiles" | "type.favoriteFonts" => self.clear_row(ui, key, draft),
             "tools.pressureCurve" => pressure_curve_row(ui, draft),
             "tools.tabletInput" => tablet_input_row(ui, draft),
+            // The Notifications page's intro line (#17388): one caption, no control and no second
+            // label, and the same translate-then-draw path as every other line in this file, so a
+            // non-English interface shows its own words instead of the English literal.
+            NOTIFICATIONS_INTRO => help(ui, tl!("Set your notification preferences.")),
+            // The System alerts row has no control, but the ticket asks for the info glyph beside its
+            // static label. A labelled `Icon` is an image in the accessibility tree and takes no focus,
+            // so it never becomes a tab stop.
+            NOTIFICATIONS_SYSTEM_ALERTS => {
+                Icon::new(IconSpec::svg(IconId::new("info"))).label(tl!("System alerts (always active)")).show(ui);
+            }
             APPEARANCE_MODE => self.appearance_row(ui, draft),
             RAW_RESOLUTION => raw_resolution_row(ui, draft),
             RECENT_FONTS => recent_fonts_row(ui, draft),
@@ -144,6 +163,8 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             HOVER_LINE => hover_line_row(ui, draft, &self.pending_color),
             HOVER_WIDTH => hover_width_row(ui, draft, self.lang),
             HOVER_PANEL => hover_panel_row(ui, draft),
+            path_control_color_rows::PATH_COLOR => path_control_color_rows::path_row(ui, draft, self.path_color),
+            path_control_color_rows::CONTROL_COLOR => path_control_color_rows::control_row(ui, draft),
             _ => {}
         }
         false
@@ -210,10 +231,20 @@ fn help(ui: &mut egui::Ui, text: &str) {
 
 /// A select over `(id, label)` options; the id picked this pass.
 fn choose(ui: &mut egui::Ui, label: &str, salt: &'static str, current: String, options: &[(String, String)]) -> Option<String> {
+    choose_with_tip(ui, label, salt, current, options, None)
+}
+
+/// [`choose`] with `tip` as the select's hover text.
+fn choose_with_tip(ui: &mut egui::Ui, label: &str, salt: &'static str, current: String, options: &[(String, String)], tip: Option<&str>) -> Option<String> {
     let entries: Vec<Entry<String>> = options.iter().map(|(id, name)| Entry::new(id.clone(), name.clone())).collect();
     let mut picked = None;
     Field::new(label.to_string()).id_salt(salt).show(ui, |ui, _| {
-        picked = Select::new(label.to_string(), Bind::given(current.clone()), &entries).id_salt(salt).show(ui).value().cloned();
+        let select = Select::new(label.to_string(), Bind::given(current.clone()), &entries).id_salt(salt);
+        let select = match tip {
+            Some(tip) => select.tooltip(tip.to_string()),
+            None => select,
+        };
+        picked = select.show(ui).value().cloned();
     });
     picked
 }
@@ -442,7 +473,7 @@ fn grid_decimals(unit: prefs::Unit) -> usize {
 fn gridline_every_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     let grid: prefs::GuidesGridAndSlices = draft.get("guidesGridAndSlices").unwrap_or_default();
     let range = prefs::gridline_range(grid.grid_unit);
-    if let Some(value) = grid_number(ui, tl!("Gridline every"), grid.gridline_every, range, grid_decimals(grid.grid_unit)) {
+    if let Some(value) = grid_number(ui, tl!("Gridline Every"), grid.gridline_every, range, grid_decimals(grid.grid_unit)) {
         draft.set(GRIDLINE_EVERY, &value);
     }
 }
@@ -848,7 +879,15 @@ fn scratch_disks_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
 /// The pen's pressure response.
 fn pressure_curve_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     let mut points: Vec<[f32; 2]> = draft.get("tools.pressureCurve").unwrap_or_default();
-    let events = crate::pressure_curve_ui::editor(ui, tl!("Pressure Curve"), &mut points);
+    let tips = crate::pressure_curve_ui::CurveTips {
+        graph: tl!("How hard you press the pen maps to how strongly the brush paints. Drag the points to reshape the curve."),
+        presets: [
+            tl!("Brush strength follows pen pressure evenly."),
+            tl!("A light touch already paints strongly."),
+            tl!("It takes a firm press to paint at full strength."),
+        ],
+    };
+    let events = crate::pressure_curve_ui::editor_with_tips(ui, tl!("Pressure Curve"), &mut points, Some(&tips));
     if let Some(next) = events.value() {
         draft.set("tools.pressureCurve", next);
     }
@@ -860,7 +899,8 @@ fn tablet_input_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
         return;
     }
     let current: String = draft.get("tools.tabletInput").unwrap_or_default();
-    if let Some(next) = choose(ui, tl!("Tablet Input"), "tablet-input", current, &choices_of("tools.tabletInput")) {
+    let tip = tl!("Whether Windows Ink or the tablet driver's WinTab supplies pen input. Takes effect after PhotoCraft restarts.");
+    if let Some(next) = choose_with_tip(ui, tl!("Tablet Input"), "tablet-input", current, &choices_of("tools.tabletInput"), Some(tip)) {
         draft.set("tools.tabletInput", &next);
     }
     help(

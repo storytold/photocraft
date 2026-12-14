@@ -44,7 +44,8 @@ pub use defaults::{foreground_changed, open_color_picker};
 pub(crate) use defaults::{formatting_params, target, target_text};
 pub(crate) use editing::special_mode_mask_layer;
 pub(crate) use editing::{
-    active_edit, commit_before_selecting, end_empty_mask_before, end_find_match, focus_editor, name_edit_history, paste_from_menu, step_bare_caret_size,
+    active_edit, commit_before_selecting, end_empty_mask_before, end_find_match, focus_editor, mask_editing, name_edit_history, paste_from_menu,
+    step_bare_caret_size,
 };
 pub use editing::{cancel, commit, commit_with, edit_active, edit_at, end_if_left};
 #[cfg(test)]
@@ -205,5 +206,9 @@ pub(crate) fn select_find_match(app: &mut PhotocraftApp, id: LayerId, range: std
     app.ui.vector_mask_target = false;
     Some((session, anchor, caret))
 }
+
 #[cfg(test)]
 mod mask_active_layer_tests;
+
+#[cfg(test)]
+mod mask_nested_query_tests;
