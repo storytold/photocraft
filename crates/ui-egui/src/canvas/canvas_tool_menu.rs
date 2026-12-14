@@ -725,9 +725,10 @@ macro_rules! selection_menu {
     };
 }
 
-/// Photoshop's selection-tool context menu with an active selection, in its order. Its Generative
-/// Fill row has no PhotoCraft command and is left out. Rows stay visible and normally follow
-/// their menu-bar twins, with additional mode restrictions for the marquee and lasso menus.
+/// The selection menu the selection tools without a measured table of their own (Magic Wand,
+/// Quick Selection, Content-Aware Move outside its selection) show with an active selection. Its
+/// Generative Fill row has no PhotoCraft command and is left out. Rows stay visible and follow
+/// their menu-bar twins.
 pub const SELECTION_MENU: &[Row] = selection_menu![
     Some(("Distort", "edit.transform.distort")),
     Some(("Perspective", "edit.transform.perspective")),
@@ -863,9 +864,10 @@ fn patch_mode(command: &str) -> Option<&'static str> {
 }
 
 /// The selection menu as measured in the reference application with the Red Eye tool (#12577),
-/// the Object Selection tool (#12866), the Quick Selection tool (#12935) and the Horizontal Type
-/// tool away from text (#12042): no Distort or Perspective, and Delete and Fill Selection after
-/// the fills.
+/// the Object Selection tool (#12866), the Quick Selection tool (#12935), the Horizontal Type
+/// tool away from text (#12042) and the marquee and lasso tools (#19566), which add mode
+/// restrictions in Indexed and Bitmap (#19572): no Distort or Perspective, and Delete and Fill
+/// Selection after the fills.
 pub const MEASURED_SELECTION_MENU: &[Row] = selection_menu![
     None,
     Some(("Fill…", "edit.fill")),
@@ -1461,9 +1463,28 @@ pub fn is_view_tool(tool: Tool) -> bool {
     matches!(tool, Tool::Zoom | Tool::Hand)
 }
 
-/// The selection tools' rows, with or without an active selection.
-pub fn selection_rows(has_selection: bool) -> &'static [Row] {
-    if has_selection { SELECTION_MENU } else { NO_SELECTION_MENU }
+/// The selection tools' rows, with or without an active selection. With one, the marquee and
+/// lasso tools (and the Patch tool outside its selection, which opens the Lasso's menu) show the
+/// measured table: no Distort or Perspective, Delete and Fill Selection after the fills (#19566).
+pub fn selection_rows(tool: Tool, has_selection: bool) -> &'static [Row] {
+    if !has_selection {
+        return NO_SELECTION_MENU;
+    }
+    if matches!(
+        tool,
+        Tool::RectMarquee
+            | Tool::EllipseMarquee
+            | Tool::SingleRowMarquee
+            | Tool::SingleColumnMarquee
+            | Tool::Lasso
+            | Tool::PolygonLasso
+            | Tool::MagneticLasso
+            | Tool::Patch
+    ) {
+        MEASURED_SELECTION_MENU
+    } else {
+        SELECTION_MENU
+    }
 }
 
 /// The rows of an open menu. The crop, layer and brush-mode menus build theirs per menu: empty here.
@@ -1512,7 +1533,7 @@ pub fn rows(menu: &CanvasToolMenu) -> &'static [Row] {
             } else if inside_selection(menu) {
                 if menu.tool == Tool::Patch { PATCH_INSIDE_SELECTION_MENU } else { CAM_INSIDE_SELECTION_MENU }
             } else {
-                selection_rows(menu.has_selection)
+                selection_rows(menu.tool, menu.has_selection)
             }
         }
     }
@@ -2552,6 +2573,9 @@ mod canvas_selection_menu_mode_greying_tests;
 #[cfg(test)]
 #[path = "type_edit_menu_rows_tests.rs"]
 mod type_edit_menu_rows_tests;
+#[cfg(test)]
+#[path = "canvas_selection_menu_order_tests.rs"]
+mod canvas_selection_menu_order_tests;
 
 #[cfg(test)]
 mod patch_menu_tests;
