@@ -61,8 +61,10 @@ fn click_group(h: &mut H, label: &str) {
     let at = StyleCx::with_root(&h.ctx, |cx| {
         let row = ListRow::new(label.to_owned()).heading().group(false).disclosure_by_host();
         let style = ListRow::style(cx, row.style_key());
-        row.disclosure_at(&style, rect, false, &|_| 0.0).unwrap_or_else(|| panic!("the folder has a disclosure column")).center()
+        row.disclosure_at(&style, rect, false, &|_| 0.0).map(|rect| rect.center())
     });
+    assert!(at.is_some(), "the folder has a disclosure column");
+    let Some(at) = at else { return };
     button(h, at, PointerButton::Primary, true);
     button(h, at, PointerButton::Primary, false);
     h.run_steps(3);
