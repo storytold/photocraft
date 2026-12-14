@@ -1489,6 +1489,9 @@ fn export_stages_with_renderer(
         }
         // Never write a header the reader would refuse (e.g. a zero-sized canvas).
         file.header.validate()?;
+        if let Some(warning) = psd_reopen_memory_warning(&file) {
+            warnings.push(warning);
+        }
         if let Some(r) = renderer {
             warnings.push("PSD/PSB layered export uses CPU compositor; GPU rendering applies to flat formats".into());
             warnings.extend(r.drain_diagnostics());
@@ -1510,6 +1513,30 @@ fn export_stages_with_renderer(
         return Ok(res.into());
     }
     flat::export_flat_with_renderer(doc, format, opts, ctl, renderer).map(EncodedExport::from)
+}
+
+/// Warns when the saved PSD/PSB's preflight pixel memory estimate exceeds PhotoCraft's import
+/// admission budget on this machine (#11697), so a caller is told before a later reopen asks for
+/// high-memory approval or refuses the file.
+fn psd_reopen_memory_warning(file: &craft_psd::PsdFile) -> Option<String> {
+    let kind = if file.written_version().is_psb() { "PSB" } else { "PSD" };
+    let Ok(est) = psd_budget::estimate(file) else {
+        return Some(format!("reopening this {kind} may exceed PhotoCraft's pixel memory limit"));
+    };
+    let budget = memory::resolve_budget_with_scratch(memory::MemorySnapshot::current(), None, est.tile_bytes.min(est.total_bytes));
+    match budget.decide(est.total_bytes) {
+        memory::BudgetDecision::Automatic => None,
+        memory::BudgetDecision::RequiresApproval => Some(format!(
+            "reopening this {kind} needs an estimated {} of pixel memory, over PhotoCraft's {} automatic limit (reopening will require high-memory approval)",
+            memory::size_text(est.total_bytes),
+            memory::size_text(budget.soft_limit),
+        )),
+        memory::BudgetDecision::Refused => Some(format!(
+            "reopening this {kind} needs an estimated {} of pixel memory, over PhotoCraft's {} import limit on this machine",
+            memory::size_text(est.total_bytes),
+            memory::size_text(budget.hard_limit),
+        )),
+    }
 }
 
 /// The flattened document at its canvas size, in 8-bit RGBA like a `.pcraft` file's two previews,
@@ -2005,5 +2032,50 @@ mod tests {
         let mut bytes = Vec::new();
         pdf.save_to(&mut bytes).expect("writing the .ai fixture");
         bytes
+    }
+
+    /// Saving a PSD/PSB whose reopening estimate crosses the automatic or hard import memory
+    /// limit warns the caller instead of silently writing a file PhotoCraft cannot immediately
+    /// reopen (#11697).
+    #[cfg(not(any(target_arch = "wasm32", target_pointer_width = "32")))]
+    #[test]
+    fn psd_export_warns_when_reopening_exceeds_import_memory_limits() {
+        let gb = 1u64 << 30;
+        let doc = photocraft_doc::Document::with_background(
+            "topper",
+            photocraft_geom::Size::new(16, 16),
+            photocraft_color::ColorMode::Rgb,
+            photocraft_color::SampleType::U8,
+            photocraft_color::Color::WHITE,
+        );
+        let opts = super::ExportOptions::default();
+        // 8 GiB available RAM -> soft_limit = 4 GiB, hard_limit = 6 GiB (with mock snapshot, scratch credit is 0).
+        let ram_8g = super::memory::MemorySnapshot { available_ram: Some(8 * gb), swap_free: None, commit_headroom: None };
+
+        super::memory::with_mock_memory(ram_8g, || {
+            let ok = super::export(&doc, "topper.psd", &opts).expect("small PSD exports");
+            assert!(!ok.warnings.iter().any(|w| w.contains("pixel memory")), "automatic reopen stays quiet: {:?}", ok.warnings);
+            assert!(super::import("topper.psd", &ok.bytes).is_ok(), "automatic reopen succeeds");
+
+            super::psd_budget::with_test_estimate_charge(5 * gb, || {
+                let approval = super::export(&doc, "topper.psd", &opts).expect("PSD export still succeeds in approval band");
+                assert!(
+                    approval.warnings.iter().any(|w| w.contains("pixel memory") && w.contains("approval")),
+                    "must warn that reopening requires high-memory approval: {:?}",
+                    approval.warnings
+                );
+                assert!(matches!(super::import("topper.psd", &approval.bytes), Err(super::IoError::PsdApprovalRequired { .. })));
+            });
+
+            super::psd_budget::with_test_estimate_charge(7 * gb, || {
+                let refused = super::export(&doc, "topper.psd", &opts).expect("PSD export still succeeds above hard limit");
+                assert!(
+                    refused.warnings.iter().any(|w| w.contains("pixel memory") && w.contains("import limit")),
+                    "must warn that reopening exceeds the import limit: {:?}",
+                    refused.warnings
+                );
+                assert!(matches!(super::import("topper.psd", &refused.bytes), Err(super::IoError::PsdImportBudget { .. })));
+            });
+        });
     }
 }
