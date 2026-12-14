@@ -200,6 +200,9 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
             message: "Zoom Out is unavailable at the document's minimum zoom".into(),
         });
     }
+    if id.starts_with("view.show.") && crate::view_cmds::is_enabled(app, id) == Some(false) {
+        return err(format!("command `{id}` is not available right now"));
+    }
     if let Some(authorize) = app.services.automation_command.as_ref()
         && let Err(error) = authorize(id, &params)
     {
