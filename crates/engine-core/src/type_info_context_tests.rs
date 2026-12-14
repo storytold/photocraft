@@ -75,6 +75,7 @@ fn query_scope_never_changes_explicit_selectors_or_mutation_targets() {
 #[test]
 fn query_scope_cannot_cross_documents_or_revive_after_returning() {
     let (mut session, _, worker) = fixture();
+    let original = session.active().unwrap().doc.clone();
     session
         .with_type_info_target(worker, |session| {
             let mut other = (*session.active().unwrap().doc).clone();
@@ -82,8 +83,11 @@ fn query_scope_cannot_cross_documents_or_revive_after_returning() {
             // The other document deliberately has the same worker and retained layer IDs.
             session.add_document(other, None);
             assert!(session.type_info_default_layer().is_none());
-            assert!(session.execute("type.info", json!({})).is_err());
+            // Admission selects the clone's top Type layer. Its own ordinary query is valid.
+            session.execute("type.edit", json!({"layer":worker.0,"text":"OTHER"}))?;
+            assert_eq!(session.execute("type.info", json!({}))?["text"], "OTHER");
             session.set_active(0);
+            assert!(Arc::ptr_eq(&original, &session.active().unwrap().doc));
             assert!(session.type_info_default_layer().is_none());
             assert!(session.execute("type.info", json!({})).is_err());
             Ok(())
