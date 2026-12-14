@@ -127,13 +127,13 @@ struct FxCache {
 /// Exact-region maps for groups with distant children. These never enter the global cache.
 #[derive(Default)]
 pub(crate) struct PagedFxMaps {
-    maps: std::collections::HashMap<(u64, Rect), std::sync::Arc<effects::FxMaps>>,
-    order: std::collections::VecDeque<(u64, Rect)>,
+    maps: std::collections::HashMap<(u64, Rect, u64), std::sync::Arc<effects::FxMaps>>,
+    order: std::collections::VecDeque<(u64, Rect, u64)>,
     bytes: usize,
 }
 
 impl PagedFxMaps {
-    fn store(&mut self, key: (u64, Rect), maps: std::sync::Arc<effects::FxMaps>) -> std::sync::Arc<effects::FxMaps> {
+    fn store(&mut self, key: (u64, Rect, u64), maps: std::sync::Arc<effects::FxMaps>) -> std::sync::Arc<effects::FxMaps> {
         if let Some(finished) = self.maps.get(&key) {
             return finished.clone();
         }
@@ -309,21 +309,21 @@ fn distant_child_effect_keeps_parent_source_bounds_off_canvas() {
     let region = local_map_region(&group, canvas, margin);
     assert!(source.x0 < canvas.x0, "the child shadow makes the parent source bounds span off-canvas");
     let canvas_halo = canvas.inflate(margin);
-    assert!(
-        region.x0 >= canvas_halo.x0 && region.y0 >= canvas_halo.y0 && region.x1 <= canvas_halo.x1 && region.y1 <= canvas_halo.y1,
-        "the full map keeps only its configured canvas halo: {region:?} outside {canvas_halo:?}"
+    assert!(source.x0 < canvas_halo.x0 && source.x1 > canvas_halo.x0 && source.x1 <= canvas_halo.x1);
+    assert!(source.y0 >= canvas_halo.y0 && source.y1 <= canvas_halo.y1);
+    assert_eq!(
+        region,
+        Rect::new(canvas_halo.x0, source.y0, source.x1, source.y1),
+        "the bounded full map keeps the in-canvas child source and clips only the distant extent"
     );
-    assert!(region.width() < source.width(), "the full map remains clipped from the distant source bounds");
 
     let request = Rect::new(-20, 20, -10, 30);
     let requested = requested_map_region(&group, canvas, request, margin);
     let request_halo = request.inflate(margin.saturating_mul(2));
     assert!(requested.x0 < canvas.x0, "the translated request can reach beyond the canvas");
-    assert!(
-        requested.x0 >= request_halo.x0 && requested.y0 >= request_halo.y0 && requested.x1 <= request_halo.x1 && requested.y1 <= request_halo.y1,
-        "the off-canvas map remains bounded by the requested window: {requested:?} outside {request_halo:?}"
-    );
-    assert!(requested.width() < source.width(), "the exception is request-bounded");
+    assert!(source.x0 < request_halo.x0 && source.x1 > request_halo.x1);
+    assert!(source.y0 <= request_halo.y0 && source.y1 >= request_halo.y1);
+    assert_eq!(requested, request_halo, "the off-canvas source is clipped to the translated request window");
 }
 
 /// Gradient strokes use the group's actual alpha bounds, even when its effect maps are paged
@@ -418,14 +418,19 @@ pub(crate) fn local_effect_maps_with<A: BufferAlloc>(layer: &Layer, rect: Rect, 
     let paged_group = clipped && effects::distant_shadow_in_children(layer);
     let no_cache = *NO_CACHE.get_or_init(|| std::env::var_os("PHOTOCRAFT_FX_NOCACHE").is_some());
     if paged_group || no_cache {
-        let key = (paged_group && !no_cache).then(|| (cx.layer_keys.identity(layer, cx), region));
-        if let Some(key) = key
+        let generation = photocraft_raster::spill::read_error_generation();
+        // A failed tile already present at entry does not advance the generation; never reuse or
+        // retain a page for an unhealthy layer. The generation also separates pages after recovery.
+        let key = (paged_group && !no_cache).then(|| (cx.layer_keys.identity(layer, cx), region, generation));
+        let cacheable = key.is_some() && layer_scratch_is_healthy(layer) && photocraft_raster::spill::check_since(generation).is_ok();
+        if cacheable
+            && let Some(key) = key
             && let Some(maps) = cx.paged_fx.lock().unwrap_or_else(|e| e.into_inner()).maps.get(&key)
+            && photocraft_raster::spill::check_since(generation).is_ok()
         {
             return Ok(maps.clone());
         }
         // Do not hold a cache lock while composing children: their maps may also be paged.
-        let generation = photocraft_raster::spill::read_error_generation();
         let shape = if region.is_empty() { Vec::new() } else { effect_shape_with(layer, region, cx, alloc)? };
         let mut maps = effects::build_maps_prepared(layer, shape, region, &cx.light, &texture_ctx(layer, region, cx), cx.patterns);
         if paged_group && let Some((shape, whole)) = distant_group_stroke_bounds(layer, cx, alloc)? {
@@ -433,7 +438,9 @@ pub(crate) fn local_effect_maps_with<A: BufferAlloc>(layer: &Layer, rect: Rect, 
         }
         let maps = std::sync::Arc::new(maps);
         return Ok(match key {
-            Some(key) if photocraft_raster::spill::check_since(generation).is_ok() => cx.paged_fx.lock().unwrap_or_else(|e| e.into_inner()).store(key, maps),
+            Some(key) if cacheable && photocraft_raster::spill::check_since(generation).is_ok() => {
+                cx.paged_fx.lock().unwrap_or_else(|e| e.into_inner()).store(key, maps)
+            }
             _ => maps,
         });
     }
