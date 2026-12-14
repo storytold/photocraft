@@ -904,6 +904,11 @@ pub(crate) fn shape_popover_at(app: &PhotocraftApp) -> Option<[f32; 2]> {
 
 /// The canvas Shape picker while it is open; it closes on an outside press, Escape, activation, or another tool.
 pub(crate) fn show_shape_popover(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
+    // The picker is an overlay, not part of the canvas's measured size. Its sizing result is
+    // not a live dismissal and must not clear the anchor before the real pass draws it.
+    if ui.is_sizing_pass() {
+        return;
+    }
     let Some(at) = shape_popover_at(app) else { return };
     let still = app.ui.tool == crate::state::Tool::CustomShape && show_shape_picker(app, ui, Some(pos2(at[0], at[1])));
     if !still {

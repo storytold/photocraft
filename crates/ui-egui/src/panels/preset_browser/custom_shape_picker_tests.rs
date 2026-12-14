@@ -105,28 +105,70 @@ fn groups_start_closed_and_expansion_survives_escape_and_reopen() -> Result<(), 
 }
 
 #[test]
+fn accesskit_opens_the_shape_folder_at_either_entrypoint() -> Result<(), String> {
+    for canvas in [false, true] {
+        let (mut h, group, first, _) = picker(canvas)?;
+        let expanded = |h: &H| h.query_all_by_label(&group).find_map(|node| node.accesskit_node().data().is_expanded());
+        assert_eq!(expanded(&h), Some(false), "folder starts closed");
+        let (target_node, target_tree) = h.get_by_role_and_label(Role::Heading, &group).accesskit_node().locate();
+        h.event(Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Expand,
+            target_node,
+            target_tree,
+            data: None,
+        }));
+        h.run_steps(3);
+        assert_eq!(expanded(&h), Some(true), "the AccessKit Expand request opens the folder; canvas={canvas}");
+        assert!(h.query_all_by_label(&first).next().is_some(), "the opened folder exposes its thumbnails");
+    }
+    Ok(())
+}
+
+#[test]
+fn keyboard_opens_the_folder_in_the_shape_grid() -> Result<(), String> {
+    for canvas in [false, true] {
+        let (mut h, group, first, _) = picker(canvas)?;
+        let expanded = |h: &H| h.query_all_by_label(&group).find_map(|node| node.accesskit_node().data().is_expanded());
+        assert_eq!(expanded(&h), Some(false), "folder starts closed");
+        h.get_by_role_and_label(Role::ListBox, "Shape").focus();
+        h.run_steps(3);
+        assert!(h.get_by_role_and_label(Role::ListBox, "Shape").is_focused(), "keyboard focus reached the grid");
+        h.key_press(Key::ArrowDown);
+        h.run_steps(3);
+        h.key_press(Key::ArrowRight);
+        h.run_steps(3);
+        assert_eq!(expanded(&h), Some(true), "Right opens the focused folder");
+        assert!(h.query_all_by_label(&first).next().is_some(), "the opened folder exposes its thumbnails");
+    }
+    Ok(())
+}
+
+#[test]
 fn single_click_picks_without_closing_and_secondary_click_does_not_pick_at_either_entrypoint() -> Result<(), String> {
     for canvas in [false, true] {
         let (mut h, group, first, second) = picker(canvas)?;
+        // Use the other thumbnail if the first already names the tool's starting shape.
+        let (chosen, other) = if h.state().ui.presets_ui.shape() == first { (second, first) } else { (first, second) };
+        assert_ne!(h.state().ui.presets_ui.shape(), chosen, "the test must pick a different shape");
         let history = h.state().session.active().ok_or("missing document")?.history.entries().len();
         click_group(&mut h, &group);
-        click(&mut h, &first, PointerButton::Primary);
-        assert_eq!(h.state().ui.presets_ui.shape(), first);
-        assert!(h.query_all_by_label(second.as_str()).next().is_some(), "the actual picker stays open after selecting");
+        click(&mut h, &chosen, PointerButton::Primary);
+        assert_eq!(h.state().ui.presets_ui.shape(), chosen);
+        assert!(h.query_all_by_label(other.as_str()).next().is_some(), "the actual picker stays open after selecting");
         escape(&mut h);
         assert!(h.query_all_by_role(Role::Dialog).next().is_none());
-        assert_eq!(h.state().ui.presets_ui.shape(), first, "Escape retains the chosen shape");
+        assert_eq!(h.state().ui.presets_ui.shape(), chosen, "Escape retains the chosen shape");
         open(&mut h, canvas);
-        assert!(h.query_all_by_label(second.as_str()).next().is_some(), "the folder remains open at this entrypoint");
-        click(&mut h, &second, PointerButton::Secondary);
-        assert_eq!(h.state().ui.presets_ui.shape(), first, "right-click does not select another shape");
+        assert!(h.query_all_by_label(other.as_str()).next().is_some(), "the folder remains open at this entrypoint");
+        click(&mut h, &other, PointerButton::Secondary);
+        assert_eq!(h.state().ui.presets_ui.shape(), chosen, "right-click does not select another shape");
         // The standard preset row menu is a separate top overlay: its Escape closes that menu,
         // not its parent picker. Test that real routing first, then the picker's own outside dismissal.
         assert_eq!(h.query_all_by_role(Role::Menu).count(), 1, "secondary click opens the standard row menu");
         escape(&mut h);
         assert!(h.query_all_by_role(Role::Menu).next().is_none(), "Escape closes the nested row menu");
         let parent = popup(&h)?;
-        assert_eq!(h.state().ui.presets_ui.shape(), first, "cancelling the menu keeps the chosen shape");
+        assert_eq!(h.state().ui.presets_ui.shape(), chosen, "cancelling the menu keeps the chosen shape");
         let outside = Pos2::new(1190.0, 890.0);
         assert!(!parent.contains(outside), "the dismissal press is outside the actual picker: {parent:?}");
         button(&mut h, outside, PointerButton::Primary, true);

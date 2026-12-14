@@ -125,6 +125,7 @@ fn a_pick_in_the_popover_sets_the_tools_shape() {
         })
         .collect();
     assert_eq!(headers.len(), 1, "one actual expandable folder");
+    assert_eq!(headers[0].accesskit_node().data().is_expanded(), Some(false), "the folder starts closed");
     let (target_node, target_tree) = headers[0].accesskit_node().locate();
     h.event(egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
         action: egui::accesskit::Action::Expand,
@@ -133,6 +134,8 @@ fn a_pick_in_the_popover_sets_the_tools_shape() {
         data: None,
     }));
     h.run_steps(3);
+    let expansion = h.query_all_by_label(&group).find_map(|node| node.accesskit_node().data().is_expanded());
+    assert_eq!(expansion, Some(true), "the folder responds to AccessKit Expand");
     h.query_all_by_label(&other).next().unwrap_or_else(|| panic!("{other} is listed")).click();
     h.run_steps(3);
     assert_eq!(h.state().ui.presets_ui.shape(), other, "the picked shape is the tool's");
