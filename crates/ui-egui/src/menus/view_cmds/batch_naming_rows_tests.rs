@@ -11,19 +11,39 @@ use egui_kittest::{
 use photocraft_engine::actions_cmds::ActionsExt;
 
 const BATCH: &str = "file.automate.batch";
-type H = Harness<'static, Box<PhotocraftApp>>;
+#[derive(Debug)]
+struct H {
+    // Fields drop in declaration order: keep the GPU lock until after the harness/device is gone.
+    harness: Harness<'static, Box<PhotocraftApp>>,
+    _gpu: Option<std::sync::MutexGuard<'static, ()>>,
+}
+
+impl std::ops::Deref for H {
+    type Target = Harness<'static, Box<PhotocraftApp>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.harness
+    }
+}
+
+impl std::ops::DerefMut for H {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.harness
+    }
+}
 
 fn harness() -> H {
+    let gpu = std::env::var_os("PHOTOCRAFT_BATCH_NAMING_SNAPSHOTS").map(|_| photocraft_testkit::gpu_lock());
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width":8,"height":8})).unwrap();
     app.session.actions_mut().list.push(Action::new("Invert", vec![ActionStep::new("image.adjustments.invert", json!({}))])).unwrap();
     app.ui.actions.panel.selected = Some(ActionSelection::Action(0));
     app.sync_views();
     let builder = Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(1400.0, 1600.0)).with_max_steps(64);
-    let builder = if std::env::var_os("PHOTOCRAFT_BATCH_NAMING_SNAPSHOTS").is_some() { builder.wgpu() } else { builder };
+    let builder = if gpu.is_some() { builder.wgpu() } else { builder };
     let h = builder.build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
     PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
-    h
+    H { harness: h, _gpu: gpu }
 }
 
 fn capture(h: &mut H, name: &str) {
@@ -76,7 +96,6 @@ fn pick(h: &mut H, row: usize, label: &str) {
 
 #[test]
 fn batch_naming_rows_show_six_named_pairs_nineteen_rules_and_the_default_example() {
-    let _gpu = std::env::var_os("PHOTOCRAFT_BATCH_NAMING_SNAPSHOTS").map(|_| photocraft_testkit::gpu_lock());
     let mut h = harness();
     let id = open(&mut h);
     for row in 1..=6 {
@@ -235,7 +254,6 @@ fn batch_naming_rows_keep_recorded_legacy_components_compatibility_and_non_folde
 
 #[test]
 fn batch_naming_rows_compatibility_normalizes_only_supported_characters_and_keeps_path_guards() {
-    let _gpu = std::env::var_os("PHOTOCRAFT_BATCH_NAMING_SNAPSHOTS").map(|_| photocraft_testkit::gpu_lock());
     let mut h = harness();
     let id = open(&mut h);
     set(&mut h, id, "namingComponents", json!([{"text":"a a:b;c="}]));
