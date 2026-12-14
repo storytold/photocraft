@@ -96,7 +96,7 @@ fn long_names_keep_point_layout_based_on_the_requested_faces_actual_layout() {
 
 #[test]
 fn nondefault_sizes_keep_the_existing_point_anchor_and_selected_style() {
-    let dir = folder("caption-size", &["a.png"]);
+    let dir = folder("caption-nondefault-sizes-13700", &["a.png"]);
     for pt in [10.0, 12.5, 20.0] {
         let d = sheet(&dir, json!({"fontSize":pt,"fontStyle":"Bold"}));
         let (name, t) = captions(&d)[0];
