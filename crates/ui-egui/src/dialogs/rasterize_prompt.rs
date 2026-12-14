@@ -28,6 +28,8 @@ pub enum Kind {
     Shape,
     SmartObject,
     Fill,
+    /// A stroke layer (#6821): the Brush adds strokes to it, every other pixel tool asks.
+    Strokes,
 }
 
 /// What the prompt asked about: rasterize `layer` (a `kind` layer); with `filter`, then run that
@@ -45,6 +47,7 @@ pub(crate) struct Rasterize {
 }
 
 impl Kind {
+    /// The kinds every pixel tool asks about; [`Kind::Strokes`] is not asked about by the Brush.
     pub const ALL: [Kind; 4] = [Kind::Type, Kind::Shape, Kind::SmartObject, Kind::Fill];
 
     /// The command that rasterizes it.
@@ -54,6 +57,7 @@ impl Kind {
             Kind::Shape => "layer.rasterize.shape",
             Kind::SmartObject => "layer.rasterize.smartObject",
             Kind::Fill => "layer.rasterize.fillContent",
+            Kind::Strokes => "layer.rasterize.layer",
         }
     }
 
@@ -67,6 +71,7 @@ impl Kind {
                 "This smart object must be rasterized before proceeding. Edit Contents will no longer be available. Rasterize the smart object?"
             }
             Kind::Fill => "The fill for this layer must be rasterized before proceeding. It will no longer be editable as a fill. Rasterize the fill?",
+            Kind::Strokes => "This stroke layer must be rasterized before proceeding. Its strokes will no longer be editable. Rasterize the layer?",
         }
     }
 }
@@ -98,6 +103,7 @@ pub fn needed(app: &PhotocraftApp) -> Option<(Kind, photocraft_doc::LayerId)> {
         C::Shape(_) => Kind::Shape,
         C::Smart(_) => Kind::SmartObject,
         C::Fill(_) => Kind::Fill,
+        C::Strokes(_) => Kind::Strokes,
         _ => return None,
     };
     Some((kind, id))
@@ -116,6 +122,8 @@ pub fn intercept(app: &mut PhotocraftApp, tool: Tool, x: f64, y: f64, pressure: 
         // The reference's Remove tool ignores a type layer: no prompt and no stroke (#12553).
         (Tool::Remove, Kind::Type) => return true,
         (Tool::Remove, Kind::SmartObject) => return false,
+        // The Brush draws on a stroke layer: its stroke is kept as a path (#6821).
+        (Tool::Brush, Kind::Strokes) => return false,
         _ => {}
     }
     open(app, kind, layer, tool, [x, y, f64::from(pressure)]);

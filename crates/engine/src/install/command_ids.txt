@@ -9,6 +9,7 @@ select.deselect
 select.inverse
 select.rect
 layer.new.layer
+layer.new.strokeLayer
 layer.new.group
 layer.groupLayers
 layer.duplicate

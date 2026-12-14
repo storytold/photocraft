@@ -116,9 +116,12 @@ fn layer_supported(l: &Layer, clipped: &[Layer], depth: u32) -> bool {
         // A stroked shape with clipped layers draws its stroke above them (the compositor's
         // split path), which this path doesn't do.
         LayerContent::Shape(sh) if sh.stroke.is_some() && clipped.iter().any(|c| c.visible) => false,
-        LayerContent::Raster(_) | LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Smart(_) | LayerContent::Fill(_) => {
-            cmyk_pixels(l) && separable(l.blend)
-        }
+        LayerContent::Raster(_)
+        | LayerContent::Text(_)
+        | LayerContent::Shape(_)
+        | LayerContent::Smart(_)
+        | LayerContent::Strokes(_)
+        | LayerContent::Fill(_) => cmyk_pixels(l) && separable(l.blend),
         LayerContent::Group(g) => {
             g.artboard.is_none()
                 && (separable(l.blend) || l.blend == BlendMode::PassThrough)

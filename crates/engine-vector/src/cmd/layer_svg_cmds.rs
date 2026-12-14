@@ -298,7 +298,8 @@ impl Writer<'_> {
                 }
             }
             LayerContent::Text(t) => self.text(&mut element, l, t),
-            LayerContent::Raster(_) | LayerContent::Smart(_) => self.image(&mut element, l),
+            // SVG paths for stroke layers are a later item of #6821; until then, their pixels.
+            LayerContent::Raster(_) | LayerContent::Smart(_) | LayerContent::Strokes(_) => self.image(&mut element, l),
             LayerContent::Adjustment(_) | LayerContent::Group(_) => {}
         }
         if element.is_empty() {

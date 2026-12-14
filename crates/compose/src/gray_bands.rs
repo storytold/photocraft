@@ -75,7 +75,9 @@ fn supports_sources(doc: &Document, gradients: Option<&[PreparedGradient]>) -> b
                                 && layers_supported(&g.children, mode, depth + 1, gradients)
                         }
                         LayerContent::Adjustment(_) => true,
-                        LayerContent::Raster(_) | LayerContent::Text(_) | LayerContent::Smart(_) => l.surface().is_none_or(|s| s.format().mode == mode),
+                        LayerContent::Raster(_) | LayerContent::Text(_) | LayerContent::Smart(_) | LayerContent::Strokes(_) => {
+                            l.surface().is_none_or(|s| s.format().mode == mode)
+                        }
                         LayerContent::Shape(shape) => shape.stroke.is_none() && l.surface().is_none_or(|s| s.format().mode == mode),
                         // A solid descriptor can carry another mode even in a native document; keep the intentional conversion mode-skip.
                         LayerContent::Fill(Fill::Solid(color)) => {

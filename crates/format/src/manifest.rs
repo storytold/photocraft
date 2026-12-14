@@ -265,6 +265,10 @@ pub struct LayerM {
 pub enum ContentM {
     Raster {
         surface: SurfaceM,
+        /// A stroke layer's strokes; `surface` holds their rendered pixels. Builds from before
+        /// stroke layers ignore the field and open the layer as those pixels.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        strokes: Option<Vec<photocraft_doc::VectorStroke>>,
     },
     Group {
         children: Vec<LayerM>,

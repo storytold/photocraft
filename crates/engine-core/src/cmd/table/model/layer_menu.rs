@@ -32,6 +32,15 @@ fn creation() -> Vec<CommandSpec> {
             crate::new_layer::run
         ),
         cmd!(
+            "layer.new.strokeLayer",
+            "Stroke Layer",
+            ["Layer", "New"],
+            None,
+            r##"{"name":str?="Stroke Layer N"} (an empty stroke layer above the active layer: Brush strokes on it stay editable paths, each point with its own width and opacity; Layer › Rasterize › Layer turns it into pixels; a PSD stores its pixels)"##,
+            crate::new_layer::enabled,
+            crate::stroke_layer::new_stroke_layer
+        ),
+        cmd!(
             "layer.new.group",
             "Group…",
             ["Layer", "New"],
