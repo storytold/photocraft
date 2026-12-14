@@ -1,3 +1,4 @@
+use craft::imaging::ui::BlurKind;
 use craft::ui::shell::ScreenMode;
 use photocraft_doc::{ColorMode, SampleType};
 use photocraft_engine::artboard_cmds::SHOW_NAMES_COMMAND;
@@ -103,8 +104,74 @@ pub fn needs_document(id: &str) -> bool {
     ) || id.strip_prefix("view.pixelAspectRatio.").is_some_and(|k| super::is_factory_pixel_aspect(k) || k.starts_with("saved."))
 }
 
+/// The View › Show item `key` (the id after `view.show.`) has something to show (#18528). Without a
+/// document only Show Extras Options… is. The pin warp and Field Blur grey what they hide; the other
+/// blur filters with pins, Pixel Grid and Brush Preview weren't measured and stay enabled.
+fn show_enabled(app: &PhotocraftApp, key: &str) -> bool {
+    let Some(st) = app.session.active() else { return key == "showExtrasOptions" };
+    let doc = &st.doc;
+    let pin_warp = || app.distort.puppet.is_some();
+    let session = || pin_warp() || blur_with_pins(app) == Some(BlurKind::Field);
+    match key {
+        "selectionEdges" => doc.selection.is_some() && !session(),
+        "targetPath" => path_targeted(app, doc) && !session(),
+        "guides" | "canvasGuides" => !doc.guides.horizontal.is_empty() || !doc.guides.vertical.is_empty(),
+        // Documents have no artboard guides yet.
+        "artboardGuides" => false,
+        "count" => doc.measurement.count_total() > 0,
+        "notes" => !doc.notes.is_empty(),
+        "mesh" => pin_warp(),
+        "editPins" => blur_with_pins(app).is_some(),
+        "all" => !all_on(app),
+        "showExtrasOptions" => !session(),
+        _ => true,
+    }
+}
+
+/// The open Blur Gallery filter with pins on the canvas, also under a dialog opened above it.
+fn blur_with_pins(app: &PhotocraftApp) -> Option<BlurKind> {
+    app.framework.dialogs.open_dialogs().iter().rev().find_map(|d| crate::blur_pins::kind_of(d.key.as_deref()?))
+}
+
+/// Whether a path is targeted in the active document ([`path_targeted`]); `false` without one. The menu model's
+/// facts read it, as View › Show › Target Path follows it.
+pub fn active_path_targeted(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| path_targeted(app, &st.doc))
+}
+
+/// A path is targeted in the Paths panel: the work path or a saved path picked there, or the active
+/// layer's vector mask, shape path or Type Path.
+fn path_targeted(app: &PhotocraftApp, doc: &photocraft_doc::Document) -> bool {
+    let picked = match app.ui.selected_path.as_deref() {
+        Some("work") => doc.work_path.is_some(),
+        Some("layer") | None => false,
+        Some(name) => doc.paths.iter().any(|p| p.name == name),
+    };
+    picked
+        || crate::vector_ui::targeted_vector_mask(app).is_some()
+        || crate::vector_ui::active_shape_path(app).is_some()
+        || crate::vector_ui::active_type_path(app).is_some()
+}
+
+fn all_shown() -> Show {
+    Show { layer_edges: true, mesh: true, ..Show::default() }
+}
+
+fn all_on(app: &PhotocraftApp) -> bool {
+    let o = &app.ui.view;
+    let mut show = o.show;
+    let per_doc = app.active_show();
+    per_doc.apply_to_show(&mut show);
+    show == all_shown() && o.extras && per_doc.grid && per_doc.guides
+}
+
 /// Keep picker enablement testable with the engine's native filesystem check disabled.
 pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabled: impl FnOnce() -> bool) -> Option<bool> {
+    if let Some(key) = id.strip_prefix("view.show.")
+        && (handles(id) || matches!(key, "grid" | "guides" | "showExtrasOptions"))
+    {
+        return Some(show_enabled(app, key));
+    }
     if !handles(id) && !wraps(id) {
         return None;
     }
@@ -177,7 +244,10 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     if let Some(k) = id.strip_prefix("view.show.") {
         let mut s = o.show;
         app.active_show().apply_to_show(&mut s);
-        return show_slot(&mut s, k).map(|b| *b);
+        let on = *show_slot(&mut s, k)?;
+        // Greyed, these show no check; the flag is kept for when they have something to show again.
+        let unmarked = matches!(k, "selectionEdges" | "count" | "notes") && app.session.active().is_some() && !show_enabled(app, k);
+        return Some(on && !unmarked);
     }
     if let Some(k) = id.strip_prefix("view.snapTo.") {
         let mut s = o.snap_to;
@@ -382,7 +452,7 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
     if let Some(k) = id.strip_prefix("view.show.") {
         app.sync_document_show();
         if k == "all" {
-            app.ui.view.show = Show { layer_edges: true, mesh: true, ..Show::default() };
+            app.ui.view.show = all_shown();
             app.ui.view.extras = true;
             app.ui.extras.grid = true;
             app.ui.extras.guides = true;
@@ -560,3 +630,7 @@ mod snap_off_tests;
 #[cfg(test)]
 #[path = "../view_snap_to_none_tests.rs"]
 mod snap_to_none_tests;
+
+#[cfg(test)]
+#[path = "../view_show_enabled_states_tests.rs"]
+mod view_show_enabled_states_tests;
