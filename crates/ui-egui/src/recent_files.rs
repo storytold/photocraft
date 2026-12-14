@@ -37,6 +37,20 @@ fn volume(_meta: &std::fs::Metadata) -> Option<u64> {
     None
 }
 
+/// Whether the volume a missing file was on is still there. `recorded` is the disk the file was
+/// last seen on in this session (`None` when it was not seen, e.g. it went missing while the app
+/// was closed; `Some(None)` where the platform reports no disk).
+fn volume_is_present(path: &std::path::Path, recorded: Option<Option<u64>>) -> bool {
+    let Some(parent) = path.parent() else { return false };
+    let Ok(meta) = std::fs::metadata(parent) else { return false };
+    match recorded {
+        Some(Some(recorded)) => volume(&meta) == Some(recorded),
+        // The disk is not known: the parent only counts as a real folder, not the empty
+        // mount-point folder an offline volume leaves behind, when it still holds something.
+        Some(None) | None => std::fs::read_dir(parent).is_ok_and(|mut entries| entries.next().is_some()),
+    }
+}
+
 fn sweep(paths: &[String], known: &Volumes) -> Sweep {
     let mut missing = Vec::new();
     let mut volumes = Volumes::new();
@@ -52,13 +66,10 @@ fn sweep(paths: &[String], known: &Volumes) -> Sweep {
                     volumes.insert(path.clone(), recorded);
                 }
                 // Permission and transient I/O errors do not prove a file was deleted. NotFound
-                // proves it only when the file's volume is still there: its parent directory exists
-                // on the filesystem the file was last seen on. A parent that is gone is an unplugged
-                // drive or share; a parent on another filesystem is a mount-point directory exposed
-                // after unmounting. A file not seen in this session has no volume to confirm.
-                let deleted = err.kind() == std::io::ErrorKind::NotFound
-                    && recorded
-                        .is_some_and(|recorded| p.parent().and_then(|parent| std::fs::metadata(parent).ok()).is_some_and(|meta| volume(&meta) == recorded));
+                // proves it only when the file's volume is still there. A parent that is gone is an
+                // unplugged drive or share; a parent on another filesystem than the one the file was
+                // last seen on is a mount-point directory exposed after unmounting.
+                let deleted = err.kind() == std::io::ErrorKind::NotFound && volume_is_present(p, recorded);
                 if deleted {
                     missing.push(path.clone());
                 }
@@ -188,6 +199,28 @@ mod tests {
         let known = Volumes::from([(gone.clone(), dir_volume)]);
         let missing = sweep(std::slice::from_ref(&gone), &known).missing;
         assert!(missing.is_empty(), "parent gone is an unmounted volume, not a deleted file: {missing:?}");
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_deleted_while_the_app_was_closed_is_pruned_without_a_record() {
+        let dir = temp_dir("closed");
+        let kept = dir.join("kept.png");
+        std::fs::write(&kept, b"present").unwrap();
+        let gone = dir.join("gone.psd").to_string_lossy().to_string();
+        let paths = vec![kept.to_string_lossy().to_string(), gone.clone()];
+        let missing = sweep(&paths, &Volumes::new()).missing;
+        assert_eq!(missing, vec![gone]);
+        std::fs::remove_file(kept).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn an_unrecorded_file_in_an_empty_folder_is_kept() {
+        let dir = temp_dir("empty");
+        let path = dir.join("maybe-mount-point.psd").to_string_lossy().to_string();
+        let missing = sweep(std::slice::from_ref(&path), &Volumes::new()).missing;
+        assert!(missing.is_empty(), "an empty folder may be an offline mount point: {missing:?}");
         std::fs::remove_dir(dir).unwrap();
     }
 
