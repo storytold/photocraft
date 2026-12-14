@@ -228,6 +228,7 @@ mod transform_budget_unclamped;
 mod type_format_targets;
 mod type_multichannel_commit;
 mod type_name_psd_reopen;
+mod type_point_first_line_indent;
 mod type_postscript_font;
 mod undo_keeps_active_layer;
 mod ungroup_selection;

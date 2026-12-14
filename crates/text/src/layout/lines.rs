@@ -457,10 +457,13 @@ impl Para<'_> {
     fn line_start(&self, f: &LineFrame, offset: f32, adv: f32, line_kern: f32) -> f32 {
         if !self.env.wraps {
             let span = self.env.path_range.unwrap_or(0.0);
+            // A paragraph's first line starts the first-line indent in, as on box lines: a
+            // start-aligned line moves by all of it, a centred one by half (#11111).
+            let first = if f.index == 0 { self.first_indent } else { 0.0 };
             let target = match self.ps.align {
-                TextAlign::Center | TextAlign::JustifyCenter => (span - adv - line_kern) / 2.0,
+                TextAlign::Center | TextAlign::JustifyCenter => (span + first - adv - line_kern) / 2.0,
                 TextAlign::Right | TextAlign::JustifyRight => span - adv - line_kern,
-                _ => self.indent_start,
+                _ => self.indent_start + first,
             };
             return target - offset;
         }
