@@ -117,7 +117,7 @@ fn changing_documents_while_print_is_open_cannot_save_into_the_new_document() {
     assert!(h.state().ui.status_error);
     assert!(Arc::ptr_eq(&first, &h.state().session.documents()[0].doc));
     assert!(Arc::ptr_eq(&second, &h.state().session.active().unwrap().doc));
-    assert!(h.state().session.prefs().dialogs.get(PRINT_UNIT_PREF).is_none());
+    assert!(!h.state().session.prefs().dialogs.contains_key(PRINT_UNIT_PREF));
 }
 
 #[test]
