@@ -167,7 +167,8 @@ fn cancel_cancels_the_session() {
 fn another_layer_kind_keeps_the_mode_menu_opening_downward() {
     let mut h = boxed(false);
     let at = open_menu(&mut h);
-    assert!(menu_row(&h, "Free Transform").is_some(), "a shape layer keeps the Free Transform row");
+    // A shape layer's box names its first row Free Transform Path.
+    assert!(menu_row(&h, "Free Transform Path").is_some(), "a shape layer keeps the mode menu's first row");
     assert!(menu_row(&h, "Place").is_none() && menu_row(&h, "Cancel").is_none(), "and has no Place or Cancel");
     let menu = menu_rect(&h);
     assert!((menu.top() - at.y).abs() <= 2.0, "the menu's top edge is at the pointer: {menu:?} {at:?}");
