@@ -9,6 +9,7 @@ use super::*;
 
 /// Frames are 1/60 s apart, so a hold is a count of frames.
 const DT: f32 = 1.0 / 60.0;
+const LONG_HOLD_SECS: f64 = 0.4;
 
 /// The whole app with a 400×300 document at 100 %: the runtime takes the keys of a frame and reports the fired
 /// commands to the app in the next one, so every key event runs two frames (`key_event`).
@@ -90,7 +91,7 @@ fn a_tap_switches_tools_for_good() {
 fn a_held_letter_gives_the_previous_tool_back() {
     let mut h = harness(Tool::Brush);
     down(&mut h, Key::E);
-    wait(&mut h, SPRING_HOLD_SECS + 0.1);
+    wait(&mut h, LONG_HOLD_SECS);
     assert_eq!(h.state().ui.tool, Tool::Eraser, "the temporary tool is the tool shown meanwhile");
     up(&mut h, Key::E);
     assert_eq!(h.state().ui.tool, Tool::Brush);
@@ -125,7 +126,7 @@ fn shift_letter_cycles_and_never_springs() {
     key_event(&mut h, Key::B, true, false, Modifiers::SHIFT);
     assert_eq!(h.state().ui.tool, Tool::Pencil);
     assert_eq!(h.state().ui.spring, None);
-    wait(&mut h, SPRING_HOLD_SECS + 0.1);
+    wait(&mut h, LONG_HOLD_SECS);
     key_event(&mut h, Key::B, false, false, Modifiers::SHIFT);
     h.event(Event::ModifiersChanged(Modifiers::NONE));
     h.run_steps(2);
@@ -135,7 +136,7 @@ fn shift_letter_cycles_and_never_springs() {
     let mut h = harness(Tool::Brush);
     h.state_mut().session.edit_prefs(|p| p.tools.use_shift_key_for_tool_switch = false);
     key_event(&mut h, Key::E, true, false, Modifiers::SHIFT);
-    wait(&mut h, SPRING_HOLD_SECS + 0.1);
+    wait(&mut h, LONG_HOLD_SECS);
     key_event(&mut h, Key::E, false, false, Modifiers::SHIFT);
     h.run_steps(2);
     assert_eq!(h.state().ui.tool, Tool::Eraser);
@@ -182,7 +183,7 @@ fn the_newest_letter_wins_and_release_restores_the_original() {
 fn a_tool_picked_while_a_letter_is_held_stands() {
     let mut h = harness(Tool::Brush);
     down(&mut h, Key::E);
-    wait(&mut h, SPRING_HOLD_SECS + 0.1);
+    wait(&mut h, LONG_HOLD_SECS);
     h.state_mut().ui.tool = Tool::Lasso;
     up(&mut h, Key::E);
     assert_eq!(h.state().ui.tool, Tool::Lasso);
@@ -203,7 +204,7 @@ fn releasing_a_held_bucket_key_commits_the_shown_background_mode_without_a_drag(
             h.state_mut().ui.tool_options.bucket_behind = behind;
             h.run_steps(3);
             down(&mut h, Key::G);
-            wait(&mut h, SPRING_HOLD_SECS + 0.1);
+            wait(&mut h, LONG_HOLD_SECS + 0.1);
             assert_eq!(h.state().ui.tool, Tool::PaintBucket);
             assert_eq!(h.state().ui.tool_options.bucket_clear, !behind);
             assert_eq!(h.state().ui.tool_options.bucket_behind, behind);
@@ -247,7 +248,7 @@ fn a_held_letter_that_springs_back_keeps_choose_an_object_on() {
     let mut h = harness(Tool::AdjustmentBrush);
     h.state_mut().ui.tool_options.adjustment_brush_choose_object = true;
     down(&mut h, Key::E);
-    wait(&mut h, SPRING_HOLD_SECS + 0.1);
+    wait(&mut h, LONG_HOLD_SECS + 0.1);
     up(&mut h, Key::E);
     assert_eq!(h.state().ui.tool, Tool::AdjustmentBrush, "the hold gave the brush back");
     assert!(h.state().ui.tool_options.adjustment_brush_choose_object, "a temporary switch is no tool change");
@@ -258,7 +259,7 @@ fn choosing_the_held_letters_tool_turns_choose_an_object_off() {
     let mut h = harness(Tool::AdjustmentBrush);
     h.state_mut().ui.tool_options.adjustment_brush_choose_object = true;
     down(&mut h, Key::E);
-    wait(&mut h, SPRING_HOLD_SECS + 0.1);
+    wait(&mut h, LONG_HOLD_SECS + 0.1);
     let held = h.state().ui.tool;
     assert_ne!(held, Tool::AdjustmentBrush, "the hold stands in another tool");
     crate::tool_memory::select(h.state_mut(), held);
@@ -266,3 +267,6 @@ fn choosing_the_held_letters_tool_turns_choose_an_object_off() {
     assert_eq!(h.state().ui.tool, held, "the explicit choice stands");
     assert!(!h.state().ui.tool_options.adjustment_brush_choose_object, "so Choose an object ends");
 }
+
+#[path = "../spring_timing_pref_tests.rs"]
+mod spring_timing_pref_tests;

@@ -639,6 +639,11 @@ pub struct Tools {
     pub show_tooltips: bool,
     /// Tool keys cycle a tool group only with ⇧ held (Photoshop's "Use Shift Key for Tool Switch", on by default there too).
     pub use_shift_key_for_tool_switch: bool,
+    /// Holding a tool shortcut can switch tools temporarily.
+    pub spring_loaded_tool_shortcuts: bool,
+    /// Minimum hold time for a temporary switch without canvas input, in milliseconds.
+    #[serde(deserialize_with = "spring_loaded_timing_ms")]
+    pub spring_loaded_timing_ms: u32,
     pub zoom_clicked_point_to_center: bool,
     pub enable_flick_panning: bool,
     /// Left and right arrows rotate the brush tip while a painting tool is active.
@@ -687,6 +692,8 @@ impl Default for Tools {
         Self {
             show_tooltips: true,
             use_shift_key_for_tool_switch: true,
+            spring_loaded_tool_shortcuts: true,
+            spring_loaded_timing_ms: *Self::SPRING_LOADED_TIMING_MS.start(),
             zoom_clicked_point_to_center: false,
             enable_flick_panning: true,
             arrow_keys_rotate_brush_tip: true,
@@ -708,6 +715,22 @@ impl Default for Tools {
             nudge_bundle_pause_ms: 5000,
         }
     }
+}
+
+impl Tools {
+    /// Timing Sensitivity in Preferences › Tools.
+    pub const SPRING_LOADED_TIMING_MS: std::ops::RangeInclusive<u32> = 200..=2000;
+}
+
+// A hand-edited settings file can hold an out-of-range value. Load it at the nearest valid
+// millisecond so an unrelated Preferences edit can still be applied.
+fn spring_loaded_timing_ms<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<u32, D::Error> {
+    let saved = f64::deserialize(d)?;
+    if saved.is_nan() {
+        return Err(serde::de::Error::custom("the hold time is not a number"));
+    }
+    let (lo, hi) = Tools::SPRING_LOADED_TIMING_MS.into_inner();
+    Ok(saved.round().clamp(f64::from(lo), f64::from(hi)) as u32)
 }
 
 /// Preferences › Tools › Pressure Curve, ready to evaluate: the same monotone cubic every brush
@@ -814,6 +837,9 @@ pub struct FileHandling {
     pub recent_file_count: u32,
     /// Most recently opened files, newest first (File › Open Recent).
     pub recent_files: Vec<String>,
+    /// When each file of `recent_files` was last opened or saved, by path, in seconds since the Unix epoch: the Home
+    /// screen's Recent column. A path listed before these times were kept has none.
+    pub recent_opened: BTreeMap<String, i64>,
     /// A folder whose `.cube`, `.3dl` and `.look` files Color Lookup lists under its built-in
     /// looks (native only, #6558). Empty lists none.
     pub lut_folder: String,
@@ -865,6 +891,7 @@ impl Default for FileHandling {
             rasterize_svg_groups_deeper_than: photocraft_doc::MAX_GROUP_DEPTH as u32,
             recent_file_count: 20,
             recent_files: Vec::new(),
+            recent_opened: BTreeMap::new(),
             lut_folder: String::new(),
             scripts_folder: String::new(),
         }

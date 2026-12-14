@@ -204,7 +204,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
 
     // Drawn elsewhere or not at all: the theme and size keys follow the Appearance row, the pasteboard menu sets the
     // canvas colours of the other screen modes and of artboards, View › Rulers sets showRulers, and the Graphics block
-    // (the backend's row) draws the adapter on Linux.
+    // (the backend's row) draws the adapter on Linux, and the recent files' open times show on Home.
     for path in [
         "interface.theme",
         "interface.fullScreenWithMenusCanvasColor",
@@ -225,6 +225,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         // the shell's readers and for files written before the move.
         "interface.showTooltips",
         "tools.showTooltips",
+        "fileHandling.recentOpened",
     ] {
         tweak(&mut rules, path, |r| r.hidden());
     }
@@ -337,6 +338,8 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     tweak(&mut rules, "tools.nudgeBundlePauseMs", |r| r.shown_when("tools.bundleNudges", "true"));
     tweak(&mut rules, "tools.layerMaskDoubleClickAnswered", |r| r.hidden());
 
+    tweak(&mut rules, super::custom_rows::SPRING_TIMING, |r| r.label("Timing Sensitivity").custom_rows().shown_when("tools.springLoadedToolShortcuts", "true"));
+
     tweak(&mut rules, RESET_WARNING_DIALOGS_ROW, |r| r.label("Reset All Warning Dialogs").custom_rows());
     // Preferences › Notifications (#17388): the page's one switch, and the two lines that stand beside it.
     // The intro and the System alerts row have no setting behind them, so the window draws their label and
@@ -426,6 +429,7 @@ fn label_override(key: &str) -> Option<&'static str> {
         "notificationDurationSeconds" => "Notification Duration (seconds)",
         "disableBrushOpacityOnHud" => "Disable brush opacity based on HUD vertical movement",
         "bundleNudges" => "Bundle Arrow-Key Nudges",
+        "springLoadedToolShortcuts" => "Spring-loaded Tool Shortcuts",
         "nudgeBundlePauseMs" => "Nudge Bundle Pause (ms)",
         "showReferencePoint" => "Show Reference Point when using Transform",
         "doNotAppendCopy" => "Do not append \"copy\" to filename when saving a copy",
