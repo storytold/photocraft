@@ -24,6 +24,7 @@ use crate::commands::CommandSpec;
 use crate::file_cmds::{file_name, flattened, flattened_checked, import, import_with_options, list_images, read_file, read_file_limited};
 use crate::{EngineError, Result, Session};
 
+pub mod hdr_preview;
 /// The sources as Manually Set EV sees them before the merge (#14013).
 pub mod hdr_sources;
 
@@ -339,6 +340,11 @@ impl Sources {
 /// `budget`, each source is read, imported and admitted by [`SourceLoad`]; `None` (Merge to HDR
 /// Pro) only flattens, as before. `cmd` names the command in errors.
 fn load_sources(s: &Session, p: &Value, cmd: &str, budget: Option<usize>) -> Result<Loaded> {
+    load_sources_with_cancel(s, p, cmd, budget, None)
+}
+
+fn load_sources_with_cancel(s: &Session, p: &Value, cmd: &str, budget: Option<usize>, cancel: Option<&crate::jobs::JobCtx>) -> Result<Loaded> {
+    hdr_preview::checkpoint(cancel)?;
     let mut src = Sources::default();
     let mut load = SourceLoad::new(budget);
     // "Use open documents" merges exactly the open documents; the dialog also sends its prefilled
@@ -346,7 +352,9 @@ fn load_sources(s: &Session, p: &Value, cmd: &str, budget: Option<usize>) -> Res
     let open = p.get("useOpenDocuments").and_then(Value::as_bool).unwrap_or(false);
     if open {
         for d in s.documents() {
+            hdr_preview::checkpoint(cancel)?;
             src.add(&mut load, d.doc.name.clone(), &d.doc, 0, cmd)?;
+            hdr_preview::checkpoint(cancel)?;
         }
     }
     let paths: Vec<String> = match p.get("paths").or_else(|| p.get("input")).filter(|v| !(open && v.is_string())) {
@@ -372,8 +380,13 @@ fn load_sources(s: &Session, p: &Value, cmd: &str, budget: Option<usize>) -> Res
         ));
     }
     for path in &paths {
+        hdr_preview::checkpoint(cancel)?;
+        // Importers and a single flatten do not expose interruption. Check immediately after
+        // each so Cancel never starts the next full-resolution source or computation stage.
         let (name, doc, encoded) = load.load_file(s, path, cmd)?;
+        hdr_preview::checkpoint(cancel)?;
         src.add(&mut load, name, &doc, encoded, cmd)?;
+        hdr_preview::checkpoint(cancel)?;
     }
     if src.out.is_empty() {
         return Err(bad(cmd, "pass \"paths\" (files or a folder) or \"useOpenDocuments\": true"));
@@ -1550,10 +1563,21 @@ pub struct HdrPreview {
 /// Reads the same radiance as the merge without creating or changing any document. White-point scaling is left
 /// entirely to the view; the output command never reads a preview slider.
 pub fn hdr_white_point_preview(s: &Session, p: &Value) -> Result<HdrPreview> {
-    let HdrRadiance { w, h, merged, .. } = hdr_radiance(s, p)?;
-    let white = merged.px.iter().flat_map(|q| q.iter().take(3)).copied().filter(|v| v.is_finite()).fold(0.000001f32, f32::max);
+    hdr_white_point_preview_with_cancel(s, p, None)
+}
+
+fn hdr_white_point_preview_with_cancel(s: &Session, p: &Value, cancel: Option<&crate::jobs::JobCtx>) -> Result<HdrPreview> {
+    let HdrRadiance { w, h, merged, .. } = hdr_radiance_with_cancel(s, p, cancel)?;
+    let mut white = 0.000001f32;
+    for row in merged.px.chunks(w.max(1)) {
+        hdr_preview::checkpoint(cancel)?;
+        white = row.iter().flat_map(|pixel| pixel.iter().take(3)).copied().filter(|v| v.is_finite()).fold(white, f32::max);
+    }
     let mut histogram = [0u64; 256];
-    for q in &merged.px {
+    for (index, q) in merged.px.iter().enumerate() {
+        if index % w.max(1) == 0 {
+            hdr_preview::checkpoint(cancel)?;
+        }
         let luma = (0.2126 * q[0] + 0.7152 * q[1] + 0.0722 * q[2]) / white;
         let bin = (luma.clamp(0.0, 1.0) * 255.0) as usize;
         if let Some(count) = histogram.get_mut(bin) {
@@ -1565,6 +1589,7 @@ pub fn hdr_white_point_preview(s: &Session, p: &Value) -> Result<HdrPreview> {
     let mut pixels = Vec::new();
     pixels.try_reserve_exact(width.saturating_mul(height)).map_err(|_| EngineError::Other("HDR preview allocation failed".into()))?;
     for y in (0..h).step_by(step) {
+        hdr_preview::checkpoint(cancel)?;
         for x in (0..w).step_by(step) {
             if let Some(q) = merged.px.get(y.saturating_mul(w).saturating_add(x)) {
                 pixels.push(*q);
@@ -1575,8 +1600,12 @@ pub fn hdr_white_point_preview(s: &Session, p: &Value) -> Result<HdrPreview> {
 }
 
 fn hdr_radiance(s: &Session, p: &Value) -> Result<HdrRadiance> {
+    hdr_radiance_with_cancel(s, p, None)
+}
+
+fn hdr_radiance_with_cancel(s: &Session, p: &Value, cancel: Option<&crate::jobs::JobCtx>) -> Result<HdrRadiance> {
     let cmd = "file.automate.mergeToHdrPro";
-    let (srcs, _fmt, icc) = load_sources(s, p, cmd, None)?;
+    let (srcs, _fmt, icc) = load_sources_with_cancel(s, p, cmd, None, cancel)?;
     if srcs.len() < 2 {
         return Err(bad(cmd, "Merge to HDR Pro needs two or more exposures"));
     }
@@ -1584,15 +1613,25 @@ fn hdr_radiance(s: &Session, p: &Value) -> Result<HdrRadiance> {
     if srcs.iter().any(|s| s.w != w || s.h != h) {
         return Err(EngineError::Other("Images to be merged must be the same size".into()));
     }
-    let area = Rect::new(0, 0, w as i32, h as i32);
-    let mut imgs: Vec<Vec<[f32; 4]>> = srcs
-        .iter()
-        .map(|s| {
-            let mut v = vec![[0.0f32; 4]; w * h];
-            s.surf.read_rgba_into(area, &mut v);
-            v
-        })
-        .collect();
+    let width = i32::try_from(w).ok().filter(|value| *value > 0).ok_or_else(|| bad(cmd, "source width is outside the supported pixel coordinates"))?;
+    let height = i32::try_from(h).ok().filter(|value| *value > 0).ok_or_else(|| bad(cmd, "source height is outside the supported pixel coordinates"))?;
+    let pixel_count = w.checked_mul(h).ok_or_else(|| bad(cmd, "source size overflowed"))?;
+    let area = Rect::new(0, 0, width, height);
+    let mut imgs = Vec::new();
+    imgs.try_reserve_exact(srcs.len()).map_err(|_| crate::allocation::error(cmd, "source array allocation failed"))?;
+    for source in &srcs {
+        hdr_preview::checkpoint(cancel)?;
+        let mut pixels = crate::allocation::filled(pixel_count, [0.0f32; 4], cmd)?;
+        if cancel.is_some() {
+            for (y, row) in pixels.chunks_mut(w.max(1)).enumerate() {
+                hdr_preview::checkpoint(cancel)?;
+                source.surf.read_rgba_into(Rect::new(0, y as i32, w as i32, y as i32 + 1), row);
+            }
+        } else {
+            source.surf.read_rgba_into(area, &mut pixels);
+        }
+        imgs.push(pixels);
+    }
     // Exposures: explicit EV, EXIF, or estimated.
     let (exposures, source): (Vec<f64>, &str) = match p.get("exposures").and_then(Value::as_array) {
         Some(a) if a.len() == srcs.len() => (a.iter().map(|v| 2f64.powf(v.as_f64().unwrap_or(0.0))).collect(), "params"),
@@ -1601,13 +1640,18 @@ fn hdr_radiance(s: &Session, p: &Value) -> Result<HdrRadiance> {
             Some(e) => (e, "exif"),
             None => {
                 let refs: Vec<&[[f32; 4]]> = imgs.iter().map(Vec::as_slice).collect();
-                (hdr::estimate_exposures(&refs), "estimated")
+                let exposures = match cancel {
+                    Some(job) => hdr::estimate_exposures_cancellable(&refs, &|| job.cancelled()).map_err(|error| EngineError::Other(error.to_string()))?,
+                    None => hdr::estimate_exposures(&refs),
+                };
+                (exposures, "estimated")
             }
         },
     };
     if exposures.iter().any(|e| !(e.is_finite() && *e > 0.0)) {
         return Err(bad(cmd, "exposures must be positive"));
     }
+    hdr_preview::checkpoint(cancel)?;
     // Alignment (Ward's MTB) to the middle exposure, on a downsampled grey copy.
     let mut order: Vec<usize> = (0..srcs.len()).collect();
     order.sort_by(|&a, &b| exposures[a].total_cmp(&exposures[b]));
@@ -1615,27 +1659,37 @@ fn hdr_radiance(s: &Session, p: &Value) -> Result<HdrRadiance> {
     let mut offsets = vec![(0, 0); srcs.len()];
     if p.get("align").and_then(Value::as_bool).unwrap_or(true) {
         let k = w.max(h).div_ceil(1536).max(1);
-        let grey = |im: &[[f32; 4]]| -> (usize, usize, Vec<f32>) {
+        let grey = |im: &[[f32; 4]]| -> Result<(usize, usize, Vec<f32>)> {
             let (sw, sh) = (w.div_ceil(k), h.div_ceil(k));
             let mut g = vec![0.0f32; sw * sh];
             let mut c = vec![0.0f32; sw * sh];
             for (i, q) in im.iter().enumerate() {
+                if i % w.max(1) == 0 {
+                    hdr_preview::checkpoint(cancel)?;
+                }
                 let j = (i / w / k) * sw + (i % w) / k;
                 g[j] += (54.0 * q[0] + 183.0 * q[1] + 19.0 * q[2]) / 256.0;
                 c[j] += 1.0;
             }
-            (sw, sh, g.iter().zip(&c).map(|(a, b)| a / b.max(1.0)).collect())
+            Ok((sw, sh, g.iter().zip(&c).map(|(a, b)| a / b.max(1.0)).collect()))
         };
-        let (sw, sh, gref) = grey(&imgs[mid]);
+        let (sw, sh, gref) = grey(&imgs[mid])?;
         for i in 0..srcs.len() {
             if i == mid {
                 continue;
             }
-            let (_, _, gi) = grey(&imgs[i]);
+            hdr_preview::checkpoint(cancel)?;
+            let (_, _, gi) = grey(&imgs[i])?;
+            // MTB runs on the existing <=1536px alignment proxy, never the full-resolution arrays.
             let (dx, dy) = hdr::mtb_offset(sw, sh, &gref, &gi, 5);
+            hdr_preview::checkpoint(cancel)?;
             offsets[i] = (dx * k as i32, dy * k as i32);
             if offsets[i] != (0, 0) {
-                imgs[i] = shift_rgba(&imgs[i], w, h, offsets[i].0, offsets[i].1);
+                imgs[i] = if let Some(job) = cancel {
+                    hdr_preview::shift(&imgs[i], w, h, offsets[i], job)?
+                } else {
+                    shift_rgba(&imgs[i], w, h, offsets[i].0, offsets[i].1)
+                };
             }
         }
     }
@@ -1644,17 +1698,17 @@ fn hdr_radiance(s: &Session, p: &Value) -> Result<HdrRadiance> {
         return Err(bad(cmd, "`ghostBase` is an image index"));
     }
     let refs: Vec<&[[f32; 4]]> = imgs.iter().map(Vec::as_slice).collect();
-    let merged = hdr::merge(
-        w,
-        h,
-        &refs,
-        &MergeOptions {
-            exposures: exposures.clone(),
-            remove_ghosts: p.get("removeGhosts").and_then(Value::as_bool).unwrap_or(false),
-            ghost_base,
-            response: None,
-        },
-    );
+    hdr_preview::checkpoint(cancel)?;
+    let options = MergeOptions {
+        exposures: exposures.clone(),
+        remove_ghosts: p.get("removeGhosts").and_then(Value::as_bool).unwrap_or(false),
+        ghost_base,
+        response: None,
+    };
+    let merged = match cancel {
+        Some(job) => hdr::merge_cancellable(w, h, &refs, &options, &|| job.cancelled()).map_err(|error| EngineError::Other(error.to_string()))?,
+        None => hdr::merge(w, h, &refs, &options),
+    };
     Ok(HdrRadiance { w, h, icc, merged, exposures, source, offsets, order })
 }
 

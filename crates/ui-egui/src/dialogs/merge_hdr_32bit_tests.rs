@@ -114,11 +114,35 @@ fn set(app: &mut PhotocraftApp, id: craft::ui::dialog::DialogId, key: &str, valu
     app.framework.dialogs.set_json_field(&ctx, id, key, value).unwrap();
     super::testing::show(app);
     super::testing::show(app);
+    wait_preview(app, id);
+}
+fn wait_preview(app: &mut PhotocraftApp, id: craft::ui::dialog::DialogId) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while values(app, id).text("mode") == Some("32")
+        && values(app, id).bool("__previewReady") != Some(true)
+        && values(app, id).text("__previewError").is_none_or(str::is_empty)
+    {
+        assert!(std::time::Instant::now() < until, "the tiny authored preview must finish");
+        std::thread::yield_now();
+        super::testing::show(app);
+    }
 }
 fn set_h(h: &mut Harness<'static, Box<PhotocraftApp>>, id: craft::ui::dialog::DialogId, key: &str, value: Value) {
     let ctx = h.ctx.clone();
     h.state_mut().framework.dialogs.set_json_field(&ctx, id, key, value).unwrap();
     h.run_steps(3);
+    wait_h_preview(h, id);
+}
+fn wait_h_preview(h: &mut Harness<'static, Box<PhotocraftApp>>, id: craft::ui::dialog::DialogId) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while values(h.state(), id).text("mode") == Some("32")
+        && values(h.state(), id).bool("__previewReady") != Some(true)
+        && values(h.state(), id).text("__previewError").is_none_or(str::is_empty)
+    {
+        assert!(std::time::Instant::now() < until, "the tiny authored preview must finish");
+        std::thread::yield_now();
+        h.run_steps(1);
+    }
 }
 fn document_pixels(doc: &photocraft_doc::Document) -> Vec<[f32; 4]> {
     let surface = doc.layers.first().unwrap().surface().unwrap();
@@ -351,6 +375,7 @@ fn preview_failure_is_reported_without_changing_documents_or_retrying_each_frame
     for _ in 0..3 {
         super::testing::show(&mut app);
     }
+    wait_preview(&mut app, id);
     let fields = values(&app, id);
     assert_eq!(fields.bool("__previewReady"), Some(false));
     assert!(!fields.text("__previewError").unwrap().is_empty());
@@ -445,4 +470,91 @@ fn the_linear_white_point_proxy_is_srgb_encoded_before_byte_quantization() {
     assert_eq!(hdr::display_pixels(&samples, 1.0, 1.0), vec![0, 118, 188, 255, 10, 255, 255, 255]);
     assert_eq!(samples[0], [0.0, 0.18, 0.5, 0.25], "encoding changes only display bytes");
     assert_eq!(hdr::display_pixels(&[[0.09, 0.25, 0.5, 1.0]], 1.0, 0.5), vec![118, 188, 255, 255]);
+}
+
+#[test]
+fn a_completed_preview_rechecks_authorization_before_it_becomes_visible() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static CHECKS: AtomicUsize = AtomicUsize::new(0);
+    fn deny_completed(_: &str, _: &Value) -> photocraft_engine::Result<()> {
+        CHECKS.fetch_add(1, Ordering::Relaxed);
+        Err(photocraft_engine::EngineError::Other("preview permission changed".into()))
+    }
+    CHECKS.store(0, Ordering::Relaxed);
+    let mut app = PhotocraftApp::new(sources(), Default::default());
+    app.automation_input = true;
+    let id = open(&mut app);
+    // Polling precedes starting: this first pump captures an unrestricted source snapshot but cannot publish it.
+    hdr::feed(&mut app);
+    assert_eq!(values(&app, id).int("__previewAttempts"), Some(1));
+    assert_eq!(values(&app, id).bool("__previewReady"), Some(false));
+    app.session.authorize = Some(deny_completed);
+    wait_preview(&mut app, id);
+    assert_eq!(values(&app, id).bool("__previewReady"), Some(false));
+    assert_eq!(values(&app, id).text("__previewError"), Some("preview permission changed"));
+    assert_eq!(CHECKS.load(Ordering::Relaxed), 1, "only completion sees the newly installed live gate");
+    assert_eq!(app.session.documents().len(), 2);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn rapid_mode_switches_discard_canceled_work_and_clear_readiness_for_a_new_generation() {
+    use egui::accesskit::Role;
+    use std::sync::mpsc::{Receiver, TryRecvError};
+
+    fn pick(h: &mut Harness<'static, Box<PhotocraftApp>>, option: &str) {
+        h.get_by_role_and_label(Role::ComboBox, "Mode").click();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::ListBoxOption, option).click();
+        h.run_steps(3);
+    }
+    fn started(h: &mut Harness<'static, Box<PhotocraftApp>>, receiver: &Receiver<photocraft_engine::jobs::JobCtx>) -> photocraft_engine::jobs::JobCtx {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            match receiver.try_recv() {
+                Ok(job) => return job,
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => panic!("the expected preparation did not start"),
+            }
+            assert!(std::time::Instant::now() < until, "the next generation must acquire the single worker slot");
+            std::thread::yield_now();
+            h.run_steps(1);
+        }
+    }
+    let mut h = harness(sources());
+    let (release_first, first) = hdr::hold_next_preview(&h.ctx);
+    let id = open(h.state_mut());
+    h.run_steps(3);
+    let first_job = started(&mut h, &first);
+    assert_eq!(values(h.state(), id).bool("__previewReady"), Some(false));
+    assert_eq!(values(h.state(), id).int("__previewAttempts"), Some(1));
+    pick(&mut h, "16 Bit");
+    assert!(first_job.cancelled(), "leaving32-bit cancels its owned preparation");
+    pick(&mut h, "32 Bit");
+    assert_eq!(values(h.state(), id).bool("__previewReady"), Some(false));
+    assert_eq!(values(h.state(), id).int("__previewAttempts"), Some(1), "the canceled computation still occupies the slot");
+    let (release_second, second) = hdr::hold_next_preview(&h.ctx);
+    release_first.send(()).unwrap();
+    let second_job = started(&mut h, &second);
+    assert!(!second_job.cancelled());
+    assert_eq!(values(h.state(), id).bool("__previewReady"), Some(false), "the canceled result cannot become Ready, even with identical visible parameters");
+    assert_eq!(values(h.state(), id).int("__previewAttempts"), Some(2));
+    release_second.send(()).unwrap();
+    wait_h_preview(&mut h, id);
+    assert_eq!(values(h.state(), id).bool("__previewReady"), Some(true));
+
+    // A previously ready cache must also clear while changed source settings prepare their next generation.
+    pick(&mut h, "16 Bit");
+    h.get_by_role_and_label(Role::CheckBox, "Remove Ghosts").click();
+    h.run_steps(3);
+    let (release_third, third) = hdr::hold_next_preview(&h.ctx);
+    pick(&mut h, "32 Bit");
+    let third_job = started(&mut h, &third);
+    assert!(!third_job.cancelled());
+    assert_eq!(values(h.state(), id).bool("__previewReady"), Some(false));
+    assert_eq!(values(h.state(), id).int("__previewAttempts"), Some(3));
+    release_third.send(()).unwrap();
+    wait_h_preview(&mut h, id);
+    assert_eq!(values(h.state(), id).bool("__previewReady"), Some(true));
+    assert_eq!(h.state().session.documents().len(), 2, "preview generations never create output documents");
 }
