@@ -459,6 +459,32 @@ pub(crate) fn shift_phase(phase: (f32, f32), by: (i32, i32), sign: i32) -> (f32,
     (shift(phase.0, by.0), shift(phase.1, by.1))
 }
 
+/// The anchor ([`phase_anchor`]) of layer `id` when it is a Pattern Fill layer.
+pub(crate) fn fill_anchor(doc: &Document, id: photocraft_doc::LayerId) -> Option<(i32, i32)> {
+    let l = doc.layer(id)?;
+    let LayerContent::Fill(Fill::Pattern { link, .. }) = &l.content else { return None };
+    Some(phase_anchor(doc, l, *link))
+}
+
+/// After an edit that changed the frame of layer `id` without moving it (its layer mask deleted,
+/// replaced, disabled or enabled), re-anchors a Pattern Fill's stored phase from `before` (its
+/// [`fill_anchor`] before the edit) to the new anchor, so the tiles stay where they are (#19912).
+pub(crate) fn keep_tiles_in_place(doc: &mut Document, id: photocraft_doc::LayerId, before: Option<(i32, i32)>) {
+    let (Some(before), Some(after)) = (before, fill_anchor(doc, id)) else { return };
+    if before == after {
+        return;
+    }
+    if let Some(LayerContent::Fill(Fill::Pattern { phase, .. })) = doc.layer_mut(id).map(|l| &mut l.content) {
+        *phase = reanchored(*phase, before, after);
+    }
+}
+
+/// A stored `phase` relative to anchor `from`, re-stored relative to anchor `to` (same tiles).
+pub(crate) fn reanchored(phase: (f32, f32), from: (i32, i32), to: (i32, i32)) -> (f32, f32) {
+    let shift = |v: f32, f: i32, t: i32| (f64::from(v) + f64::from(f) - f64::from(t)) as f32;
+    (shift(phase.0, from.0, to.0), shift(phase.1, from.1, to.1))
+}
+
 /// Stores the document phase of a new Pattern Fill layer `l` relative to its anchor, so its tiles
 /// start at the document origin plus that phase and the layer still carries its pattern when it moves.
 fn origin_phase(doc: &Document, l: &mut Layer) {

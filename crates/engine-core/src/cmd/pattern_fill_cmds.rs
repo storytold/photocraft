@@ -36,6 +36,7 @@ fn edited(s: &Session, base: &Fill, p: &Value, anchor: impl Fn(bool) -> (i32, i3
                 .ok_or_else(|| bad(format!("`{k}` must be a number within {min}..{max}"))),
         }
     };
+    let old_link = *link;
     let (mut scale, mut angle, mut link, mut phase, mut pat) = (*scale, *angle, *link, *phase, None);
     if let Some(v) = p.get("pattern").filter(|v| !v.is_null()) {
         let key = v.as_str().filter(|k| !k.is_empty()).ok_or_else(|| bad("`pattern` is a pattern id or name"))?;
@@ -52,7 +53,13 @@ fn edited(s: &Session, base: &Fill, p: &Value, anchor: impl Fn(bool) -> (i32, i3
         Some(v) => link = v.as_bool().ok_or_else(|| bad("`link` is true or false"))?,
     }
     match p.get("phase") {
-        None | Some(Value::Null) => {}
+        // Link with Layer toggled alone moves the anchor: re-anchor the stored phase so the
+        // tiles stay where they are (#19912).
+        None | Some(Value::Null) => {
+            if link != old_link {
+                phase = crate::pattern_cmds::reanchored(phase, anchor(old_link), anchor(link));
+            }
+        }
         Some(v) => {
             let a = v.as_array().filter(|a| a.len() == 2).ok_or_else(|| bad("`phase` is [x, y]"))?;
             // Within ±MAX_PHASE from the document origin or, so a phase this command reported can be
