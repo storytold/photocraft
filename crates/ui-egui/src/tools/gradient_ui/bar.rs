@@ -2,7 +2,7 @@
 //! that opens the gradient presets, the style, then Mode and Opacity when painting a layer mask or using Classic
 //! gradient, followed by Reverse and Dither.
 
-use craft::behavior::{IconId, NumberCodec};
+use craft::behavior::{EditEvent, IconId, Mixed, NumberCodec};
 use craft::color_ui::ui::gradient::GradientStops;
 use craft::draw::ui::gradient::{GradientFillWords, GradientStyle, GradientSwatch};
 use craft::ui::buttons::IconButton;
@@ -187,6 +187,12 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                     .show(ui);
                 if let Some(next) = shown.value().copied().flatten() {
                     app.ui.tool_options.fill_opacity = next as f32;
+                }
+                // Escape in the open slider cancels its edit: the cancel carries the value from before it opened.
+                for event in &shown.edit.events {
+                    if let EditEvent::Cancel { before: Some(Mixed::Same(Some(before))), .. } = event {
+                        app.ui.tool_options.fill_opacity = *before as f32;
+                    }
                 }
             });
         }
