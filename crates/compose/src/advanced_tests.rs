@@ -732,6 +732,46 @@ fn transparency_shapes_off_ignores_masks_and_reaches_groups() {
     }
 }
 
+/// #24130: a clipped layer with Transparency Shapes Layer off in one of the special eight must
+/// blend exactly as the same layer unclipped over the same opaque base: the masks carry the
+/// coverage and the layer's own alpha enters the blend as Fill, instead of Fill folded into
+/// Opacity acting as plain coverage.
+#[test]
+fn clipped_transparency_shapes_off_blends_alpha_as_fill() {
+    let c8 = |c: [u8; 3]| [f32::from(c[0]) / 255.0, f32::from(c[1]) / 255.0, f32::from(c[2]) / 255.0];
+    let px = |c: [u8; 3], a: f32| {
+        let c = c8(c);
+        [c[0], c[1], c[2], a]
+    };
+    let o53 = 135.0 / 255.0;
+    let f50 = 128.0 / 255.0;
+    for depth in DEPTHS {
+        for mode in [BlendMode::ColorDodge, BlendMode::HardMix, BlendMode::Difference] {
+            let render_with = |clip: bool, mask: bool| {
+                let b = c8([20, 20, 25]);
+                let mut d = Document::with_background("t", Size::new(12, 8), ColorMode::Rgb, depth, Color::rgb(b[0], b[1], b[2]));
+                let mut l = solid(&d, "l", full(&d), px([128, 0, 128], 77.0 / 255.0));
+                l.blend = mode;
+                l.opacity = o53;
+                l.fill_opacity = f50;
+                l.advanced.transparency_shapes = false;
+                if mask {
+                    l.mask =
+                        Some(LayerMask { surface: photocraft_raster::Surface::with_default(PixelFormat::GRAY8, &[179.0 / 255.0]), ..LayerMask::reveal_all() });
+                }
+                l.clipped = clip;
+                assert!(advanced_active(&l, &[]), "{mode:?} ({depth:?}): the GPU leaves it to the CPU");
+                d.layers.push(l);
+                render(&d, d.bounds()).into_px()
+            };
+            for (mask, what) in [(false, "no mask"), (true, "a 70 % mask")] {
+                let (unclipped, clipped) = (render_with(false, mask), render_with(true, mask));
+                assert_eq!(clipped, unclipped, "{mode:?} ({depth:?}), {what}: a clipped layer must match the same layer unclipped");
+            }
+        }
+    }
+}
+
 /// A Frame's stroke lies outside the frame's vector mask, so the mask doesn't cover it. In one of
 /// the special eight with Transparency Shapes Layer off the stroke still draws as it does with the
 /// option on, and the frame's content still blends its alpha as Fill (#15600).
