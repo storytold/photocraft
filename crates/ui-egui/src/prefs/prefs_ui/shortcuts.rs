@@ -1509,7 +1509,13 @@ fn menus_body(ui: &mut egui::Ui, rows: &[Row], draft: &mut MenusDraft, search: &
 /// button and the Color list.
 fn menus_line(ui: &mut egui::Ui, line: &MenusLine<'_>, name: &str, draft: &mut MenusDraft, tree: &mut MenusTree, colors: &[Entry<&'static str>]) {
     let id = line.key.as_str();
-    let icon = ui.spacing().icon_width;
+    // An empty cell where a row has no disclosure or no Visibility button: the glyph's side and the row's gap after it,
+    // so the names of a level line up.
+    let icon = {
+        let env = Env::of(ui);
+        let tokens = env.tokens.tokens();
+        tokens.size.icon.md + tokens.space.gap.row
+    };
     if line.row.is_none() {
         // The open state is the tree's, not the draft's: a search shows its menus open without opening them for later.
         let shown = Disclosure::new(Bind::given(line.open)).label(name.to_owned()).id_salt("open").show(ui);
