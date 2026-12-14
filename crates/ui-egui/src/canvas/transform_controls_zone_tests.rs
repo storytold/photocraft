@@ -7,9 +7,17 @@ use egui::Modifiers;
 use serde_json::json;
 
 fn app(size: [i32; 2], zoom: f32) -> Box<PhotocraftApp> {
+    show_move_controls(shape_document(size), size, zoom)
+}
+
+fn shape_document(size: [i32; 2]) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": 600, "height": 400, "background": "transparent"})).unwrap();
     app.run("shape.create", json!({"kind": "rect", "rect": [100, 100, size[0], size[1]], "fill": "#ff0000"})).unwrap();
+    app
+}
+
+fn show_move_controls(mut app: Box<PhotocraftApp>, size: [i32; 2], zoom: f32) -> Box<PhotocraftApp> {
     app.ui.tool = Tool::Move;
     app.ui.tool_options.move_show_transform = true;
     app.ui.tool_options.move_auto_select = false;
@@ -108,6 +116,23 @@ fn opposite_corners_switch_from_diagonal_to_edge_at_the_same_integer_offsets() {
 
 #[test]
 fn rotation_fills_all_sides_and_corners_and_the_press_rotates() {
+    let size = [200, 120];
+    let initial = shape_document(size);
+    let source = initial.session.active().unwrap();
+    let trial = || {
+        // Start each press with the same geometry and selection in a fresh session.
+        let mut doc = source.doc.as_ref().clone();
+        doc.id = photocraft_doc::DocId::fresh();
+        let mut session = photocraft_engine::Session::new();
+        session.add_document(doc, None);
+        let active = session.active_mut().unwrap();
+        active.set_active_layer(source.active_layer());
+        let selection = active.selection_mut();
+        selection.clear();
+        selection.extend_from_slice(source.selection());
+        active.layer_anchor = source.layer_anchor;
+        show_move_controls(PhotocraftApp::new(session, Default::default()), size, 1.0)
+    };
     for (edge, outward) in [
         ([200.0, 100.0], [0.0, -1.0]),
         ([300.0, 160.0], [1.0, 0.0]),
@@ -119,7 +144,7 @@ fn rotation_fills_all_sides_and_corners_and_the_press_rotates() {
         ([100.0, 220.0], [-1.0, 1.0]),
     ] {
         for distance in [11.0, 23.0] {
-            let mut app = app([200, 120], 1.0);
+            let mut app = trial();
             let at = [edge[0] + outward[0] * distance, edge[1] + outward[1] * distance];
             let cursor = hover(&mut app, at);
             let Cursor::Painted(PaintedCursor::Turn { toward, .. }) = cursor else { panic!("{at:?}: {cursor:?}") };
@@ -129,7 +154,7 @@ fn rotation_fills_all_sides_and_corners_and_the_press_rotates() {
             let q = app.ui.transform.as_ref().expect("the rotation cursor starts a transform").quad_array();
             assert!((q[1][1] - q[0][1]).abs() > 1.0, "{at:?}: the press rotates, rather than resizing");
         }
-        let mut app = app([200, 120], 1.0);
+        let mut app = trial();
         let at = [edge[0] + outward[0] * 24.0, edge[1] + outward[1] * 24.0];
         assert!(!matches!(hover(&mut app, at), Cursor::Painted(PaintedCursor::Turn { .. })), "{at:?}: past the rotate ring");
         drag(&mut app, at);
