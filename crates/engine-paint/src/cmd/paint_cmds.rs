@@ -279,23 +279,6 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
         _ => GradientShape::Linear,
     };
     let (fg, bg) = (s.tools.foreground, s.tools.background);
-    // A preset (`gradient`), explicit `stops`, or the current gradient (Gradients panel); the
-    // legacy `colors` list spaces its colours evenly. Explicit `transparency` applies to all.
-    let stops: Vec<(f32, [f32; 4])> = match gradients::tool_stops(s, p)? {
-        Some(st) => st,
-        None => {
-            let colors: Vec<[f32; 4]> =
-                p.get("colors").and_then(Value::as_array).map(|a| a.iter().map(|v| color(Some(v), fg)).collect()).unwrap_or_else(|| vec![fg, bg]);
-            let n = colors.len();
-            let cs = colors.into_iter().enumerate().map(|(i, c)| (if n > 1 { i as f32 / (n - 1) as f32 } else { 0.0 }, c)).collect();
-            gradients::apply_opacity(cs, &gradients::transparency_param(p, "paint.gradient")?.unwrap_or_default())
-        }
-    };
-    // Photoshop's interpolation (`method`, with `smoothness` 0..=100, default 100) baked into dense
-    // stops, as for Gradient Overlay: Photoshop 27.11's Classic black → white is 0.037 at t = 1/16
-    // where straight stops give 0.0625.
-    let method_param = p.get("method");
-    let method = method_param.and_then(Value::as_str).and_then(photocraft_io::GradientMethod::from_name);
     let target = crate::channel_cmds::target_of(p);
     let mode = fill_mode(p, "paint.gradient", false)?;
     // Classic tool (true/omitted) on a Normal 32-bit RGB mask: colour stops become grey working-
@@ -305,7 +288,35 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
         && matches!(mode, FillMode::Blend(photocraft_color::BlendMode::Normal))
         && s.active().is_some_and(|st| st.doc.mode == ColorMode::Rgb && st.doc.depth == SampleType::F32);
     let classic_tool = p.get("classic") != Some(&Value::Bool(false));
-    let stops = if rgb32_mask { rgb32_mask_convert_stops(s, stops, classic_tool) } else { stops };
+    // The mask's levels are converted on the colour stops alone, before the opacity stops join
+    // them: the conversion is not linear, so converting the in-between stops would bend the ramp.
+    let convert = |cs: gradients::Stops| if rgb32_mask { rgb32_mask_convert_stops(s, cs, classic_tool) } else { cs };
+    // A preset (`gradient`), explicit `stops`, or the current gradient (Gradients panel); the
+    // legacy `colors` list spaces its colours evenly. Explicit `transparency` applies to all.
+    let stops: Vec<(f32, [f32; 4])> = match gradients::tool_fill_stops(s, p)? {
+        Some((colors, opacity)) => {
+            let cs = colors
+                .into_iter()
+                .map(|(t, c)| {
+                    let [r, g, b] = c.to_rgb();
+                    (t, [r, g, b, 1.0])
+                })
+                .collect();
+            gradients::apply_opacity(convert(cs), &opacity)
+        }
+        None => {
+            let colors: Vec<[f32; 4]> =
+                p.get("colors").and_then(Value::as_array).map(|a| a.iter().map(|v| color(Some(v), fg)).collect()).unwrap_or_else(|| vec![fg, bg]);
+            let n = colors.len();
+            let cs = colors.into_iter().enumerate().map(|(i, c)| (if n > 1 { i as f32 / (n - 1) as f32 } else { 0.0 }, c)).collect();
+            gradients::apply_opacity(convert(cs), &gradients::transparency_param(p, "paint.gradient")?.unwrap_or_default())
+        }
+    };
+    // Photoshop's interpolation (`method`, with `smoothness` 0..=100, default 100) baked into dense
+    // stops, as for Gradient Overlay: Photoshop 27.11's Classic black → white is 0.037 at t = 1/16
+    // where straight stops give 0.0625.
+    let method_param = p.get("method");
+    let method = method_param.and_then(Value::as_str).and_then(photocraft_io::GradientMethod::from_name);
     // A 32-bit RGB or Grayscale layer holds a black → white ramp in linear light (#17541), measured
     // for two opaque stops at 0 and 1 with a method. The other documents and stops keep the ramp
     // as baked for 8 bits.
