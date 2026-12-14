@@ -261,6 +261,14 @@ fn a_pre_docking_save_migrates_once() {
     assert_eq!((again.ui.docking.layout(), again.ui.docking.hidden()), (app.ui.docking.layout(), app.ui.docking.hidden()), "a second load changes nothing");
 }
 
+#[test]
+fn a_relocated_history_tab_keeps_the_legacy_color_fallback() {
+    let mut app = app();
+    apply(&mut app, vec![Action::move_beside("history".to_owned(), "color".to_owned(), DockPlacement::tab(None))]).unwrap();
+    run(&mut app, vec![Action::activate("history".to_owned())]).unwrap();
+    assert_eq!(legacy_view(&app)["dockTabs"]["color"], json!(0));
+}
+
 /// Notes in front of History's group is no tab of the old words: `dockTabs.history` is left out, not a tab that is not showing.
 #[test]
 fn legacy_dock_tabs_leave_out_a_group_fronted_by_notes() {

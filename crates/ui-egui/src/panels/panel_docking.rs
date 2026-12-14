@@ -1055,13 +1055,12 @@ pub(crate) fn legacy_view(app: &PhotocraftApp) -> Value {
     for (key, members) in LEGACY_GROUPS {
         let laid_out: Vec<usize> = (0..members.len()).filter(|i| layout.contains(&members[*i].to_owned())).collect();
         panels.insert((*key).into(), json!(!laid_out.is_empty()));
-        // A group's front tab can be a panel outside the old words (Notes shares History's group): the old words have
-        // no index for it, so the group reports none rather than a tab that is not the one showing.
+        // Notes has no legacy index. Preserve the old fallback for rearranged legacy tabs.
         let front = laid_out.iter().copied().find(|i| selected(layout, &members[*i].to_owned()));
-        let outside_front = laid_out
+        let notes_front = laid_out
             .iter()
-            .any(|i| group_members(layout, &members[*i].to_owned()).iter().any(|panel| !members.contains(&panel.as_str()) && selected(layout, panel)));
-        if let Some(index) = front.or_else(|| laid_out.first().copied().filter(|_| !outside_front)) {
+            .any(|i| group_members(layout, &members[*i].to_owned()).iter().any(|panel| panel == crate::tools::analysis::NOTES && selected(layout, panel)));
+        if let Some(index) = front.or_else(|| laid_out.first().copied().filter(|_| !notes_front)) {
             tabs.insert((*key).into(), json!(index));
         }
     }
