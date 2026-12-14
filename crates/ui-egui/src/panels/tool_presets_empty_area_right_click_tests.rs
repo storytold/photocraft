@@ -22,8 +22,7 @@ fn open_panel(selected: Option<&str>) -> Result<H, String> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     app.run("file.new", json!({"width": 64, "height": 48}))?;
     app.ui.tool = Tool::Brush;
-    app.session.presets_mut().tool_presets =
-        [FIRST, LAST].map(|name| ToolPreset { name: name.into(), tool: "brush".into(), options: json!({}) }).into();
+    app.session.presets_mut().tool_presets = [FIRST, LAST].map(|name| ToolPreset { name: name.into(), tool: "brush".into(), options: json!({}) }).into();
     if let Some(name) = selected {
         app.ui.presets_ui.selected.insert("toolPresets".into(), name.into());
     }
