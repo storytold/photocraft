@@ -422,3 +422,60 @@ fn move_transform_controls_follow_a_rotated_smart_object() {
     let t = app.ui.transform.as_ref().expect("the press starts Free Transform");
     assert_eq!((t.session.rect(), t.session.quad()), (start, state.quad), "the session opens on the box the controls showed");
 }
+
+/// #24195: a repaint must not wait behind a render using the shared text engine.
+#[test]
+fn transform_controls_reuse_point_type_until_an_edit() {
+    use photocraft_engine::transform_cmds as tc;
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 600, "height": 120, "background": "transparent"})).unwrap();
+    app.session.execute("type.create", json!({"x": 20, "y": 60, "text": "Hello", "size": 36})).unwrap();
+    app.sync_views();
+    app.ui.tool = Tool::Move;
+    app.ui.tool_options.move_show_transform = true;
+
+    let expected = |app: &PhotocraftApp| {
+        let st = app.session.active().unwrap();
+        let b = tc::transform_frame_of(&st.doc, &[st.active_layer.unwrap()]);
+        [b.x0, b.y0, b.x1, b.y1].map(f64::from)
+    };
+    let first = expected(&app);
+    let busy_frame = |app: &PhotocraftApp| {
+        let (ready, locked) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let render = std::thread::spawn(move || {
+            let _guard = photocraft_text::shared().lock().unwrap();
+            ready.send(()).unwrap();
+            // Bound a deadlock if the UI starts waiting on the engine again.
+            wait.recv_timeout(std::time::Duration::from_secs(5))
+        });
+        locked.recv().unwrap();
+        let shown = frame(app).map(corners);
+        let _ = release.send(());
+        assert!(render.join().unwrap().is_ok(), "Move controls waited on the render");
+        shown
+    };
+    // Other tests can render concurrently. Retry on repaint as the canvas does.
+    let repaint = |app: &PhotocraftApp| {
+        let start = std::time::Instant::now();
+        loop {
+            if let Some(b) = frame(app) {
+                return corners(b);
+            }
+            assert!(start.elapsed() < std::time::Duration::from_secs(10), "no handles after repaint");
+            std::thread::yield_now();
+        }
+    };
+    assert_eq!(busy_frame(&app), None, "defer a cold measurement");
+    assert_eq!(repaint(&app), first);
+    assert_eq!(busy_frame(&app), Some(first), "reuse the measured box");
+    app.session.execute("type.edit", json!({"text": "Hello again"})).unwrap();
+    let edited = expected(&app);
+    assert!(edited[2] > first[2]);
+    assert_eq!(busy_frame(&app), None, "never show stale handles");
+    assert_eq!(repaint(&app), edited);
+
+    // Skewed type uses ink bounds and needs no measurement, even on a cold frame.
+    app.session.execute("type.edit", json!({"transform": [1, 0, 0.2, 1, 20, 60]})).unwrap();
+    assert_eq!(busy_frame(&app), Some(expected(&app)));
+}

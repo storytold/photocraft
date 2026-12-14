@@ -105,15 +105,19 @@ fn framed(app: &PhotocraftApp, pressed: bool) -> Option<kurbo::Rect> {
     let layers = framed_layers(app, pressed);
     // The frame the session opens on (`transform_tool::begin`), so a paragraph's controls start on its text box.
     // A lone layer with nothing to move (an emptied paragraph keeps its text box) shows none: `begin` refuses it.
-    if let [l] = layers.as_slice()
-        && photocraft_engine::transform_cmds::transform_frame(&st.doc, l).is_empty()
+    let b = if let [layer] = layers.as_slice()
+        && matches!(&layer.content, photocraft_doc::LayerContent::Text(t) if matches!(t.shape, photocraft_doc::text::TextShape::Point))
     {
-        return None;
-    }
-    // The box Free Transform opens on them: a lone point type layer's text box, else the
-    // content's frames joined (#20036).
-    let ids: Vec<_> = layers.iter().map(|l| l.id).collect();
-    let b = photocraft_engine::transform_cmds::transform_frame_of(&st.doc, &ids);
+        point_controls(app, layer)?
+    } else {
+        if let [l] = layers.as_slice()
+            && photocraft_engine::transform_cmds::content_frame(&st.doc, l).is_empty()
+        {
+            return None;
+        }
+        let ids: Vec<_> = layers.iter().map(|l| l.id).collect();
+        photocraft_engine::transform_cmds::transform_frame_of(&st.doc, &ids)
+    };
     if b.is_empty() {
         return None;
     }
@@ -127,6 +131,30 @@ fn framed(app: &PhotocraftApp, pressed: bool) -> Option<kurbo::Rect> {
         return None;
     }
     Some(kurbo::Rect::new(f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1)))
+}
+
+/// A lone point type layer's text box (#24195). Font changes can affect layout
+/// without editing the document.
+#[derive(Clone, Copy)]
+pub(crate) struct PointBoxMemo {
+    key: (photocraft_doc::DocId, u64, photocraft_doc::LayerId, u64, bool),
+    bounds: photocraft_geom::Rect,
+}
+
+fn point_controls(app: &PhotocraftApp, layer: &photocraft_doc::Layer) -> Option<photocraft_geom::Rect> {
+    let st = app.session.active()?;
+    let fonts = photocraft_text::fonts::shared_generation();
+    let protection = app.session.prefs().type_.missing_glyph_protection();
+    let key = (st.doc.id, st.revision, layer.id, fonts, protection);
+    if let Some(memo) = app.point_box_memo.get().filter(|memo| memo.key == key) {
+        return Some(memo.bounds);
+    }
+    let Some(bounds) = photocraft_engine::transform_cmds::try_point_type_frame(&st.doc, layer) else {
+        app.ctx().request_repaint();
+        return None;
+    };
+    app.point_box_memo.set(Some(PointBoxMemo { key, bounds }));
+    Some(bounds)
 }
 
 /// What the Move tool's controls last read of a smart object's box, and the document state, layer and

@@ -202,6 +202,7 @@ impl PhotocraftApp {
             transform_preparing: None,
             held_notice: None,
             placed_box_memo: None,
+            point_box_memo: Default::default(),
             move_mods: Default::default(),
             nudge_bundle: Default::default(),
             style_preview: None,
