@@ -25,7 +25,7 @@ fn app(mode: &str) -> Box<PhotocraftApp> {
 }
 
 fn row(app: &PhotocraftApp, key: &str) -> Param {
-    rows(app, None, None).into_iter().find(|r| r.key == key).expect("the row")
+    rows(app, None, None, surroundings_available(app, &crate::canvas::paint_target(app))).into_iter().find(|r| r.key == key).expect("the row")
 }
 
 /// The Mode row's entries as (key, label), and the labels of the enabled ones.
