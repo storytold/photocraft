@@ -1622,8 +1622,10 @@ fn batch_open_source_rechecks_live_document_paths_after_stop_for_errors_pause() 
     assert!(matches!(session.opened_batch_question(), Some(crate::jobs::BatchQuestion::Failure { input, .. }) if input == "A"));
 
     std::fs::write(&planned_b, sentinel).unwrap();
+    assert_eq!(session.active_index(), Some(0), "A is the document bound to the paused action");
     assert!(session.set_active(2));
     session.active_mut().unwrap().path = Some(planned_b.clone());
+    assert!(session.set_active(0), "restore the paused action's document before continuing");
 
     let resumed = session.answer_opened_batch(true).unwrap().unwrap();
     assert_eq!(resumed["pending"], true, "B is refused at its live write boundary");
