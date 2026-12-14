@@ -4,6 +4,7 @@
 
 use craft::layers::ui::panel::{LayersEvent, MenuTarget};
 use craft::layers::ui::tree::LayerRowKey;
+use craft::layers::ui::tree::LayerTree as _;
 use craft::ui::contract::Entry;
 use egui::Modifiers;
 use egui::accesskit::Role;
@@ -173,4 +174,20 @@ fn a_right_click_on_the_fx_badge_opens_the_effects_menu_in_the_panel() {
     let at = name_point(&h, "Plain");
     right_click(&mut h, at);
     assert!(menu_item(&h, "Enable Layer Effects").is_none() && menu_item(&h, "Disable Layer Effects").is_none());
+}
+
+/// The footer's fx button menu ticks the effects the active layer already has, like the row's menu does.
+#[test]
+fn the_footer_style_menu_ticks_the_active_layers_effects() {
+    let (app, _, _) = styled();
+    let st = app.session.active().unwrap();
+    let tree = PhotoLayers::new(&app, st, &Default::default(), false, None);
+    let menu = tree.footer().style_menu;
+    for kind in EFFECTS {
+        let entry = menu.iter().find(|e| e.value().is_some_and(|v| v == kind)).expect("listed");
+        let has = matches!(kind, "stroke" | "dropShadow");
+        assert_eq!(entry.is_checked(), has, "{kind}");
+    }
+    let blending = menu.iter().find(|e| e.value().is_some_and(|v| v.is_empty())).expect("listed");
+    assert!(!blending.is_checked(), "Blending Options… names no effect and keeps no mark");
 }

@@ -48,7 +48,7 @@ fn alpha_active() -> (Box<PhotocraftApp>, LayerId) {
     app.ui.tool = Tool::Type;
     app.ui.tool_options.type_font = TOOL.0.into();
     app.ui.tool_options.type_style = TOOL.1.into();
-    app.ui.tool_options.type_size = TOOL.2;
+    super::super::defaults::apply_defaults(&mut app, &json!({"size": TOOL.2}));
     (app, LayerId(id))
 }
 
