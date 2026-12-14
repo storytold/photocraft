@@ -532,8 +532,12 @@ pub(super) fn begin_live_stroke(app: &PhotocraftApp, d: &PaintStroke) -> Option<
 fn begin_live_stroke_seeded(app: &PhotocraftApp, d: &PaintStroke, seed: Option<u64>) -> Option<LiveStroke> {
     static STROKES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let st = app.session.active()?;
+    // The points the press rendered: a drag's first, or both ends of a ⇧-click line. A retouching
+    // preview begins with only these, so restarting it under a long held drag doesn't render the
+    // whole drag on the calling thread (#17592).
+    let pressed = d.points.get(..if d.line { 2 } else { 1 }).unwrap_or(&d.points);
     // Drag points the engine stroke already holds; `feed_live_stroke` hands it the rest.
-    let mut fed = d.points.len();
+    let mut fed = pressed.len();
     let stroke = if d.tool == Tool::MixerBrush {
         fed = 1;
         let points = app.stylus.stroke_points(&d.points);
@@ -545,20 +549,20 @@ fn begin_live_stroke_seeded(app: &PhotocraftApp, d: &PaintStroke, seed: Option<u
     } else if d.tool == Tool::ColorReplacement {
         // The params `retouch_ui::finish_stroke` commits.
         let mut p = crate::retouch_ui::color_replacement_params(app);
-        p["points"] = json!(d.points);
+        p["points"] = json!(pressed);
         unsmoothed_line(&mut p, d.line);
         EngineStroke::Dab(Box::new(photocraft_engine::brush_cmds::live_color_replacement(&app.session, &p).ok()?))
     } else if let Some((cmd, mut p)) = crate::retouch_ui::dab_params(app, d.tool) {
         // The params `retouch_ui::finish_stroke` commits; Sample All Layers isn't previewed.
         crate::retouch_ui::alt_finger_painting(d.tool, d.modifiers.alt, &mut p);
-        p["points"] = json!(d.points);
+        p["points"] = json!(pressed);
         p["target"] = paint_target(app);
         unsmoothed_line(&mut p, d.line);
         EngineStroke::Dab(Box::new(photocraft_engine::retouch_cmds::LiveDab::begin(&app.session, cmd, &p).ok()?))
     } else if d.tool == Tool::PatternStamp {
         // The params `retouch_ui::finish_stroke` commits.
-        let mut p = crate::retouch_ui::pattern_stamp_params(app, &d.points);
-        p["points"] = json!(d.points);
+        let mut p = crate::retouch_ui::pattern_stamp_params(app, pressed);
+        p["points"] = json!(pressed);
         p["target"] = paint_target(app);
         unsmoothed_line(&mut p, d.line);
         if app.ui.tool_options.pattern_stamp_impressionist {
@@ -568,7 +572,7 @@ fn begin_live_stroke_seeded(app: &PhotocraftApp, d: &PaintStroke, seed: Option<u
         }
     } else if d.tool == Tool::BackgroundEraser {
         // The params `eraser_ui::finish_stroke` commits (layer pixels only).
-        let mut p = crate::eraser_ui::background_eraser_params(app, &d.points);
+        let mut p = crate::eraser_ui::background_eraser_params(app, pressed);
         unsmoothed_line(&mut p, d.line);
         EngineStroke::Dab(Box::new(photocraft_engine::eraser_cmds::live_background_eraser(&app.session, &p).ok()?))
     } else if let Some(cmd) = live_retouch_command(d.tool) {
@@ -578,7 +582,7 @@ fn begin_live_stroke_seeded(app: &PhotocraftApp, d: &PaintStroke, seed: Option<u
         } else {
             crate::retouch_ui::clone_params(app)?
         };
-        p["points"] = json!(d.points);
+        p["points"] = json!(pressed);
         p["target"] = paint_target(app);
         unsmoothed_line(&mut p, d.line);
         EngineStroke::Retouch(Box::new(photocraft_engine::retouch_cmds::LiveRetouch::begin(&app.session, cmd, &p).ok()?))
