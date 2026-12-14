@@ -85,17 +85,22 @@ fn drag_box(h: &mut AppHarness) {
     h.run_steps(6);
 }
 
-/// The options bar's Width field (not its label).
-fn width_field(h: &AppHarness) -> egui_kittest::Node<'_> {
-    h.query_all_by_label("Width").find(|n| !matches!(n.accesskit_node().role(), Role::Label | Role::Button)).expect("the options bar's Width field")
-}
-
-/// Types `text` into the options bar's Width field and commits it with Tab (Enter would close the box).
+/// Types `text` into the options bar's Width field the way a person does: a press and release on the field puts the
+/// caret in it, select all, the digits, then Tab (Enter would apply the box).
 fn type_width(h: &mut AppHarness, text: &str) {
-    width_field(h).click();
-    h.run_steps(2);
+    let at = h.query_all_by_role_and_label(Role::SpinButton, "Width").next().expect("the options bar's Width field").rect().center();
+    h.hover_at(at);
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(1);
+    assert!(h.ctx.text_edit_focused() || h.query_all_by_role(Role::SpinButton).any(|n| n.is_focused()), "the click puts the caret in Width");
     h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
-    width_field(h).type_text(text);
+    h.run_steps(1);
+    h.event(egui::Event::Text(text.into()));
+    h.run_steps(2);
     h.key_press(Key::Tab);
     h.run_steps(6);
 }
