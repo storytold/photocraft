@@ -315,7 +315,7 @@ impl StackDialog for FileInfoDialog {
                                 ParamRows::new(tl!("Camera Data"), &self.camera_params, Bind::bound(&mut self.camera_fields)).read_only(true).show(ui);
                             }
                             "assetTags" => {
-                                List::<usize>::new(tl!("Asset Tags")).fill().header(false).select(SelectMode::None).read_only(true).show_items(
+                                List::<usize>::new(tl!("Asset Tags")).sizing(Sizing::Fill).header(false).select(SelectMode::None).read_only(true).show_items(
                                     ui,
                                     &AssetTags,
                                     &mut |_, _| ListRow::new(tl!("—")),
