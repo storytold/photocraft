@@ -31,7 +31,7 @@ const MAX_SS: f64 = 8.0;
 /// A PSD can store a source-sized custom warp frame at an offset from the source canvas;
 /// the contents still fill that mesh (#8227). Larger frames retain their parameterization:
 /// native smart-object warps pad their knots over an expanded frame (#4113).
-fn source_warp_offset(w: &photocraft_geom::warp::Warp, src_rect: Rect) -> (f64, f64) {
+pub fn source_warp_offset(w: &photocraft_geom::warp::Warp, src_rect: Rect) -> (f64, f64) {
     let b = w.bounds;
     let near = |a: f64, b: f64| (a - b).abs() <= 1e-9 * (1.0 + a.abs().max(b.abs()));
     if w.style == photocraft_geom::warp::WarpStyle::Custom

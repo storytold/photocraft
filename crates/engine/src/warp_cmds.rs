@@ -216,7 +216,7 @@ fn warp_layer(
                 WarpStyle::Custom => {
                     let mesh = w.to_mesh(1, 1).map_points(|p| hom_apply(&inv, p));
                     // A `mesh` parameter's knots span the contents, not the warp box's image (#4113).
-                    match frames.and_then(|f| f.get(&l.id)).and_then(|&c| content_frame_warp(&mesh, c, sb)) {
+                    match frames.filter(|f| f.content_knots).and_then(|f| f.boxes.get(&l.id)).and_then(|&c| content_frame_warp(&mesh, c, sb)) {
                         Some(cw) => Some(cw),
                         None => Some(Warp::custom(mesh, sb)),
                     }
@@ -224,6 +224,7 @@ fn warp_layer(
                 WarpStyle::Cylinder => cylinder_in_source(w, &inv, sb),
                 _ => Some(Warp { bounds: sb, mesh: None, ..w.clone() }),
             };
+            let src_warp = src_warp.map(|sw| keep_native_frame(sw, frames.and_then(|f| f.boxes.get(&l.id)).copied()));
             sm.warp = src_warp.filter(|w| !w.is_identity());
             // Fallback appearance for sources that can't be re-rendered.
             if let Some(c) = &mut sm.cache {
@@ -288,10 +289,14 @@ fn warp_layer(
     Ok(())
 }
 
-/// Source boxes of the smart objects under a warped layer, by layer id.
-type Frames = std::collections::HashMap<LayerId, [f64; 4]>;
+/// Source boxes of the smart objects under a warped layer, by layer id, and whether the warp's
+/// mesh knots span them (a `mesh` parameter, #4113).
+struct Frames {
+    boxes: std::collections::HashMap<LayerId, [f64; 4]>,
+    content_knots: bool,
+}
 
-fn source_frames(doc: &Document, l: &Layer, out: &mut Frames) {
+fn source_frames(doc: &Document, l: &Layer, out: &mut std::collections::HashMap<LayerId, [f64; 4]>) {
     match &l.content {
         LayerContent::Group(g) => g.children.iter().for_each(|c| source_frames(doc, c, out)),
         LayerContent::Smart(sm) => {
@@ -355,6 +360,19 @@ fn content_frame_warp(mesh: &BezierMesh, c: [f64; 4], b: [f64; 4]) -> Option<War
     let rows = pad(&rows, top, bottom)?;
     let m = BezierMesh { us, vs, points: rows.into_iter().flatten().collect() };
     m.is_valid().then(|| Warp::custom(m, t))
+}
+
+/// A native custom warp whose frame has the source's size but lies at an offset from it. Stored as
+/// it is, the renderer would read it as a PSD's frame, which the contents fill (#8227), and move
+/// the contents into the box. The mesh's knots are re-expressed over the frame spanning the source
+/// box `c` and the warp box, as for #4113, so it keeps the warp that was applied.
+fn keep_native_frame(w: Warp, c: Option<[f64; 4]>) -> Warp {
+    let Some(c) = c else { return w };
+    let src = Rect::new(c[0] as i32, c[1] as i32, c[2] as i32, c[3] as i32);
+    if w.style != WarpStyle::Custom || w.is_identity() || photocraft_algo::warp::source_warp_offset(&w, src) == (0.0, 0.0) {
+        return w;
+    }
+    w.mesh.as_ref().and_then(|m| content_frame_warp(m, w.bounds, c)).unwrap_or(w)
 }
 
 /// Largest warp frame side: far above any real layer, far below what would exhaust memory.
@@ -455,12 +473,13 @@ fn apply(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
 /// The edit of [`apply`]: the layer and the selection outline.
 fn warp_doc(doc: &mut Document, id: LayerId, w: &Warp, rect: Rect, interp: Interp, content_knots: bool, ctl: &Interrupt) -> Result<()> {
     let sel = doc.selection.clone();
-    let frames = content_knots.then(|| {
-        let mut f = Frames::new();
+    // The source boxes also tell a native custom warp from a PSD's source-sized frame ([`keep_native_frame`]).
+    let frames = (content_knots || matches!(w.style, WarpStyle::Custom | WarpStyle::Cylinder)).then(|| {
+        let mut boxes = std::collections::HashMap::new();
         if let Some(l) = doc.layer(id) {
-            source_frames(doc, l, &mut f);
+            source_frames(doc, l, &mut boxes);
         }
-        f
+        Frames { boxes, content_knots }
     });
     let is_group = doc.layer(id).is_some_and(Layer::is_group);
     let group = crate::transform_cmds::group_locks(doc, id);
@@ -941,6 +960,34 @@ mod tests {
             s.execute("edit.transform.warp", json!({"layer": id.0, "rect": moved.bounds, "warp": moved})).unwrap();
             assert_eq!(stored(&s).style, WarpStyle::Custom, "{scale}: edited");
         }
+    }
+
+    #[test]
+    fn smart_object_warp_over_an_offset_box_the_size_of_its_source_keeps_the_applied_warp() {
+        // The box is the source's size (50 × 30) but not where it is; a PSD's frame like that is
+        // filled by the contents (#8227), a native warp's is not.
+        let b = [20.0, 20.0, 70.0, 50.0];
+        let mut m = BezierMesh::identity(b, 1, 1);
+        m.points[5] = [35.0, 28.0];
+        m.points[10] = [55.0, 42.0];
+        let warp = json!({"warp": Warp::custom(m, b)});
+        let mut pixels = session(8);
+        pixels.execute("edit.transform.warp", warp.clone()).unwrap();
+        let mut smart = session(8);
+        smart.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        smart.execute("edit.transform.warp", warp).unwrap();
+        let (expected, actual) = (active_surface(&pixels), active_surface(&smart));
+        assert_eq!(actual.content_bounds(), expected.content_bounds());
+        let area = expected.content_bounds();
+        let worst = expected.read_region(area).iter().zip(actual.read_region(area)).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(worst <= 0.2, "{worst}");
+        // Rendering again from the source gives the same picture.
+        let st = smart.active().unwrap();
+        let LayerContent::Smart(sm) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!() };
+        let rendered = crate::smart_cmds::render(&st.doc, sm).unwrap().unwrap();
+        assert_eq!(rendered.content_bounds(), area);
+        let worst = expected.read_region(area).iter().zip(rendered.read_region(area)).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(worst <= 0.2, "{worst}");
     }
 
     #[test]
