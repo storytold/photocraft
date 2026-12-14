@@ -2,7 +2,7 @@ use craft::behavior::{ColumnWidth, IconId};
 use craft::color_ui::ui::{InfoColor, InfoDocumentSizes, InfoMeasure, InfoPanel, InfoReadings, InfoWords, SamplerReadout};
 use craft::theme::variant::Tone;
 use craft::ui::buttons::{IconButton, PopupMark};
-use craft::ui::contract::{Entry, Gap, Outcome as _, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
+use craft::ui::contract::{Entry, Gap, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft::ui::display::{Divider, Elide, Icon, Shade, Text};
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout::{CellAlign, GridFit};
