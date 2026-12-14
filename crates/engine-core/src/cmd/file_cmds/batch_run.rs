@@ -1,8 +1,14 @@
 use super::open::import_at_raw_ppi;
+#[cfg(not(target_arch = "wasm32"))]
+use super::paths::list_file_paths;
 use super::paths::{extension, file_name, join, list_files, list_images, read_file, sanitize, stem, write_file};
 use super::processing::parse_steps;
 use super::save::{SaveOpts, encode, save_doc, save_doc_as};
 use super::{Arc, Document, EngineError, Result, Session, Value, batch_naming, json, str_param};
+use crate::actions_cmds::ActionsExt;
+use crate::color_cmds::ColorExt;
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::{Path, PathBuf};
 
 /// Inputs of a batch command: `"input"` is a folder or an array of files.
 pub(crate) fn batch_inputs(p: &Value, cmd: &str) -> Result<Vec<String>> {
@@ -31,7 +37,11 @@ fn batch_rejects_a_non_path_input_before_writing() {
     for (cmd, format) in [("file.automate.batch", "png"), ("file.scripts.imageProcessor", "jpg")] {
         let output = dir.path().join(format);
         let mut s = crate::session();
-        let err = s.execute(cmd, json!({"steps": [], "input": [&input, 17], "output": &output, "format": format})).unwrap_err();
+        let mut params = json!({"input": [&input, 17], "output": &output, "format": format});
+        if cmd == "file.automate.batch" {
+            params["steps"] = json!([]);
+        }
+        let err = s.execute(cmd, params).unwrap_err();
         assert!(matches!(&err, EngineError::BadParams { cmd: name, msg } if name == cmd && msg == "input file 2 must be a path string"), "{err}");
         assert!(!output.exists());
     }
@@ -84,39 +94,47 @@ fn collect_inputs(p: &Value, cmd: &str, output: &str, include_non_images: bool) 
 /// (the output folder) is left out.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn list_files_tree(dir: &str, skip: &str, cmd: &str, include_non_images: bool) -> Result<Vec<BatchInput>> {
-    use std::path::{Path, PathBuf};
+    let skip = (!skip.is_empty()).then(|| Path::new(skip));
+    list_file_paths_tree(Path::new(dir), skip, cmd, include_non_images)?.into_iter().map(|(path, rel)| batch_path(path, rel, cmd)).collect()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn list_file_paths_tree(root: &Path, skip: Option<&Path>, cmd: &str, include_non_images: bool) -> Result<Vec<(PathBuf, PathBuf)>> {
     let canon = |p: &Path| std::fs::canonicalize(p).map_err(|error| EngineError::Other(format!("{}: {error}", p.display())));
-    let root = Path::new(dir);
     let root_canon = canon(root)?;
-    let skip = if skip.is_empty() {
-        None
-    } else {
+    let skip = if let Some(skip) = skip {
         match std::fs::canonicalize(skip) {
             Ok(path) => Some(path),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => return Err(EngineError::Other(format!("{skip}: {error}"))),
+            Err(error) => return Err(EngineError::Other(format!("{}: {error}", skip.display()))),
         }
+    } else {
+        None
     };
     let mut seen = std::collections::HashSet::new();
     seen.insert(root_canon);
     let mut out = Vec::new();
     // Depth first with an explicit stack (no recursion): (folder, relative folder, depth).
-    let mut stack: Vec<(PathBuf, String, usize)> = vec![(root.to_path_buf(), String::new(), 0)];
+    let mut stack = vec![(root.to_path_buf(), PathBuf::new(), 0)];
     while let Some((folder, rel, depth)) = stack.pop() {
-        let shown = folder.to_string_lossy().into_owned();
         // A reached unreadable folder fails before any output is written.
-        let files = list_files(&shown, include_non_images)?;
+        let mut files = list_file_paths(&folder, include_non_images)?;
         if out.len().saturating_add(files.len()) > MAX_SUBFOLDER_FILES {
-            return Err(EngineError::BadParams { cmd: cmd.into(), msg: format!("{dir} holds more than {MAX_SUBFOLDER_FILES} files with its subfolders") });
+            return Err(EngineError::BadParams {
+                cmd: cmd.into(),
+                msg: format!("{} holds more than {MAX_SUBFOLDER_FILES} files with its subfolders", root.display()),
+            });
         }
-        out.extend(files.into_iter().map(|path| BatchInput { path, rel_dir: rel.clone() }));
+        files.sort();
+        out.extend(files.into_iter().map(|path| (path, rel.clone())));
         if depth >= MAX_SUBFOLDER_DEPTH {
             continue;
         }
-        let rd = std::fs::read_dir(&folder).map_err(|error| EngineError::Other(format!("{shown}: {error}")))?;
-        let mut subs: Vec<(String, PathBuf)> = Vec::new();
+        let read_error = |error| EngineError::Other(format!("{}: {error}", folder.display()));
+        let rd = std::fs::read_dir(&folder).map_err(read_error)?;
+        let mut subs = Vec::new();
         for entry in rd {
-            let path = entry.map_err(|error| EngineError::Other(format!("{shown}: {error}")))?.path();
+            let path = entry.map_err(read_error)?.path();
             let metadata = match std::fs::metadata(&path) {
                 Ok(metadata) => metadata,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue, // Broken links are not inputs.
@@ -125,7 +143,7 @@ pub(crate) fn list_files_tree(dir: &str, skip: &str, cmd: &str, include_non_imag
             if metadata.is_dir()
                 && let Some(name) = path.file_name()
             {
-                subs.push((name.to_string_lossy().into_owned(), path));
+                subs.push((name.to_os_string(), path));
             }
         }
         subs.sort();
@@ -135,11 +153,18 @@ pub(crate) fn list_files_tree(dir: &str, skip: &str, cmd: &str, include_non_imag
             if skip.as_ref() == Some(&c) || !seen.insert(c) {
                 continue;
             }
-            let rel = if rel.is_empty() { name } else { format!("{rel}/{name}") };
-            stack.push((sub, rel, depth + 1));
+            stack.push((sub, rel.join(name), depth + 1));
         }
     }
     Ok(out)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn batch_path(path: PathBuf, rel: PathBuf, cmd: &str) -> Result<BatchInput> {
+    let invalid = || EngineError::BadParams { cmd: cmd.into(), msg: format!("batch input path must be valid UTF-8: {path:?}") };
+    let input = path.to_str().ok_or_else(invalid)?;
+    let rel = rel.iter().map(|part| part.to_str()).collect::<Option<Vec<_>>>().ok_or_else(invalid)?.join("/");
+    Ok(BatchInput { path: input.to_owned(), rel_dir: rel })
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -147,9 +172,29 @@ pub(crate) fn list_files_tree(dir: &str, _skip: &str, _cmd: &str, _include_non_i
     Err(EngineError::Other(format!("cannot list {dir}: no file system on the web")))
 }
 
-/// Image-only tree traversal shared with native Batch consumers.
+/// Image-only tree traversal for callers that report a bad file per image (Contact Sheet, Droplet):
+/// a name that is not valid UTF-8 becomes a lossy path that fails on its own, not the whole listing.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn list_images_tree(dir: &str, skip: &str, cmd: &str) -> Result<Vec<BatchInput>> {
+    let skip = (!skip.is_empty()).then(|| Path::new(skip));
+    Ok(list_file_paths_tree(Path::new(dir), skip, cmd, false)?
+        .into_iter()
+        .map(|(path, rel)| BatchInput {
+            path: path.to_string_lossy().into_owned(),
+            rel_dir: rel.iter().map(|part| part.to_string_lossy()).collect::<Vec<_>>().join("/"),
+        })
+        .collect())
+}
+
+#[cfg(target_arch = "wasm32")]
 pub fn list_images_tree(dir: &str, skip: &str, cmd: &str) -> Result<Vec<BatchInput>> {
     list_files_tree(dir, skip, cmd, false)
+}
+
+/// Apply a native caller's input filter before converting selected paths to Batch's text format.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn list_images_tree_filtered(dir: &Path, skip: &Path, cmd: &str, accept: impl Fn(&Path) -> bool) -> Result<Vec<BatchInput>> {
+    list_file_paths_tree(dir, Some(skip), cmd, false)?.into_iter().filter(|(path, _)| accept(path)).map(|(path, rel)| batch_path(path, rel, cmd)).collect()
 }
 
 /// Opens each input in a scratch session, runs `f` on it and saves it to `output` as `format`
@@ -200,15 +245,21 @@ pub(super) fn process_tree(
 /// PhotoCraft opens but can't write, camera raws above all (#5799: a folder of ARWs failed on
 /// every file), GIMP files (`gz` is the last extension of `.xcf.gz`), Photoshop templates and the
 /// codec formats without a writer in this build. Those are saved as PSD, the format Photoshop's
-/// Save As offers for a raw. An input whose file name has no extension (a dot in a folder name
-/// doesn't count) is saved as PNG.
+/// Save As offers for a raw. Formats the codecs read that are missing from `photocraft_formats`,
+/// the registry export looks writers up in (JPEG 2000), are saved as PSD too.
+/// An input whose file name has no extension (a dot in a folder name doesn't count) is saved as PNG.
 /// The format Batch's "Save in the same format" writes for `path`: its own, or PSD for a file
 /// PhotoCraft only opens.
 pub fn same_format(path: &str) -> String {
-    const IMPORT_ONLY: &[&str] =
-        &["pdn", "kra", "krz", "af", "afdesign", "afphoto", "afpub", "heic", "heif", "hif", "svg", "svgz", "cin", "pcx", "xpm", "xcf", "xcfgz", "gz", "psdt"];
+    const IMPORT_ONLY: &[&str] = &[
+        "pdn", "kra", "krz", "af", "afdesign", "afphoto", "afpub", "heic", "heif", "hif", "svg", "svgz", "cin", "pcx", "xpm", "xcf", "xcfgz", "gz", "psdt",
+        "tx",
+    ];
     let ext = extension(path).unwrap_or_else(|| "png".into());
-    let no_writer = photocraft_formats::from_extension(&ext).is_some_and(|f| f.capabilities().write != photocraft_formats::Availability::Available);
+    let no_writer = match photocraft_formats::from_extension(&ext) {
+        Some(f) => f.capabilities().write != photocraft_formats::Availability::Available,
+        None => photocraft_codecs::from_extension(&ext).is_some_and(|f| f.caps().read),
+    };
     if photocraft_io::raw::EXTENSIONS.contains(&ext.as_str()) || IMPORT_ONLY.contains(&ext.as_str()) || no_writer { "psd".into() } else { ext }
 }
 
@@ -222,7 +273,7 @@ fn same_format_takes_the_file_names_extension() {
     assert_eq!(same_format("/in/logo.svg"), "psd");
     assert_eq!(same_format("/in/scan.cin"), "psd");
     // Formats PhotoCraft opens and does not write are saved as PSD.
-    for name in ["/in/scan.dcm", "/in/scan.DICOM", "/in/scan.dc3", "/in/page.xcf", "/in/page.xcf.gz", "/in/page.xcfgz", "/in/card.psdt"] {
+    for name in ["/in/scan.dcm", "/in/scan.DICOM", "/in/scan.dc3", "/in/page.xcf", "/in/page.xcf.gz", "/in/page.xcfgz", "/in/card.psdt", "/in/wall.tx"] {
         assert_eq!(same_format(name), "psd", "{name}");
     }
     for f in photocraft_formats::Format::ALL.into_iter().filter(|f| {
@@ -230,6 +281,17 @@ fn same_format_takes_the_file_names_extension() {
     }) {
         for ext in f.extensions() {
             assert_eq!(same_format(&format!("/in/a.{ext}")), "psd", "{f:?} .{ext}");
+        }
+    }
+    // A folder batch opens every format the codecs read; those export has no registry entry for,
+    // such as JPEG 2000, are saved as PSD. JPEG-LS has a registry entry that writes.
+    assert_eq!(same_format("/in/scan.jls"), "jls");
+    assert_eq!(same_format("/in/scan.jp2"), "psd");
+    for f in photocraft_codecs::Format::ALL.into_iter().filter(|f| f.caps().read) {
+        for ext in f.extensions() {
+            if photocraft_formats::from_extension(ext).is_none() {
+                assert_eq!(same_format(&format!("/in/a.{ext}")), "psd", "{f:?} .{ext}");
+            }
         }
     }
     assert_eq!(same_format("/in/a.pam"), "pam");
@@ -277,7 +339,7 @@ fn process_outputs<'a>(
     f: &dyn Fn(&mut Session, &str) -> Result<bool>,
 ) -> Value {
     // The scratch sessions have default preferences; a raw opens at the user's Raw Defaults.
-    let raw_ppi = s.prefs().raw_defaults.resolution;
+    let raw_ppi = f64::from(s.prefs().raw_defaults.resolution);
     let action_prefs = s.prefs().actions.clone();
     let authorize = s.authorize;
     let mut files = Vec::new();
@@ -353,7 +415,7 @@ pub(super) fn process_document_copies(
         let input = InputPolicy { prepare: &prepare, notices: &notices };
         let run = |scratch: &mut Session, out: &str| f(scratch, out).map_err(FileFailure::from);
         let options = ProcessOptions { format: Some(&ext), written: Some(&written), ctx: None, input: Some(&input), unique: false };
-        match process_one(s.prefs().raw_defaults.resolution, &path, &out, save, options, &run) {
+        match process_one(f64::from(s.prefs().raw_defaults.resolution), &path, &out, save, options, &run) {
             Ok(_) => {
                 written.record(&out, &path);
                 files.push(out);
@@ -413,6 +475,10 @@ fn process_one(
             if ctx.batch_interrupt_requested() {
                 return Err(EngineError::Cancelled.into());
             }
+        }
+        // The file keeps the Layer Mask Display Options the document shows, also inherited ones.
+        if let Some(index) = scratch.active_index() {
+            scratch.own_mask_overlay(index);
         }
         let d = scratch.active().ok_or(EngineError::NoDocument)?;
         if options.unique {
@@ -518,12 +584,24 @@ impl BatchPolicy {
 
 /// Photoshop-compatible Batch log encoding, shared by the desktop command and CLI.
 pub fn encode_batch_error_log<'a>(errors: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<u8> {
-    let mut body = String::from("Start Batch\r\n\r\n");
+    encode_error_log("Batch", errors)
+}
+
+/// The same encoding with `Droplet` frame lines, for a droplet that logs errors (#13713): only the
+/// two frame lines differ, the entry layout stays the one #13665 measured for Batch.
+pub fn encode_droplet_error_log<'a>(errors: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<u8> {
+    encode_error_log("Droplet", errors)
+}
+
+/// One error log: `frame` names the run on the first and last line, and each entry is a `File:` and
+/// an `Error:` line. UTF-16 big-endian with BOM `FE FF` and CRLF (#13665).
+fn encode_error_log<'a>(frame: &str, errors: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<u8> {
+    let mut body = format!("Start {frame}\r\n\r\n");
     for (input, reason) in errors {
         let input = native_separators(input);
         body.push_str(&format!("File: \"{input}\"\r\nError: {reason}\r\n\r\n"));
     }
-    body.push_str("End Batch\r\n");
+    body.push_str(&format!("End {frame}\r\n"));
     let mut bytes = vec![0xfe, 0xff];
     for word in body.encode_utf16() {
         bytes.extend_from_slice(&word.to_be_bytes());
@@ -536,10 +614,20 @@ fn native_separators(path: &str) -> String {
     if cfg!(windows) { path.replace('/', "\\") } else { path.to_string() }
 }
 
+/// The `(file, error)` pairs of a run's `errors` values, as an error log writes them.
+pub fn error_log_entries(errors: &[Value]) -> Vec<(String, String)> {
+    errors
+        .iter()
+        .map(|error| {
+            let file = error.get("file").or_else(|| error.get("document")).and_then(Value::as_str).unwrap_or("?");
+            let reason = error.get("error").and_then(Value::as_str).unwrap_or("?");
+            (file.to_string(), reason.to_string())
+        })
+        .collect()
+}
+
 fn write_error_log(path: &str, errors: &[Value]) -> Result<()> {
-    let bytes = encode_batch_error_log(errors.iter().map(|error| {
-        (error.get("file").or_else(|| error.get("document")).and_then(Value::as_str).unwrap_or("?"), error.get("error").and_then(Value::as_str).unwrap_or("?"))
-    }));
+    let bytes = encode_batch_error_log(error_log_entries(errors).iter().map(|(file, error)| (file.as_str(), error.as_str())));
     super::paths::write_file(path, &bytes).map_err(|error| EngineError::Other(format!("error log: {error}")))
 }
 
@@ -559,11 +647,15 @@ fn batch_outcome(files: Vec<String>, errors: Vec<Value>, stopped: Option<(String
     result
 }
 
+/// How Batch refuses an error log that would replace a file the run reads or writes (#13665). A
+/// droplet writes its own log, so it names the same rule there (#13713).
+pub(crate) const ERROR_LOG_CONFLICT: &str = "\"errorLog\" must not replace an input or batch output";
+
 fn validate_error_log(policy: &BatchPolicy, inputs: impl IntoIterator<Item = String>, outputs: impl IntoIterator<Item = String>) -> Result<()> {
     let Some(log) = &policy.error_log else { return Ok(()) };
     let conflicts = |path: String| super::paths::same_destination(log, &path);
     if inputs.into_iter().chain(outputs).any(conflicts) {
-        return Err(EngineError::BadParams { cmd: "file.automate.batch".into(), msg: "\"errorLog\" must not replace an input or batch output".into() });
+        return Err(EngineError::BadParams { cmd: "file.automate.batch".into(), msg: ERROR_LOG_CONFLICT.into() });
     }
     Ok(())
 }
@@ -703,6 +795,13 @@ fn process_batch_outputs_with(
             Err(error) => {
                 errors.push(error.value("file", path));
                 if policy.stop_on_error {
+                    // Stop For Errors first asks the desktop over the same pause the Esc
+                    // question uses (#13667): Continue leaves the error recorded and processes
+                    // the next input. Stop, and a run no desktop can answer, end here with
+                    // today's partial result.
+                    if ctx.batch_pause_for_error(path, &error.error.to_string()) == Some(true) {
+                        continue;
+                    }
                     stopped = Some(path.clone());
                     break;
                 }
@@ -786,6 +885,7 @@ pub(crate) fn check_batch_depth(s: &Session, cmd: &str) -> Result<()> {
 
 pub(crate) fn batch_action(list: &[crate::actions_cmds::Action], p: &Value) -> Result<usize> {
     const CMD: &str = "file.automate.batch";
+    crate::actions_cmds::refuse_deleted(p, "action", CMD)?;
     if let Some(set) = p.get("set").filter(|v| !v.is_null()) {
         let set = set.as_str().ok_or_else(|| EngineError::BadParams { cmd: CMD.into(), msg: "set must be a string".into() })?;
         let name =
@@ -860,7 +960,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
     // Steps that call another action play it from the caller's actions; the playback stack comes
     // along so an action that batches itself is caught as a recursive call.
     let called = match p.get("calledActions") {
-        None | Some(Value::Null) => s.actions.called.clone(),
+        None | Some(Value::Null) => s.actions().called.clone(),
         // A droplet brings the actions it calls (#2794) and plays from those alone.
         Some(v) => {
             let actions: Vec<crate::actions_cmds::Action> =
@@ -880,10 +980,14 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         parse_steps(act)?
     } else {
         // The caller selects the source; calledActions supplies only its internal namespace.
-        let index = batch_action(s.actions.playable().actions(), p)?;
+        let index = batch_action(s.actions().playable().actions(), p)?;
         let (_, action, _) = crate::actions_cmds::playback_plan(s, &json!({"action": index}))?;
         called_name = Some(action.name.clone());
-        action.enabled_steps().map(|(_, step)| (step.command.clone(), step.params.clone())).collect()
+        let mut steps: Vec<_> = action.enabled_steps().map(|(_, step)| (step.command.clone(), step.params.clone())).collect();
+        if p.get("calledActions").is_some_and(|value| !value.is_null()) {
+            crate::actions_cmds::restore_embedded_indices(&mut steps);
+        }
+        steps
     };
     let action_name = s
         .action_history
@@ -954,7 +1058,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let mut playback_stack = s.recording.playback_stack.clone();
     playback_stack.extend(called_name);
-    let actions = crate::actions_cmds::ActionState { list: s.actions.list.clone(), called, ..Default::default() };
+    let actions = crate::actions_cmds::ActionState { list: s.actions().list.clone(), called, ..Default::default() };
     let run = crate::ActionRecording {
         playing: if named { s.recording.playing.saturating_add(1) } else { s.recording.playing },
         playback_stack,
@@ -983,7 +1087,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         // The nesting depth and shared budget of the levels above travel with the run too.
         let previous_shared = std::mem::replace(&mut s.recording.budget_shared, run.budget_shared);
         let previous_depth = std::mem::replace(&mut s.recording.batch_depth, run.batch_depth);
-        let previous_called = std::mem::replace(&mut s.actions.called, actions.called);
+        let previous_called = std::mem::replace(&mut s.actions_mut().called, actions.called);
         let owns_history = s.action_history.is_none() && s.prefs().actions.create_single_history_state;
         if owns_history {
             crate::actions_cmds::begin_document_history(s, &action_name);
@@ -996,7 +1100,7 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         s.recording.playback_stack = previous_stack;
         s.recording.budget_shared = previous_shared;
         s.recording.batch_depth = previous_depth;
-        s.actions.called = previous_called;
+        s.actions_mut().called = previous_called;
         if previous_playing == 0 && !previous_shared {
             s.recording.playback_steps = previous_steps;
         }
@@ -1024,8 +1128,10 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
     let authorize = s.authorize;
     let raw_ppi = super::open::raw_open_resolution(s);
     let action_prefs = s.prefs().actions.clone();
+    // An empty recorded Content-Aware Fill step plays with the remembered workspace settings.
+    let caf_workspace = s.prefs().dialogs.get(crate::atn_cmds::CAF_WORKSPACE_PREFS).cloned();
     let prefs = s.prefs.clone();
-    let color_settings = s.color.settings.clone();
+    let color_settings = s.color().settings.clone();
     let raw_settings = s.batch_raw_open.as_ref().unwrap_or(&s.prefs().raw_defaults).clone();
     let script_count = s.recording.script_steps;
     let outputs: Vec<(String, String)> = if save_and_close {
@@ -1045,8 +1151,10 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
     #[cfg(not(target_arch = "wasm32"))]
     validate_written_outputs(&outputs, &|index| inputs.get(index).is_none_or(counts))?;
     // Every input is protected; a refused input's name is never written, so the log may take it.
-    let written = outputs.iter().zip(&inputs).filter(|(_, input)| counts(input)).map(|((_, path), _)| path.clone());
-    validate_error_log(&policy, outputs.iter().map(|(path, _)| path.clone()), written)?;
+    // The same plan is reported in `plannedOutputs`: the names belong to the run whether or not the
+    // entry wrote them, and a droplet guards its own log with them (#13713 review).
+    let planned: Vec<String> = outputs.iter().zip(&inputs).filter(|(_, input)| counts(input)).map(|((_, out), _)| out.clone()).collect();
+    validate_error_log(&policy, outputs.iter().map(|(path, _)| path.clone()), planned.iter().cloned())?;
     let was_playing = nested;
     #[cfg(test)]
     let history_observer = s.batch_history_observer;
@@ -1070,10 +1178,10 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                 let _ = check_folder_format;
                 if quiet_profiles || quiet_raw {
                     scratch.prefs = prefs.clone();
-                    scratch.color.settings = color_settings.clone();
+                    scratch.color_mut().settings = color_settings.clone();
                     if quiet_profiles {
-                        scratch.color.settings.ask_on_mismatch = false;
-                        scratch.color.settings.ask_on_missing = false;
+                        scratch.color_mut().settings.ask_on_mismatch = false;
+                        scratch.color_mut().settings.ask_on_missing = false;
                     }
                     scratch.authorize = authorize;
                     if quiet_raw {
@@ -1155,11 +1263,17 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                     Ok(())
                 };
                 scratch.authorize = authorize;
-                scratch.actions = actions.clone();
+                *scratch.actions_mut() = actions.clone();
                 scratch.recording = run.clone();
                 scratch.recording.playback_steps = carried.get();
                 scratch.recording.script_steps = script_steps.get();
-                scratch.prefs.edit(|prefs| prefs.actions = action_prefs.clone());
+                scratch.prefs.edit(|prefs| {
+                    prefs.actions = action_prefs.clone();
+                    // Only this entry: the scratch session keeps every other remembered dialog value at its default.
+                    if let Some(workspace) = &caf_workspace {
+                        prefs.dialogs.insert(crate::atn_cmds::CAF_WORKSPACE_PREFS.into(), workspace.clone());
+                    }
+                });
                 let owns_history = scratch.action_history.is_none() && scratch.prefs().actions.create_single_history_state;
                 if owns_history {
                     crate::actions_cmds::begin_document_history(scratch, &action_name);
@@ -1236,6 +1350,12 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                 ctx,
                 &run,
             )?;
+            // `files` only names the results that were written. The plan says which names the run
+            // took for itself, so a caller that writes its own log can protect the entries that
+            // failed before their write (#13713 review).
+            if !planned.is_empty() {
+                result["plannedOutputs"] = json!(planned);
+            }
             let notices = notices.into_inner();
             if !notices.is_empty() {
                 result["notices"] = json!(notices);
@@ -1394,6 +1514,10 @@ fn batch_open_documents(
     if let Some(error) = log_failure {
         result["errorLogError"] = json!(error);
     }
+    // The same plan the log guard above was checked against, as a folder-source run reports it.
+    if let Some(paths) = &planned {
+        result["plannedOutputs"] = json!(paths);
+    }
     result["documents"] = json!(originals.len());
     mark_script_limit(s, &mut result);
     Ok(result)
@@ -1401,7 +1525,7 @@ fn batch_open_documents(
 
 /// A Batch run from a script charges each step it executes to the script's total, as nested
 /// playback does (`consume_playback_step`); the Batch itself is only one script step.
-fn charge_script_step(s: &mut Session) -> Result<()> {
+pub(super) fn charge_script_step(s: &mut Session) -> Result<()> {
     if s.recording.script_depth == 0 {
         return Ok(());
     }
@@ -1460,6 +1584,7 @@ fn preserve_exr(bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod action_history_tests {
     use super::*;
+    use crate::actions_cmds::ActionsExt;
     use crate::actions_cmds::{Action, ActionStep};
     use std::cell::RefCell;
 
@@ -1524,7 +1649,7 @@ mod action_history_tests {
             }
             steps.push(ActionStep::new("layer.renameLayer", json!({"name":"Final"})));
             let action_steps = if nested {
-                s.actions.list.push(Action::new("Child", steps)).unwrap();
+                s.actions_mut().list.push(Action::new("Child", steps)).unwrap();
                 vec![ActionStep::new("actions.play", json!({"action":"Child"}))]
             } else {
                 steps
@@ -1535,8 +1660,8 @@ mod action_history_tests {
                 s.execute("file.automate.createDroplet", json!({"path":path,"name":"Named","steps":action_steps,"output":output,"shim":false})).unwrap();
                 s.execute("file.automate.runDroplet", json!({"droplet":path,"input":paths})).unwrap()
             } else if named {
-                let index = s.actions.list.actions().len();
-                s.actions.list.push(Action::new("Named", action_steps)).unwrap();
+                let index = s.actions().list.actions().len();
+                s.actions_mut().list.push(Action::new("Named", action_steps)).unwrap();
                 s.execute("file.automate.batch", json!({"action":index,"input":paths,"output":output})).unwrap()
             } else {
                 s.execute("file.automate.batch", json!({"action":"Named","steps":action_steps,"input":paths,"output":output})).unwrap()
@@ -1577,13 +1702,13 @@ mod action_history_tests {
             let before: Vec<_> = s.documents().iter().map(|st| (st.doc.clone(), st.history.past_len())).collect();
             let steps = vec![ActionStep::new("layer.renameLayer", json!({"name":"Prefix"})), ActionStep::new("layer.renameLayer", json!({"name":"Final"}))];
             let params = if named {
-                s.actions.list.push(Action::new("Opened batch", steps)).unwrap();
+                s.actions_mut().list.push(Action::new("Opened batch", steps)).unwrap();
                 json!({"source":"open","action":0})
             } else {
                 json!({"source":"open","action":"Opened batch","steps":steps})
             };
             if parent {
-                s.actions
+                s.actions_mut()
                     .list
                     .push(Action::new(
                         "Parent",
@@ -1630,8 +1755,8 @@ mod action_history_tests {
             let mut s = crate::session();
             s.execute("file.new", json!({"width":4,"height":4})).unwrap();
             s.execute("actions.setHistory", json!({"singleState":true})).unwrap();
-            s.actions.list.push(Action::new("Original", vec![])).unwrap();
-            let library = serde_json::to_value(s.actions.list.actions()).unwrap();
+            s.actions_mut().list.push(Action::new("Original", vec![])).unwrap();
+            let library = serde_json::to_value(s.actions().list.actions()).unwrap();
             let before = s.active().unwrap().doc.clone();
             if parent {
                 crate::actions_cmds::begin_document_history(&mut s, "Parent");
@@ -1646,7 +1771,7 @@ mod action_history_tests {
                 )
                 .unwrap();
             assert_eq!(result["errors"].as_array().unwrap().len(), 1, "{result}");
-            assert_eq!(serde_json::to_value(s.actions.list.actions()).unwrap(), library);
+            assert_eq!(serde_json::to_value(s.actions().list.actions()).unwrap(), library);
             if parent {
                 assert_eq!(s.action_history.as_ref().unwrap().name, "Parent");
                 s.execute("layer.renameLayer", json!({"name":"Parent tail"})).unwrap();

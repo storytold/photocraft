@@ -19,7 +19,7 @@ fn harness() -> Harness<'static, Box<PhotocraftApp>> {
             if !ctx.fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
                 return;
             }
-            egui::CentralPanel::default().show(ui, |ui| crate::canvas::document_area(app, ui));
+            egui::CentralPanel::default().show(ui, |ui| crate::canvas::testing::document_area(app, ui));
         },
         app,
     );
@@ -356,7 +356,7 @@ fn the_stroke_trace_times_each_frame_of_a_stroke_and_ends_on_release() {
             let moves = ctx.input(|i| i.raw.events.iter().filter(|e| matches!(e, egui::Event::PointerMoved(_))).count());
             app.perf.stage.start(t0, moves);
             app.perf.stage.ui_start(t0, Some(0.004));
-            egui::CentralPanel::default().show(ui, |ui| crate::canvas::document_area(app, ui));
+            egui::CentralPanel::default().show(ui, |ui| crate::canvas::testing::document_area(app, ui));
             app.finish_frame(&ctx, crate::gpu_canvas::now_ms() - t0);
         },
         app,
@@ -505,7 +505,7 @@ fn a_shift_click_dodge_line_commits_its_live_pixels_unsmoothed() {
     let (_, p) = app.session.journal.iter().rev().find(|(id, _)| id == "paint.dodge").cloned().expect("a committed line");
     let ends: Vec<[f64; 2]> = p["points"].as_array().unwrap().iter().map(|q| [q[0].as_f64().unwrap(), q[1].as_f64().unwrap()]).collect();
     assert_eq!(ends, vec![[100.0, 50.0], [160.0, 70.0]]);
-    assert_eq!(p["smoothing"], json!(0.0));
+    assert_eq!(p["smoothing"], json!(false));
     assert!(app.retouch_from_live, "the release took the live pixels instead of rendering the line again");
     assert_eq!(app.session.tools.brush.smoothing.amount, 0.6);
 }
