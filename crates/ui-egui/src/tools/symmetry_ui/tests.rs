@@ -2,7 +2,7 @@ use super::*;
 use egui::{Pos2, RawInput, Rect, vec2};
 use photocraft_engine::Session;
 
-fn app() -> PhotocraftApp {
+fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
     app.run("file.new", json!({"width":100,"height":80})).unwrap();
     app.sync_views();
@@ -11,8 +11,7 @@ fn app() -> PhotocraftApp {
 }
 
 fn open(app: &mut PhotocraftApp) {
-    let ctx = app.ctx().clone();
-    crate::menus::invoke(app, &ctx, "ui.symmetryTransform", json!({})).unwrap();
+    begin_handles(app).unwrap();
 }
 
 fn is_valid(app: &PhotocraftApp) -> bool {
@@ -81,7 +80,7 @@ fn menu_selects_all_modes_resets_positions_and_preserves_work_path_choice() {
     }
     pick(&mut app, &ctx, SymmetryCommand::FromPath("work".into()));
     assert_eq!(app.session.active().unwrap().symmetry.as_ref().unwrap().path_source(), Some("work"));
-    assert!(!can_transform(&app));
+    assert!(can_transform(&app), "a path symmetry opens Transform Symmetry too (#17381)");
     pick(&mut app, &ctx, SymmetryCommand::Off);
     assert!(preset(&app).is_none());
 }

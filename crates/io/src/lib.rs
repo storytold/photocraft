@@ -52,6 +52,7 @@ pub mod exr_parts;
 mod flat;
 pub mod gradient_bake;
 pub mod guides_map;
+mod png_size;
 mod png_steps;
 pub use gradient_bake::{Method as GradientMethod, bake as bake_gradient, bake_smooth_opacity as bake_gradient_smooth_opacity};
 mod duotone_map;
@@ -62,6 +63,7 @@ mod multichannel_map;
 mod ora;
 mod palette_map;
 pub use ora::losses as ora_losses;
+mod eps_import;
 pub mod pattern_map;
 mod pcraft_cache;
 pub mod pdf;
@@ -70,6 +72,7 @@ mod pdf_editable;
 mod pdf_import;
 mod pdn;
 pub use pcraft_cache::PcraftExportCache;
+pub mod photoshop_raw;
 pub mod pixels;
 pub mod psd_budget;
 mod psd_export;
@@ -98,9 +101,9 @@ use photocraft_doc::{Adjustment, Document, Layer, LayerContent};
 
 pub use adjust_map::ADJUSTMENT_KEYS;
 pub use flat::{
-    DEFAULT_LOSSY_WEBP_QUALITY, FramesImport, apply_file_encoding, document_to_image, document_to_image_with_renderer, export_flat, export_flat_with_renderer,
-    export_png_streamed_with_renderer, export_preview_png_with_renderer, file_encoding, import_gif_frames, import_tiff_page, import_tiff_page_with_options,
-    import_webp_frames, opaque_surface, tga_alpha_channel_to_transparency, tga_default_bits,
+    DDS_COMPRESSIONS, DEFAULT_LOSSY_WEBP_QUALITY, FramesImport, apply_file_encoding, dds_compression, document_to_image, document_to_image_with_renderer,
+    export_flat, export_flat_with_renderer, export_png_streamed_with_renderer, export_preview_png_with_renderer, file_encoding, import_gif_frames,
+    import_tiff_page, import_tiff_page_with_options, import_webp_frames, opaque_surface, tga_alpha_channel_to_transparency, tga_default_bits,
 };
 pub use png_steps::PngImport;
 // Re-exported for the `flat_open_bench` example, which times the tile-building phase of a flat open.
@@ -227,16 +230,30 @@ pub struct FileIdentity {
     /// Nanosecond part of [`Self::ctime_secs`] (Unix).
     #[cfg(unix)]
     pub ctime_nanos: i64,
+    /// Volume serial number and file index, when available on the Windows handle.
+    #[cfg(windows)]
+    pub windows_file_id: Option<(u64, u64)>,
 }
 
 impl FileIdentity {
     /// Identity of an open file handle.
     ///
     /// Reads the handle's own metadata, never the path, so replacing the path cannot change what
-    /// this describes. A metadata field that cannot be read is an error: callers must fail closed
-    /// rather than decode under an approval they cannot verify.
+    /// this describes. Required metadata fields must be readable. On Windows the optional file ID
+    /// also lets a caller require a physical identity before admitting the file.
     pub fn of_handle(file: &std::fs::File) -> std::io::Result<Self> {
-        Self::of_metadata(&file.metadata()?)
+        let metadata = file.metadata()?;
+        if !metadata.is_file() {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file"));
+        }
+        #[cfg(windows)]
+        {
+            let windows_file_id =
+                winapi_util::file::information(file).ok().filter(|info| info.file_index() != 0).map(|info| (info.volume_serial_number(), info.file_index()));
+            Ok(Self { len: metadata.len(), modified: metadata.modified()?, windows_file_id })
+        }
+        #[cfg(not(windows))]
+        Self::of_metadata(&metadata)
     }
 
     /// Identity of the file currently at `path`.
@@ -245,13 +262,17 @@ impl FileIdentity {
     /// open the file and compare the identity of that handle, since the path can change between
     /// this call and the open.
     pub fn of_path(path: &std::path::Path) -> std::io::Result<Self> {
+        #[cfg(windows)]
+        return Self::of_handle(&std::fs::File::open(path)?);
+        #[cfg(not(windows))]
         Self::of_metadata(&std::fs::metadata(path)?)
     }
 
     /// Builds an identity from metadata already read from an open handle or path.
     ///
     /// Unix adds the device, inode and inode-change time so a same-size rewrite with a restored
-    /// modification time is still detected; other platforms compare length and modification time.
+    /// modification time is still detected. Windows uses the open handle for file IDs.
+    #[cfg(not(windows))]
     fn of_metadata(metadata: &std::fs::Metadata) -> std::io::Result<Self> {
         let len = metadata.len();
         let modified = metadata.modified()?;
@@ -264,6 +285,46 @@ impl FileIdentity {
         {
             Ok(Self { len, modified })
         }
+    }
+}
+
+/// Metadata handle pinned to the physical file an ordinary Windows save wrote.
+#[cfg(windows)]
+pub struct FilePublication {
+    observer: std::fs::File,
+    written: FileIdentity,
+}
+
+#[cfg(windows)]
+impl FilePublication {
+    /// Capture the staging file's identity from the writer and retain only an attribute handle.
+    /// The writer closes before Windows can carry the old file's metadata through ReplaceFile.
+    pub fn observe(staging: &std::path::Path, writer: std::fs::File) -> Option<Self> {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let writing = FileIdentity::of_handle(&writer).ok()?;
+        let file_id = writing.windows_file_id?;
+        let observer = std::fs::OpenOptions::new().access_mode(0).open(staging).ok()?;
+        let before_close = FileIdentity::of_handle(&observer).ok()?;
+        if before_close.windows_file_id != Some(file_id) {
+            return None;
+        }
+        drop(writer);
+        let written = FileIdentity::of_handle(&observer).ok()?;
+        if written.windows_file_id != Some(file_id) || written.len != writing.len {
+            return None;
+        }
+        Some(Self { observer, written })
+    }
+
+    /// Verify that the destination names the physical file pinned by the writer. The final
+    /// metadata comes from that same handle after Windows finishes the replacement.
+    pub fn verify(self, path: &std::path::Path) -> Option<FileIdentity> {
+        let published = FileIdentity::of_handle(&self.observer).ok()?;
+        if published.windows_file_id != self.written.windows_file_id || published.len != self.written.len {
+            return None;
+        }
+        (FileIdentity::of_path(path).ok()? == published).then_some(published)
     }
 }
 
@@ -386,6 +447,11 @@ pub enum XmpEmbed {
     /// Leave the document's own XMP packet and free-form text out. Metadata a format writes
     /// about the file itself, such as a PDF's spot-plate description, is still written.
     None,
+    /// Export As's Copyright and Contact Info: a packet holding only the document's title,
+    /// author, copyright notice and copyright URL, an empty usage-terms entry and the document and
+    /// instance ids. Keywords, descriptions, layer text and document ancestors are left out, and
+    /// so is the free-form text. Flat formats only; the others treat it as [`XmpEmbed::None`].
+    Contact,
 }
 
 /// Export options.
@@ -414,9 +480,16 @@ pub struct ExportOptions {
     /// PSD/PSB always keep XMP; `.pcraft` keeps both. Everything by default, as Save As does;
     /// Export As offers None.
     pub xmp: XmpEmbed,
+    /// Leave EXIF out of a flat raster export. Resolution is kept when the encoder can
+    /// store it outside EXIF. Pixel orientation and the ICC profile follow the usual rules.
+    pub strip_exif: bool,
     /// Targa: bits per pixel of an RGB file. `None` writes 32 when the document has an alpha
     /// channel or transparency, else 24; Save As asks, starting at [`tga_default_bits`].
     pub tga_bits: Option<TgaBits>,
+    /// BMP: bits per pixel of an RGB file. `None` writes 32 when the composite has transparency,
+    /// else 24; `Some(24)` composites over white, `Some(32)` adds an opaque alpha to an opaque
+    /// image. 16 bits is refused as unsupported: the encoder writes 24 and 32 only.
+    pub bmp_bits: Option<BmpBits>,
     /// PSD/PSB: embed the thumbnail image resource (1036), Preferences › File Handling › Image
     /// Previews. On by default, as Photoshop's Always Save.
     pub image_previews: bool,
@@ -443,6 +516,13 @@ pub struct ExportOptions {
     /// omit it; check the manifest's `full_composite` member ([`photocraft_format::read_full_composite`]
     /// reads it). Off by default.
     pub pcraft_full_composite: bool,
+    /// A flat export of a single layer (Layer › Export As and Quick Export as PNG, #14816): keep
+    /// the alpha channel even when every pixel turns out opaque. The document such a caller passes
+    /// already stores the area its layer never painted as white with a zero alpha, decided where the
+    /// layer is known (#14990: `layer_document` in the engine), not by the exporter. Off by default:
+    /// a whole-document export drops the alpha of an opaque composite, which is what File › Export As
+    /// keeps doing, and formats without an alpha channel are unaffected.
+    pub layer_alpha: bool,
 }
 
 impl Default for ExportOptions {
@@ -454,7 +534,9 @@ impl Default for ExportOptions {
             tiff_transparency: None,
             preserve_alpha: false,
             xmp: XmpEmbed::All,
+            strip_exif: false,
             tga_bits: None,
+            bmp_bits: None,
             image_previews: true,
             psd_maximize_compatibility: true,
             document_path: None,
@@ -462,6 +544,7 @@ impl Default for ExportOptions {
             read_linked_files: true,
             pdf_spot_plates: true,
             pcraft_full_composite: false,
+            layer_alpha: false,
         }
     }
 }
@@ -494,9 +577,41 @@ impl TgaBits {
     }
 }
 
+/// Bits per pixel of an RGB BMP (the Depth of Artboards to Files' BMP options).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BmpBits {
+    /// 5 bits per colour.
+    Bits16,
+    /// The colours alone, no alpha.
+    Bits24,
+    /// The colours and an 8-bit alpha.
+    Bits32,
+}
+
+impl BmpBits {
+    /// `16`, `24` or `32` as [`BmpBits`]; any other number is `None`.
+    pub fn from_bits(bits: u64) -> Option<Self> {
+        match bits {
+            16 => Some(BmpBits::Bits16),
+            24 => Some(BmpBits::Bits24),
+            32 => Some(BmpBits::Bits32),
+            _ => None,
+        }
+    }
+
+    /// The bits per pixel.
+    pub fn bits(self) -> u8 {
+        match self {
+            BmpBits::Bits16 => 16,
+            BmpBits::Bits24 => 24,
+            BmpBits::Bits32 => 32,
+        }
+    }
+}
+
 /// `true` if `bytes` start with the PSD/PSB signature.
 pub fn is_psd(bytes: &[u8]) -> bool {
-    bytes.starts_with(b"8BPS")
+    craft_psd::head::sniff(bytes)
 }
 
 /// PSD/PSB/PSDT by magic, or by a declared Photoshop extension when no other raster
@@ -543,7 +658,9 @@ pub fn import_preflight(name: &str, bytes: &[u8]) -> ImportPreflight {
             | photocraft_formats::Format::Raw
             | photocraft_formats::Format::Svg
             | photocraft_formats::Format::Svgz
-            | photocraft_formats::Format::Pdf,
+            | photocraft_formats::Format::Pdf
+            | photocraft_formats::Format::Eps
+            | photocraft_formats::Format::Illustrator,
         ) => ImportPreflight::Unbounded,
         _ => ImportPreflight::Flat,
     }
@@ -783,7 +900,7 @@ fn import_psd(
     }
     *damaged = psd_damaged;
     document.name = name.to_string();
-    text_import::prepare(&mut document, txt2.as_ref());
+    text_import::prepare(&mut document, txt2.as_ref(), ctl).map_err(|_| IoError::Cancelled)?;
     Ok(ImportResult { document, warnings, source_read_only: false, preview_only: false })
 }
 
@@ -814,6 +931,8 @@ pub fn import_file_for_open_with(
 /// stops for a high-memory approval, the identity is read again from a duplicate of the same
 /// handle: a file rewritten in place while its estimate was checked is refused, so the approval
 /// always refers to the bytes that will be decoded.
+/// A successful ordinary decode only supplies an identity if the same handle still
+/// reports it after decoding.
 ///
 /// A missing or unreadable metadata field fails the open instead of decoding under an identity
 /// that cannot be verified.
@@ -826,14 +945,40 @@ pub fn import_file_for_open_verified(
     ctl: &photocraft_raster::Interrupt,
     identity_out: &mut Option<FileIdentity>,
 ) -> Result<(ImportResult, bool), IoError> {
+    import_verified_file(name, path, expected, None, opts, ctl, identity_out)
+}
+
+/// Opens the claimed file with the native document decoder. The claim must include the Windows
+/// file ID, and the identity is checked on the same handle before and after reading.
+#[cfg(windows)]
+pub fn import_claimed_native_document(
+    name: &str,
+    path: &std::path::Path,
+    claim: &FileIdentity,
+    opts: &ImportOptions,
+    ctl: &photocraft_raster::Interrupt,
+    content_digest: &mut Option<String>,
+) -> Result<(ImportResult, bool), IoError> {
+    if claim.windows_file_id.is_none() {
+        return Err(IoError::SourceChanged);
+    }
+    import_verified_file(name, path, Some(claim), Some(content_digest), opts, ctl, &mut None)
+}
+
+#[cfg(any(unix, windows))]
+fn import_verified_file(
+    name: &str,
+    path: &std::path::Path,
+    expected: Option<&FileIdentity>,
+    content_digest: Option<&mut Option<String>>,
+    opts: &ImportOptions,
+    ctl: &photocraft_raster::Interrupt,
+    identity_out: &mut Option<FileIdentity>,
+) -> Result<(ImportResult, bool), IoError> {
     let read_failed = |e: std::io::Error| IoError::Read(format!("{}: {e}", path.display()));
     ctl.check().map_err(|_| IoError::Cancelled)?;
     let source = craft_psd::FileSource::open(path).map_err(read_failed)?;
-    let metadata = source.file().metadata().map_err(read_failed)?;
-    if !metadata.is_file() {
-        return Err(IoError::Read(format!("{}: not a regular file", path.display())));
-    }
-    let identity = FileIdentity::of_metadata(&metadata).map_err(read_failed)?;
+    let identity = FileIdentity::of_handle(source.file()).map_err(read_failed)?;
     *identity_out = Some(identity.clone());
     if expected.is_some_and(|expected| expected != &identity) {
         return Err(IoError::SourceChanged);
@@ -842,8 +987,15 @@ pub fn import_file_for_open_verified(
     // the identity from it after parsing, and never from a path that may point elsewhere now.
     let watch = source.file().try_clone().map_err(read_failed)?;
     let mut magic = [0u8; 4];
-    let psd = !has_extension(name, photocraft_format::EXTENSION) && craft_psd::ReadAt::read_at(&source, 0, &mut magic).is_ok() && is_psd(&magic);
-    let result = if psd {
+    let psd = content_digest.is_none()
+        && !has_extension(name, photocraft_format::EXTENSION)
+        && craft_psd::ReadAt::read_at(&source, 0, &mut magic).is_ok()
+        && is_psd(&magic);
+    let result = if let Some(content_digest) = content_digest {
+        let bytes = photocraft_format::read::read_all(&mut source.file(), craft_psd::ReadAt::len(&source)).map_err(read_failed)?;
+        *content_digest = Some(blake3::hash(&bytes).to_hex().to_string());
+        import_for_open_with_as(name, &bytes, Some(photocraft_format::EXTENSION), opts, ctl)
+    } else if psd {
         import_source_with_options(name, craft_psd::Source::new(source), ctl, opts)
     } else {
         // Read from the handle that was just identified, not by opening the path again.
@@ -886,6 +1038,8 @@ pub fn import_file_for_open_verified(
             return Err(IoError::SourceChanged);
         }
         *identity_out = Some(after);
+    } else if result.is_ok() {
+        *identity_out = FileIdentity::of_handle(&watch).ok().filter(|after| after == &identity);
     }
     result
 }
@@ -1005,6 +1159,10 @@ fn import_stages(
 ) -> Result<ImportResult, IoError> {
     let selected = if let Some(ext) = as_ext {
         let ext = ext.trim_start_matches('.').to_ascii_lowercase();
+        // An `.ai` saved without PDF compatibility is PostScript: it takes the EPS importer.
+        if ext == "eps" || (ext == "ai" && !bytes.starts_with(b"%PDF-")) {
+            return eps_import::import(name, bytes, opts, ctl);
+        }
         if matches!(ext.as_str(), "pdf" | "ai") {
             return pdf_import::import(name, bytes, opts, ctl);
         }
@@ -1015,10 +1173,14 @@ fn import_stages(
         if is_svg_input(name, bytes) {
             return svg::import_svg_with_group_depth(name, bytes, opts.max_group_depth);
         }
-        // PDF (craft-pdf, pure Rust). `.ai` files that start with `%PDF-` are PDFs and take this
-        // importer too; a recognized raster signature wins over a misleading `.pdf` suffix.
-        if photocraft_formats::detect(name, bytes) == Some(photocraft_formats::Format::Pdf) {
-            return pdf_import::import(name, bytes, opts, ctl);
+        // PDF (craft-pdf, pure Rust), and EPS through it (craft-ps). AI documents that
+        // start with `%PDF-` are PDFs; older PostScript-based ones are read as EPS. A recognized
+        // raster signature wins over a misleading `.pdf` suffix.
+        match photocraft_formats::detect(name, bytes) {
+            Some(photocraft_formats::Format::Illustrator) if bytes.starts_with(b"%PDF-") => return pdf_import::import(name, bytes, opts, ctl),
+            Some(photocraft_formats::Format::Pdf) => return pdf_import::import(name, bytes, opts, ctl),
+            Some(photocraft_formats::Format::Eps | photocraft_formats::Format::Illustrator) => return eps_import::import(name, bytes, opts, ctl),
+            _ => {}
         }
         route(name, bytes)
     };
@@ -1042,7 +1204,57 @@ fn import_stages(
             }
         }
         Route::Svg => svg::import_svg_with_group_depth(name, bytes, opts.max_group_depth),
+        // A `.tx` texture opens as its first MIP level, read-only.
+        Route::Flat if is_tx_texture(name, bytes) => flat::import_tx(name, bytes, opts, ctl),
         Route::Flat => flat::import_flat_with_options(name, bytes, opts, ctl),
+    }
+}
+
+/// Decode Smart Object contents without silently accepting omitted SVG images.
+/// Unlike ordinary Open, these callers cannot present partial SVG contents as a warning.
+pub fn import_smart_object_source(name: &str, bytes: &[u8], max_decoded_pixels: u64) -> Result<ImportResult, IoError> {
+    match try_import_smart_object_svg(name, bytes, max_decoded_pixels)? {
+        Some(imported) => Ok(imported),
+        None => import(name, bytes),
+    }
+}
+
+/// Strictly decode recognized SVG/SVGZ contents, or return `None` without
+/// importing another format. Hosts with stronger generic-source admission can
+/// retain their existing fallback (preview-only rejection, typed budgets, etc.).
+pub fn try_import_smart_object_svg(name: &str, bytes: &[u8], max_decoded_pixels: u64) -> Result<Option<ImportResult>, IoError> {
+    let named_svg = matches!(
+        name.rsplit(['/', '\\']).next().and_then(|base| base.rsplit_once('.')).and_then(|(_, ext)| photocraft_formats::from_extension(ext)),
+        Some(photocraft_formats::Format::Svg | photocraft_formats::Format::Svgz)
+    );
+    if craft_svg::sniff::is_svgz(bytes) {
+        // Only the explicit .af alias precedes SVGZ sniffing in the shared registry;
+        // .afphoto/.afdesign/.afpub are fallback extensions after content detection.
+        // Keep that priority and the existing gzip-XCF transport unchanged.
+        let explicit_affinity = name.as_bytes().last_chunk::<3>().is_some_and(|suffix| suffix.eq_ignore_ascii_case(b".af"));
+        if explicit_affinity || xcf::is_gzipped_xcf(name, bytes) {
+            return Ok(None);
+        }
+        // The gzip header can occur in a non-SVG preamble. A failed speculative
+        // probe only owns the error when the filename also selects SVG.
+        let sniff_limit = 64 * 1024 * 1024; // Match the shared format registry.
+        let limit = if named_svg { svg::MAX_INFLATED_BYTES as usize } else { sniff_limit };
+        let decoded = craft_svg::svgz::inflate(bytes, limit).and_then(|plain| {
+            let text = craft_svg::svgz::decode(&plain)?;
+            // The outer format has already been probed. Inspect the XML root,
+            // as ordinary SVGZ recognition does, without probing for other formats.
+            Ok((svg::is_svg(text.as_bytes()) || named_svg).then_some(plain))
+        });
+        return match decoded {
+            Ok(Some(plain)) => svg::import_inflated_svgz_bounded_images_strict(name, &plain, max_decoded_pixels).map(Some),
+            Err(error) if named_svg => Err(IoError::Svg(error.to_string())),
+            Ok(None) | Err(_) => Ok(None),
+        };
+    }
+    if svg::is_svg(bytes) || (named_svg && is_svg_input(name, bytes)) {
+        svg::import_svg_bounded_images_strict(name, bytes, max_decoded_pixels).map(Some)
+    } else {
+        Ok(None)
     }
 }
 
@@ -1055,6 +1267,13 @@ pub fn is_svg_input(name: &str, bytes: &[u8]) -> bool {
 
 fn extension(name_or_ext: &str) -> String {
     name_or_ext.rsplit(['.', '/', '\\']).next().unwrap_or(name_or_ext).to_ascii_lowercase()
+}
+
+/// Whether `name` and `bytes` are a `.tx` render texture (a TIFF named `.tx`), which opens
+/// read-only (see [`import`]). For open paths that don't get the importer's
+/// [`ImportResult::source_read_only`], such as the app's inline and automation opens.
+pub fn is_tx_texture(name: &str, bytes: &[u8]) -> bool {
+    has_extension(name, "tx") && photocraft_codecs::detect(bytes) == Some(photocraft_codecs::Format::Tiff)
 }
 
 fn has_extension(name: &str, expected: &str) -> bool {
@@ -1171,6 +1390,8 @@ const PCRAFT_FULL_COMPOSITE_PIXELS: u64 = 1 << 26;
 /// before its bytes are assembled: about 2.7 s of 3.0 s for a 24 MP, 5-layer RGB/8 document.
 const PSD_MODEL_DONE: f32 = 0.9;
 
+/// Prepare the requested output; the caller checks scratch health before and after these stages.
+/// Native previews retain compositor RGB samples and embed the profile describing those samples.
 fn export_stages_with_renderer(
     doc: &Document,
     name_or_ext: &str,
@@ -1179,6 +1400,9 @@ fn export_stages_with_renderer(
     renderer: Option<&mut dyn BandRenderer>,
 ) -> Result<EncodedExport, IoError> {
     let ext = extension(name_or_ext);
+    if opts.strip_exif && (ext == photocraft_format::EXTENSION || matches!(ext.as_str(), "ora" | "pdf" | "psd" | "psb")) {
+        return Err(IoError::Unsupported("EXIF removal requires a flat raster output format".into()));
+    }
     if ext == "pdn" {
         return Err(IoError::Unsupported("PDN is import-only; save as .pcraft to preserve all layers and blend modes".into()));
     }
@@ -1203,7 +1427,7 @@ fn export_stages_with_renderer(
     }
     if ext == "pdf" {
         let xmp = if opts.xmp == XmpEmbed::All { doc.metadata.xmp.as_deref() } else { None };
-        let mut res = pdf::export_with(doc, opts.pdf_spot_plates, xmp, ctl)?;
+        let mut res = pdf::export_with_icc(doc, opts.pdf_spot_plates, xmp, opts.encode.embed_icc, ctl)?;
         if let Some(r) = renderer {
             res.warnings.push("PDF export uses CPU compositor; GPU rendering applies to flat formats".into());
             res.warnings.extend(r.drain_diagnostics());
@@ -1225,7 +1449,8 @@ fn export_stages_with_renderer(
             ctl.progress(PCRAFT_FULL_COMPOSITE_DONE);
         }
         let full_composite_icc = full_composite.as_ref().map(|_| pcraft_full_composite_icc(doc.as_ref()));
-        let previews = photocraft_format::SaveOptions { thumbnail, composite, full_composite, full_composite_icc };
+        let preview_icc = Some(std::sync::Arc::new(pcraft_full_composite_icc(doc.as_ref())));
+        let previews = photocraft_format::SaveOptions { thumbnail, composite, preview_icc, full_composite, full_composite_icc };
         let bytes = match &opts.pcraft_cache {
             Some(cache) => cache.encode(doc.as_ref(), &previews)?,
             None => photocraft_format::save_to_bytes(doc.as_ref(), &previews)?,
@@ -1239,6 +1464,7 @@ fn export_stages_with_renderer(
             document_path: opts.document_path.clone(),
             read_linked_files: opts.read_linked_files,
             stage_on_scratch_from: Some(psd_export::STAGE_DOCUMENTS_FROM),
+            embed_icc: opts.encode.embed_icc,
             ..Default::default()
         };
         // The preview is rendered first, while only the document is in memory: its full-size
@@ -1273,6 +1499,9 @@ fn export_stages_with_renderer(
         .and_then(photocraft_formats::Format::raster_codec)
         .ok_or_else(|| IoError::UnknownFormat(name_or_ext.to_string()))?;
     if format == photocraft_codecs::Format::Tiff && opts.tiff_layers && tiff_layers::would_write_layers(doc) {
+        if opts.strip_exif {
+            return Err(IoError::Unsupported("EXIF removal requires a flat TIFF output; turn off layers".into()));
+        }
         let mut res = tiff_layers::export_layered(doc, opts, ctl)?;
         if let Some(r) = renderer {
             res.warnings.push("TIFF layered export uses CPU compositor; GPU rendering applies to flat formats".into());
@@ -1290,17 +1519,41 @@ pub fn pcraft_full_composite(doc: &Document) -> Option<photocraft_raster::Rgba8I
     pcraft_full_composite_with(doc, &photocraft_raster::Interrupt::NONE).ok().flatten()
 }
 
-/// The ICC profile of [`pcraft_full_composite`]'s pixels: an RGB document's own profile as stored,
+/// The ICC profile of the compositor's RGB pixels, including [`pcraft_full_composite`] and
+/// native reduced previews: an RGB document's own profile as stored,
 /// a gray document's gray profile as RGB, and sRGB for CMYK, Lab and documents without a usable
 /// profile ([`psd_thumbnail::composite_profile`]).
+///
+/// A gray document's RGB view gets an invertible colorant matrix ([`neutral_rgb_matrix`]), so
+/// viewers that invert the matrix accept the profile; `(v, v, v)` keeps the color of gray `v`.
 pub fn pcraft_full_composite_icc(doc: &Document) -> Vec<u8> {
     let own = doc.icc_profile.as_ref().filter(|bytes| {
         doc.mode == photocraft_color::ColorMode::Rgb && craft_cms::Profile::parse(bytes).is_ok_and(|p| p.color_space == craft_cms::ColorSpace::Rgb)
     });
     match own {
         Some(bytes) => bytes.to_vec(),
-        None => psd_thumbnail::composite_profile(doc).to_bytes().to_vec(),
+        None => {
+            let mut profile = psd_thumbnail::composite_profile(doc);
+            if profile.matrix.is_some_and(|m| craft_cms::math::invert(&m).is_none()) {
+                profile.matrix = Some(neutral_rgb_matrix());
+            }
+            profile.to_bytes().to_vec()
+        }
     }
+}
+
+/// The built-in sRGB colorant matrix with each row scaled to sum to the PCS white (D50), so
+/// `(v, v, v)` maps to `v` times the white, as the gray-as-RGB matrix does.
+fn neutral_rgb_matrix() -> craft_cms::math::Mat3 {
+    let white = craft_cms::math::D50;
+    let mut m = craft_cms::Builtin::Srgb.profile().matrix.unwrap_or(craft_cms::math::IDENTITY);
+    for (row, w) in m.iter_mut().zip(white) {
+        let sum: f64 = row.iter().sum();
+        if sum.abs() > f64::EPSILON {
+            row.iter_mut().for_each(|v| *v *= w / sum);
+        }
+    }
+    m
 }
 
 /// [`pcraft_full_composite`] rendered in bands: `ctl` gets the fraction of rows done, and a
@@ -1380,7 +1633,9 @@ pub fn merged_composite(file: &PsdFile) -> Result<Vec<[f32; 4]>, IoError> {
     // CMYK goes through the colour-managed model conversion (the PSD crate's RGBA preview is a
     // naive, profile-free conversion).
     if let (Some(img), false) = (img, matches!(h.color_mode, craft_psd::ColorMode::Lab | craft_psd::ColorMode::Cmyk)) {
-        let unmatte = file.merged_has_alpha();
+        // The shared decoder already removes the white matte from 8- and 16-bit grayscale.
+        // RGB with alpha returned through the native-precision path above.
+        let unmatte = file.merged_has_alpha() && !(h.color_mode == craft_psd::ColorMode::Grayscale && matches!(h.depth, 8 | 16));
         return Ok(img
             .data
             .as_chunks::<4>()
@@ -1433,6 +1688,16 @@ mod tests {
         assert_eq!(import_preflight("x.afphoto", b"Affinity"), ImportPreflight::Unbounded);
         // A Photoshop extension whose bytes are a readable flat image follows the image.
         assert_eq!(import_preflight("misnamed.psd", png), ImportPreflight::Flat);
+    }
+
+    #[test]
+    fn psd_candidate_detection_uses_the_four_byte_signature() {
+        assert!(super::is_psd(b"8BPS"));
+        assert!(super::is_psd(b"8BPS\0\x01"));
+        assert!(super::is_psd(b"8BPS\0\x02"));
+        assert!(super::is_psd(b"8BPS\0\x03"));
+        assert!(!super::is_psd(b"8BP"));
+        assert!(!super::is_psd(b"8BPT\0\x01"));
     }
 
     /// Verifies a valid PSD remains editable after import.
@@ -1551,7 +1816,7 @@ mod tests {
         let path = dir.join("verified.png");
         let image = photocraft_codecs::Image::from_u8(2, 3, photocraft_codecs::ChannelLayout::Rgb, vec![64; 18]).unwrap();
         let bytes = photocraft_codecs::encode(&image, photocraft_codecs::Format::Png, &Default::default()).unwrap();
-        std::fs::write(&path, bytes).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
         let mut identity = None;
         let (opened, damaged) =
             super::import_file_for_open_verified("verified.png", &path, None, &ImportOptions::default(), &photocraft_raster::Interrupt::NONE, &mut identity)
@@ -1559,6 +1824,14 @@ mod tests {
         assert_eq!((opened.document.size.width, opened.document.size.height), (2, 3));
         assert!(!damaged);
         assert_eq!(identity, Some(super::FileIdentity::of_path(&path).unwrap()));
+        #[cfg(windows)]
+        {
+            let second = dir.join("second.png");
+            std::fs::write(&second, &bytes).unwrap();
+            let decoded = identity.unwrap().windows_file_id.expect("the decoded file has a Windows ID");
+            let separate = super::FileIdentity::of_path(&second).unwrap().windows_file_id.expect("the separate file has a Windows ID");
+            assert_ne!(decoded, separate, "separate files with equal content have separate IDs");
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1637,6 +1910,72 @@ mod tests {
     /// PDF importer rather than the flat decoder.
     #[test]
     fn an_ai_with_pdf_content_takes_the_pdf_importer() {
+        let bytes = one_page_pdf(false);
+        assert!(crate::pdf_import::is_pdf(&bytes));
+        assert_eq!(import_preflight("illustration.ai", &bytes), ImportPreflight::Unbounded);
+        let result = import("illustration.ai", &bytes).expect("an .ai starting with %PDF- takes the PDF importer");
+        assert_eq!(result.document.artboards().len(), 1);
+    }
+
+    /// AI files saved with PDF compatibility carry `/AIPrivateData` keys, which the shared
+    /// sniffer reports as an AI document rather than a PDF: they still take the PDF
+    /// importer, whatever the file is named (#11631).
+    #[test]
+    fn a_pdf_with_ai_private_data_takes_the_pdf_importer() {
+        let bytes = one_page_pdf(true);
+        for name in ["illustration.ai", "contents"] {
+            assert_eq!(import_preflight(name, &bytes), ImportPreflight::Unbounded, "{name}");
+            let result = import(name, &bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(result.document.artboards().len(), 1, "{name}");
+        }
+    }
+
+    /// A 2:1 EPS that paints its left half red.
+    const EPS: &[u8] = b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 72 36\n%%EndComments\n1 0 0 setrgbcolor\n0 0 36 36 rectfill\nshowpage\n%%EOF\n";
+
+    fn left_red_right_clear(result: &crate::ImportResult) {
+        let flat = photocraft_compose::flatten(&result.document);
+        let (w, h) = ((flat.rect.x1 - flat.rect.x0) as usize, (flat.rect.y1 - flat.rect.y0) as usize);
+        assert!(w > h, "the bounding box keeps its 2:1 shape: {w}x{h}");
+        let (left, right) = (flat.px[h / 2 * w + w / 4], flat.px[h / 2 * w + w * 3 / 4]);
+        assert!(left[0] > 0.9 && left[1] < 0.1 && left[3] > 0.9, "painted: {left:?}");
+        assert!(right[3] < 0.1, "unpainted: {right:?}");
+    }
+
+    /// EPS (and PostScript-based AI documents) render through the PDF importer, by
+    /// content and by an explicit `.eps`/`.ai` type (#11631).
+    #[test]
+    fn eps_renders_what_its_postscript_paints() {
+        assert_eq!(import_preflight("art.eps", EPS), ImportPreflight::Unbounded);
+        left_red_right_clear(&import("art.eps", EPS).expect("EPS by content"));
+        // Opened as EPS under another format's name, the source still is not saved over.
+        let misnamed = crate::import_with_options_as("art.psd", EPS, Some("eps"), &crate::ImportOptions::default()).expect("EPS named .psd");
+        assert!(misnamed.source_read_only, "an EPS source is not replaced by Save");
+        left_red_right_clear(&crate::import_with_options_as("contents", EPS, Some("eps"), &crate::ImportOptions::default()).expect("EPS by explicit type"));
+        let legacy = [&b"%!PS-Adobe-3.0\n%AI5_FileFormat 3\n"[..], &EPS[EPS.iter().position(|&b| b == b'\n').unwrap_or(0) + 1..]].concat();
+        assert_eq!(photocraft_formats::detect("old.ai", &legacy), Some(photocraft_formats::Format::Illustrator));
+        left_red_right_clear(&import("old.ai", &legacy).expect("PostScript-based .ai by content"));
+        left_red_right_clear(
+            &crate::import_with_options_as("old", &legacy, Some("ai"), &crate::ImportOptions::default()).expect("PostScript-based .ai by explicit type"),
+        );
+    }
+
+    #[test]
+    fn eps_ignores_pdf_page_ranges_but_pdf_and_pdf_compatible_ai_do_not() {
+        let options = crate::ImportOptions { pdf_dpi: 72.0, pdf_pages: Some((2, 2)), ..Default::default() };
+        let eps = crate::import_with_options("art.eps", EPS, &options).expect("an EPS has no PDF page selection");
+        assert_eq!(eps.document.artboards().len(), 1);
+        assert_eq!(eps.document.size.width, 72, "the EPS still uses the configured DPI");
+        left_red_right_clear(&eps);
+
+        for (name, ai_private_data) in [("art.pdf", false), ("illustration.ai", true)] {
+            let error = crate::import_with_options(name, &one_page_pdf(ai_private_data), &options).expect_err("a PDF page range still applies");
+            assert!(error.to_string().contains("PDF page range starts at 2"), "{name}: {error}");
+        }
+    }
+
+    /// A one-page PDF with a blue square, optionally marked as an AI save.
+    fn one_page_pdf(ai_private_data: bool) -> Vec<u8> {
         use lopdf::{Document as PdfDocument, Object, Stream, dictionary};
         let mut pdf = PdfDocument::with_version("1.5");
         let pages_id = pdf.new_object_id();
@@ -1657,13 +1996,14 @@ mod tests {
                 "Count" => 1,
             }),
         );
-        let catalog = pdf.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        let mut catalog = dictionary! { "Type" => "Catalog", "Pages" => pages_id };
+        if ai_private_data {
+            catalog.set("AIPrivateData1", Object::Null);
+        }
+        let catalog = pdf.add_object(catalog);
         pdf.trailer.set("Root", catalog);
         let mut bytes = Vec::new();
         pdf.save_to(&mut bytes).expect("writing the .ai fixture");
-        assert!(crate::pdf_import::is_pdf(&bytes));
-        assert_eq!(import_preflight("illustration.ai", &bytes), ImportPreflight::Unbounded);
-        let result = import("illustration.ai", &bytes).expect("an .ai starting with %PDF- takes the PDF importer");
-        assert_eq!(result.document.artboards().len(), 1);
+        bytes
     }
 }

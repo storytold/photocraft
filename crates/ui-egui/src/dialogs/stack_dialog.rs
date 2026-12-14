@@ -25,7 +25,8 @@ pub(crate) fn owns(key: &str) -> bool {
 
 /// Opens Load Files into Stack… with an empty Files list.
 pub fn open(app: &mut PhotocraftApp) -> DialogId {
-    open_for(app, COMMAND, tl!("Load Files into Stack…"), false)
+    // The window is titled "Load Layers", as the reference's is; the menu item keeps its name (#14006).
+    open_for(app, COMMAND, tl!("Load Layers"), false)
 }
 
 /// Opens Image Statistics with an empty Files list.
@@ -39,16 +40,51 @@ fn open_for(app: &mut PhotocraftApp, command: &'static str, title: &str, statist
         let modes = photocraft_doc::StackMode::ALL.iter().map(|m| (m.id().to_string(), Label::from(m.label().to_string()))).collect();
         rows.push(Param::new("mode", tl!("Choose Stack Mode:"), ParamKind::choice(modes, Some("median".into()))));
     }
-    rows.push(Param::files("files", tl!("Source Files")).folder_mode(true).open_files(open_files(app)));
+    let source = Param::files("files", tl!("Source Files")).folder_mode(true).open_files(open_files(app));
+    // The reference's hint for Load Layers (#14006), a line above the file list: the shared Files row shows no hint of
+    // its own. Statistics keeps none (not measured there).
+    if !statistics {
+        rows.push(Param::content_line("hint", tl!("Choose two or more files to load into an image stack.")));
+    }
+    rows.push(source);
     rows.push(Param::new("align", tl!("Attempt to Automatically Align Source Images"), ParamKind::bool(false)));
     if !statistics {
         rows.push(Param::new("smartObject", tl!("Create Smart Object after Loading Layers"), ParamKind::bool(false)));
     }
     let title = Label::from(title.to_string());
     params::open_param(app, command, DialogFields::new(), Value::Null, move |fields: &mut DialogFields| {
-        let ready = paths(fields).is_some();
-        ParamDialog::command(command, title.clone(), rows.clone()).values(Bind::bound(fields)).ok_enabled(ready)
+        drop_non_images(fields);
+        let ready = paths(fields, command).is_some();
+        let mut rows = rows.clone();
+        // Load Files into Stack's Align needs files to align: greyed (its tick kept) below two in Files mode (#14000).
+        if command == COMMAND
+            && !ready
+            && !fields.bool("files.useFolder").unwrap_or(false)
+            && let Some(align) = rows.iter_mut().find(|row| row.key == "align")
+        {
+            *align = align.clone().disabled();
+        }
+        ParamDialog::command(command, title.clone(), rows).values(Bind::bound(fields)).ok_enabled(ready)
     })
+}
+
+/// How many files a Files-mode list needs before OK takes it: Load Files into Stack stacks at least two (#14000),
+/// Statistics takes one.
+fn min_files(command: &str) -> usize {
+    if command == STATISTICS { 1 } else { 2 }
+}
+
+/// Files PhotoCraft can't open as images leave the list silently, by Folder mode's rule, once the list holds an image
+/// (#14005). A list with no image at all is kept as it is (not measured).
+fn drop_non_images(fields: &mut DialogFields) {
+    let Some(list) = fields.list("files") else { return };
+    let is_image = |v: &FieldValue| matches!(v, FieldValue::Text(path) if photocraft_engine::file_cmds::is_openable_image(path));
+    if list.iter().all(is_image) || !list.iter().any(is_image) {
+        return;
+    }
+    let kept: Vec<FieldValue> = list.iter().filter(|v| is_image(v)).cloned().collect();
+    drop(list);
+    fields.set("files", FieldValue::List(kept));
 }
 
 /// The open documents that have a file, in tab order (what Add Open Files adds).
@@ -56,9 +92,9 @@ fn open_files(app: &PhotocraftApp) -> Vec<PathBuf> {
     app.session.documents().iter().filter_map(|d| d.path.clone()).map(PathBuf::from).collect()
 }
 
-/// What OK loads: the folder in Folder mode, else the listed files. `None` while there is nothing to load, which is
-/// also when OK stays disabled.
-fn paths(fields: &DialogFields) -> Option<Value> {
+/// What OK of `command` loads: the folder in Folder mode, else the listed files. `None` while there is nothing to load
+/// (or too few files, [`min_files`]), which is also when OK stays disabled.
+fn paths(fields: &DialogFields, command: &str) -> Option<Value> {
     if fields.bool("files.useFolder").unwrap_or(false) {
         let folder = fields.text("files.folder").filter(|f| !f.is_empty())?;
         return Some(json!(folder));
@@ -72,12 +108,12 @@ fn paths(fields: &DialogFields) -> Option<Value> {
             _ => None,
         })
         .collect();
-    (!list.is_empty()).then(|| json!(list))
+    (list.len() >= min_files(command)).then(|| json!(list))
 }
 
 /// OK: loads the list (or the folder) into a new document.
 pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
-    let Some(paths) = paths(&result.fields) else {
+    let Some(paths) = paths(&result.fields, &result.key) else {
         app.ui.status = tl!("Add the files to load").to_string();
         app.ui.status_error = true;
         return;
@@ -106,3 +142,5 @@ pub(crate) fn listing(_app: &PhotocraftApp, folder: &Path) -> Vec<PathBuf> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod two_files_tests;

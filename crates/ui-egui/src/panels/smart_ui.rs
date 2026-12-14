@@ -165,8 +165,22 @@ pub fn open_editor(app: &mut PhotocraftApp, ctx: &egui::Context, layer: u64, sm:
             return;
         }
     };
-    if crate::adjust_dialog::open_smart_filter(app, &f.command, &f.params, target.clone()).is_some() || !crate::filter_dialog::has_dialog(&f.command) {
+    // A plug-in's dialog is generated from its manifest, not from an engine command spec.
+    if f.command == photocraft_engine::plugin_cmds::RUN {
+        if let Err(e) = crate::plugin_ui::open_smart_filter(app, &f.params, target) {
+            crate::notices::error(app, e);
+        }
         return;
+    }
+    match crate::adjust_dialog::open_smart_filter_checked(app, &f.command, &f.params, target.clone()) {
+        Ok(_) => return,
+        // The editor refuses these parameters (a CMYK Channel Mixer, #8047): say why instead of opening nothing.
+        Err(Some(reason)) => {
+            crate::notices::error(app, reason);
+            return;
+        }
+        Err(None) if !crate::filter_dialog::has_dialog(&f.command) => return,
+        Err(None) => {}
     }
     // The hosted filter dialog carries the target as its captured value; the recorded parameters
     // overlay the schema defaults, not the user's last-used values.

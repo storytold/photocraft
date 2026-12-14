@@ -13,20 +13,40 @@ use serde_json::{Map, Value, json};
 
 use crate::PhotocraftApp;
 
+mod actual_size;
 mod arrange;
 pub(crate) mod dialogs;
 mod dispatch;
 mod options;
 
-pub(crate) use arrange::document_is_floating;
-pub(crate) use dialogs::write_copy;
+pub(crate) use arrange::{document_area_laid_out, document_is_floating};
+pub(crate) use dialogs::{DATA_SETS, nest_artboard_export_options, nest_data_sets_compatibility, strip_artboard_name_options, write_copy};
 #[cfg(test)]
 use dispatch::is_enabled_with_engine;
-pub use dispatch::{checked, handles, invoke, is_enabled, leave_full_screen_without_document};
+pub use dispatch::{checked, handles, invoke, is_enabled, leave_full_screen_without_document, needs_document};
 pub use options::{persist, pixel_aspect_ratio, restore};
 
+/// Whether the active document has any guide. Every guide of a document is drawn by Canvas Guides alone; Artboard
+/// Guides draws nothing of its own.
+pub(super) fn document_has_guides(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|active| !active.doc.guides.vertical.is_empty() || !active.doc.guides.horizontal.is_empty())
+}
+
+pub(super) fn canvas_guides_only(app: &PhotocraftApp) -> bool {
+    let Some(active) = app.session.active() else { return false };
+    let guides = &active.doc.guides;
+    // Guides share one document list. As in Clear Selected Artboard Guides, a guide is
+    // associated with an artboard when its position falls strictly inside that board.
+    (!guides.vertical.is_empty() || !guides.horizontal.is_empty())
+        && !active.doc.layers.iter().filter_map(photocraft_doc::Layer::artboard).any(|board| {
+            let rect = board.rect;
+            guides.vertical.iter().any(|&x| f64::from(rect.x0) < x && x < f64::from(rect.x1))
+                || guides.horizontal.iter().any(|&y| f64::from(rect.y0) < y && y < f64::from(rect.y1))
+        })
+}
+
 /// View › Show flags (Photoshop defaults).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, craft::ui::contract::MemoProps)]
 #[serde(default)]
 pub struct Show {
     pub layer_edges: bool,
@@ -53,9 +73,9 @@ impl Default for Show {
             pixel_grid: true,
             smart_guides: true,
             brush_preview: true,
-            slices: true,
+            slices: false,
             notes: true,
-            mesh: false,
+            mesh: true,
             edit_pins: true,
             count: true,
             canvas_guides: true,
@@ -65,7 +85,7 @@ impl Default for Show {
 }
 
 /// View › Snap To targets (snapping itself is the `view.snap` master switch).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, craft::ui::contract::MemoProps)]
 #[serde(default)]
 pub struct SnapTo {
     pub guides: bool,
@@ -82,11 +102,12 @@ impl Default for SnapTo {
 }
 
 /// View-, window- and type-preference state of the shell.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft::ui::contract::MemoProps)]
 #[serde(default)]
 pub struct ViewOptions {
     /// View › Screen Mode (F cycles). Saved as "standard" | "fullScreenWithMenuBar" | "fullScreen".
     #[serde(with = "screen_mode_names")]
+    #[memo_props(hash = "craft-shell's screen mode: a fieldless enum")]
     pub screen_mode: ScreenMode,
     /// View › Extras (⌘H): master switch for guides, grid, edges and other overlays.
     pub extras: bool,
@@ -163,6 +184,13 @@ impl ViewOptions {
     }
 }
 
+/// Whether the user hid the editor's chrome with Tab while in Standard Screen Mode (#16841): the shell keeps that
+/// state, hides its own bars by it, and hides the panel dock and its toolbar through `ShellCx`. The contextual task
+/// bars, which the canvas body draws, gate on it here.
+pub(crate) fn chrome_hiding(app: &crate::PhotocraftApp) -> bool {
+    craft::ui::shell::chrome_state(app.ctx(), egui::ViewportId::ROOT).chrome_hidden
+}
+
 /// The saved and command names of the screen modes, in [`ScreenMode`]'s cycle order.
 const SCREEN_MODES: [&str; 3] = ["standard", "fullScreenWithMenuBar", "fullScreen"];
 
@@ -207,9 +235,40 @@ const LANGUAGE: [&str; 3] = ["defaultFeatures", "eastAsianFeatures", "middleEast
 mod tests;
 
 #[cfg(test)]
+#[path = "view_cmds/calculations_remember_tests.rs"]
+mod calculations_remember_tests;
+
+#[cfg(test)]
 #[path = "view_cmds/fit_image_sticky_tests.rs"]
 mod fit_image_sticky_tests;
 
 #[cfg(test)]
+#[path = "view_cmds/clut_grid_field_tests.rs"]
+mod clut_grid_field_tests;
+#[cfg(test)]
+#[path = "view_cmds/fit_image_layout_tests.rs"]
+mod fit_image_layout_tests;
+
+#[cfg(test)]
 #[path = "view_cmds/save_a_copy_name_tests.rs"]
 mod save_a_copy_name_tests;
+
+#[cfg(test)]
+#[path = "view_cmds/batch_source_options_tests.rs"]
+mod batch_source_options_tests;
+
+#[cfg(test)]
+#[path = "view_cmds/file_info_title_labels_tests.rs"]
+mod file_info_title_labels_tests;
+
+#[cfg(test)]
+#[path = "view_show_slices_default_tests.rs"]
+mod view_show_slices_default_tests;
+
+#[cfg(test)]
+#[path = "view_cmds/actual_size_tests.rs"]
+mod actual_size_tests;
+
+#[cfg(test)]
+#[path = "view_show_artboard_names_tests.rs"]
+mod view_show_artboard_names_tests;

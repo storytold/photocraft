@@ -7,7 +7,7 @@ use crate::state::Tool;
 use serde_json::json;
 
 /// Open a document with the Note tool active and no notes yet.
-fn note_tool() -> (PhotocraftApp, egui::Context) {
+fn note_tool() -> (Box<PhotocraftApp>, egui::Context) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 200, "height": 120})).unwrap();
     app.ui.tool = Tool::Note;
@@ -78,7 +78,7 @@ fn refused_creation_changes_nothing() {
     app.services.automation_command = Some(Box::new(move |id, _| {
         if id == "notes.add" {
             observed_denials.set(observed_denials.get() + 1);
-            return Err("note creation denied".into());
+            return Err(photocraft_engine::EngineError::Other("note creation denied".into()));
         }
         Ok(())
     }));

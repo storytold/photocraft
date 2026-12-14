@@ -6,9 +6,12 @@ use serde_json::json;
 use super::*;
 use crate::canvas::{ToolEvent, tool_event};
 
+mod gradient_ctrl_right_click;
 mod right_click;
 
-pub(super) fn harness(prefs: Option<&str>) -> Harness<'static, PhotocraftApp> {
+mod gradient_fill_layer_shift_right_click;
+
+pub(super) fn harness(prefs: Option<&str>) -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
     app.run("layer.new.layer", json!({})).unwrap();
@@ -25,7 +28,7 @@ pub(super) fn harness(prefs: Option<&str>) -> Harness<'static, PhotocraftApp> {
             if !ctx.fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
                 return;
             }
-            egui::CentralPanel::default().show(ui, |ui| crate::canvas::document_area(app, ui));
+            egui::CentralPanel::default().show(ui, |ui| crate::canvas::testing::document_area(app, ui));
         },
         app,
     );
@@ -34,13 +37,13 @@ pub(super) fn harness(prefs: Option<&str>) -> Harness<'static, PhotocraftApp> {
     h
 }
 
-pub(super) fn press(h: &mut Harness<'static, PhotocraftApp>, pos: Pos2, button: PointerButton, pressed: bool) {
+pub(super) fn press(h: &mut Harness<'static, Box<PhotocraftApp>>, pos: Pos2, button: PointerButton, pressed: bool) {
     h.event(egui::Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE });
     h.run_steps(2);
 }
 
 /// Drag across the canvas centre with `button`; returns the document points it covered.
-pub(super) fn drag(h: &mut Harness<'static, PhotocraftApp>, button: PointerButton) -> (Pos2, Pos2) {
+pub(super) fn drag(h: &mut Harness<'static, Box<PhotocraftApp>>, button: PointerButton) -> (Pos2, Pos2) {
     let c = h.state().last_canvas_rect.center();
     let (a, b) = (c - vec2(80.0, 0.0), c + vec2(80.0, 0.0));
     h.event(egui::Event::PointerMoved(a));
@@ -54,7 +57,7 @@ pub(super) fn drag(h: &mut Harness<'static, PhotocraftApp>, button: PointerButto
     (a, b)
 }
 
-fn alpha_at(h: &Harness<'static, PhotocraftApp>, screen: Pos2) -> f32 {
+fn alpha_at(h: &Harness<'static, Box<PhotocraftApp>>, screen: Pos2) -> f32 {
     let app = h.state();
     let v = app.ui.views[0].clone();
     let r = app.last_canvas_rect;
@@ -64,12 +67,12 @@ fn alpha_at(h: &Harness<'static, PhotocraftApp>, screen: Pos2) -> f32 {
     st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(x, y)[3]
 }
 
-fn strokes(h: &Harness<'static, PhotocraftApp>) -> Vec<serde_json::Value> {
+fn strokes(h: &Harness<'static, Box<PhotocraftApp>>) -> Vec<serde_json::Value> {
     h.state().session.journal.iter().filter(|(id, _)| id == "paint.stroke").map(|(_, p)| p.clone()).collect()
 }
 
 /// Where the Shift+right-click mode menu is open, if it is.
-fn mode_menu_at(h: &Harness<'static, PhotocraftApp>) -> Option<Pos2> {
+fn mode_menu_at(h: &Harness<'static, Box<PhotocraftApp>>) -> Option<Pos2> {
     h.state()
         .ui
         .canvas_tool_menu
@@ -79,11 +82,11 @@ fn mode_menu_at(h: &Harness<'static, PhotocraftApp>) -> Option<Pos2> {
 }
 
 /// Where the Brush Preset picker is open, if it is.
-fn picker_at(h: &Harness<'static, PhotocraftApp>) -> Option<Pos2> {
+fn picker_at(h: &Harness<'static, Box<PhotocraftApp>>) -> Option<Pos2> {
     crate::brush_picker::opened_at(h.state())
 }
 
-fn mode_right_click(h: &mut Harness<'static, PhotocraftApp>, mods: Modifiers) {
+fn mode_right_click(h: &mut Harness<'static, Box<PhotocraftApp>>, mods: Modifiers) {
     let p = h.state().last_canvas_rect.center();
     h.event(egui::Event::ModifiersChanged(mods));
     h.event(egui::Event::PointerMoved(p));
@@ -232,13 +235,19 @@ fn shift_click_connects_to_the_previous_brush_stroke() {
     let strokes = strokes(&h);
     assert_eq!(strokes.len(), 2, "a Shift-click commits one connected stroke");
     let points = strokes[1]["points"].as_array().unwrap();
-    // The previous endpoint, then the clicked one. While the button is held, smoothing that is
-    // still catching up repeats the clicked point with later times.
-    assert_eq!(points[0][0], previous[0]);
+    // Where the previous stroke's paint ended, then the clicked point. The default 10 % Smoothing
+    // leaves the brush behind the release point of the horizontal drag, so the line starts on the
+    // same row, at or behind it (#17941). While the button is held, smoothing that is still
+    // catching up repeats the clicked point with later times.
     assert_eq!(points[0][1], previous[1]);
+    assert!(points[0][0].as_f64().unwrap() <= previous[0].as_f64().unwrap(), "{points:?}");
     let clicked = &points[1];
     assert!(points[1..].iter().all(|p| p[0] == clicked[0] && p[1] == clicked[1]), "{points:?}");
-    assert!(alpha_at(&h, end + vec2(60.0, 40.0)) > 0.9, "the segment between the strokes is painted");
+    // The middle of the connecting line itself is painted (the brush may lag the release point by some way).
+    let (x, y) = ((points[0][0].as_f64().unwrap() + clicked[0].as_f64().unwrap()) / 2.0, (points[0][1].as_f64().unwrap() + clicked[1].as_f64().unwrap()) / 2.0);
+    let st = h.state().session.active().unwrap();
+    let mid = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(x as i32, y as i32)[3];
+    assert!(mid > 0.9, "the segment between the strokes is painted: {mid} at {x}, {y}");
 }
 
 #[test]
@@ -263,7 +272,7 @@ fn right_drag_erases_with_the_erase_preference() {
 
 /// A secondary-button stroke across the canvas centre with the pen reporting 0.4 at the press and
 /// rising to 0.8 at the release.
-fn secondary_pen_stroke(h: &mut Harness<'static, PhotocraftApp>) {
+fn secondary_pen_stroke(h: &mut Harness<'static, Box<PhotocraftApp>>) {
     use crate::stylus::PenSample;
     let pen = |p: f32| Some(PenSample { pressure: p, ..Default::default() });
     let c = h.state().last_canvas_rect.center();
@@ -307,7 +316,7 @@ fn shift_alt_right_through_the_control_channel_respects_the_erase_preference() {
     // As on the canvas, with the right-erase preference the erase stroke wins over the HUD
     // for Brush/Eraser; without it, Shift+Alt+right opens the HUD (#6098).
     let shift_alt = Modifiers::SHIFT | Modifiers::ALT;
-    let gesture = |h: &mut Harness<'static, PhotocraftApp>| {
+    let gesture = |h: &mut Harness<'static, Box<PhotocraftApp>>| {
         let c = h.state().last_canvas_rect.center();
         h.event(egui::Event::ModifiersChanged(shift_alt));
         h.event(egui::Event::PointerMoved(c));
@@ -372,8 +381,8 @@ fn the_brush_is_a_per_tool_option_that_presets_keep() {
     tool_event(&mut app, ToolEvent::Up { x: 30.0, y: 5.0 }, Modifiers::NONE);
 }
 
-/// #10263: the Art History Brush starts at full opacity the first time it is picked, though it
-/// keeps the rest of the brush the old tool left (other tools still take its opacity).
+/// #10263: the Art History Brush starts at full opacity the first time it is picked, with its own
+/// tip rather than the old tool's (#12631; other tools still take its opacity).
 #[test]
 fn art_history_brush_starts_at_full_opacity() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
@@ -384,7 +393,7 @@ fn art_history_brush_starts_at_full_opacity() {
     app.ui.tool = Tool::ArtHistoryBrush;
     sync_tool_brush(&mut app);
     assert_eq!(app.session.tools.brush.opacity, 1.0, "Art History starts at 100%");
-    assert_eq!(app.session.tools.brush.size, 40.0, "and inherits the size");
+    assert_eq!(app.session.tools.brush.size, 21.0, "with its own 21 px tip");
     app.ui.tool = Tool::HistoryBrush;
     sync_tool_brush(&mut app);
     assert_eq!(app.session.tools.brush.opacity, 1.0, "the History Brush takes the Art History brush's opacity");
@@ -401,7 +410,7 @@ fn art_history_brush_starts_at_full_opacity() {
 fn each_tool_keeps_its_own_brush() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
-    let brush = |app: &PhotocraftApp| app.session.tools.brush.clone();
+    let brush = |app: &PhotocraftApp| (*app.session.tools.brush).clone();
     let size = |b: &BrushSettings| b.size;
     let hardness = |b: &BrushSettings| b.hardness;
     let opacity = |b: &BrushSettings| b.opacity;
@@ -480,11 +489,11 @@ fn eraser_tool_on_the_background_paints_the_background_colour() {
 }
 
 /// Shift+right-click with `tool` and the labels of the menu it opened (empty: none opened).
-fn open_tool_menu(h: &mut Harness<'static, PhotocraftApp>, tool: Tool) -> Vec<&'static str> {
+fn open_tool_menu(h: &mut Harness<'static, Box<PhotocraftApp>>, tool: Tool) -> Vec<&'static str> {
     h.state_mut().ui.tool = tool;
     h.run_steps(1);
     mode_right_click(h, Modifiers::SHIFT);
-    if mode_menu_at(h).is_none() { Vec::new() } else { crate::brush_mode_menu::labels(tool) }
+    if mode_menu_at(h).is_none() { Vec::new() } else { crate::brush_mode_menu::labels(h.state(), tool) }
 }
 
 #[test]
@@ -503,13 +512,13 @@ fn shift_right_menu_lists_each_tools_own_rows_in_order() {
     for (tool, want) in [
         (Tool::Brush, edit(with(&["Behind", "Clear"]))),
         (Tool::Pencil, edit(with(&["Behind", "Clear"]))),
-        (Tool::CloneStamp, edit(with(&[]))),
+        (Tool::CloneStamp, edit(with(&["Behind"]))),
         (Tool::Eraser, vec!["Brush", "Pencil", "Block"]),
         (Tool::Dodge, edit(vec!["Shadows", "Midtones", "Highlights"])),
         (Tool::Sponge, edit(vec!["Desaturate", "Saturate"])),
         (Tool::PaintBucket, with(&["Clear"])),
         (Tool::MixerBrush, vec!["Edit Brush…"]),
-        (Tool::Healing, vec!["Normal", "Multiply", "Screen", "Darken", "Lighten", "Color", "Luminosity"]),
+        (Tool::Healing, vec!["Normal", "Replace", "Multiply", "Screen", "Darken", "Lighten", "Color", "Luminosity"]),
         (Tool::SpotHealing, vec![]),
         (Tool::MagicEraser, vec![]),
     ] {
@@ -545,7 +554,7 @@ fn behind_and_clear_are_greyed_on_the_background_layer() {
         let doc = &h.state().session.active().unwrap().doc;
         (doc.layers[0].id, doc.layers[1].id)
     };
-    h.state_mut().session.active_mut().unwrap().active_layer = Some(bg);
+    h.state_mut().session.active_mut().unwrap().set_active_layer(Some(bg));
     for tool in [Tool::Brush, Tool::Pencil, Tool::PaintBucket] {
         open_tool_menu(&mut h, tool);
         assert!(!enabled(h.state(), Item::Clear), "{tool:?}");
@@ -562,7 +571,7 @@ fn behind_and_clear_are_greyed_on_the_background_layer() {
     }
     assert!(!enabled(h.state(), Item::Behind));
     // On a normal layer they are available again.
-    h.state_mut().session.active_mut().unwrap().active_layer = Some(top);
+    h.state_mut().session.active_mut().unwrap().set_active_layer(Some(top));
     assert!(enabled(h.state(), Item::Behind) && enabled(h.state(), Item::Clear));
 }
 
@@ -620,4 +629,116 @@ fn held_tilde_on_the_background_paints_the_background_colour() {
     let st = app.session.active().unwrap();
     let px = st.doc.layer(bg).unwrap().surface().unwrap().rgba((d.x + v.center[0]) as i32, (d.y + v.center[1]) as i32);
     assert!(px[1] > 0.9 && px[0] < 0.1 && px[2] < 0.1, "the background green, not the foreground blue: {px:?}");
+}
+
+/// #9014: each tool keeps the preset its brush was picked from, as in Photoshop's Brushes panel:
+/// Brush → Eraser → Brush marks the Brush's preset again. A tool that never picked one has none,
+/// so Update Brush can't overwrite another tool's preset.
+#[test]
+fn each_tool_keeps_the_preset_its_brush_came_from() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    let names: Vec<String> = app.session.tools.presets.iter().take(2).map(|p| p.name.clone()).collect();
+    let [first, second] = [names[0].clone(), names[1].clone()];
+    let switch = |app: &mut PhotocraftApp, tool: Tool| {
+        app.ui.tool = tool;
+        sync_tool_brush(app);
+    };
+    switch(&mut app, Tool::Brush);
+    app.run("tools.setBrush", json!({"preset": first})).unwrap();
+    assert_eq!(app.session.tools.current_preset.as_deref(), Some(first.as_str()));
+    switch(&mut app, Tool::Eraser);
+    assert_eq!(app.session.tools.current_preset, None, "the Eraser never picked a preset");
+    app.run("tools.setBrush", json!({"preset": second})).unwrap();
+    switch(&mut app, Tool::Brush);
+    assert_eq!(app.session.tools.current_preset.as_deref(), Some(first.as_str()), "the Brush's preset is marked again");
+    switch(&mut app, Tool::Eraser);
+    assert_eq!(app.session.tools.current_preset.as_deref(), Some(second.as_str()), "and the Eraser's");
+}
+
+/// #9014: a tool's preset follows the library while another tool is active: renamed, the tool
+/// comes back marking the new name; deleted, it comes back with none, so Update Brush can't
+/// overwrite a later preset that reuses the name.
+#[test]
+fn a_tools_preset_follows_renames_and_deletes_while_it_is_away() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    let first = app.session.tools.presets[0].name.clone();
+    let switch = |app: &mut PhotocraftApp, tool: Tool| {
+        app.ui.tool = tool;
+        sync_tool_brush(app);
+    };
+    switch(&mut app, Tool::Brush);
+    app.run("tools.setBrush", json!({"preset": first})).unwrap();
+    switch(&mut app, Tool::Eraser);
+    app.run("brush.presets.rename", json!({"name": first, "newName": "Renamed tip"})).unwrap();
+    switch(&mut app, Tool::Brush);
+    assert_eq!(app.session.tools.current_preset.as_deref(), Some("Renamed tip"), "the Brush marks the renamed preset");
+    switch(&mut app, Tool::Eraser);
+    app.run("brush.presets.delete", json!({"name": "Renamed tip"})).unwrap();
+    app.run("brush.presets.save", json!({"name": "Renamed tip"})).unwrap();
+    switch(&mut app, Tool::Brush);
+    assert_eq!(app.session.tools.current_preset, None, "the Brush's preset is gone, not the new one of the same name");
+}
+
+/// #9014: deleting the active tool's preset forgets only that tool's: the Brush keeps its brush
+/// but marks no preset, and the Eraser still has the preset it was picked from.
+#[test]
+fn deleting_one_tools_preset_leaves_the_other_tools_preset() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    let names: Vec<String> = app.session.tools.presets.iter().take(2).map(|p| p.name.clone()).collect();
+    let [x, y] = [names[0].clone(), names[1].clone()];
+    let switch = |app: &mut PhotocraftApp, tool: Tool| {
+        app.ui.tool = tool;
+        sync_tool_brush(app);
+    };
+    switch(&mut app, Tool::Brush);
+    app.run("tools.setBrush", json!({"preset": x})).unwrap();
+    switch(&mut app, Tool::Eraser);
+    app.run("tools.setBrush", json!({"preset": y})).unwrap();
+    switch(&mut app, Tool::Brush);
+    assert_eq!(app.session.tools.current_preset.as_deref(), Some(x.as_str()));
+    let brush = app.session.tools.brush.clone();
+    app.run("brush.presets.delete", json!({"name": x})).unwrap();
+    assert_eq!(app.session.tools.current_preset, None, "the Brush's preset is gone");
+    assert!(app.session.tools.brush == brush, "the Brush keeps its settings");
+    let eraser = format!("{:?}", Tool::Eraser);
+    assert!(
+        app.session.tools.tool_presets.iter().any(|(t, n)| *t == eraser && *n == y),
+        "the Eraser still has its preset: {:?}",
+        app.session.tools.tool_presets
+    );
+    switch(&mut app, Tool::Eraser);
+    assert_eq!(app.session.tools.current_preset.as_deref(), Some(y.as_str()), "switching back to the Eraser marks its preset");
+    switch(&mut app, Tool::Brush);
+    assert_eq!(app.session.tools.current_preset, None, "and the Brush still marks none");
+}
+
+/// #9014 with #14316: a tool comes back to the preset it set aside by name, so an unnamed Update
+/// overwrites that name's first entry, not the same-named duplicate the outgoing tool had picked.
+#[test]
+fn a_returning_tool_does_not_take_the_outgoing_tools_duplicate() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    let mut dup = app.session.tools.presets[0].clone();
+    (dup.name, dup.builtin) = ("Dup".into(), false);
+    let presets = std::sync::Arc::make_mut(&mut *app.session.tools.presets);
+    presets.extend([dup.clone(), dup]);
+    let switch = |app: &mut PhotocraftApp, tool: Tool| {
+        app.ui.tool = tool;
+        sync_tool_brush(app);
+    };
+    switch(&mut app, Tool::Eraser);
+    app.run("tools.setBrush", json!({"preset": "Dup"})).unwrap();
+    switch(&mut app, Tool::Brush);
+    // The Brush marks the second "Dup", as Define Brush Preset does for the entry it appends.
+    app.session.tools.current_preset = Some("Dup".into());
+    app.session.tools.current_preset_occurrence = 1;
+    switch(&mut app, Tool::Eraser);
+    assert_eq!(app.session.tools.current_preset.as_deref(), Some("Dup"));
+    app.run("brush.presets.update", json!({"brush": {"spacing": 0.77}})).unwrap();
+    let spacings: Vec<f32> = app.session.tools.presets.iter().filter(|p| p.name == "Dup").map(|p| p.brush.spacing).collect();
+    assert!((spacings[0] - 0.77).abs() < f32::EPSILON, "the Eraser's preset is updated: {spacings:?}");
+    assert!((spacings[1] - 0.77).abs() >= f32::EPSILON, "the Brush's duplicate is untouched: {spacings:?}");
 }

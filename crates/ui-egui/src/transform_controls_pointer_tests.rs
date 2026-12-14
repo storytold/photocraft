@@ -22,7 +22,7 @@ pub(crate) fn accepted(app: &mut PhotocraftApp, method: &str, params: Value) {
 }
 
 /// Two selected shapes share the measured controls frame (100,100)..(800,500).
-fn fixture() -> (PhotocraftApp, egui::Context, [LayerId; 2]) {
+fn fixture() -> (Box<PhotocraftApp>, egui::Context, [LayerId; 2]) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 1000, "height": 700, "background": "white"})).unwrap();
     let mut layers = Vec::new();
@@ -209,6 +209,32 @@ fn move_controls_press_zones_start_the_matching_gesture() {
         assert!(app.session.redo());
         assert_eq!(app.session.active().unwrap().doc, after, "{what}: one Redo restores the transform");
     }
+}
+
+/// A single shape layer's session names its box menu (Free Transform Path) inside a scoped child `Ui`; the box keeps the
+/// id the Move tool's controls gave it, so the drag that opened the session carries on.
+#[test]
+fn move_controls_drag_on_a_single_shape_layer_carries_on_in_the_session_box() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 1000, "height": 700, "background": "white"})).unwrap();
+    app.run("shape.create", json!({"kind": "rect", "rect": [100, 100, 200, 100], "fill": "#ff0000"})).unwrap();
+    app.sync_views();
+    crate::canvas::testing::window(&mut app, egui::vec2(1400.0, 900.0));
+    app.ui.tool_options.move_auto_select = false;
+    app.ui.extras.snap = false;
+    app.ui.view.show.smart_guides = false;
+    let ctx = crate::canvas::testing::ctx(&app);
+    accepted(&mut app, "ui.set", json!({"tool": "Move", "moveShowTransform": true, "zoom": 1.0, "center": [500, 350]}));
+    pointer(&mut app, &ctx, "down", [300.0, 200.0]);
+    pointer(&mut app, &ctx, "move", [290.0, 190.0]);
+    let t = app.ui.transform.as_ref().expect("the press on the corner opens Free Transform");
+    assert!(t.layers.is_empty() && t.path.is_none(), "a single whole shape layer");
+    let initial = quad(&app);
+    pointer(&mut app, &ctx, "move", [250.0, 170.0]);
+    pointer(&mut app, &ctx, "up", [250.0, 170.0]);
+    let preview = quad(&app);
+    assert_ne!(preview, initial, "the session's box carried the drag on");
+    assert!(preview[2][0] < 270.0 && preview[2][1] < 185.0, "the dragged corner followed the pointer: {preview:?}");
 }
 
 /// Visibility and setting gates must reject entry even when the point geometrically hits a handle.
@@ -424,7 +450,7 @@ fn color_picker_release_ends_an_ordinary_move_drag() {
 
 /// A 400 × 300 document with a target block at (300..350, 200..260) and the moving block at (40..90, 40..80), at
 /// 100 %, with Snap and Smart Guides on.
-fn snap_box() -> PhotocraftApp {
+fn snap_box() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
     app.sync_views();
@@ -457,7 +483,7 @@ fn assert_quad(app: &PhotocraftApp, expected: [[f64; 2]; 4], what: &str) {
 }
 
 /// The app of `snap_box` with guides at x 110 and y 30 and the box of `menu` open.
-fn corner_guides(menu: &str) -> PhotocraftApp {
+fn corner_guides(menu: &str) -> Box<PhotocraftApp> {
     let mut app = snap_box();
     app.run("view.newGuide", json!({"orientation": "vertical", "position": 110})).unwrap();
     app.run("view.newGuide", json!({"orientation": "horizontal", "position": 30})).unwrap();
@@ -475,7 +501,7 @@ fn move_corner(app: &mut PhotocraftApp, index: usize, offset: [f64; 2], end: [f6
 }
 
 fn free_transform(app: &mut PhotocraftApp, reference_point: bool) {
-    app.ui.tool_options.transform.show_reference_point = reference_point;
+    app.run("prefs.set", json!({"path": "tools.showReferencePoint", "value": reference_point})).unwrap();
     let app_ctx = app.ctx().clone();
     crate::menus::invoke(app, &app_ctx, "edit.freeTransform", json!({})).unwrap();
 }
