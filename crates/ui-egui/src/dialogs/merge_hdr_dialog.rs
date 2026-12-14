@@ -234,15 +234,8 @@ pub(crate) fn handoff(app: &mut PhotocraftApp, ctx: &egui::Context, reply: &Valu
     if reply.get(TONING).and_then(Value::as_bool) != Some(true) {
         return Ok(());
     }
-    let layer = reply.get("layerId").and_then(Value::as_u64);
-    let unchanged = app.session.active().is_some_and(|state| {
-        Some(state.doc.id.0) == reply.get("documentId").and_then(Value::as_u64)
-            && layer.is_some()
-            && state.active_layer.map(|id| id.0) == layer
-            && Some(state.revision) == reply.get("revision").and_then(Value::as_u64)
-    });
-    if !unchanged {
-        return Err(tl!("The merged HDR result changed or is no longer active. Select the intended layer and open RAW Develop to continue toning.").to_string());
+    if app.session.active().map(|state| state.doc.id.0) != reply.get("documentId").and_then(Value::as_u64) {
+        return Err(tl!("The merged HDR result is no longer active. Activate it and open RAW Develop to continue toning.").to_string());
     }
     if app.raw.is_some() {
         return Err(tl!("RAW Develop is already open. Finish that edit before toning the merged result.").to_string());
