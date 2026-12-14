@@ -1,0 +1,163 @@
+//! Original bounded post-resize smoothing for Image Size's Reduce Noise control.
+//!
+//! This is a native-channel binomial blend, not a fitted Preserve Details model.
+
+use photocraft_geom::{Rect, TILE_SIZE, TileCoord};
+use photocraft_raster::{AllocationError, Interrupt, Surface};
+
+const PATCH: i32 = 64;
+// Conservative allowance for the existing Surface BTreeMap and Arc bookkeeping.
+const TILE_METADATA: usize = 256;
+
+#[derive(Debug)]
+pub enum Error {
+    InvalidAmount,
+    Cancelled,
+    BudgetExceeded { required: usize, limit: usize },
+    Allocation(AllocationError),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidAmount => f.write_str("Reduce Noise must be an integer from 0 to 100"),
+            Self::Cancelled => f.write_str("Reduce Noise cancelled"),
+            Self::BudgetExceeded { required, limit } => write!(f, "Reduce Noise needs up to {required} additional bytes; the limit is {limit}"),
+            Self::Allocation(error) => std::fmt::Display::fmt(error, f),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<AllocationError> for Error {
+    fn from(error: AllocationError) -> Self {
+        Self::Allocation(error)
+    }
+}
+
+/// Blend a fixed 3x3 binomial average into already-resampled colour pixels.
+///
+/// Zero returns the owned surface verbatim, without an allocation or tile walk. Positive
+/// amounts read immutable source pixels, copy the original alpha, and retain the hidden
+/// colour of fully transparent centre pixels. Channels stay in their native colour model;
+/// no profile conversion or float-range clamp is introduced. Edges repeat within `area`.
+///
+/// Only stored tiles and their immediate neighbours are visited, never the bounding box
+/// between distant tiles. Scratch is at most one 66x66 input and one 64x64 output patch.
+/// `max_extra_bytes` admits worst-case output tiles, coordinate storage, scratch and
+/// conservative metadata before the existing Surface COW clone is made. The underlying
+/// raster API's map/Arc metadata allocations remain infallible; pixel buffers are fallible.
+/// Callers must use this inside their existing transactional edit/memory admission.
+pub fn reduce_noise(source: Surface, area: Rect, amount: u8, max_extra_bytes: usize, interrupt: &Interrupt<'_>) -> Result<Surface, Error> {
+    if amount > 100 {
+        return Err(Error::InvalidAmount);
+    }
+    if amount == 0 || area.is_empty() || source.tile_count() == 0 {
+        return Ok(source);
+    }
+    if interrupt.cancelled() {
+        return Err(Error::Cancelled);
+    }
+    let capacity = source.tile_count().checked_mul(9).ok_or(AllocationError::SizeOverflow)?;
+    let coordinate_bytes = capacity.checked_mul(std::mem::size_of::<TileCoord>()).ok_or(AllocationError::SizeOverflow)?;
+    let fmt = source.format();
+    let tile_bytes = (TILE_SIZE as usize).checked_pow(2).and_then(|n| n.checked_mul(fmt.bytes_per_pixel())).ok_or(AllocationError::SizeOverflow)?;
+    let scratch_bytes = ((PATCH + 2).pow(2) + PATCH.pow(2)) as usize;
+    let scratch_bytes =
+        scratch_bytes.checked_mul(fmt.channels()).and_then(|n| n.checked_mul(std::mem::size_of::<f32>())).ok_or(AllocationError::SizeOverflow)?;
+    let required = capacity
+        .checked_mul(tile_bytes.checked_add(TILE_METADATA).ok_or(AllocationError::SizeOverflow)?)
+        .and_then(|n| n.checked_add(source.tile_count().checked_mul(TILE_METADATA)?))
+        .and_then(|n| n.checked_add(coordinate_bytes))
+        .and_then(|n| n.checked_add(scratch_bytes))
+        .ok_or(AllocationError::SizeOverflow)?;
+    if required > max_extra_bytes {
+        return Err(Error::BudgetExceeded { required, limit: max_extra_bytes });
+    }
+    let mut coordinates = Vec::new();
+    coordinates.try_reserve_exact(capacity).map_err(|_| AllocationError::NotEnoughMemory { bytes: coordinate_bytes })?;
+    for (coordinate, _) in source.tiles() {
+        // A one-pixel kernel can affect an adjacent missing tile, but no further tile.
+        coordinates.extend(coordinate.rect().inflate(1).intersect(&area).tiles());
+    }
+    coordinates.sort_unstable();
+    coordinates.dedup();
+    let mut output = source.clone();
+    for coordinate in coordinates {
+        let region = coordinate.rect().intersect(&area);
+        let mut y = region.y0;
+        while y < region.y1 {
+            let y1 = y.saturating_add(PATCH).min(region.y1);
+            let mut x = region.x0;
+            while x < region.x1 {
+                if interrupt.cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                let x1 = x.saturating_add(PATCH).min(region.x1);
+                let patch = Rect::new(x, y, x1, y1);
+                // Missing tiles are constant. Only a patch whose halo reaches stored
+                // pixels can differ, even when two stored tiles are very far apart.
+                if patch.inflate(1).intersect(&area).tiles().any(|tile| source.tile(tile).is_some()) {
+                    smooth_patch(&source, &mut output, patch, area, f64::from(amount) / 100.0)?;
+                }
+                x = x1;
+            }
+            y = y1;
+        }
+    }
+    Ok(output)
+}
+
+fn smooth_patch(source: &Surface, output: &mut Surface, patch: Rect, area: Rect, mix: f64) -> Result<(), AllocationError> {
+    let read = patch.inflate(1).intersect(&area);
+    let samples = source.try_read_region(read)?;
+    let channels = source.channels();
+    let colours = source.format().mode.color_channels();
+    let alpha = source.format().alpha.then_some(colours);
+    let len = (patch.width() as usize).checked_mul(patch.height() as usize).and_then(|n| n.checked_mul(channels)).ok_or(AllocationError::SizeOverflow)?;
+    let mut result = Vec::new();
+    let mut changed = false;
+    result.try_reserve_exact(len).map_err(|_| AllocationError::NotEnoughMemory { bytes: len.saturating_mul(std::mem::size_of::<f32>()) })?;
+    let pixel = |x: i32, y: i32| -> Result<&[f32], AllocationError> {
+        let x = x.clamp(read.x0, read.x1 - 1).abs_diff(read.x0) as usize;
+        let y = y.clamp(read.y0, read.y1 - 1).abs_diff(read.y0) as usize;
+        let start =
+            y.checked_mul(read.width() as usize).and_then(|n| n.checked_add(x)).and_then(|n| n.checked_mul(channels)).ok_or(AllocationError::SizeOverflow)?;
+        samples.get(start..start.checked_add(channels).ok_or(AllocationError::SizeOverflow)?).ok_or(AllocationError::SizeOverflow)
+    };
+    for y in patch.y0..patch.y1 {
+        for x in patch.x0..patch.x1 {
+            let centre = pixel(x, y)?;
+            let centre_alpha = alpha.and_then(|a| centre.get(a)).copied().unwrap_or(1.0);
+            for (channel, &original) in centre.iter().enumerate() {
+                if Some(channel) == alpha || centre_alpha <= 0.0 || !centre_alpha.is_finite() || !original.is_finite() {
+                    result.push(original);
+                    continue;
+                }
+                let mut weighted = 0.0f64;
+                let mut weight = 0.0f64;
+                for (dy, wy) in [(-1, 1.0), (0, 2.0), (1, 1.0)] {
+                    for (dx, wx) in [(-1, 1.0), (0, 2.0), (1, 1.0)] {
+                        let neighbour = pixel(x.saturating_add(dx), y.saturating_add(dy))?;
+                        let coverage = alpha.and_then(|a| neighbour.get(a)).copied().unwrap_or(1.0);
+                        let value = neighbour.get(channel).copied().ok_or(AllocationError::SizeOverflow)?;
+                        if coverage > 0.0 && coverage.is_finite() && value.is_finite() {
+                            let w = wx * wy * f64::from(coverage);
+                            weighted += f64::from(value) * w;
+                            weight += w;
+                        }
+                    }
+                }
+                let value = if weight > 0.0 { (f64::from(original) * (1.0 - mix) + weighted / weight * mix) as f32 } else { original };
+                changed |= value.to_bits() != original.to_bits();
+                result.push(value);
+            }
+        }
+    }
+    if changed { output.try_write_region(patch, &result) } else { Ok(()) }
+}
+
+#[cfg(test)]
+#[path = "resize_noise_tests.rs"]
+mod tests;

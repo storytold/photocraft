@@ -1,0 +1,144 @@
+use super::*;
+use crate::resample::{Resample, resize_surface_in_canvas};
+use photocraft_color::{ColorMode, PixelFormat, SampleType};
+
+const BUDGET: usize = 128 * 1024 * 1024;
+
+fn formats() -> impl Iterator<Item = PixelFormat> {
+    [ColorMode::Rgb, ColorMode::Grayscale, ColorMode::Cmyk, ColorMode::Lab]
+        .into_iter()
+        .flat_map(|mode| SampleType::ALL.into_iter().map(move |sample| PixelFormat::new(mode, sample, true)))
+}
+
+fn noise(format: PixelFormat, area: Rect) -> Surface {
+    let mut surface = Surface::new(format);
+    let mut samples = Vec::new();
+    for y in area.y0..area.y1 {
+        for x in area.x0..area.x1 {
+            for channel in 0..format.mode.color_channels() {
+                samples.push(if (x + y + channel as i32) % 2 == 0 { 0.25 } else { 0.75 });
+            }
+            if format.alpha {
+                samples.push(1.0);
+            }
+        }
+    }
+    surface.try_write_region(area, &samples).unwrap();
+    surface
+}
+
+fn bits(surface: &Surface, area: Rect) -> Vec<u32> {
+    surface.try_read_region(area).unwrap().into_iter().map(f32::to_bits).collect()
+}
+
+#[test]
+fn zero_returns_the_exact_existing_preserve_details_result_without_a_budget() {
+    for format in formats() {
+        let input = noise(format, Rect::new(0, 0, 4, 4));
+        let resized = resize_surface_in_canvas(&input, 2.0, 2.0, Resample::PreserveDetails, Rect::new(0, 0, 4, 4));
+        let area = Rect::new(0, 0, 8, 8);
+        let expected = bits(&resized, area);
+        let generation = resized.generation();
+        let output = reduce_noise(resized, area, 0, 0, &Interrupt::NONE).unwrap();
+        assert_eq!(output.generation(), generation, "{format:?}");
+        assert_eq!(output.format(), format);
+        assert_eq!(bits(&output, area), expected, "{format:?}");
+    }
+}
+
+#[test]
+fn increasing_amount_reduces_flat_patch_variance_in_each_native_model_and_depth() {
+    let area = Rect::new(0, 0, 32, 32);
+    for format in formats() {
+        let source = noise(format, area);
+        let mut previous = f64::INFINITY;
+        for amount in [0, 25, 50, 100] {
+            let output = reduce_noise(source.clone(), area, amount, BUDGET, &Interrupt::NONE).unwrap();
+            let samples = output.try_read_region(Rect::new(2, 2, 30, 30)).unwrap();
+            let variance: f64 = samples.chunks_exact(format.channels()).map(|p| (f64::from(p[0]) - 0.5).powi(2)).sum();
+            assert!(variance < previous, "{format:?} amount {amount}: {variance} >= {previous}");
+            previous = variance;
+            assert_eq!(output.format(), format);
+        }
+    }
+}
+
+#[test]
+fn alpha_and_fully_transparent_hidden_colours_are_unchanged() {
+    let area = Rect::new(0, 0, 8, 8);
+    for format in formats() {
+        let mut source = noise(format, area);
+        let mut samples = source.try_read_region(area).unwrap();
+        for (i, pixel) in samples.chunks_exact_mut(format.channels()).enumerate() {
+            *pixel.last_mut().unwrap() = if i % 3 == 0 { 0.0 } else { (i % 5) as f32 / 4.0 };
+        }
+        source.try_write_region(area, &samples).unwrap();
+        let before = source.try_read_region(area).unwrap();
+        let output = reduce_noise(source, area, 100, BUDGET, &Interrupt::NONE).unwrap();
+        let after = output.try_read_region(area).unwrap();
+        for (before, after) in before.chunks_exact(format.channels()).zip(after.chunks_exact(format.channels())) {
+            assert_eq!(before.last().unwrap().to_bits(), after.last().unwrap().to_bits());
+            if before.last() == Some(&0.0) {
+                assert_eq!(before, after, "hidden colours in {format:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn kernel_crosses_a_tile_boundary_and_preserves_pixels_outside_the_requested_area() {
+    let format = PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false);
+    let mut source = Surface::new(format);
+    source.write_pixel(255, 10, &[1.0]);
+    source.write_pixel(-300, -300, &[0.75]);
+    let outside = bits(&source, Rect::new(-301, -301, -298, -298));
+    let output = reduce_noise(source, Rect::new(0, 0, 512, 32), 100, BUDGET, &Interrupt::NONE).unwrap();
+    assert_eq!(output.try_read_region(Rect::new(254, 9, 257, 12)).unwrap(), [0.0625, 0.125, 0.0625, 0.125, 0.25, 0.125, 0.0625, 0.125, 0.0625]);
+    assert_eq!(bits(&output, Rect::new(-301, -301, -298, -298)), outside);
+}
+
+#[test]
+fn sparse_distant_tiles_do_not_materialize_the_gap_or_change_the_default() {
+    let format = PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false);
+    let mut source = Surface::with_default(format, &[0.125]);
+    source.write_pixel(-1_000_000, 10, &[1.0]);
+    source.write_pixel(1_000_000, 10, &[1.0]);
+    let output = reduce_noise(source, Rect::new(-1_000_010, 0, 1_000_010, 32), 100, BUDGET, &Interrupt::NONE).unwrap();
+    assert!(output.tile_count() <= 18);
+    assert!(output.tile(TileCoord::new(0, 0)).is_none());
+    assert_eq!(output.default_pixel(), [0.125]);
+    assert_eq!(output.try_read_region(Rect::new(0, 10, 1, 11)).unwrap(), [0.125]);
+}
+
+#[test]
+fn budget_invalid_amount_and_cancellation_refuse_before_publication() {
+    let area = Rect::new(0, 0, 8, 8);
+    let source = noise(PixelFormat::RGBA8, area);
+    let expected = bits(&source, area);
+    assert!(matches!(reduce_noise(source.clone(), area, 101, BUDGET, &Interrupt::NONE), Err(Error::InvalidAmount)));
+    assert!(matches!(reduce_noise(source.clone(), area, 50, 0, &Interrupt::NONE), Err(Error::BudgetExceeded { .. })));
+    let interrupt = Interrupt::new(&|| true, &|_| {});
+    assert!(matches!(reduce_noise(source.clone(), area, 50, BUDGET, &interrupt), Err(Error::Cancelled)));
+    assert_eq!(bits(&source, area), expected);
+}
+
+#[test]
+fn finite_float_colour_values_outside_unit_range_are_not_clamped() {
+    let format = PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false);
+    let mut source = Surface::with_default(format, &[2.0]);
+    source.write_pixel(2, 2, &[4.0]);
+    let output = reduce_noise(source, Rect::new(0, 0, 5, 5), 100, BUDGET, &Interrupt::NONE).unwrap();
+    assert_eq!(output.try_read_region(Rect::new(2, 2, 3, 3)).unwrap(), [2.5]);
+}
+
+#[test]
+fn extreme_valid_coordinates_keep_the_fixed_halo_bounded() {
+    let format = PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false);
+    for area in [Rect::new(i32::MAX - 4, 0, i32::MAX, 4), Rect::new(i32::MIN, 0, i32::MIN + 4, 4)] {
+        let mut source = Surface::new(format);
+        source.write_pixel(area.x0 + 1, 1, &[1.0]);
+        let output = reduce_noise(source, area, 100, BUDGET, &Interrupt::NONE).unwrap();
+        assert_eq!(output.try_read_region(Rect::new(area.x0 + 1, 1, area.x0 + 2, 2)).unwrap(), [0.25]);
+        assert!(output.tile_count() <= 9);
+    }
+}

@@ -75,6 +75,7 @@ pub mod remove;
 mod render;
 pub mod render2;
 pub mod resample;
+pub mod resize_noise;
 pub mod retouch;
 pub mod scancrop;
 pub mod seam;
