@@ -395,7 +395,6 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     rows
 }
 
-<<<<<<< HEAD
 /// View › Pixel Aspect Ratio lists the user's list: the factory entries they deleted go, and the saved ratios follow
 /// the rest after a separator, as `Name (factor)`.
 fn pixel_aspect_rows(app: &PhotocraftApp, rows: &mut Vec<Row>) {
@@ -418,7 +417,8 @@ fn pixel_aspect_rows(app: &PhotocraftApp, rows: &mut Vec<Row>) {
     }
     let Some(last) = rows.iter().rposition(|r| r.path == path) else { return };
     rows.splice(last + 1..last + 1, std::iter::once(Row::separator(&path)).chain(saved));
-=======
+}
+
 /// A run started with Use Legacy Undo Shortcuts (#18435): Edit's top block is the ⌘Z entry, named for what it
 /// undoes or redoes, then Step Forward and Step Backward, with no separate Undo and Redo.
 fn legacy_undo_block(app: &PhotocraftApp, rows: &mut Vec<Row>) {
@@ -435,7 +435,6 @@ fn legacy_undo_block(app: &PhotocraftApp, rows: &mut Vec<Row>) {
         }
         rows.insert(at + 1 + k, with_state(app, id, row));
     }
->>>>>>> refs/sm/23363
 }
 
 /// [`base_rows`] as the menus show them: Layer › New's two Background entries narrowed to the one that applies, then

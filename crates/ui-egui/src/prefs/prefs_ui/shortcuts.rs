@@ -13,13 +13,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use craft::behavior::IconId;
 use craft::keymap::import::kys;
-<<<<<<< HEAD
 use craft::keymap::{
     Binding, Builtins, CommandDef, CommandKind, CommandRef, ImportOptions, Keymap, NoneDefined, Overrides, Platform, Profiles, Scopes, reserved,
 };
-=======
-use craft::keymap::{Binding, Builtins, CommandDef, CommandRef, ImportOptions, Keymap, NoneDefined, Overrides, Profiles, Scopes, reserved};
->>>>>>> refs/sm/23363
 use craft::menu::Row;
 use craft::menu::shortcuts::{
     Area, CellEdit, ConflictMode, DialogState, DialogTab, Format, Options, Outcome, ShortcutWords, ShortcutsDialog, UndoButtons, kys_error_text,
