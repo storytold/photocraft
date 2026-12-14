@@ -266,10 +266,63 @@ fn remove_entry_if_current(dir: &Path, lease: &RecoveryLease) -> Result<()> {
         Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
         Err(std::sync::TryLockError::WouldBlock) => return Err(recovery_busy()),
     };
-    remove_entry_for_target(dir, &mut target)
+    let result = remove_entry_for_target(dir, &mut target);
+    if let Err(error) = result {
+        if let Err(intent_error) = record_discard_intent(dir, &target) {
+            return Err(std::io::Error::other(format!("{error}; could not remember the recovery discard: {intent_error}")).into());
+        }
+        return Err(error);
+    }
+    Ok(())
 }
 
 const DISCARDED_SUFFIX: &str = ".recovery-discarded";
+const DISCARD_INTENT_SUFFIX: &str = ".recovery-discard-intent";
+
+fn record_discard_intent(dir: &Path, target: &RecoveryTarget) -> Result<()> {
+    if target.unreadable_at_open || sanitize(&target.key) != target.key {
+        return Ok(());
+    }
+    let key_hash = recovery_key_hash(&target.key);
+    for digest in target.manifest.iter().chain(&target.attempted_manifest) {
+        let intent = dir.join(format!(".{key_hash}-{digest}{DISCARD_INTENT_SUFFIX}"));
+        crate::atomic::atomic_write_no_follow(&intent, target.key.as_bytes())?;
+    }
+    Ok(())
+}
+
+/// Retry saved intents before listing recoverable snapshots. A still-busy intent
+/// filters only its own committed digest, never a replacement with the same key.
+fn replay_discard_intents(dir: &Path) -> BTreeSet<(String, Hash)> {
+    let mut pending = BTreeSet::new();
+    let Ok(entries) = std::fs::read_dir(dir) else { return pending };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some((key_hash, digest)) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix('.'))
+            .and_then(|name| name.strip_suffix(DISCARD_INTENT_SUFFIX))
+            .and_then(|identity| identity.split_once('-'))
+        else {
+            continue;
+        };
+        if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            continue;
+        }
+        let path = entry.path();
+        let Some(key) = read_sidecar_bounded(&path, 1024).and_then(|bytes| String::from_utf8(bytes).ok()) else { continue };
+        if sanitize(&key) != key || recovery_key_hash(&key) != key_hash {
+            continue;
+        }
+        let digest = digest.to_owned();
+        if remove_entry_if_snapshot(dir, &key, &digest).is_ok() {
+            let _ = std::fs::remove_file(path);
+        } else {
+            pending.insert((key, digest));
+        }
+    }
+    pending
+}
 
 fn remove_entry_if_snapshot(dir: &Path, key: &str, expected: &Hash) -> Result<()> {
     remove_entry_for_target(dir, &mut RecoveryTarget::new(key.into(), Some(expected.clone())))
@@ -642,18 +695,35 @@ fn read_sidecar_bounded(path: &Path, max: usize) -> Option<Vec<u8>> {
 /// document's first sidecar while the listing runs, and judging the bundle and the sidecar as
 /// each name came up listed that bundle twice, or not at all.
 pub fn list_recovery(recovery_dir: &Path) -> Vec<RecoveryEntry> {
-    list_recovery_entries(recovery_dir, recovery_entry)
+    list_recovery_entries(recovery_dir, false).entries
+}
+
+/// A recovery listing can contain unreadable snapshots alongside valid ones.
+#[derive(Default)]
+pub struct RecoveryDiscovery {
+    pub entries: Vec<RecoveryEntry>,
+    pub unreadable: Vec<(String, FormatError)>,
+}
+
+/// Discover startup snapshots without assigning ownership to unreadable entries.
+pub fn discover_recovery(recovery_dir: &Path) -> RecoveryDiscovery {
+    let pending = replay_discard_intents(recovery_dir);
+    let mut listing = list_recovery_entries(recovery_dir, false);
+    if !pending.is_empty() {
+        listing.entries.retain(|entry| !pending.contains(&(entry.info.key.clone(), entry.committed_manifest.clone())));
+    }
+    listing
 }
 
 /// Reopen the updated editor's private profile. Its committed snapshot and metadata
 /// can be newer than the sidecar if the app stopped between those publications.
 pub fn list_updated_recovery(recovery_dir: &Path) -> Vec<RecoveryEntry> {
-    list_recovery_entries(recovery_dir, updated_recovery_entry)
+    list_recovery_entries(recovery_dir, true).entries
 }
 
-fn list_recovery_entries(recovery_dir: &Path, entry: fn(&Path, &str) -> Option<RecoveryEntry>) -> Vec<RecoveryEntry> {
+fn list_recovery_entries(recovery_dir: &Path, updated_profile: bool) -> RecoveryDiscovery {
     let Ok(rd) = std::fs::read_dir(recovery_dir) else {
-        return Vec::new();
+        return RecoveryDiscovery::default();
     };
     let keys: BTreeSet<String> = rd
         .flatten()
@@ -662,22 +732,25 @@ fn list_recovery_entries(recovery_dir: &Path, entry: fn(&Path, &str) -> Option<R
             name.strip_suffix(".json").or_else(|| name.strip_suffix(".pcraft")).map(str::to_string)
         })
         .collect();
-    let mut out: Vec<_> = keys.iter().filter_map(|key| entry(recovery_dir, key)).collect();
-    out.sort_by(|a, b| b.info.saved_at.cmp(&a.info.saved_at).then(a.info.key.cmp(&b.info.key)));
+    let mut out = RecoveryDiscovery::default();
+    for key in keys {
+        match read_recovery_entry(recovery_dir, &key, updated_profile) {
+            Ok(Some(entry)) => out.entries.push(entry),
+            Ok(None) => {}
+            Err(error) => out.unreadable.push((key, error)),
+        }
+    }
+    out.entries.sort_by(|a, b| b.info.saved_at.cmp(&a.info.saved_at).then(a.info.key.cmp(&b.info.key)));
     out
 }
 
 fn recovery_entry(recovery_dir: &Path, key: &str) -> Option<RecoveryEntry> {
-    read_recovery_entry(recovery_dir, key, false)
+    read_recovery_entry(recovery_dir, key, false).ok().flatten()
 }
 
-fn updated_recovery_entry(recovery_dir: &Path, key: &str) -> Option<RecoveryEntry> {
-    read_recovery_entry(recovery_dir, key, true)
-}
-
-fn read_recovery_entry(recovery_dir: &Path, key: &str, updated_profile: bool) -> Option<RecoveryEntry> {
+fn read_recovery_entry(recovery_dir: &Path, key: &str, updated_profile: bool) -> Result<Option<RecoveryEntry>> {
     let bundle = recovery_bundle(recovery_dir, key);
-    let (manifest, saved_at, committed_manifest) = committed_manifest(&bundle, key)?;
+    let Some((manifest, saved_at, committed_manifest)) = committed_manifest(&bundle, key)? else { return Ok(None) };
     let crate::manifest::DocM { name, committed_recovery, .. } = manifest.document;
     let sidecar = recovery_dir.join(format!("{key}.json"));
     let fallback = || RecoveryInfo {
@@ -693,31 +766,30 @@ fn read_recovery_entry(recovery_dir: &Path, key: &str, updated_profile: bool) ->
     let info = if let Some(metadata) = committed_recovery.filter(|info| updated_profile || info.get("update_file").is_none()) {
         serde_json::from_value::<RecoveryInfo>(metadata).ok().filter(|info| info.key == key).unwrap_or_else(fallback)
     } else if let Some(bytes) = read_sidecar_bounded(&sidecar, 1 << 20) {
-        let mut info = serde_json::from_slice::<RecoveryInfo>(&bytes).ok().filter(|info| info.key == key)?;
+        let Some(mut info) = serde_json::from_slice::<RecoveryInfo>(&bytes).ok().filter(|info| info.key == key) else { return Ok(None) };
         if updated_profile {
             // A legacy sidecar never authorizes attaching a later protected file revision.
             info.update_file = None;
         }
         info
-    } else if metadata_if_present(&sidecar).ok()?.is_none() {
+    } else if metadata_if_present(&sidecar)?.is_none() {
         fallback()
     } else {
-        return None;
+        return Ok(None);
     };
-    Some(RecoveryEntry { info, bundle, committed_manifest })
+    Ok(Some(RecoveryEntry { info, bundle, committed_manifest }))
 }
 
-fn committed_manifest(bundle: &Path, key: &str) -> Option<(crate::Manifest, u64, Hash)> {
-    if key.is_empty() || sanitize(key) != key || !std::fs::symlink_metadata(bundle).is_ok_and(|m| m.is_dir()) {
-        return None;
+fn committed_manifest(bundle: &Path, key: &str) -> Result<Option<(crate::Manifest, u64, Hash)>> {
+    if key.is_empty() || sanitize(key) != key || !metadata_if_present(bundle)?.is_some_and(|m| m.is_dir()) {
+        return Ok(None);
     }
-    let meta = std::fs::symlink_metadata(bundle.join(crate::store::MANIFEST)).ok().filter(|m| m.is_file())?;
+    let Some(meta) = metadata_if_present(&bundle.join(crate::store::MANIFEST))? else { return Ok(None) };
     let opts = crate::LoadOptions::default();
-    let source = crate::store::DirSource::new(bundle, &opts).ok()?;
-    let raw = source.get(crate::store::MANIFEST, opts.max_manifest_bytes).ok()?;
-    let manifest = crate::store::read_manifest_bytes(&raw, &opts).ok()?;
+    let Some(raw) = recovery_manifest_bytes(bundle, &opts)? else { return Ok(None) };
+    let manifest = crate::store::read_manifest_bytes(&raw, &opts)?;
     let saved_at = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
-    Some((manifest, saved_at, crate::store::hash_bytes(&raw)))
+    Ok(Some((manifest, saved_at, crate::store::hash_bytes(&raw))))
 }
 
 fn recover_if_current(entry: &RecoveryEntry) -> Result<Option<Document>> {
@@ -742,11 +814,16 @@ pub fn recover_latest(recovery_dir: &Path, entry: RecoveryEntry) -> Result<(Reco
     if sanitize(&entry.info.key) != entry.info.key || entry.bundle != recovery_bundle(recovery_dir, &entry.info.key) {
         return Err(FormatError::corrupt("recovery entry belongs to a different folder"));
     }
-    if let Some(doc) = recover_if_current(&entry)? {
-        return Ok((entry, doc));
-    }
-    let current =
-        recovery_entry(recovery_dir, &entry.info.key).ok_or_else(|| FormatError::corrupt("the recovery snapshot changed and could not be rediscovered"))?;
+    let failure = match recover_if_current(&entry) {
+        Ok(Some(doc)) => return Ok((entry, doc)),
+        Ok(None) => None,
+        Err(error) => Some(error),
+    };
+    // A writer may retire an old tile while this reader is decoding it. Retry only
+    // a newer committed snapshot, with the metadata that belongs to that snapshot.
+    let current = recovery_entry(recovery_dir, &entry.info.key)
+        .filter(|current| failure.is_none() || current.committed_manifest != entry.committed_manifest)
+        .ok_or_else(|| failure.unwrap_or_else(|| FormatError::corrupt("the recovery snapshot changed and could not be rediscovered")))?;
     let doc = recover(&current)?;
     Ok((current, doc))
 }
@@ -1014,7 +1091,7 @@ fn sweep_orphans(recovery_dir: &Path, min_age: std::time::Duration) {
                 && let Ok(lock) = open_recovery_lock(recovery_dir, key)
                 && lock.try_lock().is_ok()
             {
-                let _ = remove_discarded_bundle(&path);
+                let _ = sweep_retired_bundle(recovery_dir, &path, key, snapshot);
             }
             continue;
         }
@@ -1053,6 +1130,27 @@ fn sweep_orphans(recovery_dir: &Path, min_age: std::time::Duration) {
             }
         }
     }
+}
+
+/// The retirement directory is the retry record. Do not drop it while its sidecar still needs cleanup.
+/// The caller holds the same key lock used by writers and explicit discards.
+#[cfg(not(target_arch = "wasm32"))]
+fn sweep_retired_bundle(recovery_dir: &Path, retired: &Path, key_hash: &str, retired_digest: &str) -> Result<()> {
+    for entry in std::fs::read_dir(recovery_dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(key) = name.to_str().and_then(|name| name.strip_suffix(".json")) else { continue };
+        if key.is_empty() || sanitize(key) != key || recovery_key_hash(key) != key_hash {
+            continue;
+        }
+        match snapshot_digest(&recovery_bundle(recovery_dir, key))? {
+            None => remove_recovery_sidecar(&entry.path())?,
+            Some(current) if current == retired_digest => return Ok(()),
+            Some(_) => {}
+        }
+        break;
+    }
+    remove_discarded_bundle(retired)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1105,6 +1203,70 @@ mod tests {
         layer.surface_mut().unwrap().write_pixel(x, 0, &[1.0, 0.0, 0.0, 1.0]);
         doc.layers.push(layer);
         Arc::new(doc)
+    }
+
+    #[test]
+    fn discovery_reports_a_damaged_manifest_and_still_lists_the_valid_snapshot() {
+        let dir = std::env::temp_dir().join(format!("pcraft-recovery-discovery-{}", new_recovery_token()));
+        let saver = Autosaver::new(&dir, "valid");
+        saver.request(recovery_test_doc(1, 1, photocraft_color::ColorMode::Rgb), 1, None, SaveOptions::default());
+        assert!(saver.flush().is_some_and(|result| result.is_ok()));
+        let damaged = recovery_bundle(&dir, "damaged");
+        std::fs::create_dir(&damaged).unwrap();
+        std::fs::write(damaged.join(crate::store::MANIFEST), b"{").unwrap();
+
+        let listing = discover_recovery(&dir);
+        assert_eq!(listing.entries.len(), 1);
+        assert_eq!(listing.entries[0].info.key, "valid");
+        assert_eq!(listing.unreadable.len(), 1);
+        assert_eq!(listing.unreadable[0].0, "damaged");
+        assert!(damaged.is_dir());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn busy_discard_survives_quit_and_does_not_hide_a_newer_snapshot() {
+        let dir = std::env::temp_dir().join(format!("pcraft-recovery-discard-intent-{}", new_recovery_token()));
+        let saver = Autosaver::new(&dir, "shared");
+        saver.request(recovery_test_doc(1, 1, photocraft_color::ColorMode::Rgb), 1, None, SaveOptions::default());
+        assert!(saver.flush().is_some_and(|result| result.is_ok()));
+        let entry = list_recovery(&dir).pop().unwrap();
+        let mut store = RecoveryStore::new(&dir);
+        store.adopt(1, &entry).unwrap();
+
+        let held = open_recovery_lock(&dir, &recovery_key_hash("shared")).unwrap();
+        held.try_lock().unwrap();
+        assert!(store.discard(1).is_err());
+        drop(store);
+        assert!(discover_recovery(&dir).entries.is_empty());
+        assert_eq!(list_recovery(&dir).len(), 1);
+        drop(held);
+
+        let saver = Autosaver::new(&dir, "shared");
+        saver.request(recovery_test_doc(2, 2, photocraft_color::ColorMode::Rgb), 2, None, SaveOptions::default());
+        assert!(saver.flush().is_some_and(|result| result.is_ok()));
+        let replacement = discover_recovery(&dir).entries.pop().unwrap();
+        assert_ne!(replacement.committed_manifest, entry.committed_manifest);
+        assert_eq!(replacement.info.revision, 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn orphan_sweep_keeps_retirement_until_sidecar_cleanup_succeeds() {
+        let dir = std::env::temp_dir().join(format!("pcraft-recovery-retired-sidecar-{}", new_recovery_token()));
+        let sidecar = dir.join("shared.json");
+        std::fs::create_dir_all(&sidecar).unwrap();
+        let retired = dir.join(format!(".{}-{}{DISCARDED_SUFFIX}", recovery_key_hash("shared"), "0".repeat(64)));
+        std::fs::create_dir(&retired).unwrap();
+
+        sweep_orphans(&dir, Duration::ZERO);
+        assert!(retired.is_dir());
+        std::fs::remove_dir(&sidecar).unwrap();
+        std::fs::write(&sidecar, b"old sidecar").unwrap();
+        sweep_orphans(&dir, Duration::ZERO);
+        assert!(!sidecar.exists());
+        assert!(!retired.exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

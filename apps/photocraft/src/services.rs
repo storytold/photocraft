@@ -249,7 +249,7 @@ fn recovery_services(dir: Option<PathBuf>) -> Services {
                 let _ = std::thread::Builder::new()
                     .name("recovery-discovery".into())
                     .spawn(move || {
-                        let _ = tx.send(photocraft_format::list_recovery(&dir));
+                        let _ = tx.send(photocraft_format::discover_recovery(&dir));
                     })
                     .map_err(|e| format!("Could not start recovery discovery: {e}"))?;
                 discovery = Some(rx);
@@ -262,6 +262,7 @@ fn recovery_services(dir: Option<PathBuf>) -> Services {
             };
             Ok(Some(
                 entries
+                    .entries
                     .into_iter()
                     .map(|entry| {
                         let store = store.clone();
@@ -284,6 +285,13 @@ fn recovery_services(dir: Option<PathBuf>) -> Services {
                             }),
                         }
                     })
+                    .chain(entries.unreadable.into_iter().map(|(key, error)| Recoverable {
+                        name: key.clone(),
+                        key,
+                        path: None,
+                        load: Box::new(move || Err(error.to_string())),
+                        adopt: Box::new(|_| Ok(())),
+                    }))
                     .collect(),
             ))
         })),
