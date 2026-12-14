@@ -3,6 +3,44 @@ use super::*;
 use photocraft_color::PixelFormat;
 use std::sync::Arc;
 
+#[test]
+fn mixer_brush_refuses_adjustment_content_and_still_paints_its_mask() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width":32,"height":32,"background":"#ffffff"})).unwrap();
+    s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    let current = s.active().unwrap();
+    let adjustment = current.active_layer.unwrap();
+    let history = current.history.past_len();
+    let center = |s: &Session| s.active().unwrap().doc.layer(adjustment).unwrap().mask.as_ref().unwrap().surface.rgba(16, 16)[0];
+    let before = center(&s);
+    let refused = "Could not use the Mixer Brush tool because the content of the layer is not directly editable.";
+    let paint = s.tools.mixer.clone();
+    let mut stroke = json!({"points":[[16,16]],"size":12,"target":"pixels","wet":0,"mix":0,"load":100,"flow":100,"color":"#000000"});
+    let err = s.execute("paint.mixerBrush", stroke.clone()).unwrap_err();
+    assert_eq!(err.to_string(), refused);
+    assert_eq!(s.active().unwrap().history.past_len(), history);
+    assert_eq!(center(&s), before);
+    assert_eq!(s.tools.mixer, paint);
+
+    stroke["target"] = json!("mask");
+    s.execute("paint.mixerBrush", stroke.clone()).unwrap();
+    assert!(center(&s) < before, "the black stroke paints the adjustment's mask");
+    assert_eq!(s.active().unwrap().history.past_len(), history + 1);
+
+    s.execute("layer.layerMask.delete", json!({})).unwrap();
+    let current = s.active().unwrap();
+    assert!(current.doc.layer(adjustment).unwrap().mask.is_none());
+    let history = current.history.past_len();
+    let paint = s.tools.mixer.clone();
+    let err = s.execute("paint.mixerBrush", stroke.clone()).unwrap_err();
+    assert_eq!(err.to_string(), "layer has no mask");
+    stroke["target"] = json!("pixels");
+    let err = s.execute("paint.mixerBrush", stroke).unwrap_err();
+    assert_eq!(err.to_string(), refused);
+    assert_eq!(s.active().unwrap().history.past_len(), history);
+    assert_eq!(s.tools.mixer, paint);
+}
+
 /// Build format-specific red/green sampling layers and an empty painting target.
 fn fixture(fmt: PixelFormat) -> Session {
     let mut s = crate::session();
@@ -125,13 +163,14 @@ fn mixer_live_current_layer_matches_reference_and_cancels() {
     assert_eq!(target(&s).rgba(30, 30)[3], 0.0, "clean brush must stay empty");
 }
 
-/// Sampling retains a spatial two-color load while leaving document pixels and history alone.
+/// Sampling retains a spatial two-color load while leaving document pixels alone (it adds one
+/// "Mixer Brush" history state, #11954).
 #[test]
-fn mixer_sample_is_spatial_and_never_edits_document() {
+fn mixer_sample_is_spatial_and_keeps_document_pixels() {
     let mut s = fixture(PixelFormat::RGBA8);
     let before = s.active().unwrap().doc.clone();
     s.execute("brush.mixer.sample", json!({"points":[[96,48]],"size":40,"brush":{"hardness":1.0,"pressureSize":false}})).unwrap();
-    assert!(std::sync::Arc::ptr_eq(&before, &s.active().unwrap().doc));
+    assert!(*before == *s.active().unwrap().doc);
     let load = s.tools.mixer.spatial.as_ref().unwrap();
     assert_eq!(load.len(), 4096);
     assert!(load.iter().any(|p| p[0] > 0.9 && p[1] < 0.1 && p[3] > 0.9));
@@ -228,7 +267,8 @@ fn mixer_prepared_commit_uses_displayed_pixels_and_rejects_stale_documents() {
     assert!(stale.prepare_commit(&mut s).is_err());
 }
 
-/// Load and clean affect tool state without dropping a floating selection or creating document history.
+/// Load and clean affect tool state without dropping a floating selection or creating document
+/// history (a sample drops it: `mixer_alt_click_history_tests`, #11954).
 #[test]
 fn mixer_load_commands_preserve_floating_selection_and_history() {
     let mut s = fixture(PixelFormat::RGBA8);
@@ -236,8 +276,7 @@ fn mixer_load_commands_preserve_floating_selection_and_history() {
     s.execute("select.float", json!({"dx":8,"dy":0,"copy":true})).unwrap();
     let doc = s.active().unwrap().doc.clone();
     let steps = s.active().unwrap().history.past_len();
-    for (command, params) in [("brush.mixer.sample", json!({"points":[[96,48]],"size":24})), ("brush.mixer.load", json!({})), ("brush.mixer.clean", json!({}))]
-    {
+    for (command, params) in [("brush.mixer.load", json!({})), ("brush.mixer.clean", json!({}))] {
         s.execute(command, params).unwrap();
         assert!(std::sync::Arc::ptr_eq(&doc, &s.active().unwrap().doc));
         assert_eq!(s.active().unwrap().history.past_len(), steps);
@@ -324,6 +363,36 @@ fn mixer_long_segments_are_interpolated_and_replay_matches_live() {
     }
 }
 
+/// A mouse endpoint takes the pose's rotation before the long segment from a pen point is
+/// interpolated, as the Brush tool does (#17628), with Pressure Override off or on.
+#[test]
+fn mixer_mouse_endpoint_takes_pose_rotation_before_interpolation() {
+    for override_pressure in [false, true] {
+        let s = fixture(PixelFormat::RGBA8);
+        let pen = StrokePoint { rotation: 45.0, ..StrokePoint::new(20.0, 48.0, 1.0) };
+        let points = [pen, StrokePoint::without_pressure(5020.0, 48.0)];
+        let p = json!({
+            "points": points, "seed": 71, "size": 8, "sampleAllLayers": false, "wet": 0, "mix": 0,
+            "load": 100, "color": "#ff0000", "brush": {
+                "roundness": 0.3, "smoothing": {"catchUpOnEnd": true},
+                "shapeDynamics": {"enabled": true, "angle": {"control": "rotation"}},
+                "pose": {"enabled": true, "rotation": 45, "overridePressure": override_pressure}
+            }
+        });
+        let live = LiveMixer::begin(&s, &p).unwrap();
+        let id = s.active().unwrap().active_layer.unwrap();
+        let expected = live.doc.layer(id).unwrap().surface().unwrap().clone();
+        let mut resolved = p.clone();
+        resolved["points"] = json!([pen, StrokePoint { x: 5020.0, ..pen }]);
+        let control = LiveMixer::begin(&s, &resolved).unwrap();
+        let label = format!("Pressure Override {override_pressure}");
+        assert_eq!(expected, *control.doc.layer(id).unwrap().surface().unwrap(), "{label}: the mouse endpoint paints as a pen turned like the pose");
+        resolved["points"] = json!([pen, StrokePoint { rotation: 0.0, ..StrokePoint::new(5020.0, 48.0, 1.0) }]);
+        let upright = LiveMixer::begin(&s, &resolved).unwrap();
+        assert_ne!(expected, *upright.doc.layer(id).unwrap().surface().unwrap(), "{label}: a pen at 0° paints differently");
+    }
+}
+
 /// Authorization, validation, unknown commands and missing targets all discard the single-use offer.
 #[test]
 fn mixer_prepared_offer_is_dropped_on_every_early_dispatch_failure() {
@@ -374,6 +443,7 @@ fn mixer_command_outgrows_the_preview_tile_budget_without_losing_the_stroke() {
 #[test]
 fn mixer_empty_samples_preserve_the_previous_load_and_document() {
     let mut s = fixture(PixelFormat::RGBA8);
+    s.execute("tools.setBrush", json!({"brush": {"mixer": {"loadAfterStroke": false}}})).unwrap();
     s.execute("brush.mixer.sample", json!({"points": [[96,48]], "size": 40})).unwrap();
     let state = s.tools.mixer.clone();
     let doc = s.active().unwrap().doc.clone();
@@ -397,7 +467,7 @@ fn mixer_rotated_hard_tip_samples_safely_and_preserves_the_document() {
         assert_eq!(load.len(), 4096);
         assert!(load.iter().any(|c| c[3] == 0.0));
         assert!(load.iter().any(|c| c[0] > 0.9 && c[3] > 0.9));
-        assert!(Arc::ptr_eq(&before, &s.active().unwrap().doc));
+        assert!(*before == *s.active().unwrap().doc);
     }
 }
 
@@ -467,4 +537,17 @@ fn mixer_command_paints_strokes_beyond_the_preview_sample_and_dab_budgets() {
         assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
         assert!(target(&s).rgba(100, 48)[0] > 0.9);
     }
+}
+
+/// #8666: a live Mixer stroke that starts small and is pushed far away is refused, unchanged.
+#[test]
+fn mixer_live_push_refuses_a_stroke_that_grows_too_large() {
+    let s = fixture(PixelFormat::RGBA8);
+    let mut live = LiveMixer::begin(&s, &json!({"points":[[40,48]],"size":8,"seed":3})).unwrap();
+    let (shown, bounds) = (live.doc.clone(), live.bounds());
+    let err = live.push(&[StrokePoint::new(900_000.0, 900_000.0, 1.0)]).unwrap_err().to_string();
+    assert!(err.contains("stroke too large"), "{err}");
+    assert!(Arc::ptr_eq(&live.doc, &shown), "a refused push leaves the preview alone");
+    assert_eq!(live.bounds(), bounds);
+    live.push(&[StrokePoint::new(60.0, 48.0, 1.0)]).unwrap();
 }

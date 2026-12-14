@@ -98,16 +98,28 @@ fn grayscale_cmyk_and_lab_patterns_are_refused_in_an_indexed_document_too() {
 /// green and blue quadrants on white, an RGB document converted with its exact palette) and Edit ›
 /// Define Pattern takes the pattern from that same document, so it carries its colour table
 /// (#13071). The active document is the Indexed one.
-fn indexed_doc_and_pattern(s: &mut Session) -> String {
+fn indexed_quadrants_doc(s: &mut Session, extra_color: Option<&str>) {
     s.execute("file.new", json!({"width": 64, "height": 64, "depth": 8, "mode": "rgb"})).unwrap();
     for (x, y, color) in [(0, 0, "#ff0000"), (10, 0, "#00ff00"), (0, 10, "#0000ff")] {
         s.execute("select.rect", json!({"x": x, "y": y, "width": 10, "height": 10})).unwrap();
         s.execute("edit.fill", json!({"color": color})).unwrap();
     }
+    if let Some(color) = extra_color {
+        s.execute("select.rect", json!({"x": 60, "y": 60, "width": 4, "height": 4})).unwrap();
+        s.execute("edit.fill", json!({"color": color})).unwrap();
+    }
     s.execute("select.deselect", json!({})).unwrap();
     to_indexed(s);
+}
+
+fn define_indexed_quadrants(s: &mut Session) -> String {
     let r = s.execute("edit.definePattern", json!({"name": "Indexed quadrants", "rect": [0, 0, 20, 20]})).unwrap();
     r["pattern"].as_str().unwrap().to_string()
+}
+
+fn indexed_doc_and_pattern(s: &mut Session) -> String {
+    indexed_quadrants_doc(s, None);
+    define_indexed_quadrants(s)
 }
 
 #[test]
@@ -195,6 +207,79 @@ fn define_pattern_records_the_indexed_documents_colour_table() {
     assert_eq!(s.patterns.items.iter().find(|q| q.id == pat).unwrap().source_table, own);
     let rgb = quadrants(&mut s, "rgb");
     assert_eq!(s.patterns.items.iter().find(|q| q.id == rgb).unwrap().source_table, None, "an RGB source has no table");
+}
+
+#[test]
+fn equal_indexed_tiles_with_different_tables_keep_distinct_pattern_ids() {
+    let mut s = crate::session();
+    let first = indexed_doc_and_pattern(&mut s);
+    indexed_quadrants_doc(&mut s, Some("#112a5b"));
+    let second = define_indexed_quadrants(&mut s);
+    let a = s.patterns.items.iter().find(|p| p.id == first).unwrap();
+    let b = s.patterns.items.iter().find(|p| p.id == second).unwrap();
+    assert_eq!((a.name.as_str(), a.width, a.height), (b.name.as_str(), b.width, b.height));
+    assert_eq!(a.surface.read_region(a.rect()), b.surface.read_region(b.rect()), "both definitions use the same pixels");
+    assert_ne!(first, second);
+    assert_ne!(a.source_table, b.source_table);
+    let count = s.patterns.items.len();
+    assert_eq!(define_indexed_quadrants(&mut s), second, "the same table still deduplicates");
+    assert_eq!(s.patterns.items.len(), count);
+
+    assert_eq!(press_refusal(&s, &stroke(&first, false)).as_deref(), Some(INDEXED_REFUSAL));
+    assert_eq!(press_refusal(&s, &stroke(&second, false)), None);
+    let (before, steps) = state(&s);
+    s.execute("paint.patternStamp", stroke(&second, false)).unwrap();
+    let (after, after_steps) = state(&s);
+    assert_ne!(before, after);
+    assert_eq!(after_steps, steps + 1);
+    assert!(s.set_active(0));
+    assert_eq!(press_refusal(&s, &stroke(&first, false)), None, "the first pattern's provenance stays intact");
+    assert_eq!(press_refusal(&s, &stroke(&second, false)).as_deref(), Some(INDEXED_REFUSAL));
+}
+
+#[test]
+fn redefining_an_indexed_tile_reuses_its_compatible_legacy_id() {
+    let mut s = crate::session();
+    let id = indexed_doc_and_pattern(&mut s);
+    let entry = s.patterns.items.iter_mut().find(|p| p.id == id).unwrap();
+    let legacy_id = Pattern::new(entry.name.clone(), entry.surface.clone(), entry.width, entry.height).id;
+    entry.id = legacy_id.clone();
+    let count = s.patterns.items.len();
+    assert_eq!(define_indexed_quadrants(&mut s), legacy_id);
+    assert_eq!(s.patterns.items.len(), count);
+    assert_eq!(press_refusal(&s, &stroke(&legacy_id, false)), None);
+}
+
+#[test]
+fn redefining_an_imported_palette_scoped_tile_restores_its_source_table() {
+    let mut s = crate::session();
+    let id = indexed_doc_and_pattern(&mut s);
+    let entry = s.patterns.items.iter().position(|p| p.id == id).unwrap();
+    let stored = s.patterns.items.remove(entry);
+    let bytes = photocraft_io::pattern_map::write_pat(&[stored]).unwrap();
+    s.execute("pattern.import", json!({"data": photocraft_paint::tile::b64_encode(&bytes)})).unwrap();
+    let fill = s.execute("layer.newFillLayer.pattern", json!({"pattern": id})).unwrap();
+    s.execute("layer.hideLayers", json!({"layer": fill["layer"]})).unwrap();
+    let st = s.active().unwrap();
+    let embedded = st.doc.patterns.iter().find(|p| p.id == id).unwrap().clone();
+    let steps = st.history.past_len();
+    assert_eq!(embedded.source_mode, None);
+    assert_eq!(press_refusal(&s, &stroke(&id, false)).as_deref(), Some(INDEXED_REFUSAL));
+    let count = s.patterns.items.len();
+    let revision = s.patterns.pixels_rev;
+    assert_eq!(define_indexed_quadrants(&mut s), id);
+    assert_eq!(s.patterns.items.len(), count);
+    assert_eq!(s.patterns.pixels_rev, revision + 1, "replacing a stored tile invalidates its cached copy");
+    let st = s.active().unwrap();
+    let repaired = st.doc.patterns.iter().find(|p| p.id == id).unwrap();
+    assert_eq!(repaired.name, embedded.name);
+    assert_eq!(repaired.surface.read_region(repaired.rect()), embedded.surface.read_region(embedded.rect()));
+    assert_eq!(st.history.past_len(), steps + 1);
+    assert_eq!(press_refusal(&s, &stroke(&id, false)), None);
+    assert!(s.undo());
+    assert_eq!(press_refusal(&s, &stroke(&id, false)).as_deref(), Some(INDEXED_REFUSAL));
+    assert!(s.redo());
+    assert_eq!(press_refusal(&s, &stroke(&id, false)), None);
 }
 
 /// An Indexed-source pattern saved before the colour table was recorded (an older `.pcraft` or

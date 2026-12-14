@@ -20,10 +20,23 @@ use crate::color_cmds::swatch_in_doc;
 use crate::commands::{cmyk_param, color_param, layer_param, parse_blend};
 use crate::content_sampling::{content_aware, content_aware_options};
 pub use crate::pixel_fill::greyed_modes;
-use crate::pixel_fill::{Blend, Source, blend_into, check_mode_available, keep_in_color_table, read_rgba, snap_black_white};
+use crate::pixel_fill::{Blend, Source, blend_into, check_mode_available, keep_in_color_table, snap_black_white};
 use crate::{EngineError, Result, Session};
 
 const CMD: &str = "edit.fill";
+
+/// Most bytes of the one buffer a pattern fill renders its area into (16 per pixel): 4 GiB, so the
+/// 20,000 x 20,000 px (6.4 GB) area of #22563 is refused rather than asked of the allocator; less
+/// where the target allows less ([`pattern_render_limit`]).
+const MAX_PATTERN_RENDER_BYTES: u64 = pattern_render_limit(crate::allocation::MAX_DENSE_BYTES, photocraft_io::memory::MAX_SINGLE_ALLOCATION);
+
+/// The pattern render budget on a target whose commands hold `dense` bytes of dense buffers and
+/// whose one allocation holds `single_allocation`: never above either, so on wasm32 (2 GiB and
+/// 2 GiB - 1) the render is refused before `Vec::with_capacity` or `vec!` would abort.
+const fn pattern_render_limit(dense: u64, single_allocation: u64) -> u64 {
+    let limit = if dense < 4 << 30 { dense } else { 4 << 30 };
+    if single_allocation < limit { single_allocation } else { limit }
+}
 
 /// The `Preferences::dialogs` entry holding the colour of the last successful `color` fill, from any caller (the
 /// dialog, the control channel, the CLI, action playback): `{"color": "#rrggbb"}`, plus `"colorCmyk"` when the fill
@@ -160,9 +173,29 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
         .and_then(|id| st.doc.layer(id))
         .and_then(|l| l.surface())
         .map_or(doc_bounds, |surf| surf.content_bounds().union(&doc_bounds));
-    let area = sel.as_ref().map_or(whole, |m| m.content_bounds().intersect(&doc_bounds));
+    // With no selection a layer inside an artboard is filled over the board only, as in the
+    // reference application (#17467); masks and channels keep the whole canvas. So does a layer
+    // whose pixels reach past its board, a case not measured there (an empty layer is inside).
+    let board = id
+        .filter(|_| !crate::commands::is_mask_target(p))
+        .and_then(|id| {
+            let pixels = st.doc.layer(id)?.surface().map_or(Rect::EMPTY, |sf| sf.content_bounds());
+            let board = st.doc.artboard_of(id)?;
+            let rect = st.doc.layer(board)?.artboard()?.rect;
+            // Overlapping top-level boards, and a board inside the layer's board (a PSD can hold
+            // one), are not measured either: they keep the whole canvas.
+            let overlaps = st.doc.layers.iter().any(|l| l.id != board && l.artboard().is_some_and(|a| !a.rect.intersect(&rect).is_empty()));
+            let path = st.doc.path_of(id)?;
+            let nested = (2..path.len()).any(|n| path.get(..n).and_then(|p| st.doc.layer_at(p)).is_some_and(|l| l.artboard().is_some()));
+            (rect.contains_rect(&pixels) && !overlaps && !nested).then_some(rect)
+        })
+        .map_or(whole, |r| r.intersect(&whole));
+    let area = sel.as_ref().map_or(board, |m| m.content_bounds().intersect(&doc_bounds));
     let mut out = json!({ "contents": contents });
     let restore = contents == "history";
+    let how = How { mode, opacity, preserve, restore, threshold, inks, bitmap, table: table.clone() };
+    // The History source document, kept for the fill: its surface is read a tile at a time.
+    let history_doc;
     let source = match contents {
         // As the document takes the swatch: its gray profile's value in a Grayscale document (#11940, #17469).
         "foreground" => color_source(s, swatch_in_doc(s, s.tools.foreground), 0),
@@ -203,6 +236,10 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
             let space = photocraft_compose::pattern::PatternSpace::of_pixels(&st.doc);
             let tile = photocraft_compose::pattern::Tile::new_in(&pat, space).ok_or_else(|| bad("the pattern is empty or too large to paint"))?;
             out["pattern"] = json!(pat.id);
+            // The pattern is rendered over the whole area at once (straight RGBA f32, one allocation
+            // that aborts the app when it fails): with no selection that includes the layer's pixels
+            // off the canvas, which can be far away. Refused over a budget below the dense one.
+            crate::allocation::check_dense_within(area, 16, MAX_PATTERN_RENDER_BYTES, "filling with a pattern")?;
             // With a script the pattern is laid out tile by tile instead of repeated.
             if let Some(script) = script(p)? {
                 out["script"] = json!(script);
@@ -228,20 +265,20 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
         }
         "history" => {
             // A History panel row `state` or a `snapshot`, else the History Brush's source.
-            let source_doc = crate::history_source::paint_source(st, p, CMD)?;
-            if !crate::history_source::same_mode_and_depth(st, &source_doc) {
+            history_doc = crate::history_source::paint_source(st, p, CMD)?;
+            if !crate::history_source::same_mode_and_depth(st, &history_doc) {
                 return Err(EngineError::Other(
                     "Fill with History needs a source of the document's colour mode and bit depth: set a matching source in the History panel".into(),
                 ));
             }
-            match crate::channel_cmds::read_target_surface(source_doc.as_ref(), id, p) {
-                Ok(src) => Source::Pixels(area, read_rgba(src, area, "reading Fill's history source")?),
+            match crate::channel_cmds::read_target_surface(history_doc.as_ref(), id, p) {
+                Ok(src) => Source::Surface(src),
                 // A pixel layer the source state lacks (a new, duplicated or flattened layer) counts as transparent
                 // there, as in the reference application; the Background (after Flatten Image) takes white, not the
                 // background colour (#17465). Masks and channels the source lacks stay an error.
                 Err(_)
                     if let Some(lid) =
-                        id.filter(|&l| crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels && source_doc.layer(l).is_none()) =>
+                        id.filter(|&l| crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels && history_doc.layer(l).is_none()) =>
                 {
                     Source::Color(if st.doc.is_background(lid) { [1.0; 4] } else { [0.0; 4] })
                 }
@@ -258,12 +295,30 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
             let mirror = flag(p, "mirror", false)?;
             let rotate = flag(p, "rotationAdaptation", false)?;
             let lid = id.ok_or_else(|| EngineError::Other("no active layer".into()))?;
-            let surf = st.doc.layer(lid).and_then(|l| l.surface()).ok_or_else(|| EngineError::Other("Content-Aware fill needs a pixel layer".into()))?;
+            let surf = st.doc.layer(lid).and_then(|l| l.surface()).ok_or_else(|| EngineError::Other("Content-Aware fill needs a pixel layer".into()))?.clone();
             let seed = p.get("seed").and_then(Value::as_u64).unwrap_or(1);
             // The native Boolean enables quarter-turn candidates, within the existing mosaic cap.
             let rotations = if rotate { photocraft_algo::content_aware::rotation_level("full") } else { Vec::new() };
             let options = FillOptions { rotations, scale, mirror, ..content_aware_options(adapt, seed) };
-            content_aware(surf, sel, doc_bounds, &options)?
+            let (sel, p) = (sel.clone(), p.clone());
+            // A background job when started with `Session::start`, as Content-Aware Fill's own
+            // workspace is: filling a large selection takes seconds (18 s on an 84 MP photo), and
+            // the dialog stayed on screen with the window frozen meanwhile.
+            return crate::jobs::run(
+                s,
+                "Fill",
+                true,
+                move |ctx| {
+                    ctx.progress(0.0, "Fill");
+                    content_aware(&surf, &sel, doc_bounds, &options)
+                },
+                move |s, source| {
+                    if !area.is_empty() {
+                        apply(s, id, &p, area, &source, &how)?;
+                    }
+                    Ok(out)
+                },
+            );
         }
         _ => return Err(bad(format!("unknown contents `{contents}`"))),
     };
@@ -287,34 +342,7 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
         (_, source) => source,
     };
     if !area.is_empty() {
-        // The document's own CMYK profile converts the fill colour, like the compositor and brush.
-        let cmyk = crate::brush_cmds::doc_cmyk_space(s);
-        photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
-            s.edit("Fill", |doc, _| {
-                let sel = doc.selection.clone();
-                if inks {
-                    let blend = Blend { mode, opacity, keep_alpha: false, restore, threshold: false };
-                    // A pattern reaches the first ink only; the others come out white, as the reference fills them.
-                    let white = Source::Color([1.0; 4]);
-                    for (k, surf) in photocraft_engine_core::multichannel_cmds::inks_mut(doc).enumerate() {
-                        let src = if k > 0 && matches!(source, Source::Pixels(..)) { &white } else { &source };
-                        ink_fill(surf, area, src, sel.as_ref(), blend)?;
-                    }
-                    return Ok(());
-                }
-                let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
-                let pre = table.as_ref().map(|_| surf.clone());
-                blend_into(surf, area, &source, sel.as_ref(), Blend { mode, opacity, keep_alpha: preserve || lock, restore, threshold })?;
-                if bitmap {
-                    snap_black_white(surf, area, sel.as_ref())?;
-                }
-                // Patterns, history, Content-Aware and the other blend modes snap per pixel.
-                if let (Some(t), Some(pre)) = (&table, &pre) {
-                    keep_in_color_table(t, pre, surf, area, preserve || lock);
-                }
-                Ok(())
-            })
-        })?;
+        apply(s, id, p, area, &source, &how)?;
     }
     if let Some(entry) = remembered
         && s.prefs().dialogs.get(REMEMBERED_COLOR) != Some(&entry)
@@ -322,6 +350,61 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
         s.prefs.edit(|prefs| prefs.dialogs.insert(REMEMBERED_COLOR.into(), entry));
     }
     Ok(out)
+}
+
+/// How Fill blends its contents: the dialog's mode, opacity and Preserve Transparency, whether a
+/// History fill restores transparency too, and how the document takes it (ink channels, Bitmap,
+/// an Indexed colour table).
+#[derive(Clone)]
+struct How {
+    mode: BlendMode,
+    opacity: f32,
+    preserve: bool,
+    restore: bool,
+    threshold: bool,
+    inks: bool,
+    bitmap: bool,
+    table: Option<photocraft_doc::ColorTable>,
+}
+
+/// `source` blended into the target over `area` (weighted by the selection), as one history step.
+fn apply(s: &mut Session, id: Option<photocraft_doc::LayerId>, p: &Value, area: Rect, source: &Source, how: &How) -> Result<()> {
+    // The document's own CMYK profile converts the fill colour, like the compositor and brush.
+    let cmyk = crate::brush_cmds::doc_cmyk_space(s);
+    photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
+        s.edit("Fill", |doc, _| {
+            let sel = doc.selection.clone();
+            if how.inks {
+                let blend = Blend { mode: how.mode, opacity: how.opacity, keep_alpha: false, restore: how.restore, threshold: false, mask_target: false };
+                // A pattern reaches the first ink only; the others come out white, as the reference fills them.
+                let white = Source::Color([1.0; 4]);
+                for (k, surf) in photocraft_engine_core::multichannel_cmds::inks_mut(doc).enumerate() {
+                    let src = if k > 0 && matches!(source, Source::Pixels(..)) { &white } else { source };
+                    ink_fill(surf, area, src, sel.as_ref(), blend)?;
+                }
+                return Ok(());
+            }
+            let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
+            let mask_target = crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels;
+            let pre = how.table.as_ref().map(|_| surf.clone());
+            blend_into(
+                surf,
+                area,
+                source,
+                sel.as_ref(),
+                Blend { mode: how.mode, opacity: how.opacity, keep_alpha: how.preserve || lock, restore: how.restore, threshold: how.threshold, mask_target },
+            )?;
+            if how.bitmap {
+                snap_black_white(surf, area, sel.as_ref())?;
+            }
+            // Patterns, history, Content-Aware and the other blend modes snap per pixel.
+            if let (Some(t), Some(pre)) = (&how.table, &pre) {
+                keep_in_color_table(t, pre, surf, area, how.preserve || lock);
+            }
+            Ok(())
+        })
+    })?;
+    Ok(())
 }
 
 /// The colour table a fill on `p`'s target must stay inside: an Indexed Color document's, when the
@@ -340,12 +423,12 @@ fn table_color(table: &photocraft_doc::ColorTable, c: [f32; 4]) -> [f32; 4] {
     [r, g, b, c[3]]
 }
 
-/// A fill colour as a Multichannel document takes it (#17479): its grey in Gray Gamma 2.2, the one
-/// value the reference writes into every channel (RGB 200,30,30 gives 104 and 30,30,200 gives 64).
-/// A failed conversion keeps the colour.
+/// A fill colour as a Multichannel document takes it (#17479, #19721): its grey in the working Gray space of
+/// Color Settings, the one value the reference writes into every channel (RGB 200,30,30 gives 82 with the default
+/// Dot Gain 20 % and 104 with Gray Gamma 2.2; the Spot working space plays no part). A failed conversion keeps the colour.
 fn multichannel_grey(s: &Session, c: [f32; 4]) -> [f32; 4] {
     use crate::color_cmds::ColorExt;
-    let dst = std::sync::Arc::new(craft_cms::Builtin::GrayGamma22.profile().clone());
+    let dst = s.color().working(ColorMode::Grayscale);
     let opts = craft_cms::TransformOptions { intent: craft_cms::Intent::RelativeColorimetric, bpc: true, ..Default::default() };
     let Ok(t) = craft_cms::cached(&s.color().working(ColorMode::Rgb), &dst, opts) else { return c };
     let mut out = [0.0f32; 16];
@@ -539,7 +622,7 @@ fn rgb_quick_mask_gray(depth: SampleType, c: [f32; 4]) -> Option<[f32; 4]> {
 }
 
 /// A fill colour: the inks it was picked as when it was picked as CMYK (#4196), else plain sRGB.
-fn color_source(s: &Session, c: [f32; 4], role: usize) -> Source {
+fn color_source(s: &Session, c: [f32; 4], role: usize) -> Source<'static> {
     match s.tools.picked_role_cmyk(role) {
         Some(cmyk) if c[3] >= 1.0 => Source::Cmyk { rgba: c, cmyk },
         _ => Source::Color(c),
@@ -548,6 +631,9 @@ fn color_source(s: &Session, c: [f32; 4], role: usize) -> Source {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod partial_opacity_tests;
 
 #[cfg(test)]
 mod mode_by_document_tests;
@@ -578,6 +664,12 @@ mod duotone_grey_value_tests;
 mod fill_quick_mask_mode_gray_tests;
 
 #[cfg(test)]
+mod target_kind_rounding_tests;
+
+#[cfg(test)]
+mod artboard_area_tests;
+
+#[cfg(test)]
 #[path = "fill_dissolve_opacity_rounding_tests.rs"]
 mod fill_dissolve_opacity_rounding_tests;
 
@@ -586,6 +678,9 @@ mod indexed_palette_tests;
 
 #[cfg(test)]
 mod multichannel_fill_tests;
+
+#[cfg(test)]
+mod multichannel_fill_grey_level_tests;
 
 #[cfg(test)]
 #[path = "../fill_quick_mask_gray_weights_tests.rs"]

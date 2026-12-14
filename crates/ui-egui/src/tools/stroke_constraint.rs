@@ -45,7 +45,7 @@ pub fn applies(tool: Tool) -> bool {
 /// Tools that ⇧-click connects to the previous stroke with a straight line.
 /// The Art History Brush paints a separate cluster at the new click instead (#12627).
 pub fn connects(tool: Tool) -> bool {
-    tool.is_brushlike() && tool != Tool::ArtHistoryBrush
+    tool.is_brushlike() && tool != Tool::ArtHistoryBrush || tool == Tool::SelectionBrush
 }
 
 /// How a ⇧-constrained drag locks its direction. One shared lock (`constrain`) serves every
@@ -114,6 +114,49 @@ pub fn snap45(origin: [f64; 2], p: [f64; 2]) -> [f64; 2] {
     }
 }
 
+/// The ⇧ lock of the Convert Point tool's drags FROM AN ANCHOR (#12739), measured in the
+/// reference app: a drag from the corner (300,300) by (+60,+25) lands its handles at (360,300).
+/// Of the steps that keep the offset's x component — the horizontal step (dx, 0) and the 45°
+/// diagonal (dx, ±|dx|) — the one nearest the pointer wins, which puts the axis band at
+/// atan(½) ≈ 26.6°. The tool's handle-END drags do NOT take this preference: both measured
+/// handle rows take the nearest band instead, see [`handle_step_nearest_band`].
+/// None means "leave the offset as it is": a zero or non-finite offset, and the vertical band
+/// (|dx| ≤ |dy|/2, its half-open side), where which component the reference keeps was *not
+/// measured* (#12739), so that drag stays today's.
+pub fn handle_step_keep_x(dx: f64, dy: f64) -> Option<[f64; 2]> {
+    if !dx.is_finite() || !dy.is_finite() || (dx == 0.0 && dy == 0.0) {
+        return None;
+    }
+    let (ax, ay) = (dx.abs(), dy.abs());
+    if 2.0 * ay <= ax {
+        Some([dx, 0.0])
+    } else if 2.0 * ax <= ay {
+        None
+    } else {
+        Some([dx, dy.signum() * ax])
+    }
+}
+
+/// The ⇧ lock of the Convert Point tool's handle-END drags (#12739's measured table, both rows):
+/// the offset snaps onto the nearest of the 45° rays about the anchor — nearest by ray, so the
+/// horizontal band ends at plain 45° rounding (tan 22.5° = √2 − 1) — and lands on that band's
+/// x-keeping step. The table's two rows: (+60,+25) at 22.6° from the axis is nearer the diagonal
+/// than the axis and gives (+60,+60); (−78,+140), 29.1° past the vertical, takes its diagonal
+/// (−78,+78) as [`handle_step_keep_x`] does. As there, None leaves the offset as it is: a zero
+/// or non-finite offset, and the vertical band at its unmeasured-region boundary |dx| ≤ |dy|/2
+/// (which component the reference keeps there was not measured, and the band's own 67.5° side
+/// lies inside that unmeasured region).
+pub fn handle_step_nearest_band(dx: f64, dy: f64) -> Option<[f64; 2]> {
+    if !dx.is_finite() || !dy.is_finite() || (dx == 0.0 && dy == 0.0) {
+        return None;
+    }
+    let (ax, ay) = (dx.abs(), dy.abs());
+    if 2.0 * ax <= ay {
+        return None;
+    }
+    if ay <= ax * (std::f64::consts::SQRT_2 - 1.0) { Some([dx, 0.0]) } else { Some([dx, dy.signum() * ax]) }
+}
+
 /// Constrain the pointer at `p` for a drag of `tool` that started at `start` and has reached
 /// `last`. `axis` carries the stroke's lock between events; `zoom` converts the lock distance
 /// to document pixels. The lock follows the tool's [`snap_mode`]: horizontal/vertical for the
@@ -160,25 +203,43 @@ pub fn line_preview_start(app: &crate::PhotocraftApp, tool: Tool, shift: bool) -
     if !shift || !connects(tool) || crate::canvas::tools::in_gesture(app) {
         return None;
     }
-    let active = app.session.active()?.doc.id;
-    app.last_stroke_end.filter(|(doc, _)| *doc == active).map(|(_, p)| [p[0], p[1]])
+    crate::canvas::strokes::previous_stroke_end(app, tool).map(|p| [p[0], p[1]])
 }
 
 /// Photoshop's rubber band: while ⇧ is held after a stroke, a thin line from where that stroke
 /// ended to the pointer (`pointer`, document units) shows the line a click will paint, with the
 /// brush footprint at the pointer (shown here only when the painting cursor doesn't already show
 /// the tip). Nothing shows without a start (see [`line_preview_start`]) or with a non-finite one.
-pub(crate) fn show_line_preview(ui: &mut egui::Ui, app: &crate::PhotocraftApp, pointer: Point, tool: Tool, shift: bool) {
+pub(crate) fn show_line_preview(ui: &mut egui::Ui, app: &crate::PhotocraftApp, canvas: egui::Rect, pointer: Point, tool: Tool, shift: bool) {
     let Some(from) = line_preview_start(app, tool, shift) else { return };
     if !(from[0].is_finite() && from[1].is_finite()) {
         return;
     }
-    StraightLinePreview::new(tl!("Line preview"), Point::new(from[0], from[1]), pointer).show(ui);
-    use photocraft_engine::prefs::PaintingCursor;
-    if matches!(app.session.prefs().cursors.painting, PaintingCursor::Standard | PaintingCursor::Precise) {
+    // These canvas overlays have no layout size of their own. Give them the canvas as their paint bounds.
+    StraightLinePreview::new(tl!("Line preview"), Point::new(from[0], from[1]), pointer).show_at(ui, canvas);
+    if line_preview_footprint(app, tool) {
         let half = f64::from(app.session.tools.brush.size) / 2.0;
         let cell = Rect::new(pointer.x - half, pointer.y - half, pointer.x + half, pointer.y + half);
-        TipCell::new(cell, true).show(ui);
+        TipCell::new(cell, true).show_at(ui, canvas);
+    }
+}
+
+/// Whether the line preview for `tool` draws the brush footprint: exactly when the painting cursor shows no tip.
+pub(crate) fn line_preview_footprint(app: &crate::PhotocraftApp, tool: Tool) -> bool {
+    let swaps = crate::tools::brush_cursor::caps_lock_swaps_precise(app, tool);
+    preview_shows_footprint(app.session.prefs().cursors.painting, app.caps_lock && swaps)
+}
+
+/// Whether the line preview draws the brush footprint: only while the painting cursor shows no tip. Caps Lock swaps
+/// Standard for the crosshair and Precise for the Normal Brush Tip ring (#16830); `precise_to_ring` is that swap of
+/// Precise, which the aliased tips (the Pencil, the Eraser's Pencil and Block modes) don't take, so they keep the
+/// crosshair and need the footprint.
+fn preview_shows_footprint(painting: photocraft_engine::prefs::PaintingCursor, precise_to_ring: bool) -> bool {
+    use photocraft_engine::prefs::PaintingCursor;
+    match painting {
+        PaintingCursor::Standard => true,
+        PaintingCursor::Precise => !precise_to_ring,
+        PaintingCursor::NormalTip | PaintingCursor::FullSizeTip => false,
     }
 }
 
@@ -191,6 +252,17 @@ mod tests {
 
     fn close(a: [f64; 2], b: [f64; 2]) -> bool {
         (a[0] - b[0]).abs() < 1e-6 && (a[1] - b[1]).abs() < 1e-6
+    }
+
+    /// Precise + Caps Lock shows the tip ring (#16830), so the line preview must not draw a second footprint over
+    /// it; Precise alone and Standard with or without Caps Lock show no tip and keep it.
+    #[test]
+    fn line_preview_footprint_follows_caps_lock_swap() {
+        use photocraft_engine::prefs::PaintingCursor;
+        assert!(preview_shows_footprint(PaintingCursor::Precise, false));
+        assert!(!preview_shows_footprint(PaintingCursor::Precise, true), "the cursor already shows the tip");
+        assert!(preview_shows_footprint(PaintingCursor::Standard, true), "Standard + Caps Lock is the crosshair");
+        assert!(!preview_shows_footprint(PaintingCursor::NormalTip, true));
     }
 
     #[test]
@@ -363,12 +435,18 @@ mod tests {
         tool_event(&mut app, ToolEvent::Move { x: 100.0, y: 60.0, pressure: 1.0 }, none);
         tool_event(&mut app, ToolEvent::Up { x: 100.0, y: 60.0 }, none);
         assert!(alpha(&app, 100, 60) == 0.0, "a smoothed drag lags");
-        // ⇧-click: the line runs from the drag's release point all the way to the click.
+        // ⇧-click: the line runs from where the drag's paint ended (#17941) all the way to the
+        // click.
         let shift = egui::Modifiers::SHIFT;
         tool_event(&mut app, ToolEvent::Down { x: 100.0, y: 110.0, pressure: 1.0 }, shift);
         tool_event(&mut app, ToolEvent::Up { x: 100.0, y: 110.0 }, shift);
-        assert_eq!(last_stroke_points(&app), vec![[100.0, 60.0], [100.0, 110.0]]);
-        assert!(alpha(&app, 100, 62) > 0.9 && alpha(&app, 100, 85) > 0.9 && alpha(&app, 100, 110) > 0.9);
+        let points = last_stroke_points(&app);
+        assert_eq!(points.len(), 2, "{points:?}");
+        let [from, to] = [points[0], points[1]];
+        assert_eq!(to, [100.0, 110.0]);
+        assert!(from[1] == 60.0 && from[0] > 10.0 && from[0] < 100.0, "the line starts where the lagging paint ended: {points:?}");
+        let mid = [(from[0] + to[0]) / 2.0, (from[1] + to[1]) / 2.0];
+        assert!(alpha(&app, from[0] as i32, 60) > 0.9 && alpha(&app, mid[0] as i32, mid[1] as i32) > 0.9 && alpha(&app, 100, 110) > 0.9);
         // The options bar's Smoothing is unchanged.
         assert_eq!(app.session.tools.brush.smoothing.amount, 0.6);
     }
@@ -385,13 +463,20 @@ mod tests {
             app.ui.tool = tool;
             // The tool's own brush, which the press would swap in.
             crate::paint_mouse::sync_tool_brush(&mut app);
+            if tool == Tool::BackgroundEraser {
+                // Below 50% the mouse line is suppressed (#18100); use the first visible pitch.
+                app.session.tools.brush.spacing = 0.5;
+            }
             app.session.tools.brush.smoothing.amount = 0.6;
             app.session.tools.brush.smoothing.catch_up_on_end = false;
             let none = egui::Modifiers::NONE;
             tool_event(&mut app, ToolEvent::Down { x: 10.0, y: 60.0, pressure: 1.0 }, none);
             tool_event(&mut app, ToolEvent::Move { x: 100.0, y: 60.0, pressure: 1.0 }, none);
             tool_event(&mut app, ToolEvent::Up { x: 100.0, y: 60.0 }, none);
-            assert_eq!(px(&app, 100, 60), gray, "{tool:?}: a smoothed drag lags");
+            // The Background Eraser has no Smoothing (#2138): its drag doesn't lag.
+            if tool != Tool::BackgroundEraser {
+                assert_eq!(px(&app, 100, 60), gray, "{tool:?}: a smoothed drag lags");
+            }
             let shift = egui::Modifiers::SHIFT;
             tool_event(&mut app, ToolEvent::Down { x: 100.0, y: 110.0, pressure: 1.0 }, shift);
             tool_event(&mut app, ToolEvent::Up { x: 100.0, y: 110.0 }, shift);
@@ -467,6 +552,63 @@ mod tests {
         // Another document has no line start.
         app.run("file.new", json!({"width": 60, "height": 60})).unwrap();
         assert_eq!(line_preview_start(&app, Tool::Brush, true), None);
+    }
+
+    #[test]
+    fn shift_click_guide_is_visible_between_the_stroke_and_pointer() {
+        use crate::app::framework::BuildApp as _;
+        use crate::canvas::testing::{document_area, to_screen};
+        use egui::{Event, Modifiers, PointerButton, Pos2, Shape, vec2};
+        use egui_kittest::Harness;
+
+        fn shows_line(shape: &Shape, clip: egui::Rect, from: Pos2, to: Pos2) -> bool {
+            if !clip.contains(from) || !clip.contains(to) {
+                return false;
+            }
+            let spans = |a: Pos2, b: Pos2| a.distance(from) < 1.5 && b.distance(to) < 1.5;
+            match shape {
+                Shape::LineSegment { points: [a, b], .. } => spans(*a, *b) || spans(*b, *a),
+                Shape::Path(path) if !path.closed => {
+                    matches!(path.points.as_slice(), [a, b] if spans(*a, *b) || spans(*b, *a))
+                }
+                Shape::Vec(shapes) => shapes.iter().any(|shape| shows_line(shape, clip, from, to)),
+                Shape::PaintChunk(shapes) => shapes.iter().any(|shape| shows_line(&shape.shape, clip.intersect(shape.clip_rect), from, to)),
+                _ => false,
+            }
+        }
+
+        let mut app = app();
+        app.ui.tool = Tool::Brush;
+        app.sync_views();
+        let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(900.0, 600.0)).build_app(
+            |ui, app: &mut PhotocraftApp| {
+                egui::CentralPanel::default().show(ui, |ui| document_area(app, ui));
+            },
+            app,
+        );
+        h.run_steps(4);
+        let start = to_screen(h.state(), [30.0, 35.0]);
+        h.event(Event::PointerMoved(start));
+        h.run_steps(1);
+        for pressed in [true, false] {
+            h.event(Event::PointerButton { pos: start, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            h.run_steps(2);
+        }
+        let (_, [x, y, _]) = h.state().last_stroke_end.expect("the brush stroke supplies the guide's start");
+        let from = to_screen(h.state(), [x, y]);
+        let to = to_screen(h.state(), [90.0, 80.0]);
+        let history = h.state().session.active().unwrap().history.past_len();
+        let visible = |h: &Harness<'_, Box<PhotocraftApp>>| h.output().shapes.iter().any(|shape| shows_line(&shape.shape, shape.clip_rect, from, to));
+        h.event(Event::PointerMoved(to));
+        h.run_steps(2);
+        assert!(!visible(&h), "no guide with Shift released");
+        h.event(Event::ModifiersChanged(Modifiers::SHIFT));
+        h.run_steps(2);
+        assert!(visible(&h), "the guide is painted and its clip contains both ends");
+        h.event(Event::ModifiersChanged(Modifiers::NONE));
+        h.run_steps(2);
+        assert!(!visible(&h), "releasing Shift hides the guide");
+        assert_eq!(h.state().session.active().unwrap().history.past_len(), history, "previewing adds no history step");
     }
 }
 

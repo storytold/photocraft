@@ -64,10 +64,7 @@ pub(crate) fn batch(a: &BatchArgs, out: &mut dyn Write, err: &mut dyn Write) -> 
         return Err(CliError::OutIsIn(out_dir.to_path_buf()));
     }
     let inputs: Vec<photocraft_engine::file_cmds::BatchInput> = if a.recursive {
-        photocraft_engine::file_cmds::list_images_tree(&in_dir.to_string_lossy(), &out_dir.to_string_lossy(), "photocraft-cli batch")?
-            .into_iter()
-            .filter(|input| is_input(Path::new(&input.path)))
-            .collect()
+        photocraft_engine::file_cmds::list_images_tree_filtered(in_dir, out_dir, "photocraft-cli batch", is_input)?
     } else {
         let mut images = Vec::new();
         let entries = std::fs::read_dir(in_dir).map_err(|source| CliError::ReadDir { path: in_dir.to_path_buf(), source })?;
@@ -128,6 +125,7 @@ pub(crate) fn batch(a: &BatchArgs, out: &mut dyn Write, err: &mut dyn Write) -> 
         let ext = format.map_or_else(|| photocraft_engine::file_cmds::batch_same_format(&input.to_string_lossy()), str::to_owned);
         let mut h = Headless::trusted_local();
         h.set_renderer(renderer.take());
+        let mut import_warnings = Vec::<String>::new();
         let r = (|| -> Result<Vec<String>> {
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent)?;
@@ -135,7 +133,11 @@ pub(crate) fn batch(a: &BatchArgs, out: &mut dyn Write, err: &mut dyn Write) -> 
             // Steps that play another action find it in the set; the session's playback stack
             // stops an action that calls itself.
             h.session.actions_mut().list = ActionList::from_file(ActionsFile::new(set.clone(), Vec::new()));
-            h.open_with_approval(input, a.approve_high_memory)?;
+            let opened = h.open_with_approval(input, a.approve_high_memory)?;
+            import_warnings = serde_json::from_value(opened["warnings"].clone()).unwrap_or_default();
+            for warning in &import_warnings {
+                let _ = writeln!(err, "warning: {}: {warning}", input.display());
+            }
             for (id, p) in &actions {
                 if photocraft_engine::actions_cmds::shell_view_command(id)
                     || photocraft_engine::actions_cmds::shell_save_command(id)
@@ -152,7 +154,8 @@ pub(crate) fn batch(a: &BatchArgs, out: &mut dyn Write, err: &mut dyn Write) -> 
             let r = h.save(None, Some(&target), Some(&ext), &opts)?;
             Ok(serde_json::from_value(r["warnings"].clone()).unwrap_or_default())
         })();
-        let diags = h.drain_diagnostics();
+        let mut diags = h.drain_diagnostics();
+        diags.retain(|warning| !import_warnings.contains(warning));
         // Release the item's GPU caches before the renderer moves on to the next file.
         if h.session.active_index().is_some() {
             let _ = h.close(None);
@@ -161,11 +164,12 @@ pub(crate) fn batch(a: &BatchArgs, out: &mut dyn Write, err: &mut dyn Write) -> 
             renderer = Some(recovered);
         }
         match r {
-            Ok(ws) => {
+            Ok(mut ws) => {
                 ok += 1;
                 let _ = writeln!(out, "ok    {} -> {}", input.display(), target.display());
                 // Each file's own export warnings (e.g. transparency composited over white) are
                 // reported for that file, even when an earlier file had the same warning.
+                ws.retain(|warning| !import_warnings.contains(warning));
                 warn_all(err, &ws);
                 // A fallback diagnostic can also be in this file's export warnings; report it
                 // once, through the per-file warnings above, not twice.
@@ -199,15 +203,31 @@ pub(crate) fn batch(a: &BatchArgs, out: &mut dyn Write, err: &mut dyn Write) -> 
 }
 
 pub(crate) fn droplet(a: &DropletArgs, out: &mut dyn Write, err: &mut dyn Write) -> Result {
-    let (file, inputs) = (&a.file, &a.inputs);
-    let mut p = json!({"droplet": file, "input": inputs});
+    // The engine command takes its paths as JSON text, so a path that isn't valid UTF-8 stops here
+    // with the same exit 1 as `info`'s, not at parsing.
+    fn text<'a>(path: &'a Path, what: &'static str) -> Result<&'a str> {
+        path.to_str().ok_or_else(|| CliError::PathNotUtf8 { what, path: path.to_path_buf() })
+    }
+    let inputs = a.inputs.iter().map(|i| text(i, "droplet input")).collect::<Result<Vec<_>>>()?;
+    let mut p = json!({"droplet": text(&a.file, "droplet file")?, "input": inputs});
     if let Some(o) = &a.out {
-        p["output"] = json!(o);
+        p["output"] = json!(text(o, "--out")?);
     }
     let mut s = photocraft_engine::Session::new();
     let r = s.execute("file.automate.runDroplet", p)?;
     for f in r["files"].as_array().into_iter().flatten() {
         let _ = writeln!(out, "ok    {}", f.as_str().unwrap_or_default());
+    }
+    for notice in r["notices"].as_array().into_iter().flatten() {
+        if let Some(file) = notice["file"].as_str() {
+            for warning in notice["warnings"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str) {
+                if let Some(source) = notice["source"].as_str() {
+                    let _ = writeln!(err, "warning: {file}: {warning} (source: {source})");
+                } else {
+                    let _ = writeln!(err, "warning: {file}: {warning}");
+                }
+            }
+        }
     }
     let errors = r["errors"].as_array().cloned().unwrap_or_default();
     for e in &errors {
@@ -221,6 +241,32 @@ mod batch_action_set_tests {
     use super::*;
     use crate::test_support::{Invoke, invoke};
     use serde_json::Value;
+
+    #[test]
+    fn batch_plays_transitive_actions_captured_in_a_droplet() {
+        use photocraft_engine::actions_cmds::ActionStep;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+        std::fs::create_dir(dir.path().join("in")).unwrap();
+        let Invoke { code, stderr, .. } = invoke(&["run", "--new", r#"{"width":8,"height":6}"#, "--out", &path("in/a.png")]);
+        assert_eq!(code, 0, "{stderr}");
+
+        let mut maker = photocraft_engine::Session::new();
+        let list = &mut maker.actions_mut().list;
+        list.push(Action::new("Middle", vec![ActionStep::new("actions.play", json!({"action": "Rotate"}))])).unwrap();
+        list.push(Action::new("Rotate", vec![ActionStep::new("image.imageRotation.90cw", json!({}))])).unwrap();
+        maker
+            .execute("file.automate.createDroplet", json!({"path": path("turn.pcdroplet"), "steps": [["actions.play", {"action": "Middle"}]], "shim": false}))
+            .unwrap();
+
+        let Invoke { code, stdout, stderr } = invoke(&["batch", "--actions", &path("turn.pcdroplet"), "--in", &path("in"), "--out", &path("out")]);
+        assert_eq!(code, 0, "{stdout}{stderr}");
+        let Invoke { code, stdout: info, stderr } = invoke(&["info", &path("out/a.png"), "--compact"]);
+        assert_eq!(code, 0, "{stderr}");
+        let info: Value = serde_json::from_str(&info).unwrap();
+        assert_eq!((info["width"].as_u64(), info["height"].as_u64()), (Some(6), Some(8)), "the captured leaf rotated the input");
+    }
 
     /// A folder of `.tx` textures (tiled MIP-mapped TIFFs the codecs read but can't write) is picked
     /// up by `batch`, and each one is written in the format asked for.

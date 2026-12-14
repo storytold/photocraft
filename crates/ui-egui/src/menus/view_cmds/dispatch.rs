@@ -1,4 +1,5 @@
 use craft::ui::shell::ScreenMode;
+use photocraft_doc::{ColorMode, SampleType};
 use photocraft_engine::artboard_cmds::SHOW_NAMES_COMMAND;
 use photocraft_engine::prefs::FontPreview;
 
@@ -93,10 +94,36 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
     is_enabled_with_engine(app, id, || app.session.is_enabled(id))
 }
 
+/// View items the reference application greys with no document open: Rulers, Flip Horizontal, Pattern Preview, Extras
+/// and Pixel Aspect Ratio with its submenu (#19551). Show, Snap, Snap To and Guides keep their no-document state.
+pub fn needs_document(id: &str) -> bool {
+    matches!(
+        id,
+        "view.rulers" | "view.extras" | "view.flipHorizontal" | "view.patternPreview" | "view.pixelAspectRatioCorrection" | "view.pixelAspectRatio.custom"
+    ) || id.strip_prefix("view.pixelAspectRatio.").is_some_and(|k| PIXEL_ASPECTS.contains(&k))
+}
+
 /// Keep picker enablement testable with the engine's native filesystem check disabled.
 pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabled: impl FnOnce() -> bool) -> Option<bool> {
     if !handles(id) && !wraps(id) {
         return None;
+    }
+    if let Some(target) = id.strip_prefix("view.snapTo.")
+        && target != "none"
+    {
+        let Some(active) = app.session.active() else { return Some(false) };
+        if active.doc.mode != ColorMode::Rgb || active.doc.depth != SampleType::U8 || active.doc.has_artboards() {
+            return Some(true);
+        }
+        let view = &app.ui.view;
+        let snap = &view.snap_to;
+        return Some(match target {
+            "guides" => view.extras,
+            "grid" => view.extras && app.ui.extras.grid,
+            "slices" => view.extras && view.show.slices,
+            "all" => !(snap.guides && snap.grid && snap.layers && snap.slices && snap.document_bounds),
+            _ => true,
+        });
     }
     let doc = app.session.active().is_some();
     Some(match id {
@@ -106,9 +133,17 @@ pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabl
         "view.screenMode.cycle" | "view.screenMode.cycleBack" => app.ui.text_edit.is_none() && doc,
         "view.screenMode.fullScreen" | "view.screenMode.fullScreenWithMenuBar" => doc,
         "view.rotateView" | "view.actualSize" => doc,
+        // None has something to clear only while a Snap To target is checked (#19606).
+        "view.snapTo.none" => {
+            let s = app.ui.view.snap_to;
+            s.guides || s.grid || s.layers || s.slices || s.document_bounds
+        }
+        // The entries count views, not documents: one document in two views (New Window, #16893) has two windows to
+        // lay out, match or float.
         i if i.starts_with("window.arrange.") => arrange_command(&i["window.arrange.".len()..]).is_some_and(|command| {
             let windows = &app.ui.document_windows;
-            command.arrangement().enabled(app.session.documents().len(), windows.docked.len(), windows.floating.len())
+            let floating: usize = windows.floating.iter().map(|(group, _)| group.documents.len()).sum();
+            command.arrangement().enabled(crate::canvas::tabs::view_count(app), windows.docked.len(), floating)
         }),
         // Embedded placement reads the picker's bytes on every platform. Linked placement keeps
         // the engine's native filesystem guard because its source must remain reachable.
@@ -118,6 +153,7 @@ pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabl
         "file.automate.batch" => crate::actions::selected_action(app).is_some() && engine_enabled(),
         #[cfg(target_arch = "wasm32")]
         "file.export.dataSetsAsFiles" => false,
+        i if i.starts_with("type.fontPreviewSize.") => app.ui.text_edit.is_none(),
         i if wraps(i) => engine_enabled(),
         _ => true,
     })
@@ -137,9 +173,10 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         return Some(!app.session.prefs().artboard_names_hidden);
     }
     let o = &app.ui.view;
-    // Guides is checked when any guide kind's Show flag is on (#18533).
+    // A dormant Artboard Guides flag does not tick Guides in a document with guides: they are drawn by Canvas Guides
+    // alone, so with it off none shows (#18903).
     if id == "view.show.guides" {
-        return Some(o.show.canvas_guides || o.show.artboard_guides);
+        return Some(o.show.canvas_guides || (o.show.artboard_guides && !super::document_has_guides(app)));
     }
     if let Some(k) = id.strip_prefix("view.show.") {
         let mut s = o.show;
@@ -177,7 +214,7 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         return Some(app.ui.panels.options_bar);
     }
     if PANEL_IDS.contains(&id) {
-        return Some(crate::panel_docking::toggle_panel(id).is_some_and(|panel| crate::panel_docking::is_checked(app, panel)));
+        return Some(crate::panel_docking::toggle_panel(id).is_some_and(|panel| crate::panel_docking::window_menu_checked(app, panel)));
     }
     if let Some(c) = type_checked(app, id) {
         return Some(c);
@@ -371,12 +408,25 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
     if let Some(k) = id.strip_prefix("view.snapTo.") {
         if k == "all" || k == "none" {
             let on = k == "all";
-            o.snap_to = SnapTo { guides: on, grid: on, layers: on, slices: on, document_bounds: on };
+            app.ui.view.snap_to = SnapTo { guides: on, grid: on, layers: on, slices: on, document_bounds: on };
+            if on {
+                app.set_snap(true);
+            }
             return Ok(json!(on));
         }
-        let slot = snap_slot(&mut o.snap_to, k).ok_or("unknown Snap To item")?;
-        *slot = flag_param(p, *slot);
-        return Ok(json!(*slot));
+        // A menu toggle while the master is off chooses just this target. Explicit
+        // setters still change only their own flag, even while snapping is off.
+        let choose_only = !app.active_snap() && p.get("on").is_none();
+        let mut targets =
+            if choose_only { SnapTo { guides: false, grid: false, layers: false, slices: false, document_bounds: false } } else { app.ui.view.snap_to };
+        let slot = snap_slot(&mut targets, k).ok_or("unknown Snap To item")?;
+        let on = choose_only || flag_param(p, *slot);
+        *slot = on;
+        app.ui.view.snap_to = targets;
+        if choose_only {
+            app.set_snap(true);
+        }
+        return Ok(json!(on));
     }
     if let Some(k) = id.strip_prefix("view.pixelAspectRatio.") {
         o.pixel_aspect = k.to_string();
@@ -428,20 +478,6 @@ fn rotate_command(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> {
     Ok(json!({"rotation": v.rotation}))
 }
 
-/// `a` in degrees wrapped to (-180, 180]; a number that is not finite is 0.
-fn wrap_deg(a: f32) -> f32 {
-    if !a.is_finite() {
-        return 0.0;
-    }
-    let mut x = f64::from(a) % 360.0;
-    if x > 180.0 {
-        x -= 360.0;
-    } else if x <= -180.0 {
-        x += 360.0;
-    }
-    x as f32
-}
-
 fn finite_number(p: &Value, key: &str) -> Result<Option<f32>, String> {
     match p.get(key) {
         None => Ok(None),
@@ -453,8 +489,9 @@ fn finite_number(p: &Value, key: &str) -> Result<Option<f32>, String> {
     }
 }
 
-/// Apply `view.rotateView` params to `current`. Empty params, a non-object, or a missing
-/// `angle`/`delta`/`reset` are errors (never a silent no-op).
+/// Apply `view.rotateView` params to `current`. An angle in -180..=180 is kept as it is (-180 stays -180); one
+/// outside wraps into (-180, 180]. Empty params, a non-object, or a missing `angle`/`delta`/`reset` are errors (never
+/// a silent no-op).
 fn apply_params(current: f32, p: &Value) -> Result<f32, String> {
     let obj = p.as_object().ok_or("params must be an object")?;
     for k in obj.keys() {
@@ -481,9 +518,17 @@ fn apply_params(current: f32, p: &Value) -> Result<f32, String> {
             return Err("delta overflowed the angle".into());
         }
     }
-    Ok(wrap_deg(r))
+    Ok(crate::canvas::document_display::kept_angle(f64::from(r)) as f32)
 }
 
 #[cfg(test)]
 #[path = "../window_menu_preset_panels_tests.rs"]
 mod window_menu_preset_panels_tests;
+
+#[cfg(test)]
+#[path = "../view_snap_to_snap_off_tests.rs"]
+mod snap_off_tests;
+
+#[cfg(test)]
+#[path = "../view_snap_to_none_tests.rs"]
+mod snap_to_none_tests;

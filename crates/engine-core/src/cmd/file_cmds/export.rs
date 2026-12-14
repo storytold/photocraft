@@ -6,6 +6,14 @@ use super::{ColorMode, Document, EngineError, Layer, LayerContent, LayerId, Rect
 #[path = "layers_to_files_index_tests.rs"]
 mod layers_to_files_index_tests;
 
+#[cfg(test)]
+#[path = "layers_to_files_destination_tests.rs"]
+mod layers_to_files_destination_tests;
+
+#[cfg(test)]
+#[path = "layers_to_files_tif_tests.rs"]
+mod layers_to_files_tif_tests;
+
 // ---------- Export ----------
 
 /// Layers to Files requires another layer when the document only contains a Background.
@@ -15,7 +23,16 @@ pub fn layers_to_files_needs_more_layers(doc: &Document) -> bool {
 
 pub(super) fn layers_to_files(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "file.export.layersToFiles";
-    let dir = str_param(p, "dir", cmd).or_else(|_| str_param(p, "output", cmd))?.to_string();
+    // The destination (#13969), before the first write: empty asks for one (the files would land
+    // in the working folder), and a folder that doesn't exist is refused, never created.
+    let dir = str_param(p, "dir", cmd).or_else(|_| str_param(p, "output", cmd)).unwrap_or_default().to_string();
+    if dir.trim().is_empty() {
+        return Err(EngineError::Other("Please specify destination.".into()));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if matches!(std::path::Path::new(&dir).try_exists(), Ok(false)) {
+        return Err(EngineError::Other(format!("Destination does not exist: {dir}")));
+    }
     let report = export_layers_report_with(s, p, |name, bytes| write_file(&join(&dir, name), bytes))?;
     let files: Vec<String> = report.files.iter().map(|name| join(&dir, name)).collect();
     Ok(json!({"files": files, "skipped": report.skipped}))
@@ -47,6 +64,15 @@ pub struct LayerExportReport {
     pub skipped: Vec<SkippedExportLayer>,
 }
 
+/// A batch exporter's `format` as the extension of every file it writes: leading dots dropped,
+/// lower case, and only ASCII letters and digits, so it stays inside the one filename component
+/// handed to `write` (a separator or `..` would place files outside the chosen folder). `None`
+/// when it is not a bare name.
+pub(crate) fn bare_format(raw: &str) -> Option<String> {
+    let name = raw.trim_start_matches('.').to_ascii_lowercase();
+    (!name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric())).then_some(name)
+}
+
 /// The same export as [`export_layers_with`], with an explanation for every omitted layer.
 /// Groups are walked, as the reference walks them (#13957): a group gets no file, every layer in
 /// it does, named `<prefix>_<group index>s_<index in group>_<name>` (one `<index>s_` per level,
@@ -57,11 +83,9 @@ pub struct LayerExportReport {
 /// successful skips.
 pub fn export_layers_report_with(s: &Session, p: &Value, mut write: impl FnMut(&str, &[u8]) -> Result<()>) -> Result<LayerExportReport> {
     let cmd = "file.export.layersToFiles";
-    let format = p.get("format").and_then(Value::as_str).unwrap_or("png").trim_start_matches('.').to_ascii_lowercase();
-    // The format becomes the file extension inside one filename component handed to `write`.
-    if format.is_empty() || !format.chars().all(|c| c.is_ascii_alphanumeric()) {
+    let Some(format) = bare_format(p.get("format").and_then(Value::as_str).unwrap_or("png")) else {
         return Err(EngineError::BadParams { cmd: cmd.into(), msg: "`format` must be a file extension such as png".into() });
-    }
+    };
     let trim = p.get("trim").and_then(Value::as_bool).unwrap_or(false);
     let visible_only = p.get("visibleOnly").and_then(Value::as_bool).unwrap_or(true);
     // Callers outside `Session::execute` (headless workspace exports) carry the session's gate
@@ -89,7 +113,8 @@ pub fn export_layers_report_with(s: &Session, p: &Value, mut write: impl FnMut(&
     let part = |text: &str| if format == "png" { sanitize(text).replace(' ', "-") } else { sanitize(text) };
     // The prefix is optional; only the layer name needs the empty-name fallback.
     let prefix_part = if prefix.is_empty() { String::new() } else { part(&prefix) };
-    let file_name = |l: &Layer, number: &str| format!("{prefix_part}_{number}_{}.{format}", part(&l.name));
+    let extension = if format == "tiff" { "tif" } else { format.as_str() };
+    let file_name = |l: &Layer, number: &str| format!("{prefix_part}_{number}_{}.{extension}", part(&l.name));
     // Every name is known before anything is encoded: one that no file system takes (each group level adds
     // 6 bytes, so about 41 nested groups pass 255) fails the export before the first file is written.
     for PlannedLayer { l, number, .. } in &planned {
@@ -137,7 +162,25 @@ pub fn export_layers_report_with(s: &Session, p: &Value, mut write: impl FnMut(&
         }
 
         let name = file_name(l, &number);
-        let save = include_icc(&mut one, &format, icc, save);
+        let mut save = include_icc(&mut one, &format, icc, save);
+        // TIFF, BMP and Targa files are flattened on white, as the reference writes them (#13967):
+        // a white fill under the layer, and a TIFF without a transparency channel. PNG and PSD
+        // keep transparency; other modes and 32-bit documents keep today's output (not measured), and
+        // so do 16-bit BMP and Targa files (a 16-bit TIFF is measured).
+        let depth = one.depth;
+        let flattens = match format.as_str() {
+            // ZIP- (and JPEG-) compressed TIFF files are not measured and keep today's output.
+            "tif" | "tiff" => {
+                depth != photocraft_color::SampleType::F32
+                    && matches!(save.tiff_compression, None | Some(photocraft_codecs::TiffCompression::None | photocraft_codecs::TiffCompression::Lzw))
+            }
+            "bmp" | "tga" | "targa" => depth == photocraft_color::SampleType::U8,
+            _ => false,
+        };
+        if flattens && one.mode == ColorMode::Rgb {
+            one.layers.insert(0, Layer::new("Background", LayerContent::Fill(photocraft_doc::Fill::Solid(photocraft_color::Color::WHITE))));
+            save.tiff_transparency = Some(false);
+        }
         let (bytes, _warnings) = encode(&one, &name, save)?;
         write(&name, &bytes)?;
         report.files.push(name);
@@ -278,7 +321,9 @@ fn lut_layers<'a>(doc: &'a Document, ids: Option<&[LayerId]>) -> Result<Vec<&'a 
             layers.push(l);
         }
     }
-    if layers.is_empty() {
+    // An explicit list or the selection must name something to export; the default export of a document whose
+    // adjustment layers are all hidden is the identity table (#13743), as in RGB.
+    if layers.is_empty() && ids.is_some() {
         return Err(EngineError::BadParams { cmd: CMD.into(), msg: "no visible adjustment layers to export".into() });
     }
     Ok(layers)
@@ -499,18 +544,40 @@ pub fn bake_cube(doc: &Document, size: usize, title: &str) -> Result<String> {
     Ok(bake_cube_layers(size, title, &layers, doc.depth))
 }
 
+/// The grid points `file.export.colorLookupTables` writes, measured on the reference application
+/// (#13749): 32 by default, 7 to 256 accepted. These are the export's own bounds and deliberately
+/// not the reader's `craft_cms::lutfile::MAX_SIZE`: a CUBE written here may hold a grid that
+/// `image.adjustments.colorLookup` will not load.
+const GRID_POINTS_DEFAULT: u64 = 32;
+const GRID_POINTS_MIN: u64 = 7;
+const GRID_POINTS_MAX: u64 = 256;
+
+/// The `size` param as grid points: the default when the row is unset, decimals truncated rather
+/// than rounded (the reference exports 9.6 as 9 points), and the 7..=256 range above. A value that
+/// is not a number keeps today's message; one outside the range is a bad param, never a panic.
+/// The form's Grid Size row keeps a typed fraction as it is, so 9.6 typed there exports 9 as well.
+fn grid_points(size: Option<&Value>) -> Result<u64> {
+    const CMD: &str = "file.export.colorLookupTables";
+    let Some(size) = size.filter(|size| !size.is_null()) else { return Ok(GRID_POINTS_DEFAULT) };
+    let Some(typed) = size.as_f64() else {
+        return Err(EngineError::BadParams { cmd: CMD.into(), msg: "size must be an integer".into() });
+    };
+    let points = typed.trunc();
+    // The range is checked on the number itself, before any cast, so nothing that does not fit a
+    // `u64` grid ever reaches one.
+    if !(GRID_POINTS_MIN as f64..=GRID_POINTS_MAX as f64).contains(&points) {
+        return Err(EngineError::BadParams { cmd: CMD.into(), msg: format!("size must be {GRID_POINTS_MIN}..={GRID_POINTS_MAX}") });
+    }
+    Ok(points as u64)
+}
+
 /// Export either the whole visible stack (backward-compatible default), the Layers panel's
 /// current selection, or an explicit list supplied by scripts/CLI/automation.
 pub(super) fn color_lookup_tables(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "file.export.colorLookupTables";
     let d = s.active().ok_or(EngineError::NoDocument)?;
-    let size = match p.get("size") {
-        None | Some(Value::Null) => 33,
-        Some(v) => v.as_u64().ok_or_else(|| EngineError::BadParams { cmd: CMD.into(), msg: "size must be an integer".into() })?,
-    };
-    if !(2..=craft_cms::lutfile::MAX_SIZE as u64).contains(&size) {
-        return Err(EngineError::BadParams { cmd: CMD.into(), msg: format!("size must be 2..={}", craft_cms::lutfile::MAX_SIZE) });
-    }
+    super::color_lookup_check(&d.doc).map_err(EngineError::Other)?;
+    let size = grid_points(p.get("size"))?;
     let scope = match p.get("scope") {
         None | Some(Value::Null) => "all",
         Some(Value::String(s)) => s.as_str(),
@@ -566,5 +633,17 @@ pub(super) fn push_unique(v: &mut Vec<f64>, x: f64) {
 mod export_clut_stack_tests;
 
 #[cfg(test)]
+#[path = "export_clut_checks_tests.rs"]
+mod export_clut_checks_tests;
+
+#[cfg(test)]
+#[path = "export_clut_grid_tests.rs"]
+mod export_clut_grid_tests;
+
+#[cfg(test)]
 #[path = "layers_to_files_groups_tests.rs"]
 mod layers_to_files_groups_tests;
+
+#[cfg(test)]
+#[path = "layers_to_files_flatten_tests.rs"]
+mod layers_to_files_flatten_tests;

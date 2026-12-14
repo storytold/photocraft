@@ -30,10 +30,16 @@ pub struct Runtime {
     pub(super) saved_colors: Option<Value>,
     /// The open Keyboard Shortcuts and Menus window.
     pub(crate) shortcuts: Option<shortcuts::ShortcutsSession>,
+    /// The Shortcuts For category the keyboard shortcuts dialog last showed; the next opening
+    /// starts on it, Cancel and OK alike (#14315).
+    pub(crate) shortcuts_area: Option<String>,
     /// Style last sent to the GPU canvas.
     pub(crate) gpu_style: Option<crate::gpu_canvas::CanvasStyle>,
     /// `unitsAndRulers.showRulers` as last applied to View › Rulers.
     show_rulers: Option<bool>,
+    /// The preferences revision and the Actions panel's collapsed sets as `startup::sync_action_sets` last
+    /// matched them (#10585).
+    action_sets_state: Option<(u64, Vec<String>)>,
     /// Tool options as last remembered in the preferences (see `tool_memory`).
     pub(crate) tool_options: Option<crate::state::ToolOptions>,
     pub(crate) selected_tool: Option<crate::state::Tool>,
@@ -53,6 +59,7 @@ pub use crate::shortcuts::{default_shortcut, effective_shortcut};
 mod agents;
 mod appearance;
 mod custom_rows;
+mod customize_toolbar;
 mod dialogs;
 mod fields;
 mod presets;
@@ -61,13 +68,18 @@ pub(crate) mod shortcuts;
 mod startup;
 
 // PLAN: assumed top-w18's appearance file keeps `display_scale` and `selected_theme` and exports `theme_menu`.
-pub use appearance::{canvas_style, pasteboard_color};
+pub use appearance::{active_pasteboard_slot, canvas_style, pasteboard_color, pasteboard_slot, slot_color};
 pub(crate) use appearance::{cycle_appearance, interface_zoom, show_selected_theme, step_brightness, sync_appearance, theme_menu};
 #[cfg(test)]
-pub(crate) use dialogs::set_draft;
+pub(crate) use customize_toolbar::CustomizeToolbarDialog;
+pub(crate) use customize_toolbar::{open as open_customize_toolbar, take as take_customize_toolbar};
 pub use dialogs::{apply_window, invoke, open_preferences, window_open};
 pub(crate) use dialogs::{feed, overlay_preview, overlay_preview_key, take as take_window};
+#[cfg(test)]
+pub(crate) use dialogs::{preference_pages, set_draft};
 pub(crate) use presets::{PRESETS_FAMILY, take as take_presets};
+#[cfg(test)]
+pub(crate) use save::SAVE_FAILED_TITLE;
 pub(crate) use save::save_preferences;
 pub use save::{autosave_now, tick};
 pub use shortcuts::{open as open_shortcuts, recording, shortcuts_open, show as show_shortcuts};
@@ -79,12 +91,26 @@ pub(crate) use startup::{on_recovery_event, remember_rulers};
 #[cfg(test)]
 mod agents_tests;
 #[cfg(test)]
+mod cursors_tooltips_tests;
+#[cfg(test)]
+mod menus_search_tests;
+#[cfg(test)]
 mod recovery_tests;
 
 #[cfg(test)]
 mod shortcut_capture_tests;
 #[cfg(test)]
+mod shortcut_categories_tests;
+#[cfg(test)]
+mod shortcut_match_case_tests;
+#[cfg(test)]
+mod shortcut_menu_key_rules_tests;
+#[cfg(test)]
 mod shortcut_set_tests;
+#[cfg(test)]
+mod shortcut_summarize_tests;
+#[cfg(test)]
+mod shortcut_tool_key_rules_tests;
 #[cfg(test)]
 mod shortcut_undo_tests;
 
@@ -93,5 +119,7 @@ mod tests;
 #[cfg(test)]
 mod tooltips_off_tests;
 
+#[cfg(test)]
+mod export_page_tests;
 #[cfg(test)]
 mod grid_unit_conversion_tests;

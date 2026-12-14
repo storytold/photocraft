@@ -597,8 +597,16 @@ fn type_tool_format_keys_survive_hostile_state() {
     assert!(h.state().ui.text_edit.is_none(), "an edit of a missing layer ends");
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     for ed in [None, Some(1u64)] {
-        app.ui.text_edit =
-            ed.map(|layer| crate::state::TextEdit { layer, document: None, caret: 4, anchor: 0, session: "x".into(), created: false, mask: false });
+        app.ui.text_edit = ed.map(|layer| crate::state::TextEdit {
+            layer,
+            document: None,
+            caret: 4,
+            anchor: 0,
+            session: "x".into(),
+            created: false,
+            mask: false,
+            mask_start_mode: None,
+        });
         // PLAN: assumed these three keep their signatures (tools-w20); the literal lists the fields tools-w20 keeps
         crate::type_tool::toggle_char_style(&mut app, crate::type_tool::CharToggle::AllCaps);
         crate::type_tool::step_char_metric(&mut app, "leadingBy", 2.0);
@@ -636,7 +644,8 @@ fn move_alt_copy_cursor_follows_the_latched_duplication_drag() {
     h.run_steps(2);
     h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
     h.run_steps(2);
-    assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::Copy, "releasing Alt does not undo an active copy");
+    // The drag itself shows the hollow arrowhead of a drag of the active layer, ⌥ or not (#18160).
+    assert_eq!(requested(&h), Some(craft::behavior::Cursor::Painted(craft::behavior::PaintedCursor::arrow(true))), "the drag's arrowhead");
     h.event(egui::Event::PointerButton { pos: end, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
     h.run_steps(2);
     assert_eq!(requested(&h), move_cursor, "back to the Move cursor");

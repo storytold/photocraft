@@ -255,9 +255,18 @@ pub(super) fn pane_key(doc_id: u64, index: usize) -> egui::Id {
     egui::Id::unique(("web-pane", doc_id, index))
 }
 
+/// How a pane's picture is filtered. A picture at the export's full size magnifies without
+/// smoothing, so zooming in shows each exported pixel as a hard square, not a blur (#23168); a
+/// reduced proxy stands in for several pixels per texel and keeps smoothing.
+fn pane_filter(pixels: [usize; 2], shown: egui::Vec2) -> egui::TextureOptions {
+    let full = pixels[0] as f32 >= shown.x && pixels[1] as f32 >= shown.y;
+    if full { egui::TextureOptions { magnification: egui::TextureFilter::Nearest, ..egui::TextureOptions::LINEAR } } else { egui::TextureOptions::LINEAR }
+}
+
 /// Keeps the picture alive for the context (a texture handle frees it on drop) and names it for the dialog.
 fn texture(ctx: &egui::Context, key: egui::Id, image: egui::ColorImage, shown: egui::Vec2) -> SizedTexture {
-    let handle = Arc::new(ctx.load_texture("web-pane", image, egui::TextureOptions::LINEAR));
+    let filter = pane_filter(image.size, shown);
+    let handle = Arc::new(ctx.load_texture("web-pane", image, filter));
     let sized = SizedTexture::new(handle.id(), shown);
     ctx.data_mut(|d| d.insert_temp(key, handle));
     sized
@@ -489,13 +498,18 @@ fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, result: SaveForWebResult
     let slices = has_slices(app);
     let outcome = web_params(&result.options, slices).and_then(|mut p| {
         let path = picked.to_string_lossy().into_owned();
+        let base = app.session.active().map(|st| photocraft_doc::slices::base_name(&st.doc)).ok_or("no document")?;
         if slices {
             p["dir"] = json!(picked.parent().map(|d| d.to_string_lossy().into_owned()).filter(|d| !d.is_empty()).unwrap_or_else(|| ".".into()));
+            // A name of the user's own names the generated slice files and the HTML page (#16662). The suggested one
+            // keeps the folder alone, so a recorded action names each document's slices after that document.
+            if picked.file_stem().is_some_and(|stem| stem.to_string_lossy() != base) {
+                p["path"] = json!(path);
+            }
         } else {
             // The suggested name kept: only the folder, so a recorded action saves each document under its own
             // name, as in Photoshop (#5305). A document renamed since the picker opened no longer matches the
             // picked name, so the whole path is used.
-            let base = app.session.active().map(|st| photocraft_doc::slices::base_name(&st.doc)).ok_or("no document")?;
             match kept_name_folder(&path, &base, &engine_ext(&result.options)) {
                 Some(folder) => p["folder"] = json!(folder),
                 None => p["path"] = json!(path),
@@ -518,7 +532,7 @@ fn authorize_web(app: &PhotocraftApp, p: &Value) -> Result<(), String> {
     if app.automation_input
         && let Some(authorize) = app.services.automation_command.as_ref()
     {
-        authorize(WEB_COMMAND, p)?;
+        authorize(WEB_COMMAND, p).map_err(|error| error.to_string())?;
     }
     Ok(())
 }
@@ -592,6 +606,15 @@ pub(super) fn download_for_web(app: &mut PhotocraftApp, mut p: Value) -> Result<
 #[cfg(test)]
 mod table_tests {
     use super::*;
+
+    /// A full-size pane picture zooms in to hard pixels; a reduced proxy keeps smoothing (#23168).
+    #[test]
+    fn full_size_pane_zooms_to_hard_pixels() {
+        let full = pane_filter([512, 512], egui::vec2(512.0, 512.0));
+        assert_eq!(full.magnification, egui::TextureFilter::Nearest);
+        let proxy = pane_filter([2048, 1024], egui::vec2(4096.0, 2048.0));
+        assert_ne!(proxy.magnification, full.magnification);
+    }
 
     fn event(edit: ColorTableEdit, colors: &[[u8; 3]]) -> (ColorTableEdit, Vec<[u8; 3]>) {
         (edit, colors.to_vec())
