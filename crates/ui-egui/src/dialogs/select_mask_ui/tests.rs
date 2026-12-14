@@ -185,15 +185,6 @@ fn high_quality_preview_is_full_size() {
     assert_eq!(describe(&app).unwrap()["proxyScale"].as_u64(), Some(1));
 }
 
-/// Edits scale with the reduced copy: points, rectangles and sizes by 1 / k.
-#[test]
-fn edits_scale_to_the_reduced_copy() {
-    let e = json!({"tool": "quick", "points": [[30.0, 60.0]], "size": 30.0, "rect": [3, 6, 9, 12], "point": [15, 3]});
-    assert_eq!(scale_edit(&e, 3), json!({"tool": "quick", "points": [[10.0, 20.0]], "size": 10.0, "rect": [1.0, 2.0, 3.0, 4.0], "point": [5.0, 1.0]}));
-    assert_eq!(scale_edit(&json!({"size": 2.0}), 4)["size"], json!(1.0), "never below a pixel");
-    assert_eq!(scale_edit(&json!("x"), 2), json!("x"));
-}
-
 /// Queues one pointer event and runs frames, so the tool host delivers it to the workspace's canvas.
 fn pointer(app: &mut PhotocraftApp, event: Value) {
     call(app, "ui.pointer", json!({"events": [event]}));
@@ -487,4 +478,167 @@ fn a_document_edit_clears_the_old_ants() {
         .unwrap();
     follow(&mut app);
     assert_eq!(ants_k(&app), 0);
+}
+
+/// A 3300 × 60 document (reduced by 3) of `depth` bits: a red object on a blue canvas whose edges fall inside preview
+/// blocks, with a one-pixel selection.
+fn wide_doc(depth: u32) -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.session.execute("file.new", json!({"width": 3300, "height": 60, "depth": depth})).unwrap();
+    app.session
+        .edit("paint", |doc, _| {
+            let s = doc.layers[0].surface_mut().unwrap();
+            s.fill_rect(Rect::new(0, 0, 3300, 60), &[0.0, 0.0, 1.0, 1.0]);
+            s.fill_rect(Rect::new(1576, 10, 2026, 50), &[1.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    app.session.execute("select.rect", json!({"x": 0, "y": 0, "width": 1, "height": 1})).unwrap();
+    app.sync_views();
+    app
+}
+
+/// [`wide_doc`] with Select and Mask open on an empty selection, in the Marching Ants view.
+fn wide_app(depth: u32) -> Box<PhotocraftApp> {
+    let mut app = wide_doc(depth);
+    open(&mut app).unwrap();
+    frames(&mut app, 3);
+    ui(&mut app, json!({"clearSelection": true}));
+    ui(&mut app, json!({"view": "marchingAnts"}));
+    app
+}
+
+/// The selection the next preview shows (the Marching Ants view keeps it), its size and its reduction.
+fn preview_mask(app: &mut PhotocraftApp) -> (Vec<f32>, [u32; 2], u32) {
+    selected(app);
+    let shared = &src(app).shared;
+    let k = shared.ants.reduction();
+    let cell = lock(&shared.ants.cell);
+    let (surface, _, size) = cell.as_ref().expect("the Marching Ants view keeps the preview's selection");
+    let values = photocraft_algo::selection::mask_from_surface(Some(surface), Rect::new(0, 0, size[0] as i32, size[1] as i32));
+    (values, *size, k)
+}
+
+/// Each preview pixel is selected exactly where its `k × k` block of `full` (`w × h`) has a selected pixel.
+fn assert_preview_blocks(preview: &(Vec<f32>, [u32; 2], u32), full: &[f32], w: u32, h: u32) {
+    let (values, size, k) = (&preview.0, preview.1, preview.2);
+    assert_eq!(size, [w.div_ceil(k), h.div_ceil(k)], "scale {k}");
+    for by in 0..size[1] {
+        for bx in 0..size[0] {
+            let block = (by * k..((by + 1) * k).min(h)).flat_map(|y| (bx * k..((bx + 1) * k).min(w)).map(move |x| (y * w + x) as usize));
+            let covered = block.map(|i| full[i]).fold(0.0_f32, f32::max) >= 0.5;
+            assert_eq!(values[(by * size[0] + bx) as usize] >= 0.5, covered, "block ({bx}, {by}) at scale {k}");
+        }
+    }
+}
+
+/// The full-size selection OK committed.
+fn committed(app: &PhotocraftApp, w: u32, h: u32) -> Vec<f32> {
+    let selection = app.session.active().unwrap().doc.selection.as_ref();
+    photocraft_algo::selection::mask_from_surface(selection, Rect::new(0, 0, w as i32, h as i32))
+}
+
+/// A Quick Selection stroke previews, at both qualities, the pixels OK commits, block by block (#10502).
+#[test]
+fn quick_selection_agrees_with_ok_at_both_preview_qualities() {
+    for depth in [8, 16, 32] {
+        let mut app = wide_app(depth);
+        ui(&mut app, json!({"size": 30}));
+        ui(&mut app, json!({"stroke": {"points": [[1800.0, 30.0]]}}));
+        let low = preview_mask(&mut app);
+        ui(&mut app, json!({"highQuality": true}));
+        let high = preview_mask(&mut app);
+        ui(&mut app, json!({"highQuality": false}));
+        let low_again = preview_mask(&mut app);
+        assert_eq!(low.0, low_again.0, "switching back keeps the same selection");
+        ui(&mut app, json!({"commit": true}));
+        let full = committed(&app, 3300, 60);
+        let picked = full.iter().filter(|v| **v >= 0.5).count();
+        assert!(picked > 0 && picked < 3300 * 60, "{picked}: the stroke selects the object, not the canvas");
+        assert_preview_blocks(&high, &full, 3300, 60);
+        assert_preview_blocks(&low, &full, 3300, 60);
+    }
+}
+
+/// Brush edits, undo and redo after a quality change: the cached selection stays in document coordinates.
+#[test]
+fn brush_edits_and_undo_keep_the_cached_selection_in_document_coordinates() {
+    let mut app = wide_app(8);
+    ui(&mut app, json!({"tool": "brush"}));
+    ui(&mut app, json!({"size": 18}));
+    ui(&mut app, json!({"stroke": {"points": [[1800.0, 30.0]]}}));
+    let first = preview_mask(&mut app);
+    ui(&mut app, json!({"highQuality": true}));
+    selected(&mut app);
+    ui(&mut app, json!({"highQuality": false}));
+    ui(&mut app, json!({"stroke": {"points": [[2400.0, 30.0]]}}));
+    let both = preview_mask(&mut app);
+    assert_ne!(first.0, both.0, "the second stroke adds to the preview");
+    ui(&mut app, json!({"undo": true}));
+    assert_eq!(preview_mask(&mut app).0, first.0, "undo drops the second stroke only");
+    ui(&mut app, json!({"redo": true}));
+    assert_eq!(preview_mask(&mut app).0, both.0);
+    ui(&mut app, json!({"commit": true}));
+    assert_preview_blocks(&both, &committed(&app, 3300, 60), 3300, 60);
+}
+
+/// A targeted layer mask supplies the starting pixels even when the document also has a selection.
+#[test]
+fn reduced_preview_edits_the_targeted_layer_mask() {
+    let mut app = wide_doc(8);
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session.execute("select.rect", json!({"x": 90, "y": 15, "width": 60, "height": 30})).unwrap();
+    app.session.execute("layer.layerMask.revealSelection", json!({})).unwrap();
+    app.session.execute("select.rect", json!({"x": 2700, "y": 30, "width": 3, "height": 3})).unwrap();
+    app.ui.mask_target = true;
+    open(&mut app).unwrap();
+    ui(&mut app, json!({"view": "marchingAnts"}));
+    ui(&mut app, json!({"tool": "brush"}));
+    ui(&mut app, json!({"size": 18}));
+    ui(&mut app, json!({"stroke": {"points": [[1800.0, 30.0]]}}));
+    let low = preview_mask(&mut app);
+    ui(&mut app, json!({"highQuality": true}));
+    let high = preview_mask(&mut app);
+    ui(&mut app, json!({"commit": true}));
+    let st = app.session.active().unwrap();
+    let mask = &st.doc.layer(st.active_layer.unwrap()).unwrap().mask.as_ref().unwrap().surface;
+    let full = photocraft_algo::selection::mask_from_surface(Some(mask), Rect::new(0, 0, 3300, 60));
+    assert!(full[30 * 3300 + 100] >= 0.5 && full[31 * 3300 + 2701] < 0.5, "the mask, rather than the separate selection");
+    assert_preview_blocks(&low, &full, 3300, 60);
+    assert_preview_blocks(&high, &full, 3300, 60);
+}
+
+/// A one-pixel brush edit between the reduced copy's sample positions stays in the reduced preview.
+#[test]
+fn reduced_preview_keeps_a_one_pixel_brush_edit() {
+    let mut app = wide_app(8);
+    ui(&mut app, json!({"tool": "brush"}));
+    ui(&mut app, json!({"size": 1}));
+    ui(&mut app, json!({"stroke": {"points": [[1.5, 1.5]]}}));
+    let low = preview_mask(&mut app);
+    ui(&mut app, json!({"commit": true}));
+    let full = committed(&app, 3300, 60);
+    assert!(full[3300 + 1] >= 0.5, "the edit selects pixel (1, 1)");
+    assert_eq!(low.0.iter().filter(|v| **v >= 0.5).count(), 1, "the edited pixel survives the reduction");
+    assert_preview_blocks(&low, &full, 3300, 60);
+}
+
+/// The reduction keeps each block's highest coverage, also from a nonzero default outside the stored tiles and in the
+/// last, partial blocks.
+#[test]
+fn reduced_selection_keeps_each_blocks_highest_coverage() {
+    let (w, h, k) = (6401_u32, 5_u32, 4_u32);
+    let format = photocraft_color::PixelFormat { sample: photocraft_color::SampleType::U16, ..photocraft_color::PixelFormat::GRAY8 };
+    let mut mask = Surface::with_default(format, &[0.75]);
+    mask.fill_rect(Rect::new(0, 0, 5, 5), &[0.0]);
+    mask.write_pixel(9, 1, &[0.0]);
+    mask.write_pixel(6400, 4, &[0.25]);
+    let canvas = Rect::new(0, 0, w as i32, h as i32);
+    let reduced = reduced_selection(&mask, canvas, k).unwrap();
+    let size = [w.div_ceil(k), h.div_ceil(k)];
+    let values = photocraft_algo::selection::mask_from_surface(Some(&reduced), Rect::new(0, 0, size[0] as i32, size[1] as i32));
+    assert!(values[0] < 0.5, "a block of unselected stored pixels stays empty");
+    assert!(values[1] >= 0.5, "a block that also covers default pixels takes their coverage");
+    let full = photocraft_algo::selection::mask_from_surface(Some(&mask), canvas);
+    assert_preview_blocks(&(values, size, k), &full, w, h);
 }

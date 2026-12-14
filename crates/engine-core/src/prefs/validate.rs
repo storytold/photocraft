@@ -123,7 +123,9 @@ pub fn choices(path: &str) -> Option<&'static [&'static str]> {
         "general.imageInterpolation" => Interpolation::NAMES,
         "interface.appearanceMode" => AppearanceMode::NAMES,
         "interface.density" => UiDensity::NAMES,
-        "interface.canvasColor" => CanvasColor::NAMES,
+        "interface.canvasColor" | "interface.fullScreenWithMenusCanvasColor" | "interface.fullScreenCanvasColor" | "interface.artboardsCanvasColor" => {
+            CanvasColor::NAMES
+        }
         "interface.canvasBorder" => CanvasBorder::NAMES,
         "interface.uiScale" => UiScale::NAMES,
         "interface.uiFontSize" => UiFontSize::NAMES,
@@ -193,7 +195,7 @@ pub fn range(path: &str) -> Option<(f64, f64)> {
 
 /// Is this preference a `#rrggbb` colour?
 pub fn is_color(path: &str) -> bool {
-    if choices(path).is_some() || path.starts_with("shortcuts.") || path.starts_with("alternateShortcuts.") || path.starts_with("menus.") {
+    if choices(path).is_some() || keyed(path).is_some() || path.starts_with("menus.") {
         return false;
     }
     if path == "layerMaskOverlay.color" {
@@ -209,6 +211,9 @@ pub fn is_color(path: &str) -> bool {
             | "gridColor"
             | "sliceColor"
             | "canvasCustomColor"
+            | "fullScreenWithMenusCanvasCustomColor"
+            | "fullScreenCanvasCustomColor"
+            | "artboardsCanvasCustomColor"
             | "brushPreviewColor"
             | "brushLeashColor"
             | "gamutWarningColor"
@@ -229,10 +234,9 @@ pub fn parse_hex(s: &str) -> Option<[u8; 3]> {
 
 // ------------------------------------------------------------------ JSON paths
 
-/// Map keys that are command ids (which contain dots): `shortcuts.<id>`,
-/// `alternateShortcuts.<id>`, `menus.colors.<id>`.
+/// Free-form map keys, including command ids and folder names that contain dots.
 pub(super) fn keyed(path: &str) -> Option<(&str, &str)> {
-    for prefix in ["shortcuts.", "alternateShortcuts.", "menus.colors."] {
+    for prefix in ["shortcuts.", "alternateShortcuts.", "menus.colors.", "collapsedActionSets."] {
         if let Some(id) = path.strip_prefix(prefix) {
             return Some((&prefix[..prefix.len() - 1], id));
         }

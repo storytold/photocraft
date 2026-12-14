@@ -14,12 +14,13 @@ use craft::cms::Profile;
 use craft::ui::contract::SaveKey;
 use craft::ui::dialog::{DialogId, DialogResult};
 use craft::ui::patterns::form_dialogs::{
-    ExportAsResult, ExportFormat, ExportFormatDefaults, ExportMetadata, ExportOptions, ExportPreview, ExportProfile, ExportSize as DialogSize, HostedExportAs,
-    PreviewRequest, PreviewState, Resample, ScaleRow, SizeEstimate,
+    EXPORT_MAX_SCALE, ExportAsResult, ExportFormat, ExportFormatDefaults, ExportMetadata, ExportOptions, ExportPreview, ExportProfile,
+    ExportSize as DialogSize, HostedExportAs, PreviewRequest, PreviewState, Resample, ScaleRow, SizeEstimate,
 };
 use craft::ui::patterns::presets::{GroupPath, NamedPresetEvent, PresetLibrary};
 use craft::ui::runtime::requests::PathKind;
-use photocraft_doc::{ColorMode, Document, LayerId};
+use photocraft_doc::{ColorMode, Document, LayerId, Size};
+use photocraft_geom::Rect;
 use serde_json::{Map, Value, json};
 use unicode_normalization::UnicodeNormalization;
 
@@ -68,11 +69,12 @@ fn valid_setting(key: &str, v: &Value) -> bool {
     match key {
         "format" => v.as_str().is_some_and(|s| FORMATS.iter().any(|(k, _)| *k == s)),
         "quality" => num(1.0, 100.0),
-        "scale" => num(1.0, 1000.0),
+        // Scale takes decimals up to 7500 % (#13738).
+        "scale" => num(1.0, EXPORT_MAX_SCALE),
         "width" | "height" => num(1.0, MAX_PX),
         "lossless" | "transparency" | "lockAspect" | "embedProfile" => v.is_boolean(),
         "resample" => v.as_str().is_some_and(|s| export_resample(s).is_ok()),
-        "metadata" => one_of(&["none", "exif", "all"]),
+        "metadata" => one_of(&["none", "copyright", "exif", "all"]),
         "tgaBits" => one_of(&["auto", "24", "32"]),
         "sizing" => one_of(&["scale", "pixels"]),
         "profile" => one_of(&["document", "srgb"]),
@@ -175,11 +177,9 @@ pub(crate) fn options_of(f: &Map<String, Value>) -> ExportOptions {
     if let Some(v) = f.get("embedProfile").and_then(Value::as_bool) {
         o.embed_profile = v;
     }
-    o.metadata = match s(&f, "metadata").as_str() {
-        "exif" => ExportMetadata::Exif,
-        "all" => ExportMetadata::All,
-        _ => ExportMetadata::None,
-    };
+    // Metadata is None or Copyright and Contact Info (#13729); the earlier `exif` and `all`, still in
+    // remembered settings, presets and recorded actions, load as Copyright.
+    o.metadata = if metadata_choice(&f) == "copyright" { ExportMetadata::Copyright } else { ExportMetadata::None };
     o.profile = match s(&f, "profile").as_str() {
         "srgb" => ExportProfile::Srgb,
         "document" => ExportProfile::Document,
@@ -216,7 +216,7 @@ pub(crate) fn options_of(f: &Map<String, Value>) -> ExportOptions {
 pub(crate) fn settings_from(options: &ExportOptions, source: PixelSize) -> Map<String, Value> {
     let size = options.output_size(source);
     let (sizing, scale) = match options.size {
-        DialogSize::Pixels { width, .. } => ("pixels", (f64::from(width) / f64::from(source.width.max(1)) * 100.0).clamp(1.0, 1000.0)),
+        DialogSize::Pixels { width, .. } => ("pixels", (f64::from(width) / f64::from(source.width.max(1)) * 100.0).clamp(1.0, EXPORT_MAX_SCALE)),
         DialogSize::Scale(scale) => ("scale", scale),
         _ => ("scale", 100.0),
     };
@@ -232,8 +232,7 @@ pub(crate) fn settings_from(options: &ExportOptions, source: PixelSize) -> Map<S
         _ => DEFAULT_RESAMPLE,
     };
     let metadata = match options.metadata {
-        ExportMetadata::Exif => "exif",
-        ExportMetadata::All => "all",
+        ExportMetadata::Copyright | ExportMetadata::Exif | ExportMetadata::All => "copyright",
         _ => "none",
     };
     let bits = match options.bits {
@@ -268,6 +267,9 @@ pub(crate) struct ExportOpen {
     pub(crate) dialog: DialogId,
     /// The layers Layer › Export As exports; empty for the whole document, several for one file each.
     pub(crate) layers: Vec<LayerId>,
+    /// #15291: the area a whole-document export crops to first (the artboards' union); `None`
+    /// exports the canvas as it always did, and the layer paths trim to their layer already.
+    pub(crate) area: Option<Rect>,
     /// The size of the source the dialog fits its size to: the document, or the first layer.
     source: PixelSize,
     /// The preview's texture; the dialog's state holds only its id, so it lives as long as the dialog.
@@ -336,11 +338,30 @@ fn stem_of(name: &str) -> String {
     name.rsplit_once('.').map_or(name, |(a, _)| a).to_string()
 }
 
-/// File › Export › Export As…
+/// File › Export › Export As…. On a document with artboards the dialog and the export follow the
+/// boards' union, not the canvas (#15291).
 pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     let st = app.session.active().ok_or("no document")?;
     let (stem, size) = (stem_of(&st.doc.name), st.doc.size);
-    open_sized(app, stem, PixelSize::new(size.width, size.height), Vec::new())
+    let area = artboard_area(&st.doc);
+    let source = area.map(|a| PixelSize::new(a.width(), a.height())).unwrap_or_else(|| PixelSize::new(size.width, size.height));
+    open_sized(app, stem, source, Vec::new(), area)
+}
+
+/// The area File › Export As exports on a document with artboards (#15291): the union of the
+/// top-level boards, clipped to the canvas. `None` when the document has no artboards or the
+/// boards already cover the canvas; those keep today's whole-canvas export. The rule exists
+/// because the canvas only ever grows to fit every board (`artboard_cmds::fit_canvas`) and
+/// `layer.delete` never shrinks it, so the grown canvas can hold empty ground outside every
+/// board - the white residue of the report - which must not travel into the file.
+fn artboard_area(doc: &Document) -> Option<Rect> {
+    let canvas = Rect::from_size(doc.size);
+    let mut area = Rect::EMPTY;
+    for (_, _, board) in doc.artboards() {
+        area = area.union(&board.rect);
+    }
+    let area = area.intersect(&canvas);
+    (!area.is_empty() && area != canvas).then_some(area)
 }
 
 /// Settings remembered before JPG's Quality became the 1..7 scale (#13722) still carry a 1..100
@@ -357,7 +378,7 @@ fn migrate_remembered_jpg_quality(ctx: &egui::Context) {
 /// The dialog fitted to a `source`-sized document or layer. Fitting the document first would
 /// replace a remembered pixel size the document can't take with the percent, even when the layer
 /// can take it. The dialog is titled "Export As" for a document, one layer and several (#14803).
-fn open_sized(app: &mut PhotocraftApp, stem: String, source: PixelSize, layers: Vec<LayerId>) -> Result<DialogId, String> {
+fn open_sized(app: &mut PhotocraftApp, stem: String, source: PixelSize, layers: Vec<LayerId>, area: Option<Rect>) -> Result<DialogId, String> {
     migrate_remembered_jpg_quality(app.ctx());
     let prefs = app.session.prefs().export.clone();
     let mut options = ExportOptions::default();
@@ -391,6 +412,7 @@ fn open_sized(app: &mut PhotocraftApp, stem: String, source: PixelSize, layers: 
         #[cfg(test)]
         dialog: id,
         layers,
+        area,
         source,
         texture: None,
         picking: false,
@@ -407,7 +429,7 @@ pub fn open_layer(app: &mut PhotocraftApp, layer: LayerId) -> Result<DialogId, S
     // The size fields follow the layer's trimmed size, so the dialog shows and edits the size
     // the layer exports at. The title names no layer: it is "Export As" for one layer and for
     // several (#14803).
-    open_sized(app, stem_of(&ldoc.name), PixelSize::new(ldoc.size.width, ldoc.size.height), vec![layer])
+    open_sized(app, stem_of(&ldoc.name), PixelSize::new(ldoc.size.width, ldoc.size.height), vec![layer], None)
 }
 
 /// Layer › Export As… with several layers (artboards, say) selected: the same dialog, then one
@@ -425,7 +447,7 @@ pub fn open_layers(app: &mut PhotocraftApp, layers: &[LayerId]) -> Result<Dialog
     let ldoc = exportable_layers(&st.doc, layers)?.swap_remove(0);
     // The batch is named after the document, as Quick Export names a selection's files.
     let stem = export_name(&stem_of(&st.doc.name));
-    open_sized(app, stem, PixelSize::new(ldoc.size.width, ldoc.size.height), layers.to_vec())
+    open_sized(app, stem, PixelSize::new(ldoc.size.width, ldoc.size.height), layers.to_vec(), None)
 }
 
 /// What a several-layer export says when no selected layer has pixels, as in the reference
@@ -450,6 +472,8 @@ fn exportable_layers(doc: &Document, ids: &[LayerId]) -> Result<Vec<Document>, S
     Ok(docs)
 }
 
+#[cfg(test)]
+mod artboard_export_area_tests;
 #[cfg(test)]
 mod layer_asset_list_tests;
 #[cfg(test)]
@@ -613,12 +637,69 @@ fn unused_export_path(dir: &std::path::Path, stem: &str, ext: &str, reserved: im
     }
 }
 
-/// The document a dialog exports: the whole image, or one layer (`__layer`).
+/// The document a dialog exports: the whole image, or one layer (`__layer`); a whole-image
+/// export with artboards is the composite cut to the boards' union (`__area`, #15291), so the
+/// empty ground the grown canvas keeps outside them never reaches the file.
 fn source_document_from(doc: Arc<Document>, f: &Map<String, Value>) -> Result<Arc<Document>, String> {
     match f.get("__layer").and_then(Value::as_u64) {
         Some(id) => photocraft_engine::layer_menu_cmds::layer_document(&doc, photocraft_doc::LayerId(id)).map(Arc::new).map_err(|e| e.to_string()),
-        None => Ok(doc),
+        None => match area_of(f, doc.size)? {
+            Some(area) => Ok(Arc::new(crop_to(&doc, area)?)),
+            None => Ok(doc),
+        },
     }
+}
+
+/// The `__area` a [`source_document_from`] crop gets, decoded from `[x, y, width, height]`.
+/// Only [`open`] and its pipeline set it, always from [`artboard_area`] and so inside the
+/// canvas; a settings map carrying anything else (a hand-written or replayed one) is an error,
+/// never a guess. Indices come from data, so every number is checked before it becomes an edge.
+fn area_of(f: &Map<String, Value>, canvas: Size) -> Result<Option<Rect>, String> {
+    let Some(v) = f.get("__area") else { return Ok(None) };
+    let bad = || "`__area` must be `[x, y, width, height]` in whole pixels".to_string();
+    let nums: Vec<i64> = v.as_array().ok_or_else(bad)?.iter().map(Value::as_i64).collect::<Option<Vec<i64>>>().ok_or_else(bad)?;
+    let [x, y, w, h] = nums.as_slice() else { return Err(bad()) };
+    if *x < 0 || *y < 0 || *w < 1 || *h < 1 || x + w > i64::from(canvas.width) || y + h > i64::from(canvas.height) {
+        return Err("`__area` must be at least one pixel and lie inside the canvas".into());
+    }
+    Ok(Some(Rect::new(*x as i32, *y as i32, (x + w) as i32, (y + h) as i32)))
+}
+
+/// The document as the canvas shows it inside `area`, as a one-layer copy of that size: the copy
+/// an export writes, never the user's document. The visible layers are composited first, over the
+/// whole canvas, and only then cut to `area`, so the file holds exactly what the canvas shows
+/// there: a gradient fill keeps the layout it has on the canvas, and an effect whose source lies
+/// outside the area (a stroke-only shape's glow too) still reaches into it. The crop of that one
+/// pixel layer, on a private session, then brings everything else the document holds (channels,
+/// paths, guides) to the area as Image > Crop does.
+///
+/// A source tile that can't be read from scratch composites as zeros, and the one-layer copy holds
+/// only fresh tiles, so the checks after it would pass the damage into the file: the source's
+/// health is checked before compositing, and a read failing while it runs refuses the composite.
+fn crop_to(doc: &Document, area: Rect) -> Result<Document, String> {
+    doc.scratch_health()?;
+    let scratch = crate::scratch_reads::generation();
+    let fmt = doc.pixel_format();
+    let fmt = photocraft_color::PixelFormat::new(fmt.mode, fmt.sample, true);
+    let composite = photocraft_compose::composite_to_surface(doc, area, fmt, None);
+    if crate::scratch_reads::generation() != scratch {
+        doc.scratch_health()?;
+        return Err("a tile could not be read from the scratch file while the export was composited; try again".into());
+    }
+    let mut flat = doc.clone();
+    flat.layers = vec![photocraft_doc::Layer::new(doc.name.clone(), photocraft_doc::LayerContent::Raster(composite))].into();
+    flat.selection = None;
+    let mut session = photocraft_engine::Session::new();
+    session.add_document(flat, None);
+    session
+        .execute("image.crop", json!({"x": area.x0, "y": area.y0, "width": area.width(), "height": area.height(), "deleteCroppedPixels": true}))
+        .map_err(|e| e.to_string())?;
+    session.active().map(|st| (*st.doc).clone()).ok_or_else(|| "crop failed".into())
+}
+
+/// The `__area` field for `area`, as [`area_of`] reads it back.
+fn area_json(area: Rect) -> Value {
+    json!([area.x0, area.y0, area.width(), area.height()])
 }
 
 fn source_document(app: &PhotocraftApp, f: &Map<String, Value>) -> Result<Arc<Document>, String> {
@@ -756,6 +837,12 @@ fn tga_bits(f: &Map<String, Value>) -> Option<photocraft_io::TgaBits> {
     s(f, "tgaBits").parse().ok().and_then(photocraft_io::TgaBits::from_bits)
 }
 
+/// Metadata: `none` or `copyright` (Copyright and Contact Info). The dialog's earlier `exif` and
+/// `all`, still in remembered settings, presets and recorded actions, load as Copyright.
+fn metadata_choice(f: &Map<String, Value>) -> &'static str {
+    if matches!(s(f, "metadata").as_str(), "copyright" | "exif" | "all") { "copyright" } else { "none" }
+}
+
 fn settings(f: &Map<String, Value>) -> ExportSettings {
     let fmt = s_fmt(f);
     let quality = n(f, "quality", 85.0).clamp(1.0, 100.0) as u8;
@@ -771,7 +858,8 @@ fn settings(f: &Map<String, Value>) -> ExportSettings {
         jpeg_quantisation_tables: (fmt == "jpg" && jpg_step == JPG_QUALITY_DEFAULT).then(step_six_tables),
         webp_lossless: fmt != "webp" || lossless(f),
         webp_quality: (fmt == "webp" && !lossless(f)).then_some(quality),
-        xmp_all: metadata == "all",
+        xmp_all: false,
+        xmp_contact: metadata_choice(f) == "copyright",
         tga_bits: if fmt == "tga" { tga_bits(f) } else { None },
         embed_icc: f.get("embedProfile").and_then(Value::as_bool).unwrap_or(true),
         // Metadata: None drops EXIF and resolution as well as XMP. A missing key keeps them,
@@ -1073,11 +1161,24 @@ fn working_profile_hash(app: &PhotocraftApp) -> Option<String> {
 
 /// One preset edit of the dialog, stored through the engine's commands. `created` holds the values
 /// of the presets the dialog made this pass.
+/// The settings a saved preset stores for `options`: [`settings_from`] in values every build's
+/// preset list accepts. Copyright and Contact Info is stored as `all`, which loads back as it
+/// (#13729), and the scale is held to the preset list's 1..=1000 % (#13738).
+fn preset_settings(options: &ExportOptions, source: PixelSize) -> Map<String, Value> {
+    let mut f = settings_from(options, source);
+    if metadata_choice(&f) == "copyright" {
+        f.insert("metadata".into(), json!("all"));
+    }
+    let scale = n(&f, "scale", 100.0);
+    f.insert("scale".into(), json!(if scale.is_finite() { scale.clamp(1.0, 1000.0) } else { 100.0 }));
+    f
+}
+
 fn store_preset(app: &mut PhotocraftApp, source: PixelSize, event: NamedPresetEvent<String>, created: &[(String, ExportOptions)]) {
     let (id, params) = match event {
         NamedPresetEvent::Create { name, .. } => {
             let Some((_, options)) = created.iter().find(|(made, _)| *made == name) else { return };
-            ("file.export.presets.save", json!({"name": name, "settings": settings_from(options, source)}))
+            ("file.export.presets.save", json!({"name": name, "settings": preset_settings(options, source)}))
         }
         NamedPresetEvent::Delete(name) => ("file.export.presets.delete", json!({"name": name})),
         NamedPresetEvent::Rename { key, text, .. } => ("file.export.presets.rename", json!({"name": key, "newName": text})),
@@ -1097,6 +1198,10 @@ fn start_preview(app: &PhotocraftApp, open: &ExportOpen, request: PreviewRequest
     // The preview of several layers shows the first.
     if let Some(layer) = open.layers.first() {
         settings.insert("__layer".into(), json!(layer.0));
+    }
+    // A whole-document preview of an artboard document shows the boards' area (#15291).
+    if let Some(area) = open.area {
+        settings.insert("__area".into(), area_json(area));
     }
     let profile = effective_source_profile(app, &doc);
     let signature = format!("{}:{}", Value::Object(settings.clone()), profile.content_hash());
@@ -1192,6 +1297,9 @@ fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, open: &ExportOpen, resul
     } else {
         if let Some(layer) = open.layers.first() {
             f.insert("__layer".into(), json!(layer.0));
+        }
+        if let Some(area) = open.area {
+            f.insert("__area".into(), area_json(area));
         }
         // With more than one output the path is the folder the files go into.
         if result.outputs.len() > 1 { export_sizes(app, &f, &rows, &path)? } else { export_to(app, &scaled_fields(&f, rows[0].size.factor()), &path)? }
@@ -1341,6 +1449,13 @@ pub(crate) fn replay(app: &mut PhotocraftApp, params: &Value) -> Result<Value, S
         return Err(format!("Export As: `{key}` can't be {v}"));
     }
     let doc = app.session.active().ok_or("no document")?.doc.clone();
+    // The area the dialog exported when it recorded the step (#15291): a document with
+    // artboards exports their union, recomputed from the document as it stands now. The
+    // recorded step holds the dialog's settings, never the crop itself.
+    let doc = match artboard_area(&doc) {
+        Some(area) => Arc::new(crop_to(&doc, area)?),
+        None => doc,
+    };
     let source_profile = effective_source_profile(app, &doc);
     write_export(app, &doc, &f, path, &source_profile)
 }
@@ -1529,7 +1644,11 @@ pub fn share(app: &mut PhotocraftApp) -> Result<Value, String> {
 }
 
 #[cfg(test)]
+mod metadata_choice_tests;
+#[cfg(test)]
 mod preserve_details_tests;
+#[cfg(test)]
+mod scale_range_tests;
 #[cfg(test)]
 mod srgb_default_tests;
 #[cfg(test)]
