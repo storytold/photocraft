@@ -190,16 +190,20 @@ fn a_played_or_scripted_sampler_ends_the_chain() {
 /// still ends the chain, run directly or played from an action; steps that set nothing keep it.
 #[test]
 fn a_script_color_step_ends_the_chain_even_if_the_colors_end_unchanged() {
-    let same_color = || {
-        json!({"steps": [[
-            "file.scripts.browse",
-            {"steps": [
-                ["tools.setColors", {"foreground": "#000000"}],
-                ["tools.setColors", {"foregroundCmyk": [0.0, 0.0, 0.0]}]
-            ]}
-        ]]})
-    };
-    for (route, params) in [("script", json!({"script": "tools.swapColors\ntools.swapColors"})), ("script", same_color()), ("action", same_color())] {
+    for (route, params) in [
+        ("script", json!({"script": "tools.swapColors\ntools.swapColors"})),
+        (
+            "script",
+            json!({"steps": [[
+                "file.scripts.browse",
+                {"steps": [
+                    ["tools.setColors", {"foreground": "#000000"}],
+                    ["tools.setColors", {"foregroundCmyk": [0.0, 0.0, 0.0]}]
+                ]}
+            ]]}),
+        ),
+        ("action", json!({"steps": [["tools.setColors", {"foreground": "#000000"}]]})),
+    ] {
         let mut app = scene(true);
         app.session.actions_mut().list.push(RecordedAction::new("Same Colors", vec![ActionStep::new("file.scripts.browse", params.clone())])).unwrap();
         click(&mut app, 20.0, Modifiers::NONE);
