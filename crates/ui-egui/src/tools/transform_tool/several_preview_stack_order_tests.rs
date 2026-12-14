@@ -22,7 +22,7 @@ const BLACK: [u8; 3] = [0, 0, 0];
 /// 200,200-500,500), M (green, 350,250-650,550, in `blend`) and T (blue, 500,150-800,450). The
 /// `selected` ones of A, M and T (by letter) are selected.
 fn document(blend: BlendMode, selected: &str) -> (Box<PhotocraftApp>, [LayerId; 3]) {
-    let mut app = Box::new(PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default()));
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.session.execute("file.new", json!({"width": 1000, "height": 700})).unwrap();
     app.sync_views();
     let mut add = |rect: Rect, colour: [f32; 4], blend: BlendMode| {
