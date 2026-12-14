@@ -351,6 +351,16 @@ fn line_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, targ
     alert
 }
 
+/// Keeps the unit the bar's stroke width or Radius was switched to, from its units menu or a typed length (#16812).
+fn keep_length_units(app: &mut PhotocraftApp, out: &craft::draw::ui::shape::ShapeBarOutput) {
+    if let Some(unit) = out.stroke_width_unit {
+        app.ui.tool_options.shape_stroke_width_unit = unit;
+    }
+    if let Some(unit) = out.radius_unit {
+        app.ui.tool_options.shape_radius_unit = unit;
+    }
+}
+
 pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, paint: bool) {
     // Path mode edits only the next outline: an active shape layer is not the target.
     let target = if paint { selected_shape(&app.session) } else { None };
@@ -407,12 +417,7 @@ pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool
         .chips(|which, chip, chip_ui| decorate_chip(chip, which, &mut library, chip_ui))
         .show(ui);
     let (fill_gradient, stroke_gradient) = (library.gradient(ShapePaint::Fill), library.gradient(ShapePaint::Stroke));
-    if let Some(unit) = out.stroke_width_unit {
-        app.ui.tool_options.shape_stroke_width_unit = unit;
-    }
-    if let Some(unit) = out.radius_unit {
-        app.ui.tool_options.shape_radius_unit = unit;
-    }
+    keep_length_units(app, &out);
     let line_size_alert = line_size_fields(app, ui, tool, target.as_ref());
     tool_extras(app, ui, tool);
 
