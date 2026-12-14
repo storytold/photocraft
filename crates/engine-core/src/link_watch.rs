@@ -219,7 +219,7 @@ fn apply_link_stamps(s: &mut Session, doc: u64, now: Vec<(String, Vec<u64>, Opti
     for (path, ids) in changed {
         let r = s.edit("Update Modified Content", |d, _| {
             for id in &ids {
-                if !crate::smart_cmds::refresh(d, LayerId(*id))? {
+                if !crate::smart_cmds::refresh_modified(d, LayerId(*id))? {
                     return Err(EngineError::Other(format!("{path} can't be read")));
                 }
             }
