@@ -456,7 +456,7 @@ fn resample_doc_with_styles(doc: &mut Document, cmd: &str, nw: u32, nh: u32, fil
     crate::canvas_geom::transform_geometry(doc, &photocraft_geom::Affine { m: [sx, 0.0, 0.0, sy, 0.0, 0.0] });
     doc.size = Size::new(nw, nh);
     crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::All);
-    let Ok(()) = crate::smart_cmds::restore_unrendered(doc, taken, |c| Ok::<_, Infallible>(resize_surface_in_canvas(c, sx, sy, filter, canvas)));
+    let Ok(()) = crate::smart_cmds::restore_unrendered(doc, taken, |c, _| Ok::<_, Infallible>(resize_surface_in_canvas(c, sx, sy, filter, canvas)));
     Ok(())
 }
 
@@ -823,6 +823,18 @@ fn canvas_size(s: &mut Session, p: &Value) -> Result<Value> {
         crate::canvas_geom::refresh(doc, crate::canvas_geom::Refresh::Shapes);
         let canvas = doc.bounds();
         let old = Rect::from_xywh(dx, dy, ow as u32, oh as u32);
+        // A shrink cuts the Background to the new canvas, as the reference application does
+        // (#14538), so a later grow fills the whole new area with the extension colour instead of
+        // bringing the cut pixels back. Normal layers keep their pixels past the canvas. Artboard
+        // and Indexed Color documents were not measured and keep today's behaviour.
+        if (nw < ow as u32 || nh < oh as u32)
+            && doc.mode != ColorMode::Indexed
+            && doc.artboards().is_empty()
+            && let Some(bg) = doc.background_mut()
+            && let LayerContent::Raster(surf) = &mut bg.content
+        {
+            *surf = crop_surface(surf, canvas);
+        }
         // A Background cannot contain transparent pixels. When a transparent
         // extension adds canvas area, make it a normal paintable layer first.
         // A shrink or no-op resize must not silently convert the Background.
@@ -1701,7 +1713,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.mode.grayscale",
             "Grayscale",
             ["Image", "Mode"],
-            r##"{"profile":"<builtin id>|working|/path/to/profile.icc"=working,"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"flatten":bool=false (flatten before converting RGB 8-bit documents with a Vibrance layer)}"##,
+            r##"{"profile":"<builtin id>|working|/path/to/profile.icc"=working,"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"flatten":bool=false (flatten the layers before converting)}"##,
             has_doc,
             |s, p| convert_mode(s, ColorMode::Grayscale, p)
         ),

@@ -213,6 +213,12 @@ pub fn mask_area_fits(area: Rect) -> bool {
     working <= MAX_MASK_WORKING_BYTES
 }
 
+/// The renderer's mask working-set decision, exposed for sparse metadata controls.
+/// This does not allocate mask planes.
+pub fn can_build_mask(area: Rect) -> bool {
+    !area.is_empty() && mask_area_fits(area)
+}
+
 fn build_mask(layer: &Layer, canvas: Rect) -> Surface {
     let vm = layer.vector_mask.as_ref().filter(|v| v.enabled);
     let pixel = layer.mask.as_ref().filter(|m| m.enabled);
@@ -248,7 +254,7 @@ fn build_mask(layer: &Layer, canvas: Rect) -> Surface {
     // f32 planes over it (coverage, pixel-mask values, blur scratch) could be gigabytes during
     // a one-pixel render. Above the budget, fall back to the constant default mask rather than
     // allocating; feather detail is lost only for pathological geometry.
-    if !area.is_empty() && mask_area_fits(area) {
+    if can_build_mask(area) {
         let (w, h) = (area.width() as usize, area.height() as usize);
         // A slot initializer must not enter Rayon: another tile requesting the
         // same mask could be stolen onto its stack and wait for its own build.

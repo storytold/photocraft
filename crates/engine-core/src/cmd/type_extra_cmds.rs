@@ -74,11 +74,6 @@ fn has_box_text(s: &Session) -> std::result::Result<(), String> {
     }
 }
 
-fn any_text(s: &Session) -> std::result::Result<(), String> {
-    let d = s.active().ok_or("no document open")?;
-    if d.doc.walk().iter().any(|(_, _, l)| matches!(l.content, LayerContent::Text(_))) { Ok(()) } else { Err("the document has no type layers".into()) }
-}
-
 fn has_defaults(s: &Session) -> std::result::Result<(), String> {
     has_format_target(s)?;
     s.type_defaults.as_ref().map(|_| ()).ok_or_else(|| "no default type styles have been saved".into())
@@ -252,11 +247,30 @@ fn to_point(s: &mut Session, p: &Value) -> Result<Value> {
         let baseline = l.lines.first().map_or(0.0, |ln| ln.baseline);
         // A hard return at every soft wrap: when the wrap falls on a space, replace that space so
         // the text length is unchanged (#18340); otherwise insert a return (not measured for
-        // mid-word / after-hyphen wraps keeps today's insert).
-        let mut breaks: Vec<usize> = l.lines.windows(2).filter(|w| w[0].paragraph == w[1].paragraph).map(|w| w[1].range.start).collect();
-        // Lines a box overflows are dropped from the layout; keep their text after a break.
+        // mid-word / after-hyphen wraps keeps today's insert). Collected from this layout, before the hidden text is
+        // dropped: every wrap sits before the first hidden byte, so the deletion moves none of them. Offsets are
+        // moved back to a character boundary, since a shaped cluster (ß as SS) can end inside a character.
+        let boundary = |text: &str, mut at: usize| {
+            at = at.min(text.len());
+            while !text.is_char_boundary(at) {
+                at -= 1;
+            }
+            at
+        };
+        let mut breaks: Vec<usize> = l.lines.windows(2).filter(|w| w[0].paragraph == w[1].paragraph).map(|w| boundary(&t.text, w[1].range.start)).collect();
         breaks.sort_unstable();
         breaks.dedup();
+        // Lines the box hides are dropped (#18341); automation and OK follow this path. Vertical type was not
+        // measured there and keeps every character, as before.
+        let dropped = if !l.vertical && l.overflows(&t.text) {
+            let end = boundary(&t.text, l.lines.last().map_or(0, |ln| ln.range.end));
+            let gone = t.text[end..].chars().count();
+            replace_text(t, end, t.text.len(), "");
+            gone
+        } else {
+            0
+        };
+        let l = layout_at(dpi, t);
         for at in breaks.iter().rev() {
             if *at > 0 && t.text.as_bytes().get(*at - 1) == Some(&b' ') {
                 replace_text(t, *at - 1, *at, "\n");
@@ -273,9 +287,9 @@ fn to_point(s: &mut Session, p: &Value) -> Result<Value> {
         // `baseline` is in line space (it already includes the box edge).
         let (tx, ty) = l.to_text(ax, baseline);
         t.transform = then_translate(&t.transform, f64::from(tx), f64::from(ty));
-        Ok(breaks.len())
+        Ok((breaks.len(), dropped))
     })?;
-    Ok(json!({"inserted": r}))
+    Ok(json!({"inserted": r.0, "dropped": r.1}))
 }
 
 // ---------- outlines → paths ----------
@@ -391,21 +405,35 @@ fn convert_to_shape(s: &mut Session, p: &Value) -> Result<Value> {
 /// layout walk millions of segments).
 const MAX_TYPE_PATH_KNOTS: usize = 100_000;
 
-/// The subpath `type.attachToPath` follows, in document space: the work path (default) or a
-/// shape layer's path (`"shape":id`), subpath `"subpath"` (default 0).
-fn path_source(doc: &Document, p: &Value) -> Result<Subpath> {
-    let bad = |m: &str| EngineError::BadParams { cmd: "type.attachToPath".into(), msg: m.into() };
-    let path = match p.get("shape") {
-        None | Some(Value::Null) => doc.work_path.as_ref().ok_or_else(|| bad("the document has no work path; draw a path or pass \"shape\":layerId"))?,
-        Some(v) => {
+/// The path a type command follows or fills, in document space: the work path (default), a shape
+/// layer's path (`"shape":id`) or a saved path from the Paths panel (`"path":name`).
+pub fn type_path_source<'a>(doc: &'a Document, p: &Value, cmd: &str) -> Result<&'a Path> {
+    let bad = |m: &str| EngineError::BadParams { cmd: cmd.into(), msg: m.into() };
+    let shape = p.get("shape").filter(|v| !v.is_null());
+    let saved = p.get("path").filter(|v| !v.is_null());
+    match (shape, saved) {
+        (Some(_), Some(_)) => Err(bad("pass \"shape\" or \"path\", not both")),
+        (None, None) => doc.work_path.as_ref().ok_or_else(|| bad("the document has no work path; draw a path or pass \"shape\":layerId or \"path\":name")),
+        (Some(v), None) => {
             let id = v.as_u64().ok_or_else(|| bad("\"shape\" must be a layer id"))?;
             match doc.layer(LayerId(id)).map(|l| &l.content) {
-                Some(LayerContent::Shape(sh)) => &sh.path,
-                Some(_) => return Err(bad("\"shape\" is not a shape layer")),
-                None => return Err(EngineError::NoLayer(LayerId(id))),
+                Some(LayerContent::Shape(sh)) => Ok(&sh.path),
+                Some(_) => Err(bad("\"shape\" is not a shape layer")),
+                None => Err(EngineError::NoLayer(LayerId(id))),
             }
         }
-    };
+        (None, Some(v)) => {
+            let name = v.as_str().ok_or_else(|| bad("\"path\" must be a saved path's name"))?;
+            doc.paths.iter().find(|n| n.name == name).map(|n| &n.path).ok_or_else(|| bad(&format!("no saved path named `{name}`")))
+        }
+    }
+}
+
+/// The subpath `type.attachToPath` follows: [`type_path_source`]'s path, subpath `"subpath"`
+/// (default 0).
+fn path_source(doc: &Document, p: &Value) -> Result<Subpath> {
+    let bad = |m: &str| EngineError::BadParams { cmd: "type.attachToPath".into(), msg: m.into() };
+    let path = type_path_source(doc, p, "type.attachToPath")?;
     let index = match p.get("subpath") {
         None | Some(Value::Null) => 0,
         Some(v) => v.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad("\"subpath\" must be a non-negative index"))?,
@@ -887,16 +915,17 @@ fn update_all(s: &mut Session) -> Result<Value> {
         // An identical render keeps its existing PSD block, including imported metadata.
         // A missing block can still be restored even if its pixels were already current.
         if text.cache != refreshed.cache || (text.psd_raw.is_none() && refreshed.psd_raw.is_some()) {
-            changes.push((id, refreshed.cache, refreshed.psd_raw));
+            changes.push((id, refreshed.cache, refreshed.cache_from_file, refreshed.psd_raw));
         }
         count += 1;
     }
     photocraft_raster::spill::check_since(generation).and_then(|()| doc.scratch_health()).map_err(EngineError::Other)?;
     if !changes.is_empty() {
         s.edit("Update All Text Layers", |doc, _| {
-            for (id, cache, psd_raw) in changes {
+            for (id, cache, cache_from_file, psd_raw) in changes {
                 if let Some(Layer { content: LayerContent::Text(text), .. }) = doc.layer_mut(id) {
                     text.cache = cache;
+                    text.cache_from_file = cache_from_file;
                     text.psd_raw = psd_raw;
                 }
             }
@@ -1063,7 +1092,12 @@ fn replace_fonts(s: &mut Session, map: &serde_json::Map<String, Value>, all: boo
 fn resolve_missing(s: &mut Session, p: &Value) -> Result<Value> {
     match p.get("map").and_then(Value::as_object) {
         Some(m) => replace_fonts(s, &m.clone(), false),
-        None => Ok(json!({"missing": missing_fonts(&s.active().ok_or(EngineError::NoDocument)?.doc)})),
+        None => {
+            let missing = missing_fonts(&s.active().ok_or(EngineError::NoDocument)?.doc);
+            // The query form never replaces, so the reply always carries `replaced: 0` and its shape
+            // does not depend on the document contents (#18323).
+            Ok(json!({"missing": missing, "replaced": 0}))
+        }
     }
 }
 
@@ -1223,7 +1257,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "type.attachToPath",
             "Type on a Path",
             &[],
-            r##"{"layer":id? (default active Type layer),"shape":layerId? (a shape layer; default the work path),"subpath":index=0,"start":px=0 (offset along the path),"at":[x,y]? (instead of "start": begin where the path passes nearest this document point, as a Type tool click does),"flip":bool=false (run along the path the other way, on its other side)}"##,
+            r##"{"layer":id? (default active Type layer),"shape":layerId? (a shape layer; default the work path),"path":name? (a saved path in the Paths panel, instead of "shape"),"subpath":index=0,"start":px=0 (offset along the path),"at":[x,y]? (instead of "start": begin where the path passes nearest this document point, as a Type tool click does),"flip":bool=false (run along the path the other way, on its other side)}"##,
             has_text,
             attach_to_path
         ),
@@ -1237,7 +1271,7 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         spec!("type.detachFromPath", "Release Type from Path", &[], LP, is_path_text, detach_from_path),
         spec!("type.updateAllTextLayers", "Update All Text Layers", &["Type"], "{}", has_doc, |s, _| update_all(s)),
-        spec!("type.replaceAllMissingFonts", "Replace All Missing Fonts", &["Type"], "{} (with the default family)", any_text, |s, _| replace_fonts(
+        spec!("type.replaceAllMissingFonts", "Replace All Missing Fonts", &["Type"], "{} (with the default family)", has_doc, |s, _| replace_fonts(
             s,
             &serde_json::Map::new(),
             true
@@ -1247,7 +1281,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Resolve Missing Fonts…",
             &["Type"],
             r##"{"map":{"Missing Family":"Installed Family"}?} (no map: list the missing families)"##,
-            any_text,
+            has_doc,
             resolve_missing
         ),
         spec!(
@@ -1289,8 +1323,16 @@ mod type_convert_paragraph_box_tests;
 mod type_convert_point_wrap_tests;
 
 #[cfg(test)]
+#[path = "type_convert_point_overflow_tests.rs"]
+mod type_convert_point_overflow_tests;
+
+#[cfg(test)]
 #[path = "type_extra_cmds/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "type_extra_cmds/saved_path_tests.rs"]
+mod saved_path_tests;
 
 #[cfg(test)]
 #[path = "type_reset_character_tests.rs"]
@@ -1311,3 +1353,7 @@ mod missing_fonts_history_tests;
 #[cfg(test)]
 #[path = "type_paste_lorem_selection_tests.rs"]
 mod type_paste_lorem_selection_tests;
+
+#[cfg(test)]
+#[path = "type_missing_fonts_enabled_tests.rs"]
+mod missing_fonts_enabled_tests;
