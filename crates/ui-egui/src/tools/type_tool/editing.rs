@@ -31,7 +31,7 @@ pub(super) fn begin_edit(app: &mut PhotocraftApp, ctx: &egui::Context, id: Layer
         app.run("type.edit", json!({"layer": id.0, "coalesce": key}))?;
         // The editor is installed after this command re-renders the imported text.
         if latest_step_matches(app, key) {
-            app.recorded_type_edit = Some(key.to_owned());
+            app.recorded_type_edit = current_row_id(app).map(|row| (key.to_owned(), row));
         }
     }
     focus_editor(ctx);
@@ -300,7 +300,8 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
     }
     crate::type_transform::reset(app);
     let Some(ed) = app.ui.text_edit.take() else { return };
-    let recorded = app.recorded_type_edit.take().as_deref() == Some(ed.session.as_str()) || latest_step_matches(app, &ed.session);
+    let remembered = app.recorded_type_edit.take();
+    let recorded = recorded_state_held(app, &ed.session, remembered) || latest_step_matches(app, &ed.session);
     if let Some(tool) = app.ui.text_edit_return_tool.take()
         && app.ui.tool.is_type()
     {
@@ -376,12 +377,25 @@ fn session_step_key(app: &mut PhotocraftApp, session: &str) -> String {
 pub(crate) fn remember_history_step(app: &mut PhotocraftApp) {
     if let Some(ed) = &app.ui.text_edit
         && !ed.created
-        && app.recorded_type_edit.as_deref() != Some(ed.session.as_str())
+        && app.recorded_type_edit.as_ref().map(|(session, _)| session.as_str()) != Some(ed.session.as_str())
         && ed.document.is_none_or(|doc| active_doc_id(app) == Some(doc))
         && latest_step_matches(app, &ed.session)
+        && let Some(row) = current_row_id(app)
     {
-        app.recorded_type_edit = Some(ed.session.clone());
+        app.recorded_type_edit = Some((ed.session.clone(), row));
     }
+}
+
+/// The id of the active document's current history state.
+fn current_row_id(app: &PhotocraftApp) -> Option<u64> {
+    let history = &app.session.active()?.history;
+    history.row_id(history.past_len())
+}
+
+/// Does the active document's history still hold the state this session recorded? An undone state
+/// stays held as a redo row until a later command discards it.
+fn recorded_state_held(app: &PhotocraftApp, session: &str, recorded: Option<(String, u64)>) -> bool {
+    recorded.is_some_and(|(key, row)| key == session && app.session.active().is_some_and(|st| st.history.row_of(row).is_some()))
 }
 
 fn latest_step_matches(app: &PhotocraftApp, session: &str) -> bool {

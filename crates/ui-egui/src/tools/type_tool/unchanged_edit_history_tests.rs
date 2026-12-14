@@ -225,6 +225,20 @@ fn committing_after_undo_keeps_the_type_step_available_to_redo() {
     assert_eq!(text_of(&app, id), "Pair");
 }
 
+#[test]
+fn committing_after_the_only_step_was_undone_and_discarded_still_records_the_edit() {
+    let (mut app, id) = app();
+    click_into(&mut app, id);
+    super::host::type_text(&mut app, "Pair");
+    app.run("edit.undo", json!({})).unwrap();
+    app.run("layer.renameLayer", json!({"layer": id.0, "name": "Renamed"})).unwrap();
+    assert!(!app.session.active().unwrap().history.can_redo());
+    let renamed = history(&app);
+
+    crate::type_tool::commit(&mut app);
+    ended(&app, id, &renamed, "committing after the typing was undone and discarded");
+}
+
 /// The ⇧⌘ style keys are one step per press for the same reason; the commit must not add an empty
 /// state after them either.
 #[test]
