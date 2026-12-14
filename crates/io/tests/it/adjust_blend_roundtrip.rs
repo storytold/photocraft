@@ -66,9 +66,32 @@ fn adjustments() -> Vec<(Adjustment, bool)> {
             true,
         ),
         (Adjustment::Exposure { exposure: 0.75, offset: -0.0125, gamma: 0.9 }, true),
-        (Adjustment::Vibrance { vibrance: 60.0, saturation: -25.0 }, true),
-        (Adjustment::HueSaturation { hue: 40.0, saturation: -30.0, lightness: 10.0, colorize: false, ranges: HueRange::defaults() }, true),
-        (Adjustment::HueSaturation { hue: 200.0, saturation: 50.0, lightness: -10.0, colorize: true, ranges: HueRange::defaults() }, true),
+        (Adjustment::Vibrance { vibrance: 60.0, saturation: -25.0, temperature: 40.0, tint: -15.0, use_legacy: true }, true),
+        (Adjustment::HueSaturation { hue: 40.0, saturation: -30.0, lightness: 10.0, colorize: false, ranges: HueRange::defaults(), inactive: None }, true),
+        (Adjustment::HueSaturation { hue: 200.0, saturation: 50.0, lightness: -10.0, colorize: true, ranges: HueRange::defaults(), inactive: None }, true),
+        // Master and Colorize keep their own values through `hue2` (#14747).
+        (
+            Adjustment::HueSaturation {
+                hue: 20.0,
+                saturation: 10.0,
+                lightness: -5.0,
+                colorize: false,
+                ranges: HueRange::defaults(),
+                inactive: Some([100.0, 50.0, 0.0]),
+            },
+            true,
+        ),
+        (
+            Adjustment::HueSaturation {
+                hue: 100.0,
+                saturation: 50.0,
+                lightness: 0.0,
+                colorize: true,
+                ranges: HueRange::defaults(),
+                inactive: Some([20.0, 10.0, -5.0]),
+            },
+            true,
+        ),
         (
             Adjustment::ColorBalance { shadows: [20.0, -10.0, 5.0], midtones: [-15.0, 10.0, 30.0], highlights: [0.0, 5.0, -20.0], preserve_luminosity: true },
             true,
@@ -84,7 +107,12 @@ fn adjustments() -> Vec<(Adjustment, bool)> {
         (
             Adjustment::ColorLookup {
                 name: "Look.cube".into(),
-                source: Some(adjust::LutSource { format: adjust::LutFormat::Cube, bytes: Arc::new(craft_cms::lutfile::write_cube(&lut).into_bytes()) }),
+                source: Some(adjust::LutSource {
+                    format: adjust::LutFormat::Cube,
+                    bytes: Arc::new(craft_cms::lutfile::write_cube(&lut).into_bytes()),
+                    data_order_bgr: false,
+                    table_order_rgb: false,
+                }),
                 lut: Some(Arc::new(lut.data)),
                 size: 5,
                 tetrahedral: false,

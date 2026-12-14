@@ -1,13 +1,14 @@
 //! The Art History Brush's refusals use the reference application's alert texts (#12638): a
 //! hidden target, Lock All or Lock Image Pixels, a group, a target layer the source state lacks,
 //! another canvas size and no source. Each adds no history state and changes no pixel, and the
-//! History Brush keeps its own texts.
+//! History Brush has its own texts too (#12850).
 
 use serde_json::{Value, json};
 
 use super::{CANVAS_SIZE, GROUP, LACKS_LAYER, LOCKED, NO_SOURCE};
 use crate::Session;
-use crate::hidden_target::{ART_HISTORY_HIDDEN, HIDDEN};
+use crate::hidden_target::{ART_HISTORY_HIDDEN, HISTORY_BRUSH_HIDDEN};
+use crate::retouch_cmds::{HISTORY_BRUSH_CANVAS_SIZE, HISTORY_BRUSH_GROUP, HISTORY_BRUSH_LACKS_LAYER, HISTORY_BRUSH_LOCKED, HISTORY_BRUSH_NO_SOURCE};
 
 /// An RGB document with a red "Layer 1" above the white Background, the layer active. History
 /// rows: 0 Open, 1 New Layer, 2 Fill.
@@ -51,7 +52,7 @@ fn a_hidden_target_layer() {
     let (mut s, id) = session();
     s.execute("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
     assert_eq!(refused(&mut s, "paint.artHistoryBrush", json!({})), ART_HISTORY_HIDDEN);
-    assert_eq!(refused(&mut s, "paint.historyBrush", json!({})), HIDDEN);
+    assert_eq!(refused(&mut s, "paint.historyBrush", json!({})), HISTORY_BRUSH_HIDDEN);
 }
 
 #[test]
@@ -62,7 +63,7 @@ fn lock_all_or_lock_image_pixels() {
         assert_eq!(refused(&mut s, "paint.artHistoryBrush", json!({})), LOCKED, "{key}");
         // Row 1 holds Layer 1, so the History Brush gets as far as the lock.
         let e = refused(&mut s, "paint.historyBrush", json!({"state": 1}));
-        assert!(e.contains("Could not complete your request because the layer \"Layer 1\" is locked"), "{key}: {e}");
+        assert_eq!(e, HISTORY_BRUSH_LOCKED, "{key}");
     }
 }
 
@@ -84,7 +85,7 @@ fn a_group_is_active() {
     assert!(!s.is_enabled("paint.artHistoryBrush"));
     assert_eq!(s.disabled_reason("paint.artHistoryBrush").as_deref(), Some(GROUP));
     let e = refused(&mut s, "paint.historyBrush", json!({}));
-    assert!(e.contains("not a pixel layer") && !e.contains("art history"), "{e}");
+    assert!(e.contains(HISTORY_BRUSH_GROUP) && !e.contains("art history"), "{e}");
 }
 
 /// Row 1 (New Layer) holds the Background and Layer 1; a second layer added after it is missing.
@@ -97,7 +98,7 @@ fn the_source_state_lacks_the_target_layer() {
     s.execute("history.setSource", json!({"state": 1})).unwrap();
     assert_eq!(refused(&mut s, "paint.artHistoryBrush", json!({})), LACKS_LAYER);
     let e = refused(&mut s, "paint.historyBrush", json!({}));
-    assert!(e.contains("the target did not exist"), "{e}");
+    assert_eq!(e, HISTORY_BRUSH_LACKS_LAYER);
 }
 
 #[test]
@@ -107,7 +108,7 @@ fn the_canvas_size_changed() {
     assert_eq!(refused(&mut s, "paint.artHistoryBrush", json!({})), CANVAS_SIZE);
     assert_eq!(refused(&mut s, "paint.artHistoryBrush", json!({"state": 1})), CANVAS_SIZE);
     let e = refused(&mut s, "paint.historyBrush", json!({}));
-    assert!(e.contains("does not match that of the History Brush source (48×32)"), "{e}");
+    assert_eq!(e, HISTORY_BRUSH_CANVAS_SIZE);
 }
 
 #[test]
@@ -118,6 +119,19 @@ fn no_source_is_set() {
     s.execute("history.deleteSnapshot", json!({"snapshot": snap})).unwrap();
     assert_eq!(refused(&mut s, "paint.artHistoryBrush", json!({})), NO_SOURCE);
     let e = refused(&mut s, "paint.historyBrush", json!({}));
+    assert_eq!(e, HISTORY_BRUSH_NO_SOURCE);
+}
+
+/// Indexed Color was not measured (#12850): with no source the History Brush keeps today's text.
+#[test]
+fn an_indexed_document_keeps_todays_no_source_text() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 48, "height": 32, "background": "white"})).unwrap();
+    s.execute("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none"})).unwrap();
+    let snap = s.execute("history.newSnapshot", json!({})).unwrap()["snapshot"].clone();
+    s.execute("history.setSource", json!({"snapshot": snap})).unwrap();
+    s.execute("history.deleteSnapshot", json!({"snapshot": snap})).unwrap();
+    let e = refused(&mut s, "paint.historyBrush", json!({"target": "pixels"}));
     assert!(e.contains("the History Brush source was deleted"), "{e}");
 }
 
@@ -151,15 +165,15 @@ fn a_group_with_a_mask_and_its_pixels_targeted() {
     assert_eq!(refused(&mut s, "paint.artHistoryBrush", json!({"target": "pixels"})), GROUP);
 }
 
-/// A mask target was not measured: a hidden layer, no source and another canvas size keep the
-/// History Brush's texts.
+/// Unmeasured mask-target source refusals (no source and another canvas size) keep the History
+/// Brush's texts; a hidden layer's mask now uses the measured Art History text (#18337).
 #[test]
 fn a_mask_target_keeps_todays_texts() {
     let (mut s, id) = session();
     s.execute("layer.layerMask.revealAll", json!({})).unwrap();
     let mask = json!({"target": "mask"});
     s.execute("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
-    assert_eq!(refused(&mut s, "paint.artHistoryBrush", mask.clone()), HIDDEN);
+    assert_eq!(refused(&mut s, "paint.artHistoryBrush", mask.clone()), ART_HISTORY_HIDDEN);
     s.execute("layer.setProps", json!({"layer": id, "visible": true})).unwrap();
     s.execute("image.canvasSize", json!({"width": 60, "height": 32, "anchor": "topLeft"})).unwrap();
     let e = refused(&mut s, "paint.artHistoryBrush", mask.clone());

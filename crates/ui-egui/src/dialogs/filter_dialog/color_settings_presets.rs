@@ -20,7 +20,7 @@ use serde_json::{Map, Value, json};
 
 use crate::PhotocraftApp;
 
-pub(super) const COMMAND: &str = "edit.colorSettings";
+pub(crate) const COMMAND: &str = "edit.colorSettings";
 const KEY: &str = "preset";
 /// The menu's greyed group label: never a value.
 const OTHER: &str = "Other";
@@ -45,11 +45,12 @@ fn entry_of(value: Option<&str>) -> String {
 
 /// The Settings row, in place of the spec's plain choice: Custom, the greyed Other label and the
 /// named setups in their groups.
-pub(super) fn row(label: Label) -> Param {
+pub(crate) fn row(label: Label) -> Param {
     let name = label.clone();
     Param::custom(KEY, label, move |ui, fields, _| {
         let mut entries = Vec::new();
-        let named = COLOR_SETTINGS_PRESETS.iter().map(|n| (*n, *n));
+        // The labels are translated; the values stay the English names scripts and saved settings use.
+        let named = COLOR_SETTINGS_PRESETS.iter().map(|n| (*n, preset_label(n).unwrap_or(n)));
         for (value, label) in [(CUSTOM_SETTINGS, tl!("Custom")), (OTHER, tl!("Other"))].into_iter().chain(named) {
             if GROUP_STARTS.contains(&value) {
                 entries.push(Entry::separator());
@@ -64,12 +65,33 @@ pub(super) fn row(label: Label) -> Param {
     })
 }
 
+/// A named setup's translated label, spelled out so `cargo xtask i18n-coverage` lists each one;
+/// `None` for a name the menu doesn't have.
+fn preset_label(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "Europe General Purpose 3" => tl!("Europe General Purpose 3"),
+        "Europe Prepress 3" => tl!("Europe Prepress 3"),
+        "Europe Web/Internet 2" => tl!("Europe Web/Internet 2"),
+        "Monitor Color" => tl!("Monitor Color"),
+        "Japan Color for Newspaper" => tl!("Japan Color for Newspaper"),
+        "Japan General Purpose 2" => tl!("Japan General Purpose 2"),
+        "Japan Magazine Advertisement Color" => tl!("Japan Magazine Advertisement Color"),
+        "Japan Prepress 2" => tl!("Japan Prepress 2"),
+        "Japan Web/Internet" => tl!("Japan Web/Internet"),
+        "North America General Purpose 2" => tl!("North America General Purpose 2"),
+        "North America Newspaper" => tl!("North America Newspaper"),
+        "North America Prepress 2" => tl!("North America Prepress 2"),
+        "North America Web/Internet" => tl!("North America Web/Internet"),
+        _ => return None,
+    })
+}
+
 /// Blend Text Colors Using Gamma, in place of the spec's two rows: the checkbox, with the field
 /// beside it. The field shows two decimals, 1.00 to 3.00, and stays editable while the box is off;
 /// a value typed or stepped into it checks the box. A value typed out of range is held to the
 /// closest end with the range alert, written with the field's two decimals, which [`reconcile`]
 /// opens; an emptied field puts its value back.
-pub(super) fn text_gamma_rows(list: &mut Vec<Param>) {
+pub(crate) fn text_gamma_rows(list: &mut Vec<Param>) {
     list.retain(|p| p.key != GAMMA_ON);
     let Some(at) = list.iter().position(|p| p.key == GAMMA) else { return };
     let (min, max) = (f64::from(MIN_TEXT_GAMMA), f64::from(photocraft_compose::psblend::MAX_TEXT_GAMMA));

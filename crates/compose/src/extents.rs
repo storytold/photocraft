@@ -130,7 +130,9 @@ pub(crate) fn effect_shape_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &
         return Ok(mask_vals(layer, rect, cx).unwrap_or_else(|| vec![1.0; n]));
     }
     let Some(path) = effect_outline(layer).filter(|_| n > 0) else {
-        return Ok(render_content_with(layer, rect, cx, alloc)?.map(|b| b.px.iter().map(|p| p[3]).collect()).unwrap_or_else(|| vec![0.0; n]));
+        let mut a: Vec<f32> = render_content_with(layer, rect, cx, alloc)?.map(|b| b.px.iter().map(|p| p[3]).collect()).unwrap_or_else(|| vec![0.0; n]);
+        fill_past_canvas(layer, rect, cx, &mut a);
+        return Ok(a);
     };
     // Unmasked: the masks scale the shape, they aren't the fill's transparency.
     let a: Vec<f32> = match layer.surface() {
@@ -163,6 +165,33 @@ pub(crate) fn effect_shape_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &
     Ok(out)
 }
 
+/// Whether `layer` is a filled, inverted shape: its fill has no edge of its own at the canvas.
+pub(crate) fn fills_past_canvas(layer: &Layer) -> bool {
+    matches!(&layer.content, LayerContent::Shape(sh) if sh.path.inverted && sh.fill.is_some())
+}
+
+/// An inverted shape's fill runs on past the canvas, where its cached pixels stop: there its
+/// effects take the path's own coverage (at the shape's Density, as the fill is drawn inside), so
+/// the canvas edge isn't an edge of the shape. Without this an Outside stroke ran along the canvas
+/// border, and a group's Outer Bevel lit it (#9048); Photoshop strokes only the hole.
+fn fill_past_canvas(layer: &Layer, rect: Rect, cx: &Ctx, a: &mut [f32]) {
+    let LayerContent::Shape(sh) = &layer.content else { return };
+    if !fills_past_canvas(layer) || cx.canvas.contains_rect(&rect) {
+        return;
+    }
+    let cov = photocraft_vector::path_coverage(&sh.path, rect);
+    let density = if sh.density.is_finite() { sh.density.clamp(0.0, 1.0) } else { 1.0 };
+    let mv = mask_vals(layer, rect, cx);
+    let w = rect.width() as usize;
+    for (i, v) in a.iter_mut().enumerate() {
+        let (x, y) = (rect.x0.saturating_add((i % w.max(1)) as i32), rect.y0.saturating_add((i / w.max(1)) as i32));
+        if !(cx.canvas.x0..cx.canvas.x1).contains(&x) || !(cx.canvas.y0..cx.canvas.y1).contains(&y) {
+            *v = (1.0 - density * (1.0 - cov.get(i).copied().unwrap_or(0.0))) * mask_k(&mv, i);
+        }
+    }
+    recycle_mask(mv);
+}
+
 /// The frame layer-effect gradients and linked patterns are laid out in, when it isn't the
 /// layer's pixel bounds: a shape layer's path bounds, truncated to whole pixels. Its rendered
 /// pixels can extend past the path (transparent anti-aliasing margin), which Photoshop ignores:
@@ -178,7 +207,51 @@ pub fn paint_bounds(layer: &Layer) -> Option<Rect> {
 /// The frame a layer's effects are laid out in: [`paint_bounds`] for a shape, else the layer's
 /// bounds ([`layer_bounds`]). A Gradient Overlay spans it, linked patterns tile from its corner.
 pub fn effects_frame(layer: &Layer, canvas: Rect) -> Rect {
+    if reveal_all_group_mask(layer) {
+        return canvas;
+    }
     paint_bounds(layer).unwrap_or_else(|| layer_bounds(layer, canvas))
+}
+
+/// A group whose layer mask reveals everything and holds no pixels (Photoshop stores it with an
+/// empty rectangle and a white default): Photoshop lays the group's effects out over the whole
+/// document then: a Gradient Overlay on such a group spans the canvas, not its children's
+/// bounds (measured in Photoshop 2026 on a group over a wide band of children).
+fn reveal_all_group_mask(layer: &Layer) -> bool {
+    matches!(layer.content, LayerContent::Group(_))
+        && layer.mask.as_ref().is_some_and(|m| m.enabled && m.surface.tile_count() == 0 && m.surface.default_pixel().first().is_some_and(|v| *v >= 0.999))
+}
+
+/// The box a Gradient Overlay aligned with the layer spans, given the layer's [`effects_frame`]
+/// `frame`. For an 8-bit pixel layer with an enabled Gradient Overlay it is the bounds of the
+/// pixels at least half opaque (alpha 128 of 255), so faint pixels don't stretch the gradient,
+/// as in the reference application (#14910). Everything else keeps `frame`: other layer kinds,
+/// 16 and 32 bit (not measured), a layer with no half-opaque pixel at all, and a layer with no
+/// enabled overlay aligned with it. Only an overlay with Align with Layer on uses this box
+/// ([`gradient_overlay_box`]); one with it off keeps `frame` (not measured).
+pub fn gradient_overlay_frame_in(layer: &Layer, frame: Rect) -> Rect {
+    let LayerContent::Raster(s) = &layer.content else { return frame };
+    if layer.frame.is_some()
+        || advanced::shapeless(layer)
+        || !layer.effects.items.iter().any(|e| e.enabled() && matches!(e, photocraft_doc::Effect::GradientOverlay { gradient, .. } if gradient.align))
+    {
+        return frame;
+    }
+    bounds::half_opaque_bounds(s).filter(|b| !b.is_empty()).unwrap_or(frame)
+}
+
+/// The box one Gradient Overlay spans, given the layer's frames `(frame, aligned)` from
+/// [`effects_frames`]: `aligned` with Align with Layer on, else `frame` as before.
+pub fn gradient_overlay_box(gradient: &photocraft_doc::Gradient, (frame, aligned): (Rect, Rect)) -> Rect {
+    if gradient.align { aligned } else { frame }
+}
+
+/// The frames a layer's effects are laid out in: its [`effects_frame`] (patterns, strokes,
+/// glows) and its Gradient Overlay box ([`gradient_overlay_frame_in`]). Effects that span them
+/// are laid out again when either moves.
+pub fn effects_frames(layer: &Layer, canvas: Rect) -> (Rect, Rect) {
+    let frame = effects_frame(layer, canvas);
+    (frame, gradient_overlay_frame_in(layer, frame))
 }
 
 /// The pixels a change from `a` to `b` repaints beyond those it changed: where a layer whose
@@ -198,7 +271,7 @@ pub fn relayout_damage(a: &Document, b: &Document) -> Rect {
             continue;
         }
         let Some(x) = a.layer(y.id) else { continue };
-        if effects_frame(x, a.bounds()) == effects_frame(y, b.bounds()) {
+        if effects_frames(x, a.bounds()) == effects_frames(y, b.bounds()) {
             continue;
         }
         add(change_bounds(x, a.bounds()).unwrap_or_else(|| a.bounds()));
@@ -622,6 +695,19 @@ pub fn layer_change_bounds(doc: &Document, id: photocraft_doc::LayerId) -> Optio
     let canvas = doc.bounds();
     let r = change_bounds_in(layers, k, &ancestors, doc.depth, canvas.inflate(reach))?;
     Some(if r.is_empty() { r } else { r.inflate(reach).intersect(&canvas) })
+}
+
+/// Where a layer with effects can change anything: its pixels (a group's children with their own
+/// effects; a shapeless stroke-only layer's stroke reach) grown by `effects::margin`, past the
+/// canvas too. `None` when it can reach anywhere (its content isn't transparent outside its
+/// bounds). A CPU render tile outside it skips the layer.
+pub fn effects_reach(layer: &Layer) -> Option<Rect> {
+    if !transparent_outside(layer) {
+        return None;
+    }
+    let everywhere = Rect::new(i32::MIN / 4, i32::MIN / 4, i32::MAX / 4, i32::MAX / 4);
+    let bounds = shapeless_stroke_bounds(layer).unwrap_or_else(|| effect_source_bounds(layer, everywhere));
+    Some(bounds.inflate(effects::margin(layer)))
 }
 
 /// Whether the layer's content is transparent outside its bounds (every surface it draws from

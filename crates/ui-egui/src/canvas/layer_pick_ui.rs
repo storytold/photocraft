@@ -6,7 +6,8 @@
 //! layer masks, hidden layers and hidden groups), and choosing runs `layer.select`, so the menu is the same
 //! two commands an agent would run. Painting tools keep their plain right-click (the Brush
 //! Preset picker, #268); the ⌘/Ctrl variant reaches the layer list from them too. The menu is
-//! `canvas_tool_menu::MenuKind::Layers`, shown by `canvas_tool_menu::run`.
+//! `canvas_tool_menu::MenuKind::Layers`, shown by `canvas_tool_menu::run`. With the Move tool,
+//! Alt+right-click selects the topmost layer under the pointer at once (#8484).
 
 use craft::keymap::Mods;
 use craft::ui::contract::Entry; // PLAN: assumed path of the framework `Entry`
@@ -23,9 +24,17 @@ pub fn row_id(layer: u64) -> String {
     format!("{ROW}{layer}")
 }
 
+/// Is `tool` with `mods` the Gradient gestures of #17509 (Ctrl(+Shift)+right-click lists Isolate
+/// Layers; Ctrl+Alt+right-click opens nothing)? They are for Windows and Linux; macOS is
+/// unmeasured and keeps its Cmd+right-click layer list.
+pub fn is_gradient_ctrl_gesture(tool: Tool, mods: Mods) -> bool {
+    tool == Tool::Gradient && mods.cmd && !cfg!(target_os = "macos")
+}
+
 /// Does a right-click with `tool` and `mods` open the layer menu (rather than the tool's own)?
+/// Gradient Ctrl+Alt+right-click opens nothing (#17509); other tools keep today's Cmd list.
 pub fn is_gesture(tool: Tool, mods: Mods) -> bool {
-    tool == Tool::Move || tool == Tool::Frame || mods.cmd
+    tool == Tool::Move || tool == Tool::Frame || (mods.cmd && !(is_gradient_ctrl_gesture(tool, mods) && mods.alt))
 }
 
 /// The Frame tool's picker (#13885): a separator and Isolate Layers end it.
@@ -88,6 +97,14 @@ pub fn entries(layers: &[(u64, String)], depth: &[u8], isolate: bool, active: Op
     out
 }
 
+/// Alt+right-click with the Move tool (#8484): select the topmost layer with pixels at document
+/// point (x, y) without opening the menu. False when no layer has pixels there.
+pub fn select_topmost(app: &mut PhotocraftApp, x: f64, y: f64) -> bool {
+    let Some(&(layer, _)) = layers_at(app, x, y).first() else { return false };
+    choose(app, layer);
+    true
+}
+
 /// Choose a layer from the menu: select it (one `layer.select`) and close the menu.
 pub fn choose(app: &mut PhotocraftApp, layer: u64) {
     app.ui.canvas_tool_menu = None;
@@ -96,7 +113,7 @@ pub fn choose(app: &mut PhotocraftApp, layer: u64) {
     }
 }
 
-/// Isolate Layers from the Frame tool's picker: close the menu and isolate the selected layers.
+/// Close the picker and isolate the selected layers.
 pub fn isolate(app: &mut PhotocraftApp) {
     app.ui.canvas_tool_menu = None;
     if let Err(e) = app.run(ISOLATE, json!({})) {
@@ -104,9 +121,29 @@ pub fn isolate(app: &mut PhotocraftApp) {
     }
 }
 
+/// Marquee and lasso tools add Isolate Layers to their Cmd/Ctrl layer picker.
+pub(super) fn selection_isolate(tool: Tool, mods: Mods) -> bool {
+    mods.cmd
+        && !mods.alt
+        && matches!(
+            tool,
+            Tool::RectMarquee
+                | Tool::EllipseMarquee
+                | Tool::SingleRowMarquee
+                | Tool::SingleColumnMarquee
+                | Tool::Lasso
+                | Tool::PolygonLasso
+                | Tool::MagneticLasso
+        )
+}
+
 #[cfg(test)]
 #[path = "layer_pick_ui/frame_picker_tests.rs"]
 mod frame_picker_tests;
+
+#[cfg(test)]
+#[path = "ctrl_right_click_isolate_tests.rs"]
+mod ctrl_right_click_isolate_tests;
 
 #[cfg(test)]
 mod tests {
@@ -237,5 +274,27 @@ mod tests {
         let (req, _rx) = crate::control::ControlRequest::new("ui.inspect", Value::Null);
         let crate::control::Reply::Done(v) = crate::control::handle(h.state_mut(), &ctx, &req) else { panic!("inspect") };
         assert_eq!(v["result"]["layerMenu"]["layers"][0]["name"], "Red");
+    }
+
+    /// With the Zoom tool, a right-click opens the view menu, and a ⌘ right-click the layer menu, as with the other
+    /// tools (`docs/control-protocol.md`, `ui.pointer`; #9931).
+    #[test]
+    fn zoom_right_click_opens_the_view_menu_and_command_the_layer_menu() {
+        for command in [false, true] {
+            let (mut a, _, red, _) = app();
+            a.ui.tool = Tool::Zoom;
+            let mut h = harness(a);
+            let ctx = h.ctx.clone();
+            let events = json!([{"kind": "down", "x": 100, "y": 100}, {"kind": "up", "x": 100, "y": 100}]);
+            let (req, _rx) = crate::control::ControlRequest::new("ui.pointer", json!({"button": "right", "command": command, "events": events}));
+            let _ = crate::control::handle(h.state_mut(), &ctx, &req);
+            h.run_steps(4);
+            let kind = h.state().ui.canvas_tool_menu.as_ref().map(|m| m.kind.clone());
+            if command {
+                assert_eq!(layer_ids(h.state()).and_then(|l| l.first().copied()), Some(red), "{kind:?}");
+            } else {
+                assert_eq!(kind, Some(MenuKind::View));
+            }
+        }
     }
 }
