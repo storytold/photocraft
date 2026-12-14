@@ -58,9 +58,12 @@ fn letter_round_trip(app: &mut PhotocraftApp) {
     assert!(app.ui.spring.is_none(), "a tap is a switch that stands");
 }
 
+/// A way to switch to the Brush and back to the Eraser.
+type RoundTrip = fn(&mut PhotocraftApp);
+
 #[test]
 fn a_shift_click_after_switching_tools_and_back_erases_a_separate_square() {
-    let routes: [(&str, fn(&mut PhotocraftApp)); 2] = [("letters", letter_round_trip), ("toolbar", toolbar_round_trip)];
+    let routes: [(&str, RoundTrip); 2] = [("letters", letter_round_trip), ("toolbar", toolbar_round_trip)];
     for (route, round_trip) in routes {
         let mut app = document();
         testing::click(&mut app, FIRST, Modifiers::NONE);
