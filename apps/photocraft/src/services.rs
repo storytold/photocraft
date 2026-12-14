@@ -694,6 +694,31 @@ fn image_from_cf_dib(dib: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     Some((image.width(), image.height(), image.to_rgba8()))
 }
 
+/// Whether `dib` can carry transparency: a 32-bit V4/V5 payload with an alpha mask, or a plain
+/// 32-bit BI_RGB one whose reserved byte holds alpha. Reads the header and, for the latter, the
+/// reserved bytes; nothing is decoded.
+#[cfg(any(target_os = "windows", test))]
+fn dib_can_carry_alpha(dib: &[u8]) -> bool {
+    let Some(layout) = dib_layout(dib) else { return false };
+    if layout.bit_count != 32 {
+        return false;
+    }
+    if matches!(layout.header_size, 108 | 124) {
+        return dib.get(52..56).is_some_and(|mask| mask != [0; 4]);
+    }
+    layout.compression == BI_RGB && layout.header_size == DIB_INFO_HEADER_SIZE && dib_reserved_byte_is_alpha(dib, &layout) == Some(true)
+}
+
+/// `image_from_cf_dib` of `dib`; with `alpha_only`, `None` for a payload that cannot carry
+/// transparency, so an opaque paste is not decoded again.
+#[cfg(any(target_os = "windows", test))]
+fn image_from_cf_dib_if(dib: &[u8], alpha_only: bool) -> Option<(u32, u32, Vec<u8>)> {
+    if alpha_only && !dib_can_carry_alpha(dib) {
+        return None;
+    }
+    image_from_cf_dib(dib)
+}
+
 /// The clipboard image of an image read that may have lost transparency: `dib` runs only when
 /// the primary read found no image or an opaque one, and its image wins when it has transparency
 /// the primary lacks, or when the primary found nothing. A primary read that failed and a DIB
@@ -737,8 +762,10 @@ fn first_image_with_transparency(images: impl IntoIterator<Item = Option<(u32, u
     opaque
 }
 
+/// The clipboard's CF_DIBV5 or CF_DIB image. With `alpha_only` (the primary read already found an
+/// opaque image), only a format that can carry transparency is decoded.
 #[cfg(target_os = "windows")]
-fn image_from_windows_cf_dib() -> Option<(u32, u32, Vec<u8>)> {
+fn image_from_windows_cf_dib(alpha_only: bool) -> Option<(u32, u32, Vec<u8>)> {
     let _clipboard = clipboard_win::Clipboard::new().ok()?;
     first_image_with_transparency([clipboard_win::formats::CF_DIBV5, clipboard_win::formats::CF_DIB].into_iter().map(|format| {
         if !clipboard_win::raw::is_format_avail(format) {
@@ -750,7 +777,7 @@ fn image_from_windows_cf_dib() -> Option<(u32, u32, Vec<u8>)> {
         }
         let mut dib = Vec::new();
         clipboard_win::raw::get_vec(format, &mut dib).ok()?;
-        image_from_cf_dib(&dib)
+        image_from_cf_dib_if(&dib, alpha_only)
     }))
 }
 
@@ -930,7 +957,10 @@ pub fn native(
                         // Windows apps that copy pixels with transparency often leave only CF_DIB /
                         // CF_DIBV5, which arboard can't read or reads without the alpha (#2629).
                         #[cfg(target_os = "windows")]
-                        return prefer_image_with_transparency(read, image_from_windows_cf_dib);
+                        {
+                            let have_image = matches!(read, Ok(Some(_)));
+                            return prefer_image_with_transparency(read, move || image_from_windows_cf_dib(have_image));
+                        }
                         #[cfg(not(target_os = "windows"))]
                         read
                     },

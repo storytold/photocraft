@@ -844,6 +844,41 @@ fn windows_cf_dibv4_alpha_mask_is_preserved_and_a_v4_without_one_stays_opaque() 
 }
 
 #[test]
+fn windows_cf_dib_alpha_only_read_skips_payloads_that_cannot_carry_transparency() {
+    let rgb = |bit_count: u16, pixel: &[u8]| {
+        let mut dib = dib_header(1, 1, bit_count);
+        dib[20..24].copy_from_slice(&4u32.to_le_bytes());
+        dib.extend_from_slice(pixel);
+        dib
+    };
+    let clear = rgb(32, &[0, 0, 255, 128]);
+    let opaque_24 = rgb(24, &[0, 0, 255, 0]);
+    let unused_alpha_byte = rgb(32, &[0, 0, 255, 0]);
+    let full_alpha_byte = rgb(32, &[0, 0, 255, 255]);
+
+    // Opaque layouts are not decoded when only transparency is wanted, but still are otherwise.
+    for dib in [&opaque_24, &unused_alpha_byte, &full_alpha_byte] {
+        assert_eq!(image_from_cf_dib_if(dib, true), None);
+        assert!(image_from_cf_dib_if(dib, false).is_some());
+    }
+    assert_eq!(image_from_cf_dib_if(&clear, true), Some((1, 1, vec![255, 0, 0, 128])));
+
+    // A V5 header only counts with an alpha mask.
+    let mut v5 = vec![0; 124];
+    v5[0..4].copy_from_slice(&124u32.to_le_bytes());
+    v5[4..8].copy_from_slice(&1i32.to_le_bytes());
+    v5[8..12].copy_from_slice(&1i32.to_le_bytes());
+    v5[12..14].copy_from_slice(&1u16.to_le_bytes());
+    v5[14..16].copy_from_slice(&32u16.to_le_bytes());
+    v5[20..24].copy_from_slice(&4u32.to_le_bytes());
+    v5[40..52].copy_from_slice(&[0, 0, 0xff, 0, 0, 0xff, 0, 0, 0xff, 0, 0, 0]);
+    v5.extend_from_slice(&[0, 0, 255, 128]);
+    assert_eq!(image_from_cf_dib_if(&v5, true), None);
+    v5[52..56].copy_from_slice(&0xff00_0000u32.to_le_bytes());
+    assert_eq!(image_from_cf_dib_if(&v5, true), Some((1, 1, vec![255, 0, 0, 128])));
+}
+
+#[test]
 fn windows_cf_dib_fallback_keeps_looking_past_an_opaque_format() {
     let opaque_red = || (1, 1, vec![255, 0, 0, 255]);
     let clear_red = || (1, 1, vec![255, 0, 0, 128]);
