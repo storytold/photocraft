@@ -21,8 +21,7 @@ pub(crate) fn pencil_tip_is_round(size: f32) -> bool {
 
 /// Whether a brush-tip circle draws its centre mark.
 /// Clone Stamp and Healing Brush stay an empty circle until Option is held, the source-point
-/// cursor (the Healing Brush's ⌥ with Normal Brush Tip shows the sample target instead,
-/// [`source_target`]). Other brushes follow Preferences › Cursors › Show Crosshair in Brush Tip, as
+/// cursor (their ⌥ with Normal Brush Tip shows the sample target instead, [`source_target`]). Other brushes follow Preferences › Cursors › Show Crosshair in Brush Tip, as
 /// in Photoshop; the Background Eraser and the Color Replacement tool (#11934) always show their
 /// sampling hotspot, and the Remove tool its centre + (#12550).
 pub(crate) fn brush_tip_centre(tool: Tool, option: bool, show_crosshair: bool) -> bool {
@@ -50,11 +49,18 @@ pub(crate) fn quick_selection_badge(app: &PhotocraftApp, mods: Mods) -> Option<C
 }
 
 /// Whether the brush cursor is the reference's fixed sample target (a small circle with a cross
-/// through the hotspot) at any tip size: the Healing Brush's ⌥, the source point, with Painting
-/// Cursors = Normal Brush Tip (#12113). The other Painting Cursors settings were not measured and
-/// keep the tip with its centre mark ([`brush_tip_centre`]); Caps Lock keeps the precise crosshair.
-pub(crate) fn source_target(tool: Tool, option: bool, painting: PaintingPref, caps_lock: bool) -> bool {
-    tool == Tool::Healing && option && painting == PaintingPref::NormalTip && !caps_lock
+/// through the hotspot) at any tip size: ⌥ with Painting Cursors = Normal Brush Tip, for the Healing
+/// Brush (#12113), the Clone Stamp (#12610) and the Spot Healing Brush (#12561, whose ⌥-click only
+/// alerts). `resize` is Ctrl+⌥, the brush resize drag's chord: the Clone Stamp and the Spot Healing
+/// Brush keep their tip for it. The other Painting Cursors settings were not measured and keep the
+/// tip with its centre mark ([`brush_tip_centre`]); Caps Lock keeps the precise crosshair.
+pub(crate) fn source_target(tool: Tool, option: bool, resize: bool, painting: PaintingPref, caps_lock: bool) -> bool {
+    let sampler = match tool {
+        Tool::Healing => true,
+        Tool::CloneStamp | Tool::SpotHealing => !resize,
+        _ => false,
+    };
+    sampler && option && painting == PaintingPref::NormalTip && !caps_lock
 }
 
 /// The sample target [`source_target`] and the Mixer Brush's ⌥ load show.
@@ -92,7 +98,7 @@ pub(crate) fn object_selection_cursor(bar_badge: Option<CursorBadge>, precise: b
     match bar_badge {
         Some(badge) => PaintedCursor::badged(craft::behavior::CursorIcon::Crosshair, badge).into(),
         None if precise => Cursor::Painted(PaintedCursor::Crosshair),
-        None => Cursor::Painted(PaintedCursor::outline(object_selection_rings())),
+        None => Cursor::Painted(PaintedCursor::strokes(object_selection_rings())),
     }
 }
 
@@ -143,6 +149,13 @@ pub(crate) fn alt_samples(tool: Tool, mods: craft::keymap::Mods) -> bool {
     mods.alt && !mods.ctrl && matches!(tool, Tool::Brush | Tool::Pencil | Tool::Gradient | Tool::PaintBucket | Tool::BackgroundEraser | Tool::ColorReplacement)
 }
 
+/// Whether ⌥ is the Adjustment Brush's Eyedropper stand-in: only while its "Choose an object"
+/// button is on (#20043), so a ⌥ press with the button off stays today's stroke. Control+Alt stays
+/// the brush-resize drag, as in [`alt_samples`].
+pub(crate) fn adjustment_brush_alt_samples(app: &PhotocraftApp, mods: Mods) -> bool {
+    mods.alt && !mods.ctrl && crate::adjustment_brush::choosing(app, app.ui.tool)
+}
+
 /// Whether the Eyedropper can be `tool`'s ⌥ stand-in.
 pub(crate) fn alt_eyedropper(tool: Tool) -> bool {
     alt_samples(tool, Mods::ALT) || shape_alt_sets_fill(tool)
@@ -150,16 +163,17 @@ pub(crate) fn alt_eyedropper(tool: Tool) -> bool {
 
 /// Shape tools whose Alt Eyedropper also updates the tool's Fill.
 pub(super) fn shape_alt_sets_fill(tool: Tool) -> bool {
-    matches!(tool, Tool::Triangle | Tool::CustomShape | Tool::Rectangle | Tool::EllipseShape | Tool::Polygon | Tool::Star)
+    matches!(tool, Tool::Triangle | Tool::CustomShape | Tool::Rectangle | Tool::EllipseShape | Tool::Polygon | Tool::Star | Tool::Line)
 }
 
 /// Whether an Alt press samples the foreground and Fill for a shape tool. Sampling requires Shape
 /// mode, no active shape layer, and a sampleable pixel. The Star keeps Shift+Alt for drawing a
-/// constrained shape from the centre. Control+Alt is excluded, as in [`alt_samples`].
+/// constrained shape from the centre; the Line tool's Shift+Alt was not measured and keeps drawing (#13245).
+/// Control+Alt is excluded, as in [`alt_samples`].
 pub(crate) fn shape_alt_samples(app: &mut PhotocraftApp, mods: Mods, x: f64, y: f64) -> bool {
     mods.alt
         && !mods.ctrl
-        && (!mods.shift || app.ui.tool != Tool::Star)
+        && (!mods.shift || !matches!(app.ui.tool, Tool::Star | Tool::Line))
         && shape_alt_sets_fill(app.ui.tool)
         && app.ui.tool_options.shape_mode == craft::draw::ui::VectorMode::Shape
         && crate::vector_ui::active_shape_path(app).is_none()
@@ -354,8 +368,16 @@ mod tests {
 mod color_replacement_cursor_tests;
 
 #[cfg(test)]
+#[path = "../clone_stamp_alt_cursor_tests.rs"]
+mod clone_stamp_alt_cursor_tests;
+
+#[cfg(test)]
 #[path = "../healing_alt_cursor_tests.rs"]
 mod healing_alt_cursor_tests;
+
+#[cfg(test)]
+#[path = "../small_tip_cursor_tests.rs"]
+mod small_tip_cursor_tests;
 
 #[cfg(test)]
 #[path = "paint_bucket_cursor_tests.rs"]
@@ -374,6 +396,10 @@ mod quick_selection_cursor_tests;
 mod object_selection_cursor_tests;
 
 #[cfg(test)]
+#[path = "neutral_cursor_tests.rs"]
+mod neutral_cursor_tests;
+
+#[cfg(test)]
 #[path = "smart_fill_cursor_tests.rs"]
 mod smart_fill_cursor_tests;
 
@@ -388,6 +414,10 @@ mod ellipse_alt_eyedropper_tests;
 #[cfg(test)]
 #[path = "polygon_alt_eyedropper_tests.rs"]
 mod polygon_alt_eyedropper_tests;
+
+#[cfg(test)]
+#[path = "../spot_healing_alt_cursor_tests.rs"]
+mod spot_healing_alt_cursor_tests;
 
 #[cfg(test)]
 #[path = "triangle_alt_eyedropper_tests.rs"]
@@ -444,3 +474,11 @@ mod marquee_mode_badge_no_selection_tests;
 #[cfg(test)]
 #[path = "history_brush_source_cursor_tests.rs"]
 mod history_brush_source_cursor_tests;
+
+#[cfg(test)]
+#[path = "caps_lock_other_cursors_tests.rs"]
+mod caps_lock_other_cursors_tests;
+
+#[cfg(test)]
+#[path = "line_alt_eyedropper_tests.rs"]
+mod line_alt_eyedropper_tests;

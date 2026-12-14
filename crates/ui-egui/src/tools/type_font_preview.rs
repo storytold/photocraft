@@ -5,13 +5,13 @@ use std::sync::Arc;
 
 use photocraft_doc::{DocId, Document, LayerContent, LayerId};
 use photocraft_geom::Rect;
+use serde_json::json;
 
 use crate::PhotocraftApp;
 
 const TAG: u64 = 1 << 60;
 
 /// The live preview of a hovered family: the layer as it would look in that family.
-#[derive(Clone)]
 pub struct TypeFontPreview {
     document: DocId,
     revision: u64,
@@ -42,8 +42,14 @@ pub(crate) fn follow(app: &mut PhotocraftApp, preview: Option<&str>, rested: Opt
     }
 }
 
+/// What the canvas shows of the preview, for its version (`region_versions::canvas`): the hovered family's key. The
+/// hover is input to the font list, not to the canvas.
+pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<u64> {
+    app.type_font_preview.as_ref().filter(|p| p.family.is_some()).map(|p| p.key)
+}
+
 pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Document>, u64)> {
-    let p = app.type_font_preview.as_ref()?.clone();
+    let p = app.type_font_preview.as_ref()?;
     let family = p.family.as_deref()?;
     let st = app.session.documents().get(idx)?;
     if st.doc.id != p.document || st.revision != p.revision {
@@ -60,7 +66,7 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     let original_doc = st.doc.clone();
     let mut doc = (*st.doc).clone();
     let layer = p.layer;
-    let family = family.to_string();
+    let params = json!({"font": family});
     let range = p.range;
 
     {
@@ -68,8 +74,7 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
         if let LayerContent::Text(t) = &mut l.content {
             let (start, end) = range.map_or((0, t.text.len()), |[a, b]| (photocraft_text::byte_index(&t.text, a), photocraft_text::byte_index(&t.text, b)));
             photocraft_engine::type_cmds::style_range(t, start, end, &|style| {
-                style.font_family.clone_from(&family);
-                style.postscript_name = None;
+                photocraft_engine::type_cmds::apply_char_props(style, &params);
             });
             photocraft_engine::type_cmds::refresh(&original_doc, t);
         } else {
@@ -150,7 +155,6 @@ fn preview_key(revision: u64, layer: LayerId, range: Option<[usize; 2]>, family:
 mod tests {
     use super::*;
     use crate::Services;
-    use serde_json::json;
 
     fn previewed(app: &PhotocraftApp) -> Option<&str> {
         app.type_font_preview.as_ref().and_then(|p| p.family.as_deref())
