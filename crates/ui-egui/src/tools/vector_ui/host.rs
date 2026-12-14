@@ -132,10 +132,84 @@ fn configure(app: &PhotocraftApp, state: &mut VectorTools) -> Which {
 
 /// The Vector family's tool for one pass: the selected tool, configured from the app.
 pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut VectorTools, host: CanvasHost) -> FamilyTool<'a> {
+    use craft::behavior::{CancelReason, Cursor, PointerButton};
+    use craft::ui::canvas::{CanvasTool, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
+    use craft::ui::primitives::Draw;
+
+    // The shared anchor tool keeps the Pen draft's keys first. Only the app knows which saved path is targeted.
+    struct DirectSelectionPass<'a> {
+        scope: &'a ToolScope<'a>,
+        inner: AnchorTool<'a>,
+    }
+    impl CanvasTool for DirectSelectionPass<'_> {
+        fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
+            self.inner.each_pass(cx);
+        }
+        fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
+            self.inner.press(pointer, cx)
+        }
+        fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+            self.inner.drag(pointer, cx);
+        }
+        fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+            self.inner.release(pointer, cx);
+        }
+        fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
+            self.inner.cancel(reason, cx);
+        }
+        fn key(&mut self, key: &ToolKey, cx: &mut ToolContext<'_>) -> bool {
+            if self.inner.key(key, cx) {
+                return true;
+            }
+            if !matches!(key, ToolKey::Submit) || cx.mods != Mods::NONE || cx.gesture_id().is_some() {
+                return false;
+            }
+            self.scope.with_app(|app| {
+                let selection = &app.ui.direct_selection;
+                // A transform or an overlay drag owns its confirmation; Enter here only ends an idle anchor selection.
+                if app.ui.transform.is_some()
+                    || selection.editing.is_some()
+                    || selection.anchors.is_empty()
+                    || !crate::direct_select::still_valid(app, selection)
+                {
+                    return false;
+                }
+                let Some((index, _)) = super::selected_saved_path_index(app) else { return false };
+                if selection.target != Some(PathRef::Saved(index)) {
+                    return false;
+                }
+                let Some(name) = app.ui.selected_path.clone() else { return false };
+                crate::path_components::deselect_components(app);
+                super::path_ops::deselect_loaded_path(app, &name);
+                true
+            })
+        }
+        fn claims(&self) -> ToolClaims {
+            self.inner.claims()
+        }
+        fn takes(&self, button: PointerButton, mods: Mods) -> bool {
+            self.inner.takes(button, mods)
+        }
+        fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
+            self.inner.paint(draw, cx);
+        }
+        fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
+            self.inner.cursor(cx)
+        }
+        fn access(&self, cx: &ToolContext<'_>) -> Option<ToolAccess> {
+            self.inner.access(cx)
+        }
+        fn command_form(&self) -> ToolPath {
+            self.inner.command_form()
+        }
+    }
     let which = scope.with_app(|app| configure(app, state));
     // `&mut T` is a `CanvasTool` where `T` is (R92): the selected tool runs as it is.
     match which {
         Which::Pen => Box::new(&mut state.pen),
+        Which::Anchors(PathTool::DirectSelection) => {
+            Box::new(DirectSelectionPass { scope, inner: AnchorTool::new(PathTool::DirectSelection).draft(&mut state.pen) })
+        }
         Which::Anchors(tool) => Box::new(AnchorTool::new(tool).draft(&mut state.pen)),
         Which::Shapes => Box::new(&mut state.shapes),
         Which::Freeform => {

@@ -510,6 +510,9 @@ mod tests;
 mod nudge_history_tests;
 
 #[cfg(test)]
+mod enter_key_tests;
+
+#[cfg(test)]
 mod convert_point_history_tests;
 
 #[cfg(test)]

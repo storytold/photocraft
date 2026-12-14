@@ -1,0 +1,141 @@
+//! #13208: bare Enter ends a saved path's idle Direct Selection anchor selection, without an edit.
+
+use egui::{Key, Modifiers};
+use photocraft_doc::vector::Path;
+use serde_json::json;
+
+use super::{DirectSelection, PathRef, active_paths};
+use crate::PhotocraftApp;
+use crate::canvas::testing;
+use crate::state::Tool;
+
+fn app(name: &str) -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 160})).unwrap();
+    app.run(
+        "path.set",
+        json!({"name": name, "path": {
+            "subpaths": [{"closed": true, "knots": [[30, 40], [110, 40], [110, 120], [30, 120]]}]
+        }}),
+    )
+    .unwrap();
+    app.sync_views();
+    app.ui.tool = Tool::DirectSelection;
+    app.ui.selected_path = Some(name.into());
+    app
+}
+
+fn select_anchor(app: &mut PhotocraftApp, target: PathRef) {
+    testing::click(app, [30.0, 120.0], Modifiers::NONE);
+    assert_eq!(app.ui.direct_selection.target, Some(target));
+    assert_eq!(app.ui.direct_selection.anchors, [[0, 3]]);
+}
+
+fn path(app: &PhotocraftApp) -> Path {
+    app.session.active().unwrap().doc.paths[0].path.clone()
+}
+
+fn steps(app: &PhotocraftApp) -> usize {
+    app.session.active().unwrap().history.entries().len()
+}
+
+#[test]
+fn enter_clears_saved_path_anchors_and_target_without_history_or_revealing_work_path() {
+    let mut app = app("Outline");
+    app.run("path.set", json!({"name": "work", "path": {"subpaths": [{"knots": [[20, 20], [70, 20]]}]}})).unwrap();
+    app.ui.selected_path = Some("Outline".into());
+    select_anchor(&mut app, PathRef::Saved(0));
+    let (before, n) = (path(&app), steps(&app));
+    testing::key(&mut app, Key::Enter, Modifiers::NONE);
+    assert_eq!(app.ui.direct_selection, DirectSelection::default());
+    assert_eq!(app.ui.selected_path, None);
+    assert!(active_paths(&app).is_empty(), "neither the saved path nor the Work Path is drawn");
+    assert_eq!(path(&app), before);
+    assert_eq!(steps(&app), n);
+}
+
+#[test]
+fn an_arrow_after_enter_cannot_nudge_the_previously_selected_saved_path_anchor() {
+    let mut app = app("Outline");
+    select_anchor(&mut app, PathRef::Saved(0));
+    let (before, n) = (path(&app), steps(&app));
+    testing::key(&mut app, Key::Enter, Modifiers::NONE);
+    // Keep this independent of the deselection assertions: the old handler must fail on the real nudge itself.
+    testing::key(&mut app, Key::ArrowRight, Modifiers::NONE);
+    assert_eq!(path(&app), before, "Enter prevents the following arrow from moving the anchor");
+    assert_eq!(steps(&app), n);
+}
+
+#[test]
+fn enter_keeps_work_path_anchors_and_their_existing_nudge_behavior() {
+    let mut app = app("work");
+    select_anchor(&mut app, PathRef::Work);
+    let before = app.session.active().unwrap().doc.work_path.clone();
+    let (selection, n) = (app.ui.direct_selection.clone(), steps(&app));
+    testing::key(&mut app, Key::Enter, Modifiers::NONE);
+    assert_eq!(app.ui.direct_selection, selection);
+    assert_eq!(app.ui.selected_path.as_deref(), Some("work"));
+    assert_eq!(steps(&app), n);
+    testing::key(&mut app, Key::ArrowRight, Modifiers::NONE);
+    assert_ne!(app.session.active().unwrap().doc.work_path, before);
+    assert_eq!(steps(&app), n + 1);
+}
+
+#[test]
+fn modified_enter_keeps_saved_path_anchors_and_target() {
+    for modifiers in [Modifiers::SHIFT, Modifiers::ALT] {
+        let mut app = app("Outline");
+        select_anchor(&mut app, PathRef::Saved(0));
+        let (selection, before, n) = (app.ui.direct_selection.clone(), path(&app), steps(&app));
+        testing::key(&mut app, Key::Enter, modifiers);
+        assert_eq!(app.ui.direct_selection, selection, "{modifiers:?}");
+        assert_eq!(app.ui.selected_path.as_deref(), Some("Outline"));
+        assert_eq!(path(&app), before);
+        assert_eq!(steps(&app), n);
+    }
+}
+
+#[test]
+fn enter_without_selected_anchors_keeps_the_saved_path_targeted() {
+    let mut app = app("Outline");
+    testing::click(&mut app, [70.0, 120.0], Modifiers::NONE);
+    assert_eq!(app.ui.direct_selection.target, Some(PathRef::Saved(0)));
+    assert!(app.ui.direct_selection.segment.is_some());
+    assert!(app.ui.direct_selection.anchors.is_empty());
+    let (selection, before, n) = (app.ui.direct_selection.clone(), path(&app), steps(&app));
+    testing::key(&mut app, Key::Enter, Modifiers::NONE);
+    assert_eq!(app.ui.direct_selection, selection);
+    assert_eq!(app.ui.selected_path.as_deref(), Some("Outline"));
+    assert_eq!(path(&app), before);
+    assert_eq!(steps(&app), n);
+}
+
+#[test]
+fn escape_still_clears_anchors_and_keeps_the_saved_path_targeted() {
+    let mut app = app("Outline");
+    select_anchor(&mut app, PathRef::Saved(0));
+    let (before, n) = (path(&app), steps(&app));
+    testing::key(&mut app, Key::Escape, Modifiers::NONE);
+    assert!(app.ui.direct_selection.anchors.is_empty());
+    assert_eq!(app.ui.selected_path.as_deref(), Some("Outline"));
+    assert!(active_paths(&app).iter().any(|(target, _)| *target == PathRef::Saved(0)));
+    assert_eq!(path(&app), before);
+    assert_eq!(steps(&app), n);
+}
+
+#[test]
+fn enter_commits_an_active_points_transform_instead_of_deselecting_the_path() {
+    let mut app = app("Outline");
+    select_anchor(&mut app, PathRef::Saved(0));
+    testing::click(&mut app, [110.0, 40.0], Modifiers::SHIFT);
+    assert_eq!(app.ui.direct_selection.anchors.len(), 2);
+    let (before, n) = (path(&app), steps(&app));
+    crate::menus::invoke(&mut app, &egui::Context::default(), "edit.freeTransform", json!({})).unwrap();
+    app.ui.transform.as_mut().unwrap().edit_box(|b| *b = b.moved((0.0, 5.0).into()));
+    testing::key(&mut app, Key::Enter, Modifiers::NONE);
+    assert!(app.ui.transform.is_none());
+    assert_ne!(path(&app), before);
+    assert_eq!(steps(&app), n + 1);
+    assert_eq!(app.ui.selected_path.as_deref(), Some("Outline"));
+    assert!(!app.ui.direct_selection.anchors.is_empty());
+}
