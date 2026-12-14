@@ -52,6 +52,8 @@ mod camera_raw_baseline_pin;
 mod camera_raw_exposure_clamp;
 mod camera_raw_noise_clamp;
 mod canvas_artboard_crop;
+#[path = "../../src/channels_multichannel_slot_keys_tests.rs"]
+mod channels_multichannel_slot_keys_tests;
 mod clipping_semantics;
 mod close_document;
 mod cmyk_flatten_profile;

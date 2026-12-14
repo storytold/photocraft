@@ -200,14 +200,29 @@ pub(crate) fn legacy_shortcut_labels(app: &PhotocraftApp, rows: &[ChannelRow<Row
             Row::Alpha(i) => 3 + colors + i,
             Row::QuickMask | Row::LayerMask => return None,
         };
-        legacy_chord_text(&photocraft_engine::prefs::legacy_channel_key(layout, slot)?)
+        channel_chord_text(&photocraft_engine::prefs::legacy_channel_key(layout, slot)?)
     };
     Some(rows.iter().map(label).collect())
 }
 
-/// The chord text of the legacy channel key `key` (a digit or `` ` ``) on this platform. The reference application
+/// In Multichannel there is no composite row. Number inks, saved channels and Quick Mask
+/// from slot 3, skipping a layer mask and stopping at the last bound digit.
+fn shortcut_labels(app: &PhotocraftApp, rows: &[ChannelRow<Row>]) -> Option<Vec<Option<String>>> {
+    let st = app.session.active()?;
+    if !channel_cmds::uses_multichannel_shortcuts(&st.doc) {
+        return legacy_shortcut_labels(app, rows);
+    }
+    let mut slots = 3..=9;
+    let label = |row: &ChannelRow<Row>| match row.key {
+        Row::Alpha(_) | Row::QuickMask => channel_chord_text(&slots.next()?.to_string()),
+        _ => None,
+    };
+    Some(rows.iter().map(label).collect())
+}
+
+/// The chord text of the channel key `key` (a digit or `` ` ``) on this platform. The reference application
 /// names the key left of 1 by its shifted glyph: `Ctrl+~`.
-fn legacy_chord_text(key: &str) -> Option<String> {
+fn channel_chord_text(key: &str) -> Option<String> {
     let chord = craft::keymap::Chord::new(Mods::CMD, craft::keymap::Key::parse(key)?).display(craft::keymap::Platform::current());
     match key {
         "`" => chord.strip_suffix('`').map(|mods| format!("{mods}~")),
@@ -242,7 +257,7 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let Some(st) = app.session.active() else { return };
         let source = ChannelThumbs::new(app, st);
         let mut panel = ChannelsPanel::new(&rows).thumbnails(&thumbnails, &source);
-        if let Some(labels) = legacy_shortcut_labels(app, &rows) {
+        if let Some(labels) = shortcut_labels(app, &rows) {
             panel = panel.shortcut_labels(labels);
         }
         if let Some(key) = rename {
@@ -558,3 +573,7 @@ mod channels_quick_mask_footer_tests;
 #[cfg(test)]
 #[path = "channels_quick_mask_shortcut_tests.rs"]
 mod channels_quick_mask_shortcut_tests;
+
+#[cfg(test)]
+#[path = "channels_multichannel_shortcuts_tests.rs"]
+mod channels_multichannel_shortcuts_tests;

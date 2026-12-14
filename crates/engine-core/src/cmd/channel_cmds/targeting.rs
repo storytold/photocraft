@@ -598,9 +598,23 @@ pub(super) fn shortcut_color_count(doc: &Document) -> usize {
     if count > 1 { count } else { 0 }
 }
 
+/// Multichannel documents with multiple channels number the displayed inks and alpha channels.
+/// A single-channel Multichannel document keeps the existing bindings.
+pub fn uses_multichannel_shortcuts(doc: &Document) -> bool {
+    doc.mode == ColorMode::Multichannel && doc.channels.len() > 1
+}
+
 /// The channel slot `slot` reaches in `doc`: 2 the composite, 3… the colour channels then the alpha channels, as
 /// the default keys ⌘2, ⌘3… number them. `None` past the last channel.
 pub(super) fn slot_target(doc: &Document, slot: usize) -> Option<ChannelTarget> {
+    if uses_multichannel_shortcuts(doc) {
+        let index = slot.checked_sub(3)?;
+        if index < doc.channels.len() {
+            return Some(ChannelTarget::Alpha(index));
+        }
+        // The Quick Mask row uses the composite target while the mask is active.
+        return (index == doc.channels.len() && doc.quick_mask.is_some()).then_some(ChannelTarget::Composite);
+    }
     let shown_colors = shortcut_color_count(doc);
     match slot.checked_sub(3) {
         _ if slot == 2 => Some(ChannelTarget::Composite),
