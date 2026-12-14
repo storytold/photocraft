@@ -140,20 +140,26 @@ fn shift_and_a_letter_is_stored_as_the_letter_for_a_tool() {
     let mut h = harness();
     crate::prefs_ui::open_shortcuts(h.state_mut(), 0);
     h.run_steps(2);
-    // A letter no command holds yet, so no conflict question stands between the press and the stored key.
-    let keymap = draft_keymap(h.state());
-    let held = |letter: &str| keymap.catalog().iter().any(|def| keymap.bindings(&def.command).contains(&Binding::parse(letter).unwrap()));
-    let letter = ('A'..='Z').map(String::from).find(|l| !held(l)).expect("a free letter");
+    // K is freed first, so no conflict question stands between the press and the stored key.
+    let letter = "K";
+    let draft = &mut h.state_mut().prefs_rt.shortcuts.as_mut().expect("the dialog is open").keymap;
+    let k = Binding::parse(letter).unwrap();
+    let holders: Vec<CommandRef> = draft.catalog().iter().map(|def| def.command.clone()).filter(|c| draft.bindings(c).contains(&k)).collect();
+    for holder in holders {
+        let rest: Vec<Binding> = draft.bindings(&holder).into_iter().filter(|b| *b != k).collect();
+        draft.set_bindings(&holder, rest, craft::keymap::Policy::Steal).expect("K is taken away");
+    }
+    h.run_steps(2);
     replace_move(&mut h);
-    tap(&mut h, Key::from_name(&letter).expect("a letter key"), Modifiers::SHIFT);
+    tap(&mut h, Key::K, Modifiers::SHIFT);
     tap(&mut h, Key::Enter, Modifiers::NONE);
-    assert_eq!(move_keys(h.state()), [Binding::parse(&letter).unwrap()], "Shift+{letter} is stored as {letter}");
+    assert_eq!(move_keys(h.state()), [k], "Shift+{letter} is stored as {letter}");
     // A held tool is not a tool row: it keeps the chord as pressed.
     let keymap = draft_keymap(h.state());
     let hand = keymap.bindable(&CommandRef::new("tools.temporary.hand")).expect("the held Hand row");
     let shift_k = Binding::parse("Shift+K").unwrap();
     assert_eq!(super::shortcuts::tool_stored_key(hand, shift_k.clone()), shift_k);
-    // Ctrl+Shift+K is no letter alone: it stays as pressed, and the rule refuses it naming it.
+    // Ctrl+Shift+K is no letter alone: it stays as pressed, for the A-Z rule to refuse.
     let ctrl_shift_k = Binding::parse("Cmd+Shift+K").unwrap();
     let mv = keymap.bindable(&CommandRef::new(MOVE)).expect("the Move Tool row");
     assert_eq!(super::shortcuts::tool_stored_key(mv, ctrl_shift_k.clone()), ctrl_shift_k);
