@@ -15,13 +15,19 @@ fn gradients(layer: &Layer) -> impl Iterator<Item = (&Gradient, bool)> {
     })
 }
 
-fn mappings(layer: &Layer, frame: Rect, layout: Option<&GradientStrokeLayout>) -> Vec<GradientMapping> {
-    let mut frames = layout.map(|layout| layout.frames.iter());
+/// `frames` is the layer's `(effects frame, Gradient Overlay box)` ([`photocraft_compose::effects_frames`]).
+fn mappings(layer: &Layer, frames: (Rect, Rect), layout: Option<&GradientStrokeLayout>) -> Vec<GradientMapping> {
+    let mut stroke_frames = layout.map(|layout| layout.frames.iter());
     gradients(layer)
         .map(|(gradient, stroke)| {
-            let frame = if stroke { frames.as_mut().and_then(|frames| frames.next()).copied().unwrap_or(frame) } else { frame };
-            // A Gradient Overlay is laid out and sampled the overlay way on an even-sized frame (#14907).
-            if stroke { GradientMapping::for_effect(gradient, frame) } else { GradientMapping::for_overlay(gradient, frame) }
+            if stroke {
+                let frame = stroke_frames.as_mut().and_then(|frames| frames.next()).copied().unwrap_or(frames.0);
+                GradientMapping::for_effect(gradient, frame)
+            } else {
+                // A Gradient Overlay spans its own box (its half-opaque pixels with Align with Layer, #14910), and is laid
+                // out and sampled the overlay way on an even-sized box (#14907).
+                GradientMapping::for_overlay(gradient, photocraft_compose::gradient_overlay_box(gradient, frames))
+            }
         })
         .collect()
 }
@@ -29,7 +35,7 @@ fn mappings(layer: &Layer, frame: Rect, layout: Option<&GradientStrokeLayout>) -
 struct Watched {
     path: Vec<usize>,
     id: LayerId,
-    frame: Rect,
+    frames: (Rect, Rect),
     mappings: Vec<GradientMapping>,
     bounds: Rect,
     layout: Option<GradientStrokeLayout>,
@@ -64,13 +70,13 @@ impl Tracker {
             if !layer.visible {
                 break;
             }
-            let frame = photocraft_compose::effects_frame(layer, doc.bounds());
+            let frames = photocraft_compose::effects_frames(layer, doc.bounds());
             let layout = photocraft_compose::gradient_stroke_layout(doc, layer);
-            let mappings = mappings(layer, frame, layout.as_ref());
+            let mappings = mappings(layer, frames, layout.as_ref());
             layers.push(Watched {
                 path: path.to_vec(),
                 id: layer.id,
-                frame,
+                frames,
                 mappings,
                 layout,
                 bounds: photocraft_compose::change_bounds(layer, doc.bounds()).unwrap_or_else(|| doc.bounds()),
@@ -91,7 +97,7 @@ impl Tracker {
                 continue;
             }
             let Some(layer) = doc.layer_at(&watched.path).filter(|layer| layer.id == watched.id).or_else(|| doc.layer(watched.id)) else { continue };
-            let frame = photocraft_compose::effects_frame(layer, doc.bounds());
+            let frames = photocraft_compose::effects_frames(layer, doc.bounds());
             let bounds = photocraft_compose::change_bounds(layer, doc.bounds()).unwrap_or_else(|| doc.bounds());
             let layout = photocraft_compose::gradient_stroke_layout(doc, layer);
             match (&watched.layout, &layout) {
@@ -100,14 +106,14 @@ impl Tracker {
                 _ => influence = influence.union(&watched.bounds).union(&bounds),
             }
             let frames_changed = watched.layout.as_ref().map(|layout| &layout.frames) != layout.as_ref().map(|layout| &layout.frames);
-            if frame != watched.frame || frames_changed {
-                let mappings = mappings(layer, frame, layout.as_ref());
+            if frames != watched.frames || frames_changed {
+                let mappings = mappings(layer, frames, layout.as_ref());
                 if mappings.len() != watched.mappings.len() || mappings.iter().zip(&watched.mappings).any(|(a, b)| !a.same_mapping(b)) {
                     let changed = watched.bounds.union(&bounds);
                     relayout = relayout.union(&changed);
                     influence = influence.union(&changed);
                 }
-                watched.frame = frame;
+                watched.frames = frames;
                 watched.mappings = mappings;
             }
             watched.layout = layout;

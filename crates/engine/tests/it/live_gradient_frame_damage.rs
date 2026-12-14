@@ -564,3 +564,41 @@ fn feather_rounding_stroke_frame_changes_use_the_actual_renderer_maps() {
     apply_damage(&mut shown, &live.doc, live.initial_damage().inflate(photocraft_compose::effects::margin(layer)));
     same(&shown, &cold);
 }
+
+/// An 8-bit layer's Gradient Overlay spans its half-opaque pixels (#14910), not every pixel with any alpha: a faint
+/// strip far to the right keeps the layer's bounds where they are, so only the half-opaque box moves when a live stroke
+/// paints past its edge, and the live damage must lay the gradient out again over that box.
+#[test]
+fn half_opaque_box_growth_lays_an_8_bit_overlay_out_again_during_a_live_stroke() {
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width":1024,"height":64,"mode":"rgb","depth":8,"background":"white"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.tools.brush = Default::default();
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.edit("half-opaque fixture", |doc, _| {
+        let surface = doc.layer_mut(id).unwrap().surface_mut().unwrap();
+        surface.fill_rect(Rect::new(64, 8, 768, 56), &[0.5, 0.5, 0.5, 1.0]);
+        surface.fill_rect(Rect::new(1000, 8, 1010, 56), &[0.5, 0.5, 0.5, 0.1]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute(
+        "layer.layerStyle.gradientOverlay",
+        json!({"from":"#000000","to":"#ffffff","style":"linear","angle":0,"scale":100,"opacity":100,"blend":"Normal"}),
+    )
+    .unwrap();
+    let mut live = LiveStroke::begin(&s, &live_params(744.0, 32.0)).unwrap();
+    let before = live.doc.clone();
+    let layer = before.layer(id).unwrap();
+    assert_eq!(effects_frame(layer, before.bounds()), Rect::new(64, 8, 1010, 56), "the faint strip is in the layer's bounds");
+    assert_eq!(photocraft_compose::effects_frames(layer, before.bounds()).1, Rect::new(64, 8, 768, 56), "the overlay spans the half-opaque box");
+    let mut shown = render(&before, before.bounds());
+    let damage = live.push(&[StrokePoint::new(896.0, 32.0, 1.0)]).unwrap();
+    let after = live.doc.layer(id).unwrap();
+    assert_eq!(effects_frame(after, live.doc.bounds()), Rect::new(64, 8, 1010, 56), "the layer's bounds did not move");
+    assert!(photocraft_compose::effects_frames(after, live.doc.bounds()).1.x1 > 768, "the half-opaque box grew");
+    let old_roi = Rect::new(256, 24, 272, 40);
+    assert!(damage.contains_rect(&old_roi), "the gradient far from the stroke is repainted: {damage:?}");
+    apply_damage(&mut shown, &live.doc, damage.inflate(2));
+    same(&shown, &render(&live.doc, live.doc.bounds()));
+}
