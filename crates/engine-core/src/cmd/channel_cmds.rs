@@ -287,7 +287,7 @@ pub fn specs() -> Vec<CommandSpec> {
             run: |s, _| Ok(list(s)),
             journal: false,
         },
-        spec!("channel.target.composite", "Target Composite Channel", [], Some("Cmd+2"), "{}", has_doc, |s, _| target_slot(s, 2)),
+        spec!("channel.target.composite", "Target Composite Channel", [], Some("Cmd+2"), "{}", slot_ok::<2>, |s, _| target_slot(s, 2)),
         // ⌘\ targets the active layer's mask, as clicking its thumbnail does.
         spec!("channel.target.layerMask", "Target Layer Mask", [], Some("Cmd+\\"), "{}", has_layer_mask, |s, _| target_cmd(
             s,
