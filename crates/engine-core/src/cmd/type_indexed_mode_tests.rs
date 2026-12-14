@@ -182,3 +182,39 @@ fn only_the_measured_horizontal_point_text_converts_in_these_modes() {
         assert!(!commits_as_selection(mode, &vertical), "{mode:?}: vertical text keeps its type layer");
     }
 }
+<<<<<<< HEAD:crates/engine-core/src/cmd/type_indexed_mode_tests.rs
+=======
+
+/// An edit that does not carry the session's `coalesce` key ends its coalesce group - in the tool
+/// that is the deliberately per-press Alt+arrow kerning step. The commit then makes a state of its
+/// own, which is what the Type Mask tools' commit and the plain layer's rename do in the same
+/// situation today; nothing is mis-named and nothing else moves.
+#[test]
+fn an_uncoalesced_edit_between_typing_and_the_commit_splits_the_states() {
+    for (name, make) in [("Indexed Color", indexed as fn() -> Session), ("Bitmap", bitmap as fn() -> Session)] {
+        let mut s = make();
+        let layer = s.execute("type.create", typed(true)).unwrap()["layer"].as_u64().unwrap();
+        // The stand-in for that kerning press: a real edit under no coalesce key.
+        s.execute("type.edit", json!({"layer": layer, "antialias": "sharp"})).unwrap();
+        let before = history(&s);
+        assert_eq!(before.last().map(String::as_str), Some("Edit Type Layer"), "{name}: the unkeyed edit is a state of its own");
+
+        commit(&mut s, layer);
+
+        let h = history(&s);
+        assert_eq!(h.len(), before.len() + 1, "{name}: the commit is a further state once the group ended: {h:?}");
+        assert_eq!(h.last().map(String::as_str), Some("New Type Layer"), "{name}: named for the type layer either way");
+        assert_eq!(h[h.len() - 2].as_str(), "Edit Type Layer", "{name}: the edit between them keeps its own name");
+        assert_eq!(text_layers(&s), 0, "{name}: still no type layer is left");
+        assert!(s.active().unwrap().doc.selection.is_some(), "{name}: still the glyphs are selected");
+
+        s.execute("edit.undo", json!({})).unwrap();
+        assert!(s.active().unwrap().doc.selection.is_none(), "{name}: one undo takes the conversion");
+        assert_eq!(text_layers(&s), 1, "{name}: which brings the working layer back, as the mask tools' undo does");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(text_layers(&s), 1, "{name}: the next undo takes the unkeyed edit, not the session");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(text_layers(&s), 0, "{name}: and the third one takes the typing session");
+    }
+}
+>>>>>>> refs/sm/12436:crates/engine/src/cmd/type_indexed_mode_tests.rs
