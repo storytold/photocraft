@@ -924,6 +924,7 @@ fn open_delete_par(app: &mut PhotocraftApp) -> Result<Value, String> {
             .ok_label(Label::from(tl!("Delete")))
     });
     Ok(json!({"dialog": id.value().to_string()}))
+}
 
 /// The tag of the Reset Pixel Aspect Ratios… prompt.
 struct ParReset;
