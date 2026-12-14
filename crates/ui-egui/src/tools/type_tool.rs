@@ -205,3 +205,5 @@ pub(crate) fn select_find_match(app: &mut PhotocraftApp, id: LayerId, range: std
     app.ui.vector_mask_target = false;
     Some((session, anchor, caret))
 }
+#[cfg(test)]
+mod mask_active_layer_tests;
