@@ -518,6 +518,7 @@ pub(crate) fn settle_selection_brush_mode(app: &mut PhotocraftApp) {
     if app.ui.tool_options.selection_brush_subtract && !crate::tool_feedback::has_selection(app) {
         app.ui.tool_options.selection_brush_subtract = false;
     }
+}
 
 /// A held Art History Brush press starts a new stroke this often (ms), the canvas's hold repeat.
 const ART_HISTORY_HOLD_MS: f64 = 16.0;
@@ -1317,5 +1318,6 @@ mod remove_generative_mode_tests;
 #[path = "remove_pending_controls_tests.rs"]
 mod remove_pending_controls_tests;
 
+#[cfg(test)]
 #[path = "art_history_hold_tests.rs"]
 mod art_history_hold_tests;
