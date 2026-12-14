@@ -145,8 +145,21 @@ impl<'a> NumberCell<'a> {
     /// Shows the cell. Returns the pass's edit events, which a caller keys its history step by
     /// (`history_keys::coalesce`), and the alert of a typed value that was clamped to the range.
     pub(crate) fn show(self, ui: &mut egui::Ui) -> NumberCellOutput {
-        let Self { caption, mut value, range, unit, unit_kind, whole, alert_fractions, leading_plus_absolute, popup_slider, tooltip, enabled, icon, take_focus } =
-            self;
+        let Self {
+            caption,
+            mut value,
+            range,
+            unit,
+            unit_kind,
+            whole,
+            alert_fractions,
+            leading_plus_absolute,
+            popup_slider,
+            tooltip,
+            enabled,
+            icon,
+            take_focus,
+        } = self;
         let mut side = SideLabel::new().scrub(true);
         if let Some(icon) = icon {
             // An inside label draws a glyph and nothing else: `SideLabel::icon` decorates a text
