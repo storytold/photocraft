@@ -333,6 +333,8 @@ impl PhotocraftApp {
             actions::play(self, &params)
         } else if photocraft_engine::actions_cmds::shell_view_command(id) {
             actions::runner::run_view(self, id, params).map_err(EngineError::Other)
+        } else if id == "tool.presets.select" {
+            crate::preset_panels::tool_presets::run_selection(self, params)
         } else {
             jobs_ui::run_typed(self, id, params)
         };
