@@ -366,6 +366,7 @@ fn kind_name(kind: &MenuKind) -> &'static str {
         MenuKind::TypeLayer { .. } => "TypeLayer",
         MenuKind::Layers { .. } => "Layers",
         MenuKind::BrushMode { .. } => "BrushMode",
+        MenuKind::PerspectiveCrop => "PerspectiveCrop",
     }
 }
 

@@ -68,6 +68,8 @@ pub enum MenuKind {
     },
     /// A painting tool's Shift+right-click mode list (`brush_mode_menu`).
     BrushMode { plain: bool },
+    /// Opened on a pending Perspective Crop quad: Crop and Cancel (#11805).
+    PerspectiveCrop,
 }
 
 fn no_canvas() -> egui::Id {
@@ -743,6 +745,11 @@ pub const SELECTION_MENU: &[Row] = selection_menu![
     Some(("Stroke…", "edit.stroke")),
     Some(("Content-Aware Fill…", "edit.contentAwareFill")),
 ];
+
+/// The Perspective Crop session's menu (#11805): Crop, then Cancel, no separator.
+pub const PCROP_COMMIT: &str = "canvasMenu.perspectiveCrop.crop";
+pub const PCROP_CANCEL: &str = "canvasMenu.perspectiveCrop.cancel";
+pub const PERSPECTIVE_CROP_MENU: &[Row] = &[Some(("Crop", PCROP_COMMIT)), Some(("Cancel", PCROP_CANCEL))];
 
 /// The selection tools' context menu with nothing selected: making a selection.
 pub const NO_SELECTION_MENU: &[Row] = &[
@@ -1497,6 +1504,7 @@ pub fn rows(menu: &CanvasToolMenu) -> &'static [Row] {
     match &menu.kind {
         MenuKind::Crop { .. } | MenuKind::Layers { .. } | MenuKind::BrushMode { .. } => &[],
         MenuKind::Guide => GUIDE_MENU,
+        MenuKind::PerspectiveCrop => PERSPECTIVE_CROP_MENU,
         MenuKind::Pasteboard if menu.tool == Tool::Move => PASTEBOARD_MOVE_MENU,
         MenuKind::Pasteboard => PASTEBOARD_MENU,
         MenuKind::View => {
@@ -1717,6 +1725,11 @@ pub fn engine_call(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) ->
     if matches!(menu.kind, MenuKind::Crop { .. }) && command == CROP_COMMIT {
         return ("image.crop".into(), json!({}));
     }
+    if menu.kind == MenuKind::PerspectiveCrop && command == PCROP_COMMIT {
+        // The `image.perspectiveCrop` call Enter's commit makes, with its params.
+        let corners = crate::perspective_crop_ui::quad(app).unwrap_or_default();
+        return ("image.perspectiveCrop".into(), crate::perspective_crop_ui::crop_params(app, corners));
+    }
     if menu.kind == MenuKind::Guide {
         let selected = crate::guide_select::selected(app);
         return match command {
@@ -1796,6 +1809,11 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
         return false;
     }
     match &menu.kind {
+        // Not after a switch to another tool that the menu hasn't seen yet (`close_stale` closes it on the next
+        // frame): a queued `ui.context.choose` neither crops nor clears the quad.
+        MenuKind::PerspectiveCrop => {
+            return app.ui.tool == Tool::PerspectiveCrop && crate::perspective_crop_ui::quad(app).is_some() && matches!(command, PCROP_COMMIT | PCROP_CANCEL);
+        }
         MenuKind::Crop { .. } => return crop_enabled(app, menu, command),
         MenuKind::Guide => {
             return match command {
@@ -2068,6 +2086,13 @@ pub fn open(app: &mut PhotocraftApp, tool: Tool, kind: MenuKind, at: Pos2, doc: 
             menu.kind = MenuKind::Crop { presets };
             menu.target = crop_target(app);
         }
+        MenuKind::PerspectiveCrop => {
+            // Only with the quad completed: no menu while corners are still being clicked (not measured).
+            if tool != Tool::PerspectiveCrop || crate::perspective_crop_ui::quad(app).is_none() {
+                return false;
+            }
+            menu.kind = kind;
+        }
         MenuKind::Layers { isolate, .. } => {
             let layers = crate::layer_pick_ui::layers_at(app, doc[0], doc[1]);
             if layers.is_empty() {
@@ -2195,6 +2220,15 @@ pub fn choose(app: &mut PhotocraftApp, ctx: &Context, command: &str) {
     } else {
         match &menu.kind {
             MenuKind::Crop { .. } => choose_crop(app, &menu, command),
+            // Crop is Enter's commit, Cancel is Esc's; `available` already turned away any other id.
+            MenuKind::PerspectiveCrop => {
+                match command {
+                    PCROP_COMMIT => crate::perspective_crop_ui::apply(app),
+                    PCROP_CANCEL => crate::perspective_crop_ui::cancel(app),
+                    _ => {}
+                }
+                Ok(())
+            }
             MenuKind::Guide => choose_guide(app, ctx, command),
             MenuKind::Pasteboard => choose_pasteboard(app, &menu, command),
             MenuKind::View => choose_view(app, ctx, command),
@@ -2481,6 +2515,7 @@ pub fn close_stale(app: &mut PhotocraftApp) {
             MenuKind::TypeEdit { .. } => app.ui.text_edit.is_none(),
             MenuKind::TypeLayer { .. } => app.ui.text_edit.is_some(),
             MenuKind::Crop { .. } => !crate::crop_ui::pending(app),
+            MenuKind::PerspectiveCrop => crate::perspective_crop_ui::quad(app).is_none(),
             MenuKind::Tool => sampler_menu(menu) && !sampler_current(app, menu),
             _ => false,
         };
@@ -2788,6 +2823,10 @@ mod zoom_menu_entries_tests;
 #[cfg(test)]
 #[path = "eyedropper_copy_hex_32bit_tests.rs"]
 mod eyedropper_copy_hex_32bit_tests;
+
+#[cfg(test)]
+#[path = "../tools/perspective_crop_menu_tests.rs"]
+mod perspective_crop_menu_tests;
 
 #[cfg(test)]
 mod type_edit_menu_paste_attributes_tests {
