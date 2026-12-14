@@ -57,10 +57,6 @@ fn other_rows_keep_the_block_they_had() {
     let mut rows = Vec::new();
     // The group in a multi-selection: not measured, so it keeps today's entries.
     rows.push(("a multi-selection", active(&app), true));
-    // A pixel layer.
-    let top = active(&app).children().unwrap()[0].id;
-    app.run("layer.select", json!({"layer": top.0, "mode": "replace"})).unwrap();
-    rows.push(("a pixel layer", active(&app), false));
     // An artboard, already made from the group.
     app.run(FROM_GROUP, json!({"layer": group.0})).unwrap();
     app.run("layer.select", json!({"layer": group.0, "mode": "replace"})).unwrap();
@@ -70,6 +66,15 @@ fn other_rows_keep_the_block_they_had() {
         assert!(!ids.contains(&NEW) && !ids.contains(&FROM_GROUP), "{case}: {ids:?}");
         assert!(ids.contains(&FROM_LAYERS), "{case}: Artboard from Layers… stays");
     }
+    // A pixel layer gains New Artboard… before Artboard from Layers… (#18483), without Artboard from Group.
+    let (mut pixel_app, _) = setup();
+    let top = active(&pixel_app).children().unwrap()[0].id;
+    pixel_app.run("layer.select", json!({"layer": top.0, "mode": "replace"})).unwrap();
+    let pixel = ids(&active(&pixel_app), false);
+    assert!(pixel.contains(&NEW) && !pixel.contains(&FROM_GROUP), "a pixel layer: {pixel:?}");
+    let new_at = pixel.iter().position(|id| *id == NEW).unwrap();
+    let from_layers_at = pixel.iter().position(|id| *id == FROM_LAYERS).unwrap();
+    assert!(new_at < from_layers_at, "New Artboard before Artboard from Layers…: {pixel:?}");
 }
 
 /// The panel shows the entry with the Layer > New item's enabled rule: a nested group can become an
