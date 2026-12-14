@@ -34,6 +34,9 @@ fn app_with(tool: Tool) -> Box<PhotocraftApp> {
     let mut app = new_app();
     app.run("prefs.set", json!({"path": "type.fillNewTypeLayersWithPlaceholder", "value": true})).unwrap();
     app.ui.tool = tool;
+    // The outline comparison uses the same explicit size for the Type and Type Mask tools.
+    let size = app.ui.tool_options.type_size;
+    super::super::defaults::apply_defaults(&mut app, &json!({"size": size}));
     app
 }
 

@@ -80,6 +80,9 @@ thread_local! {
     /// and Hue, Saturation, Color and Luminosity keep values above 1 ([`generic::blend_rgb_hdr`]),
     /// as in Photoshop's 32-bit mode; integer depths clip.
     pub static HDR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set while an 8-bit RGB document composites: Darker Color and Lighter Color compare
+    /// whole-level luminosities ([`generic::blend_rgb_8bit`]).
+    pub static EIGHT_BIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Runs `f` with [`LAB_MIX`] set to `lab`, then restores the value it had (also on unwind). A
@@ -109,6 +112,19 @@ pub fn with_hdr<R>(hdr: bool, f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// Runs `f` with [`EIGHT_BIT`] set to `on`, then restores the value it had (also on unwind), like
+/// [`with_lab_mix`].
+pub fn with_eight_bit<R>(on: bool, f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            EIGHT_BIT.with(|e| e.set(self.0));
+        }
+    }
+    let _restore = Restore(EIGHT_BIT.with(|e| e.replace(on)));
+    f()
+}
+
 /// `B(Cb, Cs)` with Photoshop's variants.
 pub fn blend_rgb(mode: BlendMode, cb: [f32; 3], cs: [f32; 3]) -> [f32; 3] {
     match mode {
@@ -116,6 +132,7 @@ pub fn blend_rgb(mode: BlendMode, cb: [f32; 3], cs: [f32; 3]) -> [f32; 3] {
         BlendMode::HardMix => std::array::from_fn(|i| hard_mix_ps(cb[i], cs[i])),
         BlendMode::ColorBurn => std::array::from_fn(|i| color_burn(cb[i], cs[i])),
         BlendMode::ColorDodge => std::array::from_fn(|i| color_dodge(cb[i], cs[i])),
+        m @ (BlendMode::DarkerColor | BlendMode::LighterColor) if EIGHT_BIT.with(|e| e.get()) => generic::blend_rgb_8bit(m, cb, cs),
         m if HDR.with(|h| h.get()) => generic::blend_rgb_hdr(m, cb, cs),
         m => generic::blend_rgb(m, cb, cs),
     }

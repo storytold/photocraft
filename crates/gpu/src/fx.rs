@@ -19,7 +19,9 @@
 //!   threads itself;
 //! - each program re-runs only over the damage grown by its own reach, and only for effects
 //!   whose settings changed; an unrelated edit (another layer, an adjustment, the effect's colour
-//!   or opacity) reuses everything.
+//!   or opacity) reuses everything. The exception is a move: when the kept maps move with the
+//!   layer, every program that samples a pattern by document position re-runs over the whole
+//!   region even though its settings are the same.
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -557,6 +559,8 @@ pub(crate) fn shape_key(layer: &Layer, canvas: Rect) -> u64 {
         (m.enabled, m.density.to_bits(), m.feather.to_bits()).hash(&mut h);
     }
     format!("{:?}", layer.vector_mask).hash(&mut h);
+    // Without Transparency Shapes Layer the shape is the masks alone.
+    layer.advanced.transparency_shapes.hash(&mut h);
     h.finish()
 }
 
@@ -622,10 +626,18 @@ pub(crate) fn group_key(layer: &Layer, light: &GlobalLight, pin: &mut dyn FnMut(
                 surface_fp(&m.surface, &mut h, pin);
             }
             format!("{:?}", layer.vector_mask).hash(&mut h);
+            layer.advanced.transparency_shapes.hash(&mut h);
         }
         _ => walk(layer, &mut h, pin),
     }
     h.finish()
+}
+
+/// The tiles [`group_key`] hashes, for a cache entry to reserve their addresses.
+pub(crate) fn group_pins(layer: &Layer, light: &GlobalLight) -> Vec<std::sync::Weak<Tile>> {
+    let mut pin = Vec::new();
+    group_key(layer, light, &mut |t| pin.push(Arc::downgrade(t)));
+    pin
 }
 
 #[cfg(test)]

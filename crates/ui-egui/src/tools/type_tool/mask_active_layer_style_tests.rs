@@ -300,7 +300,7 @@ fn a_non_finite_layer_size_keeps_the_tool_size() {
 }
 
 /// A shown size can also leave the range `type.create` accepts while staying finite: an 800 pt
-/// layer under a 4x/0.7x transform shows sqrt(2.8) * 800 = 1338 pt, above the engine's 1296 pt
+/// layer under a 4x/1.7x transform shows its vertical 1.7 * 800 = 1360 pt, above the engine's 1296 pt
 /// maximum, and a corrupt document can carry a 0 pt run, below its 0.1 pt minimum. Inheriting a
 /// refused size fails the whole create, so the click would make no mask at all. The size stays
 /// out of the parameters there too, and the mask still starts - at the tool's own size, the
@@ -309,13 +309,12 @@ fn a_non_finite_layer_size_keeps_the_tool_size() {
 fn a_shown_layer_size_outside_the_create_range_keeps_the_tool_size() {
     // A plain document reaches the too-large case: 800 pt is a size the commands write, only the
     // transform pushes the shown product past the maximum. The transformed glyph band then sits
-    // entirely right of x = 189 and above y = 120, so the same click this file's other cases use
-    // does not land on the layer's glyphs (which would edit the layer, #12075) but starts a
-    // fresh mask.
+    // entirely right of x = 400, so the same click this file's other cases use does not land on
+    // the layer's glyphs (which would edit the layer, #12075) but starts a fresh mask.
     let (mut app, id) = txt_active(800.0);
-    app.run("type.edit", json!({"layer": id.0, "transform": [4.0, 0.0, 0.0, 0.7, 60.0, 120.0]})).unwrap();
+    app.run("type.edit", json!({"layer": id.0, "transform": [4.0, 0.0, 0.0, 1.7, 400.0, 120.0]})).unwrap();
     mask(&mut app, (60.0, 300.0), "MASK");
-    assert_eq!(mask_style(&app), ("Inter".into(), "Bold".into(), 48.0), "the tool's size, not the 1338 pt the create refuses");
+    assert_eq!(mask_style(&app), ("Inter".into(), "Bold".into(), 48.0), "the tool's size, not the 1360 pt the create refuses");
     // And the corrupt-document case below the accepted minimum.
     let (mut app, id) = txt_active(80.0);
     corrupt_layer_size(&mut app, id, 0.0);

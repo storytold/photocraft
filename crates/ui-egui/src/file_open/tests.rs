@@ -61,8 +61,8 @@ fn chosen(paths: &[String]) -> Picked {
 
 /// Files named `names` (holding `bytes`) in a fresh directory for `tag`: (directory, paths).
 fn files(tag: &str, names: &[&str], bytes: &[u8]) -> (std::path::PathBuf, Vec<String>) {
-    let dir = std::env::temp_dir().join(format!("photocraft-file-open-{tag}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    // A private, unpredictable directory (callers remove it): a planted symlink cannot redirect the writes.
+    let dir = tempfile::Builder::new().prefix(&format!("photocraft-file-open-{tag}-")).tempdir().unwrap().keep();
     let paths = names
         .iter()
         .map(|name| {
@@ -1135,8 +1135,8 @@ fn closing_the_document_while_its_file_is_placed_places_nothing_elsewhere() {
     assert_eq!((layer_count(&app), history_steps(&app)), (b_layers, b_steps));
 }
 
-/// Without background jobs too: leaving A's Free Transform for B cancels that place (#1099) and A's
-/// next file waits for A instead of going into B.
+/// Without background jobs too: leaving A's Free Transform for B applies that place in A (#9735)
+/// and A's next file waits for A instead of going into B.
 #[test]
 fn inline_drops_stay_with_their_document_when_the_tab_changes() {
     let mut app = app_with_canvas();
@@ -1156,7 +1156,7 @@ fn inline_drops_stay_with_their_document_when_the_tab_changes() {
     app.sync_views();
     app.place_next_dropped(&ctx);
     assert_eq!(app.ui.transform.as_ref().and_then(|t| t.made), Some(crate::state::MadeLayer::Place));
-    assert_eq!(layer_count(&app), layers + 1, "the first was cancelled by leaving it, the second placed");
+    assert_eq!(layer_count(&app), layers + 2, "the first was applied in A on leaving it, the second placed");
     let st = app.session.active().unwrap();
     assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().name, "second");
 }
@@ -1314,7 +1314,7 @@ fn views_and_windows_stay_with_their_documents() {
     }
     // Each document also has a floating window; a window follows its document through moves and closes.
     let ids: Vec<photocraft_doc::DocId> = app.session.documents().iter().map(|d| d.doc.id).collect();
-    let made: Vec<u64> = ids.iter().map(|id| app.ui.document_windows.new_window_for(id, egui::Rect::NOTHING)).collect();
+    let made: Vec<u64> = ids.iter().map(|id| app.ui.document_windows.new_window_for(&crate::state::ViewKey::first(*id), egui::Rect::NOTHING)).collect();
     let zooms = |app: &PhotocraftApp| app.ui.views.iter().map(|v| v.zoom).collect::<Vec<_>>();
     // Each floating window with the index of the document it shows.
     let windows = |app: &PhotocraftApp| {
@@ -1323,7 +1323,7 @@ fn views_and_windows_stay_with_their_documents() {
             .document_windows
             .floating
             .iter()
-            .map(|(group, _)| (group.id, docs.iter().position(|d| d.doc.id == group.documents[0]).unwrap()))
+            .map(|(group, _)| (group.id, docs.iter().position(|d| d.doc.id == group.documents[0].doc).unwrap()))
             .collect::<Vec<_>>()
     };
     assert_eq!(app.run("document.move", json!({"document": 0, "to": 3})).unwrap(), json!({"document": 3}));
@@ -1345,7 +1345,9 @@ fn open_documents_as_tabs_preference_controls_floating_windows() {
     let (mut app, _) = app_with(Vec::new());
     app.session.edit_prefs(|p| p.workspace.open_documents_as_tabs = false);
     app.open_bytes("a.psd", b"x").unwrap();
-    let floating = |app: &PhotocraftApp| app.ui.document_windows.floating.iter().map(|(group, _)| group.documents.clone()).collect::<Vec<_>>();
+    let floating = |app: &PhotocraftApp| {
+        app.ui.document_windows.floating.iter().map(|(group, _)| group.documents.iter().map(|k| k.doc).collect::<Vec<_>>()).collect::<Vec<_>>()
+    };
     let id = |app: &PhotocraftApp, at: usize| app.session.documents()[at].doc.id;
     assert_eq!(floating(&app), [vec![id(&app, 0)]]);
 
@@ -1529,7 +1531,9 @@ fn export_as_is_recorded_and_replayed() {
     // The dialog's next pass takes the answered path and exports.
     control(&mut app, "ui.dialog.confirm", json!({"dialog": id}));
     app.run("actions.stop", json!({})).unwrap();
-    assert_eq!(*exported.borrow(), [("/pics/out.jpg".to_string(), 20, 10, Some(70))]);
+    // The control channel still carries the old 1..100 quality 70, which Export As maps to the
+    // lower of the two nearest steps, encoder quality 65 (#13722).
+    assert_eq!(*exported.borrow(), [("/pics/out.jpg".to_string(), 20, 10, Some(65))]);
     let craft::automation::actions::ActionStep { command: step_id, params: step } = app.session.actions().list.actions()[0].steps.last().cloned().unwrap();
     assert_eq!(step_id, "file.export.exportAs");
     // The scale is the dialog's percentage, a number whatever its JSON form (`50` or `50.0`).
@@ -1542,7 +1546,7 @@ fn export_as_is_recorded_and_replayed() {
     exported.borrow_mut().clear();
     let played = app.run("actions.play", json!({"action": 0})).unwrap();
     assert!(played.get("failed").is_none(), "{played}");
-    assert_eq!(*exported.borrow(), [("/pics/out.jpg".to_string(), 50, 30, Some(70))], "the played document, scaled as recorded");
+    assert_eq!(*exported.borrow(), [("/pics/out.jpg".to_string(), 50, 30, Some(65))], "the played document, scaled as recorded");
     assert!(!app.dialog_open(), "no dialog on playback");
 }
 
