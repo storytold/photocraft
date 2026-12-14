@@ -188,7 +188,7 @@ pub fn effect_defaults(kind: &str) -> Value {
             json!({"blend": "Screen", "opacity": 35, "color": "#ffffff", "technique": "softer", "spread": 0, "size": 7, "range": 50, "jitter": 0, "contour": "Linear", "antiAlias": false, "noise": 0})
         }
         "innerGlow" => {
-            json!({"blend": "Screen", "opacity": 35, "color": "#ffffff", "technique": "softer", "source": "edge", "choke": 0, "size": 7, "range": 50, "contour": "Linear", "antiAlias": false, "noise": 0})
+            json!({"blend": "Screen", "opacity": 35, "color": "#ffffff", "technique": "softer", "source": "edge", "choke": 0, "size": 7, "range": 50, "jitter": 0, "contour": "Linear", "antiAlias": false, "noise": 0})
         }
         "stroke" => json!({"size": 1, "position": "inside", "blend": "Normal", "opacity": 100, "overprint": false, "color": "#000000"}),
         "colorOverlay" => json!({"blend": "Normal", "color": "#ff0000", "opacity": 100}),
@@ -831,8 +831,8 @@ fn overlay_glow(g: &mut Glow, p: &Value, inner: bool) {
     if let Some(x) = f_of(p, "range") {
         g.range = (x / 100.0).clamp(0.01, 1.0);
     }
-    // Jitter is Outer Glow's (#14949); Inner Glow's is not measured yet (#14925).
-    if !inner && let Some(x) = f_of(p, "jitter") {
+    // Jitter: Outer Glow's (#14949) and Inner Glow's (#14925).
+    if let Some(x) = f_of(p, "jitter") {
         g.jitter = (x / 100.0).clamp(0.0, 1.0);
     }
     if let Some(x) = f_of(p, "noise") {
@@ -1308,7 +1308,7 @@ pub fn specs() -> Vec<CommandSpec> {
         style_cmd!(
             "innerGlow",
             "Inner Glow…",
-            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"color":"#rrggbb"|[r,g,b]|color?,"opacity":0..100=35,"blend":str="screen","technique":"softer|precise","source":"edge|center","choke":0..100,"size":px,"range":1..100=50,"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
+            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"color":"#rrggbb"|[r,g,b]|color?,"opacity":0..100=35,"blend":str="screen","technique":"softer|precise","source":"edge|center","choke":0..100,"size":px,"range":1..100=50,"jitter":0..100=0 (moves a gradient glow's colour per pixel inside its reach; only with blend "normal", choke 0, noise 0 and the Linear contour, otherwise ignored; no effect on a solid colour),"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
         ),
         style_cmd!(
             "stroke",
@@ -1431,6 +1431,9 @@ mod satin_ranges_tests;
 mod outer_glow_defaults_tests;
 #[cfg(test)]
 mod outer_glow_jitter_tests;
+
+#[cfg(test)]
+mod inner_glow_jitter_tests;
 
 #[cfg(test)]
 mod drop_shadow_ranges_tests;

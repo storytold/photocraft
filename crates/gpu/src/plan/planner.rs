@@ -1565,7 +1565,7 @@ impl<'a> Planner<'a> {
         }
         for &(i, e) in &rev {
             if let Effect::InnerGlow(g) = e {
-                let paint = self.glow_paint(g, 0.0, anchor, true);
+                let paint = self.glow_paint(g, photocraft_compose::effects::measured_glow_jitter(g), anchor, true);
                 l = self.paint(l, content, Cov::Map(map(i, 0), 0.0), &paint, g.common.blend, g.common.opacity, F_REL, clip, sb);
             }
         }
@@ -1868,7 +1868,7 @@ impl<'a> Planner<'a> {
         }
     }
 
-    /// A glow's paint; `jitter` is Outer Glow's Jitter (0 for Inner Glow, as `effects::paint_glow`) and
+    /// A glow's paint; `jitter` is the glow's measured Jitter (`effects::measured_glow_jitter`) and
     /// `inner` makes the gradient colour the whole shape.
     fn glow_paint(&self, g: &'a Glow, jitter: f32, anchor: (f64, f64), inner: bool) -> Paint<'a> {
         match &g.paint {

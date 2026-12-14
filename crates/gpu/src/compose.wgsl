@@ -1326,9 +1326,10 @@ fn pattern_sample(d: vec2<i32>) -> vec4<f32> {
 }
 
 // effects::glow_jitter: the gradient position `t` moved by up to ± `amount`, from the pixel's
-// noise with the axes swapped (not Dissolve's speckle).
+// noise with the axes swapped (not Dissolve's speckle); nothing moves beyond the glow's reach
+// (t at the right stop, an inner glow's interior).
 fn glow_jitter(t: f32, amount: f32, d: vec2<i32>) -> f32 {
-    if (amount <= 0.0) { return t; }
+    if (amount <= 0.0 || t >= 1.0) { return t; }
     return clamp(t + min(amount, 1.0) * (2.0 * dissolve_noise(d.yx) - 1.0), 0.0, 1.0);
 }
 
