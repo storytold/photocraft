@@ -214,25 +214,29 @@ fn a_held_clipboard_shortcut_fires_once() {
 }
 
 /// #21320: on Windows and Linux the letter of a held ⌘V gives no key event, so tapping V again with
-/// ⌘ still down is another Paste with nothing before it. It fires when it follows a pause longer
-/// than a held key's repeats leave, while the repeats of one hold, however long, never do.
+/// ⌘ still down is another Paste with nothing before it. Each tap pastes, at any pace a hand taps,
+/// while the repeats of one hold, however long, never do.
 #[test]
 fn a_second_tap_after_a_pause_pastes_again() {
     let ctx = egui::Context::default();
-    let paste_at = |time: f64| {
-        let mut r = egui::RawInput { events: vec![egui::Event::Paste("x".into())], time: Some(time), ..Default::default() };
+    let frame = |time: f64, events: Vec<egui::Event>| {
+        let mut r = egui::RawInput { events, time: Some(time), ..Default::default() };
         clipboard_keys(&ctx, false, &mut r);
         r.events.iter().filter(|e| matches!(e, egui::Event::Key { key: Key::V, pressed: true, .. })).count()
     };
-    let mut r = egui::RawInput { events: vec![egui::Event::ModifiersChanged(Modifiers::COMMAND)], time: Some(0.0), ..Default::default() };
-    clipboard_keys(&ctx, false, &mut r);
-    assert_eq!(paste_at(0.0), 1, "the first press fires");
-    // The hold: a long initial delay, then quick repeats for much longer than that delay.
-    let repeats: usize = (0..200).map(|i| paste_at(0.6 + f64::from(i) * 0.03)).sum();
-    assert_eq!(repeats, 0, "a hold's repeats add nothing");
-    // A tap after the hold's last repeat and a pause, with ⌘ never released.
-    assert_eq!(paste_at(20.0), 1, "a second tap after a pause fires again");
-    assert_eq!(paste_at(20.03), 0, "and its own repeats add nothing");
+    let paste = || vec![egui::Event::Paste("x".into())];
+    frame(0.0, vec![egui::Event::ModifiersChanged(Modifiers::COMMAND)]);
+    assert_eq!(frame(0.0, paste()), 1, "the first press fires at once");
+    // The hold: an initial delay, then quick repeats, and the frames after its release.
+    let repeats: usize = (0..200).map(|i| frame(0.5 + f64::from(i) * 0.03, paste())).sum();
+    assert_eq!(repeats + frame(8.0, vec![]), 0, "a hold's repeats add nothing");
+    // Taps with ⌘ never released, the last two closer than the initial delay of a hold.
+    for time in [10.0, 10.3, 10.5] {
+        assert_eq!(frame(time, paste()) + frame(time + 0.15, vec![]), 1, "the tap at {time} pastes once");
+    }
+    // ⌘ let go right after a tap: the tap still pastes.
+    let tap = frame(11.0, paste()) + frame(11.02, vec![egui::Event::ModifiersChanged(Modifiers::NONE)]);
+    assert_eq!(tap + frame(12.0, vec![]), 1, "releasing the modifier keeps the tap");
 }
 
 /// #21320: a key typed in a text field is a real key event like any other: it ends the hold the
@@ -282,4 +286,9 @@ fn a_held_paste_key_pastes_one_layer() {
     let st = h.state().session.active().unwrap();
     assert_eq!(st.doc.layers.len(), layers + 1, "one paste, not one per repeat");
     assert_eq!(st.history.past_len(), history + 1, "one undo step");
+    // A second tap, ⌘ still down, some time later.
+    h.run_steps(20);
+    h.event(egui::Event::Paste(String::new()));
+    h.run_steps(20);
+    assert_eq!(h.state().session.active().unwrap().doc.layers.len(), layers + 2, "a second tap pastes again");
 }
