@@ -209,6 +209,11 @@ fn apply_line_transform(app: &mut PhotocraftApp, layer: &Layer, rect: Rect, tol:
 /// `edit.transform`, an X or Y change one `layer.translate`. A commit that left the box where it was
 /// (a click with no change, a value the field rounds back to the shown one) changes nothing.
 fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f32, f32), events: &EditEvents<TransformRow>) {
+    // While a transform box is open the section is a read-out ([`transform_section`]): an edit here would change the
+    // layer under the box, which holds its own copy, and Done or Cancel would then mix the two.
+    if app.ui.transform.is_some() {
+        return;
+    }
     for event in events.iter() {
         let (EditEvent::Commit { before: Mixed::Same(before), after, .. } | EditEvent::Set { before: Mixed::Same(before), after, .. }) = event else {
             continue;
@@ -249,6 +254,11 @@ fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f
 /// The section is a memoized view keyed by everything it shows: the layer, its box, the unit, the document's size
 /// and resolution, the link and the language. A command that changes none of them (a layer's opacity, its blend
 /// mode) replays it while the rest of the panel runs. It applies its edits in its run, so a replay applies none.
+///
+/// While a transform box is open (Free Transform, Edit › Transform, the Move tool's handles) the section only reads:
+/// the fields take no caret and no edit, so Enter and Escape stay the transform's. A live shape's fields are greyed
+/// as well; the others keep their look. The key holds whether a box is open and, while one is, the focused widget, so
+/// a caret that lands in a field runs the section, which lets it go.
 fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, bb: [f64; 4]) {
     let (unit, dpi, ppi) = ruler_unit(app);
     let (dw, dh) = app.session.active().map_or((1.0, 1.0), |s| (f64::from(s.doc.size.width), f64::from(s.doc.size.height)));
@@ -262,6 +272,8 @@ fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, 
     // A live line shows its own rotated box (#13265): its ends and thickness, which a flip changes while the box
     // around the line stays the same.
     key.feed_hash(&line_row(layer, [bb[0], bb[1]]).map(|(_, _, live)| format!("{live:?}")));
+    let boxed = app.ui.transform.is_some();
+    key.feed_hash(&(boxed, boxed.then(|| ui.ctx().memory(|m| m.focused()))));
     let body = TransformBody { key: key.finish(), app, layer, bb, unit: (unit, dpi, ppi), doc: (dw, dh), tol };
     let _ = MemoView::new(("photocraft.properties.transform", layer.id.0), body, transform_body).show(ui);
 }
@@ -270,7 +282,7 @@ fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, 
 #[derive(MemoProps)]
 struct TransformBody<'a> {
     key: u128,
-    #[memo_props(covered_by = "key", reason = "the key holds the layer, its box, the unit, the document and the link")]
+    #[memo_props(covered_by = "key", reason = "the key holds the layer, its box, the unit, the document, the link and whether a transform box is open")]
     app: &'a mut PhotocraftApp,
     #[memo_props(covered_by = "key", reason = "the key holds the layer's id and the tolerance its kind sets")]
     layer: &'a Layer,
@@ -304,22 +316,56 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) {
     };
     let is_line = line.is_some();
     let mut unlinked = false;
+    let boxed = app.ui.transform.is_some();
+    let greyed = boxed && matches!(layer.content, LayerContent::Shape(_));
+    // Only the fields go greyed or read-only: the section's header (its open and close toggle) stays usable while a
+    // box is open. One nesting with or without a box, so the fields keep their ids when a box opens or closes.
+    let mut body = None;
     let shown = Section::new(tl!("Transform")).show(ui, |ui, _| {
-        let linked = if is_line { Bind::bound(&mut unlinked) } else { Bind::bound(&mut app.ui.properties_linked) };
-        let mut fields = TransformFields::new(tl!("Transform"), Bind::given(row), rect, linked)
-            .groups(groups)
-            .document(Size::new(dw, dh))
-            .rulers(CanvasRulers::new(x_text, y_text, Point::ZERO))
-            .size_unit(SizeUnit::length(x_text, y_text));
-        if is_line {
-            // A line's W, X and Y are rarely whole pixels: show two decimals, as the reference does
-            // (W 223.61, X 399.78, Y 299.56), and keep a unit's own when it has more.
-            fields = fields.length_decimals(|unit| (*unit.decimals().end()).max(2));
-        }
-        let out = fields.show(ui);
-        let flip = if is_line { flip_buttons(ui) } else { None };
-        (out, flip)
+        let fields = craft::ui::runtime::env::with_env(
+            ui,
+            |set| {
+                if greyed {
+                    set.enabled = Some(false);
+                } else if boxed {
+                    set.read_only = Some(true);
+                }
+            },
+            |ui| {
+                let linked = if is_line { Bind::bound(&mut unlinked) } else { Bind::bound(&mut app.ui.properties_linked) };
+                let mut fields = TransformFields::new(tl!("Transform"), Bind::given(row), rect, linked)
+                    .groups(groups)
+                    .document(Size::new(dw, dh))
+                    .rulers(CanvasRulers::new(x_text, y_text, Point::ZERO))
+                    .size_unit(SizeUnit::length(x_text, y_text));
+                if is_line {
+                    // A line's W, X and Y are rarely whole pixels: show two decimals, as the reference does
+                    // (W 223.61, X 399.78, Y 299.56), and keep a unit's own when it has more.
+                    fields = fields.length_decimals(|unit| (*unit.decimals().end()).max(2));
+                }
+                let out = fields.show(ui);
+                let flip = if is_line { flip_buttons(ui) } else { None };
+                (out, flip)
+            },
+        );
+        // Where the section's body (the fields, not the header) stands; a closed section shows none.
+        body = Some(ui.min_rect());
+        fields
     });
+    if boxed {
+        // A click puts no caret in the fields, and a caret they held when the box opened goes: with one, Enter and
+        // Escape would be the field's and not the transform's. Only the body's fields: the section's header (its open
+        // and close toggle) keeps the focus a keyboard user gave it. A field's frame may stand half a point past the
+        // body's edge, so its centre decides.
+        let ctx = ui.ctx();
+        if let Some(body) = body
+            && let Some(id) = ctx.memory(|m| m.focused())
+            && ctx.read_response(id).is_some_and(|r| body.contains(r.rect.center()))
+        {
+            ctx.memory_mut(|m| m.surrender_focus(id));
+        }
+        return;
+    }
     let Some((out, flip)) = shown.inner else { return };
     match line {
         Some((rect, ..)) => apply_line_transform(app, layer, rect, *tol, &out.events),

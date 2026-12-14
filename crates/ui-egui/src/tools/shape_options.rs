@@ -314,6 +314,8 @@ fn line_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, targ
                     .range(LINE_SIZE_RANGE)
                     .unit_kind(UnitKind::Pixels)
                     .codec(codec)
+                    // Up/Down step from the value as it is: 12.37 Up gives 13.37 (#19754).
+                    .step_keeps_decimals()
                     .scrub_by_label()
                     .show(ui);
                 (shown.edit.events, shown.out_of_range)
@@ -378,8 +380,9 @@ pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool
     let target = if paint { selected_shape(&app.session) } else { None };
     let Some(kind) = kind_of(tool, target.as_ref()) else { return };
     // Fill and Stroke edit the selected shape layer too (#3347), and still set the next shape's.
-    let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
+    // The tool's own colours (#6695): the foreground and background are not the next shape's paint.
     let o = &app.ui.tool_options;
+    let (fg, bg) = (o.shape_fill_color, o.shape_stroke_color);
     let (fill, stroke) = match &target {
         Some(s) => (s.fill.clone(), s.stroke.clone()),
         None => {
@@ -409,8 +412,11 @@ pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool
     let sampled = [ShapePaint::Fill, ShapePaint::Stroke].into_iter().find_map(|p| crate::screen_picker::take(app, ("shape-bar", p)).map(|c| (p, c)));
     let recent_colors: Vec<craft::theme::Srgba> =
         crate::paint_picker::recent_colors(&app.session).into_iter().map(|c| srgba([c[0], c[1], c[2], 1.0])).collect();
-    let groups = ShapeGradients::groups_of(&app.session.presets().gradients, fg, bg);
-    let gradients = ShapeGradients { groups, current: &app.session.presets().gradient, recent: &mut app.ui.recent_gradients, fg, bg };
+    // A gradient preset's Foreground / Background stops still take the foreground and background
+    // colours, as in Photoshop; only solid paint uses the tool's own colours (#6695).
+    let (session_fg, session_bg) = (app.session.tools.foreground, app.session.tools.background);
+    let groups = ShapeGradients::groups_of(&app.session.presets().gradients, session_fg, session_bg);
+    let gradients = ShapeGradients { groups, current: &app.session.presets().gradient, recent: &mut app.ui.recent_gradients, fg: session_fg, bg: session_bg };
     let current = [fill.clone(), stroke.as_ref().map(|s| s.paint.clone())];
     let mut library =
         ChipLibrary::new(&recent_colors, &app.session.presets().swatches, &mut app.ui.paint_folders, gradients, &mut app.ui.shape_gradient_state, current);
@@ -557,8 +563,8 @@ fn paint_proposal(event: &EditEvent<Paint>) -> Option<&Paint> {
 /// document command: as in the Shape tools' bar with no shape layer selected, only the tool
 /// changes.
 pub(crate) fn pen_paint_swatches(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
     let o = &app.ui.tool_options;
+    let (fg, bg) = (o.shape_fill_color, o.shape_stroke_color);
     // The same tool-default paints the Shape tools' bar shows when no shape layer is selected.
     let fill = o.shape_fill_gradient.clone().unwrap_or_else(|| solid(fg));
     let stroke_paint = o.shape_stroke_gradient.clone().unwrap_or_else(|| solid(bg));
@@ -568,8 +574,11 @@ pub(crate) fn pen_paint_swatches(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let sampled = [ShapePaint::Fill, ShapePaint::Stroke].into_iter().find_map(|p| crate::screen_picker::take(app, ("pen-bar", p)).map(|c| (p, c)));
     let recent_colors: Vec<craft::theme::Srgba> =
         crate::paint_picker::recent_colors(&app.session).into_iter().map(|c| srgba([c[0], c[1], c[2], 1.0])).collect();
-    let groups = ShapeGradients::groups_of(&app.session.presets().gradients, fg, bg);
-    let gradients = ShapeGradients { groups, current: &app.session.presets().gradient, recent: &mut app.ui.recent_gradients, fg, bg };
+    // A gradient preset's Foreground / Background stops still take the foreground and background
+    // colours, as in Photoshop; only solid paint uses the tool's own colours (#6695).
+    let (session_fg, session_bg) = (app.session.tools.foreground, app.session.tools.background);
+    let groups = ShapeGradients::groups_of(&app.session.presets().gradients, session_fg, session_bg);
+    let gradients = ShapeGradients { groups, current: &app.session.presets().gradient, recent: &mut app.ui.recent_gradients, fg: session_fg, bg: session_bg };
     let current = [fill.clone(), stroke.as_ref().map(|s| s.paint.clone())];
     let mut library =
         ChipLibrary::new(&recent_colors, &app.session.presets().swatches, &mut app.ui.paint_folders, gradients, &mut app.ui.shape_gradient_state, current);
@@ -632,6 +641,7 @@ pub(crate) fn pen_paint_swatches(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 }
 
 /// Tool-bar paint changes affect the next shape; Properties edits the selected shape instead.
+/// The tool keeps its own colours: the foreground and background colours are left alone (#6695).
 pub(crate) fn set_tool_paint(app: &mut PhotocraftApp, stroke: bool, change: PaintChange) -> Result<(), String> {
     set_tool_paint_with_inks(app, stroke, change, None)
 }
@@ -646,12 +656,12 @@ pub(crate) fn set_tool_paint_with_inks(app: &mut PhotocraftApp, stroke: bool, ch
         PaintChange::None => {}
     }
     if let PaintChange::Color(color) = change {
-        let role = if stroke { "background" } else { "foreground" };
-        let mut params = json!({role: color});
-        if let Some(inks) = inks {
-            params[format!("{role}Cmyk")] = json!(inks);
+        let o = &mut app.ui.tool_options;
+        if stroke {
+            (o.shape_stroke_color, o.shape_stroke_cmyk) = (color, inks);
+        } else {
+            (o.shape_fill_color, o.shape_fill_cmyk) = (color, inks);
         }
-        app.run("tools.setColors", params)?;
     }
     if stroke {
         app.ui.tool_options.stroke_width = if change == PaintChange::None { 0.0 } else { enabled_stroke_width(app.ui.tool_options.stroke_width) };
@@ -680,6 +690,10 @@ mod line_wh_fields_tests;
 #[cfg(test)]
 #[path = "../line_tool_wh_range_tests.rs"]
 mod line_tool_wh_range_tests;
+
+#[cfg(test)]
+#[path = "../shape_fields_arrow_step_decimals_tests.rs"]
+mod shape_fields_arrow_step_decimals_tests;
 
 #[cfg(test)]
 #[path = "star_points_field_tests.rs"]

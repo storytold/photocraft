@@ -123,6 +123,7 @@ fn reset_all(app: &mut PhotocraftApp) {
     // Resize Windows to Fit (Preferences › Zoom Resizes Windows) goes back to off (#18192).
     app.session.prefs.edit(|p| p.general.zoom_resizes_windows = false);
     app.ui.artboard_tool = Default::default();
+    app.session.tools.tool_presets.clear();
     // Toolbar slots show each group's default tool again (#18193).
     app.ui.group_tools.clear();
     app.prefs_rt.group_tools = Some(Vec::new());
@@ -297,7 +298,7 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         Tool::Brush => reset!(brush_clear),
         Tool::Pencil => reset!(pencil_auto_erase, pencil_clear),
         Tool::Eraser => reset!(eraser_mode, erase_to_history),
-        Tool::Remove => reset!(remove_new_layer, remove_after_each_stroke, remove_subtract, remove_generative),
+        Tool::Remove => reset!(remove_new_layer, remove_after_each_stroke, remove_overlay_color, remove_overlay_opacity, remove_subtract, remove_generative),
         // Add and the Magenta overlay again; Size, Hardness and Opacity come back with its brush (#16848, #16849).
         Tool::SelectionBrush => reset!(selection_brush_subtract, selection_brush_overlay),
         Tool::AdjustmentBrush => reset!(adjustment_brush_kind, adjustment_brush_subtract, adjustment_brush_overlay, adjustment_brush_choose_object),
@@ -319,20 +320,25 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         Tool::CloneStamp => reset!(clone_aligned, clone_sample),
         Tool::ArtHistoryBrush => reset!(art_history_style, art_history_area, art_history_tolerance),
         Tool::PatternStamp => reset!(pattern_stamp_aligned, pattern_stamp_impressionist, pattern_stamp_scale, pattern_stamp_angle),
-        Tool::Blur | Tool::Sharpen => reset!(strength, protect_detail),
+        Tool::Blur => reset!(strength, protect_detail, blur_mode),
+        Tool::Sharpen => reset!(strength, protect_detail),
         Tool::Smudge => reset!(strength, finger_painting, smudge_mode),
         Tool::Dodge | Tool::Burn => reset!(tone_range, exposure, protect_tones),
         Tool::Sponge => reset!(sponge_mode, sponge_flow, vibrance),
         Tool::Slice => reset!(slice_style, slice_width, slice_height),
-        Tool::Pen => reset!(vector_mode, align_edges, pen_path_op, pen_auto_add_delete, path_options),
-        Tool::CurvaturePen => reset!(vector_mode, align_edges, pen_path_op),
-        Tool::FreeformPen => reset!(vector_mode, align_edges, pen_path_op, curve_fit),
+        Tool::Pen => reset!(vector_mode, align_edges, pen_path_op, pen_path_mode_op, pen_auto_add_delete, path_options),
+        Tool::CurvaturePen => reset!(vector_mode, align_edges, pen_path_op, pen_path_mode_op),
+        Tool::FreeformPen => reset!(vector_mode, align_edges, pen_path_op, pen_path_mode_op, curve_fit),
         Tool::Line => reset!(
             shape_mode,
             shape_path_op,
             shape_fill,
+            shape_fill_color,
+            shape_fill_cmyk,
             align_edges,
             stroke_width,
+            shape_stroke_color,
+            shape_stroke_cmyk,
             shape_stroke,
             shape_fill_gradient,
             shape_stroke_gradient,
@@ -350,7 +356,11 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             shape_mode,
             shape_path_op,
             shape_fill,
+            shape_fill_color,
+            shape_fill_cmyk,
             stroke_width,
+            shape_stroke_color,
+            shape_stroke_cmyk,
             shape_stroke,
             shape_fill_gradient,
             shape_stroke_gradient,
@@ -370,7 +380,11 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             shape_mode,
             shape_path_op,
             shape_fill,
+            shape_fill_color,
+            shape_fill_cmyk,
             stroke_width,
+            shape_stroke_color,
+            shape_stroke_cmyk,
             shape_stroke,
             shape_fill_gradient,
             shape_stroke_gradient,
@@ -386,7 +400,11 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
                 shape_mode,
                 shape_path_op,
                 shape_fill,
+                shape_fill_color,
+                shape_fill_cmyk,
                 stroke_width,
+                shape_stroke_color,
+                shape_stroke_cmyk,
                 shape_stroke,
                 shape_fill_gradient,
                 shape_stroke_gradient,
@@ -545,6 +563,18 @@ mod tests {
         assert!(serde_json::from_value::<ToolOptions>(old).unwrap().object_hard_edge);
     }
 
+    /// Blur's Mode (#12642) is its own option: Sharpen does not have it.
+    #[test]
+    fn reset_tool_restores_blur_mode_not_smudges() {
+        let mut o = ToolOptions { blur_mode: photocraft_color::BlendMode::Darken, smudge_mode: photocraft_color::BlendMode::Hue, ..ToolOptions::default() };
+        reset_options(&mut o, Tool::Blur);
+        assert_eq!(o.blur_mode, photocraft_color::BlendMode::Normal);
+        assert_eq!(o.smudge_mode, photocraft_color::BlendMode::Hue);
+        o.blur_mode = photocraft_color::BlendMode::Darken;
+        reset_options(&mut o, Tool::Sharpen);
+        assert_eq!(o.blur_mode, photocraft_color::BlendMode::Darken, "Sharpen's Mode is its own item");
+    }
+
     /// Sample All Layers is per tool (#5524): resetting Blur turns off only Blur's.
     #[test]
     fn reset_tool_resets_only_its_own_sample_all_layers() {
@@ -570,6 +600,25 @@ mod tests {
         let distinct: std::collections::BTreeSet<&String> = keys.iter().collect();
         assert!(!keys.is_empty());
         assert_eq!(keys.len(), distinct.len(), "one key per tool with the option");
+    }
+
+    /// Reset All Tools gives every tool the default brush, so no tool comes back marking the
+    /// preset its old brush was picked from (#9014): Update Brush would overwrite that preset
+    /// with the default brush.
+    #[test]
+    fn reset_all_tools_forgets_every_tools_preset() {
+        let mut app = app();
+        let preset = app.session.tools.presets[0].name.clone();
+        let switch = |app: &mut PhotocraftApp, tool: Tool| {
+            app.ui.tool = tool;
+            crate::paint_mouse::sync_tool_brush(app);
+        };
+        switch(&mut app, Tool::Brush);
+        app.run("tools.setBrush", json!({"preset": preset})).unwrap();
+        switch(&mut app, Tool::Eraser);
+        reset_all(&mut app);
+        switch(&mut app, Tool::Brush);
+        assert_eq!(app.session.tools.current_preset, None, "the Brush has the default brush, not the preset's");
     }
 }
 
