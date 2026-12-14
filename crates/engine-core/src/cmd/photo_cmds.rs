@@ -1640,7 +1640,11 @@ fn hdr_radiance_with_cancel(s: &Session, p: &Value, cancel: Option<&crate::jobs:
             Some(e) => (e, "exif"),
             None => {
                 let refs: Vec<&[[f32; 4]]> = imgs.iter().map(Vec::as_slice).collect();
-                (hdr::estimate_exposures(&refs), "estimated")
+                let exposures = match cancel {
+                    Some(job) => hdr::estimate_exposures_cancellable(&refs, &|| job.cancelled()).map_err(|error| EngineError::Other(error.to_string()))?,
+                    None => hdr::estimate_exposures(&refs),
+                };
+                (exposures, "estimated")
             }
         },
     };

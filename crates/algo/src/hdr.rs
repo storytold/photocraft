@@ -36,27 +36,36 @@ fn hat(z: f64) -> f64 {
 /// Relative exposures (linear factors, the darkest = 1) estimated from the images themselves:
 /// consecutive images (sorted by brightness) are compared on pixels well exposed in both.
 pub fn estimate_exposures(imgs: &[&[[f32; 4]]]) -> Vec<f64> {
+    match estimate_exposures_with(imgs, &Synchronous) {
+        Ok(exposures) => exposures,
+        Err(never) => match never {},
+    }
+}
+
+/// Preview-owned exposure estimation with fallible area-sized ratio storage and phase cancellation.
+pub fn estimate_exposures_cancellable(imgs: &[&[[f32; 4]]], cancelled: &(impl Fn() -> bool + Sync)) -> Result<Vec<f64>, MergeError> {
+    estimate_exposures_with(imgs, &Fallible { cancelled, stopped: std::sync::atomic::AtomicBool::new(false) })
+}
+
+fn estimate_exposures_with<C: Storage>(imgs: &[&[[f32; 4]]], storage: &C) -> Result<Vec<f64>, C::Error> {
     let n = imgs.len();
-    let mean: Vec<f64> = imgs.iter().map(|im| im.iter().map(|p| luma(*p) as f64).sum::<f64>() / im.len().max(1) as f64).collect();
-    let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by(|&a, &b| mean[a].total_cmp(&mean[b]));
-    let mut ex = vec![1.0f64; n];
+    let mean: Vec<f64> = storage.collect(imgs.iter().map(|im| im.iter().map(|p| luma(*p) as f64).sum::<f64>() / im.len().max(1) as f64))?;
+    let mut order: Vec<usize> = storage.collect(0..n)?;
+    storage.sort(&mut order, |&a, &b| mean[a].total_cmp(&mean[b]).then_with(|| a.cmp(&b)));
+    let mut ex = storage.filled(n, 1.0f64)?;
     for k in 1..n {
+        storage.checkpoint()?;
         let (a, b) = (order[k - 1], order[k]);
-        let mut ratios: Vec<f64> = imgs[a]
-            .iter()
-            .zip(imgs[b].iter())
-            .step_by(7)
-            .filter_map(|(pa, pb)| {
-                let (la, lb) = (luma(*pa), luma(*pb));
-                ((0.08..0.92).contains(&la) && (0.08..0.92).contains(&lb)).then(|| srgb_to_linear(lb) as f64 / srgb_to_linear(la).max(1e-6) as f64)
-            })
-            .collect();
-        ratios.sort_by(f64::total_cmp);
+        let mut ratios: Vec<f64> = storage.collect(imgs[a].iter().zip(imgs[b].iter()).step_by(7).filter_map(|(pa, pb)| {
+            let (la, lb) = (luma(*pa), luma(*pb));
+            ((0.08..0.92).contains(&la) && (0.08..0.92).contains(&lb)).then(|| srgb_to_linear(lb) as f64 / srgb_to_linear(la).max(1e-6) as f64)
+        }))?;
+        storage.checkpoint()?;
+        storage.sort(&mut ratios, f64::total_cmp);
         let r = if ratios.is_empty() { 2.0 } else { ratios[ratios.len() / 2].max(1.0) };
         ex[b] = ex[a] * r;
     }
-    ex
+    Ok(ex)
 }
 
 // ---------- alignment ----------
@@ -937,8 +946,22 @@ mod cancellation_tests {
         }
         let storage = Fallible { cancelled: || false, stopped: std::sync::atomic::AtomicBool::new(false) };
         assert_eq!(storage.filled(usize::MAX, 0u8).err(), Some(MergeError::Allocation), "capacity overflow must not reach the aborting allocator");
+        assert_eq!(
+            storage.collect(std::iter::repeat_n(0.0f64, usize::MAX)).err(),
+            Some(MergeError::Allocation),
+            "area-sized collection capacity is fallible too"
+        );
         assert!(MergeError::Allocation.to_string().contains("not enough memory"));
         assert_ne!(MergeError::Allocation, MergeError::Cancelled);
+    }
+
+    #[test]
+    fn preview_exposure_estimation_preserves_values_and_reports_cancellation() {
+        let (a, b, _) = inputs();
+        for images in [vec![a.as_slice(), b.as_slice()], vec![b.as_slice(), a.as_slice()], vec![a.as_slice(), a.as_slice()], vec![]] {
+            assert_eq!(estimate_exposures_cancellable(&images, &|| false).unwrap(), estimate_exposures(&images));
+            assert_eq!(estimate_exposures_cancellable(&images, &|| true).err(), Some(MergeError::Cancelled));
+        }
     }
 
     #[test]
