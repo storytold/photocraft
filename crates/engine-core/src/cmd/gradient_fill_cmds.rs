@@ -452,12 +452,21 @@ pub enum Gesture {
     DeleteColorStop,
     ChangeColorSpread,
     ChangeStopColor,
+    /// A drag on the canvas with the Gradient fill layer selected (#12014).
+    Redraw,
 }
 
 impl Gesture {
     /// The History gestures accepted by the gradient settings command.
-    const SET_GESTURES: [Self; 6] =
-        [Self::MoveEndpoint, Self::MoveGradient, Self::NewColorStop, Self::MoveColorStop, Self::DeleteColorStop, Self::ChangeColorSpread];
+    const SET_GESTURES: [Self; 7] = [
+        Self::MoveEndpoint,
+        Self::MoveGradient,
+        Self::NewColorStop,
+        Self::MoveColorStop,
+        Self::DeleteColorStop,
+        Self::ChangeColorSpread,
+        Self::Redraw,
+    ];
 
     /// The gesture's `gesture` param and the name of the History state it records (the reference application's),
     /// the one place that lists them.
@@ -470,6 +479,7 @@ impl Gesture {
             Self::DeleteColorStop => ("deleteColorStop", "Delete color stop"),
             Self::ChangeColorSpread => ("changeColorSpread", "Change gradient color spread"),
             Self::ChangeStopColor => ("changeStopColor", "Change color stop color"),
+            Self::Redraw => ("redraw", "Redraw gradient"),
         }
     }
 
@@ -741,7 +751,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Edit Gradient Fill",
             menu: &[],
             shortcut: None,
-            params: r##"{"layer":id?,"from":[x,y]?,"to":[x,y]?,"style":"linear|radial|angle|reflected|diamond"?,"angle":deg?,"scale":%?,"offset":[x%,y%]?,"reverse":bool?,"dither":bool?,"align":bool?,"stops":[[t,"#rrggbb"|"#rrggbbaa"|[r,g,b,a]|"foreground"|"background"],…]?,"transparency":[[t,0..100],…]?,"midpoints":[0.05..0.95 per segment]?,"method":"classic|perceptual|linear|smooth"?,"smoothness":0..100? (Photoshop's interpolation: stops, midpoints and transparency are then baked into the rendered gradient; classic with 0 renders them as they are),"gesture":"moveEndpoint|moveGradient|newColorStop|moveColorStop|deleteColorStop|changeColorSpread"?} → the gradient (see gradient.fill.get); `gesture` names the canvas gesture and so its History state, as the reference names it; without it the state is Edit Gradient Fill, and a `changeColorSpread` records a state even where the gradient is unchanged"##,
+            params: r##"{"layer":id?,"from":[x,y]?,"to":[x,y]?,"style":"linear|radial|angle|reflected|diamond"?,"angle":deg?,"scale":%?,"offset":[x%,y%]?,"reverse":bool?,"dither":bool?,"align":bool?,"stops":[[t,"#rrggbb"|"#rrggbbaa"|[r,g,b,a]|"foreground"|"background"],…]?,"transparency":[[t,0..100],…]?,"midpoints":[0.05..0.95 per segment]?,"method":"classic|perceptual|linear|smooth"?,"smoothness":0..100? (Photoshop's interpolation: stops, midpoints and transparency are then baked into the rendered gradient; classic with 0 renders them as they are),"gesture":"moveEndpoint|moveGradient|newColorStop|moveColorStop|deleteColorStop|changeColorSpread|redraw"?} → the gradient (see gradient.fill.get); `gesture` names the canvas gesture and so its History state, as the reference names it; without it the state is Edit Gradient Fill, and a `changeColorSpread` records a state even where the gradient is unchanged"##,
             enabled: has_gradient_fill,
             run: set,
             journal: true,
@@ -795,3 +805,7 @@ mod gradient_fill_multi_select_tests;
 #[cfg(test)]
 #[path = "gradient_fill_fg_bg_stops_tests.rs"]
 mod gradient_fill_fg_bg_stops_tests;
+
+#[cfg(test)]
+#[path = "gradient_fill_redraw_history_name_tests.rs"]
+mod gradient_fill_redraw_history_name_tests;
