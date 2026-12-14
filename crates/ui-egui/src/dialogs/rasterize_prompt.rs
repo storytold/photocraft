@@ -307,6 +307,10 @@ mod rasterize_prompt_fill_text_tests;
 mod rasterize_prompt_history_name_tests;
 
 #[cfg(test)]
+#[path = "../fill_layer_mask_rasterize_prompt_tests.rs"]
+mod fill_layer_mask_rasterize_prompt_tests;
+
+#[cfg(test)]
 #[path = "../tools/remove_type_layer_tests.rs"]
 mod remove_type_layer_tests;
 
