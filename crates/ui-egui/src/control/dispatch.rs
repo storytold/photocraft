@@ -597,6 +597,12 @@ impl ToolSet {
         if let Some(sides) = self.frame_sides {
             app.ui.frame_tool.sides = sides;
         }
+        if let Some(t) = self.tool {
+            crate::tool_memory::select(app, t);
+            // Each tool keeps its own brush (#218), so switch it in before `brushSize`
+            // sets the new tool's size.
+            crate::paint_mouse::sync_tool_brush(app);
+        }
         if let Some(stroke) = &self.shape_stroke {
             if let Some(stroke) = stroke {
                 app.ui.tool_options.stroke_width = stroke.width;
@@ -604,12 +610,6 @@ impl ToolSet {
             } else {
                 app.ui.tool_options.stroke_width = 0.0;
             }
-        }
-        if let Some(t) = self.tool {
-            crate::tool_memory::select(app, t);
-            // Each tool keeps its own brush (#218), so switch it in before `brushSize`
-            // sets the new tool's size.
-            crate::paint_mouse::sync_tool_brush(app);
         }
         if let Some(value) = self.use_aligned_rendering {
             app.ui.tool_options.align_edges = value;

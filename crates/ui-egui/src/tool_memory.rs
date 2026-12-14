@@ -55,6 +55,9 @@ pub(crate) fn select(app: &mut PhotocraftApp, tool: Tool) {
         crate::move_hover::tool_switched(app);
     }
     app.ui.tool = tool;
+    if app.ui.tool_options.needs_shape_stroke_sync(tool) {
+        app.ui.tool_options.sync_shape_stroke(tool);
+    }
     ended_by_tool(app);
     crate::dialogs::canvas_input::tool_chosen(app);
 }
@@ -472,6 +475,7 @@ pub fn restore(app: &mut PhotocraftApp) {
             log::warn!("Preferences: the remembered tool options are not an object; using the defaults");
         }
     }
+    app.ui.tool_options.sync_shape_stroke(app.ui.tool);
     app.prefs_rt.tool_options = Some((*app.ui.tool_options).clone());
     restore_colors(app);
     restore_brushes(app);
@@ -486,6 +490,14 @@ pub fn restore(app: &mut PhotocraftApp) {
 /// field.
 pub(crate) fn upgrade(value: &mut Value) {
     let Value::Object(o) = value else { return };
+    // Old readable stroke fields (zero included) describe a shared style, not a request for the new pair defaults.
+    if !o.contains_key("shape_stroke_memory")
+        && ["stroke_width", "shape_stroke_color", "shape_stroke_cmyk", "shape_stroke", "shape_stroke_gradient"]
+            .iter()
+            .any(|key| o.get(*key).is_some_and(|value| reads_back(&Map::from_iter([((*key).to_string(), value.clone())]), key)))
+    {
+        o.insert("shape_stroke_memory".into(), Value::Null);
+    }
     upgrade_crop(o);
     upgrade_eyedropper(o);
     upgrade_magnetic(o);
@@ -739,6 +751,7 @@ pub(crate) fn sanitize(o: &mut ToolOptions) {
     if o.shape_stroke.stroke(3.0, photocraft_doc::Fill::Solid(photocraft_doc::Color::BLACK)).validate().is_err() {
         o.shape_stroke = d.shape_stroke;
     }
+    o.sanitize_shape_stroke_memory();
 }
 
 /// Does `opts` deserialize, with field `k` coming back as a value? A number out of an `f32`'s

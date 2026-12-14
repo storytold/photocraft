@@ -120,6 +120,7 @@ fn reset_all(app: &mut PhotocraftApp) {
     app.ui.frame_tool = Default::default();
     let zoom_in = app.ui.tool_options.zoom_in;
     *app.ui.tool_options = ToolOptions { zoom_in, ..ToolOptions::default() };
+    app.ui.tool_options.sync_shape_stroke(app.ui.tool);
     // Resize Windows to Fit (Preferences › Zoom Resizes Windows) goes back to off (#18192).
     app.session.prefs.edit(|p| p.general.zoom_resizes_windows = false);
     app.ui.artboard_tool = Default::default();
@@ -189,6 +190,9 @@ pub fn reset_options(o: &mut ToolOptions, tool: Tool) {
     if keys.is_empty() {
         return;
     }
+    if keys.contains(&"stroke_width") {
+        o.prepare_shape_stroke_reset(tool);
+    }
     // A tool whose every option Reset Tool keeps (Path Selection's Select:, #13272) rebuilds nothing: the round
     // trip below would clear the options serde skips, such as the Adjustment Brush's followed adjustment.
     if keys.iter().all(|k| kept.contains(k)) {
@@ -209,6 +213,9 @@ pub fn reset_options(o: &mut ToolOptions, tool: Tool) {
     }
     if let Ok(n) = serde_json::from_value(Value::Object(cur)) {
         *o = n;
+    }
+    if keys.contains(&"stroke_width") {
+        o.finish_shape_stroke_reset(tool);
     }
     if let Some(before) = transform_before {
         o.transform.legacy = before.legacy;

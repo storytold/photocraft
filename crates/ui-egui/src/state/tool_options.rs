@@ -11,6 +11,8 @@ use craft::ui::contract::PlainData;
 use super::tool::Tool;
 use super::{Deserialize, Serialize};
 
+mod stroke_memory;
+
 /// Object Selection › gear › Object Finder Mode (#12857).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, PlainData)]
 pub enum ObjectFinderMode {
@@ -411,6 +413,10 @@ pub struct ToolOptions {
     /// tab) instead of the foreground / background colour; `None` = the colour.
     pub shape_fill_gradient: Option<photocraft_doc::Fill>,
     pub shape_stroke_gradient: Option<photocraft_doc::Fill>,
+    /// The fresh/reset Ellipse and Rectangle stroke, isolated from the other tools' legacy shared style.
+    /// Old serialized options without this bookkeeping keep their existing stroke, including explicit No Color.
+    #[serde(default)]
+    pub(crate) shape_stroke_memory: Option<stroke_memory::StrokeMemory>,
     pub corner_radius: f32,
     /// The shape tools' and the Pen's (Shape mode) one Align Edges checkbox, as in the reference
     /// application: a drag lands on whole pixels, and the new shape layer gets Align Edges
@@ -915,6 +921,7 @@ impl Default for ToolOptions {
             shape_stroke: Default::default(),
             shape_fill_gradient: None,
             shape_stroke_gradient: None,
+            shape_stroke_memory: Some(Default::default()),
             corner_radius: 0.0,
             align_edges: true,
             polygon_sides: 5,
