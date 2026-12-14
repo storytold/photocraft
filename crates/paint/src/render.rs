@@ -1118,6 +1118,13 @@ impl Clone for RegionPool {
 }
 
 impl StrokeRenderer {
+    /// Brush/Pencil Clear uses erasing compositing with the ordinary tool response,
+    /// without the Eraser-specific light-pressure accumulation ceiling.
+    pub fn with_brush_clear(mut self, clear: bool) -> Self {
+        self.generator = self.generator.with_brush_clear(clear);
+        self
+    }
+
     /// History Brush coverage, including its measured very-light hard pressure-size drop-off.
     /// Keep this opt-in separate from Brush, Eraser, and other retouching tools.
     pub fn for_history_brush(brush: &BrushSettings) -> Self {
@@ -1381,6 +1388,11 @@ impl StrokeRenderer {
     /// See [`DabGenerator::wants_time`].
     pub fn wants_time(&self) -> bool {
         self.generator.wants_time()
+    }
+
+    /// See [`DabGenerator::build_up_wants_time`].
+    pub fn build_up_wants_time(&self) -> bool {
+        self.generator.build_up_wants_time()
     }
 
     /// The string between the brush and the pointer while smoothing lags (see
@@ -1692,6 +1704,15 @@ impl StrokeRenderer {
                         if k <= 0.0 {
                             continue;
                         }
+                        if b.threshold_opacity {
+                            // A 50 % switch (#17557) on the dab and its opacity: all or nothing,
+                            // never a blend. The selection's coverage still scales the result as
+                            // at 100 %, so a feathered edge paints the same at 50 % as at 100 %.
+                            if m * opacity < 0.5 {
+                                continue;
+                            }
+                            k = s.min(1.0);
+                        }
                         if b.mode == BlendMode::Dissolve {
                             k = if hash2(x, y, b.seed) < k { 1.0 } else { 0.0 };
                             if k == 0.0 {
@@ -1793,8 +1814,39 @@ pub fn render_stroke_clipped(
     if points.is_empty() {
         return Rect::EMPTY;
     }
+    let renderer = StrokeRenderer::new(brush, Some(target.format()), zoom);
+    render_with_renderer(target, renderer, points, selection, lock_transparency, clip)
+}
+
+/// [`render_stroke_clipped`] for Brush/Pencil Clear mode rather than the Eraser.
+pub fn render_brush_clear_stroke_clipped(
+    target: &mut Surface,
+    brush: &BrushSettings,
+    points: &[StrokePoint],
+    selection: Option<&Surface>,
+    lock_transparency: bool,
+    zoom: f32,
+    clip: Option<Rect>,
+) -> Rect {
+    if points.is_empty() {
+        return Rect::EMPTY;
+    }
+    let renderer = StrokeRenderer::new(brush, Some(target.format()), zoom).with_brush_clear(true);
+    render_with_renderer(target, renderer, points, selection, lock_transparency, clip)
+}
+
+fn render_with_renderer(
+    target: &mut Surface,
+    mut r: StrokeRenderer,
+    points: &[StrokePoint],
+    selection: Option<&Surface>,
+    lock_transparency: bool,
+    clip: Option<Rect>,
+) -> Rect {
+    if points.is_empty() {
+        return Rect::EMPTY;
+    }
     let pre = target.clone();
-    let mut r = StrokeRenderer::new(brush, Some(target.format()), zoom);
     if let Some(c) = clip {
         r = r.with_clip(c);
     }
