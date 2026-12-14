@@ -70,5 +70,5 @@ fn plain_skin_fades_smoothly_with_document_size_independently_of_tool_settings()
         assert_eq!(row[0], SKIN);
         assert_eq!(row[side - 1], SKIN);
     }
-    assert!(2 * (search_radius(u32::MAX, u32::MAX) as u32 + halo_radius() as u32) + 1 <= MAX_WINDOW);
+    assert!(2 * (search_radius(u32::MAX, u32::MAX) as u32 + halo_radius() as u32) < MAX_WINDOW);
 }
