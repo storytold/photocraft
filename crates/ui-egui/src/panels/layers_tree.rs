@@ -198,6 +198,7 @@ pub(crate) struct PhotoLayers {
     doc: Arc<Document>,
     active_layer: Option<LayerId>,
     selected: Vec<LayerId>,
+    /// The set the filter's Selected type lists (#10882, `DocState::isolated_layers`).
     isolated_layers: Vec<LayerId>,
     fx_collapsed: Vec<LayerId>,
     #[plain_data(assume = "craft-layers filter: plain values and strings")]
@@ -311,9 +312,6 @@ impl PhotoLayers {
         let layer = LayerId(picked.0);
         let mut at = Some(layer);
         while let Some(id) = at {
-            if !photocraft_engine::select_extra_cmds::isolation_shows(self.doc(), &self.isolated_layers, id) {
-                return None;
-            }
             at = self.parent(&id);
             if at.is_some_and(|p| !self.is_open(&p)) {
                 return None;
@@ -359,12 +357,7 @@ impl LayerTree for PhotoLayers {
             None => &self.doc().layers,
             Some(id) => self.layer(id).filter(|l| l.frame.is_none()).and_then(Layer::children).unwrap_or_default(),
         };
-        list.iter()
-            .rev()
-            .filter(|l| Some(l.id.0) != self.working_text)
-            .filter(|l| photocraft_engine::select_extra_cmds::isolation_shows(self.doc(), &self.isolated_layers, l.id))
-            .map(|l| l.id)
-            .collect()
+        list.iter().rev().filter(|l| Some(l.id.0) != self.working_text).map(|l| l.id).collect()
     }
 
     fn parent(&self, id: &LayerId) -> Option<LayerId> {
@@ -484,6 +477,7 @@ impl LayerTree for PhotoLayers {
                 }),
                 _ => false,
             },
+            FilterBy::Selected => crate::layer_filter_ui::selected::lists(&self.filter, &self.isolated_layers, &self.selected, id),
             _ => filter.lists(self, id),
         }
     }

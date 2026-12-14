@@ -560,8 +560,9 @@ impl ActionRunner for ShellRunner<'_> {
             "actions.conditional" => conditional(app, &p, budget),
             // Closing qualifies the displayed bucket mode at this step, after earlier action edits.
             "file.close" | "file.closeAll" | "file.closeOthers" => app.run_typed(id, p.clone()),
-            // Find Layers sets the Layers panel's Name filter, as the menu command does (#13157).
-            "select.findLayers" => app.run_typed(id, p.clone()),
+            // Find Layers sets the Layers panel's Name filter, as the menu command does (#13157); Isolate Layers its
+            // Selected type (#10882).
+            "select.findLayers" | "select.isolateLayers" => app.run_typed(id, p.clone()),
             _ if actions_cmds::saves_smart_contents(&app.session, id) => app.session.execute(actions_cmds::SAVE_CONTENTS, json!({})),
             _ if actions_cmds::shell_save_command(id) => {
                 // Write synchronously, so the next step doesn't meet a document locked by a

@@ -12,7 +12,11 @@ impl PhotocraftApp {
     }
 
     pub(crate) fn run_typed(&mut self, id: &str, params: Value) -> EngineResult<Value> {
-        let mut params = if id == "select.findLayers" { crate::layer_filter_ui::find::params_for_run(self, params) } else { params };
+        let mut params = match id {
+            "select.findLayers" => crate::layer_filter_ui::find::params_for_run(self, params),
+            crate::layer_filter_ui::selected::ISOLATE => crate::layer_filter_ui::selected::params_for_run(self, params),
+            _ => params,
+        };
         // Type Mask deliberately keeps the original layer active. Its default text query
         // still describes the live editor, without selecting the hidden working layer.
         // Explicit layer selectors, stale edits and another document retain engine targeting.
@@ -106,6 +110,12 @@ impl PhotocraftApp {
             && let Ok(reply) = &result
         {
             crate::layer_filter_ui::find::apply(self, reply);
+        }
+        // Isolate Layers is the Layers panel filter's Selected type, however it runs (#10882).
+        if id == crate::layer_filter_ui::selected::ISOLATE
+            && let Ok(reply) = &result
+        {
+            crate::layer_filter_ui::selected::follow(self, reply);
         }
         // A Gradient Map whose method isn't known draws Classic; the reply says so and so does the window.
         if matches!(id, "image.adjustments.gradientMap" | "layer.newAdjustmentLayer.gradientMap" | "layer.setAdjustment")
