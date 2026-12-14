@@ -3044,3 +3044,32 @@ fn bulk_load_summary_counts_unsupported_steps_of_surviving_sets() {
     assert_eq!(names, ["A", "B"]);
     assert!(app.session.actions.list[0].steps.iter().any(|(id, _)| id == "actions.photoshopStep"));
 }
+
+/// OK in a Record Again editor on a Define Pattern step opens no empty-area alert, so the status
+/// bar has to say why nothing happened.
+#[test]
+fn record_again_define_pattern_over_nothing_reports_the_error() {
+    use egui_kittest::Harness;
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 8, "height": 8, "background": "transparent"})).unwrap();
+    app.session.actions.list.push(Action::new("A", vec![("edit.definePattern".into(), json!({"name": "P"}))]));
+    (app.ui.actions.selected, app.ui.actions.selected_step) = (Some(0), Some(0));
+    let mut h = Harness::builder().with_size(vec2(800.0, 600.0)).build_ui_state(
+        |ui, app: &mut PhotocraftApp| {
+            let ctx = ui.ctx().clone();
+            if ctx.fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
+                crate::dialogs::show(app, &ctx);
+            }
+        },
+        app,
+    );
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::ThemeKind::ALL[0]);
+    h.run_steps(2);
+    record_again::open(h.state_mut()).unwrap();
+    h.run_steps(4);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    let app = h.state();
+    assert!(app.ui.dialogs.is_empty(), "the editor closed and no alert opened");
+    assert!(app.ui.status.contains(photocraft_engine::pattern_cmds::EMPTY_AREA_ERROR), "{:?}", app.ui.status);
+}

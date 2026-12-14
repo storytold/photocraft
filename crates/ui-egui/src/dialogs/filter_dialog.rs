@@ -341,6 +341,14 @@ pub(crate) fn show_define_pattern_empty_alert(app: &mut PhotocraftApp, command: 
     false
 }
 
+/// Whether that alert is open and says `error`, so the status bar needn't. Other routes to the same
+/// error (Actions › Record Again) open no alert.
+pub(crate) fn define_pattern_empty_alert_says(app: &PhotocraftApp, error: &str) -> bool {
+    let message = photocraft_engine::pattern_cmds::EMPTY_AREA_ERROR;
+    error.contains(message)
+        && app.ui.dialogs.iter().any(|d| d.kind == crate::state::DialogKind::Error && d.fields.get("message").and_then(Value::as_str) == Some(message))
+}
+
 pub fn has_dialog(command: &str) -> bool {
     // The Filter Gallery has its own full-window dialog (gallery_ui).
     if command == "filter.filterGallery" {
