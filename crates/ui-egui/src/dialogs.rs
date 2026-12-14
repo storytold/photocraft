@@ -605,6 +605,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     crate::prefs_ui::shortcuts::answer,
     crate::panels::preset_browser::answer_tool_preset_name_alert,
     open_prompt::answer_prompt,
+    crate::type_panels_ui::spelling::answer,
     alerts::answer,
     crate::view_cmds::dialogs::data_sets_answer,
     contact_sheet_ui::answer,
