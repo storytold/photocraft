@@ -11,6 +11,17 @@ fn old_preferences_keep_their_absolute_limit() {
     assert_eq!(Performance::default().memory_usage_percent, Some(70));
 }
 
+/// A file from before Auto keeps its limits as caps even when another of its values is bad and the file is read
+/// leniently, starting from a new install's preferences (which have Auto on).
+#[test]
+fn old_preferences_keep_their_absolute_limit_when_read_leniently() {
+    let file = json!({"version": 2, "performance": {"memoryUsageMb": 2048, "memoryUsagePercent": null, "useGpu": "bad"}});
+    let (saved, invalid) = photocraft_engine::prefs::parse_prefs_json(&file.to_string()).unwrap();
+    assert!(!invalid.is_empty(), "the bad value is reported");
+    assert_eq!(saved.prefs.performance.memory_usage_mb, 2048);
+    assert!(!saved.prefs.performance.memory_usage_auto, "the old limit stays a cap");
+}
+
 #[test]
 fn memory_preferences_validate_and_can_restore_absolute_mode() {
     let mut p = Preferences::default();
