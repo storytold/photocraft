@@ -5,7 +5,10 @@ use craft::host::{PickKind, Picked, ScriptedFiles};
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog};
 use egui::accesskit::{Role, Toggled};
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc};
 
@@ -128,7 +131,7 @@ fn legacy_current_xml_is_preserved_and_named_without_a_third_radio() -> Result<(
     legacy.set("source", "current");
     let bytes = super::settings::encode(&legacy)?;
     click(&mut h, Role::Button, "Load…");
-    files.answer(Picked::Contents(vec![(PathBuf::from("legacy.xml"), bytes)])).ok_or("no pending settings picker")?;
+    files.answer(Picked::Contents(vec![("legacy.xml".to_owned(), bytes)])).ok_or("no pending settings picker")?;
     h.run_steps(4);
     assert_eq!(fields(&h, id)?.text("source"), Some("current"));
     assert!(!checked(&h, "Use Open Images") && !checked(&h, "Use a folder"));
