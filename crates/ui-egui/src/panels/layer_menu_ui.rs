@@ -58,9 +58,9 @@ pub(crate) fn hidden_while_off(id: &str) -> bool {
 }
 
 /// Entries a single layer's name menu keeps, greyed, while their command is off (#18482).
-/// The reference lists Mask All Objects on the Background row (#18483) and Copy CSS on eligible layer rows (#18302).
+/// Keep Mask All Objects on the Background row (#18483) and Copy CSS and Copy SVG on eligible layer rows (#18302).
 pub(crate) fn listed_while_off(id: &str) -> bool {
-    id == "layer.maskAllObjects" || id == photocraft_engine::layer_css_cmds::ID
+    matches!(id, "layer.maskAllObjects" | photocraft_engine::layer_css_cmds::ID | photocraft_engine::layer_svg_cmds::ID)
 }
 
 /// The untranslated label of a layer row that names one layer or several: Duplicate, Delete and

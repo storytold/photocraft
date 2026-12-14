@@ -1091,16 +1091,15 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
                     out.iter().position(|entry| entry.value().is_some_and(|value| value == "layer.selectLinkedLayers")).map_or(out.len(), |index| index + 1);
                 out.insert(at, Entry::new(RENAME.to_string(), tl!("Rename Layer…").to_string()));
             }
-            if target.part.is_none()
-                && !target.on_selection
-                && !background
-                && !l.is_group()
-                && let Some(css) = commands(vec![Some(("Copy CSS", photocraft_engine::layer_css_cmds::ID))], false, Some(l)).pop()
-            {
+            if target.part.is_none() && !target.on_selection && !background && !l.is_group() {
                 if out.last().is_some_and(Entry::is_item) {
                     out.push(Entry::separator());
                 }
-                out.push(css);
+                out.extend(commands(
+                    vec![Some(("Copy CSS", photocraft_engine::layer_css_cmds::ID)), Some(("Copy SVG", photocraft_engine::layer_svg_cmds::ID))],
+                    false,
+                    Some(l),
+                ));
             }
             let clipping_mask =
                 out.iter().position(|entry| matches!(entry.value().map(String::as_str), Some("layer.createClippingMask" | "layer.releaseClippingMask")));
