@@ -7,7 +7,6 @@ use super::params::{
 use super::{ControlRequest, PhotocraftApp, Reply, Tool, Value, control_error, json, run_waiting_command};
 use craft::behavior::dock::Action;
 use craft::behavior::geometry::CropGuide;
-use craft::behavior::geometry::crop::normalized_angle;
 use craft::behavior::kurbo::{Point, Size};
 use craft::behavior::{CanvasView, PointerButton, PointerSample};
 use craft::keymap::{CommandRef, Key, Mods};
@@ -1166,7 +1165,7 @@ impl ViewSet {
             app.ui.views[i].place(craft::ui::canvas::ViewCommands::FitOnScreen);
         }
         if let Some(r) = self.rotation {
-            app.ui.views[i].rotation = normalized_angle(r) as f32;
+            app.ui.views[i].rotation = crate::canvas::document_display::kept_angle(r) as f32;
         }
     }
 }
@@ -1292,13 +1291,13 @@ fn picker_param(p: &Value) -> std::result::Result<Option<Option<[f32; 2]>>, Stri
     Ok(Some(at))
 }
 
-/// brushSize rides the journaled `tools.setBrush` command (#744). Numeric values
-/// are validated here so the command cannot fail after other fields were
-/// applied; non-numeric values keep the API's historical silent no-op.
+/// Validate `brushSize` before applying a mixed update. The journaled
+/// `tools.setBrush` command stores the size as f32, so a finite f64 that rounds
+/// to infinity must be rejected here. Nonnumeric values remain a no-op (#744).
 fn brush_size_param(p: &Value) -> std::result::Result<Option<f64>, String> {
     let Some(size) = p.get("brushSize").and_then(Value::as_f64) else { return Ok(None) };
-    if !size.is_finite() || size > f64::from(photocraft_paint::MAX_BRUSH_SIZE) {
-        return Err(format!("brushSize must be finite and at most {} px", photocraft_paint::MAX_BRUSH_SIZE));
+    if !(size as f32).is_finite() || size > f64::from(photocraft_paint::MAX_BRUSH_SIZE) {
+        return Err(format!("brushSize must be finite as f32 and at most {} px", photocraft_paint::MAX_BRUSH_SIZE));
     }
     Ok(Some(size))
 }
@@ -1425,6 +1424,22 @@ fn input_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequ
     if req.method == "ui.pointer" {
         return Some(pointer(app, ctx, &req.params));
     }
+    // Paste while editing type (#18254): the runtime would ask the window for the clipboard text, which nothing answers
+    // under automation, so the key pastes the text itself when it can read it; else the key goes on as input.
+    if req.method == "ui.key"
+        && is_paste_chord(&req.params)
+        && app.ui.text_edit.is_some()
+        // A modal dialog takes the key, as it takes a real one: the type layer behind it is not written.
+        && !app.dialog_open()
+        // Another text field holding the keyboard (the task bar's Size) takes its own paste, not the type layer.
+        && !ctx.text_edit_focused()
+        && let Some(pasted) = crate::menus::paste_clipboard_text_into_type_edit(app, ctx)
+    {
+        return Some(match pasted {
+            Ok(result) => ok(result),
+            Err(e) => err(e),
+        });
+    }
     let view = crate::canvas::document_display::active_view(app);
     let map = move |_page: usize, at: egui::Pos2| view.as_ref().map(|view| view.to_screen(Point::new(f64::from(at.x), f64::from(at.y))));
     let host = WindowHost::of(ctx);
@@ -1436,6 +1451,30 @@ fn input_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequ
         }
         Err(e) => err(e),
     })
+}
+
+/// Whether a `ui.key` is the plain paste chord: V with Command (or Ctrl off the Mac), not held, with no other modifier.
+/// The flags are read at the top level, or under `modifiers` when it is given (top-level ones are then ignored, as
+/// for `ui.pointer`). A flag that is not a boolean (or null) is no chord: the key goes on to `ui.key`'s own checks,
+/// which refuse it.
+fn is_paste_chord(params: &Value) -> bool {
+    let flags = match params.get("modifiers") {
+        None | Some(Value::Null) => params,
+        Some(grouped @ Value::Object(_)) => grouped,
+        Some(_) => return false,
+    };
+    let flag = |name: &str| match flags.get(name) {
+        None | Some(Value::Null) => Some(false),
+        Some(Value::Bool(on)) => Some(*on),
+        Some(_) => None,
+    };
+    let (Some(command), Some(ctrl), Some(shift), Some(alt)) = (flag("command"), flag("ctrl"), flag("shift"), flag("alt")) else {
+        return false;
+    };
+    // `hold` is the key's own field, not a modifier: a held V is no paste.
+    let released = matches!(params.get("hold"), None | Some(Value::Null) | Some(Value::Bool(false)));
+    let v = params.get("key").and_then(Value::as_str).is_some_and(|key| key.eq_ignore_ascii_case("v"));
+    v && (command || (ctrl && !cfg!(target_os = "macos"))) && !shift && !alt && released
 }
 
 /// What one `ui.pointer` event does.
@@ -1479,8 +1518,8 @@ struct ParsedPointer {
 /// exactly the events between them. An event's `wait` (or a `kind: "wait"` event) rests the pointer at that
 /// document point for that many seconds so timed tools (Zoom press-and-hold) advance while the button stays down.
 ///
-/// The exception: with a Color Picker as the top dialog its press and drag steps sample at the request, here, so the
-/// events never reach the window's input, where the dialog's own controls would take them (#16747).
+/// An armed Properties eyedropper samples document-point presses here. With a Color Picker as the top dialog,
+/// press and drag also sample here so the window's input does not click the dialog's own controls (#16747).
 fn pointer(app: &mut PhotocraftApp, ctx: &egui::Context, p: &Value) -> Reply {
     // Every field and event is validated before the first event is queued, so a rejected call
     // changes nothing (#2449).
@@ -1547,11 +1586,31 @@ fn pointer(app: &mut PhotocraftApp, ctx: &egui::Context, p: &Value) -> Reply {
         ctx.request_repaint();
         return ok(json!({"status": app.ui.status}));
     }
+    // Read the held key before considering a direct Properties pick. The tool host handles Space
+    // navigation, as well as repositioning a Crop frame or a selection or shape still being drawn.
+    let space = parsed.modifiers.get("space").and_then(Value::as_bool).unwrap_or(false);
+    // The nonmodal Properties picker owns the press as it does for a physical click. Use the
+    // document point directly, and do not interrupt a gesture the canvas has already started.
+    if button == PointerButton::Primary
+        && !ToolHost::in_gesture(ctx, canvas)
+        && !space
+        && !craft::ui::runtime::keys::held(ctx).contains(&Key::Space)
+        && !app.dialog_open()
+        && app.discard.is_none()
+        && !crate::prefs_ui::shortcuts_open(app)
+    {
+        let mut presses = parsed.events.iter().filter(|step| matches!(step.kind, PointerKind::Down));
+        if let Some(first) = presses.next()
+            && crate::layer_picker::sample_at(app, first.x, first.y)
+        {
+            for step in presses {
+                crate::layer_picker::sample_at(app, step.x, step.y);
+            }
+            ctx.request_repaint();
+            return ok(json!({"status": app.ui.status}));
+        }
+    }
     let mods = tool_mods(modifiers_from(&parsed.modifiers));
-    // Space held: the Crop tool moves the frame being drawn, a marquee, lasso or shape being drawn moves
-    // instead of growing. Like a modifier flag, it may be top-level or grouped under "modifiers"; it is a held key
-    // for the length of the request, and the tool host's momentary tools read it from the held keys.
-    let space = p.get("modifiers").unwrap_or(p).get("space").and_then(Value::as_bool).unwrap_or(false);
     if space {
         ToolHost::inject(ctx, canvas, ToolInput::hold(Key::Space));
     }

@@ -78,10 +78,15 @@ fn a_kept_box_silences_later_edits_and_reset_all_warning_dialogs_brings_it_back(
 fn an_unticked_box_asks_again() {
     let mut app = app(false);
     app.run("layer.smartObjects.editContents", json!({})).unwrap();
+    let ctx = egui::Context::default();
+    alerts::feed_restored_warning(&mut app, &ctx);
+    let id = hint(&app).expect("the hint is open");
+    app.framework.dialogs.set_json_field(&ctx, id, "skip", json!(false)).unwrap();
+    assert_eq!(app.framework.dialogs.get::<StandardPrompt>().unwrap().json_fields().unwrap()["skip"], json!(false), "the box is unticked");
     ok(&mut app);
-    assert!(!alerts::dismissed(&app, PREF));
+    assert!(!alerts::dismissed(&app, PREF), "an unticked box is not remembered");
     edit_again(&mut app);
-    assert!(hint(&app).is_some());
+    assert!(hint(&app).is_some(), "the hint asks again");
 }
 
 #[test]

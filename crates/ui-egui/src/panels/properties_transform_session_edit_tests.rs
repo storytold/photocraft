@@ -304,10 +304,10 @@ fn without_a_box_the_panel_edits_the_layer() {
     assert_eq!(history(&h).len(), steps + 3, "the panel edits again after the box closed");
 }
 
-/// The section's header toggle keeps keyboard focus while the box is open: only the number fields give theirs up, so
+/// The section's header toggle can take keyboard focus while the box is open: only the number fields give theirs up, so
 /// a keyboard user who reaches the toggle can still open and close the section.
 #[test]
-fn the_transform_headers_toggle_keeps_focus_under_the_box() {
+fn the_transform_headers_toggle_takes_focus_under_the_box() {
     fn toggle_focused(h: &H) -> bool {
         h.query_all_by_role_and_label(Role::Button, "Transform").find(|node| node.rect().min.y > 100.0).expect("the Transform section's toggle").is_focused()
     }
@@ -319,7 +319,8 @@ fn the_transform_headers_toggle_keeps_focus_under_the_box() {
     focus_toggle(&mut h);
     assert!(toggle_focused(&h), "without a box the toggle takes focus");
     open(&mut h);
-    assert!(toggle_focused(&h), "the toggle keeps the focus it had when the box opened");
+    // Opening the box hands a stop that takes no letters to the canvas once, so the arrow keys move the box; the toggle
+    // is not locked out, as taking focus back below shows.
     let at = field_at(&h, "Width", true);
     click(&mut h, at);
     assert!(!caret(&h), "the fields still take no caret");
