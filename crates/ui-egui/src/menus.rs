@@ -15,7 +15,7 @@ pub mod enable_rules;
 pub(crate) mod facts;
 #[cfg(test)]
 mod fade_label_tests;
-mod invoke;
+pub(crate) mod invoke;
 mod items;
 pub mod native_menu;
 pub mod parity;
@@ -29,7 +29,7 @@ pub mod workspace_ui;
 pub(crate) use bar::help_entries;
 pub use bar::menu_bar;
 pub use invoke::invoke;
-pub(crate) use invoke::{invoke_unguarded, panel_alias};
+pub(crate) use invoke::{invoke_typed, invoke_unguarded, panel_alias};
 pub(crate) use items::holdings;
 pub use items::{MenuModel, base_rows, is_live, menu_rows, model, row};
 #[cfg(test)]
@@ -37,7 +37,7 @@ pub(crate) use items::{fresh_bar, model_id};
 #[cfg(test)]
 use state::translated_menu_label;
 pub use state::{fade_label, is_enabled};
-pub(crate) use state::{retain_transform_modes, reveal_label};
+pub(crate) use state::{retain_transform_modes, reveal_label, targeted_custom_shape_path};
 
 /// What may run from the menus now: the gate (a dialog, the shortcut recorder) and the per-command
 /// rules (a full-window workspace, a pending crop). Both bars, the runtime's command gate and
@@ -149,6 +149,9 @@ mod appearance_menu_trials;
 mod open_recent_position_tests;
 
 #[cfg(test)]
+mod layer_style_check_marks_tests;
+
+#[cfg(test)]
 mod quick_mask_check_tests;
 
 #[cfg(test)]
@@ -161,7 +164,11 @@ mod arrange_menu_order_tests;
 mod view_show_guides_master_tests;
 
 #[cfg(test)]
+#[cfg(test)]
 mod view_show_mesh_edit_pins_tests;
+
+#[cfg(test)]
+mod type_point_overflow_prompt_tests;
 
 #[cfg(test)]
 mod arrange_menu_icons_tests;
@@ -275,6 +282,21 @@ mod quick_export_label_tests {
             let layer = row(&rows, "layer.quickExportAsPng").unwrap();
             assert_eq!(layer.label, "Quick Export as PNG", "layer export always creates PNG");
         }
+    }
+
+    /// CodeRabbit on #15076: the web's Quick Export never writes a palette PNG (it exports through the Export
+    /// As path with PNG settings), so its label stays PNG with Smaller File on; desktop names the format.
+    /// (The browser flag is passed in, as this is not a wasm build.)
+    #[test]
+    fn the_web_label_stays_png_and_desktop_names_the_format() {
+        use photocraft_engine::prefs::QuickExportFormat as F;
+        let name = items::quick_export_format_name;
+        for (format, smaller) in [(F::Png, true), (F::Png, false), (F::Jpg, true), (F::Jpg, false)] {
+            assert_eq!(name(true, format, smaller), "PNG", "{format:?} {smaller}");
+        }
+        assert_eq!(name(false, F::Png, true), "PNG-8");
+        assert_eq!(name(false, F::Jpg, true), "JPG", "Smaller File is a PNG option");
+        assert_eq!([name(false, F::Gif, false), name(false, F::Webp, false), name(false, F::Exr, false)], ["GIF", "WebP", "EXR"]);
     }
 }
 

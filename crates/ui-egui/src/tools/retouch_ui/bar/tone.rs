@@ -3,15 +3,19 @@
 use craft::behavior::{IconId, NumberCodec};
 use craft::ui::buttons::ToggleButton;
 use craft::ui::choice::{Checkbox, Segmented};
-use craft::ui::contract::{Bind, EditResponse, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing, bind_tracked};
+use craft::ui::contract::{
+    Bind, EditResponse, Entry, FieldLayout, GlyphLabel, LabelKind, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing, bind_tracked,
+};
 use craft::ui::display::Divider;
 use craft::ui::form::Field;
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::Env;
+use craft::ui::style::TextInk;
 use craft::ui::text::{NumberField, NumberValue, RangeAlert, TextWords};
 use photocraft_color::BlendMode;
 
 use super::heal::{check, choose, string_entries};
+use super::history::{BrushToggle, brush_toggle};
 use crate::PhotocraftApp;
 use crate::option_cells::number;
 use crate::state::Tool;
@@ -35,12 +39,18 @@ fn painting_modes() -> Vec<Entry<BlendMode>> {
 
 /// The options of Dodge and Burn.
 pub(super) fn dodge_burn(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
-    let (tone_range, exposure, protect) = bind_tracked!(app.ui.tool_options => tone_range, exposure, protect_tones);
+    let (tone_range, exposure) = bind_tracked!(app.ui.tool_options => tone_range, exposure);
     let ranges = string_entries(&[("shadows", tl!("Shadows")), ("midtones", tl!("Midtones")), ("highlights", tl!("Highlights"))]);
     choose(ui, tl!("Range"), tone_range, &ranges, true, Some(tl!("Painting Mode")));
     // Whole numbers 1..100 with the range alert and a slider arrow; Dodge shares the field (#12669).
     let exposure =
         number(tl!("Exposure"), exposure, 1.0..=100.0).whole().unit("%").popup_slider().tooltip(tl!("Set exposure for stroke")).show(ui).out_of_range;
+    // Dodge's Airbrush toggle, right after Exposure (#12682): the Build-up of the tool's own brush,
+    // as the Brush bar's Airbrush button writes it, so Reset Tool turns it off with the rest of that
+    // brush. Burn's toggle is #12665.
+    if app.ui.tool == Tool::Dodge {
+        brush_toggle(ui, app, BrushToggle::Airbrush);
+    }
     let before = (*app.session.tools.brush).clone();
     let mut brush = before.clone();
     let angle = number(tl!("Angle"), Bind::bound(&mut brush.angle), -180.0..=180.0)
@@ -51,6 +61,8 @@ pub(super) fn dodge_burn(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<R
         .show(ui);
     let mut key = angle.events.iter().find_map(|event| crate::history_keys::coalesce("brush", event));
 
+    // Bound after the Airbrush toggle, which takes the whole app.
+    let protect = bind_tracked!(app.ui.tool_options => protect_tones);
     check(ui, tl!("Protect Tones"), protect, true, Some(tl!("Minimizes clipping in shadows and highlights, and keeps colors from shifting hue")));
 
     let pressure = ToggleButton::new(tl!("Always use pressure for size"), Bind::given(brush.pressure_size))
@@ -111,7 +123,11 @@ fn truncated_angle(ui: &mut egui::Ui, app: &mut PhotocraftApp, invalid_alert: bo
     let mut brush = before.clone();
     let mut angle = TruncatedAngle(brush.angle);
     let shown = Field::new(tl!("Angle"))
-        .side(SideLabel::new().scrub(true).icon(IconSpec::svg(IconId::new("rotate_cw"))).layout(FieldLayout::Inside))
+        .side(if app.ui.tool == Tool::ColorReplacement {
+            SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::icon(IconId::new("rotate_cw")))).scrub(true).layout(FieldLayout::Inside)
+        } else {
+            SideLabel::new().scrub(true).icon(IconSpec::svg(IconId::new("rotate_cw"))).layout(FieldLayout::Inside)
+        })
         .sizing(Sizing::Content)
         .show(ui, |ui, _| {
             NumberField::named(tl!("Angle"), Bind::bound(&mut angle))
@@ -119,6 +135,7 @@ fn truncated_angle(ui: &mut egui::Ui, app: &mut PhotocraftApp, invalid_alert: bo
                 .step(1.0)
                 .codec(NumberCodec::new(Env::of(ui).units().reader(None), 0))
                 .unit("°")
+                .handle_ink(if app.ui.tool == Tool::ColorReplacement { TextInk::Normal } else { TextInk::Muted })
                 .scrub_by_label()
                 .tooltip(tl!("Set the brush angle"))
                 .show(ui)
