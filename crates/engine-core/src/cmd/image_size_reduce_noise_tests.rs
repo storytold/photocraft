@@ -388,3 +388,13 @@ fn output_support_and_tile_halo_cover_actual_resamples_across_rounding_and_edges
         }
     }
 }
+
+#[test]
+fn noise_registry_schema_exposes_its_bounds_and_default() {
+    crate::install().unwrap();
+    let spec = crate::commands::find("image.imageSize").unwrap();
+    let schema = crate::param_schema::of(spec).unwrap();
+    let noise = schema.param("noise").unwrap();
+    assert_eq!(noise.range(), Some((0.0, 100.0)));
+    assert_eq!(noise.default(), Some(&crate::param_schema::DefaultValue::Num(0.0)));
+}
