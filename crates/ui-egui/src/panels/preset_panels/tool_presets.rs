@@ -313,7 +313,8 @@ mod tests {
                 height: 1,
                 preview: std::sync::Arc::new(preview),
                 full: None,
-            }),
+            })
+            .into(),
             ..Default::default()
         };
         app.run(
@@ -353,7 +354,8 @@ mod tests {
                 height: 1,
                 preview: std::sync::Arc::new(preview),
                 full: None,
-            }),
+            })
+            .into(),
             ..Default::default()
         };
         app.ui.tool_brushes.push((Tool::Eraser, destination.clone()));
