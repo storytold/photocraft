@@ -152,11 +152,7 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
     // alpha channels and the Quick Mask keep the shared text (not measured).
     Some(match id {
         "paint.artHistoryBrush" if target == Target::Pixels || (target == Target::Mask && art_history_mask_measured(layer)) => {
-            if target == Target::Pixels && art_history_bits16_first(&st.doc, layer.id) {
-                ART_HISTORY_BITS16
-            } else {
-                ART_HISTORY_HIDDEN
-            }
+            if target == Target::Pixels && art_history_bits16_first(&st.doc, layer.id) { ART_HISTORY_BITS16 } else { ART_HISTORY_HIDDEN }
         }
         // Indexed and Bitmap documents and Erase to History were not measured (#12850): they keep the
         // generic hidden refusal.
