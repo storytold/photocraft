@@ -48,6 +48,8 @@ photocraft-codecs = { workspace = true }
 photocraft-formats = { workspace = true }
 flate2 = { workspace = true }
 craft-print = { workspace = true }
+# Unicode case folding for preset names (`craft_i18n::Folder`); already in the tree through `craft`.
+craft-i18n = { workspace = true }
 # The framework through its facade: the actions model (`craft::automation`), the `.kys` model
 # (`craft::keymap`), the palette (`craft::color_ui`), preferences storage and autosave
 # (`craft::settings`, `craft::platform`), and `craft::theme::ThemeId`, the theme ids the

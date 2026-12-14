@@ -32,9 +32,11 @@ impl PaperPreset {
     }
 }
 
-/// Whether two preset names are the same preset: equal ignoring case, for any script (`Étiquette` and `étiquette`).
+/// Whether two preset names are the same preset: equal under Unicode case folding, so every case form of a letter
+/// matches (`Étiquette` and `étiquette`, `ΟΣ` and `ος`). Accents still count: `é` is not `e`.
 fn same_name(a: &str, b: &str) -> bool {
-    a.chars().flat_map(char::to_lowercase).eq(b.chars().flat_map(char::to_lowercase))
+    let folder = craft_i18n::Folder::new("und").keep_accents();
+    folder.key(a) == folder.key(b)
 }
 
 fn checked_name(name: &str) -> std::result::Result<String, String> {
@@ -251,6 +253,10 @@ mod tests {
         s.execute("file.print.paperPresets.save", json!({"name": "ÉTIQUETTE", "width": 320, "height": 400})).unwrap();
         assert_eq!(names(&s), ["one", "Second", "three", "ÉTIQUETTE"], "saving another spelling replaces the preset");
         assert!(s.execute("file.print.paperPresets.rename", json!({"name": "one", "newName": "étiquette"})).is_err());
+        // Case folding, not lowercasing: `Σ` and the final `ς` are one letter.
+        s.execute("file.print.paperPresets.save", json!({"name": "ΟΣ", "width": 300, "height": 400})).unwrap();
+        assert!(s.execute("file.print.paperPresets.get", json!({"name": "ος"})).is_ok());
+        assert!(s.execute("file.print.paperPresets.get", json!({"name": "Etiquette"})).is_err(), "accents still count");
     }
 
     #[test]
