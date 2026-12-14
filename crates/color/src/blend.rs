@@ -601,26 +601,16 @@ pub fn blend_rgb_8bit(mode: BlendMode, cb: [f32; 3], cs: [f32; 3]) -> [f32; 3] {
 /// each channel instead misses both such pixels of `darker-color.psd`; rounding once matches both
 /// files.
 ///
-/// A channel within [`LEVEL_SNAP`] of a whole level counts as that level first. That way a
-/// whole-level pixel read back from half-float accumulation (up to one half-float step, 0.125
-/// level) keeps its exact level, and its exact half still rounds down. The GPU's `color_lum` uses
-/// the same arithmetic.
+/// The GPU's `color_lum` uses the same arithmetic. Half-float accumulation is too coarse for it
+/// (one step is up to 0.125 level), so the GPU leaves these two modes on 8-bit documents to the
+/// CPU there (`Compositor::check_accumulation`).
 fn level_lum(c: [f32; 3]) -> u32 {
-    let [r, g, b] = c.map(|v| {
-        let s = f64::from(v.clamp(0.0, 1.0)) * 255.0;
-        let whole = s.round();
-        if (s - whole).abs() <= LEVEL_SNAP { whole } else { s }
-    });
+    let [r, g, b] = c.map(|v| f64::from(v.clamp(0.0, 1.0)) * 255.0);
     // 100 × luminosity in levels, in sixteenths: whole-level pixels give an exact integer.
     let sixteenths = ((30.0 * r + 59.0 * g + 11.0 * b) * 16.0 + 0.5).floor() as u32;
     // Rounded to a whole level, a half rounding down.
     (sixteenths + 50 * 16 - 1) / (100 * 16)
 }
-
-/// How near a whole level (in levels) a channel must be for [`level_lum`] to count it as that
-/// level: above half-float accumulation's error (one step below 1.0 is 0.125 level), well below the
-/// half level that rounding decides.
-const LEVEL_SNAP: f64 = 0.15;
 
 /// [`blend_rgb`] for 32-bit float documents: separable modes use [`blend_channel_hdr`], and the
 /// non-separable ones keep values above 1 ([`blend_rgb_within`] at `f32::MAX`).

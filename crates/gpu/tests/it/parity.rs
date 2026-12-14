@@ -722,15 +722,15 @@ fn darker_lighter_color_whole_levels_match_cpu() {
     }
 }
 
-/// Half-float accumulation reads a whole-level backdrop back up to one half-float step (0.125
-/// level) off its level, in either direction depending on the GPU (#24444 review). Both bases sit
-/// next to a half level, so an error either way changes the level and the pick against grey 110:
-/// (153, 105, 15) is exactly 109.5, which rounds down to 109; (154, 104, 18) is 109.54, which rounds
-/// up to 110.
+/// Half-float accumulation reads a backdrop back up to one half-float step (0.125 level) off, which
+/// can move its luminosity across a half level and change the pick (#24444 review). Both bases sit
+/// next to a half level against grey 110: (153, 105, 15) is exactly 109.5, which rounds down to 109;
+/// (154, 104, 18) is 109.54, which rounds up to 110. So 8-bit Darker and Lighter Color stay on the
+/// CPU there, and the canvas matches the CPU render.
 #[test]
-fn darker_lighter_color_near_half_levels_match_cpu_on_half_float() {
-    let Some(g) = gpu() else { return };
-    let mut half = half_float_compositor(&g);
+fn darker_lighter_color_stay_on_the_cpu_with_half_float_accumulation() {
+    let Some(mut g) = gpu() else { return };
+    let half = half_float_compositor(&g);
     let px = |c: [u8; 3]| [f32::from(c[0]) / 255.0, f32::from(c[1]) / 255.0, f32::from(c[2]) / 255.0, 1.0];
     for (mode, base_colour) in [BlendMode::DarkerColor, BlendMode::LighterColor].into_iter().flat_map(|m| [(m, [153, 105, 15]), (m, [154, 104, 18])]) {
         let mut d = Document::new("half level", Size::new(2, 2), ColorMode::Rgb, SampleType::U8);
@@ -744,7 +744,10 @@ fn darker_lighter_color_near_half_levels_match_cpu_on_half_float() {
         top.mask = Some(LayerMask::reveal_all());
         d.layers.push(base);
         d.layers.push(top);
-        check_with(&g, &mut half, &d, 3.0 / 255.0, &format!("{mode:?} over {base_colour:?} on half-float"));
+        let e = half.supports(&d).expect_err("half-float accumulation must refuse an 8-bit Darker or Lighter Color compare");
+        assert!(e.to_string().contains(mode.label()), "{mode:?}: {e}");
+        // Full-float accumulation keeps them on the GPU, matching the CPU.
+        check(&mut g, &d, &format!("{mode:?} over {base_colour:?}"));
     }
 }
 

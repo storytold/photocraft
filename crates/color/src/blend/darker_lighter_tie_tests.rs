@@ -44,20 +44,16 @@ fn a_fractional_backdrop_rounds_its_luminosity_not_its_channels() {
 }
 
 #[test]
-fn a_whole_level_pixel_keeps_its_level_through_half_float_error() {
+fn a_half_level_luminosity_rounds_down() {
     // (153, 105, 15) is exactly 109.5 levels, so it rounds down to 109 and grey 110 is lighter.
-    // Half-float accumulation reads it back up to one step (0.125 level) off per channel, either way
-    // (#24444 review).
     let grey = rgb8([110, 110, 110]);
-    for off in [0.0, 0.125, -0.125] {
-        let base = [153.0, 105.0, 15.0].map(|v: f32| (v + off) / 255.0);
-        assert_eq!(blend_rgb_8bit(BlendMode::LighterColor, base, grey), grey, "off by {off}");
-        assert_eq!(blend_rgb_8bit(BlendMode::DarkerColor, base, grey), base, "off by {off}");
-        // (154, 104, 18) is 109.54 levels and rounds up to 110: a tie with grey 110 either way.
-        let base = [154.0, 104.0, 18.0].map(|v: f32| (v + off) / 255.0);
-        assert_eq!(blend_rgb_8bit(BlendMode::LighterColor, base, grey), base, "off by {off}");
-        assert_eq!(blend_rgb_8bit(BlendMode::DarkerColor, base, grey), base, "off by {off}");
-    }
+    let base = rgb8([153, 105, 15]);
+    assert_eq!(blend_rgb_8bit(BlendMode::LighterColor, base, grey), grey);
+    assert_eq!(blend_rgb_8bit(BlendMode::DarkerColor, base, grey), base);
+    // (154, 104, 18) is 109.54 levels and rounds up to 110: a tie with grey 110 keeps the base.
+    let base = rgb8([154, 104, 18]);
+    assert_eq!(blend_rgb_8bit(BlendMode::LighterColor, base, grey), base);
+    assert_eq!(blend_rgb_8bit(BlendMode::DarkerColor, base, grey), base);
 }
 
 #[test]
