@@ -334,7 +334,14 @@ mod tests {
         // Selecting the Eraser normally restores its brush-library marker alongside its
         // remembered brush; the stored tool preset must clear this marker even while deferring
         // the recorded brush patch to the next Action step.
-        app.session.tools.tool_presets.push((format!("{:?}", Tool::Eraser), "Chalk".into()));
+        let eraser_key = format!("{:?}", Tool::Eraser);
+        app.session.tools.tool_presets.retain(|(tool, _)| tool != &eraser_key);
+        app.session.tools.tool_presets.push((eraser_key.clone(), "Chalk".into()));
+        assert_eq!(
+            app.session.tools.tool_presets.iter().find(|(tool, _)| tool == &eraser_key).map(|(_, name)| name.as_str()),
+            Some("Chalk"),
+            "tool-memory sync will restore this Eraser identity before the preset applies",
+        );
         let journal_start = app.session.journal.len();
         let played = app.run("actions.play", json!({"action": "Select Partial Eraser"})).unwrap();
 
@@ -342,6 +349,9 @@ mod tests {
         assert_eq!(app.session.journal[journal_start..].iter().filter(|(id, _)| id == "tools.setBrush").count(), 1);
         assert_eq!(app.ui.tool, Tool::Eraser);
         assert_eq!(app.session.tools.brush.size, 73.0);
+        assert_eq!(app.session.tools.current_preset, None, "the preset cleared the Eraser's restored Chalk identity");
+        assert_eq!(app.session.tools.current_preset_occurrence, 0);
+        assert!(app.session.tools.pending_preset_entry.is_none());
         assert!(matches!(&*app.session.tools.brush.tip, photocraft_engine::paint::TipShape::Stored(tile) if tile.full.is_some()));
     }
 
