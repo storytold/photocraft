@@ -327,6 +327,16 @@ fn commit_ending(app: &mut PhotocraftApp, by_user: bool) {
     }
 }
 
+/// Ends the open edit of the active document before a command that reads or copies its layer
+/// (Save, Save As, Duplicate Layer) runs, so the layer has the name its text gives it (#12047) and
+/// the command sees the committed text. An edit in another document stays open.
+pub(crate) fn commit_before_reading(app: &mut PhotocraftApp) {
+    let Some(ed) = app.ui.text_edit.as_ref() else { return };
+    if edit_home(app, ed).is_some_and(|home| Some(home) == app.session.active_index()) {
+        commit_ending(app, false);
+    }
+}
+
 /// Index of the document an edit belongs to; `None` once it is closed.
 pub(super) fn edit_home(app: &PhotocraftApp, ed: &TextEdit) -> Option<usize> {
     match ed.document {
@@ -665,6 +675,15 @@ fn undo_session(app: &mut PhotocraftApp, ed: &TextEdit) {
     if coalesced {
         let _ = app.run("edit.undo", json!({}));
     }
+    // #12047: a step of its own (a character toggle) keeps the typed layer, as it always did, and
+    // so does a step typed after it. The session ends here, so that layer takes the name of its
+    // text like at the first commit and does not stay under its provisional "Layer N" for good.
+    if ed.created
+        && let Some(text) = current_text(app, LayerId(ed.layer))
+    {
+        let name = photocraft_engine::type_cmds::layer_name(&text);
+        let _ = app.run("type.edit", json!({"layer": ed.layer, "name": name, "coalesce": ed.session}));
+    }
 }
 
 #[cfg(test)]
@@ -877,9 +896,11 @@ mod indexed_commit_tests {
 
     /// The refusal branch of the conversion above (#12041): when the commit's
     /// `type.createSelection` is refused - its `removeLayer` would leave the document with no
-    /// layer at all - `commit_here` keeps the typed layer as a type layer. The session still
-    /// ends there, so the layer takes the name from its text like any other first commit
-    /// (#12047), instead of keeping the provisional "Layer N" it only carried while editing.
+    /// layer at all - the user's own commit keeps the editor open for a retry, with the
+    /// provisional "Layer N" name and the refusal in the status bar. When the edit instead ends
+    /// without the user's commit (here the Find and Replace match ending it), the typed layer is
+    /// kept as a type layer and, the session being over, takes the name from its text like any
+    /// other first commit (#12047).
     #[test]
     fn a_refused_conversion_still_names_the_retained_layer_from_its_text() {
         for mode in ["indexed", "bitmap"] {
@@ -896,12 +917,14 @@ mod indexed_commit_tests {
             let states_before = states(&app);
             app.run("layer.delete", json!({"layer": other.0})).unwrap();
             commit(&mut app);
+            assert!(app.ui.text_edit.is_some(), "{mode}: the user's refused commit keeps the editor for a retry");
             assert!(app.ui.status_error, "{mode}: the refusal is shown in the status bar");
-            // A commit the user makes in place keeps the editor for a retry (#17918); an end that is not theirs, as a
-            // tool switch is, ends the session with the type layer kept.
-            assert!(app.ui.text_edit.is_some(), "{mode}: the user's refused commit keeps the editor");
-            super::commit_ending(&mut app, false);
-            assert!(app.ui.text_edit.is_none(), "{mode}: the commit ends the session");
+            assert_eq!(name_of(&app), "Layer 1", "{mode}: the session is not over, so the name stays provisional");
+            assert_eq!(states(&app), states_before + 1, "{mode}: the refused commit makes no state of its own");
+
+            // An edit that ends without the user's commit finishes the session.
+            super::end_find_match(&mut app);
+            assert!(app.ui.text_edit.is_none(), "{mode}: the session ends");
             assert_eq!(layers(&app), 1, "{mode}: the refused conversion keeps the typed layer");
             assert_eq!(text_layers(&app), 1, "{mode}: and it is still a type layer");
             assert!(selection(&app).is_none(), "{mode}: and selects nothing");
