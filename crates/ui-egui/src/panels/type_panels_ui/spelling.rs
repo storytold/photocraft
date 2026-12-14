@@ -49,13 +49,22 @@ pub struct SpellDialog {
     /// The document the run opened on and its layer selection then (active, selected, anchor), which Done puts back
     /// after the highlight moved through the checked layers (#14188).
     #[serde(skip)]
-    opened_on: Option<(DocId, Option<LayerId>, Vec<LayerId>, Option<LayerId>)>,
+    opened_on: Option<OpenedOn>,
     /// The word drawn as a text selection on the canvas (#14188).
     #[serde(skip)]
     shown: Option<Highlight>,
     /// The layer the highlight last made the active one, to tell the selection the run made from one the user made.
     #[serde(skip)]
     highlighted: Option<LayerId>,
+}
+
+/// The document a run opened on and its layer selection then.
+#[derive(Clone, Debug, PartialEq)]
+struct OpenedOn {
+    document: DocId,
+    active: Option<LayerId>,
+    selected: Vec<LayerId>,
+    anchor: Option<LayerId>,
 }
 
 /// The characters of the edited type layer a check opened while editing covers (#14186): from the caret to the end of
@@ -355,11 +364,10 @@ fn open_dialog(app: &mut PhotocraftApp, items: Vec<SpellingItem>) {
 /// Nothing while the run's document is not the active one.
 fn follow(app: &mut PhotocraftApp) {
     let Some(spell) = app.ui.type_panels.spell.as_ref() else { return };
-    let Some((document, ..)) = &spell.opened_on else { return };
-    let Some(st) = app.session.active().filter(|st| st.doc.id == *document) else { return };
+    let Some(opened) = &spell.opened_on else { return };
+    let Some(st) = app.session.active().filter(|st| st.doc.id == opened.document) else { return };
     let revision = st.revision;
-    let current =
-        app.framework.dialogs.get::<CheckSpellingDialog>().and_then(|dialog| dialog.current()).map(|item| (LayerId(item.object), item.range.clone()));
+    let current = app.framework.dialogs.get::<CheckSpellingDialog>().and_then(|dialog| dialog.current()).map(|item| (LayerId(item.object), item.range.clone()));
     let unchanged = match (&spell.shown, &current) {
         (Some(shown), Some((layer, range))) => shown.layer == *layer && shown.range == *range && shown.revision == revision,
         (None, None) => true,
@@ -417,12 +425,15 @@ fn end_highlight(app: &mut PhotocraftApp) {
 fn end_follow(app: &mut PhotocraftApp) {
     end_highlight(app);
     let Some(spell) = app.ui.type_panels.spell.as_mut() else { return };
-    let (Some((document, active, selected, anchor)), Some(highlighted)) = (spell.opened_on.take(), spell.highlighted.take()) else { return };
-    let ours = app.session.active().is_some_and(|st| {
-        st.doc.id == document && st.active_layer == Some(highlighted) && st.selected_layers.as_slice() == [highlighted]
-    });
-    if ours && app.session.active().is_some_and(|st| (st.active_layer, &st.selected_layers, st.layer_anchor) != (active, &selected, anchor)) {
-        let _ = app.session.restore_layer_selection(active, &selected, anchor);
+    let (Some(opened), Some(highlighted)) = (spell.opened_on.take(), spell.highlighted.take()) else { return };
+    let ours = app
+        .session
+        .active()
+        .is_some_and(|st| st.doc.id == opened.document && st.active_layer == Some(highlighted) && st.selected_layers.as_slice() == [highlighted]);
+    if ours
+        && app.session.active().is_some_and(|st| (st.active_layer, &st.selected_layers, st.layer_anchor) != (opened.active, &opened.selected, opened.anchor))
+    {
+        let _ = app.session.restore_layer_selection(opened.active, &opened.selected, opened.anchor);
     }
 }
 
@@ -501,8 +512,10 @@ pub fn open_spelling(app: &mut PhotocraftApp, all_layers: bool) -> Result<Value,
     // The dialog opens after the prompts of the hidden and locked layers before its first word, and not at all when
     // the scope has no misspelling: then only "Spell check complete." shows (#14175, #14178).
     let run = SpellRun { skipped, pending: Some(items), ..SpellRun::default() };
-    let opened_on = app.session.active().map(|st| (st.doc.id, st.active_layer, st.selected_layers.clone(), st.layer_anchor));
-    app.ui.type_panels.spell = Some(SpellDialog { all_layers, layer, selected, type_edit, resume, history, run, edit_scope, opened_on, shown: None, highlighted: None });
+    let opened_on =
+        app.session.active().map(|st| OpenedOn { document: st.doc.id, active: st.active_layer, selected: st.selected_layers.clone(), anchor: st.layer_anchor });
+    app.ui.type_panels.spell =
+        Some(SpellDialog { all_layers, layer, selected, type_edit, resume, history, run, edit_scope, opened_on, shown: None, highlighted: None });
     advance(app);
     Ok(json!({ "dialog": SPELLING, "misspellings": raw, "skipped": passed }))
 }
