@@ -700,3 +700,12 @@ fn channel_levels_do_not_depend_on_the_chunk_size() {
         assert!(whole.iter().any(|p| p.iter().any(|&l| l != p[0])), "{:?} is not flat", doc.mode);
     }
 }
+
+#[test]
+fn gray_image_converts_channel_levels_only_for_the_histogram() {
+    let s = half_transparent_red();
+    let doc = d(&s);
+    let r = doc.bounds();
+    assert!(gray_image(&doc, r, false).1.is_none(), "no histogram wanted, no channel conversion");
+    assert_eq!(gray_image(&doc, r, true).1.map(|p| p.len()), Some(3));
+}
