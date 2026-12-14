@@ -160,12 +160,22 @@ fn box_rows_n(buf: &mut [f32], w: usize, n: usize, r: usize) {
     if r == 0 || band == 0 {
         return;
     }
-    // Trailing samples that do not fill a row are left alone, as `chunks_exact_mut` did.
-    let full = buf.len() - buf.len() % band;
     let mut scratch = Vec::with_capacity(band);
-    for row in buf[..full].chunks_exact_mut(band) {
-        box_line_n(row, w, n, r, &mut scratch);
+    let _ = box_rows_reusing(buf, w, n, r, &mut scratch, &|| Ok::<(), std::convert::Infallible>(()));
+}
+
+fn box_rows_reusing<E>(buf: &mut [f32], w: usize, n: usize, r: usize, scratch: &mut Vec<f32>, checkpoint: &impl Fn() -> Result<(), E>) -> Result<(), E> {
+    let band = w * n;
+    if r == 0 || band == 0 {
+        return Ok(());
     }
+    // Keep the legacy trailing-sample and running-sum behavior.
+    let full = buf.len() - buf.len() % band;
+    for row in buf[..full].chunks_exact_mut(band) {
+        checkpoint()?;
+        box_line_n(row, w, n, r, scratch);
+    }
+    Ok(())
 }
 
 /// Same as [`box_rows_n`] over columns (no transpose of the whole buffer; gathers a strip).
@@ -180,24 +190,47 @@ fn box_cols_n(buf: &mut [f32], w: usize, h: usize, n: usize, r: usize) {
     if r == 0 || h == 0 || n == 0 || buf.len() < w.saturating_mul(h).saturating_mul(n) {
         return;
     }
-    // Columns per gather, from the scratch budget. Below 2 the gather costs more than it saves.
     let strip = (STRIP_BYTES / (n * h * 4)).clamp(0, w);
     if strip < 2 {
         box_cols_strided(buf, w, h, n, r);
         return;
     }
+    let mut scratch = Vec::with_capacity(strip * n * h);
+    let _ = box_cols_reusing(buf, w, h, n, r, &mut scratch, &|| Ok::<(), std::convert::Infallible>(()));
+}
+
+fn box_cols_reusing<E>(
+    buf: &mut [f32],
+    w: usize,
+    h: usize,
+    n: usize,
+    r: usize,
+    scratch: &mut Vec<f32>,
+    checkpoint: &impl Fn() -> Result<(), E>,
+) -> Result<(), E> {
+    if r == 0 || h == 0 || n == 0 || buf.len() < w.saturating_mul(h).saturating_mul(n) {
+        return Ok(());
+    }
+    // Columns per gather, from the scratch budget. Below 2 the gather costs more than it saves.
+    let strip = (STRIP_BYTES / (n * h * 4)).clamp(0, w);
+    if strip < 2 {
+        return box_cols_strided_reusing(buf, w, h, n, r, scratch, checkpoint);
+    }
     let norm = 1.0 / (2 * r + 1) as f64;
     let first = r.min(h);
     let last = h.saturating_sub(r + 1).max(first);
-    let mut scratch: Vec<f32> = Vec::with_capacity(strip * n * h);
     let mut x0 = 0;
     while x0 < w {
+        checkpoint()?;
         let sx = strip.min(w - x0);
         let runs = sx * n;
         // Transposed gather: run `k` (column `x0 + k / n`, channel `k % n`) is contiguous.
         scratch.clear();
         scratch.resize(runs * h, 0.0);
         for y in 0..h {
+            if y % 256 == 0 {
+                checkpoint()?;
+            }
             let base = (y * w + x0) * n;
             for k in 0..runs {
                 scratch[k * h + y] = buf[base + k];
@@ -209,6 +242,9 @@ fn box_cols_n(buf: &mut [f32], w: usize, h: usize, n: usize, r: usize) {
             // f64 sums, as in `box_line_n`: the result must not depend on the walk's direction.
             let mut acc: f64 = (-(r as isize)..=r as isize).map(|y| src[y.clamp(0, h as isize - 1) as usize] as f64).sum();
             for y in 0..h {
+                if y % 256 == 0 {
+                    checkpoint()?;
+                }
                 buf[(y * w + x0 + col) * n + ch] = (acc * norm) as f32;
                 if y >= first && y < last {
                     acc += src[y + r + 1] as f64 - src[y - r] as f64;
@@ -221,6 +257,7 @@ fn box_cols_n(buf: &mut [f32], w: usize, h: usize, n: usize, r: usize) {
         }
         x0 += sx;
     }
+    Ok(())
 }
 
 /// The column walk one sample at a time, kept for the widths one contiguous gather cannot hold.
@@ -228,11 +265,30 @@ fn box_cols_strided(buf: &mut [f32], w: usize, h: usize, n: usize, r: usize) {
     if r == 0 || h == 0 || n == 0 {
         return;
     }
-    let norm = 1.0 / (2 * r + 1) as f64;
     let mut scratch = Vec::with_capacity(h * n);
+    let _ = box_cols_strided_reusing(buf, w, h, n, r, &mut scratch, &|| Ok::<(), std::convert::Infallible>(()));
+}
+
+fn box_cols_strided_reusing<E>(
+    buf: &mut [f32],
+    w: usize,
+    h: usize,
+    n: usize,
+    r: usize,
+    scratch: &mut Vec<f32>,
+    checkpoint: &impl Fn() -> Result<(), E>,
+) -> Result<(), E> {
+    if r == 0 || h == 0 || n == 0 {
+        return Ok(());
+    }
+    let norm = 1.0 / (2 * r + 1) as f64;
     for x in 0..w {
+        checkpoint()?;
         scratch.clear();
         for y in 0..h {
+            if y % 256 == 0 {
+                checkpoint()?;
+            }
             scratch.extend_from_slice(&buf[(y * w + x) * n..(y * w + x + 1) * n]);
         }
         // f64 sums, as in `box_line_n`: the result must not depend on the walk's direction.
@@ -240,11 +296,15 @@ fn box_cols_strided(buf: &mut [f32], w: usize, h: usize, n: usize, r: usize) {
         for c in 0..n {
             let mut acc: f64 = (-(r as isize)..=r as isize).map(|y| at(y, c)).sum();
             for y in 0..h {
+                if y % 256 == 0 {
+                    checkpoint()?;
+                }
                 buf[(y * w + x) * n + c] = (acc * norm) as f32;
                 acc += at(y as isize + r as isize + 1, c) - at(y as isize - r as isize, c);
             }
         }
     }
+    Ok(())
 }
 
 /// Box blur of an interleaved buffer (radius `r` in both directions).
@@ -292,6 +352,63 @@ pub(crate) fn gauss_blur_n(buf: &mut [f32], w: usize, h: usize, n: usize, sigma:
     for r in radii {
         box_cols_n(buf, w, h, n, r);
     }
+}
+
+/// Exact maximum simultaneous scratch samples for the existing row and column passes.
+pub(crate) fn gauss_scratch_len(w: usize, h: usize, n: usize) -> Option<usize> {
+    if w == 0 || h == 0 || n == 0 || n > MAXC {
+        return None;
+    }
+    let row = w.checked_mul(n)?;
+    let column = h.checked_mul(n)?;
+    let strip = (STRIP_BYTES / column.checked_mul(std::mem::size_of::<f32>())?).min(w);
+    let columns = if strip < 2 { column } else { strip.checked_mul(column)? };
+    Some(row.max(columns))
+}
+
+pub(crate) enum ScratchError<E> {
+    InvalidScratch,
+    Compute(E),
+}
+
+/// The existing Gaussian passes with caller-reserved storage; never grows that storage.
+/// A rejected geometry/capacity leaves `buf` untouched; a canceled computation may be partial.
+pub(crate) fn gauss_blur_n_reusing<E>(
+    buf: &mut [f32],
+    size: (usize, usize, usize),
+    sigma: f32,
+    scratch: &mut Vec<f32>,
+    checkpoint: &impl Fn() -> Result<(), E>,
+) -> Result<(), ScratchError<E>> {
+    let (w, h, n) = size;
+    let len = w.checked_mul(h).and_then(|area| area.checked_mul(n)).ok_or(ScratchError::InvalidScratch)?;
+    let required = gauss_scratch_len(w, h, n).ok_or(ScratchError::InvalidScratch)?;
+    // Match gauss_box_radii's expression, refusing overflow in its integer square and +2.
+    let ideal = (12.0 * sigma * sigma / 3.0 + 1.0).sqrt();
+    let floor = ideal.floor() as i32;
+    let low = if floor % 2 == 0 { floor.saturating_sub(1) } else { floor }.max(1);
+    if len > buf.len()
+        || scratch.capacity() < required
+        || !sigma.is_finite()
+        || sigma < 0.0
+        || !ideal.is_finite()
+        || low.checked_add(2).is_none()
+        || low.checked_mul(low).is_none()
+    {
+        return Err(ScratchError::InvalidScratch);
+    }
+    checkpoint().map_err(ScratchError::Compute)?;
+    if sigma < 0.3 {
+        return Ok(());
+    }
+    let radii = gauss_box_radii(sigma);
+    for r in radii {
+        box_rows_reusing(buf, w, n, r, scratch, checkpoint).map_err(ScratchError::Compute)?;
+    }
+    for r in radii {
+        box_cols_reusing(buf, w, h, n, r, scratch, checkpoint).map_err(ScratchError::Compute)?;
+    }
+    Ok(())
 }
 
 /// Jittered feature point of grid cell `(cx, cy)` (cells of `cell` px anchored at `origin`).
@@ -466,5 +583,62 @@ mod tests {
             }
             println!("{w}x{h}x{n} r{r}: strided {:.3} ms, strip {:.3} ms ({:.2}x)", out[0], out[1], out[0] / out[1]);
         }
+    }
+}
+
+#[cfg(test)]
+mod scratch_reuse_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn reserved_gaussian_scratch_matches_existing_passes_at_strip_boundaries() {
+        for (w, h, n) in [(5, 3, 1), (1, 9, 1), (7, 8192, 1), (7, 8193, 1), (7, 2048, 4), (7, 2049, 4)] {
+            let input: Vec<f32> = (0..w * h * n).map(|i| (i % 97) as f32 / 96.0).collect();
+            let needed = gauss_scratch_len(w, h, n).unwrap();
+            let column = h * n;
+            let strip = (STRIP_BYTES / (column * 4)).min(w);
+            assert_eq!(needed, (w * n).max(if strip < 2 { column } else { strip * column }));
+            for sigma in [0.2, 0.5, 2.0] {
+                let mut expected = input.clone();
+                gauss_blur_n(&mut expected, w, h, n, sigma);
+                let mut actual = input.clone();
+                let mut scratch = Vec::new();
+                scratch.try_reserve_exact(needed).unwrap();
+                let before = scratch.capacity();
+                let result = gauss_blur_n_reusing(&mut actual, (w, h, n), sigma, &mut scratch, &|| Ok::<(), ()>(()));
+                assert!(result.is_ok());
+                assert_eq!(actual, expected, "{w}x{h}, {n}channels, sigma{sigma}");
+                assert_eq!(scratch.capacity(), before, "none of the reused passes grows its buffer");
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_or_insufficient_scratch_is_refused_before_pixels_change() {
+        assert!(gauss_scratch_len(usize::MAX, 2, 4).is_none());
+        assert!(gauss_scratch_len(1, usize::MAX, 1).is_none());
+        assert!(gauss_scratch_len(0, 8, 1).is_none());
+        let before = vec![0.18; 64];
+        for sigma in [f32::NAN, f32::INFINITY, f32::MAX, -1.0, 50_000.0] {
+            let mut actual = before.clone();
+            let mut scratch = Vec::with_capacity(gauss_scratch_len(8, 8, 1).unwrap());
+            assert!(matches!(gauss_blur_n_reusing(&mut actual, (8, 8, 1), sigma, &mut scratch, &|| Ok::<(), ()>(())), Err(ScratchError::InvalidScratch)));
+            assert_eq!(actual, before);
+        }
+        let mut actual = before.clone();
+        assert!(matches!(gauss_blur_n_reusing(&mut actual, (8, 8, 1), 2.0, &mut Vec::new(), &|| Ok::<(), ()>(())), Err(ScratchError::InvalidScratch)));
+        assert_eq!(actual, before);
+    }
+
+    #[test]
+    fn cancellation_between_gaussian_rows_remains_a_typed_compute_error() {
+        let mut actual = vec![0.18; 64];
+        let mut scratch = Vec::with_capacity(gauss_scratch_len(8, 8, 1).unwrap());
+        let calls = AtomicUsize::new(0);
+        let result = gauss_blur_n_reusing(&mut actual, (8, 8, 1), 2.0, &mut scratch, &|| {
+            if calls.fetch_add(1, Ordering::Relaxed) > 2 { Err("canceled") } else { Ok(()) }
+        });
+        assert!(matches!(result, Err(ScratchError::Compute("canceled"))));
     }
 }

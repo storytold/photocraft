@@ -1702,7 +1702,7 @@ fn hdr_radiance_with_cancel(s: &Session, p: &Value, cancel: Option<&crate::jobs:
         response: None,
     };
     let merged = match cancel {
-        Some(job) => hdr::merge_cancellable(w, h, &refs, &options, &|| job.cancelled()).ok_or_else(|| EngineError::Other("HDR preview canceled".into()))?,
+        Some(job) => hdr::merge_cancellable(w, h, &refs, &options, &|| job.cancelled()).map_err(|error| EngineError::Other(error.to_string()))?,
         None => hdr::merge(w, h, &refs, &options),
     };
     Ok(HdrRadiance { w, h, icc, merged, exposures, source, offsets, order })
