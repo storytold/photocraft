@@ -1,7 +1,7 @@
 //! #18534: View › Show per-document state and new-document defaults.
 
 use egui::{Color32, Pos2, Rect, Shape, vec2};
-use photocraft_engine::prefs::LineStyle, GuideLineStyle;
+use photocraft_engine::prefs::{GuideLineStyle, LineStyle};
 use photocraft_engine::{Session, prefs::SavedPrefsExt};
 use serde_json::{Value, json};
 
