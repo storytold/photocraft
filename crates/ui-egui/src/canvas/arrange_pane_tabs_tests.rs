@@ -102,7 +102,8 @@ fn click_at(h: &mut H, at: egui::Pos2) {
 
 #[test]
 fn each_pane_shows_a_tab_bar_of_exactly_its_documents() {
-    let h = three_up(1600.0, "");
+    // Wide enough for the first pane's four tabs side by side (W1..W4; W6 and W5 split off the end).
+    let h = three_up(2400.0, "");
     let panes = panes(&h);
     assert_eq!(panes.len(), 3, "3-up shows three panes");
     let tabs = doc_tabs(&h);
