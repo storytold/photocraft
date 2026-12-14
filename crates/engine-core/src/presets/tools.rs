@@ -271,11 +271,14 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
     if defer_brush && let Some(patch) = t.options.get("brush").filter(|b| b.is_object()) {
         // Defer mutation until the shell has selected the target tool, but keep the usual
         // reject-before-foreground behavior for malformed stored brush data.
-        let base = match p.get("brushBase") {
-            Some(value) => {
-                serde_json::from_value::<photocraft_paint::BrushSettings>(value.clone()).map_err(|e| bad(CMD, format!("invalid destination brush: {e}")))?
-            }
-            None => (*s.tools.brush).clone(),
+        let base = match s.take_tool_preset_brush_base(name) {
+            Some(base) => base,
+            None => match p.get("brushBase") {
+                Some(value) => {
+                    serde_json::from_value::<photocraft_paint::BrushSettings>(value.clone()).map_err(|e| bad(CMD, format!("invalid destination brush: {e}")))?
+                }
+                None => (*s.tools.brush).clone(),
+            },
         };
         let mut brush = brush_over(&base, patch).map_err(|e| bad(CMD, format!("tool preset \"{}\": {e}", t.name)))?;
         crate::brush_defs::validate_brush(&brush, CMD).map_err(|e| naming(e, &t.name))?;
@@ -306,6 +309,39 @@ pub(crate) fn journal_params(_: &Session, id: &str, params: &mut Value) {
         && let Some(object) = params.as_object_mut()
     {
         object.remove("brushBase");
+        // Tool switching and brush deferral are desktop coordination details. An Action replays
+        // the stable preset choice against the active session brush, as older recordings do.
+        object.remove("deferBrush");
+    }
+}
+
+impl Session {
+    /// Stage the desktop's exact destination brush for the immediately following deferred
+    /// `tool.presets.select` command. The value remains typed so loaded brush tiles stay resident.
+    pub fn stage_tool_preset_brush_base(&mut self, preset: &str, base: photocraft_paint::BrushSettings) -> bool {
+        if self.staged_tool_preset_brush_base.is_some() {
+            return false;
+        }
+        self.staged_tool_preset_brush_base = Some((preset.to_owned(), base));
+        true
+    }
+
+    /// Clear a staged desktop brush if the command was rejected before it consumed the handoff.
+    pub fn clear_staged_tool_preset_brush_base(&mut self, preset: &str) {
+        if self.staged_tool_preset_brush_base.as_ref().is_some_and(|(name, _)| name == preset) {
+            self.staged_tool_preset_brush_base = None;
+        }
+    }
+
+    fn take_tool_preset_brush_base(&mut self, preset: &str) -> Option<photocraft_paint::BrushSettings> {
+        match self.staged_tool_preset_brush_base.take() {
+            Some((name, base)) if name == preset => Some(base),
+            Some(staged) => {
+                self.staged_tool_preset_brush_base = Some(staged);
+                None
+            }
+            None => None,
+        }
     }
 }
 

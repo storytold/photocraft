@@ -74,14 +74,19 @@ pub fn select(app: &mut PhotocraftApp, name: &str) -> bool {
         .iter()
         .find(|preset| preset.name == name && preset.options.get("brush").is_some_and(Value::is_object))
         .and_then(|preset| Tool::from_name(&preset.tool))
-        .map(|tool| crate::paint_mouse::tool_preset_brush_base(app, tool))
-        .and_then(|brush| serde_json::to_value(brush).ok());
-    let mut params = json!({"preset": name, "deferBrush": true});
-    if let Some(brush) = brush_base {
-        params["brushBase"] = brush;
-    }
+        .map(|tool| crate::paint_mouse::tool_preset_brush_base(app, tool));
+    let params = json!({"preset": name, "deferBrush": true});
     // Keep the current tool's brush intact until the shell has switched to the preset's tool.
-    let Some(r) = run(app, "tool.presets.select", params) else { return false };
+    if let Some(base) = brush_base
+        && !app.session.stage_tool_preset_brush_base(name, base)
+    {
+        app.ui.status = "A deferred tool preset is already being validated".into();
+        app.ui.status_error = true;
+        return false;
+    }
+    let result = run(app, "tool.presets.select", params);
+    app.session.clear_staged_tool_preset_brush_base(name);
+    let Some(r) = result else { return false };
     if let Some(tool) = r["tool"].as_str().and_then(Tool::from_name) {
         crate::tool_memory::select(app, tool);
         // Each tool keeps its own brush (#218), so switch it in before the preset's brush lands
