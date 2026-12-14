@@ -342,7 +342,12 @@ pub(crate) fn fresh_brush(tool: Tool, current: &BrushSettings) -> BrushSettings 
             crate::bg_eraser_popup::set_size_control(&mut brush, crate::bg_eraser_popup::PEN_PRESSURE);
         }
         Tool::BackgroundEraser => (brush.size, brush.hardness, brush.spacing) = BACKGROUND_ERASER_TIP,
-        Tool::Healing | Tool::SpotHealing => (brush.size, brush.hardness, brush.spacing) = HEALING_BRUSH_TIP,
+        Tool::Healing => {
+            (brush.size, brush.hardness, brush.spacing) = HEALING_BRUSH_TIP;
+            // Its compact popup's "Size:" starts at Pen Pressure (#23765).
+            crate::bg_eraser_popup::set_size_control(&mut brush, crate::bg_eraser_popup::PEN_PRESSURE);
+        }
+        Tool::SpotHealing => (brush.size, brush.hardness, brush.spacing) = HEALING_BRUSH_TIP,
         Tool::Pencil => {
             (brush.size, brush.hardness, brush.spacing) = PENCIL_TOOL_TIP;
             // Its preset follows pen pressure even with both options-bar overrides off (#17764).

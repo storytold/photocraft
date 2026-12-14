@@ -11,7 +11,7 @@ use craft::ui::dialog::Alert;
 use craft::ui::display::{Elide, Shade, Text};
 use craft::ui::form::Field;
 use craft::ui::primitives::IconSpec;
-use craft::ui::runtime::env::{Env, Label};
+use craft::ui::runtime::env::{Env, Label, UnitKind};
 use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::text::{NumberField, RangeAlert, TextWords};
 
@@ -33,6 +33,7 @@ pub(crate) struct NumberCell<'a> {
     value: Bind<'a, f32>,
     range: RangeInclusive<f64>,
     unit: Option<Label>,
+    unit_kind: Option<UnitKind>,
     whole: bool,
     alert_fractions: bool,
     popup_slider: bool,
@@ -50,6 +51,7 @@ pub(crate) fn number<'a>(caption: impl Into<Label>, value: Bind<'a, f32>, range:
         value,
         range,
         unit: None,
+        unit_kind: None,
         whole: false,
         alert_fractions: false,
         popup_slider: false,
@@ -65,6 +67,13 @@ impl<'a> NumberCell<'a> {
     #[must_use]
     pub(crate) fn unit(mut self, unit: impl Into<Label>) -> Self {
         self.unit = Some(unit.into());
+        self
+    }
+
+    /// A unit kind shown after the number and used to format range alerts.
+    #[must_use]
+    pub(crate) fn unit_kind(mut self, unit_kind: UnitKind) -> Self {
+        self.unit_kind = Some(unit_kind);
         self
     }
 
@@ -124,7 +133,7 @@ impl<'a> NumberCell<'a> {
     /// Shows the cell. Returns the pass's edit events, which a caller keys its history step by
     /// (`history_keys::coalesce`), and the alert of a typed value that was clamped to the range.
     pub(crate) fn show(self, ui: &mut egui::Ui) -> NumberCellOutput {
-        let Self { caption, mut value, range, unit, whole, alert_fractions, popup_slider, tooltip, enabled, icon, take_focus } = self;
+        let Self { caption, mut value, range, unit, unit_kind, whole, alert_fractions, popup_slider, tooltip, enabled, icon, take_focus } = self;
         let mut side = SideLabel::new().scrub(true);
         if let Some(icon) = icon {
             // An inside label draws a glyph and nothing else: `SideLabel::icon` decorates a text
@@ -146,6 +155,8 @@ impl<'a> NumberCell<'a> {
             }
             if let Some(unit) = unit.clone() {
                 field = field.unit(unit);
+            } else if let Some(kind) = unit_kind {
+                field = field.unit_kind(kind);
             }
             if popup_slider {
                 field = field.popup_slider(range.clone());
