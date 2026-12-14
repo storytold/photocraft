@@ -172,7 +172,8 @@ impl<'a> NumberCell<'a> {
             let mut field = NumberField::named(caption.clone(), value.reborrowed())
                 .range(range.clone())
                 .leading_plus_absolute(leading_plus_absolute)
-                .scrub_by_label()
+                // An options bar's field: only the label or icon scrubs, a drag on the field selects (#16814).
+                .label_scrub_only()
                 // An options bar's arrow keys: a step from the value as it is, Shift ten, no Alt, Ctrl or Page steps (#16807).
                 .bar_steps();
             if whole {

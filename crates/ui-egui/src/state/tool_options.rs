@@ -5,6 +5,7 @@ use craft::draw::ui::crop::{CropSettings, CropSizeFields};
 use craft::draw::ui::{PathOptionsSettings, TransformSettings, VectorMode};
 use craft::imaging::ui::select::MagneticSettings;
 use craft::ui::canvas_controls::brush::TrailTone;
+use craft::ui::runtime::env::UnitKind;
 
 use craft::ui::contract::PlainData;
 
@@ -419,6 +420,11 @@ pub struct ToolOptions {
     pub shape_fill_gradient: Option<photocraft_doc::Fill>,
     pub shape_stroke_gradient: Option<photocraft_doc::Fill>,
     pub corner_radius: f32,
+    /// The unit the Shape bar's stroke width shows, picked from its units menu or named by a typed length (#16812);
+    /// the width itself stays in pixels.
+    pub shape_stroke_width_unit: UnitKind,
+    /// The unit the Shape bar's Radius shows, as [`Self::shape_stroke_width_unit`] (#16812).
+    pub shape_radius_unit: UnitKind,
     /// The shape tools' and the Pen's (Shape mode) one Align Edges checkbox, as in the reference
     /// application: a drag lands on whole pixels, and the new shape layer gets Align Edges
     /// (`ShapeLayer::use_aligned_rendering`), which fits it to whole pixels at render time. With it off, the Rectangle (#13346),
@@ -925,6 +931,8 @@ impl Default for ToolOptions {
             shape_fill_gradient: None,
             shape_stroke_gradient: None,
             corner_radius: 0.0,
+            shape_stroke_width_unit: UnitKind::Pixels,
+            shape_radius_unit: UnitKind::Pixels,
             align_edges: true,
             polygon_sides: 5,
             star_points: 5,

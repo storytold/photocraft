@@ -433,7 +433,7 @@ fn paint_view(props: &mut PaintProps<'_>, ui: &mut egui::Ui) {
     let before = props.values.clone();
     let modes = if matches!(props.tool, PaintTool::Brush | PaintTool::Pencil) { mode_entries(&props.disabled_modes, props.threshold) } else { Vec::new() };
     // The percent fields take the options bar's arrow keys (#16807).
-    let mut bar = PaintBar::new(props.tool, &mut props.values).modes(&modes).erase_to_history_enabled(props.erase_to_history_enabled).bar_steps();
+    let mut bar = PaintBar::new(props.tool, &mut props.values).modes(&modes).erase_to_history_enabled(props.erase_to_history_enabled).bar_fields();
     // Brush Opacity also accepts a leading `+` (#16813). Flow keeps the #17610 filter. Opacity
     // is where Enter on the canvas puts the keyboard (#17611).
     let brush = props.tool == PaintTool::Brush;

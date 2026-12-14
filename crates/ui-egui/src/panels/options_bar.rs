@@ -589,7 +589,7 @@ pub(super) fn number_field(ui: &mut egui::Ui, label: &str, value: f32, range: Ra
 /// [`number_field`] with `tip` as the field's tooltip when there is one.
 fn number_field_with_tip(ui: &mut egui::Ui, label: &str, value: f32, range: RangeInclusive<f64>, unit: &'static str, tip: Option<&str>) -> EditEvents<f32> {
     let events = labelled(ui, label, |ui| {
-        let field = NumberField::new(label.to_owned(), Bind::given(Some(f64::from(value)))).range(range.clone()).scrub_by_label().bar_steps();
+        let field = NumberField::new(label.to_owned(), Bind::given(Some(f64::from(value)))).range(range.clone()).label_scrub_only().bar_steps();
         let field = if unit.is_empty() { field } else { field.unit(unit) };
         let field = match tip {
             Some(tip) => field.tooltip(tip.to_owned()),
@@ -613,7 +613,7 @@ fn whole_percent_field(ui: &mut egui::Ui, label: &str, fraction: f32, tip: &str,
         let codec = NumberCodec::new(Env::of(ui).units().reader(None), 0);
         let field = NumberField::new(label.to_owned(), Bind::given(Some(percent)))
             .range(1.0..=100.0)
-            .scrub_by_label()
+            .label_scrub_only()
             .bar_steps()
             .step(1.0)
             .commit_decimals(0)
