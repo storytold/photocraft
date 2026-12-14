@@ -343,6 +343,15 @@ pub fn saved_sets(s: &Session) -> Vec<(String, String)> {
     sets
 }
 
+/// The saved sets a preferences file lists, without blank paths and at most the newest [`MAX_SAVED_SETS`], so a
+/// hand-edited file can't make the list unbounded.
+pub(crate) fn load_saved_sets(mut sets: Vec<String>) -> Vec<String> {
+    sets.retain(|path| !path.trim().is_empty());
+    let over = sets.len().saturating_sub(MAX_SAVED_SETS);
+    sets.drain(..over);
+    sets
+}
+
 /// Lists `path` among the saved sets (once, as the newest), forgetting the oldest past [`MAX_SAVED_SETS`].
 fn remember_set(s: &mut Session, path: &str) {
     let st = &mut **s.presets_mut();

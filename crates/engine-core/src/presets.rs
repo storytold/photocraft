@@ -446,12 +446,8 @@ impl PresetsExt for Session {
         if let Some(sorted) = p.tool_presets_sorted {
             st.tool_presets_sorted = sorted;
         }
-        if let Some(mut sets) = p.tool_preset_sets {
-            // A hand-edited preferences file can't make the list unbounded.
-            sets.retain(|path| !path.trim().is_empty());
-            let over = sets.len().saturating_sub(tools::MAX_SAVED_SETS);
-            sets.drain(..over);
-            st.tool_preset_sets = sets;
+        if let Some(sets) = p.tool_preset_sets {
+            st.tool_preset_sets = tools::load_saved_sets(sets);
         }
         // A sorted list the file left out (the built-in set, in its own order) comes back sorted.
         if st.tool_presets_sorted {
