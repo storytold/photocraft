@@ -768,7 +768,7 @@ pub(super) fn detach_unkept_clips(layers: &mut [photocraft_doc::Layer], keep: &[
         while !base_clipped && layers.get(j).is_some_and(|l| l.clipped) {
             j += 1;
         }
-        if base_lifted && layers.get(i + 1..j).is_some_and(|run| run.iter().any(|l| keep.contains(&l.id) && !lifted.contains(&l.id))) {
+        if base_lifted && layers.get(i + 1..j).is_some_and(|run| run.iter().any(|l| keep.iter().any(|k| !lifted.contains(k) && contains(l, *k)))) {
             base_kept = false;
         }
         if !base_clipped

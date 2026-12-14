@@ -1617,6 +1617,32 @@ fn several_preview_keeps_whole_clipped_layers_over_the_unselected_part_of_a_lift
     assert_eq!(image.pixels[24 * image.size[0] + 40], Color32::GREEN, "the group shows over the unselected part of its base");
 }
 
+/// Same as above, but the whole-moving layer is selected inside an unselected clipped group.
+#[test]
+fn several_preview_keeps_nested_whole_layers_over_the_unselected_part_of_a_lifted_base() {
+    use photocraft_color::PixelFormat;
+    use photocraft_doc::Layer;
+
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(16, 16, 48, 48));
+    app.session.execute("select.rect", json!({"x": 0, "y": 0, "width": 32, "height": 64})).unwrap();
+    let st = app.session.active_mut().unwrap();
+    let sel = st.doc.selection.clone().unwrap();
+    let doc = Arc::make_mut(st.doc_mut());
+    let base_id = doc.layers.last().unwrap().id;
+    let mut inner = Layer::raster("inner", PixelFormat::RGBA8);
+    inner.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(4, 4, 60, 60), &[0.0, 1.0, 0.0, 1.0]);
+    let nested = Layer::group("nested group", vec![inner]);
+    let nested_id = nested.id;
+    let mut outer = Layer::group("clipped group", vec![nested]);
+    outer.clipped = true;
+    doc.layers.push(outer);
+
+    let (part, _) = photocraft_engine::transform_cmds::split_selected(doc.layer(base_id).unwrap().surface().unwrap(), &sel).unwrap();
+    let shown = Several::shown(doc, &[base_id, nested_id], &[(base_id, part)]);
+    let (image, _) = composite_image(&shown, photocraft_geom::Rect::new(0, 0, 64, 64), 4096);
+    assert_eq!(image.pixels[24 * image.size[0] + 40], Color32::GREEN, "the nested group shows over the unselected part of the base");
+}
+
 #[test]
 fn unknown_preview_target_keeps_the_previous_document_fallback() {
     let app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
