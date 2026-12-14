@@ -68,9 +68,6 @@ pub(super) fn brush_settings(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         })
     });
     app.ui.brush_section = section;
-    if let Some(name) = reported.picked.take() {
-        super::brush_panel::run_or_status(app, "brush.presets.setCurrent", serde_json::json!({ "name": name }));
-    }
     if let Some(out) = out.inner {
         if apply_section_events(&mut brush, &mut app.ui.brush_section, out.sections) {
             let _ = crate::menus::invoke(app, &ctx, "window.panel.brushes", serde_json::json!({}));
@@ -79,5 +76,9 @@ pub(super) fn brush_settings(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             apply_action(app, &mut brush, action);
         }
     }
-    super::brush_panel::commit_keyed(app, &before, &brush, reported.key);
+    // The brush edit goes first: a tip the engine rejects leaves the working preset current.
+    let accepted = super::brush_panel::commit_keyed_accepted(app, &before, &brush, reported.key);
+    if accepted && let Some(name) = reported.picked.take() {
+        super::brush_panel::run_or_status(app, "brush.presets.setCurrent", serde_json::json!({ "name": name }));
+    }
 }
