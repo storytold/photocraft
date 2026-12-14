@@ -503,7 +503,7 @@ fn delayed_success_does_not_write_into_a_native_reopen_with_the_same_persisted_i
     assert!(s.job_on(source).is_none(), "Print is nonlocking and does not reserve the document");
     assert!(s.close(0).is_some());
     assert!(s.job(job).is_some(), "the nonlocking Print is allowed to finish after its source closes");
-    s.execute("file.open", json!({"path": path.to_string_lossy()})).unwrap();
+    s.execute("file.openAs", json!({"path": path.to_string_lossy()})).unwrap();
     assert_eq!(s.active().unwrap().doc.id, source, "native reopen admits the persisted id after close");
     assert_ne!(s.active_tracked().unwrap().source(), instance, "the newly admitted instance is distinct");
     s.execute("layer.new.layer", json!({"name": "Replacement edit"})).unwrap();

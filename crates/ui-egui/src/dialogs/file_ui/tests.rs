@@ -571,7 +571,7 @@ fn the_printable_area_goes_only_with_a_print_to_the_printer() {
     assert!(print_params(&f).get("printable").is_none());
 }
 
-/// #7410: File › Print opens with the settings of the last print, also those remembered from
+/// #7410: File › Print opens with global choices of the last print, also those remembered from
 /// an earlier session (the preferences), before anything was printed in this one.
 #[test]
 fn print_dialog_opens_with_the_settings_remembered_from_an_earlier_session() {
@@ -583,7 +583,7 @@ fn print_dialog_opens_with_the_settings_remembered_from_an_earlier_session() {
     let id = open_print(&mut app);
     let f = print_fields(&mut app, id);
     assert_eq!((field(f, "paper"), field(f, "orientation"), field(f, "intent")), (json!("a5"), json!("landscape"), json!("perceptual")));
-    assert_eq!(f.number("scale"), Some(50.0));
+    assert_eq!(f.number("scale"), Some(100.0), "a new document does not inherit another document's saved placement");
     assert_eq!(f.bool("center"), Some(true), "what wasn't remembered keeps its default");
 }
 
