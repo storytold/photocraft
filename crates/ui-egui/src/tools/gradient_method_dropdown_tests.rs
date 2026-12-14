@@ -157,7 +157,7 @@ fn dragged_alpha(method: &str, x: i32) -> f32 {
     let mut a = app();
     a.run("layer.new.layer", json!({})).unwrap();
     a.run("tools.setColors", json!({"foreground": "#000000"})).unwrap();
-    a.run("gradient.presets.select", json!({"preset": "Foreground to Transparent"})).unwrap();
+    a.run("gradient.presets.select", json!({"preset": "Foreground to Transparent", "applyToLayer": false})).unwrap();
     a.ui.tool_options.gradient_classic = true;
     a.ui.tool_options.gradient_dither = false;
     a.ui.tool_options.gradient_method = method.into();
