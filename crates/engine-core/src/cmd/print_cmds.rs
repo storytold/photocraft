@@ -1049,6 +1049,11 @@ pub fn layout(doc: &Document, p: &Value, cmd: &str) -> Result<PrintLayout> {
 
 /// Lays out, renders and (unless dry-run) spools a print. Shared by Print and Print One Copy.
 fn do_print(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
+    do_print_remembering(s, p, p, cmd)
+}
+
+/// [`do_print`] that prints `p` but remembers `remembered` as the last print's settings.
+fn do_print_remembering(s: &mut Session, p: &Value, remembered: &Value, cmd: &str) -> Result<Value> {
     let output = p.get("output").and_then(Value::as_str).filter(|v| !v.is_empty());
     let send = p.get("send").and_then(Value::as_bool).unwrap_or(output.is_none());
     let dry = p.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
@@ -1061,6 +1066,7 @@ fn do_print(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     let label_text = label_text(d, p);
     let params = p.clone();
     let worker_params = params.clone();
+    let remembered = remembered.clone();
     let command = cmd.to_string();
     let spooler = s.print_spooler().cloned();
     if send && !dry {
@@ -1075,7 +1081,7 @@ fn do_print(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
                 render_and_spool(&doc, &worker_params, &command, spooler.as_ref(), label_text)
             },
             move |s, result| {
-                remember_print(s, &params);
+                remember_print(s, &remembered);
                 // A user can switch tabs while printing. Hooks belong to the source document;
                 // a closed source has no document left to modify, as for background saves.
                 let viewed = s.active().map(|st| st.doc.id);
@@ -1091,7 +1097,7 @@ fn do_print(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
         );
     }
     let result = render_and_spool(&doc, p, cmd, spooler.as_ref(), label_text)?;
-    remember_print(s, p);
+    remember_print(s, &remembered);
     crate::automate_cmds::fire_event(s, "print");
     Ok(result)
 }
@@ -1625,14 +1631,19 @@ fn print_one_copy(s: &mut Session, p: &Value) -> Result<Value> {
         drop_vanished_printer(&mut q, &names);
     }
     let cmyk = s.active().is_some_and(|d| d.doc.mode == ColorMode::Cmyk);
-    fit_color_handling(&mut q, cmyk);
-    if let (Some(o), Some(extra)) = (q.as_object_mut(), p.as_object()) {
-        for (k, v) in extra {
-            o.insert(k.clone(), v.clone());
+    // This copy prints with the fallback, but the remembered settings keep what the user chose:
+    // Print One Copy shows no UI, so a fallback they never saw must not replace their choice.
+    let mut fitted = q.clone();
+    fit_color_handling(&mut fitted, cmyk);
+    for settings in [&mut q, &mut fitted] {
+        if let (Some(o), Some(extra)) = (settings.as_object_mut(), p.as_object()) {
+            for (k, v) in extra {
+                o.insert(k.clone(), v.clone());
+            }
         }
+        settings["copies"] = json!(1);
     }
-    q["copies"] = json!(1);
-    do_print(s, &q, "file.printOneCopy")
+    do_print_remembering(s, &fitted, &q, "file.printOneCopy")
 }
 
 // ---------- Package ----------

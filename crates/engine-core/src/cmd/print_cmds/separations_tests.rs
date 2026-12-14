@@ -88,6 +88,19 @@ fn print_one_copy_after_separations_prints_a_non_cmyk_document_with_managed_colo
         assert_eq!(result["color"]["printerProfile"], DEFAULT_PRINTER_PROFILE, "{mode}");
         let output = std::fs::read(&path).unwrap();
         assert!(String::from_utf8_lossy(&output).contains("/Count 1"), "{mode}");
+        // The fallback was for this copy only: the user's own choice is still what is remembered,
+        // in the session and in the preferences.
+        assert_eq!(last_print(&session).unwrap()["colorHandling"], "separations", "{mode}");
+        assert_eq!(session.prefs().dialogs[REMEMBERED]["colorHandling"], "separations", "{mode}");
+
+        // So Print One Copy of the CMYK document again still prints the four plates.
+        session.execute("file.new", json!({"width": 5, "height": 4, "mode": "cmyk"})).unwrap();
+        let again = dir.path().join(format!("{mode}-again.pdf"));
+        let result = session.execute("file.printOneCopy", json!({"output": again, "dryRun": true})).unwrap();
+        assert_eq!(result["color"]["colorHandling"], "separations", "{mode}");
+        assert!(String::from_utf8_lossy(&std::fs::read(&again).unwrap()).contains("/Count 4"), "{mode}");
+        let index = session.documents().len() - 2;
+        session.set_active(index);
 
         // Separations asked for by name on this document are still refused.
         let asked = session.execute("file.printOneCopy", json!({"colorHandling": "separations", "dryRun": true}));
