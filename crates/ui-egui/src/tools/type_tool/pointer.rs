@@ -436,6 +436,10 @@ pub(crate) fn create_layer(app: &mut PhotocraftApp, mut p: serde_json::Value, ta
             let _ = app.session.restore_layer_selection(*active, selected, *anchor);
         }
         app.ui.type_mask_layer_changes = Some(app.session.active_layer_changes());
+        // The session's one state is the mask's from the start, not a New Type Layer (#12071).
+        if let Some(st) = app.session.active_mut() {
+            st.history.set_current_label(photocraft_engine::type_mask_cmds::TYPE_MASK_LABEL);
+        }
     }
     // Like Photoshop: the placeholder is selected, so typing replaces it.
     app.ui.text_edit = Some(TextEdit { layer: id, document: active_doc_id(app), caret: n, anchor: 0, session: key, created: true, mask });
