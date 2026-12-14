@@ -111,6 +111,32 @@ fn dragging_the_one_widget_rounds_every_corner_in_one_step() {
 }
 
 #[test]
+fn dragging_past_the_tightest_corner_keeps_one_radius_for_every_corner() {
+    // The box is 200 × 100, so the five corners take different most: the one widget's own corner (the top
+    // one) takes far more than the side ones. A drag far past the tightest corner's most stays within it.
+    let mut app = app(5, 20.0);
+    let id = active(&app);
+    let LiveShape::Polygon { rect, sides, star_ratio, fills_box, .. } = live_of(&app, id) else { panic!("a live polygon") };
+    let live = LiveShape::Polygon { rect, sides, star_ratio, corner_radius: 0.0, fills_box };
+    let v = vertices(&app, id);
+    let n = v.len();
+    let most: Vec<f64> = (0..n).map(|i| shapes::fillet(v[(i + n - 1) % n], v[i], v[(i + 1) % n], 1e12).expect("a corner").radius).collect();
+    let tightest = most.iter().copied().fold(f64::INFINITY, f64::min);
+    let own = most[0];
+    assert!(own > tightest + 1.0, "the widget's corner takes more than the tightest: {most:?}");
+    assert_eq!(super::shared_radius(&live, own), tightest);
+    let (_, at) = the_widget(&app);
+    let (before, to) = (at, [at[0], at[1] + 60.0]);
+    testing::press(&mut app, before, NONE);
+    testing::move_to(&mut app, [at[0], at[1] + 30.0], NONE);
+    testing::move_to(&mut app, to, NONE);
+    testing::release(&mut app, to, NONE);
+    let LiveShape::Polygon { corner_radius, .. } = live_of(&app, id) else { panic!("a live polygon") };
+    assert!(corner_radius > 20.0, "the radius grew: {corner_radius}");
+    assert!(corner_radius <= tightest + 1e-6, "no corner is asked for more than it takes: {corner_radius} against {tightest}");
+}
+
+#[test]
 fn a_rectangle_keeps_its_four_widgets() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.session.execute("file.new", json!({"width": 300, "height": 200})).unwrap();

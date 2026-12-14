@@ -315,3 +315,23 @@ fn on_a_corner_radius_widget_opens_nothing() {
     assert!(!open_at(h.state_mut(), Tool::Rectangle, Mods::NONE, at, widget, None));
     entries_at(&mut h, Tool::Rectangle, EMPTY);
 }
+
+#[test]
+fn on_a_polygons_one_corner_radius_widget_opens_nothing() {
+    // An unfilled five-sided polygon has one widget, below its top vertex: its corners alone make no
+    // outline, but a right-click inside the shape, off its stroke, still keeps the widget's nothing.
+    let mut app = with_tool(document(), Tool::Rectangle, VectorMode::Shape);
+    app.ui.tool_options.shape_fill = false;
+    app.ui.tool_options.stroke_width = 2.0;
+    let rect = craft::behavior::kurbo::Rect::new(40.0, 40.0, 120.0, 120.0);
+    let shape = ShapeGeometry::Polygon { rect, sides: 5, star_ratio: 1.0 };
+    crate::vector_ui::create_geometry(&mut app, &shape, crate::vector_ui::kind_of(Tool::Polygon), None).unwrap();
+    let mut h = harness(app);
+    let targets = crate::shape_controls::corner_targets(h.state());
+    assert_eq!(targets.iter().map(|t| t.corners.len()).collect::<Vec<_>>(), [1], "the polygon shows one widget");
+    let widget = [80.0, 60.0];
+    let st = h.state().session.active().unwrap();
+    assert!(crate::vector_ui::pick_shape_at(&st.doc, widget, crate::path_components::press_tolerance(h.state())).is_none());
+    opens_nothing(&mut h, [widget[0] as f32, widget[1] as f32], "on the polygon's widget");
+    entries_at(&mut h, Tool::Rectangle, EMPTY);
+}
