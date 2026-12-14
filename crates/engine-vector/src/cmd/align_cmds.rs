@@ -441,22 +441,23 @@ fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
         // compensation over their overlaps), as in Photomerge.
         let opt = BlendOptions { seamless, gains: seamless, geometry: None, masks: &masks, budget: None };
         let b = seam_blend(surfs, area, &order, opt, None)?;
-        let weights: Vec<Vec<f32>> = b.layers.iter().map(|(_, m)| m.read_region(area)).collect();
-        let blended = seamless.then(|| {
-            let mut pixels = b.composite.read_region(area);
-            if vector_masks > 0 && fmt.alpha {
-                // The selected source remains visible through its vector mask. At
-                // partial coverage, let it supply the edge once instead of stacking
-                // the same alpha in the merged layer above it.
-                let n = fmt.channels();
-                for (i, pixel) in pixels.chunks_exact_mut(n).enumerate() {
-                    if pixel[n - 1] < 1.0 && weights.iter().zip(&masks).any(|(w, m)| m.is_some() && w[i] > 0.0) {
-                        pixel[n - 1] = 0.0;
+        let mut weights: Vec<Vec<f32>> = b.layers.iter().map(|(_, m)| m.read_region(area)).collect();
+        let blended = seamless.then(|| b.composite.read_region(area));
+        if vector_masks > 0
+            && fmt.alpha
+            && let Some(pixels) = &blended
+        {
+            // At partial coverage the tone-corrected composite alone must supply
+            // the pixel. Showing any source beneath it would apply alpha twice.
+            let n = fmt.channels();
+            for mask in &mut weights {
+                for (weight, pixel) in mask.iter_mut().zip(pixels.chunks_exact(n)) {
+                    if pixel[n - 1] < 1.0 {
+                        *weight = 0.0;
                     }
                 }
             }
-            pixels
-        });
+        }
         (weights, blended)
     };
     // The depth map: the layer each pixel is sharpest in, from the focus volume guided by the

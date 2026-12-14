@@ -231,6 +231,11 @@ fn panorama_preserves_coverage_where_a_vector_mask_hides_the_other_layer() {
     };
     let left = layer(&mut s, "Left", Rect::new(0, 0, 240, 100), [0.2, 0.3, 0.8, 1.0]);
     let right = layer(&mut s, "Right", Rect::new(160, 0, 400, 100), [0.9, 0.6, 0.2, 1.0]);
+    s.edit("Soft edge", |doc, _| {
+        doc.layer_mut(left).unwrap().surface_mut().unwrap().fill_rect(Rect::new(159, 0, 160, 100), &[0.2, 0.3, 0.8, 0.3]);
+        Ok(())
+    })
+    .unwrap();
     let path = json!({"subpaths": [{"closed": true, "knots": [[240.75, 0], [400, 0], [400, 100], [240.75, 100]]}]});
     s.execute("layer.vectorMask.add", json!({"layer": right.0, "path": path})).unwrap();
     select(&mut s, &[left, right]);
@@ -250,6 +255,8 @@ fn panorama_preserves_coverage_where_a_vector_mask_hides_the_other_layer() {
     assert_eq!(sample(&s), before);
 
     s.execute("edit.autoBlendLayers", json!({"method":"panorama"})).unwrap();
+    let edge = photocraft_compose::render(&s.active().unwrap().doc, Rect::new(159, 50, 160, 51)).px[0];
+    assert!((edge[3] - 0.3).abs() < 1.0 / 255.0, "unmasked edge: {edge:?}");
     let seamless = sample(&s);
     assert!((seamless[80][3] - before[80][3]).abs() < 1.0 / 255.0, "seamless coverage: {:?}", seamless[80]);
 }
