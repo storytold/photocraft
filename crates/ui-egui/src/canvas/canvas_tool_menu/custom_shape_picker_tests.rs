@@ -117,7 +117,13 @@ fn a_pick_in_the_popover_sets_the_tools_shape() {
     let p = screen_of(h.state(), [150.0, 100.0]);
     right_click(&mut h, p, Modifiers::NONE);
     // This is thumbnail-selection setup, so use the grid's explicit Expand action on its actual header.
-    let headers: Vec<_> = h.query_all_by_label(&group).filter(|node| node.accesskit_node().data().is_expanded().is_some()).collect();
+    let headers: Vec<_> = h
+        .query_all_by_label(&group)
+        .filter(|node| {
+            matches!(node.accesskit_node().role(), egui::accesskit::Role::Heading | egui::accesskit::Role::ListBoxOption)
+                && node.accesskit_node().data().is_expanded().is_some()
+        })
+        .collect();
     assert_eq!(headers.len(), 1, "one actual expandable folder");
     let (target_node, target_tree) = headers[0].accesskit_node().locate();
     h.event(egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {

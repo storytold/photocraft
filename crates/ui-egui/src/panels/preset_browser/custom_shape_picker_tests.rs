@@ -120,11 +120,19 @@ fn single_click_picks_without_closing_and_secondary_click_does_not_pick_at_eithe
         assert!(h.query_all_by_label(second.as_str()).next().is_some(), "the folder remains open at this entrypoint");
         click(&mut h, &second, PointerButton::Secondary);
         assert_eq!(h.state().ui.presets_ui.shape(), first, "right-click does not select another shape");
-        // A context menu, if supplied by the shared picker, must not turn Escape into a shape choice.
-        // An outside click dismisses the picker and any nested menu without assuming a menu's key policy.
-        button(&mut h, Pos2::new(1190.0, 890.0), PointerButton::Primary, true);
-        button(&mut h, Pos2::new(1190.0, 890.0), PointerButton::Primary, false);
+        // The standard preset row menu is a separate top overlay: its Escape closes that menu,
+        // not its parent picker. Test that real routing first, then the picker's own outside dismissal.
+        assert_eq!(h.query_all_by_role(Role::Menu).count(), 1, "secondary click opens the standard row menu");
+        escape(&mut h);
+        assert!(h.query_all_by_role(Role::Menu).next().is_none(), "Escape closes the nested row menu");
+        let parent = popup(&h)?;
+        assert_eq!(h.state().ui.presets_ui.shape(), first, "cancelling the menu keeps the chosen shape");
+        let outside = Pos2::new(1190.0, 890.0);
+        assert!(!parent.contains(outside), "the dismissal press is outside the actual picker: {parent:?}");
+        button(&mut h, outside, PointerButton::Primary, true);
+        button(&mut h, outside, PointerButton::Primary, false);
         h.run_steps(4);
+        assert!(h.query_all_by_role(Role::Dialog).next().is_none(), "outside press closes the picker at either entrypoint");
         assert_eq!(h.state().session.active().ok_or("missing document")?.history.entries().len(), history);
         if canvas {
             assert!(shape_popover_at(h.state()).is_none());
