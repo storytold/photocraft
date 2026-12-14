@@ -461,6 +461,7 @@ fn small_frame_start_uses_a_large_covering_composite_in_the_background() {
         })
         .unwrap();
     app.session.execute("layer.new.layer", json!({})).unwrap();
+    let covering = app.session.active().unwrap().active_layer.unwrap();
     app.session
         .edit("bound the covering composite", |doc, active| {
             let pixels = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
@@ -493,6 +494,15 @@ fn small_frame_start_uses_a_large_covering_composite_in_the_background() {
         matches!(app.transform_preview.as_ref().unwrap().preparation, preview::Preparation::Pending(_)),
         "the expensive covering composite prepares asynchronously"
     );
+    move_box(&mut app, 12.0, 0.0);
+    let moved = corners([20.0, 8.0, 36.0, 24.0]);
+    assert_eq!(quad_of(open(&app)), moved, "the Frame gesture responds before covering bounds finish");
+    preview::finish_preview(&mut app, &ctx, true);
+    assert!(preview_ready(&app), "the existing worker path installs the covering preview");
+    assert_eq!(quad_of(open(&app)), moved, "installing the preview preserves the gesture");
+    let above = app.transform_preview.as_ref().unwrap().above.as_ref().expect("covering layers remain in the preview");
+    assert_eq!(above.ids, [covering]);
+    assert!(above.shown.is_some(), "the covering composite remains available after asynchronous preparation");
 }
 
 // ---- Commit and cancel ----
