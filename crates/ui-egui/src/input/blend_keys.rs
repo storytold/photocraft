@@ -34,7 +34,9 @@ pub fn brush_tool_mode(tool: Tool, mode: BlendMode) -> BlendMode {
 }
 
 /// A painting tool's options-bar Mode menu in order, `None` being Clear (after Dissolve, on the
-/// tools Photoshop offers it on). `None` for a tool without a blend mode control.
+/// tools Photoshop offers it on). `None` for a tool without a blend mode control. The Art History
+/// Brush's list is here so its options bar can draw it; the keys below find no rows of its own in
+/// the Shift+right-click menu, so they keep picking nothing for it (#18329).
 pub fn tool_modes(tool: Tool) -> Option<Vec<Option<BlendMode>>> {
     let layer = || BlendMode::LAYER_MODES.iter().copied().map(Some).collect::<Vec<_>>();
     Some(match tool {
@@ -44,7 +46,7 @@ pub fn tool_modes(tool: Tool) -> Option<Vec<Option<BlendMode>>> {
             modes.insert(at, None);
             modes
         }
-        Tool::Gradient | Tool::CloneStamp | Tool::PatternStamp | Tool::HistoryBrush => layer(),
+        Tool::Gradient | Tool::CloneStamp | Tool::PatternStamp | Tool::HistoryBrush | Tool::ArtHistoryBrush => layer(),
         Tool::Healing => HEALING_MODES.iter().copied().map(Some).collect(),
         _ => return None,
     })
@@ -69,7 +71,7 @@ fn target(tool: Tool) -> Target {
         return Target::Tool;
     }
     match tool {
-        Tool::SpotHealing | Tool::Blur | Tool::Sharpen | Tool::Smudge | Tool::ArtHistoryBrush => Target::Nothing,
+        Tool::SpotHealing | Tool::Blur | Tool::Sharpen | Tool::Smudge => Target::Nothing,
         // Its ⇧⌥ letters set the active layer's mode and leave the tool's own Mode (#11928).
         Tool::ColorReplacement => Target::LayerLetters(&[BlendMode::Normal, BlendMode::Multiply, BlendMode::Hue, BlendMode::Luminosity]),
         // Photoshop's ⇧⌥S/M/H pick the Dodge and Burn Range and ⇧⌥D/S the Sponge's mode: never

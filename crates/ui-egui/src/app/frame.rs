@@ -289,6 +289,7 @@ impl PhotocraftApp {
         if options_place != self.workspaces.options_place {
             let _ = crate::workspace_ui::set_options_place(self, options_place);
         }
+        crate::dialogs::full_screen_notice::finish_cycle(self, &ctx);
         // The Properties Reset session starts anew once the panel was not shown (`properties_hidden`).
         // Home shows no dock, so no Properties panel either.
         if home || !crate::panel_docking::is_front(self, "properties") {

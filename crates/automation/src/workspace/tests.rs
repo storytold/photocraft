@@ -1012,6 +1012,9 @@ fn automation_rejects_ambient_path_commands_and_preferences() {
         ("layer.layerStyle.contours.save", serde_json::json!({"path": "/outside/set.shc"})),
         ("curves.presets.save", serde_json::json!({"path": "/outside/Curve.pcrv", "curves": {"points": [[0, 0], [255, 255]]}})),
         ("curves.presets.load", serde_json::json!({"path": "/outside/Curve.pcrv"})),
+        ("tool.presets.load", serde_json::json!({"path": "/outside/Tools.pcpresets"})),
+        ("tool.presets.save", serde_json::json!({"path": "/outside/Tools.pcpresets"})),
+        ("tool.presets.save", serde_json::json!({"path": "/outside/Tools.pcpresets", "listOnly": true})),
     ] {
         assert!(authorize_engine_command(id, &params).is_err(), "{id}: {params}");
     }
@@ -1028,6 +1031,8 @@ fn automation_rejects_ambient_path_commands_and_preferences() {
         ("style.presets.importAsl", serde_json::json!({"data": "QUJD"})),
         ("style.presets.exportAsl", serde_json::json!({"group": "Basics"})),
         ("layer.layerStyle.contours.load", serde_json::json!({"data": "QUJD"})),
+        ("tool.presets.load", serde_json::json!({"data": "QUJD"})),
+        ("tool.presets.save", serde_json::json!({})),
         ("layer.layerStyle.contours.save", serde_json::json!({"names": ["a"]})),
         ("curves.presets.load", serde_json::json!({"data": "QUJD"})),
         ("curves.presets.save", serde_json::json!({"curves": {"points": [[0, 0], [255, 255]]}})),
