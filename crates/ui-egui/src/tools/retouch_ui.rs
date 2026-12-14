@@ -530,12 +530,20 @@ const ART_HISTORY_HOLD_MAX: usize = 250;
 /// A press held still for less than this (ms) is a click, which paints at its point alone, as
 /// Shift-click does (#12627); a longer hold starts its new strokes counted from the press.
 const ART_HISTORY_CLICK_MS: f64 = 200.0;
+/// Once the pointer has moved during a press, new strokes start ten times as often, moving or
+/// held, until release (#18332).
+const ART_HISTORY_FAST_MS: f64 = ART_HISTORY_HOLD_MS / 10.0;
+/// New strokes at the fast rate per press: about 4 s of them.
+const ART_HISTORY_FAST_MAX: usize = 2500;
 
 /// The points an Art History Brush press commits. Where the pointer was held still (its repeats,
 /// `canvas::stroke_wants_time`), new strokes keep starting inside the circle of diameter Area
 /// around it, one per `ART_HISTORY_HOLD_MS` held, as in Photoshop (#12625): the engine paints
-/// nothing for a repeated point. The R2 low-discrepancy sequence, one for the whole press, spreads
-/// them evenly over the circle at any hold length, and the same press replays the same.
+/// nothing for a repeated point. Once the pointer has left the press point, they start one per
+/// `ART_HISTORY_FAST_MS` of the press's time from then on, around wherever the pointer is, moving
+/// or still, until release (#18332): how many depends on the time, not on how many moves arrive.
+/// The R2 low-discrepancy sequence, one for the whole press, spreads them evenly over the circle
+/// at any hold length, and the same press replays the same.
 ///
 /// The engine refuses a stroke of more than `MAX_DABS` points (its `MAX_POINTS` is the same) or
 /// dabs, one per `spacing_px` of the path, or whose dabs cover more than `MAX_COVERAGE`, so the
@@ -572,47 +580,65 @@ fn art_history_points(app: &PhotocraftApp, points: &[[f64; 3]], o: &crate::state
     // Every dab lies within `halo` of the points' box, and the engine adds one pixel around the
     // dabs' bounds, so a new start that keeps this estimate under `MAX_COVERAGE` cannot get the
     // press refused.
-    let halo = halo_radius(app.session.tools.brush.size, style).map_or(f64::INFINITY, |h| f64::from(h) + 1.0);
+    let halo = halo_radius(app.session.tools.brush.size, style).map_or(f64::INFINITY, |h| f64::from(h) + 4.0);
     let grow = |b: [f64; 4], q: &[f64; 3]| [b[0].min(q[0]), b[1].min(q[1]), b[2].max(q[0]), b[3].max(q[1])];
     let fits = |b: [f64; 4]| (b[2] - b[0] + 2.0 * halo).ceil() * (b[3] - b[1] + 2.0 * halo).ceil() <= MAX_COVERAGE as f64;
     let mut bounds = points.iter().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], grow);
+    // The press's burst reaches over the Area circle around it.
+    if let Some(p) = points.first() {
+        bounds = grow(grow(bounds, &[p[0] - r, p[1] - r, 0.0]), &[p[0] + r, p[1] + r, 0.0]);
+    }
     let mut out: Vec<[f64; 3]> = Vec::with_capacity(points.len());
     let mut k = 0usize;
     // The held point, when the hold began, and the strokes it started.
     let mut hold: Option<([f64; 3], f64, usize)> = None;
+    // When the pointer first left the press point, and the strokes started since at the fast rate.
+    let mut moved_at: Option<f64> = None;
+    let mut fast = 0usize;
     for (i, q) in points.iter().enumerate() {
         let t = app.stylus.point_ms(i);
-        match &mut hold {
-            Some((h, since, n)) if near(q, h) => {
+        if !hold.is_some_and(|(h, _, _)| near(q, &h)) {
+            // The drag moves on from a hold that started new strokes: back to the held point
+            // first, so the path to the next point does not cut across from the last start.
+            // Its way is the reserve the first start added.
+            if let Some((h, _, _)) = hold.filter(|&(_, _, n)| n > 0) {
+                out.push(h);
+            }
+            hold = Some((*q, t, 0));
+            out.push(*q);
+        }
+        // A point at the press point itself, without a position change, keeps the slow rate.
+        if moved_at.is_none() && points.first().is_some_and(|p| !near(q, p)) {
+            moved_at = Some(t);
+        }
+        let Some((h, since, n)) = hold.as_mut() else { continue };
+        let mut new = match moved_at {
+            Some(m) => (((t - m) / ART_HISTORY_FAST_MS) as usize).min(ART_HISTORY_FAST_MAX).saturating_sub(fast),
+            None => {
                 let held = t - *since;
                 let due = if held < ART_HISTORY_CLICK_MS { 0 } else { ((held / ART_HISTORY_HOLD_MS) as usize).min(ART_HISTORY_HOLD_MAX) };
-                // One point is kept back for the return to the held point, when the drag moves on.
-                while *n < due && room > 1 {
-                    let kf = (k + 1) as f64;
-                    let (a, d) = ((kf * R2.0).fract() * std::f64::consts::TAU, r * (kf * R2.1).fract().sqrt());
-                    let p = [h[0] + d * a.cos(), h[1] + d * a.sin(), h[2]];
-                    // The first new start also lengthens the way on to the next drag point, by r at most.
-                    let cost = (out.last().map_or(0.0, |l| dist(l, &p)) + if *n == 0 { r } else { 0.0 }) / spacing;
-                    let grown = grow(bounds, &p);
-                    if dabs + cost > MAX_DABS as f64 || (grown != bounds && !fits(grown)) {
-                        room = 0;
-                        break;
-                    }
-                    bounds = grown;
-                    (dabs, room, k, *n) = (dabs + cost, room - 1, k + 1, *n + 1);
-                    out.push(p);
-                }
+                due.saturating_sub(*n)
             }
-            _ => {
-                // The drag moves on from a hold that started new strokes: back to the held point
-                // first, so the path to the next point does not cut across from the last start.
-                // Its way is the reserve the first start added.
-                if let Some((h, _, _)) = hold.filter(|&(_, _, n)| n > 0) {
-                    out.push(h);
-                }
-                hold = Some((*q, t, 0));
-                out.push(*q);
+        };
+        // One point is kept back for the return to the held point, when the drag moves on.
+        while new > 0 && room > 1 {
+            let kf = (k + 1) as f64;
+            let (a, d) = ((kf * R2.0).fract() * std::f64::consts::TAU, r * (kf * R2.1).fract().sqrt());
+            let p = [h[0] + d * a.cos(), h[1] + d * a.sin(), h[2]];
+            // The first new start also lengthens the way on to the next drag point, by r at most.
+            let cost = (out.last().map_or(0.0, |l| dist(l, &p)) + if *n == 0 { r } else { 0.0 }) / spacing;
+            let grown = grow(bounds, &p);
+            if dabs + cost > MAX_DABS as f64 || (grown != bounds && !fits(grown)) {
+                room = 0;
+                break;
             }
+            bounds = grown;
+            (dabs, room, k, *n) = (dabs + cost, room - 1, k + 1, *n + 1);
+            if moved_at.is_some() {
+                fast += 1;
+            }
+            new -= 1;
+            out.push(p);
         }
     }
     out
@@ -1330,3 +1356,7 @@ mod remove_pending_controls_tests;
 #[cfg(test)]
 #[path = "art_history_hold_tests.rs"]
 mod art_history_hold_tests;
+
+#[cfg(test)]
+#[path = "art_history_move_rate_tests.rs"]
+mod art_history_move_rate_tests;
