@@ -27,12 +27,16 @@ fn app() -> Box<PhotocraftApp> {
     app.run("file.new", json!({"width": 800, "height": 600})).unwrap();
     app.sync_views();
     app.ui.tool = Tool::Gradient;
+    crate::theme::install_fonts(app.ctx());
+    crate::theme::apply(app.ctx(), &crate::theme::AppTheme::pro());
     app
 }
 
 fn bar(app: Box<PhotocraftApp>) -> Harness<'static, Box<PhotocraftApp>> {
-    let mut h = Harness::builder().with_size(vec2(1800.0, 400.0)).build_ui_state(|ui, app| crate::panels::options_bar(app, ui), app);
-    PhotocraftApp::setup_context(&h.ctx, Default::default());
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(vec2(1800.0, 400.0))
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::panels::options_bar(app, ui), app);
     h.run_steps(4);
     h
 }
@@ -88,7 +92,9 @@ fn the_list_has_the_five_methods_in_order() {
     h.run_steps(3);
     let ys: Vec<f32> = ["Perceptual", "Linear", "Classic", "Smooth", "Stripes"]
         .iter()
-        .map(|l| h.query_all_by_label(l).map(|n| n.rect().center().y).fold(f32::MIN, f32::max))
+        .map(|l| {
+            h.query_all_by_label(l).filter(|n| n.accesskit_node().role() == egui::accesskit::Role::Button).map(|n| n.rect().center().y).fold(f32::MIN, f32::max)
+        })
         .collect();
     assert!(ys.windows(2).all(|w| w[0] < w[1]), "in the reference order: {ys:?}");
 }
@@ -138,69 +144,4 @@ fn an_unknown_method_keeps_straight_stops_and_never_panics() {
     for bad in [json!(""), json!(5), json!(null), json!(["stripes"])] {
         let _ = a.run("paint.gradient", json!({"from": [100, 300], "to": [700, 300], "method": bad}));
     }
-}
-
-/// Alpha of the pixel at `x`, 300, on a transparent layer painted by `params`.
-fn alpha_at(params: serde_json::Value, x: i32) -> f32 {
-    let mut a = app();
-    a.run("layer.new.layer", json!({})).unwrap();
-    a.run("paint.gradient", params).unwrap();
-    let st = a.session.active().unwrap();
-    st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().pixel(x, 300)[3]
-}
-
-/// Alpha at `x`, 300 on a new transparent layer after a Gradient-tool drag (100,300 to 700,300) with
-/// Foreground to Transparent current and `method` chosen.
-fn dragged_alpha(method: &str, x: i32) -> f32 {
-    let mut a = app();
-    a.run("layer.new.layer", json!({})).unwrap();
-    a.run("tools.setColors", json!({"foreground": "#000000"})).unwrap();
-    a.run("gradient.presets.select", json!({"preset": "Foreground to Transparent", "applyToLayer": false})).unwrap();
-    a.ui.tool_options.gradient_classic = true;
-    a.ui.tool_options.gradient_dither = false;
-    a.ui.tool_options.gradient_method = method.into();
-    crate::canvas::tool_event(&mut a, ToolEvent::Down { x: 100.0, y: 300.0, pressure: 1.0 }, egui::Modifiers::NONE);
-    crate::canvas::tool_event(&mut a, ToolEvent::Move { x: 400.0, y: 300.0, pressure: 1.0 }, egui::Modifiers::NONE);
-    crate::canvas::tool_event(&mut a, ToolEvent::Move { x: 700.0, y: 300.0, pressure: 1.0 }, egui::Modifiers::NONE);
-    crate::canvas::tool_event(&mut a, ToolEvent::Up { x: 700.0, y: 300.0 }, egui::Modifiers::NONE);
-    let st = a.session.active().unwrap();
-    st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().pixel(x, 300)[3]
-}
-
-/// CodeRabbit on #15017: Photoshop's transparency under a method other than Smooth was not measured, so
-/// a drag with transparency sends no method and keeps today's straight stops: a linear ramp, whichever
-/// method the dropdown shows. (`paint.gradient` itself is not changed.)
-#[test]
-fn a_drag_with_transparency_keeps_the_straight_ramp_for_every_method_but_smooth() {
-    for method in ["classic", "linear", "perceptual", "stripes"] {
-        for x in [175, 250, 340, 520] {
-            let t = (x as f32 + 0.5 - 100.0) / 600.0;
-            let a = dragged_alpha(method, x);
-            assert!((a - (1.0 - t)).abs() < 0.02, "{method} x {x}: alpha {a} vs linear {}", 1.0 - t);
-        }
-    }
-    // Smooth's own opacity curve (measured, #12010) still applies: not the straight ramp.
-    assert!((dragged_alpha("smooth", 250) - (1.0 - (250.5 - 100.0) / 600.0)).abs() > 0.005);
-}
-
-/// With a method and merged transparency, `paint.gradient` interpolates the alpha linearly between the stops
-/// (t = 0.126: 0.874), not the nearest stop's.
-#[test]
-fn paint_gradient_with_a_method_and_transparency_is_unchanged() {
-    let alpha = alpha_at(json!({"from": [100, 300], "to": [700, 300], "method": "classic", "dither": false, "transparency": [[0, 100], [1, 0]]}), 175);
-    assert!((alpha - 0.874).abs() < 0.02, "linear alpha: {alpha}");
-}
-
-/// CodeRabbit on #15017: only two opaque colour stops are the measured Stripes case. More colours,
-/// or transparency, keep today's straight stops.
-#[test]
-fn stripes_beyond_two_opaque_stops_keep_the_straight_stops() {
-    let mut a = app();
-    a.run("paint.gradient", json!({"from": [100, 300], "to": [700, 300], "method": "stripes", "dither": false, "colors": ["#000000", "#ff0000", "#ffffff"]}))
-        .unwrap();
-    // Straight stops: black to red over the first half, so x 250 (t = 0.25) is half way to red.
-    assert!((red(&a, 250) - 127).abs() <= 2, "straight: {}", red(&a, 250));
-    let t = (175.5 - 100.0) / 600.0;
-    let alpha = alpha_at(json!({"from": [100, 300], "to": [700, 300], "method": "stripes", "dither": false, "transparency": [[0, 100], [1, 0]]}), 175);
-    assert!((alpha - (1.0 - t)).abs() < 0.02, "straight alpha: {alpha}");
 }

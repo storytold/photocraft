@@ -1390,6 +1390,14 @@ impl StrokeRenderer {
         self.generator.wants_time()
     }
 
+    /// Use the airbrush clock only while the pointer rests. Moving samples retain the untimed
+    /// smoothing and distance spacing of an Erase to History drag.
+    #[must_use]
+    pub fn with_stationary_airbrush(mut self) -> Self {
+        self.generator.use_stationary_airbrush();
+        self
+    }
+
     /// See [`DabGenerator::build_up_wants_time`].
     pub fn build_up_wants_time(&self) -> bool {
         self.generator.build_up_wants_time()

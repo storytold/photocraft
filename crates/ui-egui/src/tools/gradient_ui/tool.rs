@@ -113,6 +113,15 @@ struct GradientTool<'a> {
     state: &'a mut GradientDraw,
 }
 
+/// `useTransparency` of a gradient drag: the Transparency checkbox's stored value only while the checkbox is shown
+/// (Classic gradient, no gradient fill layer selected). A drag into a target the live gradient never takes (an alpha
+/// channel, the Quick Mask) can take the classic path with the live mode chosen, and must not carry an off value the
+/// user can no longer see (#12009).
+fn use_transparency(app: &PhotocraftApp) -> bool {
+    let o = &app.ui.tool_options;
+    !(o.gradient_classic && !super::fill_layer_active(app)) || o.gradient_transparency
+}
+
 /// The document point under screen position `pos`.
 fn doc_at(cx: &ToolContext<'_>, pos: Pos2) -> Option<[f32; 2]> {
     let p = cx.space()?.view.to_doc(pos);
@@ -160,7 +169,7 @@ fn commit(app: &mut PhotocraftApp, from: [f32; 2], to: [f32; 2], redraw: Option<
     let mode = if o.gradient_behind && target == json!("pixels") { "behind" } else { o.gradient_blend_mode.label() };
     let params = json!({
         "from": from, "to": to, "style": o.gradient_style, "reverse": o.gradient_reverse, "dither": o.gradient_dither,
-        "opacity": o.fill_opacity, "mode": mode, "target": target, "classic": o.gradient_classic, "method": o.gradient_method,
+        "method": o.gradient_method, "useTransparency": use_transparency(app), "opacity": o.fill_opacity, "mode": mode, "target": target, "classic": o.gradient_classic,
     });
     let status = (app.ui.status.clone(), app.ui.status_error);
     let result = app.run("paint.gradient", params);

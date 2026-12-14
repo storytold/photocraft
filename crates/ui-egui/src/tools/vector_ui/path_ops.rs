@@ -382,6 +382,34 @@ pub(crate) fn free_transform_path(app: &PhotocraftApp) -> Option<(Value, Path)> 
     Some((params, path))
 }
 
+/// The path the image task bar's Free Transform icon transforms instead of the layer, whatever the
+/// tool (#19686), and `path.transform`'s params that name it, as [`free_transform_path`] builds them.
+/// On the Background, the work or saved path active in the Paths panel; on another pixel layer, the
+/// work or saved path a selected component belongs to (the one Path Selection edits). Other layers
+/// and states were not measured and give `None`, so the icon keeps transforming the layer.
+pub(crate) fn task_bar_free_transform_path(app: &PhotocraftApp) -> Option<(Value, Path)> {
+    let st = app.session.active()?;
+    let id = st.active_layer?;
+    if !matches!(st.doc.layer(id)?.content, LayerContent::Raster(_)) {
+        return None;
+    }
+    let (target, path) = target_path(app)?;
+    if !matches!(target, PathRef::Work | PathRef::Saved(_)) {
+        return None;
+    }
+    if st.doc.is_background(id) {
+        selected_document_geometry(app)?;
+    } else if crate::path_components::selected(app)?.0 != target {
+        return None;
+    }
+    path.control_bounds()?;
+    let mut params = target.params(app);
+    if let Some(anchors) = free_transform_anchor_selection(app, target, &path) {
+        params.as_object_mut()?.insert("anchors".into(), json!(anchors));
+    }
+    Some((params, path))
+}
+
 /// The anchors Free Transform Points acts on: the tool's own anchor selection of the path the box
 /// transforms, in the configuration the reference application was measured in. `None` keeps the
 /// whole-path transform. Every index addresses a knot of `path` and the selection is still the one

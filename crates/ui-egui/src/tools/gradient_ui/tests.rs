@@ -93,6 +93,10 @@ fn classic_drag_preserves_preset_transparency_at_all_depths() {
     }
 }
 
+/// The Classic blend mode and opacity apply to classic drags only: a live drag makes a Normal,
+/// full-opacity fill layer whatever Classic holds, and a classic drag adds no layer and blends
+/// its pixels per mode.
+
 #[test]
 fn sidebar_transparent_preset_reaches_classic_canvas_over_existing_art() {
     use egui_kittest::{Harness, kittest::Queryable};
@@ -117,9 +121,6 @@ fn sidebar_transparent_preset_reaches_classic_canvas_over_existing_art() {
     assert_eq!(st.doc.layers[0].surface().unwrap().pixel(100, 60), vec![1.0, 0.0, 0.0, 1.0], "existing art is unchanged");
 }
 
-/// The Classic blend mode and opacity apply to classic drags only: a live drag makes a Normal,
-/// full-opacity fill layer whatever Classic holds, and a classic drag adds no layer and blends
-/// its pixels per mode.
 #[test]
 fn gradient_blend_mode_reaches_classic_drags_not_the_live_fill_layer() {
     use photocraft_color::BlendMode;

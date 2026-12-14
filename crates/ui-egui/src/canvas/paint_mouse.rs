@@ -33,21 +33,21 @@ use crate::state::Tool;
 pub fn sync_tool_brush(app: &mut PhotocraftApp) {
     let tool = app.ui.tool;
     initialize_new_brush(app);
-    if !has_brush_picker(tool) || app.ui.brush_tool == tool {
-        return;
+    if let Some(brush) = brush_for_tool(app, tool) {
+        let outgoing = std::mem::replace(&mut *app.session.tools.brush, brush);
+        finish_brush_switch(app, tool, outgoing);
     }
-    // The live brush is the outgoing tool's, so save it there before the new one takes over: any
-    // edit it made since it was last active is in it, so its copy never goes stale.
+}
+
+/// Prepare the brush for a different painting tool before changing who owns the session brush.
+pub(crate) fn brush_for_tool(app: &PhotocraftApp, tool: Tool) -> Option<BrushSettings> {
+    if !has_brush_picker(tool) || app.ui.brush_tool == tool {
+        return None;
+    }
+    // The live outgoing brush supplies the session fields and defaults for a first use.
     let current = (*app.session.tools.brush).clone();
     let outgoing_tool = app.ui.brush_tool;
-    let mut outgoing = current.clone();
-    if new_brush_pending(app) {
-        // Another tool may be picked before Brush is ever used. Seed only the Brush's saved
-        // slot, leaving the current brush that other tools inherit exactly as it was.
-        brush_pressure_defaults(&mut outgoing);
-    }
-    save_brush(app, outgoing_tool, outgoing);
-    *app.session.tools.brush = match app.ui.tool_brushes.iter().find(|(t, _)| *t == tool) {
+    Some(match app.ui.tool_brushes.iter().find(|(t, _)| *t == tool) {
         Some((_, b)) => {
             // A brush remembered from the previous run holds its stored tips as references:
             // load their full bitmaps (a missing one keeps painting with its preview).
@@ -140,12 +140,23 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
             }
             b
         }
-    };
+    })
+}
+
+/// Save the outgoing tool's brush and give ownership of the session brush to the selected tool.
+pub(crate) fn finish_brush_switch(app: &mut PhotocraftApp, tool: Tool, mut outgoing: BrushSettings) {
+    let outgoing_tool = app.ui.brush_tool;
+    if new_brush_pending(app) {
+        // Another tool may be picked before Brush is ever used. Seed only the Brush's saved
+        // slot, leaving the current brush that other tools inherit exactly as it was.
+        brush_pressure_defaults(&mut outgoing);
+    }
+    save_brush(app, outgoing_tool, outgoing);
     // The picked preset belongs to the outgoing tool's brush: keep it with that tool, and take the
     // incoming tool's own (none for a brush not picked from a preset), so Update Brush can't
     // overwrite one tool's preset with another tool's brush. The engine keeps the set-aside
     // presets, so renaming or deleting a preset updates them too.
-    let (outgoing, incoming) = (format!("{:?}", app.ui.brush_tool), format!("{tool:?}"));
+    let (outgoing, incoming) = (format!("{outgoing_tool:?}"), format!("{tool:?}"));
     let tools = &mut app.session.tools;
     tools.tool_presets.retain(|(t, _)| *t != outgoing);
     if let Some(name) = tools.current_preset.take() {
@@ -583,6 +594,10 @@ pub(crate) fn context_popup(app: &mut PhotocraftApp, tool: Tool, mods: Mods, doc
     }
     if menu::pasteboard_at(app, tool, doc) {
         return Some(ContextPopup::Menu(MenuKind::Pasteboard));
+    }
+    // A pending Perspective Crop quad: Crop / Cancel (#11805).
+    if tool == Tool::PerspectiveCrop && crate::perspective_crop_ui::quad(app).is_some() {
+        return Some(ContextPopup::Menu(MenuKind::PerspectiveCrop));
     }
     // #19567: Alt alone over the image does not open the marquee or lasso selection menu.
     if source == ContextSource::Pointer

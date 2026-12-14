@@ -227,6 +227,7 @@ layer.fill.pattern.set
 type.create
 type.edit
 type.setStyle
+type.pasteTextAttributes
 type.rasterize
 type.info
 type.fonts
@@ -929,6 +930,7 @@ tool.presets.reset
 tool.presets.sortByTool
 tool.presets.convertAll
 tool.presets.convert
+tool.presets.loadSet
 cloneSource.list
 cloneSource.select
 cloneSource.set

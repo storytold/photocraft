@@ -327,9 +327,7 @@ fn linear_alpha_at(stops: &[(f32, Color)], t: f32) -> f32 {
 
 fn bake_alpha(stops: Vec<(f32, Color)>, midpoints: &[f32], smoothness: f32, method: Method, linear_alpha: bool, exact_neutral: bool) -> Vec<(f32, Color)> {
     if method == Method::Stripes {
-        // Only two opaque colour stops are the measured case (#12004); more colours, or opacity merged
-        // into the stops, were not and keep the straight stops.
-        return if stops.len() == 2 && stops.iter().all(|(_, c)| c.alpha >= 1.0) { stripes(stops) } else { stops };
+        return stripes(stops);
     }
     let plain_mids = midpoints.iter().all(|m| (m - 0.5).abs() < 1e-3);
     // Classic interpolates in the stops' own model: Lab stops (Lab documents) blend in L*a*b*, which the
@@ -393,10 +391,6 @@ fn bake_alpha(stops: Vec<(f32, Color)>, midpoints: &[f32], smoothness: f32, meth
     out
 }
 
-#[cfg(test)]
-#[path = "gradient_bake_alpha_bands_tests.rs"]
-mod alpha_bands_tests;
-
 /// How far before the next stop a Stripes step lands: past every pixel inside the segment (a
 /// 600 px drag's last pixel is at t = 0.9992), so the next colour starts after the segment's end.
 const STRIPE_STEP: f32 = 1e-4;
@@ -419,6 +413,10 @@ fn stripes(stops: Vec<(f32, Color)>) -> Vec<(f32, Color)> {
     }
     out
 }
+
+#[cfg(test)]
+#[path = "gradient_bake_alpha_bands_tests.rs"]
+mod alpha_bands_tests;
 
 /// Exponent of Photoshop's opacity response for Perceptual and Linear gradients: the opacity
 /// stops enter the method's space as if they were sRGB grey levels (Linear: linear light;

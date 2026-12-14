@@ -287,13 +287,23 @@ pub(crate) fn end_find_match(app: &mut PhotocraftApp) {
 /// layer or document change that takes the work over implicitly and records nothing for an
 /// unchanged session (#12050).
 fn commit_ending(app: &mut PhotocraftApp, by_user: bool) {
-    app.ui.type_insertion_style = None;
+    if by_user
+        && super::insertion_style::pending(app).is_some_and(|style| style.show_run_font)
+        && let Some((style, _)) = super::options_bar::styles_at(app)
+    {
+        let face = super::selected_style(&style);
+        super::defaults::apply_defaults(app, &json!({"font": style.font_family, "fontStyle": face}));
+    }
     // A box drag in progress keeps the box it reached, as when every move was applied.
     crate::type_box_preview::flush(app);
     crate::type_font_preview::clear(app);
     let current = app.session.active_index();
     let Some(home) = app.ui.text_edit.as_ref().map(|ed| edit_home(app, ed)) else {
-        return commit_here(app, by_user);
+        commit_here(app, by_user);
+        if app.ui.text_edit.is_none() {
+            app.ui.type_insertion_style = None;
+        }
+        return;
     };
     match home {
         Some(home) if Some(home) != current => {
@@ -315,6 +325,12 @@ fn commit_ending(app: &mut PhotocraftApp, by_user: bool) {
             app.ui.text_edit_return_tool = None;
             app.ui.type_mask_layer_changes = None;
         }
+    }
+    // Most commit paths end the edit and discard its caret-only style. A refused in-place glyph
+    // projection deliberately keeps the editor open for retry, so keep the requested insertion
+    // style with that live edit (including a requested font behind a displayed fallback run).
+    if app.ui.text_edit.is_none() {
+        app.ui.type_insertion_style = None;
     }
 }
 
@@ -444,6 +460,14 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
         if let Err(e) = app.run("type.createSelection", params) {
             // The refused step left the document alone: keep today's type layer, so what was typed
             // is not lost with a selection that was never made.
+            //
+            // #12047: the session ends here, so the retained layer takes the name from its text
+            // like every other first commit - the document's generic "Layer N" name was only its
+            // provisional one while the text was being edited.
+            let name = photocraft_engine::type_cmds::layer_name(&text);
+            let _ = app.run("type.edit", json!({"layer": ed.layer, "name": name, "coalesce": ed.session}));
+            // Re-show the refusal after that: the command shell clears an error status on the
+            // next command that succeeds (`app::commands`), which the rename above is.
             app.ui.status = e;
             app.ui.status_error = true;
             return;
@@ -854,6 +878,39 @@ mod indexed_commit_tests {
         }
     }
 
+    #[test]
+    fn refused_glyph_projection_keeps_the_requested_font_for_the_next_insertion() {
+        use super::super::insertion_style;
+        use photocraft_text::fonts::{DEFAULT_FAMILY, MONO_FAMILY};
+        const MISSING: &str = "\u{250}";
+
+        let mut app = app("indexed");
+        open(&mut app, (80.0, 120.0), (80.0, 120.0));
+        type_text(&mut app, "x");
+        let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
+        let other = app.session.active().unwrap().doc.layers.iter().find(|layer| layer.id != id).unwrap().id;
+        app.run("layer.delete", json!({"layer": other.0})).unwrap();
+
+        assert!(insertion_style::set_font(&mut app, &json!({"font": MONO_FAMILY})));
+        type_text(&mut app, MISSING);
+        let pending = app.ui.type_insertion_style.as_ref().unwrap();
+        assert!(pending.show_run_font, "the missing glyph displays its chosen fallback run");
+        assert_eq!(pending.style.font_family, MONO_FAMILY, "the requested font remains the typing choice");
+
+        commit(&mut app);
+        let pending = app.ui.type_insertion_style.as_ref().unwrap();
+        assert!(app.ui.text_edit.is_some(), "the refused projection keeps the in-place edit open");
+        assert!(pending.show_run_font, "the existing fallback run remains the displayed choice");
+        assert_eq!(pending.style.font_family, MONO_FAMILY, "the requested font survives refusal");
+
+        type_text(&mut app, "a");
+        let layer = text_of(&app, id).unwrap();
+        let runs = layer.char_runs();
+        assert_eq!(layer.text, format!("x{MISSING}a"));
+        assert_eq!(runs[0].style.font_family, DEFAULT_FAMILY, "the prior fallback run stays selected");
+        assert_eq!(runs.last().unwrap().style.font_family, MONO_FAMILY, "the next insertion uses the requested font");
+    }
+
     /// #17921: `type.create` is refused in Indexed Color, Bitmap and Multichannel documents, but the
     /// Type tool still clicks, types and shows its text on a working layer there; the commit then
     /// does what it did before (a selection in Indexed Color and Bitmap) or, in Multichannel, makes
@@ -906,6 +963,39 @@ mod indexed_commit_tests {
             commit(&mut column_app);
             assert_eq!(text_layers(&column_app), 1, "{mode}: vertical text keeps its editable layer");
             assert!(selection(&column_app).is_none(), "{mode}: and is not turned into a selection");
+        }
+    }
+
+    /// The refusal branch of the conversion above (#12041): when the commit's
+    /// `type.createSelection` is refused - its `removeLayer` would leave the document with no
+    /// layer at all - `commit_here` keeps the typed layer as a type layer. The session still
+    /// ends there, so the layer takes the name from its text like any other first commit
+    /// (#12047), instead of keeping the provisional "Layer N" it only carried while editing.
+    #[test]
+    fn a_refused_conversion_still_names_the_retained_layer_from_its_text() {
+        for mode in ["indexed", "bitmap"] {
+            let mut app = app(mode);
+            open(&mut app, (80.0, 120.0), (80.0, 120.0));
+            type_text(&mut app, "Hi");
+            let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
+            let name_of = |app: &PhotocraftApp| app.session.active().unwrap().doc.layer(id).unwrap().name.clone();
+            assert_eq!(name_of(&app), "Layer 1", "{mode}: the name is provisional while editing");
+            // Keep the session open and take the document's other layer away: the commit's
+            // conversion with removeLayer would leave no layer at all, which the engine refuses
+            // ("a document must keep at least one layer").
+            let other = app.session.active().unwrap().doc.layers.iter().map(|l| l.id).find(|lid| *lid != id).unwrap();
+            let states_before = states(&app);
+            app.run("layer.delete", json!({"layer": other.0})).unwrap();
+            commit(&mut app);
+            assert!(app.ui.text_edit.is_none(), "{mode}: the commit ends the session");
+            assert!(app.ui.status_error, "{mode}: the refusal is shown in the status bar");
+            assert_eq!(layers(&app), 1, "{mode}: the refused conversion keeps the typed layer");
+            assert_eq!(text_layers(&app), 1, "{mode}: and it is still a type layer");
+            assert!(selection(&app).is_none(), "{mode}: and selects nothing");
+            assert_eq!(name_of(&app), "Hi", "{mode}: the retained layer follows its text, like any first commit");
+            // The refused conversion makes no history state of its own; the delete and the
+            // rename each do (the delete had already ended the typing session's coalesce group).
+            assert_eq!(states(&app), states_before + 2, "{mode}: states after the refused commit: {:?}", states(&app));
         }
     }
 }
