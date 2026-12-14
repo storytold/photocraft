@@ -2,6 +2,8 @@
 //! and Cancel. Crop commits as Enter does, Cancel clears the quad as Esc does; with no quad the
 //! right-click keeps today's behaviour.
 
+use craft::draw::ui::crop::CropLength;
+use craft::ui::runtime::env::UnitKind;
 use serde_json::{Value, json};
 
 use super::*;
@@ -12,6 +14,14 @@ const QUAD: [[f64; 2]; 4] = [[20.0, 20.0], [180.0, 20.0], [180.0, 130.0], [20.0,
 /// A pending quad on the Perspective Crop tool.
 fn set_quad(app: &mut PhotocraftApp) {
     app.canvas_tools.perspective.tool.set(Some(QUAD.map(|[x, y]| craft::behavior::kurbo::Point::new(x, y))));
+}
+
+/// The options bar's W, H and resolution: 120 × 90 px at 150 px/in.
+fn set_size_fields(app: &mut PhotocraftApp) {
+    let fields = &mut app.ui.tool_options.perspective_crop;
+    fields.width = Some(CropLength::new(120.0, UnitKind::Pixels));
+    fields.height = Some(CropLength::new(90.0, UnitKind::Pixels));
+    fields.resolution = "150".into();
 }
 
 /// Opens the Perspective Crop menu for `tool` at a screen point, as the canvas does for a right-click.
@@ -77,6 +87,18 @@ fn crop_commits_as_enter_does() {
     assert_ne!(size(&app), (200, 150), "it cropped");
     assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1, "one undo step");
     assert!(!crate::perspective_crop_ui::pending(&app), "the session ended");
+}
+
+#[test]
+fn crop_keeps_the_options_bars_size_and_resolution() {
+    // The menu's Crop passes W, H and the resolution to the crop, as Enter does.
+    let (mut app, ctx) = app();
+    set_quad(&mut app);
+    set_size_fields(&mut app);
+    right_click(&mut app, &ctx, 100.0, 70.0);
+    assert_eq!(call(&mut app, &ctx, "ui.context.choose", json!({"id": PCROP_COMMIT}))["ok"], true);
+    assert_eq!(size(&app), (120, 90), "the typed size");
+    assert_eq!(app.session.active().unwrap().doc.resolution_dpi, 150.0, "the typed resolution");
 }
 
 #[test]
@@ -158,8 +180,7 @@ fn crop_is_authorized_as_the_perspective_crop_command() {
     // corners and the W, H and resolution fields: a policy that denies it keeps the document as it was.
     let (mut app, ctx) = app();
     set_quad(&mut app);
-    let o = &mut app.ui.tool_options;
-    (o.crop_width, o.crop_height, o.crop_resolution) = ("120 px".into(), "90 px".into(), "150".into());
+    set_size_fields(&mut app);
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let log = std::sync::Arc::clone(&seen);
     app.services.automation_command = Some(Box::new(move |id, params| {
