@@ -4,6 +4,8 @@
 
 use serde_json::{Value, json};
 
+use photocraft_geom::Rect;
+
 use crate::Session;
 
 /// An 80 × 60 document with a painted pixel layer, the active one.
@@ -11,9 +13,13 @@ fn session() -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 80, "height": 60, "background": "white"})).unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
-    s.execute("select.rect", json!({"x": 10, "y": 10, "width": 50, "height": 30})).unwrap();
-    s.execute("edit.fill", json!({"contents": "black"})).unwrap();
-    s.execute("select.deselect", json!({})).unwrap();
+    s.edit("fill", |doc, active| {
+        let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let px = photocraft_raster::from_rgba(&surface.format(), [0.0, 0.0, 0.0, 1.0]);
+        surface.fill_rect(Rect::new(10, 10, 60, 40), &px);
+        Ok(())
+    })
+    .unwrap();
     s
 }
 
