@@ -576,3 +576,42 @@ fn psd_keeps_a_text_path_range() {
     assert!(!path.closed && path.knots.len() == 2, "the whole path is saved: {path:?}");
     assert!((start - 5.0).abs() < 0.01 && (end - 20.0).abs() < 0.01, "{start} {end}");
 }
+
+/// #23731: an imported text layer keeps its preserved `TextIndex` even if a duplicate (which has
+/// `psd_id == None` and cloned `psd_raw`) is placed below it, and the duplicate's fresh `Txt2`
+/// object gets its own clean paragraph runs without inheriting another object's bullet list.
+#[test]
+fn duplicated_text_layer_moved_below_source_keeps_source_txt2_slot() {
+    let mut doc = Document::new("dup", photocraft_geom::Size::new(64, 32), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8);
+    let mut t = layer("AV", &[(2, Kerning::Metrics, 0.0)]);
+    t.runs[0].style.size_pt = 12.0;
+    t.runs[0].style.postscript_name = Some("MyriadPro-Regular".into());
+    t.sync_summary();
+    photocraft_text::TextEngine::new().render_layer(&mut t, doc.resolution_dpi, doc.pixel_format());
+    let raw = photocraft_text::psd::set_text_index(&photocraft_text::psd::build_tysh(&t, doc.resolution_dpi, None).unwrap(), 0).unwrap();
+    t.psd_raw = Some(std::sync::Arc::new(raw));
+    let mut orig = Layer::new("orig", LayerContent::Text(t));
+    orig.psd_id = Some(10);
+    let mut dup = orig.duplicate();
+    dup.name = "orig copy".into();
+    if let LayerContent::Text(dt) = &mut dup.content {
+        dt.text = "Edited".into();
+        dt.runs[0].len = 6;
+        dt.paragraphs = vec![photocraft_doc::text::ParagraphRun { len: 6, style: photocraft_doc::text::ParagraphStyle::default() }];
+        dt.sync_summary();
+    }
+    // Put the duplicate below the original imported layer.
+    doc.layers.push(dup);
+    doc.layers.push(orig);
+    doc.metadata.psd_global_blocks = vec![(*b"8BIM", *b"Txt2", std::sync::Arc::new(photoshop_txt2(&[("AV", ""), ("Bullets", "")])))];
+    let bytes = photocraft_io::export(&doc, "dup.psd", &Default::default()).unwrap().bytes;
+    let back = photocraft_io::import("dup.psd", &bytes).unwrap().document;
+    let idx = |name: &str| {
+        back.layers.iter().find(|l| l.name == name).and_then(|l| match &l.content {
+            LayerContent::Text(t) => t.psd_raw.as_deref().and_then(|d| photocraft_text::psd::text_index(d)),
+            _ => None,
+        })
+    };
+    assert_eq!(idx("orig"), Some(0), "imported layer keeps its original Txt2 slot");
+    assert_eq!(idx("orig copy"), Some(2), "duplicate gets a fresh Txt2 slot past existing objects");
+}

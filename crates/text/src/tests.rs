@@ -4799,3 +4799,132 @@ fn tysh_rebuild_bounds_the_kept_keys_copied_into_each_run() {
     assert!(huge < sheets.len(), "the 1 MiB value is not copied into all {} runs", sheets.len());
     assert!(sheets.iter().all(|s| s.get("NoBreak").and_then(E::as_bool) == Some(true)), "small kept keys stay");
 }
+
+/// #23731: a fresh `TySh` (`type.create`) includes `TxMP` in its text descriptor and
+/// `DefaultRunData` + `Adjustments` in `ParagraphRun` and `DefaultRunData` in `StyleRun`.
+#[test]
+fn fresh_tysh_includes_txmp_and_default_run_data() {
+    use crate::engine_data::Value as E;
+    use craft_psd::descriptor::Value as D;
+    let tysh_bytes = crate::psd::build_tysh(&point("Hello\nWorld", 24.0), 72.0, None).unwrap();
+    let tysh = crate::psd::parse_tysh(&tysh_bytes).unwrap();
+    assert_eq!(tysh.text.get("TxMP"), Some(&D::Boolean(false)), "fresh TySh must include TxMP");
+    let e = crate::psd::engine_data(&tysh.text).unwrap();
+    assert_eq!(e.path(&["EngineDict", "ParagraphRun", "DefaultRunData", "ParagraphSheet", "DefaultStyleSheet"]).and_then(E::as_i64), Some(0));
+    assert!(e.path(&["EngineDict", "ParagraphRun", "DefaultRunData", "Adjustments", "Axis"]).and_then(E::as_array).is_some());
+    let pruns = e.path(&["EngineDict", "ParagraphRun", "RunArray"]).and_then(E::as_array).unwrap();
+    assert!(pruns.iter().all(|r| r.path(&["Adjustments", "XY"]).and_then(E::as_array).is_some()));
+    assert!(e.path(&["EngineDict", "StyleRun", "DefaultRunData", "StyleSheet", "StyleSheetData"]).is_some());
+}
+
+/// #23731: a new or duplicated text layer added to a PSD whose `Txt2` template object carries a
+/// bullet list (`BulletSequenceGenerator`), alignment, or glyph alternates does not inherit them.
+#[test]
+fn new_txt2_object_does_not_inherit_template_bullets_or_alignment() {
+    use crate::engine_data::Value as E;
+    let utf16 = |s: &str| format!("(\u{fe}\u{ff}{})", s.chars().map(|c| format!("\0{c}")).collect::<String>());
+    let prev = format!(
+        "\n\n/98 << /0 14 >> /0 << /1 << /0 [ << /0 << /99 /CoolTypeFont /0 << /0 {} /2 1 >> >> >> ] >> /8 << /0 [ << /0 << /2 << /2 [ 1.0 0.0 0.0 1.0 0.0 0.0 ] >> >> >> ] >> >> /1 << /0 << /0 1 >> /1 [ << /0 << /0 {} /5 << /0 [ << /0 << /0 << /0 (\u{fe}\u{ff}) /5 << /0 1 /1 18.0 /7 1.2 /36 << /99 /BulletSequenceGenerator /0 {} >> /37 1 >> /6 1 >> >> /1 5 >> ] >> /6 << /0 [ << /0 << /0 << /0 (\u{fe}\u{ff}) /6 << /0 0 /1 12.0 /11 1 >> >> >> /1 5 >> ] >> /9 << /0 [ << /0 << /0 << /0 42 /1 (salt) /2 [ 2 ] >> >> /1 5 >> ] >> >> /1 << /0 [ << /0 0 >> ] /1 << /0 [ << /0 << /1 1 >> /1 5 >> ] >> /2 [ << /99 /PC /6 [ << /99 /F /10 0 >> ] >> ] >> >> ] >>",
+        utf16("Inter-Regular"),
+        utf16("List\r"),
+        utf16("+"),
+    );
+    let prev: Vec<u8> = prev.chars().map(|c| c as u32 as u8).collect();
+    let existing = with_para(
+        styled("List", CharStyle { postscript_name: Some("Inter-Regular".into()), size_pt: 12.0, ..Default::default() }),
+        ParagraphStyle { align: TextAlign::Right, first_line_indent_pt: 18.0, ..Default::default() },
+    );
+    let added = with_para(point("Line 1\nLine 2", 24.0), ParagraphStyle { align: TextAlign::Center, ..Default::default() });
+    let out = crate::psd::parse_txt2(&crate::psd::build_txt2(&[(0, &existing), (1, &added)], Some(&prev))).unwrap();
+    let objects = out.path(&["1", "1"]).and_then(E::as_array).unwrap();
+    assert_eq!(objects.len(), 2);
+    // Existing bullet list object stays intact.
+    assert!(
+        objects[0].path(&["0", "5", "0"]).and_then(E::as_array).unwrap()[0].path(&["0", "0", "5", "36", "99"]).and_then(E::as_str)
+            == Some("BulletSequenceGenerator")
+    );
+    // Added object has clean paragraph runs (one per paragraph), center alignment, explicit /36 /nil, and no /9 glyph alternates.
+    let new_obj = &objects[1];
+    assert!(new_obj.path(&["0", "9"]).is_none(), "new layer must not inherit template glyph alternates");
+    let para_runs = new_obj.path(&["0", "5", "0"]).and_then(E::as_array).unwrap();
+    assert_eq!(para_runs.len(), 2);
+    for (run, expected_len) in para_runs.iter().zip([7, 7]) {
+        assert_eq!(run.get("1").and_then(E::as_i64), Some(expected_len));
+        let props = run.path(&["0", "0", "5"]).unwrap();
+        assert_eq!(props.get("0").and_then(E::as_i64), Some(2), "layer's own Center justification");
+        assert_eq!(props.get("1").and_then(E::as_f64), Some(0.0), "no leaked first-line indent");
+        assert_eq!(props.get("36"), Some(&E::Name("nil".into())), "no leaked bullet list style");
+        assert_eq!(props.get("37").and_then(E::as_i64), Some(0));
+    }
+}
+
+/// #23731: a paragraph-only edit (e.g. changing alignment via `type.setStyle`) updates the file's
+/// `Txt2` paragraph runs and drops stale `/21` pen positions, while an unchanged paragraph keeps
+/// the file's `Txt2` bytes unchanged.
+#[test]
+fn paragraph_only_edit_updates_txt2_and_drops_pen_positions() {
+    use crate::engine_data::Value as E;
+    let utf16 = |s: &str| format!("(\u{fe}\u{ff}{})", s.chars().map(|c| format!("\0{c}")).collect::<String>());
+    let prev = format!(
+        "\n\n/98 << /0 14 >> /0 << /1 << /0 [ << /0 << /99 /CoolTypeFont /0 << /0 {} /2 1 >> >> >> ] >> >> /1 << /1 [ << /0 << /0 {} /5 << /0 [ << /0 << /0 << /0 (\u{fe}\u{ff}) /5 << /0 0 /24 1 /29 true >> /6 1 >> >> /1 6 >> ] >> /6 << /0 [ << /0 << /0 << /0 (\u{fe}\u{ff}) /6 << /0 0 /1 12.0 /11 1 >> >> >> /1 6 >> ] >> >> /1 << /0 [ << /0 0 >> ] >> /21 << /1 [ 1.0 2.0 ] >> >> ] >>",
+        utf16("Inter-Regular"),
+        utf16("Hello\r"),
+    );
+    let prev: Vec<u8> = prev.chars().map(|c| c as u32 as u8).collect();
+    let base = styled("Hello", CharStyle { postscript_name: Some("Inter-Regular".into()), size_pt: 12.0, ..Default::default() });
+    assert_eq!(crate::psd::build_txt2(&[(0, &base)], Some(&prev)), prev, "unchanged paragraph stays byte-identical");
+
+    let centered = with_para(base, ParagraphStyle { align: TextAlign::Center, first_line_indent_pt: 10.0, ..Default::default() });
+    let out = crate::psd::parse_txt2(&crate::psd::build_txt2(&[(0, &centered)], Some(&prev))).unwrap();
+    let obj = &out.path(&["1", "1"]).and_then(E::as_array).unwrap()[0];
+    assert!(obj.get("21").is_none(), "stale pen positions dropped on paragraph edit");
+    let props = obj.path(&["0", "5", "0"]).and_then(E::as_array).unwrap()[0].path(&["0", "0", "5"]).unwrap();
+    assert_eq!(props.get("0").and_then(E::as_i64), Some(2));
+    assert_eq!(props.get("1").and_then(E::as_f64), Some(10.0));
+    assert_eq!(props.get("24").and_then(E::as_i64), Some(1), "unmodeled paragraph keys survive");
+
+    // Sparse run lacking `/0 /0 /5` (even missing inner `/0`) still detects paragraph edits,
+    // initializes `/0 /0 /5`, and drops stale `/21` pen positions while keeping default unedited
+    // runs byte-identical.
+    let sparse = format!(
+        "\n\n/98 << /0 14 >> /0 << /1 << /0 [ << /0 << /99 /CoolTypeFont /0 << /0 {} /2 1 >> >> >> ] >> >> /1 << /1 [ << /0 << /0 {} /5 << /0 [ << /0 << >> /1 6 >> ] >> /6 << /0 [ << /0 << /0 << /0 (\u{fe}\u{ff}) /6 << /0 0 /1 12.0 /11 1 >> >> >> /1 6 >> ] >> >> /1 << /0 [ << /0 0 >> ] >> /21 << /1 [ 1.0 2.0 ] >> >> ] >>",
+        utf16("Inter-Regular"),
+        utf16("Hello\r"),
+    );
+    let sparse: Vec<u8> = sparse.chars().map(|c| c as u32 as u8).collect();
+    let plain = styled("Hello", CharStyle { postscript_name: Some("Inter-Regular".into()), size_pt: 12.0, ..Default::default() });
+    assert_eq!(crate::psd::build_txt2(&[(0, &plain)], Some(&sparse)), sparse, "unchanged sparse run stays byte-identical");
+    let right = with_para(plain, ParagraphStyle { align: TextAlign::Right, ..Default::default() });
+    let out = crate::psd::parse_txt2(&crate::psd::build_txt2(&[(0, &right)], Some(&sparse))).unwrap();
+    let obj = &out.path(&["1", "1"]).and_then(E::as_array).unwrap()[0];
+    assert!(obj.get("21").is_none(), "stale pen positions dropped on sparse paragraph edit");
+    assert_eq!(obj.path(&["0", "5", "0"]).and_then(E::as_array).unwrap()[0].path(&["0", "0", "5", "0"]).and_then(E::as_i64), Some(1));
+}
+
+/// #23731: fresh `Txt2` paragraph runs omit `/6` when no `/0 /6 /0` `ParagraphSheetSet` exists
+/// (native blocks) and clamp `/6` in bounds for 1-sheet vs 2-sheet Photoshop blocks.
+#[test]
+fn fresh_txt2_paragraph_sheet_ref_stays_in_bounds() {
+    use crate::engine_data::Value as E;
+    let utf16 = |s: &str| format!("(\u{fe}\u{ff}{})", s.chars().map(|c| format!("\0{c}")).collect::<String>());
+    // Native block: no `/0 /6` -> no `/6` key in paragraph run.
+    let native = crate::psd::parse_txt2(&crate::psd::build_txt2(&[(0, &point("Hi", 12.0))], None)).unwrap();
+    let native_run = &native.path(&["1", "1"]).and_then(E::as_array).unwrap()[0].path(&["0", "5", "0"]).and_then(E::as_array).unwrap()[0];
+    assert!(native_run.path(&["0", "0", "6"]).is_none(), "native Txt2 has no ParagraphSheetSet to reference");
+
+    // 1-sheet vs 2-sheet Photoshop block: new object's `/6` stays in bounds (`0` vs `1`).
+    for (sheets, want) in [(1usize, 0i64), (2usize, 1i64)] {
+        let sheet_list = "<< /0 << /0 (\u{fe}\u{ff}) >> >> ".repeat(sheets);
+        let prev = format!(
+            "\n\n/98 << /0 14 >> /0 << /1 << /0 [ << /0 << /99 /CoolTypeFont /0 << /0 {} /2 1 >> >> >> ] >> /6 << /0 [ {sheet_list}] >> /8 << /0 [ << /0 << /2 << /2 [ 1.0 0.0 0.0 1.0 0.0 0.0 ] >> >> >> ] >> >> /1 << /0 << /0 1 >> /1 [ << /0 << /0 {} /5 << /0 [ << /0 << /0 << /0 (\u{fe}\u{ff}) /5 << /0 0 >> /6 1 >> >> /1 3 >> ] >> /6 << /0 [ << /0 << /0 << /0 (\u{fe}\u{ff}) /6 << /0 0 /1 12.0 /11 1 >> >> >> /1 3 >> ] >> >> /1 << /0 [ << /0 0 >> ] /1 << /0 [ << /0 << /1 1 >> /1 3 >> ] >> /2 [ << /99 /PC /6 [ << /99 /F /10 0 >> ] >> ] >> >> ] >>",
+            utf16("Inter-Regular"),
+            utf16("AB\r"),
+        );
+        let prev: Vec<u8> = prev.chars().map(|c| c as u32 as u8).collect();
+        let existing = styled("AB", CharStyle { postscript_name: Some("Inter-Regular".into()), size_pt: 12.0, ..Default::default() });
+        let added = point("New", 16.0);
+        let out = crate::psd::parse_txt2(&crate::psd::build_txt2(&[(0, &existing), (1, &added)], Some(&prev))).unwrap();
+        let added_run = &out.path(&["1", "1"]).and_then(E::as_array).unwrap()[1].path(&["0", "5", "0"]).and_then(E::as_array).unwrap()[0];
+        assert_eq!(added_run.path(&["0", "0", "6"]).and_then(E::as_i64), Some(want), "sheets={sheets}");
+    }
+}
