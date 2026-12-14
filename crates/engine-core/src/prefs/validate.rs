@@ -107,6 +107,17 @@ pub(super) fn check_workflow_presets(presets: &[super::RawWorkflowPreset]) -> st
     Ok(())
 }
 
+/// The most data point sets Select Data Points may save by name (#16524).
+pub const MAX_DATA_POINT_PRESETS: usize = 200;
+
+/// Preference writes keep the saved data point sets within the count the command allows (#16524).
+pub(super) fn check_data_point_presets(presets: &std::collections::BTreeMap<String, Vec<String>>) -> std::result::Result<(), String> {
+    if presets.len() > MAX_DATA_POINT_PRESETS {
+        return Err(format!("`dataPointPresets` holds {} sets; at most {MAX_DATA_POINT_PRESETS} can be saved", presets.len()));
+    }
+    Ok(())
+}
+
 /// Whether a graphics adapter called `name` is the one `performance.gpuAdapter` (`wanted`) asks
 /// for: every whitespace-separated word of `wanted` appears in the name, ignoring case ("nvidia",
 /// "arc a370m"). An empty `wanted` matches nothing. Startup and Preferences share this.

@@ -378,7 +378,7 @@ pub(super) fn set_pref(s: &mut Session, path: &str, value: Value, validate_color
                 continue;
             }
             // A map keyed by command id or set name takes its object whole (its keys hold dots).
-            if v.is_object() && keyed(&format!("{p}.")).is_none() && next.get(&p).is_some_and(|c| c.is_object()) {
+            if v.is_object() && p != "dataPointPresets" && keyed(&format!("{p}.")).is_none() && next.get(&p).is_some_and(|c| c.is_object()) {
                 for (k2, v2) in v.as_object().into_iter().flatten() {
                     let p2 = format!("{p}.{k2}");
                     if applies(&p2, v2) {
