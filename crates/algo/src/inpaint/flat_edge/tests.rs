@@ -100,7 +100,7 @@ fn an_unmasked_endpoint_occluder_does_not_become_a_model_colour() {
             }
         }
         let output = flat_edge_fill(&s.input(), &Interrupt::NONE).unwrap().expect("flat supported flanks and an exterior crossing");
-        for (i, actual) in output.chunks_exact(4).enumerate() {
+        for (i, actual) in output.as_chunks::<4>().0.iter().enumerate() {
             let expected: &[f32] = if s.mask[i] { &s.colours[s.side(i % s.w, i / s.w)] } else { &s.pixels[i * 4..(i + 1) * 4] };
             assert_eq!(actual, expected);
         }
