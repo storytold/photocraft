@@ -898,7 +898,6 @@ fn write_set_files(app: &mut PhotocraftApp, menus: &MenusDraft) {
             }
         }
     }
-    set_lines(app, tl!("The menu set was not saved: {error}"), &refused_write);
     let mut refused_delete = Vec::new();
     // A queued delete steps aside in two cases, and only in those. A Save of that name that wrote the
     // very file the delete was made for - the file it stood in when the Delete question was answered,
@@ -928,12 +927,35 @@ fn write_set_files(app: &mut PhotocraftApp, menus: &MenusDraft) {
         if saved_at.get(name.as_str()).is_some_and(|written| *written == path) {
             continue;
         }
-        let taken = menu_sets::delete_set_at(&path);
-        if let Err(e) = taken {
+        if let Err(e) = take_set_file(app, &path) {
             refused_delete.push(e);
         }
     }
-    set_lines(app, tl!("The menu set was not deleted: {error}"), &refused_delete);
+    // One status line for both kinds of failure: the delete line must not hide the save line.
+    let said: Vec<String> = [
+        set_lines_text(tl!("The menu set was not saved: {error}"), &refused_write),
+        set_lines_text(tl!("The menu set was not deleted: {error}"), &refused_delete),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if !said.is_empty() {
+        app.ui.status = said.join(" ");
+        app.ui.status_error = true;
+    }
+}
+
+/// Takes a deleted set's file away as the Delete question says: to the system's trash, where the user
+/// can put it back. Without a trash service (tests that install none) the file is removed. A file
+/// that is already gone is no failure.
+fn take_set_file(app: &mut PhotocraftApp, path: &Path) -> Result<(), String> {
+    if !path.exists() {
+        return Ok(());
+    }
+    match (path.to_str(), app.services.trash.as_mut()) {
+        (Some(text), Some(trash)) => trash(text).map_err(|e| format!("{}: {e}", path.display())),
+        _ => menu_sets::delete_set_at(path),
+    }
 }
 
 /// Where a saved set lives as a file: the menu-sets folder of the settings directory
@@ -961,9 +983,17 @@ fn set_line(app: &mut PhotocraftApp, subject: &str, error: &str) {
 /// The same line for several set problems at once: the first one in full, and how many more there
 /// were. One problem is said as before; none at all says nothing.
 fn set_lines(app: &mut PhotocraftApp, subject: &str, errors: &[String]) {
-    let Some((first, rest)) = errors.split_first() else { return };
+    if let Some(said) = set_lines_text(subject, errors) {
+        app.ui.status = said;
+        app.ui.status_error = true;
+    }
+}
+
+/// The text of [`set_lines`]: `None` when there is no problem to say.
+fn set_lines_text(subject: &str, errors: &[String]) -> Option<String> {
+    let (first, rest) = errors.split_first()?;
     let said = if rest.is_empty() { first.clone() } else { crate::i18n::fmt(tl!("{error} and {n} more"), &[("error", first), ("n", &rest.len().to_string())]) };
-    set_line(app, subject, &said);
+    Some(crate::i18n::fmt(subject, &[("error", &said)]))
 }
 
 /// The set files the menu-sets folder holds, each with the name its file gives and the path it stands
@@ -1000,8 +1030,22 @@ fn ask_set_name(app: &mut PhotocraftApp, state: &mut DialogState, suggested: &st
         // The engine's own name rules: a name it would refuse (empty, overlong, the built-in one)
         // is an error line, not a set the row could never select; the dialog stays open either way.
         // Its bars belong to the framework's own tab, so the line goes to the app's status line.
+        let dir = sets_folder(app);
         let refused = match app.prefs_rt.shortcuts.as_mut().filter(|draft| draft.id == session) {
             Some(session) => match set_name(&stem) {
+                // A file of that name in another folder has no file the picker could warn about, yet
+                // it names a set the row already has: storing it would replace that set, and a switch
+                // waiting on this save would load the replacement instead of the set picked.
+                Ok(name)
+                    if session.menus.sets.contains_key(&name)
+                        && session
+                            .menus
+                            .set_file_of(&name)
+                            .or_else(|| dir.as_deref().and_then(|dir| menu_sets::path_of(dir, &name).ok()))
+                            .is_some_and(|own| !same_file(&own, Path::new(&path))) =>
+                {
+                    Some(crate::i18n::fmt(tl!("a menu set named {name} already exists"), &[("name", &name)]))
+                }
                 Ok(name) => {
                     session.menus.store(&name);
                     // The file the dialog chose is the set's file, and OK writes it: the dialog
@@ -1029,6 +1073,12 @@ fn ask_set_name(app: &mut PhotocraftApp, state: &mut DialogState, suggested: &st
     if let Err(e) = asked {
         state.show_error(e);
     }
+}
+
+/// Whether `a` and `b` name the same file: the same path, or, where both exist, the same file after
+/// the file system resolves them (case and links).
+fn same_file(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
 /// The switch question the Menus tab holds a pick of another set behind (#14450): the measured

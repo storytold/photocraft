@@ -478,16 +478,27 @@ pub fn path_of(dir: &Path, name: &str) -> Result<PathBuf, String> {
 }
 
 /// The text of the file `path`, refused before it is read when it is bigger than [`MAX_MNU_BYTES`].
+/// The read itself stops one byte past the cap, so a file that grows after the size check is still
+/// refused instead of read to its end.
 #[cfg(not(target_arch = "wasm32"))]
 fn read_text(path: &Path) -> Result<String, String> {
-    let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    use std::io::Read as _;
+    let failed = |e: std::io::Error| format!("{}: {e}", path.display());
+    let too_big = || format!("{}: larger than {} KiB", path.display(), MAX_MNU_BYTES / 1024);
+    let file = std::fs::File::open(path).map_err(failed)?;
+    let meta = file.metadata().map_err(failed)?;
     if !meta.is_file() {
         return Err(format!("{}: not a file", path.display()));
     }
     if meta.len() > MAX_MNU_BYTES as u64 {
-        return Err(format!("{}: larger than {} KiB", path.display(), MAX_MNU_BYTES / 1024));
+        return Err(too_big());
     }
-    std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
+    let mut bytes = Vec::new();
+    file.take(MAX_MNU_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(failed)?;
+    if bytes.len() > MAX_MNU_BYTES {
+        return Err(too_big());
+    }
+    String::from_utf8(bytes).map_err(|_| format!("{}: stream did not contain valid UTF-8", path.display()))
 }
 
 /// One set file the menu-sets folder holds: the set its name gives, the file it was read at, and the
