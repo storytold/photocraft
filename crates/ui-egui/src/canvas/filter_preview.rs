@@ -132,6 +132,21 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     let bounds = st.doc.bounds();
     // Fade previews at full size: it blends one area, like OK does, and has no proxy (#8230).
     let k = if cmd == FADE { 1 } else { direct_filter_preview_factor(app, &st.doc, &cmd, &params) };
+    let k = if cmd == crate::dialogs::calculations_ui::COMMAND && k > 1 && !photocraft_engine::channel_cmds::calculations_proxy_faithful(&app.session, &params)
+    {
+        // Budget the two dense source planes, an optional mask and the output together.
+        // Do not turn a large reduced request into a full-size render just to show a preview.
+        if st.doc.size.area().saturating_mul(4) > crate::proxy::PREVIEW_PIXELS {
+            if app.filter_preview.as_ref().is_some_and(|preview| preview.key.dialog == id && preview.key.command == cmd) {
+                app.filter_preview = None;
+            }
+            app.filter_live = craft::imaging::ui::LivePreview::new(craft::imaging::ui::PreviewLane::Dialog);
+            return None;
+        }
+        1
+    } else {
+        k
+    };
     let request = crate::filter_dialog::FilterPreviewKey {
         doc: st.doc.id,
         revision: st.revision,
@@ -295,7 +310,19 @@ const FADE: &str = "edit.fade";
 pub(crate) fn session_of(key: &crate::filter_dialog::FilterPreviewKey) -> PreviewSession {
     let layer = key.active.map_or(0, |l| l.0 + 1);
     let addressed = ["document", "layer", "target", "sourceLayer"].map(|name| key.params.get(name));
-    let target = format!("{:?}|{:?}|{}|{:?}|{:?}", key.target, key.sources, key.command, key.tool_colors, addressed);
+    let mut target = format!("{:?}|{:?}|{}|{:?}|{:?}", key.target, key.sources, key.command, key.tool_colors, addressed);
+    if key.command == crate::dialogs::calculations_ui::COMMAND {
+        // A finished frame from another source selection cannot replace this Calculations preview.
+        use std::fmt::Write as _;
+        let _ = write!(
+            target,
+            "|{:?}",
+            ["source1", "source2", "mask"].map(|name| {
+                let source = key.params.get(name);
+                ["document", "layer", "channel"].map(|field| source.and_then(|source| source.get(field)))
+            })
+        );
+    }
     PreviewSession::new(key.doc.0, key.revision, layer).and(key.dialog.value()).and(key.open).and(settings_hash(&[target.as_bytes()]))
 }
 

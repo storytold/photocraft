@@ -258,3 +258,114 @@ fn source_channels_match_the_readable_planes_of_the_selected_layer() {
     set(&mut app, id, "source2Layer", json!(masked.to_string())).unwrap();
     set(&mut app, id, "source2Channel", json!("mask")).unwrap();
 }
+
+fn proxy_fixture(size: u32) -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.background_jobs = false;
+    for name in ["Source", "Target"] {
+        run(&mut app, "file.new", json!({"width": size, "height": size, "name": name, "background": "#ffffff"}));
+    }
+    app.sync_views();
+    app.preview_test_area_multiplier = 4096;
+    app.ui.views[1].zoom = 0.05;
+    app
+}
+
+fn reduced_preview(app: &mut PhotocraftApp, id: DialogId, source: usize, document: usize, layer: &str) {
+    set(app, id, &format!("source{source}Document"), json!(document.to_string())).unwrap();
+    set(app, id, &format!("source{source}Layer"), json!(layer)).unwrap();
+    set(app, id, &format!("source{source}Channel"), json!("Red")).unwrap();
+}
+
+fn shown_plane(app: &mut PhotocraftApp) -> (u32, Vec<f32>) {
+    let ctx = app.ctx().clone();
+    let index = app.session.active_index().unwrap();
+    crate::canvas::ensure_filter_preview(app, index, &ctx).expect("Calculations publishes a preview");
+    let preview = app.filter_preview.as_ref().unwrap();
+    let doc = preview.result.as_ref().unwrap();
+    (preview.key.k, photocraft_compose::flatten(doc).px.iter().map(|pixel| pixel[0]).collect())
+}
+
+fn assert_plane_matches_ok(app: &mut PhotocraftApp, id: DialogId, expected: Vec<f32>) {
+    let ctx = app.ctx().clone();
+    crate::dialogs::confirm(app, &ctx, id).expect("the source remains available on OK");
+    let doc = &app.session.active().unwrap().doc;
+    let actual = doc.channels.last().unwrap().surface.read_region(doc.bounds());
+    assert_eq!(expected.len(), actual.len());
+    assert!(expected.iter().zip(&actual).all(|(preview, committed)| (preview - committed).abs() <= 1.0 / 255.0));
+}
+
+#[test]
+fn only_the_selected_merged_stroke_requires_an_exact_calculations_preview() {
+    let mut app = proxy_fixture(64);
+    app.session.set_active(0);
+    run(&mut app, "layer.new.layer", json!({"name": "Stroke pixels"}));
+    run(&mut app, "select.rect", json!({"x": 42, "y": 42, "width": 12, "height": 12}));
+    run(&mut app, "edit.fill", json!({"color": "#ffffff"}));
+    run(&mut app, "select.deselect", json!({}));
+    run(&mut app, "layer.layerStyle.stroke", json!({"size": 4, "color": "#000000", "position": "outside"}));
+    let raster = app.session.active().unwrap().active_layer.unwrap().0.to_string();
+    app.session.set_active(1);
+    let bg = app.session.active().unwrap().active_layer.unwrap().0.to_string();
+    let id = open(&mut app);
+    reduced_preview(&mut app, id, 1, 1, &bg);
+    reduced_preview(&mut app, id, 2, 1, &bg);
+    assert!(shown_plane(&mut app).0 > 1, "the unselected stroke does not hold back the proxy");
+    reduced_preview(&mut app, id, 1, 0, &raster);
+    assert!(shown_plane(&mut app).0 > 1, "a native raster read ignores its layer styling");
+    reduced_preview(&mut app, id, 1, 0, "merged");
+    let (k, shown) = shown_plane(&mut app);
+    assert_eq!(k, 1);
+    assert!(shown[47 * 64 + 40] < shown[47 * 64 + 32], "outside stroke is visible at its original width");
+    assert_plane_matches_ok(&mut app, id, shown);
+}
+
+#[test]
+fn an_uncached_calculations_shape_keeps_its_position_on_either_source() {
+    for slot in [1, 2] {
+        let mut app = proxy_fixture(64);
+        let shape_doc = usize::from(slot == 2);
+        app.session.set_active(shape_doc);
+        let shape = run(&mut app, "shape.create", json!({"kind": "rect", "rect": [46, 44, 10, 10], "fill": "#ff0000"}));
+        let shape = photocraft_doc::LayerId(shape["layer"].as_u64().unwrap());
+        app.session
+            .edit("Uncached shape", |doc, _| {
+                let photocraft_doc::LayerContent::Shape(shape) = &mut doc.layer_mut(shape).unwrap().content else {
+                    return Err(photocraft_engine::EngineError::Other("fixture did not create a shape".into()));
+                };
+                shape.cache = None;
+                Ok(())
+            })
+            .unwrap();
+        let white = app.session.documents()[1 - shape_doc].doc.layers[0].id.0.to_string();
+        app.session.set_active(1);
+        let id = open(&mut app);
+        reduced_preview(&mut app, id, 3 - slot, 1 - shape_doc, &white);
+        reduced_preview(&mut app, id, slot, shape_doc, &shape.0.to_string());
+        set(&mut app, id, "blending", json!("multiply")).unwrap();
+        let (k, shown) = shown_plane(&mut app);
+        assert_eq!(k, 1);
+        assert!(shown[49 * 64 + 51] > shown[10 * 64 + 10], "shape is at its original pixel coordinates");
+        assert_plane_matches_ok(&mut app, id, shown);
+    }
+}
+
+#[test]
+fn a_large_unfaithful_calculations_request_drops_the_previous_overlay() {
+    let mut app = proxy_fixture(1000);
+    run(&mut app, "layer.new.layer", json!({"name": "Styled"}));
+    run(&mut app, "layer.layerStyle.stroke", json!({"size": 8, "color": "#000000", "position": "outside"}));
+    let background = app.session.active().unwrap().doc.layers[0].id.0.to_string();
+    let id = open(&mut app);
+    reduced_preview(&mut app, id, 1, 1, &background);
+    reduced_preview(&mut app, id, 2, 1, &background);
+    assert!(shown_plane(&mut app).0 > 1);
+    reduced_preview(&mut app, id, 1, 1, "merged");
+    let ctx = app.ctx().clone();
+    assert!(crate::canvas::ensure_filter_preview(&mut app, 1, &ctx).is_none());
+    assert!(app.filter_preview.is_none());
+    assert_eq!(fields(&app, id)["preview"], true);
+    assert_eq!(fields(&app, id)["source1Layer"], "merged");
+    reduced_preview(&mut app, id, 1, 1, &background);
+    assert!(shown_plane(&mut app).0 > 1, "returning to a supported source restores the preview");
+}

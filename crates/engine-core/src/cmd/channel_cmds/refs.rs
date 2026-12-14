@@ -380,7 +380,48 @@ fn resolve_source_as(s: &Session, p: &Value, cmd: &str, gray: bool, rgb_as_gray:
     })
 }
 
+/// Whether a lowered Calculations preview can reduce every source without changing its geometry.
+pub fn calculations_proxy_faithful(session: &Session, params: &Value) -> bool {
+    const CMD: &str = "image.calculations";
+    let faithful = |key, rgb_as_gray| {
+        let spec = source_spec(params, key, key).unwrap_or_else(|| serde_json::json!({}));
+        if key == "mask" && spec.get("channel").is_none_or(|c| c == "none") {
+            return true;
+        }
+        // A bad source is not previewable; OK still runs normal command validation.
+        resolve_source_as(session, &spec, CMD, true, rgb_as_gray).is_ok_and(|source| source.proxy_faithful())
+    };
+    faithful("source1", true) && faithful("source2", true) && faithful("mask", false)
+}
+
+fn uncached_shape(layer: &photocraft_doc::Layer) -> bool {
+    matches!(&layer.content, LayerContent::Shape(shape) if shape.cache.is_none())
+}
+
+fn visible_uncached_shape(layers: &[photocraft_doc::Layer]) -> bool {
+    layers.iter().filter(|layer| layer.visible).any(|layer| uncached_shape(layer) || layer.children().is_some_and(visible_uncached_shape))
+}
+
 impl ResolvedSource {
+    fn proxy_faithful(&self) -> bool {
+        let doc = &self.doc;
+        let merged = || photocraft_compose::proxy::proxy_faithful(doc) && !visible_uncached_shape(&doc.layers);
+        match self.r {
+            ChanRef::Composite | ChanRef::Color(_) => {
+                if let Some(id) = self.layer {
+                    doc.layer(id).is_some_and(|layer| !uncached_shape(layer))
+                } else {
+                    merged()
+                }
+            }
+            ChanRef::Transparency if self.merged_transparency => merged(),
+            ChanRef::VectorMask => {
+                self.layer.or(self.active).and_then(|id| doc.layer(id)).and_then(|layer| layer.vector_mask.as_ref()).is_none_or(|mask| mask.path.is_empty())
+            }
+            _ => true,
+        }
+    }
+
     /// Refuses a document-level channel the source doesn't have (an alpha or colour index, Quick
     /// Mask), without reading pixels: [`Self::planes`] refuses the same.
     pub(super) fn check_channel(&self) -> Result<()> {
