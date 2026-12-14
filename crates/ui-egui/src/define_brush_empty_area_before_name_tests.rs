@@ -172,6 +172,8 @@ fn a_targeted_channel_is_the_source_the_empty_check_reads() {
                 Ok(())
             })
             .unwrap();
+        // A new channel takes the target; start each case from the composite.
+        app.run("channel.target", json!({"channel": "composite"})).unwrap();
         app
     };
 
