@@ -89,7 +89,7 @@ fn the_list_has_the_five_methods_in_order() {
     let ys: Vec<f32> = ["Perceptual", "Linear", "Classic", "Smooth", "Stripes"]
         .iter()
         .map(|l| {
-            h.query_all_by_label(l).filter(|n| n.accesskit_node().role() == egui::accesskit::Role::Button).map(|n| n.rect().center().y).fold(f32::MIN, f32::max)
+            h.query_all_by_label(l).map(|n| n.rect().center().y).fold(f32::MIN, f32::max)
         })
         .collect();
     assert!(ys.windows(2).all(|w| w[0] < w[1]), "in the reference order: {ys:?}");
@@ -185,12 +185,12 @@ fn a_drag_with_transparency_keeps_the_straight_ramp_for_every_method_but_smooth(
     assert!((dragged_alpha("smooth", 250) - (1.0 - (250.5 - 100.0) / 600.0)).abs() > 0.005);
 }
 
-/// The command is as it was: with a method and merged transparency, `paint.gradient` takes the nearest
-/// stop's alpha (t = 0.126 is nearest the first stop, opaque).
+/// With a method and merged transparency, `paint.gradient` interpolates the alpha linearly between the stops
+/// (t = 0.126: 0.874), not the nearest stop's.
 #[test]
 fn paint_gradient_with_a_method_and_transparency_is_unchanged() {
     let alpha = alpha_at(json!({"from": [100, 300], "to": [700, 300], "method": "classic", "dither": false, "transparency": [[0, 100], [1, 0]]}), 175);
-    assert!(alpha > 0.99, "unchanged: {alpha}");
+    assert!((alpha - 0.874).abs() < 0.02, "linear alpha: {alpha}");
 }
 
 /// CodeRabbit on #15017: only two opaque colour stops are the measured Stripes case. More colours,

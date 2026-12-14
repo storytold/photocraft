@@ -10,7 +10,7 @@ use serde_json::json;
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
-const GEAR: &str = "Set additional smoothing options";
+const GEAR: &str = "Smoothing options";
 const OPTIONS: [&str; 4] = ["Pulled String Mode", "Stroke Catch-up", "Catch-up on Stroke End", "Adjust for Zoom"];
 
 fn bar() -> Harness<'static, Box<PhotocraftApp>> {
