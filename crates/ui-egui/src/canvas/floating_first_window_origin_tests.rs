@@ -103,6 +103,32 @@ fn first_floating_document_and_its_cascade_start_in_the_document_area() {
 }
 
 #[test]
+fn arrange_opens_floating_windows_at_half_the_document_area_on_scaled_displays() {
+    let window = app_window();
+    for scale in [1.0, 1.25, 2.0] {
+        for (command, count) in [("floatInWindow", 1), ("floatAllInWindows", 2)] {
+            let (mut app, ctx) = desktop(count, Some(window), scale);
+            let area = app.document_arrange_area.expect("the document area is laid out");
+            let opened = native_windows();
+            arranged(&mut app, &ctx, command, json!({})).expect("Arrange opens the floating windows");
+            pass(&mut app, &ctx, Some(window), scale);
+
+            let opened = opened.borrow();
+            assert_eq!(opened.len(), count, "{command} at {scale}: each document opens its own viewport");
+            // The builder carries points. Model the host's single conversion to device pixels.
+            let area_pixels = area.size() * scale;
+            for (_, request) in opened.iter() {
+                let requested_pixels = request.size() * scale;
+                assert!(
+                    (requested_pixels - area_pixels * 0.5).length() < 1.0,
+                    "{command} at {scale}: requested {requested_pixels:?} pixels for a document area of {area_pixels:?} pixels"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn a_new_floating_document_below_a_docked_tab_uses_the_existing_canvas_origin() {
     let window = app_window();
     let (mut app, _ctx) = desktop(1, Some(window), 1.25);
