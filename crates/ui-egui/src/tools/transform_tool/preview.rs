@@ -160,7 +160,7 @@ pub(super) fn open_preview(
 }
 
 /// Open the box while its preview is prepared in the background. The Frame tool uses this only
-/// for a large press-started transform, so its geometry and drag can respond before compositing.
+/// for large or uncertain press-started transforms, so geometry and drag can respond before compositing.
 pub(super) fn open_pending_preview(
     app: &mut PhotocraftApp,
     ctx: &egui::Context,

@@ -448,6 +448,27 @@ fn large_frame_start_keeps_its_box_live_while_the_preview_is_pending() {
 }
 
 #[test]
+fn small_uncovered_frame_preview_is_ready_on_press_with_background_jobs() {
+    let mut app = app_with_square(16, photocraft_geom::Rect::new(0, 0, 16, 16));
+    let content = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.new.frame", json!({"layer": content.0, "x": 0, "y": 0, "width": 16, "height": 16})).unwrap();
+    app.ui.tool = Tool::Frame;
+    app.ui.frame_tool.target = crate::frame_tool::Target::Frame;
+    app.background_jobs = true;
+    app.session.set_cooperative_jobs(true);
+    let ctx = app.ctx().clone();
+    let mut out = ctx.run_ui(egui::RawInput { max_texture_side: Some(1024), ..Default::default() }, |_| {});
+    out.textures_delta.clear();
+
+    begin::begin_from_frame(&mut app, &ctx).unwrap();
+
+    assert_eq!(rect_of(open(&app)), [0.0, 0.0, 16.0, 16.0]);
+    assert!(app.ui.frame_tool.auto_transform);
+    assert!(matches!(app.transform_preview.as_ref().unwrap().preparation, preview::Preparation::Ready));
+    assert!(preview_ready(&app), "the bounded rectangular frame preview is available on press");
+}
+
+#[test]
 fn small_frame_start_uses_a_large_covering_composite_in_the_background() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.session.execute("file.new", json!({"width": 4097, "height": 4096, "background": "transparent"})).unwrap();

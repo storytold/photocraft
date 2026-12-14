@@ -266,9 +266,16 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
             prepare_layer(&source, id, b, max_side, mode, plan, canceled).map(|prepared| prepared.with_authorization(authorize))
         })
     };
-    // A Frame gesture must respond on press. Its covering bounds are part of the preview work,
-    // so let the existing pending path compute them after the box is open.
-    if entry == Entry::Frame && app.background_jobs {
+    // A small rectangular Frame at the top of the root stack has a bounded source frame and no
+    // covering or clipping work. Its preview can be ready on press without measuring composites.
+    let small_uncovered_frame = entry == Entry::Frame
+        && frame_only
+        && doc.layers.last().is_some_and(|top| top.id == id)
+        && !layer.clipped
+        && layer.frame.as_deref().is_some_and(photocraft_engine::frame_cmds::is_rectangle)
+        && moving_area < PREPARE_IN_BACKGROUND_PX;
+    // Keep large or uncertain Frame work pending so covering bounds are computed after the box opens.
+    if entry == Entry::Frame && app.background_jobs && !small_uncovered_frame {
         return open_pending_preview(app, ctx, transform, doc, prepare);
     }
     if entry == Entry::Controls || !big || !app.background_jobs {
