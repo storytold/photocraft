@@ -3,6 +3,7 @@
 //! skip it.
 use super::*;
 use crate::dds_import_ui;
+use craft::ui::runtime::drag::OsFile;
 use egui_kittest::kittest::Queryable;
 use photocraft_io::DdsImport;
 use std::{cell::RefCell, rc::Rc};
@@ -34,14 +35,13 @@ fn app_importing() -> (Prompted, Rc<RefCell<Option<DdsImport>>>) {
             Vec::new(),
         ))
     }));
-    let h = egui_kittest::Harness::builder().with_size(egui::vec2(800.0, 600.0)).build_ui_state(
+    let h = egui_kittest::Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(800.0, 600.0)).build_ui_state(
         |ui, app| {
-            show(app, ui.ctx());
-            dds_import_ui::show(app, ui.ctx());
+            crate::dialogs::run(app, ui);
         },
         app,
     );
-    PhotocraftApp::setup_context(&h.ctx, crate::theme::ThemeKind::ALL[0]);
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
     (h, chosen)
 }
 
@@ -85,16 +85,12 @@ fn cancelling_the_dds_prompt_drops_the_open() {
     assert_eq!(h.state().ui.status, "Open cancelled");
 }
 
-#[derive(Debug)]
-struct FakeDrop(std::path::PathBuf, Result<Vec<u8>, String>);
-
-impl egui::DroppedFile for FakeDrop {
-    fn path(&self) -> &std::path::Path {
-        &self.0
-    }
-    fn bytes(&self) -> Result<Vec<u8>, String> {
-        self.1.clone()
-    }
+/// A dropped file as the drop targets hand it over: bytes in hand, no path.
+fn dropped(name: &str, bytes: Vec<u8>) -> OsFile {
+    let mut f = OsFile::default();
+    f.name = name.to_string();
+    f.bytes = Some(bytes.into());
+    f
 }
 
 /// A DDS dropped on a tab slot keeps it through the prompt: the answered file opens there and
@@ -105,12 +101,7 @@ fn a_dds_dropped_on_a_tab_slot_opens_there_once_answered() {
     let ctx = egui::Context::default();
     let app = h.state_mut();
     app.open_bytes("canvas.psd", b"x").unwrap();
-    // One tab at (100, 20)–(200, 46): its left half is slot 0.
-    let tab = egui::Rect::from_min_max(egui::pos2(100.0, 20.0), egui::pos2(200.0, 46.0));
-    let strip = egui::Rect::from_min_max(egui::pos2(92.0, 14.0), egui::pos2(700.0, 50.0));
-    app.tab_strip = Some(crate::canvas::TabStrip { rect: strip, tabs: vec![(0, tab)] });
-    let dropped = |name: &str, bytes: Vec<u8>| -> egui::DroppedFileHandle { std::sync::Arc::new(FakeDrop(name.into(), Ok(bytes))) };
-    app.open_dropped(&ctx, vec![dropped("mip.dds", dds_bytes()), dropped("second.png", b"x".to_vec())], Some(egui::pos2(120.0, 30.0)));
+    app.open_dropped(&ctx, vec![dropped("mip.dds", dds_bytes()), dropped("second.png", b"x".to_vec())], crate::file_open::DropTo::Slot(0));
     let names = |app: &PhotocraftApp| app.session.documents().iter().map(|d| d.doc.name.clone()).collect::<Vec<_>>();
     assert_eq!(app.dds_imports.front().and_then(|p| p.slot), Some(0), "the parked open keeps the drop's slot");
     assert_eq!(names(app), ["canvas.psd", "second.png"], "the next file took the slot after");

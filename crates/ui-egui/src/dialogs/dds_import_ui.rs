@@ -42,7 +42,7 @@ pub fn params(p: &serde_json::Value) -> Result<Option<DdsImport>, String> {
 /// there are choices about. `None` for a file that isn't a readable DDS or has none (the
 /// answers would change nothing).
 fn wants(bytes: &[u8]) -> Option<DdsInfo> {
-    let info = photocraft_codecs::dds_info(bytes).ok()?;
+    let info = photocraft_io::dds_info(bytes).ok()?;
     (info.levels > 1 || info.alpha).then_some(info)
 }
 
@@ -115,6 +115,20 @@ fn confirm(app: &mut PhotocraftApp, p: Prompt) {
     crate::jobs_ui::end_batch(app);
 }
 
+/// The block compressions go by their format names, which stay untranslated like other
+/// technology names.
+fn compression_label(c: DdsCompression) -> &'static str {
+    match c {
+        DdsCompression::None => tl!("None"),
+        DdsCompression::Bc1 => "BC1 / DXT1",
+        DdsCompression::Bc2 => "BC2 / DXT3",
+        DdsCompression::Bc3 => "BC3 / DXT5",
+        DdsCompression::Bc4 => "BC4 / ATI1",
+        DdsCompression::Bc5 => "BC5 / ATI2",
+        _ => c.name(),
+    }
+}
+
 pub fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let Some(p) = app.dds_imports.front_mut() else { return };
     let (mut ok, mut cancel) = (false, false);
@@ -123,7 +137,7 @@ pub fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
         ui.set_max_width(340.0);
         ui.label(egui::RichText::new(tl!("DDS Import")).font(crate::theme::semibold(15.0)));
         ui.add_space(4.0);
-        crate::widgets::hairline(ui);
+        ui.separator();
         ui.add_space(8.0);
         ui.label(crate::i18n::fmt(
             tl!("{name} ({width} × {height})"),
@@ -133,7 +147,7 @@ pub fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
         let mut facts = vec![
             match p.info.compression {
                 Some(DdsCompression::None) | None => tl!("Uncompressed"),
-                Some(c) => crate::dialogs::dds_options_ui::compression_label(c),
+                Some(c) => compression_label(c),
             }
             .to_string(),
         ];
@@ -145,21 +159,21 @@ pub fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
         // Choices the file doesn't have stay out entirely, so the prompt is exactly as big
         // as what it asks.
         if p.info.alpha {
-            crate::widgets::checkbox(ui, &mut options.alpha_as_channel, tl!("Load transparency as alpha channel"));
+            ui.checkbox(&mut options.alpha_as_channel, tl!("Load transparency as alpha channel"));
         }
         if p.info.levels > 1 {
-            crate::widgets::checkbox(ui, &mut options.mips_as_layers, tl!("Mipmaps as separate layers"));
+            ui.checkbox(&mut options.mips_as_layers, tl!("Mipmaps as separate layers"));
         }
-        crate::widgets::checkbox(ui, &mut options.flip, tl!("Flip vertically"));
+        ui.checkbox(&mut options.flip, tl!("Flip vertically"));
         ui.add_space(12.0);
         // The strip gets only the button height: `with_layout` would give it the area's whole
         // remembered rect, centring the buttons in leftover space and keeping a queued prompt
         // the size of the tallest one.
-        let strip = egui::vec2(ui.available_width(), crate::widgets::button_height(ui.ctx()));
+        let strip = egui::vec2(ui.available_width(), 24.0);
         ui.allocate_ui_with_layout(strip, egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
-            ok = crate::widgets::primary_button(ui, tl!("OK"), 84.0).clicked();
-            cancel = crate::widgets::secondary_button(ui, tl!("Cancel"), 84.0).clicked();
+            ok = ui.add_sized([84.0, 24.0], egui::Button::new(tl!("OK"))).clicked();
+            cancel = ui.add_sized([84.0, 24.0], egui::Button::new(tl!("Cancel"))).clicked();
         });
     });
     cancel |= modal.should_close();
