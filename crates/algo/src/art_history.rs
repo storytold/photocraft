@@ -477,7 +477,7 @@ impl<L: Fn(f32, f32) -> Option<f32>> Tracer<'_, L> {
         let mut dir = level_dir(self.light, start[0], start[1], reach).map_or(fallback, |d| orient(d, heading));
         let mut angle = dir[1].atan2(dir[0]);
         let (mut x, mut y) = (start[0], start[1]);
-        let mut push = |out: &mut Generated, x: f32, y: f32, theta: f32| -> Result<(), StampError> {
+        let push = |out: &mut Generated, x: f32, y: f32, theta: f32| -> Result<(), StampError> {
             if !(x.is_finite() && y.is_finite()) {
                 return Err(StampError::TooLarge);
             }

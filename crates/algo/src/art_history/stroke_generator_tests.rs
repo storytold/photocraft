@@ -175,7 +175,7 @@ fn a_stroke_is_one_colour_the_source_at_its_start() {
     let (w, h) = (256usize, 256usize);
     let level = |v: usize| (v / 4) as f32 / 255.0;
     for (style, seed) in [(Style::TightMedium, 1u32), (Style::LooseLong, 2), (Style::TightCurl, 3)] {
-        let g = click([128.0, 128.0], 10.0, 0.0, style, seed, |x, y| gradient(x, y));
+        let g = click([128.0, 128.0], 10.0, 0.0, style, seed, gradient);
         let (_, dest) = paint(&g, w, h, |x, y| [level(x), level(y), 0.0]);
         // The pixels well inside the stroke's dabs, where the hard tip covers them fully.
         let inner: Vec<[f32; 3]> = (0..h)
