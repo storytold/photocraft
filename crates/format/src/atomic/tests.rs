@@ -110,6 +110,66 @@ fn a_failed_publication_flush_is_reported_and_can_be_retried() {
     assert_no_temp(&d.0);
 }
 
+#[cfg(windows)]
+#[test]
+fn guarded_write_requires_an_unused_filename() {
+    let d = TempDir::new("guarded-fresh-name");
+    let existing = d.0.join("existing.pcraft");
+    let fresh = d.0.join("fresh.psd");
+    std::fs::write(&existing, ORIGINAL).unwrap();
+
+    let error = atomic_write_guarded(&existing, b"updated document", &|_| panic!("must not write bytes"), &|| Ok(()), false).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&existing).unwrap(), ORIGINAL);
+
+    let publication = atomic_write_stream_guarded(&fresh, 3, &|_| {}, &mut |file| file.write_all(b"new"), &|| Ok(())).unwrap();
+    publication.durability.unwrap();
+    assert_eq!(publication.file.metadata().unwrap().len(), 3);
+    assert_eq!(std::fs::read(&fresh).unwrap(), b"new");
+    assert_no_temp(&d.0);
+}
+
+#[cfg(windows)]
+#[test]
+fn guarded_writer_preserves_a_file_at_publication() {
+    let d = TempDir::new("guarded-publication-collision");
+    let target = d.0.join("document.pcraft");
+    let checks = Cell::new(0);
+    let error = atomic_write_guarded(
+        &target,
+        b"updated document",
+        &|_| {},
+        &|| {
+            checks.set(checks.get() + 1);
+            if checks.get() == 3 {
+                std::fs::write(&target, ORIGINAL)?;
+            }
+            Ok(())
+        },
+        false,
+    )
+    .unwrap_err();
+
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&target).unwrap(), ORIGINAL);
+    assert_no_temp(&d.0);
+}
+
+#[cfg(windows)]
+#[test]
+fn guarded_publication_keeps_the_writer_when_the_directory_flush_fails() {
+    let directory = TempDir::new("guarded-publication-durability");
+    let target = directory.0.join("guarded.pcraft");
+    let fs = Faulty { fail_sync_dir: Some(Err(io::ErrorKind::Other)), ..Default::default() };
+    let (file, durability) =
+        publish_with(&fs, NO_RETRY, &target, false, Some(&|| Ok(())), true, &mut |temp| write_bytes_to_new_file(temp, ORIGINAL, &|_| {}, true)).unwrap();
+
+    assert!(durability.unwrap_err().to_string().contains("may not survive"));
+    assert_eq!(file.metadata().unwrap().len(), ORIGINAL.len() as u64);
+    assert_eq!(std::fs::read(&target).unwrap(), ORIGINAL);
+    assert_no_temp(&directory.0);
+}
+
 /// A real Windows directory handle must flush successfully and preserve directory-open errors.
 #[cfg(windows)]
 #[test]
@@ -409,6 +469,68 @@ fn read_only_target_is_refused_before_anything_is_written() {
     assert_no_temp(&d.0);
 }
 
+/// The real file system as the document portal serves it: every step succeeds, and the portal
+/// reports the target's host file as itself (a granted name) or as a hidden staging file.
+struct Portal {
+    granted: bool,
+}
+
+impl AtomicFs for Portal {
+    fn write_new(&self, tmp: &Path, bytes: &[u8]) -> io::Result<()> {
+        RealFs.write_new(tmp, bytes)
+    }
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        RealFs.rename(from, to)
+    }
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        RealFs.remove(path)
+    }
+    fn sync_dir(&self, dir: &Path) -> io::Result<()> {
+        RealFs.sync_dir(dir)
+    }
+    fn copy_metadata(&self, from: &Path, to: &Path) -> io::Result<()> {
+        RealFs.copy_metadata(from, to)
+    }
+    fn portal_host_path(&self, path: &Path) -> Option<PathBuf> {
+        let name = path.file_name()?.to_string_lossy();
+        Some(if self.granted { path.to_path_buf() } else { path.with_file_name(format!(".xdp-{name}.1-0.pcsave.tmp-AbCdEf")) })
+    }
+}
+
+/// #20872: a save into the document portal under a name it did not grant fails and leaves no
+/// file, instead of succeeding into a staging file the user never sees; a granted name saves.
+#[test]
+fn a_portal_name_that_was_not_granted_fails_and_leaves_nothing() {
+    let d = TempDir::new("portal");
+    let p = d.0.join("Document Name.png");
+    let e = atomic_write_with(&Portal { granted: false }, NO_RETRY, &p, b"new").unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+    assert!(e.to_string().contains("Document Name.png") && e.to_string().contains("document portal"), "{e}");
+    let left: Vec<_> = std::fs::read_dir(&d.0).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert!(left.is_empty(), "nothing is left in the folder: {left:?}");
+
+    atomic_write_with(&Portal { granted: true }, NO_RETRY, &p, b"new").unwrap();
+    assert_eq!(std::fs::read(&p).unwrap(), b"new");
+    assert_no_temp(&d.0);
+}
+
+#[test]
+fn document_portal_paths_are_recognised() {
+    for inside in ["/run/user/1000/doc/a1B2/Document Name.png", "/run/flatpak/doc/a1B2/x.psd", "/run/user/0/doc/by-app/app.id/a1B2/x.psd"] {
+        assert!(in_document_portal(Path::new(inside)), "{inside}");
+    }
+    for outside in [
+        "/home/me/Downloads/x.png",
+        "/run/user/1000/x.png",
+        "/run/user/me/doc/a1B2/x.png",
+        "run/user/1000/doc/a1B2/x.png",
+        "/var/run/user/1000/doc/x",
+        "/run/user/1000/doc/../../../../tmp/x.png",
+    ] {
+        assert!(!in_document_portal(Path::new(outside)), "{outside}");
+    }
+}
+
 /// #6600 on the real file system: a file marked read-only (`chmod 444`, or the Windows read-only
 /// attribute) keeps its bytes and the save says why; a writable one still saves.
 #[test]
@@ -436,6 +558,33 @@ fn read_only_file_on_disk_is_never_replaced() {
     atomic_write(&p, b"new").unwrap();
     assert_eq!(std::fs::read(&p).unwrap(), b"new");
     atomic_write(&d.0.join("fresh.psd"), b"x").unwrap();
+}
+
+/// Controlled folder access refuses the write with "Access is denied" in a folder the user can
+/// write to; on Windows the error names it and the way out (#5750), elsewhere nothing changes.
+#[test]
+fn access_denied_names_controlled_folder_access_on_windows() {
+    let hint = access_denied_hint(true);
+    assert!(hint.contains("Controlled folder access") && hint.contains("Allow an app through Controlled folder access"), "{hint}");
+    assert_eq!(access_denied_hint(false), "");
+
+    let denied = io::Error::new(io::ErrorKind::PermissionDenied, "Access is denied. (os error 5)");
+    let e = write_error(denied, Path::new("C:/Users/a/Pictures/art.png"), Path::new("C:/Users/a/Pictures"));
+    assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+    let msg = e.to_string();
+    assert!(msg.contains("not writable") && msg.contains(UNCHANGED), "{msg}");
+    assert_eq!(msg.contains("Controlled folder access"), cfg!(windows), "{msg}");
+
+    // Only an access-denied write gets the hint: a full disk or any other failure is not
+    // Controlled folder access, on any platform.
+    for kind in [io::ErrorKind::StorageFull, io::ErrorKind::NotFound, io::ErrorKind::Other] {
+        let other = write_error(io::Error::new(kind, "failed"), Path::new("C:/Users/a/Pictures/art.png"), Path::new("C:/Users/a/Pictures"));
+        assert!(!other.to_string().contains("Controlled folder access"), "{kind:?}: {other}");
+    }
+
+    // A read-only volume is not Controlled folder access: no hint, on any platform.
+    let ro = write_error(io::Error::new(io::ErrorKind::ReadOnlyFilesystem, "read-only"), Path::new("/mnt/a.png"), Path::new("/mnt"));
+    assert!(!ro.to_string().contains("Controlled folder access"), "{ro}");
 }
 
 #[cfg(unix)]

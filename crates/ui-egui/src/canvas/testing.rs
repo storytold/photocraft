@@ -20,6 +20,10 @@ use crate::stylus::PenSample;
 /// Frames a queued input may take before the driver gives up: a click with a count of 2 is five steps.
 const MAX_FRAMES: usize = 64;
 
+/// Frames the queued input may take while it rests (a `ui.pointer` `wait`, up to ten seconds at the frames' sixty a
+/// second), on top of [`MAX_FRAMES`]: the window host hands a rest out frame by frame, on the frames' clock.
+const REST_FRAMES: usize = 10 * 60;
+
 /// One pointer event of a tool test, in document coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum ToolEvent {
@@ -143,13 +147,13 @@ pub(crate) fn hold_ime_reset_answer(app: &PhotocraftApp) {
 /// Runs frames until the window host has delivered everything queued.
 fn settle(app: &mut PhotocraftApp) {
     let host = WindowHost::of(&ctx(app));
-    for _ in 0..MAX_FRAMES {
+    for _ in 0..MAX_FRAMES + REST_FRAMES {
         run_frame(app);
         if host.injected_idle() {
             return;
         }
     }
-    panic!("the injected input was not taken in {MAX_FRAMES} frames");
+    panic!("the injected input was not taken in {} frames", MAX_FRAMES + REST_FRAMES);
 }
 
 /// The active document's main canvas view as its last pass showed it, rect included.
@@ -209,6 +213,12 @@ pub(crate) fn press(app: &mut PhotocraftApp, at: [f64; 2], mods: Modifiers) {
 /// Moves the pointer to `at`; a drag while the button is down.
 pub(crate) fn move_to(app: &mut PhotocraftApp, at: [f64; 2], mods: Modifiers) {
     shown(app);
+    move_to_in_shown_view(app, at, mods);
+}
+
+/// Drives one move and waits for its delivery. The caller must already have a settled view and
+/// verify that it stays fixed throughout the gesture.
+pub(crate) fn move_to_in_shown_view(app: &mut PhotocraftApp, at: [f64; 2], mods: Modifiers) {
     let pos = to_screen(app, at);
     WindowHost::of(&ctx(app)).inject_move(egui::ViewportId::ROOT, pos, held(mods), 0.0);
     settle(app);
@@ -272,12 +282,34 @@ pub(crate) fn modifiers(app: &mut PhotocraftApp, mods: Modifiers) {
 pub(crate) fn document_area(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     super::document_area::each_pass(app, ui.ctx());
     super::document_area(app, ui);
+    crate::layer_transfer::finish(app, ui.ctx());
+}
+
+/// Gives every open document a view that opens exactly fitted, as a document opened before #17927 did (it now opens on
+/// the zoom stop below its fit): for a test whose geometry was measured on a fitted view.
+pub(crate) fn open_fitted(app: &mut PhotocraftApp) {
+    app.sync_views();
+    for view in &mut app.ui.views {
+        if view.pending == [craft::ui::canvas::ViewRequest::Open] {
+            view.clear_pending();
+            view.place(craft::ui::canvas::ViewCommands::FitOnScreen);
+        }
+    }
 }
 
 /// The window loses focus in the next pass, as the platform reports it: a press still down is cancelled as a lost
 /// pointer.
 pub(crate) fn lose_focus(app: &mut PhotocraftApp) {
     ctx(app).data_mut(|d| d.get_temp_mut_or_default::<Vec<egui::Event>>(egui::Id::unique(OS_IME_RESETS)).push(egui::Event::WindowFocused(false)));
+    run_frame(app);
+}
+
+/// The pointer moves through the document points `points` within the next pass, as moves that pile up during a slow
+/// frame reach the app; the window host's injected moves come on a pass each.
+pub(crate) fn moves_in_one_pass(app: &mut PhotocraftApp, points: &[[f64; 2]]) {
+    shown(app);
+    let moves: Vec<egui::Event> = points.iter().map(|at| egui::Event::PointerMoved(to_screen(app, *at))).collect();
+    ctx(app).data_mut(|d| d.get_temp_mut_or_default::<Vec<egui::Event>>(egui::Id::unique(OS_IME_RESETS)).extend(moves));
     run_frame(app);
 }
 
