@@ -671,8 +671,12 @@ impl LayerTree for PhotoLayers {
             MenuKind::Layer(id) => {
                 let background = self.doc().is_background(id);
                 // A Background's name menu has no colour rows (#18482); its thumbnail and selection menus keep them.
-                !crate::layer_menu_ui::short_background_menu(self.doc().mode, background, target.on_selection, self.doc().layer(id).is_some_and(Layer::is_group))
-                    && (target.part.is_some() || target.on_selection || !background)
+                !crate::layer_menu_ui::short_background_menu(
+                    self.doc().mode,
+                    background,
+                    target.on_selection,
+                    self.doc().layer(id).is_some_and(Layer::is_group),
+                ) && (target.part.is_some() || target.on_selection || !background)
             }
             MenuKind::Thumbnail(_) => true,
             _ => false,

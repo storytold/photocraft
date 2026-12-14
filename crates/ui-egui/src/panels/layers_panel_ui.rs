@@ -132,7 +132,9 @@ pub(crate) fn panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
     let command = |id: &str| PanelRow::Command(CommandRef::new(id));
     // Transparent Indexed documents have an Index layer rather than an opaque Background.
     if app.session.active().is_some_and(|st| {
-        st.doc.mode == photocraft_doc::ColorMode::Indexed && st.active_layer.is_some_and(|id| !st.doc.is_background(id) && st.doc.layer(id).is_some_and(|l| !l.is_group())) && st.selected_layers().len() == 1
+        st.doc.mode == photocraft_doc::ColorMode::Indexed
+            && st.active_layer.is_some_and(|id| !st.doc.is_background(id) && st.doc.layer(id).is_some_and(|l| !l.is_group()))
+            && st.selected_layers().len() == 1
     }) {
         let mut rows = vec![
             command("layer.quickExportAsPng"),
