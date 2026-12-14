@@ -132,3 +132,19 @@ fn explicit_routes_do_not_follow_subdirectories_outside_the_selected_roots() -> 
     assert!(!outside.join("JPEG").exists());
     Ok(())
 }
+
+#[test]
+fn invalid_later_destination_does_not_write_an_earlier_format() -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let input = root.path().join("src");
+    source(&input, "tile.ppm")?;
+    let output = root.path().join("out");
+    fs::create_dir(&output)?;
+    fs::write(output.join("PSD"), b"existing file")?;
+
+    let result = crate::session().execute(COMMAND, json!({"input":input,"output":output,"saveInSameLocation":false,"jpeg":{},"psd":{}}));
+    assert!(matches!(result, Err(ref error) if error.to_string().contains("not a directory")), "{result:?}");
+    assert!(!output.join("JPEG/tile.jpg").exists(), "all destinations must be checked before writing");
+    assert_eq!(fs::read(output.join("PSD"))?, b"existing file");
+    Ok(())
+}

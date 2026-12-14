@@ -2,7 +2,7 @@ use std::cell::Cell;
 
 use super::batch_run::{
     BatchInput, ImageProcessorOutput, batch_action, batch_inputs_tree, batch_keeps_step, batch_save_point, charge_script_step, process_document_copies,
-    process_image_processor_outputs,
+    process_image_processor_outputs, validate_image_processor_outputs,
 };
 use super::open::import_opened;
 use super::paths::{file_name, list_images, read_file, untitled_name};
@@ -158,7 +158,7 @@ pub(super) fn image_processor(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(false)
     };
     let r = if source == "folder" {
-        let inputs = processor_inputs_for_output(p, output)?;
+        let inputs = image_processor_folder_inputs(p, output)?;
         let opened = Cell::new(false);
         let result = process_image_processor_folder(s, &inputs, output, format, save, &opened, &process);
         if let Some(action) = &action {
@@ -203,7 +203,7 @@ fn image_processor_output<'a>(p: &'a Value, source: &str) -> Result<ImageProcess
     }
 }
 
-fn image_processor_folder_inputs(p: &Value, output: &str) -> Result<Vec<BatchInput>> {
+fn image_processor_folder_inputs(p: &Value, output: ImageProcessorOutput<'_>) -> Result<Vec<BatchInput>> {
     if p.get("input").or_else(|| p.get("files")).and_then(Value::as_str) == Some("") {
         // Treat the empty dialog field as an empty file list while retaining normal validation.
         let mut params = p.clone();
@@ -211,14 +211,6 @@ fn image_processor_folder_inputs(p: &Value, output: &str) -> Result<Vec<BatchInp
         return batch_inputs_tree(&params, IMAGE_PROCESSOR, output);
     }
     batch_inputs_tree(p, IMAGE_PROCESSOR, output)
-}
-
-fn processor_inputs_for_output(p: &Value, output: ImageProcessorOutput<'_>) -> Result<Vec<BatchInput>> {
-    let mut inputs = image_processor_folder_inputs(p, output.directory())?;
-    if matches!(output, ImageProcessorOutput::SameLocation { .. }) {
-        inputs.retain(|input| output.keeps_input(input));
-    }
-    Ok(inputs)
 }
 
 /// The runner calls `process` only after it opens an input. Export and processing failures
@@ -467,7 +459,7 @@ fn image_processor_formats(s: &Session, p: &Value, source: &str, output: ImagePr
         return Err(image_processor_param(IMAGE_PROCESSOR_NO_FORMAT));
     }
     let inputs = match source {
-        "folder" => ProcessorInputs::Folder(processor_inputs_for_output(p, output)?),
+        "folder" => ProcessorInputs::Folder(image_processor_folder_inputs(p, output)?),
         "current" => ProcessorInputs::Documents(vec![s.active().ok_or(EngineError::NoDocument)?]),
         _ if s.documents().is_empty() => return Err(EngineError::NoDocument),
         _ => ProcessorInputs::Documents(s.documents().iter().map(|st| &**st).collect()),
@@ -490,7 +482,19 @@ fn run_processor_formats_with(
     let mut files = Vec::new();
     let mut errors = Vec::new();
     let opened = Cell::new(false);
-    for format in formats {
+    let mut formats = formats.into_iter();
+    let mut preflighted = Vec::new();
+    if let ProcessorInputs::Folder(inputs) = inputs
+        && !matches!(output, ImageProcessorOutput::Legacy(_))
+    {
+        // Check every selected route before the first write. The runner repeats the
+        // checks when using each route in case a directory has changed in the meantime.
+        for format in formats.by_ref() {
+            validate_image_processor_outputs(inputs, output, format.extension)?;
+            preflighted.push(format);
+        }
+    }
+    for format in preflighted.into_iter().chain(formats) {
         // The existing runners prepare fresh scratch documents for each output.
         let process = |scratch: &mut Session, out: &str| {
             if let ProcessorInputs::Folder(inputs) = inputs
@@ -588,7 +592,7 @@ pub(super) fn load_files_into_stack(s: &mut Session, p: &Value) -> Result<Value>
     let align = p.get("align").and_then(Value::as_bool).unwrap_or(false) && n > 1;
     if smart && !align {
         // "Create Smart Object after Loading Layers": the layers go inside one smart object, ready
-        // for Layer › Smart Objects › Stack Mode. Like Photoshop, they sit at the top level of the
+        // for Layer ΓÇ║ Smart Objects ΓÇ║ Stack Mode. Like Photoshop, they sit at the top level of the
         // contents, with no wrapper group.
         let layers = std::mem::take(&mut *stack.layers);
         let smart = crate::smart_cmds::layers_to_smart(&stack, &top_layer_name(&layers), layers)?;

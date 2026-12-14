@@ -67,9 +67,9 @@ pub(crate) const MAX_SUBFOLDER_FILES: usize = 100_000;
 /// Image Processor): with `"includeSubfolders": true` a folder input also yields the images in its
 /// subfolders, each tagged with its relative folder. `output` (when inside the input folder, as
 /// the dialog's default `<input>/batch` is) is not walked, so a rerun doesn't process its results.
-pub(crate) fn batch_inputs_tree(p: &Value, cmd: &str, output: &str) -> Result<Vec<BatchInput>> {
+pub(super) fn batch_inputs_tree(p: &Value, cmd: &str, output: ImageProcessorOutput<'_>) -> Result<Vec<BatchInput>> {
     match recursive_folder(p, cmd)? {
-        Some(dir) => list_files_tree(dir, output, cmd, false),
+        Some(dir) => list_files_tree_with(dir, output.directory(), cmd, false, matches!(output, ImageProcessorOutput::SameLocation { .. })),
         None => flat_inputs(p, cmd, false),
     }
 }
@@ -128,9 +128,14 @@ fn batch_folder_inputs(p: &Value, cmd: &str, output: &str, include_non_images: b
 /// (the output folder) is left out.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn list_files_tree(dir: &str, skip: &str, cmd: &str, include_non_images: bool) -> Result<Vec<BatchInput>> {
+    list_files_tree_with(dir, skip, cmd, include_non_images, false)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn list_files_tree_with(dir: &str, skip: &str, cmd: &str, include_non_images: bool, skip_formats: bool) -> Result<Vec<BatchInput>> {
     let skip = (!skip.is_empty()).then(|| Path::new(skip));
     // Other tree consumers retain their existing text-path behavior.
-    Ok(list_file_paths_tree(Path::new(dir), skip, cmd, include_non_images)?
+    Ok(list_file_paths_tree_limited(Path::new(dir), skip, cmd, include_non_images, MAX_SUBFOLDER_FILES, skip_formats)?
         .into_iter()
         .map(|(path, rel)| BatchInput {
             path: path.to_string_lossy().into_owned(),
@@ -141,6 +146,18 @@ pub(crate) fn list_files_tree(dir: &str, skip: &str, cmd: &str, include_non_imag
 
 #[cfg(not(target_arch = "wasm32"))]
 fn list_file_paths_tree(root: &Path, skip: Option<&Path>, cmd: &str, include_non_images: bool) -> Result<Vec<(PathBuf, PathBuf)>> {
+    list_file_paths_tree_limited(root, skip, cmd, include_non_images, MAX_SUBFOLDER_FILES, false)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn list_file_paths_tree_limited(
+    root: &Path,
+    skip: Option<&Path>,
+    cmd: &str,
+    include_non_images: bool,
+    max_files: usize,
+    skip_formats: bool,
+) -> Result<Vec<(PathBuf, PathBuf)>> {
     let canon = |p: &Path| std::fs::canonicalize(p).map_err(|error| EngineError::Other(format!("{}: {error}", p.display())));
     let root_canon = canon(root)?;
     let skip = if let Some(skip) = skip {
@@ -160,11 +177,8 @@ fn list_file_paths_tree(root: &Path, skip: Option<&Path>, cmd: &str, include_non
     while let Some((folder, rel, depth)) = stack.pop() {
         // A reached unreadable folder fails before any output is written.
         let mut files = list_file_paths(&folder, include_non_images)?;
-        if out.len().saturating_add(files.len()) > MAX_SUBFOLDER_FILES {
-            return Err(EngineError::BadParams {
-                cmd: cmd.into(),
-                msg: format!("{} holds more than {MAX_SUBFOLDER_FILES} files with its subfolders", root.display()),
-            });
+        if out.len().saturating_add(files.len()) > max_files {
+            return Err(EngineError::BadParams { cmd: cmd.into(), msg: format!("{} holds more than {max_files} files with its subfolders", root.display()) });
         }
         files.sort();
         out.extend(files.into_iter().map(|path| (path, rel.clone())));
@@ -194,6 +208,11 @@ fn list_file_paths_tree(root: &Path, skip: Option<&Path>, cmd: &str, include_non
             if skip.as_ref() == Some(&c) || !seen.insert(c) {
                 continue;
             }
+            // Keep the ordinary canonicalization and deduplication, but never enumerate
+            // generated format folders or count their files as source images.
+            if skip_formats && ["JPEG", "PSD", "TIFF"].iter().any(|format| name.to_string_lossy().eq_ignore_ascii_case(format)) {
+                continue;
+            }
             stack.push((sub, rel.join(name), depth + 1));
         }
     }
@@ -213,7 +232,12 @@ fn batch_path(path: PathBuf, rel: PathBuf, cmd: &str) -> Result<BatchInput> {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn list_files_tree(dir: &str, _skip: &str, _cmd: &str, _include_non_images: bool) -> Result<Vec<BatchInput>> {
+pub(crate) fn list_files_tree(dir: &str, skip: &str, cmd: &str, include_non_images: bool) -> Result<Vec<BatchInput>> {
+    list_files_tree_with(dir, skip, cmd, include_non_images, false)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn list_files_tree_with(dir: &str, _skip: &str, _cmd: &str, _include_non_images: bool, _skip_formats: bool) -> Result<Vec<BatchInput>> {
     Err(EngineError::Other(format!("cannot list {dir}: no file system on the web")))
 }
 
@@ -288,12 +312,6 @@ impl<'a> ImageProcessorOutput<'a> {
             Self::SameLocation { .. } => "",
         }
     }
-
-    /// The reserved output folders in a recursive Save in Same Location walk aren't fresh inputs.
-    pub(super) fn keeps_input(self, input: &BatchInput) -> bool {
-        !matches!(self, Self::SameLocation { .. })
-            || !input.rel_dir.split('/').any(|part| ["JPEG", "PSD", "TIFF"].iter().any(|name| name.eq_ignore_ascii_case(part)))
-    }
 }
 
 /// Plan the new Image Processor paths without changing Batch or the legacy Image Processor layout.
@@ -308,14 +326,27 @@ pub(super) fn process_image_processor_outputs(
     if let ImageProcessorOutput::Legacy(path) = output {
         return Ok(process_tree(s, inputs, path, format, save, TreeNaming::Unique, f));
     }
-    let (folder, ext) = match format.trim_start_matches('.').to_ascii_lowercase().as_str() {
+    let (folder, ext) = processor_output_extension(format)?;
+    let outputs = inputs.iter().map(|input| Ok((input.path.as_str(), image_processor_output_path(input, output, folder, ext)?))).collect::<Result<Vec<_>>>()?;
+    Ok(process_outputs(s, outputs, save, true, f))
+}
+
+/// Validate routes for a selected format, without creating any files or directories.
+pub(super) fn validate_image_processor_outputs(inputs: &[BatchInput], output: ImageProcessorOutput<'_>, format: &str) -> Result<()> {
+    if matches!(output, ImageProcessorOutput::Legacy(_)) {
+        return Ok(());
+    }
+    let (folder, ext) = processor_output_extension(format)?;
+    inputs.iter().try_for_each(|input| image_processor_output_path(input, output, folder, ext).map(|_| ()))
+}
+
+fn processor_output_extension(format: &str) -> Result<(&'static str, &'static str)> {
+    Ok(match format.trim_start_matches('.').to_ascii_lowercase().as_str() {
         "jpg" | "jpeg" => ("JPEG", "jpg"),
         "psd" => ("PSD", "psd"),
         "tif" | "tiff" => ("TIFF", "tif"),
         _ => return Err(processor_path_error("explicit destinations support JPEG, PSD and TIFF")),
-    };
-    let outputs = inputs.iter().map(|input| Ok((input.path.as_str(), image_processor_output_path(input, output, folder, ext)?))).collect::<Result<Vec<_>>>()?;
-    Ok(process_outputs(s, outputs, save, true, f))
+    })
 }
 
 fn processor_path_error(msg: impl Into<String>) -> EngineError {
@@ -2257,4 +2288,20 @@ mod action_history_tests {
             assert_ne!(seen[0].undo_name, "Prefix");
         });
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn image_processor_location_tests_reserved_folders_do_not_count_as_inputs() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let input = root.path().join("original");
+    let excluded = input.join("jPeG").join("child");
+    std::fs::create_dir_all(&excluded)?;
+    std::fs::write(input.join("source.ppm"), [])?;
+    std::fs::write(excluded.join("generated.ppm"), [])?;
+
+    let files = list_file_paths_tree_limited(root.path(), None, "file.scripts.imageProcessor", false, 1, true)?;
+    assert!(list_file_paths_tree_limited(root.path(), None, "file.automate.batch", false, 1, false).is_err());
+    assert_eq!(files, [(input.join("source.ppm"), PathBuf::from("original"))]);
+    Ok(())
 }
