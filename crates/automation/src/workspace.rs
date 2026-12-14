@@ -890,12 +890,7 @@ fn command_uses_ambient_path(id: &str, params: &Value) -> bool {
             params.get("data").is_none() && params.get("path").is_some()
         }
         // With a `path` the file is written there; without one the bytes come back as `data`.
-        "actions.save"
-        | "swatches.export"
-        | "style.presets.exportAsl"
-        | "layer.layerStyle.contours.save"
-        | "curves.presets.save"
-        | "tool.presets.save" => {
+        "actions.save" | "swatches.export" | "style.presets.exportAsl" | "layer.layerStyle.contours.save" | "curves.presets.save" | "tool.presets.save" => {
             params.get("path").is_some()
         }
         // Shortcut sets: a .kys read or written by path, or a Summarize page written by path.

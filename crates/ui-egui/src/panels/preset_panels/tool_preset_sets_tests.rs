@@ -78,8 +78,18 @@ fn the_set_entries_follow_the_preset_manager_and_saved_sets_come_last_by_name() 
     let at = rows.iter().position(|r| r == "Preset Manager…").unwrap();
     assert_eq!(
         rows[at..],
-        ["Preset Manager…", "-", "Reset Tool Presets…", "Load Tool Presets…", "Save Tool Presets…", "Replace Tool Presets…", "-", "Print Size Presets", "Type Size Presets"]
-            .map(String::from),
+        [
+            "Preset Manager…",
+            "-",
+            "Reset Tool Presets…",
+            "Load Tool Presets…",
+            "Save Tool Presets…",
+            "Replace Tool Presets…",
+            "-",
+            "Print Size Presets",
+            "Type Size Presets"
+        ]
+        .map(String::from),
         "no saved sets yet: the bundled sets end the menu"
     );
     for path in ["/sets/b set.pcpresets", "/sets/A set.pcpresets"] {
