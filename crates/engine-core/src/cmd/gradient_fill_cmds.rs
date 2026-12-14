@@ -458,15 +458,8 @@ pub enum Gesture {
 
 impl Gesture {
     /// The History gestures accepted by the gradient settings command.
-    const SET_GESTURES: [Self; 7] = [
-        Self::MoveEndpoint,
-        Self::MoveGradient,
-        Self::NewColorStop,
-        Self::MoveColorStop,
-        Self::DeleteColorStop,
-        Self::ChangeColorSpread,
-        Self::Redraw,
-    ];
+    const SET_GESTURES: [Self; 7] =
+        [Self::MoveEndpoint, Self::MoveGradient, Self::NewColorStop, Self::MoveColorStop, Self::DeleteColorStop, Self::ChangeColorSpread, Self::Redraw];
 
     /// The gesture's `gesture` param and the name of the History state it records (the reference application's),
     /// the one place that lists them.
