@@ -337,3 +337,39 @@ fn native_psd_text_dependency_grouped_raster_returns_with_engine_held() {
 fn native_psd_text_dependency_grouped_type_retains_preparation() {
     native_text_dependency_case("font-wait-type", NativeTextFixture::GroupedCachedType);
 }
+
+#[test]
+fn native_psd_cancel_returns_while_text_engine_is_held() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let dir = TempDir::new("font-wait-cancel");
+    let path = native_text_fixture(&dir, NativeTextFixture::GroupedCachedType);
+    let held = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+    let (converted_tx, converted_rx) = mpsc::channel();
+    let (done_tx, done_rx) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let converted = AtomicBool::new(false);
+        let checks_after_conversion = AtomicUsize::new(0);
+        let progress = |fraction| {
+            if fraction >= 1.0 && !converted.swap(true, Ordering::Relaxed) {
+                let _ = converted_tx.send(());
+            }
+        };
+        // Let the first check through so a one-time check before a blocking lock still fails.
+        let cancel = || converted.load(Ordering::Relaxed) && checks_after_conversion.fetch_add(1, Ordering::Relaxed) > 0;
+        let ctl = Interrupt::new(&cancel, &progress);
+        let result = photocraft_io::import_file_for_open_with("native.psd", &path, &Default::default(), &ctl).map(|_| ());
+        let _ = done_tx.send(result);
+    });
+    let converted = converted_rx.recv_timeout(Duration::from_secs(10));
+    let result_while_held = converted.as_ref().ok().map(|_| done_rx.recv_timeout(Duration::from_secs(10)));
+    drop(held);
+    worker.join().expect("import worker panicked");
+    assert!(converted.is_ok(), "worker did not finish converting the PSD layers");
+    assert!(
+        matches!(result_while_held, Some(Ok(Err(photocraft_io::IoError::Cancelled)))),
+        "PSD did not return cancellation while the text engine was held: {result_while_held:?}"
+    );
+}

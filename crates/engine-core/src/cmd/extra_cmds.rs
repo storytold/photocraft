@@ -26,6 +26,11 @@ fn has_layer(s: &Session) -> std::result::Result<(), String> {
     active_layer(s).map(|_| ())
 }
 
+fn can_lock(s: &Session) -> std::result::Result<(), String> {
+    has_layer(s)?;
+    crate::cmd::table::model::layer_menu::locks_available(s)
+}
+
 fn has_pixels(s: &Session) -> std::result::Result<(), String> {
     match active_layer(s)?.content {
         LayerContent::Raster(_) => Ok(()),
@@ -1227,11 +1232,15 @@ pub fn specs() -> Vec<CommandSpec> {
             p,
             "flipHorizontal"
         )),
-        spec!("edit.transform.flipVertical", "Flip Vertical", &["Edit", "Transform"], None, TRANSFORM_TARGET, has_layer, |s, p| transform_preset(
-            s,
-            p,
-            "flipVertical"
-        )),
+        spec!(
+            "edit.transform.flipVertical",
+            "Flip Vertical",
+            &["Edit", "Transform"],
+            None,
+            r#"{"layer":id|name|{"name":str}|{"background":true}?,"target":"pixels"|"mask"|"vectorMask"|"quickMask"|{"channel":i}=Channels panel target}"#,
+            has_layer,
+            |s, p| transform_preset(s, p, "flipVertical")
+        ),
         spec!(
             "edit.pasteSpecial.pasteInto",
             "Paste Into",
@@ -1297,8 +1306,35 @@ pub fn specs() -> Vec<CommandSpec> {
             let id = layer_param(s, p)?;
             let d = s.active().ok_or(EngineError::NoDocument)?;
             let l = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+            let mut effects = l.effects.clone();
+            let mut patterns = Vec::new();
+            let mut capture_pattern = |name: &mut String, pattern_id: &mut String| {
+                if let Ok(pattern) = crate::pattern_cmds::resolve_or_named(s, pattern_id, &json!({"pattern": pattern_id, "patternName": name})) {
+                    *name = pattern.name.clone();
+                    *pattern_id = pattern.id.clone();
+                    if !patterns.iter().any(|existing: &photocraft_doc::Pattern| existing.id == pattern.id) {
+                        patterns.push(pattern);
+                    }
+                }
+            };
+            for effect in &mut effects.items {
+                match effect {
+                    photocraft_doc::Effect::PatternOverlay { name, id, .. } => capture_pattern(name, id),
+                    photocraft_doc::Effect::Stroke(stroke) => {
+                        if let photocraft_doc::FxPaint::Pattern { name, id, .. } = &mut stroke.paint {
+                            capture_pattern(name, id);
+                        }
+                    }
+                    photocraft_doc::Effect::BevelEmboss(bevel) => {
+                        if let Some(texture) = &mut bevel.texture {
+                            capture_pattern(&mut texture.name, &mut texture.id);
+                        }
+                    }
+                    _ => {}
+                }
+            }
             let style = crate::CopiedStyle {
-                effects: l.effects.clone(),
+                effects,
                 blend: l.blend,
                 opacity: l.opacity,
                 fill: l.fill_opacity,
@@ -1306,6 +1342,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 blend_if: l.blend_if.clone(),
                 excluded_channels: l.excluded_channels,
                 mode: d.doc.mode,
+                patterns,
             };
             *s.style_clipboard = Some(style);
             Ok(Value::Null)
@@ -1352,6 +1389,9 @@ pub fn specs() -> Vec<CommandSpec> {
                     // A style copied from a document in another mode takes this one's colours.
                     let mode = doc.mode;
                     fx.items = std::mem::take(&mut fx.items).into_iter().map(|e| e.in_mode(mode)).collect();
+                    // Pasted in Photoshop's canonical kind order whatever order the clipboard held
+                    // (drop shadow last); same-kind instances keep their relative order.
+                    photocraft_doc::sort_effects_canonical(&mut fx.items);
                     // Blend If's Gray range carries over to any mode; its channel ranges and the
                     // channel restrictions only to the mode they were set in.
                     let same_mode = style.mode == mode;
@@ -1364,6 +1404,9 @@ pub fn specs() -> Vec<CommandSpec> {
                         gray.set(0, style.blend_if.get(0));
                         gray
                     };
+                    for pat in &style.patterns {
+                        crate::pattern_cmds::ensure_in_doc(doc, pat);
+                    }
                     for id in ids {
                         background_to_layer(doc, id);
                         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
@@ -1478,7 +1521,7 @@ pub fn specs() -> Vec<CommandSpec> {
             &[],
             Some("/"),
             r##"{"layer":id?} (toggles; several layers selected: locks them all unless every one is locked)"##,
-            has_layer,
+            can_lock,
             toggle_lock_transparency
         ),
         spec!(

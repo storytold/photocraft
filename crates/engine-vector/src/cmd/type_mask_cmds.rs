@@ -115,6 +115,16 @@ fn fill_glyphs(doc: &mut Document, target: LayerId, text_area: Rect, mut pixels:
     Ok(())
 }
 
+/// A failed combine: an unreadable scratch tile is not a shortage of memory.
+fn selection_error(e: photocraft_raster::AllocationError) -> EngineError {
+    match e {
+        photocraft_raster::AllocationError::ScratchRead(detail) => {
+            EngineError::Other(format!("the earlier selection could not be read from the scratch file ({detail}); the document was not changed"))
+        }
+        e => crate::allocation::error(PURPOSE, &e.to_string()),
+    }
+}
+
 fn create_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let mode = match p.get("operation").map(|v| v.as_str()) {
         None | Some(Some("new" | "replace")) => SelectionMode::Replace,
@@ -189,9 +199,10 @@ fn create_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let mut mask = crate::allocation::capacity(pixels.len(), PURPOSE)?;
     mask.extend(glyph_coverage(&mut pixels, target.is_some()));
     let paint = target.map(|id| (id, pixels));
-    // `combine_band` builds the new selection over the text's band where running out of memory
-    // aborts, and the band is no longer bounded by the canvas: check first that it fits, so a text
-    // too big for it is an error that changes nothing. Per pixel that is the new 8-bit grey tiles.
+    // The band is no longer bounded by the canvas. `try_combine_band` reserves every tile and
+    // buffer it builds fallibly, so a text too big for it is an error that changes nothing; this
+    // estimate refuses an obviously oversized one first, before any of that work. Per pixel that
+    // is the new 8-bit grey tiles.
     // With an unusual earlier selection (not 8-bit grey) that the mode reads, it keeps its format
     // through more: the combined grey tiles and their float copy (1 + 4), the copy widened to every
     // channel and its growth while collected (8 per channel), and its own new tiles.
@@ -212,7 +223,7 @@ fn create_selection(s: &mut Session, p: &Value) -> Result<Value> {
             let clip = doc.selection.clone();
             photocraft_engine_core::multichannel_cmds::fill_inks_with_coverage(doc, inks, &mask, text_area, clip.as_ref());
         }
-        doc.selection = sel::combine_band(doc.selection.as_ref(), &mask, text_area, mode);
+        doc.selection = sel::try_combine_band(doc.selection.as_ref(), &mask, text_area, mode).map_err(selection_error)?;
         if let (true, Some(id)) = (remove, layer) {
             let neighbours = crate::layer_multi_cmds::deletion_neighbours(doc, id);
             doc.remove(id).ok_or(EngineError::NoLayer(id))?;

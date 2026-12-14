@@ -244,6 +244,7 @@ pub fn open_bytes_as_with_options(
     let mut doc = r.document;
     tag_exr_colorspace(s, &decode_name, &mut doc);
     raw_defaults(s, &r.warnings, &mut doc);
+    let notice_path = if s.batch_open_notices.is_some() { path.clone() } else { None };
     let path = match template_name(s, name) {
         Some(untitled) => {
             doc.name = untitled;
@@ -268,7 +269,7 @@ pub fn open_bytes_as_with_options(
     {
         warnings.push(notice.into());
     }
-    batch_open_notice(s, name, &warnings, &color);
+    batch_open_notice(s, notice_path.as_deref().unwrap_or(name), &warnings, &color);
     // Import notes (e.g. how a camera raw was developed, or that only its preview opened).
     Ok(json!({"document": i, "color": color, "warnings": warnings}))
 }
@@ -519,11 +520,19 @@ impl PlaceInput {
             Some(v) if !v.is_null() => Some(LayerId(v.as_u64().ok_or_else(|| EngineError::Other("frame must be a frame id or false".into()))?)),
             _ => d.active_layer.and_then(|id| {
                 // Import Image uses implicit Place Embedded. With Lock All on the selected
-                // frame, place beside it at the canvas centre so the place transform can open.
-                let locked_frame = linked.is_none() && d.doc.layer(id).is_some_and(|layer| layer.frame.is_some() && layer.locks.all);
-                if locked_frame {
+                // empty frame, place beside it so the place transform can open: at an explicit
+                // `center` when the caller gives one, else at the canvas centre. A filled frame's
+                // Replace Image isn't measured, so it keeps the locked frame's refusal (#20033).
+                // Keep the frame's lock check when a containing group would lock that sibling.
+                let locked_empty_frame = linked.is_none()
+                    && d.doc.layer(id).is_some_and(|layer| layer.frame.is_some() && layer.locks.all && layer.children().is_none_or(|c| c.is_empty()));
+                let locked_parent = d.doc.path_of(id).is_some_and(|mut path| {
+                    path.pop();
+                    let locks = d.doc.locks_at(&path);
+                    locks.all || locks.position
+                });
+                if locked_empty_frame && !locked_parent {
                     if let Some(fields) = params.as_object_mut() {
-                        fields.remove("center");
                         fields.remove("centerOnSelection");
                     }
                     None
