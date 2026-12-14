@@ -671,7 +671,7 @@ impl LayerTree for PhotoLayers {
             MenuKind::Layer(id) => {
                 let background = self.doc().is_background(id);
                 // A Background's name menu has no colour rows (#18482); its thumbnail and selection menus keep them.
-                !crate::layer_menu_ui::short_background_menu(self.doc().mode, background, target.on_selection)
+                !crate::layer_menu_ui::short_background_menu(self.doc().mode, background, target.on_selection, self.doc().layer(id).is_some_and(Layer::is_group))
                     && (target.part.is_some() || target.on_selection || !background)
             }
             MenuKind::Thumbnail(_) => true,
@@ -900,7 +900,7 @@ fn replace_adjustment_row(app: &PhotocraftApp, current: &Adjustment) -> MenuRow<
 pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTarget<LayerId>) -> Vec<MenuRow<String>> {
     let has_selection = tree.doc().selection.is_some();
     let short_background = matches!(menu_kind(tree, target), MenuKind::Layer(id)
-        if crate::layer_menu_ui::short_background_menu(tree.doc().mode, tree.doc().is_background(id), target.on_selection));
+        if crate::layer_menu_ui::short_background_menu(tree.doc().mode, tree.doc().is_background(id), target.on_selection, tree.doc().layer(id).is_some_and(Layer::is_group)));
     let commands = |entries: Vec<crate::layer_menu_ui::Entry>, on_set: bool, name_layer: Option<&Layer>| -> Vec<Entry<String>> {
         let mut out: Vec<Entry<String>> = Vec::new();
         for e in entries {
