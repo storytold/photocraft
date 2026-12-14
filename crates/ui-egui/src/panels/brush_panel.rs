@@ -99,22 +99,32 @@ pub(crate) fn commit_keyed(app: &mut PhotocraftApp, before: &BrushSettings, afte
     send(app, before, after, key);
 }
 
+/// [`commit_keyed`], reporting whether the engine took the edit: `false` only when `tools.setBrush` was rejected (its
+/// error is in the status line). An edit with nothing to send counts as taken.
+pub(crate) fn commit_keyed_accepted(app: &mut PhotocraftApp, before: &BrushSettings, after: &BrushSettings, key: Option<String>) -> bool {
+    send(app, before, after, key)
+}
+
+/// Sends the edit; whether it was accepted (or had nothing to send).
 fn send(app: &mut PhotocraftApp, before: &BrushSettings, after: &BrushSettings, key: Option<String>) -> bool {
     if before == after {
-        return false;
+        return true;
     }
     let patch = brush_patch(before, after);
     if patch.as_object().is_some_and(Map::is_empty) {
-        return false;
+        return true;
     }
     let mut p = json!({ "brush": patch });
     if let Some(k) = key {
         p["coalesce"] = json!(k);
     }
-    if let Err(e) = app.run("tools.setBrush", p) {
-        app.ui.status = e;
+    match app.run("tools.setBrush", p) {
+        Ok(_) => true,
+        Err(e) => {
+            app.ui.status = e;
+            false
+        }
     }
-    true
 }
 
 /// Group label for presets saved without a group.
