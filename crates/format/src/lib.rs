@@ -39,6 +39,7 @@ mod store;
 pub mod zip;
 
 use std::path::Path;
+use std::sync::Arc;
 
 use photocraft_doc::Document;
 use photocraft_raster::Rgba8Image;
@@ -49,8 +50,8 @@ pub use autosave::RecoveryStore;
 pub use autosave::{Autosaver, RecoveryEntry, discard_recovery, list_recovery, recover};
 pub use convert::MAX_GROUP_DEPTH;
 pub use manifest::{FORMAT_VERSION, Manifest};
-pub use noreplace::{PublishNewError, rename_noreplace, write_noreplace};
-pub use read::{read_file, read_file_limited};
+pub use noreplace::{PublishNewError, rename_noreplace, write_export_noreplace, write_noreplace};
+pub use read::{read_file, read_file_limited, read_head};
 pub use store::{ByteSource, DEFAULT_REVERIFY_BUDGET, PcraftWriter, SaveStats, read_entry};
 
 /// File extension of the native format.
@@ -117,6 +118,9 @@ pub type Result<T> = std::result::Result<T, FormatError>;
 pub struct SaveOptions {
     pub thumbnail: Option<Rgba8Image>,
     pub composite: Option<Rgba8Image>,
+    /// The RGB ICC profile describing both `thumbnail` and `composite` pixels, embedded in
+    /// their PNGs. `None` leaves them untagged; `full_composite_icc` is independent.
+    pub preview_icc: Option<Arc<Vec<u8>>>,
     /// The flattened document at its canvas size, for other apps that read `.pcraft` files. A ZIP
     /// save leaves it out when it would take the archive past 4 GiB or 65,535 entries, and every
     /// save leaves it out when it cannot be encoded.

@@ -997,13 +997,14 @@ fn ui_fonts(ctx: &egui::Context, ui_language: &str) -> UiFonts<'static> {
     crate::served_fonts::append_loaded(ctx, fonts, ui_language)
 }
 
-/// Installs the craft runtime on `ctx` with the font stack (see [`install_fonts`]) and the root
+/// Installs the craft runtime on `ctx` with the font stack (see [`install_fonts`]), the root
 /// window's `frame` decision (`None` where the platform has none, as on the web; the frame is part
-/// of this install, never set afterwards). It runs once, from `PhotocraftApp::setup_window` or
+/// of this install, never set afterwards) and the settings folder `settings` its windows' placement
+/// is saved in (`None`: not saved). It runs once, from `PhotocraftApp::setup_window` or
 /// `setup_context`, when the window or headless context is created.
-pub fn install_runtime(ctx: &egui::Context, frame: Option<craft::window::policy::Decision>) {
+pub fn install_runtime(ctx: &egui::Context, frame: Option<craft::window::policy::Decision>, settings: Option<&std::path::Path>) {
     let fonts = ui_fonts(ctx, crate::i18n::current().code());
-    crate::app::framework::install(ctx, &fonts, frame);
+    crate::app::framework::install(ctx, &fonts, frame, settings);
     install_font_stack(ctx, &fonts);
 }
 
@@ -1210,14 +1211,28 @@ pub fn apply(ctx: &egui::Context, theme: &AppTheme) {
         s.spacing.icon_width = 14.0;
         s.visuals.indent_has_left_vline = false;
         s.interaction.tooltip_delay = TOOLTIP_DELAY;
-        // Thin overlay scrollbars that appear on hover (Photoshop/macOS style).
-        // Thin bars stay visible, including while the pointer is on them. The stock thin
-        // style fades the handle to the same opacity as the track, so the thumb disappears (#4611).
-        let mut scroll = if t.bevel { egui::style::ScrollStyle::solid() } else { egui::style::ScrollStyle::thin() };
-        if scroll.floating {
-            scroll.interact_handle_opacity = 1.0;
-            scroll.interact_background_opacity = 0.4;
-            scroll.floating_width = 4.0;
+        // Thin scroll bars over the content (Photoshop/macOS style). The thumb is drawn in the
+        // text colour: egui's background colour for it is the field colour the track has too, so
+        // it only showed under the pointer (#1383). It always shows where the list is, a little
+        // stronger with the pointer over the list and opaque under it, also while it is grabbed
+        // (the stock thin style faded it to the track's opacity there, #4611).
+        let mut scroll = egui::style::ScrollStyle::thin();
+        scroll.foreground_color = true;
+        scroll.dormant_handle_opacity = 0.3;
+        scroll.active_handle_opacity = 0.45;
+        scroll.interact_handle_opacity = 1.0;
+        scroll.interact_background_opacity = 0.4;
+        scroll.floating_width = 4.0;
+        if t.bevel {
+            // Classic keeps its full-width bars beside the content, as a solid style lays them out,
+            // but with the thin style's fades, so its black text colour gives a grey thumb.
+            let solid = egui::style::ScrollStyle::solid();
+            scroll.bar_width = solid.bar_width;
+            scroll.floating_width = solid.bar_width;
+            // The room a solid bar takes beside the content, margins included.
+            scroll.floating_allocated_width = solid.allocated_width();
+            scroll.dormant_handle_opacity = 0.45;
+            scroll.active_handle_opacity = 0.6;
         }
         s.spacing.scroll = scroll;
         s.spacing.tooltip_width = 280.0;

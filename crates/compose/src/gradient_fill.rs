@@ -25,6 +25,57 @@ pub struct Ramp<const N: usize = 4> {
 }
 
 impl Ramp {
+    /// Peak metadata scratch for fallible preparation, including temporary stable-sort indices.
+    pub fn preparation_bytes(f: &Fill) -> Result<usize, photocraft_raster::AllocationError> {
+        use photocraft_raster::AllocationError;
+        let Fill::Gradient { stops, opacity_stops, midpoints, .. } = f else { return Ok(0) };
+        let parts = [
+            stops.len().checked_mul(std::mem::size_of::<(f32, [f32; 4])>()),
+            opacity_stops.len().checked_mul(std::mem::size_of::<(f32, f32)>()),
+            midpoints.len().checked_mul(std::mem::size_of::<f32>()),
+            stops.len().max(opacity_stops.len()).checked_mul(std::mem::size_of::<usize>()),
+        ];
+        parts.into_iter().try_fold(0usize, |sum, bytes| sum.checked_add(bytes.ok_or(AllocationError::SizeOverflow)?).ok_or(AllocationError::SizeOverflow))
+    }
+
+    /// Prepare once with an explicit peak-byte ceiling. Equal-position stops retain their input
+    /// order, like [`Self::new`], without the stable sort's infallible temporary allocation.
+    pub fn try_new(f: &Fill, max_bytes: usize) -> Result<Option<Self>, photocraft_raster::AllocationError> {
+        use photocraft_raster::AllocationError;
+        let Fill::Gradient { stops, opacity_stops, midpoints, .. } = f else { return Ok(None) };
+        let bytes = Self::preparation_bytes(f)?;
+        if bytes > max_bytes {
+            return Err(AllocationError::NotEnoughMemory { bytes });
+        }
+        fn reserve<T>(len: usize) -> Result<Vec<T>, AllocationError> {
+            let bytes = len.checked_mul(std::mem::size_of::<T>()).ok_or(AllocationError::SizeOverflow)?;
+            let mut values = Vec::new();
+            values.try_reserve_exact(len).map_err(|_| AllocationError::NotEnoughMemory { bytes })?;
+            Ok(values)
+        }
+        let mut color = reserve(stops.len())?;
+        let mut opacity = reserve(opacity_stops.len())?;
+        let mut mids = reserve(midpoints.len())?;
+        let mut order = reserve(stops.len().max(opacity_stops.len()))?;
+        order.extend(0..stops.len());
+        order.sort_unstable_by(|a, b| stops.get(*a).zip(stops.get(*b)).map_or_else(|| a.cmp(b), |(left, right)| left.0.total_cmp(&right.0).then(a.cmp(b))));
+        for &index in &order {
+            let &(position, color_value) = stops.get(index).ok_or(AllocationError::SizeOverflow)?;
+            let rgb = color_value.to_rgb();
+            color.push((position, [rgb[0], rgb[1], rgb[2], color_value.alpha]));
+        }
+        order.clear();
+        order.extend(0..opacity_stops.len());
+        order.sort_unstable_by(|a, b| {
+            opacity_stops.get(*a).zip(opacity_stops.get(*b)).map_or_else(|| a.cmp(b), |(left, right)| left.0.total_cmp(&right.0).then(a.cmp(b)))
+        });
+        for index in order {
+            opacity.push(*opacity_stops.get(index).ok_or(AllocationError::SizeOverflow)?);
+        }
+        mids.extend_from_slice(midpoints);
+        Ok(Some(Self { color, mids, opacity }))
+    }
+
     /// The ramp of a gradient fill (`None` for other fills).
     pub fn new(f: &Fill) -> Option<Ramp> {
         Self::with_colors(f, |c| {
@@ -104,6 +155,11 @@ pub fn dither(c: &mut [f32; 4], x: i32, y: i32) {
     dither_channels(&mut c[..3], x, y);
 }
 
+/// [`dither`], then rounded to `quantum` steps when given (the document depth's levels).
+pub(crate) fn dither_to(c: &mut [f32; 4], x: i32, y: i32, quantum: Option<f32>) {
+    dither_channels_to(&mut c[..3], x, y, quantum);
+}
+
 fn dither_channels(c: &mut [f32], x: i32, y: i32) {
     dither_channels_to(c, x, y, None);
 }
@@ -137,7 +193,13 @@ pub fn render_quantized(f: &Fill, rect: Rect, frame: Rect, quantum: Option<f32>)
 
 /// Render into caller-owned pixels so compositor paths can use fallible pooled storage.
 pub(crate) fn render_quantized_into(f: &Fill, rect: Rect, frame: Rect, quantum: Option<f32>, px: &mut [[f32; 4]]) {
-    render_ramp_into(f, rect, frame, Ramp::new(f), quantum, px);
+    let ramp = Ramp::new(f);
+    render_ramp_into(f, rect, frame, ramp.as_ref(), quantum, px);
+}
+
+/// Reuse prepared metadata while retaining the ordinary fill geometry, dither and depth rules.
+pub fn render_prepared_into(f: &Fill, ramp: &Ramp, rect: Rect, frame: Rect, quantum: Option<f32>, px: &mut [[f32; 4]]) {
+    render_ramp_into(f, rect, frame, Some(ramp), quantum, px);
 }
 
 /// Native CMYK solid/gradient pixels at document depth; patterns return `None`.
@@ -162,11 +224,11 @@ pub fn render_cmyk_fill(f: &Fill, rect: Rect, frame: Rect, depth: photocraft_col
 
 fn render_ramp<const N: usize>(f: &Fill, rect: Rect, frame: Rect, ramp: Option<Ramp<N>>, quantum: Option<f32>) -> Vec<[f32; N]> {
     let mut px = vec![[0.0f32; N]; rect.width() as usize * rect.height() as usize];
-    render_ramp_into(f, rect, frame, ramp, quantum, &mut px);
+    render_ramp_into(f, rect, frame, ramp.as_ref(), quantum, &mut px);
     px
 }
 
-fn render_ramp_into<const N: usize>(f: &Fill, rect: Rect, frame: Rect, ramp: Option<Ramp<N>>, quantum: Option<f32>, px: &mut [[f32; N]]) {
+fn render_ramp_into<const N: usize>(f: &Fill, rect: Rect, frame: Rect, ramp: Option<&Ramp<N>>, quantum: Option<f32>, px: &mut [[f32; N]]) {
     let (Some(ramp), Fill::Gradient { angle, scale, style, reverse, offset, dither: dith, .. }) = (ramp, f) else {
         px.fill([0.0; N]);
         return;
@@ -214,7 +276,7 @@ fn unit_reach(style: GradientStyle, angle: f32, frame: Rect) -> f32 {
     let (w, h) = frame_dims(frame);
     let (chord, len) = gradient_units(angle, w, h);
     match style {
-        GradientStyle::Linear => chord,
+        GradientStyle::Linear | GradientStyle::ShapeBurst => chord,
         GradientStyle::Reflected => chord / 2.0,
         GradientStyle::Radial | GradientStyle::Angle | GradientStyle::Diamond => len / 2.0,
     }
@@ -227,7 +289,7 @@ pub fn handles(style: GradientStyle, angle: f32, scale: f32, offset: (f32, f32),
     let dir = [co, -s];
     let reach = unit_reach(style, angle, frame) * scale.max(1e-3);
     match style {
-        GradientStyle::Linear => {
+        GradientStyle::Linear | GradientStyle::ShapeBurst => {
             let h = reach / 2.0;
             ([c[0] - dir[0] * h, c[1] - dir[1] * h], [c[0] + dir[0] * h, c[1] + dir[1] * h])
         }
@@ -252,7 +314,7 @@ pub fn from_handles(style: GradientStyle, from: [f32; 2], to: [f32; 2], frame: R
     let angle = if len > 1e-4 { (-dy).atan2(dx).to_degrees() } else { fallback_angle };
     let len = len.max(MIN_LEN);
     let c = match style {
-        GradientStyle::Linear => [(from[0] + to[0]) / 2.0, (from[1] + to[1]) / 2.0],
+        GradientStyle::Linear | GradientStyle::ShapeBurst => [(from[0] + to[0]) / 2.0, (from[1] + to[1]) / 2.0],
         _ => from,
     };
     let (w, h) = frame_dims(frame);
@@ -337,6 +399,15 @@ mod tests {
         }
     }
 
+    /// A Shape Burst fill (a PSD can carry one) has Linear's handles, so the overlay sits on the ramp.
+    #[test]
+    fn shape_burst_fill_handles_are_linear_handles() {
+        let frame = Rect::new(0, 0, 40, 20);
+        assert_eq!(handles(GradientStyle::ShapeBurst, 0.0, 1.0, (0.0, 0.0), frame), handles(GradientStyle::Linear, 0.0, 1.0, (0.0, 0.0), frame));
+        let (from, to) = ([5.0, 4.0], [30.0, 12.0]);
+        assert_eq!(from_handles(GradientStyle::ShapeBurst, from, to, frame, 0.0), from_handles(GradientStyle::Linear, from, to, frame, 0.0));
+    }
+
     #[test]
     fn handles_map_to_the_ends_of_the_ramp() {
         let frame = Rect::new(0, 0, 100, 60);
@@ -363,6 +434,7 @@ mod tests {
             offset: (0.0, 0.0),
             dither: false,
             align: true,
+            interpolation: None,
         };
         let r = Ramp::new(&f).unwrap();
         // Unsorted stops are sorted; the midpoint puts 50 % gray at t = 0.25.

@@ -597,9 +597,10 @@ fn package_never_overwrites_one_link_copy_with_another() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A second package into the same folder copies its links beside the first one's, never over them.
+/// A second package into the same folder writes nothing without `overwrite`; with it the old
+/// package is replaced, so the link copy keeps its plain name (#14075).
 #[test]
-fn package_keeps_files_already_in_links() {
+fn package_again_needs_overwrite_and_replaces_the_old_links() {
     let dir = tmp("package-again");
     let link = format!("{dir}/art.png");
     let mut src = crate::session();
@@ -610,11 +611,12 @@ fn package_keeps_files_already_in_links() {
     let first = s.execute("file.package", json!({"dir": format!("{dir}/pkg")})).unwrap();
     let first = first["links"][0].as_str().unwrap().to_string();
     let kept = std::fs::read(&first).unwrap();
-    let second = s.execute("file.package", json!({"dir": format!("{dir}/pkg")})).unwrap();
-    let second = second["links"][0].as_str().unwrap();
-    assert_ne!(second, first);
-    assert!(second.ends_with("Links/art_1.png"), "{second}");
+    assert!(s.execute("file.package", json!({"dir": format!("{dir}/pkg")})).is_err());
     assert_eq!(std::fs::read(&first).unwrap(), kept);
+    let second = s.execute("file.package", json!({"dir": format!("{dir}/pkg"), "overwrite": true})).unwrap();
+    let second = second["links"][0].as_str().unwrap();
+    assert_eq!(second, first, "the copy keeps its plain name");
+    assert!(second.ends_with("Links/art.png"), "{second}");
     assert_eq!(std::fs::read(second).unwrap(), kept);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -645,13 +647,14 @@ fn paths_export_as_illustrator_postscript() {
         let tri = Subpath::polygon(&[(10.0, 10.0), (100.0, 10.0), (50.0, 90.0)]);
         let mut curve = Subpath::polyline(&[(0.0, 0.0), (300.0, 150.0)]);
         curve.knots[0] = Knot::smooth(photocraft_geom::Point::new(0.0, 0.0), photocraft_geom::Point::new(0.0, 0.0), photocraft_geom::Point::new(50.0, 0.0));
-        d.paths.push(NamedPath { name: "Shapes".into(), path: Path::new(vec![tri, curve]), psd_raw: None });
+        d.paths.push(NamedPath { name: "Shapes".into(), path: Path::new(vec![tri, curve]), psd_raw: None, symmetry: None });
         Ok(())
     })
     .unwrap();
     let r = s.execute("file.export.pathsToIllustrator", json!({})).unwrap();
-    let ai = r["ai"].as_str().unwrap();
-    assert!(ai.starts_with("%!PS-Adobe-2.0 EPSF-1.2"));
+    // LF line endings for these checks; the file has CR ones (#13779).
+    let ai = &r["ai"].as_str().unwrap().replace('\r', "\n");
+    assert!(ai.starts_with("%!PS-Adobe-2.0\n"));
     assert!(ai.contains("%%BoundingBox: 0 0 300 150"));
     assert!(ai.contains("1 XR\n10.0000 140.0000 m\n100.0000 140.0000 L\n"), "{ai}");
     assert!(ai.contains("\nn\n*U\n") && ai.contains("\nN\n*U\n"));
@@ -806,12 +809,43 @@ fn disabled_printing_never_spools() {
 fn printers_lists_the_spooler_destinations_without_a_document() {
     let mut s = crate::session();
     *s.printer_source_mut() = Some(test_printers());
-    let r = s.execute("file.printers", json!({})).unwrap();
-    assert_eq!(r["printers"], json!([{"name": "Studio", "default": false}, {"name": "Office", "default": true}]));
-    assert_eq!(r["default"], "Office");
+    for params in [json!({}), json!({"printServer": null}), json!({"printServer": ""})] {
+        let r = s.execute("file.printers", params).unwrap();
+        assert_eq!(r["printers"], json!([{"name": "Studio", "default": false}, {"name": "Office", "default": true}]));
+        assert_eq!(r["default"], "Office");
+    }
     *s.printer_source_mut() = Some(std::sync::Arc::new(Vec::new));
     let r = s.execute("file.printers", json!({})).unwrap();
     assert_eq!((r["printers"].clone(), r["default"].clone()), (json!([]), Value::Null));
+}
+
+#[test]
+fn printer_list_schema_accepts_named_servers() {
+    crate::install().unwrap();
+    let spec = crate::commands::find("file.printers").unwrap();
+    let params = crate::param_schema::of(spec).unwrap();
+    let server = params.param("printServer").unwrap();
+    for address in ["office:631", "/run/cups/cups.sock"] {
+        assert!(server.accepts(&json!(address)), "{address}");
+    }
+}
+
+#[test]
+fn printer_list_rejects_a_misspelled_server_before_querying_the_spooler() {
+    let mut s = crate::session();
+    *s.printer_source_mut() = Some(std::sync::Arc::new(|| panic!("invalid parameters must not query the local spooler")));
+    let err = s.execute("file.printers", json!({"printSever": "office"})).unwrap_err().to_string();
+    assert!(err.contains("unknown parameter `printSever`") && err.contains("printServer"), "{err}");
+}
+
+#[test]
+fn printer_list_rejects_non_string_servers_before_querying_the_spooler() {
+    let mut s = crate::session();
+    *s.printer_source_mut() = Some(std::sync::Arc::new(|| panic!("invalid parameters must not query the local spooler")));
+    for server in [json!(42), json!(false), json!(["office"]), json!({"host": "office"})] {
+        let err = s.execute("file.printers", json!({"printServer": server})).unwrap_err().to_string();
+        assert!(err.contains("`printServer` must be a string"), "{err}");
+    }
 }
 
 /// Threads that list printers at the same time enter the spooler one at a time: the stand-in
@@ -1082,14 +1116,25 @@ fn a_printer_listing_past_its_deadline_is_killed_and_reaped() {
     flood.args(["-c", "head -c 2000000 /dev/zero"]);
     assert_eq!(output_by(flood, soon()), None, "an oversized listing is no answer");
     // A hung lpstat: given up at the deadline, and killed, so nothing is left waiting on it.
+    // The shell records its pid (renamed into place, so it is never read half written) before it
+    // hangs. On a loaded runner it may not even start before a short deadline kills it (run
+    // 46908834939), so the deadline grows until the shell got that far.
     let dir = tempfile::tempdir().unwrap();
     let pid_file = dir.path().join("pid");
-    let mut hung = std::process::Command::new("sh");
-    hung.arg("-c").arg(format!("echo $$ > '{}'; exec sleep 30", pid_file.display()));
-    let started = std::time::Instant::now();
-    assert_eq!(output_by(hung, started + std::time::Duration::from_millis(300)), None);
-    assert!(started.elapsed() < std::time::Duration::from_secs(5), "the deadline must cut the wait short");
-    let pid = std::fs::read_to_string(&pid_file).unwrap();
+    let mut pid = None;
+    for wait_ms in [300, 2_000, 10_000] {
+        let wait = std::time::Duration::from_millis(wait_ms);
+        let mut hung = std::process::Command::new("sh");
+        hung.arg("-c").arg(format!("echo $$ > '{0}.part' && mv '{0}.part' '{0}'; exec sleep 30", pid_file.display()));
+        let started = std::time::Instant::now();
+        assert_eq!(output_by(hung, started + wait), None);
+        assert!(started.elapsed() < wait + std::time::Duration::from_secs(5), "the deadline must cut the 30 s wait short");
+        pid = std::fs::read_to_string(&pid_file).ok();
+        if pid.is_some() {
+            break;
+        }
+    }
+    let pid = pid.expect("the hung shell started within 10 s");
     // `kill -0` fails for a process that no longer exists, on every Unix.
     let alive = std::process::Command::new("kill").args(["-0", pid.trim()]).stderr(std::process::Stdio::null()).status().unwrap().success();
     assert!(!alive, "the hung process must be killed and reaped");

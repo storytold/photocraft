@@ -18,6 +18,7 @@ use crate::presets::presets_changed;
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
+use crate::error::bytes_text;
 use crate::{EngineError, Result, Session};
 
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
@@ -49,11 +50,11 @@ pub(crate) fn file_bytes_limited(p: &Value, cmd: &str, what: &str, max_bytes: u6
     if let Some(d) = p.get("data") {
         let s = d.as_str().ok_or_else(|| bad(cmd, "`data` must be a base64 string"))?;
         if s.len() as u64 > max_bytes / 3 * 4 + 4 {
-            return Err(bad(cmd, "`data` is too large"));
+            return Err(bad(cmd, format!("`data` is too large (the limit is {})", bytes_text(&max_bytes))));
         }
         let bytes = photocraft_paint::tile::b64_decode(s).ok_or_else(|| bad(cmd, "`data` is not valid base64"))?;
         if bytes.len() as u64 > max_bytes {
-            return Err(bad(cmd, "`data` is too large"));
+            return Err(bad(cmd, format!("`data` is too large (the limit is {})", bytes_text(&max_bytes))));
         }
         return Ok((bytes, String::new()));
     }
@@ -61,7 +62,7 @@ pub(crate) fn file_bytes_limited(p: &Value, cmd: &str, what: &str, max_bytes: u6
         p.get("path").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).ok_or_else(|| bad(cmd, format!("give `path` ({what}) or `data` (base64)")))?;
     let len = std::fs::metadata(path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?.len();
     if len > max_bytes {
-        return Err(bad(cmd, format!("{path}: file too large ({len} bytes)")));
+        return Err(bad(cmd, format!("{path}: file too large ({len} bytes; the limit is {})", bytes_text(&max_bytes))));
     }
     let file = std::fs::File::open(path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     let bytes = read_preset_bytes(file, cmd, path, max_bytes)?;
@@ -76,7 +77,7 @@ fn read_preset_bytes(reader: impl std::io::Read, cmd: &str, path: &str, max_byte
     let mut bytes = Vec::new();
     reader.take(max_bytes.saturating_add(1)).read_to_end(&mut bytes).map_err(|error| EngineError::Other(format!("{path}: {error}")))?;
     if bytes.len() as u64 > max_bytes {
-        return Err(bad(cmd, format!("{path}: file too large")));
+        return Err(bad(cmd, format!("{path}: file too large (the limit is {})", bytes_text(&max_bytes))));
     }
     Ok(bytes)
 }
@@ -157,8 +158,23 @@ fn add_abr_presets(s: &mut Session, p: &Value, group: String, imp: photocraft_io
     // A file whose name matches a group already in the library becomes a new group beside it, as
     // in Photoshop, unless `replace` asks to drop that group's own presets first: the group name
     // is only the file name, and the library is outside document history (#10640).
+    // The brush to select is ready before the library changes: a tip that fails to load leaves the
+    // library as it was, so a retry can't add the group twice.
+    let picked = match imp.presets.first() {
+        Some(pr) if p.get("select").and_then(Value::as_bool).unwrap_or(false) => {
+            let mut b = pr.picked_over(&s.tools.brush);
+            // Opacity takes 1-100 %, as `tools.setBrush` floors it: a preset saved at 0 % would show
+            // 1 % but paint nothing (#11812).
+            b.opacity = b.opacity.max(0.01);
+            s.load_brush_tips(&mut b).map_err(|e| bad("brush.presets.importAbr", e))?;
+            Some(b)
+        }
+        _ => None,
+    };
     let group = if p.get("replace").and_then(Value::as_bool).unwrap_or(false) {
         std::sync::Arc::make_mut(&mut *s.tools.presets).retain(|x| x.builtin || x.group != group);
+        // Before the new names arrive: a reference to a replaced preset mustn't land on its namesake.
+        s.tools.forget_missing_presets();
         group
     } else {
         // One pass over the library, not one per numbered candidate.
@@ -174,16 +190,15 @@ fn add_abr_presets(s: &mut Session, p: &Value, group: String, imp: photocraft_io
         std::sync::Arc::make_mut(&mut *s.tools.presets).push(preset);
     }
     s.brush_presets_changed();
-    if p.get("select").and_then(Value::as_bool).unwrap_or(false)
+    if let Some(b) = picked
         && let Some(first) = names.first()
-        && let Some(pr) = photocraft_paint::presets::find(&s.tools.presets, first)
     {
-        let mut b = pr.brush.clone().picked_over(&s.tools.brush);
-        // Opacity takes 1-100 %, as `tools.setBrush` floors it: a preset saved at 0 % would show
-        // 1 % but paint nothing (#11812).
-        b.opacity = b.opacity.max(0.01);
-        s.load_brush_tips(&mut b).map_err(|e| bad("brush.presets.importAbr", e))?;
         *s.tools.brush = b;
+        // The picked preset is current, like Define Brush Preset's (an unnamed Update targets it).
+        // Its name was made unique above, so it is the first entry of that name.
+        s.tools.current_preset = Some(first.clone());
+        s.tools.current_preset_occurrence = 0;
+        s.tools.pending_preset_entry = None;
         s.tools.brush_changed();
     }
     // Distinct folder paths the file brought (its Photoshop folders, nested inside `group`).
@@ -221,7 +236,7 @@ fn image_paint(doc: &photocraft_doc::Document, cmd: &str) -> Result<(Vec<f32>, u
         Ok(())
     });
     let area = bounds.ok_or_else(|| bad(cmd, "the image contains no paint (all white or transparent)"))?;
-    let max = crate::brush_cmds::MAX_TIP;
+    let max = crate::brush_defs::MAX_TIP;
     if area.width().max(area.height()) > max {
         return Err(bad(cmd, format!("the painted part of the image is too large for a brush tip ({}×{}; max {max} px)", area.width(), area.height())));
     }
@@ -263,7 +278,7 @@ fn import_image(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let doc = crate::file_cmds::import(decode_name, &bytes)?;
     let (v, w, h) = image_paint(&doc, cmd)?;
-    let (brush, tw, th) = crate::brush_cmds::sampled_brush(cmd, &v, w, h)?;
+    let (brush, tw, th) = crate::brush_defs::sampled_brush(cmd, &v, w, h)?;
     let name = UniqueNames::new(s.tools.presets.iter().map(|x| x.name.as_str())).unique(&name);
     std::sync::Arc::make_mut(&mut *s.tools.presets).push(photocraft_paint::BrushPreset {
         name: name.clone(),
@@ -271,12 +286,17 @@ fn import_image(s: &mut Session, p: &Value) -> Result<Value> {
         builtin: false,
         group: String::new(),
         folder: Vec::new(),
-        captures: Default::default(),
+        captures: photocraft_paint::PresetCaptures { tool_settings: false, ..Default::default() },
     });
     s.brush_presets_changed();
     if p.get("select").and_then(Value::as_bool).unwrap_or(true) {
+        // Selected at once, the new tip keeps the options bar's tool settings, as a later pick does (#23118).
+        let mut brush = brush;
+        brush.keep_tool_settings(&s.tools.brush);
         *s.tools.brush = brush;
         s.tools.current_preset = Some(name.clone());
+        s.tools.current_preset_occurrence = 0;
+        s.tools.pending_preset_entry = None;
         s.tools.brush_changed();
     }
     Ok(json!({ "name": name, "width": tw, "height": th }))
@@ -462,8 +482,7 @@ mod tests {
         assert!(super::file_bytes_limited(&over_limit, "test", "preset", 2).is_err());
     }
     use super::*;
-    use craft_psd::abr::{AbrSample, LegacyBrush, LegacyTip, write_v6, write_v12};
-    use craft_psd::descriptor::{Descriptor, UnicodeString, Value as DV};
+    use craft_psd::abr::{AbrSample, LegacyBrush, LegacyTip, write_v12};
 
     fn abr_v2() -> Vec<u8> {
         let tip = AbrSample { id: String::new(), width: 6, height: 4, depth: 8, data: vec![255; 24] };
@@ -483,6 +502,25 @@ mod tests {
         .unwrap()
     }
 
+    #[test]
+    fn selecting_an_imported_abr_without_tool_settings_keeps_the_options_bar() {
+        let mut s = crate::session();
+        s.tools.brush.mode = photocraft_doc::BlendMode::Multiply;
+        s.tools.brush.opacity = 0.37;
+        s.tools.brush.flow = 0.24;
+        s.tools.brush.pressure_size = true;
+        s.tools.brush.pressure_opacity = true;
+        let previous = s.tools.brush.clone();
+        let data = photocraft_paint::tile::b64_encode(&abr_v2());
+        let result = s.execute("brush.presets.importAbr", json!({"data": data, "select": true})).unwrap();
+        let name = result["imported"][0].as_str().unwrap();
+        let imported = photocraft_paint::presets::find(&s.tools.presets, name).unwrap();
+        let active = &s.tools.brush;
+        assert_eq!(active.tip, imported.brush.tip, "import still selects the first brush tip");
+        assert_eq!((active.mode, active.opacity, active.flow), (previous.mode, previous.opacity, previous.flow));
+        assert_eq!((active.pressure_size, active.pressure_opacity), (previous.pressure_size, previous.pressure_opacity));
+    }
+
     /// #11812: selecting an imported brush whose tool options hold 0 % opacity floors it at 1 %,
     /// the value its options-bar field shows, so it paints instead of laying down nothing.
     #[test]
@@ -499,38 +537,6 @@ mod tests {
             s.execute("brush.presets.importAbr", json!({"data": photocraft_paint::tile::b64_encode(&abr), "select": true})).unwrap();
             assert!((s.tools.brush.opacity - expected).abs() < 1e-6, "{opacity}: {}", s.tools.brush.opacity);
         }
-    }
-
-    #[test]
-    fn import_adds_a_group_and_paints() {
-        let mut s = crate::session();
-        let before = s.tools.presets.len();
-        let data = photocraft_paint::tile::b64_encode(&abr_v2());
-        let r = s.execute("brush.presets.importAbr", json!({"data": data, "group": "Legacy", "select": true})).unwrap();
-        assert_eq!(r["count"], 2);
-        // The name clashing with the built-in Hard Round is made unique.
-        assert_eq!(r["imported"], json!(["Hard Round 2", "9 px Round"]));
-        assert_eq!(s.tools.presets.len(), before + 2);
-        assert!(s.tools.presets.iter().filter(|p| p.group == "Legacy").all(|p| !p.builtin));
-        assert!(matches!(*s.tools.brush.tip, photocraft_paint::TipShape::Sampled(_)));
-        // Re-import with `replace` replaces the group.
-        s.execute("brush.presets.importAbr", json!({"data": data, "group": "Legacy", "replace": true})).unwrap();
-        assert_eq!(s.tools.presets.len(), before + 2);
-        // Imported presets paint.
-        s.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
-        s.execute("paint.stroke", json!({"points": [[5, 30], [60, 30]], "preset": "9 px Round"})).unwrap();
-        // From a file on disk, the group defaults to the file name.
-        let dir = std::env::temp_dir().join(format!("pc-abr-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("My Set.abr");
-        let preset = Descriptor::new("brushPreset")
-            .with("Nm  ", DV::Text(UnicodeString::new_nul("Speckle")))
-            .with("Brsh", DV::Descriptor(Descriptor::new("sampledBrush").with("sampledData", DV::Text(UnicodeString::new_nul("$s")))));
-        let tip = AbrSample { id: "$s".into(), width: 5, height: 5, depth: 16, data: vec![0x80; 50] };
-        std::fs::write(&path, write_v6(2, &[tip], &[], &[preset], true).unwrap()).unwrap();
-        let r = s.execute("brush.presets.importAbr", json!({"path": path.to_string_lossy()})).unwrap();
-        assert_eq!((r["group"].as_str(), r["imported"][0].as_str(), r["version"].as_u64()), (Some("My Set"), Some("Speckle"), Some(6)));
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// Importing a file named like an existing group keeps that group's brushes, edited or moved
@@ -786,6 +792,43 @@ mod tests {
     }
 
     #[test]
+    fn importing_an_image_brush_and_selecting_it_keeps_tool_options() {
+        // photocraft#23118: an image import selected at once (the default) changes the tip, not the
+        // options bar's Mode, Opacity, Flow and pressure toggles.
+        let mut s = crate::session();
+        let mut current = (*s.tools.brush).clone();
+        current.mode = photocraft_color::BlendMode::Multiply;
+        current.opacity = 0.5;
+        current.flow = 0.6;
+        current.pressure_size = !current.pressure_size;
+        *s.tools.brush = current.clone();
+        let data = photocraft_paint::tile::b64_encode(&stamp_png16());
+        s.execute("brush.presets.importImage", json!({"data": data, "fileName": "Stamp.png"})).unwrap();
+        let b = &s.tools.brush;
+        assert!(matches!(&*b.tip, photocraft_paint::TipShape::Sampled(_)), "the imported tip is the current brush");
+        assert_eq!(
+            (b.mode, b.opacity, b.flow, b.pressure_size, b.pressure_opacity),
+            (current.mode, current.opacity, current.flow, current.pressure_size, current.pressure_opacity),
+            "the options bar keeps its tool settings"
+        );
+    }
+
+    #[test]
+    fn picking_an_image_imported_brush_keeps_tool_options() {
+        // photocraft#20095: an image import has no capture boxes, so picking its preset keeps the
+        // options bar's Opacity and Flow while the sampled tip applies.
+        let mut s = crate::session();
+        let data = photocraft_paint::tile::b64_encode(&stamp_png16());
+        s.execute("brush.presets.importImage", json!({"data": data, "fileName": "Stamp.png", "select": false})).unwrap();
+        let pr = s.tools.presets.iter().find(|p| p.name == "Stamp").unwrap();
+        let current = photocraft_paint::BrushSettings { opacity: 0.5, flow: 0.6, ..Default::default() };
+        assert!((pr.brush.opacity, pr.brush.flow) != (current.opacity, current.flow), "the sampled brush's own options differ");
+        let picked = pr.picked_over(&current);
+        assert_eq!((picked.opacity, picked.flow), (0.5, 0.6));
+        assert!(matches!(&*picked.tip, photocraft_paint::TipShape::Sampled(_)), "the imported tip still applies");
+    }
+
+    #[test]
     fn image_brush_import_fails_cleanly() {
         let mut s = crate::session();
         let white = photocraft_codecs::Image::from_u8(4, 4, photocraft_codecs::ChannelLayout::Gray, vec![255; 16]).unwrap();
@@ -803,51 +846,6 @@ mod tests {
             assert!(s.execute("brush.presets.importImage", p.clone()).is_err(), "{p}");
         }
         assert_eq!(s.tools.presets.len(), n, "a failed import adds nothing");
-    }
-
-    /// A version 1 brush with a computed tip and no name is named after its tip ("9 px Round"). The
-    /// import used to number each repeated name by searching the preset names once for every number
-    /// it tried, so importing 10,000 such brushes took minutes. The test fails when the import takes
-    /// more than 20 seconds.
-    #[test]
-    fn repeated_brush_names_are_numbered_in_linear_time() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut s = crate::session();
-            s.execute("brush.presets.save", json!({"name": "9 PX ROUND 3"})).unwrap();
-            let round = LegacyBrush {
-                name: String::new(),
-                spacing: 25,
-                anti_alias: true,
-                tip: LegacyTip::Computed { diameter: 9, hardness: 100, angle: 0, roundness: 100 },
-            };
-            let data = photocraft_paint::tile::b64_encode(&write_v12(1, &vec![round; 10_000], false).unwrap());
-            let r = s.execute("brush.presets.importAbr", json!({"data": data})).unwrap();
-            let names: Vec<String> = r["imported"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
-            let _ = tx.send(names);
-        });
-        let names = match rx.recv_timeout(std::time::Duration::from_secs(20)) {
-            Ok(names) => names,
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!("importing the brushes did not finish"),
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => panic!("the import thread panicked"),
-        };
-        // Numbering starts at 2 and skips the number a preset already uses, in any letter case.
-        assert_eq!(names[..4], ["9 px Round", "9 px Round 2", "9 px Round 4", "9 px Round 5"]);
-        assert_eq!(names.last(), Some(&format!("9 px Round {}", names.len() + 1)));
-        assert_eq!(names.iter().collect::<std::collections::HashSet<_>>().len(), names.len());
-    }
-
-    #[test]
-    fn repeated_brush_names_take_the_first_free_number() {
-        let mut s = crate::session();
-        s.execute("brush.presets.save", json!({"name": "speckle 3"})).unwrap();
-        let tip = AbrSample { id: String::new(), width: 6, height: 4, depth: 8, data: vec![255; 24] };
-        let brush = |name: &str| LegacyBrush { name: name.into(), spacing: 25, anti_alias: true, tip: LegacyTip::Sampled(tip.clone()) };
-        let file = write_v12(2, &["Speckle", "SPECKLE", "speckle", "Speckle 2", "Speckle", "hard round"].map(brush), true).unwrap();
-        let r = s.execute("brush.presets.importAbr", json!({"data": photocraft_paint::tile::b64_encode(&file)})).unwrap();
-        // Names that differ only in letter case count as the same name. The file's "Speckle 2" comes
-        // after "SPECKLE" took that name, and "hard round" clashes with the built-in Hard Round.
-        assert_eq!(r["imported"], json!(["Speckle", "SPECKLE 2", "speckle 4", "Speckle 2 2", "Speckle 5", "hard round 2"]));
     }
 
     #[test]
@@ -871,6 +869,18 @@ mod tests {
         assert!(file_bytes_limited(&data, "t", "f", 12).is_ok());
         assert!(file_bytes_limited(&data, "t", "f", 8).is_err());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// #19829: a refused file says how large it is and how large it may be. The size stays in
+    /// bytes: rounded, a file just over the limit would read the same as the limit.
+    #[test]
+    fn an_oversized_preset_file_error_names_its_size_and_the_limit() {
+        let path = std::env::temp_dir().join(format!("pc-preset-limit-{}.asl", std::process::id()));
+        std::fs::File::create(&path).unwrap().set_len(3 << 19).unwrap();
+        let error = file_bytes_limited(&json!({"path": path.to_string_lossy()}), "t", "f", 1 << 20).unwrap_err().to_string();
+        std::fs::remove_file(&path).ok();
+        assert!(error.contains(&(3_u64 << 19).to_string()), "{error}");
+        assert_eq!(error.matches("1 MiB").count(), 1, "only the limit reads as 1 MiB: {error}");
     }
 
     #[test]

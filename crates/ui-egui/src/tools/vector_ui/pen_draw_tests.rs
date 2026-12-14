@@ -21,7 +21,7 @@ fn harness() -> Harness<'static, Box<PhotocraftApp>> {
             if !ctx.fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
                 return;
             }
-            egui::CentralPanel::default().show(ui, |ui| crate::canvas::document_area(app, ui));
+            egui::CentralPanel::default().show(ui, |ui| crate::canvas::testing::document_area(app, ui));
         },
         app,
     );
@@ -61,7 +61,7 @@ fn move_to(h: &mut Harness<'static, Box<PhotocraftApp>>, from: [f32; 2], to: [f3
 
 /// A drag from `pts[0]` through the other points; `alt_from` is the index of the point from
 /// which ⌥/Alt is held (`Some(0)`: before the press).
-fn drag(h: &mut Harness<'static, Box<PhotocraftApp>>, pts: &[[f32; 2]], alt_from: Option<usize>) {
+pub(super) fn drag(h: &mut Harness<'static, Box<PhotocraftApp>>, pts: &[[f32; 2]], alt_from: Option<usize>) {
     let held = |i: usize| if alt_from.is_some_and(|a| i >= a) { Modifiers::ALT } else { Modifiers::NONE };
     let p = screen(h, pts[0]);
     mods(h, held(0));

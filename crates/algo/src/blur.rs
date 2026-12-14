@@ -4,7 +4,7 @@ use photocraft_geom::Rect;
 use photocraft_raster::{Interrupt, scratch};
 
 use crate::image::{Edge, Image, premultiply, unpremultiply};
-use crate::photo_util::{par_map, par_rows};
+use crate::photo_util::par_rows;
 use crate::{Ctx, FilterParams, RadialMethod, RadialQuality};
 
 #[cfg(test)]
@@ -69,29 +69,37 @@ pub(crate) fn gaussian_blur_kernel(radius: f32) -> Vec<f32> {
 }
 
 /// Separable convolution of `src` (premultiplied internally) for `out`.
-/// `src` must cover `out` grown by the kernel radii.
+/// Samples outside `src` are transparent.
 pub(crate) fn conv_sep(src: &Image, out: Rect, kx: &[f32], ky: &[f32], alpha: bool) -> Vec<f32> {
     let n = src.ch;
     let (rx, ry) = ((kx.len() / 2) as i32, (ky.len() / 2) as i32);
     let (ow, oh) = (out.width() as usize, out.height() as usize);
     let th = oh + 2 * ry as usize;
-    // Premultiplied copy of the needed source window.
-    let win = Rect::new(out.x0 - rx, out.y0 - ry, out.x1 + rx, out.y1 + ry);
-    let ww = win.width() as usize;
-    let mut p = scratch::Buf::new(ww * win.height() as usize * n, 0.0f32);
-    for y in win.y0..win.y1 {
-        for x in win.x0..win.x1 {
-            let o = ((y - win.y0) as usize * ww + (x - win.x0) as usize) * n;
-            for c in 0..n {
-                p[o + c] = src.get(x, y, c);
-            }
-        }
+    if out.is_empty() {
+        return Vec::new();
     }
-    premultiply(&mut p, n, alpha);
-    // Horizontal pass: (ow × th).
+    let win = Rect::new(out.x0 - rx, out.y0 - ry, out.x1 + rx, out.y1 + ry);
+    let mut input = scratch::Buf::new(win.width() as usize * n, 0.0f32);
+    // The horizontal pass consumes one source row at a time.
     let mut tmp = scratch::Buf::new(ow * th * n, 0.0f32);
     for ty in 0..th {
-        let row = &p[ty * ww * n..(ty + 1) * ww * n];
+        let y = win.y0 + ty as i32;
+        let span = Rect::new(win.x0, y, win.x1, y + 1);
+        let row = if src.rect.contains_rect(&span) && !alpha {
+            src.row(span)
+        } else {
+            let covered = src.rect.intersect(&span);
+            if covered != span {
+                input.fill(0.0);
+            }
+            if !covered.is_empty() {
+                let start = (covered.x0 - span.x0) as usize * n;
+                let samples = src.row(covered);
+                input[start..start + samples.len()].copy_from_slice(samples);
+            }
+            premultiply(&mut input, n, alpha);
+            &input[..]
+        };
         let dst = &mut tmp[ty * ow * n..(ty + 1) * ow * n];
         match n {
             1 => conv_row::<1>(row, dst, kx),
@@ -175,6 +183,9 @@ const MAX_BOX_RADIUS: f32 = 16384.0;
 /// direct kernel (small radii, where the kernel is quicker).
 pub(crate) fn box_widths(params: &FilterParams) -> Option<Vec<usize>> {
     match *params {
+        // High Pass uses the same wide Gaussian approximation as Gaussian Blur.
+        // Keep its existing direct kernel for ordinary sharpening radii.
+        FilterParams::HighPass { radius } if (64.0..=1000.0).contains(&radius) => Some(boxes_for_gauss(radius, 3)),
         FilterParams::GaussianBlur { radius } if radius > 4.0 => Some(boxes_for_gauss(radius, 3)),
         FilterParams::BoxBlur { radius } => {
             // Capped: the line scratch grows with the radius, and `2 * r + 1` must not overflow
@@ -324,14 +335,33 @@ pub(crate) fn box_blur(
         // Nothing to read: transparent, as `Image::get` reads outside an image.
         return Some(strips(out).map(|t| (t, vec![0.0; t.width() as usize * oh * n])).collect());
     }
+    // Store the horizontal pass in the output strips themselves (#1637). Each row task
+    // borrows disjoint rows of every strip until the vertical passes take over.
+    let rows = used.height() as usize;
+    let mut done: Vec<Strip> = strips(out)
+        .map(|t| {
+            let w = t.width() as usize * n;
+            let mut data = scratch::take_cap(rows.max(oh) * w);
+            data.resize(rows * w, 0.0);
+            (t, data)
+        })
+        .collect();
+    let mut tasks: Vec<_> = (0..rows.div_ceil(ROWS_PER_TASK)).map(|_| Vec::with_capacity(done.len())).collect();
+    for (t, data) in &mut done {
+        let w = t.width() as usize * n;
+        for (task, chunk) in tasks.iter_mut().zip(data.chunks_mut(w * ROWS_PER_TASK)) {
+            task.push((w, chunk));
+        }
+    }
+
     // Horizontal passes over `used`'s rows only (the repeated rows above and below it would just
     // repeat their results), for the output columns. Each row is extended to the passes' reach by
     // repeating its end pixels.
-    let mut h = scratch::Buf::new(used.height() as usize * ow * n, 0.0f32);
     let (left, right) = ((used.x0 - out.x0.saturating_sub(reach)) as usize, (out.x1.saturating_add(reach) - used.x1) as usize);
-    par_rows(&mut h, ow * ROWS_PER_TASK, n, |task, chunk| {
+    par_rows(&mut tasks, 1, 1, |task, chunks| {
         let mut s = Scratch::new((used.width() as usize + left + right) * n, used.width() as usize * n);
-        for (k, dst) in chunk.chunks_exact_mut(ow * n).enumerate() {
+        let mut dst = scratch::Buf::new(ow * n, 0.0f32);
+        for k in 0..ROWS_PER_TASK.min(rows - task * ROWS_PER_TASK) {
             if ctl.cancelled() {
                 return;
             }
@@ -343,31 +373,35 @@ pub(crate) fn box_blur(
             (0..left).for_each(|_| s.line.extend_from_slice(first));
             s.line.extend_from_slice(&s.row);
             (0..right).for_each(|_| s.line.extend_from_slice(last));
-            line_passes(dst, n, &radii, &mut s, ctl);
+            line_passes(&mut dst, n, &radii, &mut s, ctl);
+            let mut row = &dst[..];
+            for (w, strip) in chunks.iter_mut().flatten() {
+                let w = *w;
+                strip[k * w..(k + 1) * w].copy_from_slice(&row[..w]);
+                row = &row[w..];
+            }
         }
     });
-    // Vertical passes, strip by strip, the same way down the columns.
+    drop(tasks);
+
+    // Once the input rows are in the worker's line buffer, the same strip can hold
+    // the result, even if the output and input have different heights.
     let (top, bottom) = ((used.y0 - out.y0.saturating_sub(reach)) as usize, (out.y1.saturating_add(reach) - used.y1) as usize);
-    let (rows, stride) = (used.height() as usize, ow * n);
-    let strips: Vec<Rect> = strips(out).collect();
-    let done = par_map(strips.len(), |k| {
-        let t = strips[k];
+    par_rows(&mut done, 1, 1, |_, strip| {
         if ctl.cancelled() {
-            return (t, Vec::new());
+            return;
         }
-        let (sx, w) = ((t.x0 - out.x0) as usize * n, t.width() as usize * n);
-        let row = |y: usize| &h[y * stride + sx..y * stride + sx + w];
+        let (t, data) = &mut strip[0];
+        let w = t.width() as usize * n;
         let mut s = Scratch::new((rows + top + bottom) * w, 0);
-        (0..top).for_each(|_| s.line.extend_from_slice(row(0)));
-        (0..rows).for_each(|y| s.line.extend_from_slice(row(y)));
-        (0..bottom).for_each(|_| s.line.extend_from_slice(row(rows - 1)));
-        let mut res = scratch::take(oh * w, 0.0f32);
-        line_passes(&mut res, w, &radii, &mut s, ctl);
-        if ctl.cancelled() {
-            return (t, Vec::new());
+        (0..top).for_each(|_| s.line.extend_from_slice(&data[..w]));
+        s.line.extend_from_slice(data);
+        (0..bottom).for_each(|_| s.line.extend_from_slice(&data[data.len() - w..]));
+        data.resize(oh * w, 0.0);
+        line_passes(data, w, &radii, &mut s, ctl);
+        if !ctl.cancelled() {
+            unpremultiply(data, n, alpha);
         }
-        unpremultiply(&mut res, n, alpha);
-        (t, res)
     });
     (!ctl.cancelled()).then_some(done)
 }
@@ -381,7 +415,7 @@ fn strips(out: Rect) -> impl Iterator<Item = Rect> {
 const _: () = assert!(photocraft_geom::TILE_SIZE % STRIP == 0);
 
 /// [`box_blur`] of an image (edges repeated) into one interleaved buffer for `out`.
-fn box_passes(src: &Image, out: Rect, alpha: bool, boxes: &[usize]) -> Vec<f32> {
+pub(crate) fn box_passes(src: &Image, out: Rect, alpha: bool, boxes: &[usize]) -> Vec<f32> {
     let n = src.ch;
     let read = |r: Rect, buf: &mut Vec<f32>| {
         buf.clear();
@@ -413,7 +447,10 @@ pub(crate) fn boxed(src: &Image, out: Rect, ctx: &Ctx, radius: f32) -> Vec<f32> 
     }
 }
 
-fn average_samples(src: &Image, out: Rect, ctx: &Ctx, offsets: impl Fn(f32, f32, &mut Vec<(f32, f32)>) + Sync) -> Vec<f32> {
+/// The mean of `src` at the points `offsets` gives for each output pixel. A point past `area`
+/// reads as `edge` says (Radial Blur repeats its frame's edge pixels; the motion reference reads
+/// transparency past the source).
+fn average_samples(src: &Image, out: Rect, ctx: &Ctx, (edge, area): (Edge, Rect), offsets: impl Fn(f32, f32, &mut Vec<(f32, f32)>) + Sync) -> Vec<f32> {
     let n = src.ch;
     let (ow, oh) = (out.width() as usize, out.height() as usize);
     let mut res = vec![0.0; ow * oh * n];
@@ -432,7 +469,7 @@ fn average_samples(src: &Image, out: Rect, ctx: &Ctx, offsets: impl Fn(f32, f32,
                 *a = 0.0;
             }
             for &(sx, sy) in &pts {
-                src.sample(sx, sy, Edge::Transparent, src.rect, ctx.alpha, &mut tmp);
+                src.sample(sx, sy, edge, area, ctx.alpha, &mut tmp);
                 // Accumulate premultiplied.
                 let a = if ctx.alpha { tmp[n - 1] } else { 1.0 };
                 for c in 0..n {
@@ -560,7 +597,10 @@ pub(crate) fn radial(src: &Image, out: Rect, ctx: &Ctx, amount: f32, method: Rad
     let b = ctx.bounds;
     let (cx, cy) = (b.x0 as f32 + b.width() as f32 * center.0, b.y0 as f32 + b.height() as f32 * center.1);
     let amount = amount.clamp(0.0, 100.0);
-    average_samples(src, out, ctx, |x, y, pts| {
+    // Samples past the frame repeat its edge pixels, as Photoshop's do: a Spin arc leaves the
+    // canvas near its corners, and reading transparency there faded an opaque layer's corners
+    // (#10542).
+    average_samples(src, out, ctx, (Edge::Repeat, ctx.bounds), |x, y, pts| {
         let (dx, dy) = (x - cx, y - cy);
         let r = (dx * dx + dy * dy).sqrt();
         match method {

@@ -120,6 +120,10 @@ pub struct DirectSelection {
     /// The overlay whose press runs the `editing` gesture: `cancel_stale` ends that press with the gesture.
     #[serde(skip)]
     pub(crate) editing_overlay: Option<egui::Id>,
+    /// Where the latest primary press on the canvas went down, in document pixels: the start of
+    /// the pointer's own move, which the Convert Point ⇧ handle lock reads (#12739).
+    #[serde(skip)]
+    pub(crate) press_at: Option<craft::behavior::kurbo::Point>,
     #[serde(skip)]
     pub(crate) owner: Option<Owner>,
     /// The saved path whose anchors the first Escape hid (#13072): the next Escape deactivates it,
@@ -267,8 +271,20 @@ fn component_selection_matches(app: &PhotocraftApp, ds: &DirectSelection) -> boo
     matches
 }
 
+fn escape_hidden_path(app: &PhotocraftApp) -> Option<usize> {
+    let index = app.ui.direct_selection.escape_hidden?;
+    let path = app.session.active()?.doc.paths.get(index)?;
+    (app.ui.selected_path.as_deref() == Some(path.name.as_str())).then_some(index)
+}
+
+/// Drop the first Escape's hidden handles once its saved path is no longer targeted.
+pub(crate) fn clear_stale_escape(app: &mut PhotocraftApp) {
+    app.ui.direct_selection.escape_hidden = escape_hidden_path(app);
+}
+
 /// Clear stale anchors and gestures. True when a gesture was running and is cancelled with them.
 pub(crate) fn cancel_stale(app: &mut PhotocraftApp) -> bool {
+    clear_stale_escape(app);
     let ds = &app.ui.direct_selection;
     // A running gesture is held to the owner it began on, a selection to its own: a marquee begun with nothing
     // selected has a gesture and no selection yet.
@@ -321,6 +337,12 @@ pub(crate) fn path_tool(tool: Tool, mods: Mods) -> Option<PathTool> {
 /// component it belongs to (#13284), so the component's anchors are not Direct Selection's.
 pub(crate) fn selection(app: &PhotocraftApp, bezier: BezierTool) -> PathSelection {
     let ds = &app.ui.direct_selection;
+    // Delete Anchor Point's first Esc hides the targeted path's handles while keeping its outline.
+    if bezier == BezierTool::DeleteAnchor
+        && let Some(index) = escape_hidden_path(app)
+    {
+        return PathSelection::new(Some(PathRef::Saved(index).key()), Vec::new(), None).shown(Some(Vec::new()));
+    }
     if !still_valid(app, ds) {
         return PathSelection::new(None, Vec::new(), None);
     }
@@ -503,16 +525,31 @@ fn targeted(app: &PhotocraftApp) -> Vec<(PathRef, Path)> {
 mod tests;
 
 #[cfg(test)]
+mod nudge_history_tests;
+
+#[cfg(test)]
 mod convert_point_history_tests;
 
 #[cfg(test)]
+mod convert_point_shift_tests;
+
+#[cfg(test)]
+mod handle_shift_lock_tests;
+
+#[cfg(test)]
 mod convert_point_targeted_path_tests;
+
+#[cfg(test)]
+mod convert_point_escape_tests;
 
 #[cfg(test)]
 mod convert_point_drag_segment_tests;
 
 #[cfg(test)]
 mod delete_key_tests;
+
+#[cfg(test)]
+mod live_shape_warning_tests;
 
 #[cfg(test)]
 mod history_names_tests;
@@ -522,6 +559,12 @@ mod options_bar_tests;
 
 #[cfg(test)]
 mod convert_point_delete_key_tests;
+
+#[cfg(test)]
+mod free_transform_points_tests;
+
+#[cfg(test)]
+mod anchor_snap_guides_only_tests;
 
 #[cfg(test)]
 mod freeform_command_tests {

@@ -18,7 +18,7 @@ use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
-use crate::{EngineError, Result, Session};
+use crate::{DocState, EngineError, Result, Session};
 
 fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document open".into())
@@ -93,6 +93,20 @@ pub fn isolation_shows(doc: &Document, isolated: &[LayerId], id: LayerId) -> boo
     // `id` is an ancestor of an isolated layer: walk each one's parents in the layer index.
     let index = doc.layers.index();
     isolated.iter().any(|&iso| std::iter::successors(index.parent(iso), |&p| index.parent(p)).any(|p| p == id))
+}
+
+/// Drop the ids of layers the document no longer holds from the isolation list (#23516): removing
+/// an isolated layer drops it from the isolation, and the isolation ends when its last one went,
+/// so the Layers panel never filters to rows that are gone. Isolation is view state keyed on layer
+/// ids, like the Layers panel's selection, which [`crate::fix_selection`] keeps valid; it runs
+/// there after the document or a history state replaced it.
+pub(crate) fn prune_isolation(st: &mut DocState) {
+    if st.isolated_layers.is_empty() {
+        return;
+    }
+    // The Arc clone keeps the borrow of the document apart from the list's mutable one.
+    let doc = st.doc.clone();
+    st.isolated_layers.retain(|id| doc.layer(*id).is_some());
 }
 
 // ---------------------------------------------------------------- Transform Selection
@@ -252,7 +266,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Transform Selection",
             menu: &["Select"],
             shortcut: None,
-            params: r##"{"rect":[x0,y0,x1,y1]? (frame; default = selection bounds),"quad"|"corners":[[x,y]×4]? (where the frame's corners go: distort/perspective),"matrix":[a,b,c,d,e,f]?,"scaleX":%=100,"scaleY":%=100,"rotate":deg=0,"skewX":deg=0,"skewY":deg=0,"dx":px=0,"dy":px=0,"stepName":"Move Selection"? (History step name for a plain move; the UI sends it for a drag of the outline; default "Transform Selection"; any other value is refused),"reference":"center|topLeft|top|topRight|left|right|bottomLeft|bottom|bottomRight"|[x,y]="center","style"|"mesh"|"grid"|"warp":… (warp, as edit.transform.warp),"interpolation":"bilinear|bicubic|nearest|bicubicSharper|bicubicSmoother|bicubicAutomatic"="bilinear" (Photoshop's bicubic variants render as Bicubic)}"##,
+            params: r##"{"rect":[x0,y0,x1,y1]? (frame; default = selection bounds),"quad"|"corners":[[x,y]×4]? (where the frame's corners go: distort/perspective),"matrix":[a,b,c,d,e,f]?,"scaleX":%=100,"scaleY":%=100,"rotate":deg=0,"skewX":deg=0,"skewY":deg=0,"dx":px=0,"dy":px=0,"x":px? (move when dx is omitted),"y":px? (move when dy is omitted),"stepName":"Move Selection"? (History step name for a plain move; the UI sends it for a drag of the outline; default "Transform Selection"; any other value is refused),"reference":"center|topLeft|top|topRight|left|right|bottomLeft|bottom|bottomRight"|[x,y]="center","warp":json? (serialized warp),"style":str? (warp style),"mesh":json?,"grid":[cols,rows]?,"bend":num=50,"hDistort":num=0,"vDistort":num=0,"vertical":bool=false,"values":[num;7]? (cylinder, as edit.transform.warp),"interpolation":"bilinear|bicubic|nearest|bicubicSharper|bicubicSmoother|bicubicAutomatic"="bilinear" (Photoshop's bicubic variants render as Bicubic)}"##,
             enabled: has_selection,
             run: transform_selection,
             journal: true,
@@ -365,6 +379,57 @@ mod tests {
         assert!(s.active().unwrap().isolated_layers.is_empty());
     }
 
+    /// #23516: removing an isolated layer drops it from the isolation, and the isolation ends when
+    /// its last layer went, so the Layers panel lists the remaining rows again.
+    #[test]
+    fn deleting_an_isolated_layer_drops_it_from_the_isolation() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 20, "height": 20})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let isolated = s.active().unwrap().active_layer.unwrap();
+        s.execute("select.isolateLayers", json!({})).unwrap();
+        s.execute("layer.delete", json!({"layer": isolated.0})).unwrap();
+        let d = s.active().unwrap();
+        assert!(d.doc.layer(isolated).is_none(), "the layer is gone");
+        assert!(d.isolated_layers.is_empty(), "isolation ends with its last isolated layer removed");
+        assert_eq!(crate::inspect::document(d)["isolatedLayers"], json!([]));
+        let bg = d.doc.layers[0].id;
+        assert!(isolation_shows(&d.doc, &d.isolated_layers, bg), "the panel lists the remaining rows again");
+    }
+
+    /// #23516: undoing past the step that made an isolated layer takes it out of the document, and
+    /// the isolation drops it as a delete does.
+    #[test]
+    fn undoing_past_an_isolated_layer_s_creation_drops_it_from_the_isolation() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 20, "height": 20})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let isolated = s.active().unwrap().active_layer.unwrap();
+        s.execute("select.isolateLayers", json!({})).unwrap();
+        assert!(s.undo(), "the New Layer step undoes");
+        let d = s.active().unwrap();
+        assert!(d.doc.layer(isolated).is_none(), "the undo took the layer back out");
+        assert!(d.isolated_layers.is_empty(), "isolation ends when the undo removed its last layer");
+    }
+
+    /// #23516: removing one of several isolated layers keeps the isolation for the ones that stay.
+    #[test]
+    fn deleting_one_of_several_isolated_layers_keeps_the_rest_isolated() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 20, "height": 20})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let first = s.active().unwrap().active_layer.unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let second = s.active().unwrap().active_layer.unwrap();
+        s.execute("layer.select", json!({"layers": [first.0, second.0]})).unwrap();
+        s.execute("select.isolateLayers", json!({})).unwrap();
+        assert_eq!(s.active().unwrap().isolated_layers, vec![first, second]);
+        s.execute("layer.delete", json!({"layer": first.0})).unwrap();
+        let d = s.active().unwrap();
+        assert_eq!(d.isolated_layers, vec![second], "the surviving isolated layer stays isolated");
+        assert!(isolation_shows(&d.doc, &d.isolated_layers, second));
+    }
+
     /// Isolation lists a layer's groups around it, as the subtree scan it replaced did, on a
     /// nested stack: the isolated layer, every group that holds it, nothing else.
     #[test]
@@ -424,6 +489,41 @@ mod tests {
         assert_eq!(sel_bounds(&s), Some(Rect::new(50, 20, 70, 30)));
     }
 
+    /// A plain outline move should retain the proof needed for the next immediate marquee press.
+    #[test]
+    fn moving_a_solid_selection_preserves_its_rectangle_proof() {
+        let mut s = rect_sel();
+        let before = Rect::new(20, 30, 40, 40);
+        assert_eq!(s.active().unwrap().doc.selection.as_ref().unwrap().known_solid_selection(), Some(before));
+        s.execute("select.transformSelection", json!({"dx": 30, "dy": -10, "stepName": "Move Selection"})).unwrap();
+        let after = Rect::new(50, 20, 70, 30);
+        let selection = s.active().unwrap().doc.selection.as_ref().unwrap();
+        assert_eq!(selection.content_bounds(), after);
+        assert_eq!(selection.known_solid_selection(), Some(after), "an immediate second press has an exact proof");
+        s.undo();
+        assert_eq!(s.active().unwrap().doc.selection.as_ref().unwrap().known_solid_selection(), Some(before));
+    }
+
+    #[test]
+    fn proven_translation_matches_the_existing_warp_and_does_not_certify_irregular_masks() {
+        let session = rect_sel();
+        let selection = session.active().unwrap().doc.selection.as_ref().unwrap();
+        let bounds = selection.content_bounds();
+        let mut unproven = photocraft_raster::Surface::new(photocraft_color::PixelFormat::GRAY8);
+        unproven.try_write_region(bounds, &selection.read_region(bounds)).unwrap();
+        let h = Homography([1.0, 0.0, 30.0, 0.0, 1.0, -10.0, 0.0, 0.0, 1.0]);
+        let fast = crate::transform_cmds::warp_gray(selection, &h, Interp::Bilinear).unwrap();
+        let ordinary = crate::transform_cmds::warp_gray(&unproven, &h, Interp::Bilinear).unwrap();
+        let area = Rect::new(0, 0, 100, 100);
+        assert_eq!(fast.read_region(area), ordinary.read_region(area));
+        assert_eq!(fast.known_solid_selection(), Some(Rect::new(50, 20, 70, 30)));
+        assert_eq!(ordinary.known_solid_selection(), None);
+        let mut holed = selection.clone();
+        holed.write_pixel(25, 35, &[0.0]);
+        assert_eq!(crate::transform_cmds::warp_gray(&holed, &h, Interp::Bilinear).unwrap().known_solid_selection(), None);
+        assert_eq!(crate::transform_cmds::warp_gray(selection, &h, Interp::Nearest).unwrap().known_solid_selection(), None);
+    }
+
     /// A misspelt or malformed `reference` is an error, not a silent scale about the centre.
     #[test]
     fn transform_selection_rejects_an_unknown_reference() {
@@ -471,6 +571,25 @@ mod tests {
             assert!(s.execute("select.transformSelection", json!({"dx": 5, "dy": 0, "stepName": bad_name})).is_err());
         }
         assert_eq!(s.active().unwrap().history.past_len(), n);
+    }
+
+    #[test]
+    fn transform_selection_rejects_misspelled_keys_before_editing() {
+        let mut s = rect_sel();
+        let before = s.active().unwrap().doc.clone();
+        let history = s.active().unwrap().history.past_len();
+        let cmd = "select.transformSelection";
+        for (params, typo) in [(json!({"dx": 7, "scalex": 200}), "scalex"), (json!({"style": "arc", "bend": 50, "hDistrt": 30}), "hDistrt")] {
+            let error = s.execute(cmd, params).unwrap_err().to_string();
+            assert!(error.contains(&format!("unknown parameter `{typo}`")), "{error}");
+            assert!(std::sync::Arc::ptr_eq(&before, &s.active().unwrap().doc));
+            assert_eq!(s.active().unwrap().history.past_len(), history);
+        }
+
+        let moved = s.execute(cmd, json!({"x": 7, "y": -3, "stepName": "Move Selection"})).unwrap();
+        assert_eq!(moved["changed"], true);
+        assert_eq!(sel_bounds(&s), Some(Rect::new(27, 27, 47, 37)));
+        assert_eq!(s.active().unwrap().history.entries().last().map(String::as_str), Some("Move Selection"));
     }
 
     #[test]

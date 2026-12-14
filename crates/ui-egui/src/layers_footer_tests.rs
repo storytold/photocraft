@@ -1,7 +1,8 @@
 //! The Layers panel footer's buttons run PhotoCraft's commands (#2561, #153, #4728). New Group: like
 //! Photoshop CC 2014 and later, a click with two or more layers selected puts them in a new,
 //! collapsed group, and with one layer it adds an empty group; Shift-click groups the selection
-//! too, Alt-click asks in the New Group dialog first and Cmd-click adds the empty group below the
+//! too, Alt-click asks in the New Group dialog first (New Group from Layers also with one
+//! non-Background layer active, which it groups, #14717) and Cmd-click adds the empty group below the
 //! active layer. New Layer: Cmd-click adds it below the active layer. Delete removes the targeted
 //! mask at once, or asks before deleting the layer (Alt deletes without asking). Add a mask
 //! targets the new mask; with a path selected it is a vector mask from that path.
@@ -41,6 +42,14 @@ fn two(both: bool) -> Session {
         s.execute("layer.select", json!({"layer": a})).unwrap();
         s.execute("layer.select", json!({"layer": b, "mode": "add"})).unwrap();
     }
+    s
+}
+
+/// `two(false)` with the Background active.
+fn background_active() -> Session {
+    let mut s = two(false);
+    let bg = s.active().unwrap().doc.layers[0].id;
+    s.execute("layer.select", json!({"layer": bg.0})).unwrap();
     s
 }
 
@@ -150,24 +159,76 @@ fn mask_deleted(h: &mut H, part: LayerPart) {
     assert!(back.mask.is_some() && back.vector_mask.is_some());
 }
 
+#[derive(Default)]
+struct FooterDocuments {
+    one_selected: std::cell::OnceCell<Session>,
+    both_selected: std::cell::OnceCell<Session>,
+    linked_masks: std::cell::OnceCell<Session>,
+}
+
+/// Open the same document in a fresh session so each case keeps independent edits and Undo history.
+fn reopen(source: &Session) -> Session {
+    let source = source.active().unwrap();
+    let mut doc = source.doc.as_ref().clone();
+    doc.id = photocraft_doc::DocId::fresh();
+    let mut session = Session::new();
+    session.add_document(doc, None);
+    let active = session.active_mut().unwrap();
+    active.set_active_layer(source.active_layer());
+    let selection = active.selection_mut();
+    selection.clear();
+    selection.extend_from_slice(source.selection());
+    active.layer_anchor = source.layer_anchor;
+    active.channel_view = source.channel_view.clone();
+    session
+}
+
 struct Case {
     case: &'static str,
-    doc: fn() -> Session,
+    doc: fn(&FooterDocuments) -> Session,
     before: fn(&mut H),
     button: &'static str,
     mods: Modifiers,
     after: fn(&mut H),
 }
 
+fn run_footer_cases(cases: &[Case]) {
+    let documents = FooterDocuments::default();
+    for c in cases {
+        let mut h = harness((c.doc)(&documents));
+        (c.before)(&mut h);
+        let label = c.button.replace("Alt", &crate::shortcuts::pretty("Alt"));
+        let at = h.get_by_label(&label).rect().center();
+        click(&mut h, at, c.mods);
+        h.run_steps(2);
+        eprintln!("{}", c.case);
+        (c.after)(&mut h);
+    }
+}
+
 #[test]
-fn footer_buttons_run_photocraft_commands() {
+fn new_group_footer_button_runs_photocraft_commands() {
     let none: fn(&mut H) = |_| {};
-    let cases = [
-        Case { case: "New Group, two selected", doc: || two(true), before: none, button: "Create a new group", mods: Modifiers::NONE, after: grouped },
-        Case { case: "Shift New Group, two selected", doc: || two(true), before: none, button: "Create a new group", mods: Modifiers::SHIFT, after: grouped },
+    run_footer_cases(&[
+        Case {
+            case: "New Group, two selected",
+            doc: |docs| reopen(docs.both_selected.get_or_init(|| two(true))),
+            before: none,
+            button: "Create a new group",
+            mods: Modifiers::NONE,
+            after: grouped,
+        },
+        Case {
+            case: "Shift New Group, two selected",
+            doc: |docs| reopen(docs.both_selected.get_or_init(|| two(true))),
+            before: none,
+            button: "Create a new group",
+            mods: Modifiers::SHIFT,
+            after: grouped,
+        },
         Case {
             case: "New Group, one selected: an empty group above it",
-            doc: || two(false),
+            doc: |docs| reopen(docs.one_selected.get_or_init(|| two(false))),
             before: none,
             button: "Create a new group",
             mods: Modifiers::NONE,
@@ -175,7 +236,7 @@ fn footer_buttons_run_photocraft_commands() {
         },
         Case {
             case: "Alt New Group, two selected",
-            doc: || two(true),
+            doc: |docs| reopen(docs.both_selected.get_or_init(|| two(true))),
             before: none,
             button: "Create a new group",
             mods: Modifiers::ALT,
@@ -185,19 +246,71 @@ fn footer_buttons_run_photocraft_commands() {
             },
         },
         Case {
-            case: "Alt New Group, one selected",
-            doc: || two(false),
+            case: "Alt New Group, one selected: New Group from Layers groups it (#14717)",
+            doc: |docs| reopen(docs.one_selected.get_or_init(|| two(false))),
+            before: none,
+            button: "Create a new group",
+            mods: Modifiers::ALT,
+            after: |h| {
+                group_dialog(h, "layer.new.groupFromLayers");
+                let groups = groups(h);
+                assert_eq!(groups.len(), 1);
+                let children: Vec<&str> = groups[0].children().unwrap().iter().map(|l| l.name.as_str()).collect();
+                assert_eq!(children, ["B"]);
+                assert_eq!(top(h)[1..], ["A".to_string(), groups[0].name.clone()], "the group takes B's place");
+            },
+        },
+        Case {
+            case: "Alt New Group, Background active: an empty group",
+            doc: |_| background_active(),
             before: none,
             button: "Create a new group",
             mods: Modifiers::ALT,
             after: |h| {
                 group_dialog(h, "layer.new.group");
-                empty_group(h, ["A", "B", "*"]);
+                assert!(groups(h)[0].children().unwrap().is_empty());
+                assert!(layer(h, "Background").is_some_and(|l| !l.is_group()));
+            },
+        },
+        Case {
+            case: "Alt New Group, no layer active: an empty group",
+            doc: |_| {
+                let mut s = two(false);
+                s.execute("select.deselectLayers", json!({})).unwrap();
+                s
+            },
+            before: none,
+            button: "Create a new group",
+            mods: Modifiers::ALT,
+            after: |h| {
+                group_dialog(h, "layer.new.group");
+                assert!(groups(h)[0].children().unwrap().is_empty());
+            },
+        },
+        Case {
+            case: "Alt New Group, one artboard active: an empty group, the artboard stays a board",
+            doc: |_| {
+                let mut s = Session::new();
+                s.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
+                s.execute("layer.new.artboard", json!({"name": "Board", "rect": [0, 0, 100, 100]})).unwrap();
+                s
+            },
+            before: none,
+            button: "Create a new group",
+            mods: Modifiers::ALT,
+            after: |h| {
+                let id = h.state().framework.dialogs.stack().top().expect("the New Group dialog opened");
+                confirm(h, id);
+                h.run_steps(4);
+                let plain: Vec<Layer> = groups(h).into_iter().filter(|g| g.artboard().is_none()).collect();
+                assert_eq!(plain.len(), 1, "OK adds one group: {:?}", top(h));
+                assert!(plain[0].children().unwrap().is_empty());
+                assert!(doc(h).layers.iter().any(|l| l.artboard().is_some()), "the artboard stays at the top level");
             },
         },
         Case {
             case: "Cmd New Group, two selected: an empty group below the active layer",
-            doc: || two(true),
+            doc: |docs| reopen(docs.both_selected.get_or_init(|| two(true))),
             before: none,
             button: "Create a new group",
             mods: Modifiers::COMMAND,
@@ -205,15 +318,22 @@ fn footer_buttons_run_photocraft_commands() {
         },
         Case {
             case: "Cmd New Group, one selected",
-            doc: || two(false),
+            doc: |docs| reopen(docs.one_selected.get_or_init(|| two(false))),
             before: none,
             button: "Create a new group",
             mods: Modifiers::COMMAND,
             after: |h| empty_group(h, ["A", "*", "B"]),
         },
+    ]);
+}
+
+#[test]
+fn new_layer_footer_button_runs_photocraft_commands() {
+    let none: fn(&mut H) = |_| {};
+    run_footer_cases(&[
         Case {
             case: "New Layer: above the active layer",
-            doc: || two(false),
+            doc: |docs| reopen(docs.one_selected.get_or_init(|| two(false))),
             before: none,
             button: "Create a new layer",
             mods: Modifiers::NONE,
@@ -224,7 +344,7 @@ fn footer_buttons_run_photocraft_commands() {
         },
         Case {
             case: "Cmd New Layer: below the active layer",
-            doc: || two(false),
+            doc: |docs| reopen(docs.one_selected.get_or_init(|| two(false))),
             before: none,
             button: "Create a new layer",
             mods: Modifiers::COMMAND,
@@ -233,9 +353,15 @@ fn footer_buttons_run_photocraft_commands() {
                 assert_eq!((names.len(), names[1].as_str(), names[3].as_str()), (4, "A", "B"));
             },
         },
+    ]);
+}
+
+#[test]
+fn delete_footer_button_runs_photocraft_commands() {
+    run_footer_cases(&[
         Case {
             case: "Delete with the layer mask targeted",
-            doc: || masked(true),
+            doc: |docs| reopen(docs.linked_masks.get_or_init(|| masked(true))),
             before: |h| target(h, LayerPart::LayerMask),
             button: "Delete Layer Mask",
             mods: Modifiers::NONE,
@@ -243,7 +369,7 @@ fn footer_buttons_run_photocraft_commands() {
         },
         Case {
             case: "Delete with the vector mask targeted",
-            doc: || masked(true),
+            doc: |docs| reopen(docs.linked_masks.get_or_init(|| masked(true))),
             before: |h| target(h, LayerPart::VectorMask),
             button: "Delete Vector Mask",
             mods: Modifiers::NONE,
@@ -251,7 +377,7 @@ fn footer_buttons_run_photocraft_commands() {
         },
         Case {
             case: "Delete with an unlinked layer mask targeted",
-            doc: || masked(false),
+            doc: |_| masked(false),
             before: |h| target(h, LayerPart::LayerMask),
             button: "Delete Layer Mask",
             mods: Modifiers::NONE,
@@ -259,7 +385,7 @@ fn footer_buttons_run_photocraft_commands() {
         },
         Case {
             case: "Delete with the content targeted asks first",
-            doc: || masked(true),
+            doc: |docs| reopen(docs.linked_masks.get_or_init(|| masked(true))),
             before: |h| target(h, LayerPart::Pixels),
             button: "Delete layer",
             mods: Modifiers::NONE,
@@ -273,7 +399,7 @@ fn footer_buttons_run_photocraft_commands() {
         },
         Case {
             case: "Alt Delete deletes without asking",
-            doc: || masked(true),
+            doc: |docs| reopen(docs.linked_masks.get_or_init(|| masked(true))),
             before: |h| target(h, LayerPart::Pixels),
             button: "Delete layer",
             mods: Modifiers::ALT,
@@ -282,9 +408,16 @@ fn footer_buttons_run_photocraft_commands() {
                 assert!(layer(h, "Masked").is_none());
             },
         },
+    ]);
+}
+
+#[test]
+fn add_mask_footer_button_runs_photocraft_commands() {
+    let none: fn(&mut H) = |_| {};
+    run_footer_cases(&[
         Case {
             case: "Add a mask targets it, so the next Delete keeps the layer",
-            doc: || two(false),
+            doc: |docs| reopen(docs.one_selected.get_or_init(|| two(false))),
             before: none,
             button: "Add a mask  (from the selection; Alt inverts)",
             mods: Modifiers::NONE,
@@ -298,7 +431,7 @@ fn footer_buttons_run_photocraft_commands() {
         },
         Case {
             case: "Add vector mask with a path selected uses that path and targets the mask",
-            doc: || {
+            doc: |_| {
                 let mut s = two(false);
                 s.execute("layer.layerMask.revealAll", json!({})).unwrap();
                 let path = json!({"subpaths": [{"closed": true, "knots": [[30, 20], [90, 20], [90, 80], [30, 80]]}]});
@@ -318,17 +451,7 @@ fn footer_buttons_run_photocraft_commands() {
                 assert_eq!(h.state().ui.selected_path.as_deref(), Some("layer"), "the mask's path becomes the active path");
             },
         },
-    ];
-    for c in cases {
-        let mut h = harness((c.doc)());
-        (c.before)(&mut h);
-        let label = c.button.replace("Alt", &crate::shortcuts::pretty("Alt"));
-        let at = h.get_by_label(&label).rect().center();
-        click(&mut h, at, c.mods);
-        h.run_steps(2);
-        eprintln!("{}", c.case);
-        (c.after)(&mut h);
-    }
+    ]);
 }
 
 /// The prompt a drop on the trash opened: the layer mask's apply-or-delete question, or with `vector` the vector
