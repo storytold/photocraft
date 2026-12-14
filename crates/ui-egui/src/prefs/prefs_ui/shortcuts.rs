@@ -100,14 +100,20 @@ pub(crate) fn category_of(b: &craft::keymap::CommandDef) -> &'static str {
     }
 }
 
+/// The two convert commands stay in the catalog, so saved bindings keep working, but the dialog lists only the Type
+/// menu's one toggle, `type.convertTextShape` (#18338).
+pub(crate) fn hidden_in_dialog(b: &craft::keymap::CommandDef) -> bool {
+    matches!(b.command.id.as_str(), "type.convertToParagraphText" | "type.convertToPointText")
+}
+
 /// The Shortcuts For categories, in the order the dialog lists them: the commands of the application's
 /// menus, the panel commands, the tools, and the full-window workspaces.
 pub(crate) fn shortcuts_for() -> Vec<Area> {
     vec![
-        Area::new(MENU_AREA, tl!("Application Menus"), |b| category_of(b) == MENU_AREA),
-        Area::new(PANEL_AREA, tl!("Panel Menus"), |b| category_of(b) == PANEL_AREA),
-        Area::new(TOOL_AREA, tl!("Tools"), |b| category_of(b) == TOOL_AREA),
-        Area::new(TASKSPACES_AREA, tl!("Taskspaces"), |b| category_of(b) == TASKSPACES_AREA),
+        Area::new(MENU_AREA, tl!("Application Menus"), |b| category_of(b) == MENU_AREA && !hidden_in_dialog(b)),
+        Area::new(PANEL_AREA, tl!("Panel Menus"), |b| category_of(b) == PANEL_AREA && !hidden_in_dialog(b)),
+        Area::new(TOOL_AREA, tl!("Tools"), |b| category_of(b) == TOOL_AREA && !hidden_in_dialog(b)),
+        Area::new(TASKSPACES_AREA, tl!("Taskspaces"), |b| category_of(b) == TASKSPACES_AREA && !hidden_in_dialog(b)),
     ]
 }
 

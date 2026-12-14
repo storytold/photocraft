@@ -58,9 +58,9 @@ pub(crate) fn hidden_while_off(id: &str) -> bool {
 }
 
 /// Entries a single layer's name menu keeps, greyed, while their command is off (#18482).
-/// The reference lists Mask All Objects on the Background row (#18483) and Copy CSS on eligible layer rows (#18302).
+/// Keep Mask All Objects on the Background row (#18483) and Copy CSS and Copy SVG on eligible layer rows (#18302).
 pub(crate) fn listed_while_off(id: &str) -> bool {
-    id == "layer.maskAllObjects" || id == photocraft_engine::layer_css_cmds::ID
+    matches!(id, "layer.maskAllObjects" | photocraft_engine::layer_css_cmds::ID | photocraft_engine::layer_svg_cmds::ID)
 }
 
 /// The untranslated label of a layer row that names one layer or several: Duplicate, Delete and
@@ -87,11 +87,11 @@ pub(crate) fn layer_count_label(command: &str, multi: bool) -> Option<&'static s
 /// A plain group's row, and a selection of several layers with a plain group among them
 /// (`selection_has_group`), get the group menus instead ([`group_row_menu`]).
 pub fn row_entries(l: &Layer, multi: bool, has_selection: bool, background: bool, clip_base: bool, mode: ColorMode, selection_has_group: bool) -> Vec<Entry> {
-    // #18165 measured these single Background rows only; other rows and multi-selections
-    // retain the ordinary menu, including the existing command routing.
-    if short_background_menu(mode, background, multi) {
+    // Single Bitmap/Multichannel Backgrounds and the transparent Indexed Index row have
+    // short menus; opaque Indexed Backgrounds and multi-selections keep the ordinary menu.
+    if short_background_menu(mode, background, multi, l.is_group()) {
         let mut v = Vec::new();
-        if mode == ColorMode::Bitmap {
+        if matches!(mode, ColorMode::Bitmap | ColorMode::Indexed) {
             v.push(Some((tl!("Quick Export as PNG"), "layer.quickExportAsPng")));
             v.push(Some((tl!("Export As…"), "layer.exportAs")));
             v.push(None);
@@ -236,8 +236,8 @@ fn multi_group_entries() -> Vec<Entry> {
 }
 
 /// The measured short row menu excludes the host's Rename and Label Color additions too.
-pub(crate) fn short_background_menu(mode: ColorMode, background: bool, multi: bool) -> bool {
-    background && !multi && matches!(mode, ColorMode::Bitmap | ColorMode::Multichannel)
+pub(crate) fn short_background_menu(mode: ColorMode, background: bool, multi: bool, group: bool) -> bool {
+    !multi && !group && if mode == ColorMode::Indexed { !background } else { background && matches!(mode, ColorMode::Bitmap | ColorMode::Multichannel) }
 }
 
 /// Frame, artboard and video rows were not measured for the common entries (#18483); they keep today's menu.
@@ -443,6 +443,10 @@ pub fn effects_entries(effects_on: bool) -> Vec<Entry> {
 pub(crate) fn color_name(color: LabelColor) -> &'static str {
     crate::i18n::tr_ctx(crate::i18n::current(), "layerLabel", color.label())
 }
+
+#[cfg(test)]
+#[path = "layer_menu_indexed_tests.rs"]
+mod layer_menu_indexed_tests;
 
 #[cfg(test)]
 mod tests;

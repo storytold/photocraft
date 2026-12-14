@@ -201,6 +201,13 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
         crate::paint_mouse::sync_tool_brush(app);
         return Some(Ok(json!({"tool": tool})));
     }
+    // Type menu convert slot: run the matching engine convert (#18338).
+    if id == "type.convertTextShape" {
+        // Through the same dispatch as the engine id, so a guard on that id (the Point Text overflow warning, #18341)
+        // also covers the slot instead of being bypassed by a direct `app.run`.
+        let cmd = super::state::type_convert_command(app);
+        return Some(invoke_unguarded(app, ctx, cmd, params.clone()));
+    }
     // Artboard from Group from the menu makes the Artboard tool current, its bar showing the new board, as in Photoshop
     // (#14563). Run through the engine, an action or the control channel's command, the tool stays.
     if id == "layer.new.artboardFromGroup" {
@@ -500,6 +507,12 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
     result.map(Some)
 }
 
+// Ids that reached `invoke_unguarded`, in order, so a test can see a command re-enter the shared dispatch.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static DISPATCHED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// The no-device alert's message and hint for a `file.import.wiaSupport` result, or `None` when
 /// it opens nothing: a list that names devices, or a result without one. An empty list from a
 /// real enumeration (`enumerated: true`) gets the "connect and switch it on" advice; today's
@@ -560,6 +573,8 @@ fn invoke_document_command(app: &mut PhotocraftApp, id: &str, params: &Value) ->
 }
 
 fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value) -> EngineResult<Value> {
+    #[cfg(test)]
+    DISPATCHED.with(|log| log.borrow_mut().push(id.to_owned()));
     let disabled = |message| EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message };
     // File › Save and the unsaved-changes prompt's Save write from here without `run`: they must
     // not write Apply Data Set's Preview either. The dialog shows it again on the next frame.
