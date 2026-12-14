@@ -1639,12 +1639,18 @@ fn change_depth_with(doc: &mut Document, depth: SampleType, working: &craft_cms:
             }
             DepthTone::EncodeCurve(curve) => {
                 for_each_surface(&mut doc.layers, false, &mut |surf, _| surf.map_color(|v| curve.eval_inverse(v.max(0.0)).clamp(0.0, 1.0)));
-                // Fill, text, shape and effect colours stay in the document's encoded gray (the
-                // default transfer's Dot Gain 20%) and are read through the working gray after
-                // the retag, so they convert like the pixels.
-                if let Ok(ct) =
-                    craft_cms::Transform::new(craft_cms::Builtin::DotGain20Compat.profile(), working, craft_cms::Intent::RelativeColorimetric, false)
-                {
+                // Fill, text, shape and effect colours stay in the gray the document had before
+                // widening and are read through the working gray after the retag, so they convert
+                // like the pixels. Widening kept that gray; without it (a reopened file) the
+                // default transfer's Dot Gain 20% stands in.
+                let own = match (&doc.gray_before_linear, &doc.icc_profile) {
+                    (Some(before), Some(icc)) if before.linear == *icc => {
+                        craft_cms::Profile::parse(&before.own).ok().filter(|p| p.color_space == craft_cms::ColorSpace::Gray)
+                    }
+                    _ => None,
+                };
+                let source = own.as_ref().unwrap_or_else(|| craft_cms::Builtin::DotGain20Compat.profile());
+                if let Ok(ct) = craft_cms::Transform::new(source, working, craft_cms::Intent::RelativeColorimetric, false) {
                     crate::color_cmds::convert_model_colors(doc, doc_mode, doc_mode, &ct);
                 }
             }
@@ -1684,6 +1690,17 @@ fn change_depth_with(doc: &mut Document, depth: SampleType, working: &craft_cms:
     for ch in doc.channels.iter_mut().chain(doc.quick_mask.as_mut()) {
         let f = ch.surface.format().with_sample(depth);
         ch.surface = ch.surface.convert(f);
+    }
+    if current != SampleType::F32 && to_linear {
+        // Widening a gray document: remember the gray its model colours are in.
+        doc.gray_before_linear = match (&next_icc, &doc.icc_profile) {
+            (Some(linear), Some(own)) if doc_mode == ColorMode::Grayscale => {
+                Some(photocraft_doc::GrayBeforeLinear { linear: linear.clone(), own: own.clone() })
+            }
+            _ => None,
+        };
+    } else if current == SampleType::F32 && !to_linear {
+        doc.gray_before_linear = None;
     }
     if let Some(icc) = next_icc {
         doc.icc_profile = Some(icc);
