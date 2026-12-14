@@ -113,5 +113,6 @@ fn named_brush_preset_defines_and_a_long_name_is_accepted() {
 fn programmatic_define_brush_preset_keeps_the_default_name() {
     let mut app = app();
     app.run("edit.defineBrushPreset", json!({})).unwrap();
-    assert!(app.session.tools.presets.iter().any(|b| b.name == "Sampled Brush 1"));
+    // The default is the document's name since #14278 (this document is named "doc.jpg").
+    assert!(app.session.tools.presets.iter().any(|b| b.name == "doc.jpg"));
 }

@@ -478,18 +478,19 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
     if is_save_answer(app, id)
         && let Err(error) = crate::discard_ui::authorize_save(app, true)
     {
-        return err(error);
+        return super::control_error(error);
     }
     if let Some((command, params)) = command_of(app, id, judged)
         && let Some(authorize) = app.services.automation_command.as_ref()
         && let Err(error) = authorize(&command, &params)
     {
-        return err(error);
+        return super::control_error(error);
     }
     // The unsaved-changes prompt answers with what is left to answer: whether another prompt or a file dialog is open.
     let unsaved = is_unsaved(app, id);
-    super::run_waiting(app, wait_param(p), |app| {
-        crate::dialogs::confirm(app, ctx, id)?;
+    super::run_waiting_command(app, wait_param(p), |app| {
+        crate::dialogs::confirm(app, ctx, id)
+            .map_err(|message| crate::file_info_ui::take_control_refusal(app, id).unwrap_or(photocraft_engine::EngineError::Other(message)))?;
         Ok(if unsaved { json!({"open": app.discard.is_some(), "fileDialog": app.file_dialog_open()}) } else { Value::Null })
     })
 }
