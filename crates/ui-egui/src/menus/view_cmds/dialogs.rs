@@ -1080,7 +1080,7 @@ fn batch_form(app: &PhotocraftApp, dir: &str, recorded: Option<&Value>) -> Optio
     // gives every control its own room and a Source of Opened Files leaves the whole group out.
     rows.extend(batch_source_rows(app));
     rows.extend([
-        folder("output", tl!("Output Folder"), format!("{dir}/batch")),
+        folder("output", tl!("Output Folder"), format!("{dir}/batch")).remember_text(),
         choice(
             "format",
             tl!("File Type"),
@@ -2564,3 +2564,7 @@ mod merge_hdr_local_controls_tests;
 #[cfg(test)]
 #[path = "../../export_data_sets_folder_tests.rs"]
 mod export_data_sets_folder_tests;
+
+#[cfg(test)]
+#[path = "batch_sticky_settings_tests.rs"]
+mod batch_sticky_settings_tests;
