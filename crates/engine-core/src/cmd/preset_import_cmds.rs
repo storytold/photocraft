@@ -265,20 +265,21 @@ fn import_image(s: &mut Session, p: &Value) -> Result<Value> {
     let (v, w, h) = image_paint(&doc, cmd)?;
     let (brush, tw, th) = crate::brush_defs::sampled_brush(cmd, &v, w, h)?;
     let name = UniqueNames::new(s.tools.presets.iter().map(|x| x.name.as_str())).unique(&name);
-    std::sync::Arc::make_mut(&mut *s.tools.presets).push(photocraft_paint::BrushPreset {
+    let preset = photocraft_paint::BrushPreset {
         name: name.clone(),
-        brush: brush.clone(),
+        brush,
         builtin: false,
         group: String::new(),
         folder: Vec::new(),
         captures: photocraft_paint::PresetCaptures { tool_settings: false, ..Default::default() },
-    });
+    };
+    // Selected at once, the new tip keeps the options bar's tool settings, Smoothing and locked
+    // sections, as a later pick does (#23118). The preset captures its size, so the tip keeps it.
+    let picked = preset.picked_over(&s.tools.brush);
+    std::sync::Arc::make_mut(&mut *s.tools.presets).push(preset);
     s.brush_presets_changed();
     if p.get("select").and_then(Value::as_bool).unwrap_or(true) {
-        // Selected at once, the new tip keeps the options bar's tool settings, as a later pick does (#23118).
-        let mut brush = brush;
-        brush.keep_tool_settings(&s.tools.brush);
-        *s.tools.brush = brush;
+        *s.tools.brush = picked;
         s.tools.current_preset = Some(name.clone());
         s.tools.brush_changed();
     }
@@ -753,6 +754,26 @@ mod tests {
         assert!(r["name"].as_str().unwrap().starts_with("pc-brush-tip-"), "{r}");
         let (w, h) = (r["width"].as_u64().unwrap(), r["height"].as_u64().unwrap());
         assert!((8..=10).contains(&w) && (16..=18).contains(&h), "JPEG ringing aside, the bar: {r}");
+    }
+
+    #[test]
+    fn importing_an_image_brush_and_selecting_it_keeps_smoothing_and_locked_sections() {
+        // The review of photocraft#23118's fix: Smoothing and a locked section stay the tool's too.
+        let mut s = crate::session();
+        let mut current = (*s.tools.brush).clone();
+        current.smoothing.amount = 0.4;
+        current.smoothing.pulled_string = true;
+        current.texture.enabled = true;
+        current.locks.texture = true;
+        *s.tools.brush = current.clone();
+        let data = photocraft_paint::tile::b64_encode(&stamp_png16());
+        let r = s.execute("brush.presets.importImage", json!({"data": data, "fileName": "Stamp.png"})).unwrap();
+        let b = &s.tools.brush;
+        assert!(matches!(&*b.tip, photocraft_paint::TipShape::Sampled(_)), "the imported tip is the current brush");
+        assert_eq!(b.smoothing, current.smoothing, "Smoothing stays the tool's");
+        assert_eq!((b.locks.texture, b.texture.enabled), (true, true), "the locked Texture section stays");
+        let name = r["name"].as_str().unwrap();
+        assert_eq!(b.size, s.tools.presets.iter().find(|p| p.name == name).unwrap().brush.size, "the new tip keeps its own size");
     }
 
     #[test]
