@@ -554,7 +554,8 @@ pub(super) fn drive(app: &mut PhotocraftApp, ctx: &egui::Context, open: &mut Exp
             match export_to(app, &fields, &answer.path.to_string_lossy()) {
                 Ok(_) => {
                     if let Some(doc) = answer.picked_for {
-                        app.remember_legacy_export_path(doc, &answer.path);
+                        let still_open = app.session.documents().iter().any(|state| state.doc.id == doc).then_some(doc);
+                        app.remember_picked_export_path(still_open, &answer.path);
                     }
                     set_saved_value(ctx, &SAVED, Some(answer.values));
                 }

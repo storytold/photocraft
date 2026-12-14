@@ -8,6 +8,8 @@ use photocraft_algo::{
     self as algo, Distribution, FilterParams, PolarMode, Preserve, RadialMethod, RadialQuality, RippleSize, SpherizeMode, UndefinedAreas, WaveType,
 };
 use photocraft_doc::{Layer, LayerContent, SmartFilter};
+use photocraft_geom::Rect;
+use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
@@ -212,9 +214,13 @@ pub(crate) fn apply_filter_to_surface_in(
     // Replays bypass command dispatch; nested paths must still obey the requesting session's
     // authority, including adjustment LUTs and plug-ins, before any resolver can read them.
     crate::jobs::authorize_render_command(id, params)?;
-    // Liquify / Puppet Warp / Perspective Warp smart filters (distort_cmds).
-    if let Some(out) = crate::distort_cmds::apply_to_surface(id, params, surf, canvas) {
-        return Ok(Some(out));
+    // The stack owns progress across filters; the operations below only inherit cancellation.
+    let cancelled = || ctx.cancelled();
+    let ctl = photocraft_raster::Interrupt::cancel_only(&cancelled);
+    // Liquify / Puppet Warp / Perspective Warp smart filters (distort_cmds), interrupted mid-warp
+    // by the job's Cancel (#210).
+    if let Some(out) = crate::distort_cmds::apply_to_surface_with(id, params, surf, canvas, &ctl) {
+        return out.map(Some);
     }
     // Lens Correction / Adaptive Wide Angle / Camera Raw smart filters (lens_cmds).
     if let Some(out) = crate::lens_cmds::apply_to_surface(id, params, surf, canvas) {
@@ -231,9 +237,6 @@ pub(crate) fn apply_filter_to_surface_in(
     let Some(mut fp) = params_for(id, params) else { return Ok(None) };
     // A map that can no longer be read (moved or deleted since) leaves the pixels alone, like an
     // unknown filter; the command itself already refused an unreadable map when it was added.
-    // The stack owns progress across filters; this operation only inherits cancellation.
-    let cancelled = || ctx.cancelled();
-    let ctl = photocraft_raster::Interrupt::cancel_only(&cancelled);
     match crate::filters_ext::resolve_map_path(&mut fp, params, &ctl) {
         Err(EngineError::Cancelled) => return Err(EngineError::Cancelled),
         Err(e) if matches!(fp, FilterParams::CustomShapeBlur { .. }) => return Err(e),
@@ -242,9 +245,20 @@ pub(crate) fn apply_filter_to_surface_in(
     }
     let sel_bounds = selection.map(photocraft_raster::Surface::content_bounds);
     let content = surf.content_bounds();
-    let area = algo::output_area(&fp, content, bounds, sel_bounds);
+    let area = pixel_filter_area(surf, &fp, content, bounds, sel_bounds);
     let frame = distort_frame(id, bounds, content, sel_bounds.is_some_and(|b| !b.is_empty()));
     algo::try_apply_in_with(surf, &fp, area, frame, selection, canvas.union(&content), &ctl).map(Some).map_err(filter_error)
+}
+
+/// Average uses the layer's pixel rectangle inside the canvas or selection. The implicit
+/// transparent black beyond it would dilute the mean and write colour into empty padding.
+fn pixel_filter_area(surf: &Surface, params: &FilterParams, content: Rect, bounds: Rect, selection: Option<Rect>) -> Rect {
+    let bounds = if matches!(params, FilterParams::Average) && surf.format().alpha && surf.default_pixel().iter().all(|&sample| sample == 0.0) {
+        bounds.intersect(&content)
+    } else {
+        bounds
+    };
+    algo::output_area(params, content, bounds, selection)
 }
 
 /// Preserve checked native diagnostics; legacy kernels retain their working-data failure.
@@ -392,6 +406,8 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     validate_params(id, p)?;
     // Session state some filters read (colours) becomes explicit params; external inputs resolve here.
     let mut prepared = crate::filters_ext::prepare(s, id, p);
+    // Clouds with seed 0 draw new clouds on every run; a smart filter records the drawn seed.
+    crate::filters_ext::resolve_render_seed(id, &mut prepared);
     if id == "filter.distort.displace" {
         prepared = crate::filters_ext::displace_request(&prepared);
     }
@@ -419,7 +435,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             ctx.check()?;
             let prepare_kernel = |fp: &mut FilterParams| ctx.stage(0.0, 0.1, "Preparing filter", |ctl| crate::filters_ext::resolve_shape_kernel(fp, &p, ctl));
             let filter = |surf: &photocraft_raster::Surface, fp: &FilterParams, area, bounds, sel: Option<&photocraft_raster::Surface>, extent| {
-                let _working = photocraft_raster::memory::try_reserve_operation(algo::working_bytes(fp, area, bounds, surf.format().channels()))
+                let _working = photocraft_raster::memory::try_reserve_operation(algo::working_bytes_in(fp, area, bounds, surf.format().channels(), extent))
                     .map_err(EngineError::Other)?;
                 let apply = if ctx.fast_filter_preview() { algo::try_apply_preview_in_with } else { algo::try_apply_in_with };
                 ctx.stage(0.1, 1.0, &msg, |ctl| apply(surf, fp, area, bounds, sel, extent, ctl)).map_err(filter_error)
@@ -499,7 +515,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                 let extent = doc_bounds.union(&content);
                 let opaque_default = !surf.format().alpha || surf.default_pixel().last().is_some_and(|alpha| *alpha > 0.0);
                 let support = if opaque_default { extent } else { content };
-                let mut area = algo::output_area(&fp, support, bounds, sel_bounds).intersect(&extent);
+                let mut area = pixel_filter_area(surf, &fp, support, bounds, sel_bounds).intersect(&extent);
                 // Colour-only writes cannot create opacity, so generators need not materialize
                 // invisible samples across empty parts of a transparent layer.
                 if !opaque_default && fp.renders_from_nothing() {
@@ -516,7 +532,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             }
             let before = locks.transparency.then(|| surf.clone());
             let content = surf.content_bounds();
-            let area = algo::output_area(&fp, content, bounds, sel_bounds);
+            let area = pixel_filter_area(surf, &fp, content, bounds, sel_bounds);
             let frame = distort_frame(&id, bounds, content, sel_bounds.is_some_and(|b| !b.is_empty()));
             // `filter` admits `working_bytes` with this same frame. Displace reads the area grown
             // by its map's reach, past the canvas into the frame, and is priced for that; a layer

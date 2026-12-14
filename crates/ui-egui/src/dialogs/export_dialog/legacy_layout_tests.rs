@@ -391,7 +391,9 @@ fn compact_export_preserves_the_current_artboard_union_crop() {
 
 #[test]
 fn compact_replay_keeps_optional_canvas_and_palette_settings_without_destination_state() {
-    let options = ExportOptions { metadata: ExportMetadata::None, embed_profile: false, ..Default::default() };
+    let mut options = ExportOptions::default();
+    options.metadata = ExportMetadata::None;
+    options.embed_profile = false;
     let mut fields = settings_from(&options, PixelSize::new(32, 20));
     let legacy = legacy::Values { options: options.clone(), canvas: Some([40, 24]), smaller_file: true };
     legacy.augment(&mut fields);
@@ -571,7 +573,11 @@ fn compact_picker_remembers_folders_only_after_a_successful_write() {
     use std::path::PathBuf;
 
     let files = Arc::new(craft::host::ScriptedFiles::held());
-    let (mut h, writes) = harness_with_files(document(), true, false, files.clone());
+    // A single plain layer avoids the real PNG exporter's normal flattening warning.
+    let mut source = document();
+    source.layers.retain(|layer| layer.name == "Generated blocks");
+    assert_eq!(source.layers.len(), 1);
+    let (mut h, writes) = harness_with_files(source, true, false, files.clone());
     let origin = h.state().session.active().unwrap().doc.id;
     let old = PathBuf::from("prior-folder");
     h.state_mut().save_dirs.insert(origin, old.clone());
@@ -597,7 +603,7 @@ fn compact_picker_remembers_folders_only_after_a_successful_write() {
         assert_eq!(h.state().session.prefs().export.last_folder, remembered);
         assert_eq!(h.state().save_dirs.get(&origin), Some(&PathBuf::from(remembered)));
         assert_eq!(writes.borrow().len(), usize::from(succeeds));
-        assert_eq!(h.state().ui.status_error, !succeeds);
+        assert_eq!(h.state().ui.status_error, !succeeds, "{}", h.state().ui.status);
         if !succeeds {
             assert!(h.state().ui.status.contains("fixture writer refused this export"));
         }
