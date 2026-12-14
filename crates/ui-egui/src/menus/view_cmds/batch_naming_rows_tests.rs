@@ -56,6 +56,11 @@ fn params(h: &H, id: DialogId) -> Value {
     crate::filter_dialog::command_params(BATCH, dialog.fields())
 }
 
+fn field_value(h: &H, id: DialogId, key: &str) -> Value {
+    let dialog = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap();
+    batch_naming_value(dialog.fields(), key)
+}
+
 fn set(h: &mut H, id: DialogId, key: &str, value: Value) {
     let ctx = h.ctx.clone();
     h.state_mut().framework.dialogs.set_json_field(&ctx, id, key, value).unwrap();
@@ -80,11 +85,13 @@ fn batch_naming_rows_show_six_named_pairs_nineteen_rules_and_the_default_example
     }
     assert_eq!(h.query_all_by_label("+").count(), 5);
     h.get_by_label("Example: MyFile.gif");
-    assert_eq!(params(&h, id)["namingComponents"], json!([{"component":"name"},{"component":"extension"}]));
-    assert_eq!(params(&h, id)["flatOutput"], true, "fresh Batch keeps its ordinary flat output policy");
+    assert_eq!(field_value(&h, id, "namingComponents"), json!([{"component":"name"},{"component":"extension"}]));
+    for key in ["namingComponents", "compatibility", "flatOutput"] {
+        assert!(params(&h, id).get(key).is_none(), "the untouched native default keeps its implicit {key} contract");
+    }
     let windows = h.get_by_role_and_label(Role::CheckBox, "Windows");
     assert_eq!(windows.accesskit_node().is_disabled(), cfg!(windows));
-    assert_eq!(params(&h, id)["compatibility"], json!({"windows":cfg!(windows),"macintosh":false,"unix":false}));
+    assert_eq!(field_value(&h, id, "compatibility"), json!({"windows":cfg!(windows),"macintosh":false,"unix":false}));
     capture(&mut h, "01-default");
     h.get_by_role_and_label(Role::ComboBox, "File Naming rule 1").click();
     h.run_steps(3);
@@ -121,11 +128,7 @@ fn batch_naming_rows_typing_makes_a_literal_and_none_clears_the_rule_label() {
     h.get_by_role_and_label(Role::TextInput, "File Naming text 1").click();
     h.key_press(egui::Key::Tab);
     h.run_steps(3);
-    assert_eq!(
-        params(&h, id)["namingComponents"],
-        json!([{"component":"name"},{"component":"extension"}]),
-        "focus alone does not turn a rule into literal text"
-    );
+    assert!(params(&h, id).get("namingComponents").is_none(), "focus alone keeps the native implicit naming policy");
     h.get_by_role_and_label(Role::TextInput, "File Naming text 1").click();
     h.key_press(egui::Key::End);
     h.event(egui::Event::Text("Z".into()));
@@ -158,7 +161,8 @@ fn batch_naming_rows_escape_closes_the_dialog_and_discards_edits() {
     h.run_steps(3);
     assert!(h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).is_none());
     let id = open(&mut h);
-    assert_eq!(params(&h, id)["namingComponents"], json!([{"component":"name"},{"component":"extension"}]));
+    assert_eq!(field_value(&h, id, "namingComponents"), json!([{"component":"name"},{"component":"extension"}]));
+    assert!(params(&h, id).get("namingComponents").is_none());
 }
 
 #[test]
@@ -170,7 +174,8 @@ fn batch_naming_rows_parent_cancel_discards_edits() {
     crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
     h.run_steps(3);
     let id = open(&mut h);
-    assert_eq!(params(&h, id)["namingComponents"], json!([{"component":"name"},{"component":"extension"}]));
+    assert_eq!(field_value(&h, id, "namingComponents"), json!([{"component":"name"},{"component":"extension"}]));
+    assert!(params(&h, id).get("namingComponents").is_none());
 }
 
 #[test]
@@ -375,5 +380,110 @@ fn batch_naming_rows_structural_refusals_and_null_preserve_the_legacy_fallback()
         let ctx = h.ctx.clone();
         assert!(h.state_mut().framework.dialogs.set_json_field(&ctx, id, "compatibility", invalid).is_err());
         assert_eq!(params(&h, id), before);
+    }
+}
+
+fn colliding_sources(input: &std::path::Path) -> [std::path::PathBuf; 2] {
+    let paths = [input.join("sub1/a.png"), input.join("sub2/a.png")];
+    let mut source = photocraft_engine::Session::new();
+    for (path, color) in paths.iter().zip(["#ff0000", "#0000ff"]) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        source.execute("file.new", json!({"width":2,"height":2,"background":color})).unwrap();
+        source.execute("file.saveACopy", json!({"path":path})).unwrap();
+    }
+    paths
+}
+
+#[test]
+fn batch_naming_rows_untouched_native_collisions_keep_the_later_result_but_explicit_structured_requests_refuse() {
+    for source in ["folder", "open"] {
+        for mode in ["native", "row", "compatibility", "set", "recorded", "scripted"] {
+            let dir = tempfile::tempdir().unwrap();
+            let input = dir.path().join("in");
+            let paths = colliding_sources(&input);
+            let output = dir.path().join("out");
+            let mut h = harness();
+            if source == "open" {
+                h.state_mut().session.execute("file.close", json!({"save":"discard"})).unwrap();
+                for path in &paths {
+                    h.state_mut().run("file.openAs", json!({"path":path})).unwrap();
+                }
+                assert_eq!(h.state().session.documents().len(), 2);
+            }
+            let before = (source == "open").then(|| h.state().session.documents()[1].history.past_len());
+            let mut original = json!({"action":"Invert","source":source,"destination":"folder","output":output,"format":"jpg"});
+            if source == "folder" {
+                original["input"] = json!(input);
+                original["includeSubfolders"] = json!(true);
+            }
+            let p = if mode == "scripted" {
+                original["namingComponents"] = json!([{"component":"name"},{"component":"extension"}]);
+                original["flatOutput"] = json!(true);
+                original
+            } else if mode == "recorded" {
+                original["namingComponents"] = json!([{"component":"name"},{"component":"extension"}]);
+                original["flatOutput"] = json!(true);
+                let id = crate::actions::open_recorded_editor(h.state_mut(), BATCH, &original).unwrap();
+                h.run_steps(4);
+                params(&h, id)
+            } else {
+                let id = open(&mut h);
+                set(&mut h, id, "source", json!(source));
+                if source == "folder" {
+                    set(&mut h, id, "input", json!(input));
+                    set(&mut h, id, "includeSubfolders", json!(true));
+                }
+                set(&mut h, id, "output", json!(output));
+                set(&mut h, id, "format", json!("jpg"));
+                if mode == "row" {
+                    h.get_by_role_and_label(Role::ComboBox, "File Naming rule 1").focus();
+                    h.run_steps(3);
+                    for _ in 0..2 {
+                        h.key_press(egui::Key::ArrowDown);
+                        h.run_steps(3);
+                    }
+                    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "File Naming rule 1").accesskit_node().value().as_deref(), Some("DOCUMENT NAME"));
+                } else if mode == "compatibility" {
+                    h.get_by_role_and_label(Role::CheckBox, "Unix").focus();
+                    h.run_steps(3);
+                    h.key_press(egui::Key::Space);
+                    h.run_steps(3);
+                    assert_eq!(field_value(&h, id, "compatibility")["unix"], true);
+                } else if mode == "set" {
+                    set(&mut h, id, "namingComponents", json!([{"component":"name"},{"component":"extension"}]));
+                }
+                h.get_by_label(if mode == "row" { "Example: MYFILE.gif" } else { "Example: MyFile.gif" });
+                params(&h, id)
+            };
+            let native = mode == "native";
+            assert_eq!(p.get("namingComponents").is_none(), native, "{source} {mode}: only the untouched native default is implicit");
+            assert_eq!(p["format"], "jpg", "the chosen output format is kept");
+            let result = h.state_mut().session.execute(BATCH, p).unwrap();
+            let files = result["files"].as_array().unwrap();
+            let errors = result["errors"].as_array().unwrap();
+            assert_eq!((files.len(), errors.len()), if native { (2, 0) } else { (1, 1) }, "{source} {mode}: {result}");
+            if native {
+                assert_eq!(files[0], files[1], "both native inputs target the same flat output");
+            } else {
+                assert!(errors[0]["error"].as_str().unwrap().contains("not written"), "{result}");
+            }
+            let path = output.join(if mode == "row" { "A.jpg" } else { "a.jpg" });
+            assert_eq!(std::path::Path::new(files[0].as_str().unwrap()), path);
+            let saved = photocraft_io::import("output.jpg", &std::fs::read(path).unwrap()).unwrap().document;
+            let pixel = photocraft_compose::render(&saved, photocraft_geom::Rect::new(0, 0, 1, 1)).px[0];
+            if native {
+                assert!(pixel[0] > 0.9 && pixel[1] > 0.9 && pixel[2] < 0.1, "the later blue source was inverted to yellow: {pixel:?}");
+            } else {
+                assert!(pixel[0] < 0.1 && pixel[1] > 0.9 && pixel[2] > 0.9, "the first red source's cyan result remains: {pixel:?}");
+            }
+            if let Some(before) = before {
+                let after = h.state().session.documents()[1].history.past_len();
+                if native {
+                    assert!(after > before, "native Opened Files applies the second action");
+                } else {
+                    assert_eq!(after, before, "structured Opened Files refuses before editing the second source");
+                }
+            }
+        }
     }
 }

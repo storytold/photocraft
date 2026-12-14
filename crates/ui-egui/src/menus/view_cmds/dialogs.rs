@@ -1318,6 +1318,19 @@ fn batch_naming_params(map: &mut serde_json::Map<String, Value>) {
         map.extend(original);
         return;
     }
+    if !recorded
+        && !edited
+        && map.get("naming").is_none_or(|value| value.is_null() || value.as_str() == Some(""))
+        && map.get("namingComponents") == Some(&json!([{"component":"name"},{"component":"extension"}]))
+        && map.get("compatibility") == Some(&json!({"windows":cfg!(windows),"macintosh":false,"unix":false}))
+    {
+        // The untouched native default uses the engine's existing stem/format naming and later-file-wins policy.
+        // An actual row/compatibility edit, or an explicit recorded step, remains a structured request.
+        for key in ["naming", "namingComponents", "compatibility", "flatOutput"] {
+            map.remove(key);
+        }
+        return;
+    }
     if map.get("naming").and_then(Value::as_str).is_some_and(|value| !value.is_empty()) {
         map.remove("namingComponents");
         map.remove("compatibility");
