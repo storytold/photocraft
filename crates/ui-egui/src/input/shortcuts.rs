@@ -9,6 +9,27 @@ use serde_json::json;
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
+/// Clipboard text for a type-edit paste: the installed craft clipboard, else what the host's reader finds (#18254).
+/// Call it only when a paste key or command asks for the text: it reads the clipboard each time.
+pub(crate) fn type_edit_clipboard_text(ctx: &egui::Context, read: &mut dyn FnMut() -> Option<String>) -> Option<String> {
+    if let Ok(Some(text)) = ClipboardHandle::of(ctx).read_text()
+        && !text.is_empty()
+    {
+        return Some(text);
+    }
+    read().filter(|text| !text.is_empty())
+}
+
+/// The host's clipboard text reader as `type_edit_clipboard_text` takes it: a read that fails is no text.
+pub(crate) fn services_text_reader(services: &mut crate::Services) -> impl FnMut() -> Option<String> + '_ {
+    move || services.clipboard_get_text.as_mut().and_then(|get| get().ok().flatten())
+}
+
+/// Ask the window for clipboard text; a real key press gets `Event::Paste` next frame.
+fn request_type_edit_paste(ctx: &egui::Context) {
+    ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+}
+
 #[cfg(test)]
 #[path = "shortcut_modifier_order_tests.rs"]
 mod shortcut_modifier_order_tests;
