@@ -78,16 +78,17 @@ fn no_document_reads_convert_to_paragraph_greyed() {
     assert_eq!((id.as_str(), label.as_str(), enabled), ("type.convertTextShape", "Convert to Paragraph Text", false));
 }
 
-/// The Keyboard Shortcuts dialog lists `command_rows`: one convert entry, the toggle.
+/// The Keyboard Shortcuts dialog lists one convert entry, the toggle; the two commands stay in the catalog, so a
+/// saved binding of either keeps working.
 #[test]
 fn the_keyboard_shortcuts_dialog_lists_one_convert_entry() {
     let a = app(true);
-    let ids: Vec<String> = crate::shortcut_dispatch::command_rows(&a)
-        .into_iter()
-        .map(|def| def.command.id)
-        .filter(|id| matches!(id.as_str(), "type.convertTextShape" | "type.convertToParagraphText" | "type.convertToPointText"))
-        .collect();
-    assert_eq!(ids, ["type.convertTextShape"]);
+    let convert = |id: &str| matches!(id, "type.convertTextShape" | "type.convertToParagraphText" | "type.convertToPointText");
+    let rows = crate::shortcut_dispatch::command_rows(&a);
+    assert_eq!(rows.iter().filter(|def| convert(&def.command.id)).count(), 3, "all three stay in the runtime catalog");
+    let areas = crate::prefs_ui::shortcuts::shortcuts_for();
+    let listed: Vec<&str> = rows.iter().filter(|def| areas.iter().any(|area| (area.rows)(def))).map(|def| def.command.id.as_str()).filter(|id| convert(id)).collect();
+    assert_eq!(listed, ["type.convertTextShape"]);
 }
 
 /// A pending Crop greys the slot, as it greys the Type menu; cancelling frees it again.

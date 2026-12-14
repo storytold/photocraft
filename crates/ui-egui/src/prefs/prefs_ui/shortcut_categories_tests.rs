@@ -130,7 +130,7 @@ fn every_row_of_the_catalog_has_exactly_one_category() {
     let rows = h.state().prefs_rt.shortcuts.as_ref().expect("the dialog is open").keymap.catalog().to_vec();
     let areas = shortcuts_for();
     let listed_by = |row: &craft::keymap::CommandDef| areas.iter().filter(|area| (area.rows)(row)).count();
-    let unlisted: Vec<&str> = rows.iter().filter(|row| listed_by(row) == 0).map(|row| row.command.id.as_str()).collect();
+    let unlisted: Vec<&str> = rows.iter().filter(|row| listed_by(row) == 0 && !super::shortcuts::hidden_in_dialog(row)).map(|row| row.command.id.as_str()).collect();
     assert!(unlisted.is_empty(), "every row shows in one of the four categories: {unlisted:?}");
     let twice: Vec<&str> = rows.iter().filter(|row| listed_by(row) > 1).map(|row| row.command.id.as_str()).collect();
     assert!(twice.is_empty(), "no row shows in two categories: {twice:?}");
