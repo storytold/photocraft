@@ -20,7 +20,7 @@ use crate::color_cmds::swatch_in_doc;
 use crate::commands::{cmyk_param, color_param, layer_param, parse_blend};
 use crate::content_sampling::{content_aware, content_aware_options};
 pub use crate::pixel_fill::greyed_modes;
-use crate::pixel_fill::{AlphaPaint, Blend, alpha_paint_into, Source, blend_into, check_mode_available, keep_in_color_table, snap_black_white};
+use crate::pixel_fill::{AlphaPaint, Blend, Source, alpha_paint_into, blend_into, check_mode_available, keep_in_color_table, snap_black_white};
 use crate::{EngineError, Result, Session};
 
 const CMD: &str = "edit.fill";
@@ -147,7 +147,9 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
             || id.is_some_and(|l| st.doc.is_background(l))
             || !crate::channel_cmds::read_target_surface(&st.doc, id, p)?.format().alpha)
     {
-        return Err(bad("Behind and Clear need a target with transparency; the Background layer, a layer mask, a channel and Indexed Color and Bitmap documents have none"));
+        return Err(bad(
+            "Behind and Clear need a target with transparency; the Background layer, a layer mask, a channel and Indexed Color and Bitmap documents have none",
+        ));
     }
     if greyed_contents(st.doc.mode).contains(&contents) {
         let label = match contents {

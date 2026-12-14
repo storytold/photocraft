@@ -50,11 +50,8 @@ pub(crate) const CLEAR: &str = "clear";
 /// Background layer, a mask, a channel, an Indexed Color or Bitmap document) they are listed greyed, with the modes
 /// the row already greys.
 pub(crate) fn with_painting_modes(mut row: Param, transparency: bool) -> Param {
-    let mut greyed: Vec<String> = crate::panels::blend_options(false, BlendMode::Normal)
-        .into_iter()
-        .map(|(m, _)| m.key().to_string())
-        .filter(|k| !row.option_enabled(k))
-        .collect();
+    let mut greyed: Vec<String> =
+        crate::panels::blend_options(false, BlendMode::Normal).into_iter().map(|(m, _)| m.key().to_string()).filter(|k| !row.option_enabled(k)).collect();
     if let ParamKind::Blend { modes, .. } = &mut row.kind {
         let after_dissolve = modes.iter().position(|(entry, _)| entry.key == BlendMode::Dissolve.key()).map_or(modes.len(), |i| i + 1);
         modes.splice(
