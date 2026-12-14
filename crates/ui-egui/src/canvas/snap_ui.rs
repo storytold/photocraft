@@ -40,6 +40,8 @@ struct Key {
     equal_gaps: bool,
     /// Whether the user slices' edges are targets (see [`snaps_to_slices`]).
     slices: bool,
+    /// Whether the artboards are the only layer targets (see [`boards_only`]).
+    boards_only: bool,
 }
 
 /// The last built targets, kept at `PhotocraftApp::snap_cache`.
@@ -182,6 +184,13 @@ fn snaps_to_slices(app: &PhotocraftApp) -> bool {
     app.ui.view.snap_to_of(app.session.active().map(|st| st.doc.id)).slices && app.ui.view.shows(app.active_show().slices) && moves_as_move_tool(app)
 }
 
+/// Whether the artboards' boards are the only layer targets: while the Perspective Crop tool draws (not its Command
+/// stand-in for the Move tool), a box drag's start snaps to artboard edges as the reference application's does
+/// (#18087), and the other layers' edges, never measured for this tool, stay out as before.
+fn boards_only(app: &PhotocraftApp) -> bool {
+    app.ui.tool == Tool::PerspectiveCrop && !moves_as_move_tool(app)
+}
+
 /// The edges of the user slices, and the canvas edges (the automatic slices' outer edges) once a
 /// user slice exists. The automatic whole-image slice alone does not pull.
 fn add_slice_targets(targets: &mut SnapTargets, doc: &photocraft_doc::Document, bounds: Rect) {
@@ -303,7 +312,8 @@ fn build(
 fn targets(app: &PhotocraftApp, idx: usize, exclude: &[LayerId]) -> Arc<SnapTargets> {
     let doc = app.session.documents().get(idx).map(|st| st.doc.id);
     let options = options(app, doc);
-    targets_with_options(app, idx, exclude, options, pulls_to_equal_gaps(app, &options, moving_pixels(app)))
+    let boards_only = app.session.active_index() == Some(idx) && boards_only(app);
+    targets_with_options(app, idx, exclude, options, pulls_to_equal_gaps(app, &options, moving_pixels(app)), boards_only)
 }
 
 /// Once a Move gesture owns the press, use its actual kind and selection to exclude targets.
@@ -311,7 +321,7 @@ pub(crate) fn move_snap_targets(app: &PhotocraftApp, idx: usize, mut options: Sn
     options.selection = !selection_moves(app, moving_pixels);
     let exclude = moving_set_for(app, Some(moving_pixels));
     let equal_gaps = pulls_to_equal_gaps(app, &options, Some(moving_pixels));
-    targets_with_options(app, idx, &exclude, options, equal_gaps)
+    targets_with_options(app, idx, &exclude, options, equal_gaps, false)
 }
 
 /// [`move_snap_targets`] with the drag's start box `start` given by the caller: inside the tool pass the Move tool is
@@ -328,18 +338,27 @@ pub(crate) fn move_snap_targets_from(
     let exclude = moving_set_for(app, Some(moving_pixels));
     let start = start.filter(|_| app.session.active_index() == Some(idx)).and_then(|rect| start_target(app, rect));
     let equal_gaps = pulls_to_equal_gaps(app, &options, Some(moving_pixels));
-    targets_from(app, idx, &exclude, options, start, equal_gaps)
+    targets_from(app, idx, &exclude, options, start, equal_gaps, false)
 }
 
 /// Build or reuse the snap targets for a document revision, options, grid and excluded layers. The
-/// same `Arc` comes back while those stay, plus a live drag's start box and whether a moved box snaps to equal spacing.
-fn targets_with_options(app: &PhotocraftApp, idx: usize, exclude: &[LayerId], options: SnapOptions, equal_gaps: bool) -> Arc<SnapTargets> {
+/// same `Arc` comes back while those stay, plus a live drag's start box, whether a moved box snaps to equal spacing and
+/// whether the artboards are the only layer targets.
+fn targets_with_options(app: &PhotocraftApp, idx: usize, exclude: &[LayerId], options: SnapOptions, equal_gaps: bool, boards_only: bool) -> Arc<SnapTargets> {
     let start = if app.session.active_index() == Some(idx) { start_box(app) } else { None };
-    targets_from(app, idx, exclude, options, start, equal_gaps)
+    targets_from(app, idx, exclude, options, start, equal_gaps, boards_only)
 }
 
 /// [`targets_with_options`] with the start box `start`.
-fn targets_from(app: &PhotocraftApp, idx: usize, exclude: &[LayerId], options: SnapOptions, start: Option<[f64; 4]>, equal_gaps: bool) -> Arc<SnapTargets> {
+fn targets_from(
+    app: &PhotocraftApp,
+    idx: usize,
+    exclude: &[LayerId],
+    options: SnapOptions,
+    start: Option<[f64; 4]>,
+    equal_gaps: bool,
+    boards_only: bool,
+) -> Arc<SnapTargets> {
     let Some(st) = app.session.documents().get(idx) else { return Arc::new(SnapTargets::new()) };
     let grid = grid(app, st);
     let fonts = options.layers.then(|| {
@@ -357,11 +376,20 @@ fn targets_from(app: &PhotocraftApp, idx: usize, exclude: &[LayerId], options: S
         start,
         equal_gaps,
         slices,
+        boards_only,
     };
     let mut cache = app.snap_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(c) = cache.as_ref().filter(|c| c.key == key) {
         return c.targets.clone();
     }
+    // Only the boards stay layer targets: every other layer is left out as a moving one is.
+    let boards: Vec<LayerId>;
+    let exclude = if boards_only {
+        boards = exclude.iter().copied().chain(st.doc.walk().into_iter().filter(|(_, _, l)| l.artboard().is_none()).map(|(_, _, l)| l.id)).collect();
+        &boards
+    } else {
+        exclude
+    };
     let targets = Arc::new(build(st, &options, exclude, grid, start, equal_gaps, slices));
     *cache = Some(SnapCache { key, targets: targets.clone() });
     targets
@@ -388,7 +416,7 @@ pub(crate) fn canvas_targets(app: &PhotocraftApp, idx: usize, moving: Option<Lay
     let doc = app.session.documents().get(idx).map(|st| st.doc.id);
     let options = options(app, doc);
     let equal_gaps = active && pulls_to_equal_gaps(app, &options, moving_pixels(app));
-    targets_with_options(app, idx, &exclude, options, equal_gaps)
+    targets_with_options(app, idx, &exclude, options, equal_gaps, active && boards_only(app))
 }
 
 /// Whether the active document's points round to whole pixels: Preferences › Tools › Snap Vector Tools and
@@ -443,6 +471,9 @@ mod snap_centre_line_tests;
 #[cfg(test)]
 #[path = "snap_equal_spacing_snap_tests.rs"]
 mod snap_equal_spacing_snap_tests;
+#[cfg(test)]
+#[path = "snap_perspective_crop_artboard_tests.rs"]
+mod snap_perspective_crop_artboard_tests;
 #[cfg(test)]
 #[path = "snap_slices_target_tests.rs"]
 mod snap_slices_target_tests;
