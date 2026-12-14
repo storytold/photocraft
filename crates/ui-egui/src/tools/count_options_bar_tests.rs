@@ -56,6 +56,36 @@ fn combo_disabled(h: &Harness<'static, Box<PhotocraftApp>>) -> bool {
     h.get_all_by_role(egui::accesskit::Role::ComboBox).next().expect("the group dropdown").accesskit_node().is_disabled()
 }
 
+#[test]
+fn an_empty_document_shows_remembered_count_defaults_and_first_marker_uses_them() {
+    let mut app = app(1);
+    app.run("count.setGroup", json!({"color": [1.0, 0.0, 0.0], "markerSize": 10, "labelSize": 12})).unwrap();
+    app.run("file.new", json!({"width": 100, "height": 100})).unwrap();
+    let remembered = app.session.prefs().count_group;
+    assert_eq!(remembered.color, [255, 0, 0]);
+    assert_eq!((remembered.marker_size, remembered.label_size), (10, 12));
+
+    let mut h = harness(app);
+    assert_eq!(h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Marker Size").accesskit_node().numeric_value(), Some(10.0));
+    assert_eq!(h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Label Size").accesskit_node().numeric_value(), Some(12.0));
+    assert_eq!(h.state().session.prefs().count_group, remembered, "viewing an empty document does not edit preferences");
+
+    h.state_mut().run("count.add", json!({"x": 10, "y": 10})).unwrap();
+    let group = &h.state().session.active().unwrap().doc.measurement.count_groups[0];
+    assert_eq!(group.color.to_rgb().map(|v| (v * 255.0).round() as u8), remembered.color);
+    assert_eq!((group.marker_size, group.label_size), (remembered.marker_size, remembered.label_size));
+}
+
+#[test]
+fn a_count_tool_without_a_document_has_no_editable_group_defaults() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.ui.tool = Tool::Count;
+    let remembered = app.session.prefs().count_group;
+    let h = harness(app);
+    assert_eq!(h.query_all_by_role(egui::accesskit::Role::SpinButton).count(), 0);
+    assert_eq!(h.state().session.prefs().count_group, remembered);
+}
+
 /// What the options bar greys, by the groups the document has: the group dropdown until there is a
 /// group, the trash with fewer than two groups, Clear while the current group is hidden or empty.
 /// The eye and the folder stay live in every row.
