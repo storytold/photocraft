@@ -237,14 +237,16 @@ fn assert_fractional_box_drags(h: &mut Harness<'static, Box<PhotocraftApp>>, hos
     ] {
         commit(h.state_mut());
         h.state_mut().ui.extras.snap = snap;
-        let window_view = h.state_mut().ui.extra_views.get_mut(key).unwrap();
+        // Wherever the window's view is kept: working in the window made it the document's front view.
+        let window_view = crate::canvas::document_windows::view_mut(h.state_mut(), key).unwrap();
         window_view.center = [anchor.x as f32, anchor.y as f32];
         window_view.zoom = zoom;
         window_view.clear_pending();
         h.run_steps(6);
         let view = ToolHost::shown_space(&h.ctx, host.canvas_id()).expect("the secondary canvas was shown").view;
         assert_eq!(view.zoom, f64::from(zoom));
-        assert_eq!(h.state().ui.views[0].zoom, 2.0);
+        let main = crate::canvas::document_windows::view_of(h.state(), crate::state::ViewKey::first(key.doc)).expect("the main view");
+        assert_eq!(main.zoom, 2.0, "the main view keeps its zoom");
 
         let (start, end) = (view.to_screen(anchor), view.to_screen(raw));
         assert!(view.rect.contains(start) && view.rect.contains(end));

@@ -687,7 +687,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let mut clicked = false;
         let mut sampling_press = false;
         let mut sampling_viewport = egui::ViewportId::ROOT;
-        let row_height = 0.0;
+        let mut row_height = 0.0;
         // A palette stays in front of the main window while the app is active, so a click on the toolbar or a panel
         // no longer sends the document behind it (#10893); it drops below a dialog the main window opens, staying
         // shown, as a filter dialog previews its result on the document, and behind other apps' windows while the app
@@ -717,9 +717,9 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 let row = egui::Panel::top(egui::IdSalt::new(("floating document tabs", id)))
                     .resizable(false)
                     .frame(egui::Frame::NONE)
-                    .show(ui, |ui| DocumentTabs::new(tl!("Documents"), tabs).selected(*selected).large(large).tear_off(true).show(ui))
-                    .inner;
-                tab_rows.push((id, row));
+                    .show(ui, |ui| DocumentTabs::new(tl!("Documents"), tabs).selected(*selected).large(large).tear_off(true).show(ui));
+                row_height = row.response.rect.height();
+                tab_rows.push((id, row.inner));
             }
             // The window's status bar along its bottom, before the canvas takes the rest; a zoom typed into it applies
             // to the view the canvas draws this pass.
@@ -825,7 +825,8 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             continue;
         }
         follow_os_window(app, ui.ctx(), id, output.response.id);
-        if follow_minimized(ui.ctx(), id, output.response.id) && active_key(app) == Some(key) {
+        // Any view of the active document: its active view may be a second one that was minimised before this one.
+        if follow_minimized(ui.ctx(), id, output.response.id) && active_key(app).is_some_and(|active| active.doc == key.doc) {
             // By key: a later window's close in this pass may shift the document's index.
             minimized_active = Some((id, key));
         }
@@ -920,7 +921,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         activate_shown(app, window, focused, activated_by);
     }
     if let Some((window, minimized)) = minimized_active
-        && active_key(app) == Some(minimized)
+        && active_key(app).is_some_and(|active| active.doc == minimized.doc)
         && let Some(next) = frontmost_visible(app, ui.ctx(), window)
     {
         activate_view(app, next);

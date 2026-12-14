@@ -167,8 +167,9 @@ fn create_droplet_greys_choose_and_override_until_folder_is_picked() {
     h.run_steps(4);
     let greyed =
         |h: &Harness<'_, Box<PhotocraftApp>>, label: &str| h.get_by_role_and_label(egui::accesskit::Role::CheckBox, label).accesskit_node().is_disabled();
-    // Save Droplet In uses Choose..., so Browse… belongs to Output alone.
-    let browses = |h: &Harness<'_, Box<PhotocraftApp>>| h.query_all_by_label("Browse…").map(|node| node.accesskit_node().is_disabled()).collect::<Vec<bool>>();
+    // Save Droplet In uses Choose..., so the first Browse… is the Output row's; the Errors row's Save As… follows it
+    // (#13713), which the Destination does not gate.
+    let browses = |h: &Harness<'_, Box<PhotocraftApp>>| h.query_all_by_label("Browse…").take(1).map(|node| node.accesskit_node().is_disabled()).collect::<Vec<bool>>();
     assert!(greyed(&h, "Override Action \"Save As\" Commands"), "the box is greyed with Destination None");
     assert_eq!(browses(&h), vec![true], "the Output row's Choose... is greyed with Destination None");
     let pick = |h: &mut Harness<'_, Box<PhotocraftApp>>, caption: &str| {
@@ -243,10 +244,10 @@ fn create_droplet_greys_save_as_until_log_errors_to_file_is_picked() {
     PhotocraftApp::setup_context(&h.ctx, Default::default());
     open_create_droplet(h.state_mut()).unwrap();
     h.run_steps(4);
-    // The rows in form order: Path's Browse… (always live), Output's (greyed with the default
-    // Destination None, #13711), then Save As…'s.
+    // The rows in form order: Output's Browse… (greyed with the default Destination None, #13711), then Save As…'s.
+    // Save Droplet In has Choose... instead of Browse….
     let browses = |h: &Harness<'_, Box<PhotocraftApp>>| h.query_all_by_label("Browse…").map(|node| node.accesskit_node().is_disabled()).collect::<Vec<bool>>();
-    assert_eq!(browses(&h), vec![false, true, true], "Save As… is greyed with Stop for Errors; Path and Output keep their state");
+    assert_eq!(browses(&h), vec![true, true], "Save As… is greyed with Stop for Errors; Output keeps its state");
     let pick = |h: &mut Harness<'_, Box<PhotocraftApp>>, caption: &str| {
         h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Errors").click();
         h.run_steps(2);
@@ -254,7 +255,7 @@ fn create_droplet_greys_save_as_until_log_errors_to_file_is_picked() {
         h.run_steps(2);
     };
     pick(&mut h, "Log Errors to File");
-    assert_eq!(browses(&h), vec![false, true, false], "Save As… opens the log's save dialog with Log Errors to File");
+    assert_eq!(browses(&h), vec![true, false], "Save As… opens the log's save dialog with Log Errors to File");
     pick(&mut h, "Stop for Errors");
-    assert_eq!(browses(&h), vec![false, true, true], "and is greyed again back on Stop for Errors");
+    assert_eq!(browses(&h), vec![true, true], "and is greyed again back on Stop for Errors");
 }

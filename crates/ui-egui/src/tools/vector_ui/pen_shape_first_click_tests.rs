@@ -91,10 +91,18 @@ fn pen_owner_keeps_cmyk_inks_when_tool_colors_change() {
     app.run("tools.setColors", json!({"foreground": rgb, "background": rgb, "foregroundCmyk": cyan, "backgroundCmyk": magenta})).unwrap();
     app.ui.tool_options.shape_fill = true;
     app.ui.tool_options.stroke_width = 4.0;
+    // The shape tools paint with their own Fill and Stroke colours (#6695), picked as these inks.
+    let own = |app: &mut PhotocraftApp, fill: [f32; 4], stroke: [f32; 4]| {
+        let o = &mut app.ui.tool_options;
+        (o.shape_fill_color, o.shape_fill_cmyk) = (rgb, Some(fill));
+        (o.shape_stroke_color, o.shape_stroke_cmyk) = (rgb, Some(stroke));
+    };
+    own(&mut app, cyan, magenta);
     let owner = capture_pen_owner(&app).unwrap();
 
     // A swatch can acquire different native inks while retaining the same displayed RGB.
     app.run("tools.setColors", json!({"foreground": rgb, "background": rgb, "foregroundCmyk": yellow, "backgroundCmyk": black})).unwrap();
+    own(&mut app, yellow, black);
     let mut different_inks = owner.clone();
     different_inks.inks = [Some(yellow), Some(black)];
     assert_ne!(owner, different_inks, "equal paint targets can carry different native inks");

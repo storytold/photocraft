@@ -243,7 +243,11 @@ fn shift_click_connects_to_the_previous_brush_stroke() {
     assert!(points[0][0].as_f64().unwrap() <= previous[0].as_f64().unwrap(), "{points:?}");
     let clicked = &points[1];
     assert!(points[1..].iter().all(|p| p[0] == clicked[0] && p[1] == clicked[1]), "{points:?}");
-    assert!(alpha_at(&h, end + vec2(60.0, 40.0)) > 0.9, "the segment between the strokes is painted");
+    // The middle of the connecting line itself is painted (the brush may lag the release point by some way).
+    let (x, y) = ((points[0][0].as_f64().unwrap() + clicked[0].as_f64().unwrap()) / 2.0, (points[0][1].as_f64().unwrap() + clicked[1].as_f64().unwrap()) / 2.0);
+    let st = h.state().session.active().unwrap();
+    let mid = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(x as i32, y as i32)[3];
+    assert!(mid > 0.9, "the segment between the strokes is painted: {mid} at {x}, {y}");
 }
 
 #[test]

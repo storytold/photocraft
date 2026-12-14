@@ -34,8 +34,12 @@ fn harness() -> Harness<'static, Box<PhotocraftApp>> {
     h
 }
 
+/// The pointer position that records the document point (x, y): a native mouse Brush sample sits half a physical
+/// pixel past the pointer (#18236), which is half a document pixel at the zoom of 1 these tests use; the Eraser's
+/// Block mode records the pointer as it is.
 fn screen(h: &Harness<'static, Box<PhotocraftApp>>, x: f32, y: f32) -> Pos2 {
-    crate::canvas::testing::to_screen(h.state(), [f64::from(x), f64::from(y)])
+    let offset = if h.state().ui.tool == Tool::Brush { 0.5 } else { 0.0 };
+    crate::canvas::testing::to_screen(h.state(), [f64::from(x) - offset, f64::from(y) - offset])
 }
 
 /// The points of every committed `paint.stroke` (or `paint.pencil`, the Eraser's Block mode), oldest first.

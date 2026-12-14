@@ -345,9 +345,12 @@ mod bitmap_threshold_label_tests {
     #[test]
     fn mode_field_on_a_targeted_mask_in_bitmap_keeps_the_stored_mode() {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        app.run("file.new", json!({"width": 64, "height": 32, "mode": "bitmap", "background": "white"})).unwrap();
-        app.run("layer.new.layer", json!({})).unwrap();
-        app.run("layer.layerMask.revealAll", json!({})).unwrap();
+        let mut doc = photocraft_doc::Document::with_background("bmp", photocraft_geom::Size::new(64, 32), photocraft_color::ColorMode::Bitmap, photocraft_color::SampleType::U8, photocraft_color::Color::WHITE);
+        // New Layer is refused in this mode, so the document carries a masked layer, as a file can.
+        let mut layer = photocraft_doc::Layer::new("masked", photocraft_doc::LayerContent::Raster(photocraft_doc::Surface::new(doc.pixel_format())));
+        layer.mask = Some(photocraft_doc::LayerMask::reveal_all());
+        doc.layers.push(layer);
+        app.session.add_document(doc, None);
         app.session.active_mut().unwrap().channel_view.target = photocraft_engine::channel_cmds::ChannelTarget::LayerMask;
         app.ui.tool = Tool::Gradient;
         app.ui.tool_options.gradient_classic = true;

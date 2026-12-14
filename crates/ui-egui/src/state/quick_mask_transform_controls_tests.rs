@@ -30,12 +30,14 @@ fn quick_mask_entered_without_selection_frames_the_canvas_in_either_display_mode
     assert!(frame(&app).is_none(), "the Background still has no interactive layer frame");
 
     app.run("channel.options", json!({"channel": "quickMask", "indicates": "selected"})).unwrap();
-    assert!(app.session.active().unwrap().doc.quick_mask.as_ref().unwrap().surface.content_bounds().is_empty());
+    // An untouched mask switched to Selected Areas selects the canvas (#17849), so the frame is still the canvas.
+    assert!(!app.session.active().unwrap().doc.quick_mask.as_ref().unwrap().surface.content_bounds().is_empty());
     assert_eq!(frame_for_mask(&mut app), canvas);
 
     quick_mask(&mut app, false);
     assert_eq!(frame_for_mask(&mut app), None);
-    assert!(frame(&app).is_none());
+    // Leaving with the canvas selected (Selected Areas, #17849) leaves a selection the Move tool frames as usual.
+    assert_eq!(frame(&app), canvas);
 }
 
 /// Paints `value` (0 masks, 1 unmasks) into the Quick Mask channel over `rect`.
@@ -65,6 +67,8 @@ fn quick_mask_entered_without_selection_in_selected_areas_frames_the_painted_are
     let mut app = app();
     quick_mask(&mut app, true);
     app.run("channel.options", json!({"channel": "quickMask", "indicates": "selected"})).unwrap();
+    // The switch selects the canvas (#17849): clear it, then select just the painted area.
+    paint_mask(&mut app, photocraft_geom::Rect::new(0, 0, 200, 100), 0.0);
     paint_mask(&mut app, photocraft_geom::Rect::new(20, 10, 60, 40), 1.0);
     let painted = frame_for_mask(&mut app).expect("a frame round the painted area");
     assert!(

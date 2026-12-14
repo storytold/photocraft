@@ -627,7 +627,9 @@ fn hue_saturation(r: &Reader<'_>, base: Option<&Adjustment>) -> Result<Adjustmen
     // then `masterValues` / `colorizeValues` over them.
     let (master, colorized) = if c { (other, Some([h, s, l])) } else { (Some([h, s, l]), other) };
     let master = hue_sat_set(r, HUE_SAT_MASTER_KEY, master, false)?;
-    let colorized = hue_sat_set(r, HUE_SAT_COLORIZE_KEY, colorized, true)?;
+    // An explicit `null` for the hidden Colorize set forgets it ("never given" again), as a Reset does.
+    let forget_colorized = !colorize && r.p.get(HUE_SAT_COLORIZE_KEY).is_some_and(Value::is_null);
+    let colorized = if forget_colorized { None } else { hue_sat_set(r, HUE_SAT_COLORIZE_KEY, colorized, true)? };
     let (active, inactive) = if colorize { (colorized, master) } else { (master, colorized) };
     // A hidden master set at its defaults is the same as none, as the PSD reader keeps it: switching back shows the
     // defaults either way. A hidden Colorize set is kept even at its defaults (#23565): `None` there means "never

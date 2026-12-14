@@ -767,7 +767,8 @@ fn with_rig<R>(
         let command_yields = command_t.is_some() && fam == Family::Zoom;
         let rotate_view_stand_in = rotate_view && command_t.is_some();
         let perspective_stand_in = perspective_idle && command_t.is_some();
-        let analysis_stand_in = fam == Family::Analysis && command_t.is_some();
+        // The Color Sampler keeps a plain ⌘ press that lands on one of its points (its own `takes`).
+        let analysis_stand_in = fam == Family::Analysis && command_t.is_some() && tool != Tool::ColorSampler;
         let mut pre = Preflight {
             scope: &scope,
             inner: selected,

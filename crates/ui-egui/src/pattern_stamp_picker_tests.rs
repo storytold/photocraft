@@ -72,8 +72,11 @@ fn pick(h: &mut H, name: &str) {
     click(h, tile.center());
 }
 
+/// The pattern the Pattern Stamp paints with: its own pick, else the shared selection (#12868).
 fn current(h: &H) -> Option<String> {
-    photocraft_engine::presets::patterns::current(&h.state().session).map(|p| p.display_name().to_owned())
+    let app = h.state();
+    let id = crate::retouch_ui::pattern_stamp_pattern_id(app)?;
+    app.session.patterns.items.iter().find(|p| p.id == id).map(|p| p.display_name().to_owned())
 }
 
 #[test]
@@ -119,7 +122,7 @@ fn a_pick_changes_the_swatch_and_the_next_strokes_pattern() {
     pick(&mut h, target);
     h.run_steps(3);
     assert_eq!(current(&h).as_deref(), Some(target));
-    let id = photocraft_engine::presets::patterns::current(&h.state().session).map(|p| p.id.clone()).unwrap();
+    let id = crate::retouch_ui::pattern_stamp_pattern_id(h.state()).unwrap();
     let params = crate::tools::retouch_ui::pattern_stamp_params(h.state(), &[[1.0, 1.0, 1.0]]);
     assert_eq!(params["pattern"], json!(id), "the next stroke paints the picked pattern");
     assert!(tip(&h, SWATCH).is_some_and(|t| t.starts_with(target)), "the swatch shows the pick");
@@ -134,5 +137,7 @@ fn a_pick_leaves_an_active_pattern_fill_layer_alone() {
     let mut h = bar_with(app);
     pick(&mut h, "Dots");
     assert_eq!(current(&h).as_deref(), Some("Dots"));
+    let shared = photocraft_engine::presets::patterns::current(&h.state().session).map(|p| p.display_name().to_owned());
+    assert_eq!(shared.as_deref(), Some("Bricks"), "the pick is the tool's own and leaves the shared selection");
     assert_eq!(h.state().session.active().unwrap().history.entries().len(), steps, "the document is not edited");
 }

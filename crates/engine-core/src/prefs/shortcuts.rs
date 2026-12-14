@@ -373,7 +373,7 @@ pub fn is_menu_command(id: &str) -> bool {
 /// Commands the menu bar lists (Layer › Vector Mask, Layer › Rasterize › Vector Mask and Shape, Layer › Combine Shapes,
 /// Select › Convert to Shape, Window › Workspace) whose engine definition has no menu path, or that are not bindable
 /// items at all, so the path alone doesn't show them as menu commands.
-const MENU_ONLY_COMMANDS: [&str; 17] = [
+const MENU_ONLY_COMMANDS: [&str; 16] = [
     "layer.vectorMask.revealAll",
     "layer.vectorMask.hideAll",
     "layer.vectorMask.currentPath",
@@ -385,7 +385,6 @@ const MENU_ONLY_COMMANDS: [&str; 17] = [
     "layer.combineShapes.subtractFrontShape",
     "layer.combineShapes.intersectShapeAreas",
     "layer.combineShapes.excludeOverlappingShapes",
-    "layer.combineShapes.mergeShapeComponents",
     "select.convertToShape",
     "workspace.reset",
     "workspace.new",

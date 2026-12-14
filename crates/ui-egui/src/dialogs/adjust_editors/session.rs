@@ -139,10 +139,9 @@ pub fn layer_reset(app: &mut PhotocraftApp, id: LayerId, adj: &Adjustment) -> Va
         adjust_params::default_for(kind, mode).map_or_else(|_| json!({}), |defaults| adjust_params::to_params(&defaults))
     };
     // Hue/Saturation's defaults name only the master set, and the command keeps a hidden Colorize set it isn't given
-    // (#14747): Reset clears that one too, so Colorize afterwards starts as on a new layer.
+    // (#14747): Reset forgets that one too (`null`), so Colorize afterwards starts as on a new layer.
     if matches!(adj, Adjustment::HueSaturation { .. }) {
-        let [hue, saturation, lightness] = photocraft_doc::adjust::HUE_SATURATION_COLORIZE_DEFAULTS;
-        params["colorizeValues"] = json!({"hue": hue, "saturation": saturation, "lightness": lightness});
+        params["colorizeValues"] = Value::Null;
     }
     // The default point curve leaves `pencil` out, and the engine then keeps the layer's own mode: a pencil-drawn
     // layer has to go back to point curves too, as in `commit`.

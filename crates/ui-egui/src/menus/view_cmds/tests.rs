@@ -534,8 +534,11 @@ fn a_literal_triple_dash_is_kept_in_the_batch_and_apply_image_lists() {
     }
     app.ui.actions.panel.selected = Some(ActionSelection::Action(0));
     let id = open_form(&mut app, &ctx, "file.automate.batch");
-    assert_eq!(choice_ids(&mut app, "file.automate.batch", "action"), ["Invert", "---"]);
-    assert_eq!(choice_ids(&mut app, "file.automate.batch", "set"), ["A", "---"]);
+    // The Set row lists every set, and the Action row only the chosen set's actions (#13672).
+    let choices = crate::actions::action_form_choices(&app);
+    assert_eq!(choices.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["A", "---"]);
+    let names = |c: &crate::actions::ActionSetChoices| c.actions.iter().map(|a| a.name.clone()).collect::<Vec<_>>();
+    assert_eq!((names(&choices[0]), names(&choices[1])), (vec!["Invert".to_owned()], vec!["---".to_owned()]));
     set(&mut app, &ctx, id, "set", json!("---"));
     set(&mut app, &ctx, id, "action", json!("---"));
     let shown = fields(&app, id);

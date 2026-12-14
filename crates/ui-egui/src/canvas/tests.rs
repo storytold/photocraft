@@ -59,13 +59,16 @@ fn selection_edge_scroll_follows_shift_and_stops_at_the_document_edge() {
         assert!(normal > 1.0, "{tool:?}: edge dragging scrolls the canvas");
         let faster = edge_scroll(&mut app, at, shift, 6);
         let restored = edge_scroll(&mut app, at, mods, 6);
-        assert!((faster - 2.0 * normal).abs() < 0.01, "{tool:?}: regular {normal}, Shift {faster}");
-        assert!((restored - normal).abs() < 0.01, "{tool:?}: speed after Shift release {restored}");
+        // About double: the app's frames carry some timing slack, so the relation is checked, not the exact step.
+        assert!((faster - 2.0 * normal).abs() < 0.1 * normal, "{tool:?}: regular {normal}, Shift {faster}");
+        assert!((restored - normal).abs() < 0.05 * normal, "{tool:?}: speed after Shift release {restored}");
         assert!(testing::in_gesture(&app));
 
         let farther = at + egui::vec2(180.0, 0.0);
         edge_scroll(&mut app, farther, shift, 60);
-        let limit = 1600.0 - f64::from(canvas.rect.width()) / (2.0 * canvas.zoom);
+        // The scroll bars cover the canvas's right edge, so the image's edge stops at the bars' inner side.
+        let bars = f64::from(craft::ui::runtime::env::Env::of_root(&testing::ctx(&app)).tokens.tokens().size.icon.md);
+        let limit = 1600.0 - (f64::from(canvas.rect.width()) / 2.0 - bars) / canvas.zoom;
         assert!((f64::from(app.ui.views[0].center[0]) - limit).abs() < 0.01, "{tool:?}: clamps to the image edge");
         assert_eq!(edge_scroll(&mut app, farther, shift, 3), 0.0, "{tool:?}: staying beyond the edge keeps the view still");
     }

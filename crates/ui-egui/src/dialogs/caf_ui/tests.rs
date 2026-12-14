@@ -830,7 +830,7 @@ fn custom_hint_follows_the_full_resolution_area_not_the_proxy() {
     assert!(source.iter().zip(&hole).any(|(s, h)| *s && !*h), "the fill samples column 1090");
     ui(&mut app, json!({"apply": true})).unwrap();
     assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1, "Apply fills");
-    // Past the canvas: the proxy's column 1100 (document column 2201) is marked, the fill samples nothing.
+    // Past the canvas: the stroke marks nothing and the fill samples nothing.
     ui(&mut app, json!({"cancel": true})).unwrap();
     close_all(&mut app);
     open(&mut app).unwrap();
@@ -838,7 +838,7 @@ fn custom_hint_follows_the_full_resolution_area_not_the_proxy() {
     let before = runs(&app);
     ui(&mut app, json!({"stroke": {"points": [[2202.0, 5.0], [2202.0, 35.0]], "size": 1}})).unwrap();
     let d = settle_after(&mut app, before, |_| true);
-    assert!(d["sampledProxyPixels"].as_u64().unwrap() > 0, "{d}");
+    assert_eq!(d["sampledProxyPixels"].as_u64(), Some(0), "a stroke past the canvas marks no pixel of the proxy: {d}");
     assert!(hint(&d), "{d}");
     assert_eq!(ui(&mut app, json!({"commit": true})).unwrap_err(), format!("`commit`: {CUSTOM_HINT}"), "OK answers with the hint");
 }
