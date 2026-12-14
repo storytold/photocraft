@@ -217,7 +217,8 @@ fn position(dialog: &CheckSpellingDialog) -> usize {
 fn advance(app: &mut PhotocraftApp) {
     loop {
         let Some(spell) = app.ui.type_panels.spell.as_ref() else { return };
-        if spell.run.asking.is_some() {
+        // A run whose document is no longer active has not reached its end: it reports that refusal instead.
+        if spell.run.asking.is_some() || ordinary_run_guard(app).is_err() {
             return;
         }
         let dialog = app.framework.dialogs.get::<CheckSpellingDialog>();

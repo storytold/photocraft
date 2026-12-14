@@ -72,19 +72,14 @@ impl Skip {
     }
 }
 
-/// Type layers in checking order, passing hidden and fully locked ones: from the type layer `start`
-/// up the stack, then from the bottom up to just below it, as the reference does (#14174). Without
-/// a type layer to start at, top to bottom (Layers panel order).
-fn type_layers(doc: &Document, start: Option<LayerId>) -> Vec<LayerId> {
-    checkable(ordered_type_layers(doc, start, false))
-}
-
 /// The layers of a scope that are checked: those without a [`Skip`].
 fn checkable(layers: Vec<(LayerId, Option<Skip>)>) -> Vec<LayerId> {
     layers.into_iter().filter(|(_, skip)| skip.is_none()).map(|(id, _)| id).collect()
 }
 
-/// Every type layer of the scope in checking order, with why it is passed when it is (#14175). With
+/// Every type layer in checking order, with why it is passed when it is (#14175): from the type
+/// layer `start` up the stack, then from the bottom up to just below it, as the reference does
+/// (#14174). Without a type layer to start at, top to bottom (Layers panel order). With
 /// `any_start` the order starts at `start` whatever its kind: the selected layers of Check All
 /// Layers off run upward from the active layer even when it is not a type layer (#14184).
 fn ordered_type_layers(doc: &Document, start: Option<LayerId>, any_start: bool) -> Vec<(LayerId, Option<Skip>)> {
