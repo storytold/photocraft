@@ -9,6 +9,34 @@ pub(super) struct Settings {
     first_path: String,
     settings: CameraRaw,
     defaults: crate::prefs::RawDefaults,
+    #[serde(default)]
+    crop: Option<RunCrop>,
+}
+
+/// The supported first-image crop, captured once rather than reread from each file's sidecar.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct RunCrop {
+    top: f32,
+    left: f32,
+    bottom: f32,
+    right: f32,
+}
+
+impl RunCrop {
+    fn value(&self) -> photocraft_io::camera_raw_xmp::Crop {
+        photocraft_io::camera_raw_xmp::Crop { top: self.top, left: self.left, bottom: self.bottom, right: self.right }
+    }
+
+    fn valid(&self) -> bool {
+        [self.top, self.left, self.bottom, self.right].iter().all(|n| n.is_finite())
+            && 0.0 <= self.top
+            && self.top < self.bottom
+            && self.bottom <= 1.0
+            && 0.0 <= self.left
+            && self.left < self.right
+            && self.right <= 1.0
+    }
 }
 
 pub(super) struct Options {
@@ -26,6 +54,9 @@ pub(super) fn options(p: &Value) -> Result<Options> {
                 return Err(image_processor_param("rawSettings.firstPath must be a path"));
             }
             selected.settings.validate().map_err(image_processor_param)?;
+            if selected.crop.as_ref().is_some_and(|crop| !crop.valid()) {
+                return Err(image_processor_param("rawSettings.crop must be a nonempty rectangle within 0..1"));
+            }
             Ok(selected)
         })
         .transpose()?;
@@ -66,12 +97,20 @@ pub(super) fn prepare(scratch: &mut Session, parent: &Session, selected: &Settin
     });
     scratch.batch_raw_open = Some(selected.defaults.clone());
     let name = super::super::paths::file_name(path);
-    let (mut imported, settings) = super::super::raw_open::prepare_with_settings(scratch, &name, &name, None, Some(path), &bytes, Some(&selected.settings))?
-        .ok_or_else(|| image_processor_param("complete RAW development is required"))?;
+    let (mut imported, settings) = super::super::raw_open::prepare_with_settings(
+        scratch,
+        &name,
+        &name,
+        None,
+        Some(path),
+        &bytes,
+        Some((&selected.settings, selected.crop.as_ref().map(RunCrop::value))),
+    )?
+    .ok_or_else(|| image_processor_param("complete RAW development is required"))?;
     super::super::open::raw_defaults(scratch, &imported.warnings, &mut imported.document);
     scratch.add_document(imported.document, Some(path.into()));
     if let Some(warning) = super::super::raw_open::finish(scratch, settings)? {
-        return Err(EngineError::Other(warning.into()));
+        scratch.batch_open_notices.get_or_insert_with(Vec::new).push(json!({"file":path,"warnings":[warning]}));
     }
     Ok(())
 }

@@ -358,6 +358,7 @@ fn process_outputs<'a>(
     let authorize = s.authorize;
     let mut files = Vec::new();
     let mut errors = Vec::new();
+    let mut opening_notices = Vec::new();
     let mut written = OutputClaims::default();
     let run = |scratch: &mut Session, out: &str| {
         // Nested commands answer to the initiating session's authorization hook.
@@ -370,6 +371,7 @@ fn process_outputs<'a>(
         let input = prepare.map(|prepare| InputPolicy { prepare, notices: &notices });
         let options = ProcessOptions { format: None, written: (!unique).then_some(&written), ctx: None, input: input.as_ref(), unique };
         let r = process_one(raw_ppi, path, &out, save, options, &run);
+        opening_notices.extend(notices.into_inner());
         match r {
             Ok(Some(PublishedOutput { path: out, warning })) => {
                 if let Some(warning) = warning {
@@ -384,7 +386,11 @@ fn process_outputs<'a>(
             Err(error) => errors.push(error.value("file", path)),
         }
     }
-    json!({"files": files, "errors": errors})
+    let mut result = json!({"files": files, "errors": errors});
+    if !opening_notices.is_empty() {
+        result["notices"] = json!(opening_notices);
+    }
+    result
 }
 
 pub(super) type PrepareInput<'a> = &'a dyn Fn(&mut Session, &str) -> Result<()>;
@@ -1541,7 +1547,7 @@ fn batch_open_documents(
 
 /// A Batch run from a script charges each step it executes to the script's total, as nested
 /// playback does (`consume_playback_step`); the Batch itself is only one script step.
-fn charge_script_step(s: &mut Session) -> Result<()> {
+pub(super) fn charge_script_step(s: &mut Session) -> Result<()> {
     if s.recording.script_depth == 0 {
         return Ok(());
     }

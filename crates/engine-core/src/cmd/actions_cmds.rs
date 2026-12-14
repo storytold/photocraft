@@ -892,6 +892,12 @@ fn run_recorded(s: &mut Session, action: &Action, from: usize) -> (u64, Option<V
             }));
             break;
         }
+        // A Save in a smart object's contents document commits the contents (`saves_smart_contents`), so it
+        // still runs; the file saves are the processor's to make.
+        if s.recording.skip_saves && crate::file_cmds::batch_save_point(id) && !saves_smart_contents(s, id) {
+            ran += 1;
+            continue;
+        }
         let effective = crate::file_cmds::batch_open_params(s, id, params);
         let params = effective.as_ref().unwrap_or(params);
         if let Some(auth) = s.authorize {
@@ -1032,6 +1038,11 @@ pub fn batch_stop(value: &Value) -> Option<String> {
 /// Promote it to the caller's failed step so no later parent steps run after a child fails.
 /// Batch text summarizes counts and the first failure; its full result retains every file outcome.
 pub fn nested_failure(id: &str, value: &Value) -> Option<String> {
+    // A native RAW request has not processed any files. Action players do not own its UI
+    // continuation, so stop instead of accepting the handshake as a completed step.
+    if id == "file.scripts.imageProcessor" && value.get("pending") == Some(&Value::Bool(true)) && value.get("rawSettingsRequired").is_some() {
+        return Some("Image Processor requires explicit RAW settings during action playback".into());
+    }
     if id == "file.scripts.browse" && value.get("ok") == Some(&Value::Bool(false)) {
         let error = value
             .get("results")

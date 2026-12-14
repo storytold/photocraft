@@ -21,7 +21,7 @@ fn pending(app: &PhotocraftApp) -> Option<Pending> {
 }
 /// A second run must not export the first run's unconfirmed temporary preview.
 pub(crate) fn has_pending(app: &PhotocraftApp) -> bool {
-    pending(app).is_some()
+    pending(app).is_some_and(|held| app.session.documents().iter().any(|state| state.doc.id == held.document))
 }
 
 /// Only this captured automation run skips implicit XMP. Keep the real source path for
@@ -40,6 +40,12 @@ fn take(app: &PhotocraftApp) -> Option<Pending> {
 
 pub(crate) fn start(app: &mut PhotocraftApp, params: Value, reply: Value) -> Result<Value, String> {
     let Some(path) = reply.pointer("/rawSettingsRequired/path").and_then(Value::as_str) else { return Ok(reply) };
+    if let Some(held) = pending(app)
+        && !app.session.documents().iter().any(|state| state.doc.id == held.document)
+    {
+        let _ = take(app);
+        cleanup(app, &held);
+    }
     if pending(app).is_some() || app.raw.is_some() || !app.raw_shelf.is_empty() {
         return Err(tl!("Finish the current RAW dialog before starting Image Processor.").into());
     }
@@ -66,6 +72,7 @@ pub(crate) fn start(app: &mut PhotocraftApp, params: Value, reply: Value) -> Res
         path: path.into(),
         implicit_sidecars: !app.automation_input && app.session.authorize.is_none(),
     };
+    app.session.hold_image_processor_raw_preview(document);
     // The policy must exist before queue_open_dialog and filmstrip initialization inspect XMP.
     app.ctx().data_mut(|data| data.insert_temp(key(), held.clone()));
     let warnings: Vec<_> = opened.get("warnings").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
@@ -84,6 +91,7 @@ pub(crate) fn start(app: &mut PhotocraftApp, params: Value, reply: Value) -> Res
 }
 
 fn cleanup(app: &mut PhotocraftApp, held: &Pending) {
+    app.session.release_image_processor_raw_preview(held.document);
     let owned_active = app.session.active().is_some_and(|state| state.doc.id == held.document);
     if app.raw.as_ref().and_then(|raw| raw.raw_open.as_ref()).is_some_and(|raw| raw.document == held.document) {
         app.raw = None;
@@ -137,7 +145,13 @@ pub(crate) fn finish(app: &mut PhotocraftApp, result: &RawDevelopResult) -> Opti
         cleanup(app, &held);
         return Some(Ok(json!({"failed":true,"error":"the captured Image Processor parameters are missing"})));
     };
-    fields.insert("rawSettings".into(), json!({"firstPath":held.path,"settings":result.settings,"defaults":defaults}));
+    let crop = app
+        .raw
+        .as_ref()
+        .and_then(|raw| raw.raw_open.as_ref())
+        .and_then(|raw| raw.crop)
+        .map(|crop| json!({"top":crop.top,"left":crop.left,"bottom":crop.bottom,"right":crop.right}));
+    fields.insert("rawSettings".into(), json!({"firstPath":held.path,"settings":result.settings,"defaults":defaults,"crop":crop}));
     cleanup(app, &held);
     if result.finish != RawFinish::Open {
         app.ui.status = tl!("Image Processor was canceled before processing any files.").into();

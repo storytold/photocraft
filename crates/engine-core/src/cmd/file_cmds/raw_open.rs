@@ -81,7 +81,7 @@ pub(super) fn prepare_with_settings(
     as_ext: Option<&str>,
     path: Option<&str>,
     bytes: &[u8],
-    explicit: Option<&CameraRaw>,
+    explicit: Option<(&CameraRaw, Option<photocraft_io::camera_raw_xmp::Crop>)>,
 ) -> Result<Option<(ImportResult, CameraRaw)>> {
     // An error names the file as chosen and, for Open As, the format asked for, like the other Open As path.
     let fail = |error: photocraft_io::IoError| match as_ext {
@@ -95,8 +95,8 @@ pub(super) fn prepare_with_settings(
     if explicit.is_none() && (s.authorize.is_some() || crate::jobs::authorization_installed()) {
         return Err(EngineError::Other("RAW sidecar opening requires a trusted session; no implicit read capability is available".into()));
     }
-    let prior = if let Some(settings) = explicit {
-        Some((settings.clone(), None))
+    let prior = if let Some((settings, crop)) = explicit {
+        Some((settings.clone(), crop))
     } else if defaults.ignore_xmp_sidecars {
         None
     } else {

@@ -1,5 +1,5 @@
 use super::blur::{blur, dilate, size_one_blur};
-use super::distance::{dist_inside, dist_outside};
+use super::distance::{dist_inside, dist_outside, par_units};
 use super::{
     BlendMode, Buffer, Contour, Effect, FxPaint, GlobalLight, Glow, GlowSource, GlowTechnique, Gradient, GradientStyle, Map, Placement, PreparedPatterns, Rect,
     Shadow, psblend,
@@ -565,8 +565,11 @@ impl PreparedGradient {
 
     fn sample(&self, t: f32) -> [f32; 4] {
         let color = sample_stops(&self.color, t);
-        let alpha = if self.opacity.is_empty() { 1.0 } else { sample_stops(&self.opacity, t)[0] };
-        [color[0], color[1], color[2], alpha]
+        [color[0], color[1], color[2], self.alpha(t)]
+    }
+
+    fn alpha(&self, t: f32) -> f32 {
+        if self.opacity.is_empty() { 1.0 } else { sample_stops(&self.opacity, t)[0] }
     }
 }
 
@@ -671,16 +674,62 @@ pub(super) fn shadow_map(shape: &Map, s: &Shadow, light: &GlobalLight, inner: bo
     m
 }
 
+/// Subpixel offset per unit of missing alpha for the Precise Outer Glow settings measured in #14955.
+pub fn precise_outer_glow_alpha_distance_scale(g: &Glow, inner: bool) -> f32 {
+    if !inner
+        && g.technique == GlowTechnique::Precise
+        && g.size == 5.0
+        && g.spread == 0.0
+        && g.range == 0.5
+        && matches!(g.contour, Contour::Linear)
+        && !g.anti_alias
+        && g.noise == 0.0
+        && matches!(g.paint, FxPaint::Color(_))
+        && g.common.blend == BlendMode::Normal
+    {
+        // Fit the interior ramp to Photoshop's 11 and 25 blue-channel levels through the
+        // 50% and 25% orange squares. The exterior ramp uses the original distances.
+        1.045
+    } else {
+        0.0
+    }
+}
+
+/// How much more opaque than a pixel its most opaque 3×3 neighbour is when the
+/// translucent-interior adjustment has faded out completely. The GPU's `fs_mglow` uses the same value.
+const GLOW_ALPHA_RANGE: f32 = 0.125;
+
+/// How much of the translucent-interior adjustment a pixel with alpha `alpha` gets: 1 where no
+/// pixel of its 3×3 neighbourhood is more opaque, falling smoothly to 0 as the most opaque
+/// neighbour exceeds it by [`GLOW_ALPHA_RANGE`]. A smooth gradient or soft brush therefore
+/// changes the glow smoothly, the rim of a flat translucent area (whose neighbours are
+/// transparent) keeps the adjustment, and an antialiased edge of an opaque shape (which has a
+/// more opaque neighbour) keeps full coverage.
+fn glow_alpha_weight(shape: &Map, x: usize, y: usize, alpha: f32) -> f32 {
+    let mut hi = alpha;
+    for ny in y.saturating_sub(1)..=(y + 1).min(shape.h.saturating_sub(1)) {
+        for nx in x.saturating_sub(1)..=(x + 1).min(shape.w.saturating_sub(1)) {
+            if let Some(&a) = shape.v.get(ny * shape.w + nx) {
+                hi = hi.max(a);
+            }
+        }
+    }
+    // Smoothstep keeps small 8-bit gradient steps close to flat coverage while
+    // giving a one-eighth rise along a wider antialiased edge the full glow.
+    let t = ((hi - alpha) / GLOW_ALPHA_RANGE).clamp(0.0, 1.0);
+    1.0 - t * t * (3.0 - 2.0 * t)
+}
+
 pub(super) fn glow_map(shape: &Map, g: &Glow, inner: bool, origin: (i32, i32)) -> Map {
     // An inner glow is built from the edge inwards; a centre-source glow is its inverse, taken
     // after the contour and Range (Photoshop 27.11, measured: the centre glow is exactly
     // 1 − the edge glow, for both techniques).
-    let src = if inner { shape.clone().map(|a| 1.0 - a) } else { shape.clone() };
+    let soft_source = || if inner { shape.clone().map(|a| 1.0 - a) } else { shape.clone() };
     let mut m = match g.technique {
         GlowTechnique::Softer if inner && g.source == GlowSource::Edge && g.size == 1.0 && g.spread == 0.0 => {
             // A width-one box blur leaves no coverage inside the edge. The Size 1 taps
             // put quarter coverage on the first pixel, which Range 50% doubles (#14924).
-            let mut m = src;
+            let mut m = soft_source();
             super::blur::size_one_blur(&mut m);
             m
         }
@@ -690,18 +739,49 @@ pub(super) fn glow_map(shape: &Map, g: &Glow, inner: bool, origin: (i32, i32)) -
             // Photoshop's 1 − D / (size + 1) beyond the solid part (measured: outer and inner,
             // sizes 10 and 20, spread 0 and 40 %, choke 0 and 30 %: within 1 level; other Range
             // values are unmeasured). The distances here are 0.5 px short of centre to centre.
-            let d = if inner { dist_inside(shape) } else { dist_outside(&src) };
+            let mut distance = if inner { dist_inside(shape) } else { dist_outside(shape) };
             let solid = g.size * g.spread;
             let soft = (g.size + 1.0 - solid).max(1e-3);
-            let mut m = Map::new(shape.w, shape.h, 0.0);
-            for (o, d) in m.v.iter_mut().zip(d) {
-                let d = d + 0.5;
-                *o = if d <= solid { 1.0 } else { 0.5 * (1.0 - (d - solid) / soft).clamp(0.0, 1.0) };
+            let alpha_distance_scale = precise_outer_glow_alpha_distance_scale(g, inner);
+            let coverage = |d: f32| if d <= solid { 1.0 } else { 0.5 * (1.0 - (d - solid) / soft).clamp(0.0, 1.0) };
+            if alpha_distance_scale > 0.0 {
+                let lut = glow_paint_lut(g, inner);
+                par_units(
+                    distance.len(),
+                    &mut distance,
+                    shape.w,
+                    &mut [] as &mut [()],
+                    0,
+                    || (),
+                    |_, y, row, _| {
+                        let start = y * shape.w;
+                        for (x, value) in row.iter_mut().enumerate() {
+                            let mut d = *value + 0.5;
+                            // Missing alpha shifts a smooth translucent interior onto the existing
+                            // falloff ramp, fading out where the neighbouring alpha varies.
+                            if d == 0.0
+                                && let Some(&alpha) = shape.v.get(start + x)
+                                && alpha > 0.0
+                                && alpha < 1.0
+                            {
+                                d = (1.0 - alpha) * alpha_distance_scale * glow_alpha_weight(shape, x, y, alpha);
+                            }
+                            let v = coverage(d);
+                            *value = lut.as_deref().map_or(v, |lut| lut_at(lut, v));
+                        }
+                    },
+                );
+                // This case is an outer glow with zero noise. The map already includes its contour.
+                return Map { w: shape.w, h: shape.h, v: distance };
             }
-            m
+            for value in &mut distance {
+                *value = coverage(*value + 0.5);
+            }
+            Map { w: shape.w, h: shape.h, v: distance }
         }
         GlowTechnique::Softer => {
             let (r, bw) = spread_split(g.size, g.spread);
+            let src = soft_source();
             let mut m = dilate(&src, r);
             if !inner && g.size == 1.0 && g.spread == 0.0 {
                 // #14950: a Size 1 outer glow with Spread 0. At that width the box blur is the
@@ -837,7 +917,12 @@ pub fn glow_gradient_gain(range: f32) -> f32 {
 /// gradient at `1 - v`, so the first stop hugs the edge, and the glow is opaque from `v = range²`
 /// on (photoshop corpus outer-glow-gradient.psd: 1.4/255 mean, against bands across the canvas;
 /// psd-tools layer_params.psd). Glows have no gradient angle, style or Reverse.
-#[allow(clippy::too_many_arguments)]
+///
+/// The glow's `jitter` (`0..=1`, Outer Glow's Jitter, in its measured case only:
+/// [`measured_glow_jitter`]; Inner Glow's callers zero it until it is measured) moves each
+/// pixel's gradient colour position by up to ± `jitter` ([`glow_jitter`]);
+/// the gradient's opacity stays at the unmoved position, so the coverage stays the same and a
+/// solid colour and the area beyond the glow's reach do not change (#14949).
 pub(super) fn paint_glow(dst: &mut Buffer, m: &Map, g: &Glow, shape_bounds: Rect, anchor: (f64, f64), big: Rect, patterns: &PreparedPatterns<'_>) {
     let FxPaint::Gradient(gradient) = &g.paint else {
         return paint_fx(dst, m, &g.paint, shape_bounds, anchor, big, g.common.blend, g.common.opacity, patterns);
@@ -845,5 +930,39 @@ pub(super) fn paint_glow(dst: &mut Buffer, m: &Map, g: &Glow, shape_bounds: Rect
     let prepared = PreparedGradient::new(gradient);
     let gain = glow_gradient_gain(g.range);
     let strength = Map { w: m.w, h: m.h, v: m.v.iter().map(|v| (v * gain).min(1.0)).collect() };
-    paint(dst, &strength, |i| prepared.sample(1.0 - m.v.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0)), g.common.blend, g.common.opacity);
+    let jitter = measured_glow_jitter(g);
+    let w = m.w.max(1);
+    paint(
+        dst,
+        &strength,
+        |i| {
+            let t = 1.0 - m.v.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+            let (x, y) = (i64::from(big.x0) + (i % w) as i64, i64::from(big.y0) + (i / w) as i64);
+            let mut c = prepared.sample(glow_jitter(t, jitter, x, y));
+            c[3] = prepared.alpha(t);
+            c
+        },
+        g.common.blend,
+        g.common.opacity,
+    );
+}
+
+/// The Jitter a glow paints with: its `jitter` with the Normal blend mode, no Spread, no Noise and
+/// the Linear contour, the only case the reference application was measured in; any other
+/// combination keeps painting without scatter until it is measured (#14949). The GPU planner
+/// sends the same value.
+pub fn measured_glow_jitter(g: &Glow) -> f32 {
+    let measured = g.common.blend == BlendMode::Normal && g.spread <= 0.0 && g.noise <= 0.0 && matches!(g.contour, Contour::Linear);
+    if measured && g.jitter.is_finite() { g.jitter.clamp(0.0, 1.0) } else { 0.0 }
+}
+
+/// A glow's gradient position `t` at document pixel `(x, y)` moved by Jitter `amount` (`0..=1`):
+/// `t + amount × (2n − 1)`, clamped to the gradient, with `n` the pixel's [`hash_noise`] taken
+/// with the axes swapped so the scatter does not follow Dissolve's speckle. The same pixel
+/// always moves the same way, so a render repeats. The GPU's `glow_jitter` is the same rule.
+fn glow_jitter(t: f32, amount: f32, x: i64, y: i64) -> f32 {
+    if !amount.is_finite() || amount <= 0.0 {
+        return t;
+    }
+    (t + amount.min(1.0) * (2.0 * hash_noise(y, x) - 1.0)).clamp(0.0, 1.0)
 }

@@ -235,3 +235,148 @@ fn another_run_cannot_export_the_temporary_first_preview_before_confirmation() {
     let fresh = app.run(COMMAND, json!({"source":"open","output":root.path().join("fresh"),"format":"png"})).unwrap();
     assert_eq!(fresh["files"].as_array().unwrap().len(), 1, "the guard does not leak after cancel");
 }
+
+#[test]
+fn first_raw_supported_crop_is_captured_before_preview_cleanup() {
+    let root = tempfile::tempdir().unwrap();
+    let a = root.path().join("a.dng");
+    let b = root.path().join("b.dng");
+    raw(&a);
+    raw(&b);
+    let crop = photocraft_io::camera_raw_xmp::Crop { top: 0.25, left: 0.25, bottom: 0.75, right: 0.75 };
+    let first_xmp = photocraft_io::camera_raw_xmp::save_with_crop(&Default::default(), Some(crop));
+    let second_xmp = photocraft_io::camera_raw_xmp::save_with_crop(
+        &Default::default(),
+        Some(photocraft_io::camera_raw_xmp::Crop { top: 0.0, left: 0.0, bottom: 1.0, right: 0.25 }),
+    );
+    fs::write(a.with_extension("xmp"), &first_xmp).unwrap();
+    fs::write(b.with_extension("xmp"), &second_xmp).unwrap();
+    let mut app = app();
+    app.run(COMMAND, params(&[a.clone(), b.clone()], &root.path().join("cropped"))).unwrap();
+    assert_eq!(app.raw.as_ref().unwrap().raw_open.as_ref().unwrap().crop, Some(crop));
+    let result = ui(&mut app, json!({"commit":true}));
+    assert_eq!(result["errors"], json!([]), "{result}");
+    assert_eq!(result["files"].as_array().unwrap().len(), 2);
+    for path in result["files"].as_array().unwrap() {
+        let path = path.as_str().unwrap();
+        let doc = photocraft_io::import(path, &fs::read(path).unwrap()).unwrap().document;
+        assert_eq!((doc.size.width, doc.size.height), (12, 8));
+    }
+    assert_eq!(pixels(result["files"][0].as_str().unwrap()), pixels(result["files"][1].as_str().unwrap()));
+    assert!(app.raw.is_none());
+    assert_eq!(app.session.documents().len(), 1);
+    assert_eq!(fs::read_to_string(a.with_extension("xmp")).unwrap(), first_xmp);
+    assert_eq!(fs::read_to_string(b.with_extension("xmp")).unwrap(), second_xmp);
+}
+
+fn processor_action(app: &mut PhotocraftApp, name: &str, request: Value) {
+    use photocraft_engine::actions_cmds::{Action, ActionStep, ActionsExt};
+    app.session
+        .actions_mut()
+        .list
+        .push(Action::new(name, vec![ActionStep::new(COMMAND, request), ActionStep::new("layer.new.layer", json!({"name":"After RAW"}))]))
+        .unwrap();
+}
+
+#[test]
+fn action_step_cannot_export_an_owned_unconfirmed_preview() {
+    let root = tempfile::tempdir().unwrap();
+    let first = root.path().join("first.dng");
+    raw(&first);
+    let mut app = app();
+    app.run(COMMAND, params(&[first], &root.path().join("first"))).unwrap();
+    let owned = app.raw.as_ref().unwrap().raw_open.as_ref().unwrap().document;
+    let before = app.session.active().unwrap().doc.clone();
+    let out = root.path().join("other");
+    processor_action(&mut app, "Export open", json!({"source":"open","output":out,"format":"png"}));
+    let result = crate::actions::play(&mut app, &json!({"action":"Export open"})).unwrap();
+    assert_eq!(result["failed"]["step"], 0, "{result}");
+    assert!(result["failed"]["error"].as_str().unwrap().contains("Finish the current RAW dialog"));
+    assert!(!out.exists());
+    assert_eq!(app.raw.as_ref().unwrap().raw_open.as_ref().unwrap().document, owned);
+    assert_eq!(app.session.active().unwrap().doc.as_ref(), before.as_ref());
+}
+
+#[test]
+fn action_step_reports_unsupported_raw_request_and_does_not_run_later_steps() {
+    let root = tempfile::tempdir().unwrap();
+    let first = root.path().join("first.dng");
+    raw(&first);
+    let mut app = app();
+    let out = root.path().join("request");
+    processor_action(&mut app, "Needs RAW", params(&[first], &out));
+    let result = crate::actions::play(&mut app, &json!({"action":"Needs RAW"})).unwrap();
+    assert_eq!(result["failed"]["step"], 0, "{result}");
+    assert!(result["failed"]["error"].as_str().unwrap().contains("explicit RAW settings"));
+    assert!(!out.exists());
+    assert!(app.raw.is_none());
+    assert_eq!(app.session.documents().len(), 1);
+    assert!(!app.session.active().unwrap().doc.layers.iter().any(|layer| layer.name == "After RAW"));
+
+    let mut ordinary = self::app();
+    let out = root.path().join("silent");
+    let mut request = params(&[root.path().join("first.dng")], &out);
+    request["openFirstImage"] = json!(false);
+    processor_action(&mut ordinary, "Silent RAW", request);
+    let result = crate::actions::play(&mut ordinary, &json!({"action":"Silent RAW"})).unwrap();
+    assert!(result.get("failed").is_none(), "{result}");
+    assert_eq!(fs::read_dir(out).unwrap().count(), 1);
+    assert!(ordinary.session.active().unwrap().doc.layers.iter().any(|layer| layer.name == "After RAW"));
+    assert!(ordinary.raw.is_none());
+}
+
+#[test]
+fn script_inside_action_cannot_export_pending_preview_and_cleanup_restores_scripts() {
+    use photocraft_engine::actions_cmds::{Action, ActionStep, ActionsExt};
+    let root = tempfile::tempdir().unwrap();
+    let first = root.path().join("first.dng");
+    raw(&first);
+    let mut app = app();
+    app.run(COMMAND, params(&[first], &root.path().join("first"))).unwrap();
+    let owned = app.raw.as_ref().unwrap().raw_open.as_ref().unwrap().document;
+    let before = app.session.active().unwrap().doc.clone();
+    let out = root.path().join("script-output");
+    let script = json!({"steps":[
+        [COMMAND,{"source":"open","output":out,"format":"png"}],
+        ["layer.new.layer",{"name":"Inside script tail"}]
+    ]});
+    app.session
+        .actions_mut()
+        .list
+        .push(Action::new(
+            "Script calls processor",
+            vec![ActionStep::new("file.scripts.browse", script.clone()), ActionStep::new("layer.new.layer", json!({"name":"After script"}))],
+        ))
+        .unwrap();
+    let result = crate::actions::play(&mut app, &json!({"action":"Script calls processor"})).unwrap();
+    assert_eq!(result["failed"]["step"], 0, "{result}");
+    assert!(result["failed"]["error"].as_str().unwrap().contains("Finish the current RAW dialog"));
+    assert!(!out.exists());
+    assert_eq!(app.raw.as_ref().unwrap().raw_open.as_ref().unwrap().document, owned);
+    assert_eq!(app.session.active().unwrap().doc.as_ref(), before.as_ref());
+    crate::dialogs::image_processor_ui::first_raw::cancel(&mut app);
+    assert!(app.raw.is_none());
+    let result = app.run("file.scripts.browse", script).unwrap();
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(fs::read_dir(out).unwrap().count(), 1);
+    assert_eq!(app.session.documents().len(), 1);
+    assert!(app.session.active().unwrap().doc.layers.iter().any(|layer| layer.name == "Inside script tail"));
+}
+
+#[test]
+fn closing_owned_preview_cannot_leave_a_stale_guard_on_unrelated_documents() {
+    let root = tempfile::tempdir().unwrap();
+    let first = root.path().join("first.dng");
+    raw(&first);
+    let mut app = app();
+    app.run(COMMAND, params(&[first], &root.path().join("first"))).unwrap();
+    let owned = app.raw.as_ref().unwrap().raw_open.as_ref().unwrap().document;
+    let index = app.session.documents().iter().position(|state| state.doc.id == owned).unwrap();
+    app.session.close(index).unwrap();
+    let result = app.run(COMMAND, json!({"source":"open","output":root.path().join("after-close"),"format":"png"})).unwrap();
+    assert_eq!(result["files"].as_array().unwrap().len(), 1, "{result}");
+    assert_eq!(app.session.documents().len(), 1);
+    crate::dialogs::image_processor_ui::first_raw::cancel(&mut app);
+    assert!(app.raw.is_none());
+    assert_eq!(app.session.documents().len(), 1);
+}

@@ -1917,6 +1917,15 @@ fn effect_cases() -> Vec<(&'static str, Vec<Effect>)> {
             "outer glow softer gradient",
             vec![Effect::OuterGlow(Glow { range: 0.4, ..glow(FxPaint::Gradient(gradient()), GlowTechnique::Softer, 10.0, 0.0, GlowSource::Edge) })],
         ),
+        // #14949: Jitter moves the gradient position per pixel by the same hash on both sides.
+        (
+            "outer glow softer gradient jitter",
+            vec![Effect::OuterGlow(Glow {
+                common: FxCommon::new(BlendMode::Normal, 0.8),
+                jitter: 0.6,
+                ..glow(FxPaint::Gradient(gradient()), GlowTechnique::Softer, 10.0, 0.0, GlowSource::Edge)
+            })],
+        ),
         ("inner glow softer gradient", vec![Effect::InnerGlow(glow(FxPaint::Gradient(gradient()), GlowTechnique::Softer, 7.0, 0.1, GlowSource::Edge))]),
         ("inner glow softer edge", vec![Effect::InnerGlow(glow(FxPaint::Color(Color::rgb(0.9, 1.0, 0.8)), GlowTechnique::Softer, 7.0, 0.2, GlowSource::Edge))]),
         (
@@ -2092,6 +2101,26 @@ fn fx_diff(g: &mut Gpu, doc: &Document, what: &str) -> Result<photocraft_gpu::St
 
 fn fx_check(g: &mut Gpu, doc: &Document, what: &str) -> photocraft_gpu::Stats {
     fx_diff(g, doc, what).unwrap_or_else(|e| panic!("{e}"))
+}
+
+#[test]
+fn precise_outer_glow_matches_the_cpu_on_translucent_interiors_and_edges() {
+    let Some(mut g) = gpu() else { return };
+    let mut doc = Document::with_background("Glow", Size::new(320, 80), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    let mut layer = Layer::raster("Coverage", doc.pixel_format());
+    let surface = layer.surface_mut().unwrap();
+    // Adjacent opacities exercise the edge rule. The last span crosses a page boundary.
+    for (x, alpha) in [(32, 1.0), (112, 0.5), (192, 0.25)] {
+        surface.fill_rect(Rect::new(x, 16, x + 80, 64), &[1.0, 0.5, 0.0, alpha]);
+    }
+    for (x, alpha) in (288..).zip([0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0]) {
+        surface.fill_rect(Rect::new(x, 16, x + 1, 64), &[1.0, 0.5, 0.0, alpha]);
+    }
+    let mut effect = glow(FxPaint::Color(Color::BLACK), GlowTechnique::Precise, 5.0, 0.0, GlowSource::Edge);
+    effect.common = FxCommon::new(BlendMode::Normal, 1.0);
+    layer.effects.items.push(Effect::OuterGlow(effect));
+    doc.layers.push(layer);
+    fx_check(&mut g, &doc, "precise outer glow over partial alpha");
 }
 
 #[test]

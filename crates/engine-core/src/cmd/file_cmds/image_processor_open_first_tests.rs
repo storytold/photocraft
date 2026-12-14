@@ -197,3 +197,181 @@ fn selected_settings_are_used_for_every_enabled_output_format() {
     assert!(s.documents().is_empty());
     assert!(s.batch_raw_open.is_none());
 }
+
+#[test]
+fn unavailable_profile_exports_with_fallback_notice_in_both_output_modes() {
+    let root = tempfile::tempdir().unwrap();
+    let first = root.path().join("first.dng");
+    raw(&first);
+    let mut s = session();
+    let before = serde_json::to_value(s.prefs()).unwrap();
+    for multi in [false, true] {
+        let mut p = params(std::slice::from_ref(&first), &root.path().join(if multi { "multi" } else { "single" }));
+        p["openFirstImage"] = json!(true);
+        let mut selected = chosen(&s, &first);
+        let mut defaults = s.prefs().raw_defaults.clone();
+        defaults.apply_auto_tone = false;
+        defaults.color_space = crate::prefs::RawColorSpace::Installed(root.path().join("missing.icc").to_string_lossy().into_owned());
+        selected["defaults"] = serde_json::to_value(&defaults).unwrap();
+        p["rawSettings"] = selected;
+        if multi {
+            p.as_object_mut().unwrap().remove("format");
+            p["tiff"] = json!({});
+        }
+        let result = s.execute(IMAGE_PROCESSOR, p.clone()).unwrap();
+        assert_eq!(result["errors"], json!([]), "{result}");
+        assert_eq!(result["files"].as_array().unwrap().len(), 1);
+        let notices = result["notices"].as_array().unwrap();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0]["file"], json!(first));
+        assert_eq!(notices[0]["warnings"], json!([super::super::raw_open::RAW_PROFILE_FALLBACK]));
+        defaults.color_space = crate::prefs::RawColorSpace::DisplayP3;
+        p["rawSettings"]["defaults"] = serde_json::to_value(defaults).unwrap();
+        p["output"] = json!(root.path().join(if multi { "factory-multi" } else { "factory-single" }));
+        let factory = s.execute(IMAGE_PROCESSOR, p).unwrap();
+        assert_eq!(pixels(result["files"][0].as_str().unwrap()), pixels(factory["files"][0].as_str().unwrap()));
+    }
+    assert!(s.documents().is_empty());
+    assert_eq!(serde_json::to_value(s.prefs()).unwrap(), before);
+}
+
+#[test]
+fn captured_crop_reaches_each_raw_instead_of_reading_each_sidecar() {
+    let root = tempfile::tempdir().unwrap();
+    let first = root.path().join("a.dng");
+    let second = root.path().join("b.dng");
+    raw(&first);
+    raw(&second);
+    let sidecar = photocraft_io::camera_raw_xmp::save_with_crop(
+        &Default::default(),
+        Some(photocraft_io::camera_raw_xmp::Crop { top: 0.0, left: 0.0, bottom: 1.0, right: 0.25 }),
+    );
+    fs::write(second.with_extension("xmp"), &sidecar).unwrap();
+    let mut s = session();
+    let mut p = params(&[first.clone(), second.clone()], &root.path().join("cropped"));
+    p["openFirstImage"] = json!(true);
+    p["rawSettings"] = chosen(&s, &first);
+    p["rawSettings"]["crop"] = json!({"top":0.25,"left":0.25,"bottom":0.75,"right":0.75});
+    let result = s.execute(IMAGE_PROCESSOR, p.clone()).unwrap();
+    assert_eq!(result["errors"], json!([]), "{result}");
+    assert_eq!(result["files"].as_array().unwrap().len(), 2);
+    for path in result["files"].as_array().unwrap() {
+        let path = path.as_str().unwrap();
+        let doc = photocraft_io::import(path, &fs::read(path).unwrap()).unwrap().document;
+        assert_eq!((doc.size.width, doc.size.height), (12, 8));
+    }
+    assert_eq!(pixels(result["files"][0].as_str().unwrap()), pixels(result["files"][1].as_str().unwrap()));
+    assert_eq!(fs::read_to_string(second.with_extension("xmp")).unwrap(), sidecar);
+    p["rawSettings"]["crop"] = Value::Null;
+    p["output"] = json!(root.path().join("uncropped"));
+    let uncropped = s.execute(IMAGE_PROCESSOR, p).unwrap();
+    for path in uncropped["files"].as_array().unwrap() {
+        let path = path.as_str().unwrap();
+        let doc = photocraft_io::import(path, &fs::read(path).unwrap()).unwrap().document;
+        assert_eq!((doc.size.width, doc.size.height), (24, 16));
+    }
+}
+
+#[test]
+fn invalid_explicit_crops_are_rejected_before_io() {
+    let root = tempfile::tempdir().unwrap();
+    let mut s = session();
+    for crop in [
+        json!({"top":0.5,"left":0.0,"bottom":0.5,"right":1.0}),
+        json!({"top":-0.1,"left":0.0,"bottom":1.0,"right":1.0}),
+        json!({"top":0.0,"left":0.9,"bottom":1.0,"right":0.1}),
+        json!({"top":0.0,"left":0.0,"bottom":1.0,"right":1.1}),
+        json!({"top":0.0,"left":0.0,"bottom":1.0,"right":1.0,"unknown":true}),
+    ] {
+        let missing = root.path().join("missing.dng");
+        let mut p = params(std::slice::from_ref(&missing), &root.path().join("out"));
+        p["openFirstImage"] = json!(true);
+        p["rawSettings"] = chosen(&s, &missing);
+        p["rawSettings"]["crop"] = crop;
+        assert!(matches!(s.execute(IMAGE_PROCESSOR, p), Err(EngineError::BadParams { .. })));
+    }
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn action_playback_stops_at_a_raw_request_but_accepts_explicit_settings() {
+    use crate::actions_cmds::{Action, ActionStep, ActionsExt};
+    let root = tempfile::tempdir().unwrap();
+    let first = root.path().join("first.dng");
+    raw(&first);
+    let mut s = session();
+    s.execute("file.new", json!({"width":4,"height":4})).unwrap();
+    let mut request = params(std::slice::from_ref(&first), &root.path().join("request"));
+    request["openFirstImage"] = json!(true);
+    for explicit in [false, true] {
+        let name = if explicit { "Chosen RAW" } else { "Needs RAW" };
+        let mut p = request.clone();
+        if explicit {
+            p["rawSettings"] = chosen(&s, &first);
+        }
+        s.actions_mut()
+            .list
+            .push(Action::new(name, vec![ActionStep::new(IMAGE_PROCESSOR, p), ActionStep::new("layer.new.layer", json!({"name":"After RAW"}))]))
+            .unwrap();
+        let result = s.execute("actions.play", json!({"action":name})).unwrap();
+        if explicit {
+            assert!(result.get("failed").is_none(), "{result}");
+            assert!(s.active().unwrap().doc.layers.iter().any(|layer| layer.name == "After RAW"));
+        } else {
+            assert_eq!(result["failed"]["step"], 0, "{result}");
+            assert!(result["failed"]["error"].as_str().unwrap().contains("explicit RAW settings"));
+            assert!(!root.path().join("request").exists());
+            assert!(!s.active().unwrap().doc.layers.iter().any(|layer| layer.name == "After RAW"));
+        }
+    }
+}
+
+#[test]
+fn processor_run_action_also_stops_at_a_nested_raw_request() {
+    use crate::actions_cmds::{Action, ActionStep, ActionsExt};
+    let root = tempfile::tempdir().unwrap();
+    let first = root.path().join("first.dng");
+    raw(&first);
+    let mut s = session();
+    s.execute("file.new", json!({"width":4,"height":4})).unwrap();
+    let original = s.active().unwrap().doc.clone();
+    let mut request = params(std::slice::from_ref(&first), &root.path().join("inner"));
+    request["openFirstImage"] = json!(true);
+    s.actions_mut()
+        .list
+        .push(Action::new("Nested RAW", vec![ActionStep::new(IMAGE_PROCESSOR, request), ActionStep::new("layer.new.layer", json!({"name":"After RAW"}))]))
+        .unwrap();
+    let result = s.execute(IMAGE_PROCESSOR, json!({"source":"current","output":root.path().join("outer"),"format":"png","action":"Nested RAW"})).unwrap();
+    assert_eq!(result["files"], json!([]), "{result}");
+    assert_eq!(result["errors"].as_array().unwrap().len(), 1);
+    assert!(result["errors"][0]["error"].as_str().unwrap().contains("explicit RAW settings"));
+    assert!(!root.path().join("inner").exists());
+    assert_eq!(s.active().unwrap().doc.as_ref(), original.as_ref());
+}
+
+#[test]
+fn preview_ownership_is_session_local_and_liveness_checked_after_close() {
+    let root = tempfile::tempdir().unwrap();
+    let mut s = session();
+    s.execute("file.new", json!({"width":4,"height":4})).unwrap();
+    let owned = s.active().unwrap().doc.id;
+    s.hold_image_processor_raw_preview(owned);
+    let before = s.active().unwrap().doc.clone();
+    let blocked = root.path().join("blocked");
+    let reply = s.execute(IMAGE_PROCESSOR, json!({"source":"open","output":blocked,"format":"png"}));
+    assert!(matches!(reply,Err(EngineError::Other(ref error)) if error.contains("Finish the current RAW dialog")), "{reply:?}");
+    assert!(!blocked.exists());
+    assert_eq!(s.active().unwrap().doc.as_ref(), before.as_ref());
+    let mut other = session();
+    other.execute("file.new", json!({"width":4,"height":4})).unwrap();
+    let reply = other.execute(IMAGE_PROCESSOR, json!({"source":"current","output":root.path().join("other-session"),"format":"png"})).unwrap();
+    assert_eq!(reply["files"].as_array().unwrap().len(), 1);
+    s.execute("file.new", json!({"width":6,"height":5})).unwrap();
+    s.close(0).unwrap();
+    assert!(s.image_processor_raw_preview.is_none(), "the ordinary close path releases the owned identity");
+    // Even a stale host notification naming a now-closed document cannot block a later run.
+    s.hold_image_processor_raw_preview(owned);
+    let reply = s.execute(IMAGE_PROCESSOR, json!({"source":"open","output":root.path().join("after-close"),"format":"png"})).unwrap();
+    assert_eq!(reply["files"].as_array().unwrap().len(), 1);
+    s.release_image_processor_raw_preview(owned);
+}
