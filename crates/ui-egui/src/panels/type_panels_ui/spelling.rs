@@ -77,7 +77,13 @@ fn to_items(app: &PhotocraftApp, raw: &[Value]) -> Vec<SpellingItem> {
             let end = i["end"].as_u64().unwrap_or(0) as usize;
             let suggestions = i["suggestions"].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_owned)).collect();
             let range = byte_range(&text_of(app, layer), start..end);
-            SpellingItem::new(layer, range, i["word"].as_str().unwrap_or(""), suggestions)
+            let item = SpellingItem::new(layer, range, i["word"].as_str().unwrap_or(""), suggestions);
+            if let Some(language) = i["languageName"].as_str() {
+                let name = crate::i18n::t(language);
+                item.language_label(crate::i18n::fmt(tl!("Language: {name}"), &[("name", name)]))
+            } else {
+                item
+            }
         })
         .collect()
 }
