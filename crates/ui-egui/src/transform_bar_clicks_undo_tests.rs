@@ -90,13 +90,13 @@ fn width_field(h: &AppHarness) -> egui_kittest::Node<'_> {
     h.query_all_by_label("Width").find(|n| !matches!(n.accesskit_node().role(), Role::Label | Role::Button)).expect("the options bar's Width field")
 }
 
-/// Types `text` into the options bar's Width field and commits it with Enter.
+/// Types `text` into the options bar's Width field and commits it with Tab (Enter would close the box).
 fn type_width(h: &mut AppHarness, text: &str) {
     width_field(h).click();
     h.run_steps(2);
     h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
     width_field(h).type_text(text);
-    h.key_press(Key::Enter);
+    h.key_press(Key::Tab);
     h.run_steps(6);
 }
 
