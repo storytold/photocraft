@@ -1,5 +1,5 @@
 use super::manage::{fix_view_now, gray_document};
-use super::planes::{channel_format, edit_mode, plane_surface, read_plane, tone};
+use super::planes::{channel_format, edit_mode, next_alpha_name, plane_surface, read_plane, tone};
 use super::refs::{ChanRef, alpha_index, bad, gray_plane, native_pixels};
 use super::view::{ChannelTarget, ChannelView, color_names};
 use super::{AlphaChannel, ColorMode, DocState, Document, EngineError, Layer, Result, Session, Value, from_rgba, json};
@@ -97,10 +97,23 @@ pub(super) fn split(s: &mut Session, p: &Value) -> Result<Value> {
     for ch in &doc.channels {
         docs.push(gray_document(&format!("{}_{}", doc.name, ch.name), &doc, &read_plane(&ch.surface, area)));
     }
+    // A texture can carry transparency without a saved alpha channel (#11976).
+    // Append it after the saved channels so their indices stay stable. Alpha is
+    // coverage even in CMYK, so it never takes the ink-to-tone conversion.
+    let alpha = px.chunks_exact(n).map(|pixel| pixel[mode.color_channels()]);
+    let has_transparency = alpha.clone().any(|a| a < 1.0);
+    if has_transparency {
+        let name = next_alpha_name(&doc, "Alpha");
+        docs.push(gray_document(&format!("{}_{name}", doc.name), &doc, &alpha.collect::<Vec<_>>()));
+    }
     if p.get("closeOriginal").and_then(Value::as_bool).unwrap_or(true) {
         s.close(idx);
     }
     let made: Vec<usize> = docs.into_iter().map(|d| s.add_document(d, None)).collect();
+    // Merge starts with the active document. Don't offer the new alpha as Red.
+    if has_transparency && let Some(&first) = made.first() {
+        s.set_active(first);
+    }
     Ok(json!({ "documents": made }))
 }
 

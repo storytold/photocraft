@@ -849,6 +849,79 @@ fn opened_documents_show_their_spot_channels() {
     }
 }
 
+/// A texture's transparency need not be a saved channel (#11976). Split it as
+/// grayscale so Merge can keep it as a separate alpha on an opaque RGB layer.
+#[test]
+fn split_texture_transparency_round_trips_as_a_separate_alpha() {
+    for depth in [8, 16, 32] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 3, "height": 1, "background": "transparent", "depth": depth})).unwrap();
+        s.edit("texture", |doc, active| {
+            let pixels = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            pixels.write_pixel(0, 0, &[1.0, 0.0, 0.0, 1.0]);
+            pixels.write_pixel(1, 0, &[0.0, 1.0, 0.0, 0.25]);
+            Ok(())
+        })
+        .unwrap();
+        let alpha = px(&s, 1, 0)[3];
+        let original_depth = doc(&s).depth;
+        let split = s.execute("channel.split", json!({})).unwrap();
+        assert_eq!(s.documents().len(), 4, "RGB and transparency at {depth} bits");
+        assert_eq!(s.active_index(), Some(0), "Merge starts with Red");
+        let opacity = &s.documents()[3].doc;
+        assert_eq!((opacity.mode, opacity.depth), (ColorMode::Grayscale, original_depth));
+        let plane = opacity.layers[0].surface().unwrap();
+        for (x, expected) in [(0, 1.0), (1, alpha), (2, 0.0)] {
+            assert_eq!(plane.pixel(x, 0), [expected, 1.0]);
+        }
+        s.execute("channel.merge", json!({"mode": "rgb", "documents": split["documents"]})).unwrap();
+        assert_eq!(s.documents().len(), 1);
+        assert_eq!(px(&s, 1, 0), [0.0, 1.0, 0.0, 1.0]);
+        assert_eq!(doc(&s).channels.len(), 1);
+        assert!((chan(&s, 0, 1, 0) - alpha).abs() < 1e-6);
+        assert_eq!(chan(&s, 0, 2, 0), 0.0);
+    }
+}
+
+#[test]
+fn split_cmyk_inverts_ink_but_keeps_composite_alpha() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 1, "height": 1, "mode": "cmyk", "depth": 16, "background": "transparent"})).unwrap();
+    s.edit("texture", |doc, active| {
+        let layer = doc.layer_mut(active.unwrap()).unwrap();
+        layer.opacity = 0.5;
+        layer.surface_mut().unwrap().write_pixel(0, 0, &[1.0, 0.0, 0.0, 0.0, 0.5]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("channel.split", json!({})).unwrap();
+    assert_eq!(s.documents().len(), 5);
+    let sample = |i: usize| s.documents()[i].doc.layers[0].surface().unwrap().pixel(0, 0)[0];
+    assert_eq!(sample(0), 0.0, "cyan ink splits dark");
+    assert!((sample(4) - 0.25).abs() < 0.0001, "half coverage at half opacity");
+}
+
+#[test]
+fn split_keeps_saved_channels_in_order_and_omits_only_opaque_transparency() {
+    for (background, count) in [("white", 4), ("transparent", 5)] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 4, "height": 2, "background": background})).unwrap();
+        s.execute("channel.new", json!({"name": "Alpha 1", "fill": "white"})).unwrap();
+        let original = doc(&s).id;
+        let split = s.execute("channel.split", json!({"closeOriginal": false})).unwrap();
+        assert_eq!(split["documents"].as_array().unwrap().len(), count);
+        assert_eq!(s.documents()[0].doc.id, original);
+        let saved = &s.documents()[4].doc;
+        assert!(saved.name.ends_with("_Alpha 1"));
+        assert_eq!(saved.layers[0].surface().unwrap().pixel(0, 0), [1.0, 1.0]);
+        if background == "transparent" {
+            let opacity = &s.documents()[5].doc;
+            assert_ne!(opacity.name, saved.name);
+            assert_eq!(opacity.layers[0].surface().unwrap().pixel(0, 0), [0.0, 1.0]);
+        }
+    }
+}
+
 /// Merge Channels is offered from three grayscale documents of one size, the fewest a mode
 /// (RGB or Lab) merges; two never merge (#11451).
 #[test]
