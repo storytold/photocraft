@@ -692,7 +692,13 @@ mod gradient_classic_bitmap_alert_tests {
     #[test]
     fn classic_gradient_on_a_targeted_mask_in_bitmap_gets_no_alert() {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        let mut doc = photocraft_doc::Document::with_background("bmp", photocraft_geom::Size::new(64, 64), photocraft_color::ColorMode::Bitmap, photocraft_color::SampleType::U8, photocraft_color::Color::WHITE);
+        let mut doc = photocraft_doc::Document::with_background(
+            "bmp",
+            photocraft_geom::Size::new(64, 64),
+            photocraft_color::ColorMode::Bitmap,
+            photocraft_color::SampleType::U8,
+            photocraft_color::Color::WHITE,
+        );
         // New Layer is refused in this mode, so the document carries a masked layer, as a file can.
         let mut layer = photocraft_doc::Layer::new("masked", photocraft_doc::LayerContent::Raster(photocraft_doc::Surface::new(doc.pixel_format())));
         layer.mask = Some(photocraft_doc::LayerMask::reveal_all());
