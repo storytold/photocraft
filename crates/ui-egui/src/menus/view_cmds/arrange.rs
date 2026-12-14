@@ -141,6 +141,10 @@ pub(super) fn arrange(app: &mut PhotocraftApp, k: &str, p: &Value) -> Result<Val
         }
         space.size = initial_size(st.doc.size, space.area.size(), pixels_per_point);
     }
+    // The n-up, Tile All and Tile layouts cut the tab strip in the order it shows (#16884, #16887).
+    if command.arrangement().group_count(0).is_some() && app.ui.document_windows.floating.is_empty() {
+        strip_in_session_order(app);
+    }
     let arranged = run_arrange(&mut app.ui.document_windows, command, &space);
     if matches!(command, ArrangeCommands::FloatAllInWindows) {
         place_windows(app, |_| true);
@@ -165,12 +169,7 @@ fn consolidate_all_to_tabs(app: &mut PhotocraftApp) {
     let active = app.session.active().map(|st| st.doc.id);
     let in_pane_order = joins_in_pane_order(&app.ui.document_windows, active);
     if in_pane_order {
-        // One docked pane is the main tab strip, which shows the session's order; a tab drag moves only the
-        // session's documents, so the pane takes that order first.
-        let session: Vec<DocId> = app.session.documents().iter().map(|st| st.doc.id).collect();
-        if let [lone] = app.ui.document_windows.docked.as_mut_slice() {
-            lone.documents.sort_by_key(|id| session.iter().position(|doc| doc == id));
-        }
+        strip_in_session_order(app);
         let back_to_front = crate::canvas::document_windows::floating_back_to_front(app);
         app.ui.document_windows.floating.sort_by_key(|(group, _)| back_to_front.iter().position(|window| *window == group.id));
     }
@@ -192,6 +191,15 @@ fn consolidate_all_to_tabs(app: &mut PhotocraftApp) {
     }
     if moved {
         app.sync_views();
+    }
+}
+
+/// One docked pane is the main tab strip, which shows the session's order; a tab drag moves only the session's
+/// documents, so the pane takes that order before a layout reads it.
+fn strip_in_session_order(app: &mut PhotocraftApp) {
+    let session: Vec<DocId> = app.session.documents().iter().map(|st| st.doc.id).collect();
+    if let [lone] = app.ui.document_windows.docked.as_mut_slice() {
+        lone.documents.sort_by_key(|id| session.iter().position(|doc| doc == id));
     }
 }
 
