@@ -866,3 +866,5 @@ fn crop_menu_rows_act_like_the_options_bar() {
 
 #[path = "../pasteboard_menu_screen_mode_tests.rs"]
 mod pasteboard_menu_screen_mode_tests;
+#[path = "../canvas_selection_menu_layer_greying_tests.rs"]
+mod canvas_selection_menu_layer_greying_tests;
