@@ -16,6 +16,7 @@ pub(crate) struct Session {
 impl Session {
     pub(crate) fn start(cli: &Path, workspace: &Path) -> TestResult<Self> {
         let mut child = Command::new(cli)
+            .env_remove("PHOTOCRAFT_CONTROL_PORT")
             .args(["serve", "--no-gpu", "--automation-read-root"])
             .arg(workspace)
             .arg("--automation-write-root")

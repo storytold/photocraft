@@ -25,4 +25,4 @@ The release evidence includes the sample count, median, p95, and maximum for `pa
 
 The macOS summary measures the release check through its decision. Actions lists the tooling checkout and evidence upload step times separately.
 
-The `macos-regression-results-<attempt>` archive contains `candidate.json`, `brush-pressure/pressure.json`, `report.json`, and `release-decision.json`. These identify the DMG and preserve the widths, named checks, raw timings, and release decision. If the run stops before the test starts, check the version job log or `preflight-error.json` in the archive.
+The `macos-regression-results-<attempt>` archive contains `candidate.json`, `scenarios/brush-pressure/pressure.json`, `report.json`, and `release-decision.json`. These identify the DMG and preserve the widths, named checks, raw timings, and release decision. If the run stops before the test starts, check the version job log or `preflight-error.json` in the archive.
