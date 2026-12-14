@@ -604,7 +604,15 @@ fn spot_heal_surface(surf: &mut Surface, pre: &Document, stroke: &Stroke, kind: 
                 area.x1.saturating_sub(region_rect.x0),
                 area.y1.saturating_sub(region_rect.y0),
             );
-            let input = inpaint::FlatEdgeInput { width: w, height: h, channels: ch, pixels: &img.data, mask: &domain, bounds: local, alpha: alpha_index(&fmt) };
+            let input = inpaint::FlatEdgeInput {
+                width: w,
+                height: h,
+                channels: ch,
+                pixels: &img.data,
+                mask: &domain,
+                bounds: local,
+                alpha: photocraft_paint::retouch::alpha_index(&fmt),
+            };
             inpaint::flat_edge_fill(&input, &photocraft_raster::Interrupt::NONE).ok().flatten().unwrap_or_else(|| content_aware(&img.data))
         }
         SpotType::CreateTexture => inpaint::synthesize(w, h, ch, &img.data, &domain, (size / 4.0).clamp(6.0, 32.0) as usize, 0x5eed),
