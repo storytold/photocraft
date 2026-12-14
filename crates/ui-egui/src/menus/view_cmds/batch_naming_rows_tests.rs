@@ -81,6 +81,7 @@ fn batch_naming_rows_show_six_named_pairs_nineteen_rules_and_the_default_example
     assert_eq!(h.query_all_by_label("+").count(), 5);
     h.get_by_label("Example: MyFile.gif");
     assert_eq!(params(&h, id)["namingComponents"], json!([{"component":"name"},{"component":"extension"}]));
+    assert_eq!(params(&h, id)["flatOutput"], true, "fresh Batch keeps its ordinary flat output policy");
     let windows = h.get_by_role_and_label(Role::CheckBox, "Windows");
     assert_eq!(windows.accesskit_node().is_disabled(), cfg!(windows));
     assert_eq!(params(&h, id)["compatibility"], json!({"windows":cfg!(windows),"macintosh":false,"unix":false}));
@@ -146,7 +147,7 @@ fn batch_naming_rows_typing_makes_a_literal_and_none_clears_the_rule_label() {
 }
 
 #[test]
-fn batch_naming_rows_escape_restores_the_original_component_and_parent_cancel_discards_edits() {
+fn batch_naming_rows_escape_closes_the_dialog_and_discards_edits() {
     let mut h = harness();
     let id = open(&mut h);
     h.get_by_role_and_label(Role::TextInput, "File Naming text 1").click();
@@ -155,7 +156,15 @@ fn batch_naming_rows_escape_restores_the_original_component_and_parent_cancel_di
     h.run_steps(2);
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
+    assert!(h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).is_none());
+    let id = open(&mut h);
     assert_eq!(params(&h, id)["namingComponents"], json!([{"component":"name"},{"component":"extension"}]));
+}
+
+#[test]
+fn batch_naming_rows_parent_cancel_discards_edits() {
+    let mut h = harness();
+    let id = open(&mut h);
     pick(&mut h, 1, "3 Digit Serial Number");
     let ctx = h.ctx.clone();
     crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
@@ -186,6 +195,7 @@ fn batch_naming_rows_preview_and_command_use_serial_extension_and_literal_in_the
     set(&mut h, id, "output", json!(output));
     let p = params(&h, id);
     assert_eq!(p["namingComponents"], json!([{"component":"serial3"},{"component":"extension"},{"text":"_x"}]));
+    assert_eq!(p["flatOutput"], true, "editing native rows keeps fresh Batch output flat");
     let reply = h.state_mut().session.execute(BATCH, p).unwrap();
     let names: Vec<_> = reply["files"]
         .as_array()
@@ -258,5 +268,110 @@ fn batch_naming_rows_pure_padding_control_does_not_change_the_actual_serial_rang
             let input = photocraft_engine::file_cmds::BatchInput { path: "source.png".into(), rel_dir: String::new() };
             assert!(photocraft_engine::file_cmds::plan_batch_names(&[input], "output", "same", &p).is_err());
         }
+    }
+}
+
+#[test]
+fn batch_naming_rows_recorded_and_scripted_structured_names_keep_relative_folders() {
+    for flat in [None, Some(false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("in");
+        let output = dir.path().join("out");
+        std::fs::create_dir_all(input.join("sub")).unwrap();
+        let mut h = harness();
+        h.state_mut().run("file.saveACopy", json!({"path":input.join("sub/a.png")})).unwrap();
+        let mut original = json!({"action":"Invert","destination":"folder","input":input,"output":output,"includeSubfolders":true,
+            "namingComponents":[{"component":"name"},{"component":"extension"}]});
+        if let Some(flat) = flat {
+            original["flatOutput"] = json!(flat);
+        }
+        let id = crate::actions::open_recorded_editor(h.state_mut(), BATCH, &original).unwrap();
+        h.run_steps(4);
+        let p = params(&h, id);
+        assert_eq!(p.get("flatOutput"), original.get("flatOutput"));
+        let plan_input = photocraft_engine::file_cmds::BatchInput { path: input.join("sub/a.png").to_string_lossy().into_owned(), rel_dir: "sub".into() };
+        let scripted = photocraft_engine::file_cmds::plan_batch_names(&[plan_input], &output.to_string_lossy(), "same", &original).unwrap().unwrap();
+        assert_eq!(std::path::Path::new(&scripted[0]), output.join("sub/a.png"));
+        let reply = h.state_mut().session.execute(BATCH, p).unwrap();
+        assert_eq!(reply["errors"], json!([]));
+        assert_eq!(reply["files"], json!([output.join("sub/a.png")]));
+        assert!(output.join("sub/a.png").is_file());
+        assert!(!output.join("a.png").exists());
+    }
+}
+
+#[test]
+fn batch_naming_rows_legacy_compatibility_waits_for_an_explicit_component_replacement() {
+    let mut h = harness();
+    let original = json!({"action":"Invert","destination":"folder","naming":"{name}.{ext}","startingSerial":42});
+    let id = crate::actions::open_recorded_editor(h.state_mut(), BATCH, &original).unwrap();
+    h.run_steps(4);
+    assert!(h.get_by_role_and_label(Role::CheckBox, "Unix").accesskit_node().is_disabled());
+    let ctx = h.ctx.clone();
+    let refused = h.state_mut().framework.dialogs.set_json_field(&ctx, id, "compatibility", json!({"unix":true}));
+    assert!(refused.unwrap_err().contains("existing naming template"));
+    assert_eq!(params(&h, id)["naming"], original["naming"]);
+    assert!(params(&h, id).get("compatibility").is_none());
+    set(&mut h, id, "namingComponents", json!([{"text":"new "},{"component":"name"}]));
+    assert!(params(&h, id).get("naming").is_none());
+    assert_eq!(params(&h, id)["namingComponents"], json!([{"text":"new "},{"component":"name"}]));
+    assert_eq!(params(&h, id)["startingSerial"], 42, "replacing a legacy template keeps its serial");
+    assert!(!h.get_by_role_and_label(Role::CheckBox, "Unix").accesskit_node().is_disabled());
+    h.get_by_label("Example: new MyFile");
+    set(&mut h, id, "compatibility", json!({"unix":true}));
+    assert_eq!(params(&h, id)["compatibility"], json!({"unix":true}));
+    let expected = if cfg!(windows) { "Example: new-MyFile" } else { "Example: new MyFile" };
+    h.get_by_label(expected);
+}
+
+#[test]
+fn batch_naming_rows_validate_structure_even_when_only_the_sample_name_is_too_long() {
+    let mut h = harness();
+    let id = open(&mut h);
+    set(&mut h, id, "startingSerial", json!(37));
+    let components = json!([{"text":"x".repeat(250)},{"component":"name"}]);
+    set(&mut h, id, "namingComponents", components.clone());
+    let p = params(&h, id);
+    assert_eq!(p["namingComponents"], components);
+    assert_eq!(p["startingSerial"], 37, "component setters do not reset the serial");
+    assert!(photocraft_engine::file_cmds::preview_batch_name("MyFile.gif", &p).is_err());
+    assert!(h.query_all_by_role(Role::Label).any(|node| node.accesskit_node().label().is_some_and(|label| label.contains("at most 255 bytes"))));
+    let input = photocraft_engine::file_cmds::BatchInput { path: "a.png".into(), rel_dir: String::new() };
+    let names = photocraft_engine::file_cmds::plan_batch_names(&[input], "output", "same", &p).unwrap().unwrap();
+    assert_eq!(std::path::Path::new(&names[0]).file_name().unwrap().to_string_lossy(), "x".repeat(250) + "a");
+}
+
+#[test]
+fn batch_naming_rows_structural_refusals_and_null_preserve_the_legacy_fallback() {
+    let mut h = harness();
+    let original = json!({"action":"Invert","destination":"folder","naming":"{NAME}_{serial:2}.{ext}"});
+    let id = crate::actions::open_recorded_editor(h.state_mut(), BATCH, &original).unwrap();
+    h.run_steps(4);
+    let before = params(&h, id);
+    for invalid in [
+        json!([]),
+        json!([{"component":"unknown"}]),
+        json!([{"text":"x".repeat(256)}]),
+        json!([{"text":7}]),
+        json!([{"component":"name","text":"extra"}]),
+        json!(7),
+        json!(vec![json!({"component":"name"}); 7]),
+    ] {
+        let ctx = h.ctx.clone();
+        assert!(h.state_mut().framework.dialogs.set_json_field(&ctx, id, "namingComponents", invalid).is_err());
+        assert_eq!(params(&h, id), before);
+    }
+    set(&mut h, id, "namingComponents", Value::Null);
+    assert_eq!(params(&h, id)["naming"], original["naming"]);
+    assert!(params(&h, id).get("namingComponents").is_none());
+    set(&mut h, id, "compatibility", Value::Null);
+    assert_eq!(params(&h, id)["naming"], original["naming"]);
+    assert!(params(&h, id).get("compatibility").is_none());
+    set(&mut h, id, "namingComponents", json!([{"component":"name"}]));
+    let before = params(&h, id);
+    for invalid in [json!({"unix":"yes"}), json!({"unknown":true}), json!(7)] {
+        let ctx = h.ctx.clone();
+        assert!(h.state_mut().framework.dialogs.set_json_field(&ctx, id, "compatibility", invalid).is_err());
+        assert_eq!(params(&h, id), before);
     }
 }

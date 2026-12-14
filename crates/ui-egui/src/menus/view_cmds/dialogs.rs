@@ -1187,7 +1187,8 @@ fn batch_naming_row() -> Param {
                 }
             }
             if fields.text("naming").is_some_and(|value| !value.is_empty()) {
-                Text::new(tl!("Existing naming template; editing a row replaces it with components.")).show(ui);
+                Text::new(tl!("Existing naming template; editing a row replaces it with components. Compatibility is available after replacing the template."))
+                    .show(ui);
             }
             ui.add_enabled_ui(enabled, |ui| {
                 for index in 0..6 {
@@ -1254,9 +1255,10 @@ fn batch_naming_row() -> Param {
                 }
                 ui.horizontal(|ui| {
                     Text::new(tl!("Compatibility:")).show(ui);
+                    let editable = !fields.text("naming").is_some_and(|value| !value.is_empty());
                     for (key, label) in [("windows", "Windows"), ("macintosh", "Mac OS"), ("unix", "Unix")] {
                         let value = flags[key].as_bool().unwrap_or(false) || (key == "windows" && cfg!(windows));
-                        let shown = Checkbox::new(Bind::given(value)).label(tl!(label)).enabled(key != "windows" || !cfg!(windows)).show(ui);
+                        let shown = Checkbox::new(Bind::given(value)).label(tl!(label)).enabled(editable && (key != "windows" || !cfg!(windows))).show(ui);
                         if !measuring && let Some(value) = shown.value() {
                             flags[key] = json!(value);
                             fields.set("compatibility", FieldValue::Json(flags.clone()));
@@ -1275,7 +1277,10 @@ fn batch_naming_row() -> Param {
             return Err("naming must be text of at most 255 bytes".into());
         }
         if key == "namingComponents" && !value.is_null() {
-            photocraft_engine::file_cmds::preview_batch_name("MyFile.gif", &json!({"namingComponents":value})).map_err(|error| error.to_string())?;
+            photocraft_engine::file_cmds::validate_batch_naming_components(&value).map_err(|error| error.to_string())?;
+        }
+        if key == "compatibility" && !value.is_null() && fields.text("naming").is_some_and(|value| !value.is_empty()) {
+            return Err("Replace the existing naming template before editing compatibility.".into());
         }
         if key == "compatibility" && !value.is_null() {
             photocraft_engine::file_cmds::preview_batch_name("MyFile.gif", &json!({"namingComponents":[{"component":"name"}],"compatibility":value}))
@@ -1284,6 +1289,12 @@ fn batch_naming_row() -> Param {
         let original = batch_naming_value(fields, BATCH_NAMING_ORIGINAL);
         if original.get(key) != Some(&value) {
             fields.set(BATCH_NAMING_EDITED, true);
+        }
+        if key == "namingComponents" && !value.is_null() {
+            if fields.text("naming").is_some_and(|value| !value.is_empty()) {
+                fields.set(BATCH_NAMING_EDITED, true);
+            }
+            fields.set("naming", FieldValue::Json(Value::Null));
         }
         fields.set(key, FieldValue::Json(value.clone()));
         fields.remove(BATCH_NAMING_ROWS);
@@ -1297,6 +1308,7 @@ fn batch_naming_row() -> Param {
 fn batch_naming_params(map: &mut serde_json::Map<String, Value>) {
     let edited = map.remove(BATCH_NAMING_EDITED).and_then(|value| value.as_bool()).unwrap_or(false);
     let original = map.remove(BATCH_NAMING_ORIGINAL);
+    let recorded = original.is_some();
     map.remove(BATCH_NAMING_ROWS);
     map.remove(BATCH_NAMING_BEFORE);
     if !edited && let Some(Value::Object(original)) = original {
@@ -1314,6 +1326,9 @@ fn batch_naming_params(map: &mut serde_json::Map<String, Value>) {
         if map.get("namingComponents").is_none_or(Value::is_null) {
             map.remove("namingComponents");
             map.remove("compatibility");
+        } else if !recorded {
+            // Ordinary Batch has always flattened subfolders; structured recorded steps keep their own routing.
+            map.insert("flatOutput".into(), json!(true));
         }
     }
 }

@@ -98,6 +98,15 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
 /// Bound structured fields before file processing; literals never pass through the legacy template parser.
 fn components(params: &Value) -> Result<Option<&[Value]>> {
     let Some(value) = params.get("namingComponents").filter(|v| !v.is_null()) else { return Ok(None) };
+    component_list(value).map(Some)
+}
+
+/// Validate structured naming independently of a sample filename; the planner checks each actual expanded name.
+pub fn validate_batch_naming_components(value: &Value) -> Result<()> {
+    component_list(value).map(|_| ())
+}
+
+fn component_list(value: &Value) -> Result<&[Value]> {
     let list = value.as_array().filter(|a| (1..=6).contains(&a.len())).ok_or_else(|| bad("namingComponents needs one to six components"))?;
     for item in list {
         let valid = item.as_object().is_some_and(|o| {
@@ -109,7 +118,7 @@ fn components(params: &Value) -> Result<Option<&[Value]>> {
             return Err(bad("each naming component needs one known component or literal text of at most 255 bytes"));
         }
     }
-    Ok(Some(list))
+    Ok(list)
 }
 
 /// Read explicit portability flags; path-containment and host-filesystem checks remain mandatory.
