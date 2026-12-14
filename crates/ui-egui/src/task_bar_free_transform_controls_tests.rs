@@ -4,7 +4,7 @@
 use egui::accesskit::Role;
 use egui::{Rect, pos2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::Queryable;
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -14,7 +14,7 @@ use crate::state::Tool;
 type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
 /// A 400 x 300 document with a red 100 x 60 block on its own layer, its box open in Free Transform at 100 %.
-fn open_box(center: [f64; 2]) -> AppHarness {
+fn open_box() -> AppHarness {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     for (command, params) in [
         ("file.new", json!({"width": 400, "height": 300})),
@@ -37,7 +37,7 @@ fn open_box(center: [f64; 2]) -> AppHarness {
     h.run_steps(4);
     let view = &mut h.state_mut().ui.views[0];
     view.zoom = 1.0;
-    view.center = center;
+    view.center = [200.0, 150.0];
     view.clear_pending();
     h.run_steps(2);
     let ctx = h.ctx.clone();
@@ -68,7 +68,7 @@ fn button(h: &AppHarness, label: &str) -> Rect {
 
 #[test]
 fn the_free_transform_bar_shows_icon_flips_and_no_more_menu() {
-    let h = open_box([200.0, 150.0]);
+    let h = open_box();
     let bar = bar_rect(&h);
     let order = ["Rotate 90° Counter Clockwise", "Rotate 90° Clockwise", "Flip Horizontal", "Flip Vertical", "Cancel", "Done"];
     let rects = order.map(|label| button(&h, label));
@@ -85,7 +85,7 @@ fn the_free_transform_bar_shows_icon_flips_and_no_more_menu() {
 
 #[test]
 fn the_free_transform_bar_hangs_from_the_box_start_edge_inside_the_canvas() {
-    let mut h = open_box([200.0, 150.0]);
+    let mut h = open_box();
     for rotated in [false, true] {
         if rotated {
             h.get_by_label("Rotate 90° Clockwise").click();
@@ -98,8 +98,8 @@ fn the_free_transform_bar_hangs_from_the_box_start_edge_inside_the_canvas() {
     }
 
     // A box at the canvas's left edge: the bar stays inside the canvas instead of hanging past it.
-    let mut h = open_box([200.0, 150.0]);
-    let width = f64::from(crate::canvas::testing::view(h.state()).unwrap().rect.width());
+    let mut h = open_box();
+    let width = crate::canvas::testing::view(h.state()).unwrap().rect.width();
     let view = &mut h.state_mut().ui.views[0];
     view.center = [100.0 + width / 2.0, 150.0];
     view.clear_pending();
