@@ -302,6 +302,55 @@ fn raw_develop_handoff_and_cancel_leave_the_32bit_result_intact() {
     app.run("edit.undo", json!({})).unwrap();
     assert_eq!(pixels(&app.session), before);
 }
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn confirming_hdr_drains_the_preview_before_starting_the_final_command() {
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::sync_channel,
+    };
+    use std::time::{Duration, Instant};
+
+    static PREVIEW_EXITED: AtomicBool = AtomicBool::new(false);
+    static MERGE_STARTED: AtomicBool = AtomicBool::new(false);
+    struct PreviewResources;
+    impl Drop for PreviewResources {
+        fn drop(&mut self) {
+            PREVIEW_EXITED.store(true, Ordering::Release);
+        }
+    }
+    fn verify_final_start(command: &str, _: &Value) -> photocraft_engine::Result<()> {
+        if command == COMMAND {
+            assert!(PREVIEW_EXITED.load(Ordering::Acquire), "the final merge must not start before preview resources are dropped");
+            MERGE_STARTED.store(true, Ordering::Release);
+        }
+        Ok(())
+    }
+
+    let mut app = PhotocraftApp::new(sources(), Default::default());
+    let id = open(&mut app);
+    let ctx = app.ctx().clone();
+    let (started, observed) = sync_channel(1);
+    hdr::start_test_preview(&ctx, id, move |job| {
+        let _resources = PreviewResources;
+        started.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !job.cancelled() {
+            assert!(Instant::now() < deadline, "the confirmation must cancel its preview");
+            std::thread::yield_now();
+        }
+        Err("test preview canceled".into())
+    });
+    observed.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(!PREVIEW_EXITED.load(Ordering::Acquire), "the preview is live at confirmation");
+    app.session.authorize = Some(verify_final_start);
+
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    assert!(MERGE_STARTED.load(Ordering::Acquire), "confirmation still runs the merge synchronously");
+    assert_eq!(app.session.documents().len(), 3, "confirmation produces the merged document");
+    assert!(app.raw.is_some(), "confirmation still hands off to RAW Develop");
+}
+
 #[test]
 fn a_failed_handoff_does_not_tone_another_document_or_discard_the_result() {
     let mut app = PhotocraftApp::new(sources(), Default::default());

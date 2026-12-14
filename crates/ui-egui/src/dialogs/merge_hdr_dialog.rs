@@ -291,10 +291,26 @@ pub(crate) fn handoff(app: &mut PhotocraftApp, ctx: &egui::Context, reply: &Valu
     super::camera_raw_ui::open(app, ctx)
 }
 
+/// Both OK paths run the final command synchronously. Retire our preview first, including an
+/// in-flight decoder/solver stage, without holding the worker or egui state lock while waiting.
+fn drain_preview_before_merge(ctx: &egui::Context) {
+    let feeds = ctx.data(|data| data.get_temp::<Feeds>(feed_key()));
+    let Some(feeds) = feeds else { return };
+    let terminal = feeds.worker.lock().unwrap_or_else(PoisonError::into_inner).cancel_for_merge();
+    if let Some(terminal) = terminal {
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = terminal.recv();
+        // The browser preparation already ran inline; never wait on the browser event loop.
+        #[cfg(target_arch = "wasm32")]
+        let _ = terminal.try_recv();
+    }
+}
+
 pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, mut result: ParamResult) {
     for key in [WHITE_POINT, "__whitePointImage", "__preset32", "__previousMode", "__previewReady", "__previewAttempts", "__previewError"] {
         result.fields.remove(key);
     }
+    drain_preview_before_merge(ctx);
     let outcome = super::filter_dialog::run_command(app, ctx, COMMAND, result).and_then(|reply| handoff(app, ctx, &reply));
     // A refused/failed editor leaves the already merged, converted and flattened result open.
     if let Err(error) = outcome {
@@ -309,4 +325,17 @@ pub(super) fn hold_next_preview(ctx: &egui::Context) -> (std::sync::mpsc::SyncSe
     let held = feeds.worker.lock().unwrap_or_else(PoisonError::into_inner).hold_next();
     ctx.data_mut(|data| data.insert_temp(feed_key(), feeds));
     held
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(super) fn start_test_preview(
+    ctx: &egui::Context,
+    dialog: DialogId,
+    compute: impl FnOnce(&photocraft_engine::jobs::JobCtx) -> Result<photocraft_engine::photo_cmds::HdrPreview, String> + Send + 'static,
+) {
+    let feeds = ctx.data(|data| data.get_temp::<Feeds>(feed_key())).expect("the HDR dialog owns the preview worker");
+    let request = preview_worker::Request { dialog, params: Value::Null, documents: Vec::new() };
+    let mut worker = feeds.worker.lock().unwrap_or_else(PoisonError::into_inner);
+    worker.want(Some(request.clone()));
+    assert!(worker.start(request, ctx.clone(), compute).unwrap());
 }

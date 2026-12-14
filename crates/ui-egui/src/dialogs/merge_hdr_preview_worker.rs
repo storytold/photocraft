@@ -51,6 +51,12 @@ impl Worker {
         self.latest = request;
     }
 
+    /// Cancel the current preview and return its terminal receiver. The owner drains it outside the worker lock.
+    pub fn cancel_for_merge(&mut self) -> Option<Receiver<Result<HdrPreview, String>>> {
+        self.want(None);
+        self.running.take().map(|running| running.rx)
+    }
+
     pub fn busy(&self) -> bool {
         self.running.is_some()
     }
@@ -84,6 +90,8 @@ impl Worker {
                         compute(&work)
                     }))
                     .unwrap_or_else(|_| Err("HDR preview preparation failed".into()));
+                    // The one-shot compute and its snapshots have finished before this terminal signal.
+                    // Requesting a repaint is not part of the merge barrier.
                     let _ = tx.send(result);
                     ctx.request_repaint();
                 })
