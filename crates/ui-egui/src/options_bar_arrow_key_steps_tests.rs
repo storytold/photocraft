@@ -116,15 +116,17 @@ fn shift_arrows_add_ten_to_the_value_as_it_is_and_the_range_clamps() {
 
 #[test]
 fn alt_arrows_step_a_whole_number_field_like_the_plain_arrows() {
+    let mut seen = Vec::new();
     for (tool, label) in PERCENT_FIELDS {
         let mut h = bar(tool);
         set(&mut h, label, "50");
         press(&mut h, Modifiers::ALT, Key::ArrowUp);
-        assert_eq!(shown(&h, label), 51.0, "{tool:?} {label}: 50, Alt+Up");
+        let up = shown(&h, label);
         press(&mut h, Modifiers::ALT, Key::ArrowDown);
         press(&mut h, Modifiers::ALT, Key::ArrowDown);
-        assert_eq!(shown(&h, label), 49.0, "{tool:?} {label}: 51, Alt+Down twice");
+        seen.push((tool, up, shown(&h, label)));
     }
+    assert!(seen.iter().all(|(_, up, down)| *up == 51.0 && *down == 49.0), "50, Alt+Up gives 51, then Alt+Down twice 49: {seen:?}");
 }
 
 #[test]
@@ -150,18 +152,19 @@ fn ctrl_arrows_and_the_page_keys_change_nothing() {
 fn feather_steps_a_tenth_and_shift_a_pixel_from_the_value_as_it_is() {
     let mut h = bar(Tool::RectMarquee);
     let feather = |h: &Bar| f64::from((h.state().ui.tool_options.feather * 10.0).round() / 10.0);
-    set(&mut h, "Feather", "10.5");
-    assert_eq!(feather(&h), 10.5, "typed 10.5");
+    // Whole numbers only: a typed decimal mark depends on the region.
+    set(&mut h, "Feather", "10");
+    assert_eq!(feather(&h), 10.0, "typed 10");
     press(&mut h, Modifiers::NONE, Key::ArrowUp);
-    assert_eq!(feather(&h), 10.6, "10.5, Up");
+    assert_eq!(feather(&h), 10.1, "10, Up");
     press(&mut h, Modifiers::SHIFT, Key::ArrowUp);
-    assert_eq!(feather(&h), 11.6, "10.6, Shift+Up adds 1 px, no snap to 11");
+    assert_eq!(feather(&h), 11.1, "10.1, Shift+Up adds 1 px, no snap to 11");
     press(&mut h, Modifiers::SHIFT, Key::ArrowDown);
     press(&mut h, Modifiers::SHIFT, Key::ArrowDown);
-    assert_eq!(feather(&h), 9.6, "11.6, Shift+Down twice");
+    assert_eq!(feather(&h), 9.1, "11.1, Shift+Down twice");
     press(&mut h, Modifiers::ALT, Key::ArrowUp);
-    assert_eq!(feather(&h), 9.7, "9.6, Alt+Up steps like Up");
+    assert_eq!(feather(&h), 9.2, "9.1, Alt+Up steps like Up");
     press(&mut h, Modifiers::NONE, Key::PageUp);
     press(&mut h, ctrl(), Key::ArrowUp);
-    assert_eq!(feather(&h), 9.7, "Page Up and Ctrl+Up change nothing");
+    assert_eq!(feather(&h), 9.2, "Page Up and Ctrl+Up change nothing");
 }
