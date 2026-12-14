@@ -5,9 +5,9 @@
 //! shape and placing the contents `src / Sz` times too large.
 
 use craft_psd::descriptor::{Descriptor, ObjectArray, Value, VersionedDescriptor};
+use photocraft_algo::transform::Interp;
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_geom::Rect;
-use photocraft_algo::transform::Interp;
 use photocraft_io::blocks::{parse_placed_size, parse_placed_warp, parse_smart};
 use photocraft_raster::Surface;
 
@@ -167,7 +167,9 @@ fn demo_warped_sold_after_png() {
     }
     let r = Rect::new(0, 0, 16, 16);
 
-    for (tag, out) in [("warp-after", photocraft_algo::warp::place_source_sampled(&src, r, &transform, Some(&warp), Some((8.0, 8.0)), Interp::Bicubic).unwrap())] {
+    for (tag, out) in
+        [("warp-after", photocraft_algo::warp::place_source_sampled(&src, r, &transform, Some(&warp), Some((8.0, 8.0)), Interp::Bicubic).unwrap())]
+    {
         let mut canvas = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
         canvas.fill_rect(Rect::new(0, 0, 64, 64), &[0.16, 0.16, 0.18, 1.0]);
         let b = out.tile_bounds();
@@ -258,7 +260,8 @@ fn a_custom_envelope_4x2_meshes_and_frames_on_its_control_box() {
     // The full render lands where Photoshop put the layer: (−138, 3)–(584, 218).
     let mut src = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
     src.fill_rect(Rect::new(0, 0, 800, 600), &[1.0, 0.0, 0.0, 1.0]);
-    let out = photocraft_algo::warp::place_source_projective_sampled(&src, Rect::new(0, 0, 800, 600), &h, Some(&warp), Some((800.0, 600.0)), Interp::Bicubic).unwrap();
+    let out = photocraft_algo::warp::place_source_projective_sampled(&src, Rect::new(0, 0, 800, 600), &h, Some(&warp), Some((800.0, 600.0)), Interp::Bicubic)
+        .unwrap();
     let b = out.content_bounds();
     assert!((b.x0 + 138).abs() <= 2 && (b.y0 - 3).abs() <= 2 && (b.x1 - 584).abs() <= 2 && (b.y1 - 218).abs() <= 2, "{b:?}");
 }

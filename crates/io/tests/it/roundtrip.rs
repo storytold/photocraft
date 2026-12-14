@@ -188,6 +188,7 @@ fn smart_object_svgz_vector_block_keeps_unknown_payloads() {
                 stack_mode: None,
                 interpolation: None,
                 perspective: None,
+                placed_size: None,
             }),
         );
         smart.psd_blocks = vec![(*b"PlLd", Arc::new(vec![0; 4])), (*b"pcVz", Arc::new(kept))];
@@ -225,6 +226,7 @@ fn smart_object_svgz_marker_is_found_behind_an_unknown_payload() {
             stack_mode: None,
             interpolation: None,
             perspective: None,
+            placed_size: None,
         }),
     );
     smart.psd_blocks = vec![(*b"PlLd", Arc::new(vec![0; 4])), (*b"pcVz", Arc::new(vec![0u8, 0, 0, 2]))];

@@ -782,7 +782,8 @@ fn a_linked_fifo_is_not_read() {
         perspective: None,
         vector_preview: None,
         placed_size: None,
-        svgz_as_vector: false,    };
+        svgz_as_vector: false,
+    };
     doc.layers.push(Layer::new("Linked", LayerContent::Smart(smart)));
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || tx.send(document_to_psd_with(&doc, &PsdExportOptions::default()).unwrap().1));

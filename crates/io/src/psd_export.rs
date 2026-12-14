@@ -885,7 +885,9 @@ impl Ex<'_> {
                                 sm.placed_size,
                                 sm.sampling(),
                             ),
-                            None => photocraft_algo::warp::place_source_sampled(&img, img_bounds, &sm.transform, sm.warp.as_ref(), sm.placed_size, sm.sampling()),
+                            None => {
+                                photocraft_algo::warp::place_source_sampled(&img, img_bounds, &sm.transform, sm.warp.as_ref(), sm.placed_size, sm.sampling())
+                            }
                         };
                         match unfiltered {
                             Ok(unfiltered) => {
