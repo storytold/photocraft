@@ -204,7 +204,7 @@ fn releasing_a_held_bucket_key_commits_the_shown_background_mode_without_a_drag(
             h.state_mut().ui.tool_options.bucket_behind = behind;
             h.run_steps(3);
             down(&mut h, Key::G);
-            wait(&mut h, SPRING_HOLD_SECS + 0.1);
+            wait(&mut h, LONG_HOLD_SECS + 0.1);
             assert_eq!(h.state().ui.tool, Tool::PaintBucket);
             assert_eq!(h.state().ui.tool_options.bucket_clear, !behind);
             assert_eq!(h.state().ui.tool_options.bucket_behind, behind);
@@ -248,7 +248,7 @@ fn a_held_letter_that_springs_back_keeps_choose_an_object_on() {
     let mut h = harness(Tool::AdjustmentBrush);
     h.state_mut().ui.tool_options.adjustment_brush_choose_object = true;
     down(&mut h, Key::E);
-    wait(&mut h, SPRING_HOLD_SECS + 0.1);
+    wait(&mut h, LONG_HOLD_SECS + 0.1);
     up(&mut h, Key::E);
     assert_eq!(h.state().ui.tool, Tool::AdjustmentBrush, "the hold gave the brush back");
     assert!(h.state().ui.tool_options.adjustment_brush_choose_object, "a temporary switch is no tool change");
@@ -259,7 +259,7 @@ fn choosing_the_held_letters_tool_turns_choose_an_object_off() {
     let mut h = harness(Tool::AdjustmentBrush);
     h.state_mut().ui.tool_options.adjustment_brush_choose_object = true;
     down(&mut h, Key::E);
-    wait(&mut h, SPRING_HOLD_SECS + 0.1);
+    wait(&mut h, LONG_HOLD_SECS + 0.1);
     let held = h.state().ui.tool;
     assert_ne!(held, Tool::AdjustmentBrush, "the hold stands in another tool");
     crate::tool_memory::select(h.state_mut(), held);
