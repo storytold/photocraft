@@ -1465,11 +1465,36 @@ fn step_size(s: &mut Session, p: &Value, up: bool, step: SizeStep) -> Result<Val
     };
     let by = explicit.unwrap_or(default_by).abs().min(TYPE_SIZE_MAX_PT as f32);
     let (min, max) = (TYPE_SIZE_MIN_PT as f32, TYPE_SIZE_MAX_PT as f32);
+    // An entirely sub-floor selection cannot shrink under the existing step
+    // limit. Do not start an edit (which would still create a history step).
+    if !up
+        && let Some(doc) = s.active().map(|state| &state.doc)
+        && let Some(layer) = doc.layer(id)
+        && let LayerContent::Text(text) = &layer.content
+    {
+        let (start, end) = range_param(&text.text, p);
+        let mut from = 0;
+        let mut touched = text.text.is_empty();
+        let all_below = text.char_runs().iter().all(|run| {
+            let to = from + run.len;
+            let selected = text.text.is_empty() || (start < end && from < end && start < to);
+            from = to;
+            touched |= selected;
+            !selected || run.style.size_pt < min
+        });
+        if all_below && touched {
+            check_text_unlocked(doc, id)?;
+            return info(s, &json!({ "layer": id.0 }));
+        }
+    }
     with_text_layer(s, p, "Change Type Size", |t, _, _| {
         let k = t.shown_scale();
         let signed = if up { by } else { -by };
         let (a, b) = range_param(&t.text, p);
         style_range(t, a, b, &|st| {
+            if !up && st.size_pt < min {
+                return;
+            }
             // The keys' own limits apply to the size the field shows (stored size times the
             // layer's scale), so a scaled layer stops at a shown 1 and 1296 pt.
             let shown = st.size_pt * k;
