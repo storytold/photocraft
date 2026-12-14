@@ -948,7 +948,8 @@ pub(super) fn freeform_finish_continued(app: &mut PhotocraftApp, points: &[[f64;
         pen = joined;
     }
     pen.owner = Some(owner);
-    let into_work_path = pen.owner.as_ref().is_some_and(|o| matches!(&o.target, super::PenTarget::Path { name, .. } if name == "work"));
+    // A targeted vector mask takes the stroke whatever path is selected, so it is not a stroke into the Work Path.
+    let into_work_path = pen.owner.as_ref().is_some_and(|o| !o.vector_mask && matches!(&o.target, super::PenTarget::Path { name, .. } if name == "work"));
     match commit_path_named(app, &pen, closed, true) {
         // Only a stroke into the Work Path arms ↩: a saved path or a new shape layer does not.
         Ok(()) => {

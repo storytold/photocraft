@@ -29,6 +29,8 @@ fn analysis_menu_can_select_tools_without_a_document() {
     app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
     // The loop above left the Count tool active; with no marker it has nothing to record (#16543).
     app.ui.tool = Tool::RectMarquee;
+    // The Marquee measures its selection, so Record Measurements needs one (#16542).
+    app.run("select.all", json!({})).unwrap();
     for id in [RULER, COUNT, DATA_POINTS, SCALE, RECORD, MARKER] {
         assert!(crate::menus::is_enabled(&app, id), "{id} is enabled with a document");
     }

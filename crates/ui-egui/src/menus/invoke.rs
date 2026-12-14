@@ -597,7 +597,12 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
     // Artboard from Group from the menu makes the Artboard tool current, its bar showing the new board, as in Photoshop
     // (#14563). Run through the engine, an action or the control channel's command, the tool stays.
     if id == "layer.new.artboardFromGroup" {
-        return app.run_typed(id, params).inspect(|_| crate::tool_memory::select(app, crate::state::Tool::Artboard));
+        // A layer it doesn't convert changes nothing (an empty reply, #14560), so the tool stays.
+        return app.run_typed(id, params).inspect(|made| {
+            if !made.as_object().is_some_and(serde_json::Map::is_empty) {
+                crate::tool_memory::select(app, crate::state::Tool::Artboard);
+            }
+        });
     }
     if let Some(up) = crate::move_hover::boundary_command(id) {
         return boundary_step(app, ctx, &params, up).map_err(EngineError::Other);

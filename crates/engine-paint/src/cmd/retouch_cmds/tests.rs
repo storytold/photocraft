@@ -905,8 +905,8 @@ fn every_dab_stroke_refuses_a_box_it_cannot_copy() {
     ];
     for depth in DEPTHS {
         for (cmd, base) in &cases {
-            // Color Replacement refuses a 32 bit per channel image outright (see `color_replacement_modes_tests`).
-            if depth == 32 && *cmd == "paint.colorReplacement" {
+            // Color Replacement and the Background Eraser refuse a 32 bit per channel image outright (see `color_replacement_modes_tests`).
+            if depth == 32 && matches!(*cmd, "paint.colorReplacement" | "paint.backgroundEraser") {
                 continue;
             }
             let mut s = session(40, 20, depth, "rgb");

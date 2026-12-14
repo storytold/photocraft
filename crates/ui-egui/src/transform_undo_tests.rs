@@ -292,6 +292,7 @@ fn pictures_at(h: &Harness<'_, Box<PhotocraftApp>>, point: Pos2) -> Vec<TextureI
     fn visit(shape: &Shape, point: Pos2, textures: &mut Vec<TextureId>) {
         match shape {
             Shape::Vec(shapes) => shapes.iter().for_each(|shape| visit(shape, point, textures)),
+            Shape::PaintChunk(chunk) => chunk.iter().filter(|item| item.clip_rect.contains(point)).for_each(|item| visit(&item.shape, point, textures)),
             Shape::Mesh(mesh)
                 if mesh.texture_id != TextureId::default()
                     && mesh.indices.as_chunks::<3>().0.iter().any(|tri| triangle_contains(tri.map(|i| mesh.vertices[i as usize].pos), point)) =>

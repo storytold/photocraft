@@ -218,7 +218,7 @@ pub(super) fn path_delete(s: &mut Session, p: &Value) -> Result<Value> {
             .filter(|st| st.active_layer == Some(id))
             .and_then(|st| st.doc.layer(id))
             .filter(|layer| !matches!(&layer.content, LayerContent::Shape(_)))
-            .and_then(|_| crate::symmetry_cmds::symmetry_before_path_delete(s, "layer"));
+            .and_then(|_| crate::symmetry_cmds::symmetry_before_layer_path_delete(s));
         s.edit("Delete Path", |doc, _| {
             let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
             l.vector_mask.take().map(|_| ()).ok_or_else(|| EngineError::Other("layer has no vector mask".into()))

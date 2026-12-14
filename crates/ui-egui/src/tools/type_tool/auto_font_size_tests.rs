@@ -524,7 +524,10 @@ fn a_real_new_window_canvas_creates_type_at_its_own_zoom() {
     let edit = h.state().0.ui.text_edit.as_ref().expect("the window gesture created an editable text layer");
     let text = text_layer(&state.doc, LayerId(edit.layer)).unwrap();
     assert_eq!(text.char_runs()[0].style.size_pt, 25.0);
-    assert_eq!(h.state().0.ui.views[0].zoom, 1.0, "creation did not borrow or rewrite the main view");
+    // Working in the window made its view the document's front one, so `views[0]` holds that view now; the main view
+    // is kept under its own key.
+    let main = crate::canvas::document_windows::view_of(&h.state().0, crate::state::ViewKey::first(document)).expect("the main view");
+    assert_eq!(main.zoom, 1.0, "creation did not borrow or rewrite the main view");
 }
 
 #[test]

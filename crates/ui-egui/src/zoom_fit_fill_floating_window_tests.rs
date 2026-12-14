@@ -171,6 +171,12 @@ fn run(app: &mut PhotocraftApp, ctx: &Context, windows: &Windows, command: &str)
 fn fit_and_fill_size_the_floating_window_to_the_result_with_the_preference_on_and_off() {
     for resizes in [true, false] {
         let (mut app, ctx, windows) = floating(resizes);
+        // Float All opens the window about as large as the fitted image, so the user shrinks it to a small window first.
+        let opened = window_rect(&app, &windows);
+        *windows.borrow_mut().values_mut().next().unwrap() = Rect::from_min_size(opened.min, vec2(320.0, 260.0));
+        for _ in 0..6 {
+            pass(&mut app, &ctx, &windows);
+        }
         let small = window_rect(&app, &windows);
         let screen = vec2(SCREEN[0] as f32, SCREEN[1] as f32);
 

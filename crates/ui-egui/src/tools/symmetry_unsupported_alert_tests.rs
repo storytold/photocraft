@@ -78,7 +78,9 @@ fn the_first_mixer_stroke_under_a_symmetry_alerts_once_and_still_paints() {
     assert_eq!(symmetry_alerts(&app), 1, "the one with Don't show again");
     // Whether the reference's first stroke paints was not measured, so it keeps painting as before the alert (#21614).
     assert_eq!(steps(&app), before + 1, "one History state");
-    assert!(alpha(&app, 60, 50) > 0.5, "paints where dragged");
+    // The stroke starts painting at its first dab; the repeated dabs of the smoothing catching up at x 60 then
+    // pick up the empty layer under the brush, so the paint is not asserted further along.
+    assert!(alpha(&app, 41, 50) > 0.5, "paints where dragged");
     assert_eq!(alpha(&app, 140, 50), 0.0, "no mirrored stroke");
     let id = alerts(&app)[0];
     confirm(&mut app, id);

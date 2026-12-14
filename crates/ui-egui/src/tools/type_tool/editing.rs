@@ -896,8 +896,12 @@ mod indexed_commit_tests {
             let states_before = states(&app);
             app.run("layer.delete", json!({"layer": other.0})).unwrap();
             commit(&mut app);
-            assert!(app.ui.text_edit.is_none(), "{mode}: the commit ends the session");
             assert!(app.ui.status_error, "{mode}: the refusal is shown in the status bar");
+            // A commit the user makes in place keeps the editor for a retry (#17918); an end that is not theirs, as a
+            // tool switch is, ends the session with the type layer kept.
+            assert!(app.ui.text_edit.is_some(), "{mode}: the user's refused commit keeps the editor");
+            super::commit_ending(&mut app, false);
+            assert!(app.ui.text_edit.is_none(), "{mode}: the commit ends the session");
             assert_eq!(layers(&app), 1, "{mode}: the refused conversion keeps the typed layer");
             assert_eq!(text_layers(&app), 1, "{mode}: and it is still a type layer");
             assert!(selection(&app).is_none(), "{mode}: and selects nothing");

@@ -653,13 +653,15 @@ mod gradient_classic_indexed_alert_tests {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         let mut doc = Document::with_background("idx", Size::new(64, 64), ColorMode::Indexed, SampleType::U8, Color::WHITE);
         doc.color_table = Some(ColorTable { colors: vec![[0, 0, 0], [255, 255, 255]], transparent: None });
+        // New Layer is refused in this mode, so the document carries a masked layer, as a file can.
+        let mut layer = photocraft_doc::Layer::new("masked", photocraft_doc::LayerContent::Raster(photocraft_doc::Surface::new(doc.pixel_format())));
+        layer.mask = Some(photocraft_doc::LayerMask::reveal_all());
+        doc.layers.push(layer);
         app.session.add_document(doc, None);
-        app.run("layer.new.layer", serde_json::json!({})).unwrap();
         app.ui.tool = Tool::Gradient;
         app.ui.tool_options.gradient_classic = true;
         app.sync_views();
         assert_eq!(alert(&app, Tool::Gradient, false).as_deref(), Some(ALERT), "pixels are refused");
-        app.run("layer.layerMask.revealAll", serde_json::json!({})).unwrap();
         app.session.active_mut().unwrap().channel_view.target = photocraft_engine::channel_cmds::ChannelTarget::LayerMask;
         assert_eq!(alert(&app, Tool::Gradient, false), None, "a mask target keeps today's behaviour");
     }
@@ -689,13 +691,22 @@ mod gradient_classic_bitmap_alert_tests {
     #[test]
     fn classic_gradient_on_a_targeted_mask_in_bitmap_gets_no_alert() {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        app.run("file.new", json!({"width": 64, "height": 64, "mode": "bitmap", "background": "white"})).unwrap();
-        app.run("layer.new.layer", json!({})).unwrap();
+        let mut doc = photocraft_doc::Document::with_background(
+            "bmp",
+            photocraft_geom::Size::new(64, 64),
+            photocraft_color::ColorMode::Bitmap,
+            photocraft_color::SampleType::U8,
+            photocraft_color::Color::WHITE,
+        );
+        // New Layer is refused in this mode, so the document carries a masked layer, as a file can.
+        let mut layer = photocraft_doc::Layer::new("masked", photocraft_doc::LayerContent::Raster(photocraft_doc::Surface::new(doc.pixel_format())));
+        layer.mask = Some(photocraft_doc::LayerMask::reveal_all());
+        doc.layers.push(layer);
+        app.session.add_document(doc, None);
         app.ui.tool = Tool::Gradient;
         app.ui.tool_options.gradient_classic = true;
         app.sync_views();
         assert_eq!(alert(&app, Tool::Gradient, false).as_deref(), Some(ALERT), "pixels are refused");
-        app.run("layer.layerMask.revealAll", json!({})).unwrap();
         app.session.active_mut().unwrap().channel_view.target = photocraft_engine::channel_cmds::ChannelTarget::LayerMask;
         assert_eq!(alert(&app, Tool::Gradient, false), None, "a mask target keeps today's behaviour");
     }

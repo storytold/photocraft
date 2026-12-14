@@ -73,11 +73,13 @@ fn used_name_falls_back_to_its_position_with_its_values() {
     assert_eq!(all[5], ("Data Set 6".to_string(), Some("Gamma".to_string())));
 }
 
+/// The first column still feeds its variable, so an empty cell there is an empty value, which the import refuses.
 #[test]
-fn empty_first_column_value_is_numbered() {
+fn empty_first_column_value_is_refused_as_an_empty_value() {
     let mut s = session_with_variables();
-    import_data_sets_text(&mut s, "Title,Badge\n  ,x\n", &json!({"useFirstColumnForNames": true})).unwrap();
-    assert_eq!(sets(&s)[0].0, "Data Set 1");
+    let err = import_data_sets_text(&mut s, "Title,Badge\n  ,x\n", &json!({"useFirstColumnForNames": true})).unwrap_err().to_string();
+    assert!(err.contains("lacks a value"), "{err}");
+    assert!(s.active().unwrap().doc.variables.data_sets.is_empty());
 }
 
 #[test]

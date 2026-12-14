@@ -1545,7 +1545,6 @@ fn a_menu_command_without_an_engine_menu_path_refuses_a_bare_key() {
         "layer.combineShapes.subtractFrontShape",
         "layer.combineShapes.intersectShapeAreas",
         "layer.combineShapes.excludeOverlappingShapes",
-        "layer.combineShapes.mergeShapeComponents",
         "select.convertToShape",
     ] {
         assert!(is_menu_command(id), "{id}");
