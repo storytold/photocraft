@@ -830,10 +830,15 @@ impl PhotocraftApp {
     /// with an alpha channel or transparency, else 24; a DDS texture's: uncompressed without
     /// mipmaps; a JPEG's: the file's own quality, Baseline). Automation saves never prompt.
     pub fn save_automation_with(&mut self, path: Option<String>, choices: FormatChoices) -> Result<Value, String> {
-        self.save_automation_typed(path, choices).map_err(|error| error.to_string())
+        self.save_automation_typed(path, choices, None).map_err(|error| error.to_string())
     }
 
-    pub(crate) fn save_automation_typed(&mut self, path: Option<String>, choices: FormatChoices) -> photocraft_engine::Result<Value> {
+    pub(crate) fn save_automation_typed(
+        &mut self,
+        path: Option<String>,
+        choices: FormatChoices,
+        quality_percent: Option<u8>,
+    ) -> photocraft_engine::Result<Value> {
         use photocraft_engine::EngineError;
         use photocraft_engine::error::AutomationErrorCode;
 
@@ -851,7 +856,12 @@ impl PhotocraftApp {
         let reply = |path: &str, warnings: &[String]| json!({"path": path, "warnings": warnings});
         // Only the target is granted: a linked smart object's stored path is document data, so
         // PSD export writes that layer as pixels instead of embedding the file.
-        let settings = ExportSettings { read_linked_files: false, ..choices.apply(self.save_settings()) };
+        let mut settings = ExportSettings { read_linked_files: false, ..choices.apply(self.save_settings()) };
+        if let Some(quality) = quality_percent {
+            settings.jpeg_quality = Some(quality);
+            settings.webp_quality = Some(quality);
+            settings.webp_lossless = false;
+        }
         // #2017: the File › Save worker path, so the encode doesn't block the frame loop.
         if self.background_jobs
             && let Some(save) = self.services.automation_save.clone()

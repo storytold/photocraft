@@ -38,6 +38,8 @@ pub mod file_open;
 pub mod frame_stages;
 pub mod gpu_memo;
 pub mod gpu_status;
+#[cfg(windows)]
+pub mod update_file_claims;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod gpu_tests {
     mod full_res_preview;
@@ -420,6 +422,7 @@ pub struct PhotocraftApp {
     /// Whether the main window was maximized when it was last seen in Standard Screen Mode: a launch after a quit in a
     /// full-screen mode opens the window as it was before that mode (`services.save_window`, #19901).
     standard_maximized: bool,
+    last_pencil_auto_erase: Option<canvas::strokes::PencilAutoEraseEndpoint>,
     /// Position and pen pressure at the last stroke's endpoint: ⇧-click interpolates from them (#178, #2827).
     last_stroke_end: Option<(DocId, [f64; 3])>,
     pencil_auto_erase_chain: Option<canvas::strokes::PencilAutoEraseChain>,
@@ -825,6 +828,8 @@ mod artboard_from_group_tool_tests;
 #[cfg(test)]
 mod artboards_to_files_background_tests;
 #[cfg(test)]
+mod auto_blend_dialog_sticky_tests;
+#[cfg(test)]
 mod background_eraser_tolerance_field_tests;
 #[cfg(test)]
 mod batch_stop_for_errors_tests;
@@ -842,6 +847,10 @@ mod brush_preset_tool_switch_tests;
 mod burn_bar_angle_pressure_tests;
 #[cfg(test)]
 mod cam_no_pixels_alert_tests;
+#[cfg(test)]
+mod define_custom_shape_menu_state_tests;
+#[cfg(test)]
+mod dodge_airbrush_bar_tests;
 #[cfg(test)]
 mod dodge_bar_angle_pressure_tests;
 #[cfg(test)]
@@ -871,7 +880,11 @@ mod paths_scroll_tests;
 #[cfg(test)]
 mod pattern_stamp_bar_controls_tests;
 #[cfg(test)]
+mod pencil_behind_clear_refused_tests;
+#[cfg(test)]
 mod pencil_pressure_toggles_tests;
+#[cfg(test)]
+mod rasterize_prompt_smart_fill_history_name_tests;
 #[cfg(test)]
 mod sharpen_bar_pressure_size_tests;
 #[cfg(test)]
@@ -1220,6 +1233,9 @@ mod type_options_style_wheel_tests;
 mod gradient_behind_mode_bar_tests;
 
 #[cfg(test)]
+mod gradient_behind_greyed_per_layer_tests;
+
+#[cfg(test)]
 mod options_bar_percent_arrow_repeat_tests;
 #[cfg(test)]
 mod options_bar_percent_slider_popup_tests;
@@ -1302,6 +1318,8 @@ mod artboards_to_files_types_tests;
 #[cfg(test)]
 mod artboards_to_pdf_reverse_tests;
 #[cfg(test)]
+mod artboards_to_pdf_run_messages_tests;
+#[cfg(test)]
 mod browse_field_tests;
 #[cfg(test)]
 mod eraser_history_mask_missing_layer_tests;
@@ -1316,9 +1334,13 @@ mod layer_comps_to_files_destination_tests;
 #[cfg(test)]
 mod layer_comps_to_files_index_dialog_tests;
 #[cfg(test)]
+mod layer_comps_to_files_layout_tests;
+#[cfg(test)]
 mod layer_comps_to_files_remember_tests;
 #[cfg(test)]
 mod layer_comps_to_files_selected_tests;
+#[cfg(test)]
+mod layers_to_files_labels_tests;
 #[cfg(test)]
 mod select_and_mask_button_tests;
 #[cfg(test)]

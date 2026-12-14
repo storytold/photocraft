@@ -303,7 +303,7 @@ fn invoke_shell_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
     }
     // Save for Web's dialog would export the committed document, not the open Free Transform (#6737).
     if id == crate::transform_tool::SAVE_FOR_WEB
-        && let Some(r) = crate::transform_tool::intercept(app, id)
+        && let Some(r) = crate::transform_tool::intercept(app, id, params)
     {
         return Some(r);
     }
@@ -528,7 +528,8 @@ fn no_document(message: &str) -> EngineError {
 
 fn invoke_document_command(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<EngineResult<Value>> {
     match id {
-        // The menu opens Rename Layers for a multi-selection and renames a single layer in place (#11828).
+        // Layer › Rename Layer from a menu starts in-place renaming in the Layers panel; with several
+        // layers selected it opens Rename Layers, which names them all (#11828).
         "layer.renameLayer" if params.get("name").is_none() => Some((|| {
             if params.get("layer").is_none()
                 && let Some(dialog) = crate::dialogs::rename_layers_ui::open(app)
@@ -567,6 +568,7 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
     if id == "layer.frame.convert" && params.as_object().is_none_or(|o| o.is_empty()) {
         return frame_convert_dialog(app, id);
     }
+
     // Artboard from Group from the menu makes the Artboard tool current, its bar showing the new board, as in Photoshop
     // (#14563). Run through the engine, an action or the control channel's command, the tool stays.
     if id == "layer.new.artboardFromGroup" {
@@ -747,14 +749,16 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
             crate::transform_tool::begin_selection(app, ctx).map(|_| transform_reply(app)).map_err(EngineError::Other)
         }
         // With path components selected, Copy copies them, not the layer (#7321).
-        "edit.copy" if params.as_object().is_none_or(|o| o.is_empty()) && crate::path_components::copies(app) => crate::path_components::copy(app),
+        "edit.copy" if params.as_object().is_none_or(|o| o.is_empty()) && crate::path_components::copies(app) => {
+            crate::path_components::copy(app).map_err(EngineError::Other)
+        }
         "edit.paste" if app.session.active().is_some() && params.as_object().is_none_or(|o| o.is_empty()) => {
             // An image copied in another app since the path components is newer: it is read first.
             let read = app.import_os_clipboard();
             // While a Copy job still runs, the pixels it makes are the newer copy: Paste waits for
             // it (the busy error from the read) rather than pasting the older components.
             if app.session.clipboard_busy().is_none() && crate::path_components::pastes(app) {
-                return crate::path_components::paste(app);
+                return crate::path_components::paste(app).map_err(EngineError::Other);
             }
             read.map_err(EngineError::Other)?;
             // The engine centres on an active selection first. Without one, a visible in-app
@@ -781,7 +785,7 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
         "edit.pasteSpecial.pasteInPlace" if app.session.active().is_some() && params.as_object().is_none_or(|o| o.is_empty()) => {
             let read = app.import_os_clipboard();
             if app.session.clipboard_busy().is_none() && crate::path_components::pastes(app) {
-                return crate::path_components::paste(app);
+                return crate::path_components::paste(app).map_err(EngineError::Other);
             }
             read.map_err(EngineError::Other)?;
             app.clip_read_for_paste = true;

@@ -46,7 +46,14 @@ impl PhotocraftApp {
             self.session.authorize = gate;
         }
         let hint = crate::smart_objects_edit_contents_hint::before(self, id);
+        // Canvas Size opens on the extension colour of the last run, with or without its dialog (#14581).
+        let extension = (id == "image.canvasSize").then(|| crate::sizing::canvas_extension_of_params(&params));
+        let journal_from = self.session.journal.len();
         let result = self.run_command_typed(id, params);
+        // A run from an action, a script or the control channel updates the dialog it skipped (#14209).
+        if result.is_ok() {
+            crate::filter_dialog::remember_runs(self, journal_from);
+        }
         if let (Some(documents), Ok(reply)) = (hint, &result) {
             crate::smart_objects_edit_contents_hint::after(self, documents, reply);
         }
@@ -60,6 +67,9 @@ impl PhotocraftApp {
             && let Ok(reply) = &result
         {
             notices::io_result_warnings(self, reply, tl!("Embedded the linked Smart Object"));
+        }
+        if let Some(color) = extension.filter(|_| result.is_ok()) {
+            crate::sizing::note_canvas_extension(self, color);
         }
         // An explicit channel target (⌘2, ⌘\, ⌘3…) decides what the Layers panel targets too:
         // ⌘2 after the mask was targeted goes back to the layer's pixels.
@@ -92,15 +102,44 @@ impl PhotocraftApp {
         result
     }
 
+    /// An explicit color command that ends the Pencil's Auto Erase chain when it succeeds.
+    pub(crate) fn color_command_resets_pencil_chain(id: &str, params: &Value) -> bool {
+        matches!(id, "tools.swapColors" | "tools.defaultColors" | "swatches.use")
+            || (id == "tools.setColors"
+                && ["foreground", "background", "foregroundCmyk", "backgroundCmyk"].into_iter().any(|role| params.get(role).is_some_and(|v| !v.is_null())))
+    }
+
+    /// A command that ends the Pencil's Auto Erase chain when it succeeds: an explicit color
+    /// command, or an added sampler (view state, so it does not advance document History).
+    pub(crate) fn command_resets_pencil_chain(id: &str, params: &Value) -> bool {
+        id == "view.colorSamplers.add" || Self::color_command_resets_pencil_chain(id, params)
+    }
+
+    /// Whether a script's reply holds a successful step that ends the chain: a script runs its
+    /// steps on the session, past [`Self::run_command`]. The reply has no step parameters, so a
+    /// `tools.setColors` step counts only through the colors the endpoint captures.
+    pub(crate) fn script_resets_pencil_chain(reply: &Value) -> bool {
+        reply["results"].as_array().is_some_and(|steps| {
+            steps.iter().filter(|step| step.get("error").is_none()).any(|step| {
+                let id = step["command"].as_str().unwrap_or_default();
+                Self::command_resets_pencil_chain(id, &Value::Null) || (id == "file.scripts.browse" && Self::script_resets_pencil_chain(&step["result"]))
+            })
+        })
+    }
+
     pub(crate) fn run_command(&mut self, id: &str, params: Value) -> Result<Value, String> {
         self.run_command_typed(id, params).map_err(|error| error.to_string())
     }
 
     fn run_command_typed(&mut self, id: &str, params: Value) -> EngineResult<Value> {
+        let resets_pencil_chain = Self::command_resets_pencil_chain(id, &params);
         let selected = crate::tool_feedback::has_selection(self);
         self.run_depth += 1;
         let r = self.run_command_at_depth(id, params);
         self.run_depth -= 1;
+        if r.as_ref().is_ok_and(|reply| resets_pencil_chain || (id == "file.scripts.browse" && Self::script_resets_pencil_chain(reply))) {
+            self.last_pencil_auto_erase = None;
+        }
         // A new symmetry ends the sessions that frame the one it replaced, so their move can't land
         // on it: the handles and a Transform Symmetry box. A command that fails keeps them.
         if r.is_ok() && matches!(id, "paint.setSymmetry" | "paint.symmetryFromPath" | "paint.symmetryDisable" | "paint.symmetryLastUsed") {
@@ -131,6 +170,9 @@ impl PhotocraftApp {
         {
             authorize(id, &params)?;
         }
+        // An empty Type Mask ends before another command records its step, so its hidden working
+        // layer doesn't stay behind (#12089).
+        crate::type_tool::end_empty_mask_before(self, id, &params);
         // A new layer while Free Transform is open applies the transform first, as Photoshop does
         // (#5667): History reads the transform (or Place Embedded), then New Layer. Only for a
         // command that can run; a transform refused or still being applied keeps the box open and
@@ -170,7 +212,7 @@ impl PhotocraftApp {
         {
             return Err(EngineError::Other(tl!("Commit or cancel the transform first").into()));
         }
-        if let Some(r) = transform_tool::intercept(self, id) {
+        if let Some(r) = transform_tool::intercept(self, id, &params) {
             return r.map_err(EngineError::Other);
         }
         if let Some(r) = crate::crop_ui::intercept(self, id) {
@@ -507,6 +549,8 @@ impl PhotocraftApp {
     /// Reconciles canvas view state with open documents in the session.
     pub fn sync_views(&mut self) {
         self.sync_document_snap();
+        // The Layers panel filter belongs to the active document (#10877).
+        crate::layer_filter_ui::per_document::follow_document(self);
         // The Paths panel selection and canvas context menu belong to the active document.
         // Ordinary edits replace the snapshot and advance its revision; a replaced snapshot
         // without a newer revision is a reopened document, even with the same ID.
@@ -536,6 +580,10 @@ impl PhotocraftApp {
         if !same_document {
             self.ui.selected_path = None;
             self.ui.canvas_tool_menu = None;
+        }
+        // A document that greys the Gradient tool's mode resets it to Normal as it becomes active (#17543).
+        if document.as_ref().map(|d| d.0) != self.path_document.as_ref().map(|d| d.0) {
+            crate::tools::gradient_ui::reset_greyed_mode(self);
         }
         self.path_document = document;
         vector_ui::cancel_stale_pen(self);

@@ -169,7 +169,7 @@ pub(crate) mod params {
             cancel: Some(filter_dialog::cancel),
             ..ParamFamily::new(|key| key == contact_sheet_ui::COMMAND, contact_sheet_ui::run)
         },
-        ParamFamily { cancel: Some(filter_dialog::cancel), ..ParamFamily::new(file_forms::owns, file_forms::run) },
+        ParamFamily { check: Some(file_forms::check), cancel: Some(filter_dialog::cancel), ..ParamFamily::new(file_forms::owns, file_forms::run) },
         ParamFamily { listing: Some(stack_dialog::listing), ..ParamFamily::new(stack_dialog::owns, stack_dialog::run) },
         ParamFamily { footer: Some(super::hdr_sources_dialog::footer), ..ParamFamily::new(super::hdr_sources_dialog::owns, super::hdr_sources_dialog::run) },
         ParamFamily::new(super::hdr_manual_ev::owns, super::hdr_manual_ev::run),
@@ -199,11 +199,18 @@ pub(crate) mod params {
             cancel: Some(filter_dialog::cancel),
             ..ParamFamily::new(|key| key == crate::view_cmds::dialogs::DATA_SETS, crate::view_cmds::dialogs::data_sets_run)
         },
-        // Layer Comps to Files holds OK until its destination is judged, so a refusal leaves the dialog open (#13953).
+        // Layer Comps to Files holds OK until its destination is judged, so a refusal leaves the dialog open (#13953);
+        // Layers to Files the same (#13969).
         ParamFamily {
             check: Some(crate::view_cmds::dialogs::comps_destination_check),
             cancel: Some(filter_dialog::cancel),
-            ..ParamFamily::new(|key| key == "file.export.layerCompsToFiles", filter_dialog::run)
+            ..ParamFamily::new(|key| matches!(key, "file.export.layerCompsToFiles" | "file.export.layersToFiles"), filter_dialog::run)
+        },
+        // Artboards to PDF keeps its dialog open on a destination that does not exist (#13657).
+        ParamFamily {
+            check: Some(crate::view_cmds::dialogs::artboards_pdf_destination_check),
+            cancel: Some(filter_dialog::cancel),
+            ..ParamFamily::new(|key| key == "file.export.artboardsToPdf", filter_dialog::run)
         },
         ParamFamily { cancel: Some(filter_dialog::cancel), ..ParamFamily::new(crate::view_cmds::dialogs::is_form, filter_dialog::run) },
         crate::prefs_ui::PRESETS_FAMILY,
@@ -446,8 +453,8 @@ pub(crate) mod params {
             {
                 dialog.answer_color(&row, colour);
             }
-            if let Some(request) = path {
-                start_pick(app, ctx, id, file_forms::with_pick_defaults(key.as_deref(), request));
+            if let Some(request) = path.or_else(|| file_forms::droplet_path_request(key.as_deref(), footer.as_deref())) {
+                start_pick(app, ctx, id, request);
             }
             if let Some(request) = dropper {
                 canvas_input::arm_dropper(app, id, request.key);
@@ -577,6 +584,8 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     disk_change_prompt::answer,
     rasterize_prompt::answer,
     crate::tools::perspective_crop_ui::answer,
+    crate::tools::perspective_crop_ui::switch_answer,
+    crate::tools::perspective_crop_ui::invalid_answer,
     live_shape_prompt::answer,
     video_transform_prompt::answer,
     crate::menus::invoke::answer_point_overflow,
@@ -963,6 +972,8 @@ pub mod camera_raw_ui;
 pub(crate) mod canvas_input;
 pub mod channel_options_ui;
 #[cfg(test)]
+mod color_lookup_dialog_tests;
+#[cfg(test)]
 mod color_lookup_no_remember_tests;
 #[cfg(test)]
 mod color_lookup_order_ui_tests;
@@ -979,6 +990,8 @@ pub(crate) mod contact_sheet_ui;
 pub mod count_group_name_ui;
 pub mod credits;
 pub mod dds_options_ui;
+#[cfg(test)]
+mod define_brush_name_dialog_tests;
 mod define_name;
 mod define_pattern_dialog;
 #[cfg(test)]
@@ -990,6 +1003,8 @@ pub mod delete_layer_prompt;
 pub mod discard_ui;
 pub mod disk_change_prompt;
 pub mod distort_ui;
+#[cfg(test)]
+mod droplet_ok_validation_tests;
 #[cfg(test)]
 mod duplicate_layer_layout_tests;
 #[cfg(test)]

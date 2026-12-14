@@ -574,7 +574,21 @@ impl ActionRunner for ShellRunner<'_> {
             }
             // An explicit vector paste needs the original OS source, not just an old pixel copy.
             "edit.paste" if p.get("as").is_some() => app.run_typed(id, p.clone()),
-            _ => app.session.execute(id, p.clone()),
+            // The same successful-command rule as `run_command`, which these steps bypass.
+            _ => {
+                let r = app.session.execute(id, p.clone());
+                if let Ok(reply) = &r
+                    && (PhotocraftApp::command_resets_pencil_chain(id, &p) || (id == "file.scripts.browse" && PhotocraftApp::script_resets_pencil_chain(reply)))
+                {
+                    app.last_pencil_auto_erase = None;
+                }
+                // A Canvas Size step that runs without its dialog sets the colour the dialog opens on, as the same
+                // run from `PhotocraftApp::run` does (CodeRabbit on #16146).
+                if id == "image.canvasSize" && r.is_ok() {
+                    crate::sizing::note_canvas_extension(app, crate::sizing::canvas_extension_of_params(&p));
+                }
+                r
+            }
         };
         // A called action that paused for a dialog continues here after it once confirmed.
         self.after_call(action, i, id, result, target)
@@ -1272,7 +1286,11 @@ pub fn resume(app: &mut PhotocraftApp, token: u64) -> Result<(), String> {
     // A dialog's own step runs on its confirm; a paced wait's step already ran and was counted.
     let own = u64::from(!paused.timed);
     app.session.authorize = gate;
+    let journal_from = app.session.journal.len();
     let mut played = play_owned(app, &params, owner, inner, &mut PlaybackBudget::new()).map_err(|error| error.to_string());
+    // The steps played after the pause run outside `PhotocraftApp::run`, so the dialogs they skipped
+    // are updated here, as for a step played before it (#14209). A failed step journaled nothing.
+    crate::filter_dialog::remember_runs(app, journal_from);
     // Paused again at a later dialog of the same call: that dialog carries the rest of the set.
     if let Ok(v) = &played
         && let Some(dialog) = v.get("paused").and_then(waiting_dialog)
