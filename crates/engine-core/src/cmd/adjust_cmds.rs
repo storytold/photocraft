@@ -500,7 +500,7 @@ pub(crate) const COLOR_BALANCE_ID: &str = "image.adjustments.colorBalance";
 /// Color Balance's refusal for an unavailable document or target.
 pub(crate) const COLOR_BALANCE_UNAVAILABLE: &str = "The command \"Color Balance\" is not currently available.";
 /// Color Balance's refusal for an empty pixel layer.
-pub(crate) const COLOR_BALANCE_EMPTY: &str = "Could not complete the Color Balance command because the active layer is empty.";
+pub const COLOR_BALANCE_EMPTY: &str = "Could not complete the Color Balance command because the active layer is empty.";
 
 pub(crate) fn color_balance_enabled(s: &Session) -> std::result::Result<(), String> {
     let p = crate::channel_cmds::inject_target(s, COLOR_BALANCE_ID, Value::Null);
