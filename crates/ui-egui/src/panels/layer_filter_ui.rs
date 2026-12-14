@@ -181,4 +181,6 @@ mod psd_embedded_smart_tests;
 mod smart_linked_excludes_missing_tests;
 
 #[cfg(test)]
+mod smart_library_button_tests;
+#[cfg(test)]
 mod smart_out_of_date_button_tests;
