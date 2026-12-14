@@ -185,7 +185,7 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
     };
 
     if let AdjustValue::Exposure { manual, .. } = &mut committed {
-        *manual = super::exposure_presets::is_manual(app, ui, id, adj);
+        *manual = super::exposure_presets::is_manual(app, id);
     }
 
     let mut record = match app.adjust_session.take() {
@@ -266,7 +266,7 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
                 if commit(app, id, &mut record, &committed, after, &vcx, key)
                     && let AdjustValue::Exposure { manual, .. } = after
                 {
-                    super::exposure_presets::remember(app, ui, id, *manual);
+                    super::exposure_presets::remember(app, id, *manual);
                 }
             }
             EditEvent::Cancel { .. } => app.live_adjust = None,
@@ -317,12 +317,8 @@ fn commit(
     vcx: &ValueCx,
     coalesce: Option<String>,
 ) -> bool {
-    let changed = match (committed, value) {
-        (AdjustValue::Exposure { values: before, .. }, AdjustValue::Exposure { values: after, .. }) => before != after,
-        _ => value != committed,
-    };
     let mut accepted = true;
-    if changed {
+    if value != committed {
         let rev = app.session.active().map(|s| s.revision);
         let mut params = values::to_params(value, vcx, true);
         // A point curve's params leave `pencil` out, and the engine then keeps the layer's own mode: say it, so Edit

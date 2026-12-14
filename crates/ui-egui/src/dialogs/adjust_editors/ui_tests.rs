@@ -140,6 +140,30 @@ fn sliders(h: &Harness<'_, Box<PhotocraftApp>>) -> Vec<Rect> {
 }
 
 #[test]
+fn exposure_label_follows_the_edited_state_across_a_branch_and_purge() {
+    let mut h = app_harness("exposure", "rgb", 16);
+    let (id, _) = layer(&h);
+    h.state_mut().run("history.options", json!({"allowNonLinearHistory":true})).unwrap();
+    for preset in ["+1 EV", "Custom", "+2 EV"] {
+        let steps = history_len(&h);
+        h.get_by_role_and_label(Role::ComboBox, "Preset").click();
+        h.run_steps(3);
+        h.get_by_label(preset).click();
+        h.run_steps(4);
+        assert_eq!(history_len(&h), steps + 1, "{preset}");
+    }
+    for (action, label) in [("edit.undo", "Custom"), ("edit.undo", "+1 EV"), ("edit.redo", "Custom")] {
+        h.state_mut().run(action, json!({})).unwrap();
+        h.run_steps(4);
+        assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Preset").value().as_deref(), Some(label));
+    }
+    h.state_mut().run("layer.renameLayer", json!({"layer":id.0, "name":"Branch"})).unwrap();
+    h.state_mut().run("edit.purge.histories", json!({})).unwrap();
+    h.run_steps(4);
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Preset").value().as_deref(), Some("Custom"));
+}
+
+#[test]
 fn exposure_presets_are_undoable_and_manual_entries_are_custom() {
     fn shown(h: &Harness<'_, Box<PhotocraftApp>>) -> Option<String> {
         h.get_by_role_and_label(Role::ComboBox, "Preset").value()

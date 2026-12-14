@@ -89,7 +89,9 @@ impl PhotocraftApp {
     pub(crate) fn run_command(&mut self, id: &str, params: Value) -> Result<Value, String> {
         let selected = crate::tool_feedback::has_selection(self);
         self.run_depth += 1;
+        let exposure = crate::adjust_editors::exposure_presets::current(self);
         let r = self.run_command_at_depth(id, params);
+        crate::adjust_editors::exposure_presets::inherit(self, exposure);
         self.run_depth -= 1;
         // A new symmetry ends the sessions that frame the one it replaced, so their move can't land
         // on it: the handles and a Transform Symmetry box. A command that fails keeps them.

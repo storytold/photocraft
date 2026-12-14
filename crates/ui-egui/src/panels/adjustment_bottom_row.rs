@@ -64,7 +64,7 @@ fn follow(app: &mut PhotocraftApp, id: LayerId) -> bool {
 pub(crate) fn row(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj: &Adjustment) {
     let changed = follow(app, id);
     let exposure = matches!(adj, Adjustment::Exposure { .. });
-    let can_reset = changed || (exposure && crate::adjust_editors::exposure_presets::is_manual(app, ui, id, adj));
+    let can_reset = changed || (exposure && crate::adjust_editors::exposure_presets::is_manual(app, id));
     let Some((clipped, visible)) = app.session.active().and_then(|s| s.doc.layer(id).map(|l| (l.clipped, l.visible))) else { return };
     let reset = ui.horizontal(|ui| {
         let clip_tip = if clipped {
@@ -109,7 +109,7 @@ pub(crate) fn row(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj: 
         // Photoshop's two-step Reset where measured (Color Balance), else the defaults.
         let params = crate::adjust_editors::layer_reset(app, id, adj);
         if app.run("layer.setAdjustment", params).is_ok() && exposure {
-            crate::adjust_editors::exposure_presets::remember(app, ui, id, false);
+            crate::adjust_editors::exposure_presets::remember(app, id, false);
         }
         app.live_adjust = None;
         if matches!(adj, Adjustment::BlackWhite { .. }) {

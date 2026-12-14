@@ -10,7 +10,7 @@ use craft::ui::form::Field;
 use craft::ui::pickers::Select;
 use craft::ui::runtime::env::Env;
 use egui::{Id, Ui};
-use photocraft_doc::{Adjustment, LayerContent, LayerId};
+use photocraft_doc::{LayerContent, LayerId};
 
 use super::AdjustValue;
 use crate::PhotocraftApp;
@@ -19,52 +19,56 @@ use crate::PhotocraftApp;
 const STOPS: [f64; 5] = [0.0, -2.0, -1.0, 1.0, 2.0];
 const CUSTOM: usize = STOPS.len();
 
-fn history_key(source: u64, layer: LayerId) -> Id {
-    Id::unique(("exposure-preset-history", source, layer))
+// Only manual labels need storage. A preset is derived from the adjustment.
+type ManualLayers = HashMap<u64, HashSet<LayerId>>;
+
+pub(crate) fn current(app: &PhotocraftApp) -> Option<(Id, u64)> {
+    let st = app.session.active_tracked()?;
+    Some((Id::unique(("exposure-preset-history", st.source())), st.history.row_id(st.history.past_len())?))
 }
 
-fn record(st: &photocraft_engine::DocState, labels: &mut HashMap<u64, bool>, id: u64, manual: bool) {
-    if labels.insert(id, manual).is_none() && !st.history.is_cleared() && labels.len() > st.history.row_ids().count() {
-        let retained: HashSet<_> = st.history.row_ids().collect();
-        labels.retain(|id, _| retained.contains(id));
+/// A non-linear edit can put former redo rows between its source and its result.
+/// Carry the source labels when the command records a row, even with Properties hidden.
+pub(crate) fn inherit(app: &PhotocraftApp, from: Option<(Id, u64)>) {
+    let Some((key, row)) = current(app) else { return };
+    let Some((source, old)) = from else { return };
+    if source != key || row == old {
+        return;
     }
+    let Some(st) = app.session.active() else { return };
+    let Some(before) = st.history.recorded_before() else { return };
+    app.ctx().data_mut(|data| {
+        let labels = data.get_temp_mut_or_default::<ManualLayers>(key);
+        if let Some(mut manual) = labels.get(&old).cloned() {
+            manual.retain(|&layer| {
+                matches!((before.layer(layer), st.doc.layer(layer)), (Some(a), Some(b))
+                    if matches!((&a.content, &b.content), (LayerContent::Adjustment(x), LayerContent::Adjustment(y)) if x == y))
+            });
+            if !manual.is_empty() {
+                labels.entry(row).or_insert(manual);
+            }
+        }
+        if labels.len() > st.history.past_len() + 1 {
+            let kept: HashSet<_> = st.history.kept_ids().collect();
+            labels.retain(|id, _| kept.contains(id));
+        }
+    });
 }
 
-/// The label associated with these settings. Unrelated history steps can inherit the label
-/// while the settings on this layer stay the same.
-pub(crate) fn is_manual(app: &PhotocraftApp, ui: &Ui, layer: LayerId, adjustment: &Adjustment) -> bool {
-    let Some(st) = app.session.active_tracked() else { return false };
-    let key = history_key(st.source(), layer);
-    ui.data_mut(|data| {
-        let labels = data.get_temp_mut_or_default::<HashMap<u64, bool>>(key);
-        if labels.is_empty() {
-            return false;
-        }
-        let current = st.history.past_len();
-        let manual = (0..=current)
-            .rev()
-            .take_while(|&row| {
-                row == current
-                    || st.history.state(row).is_some_and(|doc| {
-                        doc.layer(layer).is_some_and(|layer| matches!(&layer.content, LayerContent::Adjustment(value) if value == adjustment))
-                    })
-            })
-            .find_map(|row| labels.get(&st.history.row_id(row)?).copied())
-            .unwrap_or(false);
-        if manual && let Some(id) = st.history.row_id(current) {
-            record(st, labels, id, true);
-        }
-        manual
-    })
+pub(crate) fn is_manual(app: &PhotocraftApp, layer: LayerId) -> bool {
+    let Some((key, row)) = current(app) else { return false };
+    app.ctx().data_mut(|data| data.get_temp_mut_or_default::<ManualLayers>(key).get(&row).is_some_and(|layers| layers.contains(&layer)))
 }
 
-/// Remember whether a Properties edit chose a preset or entered the same values manually.
-pub(crate) fn remember(app: &PhotocraftApp, ui: &Ui, layer: LayerId, manual: bool) {
-    let Some(st) = app.session.active_tracked() else { return };
-    let Some(current) = st.history.row_id(st.history.past_len()) else { return };
-    ui.data_mut(|data| {
-        let labels = data.get_temp_mut_or_default::<HashMap<u64, bool>>(history_key(st.source(), layer));
-        record(st, labels, current, manual);
+pub(crate) fn remember(app: &PhotocraftApp, layer: LayerId, manual: bool) {
+    let Some((key, row)) = current(app) else { return };
+    app.ctx().data_mut(|data| {
+        let labels = data.get_temp_mut_or_default::<ManualLayers>(key);
+        if manual {
+            labels.entry(row).or_default().insert(layer);
+        } else if let Some(layers) = labels.get_mut(&row) {
+            layers.remove(&layer);
+        }
     });
 }
 
