@@ -710,7 +710,7 @@ impl PhotocraftApp {
             for id in new_docs {
                 // A document already in a floating window keeps it.
                 if !crate::view_cmds::document_is_floating(self, id) {
-                    crate::view_cmds::invoke(self, &ctx, "window.arrange.floatInWindow", &json!({"document": id.0}));
+                    crate::view_cmds::invoke(self, &ctx, "window.arrange.floatInWindow", &json!({"document": id.0, "opening": true}));
                 }
             }
         }

@@ -245,7 +245,6 @@ pub(super) fn arrange(app: &mut PhotocraftApp, k: &str, p: &Value) -> Result<Val
 fn consolidate_all_to_tabs(app: &mut PhotocraftApp) {
     let active = app.session.active().map(|st| st.doc.id);
     let in_pane_order = joins_in_pane_order(&app.ui.document_windows, active);
-    eprintln!("DBG active {active:?} pane {in_pane_order} floating {:?} b2f {:?} docked {:?}", app.ui.document_windows.floating.iter().map(|(g,_)|(g.id,g.documents.clone())).collect::<Vec<_>>(), crate::canvas::document_windows::floating_back_to_front(app), app.ui.document_windows.docked.iter().map(|g|g.documents.clone()).collect::<Vec<_>>());
     if in_pane_order {
         strip_in_session_order(app);
         let back_to_front = crate::canvas::document_windows::floating_back_to_front(app);
@@ -326,7 +325,12 @@ fn float_in_window(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> 
     let space = space(app);
     // A document alone in a floating window keeps the window where it is.
     let kept = app.ui.document_windows.floating.iter().find(|(group, _)| group.documents == [id]).map(|(_, rect)| *rect);
-    let size = kept.map_or_else(|| float_size(app, idx, space.area.size()), |rect| rect.size());
+    // A document that opens in its own window (the Open documents as tabs preference off) keeps the picture's size.
+    let opening = p.get("opening").and_then(Value::as_bool).unwrap_or(false);
+    let size = kept.map_or_else(
+        || if opening { initial_size(app.session.documents()[idx].doc.size, space.area.size(), app.ctx().pixels_per_point()) } else { float_size(app, idx, space.area.size()) },
+        |rect| rect.size(),
+    );
     let min = match (position, kept) {
         (Some([x, y]), _) => egui::pos2(x, y),
         (None, Some(rect)) => rect.min,
@@ -340,7 +344,7 @@ fn float_in_window(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> 
     } else if kept.is_none() && app.document_arrange_area.is_none() {
         app.pending_float_placement.push(window);
     }
-    if position.is_none() {
+    if position.is_none() && !opening {
         show_last_tab(app);
     }
     app.session.set_active(idx);
