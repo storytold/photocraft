@@ -278,6 +278,11 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     tweak(&mut rules, raw_workflow_presets::WORKFLOW_PRESETS, |r| r.hidden().keep_on_reset());
     // The favourite fonts are the user's library, not a Type setting.
     tweak(&mut rules, "type.favoriteFonts", |r| r.keep_on_reset());
+    // #17388: the two older Tooltips keys belong to the Notifications page's one switch, so Reset Section on
+    // Interface or Tools must not carry them back to on (their write would turn Tooltips on again).
+    for path in ["interface.showTooltips", "tools.showTooltips"] {
+        tweak(&mut rules, path, |r| r.keep_on_reset());
+    }
 
     // JPEG, PNG and WebP have independent settings; unrelated format controls stay out of view.
     tweak(&mut rules, "export.pngSmallerFile", |r| r.shown_when("export.quickExportFormat", "png"));

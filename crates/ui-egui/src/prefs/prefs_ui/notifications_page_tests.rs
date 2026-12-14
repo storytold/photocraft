@@ -495,6 +495,28 @@ fn an_unrelated_write_after_a_reset_of_the_old_sections_keeps_tooltips_off() {
     assert_eq!(draft(&app, "notifications.showTooltips"), Some(json!(false)), "the page still paints off");
 }
 
+/// Reset Section on Interface or Tools in the window, then OK, leaves Tooltips off: the two older keys
+/// are hidden rows of the Notifications switch, not settings of those pages.
+#[test]
+fn reset_section_on_the_old_pages_keeps_tooltips_off() {
+    for section in ["interface", "tools"] {
+        let (app, files) = app_with_json(&json!({
+            "notifications": {"showTooltips": false},
+            "interface": {"showTooltips": false},
+            "tools": {"showTooltips": false},
+        }));
+        drop(app);
+        let mut h = prefs_harness(&files, section);
+        h.get_by_label("Reset Section").click();
+        h.run_steps(2);
+        h.get_by_label("OK").click();
+        h.run_steps(4);
+        let prefs = h.state().session.prefs();
+        assert!(!prefs.tooltips_on(), "Reset Section on {section} turned Tooltips back on");
+        assert_eq!(prefs.get("notifications.showTooltips"), Some(json!(false)), "{section}: the page's key keeps the user's off");
+    }
+}
+
 /// The framework's reader (`app/framework.rs`) follows the merged value as well: after the same reset
 /// of the two older sections, hovering the toolbar shows no tooltip.
 #[test]
