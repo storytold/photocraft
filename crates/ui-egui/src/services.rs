@@ -571,8 +571,8 @@ pub struct Services {
     pub write: Option<WriteFn>,
     /// Publish a new file on the desktop, leaving any occupied destination intact.
     pub write_new: Option<WriteFn>,
-    /// Move a file to the system's trash (RAW Develop's Done, for raws marked for deletion);
-    /// `None` on the web and in tests that install none, where no file moves.
+    /// Move a file to the system's trash (RAW Develop's Done, for raws marked for deletion; a deleted
+    /// menu set's `.mnu` file); `None` on the web and in tests that install none.
     pub trash: Option<TrashFn>,
     /// Size and modification time of a file (native); `None` on the web, where Save never
     /// writes back to a file.

@@ -216,6 +216,22 @@ fn cancel_after_typing_past_an_edit_of_the_kept_layer_keeps_the_edit() {
 }
 
 #[test]
+fn committing_an_empty_mask_after_editing_the_kept_layer_removes_the_working_layer() {
+    for tool in MASKS {
+        let (mut app, id) = pix(tool);
+        click(&mut app, 100.0, 200.0, Modifiers::NONE);
+        super::end_if_left(&mut app);
+        assert!(app.ui.text_edit.as_ref().is_some_and(|ed| ed.mask), "{tool:?}: an empty mask is being edited");
+        // Properties edits the layer that stayed active, which ends the mask's history run.
+        app.run("layer.setProps", json!({"layer": id.0, "opacity": 0.5})).unwrap();
+        super::commit(&mut app);
+        assert_eq!(layers(&app), (Some(id), vec![id], 2), "{tool:?}: Pix active, no working layer left behind");
+        let opacity = app.session.active().unwrap().doc.layer(id).unwrap().opacity;
+        assert!((opacity - 0.5).abs() < 1e-6, "{tool:?}: the Properties edit stays: {opacity}");
+    }
+}
+
+#[test]
 fn cancel_in_another_document_leaves_its_layer_with_the_same_id() {
     for tool in MASKS {
         let (mut app, id) = masking(tool);
