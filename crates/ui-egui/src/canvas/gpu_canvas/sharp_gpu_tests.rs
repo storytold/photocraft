@@ -151,7 +151,7 @@ fn sharp_footprints_exclude_zero_weight_neighbours() {
 #[test]
 fn sampling_tracks_mip_boundaries_and_preview_origin() {
     let grid = callback::SamplingGrid { rect: [0, 0, 16, 16], core: Rect::from_xywh(0, 0, 16, 16), texels: [16, 16], levels: 5, opaque: None };
-    let mut sample = GpuSampling { grids: vec![grid].into(), scale: 0.5, factor: 1, growth: [0.0; 2] };
+    let mut sample = GpuSampling { grids: vec![grid].into(), scale: 0.5, factor: 1, growth: [0.0; 2], size: [16; 2], snap: [0.0; 2] };
     let hit = |sample: &GpuSampling, x, y| sample.any_region(8.0, 8.0, |r| r.contains(x, y));
     assert!(hit(&sample, 6, 6));
     assert!(!hit(&sample, 5, 6));
@@ -185,7 +185,7 @@ fn fractional_lod_visits_all_mips_before_testing_occlusion() {
     // disappear merely because level1 was visited first.
     let opaque = OpaqueTexels::new(16, 16, (0..256).map(|i| (6..10).contains(&(i % 16)) && (6..10).contains(&(i / 16)))).unwrap();
     let fine = callback::SamplingGrid { rect: [0, 0, 16, 16], core, texels: [16, 16], levels: 5, opaque: Some(opaque) };
-    let sampling = GpuSampling { grids: vec![coarse.clone(), fine.clone()].into(), scale: 0.4, factor: 1, growth: [0.0; 2] };
+    let sampling = GpuSampling { grids: vec![coarse.clone(), fine.clone()].into(), scale: 0.4, factor: 1, growth: [0.0; 2], size: [16; 2], snap: [0.0; 2] };
     assert!(sampling.any_region(8.0, 8.0, |r| r.contains(4, 4)), "second mip's own ink remains hittable");
     assert!(sampling.any_region(8.0, 8.0, |r| r.contains(1, 1)), "translucent trilinear sample leaves the coarse page visible");
     let fine = callback::SamplingGrid { opaque: OpaqueTexels::new(16, 16, [true; 256]), ..fine };
@@ -197,7 +197,7 @@ fn fractional_lod_visits_all_mips_before_testing_occlusion() {
 #[test]
 fn odd_mip_bounds_preserve_all_positive_source_taps() {
     let grid = callback::SamplingGrid { rect: [0, 0, 5, 5], core: Rect::from_xywh(0, 0, 5, 5), texels: [5, 5], levels: 3, opaque: None };
-    let sampling = GpuSampling { grids: vec![grid].into(), scale: 0.5, factor: 1, growth: [0.0; 2] };
+    let sampling = GpuSampling { grids: vec![grid].into(), scale: 0.5, factor: 1, growth: [0.0; 2], size: [5; 2], snap: [0.0; 2] };
     // At either 5→2 mip texel's centre, only that texel is sampled. Both include
     // column and row 2, but neither touches the far side of the other texel.
     for (centre, outside) in [(1.25, 3), (3.75, 1)] {
@@ -385,4 +385,80 @@ fn deferred_draw_picks_the_pages_resident_at_paint_time() {
     assert!(hit(h.state()), "an upload alone must not change the painted picture");
     assert_eq!(h.render().unwrap().get_pixel(101, 40).0, [0, 0, 255, 255]);
     assert!(!hit(h.state()), "the opaque page drawn by the callback hides the coarse ink");
+}
+
+#[test]
+fn fractional_origin_snaps_ink_but_not_the_caret_or_document_edges() {
+    use crate::app::framework::BuildApp;
+    use crate::canvas::document_display::{CanvasHost, picture_target};
+    use craft::behavior::{CanvasView, kurbo::Point};
+    use photocraft_doc::{LayerContent, LayerId};
+    use serde_json::json;
+
+    let _gpu = photocraft_testkit::gpu_lock();
+    let Ok(rs) = std::panic::catch_unwind(|| egui_kittest::wgpu::create_render_state(wgpu_setup(), Default::default())) else {
+        eprintln!("skipping fractional origin readback: no GPU adapter");
+        return;
+    };
+    let gpu = GpuCanvas::new(&rs);
+    let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width":16,"height":16})).unwrap();
+    app.sync_views();
+    let host = CanvasHost::main(0);
+    let key = app.session.documents()[0].doc.id.0;
+    let blue = [0.0, 0.0, 1.0, 1.0];
+    let red = [1.0, 0.0, 0.0, 1.0];
+    let full = Rect::from_xywh(0, 0, 16, 16);
+    let mut image = Buffer::filled(full, blue);
+    for row in image.px.as_chunks_mut::<16>().0 {
+        row[5] = red;
+    }
+    gpu.upload_buffer_full(key, &image, SampleType::U8);
+    // Both layouts are away from the click. Only column 5 belongs to the upper cache.
+    let [lower, upper] = [(full, blue), (Rect::from_xywh(5, 0, 1, 16), red)].map(|(area, color)| {
+        let id = LayerId(app.run("type.create", json!({"text":"Ink","x":100,"y":100,"size":12})).unwrap()["layer"].as_u64().unwrap());
+        let doc = std::sync::Arc::make_mut(app.session.active_mut().unwrap().doc_mut());
+        let LayerContent::Text(t) = &mut doc.layer_mut(id).unwrap().content else { panic!("text") };
+        let mut cache = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
+        cache.fill_rect(area, &color);
+        t.cache = Some(cache);
+        id
+    });
+    let center = Point::new(8.125, 8.125);
+    let mut h = egui_kittest::Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(egui::vec2(128.0, 80.0))
+        .with_pixels_per_point(1.0)
+        .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
+        .build_app(
+            move |ui, app: &mut crate::PhotocraftApp| {
+                let rect = ui.ctx().content_rect();
+                let angle = app.ui.views[0].rotation;
+                let camera = CanvasView::new(rect, center, 2.625).rotation(f64::from(angle));
+                let target = picture_target(app, ui.ctx(), host, camera);
+                let capture = Capture { target, factor: 1, growth: [0.0; 2] };
+                let params = ViewParams { center: [8.125; 2], rotation: angle.to_radians(), ..view(key, [16; 2], 2.625) };
+                GpuCanvas::paint_with_capture(ui.painter(), rect, params, Some(capture));
+            },
+            app,
+        );
+    // The boundary of column 5 snaps from 55.796875 to 56.125. Pixel centre
+    // 55.5 is now pure blue. A quarter turn puts the same boundary on the y axis.
+    for (angle, x, y, dx, dy) in [(0.0, 55, 40, 1, 0), (90.0, 64, 31, 0, 1)] {
+        h.state_mut().ui.views[0].rotation = angle;
+        h.run_steps(2);
+        let shown = h.render().unwrap();
+        for (x, y, expected) in [(x, y, lower), (x + dx, y + dy, upper)] {
+            let pixel = shown.get_pixel(x, y).0;
+            assert_eq!(pixel[0] > 0, expected == upper, "angle {angle}: {pixel:?}");
+            let screen = egui::pos2(x as f32 + 0.5, y as f32 + 0.5);
+            let pick = host.pick(h.state(), screen, Point::ORIGIN, 1.0);
+            let camera = CanvasView::new(h.ctx.content_rect(), center, 2.625).rotation(f64::from(angle));
+            assert_eq!(pick.at, camera.to_doc(screen), "the caret uses the exact camera");
+            assert_eq!(crate::type_tool::hit_pick(h.state_mut(), &pick), Some(expected));
+        }
+        let sampling = crate::canvas::document_display::picture_sampling(h.state());
+        assert!(sampling.any_region(0.01, 8.0, |area| area.contains(0, 8)));
+        assert!(!sampling.any_region(16.01, 8.0, |_| true));
+    }
 }

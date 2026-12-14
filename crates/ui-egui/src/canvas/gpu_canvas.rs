@@ -225,7 +225,7 @@ impl GpuCanvas {
             .filter(|doc| doc.size == size)
             .map(|doc| doc.sampling.clone())
             .unwrap_or_default();
-        GpuSampling { grids, scale: physical_scale * factor as f32, factor, growth }
+        GpuSampling { grids, scale: physical_scale * factor as f32, factor, growth, size, snap: [0.0; 2] }
     }
 
     /// Create pipelines and register resources with the egui renderer.
