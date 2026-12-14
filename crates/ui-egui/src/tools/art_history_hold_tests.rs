@@ -135,6 +135,7 @@ fn moving_while_held_keeps_the_drag_and_the_held_strokes() {
     let (a, b) = (at(80.0), at(120.0));
     assert!(at(40.0) < at(60.0) && at(60.0) < a && a < b && b < at(160.0), "the drag keeps its order: {pts:?}");
     let held = &pts[a + 1..b];
+    assert_eq!(pts[b - 1], [80.0, 50.0], "the drag returns to the held point before moving on: {pts:?}");
     assert!(held.len() > 60, "the hold at 80 started new strokes: {} points", held.len());
     assert!(held.iter().all(|&p| within(p, [80.0, 50.0], 25.0)), "inside the Area circle around 80: {held:?}");
     assert_eq!(steps(&h), before + 1, "drag and hold are one state");

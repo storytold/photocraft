@@ -584,7 +584,8 @@ fn art_history_points(app: &PhotocraftApp, points: &[[f64; 3]], o: &crate::state
             Some((h, since, n)) if near(q, h) => {
                 let held = t - *since;
                 let due = if held < ART_HISTORY_CLICK_MS { 0 } else { ((held / ART_HISTORY_HOLD_MS) as usize).min(ART_HISTORY_HOLD_MAX) };
-                while *n < due && room > 0 {
+                // One point is kept back for the return to the held point, when the drag moves on.
+                while *n < due && room > 1 {
                     let kf = (k + 1) as f64;
                     let (a, d) = ((kf * R2.0).fract() * std::f64::consts::TAU, r * (kf * R2.1).fract().sqrt());
                     let p = [h[0] + d * a.cos(), h[1] + d * a.sin(), h[2]];
@@ -601,6 +602,12 @@ fn art_history_points(app: &PhotocraftApp, points: &[[f64; 3]], o: &crate::state
                 }
             }
             _ => {
+                // The drag moves on from a hold that started new strokes: back to the held point
+                // first, so the path to the next point does not cut across from the last start.
+                // Its way is the reserve the first start added.
+                if let Some((h, _, _)) = hold.filter(|&(_, _, n)| n > 0) {
+                    out.push(h);
+                }
                 hold = Some((*q, t, 0));
                 out.push(*q);
             }
