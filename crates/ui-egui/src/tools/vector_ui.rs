@@ -267,6 +267,9 @@ mod shape_draw_canvas_snap_tests;
 mod ellipse_shift_circle_tests;
 
 #[cfg(test)]
+mod ellipse_press_path_ops_tests;
+
+#[cfg(test)]
 mod polygon_align_edges_tests;
 #[cfg(test)]
 mod rectangle_align_edges_tests;
