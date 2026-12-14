@@ -52,10 +52,13 @@ fn opacity_scales_behind_and_clear_between_untouched_and_full() {
     let mut s = document();
     s.execute(CMD, json!({"contents": "foreground", "mode": "behind", "opacity": 50})).unwrap();
     let empty = px(&s, 200, 200)[3];
-    assert!(empty > 0.0 && empty < 1.0, "Behind at 50 %: alpha {empty}");
+    assert!((empty - 0.5).abs() < 0.02, "Behind at 50 % on empty: alpha {empty}");
+    // Half-transparent blue (alpha 0.5): the source goes under by 50 % x (1 - 0.5), alpha 0.5 + 0.25.
+    let blue = px(&s, 250, 100)[3];
+    assert!((blue - 0.75).abs() < 0.02, "Behind at 50 % under half-transparent blue: alpha {blue}");
     s.execute(CMD, json!({"contents": "foreground", "mode": "clear", "opacity": 50})).unwrap();
     let red = px(&s, 150, 100);
-    assert!(red[3] > 0.0 && red[3] < 1.0, "Clear at 50 %: {red:?}");
+    assert!((red[3] - 0.5).abs() < 0.02, "Clear at 50 %: {red:?}");
     assert!(near([red[0], red[1], red[2], 1.0], [255, 0, 0, 255]), "Clear keeps the colour of what it leaves: {red:?}");
 }
 
