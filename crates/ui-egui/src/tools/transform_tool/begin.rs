@@ -7,8 +7,8 @@ use super::commit::{DEGENERATE_BOX, cancel, commit, committing};
 #[cfg(test)]
 use super::draw::texture_quad;
 use super::preview::{
-    Above, AbovePlan, LayerPreview, Prepared, finish_preview, has_rendered_smart_filters, open_preview, prepare_layer, prepare_lone, prepare_several,
-    preview_image,
+    Above, AbovePlan, LayerPreview, Prepared, finish_preview, has_rendered_smart_filters, open_pending_preview, open_preview, prepare_layer, prepare_lone,
+    prepare_several, preview_image,
 };
 use super::{
     Arc, BezierMesh, CAS_ONLY_SCALES, Color32, DocId, Document, Follow, Homography, LOCKED, LayerContent, LayerId, MadeLayer, OpenPreview, OtherTexels,
@@ -244,9 +244,15 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     // a gesture, so it opens the session immediately and prepares the pixels independently.
     let plan = (entry == Entry::Command).then(|| AbovePlan::new(&doc, id));
     // The layers of its clipping group are rendered too (#6700).
-    let big = plan
-        .as_ref()
-        .is_some_and(|p| p.area().saturating_add(moving_area).saturating_add(super::clip::ClipPreview::area(&doc, id)) >= PREPARE_IN_BACKGROUND_PX);
+    let big = if entry == Entry::Controls || (entry == Entry::Frame && !app.background_jobs) {
+        false
+    } else {
+        let clipping_area = super::clip::ClipPreview::area(&doc, id);
+        plan.as_ref().map_or_else(
+            || moving_area.saturating_add(clipping_area) >= PREPARE_IN_BACKGROUND_PX,
+            |plan| plan.area().saturating_add(moving_area).saturating_add(clipping_area) >= PREPARE_IN_BACKGROUND_PX,
+        )
+    };
     let prepare = move |canceled: &dyn Fn() -> bool| {
         let plan = plan.unwrap_or_else(|| AbovePlan::new(&source, id));
         let mode = if frame_only {
@@ -262,6 +268,9 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     };
     if entry == Entry::Controls || !big || !app.background_jobs {
         return open_preview(app, ctx, entry, transform, doc, prepare);
+    }
+    if entry == Entry::Frame {
+        return open_pending_preview(app, ctx, transform, doc, prepare);
     }
     prepare_command(app, doc, transform, prepare)
 }

@@ -410,6 +410,40 @@ fn transform_menu_keeps_the_requested_mode_when_a_large_preview_finishes() {
     assert_eq!(transform.layer, app.session.active().unwrap().active_layer.unwrap().0);
 }
 
+#[test]
+fn large_frame_start_keeps_its_box_live_while_the_preview_is_pending() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 4097, "height": 4096, "background": "transparent"})).unwrap();
+    app.sync_views();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session
+        .edit("paint opposite corners", |doc, active| {
+            let pixels = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            for pixel in [photocraft_geom::Rect::new(0, 0, 1, 1), photocraft_geom::Rect::new(4096, 4095, 4097, 4096)] {
+                pixels.fill_rect(pixel, &[1.0, 0.0, 0.0, 1.0]);
+            }
+            Ok(())
+        })
+        .unwrap();
+    app.ui.tool = Tool::Frame;
+    app.ui.frame_tool.target = crate::frame_tool::Target::Content;
+    app.background_jobs = true;
+    app.session.set_cooperative_jobs(true);
+    let ctx = app.ctx().clone();
+    let mut out = ctx.run_ui(egui::RawInput { max_texture_side: Some(1024), ..Default::default() }, |_| {});
+    out.textures_delta.clear();
+
+    begin::begin_from_frame(&mut app, &ctx).unwrap();
+
+    assert_eq!(rect_of(open(&app)), [0.0, 0.0, 4097.0, 4096.0], "the Frame press opens from source geometry immediately");
+    assert!(app.ui.frame_tool.auto_transform, "release still owns the automatic Frame transform");
+    assert!(matches!(app.transform_preview.as_ref().unwrap().preparation, preview::Preparation::Pending(_)));
+    move_box(&mut app, 12.0, 0.0);
+    preview::finish_preview(&mut app, &ctx, true);
+    assert!(preview_ready(&app), "the pending composite installs after the box has responded");
+    assert_eq!(rect_of(open(&app)), [12.0, 0.0, 4109.0, 4096.0], "preparation does not reset the user's drag");
+}
+
 // ---- Commit and cancel ----
 
 #[test]
