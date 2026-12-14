@@ -4724,22 +4724,22 @@ fn anti_aliased_outer_glow_gated_neighbours_match_the_cpu() {
     }
 }
 
-/// Original slanted trapezoid crossing the simulated 256 px page boundary. Both settings must
-/// execute the GPU map, and toggling the checkbox must not reuse stale unfiltered coverage.
+/// A synthetic trapezoid whose effect map exceeds the simulated texture limit. Its
+/// oblique edge crosses the page seam, so both sides depend on the effect-map apron.
 #[test]
 fn inner_glow_pixel_area_matches_the_cpu_with_choke_and_across_pages() {
     use photocraft_doc::{Contour, Effect, FxCommon, FxPaint, Glow, GlowSource, GlowTechnique};
     let Some(mut g) = gpu() else { return };
-    let mut d = Document::new("Slanted glow parity", Size::new(280, 20), ColorMode::Rgb, SampleType::U8);
+    let mut d = Document::new("Slanted glow parity", Size::new(320, 20), ColorMode::Rgb, SampleType::U8);
     let mut layer = Layer::raster("Trapezoid", d.pixel_format());
-    let r = Rect::new(240, 2, 274, 18);
+    let r = Rect::new(8, 2, 306, 18);
     let mut rgba = Vec::new();
     for y in r.y0..r.y1 {
         for x in r.x0..r.x1 {
             let n = (0..8)
                 .filter(|j| {
                     let v = 8 * (y - r.y0) + j;
-                    24 * (x - r.x0) >= v + 48 && 16 * (x - r.x0) + v <= 500
+                    v >= (x - r.x0) / 8 && v + (x - r.x0) / 16 <= 106
                 })
                 .count();
             rgba.extend([0.8, 0.4, 0.2, n as f32 / 8.0]);
@@ -4769,6 +4769,21 @@ fn inner_glow_pixel_area_matches_the_cpu_with_choke_and_across_pages() {
     let Effect::InnerGlow(settings) = &mut d.layers[0].effects.items[0] else { panic!("fixture needs Inner Glow") };
     settings.anti_alias = true;
     let on = check_full(&mut g, &d, "checked Gaussian Inner Glow (whole/paged)");
-    assert!(on.whole_stats.fx_programs > 0 && on.paged_stats.fx_programs > 0, "the test must render the GPU maps");
+    for (checked, pass) in [(false, &off), (true, &on)] {
+        // One effect and one program per map: a whole map encodes once, while an effect map
+        // split across the seam encodes separately for each of the two intersecting cells.
+        assert_eq!(pass.whole_stats.fx_programs, 1, "AA {checked}: whole effect map");
+        assert_eq!(pass.paged_stats.fx_programs, 2, "AA {checked}: one effect map on either side of the seam");
+        for y in d.bounds().y0..d.bounds().y1 {
+            for x in d.bounds().x0..d.bounds().x1 {
+                let transparent =
+                    x < r.x0 || x >= r.x1 || y < r.y0 || y >= r.y1 || rgba[((y - r.y0) as usize * r.width() as usize + (x - r.x0) as usize) * 4 + 3] == 0.0;
+                if transparent {
+                    let index = y as usize * d.bounds().width() as usize + x as usize;
+                    assert_eq!(pass.whole[index], [0.0; 4], "AA {checked}: Inner Glow is clipped at ({x},{y})");
+                }
+            }
+        }
+    }
     assert!(worst_diff(&off.whole, &on.whole).0 > TOL, "checking AA must change the oblique falloff");
 }
