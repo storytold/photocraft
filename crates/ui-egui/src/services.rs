@@ -120,6 +120,9 @@ pub struct ExportSettings {
     /// Export As starts at Metadata: None, since the packet can carry the text of every type
     /// layer and one id per placed document (#647).
     pub xmp_all: bool,
+    /// Export As's Metadata: Copyright and Contact Info. Without `xmp_all`, embeds only the
+    /// packet's copyright and contact fields ([`photocraft_io::XmpEmbed::Contact`]).
+    pub xmp_contact: bool,
     /// Targa: bits per pixel from Targa Options or Export As (`None`: 32 with an alpha channel or
     /// transparency, else 24).
     pub tga_bits: Option<photocraft_io::TgaBits>,
@@ -155,6 +158,11 @@ pub struct ExportSettings {
     /// Export As › Content Credentials: Attach to file ([`photocraft_io::ExportOptions::attach_content_credentials`],
     /// #16840): set by Export As only, for a document with Content Credentials on.
     pub attach_content_credentials: bool,
+    /// A flat export of a single layer (Layer › Export As and Quick Export as PNG, #14816): always
+    /// keep the alpha channel. The layer document these exports build already stores the area it
+    /// never painted as white with a zero alpha, from the layer's own geometry (#14990). Off for
+    /// whole-document exports, which keep their RGB file for an opaque composite.
+    pub layer_alpha: bool,
 }
 
 impl Default for ExportSettings {
@@ -171,6 +179,7 @@ impl Default for ExportSettings {
             tiff_transparency: None,
             tiff_pyramid: false,
             xmp_all: true,
+            xmp_contact: false,
             tga_bits: None,
             dds: photocraft_io::DdsOptions::default(),
             image_previews: true,
@@ -183,6 +192,7 @@ impl Default for ExportSettings {
             read_linked_files: true,
             document_save: false,
             attach_content_credentials: false,
+            layer_alpha: false,
         }
     }
 }
@@ -208,7 +218,11 @@ impl ExportSettings {
         opts.tiff_transparency = self.tiff_transparency;
         opts.encode.tiff_compression = self.tiff_compression;
         opts.encode.tiff_pyramid = self.tiff_pyramid;
-        opts.xmp = if self.xmp_all { photocraft_io::XmpEmbed::All } else { photocraft_io::XmpEmbed::None };
+        opts.xmp = match (self.xmp_all, self.xmp_contact) {
+            (true, _) => photocraft_io::XmpEmbed::All,
+            (false, true) => photocraft_io::XmpEmbed::Contact,
+            (false, false) => photocraft_io::XmpEmbed::None,
+        };
         opts.tga_bits = self.tga_bits;
         opts.encode.dds = self.dds;
         opts.image_previews = self.image_previews;
@@ -219,6 +233,7 @@ impl ExportSettings {
         opts.read_linked_files = self.read_linked_files;
         opts.document_save = self.document_save;
         opts.attach_content_credentials = self.attach_content_credentials;
+        opts.layer_alpha = self.layer_alpha;
         opts
     }
 }
@@ -322,6 +337,8 @@ pub type SameFileFn = Box<dyn Fn(&str, &str) -> bool>;
 /// warnings. Runs on a worker thread (see [`Services::save_file`]). It must call
 /// [`jobs_ui::SaveCtl::commit`] right before replacing the file, and write nothing if that fails.
 pub type SaveFileFn = std::sync::Arc<dyn Fn(&Document, &str, &ExportSettings, &jobs_ui::SaveCtl) -> Result<Vec<String>, String> + Send + Sync>;
+/// Save through the desktop automation write capability while retaining filesystem errors.
+pub type AutomationSaveFn = std::sync::Arc<dyn Fn(&Document, &str, &ExportSettings, &jobs_ui::SaveCtl) -> photocraft_engine::Result<Vec<String>> + Send + Sync>;
 
 /// The revision a document counts as saved at after `written` went to its writer: that one when
 /// the writer confirms the bytes were stored, else still `previous`, so the document stays
@@ -347,15 +364,17 @@ pub struct AutomationReadResult {
     pub save_path: Option<String>,
 }
 /// Read bytes through the desktop control session's authorized read roots.
-pub type AutomationReadFn = Box<dyn FnMut(&str) -> Result<AutomationReadResult, String>>;
+pub type AutomationReadFn = Box<dyn FnMut(&str) -> photocraft_engine::Result<AutomationReadResult>>;
+/// Imports authorized bytes while retaining a memory refusal's byte counts for control clients.
+pub type AutomationImportFn = fn(&str, &[u8], &photocraft_io::ImportOptions) -> photocraft_engine::Result<(Document, Vec<String>)>;
 
 /// Write bytes through the desktop control session's authorized write root.
-pub type AutomationWriteFn = Box<dyn FnMut(&str, &[u8]) -> Result<(), String>>;
+pub type AutomationWriteFn = Box<dyn FnMut(&str, &[u8]) -> photocraft_engine::Result<()>>;
 
 /// Load a directory-form `.pcraft` through the authorized read root, returning its display
 /// name (the file name) and the loaded document. `Ok(None)` marks a regular file: the
 /// caller falls back to the bytes path for the zip form.
-pub type AutomationOpenPcraftFn = Box<dyn FnMut(&str) -> Result<Option<(String, Document)>, String>>;
+pub type AutomationOpenPcraftFn = Box<dyn FnMut(&str) -> photocraft_engine::Result<Option<(String, Document)>>>;
 
 /// Where a path an automation read opened is on disk (absolute), for Open Recent: the person
 /// reopens it outside automation, where a root-relative request path names nothing. `None`
@@ -363,7 +382,7 @@ pub type AutomationOpenPcraftFn = Box<dyn FnMut(&str) -> Result<Option<(String, 
 pub type AutomationLocateFn = Box<dyn Fn(&str) -> Option<String>>;
 
 /// Reject engine commands which still perform ambient filesystem I/O.
-pub type AutomationCommandFn = Box<dyn Fn(&str, &Value) -> Result<(), String>>;
+pub type AutomationCommandFn = Box<dyn Fn(&str, &Value) -> photocraft_engine::Result<()>>;
 /// Same policy as [`AutomationCommandFn`] for each step a command runs (`actions.play`).
 pub type AutomationAuthorizeFn = fn(&str, &Value) -> photocraft_engine::Result<()>;
 
@@ -376,7 +395,7 @@ pub struct AutomationServices {
     pub write: Option<AutomationWriteFn>,
     pub open_pcraft: Option<AutomationOpenPcraftFn>,
     pub locate: Option<AutomationLocateFn>,
-    pub save: Option<SaveFileFn>,
+    pub save: Option<AutomationSaveFn>,
     pub command: Option<AutomationCommandFn>,
     pub authorize: Option<AutomationAuthorizeFn>,
 }
@@ -399,6 +418,10 @@ pub type ClipboardGetFn = Box<dyn FnMut() -> Result<Option<(u32, u32, Vec<u8>)>,
 
 /// Read original SVG markup for an explicit Paste As. A read error preserves the internal copy.
 pub type ClipboardGetSvgFn = Box<dyn FnMut() -> Result<Option<Vec<u8>>, String>>;
+
+/// Read plain text from the OS clipboard for a type-edit paste that no window paste reply answers (automation).
+/// `Ok(None)`: no text there.
+pub type ClipboardGetTextFn = Box<dyn FnMut() -> Result<Option<String>, String>>;
 
 /// Whether the last clipboard read found no way to reach the OS clipboard at all.
 pub type ClipboardUnreadableFn = Box<dyn Fn() -> bool>;
@@ -560,7 +583,7 @@ pub struct Services {
     pub export: Option<ExportFn>,
     /// Background save over the automation write authority (`app.save`, #2017): same worker
     /// contract as `save_file`, but the bytes go through the capability-scoped workspace.
-    pub automation_save: Option<SaveFileFn>,
+    pub automation_save: Option<AutomationSaveFn>,
     /// Show an Open or Save dialog without waiting for it (see `file_dialog`). The web build's file path until
     /// the framework's web `Files` exists (FW-264).
     #[cfg(target_arch = "wasm32")]
@@ -590,6 +613,7 @@ pub struct Services {
     /// File access used only by control/MCP requests. Interactive dialogs keep
     /// using `file_dialog` and `write` with the user's authority.
     pub automation_read: Option<AutomationReadFn>,
+    pub automation_import: Option<AutomationImportFn>,
     pub automation_write: Option<AutomationWriteFn>,
     pub automation_open_pcraft: Option<AutomationOpenPcraftFn>,
     /// Where an automation open's file is on disk, for Open Recent. Without it an automation
@@ -635,6 +659,10 @@ pub struct Services {
     /// SVG text copied by another app: imported only by an explicit pixels/path/shape paste,
     /// and read after an ordinary paste too, only to remember which SVG came with that image.
     pub clipboard_get_svg: Option<ClipboardGetSvgFn>,
+    /// Plain text on the OS clipboard, read by a type-edit paste that no window paste reply answers: `ui.key` Ctrl+V and
+    /// `ui.menu.invoke edit.paste` under automation (#18254). `None` where the host has no reader: the paste then asks
+    /// the window.
+    pub clipboard_get_text: Option<ClipboardGetTextFn>,
     /// True when the last `clipboard_get_image` read had no clipboard to read, as in a Flatpak on
     /// Wayland (#5031), rather than a clipboard that holds no image. `None` where that can't happen.
     pub clipboard_unreadable: Option<ClipboardUnreadableFn>,

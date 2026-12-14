@@ -105,8 +105,9 @@ enum MaskGeometry {
 /// fill's area, as the compositor charges a feathered vector mask.
 const MAX_FEATHER_WORKING_BYTES: u64 = 512 << 20;
 
-/// Whether a `w` x `h` feathered plane fits [`MAX_FEATHER_WORKING_BYTES`].
-fn fits_feather_budget(w: usize, h: usize) -> bool {
+/// Whether a `w` x `h` feathered plane fits the feather's working budget (`MAX_FEATHER_WORKING_BYTES`);
+/// a fill whose plane does not is rendered with a hard edge.
+pub fn fits_feather_budget(w: usize, h: usize) -> bool {
     (w as u64).checked_mul(h as u64).and_then(|px| px.checked_mul(3 * size_of::<f32>() as u64)).is_some_and(|b| b <= MAX_FEATHER_WORKING_BYTES)
 }
 
@@ -343,6 +344,19 @@ impl Paint {
                     dither(&mut c, x.floor() as i32, y.floor() as i32);
                 }
                 c
+            }
+        }
+    }
+    /// The most alpha the paint has anywhere (an upper bound; dither moves only the colour).
+    fn max_alpha(&self) -> f32 {
+        match self {
+            Paint::None => 0.0,
+            Paint::Solid(c) => c[3],
+            Paint::Cmyk(_, alpha) => *alpha,
+            Paint::Gradient { stops, opacity_stops, .. } => {
+                let colour = stops.iter().map(|s| s.1[3]).fold(0.0, f32::max);
+                let opacity = if opacity_stops.is_empty() { 1.0 } else { opacity_stops.iter().map(|s| s.1).fold(0.0, f32::max) };
+                colour * opacity
             }
         }
     }
@@ -750,6 +764,29 @@ impl CompiledShape {
         render_bands(&mut s, area, &|band| photocraft_color::convert::with_cmyk_space(space.as_ref(), || render(band)));
         s
     }
+}
+
+/// Whether `shape` can draw anything a document of sample type `sample` stores: false when its fill and
+/// stroke paints are clear, or together so faint that every pixel's alpha rounds to zero there (the
+/// alpha [`Surface::covered_bounds`] reads). Decided from the paints alone, without building the
+/// shape's coverage or blurring its feather.
+pub fn shape_may_draw(shape: &ShapeLayer, sample: photocraft_color::SampleType) -> bool {
+    let none = (0.0, 0.0, 0.0, 0.0);
+    let fill = shape.fill.as_ref().map_or(0.0, |f| Paint::from_fill(f, none, none).max_alpha());
+    let stroke = shape
+        .stroke
+        .as_ref()
+        .filter(|s| s.width > 0.0 && s.opacity > 0.0)
+        .map_or(0.0, |s| Paint::from_fill(&s.paint, none, none).max_alpha() * s.opacity.clamp(0.0, 1.0));
+    // The stroke composites over the fill (in the renderer's order), so a pixel holds at most both
+    // together. The margin keeps the bound above float rounding the render adds (a blurred feather's
+    // coverage can pass 1 by an ulp): a bound too high only renders a probe that finds nothing.
+    let (fill, stroke) = (fill.clamp(0.0, 1.0), stroke.clamp(0.0, 1.0));
+    let alpha = (stroke + fill * (1.0 - stroke)) * 1.001;
+    let format = PixelFormat::new(ColorMode::Grayscale, sample, true);
+    let mut px = vec![0u8; format.bytes_per_pixel()];
+    photocraft_raster::encode_pixel(&format, &[0.0, alpha], &mut px);
+    px.get(format.bytes_per_pixel() - sample.bytes()..).is_some_and(|a| a.iter().any(|&b| b != 0))
 }
 
 /// Renders a shape layer's appearance (fill, then stroke over it) in `format`, clipped to
