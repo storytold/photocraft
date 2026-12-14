@@ -18,13 +18,19 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+pub mod art_history;
 mod artistic;
 mod artistic_fx;
+pub mod average;
 mod blur;
 mod blur2;
 pub mod camera_raw;
+pub mod channel_noise;
 pub mod color_to_alpha;
 pub mod content_aware;
+pub mod convolution;
+pub mod coverage;
+mod cutout;
 mod denoise;
 pub mod dff;
 pub mod direct;
@@ -32,6 +38,7 @@ mod distort;
 mod distort2;
 pub mod erase;
 pub mod exif;
+pub mod faces;
 pub mod features;
 mod fxutil;
 mod gallery;
@@ -39,7 +46,10 @@ pub mod hdr;
 pub mod histogram;
 mod image;
 pub mod inpaint;
+pub mod lcp;
 pub mod lens;
+mod lens_flare;
+mod lens_flare_data;
 pub mod liquify;
 pub mod magnetic;
 pub mod matting;
@@ -51,6 +61,7 @@ mod other2;
 pub mod paint;
 pub mod panorama;
 mod par;
+mod peel_frontier;
 pub mod perspective;
 mod photo_util;
 mod pixelate;
@@ -58,6 +69,7 @@ pub mod poisson;
 pub mod puppet;
 pub mod pyramid;
 pub mod quantize;
+pub mod rank;
 pub mod redeye;
 mod relight;
 pub mod remove;
@@ -70,8 +82,10 @@ pub mod seam;
 pub mod segment;
 pub mod selection;
 mod selection_blur;
+pub mod separable;
 mod shape_blur;
 mod sharpen;
+mod square_dilate;
 pub mod stack;
 mod stylize;
 mod stylize2;
@@ -85,6 +99,7 @@ pub mod warp;
 pub mod wideangle;
 
 pub use artistic::{GALLERY_CATEGORIES, GalleryEffect, GalleryFilter, GalleryParam, GalleryParamKind};
+pub use distort::MAX_WAVE_GENERATORS;
 pub use image::{Edge, Image};
 pub use params_ext::*;
 
@@ -200,6 +215,8 @@ pub enum PolarMode {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "filter", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum FilterParams {
+    /// Mean colour over the selected area, retaining each pixel's alpha.
+    Average,
     /// Radius = Gaussian standard deviation in pixels (0.1–1000).
     GaussianBlur {
         radius: f32,
@@ -396,6 +413,10 @@ pub enum FilterParams {
         undefined: UndefinedAreas,
         #[serde(skip)]
         map: Option<std::sync::Arc<Image>>,
+        /// Whether the map has 8-bit levels: its zero is then level 128, as in Photoshop, and
+        /// deeper maps' is half, their exact mid-grey.
+        #[serde(skip)]
+        map_8bit: bool,
     },
     /// Curve points `[t, offset]`: t 0–1 top→bottom, offset −1…1 of half the width.
     Shear {
@@ -410,6 +431,14 @@ pub enum FilterParams {
     },
 
     // ---- Render ----
+    /// Clouds (or Difference Clouds, which subtracts them from the pixels) between two straight
+    /// sRGB RGBA colours; the cloud size follows the bounds.
+    Clouds {
+        seed: u32,
+        difference: bool,
+        foreground: [f32; 4],
+        background: [f32; 4],
+    },
     /// Variance 1–64, strength 1–64; colours straight sRGB RGBA.
     Fibers {
         variance: f32,
@@ -481,7 +510,8 @@ pub enum FilterParams {
         distribution: Distribution,
         monochromatic: bool,
         seed: u32,
-        /// Depth for [`DepthSource::LayerMask`] (channel 0, document coordinates), supplied by the caller.
+        /// Depth for [`DepthSource::LayerMask`] and [`DepthSource::Channel`] (channel 0, document
+        /// coordinates), supplied by the caller.
         #[serde(skip)]
         depth_map: Option<std::sync::Arc<Image>>,
     },
@@ -489,6 +519,12 @@ pub enum FilterParams {
     ShapeBlur {
         radius: f32,
         shape: BlurShape,
+    },
+    /// A custom shape's coverage kernel, resolved by the caller before rendering.
+    CustomShapeBlur {
+        radius: f32,
+        #[serde(skip)]
+        kernel: Option<std::sync::Arc<Image>>,
     },
 
     // ---- Blur Gallery ----
@@ -534,6 +570,38 @@ pub enum FilterParams {
         opacity_threshold: f32,
     },
 
+    /// Whole-owner native HDR local adaptation; existing document adjustment remains separate.
+    HdrToning(tone::HdrToning),
+    /// Independent native color/coverage order statistics.
+    Percentile(rank::Params),
+    /// Native channel-wise additive or signal-relative deterministic noise.
+    ChannelNoise(channel_noise::Params),
+    Convolution(convolution::Params),
+    /// Coverage onto model-native neutral axes, producing opaque native pixels.
+    AlphaToColor,
+    /// Bounded native256-sample alpha transfer, piecewise-linear between samples.
+    AlphaCurve {
+        values: Vec<f32>,
+    },
+    /// Replace native coverage while preserving every native color channel, including HDR.
+    SetAlpha {
+        value: f32,
+    },
+    /// Clamp existing native alpha; colors remain unchanged.
+    ClampAlpha {
+        low: f32,
+        high: f32,
+    },
+    /// Native strict > threshold on alpha; colors remain unchanged.
+    ThresholdAlpha {
+        value: f32,
+    },
+    /// Boundary-connected grayscale hole filling on each native channel or alpha only.
+    FillHoles {
+        connectivity: u8,
+        alpha_only: bool,
+    },
+
     // ---- Video ----
     /// Removes the even (or odd) lines and rebuilds them by interpolation (or duplication).
     DeInterlace {
@@ -548,10 +616,25 @@ pub enum FilterParams {
 }
 
 impl FilterParams {
+    /// Whether a full-detail interactive frame can approximate only the low frequencies.
+    pub fn supports_fast_preview(&self) -> bool {
+        self.preview_blur_scale().is_some()
+    }
+
+    fn preview_blur_scale(&self) -> Option<i32> {
+        match *self {
+            Self::SmartSharpen { radius, .. } => sharpen::preview::scale(radius),
+            _ => None,
+        }
+    }
+
     /// Pixels read outside an output tile.
     pub fn halo(&self) -> Halo {
-        let g = |sigma: f32| Halo::Radius((sigma.max(0.0) * 3.0).ceil() as i32 + 1);
+        let g = |sigma: f32| Halo::Radius(((sigma.max(0.0) * 3.0).ceil() as i32).saturating_add(1));
         match self {
+            // Small Gaussian radii use the calibrated seven-tap kernel as well: its reach is
+            // three pixels even when ceil(3 * radius) + 1 would be smaller.
+            FilterParams::GaussianBlur { radius } | FilterParams::HighPass { radius } if (0.05..1.0).contains(radius) => Halo::Radius(3),
             FilterParams::GaussianBlur { radius } | FilterParams::HighPass { radius } => g(*radius),
             FilterParams::UnsharpMask { radius, .. } => Halo::Radius(sharpen::exact::halo(*radius)),
             FilterParams::SmartSharpen { radius, .. } => g(*radius),
@@ -560,20 +643,31 @@ impl FilterParams {
             | FilterParams::Median { radius }
             | FilterParams::DustAndScratches { radius, .. }
             | FilterParams::Minimum { radius, .. }
-            | FilterParams::Maximum { radius, .. } => Halo::Radius(radius.max(0.0).ceil() as i32 + 1),
-            FilterParams::MotionBlur { distance, .. } => Halo::Radius((distance.abs() / 2.0).ceil() as i32 + 2),
-            FilterParams::Mosaic { cell_size } => Halo::Radius(cell_size.max(1.0).ceil() as i32 + 1),
-            FilterParams::Emboss { height, .. } => Halo::Radius(height.abs().ceil() as i32 + 2),
+            | FilterParams::Maximum { radius, .. } => Halo::Radius((radius.max(0.0).ceil() as i32).saturating_add(1)),
+            FilterParams::MotionBlur { distance, .. } => Halo::Radius(((distance.abs() / 2.0).ceil() as i32).saturating_add(2)),
+            FilterParams::Mosaic { cell_size } => Halo::Radius((cell_size.max(1.0).ceil() as i32).saturating_add(1)),
+            FilterParams::Emboss { height, .. } => Halo::Radius((height.abs().ceil() as i32).saturating_add(2)),
             FilterParams::FindEdges => Halo::Radius(1),
             FilterParams::AddNoise { .. } | FilterParams::Solarize | FilterParams::Invert | FilterParams::Desaturate => Halo::Radius(0),
-            FilterParams::RadialBlur { .. }
+            FilterParams::Average
+            | FilterParams::RadialBlur { .. }
             | FilterParams::Offset { .. }
             | FilterParams::Twirl { .. }
             | FilterParams::Pinch { .. }
             | FilterParams::Spherize { .. }
             | FilterParams::Wave { .. }
             | FilterParams::Ripple { .. }
-            | FilterParams::PolarCoordinates { .. } => Halo::Bounds,
+            | FilterParams::PolarCoordinates { .. }
+            | FilterParams::SetAlpha { .. }
+            | FilterParams::AlphaCurve { .. }
+            | FilterParams::AlphaToColor
+            | FilterParams::ClampAlpha { .. }
+            | FilterParams::ThresholdAlpha { .. }
+            | FilterParams::FillHoles { .. }
+            | FilterParams::HdrToning(_)
+            | FilterParams::Percentile(_) => Halo::Bounds,
+            FilterParams::ChannelNoise(_) => Halo::Bounds,
+            FilterParams::Convolution(_) => Halo::Bounds,
             other => halo_ext(other),
         }
     }
@@ -587,11 +681,29 @@ impl FilterParams {
         }
     }
 
-    /// Whether the filter's job is to make pixels transparent (Color to Alpha): it needs a layer
+    /// Whether the filter explicitly changes alpha coverage: it needs a layer
     /// that can hold transparency, so callers turn the Background into a normal layer first and
     /// refuse a layer whose transparency is locked instead of putting the old alpha back.
     pub fn makes_transparency(&self) -> bool {
-        matches!(self, FilterParams::ColorToAlpha { .. })
+        if let Self::ChannelNoise(params) = self {
+            return params.amounts.last().is_some_and(|amount| *amount > 0.);
+        }
+        if let Self::Convolution(params) = self {
+            return params.channels.last().copied().unwrap_or(false);
+        }
+        if let Self::Percentile(params) = self {
+            return params.channels.as_ref().is_none_or(|channels| channels.last().copied().unwrap_or(false));
+        }
+        matches!(
+            self,
+            FilterParams::ColorToAlpha { .. }
+                | FilterParams::SetAlpha { .. }
+                | FilterParams::AlphaCurve { .. }
+                | FilterParams::AlphaToColor
+                | FilterParams::ClampAlpha { .. }
+                | FilterParams::ThresholdAlpha { .. }
+                | FilterParams::FillHoles { .. }
+        )
     }
 
     /// Whether the filter moves pixels around the reference bounds (its
@@ -604,12 +716,35 @@ impl FilterParams {
     /// the reference bounds even where the layer is transparent, as Photoshop's does on an
     /// empty layer, while still reading no neighbourhood.
     pub fn renders_from_nothing(&self) -> bool {
-        matches!(self, FilterParams::Fibers { .. })
+        matches!(self, FilterParams::Fibers { .. } | FilterParams::Clouds { difference: false, .. })
+    }
+
+    /// Whether the filter places and sizes its pattern by the canvas even with a selection
+    /// (Clouds, Fibers), or limits its working area to the canvas (Average). The output
+    /// area is still clipped to the selection; Average also weights its mean by that coverage.
+    pub fn sizes_by_canvas(&self) -> bool {
+        matches!(
+            self,
+            FilterParams::Clouds { .. }
+                | FilterParams::Fibers { .. }
+                | FilterParams::SetAlpha { .. }
+                | FilterParams::AlphaCurve { .. }
+                | FilterParams::AlphaToColor
+                | FilterParams::ClampAlpha { .. }
+                | FilterParams::ThresholdAlpha { .. }
+                | FilterParams::FillHoles { .. }
+                | FilterParams::HdrToning(_)
+                | FilterParams::Percentile(_)
+                | FilterParams::ChannelNoise(_)
+                | FilterParams::Convolution(_)
+                | FilterParams::Average
+        )
     }
 
     /// Human-readable name.
     pub fn label(&self) -> &'static str {
         match self {
+            FilterParams::Average => "Average",
             FilterParams::GaussianBlur { .. } => "Gaussian Blur",
             FilterParams::BoxBlur { .. } => "Box Blur",
             FilterParams::MotionBlur { .. } => "Motion Blur",
@@ -651,6 +786,8 @@ impl FilterParams {
             FilterParams::Displace { .. } => "Displace",
             FilterParams::Shear { .. } => "Shear",
             FilterParams::ZigZag { .. } => "ZigZag",
+            FilterParams::Clouds { difference: false, .. } => "Clouds",
+            FilterParams::Clouds { difference: true, .. } => "Difference Clouds",
             FilterParams::Fibers { .. } => "Fibers",
             FilterParams::LensFlare { .. } => "Lens Flare",
             FilterParams::LightingEffects { .. } => "Lighting Effects",
@@ -658,7 +795,7 @@ impl FilterParams {
             FilterParams::ReduceNoise { .. } => "Reduce Noise",
             FilterParams::SmartBlur { .. } => "Smart Blur",
             FilterParams::LensBlur { .. } => "Lens Blur",
-            FilterParams::ShapeBlur { .. } => "Shape Blur",
+            FilterParams::ShapeBlur { .. } | FilterParams::CustomShapeBlur { .. } => "Shape Blur",
             FilterParams::TiltShift { .. } => "Tilt-Shift",
             FilterParams::IrisBlur { .. } => "Iris Blur",
             FilterParams::FieldBlur { .. } => "Field Blur",
@@ -667,6 +804,16 @@ impl FilterParams {
             FilterParams::Custom { .. } => "Custom",
             FilterParams::HsbHsl { .. } => "HSB/HSL",
             FilterParams::ColorToAlpha { .. } => "Color to Alpha",
+            FilterParams::HdrToning(_) => "HDR Toning",
+            FilterParams::Percentile(_) => "Percentile",
+            FilterParams::ChannelNoise(_) => "Channel Noise",
+            FilterParams::Convolution(_) => "Convolution",
+            FilterParams::AlphaToColor => "Alpha to Color",
+            FilterParams::AlphaCurve { .. } => "Alpha Curve",
+            FilterParams::SetAlpha { .. } => "Set Alpha",
+            FilterParams::ClampAlpha { .. } => "Clamp Alpha",
+            FilterParams::ThresholdAlpha { .. } => "Threshold Alpha",
+            FilterParams::FillHoles { .. } => "Fill Holes",
             FilterParams::DeInterlace { .. } => "De-Interlace",
             FilterParams::NtscColors => "NTSC Colors",
             FilterParams::FilterGallery { effects } => match effects.as_slice() {
@@ -679,7 +826,7 @@ impl FilterParams {
 
 /// Halos of the second filter batch.
 fn halo_ext(p: &FilterParams) -> Halo {
-    let r = |v: f32| Halo::Radius(v.max(0.0).ceil() as i32 + 1);
+    let r = |v: f32| Halo::Radius((v.max(0.0).ceil() as i32).saturating_add(1));
     match p {
         FilterParams::ColorHalftone { max_radius, .. } => r(max_radius * 3.0),
         FilterParams::Crystallize { cell_size, .. } => r(cell_size.max(1.0) * 3.0),
@@ -695,24 +842,36 @@ fn halo_ext(p: &FilterParams) -> Halo {
         FilterParams::Wind { method, .. } => r(stylize2::wind_reach(*method)),
         FilterParams::Displace { .. } | FilterParams::Shear { .. } | FilterParams::ZigZag { .. } | FilterParams::SpinBlur { .. } => Halo::Bounds,
         // Generators and per-pixel renders only need the bounds geometry (always in the context).
-        FilterParams::Fibers { .. } | FilterParams::LensFlare { .. } => Halo::Radius(0),
+        FilterParams::Fibers { .. } | FilterParams::LensFlare { .. } | FilterParams::Clouds { .. } => Halo::Radius(0),
         FilterParams::LightingEffects { .. } => r(1.0),
         FilterParams::Relight { intensity, .. } if *intensity == 0.0 => Halo::Radius(0),
         FilterParams::Relight { .. } => Halo::Radius(relight::halo_radius_max()),
         FilterParams::ReduceNoise { .. } => r(denoise::reach()),
-        FilterParams::SmartBlur { radius, .. } => r(*radius),
-        FilterParams::LensBlur { radius, .. } => r(*radius),
-        FilterParams::ShapeBlur { radius, .. } => r(shape_blur::radius(*radius)),
+        // The kernels clamp the radius to 100 px: size the source window by what they use.
+        FilterParams::SmartBlur { radius, .. } => r(radius.min(100.0)),
+        FilterParams::LensBlur { radius, .. } => r(radius.min(100.0)),
+        FilterParams::ShapeBlur { radius, .. } | FilterParams::CustomShapeBlur { radius, .. } => r(shape_blur::radius(*radius)),
         FilterParams::TiltShift { blur, .. } => r(gallery::reach(*blur)),
         FilterParams::IrisBlur { pins } => r(gallery::reach(pins.iter().map(|p| p.blur).fold(0.0, f32::max))),
         FilterParams::FieldBlur { pins } => r(gallery::reach(pins.iter().map(|p| p.blur).fold(0.0, f32::max))),
         FilterParams::PathBlur { paths } => r(paths.iter().map(|p| p.speed.abs()).fold(0.0, f32::max) / 2.0 + 1.0),
         FilterParams::Custom { .. } => r(2.0),
         FilterParams::DeInterlace { .. } => r(1.0),
+        FilterParams::FilterGallery { effects } if artistic_fx::is_global(effects) => Halo::Bounds,
         FilterParams::FilterGallery { effects } => Halo::Radius(artistic_fx::reach(effects)),
         _ => Halo::Radius(0),
     }
 }
+
+/// Number of workers the current native filter pool can use (one on WebAssembly).
+/// Callers admitting temporary filter work can bound live tile buffers with the same pool.
+pub fn filter_worker_count() -> usize {
+    par::threads()
+}
+
+/// Target byte allowance for retained native tile results in one filter group.
+/// A group also holds at least one tile per worker; callers must account for that minimum.
+pub const FILTER_RESULT_BUDGET: usize = RESULT_BUDGET;
 
 /// Context a filter runs in.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -730,6 +889,7 @@ pub struct Ctx {
 /// the halo, or the bounds for global filters). Returns interleaved samples.
 pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
     match params {
+        FilterParams::Average => average::kernel(src, out, ctx),
         FilterParams::GaussianBlur { radius } => blur::gaussian(src, out, ctx, *radius),
         FilterParams::BoxBlur { radius } => blur::boxed(src, out, ctx, *radius),
         FilterParams::MotionBlur { angle, distance } => blur::motion(src, out, ctx, *angle, *distance),
@@ -743,8 +903,8 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
         FilterParams::AddNoise { amount, distribution, monochromatic, seed } => noise::add(src, out, ctx, *amount, *distribution, *monochromatic, *seed),
         FilterParams::Median { radius } => noise::median(src, out, *radius, None),
         FilterParams::DustAndScratches { radius, threshold } => noise::median(src, out, *radius, Some(*threshold)),
-        FilterParams::Minimum { radius, preserve } => other::min_max_preserve(src, out, *radius, false, *preserve),
-        FilterParams::Maximum { radius, preserve } => other::min_max_preserve(src, out, *radius, true, *preserve),
+        FilterParams::Minimum { radius, preserve } => min_max_ink(src, out, ctx, *radius, false, *preserve),
+        FilterParams::Maximum { radius, preserve } => min_max_ink(src, out, ctx, *radius, true, *preserve),
         FilterParams::Offset { horizontal, vertical, undefined } => other::offset(src, out, ctx, *horizontal, *vertical, *undefined),
         FilterParams::Mosaic { cell_size } => stylize::mosaic(src, out, ctx, *cell_size),
         FilterParams::Emboss { angle, height, amount } => stylize::emboss(src, out, ctx, *angle, *height, *amount),
@@ -810,15 +970,16 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
         }
         FilterParams::TraceContour { level, upper } => stylize2::trace_contour(src, out, ctx, *level, *upper),
         FilterParams::Wind { method, from_right, seed } => stylize2::wind(src, out, ctx, *method, *from_right, *seed),
-        FilterParams::Displace { horizontal, vertical, stretch, undefined, map } => {
-            distort2::displace(src, out, ctx, (*horizontal, *vertical), *stretch, *undefined, map.as_deref())
+        FilterParams::Displace { horizontal, vertical, stretch, map, map_8bit, .. } => {
+            distort2::displace(src, out, ctx, (*horizontal, *vertical), *stretch, map.as_deref(), *map_8bit)
         }
         FilterParams::Shear { points, undefined } => distort2::shear(src, out, ctx, points, *undefined),
         FilterParams::ZigZag { amount, ridges, style } => distort2::zigzag(src, out, ctx, *amount, *ridges, *style),
+        FilterParams::Clouds { seed, difference, foreground, background } => render::clouds(src, out, ctx, *seed, *difference, (*foreground, *background)),
         FilterParams::Fibers { variance, strength, seed, foreground, background } => {
             render::fibers(src, out, ctx, *variance, *strength, *seed, (*foreground, *background))
         }
-        FilterParams::LensFlare { brightness, center_x, center_y, lens } => render::lens_flare(src, out, ctx, *brightness, (*center_x, *center_y), *lens),
+        FilterParams::LensFlare { brightness, center_x, center_y, lens } => lens_flare::lens_flare(src, out, ctx, *brightness, (*center_x, *center_y), *lens),
         FilterParams::LightingEffects { lights, gloss, metallic, exposure, ambience, texture, height, white_is_high } => render::lighting(
             src,
             out,
@@ -890,6 +1051,10 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
             },
         ),
         FilterParams::ShapeBlur { radius, shape } => blur2::shape_blur(src, out, ctx, *radius, *shape),
+        FilterParams::CustomShapeBlur { radius, kernel } => kernel
+            .as_ref()
+            .and_then(|mask| shape_blur::Prepared::custom(*radius, mask, &photocraft_raster::Interrupt::NONE))
+            .map_or_else(Vec::new, |prepared| prepared.run(src, out, ctx)),
         FilterParams::TiltShift { blur, center_x, center_y, angle, focus, transition } => {
             gallery::tilt_shift(src, out, ctx, *blur, (*center_x, *center_y), *angle, *focus, *transition)
         }
@@ -899,6 +1064,18 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
         FilterParams::PathBlur { paths } => gallery::path(src, out, ctx, paths),
         FilterParams::Custom { kernel, scale, offset } => other2::custom(src, out, ctx, kernel, *scale, *offset),
         FilterParams::HsbHsl { input, output } => other2::hsb_hsl(src, out, ctx, *input, *output),
+        FilterParams::HdrToning(options) => tone::checked_hdr::run_image(src, out, ctx, options),
+        FilterParams::Percentile(options) => rank::run_image(src, out, ctx, options),
+        FilterParams::ChannelNoise(options) => channel_noise::run_image(src, out, ctx, options),
+        FilterParams::Convolution(options) => convolution::run_image(src, out, ctx, options),
+        FilterParams::AlphaToColor => coverage::run_image(src, out, ctx, coverage::Operation::AlphaToColor),
+        FilterParams::AlphaCurve { values } => coverage::run_image(src, out, ctx, coverage::Operation::AlphaCurve(values)),
+        FilterParams::SetAlpha { value } => coverage::run_image(src, out, ctx, coverage::Operation::SetAlpha(*value)),
+        FilterParams::ClampAlpha { low, high } => coverage::run_image(src, out, ctx, coverage::Operation::ClampAlpha { low: *low, high: *high }),
+        FilterParams::ThresholdAlpha { value } => coverage::run_image(src, out, ctx, coverage::Operation::ThresholdAlpha(*value)),
+        FilterParams::FillHoles { connectivity, alpha_only } => {
+            coverage::run_image(src, out, ctx, coverage::Operation::FillHoles { connectivity: *connectivity, alpha_only: *alpha_only })
+        }
         FilterParams::ColorToAlpha { color, transparency_threshold, opacity_threshold } => {
             color_to_alpha::color_to_alpha(src, out, ctx, *color, *transparency_threshold, *opacity_threshold)
         }
@@ -906,6 +1083,23 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
         FilterParams::NtscColors => video::ntsc(src, out, ctx),
         FilterParams::FilterGallery { effects } => artistic_fx::run(effects, src, out, ctx),
     }
+}
+
+/// Minimum / Maximum in the document's polarity. CMYK samples are ink, so there Maximum spreads
+/// paper white and Minimum spreads ink (as Photoshop does): the colour channels run inverted,
+/// alpha keeps its usual polarity.
+fn min_max_ink(src: &Image, out: Rect, ctx: &Ctx, radius: f32, max: bool, preserve: Preserve) -> Vec<f32> {
+    if !fxutil::subtractive(ctx) {
+        return other::min_max_preserve(src, out, radius, max, preserve);
+    }
+    let n = src.ch.max(1);
+    let cc = if ctx.alpha { n - 1 } else { n };
+    let flip = |data: &mut [f32]| data.chunks_exact_mut(n).for_each(|px| px.iter_mut().take(cc).for_each(|v| *v = 1.0 - *v));
+    let mut inv = src.clone();
+    flip(&mut inv.data);
+    let mut res = other::min_max_preserve(&inv, out, radius, max, preserve);
+    flip(&mut res);
+    res
 }
 
 /// Output tile size used by [`apply`].
@@ -958,19 +1152,222 @@ pub fn apply_in_with(
     extent: Rect,
     ctl: &photocraft_raster::Interrupt,
 ) -> Option<Surface> {
-    apply_tiled_with(surface, params, area.intersect(&extent), bounds, selection, auto_tile(params, bounds), Some(extent), ctl)
+    try_apply_in_with(surface, params, area, bounds, selection, extent, ctl).ok()
+}
+
+/// A checked native kernel's original failure, or failure of a legacy tiled kernel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ApplyError {
+    Cancelled,
+    Native(coverage::Error),
+    Hdr(tone::checked_hdr::Error),
+    WorkingData,
+}
+
+impl std::fmt::Display for ApplyError {
+    /// Preserve the checked kernel's diagnostic instead of guessing why it produced no output.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Cancelled => f.write_str("filter cancelled"),
+            Self::Native(error) => error.fmt(f),
+            Self::Hdr(error) => error.fmt(f),
+            Self::WorkingData => f.write_str("the filter could not prepare its working data (not enough memory, or an unusable kernel)"),
+        }
+    }
+}
+impl std::error::Error for ApplyError {}
+
+impl ApplyError {
+    /// Classify cancellation independently of the selected native kernel's error type.
+    pub fn is_cancelled(&self) -> bool {
+        matches!(self, Self::Cancelled | Self::Native(coverage::Error::Cancelled) | Self::Hdr(tone::checked_hdr::Error::Cancelled))
+    }
+}
+
+/// [`apply_in_with`] with specific checked-kernel diagnostics; compatibility APIs retain their optional result.
+pub fn try_apply_in_with(
+    surface: &Surface,
+    params: &FilterParams,
+    area: Rect,
+    bounds: Rect,
+    selection: Option<&Surface>,
+    extent: Rect,
+    ctl: &photocraft_raster::Interrupt,
+) -> Result<Surface, ApplyError> {
+    if ctl.cancelled() {
+        return Err(ApplyError::Cancelled);
+    }
+    let area = area.intersect(&extent);
+    if let Some(result) = checked_native_filter(surface, params, area, bounds, selection, Some(extent), ctl) {
+        return result;
+    }
+    apply_tiled_with(surface, params, area, bounds, selection, auto_tile(params, bounds), Some(extent), ctl)
+        .ok_or_else(|| if ctl.cancelled() { ApplyError::Cancelled } else { ApplyError::WorkingData })
+}
+
+/// A temporary interactive frame, at full output resolution. Filters without a
+/// low-frequency approximation use the same kernel as Apply.
+pub fn try_apply_preview_in_with(
+    surface: &Surface,
+    params: &FilterParams,
+    area: Rect,
+    bounds: Rect,
+    selection: Option<&Surface>,
+    extent: Rect,
+    ctl: &photocraft_raster::Interrupt,
+) -> Result<Surface, ApplyError> {
+    if !params.supports_fast_preview() {
+        return try_apply_in_with(surface, params, area, bounds, selection, extent, ctl);
+    }
+    apply_tiled_with_impl(surface, params, area.intersect(&extent), bounds, selection, auto_tile(params, bounds), Some(extent), ctl, ApplyQuality::FastPreview)
+        .ok_or_else(|| if ctl.cancelled() { ApplyError::Cancelled } else { ApplyError::WorkingData })
+}
+
+/// Keep native error dispatch shared by diagnostic and legacy optional entry points.
+fn checked_native_filter(
+    surface: &Surface,
+    params: &FilterParams,
+    area: Rect,
+    bounds: Rect,
+    selection: Option<&Surface>,
+    extent: Option<Rect>,
+    ctl: &photocraft_raster::Interrupt,
+) -> Option<Result<Surface, ApplyError>> {
+    let domain = extent.unwrap_or(bounds);
+    Some(match params {
+        FilterParams::HdrToning(options) => tone::checked_hdr::apply_with(surface, options, area, domain, selection, ctl).map_err(ApplyError::Hdr),
+        FilterParams::Percentile(options) => rank::apply_with(surface, options, area, domain, selection, ctl).map_err(ApplyError::Native),
+        FilterParams::ChannelNoise(options) => channel_noise::apply_with(surface, options, area, domain, selection, ctl).map_err(ApplyError::Native),
+        FilterParams::Convolution(options) => convolution::apply_with(surface, options, area, domain, selection, ctl).map_err(ApplyError::Native),
+        FilterParams::Average => {
+            // Without an owner extent, Average's whole-operation domain is the requested area.
+            average::apply_preserving_alpha_with(surface, area, extent.unwrap_or(area), selection, ctl).map_err(ApplyError::Native)
+        }
+        _ => coverage::apply_with(surface, coverage_operation(params)?, area, domain, selection, ctl).map_err(ApplyError::Native),
+    })
 }
 
 /// Results do not depend on the tiling, so wide-halo filters use bigger tiles to keep the
-/// re-read margin (and its cost) below ~2× the tile area.
+/// re-read margin (and its cost) below ~2× the tile area. The radius is input-derived, so the
+/// halo arithmetic is done in `i64` and the result capped: an `i32::MAX` radius must not
+/// overflow in debug builds, and must not produce a tile bigger than the hard cap.
 fn auto_tile(params: &FilterParams, bounds: Rect) -> i32 {
     match params.halo_for(bounds) {
-        Halo::Radius(r) => TILE.max((2 * r + 63) / 64 * 64).min(2048),
+        // The radius is input-derived: widen to i64 before the arithmetic and cap the
+        // conversion, so an i32::MAX radius cannot overflow (debug panic) and cannot make a
+        // tile bigger than the hard cap below (131_072 = 2048 * 64, one tile row).
+        Halo::Radius(r) => {
+            let halo = ((2 * i64::from(r) + 63) / 64 * 64).min(131_072);
+            TILE.max(halo as i32).min(2048)
+        }
         Halo::Bounds => TILE,
     }
 }
 
+/// [`working_bytes`] for a run through [`apply_in`] / [`apply_in_with`]: they clip `area` to
+/// `extent` before tiling, so admission counts only the tiles (and workers) the run really
+/// processes, not the halo-inflated [`output_area`] around the canvas (#11493).
+pub fn working_bytes_in(params: &FilterParams, area: Rect, bounds: Rect, channels: usize, extent: Rect) -> u64 {
+    working_bytes(params, area.intersect(&extent), bounds, channels)
+}
+
+/// Conservative transient allocation estimate for filter admission. Output tiles remain in
+/// the paged store; whole-image kernels must admit their float input before reading it.
+pub fn working_bytes(params: &FilterParams, area: Rect, bounds: Rect, channels: usize) -> u64 {
+    if area.is_empty() {
+        return 0;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let threads = rayon::current_num_threads().max(1) as u64;
+    #[cfg(target_arch = "wasm32")]
+    let threads = 1u64;
+    if matches!(params, FilterParams::HighPass { .. })
+        && let Some(boxes) = blur::box_widths(params)
+    {
+        // Wide High Pass streams bands. Charge the intermediate band, strip writeback and
+        // worker line buffers, including repeated edges, instead of halo-expanded square tiles.
+        let (w, h) = (u64::from(area.width()), u64::from(area.height()));
+        let margin = boxes.iter().map(|width| (width / 2 * 2) as u64).sum::<u64>();
+        let strip = blur::STRIP as u64;
+        let pixel = (channels as u64).saturating_mul(4);
+        let column = (2 * h + margin).saturating_mul(pixel);
+        let band = w.min((RESULT_BUDGET as u64 / h.saturating_mul(pixel).max(1)).max(strip));
+        let band_bytes = column.saturating_mul(w).min((RESULT_BUDGET as u64).max(column.saturating_mul(strip)));
+        let horizontal = (band + margin).saturating_mul(3 * threads.min(h + margin));
+        let vertical = (h + margin).saturating_mul(2 * band.min(strip * threads));
+        return band_bytes.saturating_mul(3).saturating_add(horizontal.max(vertical).saturating_mul(pixel));
+    }
+    let tile = auto_tile(params, bounds).max(1) as u64;
+    // Each worker holds one tile's windows at a time, so no more workers than tiles hold them
+    // at once (a 24 MP image at a 1024 px tile has 24 tiles, fewer than 32 threads).
+    let tiles = u64::from(area.width()).div_ceil(tile).saturating_mul(u64::from(area.height()).div_ceil(tile)).max(1);
+    let threads = threads.min(tiles);
+    let floats = (channels as u64).saturating_mul(4);
+    // Result groups hold at most RESULT_BUDGET bytes of floats, and never more than the area.
+    let base = area.size().area().saturating_mul(floats).min(RESULT_BUDGET as u64).saturating_mul(3);
+    let windows = match params.halo_for(bounds) {
+        Halo::Bounds => base.saturating_add(global_source_bytes(params, area, bounds, channels)),
+        Halo::Radius(r) => {
+            // Field Blur runs in row bands of one window each (gallery::Bands).
+            let bands = match params {
+                FilterParams::FieldBlur { .. } => gallery::Bands::plan(area, r, channels, gallery::BAND_BUDGET),
+                _ => None,
+            };
+            if let Some(bands) = bands {
+                base.saturating_add(bands.bytes)
+            } else {
+                let side = tile.saturating_add((r.max(0) as u64).saturating_mul(2));
+                let scratch = tile.saturating_mul(tile).saturating_mul(tile_buffers(params));
+                base.saturating_add(side.saturating_mul(side).saturating_add(scratch).saturating_mul(floats).saturating_mul(threads))
+            }
+        }
+    };
+    windows.saturating_add(shape_blur_bytes(params, bounds, tile, channels as u64, threads)).max(relight::prepared_bytes(params, area, bounds, channels as u64))
+}
+
+/// Tile-sized float buffers a radius filter's worker holds beside its source window. Shape Blur
+/// holds one, its output tile (its other scratch is f64, counted by [`shape_blur_bytes`]); the
+/// other kernels are allowed three (output plus intermediate passes).
+fn tile_buffers(params: &FilterParams) -> u64 {
+    if matches!(params, FilterParams::ShapeBlur { .. } | FilterParams::CustomShapeBlur { .. }) { 1 } else { 3 }
+}
+
+/// What Shape Blur holds beyond the float windows: each worker's f64 prefix sums over its
+/// halo-expanded tile and its f64 row accumulator, and for a custom shape the kernel mask kept
+/// for the whole run plus its prepared coverage runs (at most [`shape_blur::max_spans`], 20 bytes
+/// each).
+fn shape_blur_bytes(params: &FilterParams, bounds: Rect, tile: u64, channels: u64, threads: u64) -> u64 {
+    let (FilterParams::ShapeBlur { .. } | FilterParams::CustomShapeBlur { .. }) = params else { return 0 };
+    let Halo::Radius(r) = params.halo_for(bounds) else { return 0 };
+    let side = tile.min(2048).saturating_add((r.max(0) as u64).saturating_mul(2)).saturating_add(1);
+    let prefix = side.saturating_mul(side).saturating_add(tile.min(2048)).saturating_mul(channels).saturating_mul(8).saturating_mul(threads);
+    let FilterParams::CustomShapeBlur { kernel: Some(mask), .. } = params else { return prefix };
+    let size = (mask.rect.width() as usize).max(mask.rect.height() as usize);
+    let spans = (shape_blur::max_spans(size) as u64).saturating_mul(20);
+    prefix.saturating_add((mask.data.len() as u64).saturating_mul(4)).saturating_add(spans)
+}
+
+/// What [`global_source`] allocates for `area`: the bounds and the area as floats, or for
+/// Displace the area grown by its map's reach (past the canvas, into a frame that takes in a
+/// layer's pixels there), however far that frame extends.
+fn global_source_bytes(params: &FilterParams, area: Rect, bounds: Rect, channels: usize) -> u64 {
+    match *params {
+        FilterParams::Displace { horizontal, vertical, .. } => distort2::displace_source_bytes(area, (horizontal, vertical), channels),
+        _ => bounds.union(&area).size().area().saturating_mul((channels as u64).saturating_mul(4)),
+    }
+}
+
+/// The pixels a global filter reads for `area`: the bounds and the area, or for Displace the
+/// pixels its map can reach.
+pub(crate) fn global_source(surface: &Surface, params: &FilterParams, area: Rect, bounds: Rect) -> Image {
+    match *params {
+        FilterParams::Displace { horizontal, vertical, undefined, .. } => distort2::displace_source(surface, area, bounds, (horizontal, vertical), undefined),
+        _ => Image::read(surface, bounds.union(&area)),
+    }
+}
+
 /// [`apply`] / [`apply_in`] with an explicit tile size (tests use it to check tile independence).
+/// Nonpositive tile sizes are treated as one pixel.
 pub fn apply_tiled(
     surface: &Surface,
     params: &FilterParams,
@@ -998,10 +1395,41 @@ pub fn apply_tiled_with(
     extent: Option<Rect>,
     ctl: &photocraft_raster::Interrupt,
 ) -> Option<Surface> {
-    apply_tiled_with_impl(surface, params, area, bounds, selection, tile, extent, ctl, true)
+    apply_tiled_with_impl(surface, params, area, bounds, selection, tile, extent, ctl, ApplyQuality::Exact)
+}
+
+#[derive(PartialEq, Eq)]
+enum ApplyQuality {
+    Reference,
+    Exact,
+    FastPreview,
+}
+
+/// Map native coverage filters once so the tiled dispatcher only handles their execution.
+fn coverage_operation(params: &FilterParams) -> Option<coverage::Operation<'_>> {
+    match params {
+        FilterParams::AlphaToColor => Some(coverage::Operation::AlphaToColor),
+        FilterParams::AlphaCurve { values } => Some(coverage::Operation::AlphaCurve(values)),
+        FilterParams::SetAlpha { value } => Some(coverage::Operation::SetAlpha(*value)),
+        FilterParams::ClampAlpha { low, high } => Some(coverage::Operation::ClampAlpha { low: *low, high: *high }),
+        FilterParams::ThresholdAlpha { value } => Some(coverage::Operation::ThresholdAlpha(*value)),
+        FilterParams::FillHoles { connectivity, alpha_only } => Some(coverage::Operation::FillHoles { connectivity: *connectivity, alpha_only: *alpha_only }),
+        _ => None,
+    }
+}
+
+/// Working-copy samples per pixel a Filter Gallery stack holds beside the source read: none for an
+/// empty stack, which returns the cropped source.
+fn gallery_working_samples(params: &FilterParams) -> usize {
+    match params {
+        FilterParams::FilterGallery { effects } if !effects.is_empty() => 12,
+        _ => 0,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Dispatch checked whole-domain filters or bounded native tiles, publishing a result only after successful processing
+/// and cancellation checks.
 fn apply_tiled_with_impl(
     surface: &Surface,
     params: &FilterParams,
@@ -1011,8 +1439,12 @@ fn apply_tiled_with_impl(
     tile: i32,
     extent: Option<Rect>,
     ctl: &photocraft_raster::Interrupt,
-    prepare_fast_paths: bool,
+    quality: ApplyQuality,
 ) -> Option<Surface> {
+    let prepare_fast_paths = quality != ApplyQuality::Reference;
+    let preview_scale = if quality == ApplyQuality::FastPreview { params.preview_blur_scale() } else { None };
+    // Every dispatch path needs a positive step, including Motion Blur's fallback.
+    let tile = tile.max(1);
     if ctl.cancelled() {
         return None;
     }
@@ -1024,23 +1456,37 @@ fn apply_tiled_with_impl(
     {
         return None;
     }
-    let mut out = surface.clone();
+    if let Some(result) = checked_native_filter(surface, params, area, bounds, selection, extent, ctl) {
+        return result.ok();
+    }
     if area.is_empty() {
-        return Some(out);
+        return Some(surface.clone());
+    }
+    if matches!(params, FilterParams::Average) {
+        return average::apply(surface, extent.map_or(area, |e| area.intersect(&e)), selection, ctl);
     }
     #[cfg(not(target_arch = "wasm32"))]
     if prepare_fast_paths && let Some(result) = sharpen::fft::apply(surface, params, area, selection, extent, ctl) {
         return result;
     }
-    if let Some(boxes) = blur::box_widths(params) {
-        return apply_box_blur(out, surface, area, extent, selection, &boxes, ctl);
+    if prepare_fast_paths && let Some(result) = relight::prepared_apply(surface, params, area, bounds, selection, extent, ctl) {
+        return result;
     }
+    if let Some(boxes) = blur::box_widths(params) {
+        return apply_box_blur(surface, params, area, extent, selection, &boxes, ctl);
+    }
+    let mut out = surface.clone();
     if let Some(result) = blur::motion_apply::apply(surface, params, area, bounds, selection, extent, tile, ctl) {
+        return result;
+    }
+    if let Some(result) = gallery::apply_field_bands(gallery::Layer { surface, selection, extent }, params, area, bounds, ctl, gallery::BAND_BUDGET) {
         return result;
     }
     // The public tile override must not create a zero-step loop or an
     // unbounded scratch buffer for these checked filters. Automatic tiles are unchanged.
-    let tile = if matches!(params, FilterParams::ShapeBlur { .. } | FilterParams::UnsharpMask { .. }) { tile.clamp(1, 2048) } else { tile };
+    let checked_sharpen = matches!(params, FilterParams::UnsharpMask { .. } | FilterParams::SmartSharpen { .. });
+    let tile =
+        if checked_sharpen || matches!(params, FilterParams::ShapeBlur { .. } | FilterParams::CustomShapeBlur { .. }) { tile.clamp(1, 2048) } else { tile };
     let fmt = surface.format();
     let ctx = Ctx { bounds, mode: fmt.mode, alpha: fmt.alpha };
     // Prepare the immutable sample transforms once for all output tiles. If the
@@ -1055,21 +1501,46 @@ fn apply_tiled_with_impl(
     if ctl.cancelled() {
         return None;
     }
-    let halo = params.halo_for(bounds);
-    if matches!(params, FilterParams::UnsharpMask { .. }) {
-        let Halo::Radius(reach) = halo else { return None };
+    let halo = match (params.halo_for(bounds), preview_scale) {
+        (Halo::Radius(reach), Some(scale)) => Halo::Radius(reach.saturating_add(sharpen::preview::halo(scale))),
+        (halo, _) => halo,
+    };
+    // Every windowed filter: a Filter Gallery stack sums its effects' reach, and a radius is
+    // caller-supplied, so a short parameter set can ask for a huge source window per tile.
+    if let Halo::Radius(reach) = halo {
         let (w, h) = (area.width().min(tile as u32) as usize, area.height().min(tile as u32) as usize);
-        let read_samples = w.checked_add(2 * reach as usize)?.checked_mul(h.checked_add(2 * reach as usize)?)?.checked_mul(fmt.channels())?;
+        // A Filter Gallery applies every effect to one working window. Beside the source read (`channels`
+        // samples per pixel) one effect holds the three-channel window plus its worst temporaries: two more
+        // three-channel copies and a plane or gradient set, 12 samples per pixel however many effects there
+        // are. An empty stack makes no working window (it returns the cropped source), so it is not charged.
+        let per_pixel = fmt.channels().checked_add(gallery_working_samples(params))?;
+        let read_samples = w.checked_add(2 * reach as usize)?.checked_mul(h.checked_add(2 * reach as usize)?)?.checked_mul(per_pixel)?;
         let tile_count = u64::from(area.width()).div_ceil(tile as u64).checked_mul(u64::from(area.height()).div_ceil(tile as u64))?;
         // Reject hostile source-window sizes before Image::read allocates them.
         // Ordinary filter parameters and automatic tiles fit these bounds.
-        if read_samples > 512 * 1024 * 1024 || read_samples.checked_mul(std::mem::size_of::<f32>())? > isize::MAX as usize || tile_count > 1_048_576 {
+        let too_many_tiles = checked_sharpen && tile_count > 1_048_576;
+        if read_samples > 512 * 1024 * 1024 || read_samples.checked_mul(std::mem::size_of::<f32>())? > isize::MAX as usize || too_many_tiles {
             return None;
         }
     }
-    let shared = (halo == Halo::Bounds).then(|| Image::read(surface, bounds.union(&area)));
+    let shared = (halo == Halo::Bounds).then(|| global_source(surface, params, area, bounds));
+    // A Filter Gallery stack with a Cutout traces the whole image once; tiles only fill it in.
+    let gallery = match (params, &shared) {
+        (FilterParams::FilterGallery { effects }, Some(src)) => artistic_fx::Prepared::new(effects, src, &ctx),
+        _ => None,
+    };
+    if ctl.cancelled() {
+        return None;
+    }
     // Shape rasterization depends only on params, not on a tile's pixels.
     let shape = match params {
+        FilterParams::CustomShapeBlur { radius, kernel } => {
+            if ctl.cancelled() {
+                return None;
+            }
+            let prepared = shape_blur::Prepared::custom(*radius, kernel.as_ref()?, ctl)?;
+            Some(prepared)
+        }
         FilterParams::ShapeBlur { radius, shape } => {
             if ctl.cancelled() {
                 return None;
@@ -1078,29 +1549,69 @@ fn apply_tiled_with_impl(
         }
         _ => None,
     };
-    let mut tiles = Vec::new();
-    let mut y = area.y0;
-    while y < area.y1 {
-        let mut x = area.x0;
-        while x < area.x1 {
-            tiles.push(Rect::new(x, y, x.saturating_add(tile).min(area.x1), y.saturating_add(tile).min(area.y1)));
-            x = x.saturating_add(tile);
+    let (step_x, step_y) = (tile, tile);
+    #[cfg(not(target_arch = "wasm32"))]
+    let sharpen = match (params, extent) {
+        (FilterParams::SmartSharpen { amount, radius, reduce_noise }, Some(extent)) => {
+            let exact_auto_tiles = quality == ApplyQuality::Exact && tile == auto_tile(params, bounds);
+            sharpen::prepared::Prepared::new(surface, area, extent, *radius, preview_scale, exact_auto_tiles, ctl)
+                .map(|plan| (plan, sharpen::smart_combine(*amount, *reduce_noise)))
         }
-        y = y.saturating_add(tile);
-    }
+        _ => None,
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let (step_x, step_y) = sharpen.as_ref().map_or((step_x, step_y), |(plan, _)| plan.tile_size(tile));
+    let tiles = output_tiles(area, step_x, step_y);
     // Tiles finished so far, for progress reported per tile (from any worker thread).
     let finished = std::sync::atomic::AtomicUsize::new(0);
     let total = tiles.len().max(1);
-    let run = |t: &Rect| -> (Rect, Vec<f32>) {
+    enum TileData {
+        Samples(Vec<f32>),
+        Encoded(Vec<u8>),
+    }
+    // Cell filters become writeback-bound once their geometry is reused. Encode
+    // on the tile workers; committing the group then only copies native bytes.
+    let finish = |data: Vec<f32>| {
+        if matches!(params, FilterParams::Crystallize { .. } | FilterParams::Pointillize { .. })
+            && let Some(bytes) = pixelate::cells::encode(fmt, &data)
+        {
+            TileData::Encoded(bytes)
+        } else {
+            TileData::Samples(data)
+        }
+    };
+    let run = |t: &Rect| -> (Rect, TileData) {
         // Cancelled: skip the remaining tiles of the group (the result is discarded).
         if ctl.cancelled() {
-            return (*t, Vec::new());
+            return (*t, TileData::Samples(Vec::new()));
         }
         let tick = || {
             let n = finished.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             // The last few percent are the writes after each group.
             ctl.progress(0.98 * n as f32 / total as f32);
         };
+        let prepared = match *params {
+            #[cfg(not(target_arch = "wasm32"))]
+            FilterParams::SmartSharpen { .. } => match &sharpen {
+                Some((plan, combine)) => {
+                    let Some(tile) = plan.render(surface, *t, ctl, combine) else {
+                        return (*t, TileData::Samples(Vec::new()));
+                    };
+                    Some(tile)
+                }
+                None => None,
+            },
+            FilterParams::Crystallize { cell_size, seed } => pixelate::cells::tile(surface, *t, &ctx, cell_size, seed, None, extent),
+            FilterParams::Pointillize { cell_size, seed, background } => pixelate::cells::tile(surface, *t, &ctx, cell_size, seed, Some(background), extent),
+            _ => None,
+        };
+        if let Some((src, mut data)) = prepared {
+            if let Some(sel) = selection {
+                mix_selection(&mut data, *t, sel, &src, fmt.alpha);
+            }
+            tick();
+            return (*t, finish(data));
+        }
         let owned;
         let src = match (&shared, halo) {
             (Some(s), _) => s,
@@ -1113,12 +1624,13 @@ fn apply_tiled_with_impl(
             }
             // `shared` is always read for global filters; read the same image if it weren't.
             (None, Halo::Bounds) => {
-                owned = Image::read(surface, bounds.union(&area));
+                owned = global_source(surface, params, area, bounds);
                 &owned
             }
         };
         let Some(mut data) = (match (&shape, &radial) {
-            (Some(shape), _) => shape.checked_run(src, *t, &ctx),
+            _ if gallery.is_some() => gallery.as_ref().map(|g| g.run(src, *t, &ctx)),
+            (Some(shape), _) => shape.checked_run(src, *t, &ctx, ctl),
             (None, Some(plan)) => match plan.filter(src, *t, &ctx, ctl) {
                 Some(data) => Some(data),
                 None if ctl.cancelled() => None,
@@ -1126,16 +1638,21 @@ fn apply_tiled_with_impl(
             },
             (None, None) => match *params {
                 FilterParams::UnsharpMask { amount, radius, threshold } => sharpen::exact::run(src, *t, &ctx, amount, radius, threshold, ctl),
+                FilterParams::SmartSharpen { amount, radius, reduce_noise } => {
+                    let fast = preview_scale
+                        .and_then(|scale| sharpen::preview::run(src, *t, fmt.alpha, radius, scale, ctl, sharpen::smart_combine(amount, reduce_noise)));
+                    fast.or_else(|| sharpen::smart_with(src, *t, &ctx, amount, radius, reduce_noise, ctl))
+                }
                 _ => Some(kernel(params, src, *t, &ctx)),
             },
         }) else {
-            return (*t, Vec::new());
+            return (*t, TileData::Samples(Vec::new()));
         };
         if let Some(sel) = selection {
             mix_selection(&mut data, *t, sel, src, fmt.alpha);
         }
         tick();
-        (*t, data)
+        (*t, finish(data))
     };
     // Tiles are filtered in groups of about RESULT_BUDGET bytes (at least one per core) and each
     // group is written before the next starts, so a huge layer never holds all its results as
@@ -1151,24 +1668,36 @@ fn apply_tiled_with_impl(
             return None;
         }
         #[cfg(not(target_arch = "wasm32"))]
-        let results: Vec<(Rect, Vec<f32>)> = {
+        let results: Vec<(Rect, TileData)> = {
             use rayon::prelude::*;
             chunk.par_iter().map(run).collect()
         };
         #[cfg(target_arch = "wasm32")]
-        let results: Vec<(Rect, Vec<f32>)> = chunk.iter().map(run).collect();
+        let results: Vec<(Rect, TileData)> = chunk.iter().map(run).collect();
         if ctl.cancelled() {
             return None;
         }
         // Checked filters can reject malformed geometry or an allocation failure.
         // Do not hand an incomplete tile to Surface::write_region.
-        if (shape.is_some() || matches!(params, FilterParams::UnsharpMask { .. }))
-            && results.iter().any(|(t, data)| data.len() != t.width() as usize * t.height() as usize * fmt.channels())
+        if (shape.is_some() || checked_sharpen)
+            && results.iter().any(|(t, data)| {
+                let pixels = t.width() as usize * t.height() as usize;
+                match data {
+                    TileData::Samples(v) => v.len() != pixels * fmt.channels(),
+                    TileData::Encoded(v) => v.len() != pixels * fmt.bytes_per_pixel(),
+                }
+            })
         {
             return None;
         }
         for (t, data) in results {
-            out.write_region(t, &data);
+            match data {
+                TileData::Samples(data) => {
+                    out.write_region(t, &data);
+                    photocraft_raster::scratch::give(data);
+                }
+                TileData::Encoded(data) => out.write_interleaved(t, &data),
+            }
         }
     }
     out.prune();
@@ -1176,19 +1705,34 @@ fn apply_tiled_with_impl(
     Some(out)
 }
 
+fn output_tiles(area: Rect, step_x: i32, step_y: i32) -> Vec<Rect> {
+    let mut tiles = Vec::new();
+    let mut y = area.y0;
+    while y < area.y1 {
+        let mut x = area.x0;
+        while x < area.x1 {
+            tiles.push(Rect::new(x, y, x.saturating_add(step_x).min(area.x1), y.saturating_add(step_y).min(area.y1)));
+            x = x.saturating_add(step_x);
+        }
+        y = y.saturating_add(step_y);
+    }
+    tiles
+}
+
 /// [`apply_tiled_with`] for the blurs run as box passes ([`blur::box_widths`]): the whole area at
 /// once (in column bands of about [`RESULT_BUDGET`] bytes of floats), so the wide halo of a large
 /// radius is read once rather than around every tile. Pixels beyond `extent` repeat its edge, as
 /// [`Image::read_clamped`] does for tiles; without one the surface is read (transparent where empty).
 fn apply_box_blur(
-    mut out: Surface,
     surface: &Surface,
+    params: &FilterParams,
     area: Rect,
     extent: Option<Rect>,
     selection: Option<&Surface>,
     boxes: &[usize],
     ctl: &photocraft_raster::Interrupt,
 ) -> Option<Surface> {
+    let mut out = surface.clone();
     let fmt = surface.format();
     let n = fmt.channels();
     let reach = i32::try_from(boxes.iter().map(|w| w / 2).sum::<usize>()).unwrap_or(i32::MAX);
@@ -1217,10 +1761,18 @@ fn apply_box_blur(
         }
         let write = |(s, v): &mut (Surface, Vec<blur::Strip>)| {
             for (t, data) in v.iter_mut() {
-                if let Some(sel) = selection {
-                    mix_selection(data, *t, sel, &Image::read(surface, *t), fmt.alpha);
+                let high_pass = matches!(params, FilterParams::HighPass { .. });
+                if high_pass || selection.is_some() {
+                    let original = Image::read(surface, *t);
+                    if high_pass {
+                        sharpen::high_pass_residual(data, &original.data, n, fmt.alpha);
+                    }
+                    if let Some(sel) = selection {
+                        mix_selection(data, *t, sel, &original, fmt.alpha);
+                    }
                 }
                 s.write_region(*t, data);
+                photocraft_raster::scratch::give(std::mem::take(data));
             }
         };
         #[cfg(not(target_arch = "wasm32"))]
@@ -1236,6 +1788,9 @@ fn apply_box_blur(
         ctl.progress(0.98 * (i + 1) as f32 / bands.len() as f32);
     }
     out.prune();
+    if ctl.cancelled() {
+        return None;
+    }
     ctl.progress(1.0);
     Some(out)
 }
@@ -1265,11 +1820,28 @@ fn mix_selection(data: &mut [f32], t: Rect, sel: &Surface, orig: &Image, alpha: 
             let original_alpha = orig.get(x, y, a);
             let filtered_alpha = px[a];
             if original_alpha != filtered_alpha {
-                let mixed_alpha = original_alpha + (filtered_alpha - original_alpha) * k;
+                let mut mixed_alpha = original_alpha + (filtered_alpha - original_alpha) * k;
+                if !mixed_alpha.is_finite() && original_alpha.is_finite() && filtered_alpha.is_finite() && k.is_finite() {
+                    let precise = f64::from(original_alpha) + (f64::from(filtered_alpha) - f64::from(original_alpha)) * f64::from(k);
+                    if precise.is_finite() && precise.abs() <= f64::from(f32::MAX) {
+                        mixed_alpha = precise as f32;
+                    }
+                }
                 let original_weight = original_alpha * (1.0 - k);
                 let filtered_weight = filtered_alpha * k;
                 for (c, v) in px[..a].iter_mut().enumerate() {
-                    *v = if mixed_alpha > 0.0 { (orig.get(x, y, c) * original_weight + *v * filtered_weight) / mixed_alpha } else { 0.0 };
+                    let original = orig.get(x, y, c);
+                    let filtered = *v;
+                    *v = if mixed_alpha > 0.0 { (original * original_weight + filtered * filtered_weight) / mixed_alpha } else { 0.0 };
+                    if !v.is_finite() && [original, filtered, original_alpha, filtered_alpha, k].into_iter().all(f32::is_finite) {
+                        let ow = f64::from(original_alpha) * (1. - f64::from(k));
+                        let fw = f64::from(filtered_alpha) * f64::from(k);
+                        let alpha = ow + fw;
+                        let precise = if alpha > 0. { f64::from(original) + (f64::from(filtered) - f64::from(original)) * (fw / alpha) } else { 0. };
+                        if precise.is_finite() && precise.abs() <= f64::from(f32::MAX) {
+                            *v = precise as f32;
+                        }
+                    }
                 }
                 px[a] = mixed_alpha;
                 continue;
@@ -1277,7 +1849,14 @@ fn mix_selection(data: &mut [f32], t: Rect, sel: &Surface, orig: &Image, alpha: 
         }
         for (c, v) in px.iter_mut().enumerate() {
             let o = orig.get(x, y, c);
-            *v = o + (*v - o) * k;
+            let filtered = *v;
+            *v = o + (filtered - o) * k;
+            if !v.is_finite() && [o, filtered, k].into_iter().all(f32::is_finite) {
+                let precise = f64::from(o) + (f64::from(filtered) - f64::from(o)) * f64::from(k);
+                if precise.is_finite() && precise.abs() <= f64::from(f32::MAX) {
+                    *v = precise as f32;
+                }
+            }
         }
     }
 }
@@ -1287,15 +1866,6 @@ const RESULT_BUDGET: usize = 256 << 20;
 
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod tests_ext;
-
-#[cfg(test)]
-mod tests_mosaic;
-
-#[cfg(test)]
-mod tests_selection_mix;
-
 /// The current upstream sampler through the identical source/selection/tile pipeline.
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
@@ -1308,5 +1878,68 @@ fn apply_radial_reference(
     extent: Rect,
     ctl: &photocraft_raster::Interrupt,
 ) -> Option<Surface> {
-    apply_tiled_with_impl(surface, params, area.intersect(&extent), bounds, selection, auto_tile(params, bounds), Some(extent), ctl, false)
+    apply_tiled_with_impl(surface, params, area.intersect(&extent), bounds, selection, auto_tile(params, bounds), Some(extent), ctl, ApplyQuality::Reference)
 }
+
+#[cfg(test)]
+mod selected_alpha_tests {
+    use super::*;
+    use photocraft_color::{ColorMode, PixelFormat, SampleType};
+
+    #[test]
+    /// Compare declared alpha capability to actual channel-selective noise/convolution pixels across native models and
+    /// depths.
+    fn selective_filters_declare_transparency_only_for_selected_alpha() {
+        let bounds = Rect::new(0, 0, 4, 3);
+        for mode in [ColorMode::Grayscale, ColorMode::Rgb, ColorMode::Cmyk] {
+            for depth in SampleType::ALL {
+                let format = PixelFormat::new(mode, depth, true);
+                let mut source = Surface::new(format);
+                let mut pixel = vec![0.4; format.channels()];
+                *pixel.last_mut().unwrap() = 0.6;
+                source.fill_rect(bounds, &pixel);
+                for alpha in [false, true] {
+                    let mut amounts = vec![30.; format.channels()];
+                    *amounts.last_mut().unwrap() = if alpha { 100. } else { 0. };
+                    let noise = FilterParams::ChannelNoise(channel_noise::Params {
+                        amounts,
+                        distribution: Distribution::Uniform,
+                        monochromatic: false,
+                        relative: false,
+                        seed: 71,
+                    });
+                    let mut channels = vec![true; format.channels()];
+                    *channels.last_mut().unwrap() = alpha;
+                    let mut kernel = vec![0.; 25];
+                    kernel[12] = 0.5;
+                    let convolution = FilterParams::Convolution(convolution::Params {
+                        kernel,
+                        scale: 1.,
+                        offset: 0.,
+                        channels,
+                        alpha_weighted: false,
+                        edge: convolution::Edge::Repeat,
+                    });
+                    for filter in [noise, convolution] {
+                        assert_eq!(filter.makes_transparency(), alpha, "{mode:?} {depth:?}");
+                        let out = apply_in_with(&source, &filter, bounds, bounds, None, bounds, &photocraft_raster::Interrupt::NONE).unwrap();
+                        if alpha {
+                            assert_ne!(out.pixel(1, 1).last(), source.pixel(1, 1).last());
+                        } else {
+                            for y in 0..3 {
+                                for x in 0..4 {
+                                    assert_eq!(out.pixel(x, y).last(), source.pixel(x, y).last());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod paint_bucket_alpha_edge_tests;
+#[cfg(test)]
+mod paint_bucket_transparent_seed_tests;

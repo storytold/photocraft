@@ -1,0 +1,435 @@
+use super::filters::{smart, smart_mut};
+use super::placing::{detach_psd, snap_affine};
+use super::rendering::{refresh, refresh_or_fail, source_box, unapplied_filter_warning, unapplied_filters};
+use super::source::{authorized_source_bytes, source_bytes};
+use super::{
+    Affine, Arc, DocId, Document, EngineError, LayerContent, LayerId, Metadata, Result, Session, SmartContentsId, SmartLink, SmartObject, SmartSource, Value,
+    affine_homography, bad, base_name, decode_source, encode_source, json, layer_param, other, placement, set_placement,
+};
+use photocraft_geom::warp::{Warp, WarpStyle};
+
+pub(super) fn path_param<'a>(cmd: &str, p: &'a Value) -> Result<&'a str> {
+    p.get("path").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or_else(|| bad(cmd, "pass `path`"))
+}
+
+/// Instances sharing contents in this document, including those inside groups.
+fn instances(doc: &Document, contents_id: SmartContentsId) -> Vec<LayerId> {
+    doc.walk().into_iter().filter_map(|(_, _, l)| matches!(&l.content, LayerContent::Smart(sm) if sm.contents_id == contents_id).then_some(l.id)).collect()
+}
+
+/// Swaps shared contents, keeping each instance's transform and filters, and re-renders.
+/// `fit` scales the new contents into the frame they replace (as Photoshop's Replace Contents
+/// does); the commands that only re-point at the *same* artwork pass `false`.
+pub(super) fn set_source(
+    s: &mut Session,
+    p: &Value,
+    label: &str,
+    keep_psd: bool,
+    make: impl FnOnce(&Metadata, &SmartSource) -> Result<SmartSource>,
+) -> Result<Value> {
+    let id = layer_param(s, p)?;
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let new = make(&doc.metadata, &smart(doc, id)?.source)?;
+    set_shared_source(s, id, label, keep_psd, new, false)
+}
+
+// Keep the shared-instance transaction out of the per-command source-builder instantiations.
+fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, new: SmartSource, fit: bool) -> Result<Value> {
+    let (parent, contents_id, changed, warnings) = s.edit(label, |doc, _| {
+        let contents_id = smart(doc, id)?.contents_id;
+        let changed = instances(doc, contents_id);
+        let mut warnings = std::collections::BTreeSet::new();
+        for &instance in &changed {
+            // The frame the replaced contents filled, measured while they are still the source.
+            let frame = if fit { contents_frame(doc, smart(doc, instance)?) } else { None };
+            smart_mut(doc, instance)?.source = new.clone();
+            if !keep_psd {
+                detach_psd(doc.layer_mut(instance).ok_or(EngineError::NoLayer(instance))?);
+            }
+            if fit {
+                warnings.extend(fit_replaced_contents(doc, instance, frame)?);
+            }
+            warnings.extend(unapplied_filters(smart(doc, instance)?).iter().map(|name| unapplied_filter_warning(name)));
+            refresh_or_fail(doc, instance)?;
+        }
+        Ok((doc.id, contents_id, changed, warnings))
+    })?;
+    // An old editor must not overwrite newly replaced/relinked contents on close. Keep its
+    // document open, but the next Edit Contents opens the replacement source.
+    s.smart_links.retain(|l| l.parent != parent || l.contents_id != contents_id);
+    // Every instance changed, not only `layer`: list them, so a caller doesn't repeat the
+    // command once per copy (#4075).
+    Ok(json!({"layer": id.0, "instances": changed.iter().map(|l| l.0).collect::<Vec<_>>(), "warnings": warnings}))
+}
+
+/// Embed Linked: every linked smart object that shares this layer's file path becomes embedded in
+/// one history step (#18182). Copies that share `contents_id` are included because they share the
+/// path; other spellings of the same file are not measured and stay as they are.
+pub(super) fn convert_to_embedded(s: &mut Session, p: &Value) -> Result<Value> {
+    let id = layer_param(s, p)?;
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let src = &smart(doc, id)?.source;
+    let path = match src {
+        SmartSource::Linked { path } => path.clone(),
+        SmartSource::Embedded { .. } => return Err(other("the smart object is not linked")),
+    };
+    let (file_name, bytes) = source_bytes(&doc.metadata, src).ok_or_else(|| other("the linked file can't be read"))?;
+    let new = SmartSource::Embedded { file_name, bytes };
+    let changed: Vec<LayerId> = doc
+        .walk()
+        .into_iter()
+        .filter_map(|(_, _, l)| match &l.content {
+            LayerContent::Smart(sm) => match &sm.source {
+                SmartSource::Linked { path: linked } if linked == &path => Some(l.id),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    let contents: Vec<SmartContentsId> = changed.iter().map(|layer| smart(doc, *layer).map(|sm| sm.contents_id)).collect::<Result<_>>()?;
+    let (parent, warnings) = s.edit("Embed Linked Smart Object", |doc, _| {
+        let mut warnings = std::collections::BTreeSet::new();
+        for &instance in &changed {
+            smart_mut(doc, instance)?.source = new.clone();
+            warnings.extend(unapplied_filters(smart(doc, instance)?).iter().map(|name| unapplied_filter_warning(name)));
+            refresh_or_fail(doc, instance)?;
+        }
+        Ok((doc.id, warnings))
+    })?;
+    s.smart_links.retain(|l| l.parent != parent || !contents.contains(&l.contents_id));
+    Ok(json!({"layer": id.0, "instances": changed.iter().map(|l| l.0).collect::<Vec<_>>(), "warnings": warnings}))
+}
+
+/// How much a replacement's shape may differ from the frame's before the stretch is reported:
+/// a tenth of a percent of the aspect ratio.
+const SHAPE_SLACK: f64 = 1e-3;
+
+/// The contents' box in source pixels: what the placement maps into the document, so the frame
+/// the art stands in. Contents PhotoCraft can't decode itself (a native AI, PDF or EPS vector
+/// with no display preview, #11529) keep the frame their PSD placed layer recorded.
+///
+/// This is also why the frame needs no extra state on the object: [`fit_map`] maps each
+/// replacement's box exactly onto the box the previous contents filled, so the frame stays the
+/// placement of the current source box — a fixed point of Replace Contents, and as durable across
+/// `.pcraft` and PSD saves as the transform and source it is read from.
+fn contents_frame(doc: &Document, sm: &SmartObject) -> Option<[f64; 4]> {
+    source_box(doc, sm).or_else(|| placed_frame(sm))
+}
+
+/// The source-pixel frame a PSD placed layer records for its embedded file.
+fn placed_frame(sm: &SmartObject) -> Option<[f64; 4]> {
+    let placed = photocraft_io::smart_map::parse_sold(sm.psd_raw.as_ref()?.as_slice())?;
+    let (w, h) = photocraft_io::smart_map::stored_size(&placed.descriptor)?;
+    (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0).then_some([0.0, 0.0, w, h])
+}
+
+/// The map from the new contents' box onto the box the replaced contents filled: the frame in
+/// source pixels, so composing it under the placement keeps the document frame exactly as it was
+/// — position, rotation, size — for this replacement *and for every one after it*.
+///
+/// The scale is uniform when the two shapes match, and per-axis when they don't: Photoshop's
+/// Replace Contents fills the frame, and the caller who wants the shape kept scales the object
+/// afterwards ([`fit_replaced_contents`] reports the stretch). `None` when a box is degenerate, so
+/// the caller keeps the placement and says so.
+fn fit_map(old: [f64; 4], new: [f64; 4]) -> Option<Affine> {
+    let [x0, y0, x1, y1] = old;
+    let [u0, v0, u1, v1] = new;
+    let (ow, oh, nw, nh) = (x1 - x0, y1 - y0, u1 - u0, v1 - v0);
+    if [ow, oh, nw, nh].iter().any(|v| !v.is_finite() || *v <= 0.0) {
+        return None;
+    }
+    let (kx, ky) = (ow / nw, oh / nh);
+    if [kx, ky].iter().any(|v| !v.is_finite() || *v <= 0.0) {
+        return None;
+    }
+    Some(Affine { m: [kx, 0.0, 0.0, ky, x0 - kx * u0, y0 - ky * v0] })
+}
+
+/// Whether the fit changes the placement at all: the new contents already sit in the frame, so
+/// Replace Contents stays silent (and the transform stays exactly as it was, lossless).
+fn already_fitted(m: &Affine) -> bool {
+    let [a, b, c, d, e, f] = m.m;
+    [(a - 1.0), b, c, (d - 1.0), e, f].iter().all(|v| v.abs() < 1e-9)
+}
+
+/// The fit's other half: `w`, the warp of the replaced contents, carried into the new contents'
+/// source space over the box `box_new`, with `inv` the fit's inverse (the warp's output space
+/// steps back while the placement carries the whole fit), so the warped art keeps spanning the
+/// warped frame it spanned before instead of a fraction of it.
+///
+/// [`photocraft_geom::warp`] stores its mesh knots normalised over `bounds` and its control points
+/// as output coordinates, so re-basing `bounds` and mapping the points by `inv` is the exact
+/// conjugation of the fit: the mesh's relative shape holds over the new contents, and a uniform fit
+/// leaves a preset's percentage bend exact too. A preset is one Bezier patch (`to_mesh` splits it
+/// exactly), so a *stretched* fit stores it as that mesh rather than keeping a bend percentage
+/// that would now measure the wrong axis — the same way a rotated Warp commit stores a cylinder as
+/// its mesh. A cylinder stays a cylinder under a fit, since a fit is axis-aligned and
+/// [`crate::warp_cmds::cylinder_in_source`] follows the change of aspect in the ellipses' depth, so
+/// a PSD save still writes `warpCylinder`.
+fn fit_warp(w: &Warp, inv: &Affine, box_new: [f64; 4]) -> Option<Warp> {
+    let at = |p: [f64; 2]| [inv.m[0] * p[0] + inv.m[2] * p[1] + inv.m[4], inv.m[1] * p[0] + inv.m[3] * p[1] + inv.m[5]];
+    let stretched = (inv.m[0] - inv.m[3]).abs() > 1e-9 || inv.m[1].abs() > 1e-9 || inv.m[2].abs() > 1e-9;
+    match w.style {
+        WarpStyle::None => Some(Warp::none(box_new)),
+        WarpStyle::Custom => match w.mesh.as_ref() {
+            Some(m) => Some(Warp::custom(m.map_points(at), box_new)),
+            None => Some(Warp { bounds: box_new, ..w.clone() }),
+        },
+        WarpStyle::Cylinder => crate::warp_cmds::cylinder_in_source(w, &affine_homography(inv), box_new),
+        _ if stretched => Some(Warp::custom(w.to_mesh(4, 4).map_points(at), box_new)),
+        _ => Some(Warp { bounds: box_new, mesh: None, ..w.clone() }),
+    }
+}
+
+/// Scales smart object `id`'s new contents into the frame its old contents filled, keeping the
+/// frame's position, rotation and size ([`fit_map`]) and its warp with them ([`fit_warp`]):
+/// Photoshop's Replace Contents puts the new art where the old art stood (#11529). `frame` is the
+/// old box, measured before the source was swapped. Every instance gets its own fit, since copies
+/// of one contents differ in placement.
+///
+/// Returns what the caller must be told: a placement that had to be kept because a box couldn't be
+/// measured, art of another shape being stretched to fill the frame, and a warp that could not
+/// follow the fit. Contents whose shape matches the frame, and a replacement that changes nothing,
+/// say nothing.
+fn fit_replaced_contents(doc: &mut Document, id: LayerId, frame: Option<[f64; 4]>) -> Result<Vec<String>> {
+    let name = doc.layer(id).map(|l| l.name.clone()).unwrap_or_default();
+    let kept =
+        format!("layer \"{name}\": the frame of the replaced contents could not be measured, so its transform was kept: the new contents may not fit it");
+    let (Some(old), Some(new)) = (frame, contents_frame(doc, smart(doc, id)?)) else { return Ok(vec![kept]) };
+    let [x0, y0, x1, y1] = old;
+    let [u0, v0, u1, v1] = new;
+    let Some(m) = fit_map(old, new) else { return Ok(vec![kept]) };
+    if already_fitted(&m) {
+        return Ok(Vec::new());
+    }
+    let (ow, oh, nw, nh) = (x1 - x0, y1 - y0, u1 - u0, v1 - v0);
+    // The frame's shape against the contents': the fit is per-axis (a stretch) only when these differ.
+    let shape = ((ow / oh) / (nw / nh) - 1.0).abs();
+    let warped = smart(doc, id)?.warp.clone();
+    // A fit this extreme leaves the warp's source space: keep the warp and say so, rather than
+    // leave it silently spanning the replaced contents' pixels.
+    let inverse = m.inverse();
+    let warp = match (&warped, inverse) {
+        (Some(w), Some(inv)) => fit_warp(w, &inv, new),
+        (Some(w), None) => Some(w.clone()),
+        (None, _) => None,
+    };
+    let sm = smart_mut(doc, id)?;
+    match sm.perspective {
+        None => sm.transform = snap_affine(sm.transform.mul(&m)),
+        Some(_) => {
+            let h = placement(sm).mul(&affine_homography(&m));
+            set_placement(sm, h);
+        }
+    }
+    sm.warp = warp;
+    let mut notes = Vec::new();
+    if shape > SHAPE_SLACK {
+        notes.push(format!(
+            "layer \"{name}\": the new contents are {nw:.0} × {nh:.0} px and the frame they replace is {ow:.0} × {oh:.0} px, so they are stretched to fill the frame"
+        ));
+    }
+    if warped.is_some() && inverse.is_none() {
+        notes.push(format!(
+            "layer \"{name}\": its warp could not be rescaled with the fit, so it still spans the replaced contents' source pixels: check Edit ▸ Transform ▸ Warp"
+        ));
+    }
+    Ok(notes)
+}
+
+pub(super) fn replace_contents(s: &mut Session, p: &Value) -> Result<Value> {
+    let path = path_param("layer.smartObjects.replaceContents", p)?.to_string();
+    let bytes = photocraft_format::read_file(std::path::Path::new(&path)).map_err(|e| other(format!("can't read {path}: {e}")))?;
+    let id = layer_param(s, p)?;
+    replace_contents_bytes(s, id, &base_name(&path), bytes)
+}
+
+/// Replace Contents with a file the caller already read, for the smart object `p` names (`layer`,
+/// else the active layer): the body of the command minus its ambient path read (#8061).
+pub fn replace_contents_from_bytes(s: &mut Session, p: &Value, file_name: &str, bytes: Vec<u8>) -> Result<Value> {
+    let id = layer_param(s, p)?;
+    replace_contents_bytes(s, id, file_name, bytes)
+}
+
+/// Replace Contents from a file's name and bytes: what the desktop and web file pickers hand over.
+pub fn replace_contents_bytes(s: &mut Session, id: LayerId, file_name: &str, bytes: Vec<u8>) -> Result<Value> {
+    decode_source(file_name, &bytes)?; // fail before touching the document
+    set_shared_source(s, id, "Replace Contents", false, SmartSource::Embedded { file_name: file_name.to_string(), bytes: Arc::new(bytes) }, true)
+}
+
+/// Image › Variables Pixel Replacement on a smart object (#18043): `id` alone gets `source` as its
+/// contents, placed by `transform`. The layer stays a smart object and its smart filters re-render
+/// over the new contents. Other instances sharing its contents keep theirs, so the layer gets
+/// contents of its own. The old warp, Distort/Perspective and stack mode belonged to the old
+/// contents and are cleared (not measured in the reference application).
+pub(crate) fn replace_placed_contents(doc: &mut Document, id: LayerId, source: SmartSource, transform: photocraft_geom::Affine) -> Result<()> {
+    let sm = smart_mut(doc, id)?;
+    sm.contents_id = SmartContentsId::fresh();
+    sm.source = source;
+    sm.vector_preview = None;
+    sm.transform = transform;
+    sm.perspective = None;
+    sm.warp = None;
+    sm.stack_mode = None;
+    detach_psd(doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?);
+    refresh_or_fail(doc, id)
+}
+
+/// The file name and bytes of smart object `id`'s contents.
+pub fn contents_of(doc: &Document, id: LayerId) -> Result<(String, Arc<Vec<u8>>)> {
+    source_bytes(&doc.metadata, &smart(doc, id)?.source).ok_or_else(|| other("the smart object's contents are unavailable"))
+}
+
+/// Writes the smart object's file as it is. To a path with another extension (a `.png` for
+/// `.psb` or `.pcraft` contents) the contents are opened and exported in that format instead.
+pub(super) fn export_contents(s: &mut Session, p: &Value) -> Result<Value> {
+    let path = path_param("layer.smartObjects.exportContents", p)?;
+    let id = layer_param(s, p)?;
+    let (name, bytes) = contents_of(&s.active().ok_or(EngineError::NoDocument)?.doc, id)?;
+    let ext = |f: &str| {
+        let e = std::path::Path::new(f).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+        e.map(|e| match e.as_str() {
+            "jpeg" => "jpg".to_string(),
+            "tiff" => "tif".to_string(),
+            _ => e,
+        })
+    };
+    if ext(path).is_none() || ext(path) == ext(&name) {
+        crate::file_cmds::write_file(path, &bytes)?;
+        return Ok(json!({"path": path, "fileName": name, "bytes": bytes.len(), "converted": false}));
+    }
+    let contents = decode_source(&name, &bytes)?;
+    let r = photocraft_io::export(&contents, path, &photocraft_io::ExportOptions { read_linked_files: s.authorize.is_none(), ..Default::default() })
+        .map_err(|e| other(format!("can't export the contents as {}: {e}", base_name(path))))?;
+    crate::file_cmds::write_file(path, &r.bytes)?;
+    Ok(json!({"path": path, "fileName": name, "bytes": r.bytes.len(), "converted": true, "warnings": r.warnings}))
+}
+
+pub(super) fn edit_contents(s: &mut Session, p: &Value) -> Result<Value> {
+    fn holds_smart(l: &photocraft_doc::Layer) -> bool {
+        l.children().is_some_and(|c| c.iter().any(|l| matches!(l.content, LayerContent::Smart(_)) || holds_smart(l)))
+    }
+    // Without `layer`, the top-most selected smart object is the one opened, whichever layer is active (#18464). A
+    // selected group that holds a smart object was not measured: the active layer still decides there.
+    let top_selected = s.active().filter(|_| p.get("layer").is_none_or(Value::is_null)).and_then(|st| {
+        let selected = st.selected_layers();
+        let layers = st.doc.walk();
+        if layers.iter().any(|(_, _, l)| selected.contains(&l.id) && holds_smart(l)) {
+            return None;
+        }
+        layers.iter().rev().find(|(_, _, l)| selected.contains(&l.id) && matches!(l.content, LayerContent::Smart(_))).map(|(_, _, l)| l.id)
+    });
+    let id = match top_selected {
+        Some(id) => id,
+        None => layer_param(s, p)?,
+    };
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let parent = st.doc.id;
+    let contents_id = smart(&st.doc, id)?.contents_id;
+    // Already open for editing: switch to that document rather than opening another copy.
+    if let Some(index) =
+        s.smart_links.iter().find(|l| l.parent == parent && l.contents_id == contents_id).and_then(|l| s.documents().iter().position(|d| d.doc.id == l.child))
+    {
+        s.set_active(index);
+        return Ok(json!({"document": index, "parentLayer": id.0}));
+    }
+    let source = &smart(&st.doc, id)?.source;
+    let (name, bytes) = authorized_source_bytes(s, "layer.smartObjects.editContents", &st.doc.metadata, source)?
+        .ok_or_else(|| other("the smart object's contents are unavailable"))?;
+    let mut child = decode_source(&name, &bytes)?;
+    // Bundles keep their document id; each open copy needs its own.
+    child.id = DocId::fresh();
+    child.name = name;
+    let index = s.add_document(child, None);
+    // Admission may replace an ID already owned by another open document.
+    let child_id = s.documents().get(index).ok_or(EngineError::NoDocument)?.doc.id;
+    s.smart_links.retain(|l| l.child != child_id);
+    s.smart_links.push(SmartLink { child: child_id, parent, layer: id, contents_id });
+    Ok(json!({"document": index, "parentLayer": id.0}))
+}
+
+/// Writes an Edit Contents document back into all its parent instances (one undoable step in the
+/// parent) and marks it saved. Returns false if `index` isn't an Edit Contents document.
+pub fn commit_child(s: &mut Session, index: usize) -> Result<bool> {
+    let Some(st) = s.docs.get(index) else { return Ok(false) };
+    let child = st.doc.clone();
+    let Some(link) = s.smart_links.iter().find(|l| l.child == child.id).copied() else { return Ok(false) };
+    let parent = s.docs.iter().position(|d| d.doc.id == link.parent).ok_or_else(|| other("the smart object's document was closed"))?;
+    let bytes = Arc::new(encode_source(&child)?);
+    let prev = s.active;
+    s.active = Some(parent);
+    s.note_active_change();
+    let r = s.edit("Update Smart Objects", |doc, _| {
+        let ids = instances(doc, link.contents_id);
+        if ids.is_empty() {
+            return Err(other("the smart object's instances were removed"));
+        }
+        for id in ids {
+            let sm = smart_mut(doc, id)?;
+            let name = match &sm.source {
+                SmartSource::Embedded { file_name, .. } => file_name.as_str(),
+                SmartSource::Linked { .. } => child.name.as_str(),
+            };
+            let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+            sm.source = SmartSource::Embedded { file_name: format!("{stem}.pcraft"), bytes: bytes.clone() };
+            detach_psd(doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?);
+            refresh_or_fail(doc, id)?;
+        }
+        Ok(())
+    });
+    s.active = prev;
+    s.note_active_change();
+    r?;
+    if let Some(st) = s.docs.get_mut(index) {
+        st.saved_revision = st.revision;
+    }
+    Ok(true)
+}
+
+/// Called before a document closes: drops its Edit Contents links. Closing an Edit Contents
+/// document discards its unsaved edits, as `file.close` does for any document (#17250); saving it
+/// ([`commit_child`]) is what updates the smart object.
+pub(crate) fn on_close(s: &mut Session, index: usize) {
+    let Some(st) = s.docs.get(index) else { return };
+    let id = st.doc.id;
+    s.smart_links.retain(|l| l.child != id && l.parent != id);
+    // Decoded sources are shared by content hash across documents, so the closing document's
+    // can't be told apart: drop them all. Other documents decode again on their next re-render.
+    if s.docs.get(index).is_some_and(|st| st.doc.walk().iter().any(|(_, _, l)| matches!(l.content, LayerContent::Smart(_)))) {
+        super::purge_source_cache();
+    }
+}
+
+pub(super) fn is_smart_child(s: &Session) -> std::result::Result<(), String> {
+    let d = s.active().ok_or("no document open")?;
+    if s.smart_links.iter().any(|l| l.child == d.doc.id) { Ok(()) } else { Err("this document isn't smart object contents".into()) }
+}
+
+pub(super) fn update_all(s: &mut Session) -> Result<Value> {
+    let ids: Vec<LayerId> = s
+        .active()
+        .ok_or(EngineError::NoDocument)?
+        .doc
+        .walk()
+        .into_iter()
+        .filter(|(_, _, l)| matches!(&l.content, LayerContent::Smart(sm) if matches!(sm.source, SmartSource::Linked { .. })))
+        .map(|(_, _, l)| l.id)
+        .collect();
+    let mut updated = Vec::new();
+    s.edit("Update All Modified Smart Objects", |doc, _| {
+        for id in &ids {
+            if refresh(doc, *id)? {
+                updated.push(id.0);
+            }
+        }
+        Ok(())
+    })?;
+    Ok(json!({"updated": updated}))
+}
+
+#[cfg(test)]
+#[path = "edit_contents_topmost_tests.rs"]
+mod edit_contents_topmost_tests;
+#[cfg(test)]
+#[path = "embed_linked_same_file_tests.rs"]
+mod embed_linked_same_file_tests;
