@@ -86,28 +86,38 @@ fn control_row(ui: &mut egui::Ui, id: &str, d: &mut Dynamic, angle: bool) {
     let open_id = curve_open_id(id);
     let mut open: bool = ui.data(|m| m.get_temp(open_id)).unwrap_or(false);
     ui.horizontal(|ui| {
-        // Added before the right-to-left block so it sits at the row's left and takes focus first.
-        if takes_curve(d.control, angle) && crate::icons::button(ui, "spline", 22.0, open || !d.curve.is_linear(), tl!("Response curve")).clicked() {
-            open = !open;
+        // Widgets are created in reading order (label, controller, count, curve toggle) so Tab
+        // follows the row; leading space right-aligns the group, and the toggle's slot is always
+        // reserved so the controller does not move between controls.
+        let t = Tokens::get(ui.ctx());
+        let label = tl!("Control:");
+        let label_width = ui.painter().layout_no_wrap(label.to_string(), egui::TextStyle::Body.resolve(ui.style()), t.text_dim).size().x;
+        let (controller_width, count_width, toggle_width) = (130.0, 74.0, 22.0);
+        let gaps = 3.0 * ui.spacing().item_spacing.x;
+        ui.add_space((ui.available_width() - label_width - controller_width - count_width - toggle_width - gaps).max(0.0));
+        dim(ui, label);
+        let n = if angle || matches!(d.control, Control::InitialDirection | Control::Direction) { 8 } else { 6 };
+        widgets::dropdown(ui, id, &mut d.control, &CONTROLS[..n], controller_width);
+        let response = if d.control == Control::Fade {
+            let mut steps = d.fade_steps as f32;
+            let response = widgets::value_field(ui, &mut steps, 1.0..=9999.0, "", count_width);
+            if response.changed() {
+                d.fade_steps = steps.round().clamp(1.0, 9999.0) as u32;
+            }
+            response
+        } else {
+            let mut empty = String::new();
+            ui.add_enabled_ui(false, |ui| widgets::text_field(ui, ui.id().with((id, "fade-steps")), &mut empty, "", count_width, true)).inner
+        };
+        ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(tl!("Fade steps")));
+        response.on_hover_text(tl!("Fade steps"));
+        if takes_curve(d.control, angle) {
+            if crate::icons::button(ui, "spline", toggle_width, open || !d.curve.is_linear(), tl!("Response curve")).clicked() {
+                open = !open;
+            }
+        } else {
+            ui.allocate_space(egui::vec2(toggle_width, toggle_width));
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let response = if d.control == Control::Fade {
-                let mut steps = d.fade_steps as f32;
-                let response = widgets::value_field(ui, &mut steps, 1.0..=9999.0, "", 74.0);
-                if response.changed() {
-                    d.fade_steps = steps.round().clamp(1.0, 9999.0) as u32;
-                }
-                response
-            } else {
-                let mut empty = String::new();
-                ui.add_enabled_ui(false, |ui| widgets::text_field(ui, ui.id().with((id, "fade-steps")), &mut empty, "", 74.0, true)).inner
-            };
-            ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(tl!("Fade steps")));
-            response.on_hover_text(tl!("Fade steps"));
-            let n = if angle || matches!(d.control, Control::InitialDirection | Control::Direction) { 8 } else { 6 };
-            widgets::dropdown(ui, id, &mut d.control, &CONTROLS[..n], 130.0);
-            dim(ui, tl!("Control:"));
-        });
     });
     if open && takes_curve(d.control, angle) {
         let mut points = d.curve.points();
