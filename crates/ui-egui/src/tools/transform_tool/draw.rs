@@ -91,7 +91,8 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
         warp::bend_edit(app, events);
     }
     match apply {
-        Some(ApplyBy::Key | ApplyBy::DoubleClick | ApplyBy::SecondaryClickOutside { .. }) => commit(app),
+        // The placement menu's Place (#16732) applies as Enter does.
+        Some(ApplyBy::Key | ApplyBy::DoubleClick | ApplyBy::Menu | ApplyBy::SecondaryClickOutside { .. }) => commit(app),
         Some(ApplyBy::ClickOutside { at, .. }) => commit::apply_click(app, at),
         _ if let Some(at) = far_press => commit::apply_click(app, at),
         _ => {}
@@ -155,13 +156,15 @@ fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
             } else {
                 // Resolved against the canvas `ui` before `with_env` opens its child, so the id matches the Move tool's controls.
                 let id = super::box_id(ui);
-                let [_, puppet_warp] = crate::canvas_tool_menu::transform_app_rows();
-                let rows = [puppet_warp];
+                // Content-Aware Scale and Puppet Warp, greyed in their own group (#16728). The placement menu of an
+                // embedded smart object lists neither (#16732).
+                let app_rows = crate::canvas_tool_menu::transform_app_rows();
+                let rows: &[_] = if t.session.has_placement_menu() { &[] } else { &app_rows };
                 let show = |ui: &mut egui::Ui| {
                     let overlay = TransformOverlay::new("Free Transform", &t.session, &settings);
                     // Frame geometry uses this overlay too; keep its existing context-menu reach.
                     let overlay = if crate::frame_tool::frame_transform(t) { overlay } else { overlay.context_menu_reach(200.0) };
-                    overlay.reference_point_pointer(!crate::frame_tool::frame_transform(t)).id(id).menu_rows(&rows).show_at(ui, rect)
+                    overlay.reference_point_pointer(!crate::frame_tool::frame_transform(t)).id(id).menu_rows(rows).show_at(ui, rect)
                 };
                 let shown = match box_menu_words(t, &pv.doc) {
                     Some(words) => with_env(ui, |set| set.words = Some(WordsOverride::Overlay(words)), show),
@@ -584,6 +587,10 @@ mod context_menu_path_label_tests;
 #[cfg(test)]
 #[path = "context_menu_entries_tests.rs"]
 mod context_menu_entries_tests;
+
+#[cfg(test)]
+#[path = "smart_object_menu_tests.rs"]
+mod smart_object_menu_tests;
 
 #[cfg(test)]
 #[path = "../../free_transform_far_drag_tests.rs"]
