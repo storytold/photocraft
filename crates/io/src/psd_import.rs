@@ -90,13 +90,27 @@ pub(crate) struct Ctx<'a> {
 /// size decode in one band, larger ones in bands of whole tile rows.
 const BAND_BYTES: usize = 32 << 20;
 
+/// Maps the few channels of one layer or band in file order. Small reads run on the
+/// importing thread to avoid starting workers for each layer.
+fn map_channels<T: Sync, R: Send>(channels: &[T], decoded_bytes: usize, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    if decoded_bytes <= crate::pixels::INLINE_PIXEL_BYTES {
+        return channels.iter().map(f).collect();
+    }
+    crate::pixels::par_map(channels.iter().collect(), f)
+}
+
 /// Row ranges (`0..h`, relative to a layer whose first row is at document row `top`) to decode a
 /// layer in: each ends on a tile row boundary, so no tile is written by two bands, and holds
 /// about [`BAND_BYTES`] of `row_bytes`-byte rows.
 fn band_rows(top: i32, h: usize, row_bytes: usize) -> Vec<(usize, usize)> {
+    row_bands(top, h, band_height(row_bytes))
+}
+
+/// Rows in a band of a layer with `row_bytes`-byte interleaved rows: a positive multiple of
+/// `TILE_SIZE`. The memory budget charges a layer's working buffers for this many rows.
+pub(crate) fn band_height(row_bytes: usize) -> usize {
     let tile = TILE_SIZE as usize;
-    let rows = (BAND_BYTES / row_bytes.max(1)).max(tile) / tile * tile;
-    row_bands(top, h, rows)
+    (BAND_BYTES / row_bytes.max(1)).max(tile) / tile * tile
 }
 
 // `rows` is a positive multiple of TILE_SIZE. Mask decoding uses one tile row at a
@@ -273,10 +287,9 @@ impl Ctx<'_> {
         // A decoder per channel present (a ZIP channel is inflated here, the channels side by
         // side); the rows are then decoded and interleaved a band at a time straight into the
         // tiles, so no buffer of the whole layer (planes or interleaved) is ever held.
-        // par_map reuses the crate's worker pool (one OS thread per channel per layer would
-        // spawn thousands on a file with many layers).
+        let row_bytes = w * (self.cc + 1) * s.bytes();
         let decoders: Vec<Option<craft_psd::Result<craft_psd::RowDecoder<'_>>>> =
-            crate::pixels::par_map(ids.to_vec(), |id| rec.channel(id).map(|ch| ch.row_decoder(w, h, depth, version)));
+            map_channels(&ids, h.saturating_mul(row_bytes), |&id| rec.channel(id).map(|ch| ch.row_decoder(w, h, depth, version)));
         let mut failed = false;
         for (&id, d) in ids.iter().zip(&decoders) {
             if let Some(Err(e)) = d {
@@ -304,9 +317,10 @@ impl Ctx<'_> {
         let mut recovered: Vec<Option<Vec<u8>>> = vec![None; ids.len()];
         // Said once the whole layer is read: a later channel that fails still empties it.
         let mut clipped: Vec<String> = Vec::new();
-        let row_bytes = |depth: u16| if depth == 1 { w.div_ceil(8) } else { w * usize::from(depth / 8) };
-        for (b0, b1) in band_rows(r.top, h, w * (self.cc + 1) * s.bytes()) {
-            let planes: Vec<Option<craft_psd::Result<Vec<u8>>>> = crate::pixels::par_map(decoders.iter().zip(&recovered).collect(), |(d, done)| {
+        let plane_row_bytes = |depth: u16| if depth == 1 { w.div_ceil(8) } else { w * usize::from(depth / 8) };
+        for (b0, b1) in band_rows(r.top, h, row_bytes) {
+            let pairs: Vec<_> = decoders.iter().zip(&recovered).collect();
+            let planes: Vec<Option<craft_psd::Result<Vec<u8>>>> = map_channels(&pairs, (b1 - b0).saturating_mul(row_bytes), |&(d, done)| {
                 if done.is_some() {
                     return None;
                 }
@@ -337,7 +351,7 @@ impl Ctx<'_> {
                     }
                 }
             }
-            let (from, to) = (b0 * row_bytes(depth), b1 * row_bytes(depth));
+            let (from, to) = (b0 * plane_row_bytes(depth), b1 * plane_row_bytes(depth));
             let mut refs: Vec<Option<&[u8]>> = Vec::with_capacity(planes.len());
             for ((&id, p), done) in ids.iter().zip(&planes).zip(&recovered) {
                 match (p, done) {
@@ -772,6 +786,8 @@ impl Ctx<'_> {
             // in the preserved block, and `linked::is_embedded` tells the two kinds apart.
             source: SmartSource::Linked { path: id },
             vector_preview,
+            // Any `pcVz` block may be the marker: an unknown payload can be stored ahead of it.
+            svgz_as_vector: rec.blocks.iter().any(|b| b.key == crate::svg::PSD_VECTOR_SVGZ && b.data.as_slice() == crate::svg::PSD_VECTOR_SVGZ_V1),
             transform,
             smart_filters: stack.filters,
             cache: Some(cache),
