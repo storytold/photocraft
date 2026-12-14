@@ -171,6 +171,8 @@ impl PhotocraftApp {
     fn set_os_clipboard_image(&mut self, w: u32, h: u32, bytes: &[u8]) {
         let Some(set) = self.services.clipboard_set_image.as_mut() else { return };
         if set(w, h, bytes).is_ok() {
+            // The menus' probed clipboard kinds (text, image) described the clipboard before this image replaced it (#18253).
+            crate::menus::forget_clipboard_kinds(self.ctx());
             self.os_clip_svg = None;
             self.os_clip_sig = Some(clip_signature(w, h, bytes));
             self.clip_unmirrored = false;

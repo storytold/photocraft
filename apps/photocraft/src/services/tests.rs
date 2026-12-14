@@ -636,11 +636,13 @@ fn an_image_only_target_list_never_asks_for_files() {
 fn an_x11_target_list_reply_maps_only_a_complete_atom_list() {
     let atom_type = u32::from(x11rb::protocol::xproto::AtomEnum::ATOM);
     let uri_list = 9;
-    assert_eq!(x11_target_list_offers_uri_list(atom_type, 32, 0, [1, 2], uri_list), Some(false));
-    assert_eq!(x11_target_list_offers_uri_list(atom_type, 32, 0, [1, uri_list], uri_list), Some(true));
-    assert_eq!(x11_target_list_offers_uri_list(atom_type, 32, 4, [1, uri_list], uri_list), None, "a truncated list is unknown");
-    assert_eq!(x11_target_list_offers_uri_list(3, 32, 0, [uri_list], uri_list), None, "not an atom list");
-    assert_eq!(x11_target_list_offers_uri_list(atom_type, 8, 0, [uri_list], uri_list), None, "not a 32-bit list");
+    let offers =
+        |reply_type, format, bytes_after, atoms: [u32; 2]| x11_target_list_atoms(reply_type, format, bytes_after, atoms).map(|atoms| atoms.contains(&uri_list));
+    assert_eq!(offers(atom_type, 32, 0, [1, 2]), Some(false));
+    assert_eq!(offers(atom_type, 32, 0, [1, uri_list]), Some(true));
+    assert_eq!(offers(atom_type, 32, 4, [1, uri_list]), None, "a truncated list is unknown");
+    assert_eq!(offers(3, 32, 0, [uri_list, 1]), None, "not an atom list");
+    assert_eq!(offers(atom_type, 8, 0, [uri_list, 1]), None, "not a 32-bit list");
 }
 
 /// #10231: xclip answers a request for a format it doesn't offer (the copied-file list) with
@@ -741,4 +743,44 @@ fn tiff_options_reach_the_written_file() {
     let info = photocraft_codecs::tiff_info(&bytes).unwrap();
     assert_eq!(info.pages.iter().map(|p| (p.width, p.compression)).collect::<Vec<_>>(), [(200, 5), (100, 5), (50, 5)]);
     assert!(!photocraft_codecs::decode(&bytes).unwrap().layout().has_alpha());
+}
+
+/// #10231, #18253: the menu's text probe must not ask an owner that lists its formats and offers no text, as an
+/// image-only X11 clipboard does; an owner whose formats can't be listed is asked.
+#[test]
+fn the_text_probe_skips_a_clipboard_that_offers_no_text() {
+    let offers = |text| Some(ClipboardOffers { uri_list: false, text, image: true });
+    assert!(!clipboard_has_text_content(offers(false), || panic!("must not ask an image-only owner for text")));
+    assert!(clipboard_has_text_content(offers(true), || true));
+    assert!(!clipboard_has_text_content(offers(true), || false));
+    assert!(clipboard_has_text_content(None, || true), "unlisted formats are asked");
+}
+
+/// #18253: image Paste is greyed only for a clipboard known to hold no image; an image beside text keeps it, and a
+/// clipboard whose formats can't be listed stays unknown.
+#[test]
+fn the_image_probe_greys_only_a_clipboard_known_to_hold_no_image() {
+    let none = |_: &mut ()| false;
+    let offers = |uri_list, text, image| Some(ClipboardOffers { uri_list, text, image });
+    assert_eq!(
+        clipboard_image_content(&mut (), offers(false, true, true), |_| panic!("no file list offered"), |_| panic!("a bitmap needs no text")),
+        Some(true)
+    );
+    assert_eq!(clipboard_image_content(&mut (), offers(false, true, false), |_| panic!("no file list offered"), none), Some(false), "text only");
+    assert_eq!(clipboard_image_content(&mut (), offers(false, false, false), |_| panic!("no file list offered"), |_| panic!("no text offered")), Some(false));
+    assert_eq!(clipboard_image_content(&mut (), offers(true, false, false), |_| true, |_| panic!("no text offered")), Some(true), "copied files");
+    assert_eq!(clipboard_image_content(&mut (), offers(false, true, false), |_| panic!("no file list offered"), |_| true), Some(true), "SVG source");
+    assert_eq!(clipboard_image_content(&mut (), None, none, none), None, "formats that can't be listed");
+    assert_eq!(clipboard_image_content(&mut (), None, none, |_| true), Some(true));
+}
+
+#[test]
+fn offered_wayland_mime_types_map_to_clipboard_offers() {
+    let offers = |mimes: &[&str]| offers_from_mime_types(&mimes.iter().map(|m| m.to_string()).collect::<Vec<_>>());
+    let office = offers(&["text/plain;charset=utf-8", "image/bmp"]);
+    assert!(office.text && office.image && !office.uri_list);
+    let files = offers(&["text/uri-list", "text/plain"]);
+    assert!(files.uri_list && files.text && !files.image);
+    let shot = offers(&["image/png"]);
+    assert!(shot.image && !shot.text && !shot.uri_list);
 }

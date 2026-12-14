@@ -18,7 +18,7 @@ mod type_paste_lorem_greyed_tests;
 struct ClipboardKinds {
     revision: Revision,
     text: bool,
-    image: bool,
+    image: Option<bool>,
 }
 
 fn kinds_id() -> egui::Id {
@@ -39,17 +39,17 @@ pub(crate) fn forget_clipboard_kinds_after_copy(ctx: &egui::Context) {
     }
 }
 
-/// Whether the OS clipboard holds (text, content the image getter pastes beside text). The probes read the OS
-/// clipboard, so the answer is kept until the window gains focus or the app's own copy changes: the menu model is
+/// Whether the OS clipboard holds (text, content the image getter pastes: `None` when the host cannot tell). The
+/// probes read the OS clipboard, so the answer is kept until the window gains focus or the app's own copy changes: the menu model is
 /// built from it (`MenuFacts`), and the clipboard is never read on idle frames (#18253).
-pub(crate) fn clipboard_kinds(app: &PhotocraftApp) -> (bool, bool) {
+pub(crate) fn clipboard_kinds(app: &PhotocraftApp) -> (bool, Option<bool>) {
     let ctx = app.ctx();
     let revision = app.session.clipboard.revision();
     if let Some(kept) = ctx.data(|d| d.get_temp::<ClipboardKinds>(kinds_id())).filter(|kept| kept.revision == revision) {
         return (kept.text, kept.image);
     }
     let text = app.services.clipboard_has_text.as_ref().is_some_and(|probe| probe());
-    let image = app.services.clipboard_has_image.as_ref().is_some_and(|probe| probe());
+    let image = app.services.clipboard_has_image.as_ref().and_then(|probe| probe());
     ctx.data_mut(|d| d.insert_temp(kinds_id(), ClipboardKinds { revision, text, image }));
     (text, image)
 }
@@ -59,10 +59,17 @@ fn os_clipboard_has_text(app: &PhotocraftApp) -> bool {
     clipboard_kinds(app).0
 }
 
-/// Whether the OS clipboard should enable image paste (#18253): the host's image hint (copied image files and SVG
-/// source beside text), else today's "getter installed" rule, except when the text probe says the clipboard holds text.
+/// Whether the OS clipboard should enable image paste (#18253): off when the host's image probe knows the clipboard
+/// holds no image, copied files or SVG source. A probe that cannot list the offered formats (`None`) keeps today's
+/// "getter installed" rule, so an image another application copied beside text still pastes. A host with no image
+/// probe at all can only tell text from other content: text alone greys image paste.
 fn os_clipboard_has_image(app: &PhotocraftApp) -> bool {
-    clipboard_kinds(app).1 || (app.services.clipboard_get_image.is_some() && !os_clipboard_has_text(app))
+    let getter = app.services.clipboard_get_image.is_some();
+    match (clipboard_kinds(app).1, app.services.clipboard_has_image.is_some()) {
+        (Some(known), _) => known,
+        (None, true) => getter,
+        (None, false) => getter && !os_clipboard_has_text(app),
+    }
 }
 
 #[cfg(test)]
@@ -223,7 +230,7 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         "edit.paste" if crate::path_components::pastes(app) => true,
         // An image copied in another app can only be seen by reading the OS clipboard, which happens
         // on an explicit paste. The two Edit commands require an open document; New from Clipboard
-        // does not. Text-only OS content greys these; unmeasured image kinds keep today's enablement (#18253).
+        // does not. A clipboard known to hold no image greys these; one whose formats cannot be listed keeps today's enablement (#18253).
         "edit.paste" | "edit.pasteSpecial.pasteInPlace" => app.session.is_enabled(id) || (os_clipboard_has_image(app) && app.session.active().is_some()),
         "file.newFromClipboard" => app.session.is_enabled(id) || os_clipboard_has_image(app),
         "select.selectAndMask" => app.session.is_enabled("select.refineEdge"),

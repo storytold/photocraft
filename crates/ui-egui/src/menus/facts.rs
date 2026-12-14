@@ -131,8 +131,8 @@ struct UiRuleFacts<'a> {
     zoom_out_at_minimum: bool,
     /// Save, Paste and Place Embedded ask which services this platform has: export, the clipboard image and files.
     services: (bool, bool, bool),
-    /// Paste's rows read what the OS clipboard holds: (text, image beside text), probed on focus gain and own copies.
-    clipboard_kinds: (bool, bool),
+    /// Paste's rows read what the OS clipboard holds: (text, image), probed on focus gain and own copies.
+    clipboard_kinds: (bool, Option<bool>),
     /// The locked workspace greys the panel commands that move, float or close panels.
     workspaces_locked: bool,
     /// Window › Arrange: the docked and floating document windows.

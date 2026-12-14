@@ -286,50 +286,112 @@ fn image_from_files(paths: &[PathBuf]) -> Option<(u32, u32, Vec<u8>)> {
     })
 }
 
+/// The formats a clipboard owner offers, as far as the menus and the file-list read need them (#10231, #18253).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ClipboardOffers {
+    uri_list: bool,
+    text: bool,
+    /// A bitmap the image read can fetch: `image/png` on X11, any `image/*` on Wayland.
+    image: bool,
+}
+
 /// Whether the X11 clipboard advertises `text/uri-list`, or `None` when arboard uses Wayland,
 /// with no owner, or when the owner doesn't answer `TARGETS`. Asking an image-only owner for the file list can
 /// start an INCR transfer that arboard abandons, leaving the owner waiting and the following
 /// image read unable to start (#10231), so the caller skips that request unless the target list
 /// says files may be there.
+#[cfg(target_os = "linux")]
+fn x11_clipboard_has_uri_list() -> Option<bool> {
+    x11_clipboard_offers().map(|offers| offers.uri_list)
+}
+
+/// What the clipboard offers: the X11 target list, or on Wayland the offered MIME types; `None` where neither can be
+/// read (no owner, a slow owner, no clipboard).
+#[cfg(target_os = "linux")]
+fn clipboard_offers() -> Option<ClipboardOffers> {
+    x11_clipboard_offers().or_else(wayland_clipboard_offers)
+}
+
+/// Windows and macOS give no cheap list of the formats on the clipboard.
+#[cfg(not(target_os = "linux"))]
+fn clipboard_offers() -> Option<ClipboardOffers> {
+    None
+}
+
+/// Whether the clipboard holds text, for menu enablement. An owner that lists its formats and offers no text is not
+/// asked for it: a request for a format the owner lacks can start the transfer arboard abandons (#10231).
+fn clipboard_has_text_content(offers: Option<ClipboardOffers>, read_text: impl FnOnce() -> bool) -> bool {
+    offers.is_none_or(|offers| offers.text) && read_text()
+}
+
+/// Whether the clipboard holds what the image getter pastes, for menu enablement: `Some(true)` for an offered bitmap,
+/// copied image files or SVG source, `Some(false)` when the offered formats are listed and hold none of them, `None`
+/// when they cannot be listed and the reads found nothing, so the clipboard may still hold an image. The file list and
+/// the text are read only where the listed formats offer them.
+fn clipboard_image_content<C>(
+    clipboard: &mut C,
+    offers: Option<ClipboardOffers>,
+    files: impl FnOnce(&mut C) -> bool,
+    svg_text: impl FnOnce(&mut C) -> bool,
+) -> Option<bool> {
+    if offers.is_some_and(|offers| offers.image) {
+        return Some(true);
+    }
+    if offers.is_none_or(|offers| offers.uri_list) && files(clipboard) {
+        return Some(true);
+    }
+    if offers.is_none_or(|offers| offers.text) && svg_text(clipboard) {
+        return Some(true);
+    }
+    offers.map(|_| false)
+}
+
+/// [`x11_clipboard_has_uri_list`]'s target list read, with the text and image formats arboard asks for.
 ///
 /// x11rb's X11 reply waits are blocking, so the probe runs on its own thread; the paste waits
 /// at most 250 ms for an answer and leaves a stuck X server to that thread.
 #[cfg(target_os = "linux")]
-fn x11_clipboard_has_uri_list() -> Option<bool> {
+fn x11_clipboard_offers() -> Option<ClipboardOffers> {
     use std::time::{Duration, Instant};
     let deadline = Instant::now() + Duration::from_millis(250);
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .name("x11-clipboard-targets".into())
         .spawn(move || {
-            let _ = sender.send(x11_clipboard_has_uri_list_blocking(deadline));
+            let _ = sender.send(x11_clipboard_offers_blocking(deadline));
         })
         .ok()?;
     let result = receiver.recv_timeout(deadline.saturating_duration_since(Instant::now())).ok().flatten();
-    log::debug!("X11 clipboard target probe: text/uri-list = {result:?}");
+    log::debug!("X11 clipboard target probe: {result:?}");
     result
 }
 
 /// The target list reply mapping: only a complete 32-bit atom list says what the clipboard
 /// offers. A truncated list or a reply of another type leaves the answer unknown.
 #[cfg(target_os = "linux")]
-fn x11_target_list_offers_uri_list(reply_type: u32, format: u8, bytes_after: u32, atoms: impl IntoIterator<Item = u32>, uri_list: u32) -> Option<bool> {
+fn x11_target_list_atoms(reply_type: u32, format: u8, bytes_after: u32, atoms: impl IntoIterator<Item = u32>) -> Option<Vec<u32>> {
     if bytes_after != 0 || reply_type != u32::from(x11rb::protocol::xproto::AtomEnum::ATOM) || format != 32 {
         return None;
     }
-    Some(atoms.into_iter().any(|atom| atom == uri_list))
+    Some(atoms.into_iter().collect())
+}
+
+/// Whether arboard talks to Wayland: it tries its Wayland backend only when this check succeeds, and falls back to
+/// X11 when it doesn't.
+#[cfg(target_os = "linux")]
+fn arboard_uses_wayland() -> bool {
+    std::env::var_os("WAYLAND_DISPLAY").is_some() && wl_clipboard_rs::utils::is_primary_selection_supported().is_ok()
 }
 
 #[cfg(target_os = "linux")]
-fn x11_clipboard_has_uri_list_blocking(deadline: std::time::Instant) -> Option<bool> {
+fn x11_clipboard_offers_blocking(deadline: std::time::Instant) -> Option<ClipboardOffers> {
     use std::time::{Duration, Instant};
     use x11rb::connection::Connection as _;
     use x11rb::protocol::Event;
     use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, WindowClass};
 
-    // arboard tries its Wayland backend only when this same check succeeds, and falls back to
-    // X11 when it doesn't, so the X11 target check still applies in that fallback case.
-    if std::env::var_os("WAYLAND_DISPLAY").is_some() && wl_clipboard_rs::utils::is_primary_selection_supported().is_ok() {
+    // The X11 target check still applies when arboard falls back to X11 from Wayland.
+    if arboard_uses_wayland() {
         return None;
     }
     let (conn, screen_num) = x11rb::connect(None).ok()?;
@@ -338,6 +400,12 @@ fn x11_clipboard_has_uri_list_blocking(deadline: std::time::Instant) -> Option<b
     let clipboard = intern(b"CLIPBOARD")?;
     let targets = intern(b"TARGETS")?;
     let uri_list = intern(b"text/uri-list")?;
+    let png = intern(b"image/png")?;
+    // The formats arboard's text read asks for, in its order.
+    let text_formats = [b"UTF8_STRING".as_slice(), b"text/plain;charset=utf-8", b"text/plain;charset=UTF-8", b"STRING", b"TEXT", b"text/plain"]
+        .into_iter()
+        .map(intern)
+        .collect::<Option<Vec<u32>>>()?;
     let property = intern(b"PHOTOCRAFT_CLIPBOARD_TARGETS")?;
     if conn.get_selection_owner(clipboard).ok()?.reply().ok()?.owner == x11rb::NONE {
         return None;
@@ -375,10 +443,34 @@ fn x11_clipboard_has_uri_list_blocking(deadline: std::time::Instant) -> Option<b
         }
         let reply = conn.get_property(true, window, event.property, AtomEnum::ATOM, 0, 1024).ok()?.reply().ok()?;
         let (reply_type, format, bytes_after) = (reply.type_, reply.format, reply.bytes_after);
-        let atoms = reply.value32()?;
-        return x11_target_list_offers_uri_list(reply_type, format, bytes_after, atoms, uri_list);
+        let atoms = x11_target_list_atoms(reply_type, format, bytes_after, reply.value32()?)?;
+        return Some(ClipboardOffers {
+            uri_list: atoms.contains(&uri_list),
+            text: atoms.iter().any(|atom| text_formats.contains(atom)),
+            image: atoms.contains(&png),
+        });
     }
     None
+}
+
+/// The Wayland clipboard's offered MIME types as [`ClipboardOffers`]; `None` off Wayland or when they can't be listed.
+#[cfg(target_os = "linux")]
+fn wayland_clipboard_offers() -> Option<ClipboardOffers> {
+    use wl_clipboard_rs::paste::{ClipboardType, Seat, get_mime_types_ordered};
+    if !arboard_uses_wayland() {
+        return None;
+    }
+    let offers = get_mime_types_ordered(ClipboardType::Regular, Seat::Unspecified).ok()?;
+    Some(offers_from_mime_types(&offers))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn offers_from_mime_types(offers: &[String]) -> ClipboardOffers {
+    ClipboardOffers {
+        uri_list: offers.iter().any(|mime| mime == "text/uri-list"),
+        text: offers.iter().any(|mime| mime.starts_with("text/plain") || matches!(mime.as_str(), "UTF8_STRING" | "STRING" | "TEXT")),
+        image: offers.iter().any(|mime| mime.starts_with("image/")),
+    }
 }
 
 /// Whether asking for a file list is worth a request. `None` means the target list couldn't be
@@ -686,40 +778,46 @@ pub fn native(
             })
         }),
         clipboard_unreadable: Some(Box::new(move || clip_unreadable.get())),
-        // Menu enablement probes (#18253). The menu reads them when the window gains focus or the app copies, not
-        // every frame (`menus::state::clipboard_kinds`). Text decides type-edit Paste; the image hint names the
-        // content the image getter pastes although the clipboard holds text too: copied files and SVG source.
+        // Menu enablement probes (#18253). The menu reads them when the window gains focus, the app copies or a paste is
+        // requested, not every frame (`menus::state::clipboard_kinds`). Text decides type-edit Paste; the image probe says
+        // whether the clipboard holds content the image getter pastes: a bitmap, copied files or SVG source. Where the
+        // offered formats can't be listed it says nothing, and image Paste stays enabled.
         clipboard_has_text: Some({
             let clip = clip.clone();
             Box::new(move || {
-                (|| {
-                    let mut slot = clip.try_borrow_mut().ok()?;
-                    let cb = match slot.as_mut() {
-                        Some(c) => c,
-                        None => slot.insert(arboard::Clipboard::new().ok()?),
-                    };
-                    clipboard_text(cb.get_text()).ok().flatten().filter(|t| !t.is_empty())
-                })()
-                .is_some()
+                let offers = clipboard_offers();
+                clipboard_has_text_content(offers, || {
+                    (|| {
+                        let mut slot = clip.try_borrow_mut().ok()?;
+                        let cb = match slot.as_mut() {
+                            Some(c) => c,
+                            None => slot.insert(arboard::Clipboard::new().ok()?),
+                        };
+                        clipboard_text(cb.get_text()).ok().flatten().filter(|t| !t.is_empty())
+                    })()
+                    .is_some()
+                })
             })
         }),
         clipboard_has_image: Some({
             let clip = clip.clone();
             Box::new(move || {
-                (|| {
-                    let mut slot = clip.try_borrow_mut().ok()?;
-                    let cb = match slot.as_mut() {
-                        Some(c) => c,
-                        None => slot.insert(arboard::Clipboard::new().ok()?),
-                    };
-                    #[cfg(target_os = "linux")]
-                    let file_list = x11_clipboard_has_uri_list();
-                    #[cfg(not(target_os = "linux"))]
-                    let file_list = None;
-                    let files = read_file_list(file_list, || cb.get().file_list()).ok().flatten().is_some_and(|paths| !paths.is_empty());
-                    Some(files || clipboard_text(cb.get_text()).ok().flatten().is_some_and(|text| photocraft_io::svg::is_svg(text.as_bytes())))
-                })()
-                .unwrap_or(false)
+                let offers = clipboard_offers();
+                let mut slot = clip.try_borrow_mut().ok()?;
+                let cb = match slot.as_mut() {
+                    Some(c) => c,
+                    None => slot.insert(arboard::Clipboard::new().ok()?),
+                };
+                clipboard_image_content(
+                    cb,
+                    offers,
+                    |cb| {
+                        // Non-Linux hosts read the file list unconditionally, as the image getter does.
+                        let file_list = offers.map(|offers| offers.uri_list);
+                        read_file_list(file_list, || cb.get().file_list()).ok().flatten().is_some_and(|paths| !paths.is_empty())
+                    },
+                    |cb| clipboard_text(cb.get_text()).ok().flatten().is_some_and(|text| photocraft_io::svg::is_svg(text.as_bytes())),
+                )
             })
         }),
         photoshop_shortcuts: Some(Box::new(|| crate::photoshop_settings::live_keyboard_shortcuts(&|k| std::env::var_os(k)))),
