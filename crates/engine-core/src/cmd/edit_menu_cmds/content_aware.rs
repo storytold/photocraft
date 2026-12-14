@@ -200,16 +200,18 @@ fn fill_edits(p: &Value, cmd: &str, budget: &mut usize) -> Result<Vec<FillEdit>>
         .collect()
 }
 
-/// The same coverage arithmetic as the document lasso. Quantize incoming coverage to the
-/// selection's 8-bit grid so subtracting the same lasso from itself leaves no fringe.
+/// The same byte-grid coverage arithmetic as the document lasso. Quantize both inputs and the
+/// result so repeated byte coverage operations cannot leave a sub-byte residue.
 fn lasso_coverage(previous: f32, incoming: f32, op: SelOp) -> f32 {
+    let previous = (previous * 255.0).round() / 255.0;
     let incoming = (incoming * 255.0).round() / 255.0;
-    match op {
+    let combined = match op {
         SelOp::New => incoming,
         SelOp::Add => previous.max(incoming),
         SelOp::Subtract => (previous - incoming).max(0.0),
         SelOp::Intersect => previous.min(incoming),
-    }
+    };
+    (combined * 255.0).round() / 255.0
 }
 
 fn legacy_fill_coverage(in_hole: bool, selected: f32) -> f32 {
@@ -323,9 +325,17 @@ pub fn content_aware_plan_with(doc: &Document, id: LayerId, p: &Value, cmd: &str
     let (ew, eh) = crate::content_sampling::window_size(er)?;
     let mut ecover = read_window_mask(sel, er, &cancel).ok_or(EngineError::Cancelled)?;
     let mut ehole: Vec<bool> = ecover.par_iter().map(|c| *c > 0.0).collect();
-    // Old commands retain their original binary lasso path and selection coverage until an
-    // explicit edge setting needs fractional coverage.
-    let mut has_soft_edits = false;
+    // Keep the old all-hard path. If any edit needs fractional coverage, track every edit on the
+    // same byte grid from the start so hard edits do not depend on whether a soft edit came first.
+    let has_soft_edits = edits.iter().any(|e| match e {
+        FillEdit::Lasso { anti_alias, feather, .. } => *anti_alias || *feather > 0.0,
+        FillEdit::Grow(_) => false,
+    });
+    if has_soft_edits {
+        for (value, &hole) in ecover.iter_mut().zip(&ehole) {
+            *value = legacy_fill_coverage(hole, *value);
+        }
+    }
     for e in &edits {
         stop()?;
         match e {
@@ -334,12 +344,6 @@ pub fn content_aware_plan_with(doc: &Document, id: LayerId, p: &Value, cmd: &str
                     let points: Vec<_> = points.iter().map(|[x, y]| (*x as f32, *y as f32)).collect();
                     let incoming = selection::polygon_window(&points, canvas, er, *anti_alias);
                     let incoming = if *feather > 0.0 { selection::feather(&incoming, ew, eh, *feather) } else { incoming };
-                    if !has_soft_edits {
-                        for (value, &hole) in ecover.iter_mut().zip(&ehole) {
-                            *value = legacy_fill_coverage(hole, *value);
-                        }
-                        has_soft_edits = true;
-                    }
                     for ((value, hole), incoming) in ecover.iter_mut().zip(&mut ehole).zip(incoming) {
                         *value = lasso_coverage(*value, incoming, *op);
                         *hole = *value > 0.0;
