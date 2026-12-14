@@ -600,6 +600,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     preset_group_prompt::answer,
     crate::panels::preset_browser::answer_tool_preset_delete,
     crate::panels::preset_panels::new_tool_preset::answer,
+    crate::prefs_ui::shortcuts::answer,
     open_prompt::answer_prompt,
     alerts::answer,
     crate::view_cmds::dialogs::data_sets_answer,

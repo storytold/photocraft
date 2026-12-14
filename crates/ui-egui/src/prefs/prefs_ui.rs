@@ -101,6 +101,8 @@ mod menus_search_tests;
 mod recovery_tests;
 
 #[cfg(test)]
+mod menu_set_tests;
+#[cfg(test)]
 mod shortcut_capture_tests;
 #[cfg(test)]
 mod shortcut_categories_tests;

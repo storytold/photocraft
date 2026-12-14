@@ -2017,6 +2017,14 @@ pub struct Preferences {
     /// effect at once.
     pub use_legacy_channel_shortcuts: bool,
     pub menus: MenuCustomization,
+    /// Edit › Menus › Set: saved menu sets by name (`crate::menu_sets`), each a saved copy of the
+    /// customization above. A settings file from before menu sets loads with none saved, which is
+    /// the built-in set.
+    #[serde(default)]
+    pub menu_sets: BTreeMap<String, crate::menu_sets::MenuSet>,
+    /// The menu set in use ("" for the built-in set).
+    #[serde(default)]
+    pub menu_set: String,
     pub toolbar: ToolbarCustomization,
     /// Edit > Customize Save Dialog File Formats, in the user's order in each list.
     pub save_formats: save_formats::SaveFormats,
