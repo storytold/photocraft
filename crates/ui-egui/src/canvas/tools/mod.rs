@@ -309,7 +309,7 @@ fn press_refused(app: &mut PhotocraftApp, tool: Tool, context: crate::brush_refu
         return true;
     }
     let hidden = hidden_target(app, tool);
-    if let Some(message) = crate::brush_refusal::alert(app, tool, hidden.is_some(), context) {
+    if let Some(message) = crate::brush_refusal::alert_for_press(app, tool, hidden.is_some(), context) {
         let _ = crate::dialogs::alerts::alert(app, message);
         return true;
     }

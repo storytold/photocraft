@@ -87,7 +87,11 @@ pub fn tool_name(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
 /// transparent pixels is no refusal, and a group's targeted mask paints. A tool with a
 /// [`mode_tool_name`] gets its colour-mode alert first, in an Indexed Color or Bitmap document; the
 /// Pattern Stamp only the engine's, for any pattern in an Indexed Color document.
-pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool, context: PressContext) -> Option<String> {
+pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
+    alert_for_press(app, tool, hidden, PressContext::Stroke)
+}
+
+pub(crate) fn alert_for_press(app: &PhotocraftApp, tool: Tool, hidden: bool, context: PressContext) -> Option<String> {
     // The Pattern Stamp's colour-mode alert depends on its pattern too (#12887).
     if tool == Tool::PatternStamp {
         use photocraft_engine::retouch_cmds::{PATTERN_STAMP_INDEXED_REFUSAL, pattern_stamp_press_refusal};
