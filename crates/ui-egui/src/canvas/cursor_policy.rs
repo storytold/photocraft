@@ -146,7 +146,9 @@ pub(crate) fn path_selection_cursor(app: &PhotocraftApp, mods: Mods, at: Option<
 /// Replacement tool #11914, the Magic Eraser #11998).
 pub(crate) fn alt_samples(tool: Tool, mods: craft::keymap::Mods) -> bool {
     // Control+Alt is the brush-resize drag (`brush_resize`), not sampling.
-    mods.alt && !mods.ctrl && matches!(tool, Tool::Brush | Tool::Pencil | Tool::Gradient | Tool::PaintBucket | Tool::BackgroundEraser | Tool::ColorReplacement | Tool::MagicEraser)
+    mods.alt
+        && !mods.ctrl
+        && matches!(tool, Tool::Brush | Tool::Pencil | Tool::Gradient | Tool::PaintBucket | Tool::BackgroundEraser | Tool::ColorReplacement | Tool::MagicEraser)
 }
 
 /// Whether ⌥ is the Adjustment Brush's Eyedropper stand-in: only while its "Choose an object"
