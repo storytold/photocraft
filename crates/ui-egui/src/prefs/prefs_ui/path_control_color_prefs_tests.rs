@@ -150,6 +150,15 @@ fn a_typed_width_over_the_gears_range_is_clamped_to_it() {
     apply_window(h.state_mut()).unwrap();
     h.run_steps(3);
     assert_eq!(h.state().session.prefs().guides_grid_and_slices.path_options_width, 0.5, "the typed 0 stores as 0.5");
+    // A sign is part of the number: "+2" is 2, and "-2" clamps to the bottom of the range instead of being ignored.
+    type_width(&mut h, "+2");
+    apply_window(h.state_mut()).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.state().session.prefs().guides_grid_and_slices.path_options_width, 2.0, "the typed +2 stores as 2");
+    type_width(&mut h, "-2");
+    apply_window(h.state_mut()).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.state().session.prefs().guides_grid_and_slices.path_options_width, 0.5, "the typed -2 stores as 0.5");
 }
 
 #[test]

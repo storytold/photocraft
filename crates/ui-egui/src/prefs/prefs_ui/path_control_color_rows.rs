@@ -65,10 +65,15 @@ fn width_text(width: f64) -> String {
     crate::i18n::fmt(tl!("{n} px"), &[("n", &prefs::fmt_decimals(width, 2))])
 }
 
-/// The width a typed text starts with ("2,5 px" is 2.5); `None` for a text with no number.
+/// The width a typed text starts with ("2,5 px" is 2.5, "-2" is -2 and clamps later); `None` for a text with no number.
 fn typed_width(text: &str) -> Option<f64> {
-    let number: String = text.trim().chars().take_while(|c| c.is_ascii_digit() || matches!(c, '.' | ',')).collect();
-    number.replace(',', ".").parse::<f64>().ok().filter(|w| w.is_finite())
+    let text = text.trim();
+    let (sign, rest) = match text.strip_prefix('-') {
+        Some(rest) => ("-", rest),
+        None => ("", text.strip_prefix('+').unwrap_or(text)),
+    };
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit() || matches!(c, '.' | ',')).collect();
+    format!("{sign}{}", digits.replace(',', ".")).parse::<f64>().ok().filter(|w| w.is_finite())
 }
 
 /// Path: the Path Options list, the width combo under it and the preview beside them. `gear_color` is the path tools'
