@@ -127,7 +127,6 @@ pub(super) fn arrange(app: &mut PhotocraftApp, k: &str, p: &Value) -> Result<Val
     if matches!(command, ArrangeCommands::FloatInWindow) && (given("document") || given("position")) {
         return float_in_window(app, p);
     }
-
     if matches!(command, ArrangeCommands::ConsolidateAllToTabs) {
         consolidate_all_to_tabs(app);
         return Ok(json!({"arrange": k}));
