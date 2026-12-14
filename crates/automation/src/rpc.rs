@@ -16,7 +16,7 @@
 //!   `doc.exportDataSets {dir, format?, extension?, dataSets?, naming?, index?}`,
 //!   `doc.importDataSets {path, delimiter?, index?}` (#3216: the same treatment for the export
 //!   and CSV half of #2810), `doc.save {path?, format?, quality?, index?}`, `doc.inspect {index?}`,
-//!   `doc.render {index?, maxSide?, path?}` (writes a PNG to `path`, else
+//!   `doc.render {index?, maxSide?, path?, rect?: {x, y, width, height}}` (writes a PNG to `path`, else
 //!   returns it base64-encoded; adds `warnings` when a renderer fell back), `doc.select {index}`, `doc.close {index?}`
 //! - `batch {steps: [{command, params?, wait?} | {method, params?}], stopOnError?}`
 //! - `methods`: this list.
@@ -247,7 +247,14 @@ impl Headless {
                         value.as_u64().and_then(|value| u32::try_from(value).ok()).ok_or_else(|| bad("maxSide must be an unsigned 32-bit integer"))?
                     }
                 };
-                let png = self.render_png(index_of(&p)?, max)?;
+                let png = match p.get("rect") {
+                    None | Some(Value::Null) => self.render_png(index_of(&p)?, max)?,
+                    Some(rect) => {
+                        let rect: crate::files::PreviewRect = serde_json::from_value(rect.clone())
+                            .map_err(|e| bad(format!("`rect` must be {{x, y, width, height}} in unsigned integer document pixels: {e}")))?;
+                        self.render_rect_png(index_of(&p)?, rect, max)?
+                    }
+                };
                 // A GPU to CPU fallback is reported with this reply, not on the next save.
                 let warnings = self.drain_diagnostics();
                 let mut reply = match path {
