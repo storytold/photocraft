@@ -186,11 +186,14 @@ impl Tile {
     }
     /// Fallible pixel access for callers that can propagate a scratch read failure.
     pub fn try_bytes(&self) -> Result<TileBytes<'_>, String> {
-        let bytes = self.bytes();
-        match self.cell.read_error() {
-            Some(error) => Err(error),
-            None => Ok(bytes),
+        // The read comes first so a failing read is reported; the tile-sized zero placeholder that
+        // `bytes()` builds for an unreadable tile is not allocated, as that allocation could abort.
+        let guard = self.cell.read();
+        if let Some(error) = self.cell.read_error() {
+            return Err(error);
         }
+        let placeholder = if guard.is_none() { vec![0; self.len()] } else { Vec::new() };
+        Ok(TileBytes(guard, placeholder))
     }
     /// Tile-local half-open bounds `(x0, y0, x1, y1)` of the pixels that differ from the encoded
     /// pixel `dp` (one pixel of the tile's format), or `None` when every pixel equals it (or `dp`
