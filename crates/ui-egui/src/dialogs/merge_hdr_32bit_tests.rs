@@ -360,22 +360,23 @@ fn preview_failure_is_reported_without_changing_documents_or_retrying_each_frame
 }
 #[test]
 fn preview_preparation_honors_the_existing_automation_read_policy() {
-    let checks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let seen = checks.clone();
-    let services = crate::Services {
-        automation_command: Some(Box::new(move |_, _| {
-            seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            Err("preview policy denied".into())
-        })),
-        ..Default::default()
-    };
+    static CHECKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    fn deny_preview(_: &str, _: &Value) -> photocraft_engine::Result<()> {
+        CHECKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Err(photocraft_engine::EngineError::Other("preview policy denied".into()))
+    }
+    CHECKS.store(0, std::sync::atomic::Ordering::Relaxed);
+    let policy: crate::services::AutomationAuthorizeFn = deny_preview;
+    let services = crate::Services { automation_authorize: Some(policy), ..Default::default() };
     let mut app = PhotocraftApp::new(sources(), services);
     app.automation_input = true;
     let id = open(&mut app);
     for _ in 0..3 {
         super::testing::show(&mut app);
     }
-    assert_eq!(checks.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert_eq!(CHECKS.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert_eq!(values(&app, id).bool("__previewReady"), Some(false));
+    assert_eq!(values(&app, id).int("__previewAttempts"), Some(1));
     assert_eq!(values(&app, id).text("__previewError"), Some("preview policy denied"));
     assert_eq!(app.session.documents().len(), 2);
 }
