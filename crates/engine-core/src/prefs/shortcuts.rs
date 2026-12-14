@@ -349,7 +349,7 @@ pub fn drop_invalid_tool_keys(set: &mut craft::keymap::ForeignSet, keymap: &craf
         if !keymap.bindable(&planned.command).is_some_and(|def| matches!(def.kind, craft::keymap::CommandKind::Tool { .. })) {
             continue;
         }
-        refused.extend(planned.bindings.iter().filter(|b| !tool_binding_allowed(&b.binding)).map(|b| (b.item.clone(), b.binding.trigger.clone())));
+        refused.extend(planned.bindings.iter().filter(|b| !tool_binding_allowed(&b.binding)).map(|b| (b.item.clone(), b.binding.trigger)));
     }
     let mut dropped = Vec::new();
     for entry in &mut set.entries {
