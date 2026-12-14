@@ -32,7 +32,7 @@ use std::any::Any;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 
-use photocraft_doc::{DocId, Document, LayerId};
+use photocraft_doc::{ColorMode, DocId, Document, LayerId, SampleType};
 use photocraft_raster::Interrupt;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -1185,6 +1185,13 @@ impl Session {
         self.jobs.batch_failure_questions = on;
     }
 
+    /// Defer sample conversions for a captured document until the caller drops its token.
+    pub fn hold_profile_conversion(&mut self, document: DocId) -> Arc<()> {
+        let owner = Arc::new(());
+        self.profile_conversion_owner = Some((document, Arc::downgrade(&owner)));
+        owner
+    }
+
     /// Run a command, in the background when it supports it (see [`jobs`](crate::jobs)). Errors
     /// like [`Session::execute`] for unknown, disabled or failing commands.
     pub fn start(&mut self, id: &str, params: Value) -> Result<Started> {
@@ -1919,6 +1926,31 @@ impl Session {
             return self.dispatch(&other, p, background);
         }
         self.validate_params(id, spec, &params)?;
+        // Refuse conversion before it can drop a floating selection or invalidate Liquify's source.
+        if let Some((document, owner)) = &self.profile_conversion_owner
+            && owner.strong_count() != 0
+            && let Some(active) = self.active().filter(|st| st.doc.id == *document)
+        {
+            let doc = &active.doc;
+            let explicit_profile = params.get("profile").is_some();
+            let converts = match id {
+                "edit.convertToProfile" => true,
+                "color.profileMismatch" => matches!(params.get("action").and_then(Value::as_str), Some("convert" | "convertToWorking")),
+                "image.mode.indexedColor" | "image.mode.multichannel" | "image.mode.bitmap" => (spec.enabled)(self).is_ok(),
+                "image.mode.duotone" => doc.mode == ColorMode::Grayscale,
+                "image.mode.rgb" => doc.mode != ColorMode::Rgb || explicit_profile,
+                "image.mode.grayscale" => doc.mode != ColorMode::Grayscale || explicit_profile,
+                "image.mode.cmyk" => doc.mode != ColorMode::Cmyk || explicit_profile,
+                "image.mode.lab" => doc.mode != ColorMode::Lab || explicit_profile,
+                "image.mode.bits8" => doc.depth != SampleType::U8,
+                "image.mode.bits16" => doc.depth != SampleType::U16,
+                "image.mode.bits32" => doc.depth != SampleType::F32,
+                _ => false,
+            };
+            if converts {
+                return Err(EngineError::Other("Close Liquify before converting this document.".into()));
+            }
+        }
         for before in &hooks.before_command {
             if let Some(v) = before(self, id, spec, &params)? {
                 return Ok(Started::Done(v));
@@ -2364,7 +2396,24 @@ pub fn specs() -> Vec<crate::commands::CommandSpec> {
             shortcut: None,
             params: "{}",
             enabled: |_| Ok(()),
-            run: |s, _| Ok(json!({"jobs": s.jobs_with_recent()})),
+            run: |s, _| {
+                let jobs: Vec<_> = s
+                    .jobs_with_recent()
+                    .into_iter()
+                    .map(|job| {
+                        let mut value = json!(job);
+                        if let Some(error) = job.error_kind {
+                            error.insert_automation_fields(&mut value);
+                        } else if job.state == "cancelled" {
+                            value["errorCode"] = json!(crate::error::AutomationErrorCode::Cancelled);
+                        } else if job.state == "failed" {
+                            value["errorCode"] = json!(crate::error::AutomationErrorCode::InternalError);
+                        }
+                        value
+                    })
+                    .collect();
+                Ok(json!({"jobs": jobs}))
+            },
             journal: false,
         },
         CommandSpec {

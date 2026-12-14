@@ -38,6 +38,8 @@ pub mod file_open;
 pub mod frame_stages;
 pub mod gpu_memo;
 pub mod gpu_status;
+#[cfg(windows)]
+pub mod update_file_claims;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod gpu_tests {
     mod full_res_preview;
@@ -249,7 +251,6 @@ pub use prefs::prefs_ui;
 use prefs::pressure_curve_ui;
 #[cfg(not(target_arch = "wasm32"))]
 pub use services::AgentAutomationFn;
-pub use services::AutomationReadResult;
 pub(crate) use services::SAVE_OPTIONS_OPEN;
 #[cfg(test)]
 pub(crate) use services::saved_revision_after_write;
@@ -261,6 +262,7 @@ pub use services::{
     PrimaryDownFn, RecoverFn, Recoverable, RightButtonDownFn, SameFileFn, SaveFileFn, SaveTextFn, SaveWindowFn, Services, SystemThemeFn, TabletPollFn, TrashFn,
     WindowFrameFn, WriteFn,
 };
+pub use services::{AutomationImportFn, AutomationReadResult, AutomationSaveFn};
 pub(crate) use services::{opaque_layer, saves_flat_in_place};
 pub use text::cjk_fonts;
 pub use text::direction;
@@ -421,6 +423,7 @@ pub struct PhotocraftApp {
     /// Whether the main window was maximized when it was last seen in Standard Screen Mode: a launch after a quit in a
     /// full-screen mode opens the window as it was before that mode (`services.save_window`, #19901).
     standard_maximized: bool,
+    last_pencil_auto_erase: Option<canvas::strokes::PencilAutoEraseEndpoint>,
     /// Position and pen pressure at the last stroke's endpoint: ⇧-click interpolates from them (#178, #2827).
     last_stroke_end: Option<(DocId, [f64; 3])>,
     pencil_auto_erase_chain: Option<canvas::strokes::PencilAutoEraseChain>,
@@ -826,6 +829,8 @@ mod artboard_from_group_tool_tests;
 #[cfg(test)]
 mod artboards_to_files_background_tests;
 #[cfg(test)]
+mod auto_blend_dialog_sticky_tests;
+#[cfg(test)]
 mod background_eraser_tolerance_field_tests;
 #[cfg(test)]
 mod batch_stop_for_errors_tests;
@@ -843,6 +848,10 @@ mod brush_preset_tool_switch_tests;
 mod burn_bar_angle_pressure_tests;
 #[cfg(test)]
 mod cam_no_pixels_alert_tests;
+#[cfg(test)]
+mod define_custom_shape_menu_state_tests;
+#[cfg(test)]
+mod dodge_airbrush_bar_tests;
 #[cfg(test)]
 mod dodge_bar_angle_pressure_tests;
 #[cfg(test)]
@@ -872,7 +881,11 @@ mod paths_scroll_tests;
 #[cfg(test)]
 mod pattern_stamp_bar_controls_tests;
 #[cfg(test)]
+mod pencil_behind_clear_refused_tests;
+#[cfg(test)]
 mod pencil_pressure_toggles_tests;
+#[cfg(test)]
+mod rasterize_prompt_smart_fill_history_name_tests;
 #[cfg(test)]
 mod sharpen_bar_pressure_size_tests;
 #[cfg(test)]
@@ -1051,6 +1064,8 @@ mod transform_drag_start_tests;
 
 #[cfg(test)]
 mod artboard_from_group_label_tests;
+#[cfg(test)]
+mod free_transform_fill_layer_alert_tests;
 #[cfg(test)]
 mod free_transform_points_one_anchor_tests;
 #[cfg(test)]
@@ -1301,6 +1316,8 @@ mod artboards_to_files_types_tests;
 #[cfg(test)]
 mod artboards_to_pdf_reverse_tests;
 #[cfg(test)]
+mod artboards_to_pdf_run_messages_tests;
+#[cfg(test)]
 mod browse_field_tests;
 #[cfg(test)]
 mod eraser_history_mask_missing_layer_tests;
@@ -1315,9 +1332,13 @@ mod layer_comps_to_files_destination_tests;
 #[cfg(test)]
 mod layer_comps_to_files_index_dialog_tests;
 #[cfg(test)]
+mod layer_comps_to_files_layout_tests;
+#[cfg(test)]
 mod layer_comps_to_files_remember_tests;
 #[cfg(test)]
 mod layer_comps_to_files_selected_tests;
+#[cfg(test)]
+mod layers_to_files_labels_tests;
 #[cfg(test)]
 mod select_and_mask_button_tests;
 #[cfg(test)]
