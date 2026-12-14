@@ -70,6 +70,8 @@ pub enum TaskBarContext {
     Frame { doc: u64, layer: u64 },
     /// A shape layer's bar for that layer.
     Shape { doc: u64, layer: u64 },
+    /// A gradient fill layer's bar for that layer.
+    GradientFill { doc: u64, layer: u64 },
     /// The Type tool's bar for one text layer being edited.
     Text { doc: u64, layer: u64 },
     /// The image layer Quick Actions bar for one pixel layer or smart object.

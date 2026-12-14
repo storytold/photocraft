@@ -2,7 +2,7 @@
 //! that opens the gradient presets, the style, then Mode and Opacity when painting a layer mask or using Classic
 //! gradient, followed by Reverse and Dither.
 
-use craft::behavior::{IconId, NumberCodec};
+use craft::behavior::{EditEvent, IconId, Mixed, NumberCodec};
 use craft::color_ui::ui::gradient::GradientStops;
 use craft::draw::ui::gradient::{GradientFillWords, GradientStyle, GradientSwatch};
 use craft::ui::buttons::IconButton;
@@ -14,7 +14,7 @@ use craft::ui::patterns::blend_keys::{BlendKeyEntry, blend_entries};
 use craft::ui::pickers::Select;
 use craft::ui::runtime::access::PopupKind;
 use craft::ui::runtime::env::{Env, Label};
-use craft::ui::text::NumberField;
+use craft::ui::text::{NumberField, PopupSliderEscape};
 use photocraft_doc::BlendMode;
 use photocraft_engine::channel_cmds::ChannelTarget;
 use photocraft_engine::presets::PresetsExt;
@@ -174,14 +174,25 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 let reader = Env::of(ui).units().reader(None);
                 // The codec displays existing fractional values; the field rounds typed commits.
                 let codec = NumberCodec::new(reader, 3).filtered_decimal();
-                let field = NumberField::new(tl!("Opacity").to_owned(), Bind::given(Some(f64::from(fill_opacity))))
+                let shown = NumberField::new(tl!("Opacity").to_owned(), Bind::given(Some(f64::from(fill_opacity))))
                     .range(1.0..=100.0)
                     .commit_decimals(0)
                     .unit("%")
                     .scrub_by_label()
-                    .codec(codec);
-                if let Some(next) = field.show(ui).value().copied().flatten() {
+                    .popup_slider(1.0..=100.0)
+                    // The open slider is one edit: Escape puts back the value from before it opened, also while a
+                    // track drag is held; Enter, a press outside and a drag's release keep the value (#18643).
+                    .popup_slider_escape(PopupSliderEscape::Restore)
+                    .codec(codec)
+                    .show(ui);
+                if let Some(next) = shown.value().copied().flatten() {
                     app.ui.tool_options.fill_opacity = next as f32;
+                }
+                // Escape in the open slider cancels its edit: the cancel carries the value from before it opened.
+                for event in &shown.edit.events {
+                    if let EditEvent::Cancel { before: Some(Mixed::Same(Some(before))), .. } = event {
+                        app.ui.tool_options.fill_opacity = *before as f32;
+                    }
                 }
             });
         }
@@ -205,6 +216,9 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     options_changed(app, &before);
 }
 
+#[cfg(test)]
+#[path = "../../gradient_opacity_slider_popup_tests.rs"]
+mod gradient_opacity_slider_popup_tests;
 #[cfg(test)]
 #[path = "../../gradient_preview_swatch_opacity_tests.rs"]
 mod gradient_preview_swatch_opacity_tests;
@@ -255,7 +269,7 @@ fn preset_arrow(ui: &mut egui::Ui, swatch: egui::Rect) -> Option<egui::Pos2> {
 /// arrow's popup too.
 fn preset_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Pos2) {
     let mut open = true;
-    crate::panels::preset_browser::gradient_picker_at(app, ui, at, &mut open);
+    let _ = crate::panels::preset_browser::gradient_picker_at(app, ui, at, &mut open, &crate::panels::preset_browser::GradientPickerFor::Tool);
     if !open && let Some(popup) = ui.data(|data| data.get_temp::<PresetPopup>(preset_popup_id())) {
         keep_popup(ui, PresetPopup { open: false, ..popup });
     }

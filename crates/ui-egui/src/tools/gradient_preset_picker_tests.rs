@@ -215,3 +215,7 @@ fn enter_on_the_focused_arrow_opens_the_picker() {
     h.run_steps(3);
     assert!(!shown(&h, "Black, White"), "Escape closed it");
 }
+
+/// The gradient fill layer's task bar, which opens this picker for a fill layer.
+#[path = "gradient_task_bar_tests.rs"]
+mod gradient_task_bar_tests;
