@@ -56,6 +56,9 @@ ron = "0.12"
 # Background release checks; HTTPS with Rust TLS, no async runtime.
 
 [target.'cfg(windows)'.dependencies]
+# Reads packed V5 clipboard images that arboard's BMP decoder rejects (#23493).
+# This is the same clipboard library and version arboard already uses.
+clipboard-win = "=5.4.3"
 # The process allocator on Windows (main.rs): the system heap's alloc and free were about 14 % of the UI
 # thread in a frame (#15493). MIT.
 mimalloc = { version = "0.1", default-features = false }

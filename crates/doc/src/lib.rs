@@ -493,6 +493,9 @@ pub struct TextLayer {
     pub transform: Affine,
     /// Rasterized appearance (from PSD or our text engine).
     pub cache: Option<Surface>,
+    /// Whether the cached pixels were read from a file. Older native documents have no
+    /// reliable origin for their text pixels and use `None`.
+    pub cache_from_file: Option<bool>,
     /// Data of the PSD `TySh` block. On export it replaces the `TySh` entry in
     /// [`Layer::psd_blocks`] (the text engine updates this field when it edits text).
     pub psd_raw: Option<Arc<Vec<u8>>>,
@@ -518,6 +521,7 @@ impl Default for TextLayer {
             color: Color::BLACK,
             transform: Affine::IDENTITY,
             cache: None,
+            cache_from_file: Some(false),
             psd_raw: None,
             runs: Vec::new(),
             paragraphs: Vec::new(),
@@ -552,6 +556,15 @@ impl TextLayer {
             runs.push((0, last.style.clone()));
         }
         runs.into_iter().map(|(len, style)| text::ParagraphRun { len, style }).collect()
+    }
+    /// The factor between the layer's own points and the size, leading and steps the Type
+    /// controls show: the length of the transform's vertical axis, as the reference application
+    /// reads a layer scaled 100% wide and 65% high at 65% of its size (#5858). Rotation leaves it
+    /// at 1; a degenerate transform reads 1.
+    pub fn shown_scale(&self) -> f32 {
+        let [_, _, c, d, _, _] = self.transform.m;
+        let k = c.hypot(d) as f32;
+        if k.is_finite() && k > 1e-3 { k } else { 1.0 }
     }
     /// Copies the first run's family, size and colour into the summary fields.
     pub fn sync_summary(&mut self) {
@@ -632,6 +645,9 @@ pub struct SmartObject {
     /// Layer › Smart Objects › Stack Mode: when set, the source's top-level layers are combined
     /// per pixel with this statistic instead of composited.
     pub stack_mode: Option<StackMode>,
+    /// Explicit resampling choice for the placement. An imported PSD has no saved sampler,
+    /// so its original filter cache can be reused until a sampler is chosen.
+    pub interpolation: Option<photocraft_geom::Interpolation>,
     /// Distort / Perspective (or an imported placement whose corners aren't a parallelogram): the
     /// full projective map from source pixels to document pixels, row-major 3×3. It overrides
     /// `transform`, which then holds its affine approximation at the source origin.
@@ -653,8 +669,14 @@ impl SmartObject {
             filter_mask: None,
             warp: None,
             stack_mode: None,
+            interpolation: None,
             perspective: None,
         }
+    }
+
+    /// Resampling used to render the placement, including imported PSDs with no known sampler.
+    pub fn sampling(&self) -> photocraft_geom::Interpolation {
+        self.interpolation.unwrap_or_default()
     }
 
     /// Where the placed source lands (transform, perspective and warp), as JSON: the placement a

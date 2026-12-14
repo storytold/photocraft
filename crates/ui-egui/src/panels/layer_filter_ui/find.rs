@@ -45,5 +45,9 @@ pub(crate) fn apply(app: &mut PhotocraftApp, reply: &Value) {
     if let Some(name) = reply["layerFilter"]["name"].as_str() {
         filter.name = name.to_string();
     }
-    super::apply(app, filter);
+    // A refused deselection keeps the filter as it was and says why in the status bar.
+    if let Err(error) = super::apply(app, filter) {
+        app.ui.status = error;
+        app.ui.status_error = true;
+    }
 }

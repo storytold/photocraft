@@ -669,6 +669,20 @@ impl FontDb {
         traits
     }
 
+    /// The PostScript name for an exact weight and slant. A matching explicit style takes precedence even if
+    /// that face has no PostScript name. Otherwise prefer Regular when styles share the requested attributes.
+    pub fn postscript_at_weight(&mut self, family: &str, weight: u16, italic: bool, requested_style: Option<&str>) -> Option<String> {
+        self.face_at_weight(family, weight, italic, requested_style).and_then(|face| face.postscript_name)
+    }
+
+    /// The installed face at an exact weight and slant, preferring the requested style, then Regular.
+    pub fn face_at_weight(&mut self, family: &str, weight: u16, italic: bool, requested_style: Option<&str>) -> Option<FaceInfo> {
+        self.faces(family)
+            .into_iter()
+            .filter(|face| face.italic == italic && face.weight.round() as u16 == weight)
+            .min_by_key(|face| (requested_style.is_some_and(|name| !face.style.eq_ignore_ascii_case(name)), !face.style.eq_ignore_ascii_case("Regular")))
+    }
+
     /// Resolve a menu style to its actual metadata instead of guessing from its spelling.
     pub fn named_face(&mut self, family: &str, style: &str) -> Option<FaceInfo> {
         self.faces(family).into_iter().find(|f| f.style.eq_ignore_ascii_case(style))
@@ -885,7 +899,8 @@ fn isolated_face(blob: Blob<u8>, index: u32) -> Option<Blob<u8>> {
     }
 }
 
-fn fallback_style(weight: f32, italic: bool) -> String {
+/// Standard subfamily label for a weight and slant when there is no installed face name.
+pub fn fallback_style(weight: f32, italic: bool) -> String {
     let name = match weight.round() as i32 {
         ..=150 => "Thin",
         151..=250 => "ExtraLight",
