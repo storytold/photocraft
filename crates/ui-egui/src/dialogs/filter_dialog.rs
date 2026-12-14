@@ -55,6 +55,8 @@ const ARBITRARY_ANGLE_DECIMALS: u32 = 2;
 /// The decimals of Gaussian Blur's Radius: its smallest radius is 0.1 px.
 const GAUSSIAN_BLUR_RADIUS_DECIMALS: u32 = 1;
 
+const HDR_TONING: &str = "image.adjustments.hdrToning";
+
 /// Parameter keys measured in pixels (scaled for proxy previews).
 fn is_pixel_param(key: &str) -> bool {
     matches!(
@@ -233,7 +235,7 @@ pub const PREVIEWED: &[&str] = &[
     "image.adjustments.shadowsHighlights",
     "image.adjustments.replaceColor",
     MATCH_COLOR,
-    "image.adjustments.hdrToning",
+    HDR_TONING,
     "image.mode.indexedColor",
     // The pending table shows on the canvas, as Photoshop's Preview does (#14368).
     "image.mode.colorTable",
@@ -1120,9 +1122,10 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<Dial
         fields.set("opacity", opacity);
     }
     let build = builder(app, command, title, params, reset, preview, false);
-    let id = if assign_memory.is_some() || command == SCALE_EFFECTS {
-        // Assign Profile owns its per-model pick; Scale Effects always starts at its schema default of 100.
-        // Neither dialog takes the generic command-wide remembered row.
+    let id = if assign_memory.is_some() || command == HDR_TONING || command == SCALE_EFFECTS {
+        // Assign Profile owns its per-model pick, so it takes no generic command-wide remembered row; HDR Toning
+        // reopens at its factory defaults after every OK, as in the reference application (#14737); Scale Effects
+        // always opens at the schema default of 100 (#14994).
         crate::dialogs::params::open_param_unsaved(app, command, fields, captured, build)
     } else {
         crate::dialogs::params::open_param(app, command, fields, captured, build)
@@ -2268,6 +2271,9 @@ mod hdr_toning_methods_tests;
 mod hdr_toning_range_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod hdr_toning_reopen_tests;
 
 #[cfg(test)]
 mod multi_channel_dialog_tests {
