@@ -109,3 +109,33 @@ fn rejected_confirm_keeps_the_draft() {
     assert_eq!(h.state().session.tools.presets.len(), before, "nothing was saved");
     assert!(params::captured(h.state(), KEY)["brush"].is_object(), "the supplied brush is kept");
 }
+
+/// A confirm refused because the name was taken in the meantime keeps the form; after the name is corrected the
+/// next OK saves exactly one preset and closes the dialog.
+#[test]
+fn corrected_retry_saves_one_preset_and_closes() {
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    let id = open(h.state_mut(), None);
+    h.run_steps(3);
+    set(h.state_mut(), id, "name", json!("Mine")).unwrap();
+    set(h.state_mut(), id, "captureSize", json!(true)).unwrap();
+    h.run_steps(2);
+    // The name is taken by another route while the dialog is open.
+    h.state_mut().run("brush.presets.save", json!({"name": "mine"})).unwrap();
+    h.run_steps(2);
+    let before = h.state().session.tools.presets.len();
+    assert!(crate::dialogs::confirm(h.state_mut(), &ctx, id).is_err(), "the name is taken now");
+    h.run_steps(3);
+    assert_eq!(dialog(h.state()), Some(id), "the form stays open");
+    assert_eq!(h.state().session.tools.presets.len(), before, "nothing was saved");
+
+    set(h.state_mut(), id, "name", json!("Mine Again")).unwrap();
+    h.run_steps(2);
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(3);
+    assert!(dialog(h.state()).is_none(), "the dialog closes once the save succeeds");
+    assert_eq!(h.state().session.tools.presets.len(), before + 1, "exactly one preset was saved");
+    let p = h.state().session.tools.presets.iter().find(|p| p.name == "Mine Again").expect("saved");
+    assert!(p.captures.size, "the capture box survived the refused confirm");
+}
