@@ -1209,6 +1209,9 @@ pub(crate) enum ToolPresetsCommand {
     /// Ask to save the list, then put a chosen file's tool presets in its place.
     #[command(label = "Replace Tool Presets…")]
     ReplacePresets,
+    /// Ask, then make brush presets of the tool presets that can become one (#19840); enabled even when none can.
+    #[command(label = "Convert All to Brush Presets…")]
+    ConvertAll,
     /// Ask to replace the list with the bundled print-size set, or append it.
     #[command(label = "Print Size Presets")]
     PrintSizeSet,
@@ -1231,7 +1234,7 @@ fn visible_tool_preset(app: &PhotocraftApp) -> Option<String> {
 /// under its file name.
 pub(crate) fn tool_presets_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
     use ToolPresetsCommand as C;
-    let groups: [&[ToolPresetsCommand]; 8] = [
+    let groups: [&[ToolPresetsCommand]; 9] = [
         &[C::New],
         &[C::Rename, C::Delete],
         &[C::ShowAll, C::ShowCurrent],
@@ -1239,6 +1242,7 @@ pub(crate) fn tool_presets_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
         &[C::ResetTool, C::ResetAllTools],
         &[C::PresetManager],
         &[C::ResetPresets, C::LoadPresets, C::SavePresets, C::ReplacePresets],
+        &[C::ConvertAll],
         &[C::PrintSizeSet, C::TypeSet],
     ];
     let mut rows = Vec::new();
@@ -1378,6 +1382,7 @@ fn tool_presets_title(command: ToolPresetsCommand) -> &'static str {
         C::LoadPresets => tl!("Load Tool Presets…"),
         C::SavePresets => tl!("Save Tool Presets…"),
         C::ReplacePresets => tl!("Replace Tool Presets…"),
+        C::ConvertAll => tl!("Convert All to Brush Presets…"),
         C::PrintSizeSet => tool_preset_sets::bundled_label(photocraft_engine::presets::tools::PRINT_SIZE_SET),
         C::TypeSet => tool_preset_sets::bundled_label(photocraft_engine::presets::tools::TYPE_SET),
         C::SavedSet => tl!("Saved Tool Preset Set"),
@@ -1419,6 +1424,9 @@ pub(crate) fn tool_presets_run(app: &mut PhotocraftApp, ctx: &egui::Context, cmd
         ToolPresetsCommand::LoadPresets => tool_preset_sets::load(app, "append"),
         ToolPresetsCommand::SavePresets => tool_preset_sets::save(app, None),
         ToolPresetsCommand::ReplacePresets => tool_preset_sets::ask_save(app, tool_preset_sets::Then::LoadInstead),
+        ToolPresetsCommand::ConvertAll => {
+            crate::dialogs::convert_tool_presets_dialog::open(app);
+        }
         ToolPresetsCommand::PrintSizeSet => {
             tool_preset_sets::ask_replace(app, tool_preset_sets::Source::Bundled(photocraft_engine::presets::tools::PRINT_SIZE_SET));
         }
