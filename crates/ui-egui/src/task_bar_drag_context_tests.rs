@@ -247,3 +247,6 @@ fn enter_task_bar_context_clears_only_an_unpinned_place_on_a_change() {
 /// The targeted layer mask's bar (#16753), one more context of the shared bar.
 #[path = "task_bar_layer_mask_tests.rs"]
 mod task_bar_layer_mask_tests;
+/// The selection's contextual task bar (#16752), which keeps a context per selection.
+#[path = "task_bar_selection_tests.rs"]
+mod task_bar_selection_tests;
