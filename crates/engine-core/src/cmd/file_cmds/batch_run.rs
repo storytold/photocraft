@@ -229,7 +229,9 @@ pub fn list_images_tree_filtered(dir: &Path, skip: &Path, cmd: &str, accept: imp
 }
 
 /// Opens each input in a scratch session, runs `f` on it and saves it to `output` as `format`
-/// (`"same"` keeps the input's extension). Errors per file are collected, not fatal.
+/// (`"same"` keeps the input's extension). Errors per file are collected, not fatal. A run where
+/// an output would replace another input is refused before anything is written
+/// ([`refuse_outputs_over_inputs`]).
 pub(crate) fn process_files(
     s: &Session,
     inputs: &[String],
@@ -238,9 +240,46 @@ pub(crate) fn process_files(
     save: SaveOpts,
     suffix: &str,
     f: &dyn Fn(&mut Session) -> Result<()>,
-) -> Value {
+) -> Result<Value> {
     let inputs: Vec<BatchInput> = inputs.iter().map(|path| BatchInput { path: path.clone(), rel_dir: String::new() }).collect();
-    process_tree(s, &inputs, output, format, save, TreeNaming::Suffix(suffix), &|scratch, _| f(scratch).map(|()| false))
+    refuse_outputs_over_inputs(&inputs, output, format, suffix)?;
+    Ok(process_tree(s, &inputs, output, format, save, TreeNaming::Suffix(suffix), &|scratch, _| f(scratch).map(|()| false)))
+}
+
+/// Where [`process_tree`] writes `input` with `TreeNaming::Suffix(suffix)`.
+fn planned_output(input: &BatchInput, output: &str, format: &str, suffix: &str) -> String {
+    let BatchInput { path, rel_dir } = input;
+    let ext = if format == "same" { same_format(path) } else { format.trim_start_matches('.').to_ascii_lowercase() };
+    join(&join(output, rel_dir), &format!("{}{suffix}.{ext}", stem(path)))
+}
+
+/// Err, naming both files, when an input's output is another input of the run: inputs are read one
+/// at a time, so writing it would replace a source before it is read (or one already read with a
+/// different image). An output that is its own input is the in-place case and stays allowed. Only
+/// an output that exists can be an input, and only one with the input's file name (any case) is
+/// compared on disk.
+fn refuse_outputs_over_inputs(inputs: &[BatchInput], output: &str, format: &str, suffix: &str) -> Result<()> {
+    let name = |path: &str| file_name(path).to_lowercase();
+    let names: Vec<String> = inputs.iter().map(|input| name(&input.path)).collect();
+    for (i, input) in inputs.iter().enumerate() {
+        let out = planned_output(input, output, format, suffix);
+        if !std::path::Path::new(&out).exists() {
+            continue;
+        }
+        let out_name = name(&out);
+        let replaced = inputs
+            .iter()
+            .zip(&names)
+            .enumerate()
+            .find(|(j, (other, other_name))| *j != i && **other_name == out_name && super::paths::same_destination(&other.path, &out));
+        if let Some((_, (other, _))) = replaced {
+            return Err(EngineError::Other(format!(
+                "the output of {} would replace the source file {} ({out}) before it is read; choose a different output folder (nothing was written)",
+                input.path, other.path
+            )));
+        }
+    }
+    Ok(())
 }
 
 pub(super) enum TreeNaming<'a> {
@@ -265,10 +304,7 @@ pub(super) fn process_tree(
         TreeNaming::Suffix(suffix) => (suffix, false),
         TreeNaming::Unique => ("", true),
     };
-    let outputs = inputs.iter().map(|BatchInput { path, rel_dir }| {
-        let ext = if format == "same" { same_format(path) } else { format.trim_start_matches('.').to_ascii_lowercase() };
-        (path.as_str(), join(&join(output, rel_dir), &format!("{}{suffix}.{ext}", stem(path))))
-    });
+    let outputs = inputs.iter().map(|input| (input.path.as_str(), planned_output(input, output, format, suffix)));
     process_outputs(s, outputs, save, unique, f)
 }
 

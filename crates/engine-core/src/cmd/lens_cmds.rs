@@ -824,7 +824,7 @@ fn lens_batch(s: &mut Session, p: &Value) -> Result<Value> {
             scratch.execute(LENS, params.clone())?;
         }
         Ok(())
-    });
+    })?;
     // Photoshop closes a listed source that is open in the app, as file.close does (#13991).
     // Unsaved changes, failed sources and Folder mode were not measured, so those documents stay
     // open (a folder string, or `"closeSources": false`, which the dialog's Folder mode sends with
@@ -1446,3 +1446,6 @@ mod tests {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "lens_batch_close_tests.rs"]
 mod lens_batch_close_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "lens_batch_overlap_tests.rs"]
+mod lens_batch_overlap_tests;
