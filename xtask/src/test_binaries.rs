@@ -34,6 +34,10 @@ pub const ALLOWLIST: &[Allowed] = &[
         file: "crates/engine/tests/global_state/main.rs",
         reason: "tests that assert on process-wide state other engine tests change; they need a process without the rest of the suite",
     },
+    Allowed {
+        file: "crates/format/tests/global_state/main.rs",
+        reason: "reconfigures the process-wide spill budget and rewrites the scratch file, which would destroy the spilled tiles of the other format tests",
+    },
 ];
 
 /// Single-file test binaries under `root` that are not allow-listed, plus allow-list entries that
