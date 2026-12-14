@@ -278,13 +278,11 @@ fn in_picker<'a>(h: &'a H, label: &'a str) -> egui_kittest::Node<'a> {
     h.query_all_by_label(label).find(|n| popover.contains_rect(n.rect())).unwrap_or_else(|| panic!("{label} inside the picker"))
 }
 
-/// The tooltip a hover over `at` shows on the node named `label`: its access description, none when empty.
-fn tooltip(h: &mut H, at: Pos2, label: &str, highest: bool) -> Option<String> {
+/// The tooltips shown after a hover over `at`.
+fn tooltips(h: &mut H, at: Pos2) -> Vec<String> {
     h.hover_at(at);
-    h.run_steps(30);
-    let nodes = h.query_all_by_label(label);
-    let node = if highest { nodes.min_by(|a, b| a.rect().top().total_cmp(&b.rect().top())) } else { nodes.into_iter().find(|n| n.rect().contains(at)) };
-    node.and_then(|n| n.accesskit_node().description()).filter(|d| !d.is_empty())
+    h.run_steps(45);
+    h.query_all_by_role(Role::Tooltip).filter_map(|node| node.accesskit_node().label()).collect()
 }
 
 #[test]
@@ -298,10 +296,10 @@ fn the_gear_and_new_buttons_stand_right_of_the_list_and_only_new_has_a_tooltip()
     assert!(gear.bottom() <= new.top(), "the gear sits above New: {gear:?} vs {new:?}");
     assert!(popover.contains_rect(gear) && popover.contains_rect(new), "both inside the picker");
 
-    assert_eq!(tooltip(&mut h, gear.center(), "Tool Preset Options", false), None, "the gear has no tooltip");
-    assert_eq!(tooltip(&mut h, new.center(), "Create new tool preset", false).as_deref(), Some("Create new tool preset"));
+    assert!(tooltips(&mut h, gear.center()).is_empty(), "the gear has no tooltip");
+    assert_eq!(tooltips(&mut h, new.center()), ["Create new tool preset"]);
     let icon = tool_icon(&h, Tool::Gradient);
-    assert_eq!(tooltip(&mut h, icon.center(), Tool::Gradient.label(), true), None, "the picker button has no tooltip");
+    assert!(tooltips(&mut h, icon.center()).is_empty(), "the picker button has no tooltip");
 }
 
 #[test]
