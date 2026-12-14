@@ -12,7 +12,9 @@
 //! - For an empty pixel layer, "Add from device" shows as a text button.
 //! - In Indexed Color, Remove background, Select Subject and Free Transform are greyed.
 //! - With two or more layers or a group selected, no bar is shown.
-//! - On the Background layer, Free Transform is greyed.
+//! - On the Background layer, Free Transform is greyed unless a path is active in the Paths panel.
+//! - Free Transform transforms that path on the Background, and on another pixel layer the path a
+//!   selected component is on, instead of the layer (#19686).
 //! - On a smart object or a locked layer, Remove background is greyed: it takes unlocked pixel layers.
 
 use craft::behavior::IconId;
@@ -180,8 +182,11 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
         let not_indexed = st.doc.mode != photocraft_doc::ColorMode::Indexed;
         let can_cutout = not_indexed;
         let can_remove = can_remove_background(app);
-        // On Background, Free Transform is greyed.
-        let can_transform = not_indexed && !st.doc.is_background(active_id);
+        // The path Free Transform takes instead of the layer (#19686): on the Background the path
+        // active in the Paths panel, on another pixel layer the path a selected component is on.
+        // On the Background with no such path, Free Transform is greyed.
+        let bar_path = crate::vector_ui::task_bar_free_transform_path(app);
+        let can_transform = not_indexed && (!st.doc.is_background(active_id) || bar_path.is_some());
 
         // 1. Remove background (text button)
         if Button::new(tl!("Remove background")).icon(IconSpec::svg(IconId::new("scissors"))).enabled(can_remove).show(ui).clicked() {
@@ -202,7 +207,11 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
         // 3. Free Transform icon
         if IconButton::new(IconId::new("vector-shape")).label(tl!("Free Transform")).tooltip(tl!("Free Transform")).enabled(can_transform).show(ui).clicked() {
             set_active(app);
-            if let Err(e) = crate::menus::invoke(app, ctx, "edit.freeTransform", json!({})) {
+            let opened = match bar_path {
+                Some((params, path)) => crate::transform_tool::begin_path_target(app, params, path),
+                None => crate::menus::invoke(app, ctx, "edit.freeTransform", json!({})).map(|_| ()),
+            };
+            if let Err(e) = opened {
                 crate::notices::error(app, e);
             }
         }
