@@ -224,3 +224,13 @@ fn soft_shape_frame_scan_is_bounded() {
     assert_eq!(trim_to_painted(Rect::EMPTY, |r| r), None);
     assert_eq!(trim_to_painted(Rect::new(3, 4, 9, 7), |r| r), Some(Rect::new(3, 4, 9, 7)), "a full rect keeps its edges");
 }
+
+#[test]
+fn soft_shape_crossing_the_edge_trims_a_large_empty_margin() {
+    let canvas = Rect::new(0, 0, 2000, 1500);
+    let mut cut = Subpath::polygon(&[(-50.0, 50.0), (1950.0, 50.0), (1950.0, 1200.0), (-50.0, 1200.0)]);
+    cut.op = photocraft_doc::vector::PathOp::Subtract;
+    let path = Path::new(vec![Subpath::polygon(&[(-10.0, 100.0), (1900.0, 100.0), (1900.0, 1400.0), (-10.0, 1400.0)]), cut]);
+    let sh = ShapeLayer { path, fill: Some(Fill::Solid(Color::BLACK)), density: 0.5, ..ShapeLayer::default() };
+    assert_eq!(shape_transform_frame(&sh, doc(SampleType::U8).pixel_format(), canvas), Rect::new(-10, 1200, 1900, 1400));
+}

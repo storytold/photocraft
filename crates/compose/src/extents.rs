@@ -327,13 +327,13 @@ pub fn shape_transform_frame(sh: &photocraft_doc::ShapeLayer, format: photocraft
 fn full_shape_frame(sh: &photocraft_doc::ShapeLayer, format: photocraft_color::PixelFormat, canvas: Rect, cached: bool) -> Option<Rect> {
     let shape = photocraft_vector::CompiledShape::new(sh, photocraft_vector::DEFAULT_TOLERANCE, canvas);
     let bounds = shape.bounds()?;
-    // Keep wholly in-canvas shapes exact. For a crossing outline, every pixel in a
-    // rendered strip costs work, including the portion on the canvas.
-    let mut remaining = if canvas.contains_rect(&bounds) { u64::MAX } else { 1 << 20 };
+    // Preserve exact trimming on the canvas even when an edge strip crosses it.
+    // Only the work beyond the document is unbounded by the canvas size.
+    let mut remaining = 1_u64 << 20;
     let mut over_budget = false;
     let mut scan = |region: Rect| {
         trim_to_painted(region, |strip| {
-            let pixels = u64::from(strip.width()) * u64::from(strip.height());
+            let pixels = strip.size().area() - strip.intersect(&canvas).size().area();
             if pixels > remaining {
                 over_budget = true;
                 return strip;
