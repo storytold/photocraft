@@ -463,6 +463,38 @@ fn open_runs_as_a_job_and_cancel_adds_nothing() {
     assert!(matches!(wait_event(&mut s, id).outcome, JobOutcome::Failed(_)));
 }
 
+/// #6608: an open given the file's path finds the links of a moved project below its folder on
+/// the worker, and leaves the document unmodified.
+#[test]
+fn an_open_from_a_path_relinks_a_moved_projects_files() {
+    use photocraft_doc::{Layer, LayerContent, SmartObject, SmartSource};
+    let root = std::env::temp_dir().join(format!("pc-job-link-open-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("art")).unwrap();
+    std::fs::write(root.join("art").join("logo.png"), b"x").unwrap();
+    let mut src = session(8, 8);
+    let mut doc = (*src.active().unwrap().doc).clone();
+    let smart = SmartObject::new(SmartSource::Linked { path: "/old/place/art/logo.png".into() }, photocraft_geom::Affine::IDENTITY, None);
+    let id = doc.insert_above(None, Layer::new("link", LayerContent::Smart(smart)));
+    let bytes = Arc::new(photocraft_io::export(&doc, "design.pcraft", &Default::default()).unwrap().bytes);
+    src.close(0);
+    let linked = |s: &Session| match &s.active().unwrap().doc.layer(id).unwrap().content {
+        LayerContent::Smart(SmartObject { source: SmartSource::Linked { path }, .. }) => path.clone(),
+        _ => String::new(),
+    };
+    let mut s = Session::new();
+    let job_id =
+        job(s.start_open_from("design.pcraft", OpenSource::Bytes(Arc::clone(&bytes)), Some(root.join("design.pcraft").to_str().unwrap().into())).unwrap());
+    assert!(matches!(wait_event(&mut s, job_id).outcome, JobOutcome::Done(_)));
+    assert_eq!(linked(&s), root.join("art").join("logo.png").to_str().unwrap());
+    assert!(!s.active().unwrap().is_dirty());
+
+    let job_id = job(s.start_open("design.pcraft", OpenSource::Bytes(bytes)).unwrap());
+    assert!(matches!(wait_event(&mut s, job_id).outcome, JobOutcome::Done(_)));
+    assert_eq!(linked(&s), "/old/place/art/logo.png", "without a path there is nothing to search below");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Ask When Opening: a file whose profile doesn't match is decoded but not added; the shell takes
 /// it once the prompt is answered. Without Ask it opens as usual.
 #[test]

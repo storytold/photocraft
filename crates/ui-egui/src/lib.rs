@@ -1447,7 +1447,15 @@ impl PhotocraftApp {
         }
         let import = self.services.import.as_ref().ok_or("no importer configured")?;
         let max_svg_group_depth = self.session.prefs().file_handling.rasterize_svg_groups_deeper_than as usize;
-        let (doc, warnings) = import(name, bytes, max_svg_group_depth)?;
+        let (mut doc, warnings) = import(name, bytes, max_svg_group_depth)?;
+        // Links of a project that was moved or renamed point at its files again (#6608); a
+        // background open does this on its worker.
+        if let Some(p) = path.filter(|p| !photocraft_engine::file_cmds::is_template(p))
+            && !photocraft_io::affinity::is_affinity(bytes)
+        {
+            let found = photocraft_engine::link_find::moved_links(&doc, p);
+            photocraft_engine::link_find::relink(&mut doc, &found);
+        }
         // Edit › Color Settings policies apply on open; Ask When Opening holds the file back
         // until its prompt is answered, and later files wait behind it (`open_prompt`).
         // Missing fonts are read from the document itself: it may not be open yet (#4559).

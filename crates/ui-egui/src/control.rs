@@ -1274,6 +1274,7 @@ fn dispatch(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequest) 
                     // Brushes/gradients go to the preset libraries: no document, no Open Recent entry.
                     if !crate::preset_files_ui::is_preset_file(&name) {
                         app.opened_from(path);
+                        app.relink_moved_links(path);
                     }
                     Ok(json!({"path": path, "name": name, "warnings": warnings}))
                 }))

@@ -98,16 +98,25 @@ impl PhotocraftApp {
             && !st.source_read_only
         {
             st.path = Some(path.to_string());
-            // Links of a project that was moved or renamed point at its files again (#6608).
-            // Not an edit: the document stays unmodified.
-            let found = photocraft_engine::link_find::moved_links(&st.doc, path);
-            if !found.is_empty() {
-                photocraft_engine::link_find::relink(std::sync::Arc::make_mut(&mut st.doc), &found);
-            }
             let doc = st.doc.id;
             self.remember_stamp(doc, path);
         }
         self.push_recent(path);
+    }
+
+    /// Point the links of the active document, just opened synchronously from `path`, at their
+    /// files when the project was moved or renamed (#6608). Not an edit: the document stays
+    /// unmodified. Background opens do this on the worker instead.
+    pub(crate) fn relink_moved_links(&mut self, path: &str) {
+        if !is_template(path)
+            && let Some(st) = self.session.active_mut()
+            && !st.source_read_only
+        {
+            let found = photocraft_engine::link_find::moved_links(&st.doc, path);
+            if !found.is_empty() {
+                photocraft_engine::link_find::relink(std::sync::Arc::make_mut(&mut st.doc), &found);
+            }
+        }
     }
 
     /// The name a file called `name` opens under: its own, or the first free "Untitled-N" for a

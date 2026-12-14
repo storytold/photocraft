@@ -979,7 +979,7 @@ fn opening_a_moved_project_relinks_its_smart_objects() {
         ),
     );
     st.saved_revision = st.revision;
-    app.opened_from(root.join("design.psd").to_str().unwrap());
+    app.relink_moved_links(root.join("design.psd").to_str().unwrap());
     let st = app.session.active().unwrap();
     let found = SmartSource::Linked { path: root.join("art").join("logo.png").to_str().unwrap().into() };
     assert!(matches!(&st.doc.layer(id).unwrap().content, LayerContent::Smart(sm) if sm.source == found));
