@@ -130,6 +130,7 @@ pub fn rich_doc(mode: ColorMode, depth: SampleType) -> Document {
             color: Color::rgb(0.2, 0.4, 0.6),
             transform: Affine::translate(10.5, 20.25),
             cache: Some(cache.clone()),
+            cache_from_file: Some(true),
             psd_raw: Some(blob(9, 100)),
             runs: vec![
                 TextRun { len: 1, style: CharStyle { kerning: text::Kerning::Off, kern: 120.0, ..CharStyle::default() } },
@@ -179,6 +180,7 @@ pub fn rich_doc(mode: ColorMode, depth: SampleType) -> Document {
         LayerContent::Smart(SmartObject {
             contents_id: SmartContentsId::fresh(),
             vector_preview: None,
+            svgz_as_vector: false,
             source: SmartSource::Embedded { file_name: "inner.png".into(), bytes: blob(11, 2000) },
             transform: Affine::scale(0.5),
             smart_filters: vec![SmartFilter {
@@ -210,6 +212,7 @@ pub fn rich_doc(mode: ColorMode, depth: SampleType) -> Document {
         LayerContent::Smart(SmartObject {
             contents_id: SmartContentsId::fresh(),
             vector_preview: None,
+            svgz_as_vector: false,
             source: SmartSource::Linked { path: "/tmp/linked.psd".into() },
             transform: Affine::IDENTITY,
             smart_filters: vec![],

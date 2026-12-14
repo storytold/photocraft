@@ -29,6 +29,8 @@ The core workflows a typical Photoshop professional runs every day, checked end 
 platform (macOS, 0.6.0), including saving and reopening the work. Any **no**, or a **partial**
 that blocks the workflow, would make PhotoCraft pre-alpha.
 
+The **Hours to pass** column uses the [2026-10-10 calibration](target-app-parity.md#remaining-effort-and-calibration).
+
 | Core workflow | Works end to end? | Evidence | Hours to pass |
 |---|---|---|---:|
 | Photo retouch: open JPEG/raw, heal/clone/remove, adjustment layers, export JPEG, save and reopen | yes | Spot Healing, Healing, Clone, Patch, Remove tools; 16 adjustment layers; raw for DNG/CR2/NEF/ARW/RAF; JPEG export; MCP workflow tests (`automation/tests/it/agent_tasks.rs`). Quality complaints (#1092, #2104) and no CR3 don't stop the workflow | 0 |
@@ -133,6 +135,8 @@ beyond what those releases carried stays below as unversioned work, and three sc
 did ship since: detachable floating panels (UI.5, top of this page), the Color panel
 spectrum field (v0.9.0 release notes) and the right-click menu during Free Transform
 (TOOL-214-5 in the [scorecard](scorecard.md)).
+
+Milestone estimates use the [2026-10-10 calibration](target-app-parity.md#remaining-effort-and-calibration).
 
 | Next work | Scope | Estimate |
 |---|---|---:|
