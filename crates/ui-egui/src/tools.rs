@@ -68,6 +68,9 @@ mod art_history_angle_scrub_icon_tests;
 mod art_history_fields_tests;
 
 #[cfg(test)]
+mod art_history_mode_list_colour_mode_tests;
+
+#[cfg(test)]
 mod art_history_default_style_tests;
 #[cfg(test)]
 mod count_group_defaults_tests;
