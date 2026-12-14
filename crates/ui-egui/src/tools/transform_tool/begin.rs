@@ -69,13 +69,15 @@ fn placed_session(app: &PhotocraftApp, source: [f64; 4], quad: [[f64; 2]; 4], al
 /// The "Don't show again" preference of the smart-filter notice.
 pub(crate) const SMART_FILTERS_PREF: &str = "edit.freeTransform.smartFilters";
 /// The smart-filter notice over one smart object.
-pub(crate) const SMART_FILTERS_ONE: &str = "This layer has smart filters. They are applied again to the result when you commit the transform.";
+pub(crate) const SMART_FILTERS_ONE: &str =
+    "This layer has smart filters. They are turned off during the preview and applied again when you commit the transform.";
 /// The smart-filter notice over several layers or a group, one or more of the layers it moves filtered.
 pub(crate) const SMART_FILTERS_SEVERAL: &str =
-    "Some of the layers you are transforming have smart filters. They are applied again to the result when you commit the transform.";
+    "Some of the layers you are transforming have smart filters. They are turned off during the preview and applied again when you commit the transform.";
 
 /// Tells, with OK and "Don't show again", that the smart filters of the smart objects the box over
-/// `ids` moves are applied again on commit, when one of them has any (#17909). A group counts the
+/// `ids` moves are turned off during the preview and applied again on commit, when one of them has
+/// any (#17909, #21137). A group counts the
 /// layers in it. The notice adds no History step. A box opened by a press that is still held (a drag on
 /// the Move tool's transform controls) gets it when the button is let go
 /// ([`show_held_notice`]), so the modal does not open in the middle of the drag.

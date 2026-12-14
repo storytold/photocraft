@@ -1,5 +1,6 @@
 //! Free Transform over a smart object with smart filters, alone or inside a group, says first that
-//! the filters are applied again when the transform is committed (#17909).
+//! the filters are turned off during the preview and applied again when the transform is committed
+//! (#17909, #21137).
 
 use craft::ui::dialog::{StackDialog as _, StandardPrompt};
 use egui::accesskit::Role;
@@ -252,4 +253,25 @@ fn a_move_controls_handle_drag_on_a_filtered_smart_object_completes_and_then_sho
     assert!(notice(&app).is_none(), "OK closes the notice");
     assert_eq!(quad(&app), dragged, "OK leaves the box where the drag left it");
     assert_eq!(history(&app), steps, "neither the notice nor the preview adds a History step");
+}
+
+#[test]
+fn both_notices_say_filters_are_off_during_the_preview_and_applied_on_commit() {
+    let mut single = smart_app(true);
+    invoke(&mut single, "edit.freeTransform");
+    let one = notice(&single).expect("one-layer notice");
+
+    let mut multi = smart_app(true);
+    let filtered = multi.session.active().unwrap().active_layer.unwrap().0;
+    let plain = add_smart(&mut multi, false);
+    multi.run("layer.select", json!({"layers": [filtered, plain]})).unwrap();
+    invoke(&mut multi, "edit.freeTransform");
+    let several = notice(&multi).expect("several-layers notice");
+
+    assert_ne!(one, several, "single-layer and multi-layer notices differ");
+    for (kind, text) in [("one", &one), ("several", &several)] {
+        let lower = text.to_ascii_lowercase();
+        assert!(lower.contains("preview") && lower.contains("off"), "{kind} notice says filters are off during preview: {text}");
+        assert!(lower.contains("applied") && lower.contains("commit"), "{kind} notice says filters are applied on commit: {text}");
+    }
 }
