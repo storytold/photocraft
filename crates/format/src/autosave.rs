@@ -191,8 +191,7 @@ impl Autosaver {
         spawn: impl FnOnce(String, Box<dyn FnOnce() + Send>) -> std::io::Result<JoinHandle<()>>,
     ) -> Self {
         let mut writer = PcraftWriter::new();
-        let write: WriteFn =
-            Box::new(move |job, bundle| writer.save_recovery_dir(&job.snapshot, bundle, &job.opts, committed_metadata.then_some(&job.info)));
+        let write: WriteFn = Box::new(move |job, bundle| writer.save_recovery_dir(&job.snapshot, bundle, &job.opts, committed_metadata.then_some(&job.info)));
         Self::with_writer_and_spawner(recovery_dir, key, earlier, write, spawn)
     }
 
