@@ -1,6 +1,7 @@
 //! #14152: actual hosted Done/Cancel and globally remembered display units; no printer submission.
 use super::super::custom_paper_tests::{app_with_document, click, fields, harness, set_fields};
 use super::*;
+use photocraft_engine::print_cmds::PrintExt;
 use std::sync::Arc;
 
 #[test]
