@@ -1497,7 +1497,7 @@ fn layer_export_as_prepares_and_writes_in_the_background() {
 
 /// Several selected layers, one of them empty: the prepare leaves the empty one out on its worker
 /// (#14806), and the others go into the chosen folder as `<layer name>.png` (#14808), written by
-/// the worker save. Nothing is kept once they are written.
+/// the worker save in Layers panel order, top row first (#14803). Nothing is kept once they are written.
 #[test]
 fn layer_export_as_of_several_layers_skips_an_empty_one_and_writes_in_the_background() {
     let dir = tempfile::tempdir().unwrap();
@@ -1517,7 +1517,7 @@ fn layer_export_as_of_several_layers_skips_an_empty_one_and_writes_in_the_backgr
     let (doc, filled_name) = (st.doc.clone(), st.doc.layer(filled).unwrap().name.clone());
     export_layer_as(&mut h, &files, &folder);
     step_until(&mut h, |a| a.ui.status.starts_with("Exported"));
-    let want: Vec<String> = [format!("{filled_name}.png"), "Top.png".to_string()].iter().map(|n| dir.path().join(n).to_string_lossy().into_owned()).collect();
+    let want: Vec<String> = ["Top.png".to_string(), format!("{filled_name}.png")].iter().map(|n| dir.path().join(n).to_string_lossy().into_owned()).collect();
     assert_eq!(gates.written(), want, "written by the worker save, the empty layer left out");
     assert!(!crate::export_dialog::layer_composite_kept(&doc, filled), "let go once written");
 }
