@@ -117,6 +117,7 @@ fn stamp_region(
     dest: &mut Region,
     src: &Region,
     dabs: &[Dab],
+    strokes: &[art_history::Stroke],
     hardness: f32,
     opacity: f32,
     flow: f32,
@@ -156,7 +157,7 @@ fn stamp_region(
         lock_transparent: lock,
         alpha,
     };
-    match art_history::stamp_blended(&mut p, blend) {
+    match art_history::stamp_strokes(&mut p, strokes, blend) {
         Ok(n) => Ok(n),
         Err(StampError::Empty) => Err(err("no stroke points")),
         Err(StampError::Mismatched) => Err(err("source and destination do not match")),
@@ -414,20 +415,40 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let src_surface = source_surface(s, id, p)?;
     // Truncating a huge row index only changes the seed.
     let seed = RNG_SEED ^ p.get("state").and_then(Value::as_u64).map_or(0, |i| i as u32);
-    let dabs = art_history::place_dabs_with_pressure_for(&pts, size, area, style, seed, pressure_for).map_err(|e| match e {
+    // The generator follows the level lines of the source's brightness inside the canvas (#18336).
+    let canvas = s.active().ok_or(EngineError::NoDocument)?.doc.bounds();
+    let light = |x: f32, y: f32| {
+        let (px, py) = (x.floor(), y.floor());
+        if !(px.is_finite() && py.is_finite()) {
+            return None;
+        }
+        let (px, py) = (px as i32, py as i32);
+        if px < canvas.x0 || py < canvas.y0 || px >= canvas.x1 || py >= canvas.y1 {
+            return None;
+        }
+        let [r, g, b, _] = src_surface.rgba(px, py);
+        Some(0.299 * r + 0.587 * g + 0.114 * b)
+    };
+    let generated = art_history::generate_strokes(&pts, size, area, style, seed, pressure_for, light).map_err(|e| match e {
         StampError::TooLarge => err("stroke too large"),
         _ => err("no stroke points"),
     })?;
-    if dabs.is_empty() {
+    let (dabs, strokes) = (generated.dabs, generated.strokes);
+    if dabs.is_empty() || strokes.is_empty() {
         return Err(err("no stroke points"));
     }
-    let bounds = union_bounds(&dabs)?;
-    // The stamp reads each dab's bounds plus one pixel for bilinear sampling,
-    // so only that margin counts against the coverage limit.
-    let outer = bounds.inflate(1);
-    let area_px = (outer.width() as u64).saturating_mul(outer.height() as u64);
-    if outer.is_empty() || area_px > MAX_COVERAGE {
-        return Err(err("stroke too large"));
+    let mut bounds = union_bounds(&dabs)?;
+    // The stamp reads each dab's bounds plus one pixel for bilinear sampling, and a stroke's
+    // colour a few pixels around its start, so only that margin counts against the coverage limit.
+    let mut outer = bounds.inflate(4);
+    let too_large = |r: Rect| r.is_empty() || (r.width() as u64).saturating_mul(r.height() as u64) > MAX_COVERAGE;
+    if too_large(outer) {
+        // Strokes reach out from a large tip: what lies beyond the canvas is not painted.
+        outer = outer.intersect(&canvas);
+        bounds = bounds.intersect(&outer);
+        if too_large(outer) || bounds.is_empty() {
+            return Err(err("stroke too large"));
+        }
     }
 
     // A stroke that writes nothing even at tolerance 0 (wholly outside the selection, locked
@@ -445,11 +466,11 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(err("source and destination do not match"));
         }
         let sel_mask = selection_mask(sel, outer);
-        let n = stamp_region(&mut dest, &src_reg, &dabs, hardness, opacity, flow, tolerance, sel_mask.as_deref(), lock, alpha_index(&fmt), blend)?;
+        let n = stamp_region(&mut dest, &src_reg, &dabs, &strokes, hardness, opacity, flow, tolerance, sel_mask.as_deref(), lock, alpha_index(&fmt), blend)?;
         if n == 0 {
             // `dest` is unchanged, so the same stroke at tolerance 0 tells whether it would paint.
             if tolerance > 0.0
-                && stamp_region(&mut dest, &src_reg, &dabs, hardness, opacity, flow, 0.0, sel_mask.as_deref(), lock, alpha_index(&fmt), blend)? > 0
+                && stamp_region(&mut dest, &src_reg, &dabs, &strokes, hardness, opacity, flow, 0.0, sel_mask.as_deref(), lock, alpha_index(&fmt), blend)? > 0
             {
                 return Ok(Rect::EMPTY);
             }
