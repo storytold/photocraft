@@ -473,16 +473,7 @@ impl LiveRetouch {
         } else {
             self.points.iter().map(|q| StrokePoint { time: 0.0, ..*q }).collect()
         };
-        Ok(crate::brush_cmds::LiveCommit {
-            mixer: None,
-            cmd: self.cmd,
-            base: self.base,
-            params: self.params,
-            seed: None,
-            points,
-            surface,
-            bounds,
-        })
+        Ok(crate::brush_cmds::LiveCommit { mixer: None, cmd: self.cmd, base: self.base, params: self.params, seed: None, points, surface, bounds })
     }
 
     /// Render more points; returns the rectangle that changed. Each changed area is redrawn from
