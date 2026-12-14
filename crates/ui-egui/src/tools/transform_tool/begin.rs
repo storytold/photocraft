@@ -43,7 +43,7 @@ pub(super) fn frame_empty_box(app: &mut PhotocraftApp, frame: Rect) {
     let Some(t) = app.ui.transform.as_ref() else { return };
     let old = t.session.rect();
     if t.layers.is_empty() && (old.width() <= 0.0 || old.height() <= 0.0) {
-        let session = configured(app, TransformSession::new(frame), BoxAllow::default(), true);
+        let session = configured(app, TransformSession::new(frame), BoxAllow::default(), true).placement_menu(t.session.has_placement_menu());
         if let Some(t) = app.ui.transform.as_mut() {
             t.session = session;
         }
@@ -222,11 +222,15 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
         moving_area = moving_area.max(unfiltered_area);
     }
     let rect = [b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64];
+    let session_box = match &placed {
+        Some((source, quad, _)) => placed_session(app, *source, *quad, allow),
+        None => open_session(app, rect, allow, warp_ok),
+    };
+    // An embedded smart object's box has the placement menu, Place and Cancel on top (#16732). A
+    // linked one and the Frame tool's frame keep the mode menu: not measured.
+    let embedded = !frame_only && matches!(&layer.content, LayerContent::Smart(sm) if matches!(sm.source, photocraft_doc::SmartSource::Embedded { .. }));
     let transform = FreeTransform {
-        session: match &placed {
-            Some((source, quad, _)) => placed_session(app, *source, *quad, allow),
-            None => open_session(app, rect, allow, warp_ok),
-        },
+        session: session_box.placement_menu(embedded),
         id: session,
         layer: id.0,
         layers: Vec::new(),
