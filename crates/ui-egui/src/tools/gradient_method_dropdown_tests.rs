@@ -10,7 +10,6 @@ use serde_json::json;
 use crate::PhotocraftApp;
 use crate::canvas::ToolEvent;
 use crate::state::Tool;
-use crate::theme::ThemeKind;
 
 const XS: [i32; 11] = [100, 160, 220, 280, 340, 400, 460, 520, 580, 640, 700];
 
@@ -23,7 +22,7 @@ const TABLE: [(&str, [i32; 11]); 4] = [
 ];
 
 /// An 800 × 600 document (black foreground, white background) with the Gradient tool.
-fn app() -> PhotocraftApp {
+fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 800, "height": 600})).unwrap();
     app.sync_views();
@@ -31,9 +30,9 @@ fn app() -> PhotocraftApp {
     app
 }
 
-fn bar(app: PhotocraftApp) -> Harness<'static, PhotocraftApp> {
+fn bar(app: Box<PhotocraftApp>) -> Harness<'static, Box<PhotocraftApp>> {
     let mut h = Harness::builder().with_size(vec2(1800.0, 400.0)).build_ui_state(|ui, app| crate::panels::options_bar(app, ui), app);
-    PhotocraftApp::setup_context(&h.ctx, ThemeKind::ProMedium);
+    PhotocraftApp::setup_context(&h.ctx, Default::default());
     h.run_steps(4);
     h
 }
@@ -53,7 +52,7 @@ fn close(got: &[i32], want: &[i32]) -> bool {
     got.iter().zip(want).all(|(g, w)| (g - w).abs() <= 1)
 }
 
-fn x0(h: &Harness<'static, PhotocraftApp>, label: &str) -> f64 {
+fn x0(h: &Harness<'static, Box<PhotocraftApp>>, label: &str) -> f64 {
     h.query_all_by_label(label).next().unwrap_or_else(|| panic!("{label}")).accesskit_node().bounding_box().unwrap().x0
 }
 
