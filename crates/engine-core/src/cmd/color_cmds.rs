@@ -29,7 +29,10 @@ use crate::{EngineError, Result, Session};
 mod convert_profile_fogra39_tests;
 #[cfg(test)]
 mod convert_profile_same_tests;
+pub mod gradient_projection;
 mod profile_dither;
+#[cfg(test)]
+mod working_profile_file_tests;
 
 // ------------------------------------------------------------------ state
 
@@ -421,6 +424,20 @@ pub struct ColorState {
     pub hdr: HashMap<DocId, crate::proof_sim::HdrPreview>,
 }
 
+/// When a profile file was last written and how long it is: enough to tell that the file behind a working-space
+/// setting was replaced, without reading it every frame.
+type FileStamp = (std::time::SystemTime, u64);
+
+/// The [`FileStamp`] of `spec` when it names an ICC file (as `resolve_profile` reads it) that exists.
+fn file_stamp(spec: &str) -> Option<FileStamp> {
+    let lower = spec.to_ascii_lowercase();
+    if !(lower.ends_with(".icc") || lower.ends_with(".icm") || spec.contains('/') || spec.contains('\\')) {
+        return None;
+    }
+    let m = std::fs::metadata(spec).ok()?;
+    Some((m.modified().ok()?, m.len()))
+}
+
 impl ColorState {
     /// The working profile of a mode from Color Settings (the built-in default when the
     /// setting does not resolve or cannot be both an RGB source and editing destination).
@@ -537,6 +554,36 @@ impl ColorState {
         }
         let report = self.apply_open_policy(doc, space);
         if exif_srgb { merge(report, json!({"exif": true})) } else { report }
+    }
+
+    /// Whether the profile `tag` of a `mode` document differs in colour from that mode's working space, as the open
+    /// policy compares them (by colour, not bytes); for the document tab's mark (#14240). `false` for a tag of another
+    /// colour space. The answer is kept per tag and working setting: the tab asks every frame, and the comparison
+    /// samples the whole gamut.
+    pub fn differs_from_working(&self, mode: ColorMode, tag: &Arc<Vec<u8>>) -> bool {
+        type Cache = Mutex<Vec<(Weak<Vec<u8>>, ColorMode, Option<String>, Option<FileStamp>, Intent, bool)>>;
+        static CACHE: std::sync::OnceLock<Cache> = std::sync::OnceLock::new();
+        let cache = CACHE.get_or_init(Default::default);
+        let space = mode_space(mode);
+        let spec = self.settings.working_spec(space).map(str::to_owned);
+        // A working space named by an ICC file resolves to whatever that file holds now: replacing or restoring the
+        // file changes the answer although the setting's text doesn't (CodeRabbit on #16082).
+        let stamp = spec.as_deref().and_then(file_stamp);
+        // `working()` only accepts a profile that converts both ways under the current rendering intent, so the intent
+        // is part of the answer too (CodeRabbit on #16082).
+        let intent = self.settings.intent();
+        {
+            let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+            c.retain(|(w, ..)| w.strong_count() > 0);
+            if let Some((.., differs)) =
+                c.iter().find(|(w, m, s, f, i, _)| w.as_ptr() == Arc::as_ptr(tag) && *m == mode && *s == spec && *f == stamp && *i == intent)
+            {
+                return *differs;
+            }
+        }
+        let differs = profile_from_bytes(tag).is_ok_and(|p| p.color_space == space && !p.same_colors(&self.working(mode)));
+        cache.lock().unwrap_or_else(|e| e.into_inner()).push((Arc::downgrade(tag), mode, spec, stamp, intent, differs));
+        differs
     }
 
     /// [`ColorState::open_policy`] once the document's profile is known.
@@ -1100,22 +1147,7 @@ pub fn convert_surface(s: &Surface, from: ColorMode, to: PixelFormat, t: &Transf
 
 /// Converts a colour value that is in `from` (the document's old mode) to the new mode.
 fn convert_color(c: &mut Color, from: ColorMode, to: ColorMode, t: &Transform) {
-    if c.mode != from {
-        return;
-    }
-    let n = from.color_channels();
-    let mut o = [0.0f32; 16];
-    // A transform that does not take this colour's channels leaves the colour as it is.
-    if t.eval(&c.c[..n], &mut o).is_err() {
-        return;
-    }
-    let m = to.color_channels();
-    let mut nc = [0.0f32; 4];
-    for (d, v) in nc.iter_mut().zip(&o[..m.min(4)]) {
-        *d = v.clamp(0.0, 1.0);
-    }
-    c.mode = to;
-    c.c = nc;
+    photocraft_color::convert::convert_color_with_transform(c, from, to, t);
 }
 
 fn convert_fill(f: &mut Fill, from: ColorMode, cc: &mut dyn FnMut(&mut Color)) {
@@ -1147,15 +1179,26 @@ fn convert_gradient(
         return;
     };
     let baked = photocraft_io::gradient_bake::interpolation_matches(source, stops, opacity);
-    if baked && stops.iter().any(|s| s.1.mode == from) {
-        source.stops.iter_mut().filter(|s| s.1.mode != from).for_each(|s| s.1 = s.1.in_mode(from));
-    }
-    source.stops.iter_mut().for_each(|s| cc(&mut s.1));
+    convert_gradient_source(source, baked, stops.iter().any(|s| s.1.mode == from), from, cc);
     if baked {
         *stops = photocraft_io::gradient_bake::bake_interpolation(source);
     } else {
         stops.iter_mut().for_each(|s| cc(&mut s.1));
     }
+}
+
+/// The retained-source conversion order shared by Mode and bounded native brush projection.
+fn convert_gradient_source(
+    source: &mut photocraft_doc::effects::GradientInterpolation,
+    baked: bool,
+    rendered_in_from: bool,
+    from: ColorMode,
+    cc: &mut dyn FnMut(&mut Color),
+) {
+    if baked && rendered_in_from {
+        source.stops.iter_mut().filter(|s| s.1.mode != from).for_each(|s| s.1 = s.1.in_mode(from));
+    }
+    source.stops.iter_mut().for_each(|s| cc(&mut s.1));
 }
 
 /// Applies `cc` to every colour value of `l` (fill, text, shape and effect colours), recursing
@@ -1361,6 +1404,11 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
         return crate::multichannel_cmds::convert_from(s, mode, p);
     }
     if doc.mode == mode && p.get("profile").is_none() {
+        // An already Grayscale document still flattens when the step asks for it; without
+        // Flatten the same-mode step stays a no-op (#23494).
+        if mode == ColorMode::Grayscale && crate::image_cmds::mode_change_flatten(p, "image.mode.grayscale")? {
+            s.edit("Mode Change", |doc, active| flatten_for_conversion(doc, active, "image.mode.grayscale"))?;
+        }
         return Ok(Value::Null);
     }
     let preserve_indexed_rgb = p.get("profile").and_then(Value::as_str).is_none()
@@ -2025,7 +2073,11 @@ impl ColorExt for Session {
     }
     fn open_document(&mut self, mut doc: Document, path: Option<String>) -> (usize, Value) {
         let report = self.color().open_policy(&mut doc, self.prefs().file_handling.ignore_exif_profile_tag);
-        (self.add_document(doc, path), report)
+        let i = self.add_document(doc, path);
+        if let Some(st) = self.active_mut() {
+            crate::fx_view_cmds::collapse_all(st);
+        }
+        (i, report)
     }
 }
 

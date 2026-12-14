@@ -9,6 +9,7 @@
 
 use egui::{Event, Key};
 use photocraft_doc::{Path, PathOp};
+use photocraft_engine::{EngineError, Result as EngineResult};
 use photocraft_geom::Point;
 use serde_json::json;
 
@@ -16,7 +17,8 @@ use crate::PhotocraftApp;
 use crate::direct_select::{DirectSelection, PathRef, active_paths};
 use crate::state::Tool;
 
-/// The `pen_path_op` value of an operation (`Join` belongs to its component's first subpath).
+/// The Path Operations value of an operation, as the tools store it (`Join` belongs to its
+/// component's first subpath; `pen_path_mode_op` and `shape_path_op` use the same names).
 fn op_value(op: PathOp) -> &'static str {
     match op {
         PathOp::Combine | PathOp::Join => "combine",
@@ -92,12 +94,12 @@ pub(crate) fn selected_op(app: &PhotocraftApp) -> Option<&'static str> {
 /// component always combines (it is what the others act on), so it keeps its operation.
 pub(crate) fn set_op(app: &mut PhotocraftApp, op: &str) -> Result<(), String> {
     if op == "newLayer" {
-        *crate::vector_ui::path_op_field(app) = op.into();
+        crate::vector_ui::set_path_op(app, op);
         return Ok(());
     }
     let selection = selected(app);
     if !(app.ui.tool == Tool::PathSelection && selection.is_some()) {
-        *crate::vector_ui::path_op_field(app) = op.into();
+        crate::vector_ui::set_path_op(app, op);
     }
     let Some((r, path, heads)) = selection else { return Ok(()) };
     let heads: Vec<usize> = heads.into_iter().filter(|h| *h != 0).collect();
@@ -268,18 +270,19 @@ pub(crate) fn copies(app: &PhotocraftApp) -> bool {
 }
 
 /// Edit › Copy with components selected: copies them (`path.copyComponents`), not the layer.
-pub(crate) fn copy(app: &mut PhotocraftApp) -> Result<serde_json::Value, String> {
-    let (r, _, heads) = selected(app).filter(|(r, ..)| !matches!(r, PathRef::TypePath(_))).ok_or(tl!("no path components are selected"))?;
+pub(crate) fn copy(app: &mut PhotocraftApp) -> EngineResult<serde_json::Value> {
+    let (r, _, heads) =
+        selected(app).filter(|(r, ..)| !matches!(r, PathRef::TypePath(_))).ok_or_else(|| EngineError::Other(tl!("no path components are selected").into()))?;
     let mut params = r.params(app);
     params["subpaths"] = json!(heads);
     // An image copied in another app before now is older than these components: read it first, so
     // Paste does not take it for a newer copy. A failed read leaves nothing to order against, but
     // a pixel Copy job still running finishes after these components and would win Paste: wait.
     if let Some(why) = app.session.clipboard_busy() {
-        return Err(why);
+        return Err(EngineError::Other(why));
     }
     let _ = app.import_os_clipboard();
-    app.run("path.copyComponents", params)
+    app.run_typed("path.copyComponents", params)
 }
 
 /// Does Edit › Paste add copied path components: they were copied after any pixels, a document is
@@ -294,17 +297,17 @@ pub(crate) fn pastes(app: &PhotocraftApp) -> bool {
 /// reference application. On a shape layer they become more of its components, not a new layer.
 /// A locked or hidden layer path and a Type Path refuse them rather than handing them to the Work
 /// Path.
-pub(crate) fn paste(app: &mut PhotocraftApp) -> Result<serde_json::Value, String> {
+pub(crate) fn paste(app: &mut PhotocraftApp) -> EngineResult<serde_json::Value> {
     let r = match target(app) {
-        Some((PathRef::TypePath(_), _)) => return Err(tl!("a Type Path takes no pasted components").into()),
+        Some((PathRef::TypePath(_), _)) => return Err(EngineError::Other(tl!("a Type Path takes no pasted components").into())),
         Some((r, _)) if r != PathRef::Work => r,
         _ if app.ui.selected_path.as_deref() != Some("work") && uneditable_layer_path(app) => {
-            return Err(tl!("the active layer's path is locked or hidden").into());
+            return Err(EngineError::Other(tl!("the active layer's path is locked or hidden").into()));
         }
         _ => PathRef::Work,
     };
     let params = r.params(app);
-    let result = app.run("path.pasteComponents", params)?;
+    let result = app.run_typed("path.pasteComponents", params)?;
     let heads: Vec<usize> = result.get("subpaths").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
     if let Some(path) = crate::direct_select::path_of(app, &r).map(std::borrow::Cow::into_owned) {
         select(app, r, &path, &heads);
