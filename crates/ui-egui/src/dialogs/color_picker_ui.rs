@@ -58,6 +58,8 @@ pub(crate) enum PickTarget {
     RemoveOverlayColor,
     /// A colour row `key` of `window`, which the app holds itself; the answer waits in [`answer_for_window`].
     Window { window: PickWindow, key: String },
+    /// A colour that applies to nothing, as a Type Mask edit's text colour: OK closes the picker and changes nothing (#12081).
+    Inapplicable,
 }
 
 /// The windows the app holds itself (no parent dialog) that open a Color Picker for a colour of theirs. Each one's
@@ -95,6 +97,7 @@ impl PickTarget {
             PickTarget::NoteColor => "noteColor".into(),
             PickTarget::Pasteboard => "pasteboard".into(),
             PickTarget::RemoveOverlayColor => "removeOverlayColor".into(),
+            PickTarget::Inapplicable => "inapplicable".into(),
         }
     }
 }
@@ -124,6 +127,7 @@ impl PickTarget {
             PickTarget::NoteColor => Identity::Plain("noteColor"),
             PickTarget::Pasteboard => Identity::Plain("pasteboard"),
             PickTarget::RemoveOverlayColor => Identity::Plain("removeOverlayColor"),
+            PickTarget::Inapplicable => Identity::Plain("inapplicable"),
             PickTarget::Request { parent, key } => Identity::Request(*parent, key),
             PickTarget::Window { window, key } => Identity::Window(*window, key),
             PickTarget::Command { command, document, .. } => Identity::Command(command, document.map(|d| d.0)),
@@ -442,6 +446,10 @@ fn close(app: &mut PhotocraftApp, id: DialogId, picked: Option<PickedColor>) {
     crate::dialogs::canvas_input::disarm_dropper(app);
     let Some(target) = app.color_targets.remove(&id) else { return };
     let Some(picked) = picked else { return };
+    // A colour that applies to nothing is not a colour used, so it stays out of the Recently Used Colors too.
+    if matches!(target, PickTarget::Inapplicable) {
+        return;
+    }
     match commit(app, id, target, &picked) {
         // A colour picked in the Color Picker joins the Recently Used Colors, as in Photoshop.
         Ok(_) => crate::paint_picker::remember(app, picked.color.to_rgb_array()),
@@ -553,6 +561,7 @@ fn commit(app: &mut PhotocraftApp, _id: DialogId, target: PickTarget, picked: &P
             app.ui.tool_options.remove_overlay_color = Some(picked.color.to_rgb_array());
             Ok(json!({ "color": color }))
         }
+        PickTarget::Inapplicable => Ok(json!({})),
     }
 }
 

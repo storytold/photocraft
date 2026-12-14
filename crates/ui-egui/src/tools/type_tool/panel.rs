@@ -85,6 +85,10 @@ fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
     if let Some(face) = &face {
         controls = controls.axes(face.view());
     }
+    // A Type Mask edit has no text colour: the well shows "?", as the options bar's does (#12081).
+    if !super::options_bar::colour_applies(app) {
+        controls = controls.color_placeholder(craft::behavior::IconId::new(super::options_bar::NO_COLOUR_GLYPH));
+    }
     let mut out = controls.show(ui);
     fonts::finish_font_state(app, font_state);
     values::apply_character_events(app, &out.edits);
