@@ -282,6 +282,22 @@ async fn follows_the_app_across_restarts_on_new_ports_and_tokens() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Bridge previews capture the window, so any `target`, `"composite"` included, is refused
+/// before the app is asked for a screenshot.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bridge_preview_refuses_an_explicit_composite_target() {
+    let dir = settings_dir("preview-target");
+    prefs(&dir, json!({"connectAgents": true, "whenAppClosed": "error"}));
+    let client = connect(PhotocraftMcp::live(live(&dir, None))).await;
+    let app = fake_app(&dir, "window");
+    let r = call(&client, "render_preview", json!({"target": "composite"})).await;
+    assert_eq!(r.is_error, Some(true));
+    assert!(text(&r).contains("`target` is only supported in headless mode"), "{}", text(&r));
+    quit(app);
+    client.cancel().await.unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn launch_starts_the_app_once_and_only_when_agents_may_connect() {
     let dir = settings_dir("launch");
