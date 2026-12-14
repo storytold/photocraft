@@ -3,7 +3,7 @@ use super::consts::{MAP16, MAP32};
 use super::kit::MapDraw;
 use super::paging::field_reaches;
 use super::textures::{FxEntry, FxKey, ProgState, Stats, Tex};
-use super::{Arc, Compositor, Document, FieldKind, HashMap, LayerContent, Rect, Unsupported, fx, plan};
+use super::{Compositor, Document, FieldKind, HashMap, LayerContent, Rect, Unsupported, fx, plan};
 
 impl Compositor {
     /// Build or update the effect maps of one layer over `region`: its whole effect region, or
@@ -31,8 +31,13 @@ impl Compositor {
         // What changed: everything (new settings / size), the position only, some tiles, or
         // nothing.
         let mut damage = Rect::EMPTY;
-        let prev = self.fx.get(&key).filter(|e| e.shape_key == shape_key).map(|e| e.region);
+        let cached = self.fx.get(&key).map(|e| (e.region, e.shape_key == shape_key));
+        let prev = cached.filter(|c| c.1).map(|c| c.0);
         let mut rebuild = true;
+        // The shape over the whole region when a move check computed it and it differed.
+        let mut fresh = None;
+        // Kept maps moved with the layer: programs that sample the document by position redo.
+        let mut moved = false;
         if prev == Some(region)
             && let Some(e) = self.fx.get(&key)
         {
@@ -47,20 +52,31 @@ impl Compositor {
                 damage = if damage.is_empty() { d } else { damage.union(&d) };
             }
             damage = damage.intersect(&region);
-        } else if let Some(old) = prev
+        } else if let Some((old, same_key)) = cached
+            && (same_key || is_group)
+            && old != region
             && (old.width(), old.height()) == (rw, rh)
             && !region.is_empty()
         {
             // Moved by whole pixels: maps are computed relative to the region, so if the shape
-            // moved unchanged with it, every map is still exact.
+            // moved unchanged with it, every map is still exact. A group's key holds its
+            // children's tiles by position, so a moved group always misses it (#8334); the shape
+            // check decides whether the kept maps are reused. Programs that sample a pattern by
+            // document position are re-run below (`anchored`).
             let v = fx::shape(doc, layer, region);
-            if let Some(e) = self.fx.get_mut(&key)
-                && v == e.shape_cpu
-            {
-                e.region = region;
-                rebuild = false;
+            match self.fx.get_mut(&key) {
+                Some(e) if v == e.shape_cpu => {
+                    e.region = region;
+                    if is_group {
+                        e._pin = fx::group_pins(layer, &doc.global_light);
+                        e.shape_key = shape_key;
+                    }
+                    rebuild = false;
+                    moved = true;
+                    photocraft_raster::scratch::give(v);
+                }
+                _ => fresh = Some(v),
             }
-            photocraft_raster::scratch::give(v);
         }
         if rebuild {
             let shape = Tex::map(device, "pc_fx_shape", region, MAP32);
@@ -72,13 +88,7 @@ impl Compositor {
                     region,
                     shape_key,
                     tiles: [None, None],
-                    _pin: if is_group {
-                        let mut pin = Vec::new();
-                        fx::group_key(layer, &doc.global_light, &mut |t| pin.push(Arc::downgrade(t)));
-                        pin
-                    } else {
-                        Vec::new()
-                    },
+                    _pin: if is_group { fx::group_pins(layer, &doc.global_light) } else { Vec::new() },
                     shape_cpu: vec![0.0; n],
                     shape,
                     fields: HashMap::new(),
@@ -105,7 +115,7 @@ impl Compositor {
         // Shape over the damage (compose's own alpha).
         if !damage.is_empty() {
             stats.fx_shapes += 1;
-            let v = fx::shape(doc, layer, damage);
+            let v = fresh.take().filter(|_| damage == region).unwrap_or_else(|| fx::shape(doc, layer, damage));
             fx::paste(&mut e.shape_cpu, region, damage, &v);
             e.shape.write_r32(queue, region, damage, &v);
             staged += v.len() as u64 * 4;
@@ -170,7 +180,10 @@ impl Compositor {
                 continue;
             }
             let Some(e) = self.fx.get_mut(&key) else { return Ok(()) };
-            let same = e.progs[i].key == prog.key && e.progs[i].maps.len() == prog.maps;
+            // A texture placed in document space (not linked to the layer) stays put while the
+            // layer moves, so its maps change even when the program does not.
+            let anchored = moved && prog.stages.iter().any(|s| s.pattern.is_some());
+            let same = e.progs[i].key == prog.key && e.progs[i].maps.len() == prog.maps && !anchored;
             let d = if same { damage } else { region };
             if d.is_empty() {
                 continue;

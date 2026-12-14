@@ -358,6 +358,29 @@ fn layer_mask_display_options() {
 }
 
 #[test]
+fn quick_mask_switch_to_selected_areas_colors_and_selects_whole_canvas() {
+    let overlay = |s: &Session| {
+        let d = doc(s);
+        let mask = d.quick_mask.as_ref().unwrap();
+        mask.surface.read_region(d.bounds()).into_iter().map(|value| mask.overlay_coverage(value)).collect::<Vec<_>>()
+    };
+
+    for depth in [8, 16, 32] {
+        let mut s = session_depth(depth);
+        s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+        assert!(overlay(&s).into_iter().all(|coverage| coverage == 0.0), "depth {depth}: untouched Masked Areas has no overlay");
+        s.execute("channel.options", json!({"channel": "quickMask", "indicates": "selected"})).unwrap();
+        assert!(overlay(&s).into_iter().all(|coverage| coverage == 1.0), "depth {depth}: switching colors the whole canvas");
+
+        s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+        let d = doc(&s);
+        let selection = d.selection.as_ref().expect("the whole canvas should be selected");
+        assert_eq!(selection.content_bounds(), d.bounds(), "depth {depth}");
+        assert!(selection.read_region(d.bounds()).into_iter().all(|coverage| coverage == 1.0), "depth {depth}: full selection coverage");
+    }
+}
+
+#[test]
 fn quick_mask_round_trip_keeps_select_all() {
     // #2743 case 2: a full selection comes back full, in either mode.
     for depth in [8, 16] {
@@ -400,6 +423,49 @@ fn quick_mask_odd_states_dont_panic() {
     s.undo();
     s.undo();
     s.execute("select.editInQuickMaskMode", json!({})).unwrap();
+}
+
+#[test]
+fn channels_from_selections_preserve_soft_edges_and_clip_to_the_canvas() {
+    for depth in [8, 16, 32] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 769, "height": 281, "depth": depth})).unwrap();
+        let area = doc(&s).bounds();
+        for default in [0.0, 0.25] {
+            let mut selection = Surface::with_default(PixelFormat::GRAY8, &[default]);
+            selection.fill_rect(Rect::new(498, 251, 521, 288), &[0.6]);
+            selection.fill_rect(Rect::new(743, 112, 782, 142), &[1.0]);
+            selection.fill_rect(Rect::new(1290, -300, 1300, -285), &[0.8]);
+            let expected = planes::plane_surface(&sel::mask_from_surface(Some(&selection), area), area, channel_format(doc(&s)));
+            s.edit("Selection", |doc, _| {
+                doc.selection = Some(selection);
+                Ok(())
+            })
+            .unwrap();
+            for (command, params) in [("channel.newSpot", json!({})), ("channel.new", json!({"fill":"selection"}))] {
+                s.execute(command, params).unwrap();
+                let channel = &doc(&s).channels.last().unwrap().surface;
+                assert!(channel == &expected, "all stored samples, depth {depth}, default {default}, {command}");
+                if depth == 8 && default == 0.0 {
+                    // Mutating the new channel must not change the selection it was made from.
+                    let patch = Rect::new(500, 252, 501, 253);
+                    s.edit("Edit channel", |doc, _| {
+                        doc.channels[0].surface.fill_rect(patch, &[0.0]);
+                        Ok(())
+                    })
+                    .unwrap();
+                    assert!(doc(&s).selection.as_ref().unwrap().pixel(500, 252)[0] > 0.0);
+                    assert_eq!(doc(&s).channels[0].surface.pixel(500, 252), [0.0]);
+                    assert!(s.undo());
+                }
+                assert!(s.undo());
+                assert!(doc(&s).channels.is_empty());
+            }
+            s.execute("channel.newSpot", json!({"fromSelection": false})).unwrap();
+            assert_eq!(doc(&s).channels[0].surface.tile_count(), 0);
+            assert!(s.undo());
+        }
+    }
 }
 
 #[test]

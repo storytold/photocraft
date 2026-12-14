@@ -16,10 +16,15 @@ pub const HIDDEN: &str = "Could not complete your request because the target lay
 
 /// The Art History Brush's own alert text (#12638).
 pub const ART_HISTORY_HIDDEN: &str = "Could not use the art history brush because the target layer is hidden.";
+/// The History Brush's own alert text (#12850).
+pub const HISTORY_BRUSH_HIDDEN: &str = "Could not use the history brush because the target layer is hidden.";
 /// The Art History Brush's 16-bit alert. In the cases [`art_history_bits16_first`] names it replaces the
 /// hidden, Lock All and group alerts (#18505).
 pub const ART_HISTORY_BITS16: &str =
     "Could not use the art history brush because it does not work with 16 bit per channel images (convert image to 8 bit per channel to edit).";
+
+/// The Patch tool's own alert text (#12120).
+pub const PATCH_HIDDEN: &str = "Could not use the patch tool because the target layer is hidden.";
 
 /// The Background Eraser's layer alert (#18095).
 pub const BACKGROUND_ERASER_HIDDEN: &str = "Could not use the background eraser because the target layer is hidden.";
@@ -56,6 +61,7 @@ const GATED: &[&str] = &[
     "paint.cloneStamp",
     "paint.healingBrush",
     "paint.spotHealing",
+    "paint.redEye",
     "paint.patch",
     "paint.dodge",
     "paint.burn",
@@ -143,18 +149,32 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
     if shown(&st.doc, layer.id) {
         return None;
     }
-    // The Art History Brush's text was measured on a layer's pixels only.
+    // The Art History Brush's text was measured on a layer's pixels and its layer mask (#18337);
+    // alpha channels and the Quick Mask keep the shared text (not measured).
     Some(match id {
-        "paint.artHistoryBrush" if target == Target::Pixels => {
-            if art_history_bits16_first(&st.doc, layer.id) {
-                ART_HISTORY_BITS16
-            } else {
-                ART_HISTORY_HIDDEN
-            }
+        "paint.artHistoryBrush" if target == Target::Pixels || (target == Target::Mask && art_history_mask_measured(layer)) => {
+            if target == Target::Pixels && art_history_bits16_first(&st.doc, layer.id) { ART_HISTORY_BITS16 } else { ART_HISTORY_HIDDEN }
+        }
+        // Indexed and Bitmap documents and Erase to History were not measured (#12850): they keep the
+        // generic hidden refusal.
+        "paint.historyBrush"
+            if target == Target::Pixels
+                && !matches!(st.doc.mode, photocraft_doc::ColorMode::Indexed | photocraft_doc::ColorMode::Bitmap)
+                && params.get("eraseToHistory").and_then(Value::as_bool) != Some(true) =>
+        {
+            HISTORY_BRUSH_HIDDEN
         }
         "paint.backgroundEraser" if background_eraser_hidden_is_measured(&st.doc, layer, target) => BACKGROUND_ERASER_HIDDEN,
+        // Measured on a layer's pixels.
+        "paint.patch" if target == Target::Pixels => PATCH_HIDDEN,
         _ => HIDDEN,
     })
+}
+
+/// Whether the Art History Brush's measured mask texts (#18337) apply to `layer`'s raster mask: an enabled mask on a
+/// layer that is not a group. A group's mask and a disabled mask keep the shared texts (not measured).
+pub fn art_history_mask_measured(layer: &photocraft_doc::Layer) -> bool {
+    !layer.is_group() && layer.mask.as_ref().is_some_and(|mask| mask.enabled)
 }
 
 /// A filter mask and the unmeasured colour modes keep the ordinary hidden-layer error.
