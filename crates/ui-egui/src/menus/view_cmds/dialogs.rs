@@ -760,8 +760,17 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
 /// Both dropdowns wait for the checkbox. `nest` keeps `set` and `action` only while it is ticked.
 fn image_processor_action_rows(app: &PhotocraftApp) -> Vec<Param> {
     use photocraft_engine::actions_cmds::ActionsExt;
-    let (names, sets) = crate::actions::action_form_choices(app);
     let actions = app.session.actions().list.actions();
+    // Each action name once and each set that holds an action once, in list order.
+    let (mut names, mut sets): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+    for action in actions {
+        if !names.contains(&action.name) {
+            names.push(action.name.clone());
+        }
+        if let Some(set) = action.set.as_ref().filter(|set| !sets.contains(*set)) {
+            sets.push(set.clone());
+        }
+    }
     let first = actions.first();
     let mut rows = vec![Param::section(tl!("Preferences")), Param::new("runAction", tl!("Run Action"), ParamKind::bool(false))];
     if !sets.is_empty() {
