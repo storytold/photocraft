@@ -32,6 +32,20 @@ use serde_json::json;
 /// Plain Enter and Escape: what applies or drops the Remove tool's pending strokes.
 const PENDING_KEYS: &[Chord] = &[Chord::plain(Key::Enter), Chord::plain(Key::Escape)];
 
+/// Alt+1 … Alt+9, Alt+0: the Smoothing keys of the Brush, Pencil, Eraser and Mixer Brush, which their canvas claims so they are not folded into an Alt code (#11956).
+const SMOOTHING_KEYS: &[Chord] = &[
+    Chord::new(Mods::ALT, Key::Num1),
+    Chord::new(Mods::ALT, Key::Num2),
+    Chord::new(Mods::ALT, Key::Num3),
+    Chord::new(Mods::ALT, Key::Num4),
+    Chord::new(Mods::ALT, Key::Num5),
+    Chord::new(Mods::ALT, Key::Num6),
+    Chord::new(Mods::ALT, Key::Num7),
+    Chord::new(Mods::ALT, Key::Num8),
+    Chord::new(Mods::ALT, Key::Num9),
+    Chord::new(Mods::ALT, Key::Num0),
+];
+
 /// A tool stroke being drawn: the fields of the gesture a painting press starts.
 #[derive(Clone, Debug)]
 pub(crate) struct PaintStroke {
@@ -674,6 +688,9 @@ impl CanvasTool for PaintTool<'_> {
     fn claims(&self) -> ToolClaims {
         if self.scope.with_app(|app| crate::retouch_ui::bar::pending(app, Tool::Remove).is_some()) {
             ToolClaims::NONE.keys(PENDING_KEYS)
+        } else if self.scope.with_app(|app| crate::opacity_keys::has_smoothing(app.ui.tool)) {
+            // Only while a Smoothing tool's canvas has the keyboard: the digits stay Alt-code digits in every text field.
+            ToolClaims::NONE.keys(SMOOTHING_KEYS)
         } else {
             ToolClaims::NONE
         }
@@ -693,6 +710,14 @@ impl CanvasTool for PaintTool<'_> {
                     }
                     craft::ui::runtime::frame::request_repaint(app.ctx());
                 }
+                return true;
+            }
+            if let ToolKey::Kept(chord) = key
+                && crate::opacity_keys::has_smoothing(app.ui.tool)
+                && let Some(at) = SMOOTHING_KEYS.iter().position(|c| c == chord)
+            {
+                // Alt+1 … Alt+0: Smoothing 10% … 100%.
+                crate::opacity_keys::set_smoothing(app, ((at + 1) % 10) as u8);
                 return true;
             }
             if crate::retouch_ui::bar::pending(app, Tool::Remove).is_none() {

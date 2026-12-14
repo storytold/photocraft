@@ -69,8 +69,17 @@ fn smoothing_digit(command: &CommandRef) -> Option<u8> {
 }
 
 /// The tools whose options bar has a Smoothing field, which `tools.smoothing.N` sets (#11892).
-fn has_smoothing(tool: Tool) -> bool {
+pub(crate) fn has_smoothing(tool: Tool) -> bool {
     matches!(tool, Tool::Brush | Tool::Pencil | Tool::Eraser | Tool::MixerBrush)
+}
+
+/// Sets Smoothing to the tens value of the ⌥+digit `d` (1 = 10% … 0 = 100%).
+pub(crate) fn set_smoothing(app: &mut PhotocraftApp, d: u8) {
+    // A Smoothing key ends a two-digit Opacity value: 4, ⌥3, 5 is 50%, not 45%.
+    app.opacity_keys = DigitKeys::default();
+    // One tens value each (1 = 10% … 0 = 100%), never two digits.
+    let amount = if d == 0 { 1.0 } else { f64::from(d) / 10.0 };
+    let _ = app.run("tools.setBrush", json!({ "brush": { "smoothing": { "enabled": true, "amount": amount } } }));
 }
 
 /// Applies one fired command if it is a number key or a Smoothing key the current tool takes; two digits pair by the
@@ -80,11 +89,7 @@ pub(crate) fn fired(app: &mut PhotocraftApp, f: &Fired) -> bool {
         if f.phase != FirePhase::Press || !has_smoothing(app.ui.tool) {
             return false;
         }
-        // A Smoothing key ends a two-digit Opacity value: 4, ⌥3, 5 is 50%, not 45%.
-        app.opacity_keys = DigitKeys::default();
-        // One tens value each (1 = 10% … 0 = 100%), never two digits.
-        let amount = if d == 0 { 1.0 } else { f64::from(d) / 10.0 };
-        let _ = app.run("tools.setBrush", json!({ "brush": { "smoothing": { "enabled": true, "amount": amount } } }));
+        set_smoothing(app, d);
         return true;
     }
     if target(app.ui.tool) == Target::None {
