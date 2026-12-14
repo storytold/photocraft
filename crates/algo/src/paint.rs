@@ -61,9 +61,19 @@ pub fn tool_gradient_t(shape: GradientShape, from: (f32, f32), to: (f32, f32), x
         GradientShape::Radial => (px * px + py * py).sqrt() / len,
         GradientShape::Reflected => along.abs() / len,
         GradientShape::Diamond => (along.abs() + across.abs()) / len,
-        GradientShape::Angle => (across.atan2(along) / std::f32::consts::TAU).rem_euclid(1.0),
+        GradientShape::Angle => {
+            // Unnormalised, so a point exactly on the start ray gives exactly zero across and
+            // takes the start colour, as the reference application does (#13061).
+            let (along, across) = (px * dx + py * dy, -px * dy + py * dx);
+            if across == 0.0 && along >= 0.0 { 0.0 } else { (across.atan2(along) / std::f32::consts::TAU).rem_euclid(1.0) }
+        }
     };
     t.clamp(0.0, 1.0)
+}
+
+/// The centre of the pixel `p` falls in.
+fn pixel_centre(p: (f32, f32)) -> (f32, f32) {
+    (p.0.floor() + 0.5, p.1.floor() + 0.5)
 }
 
 /// Samples RGBA stops (sorted by position) at `t`.
@@ -298,6 +308,10 @@ pub fn paint_gradient(
         && dither == GradientDither::Off;
     // 32-bit RGB keeps the blend's values outside 0..1 (#18661).
     let float_rgb = fmt.sample == photocraft_color::SampleType::F32 && fmt.mode == photocraft_color::ColorMode::Rgb;
+    // An Angle drag's points snap to the centre of the pixel they fall in, so its seam lies on
+    // the reference application's row whichever way the drag goes (#13061). The other shapes
+    // were not measured for it and keep the points as given.
+    let (from, to) = if shape == GradientShape::Angle { (pixel_centre(from), pixel_centre(to)) } else { (from, to) };
     let color = |x: i32, y: i32| {
         // Sampled one pixel up and left of the pixel centre, where the reference application samples (#12018).
         let t = tool_gradient_t(shape, from, to, x as f32 - 0.5, y as f32 - 0.5);
