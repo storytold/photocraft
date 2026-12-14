@@ -12,7 +12,10 @@
 
 use craft_psd::descriptor::{Descriptor, Value, VersionedDescriptor};
 use photocraft_doc::Adjustment;
-use photocraft_doc::adjust::{CURVE_MAP_LEN, CurvePoint, HueRange, LevelsChannel, LutFormat, LutSource, ToneSpace, curve_map};
+use photocraft_doc::adjust::{
+    CURVE_MAP_LEN, CurvePoint, HUE_SATURATION_COLORIZE_DEFAULTS, HUE_SATURATION_MASTER_DEFAULTS, HueRange, LevelsChannel, LutFormat, LutSource, ToneSpace,
+    curve_map,
+};
 
 mod encode;
 
@@ -275,15 +278,19 @@ fn parse_any(key: &[u8; 4], data: &[u8], cged: Option<&[u8]>) -> Adjustment {
                     *r = HueRange { hue: h, saturation: s, lightness: l, bounds: HueRange::canonical_bounds([a, b, c, d]) };
                 }
             }
-            let hue = f32::from(bei16(data, base)?);
-            Some(Adjustment::HueSaturation {
-                // Photoshop stores the colorize hue signed (200 as -160); the model keeps 0..360.
-                hue: if colorize { hue.rem_euclid(360.0) } else { hue },
-                saturation: f32::from(bei16(data, base + 2)?),
-                lightness: f32::from(bei16(data, base + 4)?),
-                colorize,
-                ranges,
-            })
+            // The colorize triplet at byte 4, the master one at byte 10. Photoshop stores the
+            // colorize hue signed (200 as -160); the model keeps 0..360.
+            let triplet = |at: usize, colorize_slot: bool| -> Option<[f32; 3]> {
+                let hue = f32::from(bei16(data, at)?);
+                let hue = if colorize_slot { hue.rem_euclid(360.0) } else { hue };
+                Some([hue, f32::from(bei16(data, at + 2)?), f32::from(bei16(data, at + 4)?)])
+            };
+            let [hue, saturation, lightness] = triplet(base, colorize)?;
+            // The other set is kept (#14747); one at its defaults, or a truncated block, reads as
+            // `None`.
+            let (other_at, defaults) = if colorize { (10, HUE_SATURATION_MASTER_DEFAULTS) } else { (4, HUE_SATURATION_COLORIZE_DEFAULTS) };
+            let inactive = triplet(other_at, !colorize).filter(|t| *t != defaults);
+            Some(Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges, inactive })
         })(),
         b"expA" => (|| Some(Adjustment::Exposure { exposure: bef32(data, 2)?, offset: bef32(data, 6)?, gamma: bef32(data, 10)? }))(),
         b"levl" => (|| {
@@ -818,8 +825,8 @@ pub fn write(adj: &Adjustment) -> Vec<([u8; 4], Vec<u8>)> {
         Adjustment::Threshold { level } => return block(b"thrs", encode::words(&[q255(*level).max(1), 0])),
         Adjustment::Posterize { levels } => return block(b"post", encode::words(&[(*levels).clamp(2, 255) as u16, 0])),
         Adjustment::BrightnessContrast { brightness, contrast, legacy } => return encode::brightness_contrast(*brightness, *contrast, *legacy),
-        Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges } => {
-            return block(b"hue2", encode::hue_saturation([*hue, *saturation, *lightness], *colorize, ranges));
+        Adjustment::HueSaturation { hue, saturation, lightness, colorize, ranges, inactive } => {
+            return block(b"hue2", encode::hue_saturation([*hue, *saturation, *lightness], *colorize, ranges, *inactive));
         }
         Adjustment::Exposure { exposure, offset, gamma } => return block(b"expA", encode::exposure(*exposure, *offset, *gamma)),
         Adjustment::Levels { master, per_channel, space, black } => return block(b"levl", encode::levels(master, per_channel, *space, black)),

@@ -27,7 +27,7 @@ use crate::panels::brush_panel::brushes::BrushKey;
 
 pub use color_panel::ColorPanelState;
 pub use panel_state::{CurvesEditorState, PointCurveDrag, PointCurveState};
-pub use text_edit::{TextEdit, TypeInsertionStyle, TypeTransform};
+pub use text_edit::{StyledTextClipboard, TextEdit, TypeInsertionStyle, TypeTransform};
 pub use tool::Tool;
 pub use tool_options::{
     GenerativeMode, GenerativeProcessing, ObjectFinderMode, OverlayShow, QuickSelectionMode, RemoveGenerative, SampleAllLayers, SelectionOverlayColor,
@@ -266,6 +266,10 @@ pub struct UiState {
     /// Inline type editing session, if any.
     #[serde(default)]
     pub text_edit: Option<TextEdit>,
+    /// Character runs of the last type-edit Copy or Cut, so a paste of the same text keeps its styles (#18251).
+    /// Per app, never written to settings.
+    #[serde(skip)]
+    pub styled_text_clipboard: Option<StyledTextClipboard>,
     /// Whether the text being edited overflows its paragraph box (the box's lower-right handle
     /// shows the overflow "+").
     /// Read by automation while a session edits that box; never written to settings.
@@ -405,10 +409,14 @@ pub struct UiState {
     /// Work Path changes.
     #[serde(default)]
     pub hidden_work_path: Option<(u64, photocraft_doc::Path)>,
-    /// The Layers panel filter: what it filters by (kind, name, effect, mode, attribute, colour,
-    /// smart object) and each type's value (#5048, #5898, #10880, #10881).
-    #[serde(default)]
+    /// The active document's Layers panel filter: what it filters by (kind, name, effect, mode,
+    /// attribute, colour, smart object) and each type's value (#5048, #5898, #10880, #10881). Each open
+    /// document has its own, kept in `layer_filters` while another is active (#10877); not saved.
+    #[serde(skip)]
     pub layer_filter: LayerFilter,
+    /// The other open documents' Layers panel filters (`crate::layer_filter_ui::per_document`).
+    #[serde(skip)]
+    pub layer_filters: crate::layer_filter_ui::per_document::DocumentFilters,
     /// The Layers panel options: thumbnail size and contents, the filter row and the other
     /// Panel Options. Kept with the preferences, not here.
     #[serde(skip)]
@@ -613,6 +621,7 @@ impl Default for UiState {
             focus_selection_brush_opacity: false,
             focus_brush_opacity: false,
             type_insertion_style: None,
+            styled_text_clipboard: None,
             text_edit_return_tool: None,
             type_transform: None,
             type_transform_pivot: None,
@@ -658,6 +667,7 @@ impl Default for UiState {
             artboard_tool: Default::default(),
             shell: Default::default(),
             layer_filter: LayerFilter::default(),
+            layer_filters: Default::default(),
             layers_settings: LayersSettings::default(),
             pen: None,
             pen_doc: None,
