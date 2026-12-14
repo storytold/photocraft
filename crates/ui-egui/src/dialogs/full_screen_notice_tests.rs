@@ -1,4 +1,4 @@
-//! #19189: actual toolbar commands, native prompt controls and automation answers share one modal transition.
+//! #19189: actual toolbar commands (click and Shift+click), native prompt controls and automation answers share one modal transition.
 use super::*;
 use crate::input::shortcut_dispatch::tests::{app_harness, tap};
 use craft::ui::dialog::StackDialog;
@@ -61,6 +61,27 @@ fn forward_toolbar_entry_waits_and_cancel_preserves_the_previous_mode() {
     assert_eq!(h.state().ui.view.screen_mode, initial);
     assert_eq!(h.state().session.active().unwrap().history.past_len(), steps);
     assert!(Arc::ptr_eq(&document, &h.state().session.active().unwrap().doc));
+}
+
+#[test]
+fn shift_click_from_standard_asks_and_cancel_keeps_standard() {
+    let mut h = app_harness(app(ScreenMode::Standard, false));
+    let steps = h.state().session.active().unwrap().history.past_len();
+    click(&mut h, Modifiers::SHIFT);
+    pending(&h);
+    assert_eq!(h.state().ui.view.screen_mode, ScreenMode::Standard, "no transient Full Screen mode before confirmation");
+    h.get_by_label("Cancel").click();
+    h.run_steps(5);
+    assert!(h.state().framework.dialogs.is_empty());
+    assert_eq!(h.state().ui.view.screen_mode, ScreenMode::Standard);
+
+    click(&mut h, Modifiers::SHIFT);
+    pending(&h);
+    h.get_by_label("Enter Full Screen").click();
+    h.run_steps(6);
+    assert_eq!(h.state().ui.view.screen_mode, ScreenMode::FullScreen);
+    assert!(h.state().framework.dialogs.is_empty());
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), steps);
 }
 
 #[test]
@@ -133,22 +154,21 @@ fn only_confirmed_dont_show_again_suppresses_later_toolbar_notices() {
 }
 
 #[test]
-fn other_toolbar_edges_keyboard_and_menu_keep_their_existing_routes() {
+fn other_toolbar_edges_and_the_f_key_keep_their_existing_routes() {
     let mut h = app_harness(app(ScreenMode::Standard, false));
     click(&mut h, Modifiers::NONE);
     assert_eq!(h.state().ui.view.screen_mode, ScreenMode::FullScreenWithMenuBar);
     assert!(h.state().framework.dialogs.is_empty());
 
     let mut h = app_harness(app(ScreenMode::FullScreenWithMenuBar, false));
+    click(&mut h, Modifiers::SHIFT);
+    assert_eq!(h.state().ui.view.screen_mode, ScreenMode::Standard);
+    assert!(h.state().framework.dialogs.is_empty());
+
+    let mut h = app_harness(app(ScreenMode::FullScreenWithMenuBar, false));
     tap(&mut h, Key::F, Modifiers::NONE);
     assert_eq!(h.state().ui.view.screen_mode, ScreenMode::FullScreen);
-    assert!(h.state().framework.dialogs.is_empty());
-    let mut h = app_harness(app(ScreenMode::FullScreenWithMenuBar, false));
-    let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, "view.screenMode.fullScreen", json!({})).unwrap();
-    h.run_steps(5);
-    assert_eq!(h.state().ui.view.screen_mode, ScreenMode::FullScreen);
-    assert!(h.state().framework.dialogs.is_empty());
+    assert!(h.state().framework.dialogs.is_empty(), "F and Shift+F enter Full Screen without the notice");
 }
 
 #[test]
