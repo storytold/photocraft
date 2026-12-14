@@ -202,7 +202,20 @@ pub(crate) fn draft_keymap(app: &PhotocraftApp) -> Keymap {
         Some(rows) => rows.to_vec(),
         None => crate::shortcut_dispatch::command_rows(app),
     };
-    let mut rows: Vec<_> = rows.into_iter().chain(crate::shortcut_dispatch::bridged_rows()).collect();
+    // The list shows the Type menu's one convert toggle, not the two engine convert commands behind it (#18338). They
+    // stay in the runtime catalog, so a key saved for either keeps working, and the list shows one of them again while a
+    // saved key (or a saved set's) is on it, so that key can be seen and cleared.
+    let prefs = app.session.prefs();
+    let saved = |id: &str| {
+        prefs.shortcuts.contains_key(id)
+            || prefs.alternate_shortcuts.contains_key(id)
+            || prefs.shortcut_sets.values().any(|set| set.shortcuts.contains_key(id) || set.alternate_shortcuts.contains_key(id))
+    };
+    let mut rows: Vec<_> = rows
+        .into_iter()
+        .filter(|row| !matches!(row.command.id.as_str(), "type.convertToParagraphText" | "type.convertToPointText") || saved(row.command.id.as_str()))
+        .chain(crate::shortcut_dispatch::bridged_rows())
+        .collect();
     // A run started with Use Legacy Undo Shortcuts lists the undo keys it uses as their defaults (#14319).
     crate::shortcut_dispatch::legacy_undo_defaults(&mut rows, app.session.prefs().legacy_undo_keys);
     Keymap::new(rows, Scopes::new(), platform).with_reserved(reserved::system(platform)).with_overrides(keymap_defs::prefs_overrides(app.session.prefs()))

@@ -78,16 +78,60 @@ fn no_document_reads_convert_to_paragraph_greyed() {
     assert_eq!((id.as_str(), label.as_str(), enabled), ("type.convertTextShape", "Convert to Paragraph Text", false));
 }
 
-/// The Keyboard Shortcuts dialog lists `command_rows`: one convert entry, the toggle.
+const CONVERT_IDS: [&str; 3] = ["type.convertTextShape", "type.convertToParagraphText", "type.convertToPointText"];
+
+fn listed_convert_ids(a: &PhotocraftApp) -> Vec<String> {
+    crate::prefs_ui::shortcuts::draft_keymap(a).catalog().iter().map(|def| def.command.id.clone()).filter(|id| CONVERT_IDS.contains(&id.as_str())).collect()
+}
+
+/// The Keyboard Shortcuts dialog lists one convert entry, the toggle, while no key is saved on the engine commands; the
+/// runtime catalog still holds both, so a saved key keeps working.
 #[test]
 fn the_keyboard_shortcuts_dialog_lists_one_convert_entry() {
     let a = app(true);
-    let ids: Vec<String> = crate::shortcut_dispatch::command_rows(&a)
-        .into_iter()
-        .map(|def| def.command.id)
-        .filter(|id| matches!(id.as_str(), "type.convertTextShape" | "type.convertToParagraphText" | "type.convertToPointText"))
-        .collect();
-    assert_eq!(ids, ["type.convertTextShape"]);
+    assert_eq!(listed_convert_ids(&a), ["type.convertTextShape"]);
+    let runtime: Vec<String> =
+        crate::shortcut_dispatch::command_rows(&a).into_iter().map(|def| def.command.id).filter(|id| CONVERT_IDS.contains(&id.as_str())).collect();
+    assert!(runtime.contains(&"type.convertToParagraphText".to_owned()) && runtime.contains(&"type.convertToPointText".to_owned()), "{runtime:?}");
+}
+
+/// A key saved on an engine convert command shows its row in the dialog, so the key can be seen and cleared.
+#[test]
+fn a_saved_key_on_an_engine_convert_command_keeps_its_row_in_the_dialog() {
+    let mut a = app(true);
+    a.session.edit_prefs(|p| {
+        p.shortcuts.insert("type.convertToPointText".into(), "Cmd+Shift+F10".into());
+    });
+    let ids = listed_convert_ids(&a);
+    assert!(ids.contains(&"type.convertToPointText".to_owned()), "{ids:?}");
+    assert!(!ids.contains(&"type.convertToParagraphText".to_owned()), "{ids:?}");
+}
+
+/// Keys saved before the two commands left the dialog's list still run them.
+#[test]
+fn keys_saved_for_the_engine_convert_commands_still_convert() {
+    use egui::{Key, Modifiers};
+    let shape = |h: &egui_kittest::Harness<'_, Box<PhotocraftApp>>| {
+        let st = h.state().session.active().unwrap();
+        match &st.active_layer.and_then(|id| st.doc.layer(id)).unwrap().content {
+            photocraft_doc::LayerContent::Text(t) => matches!(t.shape, photocraft_doc::text::TextShape::Box { .. }),
+            other => panic!("not a type layer: {other:?}"),
+        }
+    };
+    let mut a = app(true);
+    a.run("type.create", json!({"x": 10, "y": 30, "text": "Hi", "size": 20})).unwrap();
+    a.session.edit_prefs(|p| {
+        p.shortcuts.insert("type.convertToParagraphText".into(), "Cmd+Shift+F9".into());
+        p.shortcuts.insert("type.convertToPointText".into(), "Cmd+Shift+F10".into());
+    });
+    let mut h = crate::input::shortcut_dispatch::tests::app_harness(a);
+    h.hover_at(h.state().last_canvas_rect.center());
+    h.run_steps(2);
+    assert!(!shape(&h), "starts as point text");
+    crate::input::shortcut_dispatch::tests::tap(&mut h, Key::F9, Modifiers::COMMAND | Modifiers::SHIFT);
+    assert!(shape(&h), "the key saved for Convert to Paragraph Text ran it");
+    crate::input::shortcut_dispatch::tests::tap(&mut h, Key::F10, Modifiers::COMMAND | Modifiers::SHIFT);
+    assert!(!shape(&h), "the key saved for Convert to Point Text ran it");
 }
 
 /// A pending Crop greys the slot, as it greys the Type menu; cancelling frees it again.
@@ -111,6 +155,7 @@ fn a_pending_crop_greys_the_convert_slot() {
     assert!(crate::crop_ui::pending(&a), "the drag left a pending crop");
     assert!(!convert_slot(&a).2, "the menu row is greyed");
     assert!(!is_enabled(&a, "type.convertTextShape"), "and so is its shortcut");
+    assert!(!is_enabled(&a, "type.convertToParagraphText"), "as the engine command it runs is");
 }
 
 #[test]

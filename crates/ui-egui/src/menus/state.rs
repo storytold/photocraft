@@ -96,7 +96,9 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         return false;
     }
     if id == "type.convertTextShape" {
-        return type_convert_slot(app).1;
+        // The slot runs the engine convert command, so it is as enabled as that one: the crop, enable-rule and
+        // transform checks below grey it as they grey the two rows it replaced.
+        return type_convert_slot(app).1 && is_enabled(app, type_convert_command(app));
     }
     // Shortcut-only: the tool host owns presses during a gesture.
     if id == "layer.selectUnderCursor" {
