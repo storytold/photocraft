@@ -16,7 +16,7 @@ pub(super) fn history(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let events = {
         let shown: &PhotocraftApp = app;
         let st = shown.session.active();
-        let rows: std::sync::Arc<[HistoryRow]> = st.map_or_else(|| Vec::new().into(), |st| shown.doc_queries.history_rows(&shown.session, st, || rows(st)));
+        let rows = shown_rows(shown);
         let thumbs = st.map(|st| SnapshotThumbs::new(shown, st.doc.id));
         let mut panel =
             HistoryPanel::new(&rows, current_key(shown)).source(st.and_then(source_key)).can_delete(|key| can_delete(shown, key)).footer(footer(shown));
@@ -34,14 +34,25 @@ pub(super) fn history(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
 }
 
+/// The rows the panel lists for the active document, from the cache while nothing they show changed.
+pub(crate) fn shown_rows(app: &PhotocraftApp) -> std::sync::Arc<[HistoryRow]> {
+    let Some(st) = app.session.active() else { return Vec::new().into() };
+    let held = crate::type_tool::typing_mask_rows(app, st);
+    app.doc_queries.history_rows(&app.session, st, held, || rows(st, held))
+}
+
 /// The panel's rows: the snapshots first (the first is the document as opened), then the states
 /// oldest to newest ending with the current one, then the redo states, next redo first. A state's key is
-/// its row id, which stays when the states before it go.
-pub(crate) fn rows(st: &photocraft_engine::DocState) -> Vec<HistoryRow> {
+/// its row id, which stays when the states before it go. The `held` newest states, up to the current
+/// one, are left out: a Type Mask being typed holds them until its commit (#13097).
+pub(crate) fn rows(st: &photocraft_engine::DocState, held: usize) -> Vec<HistoryRow> {
     let mut rows: Vec<HistoryRow> = st.snapshots().iter().map(|snap| HistoryRow::snapshot(snap.id, snap.name.clone())).collect();
     let past = st.history.past_len();
     let labels = st.history.entries().into_iter().chain(st.history.redo_labels().map(str::to_string));
     for (i, label) in labels.enumerate() {
+        if i <= past && i + held > past {
+            continue;
+        }
         let Some(id) = st.history.row_id(i) else { continue };
         // The icon follows the engine's stable English name; only the text the panel shows is translated.
         let icon = step_icon(&label);
@@ -63,13 +74,15 @@ pub(crate) fn step_text(label: &str) -> String {
     }
 }
 
-/// The row shown selected: the selected snapshot, else the current state (Photoshop highlights one row).
-fn current_key(app: &PhotocraftApp) -> Option<HistoryKey> {
+/// The row shown selected: the selected snapshot, else the current state (Photoshop highlights one row). While a Type
+/// Mask is typed, the state before it: the mask's own states are not listed until it commits (#13097).
+pub(crate) fn current_key(app: &PhotocraftApp) -> Option<HistoryKey> {
     if let Some(id) = selected_snapshot(app) {
         return Some(HistoryKey::Snapshot(id));
     }
     let st = app.session.active()?;
-    st.history.row_id(st.history.past_len()).map(HistoryKey::State)
+    let row = st.history.past_len().checked_sub(crate::type_tool::typing_mask_rows(app, st))?;
+    st.history.row_id(row).map(HistoryKey::State)
 }
 
 /// The row that is the History Brush's source: the open snapshot by default (#12845).
