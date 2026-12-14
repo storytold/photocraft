@@ -538,6 +538,124 @@ fn clipboard_text(read: Result<String, arboard::Error>) -> Result<Option<String>
     }
 }
 
+/// The clipboard over the window's own Wayland connection, for sessions where arboard opens no
+/// backend (#5031): GNOME offers apps no data-control protocol, and a Flatpak there gets no X
+/// server, so arboard has nothing to open. craft-libs' `wl_data_device` client reads and writes
+/// the selection through the window's connection instead, which needs neither. It starts on the
+/// first copy or paste that needs it. Each call answers `None` when there is no such connection
+/// (another platform, X11, or a client that couldn't start), and the caller keeps arboard's error.
+#[derive(Clone, Default)]
+pub struct WaylandClipboard {
+    #[cfg(target_os = "linux")]
+    slot: Rc<RefCell<WaylandSlot>>,
+}
+
+/// What a paste read: the image as width, height and RGBA8 pixels, if the clipboard held one.
+type Pasted = Result<Option<(u32, u32, Vec<u8>)>, String>;
+
+#[cfg(target_os = "linux")]
+type StartWayland = Box<dyn FnOnce() -> Result<Option<craft_wayland::clipboard::WaylandClipboard>, String>>;
+
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct WaylandSlot {
+    start: Option<StartWayland>,
+    client: Option<craft_wayland::clipboard::WaylandClipboard>,
+}
+
+/// UTF-8 text types, best first, as Wayland clients offer them.
+#[cfg(target_os = "linux")]
+const WAYLAND_TEXT_TYPES: [&str; 4] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "TEXT"];
+
+impl WaylandClipboard {
+    /// The clipboard over `window`'s connection, when `window` is a Wayland window.
+    pub fn new<W>(window: Option<Arc<W>>) -> Self
+    where
+        W: eframe::wgpu::rwh::HasDisplayHandle + Send + Sync + 'static,
+    {
+        #[cfg(target_os = "linux")]
+        {
+            let start =
+                window.map(|window| -> StartWayland { Box::new(move || craft_wayland::clipboard::WaylandClipboard::start("photocraft-clipboard", window)) });
+            Self { slot: Rc::new(RefCell::new(WaylandSlot { start, client: None })) }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = window;
+            Self::default()
+        }
+    }
+
+    /// Runs `use_client` on the running client, starting it on first use.
+    #[cfg(target_os = "linux")]
+    fn with<T>(&self, use_client: impl FnOnce(&craft_wayland::clipboard::WaylandClipboard) -> T) -> Option<T> {
+        let mut slot = self.slot.try_borrow_mut().ok()?;
+        if let Some(start) = slot.start.take() {
+            match start() {
+                Ok(client) => slot.client = client,
+                Err(error) => log::warn!("clipboard: the window's Wayland connection can't reach it: {error}"),
+            }
+        }
+        slot.client.as_ref().filter(|client| client.is_running()).map(use_client)
+    }
+
+    /// What a paste reads, as [`clipboard_image`] orders it: the clipboard's image in any type our
+    /// codecs read, then a drawing copied as SVG markup. Copied files are not read here: a sandbox
+    /// may not see the paths.
+    fn paste_image(&self) -> Option<Pasted> {
+        #[cfg(target_os = "linux")]
+        return self.with(|client| {
+            let offers = client.formats()?;
+            if let Some(image) = image_from_offers(&offers, |mime| client.read(mime, MAX_CLIPBOARD_IMAGE_BYTES).ok().flatten()) {
+                return Ok(Some(image));
+            }
+            Ok(wayland_text(client, &offers, MAX_CLIPBOARD_SVG_BYTES)?.and_then(|text| image_from_svg_text(&text)))
+        });
+        #[cfg(not(target_os = "linux"))]
+        None
+    }
+
+    /// The clipboard's text, when it offers UTF-8 text of at most `limit` bytes.
+    fn text(&self, limit: u64) -> Option<Result<Option<String>, String>> {
+        #[cfg(target_os = "linux")]
+        return self.with(|client| wayland_text(client, &client.formats()?, limit));
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = limit;
+            None
+        }
+    }
+
+    /// Puts `w`×`h` RGBA8 pixels on the clipboard as PNG, the type other apps read.
+    fn copy_image(&self, w: u32, h: u32, px: &[u8]) -> Option<Result<(), String>> {
+        #[cfg(target_os = "linux")]
+        return self.with(|client| {
+            let mut png = Vec::new();
+            craft_png::write_8bit(&mut png, w, h, craft_png::Layout::Rgba, px).map_err(|e| e.to_string())?;
+            client.write(vec![("image/png".to_owned(), png)]).map_err(|e| e.to_string())
+        });
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (w, h, px);
+            None
+        }
+    }
+}
+
+/// The selection's text in the first UTF-8 type `offers` holds; `None` when it offers none, holds
+/// more than `limit` bytes, or isn't UTF-8.
+#[cfg(target_os = "linux")]
+fn wayland_text(client: &craft_wayland::clipboard::WaylandClipboard, offers: &[String], limit: u64) -> Result<Option<String>, String> {
+    let Some(mime) = WAYLAND_TEXT_TYPES.iter().find(|mime| offers.iter().any(|offer| offer == *mime)) else {
+        return Ok(None);
+    };
+    match client.read(mime, limit) {
+        Ok(bytes) => Ok(bytes.and_then(|bytes| String::from_utf8(bytes).ok())),
+        Err(craft_wayland::clipboard::ReadError::TooLarge) => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 /// Keep SVG source for Paste As without accepting an unbounded clipboard string as a new copy.
 fn svg_clipboard_source(text: Option<String>) -> Result<Option<Vec<u8>>, String> {
     let Some(text) = text else { return Ok(None) };
@@ -632,10 +750,12 @@ fn import_native(name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions) 
 
 /// Every native service. `wake` requests a repaint from any thread; the file panels answer through it.
 /// `settings` is the opened [`settings_store`].
+/// `wayland` reaches the clipboard where arboard can't ([`WaylandClipboard`]).
 pub fn native(
     automation: Option<photocraft_automation::AuthorizedWorkspace>,
     wake: craft::dialogs::Wake,
     settings: (craft::settings::SettingsStore<photocraft_engine::prefs::SavedPrefs>, craft::settings::LoadReport),
+    wayland: WaylandClipboard,
 ) -> Services {
     let (files, file_panels) = craft::dialogs::service::FileService::new(wake);
     let clip: Rc<RefCell<Option<arboard::Clipboard>>> = Rc::default();
@@ -673,11 +793,15 @@ pub fn native(
         beep: Some(platform_beep),
         clipboard_set_image: Some({
             let clip = clip.clone();
+            let wayland = wayland.clone();
             guarded_clipboard_set(move |w: u32, h: u32, px: &[u8]| {
                 let mut slot = clip.try_borrow_mut().map_err(|_| "clipboard is busy".to_string())?;
                 let cb = match slot.as_mut() {
                     Some(c) => c,
-                    None => slot.insert(arboard::Clipboard::new().map_err(|e| e.to_string())?),
+                    None => match arboard::Clipboard::new() {
+                        Ok(c) => slot.insert(c),
+                        Err(error) => return wayland.copy_image(w, h, px).unwrap_or_else(|| Err(error.to_string())),
+                    },
                 };
                 cb.set_image(arboard::ImageData { width: w as usize, height: h as usize, bytes: std::borrow::Cow::Borrowed(px) }).map_err(|e| e.to_string())
             })
@@ -686,18 +810,26 @@ pub fn native(
         clipboard_get_image: Some({
             let clip = clip.clone();
             let unreadable = clip_unreadable.clone();
+            let wayland = wayland.clone();
             guarded_clipboard_get(move || {
                 let mut slot = clip.try_borrow_mut().map_err(|_| "clipboard is busy".to_string())?;
                 let cb = match slot.as_mut() {
                     Some(c) => c,
-                    None => {
-                        // arboard opens only when some backend works. In a Flatpak on Wayland none
-                        // does (#5031): the sandbox hides the data-control protocol from it, and
-                        // `--socket=fallback-x11` gives no X server while a compositor runs.
-                        let opened = arboard::Clipboard::new();
-                        unreadable.set(opened.is_err());
-                        slot.insert(opened.map_err(|e| e.to_string())?)
-                    }
+                    None => match arboard::Clipboard::new() {
+                        Ok(c) => {
+                            unreadable.set(false);
+                            slot.insert(c)
+                        }
+                        // arboard opens only when some backend works. On GNOME, and in a Flatpak
+                        // on Wayland, none does (#5031): there is no data-control protocol, and
+                        // `--socket=fallback-x11` gives no X server while a compositor runs. The
+                        // window's own Wayland connection still reaches the clipboard.
+                        Err(error) => {
+                            let read = wayland.paste_image();
+                            unreadable.set(read.is_none());
+                            return read.unwrap_or_else(|| Err(error.to_string()));
+                        }
+                    },
                 };
                 #[cfg(target_os = "linux")]
                 let file_list = x11_clipboard_has_uri_list();
@@ -732,7 +864,10 @@ pub fn native(
                 let mut slot = clip.try_borrow_mut().map_err(|_| "clipboard is busy".to_string())?;
                 let cb = match slot.as_mut() {
                     Some(c) => c,
-                    None => slot.insert(arboard::Clipboard::new().map_err(|e| e.to_string())?),
+                    None => match arboard::Clipboard::new() {
+                        Ok(c) => slot.insert(c),
+                        Err(error) => return svg_clipboard_source(wayland.text(MAX_CLIPBOARD_SVG_BYTES).unwrap_or_else(|| Err(error.to_string()))?),
+                    },
                 };
                 svg_clipboard_source(clipboard_text(cb.get_text())?)
             })
