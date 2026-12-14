@@ -229,6 +229,6 @@ fn the_opacity_slider_sets_the_stop_in_one_named_step_per_drag_in_255ths_and_cla
     assert!((end_opacity(&h, id) - 1.0 / 255.0).abs() < 1e-4, "Up raises it one step: {}", end_opacity(&h, id));
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
-    assert!(h.get_all_by_role(Role::Slider).all(|n| n.accesskit_node().label().as_deref() != Some("Stop opacity")), "Escape closes the slider");
+    assert!(h.query_all_by_role(Role::Slider).all(|n| n.accesskit_node().label().as_deref() != Some("Stop opacity")), "Escape closes the slider");
     assert!((end_opacity(&h, id) - 1.0 / 255.0).abs() < 1e-4, "and keeps the value");
 }
