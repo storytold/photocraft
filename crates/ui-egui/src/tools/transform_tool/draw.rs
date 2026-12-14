@@ -7,12 +7,15 @@ use craft::behavior::geometry::SnapLine;
 use craft::behavior::geometry::quad::{BoxPart, TransformMode};
 use craft::behavior::kurbo::{CubicBez, ParamCurve, Point, Rect};
 use craft::draw::ui::pen::{AnchorsShown, BezierOverlay, BezierTool, EditPath, EditSubpath, Knot, PathSelection};
-use craft::draw::ui::transform::{ApplyBy, Interpolation, TransformEdit, TransformOverlay, TransformPhase, TransformRequest};
+use craft::draw::ui::transform::{
+    ApplyBy, Interpolation, TransformChoice, TransformEdit, TransformMenuWords, TransformOverlay, TransformPhase, TransformRequest,
+};
 use craft::imaging::ui::selection::PointMap;
 use craft::imaging::ui::transform_preview::{PreviewDisplay, PreviewMap, StyledSource, TransformPreview};
 use craft::imaging::ui::warp::{CylinderValues, CylinderWarp, WarpBend, WarpEdit, WarpGrid, WarpMesh};
 use craft::ui::canvas::{RasterDisplay, canvas_space};
-use craft::ui::contract::{Bind, Props as _, Show as _};
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _};
+use craft::ui::menu::Menu;
 use craft::ui::primitives::PaintSlot;
 use craft::ui::runtime::env::{Env, Word, WordRows, WordsOverride, with_env};
 use photocraft_doc::{DocId, Document, LayerContent, LayerId};
@@ -47,6 +50,8 @@ struct Shown {
     busy: bool,
     /// The preview's shapes, for the canvas's picture slot after the document ([`SessionShown::picture`]).
     picture: Vec<egui::Shape>,
+    /// The command picked in Warp's right-click menu ([`warp_menu`]), run once the pass's edits are applied.
+    menu_command: Option<&'static str>,
 }
 
 /// Shows the open Free Transform in the canvas body at `rect`, and applies what its controls
@@ -70,7 +75,7 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
         let (Some(t), Some(pv)) = (&app.ui.transform, &app.transform_preview) else { return SessionShown::default() };
         show_session(app, t, pv, ui, rect)
     };
-    let Shown { edits, snapped, apply, far_press, discard, mesh, picked, cylinder, bend, busy, picture } = shown;
+    let Shown { edits, snapped, apply, far_press, discard, mesh, picked, cylinder, bend, busy, picture, menu_command } = shown;
     if let Some(pv) = app.transform_preview.as_mut() {
         pv.warp_grid.picked = picked;
     }
@@ -101,6 +106,13 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
         cancel(app);
     }
     commit::auto_commit(app, &edits);
+    // Warp's right-click menu: the picked row runs as Edit › Transform runs it (#12493).
+    if let Some(id) = menu_command
+        && let Err(error) = crate::menus::invoke(app, ui.ctx(), id, serde_json::json!({}))
+    {
+        app.ui.status = error;
+        app.ui.status_error = true;
+    }
     if let Some(t) = app.ui.transform.as_mut() {
         t.session.settle(now, busy);
     }
@@ -143,7 +155,7 @@ fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
             .show_at(ui, rect);
     }
     match t.session.warp() {
-        Some(w) => show_warp(t, pv, w, ui, rect, &mut out),
+        Some(w) => show_warp(app, t, pv, w, ui, rect, &mut out),
         None => {
             let settings = super::settings(app);
             // Content-Aware Scale: same box, but every right-click menu entry greyed (#16733).
@@ -302,7 +314,7 @@ pub(crate) fn styled_composite(app: &PhotocraftApp, zoom: f32) -> Option<(egui::
 }
 
 /// The warp grid, or the cylinder editor for a cylinder, with its events for the caller to apply.
-fn show_warp(t: &FreeTransform, pv: &OpenPreview, w: &SessionWarp, ui: &mut egui::Ui, rect: egui::Rect, out: &mut Shown) {
+fn show_warp(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, w: &SessionWarp, ui: &mut egui::Ui, rect: egui::Rect, out: &mut Shown) {
     if w.warp.style == WarpStyle::Cylinder {
         if let Some(values) = warp::cylinder_values(&w.warp) {
             let shown = CylinderWarp::new("Warp cylinder", Bind::given(values), &w.mesh).show_at(ui, rect);
@@ -329,6 +341,12 @@ fn show_warp(t: &FreeTransform, pv: &OpenPreview, w: &SessionWarp, ui: &mut egui
     let shown = grid.show_at(ui, rect);
     out.busy |= gesture_open(&shown.mesh.events);
     out.picked = shown.picked;
+    // A right-click over the grid opens the transform menu in its Warp form, not the tool's own menu (#12493).
+    let words = Env::of(ui).words::<TransformMenuWords>();
+    let entries = warp_menu(app, t, &words);
+    if let Some(choice) = Menu::context(tl!("Free Transform").to_owned(), &shown.mesh.response).pick(ui, &entries).picked {
+        out.menu_command = warp_menu_command(&choice);
+    }
     out.mesh = Some((shown.mesh.events, matches!(shown.edit, Some(WarpEdit::Split { .. }))));
     // A preset style's one square, over the grid so it takes the press first (#22370).
     if let Some((at, per_unit)) = warp::bend_handle(&w.warp) {
@@ -338,6 +356,70 @@ fn show_warp(t: &FreeTransform, pv: &OpenPreview, w: &SessionWarp, ui: &mut egui
         let shown = WarpBend::new("Bend", Bind::given(w.warp.bend), at, per_unit).rule(rule).show_at(ui, rect);
         out.busy |= gesture_open(&shown.bend.events);
         out.bend = Some(shown.bend.events);
+    }
+}
+
+/// Whether the canvas shows the warp grid, whose right-click opens [`warp_menu`] in place of the tool's own menu
+/// (#12493): Warp is open and not committing, not a cylinder (its own editor) and not over type (no grid, #12499).
+pub(crate) fn warp_grid_menu(app: &PhotocraftApp) -> bool {
+    let (Some(t), Some(pv)) = (&app.ui.transform, &app.transform_preview) else { return false };
+    pv.committing.is_none() && t.session.warp().is_some_and(|w| w.warp.style != WarpStyle::Cylinder && !w.on_type)
+}
+
+/// Warp's right-click menu, as the reference lists it in Warp (#12493): the session's menu (Free Transform / the box
+/// modes / Warp, the three Split Warp rows, Remove Warp Split / Convert Warp Anchor Point / Toggle Guides / Rotate
+/// Object / the rotations / the flips) with Content-Aware Scale and Puppet Warp as their own group before Rotate
+/// Object, as the box's menu has them. The Split Warp rows and Remove Warp Split are enabled as Edit › Transform enables
+/// them (Remove Warp Split only with a point on a split line picked); Toggle Guides has no command yet and is greyed.
+pub(super) fn warp_menu(app: &PhotocraftApp, t: &FreeTransform, words: &TransformMenuWords) -> Vec<Entry<TransformChoice>> {
+    let mut entries: Vec<Entry<TransformChoice>> = t
+        .session
+        .menu(words)
+        .into_iter()
+        .map(|entry| match entry.value() {
+            Some(
+                choice @ (TransformChoice::SplitWarpHorizontally
+                | TransformChoice::SplitWarpVertically
+                | TransformChoice::SplitWarpCrosswise
+                | TransformChoice::RemoveWarpSplit),
+            ) => {
+                // The session greys Remove Warp Split always; Edit › Transform's rules enable it with a split-line point picked.
+                let enabled = warp_menu_command(choice).is_some_and(|id| !crate::menus::enable_rules::disabled(app, id));
+                entry.enabled(enabled)
+            }
+            Some(TransformChoice::ToggleGuides) => entry.enabled(false),
+            _ => entry,
+        })
+        .collect();
+    let app_rows = crate::canvas_tool_menu::transform_app_rows()
+        .into_iter()
+        .enumerate()
+        .map(|(i, row)| Entry::new(TransformChoice::Row(i), row.label().clone()).enabled(false))
+        .chain(std::iter::once(Entry::separator()));
+    let at = entries.iter().position(|entry| entry.value() == Some(&TransformChoice::RotateObject)).unwrap_or(entries.len());
+    entries.splice(at..at, app_rows);
+    entries
+}
+
+/// The Edit › Transform command a pick in [`warp_menu`] runs, as the Edit menu runs it: a box mode sets the session's
+/// mode, the Split Warp rows cut the grid. Warp (already open) and the greyed rows run nothing.
+fn warp_menu_command(choice: &TransformChoice) -> Option<&'static str> {
+    match choice {
+        TransformChoice::Mode(mode) => [
+            "edit.freeTransform",
+            "edit.transform.scale",
+            "edit.transform.rotate",
+            "edit.transform.skew",
+            "edit.transform.distort",
+            "edit.transform.perspective",
+        ]
+        .into_iter()
+        .find(|id| super::mode_for_command(id) == *mode),
+        TransformChoice::SplitWarpHorizontally => Some("edit.transform.splitWarpHorizontally"),
+        TransformChoice::SplitWarpVertically => Some("edit.transform.splitWarpVertically"),
+        TransformChoice::SplitWarpCrosswise => Some("edit.transform.splitWarpCrosswise"),
+        TransformChoice::RemoveWarpSplit => Some("edit.transform.removeWarpSplit"),
+        _ => None,
     }
 }
 
