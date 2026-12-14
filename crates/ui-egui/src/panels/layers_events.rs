@@ -32,6 +32,15 @@ fn egui_mods(m: Mods) -> egui::Modifiers {
     egui::Modifiers { alt: m.alt, ctrl: m.ctrl, shift: m.shift, mac_cmd: false, command: m.cmd || m.ctrl }
 }
 
+/// The panel's own step after a row click on an artboard with the Move tool: the Artboard tool once the select landed.
+const ARTBOARD_TOOL_AFTER_ROW_CLICK: &str = "ui.artboardToolAfterRowClick";
+
+/// The Move tool is the tool shown and the one chosen: a spring-loaded Move over another tool, or another tool
+/// spring-loaded over Move, is not.
+fn move_is_current(app: &PhotocraftApp) -> bool {
+    app.ui.tool == crate::state::Tool::Move && crate::tool_memory::selected(app) == crate::state::Tool::Move
+}
+
 fn mask_kind(part: LayerPart) -> Option<MaskKind> {
     match part {
         LayerPart::LayerMask => Some(MaskKind::Pixel),
@@ -241,6 +250,13 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
             let Some(id) = single else { return };
             let Some(l) = layer(&id) else { return };
             target_on_click(app, l, active == Some(id), select.part, actions);
+            // A plain click on an artboard's own row with the Move tool makes the Artboard tool current, as in the
+            // reference application (#19671). A key, a right-click, the filter bar, a modified click, a sub-row or a
+            // mask thumbnail, and `layer.select` over automation keep the tool. The switch runs once the select landed.
+            let board_row = select.click && select.row.is_none() && select.mods == Mods::default();
+            if board_row && matches!(select.part, None | Some(LayerPart::Pixels)) && l.artboard().is_some() && move_is_current(app) {
+                actions.push((ARTBOARD_TOOL_AFTER_ROW_CLICK.into(), json!({"layer": id.0})));
+            }
         }
         LayersEvent::Toggle(toggle) => toggle_actions(&doc, toggle, actions),
         LayersEvent::ShowOnly(row) | LayersEvent::UndoShowOnly(row) => {
@@ -849,6 +865,16 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
             app.select_filter_mask_target(p.as_u64());
             continue;
         }
+        if id == ARTBOARD_TOOL_AFTER_ROW_CLICK {
+            // Only when the row click's select landed on the board (a refused one leaves it unselected) and Move is
+            // still the tool.
+            let landed =
+                p.get("layer").and_then(Value::as_u64).is_some_and(|board| app.session.active().is_some_and(|st| st.active_layer == Some(LayerId(board))));
+            if landed && move_is_current(app) {
+                crate::tool_memory::select(app, crate::state::Tool::Artboard);
+            }
+            continue;
+        }
         if id == "ui.pixelMaskDoubleClick" {
             if let Some(layer) = p.as_u64() {
                 crate::mask_thumbs_ui::activate_pixel(app, ctx, LayerId(layer));
@@ -936,3 +962,7 @@ mod layers_blank_video_ctrl_click_tests;
 #[cfg(test)]
 #[path = "layers_fill_row_target_tests.rs"]
 mod layers_fill_row_target_tests;
+
+#[cfg(test)]
+#[path = "layers_artboard_row_tool_tests.rs"]
+mod layers_artboard_row_tool_tests;
