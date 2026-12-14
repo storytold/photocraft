@@ -307,3 +307,43 @@ fn many_saved_custom_shapes_groups_are_numbered_quickly() {
     assert_eq!(groups.last().map(|g| g.name.as_str()), Some("Custom Shapes 3001"));
     assert!(took < std::time::Duration::from_secs(2), "took {took:?}");
 }
+
+/// Without defined custom shapes, two library groups named "Custom Shapes" count in list order: position 0 is the
+/// first group's shape, as the params doc says, and [`super::shape_position`] gives the positions back.
+#[test]
+fn library_groups_of_the_custom_name_count_in_order_without_defined_shapes() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 400, "height": 300})).unwrap();
+    let shape = |name: &str, path: &str| super::ShapePreset { name: name.into(), path: super::parse(path).unwrap(), id: None };
+    s.presets_mut().shapes.push(super::Group::new(CUSTOM_GROUP, vec![shape("A", "M 0 0 L 10 0 L 10 10 Z")]));
+    s.presets_mut().shapes.push(super::Group::new(CUSTOM_GROUP, vec![shape("B", "M 0 0 L 10 0 L 10 10 L 0 10 Z")]));
+    assert!(custom_shapes(&s).is_empty());
+    let groups = super::all_groups(&s);
+    let first = groups.iter().position(|g| g.name == CUSTOM_GROUP).unwrap();
+    let has_custom = super::has_custom_shapes(&s);
+    assert_eq!(super::shape_at_position(&groups, CUSTOM_GROUP, 0, has_custom), Some((first, 0)), "position 0 is A");
+    assert_eq!(super::shape_at_position(&groups, CUSTOM_GROUP, 1, has_custom), Some((first + 1, 0)), "position 1 is B");
+    for position in 0..2 {
+        let (gi, ii) = super::shape_at_position(&groups, CUSTOM_GROUP, position, has_custom).unwrap();
+        assert_eq!(super::shape_position(&groups, gi, ii, has_custom), Some(position), "round trip of {position}");
+    }
+    assert_eq!(placed_knots(&mut s, json!({"preset": "A", "group": CUSTOM_GROUP, "position": 0})), 3, "the command agrees");
+    edit(&mut s, json!({"action": "rename", "preset": "B", "group": CUSTOM_GROUP, "position": 1, "name": "C"})).unwrap();
+    assert_eq!(s.presets().shapes[first + 1].items[0].name, "C");
+}
+
+/// A rename or delete by name addressed to a padded group (` Set `) that does not have the shape is refused, even when
+/// the group of the trimmed name (`Set`) has it: the shape there is left alone.
+#[test]
+fn a_padded_group_without_the_shape_refuses_a_rename_or_delete_by_name() {
+    let mut s = two_tris();
+    let mut shapes = super::all_groups(&s).pop().unwrap().items;
+    let (mut y, mut x) = (shapes.swap_remove(1), shapes.swap_remove(0));
+    (x.name, y.name) = ("X".into(), "Y".into());
+    s.presets_mut().shapes.push(super::Group::new("Set", vec![x]));
+    s.presets_mut().shapes.push(super::Group::new(" Set ", vec![y]));
+    let before = s.presets().shapes.clone();
+    assert!(edit(&mut s, json!({"action": "rename", "preset": "X", "group": " Set ", "name": "Z"})).is_err(), "rename is refused");
+    assert!(edit(&mut s, json!({"action": "delete", "preset": "X", "group": " Set "})).is_err(), "delete is refused");
+    assert_eq!(s.presets().shapes, before, "X in \"Set\" is unchanged");
+}

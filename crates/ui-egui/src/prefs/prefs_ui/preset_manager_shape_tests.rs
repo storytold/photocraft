@@ -30,7 +30,7 @@ fn app_three() -> Box<PhotocraftApp> {
 fn custom_keys(app: &PhotocraftApp) -> Vec<String> {
     let groups = all_groups(&app.session);
     let at = groups.iter().position(|g| g.name == CUSTOM_GROUP).unwrap();
-    shape_keys(&groups).swap_remove(at)
+    shape_keys(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session)).swap_remove(at)
 }
 
 /// The knots of each custom shape.

@@ -43,6 +43,14 @@ impl Session {
         if id == "layer.setProps" {
             crate::cmd::table::model::layer_menu::refuse_locks_in_indexed(self, params)?;
         }
+        // The one place New Group and Group from Layers refuse a Mode the document greys (#18278): `execute` and
+        // `precheck` both come through here.
+        if id == "layer.new.group" || id == "layer.new.groupFromLayers" {
+            let opts = crate::group_options::GroupOptions::parse(id, params)?;
+            if let (Some(blend), Some(st)) = (opts.blend(), self.active()) {
+                crate::pixel_fill::check_group_mode_available(id, &st.doc, blend)?;
+            }
+        }
         Ok(())
     }
 
@@ -92,7 +100,8 @@ impl Session {
         if let Some(why) = color_channels::refusal(self, id, &run_params) {
             return Err(EngineError::Disabled(id.into(), why));
         }
-        if let Err(why) = self.explicit_layer_enabled(spec, params)?.unwrap_or_else(|| self.precondition(spec, &run_params)) {
+        // Both judge the target the command runs with, as `is_enabled_with` does (#10469).
+        if let Err(why) = self.explicit_layer_enabled(spec, &run_params)?.unwrap_or_else(|| self.precondition(spec, &run_params)) {
             return Err(EngineError::Disabled(id.to_string(), why));
         }
         if let Some(why) = self.job_conflict(id, spec.journal) {
@@ -157,6 +166,14 @@ impl Session {
         if self.names_existing_layer(spec.id, params) {
             return Ok(());
         }
+        // Define Custom Shape on a path the call names (`work` or a saved path): the precondition judges that path,
+        // not only the implicit one, as the command itself resolves it (CodeRabbit on #16186).
+        if spec.id == "edit.defineCustomShape"
+            && let Some(named) = params.get("path").and_then(Value::as_str)
+        {
+            let d = self.active().ok_or("no document open")?;
+            return crate::edit_menu_cmds::current_path(&d.doc, d.active_layer, Some(named)).map(|_| ()).ok_or_else(|| "no such path".to_string());
+        }
         // A recorded invalid comp index succeeds without an edit, even with no comps.
         // Ordinary Apply and references by id/name retain the command's usual precondition.
         if spec.id == "layerComp.apply"
@@ -193,6 +210,11 @@ impl Session {
         if spec.id == crate::background_cmds::CMD && params.get("layer").is_some_and(|l| !l.is_null()) {
             return crate::background_cmds::can_convert_active(self);
         }
+        // A warp that names its layer (an open warp session's commit) runs whatever else is
+        // selected; the menu (no params) is greyed with several layers selected.
+        if let Some(r) = crate::distort_cmds::named_layer_enabled(spec.id, self, params) {
+            return r;
+        }
         // A named layer takes Paste Shape Attributes whatever else is selected: the check resolves
         // the named layer itself, so an enablement query (no temporary activation) sees the same
         // target as the call; the menu (no params) checks every selected layer (#18487).
@@ -217,10 +239,15 @@ impl Session {
     /// Whether `id` is a layer command whose `"layer"` param names an existing layer, so it needs no
     /// active layer (#2457). Matches how `layer_param` resolves the layer when the command runs.
     fn names_existing_layer(&self, id: &str, params: &Value) -> bool {
-        (matches!(id, "layer.hideLayers" | "layer.showLayers" | "layer.renameLayer")
+        ((matches!(id, "layer.hideLayers" | "layer.showLayers" | "layer.renameLayer")
             || (id == "layer.setProps"
                 && params.as_object().is_some_and(|o| o.contains_key("visible") && o.keys().all(|k| matches!(k.as_str(), "layer" | "visible" | "coalesce")))))
-            && params.get("layer").and_then(Value::as_u64).is_some_and(|l| self.active().is_some_and(|st| st.doc.layer(LayerId(l)).is_some()))
+            && params.get("layer").and_then(Value::as_u64).is_some_and(|l| self.active().is_some_and(|st| st.doc.layer(LayerId(l)).is_some())))
+            // Rename Layer with a `layers` list renames those layers whatever is selected.
+            || (id == "layer.renameLayer"
+                && params.get("layers").and_then(Value::as_array).is_some_and(|ids| {
+                    !ids.is_empty() && ids.iter().all(|l| l.as_u64().is_some_and(|l| self.active().is_some_and(|st| st.doc.layer(LayerId(l)).is_some())))
+                }))
     }
 
     /// The precondition of a command whose params document `"layer":id` (it acts on that layer),
@@ -445,12 +472,18 @@ fn bitmap_mode_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static
         && !id.ends_with(".list")
         // Only the Filter Gallery answers `{"list": true}` with its catalogue; other commands ignore it.
         && !(id == "filter.filterGallery" && params.get("list").and_then(Value::as_bool) == Some(true));
-    (edits && s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Bitmap)).then_some("not available in Bitmap mode")
+    (edits && s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Bitmap)).then_some(match id {
+        "image.adjustments.colorBalance" => r#"The command "Color Balance" is not currently available."#,
+        _ => "not available in Bitmap mode",
+    })
 }
 
 #[cfg(test)]
 mod bitmap_mode_tests {
     use serde_json::json;
+
+    const COLOR_BALANCE: &str = "image.adjustments.colorBalance";
+    const COLOR_BALANCE_ALERT: &str = r#"The command "Color Balance" is not currently available."#;
 
     /// #10484: Photoshop 2025 on a Bitmap document refuses Gaussian Blur, Add Noise, Levels and
     /// Brightness/Contrast, and runs Invert. They all ran.
@@ -480,6 +513,26 @@ mod bitmap_mode_tests {
         assert!(s.is_enabled("filter.blur.gaussianBlur"));
     }
 
+    #[test]
+    fn bitmap_color_balance_reports_its_alert_without_editing() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 16, "height": 16, "mode": "grayscale", "background": "white"})).unwrap();
+        s.execute("image.mode.bitmap", json!({"method": "threshold"})).unwrap();
+        let before = s.active().unwrap();
+        let document = before.doc.clone();
+        let steps = before.history.past_len();
+
+        assert!(!s.is_enabled(COLOR_BALANCE));
+        assert_eq!(s.disabled_reason(COLOR_BALANCE).as_deref(), Some(COLOR_BALANCE_ALERT));
+        let err = s.execute(COLOR_BALANCE, json!({})).unwrap_err();
+        assert_eq!(err, crate::EngineError::Disabled(COLOR_BALANCE.into(), COLOR_BALANCE_ALERT.into()));
+
+        let after = s.active().unwrap();
+        assert!(std::sync::Arc::ptr_eq(&document, &after.doc));
+        assert_eq!(after.history.past_len(), steps);
+        assert_eq!(s.disabled_reason("image.adjustments.levels").as_deref(), Some("not available in Bitmap mode"));
+    }
+
     /// `{"list": true}` answers a catalogue only where the command has one (the Filter Gallery);
     /// HDR Toning ignored it and edited the Bitmap document.
     #[test]
@@ -496,7 +549,11 @@ mod bitmap_mode_tests {
                 && !id.ends_with(".list");
             if edits {
                 let why = s.disabled_reason_with(id, &list);
-                assert!(why.as_deref().is_some_and(|w| w.contains("Bitmap mode")), "{id} with {{\"list\": true}}: {why:?}");
+                if id == COLOR_BALANCE {
+                    assert_eq!(why.as_deref(), Some(COLOR_BALANCE_ALERT), "{id} with {{\"list\": true}}");
+                } else {
+                    assert!(why.as_deref().is_some_and(|w| w.contains("Bitmap mode")), "{id} with {{\"list\": true}}: {why:?}");
+                }
             }
         }
         let e = s.execute("image.adjustments.hdrToning", json!({"list": true, "exposure": 1})).unwrap_err().to_string();
