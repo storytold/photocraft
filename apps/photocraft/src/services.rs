@@ -12,6 +12,8 @@ use std::sync::Arc;
 
 #[cfg(test)]
 mod recovery_tests;
+#[cfg(any(target_os = "windows", test))]
+mod windows_dib;
 
 /// Runs `future` to completion on this thread, sleeping until it is woken.
 pub(crate) fn block_on<T>(future: impl Future<Output = T>) -> T {
@@ -42,7 +44,7 @@ pub fn config_dir() -> Option<PathBuf> {
 
 /// The preferences store in [`config_dir`] (in memory when there is none), importing the older
 /// `preferences.json` on the first run (`photocraft_engine::prefs::store_options`).
-fn settings_store() -> (craft::settings::SettingsStore<photocraft_engine::prefs::SavedPrefs>, craft::settings::LoadReport) {
+pub fn settings_store() -> (craft::settings::SettingsStore<photocraft_engine::prefs::SavedPrefs>, craft::settings::LoadReport) {
     craft::settings::SettingsStore::open_with(photocraft_engine::prefs::store_options(config_dir().as_deref()))
 }
 
@@ -101,8 +103,8 @@ fn recovery_dir() -> Option<PathBuf> {
 }
 
 /// Write `bytes` crash-safely (temp file beside the target, fsync, rename, directory fsync; see
-/// [`photocraft_format::atomic`]). Every document write (Save, Save As, Export, Save for Web) and
-/// the preferences go through here, so a failed or interrupted save never destroys the old file.
+/// [`photocraft_format::atomic`]). Save, Save As, overwriting exports and preferences use this so
+/// a failed or interrupted write never destroys the old file.
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     photocraft_format::atomic_write(path, bytes).map_err(|e| e.to_string())
 }
@@ -178,15 +180,22 @@ fn save_through(
     path: &str,
     settings: &photocraft_ui_egui::ExportSettings,
     ctl: &photocraft_ui_egui::jobs_ui::SaveCtl,
-    write: impl Fn(&str, &photocraft_io::Encoded, &dyn Fn(f32)) -> Result<(), String>,
-) -> Result<Vec<String>, String> {
+    write: impl Fn(&str, &photocraft_io::Encoded, &dyn Fn(f32)) -> photocraft_engine::Result<()>,
+) -> photocraft_engine::Result<Vec<String>> {
+    use photocraft_engine::EngineError;
     ctl.progress(0.0, "Encoding");
     let opts = export_options(settings);
     let cancelled = || ctl.check().is_err();
     let progress = |f: f32| ctl.progress(f * ENCODE_SHARE, "");
     let interrupt = photocraft_raster::Interrupt::new(&cancelled, &progress);
-    let r = crate::crash_guard::guard("Save", || photocraft_io::encode_with(doc, path, &opts, &interrupt).map_err(|e| e.to_string()))?;
-    ctl.commit()?;
+    let r = crate::crash_guard::guard("Save", || Ok(photocraft_io::encode_with(doc, path, &opts, &interrupt))).map_err(EngineError::Other)?;
+    let r = r.map_err(|error| match error {
+        photocraft_io::IoError::Unsupported(_) | photocraft_io::IoError::UnknownFormat(_) => {
+            photocraft_automation::AutomationError::from(error).into_engine_error()
+        }
+        _ => EngineError::Other(error.to_string()),
+    })?;
+    ctl.commit().map_err(EngineError::Other)?;
     ctl.progress(ENCODE_SHARE, "Writing");
     // The last bit is the flush and rename after the last chunk: 100% only once they're done.
     write(path, &r.encoded, &|f| ctl.progress(ENCODE_SHARE + (0.99 - ENCODE_SHARE) * f, ""))?;
@@ -200,7 +209,10 @@ fn save_file(
     settings: &photocraft_ui_egui::ExportSettings,
     ctl: &photocraft_ui_egui::jobs_ui::SaveCtl,
 ) -> Result<Vec<String>, String> {
-    save_through(doc, path, settings, ctl, |p, encoded, progress| write_encoded_atomic(Path::new(p), encoded, progress))
+    save_through(doc, path, settings, ctl, |p, encoded, progress| {
+        write_encoded_atomic(Path::new(p), encoded, progress).map_err(photocraft_engine::EngineError::Other)
+    })
+    .map_err(|error| error.to_string())
 }
 
 type SharedRecovery = Rc<RefCell<Option<RecoveryStore>>>;
@@ -286,6 +298,113 @@ fn image_from_files(paths: &[PathBuf]) -> Option<(u32, u32, Vec<u8>)> {
     })
 }
 
+/// Whether the X11 clipboard advertises `text/uri-list`, or `None` when arboard uses Wayland,
+/// with no owner, or when the owner doesn't answer `TARGETS`. Asking an image-only owner for the file list can
+/// start an INCR transfer that arboard abandons, leaving the owner waiting and the following
+/// image read unable to start (#10231), so the caller skips that request unless the target list
+/// says files may be there.
+///
+/// x11rb's X11 reply waits are blocking, so the probe runs on its own thread; the paste waits
+/// at most 250 ms for an answer and leaves a stuck X server to that thread.
+#[cfg(target_os = "linux")]
+fn x11_clipboard_has_uri_list() -> Option<bool> {
+    use std::time::{Duration, Instant};
+    let deadline = Instant::now() + Duration::from_millis(250);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("x11-clipboard-targets".into())
+        .spawn(move || {
+            let _ = sender.send(x11_clipboard_has_uri_list_blocking(deadline));
+        })
+        .ok()?;
+    let result = receiver.recv_timeout(deadline.saturating_duration_since(Instant::now())).ok().flatten();
+    log::debug!("X11 clipboard target probe: text/uri-list = {result:?}");
+    result
+}
+
+/// The target list reply mapping: only a complete 32-bit atom list says what the clipboard
+/// offers. A truncated list or a reply of another type leaves the answer unknown.
+#[cfg(target_os = "linux")]
+fn x11_target_list_offers_uri_list(reply_type: u32, format: u8, bytes_after: u32, atoms: impl IntoIterator<Item = u32>, uri_list: u32) -> Option<bool> {
+    if bytes_after != 0 || reply_type != u32::from(x11rb::protocol::xproto::AtomEnum::ATOM) || format != 32 {
+        return None;
+    }
+    Some(atoms.into_iter().any(|atom| atom == uri_list))
+}
+
+#[cfg(target_os = "linux")]
+fn x11_clipboard_has_uri_list_blocking(deadline: std::time::Instant) -> Option<bool> {
+    use std::time::{Duration, Instant};
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::Event;
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, WindowClass};
+
+    // arboard tries its Wayland backend only when this same check succeeds, and falls back to
+    // X11 when it doesn't, so the X11 target check still applies in that fallback case.
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() && wl_clipboard_rs::utils::is_primary_selection_supported().is_ok() {
+        return None;
+    }
+    let (conn, screen_num) = x11rb::connect(None).ok()?;
+    let screen = conn.setup().roots.get(screen_num)?;
+    let intern = |name: &[u8]| conn.intern_atom(false, name).ok()?.reply().ok().map(|r| r.atom);
+    let clipboard = intern(b"CLIPBOARD")?;
+    let targets = intern(b"TARGETS")?;
+    let uri_list = intern(b"text/uri-list")?;
+    let property = intern(b"PHOTOCRAFT_CLIPBOARD_TARGETS")?;
+    if conn.get_selection_owner(clipboard).ok()?.reply().ok()?.owner == x11rb::NONE {
+        return None;
+    }
+    let window = conn.generate_id().ok()?;
+    conn.create_window(
+        x11rb::COPY_DEPTH_FROM_PARENT,
+        window,
+        screen.root,
+        0,
+        0,
+        1,
+        1,
+        0,
+        WindowClass::INPUT_OUTPUT,
+        x11rb::COPY_FROM_PARENT,
+        &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+    )
+    .ok()?;
+    conn.convert_selection(window, clipboard, targets, property, x11rb::CURRENT_TIME).ok()?;
+    conn.flush().ok()?;
+    // The paste is waiting on this, so give a slow owner a moment and fall back to the old
+    // file-list-first read rather than delaying it for long.
+    while Instant::now() < deadline {
+        let Some(event) = conn.poll_for_event().ok()? else {
+            std::thread::sleep(Duration::from_millis(2));
+            continue;
+        };
+        let Event::SelectionNotify(event) = event else { continue };
+        if event.requestor != window || event.selection != clipboard || event.target != targets {
+            continue;
+        }
+        if event.property == x11rb::NONE {
+            return None;
+        }
+        let reply = conn.get_property(true, window, event.property, AtomEnum::ATOM, 0, 1024).ok()?.reply().ok()?;
+        let (reply_type, format, bytes_after) = (reply.type_, reply.format, reply.bytes_after);
+        let atoms = reply.value32()?;
+        return x11_target_list_offers_uri_list(reply_type, format, bytes_after, atoms, uri_list);
+    }
+    None
+}
+
+/// Whether asking for a file list is worth a request. `None` means the target list couldn't be
+/// read (Wayland, no owner, or a slow X11 owner), where the old file-list-first read stays.
+fn should_read_file_list(offers_uri_list: Option<bool>) -> bool {
+    offers_uri_list != Some(false)
+}
+
+/// The copied files as [`clipboard_image`] takes them, asking the OS only when the advertised
+/// targets allow it.
+fn read_file_list(offers_uri_list: Option<bool>, read: impl FnOnce() -> Result<Vec<PathBuf>, arboard::Error>) -> Result<Option<Vec<PathBuf>>, String> {
+    if should_read_file_list(offers_uri_list) { clipboard_read(read()) } else { Ok(None) }
+}
+
 /// Largest clipboard image payload read on Wayland (1 GiB, a 16K × 16K RGBA BMP), so no real
 /// screenshot is turned away, while a broken or hostile source can't make us allocate without end.
 #[cfg(target_os = "linux")]
@@ -358,15 +477,56 @@ fn clipboard_image<C>(
     Ok(text(clipboard)?.and_then(|text| image_from_svg_text(&text)))
 }
 
+/// arboard's X11 backend reports this when the clipboard owner answers a request for a format
+/// it doesn't offer with the type of the content it does hold. xclip, and the Qt owners behind
+/// flameshot, do this for image clipboards (#10231), so the read means "format not offered"
+/// rather than a failure: the next format is tried.
+const X11_WRONG_PROPERTY_TYPE: &str = "incorrect type received from clipboard";
+
+/// Whether `error` only says the clipboard has nothing in the format that was asked for.
+fn no_clipboard_content(error: &arboard::Error) -> bool {
+    match error {
+        arboard::Error::ContentNotAvailable => true,
+        arboard::Error::Unknown { description } => description == X11_WRONG_PROPERTY_TYPE,
+        _ => false,
+    }
+}
+
 /// One OS clipboard read as [`clipboard_image`] takes it: no content in the format asked for is
 /// `None`, and any other failure, such as a busy clipboard or a broken pipe on Wayland, is the
 /// read's error.
 fn clipboard_read<T>(read: Result<T, arboard::Error>) -> Result<Option<T>, String> {
     match read {
         Ok(value) => Ok(Some(value)),
-        Err(arboard::Error::ContentNotAvailable) => Ok(None),
+        Err(error) if no_clipboard_content(&error) => Ok(None),
         Err(error) => Err(error.to_string()),
     }
+}
+
+#[cfg(target_os = "windows")]
+fn packed_windows_bitmap() -> Option<(u32, u32, Vec<u8>)> {
+    use clipboard_win::{Clipboard, formats::CF_DIBV5, raw};
+    use windows_dib::{HEADER_BYTES, PackedBgra};
+
+    if !clipboard_win::is_format_avail(CF_DIBV5) {
+        return None;
+    }
+    let clipboard = Clipboard::new().ok()?;
+    let length = raw::size(CF_DIBV5)?.get();
+    let mut header = [0; HEADER_BYTES];
+    if raw::get(CF_DIBV5, &mut header).ok()? != HEADER_BYTES {
+        return None;
+    }
+    let layout = PackedBgra::from_header(&header, length)?;
+    let logical_len = layout.byte_len();
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(logical_len).ok()?;
+    bytes.resize(logical_len, 0);
+    if raw::get(CF_DIBV5, &mut bytes).ok()? != logical_len {
+        return None;
+    }
+    drop(clipboard);
+    layout.decode(bytes)
 }
 
 /// Clipboard text as [`clipboard_image`] takes it: like [`clipboard_read`], except that text that
@@ -414,18 +574,21 @@ fn shell_word(s: &str) -> String {
 pub fn automation(workspace: Option<photocraft_automation::AuthorizedWorkspace>) -> photocraft_ui_egui::AutomationServices {
     let read = workspace.clone().map(|workspace| {
         Box::new(move |path: &str| {
-            let (bytes, save_path) = workspace.read_with_save_path(path).map_err(|error| error.to_string())?;
+            let (bytes, save_path) = workspace.read_with_save_path(path).map_err(photocraft_automation::AutomationError::into_engine_error)?;
             let name = Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or(path).to_string();
             Ok(photocraft_ui_egui::AutomationReadResult { name, bytes, save_path })
         }) as photocraft_ui_egui::AutomationReadFn
     });
     let write = workspace.clone().map(|workspace| {
-        Box::new(move |path: &str, bytes: &[u8]| workspace.write(path, bytes).map_err(|error| error.to_string())) as photocraft_ui_egui::AutomationWriteFn
+        Box::new(move |path: &str, bytes: &[u8]| workspace.write(path, bytes).map_err(photocraft_automation::AutomationError::into_engine_error))
+            as photocraft_ui_egui::AutomationWriteFn
     });
     let open_pcraft = workspace.clone().map(|workspace| {
         Box::new(move |path: &str| {
             let name = Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or(path).to_string();
-            let opened = crate::crash_guard::guard("Open", || workspace.open_pcraft(path).map_err(|e| e.to_string()))?;
+            let opened = crate::crash_guard::guard("Open", || Ok(workspace.open_pcraft(path)))
+                .map_err(photocraft_engine::EngineError::Other)?
+                .map_err(photocraft_automation::AutomationError::into_engine_error)?;
             Ok(opened.map(|doc| (name, doc)))
         }) as photocraft_ui_egui::AutomationOpenPcraftFn
     });
@@ -434,15 +597,16 @@ pub fn automation(workspace: Option<photocraft_automation::AuthorizedWorkspace>)
     });
     let save = workspace.clone().map(|workspace| {
         std::sync::Arc::new(move |doc: &Document, path: &str, settings: &photocraft_ui_egui::ExportSettings, ctl: &photocraft_ui_egui::jobs_ui::SaveCtl| {
-            save_through(doc, path, settings, ctl, |p, encoded, _| workspace.write_stream(p, &mut |w| encoded.write_to(w)).map_err(|e| e.to_string()))
-        }) as photocraft_ui_egui::SaveFileFn
+            save_through(doc, path, settings, ctl, |p, encoded, _| {
+                workspace.write_stream(p, &mut |w| encoded.write_to(w)).map_err(photocraft_automation::AutomationError::into_engine_error)
+            })
+        }) as photocraft_ui_egui::AutomationSaveFn
     });
     let step: photocraft_ui_egui::AutomationAuthorizeFn = photocraft_automation::workspace::authorize_desktop_engine_step;
     let authorize = workspace.is_some().then_some(step);
     let command = workspace.map(|_| {
-        Box::new(|id: &str, params: &serde_json::Value| {
-            photocraft_automation::workspace::authorize_desktop_engine_command(id, params).map_err(|error| error.to_string())
-        }) as photocraft_ui_egui::AutomationCommandFn
+        Box::new(|id: &str, params: &serde_json::Value| photocraft_automation::workspace::authorize_desktop_engine_step(id, params))
+            as photocraft_ui_egui::AutomationCommandFn
     });
     photocraft_ui_egui::AutomationServices { read, write, open_pcraft, locate, save, command, authorize }
 }
@@ -459,18 +623,26 @@ pub fn agent_automation(settings: &craft::automation::agents::AgentSettings) -> 
     }
 }
 
+fn import_native(name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions) -> photocraft_engine::Result<(Document, Vec<String>)> {
+    crate::crash_guard::guard("Open", || Ok(photocraft_io::import_with_options(name, bytes, opts)))
+        .map_err(photocraft_engine::EngineError::Other)?
+        .map(|result| (result.document, result.warnings))
+        .map_err(|error| photocraft_automation::AutomationError::from(error).into_engine_error())
+}
+
 /// Every native service. `wake` requests a repaint from any thread; the file panels answer through it.
-pub fn native(automation: Option<photocraft_automation::AuthorizedWorkspace>, wake: craft::dialogs::Wake) -> Services {
+/// `settings` is the opened [`settings_store`].
+pub fn native(
+    automation: Option<photocraft_automation::AuthorizedWorkspace>,
+    wake: craft::dialogs::Wake,
+    settings: (craft::settings::SettingsStore<photocraft_engine::prefs::SavedPrefs>, craft::settings::LoadReport),
+) -> Services {
     let (files, file_panels) = craft::dialogs::service::FileService::new(wake);
     let clip: Rc<RefCell<Option<arboard::Clipboard>>> = Rc::default();
     let clip_unreadable: Rc<Cell<bool>> = Rc::default();
     let automation = self::automation(automation);
     Services {
-        import: Some(Box::new(|name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions| {
-            crate::crash_guard::guard("Open", || {
-                photocraft_io::import_with_options(name, bytes, opts).map(|r| (r.document, r.warnings)).map_err(|e| e.to_string())
-            })
-        })),
+        import: Some(Box::new(|name, bytes, opts| import_native(name, bytes, opts).map_err(|error| error.to_string()))),
         export: Some(Box::new(|doc: &Document, path: &str, settings: &photocraft_ui_egui::ExportSettings| {
             let opts = export_options(settings);
             crate::crash_guard::guard("Export", || photocraft_io::export(doc, path, &opts).map(|r| (r.bytes, r.warnings)).map_err(|e| e.to_string()))
@@ -478,8 +650,10 @@ pub fn native(automation: Option<photocraft_automation::AuthorizedWorkspace>, wa
         save_file: Some(Arc::new(save_file)),
         files: Some(Arc::new(files)),
         file_panels: Some(file_panels),
-        settings: Some(settings_store()),
+        settings: Some(settings),
         write: Some(Box::new(|path: &str, bytes: &[u8]| write_atomic(Path::new(path), bytes))),
+        write_new: Some(Box::new(|path, bytes| photocraft_format::write_export_noreplace(Path::new(path), bytes).map_err(|e| format!("{path}: {e}")))),
+        trash: Some(Box::new(|path: &str| craft::platform::trash::move_to_trash(Path::new(path)))),
         file_stamp: Some(Box::new(|path: &str| {
             // Follows a symlink, as Save writes through it to the file it points at.
             let meta = std::fs::metadata(path).ok()?;
@@ -487,6 +661,7 @@ pub fn native(automation: Option<photocraft_automation::AuthorizedWorkspace>, wa
         })),
         same_file: Some(Box::new(|a: &str, b: &str| same_entry(Path::new(a), Path::new(b), same_file))),
         automation_read: automation.read,
+        automation_import: Some(import_native),
         automation_write: automation.write,
         automation_open_pcraft: automation.open_pcraft,
         automation_locate: automation.locate,
@@ -524,20 +699,27 @@ pub fn native(automation: Option<photocraft_automation::AuthorizedWorkspace>, wa
                         slot.insert(opened.map_err(|e| e.to_string())?)
                     }
                 };
+                #[cfg(target_os = "linux")]
+                let file_list = x11_clipboard_has_uri_list();
+                #[cfg(not(target_os = "linux"))]
+                let file_list = None;
                 clipboard_image(
                     cb,
-                    |cb| clipboard_read(cb.get().file_list()),
+                    |cb| read_file_list(file_list, || cb.get().file_list()),
                     |cb| match cb.get_image() {
                         Ok(img) => Ok(Some((img.width as u32, img.height as u32, img.bytes.into_owned()))),
                         Err(error) => {
+                            #[cfg(target_os = "windows")]
+                            if matches!(error, arboard::Error::ConversionFailure)
+                                && let Some(image) = packed_windows_bitmap()
+                            {
+                                return Ok(Some(image));
+                            }
                             #[cfg(target_os = "linux")]
                             if let Some(image) = wayland_clipboard_image() {
                                 return Ok(Some(image));
                             }
-                            match error {
-                                arboard::Error::ContentNotAvailable => Ok(None),
-                                _ => Err(error.to_string()),
-                            }
+                            clipboard_read::<(u32, u32, Vec<u8>)>(Err(error))
                         }
                     },
                     |cb| clipboard_text(cb.get_text()),

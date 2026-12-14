@@ -332,6 +332,7 @@ pub(crate) fn csample(depth: SampleType) -> CSample {
 }
 
 /// Builds the document tree bottom-to-top (stack.xml lists the topmost node first).
+/// The tile writer copies pixels, so matching images can be borrowed.
 fn build(nodes: Vec<Node>, images: &[Image], fmt: PixelFormat, budget: &mut usize, ctl: &Interrupt<'_>) -> Result<Vec<Layer>> {
     let mut out = Vec::with_capacity(nodes.len());
     for node in nodes.into_iter().rev() {
@@ -341,7 +342,7 @@ fn build(nodes: Vec<Node>, images: &[Image], fmt: PixelFormat, budget: &mut usiz
                 let mut surface = Surface::new(fmt);
                 if let Some(image) = image.and_then(|i| images.get(i)) {
                     let (w, h) = image.dimensions();
-                    let px = image.convert(ChannelLayout::Rgba, csample(fmt.sample));
+                    let px = image.converted(ChannelLayout::Rgba, csample(fmt.sample));
                     let rect = Rect::new(x, y, x.saturating_add(w as i32), y.saturating_add(h as i32));
                     if rect.width() != w || rect.height() != h || px.data().len() != (w as usize) * (h as usize) * fmt.bytes_per_pixel() {
                         return Err(invalid("layer image does not fit its position"));
@@ -508,6 +509,12 @@ impl Writer<'_> {
         }
         if layer.clipped {
             self.warnings.layer(&layer.name, "OpenRaster has no clipping masks; these layers were saved unclipped");
+        }
+        if layer.excluded_channels != 0 {
+            self.warnings.layer(&layer.name, "OpenRaster drops channel blending restrictions from editable layers");
+        }
+        if !layer.blend_if.is_default() {
+            self.warnings.layer(&layer.name, "OpenRaster drops Blend If settings from editable layers");
         }
         if !layer.effects.items.is_empty() || layer.effects.psd_raw.is_some() {
             self.warnings.layer(&layer.name, "layer styles are not saved to OpenRaster");

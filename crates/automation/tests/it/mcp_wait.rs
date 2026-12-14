@@ -8,6 +8,7 @@ use photocraft_automation::security::{AuthStep, ServerHandshake};
 use photocraft_automation::{Backend, BridgeClient, PhotocraftMcp};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines};
+use tokio::sync::oneshot;
 
 struct Wire {
     input: DuplexStream,
@@ -68,6 +69,22 @@ impl Wire {
 
     async fn cancel(&mut self, id: u64) {
         self.send(json!({"jsonrpc":"2.0", "method":"notifications/cancelled", "params":{"requestId":id}})).await;
+    }
+
+    async fn cancel_and_ping(&mut self, id: u64) {
+        self.cancel(id).await;
+        self.send(json!({"jsonrpc":"2.0", "id":99, "method":"ping"})).await;
+        bounded(async {
+            loop {
+                let reply = self.next().await;
+                assert_ne!(reply["id"], id, "cancelled request answered: {reply}");
+                if reply["id"] == 99 {
+                    assert!(reply.get("result").is_some(), "ping failed: {reply}");
+                    break;
+                }
+            }
+        })
+        .await;
     }
 
     /// Poll `jobs_list` until no job runs; `cancelled` must never be answered.
@@ -149,7 +166,11 @@ async fn a_waited_command_reports_progress_serves_other_calls_and_cancels_cleanl
 
 #[tokio::test(flavor = "multi_thread")]
 async fn cancelling_a_batch_cancels_its_waited_step_and_runs_no_later_step() {
-    let mut wire = Wire::start(PhotocraftMcp::headless()).await;
+    let session = Arc::new(Mutex::new(photocraft_automation::headless::Headless::new()));
+    let mut wire = Wire::start(PhotocraftMcp::with_backend(Backend::Headless(session.clone()))).await;
+    // Every call holds a clone of the session until it returns, and a batch holds one for its
+    // whole run (the target it pinned), so the count is back here once no call is running.
+    let idle = Arc::strong_count(&session);
     wire.big_document().await;
     let before = wire.history(4).await;
 
@@ -158,8 +179,13 @@ async fn cancelling_a_batch_cancels_its_waited_step_and_runs_no_later_step() {
     assert!(wire.first_progress(5, "batch", 2.0).await < 1.0, "still in the first step");
     wire.cancel(5).await;
     wire.settle(6, 5).await;
-    // Give a (wrongly) continuing batch time to start its next step.
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    // The cancelled batch never answers, so its end is not visible on the wire: wait until it
+    // has returned, after which a (wrongly) continuing batch has run its next step.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Arc::strong_count(&session) != idle {
+        assert!(Instant::now() < deadline, "the cancelled batch never returned");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     assert_eq!(wire.history(1000).await, before, "neither the blur nor the later step ran");
     wire.finish().await;
 }
@@ -181,6 +207,26 @@ struct FakeApp {
     started: Option<Instant>,
     cancelled: bool,
     log: Vec<Value>,
+    gate: Option<ReplyGate>,
+}
+
+struct ReplyGate {
+    method: &'static str,
+    received: oneshot::Sender<()>,
+    release: oneshot::Receiver<()>,
+}
+
+async fn bounded<T>(future: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(10), future).await.expect("fixture timed out")
+}
+
+async fn until(done: impl Fn() -> bool) {
+    bounded(async {
+        while !done() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
 }
 
 /// Answer the bridge's challenge authentication on one fake-app connection, frame by frame, as
@@ -213,6 +259,7 @@ impl FakeApp {
             started: None,
             cancelled: false,
             log: Vec::new(),
+            gate: None,
         }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap().to_string();
@@ -226,7 +273,17 @@ impl FakeApp {
                     assert!(authenticate(&mut lines, &mut write).await, "each connection must authenticate");
                     while let Ok(Some(line)) = lines.next_line().await {
                         let request: Value = serde_json::from_str(&line).unwrap();
-                        let Some((result, after)) = app.lock().unwrap().answer(&request) else { return };
+                        let (answer, gate) = {
+                            let mut app = app.lock().unwrap();
+                            let answer = app.answer(&request);
+                            let gate = app.gate.take_if(|gate| request["method"] == gate.method);
+                            (answer, gate)
+                        };
+                        let Some((result, after)) = answer else { return };
+                        if let Some(gate) = gate {
+                            gate.received.send(()).unwrap();
+                            tokio::time::timeout(Duration::from_secs(30), gate.release).await.unwrap().unwrap();
+                        }
                         tokio::time::sleep(after).await;
                         let reply = json!({"id": request["id"], "ok": true, "result": result});
                         if write.write_all(format!("{reply}\n").as_bytes()).await.is_err() {
@@ -279,6 +336,13 @@ impl FakeApp {
         Some((result, Duration::ZERO))
     }
 
+    fn gate_reply(app: &Mutex<FakeApp>, method: &'static str) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (received, receipt) = oneshot::channel();
+        let (release, released) = oneshot::channel();
+        app.lock().unwrap().gate = Some(ReplyGate { method, received, release: released });
+        (receipt, release)
+    }
+
     /// The logged requests for `method`.
     fn sent(app: &Mutex<FakeApp>, method: &str) -> Vec<Value> {
         app.lock().unwrap().log.iter().filter(|r| r["method"] == method).map(|r| r["params"].clone()).collect()
@@ -288,6 +352,59 @@ impl FakeApp {
 /// An MCP server bridged to `addr` whose every call times out after 300ms.
 fn bridged(addr: &str) -> PhotocraftMcp {
     PhotocraftMcp::with_backend(Backend::Bridge(Arc::new(BridgeClient::new(addr, TOKEN).unwrap().with_timeout(Duration::from_millis(300)))))
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cancelling_a_queued_bridge_edit_keeps_it_off_the_wire() {
+    for command in ["layer.new.layer", "view.zoomIn"] {
+        let (addr, app) = FakeApp::serve(Duration::from_secs(600), false).await;
+        let (received, release) = FakeApp::gate_reply(&app, "engine.execute");
+        let bridge = Arc::new(BridgeClient::new(&addr, TOKEN).unwrap());
+        let mut wire = Wire::start(PhotocraftMcp::with_backend(Backend::Bridge(bridge.clone()))).await;
+        let idle = Arc::strong_count(&bridge);
+        wire.call(5, "command_run", json!({"id": "file.new"}), None).await;
+        bounded(received).await.unwrap();
+        let held = Arc::strong_count(&bridge);
+        assert!(held > idle);
+
+        let edit = json!({"id": command});
+        wire.call(6, "command_run", edit.clone(), None).await;
+        // On this runtime the new reference is visible only after the handler yields at
+        // the occupied connection lock. The holder's reply is still gated.
+        until(|| Arc::strong_count(&bridge) > held).await;
+        wire.cancel_and_ping(6).await;
+        release.send(()).unwrap();
+        bounded(wire.reply(5, Some(6))).await;
+        until(|| Arc::strong_count(&bridge) == idle).await;
+        assert_eq!(FakeApp::sent(&app, "engine.execute").len(), 1, "{command} reached the desktop after cancellation");
+
+        wire.call(7, "command_run", edit, None).await;
+        bounded(wire.reply(7, Some(6))).await;
+        let edits = FakeApp::sent(&app, "engine.execute");
+        assert_eq!(edits.len(), 2);
+        assert_eq!(edits[1]["command"], command);
+        wire.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn cancelling_before_the_start_reply_cancels_the_job_as_soon_as_its_id_arrives() {
+    let (addr, app) = FakeApp::serve(Duration::from_secs(600), false).await;
+    let (received, release) = FakeApp::gate_reply(&app, "engine.execute");
+    let bridge = Arc::new(BridgeClient::new(&addr, TOKEN).unwrap());
+    let mut wire = Wire::start(PhotocraftMcp::with_backend(Backend::Bridge(bridge.clone()))).await;
+    let idle = Arc::strong_count(&bridge);
+    wire.call(5, "command_run", BLUR(), None).await;
+    bounded(received).await.unwrap();
+    assert!(Arc::strong_count(&bridge) > idle);
+    wire.cancel_and_ping(5).await;
+    release.send(()).unwrap();
+    until(|| Arc::strong_count(&bridge) == idle).await;
+
+    assert_eq!(FakeApp::sent(&app, "jobs.cancel"), [json!({"job": 7})]);
+    assert_eq!(FakeApp::sent(&app, "engine.execute").len(), 1);
+    assert!(FakeApp::sent(&app, "jobs.list").is_empty());
+    wire.finish().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

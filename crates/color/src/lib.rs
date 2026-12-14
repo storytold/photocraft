@@ -18,7 +18,24 @@ pub fn dither_noise(x: i32, y: i32) -> f32 {
     h ^= h >> 15;
     h = h.wrapping_mul(0x2C1B_3C6D);
     h ^= h >> 12;
-    f32::from((h & 0xFFFF) as u16) / 65535.0
+    f32::from((h & 0xFFFF) as u16) / 65536.0
+}
+
+/// Whether Dissolve paints the pixel at canvas position `(x, y)` with `strength` (opacity times
+/// the source alpha, 0..1). Every position has one fixed threshold level 1..=255 from
+/// [`dither_noise`]; the pixel is painted when the level fits `round(strength × 255)`, so a pixel
+/// painted at one strength is painted at every higher one and full strength paints all. The
+/// Gradient tool and Edit > Fill share it, so the same whole-percent opacity paints the same pixels.
+///
+/// ```
+/// use photocraft_color::dissolve_paints;
+/// assert!(dissolve_paints(3, 4, 1.0));
+/// assert!(!dissolve_paints(3, 4, 0.0));
+/// ```
+pub fn dissolve_paints(x: i32, y: i32, strength: f32) -> bool {
+    // The small bias keeps exact halves rounding up despite f32 error (0.1 × 255 = 25.5).
+    let level = (strength.clamp(0.0, 1.0) * 255.0 + 0.5 + 1e-4).floor();
+    (dither_noise(x, y) * 255.0).floor() + 1.0 <= level
 }
 
 use serde::{Deserialize, Serialize};
@@ -224,6 +241,16 @@ impl Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dither_noise_keeps_the_largest_hash_below_one() {
+        // This position hashes to 65535: a full-opacity probability must still include it.
+        assert_eq!(dither_noise(8, 246), 65535.0 / 65536.0);
+        assert_eq!(dither_noise(0, 0), 0.0);
+        for (x, y) in [(8, 246), (-8, -246), (i32::MIN, i32::MAX), (i32::MAX, i32::MIN)] {
+            assert!((0.0..1.0).contains(&dither_noise(x, y)));
+        }
+    }
 
     #[test]
     fn colors_convert_into_a_document_mode() {
