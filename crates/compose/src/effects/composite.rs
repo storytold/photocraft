@@ -417,7 +417,7 @@ struct EffectPass<'a> {
     /// render rect).
     sb: Rect,
     /// The box a Gradient Overlay aligned with the layer spans: the pixels at least half opaque
-    /// of an 8-bit pixel layer, else `sb` ([`crate::gradient_overlay_frame_in`]).
+    /// of an 8- or 16-bit pixel layer, else `sb` ([`crate::gradient_overlay_frame_in`]).
     gb: Rect,
     /// Linked patterns tile from the effects reference point (else the layer's top-left).
     anchor: (f64, f64),

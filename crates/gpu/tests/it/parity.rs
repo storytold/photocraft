@@ -1605,7 +1605,7 @@ fn gradient_overlay_centre_gpu_matches_cpu() {
 
 /// #14910: with Align with Layer on, the GPU lays a Gradient Overlay out over the 8-bit layer's
 /// half-opaque pixels like the CPU (squares at 100 % and N %, the box grows only from N = 50 on),
-/// and at 16 bit over every visible pixel as before.
+/// at 16 bit the same way (#16805), and at 32 bit over every visible pixel as before.
 #[test]
 fn gradient_overlay_half_opaque_box_gpu_matches_cpu() {
     let Some(mut g) = gpu() else { return };
@@ -1623,7 +1623,10 @@ fn gradient_overlay_half_opaque_box_gpu_matches_cpu() {
         (SampleType::U8, 10.0, [0u8, 128, 249]),
         (SampleType::U8, 49.0, [0, 128, 249]),
         (SampleType::U8, 50.0, [0, 26, 50]),
-        (SampleType::U16, 10.0, [0, 26, 50]),
+        (SampleType::U16, 10.0, [0, 128, 249]),
+        (SampleType::U16, 49.0, [0, 128, 249]),
+        (SampleType::U16, 50.0, [0, 26, 50]),
+        (SampleType::F32, 10.0, [0, 26, 50]),
     ] {
         let mut doc = Document::new("Gradient overlay box", Size::new(240, 120), ColorMode::Rgb, depth);
         doc.layers.push(Layer::new("Background", LayerContent::Fill(Fill::Solid(Color::WHITE))));

@@ -151,6 +151,9 @@ struct ShownFacts<'a> {
     move_transform_controls: bool,
     extras: crate::state::Extras,
     view: &'a crate::view_cmds::ViewOptions,
+    /// View › Pixel Aspect Ratio lists the saved ratios as items of their own (#9950).
+    /// Each saved ratio's name and the bits of its factor.
+    custom_pars: Vec<(&'a str, u32)>,
     artboard_names_hidden: bool,
     /// The options, status, menu and contextual task bars.
     bars: (bool, bool, bool, bool),
@@ -192,6 +195,7 @@ impl<'a> MenuFacts<'a> {
                 move_transform_controls: ui.tool_options.move_show_transform,
                 extras: ui.extras,
                 view: &ui.view,
+                custom_pars: ui.shell.custom_pars.iter().map(|c| (c.name.as_str(), c.ratio.to_bits())).collect(),
                 artboard_names_hidden: prefs.artboard_names_hidden,
                 bars: (ui.panels.options_bar, ui.panels.status_bar, ui.panels.menu_bar, ui.panels.context_task_bar),
                 palette: ui.palette.open,

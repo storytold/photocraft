@@ -822,11 +822,12 @@ fn with_text_layer<R>(s: &mut Session, p: &Value, label: &str, f: impl FnOnce(&m
     // The Type tool's provisional "Layer N" stays until the commit names the layer, even when the
     // text reads "Layer 1" for a moment (#12047).
     let provisional = s.active().is_some_and(|d| d.provisional_names.contains(&id));
+    let given = s.active().and_then(|d| d.provisional_given.get(&id)).cloned();
     let mut named = None;
     let (r, damage) = s.edit(label, |doc, _| {
         let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-        let auto_named = !provisional && is_auto_named(l, typed.as_deref());
+        let auto_named = !provisional && (is_auto_named(l, typed.as_deref()) || is_restored_provisional(l, given.as_deref(), typed.as_deref()));
         let LayerContent::Text(t) = &mut l.content else {
             return Err(EngineError::Other(format!("layer {} is {} {} layer, not a type layer", id.0, l.content.article(), l.content.kind_name())));
         };
@@ -963,6 +964,13 @@ pub(crate) fn is_auto_named(l: &Layer, typed: Option<&str>) -> bool {
     // name the previous rule gave counts too (#12047).
     let is_copy_of = |root: &str| copy_root(&l.name).is_some_and(|r| r == copy_root(root).unwrap_or(root));
     l.name == auto || l.name == previous || (typed != Some(l.name.as_str()) && (is_copy_of(&auto) || is_copy_of(&previous)))
+}
+
+/// Whether a type layer reads the provisional "Layer N" name the Type tool gave it (`given`) again,
+/// as Undo can leave it after the first commit named it. It has no text-derived name then, so it
+/// follows its text like an automatic name, unless the user typed that name (`typed`, #12047).
+pub(crate) fn is_restored_provisional(l: &Layer, given: Option<&str>, typed: Option<&str>) -> bool {
+    matches!(l.content, LayerContent::Text(_)) && given == Some(l.name.as_str()) && typed != Some(l.name.as_str())
 }
 
 /// The name the user last gave layer `id` in the active document, if any (see
@@ -1221,6 +1229,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     if p.get("provisionalName").and_then(Value::as_bool) == Some(true) {
                         if let Some(d) = s.active_mut() {
                             d.provisional_names.insert(id);
+                            d.provisional_given.insert(id, given);
                         }
                     } else {
                         note_typed_name(s, id, &given);

@@ -33,6 +33,9 @@ mod quick_mask_multichannel_target_tests;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod calculations_new_document_tests;
+
 // ---------------------------------------------------------------------------------------------
 // Enabled predicates
 
