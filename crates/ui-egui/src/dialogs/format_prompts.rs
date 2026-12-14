@@ -87,14 +87,15 @@ pub fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
             if let Some(token) = save.action_token {
                 crate::actions::abandoned(app, token);
             }
-            canceled(app)
+            canceled(app, save.record)
         }
     }
 }
 
-/// The save was canceled: nothing is written.
-fn canceled(app: &mut PhotocraftApp) {
-    app.ui.status = tl!("Save canceled").into();
+/// The save was canceled: nothing is written. File › Package never started a save, so it says
+/// the package was canceled.
+fn canceled(app: &mut PhotocraftApp, record: &str) {
+    app.ui.status = if record == "file.package" { tl!("Package canceled").into() } else { tl!("Save canceled").into() };
     app.ui.status_error = false;
 }
 

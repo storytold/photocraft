@@ -1075,6 +1075,8 @@ pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command:
             .ok_or_else(|| "file.package: missing `dir`".to_owned())
             .and_then(|dir| crate::tiff_options_ui::park_package(app, dir.to_owned(), token))
             .inspect_err(|_| abandon(app, token))?;
+        // `finish` never runs for this package, so the confirmed form is remembered here.
+        result.remember(ctx);
         return Ok(json!({"dialog": dialog.value().to_string()}));
     }
     finish(app, ctx, command, params, &captured, &result, token)
