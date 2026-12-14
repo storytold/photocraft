@@ -30,7 +30,7 @@ pub fn document_area(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     crate::panels::status_bar::document_area_status(app, ui);
     crate::transform_tool::poll_preview(app, ui.ctx());
     // Files the OS drops on the main window outside the tab strip: the Home screen has no other target (#16588).
-    let dropped = super::window_drop::take(ui, ui.max_rect());
+    let dropped = super::window_drop::take(app, ui, ui.max_rect());
     if crate::jobs_ui::batch_preview(app, ui) {
         // The preview replaces the tabs: a floating window dropped meanwhile docks nowhere (#16415).
         app.dock_drop_rect = None;

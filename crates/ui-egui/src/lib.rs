@@ -469,6 +469,9 @@ pub struct PhotocraftApp {
     pub(crate) drop_canvas_rect: Option<egui::Rect>,
     /// Fallback-layer floating document canvases shown in the main viewport last frame, in back-to-front order.
     pub(crate) drop_floating_canvases: Vec<crate::canvas::document_windows::FloatingDropCanvas>,
+    /// The viewport currently owning an in-progress OS file hover or drop, so `ViewportId::ROOT`
+    /// cannot steal drops belonging to a native floating document window.
+    pub(crate) os_drop_viewport: Option<crate::canvas::window_drop::OsDropOwner>,
     /// Where a floating document window's title bar dropped docks its document, in the main window's points, as of
     /// the last frame: the document tab strip, or a band of its height at the top of the document area (#16415).
     pub(crate) dock_drop_rect: Option<egui::Rect>,

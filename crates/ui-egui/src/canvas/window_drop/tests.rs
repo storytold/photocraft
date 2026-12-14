@@ -503,3 +503,35 @@ fn a_drop_on_an_inactive_floating_document_commits_the_previous_document_s_trans
     assert_eq!(doc_names(&h), vec!["doc-1.png".to_string(), "doc-2.png".to_string()]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn root_window_drop_yields_while_a_child_viewport_owns_an_os_drop() {
+    use super::{OsDropOwner, allow_window_drop};
+
+    let root = egui::ViewportId::ROOT;
+    let child = egui::ViewportId::from_hash_of("floating-doc-window");
+    let mut owner: Option<OsDropOwner> = None;
+
+    // 1. Child viewport claims hover; ROOT must yield even if ROOT also sees hovered files
+    //    (e.g. overlapping native windows) or runs on the next pass with no raw files.
+    assert!(allow_window_drop(&mut owner, child, true, false));
+    assert!(!allow_window_drop(&mut owner, root, true, false), "ROOT must not overwrite child hover");
+    assert!(!allow_window_drop(&mut owner, root, false, false), "ROOT must stay blocked while child hovers");
+
+    // 2. Child receives the drop; ROOT remains blocked on subsequent passes while the drop resolves.
+    assert!(allow_window_drop(&mut owner, child, false, true));
+    assert!(!allow_window_drop(&mut owner, root, false, true), "ROOT must not steal active child drop");
+    assert!(allow_window_drop(&mut owner, child, false, false), "child may still collect resolved drop");
+
+    // 3. Clearing ownership (as window_drop::take does when the drop is delivered) restores ROOT.
+    owner = None;
+    assert!(allow_window_drop(&mut owner, root, true, false));
+    assert!(allow_window_drop(&mut owner, root, false, true));
+
+    // 4. If a child hover is cancelled without a drop, stale ownership expires and ROOT recovers.
+    owner = None;
+    assert!(allow_window_drop(&mut owner, child, true, false));
+    assert!(!allow_window_drop(&mut owner, root, false, false));
+    assert!(!allow_window_drop(&mut owner, root, false, false));
+    assert!(allow_window_drop(&mut owner, root, false, false), "stale child ownership expires");
+}

@@ -72,25 +72,7 @@ impl Component for WindowFiles {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
-        let vp = cx.ctx.viewport_id();
-        let has_raw = cx.ctx.input(|i| !i.raw.hovered_files.is_empty() || !i.raw.dropped_files.is_empty());
-        let owner_key = egui::Id::unique("photocraft::os_drop_viewport");
-        let allowed = cx.ctx.data_mut(|d| {
-            if has_raw {
-                d.insert_temp(owner_key, vp);
-            }
-            let owner = d.get_temp::<egui::ViewportId>(owner_key);
-            owner.is_none() || owner == Some(vp)
-        });
-        if !allowed {
-            return;
-        }
         self.dropped = cx.window_drop_target::<OsFiles, _>(&WholeWindow::new(cx.rect));
-        if self.dropped.is_some() {
-            cx.ctx.data_mut(|d| {
-                d.remove::<egui::ViewportId>(owner_key);
-            });
-        }
     }
 
     fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
@@ -102,10 +84,93 @@ impl Component for WindowFiles {
     }
 }
 
+/// The viewport that currently owns an in-progress OS file hover or drop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OsDropOwner {
+    viewport: egui::ViewportId,
+    /// `true` once `viewport` saw `raw.dropped_files` (rather than hover only).
+    dropping: bool,
+    /// Passes seen without raw OS files since `viewport` last reported them.
+    idle_passes: u8,
+}
+
+/// Updates OS drop viewport ownership and reports whether `vp` may register its catch-all
+/// [`WindowFiles`] target in this pass.
+///
+/// A non-root floating window takes priority over `ViewportId::ROOT` while hovering or dropping
+/// so `ROOT` cannot steal or duplicate a drop targeting an overlapping native floating window.
+pub(crate) fn allow_window_drop(owner: &mut Option<OsDropOwner>, vp: egui::ViewportId, has_hovered: bool, has_dropped: bool) -> bool {
+    let is_root = vp == egui::ViewportId::ROOT;
+    if !is_root {
+        if has_dropped {
+            *owner = Some(OsDropOwner { viewport: vp, dropping: true, idle_passes: 0 });
+            return true;
+        }
+        if has_hovered {
+            if let Some(current) = *owner
+                && current.viewport != vp
+                && current.dropping
+            {
+                return false;
+            }
+            *owner = Some(OsDropOwner { viewport: vp, dropping: false, idle_passes: 0 });
+            return true;
+        }
+        return match owner {
+            Some(current) if current.viewport == vp => {
+                current.idle_passes = current.idle_passes.saturating_add(1);
+                if current.idle_passes > 2 {
+                    *owner = None;
+                }
+                true
+            }
+            None => true,
+            Some(_) => false,
+        };
+    }
+
+    // `ViewportId::ROOT` must yield while a native child viewport owns an active hover or drop.
+    if let Some(current) = owner
+        && current.viewport != egui::ViewportId::ROOT
+    {
+        if has_dropped && !current.dropping {
+            *owner = Some(OsDropOwner { viewport: vp, dropping: true, idle_passes: 0 });
+            return true;
+        }
+        current.idle_passes = current.idle_passes.saturating_add(1);
+        if current.idle_passes > 2 {
+            *owner = None;
+        } else {
+            return false;
+        }
+    }
+
+    if has_dropped {
+        *owner = Some(OsDropOwner { viewport: vp, dropping: true, idle_passes: 0 });
+    } else if has_hovered {
+        *owner = Some(OsDropOwner { viewport: vp, dropping: false, idle_passes: 0 });
+    } else if let Some(current) = owner {
+        current.idle_passes = current.idle_passes.saturating_add(1);
+        if current.idle_passes > 2 {
+            *owner = None;
+        }
+    }
+    true
+}
+
 /// Registers the target over `rect` (the document area, which the drop mark outlines) for this pass and returns the
 /// files dropped on the window that no other target took.
-pub(super) fn take(ui: &mut egui::Ui, rect: Rect) -> Option<OsFiles> {
-    WindowFiles::new(tl!("Drop files to open them")).show_at(ui, rect).dropped
+pub(super) fn take(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect) -> Option<OsFiles> {
+    let vp = ui.ctx().viewport_id();
+    let (has_hovered, has_dropped) = ui.ctx().input(|i| (!i.raw.hovered_files.is_empty(), !i.raw.dropped_files.is_empty()));
+    if !allow_window_drop(&mut app.os_drop_viewport, vp, has_hovered, has_dropped) {
+        return None;
+    }
+    let dropped = WindowFiles::new(tl!("Drop files to open them")).show_at(ui, rect).dropped;
+    if dropped.is_some() {
+        app.os_drop_viewport = None;
+    }
+    dropped
 }
 
 /// Opens or places `files`, by where the pointer is now ([`PhotocraftApp::drop_to`]): on the shown canvas they are
