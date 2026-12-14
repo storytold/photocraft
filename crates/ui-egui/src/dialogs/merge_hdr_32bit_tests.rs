@@ -502,11 +502,27 @@ fn rapid_mode_switches_discard_canceled_work_and_clear_readiness_for_a_new_gener
     use egui::accesskit::Role;
     use std::sync::mpsc::{Receiver, TryRecvError};
 
+    fn pointer_click(h: &mut Harness<'static, Box<PhotocraftApp>>, pos: egui::Pos2) {
+        // As in the existing greyed-mode picker trials: render the press and release separately.
+        h.event(egui::Event::PointerMoved(pos));
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            h.run_steps(3);
+        }
+    }
     fn pick(h: &mut Harness<'static, Box<PhotocraftApp>>, option: &str) {
-        h.get_by_role_and_label(Role::ComboBox, "Mode").click();
-        h.run_steps(3);
-        h.get_by_role_and_label(Role::ListBoxOption, option).click();
-        h.run_steps(3);
+        let pos = h.get_by_role_and_label(Role::ComboBox, "Mode").rect().center();
+        pointer_click(h, pos);
+        // Assert the actual Mode popup exists, then choose only from its own options.
+        let popup = h.get_by_role_and_label(Role::ListBox, "Mode");
+        let pos = popup
+            .children_recursive()
+            .find(|node| node.accesskit_node().role() == Role::ListBoxOption && node.accesskit_node().label().as_deref() == Some(option))
+            .expect("the Mode popup contains the requested depth")
+            .rect()
+            .center();
+        pointer_click(h, pos);
+        assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Mode").accesskit_node().value().as_deref(), Some(option));
     }
     fn started(h: &mut Harness<'static, Box<PhotocraftApp>>, receiver: &Receiver<photocraft_engine::jobs::JobCtx>) -> photocraft_engine::jobs::JobCtx {
         let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -545,8 +561,9 @@ fn rapid_mode_switches_discard_canceled_work_and_clear_readiness_for_a_new_gener
 
     // A previously ready cache must also clear while changed source settings prepare their next generation.
     pick(&mut h, "16 Bit");
-    h.get_by_role_and_label(Role::CheckBox, "Remove Ghosts").click();
-    h.run_steps(3);
+    let pos = h.get_by_role_and_label(Role::CheckBox, "Remove Ghosts").rect().center();
+    pointer_click(&mut h, pos);
+    assert_eq!(values(h.state(), id).bool("removeGhosts"), Some(true));
     let (release_third, third) = hdr::hold_next_preview(&h.ctx);
     pick(&mut h, "32 Bit");
     let third_job = started(&mut h, &third);
