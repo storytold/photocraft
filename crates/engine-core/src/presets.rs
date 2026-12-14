@@ -149,6 +149,8 @@ pub struct PresetState {
     pub tool_presets: Vec<tools::ToolPreset>,
     /// Tool Presets › Sort by Tool is on: the list is in tool order, and new presets go to their sorted place.
     pub tool_presets_sorted: bool,
+    /// Tool Presets › Save Tool Presets…: the files saved there, oldest first; the panel menu lists them by name.
+    pub tool_preset_sets: Vec<String>,
     /// File › New: named snapshots, separate from the name of the document being created.
     pub documents: Vec<crate::document_preset_cmds::DocumentPreset>,
     /// File › New › Recent: the settings of documents recently created there, newest first.
@@ -182,6 +184,7 @@ impl Default for PresetState {
             pattern: None,
             tool_presets: tools::builtin(),
             tool_presets_sorted: false,
+            tool_preset_sets: Vec::new(),
             documents: Vec::new(),
             recent_documents: Vec::new(),
             export_presets: Vec::new(),
@@ -215,6 +218,8 @@ struct Persisted {
     tool_presets: Option<Value>,
     #[serde(default)]
     tool_presets_sorted: Option<bool>,
+    #[serde(default)]
+    tool_preset_sets: Option<Vec<String>>,
     // Read this set independently: a bad entry must not discard the other preset kinds.
     #[serde(default)]
     documents: Option<Value>,
@@ -295,6 +300,7 @@ impl PresetState {
             pattern: self.pattern.clone(),
             tool_presets: keep(&self.tool_presets, builtin.map(|b| &b.tool_presets)).map(|t| json!(t)),
             tool_presets_sorted: Some(self.tool_presets_sorted),
+            tool_preset_sets: Some(self.tool_preset_sets.clone()),
             documents: Some(json!(self.documents)),
             recent_documents: Some(json!(self.recent_documents)),
             export_presets: Some(json!(self.export_presets)),
@@ -367,6 +373,7 @@ impl PresetsExt for Session {
             pattern: take(&mut m, "pattern"),
             tool_presets: take(&mut m, "tool_presets"),
             tool_presets_sorted: take(&mut m, "tool_presets_sorted"),
+            tool_preset_sets: take(&mut m, "tool_preset_sets"),
             documents: take(&mut m, "documents"),
             recent_documents: take(&mut m, "recent_documents"),
             export_presets: take(&mut m, "export_presets"),
@@ -438,6 +445,13 @@ impl PresetsExt for Session {
         }
         if let Some(sorted) = p.tool_presets_sorted {
             st.tool_presets_sorted = sorted;
+        }
+        if let Some(mut sets) = p.tool_preset_sets {
+            // A hand-edited preferences file can't make the list unbounded.
+            sets.retain(|path| !path.trim().is_empty());
+            let over = sets.len().saturating_sub(tools::MAX_SAVED_SETS);
+            sets.drain(..over);
+            st.tool_preset_sets = sets;
         }
         // A sorted list the file left out (the built-in set, in its own order) comes back sorted.
         if st.tool_presets_sorted {

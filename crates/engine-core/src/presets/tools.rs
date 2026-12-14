@@ -230,32 +230,190 @@ pub fn print_size_set() -> Vec<ToolPreset> {
     marquees.chain(crops).collect()
 }
 
+/// The id `tool.presets.loadSet` takes for [`type_set`].
+pub const TYPE_SET: &str = "type";
+
+/// The bundled type set (#17820): Horizontal Type presets in the two families every install has, the bundled Inter in
+/// each of its bundled styles and JetBrains Mono, at 9, 12, 24 and 48 pt (our own choice and names), family by family,
+/// style by style, smallest size first.
+pub fn type_set() -> Vec<ToolPreset> {
+    const FAMILIES: [(&str, &[&str]); 2] = [("Inter", &["Regular", "Medium", "SemiBold"]), ("JetBrains Mono", &["Regular"])];
+    const SIZES: [f32; 4] = [9.0, 12.0, 24.0, 48.0];
+    FAMILIES
+        .iter()
+        .flat_map(|&(family, styles)| styles.iter().map(move |&style| (family, style)))
+        .flat_map(|(family, style)| {
+            SIZES.iter().map(move |&size| ToolPreset {
+                name: format!("Type {family} {style} {size} pt"),
+                tool: "type".into(),
+                options: json!({"toolOptions": {"type_font": family, "type_style": style, "type_size": size}}),
+            })
+        })
+        .collect()
+}
+
+/// How a set comes into the list: in place of it, or after it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Replace,
+    Append,
+}
+
+/// The `mode` param: `"append"` or `"replace"`, else `default` when it is left out (`None`: it is required).
+fn mode_param(p: &Value, cmd: &str, default: Option<Mode>) -> Result<Mode> {
+    match (p.get("mode"), default) {
+        (None | Some(Value::Null), Some(mode)) => Ok(mode),
+        (Some(Value::String(m)), _) if m == "replace" => Ok(Mode::Replace),
+        (Some(Value::String(m)), _) if m == "append" => Ok(Mode::Append),
+        (None | Some(Value::Null), None) => Err(bad(cmd, "missing `mode` (\"append\" or \"replace\")")),
+        (Some(other), _) => Err(bad(cmd, format!("`mode` is \"append\" or \"replace\", not {other}"))),
+    }
+}
+
+/// Puts `set` into the list: Replace makes it the list, Append adds each preset after the last row, in its order. While
+/// Sort by Tool is on, the list is then in tool order (a replaced list is sorted, an appended preset goes to its sorted
+/// place). An appended preset whose name is taken gets " 2", " 3"… as `tool.presets.new` gives, because selecting and
+/// the saved list both key on the name. A list that would pass [`MAX_PRESETS`] is refused and nothing changes.
+fn take_in(s: &mut Session, set: Vec<ToolPreset>, mode: Mode, cmd: &str) -> Result<usize> {
+    let added = set.len();
+    let before = if mode == Mode::Replace { 0 } else { s.presets().tool_presets.len() };
+    if before + added > MAX_PRESETS {
+        return Err(bad(cmd, format!("at most {MAX_PRESETS} tool presets can be saved; delete some first")));
+    }
+    let sorted = s.presets().tool_presets_sorted;
+    let presets = match mode {
+        Mode::Replace => {
+            let mut presets = set;
+            if sorted {
+                sort(&mut presets);
+            }
+            presets
+        }
+        Mode::Append => {
+            let mut presets = s.presets().tool_presets.clone();
+            for mut preset in set {
+                preset.name = super::unique_name_by(&preset.name, |n| presets.iter().any(|t| t.name == n));
+                insert(&mut presets, preset, sorted);
+            }
+            presets
+        }
+    };
+    s.presets_mut().tool_presets = presets;
+    presets_changed(s);
+    Ok(added)
+}
+
 /// `tool.presets.loadSet`: replace the list with a bundled set, or append the set after the last
-/// row in its order. An appended preset whose name is taken gets " 2", " 3"… as
-/// `tool.presets.new` gives, because selecting and the saved list both key on the name.
+/// row in its order (see [`take_in`]).
 fn load_set(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "tool.presets.loadSet";
     let set = match req_str(p, "set", CMD)? {
         PRINT_SIZE_SET => print_size_set(),
-        other => return Err(bad(CMD, format!("no bundled tool preset set \"{other}\" (sets: \"{PRINT_SIZE_SET}\")"))),
+        TYPE_SET => type_set(),
+        other => return Err(bad(CMD, format!("no bundled tool preset set \"{other}\" (sets: \"{PRINT_SIZE_SET}\", \"{TYPE_SET}\")"))),
     };
-    let added = set.len();
-    match req_str(p, "mode", CMD)? {
-        "replace" => s.presets_mut().tool_presets = set,
-        "append" => {
-            let mut presets = s.presets().tool_presets.clone();
-            if presets.len() + added > MAX_PRESETS {
-                return Err(bad(CMD, format!("at most {MAX_PRESETS} tool presets can be saved; delete some first")));
-            }
-            for mut preset in set {
-                preset.name = super::unique_name_by(&preset.name, |n| presets.iter().any(|t| t.name == n));
-                presets.push(preset);
-            }
-            s.presets_mut().tool_presets = presets;
-        }
-        other => return Err(bad(CMD, format!("`mode` is \"append\" or \"replace\", not \"{other}\""))),
+    let mode = mode_param(p, CMD, None)?;
+    let added = take_in(s, set, mode, CMD)?;
+    Ok(json!({"presets": s.presets().tool_presets.len(), "added": added}))
+}
+
+/// The largest tool preset set file `tool.presets.load` reads.
+pub const MAX_SET_BYTES: u64 = 16 << 20;
+
+/// The most saved sets the Tool Presets panel menu remembers; saving another forgets the oldest.
+pub const MAX_SAVED_SETS: usize = 100;
+
+/// The extension of a saved tool preset set: the preset file Edit › Presets › Export/Import Presets writes, holding tool
+/// presets alone.
+pub const SET_EXTENSION: &str = "pcpresets";
+
+/// The name a saved set is listed under: its file name without the extension.
+pub fn saved_set_name(path: &str) -> String {
+    let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    match file.rsplit_once('.') {
+        Some((stem, _)) if !stem.is_empty() => stem.to_string(),
+        _ => file.to_string(),
     }
+}
+
+/// The sets saved through `tool.presets.save`, as (name, path), by name.
+pub fn saved_sets(s: &Session) -> Vec<(String, String)> {
+    let mut sets: Vec<(String, String)> = s.presets().tool_preset_sets.iter().map(|path| (saved_set_name(path), path.clone())).collect();
+    sets.sort_by_cached_key(|(name, path)| (name.to_lowercase(), name.clone(), path.clone()));
+    sets
+}
+
+/// Lists `path` among the saved sets (once, as the newest), forgetting the oldest past [`MAX_SAVED_SETS`].
+fn remember_set(s: &mut Session, path: &str) {
+    let st = &mut **s.presets_mut();
+    st.tool_preset_sets.retain(|known| known != path);
+    st.tool_preset_sets.push(path.to_string());
+    let over = st.tool_preset_sets.len().saturating_sub(MAX_SAVED_SETS);
+    st.tool_preset_sets.drain(..over);
     presets_changed(s);
+}
+
+/// `tool.presets.save`: every tool preset (also those Current Tool Only hides) as a preset file, written to `path` and
+/// listed among the saved sets, or handed back as base64 `data`. `listOnly` lists a file the caller has written itself.
+fn save(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "tool.presets.save";
+    let path = match p.get("path") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(path)) if !path.trim().is_empty() => Some(path.clone()),
+        Some(_) => return Err(bad(CMD, "`path` must be a file path")),
+    };
+    let list_only = match p.get("listOnly") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(bad(CMD, "`listOnly` must be true or false")),
+    };
+    let count = s.presets().tool_presets.len();
+    if list_only {
+        let path = path.ok_or_else(|| bad(CMD, "`listOnly` needs the `path` of the written file"))?;
+        remember_set(s, &path);
+        return Ok(json!({"count": count, "path": path, "name": saved_set_name(&path)}));
+    }
+    let file = crate::edit_menu_cmds::PresetFile {
+        format: crate::edit_menu_cmds::PRESET_FORMAT.into(),
+        version: 1,
+        tool_presets: s.presets().tool_presets.clone(),
+        ..Default::default()
+    };
+    let bytes = serde_json::to_vec_pretty(&file).map_err(|e| crate::EngineError::Other(e.to_string()))?;
+    match path {
+        Some(path) => {
+            crate::file_cmds::write_file(&path, &bytes)?;
+            remember_set(s, &path);
+            Ok(json!({"count": count, "path": path, "name": saved_set_name(&path)}))
+        }
+        None => Ok(json!({"count": count, "data": photocraft_paint::tile::b64_encode(&bytes)})),
+    }
+}
+
+/// `tool.presets.load`: the tool presets of a preset file, appended (the default) or in place of the list (see
+/// [`take_in`]). A file that is not a preset file, holds no tool presets or holds a damaged one is refused as a whole
+/// and the list stays as it was.
+fn load_file(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "tool.presets.load";
+    let mode = mode_param(p, CMD, Some(Mode::Append))?;
+    let (bytes, _) = crate::preset_import_cmds::file_bytes_limited(p, CMD, "a .pcpresets file", MAX_SET_BYTES)?;
+    let refused = || bad(CMD, "not a tool preset file (a .pcpresets file Save Tool Presets… or Export Presets wrote)");
+    let file: crate::edit_menu_cmds::PresetFile = serde_json::from_slice(&bytes).map_err(|_| refused())?;
+    if file.format != crate::edit_menu_cmds::PRESET_FORMAT {
+        return Err(refused());
+    }
+    if file.tool_presets.is_empty() {
+        return Err(bad(CMD, "the file holds no tool presets"));
+    }
+    let mut set = Vec::with_capacity(file.tool_presets.len());
+    for mut preset in file.tool_presets {
+        preset.name = checked_name(&preset.name, CMD)?;
+        if preset.tool.trim().is_empty() || !preset.options.is_object() {
+            return Err(bad(CMD, format!("tool preset \"{}\" has no tool or no options", preset.name)));
+        }
+        set.push(preset);
+    }
+    let added = take_in(s, set, mode, CMD)?;
     Ok(json!({"presets": s.presets().tool_presets.len(), "added": added}))
 }
 
@@ -268,7 +426,8 @@ fn list(s: &mut Session, p: &Value) -> Result<Value> {
         .filter(|t| filter.as_ref().is_none_or(|f| norm(&t.tool) == *f))
         .map(|t| json!({"name": t.name, "tool": t.tool}))
         .collect();
-    Ok(json!({"presets": items, "sortByTool": s.presets().tool_presets_sorted}))
+    let sets: Vec<Value> = saved_sets(s).into_iter().map(|(name, path)| json!({"name": name, "path": path})).collect();
+    Ok(json!({"presets": items, "sortByTool": s.presets().tool_presets_sorted, "sets": sets}))
 }
 
 fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
@@ -578,14 +737,12 @@ fn convert(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"name": preset_name, "preset": t.name, "count": s.tools.presets.len()}))
 }
 
-fn reset(s: &mut Session, _: &Value) -> Result<Value> {
-    let st = &mut **s.presets_mut();
-    st.tool_presets = builtin();
-    if st.tool_presets_sorted {
-        sort(&mut st.tool_presets);
-    }
-    presets_changed(s);
-    Ok(json!({"presets": s.presets().tool_presets.len()}))
+/// `tool.presets.reset`: the default presets in place of the list, or (`append`) after it (see [`take_in`]).
+fn reset(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "tool.presets.reset";
+    let mode = mode_param(p, CMD, Some(Mode::Replace))?;
+    let added = take_in(s, builtin(), mode, CMD)?;
+    Ok(json!({"presets": s.presets().tool_presets.len(), "added": added}))
 }
 
 /// Sort by Tool: on, it sorts the list by tool, then by name, and later presets go to their sorted
@@ -613,7 +770,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Tool Presets",
             menu: &[],
             shortcut: None,
-            params: r##"{"tool":name? (Current Tool Only)} → {presets:[{name,tool}],sortByTool}"##,
+            params: r##"{"tool":name? (Current Tool Only)} → {presets:[{name,tool}],sortByTool,sets:[{name,path}] (the sets tool.presets.save wrote, by name)}"##,
             enabled: always,
             run: list,
             journal: false,
@@ -653,10 +810,30 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Reset Tool Presets",
             menu: &[],
             shortcut: None,
-            params: "{}",
+            params: r##"{"mode":"replace|append"="replace"} → {presets,added} (append adds the defaults after the last row; a taken name gets " 2", " 3"…)"##,
             enabled: always,
             run: reset,
             journal: true,
+        },
+        CommandSpec {
+            id: "tool.presets.load",
+            label: "Load Tool Presets",
+            menu: &[],
+            shortcut: None,
+            params: r##"{"path":".pcpresets file"?,"data":base64 bytes?,"mode":"append|replace"="append"} → {presets,added} (the file's tool presets; a taken name gets " 2", " 3"…; a file that is not a preset file or holds a damaged preset changes nothing)"##,
+            enabled: always,
+            run: load_file,
+            journal: true,
+        },
+        CommandSpec {
+            id: "tool.presets.save",
+            label: "Save Tool Presets",
+            menu: &[],
+            shortcut: None,
+            params: r##"{"path":".pcpresets file"? (written and listed among the saved sets; else the bytes come back as base64 `data`),"listOnly":bool=false (list `path`, written by the caller, without writing)} → {count,path,name|data} (every tool preset, also those Current Tool Only hides)"##,
+            enabled: always,
+            run: save,
+            journal: false,
         },
         CommandSpec {
             id: "tool.presets.sortByTool",
@@ -693,7 +870,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Load Tool Preset Set",
             menu: &[],
             shortcut: None,
-            params: r##"{"set":"printSize","mode":"append|replace"} → {presets,added} (append adds the set after the last row in its order; a taken name gets " 2", " 3"…)"##,
+            params: r##"{"set":"printSize|type","mode":"append|replace"} → {presets,added} (append adds the set after the last row in its order; a taken name gets " 2", " 3"…)"##,
             enabled: always,
             run: load_set,
             journal: true,
@@ -716,3 +893,7 @@ mod tool_presets_default_set_tests;
 #[cfg(test)]
 #[path = "tool_presets_convert_all_group_tests.rs"]
 mod tool_presets_convert_all_group_tests;
+
+#[cfg(test)]
+#[path = "tool_preset_sets_tests.rs"]
+mod tool_preset_sets_tests;
