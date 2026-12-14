@@ -22,6 +22,8 @@ pub mod parity;
 pub mod plugin_ui;
 mod state;
 #[cfg(test)]
+mod type_convert_editing_greyed_tests;
+#[cfg(test)]
 mod type_menu_convert_slot_tests;
 pub mod view_cmds;
 pub mod workspace_ui;
@@ -110,7 +112,7 @@ fn gated(gate: &Gate, rules: &ModalRules, refused: &[CommandRef], perspective: b
     !(is_live(&command.id) || recent) || gate.allows_under(rules, command)
 }
 
-pub(crate) use state::zoom_out_at_minimum;
+pub(crate) use state::{forget_clipboard_kinds, forget_clipboard_kinds_after_copy, zoom_out_at_minimum};
 
 /// The framework commands PhotoCraft's state turns off now: the shell's screen modes its View › Screen Mode rows
 /// grey (no full screen without a document, #9349; none while type is edited), and the canvas colour keys of the
