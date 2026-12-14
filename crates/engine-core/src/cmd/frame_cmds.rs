@@ -272,7 +272,7 @@ fn from_layers_source(s: &Session, p: &Value) -> Result<(Option<(LayerId, bool)>
     let bounds = ids
         .iter()
         .filter_map(|id| st.doc.layer(*id))
-        .map(|l| crate::transform_cmds::transform_frame(&st.doc, l))
+        .map(|l| crate::transform_cmds::content_frame(&st.doc, l))
         .reduce(|a, b| a.union(&b))
         .filter(|b| !b.is_empty())
         .unwrap_or(st.doc.bounds());
@@ -629,7 +629,7 @@ fn fit(s: &mut Session, p: &Value) -> Result<Value> {
             _ => return Err(bad("mode must be contentToFrame or frameToContent")),
         }
     }
-    let b = crate::transform_cmds::transform_frame(&st.doc, child);
+    let b = crate::transform_cmds::content_frame(&st.doc, child);
     if b.is_empty() {
         return Err(bad("the frame content is empty"));
     }

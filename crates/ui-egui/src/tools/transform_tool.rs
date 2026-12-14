@@ -163,7 +163,8 @@ pub struct OpenPreview {
     /// The moving layer's clipping group (#6700), composited through `styled`.
     clip: Option<clip::ClipPreview>,
     /// The document area `textures` cover when it is more than the box's frame: a paragraph's
-    /// letters that draw outside its text box. They are mapped through the frame's transform.
+    /// letters that draw outside its text box, or point type's ink past its text box (faux italic,
+    /// baseline shift, overhanging glyphs, #20036). They are mapped through the frame's transform.
     texture_rect: Option<photocraft_geom::Rect>,
 }
 

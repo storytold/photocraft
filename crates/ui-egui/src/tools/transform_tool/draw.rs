@@ -346,8 +346,8 @@ fn gesture_open<T>(events: &EditEvents<T>) -> bool {
 }
 
 /// Where the box puts the moving texture's corners: the box's own, or, when the texture covers
-/// more than the frame (the styles of a box over several layers, or a paragraph's letters outside
-/// its text box, reach past it), where the frame's
+/// more than the frame (the styles of a box over several layers, a paragraph's letters outside
+/// its text box, or point type's ink outside its text box, reach past it), where the frame's
 /// transform takes the texture's rect.
 pub(super) fn texture_quad(t: &FreeTransform, pv: &OpenPreview) -> [Point; 4] {
     let quad = t.session.quad();

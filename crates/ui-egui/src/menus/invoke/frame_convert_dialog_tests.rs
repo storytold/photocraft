@@ -65,7 +65,12 @@ fn rect_dialog_opens_with_its_name_size_and_plain_fields() {
 fn text_dialog_uses_the_existing_transform_bounds() {
     let (h, id, layer) = dialog(true);
     let st = h.state().session.active().unwrap();
-    let bounds = photocraft_engine::transform_cmds::transform_frame(&st.doc, st.doc.layer(layer).unwrap());
+    let layer = st.doc.layer(layer).unwrap();
+    // The frame is sized from the glyph outline, so the defaults are the ink's bounds, not the
+    // text box Free Transform frames: OK with them leaves the outline as it is (#20036).
+    let bounds = photocraft_engine::transform_cmds::transform_bounds(&st.doc, layer);
+    let text_box = photocraft_engine::transform_cmds::transform_frame(&st.doc, layer);
+    assert!(text_box.height() > bounds.height(), "the text box is taller than the ink");
     assert_eq!(fields(h.state(), id).text("name"), Some("Text"));
     assert_eq!(fields(h.state(), id).number("width"), Some(f64::from(bounds.width().max(1))));
     assert_eq!(fields(h.state(), id).number("height"), Some(f64::from(bounds.height().max(1))));
