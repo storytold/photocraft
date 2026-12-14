@@ -2033,7 +2033,7 @@ fn a_type_mask_being_typed_lists_no_new_type_layer() {
         app.ui.tool = tool;
         tool_event(&mut app, ToolEvent::Down { x: 200.0, y: 300.0, pressure: 1.0 }, Modifiers::NONE);
         tool_event(&mut app, ToolEvent::Up { x: 200.0, y: 300.0 }, Modifiers::NONE);
-        super::insert(&mut app, "Mask");
+        type_text(&mut app, "Mask");
         assert!(app.ui.text_edit.as_ref().is_some_and(|e| e.mask), "{tool:?}: editing a mask");
         let entries = app.session.active().unwrap().history.entries();
         assert!(!entries.iter().any(|e| e == "New Type Layer"), "{tool:?}: {entries:?}");
