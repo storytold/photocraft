@@ -495,6 +495,9 @@ pub struct TextLayer {
     pub transform: Affine,
     /// Rasterized appearance (from PSD or our text engine).
     pub cache: Option<Surface>,
+    /// Whether the cached pixels were read from a file. Older native documents have no
+    /// reliable origin for their text pixels and use `None`.
+    pub cache_from_file: Option<bool>,
     /// Data of the PSD `TySh` block. On export it replaces the `TySh` entry in
     /// [`Layer::psd_blocks`] (the text engine updates this field when it edits text).
     pub psd_raw: Option<Arc<Vec<u8>>>,
@@ -520,6 +523,7 @@ impl Default for TextLayer {
             color: Color::BLACK,
             transform: Affine::IDENTITY,
             cache: None,
+            cache_from_file: Some(false),
             psd_raw: None,
             runs: Vec::new(),
             paragraphs: Vec::new(),
@@ -554,6 +558,15 @@ impl TextLayer {
             runs.push((0, last.style.clone()));
         }
         runs.into_iter().map(|(len, style)| text::ParagraphRun { len, style }).collect()
+    }
+    /// The factor between the layer's own points and the size, leading and steps the Type
+    /// controls show: the length of the transform's vertical axis, as the reference application
+    /// reads a layer scaled 100% wide and 65% high at 65% of its size (#5858). Rotation leaves it
+    /// at 1; a degenerate transform reads 1.
+    pub fn shown_scale(&self) -> f32 {
+        let [_, _, c, d, _, _] = self.transform.m;
+        let k = c.hypot(d) as f32;
+        if k.is_finite() && k > 1e-3 { k } else { 1.0 }
     }
     /// Copies the first run's family, size and colour into the summary fields.
     pub fn sync_summary(&mut self) {
