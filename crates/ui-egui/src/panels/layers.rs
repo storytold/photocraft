@@ -15,6 +15,19 @@ pub(crate) fn blend_options(groups: bool, current: BlendMode) -> Vec<(BlendMode,
     std::iter::once(BlendMode::PassThrough).filter(|_| groups).chain(BlendMode::LAYER_MODES).chain(own).map(|m| (m, m.label())).collect()
 }
 
+/// In Quick Mask the active layer's row takes the Quick Mask overlay colour at the overlay's opacity over its
+/// selection fill, also with a layer mask on that layer (#17796). Several selected layers were not measured: their rows
+/// keep the plain selection fill, as out of Quick Mask.
+pub(crate) fn quick_mask_row_tint(st: &photocraft_engine::DocState) -> Option<craft::ui::style::DataColor> {
+    let mask = st.doc.quick_mask.as_ref()?;
+    if st.selected_layers().len() > 1 {
+        return None;
+    }
+    let [r, g, b, _] = mask.color.to_rgba8();
+    let alpha = (mask.opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Some(craft::ui::style::DataColor::new(egui::Color32::from_rgba_unmultiplied(r, g, b, alpha)))
+}
+
 pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     use craft::layers::ui::panel::LayersPanel;
     use craft::layers::ui::thumbs::LayerThumb;
@@ -74,6 +87,9 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .blend_controls_enabled(header_enabled)
         .filter_controls_enabled(header_enabled)
         .lock_buttons_enabled(header_enabled);
+    if let Some(tint) = quick_mask_row_tint(st) {
+        panel = panel.selected_tint(tint);
+    }
     if !holds_menu {
         panel = panel.row_menu(|target| layers_tree::row_menu_rows(app, tree, target));
     }
@@ -327,6 +343,10 @@ fn disabled_footer(ui: &mut egui::Ui) {
 #[cfg(test)]
 #[path = "layers_no_document_tests.rs"]
 mod no_document_tests;
+
+#[cfg(test)]
+#[path = "layers_quick_mask_tint_tests.rs"]
+mod quick_mask_tint_tests;
 
 #[cfg(test)]
 #[path = "layers_chain_icon_tests.rs"]

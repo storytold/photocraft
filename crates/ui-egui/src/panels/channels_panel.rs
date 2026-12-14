@@ -177,6 +177,11 @@ pub(crate) fn rows(app: &PhotocraftApp) -> Vec<ChannelRow<Row>> {
             row.targeted = selected;
             // In Quick Mask the footer greys Save Selection and lets Delete leave Quick Mask (#19852).
             row.quick_mask_footer = key == Row::QuickMask;
+            // In an RGB document without alpha channels the Quick Mask row shows the number after the colour rows,
+            // Ctrl+6 (#17800). Other modes and alpha channels before it were not measured: no number there.
+            if key == Row::QuickMask && doc.mode == photocraft_doc::ColorMode::Rgb && doc.channels.is_empty() {
+                row.shortcut_number = u8::try_from(3 + names.len()).ok();
+            }
             row
         })
         .collect()
@@ -549,3 +554,7 @@ mod channels_multichannel_thumbnail_tests;
 #[cfg(test)]
 #[path = "channels_quick_mask_footer_tests.rs"]
 mod channels_quick_mask_footer_tests;
+
+#[cfg(test)]
+#[path = "channels_quick_mask_shortcut_tests.rs"]
+mod channels_quick_mask_shortcut_tests;

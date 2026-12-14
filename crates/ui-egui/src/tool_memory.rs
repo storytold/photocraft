@@ -62,10 +62,13 @@ pub(crate) fn select(app: &mut PhotocraftApp, tool: Tool) {
 /// A switch to `tool` that stands (the toolbar, a menu, a tapped tool letter, a letter with ⇧ or ⌥)
 /// ends the Adjustment Brush's "Choose an object" unless `tool` is the Adjustment Brush itself
 /// (#20043). A held letter that springs back is no such switch, and neither is a new document.
+/// It also forgets where the last stroke ended: a ⇧-click after switching tools (and back) marks only its own
+/// point, not a line from the earlier click (#17669).
 pub(crate) fn switch_stands(app: &mut PhotocraftApp, tool: Tool) {
     if tool != Tool::AdjustmentBrush {
         app.ui.tool_options.adjustment_brush_choose_object = false;
     }
+    app.last_stroke_end = None;
 }
 
 /// Add New Artboard's placing mode ends with the Artboard tool (#11386): every place that sets
