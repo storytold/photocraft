@@ -317,3 +317,7 @@ fn a_document_opened_while_windows_stand_is_the_active_one_as_before() {
 /// #19781: the tab order Consolidate All to Tabs gives, on this stand-in window system where windows are involved.
 #[path = "arrange_consolidate_tab_order_tests.rs"]
 mod arrange_consolidate_tab_order_tests;
+
+/// #19780: the n-up layouts from panes split up already, with floating windows read in the order they stand.
+#[path = "arrange_from_split_panes_tests.rs"]
+mod arrange_from_split_panes_tests;
