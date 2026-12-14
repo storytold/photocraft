@@ -53,6 +53,9 @@ pub struct SpellDialog {
     /// The word drawn as a text selection on the canvas (#14188).
     #[serde(skip)]
     shown: Option<Highlight>,
+    /// The layer the highlight last made the active one, to tell the selection the run made from one the user made.
+    #[serde(skip)]
+    highlighted: Option<LayerId>,
 }
 
 /// The characters of the edited type layer a check opened while editing covers (#14186): from the caret to the end of
@@ -390,7 +393,12 @@ fn follow(app: &mut PhotocraftApp) {
         let Some((session, ..)) = crate::type_tool::select_find_match(app, layer, range.clone()) else { return };
         Some(session)
     };
+    // Selecting the layer moves the revision on: the highlight is drawn at the one after it.
+    let revision = app.session.active().map_or(revision, |st| st.revision);
     if let Some(spell) = app.ui.type_panels.spell.as_mut() {
+        if session.is_some() {
+            spell.highlighted = Some(layer);
+        }
         spell.shown = Some(Highlight { layer, range, revision, session });
     }
 }
@@ -404,12 +412,16 @@ fn end_highlight(app: &mut PhotocraftApp) {
     }
 }
 
-/// Done: the highlight goes and the layer selection the run opened with comes back (#14188). An edit the check was
-/// opened from stays open (#14186).
+/// Done: the highlight goes and the layer selection the run opened with comes back (#14188), unless the user chose
+/// other layers meanwhile. An edit the check was opened from stays open (#14186).
 fn end_follow(app: &mut PhotocraftApp) {
     end_highlight(app);
-    let Some((document, active, selected, anchor)) = app.ui.type_panels.spell.as_mut().and_then(|spell| spell.opened_on.take()) else { return };
-    if app.session.active().is_some_and(|st| st.doc.id == document && (st.active_layer, &st.selected_layers, st.layer_anchor) != (active, &selected, anchor)) {
+    let Some(spell) = app.ui.type_panels.spell.as_mut() else { return };
+    let (Some((document, active, selected, anchor)), Some(highlighted)) = (spell.opened_on.take(), spell.highlighted.take()) else { return };
+    let ours = app.session.active().is_some_and(|st| {
+        st.doc.id == document && st.active_layer == Some(highlighted) && st.selected_layers.as_slice() == [highlighted]
+    });
+    if ours && app.session.active().is_some_and(|st| (st.active_layer, &st.selected_layers, st.layer_anchor) != (active, &selected, anchor)) {
         let _ = app.session.restore_layer_selection(active, &selected, anchor);
     }
 }
@@ -490,7 +502,7 @@ pub fn open_spelling(app: &mut PhotocraftApp, all_layers: bool) -> Result<Value,
     // the scope has no misspelling: then only "Spell check complete." shows (#14175, #14178).
     let run = SpellRun { skipped, pending: Some(items), ..SpellRun::default() };
     let opened_on = app.session.active().map(|st| (st.doc.id, st.active_layer, st.selected_layers.clone(), st.layer_anchor));
-    app.ui.type_panels.spell = Some(SpellDialog { all_layers, layer, selected, type_edit, resume, history, run, edit_scope, opened_on, shown: None });
+    app.ui.type_panels.spell = Some(SpellDialog { all_layers, layer, selected, type_edit, resume, history, run, edit_scope, opened_on, shown: None, highlighted: None });
     advance(app);
     Ok(json!({ "dialog": SPELLING, "misspellings": raw, "skipped": passed }))
 }

@@ -117,6 +117,9 @@ fn context_formatting_paste_and_spelling_commit_or_cancel_as_one_edit() {
             spell_change(&mut h);
             assert_eq!(text(&h, id).text, "The cat");
             assert_edit_step(&h, original_steps);
+            // The check leaves its last word selected (#14186); the formatting below goes over the whole text.
+            let edit = h.state_mut().ui.text_edit.as_mut().unwrap();
+            (edit.anchor, edit.caret) = (0, 7);
         }
         pick(&mut h, "type.antiAlias.sharp");
         assert_eq!(text(&h, id).antialias, AntiAlias::Sharp);

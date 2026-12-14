@@ -63,7 +63,7 @@ fn a_caret_checks_from_it_to_the_end_of_the_edited_layer() {
     assert_eq!(words(&h), ["brwn"], "only the word after the caret, in the edited layer");
     assert!(dialog(&h).items().iter().all(|item| item.object == id.0));
     press(&mut h, "Ignore");
-    assert!(h.query_by_label("Spell check complete.").is_some(), "no wrap to the start: the check is complete");
+    assert!(h.query_all_by_label("Spell check complete.").next().is_some(), "no wrap to the start: the check is complete");
 }
 
 /// The measured case: "Teh qu" selected checks only "Teh".
