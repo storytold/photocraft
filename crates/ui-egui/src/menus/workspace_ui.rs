@@ -430,10 +430,20 @@ fn open_form(app: &mut PhotocraftApp, key: &'static str, title: &'static str, fi
     // PLAN: assumed dialogs-w2 `params::open_param(app, key, fields, captured: Value, build) -> DialogId`. A held OK
     // with a name check for Save Pixel Aspect Ratio needs a `ParamFamily::check` row (dialogs-w19); `custom_par`
     // refuses an empty name and the status line shows it.
-    let id = crate::dialogs::params::open_param(app, key, fields, Value::Null, move |fields| {
-        ParamDialog::new(key, tl!(title), params.clone()).values(Bind::bound(fields)).layout(ParamLayout::Stacked)
-    });
+    let build = form_builder(key, title, params);
+    // Show Extras Options opens on the active document's own Show flags (#18534): remembered values from
+    // another document would load over them, and OK would apply them here.
+    let id = if key == EXTRAS_OPTIONS {
+        crate::dialogs::params::open_param_unsaved(app, key, fields, Value::Null, build)
+    } else {
+        crate::dialogs::params::open_param(app, key, fields, Value::Null, build)
+    };
     Ok(json!({"dialog": id.value().to_string()}))
+}
+
+/// The stacked form [`open_form`] shows for `key`.
+fn form_builder(key: &'static str, title: &'static str, params: Vec<Param>) -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static {
+    move |fields| ParamDialog::new(key, tl!(title), params.clone()).values(Bind::bound(fields)).layout(ParamLayout::Stacked)
 }
 
 fn open_custom_par(app: &mut PhotocraftApp) -> Result<Value, String> {
@@ -444,6 +454,7 @@ fn open_custom_par(app: &mut PhotocraftApp) -> Result<Value, String> {
 }
 
 fn open_extras(app: &mut PhotocraftApp) -> Result<Value, String> {
+    app.sync_document_show();
     let show = serde_json::to_value(app.ui.view.show).unwrap_or_default();
     let mut fields = DialogFields::new();
     let mut params = Vec::new();
@@ -507,6 +518,7 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
         CUSTOM_PAR => custom_par(app, params),
         EXTRAS_OPTIONS if no_params(params) => open_extras(app),
         EXTRAS_OPTIONS => {
+            app.sync_document_show();
             let mut show = serde_json::to_value(app.ui.view.show).unwrap_or_default();
             if let (Some(o), Some(p)) = (show.as_object_mut(), params.as_object()) {
                 for (k, v) in p {
@@ -517,6 +529,20 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
                 }
             }
             app.ui.view.show = serde_json::from_value(show.clone()).map_err(|e| e.to_string()).ok()?;
+            if let Some(p) = params.as_object() {
+                if p.contains_key("smart_guides") {
+                    app.ui.document_show.defaults.smart_guides = app.ui.view.show.smart_guides;
+                }
+                if p.contains_key("canvas_guides") {
+                    app.ui.document_show.defaults.canvas_guides = app.ui.view.show.canvas_guides;
+                }
+                if p.contains_key("artboard_guides") {
+                    app.ui.document_show.defaults.artboard_guides = app.ui.view.show.artboard_guides;
+                }
+                if p.contains_key("canvas_guides") || p.contains_key("artboard_guides") {
+                    app.ui.extras.guides = app.ui.view.show.canvas_guides || app.ui.view.show.artboard_guides;
+                }
+            }
             Ok(show)
         }
         _ => return None,

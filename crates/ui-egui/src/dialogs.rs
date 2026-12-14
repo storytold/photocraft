@@ -215,6 +215,7 @@ pub(crate) mod params {
         ParamFamily { cancel: Some(filter_dialog::cancel), ..ParamFamily::new(crate::view_cmds::dialogs::is_form, filter_dialog::run) },
         crate::prefs_ui::PRESETS_FAMILY,
         crate::swatches_ui::SWATCH_NAME_FAMILY,
+        crate::panels::preset_browser::TOOL_PRESET_NAME_FAMILY,
         ParamFamily { check: Some(crate::crop_presets::check), ..ParamFamily::new(crate::crop_presets::owns, crate::crop_presets::run) },
         crate::actions::dialogs::NEW_SET_FAMILY,
         crate::actions::dialogs::INSERT_STOP_FAMILY,
@@ -578,6 +579,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     crate::tools::tool_reset::answer,
     crate::analysis::note_alerts::answer,
     crate::analysis::no_data_points_answer,
+    convert_layers_prompt::answer,
     delete_group_alert::answer,
     delete_layer_prompt::answer,
     mask_trash_prompt::answer,
@@ -600,6 +602,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     preset_group_prompt::answer,
     crate::panels::preset_browser::answer_tool_preset_delete,
     crate::panels::preset_panels::new_tool_preset::answer,
+    crate::panels::preset_browser::answer_tool_preset_name_alert,
     open_prompt::answer_prompt,
     alerts::answer,
     crate::view_cmds::dialogs::data_sets_answer,
@@ -992,6 +995,7 @@ mod color_settings_policy_greying_tests;
 pub mod color_table_ui;
 pub(crate) mod conditional_mode_change_dialog;
 pub(crate) mod contact_sheet_ui;
+pub mod convert_layers_prompt;
 pub mod count_group_name_ui;
 pub mod credits;
 pub mod dds_options_ui;

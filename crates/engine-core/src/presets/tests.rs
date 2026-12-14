@@ -518,7 +518,6 @@ fn tool_preset_names_and_params_are_checked() {
     let n = s.presets().tool_presets.len();
     let long = "x".repeat(crate::brush_preset_cmds::MAX_NAME + 1);
     for bad in [
-        json!({"name": long, "tool": "crop"}),
         json!({"name": 7, "tool": "crop"}),
         json!({"name": ["a"], "tool": "crop"}),
         json!({"tool": 3}),
@@ -532,10 +531,17 @@ fn tool_preset_names_and_params_are_checked() {
     assert_eq!(s.presets().tool_presets.len(), n);
     // An empty or blank name falls back to the tool's; the longest name fits.
     assert_eq!(s.execute("tool.presets.new", json!({"name": "   ", "tool": "crop"})).unwrap()["name"], "crop");
-    let max = "é".repeat(crate::brush_preset_cmds::MAX_NAME);
+    let max = "é".repeat(super::tools::MAX_TOOL_PRESET_NAME);
     assert_eq!(s.execute("tool.presets.new", json!({"name": max, "tool": "crop"})).unwrap()["name"], json!(max));
-    assert!(s.execute("tool.presets.edit", json!({"action": "rename", "preset": "crop", "name": long})).is_err());
-    assert!(s.execute("tool.presets.edit", json!({"action": "rename", "preset": "crop", "name": "  "})).is_err());
+    // A longer name is cut, when a preset is made and when it is renamed; a blank rename is refused.
+    let made = s.execute("tool.presets.new", json!({"name": long, "tool": "crop"})).unwrap();
+    assert!(made["name"].as_str().is_some_and(|name| name.chars().count() < long.chars().count() && long.starts_with(name)), "{made}");
+    let longer = "y".repeat(300);
+    let renamed = s.execute("tool.presets.edit", json!({"action": "rename", "preset": "crop", "name": longer})).unwrap();
+    let renamed = renamed["name"].as_str().unwrap_or_default().to_owned();
+    assert!(renamed.len() < longer.len() && longer.starts_with(&renamed), "{renamed}");
+    assert!(s.presets().tool_presets.iter().any(|preset| preset.name == renamed), "the preset holds the cut name");
+    assert!(s.execute("tool.presets.edit", json!({"action": "rename", "preset": renamed, "name": "  "})).is_err());
     // The store is capped.
     while s.presets().tool_presets.len() < super::tools::MAX_PRESETS {
         let i = s.presets().tool_presets.len();

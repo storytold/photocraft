@@ -85,6 +85,13 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     if crate::crop_ui::blocks(app, id) {
         return false;
     }
+    // These commands already dispatch to the editor's working layer. A Type Mask keeps that
+    // layer inactive, so checking the selected pixel layer would disable its formatting controls.
+    if crate::type_tool::active_edit(app).is_some_and(|edit| edit.mask) && (super::invoke::formats_type(id) || super::invoke::steps_type_size(id)) {
+        return crate::type_tool::target_text(app).is_some()
+            && app.session.active_job().is_none()
+            && (id != "type.loadDefaultTypeStyles" || app.session.type_defaults.is_some());
+    }
     // Filters stay live on a type layer: choosing one asks to rasterize it (#4303).
     if crate::rasterize_prompt::filter_needs(app, id).is_some() {
         return true;
@@ -334,8 +341,8 @@ pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     let e = &app.ui.extras;
     match id {
         "view.rulers" => return Some(e.rulers),
-        "view.show.grid" => return Some(e.grid),
-        "view.show.guides" => return Some(e.guides),
+        "view.show.grid" => return Some(app.active_show().grid),
+        "view.show.guides" => return Some(app.active_show().guides),
         "view.snap" => return Some(app.active_snap()),
         "view.lockGuides" => return Some(e.lock_guides),
         _ => {}

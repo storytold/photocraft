@@ -94,6 +94,7 @@ pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas
     if app.session.active().and_then(|st| text_layer(&st.doc, id)).is_none() {
         app.ui.text_edit = None;
         app.ui.text_edit_return_tool = None;
+        app.ui.type_mask_layer_changes = None;
         return;
     }
     let ctx = ui.ctx().clone();

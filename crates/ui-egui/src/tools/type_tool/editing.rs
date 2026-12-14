@@ -313,6 +313,7 @@ fn commit_ending(app: &mut PhotocraftApp, by_user: bool) {
             crate::type_transform::reset(app);
             app.ui.text_edit = None;
             app.ui.text_edit_return_tool = None;
+            app.ui.type_mask_layer_changes = None;
         }
     }
 }
@@ -409,6 +410,7 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
         projects_glyphs = false;
     }
     let Some(ed) = app.ui.text_edit.take() else { return };
+    app.ui.type_mask_layer_changes = None;
     if let Some(tool) = app.ui.text_edit_return_tool.take()
         && app.ui.tool.is_type()
     {
@@ -493,7 +495,23 @@ fn user_ends_the_edit(app: &PhotocraftApp) -> bool {
 /// switch and passes `by_user` false, which is what keeps the unchanged edit from recording there
 /// (#12050 review c4502824764).
 fn worked_on_layer(app: &PhotocraftApp, ed: &TextEdit) -> bool {
-    app.session.active().is_some_and(|st| st.active_layer == Some(LayerId(ed.layer)))
+    app.session.active().is_some_and(|st| st.active_layer == Some(LayerId(ed.layer))) || mask_kept_layer(app, ed)
+}
+
+/// A mask's worker is deliberately inactive; only its unchanged original document/layer choice
+/// keeps that session open. A later selection, even one that returns to the original layer, ends it.
+fn mask_kept_layer(app: &PhotocraftApp, ed: &TextEdit) -> bool {
+    ed.mask
+        && edit_home(app, ed) == app.session.active_index()
+        && app.session.active().is_some_and(|st| text_layer(&st.doc, LayerId(ed.layer)).is_some())
+        && app.ui.type_mask_layer_changes == Some(app.session.active_layer_changes())
+}
+
+/// Only the document holding the live mask disables its Layers panel.
+pub(crate) fn mask_editing(app: &PhotocraftApp) -> bool {
+    app.ui.text_edit.as_ref().is_some_and(|ed| {
+        ed.mask && edit_home(app, ed) == app.session.active_index() && app.session.active().is_some_and(|st| text_layer(&st.doc, LayerId(ed.layer)).is_some())
+    })
 }
 
 /// Commit the edit once its layer is no longer the one worked on (#6483): another layer became
@@ -507,7 +525,7 @@ pub fn end_if_left(app: &mut PhotocraftApp) {
         return commit(app);
     }
     let Some(st) = app.session.active() else { return };
-    if st.active_layer == Some(layer) {
+    if st.active_layer == Some(layer) || mask_kept_layer(app, ed) {
         return;
     }
     // The selection just made stands: ending an empty Type Mask undoes its session, and undo
@@ -603,24 +621,71 @@ pub fn cancel(app: &mut PhotocraftApp) {
     {
         app.ui.tool = tool;
     }
-    undo_session(app, &ed);
+    app.ui.type_mask_layer_changes = None;
+    if ed.mask {
+        cancel_mask(app, &ed);
+    } else {
+        undo_session(app, &ed);
+    }
+}
+
+/// Remove only this mask's hidden worker in its owning document. An unrelated retained-layer
+/// edit may have ended its coalesced history run, so undo alone cannot always remove it.
+fn cancel_mask(app: &mut PhotocraftApp, ed: &TextEdit) {
+    let current = app.session.active_index();
+    let Some(home) = edit_home(app, ed) else { return };
+    if Some(home) != current {
+        app.session.set_active(home);
+    }
+    let chosen = app.session.active().map(|st| (st.active_layer, st.selected_layers.clone(), st.layer_anchor));
+    undo_session(app, ed);
+    let worker = LayerId(ed.layer);
+    if ed.created && app.session.active().is_some_and(|st| st.doc.layer(worker).is_some_and(|layer| !layer.visible && text_layer(&st.doc, worker).is_some())) {
+        let _ = app.run("layer.delete", json!({"layer": ed.layer}));
+    }
+    // Undo must not replace a layer selection made after the mask began.
+    if let Some((active, selected, anchor)) = chosen
+        && active != Some(worker)
+    {
+        let _ = app.session.restore_layer_selection(active, &selected, anchor);
+    }
+    if let Some(current) = current.filter(|current| *current != home) {
+        app.session.set_active(current);
+    }
 }
 
 /// Undo the session's history step, if it is still the latest. A Type Mask session can own more
 /// than one: its ⇧⌘ character toggles are steps of their own ([`session_step_key`]) after the
-/// "New Type Layer" step that made the working layer (#12089). All of them go, back to the newest
-/// state without that layer; the states before the session don't have it, so they stay.
+/// "New Type Layer" step that made the working layer (#12089). They go newest first, back to the
+/// newest state without that layer; the states before the session don't have it, so they stay. A
+/// step that left the working layer as it was is another command's (a Properties edit of the layer
+/// that stayed active): the undo stops there, so Cancel keeps that edit, and [`cancel_mask`]
+/// deletes the working layer instead.
 fn undo_session(app: &mut PhotocraftApp, ed: &TextEdit) {
     if ed.mask {
         if !session_recorded(app, ed) {
             return;
         }
         let layer = LayerId(ed.layer);
-        let with_layer = app.session.active().map_or(0, |st| {
+        let steps = app.session.active().map_or(0, |st| {
             let h = &st.history;
-            (0..h.past_len()).rev().take_while(|&i| h.state(i).is_some_and(|d| text_layer(&d, layer).is_some())).count()
+            let doc_at = |i: usize| if i == h.past_len() { Some(st.doc.clone()) } else { h.state(i) };
+            let mut steps = 0;
+            for after in (1..=h.past_len()).rev() {
+                let (Some(after_doc), Some(before_doc)) = (doc_at(after), doc_at(after - 1)) else { break };
+                if text_layer(&before_doc, layer).is_none() {
+                    // The step that made the working layer: the session's first.
+                    steps += 1;
+                    break;
+                }
+                if before_doc.layer(layer) == after_doc.layer(layer) {
+                    break;
+                }
+                steps += 1;
+            }
+            steps
         });
-        for _ in 0..=with_layer {
+        for _ in 0..steps {
             if app.run("edit.undo", json!({})).is_err() {
                 break;
             }

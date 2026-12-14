@@ -72,7 +72,7 @@ fn salt(app: &PhotocraftApp) -> Option<(DocId, u64, Tool)> {
 /// (hidden handles take no press).
 fn box_shows(app: &PhotocraftApp) -> bool {
     app.ui.transform.is_none()
-        && app.ui.view.shows(app.ui.view.show.target_path)
+        && app.ui.view.shows(app.active_show().target_path)
         && matches!(
             app.ui.tool,
             Tool::PathSelection | Tool::Rectangle | Tool::EllipseShape | Tool::Triangle | Tool::Polygon | Tool::Star | Tool::Line | Tool::CustomShape

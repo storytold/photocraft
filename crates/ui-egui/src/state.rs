@@ -76,6 +76,8 @@ pub enum TaskBarContext {
     Image { doc: u64, layer: u64 },
     /// The Adjustment Brush's bar for one document (#17621).
     AdjustmentBrush { doc: u64 },
+    /// A targeted layer mask's bar for that layer (#16753).
+    Mask { doc: u64, layer: u64 },
 }
 
 /// The contextual task bar's context bookkeeping (#16758), kept out of saved state.
@@ -295,6 +297,10 @@ pub struct UiState {
     /// Tool to restore when an inline type edit session commits or cancels (e.g. Move tool, #1132).
     #[serde(skip)]
     pub text_edit_return_tool: Option<Tool>,
+    /// The layer-change marker after a Type Mask gave the original layer selection back.
+    /// A later explicit layer choice must still end the edit (#12078).
+    #[serde(skip)]
+    pub type_mask_layer_changes: Option<u64>,
     /// Ctrl/Cmd Type-tool gesture; never saved or restored.
     #[serde(skip)]
     pub type_transform: Option<TypeTransform>,
@@ -478,6 +484,8 @@ pub struct UiState {
     pub extras: Extras,
     #[serde(skip)]
     pub(crate) document_snap: DocumentSnap,
+    #[serde(skip)]
+    pub(crate) document_show: crate::view_cmds::DocumentShow,
     /// View / Window / Type preferences: screen mode, Extras, Show and Snap To, flip, arrangement.
     #[serde(default)]
     pub view: crate::view_cmds::ViewOptions,
@@ -631,6 +639,7 @@ impl Default for UiState {
             type_size_overrides: HashMap::new(),
             type_size_default_choice: None,
             text_edit_return_tool: None,
+            type_mask_layer_changes: None,
             type_transform: None,
             type_transform_pivot: None,
             layer_field_commit: None,
@@ -657,6 +666,7 @@ impl Default for UiState {
             pattern_stamp_phase: None,
             extras: Extras::default(),
             document_snap: Default::default(),
+            document_show: Default::default(),
             view: Default::default(),
             actions: Default::default(),
             layer_comp_selected: None,

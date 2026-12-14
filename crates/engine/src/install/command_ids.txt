@@ -652,6 +652,7 @@ prefs.resetWarningDialogs
 edit.preferences.general
 edit.preferences.interface
 edit.preferences.workspace
+edit.preferences.notifications
 edit.preferences.tools
 edit.preferences.historyLog
 edit.preferences.fileHandling
@@ -1038,6 +1039,7 @@ layer.setEffectsVisible
 view.layerMask
 layer.toggleMaskOverlay
 layer.layerMask.edit
+layer.layerMask.reset
 actions.setHistory
 actions.setPlayback
 actions.move
