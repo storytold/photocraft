@@ -302,11 +302,14 @@ cargo run -p photocraft-cli -- info out.psd --detail                    # also t
 cargo run -p photocraft-cli -- run in.png --cmd layer.new.layer --params '{"name":"Ink"}' \
                                           --cmd filter.blur.gaussianBlur --params '{"radius":3}' --out out.psd
 cargo run -p photocraft-cli -- run --new '{"width":800,"height":600}' --cmd document.inspect
+cargo run -p photocraft-cli -- run in.psd --commands steps.json --out out.psd   # steps from a file (- reads standard input)
 cargo run -p photocraft-cli -- batch --actions actions.json --in photos/ --out done/ --format jpg
 cargo run -p photocraft-cli -- commands --filter blur                    # the command registry
 cargo run -p photocraft-cli -- commands file.automate.photomerge           # parameters for one command ID
 cargo run -p photocraft-cli --example man-and-completions -- out/       # man pages + bash/zsh/fish/elvish/PowerShell completions
 ```
+
+`run --commands FILE` reads the steps from a file, or from standard input with `-`, so a long run isn't bound by the command-line length (Windows stops at 32,767 characters). The file is a JSON array of steps or JSON Lines, one step per line; each step is `{"command": ID, "params": {…}}`, `[ID, params]` or a bare ID, as `batch --actions` reads them. The steps run where `--commands` stands among the `--cmd` flags, and an error names the entry or line. The file may hold up to 64 MiB and 100,000 steps.
 
 `commands <ID> --json` returns one registry entry as an object. `commands --json` returns an array, with an optional `--filter` for discovery.
 

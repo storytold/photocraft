@@ -1,3 +1,4 @@
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use photocraft_engine::actions_cmds::Action;
@@ -32,6 +33,9 @@ pub enum ActionsError {
     EmptyAtn { path: PathBuf },
     #[error("the set `{set}` holds {} actions: pick one with --action <name> ({})", names.len(), quoted(names))]
     PickOneAtn { set: String, names: Vec<String> },
+    /// `run --commands` couldn't read its file, or a step in it doesn't parse ([`read_commands`]).
+    #[error("--commands {path}: {source}")]
+    Commands { path: String, source: CommandsError },
 }
 
 /// `` `a`, `b` ``: the action names an error lists.
@@ -53,6 +57,93 @@ pub fn parse_actions(text: &str) -> Result<Vec<(String, Value)>, ActionsError> {
 
 fn steps_of(v: &Value) -> Result<Steps, ActionsError> {
     Ok(photocraft_engine::automate_cmds::parse_action(v.get("actions").unwrap_or(v), "batch --actions")?)
+}
+
+/// The most bytes `run --commands` reads: far above any command line, and a bound on untrusted input.
+const COMMANDS_MAX_BYTES: u64 = 64 << 20;
+/// The most steps one `run --commands` file holds.
+const COMMANDS_MAX_STEPS: usize = 100_000;
+
+/// Why a `run --commands` file can't be read or played ([`read_commands`]).
+#[derive(Debug, thiserror::Error)]
+pub enum CommandsError {
+    #[error("{0}")]
+    Read(#[source] std::io::Error),
+    #[error("larger than {} MiB", COMMANDS_MAX_BYTES >> 20)]
+    TooLarge,
+    #[error("not UTF-8 text: {0}")]
+    NotUtf8(#[source] std::string::FromUtf8Error),
+    /// A JSON Lines entry that isn't JSON.
+    #[error("line {line}: {source}")]
+    Line { line: usize, source: serde_json::Error },
+    /// A whole-file array over the limit; its length is known.
+    #[error("{count} steps, more than the {COMMANDS_MAX_STEPS} one run takes")]
+    TooManySteps { count: usize },
+    /// JSON Lines over the limit: reading stops at the first entry past it, so the total isn't known.
+    #[error("more than the {COMMANDS_MAX_STEPS} steps one run takes")]
+    TooManyLines,
+    /// An entry that isn't a step; `at` is `entry N` or `line N`.
+    #[error("{at}: {source}")]
+    Step { at: String, source: photocraft_engine::EngineError },
+}
+
+/// The steps of `run --commands`: a JSON file, or standard input for `-`, so a run isn't bound by
+/// the command-line length (Windows stops at 32,767 characters, #23840). It holds a JSON array of
+/// steps or JSON Lines, one step per line; each step is a `{"command", "params"}` object, an
+/// `[id, params]` pair or a bare id, as `batch` reads them. A UTF-8 byte order mark and CRLF line
+/// ends are accepted. Errors name the entry or line.
+pub fn read_commands(path: &Path) -> Result<Steps, ActionsError> {
+    let fail = |source: CommandsError| ActionsError::Commands { path: path.display().to_string(), source };
+    let mut bytes = Vec::new();
+    let read = if path == Path::new("-") {
+        std::io::stdin().lock().take(COMMANDS_MAX_BYTES + 1).read_to_end(&mut bytes)
+    } else {
+        std::fs::File::open(path).and_then(|f| f.take(COMMANDS_MAX_BYTES + 1).read_to_end(&mut bytes))
+    };
+    read.map_err(|e| fail(CommandsError::Read(e)))?;
+    if bytes.len() as u64 > COMMANDS_MAX_BYTES {
+        return Err(fail(CommandsError::TooLarge));
+    }
+    let text = String::from_utf8(bytes).map_err(|e| fail(CommandsError::NotUtf8(e)))?;
+    parse_commands(text.strip_prefix('\u{feff}').unwrap_or(&text)).map_err(fail)
+}
+
+/// [`read_commands`] after reading: a whole-file JSON array is the list, anything else is JSON Lines.
+/// Either way the step limit is checked before the entries are collected or parsed further.
+fn parse_commands(text: &str) -> Result<Steps, CommandsError> {
+    let entries: Vec<(String, Value)> = match serde_json::from_str::<Value>(text) {
+        Ok(Value::Array(list)) if !is_one_line_pair(text, &list) => {
+            if list.len() > COMMANDS_MAX_STEPS {
+                return Err(CommandsError::TooManySteps { count: list.len() });
+            }
+            list.into_iter().enumerate().map(|(i, v)| (format!("entry {}", i + 1), v)).collect()
+        }
+        _ => {
+            let mut entries = Vec::new();
+            for (i, line) in text.lines().enumerate().filter(|(_, line)| !line.trim().is_empty()) {
+                if entries.len() == COMMANDS_MAX_STEPS {
+                    return Err(CommandsError::TooManyLines);
+                }
+                let value = serde_json::from_str(line).map_err(|source| CommandsError::Line { line: i + 1, source })?;
+                entries.push((format!("line {}", i + 1), value));
+            }
+            entries
+        }
+    };
+    let mut steps = Steps::with_capacity(entries.len());
+    for (at, entry) in entries {
+        let step = photocraft_engine::automate_cmds::parse_action(&Value::Array(vec![entry]), "run --commands")
+            .map_err(|source| CommandsError::Step { at, source })?;
+        steps.extend(step);
+    }
+    Ok(steps)
+}
+
+/// A one-line file that is a single `[id, params]` step: as a whole-file array it would read as the
+/// bare id and a second entry, the params object (#23845). Only that exact shape, a string then an
+/// object, counts; any longer or multi-line array is the list of steps.
+fn is_one_line_pair(text: &str, list: &[Value]) -> bool {
+    matches!(list, [Value::String(_), Value::Object(_)]) && text.lines().filter(|l| !l.trim().is_empty()).count() == 1
 }
 
 /// Engine commands to run in order: `(id, params)`.
@@ -123,6 +214,50 @@ pub fn load_actions_file(path: &Path, name: Option<&str>) -> Result<(Steps, Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `run --commands` bounds its untrusted input: steps and bytes (#23840).
+    #[test]
+    fn commands_file_limits() {
+        let steps = Value::Array(vec![json!("layer.new.layer"); COMMANDS_MAX_STEPS]);
+        assert_eq!(parse_commands(&steps.to_string()).unwrap().len(), COMMANDS_MAX_STEPS);
+        let error = parse_commands(&Value::Array(vec![json!("layer.new.layer"); COMMANDS_MAX_STEPS + 1]).to_string()).unwrap_err();
+        assert!(matches!(error, CommandsError::TooManySteps { count } if count > COMMANDS_MAX_STEPS), "{error}");
+        let folder = std::env::temp_dir().join(format!("photocraft-cli-commands-limit-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let big = folder.join("big.json");
+        // Sparse: no 64 MiB written.
+        std::fs::File::create(&big).unwrap().set_len(COMMANDS_MAX_BYTES + 1).unwrap();
+        let error = read_commands(&big).unwrap_err().to_string();
+        assert!(error.contains("--commands") && error.contains("larger than 64 MiB"), "{error}");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A JSON Lines file over the step limit is rejected at the first line past it: later lines are
+    /// neither parsed nor kept, so a huge file of tiny steps can't build a million records (#23840).
+    #[test]
+    fn commands_lines_over_the_limit_stop_reading() {
+        let mut text = "\"layer.new.layer\"\n".repeat(COMMANDS_MAX_STEPS + 1);
+        text.push_str("not json at all\n");
+        let error = parse_commands(&text).unwrap_err();
+        // The invalid line after the limit is never reached, so the limit is what the error reports.
+        assert!(matches!(error, CommandsError::TooManyLines), "{error}");
+        // Blank lines don't count toward the limit.
+        let mut text = "\n\"layer.new.layer\"\n".repeat(COMMANDS_MAX_STEPS);
+        text.push_str("\r\n");
+        assert_eq!(parse_commands(&text).unwrap().len(), COMMANDS_MAX_STEPS);
+    }
+
+    /// A file holding one `[id, params]` step is that step, not the bare id plus a params object (#23845).
+    #[test]
+    fn commands_one_line_pair_is_one_step() {
+        let steps = parse_commands("[\"layer.new.layer\", {\"name\": \"x\", \"command\": \"layer.delete\"}]\n").unwrap();
+        assert_eq!(steps, vec![("layer.new.layer".to_string(), json!({"name": "x", "command": "layer.delete"}))]);
+        // The same pair among other lines was already one entry; a pretty-printed array is still the list.
+        let lines = parse_commands("[\"layer.new.layer\", {\"name\": \"x\"}]\n\"layer.delete\"\n").unwrap();
+        assert_eq!(lines.len(), 2);
+        let list = parse_commands("[\n\"layer.new.layer\",\n{\"command\": \"layer.delete\"}\n]").unwrap();
+        assert_eq!(list.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["layer.new.layer", "layer.delete"]);
+    }
 
     #[test]
     fn batch_validates_called_actions_only_for_a_droplet() {

@@ -151,12 +151,12 @@ pub(crate) struct InfoArgs {
 
 /// Open a file (or start a new document), run engine commands in order, save the result
 ///
-/// Prints each command's JSON result. Give exactly one of <FILE> or --new, and at least one --cmd
-/// or --out. An --out that is the <FILE> is refused, as the result would replace the original;
+/// Prints each command's JSON result. Give exactly one of <FILE> or --new, and at least one --cmd,
+/// --commands or --out. An --out that is the <FILE> is refused, as the result would replace the original;
 /// --in-place allows it.
 #[derive(Args)]
 #[command(group(ArgGroup::new("source").args(["file", "new"]).required(true)))]
-#[command(group(ArgGroup::new("work").args(["cmd", "out"]).required(true).multiple(true)))]
+#[command(group(ArgGroup::new("work").args(["cmd", "commands", "out"]).required(true).multiple(true)))]
 pub(crate) struct RunArgs {
     /// The document to open
     pub(crate) file: Option<PathBuf>,
@@ -169,6 +169,12 @@ pub(crate) struct RunArgs {
     /// JSON parameters for the preceding --cmd, once per command (default {})
     #[arg(long, value_name = "JSON", action = ArgAction::Append, value_parser = json)]
     pub(crate) params: Vec<Value>,
+    /// Read commands from this JSON file, or from standard input with -, and run them where this
+    /// flag stands among the --cmd flags: a JSON array or JSON Lines of {"command": ID, "params":
+    /// {…}} steps, [ID, params] pairs or bare IDs, as `batch` reads them. For runs too long for a
+    /// command line (Windows stops at 32,767 characters)
+    #[arg(long, value_name = "FILE")]
+    pub(crate) commands: Option<PathBuf>,
     /// Save the result to this file
     #[arg(long, value_name = "FILE")]
     pub(crate) out: Option<PathBuf>,
@@ -182,21 +188,25 @@ pub(crate) struct RunArgs {
     pub(crate) gpu: GpuArgs,
     #[command(flatten)]
     pub(crate) export: ExportArgs,
-    /// `--cmd` and `--params` values in command-line order, set by [`parse`].
+    /// `--cmd`, `--params` and `--commands` values in command-line order, set by [`parse`].
     #[arg(skip)]
     pub(crate) steps: Vec<Step>,
 }
 
-/// One `--cmd` or `--params` of `run`, in command-line order.
+/// One `--cmd`, `--params` or `--commands` of `run`, in command-line order.
 pub(crate) enum Step {
     Cmd(String),
     Params(Value),
+    /// The commands in this file (`-`: standard input), read when the run starts (#23840).
+    Commands(PathBuf),
 }
 
 #[derive(Debug, thiserror::Error)]
 enum RunOptionError {
     #[error("--params must follow a --cmd")]
     ParamsBeforeCommand,
+    #[error("--params must follow a --cmd: the commands from --commands carry their own \"params\"")]
+    ParamsAfterCommands,
     #[error("--params can be used only once per --cmd")]
     RepeatedParams,
 }
@@ -495,8 +505,8 @@ fn json(s: &str) -> Result<Value, serde_json::Error> {
     serde_json::from_str(s)
 }
 
-/// `--cmd` and `--params` values back in command-line order: clap keeps each flag's values apart,
-/// their indices say how they interleave.
+/// `--cmd`, `--params` and `--commands` values back in command-line order: clap keeps each flag's
+/// values apart, their indices say how they interleave.
 fn steps(m: &ArgMatches, sub: &mut clap::Command) -> Result<Vec<Step>, clap::Error> {
     let mut steps: Vec<(usize, Step)> = Vec::new();
     if let (Some(at), Ok(Some(ids))) = (m.indices_of("cmd"), m.try_get_many::<String>("cmd")) {
@@ -505,7 +515,15 @@ fn steps(m: &ArgMatches, sub: &mut clap::Command) -> Result<Vec<Step>, clap::Err
     if let (Some(at), Ok(Some(params))) = (m.indices_of("params"), m.try_get_many::<Value>("params")) {
         steps.extend(at.zip(params).map(|(i, p)| (i, Step::Params(p.clone()))));
     }
+    if let (Some(mut at), Ok(Some(file))) = (m.indices_of("commands"), m.try_get_one::<PathBuf>("commands"))
+        && let Some(i) = at.next()
+    {
+        steps.push((i, Step::Commands(file.clone())));
+    }
     steps.sort_by_key(|s| s.0);
+    if steps.windows(2).any(|pair| matches!(pair, [(_, Step::Commands(_)), (_, Step::Params(_))])) {
+        return Err(sub.error(ErrorKind::ArgumentConflict, RunOptionError::ParamsAfterCommands));
+    }
     if matches!(steps.first(), Some((_, Step::Params(_)))) {
         return Err(sub.error(ErrorKind::MissingRequiredArgument, RunOptionError::ParamsBeforeCommand));
     }
