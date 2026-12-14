@@ -831,17 +831,27 @@ fn composite_atop_any_with<A: BufferAlloc>(layer: &Layer, base: &mut Buffer, cx:
         }
         return Ok(());
     }
-    let (content, opacity) = if split_layer_fill(layer)
+    // Transparency Shapes Layer off in one of the special eight takes the layer's own
+    // transparency inside the blend, as Fill, and covers with Opacity × masks only, as
+    // `blend_layer_into` does for an unclipped layer (#24130). A stroked shape whose Fill can
+    // scale its coverage directly keeps the split path, where the stroke blends at the layer's
+    // full equation.
+    let (content, opacity, shapeless, mv) = if split_layer_fill(layer)
         && let Some((mut content, stroke, mask)) = split_parts_with(layer, rect, cx, alloc)?
     {
         merge_shape_stroke(&mut content, &stroke, &mask, layer.fill_opacity);
         recycle_mask(mask);
-        (content, layer.opacity)
+        (content, layer.opacity, false, None)
     } else {
         let Some(content) = render_content_with(layer, rect, cx, alloc)? else { return Ok(()) };
-        (content, layer.opacity * layer.fill_opacity)
+        if !layer.advanced.transparency_shapes && psblend::fill_is_special(layer.blend) {
+            (content, layer.opacity, true, mask_vals(layer, rect, cx))
+        } else {
+            (content, layer.opacity * layer.fill_opacity, false, None)
+        }
     };
     let gamma = text_gamma(layer);
+    let fill = layer.fill_opacity.clamp(0.0, 1.0);
     for (i, p) in base.px.iter_mut().enumerate() {
         let alpha = p[3];
         if alpha <= 0.0 {
@@ -858,10 +868,24 @@ fn composite_atop_any_with<A: BufferAlloc>(layer: &Layer, base: &mut Buffer, cx:
             }
             continue;
         }
-        // Blend as if the base were opaque, then keep the base's alpha.
-        let r = blend::composite_gamma(layer.blend, [p[0], p[1], p[2], 1.0], s, opacity, gamma);
-        *p = [r[0], r[1], r[2], alpha];
+        if shapeless {
+            // `content` carries alpha × masks; split them again, as `blend_layer_into` does:
+            // the masks carry the coverage, the layer's own alpha blends as Fill.
+            if s[3] <= 0.0 {
+                continue;
+            }
+            let m = mv.as_ref().map_or(1.0, |v| v.get(i).copied().unwrap_or(1.0));
+            let cover = m.max(s[3]);
+            let own = (s[3] / cover).clamp(0.0, 1.0);
+            let r = psblend::composite_fill(layer.blend, [p[0], p[1], p[2], 1.0], [s[0], s[1], s[2], cover], opacity, fill * own, gamma);
+            *p = [r[0], r[1], r[2], alpha];
+        } else {
+            // Blend as if the base were opaque, then keep the base's alpha.
+            let r = blend::composite_gamma(layer.blend, [p[0], p[1], p[2], 1.0], s, opacity, gamma);
+            *p = [r[0], r[1], r[2], alpha];
+        }
     }
+    recycle_mask(mv);
     Ok(())
 }
 
