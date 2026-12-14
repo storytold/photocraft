@@ -1613,12 +1613,15 @@ fn hdr_radiance_with_cancel(s: &Session, p: &Value, cancel: Option<&crate::jobs:
     if srcs.iter().any(|s| s.w != w || s.h != h) {
         return Err(EngineError::Other("Images to be merged must be the same size".into()));
     }
-    let area = Rect::new(0, 0, w as i32, h as i32);
+    let width = i32::try_from(w).ok().filter(|value| *value > 0).ok_or_else(|| bad(cmd, "source width is outside the supported pixel coordinates"))?;
+    let height = i32::try_from(h).ok().filter(|value| *value > 0).ok_or_else(|| bad(cmd, "source height is outside the supported pixel coordinates"))?;
+    let pixel_count = w.checked_mul(h).ok_or_else(|| bad(cmd, "source size overflowed"))?;
+    let area = Rect::new(0, 0, width, height);
     let mut imgs = Vec::new();
     imgs.try_reserve_exact(srcs.len()).map_err(|_| crate::allocation::error(cmd, "source array allocation failed"))?;
     for source in &srcs {
         hdr_preview::checkpoint(cancel)?;
-        let mut pixels = crate::allocation::filled(w.checked_mul(h).ok_or_else(|| bad(cmd, "source size overflowed"))?, [0.0f32; 4], cmd)?;
+        let mut pixels = crate::allocation::filled(pixel_count, [0.0f32; 4], cmd)?;
         if cancel.is_some() {
             for (y, row) in pixels.chunks_mut(w.max(1)).enumerate() {
                 hdr_preview::checkpoint(cancel)?;

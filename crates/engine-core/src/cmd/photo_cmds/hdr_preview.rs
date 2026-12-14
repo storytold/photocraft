@@ -51,11 +51,13 @@ pub(super) fn shift(pixels: &[[f32; 4]], width: usize, height: usize, offset: (i
     if width == 0 || height == 0 {
         return Ok(out);
     }
+    let max_x = i64::try_from(width - 1).map_err(|_| crate::allocation::error("HDR preview", "source width overflowed"))?;
+    let max_y = i64::try_from(height - 1).map_err(|_| crate::allocation::error("HDR preview", "source height overflowed"))?;
     for (y, row) in out.chunks_mut(width).enumerate() {
         checkpoint(Some(job))?;
         for (x, value) in row.iter_mut().enumerate() {
-            let sx = (x as i64 - i64::from(offset.0)).clamp(0, width as i64 - 1) as usize;
-            let sy = (y as i64 - i64::from(offset.1)).clamp(0, height as i64 - 1) as usize;
+            let sx = (x as i64 - i64::from(offset.0)).clamp(0, max_x) as usize;
+            let sy = (y as i64 - i64::from(offset.1)).clamp(0, max_y) as usize;
             *value = *pixels.get(sy * width + sx).ok_or_else(|| crate::EngineError::Other("HDR preview source pixels are incomplete".into()))?;
         }
     }

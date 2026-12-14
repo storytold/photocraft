@@ -131,6 +131,9 @@ fn set_h(h: &mut Harness<'static, Box<PhotocraftApp>>, id: craft::ui::dialog::Di
     let ctx = h.ctx.clone();
     h.state_mut().framework.dialogs.set_json_field(&ctx, id, key, value).unwrap();
     h.run_steps(3);
+    wait_h_preview(h, id);
+}
+fn wait_h_preview(h: &mut Harness<'static, Box<PhotocraftApp>>, id: craft::ui::dialog::DialogId) {
     let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while values(h.state(), id).text("mode") == Some("32")
         && values(h.state(), id).bool("__previewReady") != Some(true)
@@ -490,4 +493,67 @@ fn a_completed_preview_rechecks_authorization_before_it_becomes_visible() {
     assert_eq!(values(&app, id).text("__previewError"), Some("preview permission changed"));
     assert!(checks.load(Ordering::Relaxed) >= 2);
     assert_eq!(app.session.documents().len(), 2);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn rapid_mode_switches_discard_canceled_work_and_clear_readiness_for_a_new_generation() {
+    use egui::accesskit::Role;
+    use std::sync::mpsc::{Receiver, TryRecvError};
+
+    fn pick(h: &mut Harness<'static, Box<PhotocraftApp>>, option: &str) {
+        h.get_by_role_and_label(Role::ComboBox, "Mode").click();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::ListBoxOption, option).click();
+        h.run_steps(3);
+    }
+    fn started(h: &mut Harness<'static, Box<PhotocraftApp>>, receiver: &Receiver<photocraft_engine::jobs::JobCtx>) -> photocraft_engine::jobs::JobCtx {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            match receiver.try_recv() {
+                Ok(job) => return job,
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => panic!("the expected preparation did not start"),
+            }
+            assert!(std::time::Instant::now() < until, "the next generation must acquire the single worker slot");
+            std::thread::yield_now();
+            h.run_steps(1);
+        }
+    }
+    let mut h = harness(sources());
+    let (release_first, first) = hdr::hold_next_preview(&h.ctx);
+    let id = open(h.state_mut());
+    h.run_steps(3);
+    let first_job = started(&mut h, &first);
+    assert_eq!(values(h.state(), id).bool("__previewReady"), Some(false));
+    assert_eq!(values(h.state(), id).int("__previewAttempts"), Some(1));
+    pick(&mut h, "16 Bit");
+    assert!(first_job.cancelled(), "leaving32-bit cancels its owned preparation");
+    pick(&mut h, "32 Bit");
+    assert_eq!(values(h.state(), id).bool("__previewReady"), Some(false));
+    assert_eq!(values(h.state(), id).int("__previewAttempts"), Some(1), "the canceled computation still occupies the slot");
+    let (release_second, second) = hdr::hold_next_preview(&h.ctx);
+    release_first.send(()).unwrap();
+    let second_job = started(&mut h, &second);
+    assert!(!second_job.cancelled());
+    assert_eq!(values(h.state(), id).bool("__previewReady"), Some(false), "the canceled result cannot become Ready, even with identical visible parameters");
+    assert_eq!(values(h.state(), id).int("__previewAttempts"), Some(2));
+    release_second.send(()).unwrap();
+    wait_h_preview(&mut h, id);
+    assert_eq!(values(h.state(), id).bool("__previewReady"), Some(true));
+
+    // A previously ready cache must also clear while changed source settings prepare their next generation.
+    pick(&mut h, "16 Bit");
+    h.get_by_role_and_label(Role::CheckBox, "Remove Ghosts").click();
+    h.run_steps(3);
+    let (release_third, third) = hdr::hold_next_preview(&h.ctx);
+    pick(&mut h, "32 Bit");
+    let third_job = started(&mut h, &third);
+    assert!(!third_job.cancelled());
+    assert_eq!(values(h.state(), id).bool("__previewReady"), Some(false));
+    assert_eq!(values(h.state(), id).int("__previewAttempts"), Some(3));
+    release_third.send(()).unwrap();
+    wait_h_preview(&mut h, id);
+    assert_eq!(values(h.state(), id).bool("__previewReady"), Some(true));
+    assert_eq!(h.state().session.documents().len(), 2, "preview generations never create output documents");
 }

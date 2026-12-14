@@ -300,3 +300,12 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, mut result: Para
         crate::notices::error(app, error);
     }
 }
+
+/// Hold only the next native preparation for deterministic tests of the real dialog pump.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(super) fn hold_next_preview(ctx: &egui::Context) -> (std::sync::mpsc::SyncSender<()>, std::sync::mpsc::Receiver<photocraft_engine::jobs::JobCtx>) {
+    let feeds = ctx.data_mut(|data| data.get_temp::<Feeds>(feed_key()).unwrap_or_default());
+    let held = feeds.worker.lock().unwrap_or_else(PoisonError::into_inner).hold_next();
+    ctx.data_mut(|data| data.insert_temp(feed_key(), feeds));
+    held
+}

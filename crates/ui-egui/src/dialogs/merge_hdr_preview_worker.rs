@@ -19,13 +19,29 @@ struct Running {
     job: JobCtx,
 }
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+struct StartGate {
+    release: Receiver<()>,
+    started: std::sync::mpsc::SyncSender<JobCtx>,
+}
+
 #[derive(Default)]
 pub(super) struct Worker {
     latest: Option<Request>,
     running: Option<Running>,
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    next_gate: Option<StartGate>,
 }
 
 impl Worker {
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub fn hold_next(&mut self) -> (std::sync::mpsc::SyncSender<()>, Receiver<JobCtx>) {
+        let (release, held) = std::sync::mpsc::sync_channel(1);
+        let (started, observed) = std::sync::mpsc::sync_channel(1);
+        self.next_gate = Some(StartGate { release: held, started });
+        (release, observed)
+    }
+
     pub fn want(&mut self, request: Option<Request>) {
         if let Some(running) = &self.running
             && request.as_ref() != Some(&running.request)
@@ -54,11 +70,20 @@ impl Worker {
             let (tx, rx) = std::sync::mpsc::sync_channel(1);
             let job = JobCtx::new();
             let work = job.clone();
+            #[cfg(test)]
+            let gate = self.next_gate.take();
             std::thread::Builder::new()
                 .name("hdr-white-point-preview".into())
                 .spawn(move || {
-                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| compute(&work)))
-                        .unwrap_or_else(|_| Err("HDR preview preparation failed".into()));
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        #[cfg(test)]
+                        if let Some(gate) = gate {
+                            gate.started.send(work.clone()).map_err(|_| "HDR test observer closed".to_string())?;
+                            gate.release.recv_timeout(std::time::Duration::from_secs(30)).map_err(|_| "HDR test preparation was not released".to_string())?;
+                        }
+                        compute(&work)
+                    }))
+                    .unwrap_or_else(|_| Err("HDR preview preparation failed".into()));
                     let _ = tx.send(result);
                     ctx.request_repaint();
                 })
