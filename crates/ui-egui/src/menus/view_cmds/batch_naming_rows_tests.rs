@@ -294,7 +294,9 @@ fn batch_naming_rows_recorded_and_scripted_structured_names_keep_relative_folder
         assert_eq!(std::path::Path::new(&scripted[0]), output.join("sub/a.png"));
         let reply = h.state_mut().session.execute(BATCH, p).unwrap();
         assert_eq!(reply["errors"], json!([]));
-        assert_eq!(reply["files"], json!([output.join("sub/a.png")]));
+        let files = reply["files"].as_array().unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(std::path::Path::new(files[0].as_str().unwrap()), output.join("sub/a.png"));
         assert!(output.join("sub/a.png").is_file());
         assert!(!output.join("a.png").exists());
     }
