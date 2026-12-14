@@ -146,7 +146,10 @@ fn a_damaged_file_picked_with_load_preset_gives_an_alert() {
 fn save_preset_leaves_out_a_tool_on_a_key_that_is_not_a_letter() {
     let mut app = app();
     let written = capture_writes(&mut app);
-    app.run("edit.keyboardShortcuts", json!({"set": {"tools.select.zoom": "F2"}, "removeConflicts": false})).unwrap();
+    // The command refuses a tool key that is not A-Z, so the key comes from a settings file instead.
+    app.session.prefs.edit(|p| {
+        p.shortcuts.insert("tools.select.zoom".into(), "F2".into());
+    });
     let id = open(&mut app);
     app.framework.dialogs.get_mut_by_id::<CustomizeToolbarDialog>(id).unwrap().set_letter(Tool::Move, "J").unwrap();
     save_preset(&mut app, "My Tools.tbr").expect("a tool on F2 doesn't stop the save");
