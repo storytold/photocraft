@@ -123,12 +123,14 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // Systems where Share can't work don't get the button.
     let share_enabled = app.session.active().is_some();
     let mut share_clicked = false;
-    bar = bar.trailing(|ui, _| {
-        if crate::export_dialog::share_supported() {
-            share_button(ui, share_enabled, &mut share_clicked);
-        }
-        right_end(ui, searching, learn_open, &workspaces, &mut ends);
-    });
+    if ending.is_none() {
+        bar = bar.trailing(|ui, _| {
+            if crate::export_dialog::share_supported() {
+                share_button(ui, share_enabled, &mut share_clicked);
+            }
+            right_end(ui, searching, learn_open, &workspaces, &mut ends);
+        });
+    }
     // The bar's dropdowns take the wheel without a click; its number fields only once clicked into, and then over the
     // bar's body (not its leading or trailing group, which lie outside the scope's area) but not over the canvas
     // (#19747).
@@ -140,7 +142,15 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             cx.publish(BarCommands::Commit, CommandState::new().enabled(answers));
             cx.publish(BarCommands::Cancel, CommandState::new().enabled(answers));
         }
-        with_env(ui, |set| set.wheel = Some(WheelScope::Bar), |ui| body(app, ui))
+        with_env(ui, |set| set.wheel = Some(WheelScope::Bar), |ui| body(app, ui));
+        if ending.is_some() {
+            Row::new().show(ui, |ui, _| {
+                if crate::export_dialog::share_supported() {
+                    share_button(ui, share_enabled, &mut share_clicked);
+                }
+                right_end(ui, searching, learn_open, &workspaces, &mut ends);
+            });
+        }
     });
     if share_clicked && let Err(e) = crate::menus::invoke(app, ui.ctx(), "file.export.shareJpg", json!({})) {
         app.ui.status = e;
