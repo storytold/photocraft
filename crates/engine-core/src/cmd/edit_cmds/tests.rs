@@ -1061,6 +1061,14 @@ fn merge_visible_keeps_hidden_layers() {
     s.execute("layer.new.layer", json!({})).unwrap();
     let hidden = s.active().unwrap().active_layer.unwrap();
     s.execute("layer.setProps", json!({"layer": hidden.0, "visible": false})).unwrap();
+    let state = |s: &Session| {
+        let active = s.active().unwrap();
+        (active.doc.clone(), active.active_layer, active.revision, active.history.past_len())
+    };
+    let before = state(&s);
+    let error = s.execute("layer.mergeVisible", json!({"duplicate": true})).unwrap_err().to_string();
+    assert!(error.contains("unknown parameter `duplicate`"), "{error}");
+    assert_eq!(state(&s), before, "a rejected merge leaves the stack and History intact");
     s.execute("layer.mergeVisible", json!({})).unwrap();
     let d = &s.active().unwrap().doc;
     assert_eq!(d.layers.len(), 2);
@@ -1562,6 +1570,42 @@ fn tiled_lift_matches_the_whole_area_lift() {
     }
 }
 
+/// `lift` skips the tiles a layer doesn't store when its default pixel is all zero bytes, and
+/// still gives the old result: for a sparse layer with and without alpha, and for a float layer
+/// whose default is `-0.0` (equal to zero, but not stored as the clip's default).
+#[test]
+fn lift_over_untiled_areas_matches_the_whole_area_lift() {
+    use photocraft_color::{ColorMode, SampleType};
+    let canvas = Rect::new(0, 0, 700, 600);
+    let mut all = Surface::new(PixelFormat::GRAY8);
+    all.fill_rect(canvas, &[1.0]);
+    // Feathered at the top, so no tile is taken whole and every tile in the gap is looked at.
+    let mut partial = Surface::new(PixelFormat::GRAY8);
+    partial.fill_rect(Rect::new(10, 20, 690, 590), &[1.0]);
+    partial.write_region(Rect::new(10, 10, 690, 20), &vec![0.5; 680 * 10]);
+    for sample in [SampleType::U8, SampleType::F32] {
+        for alpha in [true, false] {
+            for negative_zero in [false, true] {
+                if negative_zero && sample != SampleType::F32 {
+                    continue;
+                }
+                let fmt = PixelFormat::new(ColorMode::Rgb, sample, alpha);
+                let mut src = if negative_zero { Surface::with_default(fmt, &vec![-0.0; fmt.channels()]) } else { Surface::new(fmt) };
+                // Content in two tiles far apart: the tiles between them are not stored.
+                for (r, seed) in [(Rect::new(5, 5, 60, 70), 3), (Rect::new(600, 500, 680, 590), 4)] {
+                    src.write_region(r, &noise(fmt, r, seed).read_region(r));
+                }
+                assert!(!src.has_tiles_in(Rect::new(300, 0, 500, 600)), "the gap is untiled");
+                for (name, sel) in [("no selection", None), ("select all", Some(&all)), ("partial", Some(&partial))] {
+                    let what = format!("{sample:?} alpha {alpha} -0.0 default {negative_zero} {name}");
+                    let new = lift(&src, sel, canvas).unwrap();
+                    assert_same_clip(&new, &lift_reference(&src, sel, canvas), &what);
+                }
+            }
+        }
+    }
+}
+
 /// Copy shares the layer's whole tiles instead of copying them.
 #[test]
 fn copy_shares_whole_tiles_with_the_layer() {
@@ -1806,12 +1850,7 @@ fn paste_onto_a_smaller_artboard_keeps_the_offset_and_the_board_clips_the_rest()
     assert!(!(px(315, 35)[0] > 0.99 && px(315, 35)[1] < 0.01), "clipped past S's edge");
 }
 
-/// A clipped group copied without its base is released, including when it joins a board that
-/// already holds a layer (#9736, #9833): Copy drops the clip so the paste does not attach to
-/// whatever it lands on. #10538 used to keep the clip when the destination board already had a
-/// layer; that no longer applies once the base is left behind.
-#[test]
-fn a_clipped_paste_joining_a_board_stays_clipped_only_over_a_layer() {
+fn clipped_group_and_board_targets() -> (Session, LayerId, LayerId, LayerId) {
     let (mut s, red, a, _b) = two_boards();
     s.execute("layer.select", json!({"layer": red.0})).unwrap();
     let g = s.execute("layer.groupLayers", json!({"name": "G"})).unwrap()["layer"].as_u64().map(LayerId).unwrap();
@@ -1830,8 +1869,20 @@ fn a_clipped_paste_joining_a_board_stays_clipped_only_over_a_layer() {
     let held = s.execute("layer.new.layer", json!({"name": "Held"})).unwrap()["layer"].as_u64().map(LayerId).unwrap();
     s.execute("layer.moveTo", json!({"layer": held.0, "target": sb.0, "position": "into"})).unwrap();
     s.execute("layer.select", json!({"layer": g.0})).unwrap();
+    assert!(s.active().unwrap().doc.layer(g).unwrap().clipped, "the source group still has its base");
+    (s, g, sb, eb)
+}
+
+/// Copy without its source base releases a group's clipping (#9736). The actual Copy/Paste
+/// route keeps it released on both a populated destination board and an empty board (#10538).
+#[test]
+fn a_group_copied_without_its_base_pastes_released_on_both_boards() {
+    let (mut s, g, sb, eb) = clipped_group_and_board_targets();
     s.execute("edit.copy", json!({})).unwrap();
     assert!(s.clipboard.as_ref().unwrap().layers.is_some(), "the group is copied whole");
+    let copied = s.clipboard.as_ref().unwrap().layers.as_ref().unwrap();
+    assert_eq!(copied.layers.len(), 1);
+    assert!(!copied.layers[0].clipped, "Copy releases the group without its base (#9736)");
     let paste_on = |s: &mut Session, board: LayerId| {
         s.execute("layer.select", json!({"layer": board.0})).unwrap();
         s.execute("edit.paste", json!({})).unwrap();
@@ -1839,8 +1890,27 @@ fn a_clipped_paste_joining_a_board_stays_clipped_only_over_a_layer() {
         let id = st.active_layer.unwrap();
         (st.doc.artboard_of(id), st.doc.layer(id).unwrap().clipped)
     };
-    assert_eq!(paste_on(&mut s, sb), (Some(sb), false), "released even though S holds a layer");
+    assert_eq!(paste_on(&mut s, sb), (Some(sb), false), "the released copy does not clip to S's unrelated layer");
     assert_eq!(paste_on(&mut s, eb), (Some(eb), false), "E is empty");
+    assert!(s.active().unwrap().doc.layer(g).unwrap().clipped, "Copy and Paste leave the source group unchanged");
+}
+
+/// Paste's board-join contract preserves incoming clipping over an existing base and releases
+/// it on an empty board. Move a valid clipped group from A through populated S to empty E.
+#[test]
+fn paste_board_join_preserves_incoming_clipping_only_over_a_base() {
+    let (mut s, g, sb, eb) = clipped_group_and_board_targets();
+    let join_on = |s: &mut Session, board: LayerId| {
+        s.edit("Paste board join fixture", |doc, _| {
+            let clipped = doc.layer(g).unwrap().clipped;
+            assert!(clipped, "the group has an actual base before joining the next board");
+            join_board(doc, g, board, clipped);
+            Ok((doc.artboard_of(g), doc.layer(g).unwrap().clipped))
+        })
+        .unwrap()
+    };
+    assert_eq!(join_on(&mut s, sb), (Some(sb), true), "S holds a layer to clip to");
+    assert_eq!(join_on(&mut s, eb), (Some(eb), false), "E is empty");
 }
 
 /// A layer copied off every board and pasted with a layer on board B selected goes above B, at

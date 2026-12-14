@@ -89,6 +89,9 @@ fn a_group_writes_its_box_then_its_layers() {
     })
     .unwrap();
     s.execute("layer.groupLayers", json!({})).unwrap();
+    // Group Layers opens a one-layer group; close it so Top lands at the root.
+    let grouped = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.setExpanded", json!({"layer": grouped.0, "expanded": false})).unwrap();
     s.execute("layer.new.layer", json!({"name": "Top"})).unwrap();
     s.edit("paint", |doc, active| {
         doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(300, 200, 320, 220), &[0.16, 0.35, 0.78, 1.0]);

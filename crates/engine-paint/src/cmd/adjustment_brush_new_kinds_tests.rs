@@ -88,7 +88,7 @@ fn a_color_vibrance_stroke_makes_a_new_vibrance_layer_at_plus_100() {
     assert_eq!(l.name, "Color and vibrance 1");
     assert_ne!(l.id, bg);
     let LayerContent::Adjustment(adj) = &l.content else { panic!("an adjustment layer, got {:?}", l.content) };
-    assert_eq!(*adj, Adjustment::Vibrance { vibrance: 100.0, saturation: 0.0 });
+    assert_eq!(*adj, Adjustment::Vibrance { vibrance: 100.0, saturation: 0.0, temperature: 0.0, tint: 0.0, use_legacy: false });
     assert_eq!(adj.label(), "Vibrance");
     // The previously active layer is untouched: the brush did not paint into it.
     let st = s.active().unwrap();
@@ -100,7 +100,10 @@ fn a_color_vibrance_stroke_makes_a_new_vibrance_layer_at_plus_100() {
 /// The same starting values come from `starting_adjustment`, which the layer is built from.
 #[test]
 fn starting_adjustment_of_color_vibrance_is_vibrance_plus_100() {
-    assert_eq!(starting_adjustment("colorVibrance", ColorMode::Rgb).unwrap(), Adjustment::Vibrance { vibrance: 100.0, saturation: 0.0 });
+    assert_eq!(
+        starting_adjustment("colorVibrance", ColorMode::Rgb).unwrap(),
+        Adjustment::Vibrance { vibrance: 100.0, saturation: 0.0, temperature: 0.0, tint: 0.0, use_legacy: false }
+    );
 }
 
 /// Greyed in 32 bit RGB: the dropdown and the command agree, and nothing changes.
@@ -205,7 +208,7 @@ fn unmeasured_modes_grey_nothing_extra() {
         assert_eq!(r["created"], json!(true), "{want:?}: the layer is new");
         assert_eq!(layer_count(&s), n + 1, "{want:?}: one more layer");
         let LayerContent::Adjustment(adj) = &active(&s).content else { panic!("{want:?}: an adjustment layer") };
-        assert_eq!(*adj, Adjustment::Vibrance { vibrance: 100.0, saturation: 0.0 }, "{want:?}");
+        assert_eq!(*adj, Adjustment::Vibrance { vibrance: 100.0, saturation: 0.0, temperature: 0.0, tint: 0.0, use_legacy: false }, "{want:?}");
     }
 }
 
@@ -260,7 +263,11 @@ fn an_active_vibrance_layer_still_gets_a_new_layer_from_the_brush() {
     assert_eq!((layer_count(&s), past(&s)), (n, p + 1), "no new layer, one more state");
     assert_eq!(active(&s).id, id, "the same layer stays active");
     let LayerContent::Adjustment(adj) = &active(&s).content else { panic!("an adjustment layer") };
-    assert_eq!(*adj, Adjustment::Vibrance { vibrance: 20.0, saturation: 0.0 }, "the active layer keeps its own values");
+    assert_eq!(
+        *adj,
+        Adjustment::Vibrance { vibrance: 20.0, saturation: 0.0, temperature: 0.0, tint: 0.0, use_legacy: false },
+        "the active layer keeps its own values"
+    );
     assert_eq!(mask_at(&s, 600, 450), 0.0, "the dab painted the mask of the ACTIVE layer");
     assert_eq!(mask_at(&s, 900, 450), 255.0, "the rest of the mask stays");
 }
