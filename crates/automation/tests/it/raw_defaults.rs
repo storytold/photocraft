@@ -38,10 +38,14 @@ fn doc_open_applies_global_and_camera_presets_in_a_scoped_session() {
     std::fs::write(dir.join("travel.xmp"), sidecar_xmp).unwrap();
 
     let open_and_sample = |headless: &mut Headless, path: &str| {
-        headless.handle("doc.open", json!({"path": path})).unwrap();
+        let opened = headless.handle("doc.open", json!({"path": path})).unwrap();
+        assert_ne!(opened["alreadyOpen"], true, "expected a fresh RAW develop for {path}");
         let state = headless.session.active().unwrap();
         let surface = state.doc.layer(state.active_layer.unwrap()).unwrap().surface().unwrap();
-        (8..32).map(|x| surface.rgba(x, 16)[0]).sum::<f32>()
+        let sample = (8..32).map(|x| surface.rgba(x, 16)[0]).sum::<f32>();
+        // Reopening an active source otherwise selects the existing document without redeveloping it.
+        headless.handle("doc.close", json!({})).unwrap();
+        sample
     };
     let set_presets = |headless: &mut Headless| {
         headless
@@ -67,7 +71,10 @@ fn doc_open_applies_global_and_camera_presets_in_a_scoped_session() {
     set_presets(&mut scoped);
     let global = open_and_sample(&mut scoped, "travel.dng");
     let camera = open_and_sample(&mut scoped, "studio.dng");
-    assert!(camera < factory && factory < global, "each RAW uses the corresponding preference, independently of the adjacent sidecar");
+    assert!(
+        camera < factory && factory < global,
+        "each RAW uses the corresponding preference, independently of the adjacent sidecar: camera={camera}, factory={factory}, global={global}"
+    );
 
     // The local CLI path streams other formats and retains the RAW bytes from the admitted file.
     let mut local = Headless::trusted_local();
