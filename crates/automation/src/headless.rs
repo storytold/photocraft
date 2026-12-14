@@ -326,6 +326,8 @@ impl Headless {
             if matches!(&this.filesystem, Filesystem::TrustedLocal) {
                 return this.command_run("layer.smartObjects.replaceContents", Value::Object(opts));
             }
+            // A bad `fit` is refused before the file is read, as the command itself does.
+            photocraft_engine::smart_cmds::Fit::from_params("layer.smartObjects.replaceContents", params)?;
             let bytes = match &this.filesystem {
                 Filesystem::Workspace(workspace) => workspace.read(path)?,
                 _ => {
