@@ -365,3 +365,11 @@ mod chain_icon_tests;
 #[cfg(test)]
 #[path = "layers_shape_transform_greyed_tests.rs"]
 mod shape_transform_greyed_tests;
+
+#[cfg(test)]
+#[path = "layers_long_name_row_tests.rs"]
+mod long_name_row_tests;
+
+#[cfg(test)]
+#[path = "layers_name_middle_ellipsis_tests.rs"]
+mod name_middle_ellipsis_tests;
