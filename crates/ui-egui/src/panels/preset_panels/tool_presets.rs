@@ -74,15 +74,15 @@ pub fn select(app: &mut PhotocraftApp, name: &str) {
     }
     // Older/imported presets can carry a tool name the shell no longer recognizes. They still
     // apply their brush to the current tool, as the engine command did before brush deferral.
-    if let Some(b) = r["options"].get("brush").filter(|b| b.is_object()) {
-        if run(app, "tools.setBrush", json!({"brush": b})).is_some() {
-            // This is a stored tool-preset brush, not a pick from the brush library. In
-            // particular, do not leave the current tool's previous brush preset current.
-            app.session.tools.current_preset = None;
-            app.session.tools.current_preset_occurrence = 0;
-            app.session.tools.pending_preset_entry = None;
-            app.session.tools.brush_changed();
-        }
+    if let Some(b) = r["options"].get("brush").filter(|b| b.is_object())
+        && run(app, "tools.setBrush", json!({"brush": b})).is_some()
+    {
+        // This is a stored tool-preset brush, not a pick from the brush library. In
+        // particular, do not leave the current tool's previous brush preset current.
+        app.session.tools.current_preset = None;
+        app.session.tools.current_preset_occurrence = 0;
+        app.session.tools.pending_preset_entry = None;
+        app.session.tools.brush_changed();
     }
     if let Some(stored) = r["options"].get("toolOptions").filter(|o| o.is_object()) {
         // A preset saved by an older build holds the old option keys: read them once, here.
