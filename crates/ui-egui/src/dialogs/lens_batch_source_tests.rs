@@ -296,7 +296,7 @@ fn folder_mode_keeps_an_open_source_open_and_files_mode_closes_it() {
             } else {
                 set(&mut h, id, "input", json!([a]));
             }
-            assert_eq!(listed(&h, id), [a.clone()], "{mode}");
+            assert_eq!(listed(&h, id), std::slice::from_ref(&a), "{mode}");
             set(&mut h, id, "output", json!(out.path().to_string_lossy()));
             crate::dialogs::testing::confirm(h.state_mut(), id).expect("OK is accepted");
             h.run_steps(4);
