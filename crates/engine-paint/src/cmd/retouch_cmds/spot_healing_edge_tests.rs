@@ -127,3 +127,38 @@ fn an_independent_mirrored_edge_keeps_both_source_colours() {
         assert!(pixels.iter().flatten().all(|v| v.is_finite()));
     }
 }
+
+#[test]
+fn reconstructed_flat_edge_keeps_opacity_selection_and_one_undoable_write() {
+    let (left, right, mark) = ([32, 96, 160], [208, 176, 64], [192, 16, 96]);
+    for opacity in [50u32, 100] {
+        let mut s = fixture(128, 112, 8, |x, y| {
+            if (62..66).contains(&x) && (20..100).contains(&y) {
+                mark
+            } else if x < 64 {
+                left
+            } else {
+                right
+            }
+        })
+        .unwrap();
+        s.execute("select.rect", json!({"x":64,"y":40,"width":10,"height":24})).unwrap();
+        let before = s.active().unwrap().doc.clone();
+        let count = s.active().unwrap().history.past_len();
+        s.execute("paint.spotHealing", json!({"points":[[64,28],[64,84]],"size":20,"hardness":100,"opacity":opacity,"type":"contentAware"})).unwrap();
+        let expected =
+            std::array::from_fn(|c| ((f64::from(mark[c]) * f64::from(100 - opacity) + f64::from(right[c]) * f64::from(opacity)) / 100.0).round() as u8);
+        assert!(near(rgb(&s, 64, 56).unwrap(), expected, 1), "opacity={opacity}, expected{expected:?}");
+        assert_eq!(rgb(&s, 63, 56), Some(mark), "outside the selection is not painted");
+        assert_eq!(rgb(&s, 64, 72), Some(mark), "the selection also gates the stroke along its length");
+        assert_eq!(rgb(&s, 90, 56), Some(right), "outside the stroke is untouched");
+        assert_eq!(rgb(&s, 64, 98), Some(mark), "the unselected continuation past the stroke is untouched");
+        assert_eq!(s.active().unwrap().history.past_len(), count + 1);
+        assert_eq!(s.active().unwrap().history.undo_label(), Some("Spot Healing Brush"));
+        let after = s.active().unwrap().doc.clone();
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.active().unwrap().doc.as_ref(), before.as_ref());
+        s.execute("edit.redo", json!({})).unwrap();
+        assert_eq!(s.active().unwrap().doc.as_ref(), after.as_ref());
+    }
+}

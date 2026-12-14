@@ -593,6 +593,7 @@ fn spot_heal_surface(surf: &mut Surface, pre: &Document, stroke: &Stroke, kind: 
     let heal_mask = dilate(w, h, &hole, 1);
     let content_aware =
         |img: &[f32]| inpaint::complete(w, h, ch, img, &domain, &CompleteParams::default()).unwrap_or_else(|| poisson::membrane_fill(w, h, ch, img, &domain));
+    let mut reconstructed = false;
     let filled = match kind {
         SpotType::ContentAware => {
             // Only a small, fully supported flat boundary opts into geometric continuation.
@@ -613,7 +614,13 @@ fn spot_heal_surface(surf: &mut Surface, pre: &Document, stroke: &Stroke, kind: 
                 bounds: local,
                 alpha: photocraft_paint::retouch::alpha_index(&fmt),
             };
-            inpaint::flat_edge_fill(&input, &photocraft_raster::Interrupt::NONE).ok().flatten().unwrap_or_else(|| content_aware(&img.data))
+            match inpaint::flat_edge_fill(&input, &photocraft_raster::Interrupt::NONE).ok().flatten() {
+                Some(flat) => {
+                    reconstructed = true;
+                    flat
+                }
+                None => content_aware(&img.data),
+            }
         }
         SpotType::CreateTexture => inpaint::synthesize(w, h, ch, &img.data, &domain, (size / 4.0).clamp(6.0, 32.0) as usize, 0x5eed),
         SpotType::ProximityMatch => {
@@ -625,7 +632,11 @@ fn spot_heal_surface(surf: &mut Surface, pre: &Document, stroke: &Stroke, kind: 
         }
     };
     let src = Region { rect: region_rect, ch, data: filled };
-    let healed = heal_region(&fmt, &src, &img, &heal_mask);
+    // The supported flat model already reconstructs the native colours. A membrane that
+    // matches the still-present blemish beyond an end cap would add that colour back inside.
+    // Texture completion keeps its original gradient-domain blend; both paths still paint
+    // only through the exact brush/selection coverage below.
+    let healed = if reconstructed { src } else { heal_region(&fmt, &src, &img, &heal_mask) };
     let dmg = bounds.intersect(&region_rect);
     let dmg_cov: Vec<f32> = (dmg.y0..dmg.y1).flat_map(|y| (dmg.x0..dmg.x1).map(move |x| (x, y))).map(|(x, y)| stroke_cov[img.index(x, y)]).collect();
     Ok(apply_coverage(surf, dmg, &dmg_cov, stroke.brush.opacity, sel, lock, &healed, BlendMode::Normal))
