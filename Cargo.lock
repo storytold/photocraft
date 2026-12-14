@@ -1813,6 +1813,7 @@ name = "craft-font-store"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=3a301eadbd90d041ae9c5d930880d17c2a4163e8#3a301eadbd90d041ae9c5d930880d17c2a4163e8"
 dependencies = [
+ "brotli-decompressor 5.0.3",
  "cap-primitives",
  "craft-atomic",
  "craft-font-catalog",
@@ -10879,7 +10880,6 @@ version = "0.2.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6a992b57b3d1ee972b2e3fd9225e44793104d49818836dd812d5459187712dd"
 dependencies = [
- "brotli-decompressor 6.3.2",
  "bytes",
 ]
 
