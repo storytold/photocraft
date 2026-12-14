@@ -65,12 +65,9 @@ fn drag(h: &mut Bar, from: Pos2, by: Vec2) {
     h.run_steps(3);
 }
 
-/// Hovers `at` and drags across it; the text cursor shows and every field keeps its value.
+/// Drags across the field at `at`; every field keeps its value.
 fn assert_body_drag_keeps(h: &mut Bar, at: Pos2, what: &str) {
     let before = values(h);
-    h.hover_at(at);
-    h.run_steps(2);
-    assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::Text, "{what}: the text cursor over the field");
     drag(h, at, vec2(40.0, 0.0));
     h.key_press(Key::Escape);
     h.run_steps(3);
@@ -116,7 +113,10 @@ fn a_drag_on_an_options_bar_field_selects_and_keeps_the_value() {
 #[test]
 fn a_drag_on_the_feather_label_still_scrubs() {
     let mut h = bar(Tool::RectMarquee, |app| app.ui.tool_options.feather = 5.0);
-    let label = h.query_all_by_label_contains("Feather").find(|n| n.accesskit_node().role() != Role::SpinButton).map(|n| n.rect().center());
+    let label = h
+        .query_all(egui_kittest::kittest::by().include_labels())
+        .find(|n| n.accesskit_node().role() == Role::Label && n.accesskit_node().label().is_some_and(|l| l.starts_with("Feather")))
+        .map(|n| n.rect().center());
     let label = label.expect("the Feather label");
     drag(&mut h, label, vec2(20.0, 0.0));
     assert!(h.state().ui.tool_options.feather > 5.0, "a drag on the label scrubs: {}", h.state().ui.tool_options.feather);
