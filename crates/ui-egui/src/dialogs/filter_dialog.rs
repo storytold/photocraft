@@ -2096,7 +2096,11 @@ pub(crate) fn preview_document_for_target(
     }
     s.active_mut()?.channel_view.target = target;
     s.execute(command, p).ok()?;
-    s.active().map(|d| crate::proxy::proxy_document(&d.doc, reduce_k))
+    let result = &s.active()?.doc;
+    // Calculations ran as its New Document result: show that channel's values as grey (#14530).
+    let new_document = command == crate::dialogs::calculations_ui::COMMAND && params.get("result").and_then(Value::as_str) == Some("newDocument");
+    let picture = if new_document { Some(crate::dialogs::calculations_ui::preview_picture(result)?) } else { None };
+    Some(crate::proxy::proxy_document(picture.as_ref().unwrap_or(result), reduce_k))
 }
 
 /// Whether `command` is a Smart Filter edit (its parameters or its blending) rather than a filter run on its own.

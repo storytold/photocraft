@@ -11,7 +11,7 @@ use crate::Session;
 /// A 40 x 20 document at `depth` and 150 ppi with two alpha channels: the left half selected in
 /// the first, the right half in the second.
 fn session(depth: u32) -> Session {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"name": "Source", "width": 40, "height": 20, "depth": depth, "resolution": 150, "background": "white"})).unwrap();
     for x in [0, 20] {
         s.execute("select.rect", json!({"x": x, "y": 0, "width": 20, "height": 20})).unwrap();
