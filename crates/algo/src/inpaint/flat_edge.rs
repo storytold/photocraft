@@ -60,32 +60,51 @@ impl<'a> Grid<'a> {
     fn point(&self, x: i32, y: i32) -> [f64; 2] {
         [f64::from(x - self.evidence.x0) + 0.5, f64::from(y - self.evidence.y0) + 0.5]
     }
+}
 
-    /// A single horizontally convex, connected mask. Separate objects and holes with islands
-    /// do not provide the simple occlusion geometry this model assumes.
-    fn simple_mask(&self) -> bool {
-        let (mut previous, mut ended) = (None::<(i32, i32)>, false);
-        for y in self.bounds.y0..self.bounds.y1 {
-            let (mut span, mut gap) = (None::<(i32, i32)>, false);
-            for x in self.bounds.x0..self.bounds.x1 {
-                if self.masked(x, y) {
-                    if gap || ended {
-                        return false;
-                    }
-                    span = Some(span.map_or((x, x), |(left, _)| (left, x)));
-                } else if span.is_some() {
-                    gap = true;
+/// Whether a bounded mask has the simple connected support required by flat-edge continuation.
+/// A synthesis halo can join separate dabs, so callers with original coverage check that mask too.
+/// This is the same allocation-free row-span test as the fill's domain gate, not a general flood fill.
+pub fn flat_edge_mask_supported(width: usize, height: usize, mask: &[bool], bounds: Rect) -> bool {
+    let Some(cells) = width.checked_mul(height) else { return false };
+    let (Ok(w), Ok(h)) = (i32::try_from(width), i32::try_from(height)) else { return false };
+    if cells != mask.len()
+        || bounds.is_empty()
+        || bounds.width().max(bounds.height()) as usize > super::CompleteParams::default().refine_extent
+        || bounds.intersect(&Rect::new(0, 0, w, h)) != bounds
+    {
+        return false;
+    }
+    let masked = |x: i32, y: i32| {
+        usize::try_from(y)
+            .ok()
+            .and_then(|y| y.checked_mul(width))
+            .and_then(|row| usize::try_from(x).ok().and_then(|x| row.checked_add(x)))
+            .and_then(|index| mask.get(index))
+            .copied()
+            .unwrap_or(false)
+    };
+    let (mut previous, mut ended) = (None::<(i32, i32)>, false);
+    for y in bounds.y0..bounds.y1 {
+        let (mut span, mut gap) = (None::<(i32, i32)>, false);
+        for x in bounds.x0..bounds.x1 {
+            if masked(x, y) {
+                if gap || ended {
+                    return false;
                 }
-            }
-            match (previous, span) {
-                (Some((left, right)), Some((next_left, next_right))) if next_left > right + 1 || next_right + 1 < left => return false,
-                (Some(_), None) => ended = true,
-                (_, Some(_)) => previous = span,
-                _ => {}
+                span = Some(span.map_or((x, x), |(left, _)| (left, x)));
+            } else if span.is_some() {
+                gap = true;
             }
         }
-        previous.is_some()
+        match (previous, span) {
+            (Some((left, right)), Some((next_left, next_right))) if next_left > right + 1 || next_right + 1 < left => return false,
+            (Some(_), None) => ended = true,
+            (_, Some(_)) => previous = span,
+            _ => {}
+        }
     }
+    previous.is_some()
 }
 
 #[derive(Default)]
@@ -290,7 +309,7 @@ pub fn flat_edge_fill(input: &FlatEdgeInput<'_>, ctl: &Interrupt) -> Result<Opti
         return Ok(None);
     }
     let grid = Grid { input, bounds: b, evidence, support };
-    if !grid.simple_mask() {
+    if !flat_edge_mask_supported(input.width, input.height, input.mask, b) {
         return Ok(None);
     }
     let Some(model) = find_model(&grid, ctl)? else { return Ok(None) };

@@ -209,3 +209,37 @@ fn clipped_broad_and_invalid_inputs_refuse_without_changes_and_cancel_is_observe
     assert!(flat_edge_fill(&input, &Interrupt::NONE).unwrap().is_none());
     assert!(flat_edge_fill(&s.input(), &Interrupt::cancel_only(&|| true)).is_err());
 }
+
+#[test]
+fn original_disconnected_support_is_not_joined_by_the_synthesis_halo() {
+    let mut s = scene(4, Some(3), 0, false);
+    let original_bounds = s.bounds;
+    for y in 80..83 {
+        for x in 54..74 {
+            s.mask[y * s.w + x] = false;
+        }
+    }
+    let hole = s.mask.clone();
+    let mut domain = vec![false; hole.len()];
+    for y in 0..s.h {
+        for x in 0..s.w {
+            if hole[y * s.w + x] {
+                for yy in y.saturating_sub(2)..(y + 3).min(s.h) {
+                    for xx in x.saturating_sub(2)..(x + 3).min(s.w) {
+                        domain[yy * s.w + xx] = true;
+                    }
+                }
+            }
+        }
+    }
+    s.bounds = original_bounds.inflate(2);
+    assert!(!flat_edge_mask_supported(s.w, s.h, &hole, s.bounds));
+    assert!(flat_edge_mask_supported(s.w, s.h, &domain, s.bounds));
+    s.mask = domain;
+    assert!(flat_edge_fill(&s.input(), &Interrupt::NONE).unwrap().is_some(), "dilation alone used to admit the model");
+    let continuous = scene(4, Some(3), 0, false);
+    assert!(flat_edge_mask_supported(continuous.w, continuous.h, &continuous.mask, continuous.bounds));
+    assert!(!flat_edge_mask_supported(usize::MAX, 2, &[], continuous.bounds));
+    assert!(!flat_edge_mask_supported(continuous.w, continuous.h, &[], continuous.bounds));
+    assert!(!flat_edge_mask_supported(continuous.w, continuous.h, &continuous.mask, Rect::new(0, 0, 193, 1)));
+}

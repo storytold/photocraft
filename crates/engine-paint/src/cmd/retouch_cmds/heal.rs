@@ -614,7 +614,7 @@ fn spot_heal_surface(surf: &mut Surface, pre: &Document, stroke: &Stroke, kind: 
                 bounds: local,
                 alpha: photocraft_paint::retouch::alpha_index(&fmt),
             };
-            match inpaint::flat_edge_fill(&input, &photocraft_raster::Interrupt::NONE).ok().flatten() {
+            match flat_spot_region(&input, &hole) {
                 Some(flat) => {
                     reconstructed = true;
                     flat
@@ -640,6 +640,15 @@ fn spot_heal_surface(surf: &mut Surface, pre: &Document, stroke: &Stroke, kind: 
     let dmg = bounds.intersect(&region_rect);
     let dmg_cov: Vec<f32> = (dmg.y0..dmg.y1).flat_map(|y| (dmg.x0..dmg.x1).map(move |x| (x, y))).map(|(x, y)| stroke_cov[img.index(x, y)]).collect();
     Ok(apply_coverage(surf, dmg, &dmg_cov, stroke.brush.opacity, sel, lock, &healed, BlendMode::Normal))
+}
+
+/// The original stroke must support the model: dilation must not turn separate dabs into
+/// a connected occlusion. The halo remains the synthesis mask, and refusal keeps legacy healing.
+fn flat_spot_region(input: &inpaint::FlatEdgeInput<'_>, hole: &[bool]) -> Option<Vec<f32>> {
+    if !inpaint::flat_edge_mask_supported(input.width, input.height, hole, input.bounds) {
+        return None;
+    }
+    inpaint::flat_edge_fill(input, &photocraft_raster::Interrupt::NONE).ok().flatten()
 }
 
 /// The reference's alert for the Spot Healing Brush in an Indexed Color document (#12582). Bitmap, Duotone and

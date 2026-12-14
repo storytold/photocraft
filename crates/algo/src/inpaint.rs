@@ -53,7 +53,7 @@ use proximity_integral::HoleIntegral;
 
 mod common;
 mod flat_edge;
-pub use flat_edge::{FlatEdgeInput, flat_edge_fill};
+pub use flat_edge::{FlatEdgeInput, flat_edge_fill, flat_edge_mask_supported};
 mod solver;
 mod sources;
 mod synthesis;
