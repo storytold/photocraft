@@ -204,7 +204,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
 
     // Drawn elsewhere or not at all: the theme and size keys follow the Appearance row, the pasteboard menu sets the
     // canvas colours of the other screen modes and of artboards, View › Rulers sets showRulers, and the Graphics block
-    // (the backend's row) draws the adapter on Linux.
+    // (the backend's row) draws the adapter on Linux, and the recent files' open times show on Home.
     for path in [
         "interface.theme",
         "interface.fullScreenWithMenusCanvasColor",
@@ -225,6 +225,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         // the shell's readers and for files written before the move.
         "interface.showTooltips",
         "tools.showTooltips",
+        "fileHandling.recentOpened",
     ] {
         tweak(&mut rules, path, |r| r.hidden());
     }
