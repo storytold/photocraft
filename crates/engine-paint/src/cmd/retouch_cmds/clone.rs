@@ -466,19 +466,20 @@ impl LiveRetouch {
         let bounds = self.bounds();
         let (surf, _) = crate::channel_cmds::target_surface(std::sync::Arc::make_mut(&mut self.doc), self.id, &self.params)?;
         let surface = surf.clone();
+        // An Airbrush Clone Stamp's commit parses its points' times (`takes_time`, #16471); the
+        // History Brush's commit doesn't, so its live times are dropped here.
+        let points = if super::takes_time(&self.cmd, &self.brush) {
+            std::mem::take(&mut self.points)
+        } else {
+            self.points.iter().map(|q| StrokePoint { time: 0.0, ..*q }).collect()
+        };
         Ok(crate::brush_cmds::LiveCommit {
             mixer: None,
             cmd: self.cmd,
             base: self.base,
             params: self.params,
             seed: None,
-            // An Airbrush Clone Stamp's commit parses its points' times (`takes_time`, #16471); the
-            // History Brush's commit doesn't, so its live times are dropped here.
-            points: if super::takes_time(&self.cmd, &self.brush) {
-                self.points.clone()
-            } else {
-                self.points.iter().map(|q| StrokePoint { time: 0.0, ..*q }).collect()
-            },
+            points,
             surface,
             bounds,
         })
