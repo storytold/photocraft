@@ -1140,7 +1140,8 @@ pub fn stamp_strokes(p: &mut StampParams<'_>, strokes: &[Stroke], blend: Option<
     for stroke in strokes {
         let Some(dabs) = all.get(stroke.first..stroke.first.saturating_add(stroke.len)) else { return Err(StampError::Mismatched) };
         let Some(head) = dabs.first() else { continue };
-        if p.tolerance > 0.0 && start_diff(p, head).is_some_and(|(m, colour)| m < threshold || (colour && m == threshold)) {
+        // A start with no source pixel to compare (beyond the source's edge) changed nothing there.
+        if p.tolerance > 0.0 && start_diff(p, head).is_none_or(|(m, colour)| m < threshold || (colour && m == threshold)) {
             continue;
         }
         let Some(colour) = stroke_colour(p, stroke.start, stroke.sigma) else { continue };
