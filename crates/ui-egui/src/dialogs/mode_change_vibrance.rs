@@ -41,6 +41,12 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
         alerts::report_error(app, tl!("The document changed. Choose the image mode again."));
         return true;
     }
+    // Grayscale then asks whether to discard the colour, as without a Vibrance layer (#23482).
+    if change.command == "image.mode.grayscale" {
+        let flatten = answer.choice == PromptChoice::Alternate;
+        super::grayscale_mode_prompt::after_vibrance(app, change.document, change.revision, flatten);
+        return true;
+    }
 
     crate::type_box_preview::end_drag(app);
     let revealed = crate::layer_reveal::mark(app);
@@ -120,6 +126,9 @@ mod tests {
         assert!(h.state_mut().session.set_active(original));
         choose_mode(&mut h, "image.mode.grayscale");
         h.get_by_role_and_label(Role::Button, "OK").click();
+        h.run_steps(4);
+        assert_eq!(h.state().session.active().unwrap().doc.mode, ColorMode::Rgb, "the colour question follows (#23482)");
+        h.get_by_role_and_label(Role::Button, "Discard").click();
         h.run_steps(4);
         let active = h.state().session.active().unwrap();
         assert_eq!(active.doc.mode, ColorMode::Grayscale);

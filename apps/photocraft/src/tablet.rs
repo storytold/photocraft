@@ -48,6 +48,28 @@ pub fn right_button_service() -> Option<photocraft_ui_egui::RightButtonDownFn> {
     None
 }
 
+/// The pen's barrel button for the UI's right-click (Windows): what it did since the last frame, from craft-tablet's
+/// Windows Ink hooks, which also wake the window for each pen message. `feed` tells a contact the tip never pressed
+/// (the driver's Right Click in the air, pressure 0) from a tap.
+#[cfg(target_os = "windows")]
+pub fn pen_barrel_service(feed: &StylusFeed) -> Option<photocraft_ui_egui::PenBarrelFn> {
+    let feed = feed.clone();
+    let mut was_held = false;
+    Some(Box::new(move || {
+        let b = craft_tablet::windows_ink::take_barrel();
+        // Went down since the last read: held now, or a click or a contact it made between two reads.
+        let pressed = !was_held && (b.held || b.clicked || b.at_contact);
+        was_held = b.held;
+        let tipless = feed.get().is_some_and(|s| s.pressure <= 0.0);
+        photocraft_ui_egui::pen_barrel::BarrelInput { held: b.held || b.at_contact, pressed, clicked: b.clicked, tipless }
+    }))
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn pen_barrel_service(_feed: &StylusFeed) -> Option<photocraft_ui_egui::PenBarrelFn> {
+    None
+}
+
 /// Which end of the pen is in use (Windows): flipping the pen to its eraser end selects the
 /// Eraser (#2285). Elsewhere the end arrives with the samples in the stylus feed.
 #[cfg(target_os = "windows")]

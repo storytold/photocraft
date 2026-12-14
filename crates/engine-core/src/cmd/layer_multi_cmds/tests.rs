@@ -659,6 +659,33 @@ fn rename_layer_keeps_surrounding_spaces() {
     assert_eq!(doc(&s).layer(a).unwrap().name, " black skin bw ");
 }
 
+/// #11828: Rename Layer with several layers renames each, numbered in the listed order on request,
+/// as one history state.
+#[test]
+fn rename_several_layers_with_numbers() {
+    let mut s = session(8);
+    let a = rect_layer(&mut s, Rect::new(0, 0, 5, 5));
+    let b = rect_layer(&mut s, Rect::new(0, 0, 5, 5));
+    let c = rect_layer(&mut s, Rect::new(0, 0, 5, 5));
+    let names = |s: &Session| [a, b, c].map(|id| doc(s).layer(id).unwrap().name.clone());
+    let history = s.active().unwrap().history.entries().len();
+    s.execute("layer.renameLayer", json!({"layers": [c.0, a.0], "name": "Frame"})).unwrap();
+    let [na, nb, nc] = names(&s);
+    assert_eq!((na.as_str(), nc.as_str()), ("Frame", "Frame"), "each listed layer takes the name");
+    assert_ne!(nb, "Frame", "an unlisted layer keeps its name");
+    assert_eq!(s.active().unwrap().history.entries().len(), history + 1, "one history state");
+    s.execute("layer.renameLayer", json!({"layers": [c.0, b.0, a.0], "name": "Frame", "number": true})).unwrap();
+    assert_eq!(names(&s), ["Frame 003", "Frame 002", "Frame 001"].map(String::from), "counted from 1 in list order, three digits");
+    s.execute("layer.renameLayer", json!({"layers": [a.0, b.0], "name": "Shot", "number": true, "start": 9, "digits": 2})).unwrap();
+    assert_eq!(names(&s)[..2], ["Shot 09", "Shot 10"].map(String::from));
+    // Bad input renames nothing.
+    let before = names(&s);
+    for bad in [json!({"layers": [a.0, u64::MAX], "name": "X"}), json!({"layers": [], "name": "X"}), json!({"layers": [a.0], "name": "X", "digits": 0})] {
+        assert!(s.execute("layer.renameLayer", bad.clone()).is_err(), "{bad}");
+    }
+    assert_eq!(names(&s), before);
+}
+
 #[test]
 fn align_each_edge() {
     for depth in [8, 16, 32] {
