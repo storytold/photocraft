@@ -52,6 +52,7 @@ pub mod exr_parts;
 mod flat;
 pub mod gradient_bake;
 pub mod guides_map;
+mod png_size;
 mod png_steps;
 pub use gradient_bake::{Method as GradientMethod, bake as bake_gradient, bake_smooth_opacity as bake_gradient_smooth_opacity};
 mod duotone_map;
@@ -62,6 +63,7 @@ mod multichannel_map;
 mod ora;
 mod palette_map;
 pub use ora::losses as ora_losses;
+mod eps_import;
 pub mod pattern_map;
 mod pcraft_cache;
 pub mod pdf;
@@ -514,6 +516,13 @@ pub struct ExportOptions {
     /// omit it; check the manifest's `full_composite` member ([`photocraft_format::read_full_composite`]
     /// reads it). Off by default.
     pub pcraft_full_composite: bool,
+    /// A flat export of a single layer (Layer › Export As and Quick Export as PNG, #14816): keep
+    /// the alpha channel even when every pixel turns out opaque. The document such a caller passes
+    /// already stores the area its layer never painted as white with a zero alpha, decided where the
+    /// layer is known (#14990: `layer_document` in the engine), not by the exporter. Off by default:
+    /// a whole-document export drops the alpha of an opaque composite, which is what File › Export As
+    /// keeps doing, and formats without an alpha channel are unaffected.
+    pub layer_alpha: bool,
 }
 
 impl Default for ExportOptions {
@@ -535,6 +544,7 @@ impl Default for ExportOptions {
             read_linked_files: true,
             pdf_spot_plates: true,
             pcraft_full_composite: false,
+            layer_alpha: false,
         }
     }
 }
@@ -648,7 +658,9 @@ pub fn import_preflight(name: &str, bytes: &[u8]) -> ImportPreflight {
             | photocraft_formats::Format::Raw
             | photocraft_formats::Format::Svg
             | photocraft_formats::Format::Svgz
-            | photocraft_formats::Format::Pdf,
+            | photocraft_formats::Format::Pdf
+            | photocraft_formats::Format::Eps
+            | photocraft_formats::Format::Illustrator,
         ) => ImportPreflight::Unbounded,
         _ => ImportPreflight::Flat,
     }
@@ -1147,6 +1159,10 @@ fn import_stages(
 ) -> Result<ImportResult, IoError> {
     let selected = if let Some(ext) = as_ext {
         let ext = ext.trim_start_matches('.').to_ascii_lowercase();
+        // An `.ai` saved without PDF compatibility is PostScript: it takes the EPS importer.
+        if ext == "eps" || (ext == "ai" && !bytes.starts_with(b"%PDF-")) {
+            return eps_import::import(name, bytes, opts, ctl);
+        }
         if matches!(ext.as_str(), "pdf" | "ai") {
             return pdf_import::import(name, bytes, opts, ctl);
         }
@@ -1157,10 +1173,14 @@ fn import_stages(
         if is_svg_input(name, bytes) {
             return svg::import_svg_with_group_depth(name, bytes, opts.max_group_depth);
         }
-        // PDF (craft-pdf, pure Rust). `.ai` files that start with `%PDF-` are PDFs and take this
-        // importer too; a recognized raster signature wins over a misleading `.pdf` suffix.
-        if photocraft_formats::detect(name, bytes) == Some(photocraft_formats::Format::Pdf) {
-            return pdf_import::import(name, bytes, opts, ctl);
+        // PDF (craft-pdf, pure Rust), and EPS through it (craft-ps). AI documents that
+        // start with `%PDF-` are PDFs; older PostScript-based ones are read as EPS. A recognized
+        // raster signature wins over a misleading `.pdf` suffix.
+        match photocraft_formats::detect(name, bytes) {
+            Some(photocraft_formats::Format::Illustrator) if bytes.starts_with(b"%PDF-") => return pdf_import::import(name, bytes, opts, ctl),
+            Some(photocraft_formats::Format::Pdf) => return pdf_import::import(name, bytes, opts, ctl),
+            Some(photocraft_formats::Format::Eps | photocraft_formats::Format::Illustrator) => return eps_import::import(name, bytes, opts, ctl),
+            _ => {}
         }
         route(name, bytes)
     };
@@ -1370,6 +1390,8 @@ const PCRAFT_FULL_COMPOSITE_PIXELS: u64 = 1 << 26;
 /// before its bytes are assembled: about 2.7 s of 3.0 s for a 24 MP, 5-layer RGB/8 document.
 const PSD_MODEL_DONE: f32 = 0.9;
 
+/// Prepare the requested output; the caller checks scratch health before and after these stages.
+/// Native previews retain compositor RGB samples and embed the profile describing those samples.
 fn export_stages_with_renderer(
     doc: &Document,
     name_or_ext: &str,
@@ -1427,7 +1449,8 @@ fn export_stages_with_renderer(
             ctl.progress(PCRAFT_FULL_COMPOSITE_DONE);
         }
         let full_composite_icc = full_composite.as_ref().map(|_| pcraft_full_composite_icc(doc.as_ref()));
-        let previews = photocraft_format::SaveOptions { thumbnail, composite, full_composite, full_composite_icc };
+        let preview_icc = Some(std::sync::Arc::new(pcraft_full_composite_icc(doc.as_ref())));
+        let previews = photocraft_format::SaveOptions { thumbnail, composite, preview_icc, full_composite, full_composite_icc };
         let bytes = match &opts.pcraft_cache {
             Some(cache) => cache.encode(doc.as_ref(), &previews)?,
             None => photocraft_format::save_to_bytes(doc.as_ref(), &previews)?,
@@ -1496,17 +1519,41 @@ pub fn pcraft_full_composite(doc: &Document) -> Option<photocraft_raster::Rgba8I
     pcraft_full_composite_with(doc, &photocraft_raster::Interrupt::NONE).ok().flatten()
 }
 
-/// The ICC profile of [`pcraft_full_composite`]'s pixels: an RGB document's own profile as stored,
+/// The ICC profile of the compositor's RGB pixels, including [`pcraft_full_composite`] and
+/// native reduced previews: an RGB document's own profile as stored,
 /// a gray document's gray profile as RGB, and sRGB for CMYK, Lab and documents without a usable
 /// profile ([`psd_thumbnail::composite_profile`]).
+///
+/// A gray document's RGB view gets an invertible colorant matrix ([`neutral_rgb_matrix`]), so
+/// viewers that invert the matrix accept the profile; `(v, v, v)` keeps the color of gray `v`.
 pub fn pcraft_full_composite_icc(doc: &Document) -> Vec<u8> {
     let own = doc.icc_profile.as_ref().filter(|bytes| {
         doc.mode == photocraft_color::ColorMode::Rgb && craft_cms::Profile::parse(bytes).is_ok_and(|p| p.color_space == craft_cms::ColorSpace::Rgb)
     });
     match own {
         Some(bytes) => bytes.to_vec(),
-        None => psd_thumbnail::composite_profile(doc).to_bytes().to_vec(),
+        None => {
+            let mut profile = psd_thumbnail::composite_profile(doc);
+            if profile.matrix.is_some_and(|m| craft_cms::math::invert(&m).is_none()) {
+                profile.matrix = Some(neutral_rgb_matrix());
+            }
+            profile.to_bytes().to_vec()
+        }
     }
+}
+
+/// The built-in sRGB colorant matrix with each row scaled to sum to the PCS white (D50), so
+/// `(v, v, v)` maps to `v` times the white, as the gray-as-RGB matrix does.
+fn neutral_rgb_matrix() -> craft_cms::math::Mat3 {
+    let white = craft_cms::math::D50;
+    let mut m = craft_cms::Builtin::Srgb.profile().matrix.unwrap_or(craft_cms::math::IDENTITY);
+    for (row, w) in m.iter_mut().zip(white) {
+        let sum: f64 = row.iter().sum();
+        if sum.abs() > f64::EPSILON {
+            row.iter_mut().for_each(|v| *v *= w / sum);
+        }
+    }
+    m
 }
 
 /// [`pcraft_full_composite`] rendered in bands: `ctl` gets the fraction of rows done, and a
@@ -1586,7 +1633,9 @@ pub fn merged_composite(file: &PsdFile) -> Result<Vec<[f32; 4]>, IoError> {
     // CMYK goes through the colour-managed model conversion (the PSD crate's RGBA preview is a
     // naive, profile-free conversion).
     if let (Some(img), false) = (img, matches!(h.color_mode, craft_psd::ColorMode::Lab | craft_psd::ColorMode::Cmyk)) {
-        let unmatte = file.merged_has_alpha();
+        // The shared decoder already removes the white matte from 8- and 16-bit grayscale.
+        // RGB with alpha returned through the native-precision path above.
+        let unmatte = file.merged_has_alpha() && !(h.color_mode == craft_psd::ColorMode::Grayscale && matches!(h.depth, 8 | 16));
         return Ok(img
             .data
             .as_chunks::<4>()
@@ -1861,6 +1910,72 @@ mod tests {
     /// PDF importer rather than the flat decoder.
     #[test]
     fn an_ai_with_pdf_content_takes_the_pdf_importer() {
+        let bytes = one_page_pdf(false);
+        assert!(crate::pdf_import::is_pdf(&bytes));
+        assert_eq!(import_preflight("illustration.ai", &bytes), ImportPreflight::Unbounded);
+        let result = import("illustration.ai", &bytes).expect("an .ai starting with %PDF- takes the PDF importer");
+        assert_eq!(result.document.artboards().len(), 1);
+    }
+
+    /// AI files saved with PDF compatibility carry `/AIPrivateData` keys, which the shared
+    /// sniffer reports as an AI document rather than a PDF: they still take the PDF
+    /// importer, whatever the file is named (#11631).
+    #[test]
+    fn a_pdf_with_ai_private_data_takes_the_pdf_importer() {
+        let bytes = one_page_pdf(true);
+        for name in ["illustration.ai", "contents"] {
+            assert_eq!(import_preflight(name, &bytes), ImportPreflight::Unbounded, "{name}");
+            let result = import(name, &bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(result.document.artboards().len(), 1, "{name}");
+        }
+    }
+
+    /// A 2:1 EPS that paints its left half red.
+    const EPS: &[u8] = b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 72 36\n%%EndComments\n1 0 0 setrgbcolor\n0 0 36 36 rectfill\nshowpage\n%%EOF\n";
+
+    fn left_red_right_clear(result: &crate::ImportResult) {
+        let flat = photocraft_compose::flatten(&result.document);
+        let (w, h) = ((flat.rect.x1 - flat.rect.x0) as usize, (flat.rect.y1 - flat.rect.y0) as usize);
+        assert!(w > h, "the bounding box keeps its 2:1 shape: {w}x{h}");
+        let (left, right) = (flat.px[h / 2 * w + w / 4], flat.px[h / 2 * w + w * 3 / 4]);
+        assert!(left[0] > 0.9 && left[1] < 0.1 && left[3] > 0.9, "painted: {left:?}");
+        assert!(right[3] < 0.1, "unpainted: {right:?}");
+    }
+
+    /// EPS (and PostScript-based AI documents) render through the PDF importer, by
+    /// content and by an explicit `.eps`/`.ai` type (#11631).
+    #[test]
+    fn eps_renders_what_its_postscript_paints() {
+        assert_eq!(import_preflight("art.eps", EPS), ImportPreflight::Unbounded);
+        left_red_right_clear(&import("art.eps", EPS).expect("EPS by content"));
+        // Opened as EPS under another format's name, the source still is not saved over.
+        let misnamed = crate::import_with_options_as("art.psd", EPS, Some("eps"), &crate::ImportOptions::default()).expect("EPS named .psd");
+        assert!(misnamed.source_read_only, "an EPS source is not replaced by Save");
+        left_red_right_clear(&crate::import_with_options_as("contents", EPS, Some("eps"), &crate::ImportOptions::default()).expect("EPS by explicit type"));
+        let legacy = [&b"%!PS-Adobe-3.0\n%AI5_FileFormat 3\n"[..], &EPS[EPS.iter().position(|&b| b == b'\n').unwrap_or(0) + 1..]].concat();
+        assert_eq!(photocraft_formats::detect("old.ai", &legacy), Some(photocraft_formats::Format::Illustrator));
+        left_red_right_clear(&import("old.ai", &legacy).expect("PostScript-based .ai by content"));
+        left_red_right_clear(
+            &crate::import_with_options_as("old", &legacy, Some("ai"), &crate::ImportOptions::default()).expect("PostScript-based .ai by explicit type"),
+        );
+    }
+
+    #[test]
+    fn eps_ignores_pdf_page_ranges_but_pdf_and_pdf_compatible_ai_do_not() {
+        let options = crate::ImportOptions { pdf_dpi: 72.0, pdf_pages: Some((2, 2)), ..Default::default() };
+        let eps = crate::import_with_options("art.eps", EPS, &options).expect("an EPS has no PDF page selection");
+        assert_eq!(eps.document.artboards().len(), 1);
+        assert_eq!(eps.document.size.width, 72, "the EPS still uses the configured DPI");
+        left_red_right_clear(&eps);
+
+        for (name, ai_private_data) in [("art.pdf", false), ("illustration.ai", true)] {
+            let error = crate::import_with_options(name, &one_page_pdf(ai_private_data), &options).expect_err("a PDF page range still applies");
+            assert!(error.to_string().contains("PDF page range starts at 2"), "{name}: {error}");
+        }
+    }
+
+    /// A one-page PDF with a blue square, optionally marked as an AI save.
+    fn one_page_pdf(ai_private_data: bool) -> Vec<u8> {
         use lopdf::{Document as PdfDocument, Object, Stream, dictionary};
         let mut pdf = PdfDocument::with_version("1.5");
         let pages_id = pdf.new_object_id();
@@ -1881,13 +1996,14 @@ mod tests {
                 "Count" => 1,
             }),
         );
-        let catalog = pdf.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        let mut catalog = dictionary! { "Type" => "Catalog", "Pages" => pages_id };
+        if ai_private_data {
+            catalog.set("AIPrivateData1", Object::Null);
+        }
+        let catalog = pdf.add_object(catalog);
         pdf.trailer.set("Root", catalog);
         let mut bytes = Vec::new();
         pdf.save_to(&mut bytes).expect("writing the .ai fixture");
-        assert!(crate::pdf_import::is_pdf(&bytes));
-        assert_eq!(import_preflight("illustration.ai", &bytes), ImportPreflight::Unbounded);
-        let result = import("illustration.ai", &bytes).expect("an .ai starting with %PDF- takes the PDF importer");
-        assert_eq!(result.document.artboards().len(), 1);
+        bytes
     }
 }
