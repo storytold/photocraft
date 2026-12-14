@@ -242,16 +242,16 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     let source = doc.clone();
     // Commands keep the size threshold and progress window. Background Frame handles use the
     // pending path so covering bounds are prepared after the box opens.
-    let plan = (entry == Entry::Command).then(|| AbovePlan::new(&doc, id));
     // Frame and Controls do not need a size estimate before opening their session. In particular,
     // Frame's covering bounds can require scanning uncached raster content.
-    let big = match entry {
+    let (plan, big) = match entry {
         Entry::Command => {
+            let plan = AbovePlan::new(&doc, id);
             let clipping_area = super::clip::ClipPreview::area(&doc, id);
-            plan.as_ref().expect("command entry builds a covering plan").area().saturating_add(moving_area).saturating_add(clipping_area)
-                >= PREPARE_IN_BACKGROUND_PX
+            let big = plan.area().saturating_add(moving_area).saturating_add(clipping_area) >= PREPARE_IN_BACKGROUND_PX;
+            (Some(plan), big)
         }
-        Entry::Controls | Entry::Frame => false,
+        Entry::Controls | Entry::Frame => (None, false),
     };
     let prepare = move |canceled: &dyn Fn() -> bool| {
         let plan = plan.unwrap_or_else(|| AbovePlan::new(&source, id));
