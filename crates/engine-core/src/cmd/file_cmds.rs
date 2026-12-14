@@ -575,6 +575,10 @@ mod open_as_raw_options_tests;
 mod place_resolution_tests;
 
 #[cfg(test)]
+#[path = "file_cmds/raw_defaults_res_unit_tests.rs"]
+mod raw_defaults_res_unit_tests;
+
+#[cfg(test)]
 mod aces_exr_tests {
     use super::*;
 
