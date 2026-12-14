@@ -433,6 +433,42 @@ fn preview_failure_is_reported_without_changing_documents_or_retrying_each_frame
     super::testing::cancel(&mut app, id).unwrap();
 }
 #[test]
+fn white_point_preview_has_an_image_role_and_announces_each_result_once() {
+    use craft::ui::runtime::frame::take_output;
+    use egui::accesskit::Role;
+
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let ready_text = "White point preview ready.";
+    let failed_text = "HDR preview could not be prepared. Check the source files and reopen the dialog.";
+    for (ready, session) in [(true, sources()), (false, photocraft_engine::Session::new())] {
+        let mut h = harness(session);
+        let id = hdr::open(h.state_mut(), base_rows(), fields(), Value::Null, Label::from("Merge to HDR Pro"));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let mut statuses = Vec::new();
+        let mut step = |h: &mut Harness<'static, Box<PhotocraftApp>>| {
+            h.run_steps(1);
+            statuses.extend(take_output(&h.ctx).announcements.into_iter().filter(|text| text == ready_text || text == failed_text));
+        };
+        while values(h.state(), id).bool("__previewReady") != Some(true) && values(h.state(), id).text("__previewError").is_none_or(str::is_empty) {
+            assert!(std::time::Instant::now() < until, "the tiny preview must finish");
+            std::thread::yield_now();
+            step(&mut h);
+        }
+        for _ in 0..4 {
+            step(&mut h);
+        }
+        let image = h.query_by_role_and_label(Role::Image, "Set White Point Preview:");
+        if ready {
+            let image = image.expect("the painted preview and histogram have a named image role");
+            assert!(image.rect().width() > 0.0 && image.rect().height() > 0.0);
+        } else {
+            assert!(image.is_none(), "the failure text is not an image");
+        }
+        assert_eq!(statuses, [if ready { ready_text } else { failed_text }], "only the terminal change is announced");
+    }
+}
+
+#[test]
 fn preview_preparation_honors_the_existing_automation_read_policy() {
     static CHECKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     fn deny_preview(_: &str, _: &Value) -> photocraft_engine::Result<()> {

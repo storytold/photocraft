@@ -6,6 +6,7 @@ use craft::ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft::ui::dialog::DialogId;
 use craft::ui::layout_components::Stack;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
+use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::env::Label;
 use craft::ui::value_drag::SliderScale;
 use serde_json::Value;
@@ -70,6 +71,7 @@ pub(crate) fn feed(app: &mut PhotocraftApp) {
         }
         Some((request, Arc::clone(shared)))
     });
+    let mut completed = None;
     {
         let mut worker = feeds.worker.lock().unwrap_or_else(PoisonError::into_inner);
         worker.want(wanted.as_ref().map(|(request, _)| request.clone()));
@@ -78,6 +80,7 @@ pub(crate) fn feed(app: &mut PhotocraftApp) {
         {
             // Recheck the live and captured policy before exposing a result prepared off-thread.
             let result = preview_authorized(app, request.dialog, &request.params).and(outcome).map(|image| Shown { image, texture: Mutex::new(None) });
+            completed = Some(result.is_ok());
             shared.lock().unwrap_or_else(PoisonError::into_inner).result = Some(result);
         }
         if !worker.busy()
@@ -91,16 +94,25 @@ pub(crate) fn feed(app: &mut PhotocraftApp) {
                 match prepared {
                     Ok(prepared) => {
                         if let Err(error) = worker.start(request.clone(), ctx.clone(), move |cancel| prepared.run(cancel).map_err(|error| error.to_string())) {
+                            completed = Some(false);
                             state.result = Some(Err(error));
                         }
                     }
-                    Err(error) => state.result = Some(Err(error)),
+                    Err(error) => {
+                        completed = Some(false);
+                        state.result = Some(Err(error));
+                    }
                 }
             }
         }
         if worker.busy() {
             ctx.request_repaint_after(std::time::Duration::from_millis(30));
         }
+    }
+    if let Some(ready) = completed {
+        let status =
+            if ready { tl!("White point preview ready.") } else { tl!("HDR preview could not be prepared. Check the source files and reopen the dialog.") };
+        announce(&ctx, status.to_string(), Politeness::Polite);
     }
     for (id, shared) in &feeds.dialogs {
         let state = shared.lock().unwrap_or_else(PoisonError::into_inner);
@@ -146,9 +158,16 @@ pub(crate) fn display_pixels(pixels: &[[f32; 4]], white: f32, position: f64) -> 
 }
 
 fn draw_preview(ui: &mut egui::Ui, shown: &Shown, tone: bool, position: f64) {
-    let tokens = crate::theme::Tokens::get(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(egui::vec2(300.0, 210.0), egui::Sense::hover());
-    ui.painter().rect_filled(rect, 0.0, tokens.field);
+    craft::ui::display::Picture::painter(tl!("Set White Point Preview:"), craft::ui::list::ThumbAspect::SQUARE, |cx, rect| {
+        paint_preview(&cx.painter, rect, shown, tone, position);
+    })
+    .show_at(ui, rect);
+}
+
+fn paint_preview(painter: &egui::Painter, rect: egui::Rect, shown: &Shown, tone: bool, position: f64) {
+    let tokens = crate::theme::Tokens::get(painter.ctx());
+    painter.rect_filled(rect, 0.0, tokens.field);
     let mut texture = shown.texture.lock().unwrap_or_else(PoisonError::into_inner);
     let key = position as f32;
     if texture.as_ref().is_none_or(|(at, _)| *at != key) {
@@ -159,28 +178,28 @@ fn draw_preview(ui: &mut egui::Ui, shown: &Shown, tone: bool, position: f64) {
                 texture.set(image, egui::TextureOptions::LINEAR);
                 *at = key;
             }
-            None => *texture = Some((key, ui.ctx().load_texture("hdr-white-point", image, egui::TextureOptions::LINEAR))),
+            None => *texture = Some((key, painter.ctx().load_texture("hdr-white-point", image, egui::TextureOptions::LINEAR))),
         }
     }
     if let Some((_, texture)) = texture.as_ref() {
         let room = egui::Rect::from_min_max(rect.min, egui::pos2(rect.right(), rect.bottom() - 60.0));
         let scale = (room.width() / shown.image.width as f32).min(room.height() / shown.image.height as f32);
         let fitted = egui::Rect::from_center_size(room.center(), egui::vec2(shown.image.width as f32 * scale, shown.image.height as f32 * scale));
-        ui.painter().image(texture.id(), fitted, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+        painter.image(texture.id(), fitted, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
     }
     let histogram = egui::Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - 50.0), egui::pos2(rect.right(), rect.bottom() - 8.0));
     let top = shown.image.histogram.iter().copied().max().unwrap_or(1).max(1) as f32;
     let ink = if tone { tokens.text_faint } else { tokens.text };
     for (i, count) in shown.image.histogram.iter().enumerate() {
         let x = histogram.left() + histogram.width() * i as f32 / 255.0;
-        ui.painter().line_segment(
+        painter.line_segment(
             [egui::pos2(x, histogram.bottom()), egui::pos2(x, histogram.bottom() - histogram.height() * *count as f32 / top)],
             egui::Stroke::new(1.0, ink),
         );
     }
     for i in 0..9 {
         let x = histogram.left() + histogram.width() * i as f32 / 8.0;
-        ui.painter().line_segment(
+        painter.line_segment(
             [egui::pos2(x, histogram.bottom() + 4.0), egui::pos2(x, histogram.bottom() + 8.0)],
             egui::Stroke::new(1.0, if tone { tokens.text_faint } else { tokens.danger }),
         );
@@ -227,7 +246,7 @@ fn rows(rows: Vec<Param>, shown: SharedPreview) -> Vec<Param> {
                             craft::ui::display::Text::new(error.clone()).show(ui);
                         }
                         None => {
-                            craft::ui::display::Text::new(tl!("Preparing the white point previewΓÇª")).show(ui);
+                            craft::ui::display::Text::new(tl!("Preparing the white point preview…")).show(ui);
                         }
                     }
                 })
@@ -267,11 +286,10 @@ pub(crate) fn open(app: &mut PhotocraftApp, rows_in: Vec<Param>, fields: DialogF
         let mut reset = DialogFields::new();
         reset.set(TONING, true);
         reset.set(WHITE_POINT, 1.0);
-        ParamDialog::command(COMMAND, title.clone(), crate::view_cmds::dialogs::rows_for_fields(COMMAND, &rows, fields)).values(Bind::bound(fields)).reset_to(reset).ok_label(Label::from(if tone {
-            tl!("Tone in RAW Develop")
-        } else {
-            tl!("OK")
-        }))
+        ParamDialog::command(COMMAND, title.clone(), crate::view_cmds::dialogs::rows_for_fields(COMMAND, &rows, fields))
+            .values(Bind::bound(fields))
+            .reset_to(reset)
+            .ok_label(Label::from(if tone { tl!("Tone in RAW Develop") } else { tl!("OK") }))
     });
     app.ctx().data_mut(|data| data.get_temp_mut_or_default::<Feeds>(feed_key()).dialogs.push((id, shared)));
     id
