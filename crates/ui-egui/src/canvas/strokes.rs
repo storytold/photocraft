@@ -1023,6 +1023,10 @@ mod eraser_shift_click_mode_change_tests;
 mod eraser_block_anchor_tests;
 
 #[cfg(test)]
+#[path = "eraser_shift_click_tool_switch_tests.rs"]
+mod eraser_shift_click_tool_switch_tests;
+
+#[cfg(test)]
 #[path = "eraser_history_build_up_tests.rs"]
 mod eraser_history_build_up_tests;
 
