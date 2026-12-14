@@ -412,7 +412,10 @@ fn releasing_a_clone_stamp_stroke_commits_what_a_replay_paints() {
         .as_array()
         .unwrap()
         .iter()
-        .map(|q| photocraft_engine::paint::StrokePoint::new(q[0].as_f64().unwrap(), q[1].as_f64().unwrap(), q[2].as_f64().unwrap() as f32))
+        .map(|q| photocraft_engine::paint::StrokePoint {
+            tilt_present: false,
+            ..photocraft_engine::paint::StrokePoint::new(q[0].as_f64().unwrap(), q[1].as_f64().unwrap(), q[2].as_f64().unwrap() as f32)
+        })
         .collect();
     assert!(shown.len() > 1 && committed.starts_with(&shown), "live {shown:?} vs committed {committed:?}");
     let mut fresh = photocraft_engine::Session::new();

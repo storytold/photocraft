@@ -1135,8 +1135,9 @@ impl LiveDab {
 
     /// Render more points; returns the rectangle that changed.
     /// Invalid coordinates reject the whole batch without changing the preview.
-    /// The position and pressure of `pts` are used, and - for a Dodge stroke with Airbrush build-up
-    /// on - their times; no stroke takes the tilt or rotation (#12682).
+    /// Only the position and pressure (with whether it was supplied) of `pts` are used, plus the tilt for Color
+    /// Replacement, whose commit reads it, and - for a Dodge stroke with Airbrush build-up on - their times; the
+    /// other commands take no tilt, and none takes the rotation (#12682).
     pub fn push(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
         let damage = self.push_inner(pts)?;
         if let Some(colors) = self.colors {
@@ -1148,15 +1149,25 @@ impl LiveDab {
 
     fn push_inner(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
         crate::brush_cmds::check_coords(pts, &self.cmd)?;
+        // Color Replacement's commit parses its points with their tilt, so its preview keeps them too; the retouch
+        // tools' commits (`parse_brush`) have none.
+        let keeps_tilt = self.cmd == "paint.colorReplacement";
         // A held pointer's repeats only reach a stroke that builds up in time, and their points are
         // kept as its command parses them - with the time when it parses one, so the commit that
         // takes these pixels matches the stroke it re-paints (#12682).
         let pts: Vec<_> = pts
             .iter()
-            .map(|q| StrokePoint {
-                pressure_present: q.pressure_present,
-                time: if self.airbrush { q.time } else { 0.0 },
-                ..StrokePoint::new(q.x, q.y, q.pressure)
+            .map(|q| {
+                let mut p = StrokePoint {
+                    pressure_present: q.pressure_present,
+                    tilt_present: false,
+                    time: if self.airbrush { q.time } else { 0.0 },
+                    ..StrokePoint::new(q.x, q.y, q.pressure)
+                };
+                if keeps_tilt {
+                    (p.tilt_present, p.tilt_x, p.tilt_y) = (q.tilt_present, q.tilt_x, q.tilt_y);
+                }
+                p
             })
             .collect();
         self.points.extend_from_slice(&pts);

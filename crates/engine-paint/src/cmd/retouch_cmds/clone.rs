@@ -507,7 +507,7 @@ impl LiveRetouch {
         let pts: Vec<_> = pts
             .iter()
             .map(|q| {
-                let mut point = StrokePoint::new(q.x, q.y, q.pressure);
+                let mut point = StrokePoint { tilt_present: false, ..StrokePoint::new(q.x, q.y, q.pressure) };
                 if timed {
                     point.time = q.time;
                 }

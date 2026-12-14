@@ -182,7 +182,10 @@ fn parse_brush_timed(s: &Session, p: &Value, cmd: &str, timed: bool) -> Result<(
         .iter()
         .filter_map(|v| {
             let a = v.as_array()?;
-            let mut sp = StrokePoint::new(a.first()?.as_f64()?, a.get(1)?.as_f64()?, a.get(2).and_then(Value::as_f64).unwrap_or(1.0) as f32);
+            let mut sp = StrokePoint {
+                tilt_present: false,
+                ..StrokePoint::new(a.first()?.as_f64()?, a.get(1)?.as_f64()?, a.get(2).and_then(Value::as_f64).unwrap_or(1.0) as f32)
+            };
             if timed {
                 sp.time = a.get(6).and_then(Value::as_f64).unwrap_or(0.0);
             }
@@ -491,6 +494,9 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod retouch_pen_tilt_tests;
 
 #[cfg(test)]
 mod clone_source_layer_tests;
