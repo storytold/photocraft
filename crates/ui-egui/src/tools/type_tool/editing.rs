@@ -648,12 +648,13 @@ fn undo_session(app: &mut PhotocraftApp, ed: &TextEdit) {
     let coalesced = app.session.active().is_some_and(|s| s.coalesce.as_deref() == Some(ed.session.as_str()));
     if coalesced {
         let _ = app.run("edit.undo", json!({}));
-    } else if ed.created
+    }
+    // #12047: a step of its own (a character toggle) keeps the typed layer, as it always did, and
+    // so does a step typed after it. The session ends here, so that layer takes the name of its
+    // text like at the first commit and does not stay under its provisional "Layer N" for good.
+    if ed.created
         && let Some(text) = current_text(app, LayerId(ed.layer))
     {
-        // #12047: a later step of its own (a character toggle) keeps the typed layer, as it
-        // always did; the session ends here, so that layer takes the name of its text like at
-        // the first commit and does not stay under its provisional "Layer N" for good.
         let name = photocraft_engine::type_cmds::layer_name(&text);
         let _ = app.run("type.edit", json!({"layer": ed.layer, "name": name, "coalesce": ed.session}));
     }

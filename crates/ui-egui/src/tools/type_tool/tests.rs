@@ -384,6 +384,61 @@ fn cancel_after_a_character_toggle_names_the_kept_layer_from_its_text() {
     assert_eq!(name_of(&app, id), "Bye", "and it follows its text from then on");
 }
 
+/// The same after typing on past the toggle: the last state carries the session's key, cancel
+/// undoes only that one, and the layer that remains is named from its text too (#12047).
+#[test]
+fn cancel_after_typing_past_a_character_toggle_names_the_kept_layer_from_its_text() {
+    let mut app = app();
+    click(&mut app, 50.0, 100.0, Modifiers::NONE);
+    let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
+    insert(&mut app, "Hi");
+    let ed = app.ui.text_edit.as_mut().unwrap();
+    (ed.anchor, ed.caret) = (0, 2);
+    toggle_char_style(&mut app, CharToggle::FauxBold);
+    let ed = app.ui.text_edit.as_mut().unwrap();
+    (ed.anchor, ed.caret) = (2, 2);
+    insert(&mut app, "!");
+    cancel(&mut app);
+    assert_eq!(name_of(&app, id), "Hi");
+    app.run("type.edit", json!({"layer": id.0, "text": "Bye"})).unwrap();
+    assert_eq!(name_of(&app, id), "Bye");
+}
+
+/// Save a Copy, an automation save and Duplicate Layer's dialog read the layer too: each commits
+/// the open edit first (#12047).
+#[test]
+fn copies_automation_saves_and_the_duplicate_dialog_see_the_committed_name() {
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let log = seen.clone();
+    let mut app = app();
+    app.services.export = Some(Box::new(move |doc, _, _| {
+        *log.lock().unwrap() = doc.walk().iter().map(|(_, _, l)| l.name.clone()).collect();
+        Ok((vec![1], Vec::new()))
+    }));
+    app.services.write = Some(Box::new(|_, _| Ok(())));
+    app.services.automation_write = Some(Box::new(|_, _| Ok(())));
+    let names = || seen.lock().unwrap().clone();
+    let open_edit = |app: &mut PhotocraftApp| {
+        app.ui.text_edit = None;
+        seen.lock().unwrap().clear();
+        click(app, 50.0, 100.0, Modifiers::NONE);
+        insert(app, "Hi");
+        LayerId(app.ui.text_edit.as_ref().unwrap().layer)
+    };
+    open_edit(&mut app);
+    app.save_automation(Some("auto.psd".into())).unwrap();
+    assert!(app.ui.text_edit.is_none() && names().iter().any(|n| n == "Hi"), "automation save: {:?}", names());
+    app.run("layer.delete", json!({})).unwrap();
+    open_edit(&mut app);
+    app.replay_save("file.saveACopy", &json!({"path": "copy.psd"})).unwrap();
+    assert!(app.ui.text_edit.is_none() && names().iter().any(|n| n == "Hi"), "save a copy: {:?}", names());
+    app.run("layer.delete", json!({})).unwrap();
+    let id = open_edit(&mut app);
+    crate::duplicate_layer_ui::open(&mut app).unwrap();
+    assert!(app.ui.text_edit.is_none(), "the dialog ended the edit");
+    assert_eq!(name_of(&app, id), "Hi");
+}
+
 /// Saving while the new text is still being edited commits it first, so the file holds the layer
 /// under its text's name, not the provisional "Layer N" (#12047).
 #[test]
