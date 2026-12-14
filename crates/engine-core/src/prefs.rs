@@ -771,6 +771,7 @@ pub use shortcuts::{
     is_action_key, is_default_key, is_menu_command, legacy_channel_key, legacy_channel_layout, legacy_channel_shortcuts, legacy_channel_slot, menu_key_allowed,
     normalize_shortcut, replaced_by_legacy_channel_keys, reserved_shortcut, tool_key_allowed, undo_key,
 };
+pub use shortcuts::{drop_invalid_tool_keys, tool_binding_allowed, tool_key_stored};
 use store::read_lenient;
 pub use store::{InvalidPref, PREFS_VERSION, PrefsStore, read_section};
 pub use validate::{

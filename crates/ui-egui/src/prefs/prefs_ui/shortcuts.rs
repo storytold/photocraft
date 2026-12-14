@@ -583,6 +583,7 @@ fn options() -> Options {
         o.cell_edit = CellEdit::Pending;
         o.pending_note = Some(Box::new(|_, binding| action_key_note(binding)));
         o.accept = Some(Box::new(command_key));
+        o.stored_key = Some(Box::new(tool_stored_key));
         o.instructions = Some(
             tl!("To change a shortcut: choose the set to change, or make a copy with New Set. Click the command's shortcut, press the keys, then press Accept or Enter. OK saves the set.")
                 .to_string(),
@@ -607,6 +608,16 @@ pub(super) fn tool_key(def: &CommandDef, binding: &Binding) -> Result<(), String
     }
     let key = binding.trigger.display(Platform::current());
     Err(crate::i18n::fmt(tl!("{key} is an invalid shortcut.  You can only use A-Z for tool shortcuts."), &[("key", &key)]))
+}
+
+/// A tool stores Shift with a letter as the letter alone, as the reference application does (#14308); every other
+/// chord, and every chord of a row that is not a tool, is stored as pressed.
+pub(super) fn tool_stored_key(def: &CommandDef, mut binding: Binding) -> Binding {
+    let chord = &mut binding.trigger.chord;
+    if matches!(def.kind, CommandKind::Tool { .. }) && chord.key.is_letter() && chord.mods.shift && !chord.mods.cmd && !chord.mods.ctrl && !chord.mods.alt {
+        chord.mods.shift = false;
+    }
+    binding
 }
 
 /// A menu command refuses a key with neither Ctrl (Cmd on macOS) nor an F-key, with the reference application's
@@ -659,8 +670,11 @@ fn pass(app: &mut PhotocraftApp, ui: &mut egui::Ui, press_ok: bool) {
     if let Some(key) = pending_area.take() {
         let _ = dialog(keymap, profiles, &builtins, &options).set_json_field(ui, state, "area", &json!(key));
     }
+    let mut dropped_tool_keys = Vec::new();
     if let Some(text) = pending_import.take() {
-        review(ui, state, dialog(keymap, profiles, &builtins, &options), &text, remembered);
+        // The tool rows are read from the draft as it stands before the review.
+        let draft = keymap.clone();
+        dropped_tool_keys = review(ui, state, &draft, dialog(keymap, profiles, &builtins, &options), &text, remembered);
     }
     if press_ok {
         dialog(keymap, profiles, &builtins, &options).ok(ui, state);
@@ -679,6 +693,7 @@ fn pass(app: &mut PhotocraftApp, ui: &mut egui::Ui, press_ok: bool) {
     if legacy != was_legacy {
         set_legacy_undo(app, legacy);
     }
+    say_dropped_tool_keys(app, &dropped_tool_keys);
     match output.outcome {
         Some(Outcome::Ok) => {
             // The failure line names the write that failed: shortcuts and menus are separate
@@ -794,17 +809,35 @@ fn set_legacy_undo(app: &mut PhotocraftApp, on: bool) {
 
 /// Opens the review of the set `text` holds (a `.kys` file, or craft-keymap JSON), or shows why it
 /// cannot be read.
-fn review(ui: &egui::Ui, state: &mut DialogState, dialog: ShortcutsDialog<'_>, text: &str, remembered: &ImportAnswers) {
+/// Returns the tool keys of a `.kys` set it left out, as `<item>: <key>`: a tool takes only a letter A-Z (#14308).
+fn review(ui: &egui::Ui, state: &mut DialogState, draft: &Keymap, dialog: ShortcutsDialog<'_>, text: &str, remembered: &ImportAnswers) -> Vec<String> {
     if text.trim_start().starts_with(['{', '[']) {
         if let Err(e) = dialog.import_json(ui, state, text) {
             state.show_error(e.to_string());
         }
-        return;
+        return Vec::new();
     }
     match kys::read(text) {
-        Ok(set) => dialog.review_import(ui, state, set, import_options(remembered)),
-        Err(e) => state.show_error(kys_error_text(&e, &Env::of(ui).words::<ShortcutWords>())),
+        Ok(mut set) => {
+            let options = import_options(remembered);
+            let dropped = photocraft_engine::prefs::drop_invalid_tool_keys(&mut set, draft, &options);
+            dialog.review_import(ui, state, set, options);
+            dropped
+        }
+        Err(e) => {
+            state.show_error(kys_error_text(&e, &Env::of(ui).words::<ShortcutWords>()));
+            Vec::new()
+        }
     }
+}
+
+/// The status line for the tool keys an imported set gave that were left out (#14308).
+pub(crate) fn say_dropped_tool_keys(app: &mut PhotocraftApp, dropped: &[String]) {
+    if dropped.is_empty() {
+        return;
+    }
+    app.ui.status = crate::i18n::fmt(tl!("These tool shortcuts were ignored, because tools can only use A-Z: {keys}"), &[("keys", &dropped.join(", "))]);
+    app.ui.status_error = true;
 }
 
 /// Import…: ask for the file; the text is reviewed on the pass after it arrives.

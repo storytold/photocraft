@@ -7,8 +7,8 @@ use craft::keymap::{ForeignSet, ImportOptions, NoneDefined, Platform, Scope};
 use super::cmds::bad;
 use super::files::{file_target, read_text_file, rename_path, writable, write_files_atomically};
 use super::shortcuts::{
-    BindKind, INVALID_MENU_KEY, INVALID_TOOL_KEY, alternate_keys, bindable, bindable_items, conflicts, default_alternates, is_default_key, is_menu_command,
-    is_tool, menu_key_allowed, normalize_shortcut, reserved_shortcut, tool_key_allowed,
+    BindKind, INVALID_MENU_KEY, INVALID_TOOL_KEY, alternate_keys, bindable, bindable_items, conflicts, default_alternates, drop_invalid_tool_keys,
+    is_default_key, is_menu_command, is_tool, menu_key_allowed, normalize_shortcut, reserved_shortcut, tool_key_allowed, tool_key_stored,
 };
 use super::{MenuCustomization, Preferences, Result, Session, Value, json};
 use crate::keymap_defs;
@@ -20,6 +20,10 @@ fn plan_kys(prefs: &Preferences, foreign: &ForeignSet, platform: Platform) -> (s
     let keymap = keymap_defs::keymap(prefs, platform);
     // A row without a key leaves its command alone, as imports always did here.
     let options = ImportOptions { none_defined: NoneDefined::Keep, ..ImportOptions::default() };
+    // A tool's key that is not a letter A-Z is left out, and the reply names it (#14308).
+    let mut foreign = foreign.clone();
+    let invalid_tool_keys = drop_invalid_tool_keys(&mut foreign, &keymap, &options);
+    let foreign = &foreign;
     let plan = craft::keymap::plan(foreign, &keymap, &options);
     let mut applied = keymap.clone();
     let report = plan.apply(&mut applied);
@@ -58,6 +62,7 @@ fn plan_kys(prefs: &Preferences, foreign: &ForeignSet, platform: Platform) -> (s
         "tools": tools,
         "unknownTools": names(unmatched, true),
         "reserved": reserved,
+        "invalidToolKeys": invalid_tool_keys,
     });
     (changes(&set_before, &set_after), changes(&alternates_before, &alternates_after), import)
 }
@@ -157,7 +162,15 @@ pub(super) fn keyboard_shortcuts(s: &mut Session, p: &Value) -> Result<Value> {
         None | Some(Value::Null) => &empty,
         Some(v) => v.as_object().ok_or_else(|| bad(cmd, "`alternates` maps command ids to lists of shortcuts"))?,
     };
-    changed |= apply_shortcut_changes(&mut next, p, set, alts, cmd)?;
+    // A tool given Shift with a letter stores the letter alone (#14308).
+    let set: serde_json::Map<String, Value> = set
+        .iter()
+        .map(|(id, v)| {
+            let stored = v.as_str().filter(|_| is_tool(id)).and_then(tool_key_stored);
+            (id.clone(), stored.map_or_else(|| v.clone(), Value::String))
+        })
+        .collect();
+    changed |= apply_shortcut_changes(&mut next, p, &set, alts, cmd)?;
     // Then the sets are saved, deleted or switched, from the bindings as they now stand.
     changed |= crate::shortcut_sets::store(&mut next, p).map_err(|e| bad(cmd, e))?;
     // The reply and the exports read the bindings as they will be; they are committed only once
