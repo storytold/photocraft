@@ -517,3 +517,35 @@ fn pen_with_command_drag_on_a_visible_handle_keeps_drawing() {
         }
     }
 }
+
+#[test]
+fn pen_shift_drag_moves_only_the_pressed_anchor() {
+    for mode in [VectorMode::Path, VectorMode::Shape] {
+        for index in [0, 1] {
+            let mut app = app(Tool::Pen);
+            app.ui.tool_options.vector_mode = mode;
+            drag(&mut app, [30.0, 30.0], [50.0, 30.0], Modifiers::NONE);
+            drag(&mut app, [100.0, 80.0], [130.0, 80.0], Modifiers::NONE);
+            let anchors = [[30.0, 30.0], [100.0, 80.0]];
+            let from = anchors[index];
+            let to = [from[0], from[1] + 40.0];
+            drag(&mut app, from, to, Modifiers::COMMAND | Modifiers::SHIFT);
+            let knots = app.ui.pen.as_ref().unwrap().triples();
+            assert_eq!(knots[index][0], to, "{mode:?}");
+            assert_eq!(knots[1 - index][0], anchors[1 - index], "{mode:?}");
+        }
+    }
+}
+
+#[test]
+fn pen_can_drag_a_new_handle_after_bending_a_segment() {
+    let mut app = app(Tool::Pen);
+    app.ui.tool_options.vector_mode = VectorMode::Path;
+    drag(&mut app, [30.0, 30.0], [50.0, 30.0], Modifiers::NONE);
+    drag(&mut app, [100.0, 80.0], [130.0, 80.0], Modifiers::NONE);
+    drag(&mut app, [61.0, 55.0], [61.0, 75.0], Modifiers::COMMAND);
+    assert!(app.ui.direct_selection.segment.is_some());
+    drag(&mut app, [140.0, 130.0], [170.0, 130.0], Modifiers::NONE);
+    drag(&mut app, [170.0, 130.0], [170.0, 155.0], Modifiers::COMMAND);
+    assert_eq!(app.ui.pen.as_ref().expect("still drawing").triples()[2][2], [170.0, 155.0]);
+}

@@ -498,6 +498,7 @@ fn set_draft(app: &mut PhotocraftApp, value: EditSubpath) {
         let ds = &mut app.ui.direct_selection;
         if grew {
             ds.anchors.clear();
+            ds.segment = None;
         } else {
             ds.anchors.retain(|a| a[1] < n);
             ds.segment = ds.segment.filter(|s| s[1] + 1 < n);

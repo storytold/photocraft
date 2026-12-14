@@ -174,7 +174,15 @@ pub(crate) fn show_paths(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::R
     }
     let anchors = shown.first().map_or(AnchorsShown::Hidden, |(_, _, a)| *a);
     let (refs, paths): (Vec<PathRef>, Vec<EditPath>) = shown.into_iter().map(|(r, p, _)| (r, p)).unzip();
-    let selection = overlay_selection(app, tool);
+    let selection = if app.ui.tool == Tool::Pen
+        && tool == BezierTool::Direct
+        && !mods.shift
+        && let Some(handles) = crate::direct_select::pen_handle_selection(app)
+    {
+        handles
+    } else {
+        overlay_selection(app, tool)
+    };
     // Given, not bound: the paths come from the document each pass and only an edit's end (`Commit`, `Set`) changes
     // the document, so a drag's own updates are no outside change that cancels it.
     let output =

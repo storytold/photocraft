@@ -332,6 +332,18 @@ pub(crate) fn path_tool(tool: Tool, mods: Mods) -> Option<PathTool> {
     }
 }
 
+/// The Pen draws the endpoint's handles and the previous outgoing handle. Let the
+/// overlay hit them on Ctrl, but never seed Shift's anchor toggle with an implicit
+/// selection (#24011).
+pub(crate) fn pen_handle_selection(app: &PhotocraftApp) -> Option<PathSelection> {
+    let pen = drafted(app)?;
+    let ds = &app.ui.direct_selection;
+    if ds.target == Some(PathRef::Pen) && (!ds.anchors.is_empty() || ds.segment.is_some()) && still_valid(app, ds) {
+        return None;
+    }
+    Some(PathSelection::new(Some(PathRef::Pen.key()), vec![KnotRef::new(0, pen.draft.knots.len() - 1)], None))
+}
+
 /// The selection the overlay shows for `bezier`: this selection while it still holds, else none.
 /// Path Selection's ⌘/Ctrl (Direct Selection) moves the anchor pressed alone, not the selected
 /// component it belongs to (#13284), so the component's anchors are not Direct Selection's.
@@ -343,18 +355,7 @@ pub(crate) fn selection(app: &PhotocraftApp, bezier: BezierTool) -> PathSelectio
     {
         return PathSelection::new(Some(PathRef::Saved(index).key()), Vec::new(), None).shown(Some(Vec::new()));
     }
-    let valid = still_valid(app, ds);
-    // The Pen draws both handles of the last anchor and the preceding anchor's outgoing
-    // handle. Keep them hittable when Ctrl switches to Direct Selection, until the user
-    // selects an anchor or segment. Otherwise pressing a handle finishes the path (#24011).
-    if app.ui.tool == Tool::Pen
-        && bezier == BezierTool::Direct
-        && (!valid || ds.target != Some(PathRef::Pen) || (ds.anchors.is_empty() && ds.segment.is_none()))
-        && let Some(pen) = drafted(app)
-    {
-        return PathSelection::new(Some(PathRef::Pen.key()), vec![KnotRef::new(0, pen.draft.knots.len() - 1)], None);
-    }
-    if !valid {
+    if !still_valid(app, ds) {
         return PathSelection::new(None, Vec::new(), None);
     }
     let knot = |&[s, k]: &[usize; 2]| KnotRef::new(s, k);
