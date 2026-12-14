@@ -1379,8 +1379,8 @@ pub struct DabGenerator {
     /// The brush the step length is read from, apart from the builder so the walker can read it
     /// while its callback has the builder.
     step_brush: std::sync::Arc<BrushSettings>,
-    stationary_airbrush: Option<StationaryAirbrush>,
     background_spacing: Option<BackgroundEraserSpacing>,
+    stationary_airbrush: Option<StationaryAirbrush>,
 }
 
 /// The airbrush's elapsed time while the input rests. Smoothing keeps its untimed input path.
@@ -1617,8 +1617,8 @@ impl DabGenerator {
             dual: dual_on.then(|| DualBuilder::new(&brush)),
             scratch: Vec::new(),
             step_brush: std::sync::Arc::new(brush),
-            stationary_airbrush: None,
             background_spacing: None,
+            stationary_airbrush: None,
         }
     }
 
@@ -1743,16 +1743,14 @@ impl DabGenerator {
             if !pen {
                 p = resolve_no_pen(&self.builder.brush, p);
             }
-            if self.stationary_airbrush.is_some() {
-                self.smooth_point(p, pen, &mut sm);
-                continue;
-            }
             let before = sm.len();
-            self.smooth(p, pen, &mut sm);
+            self.smooth_point(p, pen, &mut sm);
             // Smoothing that holds the brush still (a paused pointer without Stroke Catch-Up, a slack
             // string) gives the walker nothing, so Build-up would see no time pass. The brush stays where
-            // it is, and the time still elapses there.
-            if sm.len() == before
+            // it is, and the time still elapses there. The stationary airbrush clock (Erase to History)
+            // lays its own held dabs in `smooth_point`.
+            if self.stationary_airbrush.is_none()
+                && sm.len() == before
                 && self.walker.interval.is_some()
                 && p.time.is_finite()
                 && p.x.is_finite()

@@ -326,7 +326,7 @@ enum LeadEvent {
 fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let documents = app.session.documents().len();
     let auto = app.session.prefs().general.auto_show_home_screen;
-    let on = app.ui.chrome.shows_home(documents, auto);
+    let on = app.ui.chrome.shows_home(documents, app.session.documents_generation(), auto);
     let mut sent = Vec::new();
     let props = LeadProps {
         home_on: on,
@@ -359,7 +359,8 @@ fn lead_view(props: &mut LeadProps<'_>, ui: &mut egui::Ui) {
         if home.events.value().is_some() {
             props.out.send(LeadEvent::Home);
         }
-        let tool = BarTool::new(icons::tool_icon(props.tool), tl!(props.tool.label()).to_owned()).enabled(!props.warping).show(ui);
+        let tool =
+            BarTool::new(icons::tool_icon(props.tool), tl!(props.tool.label()).to_owned()).enabled(!props.warping).preset_picker(props.picker.open()).show(ui);
         // Photoshop: right-click the tool icon for Reset Tool / Reset All Tools.
         let rows = [Entry::new(Reset::Tool, tl!("Reset Tool").to_owned()), Entry::new(Reset::All, tl!("Reset All Tools").to_owned())];
         if let Some(reset) = Menu::context(tl!("Tool").to_owned(), &tool.response).pick(ui, &rows).picked {
@@ -449,6 +450,8 @@ fn stamp_members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
     if tool == Tool::HistoryBrush {
         let opacity = percent_field(ui, tl!("Opacity"), brush.opacity, 1.0..=100.0);
         edit_brush(app, &opacity, |b, v| b.opacity = v);
+        // Pressure for Opacity follows Opacity (#12848).
+        brush_toggle(ui, app, BrushToggle::PressureOpacity);
     }
     // The Art History Brush's Opacity carries the reference's tooltip (#12630), and its Pressure
     // for Opacity follows right after it, as measured (#12629).
@@ -472,6 +475,10 @@ fn stamp_members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
     if tool == Tool::HistoryBrush {
         let flow = percent_field(ui, tl!("Flow"), brush.flow, 1.0..=100.0);
         edit_brush(app, &flow, |b, v| b.flow = v);
+        // Airbrush follows Flow, the brush Angle follows Airbrush, and Pressure for Size closes the bar (#12848).
+        brush_toggle(ui, app, BrushToggle::Airbrush);
+        brush_angle(ui, app);
+        brush_toggle(ui, app, BrushToggle::PressureSize);
     }
 }
 
@@ -582,3 +589,7 @@ mod options_bar_workspace_switcher_tests;
 #[cfg(test)]
 #[path = "options_bar/history_brush_indexed_mode_menu_tests.rs"]
 mod history_brush_indexed_mode_menu_tests;
+
+#[cfg(test)]
+#[path = "../history_brush_bar_controls_tests.rs"]
+mod history_brush_bar_controls_tests;
