@@ -54,7 +54,8 @@ fn opacity(p: &Value, cmd: &str) -> Result<f32> {
 }
 
 /// The `mode` of `cmd`: a blend mode (not Pass Through, a group's), `behind`, or `clear` where
-/// `clear` is true (the Paint Bucket's; the Classic gradient's list has no Clear, #12011).
+/// `clear` is true (the Paint Bucket's, and the gradient's for scripts: the Classic gradient's
+/// Mode list has no Clear, #12011, #17532).
 fn fill_mode(p: &Value, cmd: &str, clear: bool) -> Result<FillMode> {
     let bad = |msg: String| EngineError::BadParams { cmd: cmd.into(), msg };
     match p.get("mode") {
@@ -320,7 +321,7 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     let method_param = p.get("method");
     let method = method_param.and_then(Value::as_str).and_then(photocraft_io::GradientMethod::from_name);
     let target = crate::channel_cmds::target_of(p);
-    let mode = fill_mode(p, "paint.gradient", false)?;
+    let mode = fill_mode(p, "paint.gradient", true)?;
     // Classic tool (true/omitted) on a Normal 32-bit RGB mask: colour stops become grey working-
     // space levels before the method bake. Gradient mode and non-Normal blends keep today's path
     // except Gradient-mode greys, which use the same CMS grey (#18671).
@@ -442,6 +443,10 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::BadParams { cmd: "paint.gradient".into(), msg: "mode `behind` paints only a layer's pixels, not a mask or channel".into() });
     }
     check_gradient_mode(s, mode)?;
+    // Clear on a mask or channel was not measured against the reference (#17532): refuse it.
+    if mode == FillMode::Clear && crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return Err(EngineError::BadParams { cmd: "paint.gradient".into(), msg: "mode `clear` erases only a layer's pixels, not a mask or channel".into() });
+    }
     let layer = if p.get("layer").is_some() { Some(crate::commands::layer_param(s, p)?) } else { s.active().and_then(|st| st.active_layer) };
     s.edit(step_name(p), |doc, _| {
         // The measured 50% setting uses 8-bit source coverage for these layer masks and Classic pixel gradients.
@@ -477,6 +482,14 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
         };
         let doc_mode = Some(doc.mode);
         let (surf, lock) = crate::channel_cmds::target_surface(doc, layer, p)?;
+        // Clear with Lock Transparent Pixels was not measured (#17532): refuse it rather than
+        // erase nothing. The edit is dropped, so no History step is recorded.
+        if mode == FillMode::Clear && lock {
+            return Err(EngineError::BadParams {
+                cmd: "paint.gradient".into(),
+                msg: "mode `clear` can't erase a layer with Lock Transparent Pixels on".into(),
+            });
+        }
         photocraft_algo::paint::in_document_mode(doc_mode, || {
             paint_gradient(surf, area, from, to, shape, &stops, reverse, opacity, mode, dither, sel.as_ref(), lock);
         });
@@ -825,7 +838,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Gradient",
             menu: &[],
             shortcut: None,
-            params: r##"{"from":[x,y],"to":[x,y],"style":"linear|radial|angle|reflected|diamond"="linear","colors":["#rrggbb",…]? (evenly spaced),"gradient":preset name?,"stops":[[t,"#rrggbb"|"foreground"|"background"],…]?,"transparency":[[t,0..100],…]? (default: the current gradient, see gradient.presets.select),"method":"classic|perceptual|linear|smooth"? (Photoshop's interpolation; omitted: straight stops; in an 8-bit RGB document a gray Smooth or Perceptual ramp of this tool stays neutral, live Gradient Fill layers keep their own bake),"smoothness":0..100=100,"reverse":bool=false,"dither":bool=true,"opacity":1..100=100,"mode":"normal|multiply|…|behind (paints only transparency)"="normal","layer":id? (default: the active layer; a layer name also works),"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target,"classic":bool? (the Gradient tool's mode: false = Gradient mode, whose refusals on a hidden or Lock All layer's mask use that mode's texts; true or omitted = the generic refusals)}"##,
+            params: r##"{"from":[x,y],"to":[x,y],"style":"linear|radial|angle|reflected|diamond"="linear","colors":["#rrggbb",…]? (evenly spaced),"gradient":preset name?,"stops":[[t,"#rrggbb"|"foreground"|"background"],…]?,"transparency":[[t,0..100],…]? (default: the current gradient, see gradient.presets.select),"method":"classic|perceptual|linear|smooth"? (Photoshop's interpolation; omitted: straight stops; in an 8-bit RGB document a gray Smooth or Perceptual ramp of this tool stays neutral, live Gradient Fill layers keep their own bake),"smoothness":0..100=100,"reverse":bool=false,"dither":bool=true,"opacity":1..100=100,"mode":"normal|multiply|…|behind (paints only transparency)|clear (erases by the gradient's strength)"="normal","layer":id? (default: the active layer; a layer name also works),"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target,"classic":bool? (the Gradient tool's mode: false = Gradient mode, whose refusals on a hidden or Lock All layer's mask use that mode's texts; true or omitted = the generic refusals)}"##,
             enabled: crate::cmd::has_paintable,
             run: gradient,
             journal: true,
@@ -894,3 +907,6 @@ mod gradient_32bit_linear_tests;
 #[cfg(test)]
 #[path = "gradient_smooth_neutral_tests.rs"]
 mod gradient_smooth_neutral_tests;
+
+#[cfg(test)]
+mod gradient_clear_mode_tests;
