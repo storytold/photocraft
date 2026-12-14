@@ -3,22 +3,9 @@ use super::solver::{Best, LANES, known_sse, known_sse_any, known_sse_lanes, leas
 use super::sources::{hole_bbox, integral, window_count};
 use super::{HoleIntegral, membrane_fill, par};
 
-/// Image centres are bounded by the grid. Saturation also keeps extreme coordinate differences
-/// from overflowing when ordering source candidates; the final tie remains the source index.
-fn source_rank(at: (i32, i32), sources: &[(i32, i32)], index: usize) -> (u64, usize) {
-    let Some(&(sx, sy)) = sources.get(index) else { return (u64::MAX, index) };
-    let dx = u64::from(at.0.abs_diff(sx));
-    let dy = u64::from(at.1.abs_diff(sy));
-    (dx.saturating_mul(dx).saturating_add(dy.saturating_mul(dy)), index)
-}
-
-fn preferred_source(at: (i32, i32), sources: &[(i32, i32)], candidate: usize, current: usize, spatial_ties: bool) -> bool {
-    if spatial_ties { source_rank(at, sources, candidate) < source_rank(at, sources, current) } else { candidate < current }
-}
-
 /// Fill the hole from its edge inwards, one ring at a time: each pixel takes the centre of the
 /// source patch that best matches what is already known around it (the first in `sources` of
-/// those that match best, or the nearest centre before that index when `spatial_ties` is on). `hb` bounds the hole.
+/// those that match best). `hb` bounds the hole.
 ///
 /// The search is exhaustive, but most sources are given up early (#2771, #2805): the target's
 /// known pixels are gathered once, the search starts from where the pixel's filled neighbours
@@ -35,7 +22,6 @@ pub(super) fn onion_peel(
     px: &[Px],
     hb: Bounds,
     sources: &[(i32, i32)],
-    spatial_ties: bool,
     ctl: &photocraft_raster::Interrupt,
 ) -> Result<(), photocraft_raster::Cancelled> {
     const NONE: u32 = u32::MAX;
@@ -90,21 +76,19 @@ pub(super) fn onion_peel(
                     }
                 }
             }
-            // The best so far: its error per sample, its place in `sources` (the stable final
-            // tie), and the sums of squares at which a source surely loses to it (`e / n` above
-            // the best) or ties it (at least the best).
+            // The best so far: its error per sample, its place in `sources` (the first of equals
+            // wins, as in a scan in order), and the sums of squares at which a source surely loses
+            // to it (`e / n` above the best) or ties it (at least the best).
             let mut best = Best { v: f32::INFINITY, j: usize::MAX, worse: f32::INFINITY, equal: f32::INFINITY };
             if !offs.is_empty() {
                 let nf = offs.len() as f32;
                 let base_of = |j: usize| sources.get(j).map_or(0, |&(sx, sy)| sy as isize * w as isize + sx as isize);
-                let preferred = |j, current| preferred_source((x, y), sources, j, current, spatial_ties);
-                // A source that wins the secondary order must be allowed to finish an equal SSD.
-                // This retains the early-out's exact floating-point quotient bounds.
-                let limit_of = |j: usize, best: &Best| if j == best.j || preferred(j, best.j) { best.worse } else { best.equal };
+                // The sum at which source `j` can't win: a tie loses to an earlier source.
+                let limit_of = |j: usize, best: &Best| if j > best.j { best.equal } else { best.worse };
                 // Source `j`'s whole sum `e` (it did not reach its limit): does it win?
                 let adopt = |j: usize, e: f32, best: &mut Best| {
                     let v = e / nf;
-                    if v < f32::INFINITY && (v < best.v || (v == best.v && preferred(j, best.j))) {
+                    if v < f32::INFINITY && (v < best.v || (v == best.v && j < best.j)) {
                         *best = Best { v, j, worse: least_sum(v, nf, true), equal: least_sum(v, nf, false) };
                     }
                 };
@@ -396,7 +380,3 @@ fn min_cut(across: usize, along: usize, err: impl Fn(usize, usize) -> f32) -> Ve
     }
     cut
 }
-
-#[cfg(test)]
-#[path = "spatial_tie_tests.rs"]
-mod spatial_tie_tests;

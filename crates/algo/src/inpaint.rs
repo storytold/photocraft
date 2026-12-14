@@ -52,6 +52,8 @@ mod proximity_integral;
 use proximity_integral::HoleIntegral;
 
 mod common;
+mod flat_edge;
+pub use flat_edge::{FlatEdgeInput, flat_edge_fill};
 mod solver;
 mod sources;
 mod synthesis;
@@ -88,14 +90,11 @@ pub struct CompleteParams {
     /// Colour adaptation of the copies.
     pub adapt: Adapt,
     pub seed: u64,
-    /// On exact coarsest-fill score ties only, prefer the nearer source centre before reading order.
-    /// Off by default to retain existing completion results for other callers.
-    pub spatial_ties: bool,
 }
 
 impl Default for CompleteParams {
     fn default() -> Self {
-        Self { patch_radius: 3, em_iters: 10, min_em_iters: 3, pm_iters: 2, refine_extent: 192, adapt: Adapt::NONE, seed: 1, spatial_ties: false }
+        Self { patch_radius: 3, em_iters: 10, min_em_iters: 3, pm_iters: 2, refine_extent: 192, adapt: Adapt::NONE, seed: 1 }
     }
 }
 
@@ -207,7 +206,7 @@ fn complete_cow<'a>(
             // A thin hole, when peeling it would take too long, takes the membrane below: a few
             // patches thick here, a membrane across it is its surroundings.
             None if sources.len() > 0 && (!thin || peel_affordable(lw, &lpx, hb, sources.len())) => {
-                onion_peel(lw, lh, ch, ri, &mut limg, &lpx, hb, &sources.all(&valid, lw), p.spatial_ties, ctl)?
+                onion_peel(lw, lh, ch, ri, &mut limg, &lpx, hb, &sources.all(&valid, lw), ctl)?
             }
             None => fill_hole_with_membrane(&mut limg, &lpx, (lw, lh, ch), r, thin),
         }
