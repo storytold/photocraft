@@ -36,9 +36,10 @@ fn press(h: &mut Harness<'static, Box<PhotocraftApp>>, find: impl for<'a> Fn(&'a
     h.run_steps(2);
 }
 
-/// The disclosure of the menu row `label`: the button that reports an expanded state.
+/// The disclosure of the menu row `label`: the button that reports an expanded state (the menu bar's titles report
+/// one too, as menu items).
 fn disclosure<'h>(h: &'h Harness<'_, Box<PhotocraftApp>>, label: &'static str) -> Option<Node<'h>> {
-    h.query_all_by_label(label).find(|n| n.accesskit_node().data().is_expanded().is_some())
+    h.query_all_by_label(label).find(|n| n.accesskit_node().role() == Role::Button && n.accesskit_node().data().is_expanded().is_some())
 }
 
 /// The name of the tree row `label`: the button without an expanded state.
