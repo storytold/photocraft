@@ -2866,6 +2866,18 @@ fn layers_to_files_creates_a_missing_output_folder() {
     assert!(files.iter().all(|f| std::path::Path::new(f).is_file()), "{files:?}");
 }
 
+/// A refused Layers to Files (one layer, or a bad format) leaves no empty destination folder.
+#[test]
+fn a_refused_layers_to_files_creates_no_folder() {
+    let d = tmp("layers-refused-mkdir");
+    let mut s = session(8, 8, 8);
+    let dir = join(&d, "typo/out");
+    assert!(s.execute("file.export.layersToFiles", json!({"dir": dir})).is_err());
+    s.execute("layer.new.layer", json!({"name": "Ink"})).unwrap();
+    assert!(s.execute("file.export.layersToFiles", json!({"dir": dir, "format": "b@d"})).is_err());
+    assert!(!std::path::Path::new(&d).join("typo").exists(), "no folder was created");
+}
+
 #[test]
 fn trimming_an_empty_layer_keeps_a_valid_nonzero_canvas() {
     let dir = tmp("layers-trim-empty");
