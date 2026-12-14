@@ -354,13 +354,12 @@ fn layer_refusal(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
     if target != json!("pixels") || tool == Tool::Eraser {
         // Lock All protects the mask; pixel, transparency and position locks do not.
         // The Eraser was measured only on a shown raster layer's mask (#17708).
-        let mask = mask_target(&target);
         let measured_tool = tool == Tool::Brush
             || (tool == Tool::ArtHistoryBrush && art_history_mask_measured(app))
             || (tool == Tool::Eraser
                 && matches!(layer.content, photocraft_doc::LayerContent::Raster(_))
                 && st.doc.path_of(layer.id).is_some_and(|path| st.doc.shown_at(&path)));
-        (mask && measured_tool && st.doc.effective_locks(layer.id).all).then_some(LOCKED)
+        (mask_target(&target) && measured_tool && st.doc.effective_locks(layer.id).all).then_some(LOCKED)
     } else if layer.is_group() {
         Some(GROUP)
     } else if locked(st.doc.effective_locks(layer.id), tool) {
@@ -486,12 +485,12 @@ mod eraser_hidden_alpha_alert_tests {
 }
 
 #[cfg(test)]
-#[path = "../pencil_adjustment_content_alert_tests.rs"]
-mod pencil_adjustment_content_alert_tests;
-
-#[cfg(test)]
 #[path = "../mixer_brush_adjustment_content_alert_tests.rs"]
 mod mixer_brush_adjustment_content_alert_tests;
+
+#[cfg(test)]
+#[path = "../pencil_adjustment_content_alert_tests.rs"]
+mod pencil_adjustment_content_alert_tests;
 
 #[cfg(test)]
 #[path = "../spot_healing_refusal_alert_tests.rs"]

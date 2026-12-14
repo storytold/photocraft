@@ -75,8 +75,12 @@ fn behind_ok(app: &PhotocraftApp) -> bool {
 
 /// The Classic gradient's Mode list for the current target.
 pub(crate) fn mode_entries(app: &PhotocraftApp) -> Vec<Entry<Option<BlendMode>>> {
-    let indexed = app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Indexed);
-    blend_modes(behind_ok(app), crate::canvas::paint_target(app) == serde_json::json!("mask"), indexed, document_greyed(app))
+    blend_modes(
+        behind_ok(app),
+        crate::canvas::paint_target(app) == serde_json::json!("mask"),
+        app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Indexed),
+        document_greyed(app),
+    )
 }
 
 /// The modes the active document's colour mode and depth can't use: greyed in the Classic Mode list (#17543).

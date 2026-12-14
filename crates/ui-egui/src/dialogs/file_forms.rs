@@ -150,6 +150,7 @@ pub(crate) fn open_create_droplet(app: &mut PhotocraftApp) -> Result<DialogId, S
     Ok(open_form(app, CREATE_DROPLET, tl!("Create Droplet"), rows))
 }
 
+const DROPLET_PATH_PICK: &str = "pickDropletPath";
 /// What Create Droplet's OK asks for, in the reference application's order and words (#13715).
 const NO_DROPLET_FILE: &str = "You must choose a file to save the droplet in.";
 const NO_DESTINATION_FOLDER: &str = "You must choose a destination folder.";
@@ -185,7 +186,8 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
     Err(Label::from(tl!(missing).to_owned()))
 }
 
-const DROPLET_PATH_PICK: &str = "pickDropletPath";
+/// The file name Create Droplet's save dialog suggests (#13710).
+const DROPLET_SUGGESTED_NAME: &str = "Untitled.pcdroplet";
 
 fn droplet_path_row() -> Param {
     Param::custom("path", Label::Empty, |ui, fields, requests| {
@@ -212,7 +214,7 @@ fn droplet_path_row() -> Param {
 /// Route only Create Droplet's Choose action through the hosted save picker.
 pub(crate) fn droplet_path_request(key: Option<&str>, action: Option<&str>) -> Option<PathRequest> {
     (key == Some(CREATE_DROPLET) && action == Some(DROPLET_PATH_PICK))
-        .then(|| PathRequest::save("path", "Untitled.pcdroplet", [PathFilter::new(tl!("Save droplet in (*.pcdroplet)"), &["pcdroplet"])]))
+        .then(|| PathRequest::save("path", DROPLET_SUGGESTED_NAME, [PathFilter::new(tl!("Save droplet in (*.pcdroplet)"), &["pcdroplet"])]))
 }
 
 /// File › Scripts › Script Events Manager.
