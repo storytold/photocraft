@@ -66,9 +66,11 @@ fn quick_mask_overlay_is_red_over_masked_areas() {
 }
 
 #[test]
-fn quick_mask_without_selection_shows_no_overlay_in_either_mode() {
-    // #2743: nothing selected is a colourless mask, whichever way the colour reads.
-    for (before, after) in [(None, Some("selected")), (Some("selected"), None), (Some("selected"), Some("masked"))] {
+fn quick_mask_without_selection_colours_canvas_when_switched_to_selected_areas() {
+    let red_overlay = Color32::from_rgba_premultiplied(128, 0, 0, 128);
+    for (before, after, expected_overlay) in
+        [(None, Some("selected"), red_overlay), (Some("selected"), None, Color32::TRANSPARENT), (Some("selected"), Some("masked"), Color32::TRANSPARENT)]
+    {
         let mut s = session();
         if let Some(i) = before {
             s.execute("channel.options", json!({"channel": "quickMask", "indicates": i})).unwrap();
@@ -81,7 +83,7 @@ fn quick_mask_without_selection_shows_no_overlay_in_either_mode() {
             s.execute("channel.options", json!({"channel": "quickMask", "indicates": i})).unwrap();
             let st = s.active().unwrap();
             let px = render(&st.doc, &st.channel_view, st.doc.bounds(), 1, Look::default(), st.active_layer).unwrap();
-            assert!(px.iter().all(|p| *p == Color32::TRANSPARENT), "{before:?} → {i}");
+            assert!(px.iter().all(|p| *p == expected_overlay), "{before:?} → {i}");
         }
     }
     // Selected Areas with Select All: the whole canvas is coloured.
@@ -91,7 +93,7 @@ fn quick_mask_without_selection_shows_no_overlay_in_either_mode() {
     s.execute("select.editInQuickMaskMode", json!({})).unwrap();
     let st = s.active().unwrap();
     let px = render(&st.doc, &st.channel_view, st.doc.bounds(), 1, Look::default(), st.active_layer).unwrap();
-    assert!(px.iter().all(|p| *p == Color32::from_rgba_premultiplied(128, 0, 0, 128)));
+    assert!(px.iter().all(|p| *p == red_overlay));
 }
 
 #[test]

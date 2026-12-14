@@ -31,7 +31,7 @@ fn painted(app: &mut PhotocraftApp, ppp: f32, zoom: f32, primary: bool) -> (Vec<
     for _ in 0..3 {
         app.framework_before_input(&ctx);
         frames.frame_without_input(Vec::new(), |ui| {
-            let host = if primary { CanvasHost::main(0) } else { CanvasHost { idx: 0, window: Some(64) } };
+            let host = if primary { CanvasHost::main(0) } else { CanvasHost { window: Some(64), ..CanvasHost::main(0) } };
             canvas_view(app, ui, host, rect, view.clone(), primary);
         });
     }

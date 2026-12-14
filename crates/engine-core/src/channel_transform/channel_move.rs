@@ -23,7 +23,7 @@ impl MoveTarget {
     /// Resolve editor targeting once. Without a selection, raster masks keep their link behavior.
     pub fn resolve(session: &Session, params: &Value) -> Result<Option<Self>> {
         let st = session.active().ok_or(EngineError::NoDocument)?;
-        let resolved = super::params(session, params)?;
+        let resolved = super::command_params(session, "layer.translate", params)?;
         let layer = || crate::commands::explicit_layer(session, &resolved)?.or(st.active_layer).ok_or_else(|| bad("no active layer"));
         if let Some(colors) = color_channels::explicit(&resolved, color_count(&st.doc))? {
             return Ok(Some(Self::Color(layer()?, colors)));

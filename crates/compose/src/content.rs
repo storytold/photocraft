@@ -40,33 +40,51 @@ pub(crate) fn render_content(layer: &Layer, rect: Rect, cx: &Ctx) -> Option<Buff
 }
 
 pub(crate) fn render_content_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &Ctx, alloc: &A) -> Result<Option<Buffer>, A::Error> {
+    // Native source conversion must see exact combined coverage before validating channels.
+    // Defer group masks until after their children, retaining the existing nesting footprint.
+    let early_mask = alloc.render_mode().is_some() && !matches!(&layer.content, LayerContent::Group(_) | LayerContent::Adjustment(_));
+    let mask = if early_mask { mask_vals(layer, rect, cx) } else { None };
     let mut buf = match &layer.content {
         LayerContent::Group(g) => {
             let mut b = alloc.filled(rect, [0.0; 4])?;
             super::composite::composite_stack_at_with(&g.children, &mut b, cx, super::advanced::Scope::ISOLATED, alloc)?;
             b
         }
-        LayerContent::Fill(f) => match &layer.fill_cache {
-            // Photoshop's own rendering, valid while the fill is unchanged.
-            Some(c) if c.fill == *f => surface_to_scratch_with(&c.surface, rect, alloc)?,
-            _ if cx.mode == photocraft_color::ColorMode::Cmyk => {
-                let frame = fill_frame(layer, cx.canvas);
-                let native_rect = if matches!(f, Fill::Solid(_)) { Rect::new(0, 0, 1, 1) } else { rect };
-                match gradient_fill::render_cmyk_fill(f, native_rect, frame, cx.depth) {
-                    Some(s) if matches!(f, Fill::Solid(_)) => alloc.filled(rect, s.rgba(0, 0))?,
-                    Some(s) => surface_to_buffer_with(&s, rect, alloc)?,
-                    None => render_fill_with(f, rect, frame, cx.patterns, adjustment_quantum(cx.depth), alloc)?,
+        LayerContent::Fill(original) => {
+            let gradient = if matches!(original, Fill::Gradient { .. }) { alloc.gradient(layer.id) } else { None };
+            let projected = alloc.fill(original);
+            let f = gradient.map(|(fill, _, _)| fill).or(projected.as_ref()).unwrap_or(original);
+            match &layer.fill_cache {
+                // Photoshop's own rendering, valid while the fill is unchanged.
+                Some(c) if gradient.map_or_else(|| c.fill == *f, |(_, _, cache_matches)| cache_matches) => {
+                    surface_to_scratch_with(&c.surface, rect, mask.as_deref(), alloc)?
                 }
+                _ if gradient.is_some() => {
+                    let mut buffer = alloc.filled(rect, [0.0; 4])?;
+                    if let Some((fill, ramp, _)) = gradient {
+                        gradient_fill::render_prepared_into(fill, ramp, rect, fill_frame(layer, cx.canvas), adjustment_quantum(cx.depth), &mut buffer.px);
+                    }
+                    buffer
+                }
+                _ if cx.mode == photocraft_color::ColorMode::Cmyk => {
+                    let frame = fill_frame(layer, cx.canvas);
+                    let native_rect = if matches!(f, Fill::Solid(_)) { Rect::new(0, 0, 1, 1) } else { rect };
+                    match gradient_fill::render_cmyk_fill(f, native_rect, frame, cx.depth) {
+                        Some(s) if matches!(f, Fill::Solid(_)) => alloc.filled(rect, s.rgba(0, 0))?,
+                        Some(s) => surface_to_buffer_with(&s, rect, alloc)?,
+                        None => render_fill_with(f, rect, frame, cx.patterns, adjustment_quantum(cx.depth), alloc)?,
+                    }
+                }
+                _ => render_fill_with(f, rect, fill_frame(layer, cx.canvas), cx.patterns, adjustment_quantum(cx.depth), alloc)?,
             }
-            _ => render_fill_with(f, rect, fill_frame(layer, cx.canvas), cx.patterns, adjustment_quantum(cx.depth), alloc)?,
-        },
+        }
         LayerContent::Adjustment(_) => return Ok(None),
         _ => match layer.surface() {
-            Some(s) => surface_to_scratch_with(s, rect, alloc)?,
+            Some(s) => surface_to_scratch_with(s, rect, mask.as_deref(), alloc)?,
             None => alloc.filled(rect, [0.0; 4])?,
         },
     };
-    if let Some(m) = mask_vals(layer, rect, cx) {
+    if let Some(m) = if early_mask { mask } else { mask_vals(layer, rect, cx) } {
         for (p, k) in buf.px.iter_mut().zip(&m) {
             p[3] *= k;
         }
@@ -102,6 +120,45 @@ pub fn stroke_frame(doc: &Document, layer: &Layer, st: &photocraft_doc::StrokeFx
     effect_maps(layer, doc.bounds(), &cx).stroke_frame(st)
 }
 
+/// Exact live Gradient Stroke geometry and coverage from the compositor's existing maps.
+/// Gradient strokes are non-local maps: effect_region uses the same full source region for
+/// this lookup, CPU partial rendering and GPU planning. The global map key is unchanged.
+pub fn gradient_stroke_layout(doc: &Document, layer: &Layer) -> Option<effects::GradientStrokeLayout> {
+    if !layer.effects.enabled || !layer.effects.items.iter().any(|e| {
+        matches!(e, photocraft_doc::Effect::Stroke(st) if st.common.enabled && st.common.opacity > 0.0 && matches!(st.paint, photocraft_doc::FxPaint::Gradient(_)))
+    }) {
+        return None;
+    }
+    let source = crate::advanced::effects_source(layer);
+    let strokes: Vec<_> = source
+        .effects
+        .items
+        .iter()
+        .filter_map(|e| match e {
+            photocraft_doc::Effect::Stroke(st) if st.common.enabled && st.common.opacity > 0.0 && matches!(st.paint, photocraft_doc::FxPaint::Gradient(_)) => {
+                Some(st)
+            }
+            _ => None,
+        })
+        .collect();
+    if strokes.is_empty() {
+        return None;
+    }
+    let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(doc);
+    let cx = Ctx::for_doc(doc, &patterns);
+    let cmyk = crate::cmyk_space(doc);
+    let maps = photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
+        crate::render::in_blend_space(
+            doc.mode == photocraft_color::ColorMode::Lab,
+            doc.depth == photocraft_color::SampleType::F32,
+            crate::render::eight_bit_rgb(doc),
+            || effect_maps(&source, doc.bounds(), &cx),
+        )
+    });
+    let frames = strokes.iter().map(|st| maps.stroke_frame(st)).collect::<Option<Vec<_>>>()?;
+    Some(effects::GradientStrokeLayout { shape: maps.gradient_shape()?.clone(), frames })
+}
+
 pub fn surface_to_buffer(s: &Surface, rect: Rect) -> Buffer {
     let mut buf = Buffer::transparent(rect);
     s.read_rgba_into(rect, &mut buf.px);
@@ -109,6 +166,9 @@ pub fn surface_to_buffer(s: &Surface, rect: Rect) -> Buffer {
 }
 
 pub(crate) fn surface_to_buffer_with<A: BufferAlloc>(s: &Surface, rect: Rect, alloc: &A) -> Result<Buffer, A::Error> {
+    if let Some(buffer) = alloc.surface(s, rect)? {
+        return Ok(buffer);
+    }
     let mut buf = alloc.filled(rect, [0.0; 4])?;
     s.read_rgba_into(rect, &mut buf.px);
     Ok(buf)
@@ -149,7 +209,10 @@ fn surface_to_scratch(s: &Surface, rect: Rect) -> Buffer {
     buf
 }
 
-fn surface_to_scratch_with<A: BufferAlloc>(s: &Surface, rect: Rect, alloc: &A) -> Result<Buffer, A::Error> {
+fn surface_to_scratch_with<A: BufferAlloc>(s: &Surface, rect: Rect, coverage: Option<&[f32]>, alloc: &A) -> Result<Buffer, A::Error> {
+    if let Some(buffer) = alloc.surface_with_coverage(s, rect, coverage)? {
+        return Ok(buffer);
+    }
     let mut buf = alloc.filled(rect, [0.0; 4])?;
     s.read_rgba_into(rect, &mut buf.px);
     Ok(buf)

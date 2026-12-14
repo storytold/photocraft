@@ -124,7 +124,20 @@ fn framed(app: &PhotocraftApp, pressed: bool) -> Option<kurbo::Rect> {
             return Some(kurbo::Rect::new(f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1)));
         }
     }
-    let b = layers.iter().map(|l| photocraft_engine::transform_cmds::transform_frame(&st.doc, l)).filter(|b| !b.is_empty()).reduce(|a, b| a.union(&b))?;
+    // The frame the session opens on (`transform_tool::begin`), so a paragraph's controls start on its text box.
+    // A lone layer with nothing to move (an emptied paragraph keeps its text box) shows none: `begin` refuses it.
+    if let [l] = layers.as_slice()
+        && photocraft_engine::transform_cmds::transform_frame(&st.doc, l).is_empty()
+    {
+        return None;
+    }
+    // The box Free Transform opens on them: a lone point type layer's text box, else the
+    // content's frames joined (#20036).
+    let ids: Vec<_> = layers.iter().map(|l| l.id).collect();
+    let b = photocraft_engine::transform_cmds::transform_frame_of(&st.doc, &ids);
+    if b.is_empty() {
+        return None;
+    }
     // Floating selected pixels are framed by their outline, as their ants are (#7538), not by the
     // selection they were cut with; a frame round other selected layers too keeps them all.
     let alone = matches!(layers.as_slice(), [l] if photocraft_engine::float_cmds::floating(st).is_some_and(|f| f.layer == l.id));

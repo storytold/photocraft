@@ -288,6 +288,8 @@ fn channel_previews_refuse_scratch_placeholders_and_recover() {
                 "--test-threads=1",
             ])
             .env(CHILD, "1")
+            // The residency worker refreshes the budget. Keep it at the one-byte spill threshold.
+            .env("PHOTOCRAFT_TILE_BUDGET_MB", "0")
             .output()
             .unwrap();
         assert!(output.status.success(), "child failed: {}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));

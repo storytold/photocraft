@@ -59,6 +59,7 @@ impl Session {
                 }
                 if keep_visibility {
                     carry_visibility(&st.doc, &mut d, &changed);
+                    crate::extra_cmds::carry_renamed_visibility(st, &mut d, left, true);
                 }
                 // Pixels this step can have touched, so the canvas recomposites only that
                 // (it recomposited everything before).
@@ -68,6 +69,7 @@ impl Session {
                 restore_target(st, layers);
                 channel_cmds::restore_view_after_undo(st, left);
                 crate::symmetry_cmds::restore_state_symmetry(st);
+                crate::extra_cmds::restore_show_only_after_undo(st, left);
                 st.bump_revision(keep_clean);
                 st.last_damage = damage;
                 st.record_damage();
@@ -105,6 +107,7 @@ impl Session {
                     // The step being redone sets the visibility it changed again.
                     let changed = st.history.current_visibility().to_vec();
                     carry_visibility(&st.doc, &mut d, &changed);
+                    crate::extra_cmds::carry_renamed_visibility(st, &mut d, left, false);
                 }
                 let damage = crate::damage::step_damage(&st.doc, &d);
                 let before = std::mem::replace(st.doc_mut(), d);
@@ -112,6 +115,7 @@ impl Session {
                 restore_target(st, layers);
                 channel_cmds::restore_view_after_redo(st, left);
                 crate::symmetry_cmds::restore_state_symmetry(st);
+                crate::extra_cmds::restore_show_only_after_redo(st, left);
                 st.bump_revision(keep_clean);
                 st.last_damage = damage;
                 st.record_damage();
@@ -211,8 +215,9 @@ pub(crate) fn restore_target(st: &mut DocState, layers: LayerTarget) {
     // layer. An edit after deselection must undo back to no active or selected layers (#3042).
     if layers.active.is_none() && layers.selected.is_empty() {
         st.set_active_layer(None);
-        st.selection_mut().clear();
         st.layer_anchor = None;
+        // Clears the selection, and drops removed layers from the isolation too (#23516).
+        fix_selection(st);
         channel_cmds::fix_view(st);
         return;
     }
@@ -224,8 +229,11 @@ pub(crate) fn restore_target(st: &mut DocState, layers: LayerTarget) {
 }
 
 /// Keep the layer selection valid after the document or the active layer changed: drop deleted
-/// layers, and collapse to the active layer when a command made a non-member active.
+/// layers, and collapse to the active layer when a command made a non-member active. The Layers
+/// panel's isolation drops removed layers' ids the same way, so it ends when its last isolated
+/// layer was removed (#23516).
 pub fn fix_selection(st: &mut DocState) {
+    crate::select_extra_cmds::prune_isolation(st);
     let Some(active) = st.active_layer else {
         st.selection_mut().clear();
         return;

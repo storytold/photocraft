@@ -27,6 +27,7 @@ use craft::ui::layout_components::Row as LayoutRow;
 use craft::ui::pickers::Select;
 use craft::ui::runtime::env::{Env, with_env};
 use craft::ui::runtime::windows;
+use craft::ui::text::TextField;
 use photocraft_engine::keymap_defs;
 use photocraft_engine::prefs::{MENU_COLORS, MenuCustomization, Preferences};
 use photocraft_engine::shortcut_sets::DEFAULTS_NAME;
@@ -115,6 +116,8 @@ pub(crate) struct ShortcutsSession {
     pub(crate) keymap: Keymap,
     /// The Menus tab's draft.
     pub(crate) menus: MenusDraft,
+    /// The Menus tab's search text and Match Case (#14339); not saved.
+    pub(crate) menus_search: MenusSearch,
     /// The text of a set to review on the next pass, taken by that pass alone: a second pass of
     /// the same frame finds nothing to review.
     pub(crate) pending_import: Option<String>,
@@ -144,6 +147,37 @@ pub(crate) struct MenusDraft {
 impl MenusDraft {
     fn of(menus: &MenuCustomization) -> Self {
         MenusDraft { hidden: menus.hidden.iter().cloned().collect(), colors: menus.colors.clone() }
+    }
+}
+
+/// The Menus tab's search (#14339): each space-separated word must occur in the item's full path
+/// ("Layer › New › Layer Via Copy"), in any order; case is ignored unless Match Case is ticked.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct MenusSearch {
+    pub(crate) text: String,
+    pub(crate) match_case: bool,
+}
+
+impl MenusSearch {
+    /// Whether the menu item `row` is listed: every word is in its path and label as shown, or in the English ones.
+    pub(crate) fn finds(&self, row: &Row) -> bool {
+        let words: Vec<&str> = self.text.split_whitespace().collect();
+        if words.is_empty() {
+            return true;
+        }
+        let lang = crate::i18n::current();
+        let english = format!("{} › {}", row.path.join(" › "), row.label);
+        let shown_path: Vec<&str> = row.path.iter().map(|p| crate::i18n::tr(lang, p)).collect();
+        let shown = format!("{} › {}", shown_path.join(" › "), crate::i18n::tr_id(lang, row.command.id.as_str(), &row.label));
+        let has_all = |text: &str| {
+            if self.match_case {
+                words.iter().all(|w| text.contains(*w))
+            } else {
+                let text = text.to_lowercase();
+                words.iter().all(|w| text.contains(&w.to_lowercase()))
+            }
+        };
+        has_all(&english) || has_all(&shown)
     }
 }
 
@@ -202,6 +236,7 @@ pub fn open(app: &mut PhotocraftApp, tab: u64) {
         profiles: profiles_of(prefs),
         keymap: draft_keymap(app),
         menus: MenusDraft::of(&prefs.menus),
+        menus_search: MenusSearch::default(),
         pending_import: None,
         remembered: ImportAnswers::default(),
         legacy_channel: prefs.use_legacy_channel_shortcuts,
@@ -271,12 +306,31 @@ fn options() -> Options {
         o.undo = UndoButtons::Toggle;
         o.cell_edit = CellEdit::Pending;
         o.pending_note = Some(Box::new(|_, binding| action_key_note(binding)));
-        o.accept = Some(Box::new(menu_command_key));
+        o.accept = Some(Box::new(command_key));
         o.instructions = Some(
             tl!("To change a shortcut: choose the set to change, or make a copy with New Set. Click the command's shortcut, press the keys, then press Accept or Enter. OK saves the set.")
                 .to_string(),
         );
     })
+}
+
+/// The dialog's rule for a key typed into a row: a tool takes only a letter A-Z ([`tool_key`]), a menu command needs
+/// Ctrl or an F-key ([`menu_command_key`]).
+fn command_key(def: &CommandDef, binding: &Binding) -> Result<(), String> {
+    tool_key(def, binding)?;
+    menu_command_key(def, binding)
+}
+
+/// A tool refuses any key but a letter A-Z, alone or with Shift, with the reference application's message, and keeps
+/// its key (#14308): Ctrl, Cmd, Alt, F-keys, digits and punctuation. Held tools and the other rows filed under Tools
+/// (D, X, the bracket keys) are not tools and keep today's handling.
+pub(super) fn tool_key(def: &CommandDef, binding: &Binding) -> Result<(), String> {
+    let chord = binding.trigger.chord;
+    if !matches!(def.kind, CommandKind::Tool { .. }) || (chord.key.is_letter() && !chord.mods.cmd && !chord.mods.ctrl && !chord.mods.alt) {
+        return Ok(());
+    }
+    let key = binding.trigger.display(Platform::current());
+    Err(crate::i18n::fmt(tl!("{key} is an invalid shortcut.  You can only use A-Z for tool shortcuts."), &[("key", &key)]))
 }
 
 /// A menu command refuses a key with neither Ctrl (Cmd on macOS) nor an F-key, with the reference application's
@@ -322,7 +376,7 @@ fn pass(app: &mut PhotocraftApp, ui: &mut egui::Ui, press_ok: bool) {
     let rows = crate::menus::base_rows(app);
     let options = options();
     let builtins = builtins();
-    let ShortcutsSession { state, profiles, keymap, menus, pending_import, remembered, legacy_channel, pending_area } = &mut session;
+    let ShortcutsSession { state, profiles, keymap, menus, menus_search, pending_import, remembered, legacy_channel, pending_area } = &mut session;
     if let Some(key) = pending_area.take() {
         let _ = dialog(keymap, profiles, &builtins, &options).set_json_field(ui, state, "area", &json!(key));
     }
@@ -332,7 +386,7 @@ fn pass(app: &mut PhotocraftApp, ui: &mut egui::Ui, press_ok: bool) {
     if press_ok {
         dialog(keymap, profiles, &builtins, &options).ok(ui, state);
     }
-    let mut tabs = [menus_tab(&rows, menus)];
+    let mut tabs = [menus_tab(&rows, menus, menus_search)];
     let was_legacy = app.session.prefs().use_legacy_undo_shortcuts;
     let mut legacy = was_legacy;
     let output = dialog(keymap, profiles, &builtins, &options)
@@ -354,11 +408,11 @@ fn pass(app: &mut PhotocraftApp, ui: &mut egui::Ui, press_ok: bool) {
             }
         }
         Some(Outcome::Import { .. }) => ask_import(app, state),
-        Some(Outcome::Export { name, json, .. }) => save_text(app, state, &format!("{name}.json"), json),
+        Some(Outcome::Export { name, json, .. }) => save_text(app, state, &format!("{name}.json"), json, false),
         Some(Outcome::ExportAs { format, name, keymap: exported, .. }) if format == KYS_FORMAT => {
-            save_text(app, state, &format!("{name}.kys"), kys::write(&name, &exported));
+            save_text(app, state, &format!("{name}.kys"), kys::write(&name, &exported), false);
         }
-        Some(Outcome::Summary { name, html, .. }) => save_text(app, state, &format!("{name}.html"), html),
+        Some(Outcome::Summary { name, html, .. }) => save_text(app, state, &format!("{name}.htm"), html, true),
         Some(Outcome::Remembered { targets, codes, .. }) => {
             remembered.targets.extend(targets);
             remembered.codes.extend(codes);
@@ -444,17 +498,24 @@ fn ask_import(app: &mut PhotocraftApp, state: &mut DialogState) {
 }
 
 /// Saves `text` through the save dialog under the suggested file name.
-fn save_text(app: &mut PhotocraftApp, state: &mut DialogState, suggested: &str, text: String) {
-    // A set name can hold characters a file name can't.
-    let name: String = suggested.chars().map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c }).collect();
-    let saved = app.pick_save(&name, move |app, path| {
-        let write = app.services.write.as_mut().ok_or("no writer configured")?;
-        write(&path, text.as_bytes())?;
-        Ok(json!({"path": path}))
-    });
-    if let Err(e) = saved {
+fn save_text(app: &mut PhotocraftApp, state: &mut DialogState, suggested: &str, text: String, open_after: bool) {
+    if let Err(e) = save_file(app, suggested, text, open_after) {
         state.show_error(e);
     }
+}
+
+/// [`save_text`] without the dialog; with `open_after` the saved file opens in the default application.
+pub(super) fn save_file(app: &mut PhotocraftApp, suggested: &str, text: String, open_after: bool) -> Result<Value, String> {
+    // A set name can hold characters a file name can't.
+    let name: String = suggested.chars().map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c }).collect();
+    app.pick_save(&name, move |app, path| {
+        let write = app.services.write.as_mut().ok_or("no writer configured")?;
+        write(&path, text.as_bytes())?;
+        if open_after {
+            crate::links::open_file(app, &path);
+        }
+        Ok(json!({"path": path}))
+    })
 }
 
 /// Writes the bindings and sets of the dialog (or of an import) to the preferences in one
@@ -494,19 +555,26 @@ fn save_menus(app: &mut PhotocraftApp, menus: &MenusDraft) -> Result<Value, Stri
     app.run("prefs.set", call).map_err(|e| e.to_string())
 }
 
-/// The Menus tab: a row per menu item with a Visible check and a colour.
-fn menus_tab<'a>(rows: &'a [Row], draft: &'a mut MenusDraft) -> DialogTab<'a> {
-    DialogTab::new("menus", tl!("Menus").to_string(), move |ui| menus_body(ui, rows, &mut *draft))
+/// The Menus tab: a search row, then a row per menu item with a Visible check and a colour.
+fn menus_tab<'a>(rows: &'a [Row], draft: &'a mut MenusDraft, search: &'a mut MenusSearch) -> DialogTab<'a> {
+    DialogTab::new("menus", tl!("Menus").to_string(), move |ui| menus_body(ui, rows, &mut *draft, &mut *search))
 }
 
 /// The Menus tab's body; true when the draft changed. `rows` are the menu items before the
 /// customization, so a hidden item is listed here to be shown again.
-fn menus_body(ui: &mut egui::Ui, rows: &[Row], draft: &mut MenusDraft) -> bool {
+fn menus_body(ui: &mut egui::Ui, rows: &[Row], draft: &mut MenusDraft, search: &mut MenusSearch) -> bool {
     let before = draft.clone();
+    LayoutRow::new().show(ui, |ui, _| {
+        TextField::search(tl!("Search").to_string(), Bind::bound(&mut search.text)).placeholder(tl!("Search in Application Menus").to_string()).show(ui);
+        let ticked = Checkbox::new(Bind::given(search.match_case)).label(tl!("Match Case").to_string()).show(ui);
+        if let Some(&on) = ticked.events.value() {
+            search.match_case = on;
+        }
+    });
     if ui.button(tl!("Show All Menu Items")).clicked() {
         draft.hidden.clear();
     }
-    let items: Vec<&Row> = rows.iter().filter(|row| row.label != "---").collect();
+    let items: Vec<&Row> = rows.iter().filter(|row| row.label != "---" && search.finds(row)).collect();
     let colors = menu_color_entries();
     let height = ui.spacing().interact_size.y;
     // PLAN: the framework `Table` draws a value in each cell and cannot hold a Checkbox or a Select, so the rows are laid out by hand.

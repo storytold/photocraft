@@ -332,9 +332,12 @@ fn lift_region(src: &Surface, sel: Option<&Surface>, r: Rect, n: usize) -> Resul
 }
 
 /// Merged composite of the visible document as a surface in the document's format.
-fn merged_surface(doc: &Document) -> Surface {
+fn merged_surface(doc: &Document, what: &str) -> Result<Surface> {
     let fmt = doc.pixel_format();
-    photocraft_compose::flatten_to_surface(doc, PixelFormat::new(fmt.mode, fmt.sample, true), None)
+    let fmt = PixelFormat::new(fmt.mode, fmt.sample, true);
+    // The composite is a surface the size of the canvas: one past the budget can't be held.
+    crate::allocation::check_layer(doc.bounds(), fmt.bytes_per_pixel() as u64, what)?;
+    Ok(photocraft_compose::flatten_to_surface(doc, fmt, None))
 }
 
 /// What [`copy`] reads its pixels from, captured on the UI thread so the reading can run as a
@@ -366,8 +369,8 @@ enum BoardPick {
 /// A copy of at most [`INLINE_COPY_PIXELS`] runs on the calling thread instead, as before: it
 /// takes well under a second, and input after it (a Paste, File › New's Clipboard preset) sees
 /// the new clip at once.
-fn copy(s: &mut Session, merged: bool) -> Result<Value> {
-    let (work, pixels) = plan_copy(s, merged)?;
+fn copy(s: &mut Session, merged: bool, what: &'static str) -> Result<Value> {
+    let (work, pixels) = plan_copy(s, merged, what)?;
     if pixels <= INLINE_COPY_PIXELS {
         let clip = work(&|| Ok(()))?;
         return Ok(install_clip(s, clip));
@@ -386,7 +389,7 @@ fn copy(s: &mut Session, merged: bool) -> Result<Value> {
 
 /// [`copy`] on the calling thread, for Cut, which clears the pixels right after.
 fn copy_now(s: &mut Session) -> Result<Value> {
-    let clip = plan_copy(s, false)?.0(&|| Ok(()))?;
+    let clip = plan_copy(s, false, "Cut")?.0(&|| Ok(()))?;
     Ok(install_clip(s, clip))
 }
 
@@ -419,7 +422,7 @@ impl<F: FnOnce(&dyn Fn() -> Result<()>) -> Result<Clip> + Send + 'static> CopyWo
 /// `check` is called between steps and tile batches; an error (a cancelled job) stops the work.
 /// Also returns about how many canvas pixels the work reads: the whole canvas when it flattens
 /// the document, else the copied area rounded out to whole tiles.
-fn plan_copy(s: &Session, merged: bool) -> Result<(impl CopyWork, u64)> {
+fn plan_copy(s: &Session, merged: bool, what: &'static str) -> Result<(impl CopyWork, u64)> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let canvas = d.doc.bounds();
     let selection = d.doc.selection.clone();
@@ -459,13 +462,13 @@ fn plan_copy(s: &Session, merged: bool) -> Result<(impl CopyWork, u64)> {
     let work = move |check: &dyn Fn() -> Result<()>| {
         let clip = match source {
             CopySource::Merged(doc) => {
-                let flat = merged_surface(&doc);
+                let flat = merged_surface(&doc, what)?;
                 check()?;
                 lift_checked(&flat, selection.as_ref(), canvas, check)?
             }
             CopySource::Layer(surf) => Clip { components: None, layers, ..lift_checked(&surf, selection.as_ref(), canvas, check)? },
             CopySource::Shown(shown) => {
-                let flat = merged_surface(&shown);
+                let flat = merged_surface(&shown, what)?;
                 check()?;
                 let clip = lift_checked(&flat, None, canvas, check)?;
                 let bounds = if clip.bounds.is_empty() { canvas } else { clip.bounds };
@@ -646,6 +649,23 @@ pub(crate) fn clear_area(doc: &mut Document, id: LayerId, area: Rect, sel: Optio
     } else {
         crate::pixels::try_clear_surface(surf, area, sel)?;
     }
+    surf.prune();
+    Ok(())
+}
+
+/// Edit › Clear: [`clear_area`], except that with a selection a layer with transparency loses
+/// each pixel's selection coverage up to all of it, `min(alpha, selection)`, as the Move tool's
+/// cut does (#7655). A selection that follows the pixels' own coverage, such as the outline a
+/// Move leaves (#7538) or the layer's transparency loaded as a selection, then clears them whole
+/// instead of leaving `a·(1 − a)` of every soft edge pixel. Opaque pixels clear as before
+/// (`1 − selection` left), and so does the Background, which takes the background colour (#12927).
+pub(crate) fn clear_coverage(doc: &mut Document, id: LayerId, area: Rect, sel: Option<&Surface>, background: [f32; 4]) -> Result<()> {
+    let Some(sel) = sel.filter(|_| !doc.is_background(id)) else {
+        return clear_area(doc, id, area, sel, background);
+    };
+    doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
+    crate::pixels::try_lift_coverage(surf, area, sel)?;
     surf.prune();
     Ok(())
 }
@@ -966,7 +986,7 @@ fn merge_visible(s: &mut Session) -> Result<Value> {
         if is_background && visible.len() == doc.layers.len() {
             merged.id = base.id;
         }
-        *crate::pixels_mut(&mut merged)? = crate::pixels::composite_layers(&solo, fmt, is_background.then_some([1.0, 1.0, 1.0]));
+        *crate::pixels_mut(&mut merged)? = crate::pixels::composite_layers(&solo, fmt, is_background.then_some([1.0, 1.0, 1.0]))?;
         let mid = merged.id;
         let mut out = Vec::with_capacity(doc.layers.len());
         for (i, l) in doc.layers.drain(..).enumerate() {
@@ -1467,11 +1487,11 @@ pub fn specs() -> Vec<CommandSpec> {
                 }
                 match crate::channel_clip::copy(s, p)? {
                     Some(r) => Ok(r),
-                    None => copy(s, false),
+                    None => copy(s, false, "Copy"),
                 }
             }
         ),
-        spec!("edit.copyMerged", "Copy Merged", &["Edit"], Some("Cmd+Shift+C"), "{}", has_doc, |s, _| copy(s, true)),
+        spec!("edit.copyMerged", "Copy Merged", &["Edit"], Some("Cmd+Shift+C"), "{}", has_doc, |s, _| copy(s, true, "Copy Merged")),
         spec!(
             "edit.paste",
             "Paste",
