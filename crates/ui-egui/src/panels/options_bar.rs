@@ -2,7 +2,10 @@
 //! tool. The tools' own members live with their tools; this file orders them and hosts the bar's commit and cancel
 //! buttons.
 
-use std::ops::RangeInclusive;
+use std::{
+    cell::{Cell, RefCell},
+    ops::RangeInclusive,
+};
 
 use craft::behavior::overlay::Align;
 use craft::behavior::{EditEvents, IconId, NumberCodec};
@@ -113,7 +116,9 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let searching = app.ui.palette.open;
     let learn_open = super::panel_docking::learn::is_open(app.ctx());
     let workspaces = crate::workspace_ui::switcher_entries(&app.workspaces.set);
-    let mut ends = Vec::new();
+    // Bar may call the end group and body in the same measuring pass. Keep their one-shot requests
+    // in shared event storage so both closures can exist without overlapping mutable captures.
+    let ends = RefCell::new(Vec::new());
     let mut bar = Bar::new(tl!("Options").to_owned(), BarKind::Options);
     if let Some(ending) = &ending {
         bar = bar.commit_cancel(ending.commit.clone(), ending.cancel.clone());
@@ -122,13 +127,13 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // `app`; it only records the click, which is handled after the bar is shown.
     // Systems where Share can't work don't get the button.
     let share_enabled = app.session.active().is_some();
-    let mut share_clicked = false;
+    let share_clicked = Cell::new(false);
     if ending.is_none() {
         bar = bar.trailing(|ui, _| {
             if crate::export_dialog::share_supported() {
-                share_button(ui, share_enabled, &mut share_clicked);
+                share_button(ui, share_enabled, &share_clicked);
             }
-            right_end(ui, searching, learn_open, &workspaces, &mut ends);
+            right_end(ui, searching, learn_open, &workspaces, &mut ends.borrow_mut());
         });
     }
     // The bar's dropdowns take the wheel without a click; its number fields only once clicked into, and then over the
@@ -146,20 +151,22 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         if ending.is_some() {
             Row::new().show(ui, |ui, _| {
                 if crate::export_dialog::share_supported() {
-                    share_button(ui, share_enabled, &mut share_clicked);
+                    share_button(ui, share_enabled, &share_clicked);
                 }
-                right_end(ui, searching, learn_open, &workspaces, &mut ends);
+                right_end(ui, searching, learn_open, &workspaces, &mut ends.borrow_mut());
             });
         }
     });
-    if share_clicked && let Err(e) = crate::menus::invoke(app, ui.ctx(), "file.export.shareJpg", json!({})) {
+    if share_clicked.get()
+        && let Err(e) = crate::menus::invoke(app, ui.ctx(), "file.export.shareJpg", json!({}))
+    {
         app.ui.status = e;
     }
     if let Some(ending) = ending {
         answer(app, ui, tool, ending.end, &shown.output);
     }
     // The bar may run its right end more than once in a pass (it measures it first); each request runs once.
-    for end in ends {
+    for end in ends.into_inner() {
         match end {
             RightEnd::Search => run_menu_command(app, ui.ctx(), "edit.search"),
             RightEnd::Learn => super::panel_docking::learn::set_open(app.ctx(), !learn_open),
@@ -214,12 +221,12 @@ fn run_menu_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str) {
 }
 
 /// The Share button for the bar's end group: it only records the click.
-fn share_button(ui: &mut egui::Ui, enabled: bool, clicked: &mut bool) {
+fn share_button(ui: &mut egui::Ui, enabled: bool, clicked: &Cell<bool>) {
     ui.add_enabled_ui(enabled, |ui| {
         let label = "Share";
         let share = ToggleButton::new(tl!(label), Bind::given(false)).icon(IconId::new("share")).icon_only().tooltip(tl!(label).to_owned()).show(ui);
         if share.value().is_some() {
-            *clicked = true;
+            clicked.set(true);
         }
     });
 }
