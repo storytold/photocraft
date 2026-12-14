@@ -1149,8 +1149,10 @@ fn finish(app: &mut PhotocraftApp, doc: photocraft_doc::DocId, layer: LayerId, s
     }
     if let Some(after) = satin(app)
         && (app.opened_on_satin || before.as_ref() != Some(&after))
+        && let Some(confirmed) = style.effects.iter().find(|e| e.kind == EffectKind::Satin && e.on)
     {
-        app.session.presets_mut().last_satin = Some(after);
+        // The dialog's values: the applied effect's colour is already converted to the document's mode.
+        app.session.presets_mut().last_satin = Some(style_params_json(&confirmed.params));
     }
     keep_last_committed(app, style);
     keep_outer_glow(app, layer, style);
@@ -1439,6 +1441,26 @@ mod satin_last_values_tests {
         let style = &dialog.draft().style;
         let satin = style.instances(EffectKind::Satin).next().and_then(|id| style.effect(id)).unwrap();
         assert_eq!(style_params_json(&satin.params)["opacity"].as_f64(), Some(60.0));
+    }
+
+    #[test]
+    fn a_satin_confirmed_in_grayscale_keeps_its_colour_for_the_next_document() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width":32,"height":32,"mode":"grayscale"})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        let first = open(&mut app, Some("satin")).unwrap();
+        let dialog = app.framework.dialogs.get_mut_by_id::<HostedLayerStyle>(first).unwrap();
+        let id = dialog.draft().style.instances(EffectKind::Satin).next().unwrap();
+        dialog.draft_mut().set_param(id, "color", StyleValue::Color(Srgba::from_rgb_array([1.0, 0.0, 0.0])));
+        let picked = style_params_json(&dialog.draft().style.effect(id).unwrap().params)["color"].clone();
+        crate::dialogs::testing::confirm(&mut app, first).unwrap();
+
+        app.run("file.new", json!({"width":32,"height":32})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        let next = open(&mut app, Some("satin")).unwrap();
+        let dialog = app.framework.dialogs.get_by_id::<HostedLayerStyle>(next).unwrap();
+        let satin = dialog.draft().style.effects.iter().find(|effect| effect.kind == EffectKind::Satin).unwrap();
+        assert_eq!(style_params_json(&satin.params)["color"], picked);
     }
 }
 
