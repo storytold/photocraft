@@ -242,7 +242,7 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     let source = doc.clone();
     // Keyboard entry keeps the large-layer job and its progress window. A handle already owns
     // a gesture, so it opens the session immediately and prepares the pixels independently.
-    let plan = (entry == Entry::Command).then(|| AbovePlan::new(&doc, id));
+    let plan = (entry == Entry::Command || (entry == Entry::Frame && app.background_jobs)).then(|| AbovePlan::new(&doc, id));
     // The layers of its clipping group are rendered too (#6700).
     let big = if entry == Entry::Controls || (entry == Entry::Frame && !app.background_jobs) {
         false

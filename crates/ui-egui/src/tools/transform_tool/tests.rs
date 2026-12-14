@@ -439,9 +439,60 @@ fn large_frame_start_keeps_its_box_live_while_the_preview_is_pending() {
     assert!(app.ui.frame_tool.auto_transform, "release still owns the automatic Frame transform");
     assert!(matches!(app.transform_preview.as_ref().unwrap().preparation, preview::Preparation::Pending(_)));
     move_box(&mut app, 12.0, 0.0);
+    let moved = corners([12.0, 0.0, 4109.0, 4096.0]);
+    assert_eq!(quad_of(open(&app)), moved, "the drag updates the live transform before preparation resolves");
     preview::finish_preview(&mut app, &ctx, true);
     assert!(preview_ready(&app), "the pending composite installs after the box has responded");
-    assert_eq!(rect_of(open(&app)), [12.0, 0.0, 4109.0, 4096.0], "preparation does not reset the user's drag");
+    assert_eq!(rect_of(open(&app)), [0.0, 0.0, 4097.0, 4096.0], "the transform retains its source frame");
+    assert_eq!(quad_of(open(&app)), moved, "preparation preserves the user's drag in the transformed corners");
+}
+
+#[test]
+fn small_frame_start_uses_a_large_covering_composite_in_the_background() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 4097, "height": 4096, "background": "transparent"})).unwrap();
+    app.sync_views();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    let moving = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("paint small moving layer", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(8, 8, 24, 24), &[1.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session
+        .edit("bound the covering composite", |doc, active| {
+            let pixels = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            for pixel in [photocraft_geom::Rect::new(0, 0, 1, 1), photocraft_geom::Rect::new(4096, 4095, 4097, 4096)] {
+                pixels.fill_rect(pixel, &[0.0, 0.0, 1.0, 1.0]);
+            }
+            Ok(())
+        })
+        .unwrap();
+    app.session.execute("layer.select", json!({"layer": moving.0})).unwrap();
+    let doc = &app.session.active().unwrap().doc;
+    let plan = AbovePlan::new(doc, moving);
+    // The production threshold is 16 MP; only the covering composite reaches it here.
+    const PREPARE_IN_BACKGROUND_PX: u64 = 16 << 20;
+    assert!(plan.area() >= PREPARE_IN_BACKGROUND_PX, "the covering composite alone crosses the background threshold");
+    assert!(photocraft_engine::transform_cmds::transform_frame_of(doc, &[moving]).size().area() < PREPARE_IN_BACKGROUND_PX);
+
+    app.ui.tool = Tool::Frame;
+    app.ui.frame_tool.target = crate::frame_tool::Target::Content;
+    app.background_jobs = true;
+    app.session.set_cooperative_jobs(true);
+    let ctx = app.ctx().clone();
+    let mut out = ctx.run_ui(egui::RawInput { max_texture_side: Some(1024), ..Default::default() }, |_| {});
+    out.textures_delta.clear();
+
+    begin::begin_from_frame(&mut app, &ctx).unwrap();
+
+    assert!(app.ui.transform.is_some(), "the Frame box opens immediately");
+    assert!(
+        matches!(app.transform_preview.as_ref().unwrap().preparation, preview::Preparation::Pending(_)),
+        "the expensive covering composite prepares asynchronously"
+    );
 }
 
 // ---- Commit and cancel ----
