@@ -104,7 +104,9 @@ fn kind_blocks(id: &str, l: &Layer) -> bool {
         }
         "layer.rasterize.layerStyle" => !photocraft_engine::rasterize_style_cmds::can_bake(l),
         "layer.layerStyle.copyLayerStyle" | "layer.layerStyle.clear" => l.effects.items.is_empty(),
-        _ => id.starts_with("layer.combineShapes.") && !matches!(c, LayerContent::Shape(_)),
+        // The four Combine Shapes operations are judged on the whole selection in [`disabled`] (#18450); Merge Shape
+        // Components acts on one shape layer's own components, so the active layer decides it.
+        _ => id == "layer.combineShapes.mergeShapeComponents" && !matches!(c, LayerContent::Shape(_)),
     }
 }
 
@@ -184,14 +186,12 @@ pub fn disabled_for_selection(doc: &Document, selected: &[LayerId], active: Opti
 }
 
 /// Puppet Warp, Perspective Warp and Content-Aware Scale work on one layer: with two or more
-/// layers selected the reference greys them (#18501). Measured on layers at the top of the stack;
-/// a group among them, or layers inside a group, keep the engine's own rule.
+/// layers selected the reference greys them, including layers inside a group (#18501, #20025).
+/// A group among the selected layers keeps the engine's own rule.
 const ONE_LAYER_DISTORTS: [&str; 3] = ["edit.puppetWarp", "edit.perspectiveWarp", "edit.contentAwareScale"];
 
 fn several_layers_block(doc: &Document, selected: &[LayerId], id: &str) -> bool {
-    ONE_LAYER_DISTORTS.contains(&id)
-        && selected.len() > 1
-        && selected.iter().all(|l| doc.layer(*l).is_some_and(|layer| !layer.is_group()) && doc.layers.index().parent(*l).is_none())
+    ONE_LAYER_DISTORTS.contains(&id) && selected.len() > 1 && selected.iter().all(|l| doc.layer(*l).is_some_and(|layer| !layer.is_group()))
 }
 
 /// Free Transform of one targeted artboard is disabled. Transforming its contents,
@@ -250,6 +250,11 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     if id.starts_with("filter.") && active.is_some_and(|l| locked_layer_blocks(id, l, &crate::canvas::paint_target(app))) {
         return true;
     }
+    // Combine Shapes needs two or more selected shape layers and nothing else (#18450).
+    if id.starts_with("layer.combineShapes.") && id != "layer.combineShapes.mergeShapeComponents" {
+        let sel = st.selected_layers();
+        return sel.len() < 2 || !sel.iter().all(|lid| st.doc.layer(*lid).is_some_and(|l| matches!(l.content, LayerContent::Shape(_))));
+    }
     if several_layers_block(&st.doc, st.selected_layers(), id) {
         return true;
     }
@@ -286,7 +291,7 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
         // selected is a box over its link group, which doesn't warp either.
         let targets = photocraft_engine::transform_cmds::box_targets(&st.doc, &targets);
         if targets.len() > 1 || targets.first() != st.active_layer.as_ref() {
-            let text = targets.iter().any(|t| st.doc.layer(*t).is_some_and(|l| matches!(l.content, LayerContent::Text(_))));
+            let text = targets.iter().any(|t| st.doc.layer(*t).is_some_and(photocraft_engine::transform_cmds::holds_type));
             return match id {
                 "edit.transform.warp"
                 | "edit.transform.splitWarpCrosswise"
@@ -328,7 +333,7 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     // Editable type can be scaled, rotated and skewed but not distorted (#2630): Photoshop greys
     // Distort and Perspective until the type is rasterized, and the split warps (Warp on type
     // offers only the warp styles, #3004). A targeted unlinked mask or channel of the type layer
-    // is pixels, and can be.
+    // is pixels, and can be. A group holding type moves that type too, so it's greyed as well (#6069).
     if matches!(
         id,
         "edit.transform.distort"
@@ -337,7 +342,7 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
             | "edit.transform.splitWarpHorizontally"
             | "edit.transform.splitWarpVertically"
             | "edit.transform.removeWarpSplit"
-    ) && active.is_some_and(|l| matches!(l.content, LayerContent::Text(_)))
+    ) && active.is_some_and(photocraft_engine::transform_cmds::holds_type)
         && photocraft_engine::transform_cmds::lone_target(&st.doc, st.active_layer, &serde_json::json!({ "target": crate::canvas::paint_target(app) }))
             .is_ok_and(|t| t.is_none())
     {
@@ -679,3 +684,7 @@ mod locked_layer_filter_enable_tests;
 #[cfg(test)]
 #[path = "several_layers_distort_greyed_tests.rs"]
 mod several_layers_distort_greyed_tests;
+
+#[cfg(test)]
+#[path = "combine_shapes_enabled_states_tests.rs"]
+mod combine_shapes_enabled_states_tests;

@@ -40,18 +40,32 @@ pub(crate) fn select(app: &mut PhotocraftApp, tool: Tool) {
     if app.ui.tool != tool {
         crate::panels::options_bar::fill::commit_bucket_mode(app);
     }
+    // A held letter's or the pen eraser's tool chosen explicitly stands from now on.
+    let temporary = app.ui.spring.is_some() || app.stylus.tool_before_eraser.is_some();
     app.stylus.tool_before_eraser = None;
     app.ui.spring = None;
     if app.ui.tool == Tool::Frame && tool != Tool::Frame {
         crate::frame_tool::clear(app);
     }
     // PLAN: R95 puts the end of a Type on a Path proposal (`type_path_placement::propose(app, None)`) in `tools::tool_changed` (canvas/tools/mod.rs), not here.
+    if app.ui.tool != tool || temporary {
+        switch_stands(app, tool);
+    }
     if app.ui.tool != tool {
         crate::move_hover::tool_switched(app);
     }
     app.ui.tool = tool;
     ended_by_tool(app);
     crate::dialogs::canvas_input::tool_chosen(app);
+}
+
+/// A switch to `tool` that stands (the toolbar, a menu, a tapped tool letter, a letter with ⇧ or ⌥)
+/// ends the Adjustment Brush's "Choose an object" unless `tool` is the Adjustment Brush itself
+/// (#20043). A held letter that springs back is no such switch, and neither is a new document.
+pub(crate) fn switch_stands(app: &mut PhotocraftApp, tool: Tool) {
+    if tool != Tool::AdjustmentBrush {
+        app.ui.tool_options.adjustment_brush_choose_object = false;
+    }
 }
 
 /// Add New Artboard's placing mode ends with the Artboard tool (#11386): every place that sets
@@ -143,6 +157,9 @@ fn cmyk_roles(app: &PhotocraftApp) -> CmykRoles {
     if app.session.tools.mask_swatches_active() { [roles[1], roles[0]] } else { roles }
 }
 
+const SWATCH_KEYS: [[&str; 2]; 2] = [["foreground", "background"], ["maskForeground", "maskBackground"]];
+const CMYK_PROFILES: [craft::cms::Builtin; 2] = [craft::cms::Builtin::CoatedCmyk, craft::cms::Builtin::CoatedFogra39];
+
 fn persist_colors(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let now = colors(app);
     let roles = cmyk_roles(app);
@@ -152,7 +169,18 @@ fn persist_colors(app: &mut PhotocraftApp, ctx: &egui::Context) {
     app.prefs_rt.tool_colors = Some(now);
     app.prefs_rt.tool_cmyk_picks = app.session.tools.cmyk_picks.clone();
     app.prefs_rt.tool_cmyk_roles = Some(roles);
-    let saved = color_value(now, &app.prefs_rt.tool_cmyk_picks, roles);
+    let mut saved = color_value(now, &app.prefs_rt.tool_cmyk_picks, roles);
+    // Keep stable built-in names only. Never copy arbitrary document ICC data into preferences.
+    for (keys, pair) in SWATCH_KEYS.into_iter().zip(roles) {
+        for (key, association) in keys.into_iter().zip(pair) {
+            let Some((rgb, inks)) = association else { continue };
+            if let Some((_, _, converter)) = app.tool_ink_converters.iter().rev().find(|(r, i, _)| *r == rgb && crate::color_picker_ui::same_inks(*i, inks))
+                && let Some(profile) = CMYK_PROFILES.into_iter().find(|p| converter.profile().same_bytes(p.profile()))
+            {
+                saved["cmykProfiles"][key] = json!(profile.id());
+            }
+        }
+    }
     #[cfg(not(target_arch = "wasm32"))]
     let saved = {
         let mut saved = saved;
@@ -295,6 +323,17 @@ pub(crate) fn restore_colors(app: &mut PhotocraftApp) {
     }
 
     app.session.tools.cmyk_roles = if app.session.tools.mask_swatches_active() { [roles[1], roles[0]] } else { roles };
+    for (keys, pair) in SWATCH_KEYS.into_iter().zip(roles) {
+        for (key, association) in keys.into_iter().zip(pair) {
+            let Some((rgb, inks)) = association else { continue };
+            if let Some(id) = saved.get("cmykProfiles").and_then(|profiles| profiles.get(key)).and_then(Value::as_str)
+                && let Some(profile) = CMYK_PROFILES.into_iter().find(|p| p.id() == id)
+                && let Ok(converter) = craft::cms::convert::CmykConverter::new(std::sync::Arc::new(profile.profile().clone()))
+            {
+                crate::color_picker_ui::remember_converter(app, rgb, inks, converter);
+            }
+        }
+    }
     app.prefs_rt.tool_cmyk_picks = app.session.tools.cmyk_picks.clone();
     app.prefs_rt.tool_cmyk_roles = Some(roles);
     app.prefs_rt.tool_colors = Some(pairs);
@@ -696,6 +735,13 @@ pub(crate) fn sanitize(o: &mut ToolOptions) {
         *side = if side.is_nan() { 0.0 } else { side.clamp(0.0, f64::MAX) };
     }
     fit(&mut o.magic_eraser_opacity, 1.0, 100.0, d.magic_eraser_opacity);
+    // The Remove tool's Overlay options (#12549): its field allows 1-100 %, and a colour outside the
+    // channels the Color Picker answers (0..=1, which a value that is not a number fails) is dropped
+    // so the tool's own overlay shows.
+    fit(&mut o.remove_overlay_opacity, 1.0, 100.0, d.remove_overlay_opacity);
+    if o.remove_overlay_color.is_some_and(|c| !c.iter().all(|channel| (0.0..=1.0).contains(channel))) {
+        o.remove_overlay_color = d.remove_overlay_color;
+    }
     fit(&mut o.bg_tolerance, 0.0, 100.0, d.bg_tolerance);
     fit(&mut o.cr_tolerance, 0.0, 100.0, d.cr_tolerance);
     let (width_min, width_max) = MagneticSettings::WIDTH_RANGE;
