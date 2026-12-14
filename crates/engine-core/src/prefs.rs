@@ -1543,6 +1543,9 @@ pub struct RawWorkflowPreset {
     pub bit_depth: RawDepth,
     #[serde(deserialize_with = "raw_resolution")]
     pub resolution: u32,
+    /// The unit for `resolution`; legacy presets stored the same number as pixels per inch.
+    #[serde(default)]
+    pub resolution_unit: RawResolutionUnit,
     pub sharpen_for: RawSharpen,
     pub sharpen_amount: RawSharpenAmount,
     pub open_as_smart_object: bool,
@@ -1556,6 +1559,7 @@ impl Default for RawWorkflowPreset {
             color_space: d.color_space,
             bit_depth: d.bit_depth,
             resolution: d.resolution,
+            resolution_unit: d.resolution_unit,
             sharpen_for: d.sharpen_for,
             sharpen_amount: d.sharpen_amount,
             open_as_smart_object: d.open_as_smart_object,
