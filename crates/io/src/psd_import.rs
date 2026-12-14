@@ -302,6 +302,8 @@ impl Ctx<'_> {
         let mut surf = Surface::new(self.fmt);
         // A channel whose RLE rows the strict decoder refused, decoded whole by the recovery decoder (#24132).
         let mut recovered: Vec<Option<Vec<u8>>> = vec![None; ids.len()];
+        // Said once the whole layer is read: a later channel that fails still empties it.
+        let mut clipped: Vec<String> = Vec::new();
         let row_bytes = |depth: u16| if depth == 1 { w.div_ceil(8) } else { w * usize::from(depth / 8) };
         for (b0, b1) in band_rows(r.top, h, w * (self.cc + 1) * s.bytes()) {
             let planes: Vec<Option<craft_psd::Result<Vec<u8>>>> = crate::pixels::par_map(decoders.iter().zip(&recovered).collect(), |(d, done)| {
@@ -316,7 +318,7 @@ impl Ctx<'_> {
                     rec.channel(id).filter(|ch| ch.compression == Some(craft_psd::Compression::Rle)).map(|ch| recover_rle_plane(ch, w, h, depth, version));
                 match plane {
                     Some(Ok((plane, rows))) if !rows.is_empty() => {
-                        self.warn_unreadable_data(format!(
+                        clipped.push(format!(
                             "layer \"{name}\": channel {id} has {} row{} whose PackBits data doesn't fit the row ({e}); clipped to the row, the rest of the layer is as saved",
                             rows.len(),
                             if rows.len() == 1 { "" } else { "s" }
@@ -374,6 +376,9 @@ impl Ctx<'_> {
             drop(refs);
             photocraft_raster::scratch::give(bytes);
             drop(planes);
+        }
+        for warning in clipped {
+            self.warn_unreadable_data(warning);
         }
         surf.prune();
         // A white background, a solid fill's cache: one tile per value, shared across layers.
