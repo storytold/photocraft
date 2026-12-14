@@ -91,8 +91,8 @@ pub(super) fn remember(s: &mut crate::Session, document: Option<photocraft_doc::
 
 /// A successfully completed Print establishes durable document ownership even at defaults.
 /// Done without a change stays untouched, including its legacy never-printed One Copy behavior.
-pub(super) fn printed(s: &mut crate::Session, document: photocraft_doc::DocId, p: &serde_json::Value) -> crate::Result<()> {
-    remember_with_provenance(s, Some(document), p, true)
+pub(super) fn printed(s: &mut crate::Session, document: Option<photocraft_doc::DocId>, p: &serde_json::Value) -> crate::Result<()> {
+    remember_with_provenance(s, document, p, true)
 }
 
 fn remember_with_provenance(s: &mut crate::Session, document: Option<photocraft_doc::DocId>, p: &serde_json::Value, printed: bool) -> crate::Result<()> {

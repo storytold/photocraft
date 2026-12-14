@@ -1057,9 +1057,10 @@ fn do_print(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     if !dry && !send && output.is_none() {
         return Err(bad(cmd, "send: false needs an output path or dryRun: true"));
     }
-    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let d = s.active_tracked().ok_or(EngineError::NoDocument)?;
     let doc = d.doc.clone();
     let doc_id = doc.id;
+    let doc_source = d.source();
     let label_text = label_text(d, p);
     let params = p.clone();
     let worker_params = params.clone();
@@ -1077,11 +1078,14 @@ fn do_print(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
                 render_and_spool(&doc, &worker_params, &command, spooler.as_ref(), label_text)
             },
             move |s, result| {
-                per_document::printed(s, doc_id, &params)?;
-                // A user can switch tabs while printing. Hooks belong to the source document;
-                // a closed source has no document left to modify, as for background saves.
+                // Native files keep their DocId after closing and reopening. A completion belongs
+                // only to the original open instance, even if the persisted id has been reused.
+                let document = s.documents().iter().find(|st| st.doc.id == doc_id && st.source() == doc_source).map(|st| st.doc.id);
+                per_document::printed(s, document, &params)?;
+                // A user can switch tabs while printing. Hooks belong to the same open source;
+                // global successful choices are remembered even if that source has closed.
                 let viewed = s.active().map(|st| st.doc.id);
-                if let Some(index) = s.documents().iter().position(|st| st.doc.id == doc_id) {
+                if let Some(index) = document.and_then(|id| s.documents().iter().position(|st| st.doc.id == id)) {
                     s.set_active(index);
                     crate::automate_cmds::fire_event(s, "print");
                     if let Some(index) = viewed.and_then(|id| s.documents().iter().position(|st| st.doc.id == id)) {
@@ -1093,7 +1097,7 @@ fn do_print(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
         );
     }
     let result = render_and_spool(&doc, p, cmd, spooler.as_ref(), label_text)?;
-    per_document::printed(s, doc_id, p)?;
+    per_document::printed(s, Some(doc_id), p)?;
     crate::automate_cmds::fire_event(s, "print");
     Ok(result)
 }

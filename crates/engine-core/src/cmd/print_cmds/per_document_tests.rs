@@ -466,3 +466,87 @@ fn default_print_provenance_does_not_keep_an_otherwise_noop_action_dirty() {
     assert_eq!(s.active().unwrap().history.entries().len(), count);
     assert_eq!(s.active().unwrap().doc.print_settings, Some(PrintSettings::default()));
 }
+
+/// Holds only our preferred fake backend, so the source can be closed or another tab selected
+/// before the successful completion is applied. Every wait is bounded, including failure paths.
+fn delayed_print(s: &mut Session, params: Value) -> (crate::jobs::JobId, std::sync::mpsc::Sender<()>) {
+    let (entered_tx, entered) = std::sync::mpsc::channel();
+    let (release, released_rx) = std::sync::mpsc::channel();
+    let released = std::sync::Mutex::new(released_rx);
+    *s.print_spooler_mut() = Some(Spooler {
+        name: "fixture",
+        preferred: true,
+        run: Arc::new(move |_| {
+            entered_tx.send(()).map_err(|error| error.to_string())?;
+            released.lock().unwrap().recv_timeout(std::time::Duration::from_secs(30)).map_err(|error| error.to_string())?;
+            Ok("fixture queue".into())
+        }),
+    });
+    let crate::jobs::Started::Job(job) = s.start("file.print", params).unwrap() else { panic!("a sending Print uses its existing job route") };
+    entered.recv_timeout(std::time::Duration::from_secs(30)).expect("the fake backend has received the rendered page");
+    (job, release)
+}
+
+#[test]
+fn delayed_success_does_not_write_into_a_native_reopen_with_the_same_persisted_id() {
+    if !super::tests::in_child("cmd::print_cmds::per_document_tests::delayed_success_does_not_write_into_a_native_reopen_with_the_same_persisted_id", &[]) {
+        return;
+    }
+    let mut s = session();
+    remember_print(&mut s, &json!({"scale": 25.0})).unwrap();
+    let source = s.active().unwrap().doc.id;
+    let instance = s.active_tracked().unwrap().source();
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("Reopened print source.pcraft");
+    std::fs::write(&path, photocraft_format::save_to_bytes(&s.active().unwrap().doc, &photocraft_format::SaveOptions::default()).unwrap()).unwrap();
+    let (job, release) = delayed_print(&mut s, json!({"scale": 75.0, "paper": "a4"}));
+    assert!(s.job_on(source).is_none(), "Print is nonlocking and does not reserve the document");
+    assert!(s.close(0).is_some());
+    assert!(s.job(job).is_some(), "the nonlocking Print is allowed to finish after its source closes");
+    s.execute("file.open", json!({"path": path.to_string_lossy()})).unwrap();
+    assert_eq!(s.active().unwrap().doc.id, source, "native reopen admits the persisted id after close");
+    assert_ne!(s.active_tracked().unwrap().source(), instance, "the newly admitted instance is distinct");
+    s.execute("layer.new.layer", json!({"name": "Replacement edit"})).unwrap();
+    remember_print(&mut s, &json!({"scale": 35.0, "paper": "letter"})).unwrap();
+    let replacement = s.active().unwrap().doc.clone();
+    let revision = s.active().unwrap().revision;
+    let history = s.active().unwrap().history.entries();
+    let dirty = s.active().unwrap().is_dirty();
+    release.send(()).unwrap();
+    assert_eq!(s.wait_job(job).unwrap()["sent"], true);
+    assert!(Arc::ptr_eq(&replacement, &s.active().unwrap().doc), "completion must not mutate the replacement document");
+    assert_eq!(s.active().unwrap().doc.print_settings.unwrap().scale, 35.0);
+    assert_eq!(s.active().unwrap().revision, revision);
+    assert_eq!(s.active().unwrap().history.entries(), history);
+    assert_eq!(s.active().unwrap().is_dirty(), dirty);
+    assert_eq!(last_print(&s).unwrap()["paper"], "a4", "successful global choices are still remembered");
+    assert_eq!(print_dialog_settings(&s)["scale"], 35.0, "the replacement retains its own layout");
+}
+
+#[test]
+fn delayed_success_updates_the_original_open_instance_after_edit_and_tab_switch() {
+    if !super::tests::in_child("cmd::print_cmds::per_document_tests::delayed_success_updates_the_original_open_instance_after_edit_and_tab_switch", &[]) {
+        return;
+    }
+    let mut s = session();
+    let source = s.active().unwrap().doc.id;
+    let instance = s.active_tracked().unwrap().source();
+    let (job, release) = delayed_print(&mut s, json!({"scale": 75.0, "paper": "a4"}));
+    s.execute("layer.new.layer", json!({"name": "Source edit"})).unwrap();
+    assert_eq!(s.active_tracked().unwrap().source(), instance, "ordinary edits retain the admission identity");
+    let revision = s.active().unwrap().revision;
+    let history = s.active().unwrap().history.entries();
+    let other_id = document(&mut s, "Other tab");
+    let other = s.active().unwrap().doc.clone();
+    release.send(()).unwrap();
+    assert_eq!(s.wait_job(job).unwrap()["sent"], true);
+    let printed = s.documents().iter().find(|state| state.doc.id == source).unwrap();
+    assert_eq!(printed.source(), instance);
+    assert_eq!(printed.doc.print_settings.unwrap().scale, 75.0);
+    assert_eq!(printed.revision, revision + 1);
+    assert_eq!(printed.history.entries(), history, "successful Print creates no History state");
+    assert_eq!(s.active().unwrap().doc.id, other_id, "completion restores the selected tab");
+    assert!(Arc::ptr_eq(&other, &s.active().unwrap().doc));
+    assert_eq!(s.active().unwrap().doc.print_settings, None);
+    assert_eq!(last_print(&s).unwrap()["paper"], "a4");
+}
