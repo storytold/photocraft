@@ -91,6 +91,7 @@ mod flatten_background;
 mod gallery_colours;
 mod gauss_small_sigma;
 mod gaussian_edge_profile;
+mod gradient_fill_layer_classic_smoothness;
 mod gradient_map_single_stop;
 mod gradient_overlay_strokes;
 #[path = "../../src/guide_history_names_tests.rs"]
