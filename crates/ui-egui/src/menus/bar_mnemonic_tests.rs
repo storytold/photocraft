@@ -52,6 +52,7 @@ fn layer_rows_take_photoshop_s_letters() {
     assert_eq!(access_key(&h, "Link Layers").as_deref(), Some("K"), "Lin_k Layers");
     assert_eq!(access_key(&h, "Flatten Image").as_deref(), Some("F"), "_Flatten Image");
     assert_eq!(access_key(&h, "New Fill Layer").as_deref(), Some("W"), "Ne_w Fill Layer");
+    assert_eq!(access_key(&h, "Smart Objects").as_deref(), Some("B"), "Smart O_bjects");
 }
 
 /// #15406: Image › Adjustments › Selective Color takes S and Shadows/Highlights H.
@@ -68,7 +69,8 @@ fn adjustments_rows_take_photoshop_s_letters() {
     }
     h.run_steps(4);
     assert_eq!(access_key(&h, "Selective Color…").as_deref(), Some("S"), "_Selective Color…");
-    assert_eq!(access_key(&h, "Shadows/Highlights…").as_deref(), Some("H"), "S_hadows/Highlights…");
+    assert_eq!(access_key(&h, "Hue/Saturation…").as_deref(), Some("H"), "_Hue/Saturation…");
+    assert_eq!(access_key(&h, "Shadows/Highlights…").as_deref(), Some("A"), "Sh_adows/Highlights…");
 }
 
 /// Every preferred row exists where the list says: a renamed command id would silently drop its letter.

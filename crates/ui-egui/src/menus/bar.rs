@@ -5,7 +5,8 @@ use super::items;
 use super::menu_gate;
 
 /// Mnemonic letters of the top-level menus (File F, Edit E, …) and of the rows whose Photoshop
-/// letter is not the first free one (Alt+L, K links layers; Alt+L, F flattens, #15406). Titles and
+/// letter is not the first free one (Alt+L, K links layers; Alt+L, F flattens, #15406; Smart Objects
+/// keeps its B once Link Layers holds K and Mask All Objects moves on). Titles and
 /// submenus are named by their English label, rows by their command id. A preferred letter is held
 /// before any row takes its first free letter, so it only falls back when the shown label lacks it
 /// or an earlier row prefers the same letter.
@@ -21,8 +22,8 @@ pub(super) const PREFERRED: [(&str, char); 15] = [
     ("Window", 'W'),
     ("Help", 'H'),
     ("image.adjustments.selectiveColor", 'S'),
-    ("image.adjustments.shadowsHighlights", 'H'),
     ("New Fill Layer", 'W'),
+    ("Smart Objects", 'B'),
     ("layer.linkLayers", 'K'),
     ("layer.flattenImage", 'F'),
 ];
