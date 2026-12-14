@@ -7,7 +7,7 @@ use craft::behavior::{DisplayOrder, ItemSource, Selection, SelectionChange};
 use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
 use craft::ui::contract::{
-    ActivateOn, Bind, CollectionEvent, Lazy, Props as _, SaveKey, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
+    ActivateOn, Bind, CollectionEvent, Lazy, Pad, Props as _, SaveKey, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
 };
 use craft::ui::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, StackDialog, dialog_id};
 use craft::ui::display::Divider;
@@ -17,6 +17,7 @@ use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::patterns::form_dialogs::{DialogFields, FormDialog, Param, ParamKind, ParamRows, set_param_field};
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::memory::{saved_value, set_saved_value};
+use craft::ui::style::SurfaceKind;
 use craft::ui::text::SelectableText;
 use photocraft_doc::DocId;
 use photocraft_engine::EngineError;
@@ -315,11 +316,18 @@ impl StackDialog for FileInfoDialog {
                                 ParamRows::new(tl!("Camera Data"), &self.camera_params, Bind::bound(&mut self.camera_fields)).read_only(true).show(ui);
                             }
                             "assetTags" => {
-                                List::<usize>::new(tl!("Asset Tags")).sizing(Sizing::Fill).header(false).select(SelectMode::None).read_only(true).show_items(
-                                    ui,
-                                    &AssetTags,
-                                    &mut |_, _| ListRow::new(tl!("—")),
-                                );
+                                // Give the placeholder a list box even though there is only one row.
+                                const VISIBLE_ROWS: u16 = 6;
+                                List::<usize>::new(tl!("Asset Tags"))
+                                    .surface(SurfaceKind::Sunken)
+                                    .pad(Pad::Control)
+                                    .min_rows(VISIBLE_ROWS)
+                                    .max_rows(VISIBLE_ROWS)
+                                    .sizing(Sizing::FillWidth)
+                                    .header(false)
+                                    .select(SelectMode::None)
+                                    .read_only(true)
+                                    .show_items(ui, &AssetTags, &mut |_, _| ListRow::new(tl!("—")));
                             }
                             "history" => {
                                 // design: allow[literal-size/points](File Info History's measured scrolling field height)
