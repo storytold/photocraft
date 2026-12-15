@@ -561,7 +561,11 @@ mod rotation_preview_isolation_tests {
         let preview = |app: &mut PhotocraftApp, command: &str, profile: &str| {
             let ctx = app.ctx().clone();
             let dialog = open(app, command);
-            set(app, &ctx, dialog, "profile", json!(profile));
+            // A recorded profile may use the legacy generic "working" alias. The app
+            // control action resolves it before the form's concrete choices are checked.
+            let (request, _) = crate::control::ControlRequest::new("ui.dialog.set", json!({"dialog":"top","field":"profile","value":profile}));
+            let crate::control::Reply::Done(reply) = crate::control::handle(app, &ctx, &request) else { panic!("setting the profile should finish") };
+            assert_eq!(reply["ok"], true, "set profile {profile}: {reply}");
             ensure_filter_preview(app, 0, &ctx).expect("a preview");
             let result = app.filter_preview.as_ref().unwrap().result.clone().unwrap();
             let key = original.id.0 ^ (1u64 << 61);
