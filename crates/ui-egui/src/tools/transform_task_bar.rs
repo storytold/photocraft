@@ -132,7 +132,7 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
     app.ui.panels.task_bar = place;
     match shown.inner.flatten() {
         Some(Action::Preset(id)) => {
-            if let Err(error) = crate::menus::invoke(app, &ctx, id, json!({})) {
+            if let Err(error) = crate::menus::invoke(app, &ctx, id, json!({ crate::transform_tool::TASK_BAR_CLICK: true })) {
                 app.ui.status = error;
                 app.ui.status_error = true;
             }

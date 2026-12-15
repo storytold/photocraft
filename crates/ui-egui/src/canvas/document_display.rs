@@ -438,7 +438,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         }
         // What the controls report for the host's pass.
         let mut body_shown = tools::BodyShown::default();
-        let live = canvas_controls(app, ui, body.rect, host, &space, &mut turned, &mut body_shown);
+        let live = canvas_controls(app, ui, body.rect, (host, output), &space, &mut turned, &mut body_shown);
         // The Free Transform preview joins the picture slot after the document, which is prepared after the tools.
         let transform_picture = std::mem::take(&mut body_shown.transform_picture);
         // The body can run more than once in a frame; a report from any of its runs counts.
@@ -735,14 +735,15 @@ fn selection_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, id
     }
 }
 
-/// The controls the tools show over the document, in the order that decides who takes a press: a control shown later
-/// is above the earlier ones. Returns the gradient's live proposal, which the picture of the same pass shows, and puts
-/// what the Crop tool's frame and the Free Transform box reported in `reported`, for the host's pass.
+/// The controls the tools show over the document on display `output`, in the order that decides who takes a press: a
+/// control shown later is above the earlier ones. Returns the gradient's live proposal, which the picture of the same
+/// pass shows, and puts what the Crop tool's frame and the Free Transform box reported in `reported`, for the host's
+/// pass.
 fn canvas_controls(
     app: &mut PhotocraftApp,
     ui: &mut egui::Ui,
     rect: Rect,
-    host: CanvasHost,
+    (host, output): (CanvasHost, Option<u32>),
     space: &CanvasSpace,
     turned: &mut Option<CanvasView>,
     reported: &mut tools::BodyShown,
@@ -760,7 +761,7 @@ fn canvas_controls(
         let pointer = crate::direct_select::edits::PassPointer::of(&frame, &space.view);
         crate::direct_select::edits::apply(app, &shown.output, &shown.refs, app.ui.tool, frame.mods, pointer);
     }
-    crate::type_tool::canvas_controls(app, ui, rect);
+    crate::type_tool::canvas_controls(app, ui, rect, output);
     crate::type_path_placement::show(app, ui, rect);
     // Only the document's own canvas shows and drives the open Free Transform (production's `paint_primary_overlays`):
     // a New Window copy of the document shows no box, and its tool keeps its presses.

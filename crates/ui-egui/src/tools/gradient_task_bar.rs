@@ -6,9 +6,17 @@
 //!    it; a click on a preset applies its stops to the layer (`gradient.fill.set`), and `+` makes a new preset of the
 //!    layer's gradient (`gradient.presets.new`);
 //! 3. the gradient style (Linear, Radial, Angle, Reflected, Diamond), through `gradient.fill.set`;
-//! 4. Reverse, through `gradient.fill.set`;
-//! 5. Properties (`window.panel.properties`, shown);
-//! 6. the ⋯ menu (the bar's: Hide bar, Pin bar position, Reset bar position).
+//! 4. the stop circle (#19546), while a stop of the kind the toggle edits is selected on the canvas or in Properties:
+//!    a colour stop's colour, whose click opens the Color Picker on it (`gradient.fill.stop {action: "color"}`, one
+//!    step named Change color stop color), or an opacity stop's opacity as grey (black for 100 %), whose click opens a
+//!    vertical slider in 1/255 steps (`gradient.fill.stop {kind: "opacity", action: "opacity"}`, one step per drag
+//!    named Change opacity stop opacity);
+//! 5. Reverse, through `gradient.fill.set`;
+//! 6. the colour/opacity stop toggle (#19546): on, the circle and the canvas's gradient line edit the opacity stops
+//!    (`UiState::gradient_opacity_stops`, kept across tools and layers; no history step). The selected stop goes to
+//!    the other kind's stop at the same location, or none;
+//! 7. Properties (`window.panel.properties`, shown);
+//! 8. the ⋯ menu (the bar's: Hide bar, Pin bar position, Reset bar position).
 //!
 //! Shown while the active layer is a gradient fill layer that is on the canvas (shown through its groups), not Lock
 //! All, with its content targeted (not its mask, a channel or the Quick Mask), whatever the tool, while Window ›
@@ -16,9 +24,10 @@
 //! the bounds of the gradient line the Gradient tool's overlay draws, kept inside the canvas view; while the line is
 //! not on the canvas (another tool) it keeps the place of the line last shown.
 
-use craft::behavior::IconId;
 use craft::behavior::kurbo::Point;
-use craft::color_ui::ui::gradient::GradientStops;
+use craft::behavior::{Axis, EditEvent, IconId};
+use craft::color_ui::ui::gradient::{GradientStops, StopRef};
+use craft::color_ui::ui::{Paint, PaintChip, PaintChipSize};
 use craft::draw::ui::gradient::{GradientFillWords, GradientStyle, GradientSwatch};
 use craft::theme::Srgba;
 use craft::ui::buttons::IconButton;
@@ -27,7 +36,9 @@ use craft::ui::canvas_controls::{TaskBar, TaskBarHang};
 use craft::ui::contract::{Bind, Entry, LabelKind, PopupKind, Props as _, Show as _, ShowContainer as _, SideLabel};
 use craft::ui::form::Field;
 use craft::ui::pickers::Select;
+use craft::ui::popover::Popover;
 use craft::ui::runtime::env::{Env, Label};
+use craft::ui::value_drag::Slider;
 use egui::{Pos2, Rect, vec2};
 use photocraft_doc::{Fill, GradientStyle as DocStyle, LayerContent, LayerId};
 use photocraft_engine::gradient_fill_cmds as cmds;
@@ -35,6 +46,7 @@ use photocraft_engine::presets::PresetsExt as _;
 use serde_json::json;
 
 use crate::PhotocraftApp;
+use crate::gradient_ui::live_overlay::{bind_document, held_selection, opacity_grey, set_shared_selection};
 use crate::gradient_ui::stops;
 use crate::panels::preset_browser::{FillPicker, GradientPickerFor, gradient_picker_at};
 use crate::state::{TaskBarContext, Tool};
@@ -189,12 +201,76 @@ fn hung_line(app: &PhotocraftApp, ctx: &egui::Context, t: &Target) -> Option<Lin
     kept
 }
 
+/// The stop circle: the selected stop of the kind the toggle edits.
+#[derive(Clone, Copy)]
+struct Circle {
+    /// The stop, as the shared selection names it.
+    stop: StopRef,
+    /// What the circle shows: the colour stop's colour, or the opacity stop's grey.
+    shown: Srgba,
+    /// The opacity stop's opacity, 0..=1; `None` for a colour stop.
+    opacity: Option<f32>,
+}
+
+/// The circle for the stop selected on `layer`'s `stops`, when it is of the kind the toggle edits (`opacity`).
+fn circle(layer: LayerId, stops: &GradientStops, opacity: bool) -> Option<Circle> {
+    let stop = held_selection(layer, stops)?;
+    match (stop, opacity) {
+        (StopRef::Color(i), false) => {
+            let c = stops.color.get(i)?.color;
+            Some(Circle { stop, shown: Srgba::rgb(c.r, c.g, c.b), opacity: None })
+        }
+        (StopRef::Opacity(i), true) => {
+            let o = stops.opacity_stops().get(i)?.opacity;
+            Some(Circle { stop, shown: opacity_grey(o), opacity: Some(o) })
+        }
+        _ => None,
+    }
+}
+
+/// The selection after the toggle switches to opacity stops (`to_opacity`) or back: the other kind's stop at the
+/// selected stop's location, none where there is none. The reference keeps the end stop selected across the switch.
+fn toggled_selection(stops: &GradientStops, selection: Option<StopRef>, to_opacity: bool) -> Option<StopRef> {
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
+    let opacities = stops.opacity_stops();
+    match (selection?, to_opacity) {
+        (StopRef::Color(i), true) => {
+            let at = stops.color.get(i)?.location;
+            opacities.iter().position(|s| near(s.location, at)).map(StopRef::Opacity)
+        }
+        (StopRef::Opacity(i), false) => {
+            let at = opacities.get(i)?.location;
+            stops.color.iter().position(|s| near(s.location, at)).map(StopRef::Color)
+        }
+        (StopRef::Color(_), false) | (StopRef::Opacity(_), true) => selection,
+        _ => None,
+    }
+}
+
+/// Whether the opacity slider is open, kept in egui's memory for the layer: it is the circle's popup, not a setting.
+fn slider_id(layer: LayerId) -> egui::Id {
+    egui::Id::unique(("gradient-fill-task-bar-opacity", layer.0))
+}
+
+/// The opacity slider's steps: the reference snaps a stop's opacity to 1/255.
+const OPACITY_STEPS: f64 = 255.0;
+
 /// One change the bar's members asked for in a run of its body.
 enum Change {
     Preset(String),
     Style(GradientStyle),
     Reverse,
     Properties,
+    /// The circle asked for the Color Picker on colour stop `.0`.
+    StopColor(usize),
+    /// The slider set opacity stop `index` to `percent`, in the history step `coalesce` keys (`None`: one of its own).
+    StopOpacity {
+        index: usize,
+        percent: f64,
+        coalesce: Option<String>,
+    },
+    /// The colour/opacity stop toggle was clicked.
+    OpacityToggle,
 }
 
 /// What one run of the body reports.
@@ -229,6 +305,10 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: Rect) -> bool {
     let sample = stops::sampler(fg, bg);
     // The swatch shows the gradient as the canvas does: reversed when Reverse is on.
     let sampler = move |stops: &GradientStops, at: f32| -> Srgba { sample(stops, if reverse { 1.0 - at } else { at }) };
+    bind_document(app.session.active().map(|st| st.doc.id));
+    let opacity_mode = app.ui.gradient_opacity_stops;
+    let circle = circle(t.layer, &value.stops, opacity_mode);
+    let mut slider_open = circle.is_some_and(|c| c.opacity.is_some()) && ctx.data(|data| data.get_temp::<bool>(slider_id(t.layer))).unwrap_or(false);
     let words = Env::of(ui).words::<GradientFillWords>();
     let styles: Vec<Entry<GradientStyle>> = GradientStyle::ALL.iter().map(|s| Entry::new(*s, s.label(&words)).icon(s.icon()).checked(*s == style)).collect();
     let mut popup = ui.data(|data| data.get_temp::<PresetPopup>(popup_id())).unwrap_or_default();
@@ -261,6 +341,9 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: Rect) -> bool {
                 run.changes.push(Change::Style(next));
             }
         });
+        if let Some(circle) = circle {
+            stop_circle(ui, circle, &mut slider_open, &mut run.changes, t.layer);
+        }
         if IconButton::new(IconId::new("flip_horizontal"))
             .label(Label::from(tl!("Reverse").to_owned()))
             .tooltip(tl!("Reverse the order of the gradient's colours").to_owned())
@@ -269,6 +352,15 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: Rect) -> bool {
             .clicked()
         {
             run.changes.push(Change::Reverse);
+        }
+        if IconButton::new(IconId::new("grid_small"))
+            .label(Label::from(tl!("Opacity stops").to_owned()))
+            .tooltip(tl!("Opacity stops: edit the gradient's opacity stops instead of its colour stops").to_owned())
+            .selected(opacity_mode)
+            .show(ui)
+            .clicked()
+        {
+            run.changes.push(Change::OpacityToggle);
         }
         if IconButton::new(IconId::new("adjustments"))
             .label(Label::from(tl!("Properties").to_owned()))
@@ -314,8 +406,55 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: Rect) -> bool {
         popup.open = open;
     }
     ui.data_mut(|data| data.insert_temp(popup_id(), popup));
+    ctx.data_mut(|data| data.insert_temp(slider_id(t.layer), slider_open));
     apply(app, &ctx, &t, reverse, run.changes);
     true
+}
+
+/// The stop circle and, for an opacity stop, the vertical slider its click opens.
+fn stop_circle(ui: &mut egui::Ui, circle: Circle, slider_open: &mut bool, changes: &mut Vec<Change>, layer: LayerId) {
+    let (name, tip) = match circle.opacity {
+        None => (tl!("Stop color"), tl!("Stop color: the selected colour stop's colour; click to pick another")),
+        Some(_) => (tl!("Stop opacity"), tl!("Stop opacity: the selected opacity stop's opacity as grey, black for opaque; click to change it")),
+    };
+    let chip = PaintChip::new(Label::from(name.to_owned()), Bind::given(Paint::Solid(circle.shown)), circle.shown)
+        .chip_size(PaintChipSize::Compact)
+        .popover(false)
+        .tooltip(tip.to_owned())
+        .show(ui);
+    let clicked = chip.clicked.is_some();
+    let response = chip.edit.response;
+    match (circle.stop, circle.opacity) {
+        (StopRef::Color(i), None) if clicked => changes.push(Change::StopColor(i)),
+        (StopRef::Opacity(index), Some(opacity)) => {
+            if clicked {
+                *slider_open = !*slider_open;
+            }
+            let steps = (f64::from(opacity) * OPACITY_STEPS).round();
+            let prefix = format!("gradient-task-bar-opacity:{}:{index}", layer.0);
+            let _ = Popover::new(Label::from(name.to_owned()), Bind::bound(slider_open)).opened_by(&response).show(ui, |ui, _| {
+                // No readout on screen, as in the reference; assistive technology reads the percentage.
+                let percent = (steps / OPACITY_STEPS * 100.0).round();
+                let slid = Slider::new(Bind::given(steps), 0.0..=OPACITY_STEPS)
+                    .step(1.0)
+                    .axis(Axis::Y)
+                    .label(Label::from(name.to_owned()))
+                    .value_text(format!("{percent} %"))
+                    .show(ui);
+                for event in &slid.events {
+                    let Some(value) = event.landed().copied().filter(|v| v.is_finite()) else { continue };
+                    // One step per drag (a cancel lands on the value from before it, in the same step); a key is one.
+                    let coalesce = match event {
+                        EditEvent::Set { .. } => None,
+                        _ => event.id().map(|gesture| format!("{prefix}:{}", gesture.0)),
+                    };
+                    let percent = value.round().clamp(0.0, OPACITY_STEPS) / OPACITY_STEPS * 100.0;
+                    changes.push(Change::StopOpacity { index, percent, coalesce });
+                }
+            });
+        }
+        _ => {}
+    }
 }
 
 /// The `gradient.presets.new` stops of the layer's `stops`: every colour as it shows (none follows the foreground or
@@ -349,6 +488,27 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, t: &Target, reverse: bool
                 let Some(preset) = preset else { continue };
                 stops::fill_params(&stops::of_preset(preset, fg, bg))
             }
+            Change::StopColor(i) => {
+                crate::gradient_ui::edit_canvas_stop_color(app, t.layer, i);
+                continue;
+            }
+            Change::StopOpacity { index, percent, coalesce } => {
+                let gesture = cmds::Gesture::ChangeOpacityStopOpacity.param();
+                let mut params = json!({"layer": t.layer.0, "kind": "opacity", "action": "opacity", "index": index, "opacity": percent, "gesture": gesture});
+                if let Some(key) = coalesce {
+                    params["coalesce"] = json!(key);
+                }
+                let result = app.run(cmds::STOP, params).map(|_| ());
+                report(app, result);
+                continue;
+            }
+            Change::OpacityToggle => {
+                let on = !app.ui.gradient_opacity_stops;
+                let stops = stops::of_fill(&t.fill);
+                set_shared_selection(t.layer, toggled_selection(&stops, held_selection(t.layer, &stops), on));
+                app.ui.gradient_opacity_stops = on;
+                continue;
+            }
             Change::Style(style) => json!({"style": stops::style_name(style)}),
             Change::Reverse => json!({"reverse": !reverse}),
         };
@@ -364,3 +524,7 @@ fn report(app: &mut PhotocraftApp, result: Result<(), String>) {
         app.ui.status_error = true;
     }
 }
+
+#[cfg(test)]
+#[path = "gradient_task_bar_stop_tests.rs"]
+mod gradient_task_bar_stop_tests;

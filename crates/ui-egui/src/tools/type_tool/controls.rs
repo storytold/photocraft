@@ -75,8 +75,9 @@ impl MaskSource for GlyphMask<'_> {
     }
 }
 
-/// The controls of the open text edit, over the canvas `canvas`. Does nothing without an edit in this document.
-pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect) {
+/// The controls of the open text edit, over the canvas `canvas` on display `output` (`None`: the main window's). Does
+/// nothing without an edit in this document.
+pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, output: Option<u32>) {
     app.ui.type_box_overflow = false;
     crate::type_transform::cancel_stale(app);
     // A window that lost the focus ends a transform drag whose release it will never see.
@@ -102,7 +103,7 @@ pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas
     let Some(view) = crate::type_transform::view_of(ui) else { return };
     let transform_shown = crate::type_transform::visible(app, craft::ui::runtime::pointer::mods(&ctx));
     if ed.mask {
-        mask_tint(app, ui, canvas, id);
+        type_mask_tint(app, ui, canvas, id, output);
     }
     if !transform_shown {
         outline(app, ui, canvas, id);
@@ -121,15 +122,39 @@ pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas
 }
 
 /// The Type Mask tools while typing: Quick Mask's colour over the document with the glyphs clear, as Photoshop shows
-/// the selection-to-be. The glyphs are the hidden working layer's pixels.
+/// the selection-to-be, on the canvas showing document `idx` on display `output`. With the default Quick Mask Options
+/// the tint is blended in linear light over the document's picture, as the reference application shows it (#12083:
+/// 255, 187, 187 over white); with options changed (not measured) it is blended as Quick Mask's is.
+fn type_mask_tint(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, id: LayerId, output: Option<u32>) {
+    let linear = app.session.quick_mask_options == photocraft_engine::channel_cmds::QuickMaskOptions::default();
+    let prep = app.session.active_index().filter(|_| linear).and_then(|idx| crate::canvas::CompositePrep::new(app, &ui.ctx().clone(), idx, output, None));
+    let app: &PhotocraftApp = app;
+    let backdrop = prep.map(|prep| prep.source(app));
+    // A picture laid out in other pixels than the document's (a size-changing preview) is no backdrop.
+    let backdrop = backdrop.as_ref().filter(|b| app.session.active().is_some_and(|st| b.bounds() == st.doc.bounds()));
+    tint(app, ui, canvas, id, backdrop.map(|b| b as &dyn craft::ui::canvas::RasterSource));
+}
+
+/// The plain Type tool's tint in Indexed, Bitmap and Multichannel documents: [`type_mask_tint`]'s with Quick Mask's
+/// blend. The glyphs are the hidden working layer's pixels.
 pub(crate) fn mask_tint(app: &PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, id: LayerId) {
+    tint(app, ui, canvas, id, None);
+}
+
+/// Quick Mask's colour over the document with layer `id`'s glyphs clear, over `backdrop` in linear light when given.
+fn tint(app: &PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, id: LayerId, backdrop: Option<&dyn craft::ui::canvas::RasterSource>) {
     let Some(st) = app.session.active() else { return };
     let surface = text_layer(&st.doc, id).and_then(|t| t.cache.as_ref());
     let mask = GlyphMask { surface, revision: st.revision, size: [st.doc.size.width, st.doc.size.height] };
     let options = app.session.quick_mask_options;
     let rgb = options.color.to_rgb();
     let look = QuickMaskLook { color: Srgba::rgb(rgb[0], rgb[1], rgb[2]), opacity: options.opacity, indicates: ColorIndicates::MaskedAreas };
-    SelectionOverlay::new(Label::from(&*tl!("Type mask")), &mask).visible(false).preview(PreviewMode::QuickMask).quick_mask(look).show_at(ui, canvas);
+    let overlay = SelectionOverlay::new(Label::from(&*tl!("Type mask")), &mask).visible(false).preview(PreviewMode::QuickMask).quick_mask(look);
+    match backdrop {
+        Some(backdrop) => overlay.backdrop(backdrop),
+        None => overlay,
+    }
+    .show_at(ui, canvas);
 }
 
 fn doc_pt(p: photocraft_geom::Point) -> kurbo::Point {
