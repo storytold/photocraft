@@ -236,3 +236,25 @@ fn file_info_templates_footer_exposes_unavailable_empty_entry_and_three_import_r
     assert_eq!(draft(h.state()).fields.text("title"), Some("Opening"));
     assert!(!draft(h.state()).templates.changed);
 }
+
+#[test]
+fn keyboard_preview_does_not_open_a_template_picker_until_committed() {
+    let (app, _, files) = app();
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(egui::vec2(1200.0, 900.0))
+        .with_max_steps(64)
+        .build_app(|ui, app| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::ComboBox, "Template Folder").click();
+    h.run_steps(2);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(2);
+    assert!(files.requests().is_empty(), "the keyboard proposal must not open an importer");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    let requests = files.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].title.as_deref(), Some("Import Template"));
+}

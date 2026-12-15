@@ -353,3 +353,63 @@ fn file_info_templates_still_require_namespaces_at_owned_property_boundaries() {
         assert_eq!(session.active().unwrap().history.past_len(), steps);
     }
 }
+
+#[test]
+fn sole_named_document_subject_reads_and_edits_without_moving_opaque_content() {
+    let xmp = packet(r#"<dc:title><rdf:Alt><rdf:li xml:lang="x-default">Opening</rdf:li></rdf:Alt></dc:title><fixture:opaque>Keep me</fixture:opaque>"#)
+        .replace("rdf:about=\"\"", "rdf:about=\"uuid:synthetic-document\"");
+    let mut session = session();
+    session
+        .edit("Synthetic metadata", |doc, _| {
+            doc.metadata.xmp = Some(xmp.clone().into());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.execute("file.fileInfo", json!({})).unwrap()["title"], "Opening");
+    let edit = json!({"title":"Changed"});
+    let preview = super::file_info_preview(Some(&xmp), &edit);
+    assert_eq!(session.execute("file.fileInfo", edit).unwrap()["title"], "Changed");
+    let stored = session.active().unwrap().doc.metadata.xmp.as_deref().unwrap();
+    assert_eq!(stored, preview);
+    assert!(stored.contains("<fixture:opaque>Keep me</fixture:opaque>"));
+    assert!(stored.contains("rdf:about=\"uuid:synthetic-document\""));
+    assert!(!stored.contains(">Opening<"));
+}
+
+#[test]
+fn unchanged_keyword_draft_preserves_items_on_export_and_apply() {
+    let xmp = packet("<dc:subject><rdf:Bag><rdf:li>Harbor, East</rdf:li></rdf:Bag></dc:subject>");
+    let mut session = session();
+    for (fields, expected) in [
+        (json!({"keywords":"Harbor, East","title":"Draft"}), json!(["Harbor, East"])),
+        (json!({"keywords":["Harbor","East"],"title":"Draft"}), json!(["Harbor", "East"])),
+    ] {
+        let exported = session.execute("file.fileInfo", json!({"template":{"action":"export","base":xmp,"fields":fields}})).unwrap();
+        let applied =
+            session.execute("file.fileInfo", json!({"template":{"action":"apply","mode":"append","base":xmp,"fields":fields,"packet":packet("")}})).unwrap();
+        for reply in [exported, applied] {
+            let read = read_file_info(reply["packet"].as_str());
+            assert_eq!(read["title"], "Draft");
+            assert_eq!(read["keywords"], expected);
+        }
+    }
+}
+
+#[test]
+fn an_empty_secondary_subject_does_not_disambiguate_a_named_one() {
+    let xmp = packet("<dc:title>Sibling title</dc:title>")
+        .replace("rdf:about=\"\"", "rdf:about=\"uuid:synthetic-sibling\"")
+        .replace("</rdf:RDF>", "<rdf:Description rdf:about=\"uuid:another-subject\"/></rdf:RDF>");
+    let mut session = session();
+    session
+        .edit("Synthetic metadata", |doc, _| {
+            doc.metadata.xmp = Some(xmp.clone().into());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(session.execute("file.fileInfo", json!({})).unwrap()["title"], "");
+    assert_eq!(session.execute("file.fileInfo", json!({"title":"Document title"})).unwrap()["title"], "Document title");
+    let stored = session.active().unwrap().doc.metadata.xmp.as_deref().unwrap();
+    assert!(stored.contains("<dc:title>Sibling title</dc:title>"));
+    assert!(stored.contains("<rdf:Description rdf:about=\"uuid:another-subject\"/>"));
+}

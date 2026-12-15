@@ -48,7 +48,15 @@ fn bind_namespaces(element: &mut El, namespaces: &Namespaces) {
     }
 }
 
-fn properties(element: &El, inherited: &Namespaces, parent_is_rdf: bool, output: &mut Vec<Property>, bytes: &mut usize, depth: usize) -> Result<()> {
+fn properties(
+    element: &El,
+    inherited: &Namespaces,
+    parent_is_rdf: bool,
+    output: &mut Vec<Property>,
+    bytes: &mut usize,
+    depth: usize,
+    subjects: &mut std::collections::BTreeSet<String>,
+) -> Result<()> {
     if depth > 64 {
         return Err(error("the packet is nested too deeply"));
     }
@@ -63,6 +71,7 @@ fn properties(element: &El, inherited: &Namespaces, parent_is_rdf: bool, output:
             .iter()
             .find_map(|(name, value)| (expanded(name, &namespaces, true).ok() == Some((RDF.to_owned(), "about".to_owned()))).then(|| value.clone()))
             .unwrap_or_default();
+        subjects.insert(subject.clone());
         for (name, value) in &element.attrs {
             if name == "xmlns" || name.starts_with("xmlns:") {
                 continue;
@@ -99,7 +108,7 @@ fn properties(element: &El, inherited: &Namespaces, parent_is_rdf: bool, output:
         }
         let is_rdf = name == (RDF.to_owned(), "RDF".to_owned());
         for child in element.elements() {
-            properties(child, &namespaces, is_rdf, output, bytes, depth + 1)?;
+            properties(child, &namespaces, is_rdf, output, bytes, depth + 1, subjects)?;
         }
     }
     Ok(())
@@ -129,6 +138,10 @@ fn editable_property(key: &PropertyKey) -> bool {
 }
 
 fn parse(packet: &str) -> Result<Vec<Property>> {
+    parse_with_subject(packet).map(|(properties, _)| properties)
+}
+
+fn parse_with_subject(packet: &str) -> Result<(Vec<Property>, String)> {
     if packet.trim().is_empty() || packet.len() > MAX_TEMPLATE_BYTES {
         return Err(error("the XMP packet is empty or exceeds 4 MiB"));
     }
@@ -144,7 +157,8 @@ fn parse(packet: &str) -> Result<Vec<Property>> {
         return Err(error("the packet declares too many namespaces"));
     }
     let mut original = Vec::new();
-    properties(&raw, &Namespaces::new(), false, &mut original, &mut 0, 0)?;
+    let mut subjects = std::collections::BTreeSet::new();
+    properties(&raw, &Namespaces::new(), false, &mut original, &mut 0, 0, &mut subjects)?;
     let bindings: Vec<_> = uris
         .into_iter()
         .enumerate()
@@ -181,7 +195,7 @@ fn parse(packet: &str) -> Result<Vec<Property>> {
         return Err(error("the file is not an XMP RDF packet"));
     }
     let mut result = Vec::new();
-    properties(&root, &Namespaces::new(), false, &mut result, &mut 0, 0)?;
+    properties(&root, &Namespaces::new(), false, &mut result, &mut 0, 0, &mut std::collections::BTreeSet::new())?;
     if result.len() != original.len() {
         return Err(error("the packet's property context could not be retained"));
     }
@@ -196,7 +210,8 @@ fn parse(packet: &str) -> Result<Vec<Property>> {
             property.element = original.element;
         }
     }
-    Ok(result)
+    let subject = if subjects.len() == 1 { subjects.pop_first().unwrap_or_default() } else { String::new() };
+    Ok((result, subject))
 }
 
 /// Validate a complete packet before it can replace document metadata.
@@ -260,25 +275,41 @@ fn packet(properties: impl IntoIterator<Item = Property>) -> String {
     El::new("x:xmpmeta").with_attr("xmlns:x", "adobe:ns:meta/").with_child(rdf).to_xml()
 }
 
-fn basic(property: &Property) -> bool {
-    property.key.0.is_empty() && editable_property(&property.key)
+fn basic(property: &Property, subject: &str) -> bool {
+    property.key.0 == subject && editable_property(&property.key)
+}
+
+fn changed_fields(current: &Value, fields: &Value) -> serde_json::Map<String, Value> {
+    current
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(key, old)| fields.get(key).filter(|value| !super::unchanged_file_info_value(key, value, old)).map(|value| (key.clone(), value.clone())))
+        .collect()
 }
 
 pub(super) fn basic_fields(source: &str) -> Result<Value> {
-    let basic = packet(parse(source)?.into_iter().filter(basic));
+    let (properties, subject) = parse_with_subject(source)?;
+    let basic = packet(properties.into_iter().filter(|property| basic(property, &subject)));
     Ok(super::read_basic_fields(Some(&basic)))
 }
 
 /// Apply Basic edits only to the document subject's editable properties. The legacy text
 /// writer sees a Basic-only packet, so it cannot remove same-spelled opaque descendants.
 pub(super) fn write_basic(source: Option<&str>, fields: &Value) -> Result<String> {
-    let mut properties = source.map(parse).transpose()?.unwrap_or_default();
-    let editable =
-        packet(properties.iter().filter(|property| basic(property)).map(|property| Property { key: property.key.clone(), element: property.element.clone() }));
-    let written = write_file_info(Some(&editable), fields);
+    let (mut properties, subject) = source.map(parse_with_subject).transpose()?.unwrap_or_default();
+    let editable = packet(properties.iter().filter(|property| basic(property, &subject)).map(|property| {
+        let (_, uri, local) = &property.key;
+        Property { key: (String::new(), uri.clone(), local.clone()), element: property.element.clone() }
+    }));
+    let fields = changed_fields(&super::read_basic_fields(Some(&editable)), fields);
+    let written = write_file_info(Some(&editable), &Value::Object(fields));
     let replacements = parse(&written)?;
-    properties.retain(|property| !basic(property));
-    properties.extend(replacements);
+    properties.retain(|property| !basic(property, &subject));
+    properties.extend(replacements.into_iter().map(|mut property| {
+        property.key.0.clone_from(&subject);
+        property
+    }));
     let packet = packet(properties);
     validate_template(&packet)?;
     Ok(packet)
@@ -289,16 +320,12 @@ pub(super) fn write_basic(source: Option<&str>, fields: &Value) -> Result<String
 /// is propagated instead of falling back after a partial attempt.
 pub(super) fn write_existing(source: Option<&str>, fields: &Value) -> Result<String> {
     let Some(source) = source else { return Ok(write_file_info(None, fields)) };
-    let current = match basic_fields(source) {
-        Ok(current) => current,
+    let (properties, subject) = match parse_with_subject(source) {
+        Ok(parsed) => parsed,
         Err(_) => return Ok(write_file_info(Some(source), fields)),
     };
-    let changed: serde_json::Map<_, _> = current
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter_map(|(key, old)| fields.get(key).filter(|value| *value != old).map(|value| (key.clone(), value.clone())))
-        .collect();
+    let current = super::read_basic_fields(Some(&packet(properties.into_iter().filter(|property| basic(property, &subject)))));
+    let changed = changed_fields(&current, fields);
     if changed.is_empty() {
         return Ok(source.to_owned());
     }
@@ -346,11 +373,11 @@ pub(super) fn write_existing(source: Option<&str>, fields: &Value) -> Result<Str
                 let rdf = !property && name.as_ref().is_some_and(|(uri, local)| uri == RDF && local == "RDF");
                 let description =
                     !property && stack.last().is_some_and(|open| open.rdf) && name.as_ref().is_some_and(|(uri, local)| uri == RDF && local == "Description");
-                let document = description
-                    && !element
-                        .attrs
-                        .iter()
-                        .any(|(name, value)| !value.is_empty() && expanded(name, &namespaces, true).ok() == Some((RDF.to_owned(), "about".to_owned())));
+                let about = element
+                    .attrs
+                    .iter()
+                    .find_map(|(name, value)| (expanded(name, &namespaces, true).ok() == Some((RDF.to_owned(), "about".to_owned()))).then_some(value.as_str()));
+                let document = description && about.unwrap_or_default() == subject;
                 if document {
                     let tag = source.get(span.clone()).ok_or_else(|| error("invalid XML span"))?;
                     for (name, _) in &element.attrs {
@@ -390,8 +417,9 @@ pub(super) fn write_existing(source: Option<&str>, fields: &Value) -> Result<Str
         // Keep the Basic writer's child spelling and Description-level declarations. The
         // fragment leaves its generated RDF parent, so give it that parent's RDF binding.
         let fragment = generated.get(start..end).ok_or_else(|| error("invalid generated XML span"))?;
-        let rest = fragment.strip_prefix("<rdf:Description").ok_or_else(|| error("invalid generated description"))?;
-        body = format!("<rdf:Description xmlns:rdf=\"{RDF}\"{rest}");
+        let rest = fragment.strip_prefix("<rdf:Description rdf:about=\"\"").ok_or_else(|| error("invalid generated description"))?;
+        let about = super::xml_escape(&subject).replace('\r', "&#13;").replace('\n', "&#10;").replace('\t', "&#9;");
+        body = format!("<rdf:Description xmlns:rdf=\"{RDF}\" rdf:about=\"{about}\"{rest}");
         validate_template(&format!("<rdf:RDF xmlns:rdf=\"{RDF}\">{body}</rdf:RDF>"))?;
     }
     let mut output = source.to_owned();

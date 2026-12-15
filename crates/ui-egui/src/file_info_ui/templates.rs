@@ -27,7 +27,7 @@ enum Choice {
 }
 
 pub(super) struct State {
-    pub packet: Option<String>,
+    pub packet: Option<std::sync::Arc<str>>,
     pub changed: bool,
     folder: Option<String>,
     files: Vec<(String, String)>,
@@ -50,7 +50,7 @@ impl State {
         #[cfg(target_arch = "wasm32")]
         let folder = None;
         let selected = saved_value(app.ctx(), &LAST_TEMPLATE);
-        let mut state = Self { packet, changed: false, folder, files: Vec::new(), selected, pending: None, error: None };
+        let mut state = Self { packet: packet.map(Into::into), changed: false, folder, files: Vec::new(), selected, pending: None, error: None };
         if let Err(error) = state.refresh(app) {
             state.error = Some(error);
         }
@@ -84,7 +84,7 @@ impl State {
         }
         let shown = Select::new(tl!("Template Folder"), Bind::given(self.selected.clone()), &entries).enabled(enabled && available).show(ui);
         if !craft::ui::runtime::measure::active(ui.ctx())
-            && let Some(choice) = shown.value().cloned()
+            && let Some(choice) = shown.events.committed().cloned()
         {
             self.selected = choice.clone();
             set_saved_value(ui.ctx(), &LAST_TEMPLATE, choice.clone());
@@ -95,7 +95,7 @@ impl State {
     fn operation(&self, fields: &DialogFields, action: &str) -> Value {
         let mut operation = json!({"action":action,"fields":command_params(fields)});
         if let Some(packet) = &self.packet {
-            operation["base"] = json!(packet);
+            operation["base"] = json!(packet.as_ref());
         }
         operation
     }
@@ -287,8 +287,9 @@ pub(super) fn take(app: &mut PhotocraftApp) {
                     && let Some(dialog) = app.framework.dialogs.get_mut_by_id::<FileInfoDialog>(owner.id)
                 {
                     dialog.fields = initial_fields(&result["fields"]);
-                    dialog.templates.packet = Some(packet.to_owned());
+                    dialog.templates.packet = Some(packet.into());
                     dialog.templates.changed = true;
+                    *dialog.raw.borrow_mut() = None;
                     dialog.templates.error = None;
                 }
             }

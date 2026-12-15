@@ -56,7 +56,8 @@ pub(crate) fn blending_rows(app: &PhotocraftApp, forced: Option<bool>, threshold
     // env, which knows no region.
     let decimal =
         crate::i18n::framework_i18n().format().number_ungrouped(0.5, 1).chars().find(|c| !c.is_ascii_digit()).unwrap_or_else(|| reader.decimal_separator());
-    let opacity_codec = craft::behavior::NumberCodec::new(reader, 0).parse_with(move |text| opacity_typed(text, decimal));
+    // The typed-character filter of `numeric_only` reads the reader's decimal symbol, so the reader takes the app's too.
+    let opacity_codec = craft::behavior::NumberCodec::new(reader.decimal(decimal), 0).parse_with(move |text| opacity_typed(text, decimal));
     let mut preserve = Param::new(PRESERVE, tl!("Preserve Transparency"), ParamKind::bool(forced.unwrap_or(false)));
     if forced.is_some() {
         // No value enables it, so neither the user nor automation can change the target's state.
@@ -67,10 +68,12 @@ pub(crate) fn blending_rows(app: &PhotocraftApp, forced: Option<bool>, threshold
         document_mode_param(app, tl!("Mode:"), threshold),
         // Whole percents from 1 (New Layer's row starts at 0): a typed 0 is clamped to 1 with the range alert (#14649),
         // and a typed fraction is rounded half up with the same alert, its Enter leaving the dialog open (#17483).
-        // The other separator is dropped and a second decimal symbol ends the number (#17484).
+        // The other separator is dropped and a second decimal symbol ends the number (#17484). A typed letter never
+        // reaches the text: the field takes digits, the decimal mark and minus only (#19862).
         Param::new("opacity", tl!("Opacity:"), ParamKind::number(Some(1.0), Some(100.0), 100.0, 1.0, 0))
             .unit(UnitKind::Percent)
             .whole_only()
+            .numeric_only()
             .codec(opacity_codec),
         preserve,
     ]
