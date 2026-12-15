@@ -615,8 +615,8 @@ impl Workspace {
     }
 }
 
-/// Preferences › Notifications (#17388). Quiet mode and its children come with their own items;
-/// until then this page holds the one Tooltips switch.
+/// Preferences › Notifications (#17388): the one Tooltips switch, and Enable quiet mode with the
+/// settings it switches off (#17389, #17390).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Notifications {
@@ -625,11 +625,31 @@ pub struct Notifications {
     /// ([`Preferences::tooltips_on`] and [`Preferences::set`]), so a file written before the move
     /// never turns a user's off back on.
     pub show_tooltips: bool,
+    /// Enable quiet mode (#17390): while on, the settings under it read off, and each keeps its
+    /// own saved value, which comes back when quiet mode goes off. Tooltips is not under it.
+    pub quiet_mode: bool,
+    /// Rich Tooltips (#17389): hovering a toolbar tool shows a card with its name, shortcut and a
+    /// line about what it does, in place of the text-only label. Read through
+    /// [`Notifications::rich_tooltips_on`], which quiet mode turns off.
+    pub rich_tooltips: bool,
+    /// What's new (#17390): overviews of new features. Nothing in the app shows such content yet,
+    /// so the Preferences window does not list it; quiet mode keeps its saved value.
+    pub whats_new: bool,
+    /// Feature Onboarding (#17390): tours of new features. Nothing in the app shows such content
+    /// yet, so the Preferences window does not list it; quiet mode keeps its saved value.
+    pub feature_onboarding: bool,
 }
 
 impl Default for Notifications {
     fn default() -> Self {
-        Self { show_tooltips: true }
+        Self { show_tooltips: true, quiet_mode: false, rich_tooltips: true, whats_new: true, feature_onboarding: true }
+    }
+}
+
+impl Notifications {
+    /// Whether hovering a toolbar tool shows the rich card: Rich Tooltips on and quiet mode off.
+    pub fn rich_tooltips_on(&self) -> bool {
+        self.rich_tooltips && !self.quiet_mode
     }
 }
 
