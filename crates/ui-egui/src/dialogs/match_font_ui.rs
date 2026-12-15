@@ -420,9 +420,9 @@ pub(crate) fn paint(app: &PhotocraftApp, draw: &Draw<'_>, cx: &ToolContext<'_>) 
     let [x0, y0, x1, y1] = open.area;
     // The document rectangle the canvas on screen covers (any view rotation), grown to the box.
     let corners = [cx.rect.left_top(), cx.rect.right_top(), cx.rect.right_bottom(), cx.rect.left_bottom()].map(|p| view.to_doc(p));
-    let (mut dx0, mut dy0, mut dx1, mut dy1) = corners.iter().fold((f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY), |(a, b, c, d), p| {
-        (a.min(p.x), b.min(p.y), c.max(p.x), d.max(p.y))
-    });
+    let (mut dx0, mut dy0, mut dx1, mut dy1) = corners
+        .iter()
+        .fold((f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY), |(a, b, c, d), p| (a.min(p.x), b.min(p.y), c.max(p.x), d.max(p.y)));
     (dx0, dy0, dx1, dy1) = (dx0.min(x0), dy0.min(y0), dx1.max(x1), dy1.max(y1));
     let veil = style.color(style.tokens.color.surface.scrim);
     for [a, b, c, d] in [[dx0, dy0, dx1, y0], [dx0, y1, dx1, dy1], [dx0, y0, x0, y1], [x1, y0, dx1, y1]] {
@@ -458,10 +458,7 @@ pub(crate) fn paint(app: &PhotocraftApp, draw: &Draw<'_>, cx: &ToolContext<'_>) 
 
 /// Escape cancels the window.
 pub(crate) fn escape(app: &mut PhotocraftApp, ctx: &egui::Context) -> bool {
-    if app.match_font.open.is_some()
-        && app.framework.dialogs.stack().top().is_none()
-        && !egui::Popup::is_any_open(ctx)
-        && crate::window_keys::take_escape(ctx)
+    if app.match_font.open.is_some() && app.framework.dialogs.stack().top().is_none() && !egui::Popup::is_any_open(ctx) && crate::window_keys::take_escape(ctx)
     {
         cancel(app);
         return true;
@@ -474,8 +471,9 @@ pub(crate) fn inspect(app: &PhotocraftApp) -> Option<Value> {
     let open = app.match_font.open.as_ref().filter(|open| current(app, open))?;
     let [x0, y0, x1, y1] = open.area;
     let rows = open.rows.as_ref();
-    let results: Vec<Value> =
-        rows.map(|rows| rows.iter().map(|r| json!({"name": r.name, "family": r.family, "style": r.style, "favorite": r.favorite})).collect()).unwrap_or_default();
+    let results: Vec<Value> = rows
+        .map(|rows| rows.iter().map(|r| json!({"name": r.name, "family": r.family, "style": r.style, "favorite": r.favorite})).collect())
+        .unwrap_or_default();
     Some(json!({
         "id": CONTROL_ID,
         "kind": CONTROL_ID,

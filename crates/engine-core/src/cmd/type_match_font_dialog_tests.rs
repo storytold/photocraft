@@ -82,7 +82,8 @@ fn the_default_box_is_centred_at_80_by_75_percent() {
 #[test]
 fn a_chosen_result_sets_every_selected_type_layer_in_one_character_style_state() {
     let (mut s, first) = session_with("Inter");
-    let second = LayerId(s.execute("type.create", json!({"x": 40, "y": 450, "text": "Second", "size": 24, "font": "Inter"})).unwrap()["layer"].as_u64().unwrap());
+    let second =
+        LayerId(s.execute("type.create", json!({"x": 40, "y": 450, "text": "Second", "size": 24, "font": "Inter"})).unwrap()["layer"].as_u64().unwrap());
     s.execute("layer.select", json!({"layers": [first.0, second.0]})).unwrap();
     let found = s.execute(COMMAND, json!({"box": [0, 0, 1000, 500]})).unwrap();
     let other = results(&found).into_iter().find(|r| r["family"] != "Inter").expect("a second family in the results");

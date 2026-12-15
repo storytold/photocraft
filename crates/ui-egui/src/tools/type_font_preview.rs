@@ -149,12 +149,12 @@ fn show(app: &mut PhotocraftApp, layers: Vec<LayerId>, range: Option<[usize; 2]>
     if app.type_font_preview.as_ref().is_some_and(|p| p.family.as_deref() == Some(family.as_str()) && p.props == props && same_target(p)) {
         return;
     }
-    let original_area =
-        layers.iter().filter_map(|id| st.doc.layer(*id).and_then(|l| l.surface())).fold(Rect::EMPTY, |all, s| all.union(&s.tile_bounds()));
+    let original_area = layers.iter().filter_map(|id| st.doc.layer(*id).and_then(|l| l.surface())).fold(Rect::EMPTY, |all, s| all.union(&s.tile_bounds()));
     let previous = app.type_font_preview.take().filter(|p| same_target(p));
     let (areas, original_area) = previous.map_or((VecDeque::new(), original_area), |p| (p.areas, p.original_area));
     let key = preview_key(revision, &layers, range, &family, &props);
-    app.type_font_preview = Some(TypeFontPreview { document: doc_id, revision, layers, range, family: Some(family), props, shown: None, key, original_area, areas });
+    app.type_font_preview =
+        Some(TypeFontPreview { document: doc_id, revision, layers, range, family: Some(family), props, shown: None, key, original_area, areas });
 }
 
 /// The family the preview shows now, if any.

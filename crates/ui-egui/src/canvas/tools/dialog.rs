@@ -226,7 +226,10 @@ impl CanvasTool for DialogTool<'_> {
     /// the press, so a move of a pixel or two moves it, as production's dialog drags; none of them reads a click.
     fn takes_every_move(&self) -> bool {
         self.state.press.is_some()
-            && matches!(self.pick, DialogPick::PatternPhase | DialogPick::ShadowDrag | DialogPick::SatinDrag | DialogPick::GradientDrag | DialogPick::MatchFontBox)
+            && matches!(
+                self.pick,
+                DialogPick::PatternPhase | DialogPick::ShadowDrag | DialogPick::SatinDrag | DialogPick::GradientDrag | DialogPick::MatchFontBox
+            )
     }
 
     /// Match Font's box and the veil around it.

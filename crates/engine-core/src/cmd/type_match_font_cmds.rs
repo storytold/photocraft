@@ -140,7 +140,8 @@ pub struct Face {
 pub fn resolve_face(engine: &mut TextEngine, name: &str) -> Option<Face> {
     let families = engine.fonts.families();
     // Longer family names first, so "Inter Display Bold" is not read as "Inter" + "Display Bold".
-    let mut owners: Vec<&String> = families.iter().filter(|f| name == f.as_str() || name.strip_prefix(f.as_str()).is_some_and(|rest| rest.starts_with(' '))).collect();
+    let mut owners: Vec<&String> =
+        families.iter().filter(|f| name == f.as_str() || name.strip_prefix(f.as_str()).is_some_and(|rest| rest.starts_with(' '))).collect();
     owners.sort_by_key(|f| std::cmp::Reverse(f.len()));
     for family in owners {
         for face in engine.fonts.faces(family) {
