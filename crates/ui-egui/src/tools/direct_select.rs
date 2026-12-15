@@ -271,8 +271,20 @@ fn component_selection_matches(app: &PhotocraftApp, ds: &DirectSelection) -> boo
     matches
 }
 
+fn escape_hidden_path(app: &PhotocraftApp) -> Option<usize> {
+    let index = app.ui.direct_selection.escape_hidden?;
+    let path = app.session.active()?.doc.paths.get(index)?;
+    (app.ui.selected_path.as_deref() == Some(path.name.as_str())).then_some(index)
+}
+
+/// Drop the first Escape's hidden handles once its saved path is no longer targeted.
+pub(crate) fn clear_stale_escape(app: &mut PhotocraftApp) {
+    app.ui.direct_selection.escape_hidden = escape_hidden_path(app);
+}
+
 /// Clear stale anchors and gestures. True when a gesture was running and is cancelled with them.
 pub(crate) fn cancel_stale(app: &mut PhotocraftApp) -> bool {
+    clear_stale_escape(app);
     let ds = &app.ui.direct_selection;
     // A running gesture is held to the owner it began on, a selection to its own: a marquee begun with nothing
     // selected has a gesture and no selection yet.
@@ -325,6 +337,25 @@ pub(crate) fn path_tool(tool: Tool, mods: Mods) -> Option<PathTool> {
 /// component it belongs to (#13284), so the component's anchors are not Direct Selection's.
 pub(crate) fn selection(app: &PhotocraftApp, bezier: BezierTool) -> PathSelection {
     let ds = &app.ui.direct_selection;
+    // Delete Anchor Point's first Esc hides the targeted path's handles while keeping its outline.
+    if bezier == BezierTool::DeleteAnchor
+        && let Some(index) = escape_hidden_path(app)
+    {
+        return PathSelection::new(Some(PathRef::Saved(index).key()), Vec::new(), None).shown(Some(Vec::new()));
+    }
+    // ⌘ on a Pen path being drawn, or Direct Selection picked while it is open and with no selection of its own: its
+    // last anchor is the one selected, as it is drawn, so the handles drawn on it take a drag (under ⌘ a press on them
+    // was a press off the path, which ended it; under Direct Selection it did nothing). An anchor picked on the draft
+    // stays selected, and so does Direct Selection's own selection of another path.
+    let own = still_valid(app, ds) && ds.target.is_some();
+    if bezier == BezierTool::Direct
+        && (app.ui.tool != Tool::DirectSelection || !own)
+        && let Some(pen) = drafted(app)
+        && ds.target != Some(PathRef::Pen)
+    {
+        let last = pen.draft.knots.len() - 1;
+        return PathSelection::new(Some(PathRef::Pen.key()), vec![KnotRef::new(0, last)], None);
+    }
     if !still_valid(app, ds) {
         return PathSelection::new(None, Vec::new(), None);
     }
@@ -516,7 +547,13 @@ mod convert_point_history_tests;
 mod convert_point_shift_tests;
 
 #[cfg(test)]
+mod handle_shift_lock_tests;
+
+#[cfg(test)]
 mod convert_point_targeted_path_tests;
+
+#[cfg(test)]
+mod convert_point_escape_tests;
 
 #[cfg(test)]
 mod convert_point_drag_segment_tests;

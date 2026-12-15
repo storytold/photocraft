@@ -24,3 +24,25 @@ fn a_canvas_view_maps_to_the_shader_view() {
         assert!((p.rotation - rotation).abs() < 1e-6, "{view:?}: {}", p.rotation);
     }
 }
+
+/// #16893: two panes of one document's views, and a floating window drawn on the main window's fallback layer beside
+/// the document's main canvas, draw in one viewport. Each canvas keeps its own GPU view and its own wanted pages: keyed
+/// by the viewport and document, the second canvas drew with the first one's camera and cancelled its pages.
+#[test]
+fn every_canvas_of_one_document_has_its_own_gpu_view() {
+    let canvases = [
+        CanvasHost::main(0),
+        CanvasHost { view: 1, ..CanvasHost::main(0) },
+        CanvasHost { window: Some(3), ..CanvasHost::main(0) },
+        CanvasHost { window: Some(3), view: 1, idx: 0 },
+    ];
+    for what in ["pc-canvas-proxy", "pc-canvas-pages", "pc-canvas"] {
+        let keys: Vec<u64> = canvases.iter().map(|host| view_key(what, *host)).collect();
+        for (i, key) in keys.iter().enumerate() {
+            assert_eq!(keys.iter().filter(|k| *k == key).count(), 1, "{what}: canvas {:?} shares its key", canvases[i]);
+        }
+        assert_eq!(view_key(what, canvases[1]), view_key(what, canvases[1]), "a canvas keeps its key from pass to pass");
+    }
+    let pages: Vec<u64> = canvases.iter().map(|host| host.canvas_id().value()).collect();
+    assert!(pages.iter().enumerate().all(|(i, a)| pages.iter().skip(i + 1).all(|b| a != b)), "each canvas wants its own pages: {pages:?}");
+}
