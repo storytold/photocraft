@@ -170,13 +170,14 @@ impl PhotocraftApp {
     }
 
     pub(crate) fn run_command(&mut self, id: &str, params: Value) -> Result<Value, String> {
-        // View › Snap To belongs to the document active now, also between commands of one batch
-        // with no frame in between, so a document this command creates starts with its targets (#19610).
-        crate::view_cmds::sync_snap_to(self);
         self.run_command_typed(id, params).map_err(|error| error.to_string())
     }
 
     fn run_command_typed(&mut self, id: &str, params: Value) -> EngineResult<Value> {
+        // View › Snap To belongs to the document active now, also between commands of one batch
+        // with no frame in between, so a document this command creates starts with its targets (#19610).
+        // `run` reaches here past `run_command`, so the sync sits on the path both take.
+        crate::view_cmds::sync_snap_to(self);
         let resets_pencil_chain = Self::command_resets_pencil_chain(id, &params);
         let journal_start = self.session.journal.len();
         let selected = crate::tool_feedback::has_selection(self);
