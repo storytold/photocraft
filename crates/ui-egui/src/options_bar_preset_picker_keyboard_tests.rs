@@ -130,7 +130,7 @@ fn enter_closes_the_picker_keeping_the_preset_and_commits_no_crop() {
     key(&mut h, Key::ArrowDown);
     key(&mut h, Key::ArrowDown);
     let applied = crop(&h);
-    let size = |h: &H| h.state().session.active().map(|st| (st.doc.width, st.doc.height));
+    let size = |h: &H| h.state().session.active().map(|st| st.doc.bounds());
     let before = size(&h);
     key(&mut h, Key::Enter);
     h.run_steps(3);
