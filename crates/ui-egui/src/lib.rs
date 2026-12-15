@@ -159,6 +159,7 @@ pub use dialogs::export_dialog;
 pub use dialogs::file_ui;
 pub use dialogs::fill_ui;
 pub use dialogs::filter_dialog;
+pub use dialogs::filter_layer_dialog;
 use dialogs::filter_preview_ui;
 pub(crate) use dialogs::format_prompts;
 pub use dialogs::gallery_ui;

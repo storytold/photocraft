@@ -36,7 +36,8 @@ pub fn layer_bounds(layer: &Layer, canvas: Rect) -> Rect {
                 acc.union(&b)
             }
         }),
-        LayerContent::Fill(_) => canvas,
+        // A filter layer changes what is beneath it anywhere on the canvas, and spreads it.
+        LayerContent::Fill(_) | LayerContent::Filter(_) => canvas,
         _ => {
             let b = layer.surface().map_or(Rect::EMPTY, bounds::content_bounds);
             let b = match &layer.content {
@@ -500,6 +501,7 @@ pub fn change_bounds(layer: &Layer, canvas: Rect) -> Option<Rect> {
     fn reaches_below(l: &Layer) -> bool {
         match &l.content {
             LayerContent::Adjustment(_) => !l.clipped,
+            LayerContent::Filter(_) => true,
             // Clipped to a base, an adjustment changes only the base's pixels; one with no base
             // beneath it in its list composites as an ordinary adjustment (#6535).
             LayerContent::Group(g) if l.blend == BlendMode::PassThrough => g.children.iter().enumerate().any(|(k, c)| {
@@ -510,7 +512,7 @@ pub fn change_bounds(layer: &Layer, canvas: Rect) -> Option<Rect> {
             _ => false,
         }
     }
-    if matches!(layer.content, LayerContent::Adjustment(_)) || reaches_below(layer) {
+    if matches!(layer.content, LayerContent::Adjustment(_) | LayerContent::Filter(_)) || reaches_below(layer) {
         return None;
     }
     composite_bounds(layer, canvas)

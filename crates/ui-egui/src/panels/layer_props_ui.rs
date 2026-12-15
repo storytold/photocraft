@@ -627,7 +627,7 @@ pub fn quick_actions(content: &LayerContent) -> &'static [(&'static str, &'stati
         ],
         LayerContent::Group(_) => &[("Ungroup Layers", "layer.ungroupLayers"), ("Convert to Smart Object", "layer.smartObjects.convertToSmartObject")],
         LayerContent::Fill(_) => &[("Rasterize Fill Content", "layer.rasterize.fillContent")],
-        LayerContent::Adjustment(_) => &[],
+        LayerContent::Adjustment(_) | LayerContent::Filter(_) => &[],
     }
 }
 

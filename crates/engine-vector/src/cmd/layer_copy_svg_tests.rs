@@ -411,3 +411,31 @@ fn copy_svg_is_enabled_exactly_when_copy_css_is() {
     same(&cmyk, "a CMYK document");
     assert!(!cmyk.is_enabled(ID), "a CMYK document");
 }
+
+/// A filter layer writes nothing in SVG, so a masked group measures its bounds without it: a Minimum filter that
+/// would shrink the group's pixels does not crop the shape the SVG still writes whole. The copy names each filter
+/// layer it left out.
+#[test]
+fn a_groups_filter_layer_is_left_out_of_its_bounds_and_reported() {
+    let mut s = document();
+    let rect = rectangle(&mut s);
+    let group = s
+        .edit("group", |doc, _| {
+            let at = doc.layers.iter().position(|l| l.id == LayerId(rect)).unwrap();
+            let shape = doc.layers.remove(at);
+            let minimum = photocraft_doc::FilterLayer { command: "filter.other.minimum".into(), params: json!({"radius": 5.0}) };
+            let mut group = Layer::group("Group 1", vec![shape, Layer::new("Shrink", LayerContent::Filter(minimum))]);
+            group.mask = Some(LayerMask::reveal_all());
+            let id = group.id;
+            doc.layers.push(group);
+            Ok(id.0)
+        })
+        .unwrap();
+    let r = s.execute(ID, json!({"layer": group})).unwrap();
+    let svg = r["svg"].as_str().unwrap();
+    assert_eq!(size(svg), (60, 40), "the rectangle's own bounds: {svg}");
+    let warnings = r["warnings"].as_array().unwrap();
+    assert!(warnings.iter().any(|w| w.as_str().is_some_and(|w| w.contains("Shrink"))), "{r}");
+    let plain = s.execute(ID, json!({"layer": rect})).unwrap();
+    assert!(plain["warnings"].as_array().unwrap().is_empty(), "a layer without filter layers copies whole: {plain}");
+}

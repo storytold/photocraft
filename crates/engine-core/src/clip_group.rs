@@ -17,7 +17,7 @@
 
 use std::collections::HashMap;
 
-use photocraft_doc::{Document, Layer, LayerId};
+use photocraft_doc::{Document, Layer, LayerContent, LayerId};
 
 /// The sibling list holding the layer at `path`, and the layer's index in it.
 fn siblings<'a>(doc: &'a Document, path: &[usize]) -> Option<(&'a [Layer], usize)> {
@@ -139,6 +139,15 @@ pub(crate) fn settle(doc: &mut Document, placed: &[LayerId], before: &Before, fo
         let group = before.group(id);
         let travelling = |n: LayerId| before.moving.contains(&n) && group.contains(&n);
         let joins = neighbour(doc, id, 1).is_some_and(|a| a.clipped && !travelling(a.id));
+        if doc.layer(id).is_some_and(|l| matches!(l.content, LayerContent::Filter(_))) {
+            // A filter layer is never clipped (#11408): landing in a clip group, it goes above
+            // that group instead, which keeps its base, as a new filter layer does.
+            if joins {
+                lift_past_clipped(doc, id);
+            }
+            set_clipped(doc, id, false);
+            continue;
+        }
         let stays = before.clipped.contains(&id) && neighbour(doc, id, -1).is_some_and(|b| b.clipped || group.contains(&b.id));
         set_clipped(doc, id, force || joins || stays);
     }
@@ -148,6 +157,19 @@ pub(crate) fn settle(doc: &mut Document, placed: &[LayerId], before: &Before, fo
         }
     }
     release_orphans(doc);
+}
+
+/// Move `id` up past the run of clipped layers directly above it among its siblings.
+fn lift_past_clipped(doc: &mut Document, id: LayerId) {
+    let Some(path) = doc.path_of(id) else { return };
+    let Some((&idx, parent)) = path.split_last() else { return };
+    let list = if parent.is_empty() { Some(&mut *doc.layers) } else { doc.layer_at_mut(parent).and_then(Layer::children_mut) };
+    let Some(list) = list else { return };
+    let run = list.iter().skip(idx.saturating_add(1)).take_while(|l| l.clipped).count();
+    if run > 0 && idx < list.len() {
+        let layer = list.remove(idx);
+        list.insert(idx + run, layer);
+    }
 }
 
 /// Rule 4: release the clipped layers at the bottom of a sibling list (nothing below to clip to).
