@@ -57,7 +57,11 @@ fn open(h: &mut Harness<'static, Box<PhotocraftApp>>, field: &str) -> Vec<Row> {
     h.run();
     let mut rows: Vec<Row> = h
         .query_all_by_role(Role::ListBoxOption)
-        .map(|n| Row { name: n.accesskit_node().label().unwrap_or_default().replace('\u{2212}', "-"), disabled: n.is_disabled(), rect: n.rect() })
+        .map(|n| Row {
+            name: n.accesskit_node().label().unwrap_or_default().replace('\u{2212}', "-"),
+            disabled: n.accesskit_node().is_disabled(),
+            rect: n.rect(),
+        })
         .collect();
     rows.sort_by(|a, b| a.rect.top().total_cmp(&b.rect.top()));
     assert!(!rows.is_empty(), "the {field} list opens");
