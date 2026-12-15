@@ -19,16 +19,20 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 
 const RANGE_ALERT: &str = "An integer between 1 and 50 is required. Closest value inserted.";
 
-/// The whole window over a 400 × 300 document with a filled pixel layer, Warp open on it.
+/// The options bar and the dialogs over a 400 × 300 document with a filled pixel layer, Warp open on it.
 fn warping() -> H {
-    let mut h = Harness::builder().with_size(egui::vec2(2400.0, 1000.0)).build_eframe(|cc| {
-        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
-        app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
-        app.run("layer.new.layer", json!({})).unwrap();
-        app.run("edit.fill", json!({"color": "#c03020"})).unwrap();
-        app
-    });
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("edit.fill", json!({"color": "#c03020"})).unwrap();
+    let mut h = Harness::builder().with_size(egui::vec2(2400.0, 900.0)).with_step_dt(1.0 / 60.0).with_context(app.ctx().clone()).build_ui_state(
+        |ui, app: &mut Box<PhotocraftApp>| {
+            crate::panels::options_bar(app, ui);
+            crate::dialogs::run(app, ui);
+        },
+        app,
+    );
+    PhotocraftApp::setup_context(&h.ctx, Default::default());
     h.run_steps(4);
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, "edit.transform.warp", json!({})).unwrap();
@@ -84,6 +88,7 @@ fn type_in(h: &mut H, label: &str, text: &str) {
     h.query_all_by_role(Role::SpinButton).find(named).unwrap_or_else(|| panic!("a {label} field")).click();
     h.run_steps(1);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
     h.event(egui::Event::Text(text.into()));
     h.run_steps(1);
     h.key_press(egui::Key::Tab);
@@ -140,11 +145,11 @@ fn a_value_past_the_range_takes_the_closest_end_with_the_alert() {
         assert_eq!(alerts(&h), [RANGE_ALERT], "{label} {typed}");
         let alert = h.get_by_role(Role::AlertDialog);
         assert!(alert.accesskit_node().label().is_some_and(|l| l.contains("Custom Grid Size")), "{label} {typed}: the alert carries the dialog's name");
+        assert_eq!(field(&h, id, key), Some(kept), "{label} {typed} takes the closest end");
         assert_eq!(grid(&h), (1, 1), "{label} {typed}: the warp waits for OK");
         alert.get_by_label("OK").click();
         h.run_steps(4);
         assert!(alerts(&h).is_empty(), "{label} {typed}: OK closes the alert");
-        assert_eq!(field(&h, id, key), Some(kept), "{label} {typed} takes the closest end");
         let ctx = h.ctx.clone();
         crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
         h.run_steps(4);
