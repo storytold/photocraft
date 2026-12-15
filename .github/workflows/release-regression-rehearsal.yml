@@ -1,0 +1,97 @@
+name: PhotoCraft release regression rehearsal
+
+on:
+  push:
+    branches:
+      - codex/photocraft-release-rehearsal-24794
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    name: Check the staged macOS release
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - name: Check out the proposed regression catalog
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: proposed
+          ref: 9d3ac81174eeac5ba659628e55454d55bb9f5253
+          sparse-checkout: tests/regression
+          persist-credentials: false
+
+      - name: Check out the source revision embedded in the published DMG
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: packaged-source
+          ref: 3100335c5cfefc2d65fec2e79287c6502938aef9
+          sparse-checkout: /Cargo.toml
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Check out the release regression tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: storytold/craft-common-actions
+          path: release-regression-tooling
+          ref: ab33d09eb84e3925c847087eb9a1cfb592f94da3
+          sparse-checkout: scripts
+          persist-credentials: false
+
+      - name: Stage the regression tests and the checksum-verified DMG
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p packaged-source/tests "$RUNNER_TEMP/photocraft-candidate"
+          cp -R proposed/tests/regression packaged-source/tests/
+          dmg="$RUNNER_TEMP/photocraft-candidate/photocraft-0.24.5-macos-universal.dmg"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 \
+            'https://github.com/storytold/photocraft/releases/download/v0.24.5/photocraft-0.24.5-macos-universal.dmg' \
+            --output "$dmg"
+          printf '%s  %s\n' e22a1b9ea39254634a209fa312a88207ed700441df9e69f9a53e954e7a38cd9c "$dmg" | shasum -a 256 --check
+          rustup toolchain install 1.100.0 --profile minimal --no-self-update
+
+      - name: Run the macOS release gate
+        shell: bash
+        working-directory: packaged-source
+        env:
+          RUSTUP_TOOLCHAIN: 1.100.0
+        run: |
+          set -euo pipefail
+          python3 -B "$GITHUB_WORKSPACE/release-regression-tooling/scripts/craft-regression.py" check-release \
+            --manifest tests/regression/brush-pressure.json --target macos-arm64 \
+            --artifacts-dir "$RUNNER_TEMP/photocraft-candidate" --artifact-glob macos-universal-dmg '*.dmg' \
+            --runner-class github-macos-15-arm64 --output "$RUNNER_TEMP/photocraft-release-evidence"
+
+      - name: Verify the complete rehearsal
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          evidence = Path(os.environ["RUNNER_TEMP"]) / "photocraft-release-evidence"
+          report = json.loads((evidence / "report.json").read_text())
+          decision = json.loads((evidence / "release-decision.json").read_text())
+          catalog = json.loads(Path("proposed/tests/regression/brush-pressure.json").read_text())
+          expected = {name for name, scenario in catalog["scenarios"].items() if "release" in scenario["profiles"]}
+          results = {name: row["status"] for name, row in report["results"].items()}
+          print(json.dumps(results, indent=2))
+          failed = sorted(name for name, status in results.items() if status != "passed")
+          if set(results) != expected or failed or not decision["allowed"]:
+              raise SystemExit(f"Rehearsal incomplete. Missing: {sorted(expected - set(results))}. Failed: {failed}")
+          print(f"All {len(results)} scenarios passed. Release gate approved the staged DMG.")
+          PY
+
+      - name: Upload release regression evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-regression-rehearsal
+          path: ${{ runner.temp }}/photocraft-release-evidence
+          if-no-files-found: warn
+          retention-days: 7
