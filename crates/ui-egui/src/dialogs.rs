@@ -173,6 +173,7 @@ pub(crate) mod params {
         ParamFamily { listing: Some(stack_dialog::listing), ..ParamFamily::new(stack_dialog::owns, stack_dialog::run) },
         ParamFamily { footer: Some(super::hdr_sources_dialog::footer), ..ParamFamily::new(super::hdr_sources_dialog::owns, super::hdr_sources_dialog::run) },
         ParamFamily::new(super::hdr_manual_ev::owns, super::hdr_manual_ev::run),
+        ParamFamily { cancel: Some(filter_dialog::cancel), ..ParamFamily::new(|key| key == super::merge_hdr_dialog::COMMAND, super::merge_hdr_dialog::run) },
         ParamFamily {
             check: Some(crate::canvas_tool_menu::pen_dialogs::check),
             ..ParamFamily::new(crate::canvas_tool_menu::pen_dialogs::owns, crate::canvas_tool_menu::pen_dialogs::run)
@@ -719,6 +720,7 @@ pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     alerts::feed_restored_warning(app, ui.ctx());
     find_replace_ui::show(app, ui.ctx());
     app.framework.dialogs.run(ui);
+    merge_hdr_dialog::feed(app);
     take_results(app, &ui.ctx().clone());
 }
 
@@ -1150,3 +1152,7 @@ mod convert_layers_filters_prompt_tests;
 mod convert_profile_adjustment_alert;
 #[cfg(test)]
 mod convert_profile_adjustment_alert_tests;
+
+#[cfg(test)]
+mod merge_hdr_32bit_tests;
+pub mod merge_hdr_dialog;

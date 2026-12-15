@@ -83,6 +83,9 @@ fn open_form(app: &mut PhotocraftApp, id: &str, title: &str, params: Vec<Param>,
 
 /// [`open_form`] with its title already built (File Info's document name, #13824).
 fn open_form_label(app: &mut PhotocraftApp, id: &str, title: Label, params: Vec<Param>, fields: DialogFields, fixed: Value) -> DialogId {
+    if id == crate::dialogs::merge_hdr_dialog::COMMAND {
+        return crate::dialogs::merge_hdr_dialog::open(app, params, fields, fixed, title);
+    }
     if id == crate::dialogs::lens_batch_ui::COMMAND {
         crate::dialogs::lens_batch_ui::opened(app.ctx());
     }
@@ -139,13 +142,20 @@ fn derive(id: &str, fields: &mut DialogFields) {
         apply_image_additive_derive(fields);
         apply_image_mask_derive(fields);
     }
-    if id == "file.automate.mergeToHdrPro" && fields.text("method") == Some("exposureGamma") && fields.number("gamma").is_some_and(|gamma| gamma > 9.0) {
+    if id == crate::dialogs::merge_hdr_dialog::COMMAND {
+        derive_hdr_gamma(fields);
+    }
+}
+
+/// Keeps an old Local Adaptation Gamma within the Exposure and Gamma range after changing Method.
+pub(crate) fn derive_hdr_gamma(fields: &mut DialogFields) {
+    if fields.text("method") == Some("exposureGamma") && fields.number("gamma").is_some_and(|gamma| gamma > 9.0) {
         fields.set("gamma", FieldValue::Number(9.0));
     }
 }
 
 /// Adjusts rows whose bounds follow another value in `fields` before each pass, OK and automation write.
-pub(super) fn rows_for_fields(id: &str, params: &[Param], fields: &DialogFields) -> Vec<Param> {
+pub(crate) fn rows_for_fields(id: &str, params: &[Param], fields: &DialogFields) -> Vec<Param> {
     let mut rows = params.to_vec();
     if id == "file.automate.mergeToHdrPro" {
         // Gamma reaches 9.99 in Local Adaptation and 9 in Exposure and Gamma, where the engine clamps it (#14016).
@@ -2444,7 +2454,13 @@ fn color_lookup_refusal(app: &PhotocraftApp) -> Option<String> {
 /// `paths`, `align` and Manually Set EV's `exposures` (#14013) held in hidden rows. `None` when the command has no form.
 pub(crate) fn open_merge_hdr_settings(app: &mut PhotocraftApp, paths: &[String], align: bool, exposures: Option<&[f64]>) -> Option<DialogId> {
     let id = crate::dialogs::hdr_sources_dialog::COMMAND;
-    let (rows, fields) = params_for(app, id)?;
+    let (rows, mut fields) = params_for(app, id)?;
+    fields.set("paths", craft::ui::patterns::form_dialogs::FieldValue::Json(json!(paths)));
+    fields.set("useOpenDocuments", craft::ui::patterns::form_dialogs::FieldValue::Json(json!(false)));
+    fields.set("align", craft::ui::patterns::form_dialogs::FieldValue::Json(json!(align)));
+    if let Some(exposures) = exposures {
+        fields.set("exposures", craft::ui::patterns::form_dialogs::FieldValue::Json(json!(exposures)));
+    }
     let rows = crate::dialogs::hdr_sources_dialog::with_sources(rows, paths, align, exposures);
     Some(open_form(app, id, "Merge to HDR Pro…", rows, fields, Value::Null))
 }

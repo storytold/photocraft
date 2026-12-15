@@ -36,27 +36,36 @@ fn hat(z: f64) -> f64 {
 /// Relative exposures (linear factors, the darkest = 1) estimated from the images themselves:
 /// consecutive images (sorted by brightness) are compared on pixels well exposed in both.
 pub fn estimate_exposures(imgs: &[&[[f32; 4]]]) -> Vec<f64> {
+    match estimate_exposures_with(imgs, &Synchronous) {
+        Ok(exposures) => exposures,
+        Err(never) => match never {},
+    }
+}
+
+/// Preview-owned exposure estimation with fallible area-sized ratio storage and phase cancellation.
+pub fn estimate_exposures_cancellable(imgs: &[&[[f32; 4]]], cancelled: &(impl Fn() -> bool + Sync)) -> Result<Vec<f64>, MergeError> {
+    estimate_exposures_with(imgs, &Fallible { cancelled, stopped: std::sync::atomic::AtomicBool::new(false) })
+}
+
+fn estimate_exposures_with<C: Storage>(imgs: &[&[[f32; 4]]], storage: &C) -> Result<Vec<f64>, C::Error> {
     let n = imgs.len();
-    let mean: Vec<f64> = imgs.iter().map(|im| im.iter().map(|p| luma(*p) as f64).sum::<f64>() / im.len().max(1) as f64).collect();
-    let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by(|&a, &b| mean[a].total_cmp(&mean[b]));
-    let mut ex = vec![1.0f64; n];
+    let mean: Vec<f64> = storage.collect(imgs.iter().map(|im| im.iter().map(|p| luma(*p) as f64).sum::<f64>() / im.len().max(1) as f64))?;
+    let mut order: Vec<usize> = storage.collect(0..n)?;
+    storage.sort(&mut order, |&a, &b| mean[a].total_cmp(&mean[b]).then_with(|| a.cmp(&b)));
+    let mut ex = storage.filled(n, 1.0f64)?;
     for k in 1..n {
+        storage.checkpoint()?;
         let (a, b) = (order[k - 1], order[k]);
-        let mut ratios: Vec<f64> = imgs[a]
-            .iter()
-            .zip(imgs[b].iter())
-            .step_by(7)
-            .filter_map(|(pa, pb)| {
-                let (la, lb) = (luma(*pa), luma(*pb));
-                ((0.08..0.92).contains(&la) && (0.08..0.92).contains(&lb)).then(|| srgb_to_linear(lb) as f64 / srgb_to_linear(la).max(1e-6) as f64)
-            })
-            .collect();
-        ratios.sort_by(f64::total_cmp);
+        let mut ratios: Vec<f64> = storage.collect(imgs[a].iter().zip(imgs[b].iter()).step_by(7).filter_map(|(pa, pb)| {
+            let (la, lb) = (luma(*pa), luma(*pb));
+            ((0.08..0.92).contains(&la) && (0.08..0.92).contains(&lb)).then(|| srgb_to_linear(lb) as f64 / srgb_to_linear(la).max(1e-6) as f64)
+        }))?;
+        storage.checkpoint()?;
+        storage.sort(&mut ratios, f64::total_cmp);
         let r = if ratios.is_empty() { 2.0 } else { ratios[ratios.len() / 2].max(1.0) };
         ex[b] = ex[a] * r;
     }
-    ex
+    Ok(ex)
 }
 
 // ---------- alignment ----------
@@ -129,15 +138,23 @@ pub fn mtb_offset(w: usize, h: usize, reference: &[f32], img: &[f32], levels: us
 /// neighbourhood is flat in the middle exposure (robust to small misalignment), stratified by
 /// its intensity.
 pub fn sample_pixels(w: usize, h: usize, middle: &[[f32; 4]], count: usize) -> Vec<usize> {
-    let mut by_bin: Vec<Vec<usize>> = vec![Vec::new(); 32];
+    match sample_pixels_with(w, h, middle, count, &Synchronous) {
+        Ok(samples) => samples,
+        Err(never) => match never {},
+    }
+}
+
+fn sample_pixels_with<C: Storage>(w: usize, h: usize, middle: &[[f32; 4]], count: usize, storage: &C) -> Result<Vec<usize>, C::Error> {
+    let mut by_bin: [Vec<usize>; 32] = std::array::from_fn(|_| Vec::new());
     let step = ((w * h / (count * 40).max(1)) as f64).sqrt().max(1.0) as usize;
     for y in (2..h.saturating_sub(2)).step_by(step) {
+        storage.checkpoint()?;
         for x in (2..w.saturating_sub(2)).step_by(step) {
             let i = y * w + x;
             let l = luma(middle[i]);
             let flat = [i - 2, i + 2, i - 2 * w, i + 2 * w].iter().all(|&j| (luma(middle[j]) - l).abs() < 0.04);
             if flat {
-                by_bin[((l * 31.99) as usize).min(31)].push(i);
+                storage.push(&mut by_bin[((l * 31.99) as usize).min(31)], i)?;
             }
         }
     }
@@ -147,7 +164,7 @@ pub fn sample_pixels(w: usize, h: usize, middle: &[[f32; 4]], count: usize) -> V
     while out.len() < count && by_bin.iter().any(|b| k < b.len()) {
         for b in &by_bin {
             if let Some(&i) = b.get(k * 7 % b.len().max(1)).filter(|_| k < b.len()) {
-                out.push(i);
+                storage.push(&mut out, i)?;
                 if out.len() >= count {
                     break;
                 }
@@ -157,7 +174,7 @@ pub fn sample_pixels(w: usize, h: usize, middle: &[[f32; 4]], count: usize) -> V
     }
     out.sort_unstable();
     out.dedup();
-    out
+    Ok(out)
 }
 
 /// Debevec–Malik response curve: `z[j][i]` is the code value (0..=255) of sample `i` in exposure
@@ -228,24 +245,183 @@ pub struct Merged {
 /// Merges aligned exposures (`w × h` each) into a radiance map, scaled so the base exposure's
 /// well-exposed pixels keep their linear values.
 pub fn merge(w: usize, h: usize, imgs: &[&[[f32; 4]]], opts: &MergeOptions) -> Merged {
+    match merge_with(w, h, imgs, opts, &Synchronous) {
+        Ok(merged) => merged,
+        Err(never) => match never {},
+    }
+}
+
+/// Failure before a complete cancellable radiance result is available.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MergeError {
+    Cancelled,
+    InvalidInput,
+    Allocation,
+}
+impl std::fmt::Display for MergeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Cancelled => "HDR preview canceled",
+            Self::InvalidInput => "HDR source geometry or exposure buffers are incomplete",
+            Self::Allocation => "not enough memory for HDR merge working buffers",
+        })
+    }
+}
+impl std::error::Error for MergeError {}
+
+/// The same radiance calculation, with cooperative cancellation and fallible dense working buffers.
+/// A single response-curve solve and ghost-mask blur have no interruption hook of their own.
+pub fn merge_cancellable(w: usize, h: usize, imgs: &[&[[f32; 4]]], opts: &MergeOptions, cancelled: &(impl Fn() -> bool + Sync)) -> Result<Merged, MergeError> {
+    let length = w.checked_mul(h).ok_or(MergeError::InvalidInput)?;
+    if length == 0
+        || imgs.is_empty()
+        || opts.exposures.len() != imgs.len()
+        || imgs.iter().any(|image| image.len() < length)
+        || opts.response.as_ref().is_some_and(|channels| channels.iter().any(|channel| channel.len() < 256))
+    {
+        return Err(MergeError::InvalidInput);
+    }
+    merge_with(w, h, imgs, opts, &Fallible { cancelled, stopped: std::sync::atomic::AtomicBool::new(false) })
+}
+
+// Keep the established synchronous adapter's allocation behavior. The dialog worker opts into
+// fallible storage without duplicating its radiance/ghost equations or choosing another size limit.
+trait Storage: Sync {
+    type Error;
+    fn checkpoint(&self) -> Result<(), Self::Error>;
+    fn filled<T: Clone>(&self, len: usize, value: T) -> Result<Vec<T>, Self::Error>;
+    fn collect<T>(&self, iter: impl Iterator<Item = T>) -> Result<Vec<T>, Self::Error>;
+    fn push<T>(&self, out: &mut Vec<T>, value: T) -> Result<(), Self::Error>;
+    fn blur(&self, buf: &mut [f32], w: usize, h: usize, sigma: f32) -> Result<(), Self::Error>;
+    fn sort<T>(&self, values: &mut [T], compare: impl Fn(&T, &T) -> std::cmp::Ordering) {
+        values.sort_unstable_by(compare);
+    }
+    fn mapped<T: Default + Clone + Send + Sync>(&self, len: usize, width: usize, f: impl Fn(usize) -> T + Send + Sync) -> Result<Vec<T>, Self::Error> {
+        let mut out = self.filled(len, T::default())?;
+        par_rows(&mut out, width, 1, |y, row| {
+            for (x, value) in row.iter_mut().enumerate() {
+                *value = f(y * width + x);
+            }
+        });
+        Ok(out)
+    }
+}
+struct Synchronous;
+impl Storage for Synchronous {
+    type Error = std::convert::Infallible;
+    fn checkpoint(&self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    fn filled<T: Clone>(&self, len: usize, value: T) -> Result<Vec<T>, Self::Error> {
+        Ok(vec![value; len])
+    }
+    fn collect<T>(&self, iter: impl Iterator<Item = T>) -> Result<Vec<T>, Self::Error> {
+        Ok(iter.collect())
+    }
+    fn push<T>(&self, out: &mut Vec<T>, value: T) -> Result<(), Self::Error> {
+        out.push(value);
+        Ok(())
+    }
+    fn blur(&self, buf: &mut [f32], w: usize, h: usize, sigma: f32) -> Result<(), Self::Error> {
+        crate::fxutil::gauss_blur_n(buf, w, h, 1, sigma);
+        Ok(())
+    }
+    fn sort<T>(&self, values: &mut [T], compare: impl Fn(&T, &T) -> std::cmp::Ordering) {
+        values.sort_by(compare);
+    }
+    fn mapped<T: Default + Clone + Send + Sync>(&self, len: usize, _width: usize, f: impl Fn(usize) -> T + Send + Sync) -> Result<Vec<T>, Self::Error> {
+        Ok(crate::photo_util::par_map(len, f))
+    }
+}
+struct Fallible<F> {
+    cancelled: F,
+    stopped: std::sync::atomic::AtomicBool,
+}
+impl<F: Fn() -> bool + Sync> Storage for Fallible<F> {
+    type Error = MergeError;
+    fn checkpoint(&self) -> Result<(), MergeError> {
+        if self.stopped.load(std::sync::atomic::Ordering::Relaxed) || (self.cancelled)() {
+            self.stopped.store(true, std::sync::atomic::Ordering::Relaxed);
+            Err(MergeError::Cancelled)
+        } else {
+            Ok(())
+        }
+    }
+    fn filled<T: Clone>(&self, len: usize, value: T) -> Result<Vec<T>, MergeError> {
+        self.checkpoint()?;
+        let mut out = Vec::new();
+        out.try_reserve_exact(len).map_err(|_| MergeError::Allocation)?;
+        out.resize(len, value);
+        Ok(out)
+    }
+    fn push<T>(&self, out: &mut Vec<T>, value: T) -> Result<(), MergeError> {
+        if out.len() == out.capacity() {
+            out.try_reserve(1).map_err(|_| MergeError::Allocation)?;
+        }
+        out.push(value);
+        Ok(())
+    }
+    fn blur(&self, buf: &mut [f32], w: usize, h: usize, sigma: f32) -> Result<(), MergeError> {
+        let needed = crate::fxutil::gauss_scratch_len(w, h, 1).ok_or(MergeError::InvalidInput)?;
+        let mut scratch = self.filled(needed, 0.0f32)?;
+        crate::fxutil::gauss_blur_n_reusing(buf, (w, h, 1), sigma, &mut scratch, &|| self.checkpoint()).map_err(|error| match error {
+            crate::fxutil::ScratchError::InvalidScratch => MergeError::InvalidInput,
+            crate::fxutil::ScratchError::Compute(error) => error,
+        })
+    }
+    fn collect<T>(&self, iter: impl Iterator<Item = T>) -> Result<Vec<T>, MergeError> {
+        self.checkpoint()?;
+        let mut out = Vec::new();
+        out.try_reserve_exact(iter.size_hint().0).map_err(|_| MergeError::Allocation)?;
+        for value in iter {
+            if out.len() == out.capacity() {
+                out.try_reserve(1).map_err(|_| MergeError::Allocation)?;
+            }
+            out.push(value);
+        }
+        Ok(out)
+    }
+}
+
+fn merge_with<C: Storage>(w: usize, h: usize, imgs: &[&[[f32; 4]]], opts: &MergeOptions, storage: &C) -> Result<Merged, C::Error> {
+    let checkpoint = || storage.checkpoint();
+    checkpoint()?;
     let p = imgs.len();
-    let log_dt: Vec<f64> = opts.exposures.iter().map(|e| e.max(1e-12).ln()).collect();
+    let log_dt: Vec<f64> = storage.collect(opts.exposures.iter().map(|e| e.max(1e-12).ln()))?;
     let well = |im: &[[f32; 4]]| im.iter().step_by(3).filter(|q| (0.1..0.9).contains(&luma(**q))).count();
     let base = opts.ghost_base.filter(|b| *b < p).unwrap_or_else(|| (0..p).max_by_key(|&j| well(imgs[j])).unwrap_or(0));
-    let response = opts.response.clone().unwrap_or_else(|| {
-        let mut order: Vec<usize> = (0..p).collect();
-        order.sort_by(|&a, &b| opts.exposures[a].total_cmp(&opts.exposures[b]));
+    checkpoint()?;
+    let response = if let Some(response) = &opts.response {
+        let mut copied = std::array::from_fn(|_| Vec::new());
+        for (out, values) in copied.iter_mut().zip(response) {
+            *out = storage.collect(values.iter().copied())?;
+        }
+        copied
+    } else {
+        let mut order: Vec<usize> = storage.collect(0..p)?;
+        // An index tie-break keeps the same reference as stable sorting, without a fallible-route scratch allocation.
+        storage.sort(&mut order, |&a, &b| opts.exposures[a].total_cmp(&opts.exposures[b]).then_with(|| a.cmp(&b)));
         let mid = order[p / 2];
-        let samples = sample_pixels(w, h, imgs[mid], 160);
-        std::array::from_fn(|c| {
-            let z: Vec<Vec<u8>> = imgs.iter().map(|im| samples.iter().map(|&i| (im[i][c].clamp(0.0, 1.0) * 255.0).round() as u8).collect()).collect();
-            response_curve(&z, &log_dt, 40.0)
-        })
-    });
-    let mut px = vec![[0.0f32; 4]; w * h];
-    let mut ghost = vec![0.0f32; w * h];
+        let samples = sample_pixels_with(w, h, imgs[mid], 160, storage)?;
+        let mut response = std::array::from_fn(|_| Vec::new());
+        for (c, channel) in response.iter_mut().enumerate() {
+            checkpoint()?;
+            let mut z = storage.collect(std::iter::repeat_with(Vec::new).take(imgs.len()))?;
+            for (out, image) in z.iter_mut().zip(imgs) {
+                *out = storage.collect(samples.iter().map(|&i| (image[i][c].clamp(0.0, 1.0) * 255.0).round() as u8))?;
+            }
+            *channel = response_curve(&z, &log_dt, 40.0);
+        }
+        response
+    };
+    checkpoint()?;
+    let mut px = storage.filled(w * h, [0.0f32; 4])?;
+    let mut ghost = storage.filled(w * h, 0.0f32)?;
     let resp = &response;
     par_rows(&mut px, w, 1, |y, row| {
+        if checkpoint().is_err() {
+            return;
+        }
         for (x, out) in row.iter_mut().enumerate() {
             let i = y * w + x;
             let mut alpha = 0.0f32;
@@ -273,10 +449,14 @@ pub fn merge(w: usize, h: usize, imgs: &[&[[f32; 4]]], opts: &MergeOptions) -> M
             out[3] = alpha;
         }
     });
+    checkpoint()?;
     let mut ghost_fraction = 0.0;
     if opts.remove_ghosts && p > 1 {
         // Weighted variance of per-exposure log radiance (luminance).
-        let score: Vec<f32> = crate::photo_util::par_map(w * h, |i| {
+        let score: Vec<f32> = storage.mapped(w * h, w, |i| {
+            if checkpoint().is_err() {
+                return 0.0;
+            }
             let (mut s, mut s2, mut sw) = (0.0f64, 0.0f64, 0.0f64);
             for j in 0..p {
                 let q = imgs[j][i];
@@ -295,12 +475,16 @@ pub fn merge(w: usize, h: usize, imgs: &[&[[f32; 4]]], opts: &MergeOptions) -> M
             }
             let m = s / sw;
             ((s2 / sw - m * m).max(0.0)).sqrt() as f32
-        });
+        })?;
         // A frame whose radiance can't agree with the base's is a ghost too, also where the frames
         // are clipped or black and so carry no weight above (#14020): each value bounds the log
         // radiance (an interval; one-sided where it is clipped), and a pixel is a ghost when some
         // frame's interval misses the base's by more than a factor of two in any channel.
-        let clash: Vec<bool> = crate::photo_util::par_map(w * h, |i| {
+        checkpoint()?;
+        let clash: Vec<bool> = storage.mapped(w * h, w, |i| {
+            if checkpoint().is_err() {
+                return false;
+            }
             let bounds = |j: usize, c: usize| -> (f64, f64) {
                 let v = imgs[j][i][c].clamp(0.0, 1.0);
                 let l = g_at(&response[c], v) - log_dt[j];
@@ -317,19 +501,29 @@ pub fn merge(w: usize, h: usize, imgs: &[&[[f32; 4]]], opts: &MergeOptions) -> M
                     lo - bhi > std::f64::consts::LN_2 || blo - hi > std::f64::consts::LN_2
                 })
             })
-        });
+        })?;
+        checkpoint()?;
         for i in 0..w * h {
+            if i % w.max(1) == 0 {
+                checkpoint()?;
+            }
             ghost[i] = if score[i] > 0.35 || clash[i] { 1.0 } else { 0.0 };
         }
         // Grow and feather the mask.
         let r = (w.max(h) as f32 / 200.0).max(2.0);
-        crate::fxutil::gauss_blur_n(&mut ghost, w, h, 1, r);
+        checkpoint()?;
+        storage.blur(&mut ghost, w, h, r)?;
+        checkpoint()?;
         for g in ghost.iter_mut() {
             *g = (*g * 3.0).min(1.0);
         }
         ghost_fraction = ghost.iter().filter(|g| **g > 0.5).count() as f64 / (w * h).max(1) as f64;
         let ld = log_dt[base];
+        checkpoint()?;
         for i in 0..w * h {
+            if i % w.max(1) == 0 {
+                checkpoint()?;
+            }
             if ghost[i] <= 0.0 {
                 continue;
             }
@@ -340,29 +534,29 @@ pub fn merge(w: usize, h: usize, imgs: &[&[[f32; 4]]], opts: &MergeOptions) -> M
             }
         }
     }
-    // One gain for all channels, so the base exposure's well-exposed values map to their linear
-    // values on average. A gain per channel would re-balance the colour wherever the camera's
-    // response is not the sRGB curve: each channel's median then sits at a different code value
-    // (a blue sky has dark red, mid green and bright blue values) and greys pick up a cast (#18562).
-    let mut r: Vec<f64> = (0..w * h)
-        .step_by(37)
-        .flat_map(|i| (0..3).map(move |c| (i, c)))
-        .filter_map(|(i, c)| {
-            let v = imgs[base][i][c];
-            ((0.15..0.85).contains(&v) && px[i][c] > 0.0).then(|| srgb_to_linear(v) as f64 / (px[i][c] as f64 * opts.exposures[base]))
-        })
-        .collect();
-    r.sort_by(f64::total_cmp);
+    // One gain for all channels preserves the bracket's white balance (#18562).
+    checkpoint()?;
+    let mut r: Vec<f64> = storage.collect((0..w * h).step_by(37).flat_map(|i| (0..3).map(move |c| (i, c))).filter_map(|(i, c)| {
+        let v = imgs[base][i][c];
+        ((0.15..0.85).contains(&v) && px[i][c] > 0.0).then(|| srgb_to_linear(v) as f64 / (px[i][c] as f64 * opts.exposures[base]))
+    }))?;
+    checkpoint()?;
+    storage.sort(&mut r, f64::total_cmp);
     let k = if r.is_empty() { 1.0 } else { r[r.len() / 2] } * opts.exposures[base];
-    for q in px.iter_mut() {
+    for (i, q) in px.iter_mut().enumerate() {
+        if i % w.max(1) == 0 {
+            checkpoint()?;
+        }
         for c in 0..3 {
             q[c] = (q[c] as f64 * k) as f32;
         }
     }
-    let mut l: Vec<f32> = px.iter().step_by(13).filter(|q| q[3] > 0.0).map(|q| luma(*q).max(1e-9)).collect();
-    l.sort_by(f32::total_cmp);
+    let mut l: Vec<f32> = storage.collect(px.iter().step_by(13).filter(|q| q[3] > 0.0).map(|q| luma(*q).max(1e-9)))?;
+    checkpoint()?;
+    storage.sort(&mut l, f32::total_cmp);
+    checkpoint()?;
     let stops = if l.is_empty() { 0.0 } else { (l[(l.len() as f64 * 0.999) as usize % l.len()] as f64 / l[l.len() / 100] as f64).log2() };
-    Merged { px, response, ghost_base: base, ghost_fraction, stops }
+    Ok(Merged { px, response, ghost_base: base, ghost_fraction, stops })
 }
 
 // ---------- tone mapping ----------
@@ -673,6 +867,124 @@ mod tests {
 #[cfg(test)]
 #[path = "hdr_ghost_clipped_tests.rs"]
 mod hdr_ghost_clipped_tests;
+
+#[cfg(test)]
+mod cancellation_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn inputs() -> (Vec<[f32; 4]>, Vec<[f32; 4]>, MergeOptions) {
+        let a: Vec<_> = (0..128).map(|i| [0.1 + (i % 8) as f32 * 0.04, 0.2, 0.3, 1.0]).collect();
+        let b = a.iter().map(|p| [p[0] * 2.0, p[1] * 2.0, p[2] * 2.0, 1.0]).collect();
+        let response = std::array::from_fn(|_| (0..256).map(|i| ((i + 1) as f64 / 256.0).ln()).collect());
+        (a, b, MergeOptions { exposures: vec![1.0, 2.0], remove_ghosts: false, ghost_base: None, response: Some(response) })
+    }
+
+    #[test]
+    fn noncancelled_merge_preserves_all_existing_outputs_with_and_without_ghost_removal() {
+        let (a, b, mut options) = inputs();
+        for recovered_response in [false, true] {
+            if recovered_response {
+                options.response = None;
+            }
+            for ghosts in [false, true] {
+                options.remove_ghosts = ghosts;
+                let expected = merge(8, 16, &[&a, &b], &options);
+                let actual = merge_cancellable(8, 16, &[&a, &b], &options, &|| false).unwrap();
+                assert_eq!(actual.px, expected.px);
+                assert_eq!(actual.response, expected.response);
+                assert_eq!((actual.ghost_base, actual.ghost_fraction, actual.stops), (expected.ghost_base, expected.ghost_fraction, expected.stops));
+            }
+        }
+    }
+
+    #[test]
+    fn cancellation_before_and_during_pixel_rows_returns_no_partial_radiance() {
+        let (a, b, options) = inputs();
+        assert!(merge_cancellable(8, 16, &[&a, &b], &options, &|| true).err() == Some(MergeError::Cancelled));
+        let checks = AtomicUsize::new(0);
+        assert!(merge_cancellable(8, 16, &[&a, &b], &options, &|| checks.fetch_add(1, Ordering::Relaxed) >= 15).err() == Some(MergeError::Cancelled));
+        assert!(checks.load(Ordering::Relaxed) > 15, "the calculation reached cancellation checkpoints inside its work");
+    }
+
+    #[test]
+    fn dense_buffer_failures_propagate_as_memory_errors_without_partial_results() {
+        struct FailDense {
+            inner: Fallible<fn() -> bool>,
+            element_size: usize,
+            ordinal: usize,
+            matches: AtomicUsize,
+        }
+        impl Storage for FailDense {
+            type Error = MergeError;
+            fn checkpoint(&self) -> Result<(), MergeError> {
+                self.inner.checkpoint()
+            }
+            fn filled<T: Clone>(&self, len: usize, value: T) -> Result<Vec<T>, MergeError> {
+                if len == 128 && std::mem::size_of::<T>() == self.element_size && self.matches.fetch_add(1, Ordering::Relaxed) == self.ordinal {
+                    return Err(MergeError::Allocation);
+                }
+                self.inner.filled(len, value)
+            }
+            fn collect<T>(&self, iter: impl Iterator<Item = T>) -> Result<Vec<T>, MergeError> {
+                self.inner.collect(iter)
+            }
+            fn push<T>(&self, out: &mut Vec<T>, value: T) -> Result<(), MergeError> {
+                self.inner.push(out, value)
+            }
+            fn blur(&self, buf: &mut [f32], w: usize, h: usize, sigma: f32) -> Result<(), MergeError> {
+                let needed = crate::fxutil::gauss_scratch_len(w, h, 1).ok_or(MergeError::InvalidInput)?;
+                let mut scratch = self.filled(needed, 0.0f32)?;
+                crate::fxutil::gauss_blur_n_reusing(buf, (w, h, 1), sigma, &mut scratch, &|| self.checkpoint()).map_err(|error| match error {
+                    crate::fxutil::ScratchError::InvalidScratch => MergeError::InvalidInput,
+                    crate::fxutil::ScratchError::Compute(error) => error,
+                })
+            }
+        }
+        let (a, b, mut options) = inputs();
+        options.remove_ghosts = true;
+        for (element_size, ordinal) in [(16, 0), (4, 0), (4, 1), (1, 0), (4, 2)] {
+            let storage = FailDense {
+                inner: Fallible { cancelled: || false, stopped: std::sync::atomic::AtomicBool::new(false) },
+                element_size,
+                ordinal,
+                matches: AtomicUsize::new(0),
+            };
+            assert_eq!(
+                merge_with(8, 16, &[&a, &b], &options, &storage).err(),
+                Some(MergeError::Allocation),
+                "pixels, ghost, score, clash and blur scratch each have a fallible boundary"
+            );
+        }
+        let storage = Fallible { cancelled: || false, stopped: std::sync::atomic::AtomicBool::new(false) };
+        assert_eq!(storage.filled(usize::MAX, 0u8).err(), Some(MergeError::Allocation), "capacity overflow must not reach the aborting allocator");
+        assert_eq!(
+            storage.collect(std::iter::repeat_n(0.0f64, usize::MAX)).err(),
+            Some(MergeError::Allocation),
+            "area-sized collection capacity is fallible too"
+        );
+        assert!(MergeError::Allocation.to_string().contains("not enough memory"));
+        assert_ne!(MergeError::Allocation, MergeError::Cancelled);
+    }
+
+    #[test]
+    fn preview_exposure_estimation_preserves_values_and_reports_cancellation() {
+        let (a, b, _) = inputs();
+        for images in [vec![a.as_slice(), b.as_slice()], vec![b.as_slice(), a.as_slice()], vec![a.as_slice(), a.as_slice()], vec![]] {
+            assert_eq!(estimate_exposures_cancellable(&images, &|| false).unwrap(), estimate_exposures(&images));
+            assert_eq!(estimate_exposures_cancellable(&images, &|| true).err(), Some(MergeError::Cancelled));
+        }
+    }
+
+    #[test]
+    fn malformed_preview_geometry_and_incomplete_inputs_are_refused() {
+        let (a, b, options) = inputs();
+        for (w, h) in [(0, 16), (usize::MAX, 2), (9, 16)] {
+            assert!(merge_cancellable(w, h, &[&a, &b], &options, &|| false).err() == Some(MergeError::InvalidInput));
+        }
+        assert!(merge_cancellable(8, 16, &[], &options, &|| false).err() == Some(MergeError::InvalidInput));
+    }
+}
 
 #[cfg(test)]
 #[path = "hdr_colour_cast_tests.rs"]
