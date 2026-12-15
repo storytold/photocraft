@@ -223,8 +223,48 @@ fn the_opentype_submenu_mirrors_the_panel_buttons() {
             super::opentype_id(C::from_ref(c).expect("a Character menu command")).expect("an OpenType command")
         })
         .collect();
-    let buttons: Vec<&str> = OPENTYPE_BUTTONS.iter().map(|(_, id, _)| *id).collect();
-    assert_eq!(ids, buttons);
+    // The panel's eight buttons, then the Japanese rows of Type › OpenType in its order (#18312).
+    let japanese = ["type.openType.proportionalMetrics", "type.openType.kana", "type.openType.romanItalics"];
+    let want: Vec<&str> = OPENTYPE_BUTTONS.iter().map(|(_, id, _)| *id).chain(japanese).collect();
+    assert_eq!(ids, want);
+}
+
+/// A face with the Kana and Roman Italics features (`hkna`, `ital`), registered once in the shared font library:
+/// Inter with `ss01` and `ss02` renamed.
+fn kana_italics_font() -> &'static str {
+    const FAMILY: &str = "Kana Italics Flyout Test";
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let face =
+            photocraft_testkit::fonts::face_with_features(&photocraft_text::fonts::INTER_REGULAR, FAMILY, &[(b"ss01", b"hkna"), (b"ss02", b"ital")]).unwrap();
+        photocraft_text::shared().lock().unwrap().fonts.register_font_data(face);
+    });
+    FAMILY
+}
+
+/// #18312: the flyout's OpenType submenu ends with Proportional Metrics (greyed and checked), Kana and Roman Italics,
+/// which follow Type › OpenType: greyed for English text, enabled for Japanese text in a font with the feature, where
+/// they toggle `hkna` / `ital` and show their check.
+#[test]
+fn the_japanese_opentype_rows_follow_the_type_menu() {
+    let (mut app, _) = app();
+    let greyed = |app: &PhotocraftApp, label: C| state(app, label) == state(app, label).enabled(false);
+    assert!(greyed(&app, C::ProportionalMetrics) && checked(&app, C::ProportionalMetrics), "Proportional Metrics: greyed and checked");
+    assert!(greyed(&app, C::Kana) && greyed(&app, C::RomanItalics), "English text: greyed");
+    let made = app.run("type.create", json!({"text": "かな abc", "font": kana_italics_font(), "language": "ja", "size": 24, "x": 40, "y": 240})).unwrap();
+    let ja = LayerId(made["layer"].as_u64().unwrap());
+    app.run("layer.select", json!({"layer": ja.0, "mode": "replace"})).unwrap();
+    assert!(!greyed(&app, C::Kana) && !greyed(&app, C::RomanItalics), "Japanese text in a font with both features");
+    assert!(greyed(&app, C::ProportionalMetrics) && checked(&app, C::ProportionalMetrics), "Proportional Metrics stays greyed and checked");
+    assert!(!checked(&app, C::Kana));
+    fire(&mut app, C::Kana);
+    assert!(photocraft_engine::type_extra_cmds::feature_on(&style(&app, ja), "hkna"), "Kana wrote hkna");
+    assert!(checked(&app, C::Kana) && !checked(&app, C::RomanItalics));
+    fire(&mut app, C::RomanItalics);
+    let st = style(&app, ja);
+    assert!(photocraft_engine::type_extra_cmds::feature_on(&st, "ital") && !st.faux_italic, "Roman Italics wrote ital, not faux italic");
+    fire(&mut app, C::Kana);
+    assert!(!photocraft_engine::type_extra_cmds::feature_on(&style(&app, ja), "hkna") && !checked(&app, C::Kana), "Kana off again");
 }
 
 #[test]
