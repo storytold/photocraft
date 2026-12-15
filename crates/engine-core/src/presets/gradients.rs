@@ -72,14 +72,15 @@ fn sample<V: Copy>(stops: &[(f32, V)], t: f32, mix: impl Fn(V, V, f32) -> V) -> 
     if t <= first.0 {
         return Some(first.1);
     }
-    for w in stops.windows(2) {
-        let ((t0, a), (t1, b)) = (w[0], w[1]);
-        if t <= t1 {
-            let u = if t1 > t0 { (t - t0) / (t1 - t0) } else { 1.0 };
-            return Some(mix(a, b, u));
-        }
+    // Sorted stops: bisect rather than rescan them for every generated position.
+    let j = stops.partition_point(|s| s.0 < t);
+    // j == 0 for a NaN position (no stop compares below it): the last stop, as a scan gave.
+    if j >= stops.len() || j == 0 {
+        return stops.last().map(|s| s.1);
     }
-    stops.last().map(|s| s.1)
+    let ((t0, a), (t1, b)) = (stops[j - 1], stops[j]);
+    let u = if t1 > t0 { (t - t0) / (t1 - t0) } else { 1.0 };
+    Some(mix(a, b, u))
 }
 
 impl GradientPreset {
@@ -525,13 +526,7 @@ pub const STOP: &str = "gradient.presets.stop";
 /// Gradient for the Gradient tool: `"gradient": preset name`, else explicit `"stops"`, else the
 /// current gradient (Gradients panel selection); explicit `"transparency"` stops replace its
 /// own. `None` when the caller gave `colors` (the legacy evenly spaced form `paint.gradient`
-/// handles itself).
-pub fn tool_stops(s: &Session, p: &Value) -> Result<Option<Stops>> {
-    Ok(tool_preset(s, p)?.map(|g| g.resolve(s.tools.foreground, s.tools.background)))
-}
-
-/// The same gradient as [`tool_stops`] with its colour and opacity stops kept apart, for the
-/// interpolation `method`, which treats the two differently.
+/// handles itself). Colour and opacity stops are kept apart: [`apply_opacity`] merges them.
 pub fn tool_fill_stops(s: &Session, p: &Value) -> Result<Option<FillStops>> {
     Ok(tool_preset(s, p)?.map(|g| g.fill_stops(s.tools.foreground, s.tools.background)))
 }

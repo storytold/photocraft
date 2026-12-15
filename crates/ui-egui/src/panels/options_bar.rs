@@ -326,7 +326,7 @@ enum LeadEvent {
 fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let documents = app.session.documents().len();
     let auto = app.session.prefs().general.auto_show_home_screen;
-    let on = app.ui.chrome.shows_home(documents, auto);
+    let on = app.ui.chrome.shows_home(documents, app.session.documents_generation(), auto);
     let mut sent = Vec::new();
     let props = LeadProps {
         home_on: on,
@@ -359,7 +359,8 @@ fn lead_view(props: &mut LeadProps<'_>, ui: &mut egui::Ui) {
         if home.events.value().is_some() {
             props.out.send(LeadEvent::Home);
         }
-        let tool = BarTool::new(icons::tool_icon(props.tool), tl!(props.tool.label()).to_owned()).enabled(!props.warping).show(ui);
+        let tool =
+            BarTool::new(icons::tool_icon(props.tool), tl!(props.tool.label()).to_owned()).enabled(!props.warping).preset_picker(props.picker.open()).show(ui);
         // Photoshop: right-click the tool icon for Reset Tool / Reset All Tools.
         let rows = [Entry::new(Reset::Tool, tl!("Reset Tool").to_owned()), Entry::new(Reset::All, tl!("Reset All Tools").to_owned())];
         if let Some(reset) = Menu::context(tl!("Tool").to_owned(), &tool.response).pick(ui, &rows).picked {
