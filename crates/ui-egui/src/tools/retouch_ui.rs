@@ -504,6 +504,9 @@ pub fn finish_content_aware_move(app: &mut PhotocraftApp, start: [f64; 2], end: 
 /// reached the command) stay on the status bar.
 pub(crate) fn content_aware_move_failed(app: &mut PhotocraftApp, e: String) {
     if let Some(message) = content_aware_move_alert(&e) {
+        // `run_command_at_depth` already put the English engine text on the status bar.
+        app.ui.status.clear();
+        app.ui.status_error = false;
         let params = json!({ "message": message }).as_object().cloned().unwrap_or_default();
         app.ui.open_dialog(crate::state::DialogKind::Error, params);
     } else {

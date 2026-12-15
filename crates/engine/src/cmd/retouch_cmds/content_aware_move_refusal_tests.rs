@@ -10,7 +10,7 @@ use super::{REFUSAL_EMPTY, REFUSAL_HIDDEN, REFUSAL_INDEXED, REFUSAL_LOCKED};
 use crate::Session;
 
 fn doc() -> Session {
-    let mut s = crate::session();
+    let mut s = Session::new();
     s.execute("file.new", json!({"width": 80, "height": 48, "background": "white"})).unwrap();
     s
 }
@@ -115,7 +115,7 @@ fn other_errors_keep_their_own_text() {
 fn pixels_below_the_first_rows_of_a_tall_selection_are_found() {
     // The check reads the selection a strip of rows at a time; a dab far below the first strip
     // still makes the layer usable.
-    let mut s = crate::session();
+    let mut s = Session::new();
     s.execute("file.new", json!({"width": 48, "height": 240, "background": "white"})).unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
     s.execute("paint.pencil", json!({"points": [[10, 220]], "size": 6, "color": "#202020"})).unwrap();
