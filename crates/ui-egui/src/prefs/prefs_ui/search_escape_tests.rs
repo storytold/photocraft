@@ -4,7 +4,6 @@ use craft::ui::dialog::StackDialog as _;
 use craft::ui::patterns::preferences::PrefValue;
 use egui::{Key, vec2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
 
 use crate::PhotocraftApp;
 
@@ -25,7 +24,7 @@ fn escape_from_empty_matching_or_no_result_search_cancels_preferences() {
         assert!(super::window_open(h.state()));
         let fields = h.state().framework.dialogs.get::<super::dialogs::PrefsDialog>().unwrap().json_fields().unwrap();
         assert_eq!(fields["values"]["interface"]["showTooltips"].as_bool(), Some(!saved), "the setting draft has changed");
-        h.get_by_label("Search settings").click();
+        super::search_suggestion_keys_tests::search_field(&h).click();
         if !query.is_empty() {
             h.event(egui::Event::Text(query.into()));
             h.run_steps(2);
