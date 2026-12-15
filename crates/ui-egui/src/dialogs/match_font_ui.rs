@@ -14,6 +14,9 @@ use std::collections::HashMap;
 use craft::behavior::kurbo::Point;
 use craft::behavior::{Cursor, CursorIcon};
 use craft::ui::canvas::ToolContext;
+use craft::ui::contract::{Bind, Entry, Show as _, ShowContainer as _};
+use craft::ui::form::Field;
+use craft::ui::pickers::Select;
 use craft::ui::primitives::{Draw, PaintShape, StrokeColor, StrokeWidth};
 use photocraft_doc::DocId;
 use photocraft_engine::type_match_font_cmds as cmds;
@@ -612,7 +615,7 @@ pub(super) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     let mut keep_open = true;
     egui::Window::new(tl!(TITLE))
-        .id(egui::Id::new("photocraft.match-font"))
+        .id(egui::Id::unique("photocraft.match-font"))
         .order(egui::Order::Foreground)
         .collapsible(false)
         .resizable(false)
@@ -628,13 +631,11 @@ pub(super) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
                 }
             });
             ui.add_space(4.0);
-            let mut chosen = script;
-            egui::ComboBox::from_label(tl!("Type Option")).selected_text(script_label(script)).show_ui(ui, |ui| {
-                for option in [MatchScript::Roman, MatchScript::Japanese] {
-                    ui.selectable_value(&mut chosen, option, script_label(option));
-                }
-            });
-            if chosen != script {
+            let entries = [MatchScript::Roman, MatchScript::Japanese].map(|option| Entry::new(option, script_label(option)));
+            let label = tl!("Type Option");
+            let picked =
+                Field::new(label).show(ui, |ui, _| Select::new(label, Bind::given(script), &entries).show(ui).events.committed().copied()).inner.flatten();
+            if let Some(chosen) = picked.filter(|chosen| *chosen != script) {
                 asked.script = Some(chosen);
             }
             ui.add_space(6.0);

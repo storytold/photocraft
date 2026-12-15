@@ -147,6 +147,16 @@ fn type_convert_slot_state(app: &PhotocraftApp) -> (&'static str, bool) {
     }
 }
 
+/// The Type rows the text edit decides: Paste Lorem Ipsum only while text is edited, Match Font only while it is not
+/// (as in the reference application).
+fn type_edit_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
+    match id {
+        "type.pasteLoremIpsum" => Some(app.ui.text_edit.is_some() && app.session.is_enabled(id)),
+        crate::dialogs::match_font_ui::COMMAND => Some(crate::dialogs::match_font_ui::enabled(app)),
+        _ => None,
+    }
+}
+
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     if crate::perspective_crop_ui::blocks_menu(app, id) {
         return false;
@@ -225,12 +235,8 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         return enabled;
     }
     // The view command wrapper otherwise uses the engine's document-level availability.
-    if id == "type.pasteLoremIpsum" {
-        return app.ui.text_edit.is_some() && app.session.is_enabled(id);
-    }
-    // Greyed while text is being edited, as in the reference application.
-    if id == crate::dialogs::match_font_ui::COMMAND {
-        return crate::dialogs::match_font_ui::enabled(app);
+    if let Some(enabled) = type_edit_enabled(app, id) {
+        return enabled;
     }
     if let Some(e) = crate::view_cmds::is_enabled(app, id) {
         return e;
