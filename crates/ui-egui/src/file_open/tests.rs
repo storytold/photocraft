@@ -1493,7 +1493,7 @@ fn views_and_windows_stay_with_their_documents() {
     }
     // Each document also has a floating window; a window follows its document through moves and closes.
     let ids: Vec<photocraft_doc::DocId> = app.session.documents().iter().map(|d| d.doc.id).collect();
-    let made: Vec<u64> = ids.iter().map(|id| app.ui.document_windows.new_window_for(id, egui::Rect::NOTHING)).collect();
+    let made: Vec<u64> = ids.iter().map(|id| app.ui.document_windows.new_window_for(&crate::state::ViewKey::first(*id), egui::Rect::NOTHING)).collect();
     let zooms = |app: &PhotocraftApp| app.ui.views.iter().map(|v| v.zoom).collect::<Vec<_>>();
     // Each floating window with the index of the document it shows.
     let windows = |app: &PhotocraftApp| {
@@ -1502,7 +1502,7 @@ fn views_and_windows_stay_with_their_documents() {
             .document_windows
             .floating
             .iter()
-            .map(|(group, _)| (group.id, docs.iter().position(|d| d.doc.id == group.documents[0]).unwrap()))
+            .map(|(group, _)| (group.id, docs.iter().position(|d| d.doc.id == group.documents[0].doc).unwrap()))
             .collect::<Vec<_>>()
     };
     assert_eq!(app.run("document.move", json!({"document": 0, "to": 3})).unwrap(), json!({"document": 3}));
@@ -1519,22 +1519,110 @@ fn views_and_windows_stay_with_their_documents() {
     assert_eq!(windows(&app), [(made[0], 2), (made[1], 0), (made[3], 1)]);
 }
 
+/// CodeRabbit on #10390: with Open Documents as Tabs off, a document is shown only in its floating
+/// window, so closing that window closes the document through File › Close: a clean one closes,
+/// one with changes asks first and, cancelled, keeps its window. It never turns back into a tab.
+#[test]
+fn closing_a_documents_only_floating_window_closes_the_document() {
+    use craft::window::policy::{Decision, Desktop, DesktopKind, Frame};
+    use egui::{RawInput, Rect, ViewportEvent, ViewportId, ViewportIdMap, ViewportInfo, pos2, vec2};
+
+    let (mut app, _) = app_with(Vec::new());
+    let ctx = app.ctx().clone();
+    let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
+    PhotocraftApp::setup_window(&ctx, crate::theme::AppTheme::pro(), Decision { frame: Frame::Native, overridden: None, desktop }, None);
+    ctx.set_embed_viewports(false);
+    // An OS-window stand-in: it notes each window's title and reports the events queued for it.
+    let windows = Rc::new(RefCell::new(ViewportIdMap::<(String, ViewportInfo)>::default()));
+    let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 700.0));
+    let shared = windows.clone();
+    egui::Context::set_immediate_viewport_renderer(move |ctx, mut window| {
+        let id = window.ids.this;
+        let info = {
+            let mut windows = shared.borrow_mut();
+            let (title, info) = windows.entry(id).or_default();
+            if let Some(new) = window.builder.title.clone() {
+                *title = new;
+            }
+            info.inner_rect = Some(screen);
+            info.outer_rect = Some(screen);
+            info.native_pixels_per_point = Some(1.0);
+            info.clone()
+        };
+        let input = RawInput { viewport_id: id, viewports: std::iter::once((id, info)).collect(), screen_rect: Some(screen), ..Default::default() };
+        ctx.run_ui(input, |ui| (window.viewport_ui_cb)(ui)).textures_delta.clear();
+    });
+    let frame = |app: &mut PhotocraftApp| {
+        let input = RawInput { screen_rect: Some(screen), ..Default::default() };
+        ctx.run_ui(input, |ui| crate::canvas::extra_windows(app, ui)).textures_delta.clear();
+    };
+    // Presses the Close of the window showing the document `name`, for one frame.
+    let close = |app: &mut PhotocraftApp, name: &str| {
+        // Only the windows shown now: after a close, a later window may be drawn under another viewport id.
+        windows.borrow_mut().clear();
+        frame(app);
+        let viewport: ViewportId = *windows.borrow().iter().find(|(_, (title, _))| title.contains(name)).map(|(id, _)| id).unwrap();
+        windows.borrow_mut().get_mut(&viewport).unwrap().1.events = vec![ViewportEvent::Close];
+        frame(app);
+        windows.borrow_mut().get_mut(&viewport).unwrap().1.events.clear();
+    };
+
+    app.session.edit_prefs(|p| p.workspace.open_documents_as_tabs = false);
+    app.run("file.new", json!({"name": "First", "width": 40, "height": 40})).unwrap();
+    app.run("file.new", json!({"name": "Second", "width": 40, "height": 40})).unwrap();
+    assert_eq!((app.session.documents().len(), app.ui.document_windows.floating.len()), (2, 2));
+    frame(&mut app);
+    // A clean document: closing its window closes it.
+    close(&mut app, "First");
+    assert_eq!(app.session.documents().len(), 1, "the document closed with its window");
+    assert_eq!(app.ui.document_windows.floating.len(), 1);
+    assert!(crate::canvas::tabs::docked_view_keys(&app).is_empty(), "nothing became a tab");
+    // One with changes: asked about, and cancelling keeps the window.
+    app.session.set_active(0);
+    app.run("edit.fillForeground", json!({})).unwrap();
+    assert!(app.session.documents()[0].is_dirty());
+    let edited = app.ui.document_windows.floating[0].0.id;
+    close(&mut app, "Second");
+    assert!(app.discard.is_some(), "asked whether to save");
+    // The app's next pass puts the question up.
+    crate::discard_ui::take(&mut app, &ctx);
+    let (cancel, _reply) = crate::control::ControlRequest::new("ui.dialog.cancel", json!({"dialog": crate::discard_ui::CONTROL_ID}));
+    let crate::control::Reply::Done(cancelled) = crate::control::handle(&mut app, &ctx, &cancel) else { panic!("cancel replies at once") };
+    assert_eq!(cancelled["ok"], true, "{cancelled}");
+    frame(&mut app);
+    assert!(app.discard.is_none(), "the question is answered");
+    assert_eq!(app.session.documents().len(), 1, "cancelled: the document stays open");
+    assert!(app.ui.document_windows.floating.iter().any(|(group, _)| group.id == edited), "and so does its window");
+}
+
 #[test]
 fn open_documents_as_tabs_preference_controls_floating_windows() {
     let (mut app, _) = app_with(Vec::new());
     app.session.edit_prefs(|p| p.workspace.open_documents_as_tabs = false);
     app.open_bytes("a.psd", b"x").unwrap();
-    let floating = |app: &PhotocraftApp| app.ui.document_windows.floating.iter().map(|(group, _)| group.documents.clone()).collect::<Vec<_>>();
+    let floating = |app: &PhotocraftApp| {
+        app.ui.document_windows.floating.iter().map(|(group, _)| group.documents.iter().map(|k| k.doc).collect::<Vec<_>>()).collect::<Vec<_>>()
+    };
     let id = |app: &PhotocraftApp, at: usize| app.session.documents()[at].doc.id;
     assert_eq!(floating(&app), [vec![id(&app, 0)]]);
 
     app.run("file.new", json!({"width": 100, "height": 100})).unwrap();
     assert_eq!(floating(&app), [vec![id(&app, 0)], vec![id(&app, 1)]]);
+    // #9728: each opens in its own floating window only, not as a tab as well.
+    assert!((0..2).all(|d| crate::view_cmds::document_is_floating(&app, id(&app, d))), "no document is also a tab");
+    // CodeRabbit on #10390: as the tab strip itself filters them.
+    assert!(crate::canvas::tabs::docked_view_keys(&app).is_empty(), "the tab strip lists none");
 
     // Opening with preference true docks into tabs, creating no new floating window
     app.session.edit_prefs(|p| p.workspace.open_documents_as_tabs = true);
     app.open_bytes("b.psd", b"x").unwrap();
     assert_eq!(floating(&app).len(), 2);
+    // #9728 review: the preference says where a document opens, so turning it back on leaves the
+    // two already floating where they are, as Photoshop does. Consolidate All to Tabs docks them.
+    assert!((0..2).all(|d| crate::view_cmds::document_is_floating(&app, id(&app, d))), "the open windows keep floating");
+    crate::menus::invoke(&mut app, &egui::Context::default(), "window.arrange.consolidateAllToTabs", json!({})).unwrap();
+    assert!(floating(&app).is_empty(), "every document is a tab again: {:?}", floating(&app));
+    assert_eq!(crate::canvas::tabs::docked_view_keys(&app).len(), 3);
 }
 
 #[test]
