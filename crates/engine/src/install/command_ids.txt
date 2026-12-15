@@ -222,6 +222,7 @@ gradient.fill.create
 gradient.fill.set
 gradient.fill.stop
 gradient.fill.get
+layer.fillBehind
 layer.fill.solidColor.set
 layer.fill.pattern.set
 type.create
