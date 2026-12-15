@@ -2240,6 +2240,7 @@ fn pending_profile_swap_routes_only_the_successful_active_pair() {
     app.run("file.new", json!({"width": 32, "height": 24})).unwrap();
     app.run("layer.new.layer", json!({"name": "Masked"})).unwrap();
     app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    app.run("channel.target", json!({"channel": "mask"})).unwrap();
     assert_eq!(app.session.active().unwrap().channel_view.target, photocraft_engine::channel_cmds::ChannelTarget::LayerMask);
     assert!(app.session.tools.mask_swatches_active());
 
