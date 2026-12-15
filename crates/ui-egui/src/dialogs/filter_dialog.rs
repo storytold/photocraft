@@ -1634,12 +1634,16 @@ fn convert_profile_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>
     let key = photocraft_engine::color_cmds::CONVERT_PROFILE_MEMORY;
     let legacy = saved_value::<Option<DialogFields>>(app.ctx(), &SaveKey::named(super::params::memory_scope(key)));
     let memory = app.session.prefs().dialogs.get(key);
+    let mode = app.session.active().map(|st| st.doc.mode);
+    let remembers_destination =
+        mode.is_some_and(|mode| matches!(mode, ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Grayscale | ColorMode::Lab | ColorMode::Indexed));
     for field in ["profile", "intent", "bpc", "dither", "flatten", "rasterizePlaced"] {
-        if let Some(value) = legacy.as_ref().and_then(|saved| saved.get(field)).and_then(|v| serde_json::to_value(v).ok()) {
+        let form = legacy.as_ref().and_then(|saved| saved.get(field)).and_then(|v| serde_json::to_value(v).ok());
+        let form_owns = field == "rasterizePlaced" || (field == "profile" && !remembers_destination);
+        let engine = memory.and_then(|saved| saved.get(field)).cloned();
+        let chosen = if form_owns { form.or(engine) } else { engine.or(form) };
+        if let Some(value) = chosen {
             fields.insert(field.into(), value);
-        }
-        if let Some(value) = memory.and_then(|saved| saved.get(field)) {
-            fields.insert(field.into(), value.clone());
         }
     }
     let Some(doc) = app.session.active().map(|st| &st.doc) else { return };
@@ -1777,7 +1781,14 @@ pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command:
     if crate::actions::record_again::owns_dialog(app, dialog) {
         let key = &result.key;
         let params = with_exr_parts_source(app, key, command_params(key, &result.fields));
-        return crate::actions::record_again::confirm(app, dialog, key, crate::actions::playback_params(app, key, &result.fields, params));
+        let held_flatten = held_convert_flatten_memory(app, key, &result.fields);
+        let outcome = crate::actions::record_again::confirm(app, dialog, key, crate::actions::playback_params(app, key, &result.fields, params));
+        if outcome.is_ok()
+            && let Some(before) = held_flatten
+        {
+            restore_convert_flatten_memory(app, before);
+        }
+        return outcome;
     }
     // PLAN: `token_of`, `abandoned`, `resume`, `run_step_dialog` and `authorize_panel_preview` are assumed re-exported at `crate::actions` (panels-w32).
     let token = crate::actions::token_of(app, dialog);
@@ -1926,8 +1937,7 @@ pub(super) fn finish(
     // Image its Source document (#14487).
     let opened_on = app.session.active().map(|st| st.doc.id);
     let previous_brush = if cmd == "edit.defineBrushPreset" && token.is_none() { crate::paint_mouse::brush_before_define(app) } else { None };
-    let held_flatten = (cmd == CONVERT_PROFILE && result.fields.bool(CONVERT_FLATTEN_ENABLED) == Some(false))
-        .then(|| app.session.prefs().dialogs.get(CONVERT_PROFILE).and_then(|memory| memory.get("flatten")).cloned());
+    let held_flatten = held_convert_flatten_memory(app, &cmd, &result.fields);
     let outcome = crate::actions::run_step_dialog(app, result.id, &cmd, params.clone());
     if outcome.is_ok()
         && let Some(before) = held_flatten
@@ -2017,6 +2027,11 @@ fn remember_convert_profile(ctx: &egui::Context, result: &ParamResult) {
     if restored {
         set_saved_value(ctx, &id, Some(saved));
     }
+}
+
+fn held_convert_flatten_memory(app: &PhotocraftApp, command: &str, fields: &DialogFields) -> Option<Option<Value>> {
+    (command == CONVERT_PROFILE && fields.bool(CONVERT_FLATTEN_ENABLED) == Some(false))
+        .then(|| app.session.prefs().dialogs.get(CONVERT_PROFILE).and_then(|memory| memory.get("flatten")).cloned())
 }
 
 /// A disabled form sends false, but #14260's committed-command memory must retain the held choice.

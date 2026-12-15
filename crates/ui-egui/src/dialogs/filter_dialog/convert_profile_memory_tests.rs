@@ -245,3 +245,42 @@ fn conversion_preview_preserves_live_scratch_and_cache_settings() {
     assert!(!app.session.prefs().dialogs.contains_key(COMMAND), "preview memory belongs to the throwaway session");
     app.session.edit_prefs(|prefs| prefs.scratch_disks.disks.clear());
 }
+
+#[test]
+fn confirmed_rasterize_choice_beats_the_older_engine_fallback() {
+    let mut app = app();
+    document(&mut app, "rgb");
+    app.session.edit_prefs(|prefs| {
+        prefs.dialogs.insert(COMMAND.into(), json!({"rasterizePlaced": true}));
+    });
+    let (id, fields) = opened(&mut app);
+    assert_eq!(fields["rasterizePlaced"], true, "without form memory, keep the engine fallback");
+    set(&mut app, id, "profile", json!("display-p3"));
+    set(&mut app, id, "rasterizePlaced", json!(false));
+    let ctx = app.ctx().clone();
+    let history = app.session.active().unwrap().history.past_len();
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    passes(&mut app);
+    assert_eq!(app.session.active().unwrap().history.past_len(), history + 1);
+    assert_eq!(app.session.prefs().dialogs[COMMAND]["rasterizePlaced"], true, "engine preference remains a fallback");
+    let (id, fields) = opened(&mut app);
+    assert_eq!(fields["rasterizePlaced"], false, "retain the newer successful dialog choice");
+    cancel(&mut app, id);
+}
+
+#[test]
+fn unmeasured_profile_uses_hosted_choice_but_measured_destination_still_wins() {
+    let mut app = app();
+    app.session.edit_prefs(|prefs| {
+        prefs.dialogs.insert(COMMAND.into(), json!({"profile": "display-p3", "destinations": {"Rgb": "working-gray"}}));
+    });
+    let mut form = DialogFields::new();
+    form.set("profile", FieldValue::Text("adobe-rgb-compat".into()));
+    set_saved_value(&app.ctx().clone(), &SaveKey::named(crate::dialogs::params::memory_scope(COMMAND)), Some(form));
+    for (mode, expected) in [("multichannel", "adobe-rgb-compat"), ("rgb", "working-gray")] {
+        document(&mut app, mode);
+        let (id, fields) = opened(&mut app);
+        assert_eq!(fields["profile"], expected, "{mode}");
+        cancel(&mut app, id);
+    }
+}
