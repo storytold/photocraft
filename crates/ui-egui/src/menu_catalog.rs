@@ -536,6 +536,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     // ids stay registered for automation; the shortcuts list shows this one toggle name.
     (&["Type"], "Convert Point and Paragraph Text", None, "type.convertTextShape"),
     (&["Type"], "Warp Text…", None, "type.warpText"),
+    (&["Type"], "Match Font…", None, "type.matchFont"),
     (&["Type"], "---", None, "---"),
     (&["Type", "Font Preview Size"], "Small", None, "type.fontPreviewSize.small"),
     (&["Type", "Font Preview Size"], "Medium", None, "type.fontPreviewSize.medium"),

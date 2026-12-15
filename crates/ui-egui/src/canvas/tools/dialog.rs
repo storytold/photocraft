@@ -15,6 +15,7 @@ use craft::ui::runtime::sampler::{self, CanvasGesture};
 use super::{FamilyTool, ToolScope};
 use crate::canvas::document_display::CanvasHost;
 use crate::dialogs::canvas_input::{self, DialogPick};
+use crate::dialogs::match_font_ui;
 use crate::pattern_fill_ui::{self, PhaseDrag};
 use crate::state::Tool;
 
@@ -129,6 +130,8 @@ impl CanvasTool for DialogTool<'_> {
                     state.phase = pattern_fill_ui::press(app, at);
                     (state.phase.is_some(), false)
                 }
+                // Every press is the box's while Match Font is open: the window is modal.
+                DialogPick::MatchFontBox => (match_font_ui::press(app, at, match_font_ui::reach(cx, pointer.pos)), false),
             }
         });
         if !took {
@@ -170,6 +173,7 @@ impl CanvasTool for DialogTool<'_> {
             DialogPick::SatinDrag => {
                 canvas_input::drag_satin(app, false, total);
             }
+            DialogPick::MatchFontBox => match_font_ui::drag(app, at),
             DialogPick::PatternPhase => {
                 // `false`: a pick change, an unlink or an outside phase change ended the gesture.
                 if let Some(mut drag) = state.phase.take()
@@ -198,6 +202,9 @@ impl CanvasTool for DialogTool<'_> {
             if let Some(drag) = state.phase.take() {
                 pattern_fill_ui::release(app, drag, at);
             }
+            if pick == DialogPick::MatchFontBox {
+                match_font_ui::release(app, at);
+            }
             canvas_input::release(app, pick);
         });
         self.state.press = None;
@@ -205,6 +212,9 @@ impl CanvasTool for DialogTool<'_> {
     }
 
     fn cancel(&mut self, _reason: CancelReason, _cx: &mut ToolContext<'_>) {
+        if self.pick == DialogPick::MatchFontBox {
+            self.scope.with_app(match_font_ui::cancel_drag);
+        }
         *self.state = DialogTools::default();
     }
 
@@ -215,14 +225,27 @@ impl CanvasTool for DialogTool<'_> {
     /// The drags that move content (the pattern's phase, a shadow's or Satin's offset, a gradient's offset) follow every move from
     /// the press, so a move of a pixel or two moves it, as production's dialog drags; none of them reads a click.
     fn takes_every_move(&self) -> bool {
-        self.state.press.is_some() && matches!(self.pick, DialogPick::PatternPhase | DialogPick::ShadowDrag | DialogPick::SatinDrag | DialogPick::GradientDrag)
+        self.state.press.is_some()
+            && matches!(
+                self.pick,
+                DialogPick::PatternPhase | DialogPick::ShadowDrag | DialogPick::SatinDrag | DialogPick::GradientDrag | DialogPick::MatchFontBox
+            )
     }
 
-    fn paint(&self, _draw: &Draw<'_>, _cx: &ToolContext<'_>) {}
+    /// Match Font's box and the veil around it.
+    fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
+        if self.pick == DialogPick::MatchFontBox {
+            self.scope.with_app(|app| match_font_ui::paint(app, draw, cx));
+        }
+    }
 
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
         if cx.precise() && samples(self.pick) {
             return Cursor::Painted(PaintedCursor::Crosshair);
+        }
+        if self.pick == DialogPick::MatchFontBox {
+            let at = cx.pointer.as_ref().map(|pointer| (doc_point(pointer, cx), match_font_ui::reach(cx, pointer.pos)));
+            return self.scope.with_app(|app| match_font_ui::cursor(app, at.map(|(at, _)| at), at.map_or(0.0, |(_, reach)| reach)));
         }
         self.scope.with_app(|app| canvas_input::cursor(app, self.pick))
     }
