@@ -109,4 +109,14 @@ fn a_color_lookup_smart_filter_embeds_the_selected_file() {
     let params = &smart.smart_filters[0].params;
     assert_eq!(params["deviceLink"]["data"], json!(photocraft_paint::tile::b64_encode(&bytes)));
     assert!(lookup_from_params(params, None).is_ok());
+    // Exercise the document replay boundary itself with only the legitimate embedded record.
+    let original = rgb_doc(8);
+    let original = original.active().unwrap().doc.layers[0].surface().unwrap();
+    let input = original.rgba(1, 1);
+    let replay = adjust_as_filter("colorLookup", params, original, None).unwrap().unwrap();
+    let got = replay.rgba(1, 1);
+    let want = expected(&bytes, [input[0], input[1], input[2]]);
+    assert_ne!(got, input);
+    assert!(got[..3].iter().zip(want).all(|(got, want)| (got - want).abs() <= 1.0 / 255.0));
+    assert_eq!(got[3], input[3]);
 }

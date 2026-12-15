@@ -2422,10 +2422,6 @@ fn color_lookup_profile_picker_reports_the_wrong_class_without_changing_source()
     assert_eq!(history(h.state()), steps);
 }
 
-use craft::cms;
-#[path = "../../../../engine-core/src/cmd/color_lookup_profile_fixture.rs"]
-mod profile_fixture;
-
 #[test]
 fn color_lookup_picker_loads_both_valid_icc_classes_and_applies_on_ok() {
     use craft::host::{Picked, ScriptedFiles};
@@ -2445,8 +2441,8 @@ fn color_lookup_picker_loads_both_valid_icc_classes_and_applies_on_ok() {
         let steps = history(&app);
         let sample = |app: &PhotocraftApp| app.session.active().unwrap().doc.layers[0].surface().unwrap().rgba(1, 1);
         let before = sample(&app);
-        let bytes = profile_fixture::fixture(class);
-        let expected = profile_fixture::expected(&bytes, [before[0], before[1], before[2]]);
+        let bytes = crate::color_lookup_profile_fixture::fixture(class);
+        let expected = crate::color_lookup_profile_fixture::expected(&bytes, [before[0], before[1], before[2]]);
         let mut h = harness(app, egui::vec2(1100.0, 800.0));
         h.run_steps(4);
         h.get_by_role_and_label(Role::ComboBox, combo).click();

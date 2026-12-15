@@ -857,6 +857,16 @@ pub(crate) fn hdr_toning_mode_refusal(mode: photocraft_color::ColorMode) -> Opti
 /// Image › Adjustments run as a smart filter (`image.adjustments.<kind>` recorded on a smart
 /// object): the adjustment applied to a copy of `surf`. `None` for kinds or params it can't run.
 pub(crate) fn adjust_as_filter(kind: &str, p: &Value, surf: &Surface, histogram_mask: Option<&photocraft_doc::LayerMask>) -> Result<Option<Surface>> {
+    // ICC smart filters record the validated profile bytes at command time. A document's
+    // stored filter may replay only that embedded form, never request a new ICC file read.
+    if kind == "colorLookup"
+        && ["abstract", "deviceLink"]
+            .into_iter()
+            .filter_map(|key| p.get(key))
+            .any(|value| !value.is_object() || value.get("path").is_some() || value.get("data").and_then(Value::as_str).is_none_or(str::is_empty))
+    {
+        return Ok(None);
+    }
     // A Color Lookup filter re-reads its LUT `file`, a path stored in the document: followed only
     // as `doc_path` allows, else the filter can't run (like a missing file).
     let resolved;

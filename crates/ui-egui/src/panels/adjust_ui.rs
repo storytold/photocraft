@@ -148,7 +148,18 @@ pub(crate) fn picked_profile_params(picked: Picked, kind: Lookup) -> Result<Opti
 }
 
 fn ask_profile(app: &mut PhotocraftApp, layer: LayerId, kind: Lookup) {
+    use photocraft_doc::LayerContent;
+
+    let Some(owner) = app.session.active_tracked().map(|state| state.source()) else { return };
     let asked = app.ask_file(profile_request(), move |app, picked| {
+        // The command edits the active document. A reopened copy can reuse the persisted
+        // document and layer IDs, but never the original open instance's source.
+        if !app.session.active_tracked().is_some_and(|state| {
+            state.source() == owner
+                && matches!(state.doc.layer(layer).map(|layer| &layer.content), Some(LayerContent::Adjustment(Adjustment::ColorLookup { .. })))
+        }) {
+            return Ok(Value::Null);
+        }
         if let Some(params) = picked_profile_params(picked, kind)? {
             set_adjustment(app, layer, params);
         }
@@ -313,4 +324,57 @@ mod lookup_picker_tests {
         assert_eq!(adjustment(&app, layer), before);
         assert!(app.ui.status_error && app.ui.status.contains("broken.cube"));
     }
+}
+
+#[cfg(test)]
+use craft::cms;
+
+#[cfg(test)]
+#[test]
+fn profile_picker_applies_to_its_open_document_only() {
+    use std::sync::Arc;
+
+    use craft::host::ScriptedFiles;
+    use photocraft_doc::LayerContent;
+
+    let files = Arc::new(ScriptedFiles::held());
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services { files: Some(files.clone()), ..Default::default() });
+    app.run("file.new", json!({"width": 4, "height": 4, "background": "#a36c39"})).unwrap();
+    app.run("layer.newAdjustmentLayer.colorLookup", json!({})).unwrap();
+    let initial = app.session.active_tracked().unwrap();
+    let layer = initial.active_layer.unwrap();
+    let owner = initial.source();
+    let persisted_id = initial.doc.id;
+    let saved = photocraft_format::save_to_bytes(&initial.doc, &Default::default()).unwrap();
+    let bytes = crate::color_lookup_profile_fixture::fixture(cms::ProfileClass::DeviceLink);
+    let rgb = [0.6, 0.4, 0.2];
+    assert_ne!(crate::color_lookup_profile_fixture::expected(&bytes, rgb), rgb);
+
+    let has_profile = |app: &PhotocraftApp| {
+        let content = &app.session.active().unwrap().doc.layer(layer).unwrap().content;
+        matches!(content, LayerContent::Adjustment(Adjustment::ColorLookup { source: Some(source), .. }) if source.bytes.as_ref() == &bytes)
+    };
+    let answer = || files.answer(Picked::Contents(vec![("authored.icc".into(), bytes.clone())])).unwrap();
+
+    let steps = app.session.active().unwrap().history.past_len();
+    ask_profile(&mut app, layer, Lookup::DeviceLink);
+    answer();
+    app.poll_file_dialog();
+    assert!(has_profile(&app));
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1);
+
+    ask_profile(&mut app, layer, Lookup::DeviceLink);
+    app.run("file.close", json!({})).unwrap();
+    let reopened = photocraft_format::load_from_bytes(&saved).unwrap();
+    assert_eq!(reopened.id, persisted_id);
+    app.session.add_document(reopened, None);
+    let reopened = app.session.active_tracked().unwrap();
+    assert_eq!(reopened.doc.id, persisted_id, "the persisted ID alone must not admit the old result");
+    assert_ne!(reopened.source(), owner);
+    let steps = reopened.history.past_len();
+    assert!(!has_profile(&app));
+    answer();
+    app.poll_file_dialog();
+    assert!(!has_profile(&app));
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps);
 }
