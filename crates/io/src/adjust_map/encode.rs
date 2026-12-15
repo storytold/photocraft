@@ -1,5 +1,7 @@
 use craft_psd::descriptor::{Descriptor, Id, UnicodeString, Value, VersionedDescriptor};
-use photocraft_doc::adjust::{CurvePoint, HueRange, LevelsChannel, LutFormat, LutSource, ToneSpace, curve_map_outputs};
+use photocraft_doc::adjust::{
+    CurvePoint, HUE_SATURATION_COLORIZE_DEFAULTS, HUE_SATURATION_MASTER_DEFAULTS, HueRange, LevelsChannel, LutFormat, LutSource, ToneSpace, curve_map_outputs,
+};
 
 use super::{BW_KEYS, BW_TINT, clamp_i16, cube_file_name, levels_write, lut_source_for, psd_lut_format, put16, q255, rgb_desc};
 
@@ -35,20 +37,18 @@ pub(super) fn brightness_contrast(brightness: f32, contrast: f32, legacy: bool) 
     vec![(*b"brit", v), (*b"CgEd", VersionedDescriptor::new(d).to_bytes())]
 }
 
-/// Hue/Saturation payload: the master values, then the six hue ranges.
-pub(super) fn hue_saturation(hsl: [f32; 3], colorize: bool, ranges: &[HueRange; 6]) -> Vec<u8> {
+/// Hue/Saturation payload: the colorize and master values, then the six hue ranges. `hsl` is
+/// the active set, `inactive` the other one (`None`: at its defaults).
+pub(super) fn hue_saturation(hsl: [f32; 3], colorize: bool, ranges: &[HueRange; 6], inactive: Option<[f32; 3]>) -> Vec<u8> {
     let mut v = words(&[2]);
     v.push(u8::from(colorize));
     v.push(0);
-    // The colorize triplet, then the master triplet. The inactive one gets Photoshop's
-    // defaults; the colorize hue (0..360 in the model) is stored signed, -180..180.
-    let [hue, saturation, lightness] = hsl;
-    let (colorize_hsl, master) = if colorize {
-        let h = hue.rem_euclid(360.0);
-        ([if h > 180.0 { h - 360.0 } else { h }, saturation, lightness], [0.0; 3])
-    } else {
-        ([30.0, 25.0, 0.0], hsl)
-    };
+    // The colorize triplet, then the master triplet; the colorize hue (0..360 in the model) is
+    // stored signed, -180..180.
+    let (colorize_hsl, master) =
+        if colorize { (hsl, inactive.unwrap_or(HUE_SATURATION_MASTER_DEFAULTS)) } else { (inactive.unwrap_or(HUE_SATURATION_COLORIZE_DEFAULTS), hsl) };
+    let h = colorize_hsl[0].rem_euclid(360.0);
+    let colorize_hsl = [if h > 180.0 { h - 360.0 } else { h }, colorize_hsl[1], colorize_hsl[2]];
     for x in colorize_hsl.into_iter().chain(master) {
         push_i16(&mut v, x);
     }
@@ -177,9 +177,21 @@ fn percent(x: f32, lo: f32, hi: f32) -> Value {
     Value::Integer(i32::from(clamp_i16(x.clamp(lo, hi))))
 }
 
-/// Vibrance payload.
-pub(super) fn vibrance(vibrance: f32, saturation: f32) -> Vec<u8> {
-    let d = Descriptor::new("null").with("vibrance", percent(vibrance, -100.0, 100.0)).with("Strt", percent(saturation, -100.0, 100.0));
+/// Vibrance payload. Photoshop omits a key whose value is 0, so the `temperature` and `tint`
+/// keys (#18836) are written only when non-zero: a layer without them keeps its old block bytes.
+/// A layer on the current method carries `useLegacy` false (#18837); a legacy layer has no
+/// `useLegacy` key at all, the layout older files have, so its bytes stay as before.
+pub(super) fn vibrance(vibrance: f32, saturation: f32, temperature: f32, tint: f32, use_legacy: bool) -> Vec<u8> {
+    let mut d = Descriptor::new("null").with("vibrance", percent(vibrance, -100.0, 100.0)).with("Strt", percent(saturation, -100.0, 100.0));
+    if temperature != 0.0 {
+        d = d.with("temperature", percent(temperature, -100.0, 100.0));
+    }
+    if tint != 0.0 {
+        d = d.with("tint", percent(tint, -100.0, 100.0));
+    }
+    if !use_legacy {
+        d = d.with("useLegacy", Value::Boolean(false));
+    }
     VersionedDescriptor::new(d).to_bytes()
 }
 

@@ -303,6 +303,21 @@ fn channel_commands_follow_the_target() {
     assert_eq!(alpha_names(&app).len(), 1, "OK in New Channel adds a channel");
 }
 
+#[test]
+fn bitmap_disables_new_channel_in_the_panel_menu_and_refuses_creation() {
+    let mut app = app_with("rgb");
+    let ctx = app.ctx().clone();
+    assert!(enabled(&app, ChannelsCommands::NewChannel));
+
+    app.run("file.new", json!({"width": 32, "height": 24, "mode": "bitmap", "depth": 1})).unwrap();
+    assert!(!enabled(&app, ChannelsCommands::NewChannel));
+    assert!(crate::menus::invoke(&mut app, &ctx, "channel.new", json!({})).is_err());
+    apply_footer(&mut app, &ctx, ChannelsFooterButton::New, &[], Mods::default());
+
+    assert!(!app.dialog_open());
+    assert!(alpha_names(&app).is_empty());
+}
+
 /// Merge Spot Channel prints the targeted spot channel into the image and removes it: a solid blue ink over the left
 /// half turns those pixels blue and leaves the rest white.
 #[test]

@@ -1,7 +1,9 @@
 //! Progress and cancellation for calls that wait. Render Video runs on the existing blocking
 //! worker; other long commands run as engine jobs that the server polls ([`Waiter`]): the headless
 //! session's own, or the app's over the bridge.
-use super::{Arc, AutomationError, BridgeClient, CallToolResult, PhotocraftMcp, PoisonError, Value, fail, json, no_backend, ok_json};
+use super::{Arc, AutomationError, BridgeClient, CallToolResult, PhotocraftMcp, PoisonError, Value, fail_coded, json, no_backend, ok_json};
+use crate::AutomationErrorCode;
+use crate::bridge::app_reply_error;
 use crate::headless::JobPoll;
 use crate::live::Target;
 use photocraft_engine::jobs::{JobId, Started};
@@ -41,7 +43,7 @@ impl PhotocraftMcp {
         };
         match result {
             Some(Ok(value)) => ok_json(&value),
-            Some(Err(error)) => fail(error),
+            Some(Err(error)) => fail_coded(&error, error.code()),
             None => no_backend(),
         }
     }
@@ -194,15 +196,19 @@ impl PhotocraftMcp {
         step: (usize, usize),
     ) -> Result<Value, AutomationError> {
         // A UI command can start a job without naming it in its reply: the app waits on those.
-        if photocraft_engine::commands::find(&id).is_none() {
-            return client.call("engine.execute", json!({"command": id, "params": params, "wait": true})).await;
+        let app_waits = photocraft_engine::commands::find(&id).is_none();
+        let started = client.call_cancellable("engine.execute", json!({"command": id, "params": params, "wait": app_waits}), waiter.cancelled()).await?;
+        if app_waits {
+            return Ok(started);
         }
-        let started = client.call("engine.execute", json!({"command": id, "params": params, "wait": false})).await?;
         let pending = started.get("pending").and_then(Value::as_bool) == Some(true);
         let Some(job) = started.get("job").and_then(Value::as_u64).filter(|_| pending) else {
             return Ok(started);
         };
         let mut guard = Abandon { target: Target::Bridge(client.clone()), job: Some(JobId(job)) };
+        if waiter.is_cancelled() {
+            return Err(bridge_cancel(client, &mut guard, job, &id).await);
+        }
         let mut delay = Duration::from_millis(10);
         loop {
             // Race the poll against a cancel: an app slow to answer must not hold it until the call times out.
@@ -242,8 +248,8 @@ impl PhotocraftMcp {
                     // The same results the app's own waited reply gives.
                     return match state {
                         Some("done") => Ok(entry.get("result").cloned().unwrap_or(Value::Null)),
-                        Some("failed") => Err(AutomationError::App(Some(text("error")).filter(|e| !e.is_empty()).unwrap_or_else(|| "unknown error".into()))),
-                        Some("cancelled") => Err(AutomationError::App("cancelled".into())),
+                        Some("failed") => Err(app_reply_error(entry, None, "unknown error")),
+                        Some("cancelled") => Err(app_reply_error(entry, Some(AutomationErrorCode::Cancelled), "cancelled")),
                         _ => Err(AutomationError::Bridge(format!("job {job} ({id}) has an unknown state: {entry}"))),
                     };
                 }
