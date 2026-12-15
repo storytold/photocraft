@@ -30,8 +30,7 @@ fn harness() -> H {
     app.session.presets_mut().tool_presets = PRESETS
         .iter()
         .map(|(name, ratio)| ToolPreset { name: (*name).into(), tool: "crop".into(), options: json!({"toolOptions": {"crop_ratio": ratio}}) })
-        .collect::<Vec<_>>()
-        .into();
+        .collect();
     app_harness(app)
 }
 

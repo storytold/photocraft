@@ -114,7 +114,7 @@ pub(super) enum PickerEvent {
 /// Where the picker keeps, between passes, what its keys need: its popover's layer and its controls' ids from the
 /// last pass, and a preset to scroll into view.
 fn keys_id() -> egui::Id {
-    egui::Id::new("photocraft.tool-preset-picker.keys")
+    egui::Id::unique("photocraft.tool-preset-picker.keys")
 }
 
 /// What the picker keeps between passes for its keys: its popover's id, to tell whether it is the top layer, the

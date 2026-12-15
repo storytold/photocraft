@@ -123,7 +123,7 @@ fn convert_to_brush_preset_is_greyed_for_a_preset_without_a_brush() {
 
     // A preset of the Brush tool converts.
     let mut h = harness(Tool::Brush);
-    h.state_mut().session.presets_mut().tool_presets = vec![ToolPreset { name: "Row menu brush".into(), tool: "brush".into(), options: json!({}) }].into();
+    h.state_mut().session.presets_mut().tool_presets = vec![ToolPreset { name: "Row menu brush".into(), tool: "brush".into(), options: json!({}) }];
     let icon = tool_icon(&h, Tool::Brush);
     click(&mut h, icon.center(), PointerButton::Primary);
     let at = row(&h, "Row menu brush").center();
