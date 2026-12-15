@@ -864,6 +864,8 @@ mod magic_eraser_options_fields_tests;
 #[cfg(test)]
 mod menu_automate_groups_tests;
 #[cfg(test)]
+mod menu_new_adjustment_layer_tests;
+#[cfg(test)]
 mod paint_bucket_options_fields_tests;
 #[cfg(test)]
 mod paint_bucket_pattern_picker_tests;
@@ -1074,6 +1076,8 @@ mod free_transform_fill_layer_alert_tests;
 #[cfg(test)]
 mod free_transform_points_one_anchor_tests;
 #[cfg(test)]
+mod free_transform_rotate_cursor_zone_tests;
+#[cfg(test)]
 mod free_transform_smart_filter_warning_tests;
 #[cfg(test)]
 mod free_transform_smart_object_unchanged_commit_tests;
@@ -1249,6 +1253,15 @@ mod options_bar_preset_picker_tests;
 
 #[cfg(test)]
 mod type_options_style_wheel_tests;
+
+#[cfg(test)]
+mod options_bar_preset_picker_resize_tests;
+
+#[cfg(test)]
+mod options_bar_preset_picker_row_menu_tests;
+
+#[cfg(test)]
+mod options_bar_preset_picker_keyboard_tests;
 
 #[cfg(test)]
 mod gradient_behind_mode_bar_tests;
