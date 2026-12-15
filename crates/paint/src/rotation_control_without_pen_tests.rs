@@ -147,11 +147,19 @@ fn smoothing_restores_mixer_fallback_when_a_measured_zero_reading_goes_absent() 
         let mut smoother = Smoother::new(&cfg, 1.0);
         let zero = StrokePoint { rotation_present: Some(true), ..StrokePoint::new(20.0, 32.0, 0.6) };
         let absent = StrokePoint { x: 400.0, time: 32.0, rotation_present: Some(false), ..zero };
-        let mut points = Vec::new();
-        smoother.push(zero, &mut points);
-        assert_eq!(points[0].rotation_present, Some(true));
-        points.clear();
-        smoother.push(absent, &mut points);
+        // Timed smoothing lags by one sample: a step heads to the sample before the newest one.
+        // Feed each reading twice and check the steps that head to it.
+        let mut settle = |p: StrokePoint| {
+            let mut points = Vec::new();
+            smoother.push(p, &mut points);
+            points.clear();
+            smoother.push(StrokePoint { x: p.x + 200.0, time: p.time + 16.0, ..p }, &mut points);
+            points
+        };
+        let points = settle(zero);
+        assert!(!points.is_empty());
+        assert!(points.iter().all(|p| p.rotation_present == Some(true)));
+        let points = settle(absent);
         assert!(!points.is_empty());
         assert!(points.iter().all(|p| p.rotation_present == Some(false) && p.rotation == 0.0 && p.pressure_present));
         let mut builder = DabBuilder::new(&b);
@@ -161,8 +169,7 @@ fn smoothing_restores_mixer_fallback_when_a_measured_zero_reading_goes_absent() 
         }
         assert!(!dabs.is_empty());
         assert!(dabs.iter().all(|dab| dab.wet == 1.0 && dab.mix == 1.0), "absent input restores configured Wetness/Mix");
-        let mut points = Vec::new();
-        smoother.push(StrokePoint { x: 800.0, time: 64.0, ..zero }, &mut points);
+        let points = settle(StrokePoint { x: 800.0, time: 64.0, ..zero });
         assert!(!points.is_empty());
         assert!(points.iter().all(|p| p.rotation_present == Some(true) && p.rotation == 0.0));
         dabs.clear();
