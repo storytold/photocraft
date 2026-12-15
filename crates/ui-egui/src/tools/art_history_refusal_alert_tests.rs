@@ -1,7 +1,8 @@
 //! #12638: when the Art History Brush can't paint, a stroke opens the reference application's
 //! alert with OK and paints nothing: at the press for a hidden target layer, Lock All, Lock Image
 //! Pixels or a group's pixels; at the release for the source refusals (another canvas size, no
-//! source, a target layer the source state lacks). The History Brush keeps today's status bar.
+//! source, a target layer the source state lacks). The History Brush has its own alerts for
+//! these (#12850) and for its colour-mode and bit-depth refusals (#18026).
 
 use serde_json::json;
 
