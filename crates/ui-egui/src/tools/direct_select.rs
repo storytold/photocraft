@@ -332,16 +332,17 @@ pub(crate) fn path_tool(tool: Tool, mods: Mods) -> Option<PathTool> {
     }
 }
 
-/// The Pen draws the endpoint's handles and the previous outgoing handle. Let the
-/// overlay hit them on Ctrl. The overlay's pass drops it for a ⇧ press that is not on a
-/// handle, so the endpoint never seeds Shift's anchor toggle (#24011).
-pub(crate) fn pen_handle_selection(app: &PhotocraftApp) -> Option<PathSelection> {
+/// The anchors the user picked on the live Pen draft, without the endpoint
+/// fallback used to show direction handles. Only these may receive key edits.
+pub(crate) fn pen_draft_selection(app: &PhotocraftApp) -> Option<(PathSelection, KnotRef)> {
     let pen = drafted(app)?;
     let ds = &app.ui.direct_selection;
-    if ds.target == Some(PathRef::Pen) && (!ds.anchors.is_empty() || ds.segment.is_some()) && still_valid(app, ds) {
-        return None;
-    }
-    Some(PathSelection::new(Some(PathRef::Pen.key()), vec![KnotRef::new(0, pen.draft.knots.len() - 1)], None))
+    let picked = if ds.target == Some(PathRef::Pen) && still_valid(app, ds) {
+        selection(app, BezierTool::Direct)
+    } else {
+        PathSelection::new(Some(PathRef::Pen.key()), Vec::new(), None)
+    };
+    Some((picked, KnotRef::new(0, pen.draft.knots.len() - 1)))
 }
 
 /// The selection the overlay shows for `bezier`: this selection while it still holds, else none.

@@ -34,35 +34,6 @@ impl PassPointer {
     }
 }
 
-/// A ⌘/Ctrl press on the Pen draft's endpoint while the pass only showed it as selected (`BezierShown::implicit`):
-/// the overlay saw an anchor that was selected already and reported no change, so the press selects it for real.
-/// A following ⇧ press then adds to, or turns a handle of, this selection instead of finding none (#24011).
-pub(crate) fn select_pressed_pen_endpoint(
-    app: &mut PhotocraftApp,
-    shown: &crate::vector_ui::overlay::BezierShown,
-    frame: &craft::ui::runtime::pointer::PointerFrame,
-    view: &CanvasView,
-) {
-    use craft::draw::ui::pen::HandlesShown;
-    // The viewport also reports presses taken by floating panels above this anchor.
-    // A quick click can also finish in the pass that delivered the press.
-    let response = &shown.output.edit.response;
-    if !craft::ui::contract::pressed(response) && !craft::ui::contract::clicked(response) {
-        return;
-    }
-    let Some(implicit) = shown.implicit.as_ref().filter(|_| shown.output.select.is_none()) else { return };
-    let Some(press) = frame.press.filter(|p| p.button == PointerButton::Primary && view.rect.contains(p.origin)) else { return };
-    let (paths, _) = super::edit_paths(app, craft::draw::ui::pen::BezierTool::Direct);
-    let reach = craft::ui::runtime::env::Env::root_hit_reach(app.ctx());
-    if let Some(BezierHit::Anchor { path, knot, .. }) =
-        craft::draw::ui::pen::BezierOverlay::hit_test(&paths, implicit, HandlesShown::default(), view, press.origin, reach)
-        && Some(path) == implicit.path
-        && implicit.anchors.contains(&knot)
-    {
-        select(app, implicit);
-    }
-}
-
 /// Applies the reports of one overlay pass. `refs` are the refs of the `EditPath`s the pass showed
 /// (`edit_paths`); a report names its path by key, and only a key of `refs` is applied.
 pub(crate) fn apply(app: &mut PhotocraftApp, output: &BezierOutput, refs: &[PathRef], tool: Tool, mods: Mods, pointer: PassPointer) {

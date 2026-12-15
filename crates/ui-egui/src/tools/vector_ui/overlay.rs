@@ -1,4 +1,4 @@
-use craft::behavior::{CanvasView, PointerButton};
+use craft::behavior::{Buttons, CanvasView, PointerButton};
 use craft::draw::ui::pen::{AnchorsShown, BezierHit, BezierOutput, BezierOverlay, BezierTool, EditPath, HandlesShown, PathMode, PathSelection};
 use craft::keymap::Mods;
 use craft::ui::contract::{Bind, Show as _};
@@ -18,9 +18,6 @@ pub(crate) struct BezierShown {
     pub output: BezierOutput,
     /// The `PathRef` of each `EditPath` shown, in order.
     pub refs: Vec<PathRef>,
-    /// The Pen draft's endpoint selection the pass showed in place of an explicit one: it makes the endpoint's handles
-    /// hittable, but is no selection of the user's (#24011).
-    pub implicit: Option<PathSelection>,
 }
 
 /// Does `tool` draw the anchor squares of the paths it can edit? Path Selection does, and so do
@@ -178,30 +175,36 @@ pub(crate) fn show_paths(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::R
     }
     let anchors = shown.first().map_or(AnchorsShown::Hidden, |(_, _, a)| *a);
     let (refs, paths): (Vec<PathRef>, Vec<EditPath>) = shown.into_iter().map(|(r, p, _)| (r, p)).unzip();
-    let mut implicit = if app.ui.tool == Tool::Pen && tool == BezierTool::Direct { crate::direct_select::pen_handle_selection(app) } else { None };
-    let mut selection = implicit.clone().unwrap_or_else(|| overlay_selection(app, tool));
-    // A ⇧ press takes the selection as it is: the endpoint counts as selected only for a press on one of its handles, which
-    // ⇧ turns whatever is selected. A press elsewhere sees only the explicit selection (#24011).
-    if mods.shift
-        && let Some(sel) = &implicit
+    let selection = if app.ui.tool == Tool::Pen
+        && tool == BezierTool::Direct
+        && let Some((mut picked, endpoint)) = crate::direct_select::pen_draft_selection(app)
     {
-        let press = craft::ui::runtime::pointer::frame(ui.ctx()).press.filter(|p| p.button == PointerButton::Primary && view.rect.contains(p.origin));
-        if let Some(press) = press {
-            let reach = craft::ui::runtime::env::Env::root_hit_reach(ui.ctx());
-            let hit = BezierOverlay::hit_test(&paths, sel, HandlesShown::default(), view, press.origin, reach);
-            if !matches!(hit, Some(BezierHit::Handle { .. })) {
-                // The normal selection fallback also supplies the draft endpoint (#21831).
-                // Shift starts empty here because the draft has no explicit selection.
-                selection = PathSelection::new(None, Vec::new(), None);
-                implicit = None;
+        // The Pen draws the endpoint handles even when another anchor is picked.
+        // Expose those handles to the pointer, but leave anchor clicks (including
+        // Shift toggles) and keyboard edits to the real selection (#24011).
+        let pointer = craft::ui::runtime::pointer::press_state(ui.ctx());
+        let press = pointer.press.filter(|p| p.button == PointerButton::Primary && view.rect.contains(p.origin));
+        let dragging = pointer.buttons.contains(Buttons::PRIMARY) || pointer.release == Some(PointerButton::Primary);
+        if (press.is_some() || dragging) && !picked.anchors.contains(&endpoint) && !craft::ui::runtime::keys::keyed(ui.ctx()) {
+            // Keep the handle part available through the drag and release.
+            picked.anchors.push(endpoint);
+            if let Some(press) = press {
+                let reach = craft::ui::runtime::env::Env::root_hit_reach(ui.ctx());
+                let hit = BezierOverlay::hit_test(&paths, &picked, HandlesShown::default(), view, press.origin, reach);
+                if !matches!(hit, Some(BezierHit::Handle { .. })) {
+                    picked.anchors.pop();
+                }
             }
         }
-    }
+        picked
+    } else {
+        overlay_selection(app, tool)
+    };
     // Given, not bound: the paths come from the document each pass and only an edit's end (`Commit`, `Set`) changes
     // the document, so a drag's own updates are no outside change that cancels it.
     let output =
         BezierOverlay::new("Paths", Bind::given(paths), &selection).tool(tool).anchors(anchors).path_options(&app.ui.tool_options.path_options).show_at(ui, at);
-    Some(BezierShown { output, refs, implicit })
+    Some(BezierShown { output, refs })
 }
 
 /// What [`show_paths`] would show in the canvas of `doc` with no modifier held, without a pass.
