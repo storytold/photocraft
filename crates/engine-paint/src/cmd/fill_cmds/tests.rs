@@ -367,6 +367,59 @@ fn unselected_tiles_stay_shared() {
     }
 }
 
+/// A surface of `fmt` whose every sample over `r` differs from its neighbours' (deterministic).
+fn noise(fmt: photocraft_color::PixelFormat, r: Rect, seed: u32) -> Surface {
+    let n = fmt.channels();
+    let mut px = Vec::with_capacity(r.width() as usize * r.height() as usize * n);
+    for y in r.y0..r.y1 {
+        for x in r.x0..r.x1 {
+            for c in 0..n as u32 {
+                let h = (x as u32).wrapping_mul(73_856_093) ^ (y as u32).wrapping_mul(19_349_663) ^ (c + seed).wrapping_mul(83_492_791);
+                px.push((h % 1001) as f32 / 1000.0);
+            }
+        }
+    }
+    let mut s = Surface::new(fmt);
+    s.write_region(r, &px);
+    s
+}
+
+/// #9332: Fill › History reads the history state a tile at a time, with the same result as
+/// reading the whole selected area first, at each depth, through a soft selection, in a blend
+/// mode at part opacity.
+#[test]
+fn history_fill_per_tile_matches_the_area_buffer() {
+    for depth in [8, 16, 32] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 700, "height": 520, "depth": depth, "background": "white"})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let id = s.active().unwrap().active_layer.unwrap();
+        let fmt = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap().format();
+        s.edit("noise", |doc, _| {
+            *doc.layer_mut(id).unwrap().surface_mut().unwrap() = noise(fmt, Rect::new(0, 0, 700, 520), 4);
+            Ok(())
+        })
+        .unwrap();
+        let state = s.active().unwrap().history.past_len();
+        s.execute(CMD, json!({"color": "#c04020"})).unwrap();
+        s.execute("select.rect", json!({"x": 41, "y": 19, "width": 590, "height": 470, "ellipse": true, "feather": 12})).unwrap();
+        let st = s.active().unwrap();
+        let sel = st.doc.selection.clone().unwrap();
+        let area = sel.content_bounds().intersect(&st.doc.bounds());
+        let source = crate::history_source::paint_source(st, &json!({"state": state}), CMD).unwrap();
+        let mut px = vec![[0.0f32; 4]; area.width() as usize * area.height() as usize];
+        source.layer(id).unwrap().surface().unwrap().read_rgba_into(area, &mut px);
+        let mut expected = st.doc.layer(id).unwrap().surface().unwrap().clone();
+        let b = Blend { mode: BlendMode::Multiply, opacity: 0.6, keep_alpha: false, restore: true, threshold: false, mask_target: false };
+        blend_into(&mut expected, area, &Source::Pixels(area, px), Some(&sel), b).unwrap();
+
+        s.execute(CMD, json!({"contents": "history", "state": state, "mode": "multiply", "opacity": 60})).unwrap();
+        let got = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap().clone();
+        let all = Rect::new(0, 0, 700, 520);
+        assert_eq!(got.read_region(all), expected.read_region(all), "{depth}-bit");
+    }
+}
+
 #[test]
 fn injected_fill_result_reservation_failure_keeps_pixels_and_history() {
     let mut s = session();
@@ -384,4 +437,82 @@ fn injected_fill_result_reservation_failure_keeps_pixels_and_history() {
     assert_eq!(st.doc.layer(id).unwrap().surface(), Some(&before));
     assert_eq!(st.revision, revision);
     assert_eq!(st.history.past_len(), history_len);
+}
+
+/// With no selection a pattern fill covers the layer's pixels off the canvas too, rendered in one
+/// buffer: a layer reaching far past the canvas is refused with a reason instead of aborting the
+/// app on the allocation, and the layer is left as it was.
+#[test]
+fn a_pattern_fill_too_large_to_render_is_refused() {
+    let mut s = session();
+    let far = 1_000_000_000;
+    s.edit("seed", |doc, _| {
+        let surf = doc.layers[0].surface_mut().unwrap();
+        surf.write_pixel(-far, -far, &[1.0, 0.0, 0.0, 1.0]);
+        surf.write_pixel(far, far, &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let e = s.execute(CMD, json!({"contents": "pattern", "pattern": "Diagonal Lines"})).unwrap_err();
+    assert!(e.to_string().contains("working memory"), "{e}");
+    assert_eq!(px(&s, 0, 0), [0.0; 4]);
+}
+
+/// The layer of #22563: 20,000 x 20,000 px of content (6.4 GB rendered) is under the dense budget
+/// of other commands but too much for the one buffer a pattern fill renders into.
+#[test]
+fn a_pattern_fill_over_the_render_budget_is_refused_below_the_dense_budget() {
+    let mut s = session();
+    s.edit("seed", |doc, _| {
+        let surf = doc.layers[0].surface_mut().unwrap();
+        surf.write_pixel(0, 0, &[1.0, 0.0, 0.0, 1.0]);
+        surf.write_pixel(19_999, 19_999, &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    for p in [json!({"contents": "pattern", "pattern": "Diagonal Lines"}), json!({"contents": "pattern", "pattern": "Diagonal Lines", "script": "brickFill"})] {
+        let e = s.execute(CMD, p).unwrap_err();
+        assert!(e.to_string().contains("working memory"), "{e}");
+    }
+    assert_eq!(px(&s, 0, 0), [1.0, 0.0, 0.0, 1.0]);
+}
+
+/// On wasm32 the dense budget is 2 GiB and one allocation holds 2 GiB - 1: a pattern area the 4 GiB
+/// render budget admits there (16384 x 12288 px, 3 GiB) would abort in the render's allocation
+/// instead of being refused.
+#[test]
+fn the_pattern_render_budget_fits_one_allocation_of_the_target() {
+    use photocraft_io::memory::{MAX_SINGLE_ALLOCATION, WASM_MAX_SINGLE_ALLOCATION};
+    assert_eq!(pattern_render_limit(2 << 30, WASM_MAX_SINGLE_ALLOCATION), WASM_MAX_SINGLE_ALLOCATION);
+    assert_eq!(pattern_render_limit(8 << 30, i64::MAX as u64), 4 << 30);
+    assert!(MAX_PATTERN_RENDER_BYTES <= MAX_SINGLE_ALLOCATION.min(crate::allocation::MAX_DENSE_BYTES));
+}
+
+/// A pattern fill refused over its render budget while a piece floats leaves the piece floating:
+/// the drop that runs before the fill goes back with the refusal, which says the document was not
+/// changed, instead of leaving the moved pixels and a Move step behind it.
+#[test]
+fn a_refused_pattern_fill_leaves_a_floating_piece_floating() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 20_000, "height": 20_000, "background": "transparent"})).unwrap();
+    s.edit("seed", |doc, _| {
+        let surf = doc.layers[0].surface_mut().unwrap();
+        surf.write_pixel(10, 10, &[1.0, 0.0, 0.0, 1.0]);
+        surf.write_pixel(19_980, 19_980, &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 8, "y": 8, "width": 4, "height": 4})).unwrap();
+    s.execute("select.rect", json!({"x": 19_978, "y": 19_978, "width": 4, "height": 4, "mode": "add"})).unwrap();
+    s.execute("select.float", json!({"dx": 1, "dy": 0})).unwrap();
+    let st = s.active().unwrap();
+    assert!(st.floating.is_some(), "the piece floats");
+    let (doc, selection, history) = (st.doc.clone(), st.doc.selection.clone(), st.history.past_len());
+    let e = s.execute(CMD, json!({"contents": "pattern", "pattern": "Diagonal Lines"})).unwrap_err();
+    assert!(e.to_string().contains("the document was not changed"), "{e}");
+    let st = s.active().unwrap();
+    assert!(st.floating.is_some(), "the piece still floats");
+    assert!(std::sync::Arc::ptr_eq(&st.doc, &doc), "the document is unchanged");
+    assert_eq!(st.doc.selection, selection);
+    assert_eq!(st.history.past_len(), history, "no Move step");
 }

@@ -91,8 +91,8 @@ fn row(ui: &mut egui::Ui, fields: &mut DialogFields) -> egui::Response {
                     .codec(codec)
                     .commit_decimals(DECIMALS as usize)
                     .unit("°")
-                    // The reference application scrubs 1° a point of drag; craft's NumberField scrubs by its key step
-                    // (0.01 here) until it takes a scrub step of its own.
+                    // Dragging the label changes the angle by one degree per point.
+                    .scrub_step(1.0)
                     .scrub_by_label()
                     .show(ui);
                 if let Some(next) = field.value().copied().flatten() {

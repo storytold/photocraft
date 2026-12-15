@@ -160,9 +160,8 @@ fn the_exemption_follows_the_target_and_layer_each_command_really_uses() {
     s.execute("select.all", json!({})).unwrap();
     let steps = s.active().unwrap().history.entries().len();
     for (cmd, p) in [
-        // Liquify and Lens Correction take their layer from the params, never the channel.
+        // Liquify takes its layer from the params, never the channel.
         ("filter.liquify", json!({"target": {"channel": 0}, "strokes": []})),
-        ("filter.lensCorrection", json!({"target": {"channel": 0}, "scale": 100.0})),
         // Cut copies the channel it is given but clears the layer's own pixels.
         ("edit.cut", json!({"target": {"channel": 0}})),
     ] {
@@ -171,8 +170,9 @@ fn the_exemption_follows_the_target_and_layer_each_command_really_uses() {
     }
     assert_eq!(s.active().unwrap().history.entries().len(), steps, "the hidden layer is untouched");
     // The same for the filters that take a layer and never a channel, whose params are too
-    // particular to build here: Adaptive Wide Angle, Camera Raw and Vanishing Point.
-    for cmd in ["filter.adaptiveWideAngle", "filter.cameraRaw", "filter.vanishingPoint"] {
+    // particular to build here: Lens Correction (which refuses a channel target itself before the
+    // hidden check runs), Adaptive Wide Angle, Camera Raw and Vanishing Point.
+    for cmd in ["filter.lensCorrection", "filter.adaptiveWideAngle", "filter.cameraRaw", "filter.vanishingPoint"] {
         assert_eq!(photocraft_engine::hidden_target::refusal(&s, cmd, &json!({"target": {"channel": 0}})), Some(HIDDEN), "{cmd}");
     }
     // Clear does act on the targeted channel, so it goes through.

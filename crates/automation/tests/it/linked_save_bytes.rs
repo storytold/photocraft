@@ -19,8 +19,10 @@ fn a_linked_smart_object_is_not_read_into_the_bytes() {
         filter_mask: None,
         warp: None,
         stack_mode: None,
+        interpolation: Default::default(),
         perspective: None,
         vector_preview: None,
+        svgz_as_vector: false,
     };
     doc.layers.push(Layer::new("Linked", LayerContent::Smart(smart)));
     let (bytes, warnings) = files::save_bytes(&doc, "out.psd", None, &Default::default()).unwrap();
