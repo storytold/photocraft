@@ -2,7 +2,8 @@ use super::sampling::{AllLayers, sample_all_layers};
 use super::{
     BlendMode, BrushSettings, Document, EngineError, Footprint, IndexedParallelIterator, LayerId, ParallelIterator, ParallelSliceMut, PixelFormat, PointBounds,
     Rect, Region, Result, Session, Smudge, Stroke, StrokePoint, Surface, ToneRange, Value, alpha_index, apply_dab_stroke, bad, damage_json, dodge_burn, flag,
-    from_rgba_into, has_pixel_layer, json, local_sharpen, num, parse_blend, parse_brush_timed, reject_huge_stroke, run_stroke, sponge, string, targets_pixels, to_rgba,
+    from_rgba_into, has_pixel_layer, json, local_sharpen, num, parse_blend, parse_brush_timed, reject_huge_stroke, run_stroke, sponge, string, targets_pixels,
+    to_rgba,
 };
 // `smudge_mode_tests` builds a stroke through the entry point that takes no times.
 #[cfg(test)]
