@@ -1725,6 +1725,11 @@ fn artboards_to_pdf(s: &mut Session, p: &Value) -> Result<Value> {
         if !include_icc || doc.mode != ColorMode::Rgb {
             return None;
         }
+        // ICC.1 §7.2.7: page profiles declare XYZ or Lab in the original header.
+        // The CMS parse normalizes an unrecognized signature to XYZ.
+        if !matches!(bytes.get(20..24), Some(b"XYZ " | b"Lab ")) {
+            return None;
+        }
         let profile = craft_cms::Profile::parse(bytes).ok()?;
         // F32 page samples are linear, even for older documents tagged with an encoded profile.
         // This writer quantizes the existing samples; do not tag them with an unproven transfer.
