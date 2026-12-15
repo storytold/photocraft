@@ -140,11 +140,11 @@ fn a_value_past_the_range_takes_the_closest_end_with_the_alert() {
         assert_eq!(alerts(&h), [RANGE_ALERT], "{label} {typed}");
         let alert = h.get_by_role(Role::AlertDialog);
         assert!(alert.accesskit_node().label().is_some_and(|l| l.contains("Custom Grid Size")), "{label} {typed}: the alert carries the dialog's name");
-        assert_eq!(field(&h, id, key), Some(kept), "{label} {typed} takes the closest end");
         assert_eq!(grid(&h), (1, 1), "{label} {typed}: the warp waits for OK");
         alert.get_by_label("OK").click();
         h.run_steps(4);
         assert!(alerts(&h).is_empty(), "{label} {typed}: OK closes the alert");
+        assert_eq!(field(&h, id, key), Some(kept), "{label} {typed} takes the closest end");
         let ctx = h.ctx.clone();
         crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
         h.run_steps(4);
