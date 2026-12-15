@@ -35,9 +35,18 @@ pub const BRUSH_IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "tif", "tiff", "ps
 /// group (as File › Open does), an image file becomes a new brush preset with that image as its tip.
 pub fn import_brushes(app: &mut PhotocraftApp) -> Result<Value, String> {
     let exts: Vec<&str> = std::iter::once("abr").chain(BRUSH_IMAGE_EXTS.iter().copied()).collect();
-    app.pick_file_bytes_filtered(&exts, |app, name, bytes| match open(app, &name, &bytes) {
-        Some(r) => r.map(|()| Value::Null),
-        None => import_brush_image(app, &name, &bytes),
+    app.pick_file_filtered_with_path(&exts, |app, file| match file {
+        crate::file_dialog::PickedFile::Path(path) if ext(&path) == "abr" => {
+            open_path(app, &path).ok_or_else(|| tl!("Choose a brush file (.abr).").to_string())??;
+            Ok(Value::Null)
+        }
+        file => {
+            let (name, bytes) = file.read()?;
+            match open(app, &name, &bytes) {
+                Some(r) => r.map(|()| Value::Null),
+                None => import_brush_image(app, &name, &bytes),
+            }
+        }
     })
 }
 
@@ -95,6 +104,20 @@ pub fn open(app: &mut PhotocraftApp, name: &str, bytes: &[u8]) -> Option<Result<
         "kys" | "psp" => return Some(crate::kys_import::open_bytes(app, name, bytes).map(|_| ())),
         _ => return None,
     };
+    let p = source(name, bytes);
+    Some(open_with_params(app, name, cmd, what, p))
+}
+
+/// Import a native `.abr` from the selected path so the engine can apply its byte cap before
+/// reading it. The picker must provide the path; this helper does not accept caller-built paths.
+pub(crate) fn open_path(app: &mut PhotocraftApp, name: &str) -> Option<Result<(), String>> {
+    if ext(name) != "abr" {
+        return None;
+    }
+    Some(open_with_params(app, name, "brush.presets.importAbr", "brushes", json!({"path": name})))
+}
+
+fn open_with_params(app: &mut PhotocraftApp, name: &str, cmd: &'static str, what: &'static str, mut p: Value) -> Result<(), String> {
     // Trimmed like the engine trims `group`, so the clash check sees the name the import uses.
     let mut stem = std::path::Path::new(name)
         .file_stem()
@@ -108,7 +131,6 @@ pub fn open(app: &mut PhotocraftApp, name: &str, bytes: &[u8]) -> Option<Result<
         stem.truncate(stem.floor_char_boundary(photocraft_io::abr_map::MAX_GROUP_NAME_BYTES));
         stem.truncate(stem.trim_end().len());
     }
-    let mut p = source(name, bytes);
     p["group"] = json!(stem);
     if what == "brushes" {
         p["select"] = json!(true);
@@ -116,13 +138,13 @@ pub fn open(app: &mut PhotocraftApp, name: &str, bytes: &[u8]) -> Option<Result<
     // A group of the same name with the user's presets: ask before importing (#10640).
     if matches!(what, "brushes" | "gradients") {
         let held = crate::preset_group_prompt::Held { cmd, what, stem, params: p };
-        return Some(match crate::preset_group_prompt::intercept(app, held) {
+        return match crate::preset_group_prompt::intercept(app, held) {
             Ok(Some(held)) => run_import(app, held.cmd, held.what, &held.stem, held.params),
             Ok(None) => Ok(()),
             Err(e) => Err(e),
-        });
+        };
     }
-    Some(run_import(app, cmd, what, &stem, p))
+    run_import(app, cmd, what, &stem, p)
 }
 
 /// Run the import command for a preset file and report it in the status bar.
@@ -251,6 +273,29 @@ mod tests {
         assert_eq!((in_group(&app, "Kit"), in_group(&app, "Kit (2)")), (2, 2));
         assert_eq!(size(&app), Some(9.0), "the file's own brush replaced the edited one");
         assert!(prompt(&app).is_none());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn import_brushes_imports_a_small_native_abr_through_its_selected_path() {
+        use craft::host::{PickKind, Picked, ScriptedFiles};
+        use craft_psd::abr::{LegacyBrush, LegacyTip, write_v12};
+
+        let dir = tempfile::tempdir().unwrap();
+        let small = dir.path().join("Small.abr");
+        let brush = LegacyBrush {
+            name: "Tip".into(),
+            spacing: 25,
+            anti_alias: true,
+            tip: LegacyTip::Computed { diameter: 9, hardness: 100, angle: 0, roundness: 100 },
+        };
+        std::fs::write(&small, write_v12(2, &[brush], true).unwrap()).unwrap();
+        let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![small.clone()])]));
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services { files: Some(files.clone()), ..Default::default() });
+        import_brushes(&mut app).unwrap();
+        assert_eq!(files.requests().last().map(|request| request.kind), Some(PickKind::Open));
+        app.poll_file_dialog();
+        assert!(app.session.tools.presets.iter().any(|preset| preset.group == "Small" && preset.name == "Tip"));
     }
 
     /// The same prompt guards a gradient group: `Fire.grd` again asks, Cancel imports nothing,

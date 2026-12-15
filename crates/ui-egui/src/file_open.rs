@@ -339,8 +339,15 @@ impl PhotocraftApp {
             return Ok(Vec::new());
         }
         // Documents opening in the background are read on the worker too (a 2 GB PSB read
-        // would block the window). Preset files (brushes, gradients) go the usual way.
+        // would block the window). ABR imports use their own bounded reader below.
         let ext = std::path::Path::new(path).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        // ABR imports have their own bounded file reader. Keep a native path selected in the
+        // picker instead of loading the whole file here before the engine applies that limit.
+        if ext == "abr"
+            && let Some(result) = crate::preset_files_ui::open_path(self, path)
+        {
+            return result.map(|()| Vec::new());
+        }
         if self.background_jobs && !crate::preset_files_ui::PRESET_EXTS.contains(&ext.as_str()) {
             crate::jobs_ui::start_open(
                 self,
