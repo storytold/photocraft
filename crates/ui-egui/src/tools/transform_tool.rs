@@ -43,7 +43,7 @@ pub use begin::{
 };
 pub(crate) use begin::{begin_content_aware, begin_from_controls, begin_path_target};
 use clip::ClipSource;
-pub(crate) use commit::{SAVE_FOR_WEB, committing};
+pub(crate) use commit::{SAVE_FOR_WEB, TASK_BAR_CLICK, committing};
 pub use commit::{apply_click, auto_commit, cancel, commit, end_if_left, follow_edits, intercept, is_enabled, on_job_event};
 #[cfg(test)]
 pub(crate) use draw::styled_composite;

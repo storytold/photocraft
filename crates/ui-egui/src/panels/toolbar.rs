@@ -38,6 +38,9 @@ mod toolbar_flyout_mark_tests;
 #[path = "toolbar_quick_mask_icon_tests.rs"]
 mod toolbar_quick_mask_icon_tests;
 #[cfg(test)]
+#[path = "toolbar_quick_mask_tooltip_tests.rs"]
+mod toolbar_quick_mask_tooltip_tests;
+#[cfg(test)]
 #[path = "toolbar_rotate_view_reset_tests.rs"]
 mod toolbar_rotate_view_reset_tests;
 #[cfg(test)]
@@ -243,11 +246,18 @@ pub(super) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<Sour
     })
 }
 
-/// A rail button that runs Edit in Quick Mask Mode and shows which areas the active mask marks.
+/// A rail button that runs Edit in Quick Mask Mode and shows which areas the active mask marks. While the active
+/// document is in Quick Mask its tooltip and accessible name read "Exit Quick Mask Mode", whichever areas the colour
+/// marks, as the reference application's do (#19870); the command, its shortcut and the Select menu item keep their
+/// own name.
 fn quick_mask_button(app: &PhotocraftApp, ui: &mut egui::Ui) {
     let state = QuickMaskState::of(app);
     let tools = [RailTool::new(0_u8, CommandRef::new(QUICK_MASK)).icon(state.icon())];
-    let _ = FlyoutButton::new(&tools, &0).id_salt("quick-mask").selected(state != QuickMaskState::Off).show(ui);
+    let mut button = FlyoutButton::new(&tools, &0).id_salt("quick-mask").selected(state != QuickMaskState::Off);
+    if state != QuickMaskState::Off {
+        button = button.button_title(tl!("Exit Quick Mask Mode"));
+    }
+    let _ = button.show(ui);
 }
 
 /// The footer's "Add or generate images" button (#16880): the picture-and-plus icon with the tool flyout's
