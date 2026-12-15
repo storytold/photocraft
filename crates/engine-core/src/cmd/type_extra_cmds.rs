@@ -16,8 +16,8 @@ use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, explicit_layer, layer_param};
 use crate::type_cmds::{
-    apply_char_props, check_text_unlocked, format_targets, has_format_target, is_auto_named, layer_name, refresh_at, replace_text, style_paragraphs,
-    style_range, typed_name, with_text_targets,
+    apply_char_props, check_text_unlocked, format_targets, has_format_target, is_auto_named, is_restored_provisional, layer_name, refresh_at, replace_text,
+    style_paragraphs, style_range, typed_name, with_text_targets,
 };
 use crate::{EngineError, Result, Session};
 
@@ -89,10 +89,11 @@ pub fn with_text<R>(s: &mut Session, p: &Value, label: &str, f: impl FnOnce(&mut
     let typed = typed_name(s, id);
     // The Type tool's provisional "Layer N" stays until the commit names the layer (#12047).
     let provisional = s.active().is_some_and(|d| d.provisional_names.contains(&id));
+    let given = s.active().and_then(|d| d.provisional_given.get(&id)).cloned();
     s.edit(label, |doc, _| {
         let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-        let auto_named = !provisional && is_auto_named(l, typed.as_deref());
+        let auto_named = !provisional && (is_auto_named(l, typed.as_deref()) || is_restored_provisional(l, given.as_deref(), typed.as_deref()));
         let LayerContent::Text(t) = &mut l.content else {
             return Err(EngineError::Other(format!("layer {} is {} {} layer, not a type layer", id.0, l.content.article(), l.content.kind_name())));
         };
@@ -1150,7 +1151,16 @@ fn reset_character(s: &mut Session, p: &Value) -> Result<Value> {
             _ => return Err(bad(format!("size must be between {} and {} pt", crate::type_cmds::TYPE_SIZE_MIN_PT, crate::type_cmds::TYPE_SIZE_MAX_PT))),
         },
     };
+    let as_shown = p.get("metricsAsShown").and_then(Value::as_bool) == Some(true);
     let ids = with_text_targets(s, p, "Set Type Style", |t, _| {
+        let size = if as_shown { size / t.shown_scale() } else { size };
+        if !(size.is_finite() && (crate::type_cmds::TYPE_SIZE_MIN_PT..=crate::type_cmds::TYPE_SIZE_MAX_PT).contains(&f64::from(size))) {
+            return Err(bad(format!(
+                "the shown size converts to {size} pt on a scaled layer, outside {} to {} pt",
+                crate::type_cmds::TYPE_SIZE_MIN_PT,
+                crate::type_cmds::TYPE_SIZE_MAX_PT
+            )));
+        }
         let n = t.text.len();
         style_range(t, 0, n, &|st| {
             *st = photocraft_doc::text::CharStyle { size_pt: size, language: st.language.clone(), ..Default::default() };
@@ -1318,7 +1328,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "type.resetCharacter",
             "Reset Character",
             &[],
-            r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"size":pt? (0.1..=1296, the Type tool's size option; default 12)} (every character setting back to its default; Sharp anti-aliasing as a second state when it changes)"##,
+            r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"size":pt? (0.1..=1296, the Type tool's size option; default 12),"metricsAsShown":bool=false (size is as shown, after each layer's transform scale)} (every character setting back to its default; Sharp anti-aliasing as a second state when it changes)"##,
             has_format_target,
             reset_character
         ),
