@@ -126,13 +126,17 @@ pub(crate) fn opacity_grey(opacity: f32) -> Srgba {
 /// the foreground and background colours, which would give a stop added on the line their opacity.
 fn opacity_view(value: &LineGradient) -> LineGradient {
     let color = value.stops.opacity_stops().iter().map(|s| ColorStop::new(s.location, opacity_grey(s.opacity))).collect();
-    LineGradient::new(value.line, GradientStops::new(color))
+    let mut view = LineGradient::new(value.line, GradientStops::new(color));
+    view.aspect_ratio = value.aspect_ratio;
+    view
 }
 
 /// The gradient an edit of [`opacity_view`] stands for: `value`'s colour stops, the line and opacity stops of `shown`.
 fn from_opacity_view(value: &LineGradient, shown: &LineGradient) -> LineGradient {
     let opacity = shown.stops.color.iter().map(|s| OpacityStop::new(s.location, 1.0 - s.color.r.clamp(0.0, 1.0))).collect();
-    LineGradient::new(shown.line, GradientStops::with_opacity(value.stops.color.clone(), opacity))
+    let mut edited = LineGradient::new(shown.line, GradientStops::with_opacity(value.stops.color.clone(), opacity));
+    edited.aspect_ratio = shown.aspect_ratio;
+    edited
 }
 
 /// The shared selection as [`opacity_view`] names it: an opacity stop is its colour stop there, any other none.
@@ -155,14 +159,15 @@ fn point(p: [f32; 2]) -> Point {
     Point::new(f64::from(p[0]), f64::from(p[1]))
 }
 
-/// `gradient.fill.set` params for `value` on `layer`: the line in document pixels and the stops, and the gesture
-/// `gesture` names, when the edit is one of the reference's.
+/// `gradient.fill.set` params for `value` on `layer`: the line in document pixels, the stops and the elliptical ratio
+/// (#18676), and the gesture `gesture` names, when the edit is one of the reference's.
 fn set_params(layer: LayerId, value: &LineGradient, gesture: Option<cmds::Gesture>) -> Value {
     let at = |p: Point| [p.x as f32, p.y as f32];
     let mut p = stops::fill_params(&value.stops);
     p["layer"] = json!(layer.0);
     p["from"] = json!(at(value.line.start));
     p["to"] = json!(at(value.line.end));
+    p["aspectRatio"] = json!(value.aspect_ratio);
     if let Some(gesture) = gesture {
         p["gesture"] = json!(gesture.param());
     }
@@ -174,7 +179,8 @@ fn set_params(layer: LayerId, value: &LineGradient, gesture: Option<cmds::Gestur
 /// act on: a drag of a midpoint is that gesture even where it leaves the gradient as it was. A `Set` is a key, or a
 /// click beside the line that adds a stop (`clicked`: the pass has a pointer press or release). Only that click and Delete
 /// or Backspace on a stop were measured, so any other `Set` (Insert and Cmd/Ctrl+Enter add a stop, the arrows move a
-/// part) is `None`, as is an edit that is none of the gestures; its state keeps the name it had.
+/// picked midpoint) is `None`, as is an edit that is none of the gestures; its state keeps the name it had. An arrow's
+/// turn is named by the caller.
 fn gesture(event: &EditEvent<LineGradient>, picked: Option<LinePart>, clicked: bool) -> Option<cmds::Gesture> {
     let (before, after, dragged) = match event {
         EditEvent::Commit { before, after, .. } => (before.same()?, after, true),
@@ -194,6 +200,10 @@ fn gesture(event: &EditEvent<LineGradient>, picked: Option<LinePart>, clicked: b
     }
     if !dragged {
         return None;
+    }
+    // The ratio handle's drag records its state even where it leaves the ratio as it was (an outward drag, #18676).
+    if after.aspect_ratio != before.aspect_ratio || picked == Some(LinePart::AspectRatio) {
+        return Some(cmds::Gesture::ChangeEllipticalRatio);
     }
     let (start, end) = (after.line.start != before.line.start, after.line.end != before.line.end);
     match (start, end) {
@@ -277,8 +287,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect, host: CanvasH
         .and_then(|(_, params)| edited_fill(app, &layer, canvas, cmds::SET, &params))
         .unwrap_or(committed);
     let (start, end) = photocraft_compose::gradient_fill::fill_handles(&fill, frame)?;
-    let Fill::Gradient { style, reverse, .. } = &fill else { return None };
-    let value = LineGradient::new(GradientLine::new(point(start), point(end)), stops::of_fill(&fill));
+    let Fill::Gradient { style, reverse, aspect_ratio, .. } = &fill else { return None };
+    let mut value = LineGradient::new(GradientLine::new(point(start), point(end)), stops::of_fill(&fill));
+    value.aspect_ratio = *aspect_ratio;
     let sampler = stops::sampler(app.session.tools.foreground, app.session.tools.background);
     bind_document(app.session.active().map(|s| s.doc.id));
     let held = held_selection(layer.id, &value.stops);
@@ -305,6 +316,11 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect, host: CanvasH
     // A colour stop dragged 100 px off the line, or past an end, is removed (#17498); a Shift-drag from a handle, the
     // line or a stop draws a new Gradient Fill layer instead of editing this one (#17500).
     overlay = overlay.tear_off_distance(TEAR_OFF).shift_draws_line();
+    // Left and Right turn the gradient about its start, 1 degree (15 with Shift), and Up and Down do nothing (#18678).
+    overlay = overlay.arrows_turn();
+    // Radial and Diamond show the elliptical ratio handle on their outline, and Diamond's outline is that circle or
+    // ellipse (#18676); the overlay keeps the other styles as they are.
+    overlay = overlay.elliptical();
     let clicked = ui.input(|i| i.pointer.any_pressed() || i.pointer.any_released());
     let out = overlay.show_at(ui, at);
     new_line(app, ui, out.line_draw.as_ref());
@@ -313,7 +329,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect, host: CanvasH
         let moves = |part| part == LinePart::Line || (part == LinePart::Start && *style == GradientStyle::Radial);
         let hover = match out.hovered {
             Some(part) if moves(part) => Some(PaintedCursor::pointer_tool(PointerGlyph::Arrow, crate::icons::tool_icon(Tool::Move)).into()),
-            Some(LinePart::Start | LinePart::End | LinePart::Stop(_) | LinePart::Midpoint(_)) => Some(CursorIcon::Default.into()),
+            Some(LinePart::Start | LinePart::End | LinePart::Stop(_) | LinePart::Midpoint(_) | LinePart::AspectRatio) => Some(CursorIcon::Default.into()),
             _ => None,
         };
         if let Some(hover) = hover {
@@ -349,8 +365,13 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect, host: CanvasH
     let events = &out.edit.events;
     match events.ended() {
         Some(event @ (EditEvent::Commit { after, .. } | EditEvent::Set { after, .. })) => {
-            // The gestures name colour stops: an edit of the opacity stops records Edit Gradient Fill (not measured).
-            let gesture = if opacity { None } else { gesture(event, out.picked, clicked) };
+            // An arrow's turn is Change gradient angle (#18678). The other gestures name colour stops: an edit of the
+            // opacity stops records Edit Gradient Fill (not measured).
+            let gesture = match (out.turned, opacity) {
+                (true, _) => Some(cmds::Gesture::ChangeGradientAngle),
+                (false, true) => None,
+                (false, false) => gesture(event, out.picked, clicked),
+            };
             if let Err(error) = app.run(cmds::SET, set_params(layer.id, &unview(after), gesture)) {
                 app.ui.status = error;
                 app.ui.status_error = true;
@@ -395,3 +416,19 @@ mod canvas_alt_stop_color_tests;
 #[cfg(test)]
 #[path = "canvas_radial_handles_tests.rs"]
 mod canvas_radial_handles_tests;
+
+#[cfg(test)]
+#[path = "canvas_angle_layout_tests.rs"]
+mod canvas_angle_layout_tests;
+
+#[cfg(test)]
+#[path = "canvas_arrow_rotate_tests.rs"]
+mod canvas_arrow_rotate_tests;
+
+#[cfg(test)]
+#[path = "canvas_elliptical_ratio_tests.rs"]
+mod canvas_elliptical_ratio_tests;
+
+#[cfg(test)]
+#[path = "canvas_control_sizes_tests.rs"]
+mod canvas_control_sizes_tests;

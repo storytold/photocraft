@@ -203,6 +203,9 @@ pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabl
     if let Some(on) = japanese_rows_enabled(app, id) {
         return Some(on);
     }
+    if let Some(offered) = opentype_offered(app, id) {
+        return Some(offered && engine_enabled());
+    }
     if !handles(id) && !wraps(id) {
         return None;
     }
@@ -347,6 +350,11 @@ fn type_checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     if let Some(k) = id.strip_prefix("type.orientation.") {
         return Some(t.is_some_and(|t| (t.orientation == photocraft_doc::text::Orientation::Vertical) == (k == "vertical")));
     }
+    // The reference shows Justification Alternates unchecked in every state measured, also with
+    // `jalt` on (#18313).
+    if id == "type.openType.justificationAlternates" {
+        return Some(false);
+    }
     // Proportional Metrics reads checked in every state measured, with no document open too: the
     // text is always set proportionally, and the row is greyed (#18312).
     if id == photocraft_engine::type_extra_cmds::PROPORTIONAL_METRICS_COMMAND {
@@ -363,7 +371,27 @@ fn type_checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     if let Some(form) = id.strip_prefix("type.openType.").and_then(photocraft_engine::type_extra_cmds::JapaneseForm::from_id) {
         return Some(photocraft_engine::type_extra_cmds::japanese_form_at(t, start) == form);
     }
-    let tag = match id.strip_prefix("type.openType.")? {
+    let tag = opentype_tag(id.strip_prefix("type.openType.")?)?;
+    // Kana and Roman Italics write only Japanese runs, and the command's direction reads the first
+    // Japanese run of the range it writes. The row reads that same run, so a mixed-language
+    // selection, or a bare caret on a layer whose first run is English, can't show a state the
+    // click then contradicts (#18312 review). Outside an inline edit the click writes every selected
+    // type layer, so the row asks the engine with the params the click sends: the first Japanese run
+    // in target order, not only the active layer's.
+    if matches!(id, "type.openType.kana" | "type.openType.romanItalics") {
+        if app.ui.text_edit.is_none() {
+            let params = crate::type_tool::formatting_params(app)?;
+            return Some(photocraft_engine::type_extra_cmds::japanese_feature_current(&app.session, &params, tag).ok().flatten().unwrap_or(false));
+        }
+        let [a, b] = crate::type_tool::target(app).and_then(|(_, range)| range).unwrap_or([0, t.text.chars().count()]);
+        return Some(photocraft_engine::type_extra_cmds::japanese_feature_state(t, a, b, tag).unwrap_or(false));
+    }
+    Some(photocraft_engine::type_extra_cmds::feature_on_at(t, start, tag))
+}
+
+/// The OpenType tag a Type › OpenType toggle row (the part of its id after `type.openType.`) turns on.
+fn opentype_tag(key: &str) -> Option<&'static str> {
+    Some(match key {
         "standardLigatures" => "liga",
         "contextualAlternates" => "calt",
         "discretionaryLigatures" => "dlig",
@@ -377,16 +405,60 @@ fn type_checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         "kana" => photocraft_engine::type_extra_cmds::KANA_FEATURE_TAG,
         "romanItalics" => photocraft_engine::type_extra_cmds::ROMAN_ITALIC_FEATURE_TAG,
         set => stylistic_set_tag(set.strip_prefix("stylisticSets.set")?)?,
-    };
-    // Kana and Roman Italics write only Japanese runs, and the command's direction reads the first
-    // Japanese run of the range it writes. The row reads that same run, so a mixed-language
-    // selection, or a bare caret on a layer whose first run is English, can't show a state the
-    // click then contradicts (#18312 review).
-    if matches!(id, "type.openType.kana" | "type.openType.romanItalics") {
-        let [a, b] = crate::type_tool::target(app).and_then(|(_, range)| range).unwrap_or([0, t.text.chars().count()]);
-        return Some(photocraft_engine::type_extra_cmds::japanese_feature_state(t, a, b, tag).unwrap_or(false));
+    })
+}
+
+/// The tags of the Type › OpenType toggle rows besides the Numerals, Stylistic Sets and Japanese form ones, with
+/// `clig`, which Standard Ligatures also stands for.
+const OPENTYPE_ROW_TAGS: [&str; 13] = [
+    "liga",
+    "clig",
+    "calt",
+    "dlig",
+    "swsh",
+    "onum",
+    "salt",
+    "titl",
+    "ornm",
+    "ordn",
+    "frac",
+    photocraft_engine::type_extra_cmds::KANA_FEATURE_TAG,
+    photocraft_engine::type_extra_cmds::ROMAN_ITALIC_FEATURE_TAG,
+];
+
+/// Whether a Type › OpenType row is available for the run its checkmark reads (the selection start while editing,
+/// else the layer's first run), when that run has a language: the run's face must offer the row's feature for the
+/// run's script and language (#18314). A face that offers no feature any row sets for that language greys every
+/// row, so the submenu is greyed as a whole; Numerals › Default stays available otherwise. `None` leaves the row to
+/// the engine: other ids, Kana and Roman Italics, no type layer, a run with no language, a missing font, or while the
+/// font scan still runs.
+fn opentype_offered(app: &PhotocraftApp, id: &str) -> Option<bool> {
+    use photocraft_engine::type_extra_cmds::{JAPANESE_FORM_TAGS, NUMERAL_FEATURE_TAGS, NumeralsStyle, STYLISTIC_SET_TAGS};
+    let key = id.strip_prefix("type.openType.")?;
+    // Kana and Roman Italics write only Japanese runs and keep their own rule over the selected layers (#18312).
+    if matches!(key, "kana" | "romanItalics") {
+        return None;
     }
-    Some(photocraft_engine::type_extra_cmds::feature_on_at(t, start, tag))
+    // `Some(None)`: a toggle row; `None`: not a row of the OpenType submenu.
+    let numerals = match key.strip_prefix("numerals.") {
+        Some(style) => NumeralsStyle::from_id(style).map(Some),
+        None => opentype_tag(key).map(|_| None),
+    }?;
+    let t = crate::type_tool::target_text(app)?;
+    let start = crate::type_tool::target(app).and_then(|(_, range)| range).map_or(0, |r| r[0]);
+    let engine = photocraft_text::try_shared()?;
+    let offered = engine.lock().unwrap_or_else(std::sync::PoisonError::into_inner).fonts.opentype_features_at(t, start)?;
+    // A run with no language keeps today's rows: the font-only result is not looked at here.
+    if !offered.by_language() {
+        return None;
+    }
+    let any_row = OPENTYPE_ROW_TAGS.iter().chain(&NUMERAL_FEATURE_TAGS).chain(&STYLISTIC_SET_TAGS).chain(&JAPANESE_FORM_TAGS).any(|tag| offered.contains(tag));
+    let row = match (numerals, key) {
+        (Some(style), _) => style.tags().iter().all(|tag| offered.contains(tag)),
+        (None, "standardLigatures") => offered.contains("liga") || offered.contains("clig"),
+        (None, key) => opentype_tag(key).is_some_and(|tag| offered.contains(tag)),
+    };
+    Some(any_row && row)
 }
 
 /// Type › OpenType's Japanese 78 / Expert / Traditional rows: enabled only when the font where the

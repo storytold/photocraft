@@ -1104,7 +1104,7 @@ impl<'a> Planner<'a> {
                 let rgb = c.to_rgb();
                 p.color = [rgb[0], rgb[1], rgb[2], c.alpha];
             }
-            Fill::Gradient { stops, opacity_stops, angle, scale, style, reverse, offset, dither, .. } => {
+            Fill::Gradient { stops, opacity_stops, angle, scale, aspect_ratio, style, reverse, offset, dither, .. } => {
                 check_gradient_stops(stops)?;
                 check_gradient_stops(opacity_stops)?;
                 p.gradient = true;
@@ -1118,6 +1118,9 @@ impl<'a> Planner<'a> {
                 // position hash, see the shader).
                 let quantum = photocraft_compose::adjustment_quantum(self.cx.depth).unwrap_or(0.0);
                 p.params[2] = [offset.0, offset.1, quantum, if *dither { 1.0 } else { 0.0 }];
+                // Fill-only perpendicular scaling. Effects also call the shader's gradient function,
+                // but their p3 holds different data and must retain the existing geometry.
+                p.params[3][0] = if aspect_ratio.is_finite() { aspect_ratio.clamp(1.0, 20.0) } else { 1.0 };
                 self.luts.set(self.luts.get() + 1);
                 if self.luts.get() > MAX_PLAN_LUTS {
                     return Err(Unsupported("too many gradient fills to plan for the GPU (composited on the CPU)".into()));

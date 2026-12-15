@@ -546,7 +546,9 @@ fn lorem_update_fonts_and_default_styles() {
     assert_eq!(s.execute("type.replaceAllMissingFonts", json!({})).unwrap()["replaced"], 1);
     assert_eq!(text(&s, id).char_runs()[0].style.font_family, photocraft_text::fonts::DEFAULT_FAMILY);
     // Default type styles: save from one layer, new layers and Load use them.
-    assert!(!s.is_enabled("type.loadDefaultTypeStyles"));
+    // #18524: Load is enabled with any open document; without saved defaults it is an error.
+    assert!(s.is_enabled("type.loadDefaultTypeStyles"));
+    assert!(s.execute("type.loadDefaultTypeStyles", json!({})).is_err(), "no saved defaults");
     s.execute("type.setStyle", json!({"size": 50, "font": "JetBrains Mono"})).unwrap();
     s.execute("type.saveDefaultTypeStyles", json!({})).unwrap();
     s.select_layer(box_id).unwrap();
