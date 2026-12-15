@@ -47,12 +47,6 @@ pub(super) fn undo_menu_label(app: &PhotocraftApp) -> Option<&'static str> {
     }
 }
 
-// Remembers whether the Type convert slot last offered "Convert to Paragraph Text" (point →
-// paragraph). Default true when no type layer has been active yet (#18338).
-thread_local! {
-    static TYPE_CONVERT_TO_PARAGRAPH: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
-}
-
 /// The Type menu convert slot's (label, enabled) and the engine command it should run.
 /// A pending Crop greys the slot like the menus it greys, until it is committed or cancelled.
 pub(crate) fn type_convert_slot(app: &PhotocraftApp) -> (String, bool) {
@@ -67,32 +61,49 @@ pub(crate) fn type_convert_command(app: &PhotocraftApp) -> &'static str {
 }
 
 fn type_convert_slot_state(app: &PhotocraftApp) -> (&'static str, bool) {
+    let active = active_type_converts_to_paragraph(app);
+    // No point or paragraph type layer is active: greyed, keeping this document's last label.
+    let to_paragraph = active.or_else(|| last_type_convert(app)).unwrap_or(true);
+    (if to_paragraph { "Convert to Paragraph Text" } else { "Convert to Point Text" }, active.is_some())
+}
+
+/// Whether the active layer is point type (`Some(true)`, it converts to paragraph) or paragraph type
+/// (`Some(false)`). `None` for anything else, path and area type included.
+fn active_type_converts_to_paragraph(app: &PhotocraftApp) -> Option<bool> {
     use photocraft_doc::LayerContent;
     use photocraft_doc::text::TextShape;
-    let Some(st) = app.session.active() else {
-        return ("Convert to Paragraph Text", false);
-    };
-    match st.active_layer.and_then(|id| st.doc.layer(id)).map(|l| &l.content) {
-        Some(LayerContent::Text(t)) => match &t.shape {
-            TextShape::Point => {
-                TYPE_CONVERT_TO_PARAGRAPH.with(|c| c.set(true));
-                ("Convert to Paragraph Text", true)
-            }
-            TextShape::Box { .. } => {
-                TYPE_CONVERT_TO_PARAGRAPH.with(|c| c.set(false));
-                ("Convert to Point Text", true)
-            }
-            // Path / area type: greyed; keep the last label (not measured beyond that).
-            TextShape::Path { .. } | TextShape::Area { .. } => {
-                let to_paragraph = TYPE_CONVERT_TO_PARAGRAPH.with(|c| c.get());
-                (if to_paragraph { "Convert to Paragraph Text" } else { "Convert to Point Text" }, false)
-            }
+    let st = app.session.active()?;
+    match &st.doc.layer(st.active_layer?)?.content {
+        LayerContent::Text(t) => match &t.shape {
+            TextShape::Point => Some(true),
+            TextShape::Box { .. } => Some(false),
+            TextShape::Path { .. } | TextShape::Area { .. } => None,
         },
-        _ => {
-            let to_paragraph = TYPE_CONVERT_TO_PARAGRAPH.with(|c| c.get());
-            (if to_paragraph { "Convert to Paragraph Text" } else { "Convert to Point Text" }, false)
-        }
+        _ => None,
     }
+}
+
+/// The last point or paragraph type layer of each open document, as [`active_type_converts_to_paragraph`] read it.
+type TypeConvertMemory = std::collections::HashMap<(photocraft_doc::DocId, u64), bool>;
+
+fn type_converts_id() -> egui::Id {
+    egui::Id::unique("last-type-convert-layers")
+}
+
+/// Records the active type layer for the Type convert slot's greyed label (#18338), and drops closed or replaced
+/// documents.
+pub(crate) fn remember_type_convert(app: &PhotocraftApp) {
+    let active = transform_document(app).zip(active_type_converts_to_paragraph(app));
+    app.ctx().data_mut(|data| {
+        let memory = data.get_temp_mut_or_default::<TypeConvertMemory>(type_converts_id());
+        memory.retain(|(document, source), _| app.session.tracked(*document).is_some_and(|live| live.source() == *source));
+        memory.extend(active);
+    });
+}
+
+fn last_type_convert(app: &PhotocraftApp) -> Option<bool> {
+    let document = transform_document(app)?;
+    app.ctx().data_mut(|data| data.get_temp_mut_or_default::<TypeConvertMemory>(type_converts_id()).get(&document).copied())
 }
 
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {

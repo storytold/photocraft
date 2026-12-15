@@ -72,6 +72,48 @@ fn non_text_keeps_the_last_type_layers_label_greyed() {
 }
 
 #[test]
+fn the_greyed_label_follows_its_own_documents_type_layer() {
+    let mut a = app(true);
+    a.run("type.create", json!({"x": 10, "y": 30, "text": "Hi", "size": 20})).unwrap();
+    a.run("type.convertToParagraphText", json!({})).unwrap();
+    a.run("layer.new.layer", json!({})).unwrap();
+    a.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    assert_eq!(convert_slot(&a).1, "Convert to Paragraph Text", "another document's type layer named the row");
+    let ctx = a.ctx().clone();
+    invoke(&mut a, &ctx, "window.document.0", json!({})).unwrap();
+    assert_eq!(convert_slot(&a).1, "Convert to Point Text");
+}
+
+#[test]
+fn a_running_job_greys_the_slot() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mut a = app(true);
+    a.run("type.create", json!({"x": 10, "y": 30, "text": "Hi", "size": 20})).unwrap();
+    let open = Arc::new(AtomicBool::new(false));
+    let gate = Arc::clone(&open);
+    a.session
+        .start_job(
+            "test.slow",
+            json!({}),
+            "Slow",
+            true,
+            move |ctx| {
+                while !gate.load(Ordering::Relaxed) {
+                    ctx.check()?;
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                Ok(())
+            },
+            |_, ()| Ok(json!({})),
+        )
+        .unwrap();
+    let enabled = convert_slot(&a).2;
+    open.store(true, Ordering::Relaxed);
+    assert!(!enabled, "the slot looks live but its command is refused while the job runs");
+}
+
+#[test]
 fn no_document_reads_convert_to_paragraph_greyed() {
     let a = app(false);
     let (id, label, enabled) = convert_slot(&a);
