@@ -648,13 +648,20 @@ const EMPTY_PACKET: &str = "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNT
 /// although OK then replaces it with the empty starting packet. An edit shows the packet OK writes
 /// for it.
 pub fn file_info_preview(xmp: Option<&str>, info: &Value) -> String {
-    // The Media pages also use this preview: apply the same validated media patch as OK.
-    let media_packet = media::edits(info).ok().and_then(|edits| media::rewrite(xmp.unwrap_or_default(), &edits).ok().flatten());
-    let xmp = media_packet.as_deref().or(xmp);
-    match xmp {
-        Some(stored) if rdf_end_tag(stored).is_none() && !stored.trim().is_empty() && !edits_file_info(&read_file_info(xmp), info) => stored.to_string(),
-        _ => write_file_info(xmp, info),
+    checked_file_info_preview(xmp, info).unwrap_or_else(|_| xmp.unwrap_or(EMPTY_PACKET).to_owned())
+}
+
+/// The all-or-nothing packet the Raw Data page can display, or the same validation failure as OK.
+pub fn checked_file_info_preview(xmp: Option<&str>, info: &Value) -> Result<String> {
+    let updated = prepare_file_info(xmp, info)?;
+    if let Some(stored) = xmp
+        && rdf_end_tag(stored).is_none()
+        && !stored.trim().is_empty()
+        && !edits_file_info(&read_file_info(xmp), info)
+    {
+        return Ok(stored.to_owned());
     }
+    Ok(updated.unwrap_or_else(|| write_file_info(xmp, info)))
 }
 
 /// Whether `info` changes any File Info field of `cur` ([`read_file_info`]), as [`write_file_info`]
@@ -746,22 +753,24 @@ pub fn write_file_info(xmp: Option<&str>, info: &Value) -> String {
     x
 }
 
-pub(super) fn file_info(s: &mut Session, p: &Value) -> Result<Value> {
+fn prepare_file_info(xmp: Option<&str>, p: &Value) -> Result<Option<String>> {
     let keys = ["title", "author", "authorTitle", "description", "keywords", "copyright", "copyrightStatus", "copyrightUrl"];
-    let xmp = s.active().ok_or(EngineError::NoDocument)?.doc.metadata.xmp.clone();
-    let base = xmp.as_deref().unwrap_or_default();
     let media = media::edits(p)?;
-    let current = read_file_info(xmp.as_deref());
+    let current = read_file_info(xmp);
     let basic_changed = keys.iter().any(|key| p.get(key).is_some_and(|v| current.get(key) != Some(v)));
-    let media_packet = media::rewrite(base, &media)?;
-    if basic_changed || media_packet.is_some() {
-        let new = if basic_changed { write_file_info(media_packet.as_deref().or(xmp.as_deref()), p) } else { media_packet.unwrap_or_default() };
-        if new != base {
-            s.edit("File Info", |doc, _| {
-                doc.metadata.xmp = Some(new.into());
-                Ok(())
-            })?;
-        }
+    let media_packet = media::rewrite(xmp.unwrap_or_default(), &media)?;
+    if basic_changed { Ok(Some(write_file_info(media_packet.as_deref().or(xmp), p))) } else { Ok(media_packet) }
+}
+
+pub(super) fn file_info(s: &mut Session, p: &Value) -> Result<Value> {
+    let xmp = s.active().ok_or(EngineError::NoDocument)?.doc.metadata.xmp.clone();
+    if let Some(new) = prepare_file_info(xmp.as_deref(), p)?
+        && new != xmp.as_deref().unwrap_or_default()
+    {
+        s.edit("File Info", |doc, _| {
+            doc.metadata.xmp = Some(new.into());
+            Ok(())
+        })?;
     }
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let mut info = read_file_info(d.doc.metadata.xmp.as_deref());

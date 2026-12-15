@@ -412,16 +412,19 @@ struct RawData {
     fields: DialogFields,
     text: String,
     pieces: Vec<String>,
+    error: Option<String>,
 }
 
 /// The Raw Data text for the Basic draft `fields`: the packet OK would write on the document
 /// packet `xmp`, built again only after the draft changed.
 fn raw_data<'a>(cache: &'a RefCell<Option<RawData>>, xmp: Option<&str>, opening: &DialogFields, fields: &DialogFields) -> Option<Ref<'a, RawData>> {
     if cache.borrow().as_ref().is_none_or(|raw| raw.fields != *fields) {
-        let packet = photocraft_engine::file_cmds::file_info_preview(xmp, &command_params(opening, fields));
-        let text = raw_data_text(&packet);
+        let (text, error) = match photocraft_engine::file_cmds::checked_file_info_preview(xmp, &command_params(opening, fields)) {
+            Ok(packet) => (raw_data_text(&packet), None),
+            Err(error) => (String::new(), Some(error.to_string())),
+        };
         let pieces = raw_pieces(&text);
-        *cache.borrow_mut() = Some(RawData { fields: fields.clone(), text, pieces });
+        *cache.borrow_mut() = Some(RawData { fields: fields.clone(), text, pieces, error });
     }
     Ref::filter_map(cache.borrow(), Option::as_ref).ok()
 }
@@ -676,6 +679,9 @@ impl StackDialog for FileInfoDialog {
                         // The text view takes the page's room and follows the dialog's size (#21953).
                         if let Some(raw) = raw_data(&self.raw, self.xmp.as_deref(), &self.opening, fields) {
                             Stack::new().fill().scroll(Scroll::both()).label(tl!("Raw Data")).show(ui, |ui, _| {
+                                if let Some(error) = &raw.error {
+                                    Notice::new(Tone::Bad, error.clone()).layout(NoticeLayout::Inline).show(ui);
+                                }
                                 for (at, piece) in raw.pieces.iter().enumerate() {
                                     let lines = piece.lines().count().max(1) as f32;
                                     Lazy::new(("file-info-raw", at), lines * RAW_LINE_ESTIMATE).show(ui, |ui| {
@@ -746,8 +752,11 @@ impl StackDialog for FileInfoDialog {
         fields.insert("category".into(), json!(self.category));
         fields.insert("camera".into(), self.camera.clone());
         fields.insert("history".into(), json!(self.history));
-        let raw = raw_data(&self.raw, self.xmp.as_deref(), &self.opening, &self.fields).map_or_else(String::new, |raw| raw.text.clone());
-        fields.insert("rawData".into(), json!(raw));
+        let raw = raw_data(&self.raw, self.xmp.as_deref(), &self.opening, &self.fields);
+        fields.insert("rawData".into(), json!(raw.as_ref().map_or("", |raw| raw.text.as_str())));
+        if let Some(error) = raw.as_ref().and_then(|raw| raw.error.as_deref()) {
+            fields.insert("rawDataError".into(), json!(error));
+        }
         fields.insert("document".into(), json!(self.document.0));
         for key in media::READ_ONLY {
             fields.insert(key.into(), self.media_info[key].clone());
@@ -769,7 +778,10 @@ impl StackDialog for FileInfoDialog {
                 self.reset_scroll = true;
                 set_saved_value(ctx, &LAST_CATEGORY, category.key.to_owned());
             }
-        } else if matches!(field, "camera" | "document" | "history" | "rawData") || field.starts_with("camera/") || media::READ_ONLY.contains(&field) {
+        } else if matches!(field, "camera" | "document" | "history" | "rawData" | "rawDataError")
+            || field.starts_with("camera/")
+            || media::READ_ONLY.contains(&field)
+        {
             return Err(FieldRefusal::ReadOnly.message(field));
         } else {
             let rows = match self.category {

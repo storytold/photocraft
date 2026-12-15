@@ -494,3 +494,76 @@ fn valid_names_and_comments_between_elements_still_format() {
     // Tab, line feed and characters up to U+10FFFF outside the excluded ranges are text.
     assert_eq!(raw_data_text("<a><b>x\ty\u{E000}\u{FFFD}\u{10000}</b></a>"), "<a>\n   <b>x\ty\u{E000}\u{FFFD}\u{10000}</b>\n</a>");
 }
+
+#[test]
+fn invalid_media_shows_no_partial_raw_data_and_correction_previews_every_edit() {
+    let mut h = harness(Some(PACKET));
+    let before = h.state().session.active().unwrap().doc.clone();
+    let history = h.state().session.active().unwrap().history.entries();
+    open(&mut h);
+    set(&mut h, "title", json!("Mixed draft title"));
+    set(&mut h, "category", json!("audioData"));
+    set(&mut h, "artist", json!("Mixed draft artist"));
+    let type_tempo = |h: &mut H, value: &str| {
+        let point = h.get_by_role_and_label(Role::TextInput, "Artist").rect().center();
+        h.hover_at(point);
+        for _ in 0..8 {
+            h.event(Event::MouseWheel {
+                source: egui::MouseWheelSource::Unknown,
+                unit: egui::MouseWheelUnit::Line,
+                delta: vec2(0.0, -3.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: Modifiers::NONE,
+            });
+            h.run_steps(1);
+        }
+        h.run_steps(6);
+        h.get_by_role_and_label(Role::TextInput, "Tempo").click();
+        h.run_steps(1);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.event(Event::Text(value.into()));
+        h.run_steps(2);
+        h.key_press(Key::Tab);
+        h.run_steps(3);
+    };
+    type_tempo(&mut h, "NaN");
+    assert_eq!(fields(&mut h)["tempo"], "NaN");
+    show_raw_data(&mut h);
+    let invalid = fields(&mut h);
+    let error = invalid["rawDataError"].as_str().expect("Raw Data exposes its validation failure");
+    assert!(error.contains("tempo") && error.contains("finite"), "{error}");
+    assert_eq!(invalid["rawData"], "");
+    assert!(shown_pieces(&h).is_empty(), "no partial XML is shown");
+    assert!(h.query_all_by(|node| node.label().as_deref() == Some(error) || node.value().as_deref() == Some(error)).next().is_some());
+    assert!(Arc::ptr_eq(&before, &h.state().session.active().unwrap().doc));
+    assert_eq!(h.state().session.active().unwrap().history.entries(), history);
+
+    h.get_by_role_and_label(Role::Button, "OK").click();
+    h.run_steps(5);
+    assert_eq!(fields(&mut h)["rawDataError"], error, "OK refuses the same draft without closing");
+    assert!(Arc::ptr_eq(&before, &h.state().session.active().unwrap().doc));
+    assert_eq!(h.state().session.active().unwrap().history.entries(), history);
+
+    set(&mut h, "category", json!("audioData"));
+    type_tempo(&mut h, "132.5");
+    show_raw_data(&mut h);
+    let valid = fields(&mut h);
+    assert!(valid.get("rawDataError").is_none());
+    let raw = valid["rawData"].as_str().unwrap();
+    for expected in ["Mixed draft title", "Mixed draft artist", "132.5"] {
+        assert!(raw.contains(expected), "{raw}");
+    }
+    assert_eq!(
+        shown_pieces(&h).join(
+            "
+"
+        ),
+        raw
+    );
+    h.get_by_role_and_label(Role::Button, "OK").click();
+    h.run_steps(5);
+    assert!(h.state().framework.dialogs.is_empty());
+    let after = h.state().session.active().unwrap();
+    assert_eq!(raw_data_text(after.doc.metadata.xmp.as_deref().unwrap()), raw);
+    assert_eq!(after.history.entries().len(), history.len() + 1);
+}
