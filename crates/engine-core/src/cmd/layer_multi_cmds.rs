@@ -24,13 +24,17 @@ use moves::link_groups;
 pub use moves::shift_surface;
 #[cfg(test)]
 pub(crate) use moves::with_links;
-pub use moves::{move_locks, move_targets, move_to, moved, moved_target, moved_wrapping, moves_mask_alone, preview_move, translate, wrapped_delta};
+pub use moves::{
+    MoveAim, move_locks, move_targets, move_to, moved, moved_target, moved_wrapping, moves_mask_alone, preview_move, split_move, translate, wrapped_delta,
+};
 pub(crate) use moves::{wrap_path, wrap_surface, wraps_linked_masks};
 pub use selection::targets;
 pub use selection::top_level;
 use selection::{doc_state, find_layers, select_all_layers, select_linked};
 pub(crate) use selection::{mask_targets, recorded_step, reselect};
 pub use selection::{select, selected, set_selection};
+pub use structure::layers_top_down;
+pub(crate) use structure::rename_name_index;
 pub(crate) use structure::{can_group_layers, check_group_depth, relink_copies};
 pub use structure::{delete_selected, duplicate_selected, duplicate_selected_with_links, group_layers, set_visible_selected};
 pub use structure::{deletion_neighbours, merges_clipping_mask};
@@ -40,6 +44,10 @@ use structure::{link_layers, lock_layers, merge_layers, rename_layer, reverse};
 
 fn has_layer(s: &Session) -> std::result::Result<(), String> {
     if selected(s).is_empty() { Err("no layer selected".into()) } else { Ok(()) }
+}
+fn can_lock(s: &Session) -> std::result::Result<(), String> {
+    has_layer(s)?;
+    crate::cmd::table::model::layer_menu::locks_available(s)
 }
 fn has_doc(s: &Session) -> std::result::Result<(), String> {
     doc_state(s).map(|_| ())
@@ -169,7 +177,7 @@ pub fn specs() -> Vec<CommandSpec> {
             &["Layer"],
             Some("Cmd+/"),
             r##"{"transparency":bool?,"pixels":bool?,"position":bool?,"artboard":bool?,"all":bool?} (selected layers; none given: toggle lock all)"##,
-            has_layer,
+            can_lock,
             lock_layers
         ),
         spec!(
@@ -177,7 +185,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Rename Layer",
             &["Layer"],
             None,
-            r##"{"layer":id?,"layers":[id]?,"name":str,"number":bool=false,"start":0..999999999=1,"digits":1..9=3} (layers: rename each listed layer; number: append a space and a zero-padded count in list order)"##,
+            r##"{"layer":id?,"layers":json?,"name":str,"number":bool=false,"start":0..999999999=1,"digits":1..9=3} (layers: a list of ids, unique names, or {name, occurrence} references; use "selected" for the selection top to bottom; occurrence is zero-based in document order; number appends a zero-padded count)"##,
             has_layer,
             rename_layer
         ),
