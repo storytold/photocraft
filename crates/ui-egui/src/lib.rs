@@ -1243,6 +1243,9 @@ mod options_bar_mode_wheel_tests;
 mod options_bar_preset_picker_tests;
 
 #[cfg(test)]
+mod options_bar_preset_picker_resize_tests;
+
+#[cfg(test)]
 mod type_options_style_wheel_tests;
 
 #[cfg(test)]
