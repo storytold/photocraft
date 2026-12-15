@@ -895,6 +895,8 @@ fn replace_adjustment_row(app: &PhotocraftApp, current: &Adjustment) -> MenuRow<
         if path != ["Layer", "New Adjustment Layer"] {
             return None;
         }
+        // Kinds the menu shows greyed for lack of a command (Clarity and dehaze, Grain) can't be a replacement.
+        photocraft_engine::commands::find(id)?;
         let kind = id.strip_prefix("layer.newAdjustmentLayer.")?;
         let caption = tl!(label).trim_end_matches('…').to_string();
         Some(Entry::new(format!("{REPLACE_ADJUSTMENT}{kind}"), caption).enabled(enabled && kind != current).into())

@@ -224,7 +224,18 @@ pub(crate) fn fired(app: &mut PhotocraftApp, f: &Fired) -> bool {
             let entries = tool_entries(app);
             let current = brush_mode_menu::current(app, app.ui.tool);
             let pencil_refuses_special_modes = app.ui.tool == Tool::Pencil && brush_mode_menu::pencil_shows_normal(app);
-            let enabled = |item: &Item| !(pencil_refuses_special_modes && matches!(item, Item::Behind | Item::Clear)) && brush_mode_menu::enabled(app, *item);
+            // Use the Classic dropdown's document table (#17530); Live gradients retain their existing shortcuts.
+            // Indexed has no restrictions in this table and keeps its separate Threshold/Dissolve gate below.
+            let gradient_greyed = app
+                .session
+                .active()
+                .filter(|_| app.ui.tool == Tool::Gradient && app.ui.tool_options.gradient_classic)
+                .map_or(&[][..], |st| photocraft_engine::new_layer::greyed_modes(&st.doc));
+            let enabled = |item: &Item| {
+                !(pencil_refuses_special_modes && matches!(item, Item::Behind | Item::Clear))
+                    && !matches!(item, Item::Blend(mode) if gradient_greyed.contains(mode))
+                    && brush_mode_menu::enabled(app, *item)
+            };
             let keys = BlendKeys::new(&entries).enabled(&enabled);
             let pick = match &current {
                 Some(c) => keys.current(c),

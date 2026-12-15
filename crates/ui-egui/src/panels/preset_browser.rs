@@ -1065,6 +1065,34 @@ fn tool_preset_row_items(presets: &[(String, String)], key: &PresetKey) -> Vec<E
     }
 }
 
+/// The row menu of the options bar's tool preset picker (#19787): New Tool Preset…, Rename Tool Preset… and Delete Tool
+/// Preset, a divider, then the Tool Presets panel's own Convert to Brush Preset, greyed as there. `presets` are the
+/// listed presets as (name, tool name); a key that names none of them has no menu.
+pub(crate) fn tool_preset_picker_row_items(presets: &[(String, String)], key: &PresetKey) -> Vec<Entry<String>> {
+    let convert = tool_preset_row_items(presets, key);
+    if convert.is_empty() {
+        return Vec::new();
+    }
+    let row = |command: ToolPresetsCommand| Entry::new(CommandRef::from(command).id.to_string(), tool_presets_title(command).to_owned());
+    let mut entries = vec![row(ToolPresetsCommand::New), row(ToolPresetsCommand::Rename), row(ToolPresetsCommand::Delete), Entry::separator()];
+    entries.extend(convert);
+    entries
+}
+
+/// Runs the row `command` of the tool preset picker's row menu for the preset `name` (#19787). The right-click applied
+/// and selected that preset, so New, Rename and Delete take the Tool Presets panel menu's paths (its dialogs and
+/// confirmation), and Convert to Brush Preset the panel row menu's.
+pub(crate) fn tool_preset_picker_row_run(app: &mut PhotocraftApp, ctx: &egui::Context, name: &str, command: &str) {
+    let panel_command =
+        [ToolPresetsCommand::New, ToolPresetsCommand::Rename, ToolPresetsCommand::Delete].into_iter().find(|known| CommandRef::from(*known).id == command);
+    if let Some(command) = panel_command {
+        let _ = tool_presets_run(app, ctx, &CommandRef::from(command));
+    } else if command == CONVERT_TO_BRUSH_PRESET && run(app, "tool.presets.convert", json!({"preset": name})).is_some() {
+        // As the panel's row menu does: the new brush preset shows in the Brushes panel.
+        let _ = crate::panels::panel_docking::show_panel(app, "brushes", Some(true));
+    }
+}
+
 /// Window › Tool Presets: a click applies the preset's tool and options. Current Tool Only lists the current tool's
 /// presets.
 pub fn tool_presets_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {

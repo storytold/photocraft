@@ -627,7 +627,8 @@ pub(crate) fn context_popup(app: &mut PhotocraftApp, tool: Tool, mods: Mods, doc
     if right_click_picker(tool) && !crate::retouch_ui::remove_pending_live(app) {
         return Some(ContextPopup::BrushPicker);
     }
-    // The Gradient tool opens its preset picker over a pixel layer, in both modes (#12013).
+    // The Gradient tool opens its preset picker, in both modes, whatever the layer but a live gradient fill, also on
+    // the pasteboard (#12013, #17508).
     if tool == Tool::Gradient && crate::gradient_ui::right_click_picks_preset(app) {
         return Some(ContextPopup::GradientPicker);
     }
