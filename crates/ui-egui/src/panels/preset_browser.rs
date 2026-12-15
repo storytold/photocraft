@@ -35,8 +35,8 @@ use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::Arc;
 
 use super::preset_panels::{
-    PickerView, PresetUi, ToolPresetsListStyle, current_tool_only, remember_current_tool_only, remember_tool_presets_list_style, run, tool_preset_sets, tool_presets,
-    tool_presets_list_style,
+    PickerView, PresetUi, ToolPresetsListStyle, current_tool_only, remember_current_tool_only, remember_tool_presets_list_style, run, tool_preset_sets,
+    tool_presets, tool_presets_list_style,
 };
 use crate::PhotocraftApp;
 use crate::state::Tool;
