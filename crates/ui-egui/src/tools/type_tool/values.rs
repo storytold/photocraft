@@ -43,6 +43,16 @@ pub(crate) fn character_rows() -> CharacterRows {
     CharacterRows::default() | CharacterRows::SUPERSCRIPT
 }
 
+/// Whether the Character panel's text is being edited (#17961): `true` with a caret or a range in a type layer's text,
+/// `false` while type layers are only selected (the kerning list greys its numbers then), `None` with no type target,
+/// where the panel edits the next layer's defaults and every row stays as it was.
+pub(crate) fn editing_text(app: &PhotocraftApp) -> Option<bool> {
+    if app.ui.text_edit.is_some() {
+        return Some(true);
+    }
+    target(app).map(|_| false)
+}
+
 /// A value that is `None` where the selection mixes.
 pub(crate) fn shown<T>(value: Option<T>) -> Mixed<T> {
     value.map_or(Mixed::Mixed, Mixed::Same)

@@ -82,6 +82,12 @@ fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
     let languages = values::language_entries();
     let mut controls = CharacterControls::new(tl!("Character"), &shown, &families, &styles).unit(unit).digits(&digits).languages(&languages);
     controls = controls.rows(values::character_rows()).font_picker(font_state.source());
+    // The size list starts with a greyed Other row; the kerning list sets 0 apart and greys its numbers unless the
+    // text is being edited (#17961).
+    controls = controls.grouped_menus(true);
+    if let Some(editing) = values::editing_text(app) {
+        controls = controls.editing_text(editing);
+    }
     if let Some(face) = &face {
         controls = controls.axes(face.view());
     }
@@ -152,6 +158,14 @@ fn type_options(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         values::apply_bar_events(app, &edits);
     });
 }
+
+#[cfg(test)]
+#[path = "character_panel_leading_auto_display_tests.rs"]
+mod character_panel_leading_auto_display_tests;
+
+#[cfg(test)]
+#[path = "character_panel_preset_lists_tests.rs"]
+mod character_panel_preset_lists_tests;
 
 #[cfg(test)]
 #[path = "character_panel_digits_tests.rs"]
