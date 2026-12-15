@@ -201,7 +201,7 @@ fn the_page_list_puts_notifications_between_workspace_and_tools() {
     assert_eq!(ids[at - 1], "workspace");
     assert_eq!(ids[at + 1], "tools");
     assert_eq!(ids.iter().filter(|id| *id == "notifications").count(), 1, "{ids:?}");
-    assert_eq!(&ids[..at], ["general", "interface", "workspace"], "{ids:?}");
+    assert_eq!(&ids[..at], ["general", "integrations", "interface", "workspace"], "{ids:?}");
     assert_eq!(&ids[at + 2..at + 5], ["historyLog", "fileHandling", "export"], "{ids:?}");
 }
 
@@ -599,7 +599,7 @@ fn searching_for_tooltips_lists_the_row_on_the_notifications_page() {
     assert_eq!(found, ["pages:1", "notifications", "row:Tooltips", "row:Rich Tooltips", "shown:true"], "{found:?}");
 }
 
-/// Searching for the page's own word lists the page with all its rows, as the fourth page.
+/// Searching for the page's own word lists the page with all its rows, as the fifth page, after Integrations.
 #[test]
 fn searching_for_notifications_lists_the_page() {
     let (mut app, _) = app_with_json(&json!({}));
@@ -609,5 +609,5 @@ fn searching_for_notifications_lists_the_page() {
         let listed = list_pages(pages, &matcher);
         listed.iter().filter(|entry| pages[entry.index].id == "notifications").map(|entry| format!("{}:all_rows={}", entry.index, entry.all_rows)).collect()
     });
-    assert_eq!(found, ["3:all_rows=true"], "{found:?}");
+    assert_eq!(found, ["4:all_rows=true"], "{found:?}");
 }
