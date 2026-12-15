@@ -41,7 +41,9 @@ fn prev_and_next_clear_search_and_reach_the_unfiltered_neighbor() {
         h.run_steps(3);
         assert_eq!(h.get_by_label("Search settings").accesskit_node().value().as_deref(), Some("grid"));
         assert_eq!(page(&h), "tools");
-        h.get_by_label(button).click();
+        // The press goes to the button itself: in this window size the open suggestion list lies over the Prev and Next
+        // column, and a pointer click there picks a suggestion instead.
+        h.get_by_label(button).click_accesskit();
         h.run_steps(3);
         assert_eq!(page(&h), expected, "{button} moves one page from Tools through the full list");
         assert!(h.get_by_label("Search settings").accesskit_node().value().as_deref().is_none_or(str::is_empty), "{button} clears the field");
