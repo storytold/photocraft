@@ -338,7 +338,7 @@ impl Headless {
             }
             this.sync_jobs();
             let mut captured: Option<Vec<u8>> = None;
-            let files = file_cmds::export_layer_channels_with(&this.session, params, |_name, bytes| {
+            file_cmds::export_layer_channels_with(&this.session, params, |_name, bytes| {
                 captured = Some(bytes.to_vec());
                 Ok(())
             })?;
@@ -358,7 +358,9 @@ impl Headless {
                     return Err(AutomationError::BadRequest("automation filesystem access is not granted: write authority is absent".into()));
                 }
             }
-            Ok(json!({"path": path, "files": files}))
+            // `path` is the file actually written; the engine's `layer.<format>` name is only the encoder's
+            // suggested file name, and a client following `files[0]` must land on the written file.
+            Ok(json!({"path": path, "files": [path]}))
         })
     }
 

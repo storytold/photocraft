@@ -861,7 +861,7 @@ impl PhotocraftApp {
     pub fn layer_export_automation(&mut self, path: &str, params: Value) -> Result<Value, String> {
         let _ = self.session.active().ok_or("no document")?;
         let mut captured: Option<Vec<u8>> = None;
-        let files = photocraft_engine::file_cmds::export_layer_channels_with(&self.session, &params, |_name, bytes| {
+        photocraft_engine::file_cmds::export_layer_channels_with(&self.session, &params, |_name, bytes| {
             captured = Some(bytes.to_vec());
             Ok(())
         })
@@ -869,7 +869,9 @@ impl PhotocraftApp {
         let bytes = captured.ok_or("the layer channel export wrote no file")?;
         let write = self.services.automation_write.as_mut().ok_or("automation write authority is not configured")?;
         write(path, &bytes)?;
-        Ok(json!({"path": path, "files": files}))
+        // `path` is the file actually written; the engine's `layer.<format>` name is only the encoder's suggested
+        // file name. A client following `files[0]` must land on the written file.
+        Ok(json!({"path": path, "files": [path]}))
     }
 }
 
