@@ -43,6 +43,9 @@ pub const HIDDEN_UNTIL_IMPLEMENTED: &[&str] = &[
     "plugIns.allowScriptsToConnect",
     "type.textEngine",
     "enhancedControls.scrubbySliderAcceleration",
+    // Nothing shows new-features content or tours yet (#17390); quiet mode keeps their saved values.
+    "notifications.whatsNew",
+    "notifications.featureOnboarding",
 ];
 
 /// Is the preference at `path` (`"section.key"`) hidden from the Preferences dialog?

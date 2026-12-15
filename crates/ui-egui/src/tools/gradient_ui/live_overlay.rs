@@ -12,10 +12,10 @@
 use std::cell::RefCell;
 
 use craft::behavior::kurbo::Point;
-use craft::behavior::{EditEvent, Mixed};
+use craft::behavior::{EditEvent, GesturePhase, Mixed};
 use craft::color_ui::gradient::{StopRows, StopRules};
 use craft::color_ui::ui::gradient::{ColorStop, GradientStops, OpacityStop, StopRef, StopRow};
-use craft::draw::ui::gradient::{GradientLine, GradientOverlay, GradientStyle as OverlayStyle, LineGradient, LinePart};
+use craft::draw::ui::gradient::{GradientLine, GradientLineDraw, GradientOverlay, GradientStyle as OverlayStyle, LineGradient, LinePart};
 use craft::theme::Srgba;
 use craft::ui::contract::{Bind, Show as _};
 use egui::{Rect, Ui};
@@ -176,7 +176,41 @@ fn gesture(event: &EditEvent<LineGradient>, picked: Option<LinePart>, clicked: b
     if pairs.any(|(a, b)| a.midpoint != b.midpoint) {
         return Some(cmds::Gesture::ChangeColorSpread);
     }
-    picked.is_some_and(|part| matches!(part, LinePart::Midpoint(_))).then_some(cmds::Gesture::ChangeColorSpread)
+    // A drag that leaves the gradient as it was is still its part's gesture: a midpoint's, or a colour stop's dragged
+    // off the line short of its tear-off and dropped where it was (#17498).
+    match picked? {
+        LinePart::Midpoint(_) => Some(cmds::Gesture::ChangeColorSpread),
+        LinePart::Stop(_) => Some(cmds::Gesture::MoveColorStop),
+        _ => None,
+    }
+}
+
+/// How far, in screen points, a dragged colour stop goes off the line, or past an end, before it is torn off: the
+/// reference application keeps it at 99 px and removes it at 100 px at 100 % zoom (#17498). Other zooms were not
+/// measured and keep today's screen distance.
+const TEAR_OFF: f32 = 100.0;
+
+/// The overlay's Shift-drag line (#17500): shown as a new Gradient Fill layer's drag while it runs, made one on its
+/// commit, nothing on its cancel. A line the overlay stopped reporting (the overlay went away mid-drag) ends with the
+/// pointer's button.
+fn new_line(app: &mut PhotocraftApp, ui: &Ui, draw: Option<&GradientLineDraw>) {
+    let point = |p: Point| [p.x as f32, p.y as f32];
+    let Some(draw) = draw else {
+        if app.canvas_tools.gradient.previews_new_line() && !ui.input(|i| i.pointer.any_down()) {
+            app.canvas_tools.gradient.end_new_line();
+        }
+        return;
+    };
+    let (from, to) = (point(draw.line.start), point(draw.line.end));
+    match draw.phase {
+        GesturePhase::Begin | GesturePhase::Update => app.canvas_tools.gradient.preview_new_line(from, to),
+        GesturePhase::Commit => {
+            app.canvas_tools.gradient.end_new_line();
+            super::tool::draw_new_line(app, from, to);
+        }
+        // Cancel, and any phase a later overlay adds: no layer.
+        _ => app.canvas_tools.gradient.end_new_line(),
+    }
 }
 
 fn fill_of(layer: &Layer) -> Option<&Fill> {
@@ -236,8 +270,22 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect) -> Option<(La
         let fg = app.session.tools.foreground;
         overlay = overlay.added_color(Srgba::rgb(fg[0], fg[1], fg[2]));
     }
+    // A colour stop dragged 100 px off the line, or past an end, is removed (#17498); a Shift-drag from a handle, the
+    // line or a stop draws a new Gradient Fill layer instead of editing this one (#17500).
+    overlay = overlay.tear_off_distance(TEAR_OFF).shift_draws_line();
     let clicked = ui.input(|i| i.pointer.any_pressed() || i.pointer.any_released());
     let out = overlay.show_at(ui, at);
+    new_line(app, ui, out.line_draw.as_ref());
+    // Delete or Backspace with the stop at an end selected deletes the layer, as one Delete Layer state (#17499). The
+    // opacity line's ends were not measured: they keep today's behaviour.
+    if out.delete_requested && !opacity {
+        if let Err(error) = app.run("layer.delete", json!({"layer": layer.id.0})) {
+            app.ui.status = error;
+            app.ui.status_error = true;
+        }
+        set_shared_selection(layer.id, None);
+        return None;
+    }
     // A selection the opacity line did not change keeps the shared one, also a colour stop it cannot show.
     let selection = match (opacity, selection == shown_selection) {
         (true, true) => held,
@@ -279,3 +327,15 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect) -> Option<(La
 #[cfg(test)]
 #[path = "canvas_shared_selection_tests.rs"]
 mod canvas_shared_selection_tests;
+
+#[cfg(test)]
+#[path = "canvas_tear_off_tests.rs"]
+mod canvas_tear_off_tests;
+
+#[cfg(test)]
+#[path = "canvas_end_stop_tests.rs"]
+mod canvas_end_stop_tests;
+
+#[cfg(test)]
+#[path = "canvas_shift_drag_tests.rs"]
+mod canvas_shift_drag_tests;

@@ -45,21 +45,26 @@ struct GeneralPage {
     reset_warning_dialogs: bool,
 }
 
-/// The Notifications page (#17388), in its order: the intro line, the System alerts info row, and the
-/// one Tooltips switch. The two text values are placeholders the window draws as its own rows and
-/// never writes back; only `showTooltips` is a preference, and it carries the merged value of the two
-/// older "Show tooltips" keys, which the page no longer shows.
+/// The Notifications page (#17388), in its order: the intro line, the System alerts info row, the
+/// one Tooltips switch, then Enable quiet mode with Rich Tooltips under it (#17389, #17390). The two
+/// text values are placeholders the window draws as its own rows and never writes back;
+/// `showTooltips` carries the merged value of the two older "Show tooltips" keys, which the page no
+/// longer shows. The draft keeps Rich Tooltips' own value while quiet mode is on, so turning quiet
+/// mode off brings it back.
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 struct NotificationsPage {
     intro: String,
     system_alerts: String,
     show_tooltips: bool,
+    quiet_mode: bool,
+    rich_tooltips: bool,
 }
 
 impl Default for NotificationsPage {
     fn default() -> Self {
-        Self { intro: String::new(), system_alerts: String::new(), show_tooltips: true }
+        let engine = prefs::Notifications::default();
+        Self { intro: String::new(), system_alerts: String::new(), show_tooltips: true, quiet_mode: engine.quiet_mode, rich_tooltips: engine.rich_tooltips }
     }
 }
 
@@ -72,6 +77,10 @@ pub(super) const NOTIFICATIONS_TOOLTIPS: &str = "notifications.showTooltips";
 pub(super) const NOTIFICATIONS_SYSTEM_ALERTS: &str = "notifications.systemAlerts";
 /// The page's intro line; no setting behind it.
 pub(super) const NOTIFICATIONS_INTRO: &str = "notifications.intro";
+/// Enable quiet mode (#17390).
+pub(super) const QUIET_MODE: &str = "notifications.quietMode";
+/// Rich Tooltips (#17389), drawn indented under [`QUIET_MODE`], which turns it off.
+pub(super) const RICH_TOOLTIPS: &str = "notifications.richTooltips";
 
 #[path = "raw_workflow_presets.rs"]
 pub(super) mod raw_workflow_presets;
@@ -83,7 +92,12 @@ impl PrefPages {
             general: GeneralPage { settings: prefs.general.clone(), ..Default::default() },
             interface: prefs.interface.clone(),
             workspace: prefs.workspace.clone(),
-            notifications: NotificationsPage { show_tooltips: prefs.tooltips_on(), ..Default::default() },
+            notifications: NotificationsPage {
+                show_tooltips: prefs.tooltips_on(),
+                quiet_mode: prefs.notifications.quiet_mode,
+                rich_tooltips: prefs.notifications.rich_tooltips,
+                ..Default::default()
+            },
             tools: prefs.tools.clone(),
             history_log: prefs.history_log.clone(),
             file_handling: prefs.file_handling.clone(),
@@ -343,7 +357,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     tweak(&mut rules, RESET_WARNING_DIALOGS_ROW, |r| r.label("Reset All Warning Dialogs").custom_rows());
     // Preferences › Notifications (#17388): the page's one switch, and the two lines that stand beside it.
     // The intro and the System alerts row have no setting behind them, so the window draws their label and
-    // description and no control; quiet mode and its children come with their own items.
+    // description and no control.
     tweak(&mut rules, NOTIFICATIONS_INTRO, |r| r.label("Set your notification preferences.").group("Notifications").custom_rows());
     tweak(&mut rules, NOTIFICATIONS_SYSTEM_ALERTS, |r| {
         r.label("System alerts (always active)")
@@ -352,6 +366,10 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
             .custom()
     });
     tweak(&mut rules, NOTIFICATIONS_TOOLTIPS, |r| r.label("Tooltips").help("Text-only tool labels on hover.").group("Notifications"));
+    // Enable quiet mode and, indented under it, Rich Tooltips (#17389, #17390): the window draws both, so Rich
+    // Tooltips can read off and greyed while quiet mode is on. Their labels stay the rows' search text.
+    tweak(&mut rules, QUIET_MODE, |r| r.label("Enable quiet mode").group("Notifications").custom_rows());
+    tweak(&mut rules, RICH_TOOLTIPS, |r| r.label("Rich Tooltips").group("Notifications").custom_rows());
     rules.into_values().collect()
 }
 
