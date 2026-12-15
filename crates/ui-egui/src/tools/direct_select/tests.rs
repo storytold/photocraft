@@ -538,6 +538,21 @@ fn pen_shift_drag_moves_only_the_pressed_anchor() {
 }
 
 #[test]
+fn pen_shift_drag_on_a_visible_handle_keeps_drawing_without_selecting_the_endpoint() {
+    for mode in [VectorMode::Path, VectorMode::Shape] {
+        let mut app = app(Tool::Pen);
+        app.ui.tool_options.vector_mode = mode;
+        drag(&mut app, [30.0, 30.0], [50.0, 30.0], Modifiers::NONE);
+        drag(&mut app, [100.0, 80.0], [130.0, 80.0], Modifiers::NONE);
+        drag(&mut app, [130.0, 80.0], [130.0, 105.0], Modifiers::COMMAND | Modifiers::SHIFT);
+        let knots = app.ui.pen.as_ref().expect("still drawing").triples();
+        assert_eq!(knots.len(), 2, "{mode:?}");
+        assert_ne!(knots[1][2], [130.0, 80.0], "{mode:?}: Shift turns the handle");
+        assert_eq!(knots[1][0], [100.0, 80.0], "{mode:?}");
+    }
+}
+
+#[test]
 fn pen_can_drag_a_new_handle_after_bending_a_segment() {
     let mut app = app(Tool::Pen);
     app.ui.tool_options.vector_mode = VectorMode::Path;

@@ -333,8 +333,8 @@ pub(crate) fn path_tool(tool: Tool, mods: Mods) -> Option<PathTool> {
 }
 
 /// The Pen draws the endpoint's handles and the previous outgoing handle. Let the
-/// overlay hit them on Ctrl, but never seed Shift's anchor toggle with an implicit
-/// selection (#24011).
+/// overlay hit them on Ctrl. The overlay's pass drops it for a ⇧ press that is not on a
+/// handle, so the endpoint never seeds Shift's anchor toggle (#24011).
 pub(crate) fn pen_handle_selection(app: &PhotocraftApp) -> Option<PathSelection> {
     let pen = drafted(app)?;
     let ds = &app.ui.direct_selection;
