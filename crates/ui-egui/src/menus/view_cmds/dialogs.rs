@@ -1073,6 +1073,7 @@ fn batch_form(app: &PhotocraftApp, dir: &str, recorded: Option<&Value>) -> Optio
     let remembered: Option<Value> = saved_value(app.ctx(), &SaveKey::named(crate::dialogs::params::memory_scope("file.automate.batch")));
     let remembered_explicit = remembered.as_ref().and_then(|value| value.get(BATCH_FORMAT_EXPLICIT)).and_then(Value::as_bool);
     let stored_explicit = saved_value::<Option<bool>>(app.ctx(), &BATCH_FORMAT_EXPLICIT_MEMORY);
+    let stored_format = saved_value::<Option<String>>(app.ctx(), &BATCH_FORMAT_VALUE_MEMORY);
     let explicit_format = recorded.is_some()
         || remembered_explicit == Some(true)
         || stored_explicit == Some(true)
@@ -1084,6 +1085,12 @@ fn batch_form(app: &PhotocraftApp, dir: &str, recorded: Option<&Value>) -> Optio
         set_saved_value(app.ctx(), &BATCH_FORMAT_EXPLICIT_MEMORY, Some(explicit_format));
     }
     let mut fields = DialogFields::from_pairs([(BATCH_FORMAT_EXPLICIT, FieldValue::Bool(explicit_format))]);
+    if recorded.is_none()
+        && explicit_format
+        && let Some(format) = stored_format
+    {
+        fields.set("format", FieldValue::Text(format));
+    }
     if recorded.is_some() {
         fields.set(BATCH_RECORDED_FORMAT, FieldValue::Bool(true));
     }
@@ -1153,6 +1160,9 @@ pub(crate) fn batch_playback_params(app: &PhotocraftApp, fields: &DialogFields, 
 pub(crate) fn batch_format_confirmed(ctx: &egui::Context, fields: &DialogFields) {
     if !fields.bool(BATCH_RECORDED_FORMAT).unwrap_or(false) && fields.bool(BATCH_FORMAT_EXPLICIT) == Some(true) {
         set_saved_value(ctx, &BATCH_FORMAT_EXPLICIT_MEMORY, Some(true));
+        if let Some(format) = fields.text("format") {
+            set_saved_value(ctx, &BATCH_FORMAT_VALUE_MEMORY, Some(format.to_owned()));
+        }
     }
 }
 
@@ -1179,6 +1189,7 @@ const BATCH_RECORDED_ERRORS: &str = "__batchRecordedErrors";
 const BATCH_FORMAT_EXPLICIT: &str = "__batchFormatExplicit";
 const BATCH_RECORDED_FORMAT: &str = "__batchRecordedFormat";
 const BATCH_FORMAT_EXPLICIT_MEMORY: SaveKey = SaveKey::new("photocraft.file.automate.batch.explicitFormat");
+const BATCH_FORMAT_VALUE_MEMORY: SaveKey = SaveKey::new("photocraft.file.automate.batch.explicitFormatValue");
 
 /// Whether an enabled action has exactly one direct Save As step with a PDF destination.
 fn batch_action_pdf_save(action: &photocraft_engine::actions_cmds::Action) -> Option<&Value> {
