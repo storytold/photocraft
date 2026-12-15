@@ -12,34 +12,64 @@ fn active_fill(s: &Session) -> photocraft_doc::Fill {
     }
 }
 
+/// The colour and opacity stops of the active Gradient Fill; no opacity stops is the same as
+/// fully opaque ones.
+type Stops = (Vec<(f32, photocraft_color::Color)>, Vec<(f32, f32)>);
+
+fn active_stops(s: &Session) -> Stops {
+    let photocraft_doc::Fill::Gradient { stops, opacity_stops, .. } = active_fill(s) else { panic!("not a gradient") };
+    (stops, if opacity_stops.is_empty() { vec![(0.0, 1.0), (1.0, 1.0)] } else { opacity_stops })
+}
+
+/// Records `params` with one set of toolbox colours: the session and the stops it made.
+fn record(params: &Value) -> (Session, Stops) {
+    let mut s = crate::session();
+    s.execute("tools.setColors", json!({"foreground": "#cc3311", "background": "#1188ee"})).unwrap();
+    s.execute("file.new", json!({"width": 16, "height": 12})).unwrap();
+    s.execute("actions.record", json!({"name": "A"})).unwrap();
+    s.execute("layer.newFillLayer.gradient", params.clone()).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    let made = active_stops(&s);
+    (s, made)
+}
+
+/// Plays action `A` on a new document with other toolbox colours: the stops it made.
+fn play(s: &mut Session) -> Stops {
+    s.execute("tools.setColors", json!({"foreground": "#000000", "background": "#ffffff"})).unwrap();
+    s.execute("file.new", json!({"width": 16, "height": 12})).unwrap();
+    let played = s.execute("actions.play", json!({"action": "A"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    active_stops(s)
+}
+
 #[test]
 fn default_gradient_fill_steps_save_load_and_play_their_recorded_colours() {
-    for params in [json!({}), json!({"angle": 45}), json!({"from": "#2050a0"}), json!({"to": "#00ff00"})] {
-        let mut s = crate::session();
-        s.execute("tools.setColors", json!({"foreground": "#cc3311", "background": "#1188ee"})).unwrap();
-        s.execute("file.new", json!({"width": 16, "height": 12})).unwrap();
-        s.execute("actions.record", json!({"name": "A"})).unwrap();
-        s.execute("layer.newFillLayer.gradient", params.clone()).unwrap();
-        s.execute("actions.stop", json!({})).unwrap();
-        let made = active_fill(&s);
+    for params in [
+        json!({}),
+        Value::Null,
+        json!({"angle": 45}),
+        json!({"from": "#2050a0"}),
+        json!({"to": "#00ff00"}),
+        json!({"stops": null, "to": "#00ff00"}),
+        json!({"stops": null, "transparency": [[0, 100], [1, 40]]}),
+    ] {
+        let (mut s, made) = record(&params);
         let saved = s.execute("actions.save", json!({"action": "A"})).unwrap();
         assert_eq!(saved["skipped"], json!([]), "{params}: {saved}");
 
-        // Loaded back into a session with other toolbox colours, it plays the recorded fill.
+        // Loaded back into another session, it plays the recorded fill.
         let mut t = crate::session();
         let loaded = t.execute("actions.load", json!({"data": saved["data"]})).unwrap();
         assert_eq!(loaded["unsupported"], json!([]), "{params}: {loaded}");
-        t.execute("tools.setColors", json!({"foreground": "#000000", "background": "#ffffff"})).unwrap();
-        t.execute("file.new", json!({"width": 16, "height": 12})).unwrap();
-        let played = t.execute("actions.play", json!({"action": "A"})).unwrap();
-        assert!(played.get("failed").is_none(), "{params}: {played}");
-        let (photocraft_doc::Fill::Gradient { stops: a, opacity_stops: ao, .. }, photocraft_doc::Fill::Gradient { stops: b, opacity_stops: bo, .. }) =
-            (made, active_fill(&t))
-        else {
-            panic!("not gradients")
-        };
-        // No opacity stops is the same as fully opaque ones.
-        let opaque = |o: Vec<(f32, f32)>| if o.is_empty() { vec![(0.0, 1.0), (1.0, 1.0)] } else { o };
-        assert_eq!((a, opaque(ao)), (b, opaque(bo)), "{params}");
+        assert_eq!(play(&mut t), made, "{params}");
+    }
+}
+
+/// A colour the step gives is recorded as given, not rounded to 8 bits.
+#[test]
+fn given_gradient_fill_colours_play_unrounded() {
+    for params in [json!({"from": [0.5, 0.5, 0.5], "to": "#ffffff"}), json!({"from": [0.5, 0.25, 0.75]})] {
+        let (mut s, made) = record(&params);
+        assert_eq!(play(&mut s), made, "{params}");
     }
 }
