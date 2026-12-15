@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::dialogs::alerts::{self, AlertOnce};
-use crate::transform_tool::{SMART_FILTERS_ONE, SMART_FILTERS_PREF, SMART_FILTERS_SEVERAL};
+use crate::transform_tool::{SMART_FILTERS_GROUP, SMART_FILTERS_ONE, SMART_FILTERS_PREF, SMART_FILTERS_SEVERAL};
 
 /// A document with a filled pixel layer converted to a smart object, blurred as a smart filter when `filtered`.
 fn smart_app(filtered: bool) -> Box<PhotocraftApp> {
@@ -50,7 +50,7 @@ fn notice(app: &PhotocraftApp) -> Option<String> {
     let host = app.framework.host();
     let buttons: Vec<String> = prompt.shown_buttons(host).into_iter().map(|(_, label)| label).collect();
     assert_eq!(buttons, ["OK"], "the notice has OK alone");
-    Some(prompt.shown_message(host)).filter(|m| m == SMART_FILTERS_ONE || m == SMART_FILTERS_SEVERAL)
+    Some(prompt.shown_message(host)).filter(|m| m == SMART_FILTERS_ONE || m == SMART_FILTERS_SEVERAL || m == SMART_FILTERS_GROUP)
 }
 
 fn confirm(app: &mut PhotocraftApp, skip: bool) {
@@ -180,7 +180,7 @@ fn a_group_and_its_filtered_smart_object_selected_together_get_the_notice() {
     let group = group_active(&mut app);
     app.run("layer.select", json!({"layers": [group, filtered]})).unwrap();
     invoke(&mut app, "edit.freeTransform");
-    assert_eq!(notice(&app).as_deref(), Some(SMART_FILTERS_SEVERAL), "the box moves the filtered child with its group");
+    assert_eq!(notice(&app).as_deref(), Some(SMART_FILTERS_GROUP), "the box moves the filtered child with its group");
 }
 
 #[test]
@@ -188,7 +188,7 @@ fn a_group_holding_a_filtered_smart_object_gets_the_notice_however_deep() {
     let mut app = smart_app(true);
     let group = group_active(&mut app);
     invoke(&mut app, "edit.freeTransform");
-    assert_eq!(notice(&app).as_deref(), Some(SMART_FILTERS_SEVERAL), "the group alone");
+    assert_eq!(notice(&app).as_deref(), Some(SMART_FILTERS_GROUP), "the group alone");
     confirm(&mut app, false);
     crate::transform_tool::cancel(&mut app);
 
@@ -196,7 +196,7 @@ fn a_group_holding_a_filtered_smart_object_gets_the_notice_however_deep() {
     let outer = group_active(&mut app);
     assert_ne!(outer, group);
     invoke(&mut app, "edit.freeTransform");
-    assert_eq!(notice(&app).as_deref(), Some(SMART_FILTERS_SEVERAL), "a group nested in the selected group");
+    assert_eq!(notice(&app).as_deref(), Some(SMART_FILTERS_GROUP), "a group nested in the selected group");
 }
 
 #[test]
@@ -274,4 +274,16 @@ fn both_notices_say_filters_are_off_during_the_preview_and_applied_on_commit() {
         assert!(lower.contains("preview") && lower.contains("off"), "{kind} notice says filters are off during preview: {text}");
         assert!(lower.contains("applied") && lower.contains("commit"), "{kind} notice says filters are applied on commit: {text}");
     }
+}
+
+/// A group's preview still shows the filters of the smart objects in it, so its notice must not say they are off.
+#[test]
+fn the_group_notice_does_not_say_filters_are_off_during_the_preview() {
+    let mut app = smart_app(true);
+    group_active(&mut app);
+    invoke(&mut app, "edit.freeTransform");
+    let text = notice(&app).expect("group notice");
+    assert_eq!(text, SMART_FILTERS_GROUP);
+    let lower = text.to_ascii_lowercase();
+    assert!(!lower.contains("off") && lower.contains("applied") && lower.contains("commit"), "{text}");
 }

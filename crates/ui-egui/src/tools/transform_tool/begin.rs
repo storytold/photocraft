@@ -71,22 +71,35 @@ pub(crate) const SMART_FILTERS_PREF: &str = "edit.freeTransform.smartFilters";
 /// The smart-filter notice over one smart object.
 pub(crate) const SMART_FILTERS_ONE: &str =
     "This layer has smart filters. They are turned off during the preview and applied again when you commit the transform.";
-/// The smart-filter notice over several layers or a group, one or more of the layers it moves filtered.
+/// The smart-filter notice over several layers, one or more of the layers it moves filtered and none
+/// of the filtered smart objects inside a group.
 pub(crate) const SMART_FILTERS_SEVERAL: &str =
     "Some of the layers you are transforming have smart filters. They are turned off during the preview and applied again when you commit the transform.";
+/// The smart-filter notice when a group the box moves holds a filtered smart object. The preview of a
+/// group still shows the filters of the layers in it, so the notice only says they are applied again.
+pub(crate) const SMART_FILTERS_GROUP: &str =
+    "Some of the layers you are transforming have smart filters. They are applied again to the result when you commit the transform.";
 
-/// Tells, with OK and "Don't show again", that the smart filters of the smart objects the box over
-/// `ids` moves are turned off during the preview and applied again on commit, when one of them has
-/// any (#17909, #21137). A group counts the
-/// layers in it. The notice adds no History step. A box opened by a press that is still held (a drag on
+/// Tells, with OK and "Don't show again", what happens to the smart filters of the smart objects the
+/// box over `ids` moves, when one of them has any (#17909, #21137). A smart object that is moved
+/// itself has its filters turned off during the preview and applied again on commit; one inside a
+/// group keeps them in the preview, so a group holding one gets the notice that says only the
+/// second. The notice adds no History step. A box opened by a press that is still held (a drag on
 /// the Move tool's transform controls) gets it when the button is let go
 /// ([`show_held_notice`]), so the modal does not open in the middle of the drag.
 fn warn_smart_filters(app: &mut PhotocraftApp, ctx: &egui::Context, doc: &Document, ids: &[LayerId]) {
     if !photocraft_engine::transform_cmds::smart_filtered_among(doc, ids) {
         return;
     }
+    let in_group = ids.iter().any(|id| doc.layer(*id).is_some_and(|l| l.is_group()) && photocraft_engine::transform_cmds::smart_filtered_among(doc, &[*id]));
     let one = matches!(ids, [id] if doc.layer(*id).is_some_and(|l| !l.is_group()));
-    let message = if one { SMART_FILTERS_ONE } else { SMART_FILTERS_SEVERAL };
+    let message = if in_group {
+        SMART_FILTERS_GROUP
+    } else if one {
+        SMART_FILTERS_ONE
+    } else {
+        SMART_FILTERS_SEVERAL
+    };
     if ctx.input(|i| i.pointer.any_down()) {
         app.held_notice = Some(message);
     } else {
