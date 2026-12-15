@@ -633,7 +633,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Select Tool Preset",
             menu: &[],
             shortcut: None,
-            params: r##"{"preset":name} → {name,tool,options} (applies "brush" and "foreground"; the shell switches tool and options)"##,
+            params: r##"{"preset":name,"deferBrush":bool=false,"brushBase":{…BrushSettings…}?} → {name,tool,options} (applies "brush" and "foreground"; the shell switches tool and options; deferBrush and brushBase are transient shell handoff parameters)"##,
             enabled: always,
             run: select,
             journal: true,
