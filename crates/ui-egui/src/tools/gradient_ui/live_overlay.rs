@@ -271,8 +271,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect, host: CanvasH
     let clicked = ui.input(|i| i.pointer.any_pressed() || i.pointer.any_released());
     let out = overlay.show_at(ui, at);
     if !ui.input(|i| i.pointer.any_down()) {
+        // A Radial gradient's centre moves the whole gradient, as the line does (#17502): it shows the line's cursor.
+        let moves = |part| part == LinePart::Line || (part == LinePart::Start && *style == GradientStyle::Radial);
         let hover = match out.hovered {
-            Some(LinePart::Line) => Some(PaintedCursor::pointer_tool(PointerGlyph::Arrow, crate::icons::tool_icon(Tool::Move)).into()),
+            Some(part) if moves(part) => Some(PaintedCursor::pointer_tool(PointerGlyph::Arrow, crate::icons::tool_icon(Tool::Move)).into()),
             Some(LinePart::Start | LinePart::End | LinePart::Stop(_) | LinePart::Midpoint(_)) => Some(CursorIcon::Default.into()),
             _ => None,
         };
