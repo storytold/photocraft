@@ -389,9 +389,15 @@ pub struct Tile {
     w: usize,
     h: usize,
     texels: Texels,
-    /// Box-blurred copies for placements below 1 / [`MAX_TAPS`], built on first use: entry `i`
-    /// is blurred over `2^(i + 1)` tile pixels per axis (see [`Tile::minified`]). `None` inside
-    /// when the copy is over [`MAX_PREFILTER_BYTES`] or cannot be allocated.
+    /// What the tile was made from: the pattern's pixel state ([`photocraft_raster::Surface::generation`])
+    /// and the space it was converted in. Names this tile's blurred copies in [`PREFILTER_CACHE`]
+    /// across rendering calls. `None` for a tile that is itself a blurred copy.
+    source: Option<(u64, PatternSpace)>,
+    /// This tile's view of its blurred copies for placements below 1 / [`MAX_TAPS`]: entry `i` is
+    /// blurred over `2^(i + 1)` tile pixels per axis (see [`Tile::minified`]), taken from
+    /// [`PREFILTER_CACHE`] on first use so each pixel's lookup is one atomic load. A tile lives
+    /// for one rendering call, so this holds only the levels that call used. `None` inside when
+    /// the copy is over [`MAX_PREFILTER_BYTES`] or cannot be allocated.
     minified: [OnceLock<Option<Arc<Tile>>>; PREFILTER_LEVELS],
 }
 
@@ -430,11 +436,11 @@ impl Tile {
                 Texels::Premultiplied(px)
             }
         };
-        Some(Tile::with_texels(w, h, texels))
+        Some(Tile::with_texels(w, h, texels, Some((p.surface.generation(), space))))
     }
 
-    fn with_texels(w: usize, h: usize, texels: Texels) -> Tile {
-        Tile { w, h, texels, minified: std::array::from_fn(|_| OnceLock::new()) }
+    fn with_texels(w: usize, h: usize, texels: Texels, source: Option<(u64, PatternSpace)>) -> Tile {
+        Tile { w, h, texels, source, minified: std::array::from_fn(|_| OnceLock::new()) }
     }
 
     /// The copy of this tile that a placement with inverse scale `inv_scale` samples: below
@@ -449,7 +455,26 @@ impl Tile {
         }
         // k = 2^(level + 1) ≥ spacing.
         let level = (spacing.log2().ceil() as usize).saturating_sub(1).min(PREFILTER_LEVELS - 1);
-        self.minified[level].get_or_init(|| self.box_blurred(2usize << level).map(Arc::new)).clone()
+        self.minified[level].get_or_init(|| self.cached_blur(level)).clone()
+    }
+
+    /// The copy blurred over `2^(level + 1)` tile pixels, shared through [`PREFILTER_CACHE`] with
+    /// every other tile made from the same pixels in the same space, so a rendering call after
+    /// the first (a small edit, the next background block) does not blur the pattern again.
+    fn cached_blur(&self, level: usize) -> Option<Arc<Tile>> {
+        let k = 2usize << level;
+        let bytes = self.w.checked_mul(self.h)?.checked_mul(std::mem::size_of::<[f32; 4]>())?;
+        let Some((generation, space)) = self.source.filter(|_| bytes <= MAX_PREFILTER_BYTES) else {
+            return self.box_blurred(k).map(Arc::new);
+        };
+        let key = PrefilterKey { generation, space, w: self.w, h: self.h, level };
+        let slot = PREFILTER_CACHE.lock().unwrap_or_else(|e| e.into_inner()).slot(key, bytes, MAX_PREFILTER_CACHE_BYTES);
+        let copy = slot.get_or_init(|| self.box_blurred(k).map(Arc::new)).clone();
+        if copy.is_none() {
+            // Not built (memory): do not keep the failure, a later call may have the room.
+            PREFILTER_CACHE.lock().unwrap_or_else(|e| e.into_inner()).forget(&slot);
+        }
+        copy
     }
 
     /// This tile box-blurred over `k` tile pixels per axis, wrapping: each texel is the mean of
@@ -476,7 +501,7 @@ impl Tile {
             line.extend((0..h).map(|y| rows[y * w + x]));
             box_line(&line, k, |y, q| out[y * w + x] = q);
         }
-        Some(Tile::with_texels(w, h, Texels::Premultiplied(out)))
+        Some(Tile::with_texels(w, h, Texels::Premultiplied(out), None))
     }
 
     #[inline]
@@ -579,6 +604,57 @@ const MAX_PREFILTER_BYTES: usize = 64 << 20;
 pub fn needs_prefilter(scale: f32) -> bool {
     Placement::anchored((0.0, 0.0), false, (0.0, 0.0), scale, 0.0).inv_scale > MAX_TAPS as f64
 }
+
+/// Total size of the blurred copies kept across rendering calls ([`PREFILTER_CACHE`]): the two
+/// largest copies. A copy in use by a call outlives its eviction until the call ends.
+const MAX_PREFILTER_CACHE_BYTES: usize = 2 * MAX_PREFILTER_BYTES;
+
+/// Names one blurred copy: the pixel state and space of the tile it is made from, and the blur.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct PrefilterKey {
+    generation: u64,
+    space: PatternSpace,
+    w: usize,
+    h: usize,
+    level: usize,
+}
+
+type PrefilterSlot = Arc<OnceLock<Option<Arc<Tile>>>>;
+
+/// Blurred copies kept across rendering calls, least recently used out first once their sizes
+/// pass a budget. A slot is claimed under the lock and filled outside it, so concurrent callers
+/// of one copy build it once and a build does not hold up lookups of other copies.
+#[derive(Default)]
+struct PrefilterCache {
+    entries: Vec<(PrefilterKey, PrefilterSlot, usize, u64)>,
+    tick: u64,
+}
+
+impl PrefilterCache {
+    /// The slot of `key`, a copy of `bytes`, making room for it within `budget` first.
+    fn slot(&mut self, key: PrefilterKey, bytes: usize, budget: usize) -> PrefilterSlot {
+        self.tick += 1;
+        let tick = self.tick;
+        if let Some(entry) = self.entries.iter_mut().find(|e| e.0 == key) {
+            entry.3 = tick;
+            return Arc::clone(&entry.1);
+        }
+        let mut held: usize = self.entries.iter().map(|e| e.2).sum();
+        while held.saturating_add(bytes) > budget {
+            let Some(oldest) = self.entries.iter().enumerate().min_by_key(|(_, e)| e.3).map(|(i, _)| i) else { break };
+            held -= self.entries.swap_remove(oldest).2;
+        }
+        let slot = PrefilterSlot::default();
+        self.entries.push((key, Arc::clone(&slot), bytes, tick));
+        slot
+    }
+
+    fn forget(&mut self, slot: &PrefilterSlot) {
+        self.entries.retain(|e| !Arc::ptr_eq(&e.1, slot));
+    }
+}
+
+static PREFILTER_CACHE: Mutex<PrefilterCache> = Mutex::new(PrefilterCache { entries: Vec::new(), tick: 0 });
 
 /// `len` transparent texels, or `None` when they cannot be allocated.
 fn vec_filled(len: usize) -> Option<Vec<[f32; 4]>> {
@@ -973,6 +1049,36 @@ mod tests {
         let rot = Placement::new(Rect::EMPTY, false, (0.0, 0.0), 1.0, 90.0);
         let (u, v) = rot.map(1.0, 3.0);
         assert!((u - -3.0).abs() < 1e-9 && (v - 1.0).abs() < 1e-9, "{u},{v}");
+    }
+
+    /// A small edit or the next background block renders again with a new set of tiles made from
+    /// the same pattern: they share the blurred copy instead of blurring the pattern again, and
+    /// an edited pattern does not.
+    #[test]
+    fn blurred_copies_are_shared_across_rendering_calls() {
+        let mut s = Surface::new(PixelFormat::RGBA8);
+        s.fill_rect(Rect::new(0, 0, 8, 8), &[1.0, 1.0, 1.0, 1.0]);
+        let mut p = Pattern::new("dots", s, 8, 8);
+        let (first, second) = (Tile::new(&p).unwrap(), Tile::new(&p).unwrap());
+        let (a, b) = (first.minified(40.0).unwrap(), second.minified(40.0).unwrap());
+        assert!(Arc::ptr_eq(&a, &b));
+        assert!(!Arc::ptr_eq(&a, &first.minified(400.0).unwrap()), "another blur width is another copy");
+        p.surface.fill_rect(Rect::new(0, 0, 4, 8), &[0.0, 0.0, 0.0, 1.0]);
+        let edited = Tile::new(&p).unwrap().minified(40.0).unwrap();
+        assert!(!Arc::ptr_eq(&a, &edited));
+    }
+
+    #[test]
+    fn the_blurred_copy_cache_drops_the_least_recently_used_over_budget() {
+        let key = |generation| PrefilterKey { generation, space: PatternSpace::Mode(ColorMode::Rgb), w: 4, h: 4, level: 0 };
+        let mut cache = PrefilterCache::default();
+        let first = cache.slot(key(1), 100, 250);
+        cache.slot(key(2), 100, 250);
+        assert!(Arc::ptr_eq(&first, &cache.slot(key(1), 100, 250)), "a kept copy is found again");
+        cache.slot(key(3), 100, 250);
+        assert!(Arc::ptr_eq(&first, &cache.slot(key(1), 100, 250)), "the recently used copy stays");
+        let kept: Vec<u64> = cache.entries.iter().map(|e| e.0.generation).collect();
+        assert!(!kept.contains(&2) && kept.len() == 2, "{kept:?}");
     }
 
     #[test]
