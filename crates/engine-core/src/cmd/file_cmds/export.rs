@@ -192,12 +192,21 @@ pub fn export_layer_channels_with(s: &Session, p: &Value, mut write: impl FnMut(
     let cmd = "layer.exportChannels";
     let layer_id =
         p.get("layer").and_then(Value::as_u64).ok_or_else(|| EngineError::BadParams { cmd: cmd.into(), msg: "`layer` (a layer id) is required".into() })?;
-    let kind = p.get("kind").and_then(Value::as_str).unwrap_or("pixels");
+    let kind = match p.get("kind") {
+        None => "pixels",
+        Some(Value::String(s)) => s.as_str(),
+        Some(_) => return Err(EngineError::BadParams { cmd: cmd.into(), msg: "`kind` must be \"pixels\" or \"mask\"".into() }),
+    };
     if kind != "pixels" && kind != "mask" {
         return Err(EngineError::BadParams { cmd: cmd.into(), msg: "`kind` must be \"pixels\" or \"mask\"".into() });
     }
-    let format = bare_format(p.get("format").and_then(Value::as_str).unwrap_or("png"))
-        .ok_or_else(|| EngineError::BadParams { cmd: cmd.into(), msg: "`format` must be a file extension such as png".into() })?;
+    let raw_format = match p.get("format") {
+        None => "png",
+        Some(Value::String(s)) => s.as_str(),
+        Some(_) => return Err(EngineError::BadParams { cmd: cmd.into(), msg: "`format` must be a file extension such as png".into() }),
+    };
+    let format =
+        bare_format(raw_format).ok_or_else(|| EngineError::BadParams { cmd: cmd.into(), msg: "`format` must be a file extension such as png".into() })?;
     let _authorization = crate::jobs::render_authorization_scope(s.authorize);
     let save = SaveOpts::from_params(s, p, cmd)?;
     let d = s.active().ok_or(EngineError::NoDocument)?;
@@ -222,16 +231,18 @@ pub fn export_layer_channels_with(s: &Session, p: &Value, mut write: impl FnMut(
         one.mode = ColorMode::Grayscale;
         one.icc_profile = None;
         let fmt = PixelFormat::new(ColorMode::Grayscale, one.depth, true);
-        let rect = one.bounds();
         let bpp = fmt.bytes_per_pixel();
         let source = &mask.surface;
         // Missing tiles read the mask's default; only the tiles it actually holds are written,
-        // so a reveal-all mask does not materialise the whole canvas.
+        // one tile at a time, so a reveal-all mask or two distant tiles never materialise the
+        // whole canvas.
         let default_value = source.default_pixel().first().copied().unwrap_or(0.0);
         let mut surf = Surface::with_default(fmt, &[default_value, 1.0]);
-        let held = source.tile_bounds().intersect(&rect);
-        if !held.is_empty() {
-            surf.try_write_rows_with(held, |y, x0, dst| {
+        let canvas = one.bounds();
+        let mut held: Vec<Rect> = source.tiles().map(|(coord, _)| coord.rect().intersect(&canvas)).filter(|r| !r.is_empty()).collect();
+        held.sort_by_key(|r| (r.y0, r.x0));
+        for area in held {
+            surf.try_write_rows_with(area, |y, x0, dst| {
                 let mut row = vec![0.0f32; dst.len() / bpp];
                 source.sample_row_strided(y, x0, 1, 0, &mut row);
                 for (v, out) in row.iter().zip(dst.chunks_exact_mut(bpp)) {

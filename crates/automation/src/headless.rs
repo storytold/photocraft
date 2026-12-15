@@ -347,10 +347,21 @@ impl Headless {
                 Filesystem::Workspace(workspace) => workspace.write_image(&path, &bytes)?,
                 Filesystem::TrustedLocal => {
                     let target = std::path::Path::new(&path);
-                    // An image-only export must not write a project or document format.
+                    // An image-only export must not write a project or document format, follow a
+                    // symlink to replace one, or replace a project under another name.
                     if file_cmds::document_path(&path) {
                         return Err(AutomationError::BadRequest(format!(
                             "automation write refused: `{path}` is a layered project or document file; export the channel to an image file instead"
+                        )));
+                    }
+                    if target.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
+                        return Err(AutomationError::BadRequest(format!(
+                            "automation write refused: `{path}` is a symbolic link; export the channel to a plain image file"
+                        )));
+                    }
+                    if target.is_file() && trusted_local_holds_project(target) {
+                        return Err(AutomationError::BadRequest(format!(
+                            "automation write refused: `{path}` holds a layered project or document; export the channel to an image file instead"
                         )));
                     }
                     if let Some(parent) = target.parent()
@@ -358,8 +369,9 @@ impl Headless {
                     {
                         std::fs::create_dir_all(parent).map_err(|e| AutomationError::Io(e.to_string()))?;
                     }
-                    // Crash-safe: a failed write never leaves a truncated previous file.
-                    photocraft_format::atomic_write(target, &bytes).map_err(|e| AutomationError::Io(e.to_string()))?;
+                    // Crash-safe and never following a link at the target: a failed write never
+                    // leaves a truncated previous file and a swapped-in link cannot redirect it.
+                    photocraft_format::atomic_write_no_follow(target, &bytes).map_err(|e| AutomationError::Io(e.to_string()))?;
                 }
                 Filesystem::Denied => {
                     return Err(AutomationError::BadRequest("automation filesystem access is not granted: write authority is absent".into()));
@@ -371,8 +383,7 @@ impl Headless {
         })
     }
 
-    /// Export each data set of a document as its own file (a layered PSD unless `format` names another) beneath the write root: the
-    /// capability-scoped `file.export.dataSetsAsFiles` (#3216). As in the command, the whole
+    /// Export each data set of a document as its own file (a layered PSD unless `format` names another) beneath the write root: the    /// capability-scoped `file.export.dataSetsAsFiles` (#3216). As in the command, the whole
     /// batch is planned first and colliding names are refused before any file is written; the
     /// directory itself is created before that, so a refused batch can leave it empty behind.
     pub fn export_data_sets(&mut self, index: Option<usize>, dir: &str, params: &Value) -> Result<Value, AutomationError> {
@@ -721,6 +732,50 @@ impl Headless {
                 Err(error.into())
             }
         }
+    }
+}
+
+/// Whether an existing local file holds a layered project or another document format whatever
+/// its name: PSD/PSB/PSDT magic, a PDF header, or a ZIP archive that is a `.pcraft`/OpenRaster
+/// bundle (a zip too large to inspect is treated as one). An image-only export must not replace
+/// such a file even when it has no extension (#23913 review).
+fn trusted_local_holds_project(path: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    const HEAD: u64 = 8 << 20;
+    let Ok(mut file) = std::fs::File::open(path) else { return false };
+    let len = file.metadata().map(|m| m.len()).unwrap_or(u64::MAX);
+    let mut head = Vec::new();
+    if (&mut file).take(HEAD).read_to_end(&mut head).is_err() {
+        return false;
+    }
+    if photocraft_io::is_psd(&head) || head.starts_with(b"%PDF-") {
+        return true;
+    }
+    if !head.starts_with(b"PK\x03\x04") {
+        return false;
+    }
+    // A zip whose central directory is past the read head is still a bundle candidate: the
+    // manifest or mimetype is small enough to live in the first bytes, which covers the bundles
+    // written here (manifest first) and re-zipped ones the writer puts first.
+    if photocraft_format::is_pcraft(&head) || head.windows(16).any(|w| w == b"image/openraster") {
+        return true;
+    }
+    // Contents can be stored past the head only in a zip with a directory of its own: read the
+    // whole file up to a bounded size to look for a bundle marker, else it is an ordinary zip.
+    if len <= HEAD {
+        return false;
+    }
+    let _ = file.seek(SeekFrom::Start(0));
+    let mut all = Vec::new();
+    match std::fs::metadata(path).map(|m| m.len()) {
+        Ok(n) if n <= 64 << 20 => {
+            if file.take(64 << 20).read_to_end(&mut all).is_err() {
+                return true;
+            }
+            photocraft_format::is_pcraft(&all) || all.windows(16).any(|w| w == b"image/openraster")
+        }
+        // Too large to inspect: treat as a document, refusing rather than risking a project.
+        _ => true,
     }
 }
 

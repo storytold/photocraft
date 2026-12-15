@@ -95,6 +95,41 @@ fn mask_export_is_the_raw_channel_over_the_canvas() {
     assert!(e.to_string().contains("no pixels of its own"), "{e}");
 }
 
+/// #23913 review: a present non-string `kind` or `format` is an error, never a silent fallback
+/// to pixels/PNG (the bridge handler rejects it too); a sparse mask with two distant tiles
+/// exports its values without materialising every tile between them.
+#[test]
+fn non_string_params_refuse_and_a_sparse_mask_exports_its_tiles() {
+    let mut s = session();
+    s.edit("channels", |doc, _| {
+        let grp = doc.layers.iter_mut().find(|l| l.name == "Grp").expect("Grp");
+        let mask = grp.mask.as_mut().expect("Grp mask");
+        // Clear the painted right half, then paint only the top-left and bottom-right corners:
+        // the mask surface's tiles are far apart, with a large default gap between them.
+        mask.surface.write_region(Rect::new(10, 0, 20, 15), &vec![1.0f32; 10 * 15]);
+        mask.surface.write_pixel(0, 0, &[0.25]);
+        mask.surface.write_pixel(19, 14, &[0.75]);
+        Ok(())
+    })
+    .unwrap();
+    let grp = layer_id(&s, "Grp");
+    for bad in [
+        json!({"layer": grp, "kind": 5}),
+        json!({"layer": grp, "kind": true}),
+        json!({"layer": grp, "format": 5}),
+        json!({"layer": grp, "format": null}),
+        json!({"layer": grp, "kind": {"x": 1}}),
+    ] {
+        assert!(export_layer_channels_with(&s, &bad, |_, _| Ok(())).is_err(), "{bad} must be refused");
+    }
+    let left = channel_pixel(&s, json!({"layer": grp, "kind": "mask"}), 0, 0);
+    let right = channel_pixel(&s, json!({"layer": grp, "kind": "mask"}), 19, 14);
+    let middle = channel_pixel(&s, json!({"layer": grp, "kind": "mask"}), 10, 7);
+    assert!((left[0] - 0.25).abs() < 0.02, "top-left painted value: {left:?}");
+    assert!((right[0] - 0.75).abs() < 0.02, "bottom-right painted value: {right:?}");
+    assert_eq!(middle[0], 1.0, "the untouched default fills the gap: {middle:?}");
+}
+
 #[test]
 fn channel_export_refuses_missing_layer_mask_and_kind() {
     let s = session();

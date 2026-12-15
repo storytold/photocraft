@@ -770,6 +770,12 @@ fn trusted_local_layer_export_is_atomic_and_refuses_a_project() {
     let refused = h.handle("layer.exportChannel", json!({"layer": badge, "path": project.to_string_lossy()})).unwrap_err().to_string();
     assert!(refused.contains("layered project or document file"), "{refused}");
     assert_eq!(std::fs::read(&project).unwrap(), b"project bytes");
+    // A project without a document suffix is still refused, by its content.
+    let hidden = base.join("no-extension");
+    std::fs::write(&hidden, b"8BPS\x00\x01\x00\x00\x00\x00\x00\x00").unwrap();
+    let refused = h.handle("layer.exportChannel", json!({"layer": badge, "path": hidden.to_string_lossy()})).unwrap_err().to_string();
+    assert!(refused.contains("holds a layered project or document"), "{refused}");
+    assert_eq!(std::fs::read(&hidden).unwrap(), b"8BPS\x00\x01\x00\x00\x00\x00\x00\x00");
     drop(h);
     std::fs::remove_dir_all(base).unwrap();
 }

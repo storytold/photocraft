@@ -239,6 +239,44 @@ fn write_image_refuses_to_replace_a_project_but_replaces_an_image() {
     assert_eq!(std::fs::read(inside.join("layered.psd")).unwrap(), b"new project");
 }
 
+/// #23913 review: an image-only export refuses (a) a layered project named without its
+/// extension (its bytes prove what it is) and (b) a symlink target, while an extensionless image
+/// is still replaced and a new image file is created.
+#[test]
+fn write_image_refuses_a_project_without_suffix_and_a_symlink_target() {
+    let (inside, _, workspace) = roots("write-image-content");
+    // A PSD named without an extension.
+    std::fs::write(inside.join("project"), b"8BPS\x00\x01\x00\x00\x00\x00\x00\x00").unwrap();
+    let error = workspace.write_image("project", b"\x89PNG\r\n\x1a\n").unwrap_err().to_string();
+    assert!(error.contains("holds a layered project or document"), "{error}");
+    assert!(std::fs::read(inside.join("project")).unwrap().starts_with(b"8BPS"), "the PSD content is untouched");
+    // A zip-form .pcraft bundle named without an extension is refused too (is_pcraft reads the
+    // manifest from the archive).
+    let doc = photocraft_doc::Document::new("d", photocraft_doc::Size::new(2, 2), photocraft_doc::ColorMode::Rgb, photocraft_doc::SampleType::U8);
+    let bundle = photocraft_format::save_to_bytes(&doc, &photocraft_format::SaveOptions::default()).unwrap();
+    std::fs::write(inside.join("bundle"), &bundle).unwrap();
+    let error = workspace.write_image("bundle", b"\x89PNG\r\n\x1a\n").unwrap_err().to_string();
+    assert!(error.contains("holds a layered project or document"), "{error}");
+    assert_eq!(std::fs::read(inside.join("bundle")).unwrap(), bundle);
+    // An ordinary extensionless image is still replaced.
+    std::fs::write(inside.join("PHOTO"), b"\xFF\xD8\xFF\xE0\x00\x02\xFF\xC0 keep").unwrap();
+    workspace.write_image("PHOTO", b"\x89PNG\r\n\x1a\n").unwrap();
+    assert_eq!(std::fs::read(inside.join("PHOTO")).unwrap(), b"\x89PNG\r\n\x1a\n");
+
+    // A symlink pointing at a project is refused, and the project keeps its bytes.
+    std::fs::write(inside.join("real.psd"), b"8BPS\x00\x01\x00\x00\x00\x00\x00\x00").unwrap();
+    #[cfg(windows)]
+    let linked = std::os::windows::fs::symlink_file(inside.join("real.psd"), inside.join("alias.png")).is_ok();
+    #[cfg(unix)]
+    let linked = std::os::unix::fs::symlink(inside.join("real.psd"), inside.join("alias.png")).is_ok();
+    if linked {
+        let error = workspace.write_image("alias.png", b"\x89PNG\r\n\x1a\n").unwrap_err().to_string();
+        assert!(error.contains("symbolic link"), "{error}");
+        assert!(std::fs::read(inside.join("real.psd")).unwrap().starts_with(b"8BPS"), "the project behind the link is untouched");
+    }
+    assert!(temp_files(&inside).is_empty());
+}
+
 /// #5333: a streamed write (a PSD/PSB serialized as it goes, lengths patched by seeking back)
 /// replaces the file the same way; a writer that fails leaves the original and no temp file.
 #[test]

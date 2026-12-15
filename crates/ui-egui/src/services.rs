@@ -302,6 +302,10 @@ pub struct FileStamp {
     pub modified: Option<std::time::SystemTime>,
 }
 
+/// Where an automation write's request path lands on disk (the configured write root joined with
+/// the resolved relative path). Used to compare a request path with the app's on-disk paths.
+pub type AutomationWriteLocationFn = Box<dyn Fn(&str) -> Option<String>>;
+
 /// The [`FileStamp`] of the file at a path, `None` when it can't be read.
 pub type FileStampFn = Box<dyn Fn(&str) -> Option<FileStamp>>;
 
@@ -366,6 +370,8 @@ pub struct AutomationServices {
     pub write: Option<AutomationWriteFn>,
     /// [`Services::automation_write_image`]: an image-only export's writer.
     pub write_image: Option<AutomationWriteFn>,
+    /// [`Services::automation_write_location`].
+    pub write_location: Option<AutomationWriteLocationFn>,
     pub open_pcraft: Option<AutomationOpenPcraftFn>,
     pub locate: Option<AutomationLocateFn>,
     pub save: Option<SaveFileFn>,
@@ -586,6 +592,9 @@ pub struct Services {
     /// Writes an exported image (one layer's channel): like [`Self::automation_write`], but an
     /// existing layered project or other document file is refused rather than replaced (#23913).
     pub automation_write_image: Option<AutomationWriteFn>,
+    /// Where an automation write request path lands on disk, when the write authority resolves
+    /// relative paths beneath a root; `None` leaves the request path as the destination.
+    pub automation_write_location: Option<AutomationWriteLocationFn>,
     pub automation_open_pcraft: Option<AutomationOpenPcraftFn>,
     /// Where an automation open's file is on disk, for Open Recent. Without it an automation
     /// open is not listed there.
@@ -714,6 +723,7 @@ impl Services {
         self.automation_read = a.read;
         self.automation_write = a.write;
         self.automation_write_image = a.write_image;
+        self.automation_write_location = a.write_location;
         self.automation_open_pcraft = a.open_pcraft;
         self.automation_locate = a.locate;
         self.automation_save = a.save;

@@ -1631,6 +1631,9 @@ fn app_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlReques
                 let mut params = json!({"layer": layer});
                 for key in ["kind", "format"] {
                     if let Some(v) = p.get(key) {
+                        if !v.is_string() {
+                            return Some(err(format!("`{key}` must be a string")));
+                        }
                         params[key] = v.clone();
                     }
                 }

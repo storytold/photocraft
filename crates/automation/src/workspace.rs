@@ -80,6 +80,16 @@ impl AuthorizedWorkspace {
         self.write.as_ref().map(|root| root.configured_path.clone())
     }
 
+    /// Where a write request path lands on disk: the configured write root joined with the
+    /// request path resolved beneath the held capability. `None` without a write authority or
+    /// for a refused request path. It grants no access and creates nothing; callers compare it
+    /// with other on-disk paths to decide whether two requests name one file (#23913 review).
+    pub fn write_location(&self, path: &str) -> Option<PathBuf> {
+        let root = self.write.as_ref()?;
+        let relative = request_path(path, Some(root)).ok()?;
+        Some(root.configured_path.join(relative))
+    }
+
     /// Read the first matching regular file, trying roots in their configured order.
     /// Only an open that reports NotFound tries the next root. Once opened, errors
     /// (including a non-regular file or a failed bounded read) never select another file.
@@ -224,11 +234,24 @@ impl AuthorizedWorkspace {
         }
         // An image-only export never writes a layered project or another document format: the
         // bytes it writes are a raster image, and the project holds layers and metadata that
-        // image cannot carry (#23913 review).
-        if kind == WriteKind::Image && photocraft_engine::file_cmds::document_path(&leaf) {
-            return Err(AutomationError::BadRequest(format!(
-                "automation write refused: `{path}` is a layered project or document file; export the channel to an image file instead"
-            )));
+        // image cannot carry (#23913 review). A symlink at the target is refused too: replacing
+        // the entry would write through it to whatever it points at (a project, say).
+        if kind == WriteKind::Image {
+            if photocraft_engine::file_cmds::document_path(&leaf) {
+                return Err(AutomationError::BadRequest(format!(
+                    "automation write refused: `{path}` is a layered project or document file; export the channel to an image file instead"
+                )));
+            }
+            if exists && root.dir.symlink_metadata(&relative).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(AutomationError::BadRequest(format!(
+                    "automation write refused: `{path}` is a symbolic link; export the channel to a plain image file"
+                )));
+            }
+            if exists && holds_project_content(&root.dir, &relative) {
+                return Err(AutomationError::BadRequest(format!(
+                    "automation write refused: `{path}` holds a layered project or document; export the channel to an image file instead"
+                )));
+            }
         }
         if exists && !written_kind(&leaf) && (opened_kind(&leaf) || !holds_image(&root.dir, &relative)) {
             return Err(AutomationError::BadRequest(format!(
@@ -346,6 +369,35 @@ fn holds_image(dir: &Dir, relative: &Path) -> bool {
         format => format,
     };
     format.is_some_and(|format| format.extensions().iter().any(|ext| exported_codec(ext)))
+}
+
+/// Whether an existing file holds a layered project or another document format whatever its
+/// name: PSD/PSB/PSDT magic, a PDF header, or a ZIP archive that is a `.pcraft`/OpenRaster
+/// bundle (a zip too large to inspect is treated as one). An image-only export must not replace
+/// such a file even when it has no extension (#23913 review).
+fn holds_project_content(dir: &Dir, relative: &Path) -> bool {
+    let Ok(file) = dir.open(relative) else { return false };
+    let mut reader = BufReader::new(file);
+    let mut head = Vec::new();
+    if (&mut reader).take(64).read_to_end(&mut head).is_err() {
+        return false;
+    }
+    if photocraft_io::is_psd(&head) || head.starts_with(b"%PDF-") {
+        return true;
+    }
+    if head.starts_with(b"PK\x03\x04") {
+        const MAX_INSPECT: u64 = 64 << 20;
+        let Ok(meta) = dir.metadata(relative) else { return true };
+        if meta.len() > MAX_INSPECT {
+            return true;
+        }
+        let mut bytes = head;
+        if (&mut reader).take(MAX_INSPECT).read_to_end(&mut bytes).is_err() {
+            return true;
+        }
+        return photocraft_format::is_pcraft(&bytes) || bytes.windows(16).any(|w| w == b"image/openraster");
+    }
+    false
 }
 
 /// The format of a file that starts with a JPEG start-of-image marker: JPEG or JPEG-LS, by the
