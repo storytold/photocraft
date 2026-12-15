@@ -881,6 +881,11 @@ differences that do not change what a step does.
   smoothness below 100 %, a non-classic interpolation, a transparency midpoint, a midpoint outside
   5..95 %, transparency stops out of range or out of order, and a Set without transparency stops stay
   Photoshop steps.
+- A recorded New Fill Layer > Gradient keeps the colours it used, as the application records them
+  (#24779): the default Foreground to Transparent becomes two stops of the foreground colour with
+  transparency 100 % to 0 % (the application writes both as `UsrS` stops with that colour), and a
+  missing `from` or `to` becomes the toolbox colour it used. The step then saves and plays the same
+  fill whatever the toolbox colours are when it plays.
 - Blend If (`Blnd` in a layer Set) loads as `layer.layerStyle.blendingOptions`. With only the
   Blending Options dialog's keys (`Opct`, `fillOpacity`, `Md  `, `Blnd`, the Advanced checkboxes, and
   the `Lefx` = {`Scl `} its OK records on a layer without effects) the Set is one step and saves back

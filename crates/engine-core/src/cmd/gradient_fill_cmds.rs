@@ -67,6 +67,38 @@ pub(crate) fn angle_param(cmd: &str, p: &Value, default: f32) -> Result<f32> {
     Ok(if a > 180.0 { a - 360.0 } else { a })
 }
 
+/// The params a recording keeps for `layer.newFillLayer.gradient`: the colours it made the layer
+/// with, as the reference application records them (#24779). A step without `from` or `to`
+/// keeps the toolbox colours it used, and the Foreground to Transparent default becomes two stops
+/// of that colour fading out, so it plays the same fill whatever the toolbox colours are then and
+/// saves as an `.atn` step. A colour with alpha stays as given.
+pub(crate) fn recorded_new_layer(s: &Session, p: Value) -> Value {
+    const ID: &str = "layer.newFillLayer.gradient";
+    let given = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
+    if given("stops") {
+        return p;
+    }
+    let to_transparent = !given("to") && !given("transparency");
+    let (Ok(from), Ok(to)) = (crate::cmd::color_param(ID, &p, "from", s.tools.foreground), crate::cmd::color_param(ID, &p, "to", s.tools.background)) else {
+        return p;
+    };
+    if from[3] != 1.0 || (!to_transparent && to[3] != 1.0) {
+        return p;
+    }
+    let hex = |c: [f32; 4]| crate::adjust_params::hex([c[0], c[1], c[2]]);
+    let Value::Object(mut o) = p else { return p };
+    if to_transparent {
+        o.remove("from");
+        o.remove("to");
+        o.insert("stops".into(), json!([[0, hex(from)], [1, hex(from)]]));
+        o.insert("transparency".into(), json!([[0, 100], [1, 0]]));
+    } else {
+        o.insert("from".into(), hex(from).into());
+        o.insert("to".into(), hex(to).into());
+    }
+    Value::Object(o)
+}
+
 fn num(p: &Value, k: &str) -> Option<f32> {
     p.get(k).and_then(Value::as_f64).map(|v| v as f32).filter(|v| v.is_finite())
 }
