@@ -314,10 +314,12 @@ fn shapes_painted(app: &PhotocraftApp) -> usize {
     let (Some(t), Some(pv)) = (app.ui.transform.as_ref(), app.transform_preview.as_ref()) else { panic!("Warp is open") };
     let w = t.session.warp().expect("the Warp phase");
     let mut out = Shown::default();
-    let output = egui::Context::default().run_ui(Default::default(), |ui| {
+    let mut output = egui::Context::default().run_ui(Default::default(), |ui| {
         let rect = ui.max_rect();
         show_warp(app, t, pv, w, ui, rect, &mut out);
     });
+    // This fixture counts paint shapes without rendering their textures.
+    output.textures_delta.clear();
     output.shapes.len()
 }
 
