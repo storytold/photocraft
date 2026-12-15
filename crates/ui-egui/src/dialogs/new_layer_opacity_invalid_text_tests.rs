@@ -95,12 +95,20 @@ fn the_regions_format_reads_as_before_and_text_without_a_digit_keeps_the_value()
     let layer = made(&format!("33{decimal}6")).expect("a fraction in the region's format makes the layer");
     assert!((layer - 34.0).abs() < 1e-3, "33{decimal}6 makes a layer at 34 %, got {layer}");
 
+    // "abc" is no number: the field keeps 60 % when it is left, and OK makes the layer with it.
     let (mut h, id) = dialog();
-    let kept = enter_typed(&mut h, id, "abc").unwrap_or_else(|| {
-        // The field keeps 60 % and a second Enter makes the layer with it.
-        h.key_press(Key::Enter);
-        h.run_steps(4);
-        f64::from(h.state().session.active().unwrap().doc.layers.last().unwrap().opacity) * 100.0
-    });
-    assert!((kept - 60.0).abs() < 1e-3, "\"abc\" keeps the previous 60 %, got {kept}");
+    h.get_by_role_and_label(Role::SpinButton, "Opacity").click();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(1);
+    h.event(egui::Event::Text("abc".to_owned()));
+    h.run_steps(1);
+    h.key_press(Key::Tab);
+    h.run_steps(4);
+    let kept = h.get_by_role_and_label(Role::SpinButton, "Opacity").accesskit_node().numeric_value();
+    assert_eq!(kept, Some(60.0), "\"abc\" keeps the previous 60 %");
+    let ctx = h.ctx.clone();
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    let layer = f64::from(h.state().session.active().unwrap().doc.layers.last().unwrap().opacity) * 100.0;
+    assert!((layer - 60.0).abs() < 1e-3, "OK makes the layer at the kept 60 %, got {layer}");
 }
