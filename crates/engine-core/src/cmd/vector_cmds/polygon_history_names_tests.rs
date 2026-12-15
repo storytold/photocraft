@@ -116,6 +116,19 @@ fn polygon_field_drags_keep_one_step_and_ignore_dispatch_metadata() {
         assert_eq!(steps(&s), n + 1);
         assert_eq!(last_step(&s), Some(name));
     }
+    // A drag that starts on the unchanged value still ends named for its change (#18375 review).
+    for (key, values, name) in [("sides", [5, 8], "Change Polygon Sides"), ("cornerRadius", [0, 15], "Change Rounded Polygon")] {
+        let mut s = session();
+        let id = create(&mut s, polygon(5));
+        let n = steps(&s);
+        for v in values {
+            let mut params = json!({"layer": id, "coalesce": "polygon-field-drag"});
+            params[key] = json!(v);
+            s.execute("shape.edit", params).unwrap();
+        }
+        assert_eq!(steps(&s), n + 1);
+        assert_eq!(last_step(&s), Some(name), "{key}");
+    }
 }
 
 #[test]
