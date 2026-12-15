@@ -114,6 +114,7 @@ mod layer_props_several;
 mod layer_range_panel_order;
 mod layer_row_history_names;
 mod layers_thumbnail_history_names;
+mod link_find;
 mod live_dab_matches_replay;
 mod live_gradient_frame_damage;
 mod live_line_transform;

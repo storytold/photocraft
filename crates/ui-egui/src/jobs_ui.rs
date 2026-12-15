@@ -333,7 +333,9 @@ pub fn start_open(
         (OpenSource::Bytes(b), None) if photocraft_io::raw::is_raw(b) => Some(b.clone()),
         _ => None,
     };
-    match app.session.start_open_for_user_with_background(name, source, app.background_jobs).map_err(|e| e.to_string())? {
+    // The worker looks for the links of a moved project below the file's folder (#6608).
+    let doc_path = path.clone().filter(|p| !photocraft_engine::file_cmds::is_template(p));
+    match app.session.start_open_for_user_from(name, source, app.background_jobs, doc_path).map_err(|e| e.to_string())? {
         // Inline (wasm, or background jobs off): finish now, like a background open that ended at
         // once. A preflight keeps the slot and set order in its memory prompt.
         Started::Done(v) => finish_open_bytes(app, name, path.as_deref(), error_source.as_deref(), slot, order, OpenCompletion { value: &v, bytes: kept }),

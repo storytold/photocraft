@@ -1779,6 +1779,7 @@ fn app_open(app: &mut PhotocraftApp, path: &str, approved: bool) -> Reply {
         if !crate::preset_files_ui::is_preset_file(&name) {
             let recent = automation_location(app, path);
             app.opened_from_listed(path, recent.as_deref());
+            app.relink_moved_links(path);
             if let Some(state) = app.session.active_mut()
                 && state.path.is_some()
             {
