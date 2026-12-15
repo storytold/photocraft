@@ -100,7 +100,8 @@ fn the_rotate_pointer_reaches_200_points_from_the_upright_bounds_with_square_cor
     }
     // Beside a corner: past the zone along one axis is past it, however near along the other.
     for (dx, dy) in [(210.0, 88.0), (70.0, 208.0)] {
-        assert_eq!(cursor_at(&mut h, from_lower_right(&h, dx, dy), Modifiers::NONE), ARROW, "dx {dx} / dy {dy}");
+        let at = from_lower_right(&h, dx, dy);
+        assert_eq!(cursor_at(&mut h, at, Modifiers::NONE), ARROW, "dx {dx} / dy {dy}");
     }
 }
 
@@ -121,9 +122,10 @@ fn a_turned_box_is_measured_from_the_upright_bounds_of_its_screen_corners() {
     h.state_mut().ui.transform.as_mut().unwrap().edit_box(|b| *b = b.turned_about_pivot(18.4_f64.to_radians()));
     h.run_steps(3);
     // Near the bounds' corner but far from the turned outline: still the rotate pointer.
-    let shown = cursor_at(&mut h, from_lower_right(&h, 195.0, 195.0), Modifiers::NONE);
+    let (near, far) = (from_lower_right(&h, 195.0, 195.0), from_lower_right(&h, 210.0, -20.0));
+    let shown = cursor_at(&mut h, near, Modifiers::NONE);
     assert!(turns(&shown), "195 points past the bounds' corner on both axes: {shown:?}");
-    assert_eq!(cursor_at(&mut h, from_lower_right(&h, 210.0, -20.0), Modifiers::NONE), ARROW);
+    assert_eq!(cursor_at(&mut h, far, Modifiers::NONE), ARROW);
 }
 
 #[test]
@@ -146,6 +148,7 @@ fn alt_keeps_the_reference_point_pointer_beyond_the_zone() {
     let mut h = started(1.0);
     let target = Some(Cursor::from(PaintedCursor::badged(CursorIcon::Default, CursorBadge::Target)));
     for dx in [150.0, 450.0] {
-        assert_eq!(cursor_at(&mut h, from_lower_right(&h, dx, -75.0), Modifiers::ALT), target, "Alt at {dx} points");
+        let at = from_lower_right(&h, dx, -75.0);
+        assert_eq!(cursor_at(&mut h, at, Modifiers::ALT), target, "Alt at {dx} points");
     }
 }
