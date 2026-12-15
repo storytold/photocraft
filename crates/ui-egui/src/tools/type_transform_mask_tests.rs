@@ -35,7 +35,7 @@ fn click(app: &mut PhotocraftApp, x: f64, y: f64, mods: Modifiers) {
 fn harness(app: Box<PhotocraftApp>) -> Harness<'static, Box<PhotocraftApp>> {
     let mut h = Harness::builder().allow_missing_glyphs().with_context(app.ctx().clone()).with_size(vec2(1200.0, 800.0)).with_pixels_per_point(1.0).build_app(
         |ui, app: &mut PhotocraftApp| {
-            egui::CentralPanel::default().show(ui, |ui| crate::canvas::document_area(app, ui));
+            egui::CentralPanel::default().show(ui, |ui| crate::canvas::testing::document_area(app, ui));
         },
         app,
     );
@@ -169,7 +169,16 @@ fn an_invisible_ordinary_type_layer_keeps_todays_refusal() {
     let id = LayerId(app.run("type.create", json!({"text": "AB", "size": 48, "x": 300, "y": 250})).unwrap()["layer"].as_u64().unwrap());
     app.run("layer.setProps", json!({"layer": id.0, "visible": false})).unwrap();
     // The session over that layer: not a mask, `mask: false`.
-    app.ui.text_edit = Some(crate::state::TextEdit { layer: id.0, document: None, caret: 1, anchor: 0, session: "s".into(), created: false, mask: false });
+    app.ui.text_edit = Some(crate::state::TextEdit {
+        layer: id.0,
+        document: None,
+        caret: 1,
+        anchor: 0,
+        session: "s".into(),
+        created: false,
+        mask: false,
+        mask_start_mode: None,
+    });
     let mut h = harness(app);
     hold(&mut h, type_command());
     assert!(crate::type_transform::frame(h.state_mut()).is_none(), "an invisible ordinary layer: no frame");

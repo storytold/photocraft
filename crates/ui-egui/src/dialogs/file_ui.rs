@@ -19,9 +19,9 @@ pub use print::open_print;
 pub(crate) use print::print_status;
 #[cfg(test)]
 use print::{drag_print_position, print_params, printer_list};
-pub use web::open_web;
 #[cfg(test)]
 use web::{WEB_COMMAND, download_for_web, options_of, pane_key, web_frame_document, web_params};
+pub use web::{WebTable, open_web};
 
 fn no_params(p: &Value) -> bool {
     p.as_object().is_none_or(|o| o.is_empty())
@@ -37,37 +37,82 @@ fn opened(id: DialogId) -> Value {
 /// "not Photoshop ExtendScript" error instead of hiding those files from the picker.
 const SCRIPT_EXTENSIONS: &[&str] = &["psjs", "ccjs", "jsx", "js", "jsxbin", "json", "txt", "pcdroplet"];
 
+/// File › Package (#14074): the platform folder picker, titled "Choose package destination" and starting in the
+/// document's folder every time (not the folder picked last). The chosen folder runs `file.package` with it as `dir`;
+/// Cancel writes nothing and says nothing. No other options are asked: the command's `format` stays for scripts.
+#[cfg(not(target_arch = "wasm32"))]
+fn package(app: &mut PhotocraftApp) -> Result<Value, String> {
+    let mut request = craft::host::PickRequest::folder("package").title(tl!("Choose package destination").to_string());
+    let dir = crate::dialogs::file_forms::default_dir(app);
+    if dir != "." {
+        request = request.directory(dir);
+    }
+    app.ask_file(request, |app, picked| {
+        let path = picked.first_path().ok_or(crate::file_dialog::CANCELLED)?;
+        let dir = crate::file_open::path_text(&path, false)?;
+        app.run("file.package", json!({"dir": dir}))
+    })
+}
+
+/// The web build has no folder picker: Package keeps its form with the folder field.
+#[cfg(target_arch = "wasm32")]
+fn package(app: &mut PhotocraftApp) -> Result<Value, String> {
+    Ok(opened(crate::dialogs::file_forms::open_package(app)))
+}
+
 /// Menu items fronted here (dialogs before the engine command). `None` when not ours.
 pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
     if !no_params(params) {
         return None;
     }
     Some(match id {
-        "file.export.saveForWebLegacy" => Ok(opened(open_web(app)?)),
+        "file.export.saveForWebLegacy" => match app.session.precheck(id, params) {
+            Ok(()) => Ok(opened(open_web(app)?)),
+            Err(error) => Err(error.to_string()),
+        },
         "file.print" => {
             app.session.active()?;
             Ok(opened(open_print(app)))
         }
-        "file.printOneCopy" if photocraft_engine::print_cmds::last_print(&app.session).is_none() => {
-            app.session.active()?;
-            Ok(opened(open_print(app)))
+        "file.printOneCopy" => {
+            let Some(settings) = photocraft_engine::print_cmds::last_print(&app.session) else {
+                app.session.active()?;
+                return Some(Ok(opened(open_print(app))));
+            };
+            let title = print::label_title(app, settings["labels"].as_bool().unwrap_or(false))?;
+            app.run(id, json!({"labelText": title}))
         }
         "file.export.exportPreferences" => return crate::prefs_ui::invoke(app, ctx, "edit.preferences.export", &json!({})),
         "file.automate.contactSheetII" => Ok(opened(crate::dialogs::file_forms::open_contact_sheet(app))),
         "file.automate.createDroplet" => crate::dialogs::file_forms::open_create_droplet(app).map(opened),
         "file.scripts.statistics" => Ok(opened(crate::stack_dialog::open_statistics(app))),
         "file.scripts.browse" => {
-            return Some(app.pick_file_bytes_filtered(SCRIPT_EXTENSIONS, |app, name, bytes| {
-                let r = app.run("file.scripts.browse", json!({"name": name, "script": String::from_utf8_lossy(&bytes)}));
-                if r.is_ok() {
-                    let template = "Ran script {name}";
-                    app.ui.status = crate::i18n::fmt(tl!(template), &[("name", &name)]);
-                }
-                r
-            }));
+            // The reference picker is titled "Load", its one filter named for scripts (#13846).
+            // It starts in the folder of the script picked last, which a pick remembers before the file is read (#13848).
+            let start = app.scripts_start_dir();
+            let picked: fn(&mut PhotocraftApp, &str) = PhotocraftApp::remember_scripts_folder;
+            return Some(app.pick_file_bytes_titled(
+                SCRIPT_EXTENSIONS,
+                start,
+                Some(tl!("Load")),
+                Some(tl!("Script Files")),
+                Some(picked),
+                |app, name, bytes| {
+                    // A script file on disk runs from its path, so an action recording it names the file (#13849); the
+                    // web picks contents, which run as text.
+                    let on_disk = cfg!(not(target_arch = "wasm32")) && std::path::Path::new(&name).is_absolute();
+                    let params = if on_disk { json!({"path": name}) } else { json!({"name": name, "script": String::from_utf8_lossy(&bytes)}) };
+                    let r = app.run("file.scripts.browse", params);
+                    if r.is_ok() {
+                        let template = "Ran script {name}";
+                        app.ui.status = crate::i18n::fmt(tl!(template), &[("name", &name)]);
+                    }
+                    r
+                },
+            ));
         }
         "file.scripts.scriptEventsManager" => Ok(opened(crate::dialogs::file_forms::open_script_events(app))),
-        "file.package" => Ok(opened(crate::dialogs::file_forms::open_package(app))),
+        "file.package" => package(app),
         "file.export.pathsToIllustrator" => Ok(opened(crate::dialogs::file_forms::open_paths_to_file(app))),
         _ => return None,
     })
@@ -92,10 +137,32 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 mod tests;
 
 #[cfg(test)]
+mod web_slice_name_tests;
+
+#[cfg(test)]
 mod custom_paper_tests;
 
 #[cfg(test)]
+mod print_label_title_tests;
+
+#[cfg(test)]
+mod print_driver_properties_tests;
+
+#[cfg(test)]
+mod print_units_tests;
+
+#[cfg(test)]
+mod package_picker_tests;
+
+#[cfg(test)]
 mod contact_sheet_subfolders_tests;
+
+#[cfg(test)]
+mod droplet_play_options_tests;
+
+#[cfg(test)]
+#[path = "droplet_save_in_tests.rs"]
+mod droplet_save_in_tests;
 
 #[cfg(test)]
 mod web_playback_tests {
@@ -180,20 +247,19 @@ mod web_playback_tests {
         let ctx = app.ctx().clone();
         take(&mut app, &ctx);
         let first = encoded(&app, 0);
-        set_option(&mut app, id, "palette_edits", json!({"0": [255, 255, 0]}));
+        let shifted = [(first.color_table[0], [255, 255, 0])];
+        app.ui.web_table.apply(id, [(craft::ui::patterns::form_dialogs::ColorTableEdit::Shift(shifted[0].1), vec![shifted[0].0])]);
         pass(&mut app);
         take(&mut app, &ctx);
         assert!(Arc::ptr_eq(&first, &encoded(&app, 0)), "palette edits reuse the current frame's indices");
-        let edits = app.framework.dialogs.get_by_id::<craft::ui::patterns::form_dialogs::HostedSaveForWeb>(id).unwrap().current().palette_edits.clone();
-        assert_eq!(edits.len(), 1);
+        assert_eq!(app.ui.web_table.of(id), &shifted);
         let mut previous = first;
         for (frame, rgba) in [(1, [0, 255, 0, 255]), (2, [0, 0, 255, 255]), (0, [255, 0, 0, 255])] {
             set_frame(&mut app, id, frame);
             let next = encoded(&app, 0);
             assert!(!Arc::ptr_eq(&previous, &next), "a changed frame needs fresh indexed pixels");
             assert_eq!(&next.preview[..4], &rgba);
-            let kept = app.framework.dialogs.get_by_id::<craft::ui::patterns::form_dialogs::HostedSaveForWeb>(id).unwrap().current().palette_edits.clone();
-            assert_eq!(kept, edits);
+            assert_eq!(app.ui.web_table.of(id), &shifted, "the shifts outlast a frame change");
             assert_eq!(app.session.active().unwrap().doc.timeline.as_ref().unwrap().current, 0);
             previous = next;
         }

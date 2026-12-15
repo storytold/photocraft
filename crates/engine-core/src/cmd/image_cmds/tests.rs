@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "canvas_size_background_crop_tests.rs"]
+mod canvas_size_background_crop_tests;
+
 #[test]
 fn crop_rejects_rectangles_that_would_wrap() {
     let mut s = session();
@@ -70,6 +73,23 @@ fn session() -> Session {
 
 fn doc(s: &Session) -> &Document {
     &s.active().unwrap().doc
+}
+
+/// A layer's stored PSD rect follows a crop and is dropped by a resample, so a later save never
+/// reuses a rect in an old coordinate system.
+#[test]
+fn stored_psd_rect_follows_a_crop_and_is_dropped_by_a_resize() {
+    let stored = Rect::new(0, 0, 40, 20);
+    let mut s = session();
+    s.edit("psd rect", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().psd_rect = Some(stored);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("image.crop", json!({"x": 5, "y": 2, "width": 20, "height": 10})).unwrap();
+    assert_eq!(doc(&s).layers[1].psd_rect, Some(Rect::new(-5, -2, 35, 18)));
+    s.execute("image.imageSize", json!({"width": 10, "height": 5})).unwrap();
+    assert_eq!(doc(&s).layers[1].psd_rect, None);
 }
 
 /// Document-wide conversions must move every stored video frame, not just the displayed one (#4956).
@@ -153,28 +173,6 @@ fn image_size_scales_everything() {
         let Effect::DropShadow(sh) = &l.effects.items[0] else { panic!() };
         assert_eq!(sh.distance, 10.0);
         assert_eq!(l.mask.as_ref().unwrap().surface.default_pixel(), vec![1.0]);
-    }
-}
-
-/// #6019: Image Size on an Indexed Color document makes no colours the colour table doesn't have.
-#[test]
-fn image_size_resamples_indexed_color_with_nearest_neighbor() {
-    let mut s = crate::session();
-    s.execute("file.new", json!({"width": 2, "height": 1})).unwrap();
-    s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
-    s.execute("select.rect", json!({"x": 1, "y": 0, "width": 1, "height": 1})).unwrap();
-    s.execute("edit.fill", json!({"color": "#0000ff"})).unwrap();
-    s.execute("select.deselect", json!({})).unwrap();
-    s.execute("image.mode.indexedColor", json!({})).unwrap();
-    for resample in ["bicubic", "automatic", "bilinear", "lanczos", "preserveDetails"] {
-        s.execute("image.imageSize", json!({"width": 8, "resample": resample})).unwrap();
-        let st = s.active().unwrap();
-        let surf = st.doc.layers[0].surface().unwrap();
-        for x in 0..8 {
-            let px = surf.pixel(x, 0);
-            assert!(px[..3] == [1.0, 0.0, 0.0] || px[..3] == [0.0, 0.0, 1.0], "{resample}: no blended colour at x {x}: {px:?}");
-        }
-        s.execute("history.undo", json!({})).unwrap();
     }
 }
 
@@ -305,6 +303,23 @@ fn image_size_with_a_new_resolution_scales_type_with_the_pixels_only() {
     }
 }
 
+/// A `percent` of null is the same as leaving it out, as it is for the other optional sizes; a
+/// supplied value that is not a finite positive number is still refused, and resizes nothing
+/// (#11575 review).
+#[test]
+fn image_size_reads_a_null_percent_as_omitted() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 32, "height": 24, "resolution": 72})).unwrap();
+    s.execute("image.imageSize", json!({"resolution": 144, "keepPrintSize": true, "percent": null})).unwrap();
+    assert_eq!((doc(&s).size.width, doc(&s).size.height), (64, 48), "a null percent leaves the step as the step without it");
+    for percent in [json!("50"), json!(0), json!(-50), json!(true), json!([50])] {
+        let before = (doc(&s).size.width, doc(&s).size.height);
+        let e = s.execute("image.imageSize", json!({"resolution": 144, "percent": percent.clone()})).unwrap_err();
+        assert!(e.to_string().contains("percent"), "{percent}: {e}");
+        assert_eq!((doc(&s).size.width, doc(&s).size.height), before, "{percent} must not resize");
+    }
+}
+
 /// Type in a font that isn't installed keeps its own pixels (a PSD's rendering), resampled,
 /// through Image Size instead of re-rendering in a substitute face (#8860). Export As
 /// previews through Image Size, so its preview showed the wrong font. Type in an installed
@@ -324,6 +339,7 @@ fn image_size_keeps_the_pixels_of_type_in_a_missing_font() {
                     let mut cache = Surface::new(fmt);
                     cache.fill_rect(Rect::new(10, 20, 90, 60), &photocraft_raster::from_rgba(&fmt, [0.4, 0.2, 0.6, 1.0]));
                     t.cache = Some(cache.clone());
+                    t.cache_from_file = Some(true);
                     *active = Some(doc.insert_above(None, Layer::new("Hello!", LayerContent::Text(t))));
                     Ok(cache)
                 })
@@ -358,31 +374,62 @@ fn image_size_reports_the_size_it_applied() {
     }
 }
 
-/// #1114: nearest neighbor reduction keeps source values without averaging.
+/// The largest canvas extends the Background without reading the whole new area: only where
+/// the Background has tiles is it blended, the rest is filled (a 300000 px square read whole
+/// was hundreds of gigabytes, and the allocation aborted the app).
 #[test]
-fn nearest_neighbor_reduction_keeps_source_values() {
+fn the_largest_canvas_extends_the_background_without_reading_it_whole() {
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
-    s.execute("tools.setColors", json!({"foreground": "#000000", "background": "#ffffff"})).unwrap();
-    for y in 0..8 {
-        for x in 0..8 {
-            if (x + y) % 2 == 0 {
-                s.execute("select.rect", json!({"x": x, "y": y, "width": 1, "height": 1})).unwrap();
-                s.execute("edit.fill", json!({"contents": "foreground"})).unwrap();
-            }
-        }
+    s.execute("file.new", json!({"width": 100, "height": 100, "resolution": 72})).unwrap();
+    s.execute("image.canvasSize", json!({"width": 300000, "height": 300000, "anchor": "center", "extensionColor": "#00ff00"})).unwrap();
+    let d = doc(&s);
+    assert_eq!(d.size, Size::new(300000, 300000));
+    let bg = d.layers[0].surface().unwrap();
+    assert_eq!(bg.pixel(0, 0), vec![0.0, 1.0, 0.0, 1.0]);
+    assert_eq!(bg.pixel(299_999, 299_999), vec![0.0, 1.0, 0.0, 1.0]);
+    // The old canvas, and the part of its tiles outside it, as before.
+    assert_eq!(bg.pixel(150_000, 150_000), vec![1.0, 1.0, 1.0, 1.0]);
+    assert_eq!(bg.pixel(149_950 + 101, 150_000), vec![0.0, 1.0, 0.0, 1.0]);
+}
+
+/// A Background whose tiles still cover the largest canvas after it was made small again (its
+/// pixels outside the canvas are kept, as after a crop that keeps them) is blended tile by tile
+/// when the canvas grows back, not read as one box, and shows its own pixels there again. Reveal
+/// All's crop keeps them: a Canvas Size shrink cuts the Background (#14538).
+#[test]
+fn a_background_shrunk_and_grown_back_to_the_largest_canvas_is_blended_tile_by_tile() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 300000, "height": 300000, "resolution": 72})).unwrap();
+    crop_keeping_background(&mut s, &json!({"x": 0, "y": 0, "width": 10, "height": 10, "deleteCroppedPixels": false})).unwrap();
+    s.execute("image.canvasSize", json!({"width": 300000, "height": 300000, "anchor": "topLeft", "extensionColor": "#00ff00"})).unwrap();
+    let d = doc(&s);
+    let bg = d.layers[0].surface().unwrap();
+    // The hidden white shows again over the extension colour, at the edges and inside.
+    for (x, y) in [(5, 5), (20, 5), (150_000, 150_000), (299_999, 299_999)] {
+        assert_eq!(bg.pixel(x, y), vec![1.0, 1.0, 1.0, 1.0], "({x}, {y})");
     }
-    s.execute("select.deselect", json!({})).unwrap();
-    let st = s.active().unwrap();
-    let before = st.doc.layers[0].surface().unwrap().rgba(0, 0);
-    assert!(before[0] < 0.01, "setup: (0,0) should be black, got {before:?}");
-    s.execute("image.imageSize", json!({"width": 4, "height": 4, "resample": "nearest"})).unwrap();
-    let st = s.active().unwrap();
-    let surf = st.doc.layers[0].surface().unwrap();
-    for (x, y) in [(0, 0), (1, 1), (2, 3)] {
-        let v = surf.rgba(x, y)[0];
-        assert!(v.is_finite() && !(0.01..=0.99).contains(&v), "nearest produced an averaged value {v} at ({x},{y})");
-    }
+}
+
+/// A Background whose empty tiles show an opaque default (white, as some imports make it) keeps
+/// that white where it holds no tile when the canvas grows back, beside tiles it does hold.
+#[test]
+fn a_background_with_an_opaque_default_keeps_it_where_it_holds_no_tile() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 1024, "height": 1024, "resolution": 72})).unwrap();
+    let st = s.active_mut().unwrap();
+    let target = std::sync::Arc::make_mut(st.doc_mut());
+    let mut bg = Surface::with_default(target.pixel_format(), &[1.0, 1.0, 1.0, 1.0]);
+    let red = [1.0, 0.0, 0.0, 1.0];
+    bg.write_region(Rect::new(0, 0, 1, 1), &red);
+    bg.write_region(Rect::new(1000, 1000, 1001, 1001), &red);
+    *crate::pixels_mut(&mut target.layers[0]).unwrap() = bg;
+    // Reveal All's crop keeps the tiles past the canvas; a Canvas Size shrink cuts them (#14538).
+    crop_keeping_background(&mut s, &json!({"x": 0, "y": 0, "width": 10, "height": 10, "deleteCroppedPixels": false})).unwrap();
+    s.execute("image.canvasSize", json!({"width": 1024, "height": 1024, "anchor": "topLeft", "extensionColor": "#00ff00"})).unwrap();
+    let d = doc(&s);
+    let bg = d.layers[0].surface().unwrap();
+    assert_eq!(bg.pixel(300, 300), vec![1.0, 1.0, 1.0, 1.0], "an empty tile still shows the default");
+    assert_eq!(bg.pixel(1000, 1000), red.to_vec(), "a held tile shows its own pixels");
 }
 
 #[test]
@@ -562,45 +609,6 @@ fn crop_rect_edge_cases_never_fall_back_to_the_selection() {
     assert_eq!(doc(&s).layers[1].surface().unwrap().pixel(19, 14), vec![1.0, 0.0, 0.0, 1.0]);
 }
 
-#[test]
-fn crop_extension_fills_the_background_with_the_background_colour() {
-    let mut shrink = crate::session();
-    shrink.execute("file.new", json!({"width": 16, "height": 16, "background": "#ff0000"})).unwrap();
-    shrink.execute("image.crop", json!({"x": 2, "y": 0, "width": 12, "height": 16})).unwrap();
-    let layer = &doc(&shrink).layers[0];
-    assert_eq!(layer.name, "Background", "a shrink-only crop keeps the Background");
-    assert!(layer.locks.transparency && layer.locks.position);
-
-    let mut s = crate::session();
-    s.execute("file.new", json!({"width": 16, "height": 16, "background": "#ff0000"})).unwrap();
-    s.tools.background = [0.0, 1.0, 0.0, 1.0];
-    s.execute("image.crop", json!({"x": -4, "y": 0, "width": 20, "height": 16})).unwrap();
-    let layer = &doc(&s).layers[0];
-    assert_eq!(layer.name, "Background", "an extending crop keeps the Background (#3081)");
-    assert!(layer.locks.transparency && layer.locks.position);
-    assert_eq!(layer.surface().unwrap().rgba(1, 8), [0.0, 1.0, 0.0, 1.0], "the added border takes the background colour");
-    assert_eq!(layer.surface().unwrap().rgba(8, 8), [1.0, 0.0, 0.0, 1.0], "the original pixels stay");
-
-    s.execute("edit.fill", json!({"color": "#0000ff"})).unwrap();
-    let layer = &doc(&s).layers[0];
-    assert_eq!(layer.surface().unwrap().rgba(1, 8), [0.0, 0.0, 1.0, 1.0], "Fill paints the extended border");
-    assert_eq!(layer.surface().unwrap().rgba(8, 8), [0.0, 0.0, 1.0, 1.0]);
-
-    s.execute("edit.undo", json!({})).unwrap();
-    s.execute("edit.undo", json!({})).unwrap();
-    let layer = &doc(&s).layers[0];
-    assert_eq!(doc(&s).size, Size::new(16, 16));
-    assert_eq!(layer.surface().unwrap().rgba(8, 8), [1.0, 0.0, 0.0, 1.0]);
-    assert_eq!(layer.surface().unwrap().content_bounds(), Rect::new(0, 0, 16, 16), "undo removes the filled border");
-
-    // A normal layer gets transparent pixels in the added area.
-    let mut s = crate::session();
-    s.execute("file.new", json!({"width": 16, "height": 16, "background": "#ff0000"})).unwrap();
-    s.execute("layer.new.layerFromBackground", json!({})).unwrap();
-    s.execute("image.crop", json!({"x": -4, "y": 0, "width": 20, "height": 16})).unwrap();
-    assert_eq!(doc(&s).layers[0].surface().unwrap().rgba(1, 8), [0.0; 4]);
-}
-
 /// Delete Cropped Pixels deletes pixel-layer data only: type and smart objects keep what lies
 /// outside the frame, so moving them later doesn't show them cut at the old edge.
 #[test]
@@ -706,92 +714,6 @@ fn an_alpha_less_background_extension_takes_the_colour() {
     assert_eq!(surf.pixel(50, 50), kept, "the kept area is unchanged");
 }
 
-/// A document (`mode`, `depth`) with a white Background and a layer holding a red pixel at
-/// (12, 8) and a blue one at (30, 3).
-fn marked(mode: &str, depth: u32) -> Session {
-    let mut s = crate::session();
-    s.execute("file.new", json!({"width": 40, "height": 20, "mode": mode, "depth": depth, "background": "white"})).unwrap();
-    s.execute("layer.new.layer", json!({})).unwrap();
-    for (x, y, c) in [(12, 8, "#ff0000"), (30, 3, "#0000ff")] {
-        s.execute("select.rect", json!({"x": x, "y": y, "width": 1, "height": 1})).unwrap();
-        s.execute("edit.fill", json!({"color": c})).unwrap();
-    }
-    s.execute("select.deselect", json!({})).unwrap();
-    s
-}
-
-fn layer_rgba(s: &Session, layer: usize, x: i32, y: i32) -> [f32; 4] {
-    doc(s).layers[layer].surface().unwrap().rgba(x, y)
-}
-
-/// #1792: a frame turned 90° clockwise crops what Image Rotation › Arbitrary 90° CCW and a
-/// plain crop give, in one undo step that restores the document, at 8, 16 and 32 bits.
-#[test]
-fn crop_at_90_degrees_is_rotate_then_crop_in_one_step() {
-    for depth in [8, 16, 32] {
-        let mut s = marked("rgb", depth);
-        let before = doc(&s).clone();
-        let past = s.active().unwrap().history.past_len();
-        // The 10 × 20 frame at (10, 0), turned 90° about (15, 10), covers x 5..25, y 5..15.
-        let r = s.execute("image.crop", json!({"x": 10, "y": 0, "width": 10, "height": 20, "angle": 90})).unwrap();
-        assert_eq!(r["angle"], json!(90.0), "{depth}");
-        assert_eq!(doc(&s).size, Size::new(10, 20), "{depth}");
-        assert_eq!(s.active().unwrap().history.past_len(), past + 1, "{depth}: one undo step");
-        // (12, 8) is 2.5 left of and 1.5 above the centre: in the upright frame, 1.5 left of
-        // and 2.5 below its centre (5, 10).
-        let red = layer_rgba(&s, 1, 3, 12);
-        assert!(red[0] > 0.9 && red[1] < 0.1 && red[3] > 0.9, "{depth}: {red:?}");
-        let mut reference = marked("rgb", depth);
-        reference.execute("image.rotation.arbitrary", json!({"angle": 90, "direction": "ccw"})).unwrap();
-        reference.execute("image.crop", json!({"x": 5, "y": 15, "width": 10, "height": 20})).unwrap();
-        for l in 0..2 {
-            for y in 0..20 {
-                for x in 0..10 {
-                    let (a, b) = (layer_rgba(&s, l, x, y), layer_rgba(&reference, l, x, y));
-                    // A fully transparent pixel's colour is invisible, and the turned crop
-                    // doesn't turn the pixels it deletes, which the warp spreads colour from.
-                    let n = if b[3] > 1e-3 { 4 } else { 1 };
-                    assert!(a.iter().rev().zip(b.iter().rev()).take(n).all(|(p, q)| (p - q).abs() < 1e-3), "{depth} layer {l} ({x}, {y}): {a:?} vs {b:?}");
-                }
-            }
-        }
-        s.execute("edit.undo", json!({})).unwrap();
-        let d = doc(&s);
-        assert_eq!(d.size, before.size, "{depth}");
-        assert_eq!(d.depth, before.depth);
-        for y in 0..20 {
-            for x in 0..40 {
-                assert_eq!(layer_rgba(&s, 1, x, y), before.layers[1].surface().unwrap().rgba(x, y), "{depth} undo at ({x}, {y})");
-            }
-        }
-    }
-}
-
-/// A slightly turned frame keeps its own size, the pixel under its centre and the Background's
-/// colour; the turn's sign matters (a counter-clockwise frame is a negative angle).
-#[test]
-fn crop_at_a_small_angle_keeps_the_frame_size_in_every_mode() {
-    for (mode, depth) in [("rgb", 8), ("rgb", 16), ("rgb", 32), ("grayscale", 16), ("cmyk", 8), ("lab", 16)] {
-        for angle in [5.0, -7.5, 365.0] {
-            let mut s = marked(mode, depth);
-            s.execute("image.crop", json!({"x": 2, "y": 1, "width": 21, "height": 15, "angle": angle})).unwrap();
-            let d = doc(&s);
-            assert_eq!(d.size, Size::new(21, 15), "{mode} {depth} {angle}");
-            assert_eq!(d.depth.bytes() * 8, depth as usize, "{mode} {depth}");
-            assert_eq!(format!("{:?}", d.mode).to_lowercase(), mode, "{mode} {depth}");
-            assert_eq!(d.layers.len(), 2);
-            // The frame's centre (12.5, 8.5) is the red pixel (the layer's only paint nearby);
-            // it stays at the centre, its colour kept.
-            let want = layer_rgba(&marked(mode, depth), 1, 12, 8);
-            let red = layer_rgba(&s, 1, 10, 7);
-            assert!(red[3] > 0.5 && (0..3).all(|c| (red[c] - want[c]).abs() < 0.2), "{mode} {depth} {angle}: {red:?} vs {want:?}");
-            // The Background stays opaque white inside the canvas it came from.
-            let bg = layer_rgba(&s, 0, 10, 7);
-            assert!(bg.iter().all(|v| (v - 1.0).abs() < 0.02), "{mode} {depth} {angle}: {bg:?}");
-        }
-    }
-}
-
 /// A turned crop that deletes the cropped pixels turns only what lands in the frame; inside the
 /// new canvas every layer, mask and channel is exactly what turning everything gives (the
 /// frame spans several tiles, at several depths and angles).
@@ -846,60 +768,6 @@ fn turned_crop_deleting_pixels_matches_turning_the_whole_canvas() {
             let layer = a.layers[1].surface().unwrap();
             assert!(canvas.contains_rect(&layer.content_bounds()), "{depth} {angle}: {:?}", layer.content_bounds());
         }
-    }
-}
-
-/// Angle 0 (or a whole turn) is the plain crop: no resampling, the same document.
-#[test]
-fn crop_at_angle_zero_is_the_plain_crop() {
-    let mut plain = marked("rgb", 16);
-    plain.execute("image.crop", json!({"x": 3, "y": 2, "width": 30, "height": 10})).unwrap();
-    for angle in [json!(0), json!(0.0), json!(360), json!(-720), json!(null)] {
-        let mut s = marked("rgb", 16);
-        let r = s.execute("image.crop", json!({"x": 3, "y": 2, "width": 30, "height": 10, "angle": angle})).unwrap();
-        assert!(r.get("angle").is_none(), "{angle}: {r}");
-        assert_eq!(doc(&s).size, Size::new(30, 10));
-        for l in 0..2 {
-            for y in 0..10 {
-                for x in 0..30 {
-                    assert_eq!(layer_rgba(&s, l, x, y), layer_rgba(&plain, l, x, y), "{angle} layer {l} ({x}, {y})");
-                }
-            }
-        }
-    }
-}
-
-/// Bad angles fail cleanly, before anything changes.
-#[test]
-fn crop_angle_rejects_bad_values_without_changing_the_document() {
-    let bad = [
-        json!({"x": 0, "y": 0, "width": 10, "height": 10, "angle": "NaN"}),
-        json!({"x": 0, "y": 0, "width": 10, "height": 10, "angle": "12"}),
-        json!({"x": 0, "y": 0, "width": 10, "height": 10, "angle": [1]}),
-        json!({"x": 0, "y": 0, "width": 10, "height": 10, "angle": true}),
-        json!({"x": 0, "y": 0, "width": 10, "height": 10, "angle": 1e308}),
-        json!({"x": 0, "y": 0, "width": 10, "height": 10, "angle": -3601}),
-        json!({"x": 0, "y": 0, "width": 10, "height": 10, "angle": f64::MAX}),
-        // An angle needs the frame: a selection crop has none.
-        json!({"angle": 10}),
-        json!({"x": 0, "y": 0, "width": 0, "height": 10, "angle": 10}),
-        json!({"x": 0, "y": 0, "width": 300_001, "height": 10, "angle": 10}),
-        json!({"x": i32::MAX - 5, "y": 0, "width": 10, "height": 10, "angle": 10}),
-    ];
-    for p in bad {
-        let mut s = marked("rgb", 8);
-        s.execute("select.all", json!({})).unwrap();
-        let before = doc(&s).clone();
-        let past = s.active().unwrap().history.past_len();
-        assert!(s.execute("image.crop", p.clone()).is_err(), "{p}");
-        assert_eq!(doc(&s).size, before.size, "{p}");
-        assert_eq!(s.active().unwrap().history.past_len(), past, "{p}");
-    }
-    // Far-off but representable frames turn and crop without panicking.
-    for (x, y) in [(-1_000_000, 0), (0, 1_000_000), (i32::MIN / 4, i32::MAX / 4)] {
-        let mut s = marked("rgb", 8);
-        s.execute("image.crop", json!({"x": x, "y": y, "width": 4, "height": 3, "angle": 33.3})).unwrap();
-        assert_eq!(doc(&s).size, Size::new(4, 3));
     }
 }
 
@@ -966,32 +834,6 @@ fn crop_target_resamples_after_a_turned_crop_and_resolution_alone_keeps_the_pixe
     let mut s = session();
     s.execute("image.crop", json!({"x": 2, "y": 3, "width": 30, "height": 10, "resolution": 150})).unwrap();
     assert_eq!((doc(&s).size, doc(&s).resolution_dpi), (Size::new(30, 10), 150.0));
-}
-
-/// #7722: a W x H crop of an Indexed Color document resamples like Image Size (#6019), with
-/// Nearest Neighbor, so no pixel gets a blend that isn't in the colour table.
-#[test]
-fn crop_target_resamples_indexed_color_with_nearest_neighbor() {
-    let mut s = crate::session();
-    s.execute("file.new", json!({"width": 2, "height": 1})).unwrap();
-    s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
-    s.execute("select.rect", json!({"x": 1, "y": 0, "width": 1, "height": 1})).unwrap();
-    s.execute("edit.fill", json!({"color": "#0000ff"})).unwrap();
-    s.execute("select.deselect", json!({})).unwrap();
-    s.execute("image.mode.indexedColor", json!({})).unwrap();
-    for resample in [None, Some("bicubic"), Some("automatic"), Some("bilinear"), Some("lanczos")] {
-        let mut p = json!({"x": 0, "y": 0, "width": 2, "height": 1, "targetWidth": 8, "targetHeight": 1});
-        if let Some(r) = resample {
-            p["resample"] = json!(r);
-        }
-        s.execute("image.crop", p).unwrap();
-        let surf = doc(&s).layers[0].surface().unwrap();
-        for x in 0..8 {
-            let px = surf.pixel(x, 0);
-            assert!(px[..3] == [1.0, 0.0, 0.0] || px[..3] == [0.0, 0.0, 1.0], "{resample:?}: no blended colour at x {x}: {px:?}");
-        }
-        s.execute("history.undo", json!({})).unwrap();
-    }
 }
 
 #[test]
@@ -1167,6 +1009,118 @@ fn thirty_two_bit_holds_linear_light() {
     let px = doc(&s).layers[1].surface().unwrap().pixel(0, 0);
     for (got, want) in px.iter().zip([128.0 / 255.0, 32.0 / 255.0, 1.0, 128.0 / 255.0]) {
         assert!((got - want).abs() < 0.6 / 255.0, "{px:?}");
+    }
+}
+
+#[test]
+fn thirty_two_bit_export_keeps_colour_in_exr_and_png() {
+    // #16562: converting an 8-bit sRGB document (133/200/40) to 32-bit must tag it linear sRGB
+    // so EXR doesn't linearise a second time (0.23455 -> 0.04491), PNG embeds linear sRGB
+    // instead of sRGB over linear samples, and non-ICC / web exports encode back to sRGB.
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 4, "height": 4, "background": "white"})).unwrap();
+    s.edit("paint", |doc, _| {
+        doc.layers[0].surface_mut().unwrap().fill_rect(Rect::new(0, 0, 4, 4), &[133.0 / 255.0, 200.0 / 255.0, 40.0 / 255.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("image.mode.bits32", json!({})).unwrap();
+    let d = doc(&s);
+    let icc = d.icc_profile.as_deref().expect("32-bit RGB document should carry a linear ICC profile");
+    assert!(craft_cms::Profile::parse(icc).unwrap().same_colors(craft_cms::Builtin::LinearSrgb.profile()), "32-bit conversion should tag linear sRGB");
+
+    // EXR export must hold the linear values once, not linearised twice.
+    let exr = photocraft_io::export(d, "out.exr", &photocraft_io::ExportOptions::default()).unwrap();
+    let exr_doc = photocraft_io::import("out.exr", &exr.bytes).unwrap().document;
+    let exr_px = exr_doc.layers[0].surface().unwrap().pixel(0, 0);
+    for (got, want) in exr_px.iter().zip([0.23455f32, 0.57758, 0.02122]) {
+        assert!((got - want).abs() < 1e-3, "EXR pixel {exr_px:?} vs {want}");
+    }
+
+    // PNG export embeds the linear sRGB profile alongside its 16-bit linear samples, not sRGB.
+    let png = photocraft_io::export(d, "out.png", &photocraft_io::ExportOptions::default()).unwrap();
+    let png_doc = photocraft_io::import("out.png", &png.bytes).unwrap().document;
+    let png_icc = png_doc.icc_profile.as_deref().expect("PNG export should embed linear sRGB");
+    assert!(
+        craft_cms::Profile::parse(png_icc).unwrap().same_colors(craft_cms::Builtin::LinearSrgb.profile()),
+        "PNG export of a 32-bit document must embed linear sRGB, not sRGB"
+    );
+    let png_px = png_doc.layers[0].surface().unwrap().pixel(0, 0);
+    for (got, want) in png_px.iter().zip([0.23455f32, 0.57758, 0.02122]) {
+        assert!((got - want).abs() < 1e-3, "PNG pixel {png_px:?} vs {want}");
+    }
+
+    // Untagged / non-ICC export (BMP) converts from linear sRGB back to 8-bit sRGB 133/200/40.
+    let bmp = photocraft_io::export(d, "out.bmp", &photocraft_io::ExportOptions::default()).unwrap();
+    let bmp_doc = photocraft_io::import("out.bmp", &bmp.bytes).unwrap().document;
+    let bmp_px = bmp_doc.layers[0].surface().unwrap().pixel(0, 0);
+    for (got, want) in bmp_px.iter().zip([133.0 / 255.0, 200.0 / 255.0, 40.0 / 255.0]) {
+        assert!((got - want).abs() <= 1.5 / 255.0, "BMP pixel {bmp_px:?} vs {want}");
+    }
+
+    // Narrowing back to 8-bit restores the sRGB profile and 133/200/40 values.
+    s.execute("image.mode.bits8", json!({})).unwrap();
+    let d8 = doc(&s);
+    let icc8 = d8.icc_profile.as_deref().expect("narrowed 8-bit document should carry sRGB");
+    assert!(
+        craft_cms::Profile::parse(icc8).unwrap().same_colors(craft_cms::Builtin::Srgb.profile()),
+        "narrowing 32-bit linear sRGB back to 8-bit should tag sRGB"
+    );
+    let px8 = d8.layers[0].surface().unwrap().pixel(0, 0);
+    for (got, want) in px8.iter().zip([133.0 / 255.0, 200.0 / 255.0, 40.0 / 255.0]) {
+        assert!((got - want).abs() <= 0.6 / 255.0, "8-bit pixel {px8:?} vs {want}");
+    }
+}
+
+#[test]
+fn thirty_two_bit_respects_non_srgb_gray_and_already_linear_profiles() {
+    // 1. ProPhoto RGB (gamma 1.8) widens using its own TRC (~0.289 for 128/255), not sRGB (0.216).
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 2, "height": 2, "background": "white"})).unwrap();
+    s.edit("setup", |doc, _| {
+        doc.icc_profile = Some(craft_cms::Builtin::ProPhotoCompat.profile().to_bytes());
+        doc.layers[0].surface_mut().unwrap().fill_rect(Rect::new(0, 0, 2, 2), &[128.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("image.mode.bits32", json!({})).unwrap();
+    let px = doc(&s).layers[0].surface().unwrap().pixel(0, 0);
+    let want_prophoto = (128.0f32 / 255.0).powf(1.8);
+    assert!((px[0] - want_prophoto).abs() < 2e-3, "ProPhoto 32-bit pixel {px:?} vs {want_prophoto}");
+
+    // 2. sGray widens with its own sRGB TRC (~0.216 for 128/255, not Dot Gain ~0.302) and tags linear gray.
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 2, "height": 2, "mode": "grayscale", "background": "white"})).unwrap();
+    s.edit("setup", |doc, _| {
+        doc.icc_profile = Some(craft_cms::Builtin::SGray.profile().to_bytes());
+        doc.layers[0].surface_mut().unwrap().fill_rect(Rect::new(0, 0, 2, 2), &[128.0 / 255.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("image.mode.bits32", json!({})).unwrap();
+    let d = doc(&s);
+    let g_icc = d.icc_profile.as_deref().expect("32-bit gray should carry linear gray ICC");
+    assert!(craft_cms::Profile::parse(g_icc).unwrap().same_colors(craft_cms::builtin::linear_gray()));
+    let gpx = d.layers[0].surface().unwrap().pixel(0, 0);
+    assert!((gpx[0] - 0.2159).abs() < 2e-3, "sGray 32-bit pixel {gpx:?}");
+    let exr = photocraft_io::export(d, "g.exr", &photocraft_io::ExportOptions::default()).unwrap();
+    let exr_doc = photocraft_io::import("g.exr", &exr.bytes).unwrap().document;
+    let exr_g = exr_doc.layers[0].surface().unwrap().pixel(0, 0)[0];
+    assert!((exr_g - 0.2159).abs() < 2e-3, "gray EXR pixel {exr_g} should not linearise twice");
+
+    // 3. An already-linear 16-bit RGB document widens to 32-bit without linearising a second time.
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 2, "height": 2, "depth": 16, "background": "white"})).unwrap();
+    s.edit("setup", |doc, _| {
+        doc.icc_profile = Some(craft_cms::Builtin::LinearSrgb.profile().to_bytes());
+        doc.layers[0].surface_mut().unwrap().fill_rect(Rect::new(0, 0, 2, 2), &[0.25, 0.5, 0.75, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("image.mode.bits32", json!({})).unwrap();
+    let lpx = doc(&s).layers[0].surface().unwrap().pixel(0, 0);
+    for (got, want) in lpx.iter().zip([0.25f32, 0.5, 0.75]) {
+        assert!((got - want).abs() < 1e-3, "already-linear 16-bit -> 32-bit pixel {lpx:?} vs {want}");
     }
 }
 

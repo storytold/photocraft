@@ -1,6 +1,10 @@
 use super::items::row;
 use super::*;
 use craft::menu::{THEME_COMMAND, ThemeChoice};
+use photocraft_engine::color_cmds::ColorExt;
+
+#[path = "view_snap_to_dash_tests.rs"]
+mod view_snap_to_dash_tests;
 
 #[test]
 fn live_lookup_finds_engine_and_shell_commands() {
@@ -69,7 +73,7 @@ fn proofed(app: &mut PhotocraftApp) {
     invoke(app, &ctx, "view.proofSetup.workingCmyk", Value::Null).unwrap();
     invoke(app, &ctx, "view.gamutWarning", json!({"on": true})).unwrap();
     let doc = app.session.active().unwrap().doc.clone();
-    let lut = app.session.color.canvas_lut(&doc, 9).unwrap().unwrap();
+    let lut = app.session.color().canvas_lut(&doc, 9).unwrap().unwrap();
     // Pure sRGB green is outside coated CMYK; mid grey is inside.
     let at = |r: usize, g: usize, b: usize| lut[(r + g * 9 + b * 81) * 4 + 3];
     assert_eq!((at(0, 8, 0), at(4, 4, 4)), (255, 0));
@@ -141,7 +145,7 @@ fn menu_rows_sit_where_photoshop_puts_them_and_show_their_state() {
         ),
         ("Warp on a plain layer", painted_layer, &[Want { id: "edit.transform.warp", checked: Some(false), ..Want::NONE }]),
         ("Warp with its box open (#9798)", warp_box_open, &[Want { id: "edit.transform.warp", checked: Some(true), ..Want::NONE }]),
-        ("Warp stored on a smart object (#9798)", stored_warp, &[Want { id: "edit.transform.warp", checked: Some(true), ..Want::NONE }]),
+        ("Warp stored on a smart object (#18200)", stored_warp, &[Want { id: "edit.transform.warp", checked: Some(false), ..Want::NONE }]),
     ];
     for (name, setup, wants) in cases {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
@@ -224,4 +228,25 @@ fn copy_css_puts_the_layers_css_on_the_clipboard() {
     let css = result.unwrap().unwrap()["css"].as_str().unwrap().to_string();
     assert!(css.starts_with(".Box {\n  background-image: url(\"Box.png\");\n"), "{css}");
     assert_eq!(out.platform_output.commands, [egui::OutputCommand::CopyText(css)]);
+}
+
+/// #14332: Window › Workspace › Keyboard Shortcuts & Menus… shows no key, also once the command has a key of its
+/// own; Edit › Keyboard Shortcuts… keeps showing it.
+#[test]
+fn window_workspace_keyboard_shortcuts_and_menus_has_no_key() {
+    let mut session = photocraft_engine::Session::new();
+    session.prefs.edit(|p| {
+        // A key no other command has: F12 is File › Revert's, and a key another command wins is left off the row.
+        p.shortcuts.insert("edit.keyboardShortcuts".into(), "Cmd+Alt+Shift+J".into());
+    });
+    let h = crate::shortcut_dispatch::tests::app_harness(PhotocraftApp::new(session, Default::default()));
+    let rows = crate::menus::menu_rows(h.state());
+    let of = |menu: &str| rows.iter().find(|r| r.command.id == "edit.keyboardShortcuts" && r.path[0] == menu).unwrap();
+    assert_eq!(of("Edit").label, "Keyboard Shortcuts…");
+    assert!(of("Edit").shortcut.is_some(), "Edit's row shows the key");
+    let workspace = of("Window");
+    assert_eq!(workspace.path, ["Window", "Workspace"]);
+    assert_eq!(workspace.label, "Keyboard Shortcuts & Menus…");
+    assert!(workspace.shortcut.is_none(), "the Workspace row shows no key");
+    assert!(workspace.enabled);
 }
