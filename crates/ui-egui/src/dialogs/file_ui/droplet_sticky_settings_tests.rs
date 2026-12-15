@@ -40,15 +40,22 @@ fn set(app: &mut PhotocraftApp, id: DialogId, key: &str, value: Value) {
 }
 
 fn saved_settings(path: &std::path::Path, output: &std::path::Path) -> Value {
-    json!({"path": path.to_string_lossy(), "name": "Remembered droplet", "output": output.to_string_lossy(),
+    json!({"path": path.to_string_lossy(), "output": output.to_string_lossy(), "errors": "log", "errorLog": path.with_extension("log").to_string_lossy(),
         "format": "png", "destination": "folder", "overrideSaveAs": true,
         "overrideOpen": true, "includeSubfolders": true, "suppressOpenOptions": true, "suppressWarnings": true})
 }
 
 fn save(app: &mut PhotocraftApp, values: &Value) {
     let id = open(app);
+    for key in ["destination", "errors"] {
+        if let Some(value) = values.get(key) {
+            set(app, id, key, value.clone());
+        }
+    }
     for (key, value) in values.as_object().unwrap() {
-        set(app, id, key, value.clone());
+        if !matches!(key.as_str(), "destination" | "errors") {
+            set(app, id, key, value.clone());
+        }
     }
     crate::dialogs::testing::confirm(app, id).unwrap();
     assert!(app.framework.dialogs.is_empty(), "successful OK closes Create Droplet");
@@ -62,14 +69,17 @@ fn assert_settings(app: &PhotocraftApp, id: DialogId, values: &Value) {
 }
 
 #[test]
-fn successful_ok_remembers_existing_settings_but_set_and_action_follow_the_panel() {
+fn successful_ok_remembers_existing_settings_but_name_set_and_action_follow_the_panel() {
     let dir = tempfile::tempdir().unwrap();
     let values = saved_settings(&dir.path().join("saved.pcdroplet"), &dir.path().join("output"));
     let mut app = app();
     save(&mut app, &values);
+    let written: Value = serde_json::from_slice(&std::fs::read(values["path"].as_str().unwrap()).unwrap()).unwrap();
+    assert_eq!(written["name"], "First action");
     app.ui.actions.panel.selected = Some(ActionSelection::Action(1));
     let id = open(&mut app);
     assert_settings(&app, id, &values);
+    assert_eq!(field(&app, id, "name"), json!("Second action"));
     assert_eq!(field(&app, id, "set"), json!("Second set"));
     assert_eq!(field(&app, id, "action"), json!("Second action"));
 }
@@ -83,13 +93,17 @@ fn cancel_keeps_the_last_successful_settings() {
     let id = open(&mut app);
     set(&mut app, id, "path", json!(dir.path().join("cancelled.pcdroplet").to_string_lossy()));
     set(&mut app, id, "name", json!("Cancelled name"));
+    set(&mut app, id, "errorLog", json!(dir.path().join("cancelled.log").to_string_lossy()));
+    set(&mut app, id, "errors", json!("stop"));
     set(&mut app, id, "output", json!("cancelled-output"));
     set(&mut app, id, "format", json!("jpg"));
     set(&mut app, id, "overrideOpen", json!(false));
     crate::dialogs::testing::cancel(&mut app, id).unwrap();
     let id = open(&mut app);
     assert_settings(&app, id, &values);
+    assert_eq!(field(&app, id, "name"), json!("First action"));
     assert!(!dir.path().join("cancelled.pcdroplet").exists());
+    assert!(!dir.path().join("cancelled.log").exists());
 }
 
 #[test]
@@ -189,4 +203,37 @@ fn an_uppercase_save_picker_suffix_cannot_bypass_replacement_consent() {
     set(&mut app, id, "name", json!("Replacement"));
     assert!(crate::dialogs::testing::confirm(&mut app, id).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), original);
+}
+
+#[test]
+fn legacy_path_needs_consent_until_a_successful_save_supersedes_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = dir.path().join("legacy.pcdroplet");
+    let current = dir.path().join("current.pcdroplet");
+    std::fs::write(&legacy, b"unchanged legacy fixture").unwrap();
+    let mut app = app();
+    let scope = SaveKey::named(crate::dialogs::params::memory_scope(COMMAND));
+    let legacy_memory: DialogFields = serde_json::from_value(json!({"path": legacy.to_string_lossy()})).unwrap();
+    set_saved_value(app.ctx(), &scope, Some(legacy_memory.clone()));
+
+    let id = open(&mut app);
+    assert_eq!(field(&app, id, "path"), json!(legacy.to_string_lossy()));
+    assert!(crate::dialogs::testing::confirm(&mut app, id).is_err(), "legacy recall requires replacement consent");
+    assert_eq!(std::fs::read(&legacy).unwrap(), b"unchanged legacy fixture");
+    set(&mut app, id, "path", json!(current.to_string_lossy()));
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    assert!(current.is_file());
+
+    // Even if old SDK memory survives separately, it cannot supersede a real save.
+    set_saved_value(app.ctx(), &scope, Some(legacy_memory));
+    let id = open(&mut app);
+    assert_eq!(field(&app, id, "path"), json!(current.to_string_lossy()));
+    assert!(crate::dialogs::testing::confirm(&mut app, id).is_err());
+    set(&mut app, id, "path", json!(""));
+    assert_eq!(field(&app, id, "path"), "");
+    assert!(crate::dialogs::testing::confirm(&mut app, id).is_err());
+    crate::dialogs::testing::cancel(&mut app, id).unwrap();
+    let reopened = open(&mut app);
+    assert_eq!(field(&app, reopened, "path"), json!(current.to_string_lossy()));
+    assert_eq!(std::fs::read(&legacy).unwrap(), b"unchanged legacy fixture");
 }
