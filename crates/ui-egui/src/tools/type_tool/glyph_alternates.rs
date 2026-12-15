@@ -91,9 +91,7 @@ pub(super) fn after_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &cr
         let flyout = Flyout { session: session.clone(), layer: id.0, at, range: [at, end], from_menu: false, revision, since: now, cells: None, open: true };
         app.canvas_tools.type_tool.glyph_flyout.flyout = Some(flyout);
     }
-    eprintln!("DBG after_editor sel={selected:?} rev={revision} session={session}");
     let Some(mut flyout) = app.canvas_tools.type_tool.glyph_flyout.flyout.take() else { return };
-    eprintln!("DBG flyout range={:?} rev={} open={}", flyout.range, flyout.revision, flyout.open);
     if flyout.session != session || flyout.layer != id.0 || flyout.revision != revision || selected != Some(flyout.range) || !flyout.open {
         return;
     }
@@ -110,8 +108,7 @@ pub(super) fn after_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &cr
     if cells.alternates.is_empty() {
         return;
     }
-    let Some(at) = below_character(app, view, id, flyout.at) else { eprintln!("DBG no below"); return };
-    eprintln!("DBG show at {at:?}");
+    let Some(at) = below_character(app, view, id, flyout.at) else { return };
     if let Some(i) = show(ui, &cells, at, &mut flyout.open, flyout.from_menu) {
         // The pick closes the popup; the style change it makes moves the revision, which would drop it as well.
         if let Err(e) = pick(app, flyout.at, &cells, i) {
