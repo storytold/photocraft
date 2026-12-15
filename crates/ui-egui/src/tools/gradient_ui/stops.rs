@@ -330,6 +330,81 @@ mod tests {
         assert_eq!(clear_opacity["transparency"], json!([]), "an explicit clear stays empty");
     }
 
+    /// A color-well edit through the mounted Gradient Editor keeps imported opaque opacity stops
+    /// through GRD export, while an explicit opacity deletion and an ordinary opaque preset stay empty.
+    #[test]
+    fn mounted_editor_color_edit_preserves_imported_opaque_opacity_through_export() {
+        use craft::color_ui::ui::ColorPickerDialog;
+        use egui::accesskit::Role;
+        use egui_kittest::{Harness, kittest::Queryable};
+        use photocraft_engine::presets::PresetsExt;
+
+        fn mount(preset: GradientPreset) -> Harness<'static, Box<crate::PhotocraftApp>> {
+            let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+            app.run("file.new", json!({"width": 200, "height": 120})).unwrap();
+            app.session.presets_mut().gradient = preset;
+            let ctx = app.ctx().clone();
+            let mut harness = Harness::builder()
+                .with_size(egui::vec2(1000.0, 900.0))
+                .with_context(ctx)
+                .build_ui_state(|ui, app: &mut Box<crate::PhotocraftApp>| crate::gradient_ui::editor::show(app, ui), app);
+            harness.run_steps(4);
+            harness
+        }
+
+        fn color_edit(h: &mut Harness<'static, Box<crate::PhotocraftApp>>, hex: &str) {
+            h.get_by_role_and_label(Role::ColorWell, "Color").click();
+            h.run_steps(4);
+            let id = h
+                .state()
+                .framework
+                .dialogs
+                .stack()
+                .ids()
+                .find(|id| h.state().framework.dialogs.get_by_id::<ColorPickerDialog>(*id).is_some())
+                .expect("the mounted editor opened its color picker");
+            crate::dialogs::color_picker_ui::testing::set_color(h.state_mut(), id, hex);
+            crate::dialogs::testing::confirm(h.state_mut(), id).unwrap();
+            h.run_steps(4);
+        }
+
+        fn exported_gradient(h: &mut Harness<'static, Box<crate::PhotocraftApp>>, name: &str) -> craft_psd::grd::GrdGradient {
+            h.state_mut().run("gradient.presets.new", json!({"name": name})).unwrap();
+            let result = h.state_mut().run("gradient.presets.exportGrd", json!({"presets": [name]})).unwrap();
+            let bytes = photocraft_paint::tile::b64_decode(result["data"].as_str().unwrap()).unwrap();
+            craft_psd::grd::parse_with_folders(&bytes).unwrap().gradients[0].clone()
+        }
+
+        let mut imported = GradientPreset::new("Imported", &["#ff0000", "#0000ff"]);
+        imported.opacity = vec![(0.0, 1.0), (0.5, 1.0), (1.0, 1.0)];
+        imported.opacity_midpoints = vec![0.25, 0.75, 0.5];
+        let mut h = mount(imported.clone());
+        color_edit(&mut h, "#00aa00");
+
+        let current = &h.state().session.presets().gradient;
+        assert_ne!(current.stops, imported.stops, "the Color well changed a preset stop");
+        assert_eq!(current.stops[0].1, StopColor::Rgb([0.0, 170.0 / 255.0, 0.0]));
+        assert_eq!(current.opacity, imported.opacity, "the editor commit keeps imported opacity stop positions");
+        assert_eq!(current.opacity_midpoints, imported.opacity_midpoints, "the editor commit keeps imported opacity midpoints");
+        let exported = exported_gradient(&mut h, "Color Edited");
+        assert_eq!(exported.stops[0].color, craft_psd::grd::GrdColor::Rgb([0.0, 170.0 / 255.0, 0.0]), "the exported GRD contains the changed colour");
+        assert_eq!(exported.opacity, [(0.0, 1.0, 0.25), (0.5, 1.0, 0.75), (1.0, 1.0, 0.5)], "the exported GRD retains positions and non-default midpoints");
+
+        h.state_mut().run(photocraft_engine::presets::gradients::STOP, json!({"action": "delete", "kind": "opacity", "index": 1})).unwrap();
+        assert!(h.state().session.presets().gradient.opacity.is_empty(), "explicit deletion clears the hidden imported stops");
+        assert!(h.state().session.presets().gradient.opacity_midpoints.is_empty(), "explicit deletion clears their metadata");
+        h.run_steps(4);
+        color_edit(&mut h, "#0000aa");
+        assert!(h.state().session.presets().gradient.opacity.is_empty(), "a later color edit does not restore deleted stops");
+        assert!(exported_gradient(&mut h, "After Delete").opacity.is_empty(), "the re-export stays opaque after deletion");
+
+        let ordinary = GradientPreset::new("Ordinary", &["#ff0000", "#0000ff"]);
+        let mut h = mount(ordinary);
+        color_edit(&mut h, "#00aa00");
+        assert!(h.state().session.presets().gradient.opacity.is_empty(), "ordinary opaque presets keep their empty representation");
+        assert!(exported_gradient(&mut h, "Ordinary Edited").opacity.is_empty(), "ordinary opaque presets export without opacity stops");
+    }
+
     /// A gradient fill as PSD import leaves a Photoshop gradient with Smoothness 100: three stops kept, rendered as
     /// their 97 baked stops (#13557).
     fn photoshop_fill() -> Fill {
