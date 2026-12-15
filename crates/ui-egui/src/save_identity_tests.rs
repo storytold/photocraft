@@ -105,6 +105,37 @@ fn failed_encode_or_write_keeps_the_previous_name_path_and_dirty_state() {
 }
 
 #[test]
+fn lossy_openraster_save_as_keeps_a_plain_document_unsaved() {
+    let mut editor = app();
+    let written = Rc::new(RefCell::new(Vec::<(String, Vec<u8>)>::new()));
+    let captured = written.clone();
+    editor.services.write = Some(Box::new(move |path, bytes| {
+        captured.borrow_mut().push((path.to_owned(), bytes.to_vec()));
+        Ok(())
+    }));
+    let st = editor.session.active_mut().unwrap();
+    std::sync::Arc::make_mut(st.doc_mut()).guides.horizontal.push(2.0);
+    editor.run("edit.fill", json!({"color": "#000000"})).unwrap();
+    let before = identity(&editor);
+    let ctx = editor.ctx().clone();
+    let result = menus::invoke(&mut editor, &ctx, "file.saveAs", json!({"path": "copy.ora"})).unwrap();
+    assert!(result["warnings"].as_array().unwrap().iter().any(|warning| warning.as_str().is_some_and(|warning| warning.contains("guides"))));
+    assert_eq!(identity(&editor), before, "a lossy ORA is an export, not the document's saved file");
+    assert!(editor.session.active().unwrap().is_dirty(), "edits remain protected by the close prompt");
+    let (path, bytes) = written.borrow()[0].clone();
+    assert_eq!(path, "copy.ora");
+    let exported = photocraft_io::import("copy.ora", &bytes).unwrap();
+    assert!(exported.document.guides.horizontal.is_empty(), "the real ORA output omits the reported guide");
+
+    let mut lossless = app();
+    let ctx = lossless.ctx().clone();
+    menus::invoke(&mut lossless, &ctx, "file.saveAs", json!({"path": "lossless.ora"})).unwrap();
+    let st = lossless.session.active().unwrap();
+    assert_eq!(st.path.as_deref(), Some("lossless.ora"));
+    assert!(!st.is_dirty(), "a lossless ORA save remains an in-place save");
+}
+
+#[test]
 fn save_copy_and_export_keep_the_editable_document_identity() {
     let mut app = app();
     app.save_as(Some("original.psd".into())).unwrap();
