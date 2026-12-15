@@ -453,7 +453,8 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
                 Param::new("visibleOnly", tl!("Visible Layers Only"), ParamKind::bool(true)),
                 // File Type dropdown and its options sit inside a framed File Type group box (#15884).
                 Param::framed(tl!("File Type")),
-                choice("format", tl!("File Type"), export_formats(), "png"),
+                // The frame title names the dropdown, so the row's caption is hidden; the label stays its accessible name.
+                choice("format", tl!("File Type"), export_formats(), "png").hide_caption(),
                 export_quality(),
                 // Shown for every file type (#13973).
                 Param::new("iccProfile", tl!("Include ICC Profile"), ParamKind::bool(true)),
