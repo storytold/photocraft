@@ -1548,10 +1548,13 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
         .show(ui);
     app.ui.presets_ui.browsers.insert(GRADIENT_PICKER.to_string(), state);
     let ctx = ui.ctx().clone();
-    if let Some(PresetKey::Item(name)) = out.picked
-        && run(app, "gradient.presets.select", json!({"preset": name, "applyToLayer": false})).is_some()
-    {
-        app.ui.presets_ui.selected.insert(GRADIENTS.id.into(), name);
+    if let Some(PresetKey::Item(key)) = out.picked {
+        // A picked row's key names a subgroup path (Parent<sep>Subgroup<sep>Preset) for a legacy gradient; the
+        // engine command takes the preset name with the subgroup as its qualifier, as the panel's click does (#23542).
+        let (preset, subgroup, _) = item_key_parts(&key);
+        if run(app, "gradient.presets.select", with_qualifier(json!({"preset": preset, "applyToLayer": false}), subgroup, None)).is_some() {
+            app.ui.presets_ui.selected.insert(GRADIENTS.id.into(), key);
+        }
     }
     if !out.events.is_empty() {
         let keys: Vec<PresetKey> = source.rows(&ctx, &Env::of(ui)).iter().map(|row| row.key.clone()).collect();
