@@ -273,23 +273,33 @@ struct PrefTypes<'a> {
 type Fields = Vec<(String, String)>;
 /// A source and its structs (see [`structs`]).
 type TypeSource<'a> = (&'a str, BTreeMap<String, Fields>);
+/// Where a struct is declared: `None` for the prefs model, else the `photocraft_<crate>` it comes from.
+type Origin<'a> = Option<&'a str>;
+/// A resolved settings struct: where it is declared, its source, its name and its fields.
+type Resolved<'a> = (Origin<'a>, &'a str, String, Fields);
 
 impl<'a> PrefTypes<'a> {
     fn new(model: &'a str, external: &'a BTreeMap<String, String>) -> Self {
         Self { model: (model, structs(model)), external: external.iter().map(|(k, v)| (k.as_str(), (v.as_str(), structs(v)))).collect() }
     }
 
-    /// `ty` (as written in a field, wrappers like `Vec<..>` removed) → its source, struct name
-    /// and fields, when it is a struct with `pub` fields.
-    fn resolve(&self, ty: &str) -> Option<(&'a str, String, Fields)> {
+    /// `ty` (as written in a field of a struct declared in `from`, wrappers like `Vec<..>`
+    /// removed) → where it is declared, its source, struct name and fields, when it is a struct
+    /// with `pub` fields. A `photocraft_<crate>::` path names that crate; any other name is one
+    /// of the declaring source's own types.
+    fn resolve(&self, ty: &str, from: Origin<'a>) -> Option<Resolved<'a>> {
         let ty = elem_type(ty);
         let name = ty.rsplit("::").next()?.trim();
-        let (src, types) = match ty.split_once("::") {
-            Some((krate, _)) if krate.starts_with("photocraft_") => self.external.get(krate)?,
-            _ => &self.model,
+        let (origin, (src, types)) = match (ty.split_once("::"), from) {
+            (Some((krate, _)), _) if krate.starts_with("photocraft_") => {
+                let (k, v) = self.external.get_key_value(krate)?;
+                (Some(*k), v)
+            }
+            (_, Some(krate)) => (from, self.external.get(krate)?),
+            (_, None) => (None, &self.model),
         };
         let fields = types.get(name).filter(|f| !f.is_empty())?;
-        Some((*src, name.to_string(), fields.clone()))
+        Some((origin, *src, name.to_string(), fields.clone()))
     }
 }
 
@@ -318,30 +328,34 @@ pub fn pref_fields(src: &str) -> Vec<PrefField> {
 pub fn pref_fields_with(model: &str, external: &BTreeMap<String, String>) -> Vec<PrefField> {
     let types = PrefTypes::new(model, external);
     let mut out = Vec::new();
-    let Some((_, _, top)) = types.resolve("Preferences") else { return out };
+    let Some((_, _, _, top)) = types.resolve("Preferences", None) else { return out };
     for (name, ty) in top {
         let field = PrefField { parent: None, field: name, helpers: BTreeSet::new() };
-        walk_pref(&types, field, &ty, &mut vec!["Preferences".to_string()], &mut out);
+        walk_pref(&types, field, &ty, None, &mut vec![(None, "Preferences".to_string())], &mut out);
     }
     out
 }
 
-/// Push `field` (of type `ty`) as a leaf, or, when `ty` is a settings struct, its leaves.
-fn walk_pref(types: &PrefTypes<'_>, field: PrefField, ty: &str, seen: &mut Vec<String>, out: &mut Vec<PrefField>) {
-    let Some((src, name, fields)) = types.resolve(ty).filter(|(_, n, _)| seen.len() < MAX_PREF_DEPTH && !seen.contains(n)) else {
+/// Push `field` (of type `ty`, written in a struct declared in `from`) as a leaf, or, when `ty`
+/// is a settings struct, its leaves. `seen` holds the structs on the path, each with where it is
+/// declared, so two sources' structs of one name are no cycle.
+fn walk_pref<'a>(types: &PrefTypes<'a>, field: PrefField, ty: &str, from: Origin<'a>, seen: &mut Vec<(Origin<'a>, String)>, out: &mut Vec<PrefField>) {
+    let Some((origin, src, name, fields)) =
+        types.resolve(ty, from).filter(|(o, _, n, _)| seen.len() < MAX_PREF_DEPTH && !seen.iter().any(|(so, sn)| so == o && sn == n))
+    else {
         out.push(field);
         return;
     };
     let helpers = helper_methods(src, &name);
     let parent = Box::new(field);
-    seen.push(name);
+    seen.push((origin, name));
     for (f, fty) in fields {
         let child = PrefField {
             parent: Some(parent.clone()),
             helpers: helpers.iter().filter(|(_, used)| used.contains(&f)).map(|(m, _)| m.clone()).collect(),
             field: f,
         };
-        walk_pref(types, child, &fty, seen, out);
+        walk_pref(types, child, &fty, origin, seen, out);
     }
     seen.pop();
 }
@@ -997,6 +1011,35 @@ pub struct Preferences {
         let files = [accesses("let p = prefs.scratch; x.enabled; y.name")];
         let unread: Vec<String> = fields.iter().filter(|f| !is_read(f, &files)).map(PrefField::path).collect();
         assert!(unread.contains(&"scratch.disks.enabled".to_string()) && unread.contains(&"scratch.preset.name".to_string()));
+    }
+
+    /// The external sources of [`pref_fields_with`]: `photocraft_doc` holding `src`.
+    fn doc_crate(src: &str) -> BTreeMap<String, String> {
+        BTreeMap::from([("photocraft_doc".to_string(), src.to_string())])
+    }
+
+    /// CodeRabbit on #23903: a bare type name inside an external struct is that crate's type, not one of the prefs
+    /// model's.
+    #[test]
+    fn a_nested_type_resolves_in_its_declaring_crate() {
+        let model = "pub struct Preferences {\n    pub light: photocraft_doc::LightSettings,\n}\n";
+        let doc = "pub struct LightSettings {\n    pub direction: Direction,\n}\n\npub struct Direction {\n    pub angle: f32,\n    pub altitude: f32,\n}\n";
+        let f: Vec<String> = pref_fields_with(model, &doc_crate(doc)).iter().map(PrefField::path).collect();
+        assert_eq!(f, ["light.direction.angle", "light.direction.altitude"]);
+        // A model struct of the same name doesn't stand in for the crate's.
+        let model = format!("{model}\npub struct Direction {{\n    pub x: u8,\n}}\n");
+        let f: Vec<String> = pref_fields_with(&model, &doc_crate(doc)).iter().map(PrefField::path).collect();
+        assert_eq!(f, ["light.direction.angle", "light.direction.altitude"]);
+    }
+
+    /// CodeRabbit on #23903: a model `Settings` holding `photocraft_doc::Settings` is no cycle; a real cycle still
+    /// stops.
+    #[test]
+    fn same_named_structs_of_two_sources_are_no_cycle() {
+        let model = "pub struct Settings {\n    pub inner: photocraft_doc::Settings,\n    pub own: u8,\n}\n\npub struct Node {\n    pub next: Option<Box<Node>>,\n    pub v: u8,\n}\n\npub struct Preferences {\n    pub settings: Settings,\n    pub node: Node,\n}\n";
+        let doc = "pub struct Settings {\n    pub a: u8,\n    pub b: u8,\n}\n";
+        let f: Vec<String> = pref_fields_with(model, &doc_crate(doc)).iter().map(PrefField::path).collect();
+        assert_eq!(f, ["settings.inner.a", "settings.inner.b", "settings.own", "node.next", "node.v"]);
     }
 
     #[test]
