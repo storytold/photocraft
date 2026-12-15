@@ -43,9 +43,9 @@ fn harness() -> (H, u64) {
 
 /// Adds layer `a` to the selection; B stays active.
 fn select_both(h: &mut H, a: u64) {
+    let b = h.state().session.active().unwrap().active_layer.unwrap().0;
     h.state_mut().run("layer.select", json!({"layer": a, "mode": "add"})).unwrap();
-    let b = h.state().session.active().unwrap().active_layer;
-    h.state_mut().run("layer.select", json!({"layer": b.unwrap().0, "mode": "add"})).unwrap();
+    h.state_mut().run("layer.select", json!({"layer": b, "mode": "add"})).unwrap();
     h.run_steps(4);
     let st = h.state().session.active().unwrap();
     assert_eq!(st.selected_layers().len(), 2, "both layers are selected");
