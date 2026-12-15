@@ -1373,6 +1373,8 @@ pub fn resolve_no_pen(b: &BrushSettings, p: StrokePoint) -> StrokePoint {
         tilt_x: posed.tilt_x,
         tilt_y: posed.tilt_y,
         rotation: posed.rotation,
+        // The pose's rotation stands in for the pen's: Mix and Wetness read it (#17755).
+        rotation_present: posed.rotation_present,
         ..p
     }
 }

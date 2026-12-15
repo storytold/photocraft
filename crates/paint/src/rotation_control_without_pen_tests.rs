@@ -120,7 +120,7 @@ fn smoothing_and_spacing_keep_the_rotation_presence() {
 #[test]
 fn dab_angle_and_non_transfer_rotation_scalars_keep_their_rules() {
     let point = StrokePoint::without_pressure(20.0, 32.0);
-    let step = StepInput { point, direction: 0.0, initial_direction: 0.0, step: 0 };
+    let step = StepInput { point, direction: 0.0, initial_direction: 0.0, step: 0, timed: false };
     assert_eq!(control_angle(Control::Rotation, 25, &step), 0.0);
     assert_eq!(control_value(Control::Rotation, 25, &step), 0.0, "the shared shape/scatter/colour/texture scalar keeps its original rule");
     let step = StepInput { point: StrokePoint { rotation: 90.0, rotation_present: Some(true), ..point }, ..step };
@@ -157,7 +157,7 @@ fn smoothing_restores_mixer_fallback_when_a_measured_zero_reading_goes_absent() 
         let mut builder = DabBuilder::new(&b);
         let mut dabs = Vec::new();
         for point in points {
-            builder.build(&StepInput { point, direction: 0.0, initial_direction: 0.0, step: 0 }, &mut dabs);
+            builder.build(&StepInput { point, direction: 0.0, initial_direction: 0.0, step: 0, timed: false }, &mut dabs);
         }
         assert!(!dabs.is_empty());
         assert!(dabs.iter().all(|dab| dab.wet == 1.0 && dab.mix == 1.0), "absent input restores configured Wetness/Mix");
@@ -167,7 +167,7 @@ fn smoothing_restores_mixer_fallback_when_a_measured_zero_reading_goes_absent() 
         assert!(points.iter().all(|p| p.rotation_present == Some(true) && p.rotation == 0.0));
         dabs.clear();
         for point in points {
-            builder.build(&StepInput { point, direction: 0.0, initial_direction: 0.0, step: 0 }, &mut dabs);
+            builder.build(&StepInput { point, direction: 0.0, initial_direction: 0.0, step: 0, timed: false }, &mut dabs);
         }
         assert!(dabs.iter().all(|dab| dab.wet == 0.0 && dab.mix == 0.0), "a new measured zero stays present");
     }
@@ -182,7 +182,21 @@ fn explicit_absence_overrides_a_nonzero_residue_but_unknown_legacy_values_keep_t
     for point in [unknown, absent] {
         let wire = serde_json::to_value(point).unwrap();
         assert_eq!(serde_json::from_value::<StrokePoint>(wire).unwrap(), point);
-        let step = StepInput { point, direction: 0.0, initial_direction: 0.0, step: 0 };
+        let step = StepInput { point, direction: 0.0, initial_direction: 0.0, step: 0, timed: false };
         assert_eq!(control_value(Control::Rotation, 25, &step), 0.25, "other scalar dynamics retain numeric rotation");
     }
+}
+
+#[test]
+fn brush_pose_rotation_still_drives_wetness_and_mix_for_a_mouse() {
+    // Brush Pose stands in for the pen: its rotation is a reading, as before #17755.
+    let mut b = brush(Control::Rotation);
+    b.pose.enabled = true;
+    b.pose.rotation = 90.0;
+    let mouse = StrokePoint::without_pressure(20.0, 32.0);
+    let posed = dabs(&stroke(b.clone(), mouse));
+    assert!(!posed.is_empty());
+    assert!(posed.iter().all(|d| d.wet == 0.25 && d.mix == 0.25), "the pose's 90° gives a quarter of Wetness and Mix");
+    b.pose.enabled = false;
+    assert!(dabs(&stroke(b, mouse)).iter().all(|d| d.wet == 1.0 && d.mix == 1.0), "without the pose the mouse keeps the full values");
 }
