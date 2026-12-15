@@ -130,6 +130,8 @@ fn is_pixel_param_of(command: &str, key: &str) -> bool {
 /// Content-Aware Fill searches for matching patches, and the matches found on a reduced copy
 /// differ from those found at full size, so its preview would not show what OK writes (#6530).
 const FULL_RESOLUTION_PREVIEW: &[&str] = &[
+    // Color Settings changes no pixels: a reduced proxy would only blur the canvas (#14230).
+    "edit.colorSettings",
     "filter.distort.ripple",
     "filter.stylize.diffuse",
     "filter.stylize.oilPaint",
@@ -250,6 +252,8 @@ pub const PREVIEWED: &[&str] = &[
     "edit.convertToProfile",
     // Previewed from the session's history (`canvas::filter_preview`), at full size (#8230).
     "edit.fade",
+    // The pending working RGB shows on an untagged document (#14230, [`color_settings_preview`]).
+    "edit.colorSettings",
 ];
 
 /// Whether the dialog of `command` offers the Preview box and a live preview.
@@ -1203,6 +1207,17 @@ fn assign_profile_memory_key(app: &PhotocraftApp) -> Option<craft::ui::runtime::
     Some(craft::ui::runtime::memory::SaveKey::new(name))
 }
 
+/// Color Settings' Preview box (#14230): on the first time the dialog opens, then as it was when the dialog last
+/// closed, by OK or Cancel.
+pub(crate) fn color_settings_host(app: &PhotocraftApp, mut dialog: HostedParamDialog) -> HostedParamDialog {
+    use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
+    let key = SaveKey::new("photocraft.color_settings_preview");
+    if saved_value::<Option<bool>>(app.ctx(), &key) == Some(false) {
+        dialog = dialog.preview_off();
+    }
+    dialog.on_close_values(move |ctx, _, preview| set_saved_value(ctx, &key, Some(preview)))
+}
+
 /// Only Assign Profile opts into keeping live close values. The profile follows the model at
 /// open; Preview is one preference across models. First use retains the hosted dialog's defaults.
 pub(crate) fn assign_profile_host(app: &PhotocraftApp, mut dialog: HostedParamDialog) -> HostedParamDialog {
@@ -2073,6 +2088,11 @@ pub(crate) fn preview_document_for_target(
     // reduced proxy doesn't scale: it runs at full size and the result is reduced (#218).
     let (run_k, reduce_k) = if command == "type.warpText" { (1, k) } else { (k, 1) };
     let mut proxy = crate::proxy::proxy_document(doc, run_k);
+    // Color Settings is not run on the copy: it changes no pixels, and its run sets process-wide state (the text
+    // gamma, the spot dot gain) that a preview must not touch (#14230).
+    if command == COLOR_SETTINGS_COMMAND {
+        return Some(color_settings_preview(proxy, params, color));
+    }
     let mut p = params.clone();
     if is_smart_edit(command) {
         let layer = match params.get("layer") {
@@ -2125,6 +2145,29 @@ pub(crate) fn preview_document_for_target(
     let new_document = command == crate::dialogs::calculations_ui::COMMAND && params.get("result").and_then(Value::as_str) == Some("newDocument");
     let picture = if new_document { Some(crate::dialogs::calculations_ui::preview_picture(result)?) } else { None };
     Some(crate::proxy::proxy_document(picture.as_ref().unwrap_or(result), reduce_k))
+}
+
+/// Color Settings' Preview (#14230): `doc` as the pending settings `params` show it, with `color` the committed ones.
+/// The measured case is an untagged RGB 8-bit document, which is shown in the working RGB (#14224): the preview
+/// carries the pending working RGB as its profile, so the canvas shows it as OK will. A tagged document keeps its own
+/// profile whatever the working space, and 16 and 32-bit, CMYK, Grayscale and the other modes are not measured; they
+/// come back as they are, so the canvas keeps today's display. The pixels never change.
+fn color_settings_preview(mut doc: Document, params: &Value, color: &ColorSettings) -> Document {
+    use photocraft_engine::color_cmds::ColorExt as _;
+    let Some(working_rgb) = params.get("workingRgb").and_then(Value::as_str) else { return doc };
+    if doc.mode != photocraft_doc::ColorMode::Rgb || doc.depth != photocraft_color::SampleType::U8 {
+        return doc;
+    }
+    // The pending working RGB alone, on a session of its own: nothing global is set.
+    let mut s = photocraft_engine::Session::new();
+    s.color_mut().settings = ColorSettings { working_rgb: working_rgb.to_owned(), ..color.clone() };
+    let shown = s.color().document_profile(&doc);
+    // Untagged: the document is shown in the working space, so its profile is the untagged one. A document tagged
+    // with that same profile shows the same either way.
+    if shown.content_hash() == s.color().untagged_profile(&doc).content_hash() {
+        doc.icc_profile = Some(shown.to_bytes());
+    }
+    doc
 }
 
 /// Whether `command` is a Smart Filter edit (its parameters or its blending) rather than a filter run on its own.
@@ -2427,3 +2470,7 @@ mod assign_profile_32bit_tests;
 #[cfg(test)]
 #[path = "../define_custom_shape_thumbnail_tests.rs"]
 mod define_custom_shape_thumbnail_tests;
+
+#[cfg(test)]
+#[path = "color_settings_preview_tests.rs"]
+mod color_settings_preview_tests;
