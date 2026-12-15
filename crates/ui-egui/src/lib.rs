@@ -1074,6 +1074,8 @@ mod free_transform_fill_layer_alert_tests;
 #[cfg(test)]
 mod free_transform_points_one_anchor_tests;
 #[cfg(test)]
+mod free_transform_rotate_cursor_zone_tests;
+#[cfg(test)]
 mod free_transform_smart_filter_warning_tests;
 #[cfg(test)]
 mod free_transform_smart_object_unchanged_commit_tests;
