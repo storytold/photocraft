@@ -15,6 +15,7 @@ pub mod blend_if;
 pub mod comps;
 pub mod effects;
 pub mod frame;
+pub mod generative;
 pub mod import_conversion;
 pub mod layer_tree;
 pub mod mode;
@@ -39,6 +40,7 @@ pub use effects::{
     GlowTechnique, Gradient, GradientStyle, Satin, Shadow, StrokeFx, StrokePosition, sort_effects_canonical,
 };
 pub use frame::Frame;
+pub use generative::Generative;
 pub use mode::{ColorIndices, ColorTable, Duotone, DuotoneInk, StackMode};
 pub use pattern::Pattern;
 pub use photocraft_color::{BlendMode, Color, ColorMode, PixelFormat, SampleType};
@@ -809,6 +811,10 @@ pub struct Layer {
     /// embedding apps keep data about the layer under their own namespaces. Copied by
     /// [`Layer::duplicate`], as in Photoshop. PSD `shmd` › `cust` › `layerXMP`.
     pub xmp: Option<Arc<str>>,
+    /// Edit › Generative Fill's generative layer: the prompt and every variation, the pixels
+    /// showing being the selected one's (None for any other layer). Shared, so a document
+    /// snapshot doesn't copy the variations; an edit detaches it (`Arc::make_mut`).
+    pub generative: Option<Arc<Generative>>,
 }
 
 impl Layer {
@@ -844,6 +850,7 @@ impl Layer {
             advanced: AdvancedBlending::default(),
             video: None,
             xmp: None,
+            generative: None,
         }
     }
     pub fn raster(name: impl Into<String>, format: PixelFormat) -> Self {
@@ -1248,8 +1255,9 @@ impl Document {
     }
 
     /// Every pixel surface the document holds: layer pixels and caches, masks, smart filter
-    /// masks, video frames (including the originals), channels, the quick mask, the Color Table
-    /// indices, patterns and the selection. History snapshots and saves cover exactly these tiles.
+    /// masks, video frames (including the originals), generative variations, channels, the quick
+    /// mask, the Color Table indices, patterns and the selection. History snapshots and saves
+    /// cover exactly these tiles.
     pub fn for_each_surface(&self, mut visit: impl FnMut(&Surface)) {
         for (_, _, layer) in self.walk() {
             if let Some(surface) = layer.surface() {
@@ -1269,6 +1277,11 @@ impl Document {
             if let Some(video) = &layer.video {
                 for frame in video.frames.iter().chain(video.original_frames.iter().flatten()) {
                     visit(frame);
+                }
+            }
+            if let Some(generative) = &layer.generative {
+                for variation in &generative.variations {
+                    visit(variation);
                 }
             }
         }
