@@ -72,3 +72,18 @@ fn magic_wand_still_compares_alpha_for_the_selected_component() {
     assert_eq!(coverage(&s, 2), 1.0, "all three opaque swatches share a blue value");
     assert_eq!(coverage(&s, 3), 0.0, "the transparent neighbor has the same blue but different alpha");
 }
+
+/// Contiguous off, so each swatch is compared with the seed on its own.
+fn magic_wand_everywhere(s: &mut Session) {
+    s.execute("select.magicWand", json!({"x": 0, "y": 0, "tolerance": 0, "antiAlias": false, "contiguous": false})).unwrap();
+}
+
+#[test]
+fn magic_wand_ignores_the_hidden_component_when_two_are_targeted() {
+    let mut s = swatches(SampleType::U8);
+    s.execute("channel.target", json!({"colors": [0, 1]})).unwrap();
+    magic_wand_everywhere(&mut s);
+    assert_eq!(coverage(&s, 1), 0.0, "red and green are targeted, so the neighbor's different red breaks the region");
+    assert_eq!(coverage(&s, 2), 1.0, "blue is hidden: the neighbor that differs only in blue joins the region");
+    assert_eq!(coverage(&s, 3), 0.0, "alpha is still compared");
+}

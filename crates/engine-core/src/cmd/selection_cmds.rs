@@ -146,14 +146,27 @@ pub fn sample_rgba8(s: &Session, all_layers: bool) -> Result<(Rect, Vec<[u8; 4]>
     }
 }
 
-fn selected_wand_rgb_channel(s: &Session) -> Option<usize> {
+/// The RGB components targeted in the Channels panel (one or several, never all of them), which
+/// are the only ones the wand compares; the others are hidden on the canvas.
+fn selected_wand_rgb_colors(s: &Session) -> Option<crate::color_channels::ColorChannels> {
     let st = s.active()?;
     let color_mode = st.doc.mode;
     if color_mode != photocraft_doc::ColorMode::Rgb {
         return None;
     }
-    let channels = st.channel_view.color_selection(color_mode.color_channels())?;
-    channels.indices().next().filter(|_| channels.len() == 1)
+    st.channel_view.color_selection(color_mode.color_channels())
+}
+
+/// Zero every colour component of interleaved `pixels` (`stride` values each, the colour
+/// components first) that is not in `colors`, so only the targeted ones can tell pixels apart.
+fn keep_wand_colors(pixels: &mut [u8], stride: usize, components: usize, colors: crate::color_channels::ColorChannels) {
+    for pixel in pixels.chunks_exact_mut(stride) {
+        for (c, value) in pixel.iter_mut().enumerate().take(components) {
+            if !colors.contains(c) {
+                *value = 0;
+            }
+        }
+    }
 }
 
 /// The Magic Wand's picture in a document's own colour channels (#11785): the stored levels of
@@ -297,13 +310,9 @@ fn magic_wand(s: &mut Session, p: &Value) -> Result<Value> {
                 Some(d) => WandPicture::Channels(d),
                 None => {
                     let (area, mut img) = sample_rgba8(s, all_layers)?;
-                    if let Some(channel) = selected_wand_rgb_channel(s) {
-                        for pixel in &mut img {
-                            // The wand compares the chosen component while retaining the sample's alpha.
-                            if let Some(value) = pixel.get(channel).copied() {
-                                pixel[..3].fill(value);
-                            }
-                        }
+                    if let Some(colors) = selected_wand_rgb_colors(s) {
+                        // The wand compares the targeted components while retaining the sample's alpha.
+                        keep_wand_colors(img.as_flattened_mut(), 4, 3, colors);
                     }
                     WandPicture::Rgba(area, img)
                 }
