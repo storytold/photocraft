@@ -87,10 +87,13 @@ fn picture(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, painter: &C
 }
 
 /// An open Free Transform's moving pixels over the image of the document under its box (#17186), as the canvas shows them.
-fn live_transform(app: &PhotocraftApp, ctx: &egui::Context, idx: usize, painter: &ContentPainterCx<'_>, rect: Rect) {
+fn live_transform(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, painter: &ContentPainterCx<'_>, rect: Rect) {
     if app.session.active_index() != Some(idx) {
         return;
     }
+    // The GPU picture reads no display document, and the Navigator can draw before the canvas: bring the preview up to
+    // the document first, so no composite of a clipping group is cached from the group as it was.
+    crate::transform_tool::follow_edits(app);
     let painter = painter.painter.with_clip_rect(rect);
     for shape in crate::transform_tool::navigator_shapes(app, ctx, rect) {
         painter.add(shape);

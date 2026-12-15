@@ -9,7 +9,7 @@ use craft::behavior::kurbo::{CubicBez, ParamCurve, Point, Rect};
 use craft::draw::ui::pen::{AnchorsShown, BezierOverlay, BezierTool, EditPath, EditSubpath, Knot, PathSelection};
 use craft::draw::ui::transform::{ApplyBy, Interpolation, TransformEdit, TransformOverlay, TransformPhase, TransformRequest};
 use craft::imaging::ui::selection::PointMap;
-use craft::imaging::ui::transform_preview::{PreviewDisplay, PreviewMap, PreviewTextures, StyledSource, TransformPreview};
+use craft::imaging::ui::transform_preview::{PreviewDisplay, PreviewMap, PreviewTextures, StyledFrame, StyledPreview, StyledSource, TransformPreview};
 use craft::imaging::ui::warp::{CylinderValues, CylinderWarp, WarpBend, WarpEdit, WarpGrid, WarpMesh};
 use craft::ui::canvas::{RasterDisplay, canvas_space};
 use craft::ui::contract::{Bind, Props as _, Show as _};
@@ -264,8 +264,9 @@ fn show_preview(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
 /// (the document's whole area), for the panel to paint over its image of the document under the box (#17186).
 /// That image has the moving layer left out, as the canvas's does; the canvas draws the layer through the box,
 /// and this does the same at the Navigator's scale from the same textures, so a drag costs a mesh and no
-/// recomposite. Empty without a box over a layer's pixels (a mask, a channel, a selection, a path or a frame is
-/// not part of the picture).
+/// recomposite, except for a layer in a clipping group (#6700), whose group is composited at that scale as the
+/// canvas composites it. Empty without a box over a layer's pixels (a mask, a channel, a selection, a path or a
+/// frame is not part of the picture).
 pub(crate) fn navigator_shapes(app: &PhotocraftApp, ctx: &egui::Context, rect: egui::Rect) -> Vec<egui::Shape> {
     let (Some(t), Some(pv)) = (&app.ui.transform, &app.transform_preview) else { return Vec::new() };
     let active = app.session.active().is_some_and(|st| st.doc.id == pv.doc.id);
@@ -291,16 +292,33 @@ pub(crate) fn navigator_shapes(app: &PhotocraftApp, ctx: &egui::Context, rect: e
         shapes.push(egui::Shape::mesh(mesh));
     };
     let display = preview_display(app, ctx);
+    // A layer in a clipping group, where the canvas draws the group's composite: bare, a clipped layer would cover
+    // its whole box and the layers clipped to a moving base would be missing.
+    let boxed = t.session.phase() == TransformPhase::Box && t.session.warp().is_none();
+    let clip = ClipSource::new(app).filter(|_| boxed);
     let (map, textures) = match t.session.warp() {
         Some(w) => (PreviewMap::mesh(&w.mesh, t.session.rect()), &pv.textures),
         None => {
-            let live = pv.content_aware.as_ref().and_then(|live| live.shown(t)).map(|(textures, _)| textures);
+            let live = pv.content_aware.as_ref().filter(|_| clip.is_none()).and_then(|live| live.shown(t)).map(|(textures, _)| textures);
             (PreviewMap::quad(texture_quad(t, pv)), live.unwrap_or(&pv.textures))
         }
     };
     let nearest = t.session.interpolation() == Interpolation::NearestNeighbor;
     let choice = PreviewTextures::choose(scale, map.source_scale(textures.size()), nearest);
-    if let Some((texture, uv)) = textures.pick(ctx, choice, display.as_ref()) {
+    let composite = clip.as_ref().filter(|_| pv.styled.is_some()).and_then(|source| {
+        // Its own cache: the canvas's composite is at the canvas's zoom.
+        let cache = pv.navigator_styled.get_or_init(|| StyledPreview::new(format!("transform-{}-navigator", pv.session)));
+        let mut frame = StyledFrame::new(textures, texture_quad(t, pv), [width, height], scale * ctx.pixels_per_point());
+        frame.quad_scale = map.source_scale(textures.size());
+        frame.nearest = nearest;
+        frame.dragging = t.session.dragging();
+        cache.composite(ctx, &frame, source, display.as_ref())
+    });
+    if let Some((texture, area)) = composite {
+        // The layer's opacity and fill are in the composite already.
+        let (points, uv) = whole_texture(area);
+        push(texture, &points, &uv, vec![0, 1, 2, 0, 2, 3], egui::Color32::WHITE);
+    } else if let Some((texture, uv)) = textures.pick(ctx, choice, display.as_ref()) {
         let mesh = map.build(f64::from(scale), uv);
         let tint = egui::Color32::from_white_alpha((pv.opacity.clamp(0.0, 1.0) * 255.0).round() as u8);
         push(texture, &mesh.points, &mesh.uv, mesh.indices, tint);
@@ -327,12 +345,16 @@ pub(crate) fn navigator_shapes(app: &PhotocraftApp, ctx: &egui::Context, rect: e
                 handle
             }
         };
-        let corners = [(area.x0, area.y0, 0.0, 0.0), (area.x1, area.y0, 1.0, 0.0), (area.x1, area.y1, 1.0, 1.0), (area.x0, area.y1, 0.0, 1.0)];
-        let points: Vec<Point> = corners.iter().map(|c| Point::new(f64::from(c.0), f64::from(c.1))).collect();
-        let uv: Vec<[f32; 2]> = corners.iter().map(|c| [c.2, c.3]).collect();
+        let (points, uv) = whole_texture(Rect::new(f64::from(area.x0), f64::from(area.y0), f64::from(area.x1), f64::from(area.y1)));
         push(handle.id(), &points, &uv, vec![0, 1, 2, 0, 2, 3], egui::Color32::WHITE);
     }
     shapes
+}
+
+/// The corners of `area`, clockwise from the top left, and the uv that lays a whole texture over them.
+fn whole_texture(area: Rect) -> ([Point; 4], [[f32; 2]; 4]) {
+    let points = [Point::new(area.x0, area.y0), Point::new(area.x1, area.y0), Point::new(area.x1, area.y1), Point::new(area.x0, area.y1)];
+    (points, [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
 }
 
 /// How many texels the Navigator's picture of the whole document keeps along its longer side. It draws the
@@ -411,7 +433,7 @@ fn composited(app: &PhotocraftApp) -> Option<Box<dyn StyledSource + '_>> {
 #[cfg(test)]
 pub(crate) fn styled_composite(app: &PhotocraftApp, zoom: f32) -> Option<(egui::ColorImage, craft::imaging::ui::transform_preview::StylePlan)> {
     use craft::behavior::geometry::Homography;
-    use craft::imaging::ui::transform_preview::{PreviewTextures, StyledFrame, resample};
+    use craft::imaging::ui::transform_preview::resample;
     let (t, pv) = (app.ui.transform.as_ref()?, app.transform_preview.as_ref()?);
     if crate::frame_tool::frame_transform(t) || t.session.phase() != TransformPhase::Box || t.session.warp().is_some() {
         return None;

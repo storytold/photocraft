@@ -62,6 +62,7 @@ impl Prepared {
         preview.above = self.above;
         preview.several = self.several;
         preview.styled = self.styled.then(|| StyledPreview::new(format!("transform-{session}-styled")));
+        preview.navigator_styled = Default::default();
         preview.clip = self.clip;
         preview.texture_rect = self.texture_rect;
         preview.follow = selected.map(|ids| Follow { revision, hidden: self.hidden, selected: Some(ids) });

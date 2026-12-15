@@ -137,6 +137,8 @@ pub struct OpenPreview {
     /// A layer with a style (#3653) or in a clipping group (#6700): its pixels composited with the
     /// style, or with the group, as the box has them now, drawn instead of the bare pixels.
     styled: Option<StyledPreview>,
+    /// The clipping group's composite at the Navigator's scale, made when the Navigator first draws it.
+    navigator_styled: std::sync::OnceLock<StyledPreview>,
     /// The armed split tool of the Warp phase, one-shot (#12498). Hover, placing and the quick split are the
     /// warp grid's.
     split: Option<WarpSplit>,
@@ -192,6 +194,7 @@ impl OpenPreview {
             preparation: preview::Preparation::Ready,
             above: None,
             styled: None,
+            navigator_styled: Default::default(),
             split: None,
             warp_grid: warp::GridSelection::default(),
             tool,
