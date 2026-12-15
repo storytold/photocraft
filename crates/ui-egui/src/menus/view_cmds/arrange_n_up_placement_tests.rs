@@ -1,7 +1,8 @@
 //! #16884: the 2-up, 3-up, 4-up and 6-up layouts from one tab strip. The active document's pane keeps it and every
 //! document not split out, in tab order; each other pane takes one document from the end of the strip, skipping the
 //! active one. The expected panes are the reference application's, measured with six documents W1..W6 (panes listed
-//! in reading order). Documents that are split up already keep today's even runs.
+//! in reading order). Documents that are split up already keep their panes (#19780,
+//! `canvas/arrange_from_split_panes_tests.rs`).
 
 use craft::behavior::dock::{Arrangement, DocumentGroup};
 use serde_json::json;
@@ -92,8 +93,9 @@ fn three_up_vertical_keeps_another_active_document_in_the_first_pane() {
 }
 
 #[test]
-fn documents_split_up_already_keep_the_even_runs() {
-    // Three panes [W1 W2] [W3 W4] [W5 W6], then 2-up Vertical: joined, then cut in halves, as before.
+fn documents_split_up_already_keep_their_panes() {
+    // Three panes [W1 W2] [W3 W4] [W5 W6], then 2-up Vertical: the active W1's pane and the next pane stay, the last
+    // pane's tabs join W1's (#19780).
     let mut app = six_documents();
     let ids: Vec<_> = app.session.documents().iter().map(|st| st.doc.id).collect();
     app.ui.document_windows.docked = ids
@@ -107,5 +109,5 @@ fn documents_split_up_already_keep_the_even_runs() {
         .collect();
     app.ui.document_windows.arrangement = Some(Arrangement::ThreeUpVertical);
     invoke(&mut app, "twoUpVertical");
-    assert_eq!(panes(&app), [vec!["W1", "W2", "W3"], vec!["W4", "W5", "W6"]]);
+    assert_eq!(panes(&app), [vec!["W1", "W2", "W5", "W6"], vec!["W3", "W4"]]);
 }

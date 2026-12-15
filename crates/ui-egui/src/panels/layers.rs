@@ -92,6 +92,8 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .settings(settings)
         .thumbnails(&thumbs, &source)
         .filter(Bind::bound(&mut filter))
+        // An on filter that lists no row says so, as Selected with nothing selected does (#10882).
+        .no_matches_message(tl!("No layers match the filter."))
         .document(st.doc.id)
         .hover_tint(tint)
         .blend_controls_enabled(header_enabled)
@@ -147,6 +149,11 @@ fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     if filter != before {
         app.ui.layer_filter = filter;
+        // Picking or leaving Selected takes or drops its set (#10882).
+        if let Err(error) = crate::layer_filter_ui::selected::sync(app, &before) {
+            app.ui.status = error;
+            app.ui.status_error = true;
+        }
     }
     // A replay reports no hover: only the real run's says where the pointer is, and a replay keeps the last one.
     if out.requests_taken {
@@ -365,3 +372,11 @@ mod chain_icon_tests;
 #[cfg(test)]
 #[path = "layers_shape_transform_greyed_tests.rs"]
 mod shape_transform_greyed_tests;
+
+#[cfg(test)]
+#[path = "layers_long_name_row_tests.rs"]
+mod long_name_row_tests;
+
+#[cfg(test)]
+#[path = "layers_name_middle_ellipsis_tests.rs"]
+mod name_middle_ellipsis_tests;
