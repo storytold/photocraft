@@ -179,6 +179,7 @@ pub(crate) fn show_paths(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::R
     let anchors = shown.first().map_or(AnchorsShown::Hidden, |(_, _, a)| *a);
     let (refs, paths): (Vec<PathRef>, Vec<EditPath>) = shown.into_iter().map(|(r, p, _)| (r, p)).unzip();
     let mut implicit = if app.ui.tool == Tool::Pen && tool == BezierTool::Direct { crate::direct_select::pen_handle_selection(app) } else { None };
+    let mut selection = implicit.clone().unwrap_or_else(|| overlay_selection(app, tool));
     // A ⇧ press takes the selection as it is: the endpoint counts as selected only for a press on one of its handles, which
     // ⇧ turns whatever is selected. A press elsewhere sees only the explicit selection (#24011).
     if mods.shift
@@ -189,11 +190,13 @@ pub(crate) fn show_paths(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::R
             let reach = craft::ui::runtime::env::Env::root_hit_reach(ui.ctx());
             let hit = BezierOverlay::hit_test(&paths, sel, HandlesShown::default(), view, press.origin, reach);
             if !matches!(hit, Some(BezierHit::Handle { .. })) {
+                // The normal selection fallback also supplies the draft endpoint (#21831).
+                // Shift starts empty here because the draft has no explicit selection.
+                selection = PathSelection::new(None, Vec::new(), None);
                 implicit = None;
             }
         }
     }
-    let selection = implicit.clone().unwrap_or_else(|| overlay_selection(app, tool));
     // Given, not bound: the paths come from the document each pass and only an edit's end (`Commit`, `Set`) changes
     // the document, so a drag's own updates are no outside change that cancels it.
     let output =
