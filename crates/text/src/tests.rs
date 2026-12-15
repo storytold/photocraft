@@ -4427,6 +4427,24 @@ mod fontconfig_cache {
         assert!(cache.ready().is_empty());
     }
 
+    /// With a lookup that answers later, the name is asked together with the default sans, so its
+    /// answer arrives and wakes the app (the default's alone never does).
+    #[test]
+    fn a_background_fontconfig_alias_asks_the_name_with_the_default() {
+        use crate::fonts::fontconfig_alias;
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let mut cache = Cache::new(fake);
+        cache.go_background_with(Arc::new(move || {
+            let _ = tx.lock().unwrap_or_else(PoisonError::into_inner).send(());
+        }));
+        assert_eq!(fontconfig_alias("Foo", &mut |n| cache.answer(n)), None, "not answered yet");
+        rx.recv_timeout(Duration::from_secs(30)).expect("the name's answer wakes the app");
+        assert_eq!(cache.ready(), ["Foo"]);
+        cache.apply();
+        assert_eq!(fontconfig_alias("Foo", &mut |n| cache.answer(n)).as_deref(), Some("Bar"));
+    }
+
     #[test]
     fn without_a_background_the_lookup_runs_in_line_once() {
         let mut cache = Cache::new(fake);

@@ -170,9 +170,12 @@ fn pick_substitute(name: &str, has_family: &mut dyn FnMut(&str) -> bool, fontcon
 /// The family Fontconfig maps `name` to when that is a real alias: an answer that differs from the
 /// one for `sans-serif` (Fontconfig answers every unknown name with its default sans). `None`
 /// without the default's answer, as there is nothing to tell an alias from the default sans.
-fn fontconfig_alias(name: &str, fontconfig: &mut dyn FnMut(&str) -> Option<String>) -> Option<String> {
-    let default = fontconfig("sans-serif")?;
-    let matched = fontconfig(name)?;
+/// Both names are asked before either answer is used: a lookup that answers later (the shared
+/// engine's background one) must be asked for `name` too, or the answer for it never comes.
+pub(crate) fn fontconfig_alias(name: &str, fontconfig: &mut dyn FnMut(&str) -> Option<String>) -> Option<String> {
+    let default = fontconfig("sans-serif");
+    let matched = fontconfig(name);
+    let (default, matched) = (default?, matched?);
     (matched != default).then_some(matched)
 }
 
