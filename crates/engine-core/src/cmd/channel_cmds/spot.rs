@@ -110,8 +110,8 @@ pub(super) fn split(s: &mut Session, p: &Value) -> Result<Value> {
         s.close(idx);
     }
     let made: Vec<usize> = docs.into_iter().map(|d| s.add_document(d, None)).collect();
-    // Merge starts with the active document. Don't offer the new alpha as Red.
-    if has_transparency && let Some(&first) = made.first() {
+    // Merge starts with the active document. Don't offer the last split document as Red.
+    if let Some(&first) = made.first() {
         s.set_active(first);
     }
     Ok(json!({ "documents": made }))
