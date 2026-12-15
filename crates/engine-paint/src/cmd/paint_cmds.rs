@@ -383,6 +383,11 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
             (gray32_mask_eased_stops(s, p, fg, &GRAY32_SMOOTH_Y, Some(&GRAY32_SMOOTH_OPACITY_FADE))?, dither)
         }
         Some(photocraft_io::GradientMethod::Perceptual) if gray32_eased => (gray32_mask_eased_stops(s, p, fg, &GRAY32_PERCEPTUAL_Y, None)?, dither),
+        // Measured at 100 % Smoothness only; lower values keep the neutral bake below.
+        Some(photocraft_io::GradientMethod::Smooth) if gray_channel && smoothness >= 1.0 && stops.len() >= 2 => (gray_eased_stops(&stops, &GRAY_SMOOTH_INK), dither),
+        Some(photocraft_io::GradientMethod::Perceptual) if gray_channel && smoothness >= 1.0 && stops.len() >= 2 => {
+            (gray_eased_stops(&stops, &GRAY_PERCEPTUAL_INK), dither)
+        }
         Some(m) if stops.len() >= 2 => {
             let rgb8_pixels = matches!(m, photocraft_io::GradientMethod::Smooth | photocraft_io::GradientMethod::Perceptual)
                 && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
@@ -612,6 +617,42 @@ fn retune_between_stops(greys: &[(f32, f32)], t: f32, g: f32, scale: f32) -> f32
     }
     let u = ((g - from) / span).clamp(0.0, 1.0);
     (from + span * u.powf(scale)).clamp(0.0, 1.0)
+}
+
+/// The reference application's Gray ink % at t = 0, 0.1, …, 1 of a black → white Classic gradient in an 8- or 16-bit
+/// Grayscale document, Smooth and Perceptual at 100 % Smoothness (#17542).
+const GRAY_SMOOTH_INK: [f32; 11] = [100.0, 96.9, 90.6, 82.0, 71.8, 61.2, 49.8, 36.9, 23.5, 10.6, 0.0];
+const GRAY_PERCEPTUAL_INK: [f32; 11] = [100.0, 97.7, 92.6, 84.3, 73.7, 61.2, 47.5, 33.3, 20.0, 8.6, 0.0];
+
+/// Dense stops for grey `stops` (an 8- or 16-bit Grayscale document's Gray channel, #17542): each segment eases in
+/// lightness (the cube root of linear light, as an RGB document's neutral ramps) along the measured black → white
+/// curve `ink`, read at its tenths and linear between them. Black → white gives the measured ramp; other greys keep
+/// their ends and the curve's shape.
+fn gray_eased_stops(stops: &[(f32, [f32; 4])], ink: &[f32; 11]) -> Vec<(f32, [f32; 4])> {
+    use photocraft_color::convert::{linear_to_srgb, srgb_to_linear};
+    let light = |g: f32| srgb_to_linear(g.clamp(0.0, 1.0)).cbrt();
+    let knots = ink.map(|k| light(1.0 - k / 100.0));
+    let ease = |u: f32| {
+        let at = (u.clamp(0.0, 1.0) * 10.0).min(9.999);
+        let i = at as usize;
+        knots[i] + (knots[i + 1] - knots[i]) * (at - i as f32)
+    };
+    const STEPS: usize = 40;
+    let mut out = Vec::with_capacity(stops.len() * STEPS + 1);
+    for w in stops.windows(2) {
+        let ((t0, a), (t1, b)) = (w[0], w[1]);
+        let (l0, l1) = (light(a[0]), light(b[0]));
+        let steps = if t1 > t0 { STEPS } else { 1 };
+        for k in 0..steps {
+            let u = k as f32 / steps as f32;
+            let g = linear_to_srgb((l0 + (l1 - l0) * ease(u)).powi(3)).clamp(0.0, 1.0);
+            out.push((t0 + (t1 - t0) * u, [g, g, g, a[3]]));
+        }
+    }
+    if let Some(&last) = stops.last() {
+        out.push(last);
+    }
+    out
 }
 
 /// Measured Smooth black→white Y on a 32-bit Grayscale mask (#18672), at t = 0, 1/20, …, 1.

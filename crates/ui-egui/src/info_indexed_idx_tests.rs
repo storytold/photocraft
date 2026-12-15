@@ -40,7 +40,7 @@ fn entry(app: &PhotocraftApp, c: [u8; 3]) -> u8 {
     u8::try_from(table.colors.iter().position(|e| *e == c).expect("an entry of that colour")).unwrap()
 }
 
-fn idx_at(app: &mut PhotocraftApp, at: Option<[f32; 2]>) -> Option<Option<u8>> {
+fn idx_at(app: &mut PhotocraftApp, at: Option<[f64; 2]>) -> Option<Option<u8>> {
     app.hover_doc = at;
     readings(app, &[]).index
 }
