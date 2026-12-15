@@ -286,7 +286,9 @@ pub(super) fn content_aware_move(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> 
     choose(ui, tl!("Mode"), mode, &modes, !live, Some(tl!("Choose a remix mode")));
     let structure = number(tl!("Structure"), cam_structure, 1.0..=7.0).whole().popup_slider().tooltip(tl!(STRUCTURE_TIP)).enabled(!live).show(ui).out_of_range;
     let color = number(tl!("Color"), cam_color, 0.0..=10.0).whole().popup_slider().tooltip(tl!(COLOR_TIP)).enabled(!live).show(ui).out_of_range;
-    check(ui, tl!("Sample All Layers"), sample_all, !live, Some(tl!("Enable to remix all layers")));
+    // Indexed Color refuses the move, so Sample All Layers is off there (#12181).
+    let indexed = app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Indexed);
+    check(ui, tl!("Sample All Layers"), sample_all, !live && !indexed, Some(tl!("Enable to remix all layers")));
     check(ui, tl!("Transform On Drop"), on_drop, !live, Some(tl!("Allows rotation and scaling of selection")));
     if !live {
         Divider::vertical().show(ui);
