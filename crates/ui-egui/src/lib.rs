@@ -1076,6 +1076,8 @@ mod free_transform_fill_layer_alert_tests;
 #[cfg(test)]
 mod free_transform_points_one_anchor_tests;
 #[cfg(test)]
+mod free_transform_rotate_cursor_zone_tests;
+#[cfg(test)]
 mod free_transform_smart_filter_warning_tests;
 #[cfg(test)]
 mod free_transform_smart_object_unchanged_commit_tests;
@@ -1251,6 +1253,15 @@ mod options_bar_preset_picker_tests;
 
 #[cfg(test)]
 mod type_options_style_wheel_tests;
+
+#[cfg(test)]
+mod options_bar_preset_picker_resize_tests;
+
+#[cfg(test)]
+mod options_bar_preset_picker_row_menu_tests;
+
+#[cfg(test)]
+mod options_bar_preset_picker_keyboard_tests;
 
 #[cfg(test)]
 mod gradient_behind_mode_bar_tests;
