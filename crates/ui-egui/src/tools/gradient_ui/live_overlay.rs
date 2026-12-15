@@ -1,6 +1,6 @@
 //! The live gradient overlay: `GradientOverlay` over the selected Gradient Fill layer while the Gradient tool is in
 //! live mode. A drag of a handle, stop or midpoint proposes a fill for the picture of the same pass; its release (and
-//! a click that adds a stop, or a key) runs one `gradient.fill.set`, which names its gesture for the History state.
+//! a click beside the line that adds a stop, or a key) runs one `gradient.fill.set`, which names its gesture for the History state.
 //!
 //! The selected stop is shared with the Properties ramp ([`shared_selection`]): a click on the canvas selects the same
 //! stop there, and the other way round.
@@ -140,7 +140,7 @@ fn set_params(layer: LayerId, value: &LineGradient, gesture: Option<cmds::Gestur
 /// The gesture an ended edit of the gradient was made by, as the reference names its History state (#17495): read
 /// from what changed between the value the edit began with and the one it ended with. `picked` is the part the keys
 /// act on: a drag of a midpoint is that gesture even where it leaves the gradient as it was. A `Set` is a key, or a
-/// click on the line that adds a stop (`clicked`: the pass has a pointer press or release). Only that click and Delete
+/// click beside the line that adds a stop (`clicked`: the pass has a pointer press or release). Only that click and Delete
 /// or Backspace on a stop were measured, so any other `Set` (Insert and Cmd/Ctrl+Enter add a stop, the arrows move a
 /// part) is `None`, as is an edit that is none of the gestures; its state keeps the name it had.
 fn gesture(event: &EditEvent<LineGradient>, picked: Option<LinePart>, clicked: bool) -> Option<cmds::Gesture> {
@@ -229,6 +229,12 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect) -> Option<(La
         .shared_selection(Bind::bound(&mut selection));
     if *reverse {
         overlay = overlay.reverse();
+    }
+    // A click beside the line adds a stop in the foreground colour (#17497); the opacity line's added stop keeps the
+    // opacity there.
+    if !opacity {
+        let fg = app.session.tools.foreground;
+        overlay = overlay.added_color(Srgba::rgb(fg[0], fg[1], fg[2]));
     }
     let clicked = ui.input(|i| i.pointer.any_pressed() || i.pointer.any_released());
     let out = overlay.show_at(ui, at);
