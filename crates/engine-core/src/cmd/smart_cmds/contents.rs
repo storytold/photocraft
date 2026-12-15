@@ -304,7 +304,8 @@ pub(super) fn export_contents(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"path": path, "fileName": name, "bytes": r.bytes.len(), "converted": true, "warnings": r.warnings}))
 }
 
-pub(super) fn edit_contents(s: &mut Session, p: &Value) -> Result<Value> {
+/// The smart object Edit Contents opens: `layer`, else the top-most selected smart object.
+pub(super) fn edit_target(s: &Session, p: &Value) -> Result<LayerId> {
     fn holds_smart(l: &photocraft_doc::Layer) -> bool {
         l.children().is_some_and(|c| c.iter().any(|l| matches!(l.content, LayerContent::Smart(_)) || holds_smart(l)))
     }
@@ -318,10 +319,16 @@ pub(super) fn edit_contents(s: &mut Session, p: &Value) -> Result<Value> {
         }
         layers.iter().rev().find(|(_, _, l)| selected.contains(&l.id) && matches!(l.content, LayerContent::Smart(_))).map(|(_, _, l)| l.id)
     });
-    let id = match top_selected {
-        Some(id) => id,
-        None => layer_param(s, p)?,
-    };
+    match top_selected {
+        Some(id) => Ok(id),
+        None => layer_param(s, p),
+    }
+}
+
+pub(super) fn edit_contents(s: &mut Session, p: &Value) -> Result<Value> {
+    let id = edit_target(s, p)?;
+    // Refused before anything opens (#18460).
+    super::lock_all(s, &[id])?;
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let parent = st.doc.id;
     let contents_id = smart(&st.doc, id)?.contents_id;
