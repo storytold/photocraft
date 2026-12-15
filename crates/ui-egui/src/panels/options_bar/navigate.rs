@@ -96,3 +96,7 @@ fn write_view(app: &mut PhotocraftApp, index: usize, view: &craft::behavior::Can
         v.set_from(view, ppp);
     }
 }
+
+#[cfg(test)]
+#[path = "../../rotate_view_dial_input_tests.rs"]
+mod rotate_view_dial_input_tests;
