@@ -865,6 +865,31 @@ fn gradient_t(d: vec2<i32>) -> f32 {
     return t;
 }
 
+// Only genuine elliptical fills need perpendicular scaling. Keep the shared gradient
+// function for circular fills, other styles, and overlays.
+fn ellipse_fill_t(d: vec2<i32>, style: i32, ratio: f32) -> f32 {
+    let w = max(op.p1.z, 1.0);
+    let h = max(op.p1.w, 1.0);
+    let cx = op.p1.x + w / 2.0 + op.p2.x * w;
+    let cy = op.p1.y + h / 2.0 + op.p2.y * h;
+    let a = radians(op.p0.x);
+    let s = sin(a);
+    let c = cos(a);
+    let dx = f32(d.x) + 0.5 - cx;
+    let dy = f32(d.y) + 0.5 - cy;
+    let along = dx * c - dy * s;
+    let across = (dx * s + dy * c) * ratio;
+    let len = max(sqrt((c * w) * (c * w) + (s * h) * (s * h)), 1.0) * max(op.p0.y, 1e-3);
+    var reach: f32;
+    if (style == 1) {
+        reach = sqrt(along * along + across * across);
+    } else {
+        reach = abs(along) + abs(across);
+    }
+    let t = clamp(reach / (len / 2.0), 0.0, 1.0);
+    return select(t, 1.0 - t, op.p0.z > 0.5);
+}
+
 // photocraft_color::dither_noise: the gradient dither's position hash, in [0, 1).
 fn dither_noise(d: vec2<i32>) -> f32 {
     var h = (bitcast<u32>(d.x) * 0x9E3779B1u) ^ (bitcast<u32>(d.y) * 0x85EBCA77u);
@@ -876,7 +901,14 @@ fn dither_noise(d: vec2<i32>) -> f32 {
 
 fn layer_texel(d: vec2<i32>) -> vec4<f32> {
     if ((op.flags & F_GRADIENT) != 0u) {
-        let t = gradient_t(d);
+        let style = i32(op.p0.w);
+        let ratio = clamp(op.p3.x, 1.0, 20.0);
+        var t: f32;
+        if (ratio > 1.0 && (style == 1 || style == 4)) {
+            t = ellipse_fill_t(d, style, ratio);
+        } else {
+            t = gradient_t(d);
+        }
         var c = vec4(lut(0, t), lut(1, t), lut(2, t), lut(3, t));
         // p2.w: dither (gradient fills), rounded to p2.z levels on integer documents.
         if (op.p2.w > 0.5) {

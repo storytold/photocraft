@@ -1622,6 +1622,7 @@ impl Conv {
             g.stops().iter().map(|s| (s.offset().get(), color(s.color(), s.opacity().get() * opacity))).collect()
         };
         let gradient = |stops: Vec<(f32, Color)>, angle: f32, style: GradientStyle| Fill::Gradient {
+            aspect_ratio: 1.0,
             stops,
             angle,
             scale: 1.0,
