@@ -45,7 +45,8 @@ pub(crate) fn rows(app: &PhotocraftApp) -> Vec<Param> {
     rows.into_iter().map(|row| if row.key == "fontSize" { row.opens_with(FieldValue::Number(size)) } else { row }).collect()
 }
 
-/// The rows over the folder and font `saved` keeps (`Null`: the defaults).
+/// The rows over the folder and font `saved` keeps (`Null`: the defaults). The defaults are the reference ones (#13685):
+/// 8 x 10 in at 300 ppi, shown in cm and pixels/cm, flattened.
 fn build(saved: &Value) -> Vec<Param> {
     let kept = |key: &str, default: &str| saved.get(key).and_then(Value::as_str).unwrap_or(default).to_owned();
     let font = kept("font", photocraft_text::fonts::DEFAULT_FAMILY);

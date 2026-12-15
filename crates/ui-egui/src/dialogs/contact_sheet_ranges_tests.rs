@@ -137,7 +137,6 @@ fn the_written_ends_are_taken_as_typed_without_an_alert() {
     ] {
         let (mut h, id) = opened();
         set(&mut h, id, "units", json!(units));
-        set(&mut h, id, "resolution.unit", json!("in"));
         if per_cm {
             set(&mut h, id, "resolution.unit", json!("cm"));
         }

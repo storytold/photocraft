@@ -39,7 +39,7 @@ fn flattening_keeps_the_pixels_of_the_unflattened_sheet() {
     let dir = tmp("flatten-pixels");
     images(&dir, 3, 60, 30);
     let mut s = crate::session();
-    let layered = sheet(&mut s, &dir, json!({"flatten": false}))[0];
+    let layered = sheet(&mut s, &dir, json!({}))[0];
     let flat = sheet(&mut s, &dir, json!({"flatten": true}))[0];
     let (layered, flat) = (&s.documents()[layered].doc, &s.documents()[flat].doc);
     assert_eq!(flat.layers[0].surface().unwrap().content_bounds(), flat.bounds(), "covers the whole sheet");

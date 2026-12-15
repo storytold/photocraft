@@ -3,8 +3,7 @@
 
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{HostedParamDialog, ParamKind};
-use egui::accesskit::Role;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::Queryable;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -74,35 +73,6 @@ fn options(key: &str) -> Vec<(String, String)> {
     options.iter().map(|(id, label)| (id.clone(), label.as_str().to_owned())).collect()
 }
 
-/// The real number field uses the display unit, while the dialog keeps canonical pixels/inch.
-#[test]
-fn fresh_defaults_show_centimetres_and_confirm_a_flat_300_ppi_sheet() {
-    crate::i18n::with_language(crate::i18n::Lang::EN, || {
-        let (mut h, id) = opened();
-        assert_eq!(field(&h, id, "units"), json!("cm"));
-        assert_eq!(field(&h, id, "resolution.unit"), json!("cm"));
-        for (label, expected) in [("Width", 20.32), ("Height", 25.4), ("Resolution", 118.11)] {
-            let node = h
-                .query_all_by_role(Role::SpinButton)
-                .find(|node| node.accesskit_node().label().is_some_and(|name| name.trim_end_matches(':') == label))
-                .unwrap_or_else(|| panic!("the {label} field"));
-            let value = node.accesskit_node().numeric_value().expect("a displayed number");
-            assert!((value - expected).abs() < 0.005, "{label}: {value}");
-        }
-        assert_eq!(field(&h, id, "flatten"), json!(true));
-        assert_eq!(field(&h, id, "resolution"), json!(300.0));
-        let dir = image_folder();
-        set(&mut h, id, "input", json!(dir.path().to_string_lossy()));
-        crate::dialogs::testing::confirm(h.state_mut(), id).expect("the defaults run");
-        h.run_steps(4);
-        assert!(h.state().framework.dialogs.is_empty());
-        let doc = &h.state().session.active().unwrap().doc;
-        assert_eq!((doc.size.width, doc.size.height, doc.resolution_dpi), (2400, 3000, 300.0));
-        assert_eq!(doc.layers.len(), 1);
-        assert!(doc.background().is_none());
-    });
-}
-
 #[test]
 fn the_four_sections_and_their_rows_follow_the_reference_order() {
     crate::i18n::with_language(crate::i18n::Lang::EN, || {
@@ -158,7 +128,8 @@ fn switching_units_converts_width_and_height() {
         let size = |h: &H| (num(h, id, "width"), num(h, id, "height"));
         let close = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6;
         assert!(close(size(&h), (20.32, 25.4)));
-        for (unit, want) in [("cm", (20.32, 25.4)), ("pixels", (2400.0, 3000.0)), ("inches", (8.0, 10.0)), ("pixels", (2400.0, 3000.0)), ("cm", (20.32, 25.4))]
+        for (unit, want) in
+            [("inches", (8.0, 10.0)), ("pixels", (2400.0, 3000.0)), ("cm", (20.32, 25.4)), ("pixels", (2400.0, 3000.0)), ("inches", (8.0, 10.0))]
         {
             pick_unit(&mut h, id, unit);
             assert_eq!(field(&h, id, "units"), json!(unit));
@@ -235,8 +206,8 @@ fn pick_unit(h: &mut H, id: DialogId, unit: &str) {
     set(h, id, "units", json!(unit));
 }
 
-/// OK sends the params the form sent before the layout: the resolution in pixels/inch whatever unit it is shown in,
-/// and `placeAcrossFirst` and `depth` as before.
+/// OK sends the form's params: the size in `units`, the resolution in pixels/inch whatever unit it is shown in. The
+/// defaults make the same 2400 x 3000 px sheet at 300 ppi as before #13685.
 #[test]
 fn ok_runs_the_command_with_the_same_params() {
     crate::i18n::with_language(crate::i18n::Lang::EN, || {
@@ -286,5 +257,21 @@ fn ok_runs_the_command_with_the_same_params() {
         assert_eq!(app.session.documents().len(), 1, "one sheet");
         let sheet = &app.session.active().unwrap().doc;
         assert_eq!((sheet.size.width, sheet.size.height, sheet.resolution_dpi), (2400, 3000, 300.0));
+        assert_eq!(sheet.layers.len(), 1, "Flatten All Layers is on");
     });
+}
+
+/// #13685: a fresh dialog opens with the reference application's defaults.
+#[test]
+fn a_fresh_dialog_shows_the_reference_defaults() {
+    let (h, id) = opened();
+    let near = |key: &str, want: f64| (num(&h, id, key) - want).abs() < 0.005;
+    assert_eq!(field(&h, id, "units"), json!("cm"));
+    assert!(near("width", 20.32) && near("height", 25.4), "20.32 x 25.4 cm, got {} x {}", num(&h, id, "width"), num(&h, id, "height"));
+    assert!(near("resolution", 300.0), "300 pixels/inch, got {}", num(&h, id, "resolution"));
+    assert_eq!(field(&h, id, "resolution.unit"), json!("cm"), "shown in pixels/cm");
+    assert_eq!(field(&h, id, "flatten"), json!(true), "Flatten All Layers is on");
+    assert_eq!([field(&h, id, "mode"), field(&h, id, "depth"), field(&h, id, "place")], [json!("rgb"), json!("8"), json!("across")]);
+    assert!(near("columns", 5.0) && near("rows", 6.0) && near("fontSize", 12.0));
+    assert_eq!([field(&h, id, "rotateForBestFit"), field(&h, id, "autoSpacing"), field(&h, id, "caption")], [json!(false), json!(true), json!(true)]);
 }

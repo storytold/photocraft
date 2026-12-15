@@ -137,8 +137,8 @@ impl Desktop {
                 app.ui.views[idx].pending.clear();
             }
             let docs: [_; 2] = [app.session.documents()[0].doc.id, app.session.documents()[1].doc.id];
-            ids.0 = app.ui.document_windows.float(&docs[0], Rect::from_min_size(pos2(80.0, 80.0), vec2(650.0, 500.0))).unwrap();
-            ids.1 = app.ui.document_windows.float(&docs[1], Rect::from_min_size(pos2(760.0, 80.0), vec2(650.0, 500.0))).unwrap();
+            ids.0 = app.ui.document_windows.float(&crate::state::ViewKey::first(docs[0]), Rect::from_min_size(pos2(80.0, 80.0), vec2(650.0, 500.0))).unwrap();
+            ids.1 = app.ui.document_windows.float(&crate::state::ViewKey::first(docs[1]), Rect::from_min_size(pos2(760.0, 80.0), vec2(650.0, 500.0))).unwrap();
             app
         });
         let mut result = Self { h, host, a: ids.0, b: ids.1 };
@@ -159,7 +159,7 @@ impl Desktop {
         self.host.borrow().windows.iter().find(|(_, (name, _))| name.contains(if b { "Source B" } else { "Source A" })).map(|(&id, _)| id).unwrap()
     }
     fn at(&self, b: bool, point: [f64; 2]) -> Pos2 {
-        let host = CanvasHost { idx: if b { 1 } else { 0 }, window: Some(if b { self.b } else { self.a }) };
+        let host = CanvasHost { idx: if b { 1 } else { 0 }, window: Some(if b { self.b } else { self.a }), view: 0 };
         let view = ToolHost::shown_space(&self.h.ctx, host.canvas_id()).unwrap().view;
         let at = view.to_screen(Point::new(point[0], point[1]));
         assert!(view.rect.contains(at));

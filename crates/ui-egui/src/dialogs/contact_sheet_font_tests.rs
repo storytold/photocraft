@@ -111,12 +111,13 @@ fn style_lists_the_faces_of_the_family_shown_and_follows_the_font() {
 #[test]
 fn ok_sets_the_captions_in_the_chosen_style() {
     let (mut h, id) = opened();
-    set(&mut h, id, "flatten", json!(false));
     let (family, other) = family_with_faces();
     let dir = image_folder();
     set(&mut h, id, "input", json!(dir.path().to_string_lossy()));
     set(&mut h, id, "font", json!(family));
     set(&mut h, id, "fontStyle", json!(other));
+    // The captions are text layers, which the default flattening would merge.
+    set(&mut h, id, "flatten", json!(false));
     crate::dialogs::testing::confirm(h.state_mut(), id).expect("OK is accepted");
     h.run_steps(4);
     let sheet = &h.state().session.active().expect("a sheet").doc;

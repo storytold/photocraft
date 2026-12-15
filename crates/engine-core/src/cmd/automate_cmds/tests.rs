@@ -2,6 +2,9 @@ use super::*;
 use crate::actions_cmds::ActionsExt;
 use crate::actions_cmds::{Action, ActionList, ActionStep, ActionsFile};
 
+#[path = "contact_sheet_defaults_tests.rs"]
+mod contact_sheet_defaults_tests;
+
 /// An `ActionList` holding `actions` in order.
 fn list_of(actions: Vec<Action>) -> ActionList {
     ActionList::from_file(ActionsFile::new(actions, Vec::new()))

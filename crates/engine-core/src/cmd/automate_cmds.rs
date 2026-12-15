@@ -14,6 +14,7 @@
 //! Close, Print and Export itself; the app shell fires Start, Open and Save.
 
 use crate::actions_cmds::{Action, ActionList, ActionsExt, ActionsFile};
+use crate::color_cmds::ColorExt;
 use crate::preset_store::PresetStoreExt;
 use photocraft_doc::{Layer, LayerContent};
 use serde_json::{Value, json};
@@ -689,6 +690,14 @@ fn write_shim(_: &str) -> Result<String> {
     Err(EngineError::Other("no file system on the web".into()))
 }
 
+#[derive(Default)]
+struct DropletExportNoticeSources(bool);
+
+/// The Batch invocation made by a Folder droplet can add source paths to its export notices.
+pub(crate) fn take_droplet_export_notice_sources(s: &mut Session) -> bool {
+    s.slot_mut::<DropletExportNoticeSources>().is_ok_and(|slot| std::mem::take(&mut slot.0))
+}
+
 /// Runs a droplet file on inputs (files and/or folders).
 fn run_droplet(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "file.automate.runDroplet";
@@ -709,6 +718,9 @@ fn run_droplet(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Value::String(value)) if matches!(value.as_str(), "none" | "folder" | "saveAndClose") => value.as_str(),
         Some(_) => return Err(bad(cmd, "the droplet's \"destination\" must be \"none\", \"folder\" or \"saveAndClose\"")),
     };
+    if destination == "saveAndClose" && p.get("output").is_some_and(|value| !value.is_null()) {
+        return Err(bad(cmd, "Save and Close writes to the input files. Omit the output folder (--out in the CLI)."));
+    }
     // A droplet saved before Include All Subfolders existed has no key and lists a folder's own images.
     let include_subfolders = match opts.get("includeSubfolders") {
         None | Some(Value::Null) => false,
@@ -763,8 +775,8 @@ fn run_droplet(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let mut bp = json!({"steps": steps, "input": inputs, "format": opts.get("format").cloned().unwrap_or(json!("same"))});
     let output = if destination == "saveAndClose" {
-        // Batch's Save and Close (#13659) writes each source over itself in its own format and
-        // takes no output folder: neither the stored `output` nor a call-site one is passed on.
+        // Batch's Save and Close (#13659) uses each source's own format and path. A stored output
+        // folder has no effect, and an explicit output folder was refused before finding inputs.
         bp["destination"] = json!("saveAndClose");
         Value::Null
     } else {
@@ -791,12 +803,18 @@ fn run_droplet(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(called) = v.get("calledActions") {
         bp["calledActions"] = called.clone();
     }
-    let r = s.execute("file.automate.batch", bp)?;
+    let prior = std::mem::replace(&mut s.slot_or_default_mut::<DropletExportNoticeSources>().0, destination == "folder");
+    let batch = s.execute("file.automate.batch", bp);
+    s.slot_or_default_mut::<DropletExportNoticeSources>().0 = prior;
+    let r = batch?;
     let mut result = json!({"droplet": path, "output": output, "files": r["files"], "errors": r["errors"]});
     for key in ["stopped", "skipped"] {
         if let Some(value) = r.get(key) {
             result[key] = value.clone();
         }
+    }
+    if let Some(notices) = r.get("notices") {
+        result["notices"] = notices.clone();
     }
     if let Some(log) = error_log {
         let names = |key: &str| -> Vec<String> {
@@ -1042,8 +1060,7 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Value::String(style)) => Some(style.clone()),
         Some(_) => return Err(bad(cmd, "\"fontStyle\" must be a style name")),
     };
-    // Only omission adopts the new default; present non-booleans keep the legacy false fallback.
-    let flatten = p.get("flatten").is_none_or(|value| value.as_bool().unwrap_or(false));
+    let flatten = p.get("flatten").and_then(Value::as_bool).unwrap_or(true);
     let mode = p.get("mode").and_then(Value::as_str).unwrap_or("rgb").to_string();
     let depth = crate::commands::int(p, "depth").unwrap_or(8);
     let caption_px = if caption { font_pt * res / 72.0 * 1.5 } else { 0.0 };
@@ -1062,7 +1079,11 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(st) = s.active_mut() {
             std::sync::Arc::make_mut(st.doc_mut()).resolution_dpi = res as f32;
         }
-        let fmt = s.active().ok_or(EngineError::NoDocument)?.doc.pixel_format();
+        let sheet = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        let fmt = sheet.pixel_format();
+        // Thumbnails go into the profile the sheet is read in (#13703).
+        let to = s.color().document_profile(sheet);
+        let opts = craft_cms::TransformOptions { intent: s.color().settings.intent(), bpc: s.color().settings.bpc, ..Default::default() };
         for (k, path) in chunk.iter().enumerate() {
             let k = k as u32;
             let (c, r) = if across { (k % cols, k / cols) } else { (k / rows, k % rows) };
@@ -1070,7 +1091,40 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
             let y0 = vs + f64::from(r) * (cell_h + vs);
             let thumb = (|| -> Result<photocraft_doc::Surface> {
                 let bytes = read_file(path)?;
-                let src = import(&file_name(path), &bytes)?;
+                let mut src = import(&file_name(path), &bytes)?;
+                // As File › Open: an untagged file is in the working space of its mode. The
+                // built-in profile is the fallback when the file's own profile cannot be linked.
+                let embedded = src.icc_profile.take();
+                let builtin = crate::color_cmds::composite_profile(&src);
+                src.icc_profile = embedded;
+                // As File › Open: an untagged RGB file whose EXIF ColorSpace says sRGB is sRGB,
+                // unless Ignore EXIF Profile Tag is set.
+                let exif_srgb = crate::color_cmds::mode_space(src.mode) == craft_cms::ColorSpace::Rgb
+                    && !s.prefs().file_handling.ignore_exif_profile_tag
+                    && src.icc_profile.is_none()
+                    && src.metadata.exif.as_deref().and_then(|e| photocraft_codecs::exif_color_space(e)) == Some(photocraft_codecs::EXIF_COLOR_SPACE_SRGB);
+                if exif_srgb {
+                    src.icc_profile = Some(craft_cms::Builtin::Srgb.profile().to_bytes());
+                }
+                let own = src
+                    .icc_profile
+                    .as_ref()
+                    .and_then(|b| crate::color_cmds::profile_from_bytes(b).ok())
+                    .filter(|p| p.color_space == crate::color_cmds::mode_space(src.mode));
+                let off = s.color().settings.policy(src.mode) == crate::color_cmds::Policy::Off;
+                let working = s.color().working(src.mode);
+                match own {
+                    // Off discards a profile other than the working one; 32-bit linear files keep theirs.
+                    Some(own) if off && !own.same_colors(&working) => {
+                        let linear = src.depth == photocraft_color::SampleType::F32
+                            && (own.same_colors(craft_cms::Builtin::LinearSrgb.profile()) || own.same_colors(craft_cms::builtin::linear_gray()));
+                        if !linear {
+                            src.icc_profile = None;
+                        }
+                    }
+                    None if !off => src.icc_profile = Some(working.to_bytes()),
+                    _ => {}
+                }
                 let mut t = Session::new();
                 t.add_document(src, None);
                 let (w, h) = t.active().map(|d| (f64::from(d.doc.size.width), f64::from(d.doc.size.height))).unwrap_or((1.0, 1.0));
@@ -1087,10 +1141,13 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
                 let ox = (x0 + (cell_w - tw) / 2.0).round() as i32;
                 let oy = (y0 + (box_h - th) / 2.0).round() as i32;
                 let n = fmt.channels();
-                let mut data = vec![0.0f32; buf.px.len() * n];
-                for (px, out) in buf.px.iter().zip(data.chunks_exact_mut(n)) {
-                    photocraft_raster::from_rgba_into(&fmt, *px, out);
-                }
+                let convert = |from: &craft_cms::Profile| -> Result<Vec<f32>> {
+                    let t = craft_cms::cached(from, &to, opts).map_err(crate::color_cmds::cms_err)?;
+                    let mut data = vec![0.0f32; buf.px.len() * n];
+                    t.convert_f32(buf.px.as_flattened(), 4, &mut data, n, true).map_err(crate::color_cmds::cms_err)?;
+                    Ok(data)
+                };
+                let data = convert(&s.color().composite_profile(d)).or_else(|_| convert(&builtin))?;
                 let mut surf = photocraft_doc::Surface::new(fmt);
                 surf.write_region(photocraft_geom::Rect::new(ox, oy, ox + tw as i32, oy + th as i32), &data);
                 Ok(surf)
@@ -1164,7 +1221,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.automate.runDroplet",
             "Run Droplet",
             &[],
-            r##"{"droplet":path,"input":[files or folders],"output":folder? (default: droplet's, else <input folder>/droplet-output)} → {files, errors, stopped?, skipped? (with the droplet's stopOnError), errorLogError?} (an input whose output name was already written in the run goes to errors; the droplet's stored "destination" (#13711): folder and a stored or absent output write copies there as before, saveAndClose overwrites each input in its own format and takes no output, none opens each input in the running app, keeps it changed and writes nothing - refused in a headless session, where no app stays open; a folder gives its own images, or with the droplet's includeSubfolders also its subfolders' depth first, written flat into output, a later one replacing an earlier one of the same name; a droplet saved with errorLog writes its own log with Start Droplet / End Droplet, with every destination, refused through errorLogError when the path names a dropped input, the droplet file, the .command launcher saved with it or any output this run planned, including one whose entry failed)"##,
+            r##"{"droplet":path,"input":[files or folders],"output":folder? (default: droplet's, else <input folder>/droplet-output)} → {files, errors, notices?, stopped?, skipped? (with the droplet's stopOnError), errorLogError?} (an input whose output name was already written in the run goes to errors; the droplet's stored "destination" (#13711): folder and a stored or absent output write copies there as before, saveAndClose overwrites each input in its own format and takes no output, none opens each input in the running app, keeps it changed and writes nothing - refused in a headless session, where no app stays open; a folder gives its own images, or with the droplet's includeSubfolders also its subfolders' depth first, written flat into output, a later one replacing an earlier one of the same name; a droplet saved with errorLog writes its own log with Start Droplet / End Droplet, with every destination, refused through errorLogError when the path names a dropped input, the droplet file, the .command launcher saved with it or any output this run planned, including one whose entry failed)"##,
             native,
             run_droplet
         ),
@@ -1223,8 +1280,8 @@ mod contact_sheet_subfolders_tests;
 mod contact_sheet_flatten_tests;
 
 #[cfg(test)]
-#[path = "automate_cmds/contact_sheet_defaults_tests.rs"]
-mod contact_sheet_defaults_tests;
+#[path = "automate_cmds/contact_sheet_gray_tests.rs"]
+mod contact_sheet_gray_tests;
 
 #[cfg(test)]
 #[path = "automate_cmds/contact_sheet_ranges_tests.rs"]

@@ -57,7 +57,8 @@ fn tool_gradient(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         match event {
             EditEvent::Set { after, .. } | EditEvent::Commit { after, .. } => {
                 app.gradient.preset = None;
-                let _ = app.run(photocraft_engine::presets::gradients::STOP, stops::preset_params(after));
+                let preset = app.session.presets().gradient.clone();
+                let _ = app.run(photocraft_engine::presets::gradients::STOP, stops::preset_params(after, &preset));
             }
             EditEvent::Update { value, .. } => app.gradient.preset = Some(value.clone()),
             EditEvent::Cancel { .. } => app.gradient.preset = None,
