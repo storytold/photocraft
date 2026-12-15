@@ -555,6 +555,18 @@ fn batch_form_infers_recorded_pdf_and_keeps_an_explicit_same_choice() {
         .document;
     assert_eq!((manual_doc.size.width, manual_doc.size.height), (8, 6));
 
+    // A recorded PDF without an explicit answer keeps the usual Save As default.
+    let default_pdf = dir.path().join("manual-default.pdf");
+    app.session
+        .actions_mut()
+        .list
+        .push(Action::new("Export PDF Default", vec![ActionStep::new("file.saveAs", json!({"path": default_pdf.to_string_lossy()}))]))
+        .unwrap();
+    app.run("actions.play", json!({"action": "Export PDF Default"})).unwrap();
+    let default_bytes = std::fs::read(default_pdf).unwrap();
+    assert!(default_bytes.starts_with(b"%PDF-"));
+    assert!(default_bytes.windows(b"/Separation".len()).any(|window| window == b"/Separation"), "an omitted PDF option keeps spot plates");
+
     let id = open_form(&mut app, &ctx, "file.automate.batch");
     assert_eq!(fields(&app, id)["format"], "pdf", "the only Save As is an explicit PDF destination");
     set(&mut app, &ctx, id, "input", json!(source.to_string_lossy()));
@@ -563,6 +575,19 @@ fn batch_form_infers_recorded_pdf_and_keeps_an_explicit_same_choice() {
     let bytes = std::fs::read(first_output.join("source.pdf")).unwrap();
     assert!(bytes.starts_with(b"%PDF-"), "the inferred format selects PDF encoding");
     assert!(!bytes.windows(b"/Separation".len()).any(|window| window == b"/Separation"), "recorded PDF options reach Batch");
+
+    let reopen_source = |app: &mut PhotocraftApp| {
+        while !app.session.documents().is_empty() {
+            app.session.close(0).unwrap();
+        }
+        let path = source.join("source.psd");
+        let bytes = std::fs::read(&path).unwrap();
+        let document = photocraft_io::import("source.psd", &bytes).unwrap().document;
+        app.session.add_document(document, Some(path.to_string_lossy().into_owned()));
+        app.sync_views();
+        assert_eq!(app.session.active().and_then(|state| state.path.as_deref()), Some(path.to_string_lossy().as_ref()));
+    };
+    reopen_source(&mut app);
 
     // Changing to Opened Files and confirming without another frame recalculates the untouched
     // default and does not carry Folder-only PDF options into the sibling mode.
@@ -590,6 +615,7 @@ fn batch_form_infers_recorded_pdf_and_keeps_an_explicit_same_choice() {
     assert_eq!(fields(&app, id)["format"], "same", "the programmatic explicit choice is remembered");
     cancel(&mut app, &ctx, id);
 
+    reopen_source(&mut app);
     let open_pdf_output = dir.path().join("open-pdf-output");
     let id = open_form(&mut app, &ctx, "file.automate.batch");
     set(&mut app, &ctx, id, "source", json!("open"));
