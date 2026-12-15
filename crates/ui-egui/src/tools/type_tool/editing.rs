@@ -297,13 +297,16 @@ fn commit_ending(app: &mut PhotocraftApp, by_user: bool) {
         let face = super::selected_style(&style);
         super::defaults::apply_defaults(app, &json!({"font": style.font_family, "fontStyle": face}));
     }
-    app.ui.type_insertion_style = None;
     // A box drag in progress keeps the box it reached, as when every move was applied.
     crate::type_box_preview::flush(app);
     crate::type_font_preview::clear(app);
     let current = app.session.active_index();
     let Some(home) = app.ui.text_edit.as_ref().map(|ed| edit_home(app, ed)) else {
-        return commit_here(app, by_user);
+        commit_here(app, by_user);
+        if app.ui.text_edit.is_none() {
+            app.ui.type_insertion_style = None;
+        }
+        return;
     };
     match home {
         Some(home) if Some(home) != current => {
@@ -324,6 +327,12 @@ fn commit_ending(app: &mut PhotocraftApp, by_user: bool) {
             app.ui.text_edit = None;
             app.ui.text_edit_return_tool = None;
         }
+    }
+    // Most commit paths end the edit and discard its caret-only style. A refused in-place glyph
+    // projection deliberately keeps the editor open for retry, so keep the requested insertion
+    // style with that live edit (including a requested font behind a displayed fallback run).
+    if app.ui.text_edit.is_none() {
+        app.ui.type_insertion_style = None;
     }
 }
 
@@ -837,6 +846,39 @@ mod indexed_commit_tests {
             assert!(selection(&app).is_some_and(|bounds| !bounds.is_empty()), "{mode}: the glyphs are selected");
             assert_eq!(states(&app), history + 1, "{mode}: one history step");
         }
+    }
+
+    #[test]
+    fn refused_glyph_projection_keeps_the_requested_font_for_the_next_insertion() {
+        use super::super::insertion_style;
+        use photocraft_text::fonts::{DEFAULT_FAMILY, MONO_FAMILY};
+        const MISSING: &str = "\u{250}";
+
+        let mut app = app("indexed");
+        open(&mut app, (80.0, 120.0), (80.0, 120.0));
+        type_text(&mut app, "x");
+        let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
+        let other = app.session.active().unwrap().doc.layers.iter().find(|layer| layer.id != id).unwrap().id;
+        app.run("layer.delete", json!({"layer": other.0})).unwrap();
+
+        assert!(insertion_style::set_font(&mut app, &json!({"font": MONO_FAMILY})));
+        type_text(&mut app, MISSING);
+        let pending = app.ui.type_insertion_style.as_ref().unwrap();
+        assert!(pending.show_run_font, "the missing glyph displays its chosen fallback run");
+        assert_eq!(pending.style.font_family, MONO_FAMILY, "the requested font remains the typing choice");
+
+        commit(&mut app);
+        let pending = app.ui.type_insertion_style.as_ref().unwrap();
+        assert!(app.ui.text_edit.is_some(), "the refused projection keeps the in-place edit open");
+        assert!(pending.show_run_font, "the existing fallback run remains the displayed choice");
+        assert_eq!(pending.style.font_family, MONO_FAMILY, "the requested font survives refusal");
+
+        type_text(&mut app, "a");
+        let layer = text_of(&app, id).unwrap();
+        let runs = layer.char_runs();
+        assert_eq!(layer.text, format!("x{MISSING}a"));
+        assert_eq!(runs[0].style.font_family, DEFAULT_FAMILY, "the prior fallback run stays selected");
+        assert_eq!(runs.last().unwrap().style.font_family, MONO_FAMILY, "the next insertion uses the requested font");
     }
 
     /// #17921: `type.create` is refused in Indexed Color, Bitmap and Multichannel documents, but the
