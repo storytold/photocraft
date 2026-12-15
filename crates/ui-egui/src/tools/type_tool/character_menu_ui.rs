@@ -237,7 +237,7 @@ fn run(app: &mut PhotocraftApp, ctx: &egui::Context, command: C) -> Result<(), S
     if command == C::ResetCharacter {
         if can_reset_character(app) {
             let size = app.ui.tool_options.type_size;
-            crate::menus::invoke(app, ctx, RESET_CHARACTER, json!({"size": size}))?;
+            crate::menus::invoke(app, ctx, RESET_CHARACTER, json!({"size": size, "metricsAsShown": true}))?;
         }
         return Ok(());
     }

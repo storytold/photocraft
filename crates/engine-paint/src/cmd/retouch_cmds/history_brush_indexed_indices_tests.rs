@@ -116,3 +116,25 @@ fn a_layer_without_colour_channels_gives_no_source() {
         assert!(crate::history_source::indexed_with_current_table(&doc, &layer, doc.color_table.as_ref().unwrap(), None).is_none());
     }
 }
+
+/// #22247: a painted pixel keeps the source's index, so a later Color Table shows that entry's
+/// colour even when the index was past the end of the table when it was painted.
+#[test]
+fn painted_pixels_keep_the_source_index_for_a_later_color_table() {
+    let mut s = converted_session(json!({"palette": "exact", "forced": "none"}));
+    click(&mut s, 40).unwrap();
+    click(&mut s, 70).unwrap();
+    let painted = rgb8(&s, 70, 40);
+    let grow = json!({"colors": ["#ff0000", "#00ff00", "#0000ff"]});
+    s.execute("image.mode.colorTable", grow.clone()).unwrap();
+    assert_eq!(rgb8(&s, 70, 40), BLUE, "the source's index 2, not the nearest entry of the black it showed");
+    assert_eq!(rgb8(&s, 40, 40), [0, 255, 0], "index 1");
+    assert_eq!(rgb8(&s, 10, 40), [255, 0, 0], "an unpainted pixel keeps its own index");
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_ne!(rgb8(&s, 70, 40), painted, "the second stroke is undone");
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(rgb8(&s, 70, 40), painted);
+    s.execute("image.mode.colorTable", grow).unwrap();
+    assert_eq!(rgb8(&s, 70, 40), BLUE, "redo brings the indices back");
+}

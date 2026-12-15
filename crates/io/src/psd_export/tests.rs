@@ -638,12 +638,12 @@ fn a_layer_past_the_psd_size_limit_is_saved_without_its_pixels() {
     let mut wide = Surface::new(fmt);
     wide.write_region(Rect::new(0, 0, 1, 1), &one);
     wide.write_region(Rect::new(300_000, 0, 300_001, 1), &one);
-    let (rect, _, warnings) = ex.pixel_channels(&wide, "Wide");
+    let (rect, _, warnings) = ex.pixel_channels(&wide, None, "Wide");
     assert_eq!(rect, PsdRect::default());
     assert!(warnings.iter().any(|w| w.contains("\"Wide\"") && w.contains("saved without its pixels")), "{warnings:?}");
     let mut small = Surface::new(fmt);
     small.write_region(Rect::new(0, 0, 2, 1), &[one.clone(), one].concat());
-    let (rect, channels, warnings) = ex.pixel_channels(&small, "Small");
+    let (rect, channels, warnings) = ex.pixel_channels(&small, None, "Small");
     assert_eq!((rect.width(), rect.height(), channels.len(), warnings.len()), (2, 1, 4, 0));
     assert!(within_psd_limit(Rect::new(0, 0, 300_000, 300_000)) && !within_psd_limit(Rect::new(0, 0, 1, 300_001)));
 }
