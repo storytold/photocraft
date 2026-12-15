@@ -10,6 +10,7 @@ use std::sync::Arc;
 use craft::behavior::Axis;
 use craft::behavior::geometry::{SnapKind, SnapOptions, SnapTarget, SnapTargets};
 use craft::behavior::kurbo::{Point, Rect, Vec2};
+use craft::draw::geometry::shape::BoxPixels;
 use craft::imaging::ui::select::SelectPhase;
 use craft::ui::canvas::Snap;
 use craft::ui::style::DataColor;
@@ -420,18 +421,16 @@ pub(crate) fn canvas_targets(app: &PhotocraftApp, idx: usize, moving: Option<Lay
 }
 
 /// Whether the active document's points round to whole pixels: Preferences › Tools › Snap Vector Tools and
-/// Transforms to Pixel Grid, for the vector tools' points (production `pixel_round`) and for an open Free Transform
-/// of shape layers or a path, moved or scaled (#5751). The transform box rounds only an upright box at least a unit
-/// wide.
+/// Transforms to Pixel Grid, for the Pen's, the Curvature Pen's and the Line tool's points (production `pixel_round`)
+/// and for an open Free Transform of shape layers or a path, moved or scaled (#5751). The transform box rounds only an
+/// upright box at least a unit wide. The box tools' points stay as the pointer put them: their box grows outward
+/// ([`box_pixels`]).
 fn pixel_grid(app: &PhotocraftApp) -> bool {
     if !app.session.prefs().tools.snap_vector_tools_and_transforms_to_pixel_grid {
         return false;
     }
     let Some(t) = app.ui.transform.as_ref() else {
-        return matches!(
-            app.ui.tool,
-            Tool::Pen | Tool::CurvaturePen | Tool::Rectangle | Tool::EllipseShape | Tool::Triangle | Tool::Polygon | Tool::Star | Tool::Line
-        );
+        return matches!(app.ui.tool, Tool::Pen | Tool::CurvaturePen | Tool::Line);
     };
     if t.selection || t.session.warp().is_some() || t.content_aware.is_some() || t.target.is_some() {
         return false;
@@ -440,6 +439,20 @@ fn pixel_grid(app: &PhotocraftApp) -> bool {
         crate::transform_tool::moving_layers(t).iter().all(|id| st.doc.layer(*id).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Shape(_))))
     };
     t.path.is_some() || app.session.active().is_some_and(shapes)
+}
+
+/// How a Shape tool's box drag lands on the pixel grid. With Snap Vector Tools and Transforms to Pixel Grid on, a
+/// Rectangle, Ellipse, Triangle, Polygon or Star box grows to the whole pixels around it, the left and top edges
+/// rounded down and the right and bottom edges up, as in the reference application (#19006); rounding each corner to
+/// the nearest pixel could shrink it. Otherwise the box keeps the drag's fractions, which Align Edges rounds after
+/// (`shapes::snaps_to_pixels`).
+pub(crate) fn box_pixels(app: &PhotocraftApp) -> BoxPixels {
+    let snaps = app.session.prefs().tools.snap_vector_tools_and_transforms_to_pixel_grid;
+    if snaps && matches!(app.ui.tool, Tool::Rectangle | Tool::EllipseShape | Tool::Triangle | Tool::Polygon | Tool::Star) {
+        BoxPixels::Outward
+    } else {
+        BoxPixels::Exact
+    }
 }
 
 /// The bounds of layer `id` as the Move tool moves and snaps it. `snap::layer_rect` skips groups,
