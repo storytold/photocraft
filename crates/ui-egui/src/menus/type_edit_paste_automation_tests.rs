@@ -80,10 +80,23 @@ fn ui_key_command_v_pastes_text_while_editing_type() {
     let (mut h, transport, id) = editing_world();
     let (reply, requests) = send(&mut h, &transport, "ui.key", json!({"key": "V", "command": true}));
     assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["result"]["text"], true, "the reply says the clipboard text goes to the type editor: {reply}");
     assert_eq!(requests, 1, "ui.key ⌘V asks the window for the clipboard text once");
     assert_eq!(text(&h, id), "World", "the V key itself types nothing");
     answer_paste(&mut h);
     assert_pasted(&h, id, "ui.key ⌘V");
+}
+
+/// Only a plain ⌘V while typing is a text paste: ⇧⌘V while editing, and ⌘V with nothing being edited, stay keys.
+#[test]
+fn ui_key_other_v_chords_stay_keys() {
+    let (mut h, transport, _id) = editing_world();
+    let (reply, _) = send(&mut h, &transport, "ui.key", json!({"key": "V", "command": true, "shift": true}));
+    assert!(reply["result"].get("text").is_none(), "⇧⌘V is no text paste: {reply}");
+    let (mut h, transport) = crate::lifecycle_tests::app_harness(services(), 1);
+    let (reply, requests) = send(&mut h, &transport, "ui.key", json!({"key": "V", "command": true}));
+    assert!(reply["result"].get("text").is_none(), "⌘V with nothing being edited is the document's Paste: {reply}");
+    assert_eq!(requests, 0, "and asks for no clipboard text");
 }
 
 #[test]

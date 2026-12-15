@@ -1032,11 +1032,13 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             fire(ctx, CommandRef::new(command.id()), FireSource::Menu);
             Some(Ok(Value::Null))
         }
-        // Only a bare Paste: one with parameters (such as `as`) stays on the engine path.
+        // Only a bare Paste: one with parameters (such as `as`) stays on the engine path. The clipboard text reaches the
+        // editor once the window answers its paste request, a frame later, so the reply says a text paste is under way
+        // rather than what was pasted (#18254).
         "edit.paste" if app.ui.text_edit.is_some() && type_editor_has_focus(ctx) && params.as_object().is_none_or(|object| object.is_empty()) => {
             use craft::ui::runtime::commands::{CommandSet, EditCommands, FireSource, fire};
             fire(ctx, CommandRef::new(EditCommands::Paste.id()), FireSource::Menu);
-            Some(Ok(Value::Null))
+            Some(Ok(json!({"text": true, "pending": true})))
         }
         _ => None,
     }
