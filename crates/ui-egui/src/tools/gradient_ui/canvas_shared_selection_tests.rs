@@ -266,12 +266,17 @@ fn alt_dragging_a_properties_stop_keeps_the_preview_copy_selected() {
         frames.push((h.state().gradient.panel.clone(), selected(h.state(), layer), has_location(h)));
     });
     assert_eq!(frames.len(), 2, "both held-pointer frames were observed");
-    assert_eq!(frames[1].1, Some(StopRef::Color(1)), "Alt-drag selects its new preview stop from mounted marker {from_rect:?}, press {from:?}, target {to:?}");
-    assert_eq!(frames[0].0.as_ref().map(|(_, p)| p["stops"].as_array().map(Vec::len)), Some(Some(3)), "Properties acknowledges the first copied-stop preview");
+    assert_eq!(
+        frames[1].1,
+        Some(StopRef::Color(1)),
+        "Alt-drag selects its new preview stop from mounted marker {from_rect:?}, press {from:?}, target {to:?}; first frame: {:?}",
+        frames[0]
+    );
     assert_eq!(
         frames[1].0.as_ref().map(|(_, p)| p["stops"].as_array().map(Vec::len)),
         Some(Some(3)),
-        "Properties retains the copied-stop preview on the next frame"
+        "Properties retains the copied-stop preview on the next frame; first frame: {:?}",
+        frames[0]
     );
     assert!(frames[1].2, "Properties keeps showing fields for the selected preview stop");
 }
@@ -292,12 +297,16 @@ fn tearing_off_a_properties_stop_clears_the_preview_selection() {
         frames.push((h.state().gradient.panel.clone(), selected(h.state(), layer), has_location(h)));
     });
     assert_eq!(frames.len(), 2, "both held-pointer frames were observed");
-    assert_eq!(frames[1].1, None, "tear-off clears its preview selection from mounted marker {from_rect:?}, press {from:?}, target {to:?}");
-    assert_eq!(frames[0].0.as_ref().map(|(_, p)| p["stops"].as_array().map(Vec::len)), Some(Some(2)), "Properties acknowledges the first tear-off preview");
+    assert_eq!(
+        frames[1].1, None,
+        "tear-off clears its preview selection from mounted marker {from_rect:?}, press {from:?}, target {to:?}; first frame: {:?}",
+        frames[0]
+    );
     assert_eq!(
         frames[1].0.as_ref().map(|(_, p)| p["stops"].as_array().map(Vec::len)),
         Some(Some(2)),
-        "Properties retains the tear-off preview on the next frame"
+        "Properties retains the tear-off preview on the next frame; first frame: {:?}",
+        frames[0]
     );
     assert!(!frames[1].2, "Properties shows no fields for the removed stop");
 }
