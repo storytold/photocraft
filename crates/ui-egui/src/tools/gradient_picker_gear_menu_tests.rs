@@ -213,8 +213,12 @@ fn export_selected_gradients_writes_the_selected_gradient_where_the_save_dialog_
     let reply = reader.execute("gradient.presets.importGrd", json!({"data": data, "group": "Exported"})).expect("a .grd file");
     assert_eq!(reply["count"], json!(1), "one gradient");
     let group = reader.presets().gradients.iter().find(|group| group.name == "Exported").expect("the imported group");
-    let names: Vec<&str> = group.all_items().into_iter().map(|preset| preset.name.as_str()).collect();
-    assert_eq!(names, vec![PRESET]);
+    let items = group.all_items();
+    let original = h.state().session.presets().gradients.iter().flat_map(|group| group.all_items()).find(|preset| preset.name == PRESET).cloned().unwrap();
+    assert_eq!(items.len(), 1, "the selected gradient alone");
+    // The import names it apart from the library's own copy ("Black, White 2"), with the same stops.
+    assert!(items[0].name.starts_with(PRESET), "{}", items[0].name);
+    assert_eq!((&items[0].stops, &items[0].opacity), (&original.stops, &original.opacity), "the selected gradient's stops");
 }
 
 #[test]
