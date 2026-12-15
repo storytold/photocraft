@@ -782,7 +782,7 @@ impl FontDb {
         // The named instance is tried before the style-and-weight fallback: a variable face's own
         // style ("Regular") can match a populated `font_style` and would drop the instance's axes.
         let instance = match (index, &style.postscript_name) {
-            (None, Some(ps)) => self.named_instance(&family, &faces, ps, true),
+            (None, Some(ps)) => self.named_instance(&family, &faces, ps, NameMatch::LooseBySubfamily),
             _ => None,
         };
         if let Some((_, axes)) = &instance {
@@ -824,13 +824,17 @@ impl FontDb {
     /// name is `ps`, and that instance's axis values. An instance without a PostScript name of its
     /// own is named as Adobe Technical Note #5902 derives it: the variations prefix (name 25, else
     /// the family name) and the subfamily name without spaces, joined by a hyphen. Names compare
-    /// without punctuation or case. With `by_subfamily`, the subfamily alone also matches the part
-    /// of `ps` after the first hyphen, since the prefix a document stored can differ from the
-    /// font's; that holds only once the family is known, not in a search of every family.
-    fn named_instance(&mut self, family: &str, faces: &[FaceInfo], ps: &str, by_subfamily: bool) -> Option<(usize, Vec<(String, f32)>)> {
-        let key = |s: &str| s.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect::<String>();
+    /// without punctuation or case, or, with [`NameMatch::Literal`], keeping the hyphen. With
+    /// [`NameMatch::LooseBySubfamily`], the subfamily alone also matches the part of `ps` after
+    /// the first hyphen, since the prefix a document stored can differ from the font's; that
+    /// holds only once the family is known, not in a search of every family.
+    fn named_instance(&mut self, family: &str, faces: &[FaceInfo], ps: &str, mode: NameMatch) -> Option<(usize, Vec<(String, f32)>)> {
+        let literal = mode == NameMatch::Literal;
+        let by_subfamily = mode == NameMatch::LooseBySubfamily;
+        let key = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric() || (literal && *c == '-')).map(|c| c.to_ascii_lowercase()).collect::<String>();
         let wanted = key(ps);
         let wanted_style = ps.split_once('-').map(|(_, s)| key(s));
+        let join = if literal { "-" } else { "" };
         let info = self.fcx.collection.family_by_name(family)?;
         for (index, face) in info.fonts().iter().enumerate() {
             if faces.get(index).is_none_or(|f| f.axes.is_empty()) {
@@ -849,7 +853,7 @@ impl FontDb {
                 let matches = match own {
                     Some(own) => key(&own) == wanted,
                     None => {
-                        key(&prefix) + &key(&subfamily) == wanted
+                        format!("{}{join}{}", key(&prefix), key(&subfamily)) == wanted
                             || (by_subfamily && !subfamily.is_empty() && wanted_style.as_deref() == Some(key(&subfamily).as_str()))
                     }
                 };
@@ -903,21 +907,36 @@ impl FontDb {
                 }
             }
         }
-        // A static face named exactly wins over an instance, so instances are searched after.
-        for fam in &candidates {
-            let faces = self.faces(fam);
-            if faces.iter().all(|f| f.axes.is_empty()) {
-                continue;
+        // A static face named exactly wins over an instance, so instances are searched after. A
+        // name that matches literally in any family wins over one that matches only once
+        // punctuation is dropped, which another installed family can also satisfy.
+        for mode in [NameMatch::Literal, NameMatch::Loose] {
+            for fam in &candidates {
+                let faces = self.faces(fam);
+                if faces.iter().all(|f| f.axes.is_empty()) {
+                    continue;
+                }
+                let Some((index, axes)) = self.named_instance(fam, &faces, ps, mode) else { continue };
+                let Some(face) = faces.get(index) else { continue };
+                let axis = |tag: &str| axes.iter().find(|(a, _)| a == tag).map(|(_, v)| *v);
+                let weight = axis("wght").unwrap_or(face.weight).clamp(1.0, 1000.0).round() as u16;
+                let italic = face.italic || axis("ital").is_some_and(|v| v >= 0.5) || axis("slnt").is_some_and(|v| v != 0.0);
+                return Some(ResolvedFont { family: face.family.clone(), weight, italic, exact: true });
             }
-            let Some((index, axes)) = self.named_instance(fam, &faces, ps, false) else { continue };
-            let Some(face) = faces.get(index) else { continue };
-            let axis = |tag: &str| axes.iter().find(|(a, _)| a == tag).map(|(_, v)| *v);
-            let weight = axis("wght").unwrap_or(face.weight).clamp(1.0, 1000.0).round() as u16;
-            let italic = face.italic || axis("ital").is_some_and(|v| v >= 0.5) || axis("slnt").is_some_and(|v| v != 0.0);
-            return Some(ResolvedFont { family: face.family.clone(), weight, italic, exact: true });
         }
         None
     }
+}
+
+/// How [`FontDb::named_instance`] compares a PostScript name with an instance's.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NameMatch {
+    /// Ignoring case but keeping the hyphen.
+    Literal,
+    /// Ignoring case and punctuation.
+    Loose,
+    /// [`NameMatch::Loose`], and the subfamily alone matches the part after the first hyphen.
+    LooseBySubfamily,
 }
 
 /// Maximum faces and cumulative variation axes admitted from a single font blob.
