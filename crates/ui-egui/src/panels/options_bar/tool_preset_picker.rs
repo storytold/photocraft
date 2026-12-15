@@ -133,7 +133,7 @@ fn key_is(key: egui::Key, letter: bool) -> bool {
 /// is open and the layer the keys go to (not while its gear or row menu, or a dialog it opened, is over it). Up and Down
 /// select and apply the previous and next preset; Space (unless a button or the check box has the focus) and digits do
 /// nothing; a letter goes on to the app and closes the picker; Home, End and Page Down go on to the document, the
-/// list's focus given up for them. Enter and Escape stay with the picker, which closes on them.
+/// list's focus given up for them. Enter closes the picker; Escape is its own close.
 pub(crate) fn raw_keys(app: &mut PhotocraftApp, ctx: &egui::Context, raw: &mut egui::RawInput) {
     if !app.ui.tool_preset_picker {
         return;
@@ -153,6 +153,7 @@ pub(crate) fn raw_keys(app: &mut PhotocraftApp, ctx: &egui::Context, raw: &mut e
     let mut steps = Vec::new();
     let mut letter = false;
     let mut passed = false;
+    let mut enter = false;
     raw.events.retain(|event| match event {
         egui::Event::Key { key: key @ (egui::Key::ArrowDown | egui::Key::ArrowUp), pressed, modifiers, .. } if modifiers.is_none() => {
             if *pressed {
@@ -161,6 +162,12 @@ pub(crate) fn raw_keys(app: &mut PhotocraftApp, ctx: &egui::Context, raw: &mut e
             false
         }
         egui::Event::Key { key: egui::Key::Space, modifiers, .. } if modifiers.is_none() && !on_control => false,
+        // Enter closes the picker and keeps the applied preset: it neither applies the list's focused row nor reaches
+        // the canvas, where it would commit the crop.
+        egui::Event::Key { key: egui::Key::Enter, pressed, modifiers, .. } if modifiers.is_none() && !on_control => {
+            enter |= *pressed;
+            false
+        }
         egui::Event::Key { key, modifiers, .. } if key_is(*key, false) && plain(modifiers) => false,
         egui::Event::Key { key, pressed, modifiers, .. } if key_is(*key, true) && plain(modifiers) => {
             letter |= *pressed;
@@ -188,7 +195,7 @@ pub(crate) fn raw_keys(app: &mut PhotocraftApp, ctx: &egui::Context, raw: &mut e
     if passed && let Some(id) = focused.filter(|id| !kept.controls.contains(id)) {
         ctx.memory_mut(|m| m.surrender_focus(id));
     }
-    if letter {
+    if letter || enter {
         app.ui.tool_preset_picker = false;
     }
     ctx.data_mut(|d| d.insert_temp(keys_id(), kept));
@@ -237,6 +244,8 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
         let inset_id = keys_id().with("inset");
         let inset: egui::Vec2 = ui.ctx().data(|d| d.get_temp(inset_id)).unwrap_or_default();
         let body_rect = std::cell::Cell::new(None);
+        // The size the popover had in the last pass: its default until it has been shown.
+        let shown_size: egui::Vec2 = ui.ctx().data(|d| d.get_temp(keys_id().with("size"))).unwrap_or(DEFAULT_SIZE);
         let (bounds, side, most) = room(ui.ctx(), opener.rect);
         let mut controls = Vec::new();
         // The popover's layer as the overlay stack names it, read inside its body.
@@ -263,7 +272,11 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
                 layer.set(Some(ui.layer_id()));
                 // The popover opens at its default size, not at its content's (#19786): the body takes that size less
                 // the popover's own frame, as the last pass measured it.
+                // It is no larger than the size it had, so a long list scrolls instead of growing it; the user's
+                // resize gives it a new size, which the next pass takes.
+                let body_size = (DEFAULT_SIZE.max(shown_size) - inset).max(egui::Vec2::ZERO);
                 ui.set_min_size((DEFAULT_SIZE - inset).max(egui::Vec2::ZERO));
+                ui.set_max_size(body_size);
                 popover_layer.set(craft::ui::runtime::overlay::drawing_parent(ui.ctx()));
                 let mut command = None;
                 let mut gear_ids = Vec::new();
@@ -300,8 +313,10 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
                                 if let Some(name) = &reveal {
                                     browser = browser.reveal(PresetKey::Item(name.clone()));
                                 }
+                                // The browser's room: its rows and the empty part below them that the list fills.
+                                let cell = ui.max_rect();
                                 let out = browser.show(ui);
-                                let empty_click = empty_click(ui, opener, props, &out);
+                                let empty_click = empty_click(ui, opener, props, &out, cell);
                                 // A body may run more than once in a pass; only a run that read input reports anything.
                                 if listed.is_none() || !out.events.is_empty() || empty_click {
                                     listed = Some((out.events, empty_click));
@@ -352,6 +367,9 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
             ui.ctx().data_mut(|d| d.insert_temp(inset_id, (area.size() - body.size()).max(egui::Vec2::ZERO)));
         }
         let size = area.map(|rect| rect.size());
+        if let Some(size) = size {
+            ui.ctx().data_mut(|d| d.insert_temp(keys_id().with("size"), size));
+        }
         if let Some(size) = size.filter(|_| shown.output.open)
             && props.size != Some(size)
         {
@@ -407,8 +425,8 @@ fn room(ctx: &egui::Context, icon: egui::Rect) -> (egui::Rect, ResizeEdges, egui
 /// its response never reports a click (only its rows sense clicks). So the empty press is read from the pointer: a
 /// primary press inside the browser and a release there, barely moved, that picked no row. egui clears press_origin on
 /// the release pass, so the press point is kept across passes.
-fn empty_click(ui: &egui::Ui, opener: &egui::Response, props: &PickerProps, out: &PresetOutput<PresetKey>) -> bool {
-    let rect = out.response.rect;
+fn empty_click(ui: &egui::Ui, opener: &egui::Response, props: &PickerProps, out: &PresetOutput<PresetKey>, cell: egui::Rect) -> bool {
+    let rect = if cell.is_finite() { out.response.rect.union(cell) } else { out.response.rect };
     let press_key = opener.id.with("tool-preset-picker-empty-press");
     let mut press_at: Option<egui::Pos2> = ui.ctx().data(|d| d.get_temp(press_key));
     let released = ui.ctx().input(|i| {
