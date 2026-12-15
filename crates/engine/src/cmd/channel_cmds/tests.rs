@@ -7,7 +7,7 @@ fn session_depth(depth: u32) -> Session {
     s
 }
 
-fn session() -> Session {
+pub(super) fn session() -> Session {
     session_depth(8)
 }
 

@@ -1,11 +1,7 @@
+// Not a bare `Session::new()`: in engine-core that has no commands installed.
+use super::tests::session;
 use super::view::{ChannelTarget, ChannelView};
 use super::{Session, json};
-
-fn session() -> Session {
-    let mut s = Session::new();
-    s.execute("file.new", json!({"width": 40, "height": 20, "depth": 8})).unwrap();
-    s
-}
 
 fn view(s: &Session) -> ChannelView {
     s.active().unwrap().channel_view.clone()
