@@ -30,6 +30,9 @@ pub struct DocState {
     /// Anchor of range selection (the last plainly or command-clicked layer).
     pub layer_anchor: Option<LayerId>,
     pub path: Option<String>,
+    /// The file an Edit Contents document's contents were embedded from, when it has no `path` of
+    /// its own: relative links inside resolve against it (#12239). It is not a Save path.
+    pub link_base: Option<String>,
     /// An Affinity document (or its preview) must not acquire the native source as its Save path.
     pub source_read_only: bool,
     /// Counts the edit steps: save state ([`Self::is_dirty`]) and damage measure from it. Views key on the `Tracked`
@@ -180,6 +183,11 @@ impl std::ops::Deref for DocState {
 }
 
 impl DocState {
+    /// The file stored paths resolve against: the document's own, else [`Self::link_base`].
+    pub fn link_path(&self) -> Option<&str> {
+        self.path.as_deref().or(self.link_base.as_deref())
+    }
+
     /// The id layer `id` had as the Background, when Layer > New > Layer from Background gave it its
     /// id (#12621) and no layer holds the old id now.
     pub fn id_before_layer_from_background(&self, id: LayerId) -> Option<LayerId> {
@@ -254,6 +262,7 @@ impl DocState {
             history,
             layer_anchor: active_layer,
             path,
+            link_base: None,
             source_read_only: false,
             revision: 1,
             saved_revision: 1,

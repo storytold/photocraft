@@ -341,6 +341,15 @@ pub(super) fn edit_contents(s: &mut Session, p: &Value) -> Result<Value> {
     child.id = DocId::fresh();
     child.name = name;
     let index = s.add_document(child, None);
+    // The contents have no Save path, but their relative links still resolve against the file
+    // they were embedded from (#12239).
+    // Only while the object still holds the embedded bytes the origin was recorded for: after
+    // Replace Contents, Relink or Convert to Linked the contents no longer come from that file,
+    // and Undo of that step puts the same bytes back.
+    let origin = s.smart_origins.iter().find(|(doc, c, _, b)| (*doc, *c) == (parent, contents_id) && Arc::ptr_eq(b, &bytes)).map(|(_, _, o, _)| o.clone());
+    if let (Some(origin), Some(st)) = (origin, s.docs.get_mut(index)) {
+        st.link_base = Some(origin);
+    }
     // Admission may replace an ID already owned by another open document.
     let child_id = s.documents().get(index).ok_or(EngineError::NoDocument)?.doc.id;
     s.smart_links.retain(|l| l.child != child_id);
@@ -355,6 +364,7 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<bool> {
     let child = st.doc.clone();
     let Some(link) = s.smart_links.iter().find(|l| l.child == child.id).copied() else { return Ok(false) };
     let parent = s.docs.iter().position(|d| d.doc.id == link.parent).ok_or_else(|| other("the smart object's document was closed"))?;
+    let link_base = st.link_base.clone();
     let bytes = Arc::new(encode_source(&child)?);
     let prev = s.active;
     s.active = Some(parent);
@@ -380,6 +390,16 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<bool> {
     s.active = prev;
     s.note_active_change();
     r?;
+    // The saved contents are still the file's contents, edited, so the origin applies to them too.
+    // The entry for the earlier bytes stays: Undo of the update puts those bytes back. Entries
+    // whose bytes nothing else holds any more can never match again and are dropped.
+    if let Some(origin) = link_base {
+        let key = (link.parent, link.contents_id);
+        s.smart_origins.retain(|(doc, c, _, b)| (*doc, *c) != key || Arc::strong_count(b) > 1);
+        if !s.smart_origins.iter().any(|(doc, c, _, b)| (*doc, *c) == key && Arc::ptr_eq(b, &bytes)) {
+            s.smart_origins.push((link.parent, link.contents_id, origin, bytes.clone()));
+        }
+    }
     if let Some(st) = s.docs.get_mut(index) {
         st.saved_revision = st.revision;
     }
