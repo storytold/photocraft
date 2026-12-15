@@ -35,6 +35,7 @@ fn editing() -> (Harness<'static, Box<PhotocraftApp>>, LayerId) {
     super::super::edit_active(&mut app, &ctx).unwrap();
     let mut h = Harness::builder().allow_missing_glyphs().with_step_dt(1.0 / 60.0).with_context(app.ctx().clone()).with_size(vec2(1200.0, 800.0)).build_app(
         |ui, app: &mut PhotocraftApp| {
+            super::super::controls::CC[5].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             egui::CentralPanel::default().show(ui, |ui| crate::canvas::testing::document_area(app, ui));
         },
         app,
