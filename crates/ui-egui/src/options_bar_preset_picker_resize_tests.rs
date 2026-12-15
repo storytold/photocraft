@@ -111,7 +111,7 @@ fn the_corner_grip_grows_the_picker_to_the_bottom_right_and_its_list_with_it() {
     let list_after = list(&h);
     assert!(
         list_after.height() > list_before.height() + 60.0 && list_after.width() > list_before.width() + 60.0,
-        "the list grows with the picker: {list_before:?} -> {list_after:?}"
+        "the list grows with the picker: {list_before:?} -> {list_after:?} (picker {before:?} -> {after:?})"
     );
     let check_after = check_box(&h);
     assert!(check_after.top() > check_before.top() + 60.0, "Current Tool Only stays at the bottom: {check_before:?} -> {check_after:?}");

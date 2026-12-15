@@ -244,8 +244,6 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
         let inset_id = keys_id().with("inset");
         let inset: egui::Vec2 = ui.ctx().data(|d| d.get_temp(inset_id)).unwrap_or_default();
         let body_rect = std::cell::Cell::new(None);
-        // The size the popover had in the last pass: its default until it has been shown.
-        let shown_size: egui::Vec2 = ui.ctx().data(|d| d.get_temp(keys_id().with("size"))).unwrap_or(DEFAULT_SIZE);
         let (bounds, side, most) = room(ui.ctx(), opener.rect);
         let mut controls = Vec::new();
         // The popover's layer as the overlay stack names it, read inside its body.
@@ -270,13 +268,17 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
             })
             .show(ui, |ui, body| {
                 layer.set(Some(ui.layer_id()));
-                // The popover opens at its default size, not at its content's (#19786): the body takes that size less
-                // the popover's own frame, as the last pass measured it.
-                // It is no larger than the size it had, so a long list scrolls instead of growing it; the user's
-                // resize gives it a new size, which the next pass takes.
-                let body_size = (DEFAULT_SIZE.max(shown_size) - inset).max(egui::Vec2::ZERO);
-                ui.set_min_size((DEFAULT_SIZE - inset).max(egui::Vec2::ZERO));
-                ui.set_max_size(body_size);
+                // Until the user resizes it, the framework sizes the popover from its content, holding the default
+                // size as its least: its body then has the whole room below the icon. The body takes the default size
+                // less the popover's own frame (as the last pass measured it), so the picker opens at its default size
+                // and a long list scrolls instead of growing it (#19786). Once resized, the popover has that size and
+                // the body fills it.
+                let content_sized = !ui.max_rect().is_finite() || ui.max_rect().height() >= most.y - inset.y - 1.0;
+                if content_sized {
+                    let body = (DEFAULT_SIZE - inset).max(egui::Vec2::ZERO);
+                    ui.set_min_size(body);
+                    ui.set_max_size(body);
+                }
                 popover_layer.set(craft::ui::runtime::overlay::drawing_parent(ui.ctx()));
                 let mut command = None;
                 let mut gear_ids = Vec::new();
@@ -367,9 +369,6 @@ pub(super) fn show(ui: &mut egui::Ui, opener: &egui::Response, props: &PickerPro
             ui.ctx().data_mut(|d| d.insert_temp(inset_id, (area.size() - body.size()).max(egui::Vec2::ZERO)));
         }
         let size = area.map(|rect| rect.size());
-        if let Some(size) = size {
-            ui.ctx().data_mut(|d| d.insert_temp(keys_id().with("size"), size));
-        }
         if let Some(size) = size.filter(|_| shown.output.open)
             && props.size != Some(size)
         {
@@ -426,7 +425,9 @@ fn room(ctx: &egui::Context, icon: egui::Rect) -> (egui::Rect, ResizeEdges, egui
 /// primary press inside the browser and a release there, barely moved, that picked no row. egui clears press_origin on
 /// the release pass, so the press point is kept across passes.
 fn empty_click(ui: &egui::Ui, opener: &egui::Response, props: &PickerProps, out: &PresetOutput<PresetKey>, cell: egui::Rect) -> bool {
-    let rect = if cell.is_finite() { out.response.rect.union(cell) } else { out.response.rect };
+    // The room below the rows, less a margin above Current Tool Only, so a press meant for the check box is not one.
+    let room = cell.with_max_y(cell.max.y - ui.spacing().interact_size.y / 2.0);
+    let rect = if room.is_positive() && room.is_finite() { out.response.rect.union(room) } else { out.response.rect };
     let press_key = opener.id.with("tool-preset-picker-empty-press");
     let mut press_at: Option<egui::Pos2> = ui.ctx().data(|d| d.get_temp(press_key));
     let released = ui.ctx().input(|i| {
@@ -458,6 +459,8 @@ fn empty_click(ui: &egui::Ui, opener: &egui::Response, props: &PickerProps, out:
         && rect.is_finite()
         && released
         && at.is_some_and(|p| rect.contains(p))
+        // Not a click on a menu or dialog over the picker.
+        && at.is_some_and(|p| ui.ctx().layer_id_at(p) == Some(ui.layer_id()))
         && press_at.is_some_and(|o| rect.contains(o))
         && at.zip(press_at).is_some_and(|(p, o)| p.distance(o) <= 6.0)
         && !out.events.iter().any(|event| {
