@@ -202,10 +202,23 @@ pub(crate) fn pattern_stamp_params(app: &PhotocraftApp, points: &[[f64; 3]]) -> 
     {
         p["phase"] = json!(ph);
     }
-    if let Some(id) = photocraft_engine::presets::patterns::current(&app.session).or(app.session.patterns.items.first()).map(|x| x.id.clone()) {
+    if let Some(id) = pattern_stamp_pattern_id(app) {
         p["pattern"] = json!(id);
     }
     p
+}
+
+/// The pattern the Pattern Stamp paints with (#12868): its own choice when it has one and that
+/// pattern still exists, else the shared selection Fill and the Paint Bucket read, else the first
+/// pattern in the library. Reset Tool sets the tool's own choice without touching the shared one.
+pub(crate) fn pattern_stamp_pattern_id(app: &PhotocraftApp) -> Option<String> {
+    app.ui
+        .tool_options
+        .pattern_stamp_pattern
+        .as_deref()
+        .and_then(|id| app.session.patterns.items.iter().find(|p| p.id == id))
+        .map(|p| p.id.clone())
+        .or_else(|| photocraft_engine::presets::patterns::current(&app.session).or(app.session.patterns.items.first()).map(|x| x.id.clone()))
 }
 
 /// The jitter seed of a stroke drawn live and committed on release: from its first position, which
@@ -251,6 +264,12 @@ pub fn finish_stroke(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]], m
     finish_stroke_with(app, tool, points, mods, line, None)
 }
 
+/// A Remove stroke that only adds to (or subtracts from) the pending brushed area and runs no
+/// command: Remove after each stroke is off, Subtract is on, or Alt is held.
+pub(crate) fn remove_stays_pending(o: &crate::state::ToolOptions, mods: Mods) -> bool {
+    !o.remove_after_each_stroke || o.remove_subtract || mods.alt
+}
+
 /// [`finish_stroke`], with a History Brush stroke's options as they were at the press.
 pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]], mods: Mods, line: bool, history: Option<Value>) -> bool {
     let o = app.ui.tool_options.clone();
@@ -278,7 +297,7 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
             // stroke's footprint out of the pending area instead of adding to it. That holds with
             // Remove after each stroke on too: such a stroke never removes pixels itself.
             let subtract = o.remove_subtract || mods.alt;
-            if !o.remove_after_each_stroke || subtract {
+            if remove_stays_pending(&o, mods) {
                 remove_pending_stroke(app, points, subtract);
                 if subtract && o.remove_after_each_stroke && app.remove_pending.is_empty() {
                     app.ui.status = tl!("No brushed area to subtract from. Turn off Remove after each stroke to brush one first.").into();
@@ -394,11 +413,16 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
         _ => return false,
     };
     alt_finger_painting(tool, mods.alt, &mut p);
-    p["points"] = pts;
+    p["points"] = if p["eraseToHistory"].as_bool() == Some(true) && p["brush"]["buildUp"].as_bool() == Some(true) {
+        json!(app.stylus.stroke_points(points))
+    } else {
+        pts
+    };
     // The layer mask, an alpha channel or the Quick Mask when targeted, as the Brush paints.
     p["target"] = crate::canvas::paint_target(app);
     crate::canvas::unsmoothed_line(&mut p, line);
     let pixels = crate::brush_refusal::pixels_target(&p["target"]);
+    let mask = crate::brush_refusal::mask_target(&p["target"]);
     let result = app.run(cmd, p);
     app.retouch_from_live = matches!(&result, Ok(r) if r.get("fromLive").and_then(Value::as_bool) == Some(true));
     match result {
@@ -414,12 +438,29 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
         // one lands here, the job one in [`crate::jobs_ui`]'s end (#12555).
         Ok(r) if removal_edits_a_smart_object(&r) => notice_edits_layer(app),
         Ok(_) => {}
-        // Art History reports source refusals on pixel targets as alerts. Erase to History
-        // reports a source in the wrong colour mode the same way.
+        // The Art History Brush's source refusals are alerts with OK, for pixel and measured
+        // layer-mask targets (#12638, #18337), and not in the status bar as well; alpha channel
+        // and Quick Mask targets keep the status bar. Erase to History reports a source in the
+        // wrong colour mode the same way.
         Err(e)
-            if (tool == Tool::ArtHistoryBrush && pixels && e.starts_with("Could not use the art history brush because"))
+            if (tool == Tool::ArtHistoryBrush
+                && ((pixels && e.starts_with("Could not use the art history brush because"))
+                    || (mask
+                        && matches!(
+                            e.as_str(),
+                            "Could not use the art history brush because the history state lacks a corresponding channel."
+                                | "Could not use the art history brush because the target layer is hidden."
+                                | "Could not use the art history brush because the layer is locked."
+                        ))))
                 || (tool == Tool::HistoryBrush && e == photocraft_engine::history_source::ERASER_MODE_MISMATCH) =>
         {
+            app.ui.status.clear();
+            app.ui.status_error = false;
+            let _ = crate::dialogs::alerts::alert(app, tl!(&e).to_owned());
+        }
+        // The History Brush's colour-mode and bit-depth refusals are alerts with OK too (#18026),
+        // on a layer's pixels as measured; its other refusals keep the status bar.
+        Err(e) if tool == Tool::HistoryBrush && pixels && history_format_refusal(&e) => {
             app.ui.status.clear();
             app.ui.status_error = false;
             let _ = crate::dialogs::alerts::alert(app, tl!(&e).to_owned());
@@ -437,6 +478,16 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
         }
     }
     true
+}
+
+/// Whether `e` is the History Brush's refusal of a source state of another colour mode or bit
+/// depth (`photocraft_engine_paint::history_source::refuse_other_format`, #12842, #17841).
+fn history_format_refusal(e: &str) -> bool {
+    matches!(
+        e,
+        "Could not use the history brush because the current color mode does not match that of the history state."
+            | "Could not use the history brush because the current bit depth does not match that of the history state."
+    )
 }
 
 /// A Selection Brush stroke (#20339): the drag's points painted into the selection with the tool's
@@ -899,6 +950,15 @@ pub fn finish_content_aware_move(app: &mut PhotocraftApp, start: [f64; 2], end: 
         patch_hint(app);
         return;
     }
+    if crate::rasterize_prompt::intercept_content_aware_move(app, off) {
+        return;
+    }
+    apply_content_aware_move(app, off);
+}
+
+/// Complete a Content-Aware Move drop of `off`: open the Transform On Drop box when enabled,
+/// otherwise run `paint.contentAwareMove` directly (#12187).
+pub fn apply_content_aware_move(app: &mut PhotocraftApp, off: [i32; 2]) {
     if app.ui.tool_options.cam_transform_on_drop && crate::cam_transform::begin(app, off) {
         return;
     }
@@ -1019,6 +1079,9 @@ pub fn content_aware_move_params(app: &PhotocraftApp, offset: [i64; 2]) -> Value
     })
 }
 
+/// Minimum width and height of the rectangle in document pixels.
+pub(crate) const OBJECT_SELECTION_MIN_RECT_SIDE: f64 = 2.0;
+
 /// Object Selection: the dragged rectangle. A click (or a sub-2 px nudge) cannot be a
 /// rectangle: with Object Finder on it selects the object under the pointer, the one hovering
 /// highlighted (#4087), and finding nothing stays silent. With it off a click or a nudge does
@@ -1044,7 +1107,7 @@ pub fn finish_object_selection(app: &mut PhotocraftApp, start: [f64; 2], end: [f
         mods,
         crate::tool_feedback::has_selection(app),
     ));
-    if (w < 2.0 || h < 2.0) && app.ui.tool_options.object_finder {
+    if (w < OBJECT_SELECTION_MIN_RECT_SIDE || h < OBJECT_SELECTION_MIN_RECT_SIDE) && app.ui.tool_options.object_finder {
         // Object Finder (#4087): the object under the click, as hovering highlighted it.
         // A click that finds nothing stays silent, as in the reference application (#12861):
         // where the point click would only report the engine's empty-sampled-pixels error, the
@@ -1058,7 +1121,7 @@ pub fn finish_object_selection(app: &mut PhotocraftApp, start: [f64; 2], end: [f
         crate::object_finder::clear(app);
         return;
     }
-    if w < 2.0 || h < 2.0 {
+    if w < OBJECT_SELECTION_MIN_RECT_SIDE || h < OBJECT_SELECTION_MIN_RECT_SIDE {
         // Object Finder off: the click has nothing to select from, so it does nothing (#12864).
         return;
     }

@@ -219,9 +219,9 @@ pub(super) fn keep(app: &mut PhotocraftApp, settings: &CameraRaw, demosaic: phot
     let Some(held) = app.raw_shelf.iter_mut().find(|h| h.raw.document == document) else { return };
     held.kept = Some((settings.clone(), original));
     held.raw.demosaic = demosaic;
+    held.raw.initial_auto = raw.initial_auto.clone();
     held.raw.crop = raw.crop;
     held.raw.original_from_sidecar = raw.original_from_sidecar;
-    held.raw.initial_auto = raw.initial_auto.clone();
     if !thumbnail {
         return;
     }
@@ -241,16 +241,16 @@ pub(super) fn take_item(app: &mut PhotocraftApp, index: usize, settings: CameraR
     let Some(held) = app.raw_shelf.get(index) else { return };
     // A raw no edit reached yet starts from its sidecar: the crop that comes with it stays the raw's, as Open and
     // Done read the raw's kept settings from now on and no longer load the sidecar.
-    let (original, crop, from_sidecar, initial_auto) = match &held.kept {
-        Some((_, original)) => (original.clone(), held.raw.crop, held.raw.original_from_sidecar, held.raw.initial_auto.clone()),
+    let (original, crop, initial_auto, from_sidecar) = match &held.kept {
+        Some((_, original)) => (original.clone(), held.raw.crop, held.raw.initial_auto.clone(), held.raw.original_from_sidecar),
         None => {
             let mut raw = held.raw.clone();
             // Under Ignore a new read finds no sidecar: the start is the one the tile was loaded with.
             if let Some(came) = tile_sidecar_start(app, index) {
-                (came, raw.crop, true, raw.initial_auto)
+                (came, raw.crop, raw.initial_auto, true)
             } else {
                 let original = first_settings(app, &mut raw).1.unwrap_or_default();
-                (original, raw.crop, raw.original_from_sidecar, raw.initial_auto)
+                (original, raw.crop, raw.initial_auto, raw.original_from_sidecar)
             }
         }
     };
@@ -259,8 +259,8 @@ pub(super) fn take_item(app: &mut PhotocraftApp, index: usize, settings: CameraR
     let Some(held) = app.raw_shelf.get_mut(index) else { return };
     held.kept = Some((settings, original));
     held.raw.crop = crop;
-    held.raw.original_from_sidecar = from_sidecar;
     held.raw.initial_auto = initial_auto;
+    held.raw.original_from_sidecar = from_sidecar;
     if let Some(demosaic) = demosaic {
         held.raw.demosaic = from_framework(demosaic);
     }

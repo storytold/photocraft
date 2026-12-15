@@ -95,8 +95,8 @@ pub fn queue_open_dialog(
         crop: report.crop,
         marks: report.marks,
         trash: false,
-        original_from_sidecar: false,
         initial_auto: None,
+        original_from_sidecar: false,
     };
     let held = super::filmstrip::HeldRaw::new(app, raw);
     app.raw_shelf.push(held);

@@ -755,6 +755,31 @@ fn several_raws_share_the_dialog_and_keep_their_own_settings() {
     assert_eq!(app.session.documents().len(), 3);
 }
 
+/// #23540: with background jobs on, raws opened together land one at a time. The dialog waits for a raw still
+/// opening, so its filmstrip holds every one of them.
+#[test]
+fn raws_still_opening_in_the_background_join_the_filmstrip() {
+    let (mut app, dng) = raw_app();
+    let ctx = app.ctx().clone();
+    app.background_jobs = true;
+    let land = |app: &mut PhotocraftApp| {
+        for id in app.session.jobs().iter().map(|j| j.id).collect::<Vec<_>>() {
+            app.session.wait_job(id).unwrap();
+        }
+        crate::jobs_ui::tick(app, &ctx);
+    };
+    app.open_bytes("one.dng", &dng).unwrap();
+    land(&mut app);
+    assert_eq!(app.raw_shelf.len(), 1, "the first raw is queued");
+    app.open_bytes("two.dng", &dng).unwrap();
+    take(&mut app, &ctx);
+    assert!(app.raw.is_none(), "the dialog waits while the second raw opens");
+    land(&mut app);
+    take(&mut app, &ctx);
+    let tiles = app.framework.dialogs.get::<HostedWorkspace<RawDevelopWorkspace>>().expect("RAW Develop is open").workspace().items().len();
+    assert_eq!(tiles, app.session.documents().len(), "one tile per raw opened");
+}
+
 /// A raw whose Open fails stays in the filmstrip with its settings, and the dialog comes back
 /// for it; the raws that opened leave it.
 #[test]
