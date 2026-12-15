@@ -226,6 +226,7 @@ fn transform_layer_geometry_with_artboards(l: &mut Layer, a: &Affine, content: b
             retag_text(dpi, t);
         }
         LayerContent::Smart(sm) if content => crate::smart_cmds::transform_placement(sm, a),
+        LayerContent::Strokes(st) if content => crate::stroke_layer::transform(st, a),
         LayerContent::Group(g) => {
             if let Some(ab) = &mut g.artboard {
                 ab.rect = artboard_rect(ab.rect);
@@ -396,6 +397,7 @@ pub fn refresh(doc: &mut Document, what: Refresh) {
             match &mut l.content {
                 LayerContent::Group(g) => rec(snapshot, &mut g.children, what),
                 LayerContent::Shape(sh) => crate::vector_cmds::refresh_shape(snapshot, sh),
+                LayerContent::Strokes(st) => crate::stroke_layer::refresh(st, snapshot.pixel_format()),
                 LayerContent::Text(t) if what == Refresh::All && !keeps_own_pixels(t) => crate::type_cmds::refresh(snapshot, t),
                 LayerContent::Smart(_) if what == Refresh::All => {
                     let _ = crate::smart_cmds::refresh_layer(snapshot, l);
@@ -467,6 +469,7 @@ fn remap_pixels(doc: &mut Document, map: &dyn Fn(i32, i32) -> (i32, i32)) {
                 LayerContent::Raster(s) => re(s),
                 LayerContent::Text(t) => t.cache.iter_mut().for_each(re),
                 LayerContent::Shape(sh) => sh.cache.iter_mut().for_each(re),
+                LayerContent::Strokes(st) => re(&mut st.cache),
                 LayerContent::Smart(sm) => {
                     sm.cache.iter_mut().for_each(re);
                     if let Some(m) = &mut sm.filter_mask {

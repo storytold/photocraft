@@ -190,6 +190,8 @@ fn layer_pixels_cmp(a: &Layer, b: &Layer, surf: SurfaceCmp) -> bool {
         }
         && match (content, &b.content) {
             (LayerContent::Raster(_), LayerContent::Raster(_)) => true,
+            // A stroke layer composites its rendered pixels, compared below.
+            (LayerContent::Strokes(_), LayerContent::Strokes(_)) => true,
             // Children are walked separately; only the group's own clipping frame counts.
             (LayerContent::Group(x), LayerContent::Group(y)) => x.artboard == y.artboard,
             (LayerContent::Fill(x), LayerContent::Fill(y)) => x == y,
@@ -203,6 +205,7 @@ fn layer_pixels_cmp(a: &Layer, b: &Layer, surf: SurfaceCmp) -> bool {
         && masks_cmp(mask, &b.mask, surf)
         && match (content, &b.content) {
             (LayerContent::Raster(x), LayerContent::Raster(y)) => surf(x, y, 0.0),
+            (LayerContent::Strokes(x), LayerContent::Strokes(y)) => surf(&x.cache, &y.cache, 0.0),
             (LayerContent::Text(x), LayerContent::Text(y)) => texts_cmp(x, y, surf),
             (LayerContent::Smart(x), LayerContent::Smart(y)) => smarts_cmp(x, y, surf),
             _ => true,
@@ -315,7 +318,12 @@ fn patterns_pixels_equal(a: &Document, b: &Document) -> bool {
                 LayerContent::Fill(f) => fill(f),
                 LayerContent::Shape(s) => s.fill.as_ref().is_some_and(fill) || s.stroke.as_ref().is_some_and(|st| fill(&st.paint)),
                 // A smart object draws its cache; its own document holds its own patterns.
-                LayerContent::Raster(_) | LayerContent::Group(_) | LayerContent::Adjustment(_) | LayerContent::Text(_) | LayerContent::Smart(_) => false,
+                LayerContent::Raster(_)
+                | LayerContent::Group(_)
+                | LayerContent::Adjustment(_)
+                | LayerContent::Text(_)
+                | LayerContent::Smart(_)
+                | LayerContent::Strokes(_) => false,
             }
     };
     !any_layer(&b.layers, 0, &refers)

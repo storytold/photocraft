@@ -42,6 +42,7 @@ fn kind_icon(content: &LayerContent) -> &'static str {
         LayerContent::Shape(_) => "vector-shape",
         LayerContent::Smart(_) => "app-window",
         LayerContent::Raster(_) => "image",
+        LayerContent::Strokes(_) => "brush",
     }
 }
 

@@ -13,7 +13,7 @@ use photocraft_raster::{Surface, Tile, decode_pixel, encode_pixel};
 
 use crate::manifest::{
     ChannelM, ColorIndicesM, CompAppearanceM, CompStateM, ContentM, DocM, EffectsM, FillCacheM, Hash, LayerCompM, LayerM, MaskM, MetadataM, NamedPathM,
-    PatternM, SmartSourceM, SurfaceM, TileRef, VectorPreviewM,
+    PatternM, SmartSourceM, StrokeM, SurfaceM, TileRef, VectorPreviewM,
 };
 use crate::{FormatError, Result};
 
@@ -123,9 +123,26 @@ fn video_m(v: &photocraft_doc::VideoData, sink: &mut dyn Sink) -> crate::manifes
     }
 }
 
+/// Bytes of one stroke point in a [`StrokeM`] blob: x, y, width and opacity as little-endian `f32`.
+const STROKE_POINT_BYTES: usize = 16;
+
+/// A stroke layer's stroke for the manifest, its points in a blob ([`StrokeM`]).
+fn stroke_m(k: &photocraft_doc::VectorStroke, sink: &mut dyn Sink) -> StrokeM {
+    let mut bytes = Vec::with_capacity(k.points.len() * STROKE_POINT_BYTES);
+    for p in k.points.iter() {
+        for v in [p.x, p.y, p.width, p.opacity] {
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    StrokeM { points: sink.blob(&Arc::new(bytes)), color: k.color, hardness: k.hardness, parts: k.parts.to_vec() }
+}
+
 fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
     let content = match &l.content {
-        LayerContent::Raster(s) => ContentM::Raster { surface: surface_m(s, sink) },
+        LayerContent::Raster(s) => ContentM::Raster { surface: surface_m(s, sink), strokes: None },
+        LayerContent::Strokes(st) => {
+            ContentM::Raster { surface: surface_m(&st.cache, sink), strokes: Some(st.strokes.iter().map(|k| stroke_m(k, sink)).collect()) }
+        }
         LayerContent::Group(g) => ContentM::Group {
             children: g.children.iter().map(|c| layer_m(c, sink)).collect(),
             expanded: g.expanded,
@@ -375,6 +392,9 @@ pub(crate) struct Loader<'a> {
     /// budget once per distinct tile and hands every reference the same copy-on-write `Arc`
     /// (#3315). Grouped by sample type: in-memory byte order depends on it.
     pub tiles: std::collections::HashMap<SampleType, std::collections::HashMap<Hash, Arc<Tile>>>,
+    /// Decoded stroke points by blob hash: strokes that name the same blob share one decoded list,
+    /// so a load holds each distinct blob's points once, as it holds and charges its bytes once.
+    pub stroke_points: std::collections::HashMap<Hash, Arc<Vec<photocraft_doc::StrokePoint>>>,
 }
 
 impl Loader<'_> {
@@ -385,6 +405,44 @@ impl Loader<'_> {
         }
         let original_frames = m.original_frames.as_ref().map(|source| source.iter().map(|f| self.surface(f)).collect::<Result<Vec<_>>>()).transpose()?;
         Ok(photocraft_doc::VideoData { frames, original_frames, source: m.source.clone(), fps: m.fps, show_altered: m.show_altered })
+    }
+
+    /// A stroke layer's stroke: its points from their blob, each finite, with a width of at least 0
+    /// and an opacity within 0..=1, as `paint.stroke` makes them; a damaged blob is refused.
+    fn stroke(&mut self, k: &StrokeM) -> Result<photocraft_doc::VectorStroke> {
+        if !k.hardness.is_finite() {
+            return Err(FormatError::corrupt("a stroke's hardness is not a finite number"));
+        }
+        let points = self.stroke_points(&k.points)?;
+        let stroke = photocraft_doc::VectorStroke { points, color: k.color, hardness: k.hardness.clamp(0.0, 1.0), parts: Arc::new(k.parts.clone()) };
+        if !stroke.parts_valid() {
+            return Err(FormatError::corrupt("a stroke's parts do not start at increasing points inside it"));
+        }
+        Ok(stroke)
+    }
+
+    /// The points of blob `hash`, decoded once per load and shared by every stroke naming it.
+    fn stroke_points(&mut self, hash: &Hash) -> Result<Arc<Vec<photocraft_doc::StrokePoint>>> {
+        if let Some(points) = self.stroke_points.get(hash) {
+            return Ok(points.clone());
+        }
+        let bytes = self.fetch.blob(hash)?;
+        if bytes.is_empty() || !bytes.len().is_multiple_of(STROKE_POINT_BYTES) {
+            return Err(FormatError::corrupt(format!("stroke points take {} bytes, not a whole number of points", bytes.len())));
+        }
+        let at = |c: &[u8], i: usize| c.get(i..i + 4).and_then(|b| <[u8; 4]>::try_from(b).ok()).map_or(f32::NAN, f32::from_le_bytes);
+        let mut points = Vec::with_capacity(bytes.len() / STROKE_POINT_BYTES);
+        for c in bytes.as_chunks::<STROKE_POINT_BYTES>().0 {
+            let p = photocraft_doc::StrokePoint { x: at(c, 0), y: at(c, 4), width: at(c, 8), opacity: at(c, 12) };
+            let valid = p.x.is_finite() && p.y.is_finite() && p.width.is_finite() && p.width >= 0.0 && (0.0..=1.0).contains(&p.opacity);
+            if !valid {
+                return Err(FormatError::corrupt("a stroke point is not finite, or its width or opacity is out of range"));
+            }
+            points.push(p);
+        }
+        let points = Arc::new(points);
+        self.stroke_points.insert(hash.clone(), points.clone());
+        Ok(points)
     }
 
     fn surface(&mut self, m: &SurfaceM) -> Result<Surface> {
@@ -510,7 +568,11 @@ impl Loader<'_> {
         // the group and its vector mask still load.
         let frame = m.frame.clone().filter(|f| f.valid() && matches!(m.content, ContentM::Group { .. }));
         let content = match &m.content {
-            ContentM::Raster { surface } => LayerContent::Raster(self.surface(surface)?),
+            ContentM::Raster { surface, strokes: None } => LayerContent::Raster(self.surface(surface)?),
+            ContentM::Raster { surface, strokes: Some(strokes) } => {
+                let strokes = strokes.iter().map(|k| self.stroke(k)).collect::<Result<Vec<_>>>()?;
+                LayerContent::Strokes(photocraft_doc::StrokeLayer { strokes: Arc::new(strokes), cache: self.surface(surface)? })
+            }
             ContentM::Group { expanded, artboard, frame_stroke, .. } => {
                 LayerContent::Group(Group { artboard: artboard.clone(), children, expanded: *expanded, frame_stroke: frame_stroke.clone() })
             }

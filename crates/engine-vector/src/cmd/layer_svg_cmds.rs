@@ -13,7 +13,8 @@
 //!   bounds shrink;
 //! - a type layer: a `<text>` at its first baseline with its font and size, the run colour on a
 //!   `<tspan>`; paragraph type has a `<tspan>` per line;
-//! - a pixel layer or the Background: an `<image>` at its bounds whose PNG data URI is empty;
+//! - a pixel layer, a stroke layer or the Background: an `<image>` at its bounds whose PNG data URI
+//!   is empty;
 //! - a group: its visible children, bottom first, each as its own element, with no wrapper.
 //!   Smart objects and adjustment layers inside it write nothing (smart objects still count
 //!   towards the bounds). A group's own Drop Shadow (not measured) wraps them in one `<g>`;
@@ -298,7 +299,9 @@ impl Writer<'_> {
                 }
             }
             LayerContent::Text(t) => self.text(&mut element, l, t),
-            LayerContent::Raster(_) | LayerContent::Smart(_) => self.image(&mut element, l),
+            // A stroke layer is written as a pixel layer is (#6821): an `<image>` at its bounds whose
+            // PNG data URI is empty, the measured reference output for pixels (see the module doc).
+            LayerContent::Raster(_) | LayerContent::Smart(_) | LayerContent::Strokes(_) => self.image(&mut element, l),
             LayerContent::Adjustment(_) | LayerContent::Group(_) => {}
         }
         if element.is_empty() {

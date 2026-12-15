@@ -237,6 +237,7 @@ fn stand_in_layer(l: &mut Layer, planes: Planes, depth: SampleType, canvas: Rect
     match &mut l.content {
         LayerContent::Raster(s) => *s = stand_in_surface(s, planes),
         LayerContent::Text(t) => cache(&mut t.cache),
+        LayerContent::Strokes(st) => st.cache = stand_in_surface(&st.cache, planes),
         LayerContent::Shape(sh) => cache(&mut sh.cache),
         LayerContent::Smart(sm) => cache(&mut sm.cache),
         LayerContent::Fill(f) => {

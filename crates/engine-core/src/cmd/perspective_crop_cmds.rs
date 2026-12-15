@@ -405,6 +405,11 @@ fn perspective_crop(s: &mut Session, p: &Value) -> Result<Value> {
     // All Layers, which also turns the vector masks into pixel masks, so they follow the homography
     // too. (Type layers and smart objects can't get here: they are refused above.)
     let keeps_vectors = is_rectangle(&q);
+    // Stroke layers (#6821) follow the crop's affine map, so they are kept only when that map is
+    // the crop's own (a rectangle) and keeps their round tips round (an even scale); otherwise
+    // they would drift from the pixels or turn their dabs into ellipses, so they are rasterized
+    // with the shapes.
+    let keeps_strokes = keeps_vectors && crate::stroke_layer::keeps_tips_round(&nearest_affine(&q, f64::from(w), f64::from(h)));
     let rasterize: Vec<LayerId> = d
         .doc
         .walk()
@@ -412,6 +417,7 @@ fn perspective_crop(s: &mut Session, p: &Value) -> Result<Value> {
         .filter(|(_, _, l)| match &l.content {
             LayerContent::Shape(sh) => !keeps_vectors || !matches!(sh.live, Some(LiveShape::Rect { .. })),
             LayerContent::Fill(f) => !keeps_vectors || !matches!(f, Fill::Solid(_)),
+            LayerContent::Strokes(_) => !keeps_strokes,
             _ => false,
         })
         .map(|(_, _, l)| l.id)

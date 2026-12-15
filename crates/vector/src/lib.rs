@@ -11,6 +11,7 @@
 //! * [`raster`]: exact area-coverage scanline rasterizer (non-zero / even-odd per component,
 //!   boolean combination of components, inversion).
 //! * [`stroke`]: polygon stroking with miter/round/bevel joins, butt/round/square caps, dashes.
+//! * [`strokes`]: stroke layers (brush strokes kept as paths with per-point width and opacity).
 //! * [`shapes`]: live shapes (rectangles with corner radii, ellipses, polygons, stars, lines).
 //! * [`trace`]: contour tracing + curve fitting (selection → path).
 //!
@@ -28,6 +29,7 @@ pub mod map;
 pub mod raster;
 pub mod shapes;
 pub mod stroke;
+pub mod strokes;
 pub mod trace;
 
 use photocraft_color::{ColorMode, PixelFormat};

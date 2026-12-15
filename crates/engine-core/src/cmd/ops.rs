@@ -213,6 +213,11 @@ pub(crate) fn translate_layer_wrapped(doc: &Document, l: &mut Layer, dx: i32, dy
             }
         }
         LayerContent::Smart(sm) => crate::smart_cmds::shift_smart(sm, dx, dy),
+        // Strokes move in a straight line, as shapes do: a path is not a tile of samples.
+        LayerContent::Strokes(st) => {
+            st.translate_strokes(dx as f32, dy as f32);
+            st.cache = translate_surface(&st.cache, dx, dy);
+        }
         _ => {}
     }
 }

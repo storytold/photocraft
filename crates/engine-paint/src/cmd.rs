@@ -51,6 +51,14 @@ pub(crate) fn has_paintable_or_ink_erase(s: &crate::Session) -> std::result::Res
     })
 }
 
+/// [`has_paintable_or_ink_erase`], or a stroke layer, which the Brush adds strokes to (#6821).
+pub(crate) fn has_brush_target(s: &crate::Session) -> std::result::Result<(), String> {
+    has_paintable_or_ink_erase(s).or_else(|why| {
+        let stroke_layer = s.active().and_then(|st| st.active_layer.map(|id| crate::stroke_layer::is_stroke_layer(&st.doc, id)));
+        if stroke_layer == Some(true) { Ok(()) } else { Err(why) }
+    })
+}
+
 /// A layer that can be painted: pixels, or any layer with a mask (paint with `"target":"mask"`).
 pub(crate) fn has_paintable(s: &crate::Session) -> std::result::Result<(), String> {
     if crate::channel_cmds::edits_channel(s) {

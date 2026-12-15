@@ -37,7 +37,7 @@ fn bad(msg: impl Into<String>) -> EngineError {
 /// transform instead of pixels (type, shapes, smart objects). Only pixel layers move just the
 /// selected pixels.
 pub fn moves_whole(layer: &Layer) -> bool {
-    matches!(layer.content, LayerContent::Group(_) | LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Smart(_))
+    matches!(layer.content, LayerContent::Group(_) | LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::Smart(_) | LayerContent::Strokes(_))
 }
 
 /// Does a transform of `layer` move editable type: a type layer, or a group holding one at any
@@ -529,7 +529,7 @@ pub fn budget() -> u64 {
 
 /// What [`check_budget`] holds a result to: [`budget`].
 #[cfg(not(test))]
-fn active_budget() -> u64 {
+pub(crate) fn active_budget() -> u64 {
     budget()
 }
 
@@ -537,7 +537,7 @@ fn active_budget() -> u64 {
 /// 2²⁰ px of the widest format (32-bit CMYK with alpha, 20 MB), so a result within the old 2²⁰ px
 /// test limit still fits at any depth.
 #[cfg(test)]
-fn active_budget() -> u64 {
+pub(crate) fn active_budget() -> u64 {
     (1 << 20) * PixelFormat::new(ColorMode::Cmyk, SampleType::F32, true).bytes_per_pixel() as u64
 }
 
@@ -570,6 +570,13 @@ fn check_budget_with_limit(src: Rect, h: &Homography, what: &str, format: PixelF
         )));
     }
     Ok(())
+}
+
+/// `h` as an affine map, when it has no perspective.
+fn homography_affine(h: &Homography) -> Option<Affine> {
+    let m = h.0;
+    (m[6].abs() < 1e-12 && m[7].abs() < 1e-12 && m[8].abs() > 1e-12)
+        .then(|| Affine { m: [m[0] / m[8], m[3] / m[8], m[1] / m[8], m[4] / m[8], m[2] / m[8], m[5] / m[8]] })
 }
 
 /// [`check_budget`] for every warp [`transform_layer`] would make of `l` (for a group, of every
@@ -605,6 +612,24 @@ fn check_layer_budget_with_redraw(doc_sel: Option<&Surface>, l: &Layer, h: &Homo
                 }
             }
             LayerContent::Shape(_) => {}
+            // A stroke layer moves whole and is drawn again from all its strokes (#6821), so its
+            // whole drawing is priced, whatever part of it a selection holds.
+            // An affine map is priced on the tiles its mapped strokes reach (their widths scale by
+            // the map's linear size), not on their bounding box; how far they reach is checked
+            // on its own.
+            LayerContent::Strokes(st) => {
+                let what = format!("stroke layer \"{}\"", l.name);
+                match homography_affine(h) {
+                    Some(a) => {
+                        let identity = Homography([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
+                        check_budget_with_limit(crate::stroke_layer::transformed_bounds(st, &a), &identity, &what, st.cache.format(), u64::MAX)?;
+                        if let Some(why) = crate::stroke_layer::transform_cost_refusal(&what, st, &a, active_budget()) {
+                            return Err(EngineError::Other(why));
+                        }
+                    }
+                    None => check_budget(crate::stroke_layer::redraw_bounds(st), h, &what, st.cache.format())?,
+                }
+            }
             LayerContent::Smart(sm) => {
                 if let Some(c) = &sm.cache {
                     check_budget(c.content_bounds(), h, "smart object", c.format())?;
@@ -701,6 +726,11 @@ fn apply_transform(
     ctl: &Interrupt,
 ) -> Result<()> {
     crate::allocation::checkpoint("transforming pixels")?;
+    if let (LayerContent::Strokes(_), Some(a)) = (&l.content, &affine)
+        && let Some(why) = crate::stroke_layer::transform_refusal(&l.name, a)
+    {
+        return Err(EngineError::Other(why));
+    }
     let locks = transform_locks(l, group, false);
     if locks.position || locks.all {
         return Err(EngineError::Other(format!("layer \"{}\" is locked", l.name)));
@@ -750,6 +780,10 @@ fn apply_transform(
                 }
             }
         }
+        LayerContent::Strokes(st) => match affine {
+            Some(a) => crate::stroke_layer::transform_with(st, &a, ctl)?,
+            None => return Err(EngineError::Other("Distort and Perspective need a rasterized stroke layer (Layer › Rasterize › Layer)".into())),
+        },
         LayerContent::Shape(sh) => match affine {
             Some(a) => crate::vector_cmds::transform_shape(sh, &a),
             // Distort and Perspective map the path and keep the shape (#3009).

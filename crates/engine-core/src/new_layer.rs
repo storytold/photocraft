@@ -78,7 +78,7 @@ pub(crate) fn enabled(s: &Session) -> std::result::Result<(), String> {
 
 /// The colour modes that can't hold a new layer: Indexed Color (greyed by [`enabled`]), Bitmap and
 /// Multichannel, where the reference's new-layer event fails as "not currently available" (#17370).
-fn mode_refusal(mode: ColorMode) -> Option<&'static str> {
+pub(crate) fn mode_refusal(mode: ColorMode) -> Option<&'static str> {
     match mode {
         ColorMode::Indexed => Some("New Layer is not available in Indexed Color mode"),
         ColorMode::Bitmap => Some("New Layer is not available in Bitmap mode"),

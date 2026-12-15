@@ -467,6 +467,7 @@ pub(crate) fn load_manifest(src: &dyn ByteSource, opts: &LoadOptions, m: &Manife
         contents_id_map: HashMap::new(),
         legacy_linked_contents: HashMap::new(),
         tiles: HashMap::new(),
+        stroke_points: HashMap::new(),
     };
     let document = loader.document(&m.document)?;
     Ok((document, fetch.total))

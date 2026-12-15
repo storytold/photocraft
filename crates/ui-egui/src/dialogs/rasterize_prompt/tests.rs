@@ -22,6 +22,7 @@ pub(super) fn app_with(kind: Kind) -> Box<PhotocraftApp> {
             app.run("layer.smartObjects.convertToSmartObject", json!({})).map(|_| ())
         }
         Kind::Fill => app.run("layer.newFillLayer.solidColor", json!({"color": "#00ff00"})).map(|_| ()),
+        Kind::Strokes => app.run("layer.new.strokeLayer", json!({})).map(|_| ()),
     }
     .unwrap();
     // A new fill layer targets its mask (Photoshop); painting its content means targeting the
@@ -114,7 +115,28 @@ fn kind_name(k: Kind) -> &'static str {
         Kind::Shape => "Shape",
         Kind::SmartObject => "Smart Object",
         Kind::Fill => "Fill",
+        Kind::Strokes => "Stroke",
     }
+}
+
+/// #6821: on a stroke layer the Brush adds a stroke, kept as a path, with no prompt; another pixel
+/// tool (the Pencil) asks to rasterize the layer first.
+#[test]
+fn the_brush_draws_on_a_stroke_layer_and_other_pixel_tools_ask() {
+    let mut app = app_with(Kind::Strokes);
+    app.ui.tool = Tool::Brush;
+    let before = past(&app);
+    click(&mut app, 30.0, 20.0);
+    assert!(prompt(&app).is_none(), "the Brush does not ask");
+    assert_eq!(past(&app), before + 1, "the click added a stroke");
+    let st = app.session.active().unwrap();
+    let LayerContent::Strokes(layer) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("still a stroke layer") };
+    assert_eq!(layer.strokes.len(), 1, "the click is kept as a stroke");
+    app.ui.tool = Tool::Pencil;
+    click(&mut app, 30.0, 20.0);
+    let id = prompt(&app).expect("the Pencil asks to rasterize");
+    answer(&mut app, id);
+    assert_eq!(active_content(&app), "Pixel");
 }
 
 #[test]
