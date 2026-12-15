@@ -192,10 +192,25 @@ pub(crate) fn language_entries() -> Vec<(String, String)> {
 
 /// The character values at the target: equal values shown, differing ones mixed. Sizes show as the layer appears
 /// (a 12 pt layer scaled 200 % reads 24 pt).
+///
+/// Several selected type layers whose font styles differ show a blank family, as the reference application does, also
+/// where they share one family (#17900). One layer with several styles keeps its family, as do layers that differ
+/// only in size (not measured).
 pub(crate) fn character_values(app: &PhotocraftApp) -> CharacterValues {
     let (chars, _) = target_styles(app);
     let missing = fonts_missing(app, &chars);
-    shown_character_values(app, &chars, missing)
+    let mut v = shown_character_values(app, &chars, missing);
+    if v.style.is_none() && several_type_layers(app) {
+        v.family = None;
+    }
+    v
+}
+
+/// Outside a text edit, more than one type layer of the active document is selected: the controls then describe all
+/// their runs together.
+fn several_type_layers(app: &PhotocraftApp) -> bool {
+    app.ui.text_edit.is_none()
+        && app.session.active().is_some_and(|st| st.selected_layers().iter().filter(|id| text_layer(&st.doc, **id).is_some()).nth(1).is_some())
 }
 
 fn shown_character_values(app: &PhotocraftApp, chars: &[CharStyle], missing: bool) -> CharacterValues {
@@ -221,7 +236,7 @@ fn shown_character_values(app: &PhotocraftApp, chars: &[CharStyle], missing: boo
     v
 }
 
-/// The values the options bar shows: [`character_values`], with the style of the target's first run where the runs'
+/// The values the options bar shows: the runs' values folded as for [`character_values`] (the family kept), with the style of the target's first run where the runs'
 /// styles differ (the family field stays blank for mixed families), as Photoshop's bar names the layer by its first run.
 pub(crate) fn bar_character_values(app: &PhotocraftApp) -> CharacterValues {
     let (chars, _) = target_styles(app);
@@ -657,3 +672,7 @@ pub(crate) fn pick_color(app: &mut PhotocraftApp, rgb: Option<[f32; 3]>) {
 #[cfg(test)]
 #[path = "character_panel_super_sub_tests.rs"]
 mod character_panel_super_sub_tests;
+
+#[cfg(test)]
+#[path = "character_mixed_fields_tests.rs"]
+mod character_mixed_fields_tests;
