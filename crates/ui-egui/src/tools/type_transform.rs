@@ -286,11 +286,7 @@ pub(crate) fn finish(app: &mut PhotocraftApp) {
     let params = json!({"layer": ed.layer, "transform": transform.m, "coalesce": ed.session});
     if app.run("type.edit", params).is_ok() {
         if let Some(p) = carried_style
-            && let (Some(ed), Some(st), Some(current)) = (
-                app.ui.text_edit.as_ref(),
-                app.session.active(),
-                app.ui.type_insertion_style.as_mut(),
-            )
+            && let (Some(ed), Some(st), Some(current)) = (app.ui.text_edit.as_ref(), app.session.active(), app.ui.type_insertion_style.as_mut())
             && ed.layer == p.layer
             && ed.session == p.session
             && ed.caret == p.caret
