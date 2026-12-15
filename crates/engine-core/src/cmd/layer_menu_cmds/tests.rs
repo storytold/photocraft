@@ -1222,6 +1222,30 @@ fn a_masked_or_clipped_fill_on_a_canvas_over_one_render_exports_from_where_it_dr
     assert_eq!((one.size.width, one.size.height), (100, 50));
 }
 
+/// A Frame's stroke is drawn without the frame's mask: a Hide All mask revealing a corner of the frame doesn't cut the
+/// stroke out of the export.
+#[test]
+fn a_masked_frames_stroke_is_exported() {
+    use photocraft_doc::vector::{Path, ShapeStroke, StrokeAlign, Subpath, VectorMask};
+    let mut d = Document::new("frame", photocraft_doc::Size::new(64, 64), ColorMode::Rgb, photocraft_color::SampleType::U8);
+    let mut frame = Layer::group("Frame 1", vec![]);
+    frame.vector_mask = Some(VectorMask::new(Path::new(vec![Subpath::polygon(&[(10.0, 10.0), (50.0, 10.0), (50.0, 50.0), (10.0, 50.0)])])));
+    if let LayerContent::Group(g) = &mut frame.content {
+        g.frame_stroke = Some(ShapeStroke {
+            width: 2.0,
+            align: StrokeAlign::Outside,
+            paint: photocraft_doc::Fill::Solid(photocraft_color::Color::rgb(0.0, 0.0, 1.0)),
+            ..ShapeStroke::default()
+        });
+    }
+    let mut mask = photocraft_doc::LayerMask::hide_all();
+    mask.surface.fill_rect(Rect::new(20, 20, 30, 30), &[1.0]);
+    frame.mask = Some(mask);
+    let id = d.insert_above(None, frame);
+    let one = layer_document(&d, id).expect("the stroke is drawn outside the mask");
+    assert!(one.size.width >= 40 && one.size.height >= 40, "{:?}", one.size);
+}
+
 /// A shape at zero Fill still draws its vector stroke: Export As writes the stroke, not "the layer is empty".
 #[test]
 fn a_shapes_stroke_at_zero_fill_is_exported() {

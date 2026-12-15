@@ -1056,10 +1056,12 @@ fn draws_nothing(l: &Layer) -> bool {
 /// Where `l` can draw within `canvas`: [`photocraft_compose::composite_bounds`], which counts a fill layer as the whole
 /// canvas, cut down by what limits a fill there. A layer without effects whose enabled mask hides everywhere but its own
 /// pixels draws only inside them, and a plain group draws only where its children do, of which a layer clipped to a base
-/// below it draws only inside that base. Anything else keeps `composite_bounds`.
+/// below it draws only inside that base. Anything else keeps `composite_bounds`, a Frame (its stroke isn't masked) too.
 fn export_bounds(l: &Layer, canvas: Rect) -> Option<Rect> {
     let mut b = photocraft_compose::composite_bounds(l, canvas)?;
-    if b.is_empty() || photocraft_compose::effects::has_effects(l) {
+    // A Frame's stroke is drawn over the masked content without the mask, so its bounds stay.
+    let frame_stroke = l.frame.is_some() || matches!(&l.content, LayerContent::Group(g) if g.frame_stroke.is_some());
+    if b.is_empty() || frame_stroke || photocraft_compose::effects::has_effects(l) {
         return Some(b);
     }
     if let Some(m) = l.mask.as_ref().filter(|m| m.enabled)
