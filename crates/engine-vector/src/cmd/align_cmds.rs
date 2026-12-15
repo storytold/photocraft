@@ -28,7 +28,7 @@ use photocraft_algo::pyramid;
 use photocraft_algo::resample::{crop_surface, translate_surface};
 use photocraft_algo::transform::Interp;
 use photocraft_algo::warp::warp_mesh_gray;
-use photocraft_doc::{Document, Layer, LayerContent, LayerId, LayerMask};
+use photocraft_doc::{ColorMode, Document, Layer, LayerContent, LayerId, LayerMask};
 use photocraft_geom::Rect;
 use photocraft_raster::{Surface, to_rgba};
 use serde_json::{Value, json};
@@ -75,7 +75,8 @@ fn two_layers(s: &Session) -> std::result::Result<(), String> {
     if selected_pixel_layers(s).len() < 2 { Err("select two or more pixel layers in the Layers panel".into()) } else { Ok(()) }
 }
 
-/// Auto-Blend's message when a type layer or a smart object is among the selected layers (#14204).
+/// Auto-Blend's message when a type layer or a smart object is among the selected layers (#14204),
+/// or the document is CMYK or Lab (#14203).
 const BLEND_UNAVAILABLE: &str = "The command \"Auto-Blend Layers\" is not currently available.";
 
 /// Whether a type layer or a smart object is among the selected layers. Auto-Blend is unavailable
@@ -86,8 +87,14 @@ fn has_type_or_smart_object(s: &Session) -> bool {
     st.selected_layers().iter().any(|id| st.doc.layer(*id).is_some_and(|l| matches!(l.content, LayerContent::Text(_) | LayerContent::Smart(_))))
 }
 
+/// Whether the active document is in CMYK or Lab mode, where Auto-Blend is unavailable (#14203).
+fn is_cmyk_or_lab(s: &Session) -> bool {
+    s.active().is_some_and(|st| matches!(st.doc.mode, ColorMode::Cmyk | ColorMode::Lab))
+}
+
 fn blend_enabled(s: &Session) -> std::result::Result<(), String> {
-    if has_type_or_smart_object(s) {
+    s.active().ok_or("no document open")?;
+    if is_cmyk_or_lab(s) || has_type_or_smart_object(s) {
         return Err(BLEND_UNAVAILABLE.into());
     }
     s.active().ok_or("no document open")?;
@@ -601,7 +608,7 @@ fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn auto_blend_steps(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "edit.autoBlendLayers";
-    if has_type_or_smart_object(s) {
+    if is_cmyk_or_lab(s) || has_type_or_smart_object(s) {
         return Err(EngineError::Other(BLEND_UNAVAILABLE.into()));
     }
     let (ids, entries) = blend_layers(s);
@@ -888,6 +895,8 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+#[cfg(test)]
+mod auto_blend_color_mode_tests;
 #[cfg(test)]
 mod tests;
 
