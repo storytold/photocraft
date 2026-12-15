@@ -300,6 +300,10 @@ mod layer_edges_tests;
 mod move_readout_arrows_tests;
 
 #[cfg(test)]
+#[path = "canvas/transformation_values_position_tests.rs"]
+mod transformation_values_position_tests;
+
+#[cfg(test)]
 #[path = "canvas/move_autonest_option_tests.rs"]
 mod move_autonest_option_tests;
 

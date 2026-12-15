@@ -32,13 +32,14 @@ use craft::ui::shell::embed;
 use craft::window::policy::Decision;
 // Tests run headless: the desktop pointer and mouse buttons Windows tells are those of the machine running them, not
 // the test's, so tests see no desktop services on any platform, as on Linux.
+use craft::ui::canvas::ReadoutCorner;
 #[cfg(test)]
 use craft::window::system::NoWindows as Desktop;
 #[cfg(not(test))]
 use craft::window::system::SystemWindows as Desktop;
 use craft::window::system::{NoWindows, WindowSystem};
 use photocraft_engine::Session;
-use photocraft_engine::prefs::{AppearanceMode, Preferences, UiDensity};
+use photocraft_engine::prefs::{AppearanceMode, Preferences, TransformationValues, UiDensity};
 use serde_json::Value;
 
 use super::PhotocraftApp;
@@ -264,6 +265,18 @@ fn suite_size(density: UiDensity) -> Size {
     }
 }
 
+/// Whether value readouts show, and at which corner of the pointer, for Show Transformation Values (#18999). Never
+/// keeps the corner's library default; nothing paints at it.
+fn readout_corner(values: TransformationValues) -> (bool, ReadoutCorner) {
+    match values {
+        TransformationValues::Never => (false, ReadoutCorner::default()),
+        TransformationValues::TopLeft => (true, ReadoutCorner::TopLeft),
+        TransformationValues::TopRight => (true, ReadoutCorner::TopRight),
+        TransformationValues::BottomLeft => (true, ReadoutCorner::BottomLeft),
+        TransformationValues::BottomRight => (true, ReadoutCorner::BottomRight),
+    }
+}
+
 /// PhotoCraft's theme in the dark mode when nobody chose one: Pro (Medium Gray).
 const DEFAULT_DARK: &str = "craft.artcraft";
 /// PhotoCraft's theme in the light mode when nobody chose one: Pro (Light).
@@ -433,7 +446,10 @@ impl Framework {
         // Framework tooltips do not consult the egui style delay used by legacy controls. The one
         // Notifications page switch (#17388) is the merged value, not either older key.
         root.tooltips = session.prefs().tooltips_on();
-        root.values.set(craft::ui::canvas::ShowReadouts(session.prefs().tools.show_transformation_values));
+        // Show Transformation Values (#18999): Never silences the value readouts, a corner places them.
+        let (shown, corner) = readout_corner(session.prefs().tools.show_transformation_values);
+        root.values.set(craft::ui::canvas::ShowReadouts(shown));
+        root.values.set(corner);
         // Length fields read the Point/Pica size from the root; each passes its document's pixels
         // per inch in its own `LengthUnits`.
         root.values.set(match session.prefs().units_and_rulers.point_size {

@@ -18,7 +18,7 @@ pub(super) struct PrefPages {
     interface: prefs::Interface,
     workspace: prefs::Workspace,
     notifications: NotificationsPage,
-    tools: prefs::Tools,
+    tools: ToolsPage,
     history_log: prefs::HistoryLog,
     file_handling: prefs::FileHandling,
     export: prefs::Export,
@@ -43,6 +43,23 @@ struct GeneralPage {
     #[serde(flatten)]
     settings: prefs::General,
     reset_warning_dialogs: bool,
+}
+
+/// The Tools page (#18997): Enable Gestures first, then the engine's Tools settings in their field order. Enable
+/// Gestures shows `enhancedControls.touchGestures`, the one value: its edit goes there, and the Enhanced Controls page
+/// no longer lists it.
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+struct ToolsPage {
+    enable_gestures: bool,
+    #[serde(flatten)]
+    settings: prefs::Tools,
+}
+
+impl Default for ToolsPage {
+    fn default() -> Self {
+        Self { enable_gestures: prefs::EnhancedControls::default().touch_gestures, settings: prefs::Tools::default() }
+    }
 }
 
 /// The Notifications page (#17388), in its order: the intro line, the System alerts info row, the
@@ -81,6 +98,12 @@ pub(super) const NOTIFICATIONS_INTRO: &str = "notifications.intro";
 pub(super) const QUIET_MODE: &str = "notifications.quietMode";
 /// Rich Tooltips (#17389), drawn indented under [`QUIET_MODE`], which turns it off.
 pub(super) const RICH_TOOLTIPS: &str = "notifications.richTooltips";
+/// Tools › Enable Gestures (#18997), which edits [`TOUCH_GESTURES`].
+pub(super) const ENABLE_GESTURES: &str = "tools.enableGestures";
+/// The setting Enable Gestures shows.
+pub(super) const TOUCH_GESTURES: &str = "enhancedControls.touchGestures";
+/// Tools › Show Transformation Values (#18999), the dropdown below the Options box.
+pub(super) const TRANSFORMATION_VALUES: &str = "tools.showTransformationValues";
 
 #[path = "raw_workflow_presets.rs"]
 pub(super) mod raw_workflow_presets;
@@ -98,7 +121,7 @@ impl PrefPages {
                 rich_tooltips: prefs.notifications.rich_tooltips,
                 ..Default::default()
             },
-            tools: prefs.tools.clone(),
+            tools: ToolsPage { enable_gestures: prefs.enhanced_controls.touch_gestures, settings: prefs.tools.clone() },
             history_log: prefs.history_log.clone(),
             file_handling: prefs.file_handling.clone(),
             export: prefs.export.clone(),
@@ -127,6 +150,8 @@ impl PrefPages {
             if matches!(key.as_str(), RESET_WARNING_DIALOGS_ROW | NOTIFICATIONS_INTRO | NOTIFICATIONS_SYSTEM_ALERTS) {
                 continue;
             }
+            // Tools › Enable Gestures edits the Enhanced Controls setting it shows (#18997).
+            let key = if key == ENABLE_GESTURES { TOUCH_GESTURES.to_string() } else { key };
             match value {
                 Some(value) => {
                     if let Ok(json) = serde_json::to_value(&value) {
@@ -258,6 +283,22 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         r.label("Use Paintbrush Tip to Erase While Using a Stylus Eraser")
             .help("With a pen tablet, use the active paintbrush tip when erasing with the stylus eraser end.")
     });
+    // Preferences › Tools (#18997): the reference application's Options box with its labels, the rows in the field
+    // order of `prefs::Tools` down the left column and Zoom Clicked Point to Center in the right one; the Zoom with
+    // Scroll Wheel, Animated Zoom and Zoom Resizes Windows rows stay on General. Show Transformation Values stands below
+    // the box, and PhotoCraft's own rows follow in a group of their own.
+    for (key, label) in TOOLS_OPTIONS {
+        tweak(&mut rules, &format!("tools.{key}"), |r| r.label(label).group(TOOLS_OPTIONS_GROUP));
+    }
+    tweak(&mut rules, "tools.zoomClickedPointToCenter", |r| r.second_column());
+    tweak(&mut rules, TRANSFORMATION_VALUES, |r| {
+        r.label("Show Transformation Values").choices(&TRANSFORMATION_CHOICES).untitled_group("transformation values")
+    });
+    for key in TOOLS_OWN {
+        tweak(&mut rules, &format!("tools.{key}"), |r| r.group(TOOLS_OWN_GROUP));
+    }
+    // Enable Gestures on Tools is the one place of the touch gestures setting.
+    tweak(&mut rules, TOUCH_GESTURES, |r| r.hidden());
     // Preferences › Type (#17392): the reference application's labels in its order (the field order of
     // `prefs::TypePrefs`) inside Type Options, each with its hover text; PhotoCraft's own font menu rows after them,
     // and the display-only text engine note last.
@@ -380,8 +421,51 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     rules.into_values().collect()
 }
 
+/// The group of the Tools page's reference rows (#18997).
+const TOOLS_OPTIONS_GROUP: &str = "Options";
+
+/// The group of PhotoCraft's own Tools rows, under the reference rows (#18997).
+const TOOLS_OWN_GROUP: &str = "More Options";
+
+/// The Tools page's Options box (#18997): key and the reference application's label, in the field order the rows show
+/// in. Enable Gestures is the page's own placeholder of `enhancedControls.touchGestures`.
+const TOOLS_OPTIONS: [(&str, &str); 15] = [
+    ("enableGestures", "Enable Gestures"),
+    ("useShiftKeyForToolSwitch", "Use Shift Key for Tool Switch"),
+    ("overscroll", "Overscroll"),
+    ("enableFlickPanning", "Enable Flick Panning"),
+    ("doubleClickLayerMaskLaunchesSelectAndMask", "Double Click Layer Mask Launches Select and Mask Workspace"),
+    ("varyRoundBrushHardnessOnHud", "Vary Round Brush Hardness based on HUD vertical movement"),
+    ("disableBrushOpacityOnHud", "Disable brush opacity based on HUD vertical movement"),
+    ("arrowKeysRotateBrushTip", "Arrow Keys Rotate Brush Tip"),
+    ("eraseWithBrushTipOnStylusEraser", "Use Paintbrush Tip to Erase While Using a Stylus Eraser"),
+    ("tabletInput", "Use WinTab"),
+    ("snapVectorToolsAndTransformsToPixelGrid", "Snap Vector Tools and Transforms to Pixel Grid"),
+    ("showReferencePoint", "Show Reference Point when using Transform"),
+    ("springLoadedToolShortcuts", "Spring-loaded Tool Shortcuts"),
+    ("springLoadedTimingMs", "Timing Sensitivity"),
+    ("zoomClickedPointToCenter", "Zoom Clicked Point to Center"),
+];
+
+/// PhotoCraft's own Tools rows (#18997), in the group under the reference rows.
+const TOOLS_OWN: [&str; 8] = [
+    "showTooltips",
+    "showHighlightOnRollover",
+    "layerMaskDoubleClickAnswered",
+    "rightClickWithPaintingTools",
+    "useTabletPressure",
+    "pressureCurve",
+    "bundleNudges",
+    "nudgeBundlePauseMs",
+];
+
+/// Show Transformation Values' menu (#18999): Never, a separator (the empty id), then the four corners.
+const TRANSFORMATION_CHOICES: [(&str, &str); 6] =
+    [("never", "Never"), ("", ""), ("topLeft", "Top Left"), ("topRight", "Top Right"), ("bottomLeft", "Bottom Left"), ("bottomRight", "Bottom Right")];
+
 /// The English hover text of the Tools rows the window draws, by key.
-const TOOLS_HELP: [(&str, &str); 16] = [
+const TOOLS_HELP: [(&str, &str); 17] = [
+    ("enableGestures", "Lets touch gestures on a touch screen or trackpad pan and zoom the document."),
     ("showTooltips", "Shows a short explanation when the pointer rests on a control."),
     ("useShiftKeyForToolSwitch", "Pressing a tool's shortcut again moves to the next tool of its group only while Shift is held."),
     ("zoomClickedPointToCenter", "A click with the Zoom tool also moves the clicked point to the middle of the view."),
@@ -389,7 +473,10 @@ const TOOLS_HELP: [(&str, &str); 16] = [
     ("varyRoundBrushHardnessOnHud", "Dragging up or down while resizing a round brush on the canvas changes its hardness; off, it changes opacity."),
     ("disableBrushOpacityOnHud", "Dragging up or down while resizing a brush on the canvas leaves its opacity as it is."),
     ("snapVectorToolsAndTransformsToPixelGrid", "Points placed by vector tools and transforms land on whole pixels."),
-    ("showTransformationValues", "Shows the size and angle beside the pointer while you draw, resize or turn a marquee or crop frame."),
+    (
+        "showTransformationValues",
+        "Whether, and at which corner of the pointer, the size, angle or offset of a drag shows while you draw, move, resize or turn.",
+    ),
     ("showReferencePoint", "Shows the point a transform turns and scales around."),
     ("showHighlightOnRollover", "With the Move tool's Auto-Select on, outlines the layer a click would pick."),
     ("overscroll", "Lets the document scroll past the edges of the window."),
@@ -586,6 +673,10 @@ mod language_label_tests {
 #[cfg(test)]
 #[path = "../raw_defaults_labels_tests.rs"]
 mod raw_defaults_labels_tests;
+
+#[cfg(test)]
+#[path = "tools_page_layout_tests.rs"]
+mod tools_page_layout_tests;
 
 #[cfg(test)]
 #[path = "../raw_workflow_presets_tests.rs"]

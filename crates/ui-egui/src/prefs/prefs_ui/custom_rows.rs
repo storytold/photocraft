@@ -968,15 +968,21 @@ fn pressure_curve_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     }
 }
 
-/// The tablet input choice, with the WinTab note; Windows only.
+/// Use WinTab (#18997): a check box over `tools.tabletInput` (off: Windows Ink), with the WinTab note; Windows only.
 fn tablet_input_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     if !cfg!(target_os = "windows") {
         return;
     }
-    let current: String = draft.get("tools.tabletInput").unwrap_or_default();
-    let tip = tl!("Whether Windows Ink or the tablet driver's WinTab supplies pen input. Takes effect after PhotoCraft restarts.");
-    if let Some(next) = choose_with_tip(ui, tl!("Tablet Input"), "tablet-input", current, &choices_of("tools.tabletInput"), Some(tip)) {
-        draft.set("tools.tabletInput", &next);
+    let win_tab = prefs::TabletInput::WinTab.name();
+    let was = draft.get::<String>("tools.tabletInput").is_some_and(|input| input == win_tab);
+    let mut on = was;
+    Checkbox::new(Bind::bound(&mut on))
+        .label(tl!("Use WinTab"))
+        .tooltip(tl!("Reads the pen through the tablet driver's WinTab instead of Windows Ink. Takes effect after PhotoCraft restarts."))
+        .show(ui);
+    if on != was {
+        let input = if on { prefs::TabletInput::WinTab } else { prefs::TabletInput::WindowsInk };
+        draft.set("tools.tabletInput", &input.name());
     }
     help(
         ui,
