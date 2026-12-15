@@ -34,13 +34,15 @@ Run this opt-in suite on Apple Silicon with a logged-in desktop session and a tr
 | [David's December 15 test plan](https://photocraft-testplan.vercel.app/r/nightly-20261215/area/smoke.md) | Automated slice |
 | --- | --- |
 | `SMK-PLT-01` | Launch the packaged desktop app, open a generated PNG, and check the canvas and composite pixels. Relaunch to reopen the saved PSD. |
+| `SMK-FIO-01` | Save a PSD with a live rectangle, reopen it, and verify its geometry and fill. Resize the reopened rectangle and check that the pixels outside its new bounds clear. |
 | `SMK-FIO-02` | Translate a marker with the Free Transform menu and canvas gesture. Commit and immediately save in place through the desktop control protocol. Check that the marker moved in the live document and remains in its new position after reopening the PSD. |
+| `SMK-FIO-03` | Wait for PhotoCraft's scheduled autosave of an unsaved edit, force-stop the isolated app, and relaunch with the same profile. Check that the editor opens the recovery document with its edited pixels and leaves the original PNG intact. |
 
 The catalog is advisory and opt-in. The published December 15 Nightly disables the desktop control server, so run this catalog with a control-enabled release package. Gatekeeper, workspace restoration, OS-level input, the native File Save background job, and Windows folder permissions remain outside this slice.
 
-The suite generates its PNG from the authored [marker fixture](fixtures/transform-marker.json) using `write_marker_png` in [document_smoke.py](document_smoke.py). The fixture describes one red rectangle on a transparent background. It is original to PhotoCraft and uses the repository's license. The test needs no external assets or Python dependencies.
+The suite generates its PNG from the authored [marker fixture](fixtures/transform-marker.json) using `write_marker_png` in [document_smoke.py](document_smoke.py). The fixture describes one red rectangle on a transparent background. The PSD test adds a second rectangle with an authored solid fill. The fixtures are original to PhotoCraft and use the repository's license. The tests need no external assets or Python dependencies.
 
-From a checkout at the DMG's build commit, with the merged shared runner available locally:
+Run from a checkout at the DMG's build commit with the merged shared runner available locally. For an older package, copy the test catalog and adapters into a disposable worktree at that commit.
 
 ```sh
 runner=/path/to/craft-common-actions/scripts/craft-regression.py
@@ -56,4 +58,16 @@ python3 -B "$runner" run --manifest "$catalog" --profile quick --target macos-ar
   --output /path/to/new-document-smoke-evidence
 ```
 
-Read `report.json` or `junit.xml` for the outcome. The adapter keeps the PSD, canvas bounds, sampled pixels, and app logs in `scenarios/document-save-smoke/`. A failed quick check appears in the report even when the runner exits successfully.
+The quick profile runs the document-save and PSD live-shape cases. The runner keeps the PSDs, canvas bounds, sampled pixels, and app logs under `scenarios/`.
+
+Crash recovery uses the shortest available autosave interval (five minutes) and runs as an optional release scenario. Use the same inventory to run it on its own.
+
+```sh
+python3 -B "$runner" run --manifest "$catalog" --profile release --target macos-arm64 \
+  --scenario autosave-crash-recovery --candidate "$inventory" --artifacts-dir "$staged" \
+  --output /path/to/new-crash-recovery-evidence
+```
+
+The crash scenario force-stops only the process it launched after the app publishes an autosave in its disposable settings directory. It records the recovery folder and file modes for diagnosis. Migration and permission enforcement require their own coverage.
+
+Read `report.json` or `junit.xml` for the outcome. Advisory failures appear in the report even when the runner exits successfully.

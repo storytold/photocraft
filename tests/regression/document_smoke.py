@@ -2,11 +2,13 @@
 
 import json
 import os
+import secrets
 import shutil
 import signal
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import zlib
 from contextlib import contextmanager
@@ -39,32 +41,39 @@ def write_marker_png(path, fixture):
 
 
 @contextmanager
-def desktop(executable, work, documents, log_path):
+def desktop(executable, work, documents, log_path, *, crash_on_exit=False):
     port = free_loopback_port()
-    token = work / "control.token"
     settings = dict(os.environ, PHOTOCRAFT_CONFIG_DIR=str(work / "settings"),
                     PHOTOCRAFT_LOCALE="en", CRAFT_MCP_DIR=str(work / "mcp"),
                     CRAFT_FLAGS_FILE=str(work / "flags.json"))
-    argv = [executable, "--new-instance", "--control", str(port), "--control-token-file", token,
-            "--automation-read-root", documents, "--automation-write-root", documents]
-    with log_path.open("wb") as log, subprocess.Popen(
-        argv, env=settings, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-    ) as process:
-        try:
-            with wait_for_listener(port, process) as connection, connection.makefile("rwb") as stream:
-                control = Control(stream)
-                control.authenticate(token.read_bytes().strip(), "photocraft-control-v1")
-                yield control
-                control.call("app.quit")
-                require(process.wait(timeout=8) == 0, "PhotoCraft did not exit cleanly")
-        finally:
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait()
+    # The port can accept a connection before the app publishes its own token file.
+    with tempfile.NamedTemporaryFile(dir=work, prefix="control-") as token_file, log_path.open("wb") as log:
+        token = secrets.token_hex(32).encode("ascii")
+        token_file.write(token)
+        token_file.flush()
+        argv = [executable, "--new-instance", "--control", str(port), "--control-token-file", token_file.name,
+                "--automation-read-root", documents, "--automation-write-root", documents]
+        with subprocess.Popen(argv, env=settings, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT) as process:
+            try:
+                with wait_for_listener(port, process) as connection, connection.makefile("rwb") as stream:
+                    control = Control(stream)
+                    control.authenticate(token, "photocraft-control-v1")
+                    yield control
+                    if crash_on_exit:
+                        require(process.poll() is None, "PhotoCraft exited before the simulated crash")
+                        process.kill()
+                        require(process.wait(timeout=8) == -signal.SIGKILL, "PhotoCraft was not force-stopped")
+                    else:
+                        control.call("app.quit")
+                        require(process.wait(timeout=8) == 0, "PhotoCraft did not exit cleanly")
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
 
 
 def wait_for_document(control, name=None):
@@ -109,12 +118,19 @@ def check(verdict, name):
         verdict["checks"][name] = {"status": "passed"}
 
 
-def exercise(executable, fixture, work, evidence, verdict):
+def prepare_workspace(work, extra_config=""):
     documents, settings = work / "documents", work / "settings"
     documents.mkdir()
     settings.mkdir()
     # Keep the older package's update prompt out of the test session.
-    (settings / "config.toml").write_text("[general]\nautomaticallyCheckUpdates = false\n", encoding="utf-8")
+    (settings / "config.toml").write_text(
+        "[general]\nautomaticallyCheckUpdates = false\n" + extra_config, encoding="utf-8"
+    )
+    return documents
+
+
+def exercise(executable, fixture, work, evidence, verdict):
+    documents = prepare_workspace(work)
     png, psd = "marker.png", "marker.psd"
     write_marker_png(documents / png, fixture)
     left, top, right, bottom = fixture["marker"]
@@ -167,7 +183,7 @@ def interrupted(_signal, _frame):
     raise InterruptedError("PhotoCraft document smoke was interrupted")
 
 
-def main(work):
+def main(work, scenario=exercise):
     evidence = Path(os.environ["CRAFT_REGRESSION_EVIDENCE"])
     result = Path(os.environ["CRAFT_REGRESSION_RESULT"])
     verdict = {"version": 1, "status": "passed", "checks": {}}
@@ -176,7 +192,7 @@ def main(work):
         bundle = Path(os.environ["CRAFT_REGRESSION_BUNDLE"]).resolve(strict=True)
         executable = file_within(bundle, bundle / "Contents/MacOS/photocraft", "desktop executable")
         source = Path(os.environ["CRAFT_REGRESSION_FIXTURE"])
-        exercise(executable, json.loads(source.read_bytes()), work, evidence, verdict)
+        scenario(executable, json.loads(source.read_bytes()), work, evidence, verdict)
     except (KeyError, OSError, ValueError, subprocess.SubprocessError) as error:
         verdict.update(status="failed", message=str(error) or type(error).__name__)
     write_json(result, verdict)

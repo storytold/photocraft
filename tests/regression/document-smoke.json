@@ -7,7 +7,9 @@
   "interactions": {
     "file.open": {"desktop-control": ["macos-arm64"]},
     "edit.free-transform": {"desktop-control": ["macos-arm64"]},
-    "file.save": {"desktop-control": ["macos-arm64"]}
+    "shape.edit": {"desktop-control": ["macos-arm64"]},
+    "file.save": {"desktop-control": ["macos-arm64"]},
+    "file.recover": {"desktop-control": ["macos-arm64"]}
   },
   "fixtures": {
     "transform-marker": {
@@ -39,6 +41,47 @@
         "{python}", "-B", "tests/regression/document_smoke.py", "{work}"
       ],
       "timeout_seconds": 100
+    },
+    "autosave-crash-recovery": {
+      "profiles": ["release"],
+      "required": false,
+      "targets": ["macos-arm64"],
+      "covers": [{"interaction": "file.recover", "entry_point": "desktop-control"}],
+      "fixtures": ["transform-marker"],
+      "artifacts": ["macos-universal-dmg"],
+      "checks": [
+        "unsaved-edit-autosaved-before-forced-stop",
+        "fresh-process-recovers-unsaved-pixels"
+      ],
+      "adapter_files": ["autosave_recovery.py", "document_smoke.py"],
+      "command": [
+        "{python}", "-B", "-m", "craft_regression.macos",
+        "{artifact:macos-universal-dmg}", "{work}", "{fixture:transform-marker}",
+        "PhotoCraft.app", "PhotoCraftBuildCommit", "{revision}",
+        "{python}", "-B", "tests/regression/autosave_recovery.py", "{work}"
+      ],
+      "timeout_seconds": 440
+    },
+    "psd-live-shape-roundtrip": {
+      "profiles": ["quick", "release"],
+      "required": false,
+      "targets": ["macos-arm64"],
+      "covers": [
+        {"interaction": "file.open", "entry_point": "desktop-control"},
+        {"interaction": "file.save", "entry_point": "desktop-control"},
+        {"interaction": "shape.edit", "entry_point": "desktop-control"}
+      ],
+      "fixtures": ["transform-marker"],
+      "artifacts": ["macos-universal-dmg"],
+      "checks": ["psd-reopens-with-live-rectangle", "reopened-rectangle-remains-editable"],
+      "adapter_files": ["psd_live_shape.py", "document_smoke.py"],
+      "command": [
+        "{python}", "-B", "-m", "craft_regression.macos",
+        "{artifact:macos-universal-dmg}", "{work}", "{fixture:transform-marker}",
+        "PhotoCraft.app", "PhotoCraftBuildCommit", "{revision}",
+        "{python}", "-B", "tests/regression/psd_live_shape.py", "{work}"
+      ],
+      "timeout_seconds": 60
     }
   }
 }
