@@ -82,6 +82,87 @@ fn b64(bytes: &[u8]) -> String {
     photocraft_paint::tile::b64_encode(bytes)
 }
 
+#[test]
+fn photocraft_command_steps_round_trip_through_the_library_event() {
+    let mut action = Action::new("A", vec![ActionStep::new("future.command", json!({"nested": [1, true, "value"]}))]);
+    action.disabled.insert(0);
+    action.dialogs.insert(0);
+
+    let (bytes, skipped) = export("S", &[&action], &[], false).unwrap();
+    assert!(skipped.is_empty());
+    let archive = atn::parse(&bytes).unwrap();
+    let item = &archive.actions[0].items[0];
+    assert!(item.event.is("photocraftCommand"));
+    assert!(matches!(item.descriptor.as_ref().and_then(|d| d.get("command")), Some(D::Text(text)) if text.to_string_lossy() == "future.command"));
+    assert!(matches!(item.descriptor.as_ref().and_then(|d| d.get("params")), Some(D::Text(_))));
+
+    let imported = import(&bytes).unwrap();
+    let step = &imported.actions[0].steps[0];
+    assert_eq!(step.command, "future.command");
+    assert_eq!(step.params, json!({"nested": [1, true, "value"]}));
+    assert!(!imported.actions[0].step_enabled(0));
+    assert!(imported.actions[0].dialogs.contains(&0));
+}
+
+#[test]
+fn skip_unsupported_omits_photocraft_library_steps() {
+    let action = Action::new("A", vec![ActionStep::new("future.command", json!({"value": 1}))]);
+    let (bytes, skipped) = export("S", &[&action], &[], true).unwrap();
+    assert_eq!(skipped.len(), 1);
+    assert_eq!(skipped[0].id, "future.command");
+    assert!(atn::parse(&bytes).unwrap().actions[0].items.is_empty());
+}
+
+#[test]
+fn malformed_photocraft_event_stays_a_verbatim_photoshop_step() {
+    let descriptor = desc("null").with("command", text("future.command")).with("params", text("{broken"));
+    let file = AtnFile {
+        name: UnicodeString::new_nul("S"),
+        actions: vec![AtnAction {
+            name: UnicodeString::new_nul("A"),
+            items: vec![item("photocraftCommand", "PhotoCraft Command", Some(descriptor.clone()))],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let bytes = atn::write(&file).unwrap();
+    let imported = import(&bytes).unwrap();
+    assert_eq!(imported.unsupported.len(), 1);
+    let step = &imported.actions[0].steps[0];
+    assert_eq!(step.command, PHOTOSHOP_STEP);
+    assert_eq!(step.params["descriptor"], b64(&descriptor.to_bytes()));
+}
+
+#[test]
+fn portable_library_events_reject_non_replayable_nested_batch_steps() {
+    let batch = json!({"steps": [["file.open", {"path": "untrusted.psd"}]]});
+    assert!(!super::convert::portable_native_contents("file.automate.batch", &batch));
+
+    let captured = json!({"calledActions": [{"name": "Nested", "steps": [["file.open", {"path": "untrusted.psd"}]]}]});
+    assert!(!super::convert::portable_native_contents("file.automate.batch", &captured));
+
+    // Executor precedence is part of the boundary: a present but invalid `steps` field cannot
+    // fall back to an otherwise safe `action` array.
+    let shadowed = json!({"steps": null, "action": [["select.inverse", {}]]});
+    assert!(!super::convert::portable_native_contents("file.automate.batch", &shadowed));
+}
+
+#[test]
+fn a_kept_photoshop_step_cannot_wrap_invalid_photocraft_event_metadata() {
+    let descriptor = desc("null").with("command", text("future.command")).with("params", text("{broken"));
+    let action = Action::new(
+        "A",
+        vec![ActionStep::new(
+            PHOTOSHOP_STEP,
+            json!({"event":"photocraftCommand","eventKind":"name","name":"wrapped","descriptor":b64(&descriptor.to_bytes())}),
+        )],
+    );
+    let error = export("S", &[&action], &[], false).unwrap_err();
+    assert!(error.contains("invalid PhotoCraft command parameters JSON"), "{error}");
+    let (_, skipped) = export("S", &[&action], &[], true).unwrap();
+    assert_eq!(skipped, [Skipped { action: "A".into(), step: 0, id: PHOTOSHOP_STEP.into() }]);
+}
+
 fn color_lookup_case() -> Value {
     let bytes = b"LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
     let d = desc("null")
@@ -665,10 +746,15 @@ fn save_round_trips_through_photoshop_events() {
     t.execute("actions.load", json!({"data": b64(&saved)})).unwrap();
     assert_eq!(t.actions().list.actions(), first);
 
-    // A step with no Photoshop equivalent fails unless skipped.
+    // A PhotoCraft-only command is kept as the library event and can still be skipped for a
+    // file intended for the reference application.
     s.actions_mut().list.push(Action::new("Ours", vec![ActionStep::new("unsupported.forTest", json!({}))])).unwrap();
-    let e = s.execute("actions.save", json!({"action": "Ours"})).unwrap_err().to_string();
-    assert!(e.contains("unsupported.forTest"), "{e}");
+    let r = s.execute("actions.save", json!({"action": "Ours"})).unwrap();
+    let saved = photocraft_paint::tile::b64_decode(r["data"].as_str().unwrap()).unwrap();
+    assert!(atn::parse(&saved).unwrap().actions[0].items[0].event.is("photocraftCommand"));
+    let mut t = crate::session();
+    t.execute("actions.load", json!({"data": b64(&saved)})).unwrap();
+    assert_eq!(t.actions().list.actions()[0].steps, [ActionStep::new("unsupported.forTest", json!({}))]);
     let r = s.execute("actions.save", json!({"action": "Ours", "skipUnsupported": true})).unwrap();
     assert_eq!(r["skipped"], json!([{"action": "Ours", "step": 0, "id": "unsupported.forTest"}]));
     assert_eq!(r["set"], "Ours");
