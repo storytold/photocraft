@@ -1,4 +1,4 @@
-//! #19544: authored gradient fixtures and descriptive PhotoCraft History labels.
+//! #19544: a single-property edit of a Gradient fill layer records the History name the reference application gives it.
 use super::*;
 
 fn gradient() -> Session {
