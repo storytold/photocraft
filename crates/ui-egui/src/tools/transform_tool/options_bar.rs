@@ -5,6 +5,7 @@ use craft::imaging::ui::warp::{CylinderValues, WarpFieldValues, WarpFields, Warp
 use craft::ui::canvas::RulerText;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _};
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::{Label, UnitKind};
 use photocraft_engine::prefs::Unit;
 
@@ -242,6 +243,11 @@ fn warp_edit(app: &mut PhotocraftApp, edit: WarpFieldsEdit) {
             let _ = edit_session_warp(app, "edit.transform.warpGrid", &json!({ "size": n }));
             return;
         }
+        // Grid › Custom… asks for the columns and rows first (#12502).
+        WarpFieldsEdit::CustomGrid => {
+            open_custom_grid(app);
+            return;
+        }
         WarpFieldsEdit::Style(key) => {
             let Some(style) = WarpStyle::parse(&key) else { return };
             let on_type = warps_type(app);
@@ -283,6 +289,52 @@ pub fn reset_warp(app: &mut PhotocraftApp) {
         pv.split = None;
     }
 }
+
+/// The Custom Grid Size dialog's key: it sizes the grid of the warp being edited and is not
+/// `edit.transform.warpGrid`'s own form, so it carries a key of its own.
+pub(crate) const CUSTOM_GRID: &str = "transform.warpCustomGrid";
+const COLUMNS: &str = "columns";
+const ROWS: &str = "rows";
+/// The reference's Custom Grid Size range and default, for both fields.
+const CUSTOM_GRID_RANGE: (f64, f64) = (1.0, 50.0);
+const CUSTOM_GRID_DEFAULT: f64 = 3.0;
+
+/// Whether `key` is the Custom Grid Size dialog's.
+pub(crate) fn owns_custom_grid(key: &str) -> bool {
+    key == CUSTOM_GRID
+}
+
+/// Grid › Custom… (#12502): the Custom Grid Size dialog, Columns 3 and Rows 3, whole numbers 1…50.
+/// A value typed past the range takes the closest end with the "Closest value inserted" alert,
+/// titled with the dialog's name. Each open starts at 3 × 3 (what the dialog remembers was not measured).
+fn open_custom_grid(app: &mut PhotocraftApp) {
+    let row = |key: &str, label: &str| {
+        let kind = ParamKind::number(Some(CUSTOM_GRID_RANGE.0), Some(CUSTOM_GRID_RANGE.1), CUSTOM_GRID_DEFAULT, 1.0, 0);
+        Param::new(key, tl!(label).to_string(), kind).not_remembered().whole_only()
+    };
+    let rows = vec![row(COLUMNS, "Columns:"), row(ROWS, "Rows:")];
+    let fields = DialogFields::from_pairs([(COLUMNS, FieldValue::Number(CUSTOM_GRID_DEFAULT)), (ROWS, FieldValue::Number(CUSTOM_GRID_DEFAULT))]);
+    crate::dialogs::params::open_param_unsaved(app, CUSTOM_GRID, fields, serde_json::Value::Null, move |fields: &mut DialogFields| {
+        ParamDialog::new(CUSTOM_GRID, tl!("Custom Grid Size"), rows.clone()).values(Bind::bound(fields))
+    });
+}
+
+/// OK in Custom Grid Size: an even columns × rows grid over the warp being edited, the surface
+/// kept, as one step of the transform session. Cancel never gets here and changes nothing.
+pub(crate) fn run_custom_grid(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
+    let count = |key: &str| result.fields.number(key).filter(|n| n.is_finite()).map(|n| n.round().clamp(CUSTOM_GRID_RANGE.0, CUSTOM_GRID_RANGE.1) as u64);
+    let (Some(columns), Some(rows)) = (count(COLUMNS), count(ROWS)) else {
+        crate::dialogs::alerts::report_error(app, "the Custom Grid Size dialog has no columns or rows");
+        return;
+    };
+    if let Err(error) = edit_session_warp(app, "edit.transform.warpGrid", &json!({ "columns": columns, "rows": rows })) {
+        crate::dialogs::alerts::report_error(app, error);
+    }
+}
+
+#[cfg(test)]
+#[path = "warp_custom_grid_dialog_tests.rs"]
+mod warp_custom_grid_dialog_tests;
 
 #[cfg(test)]
 #[path = "warp_style_menu_tests.rs"]
