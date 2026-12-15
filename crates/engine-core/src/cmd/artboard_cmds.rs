@@ -1454,13 +1454,27 @@ pub fn write_png8(one: &Document, path: &str, cmd: &str) -> Result<()> {
 /// Writes `one` to `path` as a one-page PDF whose page is `one` flattened over white as a JPEG of `quality` (0-12), at
 /// the document's resolution, as Layer Comps to Files' PDF type with JPEG encoding does (#13949). The page is
 /// untagged DeviceRGB, which viewers read as sRGB: a tagged document's colours are converted to sRGB first, and the
-/// JPEG holds no profile.
-pub fn write_jpeg_pdf(one: &Document, path: &str, quality: f64, cmd: &str) -> Result<()> {
+/// JPEG holds no profile. A Duotone document's page shows its inks, written as RGB as the flat exporter writes it; the
+/// returned warnings say so.
+pub fn write_jpeg_pdf(one: &Document, path: &str, quality: f64, cmd: &str) -> Result<Vec<String>> {
     let guard = ScratchGuard::new(one)?;
     let save = SaveOpts { quality: Some(quality), embed_icc: Some(false), ..SaveOpts::default() };
-    let page = jpeg_page_masked(one, save, PageColours::Srgb, false, cmd)?.0;
+    let mut warnings = Vec::new();
+    // The grey samples of a Duotone document take their ink colours from a display adjustment (the gray profile can't
+    // add them back), so the page is flattened from an RGB copy that has it.
+    let page = match crate::mode_cmds::display_document(one) {
+        Some(mut shown) => {
+            warnings.push(format!("Duotone ({} inks) written as RGB", one.duotone.as_ref().map_or(0, |d| d.inks.len())));
+            shown.mode = ColorMode::Rgb;
+            shown.icc_profile = None;
+            shown.duotone = None;
+            jpeg_page_masked(&shown, save, PageColours::Srgb, false, cmd)?.0
+        }
+        None => jpeg_page_masked(one, save, PageColours::Srgb, false, cmd)?.0,
+    };
     guard.check()?;
-    write_file(path, &raster_pdf(&[(one.size.width, one.size.height, one.resolution_dpi, page)]))
+    write_file(path, &raster_pdf(&[(one.size.width, one.size.height, one.resolution_dpi, page)]))?;
+    Ok(warnings)
 }
 
 /// Writes `one` to `path` as a truecolour PNG (PNG-24): a Grayscale or other non-RGB document becomes RGB first, as

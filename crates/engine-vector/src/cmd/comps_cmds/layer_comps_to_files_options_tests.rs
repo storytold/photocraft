@@ -343,3 +343,30 @@ fn a_pdf_jpeg_page_holds_srgb_samples_and_no_profile() {
         assert!(!p3_icc && !untagged_icc, "{options}: the page's JPEG holds no profile");
     }
 }
+
+/// CodeRabbit on #22334: a Duotone comp written as a PDF with JPEG encoding shows its inks, as the flat exporter does,
+/// not the grey samples the document stores, and says it was written as RGB.
+#[test]
+fn a_duotone_pdf_jpeg_page_shows_the_inks() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 32, "height": 24, "mode": "gray", "depth": 8, "background": "white"})).unwrap();
+    s.edit("grey", |doc, _| {
+        let fmt = doc.pixel_format();
+        let mut a = Layer::raster("Grey", fmt);
+        a.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 32, 24), &photocraft_raster::from_rgba(&fmt, [0.5, 0.5, 0.5, 1.0]));
+        doc.layers.push(a);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("image.mode.duotone", json!({"type": "duotone", "inks": [{"name": "Black", "color": "#000000"}, {"name": "Orange", "color": "#ff8000"}]}))
+        .unwrap();
+    s.execute("layerComp.new", json!({"name": "Inked"})).unwrap();
+    let dir = out_dir();
+    let r = s.execute("file.export.layerCompsToFiles", json!({"dir": dir.0.to_string_lossy(), "format": "pdf", "encoding": "jpeg", "quality": 12})).unwrap();
+    let pdf = std::fs::read(r["files"][0].as_str().unwrap()).unwrap();
+    let doc = photocraft_io::import("page.jpg", pdf_jpeg(&pdf)).unwrap().document;
+    let px = photocraft_compose::flatten(&doc).px[12 * 32 + 16];
+    assert!(px[0] - px[2] > 0.1, "the orange ink tints the page, got {px:?}");
+    let warnings: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(warnings.iter().any(|w| w.contains("Duotone (2 inks) written as RGB")), "{warnings:?}");
+}

@@ -544,8 +544,7 @@ fn comps_to_files(s: &mut Session, p: &Value) -> Result<Value> {
             // lossless page, as before.
             // That page holds no profile and no spot plates: a request for either is said, not dropped silently.
             PngKind::Plain if ext == "pdf" && pdf_jpeg == Some(true) => {
-                artboard_cmds::write_jpeg_pdf(&one, &path, save.quality.unwrap_or(PDF_JPEG_QUALITY), cmd)?;
-                let mut warned = Vec::new();
+                let mut warned = artboard_cmds::write_jpeg_pdf(&one, &path, save.quality.unwrap_or(PDF_JPEG_QUALITY), cmd)?;
                 if save.embed_icc == Some(true) {
                     warned.push("written without an ICC profile: a PDF with JPEG encoding embeds none".to_owned());
                 }
