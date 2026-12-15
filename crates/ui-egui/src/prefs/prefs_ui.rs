@@ -33,6 +33,8 @@ pub struct Runtime {
     /// The Shortcuts For category the keyboard shortcuts dialog last showed; the next opening
     /// starts on it, Cancel and OK alike (#14315).
     pub(crate) shortcuts_area: Option<String>,
+    /// The Menus tab's open nodes and selected row as the last OK left them; Cancel clears them (#14338).
+    pub(crate) menus_tree: shortcuts::MenusTree,
     /// Style last sent to the GPU canvas.
     pub(crate) gpu_style: Option<crate::gpu_canvas::CanvasStyle>,
     /// `unitsAndRulers.showRulers` as last applied to View › Rulers.
@@ -97,6 +99,8 @@ mod agents_tests;
 mod cursors_tooltips_tests;
 #[cfg(test)]
 mod menus_search_tests;
+#[cfg(test)]
+mod menus_tree_tests;
 #[cfg(test)]
 mod recovery_tests;
 

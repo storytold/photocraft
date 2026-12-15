@@ -336,6 +336,8 @@ struct PaintProps<'a> {
     eraser: Option<EraserMode>,
     /// The stored flag stays in `values`; an unavailable checkbox only changes presentation.
     erase_to_history_enabled: bool,
+    /// An unavailable checkbox still shows the stored check mark (a layer the source lacks, #17692).
+    erase_to_history_keeps_check: bool,
     /// The symmetry menu, for the Brush, Pencil and Eraser.
     symmetry: Option<crate::symmetry_ui::MenuInput>,
     /// The Brush's and Pencil's Mode entries the active layer, document and target can't paint with (#11815, #17638).
@@ -388,6 +390,7 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) ->
         values: paint_values(app, tool, &app.session.tools.brush),
         eraser: (tool == Tool::Eraser).then(|| eraser_mode_of(&app.ui.tool_options.eraser_mode)),
         erase_to_history_enabled: tool != Tool::Eraser || crate::eraser_ui::history_available(app),
+        erase_to_history_keeps_check: tool == Tool::Eraser && crate::eraser_ui::history_keeps_check(app),
         symmetry: matches!(tool, Tool::Brush | Tool::Pencil | Tool::Eraser).then(|| crate::symmetry_ui::menu_input(app, ui)),
         disabled_modes: disabled_modes(&modes, brush_mode_menu::limits_layer_mask_modes(app, tool)),
         threshold: modes.threshold,
@@ -433,7 +436,11 @@ fn paint_view(props: &mut PaintProps<'_>, ui: &mut egui::Ui) {
     let before = props.values.clone();
     let modes = if matches!(props.tool, PaintTool::Brush | PaintTool::Pencil) { mode_entries(&props.disabled_modes, props.threshold) } else { Vec::new() };
     // The percent fields take the options bar's arrow keys (#16807).
-    let mut bar = PaintBar::new(props.tool, &mut props.values).modes(&modes).erase_to_history_enabled(props.erase_to_history_enabled).bar_steps();
+    let mut bar = PaintBar::new(props.tool, &mut props.values)
+        .modes(&modes)
+        .erase_to_history_enabled(props.erase_to_history_enabled)
+        .erase_to_history_keeps_check(props.erase_to_history_keeps_check)
+        .bar_fields();
     // Brush Opacity also accepts a leading `+` (#16813). Flow keeps the #17610 filter. Opacity
     // is where Enter on the canvas puts the keyboard (#17611).
     let brush = props.tool == PaintTool::Brush;
@@ -492,6 +499,10 @@ fn paint_view(props: &mut PaintProps<'_>, ui: &mut egui::Ui) {
 #[cfg(test)]
 #[path = "../../eraser_history_canvas_size_tests.rs"]
 mod eraser_history_canvas_size_tests;
+
+#[cfg(test)]
+#[path = "../../eraser_history_missing_layer_tests.rs"]
+mod eraser_history_missing_layer_tests;
 
 /// Puts a command's error on the status line.
 fn report(app: &mut PhotocraftApp, result: Result<serde_json::Value, String>) {

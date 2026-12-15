@@ -103,7 +103,11 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &V
             if id == crate::dialogs::auto_blend_ui::COMMAND {
                 return dialog(Ok(crate::dialogs::auto_blend_ui::open(app)));
             }
-            dialog(crate::filter_dialog::open(app, id))
+            if id == "edit.defineBrushPreset" {
+                dialog(crate::filter_dialog::open_define_brush_preset(app))
+            } else {
+                dialog(crate::filter_dialog::open(app, id))
+            }
         }
         // Photoshop's Content-Aware Fill workspace (caf_ui); the engine command with params
         // still runs directly.

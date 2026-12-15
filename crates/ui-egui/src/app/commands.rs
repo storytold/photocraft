@@ -12,7 +12,11 @@ impl PhotocraftApp {
     }
 
     pub(crate) fn run_typed(&mut self, id: &str, params: Value) -> EngineResult<Value> {
-        let mut params = if id == "select.findLayers" { crate::layer_filter_ui::find::params_for_run(self, params) } else { params };
+        let mut params = match id {
+            "select.findLayers" => crate::layer_filter_ui::find::params_for_run(self, params),
+            crate::layer_filter_ui::selected::ISOLATE => crate::layer_filter_ui::selected::params_for_run(self, params),
+            _ => params,
+        };
         // Type Mask deliberately keeps the original layer active. Its default text query
         // still describes the live editor, without selecting the hidden working layer.
         // Explicit layer selectors, stale edits and another document retain engine targeting.
@@ -107,6 +111,12 @@ impl PhotocraftApp {
         {
             crate::layer_filter_ui::find::apply(self, reply);
         }
+        // Isolate Layers is the Layers panel filter's Selected type, however it runs (#10882).
+        if id == crate::layer_filter_ui::selected::ISOLATE
+            && let Ok(reply) = &result
+        {
+            crate::layer_filter_ui::selected::follow(self, reply);
+        }
         // A Gradient Map whose method isn't known draws Classic; the reply says so and so does the window.
         if matches!(id, "image.adjustments.gradientMap" | "layer.newAdjustmentLayer.gradientMap" | "layer.setAdjustment")
             && let Ok(reply) = &result
@@ -135,15 +145,23 @@ impl PhotocraftApp {
     }
 
     /// Whether a script's reply holds a successful step that ends the chain: a script runs its
-    /// steps on the session, past [`Self::run_command`]. The reply has no step parameters, so a
-    /// `tools.setColors` step counts only through the colors the endpoint captures.
-    pub(crate) fn script_resets_pencil_chain(reply: &Value) -> bool {
+    /// steps on the session, past [`Self::run_command`]. The reply has no step parameters; an
+    /// explicit `tools.setColors` step is found in the journal instead.
+    fn script_reply_resets_pencil_chain(reply: &Value) -> bool {
         reply["results"].as_array().is_some_and(|steps| {
             steps.iter().filter(|step| step.get("error").is_none()).any(|step| {
                 let id = step["command"].as_str().unwrap_or_default();
-                Self::command_resets_pencil_chain(id, &Value::Null) || (id == "file.scripts.browse" && Self::script_resets_pencil_chain(&step["result"]))
+                Self::command_resets_pencil_chain(id, &Value::Null) || (id == "file.scripts.browse" && Self::script_reply_resets_pencil_chain(&step["result"]))
             })
         })
+    }
+
+    /// Whether a successful `file.scripts.browse` ended the chain. Its color steps are journaled
+    /// with their parameters from `journal_start` on, so setting the color it already had counts
+    /// too (#17572); sampler adds are view state, not journaled, so they come from the reply.
+    pub(crate) fn script_resets_pencil_chain(&self, reply: &Value, journal_start: usize) -> bool {
+        Self::script_reply_resets_pencil_chain(reply)
+            || self.session.journal.iter().skip(journal_start).any(|(id, params)| Self::color_command_resets_pencil_chain(id, params))
     }
 
     pub(crate) fn run_command(&mut self, id: &str, params: Value) -> Result<Value, String> {
@@ -155,11 +173,12 @@ impl PhotocraftApp {
 
     fn run_command_typed(&mut self, id: &str, params: Value) -> EngineResult<Value> {
         let resets_pencil_chain = Self::command_resets_pencil_chain(id, &params);
+        let journal_start = self.session.journal.len();
         let selected = crate::tool_feedback::has_selection(self);
         self.run_depth += 1;
         let r = self.run_command_at_depth(id, params);
         self.run_depth -= 1;
-        if r.as_ref().is_ok_and(|reply| resets_pencil_chain || (id == "file.scripts.browse" && Self::script_resets_pencil_chain(reply))) {
+        if r.as_ref().is_ok_and(|reply| resets_pencil_chain || (id == "file.scripts.browse" && self.script_resets_pencil_chain(reply, journal_start))) {
             self.last_pencil_auto_erase = None;
         }
         // A new symmetry ends the sessions that frame the one it replaced, so their move can't land
@@ -710,7 +729,7 @@ impl PhotocraftApp {
             for id in new_docs {
                 // A document already in a floating window keeps it.
                 if !crate::view_cmds::document_is_floating(self, id) {
-                    crate::view_cmds::invoke(self, &ctx, "window.arrange.floatInWindow", &json!({"document": id.0}));
+                    crate::view_cmds::invoke(self, &ctx, "window.arrange.floatInWindow", &json!({"document": id.0, "opening": true}));
                 }
             }
         }

@@ -1800,22 +1800,46 @@ impl Default for HistoryOptions {
     }
 }
 
-/// Edit › Menus: hidden items and item colours, by command id.
+/// Edit › Menus: hidden items and item colours, by command id, and hidden or coloured submenus,
+/// by submenu id ([`MenuCustomization::submenu_id`], "Edit > Paste Special", #14338).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct MenuCustomization {
+    /// Command ids and submenu ids. A hidden submenu leaves the menus with everything in it; the
+    /// items inside keep their own entries here.
     pub hidden: Vec<String>,
-    /// Command id → colour name (red, orange, yellow, green, blue, violet, gray).
+    /// Command id or submenu id → colour name ([`MENU_COLORS`]). A submenu's colour is its own
+    /// row's, not the colour of the items inside it.
     pub colors: BTreeMap<String, String>,
 }
+
+/// What joins the titles of a submenu id: "Edit > Paste Special". No command id holds it.
+pub const SUBMENU_SEPARATOR: &str = " > ";
 
 impl MenuCustomization {
     /// False for the items Edit › Menus can't hide, as measured in the reference application
     /// (#14335): File › Clear Recent File List, Close, Save, Save As…, Save a Copy… and Exit, and
     /// Edit › Menus… (the way back into this dialog). Edit › Keyboard Shortcuts…, the Preferences
     /// pages and the Help items can be hidden; any item can still be coloured.
+    ///
+    /// A submenu is hideable unless it holds one of those items: File › Open Recent, whose Clear
+    /// Recent File List would go with it. The reference application's answer there was not
+    /// measured, so the item stays reachable, as before submenus could be hidden (#14338).
     pub fn hideable(id: &str) -> bool {
-        !matches!(id, "file.clearRecent" | "file.close" | "file.save" | "file.saveAs" | "file.saveACopy" | "file.exit" | "edit.menus")
+        !matches!(id, "file.clearRecent" | "file.close" | "file.save" | "file.saveAs" | "file.saveACopy" | "file.exit" | "edit.menus" | "File > Open Recent")
+    }
+
+    /// The id of the submenu at `path`, its English titles from the top-level menu on:
+    /// `["Edit", "Paste Special"]` is "Edit > Paste Special".
+    pub fn submenu_id<S: AsRef<str>>(path: &[S]) -> String {
+        path.iter().map(AsRef::as_ref).collect::<Vec<_>>().join(SUBMENU_SEPARATOR)
+    }
+
+    /// The path of the submenu `id` names: two or more titles, none of them empty. `None` for a
+    /// command id.
+    pub fn submenu_path(id: &str) -> Option<Vec<&str>> {
+        let path: Vec<&str> = id.split(SUBMENU_SEPARATOR).collect();
+        (path.len() > 1 && path.iter().all(|title| !title.trim().is_empty() && title.trim() == *title)).then_some(path)
     }
 
     /// Whether the menus leave `id` out. Items that can't be hidden stay shown even when an

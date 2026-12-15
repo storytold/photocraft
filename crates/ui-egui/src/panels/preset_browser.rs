@@ -292,6 +292,8 @@ struct Look<'a> {
     row_items: Option<RowItems<'a>>,
     /// A number that changes whenever `row_items` would answer differently.
     host_version: Option<u64>,
+    /// A right-click that hits no row opens no row menu, also while a preset is selected.
+    row_menu_needs_row: bool,
 }
 
 /// Shows `panel`'s browser over the presets of `source`, and returns its events with the keys of the rows it showed,
@@ -342,6 +344,9 @@ fn show(
     }
     if let Some(version) = look.host_version {
         browser = browser.host_version(version);
+    }
+    if look.row_menu_needs_row {
+        browser = browser.row_menu_needs_row(true);
     }
     let out = browser.browser_id(browser_id(panel)).default_open(DefaultOpen::First).thumb_range(THUMB_RANGE).drop_zone(zone).footer(footer).show(ui);
     presets.browsers.insert(panel.id.to_string(), state);
@@ -1035,6 +1040,10 @@ pub fn finish_custom_shape(app: &mut PhotocraftApp, rect: [f64; 4], keep: bool, 
 #[path = "tool_presets_panel_menu_tests.rs"]
 mod tool_presets_panel_menu_tests;
 
+#[cfg(test)]
+#[path = "tool_presets_empty_area_right_click_tests.rs"]
+mod tool_presets_empty_area_right_click_tests;
+
 /// The command value of the Tool Presets row menu's Convert to Brush Preset.
 const CONVERT_TO_BRUSH_PRESET: &str = "convertToBrushPreset";
 
@@ -1076,6 +1085,8 @@ pub fn tool_presets_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         list_style: Some(list_style),
         row_items: Some(Box::new(|key: &PresetKey| tool_preset_row_items(&presets, key))),
         host_version: Some(version.finish()),
+        // A right-click below the rows opens nothing, as in the reference application (#19815).
+        row_menu_needs_row: true,
         ..Look::default()
     };
     let (events, keys) = show(&mut app.ui.presets_ui, zone, ui, TOOL_PRESETS, &source, look);

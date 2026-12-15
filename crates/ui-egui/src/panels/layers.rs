@@ -28,7 +28,17 @@ pub(crate) fn quick_mask_row_tint(st: &photocraft_engine::DocState) -> Option<cr
     Some(craft::ui::style::DataColor::new(egui::Color32::from_rgba_unmultiplied(r, g, b, alpha)))
 }
 
+/// The Layers panel. Its Opacity and Fill fields take the options bar's keys: Enter commits and Escape puts back the
+/// value, and both leave the field, so the next single-key shortcut reaches the app (#19861). Tab still moves between
+/// the two fields.
 pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    let keys = |set: &mut craft::ui::runtime::env::Overrides| {
+        set.values.set(craft::ui::text::NumberKeys::Bar);
+    };
+    with_env(ui, keys, |ui| layers_body(app, ui));
+}
+
+fn layers_body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     use craft::layers::ui::panel::LayersPanel;
     use craft::layers::ui::thumbs::LayerThumb;
     use craft::ui::contract::Bind;
@@ -82,6 +92,8 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .settings(settings)
         .thumbnails(&thumbs, &source)
         .filter(Bind::bound(&mut filter))
+        // An on filter that lists no row says so, as Selected with nothing selected does (#10882).
+        .no_matches_message(tl!("No layers match the filter."))
         .document(st.doc.id)
         .hover_tint(tint)
         .blend_controls_enabled(header_enabled)
@@ -137,6 +149,11 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     if filter != before {
         app.ui.layer_filter = filter;
+        // Picking or leaving Selected takes or drops its set (#10882).
+        if let Err(error) = crate::layer_filter_ui::selected::sync(app, &before) {
+            app.ui.status = error;
+            app.ui.status_error = true;
+        }
     }
     // A replay reports no hover: only the real run's says where the pointer is, and a replay keeps the last one.
     if out.requests_taken {

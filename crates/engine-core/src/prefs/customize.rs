@@ -395,6 +395,12 @@ pub(super) fn menus(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     let (hide, show) = (ids("hide"), ids("show"));
+    // A submenu id is the submenu's titles joined by " > " (#14338); one with an empty title cannot
+    // name a submenu, and storing it would hide nothing.
+    let colored = p.get("color").and_then(Value::as_object).map(|m| m.keys().cloned().collect::<Vec<_>>()).unwrap_or_default();
+    if let Some(id) = hide.iter().chain(&show).chain(&colored).find(|id| id.contains('>') && MenuCustomization::submenu_path(id).is_none()) {
+        return Err(bad(cmd, format!("`{id}` is not a submenu id (\"Menu > Submenu\")")));
+    }
     if let Some(id) = hide.iter().find(|id| !MenuCustomization::hideable(id)) {
         return Err(bad(cmd, format!("`{id}` can't be hidden")));
     }

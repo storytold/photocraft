@@ -450,9 +450,14 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
             if matches!(layout.root.as_ref().and_then(|root| node_at(root, path)),
                 Some(Node::Dock { side: DockEdge::Start, columns, .. }) if columns.len() == 2));
     // A dock revealed at a window edge covers the canvas instead of taking room from it (#19876).
-    // A docked tab's right click opens its short tab menu (#11405); the panel menu button keeps the panel's own menu.
-    let config =
-        DockConfig::default().group_order_items(true).tab_context_menu(true).native_windows(cfg!(not(target_arch = "wasm32"))).overlay_edge_reveals(true);
+    // A docked tab's right click opens its short tab menu (#11405); the panel menu button keeps the panel's own menu,
+    // which starts with Tab Group, the tabs of the panel's group (#19814).
+    let config = DockConfig::default()
+        .group_order_items(true)
+        .tab_context_menu(true)
+        .tab_group_item(true)
+        .native_windows(cfg!(not(target_arch = "wasm32")))
+        .overlay_edge_reveals(true);
     let output: DockAreaOutput<String> = {
         let mut panels = Panels { app: &mut *app };
         let mut area = DockArea::new(tl!("Panels").to_string(), Bind::given(workspace), &*specs, &mut panels, config);
@@ -1266,3 +1271,7 @@ mod dock_collapsed_column_names_tests;
 #[cfg(test)]
 #[path = "dock_shift_tab_left_column_tests.rs"]
 mod dock_shift_tab_left_column_tests;
+
+#[cfg(test)]
+#[path = "panel_menu_tab_group_tests.rs"]
+mod panel_menu_tab_group_tests;
