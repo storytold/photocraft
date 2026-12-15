@@ -199,7 +199,7 @@ fn object_at_tuned(
     let work_px = work_px.max(1024);
     let mut step = super::scale_for(canvas, work_px);
     let first = match sampled {
-        Some((rect, sampled_step, pixels)) if rect == canvas && sampled_step == step => object_in_scaled(sampler, canvas, canvas, px, py, step, fine, pixels),
+        Some((rect, sampled_step, pixels)) if rect == canvas && sampled_step == step => object_in_scaled(sampler, canvas, canvas, (px, py), step, fine, pixels),
         _ => object_in(sampler, canvas, canvas, px, py, step, fine),
     };
     if first.is_some() {
@@ -226,11 +226,12 @@ fn object_at_tuned(
 /// canvas `canvas` is a window of.
 fn object_in(sampler: &dyn Sampler, document: Rect, canvas: Rect, px: i32, py: i32, step: usize, fine: bool) -> Option<Region> {
     let rgba = sampler.rgba_scaled(canvas, step);
-    object_in_scaled(sampler, document, canvas, px, py, step, fine, &rgba)
+    object_in_scaled(sampler, document, canvas, (px, py), step, fine, &rgba)
 }
 
 /// One pass over a working copy already sampled for the same canvas and step.
-fn object_in_scaled(sampler: &dyn Sampler, document: Rect, canvas: Rect, px: i32, py: i32, step: usize, fine: bool, rgba: &[[f32; 4]]) -> Option<Region> {
+fn object_in_scaled(sampler: &dyn Sampler, document: Rect, canvas: Rect, seed: (i32, i32), step: usize, fine: bool, rgba: &[[f32; 4]]) -> Option<Region> {
+    let (px, py) = seed;
     // Alpha is kept, so a transparent pixel is a boundary rather than the mid grey `from_rgba`
     // would composite it to: a mid-grey object on a transparent layer stays an object (#12852).
     let (w, h) = ((canvas.width() as usize).div_ceil(step), (canvas.height() as usize).div_ceil(step));
