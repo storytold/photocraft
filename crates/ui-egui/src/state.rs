@@ -371,6 +371,10 @@ pub struct UiState {
     /// position (points) while it is open. Not restored at launch.
     #[serde(skip)]
     pub gradient_picker: Option<[f32; 2]>,
+    /// The gradient fill task bar's colour/opacity stop toggle (#19546): on, the bar's stop circle and the canvas's
+    /// gradient line edit the opacity stops. It stays on across tools and layers; not restored at launch.
+    #[serde(skip)]
+    pub gradient_opacity_stops: bool,
     /// The Brush Preset picker's list: search, collapsed groups, view, size and the parts shown.
     #[serde(skip)]
     pub(crate) brush_picker_state: Tracked<BrushPickerState<BrushKey>>,
@@ -665,6 +669,7 @@ impl Default for UiState {
             brush_picker_state: Tracked::default(),
             tool_preset_picker: false,
             gradient_picker: None,
+            gradient_opacity_stops: false,
             color_hud: None,
             canvas_tool_menu: None,
             selected_guide: None,
