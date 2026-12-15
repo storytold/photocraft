@@ -1906,7 +1906,6 @@ fn tool_colors_persist_profile_only_cmyk_role_changes_across_restart() {
 }
 
 #[test]
-#[test]
 fn tool_colors_honor_incoming_tuple_and_aliased_role_profile_during_merge() {
     use crate::color_picker_ui::remember_converter;
     use craft::cms::{Builtin, convert::CmykConverter};
@@ -1948,6 +1947,8 @@ fn tool_colors_honor_incoming_tuple_and_aliased_role_profile_during_merge() {
     crate::tool_memory::restore_colors_after_merge(&mut app, &previous);
     assert_eq!(app.session.tools.picked_role_cmyk(0), Some(changed_inks));
 }
+#[test]
+
 fn tool_colors_restore_cmyk_inks_for_picker_and_fill_after_swapping_and_exiting_on_a_mask() {
     let (mut app, store) = app_with_store();
     let cyan = [1.0, 0.0, 0.0, 0.0];

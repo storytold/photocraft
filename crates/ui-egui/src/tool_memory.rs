@@ -278,7 +278,7 @@ pub(crate) fn restore_colors_after_merge(app: &mut PhotocraftApp, previous: &Val
                 let aliased_role_changed = SWATCH_KEYS.into_iter().zip(roles).enumerate().any(|(other_pair, (other_keys, other_roles))| {
                     other_keys.into_iter().zip(other_roles).enumerate().any(|(other_role, (other_key, other_association))| {
                         (other_pair != pair_index || other_role != role_index)
-                            && other_association == Some((rgb, inks))
+                            && other_association.is_some_and(|(other_rgb, other_inks)| other_rgb == rgb && crate::color_picker_ui::same_inks(other_inks, inks))
                             && !stored_role_unchanged(previous, merged, other_key, other_pair, other_role)
                     })
                 });
