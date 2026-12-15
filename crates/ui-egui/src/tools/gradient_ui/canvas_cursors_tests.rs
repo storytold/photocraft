@@ -34,8 +34,9 @@ fn hover(app: &mut PhotocraftApp, at: [f64; 2]) -> Option<Cursor> {
 fn live_gradient_handles_and_line_offer_distinct_cursors() {
     let mut app = gradient_app();
     let arrow = Some(Cursor::System(CursorIcon::Default));
-    for (name, x) in [("start", 70.0), ("end", 490.0), ("stop", 210.0), ("midpoint", 140.0)] {
-        assert_eq!(hover(&mut app, [x, 160.0]), arrow, "{name} uses the arrow");
+    // The midpoint's diamond stands about 18 px off the line, on the side facing the top.
+    for (name, at) in [("start", [70.0, 160.0]), ("end", [490.0, 160.0]), ("stop", [210.0, 160.0]), ("midpoint", [140.0, 142.0])] {
+        assert_eq!(hover(&mut app, at), arrow, "{name} uses the arrow");
     }
     let move_arrow = PaintedCursor::pointer_tool(PointerGlyph::Arrow, crate::icons::tool_icon(Tool::Move));
     assert_eq!(hover(&mut app, [280.0, 160.0]), Some(move_arrow.into()));
