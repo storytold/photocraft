@@ -876,6 +876,7 @@ notes.list
 file.import.notes
 type.font.favorite
 type.font.library
+type.matchFont
 history.undo
 history.redo
 history.deleteState
