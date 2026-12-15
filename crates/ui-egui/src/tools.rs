@@ -99,6 +99,8 @@ mod freeform_shift_tests;
 #[cfg(test)]
 mod gradient_options_bar_mode_tests;
 #[cfg(test)]
+mod gradient_picker_gear_menu_tests;
+#[cfg(test)]
 mod gradient_preset_picker_tests;
 #[cfg(test)]
 mod line_tool_defaults_tests;

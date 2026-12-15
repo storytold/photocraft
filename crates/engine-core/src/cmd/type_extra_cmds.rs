@@ -780,6 +780,71 @@ impl NumeralsStyle {
     }
 }
 
+/// OpenType tags of Type › OpenType's Japanese glyph forms (`jp78`, `expt`, `trad`): at most one
+/// is on per run.
+pub const JAPANESE_FORM_TAGS: [&str; 3] = ["jp78", "expt", "trad"];
+
+/// The Japanese glyph form of a run: the default form or one of the three Type › OpenType rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JapaneseForm {
+    Default,
+    Jp78,
+    Expert,
+    Traditional,
+}
+
+impl JapaneseForm {
+    /// The three menu rows, in menu order.
+    pub const ROWS: [Self; 3] = [Self::Jp78, Self::Expert, Self::Traditional];
+
+    /// Command-id suffix after `type.openType.` (`default` is not a row).
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Jp78 => "japanese78",
+            Self::Expert => "japaneseExpert",
+            Self::Traditional => "japaneseTraditional",
+        }
+    }
+
+    /// The OpenType tag this form turns on; `None` for the default form.
+    pub const fn tag(self) -> Option<&'static str> {
+        match self {
+            Self::Default => None,
+            Self::Jp78 => Some("jp78"),
+            Self::Expert => Some("expt"),
+            Self::Traditional => Some("trad"),
+        }
+    }
+
+    /// The row for a `type.openType.*` suffix (`japanese78`, `japaneseExpert`, `japaneseTraditional`).
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ROWS.into_iter().find(|f| f.id() == id)
+    }
+}
+
+/// The Japanese glyph form of a character style: the first of [`JAPANESE_FORM_TAGS`] that is on.
+pub fn japanese_form_of(st: &photocraft_doc::text::CharStyle) -> JapaneseForm {
+    JapaneseForm::ROWS.into_iter().find(|f| f.tag().is_some_and(|tag| feature_on(st, tag))).unwrap_or(JapaneseForm::Default)
+}
+
+/// Japanese glyph form at character `ci` of `t` (same run pick as [`feature_on_at`]).
+pub fn japanese_form_at(t: &TextLayer, ci: usize) -> JapaneseForm {
+    style_at(t, ci).map_or(JapaneseForm::Default, |st| japanese_form_of(&st))
+}
+
+/// Whether a Japanese glyph-form row is available for `st`: the run's language is Japanese and its
+/// font has the form's feature (`has_feature(style, tag)`, a font lookup). As measured, a Latin
+/// font with Japanese as the language and a Japanese font with another language both grey it.
+pub fn japanese_form_available(
+    st: &photocraft_doc::text::CharStyle,
+    form: JapaneseForm,
+    has_feature: impl FnOnce(&photocraft_doc::text::CharStyle, &str) -> bool,
+) -> bool {
+    let japanese = photocraft_text::cjk::locale_script(st.language.as_deref()) == Some(photocraft_text::cjk::CjkScript::Japanese);
+    japanese && form.tag().is_some_and(|tag| has_feature(st, tag))
+}
+
 /// Is the OpenType toggle `tag` on for a character style? (`liga`/`dlig` have dedicated fields.)
 pub fn feature_on(st: &photocraft_doc::text::CharStyle, tag: &str) -> bool {
     match tag {
@@ -790,7 +855,7 @@ pub fn feature_on(st: &photocraft_doc::text::CharStyle, tag: &str) -> bool {
 }
 
 /// The character style at character `ci` of `t`: its run's, or past the end the last run's.
-fn style_at(t: &TextLayer, ci: usize) -> Option<photocraft_doc::text::CharStyle> {
+pub fn style_at(t: &TextLayer, ci: usize) -> Option<photocraft_doc::text::CharStyle> {
     let at = byte_index(&t.text, ci);
     let mut end = 0usize;
     let mut last = None;
@@ -847,12 +912,12 @@ fn set_numerals(s: &mut Session, p: &Value, style: NumeralsStyle) -> Result<Valu
     Ok(json!({"numerals": style.id()}))
 }
 
-fn toggle_opentype(s: &mut Session, p: &Value, tag: &'static str) -> Result<Value> {
+/// The type layer and character a toggle's default direction reads: the active layer among the
+/// targets (else the first one) at the range start on a single layer, else at the first character.
+fn representative_start<'s>(s: &'s Session, p: &Value) -> Result<(Option<&'s TextLayer>, usize)> {
     let ids = format_targets(s, p)?;
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let representative = st.active_layer.filter(|id| ids.contains(id)).or_else(|| ids.first().copied());
-    // The toggle direction follows the style where the edit starts: the range start on a single
-    // layer, else the first character.
     let start_char = if p.get("layers").is_none() || p.get("layer").is_some() {
         p.get("range").and_then(Value::as_array).filter(|r| r.len() == 2).map_or(0, |r| {
             let a = r.first().and_then(Value::as_u64).unwrap_or(0);
@@ -862,7 +927,43 @@ fn toggle_opentype(s: &mut Session, p: &Value, tag: &'static str) -> Result<Valu
     } else {
         0
     };
-    let cur = representative.and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(&l.content, LayerContent::Text(t) if feature_on_at(t, start_char, tag)));
+    let text = representative.and_then(|id| st.doc.layer(id)).and_then(|l| match &l.content {
+        LayerContent::Text(t) => Some(t),
+        _ => None,
+    });
+    Ok((text, start_char))
+}
+
+fn apply_japanese_form(st: &mut photocraft_doc::text::CharStyle, form: JapaneseForm) {
+    for tag in JAPANESE_FORM_TAGS {
+        set_feature(st, tag, form.tag() == Some(tag));
+    }
+}
+
+/// Type › OpenType › Japanese 78 / Expert / Traditional: one either-or value per run. Choosing the
+/// form the edit starts on goes back to the default form; `"on": false` clears the form only where
+/// it is set.
+fn set_japanese_form(s: &mut Session, p: &Value, form: JapaneseForm) -> Result<Value> {
+    let (t, start_char) = representative_start(s, p)?;
+    let cur = t.is_some_and(|t| japanese_form_at(t, start_char) == form);
+    let on = p.get("on").and_then(Value::as_bool).unwrap_or(!cur);
+    with_text_targets(s, p, "Change OpenType Feature", |t, (a, b)| {
+        style_range(t, a.min(b), a.max(b), &|st| {
+            if on {
+                apply_japanese_form(st, form);
+            } else if japanese_form_of(st) == form {
+                apply_japanese_form(st, JapaneseForm::Default);
+            }
+        });
+        Ok(())
+    })?;
+    Ok(json!({"japaneseForm": if on { form.id() } else { JapaneseForm::Default.id() }, "on": on}))
+}
+
+fn toggle_opentype(s: &mut Session, p: &Value, tag: &'static str) -> Result<Value> {
+    // The toggle direction follows the style where the edit starts.
+    let (t, start_char) = representative_start(s, p)?;
+    let cur = t.is_some_and(|t| feature_on_at(t, start_char, tag));
     let on = p.get("on").and_then(Value::as_bool).unwrap_or(!cur);
     with_text_targets(s, p, "Change OpenType Feature", |t, (a, b)| {
         style_range(t, a.min(b), a.max(b), &|st| set_feature(st, tag, on));
@@ -903,10 +1004,7 @@ fn japanese_run(t: &TextLayer, a: usize, b: usize) -> Option<photocraft_doc::tex
 
 /// Does the face `style` selects have the OpenType feature `tag`?
 fn face_has_feature(style: &photocraft_doc::text::CharStyle, tag: &str) -> bool {
-    let Ok(tag) = <[u8; 4]>::try_from(tag.as_bytes()) else {
-        return false;
-    };
-    photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner).fonts.style_has_feature(style, &tag)
+    photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner).fonts.style_has_feature(style, tag)
 }
 
 /// Does a run of `t` over bytes `a..b` offer the Japanese OpenType toggle `tag`: its text language is
@@ -1312,6 +1410,7 @@ pub fn specs() -> Vec<CommandSpec> {
     const NP: &str = r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"range":[startChar,endChar]? (single layer; default all)}"##;
     const OT: &str = r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"on":bool? (default: toggle representative),"range":[startChar,endChar]? (single layer; default all)}"##;
     const PM: &str = "{} (no parameters; the row is greyed and its metrics are fixed)";
+    const JP: &str = r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"on":bool? (default: this form unless the representative already has it, then the default form; one Japanese form per run),"range":[startChar,endChar]? (single layer; default all)}"##;
     // One toggle per stylistic set; a run fn can't capture, so each indexes the tag table itself.
     macro_rules! stylistic_sets {
         ($($n:literal),* $(,)?) => {
@@ -1356,6 +1455,17 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("type.openType.romanItalics", "Roman Italics", &["Type", "OpenType"], OT, |s| has_japanese_format_target(s, ROMAN_ITALIC_FEATURE_TAG), |s, p| {
             toggle_japanese_feature(s, p, ROMAN_ITALIC_FEATURE_TAG)
         }),
+        spec!("type.openType.japanese78", "Japanese 78", &["Type", "OpenType"], JP, has_format_target, |s, p| set_japanese_form(s, p, JapaneseForm::Jp78)),
+        spec!("type.openType.japaneseExpert", "Japanese Expert", &["Type", "OpenType"], JP, has_format_target, |s, p| set_japanese_form(
+            s,
+            p,
+            JapaneseForm::Expert
+        )),
+        spec!("type.openType.japaneseTraditional", "Japanese Traditional", &["Type", "OpenType"], JP, has_format_target, |s, p| set_japanese_form(
+            s,
+            p,
+            JapaneseForm::Traditional
+        )),
         spec!("type.openType.numerals.default", "Default", &["Type", "OpenType", "Numerals"], NP, has_format_target, |s, p| set_numerals(
             s,
             p,
@@ -1508,3 +1618,5 @@ mod type_paste_lorem_selection_tests;
 #[cfg(test)]
 #[path = "type_opentype_kana_italics_tests.rs"]
 mod type_opentype_kana_italics_tests;
+#[path = "type_opentype_japanese_forms_tests.rs"]
+mod type_opentype_japanese_forms_tests;
