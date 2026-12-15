@@ -40,15 +40,10 @@ fn regrid(s: &mut Session, warp: &Warp, extra: Value) -> Warp {
     serde_json::from_value(r["warp"].clone()).unwrap()
 }
 
-/// The knots of `n` even patches, written out by hand for the cases below.
-fn even(n: usize) -> Vec<f64> {
-    match n {
-        1 => vec![0.0, 1.0],
-        2 => vec![0.0, 0.5, 1.0],
-        4 => vec![0.0, 0.25, 0.5, 0.75, 1.0],
-        _ => unreachable!("no hand-written knots for {n}"),
-    }
-}
+/// The knots of one, two and four even patches, written out by hand for the cases below.
+const ONE: [f64; 2] = [0.0, 1.0];
+const TWO: [f64; 3] = [0.0, 0.5, 1.0];
+const FOUR: [f64; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
 
 #[test]
 fn columns_four_rows_two_gives_four_by_two_even_patches_with_every_intersection_an_anchor() {
@@ -57,8 +52,8 @@ fn columns_four_rows_two_gives_four_by_two_even_patches_with_every_intersection_
     let out = regrid(&mut s, &flat, json!({"columns": 4, "rows": 2}));
     assert_eq!(out.style, WarpStyle::Custom);
     let m = out.mesh.unwrap();
-    assert_eq!(m.us, even(4), "four columns");
-    assert_eq!(m.vs, even(2), "two rows");
+    assert_eq!(m.us, FOUR, "four columns");
+    assert_eq!(m.vs, TWO, "two rows");
     assert_eq!((m.nx(), m.ny()), (13, 7), "3 × 4 + 1 points across, 3 × 2 + 1 down");
     // Every intersection is an anchor, the interior ones too: on an untouched box at x = 200 + 100 i,
     // y = 150 + 150 j.
@@ -78,7 +73,7 @@ fn a_custom_grid_keeps_the_bent_surface() {
     let w = bent();
     let before = w.to_mesh(1, 1);
     let m = regrid(&mut s, &w, json!({"columns": 2, "rows": 4})).mesh.unwrap();
-    assert_eq!((m.us.clone(), m.vs.clone()), (even(2), even(4)));
+    assert_eq!((m.us.as_slice(), m.vs.as_slice()), (&TWO[..], &FOUR[..]));
     for (u, v) in [(0.0, 0.0), (0.5, 0.5), (0.25, 0.75), (1.0, 1.0)] {
         let (got, want) = (m.eval(u, v), before.eval(u, v));
         assert!((got[0] - want[0]).abs() < 1e-3 && (got[1] - want[1]).abs() < 1e-3, "({u}, {v}): {got:?}, want {want:?}");
@@ -106,7 +101,7 @@ fn the_ends_of_the_range_are_taken() {
     let mut s = session();
     let flat = Warp::custom(BezierMesh::identity(BOX, 1, 1), BOX);
     let one = regrid(&mut s, &flat, json!({"columns": 1, "rows": 1})).mesh.unwrap();
-    assert_eq!((one.us.clone(), one.vs.clone()), (even(1), even(1)));
+    assert_eq!((one.us.as_slice(), one.vs.as_slice()), (&ONE[..], &ONE[..]));
     let most = regrid(&mut s, &flat, json!({"columns": 50, "rows": 50})).mesh.unwrap();
     assert_eq!((most.us.len(), most.vs.len()), (51, 51));
 }
