@@ -13,6 +13,7 @@ pub mod cas_transform;
 pub mod crop_presets;
 pub mod crop_task_bar;
 pub mod crop_ui;
+pub mod cutout_task_bar;
 pub mod direct_select;
 pub mod eraser_ui;
 pub mod eyedropper_ui;
