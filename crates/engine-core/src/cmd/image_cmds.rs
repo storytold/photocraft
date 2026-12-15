@@ -1617,6 +1617,24 @@ fn encoded_colour_transform(icc: Option<&[u8]>, working: &craft_cms::Profile) ->
     Transform::new(&encoded, working, Intent::RelativeColorimetric, false).ok()
 }
 
+/// Fill, text, shape and effect colours of a linear gray document narrowing to `target`: they
+/// stay in the gray the document had before widening and are read through `target` after the
+/// retag, so they convert like the pixels. Widening kept that gray; without it (a reopened
+/// file) the default transfer's Dot Gain 20% stands in.
+fn convert_gray_model_colours(doc: &mut Document, target: &craft_cms::Profile) {
+    let own = match (&doc.gray_before_linear, &doc.icc_profile) {
+        (Some(before), Some(icc)) if before.linear == *icc => {
+            craft_cms::Profile::parse(&before.own).ok().filter(|p| p.color_space == craft_cms::ColorSpace::Gray)
+        }
+        _ => None,
+    };
+    let source = own.as_ref().unwrap_or_else(|| craft_cms::Builtin::DotGain20Compat.profile());
+    if let Ok(ct) = craft_cms::Transform::new(source, target, craft_cms::Intent::RelativeColorimetric, false) {
+        let mode = doc.mode;
+        crate::color_cmds::convert_model_colors(doc, mode, mode, &ct);
+    }
+}
+
 pub(crate) fn change_depth(doc: &mut Document, depth: SampleType) {
     let working = crate::color_cmds::working_profile(doc.mode);
     change_depth_with(doc, depth, &working);
@@ -1636,23 +1654,18 @@ fn change_depth_with(doc: &mut Document, depth: SampleType, working: &craft_cms:
         match &tone {
             DepthTone::DefaultTransfer(transfer) => {
                 for_each_surface(&mut doc.layers, false, &mut |surf, _| surf.map_color(|v| transfer.encode(v).clamp(0.0, 1.0)));
+                // A linear gray document narrowing to a tagged gray: its model colours convert
+                // like the pixels, as in the encode-curve case below.
+                if doc_mode == ColorMode::Grayscale
+                    && current == SampleType::F32
+                    && let Some(target) = next_icc.as_deref().and_then(|b| craft_cms::Profile::parse(b).ok())
+                {
+                    convert_gray_model_colours(doc, &target);
+                }
             }
             DepthTone::EncodeCurve(curve) => {
                 for_each_surface(&mut doc.layers, false, &mut |surf, _| surf.map_color(|v| curve.eval_inverse(v.max(0.0)).clamp(0.0, 1.0)));
-                // Fill, text, shape and effect colours stay in the gray the document had before
-                // widening and are read through the working gray after the retag, so they convert
-                // like the pixels. Widening kept that gray; without it (a reopened file) the
-                // default transfer's Dot Gain 20% stands in.
-                let own = match (&doc.gray_before_linear, &doc.icc_profile) {
-                    (Some(before), Some(icc)) if before.linear == *icc => {
-                        craft_cms::Profile::parse(&before.own).ok().filter(|p| p.color_space == craft_cms::ColorSpace::Gray)
-                    }
-                    _ => None,
-                };
-                let source = own.as_ref().unwrap_or_else(|| craft_cms::Builtin::DotGain20Compat.profile());
-                if let Ok(ct) = craft_cms::Transform::new(source, working, craft_cms::Intent::RelativeColorimetric, false) {
-                    crate::color_cmds::convert_model_colors(doc, doc_mode, doc_mode, &ct);
-                }
+                convert_gray_model_colours(doc, working);
             }
             DepthTone::Transform(t) => {
                 for_each_surface(&mut doc.layers, false, &mut |surf, _| {
