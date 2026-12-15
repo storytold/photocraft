@@ -24,6 +24,18 @@ fn active_bounds(s: &Session) -> Rect {
 }
 
 #[test]
+fn point_layout_waits_for_the_requested_glyph_policy() {
+    let mut engine = photocraft_text::TextEngine::new();
+    let text = photocraft_doc::TextLayer { text: "Hello".into(), ..Default::default() };
+    for requested in [false, true] {
+        engine.fonts.set_missing_glyph_protection(!requested);
+        assert!(point_layout_for_policy(&mut engine, &text, 72.0, requested).is_none());
+        engine.fonts.set_missing_glyph_protection(requested);
+        assert!(point_layout_for_policy(&mut engine, &text, 72.0, requested).is_some());
+    }
+}
+
+#[test]
 fn arbitrary_rotation_uses_the_stored_sampler_when_a_smart_filter_cannot_render() {
     let red = [1., 0., 0., 1.];
     let blue = [0., 0., 1., 1.];

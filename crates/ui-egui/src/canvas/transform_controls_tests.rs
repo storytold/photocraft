@@ -445,12 +445,6 @@ fn transform_controls_reuse_point_type_until_an_edit() {
         let b = tc::transform_frame_of(&st.doc, &[st.active_layer.unwrap()]);
         [b.x0, b.y0, b.x1, b.y1].map(f64::from)
     };
-    // Model a saved preference that the startup worker has not applied yet.
-    // Leave the process-wide engine untouched for concurrent tests.
-    let st = app.session.active().unwrap();
-    let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
-    let applied = photocraft_text::shared().lock().unwrap().fonts.missing_glyph_protection();
-    assert!(tc::try_point_type_frame(&st.doc, layer, !applied).is_none(), "defer a mismatched glyph policy");
     let first = expected(&app);
     let checked = |app: &mut PhotocraftApp| {
         let ctx = app.ctx().clone();

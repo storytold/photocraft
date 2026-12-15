@@ -99,14 +99,20 @@ pub fn try_point_type_frame(doc: &Document, layer: &Layer, glyph_protection: boo
         Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
         Err(std::sync::TryLockError::WouldBlock) => return None,
     };
-    // At startup the font scan can finish before the preference worker runs.
-    // Check under the layout lock so the measurement matches the caller's cache key.
-    if engine.fonts.missing_glyph_protection() != glyph_protection {
-        return None;
-    }
-    let layout = engine.layout(t, doc.resolution_dpi);
+    let layout = point_layout_for_policy(&mut engine, t, doc.resolution_dpi, glyph_protection)?;
     drop(engine);
     Some(measured_point_box(t, layout).and_then(rounded_point_box).unwrap_or_else(|| content_frame(doc, layer)))
+}
+
+// At startup the font scan can finish before the preference worker runs.
+// Check under the layout lock so the measurement matches the caller's cache key.
+fn point_layout_for_policy(
+    engine: &mut photocraft_text::TextEngine,
+    text: &photocraft_doc::TextLayer,
+    dpi: f32,
+    glyph_protection: bool,
+) -> Option<photocraft_text::TextLayout> {
+    (engine.fonts.missing_glyph_protection() == glyph_protection).then(|| engine.layout(text, dpi))
 }
 
 fn rounded_point_box([x0, y0, x1, y1]: [f64; 4]) -> Option<Rect> {
