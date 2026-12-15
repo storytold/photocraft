@@ -21,7 +21,7 @@ use photocraft_doc::{Document, Group, Knockout, Layer, LayerContent, LayerId, Me
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
-use super::{authorize_source, authorized_source_bytes, bad, decode_source, detach_psd, other, placement, shift_layer, smart};
+use super::{authorize_source, authorized_source_bytes, bad, decode_source, detach_psd, lock_all, other, placement, shift_layer, smart};
 use crate::commands::layer_param;
 use crate::{EngineError, Result, Session};
 
@@ -333,28 +333,30 @@ fn retain_filters(p: &Value) -> Result<bool> {
     }
 }
 
+/// The smart objects Convert to Layers unpacks: `layer`, else every selected smart object, else
+/// the active layer.
+pub(super) fn convert_targets(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
+    if p.get("layer").is_some_and(|v| !v.is_null()) {
+        return Ok(vec![layer_param(s, p)?]);
+    }
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let selected = st.selected_layers();
+    let smart_ids: Vec<LayerId> =
+        st.doc.walk().into_iter().filter(|(_, _, l)| selected.contains(&l.id) && matches!(l.content, LayerContent::Smart(_))).map(|(_, _, l)| l.id).collect();
+    if smart_ids.is_empty() { Ok(vec![layer_param(s, p)?]) } else { Ok(smart_ids) }
+}
+
 pub(super) fn convert_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
-    let explicit = p.get("layer").is_some_and(|v| !v.is_null());
     let retain = retain_filters(p)?;
     let retain_transforms = match p.get("retainTransforms") {
         None | Some(Value::Null) => true,
         Some(v) => v.as_bool().ok_or_else(|| bad("layer.smartObjects.convertToLayers", "`retainTransforms` must be true or false"))?,
     };
     let (intent, bpc) = (s.color().settings.intent(), s.color().settings.bpc);
-    let ids = if explicit {
-        vec![layer_param(s, p)?]
-    } else {
-        let st = s.active().ok_or(EngineError::NoDocument)?;
-        let selected = st.selected_layers();
-        let smart_ids: Vec<LayerId> = st
-            .doc
-            .walk()
-            .into_iter()
-            .filter(|(_, _, l)| selected.contains(&l.id) && matches!(l.content, LayerContent::Smart(_)))
-            .map(|(_, _, l)| l.id)
-            .collect();
-        if smart_ids.is_empty() { vec![layer_param(s, p)?] } else { smart_ids }
-    };
+    let ids = convert_targets(s, p)?;
+    // Refused before anything changes: a smart object under Lock All keeps its contents
+    // and its smart filters, as in the reference application (#18460).
+    lock_all(s, &ids)?;
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let doc = &st.doc;
     let mut unpacked_layers = Vec::with_capacity(ids.len());
