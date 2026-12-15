@@ -27,6 +27,8 @@ mod gradient_behind_mode_tests;
 mod gradient_mask_history_name_tests;
 #[cfg(test)]
 mod gradient_mask_opacity_half_tests;
+#[cfg(test)]
+mod paint_bucket_indexed_palette_tests;
 pub mod paint_cmds;
 pub mod pick_cmds;
 pub mod redeye_cmds;
@@ -39,6 +41,15 @@ pub mod selection_brush_cmds;
 mod selection_brush_cmds_tests;
 pub mod stamp_cmds;
 pub mod table;
+
+/// [`has_paintable`], or an 8-bit Multichannel document whose image lives in its ink channels: the
+/// Eraser writes the background colour's grey into every ink there (#17684). The stroke commands
+/// refuse every other stroke on such a document themselves, with [`has_paintable`]'s words.
+pub(crate) fn has_paintable_or_ink_erase(s: &crate::Session) -> std::result::Result<(), String> {
+    has_paintable(s).or_else(|why| {
+        if s.active().is_some_and(|st| st.doc.depth == photocraft_color::SampleType::U8 && st.doc.is_multichannel_inks_only()) { Ok(()) } else { Err(why) }
+    })
+}
 
 /// A layer that can be painted: pixels, or any layer with a mask (paint with `"target":"mask"`).
 pub(crate) fn has_paintable(s: &crate::Session) -> std::result::Result<(), String> {

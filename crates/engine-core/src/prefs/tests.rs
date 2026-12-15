@@ -342,6 +342,72 @@ fn get_set_reset_by_path() {
 }
 
 #[test]
+fn reset_schema_accepts_section_names_and_dotted_keys() {
+    crate::install().unwrap();
+    let spec = crate::commands::find("prefs.reset").unwrap();
+    let schema = crate::param_schema::of(spec).unwrap();
+    for key in ["path", "section"] {
+        let selector = schema.param(key).unwrap();
+        for value in [json!("performance"), json!("performance.historyStates"), Value::Null] {
+            assert!(selector.accepts(&value), "{key}: {value}");
+        }
+        assert!(!selector.accepts(&json!(7)), "{key} must reject numbers");
+    }
+}
+
+#[test]
+fn reset_rejects_bad_parameters_before_changing_preferences() {
+    let mut s = session();
+    s.execute("prefs.set", json!({"values": {"performance.historyStates": 17, "general.beepWhenDone": true, "colorSettings.bpc": false}})).unwrap();
+    let prefs = s.prefs().clone();
+    let color = s.color().settings.clone();
+    let revision = s.prefs.rev();
+
+    for (params, expected) in [
+        (json!({"paht": "performance"}), "unknown parameter `paht`"),
+        (json!({"path": 12}), "`path` or `section` must be a string"),
+        (json!({"section": ["performance"]}), "`path` or `section` must be a string"),
+        (json!({"path": null, "section": ["performance"]}), "`path` or `section` must be a string"),
+        (json!({"path": "performance", "section": true}), "`path` or `section` must be a string"),
+        (json!({"path": "", "section": "performance"}), "the selected preference path must not be empty"),
+        (json!({"section": ""}), "the selected preference path must not be empty"),
+        (json!({"path": null, "section": ""}), "the selected preference path must not be empty"),
+    ] {
+        let err = s.execute("prefs.reset", params).unwrap_err().to_string();
+        assert!(err.contains(expected), "{err}");
+        assert_eq!(s.prefs(), &prefs);
+        assert_eq!(s.color().settings, color);
+        assert_eq!(s.prefs.rev(), revision);
+    }
+
+    for section in ["colorSettings", ""] {
+        s.execute("prefs.set", json!({"path": "performance.historyStates", "value": 17})).unwrap();
+        s.execute("prefs.reset", json!({"path": "performance", "section": section})).unwrap();
+        assert_eq!(s.prefs().performance.history_states, 50);
+        assert_eq!(s.color().settings, color);
+    }
+
+    s.execute("prefs.set", json!({"path": "performance.historyStates", "value": 17})).unwrap();
+    s.execute("prefs.reset", json!({"section": "performance"})).unwrap();
+    assert_eq!(s.prefs().performance.history_states, 50);
+    assert_eq!(s.color().settings, color);
+
+    s.execute("prefs.set", json!({"path": "performance.historyStates", "value": 17})).unwrap();
+    let mut expected = s.prefs().clone();
+    expected.performance = Default::default();
+    s.execute("prefs.reset", json!({"path": null, "section": "performance"})).unwrap();
+    assert_eq!(s.prefs(), &expected);
+    assert!(s.prefs().general.beep_when_done);
+    assert_eq!(s.color().settings, color);
+
+    s.execute("prefs.set", json!({"path": "performance.historyStates", "value": 17})).unwrap();
+    s.execute("prefs.reset", json!({"path": null})).unwrap();
+    assert_eq!(s.prefs().performance.history_states, 50);
+    assert!(!s.prefs().general.beep_when_done);
+    assert_eq!(s.color().settings, crate::color_cmds::ColorSettings::default());
+}
+
+#[test]
 fn reset_one_colour_setting() {
     let mut s = session();
     s.execute("prefs.set", json!({"values": {"colorSettings.bpc": false, "colorSettings.workingRgb": "display-p3"}})).unwrap();
@@ -400,7 +466,9 @@ fn reset_keyed_overrides_is_idempotent_and_restores_disabled_shortcuts() {
 #[test]
 fn preferences_reset_removes_keyed_overrides() {
     let mut p = Preferences::default();
-    for (path, value) in [("shortcuts.edit.undo", json!("Ctrl+Z")), ("menus.colors.edit.fill", json!("red"))] {
+    for (path, value) in
+        [("shortcuts.edit.undo", json!("Ctrl+Z")), ("menus.colors.edit.fill", json!("red")), ("collapsedActionSets.folder.gridColor", json!(false))]
+    {
         p.set(path, value).unwrap();
         assert!(p.get(path).is_some());
         p.reset(Some(path)).unwrap();
@@ -408,6 +476,49 @@ fn preferences_reset_removes_keyed_overrides() {
         p.reset(Some(path)).unwrap();
     }
     assert_eq!(p, Preferences::default());
+}
+
+#[test]
+fn action_folder_preferences_use_literal_names_and_boolean_values() {
+    let mut s = session();
+    let folders = json!({"Retouch": true, "folder.gridColor": false, ".Retouch": true, "Retouch..v2": false, "Retouch.": true});
+    // A full preference object must restore the map, including literal dotted names.
+    s.execute("prefs.set", json!({"path": "", "value": {"collapsedActionSets": folders}})).unwrap();
+    assert_eq!(s.execute("prefs.get", json!({"path": "collapsedActionSets"})).unwrap(), folders);
+    for name in ["folder.gridColor", ".Retouch", "Retouch..v2", "Retouch."] {
+        let path = format!("collapsedActionSets.{name}");
+        for collapsed in [true, false] {
+            s.execute("prefs.set", json!({"path": path, "value": collapsed})).unwrap();
+            assert_eq!(s.execute("prefs.get", json!({"path": path})).unwrap(), collapsed);
+        }
+    }
+    let mut restored = crate::session();
+    restored.load_prefs_json(&s.prefs_to_json()).unwrap();
+    assert_eq!(restored.prefs(), s.prefs());
+    for params in [
+        json!({"path": "collapsedActionSets.folder.gridColor", "value": "false"}),
+        json!({"path": "collapsedActionSets.", "value": true}),
+        json!({"path": ".collapsedActionSets.Retouch", "value": true}),
+        json!({"path": "general..beepWhenDone", "value": true}),
+        json!({"path": ".alternateShortcuts.x", "value": []}),
+        json!({"path": "collapsedActionSets", "value": {"Other": true, "Bad": 1}}),
+        json!({"path": "", "value": {"collapsedActionSets": {"Other": true, "Bad": null}}}),
+        json!({"values": {"collapsedActionSets.Other": true, "collapsedActionSets.Wrong": []}}),
+    ] {
+        let before = s.prefs_value();
+        assert!(s.execute("prefs.set", params.clone()).is_err(), "{params}");
+        assert_eq!(s.prefs_value(), before);
+    }
+    for name in ["folder.gridColor", ".Retouch", "Retouch..v2", "Retouch."] {
+        let path = format!("collapsedActionSets.{name}");
+        for _ in 0..2 {
+            s.execute("prefs.reset", json!({"path": path})).unwrap();
+            assert!(s.execute("prefs.get", json!({"path": path})).is_err());
+        }
+    }
+    assert_eq!(s.execute("prefs.get", json!({"path": "collapsedActionSets.Retouch"})).unwrap(), true);
+    s.execute("prefs.set", json!({"path": "", "value": {"collapsedActionSets": {}}})).unwrap();
+    assert!(s.prefs().collapsed_action_sets.is_empty());
 }
 
 #[test]
@@ -507,6 +618,18 @@ fn units_convert_both_ways() {
     assert_eq!(Unit::Percent.from_px(450.0, 300.0, 900.0, 72.0), 50.0);
     let r = UnitsAndRulers { rulers: Unit::Centimeters, ..Default::default() };
     assert_eq!(r.format(300.0, 300.0, 0.0), "2.54");
+}
+
+#[test]
+fn whole_metric_lengths_land_on_whole_pixels() {
+    for (u, v, dpi) in [(Unit::Centimeters, 1.0, 635.0), (Unit::Millimeters, 12.7, 96.0), (Unit::Millimeters, 25.4, 300.0)] {
+        let px = u.to_px(v, dpi, 0.0, 72.0);
+        assert_eq!(px, px.round(), "{v} {u:?} at {dpi} ppi");
+    }
+    for (u, v, dpi) in [(Unit::Millimeters, 1.0, 96.0), (Unit::Millimeters, 12.69999999, 96.0), (Unit::Pixels, 1e9 + 0.25, 96.0)] {
+        let px = u.to_px(v, dpi, 0.0, 72.0);
+        assert_ne!(px, px.round(), "{v} {u:?} at {dpi} ppi");
+    }
 }
 
 #[test]
@@ -1422,7 +1545,6 @@ fn a_menu_command_without_an_engine_menu_path_refuses_a_bare_key() {
         "layer.combineShapes.subtractFrontShape",
         "layer.combineShapes.intersectShapeAreas",
         "layer.combineShapes.excludeOverlappingShapes",
-        "layer.combineShapes.mergeShapeComponents",
         "select.convertToShape",
     ] {
         assert!(is_menu_command(id), "{id}");
@@ -1430,6 +1552,20 @@ fn a_menu_command_without_an_engine_menu_path_refuses_a_bare_key() {
         let e = s.execute("edit.keyboardShortcuts", json!({"set": {id: "A"}})).unwrap_err().to_string();
         assert!(e.contains("A is an invalid shortcut"), "{id}: {e}");
         s.execute("edit.keyboardShortcuts", json!({"set": {id: "Cmd+Shift+F11"}})).unwrap_or_else(|e| panic!("{id}: {e}"));
+    }
+}
+
+/// Window › Workspace's commands are the shell's, not bindable items, but they are menu commands: `set` refuses them a
+/// bare key as the dialog does, and still takes an F-key, or any key with `checkMenuKeys: false`.
+#[test]
+fn the_workspace_menu_commands_refuse_a_bare_key() {
+    for id in ["workspace.reset", "workspace.new", "workspace.delete", "workspace.lock"] {
+        assert!(is_menu_command(id), "{id}");
+        let mut s = session();
+        let e = s.execute("edit.keyboardShortcuts", json!({"set": {id: "A"}, "allowUnknown": true})).unwrap_err().to_string();
+        assert!(e.contains("A is an invalid shortcut"), "{id}: {e}");
+        s.execute("edit.keyboardShortcuts", json!({"set": {id: "Cmd+Shift+F11"}, "allowUnknown": true})).unwrap_or_else(|e| panic!("{id}: {e}"));
+        s.execute("edit.keyboardShortcuts", json!({"set": {id: "A"}, "allowUnknown": true, "checkMenuKeys": false})).unwrap_or_else(|e| panic!("{id}: {e}"));
     }
 }
 

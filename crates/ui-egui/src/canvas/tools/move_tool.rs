@@ -276,8 +276,11 @@ fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainSt
         return (ToolAction::Done, None);
     }
     // Auto-Select (or ⌘-click while it is off) picks the layer under the pointer first, not when
-    // the selected pixels move. A stand-in keeps the ordinary point-pick behaviour.
-    if !pixels_now && app.ui.tool_options.move_auto_select != mods.cmd {
+    // the selected pixels move. A stand-in keeps the ordinary point-pick behaviour, and takes
+    // Auto-Select as it is set, as in Photoshop: the ⌘ that summons it doesn't turn it round too
+    // (#9619). Only in the Move tool itself does ⌘ flip the option.
+    let flip = mods.cmd && !standing_in;
+    if !pixels_now && app.ui.tool_options.move_auto_select != flip {
         let target = app.ui.tool_options.move_target.clone();
         let auto = !standing_in;
         let mode = if !mods.shift {
@@ -289,7 +292,9 @@ fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainSt
         };
         let probe = app.run("layer.pickAt", json!({"x": p[0], "y": p[1], "target": target, "select": false, "moveAutoSelect": auto}));
         if probe.as_ref().is_ok_and(|v| v["layer"].is_null()) {
-            let empty = crate::move_box::empty_at(app, p);
+            // A board's own spot picks nothing (#18150): the Move that ⌘ summons draws its marquee there, as over an
+            // empty spot, instead of dragging the selected board or layers (#12590).
+            let empty = if standing_in { crate::move_box::empty_or_board_at(app, p) } else { crate::move_box::empty_at(app, p) };
             if empty || auto {
                 if !empty {
                     // Pressing locked selected pixels is a move-lock refusal; otherwise a
@@ -842,6 +847,9 @@ impl CanvasTool for MoveRun<'_> {
     }
 }
 
+#[cfg(test)]
+#[path = "move_board_stand_in_tests.rs"]
+mod move_board_stand_in_tests;
 #[cfg(test)]
 #[path = "move_cursor_cross_tests.rs"]
 mod move_cursor_cross_tests;

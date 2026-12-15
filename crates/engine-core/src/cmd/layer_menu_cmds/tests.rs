@@ -468,6 +468,45 @@ fn create_layer_splits_effects_and_keeps_the_look() {
 }
 
 #[test]
+fn create_layer_stacks_the_generated_layers_in_paint_order() {
+    let mut s = session(8, "rgb");
+    s.execute("layer.new.layer", json!({})).unwrap();
+    paint(&mut s, |x, y| if (10..30).contains(&x) && (8..22).contains(&y) { [0.2, 0.5, 0.9, 1.0] } else { [0.0; 4] });
+    // Added out of canonical order; storage normalises to [innerShadow, colorOverlay, outerGlow,
+    // dropShadow], but the generated stack must follow the compositor's paint stages instead.
+    s.execute("layer.layerStyle.dropShadow", json!({"blend": "normal", "distance": 4, "size": 2, "opacity": 60})).unwrap();
+    s.execute("layer.layerStyle.outerGlow", json!({"blend": "normal", "color": "#ffffff", "size": 4, "opacity": 80})).unwrap();
+    s.execute("layer.layerStyle.colorOverlay", json!({"color": "#ff8000", "opacity": 50, "add": true})).unwrap();
+    s.execute("layer.layerStyle.innerShadow", json!({"blend": "normal", "distance": 2, "size": 2, "opacity": 60})).unwrap();
+    let id = active(&s).id;
+    let before = photocraft_compose::flatten(doc(&s));
+    let n0 = doc(&s).layers.len();
+    let r = s.execute("layer.layerStyle.createLayer", json!({})).unwrap();
+    assert_eq!(r["layers"], json!(4));
+    let d = doc(&s);
+    assert_eq!(d.layers.len(), n0 + 4);
+    let i = d.layers.iter().position(|l| l.id == id).unwrap();
+    // Exterior effects below the source, drop shadow at the bottom and the glow above it, as
+    // paint_exterior paints shadows first and glows over them.
+    assert!(d.layers[i - 2].name.ends_with("Drop Shadow") && !d.layers[i - 2].clipped);
+    assert!(d.layers[i - 1].name.ends_with("Outer Glow") && !d.layers[i - 1].clipped);
+    // Interior effects above the source, clipped, colour overlay nearest the source and the inner
+    // shadow on top, as paint_interior paints overlays first and inner shadows last.
+    assert!(d.layers[i + 1].name.ends_with("Color Overlay") && d.layers[i + 1].clipped);
+    assert!(d.layers[i + 2].name.ends_with("Inner Shadow") && d.layers[i + 2].clipped);
+    let after = photocraft_compose::flatten(d);
+    // Straight alpha: compare premultiplied colour plus alpha, so a pixel's colour under zero
+    // alpha (invisible on any backdrop) does not count as a difference.
+    let worst = before
+        .px
+        .iter()
+        .zip(&after.px)
+        .map(|(a, b)| (0..3).map(|c| (a[c] * a[3] - b[c] * b[3]).abs()).fold(0.0, f32::max).max((a[3] - b[3]).abs()))
+        .fold(0.0, f32::max);
+    assert!(worst < 6.0 / 255.0, "composite changed by {}", worst * 255.0);
+}
+
+#[test]
 fn content_options_reports_the_editor() {
     let mut s = session(8, "rgb");
     assert!(!s.is_enabled("layer.layerContentOptions"));
@@ -871,15 +910,16 @@ fn a_dropped_effect_adds_an_instance_of_a_kind_that_allows_several() {
     let effects = |s: &Session, id| s.active().unwrap().doc.layer(id).unwrap().effects.items.clone();
     let (src, before) = (effects(&s, a), effects(&s, b));
 
-    // Alt-drag of A's Color Overlay row: B keeps its own overlay and gains A's (#16909).
-    s.execute("layer.layerStyle.transferEffects", json!({"from": a.0, "to": b.0, "effect": 0, "copy": true})).unwrap();
-    assert_eq!(effects(&s, b), [before.clone(), vec![src[0].clone()]].concat());
+    // Alt-drag of A's Color Overlay row (row 1 of the canonical list): B keeps its own overlay and
+    // gains A's (#16909).
+    s.execute("layer.layerStyle.transferEffects", json!({"from": a.0, "to": b.0, "effect": 1, "copy": true})).unwrap();
+    assert_eq!(effects(&s, b), [before[0].clone(), before[1].clone(), src[1].clone()]);
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(effects(&s, b), before);
 
-    // A kind a layer has one of (Satin) still replaces the target's.
-    s.execute("layer.layerStyle.transferEffects", json!({"from": a.0, "to": b.0, "effect": 1, "copy": true})).unwrap();
-    assert_eq!(effects(&s, b), [before[0].clone(), src[1].clone()]);
+    // A kind a layer has one of (Satin, row 0) still replaces the target's.
+    s.execute("layer.layerStyle.transferEffects", json!({"from": a.0, "to": b.0, "effect": 0, "copy": true})).unwrap();
+    assert_eq!(effects(&s, b), [src[0].clone(), before[1].clone()]);
 
     // A layer with the most strokes refuses another, and nothing changes.
     s.execute("layer.select", json!({"layer": b.0})).unwrap();
@@ -891,7 +931,8 @@ fn a_dropped_effect_adds_an_instance_of_a_kind_that_allows_several() {
     s.execute("layer.layerStyle.stroke", json!({})).unwrap();
     let full = effects(&s, b);
     let steps = s.active().unwrap().history.past_len();
-    assert!(s.execute("layer.layerStyle.transferEffects", json!({"from": a.0, "to": b.0, "effect": 2, "copy": true})).is_err());
+    // A's stroke is row 0 of the canonical list (stroke sits above satin and the overlay).
+    assert!(s.execute("layer.layerStyle.transferEffects", json!({"from": a.0, "to": b.0, "effect": 0, "copy": true})).is_err());
     assert_eq!(effects(&s, b), full);
     assert_eq!(s.active().unwrap().history.past_len(), steps);
 }
@@ -986,6 +1027,77 @@ fn decontamination_alpha_shares_solid_source_tiles() {
     assert_eq!(alpha.sample_channel(20, 20, 0), source.sample_channel(20, 20, 3));
 }
 
+/// #14968 review: a group export with many children must not scan every reach rectangle for every
+/// clear pixel. 1995 children reach over a 1024 × 1024 export, their boxes overlapping, touching the
+/// export edge, reaching past it and leaving gaps: every clear pixel inside a box keeps its colour,
+/// every clear pixel in a gap turns white. No time bound: a wall-clock limit fails on a slow
+/// runner, not on a wrong file (AGENTS.md rule 28).
+#[test]
+fn group_whitening_masks_the_reach_boxes_once() {
+    const W: usize = 1024;
+    const WASH: [f32; 4] = [1.0, 1.0, 1.0, 0.0];
+    let fmt = photocraft_color::PixelFormat::RGBA8;
+    let leaf = |name: String, r: Rect, q: [f32; 4]| {
+        let mut l = Layer::raster(&name, fmt);
+        l.surface_mut().unwrap().fill_rect(r, &q);
+        l
+    };
+    let mut kids = vec![
+        leaf("a".to_string(), Rect::new(2, 2, 10, 10), [1.0, 0.0, 0.0, 1.0]),
+        leaf("b".to_string(), Rect::new(6, 6, 14, 14), [0.0, 1.0, 0.0, 1.0]),
+        leaf("c".to_string(), Rect::new(0, 18, 8, 20), [0.0, 0.0, 1.0, 1.0]),
+        // Painted with clear ink: its pixels reach, but the composite there is transparent.
+        leaf("d".to_string(), Rect::new(20, 2, 26, 6), [0.2, 0.3, 0.4, 0.0]),
+    ];
+    for i in 0..1990i32 {
+        let (x, y) = ((i % 64) * 16, 64 + (i / 64) * 16);
+        kids.push(leaf(format!("f{i}"), Rect::new(x, y, x + 8, y + 4), [0.2, 0.3, 0.4, 0.0]));
+    }
+    // A nested board that reaches past the exported bounds: the reach is cut off at the edge.
+    let board = photocraft_doc::Group {
+        children: Vec::new(),
+        expanded: true,
+        artboard: Some(photocraft_doc::Artboard::new(Rect::new(1016, 1016, 1030, 1030))),
+        frame_stroke: None,
+    };
+    kids.push(Layer::new("board", LayerContent::Group(board)));
+    let group = Layer::new("g", LayerContent::Group(photocraft_doc::Group { children: kids, expanded: true, artboard: None, frame_stroke: None }));
+    let mut px = vec![[0.0f32; 4]; W * W];
+    let at = |x: i32, y: i32| (y as usize) * W + (x as usize);
+    for (x, y, q) in [
+        (3, 3, [1.0, 0.0, 0.0, 1.0]),       // opaque, inside a
+        (7, 7, [0.0, 0.0, 1.0, 0.0]),       // clear, inside a AND b
+        (13, 13, [0.5, 0.0, 0.5, 0.0]),     // clear, inside b only
+        (0, 18, [0.25, 0.75, 0.25, 0.0]),   // clear, inside c, against the left export edge
+        (25, 5, [0.2, 0.3, 0.4, 0.0]),      // clear, inside d
+        (7, 67, [0.6, 0.2, 0.1, 0.0]),      // clear, inside the first 8 × 4 box
+        (1023, 1023, [0.4, 0.6, 0.8, 0.0]), // clear, inside the board, against the far edge
+    ] {
+        px[at(x, y)] = q;
+    }
+    never_painted_to_white(&mut px, W, Rect::from_xywh(0, 0, W as u32, W as u32), Rect::from_xywh(0, 0, W as u32, W as u32), &group);
+    for (x, y, want) in [
+        (3, 3, [1.0, 0.0, 0.0, 1.0]),
+        (7, 7, [0.0, 0.0, 1.0, 0.0]),
+        (13, 13, [0.5, 0.0, 0.5, 0.0]),
+        (0, 18, [0.25, 0.75, 0.25, 0.0]),
+        (25, 5, [0.2, 0.3, 0.4, 0.0]),
+        (7, 67, [0.6, 0.2, 0.1, 0.0]),
+        (1023, 1023, [0.4, 0.6, 0.8, 0.0]),
+        (16, 16, WASH),     // gap between a, b and d
+        (26, 5, WASH),      // one pixel past d's right edge
+        (0, 21, WASH),      // two rows below c, still on the export edge
+        (8, 67, WASH),      // one pixel past the first box
+        (1015, 1015, WASH), // one pixel left of the board
+        (1023, 1015, WASH), // one row above the board, at the far edge
+        (511, 511, WASH),
+    ] {
+        assert_eq!(px[at(x, y)], want, "pixel {x},{y}");
+    }
+    // 1995 boxes: 1990 × 32 px, a ∪ b = 112, c = 16, d = 24, the board cut to 8 × 8 = 64.
+    assert_eq!(px.iter().filter(|q| **q == WASH).count(), W * W - (1990 * 32 + 112 + 16 + 24 + 64));
+}
+
 #[test]
 fn decontamination_alpha_keeps_missing_source_alpha_only_inside_bounds() {
     let mut source = Surface::with_default(photocraft_color::PixelFormat::RGBA8, &[1.0, 0.0, 0.0, 1.0]);
@@ -998,6 +1110,216 @@ fn decontamination_alpha_keeps_missing_source_alpha_only_inside_bounds() {
     for (x, y) in [(9, 128), (700, 128), (300, 9), (300, 240)] {
         assert_eq!(alpha.sample_channel(x, y, 0), 0.0);
     }
+}
+
+/// A layer on a canvas larger than one render (a storyboard over 2^30 px) exports from its own
+/// bounds: rendering the whole canvas came back empty, and Export As said the layer was empty.
+#[test]
+fn a_layer_on_a_canvas_over_one_render_exports_from_its_bounds() {
+    let mut d = Document::new("big", photocraft_doc::Size::new(40_000, 30_000), ColorMode::Rgb, photocraft_color::SampleType::U8);
+    let fmt = d.pixel_format();
+    let mut l = Layer::raster("Board", fmt);
+    l.surface_mut().unwrap().fill_rect(Rect::new(30_000, 20_000, 30_100, 20_050), &photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, 1.0]));
+    let id = d.insert_above(None, l);
+    let one = layer_document(&d, id).unwrap();
+    assert_eq!((one.size.width, one.size.height), (100, 50));
+}
+
+/// A Solid Color fill with no opacity on a canvas over one render covers the canvas but draws nothing: it is an empty
+/// layer (Export As of several layers skips it), not one too large to export.
+#[test]
+fn a_fill_that_draws_nothing_on_a_canvas_over_one_render_is_empty() {
+    let mut d = Document::new("big", photocraft_doc::Size::new(40_000, 30_000), ColorMode::Rgb, photocraft_color::SampleType::U8);
+    let clear = Layer::new("Clear", LayerContent::Fill(photocraft_doc::Fill::Solid(photocraft_color::Color::rgba(1.0, 0.0, 0.0, 0.0))));
+    let id = d.insert_above(None, clear);
+    let err = layer_document(&d, id).unwrap_err();
+    assert!(is_empty_layer(&err), "{err}");
+}
+
+/// A clipped layer whose base has no fill opacity still draws inside the base's pixels when Blend Clipped Layers as
+/// Group is off: its export is not empty.
+#[test]
+fn a_clipped_layer_over_a_base_with_no_fill_opacity_is_exported() {
+    let mut d = Document::new("clip", photocraft_doc::Size::new(64, 64), ColorMode::Rgb, photocraft_color::SampleType::U8);
+    let fmt = d.pixel_format();
+    let mut base = Layer::raster("Base", fmt);
+    base.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 20, 20), &photocraft_raster::from_rgba(&fmt, [0.0, 0.0, 1.0, 1.0]));
+    base.fill_opacity = 0.0;
+    base.advanced.blend_clipped = false;
+    let base_id = d.insert_above(None, base);
+    let mut top = Layer::raster("Top", fmt);
+    top.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 64, 64), &photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, 1.0]));
+    top.clipped = true;
+    let top_id = d.insert_above(Some(base_id), top);
+    let one = layer_document(&d, top_id).expect("the clipped layer draws inside its base");
+    assert_eq!((one.size.width, one.size.height), (20, 20));
+}
+
+/// An artboard's background is painted whatever the group's opacity: Export As writes the board.
+#[test]
+fn an_artboard_with_no_opacity_is_exported() {
+    let mut d = Document::new("board", photocraft_doc::Size::new(64, 64), ColorMode::Rgb, photocraft_color::SampleType::U8);
+    let board = photocraft_doc::Group {
+        children: Vec::new(),
+        expanded: true,
+        artboard: Some(photocraft_doc::Artboard::new(Rect::new(8, 8, 40, 40))),
+        frame_stroke: None,
+    };
+    let mut layer = Layer::new("Board", LayerContent::Group(board));
+    layer.opacity = 0.0;
+    let id = d.insert_above(None, layer);
+    let one = layer_document(&d, id).expect("the board is drawn");
+    assert_eq!((one.size.width, one.size.height), (32, 32));
+}
+
+/// An adjustment layer with a layer style in a group still adjusts the layers beneath it when the export renders only
+/// where they are, away from the canvas origin.
+#[test]
+fn an_adjustment_with_a_layer_style_in_an_exported_group_adjusts() {
+    let mut d = Document::new("adj", photocraft_doc::Size::new(1000, 1000), ColorMode::Rgb, photocraft_color::SampleType::U8);
+    let fmt = d.pixel_format();
+    let mut square = Layer::raster("Square", fmt);
+    square.surface_mut().unwrap().fill_rect(Rect::new(700, 700, 740, 740), &photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, 1.0]));
+    let mut invert = Layer::new("Invert", LayerContent::Adjustment(photocraft_doc::Adjustment::Invert));
+    invert.effects.enabled = true;
+    invert.effects.items.push(photocraft_doc::Effect::default_drop_shadow());
+    let group = photocraft_doc::Group { children: vec![square, invert], expanded: true, artboard: None, frame_stroke: None };
+    let id = d.insert_above(None, Layer::new("Group", LayerContent::Group(group)));
+    let one = layer_document(&d, id).unwrap();
+    let px = one.layers[0].surface().unwrap().rgba(20, 20);
+    assert!(px[0] < 0.1 && px[1] > 0.9 && px[2] > 0.9, "the square is inverted to cyan: {px:?}");
+}
+
+/// A fill layer limited to a few pixels by its mask, or clipped to a layer that is, covers the canvas by its bounds but
+/// draws only there: on a canvas over one render it exports, alone or in a group, and a mask that hides it all is empty.
+#[test]
+fn a_masked_or_clipped_fill_on_a_canvas_over_one_render_exports_from_where_it_draws() {
+    let mut d = Document::new("big", photocraft_doc::Size::new(40_000, 30_000), ColorMode::Rgb, photocraft_color::SampleType::U8);
+    let fmt = d.pixel_format();
+    let red = || Layer::new("Fill", LayerContent::Fill(photocraft_doc::Fill::Solid(photocraft_color::Color::rgb(1.0, 0.0, 0.0))));
+    let mut masked = red();
+    let mut mask = photocraft_doc::LayerMask::hide_all();
+    mask.surface.fill_rect(Rect::new(30_000, 20_000, 30_100, 20_050), &[1.0]);
+    masked.mask = Some(mask);
+    let mut hidden = red();
+    hidden.mask = Some(photocraft_doc::LayerMask::hide_all());
+    let mut square = Layer::raster("Square", fmt);
+    square.surface_mut().unwrap().fill_rect(Rect::new(30_000, 20_000, 30_100, 20_050), &photocraft_raster::from_rgba(&fmt, [0.0, 0.0, 1.0, 1.0]));
+    let mut clipped = red();
+    clipped.clipped = true;
+    let group = |children| Layer::new("Group", LayerContent::Group(photocraft_doc::Group { children, expanded: true, artboard: None, frame_stroke: None }));
+
+    let masked_id = d.insert_above(None, masked.clone());
+    let one = layer_document(&d, masked_id).expect("the masked fill draws 100 × 50 px");
+    assert_eq!((one.size.width, one.size.height), (100, 50));
+    let hidden_id = d.insert_above(None, hidden);
+    assert!(is_empty_layer(&layer_document(&d, hidden_id).unwrap_err()));
+    let masked_group = d.insert_above(None, group(vec![square.clone(), masked]));
+    let one = layer_document(&d, masked_group).expect("a group of a layer and a masked fill");
+    assert_eq!((one.size.width, one.size.height), (100, 50));
+    let clipped_group = d.insert_above(None, group(vec![square, clipped]));
+    let one = layer_document(&d, clipped_group).expect("a group of a layer and a fill clipped to it");
+    assert_eq!((one.size.width, one.size.height), (100, 50));
+}
+
+/// A Frame's stroke is drawn without the frame's mask: a Hide All mask revealing a corner of the frame doesn't cut the
+/// stroke out of the export.
+#[test]
+fn a_masked_frames_stroke_is_exported() {
+    use photocraft_doc::vector::{Path, ShapeStroke, StrokeAlign, Subpath, VectorMask};
+    let mut d = Document::new("frame", photocraft_doc::Size::new(64, 64), ColorMode::Rgb, photocraft_color::SampleType::U8);
+    let mut frame = Layer::group("Frame 1", vec![]);
+    frame.vector_mask = Some(VectorMask::new(Path::new(vec![Subpath::polygon(&[(10.0, 10.0), (50.0, 10.0), (50.0, 50.0), (10.0, 50.0)])])));
+    if let LayerContent::Group(g) = &mut frame.content {
+        g.frame_stroke = Some(ShapeStroke {
+            width: 2.0,
+            align: StrokeAlign::Outside,
+            paint: photocraft_doc::Fill::Solid(photocraft_color::Color::rgb(0.0, 0.0, 1.0)),
+            ..ShapeStroke::default()
+        });
+    }
+    let mut mask = photocraft_doc::LayerMask::hide_all();
+    mask.surface.fill_rect(Rect::new(20, 20, 30, 30), &[1.0]);
+    frame.mask = Some(mask);
+    let id = d.insert_above(None, frame);
+    let one = layer_document(&d, id).expect("the stroke is drawn outside the mask");
+    assert!(one.size.width >= 40 && one.size.height >= 40, "{:?}", one.size);
+}
+
+/// A shape at zero Fill still draws its vector stroke: Export As writes the stroke, not "the layer is empty".
+#[test]
+fn a_shapes_stroke_at_zero_fill_is_exported() {
+    use photocraft_doc::vector::{Path, ShapeLayer, ShapeStroke, StrokeAlign, Subpath};
+    let mut d = Document::new("shape", photocraft_doc::Size::new(40, 40), ColorMode::Rgb, photocraft_color::SampleType::U8);
+    let mut sh = ShapeLayer {
+        path: Path::new(vec![Subpath::polygon(&[(10.0, 10.0), (30.0, 10.0), (30.0, 30.0), (10.0, 30.0)])]),
+        fill: Some(photocraft_doc::Fill::Solid(photocraft_color::Color::rgb(1.0, 0.0, 0.0))),
+        stroke: Some(ShapeStroke {
+            width: 4.0,
+            align: StrokeAlign::Inside,
+            paint: photocraft_doc::Fill::Solid(photocraft_color::Color::BLACK),
+            ..ShapeStroke::default()
+        }),
+        ..ShapeLayer::default()
+    };
+    sh.cache = Some(photocraft_vector::render_shape(&sh, d.pixel_format(), Rect::new(0, 0, 40, 40)));
+    let mut layer = Layer::new("Outline", LayerContent::Shape(sh));
+    layer.fill_opacity = 0.0;
+    let id = d.insert_above(None, layer);
+    let one = layer_document(&d, id).expect("the stroke is drawn");
+    assert_eq!((one.size.width, one.size.height), (20, 20));
+}
+
+/// A Multichannel document's inks are printed whatever its layers draw: its Background row at no opacity still
+/// exports them.
+#[test]
+fn a_multichannel_background_at_no_opacity_exports_its_inks() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 16, "height": 12, "mode": "cmyk", "depth": 8, "background": "white"})).unwrap();
+    s.execute("image.mode.multichannel", json!({})).unwrap();
+    let mut d = doc(&s).clone();
+    d.layers[0].opacity = 0.0;
+    let one = layer_document(&d, d.layers[0].id).expect("the inks are exported");
+    assert_eq!((one.size.width, one.size.height), (16, 12));
+}
+
+/// A converted Multichannel document's picture is in its channels and its Background row is transparent: Export As of
+/// that row still writes the printed inks across the canvas, as before the render was bounded to where layers draw.
+#[test]
+fn a_multichannel_documents_background_exports_its_inks() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 16, "height": 12, "mode": "cmyk", "depth": 8, "background": "white"})).unwrap();
+    s.execute("image.mode.multichannel", json!({})).unwrap();
+    let d = doc(&s);
+    assert_eq!(d.mode, ColorMode::Multichannel);
+    let one = layer_document(d, d.layers[0].id).expect("the inks are exported, not refused as empty");
+    assert_eq!((one.size.width, one.size.height), (16, 12));
+}
+
+/// A Frame Tool frame's mitered corners are part of what Export As writes: the bounded render took the frame's
+/// rectangle grown by the stroke width, and a flat triangle's miters reach past it.
+#[test]
+fn a_frames_mitered_corners_are_exported() {
+    use photocraft_doc::vector::{Path, ShapeStroke, StrokeAlign, Subpath};
+    let mut d = Document::new("frame", photocraft_doc::Size::new(64, 64), ColorMode::Rgb, photocraft_color::SampleType::U8);
+    let mut frame = Layer::group("Frame 1", vec![]);
+    frame.frame = Some(Box::new(photocraft_doc::Frame {
+        path: Path::new(vec![Subpath::polygon(&[(0.0, 1.0), (1.0, 1.0), (0.5, 0.0)])]),
+        transform: photocraft_geom::Affine { m: [24.0, 0.0, 0.0, 3.0, 20.0, 29.0] },
+        stroke: Some(ShapeStroke {
+            width: 2.0,
+            align: StrokeAlign::Outside,
+            paint: photocraft_doc::Fill::Solid(photocraft_color::Color::rgb(0.0, 0.0, 1.0)),
+            ..Default::default()
+        }),
+    }));
+    let drawn = photocraft_compose::bounds::content_bounds(
+        &photocraft_compose::shape_split::frame_stroke(&frame, d.bounds(), photocraft_color::SampleType::U8).unwrap(),
+    );
+    let id = d.insert_above(None, frame);
+    let one = layer_document(&d, id).unwrap();
+    assert!(drawn.width() > 24 + 4, "the miters reach past the width: {drawn:?}");
+    assert!(one.size.width >= drawn.width() && one.size.height >= drawn.height(), "{:?} holds the whole stroke {drawn:?}", one.size);
 }
 
 #[test]
