@@ -1850,6 +1850,44 @@ fn tool_colors_keep_the_background_profile_across_history_churn_and_restart() {
 }
 
 #[test]
+fn tool_colors_persist_profile_only_cmyk_role_changes_across_restart() {
+    use crate::color_picker_ui::remember_converter;
+    use craft::cms::{Builtin, convert::CmykConverter};
+
+    let (mut app, store) = app_with_store();
+    let rgb = [0.2, 0.4, 0.6];
+    let inks = [0.1, 0.2, 0.3, 0.4];
+    app.run("tools.setColors", json!({"foreground": rgb, "foregroundCmyk": inks})).unwrap();
+    let original_rgb = app.session.tools.foreground;
+    let original_inks = app.session.tools.picked_role_cmyk(0);
+    let profile = Builtin::CoatedCmyk;
+    let converter = CmykConverter::new(std::sync::Arc::new(profile.profile().clone())).unwrap();
+    remember_converter(&mut app, rgb, inks, converter);
+    let ctx = egui::Context::default();
+    crate::tool_memory::persist(&mut app, &ctx);
+    tick(&mut app, &ctx);
+    let revision = app.session.prefs.rev();
+
+    let profile = Builtin::CoatedFogra39;
+    let converter = CmykConverter::new(std::sync::Arc::new(profile.profile().clone())).unwrap();
+    remember_converter(&mut app, rgb, inks, converter);
+    assert_eq!(app.session.tools.foreground, original_rgb);
+    assert_eq!(app.session.tools.picked_role_cmyk(0), original_inks);
+    crate::tool_memory::persist(&mut app, &ctx);
+    assert!(app.session.prefs.rev() > revision, "profile-only role change must update preferences");
+    crate::tool_memory::save_on_exit(&mut app).unwrap();
+
+    let restored = app_on(&store);
+    assert_eq!(restored.session.tools.foreground, original_rgb);
+    assert_eq!(restored.session.tools.picked_role_cmyk(0), original_inks);
+    let (_, _, converter) = restored
+        .tool_ink_converters
+        .iter()
+        .rev()
+        .find(|(saved_rgb, saved_inks, _)| *saved_rgb == rgb && crate::color_picker_ui::same_inks(*saved_inks, inks))
+        .expect("the swatch profile association is restored");
+    assert!(converter.profile().same_bytes(Builtin::CoatedFogra39.profile()));
+}
 fn tool_colors_restore_cmyk_inks_for_picker_and_fill_after_swapping_and_exiting_on_a_mask() {
     let (mut app, store) = app_with_store();
     let cyan = [1.0, 0.0, 0.0, 0.0];

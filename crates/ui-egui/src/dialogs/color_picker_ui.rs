@@ -233,6 +233,12 @@ fn remember_ink_converter(app: &mut PhotocraftApp, target: &PickTarget, converte
 }
 
 pub(crate) fn remember_converter(app: &mut PhotocraftApp, rgb: [f32; 3], inks: [f32; 4], converter: CmykConverter) {
+    let profile_changed = app
+        .tool_ink_converters
+        .iter()
+        .rev()
+        .find(|(c, k, _)| *c == rgb && same_inks(*k, inks))
+        .is_none_or(|(_, _, current)| !current.profile().same_bytes(converter.profile()));
     // A swatch (including the pair put aside by Quick Mask) can outlive the recent picks.
     let tools = &app.session.tools;
     let outer = tools.outer_pair().1;
@@ -241,6 +247,9 @@ pub(crate) fn remember_converter(app: &mut PhotocraftApp, rgb: [f32; 3], inks: [
             && tools.cmyk_roles.iter().flatten().chain(outer.iter()).flatten().chain(tools.cmyk_picks.iter()).any(|(r, i)| r == c && same_inks(*i, *k))
     });
     app.tool_ink_converters.push((rgb, inks, converter));
+    if profile_changed {
+        app.prefs_rt.tool_cmyk_profiles = None;
+    }
 }
 
 /// Opens `dialog` for `target` with the app's picker features, under `parent` when it has one. No screen eyedropper
