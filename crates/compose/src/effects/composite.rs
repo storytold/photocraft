@@ -955,11 +955,8 @@ pub fn stroke_widths(st: &photocraft_doc::StrokeFx) -> (f32, f32) {
     }
 }
 
-/// The frame a gradient stroke aligned with the layer is laid out in: the pixel bounds of the
-/// effect shape (over `rect`) grown by the stroke's outside width less one pixel. Photoshop
-/// spans the gradient over the stroke's extent, not the layer's: a 4 px outside stroke around a
-/// 22 px square runs its 90° gradient over 28 px (psd-tools stroke-effects), a 3 px one around
-/// 36 px of type over 40 px (psd-tools effect-stroke-gradient).
+/// Pixel bounds of the nonempty samples in a render window.
+#[cfg(test)]
 pub(crate) fn stroke_shape_bounds(samples: &[f32], rect: Rect) -> Rect {
     let (w, h) = (rect.width() as usize, rect.height() as usize);
     let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0usize, 0usize);
