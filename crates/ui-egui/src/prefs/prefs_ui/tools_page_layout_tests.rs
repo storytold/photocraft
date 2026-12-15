@@ -70,7 +70,7 @@ fn the_options_box_holds_the_reference_rows_in_two_columns() {
     let left: Vec<&(String, egui::Rect)> = boxes.iter().filter(|(name, _)| name != RIGHT_COLUMN).collect();
     assert_eq!(left.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), left_column(), "the left column, in the reference order");
     let first = left[0].1;
-    assert!(left.iter().all(|(_, rect)| (rect.left() - first.left()).abs() < 2.0), "the left column's boxes line up");
+    assert!(left.iter().all(|(_, rect)| (rect.left() - first.left()).abs() < 2.0), "the left column's boxes line up: {left:?}");
     assert!(right.left() > first.left() + 100.0, "Zoom Clicked Point to Center stands in a column right of the others");
     assert!((right.top() - first.top()).abs() < 4.0, "the right column starts level with the left: {right:?} vs {first:?}");
     for absent in ["Zoom with Scroll Wheel", "Animated Zoom", "Zoom Resizes Windows"] {

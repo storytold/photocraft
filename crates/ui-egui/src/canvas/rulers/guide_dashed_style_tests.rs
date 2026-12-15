@@ -45,9 +45,10 @@ fn draw(app: &mut PhotocraftApp) -> Vec<Shape> {
     let rect = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0));
     let input = egui::RawInput { screen_rect: Some(rect), ..Default::default() };
     let view = app.ui.views[0].clone();
-    let output = ctx.run_ui(input, |ui| {
+    let mut output = ctx.run_ui(input, |ui| {
         crate::canvas::canvas_view(app, ui, CanvasHost::main(0), rect, view.clone(), true);
     });
+    output.textures_delta.clear();
     fn flatten(shape: &Shape, out: &mut Vec<Shape>) {
         match shape {
             Shape::Vec(shapes) => shapes.iter().for_each(|shape| flatten(shape, out)),
