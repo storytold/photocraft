@@ -9,7 +9,7 @@ thread_local! {
     pub(super) static BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn app_at(depth: u32) -> PhotocraftApp {
+fn app_at(depth: u32) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 400, "height": 200, "depth": depth})).unwrap();
     app.sync_views();
@@ -149,6 +149,7 @@ fn only_the_selected_characters_are_previewed_in_the_new_colour() {
         session: "type-color-preview-test".into(),
         created: false,
         mask: false,
+        mask_start_mode: None,
     });
     let history = committed(&app).3;
     pick(&mut app, "#00ff00");

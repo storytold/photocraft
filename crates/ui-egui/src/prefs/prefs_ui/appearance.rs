@@ -1,13 +1,9 @@
 use super::{AppearanceMode, Color32, PhotocraftApp, json, prefs};
 use crate::theme::AppTheme;
-use craft::keymap::CommandRef;
-use craft::menu::{ThemeChoice, ThemeLabels, ThemeMenu, ThemeRow};
+use craft::menu::{ThemeChoice, ThemeMenu, ThemeRow};
 use craft::theme::{Mode, ThemeId};
-use craft::ui::buttons::IconButton;
-use craft::ui::contract::{Props as _, Show as _, ShowContainer as _};
-use craft::ui::menu::Menu;
-use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::system_appearance;
+use photocraft_engine::prefs::PasteboardSlot;
 
 /// The GPU canvas's gamut warning colours from Preferences › Transparency & Gamut.
 pub fn canvas_style(app: &PhotocraftApp) -> crate::gpu_canvas::CanvasStyle {
@@ -17,18 +13,44 @@ pub fn canvas_style(app: &PhotocraftApp) -> crate::gpu_canvas::CanvasStyle {
     crate::gpu_canvas::CanvasStyle { gamut_color: f(g), gamut_opacity: t.gamut_warning_opacity as f32 / 100.0 }
 }
 
-/// Pasteboard colour from Preferences › Interface (`None` = the theme's default canvas).
-pub fn pasteboard_color(app: &PhotocraftApp) -> Option<Color32> {
+/// The pasteboard colour slot a document draws and the pasteboard menu writes: Artboards for a document with at least
+/// one artboard, whatever the tool, else the slot of the screen mode. Focus and Immersive show the body only, like Full
+/// Screen, and share its slot.
+pub fn pasteboard_slot(app: &PhotocraftApp, doc: Option<&photocraft_doc::Document>) -> PasteboardSlot {
+    use craft::ui::shell::ScreenMode;
+    if doc.is_some_and(photocraft_doc::Document::has_artboards) {
+        return PasteboardSlot::Artboards;
+    }
+    match app.ui.view.screen_mode {
+        ScreenMode::Standard => PasteboardSlot::Standard,
+        ScreenMode::FullScreenWithMenuBar => PasteboardSlot::FullScreenWithMenus,
+        mode if mode.body_only() => PasteboardSlot::FullScreen,
+        _ => PasteboardSlot::Standard,
+    }
+}
+
+/// The pasteboard slot of the active document.
+pub fn active_pasteboard_slot(app: &PhotocraftApp) -> PasteboardSlot {
+    pasteboard_slot(app, app.session.active().map(|st| &*st.doc))
+}
+
+/// The colour pasteboard `slot` holds in Preferences › Interface (`None` = the theme's default canvas).
+pub fn slot_color(app: &PhotocraftApp, slot: PasteboardSlot) -> Option<Color32> {
     use prefs::CanvasColor;
-    let i = &app.session.prefs().interface;
-    Some(match i.canvas_color {
+    let (color, custom) = app.session.prefs().interface.pasteboard(slot);
+    Some(match color {
         CanvasColor::Default => return None,
         CanvasColor::Black => Color32::BLACK,
         CanvasColor::DarkGray => Color32::from_gray(40),
         CanvasColor::MediumGray => Color32::from_gray(83),
         CanvasColor::LightGray => Color32::from_gray(184),
-        CanvasColor::Custom => prefs::parse_hex(&i.canvas_custom_color).map_or(Color32::GRAY, |c| Color32::from_rgb(c[0], c[1], c[2])),
+        CanvasColor::Custom => prefs::parse_hex(custom).map_or(Color32::GRAY, |c| Color32::from_rgb(c[0], c[1], c[2])),
     })
+}
+
+/// Pasteboard colour of the active document's slot (`None` = the theme's default canvas).
+pub fn pasteboard_color(app: &PhotocraftApp) -> Option<Color32> {
+    slot_color(app, active_pasteboard_slot(app))
 }
 
 /// The suite theme and mode the preferences show: the slot of the appearance mode, which `Auto`
@@ -96,26 +118,6 @@ pub fn theme_menu(app: &PhotocraftApp) -> ThemeMenu {
     };
     let favorites: Vec<ThemeId> = interface.favorite_themes.iter().filter_map(|f| ThemeId::parse(f).ok()).collect();
     ThemeMenu::new(rows, current).favorites(&favorites)
-}
-
-/// The title bar's appearance button: the icon of the mode, a click that cycles Auto → Light → Dark, and a context
-/// menu with the settings row and the favourite themes.
-pub(crate) fn appearance_button(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    let (icon, name) = match app.session.prefs().interface.appearance_mode {
-        AppearanceMode::Auto => ("monitor", tl!("Auto")),
-        AppearanceMode::Dark => ("moon", tl!("Dark")),
-        AppearanceMode::Light => ("sun", tl!("Light")),
-    };
-    // PLAN: assumed `IconButton::label`, `.tooltip(..)` and the output's `clicked()` / `response()`.
-    let out = IconButton::new(IconSpec::svg(craft::behavior::IconId::new(icon)))
-        .label(tl!("Appearance"))
-        .tooltip(crate::i18n::fmt(tl!("Appearance Mode: {mode}"), &[("mode", name)]))
-        .show(ui);
-    if out.clicked() {
-        cycle_appearance(app, ui.ctx());
-    }
-    let nodes = theme_menu(app).favorite_items(&ThemeLabels::default(), CommandRef::new("edit.preferences.interface"));
-    Menu::context(tl!("Appearance"), &out.response).show(ui, |ui, _| craft::menu::context::rows(ui, &nodes));
 }
 
 /// The OS's light or dark mode, `None` where it gives no answer.

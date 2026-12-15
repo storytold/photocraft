@@ -30,8 +30,16 @@ fn path_blur_negative_entry_speed_does_not_panic() {
 
 #[test]
 fn path_blur_normal_entry_speed_still_blurs() {
-    // Control: a documented in-range speed keeps working.
     let mut s = Session::new();
-    s.execute("file.new", json!({"width": 16, "height": 16, "background": "#808080"})).unwrap();
-    s.execute("filter.blurGallery.pathBlur", json!({"paths": [{"points": [[0.2, 0.5], [0.8, 0.5]], "speed": 120.0}]})).expect("in-range speed must succeed");
+    s.execute("file.new", json!({"width":25,"height":25,"background":"#000000"})).unwrap();
+    s.execute("paint.stroke", json!({"points":[[8,9],[16,13]],"size":3,"hardness":1,"color":"#ffffff"})).unwrap();
+    let pixels = |s: &Session| photocraft_compose::flatten(&s.active().unwrap().doc).into_px();
+    let before = pixels(&s);
+    s.execute("filter.blurGallery.pathBlur", json!({"paths": [{"points": [[0.2, 0.5], [0.8, 0.5]], "speed": 120.0}]})).unwrap();
+    let after = pixels(&s);
+    assert_ne!(before, after);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(pixels(&s), before);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(pixels(&s), after);
 }
