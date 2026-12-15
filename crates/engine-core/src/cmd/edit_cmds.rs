@@ -850,9 +850,25 @@ fn paste_offset_with_selection(clip: &Clip, doc: DocId, canvas: Rect, p: &Value,
     let (cx, cy) = point("center").or_else(|| selection.map(center)).or_else(|| point("viewportCenter")).unwrap_or_else(|| center(canvas));
     // A selection in the source document centres the painted pixels (#21540),
     // even when the clipboard image includes a transparent border.
-    let b = if home && selection.is_some() { clip.surface.content_bounds() } else { clip.bounds };
+    let clamp = p.get("clampToCanvas").and_then(Value::as_bool) != Some(false);
+    let mut b = clip.bounds;
+    if home && selection.is_some() {
+        b = clip.surface.content_bounds();
+    } else if clamp && clip.source.is_some() && clip.layers.is_none() && (b.width() > canvas.width() || b.height() > canvas.height()) {
+        // Aligning an oversized marquee to the canvas origin can hide all the ink.
+        // Keep the cell alignment on each axis where the padding fits.
+        let pixels = clip.surface.content_bounds();
+        if !pixels.is_empty() {
+            if b.width() > canvas.width() {
+                (b.x0, b.x1) = (pixels.x0, pixels.x1);
+            }
+            if b.height() > canvas.height() {
+                (b.y0, b.y1) = (pixels.y0, pixels.y1);
+            }
+        }
+    }
     let (dx, dy) = ((cx - mid(b.x0, b.x1)).round(), (cy - mid(b.y0, b.y1)).round());
-    if p.get("clampToCanvas").and_then(Value::as_bool) == Some(false) || b.is_empty() {
+    if !clamp || b.is_empty() {
         return (dx as i32, dy as i32);
     }
     (clamp_shift(dx, b.x0, b.x1, canvas.x0, canvas.x1), clamp_shift(dy, b.y0, b.y1, canvas.y0, canvas.y1))

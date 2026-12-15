@@ -277,6 +277,28 @@ fn new_from_clipboard_preserves_marquee_padding() {
 }
 
 #[test]
+fn paste_centres_painted_pixels_when_marquee_padding_would_hide_them() {
+    for command in ["edit.copy", "edit.cut", "edit.copyMerged"] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 100, "height": 100, "background": "transparent"})).unwrap();
+        s.edit("paint", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(10, 10, 50, 30), &[1.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("select.rect", json!({"x": 0, "y": 0, "width": 90, "height": 90})).unwrap();
+        s.execute(command, json!({})).unwrap();
+        s.execute("file.new", json!({"width": 48, "height": 8})).unwrap();
+        s.execute("edit.paste", json!({})).unwrap();
+        // The painted width fits and centres. The taller painted span starts at the top.
+        assert_eq!(active_bounds(&s), Rect::new(4, 0, 44, 20), "{command}");
+        s.execute("file.new", json!({"width": 100, "height": 40})).unwrap();
+        s.execute("edit.paste", json!({})).unwrap();
+        assert_eq!(active_bounds(&s), Rect::new(15, 10, 55, 30), "{command}");
+    }
+}
+
+#[test]
 fn copy_keeps_a_partial_selection_tight_even_when_the_gap_is_in_another_tile() {
     let mut s = session();
     s.execute("image.canvasSize", json!({"width": 600, "height": 100, "anchor": "topLeft"})).unwrap();
