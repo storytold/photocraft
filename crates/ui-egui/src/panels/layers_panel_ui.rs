@@ -506,6 +506,64 @@ mod tests {
         (PhotocraftApp::new(session, crate::Services::default()), json!({"layer": a, "target": b, "position": "above"}))
     }
 
+    /// Painted layers on a 1024 × 1024 canvas, bottom to top: `a` (red, (100, 100)-(300, 300)), `b` (blue,
+    /// (200, 200)-(400, 400)) and `c` (green, (50, 50)-(150, 150)), and the drop that puts `a` above `b`. Changing the
+    /// order of two of them changes the pixels where they overlap: [`AB`] or [`AC`]. Also `c`'s id.
+    fn painted_reorder_app() -> (Box<PhotocraftApp>, serde_json::Value, u64) {
+        let mut session = photocraft_engine::Session::new();
+        session.execute("file.new", json!({"width": 1024, "height": 1024})).unwrap();
+        let mut square = |name: &str, at: i32, side: u32, color: &str| {
+            let id = session.execute("layer.new.layer", json!({"name": name})).unwrap()["layer"].as_u64().unwrap();
+            session.execute("select.rect", json!({"x": at, "y": at, "width": side, "height": side})).unwrap();
+            session.execute("edit.fill", json!({"contents": "color", "color": color})).unwrap();
+            session.execute("select.deselect", json!({})).unwrap();
+            id
+        };
+        let a = square("a", 100, 200, "#ff0000");
+        let b = square("b", 200, 200, "#0000ff");
+        let c = square("c", 50, 100, "#00ff00");
+        (PhotocraftApp::new(session, crate::Services::default()), json!({"layer": a, "target": b, "position": "above"}), c)
+    }
+
+    /// Where [`painted_reorder_app`]'s `a` and `b` overlap.
+    const AB: photocraft_geom::Rect = photocraft_geom::Rect::new(200, 200, 300, 300);
+    /// Where [`painted_reorder_app`]'s `a` and `c` overlap.
+    const AC: photocraft_geom::Rect = photocraft_geom::Rect::new(100, 100, 150, 150);
+
+    /// A reorder redraws where the layers changing places overlap, and not the whole canvas.
+    fn redraws_the_overlap(damage: Option<photocraft_geom::Rect>, overlap: photocraft_geom::Rect, what: &str) {
+        let r = damage.unwrap_or_else(|| panic!("{what}: the whole canvas"));
+        assert!(r.contains_rect(&overlap), "{what}: {r:?} misses the overlap {overlap:?}");
+        assert!(!r.contains_rect(&photocraft_geom::Rect::new(0, 0, 1024, 1024)), "{what}: {r:?} is the whole canvas");
+    }
+
+    /// With painted layers, each change between the document and drop previews redraws where their order shows: the
+    /// document to a preview, one preview to the next, and the last preview back to the document when the drag is
+    /// cancelled.
+    #[test]
+    fn painted_layers_redraw_their_overlap_between_previews() {
+        let ctx = egui::Context::default();
+        let (mut app, above, c) = painted_reorder_app();
+        let (doc, revision) = {
+            let st = app.session.active().unwrap();
+            (st.doc.clone(), st.revision)
+        };
+        preview_reorder(&mut app, &ctx, &above);
+        let first = app.reorder_preview.as_ref().expect("a preview of the drop above").key;
+        redraws_the_overlap(reorder_damage(&app, &doc, revision, revision, 0, first), AB, "document to preview");
+        // On to the drop that puts `a` above `c` too: from the first preview, `a` comes over `c`'s corner.
+        let mut top = above.clone();
+        top["target"] = json!(c);
+        preview_reorder(&mut app, &ctx, &top);
+        let second = app.reorder_preview.as_ref().expect("a preview of the drop above c").key;
+        assert_ne!(first, second);
+        redraws_the_overlap(reorder_damage(&app, &doc, revision, revision, first, second), AC, "preview to preview");
+        // Back to the first, then the drag is cancelled.
+        preview_reorder(&mut app, &ctx, &above);
+        app.reorder_preview = None;
+        redraws_the_overlap(reorder_damage(&app, &doc, revision, revision, first, 0), AB, "preview back to the document");
+    }
+
     /// Going from the document to a drop preview, and back to the document when the drag is
     /// cancelled, redraws only where the two differ, not the whole canvas.
     #[test]
@@ -531,8 +589,7 @@ mod tests {
     #[test]
     fn a_drop_that_lands_on_its_preview_redraws_nothing() {
         let ctx = egui::Context::default();
-        let (mut app, drop) = reorder_app(64, 64);
-        app.session.execute("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
+        let (mut app, drop, _) = painted_reorder_app();
         preview_reorder(&mut app, &ctx, &drop);
         let (seen_revision, key) = (app.session.active().unwrap().revision, app.reorder_preview.as_ref().expect("a preview").key);
         app.reorder_preview = None;
