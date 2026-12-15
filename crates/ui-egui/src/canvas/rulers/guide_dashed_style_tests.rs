@@ -71,7 +71,7 @@ fn dash_pixels(shapes: &[Shape]) -> BTreeMap<i32, Color32> {
         if !mesh.vertices.iter().any(|v| v.color == GUIDE) || !mesh.vertices.iter().all(|v| inks(v.color)) {
             continue;
         }
-        for quad in mesh.vertices.chunks_exact(4) {
+        for quad in mesh.vertices.as_chunks::<4>().0 {
             let rect = quad.iter().fold(Rect::NOTHING, |rect, v| rect.union(Rect::from_min_max(v.pos, v.pos)));
             assert!((rect.width() - 1.0).abs() < 1e-3 && (rect.height() - 1.0).abs() < 1e-3, "one screen pixel: {rect:?}");
             pixels.insert(rect.min.x.round() as i32, quad[0].color);
@@ -96,7 +96,7 @@ fn dashed_guides_alternate_every_screen_pixel_with_the_image_on_the_canvas_and_b
     let mut app = app_with_guide(GuideLineStyle::Dashed);
     let pixels = dash_pixels(&draw(&mut app));
     let on_canvas = |x: i32| (CANVAS_X[0] as i32 + 1..CANVAS_X[1] as i32 - 1).contains(&x);
-    let on_pasteboard = |x: i32| x < CANVAS_X[0] as i32 - 1 || x >= CANVAS_X[1] as i32 + 1;
+    let on_pasteboard = |x: i32| x < CANVAS_X[0] as i32 - 1 || x > CANVAS_X[1] as i32;
     let canvas_ink: Vec<i32> = pixels
         .iter()
         .filter(|(x, _)| on_canvas(**x))

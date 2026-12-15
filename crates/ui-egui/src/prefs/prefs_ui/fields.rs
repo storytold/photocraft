@@ -358,22 +358,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         r.label("Use Paintbrush Tip to Erase While Using a Stylus Eraser")
             .help("With a pen tablet, use the active paintbrush tip when erasing with the stylus eraser end.")
     });
-    // Preferences › Tools (#18997): the reference application's Options box with its labels, the rows in the field
-    // order of `prefs::Tools` down the left column and Zoom Clicked Point to Center in the right one; the Zoom with
-    // Scroll Wheel, Animated Zoom and Zoom Resizes Windows rows stay on General. Show Transformation Values stands below
-    // the box, and PhotoCraft's own rows follow in a group of their own.
-    for (key, label) in TOOLS_OPTIONS {
-        tweak(&mut rules, &format!("tools.{key}"), |r| r.label(label).group(TOOLS_OPTIONS_GROUP));
-    }
-    tweak(&mut rules, "tools.zoomClickedPointToCenter", |r| r.second_column());
-    tweak(&mut rules, TRANSFORMATION_VALUES, |r| {
-        r.label("Show Transformation Values").choices(&TRANSFORMATION_CHOICES).untitled_group("transformation values")
-    });
-    for key in TOOLS_OWN {
-        tweak(&mut rules, &format!("tools.{key}"), |r| r.group(TOOLS_OWN_GROUP));
-    }
-    // Enable Gestures on Tools is the one place of the touch gestures setting.
-    tweak(&mut rules, TOUCH_GESTURES, |r| r.hidden());
+    tools_page(&mut rules);
     // Preferences › Type (#17392): the reference application's labels in its order (the field order of
     // `prefs::TypePrefs`) inside Type Options, each with its hover text; PhotoCraft's own font menu rows after them,
     // and the display-only text engine note last.
@@ -390,13 +375,6 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     // off. The rows the app draws itself (Pressure Curve) put their tips on their own controls.
     for (key, text) in TOOLS_HELP {
         tweak(&mut rules, &format!("tools.{key}"), |r| r.help(text));
-    }
-    // WinTab is a Windows-only opt-in, read when the app starts. Its check box stands in for the stored choice.
-    tweak(&mut rules, TABLET_INPUT, |r| r.hidden());
-    if cfg!(target_os = "windows") {
-        tweak(&mut rules, USE_WIN_TAB, |r| r.restart());
-    } else {
-        tweak(&mut rules, USE_WIN_TAB, |r| r.hidden());
     }
 
     // Rows the app draws itself (`PrefsCustom`).
@@ -495,6 +473,31 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     tweak(&mut rules, QUIET_MODE, |r| r.label("Enable quiet mode").group("Notifications").custom_rows());
     tweak(&mut rules, RICH_TOOLTIPS, |r| r.label("Rich Tooltips").group("Notifications").custom_rows());
     rules.into_values().collect()
+}
+
+/// Preferences › Tools' rows (#18997, #18999): labels, groups, columns and the Use WinTab stand-in.
+fn tools_page(rules: &mut BTreeMap<String, SettingRule>) {
+    // Preferences › Tools (#18997): the reference application's Options box with its labels, the rows in the field
+    // order of `prefs::Tools` down the left column and Zoom Clicked Point to Center in the right one; the Zoom with
+    // Scroll Wheel, Animated Zoom and Zoom Resizes Windows rows stay on General. Show Transformation Values stands below
+    // the box, and PhotoCraft's own rows follow in a group of their own.
+    for (key, label) in TOOLS_OPTIONS {
+        tweak(rules, &format!("tools.{key}"), |r| r.label(label).group(TOOLS_OPTIONS_GROUP));
+    }
+    tweak(rules, "tools.zoomClickedPointToCenter", |r| r.second_column());
+    tweak(rules, TRANSFORMATION_VALUES, |r| r.label("Show Transformation Values").choices(&TRANSFORMATION_CHOICES).untitled_group("transformation values"));
+    for key in TOOLS_OWN {
+        tweak(rules, &format!("tools.{key}"), |r| r.group(TOOLS_OWN_GROUP));
+    }
+    // Enable Gestures on Tools is the one place of the touch gestures setting.
+    tweak(rules, TOUCH_GESTURES, |r| r.hidden());
+    // WinTab is a Windows-only opt-in, read when the app starts. Its check box stands in for the stored choice.
+    tweak(rules, TABLET_INPUT, |r| r.hidden());
+    if cfg!(target_os = "windows") {
+        tweak(rules, USE_WIN_TAB, |r| r.restart());
+    } else {
+        tweak(rules, USE_WIN_TAB, |r| r.hidden());
+    }
 }
 
 /// The group of the Tools page's reference rows (#18997).

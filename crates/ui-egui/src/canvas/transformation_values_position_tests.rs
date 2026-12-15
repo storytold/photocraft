@@ -75,10 +75,13 @@ fn near(got: f32, want: f32) -> bool {
     (got - want).abs() <= 2.0
 }
 
+/// The box's two edges nearest the pointer, from the pointer.
+type Edges = fn(Rect, Pos2) -> [f32; 2];
+
 #[test]
 fn each_corner_puts_the_move_readout_where_the_reference_application_measured_it() {
     // (value, edge across from the pointer, edge up or down from it): the box's near edges, as measured.
-    let cases: [(Option<&str>, fn(Rect, Pos2) -> [f32; 2], [f32; 2]); 5] = [
+    let cases: [(Option<&str>, Edges, [f32; 2]); 5] = [
         (None, |r, at| [r.left() - at.x, r.bottom() - at.y], [17.0, -16.0]),
         (Some("topRight"), |r, at| [r.left() - at.x, r.bottom() - at.y], [17.0, -16.0]),
         (Some("topLeft"), |r, at| [r.right() - at.x, r.bottom() - at.y], [-15.0, -16.0]),
