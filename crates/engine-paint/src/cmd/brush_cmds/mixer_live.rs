@@ -6,12 +6,16 @@ use super::{
 };
 use photocraft_color::{PixelFormat, SampleType};
 use photocraft_doc::{Document, LayerContent, LayerId};
-use photocraft_paint::dynamics::{DabGenerator, apply_pose};
+use photocraft_paint::dynamics::{DabGenerator, resolve_no_pen};
 use photocraft_paint::mixer::{MixerState, apply_mixer_dab_region};
 use photocraft_paint::retouch::{Region, mix_back};
 use photocraft_paint::{BrushContext, Dab};
 use std::collections::BTreeSet;
 use std::sync::Arc;
+
+#[cfg(test)]
+#[path = "../../mixer_alt_click_empty_tests.rs"]
+mod mixer_alt_click_empty_tests;
 
 const CMD: &str = "paint.mixerBrush";
 const MAX_TILES: usize = 256;
@@ -132,6 +136,7 @@ pub struct LiveMixer {
     cmyk: Option<Arc<photocraft_color::convert::CmykSpace>>,
     original: Arc<Document>,
     points: Vec<StrokePoint>,
+    point_bounds: crate::retouch_cmds::PointBounds,
     original_state: MixerState,
 }
 
@@ -166,6 +171,8 @@ impl LiveMixer {
         }
         let points = parse_points(p, CMD)?;
         let brush = resolve_brush(s, p, CMD)?;
+        // Dabs are tiled, but a stroke far beyond the canvas still means an unbounded dab count (#8666).
+        crate::retouch_cmds::reject_huge_stroke(CMD, &Stroke { brush: brush.clone(), points: points.clone() })?;
         let bm = &brush.mixer;
         let settings = MixerSettings {
             wet: pct(p, "wet", bm.wet * 100.0),
@@ -245,6 +252,7 @@ impl LiveMixer {
             cmyk: doc_cmyk_space(s),
             original: s.active().ok_or(EngineError::NoDocument)?.doc.clone(),
             points: Vec::new(),
+            point_bounds: crate::retouch_cmds::PointBounds::EMPTY,
             original_state: s.tools.mixer.clone(),
         };
         Ok((live, points))
@@ -266,6 +274,13 @@ impl LiveMixer {
         if self.core.preview_limits && self.points.len().saturating_add(points.len()) > 65_536 {
             return Err(bad(CMD, "stroke exceeds 65536 recorded input samples"));
         }
+        // A live stroke grows after it starts: admit the grown box before anything is mutated (#8666).
+        if !points.is_empty() {
+            let mut grown = self.point_bounds;
+            grown.add(points);
+            grown.reject_huge(CMD, &self.core.ctx.brush)?;
+            self.point_bounds = grown;
+        }
         let cmyk = self.cmyk.clone();
         photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
             let old_tail = self.tail;
@@ -274,10 +289,8 @@ impl LiveMixer {
                 // Bound each temporary dab batch without rejecting sparse mouse events or
                 // long Shift-click lines. Live and recorded replay use identical interpolation.
                 let mut point = *point;
-                if !self.core.ctx.brush.pose.override_pressure && !point.pressure_present {
-                    let posed = apply_pose(&self.core.ctx.brush, point);
-                    point.pressure = posed.pressure;
-                    point.pressure_present = posed.pressure_present;
+                if !point.pressure_present {
+                    point = resolve_no_pen(&self.core.ctx.brush, point);
                 }
                 let start = self.core.last.unwrap_or(point);
                 let steps = ((point.x - start.x).hypot(point.y - start.y) / 2048.0).ceil().max(1.0) as usize;
@@ -402,7 +415,10 @@ pub(super) fn run(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(damage_json(s, damage))
 }
 
-/// Sampling changes only session tool state, never document pixels or document Undo.
+/// Sampling loads the session's tool state and never changes document pixels. A load adds one
+/// "Mixer Brush" history state with the pixels as they are, as the reference's ⌥-click does
+/// (#11954); a failed sample adds none. Over a floating selection the move is dropped first as its
+/// own state, so a load then adds two: the move, then "Mixer Brush".
 pub(super) fn sample(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("points").and_then(Value::as_array).is_some_and(|v| v.len() != 1) {
         return Err(bad("brush.mixer.sample", "exactly one sample point is required"));
@@ -479,12 +495,26 @@ pub(super) fn sample(s: &mut Session, p: &Value) -> Result<Value> {
         average[3] += c[3];
     }
     if average[3] <= 0.0 {
-        return Err(bad("brush.mixer.sample", "the sampled area contains no paint; the previous brush load is unchanged"));
+        // With Load after each stroke off an empty Alt+click is not measured: keep the refusal.
+        if !brush.mixer.load_after_stroke {
+            return Err(bad("brush.mixer.sample", "the sampled area contains no paint; the previous brush load is unchanged"));
+        }
+        // An empty sample empties the brush like Clean Brush. Its transparent tip image stays
+        // as the spatial load, so the automatic Load reloads it (painting nothing) until a new
+        // foreground colour or Load Brush.
+        s.tools.mixer.clean();
+        s.tools.mixer.spatial = Some(load);
+        s.tools.mixer.color = Some(s.tools.foreground);
+        return Ok(json!({"width":64,"height":64,"color":null}));
     }
     for k in 0..3 {
         average[k] /= average[3];
     }
     average[3] = 1.0;
+    // A floating selection's move is dropped as its own state first, so the load's state comes
+    // after it and Undo steps back over the load before the move.
+    crate::float_cmds::drop_floating(s)?;
+    s.edit("Mixer Brush", |_, _| Ok(()))?;
     s.tools.mixer.load(average);
     s.tools.mixer.spatial = Some(load);
     s.tools.mixer.pickup = None;

@@ -209,6 +209,9 @@ sync_github_name = true
 [people.00xJS]
 sync_github_name = true
 
+[people.pivattogui]
+sync_github_name = true
+
 [people.guillehr2]
 real_name = "Guillem Hermida"
 sync_github_name = true
@@ -375,3 +378,7 @@ display_name = "mexicann"
 
 [people.webglobepl]
 real_name = "Maciej Malinowski"
+
+[people.Hamza0101]
+real_name = "Hamza Naveed"
+display_name = "Hamza0101"

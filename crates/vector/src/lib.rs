@@ -101,6 +101,16 @@ enum MaskGeometry {
     Path(Rasterizer),
 }
 
+/// Bytes a feathered fill's dense coverage plane and blur may hold: three `f32` planes over the
+/// fill's area, as the compositor charges a feathered vector mask.
+const MAX_FEATHER_WORKING_BYTES: u64 = 512 << 20;
+
+/// Whether a `w` x `h` feathered plane fits the feather's working budget (`MAX_FEATHER_WORKING_BYTES`);
+/// a fill whose plane does not is rendered with a hard edge.
+pub fn fits_feather_budget(w: usize, h: usize) -> bool {
+    (w as u64).checked_mul(h as u64).and_then(|px| px.checked_mul(3 * size_of::<f32>() as u64)).is_some_and(|b| b <= MAX_FEATHER_WORKING_BYTES)
+}
+
 /// A vector mask's immutable geometry and density, reusable across render rectangles.
 pub struct CompiledVectorMask {
     geometry: MaskGeometry,
@@ -252,10 +262,23 @@ pub fn coverage_surface(r: &Rasterizer, format: PixelFormat, clip: Rect) -> Surf
     s
 }
 
+/// Colours a caller computes for a fill this crate cannot render alone: a pattern, whose
+/// pixels live in the document's pattern table above this crate.
+pub trait PaintSource: Send + Sync + std::fmt::Debug {
+    /// Straight RGBA at the document point `(x, y)` (a pixel centre).
+    fn at(&self, x: f64, y: f64) -> [f32; 4];
+}
+
+/// Resolves a fill to a [`Paint`] given the shape's frame (`x0, y0, x1, y1`, the path's control
+/// bounds); `None` keeps [`Paint::from_fill`].
+pub type PaintResolver<'a> = &'a dyn Fn(&Fill, (f64, f64, f64, f64)) -> Option<Paint>;
+
 /// Colour source for fills and strokes.
 #[derive(Clone, Debug)]
 pub enum Paint {
     None,
+    /// Colours from the caller ([`PaintSource`]).
+    Source(std::sync::Arc<dyn PaintSource>),
     /// Straight RGBA.
     Solid([f32; 4]),
     /// Straight CMYK and a separate alpha.
@@ -284,8 +307,8 @@ impl Paint {
     /// gradient field is honoured (midpoints, opacity stops, centre offset, dither, unsorted
     /// stops), rendering the same pixels as the compositor's fill layers; the parity tests in
     /// `photocraft-compose` (which this crate cannot depend on) keep the two in step. Pattern
-    /// fills are not rendered (transparent): they need the document's pattern table, which
-    /// lives above this crate.
+    /// fills are transparent here: they need the document's pattern table, which lives above
+    /// this crate, so the caller resolves them ([`CompiledShape::with_paints`]).
     pub fn from_fill(f: &Fill, bounds: (f64, f64, f64, f64), canvas: (f64, f64, f64, f64)) -> Paint {
         let rgba = |c: &photocraft_color::Color| {
             let v = c.to_rgb();
@@ -322,6 +345,7 @@ impl Paint {
     pub fn at(&self, x: f64, y: f64) -> [f32; 4] {
         match self {
             Paint::None => [0.0; 4],
+            Paint::Source(source) => source.at(x, y),
             Paint::Solid(c) => *c,
             Paint::Cmyk(inks, alpha) => {
                 let [r, g, b] = photocraft_color::convert::cmyk_to_rgb(*inks);
@@ -334,6 +358,20 @@ impl Paint {
                     dither(&mut c, x.floor() as i32, y.floor() as i32);
                 }
                 c
+            }
+        }
+    }
+    /// The most alpha the paint has anywhere (an upper bound; dither moves only the colour).
+    fn max_alpha(&self) -> f32 {
+        match self {
+            Paint::None => 0.0,
+            Paint::Source(_) => 1.0,
+            Paint::Solid(c) => c[3],
+            Paint::Cmyk(_, alpha) => *alpha,
+            Paint::Gradient { stops, opacity_stops, .. } => {
+                let colour = stops.iter().map(|s| s.1[3]).fold(0.0, f32::max);
+                let opacity = if opacity_stops.is_empty() { 1.0 } else { opacity_stops.iter().map(|s| s.1).fold(0.0, f32::max) };
+                colour * opacity
             }
         }
     }
@@ -363,7 +401,8 @@ fn gradient_units(angle: f64, w: f64, h: f64) -> (f64, f64) {
 /// compositor shares.
 fn gradient_layout(style: GradientStyle, angle: f32, scale: f32, offset: (f32, f32), frame: (f64, f64, f64, f64)) -> (f32, f32, (f32, f32)) {
     let unchanged = (angle, scale, offset);
-    if !matches!(style, GradientStyle::Linear | GradientStyle::Reflected)
+    // Shape Burst reads as Linear anywhere but in a stroke.
+    if !matches!(style, GradientStyle::Linear | GradientStyle::ShapeBurst | GradientStyle::Reflected)
         || !angle.is_finite()
         || !scale.is_finite()
         || !offset.0.is_finite()
@@ -423,7 +462,7 @@ fn gradient_t(style: GradientStyle, angle: f32, scale: f32, reverse: bool, offse
     let (chord, len) = (chord * f64::from(scale.max(1e-3)), len * f64::from(scale.max(1e-3)));
     let corner = 0.5 * (c - s);
     let mut t = match style {
-        GradientStyle::Linear => (along - corner) / chord + 0.5,
+        GradientStyle::Linear | GradientStyle::ShapeBurst => (along - corner) / chord + 0.5,
         GradientStyle::Reflected => ((along - corner) / (chord / 2.0)).abs(),
         GradientStyle::Radial => dx.hypot(dy) / (len / 2.0),
         GradientStyle::Diamond => (along.abs() + across.abs()) / (len / 2.0),
@@ -534,6 +573,12 @@ impl FillCoverage {
         let outside = far.first().copied().unwrap_or(0.0);
         let region = feather::path_area(&shape.path, sigma).intersect(&canvas);
         let (w, h) = (region.width() as usize, region.height() as usize);
+        // The plane spans the path's whole bounds, so a few distant contours can make it
+        // canvas-sized; with the blur's line buffers it is held at once. Same budget as the
+        // compositor's feathered vector masks (`photocraft-compose::masks::build_mask`).
+        if !fits_feather_budget(w, h) {
+            return FillCoverage::Dense(area.clone(), density);
+        }
         let mut values = Vec::new();
         if values.try_reserve_exact(w.saturating_mul(h)).is_err() {
             // Too large to blur: keep the edge hard rather than fail the render.
@@ -609,6 +654,12 @@ impl CompiledShape {
     /// instead of its stored path: every renderer (layer caches, the compositor's fill/stroke
     /// split, previews, extents) compiles shapes here, so they all agree.
     pub fn with_frames(shape: &ShapeLayer, tol: f64, coverage: Rect, gradient_frame: Rect) -> Self {
+        Self::with_paints(shape, tol, coverage, gradient_frame, &|_, _| None)
+    }
+
+    /// [`CompiledShape::with_frames`] with the fill and stroke paints that `resolve` gives (a
+    /// pattern from the document's table) in place of [`Paint::from_fill`]'s.
+    pub fn with_paints(shape: &ShapeLayer, tol: f64, coverage: Rect, gradient_frame: Rect, resolve: PaintResolver<'_>) -> Self {
         let aligned = align_edges::aligned_shape(shape, tol);
         let shape = aligned.as_ref().unwrap_or(shape);
         let pb = shape.path.control_bounds().unwrap_or((0.0, 0.0, 0.0, 0.0));
@@ -619,7 +670,7 @@ impl CompiledShape {
         let fill = shape.fill.as_ref().map(|f| {
             let coverage = FillCoverage::new(shape, &area, coverage);
             bounds = coverage.bounds();
-            (coverage, Paint::from_fill(f, pb, cb))
+            (coverage, resolve(f, pb).unwrap_or_else(|| Paint::from_fill(f, pb, cb)))
         });
         let all_closed = shape.path.subpaths.iter().all(|s| s.closed);
         let mut align = None;
@@ -636,7 +687,7 @@ impl CompiledShape {
                 (Some(a), Some(b)) => Some(a.union(&b)),
                 (a, b) => a.or(b),
             };
-            (r, Paint::from_fill(&s.paint, pb, cb), s.opacity.clamp(0.0, 1.0))
+            (r, resolve(&s.paint, pb).unwrap_or_else(|| Paint::from_fill(&s.paint, pb, cb)), s.opacity.clamp(0.0, 1.0))
         });
         if shape.path.inverted && shape.fill.is_some() {
             bounds = Some(Rect::new(i32::MIN / 4, i32::MIN / 4, i32::MAX / 4, i32::MAX / 4));
@@ -708,7 +759,8 @@ impl CompiledShape {
         let native_cmyk = format.mode == ColorMode::Cmyk
             && (self.fill.as_ref().is_some_and(|(_, paint)| matches!(paint, Paint::Cmyk(..)))
                 || self.stroke.as_ref().is_some_and(|(_, paint, _)| matches!(paint, Paint::Cmyk(..))));
-        render_bands(&mut s, area, &|band| {
+        let space = photocraft_color::convert::active_cmyk_space();
+        let render = |band| {
             if native_cmyk {
                 let mut cmyka = self.render_components(band, Paint::cmyka_at);
                 for pixel in &mut cmyka {
@@ -728,15 +780,45 @@ impl CompiledShape {
             }
             let alpha = format.alpha;
             band_tiles(band, &vals, ch, |px| if alpha { px[ch - 1] > 0.0 } else { px.iter().any(|v| *v != 0.0) })
-        });
+        };
+        // A band's RGB↔CMYK conversions run on workers that do not inherit the document profile.
+        render_bands(&mut s, area, &|band| photocraft_color::convert::with_cmyk_space(space.as_ref(), || render(band)));
         s
     }
+}
+
+/// Whether `shape` can draw anything a document of sample type `sample` stores: false when its fill and
+/// stroke paints are clear, or together so faint that every pixel's alpha rounds to zero there (the
+/// alpha [`Surface::covered_bounds`] reads). Decided from the paints alone, without building the
+/// shape's coverage or blurring its feather.
+pub fn shape_may_draw(shape: &ShapeLayer, sample: photocraft_color::SampleType) -> bool {
+    let none = (0.0, 0.0, 0.0, 0.0);
+    let fill = shape.fill.as_ref().map_or(0.0, |f| Paint::from_fill(f, none, none).max_alpha());
+    let stroke = shape
+        .stroke
+        .as_ref()
+        .filter(|s| s.width > 0.0 && s.opacity > 0.0)
+        .map_or(0.0, |s| Paint::from_fill(&s.paint, none, none).max_alpha() * s.opacity.clamp(0.0, 1.0));
+    // The stroke composites over the fill (in the renderer's order), so a pixel holds at most both
+    // together. The margin keeps the bound above float rounding the render adds (a blurred feather's
+    // coverage can pass 1 by an ulp): a bound too high only renders a probe that finds nothing.
+    let (fill, stroke) = (fill.clamp(0.0, 1.0), stroke.clamp(0.0, 1.0));
+    let alpha = (stroke + fill * (1.0 - stroke)) * 1.001;
+    let format = PixelFormat::new(ColorMode::Grayscale, sample, true);
+    let mut px = vec![0u8; format.bytes_per_pixel()];
+    photocraft_raster::encode_pixel(&format, &[0.0, alpha], &mut px);
+    px.get(format.bytes_per_pixel() - sample.bytes()..).is_some_and(|a| a.iter().any(|&b| b != 0))
 }
 
 /// Renders a shape layer's appearance (fill, then stroke over it) in `format`, clipped to
 /// `clip` — the canvas, which also lays out gradients whose fill is not aligned with the layer.
 pub fn render_shape(shape: &ShapeLayer, format: PixelFormat, clip: Rect) -> Surface {
-    CompiledShape::new(shape, DEFAULT_TOLERANCE, clip).render(format, clip)
+    render_shape_with(shape, format, clip, &|_, _| None)
+}
+
+/// [`render_shape`] with the paints `resolve` gives ([`CompiledShape::with_paints`]).
+pub fn render_shape_with(shape: &ShapeLayer, format: PixelFormat, clip: Rect, resolve: PaintResolver<'_>) -> Surface {
+    CompiledShape::with_paints(shape, DEFAULT_TOLERANCE, clip, clip, resolve).render(format, clip)
 }
 
 #[cfg(test)]
