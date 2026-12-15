@@ -130,3 +130,17 @@ fn remembered_separations_open_as_managed_colors_only_on_a_non_cmyk_document() {
         assert_eq!(fields(&h, id)["printerProfile"], photocraft_engine::print_cmds::DEFAULT_PRINTER_PROFILE, "{mode}");
     }
 }
+
+/// #19048: an untagged document that is not Lab names itself untagged, as the status bar does,
+/// not by its bare mode name.
+#[test]
+fn document_profile_says_untagged_for_an_untagged_rgb_cmyk_or_gray_document() {
+    for (mode, bare, expected) in [("rgb", "RGB", "Untagged RGB"), ("cmyk", "CMYK", "Untagged CMYK"), ("grayscale", "Gray", "Untagged Gray")] {
+        let (app, _) = app_with_document(json!({"width": 120, "height": 80, "mode": mode, "profile": "none"}), None);
+        assert!(app.session.active().is_some_and(|state| state.doc.icc_profile.is_none()), "{mode}");
+        let h = harness(app);
+        assert!(h.query_all_by_label(PROFILE).next().is_some(), "{mode}");
+        assert!(text_y(&h, expected).is_some(), "{mode}: the Document Profile reads {expected}");
+        assert!(text_y(&h, bare).is_none(), "{mode}: the Document Profile is not the bare mode name {bare}");
+    }
+}
