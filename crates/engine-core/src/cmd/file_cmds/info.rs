@@ -653,29 +653,18 @@ pub fn file_info_preview(xmp: Option<&str>, info: &Value) -> String {
 
 /// The all-or-nothing packet the Raw Data page can display, or the same validation failure as OK.
 pub fn checked_file_info_preview(xmp: Option<&str>, info: &Value) -> Result<String> {
-    let updated = prepare_file_info(xmp, info)?;
-    if let Some(stored) = xmp
-        && rdf_end_tag(stored).is_none()
-        && !stored.trim().is_empty()
-        && !edits_file_info(&read_file_info(xmp), info)
-    {
-        return Ok(stored.to_owned());
+    if let Some(updated) = prepare_file_info(xmp, info)? {
+        return Ok(updated);
     }
-    Ok(updated.unwrap_or_else(|| write_file_info(xmp, info)))
+    // No prepared edit means OK will leave the original untouched. Raw Data still
+    // shows a starting packet for a document without meaningful XMP.
+    Ok(xmp.filter(|stored| !stored.trim().is_empty()).unwrap_or(EMPTY_PACKET).to_owned())
 }
 
-/// Whether `info` changes any File Info field of `cur` ([`read_file_info`]), as [`write_file_info`]
-/// sees a change: a field differs from its stored value. The dialog submits all fields, including
-/// unchanged ones, and its keywords as one `; `-separated text, which counts as unchanged when it
-/// is the stored keywords joined as the dialog shows them or lists the same keywords.
-fn edits_file_info(cur: &Value, info: &Value) -> bool {
-    let unchanged_keywords = |v: &Value, stored: &Value| {
-        let joined = stored.as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; "));
-        (v.as_str().is_some() && v.as_str() == joined.as_deref()) || field_values("Bag", v) == field_values("Bag", stored)
-    };
-    cur.as_object().is_some_and(|fields| {
-        fields.iter().any(|(key, value)| info.get(key).is_some_and(|v| if key == "keywords" { !unchanged_keywords(v, value) } else { v != value }))
-    })
+/// An unchanged dialog keyword display can be a string even though the packet stores a Bag.
+fn same_keywords(value: &Value, stored: &Value) -> bool {
+    let joined = stored.as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; "));
+    (value.as_str().is_some() && value.as_str() == joined.as_deref()) || field_values("Bag", value) == field_values("Bag", stored)
 }
 
 /// The values [`write_file_info`] writes for a field of `kind` (`Alt`, `Seq`, `Bag` or plain) given
@@ -757,9 +746,20 @@ fn prepare_file_info(xmp: Option<&str>, p: &Value) -> Result<Option<String>> {
     let keys = ["title", "author", "authorTitle", "description", "keywords", "copyright", "copyrightStatus", "copyrightUrl"];
     let media = media::edits(p)?;
     let current = read_file_info(xmp);
-    let basic_changed = keys.iter().any(|key| p.get(key).is_some_and(|v| current.get(key) != Some(v)));
+    let basic: serde_json::Map<_, _> = keys
+        .into_iter()
+        .filter_map(|key| {
+            let value = p.get(key)?;
+            let unchanged = if key == "keywords" && xmp.is_some_and(|stored| !stored.trim().is_empty()) {
+                current.get(key).is_some_and(|stored| same_keywords(value, stored))
+            } else {
+                current.get(key) == Some(value)
+            };
+            (!unchanged).then(|| (key.to_owned(), value.clone()))
+        })
+        .collect();
     let media_packet = media::rewrite(xmp.unwrap_or_default(), &media)?;
-    if basic_changed { Ok(Some(write_file_info(media_packet.as_deref().or(xmp), p))) } else { Ok(media_packet) }
+    if basic.is_empty() { Ok(media_packet) } else { Ok(Some(write_file_info(media_packet.as_deref().or(xmp), &Value::Object(basic)))) }
 }
 
 pub(super) fn file_info(s: &mut Session, p: &Value) -> Result<Value> {

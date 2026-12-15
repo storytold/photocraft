@@ -120,3 +120,30 @@ fn file_info_media_noop_does_not_create_xmp_and_edit_works_without_packet() {
     assert!(s.undo());
     assert_eq!(document(&s).metadata.xmp, None);
 }
+
+#[test]
+fn file_info_media_artist_preview_matches_ok_for_a_self_closing_rdf_root() {
+    let packet = r#"<r:RDF xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#"/>"#;
+    for initial in [Some(packet), Some("  \n"), None] {
+        let mut session = with_packet(initial);
+        let edit = json!({"artist": "Synthetic Ensemble"});
+        let preview = checked_file_info_preview(initial, &edit).unwrap();
+        assert_eq!(document(&session).metadata.xmp.as_deref(), initial, "preview never writes");
+        assert_eq!(session.execute("file.fileInfo", edit).unwrap()["artist"], "Synthetic Ensemble");
+        assert_eq!(document(&session).metadata.xmp.as_deref(), Some(preview.as_str()));
+    }
+}
+
+#[test]
+fn file_info_media_artist_edit_preserves_an_unchanged_keyword_draft() {
+    let stored = r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dc="http://purl.org/dc/elements/1.1/"><rdf:Description rdf:about=""><dc:subject><rdf:Bag><rdf:li>Harbor, East</rdf:li><rdf:li>Night</rdf:li></rdf:Bag></dc:subject></rdf:Description></rdf:RDF>"#;
+    assert_eq!(read_file_info(Some(stored))["keywords"], json!(["Harbor, East", "Night"]));
+    let mut session = with_packet(Some(stored));
+    let edit = json!({"artist": "Synthetic Ensemble", "keywords": "Harbor, East; Night"});
+    let preview = checked_file_info_preview(Some(stored), &edit).unwrap();
+    assert_eq!(read_file_info(Some(&preview))["keywords"], json!(["Harbor, East", "Night"]));
+    let accepted = session.execute("file.fileInfo", edit).unwrap();
+    assert_eq!(accepted["artist"], "Synthetic Ensemble");
+    assert_eq!(accepted["keywords"], json!(["Harbor, East", "Night"]));
+    assert_eq!(document(&session).metadata.xmp.as_deref(), Some(preview.as_str()));
+}
