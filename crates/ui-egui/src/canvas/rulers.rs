@@ -130,11 +130,13 @@ pub(crate) fn texts(app: &PhotocraftApp, idx: usize) -> Option<(RulerText, Ruler
 /// The rulers of document `host.idx`'s canvas, which the canvas shows along its top and left edges while View >
 /// Rulers is on: the view lies inside them. `zero` holds the zero point they edit; the document's own is set here.
 /// Only the active document's canvas takes the pointer. [`run_rulers`] runs what they reported.
+/// A right-click on the corner opens no menu (either ruler still opens the units menu), and the pointer over the
+/// rulers and the corner is the plain arrow, as in the reference application (#19590).
 pub(crate) fn strips<'a>(app: &PhotocraftApp, host: CanvasHost, zero: &'a mut Point) -> Option<Rulers<'a>> {
     let doc = app.session.documents().get(host.idx)?.doc.clone();
     *zero = Point::new(doc.ruler_origin[0], doc.ruler_origin[1]);
     let primary = app.session.active_index() == Some(host.idx);
-    app.ui.extras.rulers.then(|| Rulers::new("Rulers", Bind::bound(zero)).interactive(primary).units(&UNIT_KINDS[..]))
+    app.ui.extras.rulers.then(|| Rulers::new("Rulers", Bind::bound(zero)).interactive(primary).units(&UNIT_KINDS[..]).corner_menu(false).arrow_pointer(true))
 }
 
 /// The view extras of document `host.idx`'s canvas, in the canvas body after the selection overlay and before the
