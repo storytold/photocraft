@@ -226,6 +226,7 @@ layer.fill.solidColor.set
 layer.fill.pattern.set
 type.create
 type.edit
+type.editStep
 type.setStyle
 type.rasterize
 type.info
@@ -366,6 +367,7 @@ paint.backgroundEraser
 brush.presets.importAbr
 brush.presets.importImage
 gradient.presets.importGrd
+gradient.presets.exportGrd
 style.presets.importAsl
 style.presets.exportAsl
 actions.replace

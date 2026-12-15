@@ -4,14 +4,15 @@
 use egui::accesskit::Role;
 use egui::vec2;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 use crate::PhotocraftApp;
+use crate::canvas::document_display::active_view;
 use crate::state::Tool;
 
-fn harness() -> Harness<'static, Box<PhotocraftApp>> {
-    let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(move |cc| {
+fn harness(step_dt: f32) -> Harness<'static, Box<PhotocraftApp>> {
+    let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_max_steps(64).with_step_dt(step_dt).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
         app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
@@ -50,7 +51,7 @@ fn view(h: &Harness<'_, Box<PhotocraftApp>>) -> (f32, [f32; 2]) {
 /// `options_bar_field_wheel_focus_tests`).
 #[test]
 fn the_wheel_over_a_clicked_field_steps_it() {
-    let mut h = harness();
+    let mut h = harness(0.25);
     let before = view(&h);
     field(&h, "10 %").click();
     h.run();
@@ -63,24 +64,40 @@ fn the_wheel_over_a_clicked_field_steps_it() {
     assert_eq!(view(&h), before, "the canvas didn't move");
 }
 
-/// Frames a wheel event gets to play out (0.25 s each, the harness's default step). egui's wheel smoothing reaches
-/// 90 % in 0.1 s and takes the rest under one point at once, so the smoothed tail of a notch (about 50 points) ends
-/// within three frames even at a 0.1 s step; four leave one to spare: the view after
-/// them is the one the old forty left.
-const TAIL_STEPS: usize = 4;
+/// Find the same control by name, even if a regression changes its value.
+fn smoothing<'a>(h: &'a Harness<'_, Box<PhotocraftApp>>) -> egui_kittest::Node<'a> {
+    h.query_all_by_role(Role::SpinButton)
+        .find(|n| n.accesskit_node().label().is_some_and(|label| label.trim_end_matches(':') == "Smoothing"))
+        .expect("Brush Smoothing field")
+}
 
-/// How far a wheel of `delta` lines with `modifiers` over the canvas moves the view, a Smoothing
-/// field focused or not, once egui's smoothed scroll has run out. The field isn't stepped.
-fn canvas_pan(focus: bool, delta: egui::Vec2, modifiers: egui::Modifiers) -> (f32, [f32; 2]) {
-    let mut h = harness();
-    if focus {
-        field(&h, "10 %").click();
+type View = (f32, [f32; 2]);
+
+/// Observe the host camera after the event frame and again after idle frames.
+fn canvas_wheel(focused: bool, delta: egui::Vec2, modifiers: egui::Modifiers) -> (View, View) {
+    let mut h = harness(1.0 / 60.0);
+    if focused {
+        smoothing(&h).click();
         h.run();
     }
-    let canvas = egui::pos2(640.0, 500.0);
+    let canvas = active_view(h.state()).expect("the document canvas is shown").rect.center();
     h.hover_at(canvas);
     h.run_steps(1);
+
+    let initial_value = smoothing(&h).value();
+    assert!(initial_value.is_some(), "Smoothing exposes its value");
+    let check_field = |h: &Harness<'_, Box<PhotocraftApp>>| {
+        let node = smoothing(h);
+        assert_eq!(node.is_focused(), focused, "{delta:?} {modifiers:?}: keyboard focus under the canvas pointer");
+        assert_eq!(node.value(), initial_value, "{delta:?} {modifiers:?}: the canvas wheel did not step Smoothing");
+    };
+    check_field(&h);
+
     let before = view(&h);
+    let relative = |h: &Harness<'_, Box<PhotocraftApp>>| {
+        let after = view(h);
+        (after.0 / before.0, [after.1[0] - before.1[0], after.1[1] - before.1[1]])
+    };
     h.event(egui::Event::MouseWheel {
         source: egui::MouseWheelSource::Unknown,
         unit: egui::MouseWheelUnit::Line,
@@ -88,21 +105,34 @@ fn canvas_pan(focus: bool, delta: egui::Vec2, modifiers: egui::Modifiers) -> (f3
         phase: egui::TouchPhase::Move,
         modifiers,
     });
-    h.run_steps(TAIL_STEPS);
-    assert!(h.query_all_by_role(Role::SpinButton).any(|n| n.value().as_deref() == Some("10 %")), "focus {focus}: the field wasn't stepped");
-    let after = view(&h);
-    (after.0 / before.0, [after.1[0] - before.1[0], after.1[1] - before.1[1]])
+    h.run_steps(1);
+    check_field(&h);
+    let first = relative(&h);
+    // Verify the host retains the camera after frames with no further wheel input.
+    for _ in 0..4 {
+        h.run_steps(1);
+        check_field(&h);
+    }
+    (first, relative(&h))
 }
 
-/// The wheel a focused field leaves to the view moves it as far as with no field focused: its
-/// smoothed tail isn't cut off (⌘/Ctrl + wheel, and a plain sideways trackpad swipe).
+fn close(a: View, b: View) -> bool {
+    (a.0 - b.0).abs() < 1e-3 && (0..2).all(|k| (a.1[k] - b.1[k]).abs() < 0.5)
+}
+
+/// A focused options-bar field leaves modified wheel and sideways pan to the canvas.
+/// Craft's canvas handles these line gestures immediately; the app must also persist the new view.
 #[test]
 fn the_view_keeps_its_whole_wheel_while_a_field_is_focused() {
     for (delta, m) in [(vec2(0.0, -1.0), egui::Modifiers::COMMAND), (vec2(0.0, -1.0), egui::Modifiers::CTRL), (vec2(-1.0, 0.0), egui::Modifiers::NONE)] {
-        let free = canvas_pan(false, delta, m);
-        assert!(free != (1.0, [0.0, 0.0]), "{delta:?} {m:?}: the wheel moves the view");
-        let focused = canvas_pan(true, delta, m);
-        let close = (focused.0 - free.0).abs() < 1e-3 && (0..2).all(|k| (focused.1[k] - free.1[k]).abs() < 0.5);
-        assert!(close, "{delta:?} {m:?}: {focused:?} with a field focused, {free:?} without");
+        let (free_first, free_idle) = canvas_wheel(false, delta, m);
+        assert!(!close(free_first, (1.0, [0.0, 0.0])), "{delta:?} {m:?}: the wheel moves the view on its event frame");
+        if m == egui::Modifiers::NONE {
+            assert!(free_first.1[0].abs() > 0.5, "sideways wheel pans horizontally: {free_first:?}");
+        }
+        let (focused_first, focused_idle) = canvas_wheel(true, delta, m);
+        assert!(close(focused_first, free_first), "{delta:?} {m:?}: event frame {focused_first:?} with a field focused, {free_first:?} without");
+        assert!(close(focused_idle, free_idle), "{delta:?} {m:?}: idle frames {focused_idle:?} with a field focused, {free_idle:?} without");
+        assert!(!close(focused_idle, (1.0, [0.0, 0.0])), "{delta:?} {m:?}: the focused canvas keeps the wheel movement");
     }
 }

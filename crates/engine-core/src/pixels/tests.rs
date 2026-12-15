@@ -65,7 +65,7 @@ fn benchmark_large_group_merge() {
     let reference_time = start.elapsed();
 
     let start = Instant::now();
-    let optimized = composite_layers(&doc, fmt, None);
+    let optimized = composite_layers(&doc, fmt, None).unwrap();
     let optimized_time = start.elapsed();
     assert_eq!(reference_surface.read_region(expected_area), optimized.read_region(expected_area));
     println!("#1561 5000x7073, 4x 1000x1000 layers: full-canvas {:?}, bounded/banded {:?}", reference_time, optimized_time);
@@ -197,11 +197,6 @@ fn clear_layer(fmt: PixelFormat) -> Surface {
     s
 }
 
-fn same_pixels(a: &Surface, b: &Surface) -> bool {
-    let r = Rect::new(-10, -10, 800, 800);
-    a.read_region(r) == b.read_region(r)
-}
-
 #[test]
 fn tiled_clear_and_fill_match_one_pass_over_the_area() {
     let mut formats = Vec::new();
@@ -230,6 +225,14 @@ fn tiled_clear_and_fill_match_one_pass_over_the_area() {
     let mut runs = || {
         case += 1;
         sweep.includes(case)
+    };
+    let mut actual_pixels = Vec::new();
+    let mut reference_pixels = Vec::new();
+    let mut same_pixels = |a: &Surface, b: &Surface| {
+        let r = Rect::new(-10, -10, 800, 800);
+        a.read_region_into(r, &mut actual_pixels);
+        b.read_region_into(r, &mut reference_pixels);
+        actual_pixels == reference_pixels
     };
     for fmt in formats {
         let s = clear_layer(fmt);
@@ -589,4 +592,15 @@ fn remap_surface_of_distant_tiles_does_not_densify_the_gap() {
     let out = remap_surface(&s, |x, y| (-x - 1, y));
     assert_eq!(out.pixel(499_999, 3), from_rgba(&fmt, a));
     assert_eq!(out.pixel(-500_001, 9), from_rgba(&fmt, b));
+}
+
+/// A merge area one row tall but far wide (two small layers far apart) crosses whole tiles all
+/// along it, which a render writes before it prunes: refused by their storage, not admitted by
+/// its few pixels.
+#[test]
+fn a_thin_far_reaching_merge_area_is_refused_by_its_tiles() {
+    let fmt = PixelFormat::RGBA8;
+    assert!(super::check_render_area(Rect::new(0, 0, 4096, 4096), fmt).is_ok(), "an ordinary area renders");
+    let err = super::check_render_area(Rect::new(0, 0, 100_000_001, 1), fmt).unwrap_err();
+    assert!(err.to_string().contains("tiles"), "{err}");
 }
