@@ -55,6 +55,26 @@ fn paper(seed: u32, depth: f32) -> Texture {
     Texture { enabled: true, pattern: Pattern::Procedural { style: PatternStyle::Paper, size: 128, seed }, depth, ..Default::default() }
 }
 
+/// Fine paper grain applied to each tip, for watercolour.
+fn fine_paper(seed: u32, depth: f32) -> Texture {
+    Texture { each_tip: true, ..paper(seed, depth) }
+}
+
+/// A spatter Dual Brush that frays a stroke's edge (Multiply).
+fn fray(seed: u32, drops: u32, size: f32, count: u32) -> DualBrush {
+    DualBrush {
+        enabled: true,
+        tip: TipShape::Sampled(spatter_tip(64, seed, drops)),
+        size,
+        spacing: 0.05,
+        scatter: 0.15,
+        both_axes: true,
+        count,
+        mode: MaskMode::Multiply,
+        ..Default::default()
+    }
+}
+
 fn general(base: &BrushSettings) -> Vec<BrushPreset> {
     let g = |n: &str, b: BrushSettings| preset("General Brushes", n, b);
     let round = |name: &str, brush: BrushSettings| {
@@ -218,13 +238,18 @@ fn dry_media(base: &BrushSettings) -> Vec<BrushPreset> {
 fn wet_media(base: &BrushSettings) -> Vec<BrushPreset> {
     let g = |n: &str, b: BrushSettings| preset("Wet Media Brushes", n, b);
     vec![
+        // Watercolour, built like the reference application's watercolour presets: a fine paper
+        // grain on each tip, a spatter Dual Brush that frays the edge, and Wet Edges that cap the
+        // stroke below full colour so overlaps build up.
         g(
             "Watercolor Wet Edges",
             BrushSettings {
                 size: 60.0,
-                hardness: 0.3,
+                hardness: 0.5,
+                spacing: 0.1,
                 wet_edges: true,
-                texture: Texture { scale: 1.5, ..paper(9, 0.35) }.with_pattern_size(256),
+                texture: Texture { scale: 0.4, ..fine_paper(9, 0.8) },
+                dual_brush: fray(23, 40, 50.0, 2),
                 ..base.clone()
             },
         ),
@@ -232,13 +257,33 @@ fn wet_media(base: &BrushSettings) -> Vec<BrushPreset> {
             "Watercolor Wash",
             BrushSettings {
                 size: 140.0,
-                hardness: 0.0,
-                flow: 0.35,
-                spacing: 0.12,
+                hardness: 0.7,
+                opacity: 0.35,
+                spacing: 0.08,
+                noise: true,
                 wet_edges: true,
-                shape_dynamics: size_dyn(pressure_min(0.35)),
-                transfer: transfer(Dynamic::default(), Dynamic { jitter: 0.2, ..pressure() }),
-                texture: Texture { scale: 2.0, ..paper(13, 0.25) }.with_pattern_size(256),
+                shape_dynamics: size_dyn(pressure_min(0.5)),
+                transfer: transfer(Dynamic::default(), pressure_min(0.4)),
+                texture: Texture { scale: 0.5, ..fine_paper(13, 0.7) },
+                dual_brush: DualBrush { scatter: 0.1, ..fray(31, 60, 120.0, 2) },
+                ..base.clone()
+            },
+        ),
+        g(
+            "Watercolor Salt",
+            BrushSettings {
+                size: 40.0,
+                tip: TipShape::Sampled(spatter_tip(64, 77, 60)).into(),
+                spacing: 0.6,
+                shape_dynamics: ShapeDynamics {
+                    enabled: true,
+                    angle: Dynamic::jitter(1.0),
+                    size: Dynamic { jitter: 0.5, minimum: 0.3, ..Default::default() },
+                    flip_x_jitter: true,
+                    ..Default::default()
+                },
+                scattering: Scattering { enabled: true, scatter: Dynamic::jitter(1.5), both_axes: true, ..Default::default() },
+                transfer: transfer(Dynamic::jitter(0.45), Dynamic::jitter(0.47)),
                 ..base.clone()
             },
         ),
@@ -547,5 +592,26 @@ mod tests {
         // Pressure variants respond to pressure.
         let ps = find(&v, "Hard Round Pressure Size").map(|p| p.brush.shape_dynamics.size.control);
         assert_eq!(ps, Some(Control::PenPressure));
+    }
+
+    /// Watercolour presets paint below full colour, so a second stroke over the first builds up.
+    #[test]
+    fn watercolor_strokes_build_up_on_overlap() {
+        use crate::StrokePoint;
+        use crate::render::render_stroke;
+        use photocraft_color::PixelFormat;
+        use photocraft_raster::Surface;
+        let v = builtin();
+        for name in ["Watercolor Wet Edges", "Watercolor Wash"] {
+            let b = find(&v, name).map(|p| p.brush.clone()).unwrap_or_default();
+            let line = [StrokePoint::new(20.0, 150.0, 1.0), StrokePoint::new(380.0, 150.0, 1.0)];
+            let mut s = Surface::new(PixelFormat::RGBA32F);
+            render_stroke(&mut s, &b, &line, None, false, 1.0);
+            let once = s.rgba(200, 150)[3];
+            render_stroke(&mut s, &b, &line, None, false, 1.0);
+            let twice = s.rgba(200, 150)[3];
+            assert!(once > 0.05 && once < 0.95, "{name}: one stroke {once}");
+            assert!(twice > once, "{name}: overlap {twice} vs {once}");
+        }
     }
 }
