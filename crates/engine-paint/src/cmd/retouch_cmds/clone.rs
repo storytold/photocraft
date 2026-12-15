@@ -1,10 +1,10 @@
 use super::clone_sampling::{self, CloneFrom};
-use super::heal::history_source;
+use super::heal::{history_eraser_renderer, history_source};
 use super::sampling::{SampleLayers, sample_layers};
 use super::{
-    BlendMode, BrushSettings, Document, EngineError, LayerId, PixelFormat, Rect, Region, Result, SampleType, Session, Stroke, StrokePoint, Surface, Value,
-    alpha_index, apply_coverage, bad, coverage, damage_json, flag, has_pixel_layer, json, parse_blend, parse_brush, pattern_stamp, periodic, point,
-    reject_huge_stroke, restore_coverage, run_stroke, to_rgba,
+    BlendMode, BrushSettings, Document, EngineError, LayerId, PixelFormat, PointBounds, Rect, Region, Result, SampleType, Session, Stroke, StrokePoint,
+    Surface, Value, alpha_index, apply_coverage, bad, coverage, damage_json, flag, has_pixel_layer, history_eraser_takes_time, json, parse_blend, parse_brush,
+    pattern_stamp, periodic, point, reject_huge_stroke, restore_coverage, run_stroke, to_rgba,
 };
 
 /// Where a clone stroke samples: `offset` / `source` params, else the active Clone Source slot,
@@ -245,7 +245,8 @@ pub(super) fn clone_stamp(s: &mut Session, p: &Value) -> Result<Value> {
     reject_huge_stroke(CMD, &stroke)?;
     let which = sample_layers(p, CMD)?;
     let source = clone_sampling::resolve(s, p, CMD)?;
-    let mode = blend_param(p, CMD)?;
+    let behind = p.get("mode").and_then(Value::as_str).is_some_and(|m| m.eq_ignore_ascii_case("behind"));
+    let mode = if behind { BlendMode::Normal } else { blend_param(p, CMD)? };
     let aligned = flag(p, "aligned", true);
     // The live stroke the canvas already drew for exactly this commit: take its pixels instead of
     // rendering the stroke again (the hitch on release).
@@ -260,14 +261,18 @@ pub(super) fn clone_stamp(s: &mut Session, p: &Value) -> Result<Value> {
         }
         if flag(p, "wrap", false) {
             let fmt = source.sample_format(surf);
-            return periodic::stroke(pre, surf, &stroke, sel, lock, mode, CMD, fmt, |before, r| {
+            return periodic::stroke(pre, surf, &stroke, sel, lock, mode, behind, CMD, fmt, |before, r| {
                 clone_sample(pre, id, before, which, &source, r, &map, true, CMD)
             });
         }
         let (bounds, cov) = coverage(CMD, &stroke)?;
         // Samples come from the pre-stroke state, so pixels painted earlier in the stroke are never re-cloned.
         let paint = clone_sample(pre, id, surf, which, &source, bounds, &map, flag(p, "wrap", false), CMD)?;
-        Ok(apply_clone_coverage(surf, bounds, &cov, stroke.brush.opacity, sel, lock, &paint, mode))
+        if behind {
+            Ok(pattern_stamp::lay_coverage(surf, bounds, &cov, stroke.brush.opacity, sel, lock, &paint, mode, true))
+        } else {
+            Ok(apply_clone_coverage(surf, bounds, &cov, stroke.brush.opacity, sel, lock, &paint, mode))
+        }
     })?;
     crate::presets::clone_source::remember_mapping(s, p, &map);
     let mut r = clone_result(dmg, off, aligned, p, &stroke);
@@ -281,12 +286,68 @@ pub(super) fn clone_stamp(s: &mut Session, p: &Value) -> Result<Value> {
 enum LivePaint {
     /// The clone source (Clone Stamp; the Healing Brush shows its texture while drawing and
     /// blends it on release).
-    Clone { which: SampleLayers, source: CloneFrom, map: crate::presets::clone_source::Mapping, cmd: &'static str },
+    Clone { which: SampleLayers, source: CloneFrom, map: crate::presets::clone_source::Mapping, cmd: &'static str, behind: bool },
     /// The History Brush's history state.
-    History(Surface),
+    History(HistoryPaint),
     /// The Pattern Stamp's pattern, tiled from its aligned placement (Impressionist strokes are
     /// laid dab by dab: `pattern_stamp::live_impressionist`).
     Pattern { tile: std::sync::Arc<photocraft_compose::pattern::Tile>, place: photocraft_compose::pattern::Placement, behind: bool },
+}
+
+/// The History Brush's source while a live stroke is drawn. A source in another format than the
+/// layer (after an Image › Mode change) is converted tile by tile as the stroke reaches new tiles,
+/// never as a whole (#11594); each tile converts once per stroke.
+struct HistoryPaint {
+    src: Surface,
+    /// The tiles of `src` converted so far, when its format isn't the layer's.
+    converted: Option<Surface>,
+    /// The box `converted` covers: every tile of `src` inside it is converted. A read inside it
+    /// converts nothing and walks no tiles (`src` never changes during the stroke).
+    covered: Rect,
+}
+
+impl HistoryPaint {
+    fn new(src: Surface, fmt: photocraft_color::PixelFormat) -> Self {
+        let converted = (src.format() != fmt).then(|| super::heal::convert_source(&src, fmt, Rect::EMPTY));
+        Self { src, converted, covered: Rect::EMPTY }
+    }
+
+    /// The source over `r`, in the layer's format.
+    fn read(&mut self, r: Rect) -> Region {
+        match &mut self.converted {
+            None => Region::read(&self.src, r),
+            Some(c) => {
+                if !self.covered.contains_rect(&r) {
+                    // Grow to the box around the stroke so far, so `covered` stays exact (the
+                    // commit reads that box anyway), converting only the strips it adds: a
+                    // growth step walks the new strips' tiles, not the whole box again.
+                    let grown = self.covered.union(&r);
+                    for strip in added_strips(self.covered, grown) {
+                        self.src.convert_region_into(c, strip);
+                    }
+                    self.covered = grown;
+                }
+                Region::read(c, r)
+            }
+        }
+    }
+}
+
+/// The parts of `grown` outside `covered`, which lies inside it: the whole of `grown` when
+/// `covered` is empty, else up to four strips (above, below, left and right of `covered`).
+fn added_strips(covered: Rect, grown: Rect) -> Vec<Rect> {
+    if covered.is_empty() {
+        return vec![grown];
+    }
+    [
+        Rect::new(grown.x0, grown.y0, grown.x1, covered.y0),
+        Rect::new(grown.x0, covered.y1, grown.x1, grown.y1),
+        Rect::new(grown.x0, covered.y0, covered.x0, covered.y1),
+        Rect::new(covered.x1, covered.y0, grown.x1, covered.y1),
+    ]
+    .into_iter()
+    .filter(|r| !r.is_empty())
+    .collect()
 }
 
 /// A retouching stroke shown while it is drawn: the dabs so far composited onto a copy of the
@@ -312,9 +373,14 @@ pub struct LiveRetouch {
     tail: Rect,
     /// The document and revision the stroke started on.
     base: (photocraft_doc::DocId, u64),
+    gradient_damage: Option<crate::brush_cmds::live_damage::Tracker>,
+    initial_damage: Rect,
     brush: Box<BrushSettings>,
     /// Every point rendered so far, in order.
     points: Vec<StrokePoint>,
+    /// Whether this Erase to History stroke lays timed airbrush dabs at rest.
+    timed_history_eraser: bool,
+    point_bounds: PointBounds,
 }
 
 impl LiveRetouch {
@@ -332,7 +398,14 @@ impl LiveRetouch {
             return Self::with_paint(s, cmd, p, st.stroke, st.id, paint, st.mode);
         }
         let (stroke, id) = parse_brush(s, p, cmd)?;
-        let mode = if cmd == "paint.historyBrush" { super::heal::history_mode(s, p)? } else { blend_param(p, cmd)? };
+        let behind = cmd == "paint.cloneStamp" && p.get("mode").and_then(Value::as_str).is_some_and(|m| m.eq_ignore_ascii_case("behind"));
+        let mode = if cmd == "paint.historyBrush" {
+            super::heal::history_mode(s, p)?
+        } else if behind {
+            BlendMode::Normal
+        } else {
+            blend_param(p, cmd)?
+        };
         let paint = match cmd {
             "paint.cloneStamp" | "paint.healingBrush" => {
                 let f = *stroke.points.first().ok_or_else(|| bad(cmd, "`points` is empty"))?;
@@ -341,9 +414,14 @@ impl LiveRetouch {
                     source: clone_sampling::resolve(s, &crate::channel_cmds::inject_target(s, cmd, p.clone()), cmd)?,
                     map: crate::presets::clone_source::resolve(s, p, (f.x, f.y), cmd)?.0,
                     cmd: if cmd == "paint.healingBrush" { "paint.healingBrush" } else { "paint.cloneStamp" },
+                    behind,
                 }
             }
-            "paint.historyBrush" => LivePaint::History(history_source(s, id, &crate::channel_cmds::inject_target(s, cmd, p.clone()), cmd)?),
+            "paint.historyBrush" => LivePaint::History(HistoryPaint {
+                src: history_source(s, id, &crate::channel_cmds::inject_target(s, cmd, p.clone()), cmd)?,
+                converted: None,
+                covered: Rect::EMPTY,
+            }),
             other => return Err(bad(other, "live retouching strokes are the Clone Stamp, Healing Brush, History Brush and Pattern Stamp")),
         };
         Self::with_paint(s, cmd, p, stroke, id, paint, mode)
@@ -359,16 +437,20 @@ impl LiveRetouch {
         let sel = doc.selection.clone();
         let (surf, lock) = crate::channel_cmds::target_surface(&mut doc, id, p)?;
         let pre_surf = surf.clone();
+        let gradient_damage =
+            if matches!(&paint, LivePaint::History(_)) && super::targets_pixels(p) { crate::brush_cmds::live_damage::Tracker::new(&pre, id) } else { None };
         // Use the same coverage policy as the command's replay path.
-        let renderer = if cmd == "paint.historyBrush" && !flag(p, "eraseToHistory", false) {
-            photocraft_paint::StrokeRenderer::for_history_brush(&stroke.brush)
-        } else {
-            photocraft_paint::StrokeRenderer::new(&stroke.brush, None, 1.0)
+        let renderer = match cmd {
+            "paint.historyBrush" if flag(p, "eraseToHistory", false) => history_eraser_renderer(&stroke, p, surf.format()),
+            "paint.historyBrush" => photocraft_paint::StrokeRenderer::for_history_brush(&stroke.brush),
+            _ => photocraft_paint::StrokeRenderer::new(&stroke.brush, None, 1.0),
         };
+        let timed_history_eraser = stroke.brush.build_up && history_eraser_takes_time(s, p, cmd);
+        let renderer = if timed_history_eraser { renderer.with_stationary_airbrush() } else { renderer };
         let opacity = stroke.brush.opacity;
         let brush = Box::new(stroke.brush.clone());
         let paint = match paint {
-            LivePaint::History(src) if src.format() != pre_surf.format() => LivePaint::History(src.convert(pre_surf.format())),
+            LivePaint::History(h) => LivePaint::History(HistoryPaint::new(h.src, pre_surf.format())),
             other => other,
         };
         let mut live = Self {
@@ -387,11 +469,33 @@ impl LiveRetouch {
             lock,
             tail: Rect::EMPTY,
             base,
+            gradient_damage,
+            initial_damage: Rect::EMPTY,
             brush,
             points: Vec::new(),
+            timed_history_eraser,
+            point_bounds: PointBounds::EMPTY,
         };
-        live.push(&stroke.points)?;
+        let first_damage = live.push(&stroke.points)?;
+        live.initial_damage = if live.gradient_damage.is_some() { live.bounds().union(&first_damage) } else { live.bounds() };
         Ok(live)
+    }
+
+    /// Whether the stroke changes with time while the pointer is held still, so the canvas keeps
+    /// feeding it the held point. Only the History Brush's Airbrush (`build_up`) does, and the
+    /// Eraser's Erase to History with Airbrush where it was measured (#18659: Brush mode on RGB/8
+    /// layer pixels); the other retouching strokes lay one dab however long the press is held.
+    pub fn wants_time(&self) -> bool {
+        if flag(&self.params, "eraseToHistory", false) {
+            return self.timed_history_eraser;
+        }
+        self.cmd == "paint.historyBrush" && self.renderer.build_up_wants_time()
+    }
+
+    /// Composite damage of the points rendered by begin, including a changed gradient frame.
+    /// Kept separate from bounds(), which describes the painted pixels taken by the commit.
+    pub fn initial_damage(&self) -> Rect {
+        self.initial_damage
     }
 
     /// Everything the stroke has touched so far.
@@ -433,7 +537,17 @@ impl LiveRetouch {
         let bounds = self.bounds();
         let (surf, _) = crate::channel_cmds::target_surface(std::sync::Arc::make_mut(&mut self.doc), self.id, &self.params)?;
         let surface = surf.clone();
-        Ok(crate::brush_cmds::LiveCommit { mixer: None, cmd: self.cmd, base: self.base, params: self.params, seed: None, points: self.points, surface, bounds })
+        Ok(crate::brush_cmds::LiveCommit {
+            mixer: None,
+            cmd: self.cmd,
+            base: self.base,
+            params: self.params,
+            seed: None,
+            // The commit parses times only for a timed Erase to History stroke (`parse_brush`).
+            points: if self.timed_history_eraser { self.points.clone() } else { self.points.iter().map(|q| StrokePoint { time: 0.0, ..*q }).collect() },
+            surface,
+            bounds,
+        })
     }
 
     /// Render more points; returns the rectangle that changed. Each changed area is redrawn from
@@ -442,19 +556,49 @@ impl LiveRetouch {
     /// the stroke now would add is drawn too (a lone first dab shows on the press), and redrawn on
     /// every step.
     /// Invalid coordinates reject the whole batch without changing the preview.
-    /// Only the position and pressure of `pts` are used: the commands take no tilt or times.
+    /// Only the position and pressure of `pts` are used (and the time, for the History Brush's
+    /// Airbrush; an Erase to History Airbrush stroke uses the times only while the pointer is
+    /// still): the commands take no tilt.
     pub fn push(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
-        let damage = self.push_inner(pts)?;
+        let raw_damage = self.push_inner(pts)?;
         if let Some(colors) = self.colors {
             let (surf, _) = crate::channel_cmds::target_surface(std::sync::Arc::make_mut(&mut self.doc), self.id, &self.params)?;
-            crate::color_channels::restrict_region(&self.pre_surf, surf, colors, damage)?;
+            crate::color_channels::restrict_region(&self.pre_surf, surf, colors, raw_damage)?;
+        }
+        let mut damage = raw_damage;
+        if let Some(tracker) = &mut self.gradient_damage {
+            damage = damage.union(&tracker.damage(&self.doc, raw_damage));
         }
         Ok(damage)
     }
 
     fn push_inner(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
         crate::brush_cmds::check_coords(pts, &self.cmd)?;
-        let pts: Vec<_> = pts.iter().map(|q| StrokePoint::new(q.x, q.y, q.pressure)).collect();
+        // The commands take no tilt; only the History Brush's Airbrush takes the clock, for its
+        // timed dabs (`wants_time`).
+        let timed = self.wants_time();
+        let pts: Vec<_> = pts
+            .iter()
+            .map(|q| {
+                let mut point = StrokePoint::new(q.x, q.y, q.pressure);
+                if timed {
+                    point.time = q.time;
+                }
+                // A timed Erase to History commit parses the points' pressure-presence marker
+                // (`parse_brush`), so the live points keep it too and the commit takes these pixels.
+                if self.timed_history_eraser {
+                    point.pressure_present = q.pressure_present;
+                }
+                point
+            })
+            .collect();
+        // A live stroke grows after it starts: admit the grown box before anything is mutated (#8666).
+        if !pts.is_empty() {
+            let mut grown = self.point_bounds;
+            grown.add(&pts);
+            grown.reject_huge(&self.cmd, &self.brush)?;
+            self.point_bounds = grown;
+        }
         self.points.extend_from_slice(&pts);
         self.renderer.push(&pts);
         if self.wraps() {
@@ -486,7 +630,7 @@ impl LiveRetouch {
         let mut tail = self.renderer.tail_preview();
         self.tail = tail.as_mut().map_or(Rect::EMPTY, |t| t.take_dirty_rect());
         dirty = dirty.union(&self.tail);
-        let LivePaint::Clone { which, source, map, cmd } = &self.paint else {
+        let LivePaint::Clone { which, source, map, cmd, behind } = &self.paint else {
             return Err(bad(&self.cmd, "periodic painting requires a clone source"));
         };
         let (pre, id, pre_surf, live_cmd) = (&self.pre, self.id, &self.pre_surf, self.cmd.as_str());
@@ -500,6 +644,7 @@ impl LiveRetouch {
             selection: self.sel.as_ref(),
             lock: self.lock,
             mode: self.mode,
+            behind: *behind,
             cmd: live_cmd,
             paint_format: source.sample_format(pre_surf),
         }
@@ -511,27 +656,98 @@ impl LiveRetouch {
         if r.is_empty() {
             return Ok(r);
         }
-        let paint = match &self.paint {
-            LivePaint::Clone { which, source, map, cmd } => {
+        let paint = match &mut self.paint {
+            LivePaint::Clone { which, source, map, cmd, .. } => {
                 clone_sample(&self.pre, self.id, &self.pre_surf, *which, source, r, map, *cmd == "paint.cloneStamp" && flag(&self.params, "wrap", false), cmd)?
             }
-            LivePaint::History(src) => Region::read(src, r),
+            LivePaint::History(h) => h.read(r),
             LivePaint::Pattern { tile, place, .. } => pattern_stamp::paint_region(tile, place, &self.pre_surf.format(), r),
         };
-        // The Pattern Stamp's Behind goes beneath the pixels, as its commit lays it.
-        let behind = matches!(self.paint, LivePaint::Pattern { behind: true, .. });
         let clone = matches!(self.paint, LivePaint::Clone { .. });
         let history = matches!(self.paint, LivePaint::History(_));
+        // The stamps' and History Brush's Behind go beneath the pixels, as their commits lay them.
+        let behind = match &self.paint {
+            LivePaint::Clone { behind, .. } | LivePaint::Pattern { behind, .. } => *behind,
+            LivePaint::History(_) => history && !flag(&self.params, "eraseToHistory", false) && super::heal::history_behind(&self.params),
+        };
         let (surf, _) = crate::channel_cmds::target_surface(std::sync::Arc::make_mut(&mut self.doc), self.id, &self.params)?;
         surf.write_region(r, &self.pre_surf.read_region(r));
-        let damage = if clone {
+        let damage = if clone && behind {
+            pattern_stamp::lay_coverage(surf, r, cov, self.opacity, self.sel.as_ref(), self.lock, &paint, self.mode, true)
+        } else if clone {
             apply_clone_coverage(surf, r, cov, self.opacity, self.sel.as_ref(), self.lock, &paint, self.mode)
-        } else if history {
-            // As the commit paints it (`heal::history_brush`): the source state replaces the pixels.
-            restore_coverage(surf, r, cov, self.opacity, self.sel.as_ref(), self.lock, &paint, self.mode)
+        } else if history && !behind {
+            // As the commit paints it (`heal::history_brush`): the source state replaces the pixels,
+            // scattered whole in Dissolve mode for Indexed Color and Bitmap documents.
+            if super::heal::history_brush_scatters(self.mode, &self.params, self.pre.mode) {
+                let mix =
+                    photocraft_paint::retouch::CoverageMix { rect: r, cov, opacity: self.opacity, selection: self.sel.as_ref(), lock_transparency: self.lock };
+                photocraft_paint::retouch::restore_coverage_dissolve(surf, &mix, &paint, self.brush.seed)
+            } else {
+                restore_coverage(surf, r, cov, self.opacity, self.sel.as_ref(), self.lock, &paint, self.mode)
+            }
         } else {
             pattern_stamp::lay_coverage(surf, r, cov, self.opacity, self.sel.as_ref(), self.lock, &paint, self.mode, behind)
         };
         Ok(damage.union(&r))
+    }
+}
+
+#[cfg(test)]
+#[path = "clone_behind_tests.rs"]
+mod clone_behind_tests;
+
+#[cfg(test)]
+mod history_paint_tests {
+    use super::{HistoryPaint, PixelFormat, Rect, Region, Surface, added_strips};
+
+    /// The strips a growth adds tile exactly what the old box didn't cover: disjoint, inside the
+    /// new box, outside the old one, and as much area as the difference.
+    #[test]
+    fn added_strips_cover_exactly_the_growth() {
+        let area = |r: Rect| i64::from(r.width()) * i64::from(r.height());
+        let cases = [
+            (Rect::EMPTY, Rect::new(0, 0, 10, 10)),
+            (Rect::new(10, 10, 20, 20), Rect::new(10, 10, 20, 20)),
+            (Rect::new(10, 10, 20, 20), Rect::new(0, 10, 20, 20)),
+            (Rect::new(10, 10, 20, 20), Rect::new(10, 10, 20, 35)),
+            (Rect::new(10, 10, 20, 20), Rect::new(-5, -5, 40, 40)),
+            (Rect::new(10, 10, 20, 20), Rect::new(10, 0, 30, 20)),
+        ];
+        for (covered, grown) in cases {
+            let strips = added_strips(covered, grown);
+            for (i, a) in strips.iter().enumerate() {
+                assert!(grown.contains_rect(a) && a.intersect(&covered).is_empty(), "{covered:?} -> {grown:?}: {a:?}");
+                for b in &strips[i + 1..] {
+                    assert!(a.intersect(b).is_empty(), "{a:?} overlaps {b:?}");
+                }
+            }
+            let added: i64 = strips.iter().map(|r| area(*r)).sum();
+            assert_eq!(added, area(grown) - area(covered.intersect(&grown)), "{covered:?} -> {grown:?}");
+        }
+    }
+
+    /// A live stroke growing in every direction, step by step, over a sparse source in another
+    /// format reads what a full conversion reads, and converts only the source tiles its box
+    /// reaches, never the far ones.
+    #[test]
+    fn repeated_growth_over_a_sparse_source_reads_as_a_full_conversion() {
+        let mut src = Surface::new(PixelFormat::RGBA8);
+        // Three tiles, far apart: the box never reaches the last one.
+        for (x, y, v) in [(300, 300, 0.25), (900, 120, 0.75), (40_000, 40_000, 0.5)] {
+            src.write_pixel(x, y, &[v, 1.0 - v, 0.5, 1.0]);
+        }
+        let full = src.convert(PixelFormat::RGBA16);
+        let mut paint = HistoryPaint::new(src.clone(), PixelFormat::RGBA16);
+        let mut x = 280;
+        let steps = [(0, 0, 30, 30), (30, 0, 30, 30), (-60, -20, 30, 30), (0, 60, 30, 30), (640, -200, 30, 30), (10, 10, 5, 5)];
+        for (dx, dy, w, h) in steps {
+            x += dx;
+            let r = Rect::new(x, 280 + dy, x + w, 280 + dy + h);
+            assert_eq!(paint.read(r), Region::read(&full, r), "{r:?}");
+        }
+        let converted = paint.converted.as_ref().map_or(0, Surface::tile_count);
+        assert_eq!(converted, 2, "only the two tiles the stroke's box reaches are converted");
+        assert_eq!(paint.covered, Rect::new(250, 80, 920, 370), "the box around every read");
     }
 }

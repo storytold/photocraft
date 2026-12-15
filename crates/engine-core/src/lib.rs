@@ -13,7 +13,7 @@ pub mod adjust_params;
 pub mod allocation;
 pub mod brush_defs;
 pub mod build_info;
-mod canvas_geom;
+pub mod canvas_geom;
 mod channel_clip;
 mod clip_group;
 pub mod color_channels;
@@ -40,7 +40,7 @@ pub mod memory;
 pub mod memory_gate;
 pub mod new_layer;
 mod param_check;
-pub use param_check::is_incomplete;
+pub use param_check::{check_command_parameter_keys, is_incomplete};
 pub mod param_schema;
 pub mod pixel_fill;
 mod pixels;
@@ -49,6 +49,8 @@ pub mod preset_store;
 pub mod presets;
 pub mod proof_sim;
 mod scratch;
+#[cfg(not(target_arch = "wasm32"))]
+pub use scratch::system_temp_dir;
 pub mod select_mask_edits;
 pub mod shell_commands;
 pub mod shortcut_sets;
@@ -56,8 +58,8 @@ mod slots;
 pub mod snap;
 mod state;
 pub use variables_cmds::{
-    DATA_SET_FILE_MISSING, DATA_SET_LAYER_LOCKED, DataSetsExportReport, StoppedDataSet, data_set_preview, export_data_sets_report_with, export_data_sets_with,
-    import_data_sets_text,
+    DATA_SET_ENCODINGS, DATA_SET_FILE_MISSING, DATA_SET_LAYER_LOCKED, DATA_SET_PARSE_FAILED, DataSetsExportReport, ImportProblem, StoppedDataSet,
+    data_set_preview, data_sets_problem, decode_data_sets, export_data_sets_report_with, export_data_sets_with, import_data_sets_text,
 };
 pub use video_cmds::render_video_with;
 
@@ -71,6 +73,8 @@ pub use commands::{CommandSpec, command_specs};
 pub use photocraft_doc as doc;
 pub use photocraft_paint as paint;
 pub use photocraft_paint::BrushSettings;
+#[cfg(not(target_arch = "wasm32"))]
+pub use scratch::CliScratch;
 
 pub mod cmd;
 mod doc_state;
@@ -152,6 +156,7 @@ pub use cmd::symmetry_cmds;
 pub use cmd::timeline_cmds;
 pub use cmd::transform_cmds;
 pub use cmd::type_cmds;
+pub use cmd::type_edit_steps;
 pub use cmd::type_extra_cmds;
 pub use cmd::type_spell_cmds;
 pub use cmd::variables_cmds;
@@ -161,7 +166,7 @@ pub use cmd::vp_cmds;
 pub use cmd::warp_cmds;
 pub use cmd::web_cmds;
 pub use cmd::wia_cmds;
-pub use doc_state::{CopiedStyle, DocState, DocStateInputs, PRECHECKED, ToolState, selected_in};
+pub use doc_state::{CopiedShapeAttributes, CopiedStyle, DocState, DocStateInputs, PRECHECKED, RoleModel, ToolState, selected_in};
 pub use error::{EngineError, Result};
 pub use install::{command_tables, install, register, session};
 pub use session::fix_selection;
@@ -248,18 +253,34 @@ pub struct Session {
     action_history: Option<action_history::ActionHistory>,
     /// Weak leases expire when every copy of a suspended continuation is abandoned.
     paused_action_history: Vec<std::sync::Weak<()>>,
+    /// The document whose working samples an open Liquify dialog has captured.
+    profile_conversion_owner: Option<(photocraft_doc::DocId, std::sync::Weak<()>)>,
     /// Tests observe the actual scratch-session boundary without retaining it or changing output.
     #[cfg(test)]
     batch_history_observer: Option<fn(&Session)>,
     /// Pixels copied with Edit › Copy / Cut (shared by all documents, like Photoshop).
     pub clipboard: craft_tracked::Tracked<Option<state::Clip>>,
+    /// The image the next `filter.vanishingPoint` pastes in place of [`Self::clipboard`] for a
+    /// paste with no `layer` (a workspace given back after a cancelled commit keeps the image it
+    /// showed, though the clipboard changed meanwhile). The command takes it; `None` reads the
+    /// clipboard.
+    pub vanishing_paste: Option<photocraft_raster::Surface>,
     /// Layer › Layer Style › Copy Layer Style: the effects and the Blending Options
-    /// ([`CopiedStyle`]: blend mode, fill opacity, Advanced Blending, Blend If, channels).
+    /// ([`CopiedStyle`]: layer opacity, blend mode, fill opacity, Advanced Blending, Blend If, channels).
     pub style_clipboard: craft_tracked::Tracked<Option<CopiedStyle>>,
     /// Shape path context menu: copied vector fill and stroke styles.
     pub path_fill_clipboard: Option<photocraft_doc::Fill>,
     /// Complete stroke and the source layer's Align Edges setting.
     pub path_stroke_clipboard: Option<(photocraft_doc::ShapeStroke, bool)>,
+    /// Path components copied with Path Selection (`path.copyComponents`, #7321), and the pixel
+    /// clipboard's revision then: Paste adds them to a path while no pixels were copied since.
+    pub path_clipboard: Option<(photocraft_doc::Path, craft_tracked::Revision)>,
+    /// Pixels were copied after `path_clipboard` and have since left the pixel clipboard (an imported
+    /// image that went stale was dropped): the components are still older than that copy. Cleared by
+    /// the next component copy.
+    pub path_clipboard_overtaken: bool,
+    /// Layers panel row menu › Copy Shape Attributes (#18487).
+    pub shape_attributes_clipboard: Option<CopiedShapeAttributes>,
     /// Open Edit Contents documents and the smart objects they update.
     pub smart_links: Vec<state::SmartLink>,
     /// Type › Save Default Type Styles: character and paragraph style new type layers start from.
@@ -328,16 +349,13 @@ pub struct Session {
     next_pending_preflight: u64,
     /// Shared native memory supervision, owned and stopped by the last session using it.
     scratch_runtime: Option<scratch::Runtime>,
-    /// The scratch disk and memory settings [`Session::apply_prefs`] last configured: an edit of
-    /// other preferences configures nothing again.
-    scratch_applied: Option<scratch::Settings>,
     /// [`photocraft_raster::spill::epoch`] when History's byte limits were last applied: a
     /// scratch disk that pauses or resumes changes the limit ([`Session::sync_scratch_state`]).
     scratch_epoch: u64,
     /// The document before the latest [`Session::edit`] of the running command, which
-    /// [`Session::hint_damage`] checks a hint against. Set by `edit`, taken by `hint_damage`,
-    /// dropped when the command ends. Debug and test builds only.
-    #[cfg(any(test, debug_assertions))]
+    /// [`Session::hint_damage`] grows a hint by (a feathered mask's halo, #11351) and, in debug and
+    /// test builds, checks it against. Set by `edit`, taken by `hint_damage`, dropped when the
+    /// command ends.
     hint_before: Option<Arc<Document>>,
     /// Damage hints that missed a tile their edit changed ([`Session::hint_damage`]): each one a
     /// command reporting too narrow a redraw area (#4053). Counted in debug and test builds only;
@@ -351,9 +369,19 @@ pub struct Session {
 #[cfg(test)]
 mod bitmap_new_channel_tests;
 #[cfg(test)]
+mod bitmap_quick_mask_tests;
+#[cfg(test)]
 mod embed_all_linked_tests;
 #[cfg(test)]
 mod fill_layer_mode_tests;
+#[cfg(test)]
+mod fill_quick_mask_opacity_rounding_tests;
+#[cfg(test)]
+mod group_layers_starts_open_tests;
+#[cfg(test)]
+mod group_modes_gray_lab16_tests;
+#[cfg(test)]
+mod locked_group_child_message_tests;
 #[cfg(test)]
 mod new_layer_name_counter_tests;
 #[cfg(test)]
@@ -366,5 +394,7 @@ mod tests;
 
 #[cfg(test)]
 mod dense_budget_tests;
+#[cfg(test)]
+mod new_layer_cmyk_neutral_tests;
 
 pub mod command_hints;

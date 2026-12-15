@@ -11,7 +11,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_engine::paint::{Control, GrayTile, MaskMode, Pattern, PatternStyle, TipShape};
 
-use super::brushes::{BrushKey, apply_events, parts_of, preset_rows, run_picks};
+use super::brushes::{BrushKey, apply_events, builtin_group, builtin_name, group_holds_builtin, parts_of, preset_rows, run_picks};
 use super::*;
 
 fn app() -> Box<PhotocraftApp> {
@@ -273,6 +273,7 @@ fn options_bar_edits_are_one_set_brush_per_gesture() {
     let n = h.state().session.journal.len();
     h.run_steps(3);
     assert_eq!(h.state().session.journal.len(), n, "showing the bar issues nothing");
+    let initial_brush = (*h.state().session.tools.brush).clone();
     // Drag the Opacity field left: many frames, one journal entry.
     let label = caption_rect(&h, "Opacity");
     let start = egui::pos2(label.right() + 40.0, label.center().y);
@@ -306,9 +307,10 @@ fn options_bar_edits_are_one_set_brush_per_gesture() {
     assert_eq!(h.state().session.tools.brush.pressure_size, !was);
     assert_eq!(h.state().session.journal.len(), n + 2);
     assert_eq!(h.state().session.journal.last().unwrap().1["brush"], json!({"pressureSize": !was}));
-    // Replaying the journal gives the same brush.
+    // Replay the two sparse brush edits from the same preset the Options bar started with.
     let mut s = photocraft_engine::Session::new();
-    for (id, p) in &h.state().session.journal {
+    *s.tools.brush = initial_brush;
+    for (id, p) in &h.state().session.journal[n..] {
         s.execute(id, p.clone()).unwrap();
     }
     assert_eq!(*s.tools.brush, *h.state().session.tools.brush);
@@ -558,7 +560,7 @@ fn brushes_panel_events_run_their_commands() {
         (
             "reorder a preset into a folder",
             reorder(preset("A1"), 9, Some(folder("Kit", &["Inks"]))),
-            ("brush.presets.move", json!({"name": "A1", "group": "Kit", "folder": ["Inks"], "index": 1})),
+            ("brush.presets.move", json!({"name": "A1", "group": "Kit", "folder": ["Inks"], "index": 2})),
         ),
         ("reorder a group before another", reorder(folder("Kit", &[]), 0, None), ("brush.presets.moveGroup", json!({"group": "Kit", "before": "Alpha"}))),
         (
@@ -672,11 +674,13 @@ fn options_pane_does_not_repeat_the_selected_sections_name() {
 }
 
 #[test]
-fn f5_edits_the_default_brush_with_every_section() {
+fn f5_edits_a_brush_with_disabled_sections() {
     let mut h = app_harness();
+    // This test exercises enabling a section; the Brush preset enables it by default (#17626).
+    h.state_mut().run("tools.setBrush", json!({"brush": {"shapeDynamics": {"enabled": false}}})).unwrap();
     assert!(!crate::panels::panel_docking::is_shown(h.state(), "brushSettings"));
     let fresh = (*h.state().session.tools.brush).clone();
-    assert!(!fresh.shape_dynamics.enabled && !fresh.transfer.enabled, "the default round brush has no dynamics yet");
+    assert!(!fresh.shape_dynamics.enabled && !fresh.transfer.enabled, "the fixture starts with both tested sections disabled");
     h.key_press(egui::Key::F5);
     h.run_steps(3);
     assert!(crate::panels::panel_docking::is_shown(h.state(), "brushSettings"), "F5 shows Brush Settings");
@@ -707,6 +711,53 @@ fn f5_edits_the_default_brush_with_every_section() {
     h.key_press(egui::Key::F5);
     h.run_steps(2);
     assert!(!crate::panels::panel_docking::is_shown(h.state(), "brushSettings"));
+}
+
+#[test]
+fn eraser_flow_jitter_follows_the_mode() {
+    use egui::accesskit::Role;
+
+    let mut h = app_harness();
+    let app = h.state_mut();
+    app.ui.tool = crate::state::Tool::Eraser;
+    crate::paint_mouse::sync_tool_brush(app);
+    let before = (*app.session.tools.brush).clone();
+    let mut brush = before.clone();
+    edit_section(6, &mut brush);
+    brush.transfer.flow.fade_steps = 229;
+    commit(app, &before, &brush);
+    let saved = brush.transfer.flow;
+
+    h.key_press(egui::Key::F5);
+    h.run_steps(3);
+    h.get_all_by_label("Transfer").next().unwrap().click();
+    h.run_steps(3);
+
+    for (mode, label, erase_to_history) in [("pencil", "Pencil", false), ("pencil", "Pencil", true), ("block", "Block", false), ("brush", "Brush", false)] {
+        h.state_mut().ui.tool_options.erase_to_history = erase_to_history;
+        let disabled = mode != "brush";
+        h.get_by_role_and_label(Role::ComboBox, "Mode").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::ListBoxOption, label).click();
+        h.run_steps(3);
+        assert_eq!(h.state().ui.tool_options.eraser_mode, mode);
+        for value in [25.0, 30.0, 229.0] {
+            let field = h.query_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().numeric_value() == Some(value)).unwrap();
+            assert_eq!(field.accesskit_node().is_disabled(), disabled, "{mode}: Flow Jitter field showing {value}");
+        }
+        let control = h
+            .query_all_by_role(Role::ComboBox)
+            .filter(|n| n.accesskit_node().label().is_some_and(|name| name.trim_end_matches(':') == "Control"))
+            .nth(1)
+            .expect("the Flow Jitter controller");
+        assert_eq!(control.accesskit_node().is_disabled(), disabled, "{mode}: Flow Jitter controller");
+        assert_eq!(h.state().session.tools.brush.transfer.flow, saved, "{mode}: saved Flow Jitter settings");
+    }
+
+    h.get_by_role_and_label(Role::SpinButton, "Flow Jitter").click();
+    h.key_press(egui::Key::ArrowUp);
+    h.run_steps(2);
+    assert!(h.state().session.tools.brush.transfer.flow.jitter > saved.jitter, "Brush mode can edit the saved Flow Jitter");
 }
 
 #[test]
@@ -776,7 +827,7 @@ fn fixed_size_shows_and_takes_the_unit_picked_on_its_fields() {
     let has = |h: &Harness<'static, Box<PhotocraftApp>>, v: f64| h.query_all_by_role(Role::SpinButton).any(|n| n.accesskit_node().numeric_value() == Some(v));
     assert!(has(&h, 100.0) && has(&h, 50.0));
 
-    // A right-click on Width lists the units; Millimeters shows both sides in mm.
+    // A right-click on Width lists the units; Millimeters shows Width in mm, Height keeps its own unit (#18145).
     h.query_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().numeric_value() == Some(100.0)).unwrap().click_secondary();
     h.run_steps(3);
     h.get_by_label("Millimeters").click();
@@ -784,7 +835,7 @@ fn fixed_size_shows_and_takes_the_unit_picked_on_its_fields() {
     let o = &h.state().ui.tool_options;
     assert_eq!(o.marquee_unit, "mm");
     assert_eq!((o.marquee_width, o.marquee_height), (100.0, 50.0), "the size itself stays in pixels");
-    assert!(has(&h, 10.0) && has(&h, 5.0), "100 x 50 px at 254 ppi is 10 x 5 mm");
+    assert!(has(&h, 10.0) && has(&h, 50.0), "100 px at 254 ppi is 10 mm; Height stays 50 px");
 
     // A number typed now is in mm.
     let field = h.query_all_by_role(Role::SpinButton).position(|n| n.accesskit_node().numeric_value() == Some(10.0)).unwrap();
@@ -800,7 +851,7 @@ fn fixed_size_shows_and_takes_the_unit_picked_on_its_fields() {
 
     // Entering and leaving a field without an edit keeps the pixels, even where the unit rounds
     // them (50 px at 254 ppi is 0.197 in, which reads back as 50.038 px).
-    h.query_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().numeric_value() == Some(5.0)).unwrap().click_secondary();
+    h.query_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().numeric_value() == Some(50.0)).unwrap().click_secondary();
     h.run_steps(3);
     h.get_by_label("Inches").click();
     h.run_steps(4);
@@ -809,7 +860,7 @@ fn fixed_size_shows_and_takes_the_unit_picked_on_its_fields() {
     h.run_steps(2);
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
-    assert_eq!(h.state().ui.tool_options.marquee_unit, "inches");
+    assert_eq!(h.state().ui.tool_options.marquee_height_unit(), "inches");
     assert_eq!(h.state().ui.tool_options.marquee_height, 50.0);
 }
 
@@ -918,4 +969,44 @@ fn panel_events_map_to_their_commands() {
     brush.locks.texture = true;
     apply_action(&mut app, &mut brush, BrushPanelAction::Reset);
     assert_eq!((brush.size, brush.locks.texture, brush.smoothing.amount), (BrushSettings::default().size, true, 0.65));
+}
+
+/// Every built-in preset and group has a translation key, and the rows keep the English name as
+/// their key (what presets are found, stored and exported by), so files stay portable between
+/// languages whatever the label shows (#17446).
+#[test]
+fn builtin_brush_names_are_translatable_and_rows_keep_the_english_key() {
+    let presets = paint::presets::builtin();
+    for p in &presets {
+        assert!(builtin_name(&p.name).is_some(), "built-in preset {:?} has no translation key", p.name);
+    }
+    for g in paint::presets::GROUPS {
+        assert!(builtin_group(g).is_some(), "built-in group {g:?} has no translation key");
+    }
+    assert!(builtin_name("My Own Brush").is_none() && builtin_group("My Group").is_none(), "user names are shown as typed");
+    let mut app = app();
+    *app.session.tools.presets = std::sync::Arc::new(presets.clone());
+    let keys: Vec<String> = rows_of(app, PresetView::List)
+        .into_iter()
+        .filter_map(|r| match r.key {
+            BrushKey::Preset(name) => Some(name),
+            BrushKey::Folder { .. } => None,
+        })
+        .collect();
+    let english: Vec<&str> = presets.iter().map(|p| p.name.as_str()).collect();
+    for key in &keys {
+        assert!(english.contains(&key.as_str()), "row key {key:?} is not an English preset name");
+    }
+    assert_eq!(keys.len(), presets.len());
+}
+
+/// A user's group named like a built-in group is shown as typed (#17446): only a group that holds
+/// a built-in preset takes the translated group name.
+#[test]
+fn a_user_group_named_like_a_builtin_group_is_not_translated() {
+    let mut presets = vec![kit("Mine", "General Brushes", &[]), kit("Other", "Dry Media Brushes", &[])];
+    assert!(!group_holds_builtin(&presets, "General Brushes") && !group_holds_builtin(&presets, "Dry Media Brushes"));
+    presets.extend(paint::presets::builtin());
+    assert!(group_holds_builtin(&presets, "General Brushes"), "the built-in General Brushes group is translated");
+    assert!(!group_holds_builtin(&presets, "My Group"));
 }

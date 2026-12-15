@@ -11,19 +11,23 @@ pub fn specs() -> Vec<CommandSpec> {
         (
             "levels",
             "Levels…",
-            r##"{"inBlack":0..253=0,"gamma":0.01..9.99=1,"inWhite":2..255=255,"outBlack":0..255=0,"outWhite":0..255=255,"red":json,"green":json,"blue":json,"eyedropper":json} (top level = composite; per channel {"inBlack","gamma","inWhite","outBlack","outWhite"} under red/green/blue, gray, cyan/magenta/yellow/black or lightness/a/b; eyedropper = the dialog's Set Black/Neutral Gray/White Point picker {"point":"black|gray|white","at":[x,y],"size":1..101=1} or {"point",…,"color":[r,g,b] 0..1}: black/white set each channel's input black/white to the sample, gray each channel's gamma so the sample turns neutral at its luma; colour composites: RGB and Grayscale (no gray); Image adjustments targeting a mask, alpha or Quick Mask sample that gray plane in any document mode, applied over the given levels)"##,
+            r##"{"inBlack":0..253=0,"gamma":0.01..9.99=1,"inWhite":2..255=255,"outBlack":0..255=0,"outWhite":0..255=255,"red":json,"green":json,"blue":json,"gray":json,"cyan":json,"magenta":json,"yellow":json,"black":json,"lightness":json,"a":json,"b":json,"eyedropper":json} (top level = composite; per channel {"inBlack","gamma","inWhite","outBlack","outWhite"} under red/green/blue, gray, cyan/magenta/yellow/black or lightness/a/b; eyedropper = the dialog's Set Black/Neutral Gray/White Point picker {"point":"black|gray|white","at":[x,y],"size":1..101=1} or {"point",…,"color":[r,g,b] 0..1}: black/white set each channel's input black/white to the sample, gray each channel's gamma so the sample turns neutral at its luma; colour composites: RGB and Grayscale (no gray); Image adjustments targeting a mask, alpha or Quick Mask sample that gray plane in any document mode, applied over the given levels)"##,
         ),
         (
             "curves",
             "Curves…",
-            r##"{"points":json,"red":json,"green":json,"blue":json,"pencil":bool=false,"smooth":0..10=0,"eyedropper":json} (curves as [[in,out],…] in 0..255, 2..19 points: points = composite; red/green/blue, gray, cyan/magenta/yellow/black or lightness/a/b per channel; pencil = drawn curves (Draw to modify the curve): each curve is 256 output levels in 0..255 (point curves given are drawn in, and turning pencil off fits points to the drawing); smooth = Smooth passes over the drawn curves; eyedropper = the dialog's Set Black/Neutral Gray/White Point picker {"point":"black|gray|white","at":[x,y],"size":1..101=1} or {"point",…,"color":[r,g,b] 0..1}, colour composites: RGB and Grayscale (no gray); Image adjustments targeting a mask, alpha or Quick Mask sample that gray plane in any document mode, applied over the given curves)"##,
+            r##"{"points":json,"red":json,"green":json,"blue":json,"pencil":bool=false,"smooth":0..10=0,"eyedropper":json} (curves as [[in,out],…] in 0..255, 2..16 points, fractions truncated: points = composite; red/green/blue, gray, cyan/magenta/yellow/black or lightness/a/b per channel; pencil = drawn curves (Draw to modify the curve): each curve is 256 output levels in 0..255 (point curves given are drawn in, and turning pencil off fits points to the drawing); smooth = Smooth passes over the drawn curves; eyedropper = the dialog's Set Black/Neutral Gray/White Point picker {"point":"black|gray|white","at":[x,y],"size":1..101=1} or {"point",…,"color":[r,g,b] 0..1}, colour composites: RGB and Grayscale (no gray); Image adjustments targeting a mask, alpha or Quick Mask sample that gray plane in any document mode, applied over the given curves)"##,
         ),
         ("exposure", "Exposure…", r##"{"exposure":-20..20=0,"offset":-0.5..0.5=0,"gamma":0.01..9.99=1}"##),
-        ("vibrance", "Vibrance…", r##"{"vibrance":-100..100=0,"saturation":-100..100=0}"##),
+        (
+            "vibrance",
+            "Vibrance…",
+            r##"{"vibrance":-100..100=0,"saturation":-100..100=0,"temperature":-100..100=0,"tint":-100..100=0,"useLegacy":bool=false} (useLegacy: the older Vibrance and Saturation method; adjustment layers only, Image > Adjustments always uses it)"##,
+        ),
         (
             "hueSaturation",
             "Hue/Saturation…",
-            r##"{"hue":-180..180=0,"saturation":-100..100=0,"lightness":-100..100=0,"colorize":bool=false,"reds":json,"yellows":json,"greens":json,"cyans":json,"blues":json,"magentas":json} (per range {"hue","saturation","lightness","range":[4 hue degrees]}; colorize: hue 0..360, saturation 0..100)"##,
+            r##"{"hue":-180..180|0..360=0,"saturation":-100..100=0,"lightness":-100..100=0,"colorize":bool=false,"reds":json,"yellows":json,"greens":json,"cyans":json,"blues":json,"magentas":json,"masterValues":json,"colorizeValues":json} (hue shift -180..180; colorize uses absolute hue 0..360 and saturation 0..100; per range {"hue","saturation","lightness","range":[4 hue degrees]}; hue/saturation/lightness are the active set, masterValues and colorizeValues each {"hue","saturation","lightness"} keep both sets, and switching colorize shows the other set)"##,
         ),
         (
             "colorBalance",
@@ -48,7 +52,11 @@ pub fn specs() -> Vec<CommandSpec> {
         ("invert", "Invert", "{}"),
         ("posterize", "Posterize…", r##"{"levels":2..255=4}"##),
         ("threshold", "Threshold…", r##"{"level":1..255=128}"##),
-        ("gradientMap", "Gradient Map…", r##"{"stops":json,"reverse":bool=false,"dither":bool=false} (stops [[location 0..1, "#rrggbb"], …], 2..64)"##),
+        (
+            "gradientMap",
+            "Gradient Map…",
+            r##"{"stops":json?,"source":{"stops":json,"midpoints":json?,"smoothness":0..1=0,"method":"classic|perceptual|linear|smooth"="classic"}?,"reverse":bool=false,"dither":bool=false} (1..64 stops [[location 0..1, "#rrggbb"], …]; one stop maps to a uniform color; unknown source methods use Classic; source:null keeps plain stops. Image > Adjustments uses the current foreground and background, Classic, Smoothness 100 when neither stops nor source is given.)"##,
+        ),
         (
             "selectiveColor",
             "Selective Color…",
@@ -102,12 +110,19 @@ pub fn specs() -> Vec<CommandSpec> {
                 let eyedropped = if matches!(kind.as_str(), "levels" | "curves") { crate::adjust_params::eyedropper_from_params(s, &kind, p)? } else { None };
                 let adj = match eyedropped {
                     Some(adj) => adj,
-                    None => crate::adjust_params::from_params(&kind, p, None, doc_mode(s))?,
+                    None => crate::adjust_params::from_command_params(&kind, p, None, doc_mode(s))?,
                 };
-                new_adjustment(s, adj, p, &format!("layer.newAdjustmentLayer.{kind}"))
+                let warnings = crate::adjust_params::warnings(&kind, p);
+                let result = new_adjustment(s, adj, p, &format!("layer.newAdjustmentLayer.{kind}"))?;
+                Ok(crate::adjust_params::with_warnings(result, warnings))
             },
             journal: true,
         });
+        let params: &'static str = if kind == "colorLookup" {
+            Box::leak(insert_composed_params(params, r#" + {"tetrahedral":bool? (legacy override for interpolation)}"#).into_boxed_str())
+        } else {
+            params
+        };
         v.push(CommandSpec {
             id: image_id,
             label,
@@ -122,15 +137,27 @@ pub fn specs() -> Vec<CommandSpec> {
                 _ => None,
             },
             params,
-            // Brightness/Contrast also refuses a hidden pixel layer (#14359).
+            // Brightness/Contrast also refuses a hidden pixel layer (#14359); Channel Mixer refuses
+            // some modes, a hidden or fill layer and a layer mask (#14406); Color Lookup some
+            // modes, a hidden pixel layer and a layer mask (#14429); Hue/Saturation some modes,
+            // a hidden layer and a layer mask (#14749).
             enabled: match kind {
                 "brightnessContrast" => crate::adjust_cmds::brightness_contrast_enabled,
+                "channelMixer" => crate::adjust_cmds::channel_mixer_target_enabled,
+                "colorLookup" => crate::adjust_cmds::color_lookup_enabled,
+                "hueSaturation" => crate::adjust_cmds::hue_saturation_target_enabled,
                 _ => crate::adjust_cmds::has_adjustable,
             },
             run: |s, p| {
                 let kind = p.get("__kind").and_then(Value::as_str).unwrap_or("invert").to_string();
                 if kind == "brightnessContrast" {
                     crate::adjust_cmds::brightness_contrast_empty_refusal(s, p)?;
+                }
+                if kind == "channelMixer" {
+                    crate::adjust_cmds::channel_mixer_refusal(s, p)?;
+                }
+                if kind == "hueSaturation" {
+                    crate::adjust_cmds::hue_saturation_refusal(s, p)?;
                 }
                 let filled;
                 let p = if kind == "colorLookup" {
@@ -144,11 +171,14 @@ pub fn specs() -> Vec<CommandSpec> {
                 }
                 let eyedropped = if matches!(kind.as_str(), "levels" | "curves") { crate::adjust_params::destructive_eyedropper(s, &kind, p)? } else { None };
                 // A smart filter re-runs its params, so it records what an eyedropper resolved
-                // to, not the sample (#3127).
+                // to, not the sample (#3127). The pick is a point curve read without smoothing,
+                // so the recording drops `smooth` and `pencil` as the picker itself does.
                 let recorded = eyedropped.as_ref().map(|adj| {
                     let mut q = p.clone();
                     if let (Value::Object(q), Value::Object(resolved)) = (&mut q, crate::adjust_params::to_params(adj)) {
                         q.remove("eyedropper");
+                        q.remove("smooth");
+                        q.remove("pencil");
                         q.extend(resolved);
                     }
                     q
@@ -163,9 +193,23 @@ pub fn specs() -> Vec<CommandSpec> {
                         } else {
                             p.clone()
                         };
-                        crate::adjust_params::from_params(&kind, &tone, None, adjust_mode(s, p))?
+                        crate::adjust_params::from_command_params(&kind, &tone, None, adjust_mode(s, p))?
                     }
                 };
+                // A smart filter replays its params with the rules for adjustments a file carries,
+                // so it records the Levels or Curves the command read (whole levels, at most 16
+                // points), not the raw params: otherwise the replay keeps points the command merged.
+                // The curves it read are already smoothed, so `smooth` is not stored again.
+                let recorded = recorded.or_else(|| {
+                    matches!(kind.as_str(), "levels" | "curves").then(|| {
+                        let mut q = p.clone();
+                        if let (Value::Object(q), Value::Object(read)) = (&mut q, crate::adjust_params::to_params(&adj)) {
+                            q.remove("smooth");
+                            q.extend(read);
+                        }
+                        q
+                    })
+                });
                 let adj = if matches!(kind.as_str(), "levels" | "curves")
                     && let Some(colors) = crate::color_channels::target(s, p)?
                 {
@@ -173,13 +217,36 @@ pub fn specs() -> Vec<CommandSpec> {
                 } else {
                     adj
                 };
+                // A neutral Color Balance on a pixel layer leaves History and Redo alone.
+                // Action playback and isolated targets keep their ordinary edit path.
+                if matches!(&adj, photocraft_doc::Adjustment::ColorBalance { shadows, midtones, highlights, .. }
+                    if [shadows, midtones, highlights].into_iter().flatten().all(|v| *v == 0.0))
+                    && !crate::actions_cmds::history_policy_in_use(s)
+                    && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
+                    && crate::color_channels::target(s, p)?.is_none()
+                {
+                    let id = crate::cmd::layer_param(s, p)?;
+                    let doc = &s.active().ok_or(crate::EngineError::NoDocument)?.doc;
+                    crate::cmd::check_pixels_unlocked(doc, id)?;
+                    if matches!(doc.layer(id).map(|layer| &layer.content), Some(photocraft_doc::LayerContent::Raster(_))) {
+                        return Ok(Value::Null);
+                    }
+                }
+                let adj = crate::adjust_params::image_adjustment(adj);
                 let label = adj.label().to_string();
+                // Color Lookup's refusals (#14429) come after params parsing, so a wrong-typed
+                // param still reports BadParams first, and before any write - the smart filter
+                // path included.
+                if kind == "colorLookup" {
+                    crate::adjust_cmds::color_lookup_refusal(s, p)?;
+                }
+                let warnings = crate::adjust_params::warnings(&kind, p);
                 // A smart object records the adjustment as a smart filter (Photoshop), which
                 // re-runs from the source instead of baking into a copy of the pixels.
                 if crate::adjust_cmds::adjust_as_smart_filter(s, &kind, &label, recorded.as_ref().unwrap_or(p))? {
-                    return Ok(Value::Null);
+                    return Ok(crate::adjust_params::with_warnings(Value::Null, warnings));
                 }
-                destructive_adjust(s, &label, adj, p)
+                Ok(crate::adjust_params::with_warnings(destructive_adjust(s, &label, adj, p)?, warnings))
             },
             journal: true,
         });

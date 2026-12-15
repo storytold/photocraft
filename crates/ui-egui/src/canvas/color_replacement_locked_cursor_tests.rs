@@ -48,7 +48,7 @@ fn lock_all_gives_the_not_allowed_cursor_on_the_image_and_pasteboard() {
 fn caps_lock_still_gives_the_precise_crosshair_on_an_unlocked_layer() {
     let mut h = pixel_layer();
     WindowHost::of(&h.ctx).set_caps_lock(Some(true));
-    assert_eq!(cursor(&mut h, 100.0), Some(Cursor::Painted(PaintedCursor::Crosshair)));
+    assert_eq!(cursor(&mut h, 100.0), Some(Cursor::Painted(PaintedCursor::PreciseCrosshair)));
 }
 
 /// Lock Image Pixels and a hidden Lock All layer give the not-allowed cursor since #17788

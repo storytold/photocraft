@@ -11,7 +11,8 @@ use craft::behavior::{EditEvent, Mixed, Preview};
 use craft::font_manager::axes::{FontAxis, NamedInstance};
 use craft::text::ui::DocUnit;
 use craft::text::ui::character::{
-    Caps, CharacterChange, CharacterValues, FaceAxes, Kerning, Leading, ParagraphChange, ParagraphDirection, ParagraphValues, TextAlign,
+    BaselinePosition, Caps, CharacterChange, CharacterRows, CharacterValues, FaceAxes, Kerning, Leading, ParagraphChange, ParagraphDirection, ParagraphValues,
+    TextAlign,
 };
 use craft::text::ui::type_bar::TypeBarChange;
 use craft::text::ui::type_options::{TextAntiAlias, TextOrientation};
@@ -37,6 +38,11 @@ pub(crate) fn doc_unit(app: &PhotocraftApp) -> DocUnit {
     DocUnit::new(kind, f64::from(dpi))
 }
 
+/// The Character controls' rows: the default set with Superscript and Subscript, which set the engine's `baseline`.
+pub(crate) fn character_rows() -> CharacterRows {
+    CharacterRows::default() | CharacterRows::SUPERSCRIPT
+}
+
 /// A value that is `None` where the selection mixes.
 pub(crate) fn shown<T>(value: Option<T>) -> Mixed<T> {
     value.map_or(Mixed::Mixed, Mixed::Same)
@@ -59,7 +65,10 @@ fn covering<S>(runs: impl Iterator<Item = (usize, S)>, a: usize, b: usize) -> Ve
 /// of the selected type layers, else the tool defaults. Neither list is empty.
 fn target_styles(app: &PhotocraftApp) -> (Vec<CharStyle>, Vec<ParagraphStyle>) {
     runs_at_target(app).unwrap_or_else(|| {
-        let (c, p) = default_styles(app);
+        let (mut c, p) = default_styles(app);
+        if let Some(size) = super::options_bar::new_type_size(app) {
+            c.size_pt = size;
+        }
         (vec![c], vec![p])
     })
 }
@@ -71,8 +80,8 @@ fn runs_at_target(app: &PhotocraftApp) -> Option<(Vec<CharStyle>, Vec<ParagraphS
         if let Some([a, b]) = range {
             let t = text_layer(&st.doc, LayerId(layer))?;
             let (a, b) = (byte_of(&t.text, a), byte_of(&t.text, b));
-            let chars = covering(t.char_runs().into_iter().map(|r| (r.len, r.style.clone())), a, b);
-            let paras = covering(t.paragraph_runs().into_iter().map(|r| (r.len, r.style.clone())), a, b);
+            let chars = covering(t.char_runs().into_iter().map(|r| (r.len, r.style)), a, b);
+            let paras = covering(t.paragraph_runs().into_iter().map(|r| (r.len, r.style)), a, b);
             return (!chars.is_empty() && !paras.is_empty()).then_some((chars, paras));
         }
         let (mut c, p) = styles_at(app)?;
@@ -88,8 +97,8 @@ fn runs_at_target(app: &PhotocraftApp) -> Option<(Vec<CharStyle>, Vec<ParagraphS
         let (c, p) = styles_at(app)?;
         return Some((vec![c], vec![p]));
     }
-    let chars: Vec<CharStyle> = texts.iter().flat_map(|t| t.char_runs().into_iter().map(|r| r.style.clone())).collect();
-    let paras: Vec<ParagraphStyle> = texts.iter().flat_map(|t| t.paragraph_runs().into_iter().map(|r| r.style.clone())).collect();
+    let chars: Vec<CharStyle> = texts.iter().flat_map(|t| t.char_runs().into_iter().map(|r| r.style)).collect();
+    let paras: Vec<ParagraphStyle> = texts.iter().flat_map(|t| t.paragraph_runs().into_iter().map(|r| r.style)).collect();
     (!chars.is_empty() && !paras.is_empty()).then_some((chars, paras))
 }
 
@@ -114,11 +123,107 @@ pub(crate) fn digit_entries() -> Vec<(String, String)> {
     .collect()
 }
 
+/// The Character panel's languages, 59 as in the reference application (#20244): the BCP 47 tag the type command's
+/// `language` key takes and the language's name in the interface language. A language with several variants lists
+/// first the one new text takes when the interface is in that language ([`locale_language`]).
+fn languages() -> [(&'static str, &'static str); 59] {
+    [
+        ("ar", tl!("Arabic")),
+        ("bg", tl!("Bulgarian")),
+        ("bn", tl!("Bengali")),
+        ("ca", tl!("Catalan")),
+        ("cs", tl!("Czech")),
+        ("da", tl!("Danish")),
+        ("de-DE", tl!("German")),
+        ("de-1901", tl!("German (Traditional Spelling)")),
+        ("de-CH", tl!("German (Switzerland)")),
+        ("de-CH-1901", tl!("German (Switzerland, Traditional Spelling)")),
+        ("el", tl!("Greek")),
+        ("en-US", tl!("English (US)")),
+        ("en-GB", tl!("English (UK)")),
+        ("en-CA", tl!("English (Canada)")),
+        ("es", tl!("Spanish")),
+        ("et", tl!("Estonian")),
+        ("fa", tl!("Persian")),
+        ("fi", tl!("Finnish")),
+        ("fr", tl!("French")),
+        ("fr-CA", tl!("French (Canada)")),
+        ("gu", tl!("Gujarati")),
+        ("he", tl!("Hebrew")),
+        ("hi", tl!("Hindi")),
+        ("hr", tl!("Croatian")),
+        ("hu", tl!("Hungarian")),
+        ("id", tl!("Indonesian")),
+        ("is", tl!("Icelandic")),
+        ("it", tl!("Italian")),
+        ("ja", tl!("Japanese")),
+        ("ka", tl!("Georgian")),
+        ("kn", tl!("Kannada")),
+        ("ko", tl!("Korean")),
+        ("lt", tl!("Lithuanian")),
+        ("lv", tl!("Latvian")),
+        ("ml", tl!("Malayalam")),
+        ("mr", tl!("Marathi")),
+        ("nb", tl!("Norwegian (Bokmål)")),
+        ("nn", tl!("Norwegian (Nynorsk)")),
+        ("nl", tl!("Dutch")),
+        ("or", tl!("Odia")),
+        ("pa", tl!("Punjabi")),
+        ("pl", tl!("Polish")),
+        ("pt-BR", tl!("Portuguese (Brazil)")),
+        ("pt-PT", tl!("Portuguese (Portugal)")),
+        ("ro", tl!("Romanian")),
+        ("ru", tl!("Russian")),
+        ("sk", tl!("Slovak")),
+        ("sl", tl!("Slovenian")),
+        ("sr", tl!("Serbian")),
+        ("sv", tl!("Swedish")),
+        ("ta", tl!("Tamil")),
+        ("te", tl!("Telugu")),
+        ("th", tl!("Thai")),
+        ("tr", tl!("Turkish")),
+        ("uk", tl!("Ukrainian")),
+        ("ur", tl!("Urdu")),
+        ("vi", tl!("Vietnamese")),
+        ("zh-Hans", tl!("Chinese (Simplified)")),
+        ("zh-Hant", tl!("Chinese (Traditional)")),
+    ]
+}
+
+/// The Character panel's Language choices: [`languages`] as `(tag, name)` pairs, in alphabetical order of the name.
+pub(crate) fn language_entries() -> Vec<(String, String)> {
+    let mut entries: Vec<(String, String)> = languages().into_iter().map(|(tag, name)| (tag.to_string(), name.to_string())).collect();
+    entries.sort_by_cached_key(|(_, name)| name.to_lowercase());
+    entries
+}
+
+/// The language new text takes when the interface is in `code` (an `interface.language` code such as `en`, `pt-br` or
+/// `sr-latn`): the listed tag equal to it, else the first listed variant of its language (`en` reads `en-US`).
+/// `None` for a language the list does not have.
+pub(super) fn locale_language(code: &str) -> Option<&'static str> {
+    fn primary(tag: &str) -> &str {
+        tag.split('-').next().unwrap_or(tag)
+    }
+    let tags = languages().map(|(tag, _)| tag);
+    tags.iter().find(|tag| tag.eq_ignore_ascii_case(code)).or_else(|| tags.iter().find(|tag| primary(tag).eq_ignore_ascii_case(primary(code)))).copied()
+}
+
 /// The character values at the target: equal values shown, differing ones mixed. Sizes show as the layer appears
 /// (a 12 pt layer scaled 200 % reads 24 pt).
 pub(crate) fn character_values(app: &PhotocraftApp) -> CharacterValues {
     let (chars, _) = target_styles(app);
-    let mut values = chars.iter().map(style_character_values);
+    let missing = fonts_missing(app, &chars);
+    shown_character_values(app, &chars, missing)
+}
+
+fn shown_character_values(app: &PhotocraftApp, chars: &[CharStyle], missing: bool) -> CharacterValues {
+    let mut values = chars.iter().map(|style| {
+        let mut v = style_character_values(style);
+        // A run with no language reads as an unlisted tag, so the Language select shows its blank face rather than
+        // `Mixed`, and mixes only where the runs' languages differ.
+        v.language.get_or_insert_with(String::new);
+        v
+    });
     let first = values.next().unwrap_or_default();
     let mut v = values.fold(first, |a, b| a.mixed_with(&b));
     let k = shown_scale(app);
@@ -127,19 +232,42 @@ pub(crate) fn character_values(app: &PhotocraftApp) -> CharacterValues {
         Leading::Fixed(p) => Leading::Fixed(p * k),
         other => other,
     });
+    if missing {
+        v.family = v.family.map(bracketed);
+        v.style = v.style.map(bracketed);
+    }
     v
 }
 
 /// The values the options bar shows: [`character_values`], with the style of the target's first run where the runs'
 /// styles differ (the family field stays blank for mixed families), as Photoshop's bar names the layer by its first run.
 pub(crate) fn bar_character_values(app: &PhotocraftApp) -> CharacterValues {
-    let mut v = character_values(app);
+    let (chars, _) = target_styles(app);
+    let missing = fonts_missing(app, &chars);
+    let mut v = shown_character_values(app, &chars, missing);
     if v.style.is_none()
-        && let Some(first) = target_styles(app).0.first()
+        && let Some(first) = chars.first()
     {
-        v.style = style_character_values(first).style;
+        v.style = style_character_values(first).style.map(|s| if missing { bracketed(s) } else { s });
     }
     v
+}
+
+/// Every character style at the target is in a font the font database cannot supply: the family and style then show
+/// in square brackets, as the reference application marks a missing font. A selection that mixes missing and
+/// installed fonts keeps the plain names (not measured), as do the tool defaults and the wait for the font scan.
+fn fonts_missing(app: &PhotocraftApp, chars: &[CharStyle]) -> bool {
+    if target(app).is_none() {
+        return false;
+    }
+    let Some(engine) = photocraft_text::try_shared() else { return false };
+    let mut engine = engine.lock().unwrap_or_else(PoisonError::into_inner);
+    chars.iter().all(|c| photocraft_engine::type_extra_cmds::style_font_missing(&mut engine.fonts, c))
+}
+
+/// A missing font's family or style name as the type controls show it.
+fn bracketed(name: String) -> String {
+    format!("[{name}]")
 }
 
 /// The paragraph values at the target: equal values shown, differing ones mixed.
@@ -148,6 +276,24 @@ pub(crate) fn paragraph_values(app: &PhotocraftApp) -> ParagraphValues {
     let mut values = paras.iter().map(style_paragraph_values);
     let first = values.next().unwrap_or_default();
     values.fold(first, |a, b| a.mixed_with(&b))
+}
+
+/// In the Paragraph panel, mixed alignment across layers shows the first paragraph of the bottommost selected type layer.
+pub(super) fn paragraph_panel_values(app: &PhotocraftApp) -> ParagraphValues {
+    let mut values = paragraph_values(app);
+    if values.align.is_none()
+        && app.ui.text_edit.is_none()
+        && let Some(st) = app.session.active()
+    {
+        // The normalized selection is already ordered from bottom to top.
+        let mut texts = st.selected_layers().iter().filter_map(|&id| text_layer(&st.doc, id));
+        if let (Some(bottom), Some(_)) = (texts.next(), texts.next())
+            && let Some(first) = bottom.paragraph_runs().first()
+        {
+            values.align = style_paragraph_values(&first.style).align;
+        }
+    }
+    values
 }
 
 /// Any of the formatted text is point text (no box): justification has no line width to fill.
@@ -204,12 +350,17 @@ pub(crate) fn anti_alias(app: &PhotocraftApp) -> Option<TextAntiAlias> {
     TextAntiAlias::ALL.into_iter().find(|aa| aa_id(*aa) == Some(name.as_str()))
 }
 
-/// The style names of the target's family; none while the font scan runs.
+/// The style names of the target's family; none while the font scan runs. A missing font has no styles of its own:
+/// the bracketed style is the one entry, so the style field shows it.
 pub(crate) fn style_names(app: &PhotocraftApp, values: &CharacterValues) -> Vec<String> {
     if photocraft_text::try_shared().is_none() {
         return Vec::new();
     }
-    let family = values.family.clone().or_else(|| target_styles(app).0.first().map(|c| c.font_family.clone())).unwrap_or_default();
+    let (chars, _) = target_styles(app);
+    if fonts_missing(app, &chars) {
+        return values.style.clone().into_iter().collect();
+    }
+    let family = values.family.clone().or_else(|| chars.first().map(|c| c.font_family.clone())).unwrap_or_default();
     fonts::styles(&family)
 }
 
@@ -228,16 +379,15 @@ impl TargetFace {
     }
 }
 
-/// The face of the target's family, `None` while the selection mixes families, the font scan runs or the face
-/// has no axes.
+/// The face of the target's family, `None` while the selection mixes families, the font scan runs, a job holds the
+/// font engine or the face has no axes.
 pub(crate) fn face_axes(app: &PhotocraftApp) -> Option<TargetFace> {
     let (chars, _) = target_styles(app);
     let first = chars.first()?;
     if chars.iter().any(|c| c.font_family != first.font_family) {
         return None;
     }
-    let engine = photocraft_text::try_shared()?;
-    let faces = engine.lock().unwrap_or_else(PoisonError::into_inner).fonts.faces(&first.font_family);
+    let faces = fonts::faces_unless_busy(&first.font_family)?;
     let face = faces.iter().find(|f| f.italic == first.italic && !f.font_axes.is_empty()).or_else(|| faces.iter().find(|f| !f.font_axes.is_empty()))?;
     Some(TargetFace { axes: face.font_axes.clone(), instances: face.instances.clone(), weight: Some(f32::from(first.weight)), italic: first.italic })
 }
@@ -320,8 +470,11 @@ fn character_step(change: &CharacterChange) -> Option<Step> {
             Caps::SmallCaps => "smallCaps",
             _ => "normal",
         }}),
-        // The engine has no superscript/subscript style key; the controls hide those toggles (`superscript` is off).
-        CharacterChange::Position(_) => return None,
+        CharacterChange::Position(p) => json!({"baseline": match p {
+            BaselinePosition::Superscript => "superscript",
+            BaselinePosition::Subscript => "subscript",
+            _ => "normal",
+        }}),
         CharacterChange::Underline(on) => json!({"underline": on}),
         CharacterChange::Strikethrough(on) => json!({"strikethrough": on}),
         CharacterChange::OpenType { tag, on, .. } => return Some(Step::OpenType { tag, on: *on }),
@@ -384,7 +537,11 @@ fn bar_step(change: &TypeBarChange) -> Option<Step> {
 }
 
 /// The tool defaults a style change also sets, so new type follows the last choice.
+/// A size change also overrides automatic sizing for this open document, even when editing a layer.
 fn remember_defaults(app: &mut PhotocraftApp, props: &serde_json::Value) {
+    if let Some(size) = props.get("size").and_then(serde_json::Value::as_f64) {
+        super::options_bar::remember_size_choice(app, size as f32);
+    }
     let o = &mut app.ui.tool_options;
     if let Some(v) = props.get("font").and_then(serde_json::Value::as_str) {
         o.type_font = v.into();
@@ -450,9 +607,12 @@ fn run(app: &mut PhotocraftApp, pending: Vec<Pending>) {
 
 /// Applies the Character controls' events in order, one history step per gesture.
 pub(crate) fn apply_character_events(app: &mut PhotocraftApp, events: &[EditEvent<CharacterChange>]) {
+    super::options_bar::begin_size_gestures(app, events);
     let mut pending = Vec::new();
-    collect(&mut pending, events, character_step);
+    let accepted: Vec<_> = events.iter().filter(|event| super::options_bar::gesture_matches_document(app, event)).cloned().collect();
+    collect(&mut pending, &accepted, character_step);
     run(app, pending);
+    super::options_bar::finish_size_gestures(app, events);
 }
 
 /// Applies the Paragraph controls' events in order, one history step per gesture.
@@ -464,9 +624,12 @@ pub(crate) fn apply_paragraph_events(app: &mut PhotocraftApp, events: &[EditEven
 
 /// Applies the type bar's and the Type Options section's events in order, one history step per gesture.
 pub(crate) fn apply_bar_events(app: &mut PhotocraftApp, events: &[EditEvent<TypeBarChange>]) {
+    super::options_bar::begin_size_gestures(app, events);
     let mut pending = Vec::new();
-    collect(&mut pending, events, bar_step);
+    let accepted: Vec<_> = events.iter().filter(|event| super::options_bar::gesture_matches_document(app, event)).cloned().collect();
+    collect(&mut pending, &accepted, bar_step);
     run(app, pending);
+    super::options_bar::finish_size_gestures(app, events);
 }
 
 /// One Character change; callers with several events of a pass use [`apply_character_events`].
@@ -502,8 +665,15 @@ pub(crate) fn follow_family(app: &mut PhotocraftApp, preview: Preview<String>, r
     }
 }
 
-/// Opens the text colour picker for a colour well click; `None` (a mixed swatch) starts from the foreground.
+/// The colour a mixed well opens the picker at: white, the reference application's start for a target whose
+/// characters differ (#19548). The picked colour then replaces the mixed one on every targeted character.
+const MIXED_PICKER_START: [f32; 3] = [1.0, 1.0, 1.0];
+
+/// Opens the text colour picker for a colour well click; `None` (a mixed swatch) starts at [`MIXED_PICKER_START`].
 pub(crate) fn pick_color(app: &mut PhotocraftApp, rgb: Option<[f32; 3]>) {
-    let f = app.session.tools.foreground;
-    let _ = open_color_picker(app, rgb.unwrap_or([f[0], f[1], f[2]]));
+    let _ = open_color_picker(app, rgb.unwrap_or(MIXED_PICKER_START));
 }
+
+#[cfg(test)]
+#[path = "character_panel_super_sub_tests.rs"]
+mod character_panel_super_sub_tests;

@@ -7,7 +7,7 @@
 //! so the PSD `TySh` data (and with it warp, anti-aliasing and the OpenType flags) is regenerated
 //! and the layer saves as editable text.
 
-use photocraft_doc::text::{AntiAlias, FontFeature, Orientation, TextAlign, TextShape, TextWarp};
+use photocraft_doc::text::{AntiAlias, FontFeature, Orientation, ParagraphRun, TextAlign, TextShape, TextWarp};
 use photocraft_doc::vector::{Knot, Path, PathOp, Subpath};
 use photocraft_doc::{Affine, Document, Fill, Layer, LayerContent, LayerId, ShapeLayer, TextLayer};
 use photocraft_geom::Point;
@@ -16,8 +16,8 @@ use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, explicit_layer, layer_param};
 use crate::type_cmds::{
-    check_text_unlocked, format_targets, has_format_target, is_auto_named, layer_name, refresh_at, replace_text, style_paragraphs, style_range, typed_name,
-    with_text_targets,
+    apply_char_props, check_text_unlocked, format_targets, has_format_target, is_auto_named, is_restored_provisional, layer_name, refresh_at, replace_text,
+    style_paragraphs, style_range, typed_name, with_text_targets,
 };
 use crate::{EngineError, Result, Session};
 
@@ -74,11 +74,6 @@ fn has_box_text(s: &Session) -> std::result::Result<(), String> {
     }
 }
 
-fn any_text(s: &Session) -> std::result::Result<(), String> {
-    let d = s.active().ok_or("no document open")?;
-    if d.doc.walk().iter().any(|(_, _, l)| matches!(l.content, LayerContent::Text(_))) { Ok(()) } else { Err("the document has no type layers".into()) }
-}
-
 fn has_defaults(s: &Session) -> std::result::Result<(), String> {
     has_format_target(s)?;
     s.type_defaults.as_ref().map(|_| ()).ok_or_else(|| "no default type styles have been saved".into())
@@ -92,10 +87,13 @@ pub fn with_text<R>(s: &mut Session, p: &Value, label: &str, f: impl FnOnce(&mut
     let id = layer_param(s, p)?;
     check_text_unlocked(&s.active().ok_or(EngineError::NoDocument)?.doc, id)?;
     let typed = typed_name(s, id);
+    // The Type tool's provisional "Layer N" stays until the commit names the layer (#12047).
+    let provisional = s.active().is_some_and(|d| d.provisional_names.contains(&id));
+    let given = s.active().and_then(|d| d.provisional_given.get(&id)).cloned();
     s.edit(label, |doc, _| {
         let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-        let auto_named = is_auto_named(l, typed.as_deref());
+        let auto_named = !provisional && (is_auto_named(l, typed.as_deref()) || is_restored_provisional(l, given.as_deref(), typed.as_deref()));
         let LayerContent::Text(t) = &mut l.content else {
             return Err(EngineError::Other(format!("layer {} is {} {} layer, not a type layer", id.0, l.content.article(), l.content.kind_name())));
         };
@@ -179,11 +177,43 @@ fn set_orientation(s: &mut Session, p: &Value, o: Orientation) -> Result<Value> 
 
 // ---------- point ⇄ paragraph ----------
 
+/// The widest full line advance plus the indents that the box layouter deducts from it.
+fn widest_indented_line(l: &photocraft_text::TextLayout, text: &str, paragraphs: &[ParagraphRun]) -> f32 {
+    let ranges = photocraft_text::layout::split_paragraphs(text);
+    let run_starts: Vec<_> = paragraphs
+        .iter()
+        .scan(0usize, |end, run| {
+            let start = *end;
+            *end = end.saturating_add(run.len);
+            Some(start)
+        })
+        .collect();
+    let k = l.px_per_pt;
+    // The layouter emits all runs of a line before advancing to the next line.
+    l.clusters
+        .chunk_by(|a, b| a.line == b.line)
+        .filter_map(|clusters| {
+            let index = clusters.first()?.line;
+            let line = l.lines.get(index)?;
+            // A style run can span more than one paragraph. Match the style by its byte offset.
+            let paragraph_start = ranges.get(line.paragraph)?.start;
+            let run = run_starts.partition_point(|&start| start <= paragraph_start).saturating_sub(1);
+            let style = &paragraphs.get(run)?.style;
+            let first = index.checked_sub(1).and_then(|prev| l.lines.get(prev)).is_none_or(|prev| prev.paragraph != line.paragraph);
+            let first_indent = if first { style.first_line_indent_pt * k } else { 0.0 };
+            let indents = (style.start_indent_pt * k + style.end_indent_pt * k + first_indent).max(0.0);
+            let advance = clusters.iter().map(|c| c.advance).sum::<f32>();
+            Some(advance + indents)
+        })
+        .fold(0.0, f32::max)
+}
+
 fn to_paragraph(s: &mut Session, p: &Value) -> Result<Value> {
     let r = with_text(s, p, "Convert to Paragraph Text", |t, dpi| {
         let l = layout_at(dpi, t);
         let size_px = t.char_runs().iter().map(|r| r.style.size_pt).fold(t.size_pt, f32::max) * dpi / 72.0;
-        let ps = t.paragraph_runs().first().map(|p| p.style.clone()).unwrap_or_default();
+        let paragraphs = t.paragraph_runs();
+        let ps = paragraphs.first().map(|p| p.style.clone()).unwrap_or_default();
         let indents = (ps.start_indent_pt + ps.end_indent_pt).max(0.0) * dpi / 72.0;
         if l.vertical {
             // Line space: u along the columns, v across them (first column centred on v = 0).
@@ -202,8 +232,15 @@ fn to_paragraph(s: &mut Session, p: &Value) -> Result<Value> {
             return Ok(json!([x, y, width, height]));
         }
         let [x0, y0, x1, y1] = l.bounds().unwrap_or([0.0, -t.size_pt, t.size_pt, 0.0]);
-        // A little slack so no line re-wraps; the box keeps the text where it was.
-        let width = (x1 - x0).max(1.0) + indents + (size_px * 0.5).max(4.0);
+        // Alignment bounds trim trailing whitespace. Reserve its advance for later typing (#9945)
+        // where widening the shared frame leaves each paragraph at its original horizontal anchor.
+        let full_width = if matches!(ps.align, TextAlign::Left | TextAlign::Center | TextAlign::Right) && paragraphs.iter().all(|p| p.style.align == ps.align) {
+            widest_indented_line(&l, &t.text, &paragraphs)
+        } else {
+            0.0
+        };
+        // Keep the existing width floor and some slack for typing.
+        let width = ((x1 - x0).max(1.0) + indents).max(full_width) + (size_px * 0.5).max(4.0);
         let text_height = (y1 - y0).max(1.0);
         let probe_height = text_height + size_px * 0.5;
         let x = match ps.align {
@@ -252,11 +289,30 @@ fn to_point(s: &mut Session, p: &Value) -> Result<Value> {
         let baseline = l.lines.first().map_or(0.0, |ln| ln.baseline);
         // A hard return at every soft wrap: when the wrap falls on a space, replace that space so
         // the text length is unchanged (#18340); otherwise insert a return (not measured for
-        // mid-word / after-hyphen wraps keeps today's insert).
-        let mut breaks: Vec<usize> = l.lines.windows(2).filter(|w| w[0].paragraph == w[1].paragraph).map(|w| w[1].range.start).collect();
-        // Lines a box overflows are dropped from the layout; keep their text after a break.
+        // mid-word / after-hyphen wraps keeps today's insert). Collected from this layout, before the hidden text is
+        // dropped: every wrap sits before the first hidden byte, so the deletion moves none of them. Offsets are
+        // moved back to a character boundary, since a shaped cluster (ß as SS) can end inside a character.
+        let boundary = |text: &str, mut at: usize| {
+            at = at.min(text.len());
+            while !text.is_char_boundary(at) {
+                at -= 1;
+            }
+            at
+        };
+        let mut breaks: Vec<usize> = l.lines.windows(2).filter(|w| w[0].paragraph == w[1].paragraph).map(|w| boundary(&t.text, w[1].range.start)).collect();
         breaks.sort_unstable();
         breaks.dedup();
+        // Lines the box hides are dropped (#18341); automation and OK follow this path. Vertical type was not
+        // measured there and keeps every character, as before.
+        let dropped = if !l.vertical && l.overflows(&t.text) {
+            let end = boundary(&t.text, l.lines.last().map_or(0, |ln| ln.range.end));
+            let gone = t.text[end..].chars().count();
+            replace_text(t, end, t.text.len(), "");
+            gone
+        } else {
+            0
+        };
+        let l = layout_at(dpi, t);
         for at in breaks.iter().rev() {
             if *at > 0 && t.text.as_bytes().get(*at - 1) == Some(&b' ') {
                 replace_text(t, *at - 1, *at, "\n");
@@ -273,9 +329,9 @@ fn to_point(s: &mut Session, p: &Value) -> Result<Value> {
         // `baseline` is in line space (it already includes the box edge).
         let (tx, ty) = l.to_text(ax, baseline);
         t.transform = then_translate(&t.transform, f64::from(tx), f64::from(ty));
-        Ok(breaks.len())
+        Ok((breaks.len(), dropped))
     })?;
-    Ok(json!({"inserted": r}))
+    Ok(json!({"inserted": r.0, "dropped": r.1}))
 }
 
 // ---------- outlines → paths ----------
@@ -391,21 +447,35 @@ fn convert_to_shape(s: &mut Session, p: &Value) -> Result<Value> {
 /// layout walk millions of segments).
 const MAX_TYPE_PATH_KNOTS: usize = 100_000;
 
-/// The subpath `type.attachToPath` follows, in document space: the work path (default) or a
-/// shape layer's path (`"shape":id`), subpath `"subpath"` (default 0).
-fn path_source(doc: &Document, p: &Value) -> Result<Subpath> {
-    let bad = |m: &str| EngineError::BadParams { cmd: "type.attachToPath".into(), msg: m.into() };
-    let path = match p.get("shape") {
-        None | Some(Value::Null) => doc.work_path.as_ref().ok_or_else(|| bad("the document has no work path; draw a path or pass \"shape\":layerId"))?,
-        Some(v) => {
+/// The path a type command follows or fills, in document space: the work path (default), a shape
+/// layer's path (`"shape":id`) or a saved path from the Paths panel (`"path":name`).
+pub fn type_path_source<'a>(doc: &'a Document, p: &Value, cmd: &str) -> Result<&'a Path> {
+    let bad = |m: &str| EngineError::BadParams { cmd: cmd.into(), msg: m.into() };
+    let shape = p.get("shape").filter(|v| !v.is_null());
+    let saved = p.get("path").filter(|v| !v.is_null());
+    match (shape, saved) {
+        (Some(_), Some(_)) => Err(bad("pass \"shape\" or \"path\", not both")),
+        (None, None) => doc.work_path.as_ref().ok_or_else(|| bad("the document has no work path; draw a path or pass \"shape\":layerId or \"path\":name")),
+        (Some(v), None) => {
             let id = v.as_u64().ok_or_else(|| bad("\"shape\" must be a layer id"))?;
             match doc.layer(LayerId(id)).map(|l| &l.content) {
-                Some(LayerContent::Shape(sh)) => &sh.path,
-                Some(_) => return Err(bad("\"shape\" is not a shape layer")),
-                None => return Err(EngineError::NoLayer(LayerId(id))),
+                Some(LayerContent::Shape(sh)) => Ok(&sh.path),
+                Some(_) => Err(bad("\"shape\" is not a shape layer")),
+                None => Err(EngineError::NoLayer(LayerId(id))),
             }
         }
-    };
+        (None, Some(v)) => {
+            let name = v.as_str().ok_or_else(|| bad("\"path\" must be a saved path's name"))?;
+            doc.paths.iter().find(|n| n.name == name).map(|n| &n.path).ok_or_else(|| bad(&format!("no saved path named `{name}`")))
+        }
+    }
+}
+
+/// The subpath `type.attachToPath` follows: [`type_path_source`]'s path, subpath `"subpath"`
+/// (default 0).
+fn path_source(doc: &Document, p: &Value) -> Result<Subpath> {
+    let bad = |m: &str| EngineError::BadParams { cmd: "type.attachToPath".into(), msg: m.into() };
+    let path = type_path_source(doc, p, "type.attachToPath")?;
     let index = match p.get("subpath") {
         None | Some(Value::Null) => 0,
         Some(v) => v.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad("\"subpath\" must be a non-negative index"))?,
@@ -744,11 +814,12 @@ impl NumeralsStyle {
 }
 
 /// Is the OpenType toggle `tag` on for a character style? (`liga`/`dlig` have dedicated fields.)
+/// The toggle is the style's first entry for the tag, on at 1; a character's own alternate follows it.
 pub fn feature_on(st: &photocraft_doc::text::CharStyle, tag: &str) -> bool {
     match tag {
         "liga" => st.ligatures,
         "dlig" => st.discretionary_ligatures,
-        _ => st.features.iter().any(|f| f.tag == tag && f.value > 0),
+        _ => st.features.iter().find(|f| f.tag == tag).is_some_and(|f| f.value == 1),
     }
 }
 
@@ -787,6 +858,13 @@ fn set_feature(st: &mut photocraft_doc::text::CharStyle, tag: &str, on: bool) {
         "liga" => st.ligatures = on,
         "dlig" => st.discretionary_ligatures = on,
         _ => {
+            // A character's own alternate from a PSD follows the flag (`feature_on`) as a later
+            // entry; Photoshop keeps it apart from the flag, so only the flag changes.
+            let first = st.features.iter().position(|f| f.tag == tag);
+            if let Some(i) = first.filter(|&i| st.features[i + 1..].iter().any(|f| f.tag == tag)) {
+                st.features[i].value = u16::from(on);
+                return;
+            }
             st.features.retain(|f| f.tag != tag);
             if on {
                 st.features.push(FontFeature { tag: tag.into(), value: 1 });
@@ -887,16 +965,17 @@ fn update_all(s: &mut Session) -> Result<Value> {
         // An identical render keeps its existing PSD block, including imported metadata.
         // A missing block can still be restored even if its pixels were already current.
         if text.cache != refreshed.cache || (text.psd_raw.is_none() && refreshed.psd_raw.is_some()) {
-            changes.push((id, refreshed.cache, refreshed.psd_raw));
+            changes.push((id, refreshed.cache, refreshed.cache_from_file, refreshed.psd_raw));
         }
         count += 1;
     }
     photocraft_raster::spill::check_since(generation).and_then(|()| doc.scratch_health()).map_err(EngineError::Other)?;
     if !changes.is_empty() {
         s.edit("Update All Text Layers", |doc, _| {
-            for (id, cache, psd_raw) in changes {
+            for (id, cache, cache_from_file, psd_raw) in changes {
                 if let Some(Layer { content: LayerContent::Text(text), .. }) = doc.layer_mut(id) {
                     text.cache = cache;
+                    text.cache_from_file = cache_from_file;
                     text.psd_raw = psd_raw;
                 }
             }
@@ -906,7 +985,9 @@ fn update_all(s: &mut Session) -> Result<Value> {
     Ok(json!({"updated": count}))
 }
 
-fn style_font_missing(fonts: &mut photocraft_text::FontDb, style: &photocraft_doc::text::CharStyle) -> bool {
+/// Whether the font database cannot supply `style`'s font: the rule of the missing-font warnings,
+/// which the type controls' bracketed font names follow too.
+pub fn style_font_missing(fonts: &mut photocraft_text::FontDb, style: &photocraft_doc::text::CharStyle) -> bool {
     if style.font_family.is_empty() || fonts.has_family(&style.font_family) {
         return false;
     }
@@ -972,6 +1053,25 @@ pub fn missing_fonts_in_layer(t: &TextLayer) -> Vec<String> {
     out
 }
 
+/// The type layers of `doc`, inside groups too, that use a font family the font database cannot
+/// supply; `None` while the installed-font scan still runs. Unlike [`missing_fonts`] it never waits
+/// for that scan, so the UI can ask on its own thread (#18326).
+pub fn try_layers_with_missing_fonts(doc: &Document) -> Option<Vec<LayerId>> {
+    let layers: Vec<(LayerId, &TextLayer)> = doc
+        .walk()
+        .into_iter()
+        .filter_map(|(_, _, l)| match &l.content {
+            LayerContent::Text(t) => Some((l.id, t)),
+            _ => None,
+        })
+        .collect();
+    if layers.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut engine = photocraft_text::try_shared()?.lock().unwrap_or_else(|e| e.into_inner());
+    Some(layers.into_iter().filter(|(_, t)| t.char_runs().into_iter().any(|r| style_font_missing(&mut engine.fonts, &r.style))).map(|(id, _)| id).collect())
+}
+
 /// Warnings for missing font families in `doc`.
 pub fn missing_font_warnings(doc: &Document) -> Vec<String> {
     fonts_to_warnings(missing_fonts(doc))
@@ -1006,6 +1106,9 @@ fn replace_fonts(s: &mut Session, map: &serde_json::Map<String, Value>, all: boo
     }
     // The state is named after what ran: the fonts of a map, or all of them (#18324).
     let name = if all { "Replace All Missing Fonts" } else { "Replace Fonts" };
+    // Choosing a face clears the old weight axis. Clear the italic and slant axes too so
+    // they cannot override the replacement's upright face.
+    let regular = json!({"fontStyle": "Regular", "variations": {"ital": null, "slnt": null}});
     let mut n = 0;
     s.edit(name, |doc, _| {
         let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
@@ -1020,10 +1123,10 @@ fn replace_fonts(s: &mut Session, map: &serde_json::Map<String, Value>, all: boo
                         style_font_missing(&mut engine.fonts, &r.style)
                     };
                     if missing_run && let Some(to) = pick(&r.style.font_family) {
-                        style_range(t, at, at + r.len, &|st| {
-                            st.font_family = to.clone();
-                            st.postscript_name = None;
-                        });
+                        let mut style = r.style;
+                        style.font_family = to;
+                        apply_char_props(&mut style, &regular);
+                        style_range(t, at, at + r.len, &|st| st.clone_from(&style));
                         changed = true;
                     }
                     at += r.len;
@@ -1042,7 +1145,12 @@ fn replace_fonts(s: &mut Session, map: &serde_json::Map<String, Value>, all: boo
 fn resolve_missing(s: &mut Session, p: &Value) -> Result<Value> {
     match p.get("map").and_then(Value::as_object) {
         Some(m) => replace_fonts(s, &m.clone(), false),
-        None => Ok(json!({"missing": missing_fonts(&s.active().ok_or(EngineError::NoDocument)?.doc)})),
+        None => {
+            let missing = missing_fonts(&s.active().ok_or(EngineError::NoDocument)?.doc);
+            // The query form never replaces, so the reply always carries `replaced: 0` and its shape
+            // does not depend on the document contents (#18323).
+            Ok(json!({"missing": missing, "replaced": 0}))
+        }
     }
 }
 
@@ -1064,6 +1172,51 @@ fn load_defaults(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     })?;
     Ok(json!({"font": c.font_family, "size": c.size_pt}))
+}
+
+// ---------- Reset Character ----------
+
+/// Character panel menu › Reset Character (#17954): every character setting of the targeted type
+/// layers back to its default, at `size` (the Type tool's size option, which the UI passes). The
+/// default family, Regular, every toggle off, tracking and kerning 0 with Metrics kerning, scales
+/// 100 %, baseline shift 0, Auto leading, black, then Sharp anti-aliasing as a state of its own
+/// when that changes. The language and Fractional Widths stay as they are.
+fn reset_character(s: &mut Session, p: &Value) -> Result<Value> {
+    let bad = |m: String| EngineError::BadParams { cmd: "type.resetCharacter".into(), msg: m };
+    let size = match p.get("size") {
+        None | Some(Value::Null) => photocraft_doc::text::CharStyle::default().size_pt,
+        Some(v) => match v.as_f64() {
+            Some(pt) if pt.is_finite() && (crate::type_cmds::TYPE_SIZE_MIN_PT..=crate::type_cmds::TYPE_SIZE_MAX_PT).contains(&pt) => pt as f32,
+            _ => return Err(bad(format!("size must be between {} and {} pt", crate::type_cmds::TYPE_SIZE_MIN_PT, crate::type_cmds::TYPE_SIZE_MAX_PT))),
+        },
+    };
+    let as_shown = p.get("metricsAsShown").and_then(Value::as_bool) == Some(true);
+    let ids = with_text_targets(s, p, "Set Type Style", |t, _| {
+        let size = if as_shown { size / t.shown_scale() } else { size };
+        if !(size.is_finite() && (crate::type_cmds::TYPE_SIZE_MIN_PT..=crate::type_cmds::TYPE_SIZE_MAX_PT).contains(&f64::from(size))) {
+            return Err(bad(format!(
+                "the shown size converts to {size} pt on a scaled layer, outside {} to {} pt",
+                crate::type_cmds::TYPE_SIZE_MIN_PT,
+                crate::type_cmds::TYPE_SIZE_MAX_PT
+            )));
+        }
+        let n = t.text.len();
+        style_range(t, 0, n, &|st| {
+            *st = photocraft_doc::text::CharStyle { size_pt: size, language: st.language.clone(), ..Default::default() };
+        });
+        Ok(())
+    })?;
+    let aliased = s
+        .active()
+        .is_some_and(|st| ids.iter().any(|id| matches!(st.doc.layer(*id).map(|l| &l.content), Some(LayerContent::Text(t)) if t.antialias != AntiAlias::Sharp)));
+    if aliased {
+        let layers: Vec<u64> = ids.iter().map(|id| id.0).collect();
+        with_text_targets(s, &json!({"layers": layers}), "Anti-Alias", |t, _| {
+            t.antialias = AntiAlias::Sharp;
+            Ok(())
+        })?;
+    }
+    Ok(json!({"layers": ids.iter().map(|id| id.0).collect::<Vec<_>>(), "size": size, "antialias": aa_name(AntiAlias::Sharp)}))
 }
 
 // ---------- registry ----------
@@ -1166,7 +1319,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "type.attachToPath",
             "Type on a Path",
             &[],
-            r##"{"layer":id? (default active Type layer),"shape":layerId? (a shape layer; default the work path),"subpath":index=0,"start":px=0 (offset along the path),"at":[x,y]? (instead of "start": begin where the path passes nearest this document point, as a Type tool click does),"flip":bool=false (run along the path the other way, on its other side)}"##,
+            r##"{"layer":id? (default active Type layer),"shape":layerId? (a shape layer; default the work path),"path":name? (a saved path in the Paths panel, instead of "shape"),"subpath":index=0,"start":px=0 (offset along the path),"at":[x,y]? (instead of "start": begin where the path passes nearest this document point, as a Type tool click does),"flip":bool=false (run along the path the other way, on its other side)}"##,
             has_text,
             attach_to_path
         ),
@@ -1180,7 +1333,7 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         spec!("type.detachFromPath", "Release Type from Path", &[], LP, is_path_text, detach_from_path),
         spec!("type.updateAllTextLayers", "Update All Text Layers", &["Type"], "{}", has_doc, |s, _| update_all(s)),
-        spec!("type.replaceAllMissingFonts", "Replace All Missing Fonts", &["Type"], "{} (with the default family)", any_text, |s, _| replace_fonts(
+        spec!("type.replaceAllMissingFonts", "Replace All Missing Fonts", &["Type"], "{} (with the default family)", has_doc, |s, _| replace_fonts(
             s,
             &serde_json::Map::new(),
             true
@@ -1190,7 +1343,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Resolve Missing Fonts…",
             &["Type"],
             r##"{"map":{"Missing Family":"Installed Family"}?} (no map: list the missing families)"##,
-            any_text,
+            has_doc,
             resolve_missing
         ),
         spec!(
@@ -1210,6 +1363,14 @@ pub fn specs() -> Vec<CommandSpec> {
             |s, _| save_defaults(s)
         ),
         spec!("type.loadDefaultTypeStyles", "Load Default Type Styles", &["Type"], FP, has_defaults, load_defaults),
+        spec!(
+            "type.resetCharacter",
+            "Reset Character",
+            &[],
+            r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"size":pt? (0.1..=1296, the Type tool's size option; default 12),"metricsAsShown":bool=false (size is as shown, after each layer's transform scale)} (every character setting back to its default; Sharp anti-aliasing as a second state when it changes)"##,
+            has_format_target,
+            reset_character
+        ),
     ];
     all.extend(sets);
     all
@@ -1224,8 +1385,20 @@ mod type_convert_paragraph_box_tests;
 mod type_convert_point_wrap_tests;
 
 #[cfg(test)]
+#[path = "type_convert_point_overflow_tests.rs"]
+mod type_convert_point_overflow_tests;
+
+#[cfg(test)]
 #[path = "type_extra_cmds/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "type_extra_cmds/saved_path_tests.rs"]
+mod saved_path_tests;
+
+#[cfg(test)]
+#[path = "type_reset_character_tests.rs"]
+mod type_reset_character_tests;
 
 #[cfg(test)]
 #[path = "type_update_all_layers_tests.rs"]
@@ -1240,5 +1413,13 @@ mod anti_alias_history_tests;
 mod missing_fonts_history_tests;
 
 #[cfg(test)]
+#[path = "type_missing_fonts_style_tests.rs"]
+mod missing_fonts_style_tests;
+
+#[cfg(test)]
 #[path = "type_paste_lorem_selection_tests.rs"]
 mod type_paste_lorem_selection_tests;
+
+#[cfg(test)]
+#[path = "type_missing_fonts_enabled_tests.rs"]
+mod missing_fonts_enabled_tests;

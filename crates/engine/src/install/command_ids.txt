@@ -32,6 +32,7 @@ layer.flattenImage
 layer.newFillLayer.solidColor
 layer.newFillLayer.gradient
 layer.setAdjustment
+layer.replaceAdjustment
 layer.moveTo
 layer.translate
 image.imageRotation.flipCanvasHorizontal
@@ -225,6 +226,7 @@ layer.fill.solidColor.set
 layer.fill.pattern.set
 type.create
 type.edit
+type.editStep
 type.setStyle
 type.rasterize
 type.info
@@ -264,6 +266,7 @@ path.stroke
 layer.vectorMask.add
 layer.vectorMask.fromPath
 layer.vectorMask.edit
+layer.vectorMask.moveTo
 layer.vectorMask.delete
 layer.rasterize.vectorMask
 layer.vectorMask.revealAll
@@ -289,6 +292,8 @@ path.deleteSegment
 path.mergeShapeComponents
 path.deleteComponents
 path.setOperation
+path.copyComponents
+path.pasteComponents
 select.quick
 select.object
 select.subject
@@ -296,8 +301,11 @@ select.refineEdge
 select.focusArea
 layer.removeBackground
 paint.setSymmetry
+paint.transformSymmetry
 paint.symmetryFromPath
 paint.symmetryDisable
+paint.symmetryLastUsed
+paint.symmetryHide
 edit.cut
 edit.copy
 edit.copyMerged
@@ -359,6 +367,7 @@ paint.backgroundEraser
 brush.presets.importAbr
 brush.presets.importImage
 gradient.presets.importGrd
+gradient.presets.exportGrd
 style.presets.importAsl
 style.presets.exportAsl
 actions.replace
@@ -409,6 +418,7 @@ paint.smudge
 paint.historyBrush
 paint.artHistoryBrush
 paint.adjustmentBrush
+select.brush
 paint.redEye
 image.imageSize
 image.canvasSize
@@ -485,7 +495,9 @@ file.automate.fitImage
 file.automate.conditionalModeChange
 file.automate.batch
 file.scripts.imageProcessor
+file.rawSaveImages
 file.scripts.loadFilesIntoStack
+file.scripts.loadMultipleDicomFiles
 file.scripts.flattenAllLayerEffects
 file.scripts.flattenAllMasks
 file.export.layersToFiles
@@ -540,6 +552,7 @@ type.resolveMissingFonts
 type.pasteLoremIpsum
 type.saveDefaultTypeStyles
 type.loadDefaultTypeStyles
+type.resetCharacter
 type.openType.stylisticSets.set1
 type.openType.stylisticSets.set2
 type.openType.stylisticSets.set3
@@ -660,6 +673,7 @@ edit.preferences.rawDefaults
 edit.preferences.integrations
 edit.keyboardShortcuts
 edit.menus
+edit.customizeSaveFormats
 edit.toolbar
 edit.fade
 edit.purge.undo
@@ -736,6 +750,17 @@ channel.target.slot6
 channel.target.slot7
 channel.target.slot8
 channel.target.slot9
+channel.target.slot10
+channel.target.slot11
+channel.load.slot3
+channel.load.slot4
+channel.load.slot5
+channel.load.slot6
+channel.load.slot7
+channel.load.slot8
+channel.load.slot9
+channel.load.slot10
+channel.load.slot11
 image.adjustments.shadowsHighlights
 image.adjustments.replaceColor
 image.adjustments.matchColor
@@ -773,6 +798,9 @@ layer.quickExportAsPng
 layer.exportAs
 layer.setLabelColor
 layer.copyCSS
+layer.copySvg
+layer.copyShapeAttributes
+layer.pasteShapeAttributes
 layer.xmpMetadata
 image.rotation.arbitrary
 image.mode.indexedColor
@@ -900,6 +928,8 @@ tool.presets.new
 tool.presets.select
 tool.presets.edit
 tool.presets.reset
+tool.presets.sortByTool
+tool.presets.convertAll
 cloneSource.list
 cloneSource.select
 cloneSource.set
@@ -949,7 +979,10 @@ file.printOneCopy
 file.package
 file.export.pathsToIllustrator
 edit.installedProfiles
+edit.importProfile
 layer.selectInRect
+move.showPreviousLayerBoundary
+move.showNextLayerBoundary
 layer.pickAt
 layer.selectAbove
 layer.selectBelow
@@ -1021,3 +1054,7 @@ actions.delete
 actions.toggle
 actions.rename
 actions.setColor
+curves.presets.list
+curves.presets.save
+curves.presets.load
+curves.presets.delete

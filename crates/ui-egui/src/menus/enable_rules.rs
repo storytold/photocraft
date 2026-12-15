@@ -1,11 +1,61 @@
 //! Photoshop menu enablement the engine's per-command checks don't express: the Background layer
 //! (no styles, masks, clipping, arranging, grouping, transforms without a selection), layer-kind
-//! specific items (Rasterize ›, Combine Shapes ›), and single-layer documents (Merge Visible,
-//! Flatten Image, Load Selection without a saved selection).
+//! specific items (Rasterize ›, Combine Shapes ›), single-layer documents (Merge Visible,
+//! Flatten Image, Load Selection without a saved selection), and filters on a locked layer.
 //! Applied on top of `menus::is_enabled`, so menus, shortcuts and the Layers context menu grey the
 //! same items Photoshop greys.
 
 use photocraft_doc::{ColorMode, Document, Fill, Layer, LayerContent, LayerId};
+
+/// Filter items Photoshop greys while the layer's pixels are locked (measured in Photoshop
+/// 28.0.0). Lock All and Lock Image Pixels grey every filter but Render's Flame, Picture Frame and
+/// Tree, which keep their state; Lock Image Pixels also keeps Convert for Smart Filters. On a smart
+/// object (which has no pixel lock) Lock All greys them all. Last Filter, Lighting Effects, a lock
+/// held by a group, a targeted mask, channel or Quick Mask, and type, shape or fill layers were not
+/// measured, so they keep their state; the engine still refuses an edit of locked pixels.
+pub(crate) fn locked_layer_blocks(id: &str, l: &Layer, target: &serde_json::Value) -> bool {
+    if !id.starts_with("filter.") || matches!(id, "filter.lastFilter" | "filter.render.lightingEffects") || !edits_pixels(target) {
+        return false;
+    }
+    let drawing = is_locked_drawing(id);
+    match l.content {
+        LayerContent::Raster(_) if l.locks.all => !drawing,
+        LayerContent::Raster(_) if l.locks.pixels => !drawing && id != "filter.convertForSmartFilters",
+        LayerContent::Smart(_) => l.locks.all,
+        _ => false,
+    }
+}
+
+/// The paint target is the layer's own pixels (or a set of its colour channels), not a mask,
+/// alpha channel or Quick Mask.
+fn edits_pixels(target: &serde_json::Value) -> bool {
+    target == "pixels" || target.as_object().is_some_and(|o| !o.contains_key("channel"))
+}
+
+/// Render's Flame, Picture Frame and Tree stay live on a locked pixel layer, but explain the lock
+/// in an alert instead of opening their dialog.
+fn is_locked_drawing(id: &str) -> bool {
+    matches!(id, "filter.render.flame" | "filter.render.pictureFrame" | "filter.render.tree")
+}
+
+/// The alert `id` answers with instead of opening its dialog on the active layer: Flame, Picture
+/// Frame or Tree on a pixel layer with Lock All or Lock Image Pixels.
+pub(crate) fn locked_dialog_refusal(app: &crate::PhotocraftApp, id: &str) -> Option<String> {
+    if !is_locked_drawing(id) {
+        return None;
+    }
+    let st = app.session.active()?;
+    let l = st.active_layer.and_then(|a| st.doc.layer(a))?;
+    if !(matches!(l.content, LayerContent::Raster(_)) && (l.locks.all || l.locks.pixels) && edits_pixels(&crate::canvas::paint_target(app))) {
+        return None;
+    }
+    let message = match id {
+        "filter.render.flame" => tl!("Flame can't draw on this layer because the layer is locked."),
+        "filter.render.pictureFrame" => tl!("Picture Frame can't draw on this layer because the layer is locked."),
+        _ => tl!("Tree can't draw on this layer because the layer is locked."),
+    };
+    Some(message.to_owned())
+}
 
 /// Commands Photoshop greys while the Background layer is the active layer.
 fn background_blocks(id: &str, has_selection: bool) -> bool {
@@ -54,7 +104,9 @@ fn kind_blocks(id: &str, l: &Layer) -> bool {
         }
         "layer.rasterize.layerStyle" => !photocraft_engine::rasterize_style_cmds::can_bake(l),
         "layer.layerStyle.copyLayerStyle" | "layer.layerStyle.clear" => l.effects.items.is_empty(),
-        _ => id.starts_with("layer.combineShapes.") && !matches!(c, LayerContent::Shape(_)),
+        // The four Combine Shapes operations are judged on the whole selection in [`disabled`] (#18450); Merge Shape
+        // Components acts on one shape layer's own components, so the active layer decides it.
+        _ => id == "layer.combineShapes.mergeShapeComponents" && !matches!(c, LayerContent::Shape(_)),
     }
 }
 
@@ -71,6 +123,10 @@ pub fn disabled_for(doc: &Document, active: Option<&Layer>, id: &str) -> bool {
         return true;
     }
     if id == "layer.delete.hiddenLayers" && doc.walk().iter().all(|(_, _, l)| l.visible) {
+        return true;
+    }
+    // Quick Mask greys the Select menu's image-based selections (#17794).
+    if doc.quick_mask.is_some() && matches!(id, "select.colorRange" | "select.focusArea" | "select.subject" | "select.sky") {
         return true;
     }
     let Some(l) = active else { return false };
@@ -130,14 +186,27 @@ pub fn disabled_for_selection(doc: &Document, selected: &[LayerId], active: Opti
 }
 
 /// Puppet Warp, Perspective Warp and Content-Aware Scale work on one layer: with two or more
-/// layers selected the reference greys them (#18501). Measured on layers at the top of the stack;
-/// a group among them, or layers inside a group, keep the engine's own rule.
+/// layers selected the reference greys them, including layers inside a group (#18501, #20025).
+/// A group among the selected layers keeps the engine's own rule.
 const ONE_LAYER_DISTORTS: [&str; 3] = ["edit.puppetWarp", "edit.perspectiveWarp", "edit.contentAwareScale"];
 
 fn several_layers_block(doc: &Document, selected: &[LayerId], id: &str) -> bool {
-    ONE_LAYER_DISTORTS.contains(&id)
-        && selected.len() > 1
-        && selected.iter().all(|l| doc.layer(*l).is_some_and(|layer| !layer.is_group()) && doc.layers.index().parent(*l).is_none())
+    ONE_LAYER_DISTORTS.contains(&id) && selected.len() > 1 && selected.iter().all(|l| doc.layer(*l).is_some_and(|layer| !layer.is_group()))
+}
+
+/// Free Transform of one targeted artboard is disabled. Transforming its contents,
+/// a targeted path or channel, or a selection that includes other layers is separate.
+fn free_transform_targets_one_artboard(app: &crate::PhotocraftApp) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    let Some(id) = st.active_layer else { return false };
+    if app.ui.transform.is_some() || st.doc.selection.is_some() || !st.doc.layer(id).is_some_and(|layer| layer.artboard().is_some()) {
+        return false;
+    }
+    if crate::canvas::paint_target(app) != "pixels" || crate::vector_ui::free_transform_path(app).is_some() {
+        return false;
+    }
+    let targets = photocraft_engine::transform_cmds::selection_targets(st);
+    targets == [id] && photocraft_engine::transform_cmds::box_targets(&st.doc, &targets) == [id]
 }
 
 /// Why a menu item that [`disabled`] greys for the layer selection is refused when it is invoked
@@ -145,6 +214,9 @@ fn several_layers_block(doc: &Document, selected: &[LayerId], id: &str) -> bool 
 /// control call (`{"ui": …}`) for a Puppet Warp or Perspective Warp already open is not refused: it
 /// commits, cancels or edits that session, opened on one layer, whatever is selected since.
 pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value) -> Option<String> {
+    if id == "edit.freeTransform" && free_transform_targets_one_artboard(app) {
+        return Some(tl!("Free Transform is unavailable for an artboard. Select a layer inside it to transform its contents.").into());
+    }
     let open = match id {
         "edit.puppetWarp" => app.distort.puppet.is_some(),
         "edit.perspectiveWarp" => app.distort.perspective.is_some(),
@@ -154,6 +226,10 @@ pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value)
         return None;
     }
     let st = app.session.active()?;
+    // Quick Mask refuses the Select menu's image-based selections, as `disabled_for` greys them (#17794).
+    if st.doc.quick_mask.is_some() && matches!(id, "select.colorRange" | "select.focusArea" | "select.subject" | "select.sky") {
+        return Some(tl!("This selection isn't available in Quick Mask mode. Leave Quick Mask first.").into());
+    }
     several_layers_block(&st.doc, st.selected_layers(), id).then(|| {
         let name = match id {
             "edit.puppetWarp" => "Puppet Warp",
@@ -165,8 +241,20 @@ pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value)
 }
 
 pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
+    if id == "edit.freeTransform" && free_transform_targets_one_artboard(app) {
+        return true;
+    }
     let Some(st) = app.session.active() else { return false };
     let active = st.active_layer.and_then(|a| st.doc.layer(a));
+    // A filter on locked pixels would open and then refuse its OK, so it is greyed instead.
+    if id.starts_with("filter.") && active.is_some_and(|l| locked_layer_blocks(id, l, &crate::canvas::paint_target(app))) {
+        return true;
+    }
+    // Combine Shapes needs two or more selected shape layers and nothing else (#18450).
+    if id.starts_with("layer.combineShapes.") && id != "layer.combineShapes.mergeShapeComponents" {
+        let sel = st.selected_layers();
+        return sel.len() < 2 || !sel.iter().all(|lid| st.doc.layer(*lid).is_some_and(|l| matches!(l.content, LayerContent::Shape(_))));
+    }
     if several_layers_block(&st.doc, st.selected_layers(), id) {
         return true;
     }
@@ -203,7 +291,7 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
         // selected is a box over its link group, which doesn't warp either.
         let targets = photocraft_engine::transform_cmds::box_targets(&st.doc, &targets);
         if targets.len() > 1 || targets.first() != st.active_layer.as_ref() {
-            let text = targets.iter().any(|t| st.doc.layer(*t).is_some_and(|l| matches!(l.content, LayerContent::Text(_))));
+            let text = targets.iter().any(|t| st.doc.layer(*t).is_some_and(photocraft_engine::transform_cmds::holds_type));
             return match id {
                 "edit.transform.warp"
                 | "edit.transform.splitWarpCrosswise"
@@ -245,7 +333,7 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     // Editable type can be scaled, rotated and skewed but not distorted (#2630): Photoshop greys
     // Distort and Perspective until the type is rasterized, and the split warps (Warp on type
     // offers only the warp styles, #3004). A targeted unlinked mask or channel of the type layer
-    // is pixels, and can be.
+    // is pixels, and can be. A group holding type moves that type too, so it's greyed as well (#6069).
     if matches!(
         id,
         "edit.transform.distort"
@@ -254,7 +342,7 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
             | "edit.transform.splitWarpHorizontally"
             | "edit.transform.splitWarpVertically"
             | "edit.transform.removeWarpSplit"
-    ) && active.is_some_and(|l| matches!(l.content, LayerContent::Text(_)))
+    ) && active.is_some_and(photocraft_engine::transform_cmds::holds_type)
         && photocraft_engine::transform_cmds::lone_target(&st.doc, st.active_layer, &serde_json::json!({ "target": crate::canvas::paint_target(app) }))
             .is_ok_and(|t| t.is_none())
     {
@@ -270,6 +358,10 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
 #[cfg(test)]
 #[path = "fill_layer_transform_greying_tests.rs"]
 mod fill_layer_transform_greying_tests;
+
+#[cfg(test)]
+#[path = "free_transform_artboard_tests.rs"]
+mod free_transform_artboard_tests;
 
 #[cfg(test)]
 mod tests {
@@ -408,28 +500,31 @@ mod tests {
         }
     }
 
-    /// A document with a Background, plain layers, one with a mask, one with a vector mask, a type layer, a shape, a Smart
-    /// Object, an adjustment layer and one with a drop shadow; `select` picks a selection (the last
-    /// layer is active) and `copied` has a layer style on the clipboard.
-    fn world(select: &[&str], copied: bool) -> photocraft_engine::Session {
-        use photocraft_doc::LayerId;
+    /// The layered document shared by the selection and clipboard cases.
+    fn world_source() -> (Document, std::collections::HashMap<&'static str, LayerId>) {
         let mut s = session();
-        let id = |r: serde_json::Value| LayerId(r["layer"].as_u64().unwrap());
         let mut ids = std::collections::HashMap::new();
         ids.insert("BG", s.active().unwrap().doc.layers[0].id);
-        ids.insert("R1", id(s.execute("layer.new.layer", json!({"name": "R1"})).unwrap()));
-        ids.insert("R2", id(s.execute("layer.new.layer", json!({"name": "R2"})).unwrap()));
+        ids.insert("R1", layer_of(s.execute("layer.new.layer", json!({"name": "R1"})).unwrap()));
+        ids.insert("R2", layer_of(s.execute("layer.new.layer", json!({"name": "R2"})).unwrap()));
         s.execute("layer.layerMask.revealAll", json!({})).unwrap();
-        ids.insert("V", id(s.execute("layer.new.layer", json!({"name": "V"})).unwrap()));
+        ids.insert("V", layer_of(s.execute("layer.new.layer", json!({"name": "V"})).unwrap()));
         s.execute("layer.vectorMask.revealAll", json!({})).unwrap();
-        ids.insert("T", id(s.execute("type.create", json!({"text": "T", "size": 12, "x": 2, "y": 12})).unwrap()));
-        ids.insert("S", id(s.execute("shape.create", json!({"kind": "rect", "rect": [4, 4, 6, 6]})).unwrap()));
+        ids.insert("T", layer_of(s.execute("type.create", json!({"text": "T", "size": 12, "x": 2, "y": 12})).unwrap()));
+        ids.insert("S", layer_of(s.execute("shape.create", json!({"kind": "rect", "rect": [4, 4, 6, 6]})).unwrap()));
         s.execute("layer.new.layer", json!({"name": "M"})).unwrap();
         s.execute("paint.stroke", json!({"points": [[10, 10]], "size": 4})).unwrap();
-        ids.insert("M", id(s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap()));
-        ids.insert("A", id(s.execute("layer.newAdjustmentLayer.hueSaturation", json!({"hue": 10})).unwrap()));
-        ids.insert("FX", id(s.execute("layer.new.layer", json!({"name": "FX"})).unwrap()));
+        ids.insert("M", layer_of(s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap()));
+        ids.insert("A", layer_of(s.execute("layer.newAdjustmentLayer.hueSaturation", json!({"hue": 10})).unwrap()));
+        ids.insert("FX", layer_of(s.execute("layer.new.layer", json!({"name": "FX"})).unwrap()));
         s.execute("layer.layerStyle.dropShadow", json!({})).unwrap();
+        ((*s.active().unwrap().doc).clone(), ids)
+    }
+
+    /// Open a fresh copy, then set this case's clipboard and selection.
+    fn world(source: &Document, ids: &std::collections::HashMap<&str, LayerId>, select: &[&str], copied: bool) -> photocraft_engine::Session {
+        let mut s = photocraft_engine::Session::new();
+        s.add_document(source.clone(), None);
         if copied {
             s.execute("layer.layerStyle.copyLayerStyle", json!({"layer": ids["FX"].0})).unwrap();
         }
@@ -496,19 +591,20 @@ mod tests {
             &["V"],
             &["V", "FX", "T"],
         ];
+        let (source, ids) = world_source();
         let mut checked = 0;
         for sel in selections {
             for copied in [false, true] {
                 // `is_enabled` only reads the app, so one app per world answers for every command; each command then
                 // runs on a world of its own. A copied style is read by Paste Layer Style alone (the engine's
                 // `style_clipboard`), so the other commands run without it only (#15652).
-                let app = crate::PhotocraftApp::new(world(sel, copied), crate::Services::default());
+                let app = crate::PhotocraftApp::new(world(&source, &ids, sel, copied), crate::Services::default());
                 for (cmd, must_change) in commands {
                     if copied && cmd != "layer.layerStyle.pasteLayerStyle" {
                         continue;
                     }
                     let enabled = crate::menus::is_enabled(&app, cmd);
-                    let mut s = world(sel, copied);
+                    let mut s = world(&source, &ids, sel, copied);
                     let before = fingerprint(&s);
                     let r = s.execute(cmd, json!({}));
                     let changed = fingerprint(&s) != before;
@@ -582,5 +678,17 @@ mod tests {
 mod warp_split_enable_tests;
 
 #[cfg(test)]
+#[path = "quick_mask_select_menu_tests.rs"]
+mod quick_mask_select_menu_tests;
+
+#[cfg(test)]
+#[path = "locked_layer_filter_enable_tests.rs"]
+mod locked_layer_filter_enable_tests;
+
+#[cfg(test)]
 #[path = "several_layers_distort_greyed_tests.rs"]
 mod several_layers_distort_greyed_tests;
+
+#[cfg(test)]
+#[path = "combine_shapes_enabled_states_tests.rs"]
+mod combine_shapes_enabled_states_tests;

@@ -18,6 +18,8 @@ fn app(zoom: f32, vary_hardness: bool) -> Box<PhotocraftApp> {
     app.run("tools.setBrush", json!({"brush": {"size": 40, "hardness": 1.0, "opacity": 1.0}})).unwrap();
     app.run("prefs.set", json!({"path": "tools.varyRoundBrushHardnessOnHud", "value": vary_hardness})).unwrap();
     app.sync_views();
+    // Let the first Fit on Screen centre the view before setting the test zoom.
+    testing::shown(&mut app);
     app.ui.views.first_mut().unwrap().zoom = zoom;
     app
 }
@@ -33,8 +35,11 @@ fn settle(app: &mut PhotocraftApp, host: &WindowHost) {
 }
 
 /// Begin the measured Alt+right-drag at the canvas centre, keeping subsequent offsets in screen points.
-fn begin(app: &mut PhotocraftApp) -> (WindowHost, Pos2) {
+fn begin(app: &mut PhotocraftApp, zoom: f32) -> (WindowHost, Pos2) {
     testing::shown(app);
+    let shown = testing::view(app).expect("the canvas shows a view");
+    let shown_zoom = shown.zoom * f64::from(app.canvas_ppp());
+    assert!((shown_zoom - f64::from(zoom)).abs() < 1e-6, "the drag must run at {zoom}x zoom, but the canvas shows {shown_zoom}x");
     let host = WindowHost::of(&testing::ctx(app));
     let start = testing::to_screen(app, [100.0, 50.0]);
     host.inject_click(egui::ViewportId::ROOT, start, PointerButton::Secondary, 1, Mods::ALT, true);
@@ -61,7 +66,7 @@ fn sixty_points_up_then_forty_down_change_opacity_by_fifteen_then_ten_percent() 
     for zoom in [1.0, 3.0] {
         let mut app = app(zoom, false);
         let history = app.session.active().unwrap().history.past_len();
-        let (host, start) = begin(&mut app);
+        let (host, start) = begin(&mut app, zoom);
         move_to(&mut app, &host, start + egui::vec2(0.0, -60.0));
         assert_eq!(opacity(&app), 85, "60 points up at {zoom}x zoom");
         let end = start + egui::vec2(0.0, -20.0);
@@ -79,7 +84,7 @@ fn sixty_points_up_then_forty_down_change_opacity_by_fifteen_then_ten_percent() 
 fn one_hundred_points_up_from_full_opacity_give_seventy_five_percent() {
     for zoom in [1.0, 3.0] {
         let mut app = app(zoom, false);
-        let (host, start) = begin(&mut app);
+        let (host, start) = begin(&mut app, zoom);
         let end = start + egui::vec2(0.0, -100.0);
         move_to(&mut app, &host, end);
         release(&mut app, &host, end);
@@ -90,14 +95,14 @@ fn one_hundred_points_up_from_full_opacity_give_seventy_five_percent() {
 #[test]
 fn hardness_preference_and_horizontal_size_keep_their_rates() {
     let mut app = app(1.0, true);
-    let (host, start) = begin(&mut app);
+    let (host, start) = begin(&mut app, 1.0);
     let end = start + egui::vec2(0.0, -100.0);
     move_to(&mut app, &host, end);
     release(&mut app, &host, end);
     assert_eq!((app.session.tools.brush.hardness * 100.0).round(), 75.0);
     assert_eq!(opacity(&app), 100);
 
-    let (host, start) = begin(&mut app);
+    let (host, start) = begin(&mut app, 1.0);
     let end = start + egui::vec2(30.0, 0.0);
     move_to(&mut app, &host, end);
     release(&mut app, &host, end);

@@ -1,20 +1,38 @@
 //! Built-in brush presets (our own designs; sampled tips and textures are generated procedurally).
 //!
-//! Grouped like Photoshop's default Brushes panel folders: General, Dry Media, Wet Media and
-//! Special Effects. Every preset is plain [`BrushSettings`] data, so it serialises, journals and
-//! can be edited like any user preset.
+//! Grouped like the reference application's default Brushes panel folders: General Brushes, Dry
+//! Media Brushes, Wet Media Brushes and Special Effects Brushes. Every preset is plain
+//! [`BrushSettings`] data, so it serialises, journals and can be edited like any user preset.
 
 use crate::brush::{
-    BrushPreset, BrushSettings, ColorDynamics, Control, DualBrush, Dynamic, MaskMode, Pattern, PatternStyle, Scattering, ShapeDynamics, Smoothing, Texture,
-    TipShape, Transfer,
+    BrushPreset, BrushSettings, ColorDynamics, Control, DualBrush, Dynamic, MaskMode, Pattern, PatternStyle, PresetCaptures, Scattering, ShapeDynamics,
+    Smoothing, Texture, TipShape, Transfer,
 };
 use crate::procedural::{bristle_tip, chalk_tip, charcoal_tip, grass_tip, leaf_tip, rake_tip, spatter_tip, sponge_tip, star_tip};
 
-/// Preset groups, in panel order.
-pub const GROUPS: [&str; 4] = ["General", "Dry Media", "Wet Media", "Special Effects"];
+/// Preset groups, in panel order (#17654).
+pub const GROUPS: [&str; 4] = ["General Brushes", "Dry Media Brushes", "Wet Media Brushes", "Special Effects Brushes"];
+
+/// The built-in groups' names before #17654 and the names they have now.
+const RENAMED_GROUPS: [(&str, &str); 4] =
+    [("General", "General Brushes"), ("Dry Media", "Dry Media Brushes"), ("Wet Media", "Wet Media Brushes"), ("Special Effects", "Special Effects Brushes")];
+
+/// The group a saved preset or panel state named `group` belongs to now: a built-in group's old
+/// name maps to its new one, so presets and open folders saved before #17654 stay in the renamed
+/// group instead of a second group beside it. Any other name is returned as is.
+pub fn current_group(group: &str) -> &str {
+    RENAMED_GROUPS.iter().find(|(old, _)| *old == group).map_or(group, |(_, new)| new)
+}
 
 fn preset(group: &str, name: &str, brush: BrushSettings) -> BrushPreset {
-    BrushPreset { name: name.to_string(), brush, builtin: true, group: group.to_string(), folder: Vec::new(), captures: Default::default() }
+    BrushPreset {
+        name: name.to_string(),
+        brush,
+        builtin: true,
+        group: group.to_string(),
+        folder: Vec::new(),
+        captures: PresetCaptures { tool_settings: false, ..Default::default() },
+    }
 }
 
 fn pressure() -> Dynamic {
@@ -38,7 +56,7 @@ fn paper(seed: u32, depth: f32) -> Texture {
 }
 
 fn general(base: &BrushSettings) -> Vec<BrushPreset> {
-    let g = |n: &str, b: BrushSettings| preset("General", n, b);
+    let g = |n: &str, b: BrushSettings| preset("General Brushes", n, b);
     let round = |name: &str, brush: BrushSettings| {
         let mut preset = g(name, brush);
         preset.captures.size = false;
@@ -46,22 +64,28 @@ fn general(base: &BrushSettings) -> Vec<BrushPreset> {
     };
     // Dense dabs keep large hard-round outlines and pressure-opacity tapers continuous (#8842).
     let hard_round = BrushSettings { spacing: 0.05, ..base.clone() };
+    // Soft/Hard pairs first (#17654): plain, Pressure Size, Pressure Opacity, Pressure Opacity and Flow.
     vec![
-        round("Hard Round", BrushSettings { size: 30.0, hardness: 1.0, ..hard_round.clone() }),
         round("Soft Round", BrushSettings { size: 45.0, hardness: 0.0, ..base.clone() }),
-        round("Hard Round Fine", BrushSettings { size: 5.0, hardness: 1.0, ..hard_round.clone() }),
-        round("Soft Round Large", BrushSettings { size: 300.0, hardness: 0.0, spacing: 0.15, ..base.clone() }),
-        round("Hard Round Pressure Size", BrushSettings { size: 30.0, hardness: 1.0, shape_dynamics: size_dyn(pressure()), ..hard_round.clone() }),
+        round("Hard Round", BrushSettings { size: 30.0, hardness: 1.0, ..hard_round.clone() }),
         round("Soft Round Pressure Size", BrushSettings { size: 45.0, hardness: 0.0, shape_dynamics: size_dyn(pressure()), ..base.clone() }),
+        round("Hard Round Pressure Size", BrushSettings { size: 30.0, hardness: 1.0, shape_dynamics: size_dyn(pressure()), ..hard_round.clone() }),
+        round("Soft Round Pressure Opacity", BrushSettings { size: 45.0, hardness: 0.0, transfer: transfer(pressure(), Dynamic::default()), ..base.clone() }),
         round(
             "Hard Round Pressure Opacity",
             BrushSettings { size: 30.0, hardness: 1.0, transfer: transfer(pressure(), Dynamic::default()), ..hard_round.clone() },
         ),
-        round("Soft Round Pressure Opacity", BrushSettings { size: 45.0, hardness: 0.0, transfer: transfer(pressure(), Dynamic::default()), ..base.clone() }),
+        round(
+            "Soft Round Pressure Opacity and Flow",
+            BrushSettings { size: 45.0, hardness: 0.0, transfer: transfer(pressure(), pressure_min(0.2)), ..base.clone() },
+        ),
         round(
             "Hard Round Pressure Opacity and Flow",
-            BrushSettings { size: 30.0, hardness: 0.9, transfer: transfer(pressure(), pressure_min(0.2)), ..hard_round },
+            BrushSettings { size: 30.0, hardness: 0.9, transfer: transfer(pressure(), pressure_min(0.2)), ..hard_round.clone() },
         ),
+        // Our other General presets stay in this group after the measured pairs.
+        round("Hard Round Fine", BrushSettings { size: 5.0, hardness: 1.0, ..hard_round.clone() }),
+        round("Soft Round Large", BrushSettings { size: 300.0, hardness: 0.0, spacing: 0.15, ..base.clone() }),
         g("Airbrush Soft", BrushSettings { size: 80.0, hardness: 0.0, flow: 0.1, spacing: 0.1, build_up: true, build_up_rate: 25.0, ..base.clone() }),
         g(
             "Airbrush Pressure Flow",
@@ -81,7 +105,7 @@ fn general(base: &BrushSettings) -> Vec<BrushPreset> {
 }
 
 fn dry_media(base: &BrushSettings) -> Vec<BrushPreset> {
-    let g = |n: &str, b: BrushSettings| preset("Dry Media", n, b);
+    let g = |n: &str, b: BrushSettings| preset("Dry Media Brushes", n, b);
     vec![
         g("Hard Pencil", BrushSettings { size: 3.0, hardness: 1.0, aliased: true, spacing: 0.1, ..base.clone() }),
         g(
@@ -192,7 +216,7 @@ fn dry_media(base: &BrushSettings) -> Vec<BrushPreset> {
 }
 
 fn wet_media(base: &BrushSettings) -> Vec<BrushPreset> {
-    let g = |n: &str, b: BrushSettings| preset("Wet Media", n, b);
+    let g = |n: &str, b: BrushSettings| preset("Wet Media Brushes", n, b);
     vec![
         g(
             "Watercolor Wet Edges",
@@ -274,7 +298,7 @@ fn wet_media(base: &BrushSettings) -> Vec<BrushPreset> {
 }
 
 fn special_effects(base: &BrushSettings) -> Vec<BrushPreset> {
-    let g = |n: &str, b: BrushSettings| preset("Special Effects", n, b);
+    let g = |n: &str, b: BrushSettings| preset("Special Effects Brushes", n, b);
     vec![
         g(
             "Spatter",
@@ -486,6 +510,10 @@ pub fn find<'a>(presets: &'a [BrushPreset], name: &str) -> Option<&'a BrushPrese
 #[cfg(test)]
 #[path = "round_presets_keep_size_tests.rs"]
 mod round_presets_keep_size_tests;
+
+#[cfg(test)]
+#[path = "presets_default_groups_tests.rs"]
+mod presets_default_groups_tests;
 
 #[cfg(test)]
 mod tests {

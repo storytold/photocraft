@@ -83,7 +83,7 @@ fn start(app: &mut PhotocraftApp, idx: usize, document: DocId, target: Target, o
         .items
         .iter()
         .zip(&swatch_textures)
-        .map(|(p, texture)| PatternSwatch::new(p.id.clone(), p.display_name()).with_picture(texture.id()))
+        .map(|(p, texture)| PatternSwatch::new(p.id.clone(), crate::pattern_names::pattern_label(p)).with_picture(texture.id()))
         .collect();
     let dialog = PatternFillDialog::new(options.clone(), swatches).canvas(CanvasHost::primary(app, idx).canvas_id());
     let id = app.framework.dialogs.open(dialog);
@@ -96,6 +96,12 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Option<DialogId> {
     let idx = app.session.active_index()?;
     let st = app.session.active()?;
     let layer = st.active_layer?;
+    let LayerContent::Fill(Fill::Pattern { .. }) = &st.doc.layer(layer)?.content else { return None };
+    // A locked layer is refused before the dialog opens, not at OK (#18346).
+    if let Some(alert) = crate::solid_fill_ui::refuse_locked(app, layer) {
+        return Some(alert);
+    }
+    let st = app.session.active()?;
     let LayerContent::Fill(Fill::Pattern { scale, id, angle, link, phase, .. }) = &st.doc.layer(layer)?.content else { return None };
     let mut options = PatternFillOptions::bitmap(id.clone());
     options.scale = f64::from(*scale) * 100.0;
@@ -292,6 +298,17 @@ fn commit(app: &mut PhotocraftApp, session: &Session, options: &PatternFillOptio
     }
     let (cmd, params) = command(app, session, options).ok_or("invalid Pattern Fill dialog")?;
     app.run(cmd, params).map(|_| ())
+}
+
+/// What the canvas shows of the preview, for its version (`region_versions::canvas`): the command OK would run, while
+/// it previews. The dialog's fields change with no command and no input to the canvas.
+pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<(u64, String)> {
+    let options = app.framework.dialogs.get::<PatternFillDialog>()?.current();
+    let session = app.pattern_fill.session.as_ref()?;
+    if !context_ok(app, session) || unchanged(session, options) {
+        return None;
+    }
+    command(app, session, options).map(|(_, params)| (session.serial, params.to_string()))
 }
 
 /// The canvas preview while the dialog is open: the document as OK would leave it.
