@@ -110,9 +110,14 @@ fn the_end_handle_reaches_about_22_px_and_the_start_keeps_its_reach() {
 
 #[test]
 fn a_colour_stop_reaches_about_22_px_along_and_across_the_line() {
-    let (mut app, layer) = reference();
-    // A third stop at 50 %, as the Properties panel adds it.
-    app.run(cmds::STOP, json!({"layer": layer.0, "action": "add", "location": 0.5, "color": "#ff0000"})).unwrap();
+    let (mut app, _) = reference();
+    // A third stop at 50 %, added by a click 15 px below the line (#17497).
+    press(&mut app, [400.0, 315.0], Modifiers::NONE);
+    release(&mut app, [400.0, 315.0], Modifiers::NONE);
+    for _ in 0..60 {
+        frame(&mut app);
+    }
+    assert_eq!(get(&mut app)["stops"].as_array().map(Vec::len), Some(3), "the click added the stop");
     for (at, what) in [([400.0, 279.0], "21 px above"), ([400.0, 321.0], "21 px below"), ([421.0, 300.0], "21 px along")] {
         assert_eq!(drag(&mut app, at, [-30.0, 0.0]), Took::Stop, "{what} the stop");
     }
