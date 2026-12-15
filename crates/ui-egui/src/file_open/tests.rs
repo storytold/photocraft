@@ -1575,7 +1575,11 @@ fn a_played_save_a_copy_with_alpha_channels_off_leaves_out_the_quick_mask() {
         if !alpha.is_null() {
             params["alphaChannels"] = alpha.clone();
         }
-        app.session.actions_mut().list.push(craft::automation::actions::Action::new(*path, vec![craft::automation::actions::ActionStep::new("file.saveACopy", params)])).unwrap();
+        app.session
+            .actions_mut()
+            .list
+            .push(craft::automation::actions::Action::new(*path, vec![craft::automation::actions::ActionStep::new("file.saveACopy", params)]))
+            .unwrap();
     }
     for index in 0..steps.len() {
         let played = app.run("actions.play", json!({"action": index})).unwrap();
