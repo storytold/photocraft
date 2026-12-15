@@ -237,7 +237,17 @@ fn lift_checked(src: &Surface, sel: Option<&Surface>, canvas: Rect, check: &dyn 
     };
     let mut out = Surface::new(with_alpha);
     if area.is_empty() {
-        return Ok(Clip { svg: None, components: None, surface: out, bounds: Rect::EMPTY, layers: None, resolution: None, source: None, board: None });
+        return Ok(Clip {
+            svg: None,
+            components: None,
+            surface: out,
+            bounds: Rect::EMPTY,
+            layers: None,
+            resolution: None,
+            source: None,
+            board: None,
+            selection_frame: None,
+        });
     }
     // Only the selected area is read: converting the whole layer (a 24 MP Background gaining
     // alpha) cost about a second per Layer via Copy (#668).
@@ -289,7 +299,8 @@ fn lift_checked(src: &Surface, sel: Option<&Surface>, canvas: Rect, check: &dyn 
     out.put_tiles(shared);
     out.prune();
     let bounds = out.content_bounds();
-    Ok(Clip { svg: None, components: None, surface: out, bounds, layers: None, resolution: None, source: None, board: None })
+    let selection_frame = sel.map(|_| area).filter(|r| !r.is_empty());
+    Ok(Clip { svg: None, components: None, surface: out, bounds, layers: None, resolution: None, source: None, board: None, selection_frame })
 }
 
 /// [`lift`] over one rectangle: `src`'s pixels with alpha (`n` channels), the selection
@@ -618,7 +629,8 @@ fn copy_mask(s: &mut Session, filter: bool) -> Result<Value> {
     }
     let b = bounds;
     let (resolution, source) = (Some(d.doc.resolution_dpi), Some(d.doc.id));
-    *s.clipboard = Some(Clip { svg: None, components: None, surface, bounds: b, layers: None, resolution, source, board: None });
+    let selection_frame = sel.map(|_| area).filter(|r| !r.is_empty());
+    *s.clipboard = Some(Clip { svg: None, components: None, surface, bounds: b, layers: None, resolution, source, board: None, selection_frame });
     Ok(json!({"bounds": [b.x0, b.y0, b.width(), b.height()], "target": if filter { "filterMask" } else { "mask" }}))
 }
 

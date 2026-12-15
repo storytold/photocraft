@@ -666,7 +666,7 @@ pub struct PhotocraftApp {
     clip_unmirrored: bool,
     /// The session clipboard's RGBA8 pixels, being converted on a worker for the OS clipboard
     /// (see `export_os_clipboard`); `None` when no conversion is running.
-    os_clip_export: Option<std::sync::mpsc::Receiver<(u32, u32, Vec<u8>)>>,
+    os_clip_export: Option<std::sync::mpsc::Receiver<(u32, u32, Option<Vec<u8>>)>>,
     /// A newer copy arrived while `os_clip_export` was converting: when that conversion lands it
     /// is dropped and the current clip exported instead, so at most one conversion runs.
     os_clip_export_again: bool,

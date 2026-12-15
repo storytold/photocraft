@@ -1,9 +1,13 @@
 use super::PhotocraftApp;
 
 /// `surface`'s pixels in `b` as straight RGBA8 bytes, row by row (read in parallel bands).
-fn rgba8(surface: &photocraft_raster::Surface, b: photocraft_geom::Rect) -> Vec<u8> {
-    photocraft_algo::selection::rgba8_image(surface, b).into_flattened()
+fn rgba8(surface: &photocraft_raster::Surface, b: photocraft_geom::Rect) -> Option<Vec<u8>> {
+    photocraft_algo::selection::try_rgba8_image(surface, b).map(Vec::into_flattened)
 }
+
+// Same byte limit as the native clipboard image reader. Only the optional expanded frame
+// is capped here; ordinary tight exports retain their existing size policy.
+const MAX_EXPANDED_CLIPBOARD_BYTES: u64 = 4 * 16384 * 16384;
 
 fn clip_signature(w: u32, h: u32, px: &[u8]) -> u64 {
     let mut sig = (w as u64) << 32 | h as u64;
@@ -126,8 +130,12 @@ impl PhotocraftApp {
             return;
         }
         let Some(clip) = self.session.clipboard.as_ref() else { return };
-        let b = clip.bounds;
+        let b = if self.session.prefs().general.export_clipboard_selection_frame { clip.selection_frame.unwrap_or(clip.bounds) } else { clip.bounds };
         if b.is_empty() {
+            return;
+        }
+        if b != clip.bounds && b.size().area().saturating_mul(4) > MAX_EXPANDED_CLIPBOARD_BYTES {
+            self.clipboard_export_failed();
             return;
         }
         if self.background_jobs {
@@ -141,8 +149,11 @@ impl PhotocraftApp {
                 return;
             }
         }
-        let bytes = rgba8(&clip.surface, b);
-        self.set_os_clipboard_image(b.width(), b.height(), &bytes);
+        if let Some(bytes) = rgba8(&clip.surface, b) {
+            self.set_os_clipboard_image(b.width(), b.height(), &bytes);
+        } else {
+            self.clipboard_export_failed();
+        }
     }
 
     /// Hand a finished background conversion (see [`Self::export_os_clipboard`]) to the OS
@@ -154,8 +165,10 @@ impl PhotocraftApp {
                 self.os_clip_export = None;
                 if std::mem::take(&mut self.os_clip_export_again) {
                     self.export_os_clipboard();
-                } else {
+                } else if let Some(bytes) = bytes {
                     self.set_os_clipboard_image(w, h, &bytes);
+                } else {
+                    self.clipboard_export_failed();
                 }
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(50)),
@@ -166,6 +179,11 @@ impl PhotocraftApp {
                 }
             }
         }
+    }
+
+    fn clipboard_export_failed(&mut self) {
+        self.ui.status = "Image too large to export to the system clipboard; the internal copy is retained.".to_owned();
+        self.ui.status_error = true;
     }
 
     fn set_os_clipboard_image(&mut self, w: u32, h: u32, bytes: &[u8]) {
@@ -255,6 +273,7 @@ impl PhotocraftApp {
             source: None,
             svg: None,
             board: None,
+            selection_frame: None,
         });
         // The SVG that came with this image (a vector app puts both): a later internal copy is
         // newer than it, so Paste As must not bring it back while it is unchanged.

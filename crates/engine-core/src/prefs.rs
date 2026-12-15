@@ -326,6 +326,9 @@ pub struct General {
     pub image_interpolation: Interpolation,
     pub beep_when_done: bool,
     pub export_clipboard: bool,
+    /// When mirroring to the OS clipboard, keep the copied selection frame (with transparent
+    /// margins) instead of trimming to `clip.bounds` (#2598). Off by default for Photoshop parity.
+    pub export_clipboard_selection_frame: bool,
     pub resize_image_during_place: bool,
     pub always_create_smart_objects_when_placing: bool,
     /// Place files without opening Free Transform on them (#8492). Only the interactive place
@@ -350,6 +353,7 @@ impl Default for General {
             image_interpolation: Interpolation::BicubicAutomatic,
             beep_when_done: false,
             export_clipboard: true,
+            export_clipboard_selection_frame: false,
             resize_image_during_place: true,
             always_create_smart_objects_when_placing: true,
             skip_transform_when_placing: false,
