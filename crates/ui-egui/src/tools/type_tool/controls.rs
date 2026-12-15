@@ -77,7 +77,12 @@ impl MaskSource for GlyphMask<'_> {
 
 /// The controls of the open text edit, over the canvas `canvas` on display `output` (`None`: the main window's). Does
 /// nothing without an edit in this document.
+pub(crate) static CC: [std::sync::atomic::AtomicU32; 6] = [const { std::sync::atomic::AtomicU32::new(0) }; 6];
+fn cc(i: usize) {
+    CC[i].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
 pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, output: Option<u32>) {
+    cc(0);
     app.ui.type_box_overflow = false;
     crate::type_transform::cancel_stale(app);
     // A window that lost the focus ends a transform drag whose release it will never see.
@@ -85,10 +90,11 @@ pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas
         crate::type_transform::cancel_drag(app);
     }
     end_if_left(app);
-    let Some(ed) = app.ui.text_edit.clone() else { return };
+    let Some(ed) = app.ui.text_edit.clone() else { cc(1); return };
     let id = LayerId(ed.layer);
     // Until it commits, an edit in a document no longer active shows nothing over this one.
     if edit_home(app, &ed) != app.session.active_index() {
+        cc(2);
         return;
     }
     // The session ends with its layer.
@@ -100,7 +106,7 @@ pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas
     }
     let ctx = ui.ctx().clone();
     crate::type_box_preview::wake(app, &ctx);
-    let Some(view) = crate::type_transform::view_of(ui) else { return };
+    let Some(view) = crate::type_transform::view_of(ui) else { cc(3); return };
     let transform_shown = crate::type_transform::visible(app, craft::ui::runtime::pointer::mods(&ctx));
     if ed.mask {
         type_mask_tint(app, ui, canvas, id, output);
@@ -232,7 +238,7 @@ fn smart_quote_style(app: &PhotocraftApp) -> QuoteStyle {
 fn editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &craft::behavior::CanvasView, id: LayerId) {
     let Some(ed) = app.ui.text_edit.as_ref() else { return };
     let mut selection = TextSelection::new(ed.anchor, ed.caret);
-    let Some(rect) = editor_rect(app, view, id) else { return };
+    let Some(rect) = editor_rect(app, view, id) else { cc(4); return };
     let (smart_quotes, esc_commits) = {
         let prefs = &app.session.prefs().type_;
         (prefs.smart_quotes, prefs.use_esc_to_commit)
