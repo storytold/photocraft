@@ -1129,9 +1129,26 @@ fn contact_sheet(s: &mut Session, p: &Value) -> Result<Value> {
             if caption {
                 let size_pt = font_pt;
                 let baseline = y0 + box_h + caption_px * 0.72;
-                let mut text = json!({"x": x0 + cell_w / 2.0, "y": baseline, "text": label, "font": font, "size": size_pt, "align": "center", "color": [0.0, 0.0, 0.0], "name": label});
+                let filename = file_name(path);
+                let mut text = json!({"x": x0 + cell_w / 2.0, "y": baseline, "text": filename, "font": font, "size": size_pt, "align": "center", "color": [0.0, 0.0, 0.0], "name": filename});
                 if let Some(style) = &font_style {
                     text["fontStyle"] = json!(style);
+                }
+                // Only the default 12 pt, single-line case was measured (#13700). Other sizes
+                // and names that would wrap keep the existing point anchor and layout.
+                if size_pt == 12.0 {
+                    let mut paragraph = text.clone();
+                    paragraph["box"] = json!([x0, y0 + box_h, cell_w, 16.0 * res / 72.0]);
+                    // Saved paragraph indents must not narrow or shift the measured centered caption.
+                    // These overrides stay on the paragraph candidate; point fallback keeps its defaults.
+                    paragraph["startIndent"] = json!(0);
+                    paragraph["endIndent"] = json!(0);
+                    paragraph["firstLineIndent"] = json!(0);
+                    let layer = crate::type_cmds::new_text_layer(s, &paragraph, "type.create")?;
+                    let layout = photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner).layout(&layer, res as f32);
+                    if layout.lines.len() == 1 && !layout.overflows(&layer.text) && layout.bounds().is_some_and(|b| f64::from(b[2] - b[0]) <= cell_w) {
+                        text = paragraph;
+                    }
                 }
                 s.execute("type.create", text)?;
             }
@@ -1229,6 +1246,10 @@ mod droplet_windows_shim_tests;
 #[cfg(test)]
 #[path = "automate_cmds/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "automate_cmds/contact_sheet_caption_tests.rs"]
+mod contact_sheet_caption_tests;
 
 #[cfg(test)]
 #[path = "automate_cmds/contact_sheet_subfolders_tests.rs"]
