@@ -90,3 +90,60 @@ fn clone_stamp_toggle_matches_window_menu_for_a_collapsed_flyout() {
         assert_eq!(button.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True), expected, "options bar check");
     }
 }
+
+#[test]
+fn closing_docked_clone_source_invalidates_the_memoized_options_bar() {
+    const BRUSH: &str = "Toggle the Brush Settings panel";
+    const SOURCE: &str = "Toggle the Clone Source panel";
+    const ID: &str = "cloneSource";
+    for tool in [Tool::CloneStamp, Tool::Healing] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 80, "height": 80})).unwrap();
+        app.ui.tool = tool;
+        let ctx = app.ctx().clone();
+        for (command, params) in [
+            ("window.panel.brushSettings", json!({"show": true})),
+            ("window.panel.cloneSource", json!({"show": true})),
+            ("window.panel.dock", json!({"panel": ID, "side": "start"})),
+            ("window.panel.iconic", json!({"panel": ID, "iconic": true})),
+        ] {
+            crate::menus::invoke(&mut app, &ctx, command, params).unwrap();
+        }
+        assert!(app.ui.docking.layout().opens_in_flyout(&ID.to_owned()));
+        crate::panel_docking::show_panel(&mut app, ID, Some(true)).unwrap();
+        let mut h = Harness::builder().with_context(ctx).with_size(vec2(1800.0, 300.0)).build_ui_state(
+            |ui, app| {
+                let _ = craft::ui::shell::AppShell::embedded(craft::ui::runtime::env::WindowKey::new("options"))
+                    .options_bar(true, |app| Some(crate::panels::region_versions::options_bar(app)), |ui, _, app| crate::panels::options_bar(app, ui))
+                    .options_bar_layout(|app| Some(crate::panels::region_versions::options_bar_layout(app)))
+                    .show(ui, app);
+            },
+            app,
+        );
+        let toggled = |h: &Harness<'static, Box<PhotocraftApp>>, label| h.get_by_role_and_label(Role::Button, label).accesskit_node().toggled();
+        h.run_steps(5);
+        assert_eq!(toggled(&h, SOURCE), Some(Toggled::True));
+        if tool == Tool::CloneStamp {
+            assert_eq!(toggled(&h, BRUSH), Some(Toggled::True));
+        } else {
+            assert!(h.query_by_role_and_label(Role::Button, BRUSH).is_none());
+        }
+
+        let options_bar = crate::panels::region_versions::options_bar(h.state());
+        let layout = crate::panels::region_versions::options_bar_layout(h.state());
+        // The same flyout-only transition as a dock close; no input reaches the shell options region.
+        assert!(!crate::panel_docking::show_panel(h.state_mut(), ID, Some(false)).unwrap());
+        assert!(crate::panel_docking::is_shown(h.state(), ID));
+        assert!(h.state().ui.flyout.is_none());
+        assert_ne!(crate::panels::region_versions::options_bar(h.state()), options_bar);
+        assert_ne!(crate::panels::region_versions::options_bar_layout(h.state()), layout);
+
+        h.run_steps(5);
+        assert_eq!(toggled(&h, SOURCE), Some(Toggled::False));
+        if tool == Tool::CloneStamp {
+            assert_eq!(toggled(&h, BRUSH), Some(Toggled::True));
+        } else {
+            assert!(h.query_by_role_and_label(Role::Button, BRUSH).is_none());
+        }
+    }
+}
