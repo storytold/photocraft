@@ -289,5 +289,9 @@ pub fn reset_warp(app: &mut PhotocraftApp) {
 }
 
 #[cfg(test)]
+#[path = "interpolation_label_tests.rs"]
+mod interpolation_label_tests;
+
+#[cfg(test)]
 #[path = "warp_style_menu_tests.rs"]
 mod warp_style_menu_tests;
