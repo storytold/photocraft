@@ -22,8 +22,7 @@ pub const ID: &str = "layer.blendIntoScene";
 pub const CAPABILITY: &str = "image.harmonize";
 
 /// Why the command cannot run its job: no AI service of the shared layer is set up for it.
-pub const NO_PROVIDER: &str =
-    "no AI service is set up for blending a layer into the scene (capability image.harmonize); the document is unchanged";
+pub const NO_PROVIDER: &str = "no AI service is set up for blending a layer into the scene (capability image.harmonize); the document is unchanged";
 
 pub(super) fn enabled(s: &Session) -> std::result::Result<(), String> {
     let st = s.active().ok_or("no document open")?;

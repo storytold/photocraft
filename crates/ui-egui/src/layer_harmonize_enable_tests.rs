@@ -166,6 +166,41 @@ fn the_entry_sits_in_the_layer_menu_before_layer_content_options_and_after_blend
     assert_eq!(rows.get(blending + 1), Some(&ID), "{rows:?}");
 }
 
+fn row_menu_offers(app: &PhotocraftApp, multi: bool) -> bool {
+    let st = app.session.active().unwrap();
+    let l = st.doc.layer(st.active_layer.unwrap()).unwrap();
+    crate::layer_menu_ui::entries(l, multi, false).into_iter().flatten().any(|e| e.1 == ID)
+}
+
+fn panel_menu_offers(app: &PhotocraftApp) -> bool {
+    use craft::ui::menu::PanelRow;
+    crate::layers_panel_ui::panel_rows(app).iter().any(|row| matches!(row, PanelRow::Command(c) | PanelRow::Shortcut(c, _) if c.id == ID))
+}
+
+/// The reference lists Harmonize in the Layers panel menu and the row menu for one pixel layer or smart object only.
+#[test]
+fn the_panel_and_row_menus_offer_it_for_one_pixel_layer_or_smart_object_only() {
+    let (mut app, top) = small("rgb", 8);
+    assert!(panel_menu_offers(&app) && row_menu_offers(&app, false), "a pixel layer");
+    let other = pixel_layer(&mut app, 50, 10, 10, 10);
+    app.run("layer.select", json!({"layers": [top, other]})).unwrap();
+    assert!(!panel_menu_offers(&app) && !row_menu_offers(&app, true), "two layers");
+    app.run("layer.select", json!({"layer": other})).unwrap();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    assert!(panel_menu_offers(&app) && row_menu_offers(&app, false), "a smart object");
+
+    let app = doc("rgb", 8);
+    assert!(!panel_menu_offers(&app), "the Background");
+
+    let (mut app, _) = small("rgb", 8);
+    app.run("type.create", json!({"x": 10, "y": 30, "text": "Hi", "size": 12})).unwrap();
+    assert!(!panel_menu_offers(&app) && !row_menu_offers(&app, false), "a type layer");
+
+    let (mut app, _) = small("rgb", 8);
+    app.run("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    assert!(!panel_menu_offers(&app) && !row_menu_offers(&app, false), "an adjustment layer");
+}
+
 /// Without a provider for the blend the command fails, says why in the status bar, and the
 /// document keeps its history, layers and active layer.
 #[test]
