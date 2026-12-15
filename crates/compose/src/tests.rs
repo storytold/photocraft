@@ -1767,6 +1767,47 @@ fn distant_group_effect_pages_reuse_same_window_within_a_band() {
 }
 
 #[test]
+fn opposing_distant_child_and_parent_shadows_sample_a_bounded_off_canvas_window() {
+    // The child's shadow travels left off-canvas, then the parent's shorter rightward shadow
+    // translates it back onto untouched canvas. This exercises nested effect sampling rather
+    // than only checking the parent's gradient frame or the requested-region helper.
+    let mut d = doc_white(200, 100);
+    let mut child = solid_layer("source", Rect::new(82, 40, 102, 60), [1.0, 0.0, 0.0, 1.0]);
+    child.effects.items = vec![Effect::DropShadow(shadow(600.0, 0.0))];
+    let mut parent = Layer::group("translated parent", vec![child]);
+    parent.effects.items = vec![Effect::DropShadow(shadow(550.0, 180.0))];
+    d.layers.push(parent);
+
+    assert!(close4(px(&d, 42, 50), [0.0, 0.0, 0.0, 1.0]), "the opposing translations carry the child shadow back onto untouched canvas");
+    assert!(close4(px(&d, 92, 50), [1.0, 0.0, 0.0, 1.0]), "the original child remains visible");
+    assert!(close4(px(&d, 65, 50), [1.0; 4]), "the translated shadow gap stays clear");
+
+    let mut without_child_effect = d.clone();
+    if let LayerContent::Group(group) = &mut without_child_effect.layers[1].content {
+        group.children[0].effects.items.clear();
+    }
+    assert!(close4(px(&without_child_effect, 42, 50), [1.0; 4]), "without the child effect no shadow returns to the canvas");
+
+    // The parent shadow requests this source-space window from its child. It is far outside
+    // the canvas, but the child's own map and shifted shadow stay proportional to that tile.
+    let patterns = pattern::PreparedPatterns::new(&d.patterns, pattern::PREPARED_PATTERN_BYTES);
+    let cx = Ctx::for_doc(&d, &patterns);
+    let child = match &d.layers[1].content {
+        LayerContent::Group(group) => &group.children[0],
+        _ => unreachable!(),
+    };
+    let requested_source = Rect::new(-518, 40, -498, 60);
+    assert!(!cx.canvas.contains_rect(&requested_source));
+    let (region, clipped) = effect_region(child, requested_source, &cx);
+    assert!(clipped);
+    assert!(region.width() <= requested_source.width() + 4 * effects::local_margin(child));
+    assert!(region.height() <= requested_source.height() + 4 * effects::local_margin(child));
+    let maps = crate::fx_cache::effect_maps_with(child, requested_source, &cx, &InfallibleBufferAlloc).unwrap();
+    assert!(maps.bytes() > 0, "the child shadow window must contain maps");
+    assert!(maps.bytes() < 32 * 1024, "the off-canvas child request built {} bytes", maps.bytes());
+}
+
+#[test]
 fn off_canvas_child_source_keeps_gradient_frame_for_translated_parent_shadow() {
     fn document(canvas_width: u32) -> (Document, StrokeFx) {
         let mut d = doc_white(canvas_width, 100);
