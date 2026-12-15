@@ -1792,13 +1792,43 @@ fn define_from_selection(s: &mut Session, p: &Value) -> Result<Value> {
     define_from_selection_with_renderer(s, p, |doc, area, sink| photocraft_compose::try_render_bands(doc, area, 0, sink))
 }
 
+/// Reads the trimmed tip Define Brush Preset would store.
+pub fn sample_selection_brush(s: &Session) -> Result<BrushSettings> {
+    has_selection_and_pixels(s).map_err(|msg| bad("brush.defineFromSelection", msg))?;
+    sample_selection_brush_with_renderer(s, |doc, area, sink| photocraft_compose::try_render_bands(doc, area, 0, sink)).map(|(brush, _, _)| brush)
+}
+
 fn define_from_selection_with_renderer(
     s: &mut Session,
     p: &Value,
     render: impl FnOnce(&Document, Rect, &mut dyn FnMut(Buffer) -> BrushBandResult) -> BrushRenderResult,
 ) -> Result<Value> {
+
+    let name = name_param(p, "brush.defineFromSelection")?;
+    let (brush, tw, th) = sample_selection_brush_with_renderer(s, render)?;
+    // Defining a tip adds a preset, even when its name already exists.
+    s.tools.pending_preset_entry = None;
+    s.tools.current_preset_occurrence = s.tools.presets.iter().filter(|p| p.name.eq_ignore_ascii_case(&name)).count();
+    std::sync::Arc::make_mut(&mut *s.tools.presets).push(BrushPreset {
+        name: name.clone(),
+        brush: brush.clone(),
+        builtin: false,
+        group: String::new(),
+        folder: Vec::new(),
+        captures: PresetCaptures { tool_settings: false, ..Default::default() },
+    });
+    s.brush_presets_changed();
+    *s.tools.brush = brush;
+    s.tools.current_preset = Some(name.clone());
+    s.tools.brush_changed();
+    Ok(json!({ "name": name, "width": tw, "height": th }))
+}
+
+fn sample_selection_brush_with_renderer(
+    s: &Session,
+    render: impl FnOnce(&Document, Rect, &mut dyn FnMut(Buffer) -> BrushBandResult) -> BrushRenderResult,
+) -> Result<(BrushSettings, u32, u32)> {
     let cmd = "brush.defineFromSelection";
-    let name = name_param(p, cmd)?;
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let area = brush_source_area(d);
     if area.is_empty() {
@@ -1827,22 +1857,7 @@ fn define_from_selection_with_renderer(
     })?;
     // Defined tips start at 10%; image imports retain the shared helper's 25%.
     brush.spacing = 0.10;
-    // Defining a tip adds a preset, even when its name already exists.
-    s.tools.pending_preset_entry = None;
-    s.tools.current_preset_occurrence = s.tools.presets.iter().filter(|p| p.name.eq_ignore_ascii_case(&name)).count();
-    std::sync::Arc::make_mut(&mut *s.tools.presets).push(BrushPreset {
-        name: name.clone(),
-        brush: brush.clone(),
-        builtin: false,
-        group: String::new(),
-        folder: Vec::new(),
-        captures: PresetCaptures { tool_settings: false, ..Default::default() },
-    });
-    s.brush_presets_changed();
-    *s.tools.brush = brush;
-    s.tools.current_preset = Some(name.clone());
-    s.tools.brush_changed();
-    Ok(json!({ "name": name, "width": tw, "height": th }))
+    Ok((brush, tw, th))
 }
 
 fn brush_source_len(d: &DocState, area: Rect) -> Result<usize> {
