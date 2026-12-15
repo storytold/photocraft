@@ -202,7 +202,8 @@ fn new_line(app: &mut PhotocraftApp, ui: &Ui, draw: Option<&GradientLineDraw>) {
             app.canvas_tools.gradient.end_new_line();
             super::tool::draw_new_line(app, from, to);
         }
-        GesturePhase::Cancel => app.canvas_tools.gradient.end_new_line(),
+        // Cancel, and any phase a later overlay adds: no layer.
+        _ => app.canvas_tools.gradient.end_new_line(),
     }
 }
 
