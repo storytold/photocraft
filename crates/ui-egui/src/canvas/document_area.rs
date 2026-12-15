@@ -362,7 +362,7 @@ fn arranged(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, active: usiz
             // The view the pane's canvas showed this pass, as a floating window's status bar reads its own.
             let shown = ToolHost::shown_space(ui.ctx(), CanvasHost::main(d).canvas_id()).map(|space| space.view);
             let mut row = pane_row(ui, layout.status, (salt, "status"));
-            if let Some(edited) = crate::panels::document_window_status(app, &mut row, d, shown) {
+            if let Some(edited) = crate::panels::document_window_status(app, &mut row, CanvasHost::main(d), shown) {
                 zooms.push((id, edited.zoom));
             }
         }
