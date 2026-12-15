@@ -489,3 +489,51 @@ fn a_psd_placed_vector_fits_its_sold_frame_even_when_source_decodes_at_higher_dp
     assert!(near(&got2, &target_frame, 1e-6), "second replacement keeps the same frame: got {got2:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// After Reset Transforms establishes a unit-scale frame over decoded source pixels (`300x150`),
+/// Replace Contents must fit that reset frame rather than shrinking back to the old `SoLd` `Sz`
+/// (`72x36`).
+#[test]
+fn replace_after_reset_transforms_uses_decoded_frame_not_stale_sold_size() {
+    let dir = temp_dir("sold-reset");
+    let ai = b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 72 36\n%%EndComments\n1 0 0 setrgbcolor\n0 0 72 36 rectfill\nshowpage\n%%EOF\n";
+    let sold_transform = Affine { m: [200.0 / 72.0, 0.0, 0.0, 100.0 / 36.0, 10.0, 20.0] };
+    let spec = photocraft_io::smart_map::PlacedSpec {
+        idnt: "vec-ai-uuid",
+        placed: "vec-ai-placed",
+        transform: sold_transform,
+        perspective: None,
+        size: (72.0, 36.0),
+        dpi: 72.0,
+        warp: None,
+        filter_fx: None,
+    };
+    let mut warnings = Vec::new();
+    let sold = photocraft_io::smart_map::sold_bytes(None, &spec, &mut warnings);
+    let parsed = photocraft_io::smart_map::parse_sold(&sold).expect("valid SoLd");
+
+    let mut s = session(8);
+    let mut sm = SmartObject::new(SmartSource::Embedded { file_name: "Topper.ai".into(), bytes: Arc::new(ai.to_vec()) }, parsed.transform, None);
+    sm.psd_raw = Some(Arc::new(sold));
+    let layer = Layer::new("Topper", LayerContent::Smart(sm));
+    let id = layer.id;
+    s.edit("psd vector smart object", |doc, active| {
+        doc.layers.push(layer);
+        *active = Some(id);
+        Ok(())
+    })
+    .unwrap();
+
+    placing::reset_transform(&mut s, &json!({ "layer": id.0 })).expect("reset transform");
+    let doc_after_reset = s.active().unwrap().doc.clone();
+    let reset_corners = corners(&doc_after_reset, &smart_of(&doc_after_reset, id));
+    let reset_bbox = bbox(&reset_corners);
+    assert!(reset_bbox[2] - reset_bbox[0] > 200.0, "reset establishes decoded 300-dpi width: {reset_bbox:?}");
+
+    let r = replace(&mut s, &dir, id, "topper.png", 400, 200);
+    assert_eq!(r["warnings"], json!([]), "{r}");
+    let doc_after_replace = s.active().unwrap().doc.clone();
+    let got = corners(&doc_after_replace, &smart_of(&doc_after_replace, id));
+    assert!(near(&got, &reset_corners, 1e-6), "replacement must fill reset frame {reset_corners:?}, got {got:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

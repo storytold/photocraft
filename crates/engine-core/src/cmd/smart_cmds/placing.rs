@@ -156,9 +156,14 @@ pub(super) fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
         // contents a second time.
         refresh_or_fail(doc, id)?;
         // `new ∘ old⁻¹ ∘ old` only lands on the reset map to within float noise, and could leave a
-        // Distort placement behind as a nearly affine one: store the exact map.
-        if let Some(LayerContent::Smart(sm)) = doc.layer_mut(id).map(|l| &mut l.content) {
-            set_placement(sm, new);
+        // Distort placement behind as a nearly affine one: store the exact map. Resetting also
+        // establishes decoded-pixel coordinates (`source_box`), so detach any retained PSD placed
+        // block whose `Sz` belonged to the pre-reset placement.
+        if let Some(l) = doc.layer_mut(id) {
+            if let LayerContent::Smart(sm) = &mut l.content {
+                set_placement(sm, new);
+            }
+            detach_psd(l);
         }
         Ok(json!({"layer": id.0, "transform": to.m}))
     })
