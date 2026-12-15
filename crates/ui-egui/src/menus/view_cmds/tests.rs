@@ -1116,13 +1116,26 @@ fn rotate_view_params_set_add_reset_and_reject() {
     assert!(angle(&app).is_finite() && angle(&app).abs() <= 180.0);
 }
 
+/// #18312: a face with the Kana and Roman Italics features (`hkna`, `ital`), registered once in the
+/// shared font library: Inter with `ss01` and `ss02` renamed.
+fn kana_italics_font() -> &'static str {
+    const FAMILY: &str = "Kana Italics Menu Test";
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let face =
+            photocraft_testkit::fonts::face_with_features(&photocraft_text::fonts::INTER_REGULAR, FAMILY, &[(b"ss01", b"hkna"), (b"ss02", b"ital")]).unwrap();
+        photocraft_text::shared().lock().unwrap().fonts.register_font_data(face);
+    });
+    FAMILY
+}
+
 /// #18312: the Japanese OpenType rows read the characters the menu would write.
 #[test]
 fn japanese_opentype_rows_follow_the_edit_range() {
     let (mut app, ctx) = app_with(1);
     let id = "type.openType.kana";
     assert!(!crate::menus::is_enabled(&app, id), "no type layer");
-    let r = app.run("type.create", json!({"x": 10, "y": 50, "text": "abc kana", "size": 24, "language": "en-US"})).unwrap();
+    let r = app.run("type.create", json!({"x": 10, "y": 50, "text": "abc kana", "size": 24, "language": "en-US", "font": kana_italics_font()})).unwrap();
     let layer = r["layer"].as_u64().unwrap();
     app.run("type.setStyle", json!({"layer": layer, "range": [4, 8], "language": "ja"})).unwrap();
     app.ui.text_edit = Some(crate::state::TextEdit { layer, document: None, caret: 3, anchor: 0, session: "s".into(), created: false, mask: false });
@@ -1135,6 +1148,10 @@ fn japanese_opentype_rows_follow_the_edit_range() {
     assert_eq!(checked(&app, "type.openType.romanItalics"), Some(false), "the other row is untouched");
     app.ui.text_edit = Some(crate::state::TextEdit { layer, document: None, caret: 3, anchor: 0, session: "s".into(), created: false, mask: false });
     assert_eq!(checked(&app, id), Some(false), "the English run was not written");
+    // The Japanese run in a font without the feature: the selection offers nothing to write.
+    app.run("type.setStyle", json!({"layer": layer, "range": [4, 8], "font": "Inter"})).unwrap();
+    app.ui.text_edit = Some(crate::state::TextEdit { layer, document: None, caret: 8, anchor: 4, session: "s".into(), created: false, mask: false });
+    assert!(!crate::menus::is_enabled(&app, id), "the selected Japanese run's font has no hkna");
 }
 
 /// #18312: Proportional Metrics is greyed and checked in the menu, in every state measured.
@@ -1144,7 +1161,7 @@ fn proportional_metrics_row_is_greyed_and_checked() {
     let id = "type.openType.proportionalMetrics";
     assert!(!crate::menus::is_enabled(&app, id), "greyed without a document target");
     assert_eq!(checked(&app, id), Some(true), "checked with no type layer");
-    app.run("type.create", json!({"x": 10, "y": 50, "text": "kana", "size": 24, "language": "ja"})).unwrap();
+    app.run("type.create", json!({"x": 10, "y": 50, "text": "kana", "size": 24, "language": "ja", "font": kana_italics_font()})).unwrap();
     assert!(!crate::menus::is_enabled(&app, id), "greyed with a Japanese type layer");
     assert_eq!(checked(&app, id), Some(true));
     assert!(crate::menus::is_enabled(&app, "type.openType.kana"), "the neighbour is enabled here");
@@ -1162,7 +1179,7 @@ fn japanese_opentype_checkmark_matches_the_toggle_run() {
     let kana = "type.openType.kana";
     let italics = "type.openType.romanItalics";
     // "abcdef": characters 2..5 are Japanese, so the selection 1..4 starts in the English run.
-    let r = app.run("type.create", json!({"x": 10, "y": 50, "text": "abcdef", "size": 24, "language": "en-US"})).unwrap();
+    let r = app.run("type.create", json!({"x": 10, "y": 50, "text": "abcdef", "size": 24, "language": "en-US", "font": kana_italics_font()})).unwrap();
     let layer = r["layer"].as_u64().unwrap();
     app.run("type.setStyle", json!({"layer": layer, "range": [2, 5], "language": "ja"})).unwrap();
     app.run("type.openType.kana", json!({"layer": layer, "on": true})).unwrap();

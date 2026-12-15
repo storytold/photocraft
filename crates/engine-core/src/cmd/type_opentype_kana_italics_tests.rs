@@ -11,10 +11,34 @@ fn session() -> Session {
     s
 }
 
-/// A type layer whose run's text language is `language` (the Character panel's tag, e.g. "ja").
-fn text_layer(s: &mut Session, text: &str, language: &str) -> LayerId {
-    let r = s.execute("type.create", json!({"x": 20, "y": 70, "text": text, "size": 36, "color": "#000000", "language": language})).unwrap();
+/// A face with both features of the rows: Inter with `ss01` renamed `hkna` and `ss02` renamed `ital`.
+const KANA_ITALICS_FONT: &str = "Kana Italics Test";
+/// A face with `hkna` but no `ital`.
+const KANA_ONLY_FONT: &str = "Kana Only Test";
+
+/// Registers the two test faces in the shared font library the commands read.
+fn register_test_fonts() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let inter = &photocraft_text::fonts::INTER_REGULAR;
+        let both = photocraft_testkit::fonts::face_with_features(inter, KANA_ITALICS_FONT, &[(b"ss01", b"hkna"), (b"ss02", b"ital")]).unwrap();
+        let kana = photocraft_testkit::fonts::face_with_features(inter, KANA_ONLY_FONT, &[(b"ss01", b"hkna")]).unwrap();
+        let mut engine = photocraft_text::shared().lock().unwrap();
+        assert_eq!(engine.fonts.register_font_data(both), [KANA_ITALICS_FONT]);
+        assert_eq!(engine.fonts.register_font_data(kana), [KANA_ONLY_FONT]);
+    });
+}
+
+/// A type layer in `font` whose run's text language is `language` (the Character panel's tag).
+fn text_layer_in(s: &mut Session, text: &str, language: &str, font: &str) -> LayerId {
+    register_test_fonts();
+    let r = s.execute("type.create", json!({"x": 20, "y": 70, "text": text, "size": 36, "color": "#000000", "language": language, "font": font})).unwrap();
     LayerId(r["layer"].as_u64().unwrap())
+}
+
+/// A type layer whose run's text language is `language`, in a font that has `hkna` and `ital`.
+fn text_layer(s: &mut Session, text: &str, language: &str) -> LayerId {
+    text_layer_in(s, text, language, KANA_ITALICS_FONT)
 }
 
 fn text(s: &Session, id: LayerId) -> &TextLayer {
@@ -125,6 +149,20 @@ fn kana_and_roman_italics_are_enabled_only_for_a_japanese_run() {
     // A Japanese language with a region subtag reads as Japanese too.
     s.execute("type.setStyle", json!({"layer": ja.0, "language": "ja-JP"})).unwrap();
     assert!(s.is_enabled("type.openType.kana") && s.is_enabled("type.openType.romanItalics"), "ja-JP");
+}
+
+#[test]
+fn kana_and_roman_italics_need_a_font_with_the_feature() {
+    let mut s = session();
+    let ja = text_layer_in(&mut s, "かな abc", "ja", "Inter");
+    assert_eq!(text(&s, ja).char_runs()[0].style.font_family, "Inter");
+    assert!(!s.is_enabled("type.openType.kana") && !s.is_enabled("type.openType.romanItalics"), "Japanese text in a font with neither feature");
+    s.execute("type.setStyle", json!({"layer": ja.0, "font": KANA_ONLY_FONT})).unwrap();
+    assert_eq!(text(&s, ja).char_runs()[0].style.font_family, KANA_ONLY_FONT);
+    assert!(s.is_enabled("type.openType.kana"), "the font has hkna");
+    assert!(!s.is_enabled("type.openType.romanItalics"), "the font has no ital");
+    s.execute("type.setStyle", json!({"layer": ja.0, "font": KANA_ITALICS_FONT})).unwrap();
+    assert!(s.is_enabled("type.openType.kana") && s.is_enabled("type.openType.romanItalics"), "the font has both");
 }
 
 #[test]

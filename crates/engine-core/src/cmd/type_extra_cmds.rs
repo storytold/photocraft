@@ -901,11 +901,31 @@ fn japanese_run(t: &TextLayer, a: usize, b: usize) -> Option<photocraft_doc::tex
     None
 }
 
-/// Does any run of `t` over characters `a..b` read as Japanese? The Character panel and the Type
-/// menu use this to decide what the Japanese OpenType rows can write (#18312).
-pub fn any_japanese_run(t: &TextLayer, a: usize, b: usize) -> bool {
+/// Does the face `style` selects have the OpenType feature `tag`?
+fn face_has_feature(style: &photocraft_doc::text::CharStyle, tag: &str) -> bool {
+    let Ok(tag) = <[u8; 4]>::try_from(tag.as_bytes()) else {
+        return false;
+    };
+    photocraft_text::shared().lock().unwrap_or_else(std::sync::PoisonError::into_inner).fonts.style_has_feature(style, &tag)
+}
+
+/// Does a run of `t` over bytes `a..b` offer the Japanese OpenType toggle `tag`: its text language is
+/// Japanese and its font has the feature, the rule of the reference application's Japanese rows (#18312)?
+fn japanese_run_offers_bytes(t: &TextLayer, a: usize, b: usize, tag: &str) -> bool {
     let (a, b) = (a.min(b), a.max(b));
-    japanese_run(t, byte_index(&t.text, a), byte_index(&t.text, b)).is_some()
+    let mut at = 0usize;
+    t.char_runs().into_iter().any(|run| {
+        let (rs, re) = (at, at + run.len);
+        at = re;
+        rs < b && re > a && language_is_japanese(run.style.language.as_deref()) && face_has_feature(&run.style, tag)
+    })
+}
+
+/// Does a run of `t` over characters `a..b` offer the Japanese OpenType toggle `tag` (Japanese text
+/// in a font that has the feature)? The Type menu uses this for an inline edit's selection (#18312).
+pub fn japanese_run_offers(t: &TextLayer, a: usize, b: usize, tag: &str) -> bool {
+    let (a, b) = (a.min(b), a.max(b));
+    japanese_run_offers_bytes(t, byte_index(&t.text, a), byte_index(&t.text, b), tag)
 }
 
 /// Is the Japanese OpenType toggle `tag` on in the first Japanese run over characters `a..b` of
@@ -917,15 +937,18 @@ pub fn japanese_feature_state(t: &TextLayer, a: usize, b: usize, tag: &str) -> O
     japanese_run(t, byte_index(&t.text, a), byte_index(&t.text, b)).map(|style| feature_on(&style, tag))
 }
 
-/// Kana and Roman Italics need a Japanese run, like the Japanese form rows of the reference
-/// application (#18312). This is the parameterless rule the menus and `command.list` show: it holds
-/// as soon as any layer the command would target has a Japanese run, because the write itself only
-/// touches the Japanese runs of that target set.
-fn has_japanese_format_target(s: &Session) -> std::result::Result<(), String> {
+/// Kana and Roman Italics need a Japanese run in a font that has the row's feature, like the
+/// Japanese form rows of the reference application (#18312). This is the parameterless rule the
+/// menus and `command.list` show: it holds as soon as any layer the command would target has such
+/// a run, because the write itself only touches the Japanese runs of that target set.
+fn has_japanese_format_target(s: &Session, tag: &str) -> std::result::Result<(), String> {
     let ids = format_targets(s, &Value::Null).map_err(|e| e.to_string())?;
     let st = s.active().ok_or("no document open".to_string())?;
-    if ids.iter().any(|id| st.doc.layer(*id).is_some_and(|l| matches!(&l.content, LayerContent::Text(t) if japanese_run(t, 0, t.text.len()).is_some()))) {
+    let texts = || ids.iter().filter_map(|id| st.doc.layer(*id)).filter_map(|l| if let LayerContent::Text(t) = &l.content { Some(t) } else { None });
+    if texts().any(|t| japanese_run_offers_bytes(t, 0, t.text.len(), tag)) {
         Ok(())
+    } else if texts().any(|t| japanese_run(t, 0, t.text.len()).is_some()) {
+        Err(format!("the font of the targeted Japanese text has no {tag} feature"))
     } else {
         Err("no targeted run has Japanese as its text language".into())
     }
@@ -1325,12 +1348,14 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("type.openType.ordinals", "Ordinals", &["Type", "OpenType"], OT, has_format_target, |s, p| toggle_opentype(s, p, "ordn")),
         spec!("type.openType.fractions", "Fractions", &["Type", "OpenType"], OT, has_format_target, |s, p| toggle_opentype(s, p, "frac")),
         spec!("type.openType.proportionalMetrics", "Proportional Metrics", &["Type", "OpenType"], PM, proportional_metrics_enabled, proportional_metrics),
-        spec!("type.openType.kana", "Kana", &["Type", "OpenType"], OT, has_japanese_format_target, |s, p| toggle_japanese_feature(s, p, KANA_FEATURE_TAG)),
-        spec!("type.openType.romanItalics", "Roman Italics", &["Type", "OpenType"], OT, has_japanese_format_target, |s, p| toggle_japanese_feature(
+        spec!("type.openType.kana", "Kana", &["Type", "OpenType"], OT, |s| has_japanese_format_target(s, KANA_FEATURE_TAG), |s, p| toggle_japanese_feature(
             s,
             p,
-            ROMAN_ITALIC_FEATURE_TAG
+            KANA_FEATURE_TAG
         )),
+        spec!("type.openType.romanItalics", "Roman Italics", &["Type", "OpenType"], OT, |s| has_japanese_format_target(s, ROMAN_ITALIC_FEATURE_TAG), |s, p| {
+            toggle_japanese_feature(s, p, ROMAN_ITALIC_FEATURE_TAG)
+        }),
         spec!("type.openType.numerals.default", "Default", &["Type", "OpenType", "Numerals"], NP, has_format_target, |s, p| set_numerals(
             s,
             p,
