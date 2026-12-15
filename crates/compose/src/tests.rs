@@ -1800,8 +1800,9 @@ fn opposing_distant_child_and_parent_shadows_sample_a_bounded_off_canvas_window(
     assert!(!cx.canvas.contains_rect(&requested_source));
     let (region, clipped) = effect_region(child, requested_source, &cx);
     assert!(clipped);
-    assert!(region.width() <= requested_source.width() + 4 * effects::local_margin(child));
-    assert!(region.height() <= requested_source.height() + 4 * effects::local_margin(child));
+    let request_halo = requested_source.inflate(effects::local_margin(child).saturating_mul(2));
+    assert!(region.width() <= request_halo.width());
+    assert!(region.height() <= request_halo.height());
     let maps = crate::fx_cache::effect_maps_with(child, requested_source, &cx, &InfallibleBufferAlloc).unwrap();
     assert!(maps.bytes() > 0, "the child shadow window must contain maps");
     assert!(maps.bytes() < 32 * 1024, "the off-canvas child request built {} bytes", maps.bytes());
