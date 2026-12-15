@@ -727,7 +727,7 @@ fn batch_file_type_escape_restores_the_inferred_pdf_choice() {
     use egui::Key;
     use egui::accesskit::Role;
     use egui_kittest::Harness;
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
 
     let mut app = app_with(0).0;
     app.session.actions_mut().list.push(Action::new("Export PDF", vec![ActionStep::new("file.saveAs", json!({"path": "recorded.pdf"}))])).unwrap();
