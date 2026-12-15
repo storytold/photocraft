@@ -18,14 +18,14 @@ use crate::dialogs::manage_missing_fonts::{ALL, KEEP, KEY, USE, row_key};
 use crate::menus::menu_rows;
 
 const MENU: &str = "type.resolveMissingFonts";
-/// Missing families: `B_FONT` with a Regular and a Bold layer, `A_FONT` with one Regular layer. The rows sort as
-/// `A_FONT`, `B_FONT`, `B_FONT Bold`.
+/// Missing families: `B_FONT` with a Regular and a Bold layer, `A_FONT` with one Regular layer. The rows sort by
+/// family, then style: `A_FONT`, `B_FONT Bold`, `B_FONT`.
 const A_FONT: &str = "NoFontA";
 const B_FONT: &str = "NoFontB";
 const INSTALLED: &str = "JetBrains Mono";
 
 /// The rows' order: `(family, style)` sorted by family name.
-const ROWS: [(&str, &str); 3] = [(A_FONT, "Regular"), (B_FONT, "Regular"), (B_FONT, "Bold")];
+const ROWS: [(&str, &str); 3] = [(A_FONT, "Regular"), (B_FONT, "Bold"), (B_FONT, "Regular")];
 
 fn new_app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
@@ -40,7 +40,7 @@ fn layer(app: &mut PhotocraftApp, text: &str, y: u32, font: &str, style: &str) -
 }
 
 /// A document with the three missing faces of [`ROWS`] (`B_FONT` Bold on a hidden layer) and a layer in an
-/// installed font; the layer ids in the order of [`ROWS`], then the installed one.
+/// installed font; the layer ids `[A_FONT, B_FONT, B_FONT Bold, installed]`.
 fn app() -> (Box<PhotocraftApp>, [LayerId; 4]) {
     let mut app = new_app();
     let b_bold = layer(&mut app, "Bold", 60, B_FONT, "Bold");
@@ -48,7 +48,7 @@ fn app() -> (Box<PhotocraftApp>, [LayerId; 4]) {
     let b = layer(&mut app, "Second", 140, B_FONT, "Regular");
     let installed = layer(&mut app, "Kept", 180, INSTALLED, "Regular");
     app.run("layer.setProps", json!({"layer": b_bold.0, "visible": false})).unwrap();
-    for (id, (family, style)) in [a, b, b_bold].into_iter().zip(ROWS) {
+    for (id, (family, style)) in [a, b_bold, b].into_iter().zip(ROWS) {
         assert_eq!(face(&app, id), (family.to_owned(), style.to_owned()), "the test layers keep their missing face");
     }
     (app, [a, b, b_bold, installed])
@@ -143,7 +143,7 @@ fn the_rows_are_named_by_family_and_style_and_grey_while_the_box_is_ticked() {
     PhotocraftApp::setup_context(&h.ctx, Default::default());
     h.run_steps(4);
     assert!(h.query_all_by_label("Manage Missing Fonts").next().is_some(), "the dialog's title");
-    for label in ["NoFontA:", "NoFontB:", "NoFontB Bold:"] {
+    for label in ["NoFontA", "NoFontB", "NoFontB Bold"] {
         assert!(!h.get_by_role_and_label(Role::ComboBox, label).accesskit_node().is_disabled(), "{label}");
     }
     h.get_by_role_and_label(Role::CheckBox, "Replace all missing fonts with the default font");
@@ -152,10 +152,10 @@ fn the_rows_are_named_by_family_and_style_and_grey_while_the_box_is_ticked() {
     let ctx = h.ctx.clone();
     h.state_mut().framework.dialogs.set_json_field(&ctx, id, ALL, json!(true)).unwrap();
     h.run_steps(4);
-    assert!(h.get_by_role_and_label(Role::ComboBox, "NoFontB Bold:").accesskit_node().is_disabled(), "greyed while the box is ticked");
+    assert!(h.get_by_role_and_label(Role::ComboBox, "NoFontB Bold").accesskit_node().is_disabled(), "greyed while the box is ticked");
     h.state_mut().framework.dialogs.set_json_field(&ctx, id, ALL, json!(false)).unwrap();
     h.run_steps(4);
-    assert!(!h.get_by_role_and_label(Role::ComboBox, "NoFontB Bold:").accesskit_node().is_disabled(), "enabled again once unticked");
+    assert!(!h.get_by_role_and_label(Role::ComboBox, "NoFontB Bold").accesskit_node().is_disabled(), "enabled again once unticked");
 }
 
 /// Each face has its own choice: Bold of a family can take another font than its Regular face.
@@ -165,8 +165,8 @@ fn ok_replaces_each_face_as_its_row_chose_in_one_step() {
     let id = pick(&mut app).unwrap();
     let before = history(&app);
     let default = photocraft_text::fonts::DEFAULT_FAMILY;
-    set(&mut app, id, &row_key(2), json!(format!("{USE}{INSTALLED}"))).unwrap();
-    set(&mut app, id, &row_key(1), json!(format!("{USE}{default}"))).unwrap();
+    set(&mut app, id, &row_key(1), json!(format!("{USE}{INSTALLED}"))).unwrap();
+    set(&mut app, id, &row_key(2), json!(format!("{USE}{default}"))).unwrap();
     crate::dialogs::testing::confirm(&mut app, id).unwrap();
     assert_eq!(history(&app).len(), before.len() + 1, "one history step");
     assert_eq!(family(&app, b_bold), INSTALLED, "NoFontB Bold took its own choice");
@@ -205,8 +205,9 @@ fn the_box_is_unticked_again_on_the_next_open_after_ok_or_cancel() {
     let (mut app, [a, ..]) = app();
     let before = history(&app);
     let id = pick(&mut app).unwrap();
-    set(&mut app, id, ALL, json!(true)).unwrap();
     set(&mut app, id, &row_key(0), json!(format!("{USE}{INSTALLED}"))).unwrap();
+    set(&mut app, id, ALL, json!(true)).unwrap();
+    assert!(set(&mut app, id, &row_key(0), json!(KEEP)).is_err(), "the rows take no input while the box is ticked");
     crate::dialogs::testing::cancel(&mut app, id).unwrap();
     assert!(manage_dialog(&app).is_none(), "Escape closes the dialog");
     assert_eq!(history(&app), before, "Cancel: no history step");

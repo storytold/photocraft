@@ -1,5 +1,5 @@
 //! Type › Manage Missing Fonts (#18322): one row per missing font of the whole document (family and style, the style
-//! left out when it is Regular), sorted by family name, each a dropdown that opens at Don't Replace and offers the
+//! left out when it is Regular), sorted by family name (then style), each a dropdown that opens at Don't Replace and offers the
 //! default font and, after a separator, the installed fonts the document already uses (never a missing one). A check
 //! box replaces every missing font with the default font; while it is ticked the dropdowns are greyed. The dialog
 //! remembers nothing, so every open starts at Don't Replace with the box unticked. With no missing font nothing opens.
@@ -41,9 +41,9 @@ pub fn row_key(index: usize) -> String {
     format!("font{index}")
 }
 
-/// A row's label: `<family> <style>:`, the style left out when it is Regular or unnamed.
+/// A row's label: `<family> <style>`, the style left out when it is Regular or unnamed (the form adds the colon).
 pub fn row_label(family: &str, style: &str) -> String {
-    if style.is_empty() || style.eq_ignore_ascii_case("regular") { format!("{family}:") } else { format!("{family} {style}:") }
+    if style.is_empty() || style.eq_ignore_ascii_case("regular") { family.to_owned() } else { format!("{family} {style}") }
 }
 
 /// The document the dialog is about, from its captured value: the dialog closes with it.
