@@ -40,7 +40,7 @@ fn identity(app: &PhotocraftApp) -> (String, Option<String>, u64, u64) {
 fn save_settings_share_only_the_open_documents_native_cache() {
     let mut app = app();
     let first = app.save_settings().io_options().pcraft_cache.unwrap();
-    assert_eq!(first, app.session.active().unwrap().pcraft_cache);
+    assert_eq!(Some(&first), app.session.pcraft_cache(app.session.active().unwrap().doc.id));
     assert_eq!(first, app.save_settings().io_options().pcraft_cache.unwrap());
     app.run("file.new", json!({"width": 2, "height": 2})).unwrap();
     assert_ne!(first, app.save_settings().io_options().pcraft_cache.unwrap());
@@ -95,13 +95,64 @@ fn failed_encode_or_write_keeps_the_previous_name_path_and_dirty_state() {
         assert!(app.save_automation(Some("after.psd".into())).is_ok());
         app.run("layer.new.layer", json!({})).unwrap();
         let before = identity(&app);
-        app.services.automation_write = Some(Box::new(|_, _| Err("denied".into())));
+        app.services.automation_write = Some(Box::new(|_, _| Err(photocraft_engine::EngineError::Other("denied".into()))));
         assert!(app.save_automation(Some("another.psd".into())).is_err());
         assert_eq!(identity(&app), before);
         app.services.export = Some(Box::new(|_, _, _| Err("cannot encode".into())));
         assert!(app.save_as(Some("after.psd".into())).is_err());
         assert_eq!(identity(&app), before);
     }
+}
+
+#[test]
+fn lossy_openraster_save_as_keeps_a_plain_document_unsaved() {
+    for source in [None, Some("source.png")] {
+        let mut editor = app();
+        editor.run("file.new", json!({"width": 4, "height": 4, "name": "Flat"})).unwrap();
+        let written = Rc::new(RefCell::new(Vec::<(String, Vec<u8>)>::new()));
+        let captured = written.clone();
+        editor.services.write = Some(Box::new(move |path, bytes| {
+            captured.borrow_mut().push((path.to_owned(), bytes.to_vec()));
+            Ok(())
+        }));
+        if let Some(path) = source {
+            editor.save_as(Some(path.into())).unwrap();
+        }
+        written.borrow_mut().clear();
+
+        let st = editor.session.active().unwrap();
+        assert!(crate::services::plain_raster(&st.doc).is_some(), "the source is one plain raster layer");
+        assert_eq!(st.path.as_deref(), source, "the source is untitled or a flat PNG");
+        std::sync::Arc::make_mut(editor.session.active_mut().unwrap().doc_mut()).guides.horizontal.push(2.0);
+        editor.run("edit.fill", json!({"color": "#000000"})).unwrap();
+        assert!(editor.session.active().unwrap().is_dirty(), "the document is dirty before the save");
+        assert!(crate::services::plain_raster(&editor.session.active().unwrap().doc).is_some());
+        let before = identity(&editor);
+        let ctx = editor.ctx().clone();
+        let result = menus::invoke(&mut editor, &ctx, "file.saveAs", json!({"path": "copy.ora"})).unwrap();
+        assert!(result["warnings"].as_array().unwrap().iter().any(|warning| warning.as_str().is_some_and(|warning| warning.contains("guides"))));
+        assert_eq!(identity(&editor), before, "a lossy ORA is an export, not the document's saved file");
+        assert!(editor.session.active().unwrap().is_dirty(), "edits remain protected by the close prompt");
+        let writes = written.borrow();
+        assert_eq!(writes.len(), 1, "only the ORA output was captured");
+        let (path, bytes) = &writes[0];
+        assert_eq!(path, "copy.ora");
+        let exported = photocraft_io::import("copy.ora", bytes).unwrap();
+        assert!(exported.document.guides.horizontal.is_empty(), "the real ORA output omits the reported guide");
+    }
+
+    let mut lossless = app();
+    lossless.run("file.new", json!({"width": 4, "height": 4, "name": "Flat"})).unwrap();
+    assert!(crate::services::plain_raster(&lossless.session.active().unwrap().doc).is_some());
+    // New documents carry XMP metadata, which OpenRaster cannot preserve.
+    // Clear it so this control is genuinely lossless, like the engine fixture.
+    std::sync::Arc::make_mut(lossless.session.active_mut().unwrap().doc_mut()).metadata.xmp = None;
+    assert!(photocraft_engine::file_cmds::holds_at(&lossless.session.active().unwrap().doc, "lossless.ora"));
+    let ctx = lossless.ctx().clone();
+    menus::invoke(&mut lossless, &ctx, "file.saveAs", json!({"path": "lossless.ora"})).unwrap();
+    let st = lossless.session.active().unwrap();
+    assert_eq!(st.path.as_deref(), Some("lossless.ora"));
+    assert!(!st.is_dirty(), "a lossless ORA save remains an in-place save");
 }
 
 #[test]
@@ -257,7 +308,7 @@ fn save_settings_start_at_the_opened_files_encoding() {
 
 /// The names of the active document's History panel snapshots.
 fn snapshots(app: &PhotocraftApp) -> Vec<String> {
-    app.session.active().unwrap().snapshots.iter().map(|s| s.name.clone()).collect()
+    app.session.active().unwrap().snapshots().iter().map(|s| s.name.clone()).collect()
 }
 
 /// History Options › Automatically Create New Snapshot When Saving (#2966) through the desktop
@@ -270,7 +321,7 @@ fn a_save_adds_one_snapshot_and_a_copy_none() {
     app.save_as(Some("saved.psd".into())).unwrap();
     assert_eq!(snapshots(&app).len(), before + 1, "the save adds a snapshot");
     let st = app.session.active().unwrap();
-    assert!(std::sync::Arc::ptr_eq(&st.snapshots.last().unwrap().doc, &st.doc), "of the document as saved");
+    assert!(std::sync::Arc::ptr_eq(&st.snapshots().last().unwrap().doc, &st.doc), "of the document as saved");
     app.save_as(Some("saved.psd".into())).unwrap();
     assert_eq!(snapshots(&app).len(), before + 1, "saving an unchanged document adds no duplicate");
 
@@ -301,7 +352,7 @@ fn a_background_save_snapshots_its_own_document() {
     assert_eq!(app.active_doc_id(), Ok(active), "the active document stays active");
     assert_eq!(snapshots(&app).len(), active_snaps, "the active document gets no snapshot");
     let st = app.session.documents().iter().find(|st| st.doc.id == saved_doc).unwrap();
-    assert_eq!(st.snapshots.len(), saved_snaps + 1, "the saved document gets one");
+    assert_eq!(st.snapshots().len(), saved_snaps + 1, "the saved document gets one");
     assert_eq!(st.path.as_deref(), Some("background.psd"));
 }
 

@@ -4,6 +4,7 @@
 //! application 2026-11-05.
 use super::*;
 use photocraft_engine::actions_cmds::ActionStep;
+use photocraft_engine::actions_cmds::ActionsExt;
 use web_time::{Duration, Instant};
 
 fn names(app: &PhotocraftApp) -> Vec<String> {
@@ -16,7 +17,7 @@ fn app_with(performance: &str, seconds: u8, single: bool) -> Box<PhotocraftApp> 
     app.run("file.new", json!({"width": 8, "height": 6})).unwrap();
     app.run("actions.setPlayback", json!({"performance": performance, "seconds": seconds, "singleState": single})).unwrap();
     let steps = ["A", "B", "C"].map(|n| ActionStep::new("layer.new.layer", json!({"name": n}))).to_vec();
-    app.session.actions.list.push(Action::new("Three", steps)).unwrap();
+    app.session.actions_mut().list.push(Action::new("Three", steps)).unwrap();
     app
 }
 
@@ -39,8 +40,8 @@ fn esc() -> egui::Event {
 }
 
 fn assert_idle(app: &PhotocraftApp) {
-    assert_eq!(app.session.actions.playing, 0);
-    assert!(app.session.actions.playback_stack.is_empty());
+    assert_eq!(app.session.recording.playing, 0);
+    assert!(app.session.recording.playback_stack.is_empty());
     assert!(app.paused_playbacks.paused.is_empty());
     assert!(app.paused_playbacks.timer.is_none());
 }
@@ -49,6 +50,27 @@ fn assert_idle(app: &PhotocraftApp) {
 fn assert_released(app: &mut PhotocraftApp) {
     let single = app.session.prefs().actions.create_single_history_state;
     app.run("actions.setHistory", json!({"singleState": single})).unwrap();
+}
+
+#[test]
+fn action_play_typo_preserves_waiting_desktop_playback() {
+    let mut app = app_with("step", 1, true);
+    let ctx = app.ctx().clone();
+    let played = app.run("actions.play", json!({"action": "Three"})).unwrap();
+    assert_eq!(played["ran"], 1);
+    let timer = app.paused_playbacks.timer.unwrap();
+    let history = app.session.active().unwrap().history.past_len();
+
+    let err = app.run("actions.play", json!({"action": "Three", "form": 1})).unwrap_err();
+    assert!(err.contains("unknown parameter `form`"), "{err}");
+    assert_eq!(app.paused_playbacks.timer.unwrap().due, timer.due);
+    assert_eq!(names(&app), ["A"]);
+    assert_eq!(app.session.active().unwrap().history.past_len(), history);
+
+    next_step(&mut app, &ctx);
+    next_step(&mut app, &ctx);
+    assert_eq!(names(&app), ["A", "B", "C"]);
+    assert_idle(&app);
 }
 
 #[test]
@@ -131,7 +153,7 @@ fn esc_or_stop_ends_the_playback_and_keeps_the_steps_applied() {
                 frame(&mut app, &ctx, Vec::new());
             }
             _ => {
-                app.session.actions.list.push(Action::new("One", vec![ActionStep::new("layer.new.layer", json!({"name": "D"}))])).unwrap();
+                app.session.actions_mut().list.push(Action::new("One", vec![ActionStep::new("layer.new.layer", json!({"name": "D"}))])).unwrap();
                 app.run("actions.setPlayback", json!({"performance": "accelerated"})).unwrap();
                 play(&mut app, &json!({"action": "One"})).unwrap();
             }
@@ -191,7 +213,7 @@ fn nested_and_set_playback_stay_one_play() {
     let mut app = app_with("step", 1, true);
     let ctx = app.ctx().clone();
     app.session
-        .actions
+        .actions_mut()
         .list
         .push(Action::new(
             "Caller",
@@ -218,7 +240,7 @@ fn nested_and_set_playback_stay_one_play() {
     // Counted as Accelerated counts it: the Play Action step is one step of its caller.
     assert_eq!(app.ui.status, "Played 3 steps");
     let mut fast = app_with("accelerated", 1, true);
-    fast.session.actions.list.push(app.session.actions.list.actions()[1].clone()).unwrap();
+    fast.session.actions_mut().list.push(app.session.actions().list.actions()[1].clone()).unwrap();
     let v = play_targets(&mut fast, &[1], 0, 0).unwrap().unwrap();
     assert_eq!(v["ran"], 3, "{v}");
 }

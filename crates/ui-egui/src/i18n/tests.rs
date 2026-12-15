@@ -274,6 +274,21 @@ fn ukrainian_and_arabic_resolve() {
     assert_eq!(ar.dir(), Dir::Rtl);
 }
 
+#[test]
+fn hebrew_and_legacy_iw_resolve_and_direct_rtl() {
+    if !needs_catalogs() {
+        return;
+    }
+    let he = lang("he");
+    assert_eq!(he.name(), "עברית");
+    assert!(he.complete_menus());
+    for tag in ["he", "HE", "he-IL", "he_IL.UTF-8", "he-Hebr-IL", "iw", "iw-IL", "iw_IL.UTF-8"] {
+        assert_eq!(lang_from_tag(tag), Some(he), "{tag}");
+        assert_eq!(Lang::from_pref(tag), he, "{tag}");
+    }
+    assert_eq!(he.dir(), Dir::Rtl);
+}
+
 /// Every Serbian tag PhotoCraft matched to its `sr` catalog reaches `sr-latn`, as a system tag and
 /// as a preference (a saved `sr` included).
 #[test]
@@ -455,4 +470,18 @@ fn bundled_catalogs_are_consistent() {
             }
         }
     }
+}
+
+#[test]
+fn language_cache_separates_catalogs_and_keys() {
+    let cache = LangCache::<u8, String>::new();
+    let first = fixture_lang("de", "\tAll\tfirst\n");
+    let second = fixture_lang("de", "\tAll\tsecond\n");
+    with_language(first, || {
+        assert_eq!(cache.get_or_build(1, || t("All").to_owned()), "first");
+        assert_eq!(cache.get_or_build(1, || "unexpected rebuild".to_owned()), "first");
+        assert_eq!(cache.get_or_build(2, || "other key".to_owned()), "other key");
+    });
+    with_language(second, || assert_eq!(cache.get_or_build(1, || t("All").to_owned()), "second"));
+    with_language(first, || assert_eq!(cache.get_or_build(1, || "unexpected rebuild".to_owned()), "first"));
 }

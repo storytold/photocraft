@@ -1,5 +1,6 @@
 //! The documented dialog API answers the import question: the default, Replace and Cancel.
 use craft::ui::dialog::DialogId;
+use photocraft_engine::presets::PresetsExt;
 
 use super::*;
 use crate::control::{ControlRequest, Reply, handle};
@@ -33,12 +34,12 @@ fn call(app: &mut PhotocraftApp, ctx: &egui::Context, method: &str, params: Valu
 fn group(app: &PhotocraftApp, kind: Kind, name: &str) -> Value {
     match kind {
         Kind::Brushes => json!(app.session.tools.presets.iter().filter(|p| p.group == name).collect::<Vec<_>>()),
-        Kind::Gradients => json!(app.session.presets.gradients.iter().filter(|g| g.name == name).collect::<Vec<_>>()),
+        Kind::Gradients => json!(app.session.presets().gradients.iter().filter(|g| g.name == name).collect::<Vec<_>>()),
     }
 }
 
 fn library(app: &PhotocraftApp) -> Value {
-    json!({"brushes": app.session.tools.presets, "gradients": app.session.presets.gradients, "selectedBrush": app.session.tools.brush})
+    json!({"brushes": app.session.tools.presets.as_ref(), "gradients": app.session.presets().gradients, "selectedBrush": *app.session.tools.brush})
 }
 
 impl Fixture {
@@ -74,11 +75,11 @@ impl Fixture {
         match kind {
             Kind::Brushes => {
                 assert_eq!(original.as_array().unwrap().len(), 2);
-                app.session.tools.presets.iter_mut().find(|p| p.group == stem).unwrap().brush.size = 77.0;
+                std::sync::Arc::make_mut(&mut *app.session.tools.presets).iter_mut().find(|p| p.group == stem).unwrap().brush.size = 77.0;
             }
             Kind::Gradients => {
                 assert_eq!(original[0]["items"].as_array().unwrap().len(), 2);
-                app.session.presets.gradients.iter_mut().find(|g| g.name == stem).unwrap().items[0].name = "Edited gradient".into();
+                app.session.presets_mut().gradients.iter_mut().find(|g| g.name == stem).unwrap().items[0].name = "Edited gradient".into();
             }
         }
         let edited = group(&app, kind, stem);
@@ -180,4 +181,41 @@ fn legitimate_preset_choices_use_the_dialog_api() {
             }
         }
     }
+}
+
+/// A file name over the group-name limit still asks on a second import: the question compares the
+/// name the import stores, which is cut to the limit.
+#[test]
+fn a_file_name_over_the_group_limit_still_asks_on_reimport() {
+    use craft_psd::abr::{LegacyBrush, LegacyTip, write_v12};
+    let brush =
+        LegacyBrush { name: String::new(), spacing: 25, anti_alias: true, tip: LegacyTip::Computed { diameter: 9, hardness: 100, angle: 0, roundness: 100 } };
+    let bytes = write_v12(2, &[brush], true).unwrap();
+    let name = format!("{}.abr", "筆".repeat(100));
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.open_bytes(&name, &bytes).unwrap();
+    let group = "筆".repeat(85);
+    assert_eq!(app.session.tools.presets.iter().filter(|p| !p.builtin && p.group == group).count(), 1);
+    app.open_bytes(&name, &bytes).unwrap();
+    assert!(alerts::prompt_tagged::<PresetClash>(&app).is_some(), "the import question opens");
+}
+
+/// A group stored under the full long name by an earlier version still opens the question.
+#[test]
+fn a_group_stored_under_the_full_long_name_still_asks() {
+    use craft_psd::abr::{LegacyBrush, LegacyTip, write_v12};
+    let brush =
+        LegacyBrush { name: String::new(), spacing: 25, anti_alias: true, tip: LegacyTip::Computed { diameter: 9, hardness: 100, angle: 0, roundness: 100 } };
+    let bytes = write_v12(2, &[brush], true).unwrap();
+    let full = "筆".repeat(100);
+    let name = format!("{full}.abr");
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.open_bytes(&name, &bytes).unwrap();
+    let mut legacy = app.session.tools.presets.iter().find(|p| !p.builtin).cloned().unwrap();
+    legacy.group = full.clone();
+    legacy.name = "Legacy".into();
+    std::sync::Arc::make_mut(&mut *app.session.tools.presets).retain(|p| p.builtin);
+    std::sync::Arc::make_mut(&mut *app.session.tools.presets).push(legacy);
+    app.open_bytes(&name, &bytes).unwrap();
+    assert!(alerts::prompt_tagged::<PresetClash>(&app).is_some(), "the import question opens");
 }

@@ -1,9 +1,10 @@
 use super::composite::{composite_stack_at, composite_stack_at_with};
 use super::content::RENDER_TILE;
 use super::ctx::{Ctx, RenderVectorMasks, prepare_effects_with, prepare_tones};
+use super::prefix::Prepared;
 use super::{
-    Buffer, BufferAlloc, Document, FallibleBufferAlloc, InfallibleBufferAlloc, Layer, Rect, Surface, adjust, advanced, cmyk, multichannel, native, native_lab,
-    pattern, psblend,
+    Buffer, BufferAlloc, Document, FallibleBufferAlloc, InfallibleBufferAlloc, Layer, PrefixCache, Rect, Surface, adjust, advanced, cmyk, multichannel, native,
+    native_lab, pattern, psblend,
 };
 
 /// Every layer the compositor draws, groups before their children: hidden layers and everything
@@ -35,26 +36,96 @@ pub const MAX_RENDER_PIXELS: u64 = 1 << 30;
 
 /// [`render`] with an explicit tile size (tests check tile independence).
 pub fn render_tiled(doc: &Document, rect: Rect, tile: i32) -> Buffer {
-    let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_mode(doc.pixel_format().mode);
+    let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(doc);
     let cx = Ctx::for_doc(doc, &patterns);
     render_tiled_with(doc, rect, tile, &cx)
 }
 
 pub(crate) fn render_tiled_with(doc: &Document, rect: Rect, tile: i32, cx: &Ctx) -> Buffer {
-    match render_tiled_with_alloc(doc, rect, tile, cx, &InfallibleBufferAlloc) {
+    match render_tiled_with_alloc(doc, rect, tile, cx, None, &InfallibleBufferAlloc) {
         Ok(buffer) => buffer,
         Err(never) => match never {},
     }
 }
 
-fn render_tiled_with_alloc<A: BufferAlloc + Sync>(doc: &Document, rect: Rect, tile: i32, cx: &Ctx, alloc: &A) -> Result<Buffer, A::Error> {
+/// [`render`] through a [`PrefixCache`]: the tiles resume from the composite of the lowest root
+/// layers the cache holds for them, unchanged since its last render, and keep it for the next.
+/// The pixels are the ones [`render`] gives.
+pub fn render_cached(doc: &Document, rect: Rect, cache: &PrefixCache) -> Buffer {
+    let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(doc);
+    let cx = Ctx::for_doc(doc, &patterns);
+    match render_tiled_with_alloc(doc, rect, RENDER_TILE, &cx, Some(cache), &InfallibleBufferAlloc) {
+        Ok(buffer) => buffer,
+        Err(never) => match never {},
+    }
+}
+
+/// Tile `t` of `doc`: its backdrop and the root stack, through `prefix` (the cache and the root
+/// layer index this render captures at) when given.
+fn render_tile<A: BufferAlloc>(doc: &Document, t: Rect, cx: &Ctx, prefix: Option<(&PrefixCache, Prepared)>, alloc: &A) -> Result<Buffer, A::Error> {
+    let Some((cache, p)) = prefix else {
+        let mut b = multichannel::backdrop_with(doc, t, alloc)?;
+        composite_stack_at_with(&doc.layers, &mut b, cx, advanced::Scope::ROOT, alloc)?;
+        return Ok(b);
+    };
+    // The highest composite cached for the tile: the root stack below `from` is unchanged.
+    let at = p.at;
+    let (mut b, from) = match cache.lookup(t, p) {
+        Some((from, buf)) if from <= doc.layers.len() => (alloc.clone(&buf)?, from),
+        _ => (multichannel::backdrop_with(doc, t, alloc)?, 0),
+    };
+    if from < at {
+        composite_stack_at_with(&doc.layers[from..at], &mut b, cx, advanced::Scope::ROOT, alloc)?;
+        if on_grid(doc, t) {
+            cache.store(t, p, &b);
+        }
+    }
+    composite_stack_at_with(&doc.layers[from.max(at)..], &mut b, cx, advanced::Scope::ROOT, alloc)?;
+    Ok(b)
+}
+
+/// Whether `t` is a whole tile of the [`RENDER_TILE`] grid, cut at the document's edge: the
+/// tiles a full refresh or a background redraw block draws. Others (a brush stroke's damage)
+/// would never hit again, and only fill the cache.
+fn on_grid(doc: &Document, t: Rect) -> bool {
+    let (w, h) = (doc.size.width as i32, doc.size.height as i32);
+    let edge = |v: i32, end: i32| v.rem_euclid(RENDER_TILE) == 0 || v == end;
+    t.x0.rem_euclid(RENDER_TILE) == 0 && t.y0.rem_euclid(RENDER_TILE) == 0 && edge(t.x1, w) && edge(t.y1, h)
+}
+
+/// The tiles a render of `rect` draws, row by row.
+fn tile_rects(rect: Rect, tile: i32) -> Vec<Rect> {
+    let mut out = Vec::new();
+    let mut y = rect.y0;
+    while y < rect.y1 {
+        let y1 = y.saturating_add(tile).min(rect.y1);
+        let mut x = rect.x0;
+        while x < rect.x1 {
+            let x1 = x.saturating_add(tile).min(rect.x1);
+            out.push(Rect::new(x, y, x1, y1));
+            x = x1;
+        }
+        y = y1;
+    }
+    out
+}
+
+fn render_tiled_with_alloc<A: BufferAlloc + Sync>(
+    doc: &Document,
+    rect: Rect,
+    tile: i32,
+    cx: &Ctx,
+    cache: Option<&PrefixCache>,
+    alloc: &A,
+) -> Result<Buffer, A::Error> {
     let tile = tile.max(1);
     // Lab documents mix Normal blending in CIELAB, as Photoshop does (psblend::LAB_MIX); 32-bit
     // documents don't clip Add / Divide or Hue / Saturation / Color / Luminosity at 1 (psblend::HDR).
-    let lab = doc.mode == photocraft_color::ColorMode::Lab;
+    let lab = cx.mode == photocraft_color::ColorMode::Lab;
     let hdr = doc.depth == photocraft_color::SampleType::F32;
+    let eight_bit = eight_bit_rgb(doc);
     // CMYK layers are read through the document's own CMYK profile (thread-local scope).
-    let cmyk = cmyk_space(doc);
+    let cmyk = if cx.mode == doc.mode { cmyk_space(doc) } else { None };
     let cmyk = cmyk.as_ref();
     if rect.is_empty() {
         return alloc.filled(rect, [0.0; 4]);
@@ -64,30 +135,29 @@ fn render_tiled_with_alloc<A: BufferAlloc + Sync>(doc: &Document, rect: Rect, ti
         return alloc.filled(Rect::EMPTY, [0.0; 4]);
     }
     // A CMYK stack with adjustment layers the inks carry exactly composites on the inks.
-    if let Some(buf) = native::render_cmyk_with(doc, rect, tile, alloc)? {
+    if cx.mode == doc.mode
+        && let Some(buf) = native::render_cmyk_with(doc, rect, tile, alloc)?
+    {
         return Ok(buf);
     }
     // A Lab stack with adjustment layers that work on L, a and b composites on its stored values.
-    if let Some(buf) = native_lab::render_lab_with(doc, rect, tile, alloc)? {
+    if cx.mode == doc.mode
+        && let Some(buf) = native_lab::render_lab_with(doc, rect, tile, alloc)?
+    {
         return Ok(buf);
     }
     cx.set_fx_clip(rect);
+    let prefix = cache.and_then(|c| c.prepare(doc).map(|p| (c, p)));
+    let run = |t: Rect| photocraft_color::convert::with_cmyk_space(cmyk, || in_blend_space(lab, hdr, eight_bit, || render_tile(doc, t, cx, prefix, alloc)));
     if i64::from(rect.width()) <= i64::from(tile) && i64::from(rect.height()) <= i64::from(tile) {
-        return photocraft_color::convert::with_cmyk_space(cmyk, || -> Result<_, A::Error> {
-            let mut buf = multichannel::backdrop_with(doc, rect, alloc)?;
-            in_blend_space(lab, hdr, || composite_stack_at_with(&doc.layers, &mut buf, cx, advanced::Scope::ROOT, alloc))?;
-            Ok(buf)
-        });
+        return run(rect);
     }
-    // Effect maps are built once, here, before any tile needs them (#276).
-    prepare_effects_with(&doc.layers, rect, cx, alloc, |f| photocraft_color::convert::with_cmyk_space(cmyk, || in_blend_space(lab, hdr, f)))?;
-    let run = |t: Rect| {
-        photocraft_color::convert::with_cmyk_space(cmyk, || -> Result<_, A::Error> {
-            let mut b = multichannel::backdrop_with(doc, t, alloc)?;
-            in_blend_space(lab, hdr, || composite_stack_at_with(&doc.layers, &mut b, cx, advanced::Scope::ROOT, alloc))?;
-            Ok(b)
-        })
-    };
+    // Effect maps are built once, here, before any tile needs them (#276): only those of the
+    // layers above the cached composite when it covers every tile.
+    let skip = prefix.filter(|&(c, p)| c.covers(tile_rects(rect, tile), p)).map_or(0, |(_, p)| p.at);
+    prepare_effects_with(&doc.layers[skip..], rect, cx, alloc, |f| {
+        photocraft_color::convert::with_cmyk_space(cmyk, || in_blend_space(lab, hdr, eight_bit, f))
+    })?;
     // Tiles are written straight into the output, one row of tiles (a band) at a time, so the
     // peak is the output plus the tiles in flight, not a second full-size copy.
     let w = rect.width() as usize;
@@ -152,11 +222,18 @@ fn render_tiled_with_alloc<A: BufferAlloc + Sync>(doc: &Document, rect: Rect, ti
     Ok(out)
 }
 
-/// Runs `f` with this thread's document blend flags set ([`psblend::LAB_MIX`], [`psblend::HDR`]),
+/// Whether `doc` is an 8-bit RGB document ([`psblend::EIGHT_BIT`]); other depths and modes were
+/// not measured (#17533).
+pub(crate) fn eight_bit_rgb(doc: &Document) -> bool {
+    doc.depth == photocraft_color::SampleType::U8 && doc.mode == photocraft_color::ColorMode::Rgb
+}
+
+/// Runs `f` with this thread's document blend flags set ([`psblend::LAB_MIX`], [`psblend::HDR`],
+/// [`psblend::EIGHT_BIT`]),
 /// then restores the values they had (also on unwind): a nested rayon job can run another tile
 /// on this thread mid-composite, and clearing the flags there broke the outer tile (#1112).
-pub(crate) fn in_blend_space<R>(lab: bool, hdr: bool, f: impl FnOnce() -> R) -> R {
-    psblend::with_lab_mix(lab, || psblend::with_hdr(hdr, f))
+pub(crate) fn in_blend_space<R>(lab: bool, hdr: bool, eight_bit: bool, f: impl FnOnce() -> R) -> R {
+    psblend::with_lab_mix(lab, || psblend::with_hdr(hdr, || psblend::with_eight_bit(eight_bit, f)))
 }
 
 /// The document's own CMYK profile for reading its CMYK pixels (`None`: not a CMYK document,
@@ -184,7 +261,7 @@ pub enum RenderBandsError<E> {
     Sink(E),
 }
 
-enum RenderBandsCoreError<E, A> {
+pub(crate) enum RenderBandsCoreError<E, A> {
     Allocation(A),
     Sink(E),
 }
@@ -194,7 +271,7 @@ enum RenderBandsCoreError<E, A> {
 /// documents can be exported or displayed without a full-size float copy. `band_rows` of 0 picks
 /// about [`BAND_PIXELS`] per band; bands are whole multiples of [`RENDER_TILE`] rows.
 pub fn render_bands<E>(doc: &Document, rect: Rect, band_rows: i32, mut sink: impl FnMut(Buffer) -> Result<(), E>) -> Result<(), E> {
-    match render_bands_with_alloc(doc, rect, band_rows, &InfallibleBufferAlloc, &mut sink) {
+    match render_bands_with_alloc(doc, rect, band_rows, None, &InfallibleBufferAlloc, &mut sink) {
         Ok(()) => Ok(()),
         Err(RenderBandsCoreError::Sink(error)) => Err(error),
         Err(RenderBandsCoreError::Allocation(never)) => match never {},
@@ -203,17 +280,27 @@ pub fn render_bands<E>(doc: &Document, rect: Rect, band_rows: i32, mut sink: imp
 
 /// Fallible `render_bands` variant that reports compositor-owned RGBA buffer allocation failures.
 pub fn try_render_bands<E>(doc: &Document, rect: Rect, band_rows: i32, mut sink: impl FnMut(Buffer) -> Result<(), E>) -> Result<(), RenderBandsError<E>> {
-    match render_bands_with_alloc(doc, rect, band_rows, &FallibleBufferAlloc, &mut sink) {
+    match render_bands_with_alloc(doc, rect, band_rows, None, &FallibleBufferAlloc, &mut sink) {
         Ok(()) => Ok(()),
         Err(RenderBandsCoreError::Allocation(error)) => Err(RenderBandsError::Allocation(error)),
         Err(RenderBandsCoreError::Sink(error)) => Err(RenderBandsError::Sink(error)),
     }
 }
 
-fn render_bands_with_alloc<A: BufferAlloc + Sync, E>(
+/// [`render_bands`] through a [`PrefixCache`] (see [`render_cached`]).
+pub fn render_bands_cached<E>(doc: &Document, rect: Rect, band_rows: i32, cache: &PrefixCache, mut sink: impl FnMut(Buffer) -> Result<(), E>) -> Result<(), E> {
+    match render_bands_with_alloc(doc, rect, band_rows, Some(cache), &InfallibleBufferAlloc, &mut sink) {
+        Ok(()) => Ok(()),
+        Err(RenderBandsCoreError::Sink(error)) => Err(error),
+        Err(RenderBandsCoreError::Allocation(never)) => match never {},
+    }
+}
+
+pub(crate) fn render_bands_with_alloc<A: BufferAlloc + Sync, E>(
     doc: &Document,
     rect: Rect,
     band_rows: i32,
+    cache: Option<&PrefixCache>,
     alloc: &A,
     sink: &mut impl FnMut(Buffer) -> Result<(), E>,
 ) -> Result<(), RenderBandsCoreError<E, A::Error>> {
@@ -221,13 +308,18 @@ fn render_bands_with_alloc<A: BufferAlloc + Sync, E>(
         return Ok(());
     }
     // Keep prepared pixels and compiled vector masks across bands without retaining any rendered band.
-    let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_mode(doc.pixel_format().mode);
-    let cx = Ctx::for_doc(doc, &patterns);
+    let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(doc);
+    let mut cx = Ctx::for_doc(doc, &patterns);
+    if let Some(mode) = alloc.render_mode() {
+        cx.mode = mode;
+        cx.transfer = adjust::Transfer::for_document(mode, doc.depth);
+    }
     let rows = band_rows_for(rect.width(), band_rows);
     let mut y = rect.y0;
     while y < rect.y1 {
         let y1 = y.saturating_add(rows).min(rect.y1);
-        let band = render_tiled_with_alloc(doc, Rect::new(rect.x0, y, rect.x1, y1), RENDER_TILE, &cx, alloc).map_err(RenderBandsCoreError::Allocation)?;
+        let band =
+            render_tiled_with_alloc(doc, Rect::new(rect.x0, y, rect.x1, y1), RENDER_TILE, &cx, cache, alloc).map_err(RenderBandsCoreError::Allocation)?;
         sink(band).map_err(RenderBandsCoreError::Sink)?;
         y = y1;
     }
@@ -374,10 +466,12 @@ pub fn render_layer(layer: &Layer, rect: Rect) -> Buffer {
             mode: photocraft_color::ColorMode::Rgb,
             depth: photocraft_color::SampleType::F32,
             vector_masks: RenderVectorMasks::default(),
+            cmyk_shapes: Default::default(),
             fx_maps: Default::default(),
             fx_clip: Default::default(),
             fx_over_budget: false,
             tone_luts: prepare_tones(std::slice::from_ref(layer), 0),
+            curve_levels: true,
             doc: None,
             layer_keys: Default::default(),
         },
@@ -398,15 +492,16 @@ pub fn render_layer_in(doc: &Document, layer: &Layer, rect: Rect) -> Buffer {
     if u64::from(rect.width()) * u64::from(rect.height()) > MAX_RENDER_PIXELS {
         return Buffer::transparent(Rect::EMPTY);
     }
-    let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_mode(doc.pixel_format().mode);
+    let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(doc);
     // A lone layer: a deep knockout reveals transparency, not the document's Background.
     let cx = Ctx { doc: None, ..Ctx::for_doc(doc, &patterns) };
     let lab = doc.mode == photocraft_color::ColorMode::Lab;
     let hdr = doc.depth == photocraft_color::SampleType::F32;
+    let eight_bit = eight_bit_rgb(doc);
     let cmyk = cmyk_space(doc);
     photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
         let mut buf = Buffer::transparent(rect);
-        in_blend_space(lab, hdr, || composite_stack_at(std::slice::from_ref(layer), &mut buf, &cx, advanced::Scope::ROOT));
+        in_blend_space(lab, hdr, eight_bit, || composite_stack_at(std::slice::from_ref(layer), &mut buf, &cx, advanced::Scope::ROOT));
         buf
     })
 }
@@ -505,7 +600,7 @@ mod fallible_bands_tests {
     fn fail_nth_buffer_constructor_propagates_through_nested_rendering() {
         let doc = nested_document();
         let rect = doc.bounds();
-        let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_mode(doc.pixel_format().mode);
+        let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(&doc);
         let ctx = Ctx::for_doc(&doc, &patterns);
         let count = {
             let mut backdrop = Buffer::filled(rect, [0.0; 4]);
@@ -525,7 +620,7 @@ mod fallible_bands_tests {
         composite_stack_at_with(&doc.layers, &mut composited, &ctx, advanced::Scope::ROOT, &InfallibleBufferAlloc).unwrap();
         assert_eq!(composited, regular);
         let alloc = FallibleBufferAlloc;
-        assert_eq!(render_tiled_with_alloc(&doc, rect, 8, &ctx, &alloc).unwrap(), regular);
+        assert_eq!(render_tiled_with_alloc(&doc, rect, 8, &ctx, None, &alloc).unwrap(), regular);
     }
 
     #[test]
@@ -534,7 +629,7 @@ mod fallible_bands_tests {
         for fail_at in [1, 2] {
             let alloc = FailBufferAt { fail_at, attempts: AtomicUsize::new(0) };
             let mut delivered = 0;
-            let result = render_bands_with_alloc(&doc, doc.bounds(), RENDER_TILE, &alloc, &mut |_| {
+            let result = render_bands_with_alloc(&doc, doc.bounds(), RENDER_TILE, None, &alloc, &mut |_| {
                 delivered += 1;
                 Ok::<(), ()>(())
             });
@@ -555,13 +650,13 @@ mod fallible_bands_tests {
         let mut layer = Layer::group("styled group", vec![fill]);
         layer.effects.items.push(photocraft_doc::Effect::default_drop_shadow());
         doc.layers.push(layer);
-        let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_mode(doc.pixel_format().mode);
+        let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(&doc);
         let cx = Ctx::for_doc(&doc, &patterns);
 
         for _ in 0..2 {
             let alloc = FailBufferAt { fail_at: 1, attempts: AtomicUsize::new(0) };
             let mut delivered = 0;
-            let result = render_bands_with_alloc(&doc, doc.bounds(), RENDER_TILE, &alloc, &mut |_| {
+            let result = render_bands_with_alloc(&doc, doc.bounds(), RENDER_TILE, None, &alloc, &mut |_| {
                 delivered += 1;
                 Ok::<(), ()>(())
             });
@@ -571,7 +666,7 @@ mod fallible_bands_tests {
         }
 
         let alloc = FallibleBufferAlloc;
-        render_tiled_with_alloc(&doc, doc.bounds(), RENDER_TILE, &cx, &alloc).unwrap();
+        render_tiled_with_alloc(&doc, doc.bounds(), RENDER_TILE, &cx, None, &alloc).unwrap();
         let cache_hit_alloc = FailBufferAt { fail_at: 1, attempts: AtomicUsize::new(0) };
         crate::fx_cache::effect_maps_with(&doc.layers[0], doc.bounds(), &cx, &cache_hit_alloc).unwrap();
         assert_eq!(cache_hit_alloc.attempts.load(Ordering::Relaxed), 0, "the successful render-context cache avoids rebuilding its RGBA shape");
@@ -579,7 +674,7 @@ mod fallible_bands_tests {
         let outlined = outlined_effect_document();
         let alloc = FailBufferAt { fail_at: 1, attempts: AtomicUsize::new(0) };
         let mut delivered = 0;
-        let result = render_bands_with_alloc(&outlined, outlined.bounds(), RENDER_TILE, &alloc, &mut |_| {
+        let result = render_bands_with_alloc(&outlined, outlined.bounds(), RENDER_TILE, None, &alloc, &mut |_| {
             delivered += 1;
             Ok::<(), ()>(())
         });
