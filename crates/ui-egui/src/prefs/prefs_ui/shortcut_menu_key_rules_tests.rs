@@ -25,10 +25,8 @@ fn open_keys(app: &PhotocraftApp) -> Vec<Binding> {
     app.prefs_rt.shortcuts.as_ref().expect("the dialog is open").keymap.bindings(&CommandRef::new("file.open"))
 }
 
-/// Opens the dialog on File › Open and starts replacing its key from the detail pane.
+/// Starts replacing File › Open's key from the detail pane.
 fn replace_open(h: &mut Harness<'static, Box<PhotocraftApp>>) {
-    h.state_mut().prefs_rt.shortcuts.as_mut().expect("the dialog is open").state.select(&CommandRef::new("file.open"));
-    h.run_steps(2);
     let replace = h
         .query_all_by_label_contains(" for Open")
         .find(|node| node.accesskit_node().label().is_some_and(|label| label.starts_with("Replace ") && label.trim_end_matches('…').ends_with(" for Open")))
@@ -39,12 +37,16 @@ fn replace_open(h: &mut Harness<'static, Box<PhotocraftApp>>) {
 
 #[test]
 fn a_menu_command_refuses_a_key_without_ctrl_or_an_f_key_and_keeps_its_key() {
+    let mut h = harness();
+    crate::prefs_ui::open_shortcuts(h.state_mut(), 0);
+    h.state_mut().prefs_rt.shortcuts.as_mut().expect("the dialog is open").state.select(&CommandRef::new("file.open"));
+    h.run_steps(2);
+    let before = open_keys(h.state());
+
     for (key, mods, text) in [(Key::A, Modifiers::NONE, "A"), (Key::A, Modifiers::SHIFT, "Shift+A"), (Key::A, Modifiers::ALT, "Alt+A")] {
-        let mut h = harness();
-        crate::prefs_ui::open_shortcuts(h.state_mut(), 0);
-        h.run_steps(2);
-        let before = open_keys(h.state());
         replace_open(&mut h);
+        assert!(crate::prefs_ui::recording(h.state()), "{text}: the replacement is recording");
+        assert!(h.query_all_by_label_contains(RULE).next().is_none(), "{text}: rearming clears the previous warning");
         tap(&mut h, key, mods);
         let shown: Vec<String> = h.query_all_by_label_contains(RULE).filter_map(|node| node.accesskit_node().label()).collect();
         assert!(!shown.is_empty(), "{text}: the dialog shows the rule's message");
@@ -53,7 +55,13 @@ fn a_menu_command_refuses_a_key_without_ctrl_or_an_f_key_and_keeps_its_key() {
         assert_eq!(open_keys(h.state()), before, "{text}: Open keeps its key");
         let session = h.state().prefs_rt.shortcuts.as_ref().expect("the dialog is open");
         assert!(session.keymap.overrides().is_empty(), "{text}: nothing is modified");
+        h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
     }
+
+    assert!(super::shortcuts::cancel(h.state_mut()), "Cancel closes the dialog");
+    h.run_steps(2);
+    assert!(!crate::prefs_ui::shortcuts_open(h.state()), "the dialog is gone");
+    assert!(h.state().session.prefs().shortcuts.is_empty(), "nothing is saved");
 }
 
 #[test]

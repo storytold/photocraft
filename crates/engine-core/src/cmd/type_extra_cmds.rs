@@ -16,8 +16,8 @@ use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, explicit_layer, layer_param};
 use crate::type_cmds::{
-    check_text_unlocked, format_targets, has_format_target, is_auto_named, layer_name, refresh_at, replace_text, style_paragraphs, style_range, typed_name,
-    with_text_targets,
+    apply_char_props, check_text_unlocked, format_targets, has_format_target, is_auto_named, is_restored_provisional, layer_name, refresh_at, replace_text,
+    style_paragraphs, style_range, typed_name, with_text_targets,
 };
 use crate::{EngineError, Result, Session};
 
@@ -74,11 +74,6 @@ fn has_box_text(s: &Session) -> std::result::Result<(), String> {
     }
 }
 
-fn any_text(s: &Session) -> std::result::Result<(), String> {
-    let d = s.active().ok_or("no document open")?;
-    if d.doc.walk().iter().any(|(_, _, l)| matches!(l.content, LayerContent::Text(_))) { Ok(()) } else { Err("the document has no type layers".into()) }
-}
-
 fn has_defaults(s: &Session) -> std::result::Result<(), String> {
     has_format_target(s)?;
     s.type_defaults.as_ref().map(|_| ()).ok_or_else(|| "no default type styles have been saved".into())
@@ -92,10 +87,13 @@ pub fn with_text<R>(s: &mut Session, p: &Value, label: &str, f: impl FnOnce(&mut
     let id = layer_param(s, p)?;
     check_text_unlocked(&s.active().ok_or(EngineError::NoDocument)?.doc, id)?;
     let typed = typed_name(s, id);
+    // The Type tool's provisional "Layer N" stays until the commit names the layer (#12047).
+    let provisional = s.active().is_some_and(|d| d.provisional_names.contains(&id));
+    let given = s.active().and_then(|d| d.provisional_given.get(&id)).cloned();
     s.edit(label, |doc, _| {
         let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-        let auto_named = is_auto_named(l, typed.as_deref());
+        let auto_named = !provisional && (is_auto_named(l, typed.as_deref()) || is_restored_provisional(l, given.as_deref(), typed.as_deref()));
         let LayerContent::Text(t) = &mut l.content else {
             return Err(EngineError::Other(format!("layer {} is {} {} layer, not a type layer", id.0, l.content.article(), l.content.kind_name())));
         };
@@ -777,11 +775,12 @@ impl NumeralsStyle {
 }
 
 /// Is the OpenType toggle `tag` on for a character style? (`liga`/`dlig` have dedicated fields.)
+/// The toggle is the style's first entry for the tag, on at 1; a character's own alternate follows it.
 pub fn feature_on(st: &photocraft_doc::text::CharStyle, tag: &str) -> bool {
     match tag {
         "liga" => st.ligatures,
         "dlig" => st.discretionary_ligatures,
-        _ => st.features.iter().any(|f| f.tag == tag && f.value > 0),
+        _ => st.features.iter().find(|f| f.tag == tag).is_some_and(|f| f.value == 1),
     }
 }
 
@@ -820,6 +819,13 @@ fn set_feature(st: &mut photocraft_doc::text::CharStyle, tag: &str, on: bool) {
         "liga" => st.ligatures = on,
         "dlig" => st.discretionary_ligatures = on,
         _ => {
+            // A character's own alternate from a PSD follows the flag (`feature_on`) as a later
+            // entry; Photoshop keeps it apart from the flag, so only the flag changes.
+            let first = st.features.iter().position(|f| f.tag == tag);
+            if let Some(i) = first.filter(|&i| st.features[i + 1..].iter().any(|f| f.tag == tag)) {
+                st.features[i].value = u16::from(on);
+                return;
+            }
             st.features.retain(|f| f.tag != tag);
             if on {
                 st.features.push(FontFeature { tag: tag.into(), value: 1 });
@@ -1061,6 +1067,9 @@ fn replace_fonts(s: &mut Session, map: &serde_json::Map<String, Value>, all: boo
     }
     // The state is named after what ran: the fonts of a map, or all of them (#18324).
     let name = if all { "Replace All Missing Fonts" } else { "Replace Fonts" };
+    // Choosing a face clears the old weight axis. Clear the italic and slant axes too so
+    // they cannot override the replacement's upright face.
+    let regular = json!({"fontStyle": "Regular", "variations": {"ital": null, "slnt": null}});
     let mut n = 0;
     s.edit(name, |doc, _| {
         let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
@@ -1075,10 +1084,10 @@ fn replace_fonts(s: &mut Session, map: &serde_json::Map<String, Value>, all: boo
                         style_font_missing(&mut engine.fonts, &r.style)
                     };
                     if missing_run && let Some(to) = pick(&r.style.font_family) {
-                        style_range(t, at, at + r.len, &|st| {
-                            st.font_family = to.clone();
-                            st.postscript_name = None;
-                        });
+                        let mut style = r.style;
+                        style.font_family = to;
+                        apply_char_props(&mut style, &regular);
+                        style_range(t, at, at + r.len, &|st| st.clone_from(&style));
                         changed = true;
                     }
                     at += r.len;
@@ -1097,7 +1106,12 @@ fn replace_fonts(s: &mut Session, map: &serde_json::Map<String, Value>, all: boo
 fn resolve_missing(s: &mut Session, p: &Value) -> Result<Value> {
     match p.get("map").and_then(Value::as_object) {
         Some(m) => replace_fonts(s, &m.clone(), false),
-        None => Ok(json!({"missing": missing_fonts(&s.active().ok_or(EngineError::NoDocument)?.doc)})),
+        None => {
+            let missing = missing_fonts(&s.active().ok_or(EngineError::NoDocument)?.doc);
+            // The query form never replaces, so the reply always carries `replaced: 0` and its shape
+            // does not depend on the document contents (#18323).
+            Ok(json!({"missing": missing, "replaced": 0}))
+        }
     }
 }
 
@@ -1271,7 +1285,7 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         spec!("type.detachFromPath", "Release Type from Path", &[], LP, is_path_text, detach_from_path),
         spec!("type.updateAllTextLayers", "Update All Text Layers", &["Type"], "{}", has_doc, |s, _| update_all(s)),
-        spec!("type.replaceAllMissingFonts", "Replace All Missing Fonts", &["Type"], "{} (with the default family)", any_text, |s, _| replace_fonts(
+        spec!("type.replaceAllMissingFonts", "Replace All Missing Fonts", &["Type"], "{} (with the default family)", has_doc, |s, _| replace_fonts(
             s,
             &serde_json::Map::new(),
             true
@@ -1281,7 +1295,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Resolve Missing Fonts…",
             &["Type"],
             r##"{"map":{"Missing Family":"Installed Family"}?} (no map: list the missing families)"##,
-            any_text,
+            has_doc,
             resolve_missing
         ),
         spec!(
@@ -1351,5 +1365,13 @@ mod anti_alias_history_tests;
 mod missing_fonts_history_tests;
 
 #[cfg(test)]
+#[path = "type_missing_fonts_style_tests.rs"]
+mod missing_fonts_style_tests;
+
+#[cfg(test)]
 #[path = "type_paste_lorem_selection_tests.rs"]
 mod type_paste_lorem_selection_tests;
+
+#[cfg(test)]
+#[path = "type_missing_fonts_enabled_tests.rs"]
+mod missing_fonts_enabled_tests;
