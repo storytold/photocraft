@@ -1794,7 +1794,7 @@ fn opposing_distant_child_and_parent_shadows_sample_a_bounded_off_canvas_window(
     let cx = Ctx::for_doc(&d, &patterns);
     let child = match &d.layers[1].content {
         LayerContent::Group(group) => &group.children[0],
-        _ => unreachable!(),
+        _ => panic!("expected the parent layer to remain a group"),
     };
     let requested_source = Rect::new(-518, 40, -498, 60);
     assert!(!cx.canvas.contains_rect(&requested_source));
