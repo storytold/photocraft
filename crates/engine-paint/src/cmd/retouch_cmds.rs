@@ -199,10 +199,10 @@ fn parse_brush(s: &Session, p: &Value, cmd: &str) -> Result<(Stroke, Option<Laye
 
 /// [`parse_brush`], and with `timed` each point's time as well: the `timeMs` element of the
 /// `[x, y, pressure, tiltX, tiltY, rotation, timeMs]` shape `paint.stroke` documents. Only a Dodge
-/// stroke with Airbrush build-up on takes it (#12682), and the Eraser's Erase to History with
-/// Airbrush build-up on RGB/8 layer pixels (#18659, see [`history_eraser_takes_time`]) - every
-/// other retouching stroke is laid by distance along its path, without a timestamp, as it has
-/// always been.
+/// or Burn stroke with Airbrush build-up on takes it (#12682, #12665), and the Eraser's Erase to
+/// History with Airbrush build-up on RGB/8 layer pixels (#18659, see
+/// [`history_eraser_takes_time`]) - every other retouching stroke is laid by distance along its
+/// path, without a timestamp, as it has always been.
 fn parse_brush_timed(s: &Session, p: &Value, cmd: &str, timed: bool) -> Result<(Stroke, Option<LayerId>)> {
     let points = p.get("points").and_then(Value::as_array).ok_or_else(|| bad(cmd, "missing `points`"))?;
     // A History Brush stroke carries the brush it was pressed with (`"brush"`, deep-merged onto the
@@ -466,7 +466,9 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Burn",
             menu: &[],
             shortcut: None,
-            params: brush_params!(r#","range":"shadows|midtones|highlights"="midtones","exposure":1..100=50,"protectTones":bool=true"#),
+            params: brush_params!(
+                r#","range":"shadows|midtones|highlights"="midtones","exposure":1..100=50,"protectTones":bool=true (with the bar's Airbrush on, points may carry a time as `paint.stroke` does: `[x,y,pressure,tiltX,tiltY,rotation,timeMs]`)"#
+            ),
             enabled: has_pixel_layer,
             run: |s, p| dab_cmd(s, p, "paint.burn"),
             journal: true,
@@ -568,3 +570,6 @@ mod remove_history_name_tests;
 
 #[cfg(test)]
 mod dodge_airbrush_tests;
+
+#[cfg(test)]
+mod burn_airbrush_tests;

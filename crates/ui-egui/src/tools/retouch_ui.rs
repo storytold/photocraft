@@ -250,13 +250,13 @@ pub(crate) fn clone_stamp_without_source(app: &mut PhotocraftApp, tool: Tool) ->
     true
 }
 
-/// The `points` a sequential-dab stroke paints with: the drag's positions and pressures. A Dodge
-/// stroke whose brush has Airbrush build-up on carries each point's time as well, in the
+/// The `points` a sequential-dab stroke paints with: the drag's positions and pressures. A Dodge or
+/// Burn stroke whose brush has Airbrush build-up on carries each point's time as well, in the
 /// `[x, y, pressure, tiltX, tiltY, rotation, timeMs]` shape `paint.stroke` uses, so the dabs a
 /// pointer held still keeps laying are part of the stroke its command replays (#12682). The live
 /// preview is fed the same times, so its pixels and the command's agree.
 pub(crate) fn dab_points(app: &PhotocraftApp, tool: Tool, points: &[[f64; 3]]) -> Value {
-    if tool == Tool::Dodge && app.session.tools.brush.build_up { json!(app.stylus.stroke_points(points)) } else { json!(points) }
+    if matches!(tool, Tool::Dodge | Tool::Burn) && app.session.tools.brush.build_up { json!(app.stylus.stroke_points(points)) } else { json!(points) }
 }
 
 /// Finish a stroke with a retouching tool. Returns false if `tool` isn't one.

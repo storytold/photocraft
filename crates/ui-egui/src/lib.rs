@@ -858,6 +858,8 @@ mod brush_picker_escape_tests;
 #[cfg(test)]
 mod brush_preset_tool_switch_tests;
 #[cfg(test)]
+mod burn_airbrush_bar_tests;
+#[cfg(test)]
 mod burn_bar_angle_pressure_tests;
 #[cfg(test)]
 mod cam_no_pixels_alert_tests;

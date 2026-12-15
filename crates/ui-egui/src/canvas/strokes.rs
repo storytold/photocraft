@@ -264,8 +264,8 @@ impl EngineStroke {
 
     /// The brush engine's strokes can change while the pointer is held still (see
     /// `LiveStroke::wants_time`); of the retouch strokes only the History Brush's Airbrush does (and
-    /// the Eraser's Erase to History with Airbrush, #18659), and a Dodge stroke with the brush's
-    /// Airbrush build-up on keeps laying dabs while the pointer is held (#12682).
+    /// the Eraser's Erase to History with Airbrush, #18659), and a Dodge or Burn stroke with the
+    /// brush's Airbrush build-up on keeps laying dabs while the pointer is held (#12682, #12665).
     pub(super) fn wants_time(&self) -> bool {
         match self {
             EngineStroke::Brush(l) => l.wants_time(),

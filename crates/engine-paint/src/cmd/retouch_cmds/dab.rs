@@ -170,18 +170,21 @@ fn lab_chroma_dab(work: &mut Region, fp: &Footprint, spacing: f32) {
 /// stroke: overlapping dabs and passes within one stroke don't compound the tone curve, and a
 /// new stroke builds on the last.
 ///
-/// `airbrush` is the brush's Airbrush build-up, which the Dodge bar offers (#12682). With it on a
-/// dab the airbrush's clock lays ([`photocraft_paint::Dab::timed`], a pointer held still) that finds
-/// the pixel already at the stroke's full coverage still deposits: it tones the pixel as it now
-/// stands, mixed by that dab's own coverage, so the lightening keeps building while the pointer is
-/// held and stops at the tone curve's own limit, and a dab that only grazes the pixel - the edge of
-/// a soft tip over a spot another stroke filled - deposits only that much. The dabs spacing lays
-/// along a drag, and the doubled first dab of a click, stay under the cap as with Airbrush off: in
-/// the reference a quick drag and a click tone the same with the toggle on or off. The cap itself
-/// is untouched - a pixel the stroke has not filled yet accumulates coverage exactly as before - so
-/// the only dabs that get a second pass are timed ones the cap would otherwise have thrown away. With build-up off the stroke is the capped one pass it always was, and Burn takes no
-/// `airbrush` at all (its toggle is #12665), so its path is the untouched one.
-fn tone_stroke(fmt: PixelFormat, airbrush: bool, toned: impl Fn([f32; 3]) -> [f32; 3] + Send + 'static) -> DabEffect {
+/// `airbrush` is the brush's Airbrush build-up, which the Dodge and Burn bars offer (#12682,
+/// #12665). With it on a dab the airbrush's clock lays ([`photocraft_paint::Dab::timed`], a pointer
+/// held still) that finds the pixel already at the stroke's full coverage still deposits: it tones
+/// the pixel as it now stands, mixed by that dab's own coverage, so the toning keeps building while
+/// the pointer is held and stops at `limit` (or, without one, the tone curve's own), and a dab that
+/// only grazes the pixel - the edge of a soft tip over a spot another stroke filled - deposits only
+/// that much. The dabs spacing lays along a drag, and the doubled first dab of a click, stay under
+/// the cap as with Airbrush off: in the reference a quick drag and a click tone the same with the
+/// toggle on or off. The cap itself is untouched - a pixel the stroke has not filled yet accumulates
+/// coverage exactly as before - so the only dabs that get a second pass are timed ones the cap would
+/// otherwise have thrown away. With build-up off the stroke is the capped one pass it always was.
+///
+/// `limit` gives, for a pixel's original colour, the furthest the held build-up may take it: Burn's
+/// stops at what one dab at 100 % Exposure does (#12665). A pixel already past it gets nothing more.
+fn tone_stroke(fmt: PixelFormat, airbrush: bool, limit: Option<ToneLimit>, toned: impl Fn([f32; 3]) -> [f32; 3] + Send + 'static) -> DabEffect {
     /// Side of the cells that remember, per touched pixel, the coverage applied so far and the
     /// original pixel (copied from the working pixels the first time a dab reaches it). Dense
     /// cells rather than a map per pixel: a map lookup per covered pixel made long strokes with
@@ -244,7 +247,17 @@ fn tone_stroke(fmt: PixelFormat, airbrush: bool, toned: impl Fn([f32; 3]) -> [f3
                             *prev = 1.0;
                             let o = to_rgba(&fmt, work.px(x, y));
                             let t = toned([o[0], o[1], o[2]]);
-                            let m = [o[0] + (t[0] - o[0]) * add, o[1] + (t[1] - o[1]) * add, o[2] + (t[2] - o[2]) * add];
+                            let mut m = [o[0] + (t[0] - o[0]) * add, o[1] + (t[1] - o[1]) * add, o[2] + (t[2] - o[2]) * add];
+                            if let Some(limit) = &limit {
+                                // Each channel stays between its original and the limit, and never
+                                // goes back from where the stroke already took it.
+                                let s = to_rgba(&fmt, src);
+                                let l = limit([s[0], s[1], s[2]]);
+                                for c in 0..3 {
+                                    let (lo, hi) = (l[c].min(s[c]).min(o[c]), l[c].max(s[c]).max(o[c]));
+                                    m[c] = m[c].clamp(lo, hi);
+                                }
+                            }
                             from_rgba_into(&fmt, [m[0], m[1], m[2], o[3]], &mut enc);
                             let px = work.px_mut(x, y);
                             for c in 0..n {
@@ -297,6 +310,20 @@ const MEASURED_SINGLE_CHANNEL_EXPOSURE: f32 = 0.5;
 /// The 32-bit reference was measured at Exposure 50 % only (#12687, #12674); other exposures keep the
 /// gamma curve.
 const MEASURED_LINEAR_EXPOSURE: f32 = 0.5;
+
+/// How far a held tone stroke may take a pixel, from its original colour ([`tone_stroke`]).
+type ToneLimit = Box<dyn Fn([f32; 3]) -> [f32; 3] + Send>;
+
+/// What one Burn dab at 100 % Exposure does to a colour in `fmt`: the limit of Burn's held airbrush
+/// build-up (#12665). At 100 % the measured-exposure curves of [`DabTool::effect`] don't apply, so
+/// this is the curve that effect itself uses there.
+fn full_exposure_burn(fmt: PixelFormat, range: ToneRange, protect: bool) -> ToneLimit {
+    if fmt.sample == SampleType::F32 {
+        Box::new(move |c| dodge_burn_float(c, 1.0, range, true, protect))
+    } else {
+        Box::new(move |c| dodge_burn(c, 1.0, range, true, protect))
+    }
+}
 
 /// Dodge or Burn of a 32-bit colour with the curve the other bit depths use, except that light above
 /// white isn't clipped: Protect Tones scales such a colour to its new luma without gamut
@@ -478,10 +505,16 @@ impl DabTool {
     }
 
     /// The per-dab effect on a working copy in `fmt`, for a brush of `spacing`. `airbrush` is that
-    /// brush's Airbrush build-up, which only the Dodge tone path takes (#12682): with it on, the
-    /// dabs a pointer held still keeps laying are not bound by the stroke's coverage cap.
+    /// brush's Airbrush build-up, which only the Dodge and Burn tone paths take (#12682, #12665):
+    /// with it on, the dabs a pointer held still keeps laying are not bound by the stroke's coverage
+    /// cap. Burn's stop at what one dab at 100 % Exposure does, the limit the reference's held Burn
+    /// reaches; Dodge's limit wasn't measured, so its build-up keeps the tone curve's own.
     pub(super) fn effect(&self, fmt: PixelFormat, spacing: f32, airbrush: bool) -> DabEffect {
         let sp = spacing;
+        let limit = match *self {
+            Self::Tone { burn: true, range, protect, .. } if airbrush => Some(full_exposure_burn(fmt, range, protect)),
+            _ => None,
+        };
         match self.clone() {
             // An 8-bit Grayscale document or layer mask has its own default curve in the reference
             // (#12675, #12689). Other depths, ranges, exposures, Protect Tones off and the other
@@ -489,7 +522,7 @@ impl DabTool {
             Self::Tone { burn, range: ToneRange::Midtones, exposure, protect: true, single: true }
                 if fmt.mode == ColorMode::Grayscale && fmt.sample == SampleType::U8 && (exposure - MEASURED_SINGLE_CHANNEL_EXPOSURE).abs() < 1e-4 =>
             {
-                tone_stroke(fmt, airbrush, move |c| c.map(|v| single_channel_midtones(v, burn)))
+                tone_stroke(fmt, airbrush, limit, move |c| c.map(|v| single_channel_midtones(v, burn)))
             }
             // A 32-bit RGB document holds linear values, which the reference's default Dodge and Burn
             // tone with their own curve. Grayscale, the other ranges, Protect Tones off and the other
@@ -498,12 +531,12 @@ impl DabTool {
             Self::Tone { burn, range: ToneRange::Midtones, exposure, protect: true, .. }
                 if fmt.sample == SampleType::F32 && fmt.mode == ColorMode::Rgb && (exposure - MEASURED_LINEAR_EXPOSURE).abs() < 1e-4 =>
             {
-                tone_stroke(fmt, airbrush, move |c| c.map(|v| linear_midtones(v, exposure, burn)))
+                tone_stroke(fmt, airbrush, limit, move |c| c.map(|v| linear_midtones(v, exposure, burn)))
             }
             Self::Tone { burn, range, exposure, protect, .. } if fmt.sample == SampleType::F32 => {
-                tone_stroke(fmt, airbrush, move |c| dodge_burn_float(c, exposure, range, burn, protect))
+                tone_stroke(fmt, airbrush, limit, move |c| dodge_burn_float(c, exposure, range, burn, protect))
             }
-            Self::Tone { burn, range, exposure, protect, .. } => tone_stroke(fmt, airbrush, move |c| dodge_burn(c, exposure, range, burn, protect)),
+            Self::Tone { burn, range, exposure, protect, .. } => tone_stroke(fmt, airbrush, limit, move |c| dodge_burn(c, exposure, range, burn, protect)),
             // A grey has no saturation, so an 8-bit Grayscale document or layer mask has its own
             // response in the reference (#13034), measured at Flow 50 % with Vibrance on. Other
             // depths, flows, Vibrance off and the other single-channel targets weren't measured
@@ -770,12 +803,12 @@ fn mode_refusal(s: &Session, cmd: &str) -> Result<()> {
 }
 
 /// Does a stroke of `cmd` with this brush keep laying dabs while the pointer is held still
-/// (#12682)? Only the Dodge tool, and only with the brush's Airbrush build-up on: the options bar's
-/// toggle writes that brush setting, so it travels with the tool's own brush like its tip does, and
-/// Reset Tool turns it off with the rest of that brush. Burn, Sponge, Blur, Sharpen and Smudge take
-/// none of it - Burn's toggle is #12665 - and their strokes stay as they are.
+/// (#12682, #12665)? Only the Dodge and Burn tools, and only with the brush's Airbrush build-up on:
+/// the options bar's toggle writes that brush setting, so it travels with the tool's own brush like
+/// its tip does, and Reset Tool turns it off with the rest of that brush. Sponge, Blur, Sharpen and
+/// Smudge take none of it, and their strokes stay as they are.
 fn airbrush_build_up(cmd: &str, brush: &BrushSettings) -> bool {
-    cmd == "paint.dodge" && brush.build_up
+    matches!(cmd, "paint.dodge" | "paint.burn") && brush.build_up
 }
 
 /// Dodge, Burn, Sponge, Blur, Sharpen and Smudge: each dab edits a working copy in order
@@ -935,8 +968,8 @@ pub struct LiveDab {
     footprint_mods: bool,
     /// Every point rendered so far, in order.
     points: Vec<StrokePoint>,
-    /// The stroke keeps laying dabs while the pointer is held still (Dodge with Airbrush on,
-    /// #12682), so its points keep the time the canvas gave them.
+    /// The stroke keeps laying dabs while the pointer is held still (Dodge or Burn with Airbrush on,
+    /// #12682, #12665), so its points keep the time the canvas gave them.
     airbrush: bool,
     point_bounds: PointBounds,
 }
@@ -1102,10 +1135,10 @@ impl LiveDab {
         self.bounds
     }
 
-    /// Does the stroke keep changing while the pointer is held still? Only a Dodge stroke whose
-    /// brush has Airbrush build-up on: the canvas then repeats the held point and keeps the stroke's
-    /// clock running, as it does for the Brush (#12682). Every other retouching stroke is laid out
-    /// along its path and changes nothing while the pointer stands still.
+    /// Does the stroke keep changing while the pointer is held still? Only a Dodge or Burn stroke
+    /// whose brush has Airbrush build-up on: the canvas then repeats the held point and keeps the
+    /// stroke's clock running, as it does for the Brush (#12682, #12665). Every other retouching
+    /// stroke is laid out along its path and changes nothing while the pointer stands still.
     pub fn wants_time(&self) -> bool {
         self.airbrush
     }
@@ -1144,8 +1177,8 @@ impl LiveDab {
 
     /// Render more points; returns the rectangle that changed.
     /// Invalid coordinates reject the whole batch without changing the preview.
-    /// The position and pressure of `pts` are used, and - for a Dodge stroke with Airbrush build-up
-    /// on - their times; no stroke takes the tilt or rotation (#12682).
+    /// The position and pressure of `pts` are used, and - for a Dodge or Burn stroke with Airbrush
+    /// build-up on - their times; no stroke takes the tilt or rotation (#12682).
     pub fn push(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
         let damage = self.push_inner(pts)?;
         if let Some(colors) = self.colors {
