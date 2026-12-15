@@ -8,7 +8,7 @@ use craft::behavior::geometry::quad::{BoxPart, TransformMode};
 use craft::behavior::kurbo::{CubicBez, ParamCurve, Point, Rect};
 use craft::draw::ui::pen::{AnchorsShown, BezierOverlay, BezierTool, EditPath, EditSubpath, Knot, PathSelection};
 use craft::draw::ui::transform::{
-    ApplyBy, Interpolation, TransformChoice, TransformEdit, TransformMenuWords, TransformOverlay, TransformPhase, TransformRequest,
+    ApplyBy, BoundsReach, Interpolation, TransformChoice, TransformEdit, TransformMenuWords, TransformOverlay, TransformPhase, TransformRequest,
 };
 use craft::imaging::ui::selection::PointMap;
 use craft::imaging::ui::transform_preview::{PreviewDisplay, PreviewMap, StyledSource, TransformPreview};
@@ -174,8 +174,14 @@ fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
                 let rows: &[_] = if t.session.has_placement_menu() { &[] } else { &app_rows };
                 let show = |ui: &mut egui::Ui| {
                     let overlay = TransformOverlay::new("Free Transform", &t.session, &settings);
-                    // Frame geometry uses this overlay too; keep its existing context-menu reach.
-                    let overlay = if crate::frame_tool::frame_transform(t) { overlay } else { overlay.context_menu_reach(200.0) };
+                    // Frame geometry uses this overlay too; keep its existing context-menu reach and rotate pointer.
+                    // Free Transform's rotate pointer shows within 200 points of the box's upright screen
+                    // bounds, at any distance with Ctrl or Shift held, and the arrow beyond (#19616).
+                    let overlay = if crate::frame_tool::frame_transform(t) {
+                        overlay
+                    } else {
+                        overlay.context_menu_reach(200.0).rotate_pointer_reach(Some(BoundsReach::new(OUTSIDE_ROTATION_REACH)))
+                    };
                     overlay.reference_point_pointer(!crate::frame_tool::frame_transform(t)).id(id).menu_rows(rows).show_at(ui, rect)
                 };
                 let shown = match box_menu_words(t, &pv.doc) {
@@ -193,7 +199,8 @@ fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
     out
 }
 
-/// Free Transform treats a plain press past this many screen points as an outside click.
+/// Free Transform's zone around the box's upright screen bounds, in screen points: the rotate pointer shows within it
+/// (#19616) and a plain press past it is an outside click.
 const OUTSIDE_ROTATION_REACH: f32 = 200.0;
 
 /// Use the initial press and the box's own hit result so a covered press or a drag that starts

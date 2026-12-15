@@ -6,7 +6,7 @@ use egui::Modifiers;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
-use crate::canvas::testing::{double_click, frame, key, move_to, press, release};
+use crate::canvas::testing::{double_click, frame, key, move_to, press, release, to_screen};
 use crate::gradient_ui::testing::above;
 use crate::state::Tool;
 use photocraft_doc::LayerId;
@@ -104,11 +104,12 @@ fn each_canvas_gesture_records_one_state_under_its_own_name() {
         drag(app, from, to)
     });
     assert_eq!(stops(&mut app), 3);
-    // The same stop dragged off the line and removed: still a move.
+    // The same stop dragged off the line, past the 100 px tear-off (#17498), and removed: still a move.
     past_double_click(&mut app);
     records(&mut app, "Move color stop", |app| {
         let from = along(app, 0.2);
-        drag(app, from, [from[0] + 10.0, from[1] - 65.0])
+        let zoom = f64::from(to_screen(app, [0.0, 1.0]).y - to_screen(app, [0.0, 0.0]).y);
+        drag(app, from, [from[0] + 10.0, from[1] - 120.0 / zoom])
     });
     assert_eq!(stops(&mut app), 2, "the stop dragged off the line is removed");
     // The midpoint, its diamond 18 px above the line (#17496), dragged along it.
