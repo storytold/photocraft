@@ -59,6 +59,8 @@ mod raster_source;
 pub(crate) mod rectangle_classifier;
 pub mod rulers;
 #[cfg(test)]
+mod rulers_corner_menu_tests;
+#[cfg(test)]
 mod rulers_guide_outside_canvas_tests;
 pub mod sampling;
 pub mod scroll_all_windows;
