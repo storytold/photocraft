@@ -94,11 +94,18 @@ pub(crate) fn recorded_new_layer(s: &Session, p: Value) -> Value {
             return Some(v.clone());
         }
         let c = crate::cmd::color_param(ID, &given, key, toolbox).ok()?;
-        let byte = |v: f32| (v * 255.0).round() / 255.0 == v;
+        let byte = |v: f32| (0.0..=1.0).contains(&v) && (v * 255.0).round() / 255.0 == v;
         Some(if c[3] == 1.0 && c[..3].iter().all(|v| byte(*v)) { json!(crate::adjust_params::hex([c[0], c[1], c[2]])) } else { json!(c) })
     };
     let (Some(from), Some(to)) = (colour("from", s.tools.foreground), colour("to", s.tools.background)) else { return given };
-    if !o.contains_key("to") && !o.contains_key("transparency") {
+    // Stops clamp their colours to 0..1 where the endpoints don't, so a `from` outside that range
+    // keeps the endpoint form, with itself at both ends and the same fade.
+    let in_range = from.as_array().is_none_or(|c| c.iter().all(|v| v.as_f64().is_some_and(|v| (0.0..=1.0).contains(&v))));
+    if !o.contains_key("to") && !o.contains_key("transparency") && !in_range {
+        o.insert("from".into(), from.clone());
+        o.insert("to".into(), from);
+        o.insert("transparency".into(), json!([[0, 100], [1, 0]]));
+    } else if !o.contains_key("to") && !o.contains_key("transparency") {
         o.remove("from");
         o.insert("stops".into(), json!([[0, from.clone()], [1, from]]));
         o.insert("transparency".into(), json!([[0, 100], [1, 0]]));

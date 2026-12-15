@@ -79,7 +79,9 @@ fn gradient_fill_colours_play_at_the_precision_they_were_used() {
         (toolbox.clone(), json!({"from": [0.5, 0.5, 0.5], "to": "#ffffff"})),
         (toolbox.clone(), json!({"from": [0.5, 0.25, 0.75]})),
         (toolbox.clone(), json!({"from": [1, 0, 0, 1, 42], "to": "#ffffff"})),
-        (toolbox, json!({"from": [1, null, 0], "to": "#ffffff"})),
+        (toolbox.clone(), json!({"from": [1, null, 0], "to": "#ffffff"})),
+        (toolbox.clone(), json!({"from": [2, 0, 0], "to": "#ffffff"})),
+        (toolbox, json!({"from": [2.1, 0, 0]})),
         (json!({"foreground": [0.5, 0.25, 0.75], "background": [0.1, 0.2, 0.3]}), json!({})),
         (json!({"foreground": [0.5, 0.25, 0.75], "background": [0.1, 0.2, 0.3]}), json!({"transparency": [[0, 100], [1, 40]]})),
         (json!({"foreground": [1, 0, 0, 0.5]}), json!({})),
@@ -96,6 +98,12 @@ fn gradient_fill_colours_save_rounded_and_translucent_ones_are_refused() {
     let (mut s, _) = record_with(json!({"foreground": [0.5, 0.25, 0.75]}), &json!({}));
     let saved = s.execute("actions.save", json!({"action": "A"})).unwrap();
     assert_eq!(saved["skipped"], json!([]), "{saved}");
+    // Every opaque hex spelling the command reads saves too.
+    for from in ["#112233ff", "112233"] {
+        let (mut s, _) = record(&json!({"from": from}));
+        let saved = s.execute("actions.save", json!({"action": "A"})).unwrap();
+        assert_eq!(saved["skipped"], json!([]), "{from}: {saved}");
+    }
     let (mut s, _) = record_with(json!({"foreground": [1, 0, 0, 0.5]}), &json!({}));
     assert!(s.execute("actions.save", json!({"action": "A"})).is_err());
 }
