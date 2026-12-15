@@ -9,7 +9,7 @@ use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDi
 use craft::ui::runtime::env::{Label, UnitKind};
 use photocraft_engine::prefs::Unit;
 
-use super::begin::{enter_warp, warps_type};
+use super::begin::{enter_warp, warp_refusal, warps_type};
 use super::commit::{cancel, commit};
 use super::warp::{edit_session_warp, set_warp};
 use super::{BezierMesh, PhotocraftApp, Warp, WarpStyle, json};
@@ -45,9 +45,14 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // Held outside the bar's block: the warp slot borrows them for as long as the bar lives.
     let warp = t.session.warp().map(|w| (warp_values(w), w.on_type));
     let smart_object = transforms_smart_object(app, &t);
+    // Several layers or a group keep the warp switch greyed in its place, as the reference does (#18499); a lone mask
+    // or channel and Content-Aware Scale keep it hidden.
+    let warp_greyed = t.content_aware.is_none() && warp_refusal(app).is_some();
     let out = {
-        let mut bar =
-            TransformBar::new(Label::from(tl!("Free Transform").to_string()), &t.session, Bind::bound(&mut settings)).units(x_text, y_text).size_units(&units);
+        let mut bar = TransformBar::new(Label::from(tl!("Free Transform").to_string()), &t.session, Bind::bound(&mut settings))
+            .units(x_text, y_text)
+            .size_units(&units)
+            .warp_switch_greyed(warp_greyed);
         if t.content_aware.is_some() {
             // `TransformGroups` is non-exhaustive: start from none and switch the shown groups on.
             let mut groups = TransformGroups::NONE;

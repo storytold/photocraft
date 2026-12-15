@@ -513,7 +513,7 @@ pub const WARP_ONE_LAYER: &str = "Warp works on one layer at a time: select a si
 pub const WARP_GROUP: &str = "Warp doesn't work on a group";
 
 /// Why the open box can't warp: several layers (#6501) or a group (#16731).
-fn warp_refusal(app: &PhotocraftApp) -> Option<&'static str> {
+pub(super) fn warp_refusal(app: &PhotocraftApp) -> Option<&'static str> {
     let t = app.ui.transform.as_ref()?;
     if !t.layers.is_empty() { Some(WARP_ONE_LAYER) } else { moves_group(app, t).then_some(WARP_GROUP) }
 }
