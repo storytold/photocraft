@@ -15,7 +15,10 @@ pub fn layer_bounds(layer: &Layer, canvas: Rect) -> Rect {
         }
         let b = f.bounds();
         let n = f.stroke.as_ref().map_or(0, |s| s.width.ceil() as i32);
-        return Rect::new(b.x0.saturating_sub(n), b.y0.saturating_sub(n), b.x1.saturating_add(n), b.y1.saturating_add(n));
+        let grown = Rect::new(b.x0.saturating_sub(n), b.y0.saturating_sub(n), b.x1.saturating_add(n), b.y1.saturating_add(n));
+        // A mitered corner of the stroke reaches past the width: where the compiled stroke draws counts too.
+        let stroke = frame_stroke_bounds(layer, canvas);
+        return if stroke.is_empty() { grown } else { grown.union(&stroke) };
     }
     // Transparency Shapes Layer off: effects and knockout cover the whole layer (the canvas).
     if advanced::shapeless(layer) {
