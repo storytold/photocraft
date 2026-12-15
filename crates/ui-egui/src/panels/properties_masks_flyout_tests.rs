@@ -63,6 +63,19 @@ fn properties_mask_options_opens_the_existing_layer_mask_dialog() {
 }
 
 #[test]
+fn properties_mask_labels_reuse_catalog_translations_and_keep_title_case_fallbacks() {
+    let german = crate::i18n::fixture_lang(
+        "de",
+        "\tAdd Mask To Selection\tTitle-case catalog\n\tAdd Mask to Selection\tSentence-case catalog\n",
+    );
+    assert_eq!(super::mask_load_label(german, "add"), "Title-case catalog");
+    let german = crate::i18n::fixture_lang("de", "\tAdd Mask to Selection\tMaske zur Auswahl hinzufügen\n");
+    assert_eq!(super::mask_load_label(german, "add"), "Maske zur Auswahl hinzufügen");
+    assert_eq!(super::mask_load_label(german, "subtract"), "Subtract Mask From Selection");
+    assert_eq!(super::mask_load_label(crate::i18n::Lang::EN, "add"), "Add Mask To Selection");
+}
+
+#[test]
 fn properties_mask_selection_rows_use_the_existing_channel_operations() {
     for (operation, expected) in [("add", [true, true, true]), ("subtract", [false, false, true]), ("intersect", [false, true, false])] {
         let mut app = with_mask();
