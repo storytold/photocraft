@@ -380,6 +380,71 @@ fn object_select_downsampled_with_band_refinement() {
     assert!(far_wrong < 300, "{far_wrong} pixels wrong away from the edge");
 }
 
+/// A standing figure on a grey studio backdrop whose light falls off towards the corners
+/// (0.61 in the centre, 0.55 at the edge midpoints, 0.49 in the corners). Laid out on a
+/// 2000 x 3000 reference frame and scaled to `w` x `h`. Returns (image, truth).
+fn backdrop_falloff_scene(w: usize, h: usize, noise: f32, seed: u64) -> (RgbImage, Vec<bool>) {
+    let mut rng = Rng::new(seed);
+    let mut truth = vec![false; w * h];
+    let (sx, sy) = (w as f32 / 2000.0, h as f32 / 3000.0);
+    let img = RgbImage::from_fn(w, h, |x, y| {
+        let (fx, fy) = (x as f32 / sx, y as f32 / sy);
+        let n = noise * rng.normal();
+        let e = |cx: f32, cy: f32, rx: f32, ry: f32| ((fx - cx) / rx).powi(2) + ((fy - cy) / ry).powi(2) <= 1.0;
+        let hair = e(1000.0, 760.0, 125.0, 150.0);
+        let face = e(1000.0, 820.0, 100.0, 130.0);
+        let neck = (960.0..1040.0).contains(&fx) && (930.0..1000.0).contains(&fy);
+        let half = 170.0 + (fy - 1000.0).max(0.0) * 0.1;
+        let torso = (1000.0..2100.0).contains(&fy) && (fx - 1000.0).abs() <= half;
+        let arm = (1000.0..1750.0).contains(&fy)
+            && ((760.0..820.0).contains(&(fx - (fy - 1000.0) * 0.02)) || (1180.0..1240.0).contains(&(fx + (fy - 1000.0) * 0.02)));
+        let leg = (2100.0..2750.0).contains(&fy) && ((900.0..970.0).contains(&fx) || (1030.0..1100.0).contains(&fx));
+        let tex = ((fx * 0.15).sin() * (fy * 0.11).cos()) * 0.04;
+        let c = if face || neck {
+            [0.86, 0.66, 0.56]
+        } else if hair {
+            [0.20, 0.14, 0.10]
+        } else if arm || leg {
+            [0.82, 0.62, 0.52]
+        } else if torso {
+            [0.10 + tex, 0.10 + tex, 0.12 + tex]
+        } else {
+            let (dx, dy) = ((fx - 1000.0) / 1000.0, (fy - 1500.0) / 1500.0);
+            let g = 0.55 + 0.06 * (1.0 - dx * dx - dy * dy);
+            [g, g, g * 0.99]
+        };
+        truth[y * w + x] = face || neck || hair || arm || leg || torso;
+        c.map(|v| (v + n).clamp(0.0, 1.0))
+    });
+    (img, truth)
+}
+
+/// Backdrop pixels Object Selection takes with a loose rectangle (the central 80 % of the frame).
+fn loose_rect_backdrop_px(w: usize, h: usize, work_px: usize) -> usize {
+    let (img, truth) = backdrop_falloff_scene(w, h, 0.003, 7);
+    let s = ImageSampler { img: &img, origin: (0, 0) };
+    let canvas = Rect::new(0, 0, w as i32, h as i32);
+    let rect = Rect::new((w / 10) as i32, (h / 10) as i32, (w * 9 / 10) as i32, (h * 9 / 10) as i32);
+    let reg = grabcut::object_select(&s, canvas, rect, work_px).unwrap();
+    (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).filter(|&(x, y)| reg.at(x as i32, y as i32) >= 0.5 && !truth[y * w + x]).count()
+}
+
+#[test]
+fn object_select_loose_rect_on_a_backdrop_with_light_falloff_leaves_the_backdrop_out() {
+    // #6975: only the ring outside the rectangle seeds the background model, and it is darker
+    // than the lit backdrop beside the figure, so each pass gives up just the next brightness
+    // band. Stopping after 8 passes selected 21041 backdrop pixels here (the figure is 14209).
+    let backdrop = loose_rect_backdrop_px(286, 429, 1_000_000);
+    assert!(backdrop < 200, "{backdrop} backdrop pixels selected");
+}
+
+#[test]
+fn object_select_loose_rect_on_a_lit_backdrop_downsampled_leaves_the_backdrop_out() {
+    // The same at step 2 with the full-resolution band re-cut: 81534 backdrop pixels at 8 passes.
+    let backdrop = loose_rect_backdrop_px(572, 858, 160_000);
+    assert!(backdrop < 800, "{backdrop} backdrop pixels selected");
+}
+
 // ---------- Quick selection ----------
 
 /// Left: textured warm region; right: cool region; strong vertical edge at x = 60.
@@ -546,12 +611,13 @@ fn quick_select_works_at_full_or_exactly_half_resolution() {
     assert_eq!(quick::working_step(520, 300), 1);
     assert_eq!(quick::working_step(900, 300), 2);
     assert_eq!(quick::working_step(5000, 3500), 2);
-    // Half resolution: the mask is scaled up bilinearly, so a selected square's edge steps
-    // 64, 191, 255 (Photoshop's own values on a 640 px document).
+    // Half resolution: the mask is scaled up bilinearly inside the selected working pixels, so a
+    // selected square's edge steps 191, 255 from its first pixel (x 220) and nothing outside it is
+    // selected (the reference application's values, #12920).
     let img = qs_square(640, 200, QS_RED, QS_BLUE);
     let r = qs(&img, &[(320.0, 320.0)], 30.0);
     let row: Vec<u8> = (216..223).map(|x| (r.at(x, 320) * 255.0).round() as u8).collect();
-    assert_eq!(row, [0, 0, 0, 64, 191, 255, 255]);
+    assert_eq!(row, [0, 0, 0, 0, 191, 255, 255]);
 }
 
 #[test]
@@ -720,6 +786,95 @@ fn saliency_highlights_the_object() {
         }
     }
     assert!(fi / fn_ > 0.6 && bi / bn < 0.25, "fg {} bg {}", fi / fn_, bi / bn);
+}
+
+/// A sharp, finely textured disc on a blurred backdrop of the same average colour (#6570): a
+/// shallow-depth-of-field portrait in miniature. The backdrop's blobs differ from each other
+/// as much as the disc differs from them, so colour alone cannot tell them apart.
+fn blurred_backdrop_scene(w: usize, h: usize, cx: f32, cy: f32, r: f32, seed: u64) -> (RgbImage, Vec<bool>) {
+    let mut rng = Rng::new(seed);
+    let blob = |rng: &mut Rng| -> Vec<f32> {
+        let noise: Vec<f32> = (0..w * h).map(|_| rng.f32() - 0.5).collect();
+        crate::matting::box_mean(&crate::matting::box_mean(&noise, w, h, 7), w, h, 7)
+    };
+    let (b0, b1, b2) = (blob(&mut rng), blob(&mut rng), blob(&mut rng));
+    let gain = 0.45 / b0.iter().chain(&b1).chain(&b2).fold(1e-6f32, |m, v| m.max(v.abs()));
+    let mut truth = vec![false; w * h];
+    let mut img = RgbImage::new(w, h);
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x;
+            let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
+            truth[i] = dx * dx + dy * dy <= r * r;
+            let tex = if truth[i] { 0.2 * (rng.f32() - 0.5) } else { 0.0 };
+            img.px[i] = [0.45 + gain * b0[i] + tex, 0.5 + gain * b1[i] + tex, 0.4 + gain * b2[i] + tex].map(|v| v.clamp(0.0, 1.0));
+        }
+    }
+    (img, truth)
+}
+
+#[test]
+fn sharpness_separates_a_subject_from_a_same_coloured_blurred_backdrop() {
+    let (w, h) = (160usize, 120usize);
+    let (img, truth) = blurred_backdrop_scene(w, h, 95.0, 62.0, 30.0, 17);
+    let sal = subject::saliency(&img);
+    let mean = |on: bool| {
+        let v: Vec<f32> = sal.iter().zip(&truth).filter(|(_, t)| **t == on).map(|(s, _)| *s).collect();
+        v.iter().sum::<f32>() / v.len() as f32
+    };
+    // Colour alone rated the backdrop's blobs at about 0.49 on average, close behind the subject.
+    let (fg, bg) = (mean(true), mean(false));
+    assert!(fg > 0.7 && bg < 0.3, "fg {fg} bg {bg}");
+}
+
+/// A smooth disc covering a third of the picture on an in-focus textured backdrop: the sharp class
+/// is the backdrop, so the sharpness map must not pull the saliency towards it.
+#[test]
+fn sharp_backdrop_does_not_outweigh_a_smooth_subject() {
+    let (w, h) = (160usize, 120usize);
+    let mut rng = Rng::new(5);
+    let mut truth = vec![false; w * h];
+    let mut img = RgbImage::new(w, h);
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x;
+            let (dx, dy) = (x as f32 + 0.5 - 80.0, y as f32 + 0.5 - 60.0);
+            truth[i] = dx * dx + dy * dy <= 45.0 * 45.0;
+            img.px[i] = if truth[i] { [0.62, 0.5, 0.4] } else { [0.45, 0.5, 0.4].map(|v| (v + 0.3 * (rng.f32() - 0.5)).clamp(0.0, 1.0)) };
+        }
+    }
+    let sal = subject::saliency(&img);
+    let mean = |on: bool| {
+        let v: Vec<f32> = sal.iter().zip(&truth).filter(|(_, t)| **t == on).map(|(s, _)| *s).collect();
+        v.iter().sum::<f32>() / v.len() as f32
+    };
+    let (fg, bg) = (mean(true), mean(false));
+    assert!(fg > bg + 0.3, "fg {fg} bg {bg}");
+}
+
+/// The sharpness map only counts when it splits the picture into a sharp and a blurred part.
+#[test]
+fn focus_split_ignores_maps_without_a_sharp_subject() {
+    let (w, h) = (100usize, 80usize);
+    // A flat picture, evenly textured pictures, and a thin ring of edge energy around a flat shape.
+    assert_eq!(subject::focus_split(&vec![0.0; w * h]), 0.0);
+    assert_eq!(subject::focus_split(&vec![0.7; w * h]), 0.0);
+    assert_eq!(subject::focus_split(&[]), 0.0);
+    let mut rng = Rng::new(3);
+    let even: Vec<f32> = (0..w * h).map(|_| 0.4 + 0.2 * rng.f32()).collect();
+    assert_eq!(subject::focus_split(&even), 0.0);
+    let ring: Vec<f32> = (0..w * h)
+        .map(|i| {
+            let (x, y) = ((i % w) as f32 - 50.0, (i / w) as f32 - 40.0);
+            if ((x * x + y * y).sqrt() - 20.0).abs() < 1.5 { 1.0 } else { 0.0 }
+        })
+        .collect();
+    assert_eq!(subject::focus_split(&ring), 0.0, "a ring is a sliver of the picture");
+    // A sharp quarter of the picture against a blurred rest does split it.
+    let split: Vec<f32> = (0..w * h).map(|i| if (i % w) < w / 4 { 0.8 + 0.2 * rng.f32() } else { 0.1 * rng.f32() }).collect();
+    assert!(subject::focus_split(&split) > 0.9, "{}", subject::focus_split(&split));
+    // NaN and infinite samples neither panic nor split.
+    assert!(subject::focus_split(&vec![f32::NAN; 64]).is_finite());
 }
 
 // ---------- Focus area ----------
@@ -1192,45 +1347,6 @@ fn select_subject_timing() {
     }
 }
 
-/// Writes the #2788 scenes and the Select Subject mask over them as PPM files into
-/// `$SUBJECT_DUMP` (for the PR's before/after pictures).
-#[test]
-#[ignore = "writes pictures"]
-fn select_subject_dump_pictures() {
-    let Ok(dir) = std::env::var("SUBJECT_DUMP") else { return };
-    let write = |name: &str, img: &RgbImage, reg: Option<&Region>| {
-        let mut out = format!("P6\n{} {}\n255\n", img.w, img.h).into_bytes();
-        for y in 0..img.h {
-            for x in 0..img.w {
-                let mut c = img.at(x, y);
-                if let Some(r) = reg
-                    && r.at(x as i32, y as i32) >= 0.5
-                {
-                    c = [c[0] * 0.5 + 0.5, c[1] * 0.5, c[2] * 0.5 + 0.5];
-                }
-                out.extend(c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8));
-            }
-        }
-        std::fs::write(format!("{dir}/{name}.ppm"), out).unwrap();
-    };
-    let (img, _, _) = low_contrast_figure(7);
-    let s = ImageSampler { img: &img, origin: (0, 0) };
-    let reg = subject::select_subject(&s, Rect::new(0, 0, 240, 200));
-    write("figure", &img, None);
-    write("figure-selected", &img, reg.as_ref());
-    let (w, h) = (220usize, 200usize);
-    let mut rng = Rng::new(11);
-    let img = RgbImage::from_fn(w, h, |x, y| {
-        let d = (x as f32 - 110.0).hypot(y as f32 - 100.0);
-        let n = 0.012 * rng.normal();
-        if (17.0..80.0).contains(&d) { [0.2 + n, 0.15 + n, 0.35 + n] } else { [0.95 + n, 0.94 + n, 0.92 + n] }.map(|v| v.clamp(0.0, 1.0))
-    });
-    let s = ImageSampler { img: &img, origin: (0, 0) };
-    let reg = subject::select_subject(&s, Rect::new(0, 0, w as i32, h as i32));
-    write("ring", &img, None);
-    write("ring-selected", &img, reg.as_ref());
-}
-
 /// A dark square on a light background with a square hole that shows the background colour.
 fn square_with_hole(hole: usize) -> RgbImage {
     let (w, h) = (400usize, 300usize);
@@ -1372,3 +1488,8 @@ fn bk_and_default_grid_cut_reach_the_same_minimum_energy() {
     assert_eq!(a, b, "same labelling, not just the same energy");
     assert!(grid_cut_bk_cancellable(&img, &cf, &cb, &fixed, weight, &|| true).is_none(), "BK honours cancel");
 }
+
+// ---------- "Choose an object" regions (#20044) ----------
+
+#[path = "choose_object_regions_tests.rs"]
+mod choose_object_regions_tests;

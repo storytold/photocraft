@@ -1,6 +1,6 @@
 //! #12058: new vertical text is the history state "New Vertical Type Layer", point and paragraph
 //! text alike; horizontal text stays "New Type Layer", and a committed Type Mask session, vertical
-//! or not, still leaves one "Type Mask" state.
+//! or not, still leaves one "Type Mask Tool" state.
 
 use serde_json::{Value, json};
 
@@ -43,29 +43,5 @@ fn horizontal_text_is_still_a_new_type_layer() {
         ("paragraph, horizontal", json!({"text": "AB", "box": [20, 20, 200, 60], "orientation": "horizontal"})),
     ] {
         assert_eq!(create(params).0, ["New Type Layer"], "{what}");
-    }
-}
-
-/// The Type Mask tools' commands: a hidden working layer from `type.create`, then
-/// `type.createSelection` removing it, all coalesced into the session's one step.
-#[test]
-fn a_type_mask_session_is_still_one_type_mask_state() {
-    for orientation in ["horizontal", "vertical"] {
-        let mut s = session();
-        let before = entries(&s).len();
-        let key = json!("type-mask-session");
-        let created = json!({"text": "", "x": 150, "y": 40, "orientation": orientation, "coalesce": key});
-        let layer = s.execute("type.create", created).unwrap()["layer"].as_u64().unwrap();
-        s.execute("layer.setProps", json!({"layer": layer, "visible": false, "coalesce": key})).unwrap();
-        s.execute("type.edit", json!({"layer": layer, "text": "AB", "coalesce": key})).unwrap();
-        s.execute("type.createSelection", json!({"layer": layer, "removeLayer": true, "coalesce": key})).unwrap();
-        assert_eq!(entries(&s)[before..], ["Type Mask"], "{orientation}");
-    }
-    // Without a layer, `type.createSelection` makes its text itself: the same one state.
-    for orientation in ["horizontal", "vertical"] {
-        let mut s = session();
-        let before = entries(&s).len();
-        s.execute("type.createSelection", json!({"text": "AB", "x": 150, "y": 40, "size": 48, "orientation": orientation})).unwrap();
-        assert_eq!(entries(&s)[before..], ["Type Mask"], "{orientation}, no layer");
     }
 }

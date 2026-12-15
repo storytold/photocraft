@@ -1,13 +1,15 @@
-use std::time::Instant;
+use photocraft_engine::link_watch::LinkWatchExt;
+use photocraft_engine::prefs::SavedPrefsExt;
+use web_time::Instant;
 
 use craft::platform::autosave::{AutosaveDoc, interval_for_minutes};
 
 use super::appearance::{canvas_style, sync_appearance, sync_display_scale, sync_tooltips};
-use super::startup::{load, presets_store, recovery, sync_rulers};
+use super::startup::{load, presets_store, recovery, sync_action_sets, sync_rulers};
 use super::{PhotocraftApp, prefs};
 
 /// The notice a failed preferences write posts; a later successful write removes it.
-const SAVE_FAILED_TITLE: &str = "Preferences can't be saved";
+pub(crate) const SAVE_FAILED_TITLE: &str = "Preferences can't be saved";
 
 /// Per-frame upkeep: theme sync, persistence, autosave and the history log. `now` is the
 /// caller's monotonic clock (logic also runs on hidden ticks, where egui's input time is that of
@@ -22,6 +24,7 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context, now: Instant) {
     }
     recovery(app);
     sync_rulers(app);
+    sync_action_sets(app);
     sync_display_scale(app, ctx);
     sync_appearance(app, ctx);
     crate::theme::set_ui_font_size(ctx, app.session.prefs().interface.ui_font_size);
@@ -81,6 +84,7 @@ fn store_preferences(app: &mut PhotocraftApp, now: Instant) -> Option<Instant> {
     }
     if let Some(merged) = merged {
         app.session.set_saved_prefs(merged);
+        crate::tool_memory::restore_colors(app);
         app.prefs_rt.saved_rev = app.session.prefs.rev();
     }
     result.next_deadline
@@ -94,9 +98,7 @@ fn store_preferences(app: &mut PhotocraftApp, _now: Instant) -> Option<Instant> 
     if rev == app.prefs_rt.saved_rev {
         return None;
     }
-    let text = app.session.prefs_to_json();
-    let Some(save) = app.services.save_prefs.as_mut() else { return None };
-    match save(&text) {
+    match write_browser_preferences(app) {
         Ok(()) => {
             app.prefs_rt.saved_rev = rev;
             saved(app);
@@ -137,6 +139,12 @@ pub(crate) fn save_preferences(app: &mut PhotocraftApp) -> Result<(), String> {
     hand_over(app, None);
     let Some((store, _)) = app.services.settings.as_mut() else { return Ok(()) };
     store.flush().map_err(|e| e.to_string())?;
+    let merged = store.take_merged_change().then(|| store.get().clone());
+    if let Some(merged) = merged {
+        app.session.set_saved_prefs(merged);
+        crate::tool_memory::restore_colors(app);
+        app.prefs_rt.saved_rev = app.session.prefs.rev();
+    }
     saved(app);
     Ok(())
 }
@@ -145,11 +153,23 @@ pub(crate) fn save_preferences(app: &mut PhotocraftApp) -> Result<(), String> {
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn save_preferences(app: &mut PhotocraftApp) -> Result<(), String> {
     let rev = app.session.prefs.rev();
-    let text = app.session.prefs_to_json();
-    let Some(save) = app.services.save_prefs.as_mut() else { return Ok(()) };
-    save(&text)?;
+    write_browser_preferences(app)?;
     app.prefs_rt.saved_rev = rev;
     saved(app);
+    Ok(())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn write_browser_preferences(app: &mut PhotocraftApp) -> Result<(), String> {
+    let mut ours = app.session.prefs_value();
+    let colors = ours.get("toolColors").cloned().unwrap_or_default();
+    let stored = app.services.load_prefs.as_mut().and_then(|load| load()).and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
+    if let (Some(base), Some(theirs)) = (&app.prefs_rt.saved_colors, stored.as_ref().and_then(|v| v.get("toolColors"))) {
+        ours["toolColors"] = prefs::merge_tool_colors(base, &colors, theirs);
+    }
+    let Some(save) = app.services.save_prefs.as_mut() else { return Ok(()) };
+    save(&serde_json::to_string_pretty(&ours).map_err(|e| e.to_string())?)?;
+    app.prefs_rt.saved_colors = Some(colors);
     Ok(())
 }
 
@@ -257,7 +277,10 @@ pub fn autosave_now(app: &mut PhotocraftApp) {
     app.autosave.autosave_now();
 }
 
-/// History Log preference: append executed commands to a text file.
+/// Consume each new journal batch once and append the configured text representation.
+/// Disabled, filtered and failed batches stay consumed: a failed append may have written
+/// a prefix already. Report its path and I/O error without rolling back successful edits;
+/// successful or skipped writes leave unrelated status messages untouched.
 fn history_log(app: &mut PhotocraftApp) {
     let n = app.session.journal.len();
     if n <= app.prefs_rt.log_len {
@@ -284,7 +307,18 @@ fn history_log(app: &mut PhotocraftApp) {
             prefs::LogDetail::Detailed => text.push_str(&format!("{label}  {id} {params}\n")),
         }
     }
-    if !text.is_empty() {
-        let _ = append(&hl.file_path, &text);
+    if !text.is_empty()
+        && let Err(e) = append(&hl.file_path, &text)
+    {
+        // Keep the batch consumed: the append may already have written part of it.
+        // Even in an LTR interface, adjacent RTL directory names can swap across a separator.
+        let direction =
+            hl.file_path.split(['/', '\\']).filter_map(craft_i18n::base_direction).find(|d| d.is_rtl()).unwrap_or_else(|| crate::i18n::current().dir());
+        let path = craft_i18n::path(&hl.file_path, direction);
+        app.ui.status = craft_i18n::fmt(tl!("{log} ({path}): {error}"), &[("log", tl!("History Log")), ("path", &path), ("error", &e)]);
+        app.ui.status_error = true;
     }
 }
+
+#[cfg(test)]
+mod history_log_tests;

@@ -1,14 +1,15 @@
 use super::paths::{file_name, read_file, stem, template_name};
-use super::{Arc, Document, EngineError, Layer, LayerContent, LayerId, PixelFormat, PlaceSteps, Result, Session, Value, json, str_param};
+use super::{Arc, ColorMode, Document, EngineError, Layer, LayerContent, LayerId, PixelFormat, PlaceSteps, Result, Session, Value, json, str_param};
+use crate::color_cmds::ColorExt;
+use crate::prefs::{RawDefaults, RawResolutionUnit};
 
-/// Input and successfully opened document identities of one Override Open scratch session.
-pub(crate) struct BatchOpen {
-    pub path: String,
-    pub sources: Vec<photocraft_doc::DocId>,
-    pub raw_ppi: f64,
-    /// A recorded Open read a source that must not be replaced (Affinity, Krita, XCF, PDN).
-    pub read_only: bool,
-}
+#[cfg(test)]
+#[path = "place_locked_frame_tests.rs"]
+mod place_locked_frame_tests;
+
+#[cfg(test)]
+#[path = "place_into_frame_tests.rs"]
+mod place_into_frame_tests;
 
 /// Replace only the file choice before either authorization gate; malformed params stay invalid.
 pub(crate) fn batch_open_params(s: &Session, id: &str, params: &Value) -> Option<Value> {
@@ -51,7 +52,7 @@ pub(crate) fn import_with_options(name: &str, bytes: &[u8], opts: &photocraft_io
 /// Batch's scratch sessions use [`import_at_raw_ppi`]): a developed raw gets Preferences › Raw
 /// Defaults › Resolution, as it does through File › Open.
 pub(crate) fn import_opened(s: &Session, name: &str, bytes: &[u8]) -> Result<Document> {
-    import_at_raw_ppi(s.prefs().raw_defaults.resolution, name, bytes)
+    import_at_raw_ppi(raw_open_resolution(s), name, bytes)
 }
 
 pub(super) fn import_at_raw_ppi(raw_ppi: f64, name: &str, bytes: &[u8]) -> Result<Document> {
@@ -95,14 +96,17 @@ pub(super) fn import_result_for_open(name: &str, bytes: &[u8], opts: &photocraft
 
 // ---------- close / revert / save a copy / open as ----------
 
+/// `file.closeAll`: close every document, freeing each off the calling thread.
 pub(super) fn close_all(s: &mut Session) -> Result<Value> {
     let n = s.documents().len();
     while !s.documents().is_empty() {
-        s.close(s.documents().len() - 1);
+        s.close_and_release(s.documents().len() - 1);
     }
     Ok(json!({"closed": n}))
 }
 
+/// `file.closeOthers`: close every document but the one asked for (the active one by default),
+/// freeing each off the calling thread.
 pub(super) fn close_others(s: &mut Session, p: &Value) -> Result<Value> {
     let keep = p.get("document").and_then(Value::as_u64).map(|v| v as usize).or(s.active_index()).ok_or(EngineError::NoDocument)?;
     if keep >= s.documents().len() {
@@ -111,7 +115,7 @@ pub(super) fn close_others(s: &mut Session, p: &Value) -> Result<Value> {
     let n = s.documents().len() - 1;
     for i in (0..s.documents().len()).rev() {
         if i != keep {
-            s.close(i);
+            s.close_and_release(i);
         }
     }
     s.set_active(0);
@@ -138,6 +142,31 @@ pub(super) fn revert(s: &mut Session) -> Result<Value> {
     Ok(json!({"path": path, "layers": st.doc.layers.len()}))
 }
 
+/// Open As with bytes of another format than the one chosen (#14048): the reference decodes with the chosen format
+/// only and refuses. Checked for flat formats whose signatures tell them apart; the layered formats are already decoded
+/// as chosen by the reader, and formats with weak or shared signatures (Targa, HEIF and AVIF…) keep today's behaviour.
+fn wrong_format(name: &str, as_ext: &str, bytes: &[u8]) -> Option<String> {
+    use photocraft_formats::Format;
+    let label = |f: Format| match f {
+        Format::Png => Some("PNG"),
+        Format::Jpeg => Some("JPEG"),
+        Format::Gif => Some("GIF"),
+        Format::Bmp => Some("BMP"),
+        Format::Tiff => Some("TIFF"),
+        Format::WebP => Some("WebP"),
+        Format::Qoi => Some("QOI"),
+        Format::OpenExr => Some("OpenEXR"),
+        _ => None,
+    };
+    let want = photocraft_formats::from_extension(as_ext)?;
+    let wanted = label(want)?;
+    // A name without an extension: only the bytes' signature counts. The detector knows QOI by its extension alone, so
+    // its `qoif` magic is checked here, as the flat decoder does.
+    let got = photocraft_formats::detect("bytes", bytes).or_else(|| bytes.starts_with(b"qoif").then_some(Format::Qoi))?;
+    label(got)?;
+    (got != want).then(|| format!("Could not open \"{name}\" because it is not a valid {wanted} file."))
+}
+
 /// Open a file's bytes, decoding them as the format `as_ext` (Open As) when given.
 /// EXR/HDR rarely states its colour space, so io tags it with the linear-sRGB default.
 /// With File Handling's ACEScg option on, such an EXR opens as ACEScg instead (AP1,
@@ -160,14 +189,23 @@ pub fn raw_defaults(s: &Session, warnings: &[String], doc: &mut Document) {
     raw_resolution(raw_open_resolution(s), warnings, doc);
 }
 
-/// RAW resolution inherited by nested Batch inputs, or the session preference outside a binding.
+/// RAW resolution in pixels per inch. Nested Batch inputs inherit the caller's converted value.
 pub(crate) fn raw_open_resolution(s: &Session) -> f64 {
-    s.batch_open.as_ref().map_or_else(|| s.prefs().raw_defaults.resolution, |binding| binding.raw_ppi)
+    if let Some(binding) = &s.batch_open {
+        return binding.raw_ppi;
+    }
+    let defaults = s.batch_raw_open.as_ref().unwrap_or(&s.prefs().raw_defaults);
+    let (lo, hi) = RawDefaults::RESOLUTION.into_inner();
+    let resolution = f64::from(defaults.resolution.clamp(lo, hi));
+    match defaults.resolution_unit {
+        RawResolutionUnit::PixelsPerInch => resolution,
+        RawResolutionUnit::PixelsPerCentimeter => resolution * 2.54,
+    }
 }
 
 fn raw_resolution(ppi: f64, warnings: &[String], doc: &mut Document) {
     if ppi.is_finite() && warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE)) {
-        doc.resolution_dpi = ppi.clamp(1.0, 10_000.0) as f32;
+        doc.resolution_dpi = ppi as f32;
     }
 }
 
@@ -189,6 +227,9 @@ pub fn open_bytes_as_with_options(
     approve_high_memory: bool,
 ) -> Result<Value> {
     crate::allocation::checkpoint("importing document")?;
+    if let Some(why) = as_ext.and_then(|ext| wrong_format(&file_name(name), ext, bytes)) {
+        return Err(EngineError::Other(why));
+    }
     let decode_name = match as_ext {
         Some(ext) => format!("{}.{}", stem(name), ext.trim_start_matches('.')),
         None => name.to_string(),
@@ -196,7 +237,7 @@ pub fn open_bytes_as_with_options(
     let mut opts = crate::jobs::import_options(s.prefs());
     opts.psd_high_memory_approved = approve_high_memory;
     opts.psd_approved_estimate = None;
-    let raw = super::raw_open::prepare(s, &decode_name, &file_name(name), path.as_deref(), bytes)?;
+    let raw = super::raw_open::prepare(s, &decode_name, &file_name(name), as_ext, path.as_deref(), bytes)?;
     let (r, raw_settings) = if let Some((imported, settings)) = raw {
         (imported, Some(settings))
     } else {
@@ -212,6 +253,7 @@ pub fn open_bytes_as_with_options(
     let mut doc = r.document;
     tag_exr_colorspace(s, &decode_name, &mut doc);
     raw_defaults(s, &r.warnings, &mut doc);
+    let notice_path = if s.batch_open_notices.is_some() { path.clone() } else { None };
     let path = match template_name(s, name) {
         Some(untitled) => {
             doc.name = untitled;
@@ -222,7 +264,7 @@ pub fn open_bytes_as_with_options(
             path
         }
     };
-    if raw_settings.is_some() && s.color.open_question(&doc).is_some() {
+    if raw_settings.is_some() && s.color().open_question(&doc).is_some() {
         return Err(EngineError::Other(format!("{name}: a color profile question requires interactive opening or suppressWarnings")));
     }
     // Color Settings policies (preserve / convert / discard the embedded profile).
@@ -230,19 +272,23 @@ pub fn open_bytes_as_with_options(
     if let Some(st) = s.active_mut() {
         st.source_read_only = r.source_read_only;
     }
-    if let Some(settings) = raw_settings {
-        super::raw_open::finish(s, settings)?;
+    let mut warnings = r.warnings;
+    if let Some(settings) = raw_settings
+        && let Some(notice) = super::raw_open::finish(s, settings)?
+    {
+        warnings.push(notice.into());
     }
-    batch_open_notice(s, name, &r.warnings, &color);
+    batch_open_notice(s, notice_path.as_deref().unwrap_or(name), &warnings, &color);
     // Import notes (e.g. how a camera raw was developed, or that only its preview opened).
-    Ok(json!({"document": i, "color": color, "warnings": r.warnings}))
+    Ok(json!({"document": i, "color": color, "warnings": warnings}))
 }
 
 /// Extensions Open As reads besides the codec formats, the camera raw formats
 /// (`photocraft_io::raw::EXTENSIONS`) and the Affinity ones (`photocraft_io::affinity::EXTENSIONS`):
 /// the document and vector formats `photocraft_io::import` handles, and `raw`, the Open As type
 /// for any camera raw.
-const OPEN_AS_EXTRA: &[&str] = &["raw", "pdn", "ora", "xcf", "xcf.gz", "xcfgz", "kra", "krz", "psd", "psb", "psdt", "pcraft", "svg", "svgz", "pdf", "ai"];
+const OPEN_AS_EXTRA: &[&str] =
+    &["raw", "pdn", "ora", "xcf", "xcf.gz", "xcfgz", "kra", "krz", "psd", "psb", "psdt", "pcraft", "svg", "svgz", "pdf", "ai", "eps"];
 
 /// Whether `ext` (the `as` value of Open As) names a format PhotoCraft reads.
 fn is_open_as_format(ext: &str) -> bool {
@@ -252,6 +298,73 @@ fn is_open_as_format(ext: &str) -> bool {
         || photocraft_io::raw::EXTENSIONS.contains(&ext)
         || photocraft_io::affinity::EXTENSIONS.contains(&ext)
         || photocraft_codecs::from_extension(ext).is_some_and(|f| f.caps().read)
+}
+
+/// The Raw Options fields `file.openAs` takes with `"as": "raw"` (#14051).
+pub const RAW_LAYOUT_KEYS: &[&str] = &["width", "height", "channels", "depth", "byteOrder", "interleaved", "header"];
+
+/// Photoshop Raw's layout from `file.openAs`'s params (#14051): `None` unless `as` is `raw` and
+/// at least one of [`RAW_LAYOUT_KEYS`] is given, so a bare `raw` stays the camera raw type it was.
+/// `width` and `height` are required; the rest start at Raw Options' values (1 interleaved
+/// channel at 8 bits, Mac byte order, no header). Only the value types are checked here: what a
+/// file can hold is [`photocraft_io::photoshop_raw::RawLayout::check`]'s to say.
+pub fn raw_layout_param(p: &Value) -> Result<Option<photocraft_io::photoshop_raw::RawLayout>> {
+    use photocraft_io::photoshop_raw::{ByteOrder, RawLayout};
+    let as_raw = p.get("as").or_else(|| p.get("format")).and_then(Value::as_str).is_some_and(|ext| ext.trim_start_matches('.').eq_ignore_ascii_case("raw"));
+    if !as_raw || !RAW_LAYOUT_KEYS.iter().any(|key| p.get(*key).is_some_and(|v| !v.is_null())) {
+        return Ok(None);
+    }
+    let bad = |msg: String| EngineError::BadParams { cmd: "file.openAs".into(), msg };
+    let given = |key: &str| p.get(key).filter(|v| !v.is_null());
+    let whole = |key: &str, default: Option<u64>| -> Result<u64> {
+        match given(key) {
+            None => default.ok_or_else(|| bad(format!("Photoshop Raw needs \"{key}\""))),
+            Some(v) => v.as_u64().ok_or_else(|| bad(format!("expected a whole number for \"{key}\""))),
+        }
+    };
+    let small = |key: &str, default: Option<u64>| -> Result<u32> {
+        let v = whole(key, default)?;
+        u32::try_from(v).map_err(|_| bad(format!("\"{key}\" is too large: {v}")))
+    };
+    let byte_order = match given("byteOrder") {
+        None => ByteOrder::Mac,
+        Some(v) => match v.as_str() {
+            Some("mac") => ByteOrder::Mac,
+            Some("ibm") => ByteOrder::IbmPc,
+            _ => return Err(bad(format!("expected \"mac\" or \"ibm\" for \"byteOrder\", not {v}"))),
+        },
+    };
+    let interleaved = match given("interleaved") {
+        None => true,
+        Some(v) => v.as_bool().ok_or_else(|| bad("expected boolean for \"interleaved\"".into()))?,
+    };
+    Ok(Some(RawLayout {
+        width: small("width", None)?,
+        height: small("height", None)?,
+        channels: small("channels", Some(1))?,
+        depth: small("depth", Some(8))?,
+        byte_order,
+        interleaved,
+        header: whole("header", Some(0))?,
+    }))
+}
+
+/// File › Open As › Photoshop Raw (#14051): the file at `path` read as the pixels `layout`
+/// describes, opened as a document named after the file. History starts with its snapshot and
+/// Open, as for any open. There is no Photoshop Raw writer, so the document keeps no path: Save
+/// asks where to save instead of writing over the source.
+fn open_photoshop_raw(s: &mut Session, path: &str, bytes: &[u8], layout: &photocraft_io::photoshop_raw::RawLayout) -> Result<Value> {
+    crate::allocation::checkpoint("importing document")?;
+    let name = file_name(path);
+    let r = photocraft_io::photoshop_raw::import(&name, bytes, layout).map_err(|e| crate::error::io_open_as_error(&name, "raw", e))?;
+    let mut doc = r.document;
+    doc.name = name.clone();
+    let (i, color) = s.open_document(doc, None);
+    if let Some(st) = s.active_mut() {
+        st.source_read_only = r.source_read_only;
+    }
+    batch_open_notice(s, &name, &r.warnings, &color);
+    Ok(json!({"document": i, "color": color, "warnings": r.warnings}))
 }
 
 /// Open the selected file with its decoder options and record its Batch source identity.
@@ -270,8 +383,12 @@ pub(super) fn open_as(s: &mut Session, p: &Value) -> Result<Value> {
     {
         return Err(EngineError::BadParams { cmd: "file.openAs".into(), msg: format!("\"as\" names no format PhotoCraft reads: {ext:?}") });
     }
+    let raw_layout = raw_layout_param(p)?;
     let bytes = read_file(&path)?;
-    let result = open_bytes_as_with_options(s, &path, &bytes, as_ext, Some(path.clone()), approve_high_memory)?;
+    let result = match raw_layout {
+        Some(layout) => open_photoshop_raw(s, &path, &bytes, &layout)?,
+        None => open_bytes_as_with_options(s, &path, &bytes, as_ext, Some(path.clone()), approve_high_memory)?,
+    };
     remember_batch_open(s);
     Ok(result)
 }
@@ -288,7 +405,7 @@ pub(super) fn approve_memory(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(EngineError::BadParams { cmd: "file.approveMemory".into(), msg: "expected boolean for \"approve\"".into() });
         }
     };
-    let _background = match p.get("background") {
+    let background = match p.get("background") {
         None | Some(Value::Null) => true,
         Some(Value::Bool(b)) => *b,
         Some(_) => {
@@ -316,14 +433,19 @@ pub(super) fn approve_memory(s: &mut Session, p: &Value) -> Result<Value> {
         let free_memory = budget.refusal_free_memory(preflight.required);
         return Err(EngineError::PsdHardBudget { name: preflight.name, required: preflight.required, limit: budget.hard_limit, free_memory });
     }
-    let started = s.start_open_approved_with_background(
-        &preflight.name,
-        preflight.source,
-        preflight.confirm_damage,
-        Some(preflight.required),
-        Some(preflight.fingerprint),
-        _background,
-    )?;
+    // A file asked for by Open as Smart Object opens as one once approved (#12262).
+    let started = if preflight.smart_object {
+        super::open_as_smart_object::start_approved(s, preflight, background)?
+    } else {
+        s.start_open_approved_with_background(
+            &preflight.name,
+            preflight.source,
+            preflight.confirm_damage,
+            Some(preflight.required),
+            Some(preflight.fingerprint),
+            background,
+        )?
+    };
     match started {
         crate::jobs::Started::Done(v) => Ok(json!({"id": id, "approved": true, "result": v})),
         crate::jobs::Started::Job(job_id) => Ok(json!({"id": id, "approved": true, "job": job_id.0})),
@@ -372,6 +494,9 @@ pub(crate) struct PlaceInput {
     pub(super) linked: Option<String>,
     pub(super) params: Value,
     pub(super) canvas: (f64, f64),
+    /// File › Place Embedded's centre on the selection (`"centerOnSelection"`, #14102): the
+    /// placed image is centred there and the selection removed in the place's own step.
+    pub(super) on_selection: Option<(f64, f64)>,
     /// The document's resolution (ppi): a placed file keeps its physical size in it.
     pub(super) ppi: f64,
     pub(super) fmt: PixelFormat,
@@ -399,11 +524,36 @@ impl PlaceInput {
     /// import settings taken from the session up front.
     fn with_file(s: &Session, name: &str, file: PlaceFile, linked: Option<String>, p: &Value) -> Result<Self> {
         let d = s.active().ok_or(EngineError::NoDocument)?;
+        if let Some(reason) = place_refusal(&d.doc) {
+            return Err(EngineError::Other(reason.into()));
+        }
         let prefs = s.prefs();
+        let mut params = p.clone();
         let frame_id = match p.get("frame") {
             Some(Value::Bool(false)) => None,
             Some(v) if !v.is_null() => Some(LayerId(v.as_u64().ok_or_else(|| EngineError::Other("frame must be a frame id or false".into()))?)),
-            _ => d.active_layer.and_then(|id| crate::frame_cmds::frame_of(&d.doc, id)),
+            _ => d.active_layer.and_then(|id| {
+                // Import Image uses implicit Place Embedded. With Lock All on the selected
+                // empty frame, place beside it so the place transform can open: at an explicit
+                // `center` when the caller gives one, else at the canvas centre. A filled frame's
+                // Replace Image isn't measured, so it keeps the locked frame's refusal (#20033).
+                // Keep the frame's lock check when a containing group would lock that sibling.
+                let locked_empty_frame = linked.is_none()
+                    && d.doc.layer(id).is_some_and(|layer| layer.frame.is_some() && layer.locks.all && layer.children().is_none_or(|c| c.is_empty()));
+                let locked_parent = d.doc.path_of(id).is_some_and(|mut path| {
+                    path.pop();
+                    let locks = d.doc.locks_at(&path);
+                    locks.all || locks.position
+                });
+                if locked_empty_frame && !locked_parent {
+                    if let Some(fields) = params.as_object_mut() {
+                        fields.remove("centerOnSelection");
+                    }
+                    None
+                } else {
+                    crate::frame_cmds::frame_of(&d.doc, id)
+                }
+            }),
         };
         let frame = frame_id
             .map(|id| {
@@ -418,6 +568,9 @@ impl PlaceInput {
             let [a, b, c, d, _, _] = f.transform.m;
             (a.hypot(b), c.hypot(d))
         });
+        // A frame placement is centred in the frame, rather than on the canvas selection.
+        let on_selection =
+            if frame.is_none() && params.get("centerOnSelection").and_then(Value::as_bool) == Some(true) { selection_centre(&d.doc) } else { None };
         let approve = match p.get("approveHighMemory") {
             None | Some(Value::Null) => false,
             Some(Value::Bool(b)) => *b,
@@ -431,6 +584,7 @@ impl PlaceInput {
         Ok(Self {
             name: name.to_string(),
             canvas,
+            on_selection,
             ppi: f64::from(d.doc.resolution_dpi),
             fmt: d.doc.pixel_format(),
             opts,
@@ -444,7 +598,7 @@ impl PlaceInput {
                 PlaceFile::Path(_) => Some(Arc::clone(&d.doc)),
             },
             frame,
-            params: p.clone(),
+            params,
             file,
             linked,
         })
@@ -461,6 +615,28 @@ impl PlaceInput {
     }
 }
 
+/// Why nothing can be placed into `doc`, if it can't: an Indexed Color document refuses File ›
+/// Place Embedded, Place Linked and a file dropped on its canvas (#19764).
+pub fn place_refusal(doc: &Document) -> Option<&'static str> {
+    (doc.mode == ColorMode::Indexed).then_some("Placing is not available for Indexed Color documents.")
+}
+
+/// The centre of the selection a File › Place Embedded centres the placed image on (#14102):
+/// the bounds of a hard-edged rectangle on the canvas, the selection measured. Any other
+/// selection (feathered, not rectangular, or reaching past the canvas) leaves the place centred
+/// as before, and kept.
+fn selection_centre(doc: &Document) -> Option<(f64, f64)> {
+    let sel = doc.selection.as_ref()?;
+    let b = sel.content_bounds();
+    if b.is_empty() || b.intersect(&doc.bounds()) != b || sel.default_pixel().first().is_some_and(|v| *v > 0.0) {
+        return None;
+    }
+    // Row by row, so a large selection is never read at once.
+    let n = sel.channels().max(1);
+    let hard = (b.y0..b.y1).all(|y| sel.read_region(photocraft_geom::Rect::new(b.x0, y, b.x1, y + 1)).chunks_exact(n).all(|px| px[0] >= 1.0));
+    hard.then(|| (f64::from(b.x0 + b.x1) / 2.0, f64::from(b.y0 + b.y1) / 2.0))
+}
+
 /// A place decoded, flattened and fitted, ready to be inserted by [`apply_place`].
 pub(crate) struct Prepared {
     pub(super) warnings: Vec<String>,
@@ -473,24 +649,62 @@ pub(crate) struct Prepared {
     pub(super) smart: bool,
     /// The frame the layer fills, if any (it becomes the frame's content instead of a new layer).
     pub(super) frame: Option<LayerId>,
+    /// The place was centred on the selection, which it removes in the same step.
+    pub(super) deselect: bool,
 }
 
 /// Insert the prepared layer as one undo step and report the place. Runs on the session's thread.
 pub(crate) fn apply_place(s: &mut Session, p: Prepared) -> Result<Value> {
-    let Prepared { warnings, content, layer_name, label, scale, bounds, smart, frame } = p;
+    let Prepared { warnings, content, layer_name, label, scale, bounds, smart, frame, deselect } = p;
+    let embedded_frame =
+        frame.filter(|_| matches!(&content, LayerContent::Smart(object) if matches!(&object.source, photocraft_doc::SmartSource::Embedded { .. })));
+    let label = if let Some(frame_id) = embedded_frame {
+        let filled = s.active().and_then(|st| st.doc.layer(frame_id)).and_then(Layer::children).is_some_and(|children| !children.is_empty());
+        if filled { "Replace Frame Content" } else { "Place Embedded Smart Object" }
+    } else {
+        label
+    };
+    let frame_name = embedded_frame.map(|_| format!("{layer_name} Frame"));
     let layer = Layer::new(layer_name, content);
     let id = layer.id;
     s.edit(label, move |doc, active| {
         if let Some(frame_id) = frame {
             crate::frame_cmds::put_content(doc, frame_id, layer)?;
-            *active = Some(frame_id);
+            if let Some(name) = frame_name {
+                doc.layer_mut(frame_id).ok_or(EngineError::NoLayer(frame_id))?.name = name;
+                *active = Some(id);
+            } else {
+                *active = Some(frame_id);
+            }
         } else {
-            crate::layer_place::insert_new(doc, *active, layer, crate::layer_place::Place::AutoEditable);
+            crate::layer_place::insert_new(doc, *active, layer, place_slot(doc, *active));
             *active = Some(id);
+        }
+        if deselect {
+            doc.selection = None;
         }
         Ok(())
     })?;
-    Ok(json!({"layer": id.0, "frame": frame.map(|f| f.0), "scale": scale * 100.0, "bounds": bounds, "smartObject": smart, "warnings": warnings}))
+    Ok(json!({
+        "layer": id.0,
+        "frame": frame.map(|f| f.0),
+        "scale": scale * 100.0,
+        "bounds": bounds,
+        "boundsLTRB": bounds,
+        "smartObject": smart,
+        "warnings": warnings,
+    }))
+}
+
+/// Where a placed layer goes: as a new layer that is edited right away
+/// ([`Place::AutoEditable`](crate::layer_place::Place::AutoEditable)), except that with an open
+/// group active it goes directly above the group, not inside it, as in the reference application
+/// (#14108). A closed group and documents with artboards (not measured) keep that rule.
+fn place_slot(doc: &Document, active: Option<LayerId>) -> crate::layer_place::Place {
+    let open_group = active
+        .and_then(|id| doc.layer(id))
+        .is_some_and(|l| l.frame.is_none() && matches!(&l.content, LayerContent::Group(g) if g.expanded && g.artboard.is_none()));
+    if open_group && !doc.layers.iter().any(|l| l.artboard().is_some()) { crate::layer_place::Place::Above } else { crate::layer_place::Place::AutoEditable }
 }
 
 pub(super) fn place(s: &mut Session, p: &Value, linked: bool) -> Result<Value> {

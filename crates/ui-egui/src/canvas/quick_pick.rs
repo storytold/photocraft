@@ -90,4 +90,28 @@ mod tests {
         assert!(picked && !testing::in_gesture(&app) && !app.brush_resize.active(), "neither painted nor resized the brush");
         assert_eq!(st.history.past_len(), before, "no paint stroke was recorded");
     }
+
+    /// #13054: with the Perspective Crop, the gesture picks the layer before the tool sees the
+    /// press: the selection stays and no quad or corner starts.
+    #[test]
+    fn picks_the_layer_before_the_perspective_crop() {
+        use crate::perspective_crop_ui::{pending, quad};
+        let (mut app, a) = app();
+        app.ui.tool = Tool::PerspectiveCrop;
+        app.session.execute("select.rect", json!({"x": 30, "y": 30, "width": 20, "height": 20})).unwrap();
+        let before = app.session.active().unwrap().history.past_len();
+        testing::press(&mut app, [12.0, 12.0], PICK);
+        testing::move_to(&mut app, [30.0, 40.0], PICK);
+        testing::release(&mut app, [30.0, 40.0], PICK);
+        let st = app.session.active().unwrap();
+        assert_eq!(st.active_layer, Some(a), "the layer under the pointer is picked");
+        assert!(st.doc.selection.is_some(), "the selection stays");
+        assert_eq!(st.history.past_len(), before, "no Deselect step");
+        assert!(quad(&app).is_none() && !pending(&app), "no quad, corner or drag");
+        // A plain press still starts the crop as before.
+        testing::press(&mut app, [10.0, 10.0], Modifiers::NONE);
+        testing::move_to(&mut app, [50.0, 50.0], Modifiers::NONE);
+        testing::release(&mut app, [50.0, 50.0], Modifiers::NONE);
+        assert!(quad(&app).is_some(), "a plain drag still makes the quad");
+    }
 }
