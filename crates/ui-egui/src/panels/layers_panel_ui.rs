@@ -194,9 +194,13 @@ pub(crate) fn panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
         command("layer.renameLayer"),
         if any_hidden { keyed(CommandRef::new("layer.showLayers"), "layer.hideLayers") } else { command("layer.hideLayers") },
         PanelRow::Separator,
-        command("layer.new.artboard"),
-        PanelRow::Separator,
     ]);
+    // The reference's Harmonize (#19634) follows the Hide block on one pixel layer or smart object (not the Background).
+    let single = st.is_some_and(|st| st.selected_layers().len() == 1);
+    if !background_active && active.is_some_and(|l| crate::layer_menu_ui::offers_blend_into_scene(l, !single)) {
+        rows.extend([command(photocraft_engine::layer_menu_cmds::blend_into_scene::ID), PanelRow::Separator]);
+    }
+    rows.extend([command("layer.new.artboard"), PanelRow::Separator]);
     let words = Env::of_root(app.ctx()).words::<LayersPanelWords>();
     rows.extend(craft::layers::ui::panel::panel_rows(&words));
     rows

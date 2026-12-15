@@ -58,3 +58,7 @@ mod layer_from_background_access_key_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "group_from_layers_access_key_tests.rs"]
 mod group_from_layers_access_key_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "submenu_access_key_runs_entry_tests.rs"]
+mod submenu_access_key_runs_entry_tests;
