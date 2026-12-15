@@ -1564,9 +1564,9 @@ fn svg_update_keeps_inline_and_builtin_smart_filters_working() {
 
 /// Distinguish filesystem parameters from descriptions of inline vector paths.
 fn documents_filesystem_path_params(id: &str, params: &str) -> bool {
-    // These commands return settings or installed-profile paths; they do not accept a host
-    // filesystem path as an automation input.
-    if matches!(id, "prefs.get" | "prefs.reset" | "edit.installedProfiles") {
+    // These commands return settings, installed-profile or saved preset set paths; they do not
+    // accept a host filesystem path as an automation input.
+    if matches!(id, "prefs.get" | "prefs.reset" | "edit.installedProfiles" | "tool.presets.list") {
         return false;
     }
     // These registry descriptions refer to document vector paths, not host files.
