@@ -134,3 +134,10 @@ mod tooltips_off_tests;
 mod export_page_tests;
 #[cfg(test)]
 mod grid_unit_conversion_tests;
+
+#[cfg(test)]
+mod search_escape_tests;
+#[cfg(test)]
+mod search_field_place_tests;
+#[cfg(test)]
+mod search_suggestion_keys_tests;
