@@ -162,16 +162,16 @@ fn delete_on_a_selected_stop_and_the_canvas_color_picker_record_their_states() {
     });
 }
 
-/// Insert and the arrows were not measured: their `Set` events keep the name they had.
+/// Insert was not measured: its `Set` keeps the name it had. The arrows turn the gradient (#18678).
 #[test]
-fn insert_and_the_arrow_keys_keep_edit_gradient_fill() {
+fn insert_keeps_edit_gradient_fill_and_an_arrow_records_its_turn() {
     let (mut app, _) = small_document();
     let on_line = along(&mut app, 1.0 / 3.0);
     let at = above(&mut app, on_line, 15.0);
     press(&mut app, at, Modifiers::NONE);
     release(&mut app, at, Modifiers::NONE);
     assert_eq!(stops(&mut app), 3);
-    records(&mut app, "Edit Gradient Fill", |app| key(app, egui::Key::ArrowRight, Modifiers::NONE));
+    records(&mut app, "Change gradient angle", |app| key(app, egui::Key::ArrowRight, Modifiers::NONE));
     records(&mut app, "Edit Gradient Fill", |app| key(app, egui::Key::Insert, Modifiers::NONE));
     assert_eq!(stops(&mut app), 4, "Insert added a stop");
 }

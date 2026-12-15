@@ -465,6 +465,8 @@ pub enum Gesture {
     MoveColorStop,
     DeleteColorStop,
     ChangeColorSpread,
+    /// Left or Right on the live gradient, which turns it about its start (#18678).
+    ChangeGradientAngle,
     ChangeStopColor,
     /// A drag of the opacity slider of the task bar's stop circle (#19546).
     ChangeOpacityStopOpacity,
@@ -474,8 +476,16 @@ pub enum Gesture {
 
 impl Gesture {
     /// The History gestures accepted by the gradient settings command.
-    const SET_GESTURES: [Self; 7] =
-        [Self::MoveEndpoint, Self::MoveGradient, Self::NewColorStop, Self::MoveColorStop, Self::DeleteColorStop, Self::ChangeColorSpread, Self::Redraw];
+    const SET_GESTURES: [Self; 8] = [
+        Self::MoveEndpoint,
+        Self::MoveGradient,
+        Self::NewColorStop,
+        Self::MoveColorStop,
+        Self::DeleteColorStop,
+        Self::ChangeColorSpread,
+        Self::ChangeGradientAngle,
+        Self::Redraw,
+    ];
 
     /// The gesture's `gesture` param and the name of the History state it records (the reference application's),
     /// the one place that lists them.
@@ -487,6 +497,7 @@ impl Gesture {
             Self::MoveColorStop => ("moveColorStop", "Move color stop"),
             Self::DeleteColorStop => ("deleteColorStop", "Delete color stop"),
             Self::ChangeColorSpread => ("changeColorSpread", "Change gradient color spread"),
+            Self::ChangeGradientAngle => ("changeGradientAngle", "Change gradient angle"),
             Self::ChangeStopColor => ("changeStopColor", "Change color stop color"),
             Self::ChangeOpacityStopOpacity => ("changeOpacityStopOpacity", "Change opacity stop opacity"),
             Self::Redraw => ("redraw", "Redraw gradient"),
@@ -761,7 +772,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Edit Gradient Fill",
             menu: &[],
             shortcut: None,
-            params: r##"{"layer":id?,"from":[x,y]?,"to":[x,y]?,"style":"linear|radial|angle|reflected|diamond"?,"angle":deg?,"scale":%?,"offset":[x%,y%]?,"reverse":bool?,"dither":bool?,"align":bool?,"stops":[[t,"#rrggbb"|"#rrggbbaa"|[r,g,b,a]|"foreground"|"background"],…]?,"transparency":[[t,0..100],…]?,"midpoints":[0.05..0.95 per segment]?,"method":"classic|perceptual|linear|smooth"?,"smoothness":0..100? (Photoshop's interpolation: stops, midpoints and transparency are then baked into the rendered gradient; classic with 0 renders them as they are),"gesture":"moveEndpoint|moveGradient|newColorStop|moveColorStop|deleteColorStop|changeColorSpread|redraw"?} → the gradient (see gradient.fill.get); `gesture` names the canvas gesture and so its History state, as the reference names it; without it the state is Edit Gradient Fill, and a `changeColorSpread` or `moveColorStop` records a state even where the gradient is unchanged"##,
+            params: r##"{"layer":id?,"from":[x,y]?,"to":[x,y]?,"style":"linear|radial|angle|reflected|diamond"?,"angle":deg?,"scale":%?,"offset":[x%,y%]?,"reverse":bool?,"dither":bool?,"align":bool?,"stops":[[t,"#rrggbb"|"#rrggbbaa"|[r,g,b,a]|"foreground"|"background"],…]?,"transparency":[[t,0..100],…]?,"midpoints":[0.05..0.95 per segment]?,"method":"classic|perceptual|linear|smooth"?,"smoothness":0..100? (Photoshop's interpolation: stops, midpoints and transparency are then baked into the rendered gradient; classic with 0 renders them as they are),"gesture":"moveEndpoint|moveGradient|newColorStop|moveColorStop|deleteColorStop|changeColorSpread|changeGradientAngle|redraw"?} → the gradient (see gradient.fill.get); `gesture` names the canvas gesture and so its History state, as the reference names it; without it the state is Edit Gradient Fill, and a `changeColorSpread` or `moveColorStop` records a state even where the gradient is unchanged"##,
             enabled: has_gradient_fill,
             run: set,
             journal: true,

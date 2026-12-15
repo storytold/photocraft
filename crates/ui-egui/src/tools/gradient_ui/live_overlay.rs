@@ -174,7 +174,8 @@ fn set_params(layer: LayerId, value: &LineGradient, gesture: Option<cmds::Gestur
 /// act on: a drag of a midpoint is that gesture even where it leaves the gradient as it was. A `Set` is a key, or a
 /// click beside the line that adds a stop (`clicked`: the pass has a pointer press or release). Only that click and Delete
 /// or Backspace on a stop were measured, so any other `Set` (Insert and Cmd/Ctrl+Enter add a stop, the arrows move a
-/// part) is `None`, as is an edit that is none of the gestures; its state keeps the name it had.
+/// picked midpoint) is `None`, as is an edit that is none of the gestures; its state keeps the name it had. An arrow's
+/// turn is named by the caller.
 fn gesture(event: &EditEvent<LineGradient>, picked: Option<LinePart>, clicked: bool) -> Option<cmds::Gesture> {
     let (before, after, dragged) = match event {
         EditEvent::Commit { before, after, .. } => (before.same()?, after, true),
@@ -305,6 +306,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect, host: CanvasH
     // A colour stop dragged 100 px off the line, or past an end, is removed (#17498); a Shift-drag from a handle, the
     // line or a stop draws a new Gradient Fill layer instead of editing this one (#17500).
     overlay = overlay.tear_off_distance(TEAR_OFF).shift_draws_line();
+    // Left and Right turn the gradient about its start, 1 degree (15 with Shift), and Up and Down do nothing (#18678).
+    overlay = overlay.arrows_turn();
     let clicked = ui.input(|i| i.pointer.any_pressed() || i.pointer.any_released());
     let out = overlay.show_at(ui, at);
     new_line(app, ui, out.line_draw.as_ref());
@@ -349,8 +352,13 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect, host: CanvasH
     let events = &out.edit.events;
     match events.ended() {
         Some(event @ (EditEvent::Commit { after, .. } | EditEvent::Set { after, .. })) => {
-            // The gestures name colour stops: an edit of the opacity stops records Edit Gradient Fill (not measured).
-            let gesture = if opacity { None } else { gesture(event, out.picked, clicked) };
+            // An arrow's turn is Change gradient angle (#18678). The other gestures name colour stops: an edit of the
+            // opacity stops records Edit Gradient Fill (not measured).
+            let gesture = match (out.turned, opacity) {
+                (true, _) => Some(cmds::Gesture::ChangeGradientAngle),
+                (false, true) => None,
+                (false, false) => gesture(event, out.picked, clicked),
+            };
             if let Err(error) = app.run(cmds::SET, set_params(layer.id, &unview(after), gesture)) {
                 app.ui.status = error;
                 app.ui.status_error = true;
@@ -395,3 +403,7 @@ mod canvas_alt_stop_color_tests;
 #[cfg(test)]
 #[path = "canvas_radial_handles_tests.rs"]
 mod canvas_radial_handles_tests;
+
+#[cfg(test)]
+#[path = "canvas_arrow_rotate_tests.rs"]
+mod canvas_arrow_rotate_tests;
