@@ -27,18 +27,21 @@ use crate::panels::brush_panel::brushes::BrushKey;
 
 pub use color_panel::ColorPanelState;
 pub use panel_state::{CurvesEditorState, PointCurveDrag, PointCurveState};
-pub use text_edit::{StyledTextClipboard, TextEdit, TypeInsertionStyle, TypeTransform};
+pub use text_edit::{MaskSelectionMode, StyledTextClipboard, TextEdit, TypeInsertionStyle, TypeTransform};
 pub use tool::Tool;
 pub use tool_options::{
-    GenerativeMode, GenerativeProcessing, ObjectFinderMode, OverlayShow, QuickSelectionMode, RemoveGenerative, SampleAllLayers, SelectionOverlayColor,
-    ToolOptions,
+    GenerativeMode, GenerativeProcessing, ObjectFinderMode, OverlayShow, QuickSelectionMode, REMOVE_OVERLAY_COLOR, REMOVE_OVERLAY_OPACITY, RemoveGenerative,
+    SampleAllLayers, SelectionOverlayColor, ToolOptions,
 };
 use tool_options::{default_brush_tool, yes};
 pub use transform::{CamTransform, ContentAwareOptions, DocMap, Extras, FreeTransform, MadeLayer, Placed, SessionWarp, placed_state};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Panels {
+    /// A save without this flag shows the bar, as one that holds only the task bar's fields does (#20163).
+    #[serde(default = "yes")]
     pub options_bar: bool,
+    #[serde(default = "yes")]
     pub status_bar: bool,
     /// The title bar with the in-window menus. An app that embeds PhotoCraft's UI and draws its own
     /// bar can hide it; the caption buttons of a custom title bar go with it.
@@ -204,6 +207,151 @@ impl Default for View {
     }
 }
 
+/// One view of a document: a tab, a pane or a floating window of `app.ui.document_windows`. View 0 is the document's
+/// first view; Window › Arrange › New Window opens the next (#16893). Two views of one document scroll and zoom apart
+/// and show the same pixels. View 0 serialises as the bare document id, as the groups held before views had keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ViewKey {
+    pub doc: DocId,
+    pub view: u32,
+}
+
+impl ViewKey {
+    /// Document `doc`'s first view.
+    pub fn first(doc: DocId) -> Self {
+        Self { doc, view: 0 }
+    }
+}
+
+/// `ViewKey`'s serialised forms: a bare document id for view 0, else both fields.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum ViewKeyRepr {
+    First(DocId),
+    Other { doc: DocId, view: u32 },
+}
+
+impl Serialize for ViewKey {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if self.view == 0 { ViewKeyRepr::First(self.doc) } else { ViewKeyRepr::Other { doc: self.doc, view: self.view } }.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for ViewKey {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match ViewKeyRepr::deserialize(deserializer)? {
+            ViewKeyRepr::First(doc) => Self::first(doc),
+            ViewKeyRepr::Other { doc, view } => Self { doc, view },
+        })
+    }
+}
+
+/// The documents' views besides `UiState::views`. `views[i]` holds document `i`'s front view, the one of the tab or
+/// window last made active, so the Navigator, the status bar, the View menu and the tools follow the active tab; the
+/// document's other views wait here under their keys. Activating another view of a document swaps the two.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(from = "ExtraViewsRepr")]
+pub struct ExtraViews {
+    /// The views that are not their document's front view.
+    #[serde(default)]
+    others: Vec<(ViewKey, View)>,
+    /// The documents whose front view is not view 0, with the front view's number.
+    #[serde(default)]
+    fronts: Vec<(DocId, u32)>,
+    /// The number the next new view takes: numbers are not given out again, so a canvas id never names two views.
+    #[serde(default)]
+    next: u32,
+}
+
+/// `ExtraViews` as saved: a `next` written before it was kept, or edited by hand, may not be past every view it holds.
+#[derive(Deserialize)]
+struct ExtraViewsRepr {
+    #[serde(default)]
+    others: Vec<(ViewKey, View)>,
+    #[serde(default)]
+    fronts: Vec<(DocId, u32)>,
+    #[serde(default)]
+    next: u32,
+}
+
+impl From<ExtraViewsRepr> for ExtraViews {
+    fn from(repr: ExtraViewsRepr) -> Self {
+        let mut views = Self { others: repr.others, fronts: repr.fronts, next: repr.next };
+        let held: Vec<u32> = views.others.iter().map(|(key, _)| key.view).chain(views.fronts.iter().map(|(_, view)| *view)).collect();
+        views.reserve(held);
+        views
+    }
+}
+
+impl ExtraViews {
+    /// Numbers the next new view after each of `views`, so [`Self::mint`] never gives out a number a view holds.
+    pub(crate) fn reserve(&mut self, views: impl IntoIterator<Item = u32>) {
+        for view in views {
+            self.next = self.next.max(view.saturating_add(1));
+        }
+    }
+
+    /// The key of document `doc`'s front view.
+    pub fn front(&self, doc: DocId) -> ViewKey {
+        let view = self.fronts.iter().find(|(d, _)| *d == doc).map_or(0, |(_, v)| *v);
+        ViewKey { doc, view }
+    }
+
+    /// Makes `key` its document's front view. The views themselves are the caller's to swap.
+    pub(crate) fn set_front(&mut self, key: ViewKey) {
+        self.fronts.retain(|(d, _)| *d != key.doc);
+        if key.view != 0 {
+            self.fronts.push((key.doc, key.view));
+        }
+    }
+
+    /// The view kept for `key`, which is not its document's front view.
+    pub fn get(&self, key: ViewKey) -> Option<&View> {
+        self.others.iter().find(|(k, _)| *k == key).map(|(_, v)| v)
+    }
+
+    pub fn get_mut(&mut self, key: ViewKey) -> Option<&mut View> {
+        self.others.iter_mut().find(|(k, _)| *k == key).map(|(_, v)| v)
+    }
+
+    /// Keeps `view` for `key`, replacing any view kept for it.
+    pub fn insert(&mut self, key: ViewKey, view: View) {
+        match self.get_mut(key) {
+            Some(slot) => *slot = view,
+            None => self.others.push((key, view)),
+        }
+    }
+
+    /// Drops and returns the view kept for `key`.
+    pub fn remove(&mut self, key: ViewKey) -> Option<View> {
+        let at = self.others.iter().position(|(k, _)| *k == key)?;
+        Some(self.others.remove(at).1)
+    }
+
+    /// A key for a new view of `doc`, numbered after every view given out before.
+    pub(crate) fn mint(&mut self, doc: DocId) -> ViewKey {
+        let view = self.next.max(1);
+        self.next = view.saturating_add(1);
+        ViewKey { doc, view }
+    }
+
+    /// Forgets the views of the documents not in `ids` (closed documents).
+    pub(crate) fn retain_documents(&mut self, ids: &[DocId]) {
+        self.others.retain(|(k, _)| ids.contains(&k.doc));
+        self.fronts.retain(|(d, _)| ids.contains(d));
+    }
+
+    /// Every kept view with its key.
+    pub fn iter(&self) -> impl Iterator<Item = &(ViewKey, View)> {
+        self.others.iter()
+    }
+
+    /// Every kept view with its key, to edit.
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut (ViewKey, View)> {
+        self.others.iter_mut()
+    }
+}
+
 /// An extra OS window showing a document ("Window → Arrange → New Window for Document").
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DocWindow {
@@ -286,6 +434,12 @@ pub struct UiState {
     /// Font for subsequent typing at this caret, separate from existing character runs.
     #[serde(default)]
     pub type_insertion_style: Option<TypeInsertionStyle>,
+    /// Explicit horizontal new-type sizes, keyed by each open tracked document source (not its saved ID).
+    #[serde(skip)]
+    pub type_size_overrides: HashMap<u64, f32>,
+    /// Last explicit writer of the shared Type size, separate from the currently active tab.
+    #[serde(skip)]
+    pub type_size_default_choice: Option<(u64, f32)>,
     /// Tool to restore when an inline type edit session commits or cancels (e.g. Move tool, #1132).
     #[serde(skip)]
     pub text_edit_return_tool: Option<Tool>,
@@ -409,6 +563,11 @@ pub struct UiState {
     /// Work Path changes.
     #[serde(default)]
     pub hidden_work_path: Option<(u64, photocraft_doc::Path)>,
+    /// The document and its revision right after a Freeform Pen stroke changed its Work Path,
+    /// until ↩ deselects it (#12833). Another document's ↩, or one after any later change
+    /// (Undo, Redo, another edit), leaves it alone.
+    #[serde(skip)]
+    pub freeform_enter_ready: Option<(photocraft_doc::DocId, u64)>,
     /// The active document's Layers panel filter: what it filters by (kind, name, effect, mode,
     /// attribute, colour, smart object) and each type's value (#5048, #5898, #10880, #10881). Each open
     /// document has its own, kept in `layer_filters` while another is active (#10877); not saved.
@@ -476,19 +635,21 @@ pub struct UiState {
     #[serde(default)]
     pub view: crate::view_cmds::ViewOptions,
     pub panels: Panels,
-    /// Views per open document (index-aligned with the session's documents).
+    /// Views per open document (index-aligned with the session's documents): each document's front view, the one of
+    /// its active tab or window ([`ExtraViews::front`]).
     pub views: Vec<View>,
     pub windows: Vec<DocWindow>,
     /// The document groups: the docked ones the document area tiles and the floating windows,
-    /// each with its tabs and the document it shows.
+    /// each with its tabs and the view of a document it shows. A document's second view (Window › Arrange › New
+    /// Window) is a tab or window of its own.
     #[serde(default)]
-    pub document_windows: DocumentWindows<DocId>,
+    pub document_windows: DocumentWindows<ViewKey>,
     /// The divider positions of the document area's tiled groups.
     #[serde(default)]
     pub split_at: SplitAt,
-    /// A New Window's own view, keyed by its group id; a group without one shows its document's view.
+    /// The documents' views other than their front ones, and which view is in front.
     #[serde(default)]
-    pub window_views: HashMap<u64, View>,
+    pub extra_views: ExtraViews,
     /// The theme on screen, taken from the preferences and the suite each frame.
     #[serde(skip)]
     pub theme: crate::theme::AppTheme,
@@ -622,6 +783,8 @@ impl Default for UiState {
             focus_brush_opacity: false,
             type_insertion_style: None,
             styled_text_clipboard: None,
+            type_size_overrides: HashMap::new(),
+            type_size_default_choice: None,
             text_edit_return_tool: None,
             type_transform: None,
             type_transform_pivot: None,
@@ -680,12 +843,13 @@ impl Default for UiState {
             type_path_geometry_cache: Default::default(),
             selected_path: None,
             hidden_work_path: None,
+            freeform_enter_ready: None,
             panels: Panels::default(),
             views: Vec::new(),
             windows: Vec::new(),
             document_windows: DocumentWindows::default(),
             split_at: SplitAt::default(),
-            window_views: HashMap::new(),
+            extra_views: ExtraViews::default(),
             theme: crate::theme::AppTheme::default(),
             palette: Default::default(),
             docking: default_docking(),

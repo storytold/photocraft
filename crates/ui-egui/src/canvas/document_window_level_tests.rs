@@ -164,7 +164,7 @@ fn floating_document_windows_stay_shown_under_a_menu_of_the_main_window() {
         app.sync_views();
         let document = app.session.documents()[0].doc.id;
         let rect = Rect::from_min_size(Pos2::new(300.0, 200.0), egui::vec2(500.0, 400.0));
-        assert!(app.ui.document_windows.float(&document, rect).is_some(), "the document floats");
+        assert!(app.ui.document_windows.float(&crate::state::ViewKey::first(document), rect).is_some(), "the document floats");
         app
     });
     h.run_steps(8);

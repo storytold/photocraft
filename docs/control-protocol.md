@@ -264,7 +264,7 @@ still checks each nested command's automation permissions.
 
 UI-level commands (`view.zoomIn`, `window.theme.pro`, `edit.search`, …) are also accepted by `engine.execute` and `ui.menu.invoke`.
 
-Commands that read or write files by path, instead of through the automation roots, are refused with "automation command `…` uses ambient filesystem paths and is disabled; use capability-scoped document methods". That covers every `file.*` command except `file.new`, the `file.close*` commands and a few path-free ones such as `file.fileInfo`, so `file.open`, `file.save`, `file.saveAs` and `file.saveACopy` always fail here: open and save with `app.open` / `app.save`. Path parameters of other commands (`layer.exportAs {path}`, `filter.distort.displace {mapPath}`, preset imports, and plug-in install/reload) are refused the same way. `prefs.set` rejects whole-preference updates and file-backed sections (`colorSettings`, `scriptEvents`, `historyLog`, `plugIns` and `scratchDisks`) so automation cannot configure ambient file access indirectly. The desktop app also refuses `image.mode.*`, which can load the colour profiles set in its preferences. The rules are in `crates/automation/src/workspace.rs`.
+Commands that read or write files by path, instead of through the automation roots, are refused with "automation command `…` uses ambient filesystem paths and is disabled; use capability-scoped document methods". That covers every `file.*` command except `file.new`, the `file.close*` commands and a few path-free ones such as `file.fileInfo`, so `file.open`, `file.save`, `file.saveAs` and `file.saveACopy` always fail here: open and save with `app.open` / `app.save`. Path parameters of other commands (`layer.exportAs {path}`, `filter.distort.displace {mapPath}`, preset imports, and plug-in install/reload) are refused the same way. `prefs.set` rejects whole-preference updates and file-backed sections (`colorSettings`, `scriptEvents`, `historyLog`, `plugIns` and `scratchDisks`) so automation cannot configure ambient file access indirectly. Image › Mode conversions run on the desktop too, but never read a colour profile from a file: a `profile` path is refused, and `image.mode.rgb`, `image.mode.grayscale` and `image.mode.cmyk` without a `profile` (or with `working`/`default`) are refused when Color Settings sets that working space to an `.icc` file rather than a built-in profile, as is `image.mode.indexedColor` with a `foreground` or `background` matte when the working RGB is one (pass the matte as `#rrggbb`); a document with no embedded profile is taken in Color Settings' working space of its mode, so on an untagged RGB or Grayscale document (and an untagged Indexed Color one going back to RGB) those conversions and mattes are refused too when that working space is an `.icc` file, until a built-in profile is assigned with `edit.assignProfile`; pass a built-in id of the target mode to convert regardless of the user's settings, such as `srgb` or `adobe-rgb-compat` (RGB), `dot-gain-20-compat` or `sgray` (Grayscale) and `coated-cmyk` (CMYK); `edit.profileInfo` lists them. The rules are in `crates/automation/src/workspace.rs`.
 
 Embedded Smart Objects can be opened with `layer.smartObjects.editContents {layer?}` or
 unpacked with `layer.smartObjects.convertToLayers {layer?}`. This includes Photoshop sources
@@ -429,8 +429,9 @@ guides and their intersections, using the actual corner even when its handle is 
 Guide targets are excluded when Guides, Canvas Guides or Extras is hidden, for all snapping gestures.
 Ctrl/Cmd corner distortion in Free Transform does the same with its enabled snap targets. Holding
 Ctrl disables snapping for other gestures; Ctrl used for an allowed corner distortion keeps snapping.
-When dragging a new Horizontal Type paragraph box, only the moving corner snaps. The tool reads Ctrl
-at the initial press and uses the raw drag distance to distinguish paragraph boxes from point text.
+When dragging a new Horizontal Type paragraph box, only the moving corner snaps, using the raw drag
+distance to distinguish paragraph boxes from point text; holding Ctrl during the drag suspends
+snapping, while Cmd/Ctrl at the initial press invokes the Move stand-in once no text session is open.
 With View › Show › Smart Guides on, the Move tool also snaps to other layers and draws
 magenta alignment lines. `ui.pointer` drives the same code, so agents get identical results.
 
@@ -473,6 +474,13 @@ How each MCP tool maps onto control methods in bridge mode:
 | `ui_menu_invoke {id}` | `ui.menu.invoke` |
 | `ui_set {fields}` | `ui.set` |
 | `control_call {method, params}` | any method, passed through unchanged |
+
+The `photocraft://document` resource reads the active document. Discover `photocraft://document/{index}`
+through `resources/templates/list` to read any open document as the same JSON without activating it.
+Use the zero-based `index` from `session_list`. Indices follow the current tab order, so refresh the
+list after tabs are reordered or closed. Resource reads are live. PhotoCraft does not advertise
+resource subscriptions because tab indices can be reused and the desktop bridge does not provide
+document-change notifications. Read the resource again for an updated snapshot.
 
 Bridge previews capture the app window. Passing `index` is an error. Headless `render_preview`
 supports `index` without changing the active document. MCP lists only `render_preview`, and

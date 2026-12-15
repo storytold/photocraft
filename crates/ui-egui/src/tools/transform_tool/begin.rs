@@ -176,7 +176,7 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     let fit_unfiltered_pixels =
         entry != Entry::Frame && !frame_only && matches!(&layer.content, LayerContent::Smart(smart) if has_rendered_smart_filters(smart));
     // With a selection the box is the selection's (#5297).
-    let ink = photocraft_engine::transform_cmds::transform_frame(&doc, layer);
+    let ink = photocraft_engine::transform_cmds::content_frame(&doc, layer);
     if ink.is_empty() && !fit_unfiltered_pixels {
         // A Solid Color or Pattern fill layer has no pixels of its own, so with nothing selected
         // its box comes from the mask: none for a reveal-all mask, which the reference answers
@@ -237,6 +237,7 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
         content_aware: None,
         placed: placed.map(|(_, _, p)| p),
         free_transform_warp: false,
+        canvas_focus_pending: true,
     };
     let max_side = texture_limit(app, ctx);
     let source = doc.clone();
@@ -436,6 +437,7 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
         content_aware: None,
         placed: None,
         free_transform_warp: false,
+        canvas_focus_pending: true,
     };
     let max_side = texture_limit(app, ctx);
     let source = doc.clone();
@@ -633,6 +635,7 @@ pub(crate) fn begin_content_aware(
         content_aware: Some(Default::default()),
         placed: None,
         free_transform_warp: false,
+        canvas_focus_pending: false,
     });
     Ok(())
 }
@@ -721,6 +724,7 @@ fn begin_lone(
         content_aware: None,
         placed: None,
         free_transform_warp: false,
+        canvas_focus_pending: true,
     };
     let max_side = texture_limit(app, ctx);
     let source = doc.clone();
@@ -785,6 +789,7 @@ fn open_path_box(app: &mut PhotocraftApp, params: serde_json::Value, path: photo
         content_aware: None,
         placed: None,
         free_transform_warp: false,
+        canvas_focus_pending: false,
     });
     Ok(())
 }
@@ -847,6 +852,7 @@ pub fn begin_selection(app: &mut PhotocraftApp, _ctx: &egui::Context) -> Result<
         content_aware: None,
         placed: None,
         free_transform_warp: false,
+        canvas_focus_pending: false,
     });
     Ok(())
 }

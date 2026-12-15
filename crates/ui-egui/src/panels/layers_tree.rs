@@ -411,6 +411,10 @@ impl LayerTree for PhotoLayers {
         locks.artboard = l.locks.artboard;
         locks.all = l.locks.all;
         info.locks = locks;
+        // Keep the header's lock buttons on the layer's own flags. The row separately shows
+        // the locks supplied by any enclosing group, including above an unlocked subgroup.
+        info.inherited_lock = index.parent(*id).is_some_and(|parent| doc.effective_locks(parent).any());
+        info.description = info.inherited_lock.then(|| tl!("Locked by group").to_string());
         info.background = doc.is_background(l.id);
         info.renamable = !info.background;
         info.clipped = l.clipped;
@@ -430,8 +434,9 @@ impl LayerTree for PhotoLayers {
         let blended = self.live_layer(l);
         info.advanced_blending = blended.excluded_channels != 0 || blended.advanced != Default::default() || !blended.blend_if.is_default();
         if let LayerContent::Smart(sm) = &l.content {
-            info.smart = Some(match sm.source {
-                photocraft_doc::SmartSource::Linked { .. } => SmartSource::Linked,
+            // A file embedded in an opened PSD keeps its uuid as a `Linked` path: it reads as embedded (#23667).
+            info.smart = Some(match &sm.source {
+                photocraft_doc::SmartSource::Linked { path } if !self.psd_embedded.contains(path) => SmartSource::Linked,
                 _ => SmartSource::Embedded,
             });
             info.has_smart_filters = !sm.smart_filters.is_empty();
@@ -627,7 +632,16 @@ impl LayerTree for PhotoLayers {
             (adjustments, styles)
         });
         footer.adjustment_menu = adjustments;
-        footer.style_menu = styles;
+        // The ten effect entries are check items, ticked when the active layer already has that effect, like the
+        // fx-badge menu on the layer's own row.
+        let has = |kind: &str| active.is_some_and(|l| l.effects.items.iter().any(|e| photocraft_engine::layer_style::kind_of(e) == kind));
+        footer.style_menu = styles
+            .into_iter()
+            .map(|entry| match entry.value().filter(|k| crate::layer_style::KINDS.iter().any(|(c, _)| c == *k)).map(|k| has(k)) {
+                Some(on) => entry.checked(on),
+                None => entry,
+            })
+            .collect();
         footer
     }
 
@@ -1575,6 +1589,10 @@ mod layers_row_menu_adjustment_entries_tests;
 #[cfg(test)]
 #[path = "layers_indexed_lock_row_tests.rs"]
 mod layers_indexed_lock_row_tests;
+
+#[cfg(test)]
+#[path = "layers_inherited_lock_icon_tests.rs"]
+mod layers_inherited_lock_icon_tests;
 
 #[cfg(test)]
 #[path = "../layers_thumbnail_transparency_grid_tests.rs"]
