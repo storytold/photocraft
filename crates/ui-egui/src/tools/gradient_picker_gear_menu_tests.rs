@@ -172,7 +172,11 @@ fn the_picker_opens_in_small_thumbnail_and_each_view_changes_how_it_shows_the_pr
     }
     assert!(shown["Large List"].height() > shown["Small List"].height(), "Large List has taller rows than Small List");
     assert!(shown["Small List"].height() >= shown["Text Only"].height(), "Text Only has no room for a thumbnail");
-    assert_ne!(h.state().ui.presets_ui.browsers.get("gradients").map(|state| state.view), Some(craft::ui::patterns::presets::PresetView::List), "the panel keeps its own view");
+    assert_ne!(
+        h.state().ui.presets_ui.browsers.get("gradients").map(|state| state.view),
+        Some(craft::ui::patterns::presets::PresetView::List),
+        "the panel keeps its own view"
+    );
 }
 
 #[test]
