@@ -126,18 +126,18 @@ fn only_zip_channels_pay_for_a_whole_plane() {
     for (compression, expected) in
         [(Some(Compression::Zip), 1000), (Some(Compression::ZipPrediction), 1000), (Some(Compression::Rle), 0), (Some(Compression::Raw), 0), (None, 0)]
     {
-        assert_eq!(whole_plane_bytes(Some(&channel(compression, None)), 1000), expected, "{compression:?}");
+        assert_eq!(whole_plane_bytes(Some(&channel(compression, None)), 1000, false), expected, "{compression:?}");
         // Left in the source, a ZIP channel also reads its encoded bytes in; others are banded.
-        assert_eq!(whole_plane_bytes(Some(&channel(compression, source(77))), 1000), if expected > 0 { 1077 } else { 0 }, "{compression:?}");
+        assert_eq!(whole_plane_bytes(Some(&channel(compression, source(77))), 1000, false), if expected > 0 { 1077 } else { 0 }, "{compression:?}");
     }
-    assert_eq!(whole_plane_bytes(None, 1000), 0, "a missing channel pays nothing");
+    assert_eq!(whole_plane_bytes(None, 1000, false), 0, "a missing channel pays nothing");
 }
 
 #[test]
 fn a_band_read_from_the_source_pays_for_its_encoded_bytes() {
     let source = |len: u64| Some(craft_psd::Stored { source: craft_psd::Source::new(vec![0; 4]), offset: 0, len });
     let channel = |compression, stored| craft_psd::layer::ChannelData { stored, ..craft_psd::layer::ChannelData::new(0, compression, Vec::new()) };
-    let input = |compression, stored, psb| band_input_bytes(Some(&channel(Some(compression), stored)), 256, 4000, psb);
+    let input = |compression, stored, psb| band_input_bytes(Some(&channel(Some(compression), stored)), 256, 4000, psb, false);
     assert_eq!(input(Compression::Rle, None, false), 0, "a band in memory is borrowed");
     assert_eq!(input(Compression::Rle, source(10_000_000), false), 10_000_000, "the channel's length bounds the span");
     // Rows padded to the largest byte count a PSD row can declare.
@@ -147,7 +147,7 @@ fn a_band_read_from_the_source_pays_for_its_encoded_bytes() {
     assert_eq!(input(Compression::Zip, source(1 << 30), false), 0, "a ZIP channel pays its whole plane instead");
     assert_eq!(input(Compression::Unknown(9), source(1 << 30), false), 1 << 30, "read in whole before it is refused");
     assert_eq!(input(Compression::Unknown(9), None, false), 0);
-    assert_eq!(band_input_bytes(None, 256, 4000, false), 0);
+    assert_eq!(band_input_bytes(None, 256, 4000, false, false), 0);
 }
 
 #[test]

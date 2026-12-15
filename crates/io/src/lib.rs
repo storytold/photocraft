@@ -1520,7 +1520,7 @@ fn export_stages_with_renderer(
 /// high-memory approval or refuses the file.
 fn psd_reopen_memory_warning(file: &craft_psd::PsdFile) -> Option<String> {
     let kind = if file.written_version().is_psb() { "PSB" } else { "PSD" };
-    let Ok(est) = psd_budget::estimate(file) else {
+    let Ok(est) = psd_budget::estimate_reopen(file) else {
         return Some(format!("reopening this {kind} may exceed PhotoCraft's pixel memory limit"));
     };
     let budget = memory::resolve_budget_with_scratch(memory::MemorySnapshot::current(), None, est.tile_bytes.min(est.total_bytes));
@@ -2077,5 +2077,19 @@ mod tests {
                 assert!(matches!(super::import("topper.psd", &refused.bytes), Err(super::IoError::PsdImportBudget { .. })));
             });
         });
+
+        // Non-staged export keeps channel bytes in memory (`stored: None`), whereas reopening from
+        // a file source assigns `stored: Some(..)` and adds encoded band-input bytes to workspace.
+        // `estimate_reopen` must match the source-based reopen estimate so the warning fires
+        // whenever source-based reopen crosses the automatic limit.
+        let psd_file = super::psd_export::document_to_psd(&doc).expect("PSD export model");
+        assert!(psd_file.layers().iter().all(|l| l.channels.iter().all(|c| c.stored.is_none())), "small export stays non-staged");
+        let est_in_memory = super::psd_budget::estimate(&psd_file).expect("in-memory estimate");
+        let est_reopen = super::psd_budget::estimate_reopen(&psd_file).expect("reopen estimate");
+        let bytes = psd_file.to_bytes().expect("serialize PSD");
+        let reopened = craft_psd::PsdFile::from_source(craft_psd::Source::new(bytes)).expect("source-based parse");
+        let est_source = super::psd_budget::estimate(&reopened).expect("source-based estimate");
+        assert_eq!(est_reopen, est_source, "estimate_reopen must match source-based reopen preflight");
+        assert!(est_reopen.total_bytes > est_in_memory.total_bytes, "reopen estimate includes encoded band-input buffers");
     }
 }

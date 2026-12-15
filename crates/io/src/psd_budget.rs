@@ -130,9 +130,12 @@ fn mul(a: u64, b: u64) -> Result<u64, IoError> {
 /// Bytes decoding `channel` holds beyond a band: a ZIP stream can't be entered part way, so it is
 /// inflated whole, with its encoded bytes read in first when they are still in the source. Raw and
 /// RLE channels are read a band of rows at a time.
-fn whole_plane_bytes(channel: Option<&ChannelData>, plane: u64) -> u64 {
+fn whole_plane_bytes(channel: Option<&ChannelData>, plane: u64, assume_stored: bool) -> u64 {
     match channel {
-        Some(c) if is_zip(c) => plane.saturating_add(c.stored.as_ref().map_or(0, |s| s.len)),
+        Some(c) if is_zip(c) => {
+            let encoded = c.stored.as_ref().map_or_else(|| if assume_stored { c.data.len() as u64 } else { 0 }, |s| s.len);
+            plane.saturating_add(encoded)
+        }
         _ => 0,
     }
 }
@@ -142,14 +145,17 @@ fn whole_plane_bytes(channel: Option<&ChannelData>, plane: u64) -> u64 {
 /// borrowed. An RLE row's byte count is a `u16` in a PSD and a `u32` in a PSB, so padded rows can
 /// make the span far larger than the decoded band; the channel's own length bounds it. A channel of
 /// an unknown method is read in whole before the decoder refuses it.
-fn band_input_bytes(channel: Option<&ChannelData>, rows: u64, row_bytes: u64, psb: bool) -> u64 {
-    let Some((c, stored)) = channel.and_then(|c| Some((c, c.stored.as_ref()?))) else {
+fn band_input_bytes(channel: Option<&ChannelData>, rows: u64, row_bytes: u64, psb: bool, assume_stored: bool) -> u64 {
+    let Some(c) = channel else {
+        return 0;
+    };
+    let Some(stored_len) = c.stored.as_ref().map(|s| s.len).or_else(|| assume_stored.then_some(c.data.len() as u64)) else {
         return 0;
     };
     match c.compression {
-        Some(Compression::Raw) => rows.saturating_mul(row_bytes).min(stored.len),
-        Some(Compression::Rle) => rows.saturating_mul(if psb { u64::from(u32::MAX) } else { u64::from(u16::MAX) }).min(stored.len),
-        Some(Compression::Unknown(_)) => stored.len,
+        Some(Compression::Raw) => rows.saturating_mul(row_bytes).min(stored_len),
+        Some(Compression::Rle) => rows.saturating_mul(if psb { u64::from(u32::MAX) } else { u64::from(u16::MAX) }).min(stored_len),
+        Some(Compression::Unknown(_)) => stored_len,
         _ => 0,
     }
 }
@@ -199,6 +205,17 @@ impl ImportBudget {
 /// are decoded into their tiles a band of rows at a time, so their workspace is one band's
 /// buffers plus the whole planes of any ZIP channels. The merged image is still decoded whole.
 pub fn estimate(file: &PsdFile) -> Result<PsdMemoryEstimate, IoError> {
+    estimate_with_storage(file, false)
+}
+
+/// Like [`estimate`], but treats in-memory encoded channels (`stored: None`) as if they were
+/// stored in a source file, matching the preflight estimate that source-based reopening produces
+/// after `file` is written to disk.
+pub(crate) fn estimate_reopen(file: &PsdFile) -> Result<PsdMemoryEstimate, IoError> {
+    estimate_with_storage(file, true)
+}
+
+fn estimate_with_storage(file: &PsdFile, assume_stored: bool) -> Result<PsdMemoryEstimate, IoError> {
     let mut budget = ImportBudget::default();
     let h = &file.header;
     h.validate()?;
@@ -229,8 +246,8 @@ pub fn estimate(file: &PsdFile) -> Result<PsdMemoryEstimate, IoError> {
                 // Every channel's band is decoded at once, each with its encoded input.
                 let workspace = ids().try_fold(band.checked_add(scratch).ok_or_else(overflow)?, |sum, id| {
                     let channel = rec.channel(id);
-                    sum.checked_add(whole_plane_bytes(channel, plane))
-                        .and_then(|sum| sum.checked_add(band_input_bytes(channel, band_rows, w as u64 * sample, psb)))
+                    sum.checked_add(whole_plane_bytes(channel, plane, assume_stored))
+                        .and_then(|sum| sum.checked_add(band_input_bytes(channel, band_rows, w as u64 * sample, psb, assume_stored)))
                         .ok_or_else(overflow)
                 })?;
                 // RLE row indexes live beside decoded planes.
@@ -247,7 +264,7 @@ pub fn estimate(file: &PsdFile) -> Result<PsdMemoryEstimate, IoError> {
                     let pixels = mul(w as u64, hh as u64)?;
                     let band_rows = (hh as u64).min(TILE_SIZE as u64);
                     let band = mul(mul(w as u64, band_rows)?, sample * 3 + 4)?
-                        .checked_add(band_input_bytes(rec.channel(id), band_rows, w as u64 * sample, psb))
+                        .checked_add(band_input_bytes(rec.channel(id), band_rows, w as u64 * sample, psb, assume_stored))
                         .ok_or_else(overflow)?;
                     let plane = mul(pixels, sample)?;
                     // A ZIP mask is inflated whole, with the inflate scratch beside it; an RLE one
@@ -257,7 +274,9 @@ pub fn estimate(file: &PsdFile) -> Result<PsdMemoryEstimate, IoError> {
                         Some(c) if c.compression == Some(Compression::Rle) => mul(hh as u64 + 1, 8)?,
                         _ => 0,
                     };
-                    budget.scratch(band.checked_add(whole_plane_bytes(rec.channel(id), plane)).and_then(|b| b.checked_add(extra)).ok_or_else(overflow)?);
+                    budget.scratch(
+                        band.checked_add(whole_plane_bytes(rec.channel(id), plane, assume_stored)).and_then(|b| b.checked_add(extra)).ok_or_else(overflow)?,
+                    );
                 }
             }
         }
