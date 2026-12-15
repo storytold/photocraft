@@ -117,6 +117,8 @@ pub(crate) fn digit_entries() -> Vec<(String, String)> {
         (Digits::Telugu, tl!("Telugu")),
         (Digits::Kannada, tl!("Kannada")),
         (Digits::Malayalam, tl!("Malayalam")),
+        (Digits::ArabicIndic, tl!("Arabic-Indic")),
+        (Digits::Persian, tl!("Persian")),
     ]
     .into_iter()
     .map(|(d, label)| (digit_name(d).to_string(), label.to_string()))
