@@ -287,7 +287,7 @@ mod web_playback_tests {
         let first = open_web(&mut app).expect("an open document");
         set_option(&mut app, first, "view", json!(WebView::FourUp));
         pass(&mut app);
-        crate::dialogs::take(&mut app, &ctx);
+        take(&mut app, &ctx);
         assert_eq!(app.session.prefs().dialogs["ui.saveForWebPreview"]["view"], json!(WebView::FourUp));
 
         crate::dialogs::cancel(&mut app, &ctx, first).expect("the dialog cancels");
