@@ -3166,7 +3166,8 @@ fn batch_recorded_pdf_save_as_writes_valid_pdf_and_keeps_explicit_format_overrid
     assert_eq!(result["files"], json!([join(&output, "source.pdf")]));
     let batch_bytes = std::fs::read(join(&output, "source.pdf")).unwrap();
     assert!(batch_bytes.starts_with(b"%PDF-"), "the extension must contain PDF bytes");
-    let batch_doc = photocraft_io::import("source.pdf", &batch_bytes).unwrap().document;
+    let batch_doc =
+        photocraft_io::import_with_options("source.pdf", &batch_bytes, &photocraft_io::ImportOptions { pdf_dpi: 72.0, ..Default::default() }).unwrap().document;
     assert_eq!((batch_doc.size.width, batch_doc.size.height), (8, 6));
     let has_spot_plate = |bytes: &[u8]| bytes.windows(b"/Separation".len()).any(|window| window == b"/Separation");
     assert!(!has_spot_plate(&batch_bytes), "the Action's PDF option is retained by Batch");

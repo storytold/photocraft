@@ -518,7 +518,16 @@ fn batch_menu_runs_the_action_chosen_in_the_form() {
 /// A fresh Batch form follows one unambiguous recorded PDF save until the user chooses a File Type.
 #[test]
 fn batch_form_infers_recorded_pdf_and_keeps_an_explicit_same_choice() {
-    let (mut app, ctx) = app_with(0);
+    let services = crate::Services {
+        export: Some(Box::new(|doc, path, settings| {
+            photocraft_io::export(doc, path, &settings.io_options()).map(|result| (result.bytes, result.warnings)).map_err(|error| error.to_string())
+        })),
+        write: Some(Box::new(|path, bytes| std::fs::write(path, bytes).map_err(|error| error.to_string()))),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.sync_views();
+    let ctx = app.ctx().clone();
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("in");
     std::fs::create_dir(&source).unwrap();
@@ -541,7 +550,9 @@ fn batch_form_infers_recorded_pdf_and_keeps_an_explicit_same_choice() {
     let manual_bytes = std::fs::read(&manual_pdf).unwrap();
     assert!(manual_bytes.starts_with(b"%PDF-"));
     assert!(!manual_bytes.windows(b"/Separation".len()).any(|window| window == b"/Separation"), "manual playback keeps recorded PDF options");
-    let manual_doc = photocraft_io::import("manual.pdf", &manual_bytes).unwrap().document;
+    let manual_doc = photocraft_io::import_with_options("manual.pdf", &manual_bytes, &photocraft_io::ImportOptions { pdf_dpi: 72.0, ..Default::default() })
+        .unwrap()
+        .document;
     assert_eq!((manual_doc.size.width, manual_doc.size.height), (8, 6));
 
     let id = open_form(&mut app, &ctx, "file.automate.batch");
