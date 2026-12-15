@@ -14,6 +14,10 @@ fn indexed_web() -> Session {
 }
 
 fn erase(s: &mut Session, opacity: f32, hardness: f32, size: f32, x: i32, y: i32) {
+    erase_with_flow(s, opacity, 1.0, hardness, size, x, y);
+}
+
+fn erase_with_flow(s: &mut Session, opacity: f32, flow: f32, hardness: f32, size: f32, x: i32, y: i32) {
     s.execute(
         "paint.stroke",
         json!({
@@ -21,7 +25,7 @@ fn erase(s: &mut Session, opacity: f32, hardness: f32, size: f32, x: i32, y: i32
             "size": size,
             "hardness": hardness,
             "opacity": opacity,
-            "flow": 1.0,
+            "flow": flow,
             "erase": true,
             "spacing": 1.0,
             "spacingEnabled": false,
@@ -91,6 +95,17 @@ fn a_soft_tip_becomes_a_hard_disc_of_one_entry() {
     for (x, c) in soft_row.iter().enumerate() {
         assert!(*c == [0, 204, 0] || *c == [153, 153, 153], "x {x}: only bg entry or unchanged grey, got {c:?}");
     }
+}
+
+#[test]
+fn flow_below_full_keeps_the_blended_erase() {
+    // Not measured: Flow below 100 % keeps today's blend snapped to the table, so a click
+    // (40 % opacity, 50 % flow) still changes the grey pixel instead of being switched off.
+    let mut s = indexed_web();
+    s.execute("edit.fill", json!({"color": "#999999"})).unwrap();
+    let before = pixel(&s, 40, 40);
+    erase_with_flow(&mut s, 0.40, 0.5, 1.0, 13.0, 40, 40);
+    assert_ne!(pixel(&s, 40, 40), before, "flow below 100 % is not thresholded");
 }
 
 #[test]

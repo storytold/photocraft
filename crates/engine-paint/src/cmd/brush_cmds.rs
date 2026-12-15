@@ -455,7 +455,7 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
             if let Some(c) = bitmap_fg {
                 brush.color = c;
             }
-            threshold_indexed_erase(mode, table.as_ref(), &mut brush);
+            threshold_indexed_erase(mode, table.as_ref(), lock, &mut brush);
             if bitmap_eraser {
                 brush.aliased = true;
             }
@@ -1184,7 +1184,7 @@ impl LiveStroke {
         if let Some(c) = bitmap_fg {
             brush.color = c;
         }
-        threshold_indexed_erase(mode, table.as_ref(), &mut brush);
+        threshold_indexed_erase(mode, table.as_ref(), lock, &mut brush);
         erase_locked(&mut brush, lock, bitmap_bg.unwrap_or(bg), bg_inks);
         let auto_erase_background = if pencil && flag(p, "autoErase", false) {
             let fg = bitmap_fg.unwrap_or_else(|| table.as_ref().map_or(fg, |t| table_color(t, fg)));
@@ -2438,10 +2438,12 @@ fn bitmap_threshold_color(s: &Session, c: [f32; 4]) -> [f32; 4] {
 
 /// Indexed Color Eraser uses a 50 % opacity threshold: at or above, full paint of the nearest
 /// background palette entry with a hard tip; below, nothing. Soft edges become a hard disc (#17683).
-/// A transparent palette entry and RGB/CMYK/Lab/Grayscale keep today's behaviour. Flow
-/// (*not measured*) is left as it is.
-fn threshold_indexed_erase(mode: photocraft_color::ColorMode, table: Option<&photocraft_doc::ColorTable>, brush: &mut BrushSettings) {
-    if mode != photocraft_color::ColorMode::Indexed || !brush.erase || table.is_some_and(|t| t.transparent.is_some()) {
+/// Only where the Eraser paints the background colour (`lock`: the Background or a layer that
+/// cannot take transparency) on layer pixels (`table`). A transparent palette entry, masks and
+/// channels, RGB/CMYK/Lab/Grayscale and Flow below 100 % (*not measured*) keep today's behaviour.
+fn threshold_indexed_erase(mode: photocraft_color::ColorMode, table: Option<&photocraft_doc::ColorTable>, lock: bool, brush: &mut BrushSettings) {
+    let opaque_table = table.is_some_and(|t| t.transparent.is_none());
+    if mode != photocraft_color::ColorMode::Indexed || !brush.erase || !lock || !opaque_table || brush.flow < 1.0 {
         return;
     }
     if brush.opacity < 0.5 {
