@@ -326,6 +326,14 @@ pub use tools::vector_ui;
 /// The Info panel's cached sample: pixel x, y, document revision, Eyedropper Sample Size and the view zoom's bits.
 type InfoSampleKey = (DocId, i32, i32, u64, u32, u32);
 
+/// A converted OS clipboard image and the signature of those exact bytes.
+struct ClipboardExport {
+    width: u32,
+    height: u32,
+    bytes: Vec<u8>,
+    signature: u64,
+}
+
 pub struct PhotocraftApp {
     pub session: Session,
     pub ui: UiState,
@@ -663,7 +671,7 @@ pub struct PhotocraftApp {
     clip_unmirrored: bool,
     /// The session clipboard's RGBA8 pixels, being converted on a worker for the OS clipboard
     /// (see `export_os_clipboard`); `None` when no conversion is running.
-    os_clip_export: Option<std::sync::mpsc::Receiver<(u32, u32, Vec<u8>)>>,
+    os_clip_export: Option<std::sync::mpsc::Receiver<ClipboardExport>>,
     /// A newer copy arrived while `os_clip_export` was converting: when that conversion lands it
     /// is dropped and the current clip exported instead, so at most one conversion runs.
     os_clip_export_again: bool,
