@@ -593,7 +593,14 @@ impl ActionRunner for ShellRunner<'_> {
             "tool.presets.select" => app.run_typed(id, p.clone()),
             // The same successful-command rule as `run_command`, which these steps bypass.
             _ => {
+                if id == "file.scripts.browse" {
+                    let ctx = app.ctx().clone();
+                    crate::tool_memory::persist_accepted_profiles(app, &ctx);
+                }
                 let r = app.session.execute(id, p.clone());
+                if id == "tools.swapColors" && r.is_ok() {
+                    crate::tool_memory::colors_swapped(app);
+                }
                 if let Ok(reply) = &r
                     && (PhotocraftApp::command_resets_pencil_chain(id, &p) || (id == "file.scripts.browse" && PhotocraftApp::script_resets_pencil_chain(reply)))
                 {

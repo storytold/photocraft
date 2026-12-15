@@ -2211,6 +2211,52 @@ fn tool_colors_keep_profile_ids_attached_to_their_cmyk_roles_when_swapped() {
 }
 
 #[test]
+fn accepted_cmyk_profile_write_follows_swap_before_persist() {
+    use crate::color_picker_ui::remember_converter;
+    use craft::cms::{Builtin, convert::CmykConverter};
+
+    let (mut app, _) = app_with_store();
+    let foreground = ([0.2, 0.4, 0.6], [0.1, 0.2, 0.3, 0.4]);
+    let background = ([0.8, 0.7, 0.6], [0.4, 0.3, 0.2, 0.1]);
+    app.run("tools.setColors", json!({"foreground": foreground.0, "foregroundCmyk": foreground.1, "background": background.0, "backgroundCmyk": background.1}))
+        .unwrap();
+    let coated = Builtin::CoatedCmyk;
+    let fogra = Builtin::CoatedFogra39;
+    remember_converter(&mut app, foreground.0, foreground.1, CmykConverter::new(std::sync::Arc::new(coated.profile().clone())).unwrap());
+    remember_converter(&mut app, background.0, background.1, CmykConverter::new(std::sync::Arc::new(fogra.profile().clone())).unwrap());
+    app.prefs_rt.tool_cmyk_profile_write_roles[0] = Some((foreground.0, foreground.1, Some(coated.id().to_owned())));
+    app.prefs_rt.tool_cmyk_profile_write_roles[1] = Some((background.0, background.1, Some(fogra.id().to_owned())));
+
+    app.run("tools.swapColors", json!({})).unwrap();
+    crate::tool_memory::persist(&mut app, &egui::Context::default());
+
+    assert_eq!(app.session.prefs().tool_colors.0["cmykProfiles"]["foreground"], fogra.id());
+    assert_eq!(app.session.prefs().tool_colors.0["cmykProfiles"]["background"], coated.id());
+}
+
+#[test]
+fn pending_profile_swap_routes_only_the_successful_active_pair() {
+    let (mut app, _) = app_with_store();
+    let write = |name: &str| Some(([0.2, 0.4, 0.6], [0.1, 0.2, 0.3, 0.4], Some(name.to_owned())));
+    let original = [write("pixel-fg"), write("pixel-bg"), write("mask-fg"), write("mask-bg")];
+    app.prefs_rt.tool_cmyk_profile_write_roles = original.clone();
+    app.session.tools.target_mask(true);
+    app.session.authorize = Some(|id, _| if id == "tools.swapColors" { Err(photocraft_engine::EngineError::Other("denied swap".into())) } else { Ok(()) });
+
+    assert!(app.run("tools.swapColors", json!({})).is_err());
+    assert_eq!(app.prefs_rt.tool_cmyk_profile_write_roles, original);
+
+    app.session.authorize = None;
+    app.run("tools.swapColors", json!({})).unwrap();
+    assert_eq!(app.prefs_rt.tool_cmyk_profile_write_roles, [original[0].clone(), original[1].clone(), original[3].clone(), original[2].clone()]);
+
+    app.session.tools.quick_mask(true);
+    let mask_swapped = app.prefs_rt.tool_cmyk_profile_write_roles.clone();
+    crate::tool_memory::colors_swapped(&mut app);
+    assert_eq!(app.prefs_rt.tool_cmyk_profile_write_roles, mask_swapped);
+}
+
+#[test]
 fn tool_colors_restore_cmyk_inks_for_picker_and_fill_after_swapping_and_exiting_on_a_mask() {
     let (mut app, store) = app_with_store();
     let cyan = [1.0, 0.0, 0.0, 0.0];

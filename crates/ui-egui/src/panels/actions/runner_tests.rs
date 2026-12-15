@@ -471,6 +471,25 @@ fn nested_shell_actions_include_view_steps_and_propagate_failures() {
     }
 }
 
+#[test]
+fn nested_color_swap_moves_pending_profile_write_with_its_swatch() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let foreground = ([0.2, 0.4, 0.6], [0.1, 0.2, 0.3, 0.4]);
+    let background = ([0.8, 0.7, 0.6], [0.4, 0.3, 0.2, 0.1]);
+    app.run("tools.setColors", json!({"foreground": foreground.0, "foregroundCmyk": foreground.1, "background": background.0, "backgroundCmyk": background.1}))
+        .unwrap();
+    app.prefs_rt.tool_cmyk_profile_write_roles[0] = Some((foreground.0, foreground.1, Some("coated-cmyk".into())));
+    app.prefs_rt.tool_cmyk_profile_write_roles[1] = Some((background.0, background.1, Some("coated-fogra39".into())));
+    add_action(&mut app, new_action("Swap", vec![("tools.swapColors".into(), json!({}))]));
+
+    let result = app.run("actions.play", json!({"action": "Swap"})).unwrap();
+    assert!(result.get("failed").is_none(), "{result}");
+    crate::tool_memory::persist(&mut app, &egui::Context::default());
+
+    assert_eq!(app.session.prefs().tool_colors.0["cmykProfiles"]["foreground"], "coated-fogra39");
+    assert_eq!(app.session.prefs().tool_colors.0["cmykProfiles"]["background"], "coated-cmyk");
+}
+
 /// A played action's view steps are asked of the active document's canvas when they play, in order: after a step that
 /// opens a document they act on that document, and an action recorded around the playback records only the call.
 #[test]

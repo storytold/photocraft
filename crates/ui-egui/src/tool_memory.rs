@@ -158,6 +158,24 @@ fn cmyk_roles(app: &PhotocraftApp) -> CmykRoles {
     if app.session.tools.mask_swatches_active() { [roles[1], roles[0]] } else { roles }
 }
 
+/// Keep an accepted profile write attached to its swatch when the active pair is swapped.
+pub(crate) fn colors_swapped(app: &mut PhotocraftApp) {
+    let tools = &app.session.tools;
+    if tools.quick_mask_on {
+        return;
+    }
+    let pair = usize::from(tools.mask_swatches_active());
+    let first = pair * 2;
+    app.prefs_rt.tool_cmyk_profile_write_roles.swap(first, first + 1);
+}
+
+/// Settle picker-accepted profile writes before an engine-side script can run swaps unseen by the shell.
+pub(crate) fn persist_accepted_profiles(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    if app.prefs_rt.tool_cmyk_profile_write_roles.iter().any(Option::is_some) {
+        persist_colors(app, ctx);
+    }
+}
+
 const SWATCH_KEYS: [[&str; 2]; 2] = [["foreground", "background"], ["maskForeground", "maskBackground"]];
 const CMYK_PROFILES: [craft::cms::Builtin; 2] = [craft::cms::Builtin::CoatedCmyk, craft::cms::Builtin::CoatedFogra39];
 
