@@ -1873,6 +1873,22 @@ fn tool_colors_persist_profile_only_cmyk_role_changes_across_restart() {
     remember_converter(&mut app, rgb, inks, converter);
     assert_eq!(app.session.tools.foreground, original_rgb);
     assert_eq!(app.session.tools.picked_role_cmyk(0), original_inks);
+
+    // A concurrent change to another preference must not discard the picker commit
+    // that has not reached toolColors yet.
+    let previous_tool_colors = app.session.prefs().tool_colors.0.clone();
+    let mut merged = app.session.saved_prefs();
+    merged.prefs.performance.history_states += 1;
+    app.session.set_saved_prefs(merged);
+    crate::tool_memory::restore_colors_after_merge(&mut app, &previous_tool_colors);
+    let (_, _, pending) = app
+        .tool_ink_converters
+        .iter()
+        .rev()
+        .find(|(saved_rgb, saved_inks, _)| *saved_rgb == rgb && crate::color_picker_ui::same_inks(*saved_inks, inks))
+        .expect("unrelated settings merge preserves the pending converter");
+    assert!(pending.profile().same_bytes(Builtin::CoatedFogra39.profile()));
+
     crate::tool_memory::persist(&mut app, &ctx);
     assert!(app.session.prefs.rev() > revision, "profile-only role change must update preferences");
     crate::tool_memory::save_on_exit(&mut app).unwrap();
@@ -1888,6 +1904,7 @@ fn tool_colors_persist_profile_only_cmyk_role_changes_across_restart() {
         .expect("the swatch profile association is restored");
     assert!(converter.profile().same_bytes(Builtin::CoatedFogra39.profile()));
 }
+
 #[test]
 fn tool_colors_restore_cmyk_inks_for_picker_and_fill_after_swapping_and_exiting_on_a_mask() {
     let (mut app, store) = app_with_store();

@@ -257,6 +257,30 @@ pub(crate) fn recover_legacy_cmyk_roles(saved: &Value) -> CmykRoles {
     }
     roles
 }
+pub(crate) fn restore_colors_after_merge(app: &mut PhotocraftApp, previous: &Value) {
+    let mut pending = Vec::new();
+    if app.prefs_rt.tool_cmyk_profiles_dirty {
+        let roles = cmyk_roles(app);
+        for (keys, pair) in SWATCH_KEYS.into_iter().zip(roles) {
+            for (key, association) in keys.into_iter().zip(pair) {
+                if previous.get("cmykProfiles").and_then(|profiles| profiles.get(key))
+                    != app.session.prefs().tool_colors.0.get("cmykProfiles").and_then(|profiles| profiles.get(key))
+                {
+                    continue;
+                }
+                let Some((rgb, inks)) = association else { continue };
+                if let Some((_, _, converter)) = app.tool_ink_converters.iter().rev().find(|(r, i, _)| *r == rgb && crate::color_picker_ui::same_inks(*i, inks))
+                {
+                    pending.push((rgb, inks, converter.clone()));
+                }
+            }
+        }
+    }
+    restore_colors(app);
+    for (rgb, inks, converter) in pending {
+        crate::color_picker_ui::remember_converter(app, rgb, inks, converter);
+    }
+}
 pub(crate) fn restore_colors(app: &mut PhotocraftApp) {
     // The stored pairs are the ones outside Quick Mask.
     let quick_mask = app.session.tools.quick_mask(false);
