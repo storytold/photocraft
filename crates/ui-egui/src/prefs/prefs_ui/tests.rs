@@ -2021,9 +2021,9 @@ fn guide_and_artboard_rows_come_before_smart_guide_grid_and_slice_rows() {
     let (_, store) = app_with_store();
     let h = prefs_harness(&store, "guidesGridAndSlices", vec2(1280.0, 1400.0), |_| {});
     let top = |label: &str| h.query_all_by_label(label).next().unwrap_or_else(|| panic!("{label}")).rect().top();
-    let guides = ["Guide color", "Guide style", "Artboard guide color", "Show Inactive Artboard Guides", "Inactive artboard guide color"];
+    let guides = ["Canvas guide color", "Canvas guide style", "Artboard guide color", "Show Inactive Artboard Guides", "Inactive artboard guide color"];
     let lowest_guide = guides.iter().map(|label| top(label)).fold(f32::MIN, f32::max);
-    for label in ["Smart guide color", "Grid color", "Slice color"] {
+    for label in ["Smart guide color", "Grid color", "Slice line color"] {
         assert!(top(label) > lowest_guide, "{label} is drawn above a guide row");
     }
 }
