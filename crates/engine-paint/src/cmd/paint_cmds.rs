@@ -334,15 +334,12 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
         && s.active().is_some_and(|st| st.doc.mode == ColorMode::Rgb && st.doc.depth == SampleType::F32);
     let classic_tool = p.get("classic") != Some(&Value::Bool(false));
     let stops = if rgb32_mask { rgb32_mask_convert_stops(s, stops, classic_tool) } else { stops };
-<<<<<<< HEAD
     // An 8- or 16-bit layer mask of an RGB document takes its colours as working-gray levels (#17547, #17548).
     let mask_grey = MaskGrey::new(s, target, method, classic_tool);
     let stops = MaskGrey::pre_stops(mask_grey.as_ref(), stops);
     let mask_ramp = MaskGrey::is_ramp(mask_grey.as_ref());
-=======
     // An 8- or 16-bit Grayscale document blends the Classic gradient in its Gray channel (#17542).
     let (gray_channel, stops) = gray_channel_stops(s, classic_tool, target, mode, stops);
->>>>>>> refs/sm/bb-integration-batch-141226A
     // Measured Classic Gradient tool on a Normal 32-bit Grayscale mask (#18672). Gradient mode
     // and non-Normal blends were not measured and keep today's Rec. 601 path.
     let gray32_mask_linear = target == crate::channel_cmds::Target::Mask
@@ -423,11 +420,7 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
                     let m = if linear_light && m == photocraft_io::GradientMethod::Linear { photocraft_io::GradientMethod::Classic } else { m };
                     let colors = stops.iter().map(|(t, c)| (*t, photocraft_color::Color::rgba(c[0], c[1], c[2], c[3]))).collect();
                     let mids = vec![0.5; stops.len() - 1];
-<<<<<<< HEAD
-                    let baked = if rgb8_pixels || mask_ramp {
-=======
-                    let baked = if rgb8_pixels || gray_channel {
->>>>>>> refs/sm/bb-integration-batch-141226A
+                    let baked = if rgb8_pixels || mask_ramp || gray_channel {
                         photocraft_io::gradient_bake::bake_rgb8_tool(colors, &mids, smoothness, m)
                     } else if m == photocraft_io::GradientMethod::Smooth {
                         photocraft_io::bake_gradient(colors, &mids, smoothness, m)
