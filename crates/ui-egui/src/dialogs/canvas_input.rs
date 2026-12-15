@@ -57,6 +57,8 @@ pub(crate) enum DialogPick {
     PatternPhase,
     /// A click on the image moves a filter preview's view to the point.
     Locator,
+    /// Type › Match Font… is open: a drag moves or resizes its box (`match_font_ui`).
+    MatchFontBox,
 }
 
 /// The pipette's tip, at the bottom left of its 24-unit icon box.
@@ -68,6 +70,9 @@ const PIPETTE_HOTSPOT: egui::Vec2 = egui::vec2(2.0, 22.0);
 pub(crate) fn armed(app: &PhotocraftApp) -> Option<DialogPick> {
     let dialogs = &app.framework.dialogs;
     let Some(top) = dialogs.stack().top() else {
+        if super::match_font_ui::is_open(app) {
+            return Some(DialogPick::MatchFontBox);
+        }
         return super::layer_picker::armed(app)
             .map(|(_, picker)| DialogPick::TonePicker(picker))
             .or_else(|| super::layer_picker::white_balance_armed(app).map(|_| DialogPick::WhiteBalance));
@@ -476,6 +481,8 @@ pub(crate) fn cursor(app: &PhotocraftApp, pick: DialogPick) -> Cursor {
         DialogPick::CurvesPoint => pipette(None),
         DialogPick::ShadowDrag | DialogPick::SatinDrag | DialogPick::GradientDrag | DialogPick::PatternPhase => Cursor::System(CursorIcon::Move),
         DialogPick::Locator => Cursor::Painted(PaintedCursor::Locator),
+        // `match_font_ui::cursor` gives the box's own pointer where the pointer is known.
+        DialogPick::MatchFontBox => Cursor::System(CursorIcon::Default),
     }
 }
 

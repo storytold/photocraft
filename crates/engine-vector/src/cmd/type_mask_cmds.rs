@@ -5,6 +5,11 @@
 //! The tools edit a temporary type layer in one coalesced history step and commit with
 //! `{"layer": id, "removeLayer": true}`, so the whole session is one undo step that leaves no
 //! layer behind. Scripts can skip the layer and pass `type.create`'s keys directly.
+//!
+//! The Type tool's commit of horizontal point text in Indexed Color and Bitmap documents runs it
+//! too, with `fillGlyphs` (#17918): the hard-edged glyphs are also painted into the document's
+//! image layer with the text colour (the nearest palette entry in Indexed Color), clipped by the
+//! earlier selection, in the same "New Type Layer" step.
 
 use photocraft_algo::selection::{self as sel, SelectionMode};
 use photocraft_color::{BlendMode, ColorMode};
@@ -192,6 +197,7 @@ fn create_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let (mut pixels, text_area) = glyph_pixels(&doc, &t)?;
     let mut mask = crate::allocation::capacity(pixels.len(), PURPOSE)?;
     mask.extend(glyph_coverage(&mut pixels, target.is_some()));
+    let filled = target.is_some();
     let paint = target.map(|id| (id, pixels));
     // `combine_band` builds the new selection over the text's band where running out of memory
     // aborts, and the band is no longer bounded by the canvas: check first that it fits, so a text
@@ -236,7 +242,12 @@ fn create_selection(s: &mut Session, p: &Value) -> Result<Value> {
     } else if let Some(st) = s.active_mut() {
         st.history.set_current_label(label);
     }
-    Ok(json!({ "selected": selected.is_some(), "bounds": selected.map(|r| [r.x0, r.y0, r.x1, r.y1]) }))
+    let mut result = json!({ "selected": selected.is_some(), "bounds": selected.map(|r| [r.x0, r.y0, r.x1, r.y1]) });
+    // A fillGlyphs commit that could only select says so, for the Type tool and for scripts.
+    if fill {
+        result["filled"] = json!(filled);
+    }
+    Ok(result)
 }
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -245,7 +256,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Type Mask",
         menu: &[],
         shortcut: None,
-        params: r##"{"layer":id|name? (a type layer whose glyphs become the selection),"removeLayer":bool=false (delete that layer in the same step: the Type Mask tools' temporary text),"operation":"new|add|subtract|intersect"="new","antialias":"none|sharp|crisp|strong|smooth"?,"fillGlyphs":bool=false (Indexed/Bitmap horizontal point Type commit: fill the existing image inside its prior selection, then select the glyphs; requires removeLayer and operation new),"fillInks":bool=false (an 8-bit Multichannel document: also print the glyphs as 100 % ink into the active channels, through the earlier selection; horizontal point text only, else an error),…without "layer", type.create's keys: "text","x","y" or "box","orientation","font","size","align",…}"##,
+        params: r##"{"layer":id|name? (a type layer whose glyphs become the selection),"removeLayer":bool=false (delete that layer in the same step: the Type Mask tools' temporary text),"operation":"new|add|subtract|intersect"="new","antialias":"none|sharp|crisp|strong|smooth"?,"fillGlyphs":bool=false (Indexed/Bitmap horizontal point Type commit: fill the existing image inside its prior selection, hard-edged (antialias is then none), then select the glyphs; requires removeLayer and operation new; with no single shown, unlocked image layer only the selection is made and the result's "filled" is false),"fillInks":bool=false (an 8-bit Multichannel document: also print the glyphs as 100 % ink into the active channels, through the earlier selection; horizontal point text only, else an error),…without "layer", type.create's keys: "text","x","y" or "box","orientation","font","size","align",…}"##,
         enabled: has_doc,
         journal: true,
         run: create_selection,

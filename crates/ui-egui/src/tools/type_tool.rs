@@ -24,7 +24,6 @@ mod host;
 pub(crate) mod insertion_style;
 mod layout;
 mod options_bar;
-#[cfg(test)]
 pub(crate) use defaults::apply_defaults;
 pub(crate) use options_bar::{new_type_size, remember_size_choice};
 mod panel;

@@ -97,6 +97,9 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
     if let (Some(find), Some(dialogs)) = (crate::dialogs::find_replace_ui::inspect(app), dialogs.as_array_mut()) {
         dialogs.insert(0, find);
     }
+    if let (Some(match_font), Some(dialogs)) = (crate::dialogs::match_font_ui::inspect(app), dialogs.as_array_mut()) {
+        dialogs.insert(0, match_font);
+    }
     // Keyboard Shortcuts and Menus draws beneath the host's dialogs, outside the host (#15544).
     if let (Some(shortcuts), Some(list)) = (crate::prefs_ui::shortcuts::inspect(app), dialogs.as_array_mut()) {
         list.insert(0, shortcuts);
