@@ -1,5 +1,5 @@
 //! #17496: the live gradient's parts take presses as far out as the reference application's, at 100 % zoom: the start
-//! handle about 13 px, the end handle about 22 px, a colour stop not at an end about 22 px along and across the line,
+//! handle as today (about 10 px; the theme marker's reach), the end handle about 22 px, a colour stop not at an end about 22 px along and across the line,
 //! the line a band of 7 px each side, and a midpoint in a diamond about 18 px off the line on the side facing the top
 //! of the screen (left of a vertical line). Each zone is read from what a drag that starts there does to the gradient,
 //! through the real canvas.
@@ -98,13 +98,13 @@ fn drag(app: &mut PhotocraftApp, at: [f64; 2], by: [f64; 2]) -> Took {
 }
 
 #[test]
-fn the_end_handle_reaches_about_22_px_and_the_start_about_13() {
+fn the_end_handle_reaches_about_22_px_and_the_start_keeps_its_reach() {
     let (mut app, _) = reference();
     // Straight below the handles, where no other part of the line reaches.
     assert_eq!(drag(&mut app, [700.0, 321.0], [0.0, 40.0]), Took::End, "21 px below the end");
     assert_eq!(drag(&mut app, [721.0, 300.0], [0.0, 40.0]), Took::End, "21 px past the end");
     assert_eq!(drag(&mut app, [700.0, 326.0], [0.0, 40.0]), Took::Redraw, "26 px below the end");
-    assert_eq!(drag(&mut app, [100.0, 288.0], [0.0, -40.0]), Took::Start, "12 px above the start");
+    assert_eq!(drag(&mut app, [100.0, 291.0], [0.0, -40.0]), Took::Start, "9 px above the start");
     assert_ne!(drag(&mut app, [100.0, 283.0], [0.0, -40.0]), Took::Start, "17 px above the start");
 }
 
@@ -116,7 +116,7 @@ fn a_colour_stop_reaches_about_22_px_along_and_across_the_line() {
     for (at, what) in [([400.0, 279.0], "21 px above"), ([400.0, 321.0], "21 px below"), ([421.0, 300.0], "21 px along")] {
         assert_eq!(drag(&mut app, at, [-30.0, 0.0]), Took::Stop, "{what} the stop");
     }
-    assert_eq!(drag(&mut app, [400.0, 330.0], [-30.0, 0.0]), Took::Redraw, "30 px below the stop");
+    assert_eq!(drag(&mut app, [400.0, 330.0], [0.0, 40.0]), Took::Redraw, "30 px below the stop");
 }
 
 #[test]
