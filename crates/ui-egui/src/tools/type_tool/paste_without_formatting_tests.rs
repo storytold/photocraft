@@ -7,11 +7,8 @@ use std::{cell::Cell, rc::Rc, sync::Arc};
 fn app(text: Option<&str>) -> Box<PhotocraftApp> {
     let held = text.map(str::to_owned);
     let available = held.is_some();
-    let services = Services {
-        clipboard_has_text: Some(Box::new(move |wanted| wanted && available)),
-        clipboard_get_text: Some(Box::new(move || Ok(held.clone()))),
-        ..Services::default()
-    };
+    let services =
+        Services { clipboard_has_text: Some(Box::new(move || available)), clipboard_get_text: Some(Box::new(move || Ok(held.clone()))), ..Services::default() };
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
     app.run("file.new", json!({"width":400,"height":300})).unwrap();
     app.sync_views();
@@ -333,7 +330,8 @@ fn paste_without_formatting_enablement_and_invalid_input_do_not_mutate() {
     assert!(!crate::menus::is_enabled(&app, PASTE_PLAIN));
     let id = create(&mut app, "World");
     select(&mut app, id, 0, 5);
-    app.services.clipboard_has_text = Some(Box::new(|_| false));
+    app.services.clipboard_has_text = Some(Box::new(|| false));
+    crate::menus::forget_clipboard_kinds(app.ctx());
     app.services.clipboard_get_text = Some(Box::new(|| Ok(None)));
     assert!(!crate::menus::is_enabled(&app, PASTE_PLAIN));
     let before = app.session.active().unwrap().history.entries().len();

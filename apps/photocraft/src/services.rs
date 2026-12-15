@@ -1,7 +1,6 @@
 //! Native platform services: filesystem, codecs, clipboard, crash recovery, the settings store and
 //! the file panels.
 
-use craft::platform::clipboard::{ClipboardProbe, PROBE_INTERVAL};
 use photocraft_doc::Document;
 use photocraft_format::RecoveryStore;
 use photocraft_ui_egui::{Recoverable, Services};
@@ -10,7 +9,6 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Instant;
 
 #[cfg(test)]
 mod recovery_tests;
@@ -275,29 +273,6 @@ fn guarded_clipboard_svg(mut read: impl FnMut() -> Result<Option<Vec<u8>>, Strin
 
 fn guarded_clipboard_text(mut read: impl FnMut() -> Result<Option<String>, String>) -> impl FnMut() -> Result<Option<String>, String> {
     move || crate::crash_guard::guard("Paste", &mut read)
-}
-
-#[derive(Default)]
-struct TextClipboardProbe {
-    worker: Option<ClipboardProbe>,
-    last_start: Option<Instant>,
-}
-
-impl TextClipboardProbe {
-    fn pasteable(&mut self, wanted: bool, now: Instant, start: impl FnOnce() -> Option<ClipboardProbe>) -> bool {
-        if let Some(available) = self.worker.as_mut().and_then(|worker| worker.pasteable(wanted)) {
-            return available;
-        }
-        self.worker = None;
-        // A disconnected worker can be replaced. Rate-limit failed starts and keep any slow
-        // clipboard check on the worker, where an unresponsive X11 owner cannot stall a frame.
-        if !wanted || self.last_start.is_some_and(|last| now.saturating_duration_since(last) < PROBE_INTERVAL) {
-            return false;
-        }
-        self.last_start = Some(now);
-        self.worker = start();
-        self.worker.as_mut().and_then(|worker| worker.pasteable(wanted)).unwrap_or(false)
-    }
 }
 
 fn guarded_clipboard_set(mut write: impl FnMut(u32, u32, &[u8]) -> Result<(), String> + 'static) -> photocraft_ui_egui::ClipboardSetFn {
@@ -666,7 +641,6 @@ pub fn native(
     wake: craft::dialogs::Wake,
     settings: (craft::settings::SettingsStore<photocraft_engine::prefs::SavedPrefs>, craft::settings::LoadReport),
 ) -> Services {
-    let text_wake = wake.clone();
     let (files, file_panels) = craft::dialogs::service::FileService::new(wake);
     let clip: Rc<RefCell<Option<arboard::Clipboard>>> = Rc::default();
     let clip_unreadable: Rc<Cell<bool>> = Rc::default();
@@ -766,15 +740,6 @@ pub fn native(
                 };
                 clipboard_text(cb.get_text())
             }))
-        }),
-        clipboard_has_text: Some({
-            use craft::platform::clipboard::{SystemClipboard, TEXT};
-            // Availability checks use format metadata on a worker; only an explicit paste reads text.
-            let probe = RefCell::new(TextClipboardProbe::default());
-            Box::new(move |wanted| {
-                let Ok(mut slot) = probe.try_borrow_mut() else { return false };
-                slot.pasteable(wanted, Instant::now(), || ClipboardProbe::start(Box::new(|| Box::new(SystemClipboard::new())), vec![TEXT], text_wake.clone()))
-            })
         }),
         clipboard_get_svg: Some({
             let clip = clip.clone();

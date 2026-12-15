@@ -643,8 +643,6 @@ pub struct Services {
     pub clipboard_get_image: Option<ClipboardGetFn>,
     /// Explicit text-only paste reads. Never called while drawing a menu.
     pub clipboard_get_text: Option<ClipboardGetTextFn>,
-    /// Nonblocking text-format availability; false stops the probe while no text edit is active.
-    pub clipboard_has_text: Option<Box<dyn Fn(bool) -> bool>>,
     /// SVG text copied by another app: imported only by an explicit pixels/path/shape paste,
     /// and read after an ordinary paste too, only to remember which SVG came with that image.
     pub clipboard_get_svg: Option<ClipboardGetSvgFn>,

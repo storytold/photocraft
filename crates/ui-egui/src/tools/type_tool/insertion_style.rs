@@ -154,29 +154,6 @@ pub(super) fn stored_chars(text: &str) -> usize {
     text.chars().count().saturating_sub(text.matches("\r\n").count())
 }
 
-fn pending_run(p: &TypeInsertionStyle, start: usize, end: usize) -> serde_json::Value {
-    let mut run = json!({
-        "start": start,
-        "end": end,
-        "font": p.style.font_family,
-        "weight": p.style.weight,
-        "italic": p.style.italic,
-    });
-    // The engine already copies inherited metrics, including imported values outside its input limits.
-    if p.size_explicit {
-        run["size"] = json!(p.style.size_pt);
-    }
-    if p.baseline_shift_explicit {
-        run["baselineShift"] = json!(p.style.baseline_shift_pt);
-    }
-    // Setting weight clears an inherited wght axis; restore the chosen font's axes last.
-    run["variations"] = p.style.variations.iter().map(|v| (v.axis.clone(), json!(v.value))).collect::<serde_json::Map<_, _>>().into();
-    if let Some(face) = &p.style.postscript_name {
-        run["postscriptName"] = json!(face);
-    }
-    run
-}
-
 /// Plain text as the engine stores it after a paste (`\r\n` and lone `\r` become `\n`).
 fn normalised_plain(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
@@ -522,8 +499,10 @@ struct PlainPasteLabel {
 pub(crate) fn plain_paste_enabled(app: &PhotocraftApp) -> bool {
     use craft::ui::runtime::commands::ClipboardHandle;
     let editing = app.ui.text_edit.is_some();
-    if let Some(has_text) = &app.services.clipboard_has_text {
-        has_text(editing) && editing
+    if app.services.clipboard_has_text.is_some() {
+        // The host's text probe, kept until the window gains focus or the app copies (#18253): menus never read the
+        // clipboard on idle frames.
+        editing && crate::menus::clipboard_kinds(app).0
     } else {
         editing
             && app
