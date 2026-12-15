@@ -528,3 +528,7 @@ fn custom_shape_params(app: &PhotocraftApp) -> Value {
 #[cfg(test)]
 #[path = "notifications_page_tests.rs"]
 mod notifications_page_tests;
+
+#[cfg(test)]
+#[path = "quiet_mode_tests.rs"]
+mod quiet_mode_tests;
