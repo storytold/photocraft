@@ -842,5 +842,6 @@ mod gradient_fill_fg_bg_stops_tests;
 #[path = "gradient_fill_redraw_history_name_tests.rs"]
 mod gradient_fill_redraw_history_name_tests;
 
+#[cfg(test)]
 #[path = "gradient_fill_elliptical_ratio_tests.rs"]
 mod gradient_fill_elliptical_ratio_tests;
