@@ -399,7 +399,8 @@ fn footer_now(app: &mut PhotocraftApp, ui: &mut egui::Ui, columns: usize, measur
             }
             if show_screen_mode {
                 row().show(ui, |ui, _| {
-                    ScreenModeButton::new(app.ui.view.screen_mode).show(ui);
+                    let button = ScreenModeButton::new(app.ui.view.screen_mode).show(ui);
+                    crate::dialogs::full_screen_notice::after_button(app, ui, button.response.id);
                 });
             }
             row().show(ui, |ui, _| add_image_button(app, ui, measuring));
