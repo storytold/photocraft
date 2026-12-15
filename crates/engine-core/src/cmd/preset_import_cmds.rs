@@ -930,9 +930,9 @@ mod tests {
     fn preset_file_import_refuses_a_directory() {
         let dir = tempfile::tempdir().unwrap();
         let result = file_bytes_limited(&json!({"path": dir.path().to_string_lossy()}), "t", "f", 16);
-        let error = result.expect_err("a directory is not imported as a preset file").to_string();
+        assert!(result.is_err(), "a directory is not imported as a preset file");
         #[cfg(unix)]
-        assert!(error.contains("not a regular file"), "{error}");
+        assert!(result.unwrap_err().to_string().contains("not a regular file"));
     }
 
     #[test]
