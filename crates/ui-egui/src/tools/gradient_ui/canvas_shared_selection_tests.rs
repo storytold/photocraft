@@ -81,13 +81,14 @@ fn click_at(h: &mut Harness<Box<PhotocraftApp>>, pos: Pos2) {
     h.run_steps(3);
 }
 
-fn drag_at(h: &mut Harness<Box<PhotocraftApp>>, from: Pos2, to: Pos2, modifiers: Modifiers, during: impl FnOnce(&Harness<Box<PhotocraftApp>>)) {
+fn drag_at(h: &mut Harness<Box<PhotocraftApp>>, from: Pos2, to: Pos2, modifiers: Modifiers, mut during: impl FnMut(&Harness<Box<PhotocraftApp>>)) {
     h.event(egui::Event::PointerMoved(from));
     h.run_steps(1);
     h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers });
     h.run_steps(1);
     h.event(egui::Event::PointerMoved(from + (to - from) * 0.5));
     h.run_steps(1);
+    during(h);
     h.event(egui::Event::PointerMoved(to));
     h.run_steps(1);
     during(h);
@@ -259,22 +260,20 @@ fn alt_dragging_a_properties_stop_keeps_the_preview_copy_selected() {
     let from_rect = marker(&h, "Color stop 1 of 2");
     let from = from_rect.center();
     let to = from + vec2(80.0, 0.0);
+    let mut frames = Vec::new();
 
     drag_at(&mut h, from, to, Modifiers::ALT, |h| {
-        assert_eq!(
-            selected(h.state(), layer),
-            Some(StopRef::Color(1)),
-            "Alt-drag selects its new preview stop from mounted marker {from_rect:?}, press {from:?}, target {to:?}"
-        );
-        let preview = h
-            .state()
-            .gradient
-            .panel
-            .as_ref()
-            .unwrap_or_else(|| panic!("Properties did not retain a preview after Alt-drag from {from_rect:?}, press {from:?}, target {to:?}"));
-        assert_eq!(preview.1["stops"].as_array().map(Vec::len), Some(3), "the preview contains the copied stop");
-        assert!(has_location(h), "Properties keeps showing fields for the selected preview stop");
+        frames.push((h.state().gradient.panel.clone(), selected(h.state(), layer), has_location(h)));
     });
+    assert_eq!(frames.len(), 2, "both held-pointer frames were observed");
+    assert_eq!(frames[1].1, Some(StopRef::Color(1)), "Alt-drag selects its new preview stop from mounted marker {from_rect:?}, press {from:?}, target {to:?}");
+    assert_eq!(frames[0].0.as_ref().map(|(_, p)| p["stops"].as_array().map(Vec::len)), Some(Some(3)), "Properties acknowledges the first copied-stop preview");
+    assert_eq!(
+        frames[1].0.as_ref().map(|(_, p)| p["stops"].as_array().map(Vec::len)),
+        Some(Some(3)),
+        "Properties retains the copied-stop preview on the next frame"
+    );
+    assert!(frames[1].2, "Properties keeps showing fields for the selected preview stop");
 }
 
 #[test]
@@ -287,18 +286,20 @@ fn tearing_off_a_properties_stop_clears_the_preview_selection() {
     let from_rect = marker(&h, "Color stop 2 of 3");
     let from = from_rect.center();
     let to = from + vec2(0.0, 120.0);
+    let mut frames = Vec::new();
 
     drag_at(&mut h, from, to, Modifiers::NONE, |h| {
-        assert_eq!(selected(h.state(), layer), None, "tear-off clears its preview selection from mounted marker {from_rect:?}, press {from:?}, target {to:?}");
-        let preview = h
-            .state()
-            .gradient
-            .panel
-            .as_ref()
-            .unwrap_or_else(|| panic!("Properties did not retain a preview after tear-off from {from_rect:?}, press {from:?}, target {to:?}"));
-        assert_eq!(preview.1["stops"].as_array().map(Vec::len), Some(2), "tear-off removes the stop in the preview");
-        assert!(!has_location(h), "Properties shows no fields for the removed stop");
+        frames.push((h.state().gradient.panel.clone(), selected(h.state(), layer), has_location(h)));
     });
+    assert_eq!(frames.len(), 2, "both held-pointer frames were observed");
+    assert_eq!(frames[1].1, None, "tear-off clears its preview selection from mounted marker {from_rect:?}, press {from:?}, target {to:?}");
+    assert_eq!(frames[0].0.as_ref().map(|(_, p)| p["stops"].as_array().map(Vec::len)), Some(Some(2)), "Properties acknowledges the first tear-off preview");
+    assert_eq!(
+        frames[1].0.as_ref().map(|(_, p)| p["stops"].as_array().map(Vec::len)),
+        Some(Some(2)),
+        "Properties retains the tear-off preview on the next frame"
+    );
+    assert!(!frames[1].2, "Properties shows no fields for the removed stop");
 }
 
 /// While a drag in Properties previews a fill with other stops, the canvas reads the shared selection against that
