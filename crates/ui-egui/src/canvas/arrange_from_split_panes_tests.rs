@@ -105,7 +105,14 @@ fn more_panes_than_the_layout_needs_join_the_rest_into_the_active_pane() {
         invoke(&mut app, layout);
         assert_eq!(panes(&app), expected, "Tile All built with W{built} active, W{then} active, then {layout}");
         assert_eq!(active(&app), then, "{layout}: W{then} stays active");
-        let lead = app.ui.document_windows.docked.iter().find(|group| group.documents.iter().any(|key| key.doc == id(&app, then))).and_then(|group| group.shown).map(|key| key.doc);
+        let lead = app
+            .ui
+            .document_windows
+            .docked
+            .iter()
+            .find(|group| group.documents.iter().any(|key| key.doc == id(&app, then)))
+            .and_then(|group| group.shown)
+            .map(|key| key.doc);
         assert_eq!(lead, Some(id(&app, then)), "{layout}: W{then} stays shown");
     }
 }

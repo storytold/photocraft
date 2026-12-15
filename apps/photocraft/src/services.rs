@@ -1191,8 +1191,7 @@ pub fn native(
                     let file_list = x11_clipboard_has_uri_list();
                     #[cfg(not(target_os = "linux"))]
                     let file_list = None;
-                    let files = should_read_file_list(file_list)
-                        && os.read(Request::Files).files().ok().flatten().is_some_and(|paths| !paths.is_empty());
+                    let files = should_read_file_list(file_list) && os.read(Request::Files).files().ok().flatten().is_some_and(|paths| !paths.is_empty());
                     Some(files || os.read(Request::Text).text().ok().flatten().is_some_and(|text| photocraft_io::svg::is_svg(text.as_bytes())))
                 })()
                 .unwrap_or(false)

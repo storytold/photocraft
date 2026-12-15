@@ -137,7 +137,8 @@ fn float_in_window_sizes_the_window_to_show_the_whole_document() {
     arrange(&mut h, &host, "floatInWindow");
     let w1 = index(&h, "W1");
     let (window, rect) = window_of(&h, "W1");
-    let space = ToolHost::shown_space(&h.ctx, CanvasHost { idx: w1, window: Some(window), view: 0 }.canvas_id()).expect("the window's canvas drew the document");
+    let space =
+        ToolHost::shown_space(&h.ctx, CanvasHost { idx: w1, window: Some(window), view: 0 }.canvas_id()).expect("the window's canvas drew the document");
     let view = space.view;
     assert!((h.state().ui.views[w1].zoom - 1.0).abs() < 1e-3, "W1 stays at 100 %: {}", h.state().ui.views[w1].zoom);
     let image = Rect::from_points(&view.quad(DocRect::from_origin_size(Point::ZERO, Size::new(400.0, 300.0))));

@@ -102,7 +102,9 @@ pub fn try_project(fill: &Fill, cache: Option<&Fill>, from: ColorMode, to: Color
 
 /// Ordinary derived PartialEq semantics, including NaN inequality and None/Some metadata.
 fn same_complete_fill(projected: &Fill, retained: Option<&GradientInterpolation>, cache: Option<&Fill>) -> bool {
-    let Fill::Gradient { stops, angle, scale, aspect_ratio, style, reverse, opacity_stops, midpoints, offset, dither, align, .. } = projected else { return false };
+    let Fill::Gradient { stops, angle, scale, aspect_ratio, style, reverse, opacity_stops, midpoints, offset, dither, align, .. } = projected else {
+        return false;
+    };
     let Some(Fill::Gradient {
         stops: other_stops,
         angle: other_angle,
