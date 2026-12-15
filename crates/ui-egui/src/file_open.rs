@@ -569,6 +569,14 @@ impl PhotocraftApp {
         places
     }
 
+    /// Whether a drop at the pointer ([`cursor_pos`](Self::cursor_pos)) lands on the document tab strip, as of the last
+    /// frame. The strip alone knows the slot between two tabs a drop opens in (`DocumentTabsEvent::FilesDropped`), so a
+    /// shell that reads dropped files itself leaves those for the framework to deliver.
+    pub fn dropped_on_tab_strip(&mut self, ctx: &egui::Context) -> bool {
+        let at = self.cursor_pos(ctx);
+        at.zip(self.dock_drop_rect).is_some_and(|(p, strip)| strip.contains(p))
+    }
+
     /// Whether the active document takes no placed files (#19764).
     fn place_refused(&self) -> bool {
         self.session.active().is_some_and(|st| photocraft_engine::file_cmds::place_refusal(&st.doc).is_some())

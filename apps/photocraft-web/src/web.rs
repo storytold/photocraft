@@ -513,8 +513,11 @@ impl eframe::App for WebShell {
         // twin press closes the menu the first one opened (#2095).
         photocraft_ui_egui::touch_twins::drop_twins(ctx, raw_input);
         // The shell opens or places the frame's dropped files itself (`logic`). The framework reads them when the pass
-        // begins, so they leave the input before it does.
-        self.dropped.append(&mut raw_input.dropped_files);
+        // begins, so they leave the input before it does. Files dropped on the tab strip stay: only the strip knows the
+        // slot between two tabs they open in, and as the one target that takes them, it opens them once.
+        if !raw_input.dropped_files.is_empty() && !self.app.dropped_on_tab_strip(ctx) {
+            self.dropped.append(&mut raw_input.dropped_files);
+        }
         // The clipboard key mapping (`Event::PasteImage`), legacy pinch, pen-hold and titlebar
         // normalization live in the app hook and must run here too.
         eframe::App::raw_input_hook(&mut self.app, ctx, raw_input);

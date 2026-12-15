@@ -91,3 +91,16 @@ fn a_web_drop_on_another_pane_keeps_the_file_placed_in_the_open_transform_of_the
     assert_eq!(app.session.documents()[1].doc.layers.len(), layers + 1, "the file placed in the other pane stays");
     assert!(app.ui.transform.is_none(), "the open box was applied where it was made");
 }
+
+/// The tab strip, not the shell, opens files dropped on it, at the slot between two tabs: the shell asks first.
+#[test]
+fn a_web_drop_is_on_the_tab_strip_only_where_the_strip_shows() {
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    let strip = h.state().dock_drop_rect.expect("the tab strip shows with two documents");
+    let canvas = h.state().drop_canvas_rect.expect("the canvas shows");
+    h.state_mut().services.cursor_pos = Some(Box::new(move |_: &egui::Context| Some(strip.center())));
+    assert!(h.state_mut().dropped_on_tab_strip(&ctx), "a point of the strip");
+    h.state_mut().services.cursor_pos = Some(Box::new(move |_: &egui::Context| Some(canvas.center())));
+    assert!(!h.state_mut().dropped_on_tab_strip(&ctx), "a point of the canvas");
+}
