@@ -1717,7 +1717,7 @@ fn artboards_to_pdf(s: &mut Session, p: &Value) -> Result<Value> {
         use craft_cms::ProfileClass::{ColorSpace, Display, Input, Output};
         p.color_space == craft_cms::ColorSpace::Rgb
             && matches!(p.class, Input | Display | Output | ColorSpace)
-            && p.device_to_pcs(craft_cms::Intent::RelativeColorimetric).is_ok()
+            && p.device_to_pcs(craft_cms::Intent::RelativeColorimetric).is_ok_and(|(_, pcs)| pcs == p.pcs)
     };
     // Non-RGB documents are converted/replicated into RGB by the compositor, so even an attached
     // RGB profile does not establish the space of those page samples. Keep those unmeasured modes untagged.
