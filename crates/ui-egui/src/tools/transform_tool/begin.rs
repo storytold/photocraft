@@ -7,8 +7,8 @@ use super::commit::{DEGENERATE_BOX, cancel, commit, committing};
 #[cfg(test)]
 use super::draw::texture_quad;
 use super::preview::{
-    Above, AbovePlan, LayerPreview, Prepared, finish_preview, has_rendered_smart_filters, open_preview, prepare_layer, prepare_lone, prepare_several,
-    preview_image,
+    Above, AbovePlan, LayerPreview, Prepared, finish_preview, has_rendered_smart_filters, open_pending_preview, open_preview, prepare_layer, prepare_lone,
+    prepare_several, preview_image,
 };
 use super::{
     Arc, BezierMesh, CAS_ONLY_SCALES, Color32, DocId, Document, Follow, Homography, LOCKED, LayerContent, LayerId, MadeLayer, OpenPreview, OtherTexels,
@@ -241,13 +241,19 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     };
     let max_side = texture_limit(app, ctx);
     let source = doc.clone();
-    // Keyboard entry keeps the large-layer job and its progress window. A handle already owns
-    // a gesture, so it opens the session immediately and prepares the pixels independently.
-    let plan = (entry == Entry::Command).then(|| AbovePlan::new(&doc, id));
-    // The layers of its clipping group are rendered too (#6700).
-    let big = plan
-        .as_ref()
-        .is_some_and(|p| p.area().saturating_add(moving_area).saturating_add(super::clip::ClipPreview::area(&doc, id)) >= PREPARE_IN_BACKGROUND_PX);
+    // Commands keep the size threshold and progress window. Background Frame handles use the
+    // pending path so covering bounds are prepared after the box opens.
+    // Frame and Controls do not need a size estimate before opening their session. In particular,
+    // Frame's covering bounds can require scanning uncached raster content.
+    let (plan, big) = match entry {
+        Entry::Command => {
+            let plan = AbovePlan::new(&doc, id);
+            let clipping_area = super::clip::ClipPreview::area(&doc, id);
+            let big = plan.area().saturating_add(moving_area).saturating_add(clipping_area) >= PREPARE_IN_BACKGROUND_PX;
+            (Some(plan), big)
+        }
+        Entry::Controls | Entry::Frame => (None, false),
+    };
     let prepare = move |canceled: &dyn Fn() -> bool| {
         let plan = plan.unwrap_or_else(|| AbovePlan::new(&source, id));
         let mode = if frame_only {
@@ -261,6 +267,18 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
             prepare_layer(&source, id, b, max_side, mode, plan, canceled).map(|prepared| prepared.with_authorization(authorize))
         })
     };
+    // A small rectangular Frame at the top of the root stack has a bounded source frame and no
+    // covering or clipping work. Its preview can be ready on press without measuring composites.
+    let small_uncovered_frame = entry == Entry::Frame
+        && frame_only
+        && doc.layers.last().is_some_and(|top| top.id == id)
+        && !layer.clipped
+        && layer.frame.as_deref().is_some_and(photocraft_engine::frame_cmds::is_rectangle)
+        && moving_area < PREPARE_IN_BACKGROUND_PX;
+    // Keep large or uncertain Frame work pending so covering bounds are computed after the box opens.
+    if entry == Entry::Frame && app.background_jobs && !small_uncovered_frame {
+        return open_pending_preview(app, ctx, transform, doc, prepare);
+    }
     if entry == Entry::Controls || !big || !app.background_jobs {
         return open_preview(app, ctx, entry, transform, doc, prepare);
     }

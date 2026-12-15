@@ -222,12 +222,46 @@ fn surface_to_scratch_with<A: BufferAlloc>(s: &Surface, rect: Rect, coverage: Op
 /// the layer's bounds, i.e. the area its masks reveal: a hide-all pixel mask's painted area, or
 /// the vector mask's path; otherwise the canvas.
 pub fn fill_frame(layer: &Layer, canvas: Rect) -> Rect {
+    frame_in(layer, canvas, true, false)
+}
+
+/// How far a hide-all pixel mask moves the corner of a fill layer's [`fill_frame`]: from the
+/// corner the frame has without that mask (the canvas's, or the vector mask path's) to the
+/// corner of the mask's painted area. A linked pattern fill is tiled from the frame's corner,
+/// while a PSD measures its phase as if the pixel mask were not there (#19990). (0, 0) when
+/// the layer has no such mask.
+///
+/// A vector mask edge within [`PATH_SNAP`] of a whole pixel counts as on it: a PSD stores path
+/// points as 8.24 fixed-point fractions of the document size, so an edge at x = 100 of a 300 px
+/// document reopens at 99.999994. Saving and opening then get the same shift.
+pub fn pixel_mask_frame_shift(layer: &Layer, canvas: Rect) -> (i32, i32) {
+    let masked = frame_in(layer, canvas, true, true);
+    let bare = frame_in(layer, canvas, false, true);
+    (masked.x0 - bare.x0, masked.y0 - bare.y0)
+}
+
+/// How far from a whole pixel [`pixel_mask_frame_shift`] still puts a vector mask edge on it:
+/// more than the 8.24 fixed-point rounding of a path point in the largest PSB (300,000 px,
+/// 300,000 / 2^25 < 0.009 px), far less than a pixel.
+const PATH_SNAP: f64 = 1.0 / 64.0;
+
+/// `v` to a whole pixel with `outward` (`f64::floor` for a near edge, `f64::ceil` for a far
+/// one); with `snap`, to the nearest one when it lies within [`PATH_SNAP`] of it.
+fn path_edge(v: f64, outward: fn(f64) -> f64, snap: bool) -> i32 {
+    let nearest = v.round();
+    if snap && (v - nearest).abs() < PATH_SNAP { nearest as i32 } else { outward(v) as i32 }
+}
+
+/// [`fill_frame`]; `pixel_mask: false` leaves the layer's pixel mask out, `snap_path: true`
+/// rounds vector mask edges as [`pixel_mask_frame_shift`] does.
+fn frame_in(layer: &Layer, canvas: Rect, pixel_mask: bool, snap_path: bool) -> Rect {
     let mut frame = canvas;
     // "Align with layer" off: the canvas (the Gradient tool's live gradients).
     if let LayerContent::Fill(Fill::Gradient { align: false, .. }) = &layer.content {
         return frame;
     }
-    if let Some(m) = &layer.mask
+    if pixel_mask
+        && let Some(m) = &layer.mask
         && m.enabled
         && m.surface.default_pixel().first().is_some_and(|v| *v <= 0.0)
     {
@@ -241,7 +275,9 @@ pub fn fill_frame(layer: &Layer, canvas: Rect) -> Rect {
         && !vm.path.inverted
         && let Some((x0, y0, x1, y1)) = vm.path.control_bounds()
     {
-        let b = Rect::new(x0.floor() as i32, y0.floor() as i32, x1.ceil() as i32, y1.ceil() as i32).intersect(&frame);
+        let (x0, y0) = (path_edge(x0, f64::floor, snap_path), path_edge(y0, f64::floor, snap_path));
+        let (x1, y1) = (path_edge(x1, f64::ceil, snap_path), path_edge(y1, f64::ceil, snap_path));
+        let b = Rect::new(x0, y0, x1, y1).intersect(&frame);
         if !b.is_empty() {
             frame = b;
         }
@@ -279,6 +315,10 @@ pub(crate) fn render_fill(f: &Fill, rect: Rect, canvas: Rect, patterns: &pattern
 /// vanish with it.
 pub(crate) fn empty_in(layer: &Layer, rect: Rect) -> bool {
     if effects::has_effects(layer) {
+        // An adjustment layer changes the backdrop wherever it lies, however far its effects reach.
+        if matches!(layer.content, LayerContent::Adjustment(_)) {
+            return false;
+        }
         // Render tiles away from a small text layer and its effects skip it entirely.
         return effects_reach(layer).is_some_and(|r| r.intersect(&rect).is_empty());
     }

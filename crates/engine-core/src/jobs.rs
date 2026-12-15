@@ -1198,6 +1198,10 @@ pub struct PendingPsdPreflight {
     pub hard_limit: u64,
     pub available_ram: Option<u64>,
     pub confirm_damage: bool,
+    /// The file was asked for by File › Open as Smart Object (#12262): approving reruns that
+    /// command's job on the held source, so it still opens as a smart object, not as File › Open's
+    /// document.
+    pub smart_object: bool,
 }
 
 impl Session {
@@ -1539,6 +1543,7 @@ impl Session {
                         hard_limit,
                         available_ram,
                         confirm_damage,
+                        smart_object: false,
                     })?;
                     Ok(json!({
                         "pendingPreflight": id,
@@ -2086,10 +2091,7 @@ impl Session {
         self.coalesce_request = None;
         self.color_restrict = None;
         self.filter_mask_layer = None;
-        #[cfg(any(test, debug_assertions))]
-        {
-            self.hint_before = None;
-        }
+        self.hint_before = None;
         let pending = self.jobs.pending.take();
         // From here the edit is committed: a panic in the bookkeeping is logged and doesn't turn
         // the command into an error (#8604). The damage it would have noted falls back to
@@ -2443,6 +2445,7 @@ impl Session {
         self.coalesce_request = None;
         self.color_restrict = None;
         self.filter_mask_layer = None;
+        self.hint_before = None;
         // Finish successful command bookkeeping on the document the job edited.
         // Restoring the viewed document first would attribute Fade and slice updates
         // to that document instead, when the user switched tabs mid-job.
