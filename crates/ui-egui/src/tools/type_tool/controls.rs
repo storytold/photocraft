@@ -79,6 +79,7 @@ impl MaskSource for GlyphMask<'_> {
 /// nothing without an edit in this document.
 pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, output: Option<u32>) {
     app.ui.type_box_overflow = false;
+    eprintln!("DBG cc enter edit={}", app.ui.text_edit.is_some());
     crate::type_transform::cancel_stale(app);
     // A window that lost the focus ends a transform drag whose release it will never see.
     if !ui.input(|i| i.focused) {
@@ -100,7 +101,8 @@ pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas
     }
     let ctx = ui.ctx().clone();
     crate::type_box_preview::wake(app, &ctx);
-    let Some(view) = crate::type_transform::view_of(ui) else { return };
+    let Some(view) = crate::type_transform::view_of(ui) else { eprintln!("DBG no view"); return };
+    eprintln!("DBG cc view ok");
     let transform_shown = crate::type_transform::visible(app, craft::ui::runtime::pointer::mods(&ctx));
     if ed.mask {
         type_mask_tint(app, ui, canvas, id, output);
@@ -232,7 +234,7 @@ fn smart_quote_style(app: &PhotocraftApp) -> QuoteStyle {
 fn editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &craft::behavior::CanvasView, id: LayerId) {
     let Some(ed) = app.ui.text_edit.as_ref() else { return };
     let mut selection = TextSelection::new(ed.anchor, ed.caret);
-    let Some(rect) = editor_rect(app, view, id) else { return };
+    let Some(rect) = editor_rect(app, view, id) else { eprintln!("DBG no editor rect"); return };
     let (smart_quotes, esc_commits) = {
         let prefs = &app.session.prefs().type_;
         (prefs.smart_quotes, prefs.use_esc_to_commit)
