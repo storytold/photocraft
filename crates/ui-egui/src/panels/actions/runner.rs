@@ -584,6 +584,7 @@ impl ActionRunner for ShellRunner<'_> {
             }
             // An explicit vector paste needs the original OS source, not just an old pixel copy.
             "edit.paste" if p.get("as").is_some() => app.run_typed(id, p.clone()),
+            "tool.presets.select" => app.run_typed(id, p.clone()),
             // The same successful-command rule as `run_command`, which these steps bypass.
             _ => {
                 let r = app.session.execute(id, p.clone());

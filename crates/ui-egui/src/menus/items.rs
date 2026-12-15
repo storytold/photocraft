@@ -195,6 +195,22 @@ fn decorate(row: &mut Row) {
     }
 }
 
+/// View › Pixel Aspect Ratio: saved custom ratios follow the presets, checked while in use, as Photoshop lists them
+/// (#9950). They go at the end of the submenu, after the last preset, so they stay listed whichever preset comes last.
+fn saved_pixel_aspect_ratios(app: &PhotocraftApp, rows: &mut Vec<Row>) {
+    let pp = ["View", "Pixel Aspect Ratio"];
+    if !app.ui.shell.custom_pars.is_empty()
+        && let Some(after) = rows.iter().rposition(|i| i.path == pp)
+    {
+        let entries = app.ui.shell.custom_pars.iter().map(|c| {
+            let id = format!("{}{}", crate::workspace_ui::SAVED_PAR, c.name);
+            with_state(app, &id, Row::new(&pp, id.as_str(), format!("{} ({})", c.name, c.ratio)).enabled(true))
+        });
+        let listed: Vec<Row> = std::iter::once(Row::separator(&pp)).chain(entries).collect();
+        rows.splice(after + 1..after + 1, listed);
+    }
+}
+
 /// The rows before Edit › Menus customization: every command with its label, shortcut and state.
 /// The Keyboard Shortcuts Menus tab reads these, so hidden rows can be unhidden.
 pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
@@ -334,6 +350,7 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
             rows.insert(after + 1 + k, it);
         }
     }
+    saved_pixel_aspect_ratios(app, &mut rows);
     // Keep the update command with the links, ahead of System Info and About.
     if let Some(at) = rows.iter().position(|i| i.command.id == "help.checkForUpdates") {
         let update = rows.remove(at);
