@@ -823,8 +823,9 @@ fn canvas_controls(
             drawn |= crate::tools::gradient_task_bar::show(app, ui, bar_area);
             drawn |= crate::tools::type_tool::task_bar::show(app, ui, bar_area);
             drawn |= crate::tools::adjustment_brush::task_bar(app, ui, bar_area);
-            // A targeted layer mask's bar takes the image bar's place (#16753).
-            drawn |= crate::tools::mask_task_bar::show(app, ui, bar_area);
+            // The bar after Remove Background takes the mask bar's place (#19674), which takes the image bar's (#16753).
+            let cutout = crate::tools::cutout_task_bar::show(app, ui, bar_area);
+            drawn |= cutout || crate::tools::mask_task_bar::show(app, ui, bar_area);
         }
         drawn |= crate::frame_tool::task_bar::show(ui, app, bar_area);
         drawn |= crate::tools::selection_task_bar::show(app, ui, bar_area);
