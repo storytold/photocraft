@@ -424,6 +424,8 @@ mod canvas_angle_layout_tests;
 #[cfg(test)]
 #[path = "canvas_arrow_rotate_tests.rs"]
 mod canvas_arrow_rotate_tests;
+
+#[cfg(test)]
 #[path = "canvas_elliptical_ratio_tests.rs"]
 mod canvas_elliptical_ratio_tests;
 
